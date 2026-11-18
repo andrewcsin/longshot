@@ -4524,7 +4524,7 @@ void texture_frame(uint64_t completed) {
     static const uint64_t line_pct = vram_compact::count_line_pct(integrated);
     const uint64_t count_line = allowed / 100 * rt_vram_line_pct(line_pct, used, allowed);   // (the pct: ours, not #727's: the path-traced mode's line, 86 unless vramline says; vk_rt_casters.cpp)
     // (longshot) and on an integrated GPU no room in the blocks spares it: vram_compact::room_in_blocks
-    const bool room_in_blocks = !squeeze_always && vram_compact::room_in_blocks(used, allowed, block_free, integrated);
+    const bool room_in_blocks = !squeeze_always && vram_compact::room_in_blocks(used, allowed, rt_room_free(block_free, allowed), integrated);   // (the free space: ours, not #727's: roomrule=1 counts the image pools' alone, vk_rt_casters.cpp)
     // (nor while the textures' pool is down to its blocks made at the start, which VMA keeps: what this evicts would leave the
     // count as it is, the same ratchet, past the allowance too: there no eviction can bring the count down (#2711).
     // RX_VK_SQUEEZE_ALWAYS=1 squeezes there too)

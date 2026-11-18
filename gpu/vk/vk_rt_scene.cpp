@@ -540,7 +540,8 @@ struct State {
     uint64_t st_upgrade_already = 0;   // (ours, not #727's: lit cut-out draws whose geometry's notes were cut-outs already)
     uint64_t st_pane = 0, st_pane_had = 0, st_pane_late = 0, st_upgraded = 0, st_upgrade_misses = 0, tot_pane = 0, tot_pane_had = 0, tot_pane_late = 0, tot_upgraded = 0;
     std::unordered_set<uint64_t> cut_objects;           // (ours, not #727's: the object blocks of lit cut-out draws, kept across frames: a hull of a cut-out object shares one)
-    std::unordered_set<uint64_t> hull_told, cascade_told;
+    std::unordered_set<uint64_t> hull_told, cascade_told, lit_geos, hull_geos;   // (ours, not #727's: lit_geos: the geometries any lit draw drew; hull_geos: those left out, counted apart)
+    std::unordered_map<uint64_t, uint64_t> plain_first;   // (the frame the pre-pass first drew a geometry with a constant program)
     uint64_t st_hull = 0, tot_hull = 0, st_cas_cut = 0, tot_cas_cut = 0;   // (ours, not #727's: hulls left out; cascade mesh draws made blockers)
     uint64_t st_near_spared = 0, tot_near_spared = 0;   // (ours, not #727's: remembered casters within RX_VK_RT_KEEP_NEAR a memory rule would have taken, kept)
     uint64_t st_budget_orphans = 0, st_budget_referred = 0, tot_budget_referred = 0;   // (ours, not #727's: bottom levels freed for the budget: nothing refers to them / a kept copy or a draw does)
@@ -2905,6 +2906,7 @@ void begin_frame(State& S, uint64_t frame) {
     // (frames with no scene between: a loading screen, another area, whose models stand at the same coordinates)
     if (frame != S.frame + 1)
         S.remembered.clear(), S.skin_notes.clear(), S.gap_from = S.scene_frame, S.gap_at = frame, S.gap_stale = 0;
+    if (frame != S.frame + 1) S.lit_geos.clear(), S.plain_first.clear(), S.cut_objects.clear(), S.hull_geos.clear();   // (ours, not #727's: the hull rule's memory is an area's)
     if (frame != S.frame + 1) S.warp_frame = frame, S.warp_pending = true;   // (ours, not #727's: a loading screen is a warp, warp_free_pass)
     if (frame != S.frame + 1) inst::gap();   // (ours, not #727's: the remembered slots go, every row is written again)
     S.late.clear(), S.geos.clear(), S.note_head.clear(), S.note_next.clear(), S.cam_block = 0, S.cascade_blocks.clear();
@@ -3099,7 +3101,7 @@ bool hull_rule() {
 
 /// (ours, not #727's) A swaying draw's place: its program and its world translation to 1/8 m. The same banner has the same key whatever the order of the frame's draws, so its last capture is found again when it comes back, and a rest-shape copy is known to have a capture
 uint64_t cloth_cell(uint64_t program, const Geo& g, const float* m) {
-    static const bool env = env_int("RX_VK_RT_CLOTH_KEY", 0) != 0;
+    static const bool env = env_int("RX_VK_RT_CLOTH_KEY", 1) != 0;
     const int word = casters::clothkey_word();
     return cloth_keep::place_of(program, cloth_keep::shape_of(g.ibuf, g.count, g.base_vertex, g.itype), m, word >= 0 ? word != 0 : env);   // (clothkey=1: the index stream's shape too; 0, the default: the place and the pass alone, as when the tent stood while drawn)
 }
@@ -3672,7 +3674,10 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         const Stage* fs = nullptr;
         for (const Stage& st : p.stages)
             if (st.nvn_stage == 1) fs = &st;
-        plain = fs && fs->info.texture_descriptors.empty() && !fs->info.uses_demote_to_helper_invocation && !cutout;
+        plain = fs && fs->info.texture_descriptors.empty() && !fs->info.uses_demote_to_helper_invocation && !cutout && fs->info.loads.mask.none() && fs->info.constant_buffer_mask == 0;   // (a constant output: no texture, no discard, no attribute and no constant buffer read: a flat-coloured lit program reads colours, a pre-pass's does not)
+        if (scene && !cascade && !plain) {
+            if (S.lit_geos.size() < 400000) S.lit_geos.insert(GeoHash{}(n.g));
+        }
         if (cutout && n.object && S.cut_objects.size() < 200000) S.cut_objects.insert(n.object);
     }
     if (lit && cutout && !cascade && skinned(s) < 0) {   // (ours, not #727's: preupgrade=0|1, RX_VK_RT_PRE_UPGRADE (default on): a lit draw that cuts out gives its cut to the notes of its geometry the pre-pass made as solid (its program has no texture: 2da3572d6933bfd1 draws a constant)
@@ -4097,9 +4102,15 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             hf.plain = hf.opaque = true, hf.has_object = n.object != 0, hf.object_has_cutout = n.object && S.cut_objects.count(n.object);
             const auto gm = S.geo_material.find(GeoHash{}(n.g));
             hf.has_lit_slot = gm != S.geo_material.end() && gm->second.slot != 0;   // (the entry itself exists for every draw into the scene's colour, the pre-pass's too: the slot says a textured lit draw gave it a material)
+            hf.lit_drawn = S.lit_geos.count(GeoHash{}(n.g)) != 0;
+            {
+                const auto first = S.plain_first.emplace(GeoHash{}(n.g), frame);
+                hf.frames_seen = frame - first.first->second;
+            }
             const cut_rules::Hull verdict = cut_rules::hull_verdict(hf);
             const bool take = verdict == cut_rules::Hull::kHull && hull_rule();
-            if (verdict != cut_rules::Hull::kHasLitSlot && S.hull_told.size() < 24 && S.hull_told.insert(GeoHash{}(n.g)).second)
+            if (verdict == cut_rules::Hull::kHull && S.hull_geos.size() < 4000) S.hull_geos.insert(GeoHash{}(n.g));
+            if (verdict != cut_rules::Hull::kHasLitSlot && verdict != cut_rules::Hull::kLitDrawn && verdict != cut_rules::Hull::kTooYoung && S.hull_told.size() < 48 && (verdict == cut_rules::Hull::kHull || S.hull_told.size() < 16) && S.hull_told.insert(GeoHash{}(n.g)).second)
                 logf("vk: rt scene: a plain pre-pass draw with no textured lit draw of its geometry (candidate hull): geometry %016llx, %d triangles, program %016llx, object block %#llx: %s%s", static_cast<unsigned long long>(GeoHash{}(n.g)), n.g.count / 3, static_cast<unsigned long long>(n.program),
                      static_cast<unsigned long long>(n.object), cut_rules::hull_name(verdict), verdict == cut_rules::Hull::kHull && !take ? " (found, left in: hulls=0)" : "");
             if (take) {

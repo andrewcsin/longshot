@@ -35,6 +35,7 @@ int glassintake_word();
 int budgetkeep_word();
 int hulls_word();
 int clothkey_word();
+int roomrule_word();
 int cascut_word();
 int preupgrade_word();   // (-1 when not said)
 /// The live word keptgone=0|1: -1 when it was not said

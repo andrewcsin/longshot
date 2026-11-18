@@ -708,9 +708,9 @@ void read_log(State& k, uint64_t now) {
                 std::memcpy(&t, &w[2 + i * 2], sizeof t);
                 rt::SceneInstance si;
                 const uint32_t id = w[1 + i * 2] & 0xffffffu, met = w[1 + i * 2] >> 24;   // (the instance's number, and how often the ray met it: each is listed once)
-                char one[260];
+                char one[320];
                 if (rt::describe_scene_instance(id, &si))
-                    std::snprintf(one, sizeof one, " [#%u x%u, first at %.2f m, mask %#x, program %016llx, %u triangles, %s]", id, met, static_cast<double>(t), si.mask, static_cast<unsigned long long>(si.program), si.triangles, rt::describe_scene_instance_sources(id, true).c_str());
+                    std::snprintf(one, sizeof one, " [#%u x%u, first at %.2f m, mask %#x, program %016llx, geometry %016llx, %u triangles, %s]", id, met, static_cast<double>(t), si.mask, static_cast<unsigned long long>(si.program), static_cast<unsigned long long>(si.geometry), si.triangles, rt::describe_scene_instance_sources(id, true).c_str());
                 else
                     std::snprintf(one, sizeof one, " [#%u x%u, first at %.2f m, not known to the scene yet]", id, met, static_cast<double>(t));
                 s.sun_lines += one;

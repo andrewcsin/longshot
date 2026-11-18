@@ -6,7 +6,7 @@
 
 namespace mkwvk::rt::cut_rules {
 
-/// A hull: a plain pre-pass draw (its fragment stage writes a constant: no texture, no discard) of a geometry no textured lit draw ever drew, whose object block a lit cut-out draw uses too: the game's
+/// A hull: a plain pre-pass draw (its fragment stage writes a constant: no texture, no discard, no attribute and no constant buffer read) of a geometry no lit draw ever drew, for 30 frames at least, whose object block a lit cut-out draw uses too: the game's
 /// stand-in of a cut-out object (a canopy's cards drawn solid into the depth), not a surface any light falls on
 struct HullFacts {
     bool plain = false;            // (the draw's fragment stage has no texture and no discard)
@@ -14,19 +14,25 @@ struct HullFacts {
     bool has_object = false;       // (an object block was read)
     bool object_has_cutout = false;   // (a lit cut-out draw used the same object block)
     bool has_lit_slot = false;     // (a textured lit draw gave this geometry a material slot: a surface of the picture)
+    bool lit_drawn = false;        // (any lit draw of this geometry was seen, textured or not: a flat-coloured model is lit too)
+    uint64_t frames_seen = 0;      // (how long the pre-pass has drawn it: a model's lit draw comes after its pre-pass, and its slot a frame later)
 };
-enum class Hull : uint8_t { kHull, kNotPlain, kNotOpaque, kNoObject, kObjectHasNoCutout, kHasLitSlot, kReasons };
+constexpr uint64_t kHullMinFrames = 30;
+enum class Hull : uint8_t { kHull, kNotPlain, kNotOpaque, kNoObject, kObjectHasNoCutout, kHasLitSlot, kLitDrawn, kTooYoung, kReasons };
 inline Hull hull_verdict(const HullFacts& f) {
     if (!f.plain) return Hull::kNotPlain;
     if (!f.opaque) return Hull::kNotOpaque;
     if (f.has_lit_slot) return Hull::kHasLitSlot;
+    if (f.lit_drawn) return Hull::kLitDrawn;
     if (!f.has_object) return Hull::kNoObject;
     if (!f.object_has_cutout) return Hull::kObjectHasNoCutout;
+    if (f.frames_seen < kHullMinFrames) return Hull::kTooYoung;   // (its lit draw may not have come yet: the first frames of every model look like a hull)
     return Hull::kHull;
 }
 inline const char* hull_name(Hull h) {
     static const char* const n[] = {"a hull: left out of the rays (hulls=1)", "not plain: its fragment stage has a texture or a discard", "not opaque (a cut-out, skinned or terrain note)", "no object block read",
-                                    "its object block is used by no lit cut-out draw", "a textured lit draw gave its geometry a material slot: a surface of the picture"};
+                                    "its object block is used by no lit cut-out draw", "a textured lit draw gave its geometry a material slot: a surface of the picture",
+                                    "a lit draw of its geometry was seen (a flat-coloured model): a surface of the picture", "seen by the pre-pass for under 30 frames: its lit draw may not have come yet"};
     return n[static_cast<int>(h)];
 }
 

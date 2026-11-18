@@ -444,7 +444,11 @@ int64_t vk_sparse_chunks_alive();
 void vk_sparse_chunk_delta(int n);
 /// (ours, not #727's) vk_rt_casters.cpp: the textures' squeeze line in the path-traced mode (vramline=<pct>, RX_VK_RT_VRAM_LINE 86), and what the lower line took: passes, MB over it
 uint64_t rt_vram_line_pct(uint64_t base_pct, uint64_t used, uint64_t allowed);
-void rt_vram_line_stats(uint64_t* passes, uint64_t* excess_mb);   // (the image pools' blocks: what they hold, and their free ranges)
+void rt_vram_line_stats(uint64_t* passes, uint64_t* excess_mb);
+/// (ours, not #727's) vk_rt_casters.cpp: the free space the squeeze counts as room (roomrule=1: the image pools' alone), and how often it changed the answer; vk_vma.cpp: the image pools' free bytes
+uint64_t rt_room_free(uint64_t block_free, uint64_t allowed);
+void rt_room_stats(uint64_t* asked, uint64_t* changed);
+uint64_t vma_image_pools_free();   // (the image pools' blocks: what they hold, and their free ranges)
 PFN_vkGetInstanceProcAddr instance_proc();   // vk_main.cpp
 /// (longshot, the Insert menu's Bug report) The device the game runs on and its driver, as the issue form asks them: "NVIDIA
 /// GeForce RTX 4090, NVIDIA 580.95.05" (vk_main.cpp; the log has only the driver's packed number)

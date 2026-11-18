@@ -14,6 +14,7 @@ int main() {
         cr::HullFacts f;
         f.plain = f.opaque = f.has_object = true;
         f.object_has_cutout = true;
+        f.frames_seen = 100;
         CHECK("#6099 where its object block belongs to a lit cut-out draw is a hull", cr::hull_verdict(f) == cr::Hull::kHull);
         f.object_has_cutout = false;
         CHECK("#6099 where it does not is not", cr::hull_verdict(f) == cr::Hull::kObjectHasNoCutout);
@@ -28,7 +29,18 @@ int main() {
         // the bug of full5/full6 (zero hulls in two sessions): the geometry's material ENTRY exists for every draw into the scene's colour, the pre-pass's too, so "no entry" never held; the slot is what tells
         cr::HullFacts pre_only = wall;
         pre_only.has_lit_slot = false;
+        pre_only.frames_seen = 100;
         CHECK("a pre-pass-only geometry (an entry with slot 0) sharing a cut-out's object block is the hull", cr::hull_verdict(pre_only) == cr::Hull::kHull);
+    }
+    {   // the 1,626 of full7: a model's first frames look like a hull (its lit draw and its slot come after its pre-pass), and a flat-coloured model's slot stays 0 for good
+        cr::HullFacts f;
+        f.plain = f.opaque = f.has_object = f.object_has_cutout = true;
+        f.frames_seen = 5;
+        CHECK("a geometry the pre-pass drew for five frames is too young to be called a hull", cr::hull_verdict(f) == cr::Hull::kTooYoung);
+        f.frames_seen = 100;
+        CHECK("after 30 frames with no lit draw it is", cr::hull_verdict(f) == cr::Hull::kHull);
+        f.lit_drawn = true;
+        CHECK("a flat-coloured model (a lit draw, slot 0) is never a hull", cr::hull_verdict(f) == cr::Hull::kLitDrawn);
     }
     {
         cr::HullFacts f;

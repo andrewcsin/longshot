@@ -314,6 +314,16 @@ void memory_report(State& S) {
          (unsigned long long)(all >> 20), (unsigned long long)(have ? used >> 20 : 0), (unsigned long long)(have ? allowed >> 20 : 0), have ? 100.0 * (double)used / (double)allowed : 0.0, (unsigned long long)(S.blas_bytes >> 20),
          parts.empty() ? "nothing counted" : parts.c_str(), (unsigned long long)S.st_idle_freed_seen, (unsigned long long)(S.st_idle_bytes_seen >> 20), (unsigned long long)S.st_idle_spared, (unsigned long long)(S.st_idle_spared_bytes >> 20),
          S.vram_hot ? "over" : "under", 88.0, (unsigned long long)S.st_warp_freed, (unsigned long long)(S.st_warp_bytes >> 20));
+    {   // (ours, not #727's: the scene's own number by part, from the sizes it holds: the bottom levels of the draws it keeps, of the swaying and mesh draws it captures, each arena, the top level and the scratch; the rest is the instance buffers, the tables and what these sizes do not name)
+        uint64_t mesh_blas = 0, mesh_n = 0;
+        for (const auto& kv : S.meshes)
+            if (kv.second.b.as) mesh_blas += kv.second.b.bytes, mesh_n++;
+        const uint64_t named = S.blas_bytes + mesh_blas + S.arena_bytes + S.mesh_arena_bytes + S.omm_arena_bytes + S.omm_scratch_bytes + S.leaf_arena_bytes + S.xfb_bytes + S.pool_bytes + S.scratch_bytes + S.tlas_bytes + S.tlas_scratch;
+        logf("vk: rt memory: the scene's %llu MB by part: bottom levels of the kept draws %llu MB (%zu entries), of the %llu captured swaying and mesh draws %llu MB, the skinned draws' vertices %llu MB, the mesh arena %llu MB, the static shadow map's pool %llu MB, the transform-feedback arena %llu MB, the leaves' arena %llu MB, the cut-outs' arenas %llu MB, the build scratch %llu MB, the top level %llu MB, not named by these sizes %lld MB (the instance buffers, the tables)",
+             (unsigned long long)(kinds[0] >> 20), (unsigned long long)(S.blas_bytes >> 20), S.blas.size(), (unsigned long long)mesh_n, (unsigned long long)(mesh_blas >> 20), (unsigned long long)(S.arena_bytes >> 20), (unsigned long long)(S.mesh_arena_bytes >> 20), (unsigned long long)(S.pool_bytes >> 20),
+             (unsigned long long)(S.xfb_bytes >> 20), (unsigned long long)(S.leaf_arena_bytes >> 20), (unsigned long long)((S.omm_arena_bytes + S.omm_scratch_bytes) >> 20), (unsigned long long)(S.scratch_bytes >> 20), (unsigned long long)((S.tlas_bytes + S.tlas_scratch) >> 20),
+             static_cast<long long>((static_cast<int64_t>(kinds[0]) - static_cast<int64_t>(named)) >> 20));
+    }
     // (what holds the driver's number, by kind, from VMA's own counts and the image pools': the driver's count = the image pools' blocks + the buffers' blocks + what the driver holds outside VMA (pipelines' code, FSR's own memory, sparse texture chunks, its tables). Ours (above) is inside the buffers' and the pools')
     if (have) {
         const VmaSplit v = vma_memory_split();
@@ -333,6 +343,11 @@ void memory_report(State& S) {
         uint64_t passes = 0, excess = 0;
         rt_vram_line_stats(&passes, &excess);
         logf("vk: rt memory: the textures' squeeze line is the replay's %d %% of what the driver allows, lowered in this mode to RX_VK_RT_VRAM_LINE 86 %% (vramline=<pct>, 0 the replay's): %llu passes asked for by the lower line alone since the start, %llu MB over it in all", 97, (unsigned long long)passes, (unsigned long long)excess);
+    }
+    {
+        uint64_t asked = 0, changed = 0;
+        rt_room_stats(&asked, &changed);
+        logf("vk: rt memory: the squeeze's room test (roomrule=0|1, RX_VK_RT_ROOM_RULE, off): counted over the image pools' free space alone in %llu passes, which changed the answer (room, and not squeezed, by the replay's own count: our buffers' free space) %llu times", (unsigned long long)asked, (unsigned long long)changed);
     }
     S.st_idle_spared = S.st_idle_spared_bytes = 0;
 }
@@ -443,9 +458,9 @@ void inst_bound_report(State& S, uint64_t now) {
     logf("vk: rt scene: shadow casters (remembered copies) taken away since the start, by rule and its switch: too old %llu (RX_VK_RT_INST_AGE: the store's age bound, 9000 ticks; not RX_VK_RT_KEEP, which ages the bottom levels of no slot), over the cap %llu (the store's cap), for the bottom levels' budget %llu, for the video memory %llu (RX_VK_RT_VRAM_HIGH, 93 %%), for a table %llu; "
          "replaced by a level of detail %llu (keptswap, off unless 1 or 2); the game's replacement %llu (keptgone, off unless 1); the swaying cloth's copies %llu (cloth=0 keeps them: the draw is captured each frame instead); "
          "bottom levels nothing refers to freed, not casters: %llu idle (unused for RX_VK_RT_IDLE_KEEP 600 frames, idlekeep=<n>), %llu after a loading screen (warpfree), and built again after we freed them: %llu (%llu within 1800 frames: a thrash; since the last line %llu, %llu); "
-         "pre-pass hulls of cut-out objects left out of the rays %llu in all, %llu this line (hulls=0, RX_VK_RT_HULLS); cascade mesh draws whose cut was not baked made blockers %llu in all, %llu this line (cascut=0, RX_VK_RT_CASCADE_CUT); bottom levels a kept caster or a draw refers to freed for the bottom levels' budget (only past a quarter over it; budgetkeep=0, RX_VK_RT_BUDGET_KEEP): %llu in all, %llu this line, and %llu with nothing referring to them; camera jumps of 30 m with no loading screen: remembered models kept %llu times (%llu models; jumpclear=1 lets them go as before), cleared %llu times; unseen swaying draws placed from their last capture %llu this line (on by default, RX_VK_RT_CLOTH_KEEP 3600 frames; clothkeep=0 turns it off), and swaying draws with no capture of their own whose rest shape stayed %llu", (unsigned long long)S.tot_bound[0], (unsigned long long)S.tot_bound[1], (unsigned long long)S.tot_bound[2], (unsigned long long)S.tot_bound[3],
+         "pre-pass hulls of cut-out objects left out of the rays %llu placements in all (one a frame each), %llu this line, of %zu different geometries (hulls=0, RX_VK_RT_HULLS); cascade mesh draws whose cut was not baked made blockers %llu in all, %llu this line (cascut=0, RX_VK_RT_CASCADE_CUT); bottom levels a kept caster or a draw refers to freed for the bottom levels' budget (only past a quarter over it; budgetkeep=0, RX_VK_RT_BUDGET_KEEP): %llu in all, %llu this line, and %llu with nothing referring to them; camera jumps of 30 m with no loading screen: remembered models kept %llu times (%llu models; jumpclear=1 lets them go as before), cleared %llu times; unseen swaying draws placed from their last capture %llu this line (on by default, RX_VK_RT_CLOTH_KEEP 3600 frames; clothkeep=0 turns it off), and swaying draws with no capture of their own whose rest shape stayed %llu", (unsigned long long)S.tot_bound[0], (unsigned long long)S.tot_bound[1], (unsigned long long)S.tot_bound[2], (unsigned long long)S.tot_bound[3],
          (unsigned long long)S.tot_bound[4], (unsigned long long)S.tot_swap, (unsigned long long)S.tot_gone, (unsigned long long)S.tot_cloth_copies, (unsigned long long)S.st_idle_freed_seen, (unsigned long long)S.st_warp_freed, (unsigned long long)S.tot_thrash, (unsigned long long)S.tot_thrash_quick, (unsigned long long)S.st_thrash, (unsigned long long)S.st_thrash_quick,
-         (unsigned long long)S.tot_hull, (unsigned long long)S.st_hull, (unsigned long long)S.tot_cas_cut, (unsigned long long)S.st_cas_cut,
+         (unsigned long long)S.tot_hull, (unsigned long long)S.st_hull, S.hull_geos.size(), (unsigned long long)S.tot_cas_cut, (unsigned long long)S.st_cas_cut,
          (unsigned long long)S.tot_budget_referred, (unsigned long long)S.st_budget_referred, (unsigned long long)S.st_budget_orphans,
          (unsigned long long)S.st_jump_kept, (unsigned long long)S.tot_jump_kept, (unsigned long long)S.st_jump_cleared, (unsigned long long)S.st_cloth_kept, (unsigned long long)S.st_cloth_rest_kept);
     S.st_budget_referred = S.st_budget_orphans = S.st_hull = S.st_cas_cut = 0;

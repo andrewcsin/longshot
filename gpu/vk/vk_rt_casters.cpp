@@ -120,6 +120,7 @@ int glassintake_word() { return st().live.glassintake; }
 int budgetkeep_word() { return st().live.budgetkeep; }
 int hulls_word() { return st().live.hulls; }
 int clothkey_word() { return st().live.clothkey; }
+int roomrule_word() { return st().live.roomrule; }
 int cascut_word() { return st().live.cascut; }
 int preupgrade_word() { return st().live.preupgrade; }   // (read without the lock: an int written by poll once a frame)
 bool keptclass() { return st().live.keptclass; }   // (read without the lock: a bool written by poll once a frame)
@@ -150,8 +151,8 @@ bool poll(uint64_t presents) {
     int keepall = -1;
     kept::apply_text(now, S.live, &keepall);
     if (!kept::same(was, S.live))   // (every word of ours is confirmed: -1 is not said; the words belong in RX_VK_RT_PT_CTL's file, not in the scene's leave.ctl)
-        logf("vk: rt kept: the path mode's control file now says: keptclass=%d keepall=%d keptswap=%d keptgone=%d cloth=%d clothscan=%d clothkeep=%d warpfree=%d jumpclear=%d idlekeep=%d vramline=%d glassintake=%d preupgrade=%d budgetkeep=%d hulls=%d cascut=%d clothkey=%d (-1: not said, the environment's)", S.live.keptclass ? 1 : 0, S.live.keepall, S.live.keptswap,
-             S.live.keptgone, S.live.cloth, S.live.clothscan, S.live.clothkeep, S.live.warpfree, S.live.jumpclear, S.live.idlekeep, S.live.vramline, S.live.glassintake, S.live.preupgrade, S.live.budgetkeep, S.live.hulls, S.live.cascut, S.live.clothkey);
+        logf("vk: rt kept: the path mode's control file now says: keptclass=%d keepall=%d keptswap=%d keptgone=%d cloth=%d clothscan=%d clothkeep=%d warpfree=%d jumpclear=%d idlekeep=%d vramline=%d glassintake=%d preupgrade=%d budgetkeep=%d hulls=%d cascut=%d clothkey=%d roomrule=%d (-1: not said, the environment's)", S.live.keptclass ? 1 : 0, S.live.keepall, S.live.keptswap,
+             S.live.keptgone, S.live.cloth, S.live.clothscan, S.live.clothkeep, S.live.warpfree, S.live.jumpclear, S.live.idlekeep, S.live.vramline, S.live.glassintake, S.live.preupgrade, S.live.budgetkeep, S.live.hulls, S.live.cascut, S.live.clothkey, S.live.roomrule);
     if (keepall >= 0) S.keepall_pending = keepall;
     if (S.live.keptclass != before) logf("vk: rt kept: keptclass is now %d (a remembered model and a static shadow map caster of the camera's geometry carry their own camera class in the path-traced mode)", S.live.keptclass ? 1 : 0);
     return S.live.keptclass != before;
@@ -318,5 +319,33 @@ uint64_t rt_vram_line_pct(uint64_t base_pct, uint64_t used, uint64_t allowed) {
 }
 void rt_vram_line_stats(uint64_t* passes, uint64_t* excess_mb) {
     *passes = g_line_passes.load(), *excess_mb = g_line_excess_mb.load();
+}
+}  // namespace mkwvk
+
+namespace mkwvk {
+namespace {
+std::atomic<uint64_t> g_room_asked{0}, g_room_changed{0};
+}
+/// (ours, not #727's) The free space the textures' squeeze counts as room (vk_texture.cpp, one marked line): the replay waits to squeeze while VMA's blocks hold an eighth of what the driver allows free, because "new images take that space". In the path-traced mode most of that
+/// free space is in our buffers' blocks (the bottom levels', the arenas'), which no texture or target image can take: the Market's close, 11,669 of 12,938 MB, 1,822 MB free in the blocks, textures 3,423 MB against a budget of 2,840: "at the driver's limit, room in the blocks: not squeezed".
+/// roomrule=1 (RX_VK_RT_ROOM_RULE=1, default off) counts the image pools' free space alone. Counted: the passes asked and those where the answer changed
+uint64_t rt_room_free(uint64_t block_free, uint64_t allowed) {
+    static const bool rt_on = [] {
+        const char* e = getenv("RX_VK_RT");
+        return e && *e && atoi(e) != 0;
+    }();
+    static const bool env = [] {
+        const char* e = getenv("RX_VK_RT_ROOM_RULE");
+        return e && *e && atoi(e) != 0;
+    }();
+    const int word = rt::casters::roomrule_word();
+    if (!rt_on || !(word >= 0 ? word != 0 : env)) return block_free;
+    g_room_asked++;
+    const uint64_t images = vma_image_pools_free();
+    if (block_free >= allowed / 8 && images < allowed / 8) g_room_changed++;
+    return std::min(block_free, images);
+}
+void rt_room_stats(uint64_t* asked, uint64_t* changed) {
+    *asked = g_room_asked.load(), *changed = g_room_changed.load();
 }
 }  // namespace mkwvk

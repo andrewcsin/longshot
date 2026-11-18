@@ -91,6 +91,16 @@ int main() {
         ck::select_kept(t.list(), issued, 102 + 3601, 3600, standing);
         CHECK("past the keeping's time nothing stands", standing.empty());
     }
+    // 2b. the swap case of full7 (play-1118-175536 by place: 945, then 2,266 piece swaps under one key a line; play-1118-182305 with clothkey=1: 0): a camera that turns draws the pieces in another order every frame.
+    // By place the entry of the second piece of a frame is another piece's the next: swaps. By shape the entries never trade
+    for (const bool by_shape : {true, false}) {
+        Table t;
+        const std::vector<std::vector<int>> turns = {{0, 1, 2, 3}, {3, 2, 1, 0}, {1, 3}, {2}, {0, 1, 2, 3}, {3, 0}, {1, 2, 3}};
+        uint64_t frame = 200;
+        for (const auto& drawn : turns) t.frame(drawn, frame++, by_shape);
+        if (by_shape) CHECK("by shape a turning camera swaps nothing", t.swaps == 0);
+        else CHECK("by place a turning camera swaps pieces under one key", t.swaps >= 4);
+    }
     // 3. mesh slots: a session draws thousands of distinct cloth pieces (every tree far LOD of the Hyrule Field, the banners of three more areas), 52 of them a frame, 1024 slots. Without giving slots back the
     // Market's new pieces find none (the run before: 52 taken, 41 in the top level); with the pool and the longest-unseen entry giving up its slot every capture has one
     {

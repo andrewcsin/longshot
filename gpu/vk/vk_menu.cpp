@@ -3548,8 +3548,8 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     c.d->AddLine(ImVec2(x0, std::floor(by + 3 * s) + 0.5f), ImVec2(x1, std::floor(by + 3 * s) + 0.5f), ui::rgba(255, 255, 255, 40), std::max(1.0f, s));
     by += 6 * s;
     const ImU32 red = ui::rgba(240, 100, 85);
-    cell(0, 0, false, "Shaders built (4 s)", fps_built_text, strcmp(fps_built_text, "0") ? red : dim);
-    cell(1, 0, false, "Draws left out (4 s)", fps_left_text, strcmp(fps_left_text, "0") ? red : dim);
+    cell(0, 0, false, "Shaders built", fps_built_text, strcmp(fps_built_text, "0") ? red : dim);
+    cell(1, 0, false, "Draws left out", fps_left_text, strcmp(fps_left_text, "0") ? red : dim);
     by += lh;
     if (level < fs::kDev || !dev_shown) return;
     // (Dev: the renderer's own numbers, for debugging; those the details page leaves on)

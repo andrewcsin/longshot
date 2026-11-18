@@ -774,9 +774,9 @@ void note_surface_value(State& S, rt_emitters::Emitter& e, const rt_emitters::Pa
 }
 
 /// A lit draw that glows by its own words with nothing per pixel: a pane, or a closed glowing object (a lantern's glass)
-/// The bound of an opaque glass pane's radiance for the cells' ranking (the range its light is listed to): one unit, the order of the sky's; the value the sampler uses is the sun and the sky arriving on the pane's far face,
+/// The bound of an opaque glass pane's radiance for the cells' ranking (the range its light is listed to): eight units, the order of the sun's and the sky's in the game's colour (the sky dome writes 0.25 1.44 4.63, a sunlit wall is several); the value the sampler uses is the sun and the sky arriving on the pane's far face,
 /// found on the GPU every frame, and nothing of this number is in it
-constexpr float kGlassBound = 1.0f;
+constexpr float kGlassBound = 8.0f;
 
 void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const View& v, bool make_lights) {
     emit::Lit lit;
@@ -839,10 +839,14 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         rt_emitters::PaneDraw pd = shape;
         std::memcpy(pd.rgb, lit.rgb, sizeof pd.rgb);
         pd.textured = lit.assumed_textures > 0, pd.view = window;
+        if (glass_pane && (pd.surface.area > rt_emitters::kGlassPaneAreaMax || pd.surface.tris > rt_emitters::kGlassPaneTrisMax)) {   // (not a pane: a wall's face or a model's surface)
+            S.table.add(p.key, "glass", rt_emitters::kShapeLarge), S.stats.verdicts[rt_emitters::kShapeLarge]++;
+            continue;
+        }
         rt_emitters::Emitter e;
         const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
         if (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim) note_surface_value(S, e, pd, lit.cls, verdict == rt_emitters::kTaken);
-        if (glass_pane && verdict == rt_emitters::kTaken) e.colour[0] = e.colour[1] = e.colour[2] = 0.0f, e.record[0] = e.record[1] = e.record[2] = 0.0f, t_window.glass_pane = true;   // (no stand-in light: the pane is the emissive list's alone; no emission record of its own either)
+        if (glass_pane && verdict == rt_emitters::kTaken) e.colour[0] = e.colour[1] = e.colour[2] = 0.0f, t_window.glass_pane = true;   // (no stand-in light: the pane is the emissive list's alone; its `record` is the ranking bound alone: the cells list it as far as that reaches, the slot has no record and the shader decides)
         if (!glass_pane && e.kind == rt_emitters::kWindow && (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim)) {
             glass::note_program(p.key);   // (the program draws windows, lit or by day not: vk_rt_glass.h)
             // (this draw's window state for the path mode's emission record: on while the same rule that makes it a light says so, the folded colour its upper bound, the most planar pane's flatness)

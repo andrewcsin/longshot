@@ -113,6 +113,8 @@ constexpr float kParticleSpread = 1.5f;     // (metres: the live particles of a 
 constexpr float kFairyReach = 0.5f;         // (metres: a particle system whose place is this near a game lamp of the fairy's type is Navi's)
 constexpr uint64_t kFlameGrace = 3;         // (frames a flame's draw may be missing before its light starts to fade: a draw skipped for a frame or two (a partly culled torch, a particle system's burst) must not blink it)
 constexpr uint64_t kFlameFade = 6;          // (frames it then fades over before it is let go: a flame whose draw stopped (a stick burned out) is gone 9 frames after its last draw, about 0.2 s at 43 fps)
+constexpr float kGlassPaneAreaMax = 6.0f;    // (square metres: an island of an opaque glass pane (glasspanes=) larger than this is a wall's face or a floor, not a pane: a window of the temple is about 1 x 2 m)
+constexpr uint32_t kGlassPaneTrisMax = 16;   // (triangles: a pane is a quad or a few; an island of more is a surface of a model)
 constexpr uint32_t kHoldAbsent = 30;       // (frames a held flame's place is in view with no draw of it before it is let go: about 0.7 s at 43 fps: the flame is out, or gone)
 constexpr float kFlameConfirm = 1.0f;       // (metres: a game lamp this near a flame CONFIRMS it stands where it was seen (a wall torch has one): it is kept while its draw is out of view, never made a light of; a lamp is no light here)
 constexpr float kParticleSizeDefault = 0.2f;   // (metres: the flame's radius when the records give no size)

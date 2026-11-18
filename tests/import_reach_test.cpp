@@ -46,8 +46,9 @@ static int64_t import_now_ms() { return 1000; }
 struct Allocation { uint64_t lo, hi; VkDeviceMemory memory; bool live; };
 static std::vector<Allocation> allocations;
 static unsigned overlapping_imports;   // (imports made while a live one already held some of the same bytes)
-static uint64_t next_handle = 1;
+static uint64_t next_handle = 1, reject_lo, reject_hi;
 static bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
+    if (lo == reject_lo && hi == reject_hi) return false;
     for (const Allocation& a : allocations)
         if (a.live && a.lo < hi && lo < a.hi) ++overlapping_imports;
     p.lo = lo, p.hi = hi;
@@ -165,6 +166,15 @@ static void run(const char* only) {
         Pool* both = pool_lookup(edge - 128, 256);
         check(both && both->lo == base && both->hi == edge + chunk_bytes && imported.size() == 1,
               "a binding that actually crosses the edge must still merge both imports");
+        reset();
+        guest_pools = {{edge - chunk_bytes, edge + chunk_bytes}};
+        put(base, edge);
+        span_bytes = 64 * MiB;
+        reject_lo = edge; reject_hi = edge + chunk_bytes;
+        Pool* fallback = pool_lookup(edge + 4096, 128);
+        check(fallback && fallback->lo == base && fallback->hi == reject_hi,
+              "driver rejection of the narrow import must retry the distinct wider range");
+        reject_lo = reject_hi = 0;
         reach_counts_the_table();
     }
     if (want("lookup")) {   // A lookup in A's range 2 GiB past C: the scan must not stop at C and import the same bytes again. (pool_lookup itself:

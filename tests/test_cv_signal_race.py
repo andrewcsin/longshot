@@ -71,6 +71,7 @@ typedef unsigned DWORD;
 static void AcquireSRWLockExclusive(SRWLOCK *l) { pthread_mutex_lock(l); }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { pthread_mutex_unlock(l); }
 static void WakeConditionVariable(CONDITION_VARIABLE *cv) { pthread_cond_signal(cv); }
+static void WakeAllConditionVariable(CONDITION_VARIABLE *cv) { pthread_cond_broadcast(cv); }
 static int64_t hos_now_ns(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);

@@ -61,6 +61,7 @@ static int locks, wakes;
 static void AcquireSRWLockExclusive(SRWLOCK *l) { CHECK(!l->held); l->held = 1; locks++; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { CHECK(l->held); l->held = 0; }
 static void WakeConditionVariable(CONDITION_VARIABLE *cv) { (void)cv; wakes++; }
+static void WakeAllConditionVariable(CONDITION_VARIABLE *cv) { (void)cv; }   /* (cv_leave's, for an earlier life's waiter) */
 typedef struct Obj {
     uint64_t key;
     SRWLOCK lk;

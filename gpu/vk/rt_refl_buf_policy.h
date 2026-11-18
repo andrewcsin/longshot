@@ -243,6 +243,7 @@ inline std::string programs_line(const std::vector<uint64_t>& keys, const Counts
 /// What a frame's draws were (counted on the recording thread: the lit draws of programs the buffer way patched)
 struct Draws {
     uint32_t opaque = 0, opaque_depth_write = 0, blended = 0, water = 0, other_target = 0;
+    uint32_t mode_covered = 0, water_kind = 0, blended_left = 0;   // (ours: lit draws left out of the requests because the path-traced mode lights their pixels (guided, opaque): its own specular ray is theirs; the draws of the water's kind by the rule)
 };
 
 /// `vk: rt refl buffer: way buffer, trace <full|half> (<w>x<h>); draws a frame: ...; sampled frame <n>: ...`

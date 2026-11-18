@@ -282,6 +282,8 @@ def main():
          "the game's small scene is never the view (the guides' images follow the main scene alone), and the status counts the guide image sets made by size")
     need('value("layerguides")' in policy and "bool layer_guides = true;" in policy and "cls == 1u && path::layer_guides() ? k.set_real" in read(VK / "vk_rt_guides.cpp") and "guides_layer_real" in host and "surface layers (class 1) that stored into the real guides" in policy,
          "a class-1 surface layer stores into the real guides (layerguides, default on), counted in the status")
+    need("if (path::reflection_skipped(s, p, at)) {" in read(VK / "vk_rt_refl_buf.cpp") and "mode_covered" in read(VK / "rt_refl_buf_policy.h") and "the requests' sources" in read(VK / "vk_rt_refl_buf.cpp") and "if (blended && !water && !rt::water_variant(p)) {" in read(VK / "vk_rt_refl_buf.cpp"),
+         "the reflection buffer stores no request for an opaque draw the path-traced mode lights, and the status counts the requests' sources")
     # 6. documented
     doc = read(ROOT / "docs" / "ray-tracing.md")
     for word in ("## Path-traced mode", "RX_VK_RT_PT", "RX_VK_RT_PT_CTL", "vk: rt path:", "rt_pt_build.sh", "probe", "calibration", "the environment cube", "the fog"):

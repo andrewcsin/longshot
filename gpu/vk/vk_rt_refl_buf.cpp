@@ -33,6 +33,7 @@
 #include "rt_refl_spirv.h"
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
 #include "vk_rt_bindless.h"   // (the game's textures a hit's colour is made of)
+#include "vk_rt_path.h"      // (ours: the path-traced mode's skip of the draws it lights)
 #include "vk_rt_hitrec.h"     // (the records and the residuals: RX_VK_RT_HIT=1)
 #include "vk_rt_show.h"       // (LampRules: the shadow rays of the lights at a hit are the Lamps picture's)
 #include "vk_shader.h"
@@ -440,6 +441,7 @@ void read_counts(State& k, uint64_t now) {
     std::memcpy(k.counts.w, k.counters_at, sizeof k.counts.w);
     std::memcpy(k.counts.slot, k.counters_at + pol::kSlotAt * 4, sizeof k.counts.slot);
     logf("%s", pol::status_line(size_step(), k.width, k.height, k.last_draws, k.sample_frame, static_cast<uint64_t>(k.width) * k.height, k.counts, k.traced_when_counted, k.live.vector_deg, k.hit_traced_when_counted).c_str());
+    logf("vk: rt refl buffer: the requests' sources, lit draws a frame into the scene: %u opaque and %u opaque writing depth (those the mode covers are left out below), %u blended, %u of the water programs by the old list and %u of the water's kind by the rule; %u opaque draws stored no request because the path-traced mode lights them (reflskip), %u blended draws of other programs than the water's kept the game's lookup", k.last_draws.opaque, k.last_draws.opaque_depth_write, k.last_draws.blended, k.last_draws.water, k.last_draws.water_kind, k.last_draws.mode_covered, k.last_draws.blended_left);
     logf("%s", pol::programs_line(k.counted_keys, k.counts).c_str());
 }
 
@@ -669,6 +671,17 @@ void after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const 
     else if (dw) k.draws.opaque_depth_write++;
     else k.draws.opaque++;
     if (water) k.draws.water++;
+    if (rt::water_variant(p)) k.draws.water_kind++;
+    // (ours, not #727's: with the path-traced mode on and shown, an opaque lit draw whose pixels the mode lights (it stores guides) stores no request: the mode traces its own specular ray for the smooth surfaces, and the pass was 10.5 ms of a 32 ms frame in the Deku Tree with no water in view; the water, glass and any blended or unguided lit draw still store theirs (reflskip=0 puts every request back))
+    if (path::reflection_skipped(s, p, at)) {
+        k.draws.mode_covered++;
+        return;
+    }
+    // (ours, not #727's: a blended lit draw that is not the water's kind (a character's eye layer, a decal, a particle) keeps the game's own lookup: its colour is an iris or a texture over a face, and the traced reflection of what stands a hand away (the face's own skin) replaced it: Link's eyes were flat skin-coloured ovals in the Deku Tree with the buffer way on, 2026-11-18)
+    if (blended && !water && !rt::water_variant(p)) {
+        k.draws.blended_left++;
+        return;
+    }
     if (!f.prepared || !sized) return;
     if (!k.ready) return;
     if (!k.began) begin_frame(cmd, k, f, now);

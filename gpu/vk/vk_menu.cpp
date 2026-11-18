@@ -4533,16 +4533,27 @@ void menu_tick() {
     }
     std::vector<uint32_t> scripted;   // (longshot: RX_VK_MENU_SCRIPT's typing, for the text field or the console that has the keyboard)
     bool script_shift = false, script_ctrl = false;   // (the scripted Shift+Tab and Ctrl+L)
+    uint32_t script_pad = 0;   // (the scripted pad inputs the console takes: PADS PADE PADW PADN, PADUP, PADDOWN, PADLB, PADRB)
     {   // RX_VK_MENU_SCRIPT (test runs, which never have the focus): timed menu keys, "<seconds>:<INS|UP|DOWN|LEFT|RIGHT|ESC|ENTER|TABL|TABR>,...";
         // and the gamepad's face buttons by position, PADS PADE PADW PADN (bottom, right, left, top), as a controller's press.
         // (longshot) TYPE:<text> types the text up to the next comma, as the keyboard would; while a text field has the
         // keyboard ENTER, ESC, LEFT, RIGHT, HOME, END, BACK (Backspace) and DEL are its keys, and the pad's confirm and back too
         static const char* next = getenv("RX_VK_MENU_SCRIPT");
-        static const int64_t start = prof_now();
+        // (RX_VK_MENU_SCRIPT_GO=<file>: the script's clock starts when that file is there, so a run can reach the game's play first)
+        static int64_t start = 0;
+        if (!start) {
+            static const char* go = getenv("RX_VK_MENU_SCRIPT_GO");
+#ifndef _WIN32
+            struct stat sb;
+            if (!go || stat(go, &sb) == 0) start = prof_now();
+#else
+            start = prof_now();
+#endif
+        }
         double at;
         char key[8];
         int n = 0;
-        if (next && sscanf(next, "%lf:%7[A-Z]%n", &at, key, &n) == 2 && (prof_now() - start) / 1e9 >= at) {
+        if (start && next && sscanf(next, "%lf:%7[A-Z]%n", &at, key, &n) == 2 && (prof_now() - start) / 1e9 >= at) {
             static const char* names[] = {"INS", "UP", "DOWN", "LEFT", "RIGHT", "ESC", "", "ENTER", "", "", "TABL", "TABR"};
             static const struct { const char* name; int vk; } edit_keys[] = {
                 {"ENTER", VK_RETURN}, {"ESC", VK_ESCAPE}, {"LEFT", VK_LEFT}, {"RIGHT", VK_RIGHT}, {"HOME", VK_HOME},
@@ -4570,6 +4581,13 @@ void menu_tick() {
                         scripted.push_back(HOS_TEXT_KEY | (uint32_t)(p == pad_confirm ? VK_RETURN : VK_ESCAPE));
                     pad_last = true;
                 }
+            if (console::captures_input()) {   // (the console's picker: the same names by position, and the D-pad and the shoulders)
+                static const struct { const char* name; int input; } console_pad[] = {
+                    {"PADS", HOS_PAD_SOUTH}, {"PADE", HOS_PAD_EAST}, {"PADW", HOS_PAD_WEST}, {"PADN", HOS_PAD_NORTH},
+                    {"PADUP", HOS_PAD_UP}, {"PADDOWN", HOS_PAD_DOWN}, {"PADLB", HOS_PAD_LSHOULDER}, {"PADRB", HOS_PAD_RSHOULDER}};
+                for (const auto& k : console_pad)
+                    if (!strcmp(key, k.name)) script_pad |= 1u << k.input, pad_last = true;
+            }
             next = next[n] == ',' ? next + n + 1 : nullptr;
         }
     }
@@ -4623,7 +4641,7 @@ void menu_tick() {
         std::vector<uint32_t> console_typed(typed, typed + typed_n);
         console_typed.insert(console_typed.end(), scripted.begin(), scripted.end());
         in.typed = console_typed.data(), in.typed_n = (int)console_typed.size();
-        in.pad_press = pad_press, in.pad_confirm = pad_confirm, in.pad_back = pad_back, in.pad_last = pad_last;
+        in.pad_press = pad_press | script_pad, in.pad_confirm = pad_confirm, in.pad_back = pad_back, in.pad_last = pad_last;
         if (can_bind()) in.pad_x = host->binding(HOS_BIND_PAD, HOS_SW_X, 0), in.pad_y = host->binding(HOS_BIND_PAD, HOS_SW_Y, 0);
         in.mouse = mouse, in.x = console_x, in.y = console_y, in.pressed = ptr.pressed, in.wheel = ptr.wheel;
         static const std::string history = console_history_path();

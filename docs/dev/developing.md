@@ -289,6 +289,7 @@ start. The newest 15 are kept. A helper then shows the [crash window](reference/
 | `HOS_INPUT_FRAME_CLOCK=1` | The script's time runs at 60 game frames a second instead of the wall clock |
 | `HOS_INPUT_EXCLUSIVE=1` | The script alone drives the game until 5 s after its last press |
 | `RX_VK_MENU_SCRIPT=<s>:<key>,...` | Timed Insert-menu keys: `INS UP DOWN LEFT RIGHT ESC ENTER TABL TABR PADS PADE PADW PADN`, `TYPE:<text>`, and in a text field `HOME END BACK DEL`. For the Debug tools console (Debug tools on): `CONSOLE` opens and closes it, `TAB`, `SHTAB` (Shift+Tab), `PGUP`, `PGDN` and `CTRLL` (Ctrl+L), and while it is open `TYPE:<line>` and the editing keys above reach its line. In a headless run of shots of every present (`RX_VK_SHOT_GO`'s file there) the console's clock moves 1/60 s a tick, so a picture of a frame is the same in every run |
+| `RX_VK_MENU_SCRIPT_GO=<file>` | The menu script's seconds count from the moment that file exists, not from the first frame, so a run can reach the game's play first and a test can start the script then. While the Debug tools console is open the script also takes `PADS`, `PADE`, `PADW`, `PADN` (as the pad's face inputs by position), `PADUP`, `PADDOWN`, `PADLB` and `PADRB` (the D-pad's up and down, the shoulders), which put the console in its controller mode |
 | `RX_VK_UI_PROMPTS=pad` or `keys` | The menu's button prompts for a pad or keys (screenshots) |
 
 Presses are `<seconds>:<button>[+<button>...][/<ms>]`, comma-separated: `2:A,5.5:LUP/1500,9:ZL+R`. Buttons:

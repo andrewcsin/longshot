@@ -323,8 +323,8 @@ def main():
     unsafe = locked_regions_unsafe(source)
     if unsafe:
         raise SystemExit("FAIL: waits for a virtual core while holding a lock WaitAny's scan takes: " + ", ".join(unsafe))
-    for what, old, new in (("a checkpoint in event_signal holding e->lk", "        AcquireSRWLockExclusive(&e->lk);\n        if (e->autoclear)",
-                            "        AcquireSRWLockExclusive(&e->lk);\n        hos_vcore_checkpoint();\n        if (e->autoclear)"),
+    for what, old, new in (("a checkpoint in event_signal holding e->lk", "        if (__atomic_load_n(&e->mwait, __ATOMIC_RELAXED) == 1) WakeConditionVariable",
+                            "        hos_vcore_checkpoint();\n        if (__atomic_load_n(&e->mwait, __ATOMIC_RELAXED) == 1) WakeConditionVariable"),
                            ("an obj() lookup under table_lock", "static Obj *obj_lookup(uint64_t key, int kind) {",
                             "static Obj *obj_lookup(uint64_t key, int kind) { AcquireSRWLockShared(&table_lock); obj(1, 2); ReleaseSRWLockShared(&table_lock);")):
         if old not in source:

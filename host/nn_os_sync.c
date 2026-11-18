@@ -713,7 +713,10 @@ static void event_signal(Obj *e) {
         /* Register then recheck under lk pairs with publish then check mwait.
            Taking lk orders a notification after the waiter's atomic unlock and sleep. */
         AcquireSRWLockExclusive(&e->lk);
-        if (e->autoclear) WakeConditionVariable(&e->cv);
+        /* hos_cv_sleep reacquires a guest core before checking readiness. If
+           several workers wait, the host may pick one pinned to a busy core.
+           Let the eligible workers compete; the auto-clear CAS awards one. */
+        if (__atomic_load_n(&e->mwait, __ATOMIC_RELAXED) == 1) WakeConditionVariable(&e->cv);
         else WakeAllConditionVariable(&e->cv);
         ReleaseSRWLockExclusive(&e->lk);
     }

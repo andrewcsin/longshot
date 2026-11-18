@@ -19,6 +19,8 @@ WANT = {
     "licenses/zstd/PROVENANCE.md": "third_party/zstd/PROVENANCE.md",
     "licenses/libertinus/OFL.txt": "third_party/fonts/libertinus/OFL.txt",
     "licenses/libertinus/PROVENANCE.md": "third_party/fonts/PROVENANCE.md",
+    "licenses/libertinus-mono/OFL.txt": "third_party/libertinus-mono/OFL.txt",
+    "licenses/libertinus-mono/PROVENANCE.md": "third_party/libertinus-mono/PROVENANCE.md",
     "licenses/fidelityfx/LICENSE.md": "third_party/fidelityfx/LICENSE.md",
     "licenses/fidelityfx/PROVENANCE.md": "third_party/fidelityfx/PROVENANCE.md",
     "licenses/fidelityfx-sdk/LICENSE.txt": "third_party/fidelityfx-sdk/LICENSE.txt",
@@ -54,7 +56,7 @@ class AppImageLicences(unittest.TestCase):
         # (every third_party folder the Vulkan back end compiles in, from nx2/build.py, has its licence shipped)
         build = (ROOT / "nx2/build.py").read_text(encoding="utf-8") + (ROOT / "nx2/ui_fonts.py").read_text(encoding="utf-8")
         for part, licence in (("imgui", "licenses/imgui/"), ("zstd", "licenses/zstd/"), ("fonts", "licenses/libertinus/"),
-                              ("fidelityfx", "licenses/fidelityfx/")):
+                              ("libertinus-mono", "licenses/libertinus-mono/"), ("fidelityfx", "licenses/fidelityfx/")):
             if '"third_party", "%s"' % part in build:
                 self.assertTrue(any(k.startswith(licence) for k in WANT), part)
         # (and AMD's FidelityFX SDK: its shaders are compiled into the SPIR-V headers under gpu/vk/shaders, which the image

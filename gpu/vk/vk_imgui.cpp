@@ -26,8 +26,8 @@
 #endif
 
 // (nx2/ui_fonts.py: the bundled fonts)
-extern const unsigned longshot_font_body_size, longshot_font_strong_size, longshot_font_heading_size;
-extern const unsigned char longshot_font_body[], longshot_font_strong[], longshot_font_heading[];
+extern const unsigned longshot_font_body_size, longshot_font_strong_size, longshot_font_heading_size, longshot_font_mono_size;
+extern const unsigned char longshot_font_body[], longshot_font_strong[], longshot_font_heading[], longshot_font_mono[];
 
 namespace mkwvk::ui {
 namespace {
@@ -91,7 +91,10 @@ void load_fonts() {
         heading = bundled_font(longshot_font_heading, longshot_font_heading_size, "Libertinus Serif Semibold");
         logf("vk: ui: the bundled font (Libertinus): the game's files have no menu font");
     }
-    fonts_ = {body, strong, heading};
+    // (the developer console's monospace face: always the bundled one, whatever font the menu has; Latin letters only, as the
+    // console's text is printable ASCII)
+    ImFont* mono = bundled_font(longshot_font_mono, longshot_font_mono_size, "Libertinus Mono");
+    fonts_ = {body, strong, heading, mono};
 }
 
 // ---- the letters of the menu's language that the fonts above lack: other fonts merged into them ----

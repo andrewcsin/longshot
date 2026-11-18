@@ -45,10 +45,12 @@ typedef struct Obj {
     uint64_t gen;
     /* (EvilOOT) Horizon's handoff: mutex: condition variable waiters a signal has woken that the mutex is owed to;
        condvar: its waiters, those a signal has given the mutex to and not yet out, the mutex they wait with
-       (cv_mixed: waiters with more than one: no handoff) */
+       (cv_mixed: waiters with more than one: no handoff); each owed mutex with the generation its signal was made at
+       (cv_owed_gen: only a waiter that came in at that generation or before, one the signal woke, may take it) */
     int reserved;
     int cv_waiting, cv_in, cv_owed, cv_mixed;   /* (cv_waiting: counted before cv->lk, read by Signal without it; cv_in: under cv->lk) */
     struct Obj *cv_mutex, *cv_owed_mutex[8];
+    uint64_t cv_owed_gen[8];
     /* multi-wait holder: its event; multi-wait: linked holders */
     uint64_t event;
     struct Obj **links;
@@ -485,20 +487,34 @@ static void cv_enter(Obj *cv, Obj *m) {
     cv->cv_mutex = m;
     cv->cv_in++;
 }
-/* a waiter out (cv->lk held): whether a signal reserved its mutex m for it. A reservation made on another mutex (a
-   waiter with a different one came in after the signal) is given back: never left owed to nobody */
-static int cv_leave(Obj *cv, Obj *m) {
+/* a waiter out (cv->lk held), gen the generation it came in at: whether a signal reserved its mutex m for it.
+   A reservation belongs to the waiters that were in when it was made (its generation or later: gen moves right after
+   cv_reserve, under the same lock). A waiter that came in after it, as one that broadcasts and then waits with a zero
+   timeout while still holding the mutex, never takes it: it was not woken by that signal, and taking it would let it
+   relock ahead of the waiter the mutex is owed to. Of the reservations it may take, the oldest: a waiter that came
+   in later can take only newer ones, so each reservation is left to a waiter that can still take it (every waiter in
+   when it was made has woken and will come out). A reservation made on another mutex is given back: never left owed
+   to nobody (all the waiters a reservation is made for wait with one mutex: cv_mixed) */
+static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {
     cv->cv_in--;
     __atomic_sub_fetch(&cv->cv_waiting, 1, __ATOMIC_SEQ_CST);   /* (counted in by cv_count_in) */
-    if (cv->cv_owed <= 0) return 0;
-    Obj *r = cv->cv_owed_mutex[--cv->cv_owed];
+    int k = -1;
+    for (int i = 0; i < cv->cv_owed; i++)
+        if (cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k])) k = i;
+    if (k < 0) return 0;
+    Obj *r = cv->cv_owed_mutex[k];
+    cv->cv_owed--;
+    cv->cv_owed_mutex[k] = cv->cv_owed_mutex[cv->cv_owed];
+    cv->cv_owed_gen[k] = cv->cv_owed_gen[cv->cv_owed];
     if (r == m) return 1;
     __atomic_sub_fetch(&r->reserved, 1, __ATOMIC_SEQ_CST);
     return 0;
 }
-/* a signal (cv->lk held): the mutex reserved for the waiter it wakes */
+/* a signal (cv->lk held, before it moves gen): the mutex reserved for a waiter it wakes. At most one per waiter in:
+   every waiter in came in at this generation or before, so each reservation has a waiter that may take it */
 static void cv_reserve(Obj *cv) {
     if (!handoff_on() || cv->cv_mixed || !cv->cv_mutex || cv->cv_in <= cv->cv_owed || cv->cv_owed >= 8) return;
+    cv->cv_owed_gen[cv->cv_owed] = cv->gen;
     cv->cv_owed_mutex[cv->cv_owed++] = cv->cv_mutex;
     __atomic_add_fetch(&cv->cv_mutex->reserved, 1, __ATOMIC_SEQ_CST);
 }
@@ -656,7 +672,7 @@ HLE(_ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE) {
    sleeps on, so its waiters slept on until some Signal (the movie framework's reply and buffer queues, NVIDIA's OS layer:
    untimed waits). Horizon moves all the waiters onto the mutex, so each is owed it, as a Signal's one is (cv_reserve: one mutex for all of them, at most 8 owed).
    (cv_in, not cv_waiting: a waiter counted in by cv_count_in but not yet in cv_enter is owed nothing; it reads the new
-   generation and does not sleep) */
+   generation and does not sleep. A waiter that comes in after the broadcast takes none of them: cv_leave) */
 HLE(_ZN2nn2os26BroadcastConditionVariableEPNS0_21ConditionVariableTypeE) {
     Obj *cv = obj(ARG(0), K_COND);
     if (watched_cv(ARG(0))) watch_log("broadcast", watch_mutex(), ARG(0), c, NULL);
@@ -689,7 +705,7 @@ HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTyp
 #endif
     HOS_CHAIN(HOS_CHAIN_WAIT, cv->key);
     while (cv->gen == gen) hos_cv_sleep(&cv->cv, &cv->lk, INFINITE);
-    const int owed = cv_leave(cv, m);
+    const int owed = cv_leave(cv, m, gen);
     ReleaseSRWLockExclusive(&cv->lk);
 #ifdef TRACY_ENABLE
     HT_ZONE_END(tz);
@@ -1422,7 +1438,7 @@ HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9Mut
     while (cv->gen == gen) {
         if (!wait_until(cv, deadline) || hos_now_ns() >= deadline) { signaled = cv->gen != gen; break; }
     }
-    const int owed = cv_leave(cv, m);
+    const int owed = cv_leave(cv, m, gen);
     ReleaseSRWLockExclusive(&cv->lk);
 #ifdef TRACY_ENABLE
     HT_ZONE_END(tz);

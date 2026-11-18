@@ -30,7 +30,7 @@ WAIT = "HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9
 TIMED = "HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTypeENS_8TimeSpanE) {"
 PARTS = {"@HANDOFF@": "static int handoff_on(void) {", "@ALWAYS@": "static int cv_signal_always(void) {",
          "@COUNT@": "static void cv_count_in(Obj *cv) {", "@ENTER@": "static void cv_enter(Obj *cv, Obj *m) {",
-         "@LEAVE@": "static int cv_leave(Obj *cv, Obj *m) {", "@RESERVE@": "static void cv_reserve(Obj *cv) {",
+         "@LEAVE@": "static int cv_leave(Obj *cv, Obj *m, uint64_t gen) {", "@RESERVE@": "static void cv_reserve(Obj *cv) {",
          "@UNTIL@": "static int wait_until(Obj *o, int64_t deadline) {",
          "@SIGNAL@": "HLE(_ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE) {", "@WAIT@": WAIT, "@TIMED@": TIMED}
 OPTIONAL = {"@COUNT@"}   # (absent before the waiters were counted in before cv->lk: the fixture must then fail)
@@ -87,6 +87,7 @@ typedef struct Obj {
     int reserved;
     int cv_waiting, cv_in, cv_owed, cv_mixed;
     struct Obj *cv_mutex, *cv_owed_mutex[8];
+    uint64_t cv_owed_gen[8];
     int count;
     pthread_mutex_t guest;   /* (the guest mutex the waits give back and take again) */
 } Obj;

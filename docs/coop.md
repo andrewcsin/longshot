@@ -2731,7 +2731,7 @@ working after load, not just icons. This slice adds no game, Windows-runtime or 
 ## Credits and ports
 
 Some of co-op's game-free state machines are translated from the co-op of daurosk's oot-remake-multiplayer
-(<https://github.com/daurosk/oot-remake-multiplayer>; the tested releases are 0.11.1, commit 866b2b86, and 0.11.2, commit dbb31c81), used with the author's
+(<https://github.com/daurosk/oot-remake-multiplayer>; the tested releases are 0.11.1, commit 866b2b86, and 0.11.2, commit dbb31c81; the downed engine's second take reads 0.11.4, commit 00ed8297), used with the author's
 permission. His repository is licensed under the GNU General Public License version 3 (its `LICENSE` file), and many of its files
 are marked `SPDX-License-Identifier: GPL-3.0-or-later`. The files the machines are translated from are marked so in his project, the
 same at 866b2b86 and at dbb31c81, and each of ours keeps that line: they are GPL-3.0-or-later as marked there. The fixture that writes
@@ -2741,11 +2741,12 @@ GPL-3.0-or-later, used with his permission, and each row says so.
 Each file keeps its own notice, and one row below says what was taken from which file, in the commit that took it. Their transport,
 their host and server, their time authority and their game tables are not taken: what replaces each is in the section of the feature.
 
-| Our file | Their file at 866b2b86 | Their notice on it | What was taken |
+| Our file | Their file at 866b2b86, or at the commit named | Their notice on it | What was taken |
 |---|---|---|---|
 | `host/coop_clock.h`, `host/coop_clock.c` | `lichii/hook/coop_time_sync.h`, `lichii/hook/coop_time_sync.cpp` | `SPDX-License-Identifier: GPL-3.0-or-later` in both, at 866b2b86 and at dbb31c81 (kept in both of ours) | the guards of the shared clock and their numbers, translated to C: a clock must be seen to run for two seconds before it may lead or be set, no set in an event, quiet three seconds after a set of its own and five after a load, no more tries after a set that did not take |
 | `host/coop_follow.h`, `host/coop_follow.c` | `lichii/hook/coop_follow.h`, `lichii/hook/coop_snap.h` | `SPDX-License-Identifier: GPL-3.0-or-later` (kept in both of ours) | the even frame time (`Cadence`), the velocity follower with its hold-still rule (`Follower`), the heading follower (`Turner`), the easing of a jump and the warp distance (`Smoother`, `Meter`), the proof metrics (`Steps`, `Stillness`) and their numbers, translated to C; not taken: `Delayed` (poses are already interpolated at the time shown, animation phase included), `coop_frame_clock.h` (co-op reads and draws the poses inside Link's own update) |
 | `host/coop_downed.h`, `host/coop_downed.c` | `lichii/hook/coop_dbno.h`, `lichii/hook/coop_dbno.cpp` (dbb31c81) | `SPDX-License-Identifier: GPL-3.0-or-later` (kept in both of ours) | the down-but-not-out rules and their numbers, translated to C: the life guard (a hit that would kill leaves a quarter heart; off, last stand and shielded, and the step that two game threads may take at once), the machine (a bleed-out of 45 s that stands still while a revive is held, a 3 s hold, 2 s of mercy, a wipe when nobody is up for 3 s, a hitch counted as a quarter second at most, 20 s with no Link as the title screen, the status it tells and when), the roster, the reviver, the pad filters and the clock text; their host's mode, the chat command and the English notices are not taken |
+| `host/coop_downed.h`, `host/coop_downed.c` (second take) | `lichii/hook/coop_dbno.h`, `lichii/hook/coop_dbno.cpp` (00ed8297, v0.11.4) | `SPDX-License-Identifier: GPL-3.0-or-later` (the same two files, the same line) | the loading rule (a teammate between maps still stands for the wipe and the last stand, while connected; the title screen does not) and the last-standing route (up at no life with the guard off is "dying": out only when the Link is gone or the life stays 0 for 8 s, a number of theirs that is to be measured there too); translated to C with our own fields, and the guard, the wipe and the numbers of the first row unchanged |
 
 These come from files of his with no notice of their own at either commit; each row says what was taken, and each was used with the author's permission.
 
@@ -2753,6 +2754,7 @@ These come from files of his with no notice of their own at either commit; each 
 |---|---|---|---|
 | `tests/coop_follow_test.c` | `tests/lichii/follow_test.cpp`, `tests/lichii/snap_test.cpp` (dbb31c81) | most of their cases and their numbers, written again as C; not taken: the frame clock's age | used with the author's permission |
 | `tests/coop_downed_test.c` | `tests/lichii/dbno_test.cpp` (dbb31c81) | 32 of its 34 cases with their numbers, written again as C (two of them as the signed rules and the check of a message); not taken: the host's ask, the chat command and the English notices | used with the author's permission |
+| `tests/coop_downed_test.c` (second take) | `tests/lichii/dbno_test.cpp` (00ed8297, v0.11.4) | the behaviour of three of its cases (the last one up loading, one who never had a Link, the last one standing saved by a fairy), written again as cases of ours with our own frame counts and a world model that counts doors and deaths | used with the author's permission |
 | `host/coop_upnp.c`, `host/coop_upnp.h` | `server/upnp.cpp`, `server/upnp.hpp` | the search targets, the order of preference of the WAN services, the shape of the SOAP requests, the handling of a chunked or length-counted reply, error 725 (only permanent leases) and 718 (the port is taken), the reading of the PC's own address from the connection and the list of addresses that are not public, translated to C and fitted to Longshot co-op's rules (the gateway is the only host it talks to, nothing blocks, the XML is scanned and never expanded) | used with the author's permission |
 | `scripts/coop_netsim.py` | `tools/netsim/netsim.py` | the bad-connection proxy's idea and its knobs (lag, jitter, loss, duplicates, reordering, a rate, a freeze), changed for Longshot's co-op: it stands in front of the co-op relay instead of an ENet server, writes its counts as JSON and ends with a final report on SIGTERM; its tests are written again | used with the author's permission |
 | `gpu/vk/vk_bug_report.cpp` (the address, name and secret masks of the Bug report), `tests/test_bug_report_masks.py` (his regular expressions written again in Python, as the reference the scanners are compared with) | `tools/release/kit/scripts/log-mask.ps1`, `tools/release/tests/log_mask_test.ps1` | their kinds of address and which addresses stay, one tag per address for the whole report, hardware addresses, the names as whole words and removed passwords, translated from PowerShell regular expressions to scanners, with invite codes and room secrets added | used with the author's permission |
@@ -3240,6 +3242,11 @@ is absent or not 1 as off, and brings each number within its limits (10 to 240 s
 a revive that a member sends is checked by `coop_downed_status_valid` and `coop_downed_revive_valid` before anything is kept; one from
 oneself, from no member, with a state or time that no machine sends, or naming oneself as the reviver is dropped.
 
+The last one standing, with nobody to revive him (the guard is off, the game's own death runs), is not out the moment his life reads
+0: a fairy in a bottle reads 0 while it brings him back. He is out, and says so, when his Link is gone (the game over screen, a
+reload) or the life stays 0 for 8 seconds (`COOP_DOWNED_DYING_US`, **not measured here**: a fallback only, the game over screen is the
+sign). The teammates who are all down are then wiped three seconds after he says out, and not before.
+
 What the game side needs (none of it is written):
 
 - **The Life step.** `patch_life` (`nx2/oot_patches.py`) already brackets the damage and the heal compare-and-swap sites of
@@ -3257,8 +3264,11 @@ What the game side needs (none of it is written):
 - **The pad.** One hook in `npad_states` (`host/nn_hid.c`, after the chat-focus filter) applies `coop_downed_downed_pad` or
   `coop_downed_reviver_pad` by the machine's mode and publishes A as the player holds it, for the reviver's `button`. The bits are
   the Switch's (`B_A` 0, `B_PLUS` 10, `B_MINUS` 11, the stick directions 16 to 23); the hook must check that `buttons` carries those.
-- **Presence.** `coop_players` gives each teammate's scene and place; `in_game` is a Link in a map that is not loading. "No event has
-  control" (`able` of the reviver) is the event holder's word (`[0x84c9e090] + 104`, `host/oot_coop_players.c`).
+- **Presence.** `coop_players` gives each teammate's scene and place. `in_game` is a Link in a map; `loading` is a Link that exists and
+  is between maps (a door, a loading zone, a travel, a pause: a position message that says a save is in play with the Link not in the
+  world). A loading teammate counts as standing for the wipe and for the last stand for as long as it stays connected, with no time
+  limit, and neither revives nor is watched; a teammate on the title screen is neither loading nor in a map, and does not count. "No
+  event has control" (`able` of the reviver) is the event holder's word (`[0x84c9e090] + 104`, `host/oot_coop_players.c`).
 - **A wire kind and the rules.** Kind 23 (reserved in the plan) carries the 6-byte status (told at 2 a second while downed, 10 a
   second while the ring fills, at once on a change) and the 3-byte revive (5 a second while held, to the downed player only), with the
   reserved rules 56, 58 and 59; the receiver calls `coop_downed_status_valid` and `coop_downed_revive_valid` and keeps statuses in

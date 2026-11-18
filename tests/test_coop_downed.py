@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPDX = "// SPDX-License-Identifier: GPL-3.0-or-later"
 CREDIT = ("// Ported from daurosk/oot-remake-multiplayer dbb31c81, lichii/hook/coop_dbno.%s (GPL-3.0-or-later), translated to C and fitted to "
           "Longshot co-op's consent rules")
+CREDIT2 = ("// The loading rule and the last-standing route are translated from the same file at 00ed8297 (v0.11.4; its SPDX line is the same there)")
 
 # The fixture meets the engine's second thread here (host/coop_downed.c, COOP_DOWNED_RACE_POINT); the game's build leaves it empty.
 RACE_POINT = "COOP_DOWNED_RACE_POINT=do { extern void coop_downed_test_race_point(void); coop_downed_test_race_point(); } while (0)"
@@ -159,12 +160,16 @@ mutation("wipe-never", (C, " || m->alone_us >= COOP_DOWNED_WIPE_GRACE_US) {", ")
 mutation("wipe-grace-short", (H, "COOP_DOWNED_WIPE_GRACE_US = 3000000,", "COOP_DOWNED_WIPE_GRACE_US = 1000000,"))
 mutation("wipe-grace-long", (H, "COOP_DOWNED_WIPE_GRACE_US = 3000000,", "COOP_DOWNED_WIPE_GRACE_US = 5000000,"))
 mutation("wipe-count-not-restarted", (C, "m->alone_us = someone_up || !in->connected ? 0 : m->alone_us + step;", "m->alone_us = someone_up || !in->connected ? m->alone_us : m->alone_us + step;"))
-mutation("standing-is-any-state", (C, "t->state == COOP_DOWNED_STATE_UP && t->in_game) someone_up = 1;", "t->in_game) someone_up = 1;"))
-mutation("standing-is-on-the-title-screen", (C, "t->state == COOP_DOWNED_STATE_UP && t->in_game) someone_up = 1;", "t->state == COOP_DOWNED_STATE_UP) someone_up = 1;"))
-mutation("standing-is-ourselves", (C, "valid_player(t->number) && t->number != in->self && t->state == COOP_DOWNED_STATE_UP && t->in_game) someone_up = 1;",
-                                  "valid_player(t->number) && t->state == COOP_DOWNED_STATE_UP && t->in_game) someone_up = 1;"))
-mutation("standing-is-no-member", (C, "valid_player(t->number) && t->number != in->self && t->state == COOP_DOWNED_STATE_UP && t->in_game) someone_up = 1;",
-                                  "t->number != in->self && t->state == COOP_DOWNED_STATE_UP && t->in_game) someone_up = 1;"))
+mutation("standing-is-any-state", (C, "t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;", "(t->in_game || t->loading)) someone_up = 1;"))
+mutation("standing-is-on-the-title-screen", (C, "t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;", "t->state == COOP_DOWNED_STATE_UP) someone_up = 1;"))
+mutation("standing-is-ourselves", (C, "valid_player(t->number) && t->number != in->self && t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;",
+                                  "valid_player(t->number) && t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;"))
+mutation("standing-is-no-member", (C, "valid_player(t->number) && t->number != in->self && t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;",
+                                  "t->number != in->self && t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;"))
+mutation("loading-is-not-standing", (C, "&& (t->in_game || t->loading)) someone_up = 1;", "&& t->in_game) someone_up = 1;"))
+mutation("only-loading-is-standing", (C, "&& (t->in_game || t->loading)) someone_up = 1;", "&& t->loading) someone_up = 1;"))
+mutation("standing-needs-both", (C, "&& (t->in_game || t->loading)) someone_up = 1;", "&& (t->in_game && t->loading)) someone_up = 1;"))
+mutation("loading-revives", (C, "t->state != COOP_DOWNED_STATE_UP || !t->in_game ||\n            !same_scene", "t->state != COOP_DOWNED_STATE_UP || (!t->in_game && !t->loading) ||\n            !same_scene"))
 mutation("bleed-runs-while-revived", (C, "m->held_us += step;   // the bleed-out stands still meanwhile", "m->held_us += step, m->left_us -= min64(m->left_us, step);"))
 mutation("hold-ring-kept-when-let-go", (C, "            m->held_us = 0;\n            m->left_us -= min64(m->left_us, step);", "            m->left_us -= min64(m->left_us, step);"))
 mutation("revive-one-frame-late", (C, "m->held_us >= coop_downed_revive_us(&rules)", "m->held_us > coop_downed_revive_us(&rules)"))
@@ -184,7 +189,29 @@ mutation("down-without-the-guard", (C, "const int active = rules.on && in->conne
 mutation("down-with-the-rule-off", (C, "const int active = rules.on && in->connected && in->guard_live;", "const int active = in->connected && in->guard_live;"))
 mutation("down-with-half-the-bleed", (C, "m->left_us = coop_downed_bleed_us(&rules);", "m->left_us = coop_downed_bleed_us(&rules) / 2;"))
 mutation("game-death-not-seen", (C, "if (in->has_life && in->life <= 0) {", "if (0) {"))
-mutation("game-death-then-stuck-out", (C, "            m->out_seen_dead = 1;\n            push(out, COOP_DOWNED_EVENT_DIED);", "            push(out, COOP_DOWNED_EVENT_DIED);"))
+mutation("game-death-then-stuck-out", (C, "    m->out_seen_dead = 1;\n    push(out, COOP_DOWNED_EVENT_DIED);\n}", "    push(out, COOP_DOWNED_EVENT_DIED);\n}"))
+mutation("game-death-is-not-told", (C, "    m->out_seen_dead = 1;\n    push(out, COOP_DOWNED_EVENT_DIED);\n}", "    m->out_seen_dead = 1;\n}"))
+mutation("game-death-is-a-bleed-out", (C, "    m->out_seen_dead = 1;\n    push(out, COOP_DOWNED_EVENT_DIED);\n}", "    m->out_seen_dead = 1;\n    push(out, COOP_DOWNED_EVENT_BLED_OUT);\n}"))
+mutation("game-death-enters-up", (C, "static void died(CoopDownedMachine *m, uint64_t now_us, CoopDownedOutput *out) {\n    enter(m, COOP_DOWNED_STATE_OUT, now_us);", "static void died(CoopDownedMachine *m, uint64_t now_us, CoopDownedOutput *out) {\n    enter(m, COOP_DOWNED_STATE_UP, now_us);"))
+mutation("dying-never-out", (C, "} else if (active && m->dying_since_us != 0 && (", "} else if (0 && m->dying_since_us != 0 && ("))
+mutation("dying-out-without-the-rules", (C, "} else if (active && m->dying_since_us != 0 && (", "} else if (m->dying_since_us != 0 && ("))
+mutation("dying-out-before-it-began", (C, "} else if (active && m->dying_since_us != 0 && (", "} else if (active && ("))
+mutation("dying-link-gone-ignored", (C, "(!in->has_life || (in->life <= 0 && in->now_us >= m->dying_since_us + COOP_DOWNED_DYING_US))", "(in->has_life && in->life <= 0 && in->now_us >= m->dying_since_us + COOP_DOWNED_DYING_US)"))
+mutation("dying-never-times-out", (C, "(!in->has_life || (in->life <= 0 && in->now_us >= m->dying_since_us + COOP_DOWNED_DYING_US))", "(!in->has_life)"))
+mutation("dying-out-at-once", (C, "(!in->has_life || (in->life <= 0 && in->now_us >= m->dying_since_us + COOP_DOWNED_DYING_US))", "(!in->has_life || in->life <= 0)"))
+mutation("dying-life-back-is-out", (C, "(!in->has_life || (in->life <= 0 && in->now_us >= m->dying_since_us + COOP_DOWNED_DYING_US))", "(!in->has_life || in->now_us >= m->dying_since_us + COOP_DOWNED_DYING_US)"))
+mutation("dying-boundary", (C, "in->now_us >= m->dying_since_us + COOP_DOWNED_DYING_US", "in->now_us > m->dying_since_us + COOP_DOWNED_DYING_US"))
+mutation("dying-timeout-short", (H, "COOP_DOWNED_DYING_US = 8000000,", "COOP_DOWNED_DYING_US = 4000000,"))
+mutation("dying-timeout-long", (H, "COOP_DOWNED_DYING_US = 8000000,", "COOP_DOWNED_DYING_US = 12000000,"))
+mutation("dying-never-begins", (C, "} else if (active && in->has_life && in->life <= 0) {", "} else if (0) {"))
+mutation("dying-begins-without-the-rules", (C, "} else if (active && in->has_life && in->life <= 0) {", "} else if (in->has_life && in->life <= 0) {"))
+mutation("dying-begins-without-a-link", (C, "} else if (active && in->has_life && in->life <= 0) {", "} else if (active && in->life <= 0) {"))
+mutation("dying-begins-at-a-negative-life", (C, "} else if (active && in->has_life && in->life <= 0) {", "} else if (active && in->has_life && in->life < 0) {"))
+mutation("dying-count-restarts-every-frame", (C, "if (m->dying_since_us == 0) m->dying_since_us = in->now_us > 1 ? in->now_us : 1;", "m->dying_since_us = in->now_us > 1 ? in->now_us : 1;"))
+mutation("dying-clock-of-nothing", (C, "if (m->dying_since_us == 0) m->dying_since_us = in->now_us > 1 ? in->now_us : 1;", "if (m->dying_since_us == 0) m->dying_since_us = in->now_us;"))
+mutation("dying-kept-when-life-comes-back", (C, "} else if (!active || in->has_life) {\n            m->dying_since_us = 0;", "} else if (!active) {\n            m->dying_since_us = 0;"))
+mutation("dying-kept-when-out-of-force", (C, "} else if (!active || in->has_life) {\n            m->dying_since_us = 0;", "} else if (in->has_life) {\n            m->dying_since_us = 0;"))
+mutation("dying-kept-by-a-state-change", (C, "    m->out_seen_dead = 0;\n    m->dying_since_us = 0;\n", "    m->out_seen_dead = 0;\n"))
 mutation("rules-off-in-no-room", (C, "if (in->connected && !rules.on) {", "if (!rules.on) {"))
 mutation("rules-off-leaves-the-quarter-heart", (C, "            out->has_write_life = 1, out->write_life = revive_life;\n            push(out, COOP_DOWNED_EVENT_GOT_UP);", "            push(out, COOP_DOWNED_EVENT_GOT_UP);"))
 mutation("title-screen-never", (C, "if (m->gone_since_us != 0 && in->now_us >= m->gone_since_us + COOP_DOWNED_GONE_US) {", "if (0) {"))
@@ -356,13 +383,14 @@ def run_credits(root):
     """Their notice kept verbatim, our credit line under it, and the ledger row and the section in docs/coop.md."""
     for name, ext in ((C, "cpp"), (H, "h")):
         lines = (root / "host" / name).read_text(encoding="utf-8").splitlines()
-        if lines[0] != SPDX or lines[1] != "//" or lines[2] != CREDIT % ext:
-            print("FAIL: host/%s does not start with their SPDX line, then the credit line for coop_dbno.%s" % (name, ext))
+        if lines[0] != SPDX or lines[1] != "//" or lines[2] != CREDIT % ext or lines[3] != CREDIT2:
+            print("FAIL: host/%s does not start with their SPDX line, then the credit lines for coop_dbno.%s (dbb31c81 and 00ed8297)" % (name, ext))
             return 1
     docs = (root / "docs" / "coop.md").read_text(encoding="utf-8")
     row = "| `host/coop_downed.h`, `host/coop_downed.c` | `lichii/hook/coop_dbno.h`, `lichii/hook/coop_dbno.cpp` (dbb31c81) | `SPDX-License-Identifier: GPL-3.0-or-later` (kept in both of ours) |"
-    if "\n## Credits and ports\n" not in docs or row not in docs or "\n## Down but not out (engine only)\n" not in docs:
-        print("FAIL: docs/coop.md has no credits ledger row for host/coop_downed.[ch] or no 'Down but not out (engine only)' section")
+    row2 = "| `host/coop_downed.h`, `host/coop_downed.c` (second take) | `lichii/hook/coop_dbno.h`, `lichii/hook/coop_dbno.cpp` (00ed8297, v0.11.4) | `SPDX-License-Identifier: GPL-3.0-or-later` (the same two files, the same line) |"
+    if "\n## Credits and ports\n" not in docs or row not in docs or row2 not in docs or "\n## Down but not out (engine only)\n" not in docs:
+        print("FAIL: docs/coop.md has no credits ledger rows for host/coop_downed.[ch] (both takes) or no 'Down but not out (engine only)' section")
         return 1
     return 0
 

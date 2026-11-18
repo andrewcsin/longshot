@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Ported from daurosk/oot-remake-multiplayer dbb31c81, lichii/hook/coop_dbno.h (GPL-3.0-or-later), translated to C and fitted to Longshot co-op's consent rules
+// The loading rule and the last-standing route are translated from the same file at 00ed8297 (v0.11.4; its SPDX line is the same there)
 //
 // Down but not out, the rules, with no game, no socket and no lock in them (their coop_dbno_game.cpp is the game's side, and ours
 // is not written yet: docs/coop.md, "Down but not out (engine only)", lists what it needs). Co-op only, and OFF unless the room's
@@ -181,13 +182,21 @@ enum {
     COOP_DOWNED_GONE_US = 20000000,
     COOP_DOWNED_STATE_SEND_US = 500000,       // a status while downed, with nobody reviving
     COOP_DOWNED_STATE_SEND_REVIVING_US = 100000,   // and while the ring fills
+    // Up at no life with the life guard off (the last one standing, or a pit): out only when the Link is gone (the game over screen,
+    // a reload) or the life stays 0 this long, so a fairy in a bottle that reads 0 while it revives him never ends the others' game.
+    // Their number, "to be measured" there (a fallback only: the game over screen is the sign); here too: not measured.
+    COOP_DOWNED_DYING_US = 8000000,
 };
 
 // Another player as presence and their status show them.
 typedef struct {
     uint8_t number;
     uint8_t state;                 // a CoopDownedState; any other value is not up
-    int in_game;                   // has a Link now (not on the title, not loading)
+    int in_game;                   // has a Link in a map now (not on the title screen, not loading)
+    // A scene load of a Link that exists (a door, a loading zone, a teleport, however long it takes; a pause too): the teammate is
+    // connected and still standing for the wipe and the last stand, though not in a map. The title screen and no Link are neither
+    // this nor in_game. It revives and is watched only while in_game.
+    int loading;
     char scene[COOP_DOWNED_SCENE];
     int has_position;
     float position[3];             // at the feet, as our game shows them
@@ -252,6 +261,7 @@ typedef struct {
     uint64_t mercy_until_us;
     uint64_t out_written_us;
     int out_seen_dead;
+    uint64_t dying_since_us;       // up at no life: since when; 0: not
     uint64_t hold_us[COOP_DOWNED_MAX_PLAYERS + 1];   // last hold per player; 0 none
     int has_sent;
     CoopDownedStatus sent;

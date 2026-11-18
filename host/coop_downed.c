@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Ported from daurosk/oot-remake-multiplayer dbb31c81, lichii/hook/coop_dbno.cpp (GPL-3.0-or-later), translated to C and fitted to Longshot co-op's consent rules
+// The loading rule and the last-standing route are translated from the same file at 00ed8297 (v0.11.4; its SPDX line is the same there)
 //
 // Down but not out, the rules (coop_downed.h says what they are and what is not taken from their file).
 #include "coop_downed.h"
@@ -164,6 +165,7 @@ static void enter(CoopDownedMachine *m, CoopDownedState state, uint64_t now_us) 
     m->alone_us = 0;
     m->left_us = 0;
     m->out_seen_dead = 0;
+    m->dying_since_us = 0;
     m->out_written_us = now_us;
     memset(m->hold_us, 0, sizeof m->hold_us);
 }
@@ -185,6 +187,14 @@ static uint8_t pick_reviver(const CoopDownedMachine *m, const CoopDownedInput *i
 
 static void push(CoopDownedOutput *out, CoopDownedEvent e) { out->has_event = 1, out->event = e; }
 
+// The game's own death ran (a pit, a script, the last one standing): out, and told, with nothing of ours written; a Link seen alive
+// again after it is back.
+static void died(CoopDownedMachine *m, uint64_t now_us, CoopDownedOutput *out) {
+    enter(m, COOP_DOWNED_STATE_OUT, now_us);
+    m->out_seen_dead = 1;
+    push(out, COOP_DOWNED_EVENT_DIED);
+}
+
 static int status_same(const CoopDownedStatus *a, const CoopDownedStatus *b) {
     return a->player_number == b->player_number && a->state == b->state && a->left_tenths == b->left_tenths &&
            a->reviver == b->reviver && a->progress == b->progress;
@@ -204,7 +214,7 @@ void coop_downed_frame(CoopDownedMachine *m, const CoopDownedInput *in, CoopDown
     int someone_up = 0;
     for (size_t i = 0; in->connected && i < team_n; i++) {
         const CoopDownedTeammate *t = &in->team[i];
-        if (valid_player(t->number) && t->number != in->self && t->state == COOP_DOWNED_STATE_UP && t->in_game) someone_up = 1;
+        if (valid_player(t->number) && t->number != in->self && t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;
     }
     int32_t revive_life = in->has_max_life && in->max_life > 0 && in->max_life < rules.revive_life ? in->max_life : rules.revive_life;
 
@@ -217,14 +227,20 @@ void coop_downed_frame(CoopDownedMachine *m, const CoopDownedInput *in, CoopDown
             enter(m, COOP_DOWNED_STATE_DOWNED, in->now_us);
             m->left_us = coop_downed_bleed_us(&rules);
             push(out, COOP_DOWNED_EVENT_WENT_DOWN);
+        } else if (active && m->dying_since_us != 0 && (!in->has_life || (in->life <= 0 && in->now_us >= m->dying_since_us + COOP_DOWNED_DYING_US))) {
+            // The last one standing (the guard was off) or a pit: the game's own death ran and no fairy saved him (the Link is gone, or
+            // the life stayed 0). Out, so the others know that nobody is up.
+            died(m, in->now_us, out);
+        } else if (active && in->has_life && in->life <= 0) {
+            if (m->dying_since_us == 0) m->dying_since_us = in->now_us > 1 ? in->now_us : 1;   // still up: a fairy may save him
+        } else if (!active || in->has_life) {
+            m->dying_since_us = 0;
         }
         break;
     case COOP_DOWNED_STATE_DOWNED:
         if (in->has_life && in->life <= 0) {
             // The game took the life anyway: its death runs.
-            enter(m, COOP_DOWNED_STATE_OUT, in->now_us);
-            m->out_seen_dead = 1;
-            push(out, COOP_DOWNED_EVENT_DIED);
+            died(m, in->now_us, out);
             break;
         }
         if (in->connected && !rules.on) {

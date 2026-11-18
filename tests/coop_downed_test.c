@@ -970,6 +970,209 @@ static void game_kills(void) {
     CHECK(g_step(&h, 0).state == ST_OUT);
 }
 
+/* K2: a teammate who is loading (a door, a loading zone, a teleport) is standing, however long it takes, while it is connected: the last
+   one through a door must not wipe everyone. The title screen (no Link, nothing loading) is not standing. */
+static void loading_stands(void) {
+    current_case = "loading-stands";
+    Game g;
+    game_init(&g);
+    g.rules = rules_on(120, ABSENT, ABSENT);   /* the wipe is under test, not the bleed-out */
+    g.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    g.team[0].in_game = 0, g.team[0].loading = 1;
+    /* up, the only teammate loading: the last stand holds, as it does with one in the map */
+    CHECK(g_step(&g, 0).guard == LAST);
+    g_down(&g);
+    CHECK(g_run(&g, 40 * S).state == DOWNED);   /* a slow first load: as long as it takes */
+    CHECK(!g_saw(&g, COOP_DOWNED_EVENT_WIPED));
+    CHECK(g_run(&g, 70 * S).state == DOWNED);   /* even for a minute and more: no limit is invented here */
+    CHECK(!g_saw(&g, COOP_DOWNED_EVENT_WIPED));
+    /* it leaves the room (a crash, a quit): nobody is up, the wipe three seconds later and not before */
+    g.team_n = 0;
+    CHECK(g_run(&g, 3 * S - FRAME).state == DOWNED);
+    CHECK(g_step(&g, 0).state == ST_OUT);
+    CHECK(g_saw(&g, COOP_DOWNED_EVENT_WIPED));
+    CHECK(g.life == 0);
+
+    /* a teammate who is down or out is not standing, loading or not */
+    for (int state = DOWNED; state <= ST_OUT; state++) {
+        Game h;
+        game_init(&h);
+        g_down(&h);
+        h.team[0].state = (uint8_t)state, h.team[0].in_game = 0, h.team[0].loading = 1;
+        CHECK(g_run(&h, 3 * S + FRAME).state == ST_OUT);
+        CHECK(g_saw(&h, COOP_DOWNED_EVENT_WIPED));
+    }
+    /* nor is one on the title screen, with no Link and nothing loading */
+    Game k;
+    game_init(&k);
+    g_down(&k);
+    k.team[0].in_game = 0, k.team[0].loading = 0;
+    CHECK(g_run(&k, 3 * S + FRAME).state == ST_OUT);
+    /* a teammate in the map who is flagged loading too is standing (the flags are not exclusive) */
+    Game m;
+    game_init(&m);
+    m.rules = rules_on(120, ABSENT, ABSENT);
+    g_down(&m);
+    m.team[0].loading = 1;
+    CHECK(g_run(&m, 10 * S).state == DOWNED);
+    /* a loading teammate who is no member, or is this very player, is no one */
+    Game n;
+    game_init(&n);
+    n.rules = rules_on(120, ABSENT, ABSENT);
+    g_down(&n);
+    CoopDownedTeammate odd[3] = {mate(0), mate(9), mate(n.self)};
+    for (int i = 0; i < 3; i++) odd[i].in_game = 0, odd[i].loading = 1;
+    team_set(&n, 3, odd);
+    CHECK(g_run(&n, 3 * S + FRAME).state == ST_OUT);
+    /* a loading teammate does not revive and is not the one beside: only one in the map does */
+    Game r;
+    game_init(&r);
+    g_down(&r);
+    r.team[0] = mate_at(1, 1, 0, 0, UP, "spot00");
+    r.team[0].in_game = 0, r.team[0].loading = 1;
+    CoopDownedOutput out = g_run_held(&r, 4 * S, 1);
+    CHECK(out.state == DOWNED && out.reviver == 0 && out.progress == 0.0f);
+}
+
+/* K3: the last one standing, at no life with nobody to revive him (the guard is off: the game's own death runs), is not out at once: a
+   fairy in a bottle reads 0 while it revives him. Out only when the Link is gone or the life stays 0 for COOP_DOWNED_DYING_US. */
+static void last_standing(void) {
+    current_case = "last-standing";
+    Game g;
+    game_init(&g);
+    g.team_n = 0;
+    CHECK(g_step(&g, 0).guard == OFF);
+    g.life = 0;
+    CoopDownedOutput o = g_run(&g, 8 * S);   /* 160 frames of it: one frame short of the number, which is eight seconds */
+    CHECK(o.state == UP);
+    CHECK(g.n_sent == 0 && g.n_ev == 0);   /* nothing is said while a fairy may still save him */
+    o = g_step(&g, 0);
+    CHECK(o.state == ST_OUT);
+    CHECK(!o.has_write_life);   /* the game's death runs by itself: nothing of ours is written */
+    CHECK(g_saw(&g, COOP_DOWNED_EVENT_DIED));
+    CHECK(g.n_ev == 1);
+    CHECK(g.n_sent == 1 && IS_STATUS(g.sent[0], 0, ST_OUT, 0, 0, 0));   /* so the others know nobody is up */
+    CHECK(o.guard == OFF);
+    /* out, then a continue: back */
+    g.life = 12;
+    o = g_step(&g, 0);
+    CHECK(o.state == UP);
+    CHECK(g_saw(&g, COOP_DOWNED_EVENT_BACK));
+    CHECK(g.n_sent == 2 && IS_STATUS(g.sent[1], 0, UP, 0, 0, 0));
+
+    /* the Link gone while the life was 0 (the game over screen, a reload): out at once */
+    Game h;
+    game_init(&h);
+    h.team_n = 0;
+    h.life = 0;
+    CHECK(g_run(&h, S).state == UP);
+    h.has_life = 0;
+    o = g_step(&h, 0);
+    CHECK(o.state == ST_OUT);
+    CHECK(g_saw(&h, COOP_DOWNED_EVENT_DIED));
+    CHECK(h.n_sent == 1 && IS_STATUS(h.sent[0], 0, ST_OUT, 0, 0, 0));
+    h.has_life = 1, h.life = 12;
+    CHECK(g_step(&h, 0).state == UP);   /* Try Again */
+    CHECK(g_saw(&h, COOP_DOWNED_EVENT_BACK));
+
+    /* no Link is a load, whatever stale life the game side hands over with it: nothing */
+    Game k;
+    game_init(&k);
+    k.team_n = 0;
+    k.has_life = 0, k.life = 0;
+    CHECK(g_run(&k, 30 * S).state == UP);
+    CHECK(k.n_ev == 0 && k.n_sent == 0);
+    k.has_life = 1;
+    CHECK(g_step(&k, 0).state == UP);
+
+    /* the fairy: 0 for two seconds, then life: never out, and the count starts over, it is not kept */
+    Game f;
+    game_init(&f);
+    f.team_n = 0;
+    f.life = 0;
+    CHECK(g_run(&f, 2 * S).state == UP);
+    f.life = 20;
+    CHECK(g_run(&f, COOP_DOWNED_DYING_US).state == UP);
+    f.life = 0;
+    CHECK(g_run(&f, COOP_DOWNED_DYING_US).state == UP);   /* 8 s counted from this 0, not 10 s from the first */
+    f.life = 20;   /* the fairy's life comes in the very frame the time would be up: saved, not out */
+    CHECK(g_step(&f, 0).state == UP);
+    CHECK(f.n_ev == 0 && f.n_sent == 0);
+    f.life = 4;
+    CHECK(g_run(&f, S).state == UP);
+    f.life = 0;
+    CHECK(g_run(&f, COOP_DOWNED_DYING_US).state == UP);
+    CHECK(g_step(&f, 0).state == ST_OUT);   /* a life that stays 0 for the whole time with a Link: out after all */
+    CHECK(g_saw(&f, COOP_DOWNED_EVENT_DIED));
+
+    /* a negative life reads as no life */
+    Game n;
+    game_init(&n);
+    n.team_n = 0;
+    n.life = -2;
+    CHECK(g_run(&n, COOP_DOWNED_DYING_US).state == UP);
+    CHECK(g_step(&n, 0).state == ST_OUT);
+
+    /* the rules not in force (off, no room, no live guard) take no part: the game's own death, nothing of ours, and the count is dropped */
+    for (int variant = 0; variant < 8; variant++) {
+        Game q;
+        game_init(&q);
+        q.team_n = 0;
+        q.life = 0;
+        g_run(&q, 6 * S);
+        if (variant % 4 == 0) q.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT);
+        if (variant % 4 == 1) q.connected = 0;
+        if (variant % 4 == 2) q.guard_live = 0;
+        if (variant % 4 == 3) q.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT), q.has_life = 0;   /* out of force and no Link in one frame */
+        CHECK(g_run(&q, 20 * S).state == UP);
+        if (variant < 4) {   /* a Link gone for a while, or not: the count is dropped either way */
+            q.has_life = 0;
+            CHECK(g_run(&q, S).state == UP);
+            CHECK(q.n_ev == 0 && q.n_sent == 0);
+        }
+        q.has_life = 1;
+        q.rules = rules_on(ABSENT, ABSENT, ABSENT), q.connected = 1, q.guard_live = 1;
+        CHECK(g_run(&q, COOP_DOWNED_DYING_US).state == UP);   /* counted again from the first frame it is in force */
+        CHECK(g_step(&q, 0).state == ST_OUT);
+    }
+
+    /* a lethal hit, as always, downs a Link who has someone to revive him, whatever the count */
+    Game d;
+    game_init(&d);
+    d.life = 0;
+    g_run(&d, S);
+    d.life = COOP_DOWNED_LIFE;
+    CHECK(g_step(&d, 1).state == DOWNED);
+    /* and the count it had is gone with it: revived, a Link that is gone in the very next frame is a load, not a death */
+    for (int i = 0; i < 100 && coop_downed_now(&d.m) == DOWNED; i++) {
+        coop_downed_hold(&d.m, 1, 1, d.now);
+        g_step(&d, 0);
+    }
+    CHECK(coop_downed_now(&d.m) == UP);
+    d.has_life = 0;
+    CHECK(g_step(&d, 0).state == UP);
+    CHECK(!g_saw(&d, COOP_DOWNED_EVENT_DIED));
+
+    /* a clock that starts at nothing counts as well as any: the count is told from its first frame */
+    {
+        CoopDownedMachine m;
+        coop_downed_machine_init(&m);
+        CoopDownedInput in;
+        memset(&in, 0, sizeof in);
+        in.rules = rules_on(ABSENT, ABSENT, ABSENT), in.self = 8, in.connected = in.guard_live = in.has_life = 1;
+        snprintf(in.scene, sizeof in.scene, "spot00");
+        CoopDownedOutput out;
+        in.now_us = 0, in.life = 0;
+        coop_downed_frame(&m, &in, &out);
+        in.now_us = COOP_DOWNED_DYING_US;   /* a clock of nothing is read as 1: the count began there */
+        coop_downed_frame(&m, &in, &out);
+        CHECK(out.state == UP);
+        in.now_us = COOP_DOWNED_DYING_US + 1;
+        coop_downed_frame(&m, &in, &out);
+        CHECK(out.state == ST_OUT && out.has_event && out.event == COOP_DOWNED_EVENT_DIED);
+    }
+}
+
 static void load_time(void) {
     current_case = "load-time";
     Game g;
@@ -1804,9 +2007,10 @@ typedef struct {
     int32_t life, max_life;
     char scene[COOP_DOWNED_SCENE];
     float pos[3], prev[3];
-    uint64_t dead_since, dead_until, off_until, scene_until, button_until;
+    uint64_t dead_since, dead_until, off_until, scene_until, button_until, door_until;
+    int in_door;   /* the Link is taking a door: it exists, and is loading */
     /* what the oracle knows: computed here from the inputs, never from the machine's own numbers */
-    uint64_t hold_at[NUM], last_us, held_c, unheld, alone_c, mercy_until, prev_left;
+    uint64_t hold_at[NUM], last_us, held_c, unheld, alone_c, mercy_until, prev_left, dying;   /* dying: since when it has been up at no life; 0 not */
     CoopDownedStatus last_sent;
     int has_last, told_again;
     uint64_t rev_last_send;
@@ -1941,6 +2145,8 @@ static void world_frame(World *w) {
             if (rnd32() % 100 == 0) p->pos[1] = p->pos[1] == 0 ? 3.0f : 0.0f;
             if (rnd32() % 1500 == 0) snprintf(p->scene, sizeof p->scene, "spot01"), p->scene_until = w->now + S + (uint64_t)(rnd32() % 2000) * 1000;
             if (p->scene_until && w->now >= p->scene_until) snprintf(p->scene, sizeof p->scene, "spot00"), p->scene_until = 0;
+            if (!p->in_door && rnd32() % 1200 == 0) p->in_door = 1, p->door_until = w->now + S + (uint64_t)(rnd32() % 7000) * 1000;
+            if (p->in_door && w->now >= p->door_until) p->in_door = 0;
             if (p->has_life && p->life > 0) {
                 if (rnd32() % 1000 < 5 + (unsigned)w->hostile) world_hit(w, i, 1 + (int)(rnd32() % 8));
                 if (coop_downed_now(&p->m) == UP && p->life > 0 && rnd32() % 1000 < 3) p->life = p->life + 2 > p->max_life ? p->max_life : p->life + 2;
@@ -1963,7 +2169,8 @@ static void world_frame(World *w) {
             memset(&t, 0, sizeof t);
             t.number = (uint8_t)(j + 1);
             t.state = (uint8_t)coop_downed_roster_state_of(&p->roster, t.number);
-            t.in_game = o->has_life && o->connected;
+            t.in_game = o->has_life && o->connected && !o->in_door;
+            t.loading = o->has_life && o->connected && o->in_door;
             memcpy(t.scene, o->scene, sizeof t.scene);
             t.has_position = 1;
             memcpy(t.position, o->prev, sizeof t.position);
@@ -1994,7 +2201,7 @@ static void world_frame(World *w) {
         uint8_t valid_set[NUM] = {0};
         for (size_t k = 0; k < team_n; k++) {
             const uint8_t num = team[k].number;
-            if (num >= 1 && num <= 8 && num != me && team[k].state == UP && team[k].in_game) someone = 1;
+            if (num >= 1 && num <= 8 && num != me && team[k].state == UP && (team[k].in_game || team[k].loading)) someone = 1;
             if (num >= 1 && num <= 8 && p->hold_at[num] != 0 && w->now <= p->hold_at[num] + 700000 && team_may_revive(&team[k], &probe)) valid_set[num] = 1, valid_any = 1;
         }
         /* the frame */
@@ -2017,16 +2224,30 @@ static void world_frame(World *w) {
         const CoopDownedState after = out.state;
         const uint64_t bleed = coop_downed_bleed_us(&w->rules), hold = coop_downed_revive_us(&w->rules);
         /* invariants */
+        /* K3, in the fixture's own words: up with the rules in force and no lethal hit, a Link at no life is dying; a Link gone, or a life that has
+           been 0 for COOP_DOWNED_DYING_US since it began to be read, ends it */
+        int expect_died = 0;
+        if (before == UP && !(in.lethal && p->connected)) {
+            if (!(w->rules.on && p->connected)) p->dying = 0;
+            else if (p->dying != 0 && (!in.has_life || (in.life <= 0 && w->now >= p->dying + COOP_DOWNED_DYING_US))) expect_died = 1;
+            else if (in.has_life && in.life <= 0) p->dying = p->dying ? p->dying : w->now;
+            else if (in.has_life) p->dying = 0;
+        }
         if (before == UP) {
-            WCHECK(w, i, after == (in.lethal && p->connected ? DOWNED : UP));   /* a lethal hit downs, in a room, and nothing else does */
+            WCHECK(w, i, after == (in.lethal && p->connected ? DOWNED : expect_died ? ST_OUT : UP));   /* a lethal hit downs, in a room; a Link that died saying so is out; nothing else changes it */
             if (after == DOWNED) {
                 WCHECK(w, i, out.has_event && out.event == COOP_DOWNED_EVENT_WENT_DOWN);
                 WCHECK(w, i, out.left_us == bleed);
                 p->held_c = p->unheld = p->alone_c = 0, p->prev_left = UINT64_MAX;
                 w->n_.downs++;
+            } else if (after == ST_OUT) {
+                WCHECK(w, i, out.has_event && out.event == COOP_DOWNED_EVENT_DIED && !out.has_write_life && out.by == 0);
+                WCHECK(w, i, !in.has_life || in.life <= 0);
+                w->n_.died++;
             } else {
                 WCHECK(w, i, !out.has_event);
             }
+            if (after != UP) p->dying = 0;
         } else if (before == DOWNED) {
             const int died = out.has_event && out.event == COOP_DOWNED_EVENT_DIED;
             if (!died) {
@@ -2232,6 +2453,39 @@ static void pair(void) {
     CHECK(!w.fail);
 }
 
+/* K3 between two games: the last one standing dies; once its Link is gone it says out, and the one who was bleeding out is wiped three
+   seconds after it hears so (before, it was left to bleed on, believing a teammate was still up) */
+static void dying_pair(void) {
+    current_case = "dying-pair";
+    rng_state = 0x5eed5eed;
+    World w;
+    world_init(&w, 2, 60000, 0, 0, 0);
+    w.rules = rules_on(120, 30, 12);
+    world_at(&w, 0, 0, 0, 0);
+    world_at(&w, 1, 30, 0, 0);   /* B is far: nobody revives A */
+    world_run(&w, S);
+    world_hit(&w, 0, 20);
+    world_run(&w, 300000);
+    CHECK(world_state(&w, 0) == DOWNED);
+    CHECK(coop_downed_life_guard_get(&w.p[1].guard) == OFF);   /* B alone and up: nobody could revive B, the game's own death */
+    world_hit(&w, 1, 20);
+    CHECK(w.p[1].life == 0);
+    world_run(&w, 2 * S);
+    CHECK(world_state(&w, 1) == UP);   /* a fairy in a bottle may save B: nothing is told yet */
+    CHECK(coop_downed_roster_state_of(&w.p[0].roster, 2) == UP);
+    w.p[1].has_life = 0;   /* the game over screen: no Link */
+    world_run(&w, 200000);
+    CHECK(world_state(&w, 1) == ST_OUT);
+    CHECK(coop_downed_roster_state_of(&w.p[0].roster, 2) == ST_OUT);
+    CHECK(world_state(&w, 0) == DOWNED);
+    const uint64_t told = w.now;
+    while (world_state(&w, 0) == DOWNED && w.now < told + 10 * S) world_frame(&w);
+    CHECK(world_state(&w, 0) == ST_OUT);
+    CHECK(w.now >= told + 2 * S && w.now <= told + 3 * S + 100000);
+    CHECK(w.n_.wiped == 1 && w.n_.died == 1);
+    CHECK(!w.fail);
+}
+
 /* three games: two hands on one ring are one ring, and the wipe is when the last one standing is down */
 static void trio(void) {
     current_case = "trio";
@@ -2318,10 +2572,11 @@ int main(int argc, char **argv) {
         {"threads", threads}, {"up-guard", up_guard}, {"goes-down", goes_down}, {"life-put-back", life_put_back}, {"bled-out", bled_out},
         {"out-again", out_again}, {"revive-ring", revive_ring}, {"revive-by", revive_by}, {"let-go", let_go}, {"hold-live", hold_live},
         {"who-revives", who_revives}, {"two-revivers", two_revivers}, {"wipe", wipe}, {"connection-drop", connection_drop}, {"rules-off", rules_off},
-        {"game-kills", game_kills}, {"load-time", load_time}, {"hitch", hitch}, {"tell-again", tell_again}, {"statuses-valid", statuses_valid},
+        {"game-kills", game_kills}, {"loading-stands", loading_stands}, {"last-standing", last_standing}, {"load-time", load_time}, {"hitch", hitch},
+        {"tell-again", tell_again}, {"statuses-valid", statuses_valid},
         {"roster", roster}, {"reviver-sends", reviver_sends}, {"reviver-none", reviver_none}, {"reviver-nearest", reviver_nearest}, {"pad", pad},
         {"rules", rules}, {"lowered", lowered}, {"lowering", lowering}, {"clock", clock_text}, {"messages", messages}, {"hostile", hostile},
-        {"pair", pair}, {"trio", trio}, {"lossy", lossy}, {"random", random_worlds},
+        {"pair", pair}, {"dying-pair", dying_pair}, {"trio", trio}, {"lossy", lossy}, {"random", random_worlds},
     };
     int ran = 0;
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++)

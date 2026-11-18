@@ -108,6 +108,7 @@ enum { COOP_RULE_SOCIAL = 101, COOP_SOCIAL_CHAT = 1 };
 enum { COOP_RULE_CLOCK = 57 };   // 0 off, 1 players in the same map follow the furthest-ahead clock (host/coop_clock.h)
 enum { COOP_RULE_WORLD = 48 };   // coop_world: bits of what is shared in the world (host/coop_world.h); 0 and absent are off
 enum { COOP_RULE_DIFFICULTY = 51 };   // coop_difficulty: 1 scales an enemy's life by the players in its area (host/coop_world.h); 0, absent and any other value are off
+enum { COOP_RULE_DAMAGE = 52 };   // coop_damage: 1 scales the damage the local Link takes by the members of the fight, +20% for each beyond the first (host/coop_world.h); 0, absent and any other value are off
 typedef struct {
     uint8_t count;
     uint8_t bytes[3 * COOP_FEATURE_MAX];   // ascending unique u8 ID, little-endian i16 value; ID 0 is reserved

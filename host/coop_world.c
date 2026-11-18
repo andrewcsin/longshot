@@ -622,6 +622,33 @@ static unsigned popcount(uint32_t v) {
     return n;
 }
 
+unsigned coop_world_damage_pct(unsigned rule_on, unsigned members, int boss) {
+    if (!rule_on || members <= 1) return 100;
+    const uint64_t pct = 100u + (uint64_t)COOP_WORLD_DAMAGE_PER_PLAYER_PCT * (members - 1u);
+    const unsigned max = boss ? COOP_WORLD_BOSS_DAMAGE_PCT_MAX : COOP_WORLD_DAMAGE_PCT_MAX;
+    return pct > max ? max : (unsigned)pct;
+}
+
+uint32_t coop_world_damage_scaled(uint32_t damage, unsigned pct, uint32_t carry, uint32_t *carry_out) {
+    if (!pct) pct = 100;
+    if (carry >= 100) carry = 0;
+    const uint64_t num = (uint64_t)damage * pct + carry, v = num / 100u;   /* (no damage: the carry comes back as it was) */
+    if (carry_out) *carry_out = v > UINT32_MAX ? 0 : (uint32_t)(num % 100u);
+    return v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
+}
+
+unsigned coop_world_damage_rule(const CoopRules *rules) {
+    if (!rules || !rules->epoch) return 0;   /* rules with no epoch are no rules */
+    if (rules->features.count > COOP_FEATURE_MAX) return 0;   /* (read as coop_world_difficulty reads rule 51) */
+    for (unsigned i = 0; i < rules->features.count; i++) {
+        const uint8_t *p = rules->features.bytes + 3 * i;
+        if (p[0] != COOP_RULE_DAMAGE) continue;
+        const int v = (int16_t)(uint16_t)(p[1] | (unsigned)p[2] << 8);
+        return v == 1 ? 1 : 0;
+    }
+    return 0;
+}
+
 /* The percentage a life that started now would have: an enemy's by the players in the area, a boss's by the members that list it (fit, this game included, ready or not). */
 static unsigned default_pct(const CoopWorld *w, const CoopWorldEnemy *e) {
     return e->boss ? coop_world_boss_pct(w->room.difficulty, popcount(coop_owner_listers(&w->owner, e->id)))

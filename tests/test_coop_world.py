@@ -116,6 +116,24 @@ MUTATIONS = {
                                         "if (!rules || rules->features.count > COOP_FEATURE_MAX) return COOP_DIFFICULTY_OFF;")],
     "difficulty-count-unchecked": [("coop_world.c", "if (!rules || !rules->epoch || rules->features.count > COOP_FEATURE_MAX) return COOP_DIFFICULTY_OFF;",
                                     "if (!rules || !rules->epoch) return COOP_DIFFICULTY_OFF;")],
+    # ---- the damage the local Link takes (rule 52)
+    "damage-pct-uncapped": [("coop_world.c", "return pct > max ? max : (unsigned)pct;", "return (unsigned)pct;")],
+    "damage-pct-rule-ignored": [("coop_world.c", "if (!rule_on || members <= 1) return 100;", "if (members <= 1) return 100;")],
+    "damage-pct-nobody-scaled": [("coop_world.c", "if (!rule_on || members <= 1) return 100;", "if (!rule_on) return 100;")],
+    "damage-pct-step-from-zero": [("coop_world.c", "(uint64_t)COOP_WORLD_DAMAGE_PER_PLAYER_PCT * (members - 1u);", "(uint64_t)COOP_WORLD_DAMAGE_PER_PLAYER_PCT * members;")],
+    "damage-pct-boss-cap-ignored": [("coop_world.c", "const unsigned max = boss ? COOP_WORLD_BOSS_DAMAGE_PCT_MAX : COOP_WORLD_DAMAGE_PCT_MAX;", "const unsigned max = COOP_WORLD_DAMAGE_PCT_MAX;")],
+    "damage-pct-boss-cap-for-all": [("coop_world.c", "const unsigned max = boss ? COOP_WORLD_BOSS_DAMAGE_PCT_MAX : COOP_WORLD_DAMAGE_PCT_MAX;", "const unsigned max = COOP_WORLD_BOSS_DAMAGE_PCT_MAX;")],
+    "damage-scaled-pct-zero-lost": [("coop_world.c", "    if (!pct) pct = 100;\n    if (carry >= 100) carry = 0;\n    const uint64_t num", "    if (carry >= 100) carry = 0;\n    const uint64_t num")],
+    "damage-scaled-carry-unchecked": [("coop_world.c", "    if (carry >= 100) carry = 0;\n    const uint64_t num", "    const uint64_t num")],
+    "damage-scaled-no-carry": [("coop_world.c", "(uint64_t)damage * pct + carry, v = num / 100u;", "(uint64_t)damage * pct, v = num / 100u;")],
+    "damage-scaled-rest-lost": [("coop_world.c", "if (carry_out) *carry_out = v > UINT32_MAX ? 0 : (uint32_t)(num % 100u);", "if (carry_out) *carry_out = 0;")],
+    "damage-scaled-carry-out-ignored": [("coop_world.c", "    if (carry_out) *carry_out = v > UINT32_MAX ? 0 : (uint32_t)(num % 100u);\n    return v > UINT32_MAX", "    return v > UINT32_MAX")],
+    "damage-scaled-not-saturated": [("coop_world.c", "return v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;\n}\n\nunsigned coop_world_damage_rule", "return (uint32_t)v;\n}\n\nunsigned coop_world_damage_rule")],
+    "damage-rule-any-nonzero": [("coop_world.c", "return v == 1 ? 1 : 0;", "return v != 0 ? 1 : 0;")],
+    "damage-rule-absent-on": [("coop_world.c", "        return v == 1 ? 1 : 0;\n    }\n    return 0;", "        return v == 1 ? 1 : 0;\n    }\n    return 1;")],
+    "damage-rule-another-rule-taken": [("coop_world.c", "if (p[0] != COOP_RULE_DAMAGE) continue;", "")],
+    "damage-rule-without-epoch-taken": [("coop_world.c", "if (!rules || !rules->epoch) return 0;   /* rules with no epoch are no rules */", "if (!rules) return 0;")],
+    "damage-rule-count-unchecked": [("coop_world.c", "    if (rules->features.count > COOP_FEATURE_MAX) return 0;   /* (read as coop_world_difficulty reads rule 51) */\n", "")],
     # ---- enemies: listing, the first number, the cap
     "enemy-bit-ignored-when-listing": [("coop_world.c", "if (!coop_world_on(w, boss ? COOP_WORLD_BOSSES : COOP_WORLD_ENEMIES) || id.session || !id.key", "if (id.session || !id.key")],
     "made-object-listed": [("coop_world.c", "|| id.session || !id.key || !base_life ||", "|| !id.key || !base_life ||")],
@@ -415,15 +433,16 @@ REGISTRY_FIXTURE = r'''
 #include "coop_state.h"
 @@REGISTRY@@
 int main(void) {
-    const CoopFeatureRule *w = coop_feature_definition(COOP_RULE_WORLD), *d = coop_feature_definition(COOP_RULE_DIFFICULTY);
-    assert(COOP_RULE_WORLD == 48 && COOP_RULE_DIFFICULTY == 51);
+    const CoopFeatureRule *w = coop_feature_definition(COOP_RULE_WORLD), *d = coop_feature_definition(COOP_RULE_DIFFICULTY), *m = coop_feature_definition(COOP_RULE_DAMAGE);
+    assert(COOP_RULE_WORLD == 48 && COOP_RULE_DIFFICULTY == 51 && COOP_RULE_DAMAGE == 52);
     assert(w && !strcmp(w->key, "coop_world") && w->lo == 0 && w->hi == 63 && w->def == 0 && w->name && w->help);
     assert(d && !strcmp(d->key, "coop_difficulty") && d->lo == 0 && d->hi == 1 && d->def == 0);
     assert(d->name && d->name[0] && d->help && d->help[0]);                       /* it shows on the Room rules page */
+    assert(m && !strcmp(m->key, "coop_damage") && m->lo == 0 && m->hi == 1 && m->def == 0 && m->name && m->name[0] && m->help && m->help[0]);
     assert(!coop_feature_definition(50));                                         /* 50 is reserved for coop_boss: nothing took it */
     for (int i = 0; coop_feature_at(i); i++)
         for (int j = i + 1; coop_feature_at(j); j++) assert(coop_feature_at(i)->id != coop_feature_at(j)->id);
-    puts("PASS registry: rule 48 coop_world (0..63, off) and rule 51 coop_difficulty (0..1, off, shown) are there, 50 is free, no id is twice");
+    puts("PASS registry: rule 48 coop_world (0..63, off), rule 51 coop_difficulty and rule 52 coop_damage (0..1, off, shown) are there, 50 is free, no id is twice");
     return 0;
 }
 '''

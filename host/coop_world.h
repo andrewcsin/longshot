@@ -220,6 +220,18 @@ uint32_t coop_world_scaled_damage_carry(uint32_t damage, unsigned pct, uint32_t 
 /* The rule's value of rule 51 (coop_difficulty) in a signed room: COOP_DIFFICULTY_AUTO only for the value 1; absent, 0, negative or any other value is
    COOP_DIFFICULTY_OFF. The caller puts it in CoopWorldRoom.difficulty. */
 unsigned coop_world_difficulty(const CoopRules *rules);
+/* ---- the damage the local Link takes (rule 52 coop_damage; the game side applies it at its own damage hook, see host/oot_coop_world.c) */
+enum { COOP_WORLD_DAMAGE_PER_PLAYER_PCT = 20, COOP_WORLD_DAMAGE_PCT_MAX = 200, COOP_WORLD_BOSS_DAMAGE_PCT_MAX = 240 };
+/* The percentage of a hit the local Link takes: 100 with the rule off or one member, else 100 + COOP_WORLD_DAMAGE_PER_PLAYER_PCT for each member beyond the first, at most
+   COOP_WORLD_DAMAGE_PCT_MAX (a boss's: COOP_WORLD_BOSS_DAMAGE_PCT_MAX). `members` is the count of the fight: for a boss the members that list it, the same n as its life's percentage
+   (coop_world_boss_pct), else the players in the area (coop_world_players). 0 and 1 are 100. */
+unsigned coop_world_damage_pct(unsigned rule_on, unsigned members, int boss);
+/* A hit of `damage` points (Link's life is in quarter hearts) taken at pct percent, with a carry: (damage * pct + carry) / 100, the remainder (below 100) to *carry_out, which the caller keeps
+   and gives back with the next hit: over a fight the points taken are exactly floor(points * pct / 100), so a 1-point hit at 120% costs 1, 1, 1, 1 and then 2. 0 for no damage (carry unchanged);
+   a pct of 0 is taken as 100; a carry that is not below 100 is taken as 0; saturates at 2^32 - 1 (carry_out 0). carry_out may be NULL. Never less than damage for a pct of 100 or more. */
+uint32_t coop_world_damage_scaled(uint32_t damage, unsigned pct, uint32_t carry, uint32_t *carry_out);
+/* The rule's value of rule 52 (coop_damage) in a signed room: 1 only for the value 1; absent, 0, negative or any other value is 0 (as coop_world_difficulty reads rule 51). */
+unsigned coop_world_damage_rule(const CoopRules *rules);
 
 /* One enemy as this game's walk lists it, every walk (a listing not repeated is dropped by the owner engine): id (a placed one: session 0 and the
    placement hash), the game life points it has when it is whole (1..COOP_WORLD_BASE_LIFE_MAX; the first listing's number stands), flags COOP_OBJ_*.

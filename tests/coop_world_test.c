@@ -717,6 +717,67 @@ static void enemy_numbers(void) {
     puts("PASS world enemies: the life percentage table (1 to 9 players, cap 400), a hit is scaled to at least 1 without overflow, and rule 51 is on only as 1 in a signed set");
 }
 
+/* The damage the local Link takes (rule 52): the percentage table, the carry and the rule's reading */
+static void damage_numbers(void) {
+    static const unsigned plain[9] = {100, 100, 120, 140, 160, 180, 200, 200, 200}, boss[9] = {100, 100, 120, 140, 160, 180, 200, 220, 240};   /* members 0 to 8 */
+    for (unsigned n = 0; n <= 8; n++) {
+        assert(coop_world_damage_pct(1, n, 0) == plain[n] && coop_world_damage_pct(1, n, 1) == boss[n]);
+        assert(coop_world_damage_pct(0, n, 0) == 100 && coop_world_damage_pct(0, n, 1) == 100);          /* the rule off: nothing */
+    }
+    assert(coop_world_damage_pct(1, 64, 0) == COOP_WORLD_DAMAGE_PCT_MAX && coop_world_damage_pct(1, 0xFFFFFFFFu, 1) == COOP_WORLD_BOSS_DAMAGE_PCT_MAX);
+    assert(COOP_WORLD_DAMAGE_PER_PLAYER_PCT == 20 && COOP_WORLD_DAMAGE_PCT_MAX == 200 && COOP_WORLD_BOSS_DAMAGE_PCT_MAX == 240);
+    uint32_t carry = 0, total = 0, rest;
+    for (unsigned i = 0; i < 5; i++) total += coop_world_damage_scaled(1, 120, carry, &carry);          /* 1, 1, 1, 1, 2 */
+    assert(total == 6 && carry == 0);
+    for (unsigned pct = 100; pct <= 240; pct += 20) {                                                  /* over a fight the points taken are exactly floor(points x pct / 100) */
+        carry = 0, total = 0;
+        for (unsigned k = 1; k <= 100; k++) {
+            total += coop_world_damage_scaled(1, pct, carry, &carry);
+            assert(total == k * pct / 100 && carry == (k * pct) % 100);
+        }
+    }
+    carry = 0, total = 0;
+    for (unsigned k = 1; k <= 60; k++) {                                                               /* hits of 3 at 140% */
+        total += coop_world_damage_scaled(3, 140, carry, &carry);
+        assert(total == k * 3 * 140 / 100 && carry == (k * 3 * 140) % 100);
+    }
+    assert(coop_world_damage_scaled(0, 120, 50, &rest) == 0 && rest == 50);                            /* no damage: the carry comes back */
+    assert(coop_world_damage_scaled(5, 0, 0, &rest) == 5 && rest == 0);                                /* a percentage of 0 is no percentage: 100 */
+    assert(coop_world_damage_scaled(1, 120, 100, &rest) == 1 && rest == 20 && coop_world_damage_scaled(1, 120, 250, &rest) == 1 && rest == 20);   /* a carry that is not below 100 is 0 */
+    assert(coop_world_damage_scaled(0xFFFFFFFFu, 200, 0, &rest) == 0xFFFFFFFFu && rest == 0);          /* saturates */
+    assert(coop_world_damage_scaled(3, 140, 0, NULL) == 4);
+    for (unsigned pct = 100; pct <= 240; pct++)
+        for (uint32_t d = 1; d <= 50; d++) assert(coop_world_damage_scaled(d, pct, 0, NULL) >= d);     /* never less than the hit at 100% or more */
+    CoopRules r;
+    memset(&r, 0, sizeof r);
+    assert(coop_world_damage_rule(&r) == 0);                                                           /* no rules at all */
+    r.epoch = 1;
+    assert(coop_world_damage_rule(&r) == 0);                                                           /* absent: off */
+    r.features.count = 1, r.features.bytes[0] = COOP_RULE_DAMAGE, r.features.bytes[1] = 1, r.features.bytes[2] = 0;
+    assert(coop_world_damage_rule(&r) == 1);
+    r.features.bytes[1] = 0;
+    assert(coop_world_damage_rule(&r) == 0);
+    r.features.bytes[1] = 2;
+    assert(coop_world_damage_rule(&r) == 0);                                                           /* no value but 1 is on */
+    r.features.bytes[1] = 0xff, r.features.bytes[2] = 0xff;                                            /* -1 */
+    assert(coop_world_damage_rule(&r) == 0);
+    r.features.bytes[1] = 1, r.features.bytes[2] = 1;                                                  /* 257 */
+    assert(coop_world_damage_rule(&r) == 0);
+    r.features.bytes[1] = 1, r.features.bytes[2] = 0;
+    r.features.bytes[0] = COOP_RULE_DAMAGE - 1;
+    assert(coop_world_damage_rule(&r) == 0);                                                           /* another rule's value is not this one's */
+    r.features.bytes[0] = COOP_RULE_DIFFICULTY;
+    assert(coop_world_damage_rule(&r) == 0 && coop_world_difficulty(&r) == COOP_DIFFICULTY_AUTO);      /* (rule 51 is the life's: the two are read apart) */
+    r.features.count = 2, r.features.bytes[0] = COOP_RULE_DIFFICULTY, r.features.bytes[3] = COOP_RULE_DAMAGE, r.features.bytes[4] = 1, r.features.bytes[5] = 0;
+    assert(coop_world_damage_rule(&r) == 1 && coop_world_difficulty(&r) == COOP_DIFFICULTY_AUTO);      /* both signed together */
+    r.features.count = COOP_FEATURE_MAX + 1;
+    assert(coop_world_damage_rule(&r) == 0);
+    r.features.count = 2, r.epoch = 0;
+    assert(coop_world_damage_rule(&r) == 0);                                                           /* rules with no epoch are no rules */
+    assert(coop_world_damage_rule(NULL) == 0);
+    puts("PASS world damage: the damage percentage table (1 to 9 members, 200 and a boss's 240 at most), the carry makes the points taken exactly floor(points x pct / 100), and rule 52 is on only as 1 in a signed set");
+}
+
 static void enemies_off(void) {
     CoopWorldEnemyView v;
     uint8_t b[400];
@@ -2811,6 +2872,7 @@ int main(void) {
     holding_forgets_when_it_should();
     apply_count();
     enemy_numbers();
+    damage_numbers();
     enemies_off();
     enemy_arguments();
     election();

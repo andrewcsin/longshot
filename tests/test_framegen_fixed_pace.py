@@ -1,5 +1,5 @@
-"""A fixed frame generation multiplier's frames at their times on the game's own timeline wherever the swapchain does not
-wait for a refresh (V-Sync Off), whatever Frame pacing says.
+"""A fixed frame generation multiplier's frames at their times on the game's own timeline, whatever Frame pacing says and
+whatever the V-Sync row; under FIFO one a refresh at most.
 
 With Frame pacing Off (its default) the display thread presented a set's frames as they came: within a millisecond of
 each other at V-Sync Off, so the screen showed the game's frame and hardly the made ones, and DLSS Frame Gen 3x looked like
@@ -15,16 +15,28 @@ the game's own frame rate. The real fixed_dues, pace_lead, pace_delay and fixed_
   once, and only sets whose first copy went as they came fed back: the delay settles and every frame is on time. As
   before (a set's copies only once all fit, every set fed back) it ran to a whole game frame;
 - the delay never passes a game frame, and a hitch leaves it;
-- only a set with its times on a swapchain that is not FIFO is shown at them, and RX_VK_FG_TIMELINE=0 turns it off;
-- present_image's frame slots: 3, and a slot per frame of two sets where the swapchain is made for two (V-Sync Off,
-  RX_VK_FG_TIMELINE on) while frame generation runs: a set's copies all at once, none waiting in its own first copy's
-  slot or in the slot of the shown set's copy; FIFO and RX_VK_FG_TIMELINE=0 keep 3.
+- every set with its times is shown at them, FIFO too, and RX_VK_FG_TIMELINE=0 turns it off;
+- under FIFO, modelled with a VRR display that shows each present when it comes, one a refresh at most, the game's
+  frames held by the three sets, the display thread waiting while two presents wait to be shown and waking a little
+  late (fifo_slot): 3x at ~60 fps on 240 Hz shows every frame when it is presented, as far after the one before as its
+  picture (with the set's frames together, as before, they were 4.2, 4.2 and 8.3 ms apart); a set whose frames came late
+  goes out a refresh apart, never two presents waiting; game frames 10 and 20 ms apart in turn at 3x on 165 Hz (faster
+  than the display in the short ones) are shown each when it is presented, FIFO's catch-up leaving out the made frames
+  the refresh has no room for (fifo_catch_up, spread over the set by fifo_pick), so the game keeps its own 66.7 fps
+  and each game frame is shown within two refreshes of its time; 4x at 60 fps on a 239.5 Hz display taken as 240 Hz is
+  shown evenly at the display's rate; 3x, 4x and 6x at 33 to 60 game frames a second on 165 Hz: past the refresh 160 to
+  165 shown a second, each game frame within a refresh of its time, none waiting, under it none left out.
+
+- present_image's frame slots: 3, and a slot per frame of two sets where the swapchain is made for two (RX_VK_FG_TIMELINE
+  on, any present mode) while frame generation runs: a set's copies all at once, none waiting in its own first copy's
+  slot or in the slot of the shown set's copy; RX_VK_FG_TIMELINE=0 keeps 3.
 
 The text checks: every fixed set with a frame before (blend) and a made frame gets its times, whatever Frame pacing says;
-display_main decides from the swapchain's mode, puts only a set presented ahead on the timeline, takes the next one early
+display_main shows it at them whatever the swapchain's mode, under FIFO no sooner than fifo_slot allows (the display's
+refresh, the mode read at each present), puts only a set presented ahead on the timeline, takes the next one early
 (looked for every 2 ms of a wait) with its copies for the images free, the rest as presents give images back, and feeds
 back only a set whose first copy it waited for, that went as it came and that did not follow a long game frame.
-vk_main.cpp asks for two sets' images where the swapchain does not wait, one set's with RX_VK_FG_TIMELINE=0.
+vk_main.cpp asks for two sets' images, under FIFO too, one set's with RX_VK_FG_TIMELINE=0.
 python -I -B tests/test_framegen_fixed_pace.py [--cxx g++]
 """
 import argparse
@@ -100,6 +112,95 @@ static void count(const Run& r, int64_t close, int& late, int& together) {
         late += r.shown[i] > r.due[i] + 1000000;
         together += r.shown[i] - r.shown[i - 1] < close;
     }
+}
+
+/* Under FIFO, on a VRR display: the display loop above, the copies taken early (two sets' images), each frame given its
+   time no sooner than fifo_slot allows (refresh: the display's refresh as Windows gives it) and presented wake ns after
+   it; the screen showing each present at its present or a refresh of its own (screen) after the one shown before,
+   whichever is later. The game's frame i comes gaps[i] after the one before, but not before set i - 3 was shown (three
+   sets); while two presents wait to be shown the display thread waits for the screen (FIFO's images). gpu[i]: set i's
+   frames done that long after its game frame; a set whose first copy was done before the thread came to it (the
+   display held the thread) feeds back its copy's end (ready_at, seen while the set before was shown). A present late
+   past its slot by over
+   1 ms (the thread held) is the next one's slot. r.present, r.flip, r.content: each frame's present, when the screen
+   showed it, where its picture is on the game's timeline; r.game: the game's frames; r.waiting: the most presents waiting
+   to be shown at a present; r.extra_max: the GPU's delay at its most over the second half. FIFO's catch-up as take has it
+   (fifo_catch_up, the set taken as it comes): a set whose game frame would be shown over a refresh late leaves made
+   frames out, spread over it (fifo_pick); r.caught: the frames so left out, r.due: each shown frame's own time,
+   r.is_game: whether it is a set's game frame */
+struct Fifo {
+    int n, waiting, games, caught;
+    int64_t extra_max;
+    int64_t present[8192], flip[8192], content[8192], due[8192], game[2048];
+    bool is_game[8192];
+};
+static void run_fifo(const int64_t* gaps, int sets, const int64_t* gpu, int made, int64_t refresh, int64_t screen,
+                     int64_t wake, Fifo& r, bool feed = true) {
+    int64_t last = 0, game_ns = 0, extra = 0, slot = 0, t = 0, done[3] = {0, 0, 0};
+    r.n = 0, r.waiting = 0, r.games = 0, r.caught = 0, r.extra_max = 0;
+    const auto waiting_at = [&](int64_t at) {
+        int w = 0;
+        for (int q = r.n - 1; q >= 0 && r.flip[q] > at; q--) w++;
+        return w;
+    };
+    for (int i = 0; i < sets; i++) {
+        const int64_t now = std::max(last + gaps[i], done[i % 3]);
+        const int64_t span = now - last;
+        if (last && span <= 100000000) game_ns = game_ns ? (game_ns * 7 + span) / 8 : span;
+        if (r.games < 2048) r.game[r.games++] = now;
+        int64_t due[8];
+        const int64_t set_extra = extra;
+        fixed_dues(last, now, made, pace_lead(game_ns, made) + set_extra, due);
+        const int first = i > 0 ? fifo_catch_up(made, due, slot, 0, refresh, now) : 0;
+        r.caught += first;
+        const bool held = t >= now + gpu[i];                               /* its copy done before the thread came */
+        t = std::max(t, now + gpu[i]);                                     /* its first copy waited for */
+        const int64_t at = held ? now + gpu[i] : t;
+        if (feed && i > 0 && span * 2 <= game_ns * 3)
+            extra = pace_delay(extra, set_extra + (at - due[0]) + 1000000, game_ns);
+        if (i >= sets / 2) r.extra_max = std::max(r.extra_max, extra);
+        const int shown = made + 1 - first;
+        for (int q = 0; q < shown && i > 0; q++) {
+            const int k = first ? fifo_pick(made + 1, shown, q) : q;      /* the set's frame, as display_main takes it */
+            int64_t d = std::max(fifo_slot(due[k], slot, refresh, t), t);
+            slot = d;
+            t = d + wake;
+            for (int w = waiting_at(t); w >= 2; w = waiting_at(t)) t = r.flip[r.n - w];   /* FIFO's images */
+            if (t > slot + 1000000) slot = t;
+            r.waiting = std::max(r.waiting, waiting_at(t));
+            const int64_t flip = r.n ? std::max(t, r.flip[r.n - 1] + screen) : t;
+            if (r.n < 8192)
+                r.is_game[r.n] = k == made, r.present[r.n] = t, r.flip[r.n] = flip, r.due[r.n] = due[k],
+                r.content[r.n++] = last + span * (k + 1) / (made + 1);
+        }
+        done[i % 3] = t;
+        last = now;
+    }
+}
+
+/* the second half's numbers of a FIFO run: the game's rate, the frames shown a second, the least time between two flips,
+   the most a present waited to be shown, and the game frames' time on the screen past their own (most and mean) */
+struct Report { double fps, shown_fps; int64_t min_gap, max_wait, lag_max, lag_mean; int caught_per_100; };
+static Report report(const Fifo& f) {
+    Report o{};
+    o.fps = (f.games / 2 - 1) * 1e9 / (double)(f.game[f.games - 1] - f.game[f.games / 2]);
+    o.shown_fps = (f.n - f.n / 2 - 1) * 1e9 / (double)(f.flip[f.n - 1] - f.flip[f.n / 2]);
+    o.min_gap = INT64_MAX;
+    int64_t sum = 0;
+    int games = 0;
+    for (int i = f.n / 2; i < f.n; i++) {
+        o.min_gap = std::min(o.min_gap, f.flip[i] - f.flip[i - 1]);
+        o.max_wait = std::max(o.max_wait, f.flip[i] - f.present[i]);
+        if (f.is_game[i]) o.lag_max = std::max(o.lag_max, f.flip[i] - f.due[i]), sum += f.flip[i] - f.due[i], games++;
+    }
+    o.lag_mean = games ? sum / games : 0;
+    o.caught_per_100 = f.games ? f.caught * 100 / f.games : 0;
+    if (std::getenv("FIFO_REPORT"))
+        std::fprintf(stderr, "fifo: game %.1f fps, shown %.1f a second, flips >= %.2f ms apart, a present waited <= %.2f ms, "
+                     "game frames late <= %.2f ms (mean %.2f), %d frames left out per 100 sets, waiting %d, delay <= %.2f ms\n", o.fps,
+                     o.shown_fps, o.min_gap / 1e6, o.max_wait / 1e6, o.lag_max / 1e6, o.lag_mean / 1e6, o.caught_per_100,
+                     f.waiting, f.extra_max / 1e6);
+    return o;
 }
 
 int main() {
@@ -208,12 +309,101 @@ int main() {
     CHECK(pace_delay(8 * ms, 12 * ms, frame) == 10 * ms);                /* up by half of what is missing */
     CHECK(pace_delay(8 * ms, 0, frame) == 7500000);                      /* down by a sixteenth of what is over */
 
-    /* where a set is shown at its times: with them, on a swapchain that is not FIFO, unless RX_VK_FG_TIMELINE=0 */
-    CHECK(fixed_on_timeline(true, false, false));
-    CHECK(!fixed_on_timeline(true, true, false));                        /* V-Sync On: FIFO shows one a refresh */
-    CHECK(!fixed_on_timeline(true, false, true));                        /* RX_VK_FG_TIMELINE=0 */
-    CHECK(!fixed_on_timeline(false, false, false));                      /* no times: the first set, a hitch, no made frame */
-    std::printf("PASS: a fixed multiplier's frames go out at their own times at V-Sync Off, and wait only as the GPU asks\n");
+    /* where a set is shown at its times: with them, whatever the swapchain, unless RX_VK_FG_TIMELINE=0 */
+    CHECK(fixed_on_timeline(true, false));
+    CHECK(!fixed_on_timeline(true, true));                               /* RX_VK_FG_TIMELINE=0 */
+    CHECK(!fixed_on_timeline(false, false));                             /* no times: the first set, a hitch, no made frame */
+
+    /* the slots under FIFO: none before the first frame or without the refresh, a due time past the next slot kept, a
+       sooner one held to a refresh after the slot before, a slot left far behind started again at now */
+    const int64_t hz240 = 4166666, hz165 = 6060606;                      /* as display_refresh_mhz gives them */
+    CHECK(fifo_slot(5 * ms, 0, hz240, 0) == 5 * ms);
+    CHECK(fifo_slot(5 * ms, 4 * ms, 0, 0) == 5 * ms);
+    CHECK(fifo_slot(20 * ms, 10 * ms, hz240, 10 * ms) == 20 * ms);
+    CHECK(fifo_slot(10 * ms, 10 * ms, hz240, 10 * ms) == 10 * ms + hz240);
+    CHECK(fifo_slot(10 * ms, 10 * ms, hz240, 12 * ms) == 10 * ms + hz240);       /* woken late: from the slot, not now */
+    CHECK(fifo_slot(10 * ms, 10 * ms, hz240, 30 * ms) == 30 * ms);               /* held up: again from now */
+    CHECK(fifo_slot(40 * ms, 10 * ms, hz240, 30 * ms) == 40 * ms);
+
+    /* FIFO on a 240 Hz VRR display, 3x at ~60 fps (180 shown a second), frames done 5 ms after their game frame, the
+       thread 0.3 ms late: each frame shown when it is presented (none waits) and as far after the one before as its
+       picture, 4.2 ms at least */
+    static int64_t g60[600], gpu5[600];
+    const int64_t jit[] = {16 * ms, 17300000, 16500000, 16900000, 16200000, 17100000};
+    for (int i = 0; i < 600; i++) g60[i] = jit[i % 6], gpu5[i] = 5 * ms;
+    static Fifo f;
+    run_fifo(g60, 600, gpu5, 2, hz240, hz240, 300000, f);
+    report(f);
+    CHECK(f.waiting == 0);
+    for (int i = f.n / 2; i < f.n; i++) {
+        CHECK(f.flip[i] == f.present[i]);
+        const int64_t shown = f.flip[i] - f.flip[i - 1], moved = f.content[i] - f.content[i - 1];
+        CHECK(shown >= hz240 && shown <= 6 * ms);
+        CHECK(shown - moved <= 100000 && moved - shown <= 100000);       /* within 0.1 ms of its picture's time */
+    }
+    /* one set's frames done 35 ms after its game frame (a long GPU frame): the frames due together go out a refresh apart,
+       none waiting to be shown, and the sets after it on time again */
+    static int64_t gpu_late[600];
+    for (int i = 0; i < 600; i++) gpu_late[i] = i == 300 ? 35 * ms : 5 * ms;
+    run_fifo(g60, 600, gpu_late, 2, hz240, hz240, 300000, f);
+    report(f);
+    CHECK(f.waiting == 0);
+    for (int i = 1; i < f.n; i++) CHECK(f.present[i] - f.present[i - 1] >= hz240);
+    for (int i = f.n - 300; i < f.n; i++) CHECK(f.flip[i] == f.present[i]);
+    /* 3x on a 165 Hz VRR display, the game's frames 10 and 20 ms apart in turn (66.7 a second, 200 frames asked of a 165
+       Hz display; three in 3.3 ms in the short ones): the slots hold them a refresh apart, so each is shown when it is
+       presented and none waits; FIFO's catch-up leaves out the made frames the refresh has no room for, so the game keeps
+       its own rate (without it the three sets held it at the display's 55) and each game frame is shown within two
+       refreshes of its own time (8.5 ms at most fed back, 9.8 not) */
+    static int64_t g1020[600];
+    for (int i = 0; i < 600; i++) g1020[i] = i % 2 ? 20 * ms : 10 * ms;
+    /* each run twice: every set fed back, and none (display_main leaves a set out when its first copy waited, as_came:
+       at the refresh limit under FIFO it waits for FIFO's images, so every set is left out and the delay keeps its
+       value; the slots, later than any due time there, show the frames the same) */
+    for (const bool feed : {true, false}) {
+        run_fifo(g1020, 600, gpu5, 2, hz165, hz165, 300000, f, feed);
+        const Report o = report(f);
+        CHECK(f.waiting == 0);
+        for (int i = f.n / 2; i < f.n; i++) CHECK(f.flip[i] == f.present[i] && f.flip[i] - f.flip[i - 1] >= hz165);
+        CHECK(o.fps > 66.0 && o.fps < 67.5);
+        CHECK(o.shown_fps > (feed ? 160.0 : 145.0) && o.shown_fps <= 165.1);
+        CHECK(o.lag_max <= 2 * hz165);
+        /* and fed back, the GPU's delay stays under 10 ms: the copies' own 5 ms and 1 to spare, and up to 2.75 ms more
+           for the long game frames' sets, as at V-Sync Off: with the game no longer held to 55 a second the 10 and 20 ms
+           gaps reach the pacing (8.75 ms at most; it rose to a whole game frame, 18.3 ms, when the time the thread came to
+           a set was fed back) */
+        CHECK(f.extra_max <= 10 * ms);
+    }
+    /* 4x at 60 fps on a 239.5 Hz display taken as 240: the slots come a little faster than the screen, FIFO's images
+       hold the thread back, and the screen shows them evenly at its own rate */
+    static int64_t g16[600];
+    for (int i = 0; i < 600; i++) g16[i] = 16666667;
+    const int64_t hz2395 = (int64_t)(1e9 / 239.5);
+    run_fifo(g16, 600, gpu5, 3, hz240, hz2395, 300000, f);
+    report(f);
+    CHECK(f.waiting <= 2);
+    for (int i = f.n / 2; i < f.n; i++) CHECK(f.flip[i] - f.flip[i - 1] == hz2395);
+    /* FIFO's catch-up on a 165 Hz VRR display, the game's frames 16.7 to 30 ms apart (0.4 ms either way), at 3x, 4x and
+       6x: where the frames asked pass the refresh, the made frames it has no room for are left out, spread over each set
+       (fifo_pick), so the screen shows 160 to 165 frames a second and each game frame within a refresh (and the thread's
+       0.3 ms) of its own time, none waiting, the game at its own rate; under the refresh none is left out. 6x at 43 a
+       second: 163 shown a second, 2.2 of 5 made frames a set left out (without the catch-up the game was held to 27.5 a
+       second and its frames shown 138 ms late; left out at the sets' front, 129 shown a second, moving unevenly) */
+    static int64_t gx[600];
+    for (const int64_t gap : {16666667LL, 18000000LL, 23255814LL, 30000000LL})
+        for (const int m : {2, 3, 5}) {
+            for (int i = 0; i < 600; i++) gx[i] = gap + (i % 3 - 1) * 400000;
+            run_fifo(gx, 600, gpu5, m, hz165, hz165, 300000, f);
+            const Report o = report(f);
+            const double asked = 1e9 / gap * (m + 1);
+            CHECK(f.waiting == 0 && o.min_gap >= hz165);
+            CHECK(o.fps > 1e9 / gap - 0.5);                                   /* the game at its own rate */
+            CHECK(o.shown_fps >= std::min(asked, 165.0) - 5.0 && o.shown_fps <= 165.1);
+            CHECK(o.lag_max <= hz165 + 500000);
+            CHECK((asked < 165.0) == (f.caught == 0));                        /* frames left out only past the refresh */
+        }
+    std::printf("PASS: a fixed multiplier's frames go out at their own times, under FIFO a refresh apart at least, and wait "
+                "only as the GPU asks\n");
 }
 '''
 
@@ -237,10 +427,37 @@ def check_sources(source, main_cpp):
         "framegen_record: the set's made frames are known before its times"
 
     assert 'getenv("RX_VK_FG_TIMELINE")' in display, "display_main: RX_VK_FG_TIMELINE=0 turns the times off"
-    assert re.search(r"set->shown < 0 && fixed_on_timeline\(set->by_time, dev\.swap_mode == VK_PRESENT_MODE_FIFO_KHR, "
-                     r"timeline_off\)", display), "display_main: the swapchain's mode decides, not Frame pacing"
-    assert re.search(r"int64_t due = timed \? j\.set->due\[k\]", display), "display_main: each frame at its own due time"
-    take = block(display, "const auto take = [&](Taken& s, const Job& j, int room)", where="gpu/vk/vk_framegen.cpp")
+    assert "set->shown < 0 && fixed_on_timeline(set->by_time, timeline_off)" in display, \
+        "display_main: a set with its times is shown at them, whatever Frame pacing and the swapchain's mode"
+    assert "const int mhz = s.line ? display_refresh_mhz() : 0;" in display and \
+        "s.refresh = mhz > 0 ? (int64_t)(1e12 / mhz) : 0;" in display, \
+        "display_main: a set on the timeline takes the display's refresh for fifo_slot"
+    slot = block(display, "if (s.refresh && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR) {",
+                 where="gpu/vk/vk_framegen.cpp display_main")
+    assert "fifo_slot(due, slot, s.refresh, now)" in slot, "display_main: under FIFO, fifo_slot after the slot before"
+    assert "if (t > slot + 1000000) slot = t;" in display and "slot = slot_was;" in display, \
+        "display_main: a late present is the next one's slot; a present not shown gives its slot back"
+    at = display.index("if (s.refresh && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR) {")
+    assert display.index("int64_t due = timed ? j.set->due[f]") < at < display.index("if (due < now) due = now;") < \
+        display.index("slot = due;") < display.index("take_early(s.shown - k, due);"), \
+        "display_main: the slot on the frame's own due time, before a late one goes out at once; the slot it was given kept"
+    assert "s.timed = s.auto_timed || s.line;" in display, "display_main: such a set is shown at its times"
+    assert re.search(r"int64_t due = timed \? j\.set->due\[f\]", display), "display_main: each frame at its own due time"
+    take = block(display, "const auto take = [&](Taken& s, const Job& j, int room, int left)", where="gpu/vk/vk_framegen.cpp")
+    # (FIFO's catch-up: a set whose game frame would be shown over a refresh after its own time leaves made frames out,
+    # spread over it, and their copies; the frames shown are the ones fifo_pick picks)
+    assert "(s.first = fifo_catch_up(j.set->made, j.set->due, slot, left, fifo_refresh, now_ns())))" in take and \
+        "s.shown -= s.first, stat.caught += s.first;" in take and "dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR" in take and \
+        "present_ahead_wanted(true, j.set->made + 1, dev.swap_spare.load(std::memory_order_relaxed)) &&" in take and \
+        "fifo_refresh = s.line ? s.refresh : 0;" in take and \
+        "if (!s.auto_timed && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR && on_line(j.set) &&" in take, \
+        "take: under FIFO a set whose game frame would be over a refresh late leaves made frames out (fifo_catch_up)"
+    assert take.index("s.shown -= s.first") < take.index("s.ahead = present_ahead_wanted("), \
+        "take: the frame left out before the set's copies"
+    assert display.count("const int f = s.first ? fifo_pick(j.set->made + 1, s.shown, k) : k;") == 2 and \
+        "j.set->frame[k]" not in display and "j.set->game[k]" not in display, \
+        "display_main: the copies and the presents take the set's frame the catch-up picked (fifo_pick)"
+    assert "take(taken[1], j, spare - left, left);" in display, "take_early: the set before's frames still to show"
     order = [take.index(t) for t in ("s.ahead = present_ahead_wanted(pace || line, s.shown,",
                                      "s.line = line && s.ahead;", "s.timed = s.auto_timed || s.line;",
                                      "copy_up_to(s, room);")]
@@ -263,8 +480,11 @@ def check_sources(source, main_cpp):
         "display_main: the copy's end as seen while the set before was shown, else now"
     assert "j.set->span_ns * 2 <= j.set->frame_ns * 3" in feed, \
         "display_main: a set after a long game frame does not feed it back"
+    # (against the set's first frame's time also when the catch-up leaves frames out: a copy takes as long whichever frame
+    # it is, and the delay is the set's; against the first frame shown, 6x on 165 Hz ran the delay down to 0, the frames
+    # came due before their copies and the catch-up left out a frame more a set than the refresh needed)
     assert "j.set->extra_ns + (at - j.set->due[0]) + 1000000" in feed, \
-        "display_main: the need is the set's own delay and its lateness, a millisecond to spare"
+        "display_main: the need is the set's own delay and its lateness against its first frame, a millisecond to spare"
     loop = display[display.index("    for (;;) {"):]
     assert loop.index("copy_up_to(s, (int)dev.swap_spare.load(std::memory_order_relaxed));") < \
         loop.index("const bool first = ") < loop.index("vkWaitForFences") < loop.index("pace_delay("), \
@@ -277,7 +497,7 @@ def check_sources(source, main_cpp):
                      loop, re.S), \
         "display_main: the wait looks for the next set every 2 ms at most (at 2x it comes during the game frame's wait)"
     early = block(display, "const auto take_early = [&](int left, int64_t until)", where="gpu/vk/vk_framegen.cpp")
-    assert "shown > spare || spare - left < 1" in early and "take(taken[1], j, spare - left);" in early, \
+    assert "shown > spare || spare - left < 1" in early and "take(taken[1], j, spare - left, left);" in early, \
         "take_early: a set the swapchain can hold, its copies for the images this set does not hold"
     assert "!on_line(j.set)" in early and "!taken[0].line" in early, \
         "take_early: only a set on the timeline after one on it (presented ahead)"
@@ -288,11 +508,13 @@ def check_sources(source, main_cpp):
         "display_main: a frame on the timeline is late against its own time"
 
     chain = block(main_cpp, "bool create_swapchain(", where="gpu/vk/vk_main.cpp")
-    assert "const uint32_t fg_sets = mode == VK_PRESENT_MODE_FIFO_KHR || !timeline ? 1 : 2;" in chain and \
+    assert "const uint32_t fg_sets = timeline && !set_too_big && !fifo_unpaced ? 2 : 1;" in chain and \
+        "const bool fifo_unpaced = mode == VK_PRESENT_MODE_FIFO_KHR && display_refresh_mhz() <= 0;" in chain and \
+        "const bool set_too_big = mode == VK_PRESENT_MODE_FIFO_KHR && caps.maxImageCount &&" in chain and \
         'getenv("RX_VK_FG_TIMELINE")' in chain and \
         "caps.minImageCount + std::min<uint32_t>(fg_sets * (uint32_t)swapchain_framegen()," in chain and \
         "(uint32_t)kPresentSlotsMax));" in chain, \
-        "create_swapchain: two sets' images where the swapchain does not wait for a refresh, one set's under FIFO and " \
+        "create_swapchain: two sets' images while the sets are on the timeline, under FIFO too (take_early); one set's " \
         "with RX_VK_FG_TIMELINE=0"
     assert "const uint32_t slots_made = (uint32_t)present_slots_for(swapchain_framegen(), fg_sets == 2);" in chain and \
         "dev.swap_slots = slots_made;" in chain and \
@@ -331,7 +553,8 @@ def main():
     check_sources(source, main_cpp)
     fixture = (PREFIX + f"constexpr int kPresentSlotsMax = {slots_max};\n" +
                "\n".join(block(source, m, where="gpu/vk/vk_framegen.cpp") for m in (
-                   "void fixed_dues(", "int64_t pace_lead(", "int64_t pace_delay(", "bool fixed_on_timeline(")) + "\n" +
+                   "void fixed_dues(", "int64_t pace_lead(", "int64_t pace_delay(", "bool fixed_on_timeline(",
+                   "int64_t fifo_slot(", "int fifo_pick(", "int fifo_catch_up(")) + "\n" +
                block(replay, "int present_slots_for(", where="gpu/vk/vk_replay.cpp") + MAIN)
     with tempfile.TemporaryDirectory(prefix="framegen-fixed-pace-") as tmp:
         cpp = Path(tmp) / "fixture.cpp"

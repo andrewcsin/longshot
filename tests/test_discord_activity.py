@@ -261,8 +261,8 @@ def main():
             raise SystemExit(f"the {name} activity: {act.get(name)!r}, not {expect!r}")
     if js["play"]["cmd"] != "SET_ACTIVITY" or js["play"]["args"]["pid"] != 42 or js["play"]["nonce"] != "7":
         raise SystemExit("the frame's command, pid or nonce is wrong")
-    print("PASS: the Discord status names Link's place and age over the version, the version alone on the title, and "
-          "takes the player's template")
+    print("PASS: the Discord status names Link's place and age over his stats, the version where there is no place, "
+          "and takes the player's template")
 
 
 if __name__ == "__main__":

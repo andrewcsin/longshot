@@ -31,8 +31,9 @@ def main():
         print(r.stdout.strip().splitlines()[0])
     em = (VK / "vk_rt_emitters.cpp").read_text(encoding="utf-8")
     need('#include "rt_emit_evidence.h"' in em and "rt_evidence::Table evidence;" in em and "O.evidence.ask(gh, static_cast<uint32_t>(d.count), now)" in em, "pane_draw asks the table with one lookup before anything is read of the draw")
-    need("S.evidence.no_window(ghash)" in em and "S.evidence.lane(ghash)" in em and "S.evidence.not_sky(ghash, frame)" in em and "S.islands.clear(), S.evidence.clear();" in em, "the table learns the island search, the lanes, the sky's verdict, and is cleared with the islands")
+    need("S.evidence.no_window(ghash)" in em and "S.evidence.lane(ghash, frame)" in em and "S.evidence.not_sky(ghash, frame)" in em and "S.islands.clear(), S.evidence.clear();" in em, "the table learns the island search, the lanes, the sky's verdict, and is cleared with the islands")
     need("S.glass_epoch != glass::epoch()" in em, "the island cache follows what is glass")
+    need("rt_evidence::decide({pd.surface.area, pd.surface.tris, pd.pane_flat}, !by_evidence, measured_behind, sky_behind)" in em and "rt_evidence::sky_like(behind_now.rgb, S.picture_level)" in em and "rt_evidence::opening_island(" in em and "kGlassPaneAreaMax" not in em.split("void pane_draw(")[1].split("}  // namespace")[0], "pane_draw decides an island by the picture (rt_evidence::decide), not by the pane size caps")
     print("ok")
 
 

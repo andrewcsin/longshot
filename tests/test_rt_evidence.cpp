@@ -50,7 +50,7 @@ int main() {
                 else t.no_window(geo.key);
             }
             if (a == ev::Ask::kKnown || (a == ev::Ask::kSearch && geo.window)) {
-                if (t.lane(geo.key)) {
+                if (t.lane(geo.key, frame)) {
                     if (measured_at[g] < 0) measured_at[g] = static_cast<int>(frame);
                     if (frame >= static_cast<uint64_t>(measured_at[g]) + 3 && verdict_at[g] < 0) {   // (a result three frames after its first)
                         verdict_at[g] = static_cast<int>(frame);

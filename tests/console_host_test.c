@@ -150,14 +150,14 @@ static void commands(void) {
     hos_console_done(r.ticket, CS_OK, "x");
     CHECK(live("teleport 5") == CS_USAGE && ticket == 0 && strstr(reply.text, "no destination 5 (0 to 4)") && !take(&r));   /* past the table */
     CHECK(live("teleport -1") == CS_USAGE && live("teleport Nowhere") == CS_USAGE && strstr(reply.text, "no destination is called Nowhere"));
-    CHECK(live("teleport") == CS_USAGE && live("teleport 1 2") == CS_USAGE);
+    CHECK(live("teleport 1 2") == CS_USAGE);   /* (a bare "teleport" lists: reads) */
     CHECK(live("age child") == CS_PENDING && take(&r) && r.op == CON_OP_AGE && r.n[0] == 0);
     hos_console_done(r.ticket, CS_OK, "x");
     CHECK(live("age ADULT") == CS_PENDING && take(&r) && r.n[0] == 1);
     hos_console_done(r.ticket, CS_OK, "x");
     CHECK(live("age toggle") == CS_PENDING && take(&r) && r.n[0] == 2);
     hos_console_done(r.ticket, CS_OK, "x");
-    CHECK(live("age") == CS_USAGE && live("age old") == CS_USAGE && strstr(reply.text, "expected child|adult|toggle, not old"));
+    CHECK(live("age old") == CS_USAGE && strstr(reply.text, "expected child|adult|toggle, not old"));   /* (a bare "age" reads) */
     /* the legacy numbers: a request the number stands for */
     CHECK(live("!cheat 122") == CS_PENDING && take(&r) && r.op == CON_OP_TIME && r.n[0] == 22 * 3600);
     hos_console_done(r.ticket, CS_OK, "x");
@@ -324,7 +324,7 @@ static void logging(void) {
     CHECK(log_count("console: live: |   pos X Y Z") == 1);
     /* the console logs everything; the cleaned line: control characters dropped, at most 200 bytes */
     clear_logs();
-    CHECK(run(CON_DOOR_UI, 1, "help pos") == CS_OK && log_count("console: ui: help pos -> ok: pos X Y Z") == 1);
+    CHECK(run(CON_DOOR_UI, 1, "help pos") == CS_OK && log_count("console: ui: help pos -> ok: pos") == 1);
     clear_logs();
     CHECK(run(CON_DOOR_UI, 1, "pos 1 2 \x01" "3\x7f") == CS_PENDING);
     drain();
@@ -336,6 +336,55 @@ static void logging(void) {
     memset(text, 'a', 300), text[300] = 0;                                      /* longer than a line may be: refused, and logged cut */
     CHECK(run(CON_DOOR_UI, 1, text) == CS_USAGE && strstr(reply.text, "longer than 255 bytes"));
     puts("PASS: one log line per line a door sent (every line of an answer for the doors with no other)");
+}
+
+static void note(const char *map, int age, int have_pos, float x, float y, float z) {
+    OotConSample smp;
+    memset(&smp, 0, sizeof smp);
+    snprintf(smp.map, sizeof smp.map, "%s", map);
+    smp.age = age, smp.have_pos = have_pos, smp.pos[0] = x, smp.pos[1] = y, smp.pos[2] = z;
+    hos_oot_console_note(&smp, hos_now_ns());
+}
+
+static void reads(void) {   /* pos, age and the teleport list answer at once, from the sample and the table */
+    ConRequest r;
+    char text[4200];
+    drain();
+    clear_logs();
+    CHECK(live("pos") == CS_UNAVAILABLE && strstr(reply.text, "no save is loaded") && ticket == 0);          /* nothing sampled yet */
+    CHECK(live("age") == CS_UNAVAILABLE);
+    note("KokiriForest_Child", 1, 1, -52.5f, 149.9f, 180.2f);
+    CHECK(live("pos") == CS_OK && ticket == 0 && !strcmp(reply.text, "pos -52.50 149.90 180.20   # KokiriForest_Child child"));
+    CHECK(!strcmp(reply.json, "{\"pos\":[-52.500,149.900,180.200],\"map\":\"KokiriForest_Child\",\"age\":\"child\"}"));
+    CHECK(log_count("console: live: pos -> ok: pos -52.50 149.90 180.20   # KokiriForest_Child child") == 1);   /* (the live file's answer is the log) */
+    snprintf(text, sizeof text, "%s", reply.text);
+    CHECK(live(text) == CS_PENDING && take(&r) && r.op == CON_OP_POS && r.pos[0] == -52.5f && r.pos[1] == 149.9f && r.pos[2] == 180.2f);   /* it is a command: paste it back */
+    hos_console_done(r.ticket, CS_OK, "x");
+    CHECK(live("age") == CS_OK && !strcmp(reply.text, "child") && !strcmp(reply.json, "{\"age\":\"child\"}"));
+    note("Market_Adult", 0, 1, 0, 0, 0);
+    CHECK(live("age") == CS_OK && !strcmp(reply.text, "adult") && live("pos") == CS_OK && strstr(reply.text, "pos 0.00 0.00 0.00   # Market_Adult adult"));
+    note("", -1, 0, 0, 0, 0);
+    CHECK(live("age") == CS_UNAVAILABLE && live("pos") == CS_UNAVAILABLE && strstr(reply.text, "position could not be read"));
+    note("Market_Child", 1, 1, 1, 2, 3);
+    tick_ms(3500);                                                                                        /* a sample that is not fresh says so */
+    CHECK(live("pos") == CS_OK && strstr(reply.text, "(read 3 s ago: Link is not being updated now)"));
+    CHECK(live("age") == CS_OK && strstr(reply.text, "child\n(read 3 s ago"));
+    /* the forms of one name: no argument reads, an argument acts */
+    CHECK(live("pos 1 2 3") == CS_PENDING && take(&r) && r.op == CON_OP_POS); hos_console_done(r.ticket, CS_OK, "x");
+    CHECK(live("age toggle") == CS_PENDING && take(&r) && r.op == CON_OP_AGE); hos_console_done(r.ticket, CS_OK, "x");
+    CHECK(live("pos 1 2") == CS_USAGE && strstr(reply.text, "usage: pos\n") && strstr(reply.text, "usage: pos X Y Z"));   /* (both forms are named) */
+    /* the teleport list */
+    CHECK(live("teleport") == CS_OK && ticket == 0);
+    CHECK(!strncmp(reply.text, "destinations (teleport INDEX or a map's name", 43));
+    CHECK(strstr(reply.text, "\n   0  KokiriForest_Child / KokiriForest_Adult") && strstr(reply.text, "\n   2  - / Fortress_Adult") &&
+          strstr(reply.text, "\n   4  DeathMountain_Child / DeathMountain_Adult") && !strstr(reply.text, "\n   5  "));
+    CHECK(live("tp") == CS_OK && live("teleport 3") == CS_PENDING && take(&r) && r.op == CON_OP_TELEPORT); hos_console_done(r.ticket, CS_OK, "x");
+    /* reads are allowed in a room, at every door, and the console needs Debug tools for them too */
+    room_bits = CON_ROOM_IN | CON_ROOM_JOURNEY;
+    CHECK(live("pos") == CS_OK && live("age") == CS_OK && live("teleport") == CS_OK);
+    CHECK(run(CON_DOOR_UI, 0, "pos") == CS_REFUSED && run(CON_DOOR_UI, 1, "pos") == CS_OK);
+    room_bits = 0;
+    puts("PASS: pos, age and teleport read: the sample, the table, and the forms of one name");
 }
 
 /* ---- the gate through the host ---- */
@@ -362,6 +411,7 @@ static void gate(void) {   /* every row (and the numbers a "!cheat" stands for) 
     char line[120];
     const int lines = n + (int)(sizeof cheats / sizeof cheats[0]);
     shots_taken = 1;   /* (this matrix is about the gate: the renderer takes the pictures, so a line the gate lets through answers ok) */
+    note("KokiriForest_Child", 1, 1, 1, 2, 3);   /* (the reads answer from a sample: one is there) */
     for (k = 0; k < lines; k++) {
         const ConCommand *r = k < n ? &rows[k] : NULL;
         const char *text = k < n ? NULL : cheats[k - n];
@@ -379,7 +429,7 @@ static void gate(void) {   /* every row (and the numbers a "!cheat" stands for) 
                         else put_env("HOS_CONSOLE_ROOM", NULL);
                         clear_logs();
                         st = hos_console_run((ConDoor)door, 1, debug, line, &reply, &ticket);
-                        printf("host-gate %s | %d %d %d %d | %s | %s\n", line, door, debug, room, over, con_status_name(st), st == CS_REFUSED ? reply.text : "-");
+                        printf("host-gate %s | %s | %d %d %d %d | %s | %s\n", r ? r->id : "cheat", line, door, debug, room, over, con_status_name(st), st == CS_REFUSED ? reply.text : "-");
                         while (take(&rq)) hos_console_done(rq.ticket, CS_OK, "x");
                     }
     }
@@ -506,6 +556,16 @@ static void actions(void) {   /* every number from -50 to past the Inventory pag
 /* ---- threads ---- */
 #define N 200000
 static volatile int producers_done;
+static void *sampler(void *arg) {   /* (Link's update: the sample as one value, (k, k, k)) */
+    int k;
+    (void)arg;
+    for (k = 1; k <= N / 4; k++) {
+        char name[16];
+        snprintf(name, sizeof name, "M%d", k);
+        note(name, k & 1, 1, (float)k, (float)k, (float)k);
+    }
+    return NULL;
+}
 static void *producer(void *arg) {
     int k;
     (void)arg;
@@ -527,9 +587,20 @@ static void threads(void) {
     ConRequest r;
     drain();
     clear_logs();
+    pthread_t th2;
+    unsigned long reads_n = 0, torn_reads = 0;
+    pthread_create(&th2, NULL, sampler, NULL);
     pthread_create(&th, NULL, producer, NULL);
     for (;;) {
         const int done = __atomic_load_n(&producers_done, __ATOMIC_ACQUIRE);
+        {   /* (the registry's reads, while Link's update writes the sample: never a torn one) */
+            OotConSample smp;
+            int64_t age;
+            if (hos_oot_console_read(&smp, hos_now_ns(), &age)) {
+                reads_n++;
+                if (smp.pos[0] != smp.pos[1] || smp.pos[1] != smp.pos[2] || (smp.map[0] && atoi(smp.map + 1) != (int)smp.pos[0])) torn_reads++;
+            }
+        }
         if (take(&r)) {
             takes++;
             if (r.pos[0] != r.pos[1] || r.pos[1] != r.pos[2]) torn++;
@@ -541,8 +612,10 @@ static void threads(void) {
         }
     }
     pthread_join(th, NULL);
-    printf("queue: %lu takes of %d requests, torn %lu, out of order %lu, last %g\n", takes, N, torn, backwards, (double)last);
+    pthread_join(th2, NULL);
+    printf("queue: %lu takes of %d requests, torn %lu, out of order %lu, last %g; sample: %lu reads, torn %lu\n", takes, N, torn, backwards, (double)last, reads_n, torn_reads);
     CHECK(takes == N && torn == 0 && backwards == 0 && last == (float)N);   /* every request comes out, whole, in the order it went in */
+    CHECK(reads_n > 0 && torn_reads == 0);
     puts("PASS: a thread putting requests while another takes them loses none, tears none and keeps the order");
 }
 
@@ -552,6 +625,7 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "threads")) { threads(); return 0; }
     bound();
     commands();
+    reads();
     legacy_pos_log();
     tickets();
     queue();

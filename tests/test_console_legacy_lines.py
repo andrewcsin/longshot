@@ -48,20 +48,14 @@ class Case:
         self.raw, self.imm, self.drained, self.refusal, self.parts = raw, tuple(imm), tuple(drained), refusal, parts
 
     def expected(self, k, registry=False):
-        change = DIFFERENCES.get(self.raw, {}) if registry else {}
         out = []
         for part in self.parts or [self]:
-            change_part = DIFFERENCES.get(part.raw, {}) if registry and self.parts else {}
-            if change_part.get("refusal", part.refusal):
+            change = DIFFERENCES.get(part.raw, {}) if registry else {}
+            if change.get("refusal", part.refusal):
                 out.append(REFUSAL)
-            if not self.parts:
-                out += effects(*change.get("imm", part.imm))
-            else:
-                out += effects(*part.imm)
+            out += effects(*change.get("imm", part.imm))
             out.append(hid_log(k, part.raw[:-1]))
-        if not self.parts and change.get("refusal", False) and not self.refusal:
-            out.insert(0, REFUSAL)
-        return out + effects(*change.get("drained", self.drained))
+        return out + effects(*(DIFFERENCES.get(self.raw, {}) if registry else {}).get("drained", self.drained))
 
 
 def multi(*parts, drained=()):
@@ -147,6 +141,7 @@ DIFFERENCES = {
     "!cheat\t3\n": dict(drained=["return"], why="a tab separates words as a blank does: the old reader wanted a blank after !cheat"),
     "!cheat 3 4\n": dict(drained=[], why="a line with more arguments than the command takes is refused: the old reader ignored the rest"),
     "!pos 0x10 0 0\n": dict(drained=[], refusal=True, why="a number is decimal: the old reader took hexadecimal too (strtof)"),
+    "!pos\n": dict(refusal=False, why="a bare pos reads where Link is (the old reader refused it: it wanted three numbers)"),
     "!DUMP\n": dict(imm=["dump"], why="case does not matter in a command's name"),
     "!Cheat 3\n": dict(drained=["return"], why="case does not matter in a command's name"),
     "!teleport 3\n": dict(drained=["teleport 3"], why="teleport is a command of the registry now (the fixture's table has five destinations)"),

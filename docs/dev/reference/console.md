@@ -72,10 +72,13 @@ a 33rd is refused (`busy`). Lines written in one poll all run, in the order they
 | Command | Does | Class | Needs | Refused | The live file's line |
 |---|---|---|---|---|---|
 | `help [TOPIC]` | list the commands, or describe one (help --all: the legacy forms too, help --json: the table) | read |  |  |  |
+| `pos` | where Link is: a pos line you can paste back (metres, the control bridge's frame), then # the map and his age | read |  |  |  |
 | `pos X Y Z` | put Link at X Y Z (metres, the control bridge's frame) in the map he is in | local | Link in control | during a Go to friend journey | `!pos X Y Z` |
 | `mark` | remember where Link stands (the Debug tab's Mark position) | local | Link in control |  | `!cheat 2` |
 | `return` | put Link back at the mark (the Debug tab's Return to mark) | local | Link in control | during a Go to friend journey | `!cheat 3` |
+| `teleport` (`tp`) | the destinations of the Debug tab's Teleport: index, the child's map, the adult's | read |  |  |  |
 | `teleport INDEX\|MAP` (`tp`) | go to a destination of the Debug tab's Teleport, by index or map name (the map of Link's age) | local | Link in control | during a Go to friend journey | `!cheat 1000+INDEX` |
+| `age` | Link's age | read |  |  |  |
 | `age child\|adult\|toggle` | switch Link's age (the Debug tab's Switch age: the map reloads as the other age) | local | Link in control |  | `!cheat 999` |
 | `cheat N` *(legacy)* | a Debug tab action by its number (mark, return, time, pouch, inventory, age, teleport) | local | Link in control |  | `!cheat N` |
 | `bind BUTTON PAD` *(legacy)* | bind a Switch button (0 to 15) to a pad input, as the Controls page does | local |  |  | `!bind BUTTON PAD` |
@@ -105,3 +108,5 @@ What changed, on purpose (`tests/test_console_legacy_lines.py` lists every line)
    `!shots abc` no longer takes a picture every 0 ms, and a line with more arguments than the command takes is refused.
 4. Case does not matter in a command's name, and a tab separates words as a blank does.
 5. Hexadecimal numbers are no longer numbers (`!pos 0x10 0 0`).
+6. A bare `!pos` answers where Link is (`pos X Y Z   # MAP AGE`, a line that can be pasted back); the old reader refused it with
+   `hid: !pos takes exactly X Y Z ...`. `!age` and a bare `!teleport` read too (his age; the destinations).

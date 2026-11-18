@@ -200,8 +200,8 @@ static void usage_and_help(void) {
     w = con_help(rows, n, &env, "--all", text, sizeof text);
     CHECK(w > 0 && strstr(text, "bind BUTTON PAD") && strstr(text, "(legacy)") && strstr(text, "cheat N"));
     w = con_help(rows, n, &env, "tp", text, sizeof text);                                                  /* an alias finds its command */
-    CHECK(w > 0 && !strncmp(text, "teleport INDEX|MAP\n", 19) && strstr(text, "alias: tp") && strstr(text, "class: local; needs: Link in control") &&
-          strstr(text, "the live file's line: !cheat 1000+INDEX"));
+    CHECK(w > 0 && !strncmp(text, "teleport\n", 9) && strstr(text, "\nteleport INDEX|MAP\n") && strstr(text, "alias: tp") && strstr(text, "class: read") &&
+          strstr(text, "class: local; needs: Link in control") && strstr(text, "the live file's line: !cheat 1000+INDEX"));   /* (every form of the name) */
     w = con_help(rows, n, &env, "cheat", text, sizeof text);                                               /* a hidden row is described by name */
     CHECK(w > 0 && strstr(text, "cheat N"));
     w = con_help(rows, n, &env, "nonesuch", text, sizeof text);
@@ -389,8 +389,8 @@ static void usage_text_of_the_schema(void) {
     int n, i;
     const ConCommand *rows = con_commands(&n);
     char usage[200];
-    static const char *const want[][2] = {{"help", "help [TOPIC]"}, {"pos.set", "pos X Y Z"}, {"mark", "mark"}, {"return", "return"},
-        {"teleport.go", "teleport INDEX|MAP"}, {"age.set", "age child|adult|toggle"}, {"cheat", "cheat N"}, {"bind", "bind BUTTON PAD"},
+    static const char *const want[][2] = {{"help", "help [TOPIC]"}, {"pos.get", "pos"}, {"pos.set", "pos X Y Z"}, {"mark", "mark"}, {"return", "return"},
+        {"teleport.list", "teleport"}, {"teleport.go", "teleport INDEX|MAP"}, {"age.get", "age"}, {"age.set", "age child|adult|toggle"}, {"cheat", "cheat N"}, {"bind", "bind BUTTON PAD"},
         {"prompts", "prompts ROW"}, {"shots", "shots MS"}, {"rdoc", "rdoc [FRAMES]"}, {"dump", "dump [TEXT...]"}, {"synclog", "synclog [TEXT...]"},
         {"flasharm", "flasharm [TEXT...]"}};
     for (i = 0; i < (int)(sizeof want / sizeof want[0]); i++) {

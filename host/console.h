@@ -108,6 +108,20 @@ typedef struct OotConAction {
 } OotConAction;
 int hos_oot_console_action(const ConRequest *r, OotConAction *a);
 
+/* What the game's update last saw of where Link is: the registry's reads (pos, age, status) answer from it on the caller's thread and
+   touch no guest memory. host/hos_main.c fills it at Link's update, twice a second (hos_oot_console_note); it stops being filled
+   at the title, in a load or in a pause, and its age says so (hos_oot_console_read). */
+typedef struct OotConSample {
+    int valid;           /* 0 until Link has been updated */
+    char map[80];        /* Sequence_CurrentBanc as the game spells it, "" when not read */
+    int age;             /* 1 the child, 0 the adult, -1 not read */
+    int have_pos;
+    float pos[3];        /* Link's position, metres (the control bridge's pos) */
+    int event, loading;  /* an event (a cutscene, a map change's) is playing; a map is loading */
+} OotConSample;
+void hos_oot_console_note(const OotConSample *s, int64_t now_ns);                   /* Link's update only */
+int hos_oot_console_read(OotConSample *out, int64_t now_ns, int64_t *age_ms);        /* any thread: 1 with the sample and how old it is, 0 none yet */
+
 /* The room: CON_ROOM_IN while this game is in a co-op room, CON_ROOM_JOURNEY while a Go to friend journey runs. Main has no
    co-op code, so host/oot_console.c answers 0; the co-op hook fills it in (docs/dev/reference/console.md). HOS_CONSOLE_ROOM=allow in the
    environment (never longshot_env.txt) lets the live file and the bridge run world commands in a room, as the co-op runner does. */

@@ -20,6 +20,30 @@ enum { OOT_CONSOLE_ITEMS = 0 OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_ONE) };
    journey is not idle). It is the only place the registry asks. */
 unsigned hos_console_room(void) { return 0; }
 
+/* ---- what the registry's reads answer from ---- */
+
+static OotConSample sample;
+static int64_t sample_at;
+static int sample_lock;
+
+void hos_oot_console_note(const OotConSample *s, int64_t now_ns) {
+    while (__atomic_exchange_n(&sample_lock, 1, __ATOMIC_ACQUIRE)) {}
+    sample = *s;
+    sample.valid = 1;
+    sample_at = now_ns;
+    __atomic_store_n(&sample_lock, 0, __ATOMIC_RELEASE);
+}
+
+int hos_oot_console_read(OotConSample *out, int64_t now_ns, int64_t *age_ms) {
+    int valid;
+    while (__atomic_exchange_n(&sample_lock, 1, __ATOMIC_ACQUIRE)) {}
+    valid = sample.valid;
+    *out = sample;
+    *age_ms = valid ? (now_ns - sample_at) / 1000000 : 0;
+    __atomic_store_n(&sample_lock, 0, __ATOMIC_RELEASE);
+    return valid;
+}
+
 int hos_oot_console_action(const ConRequest *r, OotConAction *a) {
     const char *why = NULL;
     memset(a, 0, sizeof *a);

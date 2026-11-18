@@ -39,7 +39,7 @@ JOURNEY_WHY = "a Go to friend journey is running and would fight it: wait until 
 UI, LIVE, BRIDGE = 0, 1, 2
 READ, LOCAL, WORLD = 0, 1, 2
 # the commands whose handler hands Link's update a request (the rest answer at once)
-QUEUES = {"pos", "mark", "return", "teleport", "tp", "age", "cheat"}
+QUEUES = {"pos.set", "mark", "return", "teleport.go", "age.set", "cheat"}
 # what a "!cheat" number stands for: (class, journey, which reason), by the numbers the old reader took
 CHEAT_CLASSES = {2: (LOCAL, 0, None), 3: (LOCAL, 1, None), 100: (WORLD, 0, "TIME"), 123: (WORLD, 0, "TIME"), 200: (WORLD, 0, "SAVE"),
                  220: (WORLD, 0, "SAVE"), 999: (LOCAL, 0, None), 1000: (LOCAL, 1, None), 1004: (LOCAL, 1, None), 3000: (WORLD, 0, "SAVE"),
@@ -50,10 +50,13 @@ CHEAT_CLASSES = {2: (LOCAL, 0, None), 3: (LOCAL, 1, None), 100: (WORLD, 0, "TIME
 # Kept here in its own words, so a row's class, needs or journey bit cannot change without this list saying so.
 ROWS = {
     "help": ("help", None, "read", [], False, False, None),
+    "pos.get": ("pos", None, "read", [], False, False, None),
     "pos.set": ("pos", None, "local", ["play"], True, False, "!pos X Y Z"),
     "mark": ("mark", None, "local", ["play"], False, False, "!cheat 2"),
     "return": ("return", None, "local", ["play"], True, False, "!cheat 3"),
+    "teleport.list": ("teleport", "tp", "read", [], False, False, None),
     "teleport.go": ("teleport", "tp", "local", ["play"], True, False, "!cheat 1000+INDEX"),
+    "age.get": ("age", None, "read", [], False, False, None),
     "age.set": ("age", None, "local", ["play"], False, False, "!cheat 999"),
     "cheat": ("cheat", None, "local", ["play"], False, True, "!cheat N"),
     "bind": ("bind", None, "local", [], False, True, "!bind BUTTON PAD"),
@@ -120,31 +123,29 @@ def check_core_gate(lines, why):
 
 
 def check_host_gate(lines, rows, why):
-    by_name = {}
-    for r in rows:
-        by_name.setdefault(r["name"], r)
-        if r["alias"]:
-            by_name.setdefault(r["alias"], r)
+    by_id = {r["id"]: r for r in rows}
     seen, kinds = 0, set()
     for line in lines:
         if not line.startswith("host-gate "):
             continue
-        text, combo, status, reason = [x.strip() for x in line[len("host-gate "):].split(" | ")]
+        row_id, text, combo, status, reason = [x.strip() for x in line[len("host-gate "):].split(" | ")]
         door, debug, room, over = map(int, combo.split())
         words = text.split()
-        row = by_name[words[0]]
-        if words[0] == "cheat":
+        row = by_id[row_id]
+        if row_id == "cheat":
             cls, journey, which = CHEAT_CLASSES[int(words[1])]
             room_why = why[which] if which else None
         else:
             cls, journey, room_why = {"read": READ, "local": LOCAL, "world": WORLD}[row["class"]], int(row["journey"]), row["room_why"]
         verdict, reason_want = rule(door, debug, room, over, cls, journey, room_why)
-        want = ("pending" if words[0] in QUEUES else "ok", "-") if verdict == "ok" else ("refused", reason_want)
+        want = ("pending" if row_id in QUEUES else "ok", "-") if verdict == "ok" else ("refused", reason_want)
         if (status, reason) != want:
-            raise SystemExit("FAIL: %r through door %d, Debug tools %d, room %d, override %d is %r, the rules say %r" % (
-                text, door, debug, room, over, (status, reason), want))
+            raise SystemExit("FAIL: %r (%s) through door %d, Debug tools %d, room %d, override %d is %r, the rules say %r" % (
+                text, row_id, door, debug, room, over, (status, reason), want))
         seen += 1
-        kinds.add((words[0] if words[0] != "cheat" else "cheat " + words[1]))
+        kinds.add(text)
+    if len(kinds) != len(by_id) - 1 + len(CHEAT_CLASSES):
+        raise SystemExit("FAIL: the gate's table covers %d lines of commands, not every row and every number" % len(kinds))
     return seen, len(kinds)
 
 
@@ -204,7 +205,7 @@ def check_sources(root):
     update = main[main.index("static void oot_update_player_cheats("):]
     update = update[:update.index("\n}\n")]
     for needed in ("con_answer(&con_ticket, edited,", "marked %.2f", "returned to %.2f", "no mark for this player controller",
-                   "Link has no player controller yet", "the clock is set to", "teleport sent to", "age switch sent"):
+                   "Link has no player controller yet", "the clock is set to", "teleport sent to", "age switch sent", "oot_console_sample(c, actor, now);"):
         if needed not in update:
             raise SystemExit("FAIL: Link's update does not answer a request with %r" % needed)
     # the environment only

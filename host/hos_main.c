@@ -1560,6 +1560,30 @@ static void con_answer(int *ticket, ConStatus status, const char *fmt, ...) {
     *ticket = 0;
 }
 
+/* What the registry's reads answer from (host/oot_console.c): where Link is, taken at his update twice a second, as the readers of the
+   control bridge's state sample take it: the map and his age and whether a map loads or an event plays (GameDataMgr's own entries),
+   and his position from the actor. */
+static void oot_console_sample(Ctx *c, uint64_t actor, int64_t now) {
+    static int64_t next;
+    if (now < next) return;
+    next = now + 250000000LL;
+    OotConSample s;
+    memset(&s, 0, sizeof s);
+    s.age = -1;
+    char map[80];
+    if (oot_gamedata_string(c, 0x1d6189dau, map, sizeof map)) snprintf(s.map, sizeof s.map, "%s", map);   /* Sequence_CurrentBanc */
+    int child = 1, loading = 0;
+    if (oot_gamedata_bool(c, 0xcea220d3u, &child)) s.age = child ? 1 : 0;   /* Sequence_IsChildhood */
+    if (oot_gamedata_bool(c, 0xef2b60c2u, &loading)) s.loading = loading;   /* Sequence_IsLoadingBanc */
+    s.event = oot_event_playing(c) ? 1 : 0;
+    s.have_pos = 1;
+    for (unsigned i = 0; i < 3; i++) {
+        s.pos[i] = oot_load_float(c, actor + 796 + i * 4);
+        if (!isfinite(s.pos[i])) s.have_pos = 0;
+    }
+    hos_oot_console_note(&s, now);
+}
+
 static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {
     int rx_option(int id, int otherwise);
     static uint64_t flying_actor, marked_actor, marked_controller;
@@ -1598,6 +1622,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     oot_inventory_refresh(c, now);
     oot_player_speed(c, components);
     oot_map_refresh(c, now);
+    oot_console_sample(c, actor, now);
     if (action >= OOT_CHEAT_ITEM_ACTION && action < OOT_CHEAT_ITEM_ACTION + 256 * (int)OOT_ITEM_COUNT) {
         const ConStatus edited = oot_inventory_edit(c, action);
         con_answer(&con_ticket, edited, "%s", oot_edit_note);

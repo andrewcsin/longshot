@@ -232,6 +232,35 @@ static ConStatus h_help(const ConCall *c, ConReply *r, ConRequest *req) {
     return CS_OK;
 }
 
+/* the sample's words: how old it is when it is not fresh (Link is updated while he is in play: not at the title, in a load or a pause) */
+static void stale_note(char *out, size_t cap, int64_t age_ms) {
+    if (age_ms > 2000) snprintf(out, cap, "\n(read %lld s ago: Link is not being updated now)", (long long)(age_ms / 1000));
+    else out[0] = 0;
+}
+static const char *age_name(int age) { return age == 1 ? "child" : age == 0 ? "adult" : "unknown"; }
+
+static ConStatus h_pos_get(const ConCall *c, ConReply *r, ConRequest *req) {
+    OotConSample s;
+    int64_t age;
+    char stale[80];
+    (void)c, (void)req;
+    if (!hos_oot_console_read(&s, hos_now_ns(), &age)) return say(r, CS_UNAVAILABLE, "Link has not been updated yet: no save is loaded");
+    if (!s.have_pos) return say(r, CS_UNAVAILABLE, "Link's position could not be read");
+    stale_note(stale, sizeof stale, age);
+    snprintf(r->json, sizeof r->json, "{\"pos\":[%.3f,%.3f,%.3f],\"map\":\"%s\",\"age\":\"%s\"}", (double)s.pos[0], (double)s.pos[1], (double)s.pos[2], s.map, age_name(s.age));
+    return say(r, CS_OK, "pos %.2f %.2f %.2f   # %s %s%s", (double)s.pos[0], (double)s.pos[1], (double)s.pos[2], s.map[0] ? s.map : "?", age_name(s.age), stale);
+}
+static ConStatus h_age_get(const ConCall *c, ConReply *r, ConRequest *req) {
+    OotConSample s;
+    int64_t age;
+    char stale[80];
+    (void)c, (void)req;
+    if (!hos_oot_console_read(&s, hos_now_ns(), &age) || s.age < 0) return say(r, CS_UNAVAILABLE, "Link's age is not known: no save is loaded");
+    stale_note(stale, sizeof stale, age);
+    snprintf(r->json, sizeof r->json, "{\"age\":\"%s\"}", age_name(s.age));
+    return say(r, CS_OK, "%s%s", age_name(s.age), stale);
+}
+
 static ConStatus h_pos(const ConCall *c, ConReply *r, ConRequest *req) {
     req->op = CON_OP_POS;
     for (int i = 0; i < 3; i++) req->pos[i] = (float)c->p->num[i];
@@ -256,6 +285,14 @@ static int destination_index(const char *name, int *count) {
         if (found < 0 && ((child && con_name_eq(child, name)) || (adult && con_name_eq(adult, name)))) found = n;
     *count = n;
     return found;
+}
+static ConStatus h_teleport_list(const ConCall *c, ConReply *r, ConRequest *req) {
+    const char *child, *adult;
+    size_t used = (size_t)snprintf(r->text, sizeof r->text, "destinations (teleport INDEX or a map's name; the map is the one of Link's age):");
+    (void)c, (void)req;
+    for (int i = 0; hos_oot_destination(i, &child, &adult) && used + 100 < sizeof r->text; i++)
+        used += (size_t)snprintf(r->text + used, sizeof r->text - used, "\n  %2d  %s / %s", i, child ? child : "-", adult ? adult : "-");
+    return CS_OK;
 }
 static ConStatus h_teleport(const ConCall *c, ConReply *r, ConRequest *req) {
     long long index;
@@ -332,7 +369,8 @@ static ConStatus h_flasharm(const ConCall *c, ConReply *r, ConRequest *req) {
 }
 
 static const struct { const char *id; ConHandler fn; } handlers[] = {
-    {"help", h_help}, {"pos.set", h_pos}, {"mark", h_mark}, {"return", h_return}, {"teleport.go", h_teleport}, {"age.set", h_age},
+    {"help", h_help}, {"pos.get", h_pos_get}, {"pos.set", h_pos}, {"mark", h_mark}, {"return", h_return}, {"teleport.list", h_teleport_list},
+    {"teleport.go", h_teleport}, {"age.get", h_age_get}, {"age.set", h_age},
     {"cheat", h_cheat}, {"bind", h_bind}, {"prompts", h_prompts}, {"shots", h_shots}, {"rdoc", h_rdoc}, {"dump", h_dump},
     {"synclog", h_synclog}, {"flasharm", h_flasharm},
 };

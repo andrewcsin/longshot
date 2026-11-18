@@ -313,12 +313,7 @@ GUIDES = tuple("ControllerGuide_Pro_%02d" % i for i in range(5))
 GUIDE_SCALE, GUIDE_AT, BARS = 1.1136, (131.3, 462.6), (147, 1407)
 GUIDE_LINES = [(0, 0, 333, "zl"), (1, 0, 561, "minus"), (0, 0, 667, "lstick"), (0, 1, 558, "plus"), (0, 1, 713, "a"),
                (0, 1, 1225, "rstick")]
-# the lines the game keeps in its own guide textures (it has no per-binding image for them): the left and right bumpers and
-# triggers, and the d-pad's frame and line. They are fixed pad inputs, but they still have to follow the face's picture:
-# drawing them from the face's parts is what keeps L1/L2 and R1/R2 on their own controls and the d-pad off the left stick.
-# (texture, bar, row, pad input) and (texture, bar, row, the group framed)
-GUIDE_FIXED = ((4, 0, 446, "lshoulder"), (2, 1, 333, "rtrigger"), (4, 1, 446, "rshoulder"))
-GUIDE_FIXED_FRAMES = ((3, 0, 1016, ("up", "left", "right", "down")),)
+
 
 
 def bntx_textures(b):
@@ -552,8 +547,16 @@ def face_textures(b, tex, layers):
 
 # the groups a line frames, ending on the frame, when its pad input is one of them; the face buttons' labels (Switch A's line, under
 # one bar with B, X and Y's) always frame one: the d-pad when A is on it, else the face buttons
-GUIDE_GROUPS = (("north", "west", "east", "south"), ("up", "left", "right", "down"))
+GUIDE_GROUPS = {"face": ("north", "west", "east", "south"), "dpad": ("up", "left", "right", "down")}
 GUIDE_FACE = "a"
+# a page's guide slots: (texture, bar, row, the Switch button whose binding chooses the line, group or None). Adding a page
+# here (and giving its layout pane names to the build's layout patch) is all another System-like page needs; the router, the
+# runtime selector and the checks work from this table, not from hard-coded rows. The Switch face keeps the game's own lines.
+GUIDE_PAGES = {
+    "system": [(0, 0, 333, "zl", None), (4, 0, 446, "l", None), (1, 0, 561, "minus", None), (0, 0, 667, "ls", None),
+               (3, 0, 1016, "left", "dpad"), (2, 1, 333, "zr", None), (4, 1, 446, "r", None), (0, 1, 558, "plus", None),
+               (0, 1, 713, "a", "face"), (0, 1, 1225, "rs", None)],
+}
 # the lines' router: a grid of GUIDE_GRID pixels; a bend costs GUIDE_BEND pixels of length, crossing a line that stays GUIDE_CROSS,
 # coming to a part other than from above GUIDE_SIDE; a line keeps GUIDE_CLEAR pixels off the other parts (the sticks GUIDE_CLEAR / 2)
 GUIDE_GRID, GUIDE_BEND, GUIDE_CROSS, GUIDE_SIDE, GUIDE_CLEAR = 8, 64, 40, 48, 16
@@ -589,7 +592,7 @@ def guide_route(size, bar, row, where, pad, stays, frame=None):
     xs, ys = x0 + g * np.arange(ilo, ihi + 1), y0 + g * np.arange(jlo, jhi + 1)
     X, Y = np.meshgrid(xs, ys, indexing="ij")
     blocked = np.zeros(X.shape, bool)
-    own = set(next((grp for grp in GUIDE_GROUPS if pad in grp), ())) if frame else {pad}
+    own = set(next((grp for grp in GUIDE_GROUPS.values() if pad in grp), ())) if frame else {pad}
     for p, part in where.items():
         if len(part) == 4:   # (a box to keep off)
             (bx0, by0, _), (bx1, by1, _) = guide_at(part[:2] + (0,)), guide_at(part[2:] + (0,))
@@ -601,7 +604,7 @@ def guide_route(size, bar, row, where, pad, stays, frame=None):
             continue
         clear = GUIDE_CLEAR / 2 if p in ("lstick", "rstick") else GUIDE_CLEAR
         blocked |= (X - x) ** 2 + (Y - y) ** 2 < (r + clear) ** 2
-    for grp in GUIDE_GROUPS:   # (a group: inside its frame, which another line may draw, its own inside it)
+    for grp in GUIDE_GROUPS.values():   # (a group: inside its frame, which another line may draw, its own inside it)
         if all(p in where for p in grp):
             cx, cy, e = guide_frame_at(where, grp)
             if frame and pad in grp:
@@ -761,8 +764,9 @@ def game_line(im, bar, row):
 
 
 def guide_layers(game, face):
-    """the page's leader lines for this face's picture, from the game's (L images, GUIDES): each texture's lines that stay (the
-    Switch face: the game's), and {texture: [(Switch button, {pad input: its line})]}"""
+    """the guide textures written with every binding (the Switch face: the game's own images and its six moving lines). On a
+    drawn face the base textures hold only the game's label bars: the lines themselves are written at run time from guide.bin,
+    so every slot can follow its binding, not just the six rows the game makes images for."""
     from PIL import Image, ImageChops
     where, size = parts(face), game[0].size
     keep = []   # (the game's bars, or on the Switch face all the game's but the lines that move)
@@ -774,36 +778,67 @@ def guide_layers(game, face):
             k.paste(im.crop((0, 0, BARS[0], size[1])), (0, 0))
             k.paste(im.crop((BARS[1], 0, size[0], size[1])), (BARS[1], 0))
         keep.append(k)
-    for tx, bar, row, end in GUIDE_LINES:   # (the lines that stay first: those that move keep off them)
-        if end not in SW and face != "switch":
-            keep[tx] = ImageChops.lighter(keep[tx], guide_line(size, bar, row, where, end, keep[tx]))
-    for tx, bar, row, pad in GUIDE_FIXED:
-        if face != "switch" and pad in where:
-            keep[tx] = ImageChops.lighter(keep[tx], guide_line(size, bar, row, where, pad, keep[tx]))
-    for tx, bar, row, group in GUIDE_FIXED_FRAMES:
-        if face != "switch" and all(p in where for p in group):
-            keep[tx] = ImageChops.lighter(keep[tx], guide_frame(size, bar, row, where, group, keep[tx]))
+    if face != "switch":
+        return keep, {}
     moving = {}
     for tx, bar, row, end in GUIDE_LINES:
         if end not in SW:
             continue
         stays, frames = keep[tx], {}
-        for group in GUIDE_GROUPS:
+        for group in GUIDE_GROUPS.values():
             if all(p in where for p in group):
                 im = guide_frame(size, bar, row, where, group, stays)
                 frames.update((p, im) for p in group)
         lines = {pad: frames.get(pad) or (frames["south"] if end == GUIDE_FACE and "south" in frames else
                                           guide_line(size, bar, row, where, pad, stays)) for pad in PADS if pad in where}
-        if face == "switch":   # (the game's own line where the pad input's is longshot's default's: taken out of what stays)
-            own = lines[DEFAULT[SW[end]]]
-            around = game_line(game[tx], bar, row)
-            game_own = ImageChops.multiply(game[tx], around)
-            for pad, im in lines.items():
-                if im is own:
-                    lines[pad] = game_own
-            keep[tx] = ImageChops.subtract(keep[tx], around)
+        own = lines[DEFAULT[SW[end]]]
+        around = game_line(game[tx], bar, row)
+        game_own = ImageChops.multiply(game[tx], around)
+        for pad, im in lines.items():
+            if im is own:
+                lines[pad] = game_own
+        keep[tx] = ImageChops.subtract(keep[tx], around)
         moving.setdefault(tx, []).append((end, lines))
     return keep, moving
+
+
+def guide_page_lines(b, tex, face, page="system"):
+    """`(Switch button, pad input, runs)` for every slot in `page` and every pad input of this face. The browser writes the
+    run of the input each control is bound to, so a rebind picks a new line at once. Groups frame their members; a control
+    bound to an input outside its group gets a line to that input itself."""
+    from PIL import Image, ImageChops
+    if face == "switch" or page not in GUIDE_PAGES or not parts(face):
+        return []
+    game = [decode(b, tex[n]) for n in GUIDES]
+    where, size = parts(face), game[0].size
+    stays = []   # (one image per texture: the label bars and the lines already drawn, which later slots keep off)
+    for im in game:
+        k = Image.new("L", size, 0)
+        k.paste(im.crop((0, 0, BARS[0], size[1])), (0, 0))
+        k.paste(im.crop((BARS[1], 0, size[0], size[1])), (BARS[1], 0))
+        stays.append(k)
+    entries = []
+    for tx, bar, row, sw, group in GUIDE_PAGES[page]:
+        if sw not in SW or override(face, GUIDES[tx] + ".png"):
+            continue   # (a hand-made guide image owns this texture: keep it whole, no generated lines over it)
+        drawn = []
+        for pad in PADS:
+            if pad not in where:
+                continue
+            if group and pad in GUIDE_GROUPS[group]:
+                line = guide_frame(size, bar, row, where, GUIDE_GROUPS[group], stays[tx])
+            else:
+                line = guide_line(size, bar, row, where, pad, stays[tx])
+            if not line.getbbox():
+                continue
+            full = ImageChops.lighter(stays[tx], line)   # (keep the bars and earlier lines inside each written block)
+            rs = runs(tex[GUIDES[tx]], full, mask=line)
+            if rs:
+                entries.append((SW[sw], PADS.index(pad), rs))
+                drawn.append(line)
+        for line in drawn:
+            stays[tx] = ImageChops.lighter(stays[tx], line)
+    return entries
 
 
 def guide_layers_of(b, tex, face):
@@ -854,6 +889,64 @@ def write_textures(path, entries):
             f.write(struct.pack("<BBHI", sw, pad, 0, len(rs)))
             for off, data in rs:
                 f.write(struct.pack("<II", off, len(data)) + bytes(data))
+
+
+def write_guide(path, entries):
+    """the page's guide lines, in the same entry format as textures.bin (host/prompts.c picks them by the binding of each
+    slot's Switch button and writes the runs into Common.bntx; HPLG tells them apart in the log and the checks)"""
+    with open(path, "wb") as f:
+        f.write(b"HPLG" + struct.pack("<I", len(entries)))
+        for sw, pad, rs in entries:
+            f.write(struct.pack("<BBHI", sw, pad, 0, len(rs)))
+            for off, data in rs:
+                f.write(struct.pack("<II", off, len(data)) + bytes(data))
+
+
+# a page's layout variant: the panes to move off screen and the panes to place in the new layout (layout units). No game text
+# is made here: the keyboard face's icons come from the font's key codes, and the labels stay the game's own strings.
+# Another page (or another face's variant) is another row: the build writes prompts/<face>/page.bin and the browser applies
+# the file for the face in use, so a page can be worked on without touching the others.
+PAGE_LAYOUTS = {
+    "keyboard": {
+        "system": {
+            "hide": ("Pa_Controller_00", "P_ControllerGuide_00", "N_CapGuide_00", "N_CapGuideSh_00", "P_ReCapGuide_00",
+                     "P_Guide_00", "P_Guide_01", "N_Guide_00"),
+            "x": {"N_ZL_00": -340.0, "N_ZR_00": 340.0, "N_L_00": -340.0, "N_R_00": 340.0,
+                  "N_Minus_00": -340.0, "N_Plus_00": 340.0, "N_LStick_00": -340.0, "N_ABXY_00": 340.0,
+                  "N_CrossKey_00": -340.0, "N_RStick_00": 340.0},
+        },
+    },
+}
+
+
+def write_page(path, entries):
+    """a page variant's runs over Common.blarc: "HPGP", u32 count, then (u32 offset, u32 length, bytes)"""
+    with open(path, "wb") as f:
+        f.write(b"HPGP" + struct.pack("<I", len(entries)))
+        for off, data in entries:
+            f.write(struct.pack("<II", off, len(data)) + bytes(data))
+
+
+def page_entries(blarc, face, page="system"):
+    """the runs that turn the game's System page into this face's bindings panel. Pane x is at +0x1c of a BFFH pane
+    record (nx2/prompt_assets.py layout_panes); moving a parent moves its label and icon children with it."""
+    spec = PAGE_LAYOUTS.get(face, {}).get(page)
+    if not spec:
+        return []
+    out = []
+    for a, z in layout_copies(blarc, "PaSystemController_00"):
+        panes = layout_panes(blarc[a:z])
+        for name in spec["hide"]:
+            if name in panes:
+                at = a + panes[name] + 0x1c
+                if at + 4 <= z:
+                    out.append((at, struct.pack("<f", 10000.0)))   # (well off the page)
+        for name, x in spec["x"].items():
+            if name in panes:
+                at = a + panes[name] + 0x1c
+                if at + 4 <= z:
+                    out.append((at, struct.pack("<f", x)))
+    return out
 
 
 # ---- the Talk ring (DoCommand_00 in UI/Layout2Archive/Common.*.blarc, a BFFH layout, four copies): one group per Switch button
@@ -1320,12 +1413,13 @@ def face_jobs(faces):
 
 
 def draw_face(job):
-    """(a worker of generate) one face's textures.bin, from the Common.bntx at bntx_path"""
-    bntx_path, face, otf, out = job
+    """(a worker of generate) one face's textures.bin and guide.bin, from the Common.bntx at bntx_path"""
+    bntx_path, face, otf, out, guide = job
     with open(bntx_path, "rb") as f:
         textures = f.read()
     tex = bntx_textures(textures)
     write_textures(out, face_textures(textures, tex, face_layers(textures, tex, face, otf)))
+    write_guide(guide, guide_page_lines(textures, tex, face))
     return face
 
 
@@ -1377,20 +1471,28 @@ def generate(a):
         import multiprocessing
         bntx = os.path.join(a.out, "Common.bntx")
         with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn")) as pool:
-            for face in pool.map(draw_face, [(bntx, face, otf, os.path.join(a.out, face, "textures.bin")) for face in drawn]):
+            for face in pool.map(draw_face, [(bntx, face, otf, os.path.join(a.out, face, "textures.bin"),
+                                              os.path.join(a.out, face, "guide.bin")) for face in drawn]):
                 print(f"prompts: {face}", file=sys.stderr)
     else:
         for face in drawn:
             layers = face_layers(textures, tex, face, otf)
             write_textures(os.path.join(a.out, face, "textures.bin"), face_textures(textures, tex, layers))
+            write_guide(os.path.join(a.out, face, "guide.bin"), guide_page_lines(textures, tex, face))
             if a.dump:
                 dump(a.dump, face, textures, tex, layers)
             print(f"prompts: {face}", file=sys.stderr)
     for face in faces:
         if face not in drawn:
             print(f"prompts: {face}", file=sys.stderr)
+    made_pages = []
+    for face in faces:
+        runs = page_entries(blarc, face)
+        if runs:
+            write_page(os.path.join(a.out, face, "page.bin"), runs)
+            made_pages.append(face)
     ring = ring_entries(blarc)
-    if ring or hint:
+    if ring or hint or made_pages:
         with open(os.path.join(a.out, "Common.blarc"), "wb") as f:
             f.write(blarc)
     if ring:

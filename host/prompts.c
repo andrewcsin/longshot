@@ -586,6 +586,33 @@ static const int *texture_bind(int face, const int *bind, int *own) {
     return own;
 }
 
+/* the System page's guide lines: same entry format as textures.bin, but longshot writes them itself. The game only picks a
+   textures.bin image for the six rows it has images for, so the four other slots (ZR, L, R, the d-pad) and every rebind of
+   them would stay the game's Pro Controller art; guide.bin gives every slot one line per pad input. */
+static uint8_t *guide_bin(const char *dir, int face, long *n) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%sprompts/%s/guide.bin", dir, faces[texture_face(face)]);
+    return read_all(path, "HPLG", n);
+}
+
+/* append the guide runs to the texture runs (both write into Common.bntx's pool, in order) */
+static Run *append_runs(Run *runs, size_t nruns, Run *more, size_t nmore) {
+    if (!nmore) {
+        free(more);
+        return runs;
+    }
+    Run *out = (Run *)realloc(runs, (nruns + nmore) * sizeof *out);
+    if (!out) {
+        free(more);
+        return runs;
+    }
+    memcpy(out + nruns, more, nmore * sizeof *more);
+    for (size_t i = 0; i < nmore; i++) out[nruns + i].idx = (uint32_t)(nruns + i);   /* (write order across both files: the
+        lines after the base textures; add_run numbered each file's runs from 0) */
+    free(more);
+    return out;
+}
+
 static void live_textures_start(const char *bntx, const Run *runs, size_t nruns);
 static void part_served(int p, int face, const int *bind);
 enum { PART_TEXTURES, PART_LAYOUTS, PART_FONT, PARTS };
@@ -603,6 +630,16 @@ static int build_textures(char *out, size_t cap) {
     uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, &face, sizeof face), bind, BUTTON_BINDS * sizeof *bind), t, (size_t)tn);
     size_t nruns;
     Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), &nruns);
+    long gn;
+    uint8_t *g = guide_bin(dir, face, &gn);
+    if (g) {
+        h = fnv(h, g, (size_t)gn);
+        const int *use = texture_bind(face, bind, own);
+        size_t ng;
+        runs = append_runs(runs, nruns, texture_runs(g, gn, use, &ng), ng);
+        nruns += ng;
+        free(g);
+    }
     snprintf(path, sizeof path, "%sprompts/Common.bntx", dir);
     live_textures_start(path, runs, nruns);   /* (before write_patched sorts them: the ranges only) */
     char keypath[MAX_PATH], made[MAX_PATH];
@@ -721,9 +758,10 @@ static struct {
     uint64_t sample[SAMPLES];             /* file offsets of bytes no run of the start's writes */
     uint8_t want[SAMPLES][SAMPLE_LEN];
     uint8_t *bins[HOS_PROMPT_N];          /* each face's textures.bin, read when first chosen (the runs point into it) */
+    uint8_t *guides[HOS_PROMPT_N];        /* each face's guide.bin: the System page's per-binding lines */
     uint32_t (*served)[2];                /* the runs of the file as served (offset, length): a pool made again holds them */
     size_t nserved;
-    long nbins[HOS_PROMPT_N];
+    long nbins[HOS_PROMPT_N], nguides[HOS_PROMPT_N];
 } tex;
 
 /* what the game is to show now (the start's, then each change's): the face and the controls; and what each part it loaded
@@ -837,12 +875,26 @@ static int texture_bin(const char *dir, int face) {
     return tex.bins[face] != NULL;
 }
 
+/* guide.bin for the face whose textures are in use, read once (the Switch and keyboard faces have none) */
+static uint8_t *guide_bin_cached(const char *dir, int face) {
+    int tf = texture_face(face);
+    if (!tex.guides[tf]) tex.guides[tf] = guide_bin(dir, tf, &tex.nguides[tf]);
+    return tex.guides[tf];
+}
+
 static int live_textures(const char *dir, int face, const int *bind) {
     if (!texture_bin(dir, face)) return 0;
     size_t nruns, written, put_back;
     if (!__atomic_load_n(&tex.l.base, __ATOMIC_ACQUIRE)) return 0;   /* (finalized since: hos_prompts_pool_gone; tex_lock held) */
     int own[HOS_SW_N];
-    Run *runs = texture_runs(tex.bins[texture_face(face)], tex.nbins[texture_face(face)], texture_bind(face, bind, own), &nruns);
+    const int *use = texture_bind(face, bind, own);
+    Run *runs = texture_runs(tex.bins[texture_face(face)], tex.nbins[texture_face(face)], use, &nruns);
+    uint8_t *g = guide_bin_cached(dir, face);
+    if (g) {
+        size_t ng;
+        runs = append_runs(runs, nruns, texture_runs(g, tex.nguides[texture_face(face)], use, &ng), ng);
+        nruns += ng;
+    }
     const size_t outside = put_runs(&tex.l, runs, nruns, &written, &put_back);
     free(runs);
     hos_log("prompts: now %s textures: %zu runs written, %zu put back%s", faces[face], written, put_back,
@@ -861,7 +913,7 @@ typedef struct {
     Run *runs;
     size_t n;
     uint64_t h;   /* (what chose them: the file's key) */
-    uint8_t *ring, *hint;
+    uint8_t *ring, *hint, *page;   /* page: this face's layout variant (prompts/<face>/page.bin, HPGP) */
     float *xs;
     int place[4], spread;
 } Layout;
@@ -871,6 +923,7 @@ static void layout_free(Layout *o) {
     free(o->hint);
     free(o->runs);
     free(o->ring);
+    free(o->page);
 }
 
 static Layout lay_start;      /* the runs served (until find_layouts) */
@@ -1343,6 +1396,23 @@ static int layout_runs(const char *dir, int face, const int *bind, Layout *o) {
             }
         }
         o->h = fnv(o->h, t, (size_t)tn);
+    }
+    /* this face's page variant: generic runs over Common.blarc (nx2/prompt_assets.py PAGE_LAYOUTS, "HPGP"). A page the
+       game does not use for this face simply has no file; adding a page needs no new code here. */
+    long pn = 0;
+    snprintf(path, sizeof path, "%sprompts/%s/page.bin", dir, faces[face]);
+    uint8_t *p = o->page = read_all(path, "HPGP", &pn);
+    if (p) {
+        o->h = fnv(o->h, p, (size_t)pn);
+        const uint32_t count = rd32le(p + 4);
+        size_t at = 8;
+        for (uint32_t e = 0; e < count && at + 8 <= (size_t)pn; e++) {
+            const uint32_t off = rd32le(p + at), len = rd32le(p + at + 4);
+            at += 8;
+            if (len > (size_t)pn - at) break;
+            add_run(&o->runs, &o->n, &cap_runs, off, len, p + at);
+            at += len;
+        }
     }
     /* the hint's notes, in its order (Switch L R Y X A: up, down, left, right, A) */
     static const int notes[5] = {HOS_SW_L, HOS_SW_R, HOS_SW_Y, HOS_SW_X, HOS_SW_A};

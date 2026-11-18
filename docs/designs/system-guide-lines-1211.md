@@ -1,13 +1,23 @@
 # System page guide lines and controller mapping (issue 1211)
 
-Status: design plus implemented first slice on `fix/system-guide-lines` (based on upstream `main`).
+Status: design and implementation on `fix/system-guide-lines` (based on upstream `main`).
 
-**Implemented now:** all five `ControllerGuide_Pro_00..04` textures are built from each face's
-parts (`GUIDES`, `GUIDE_FIXED`, `GUIDE_FIXED_FRAMES` in `nx2/prompt_assets.py`); the Switch face
-keeps the game's images byte-identical. This fixes the PS5 d-pad frame on the left stick, the
-shared L1/L2 dot, R2 ending in empty space, and lines from a previous face after a live change.
-The remaining work below (per-binding lines for bumpers/triggers/d-pad, label placement, and the
-keyboard/mouse page) is not implemented yet; the tests added here are the baseline for it.
+**Implemented:**
+- All five `ControllerGuide_Pro_00..04` textures are built from each face's parts; the Switch face
+  keeps the game's images byte-identical.
+- `GUIDE_PAGES` is the generic page table (slot → texture, bar, row, Switch button, group). For
+  every slot and every pad input a line is built and written in `prompts/<face>/guide.bin`;
+  `host/prompts.c` picks the line of the bound input and writes it into the texture pool, so a
+  rebind of ZR, L, R or a d-pad direction follows. Groups frame their members; a control bound
+  outside its group gets a line to that input itself.
+- `PAGE_LAYOUTS` is the generic layout-variant table. The keyboard face gets a bindings panel:
+  the controller picture, shadows and all guide panes move off the page, and the label groups
+  move into two columns with the bound key/mouse icons (the font already shows those on the
+  keyboard face). `prompts/<face>/page.bin` holds the pane runs; the browser applies the file of
+  the face in use, including after a live face change. Another page is another table row.
+
+**Still open:** moving labels to the physical order of each face (the lines no longer cross a
+wrong part, but a crossing can remain where the face's order differs) and art for other faces.
 
 ## Problem
 

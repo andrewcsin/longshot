@@ -91,6 +91,7 @@ typedef struct Obj {
     SRWLOCK lk;
     CONDITION_VARIABLE cv;
     unsigned life;
+    int waiters, senders;   /* (sleep_counted's counts) */
     uint64_t gen;
     int reserved;
     int cv_waiting, cv_in, cv_owed, cv_mixed;
@@ -258,6 +259,9 @@ def main():
             parts[key] = ""
             continue
         parts[key] = block(src, marker)
+    if "static void sleep_counted(" in src:   # (wait_until sleeps through the counted sleep)
+        parts["@UNTIL@"] = (block(src, "static void sleep_counted(") + "\n" + re.search(r"^static void obj_sleep\(Obj \*o\) \{.*\}$", src, re.M).group(0)
+                            + "\n" + parts["@UNTIL@"])
     for key in ("@WAIT@", "@TIMED@"):
         check(parts[key].count(HOOK_AT) == 1, "%s no longer reads the generation as '%s'" % (key, HOOK_AT.strip()))
         parts[key] = parts[key].replace(HOOK_AT, HOOK_AT + "    window_hook();\n")

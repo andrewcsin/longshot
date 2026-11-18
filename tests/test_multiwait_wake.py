@@ -56,7 +56,7 @@ static void ReleaseSRWLockExclusive(SRWLOCK *l) { lock_depth--; if ((void *)l ==
 static void WakeAllConditionVariable(CONDITION_VARIABLE *cv) { (void)cv; wakes++; }
 typedef struct Obj {
     uint64_t key, event; int sem_max, kind; struct Obj **links; int nlinks, caplinks; struct Obj *mw;
-    int64_t due_ns, sig_ns; int sem, qlen, qcap, signaled, autoclear, mwait; SRWLOCK lk; CONDITION_VARIABLE cv;
+    int64_t due_ns, sig_ns; int sem, qlen, qcap, signaled, autoclear, mwait; SRWLOCK lk; CONDITION_VARIABLE cv; int waiters, senders;
 } Obj;
 typedef unsigned long DWORD;
 #define INFINITE 0xFFFFFFFFu
@@ -113,6 +113,7 @@ static void expect(const char *step, int e1, int e2) {
     }
 }
 static int poked(uint64_t k, int waiting) { mw_waiting = waiting; wakes = 0; poke_multiwait(&objs[k]); return wakes; }
+static int poked_space(uint64_t k, int waiting) { mw_waiting = waiting; wakes = 0; poke_multiwait_room(&objs[k]); return wakes; }   /* (a receive from a queue) */
 static void call(void (*f)(Ctx *), uint64_t a, uint64_t b) { Ctx c = {{a, b}}; f(&c); }
 int main(int argc, char **argv) {
     mw_cv_at = &mw_cv, mw_lock_at = &mw_lock;
@@ -149,6 +150,19 @@ int main(int argc, char **argv) {
     call(UNLINK, h1, 0);
     expect("unlink the last", 0, 0);
     if (mw_nwatched) { printf("FAIL: %d addresses still watched\n", mw_nwatched); bad = 1; }
+    {   /* a receive from a queue (space) wakes only a holder waiting for room; a send wakes either */
+        objs[5].key = 5; objs[6].key = 6;
+        objs[50].event = 5; objs[50].sem_max = H_QUEUE_NOT_EMPTY;
+        objs[51].event = 6; objs[51].sem_max = H_QUEUE_NOT_FULL;
+        call(LINK, A, 50); call(LINK, A, 51);
+        if (poked_space(5, 1) != all) { puts("FAIL: a receive woke WaitAny for a queue watched only for items"); bad = 1; }
+        if (poked_space(6, 1) != 1) { puts("FAIL: a receive did not wake WaitAny for a queue watched for room"); bad = 1; }
+        if (poked(5, 1) != 1 || poked(6, 1) != 1) { puts("FAIL: a send did not wake WaitAny"); bad = 1; }
+        call(UNLINK, 51, 0);
+        if (poked_space(6, 1) != all) { puts("FAIL: a receive woke WaitAny after the holder waiting for room was unlinked"); bad = 1; }
+        call(UNLINK, 50, 0);
+        if (mw_nwatched || poked(5, 1) != all) { puts("FAIL: a queue's holders unlinked but still watched"); bad = 1; }
+    }
     /* Keep the holder array allocated so the injected failure hits the watched-address table. */
     objs[40].links = (Obj **)realloc(NULL, 32 * sizeof *objs[40].links); objs[40].caplinks = 32;
     for (uint64_t k = 1; k <= 17; k++) {
@@ -208,7 +222,8 @@ int main(int argc, char **argv) {
 
 def fixture(source):
     table = source[source.index("typedef struct { uint64_t key; int n; } MwWatched;"):source.index("/* o: the object that changed")]
-    parts = [table, block(source, "static void poke_multiwait("), block(source, "static uint64_t holder_watch(")]
+    parts = [table, block(source, "static int os_signal_always("), block(source, "static void poke_multiwait("),   # (the table's cut ends with mw_wake_all)
+             block(source, "static void poke_multiwait_room("), block(source, "static uint64_t holder_watch("), block(source, "static int holder_not_full(")]
     defines = []
     for alias, name in (("LINK", "LinkMultiWaitHolder"), ("UNLINK", "UnlinkMultiWaitHolder"),
                         ("UNLINKALL", "UnlinkAllMultiWaitHolder"), ("MOVEALL", "MoveAllMultiWaitHolder")):
@@ -376,7 +391,7 @@ def main():
         folder = Path(temporary)
         (folder / "fixture.cpp").write_text(fixture(source), encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
-        subprocess.run([compiler, "-std=c++17", "-include", ENV_ON_H, "-O1", "-w", str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
+        subprocess.run([compiler, "-std=c++17", "-D_CRT_SECURE_NO_WARNINGS", "-include", ENV_ON_H, "-O1", "-w", str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
                        timeout=120)
         env = os.environ.copy()
         for mode in ("targeted", "all"):

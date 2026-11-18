@@ -86,6 +86,8 @@ HLE = {"@LOCK@": "HLE(_ZN2nn2os9LockMutexEPNS0_9MutexTypeE) {",
 FUNCS = ["static int handoff_on(void) {", "static int cv_signal_always(void) {", "static void cv_count_in(Obj *cv) {",
          "static void cv_enter(Obj *cv, Obj *m) {", "static int cv_same_life(Obj *cv, unsigned life) {",
          "static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {", "static void cv_reserve(Obj *cv) {",
+         "static void sleep_counted(Obj *o, int *count, DWORD ms) {", "static void obj_sleep(Obj *o) {",
+         "static int os_signal_always(void) {", "static int wake_wanted(int count) {",
          "static int wait_until(Obj *o, int64_t deadline) {",
          "static int mutex_take(Obj *m, HosThread *self) {", "static int mutex_take_owed(Obj *m, HosThread *self) {",
          "static void mutex_give(Obj *m) {", "static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {",
@@ -881,7 +883,8 @@ int main(int argc, char **argv) {
 
 # bury_locked (an object dead 30 s becomes a spare, its lock and condition variable made again): not while a condition
 # variable waiter is still in it; it is looked at again later. The real struct and globals, a fake clock
-BURY_FIXTURE = r"""#include <stdint.h>
+BURY_FIXTURE = r"""#define _CRT_SECURE_NO_WARNINGS   /* (longshot_env.h reads getenv: the MSVC CRT warns of it) */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "longshot_env.h"
@@ -1030,8 +1033,8 @@ def main():
                "cv_leave(cv, m, gen, __atomic_load_n(&cv->life, __ATOMIC_RELAXED))",
                "cv_waiting, __ATOMIC_SEQ_CST) == 1 | wait_for(&c.done, 15000)",
                "a TimedWait not telling cv_leave the life it came in at passes", "remade")
-        broken("release-no-wake", "@FUNCS@", "    WakeAllConditionVariable(&s->cv);\n    poke_multiwait(s);",
-               "    poke_multiwait(s);", "acq_done", "a semaphore release that does not wake a timed acquire passes", "sema")
+        broken("release-no-wake", "@FUNCS@", "    if (wake) WakeAllConditionVariable(&s->cv);\n    poke_multiwait(s);",
+               "    (void)wake;\n    poke_multiwait(s);", "acq_done", "a semaphore release that does not wake a timed acquire passes", "sema")
 
 
 if __name__ == "__main__":

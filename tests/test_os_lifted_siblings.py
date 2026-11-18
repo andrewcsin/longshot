@@ -89,8 +89,12 @@ typedef struct Obj {
     struct Obj *cv_mutex, *cv_owed_mutex[8];
     uint64_t cv_owed_gen[8];
     int sem;
+    int waiters, senders;   /* (sleep_counted's counts; this fixture's wait_until does not sleep, so they stay 0) */
     int reserved;
 } Obj;
+/* (nn_os_sync.c's waiter counts decide whether a release wakes: this fixture's wait_until never sleeps, so every release wakes, as
+   before the counts; tests/test_os_sync_waiters.py runs the counts with real sleepers) */
+static int wake_wanted(int count) { (void)count; return 1; }
 static Obj cvo, so, mo, mo2;
 enum { K_COND = 2, K_SEMA = 4 };
 static Obj *obj(uint64_t key, int kind) { Obj *o = kind == K_COND ? &cvo : &so; o->key = key; return o; }
@@ -327,26 +331,27 @@ typedef uint32_t DWORD;
 #define INFINITE 0xFFFFFFFFu
 typedef struct { int held; } SRWLOCK;
 typedef struct { int x; } CONDITION_VARIABLE;
-typedef struct Obj { SRWLOCK lk; CONDITION_VARIABLE cv; } Obj;
+typedef struct Obj { SRWLOCK lk; CONDITION_VARIABLE cv; int waiters, senders; } Obj;
 static int64_t now_ns = 1000000000;
 static int64_t hos_now_ns(void) { return now_ns; }
 static int sleeps;
 static unsigned slept_ms;
 static int hos_cv_sleep(void *cv, void *lk, unsigned ms) { (void)cv, (void)lk; sleeps++; slept_ms = ms; return 1; }
 
+@COUNTED@
 @UNTIL@
 
 /* a finite wait of left ns: one sleep, of whole ms rounded up, never INFINITE */
 static unsigned finite(int64_t deadline) {
     sleeps = 0;
-    CHECK(wait_until(&(Obj){{0}, {0}}, deadline) == 1 && sleeps == 1);
+    CHECK(wait_until(&(Obj){{0}, {0}, 0, 0}, deadline) == 1 && sleeps == 1);
     CHECK(slept_ms != INFINITE);
     return slept_ms;
 }
 /* the longest step: below INFINITE (0x7FFFFFFF or INFINITE - 1 ms), not a wrapped or truncated count */
 static int longest(unsigned ms) { return ms == 0x7FFFFFFF || ms == INFINITE - 1; }
 int main(void) {
-    Obj o = {{0}, {0}};
+    Obj o = {{0}, {0}, 0, 0};
     /* 0: forever */
     CHECK(wait_until(&o, 0) == 1 && sleeps == 1 && slept_ms == INFINITE);
     /* a deadline now or past: a timeout, no sleep */
@@ -382,11 +387,12 @@ def main():
         check(re.search(r"^HLE\(%s\) \{ RET\(sema_acquire_for\(obj\(ARG\(0\), K_SEMA\), %s\)\); \}$" % (name, re.escape(arg)), src, re.M),
               "%s is not the HLE's sema_acquire_for (left to the guest SDK, it never sees an HLE release)" % name)
     wait = block(src, "static int wait_until(Obj *o, int64_t deadline) {")
+    counted = block(src, "static void sleep_counted(Obj *o, int *count, DWORD ms) {") + "\n" + block(src, "static void obj_sleep(Obj *o) {")
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
 
     def build(tmp, name, fixture=FIXTURE, **changed):
         text = fixture
-        for key, part in dict(parts, **{"@UNTIL@": wait}).items():
+        for key, part in dict(parts, **{"@UNTIL@": wait, "@COUNTED@": counted}).items():
             text = text.replace(key, changed.get(key, part))
         c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
         c.write_text(text, encoding="utf-8")

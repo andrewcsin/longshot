@@ -32,6 +32,11 @@ typedef struct Obj {
     /* how many times the address was made again (obj_lookup), kept like lk and cv: a condition variable's waiter still
        in from an earlier one (a misuse) is told apart by it (cv_same_life) */
     unsigned life;
+    /* the threads asleep (or about to be) on cv, counted under lk by sleep_counted: a signal wakes only when it finds one. waiters:
+       every sleeper but a queue's senders (a semaphore's, a lock's, a timer's, a queue's receivers; an event's too, which also counts
+       itself in mwait, the count event_signal reads); senders: a queue's, waiting for room. Before owner: initializing the object
+       again leaves them, and a sleeper still counts itself out */
+    int waiters, senders;
     /* mutex / rwlock */
     HosThread *owner;
     int count, readers;
@@ -301,14 +306,40 @@ static void drop(uint64_t key) {
     ReleaseSRWLockExclusive(&table_lock);
 }
 
+/* A sleep on o->cv with o->lk held (as hos_cv_sleep, which gives the lock up while it sleeps), counted: the sleeper is in *count
+   under o->lk from before it gives the lock up to after it has it back. A thread that changes what the sleepers wait for under
+   o->lk and reads the count there finds every sleeper that could miss the change: one that counted itself in holds o->lk until it
+   sleeps, so it is asleep when the change is made; one that did not yet takes o->lk after the change and sees it in its own
+   check. Where the count reads 0 the wake call is not made (it was always made, at each signal). A count above 0 for a sleeper
+   that is awake again and waiting for a virtual core only makes a wake-up the old code always made. Every sleep on a semaphore's,
+   queue's, lock's or timer's condition variable goes through here: an uncounted one would not be woken (tests/test_os_sync_waiters.py
+   checks that none is left, and that no wake-up is lost). */
+static void sleep_counted(Obj *o, int *count, DWORD ms) {
+    ++*count;
+    hos_cv_sleep(&o->cv, &o->lk, ms);
+    --*count;
+}
+static void obj_sleep(Obj *o) { sleep_counted(o, &o->waiters, INFINITE); }
+/* HOS_OS_SIGNAL_ALWAYS=1: every signal of a semaphore, queue, reader/writer lock or timer wakes (the wake call is made even with
+   nobody asleep), and a receive from a queue pokes every WaitAny that links the queue, not only one waiting for room, as before
+   the waiter counts (a control for a hang or a stutter; tests/test_os_sync_waiters.py) */
+static int os_signal_always(void) {
+    static int v = -1;   /* (atomic: the first signals of several threads read it at once) */
+    int on = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (on < 0) __atomic_store_n(&v, on = env_on("HOS_OS_SIGNAL_ALWAYS"), __ATOMIC_RELAXED);
+    return on;
+}
+/* whether a signal makes its wake call: the count of the sleepers it can wake, read under the lock the change was made under */
+static int wake_wanted(int count) { return count > 0 || os_signal_always(); }
+
 /* Wait on o->cv until `deadline` (ns, 0 = forever). Returns 0 on timeout. */
 static int wait_until(Obj *o, int64_t deadline) {
-    if (!deadline) return hos_cv_sleep(&o->cv, &o->lk, INFINITE), 1;
+    if (!deadline) return obj_sleep(o), 1;
     int64_t left = deadline - hos_now_ns();
     if (left <= 0) return 0;
     /* (in steps of at most ~49 days: 0xFFFFFFFF ms is INFINITE; callers wait again until the deadline) */
     const uint64_t ms = ((uint64_t)left + 999999) / 1000000;
-    hos_cv_sleep(&o->cv, &o->lk, ms >= INFINITE ? INFINITE - 1 : (DWORD)ms);
+    sleep_counted(o, &o->waiters, ms >= INFINITE ? INFINITE - 1 : (DWORD)ms);
     return 1;
 }
 
@@ -330,12 +361,16 @@ static unsigned mw_watch_buckets[256];
 static unsigned mw_watch_bucket(uint64_t key) {
     return (unsigned)((key * 0x9E3779B97F4A7C15ULL) >> 56);
 }
+/* And per holder, of those linked, how many wait for room in a queue (a receive from a queue can only make those ready): the same
+   protocol, raised and lowered under mw_lock with the table */
+static unsigned mw_watch_buckets_nf[256];
 static int mw_watched_at_locked(uint64_t key) {
     for (int i = 0; i < mw_nwatched; i++)
         if (mw_watched[i].key == key) return i;
     return -1;
 }
-static void mw_watch_add_locked(uint64_t key) {
+static void mw_watch_add_locked(uint64_t key, int nf) {
+    if (nf) __atomic_add_fetch(&mw_watch_buckets_nf[mw_watch_bucket(key)], 1, __ATOMIC_SEQ_CST);
     const int i = mw_watched_at_locked(key);
     if (i >= 0) { mw_watched[i].n++; return; }
     if (mw_nwatched == mw_capwatched) {
@@ -348,12 +383,19 @@ static void mw_watch_add_locked(uint64_t key) {
     mw_nwatched++;
     __atomic_add_fetch(&mw_watch_buckets[mw_watch_bucket(key)], 1, __ATOMIC_SEQ_CST);
 }
-static void mw_watch_remove_locked(uint64_t key) {
+static void mw_watch_remove_locked(uint64_t key, int nf) {
+    if (nf && __atomic_load_n(&mw_watch_buckets_nf[mw_watch_bucket(key)], __ATOMIC_RELAXED) > 0)
+        __atomic_sub_fetch(&mw_watch_buckets_nf[mw_watch_bucket(key)], 1, __ATOMIC_SEQ_CST);
     const int i = mw_watched_at_locked(key);
     if (i >= 0 && --mw_watched[i].n <= 0) {
         mw_watched[i] = mw_watched[--mw_nwatched];
         __atomic_sub_fetch(&mw_watch_buckets[mw_watch_bucket(key)], 1, __ATOMIC_SEQ_CST);
     }
+}
+static int mw_wake_all(void) {   /* (HOS_MW_WAKE=all) */
+    static _Thread_local int all = -1;
+    if (all < 0) all = getenv("HOS_MW_WAKE") && !strcmp(getenv("HOS_MW_WAKE"), "all");
+    return all;
 }
 /* o: the object that changed. Only an object some holder links into a multi-wait can make a WaitAny ready, so the
    others no longer wake every WaitAny: each event, semaphore or queue change anywhere woke them all, and OoT's three
@@ -361,8 +403,7 @@ static void mw_watch_remove_locked(uint64_t key) {
    context switches. The check is under mw_lock, as Link and WaitAny's scan are: a link before it is seen here, one after
    it is followed by a scan that sees the stored state. HOS_MW_WAKE=all: every change, as before */
 static void poke_multiwait(Obj *o) {
-    static _Thread_local int all = -1;
-    if (all < 0) all = getenv("HOS_MW_WAKE") && !strcmp(getenv("HOS_MW_WAKE"), "all");
+    const int all = mw_wake_all();
     if (!__atomic_load_n(&mw_waiting, __ATOMIC_SEQ_CST)) return;
     if (!all && o && !__atomic_load_n(&mw_watch_incomplete, __ATOMIC_SEQ_CST) &&
         !__atomic_load_n(&mw_watch_buckets[mw_watch_bucket(o->key)], __ATOMIC_SEQ_CST)) return;
@@ -370,6 +411,14 @@ static void poke_multiwait(Obj *o) {
     const int wake = all || __atomic_load_n(&mw_watch_incomplete, __ATOMIC_RELAXED) || !o || mw_watched_at_locked(o->key) >= 0;
     ReleaseSRWLockExclusive(&mw_lock);
     if (wake) WakeAllConditionVariable(&mw_cv);
+}
+/* A receive from queue q takes only holders that wait for room in it to a ready state (it adds no item), so it pokes WaitAny
+   only when a holder that waits for room in a queue hashes to q's bucket: a queue linked only for items is woken by its
+   sends, not by the receives of its consumers. HOS_OS_SIGNAL_ALWAYS=1, HOS_MW_WAKE=all: every receive pokes, as before */
+static void poke_multiwait_room(Obj *q) {
+    if (!mw_wake_all() && !os_signal_always() && !__atomic_load_n(&mw_watch_incomplete, __ATOMIC_SEQ_CST) &&
+        !__atomic_load_n(&mw_watch_buckets_nf[mw_watch_bucket(q->key)], __ATOMIC_SEQ_CST)) return;
+    poke_multiwait(q);
 }
 
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(__EMSCRIPTEN__)
@@ -1038,14 +1087,15 @@ HLE(_ZN2nn2os23StartPeriodicTimerEventEPNS0_14TimerEventTypeENS_8TimeSpanES3_) {
     t->due_ns = hos_now_ns() + (int64_t)ARG(1);
     t->period_ns = (int64_t)ARG(2);
     t->signaled = 0;
+    const int wake = wake_wanted(t->waiters);
     ReleaseSRWLockExclusive(&t->lk);
-    WakeAllConditionVariable(&t->cv);   /* (a first wait that beat this start sleeps on the cv) */
+    if (wake) WakeAllConditionVariable(&t->cv);   /* (a first wait that beat this start sleeps on the cv) */
     poke_multiwait(t);
 }
 HLE(_ZN2nn2os14WaitTimerEventEPNS0_14TimerEventTypeE) {
     Obj *t = obj(ARG(0), K_TIMER);
     AcquireSRWLockExclusive(&t->lk);
-    while (!t->due_ns) hos_cv_sleep(&t->cv, &t->lk, INFINITE);   /* (the rumble thread can wait before the start, a pad connected at boot) */
+    while (!t->due_ns) obj_sleep(t);   /* (the rumble thread can wait before the start, a pad connected at boot) */
     int64_t due = t->due_ns;
     ReleaseSRWLockExclusive(&t->lk);
     /* (chrispository, PR 55: a first wait before the start blocks until it, as on Horizon) */
@@ -1073,7 +1123,7 @@ static void sema_acquire(Obj *s) {
     if (chain) hos_chain_note(HOS_CHAIN_WAIT, s->key, 0);
     spin_until_set(s, &s->sem);
     AcquireSRWLockExclusive(&s->lk);
-    while (s->sem <= 0) hos_cv_sleep(&s->cv, &s->lk, INFINITE);
+    while (s->sem <= 0) obj_sleep(s);
     __atomic_store_n(&s->sem, s->sem - 1, __ATOMIC_RELEASE);
     ReleaseSRWLockExclusive(&s->lk);
     if (chain) hos_chain_note(HOS_CHAIN_WOKE, s->key, 0);
@@ -1088,8 +1138,9 @@ static void sema_release(Obj *s, int n) {
     const int64_t next = (int64_t)s->sem + n;
     const int limit = s->sem_max ? s->sem_max : INT32_MAX;
     __atomic_store_n(&s->sem, next > limit ? limit : (int)next, __ATOMIC_RELEASE);
+    const int wake = wake_wanted(s->waiters);
     ReleaseSRWLockExclusive(&s->lk);
-    WakeAllConditionVariable(&s->cv);
+    if (wake) WakeAllConditionVariable(&s->cv);
     poke_multiwait(s);
 }
 /* an acquire that waits at most ns (<= 0: does not wait); whether it got one */
@@ -1150,7 +1201,7 @@ static int queue_put(Obj *q, uint64_t v, int jam, int try_only) {
     AcquireSRWLockExclusive(&q->lk);
     while (q->qlen == q->qcap) {
         if (try_only) { ReleaseSRWLockExclusive(&q->lk); return 0; }
-        hos_cv_sleep(&q->cv, &q->lk, INFINITE);
+        sleep_counted(q, &q->senders, INFINITE);
     }
     if (jam) {
         q->qhead = (q->qhead + q->qcap - 1) % q->qcap;
@@ -1160,8 +1211,9 @@ static int queue_put(Obj *q, uint64_t v, int jam, int try_only) {
     }
     __atomic_store_n(&q->qlen, q->qlen + 1, __ATOMIC_RELEASE);
     if (wake_lat_on()) q->sig_ns = hos_now_ns();
+    const int wake = wake_wanted(q->waiters);   /* (the receivers: a send makes no room for a sender) */
     ReleaseSRWLockExclusive(&q->lk);
-    WakeAllConditionVariable(&q->cv);
+    if (wake) WakeAllConditionVariable(&q->cv);
     poke_multiwait(q);
     return 1;
 }
@@ -1185,7 +1237,7 @@ static int queue_get(Obj *q, uint64_t *out, int take, int64_t timeout_ns) {
             if (chain) hos_chain_note(HOS_CHAIN_WOKE, q->key, 0);
             return 0;
         }
-        if (timeout_ns < 0) hos_cv_sleep(&q->cv, &q->lk, INFINITE);
+        if (timeout_ns < 0) obj_sleep(q);
         slept = 1;
     }
     if (timeout_ns != 0 && wake_lat_on()) wake_lat_note(slept ? 2 : spun ? 1 : 0, slept ? hos_now_ns() - q->sig_ns : 0);
@@ -1194,11 +1246,12 @@ static int queue_get(Obj *q, uint64_t *out, int take, int64_t timeout_ns) {
         q->qhead = (q->qhead + 1) % q->qcap;
         __atomic_store_n(&q->qlen, q->qlen - 1, __ATOMIC_RELEASE);
     }
+    const int wake = take && wake_wanted(q->senders);   /* (the senders: a receive makes no item for a receiver) */
     ReleaseSRWLockExclusive(&q->lk);
     if (chain) hos_chain_note(HOS_CHAIN_WOKE, q->key, 0);
     if (take) {
-        WakeAllConditionVariable(&q->cv);
-        poke_multiwait(q);
+        if (wake) WakeAllConditionVariable(&q->cv);
+        poke_multiwait_room(q);
     }
     return 1;
 }
@@ -1247,7 +1300,7 @@ HLE(_ZN2nn2os26TimedPeekLightMessageQueueEPmPKNS0_21LightMessageQueueTypeENS_8Ti
 static void rw_read(Obj *l) {
     HosThread *self = hos_self();
     AcquireSRWLockExclusive(&l->lk);
-    while (l->owner && l->owner != self) hos_cv_sleep(&l->cv, &l->lk, INFINITE);
+    while (l->owner && l->owner != self) obj_sleep(l);
     l->readers++;
     ReleaseSRWLockExclusive(&l->lk);
 }
@@ -1262,8 +1315,9 @@ static int rw_try_read(Obj *l) {
 static void rw_unread(Obj *l) {
     AcquireSRWLockExclusive(&l->lk);
     if (l->readers > 0) l->readers--;
+    const int wake = wake_wanted(l->waiters);
     ReleaseSRWLockExclusive(&l->lk);
-    WakeAllConditionVariable(&l->cv);
+    if (wake) WakeAllConditionVariable(&l->cv);
 }
 static int rw_write(Obj *l, int try_only) {
     HosThread *self = hos_self();
@@ -1271,7 +1325,7 @@ static int rw_write(Obj *l, int try_only) {
     if (l->owner == self) { l->count++; ReleaseSRWLockExclusive(&l->lk); return 1; }
     while (l->owner || l->readers) {
         if (try_only) { ReleaseSRWLockExclusive(&l->lk); return 0; }
-        hos_cv_sleep(&l->cv, &l->lk, INFINITE);
+        obj_sleep(l);
     }
     l->owner = self;
     l->count = 1;
@@ -1281,8 +1335,9 @@ static int rw_write(Obj *l, int try_only) {
 static void rw_unwrite(Obj *l) {
     AcquireSRWLockExclusive(&l->lk);
     if (l->owner == hos_self() && --l->count == 0) l->owner = NULL;
+    const int wake = wake_wanted(l->waiters);
     ReleaseSRWLockExclusive(&l->lk);
-    WakeAllConditionVariable(&l->cv);
+    if (wake) WakeAllConditionVariable(&l->cv);
 }
 HLE(_ZN2nn2os26InitializeReaderWriterLockEPNS0_20ReaderWriterLockTypeE) { fresh(ARG(0), K_RWLOCK); }
 HLE(_ZN2nn2os24FinalizeReaderWriterLockEPNS0_20ReaderWriterLockTypeE) { drop(ARG(0)); }
@@ -1319,6 +1374,8 @@ static int holder_ready(Obj *h) {
 static uint64_t holder_watch(const Obj *h) {
     return h->sem_max == H_THREAD || h->sem_max == H_NATIVE ? 0 : h->event;
 }
+/* a holder that waits for room in a queue: a receive from the queue can make it ready */
+static int holder_not_full(const Obj *h) { return h->sem_max == H_QUEUE_NOT_FULL; }
 HLE(_ZN2nn2os19InitializeMultiWaitEPNS0_13MultiWaitTypeE) { fresh(ARG(0), K_MULTIWAIT); }
 HLE(_ZN2nn2os17FinalizeMultiWaitEPNS0_13MultiWaitTypeE) { drop(ARG(0)); }
 HLE(_ZN2nn2os25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_9EventTypeE) { holder(c, H_EVENT); }
@@ -1342,7 +1399,7 @@ HLE(_ZN2nn2os19LinkMultiWaitHolderEPNS0_13MultiWaitTypeEPNS0_19MultiWaitHolderTy
     }
     mw->links[mw->nlinks++] = h;
     h->mw = mw;
-    if (holder_watch(h)) mw_watch_add_locked(holder_watch(h));
+    if (holder_watch(h)) mw_watch_add_locked(holder_watch(h), holder_not_full(h));
     ReleaseSRWLockExclusive(&mw_lock);
 }
 HLE(_ZN2nn2os21UnlinkMultiWaitHolderEPNS0_19MultiWaitHolderTypeE) {
@@ -1351,7 +1408,7 @@ HLE(_ZN2nn2os21UnlinkMultiWaitHolderEPNS0_19MultiWaitHolderTypeE) {
     if (mw) {
         for (int i = 0; i < mw->nlinks; i++)
             if (mw->links[i] == h) { mw->links[i] = mw->links[--mw->nlinks]; break; }
-        if (holder_watch(h)) mw_watch_remove_locked(holder_watch(h));
+        if (holder_watch(h)) mw_watch_remove_locked(holder_watch(h), holder_not_full(h));
     }
     h->mw = NULL;
     ReleaseSRWLockExclusive(&mw_lock);
@@ -1397,7 +1454,7 @@ HLE(_ZN2nn2os24UnlinkAllMultiWaitHolderEPNS0_13MultiWaitTypeE) {
     Obj *mw = obj(ARG(0), K_MULTIWAIT);
     AcquireSRWLockExclusive(&mw_lock);
     for (int i = 0; i < mw->nlinks; i++) {
-        if (holder_watch(mw->links[i])) mw_watch_remove_locked(holder_watch(mw->links[i]));
+        if (holder_watch(mw->links[i])) mw_watch_remove_locked(holder_watch(mw->links[i]), holder_not_full(mw->links[i]));
         mw->links[i]->mw = NULL;
     }
     mw->nlinks = 0;
@@ -1513,8 +1570,9 @@ HLE(_ZN2nn2os22StartOneShotTimerEventEPNS0_14TimerEventTypeENS_8TimeSpanE) {
     t->due_ns = hos_now_ns() + (int64_t)ARG(1);
     t->period_ns = 0;
     t->signaled = 0;
+    const int wake = wake_wanted(t->waiters);
     ReleaseSRWLockExclusive(&t->lk);
-    WakeAllConditionVariable(&t->cv);
+    if (wake) WakeAllConditionVariable(&t->cv);
     poke_multiwait(t);
 }
 /* GenerateRandomBytes(void*, size_t) */

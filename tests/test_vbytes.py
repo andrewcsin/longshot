@@ -6,7 +6,8 @@ one register for all, registers above 15) go through a64emit.translate and a64_l
 A64_NO_VBYTES=1 (as before). The first must call the helper and keep no byte loop, the second must be the loop.
 tests/vbytes_test.c runs both from the same random Ctx (index bytes biased to the edges: 15, 16, 0x6f-0x90, 0xff) and
 compares all 32 vector registers. Built for -march=native, x86-64-v3, x86-64-v2 (SSSE3: the PSHUFB path) and x86-64
-(SSE2 only: the fallback); then timed at the game's -O1 -march=native.
+(SSE2 only: the fallback), on Windows and Linux; a build this CPU cannot run (x86-64-v3 without AVX2, say) exits 3 at
+once and is reported as skipped. Then timed at the game's -O1 -march=native.
 
     python -I -B tests/test_vbytes.py [--cc clang] [--cxx clang++] [--random 1000000]
 """
@@ -158,6 +159,9 @@ def main():
                      "the driver at " + march)
             r = fs.run([exe, "random", str(a.random), str(SEED)], timeout=1800)
             print("%-10s %s" % (march, r.stdout.rstrip()))
+            if r.returncode == 3:   # (tests/x86_test_host.h: this CPU lacks an extension of that -march)
+                print("%-10s skipped (this CPU is not %s)" % (march, march))
+                continue
             if r.returncode:
                 failed.append("%s (exit %d)" % (march, r.returncode))
         exe = os.path.join(tmp, "vbytes_time.exe")

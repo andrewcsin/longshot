@@ -4,11 +4,11 @@
 
    vbytes_test random <n> <seed>   n random states per guest word; index bytes biased to the edges
    vbytes_test time                ns per guest instruction, now and before
-   Exit 0: no mismatch. 1: a mismatch. */
+   Exit 0: no mismatch. 1: a mismatch. 3: this CPU cannot run the instruction set this file was built for. */
 #include "a64.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <windows.h>
+#include "x86_test_host.h"   /* (guest memory, the clock, the CPU check: Windows and Linux) */
 #include "vbytes_lifted.h"
 
 static uint64_t rs;
@@ -36,7 +36,11 @@ static void fill(Ctx *c) {
 static int ncases(void) { return (int)(sizeof CASES / sizeof CASES[0]); }
 
 int main(int argc, char **argv) {
-    if (!VirtualAlloc(A64_PTR(kGuestLo), kGuestLen, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
+    if (!test_cpu_runs_build()) {
+        printf("skipped: this CPU lacks an extension this build may use\n");
+        return 3;
+    }
+    if (!test_map_at(A64_PTR(kGuestLo), kGuestLen)) {
         printf("no guest memory at %p\n", (void *)A64_PTR(kGuestLo));
         return 2;
     }
@@ -75,8 +79,6 @@ int main(int argc, char **argv) {
         fill(&c);
         uint64_t x0[32];
         memcpy(x0, c.x, sizeof x0);
-        LARGE_INTEGER f, t0, t1;
-        QueryPerformanceFrequency(&f);
         const int iters = 2000000;
         const char *kinds[] = {"TBL", "EXT v", "EXT v"};
         for (int pass = 0; pass < 2; pass++) {
@@ -87,13 +89,12 @@ int main(int argc, char **argv) {
                 for (int w = 0; w < 2; w++)
                     for (int rep = 0; rep < 3; rep++) {
                         void (*fn)(Ctx *) = w ? CASES[k].old : CASES[k].now;
-                        QueryPerformanceCounter(&t0);
+                        const double t0 = test_now_ns();
                         for (int i = 0; i < iters; i += 1000) {   /* (x reset each 1000: a post-index load moves its base) */
                             memcpy(c.x, x0, sizeof x0);
                             for (int j = 0; j < 1000; j++) fn(&c);
                         }
-                        QueryPerformanceCounter(&t1);
-                        const double ns = (double)(t1.QuadPart - t0.QuadPart) * 1e9 / f.QuadPart / iters;
+                        const double ns = (test_now_ns() - t0) / iters;
                         if (ns < best[w]) best[w] = ns;
                     }
                 if (pass) printf("  %-34s now %5.2f ns  before %5.2f ns\n", CASES[k].name, best[0], best[1]);

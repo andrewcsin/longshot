@@ -8,11 +8,11 @@
    vfpx_elem_test sweep               every pair of a set of special values as a lane and as the element, under FZ on and
                                       off, flags all set / IXC only / none / UFC alone, the other lanes random
    Exit 0: no mismatch, and both the fast path and the per-lane fallback were taken (counted by the case's result).
-   1: a mismatch. */
+   1: a mismatch. 3: this CPU cannot run the instruction set this file was built for. */
 #include "a64.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <windows.h>   /* (the time mode's clock) */
+#include "x86_test_host.h"   /* (the time mode's clock, the CPU check: Windows and Linux) */
 #include "vfpx_elem_lifted.h"
 
 static uint64_t rs;
@@ -115,6 +115,10 @@ static void random_start(Ctx *c, int k) {
 
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
+    if (!test_cpu_runs_build()) {
+        printf("skipped: this CPU lacks an extension this build may use\n");
+        return 3;
+    }
     static Ctx start;
     const int ncases = (int)(sizeof CASES / sizeof CASES[0]);
     if (!strcmp(argv[1], "random")) {
@@ -169,13 +173,10 @@ int main(int argc, char **argv) {
             double best[2] = {1e30, 1e30};
             for (int round = 0; round < 5; round++)
                 for (int which = 0; which < 2; which++) {
-                    LARGE_INTEGER f, t0, t1;
                     memcpy(st, pristine, sizeof st);
-                    QueryPerformanceFrequency(&f);
-                    QueryPerformanceCounter(&t0);
+                    const double t0 = test_now_ns();
                     for (int i = 0; i < reps; i++) (which ? CASES[k].now : CASES[k].old)(&st[i & (NSTATE - 1)]);
-                    QueryPerformanceCounter(&t1);
-                    const double ns = (double)(t1.QuadPart - t0.QuadPart) * 1e9 / (double)f.QuadPart / reps;
+                    const double ns = (test_now_ns() - t0) / reps;
                     if (ns < best[which]) best[which] = ns;
                 }
             printf("%-28s before %6.2f ns, now %6.2f ns (%.1fx)\n", CASES[k].name, best[0], best[1], best[0] / best[1]);

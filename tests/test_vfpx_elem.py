@@ -11,7 +11,8 @@ scalar helper four times. tests/vfpx_elem_test.c then runs both from the same ra
     signalling NaNs, products exactly at the edges) as a lane and as the element, FZ on and off, four FPSR states.
 Built like tests/test_fpx_sticky.py (a64emit from its source, a64_fpx.h by a64_lift.fpx_header, a64_suyu.c by
 a64_rtgen) at the lifted code's FP flags, for -march=native (what the game is built for on this PC), x86-64-v3 and
-x86-64-v2.
+x86-64-v2, on Windows and Linux; a build this CPU cannot run (x86-64-v3 without AVX2, say) exits 3 at once and is
+reported as skipped.
 
     python -I -B tests/test_vfpx_elem.py [--cc clang] [--cxx clang++] [--random 2000000]
 """
@@ -115,6 +116,9 @@ def main():
             for args in (["random", str(a.random), str(SEED)], ["sweep"]):
                 r = fs.run([exe] + args, timeout=1800)   # (time: below normal priority, as every run here; best of 5)
                 print("%-10s %s" % (march, r.stdout.rstrip()))
+                if r.returncode == 3:   # (tests/x86_test_host.h: this CPU lacks an extension of that -march)
+                    print("%-10s skipped (this CPU is not %s)" % (march, march))
+                    break
                 if r.returncode:
                     failed.append("%s %s (exit %d)" % (march, args[0], r.returncode))
         # (how long each takes, at what the game's lifted files are built with: -O1 for this CPU; nx2/build.py)

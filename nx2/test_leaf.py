@@ -39,11 +39,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script folder off)
 import kit
 import nso2  # noqa: F401
 import insn
+import fastvec
+import guest_locals
 import lift_fixes
 import suyu_rt_fixes
 import poll
@@ -63,7 +66,14 @@ RUN_ALL_SKIP = {
     "windows": "needs the game's modules (work/dump) and Unicorn",
 }
 
+# (in lift.py's order: the vector rewrites, then the locals, under lift_fixes' emit_function. Not the patches' question
+# (install's touched) nor nx2/ran_funcs.txt: no patch is applied here, and the functions picked get locals whether play
+# ran them or not, so the locals are what is tested. A64_LOCAL_REGS=0 A64_LOCAL_FLAGS=0 and A64_NO_VBYTES=1 ... as in the
+# lift turn them off)
 insn.install()
+fastvec.install()
+guest_locals.install()
+guest_locals.install_plain()
 lift_fixes.install()
 suyu_rt_fixes.install()
 poll.install()
@@ -142,6 +152,10 @@ class Picker:
             tx, fl = a64emit.translate([keys[x] for x in order])
             T = lambda t: a64_lift.op_text(t, self.fpx)   # (the game's per-instruction pipeline, the same passes)
             self.texts.update(zip(order, zip((T(t) for t in tx), fl)))
+        # (a function entered below its first block keeps its context, as lift.py asks it: lift_fixes' entry goto would
+        # pass over the locals' loads)
+        guest_locals.keep_entered_below(types.SimpleNamespace(funcs={e: L.funcs[e] for e in entries}, plt=L.plt,
+                                                              no_local=L.no_local))
         for e in entries:
             text, refs = L.emit_function(e, self.texts)
             if any(b in text for b in BAD_TEXT):

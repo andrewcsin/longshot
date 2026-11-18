@@ -4846,9 +4846,8 @@ void account_sample(uint64_t block_free) {
     }
     {
         std::lock_guard lk(pool_mu);
-        for (const auto& kv : target_pool)
-            for (const Pooled& p : kv.second)
-                account.pool[ledger(p.allocation)] += p.bytes, known[ledger(p.allocation)] += allocation_size(p.allocation);
+        for (const Pooled& p : pool_by_age)   // (every pooled image: target_pool indexes into this list)
+            account.pool[ledger(p.allocation)] += p.bytes, known[ledger(p.allocation)] += allocation_size(p.allocation);
     }
     // (the dead list: off the textures' count since destroy_later, and the driver's until the GPU is past them. An entry is an
     // image, an image with the BC3 scratch's output buffer, or a buffer alone: a timed-out write-back's, in host memory)

@@ -10,7 +10,7 @@ links to those public files.
 `manifest.json` records each image's dimensions, SHA-256, capture conditions, application release and reviewed UI
 source hashes. All six launcher images are UI-only captures built from Launcher nightly-52-b1d9f7a9 source
 `b1d9f7a9b19fa99b91ec3e8cd24455d4703d6d25`; they replace the earlier official-AppImage and rc.3 fixture captures.
-The Graphics image is recaptured from fullscreen monitor PR #1277, `54d25c79ead4d07e22cdcf5f07e481e19f90f78c`, on main `e335bd5c`.
+The Graphics image is recaptured from main `2f1c0c9c19ce922a9d86dc95c3f56653340d70c3` (v3.0.0-rc.8), after the NFC tab (#280) joined the menu's tab strip and #1629 moved its banner; its earlier capture, from fullscreen monitor PR #1277 (`54d25c79`), remains in repository history.
 The [fullscreen-monitor source review](source-review-fullscreen-monitor.md) records the current capture and comparison.
 Its review revision is a SHA-256 of the sorted file/hash pairs in `reviewed_source.files`, so it remains verifiable
 after squash merging without depending on a temporary topic commit. Earlier captures and reviews remain in repository history.
@@ -119,7 +119,7 @@ and the rendered pages inspected. A passing integrity check alone is not a visua
 
 `scripts/screenshots/menu.cpp` compiles the real `gpu/vk/vk_menu.cpp`, translation code and bundled ImGui. It calls
 its drawing function with deterministic illustrative settings and renders the resulting geometry through SDL2's
-software renderer. It uses bundled Libertinus fonts over a solid background. It does not initialize a game,
+software renderer. It uses bundled Libertinus fonts over a solid background and draws the banner's logo from `assets/longshot.png`. It does not initialize a game,
 Vulkan device, game-font loader, saved configuration or save workflow. Hardware-specific capabilities are disabled
 fixture inputs. The result is an explicitly captioned UI-only example, not a runtime screenshot or a configuration
 recommendation. Differences from a live Vulkan presentation have not been validated.
@@ -134,7 +134,7 @@ python -I scripts/screenshots/capture_menu.py \
 ```
 
 `--vulkan-headers` must contain `vulkan/vulkan.h`; no Vulkan runtime or private game files are needed. The source
-checkout must include bundled ImGui and Libertinus. This optional local capture build is separate from site builds
+checkout must include bundled ImGui, Libertinus and `assets/longshot.png`. This optional local capture build is separate from site builds
 and the lightweight CI guard. It outputs Graphics, Audio and Controls PNGs plus `menu-capture.json`; currently only
 the Graphics image is published. Inspect the output before copying a selected image into this directory.
 

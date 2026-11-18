@@ -22,10 +22,14 @@ source's _WIN32 lines is compiled on its own. The fixture runs with RX_VK_ACQUIR
   let go, a fresh fence is used (never an acquire with a signaled or pending fence), the next present copies;
 - =1, frame generation, the presenter thread, FIFO and the start-up screen's presents: no ahead acquire;
 - =1, an NVIDIA-like engine: the ahead acquire never waits; with none given at once each present acquires as before;
-- =1, a lost device at the ahead acquire is reported.
+- =1, a lost device at the ahead acquire is reported;
+- the swapchain out of date at the ahead acquire (switch off: at the present's): no image taken from that answer, the fence
+  left as it was, the next present makes the swapchain again, and the presents after it copy.
 
 Broken variants that must fail: the ahead acquire before the present is queued; the wait at the present removed (a late
-image dropped); the drop at a new swapchain removed; the FIFO gate removed; the ahead acquire with a timeout.
+image dropped); the drop at a new swapchain removed; the FIFO gate removed; the ahead acquire with a timeout; the frame
+generation gate removed; the presenter thread's gate removed; an out-of-date answer to the ahead acquire taken as an image;
+the switch's value ignored (run unset).
 
 No GPU.
 
@@ -114,6 +118,7 @@ int64_t delay_ns = 3 * kMs;   // (an image's fence is signaled this long after i
 bool shown = true;            // (the window seen; hidden: no image acquired is given back until engine_lets_go)
 bool give_at_once = true;     // (false, NVIDIA-like: the wait is in the acquire, and a timeout of 0 gives no image)
 bool lose_at_ahead = false;   // (the device lost at the next ahead acquire)
+bool out_of_date = false;     // (every acquire answers VK_ERROR_OUT_OF_DATE_KHR until the swapchain is made again)
 int problems = 0;
 void problem(const char* what) {   // (the first 12 said)
     if (++problems <= 12) std::printf("FAIL (%s, %s): %s\n", PLATFORM, MODE, what);
@@ -122,14 +127,14 @@ struct FenceState { VkFence fence; int64_t at; };   // (handed to an acquire and
 std::vector<FenceState> fences;
 struct Out { VkSwapchainKHR sc; int image; VkFence fence; bool given_back; };   // (acquired, not presented)
 std::vector<Out> out;
-int next_image = 0, acquires = 0, ahead_acquires = 0, presents = 0, submits = 0, copied_into = -1;
+int next_image = 0, acquires = 0, ahead_acquires = 0, presents = 0, submits = 0, copied_into = -1, ahead_out_of_date = 0;
 bool presented_in_call = false, ahead_waited = false;
 VkResult next_present_result = VK_SUCCESS;
 FenceState* fence_of(VkFence f) { for (auto& s : fences) if (s.fence == f) return &s; return nullptr; }
 void remake() {   // (the swapchain made again: the old one's images never given back, their fences never signaled)
     for (const Out& o : out) if (FenceState* s = fence_of(o.fence)) s->at = kNever;
     out.clear();
-    dev.swapchain_generation++, dev.swapchain++, next_image = 0;
+    dev.swapchain_generation++, dev.swapchain++, next_image = 0, out_of_date = false;
 }
 bool create_swapchain(uint32_t, uint32_t) { remake(); return true; }
 void engine_lets_go() { for (auto& s : fences) if (s.at == kNever) s.at = now_ns; }
@@ -146,6 +151,7 @@ VkResult vkAcquireNextImageKHR(int, VkSwapchainKHR sc, uint64_t timeout, VkSemap
     if (dev.present_mu.held) problem("an acquire with the queue's lock held: the replay's submits wait for it");
     if (!out.empty()) problem("a second image acquired while one is out (one at most)");
     if (ahead && timeout) problem("the ahead acquire may wait: a timeout that is not 0");
+    if (out_of_date) { if (ahead) ++ahead_out_of_date; return VK_ERROR_OUT_OF_DATE_KHR; }   // (no image, the fence untouched)
     if (!give_at_once) {
         if (!timeout) return VK_NOT_READY;
         now_ns += delay_ns;   // (the wait in the acquire)
@@ -353,8 +359,31 @@ int main() {
         if (!thrown || lost_reports != 1) problem("a lost device at the ahead acquire was not reported");
         lose_at_ahead = false;
     }
+    // 8. the swapchain out of date at the ahead acquire (switch off: at the present's own acquire): no image taken from that
+    //    answer, the fence left as it was, the next present makes the swapchain again, and the presents after it copy
+    step(10 * kMs);
+    step(10 * kMs);
+    {
+        out_of_date = true;
+        const int s = submits, ah = ahead_acquires;
+        const uint64_t gen = dev.swapchain_generation;
+        step(10 * kMs);   // (on: the image asked for at the present before is copied; its own ahead acquire is answered out of date)
+        if (on && (submits != s + 1 || ahead_out_of_date != 1 || ahead_acquires != ah || !out.empty()))
+            problem("an out-of-date answer to the ahead acquire: an image taken from it, or the present before it not made");
+        if (!on && (submits != s || dev.swapchain_generation == gen))
+            problem("switch off: an out-of-date answer at the present did not make the swapchain again");
+        if (on) {
+            step(10 * kMs);   // (the present's own acquire meets it: the swapchain made again, nothing copied)
+            if (submits != s + 1 || dev.swapchain_generation == gen)
+                problem("after an out-of-date answer to the ahead acquire, the next present did not make the swapchain again");
+        }
+        const int s2 = submits;
+        step(10 * kMs);
+        step(10 * kMs);
+        if (submits != s2 + 2) problem("no copies after the out-of-date swapchain was made again");
+    }
     if (problems) return 1;
-    std::printf("PASS (%s, %s): %s; late, hidden and given back, swapchain made again, gates, NVIDIA-like, device lost\n",
+    std::printf("PASS (%s, %s): %s; late, hidden and given back, swapchain made again, gates, NVIDIA-like, device lost, out of date\n",
                 PLATFORM, MODE, on ? "the next image asked for after each present and found free" : "#1458's order kept");
     return 0;
 }
@@ -376,6 +405,19 @@ BROKEN = [
     ("the ahead acquire with a timeout",
      "vkAcquireNextImageKHR(dev.device, dev.swapchain, 0, VK_NULL_HANDLE, acquire_fence, &index);",
      "vkAcquireNextImageKHR(dev.device, dev.swapchain, 1000000000ull, VK_NULL_HANDLE, acquire_fence, &index);"),
+    ("the frame generation gate removed",
+     "const int why = framegen_on() ? 1 : present_thread_on() ? 2",
+     "const int why = false ? 1 : present_thread_on() ? 2"),
+    ("the presenter thread's gate removed",
+     "const int why = framegen_on() ? 1 : present_thread_on() ? 2",
+     "const int why = framegen_on() ? 1 : false ? 2"),
+    ("an out-of-date answer to the ahead acquire taken as an image",
+     "    if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {   // (no image: the fence untouched, the next present acquires)",
+     "    if (res == VK_NOT_READY || res == VK_TIMEOUT) {   // (no image: the fence untouched, the next present acquires)"),
+    ("the switch's value ignored (run unset)",
+     'const bool on = env_on("RX_VK_ACQUIRE_AHEAD");\n        logf(',
+     'const bool on = true;\n        logf(',
+     (None,)),
 ]
 
 
@@ -426,12 +468,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="present-acquire-ahead-") as temp:
         for windows in (True, False):
             failed |= not build_and_run(a.cxx, replay, windows, temp, "Windows" if windows else "Linux", (None, "0", "1"))
-        for what, old, new in BROKEN:
+        for what, old, new, *modes in BROKEN:
             if replay.count(old) != 1:
                 print("FAIL: the broken variant '%s' finds its place %d times, not once (the source changed?)" % (what, replay.count(old)))
                 failed = True
                 continue
-            if build_and_run(a.cxx, replay.replace(old, new), True, temp, "broken", ("1",), quiet=True):
+            if build_and_run(a.cxx, replay.replace(old, new), True, temp, "broken", modes[0] if modes else ("1",), quiet=True):
                 print("FAIL: the broken variant '%s' passes: the check does not see it" % what)
                 failed = True
             else:

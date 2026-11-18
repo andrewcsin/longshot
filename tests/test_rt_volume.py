@@ -92,6 +92,8 @@ def main():
     need(len(re.findall(r"rt_volume_march\(", pt)) == 4 and "rt_volume_march(from, dir, h.t, 2u, tp, vs1)" in pt, "the march is called from sky_and_bounces' segments alone")
     need("g_vol_part = vs1 * pt.vol0.w;" in pt and "diff += g_vol_part;" in pt and "return sky_radiance(dir) * vt;" in pt and "bounce = tp * bounce_radiance(" in pt, "L_hit x T + S into the diffuse sample")
     need("rt_volume_transmit(from, point + np_end * 0.05)" in pt and "pt.vol0.x < 1.5" in glsl, "volume=2 attenuates the emitters' shadow rays, volume=1 does not")
+    emis = pt[pt.index("vec3 emissive_core("):pt.index("vec3 emissive_direct(")]
+    need("* scale * pt.emit.w * vis;" in emis and "highlight = kept_e * (cos_e * area / d2) * fresnel(f0, v_dot_h) * lobe * scale * pt.emit.w * vis;" in emis and "vis *= rt_volume_transmit(from, point + np_end * (both ? 0.30 : 0.05))" not in emis, "volume=2: the fog's transmittance (vis) scales the emissive sample's diffuse light and highlight, on the ray as the lamp agent ends it")
     need("sun_escapes" in pt and "rt_volume" not in pt[pt.index("bool sun_escapes"):pt.index("bool sun_escapes") + 400], "the sun's ray gets neither")
     need("int volume = 0;" in policy and all('value("%s")' % w in policy for w in ("volume", "volsteps", "volgain", "volstore", "volcell")), "the words and the default off")
     need('"emitfull", "volume"' in policy and "kViews = 21" in policy and "view == 20 ? (pt.vol0.x < 0.5 ? vec3(0.45, 0.0, 0.45) : g_vol_part" in pt, "the volume view")

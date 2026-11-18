@@ -840,7 +840,7 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
     if (full) atomicAdd(s_ef[3], 1u);
     atomicAdd(s_ek[4u + knd], 1u);
     const float scale = all_listed ? sum_target / kept_target : float(n_list) * sum_target / float(m) / kept_target;   // (all listed: the sum of every target over the kept one's; drawn: the n lights' mean target over the kept one's)
-    vec3 out_l = kept_e * (cos_r * cos_e * area / d2 * (1.0 / kPi)) * scale * pt.emit.w;
+    vec3 out_l = kept_e * (cos_r * cos_e * area / d2 * (1.0 / kPi)) * scale * pt.emit.w * vis;   // (vis: 1 for a ray that reaches the point, the fog's transmittance under volume=2: it dims the sample, it is not only tested against 0)
     const float ll = luma(out_l);
     if (ll > 32.0) out_l *= 32.0 / ll;   // (a fire fly's cap, as the bounce's)
     if (any(isnan(out_l)) || any(isinf(out_l))) return vec3(0.0);
@@ -858,7 +858,7 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
         const float alpha = rough * rough, wide = widened(alpha, radius / dist);
         const float normalise = wide > 0.0 ? (alpha / wide) * (alpha / wide) : 1.0;
         const float lobe = ggx(n_dot_h, wide) * normalise * visibility(cos_r, n_dot_v, rough) * cos_r;
-        highlight = kept_e * (cos_e * area / d2) * fresnel(f0, v_dot_h) * lobe * scale * pt.emit.w;
+        highlight = kept_e * (cos_e * area / d2) * fresnel(f0, v_dot_h) * lobe * scale * pt.emit.w * vis;
         const float hl = luma(highlight);
         if (hl > 32.0) highlight *= 32.0 / hl;
         if (any(isnan(highlight)) || any(isinf(highlight))) highlight = vec3(0.0);

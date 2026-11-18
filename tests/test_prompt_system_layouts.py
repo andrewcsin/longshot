@@ -56,7 +56,7 @@ def main():
                     check(part[2] >= 0, f"{face}:{pad}: negative radius {part}")
 
         # group framing requires all members present
-        for group in P.GUIDE_GROUPS:
+        for group in P.GUIDE_GROUPS.values():
             if all(p in where for p in group):
                 cx, cy, e = P.guide_frame_at(where, group)
                 check(e > 0 and math.isfinite(cx) and math.isfinite(cy), f"{face}: invalid frame for {group}")

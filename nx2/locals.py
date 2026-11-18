@@ -145,3 +145,53 @@ def install(touched=None):
 
     a64_lift.localize_regs = fastfp.localize_regs = localize_regs
     a64_lift.Lifter.emit_function = emit_function
+
+
+class _Both(str):
+    """an instruction's C as the lift writes it; .plain: the same instruction with the flags in the context"""
+    plain = None
+
+
+class _Plain:
+    """a function's view of the instructions' texts as written with the flags in the context (emit_function reads
+    texts[key] only)"""
+
+    def __init__(self, texts):
+        self.texts = texts
+
+    def __getitem__(self, key):
+        text, flags = self.texts[key]
+        return (text.plain if isinstance(text, _Both) else text), flags
+
+
+def install_plain():
+    """op_text and emit_function wrapped, after install() (lift.py): a function that keeps its registers in the context
+    because a game patch names it (Lifter.no_local: nx2/oot_patches.py's addresses, the spliced and hooked ones) is written
+    with the kit's context-flag text for every instruction too. The kit decides once for the whole lift how an instruction
+    reads and writes the flags (a scalar compare is `{ if (!a64_fcmp32(c,a,b)) ... }` with the flags in the context and
+    `_fk = a64_fcmp32k(...)` with local flags), whatever function the text ends up in; a patch finds its place by the
+    lifted text (the horse's jump blend and the moving floors' carry look for `a64_fcmp32(c,...)`). So each instruction
+    keeps both texts, and a function in no_local is written from the plain ones."""
+    base_op_text = a64_lift.op_text
+    base_emit = a64_lift.Lifter.emit_function
+
+    def op_text(t, fpx):
+        r = base_op_text(t, fpx)
+        if not a64_lift.local_flags():
+            return r
+        keep = a64_lift.local_flags
+        a64_lift.local_flags = lambda: False
+        try:
+            plain = base_op_text(t, fpx)
+        finally:
+            a64_lift.local_flags = keep
+        if plain != r:
+            r = _Both(r)
+            r.plain = plain
+        return r
+
+    def emit_function(self, e, texts):
+        return base_emit(self, e, _Plain(texts) if e in self.no_local else texts)
+
+    a64_lift.op_text = op_text
+    a64_lift.Lifter.emit_function = emit_function

@@ -30,7 +30,6 @@ long_paths.install()   # (paths past 260 characters on Windows, before anything 
 import kit
 import nso2  # noqa: F401  (DT_RELR)
 import insn
-import fastcmp   # (longshot) scalar float compares and min/max on a native compare (A64_FAST_FPCMP)
 import fastvec   # (longshot) TBL/EXT, vector loads, DUP and FMUL by element as single vector instructions
 import oot_patches   # (longshot) the game's patches: asked which functions they change (nx2/locals.py)
 import locals as local_regs   # (longshot) registers and flags as C locals (A64_LOCAL_REGS, A64_LOCAL_FLAGS): nx2/locals.py
@@ -53,11 +52,10 @@ import a64_lift
 import a64_rtgen
 
 insn.install()
-fastcmp.install()   # (around insn's translate: the translator's text, before op_text)
 fastvec.install()   # (around the kit's vectorize_fpx, op_text and fpx_header)
 fastfp.install()   # (before lift_fixes and poll wrap emit_function: theirs go around this one)
 local_regs.install(oot_patches.touches)   # (around fastfp's emit_function and the kit's localize_regs; the defaults; the patches asked)
-fastcmp.install_emit()   # (around those: the functions the patches name keep the translator's compares)
+local_regs.install_plain()   # (around those: the functions the patches name keep the kit's context-flag text)
 dead_flags.install()
 walk.install()
 lift_fixes.install()

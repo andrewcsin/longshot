@@ -391,6 +391,13 @@ class Case(unittest.TestCase):
             code = editor.main(argv)
         return code, out.getvalue(), err.getvalue()
 
+    def run_refused(self, *args):
+        """run_main, but an exception that escapes main (a traceback for the person) fails the test."""
+        try:
+            return self.run_main(*args)
+        except Exception as e:
+            self.fail("%s: %s escaped the command: %s" % (" ".join(args), type(e).__name__, e))
+
     def slot(self, n=0):
         return osf.SaveFile.read(str(self.save / ("slot_%02d" % n) / "progress.sav"), self.game.data)
 
@@ -1030,6 +1037,83 @@ class Safety(Case):
         self.assertEqual(code, 1)
         self.assertIn("reads back different", err)
         self.assertEqual(self.tree(), before)
+
+    # -- a write that fails, and the files put back: when that fails too, say so
+    def writes(self, plan, then="ok"):
+        """write_atomic with a plan: the n-th call (1, 2, ...) does what plan[n] says, and a call the plan does not name does `then`:
+        'ok', 'fail' (raises OSError, writes nothing) or 'wrong' (writes the data with its last byte changed)."""
+        real, calls = osf.write_atomic, []
+
+        def write(path, data):
+            calls.append(os.path.basename(path))
+            what = plan.get(len(calls), then)
+            if what == "fail":
+                raise OSError("disk full")
+            real(path, data if what == "ok" else data[:-1] + bytes([data[-1] ^ 1]))
+
+        return mock.patch.object(osf, "write_atomic", write)
+
+    def test_a_restore_that_fails_too_is_reported_and_the_files_are_not_said_to_be_put_back(self):
+        before = self.tree()
+        with self.writes({1: "ok"}, then="fail"):         # (progress.sav is written, caption.sav fails, and so does putting progress.sav back)
+            code, out, err = self.run_refused("give", "0", "hearts=4")
+        self.assertEqual(code, 1)
+        (backup,) = self.backups.iterdir()
+        self.assertIn("slot_00/progress.sav", err)
+        self.assertIn(str(backup), err)
+        self.assertNotIn("the files were put back", err)
+        self.assertNotIn("caption.sav", err)           # (its write never started: it holds what it did, and that is checked)
+        self.assertEqual(self.slot().get(h("PlayerStatus.MaxLife")), 16)      # (the live slot does hold the edit)
+        self.assertEqual((backup / "slot_00" / "progress.sav").read_bytes(), before["slot_00/progress.sav"])
+
+    def test_a_restore_that_fails_too_is_a_json_error_that_names_the_files_and_the_backup(self):
+        with self.writes({1: "ok"}, then="fail"):
+            code, out, err = self.run_refused("give", "0", "hearts=4", "--json")
+        error = json.loads(out)["error"]
+        (backup,) = self.backups.iterdir()
+        self.assertEqual((code, err, error["code"]), (1, "", "restore_failed"))
+        self.assertEqual(error["not_restored"], ["slot_00/progress.sav"])
+        self.assertEqual(error["backup"], str(backup))
+        self.assertIn("NOT", error["message"])
+
+    def test_a_restore_that_writes_the_wrong_bytes_is_not_a_restore(self):
+        with self.writes({1: "ok", 2: "fail", 3: "wrong"}):        # (putting progress.sav back "works" and the file is not what it was)
+            code, out, err = self.run_refused("give", "0", "hearts=4", "--json")
+        error = json.loads(out)["error"]
+        self.assertEqual((code, error["code"], error.get("not_restored")), (1, "restore_failed", ["slot_00/progress.sav"]))
+
+    def test_a_new_slot_that_cannot_be_removed_again_is_reported_too(self):
+        real_unlink = os.unlink
+
+        def unlink(path, *args, **kw):
+            if str(path).endswith("caption.sav"):
+                raise PermissionError("denied")
+            return real_unlink(path, *args, **kw)
+
+        with self.writes({1: "ok"}, then="fail"), mock.patch.object(os, "unlink", unlink):     # (copy writes caption.sav, then progress.sav)
+            code, out, err = self.run_refused("copy", "0", "3", "--json")
+        error = json.loads(out)["error"]
+        self.assertEqual((code, error["code"], error.get("not_restored")), (1, "restore_failed", ["slot_03/caption.sav"]))
+        self.assertTrue((self.save / "slot_03" / "caption.sav").exists())
+
+    def test_files_that_are_put_back_are_still_said_to_be(self):
+        before = self.tree()
+        with self.writes({1: "ok", 2: "fail"}):
+            code, out, err = self.run_refused("give", "0", "hearts=4", "--json")
+        error = json.loads(out)["error"]
+        (backup,) = self.backups.iterdir()
+        self.assertEqual((code, error["code"], error["backup"]), (1, "io_error", str(backup)))
+        self.assertNotIn("not_restored", error)
+        self.assertEqual(self.tree(), before)
+
+    def test_a_new_slot_is_removed_again_when_its_write_fails(self):
+        before = self.tree()
+        with self.writes({1: "ok", 2: "fail"}):         # (copy writes caption.sav, then progress.sav fails)
+            code, out, err = self.run_refused("copy", "0", "3", "--json")
+        error = json.loads(out)["error"]
+        self.assertEqual((code, error["code"], error.get("not_restored")), (1, "io_error", None))
+        self.assertEqual(self.tree(), before)
+        self.assertFalse((self.save / "slot_03").exists())
 
     def test_the_backup_cannot_be_inside_the_save(self):
         out, err = io.StringIO(), io.StringIO()

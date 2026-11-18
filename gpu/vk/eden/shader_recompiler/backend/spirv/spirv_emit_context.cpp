@@ -331,6 +331,9 @@ void DefineSsbos(EmitContext& ctx, StorageTypeDefinition& type_def,
                                               spv::StorageClass::StorageBuffer)};
             ctx.Decorate(id, spv::Decoration::Binding, binding);
             ctx.Decorate(id, spv::Decoration::DescriptorSet, 0U);
+            if (!desc.is_written) {
+                ctx.Decorate(id, spv::Decoration::NonWritable);
+            }
             ctx.Name(id, fmt::format("ssbo_table{}", table));
             if (ctx.profile.supported_spirv >= 0x00010400) {
                 ctx.interfaces.push_back(id);
@@ -345,6 +348,9 @@ void DefineSsbos(EmitContext& ctx, StorageTypeDefinition& type_def,
         const Id id{ctx.AddGlobalVariable(struct_pointer, spv::StorageClass::StorageBuffer)};
         ctx.Decorate(id, spv::Decoration::Binding, binding);
         ctx.Decorate(id, spv::Decoration::DescriptorSet, 0U);
+        if (!desc.is_written) {
+            ctx.Decorate(id, spv::Decoration::NonWritable);
+        }
         ctx.Name(id, fmt::format("ssbo{}", index));
         if (ctx.profile.supported_spirv >= 0x00010400) {
             ctx.interfaces.push_back(id);
@@ -1452,7 +1458,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
             const Id element_type{type_def.element};
             const u32 shift{static_cast<u32>(std::countr_zero(size))};
             const Id load_func{define_load(ssbo_member, element_type, type, shift)};
-            const Id write_func{define_write(ssbo_member, element_type, type, shift)};
+            const Id write_func{info.stores_global_memory
+                                    ? define_write(ssbo_member, element_type, type, shift)
+                                    : Id{}};
             return std::make_pair(load_func, write_func);
         }};
     std::tie(load_global_func_u32, write_global_func_u32) =
@@ -2021,6 +2029,9 @@ void EmitContext::DefineImageBuffers(const Info& info, u32& binding) {
         const Id id{AddGlobalVariable(desc_type, spv::StorageClass::UniformConstant)};
         Decorate(id, spv::Decoration::Binding, binding);
         Decorate(id, spv::Decoration::DescriptorSet, 0U);
+        if (!desc.is_written) {
+            Decorate(id, spv::Decoration::NonWritable);
+        }
         Name(id, NameOf(stage, desc, "imgbuf"));
         image_buffers.push_back({
             .id = id,
@@ -2077,6 +2088,9 @@ void EmitContext::DefineImages(const Info& info, u32& binding, u32& scaling_inde
         const Id id{AddGlobalVariable(desc_type, spv::StorageClass::UniformConstant)};
         Decorate(id, spv::Decoration::Binding, binding);
         Decorate(id, spv::Decoration::DescriptorSet, 0U);
+        if (!desc.is_written) {
+            Decorate(id, spv::Decoration::NonWritable);
+        }
         Name(id, NameOf(stage, desc, "img"));
         images.push_back({
             .id = id,

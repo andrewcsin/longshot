@@ -126,7 +126,7 @@ void AddGlobalTables(IR::Program& program) {
             .cbuf_index = 0U,
             .cbuf_offset = 0x880U,
             .count = 3U,
-            .is_written = compute_table && program.info.stores_global_memory,
+            .is_written = program.info.stores_global_memory,
         });
         // (EvilOOT) the global memory functions read the table's words from c0 in SPIR-V, not in the IR the bound size
         // comes from: c0 must reach past it, or those words read 0
@@ -209,9 +209,7 @@ void AddNVNStorageBuffers(IR::Program& program) {
     // DefineGlobalMemoryFunctions): a program that stores through them may write any of them
     if (program.info.stores_global_memory) {
         for (auto& desc : descs) {
-            if (desc.count == 1) {
-                desc.is_written = true;
-            }
+            desc.is_written = true;
         }
     }
 }

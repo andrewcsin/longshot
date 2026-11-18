@@ -2402,7 +2402,117 @@ bool env_holds(const int* value) {
 }
 Out player_custom_output{0, 0};   // (the player's own Output resolution size when HOS_OUTPUT_RES names another of its own)
 std::string ini_path() { return options_path(); }   // (the user folder's when --user names one: vk_paths.h)
+/// A row's line in longshot_options.ini (and its key over the control bridge, option_get and option_set). (longshot, #1633)
+/// Every saved row's key is written here, by the row's label, as players' files hold it: tests/test_menu_ini_keys.py
+/// keeps the list as it is. A row renamed keeps its key under its new label, and a row added gets one here; before, the
+/// key was made from the label, so renaming a row moved its setting and a player's value was lost. A label not here (a
+/// check's own rows) still gets the key made from it, as before.
 const char* ini_key(const Row& r) {
+    static const struct {
+        const char* label;
+        const char* key;
+    } keys[] = {
+        {"Quality preset", "quality_preset"},
+        {"Aspect ratio", "ultrawide"},
+        {"Output resolution", "output_res"},
+        {"Profile", "handheld_profile"},
+        {"Upscaler", "dlss"},
+        {"DLSS model", "dlss_model"},
+        {"DLAA before the bloom", "dlss_pre_bloom"},
+        {"Render resolution", "resolution"},
+        {"Sharpness", "sharpness"},
+        {"Frame generation", "frame_generation"},
+        {"Frame generation by", "frame_generation_by"},
+        {"Game frame rate cap", "frame_rate_cap"},
+        {"NVIDIA Reflex", "nvidia_reflex"},
+        {"AMD Anti-Lag 2", "amd_anti-lag_2"},
+        {"Fullscreen", "fullscreen"},
+        {"Fullscreen monitor", "fullscreen_monitor"},
+        {"V-Sync", "vsync"},
+        {"Window scaling filter", "upscaling"},
+        {"CRT filter", "crt_filter"},
+        {"CRT lines", "crt_lines"},
+        {"Ultrawide menus", "ultrawide_menus"},
+        {"HUD layout", "hud_layout"},
+        {"HDR", "hdr"},
+        {"HDR paper white", "hdr_paper_white"},
+        {"HDR peak brightness", "hdr_peak_brightness"},
+        {"HDR contrast", "hdr_contrast"},
+        {"HDR tone mapper", "hdr_tone_mapper"},
+        {"Anisotropic filtering", "anisotropic_filtering"},
+        {"Shadow resolution", "shadow_resolution"},
+        {"GPU device", "gpu_device"},
+        {"Volume", "volume"},
+        {"Mute in background", "mute_in_background"},
+        {"Output device", "output_device"},
+        {"Speaker layout", "audio_output"},
+        {"Microphone", "microphone"},
+        {"Microphone gain", "microphone_gain"},
+        {"FPS counter", "fps_counter"},
+        {"FPS counter position", "fps_counter_position"},
+        {"FPS counter size", "fps_counter_size"},
+        {"Version and hardware at every level", "version_and_hardware_at_every_level"},
+        {"VRAM line", "vram_line"},
+        {"Textures line", "textures_line"},
+        {"Draws line", "draws_line"},
+        {"Dispatches line", "dispatches_line"},
+        {"Render passes line", "render_passes_line"},
+        {"Draws skipped line", "draws_skipped_line"},
+        {"Texture uploads line", "texture_uploads_line"},
+        {"Pipelines built line", "pipelines_built_line"},
+        {"GPU slot waits line", "gpu_slot_waits_line"},
+        {"Queue submits line", "queue_submits_line"},
+        {"Write-backs line", "write-backs_line"},
+        {"CPU and GPU lines", "cpu_and_gpu_lines"},
+        {"Menu size", "menu_size"},
+        {"Game speed", "game_speed"},
+        {"Field of view", "field_of_view"},
+        {"Text speed", "text_speed"},
+        {"Text size", "text_size"},
+        {"Skip title screen", "skip_title_screen"},
+        {"Game language", "game_language"},
+        {"Menu language", "menu_language"},
+        {"Discord status", "discord_status"},
+        {"Skip opening", "skip_opening"},
+        {"Controller in background", "controller_in_background"},
+        {"Mouse camera", "mouse_camera"},
+        {"Disable camera centering", "disable_camera_centering"},
+        {"Mouse sensitivity", "mouse_sensitivity"},
+        {"Invert mouse vertical", "invert_mouse_vertical"},
+        {"Invert mouse horizontal", "invert_mouse_horizontal"},
+        {"Invert camera X", "invert_camera_x"},
+        {"Invert camera Y", "invert_camera_y"},
+        {"Camera speed", "camera_speed"},
+        {"Stick dead zone", "stick_dead_zone"},
+        {"Vibration", "vibration"},
+        {"Vibration strength", "rumble_strength"},   // (the key it had as Rumble strength)
+        {"Motion controls", "motion_controls"},
+        {"Motion sensitivity X", "motion_sensitivity_x"},
+        {"Motion sensitivity Y", "motion_sensitivity_y"},
+        {"Invert motion X", "invert_motion_x"},
+        {"Invert motion Y", "invert_motion_y"},
+        {"Motion deadzone", "motion_deadzone"},
+        {"Layout preset", "layout_preset"},
+        {"Button prompts", "button_prompts"},
+        {"Walk mode", "walk_mode"},
+        {"Walk speed", "walk_speed"},
+        {"Menu shortcut", "menu_shortcut"},
+        {"Controller menu button", "controller_menu_button"},
+        {"Compact menu key", "compact_menu_key"},
+        {"NFC tag", "nfc_tag"},
+        {"Debug tools", "debug_tools"},
+        {"Autosave:", "autosave:"},
+        {"Damage taken", "damage_taken"},
+        {"Frame pacing", "frame_pacing"},
+        {"Threaded rendering", "threaded_rendering"},
+        {"Descriptor reuse", "descriptor_reuse"},
+        {"Sampler cache", "sampler_cache"},
+        {"Robust buffers", "robust_buffers"},
+        {"Present queue", "present_queue"},
+        {"ASTC as RGBA8", "astc_as_rgba8"},
+        {"Intel shader compiles", "intel_shader_compiles"},
+        {"Intel quick compute builds", "intel_quick_compute_builds"},
+    };
     if (r.value == &monitor_pick) return "fullscreen_monitor";
     if (r.value == &opts.output_res) return "output_res";   // (host/nn_applet.c reads it at the start)
     if (r.value == &opts.vsync) return "vsync";
@@ -2418,6 +2528,8 @@ const char* ini_key(const Row& r) {
     // (longshot) Vibration (host/vibration.h), and its strength under the key it had as Rumble strength
     if (r.value == &opts.vibration) return "vibration";
     if (r.value == &opts.rumble) return "rumble_strength";
+    for (const auto& e : keys)
+        if (!strcmp(r.name, e.label)) return e.key;
     static char k[48];
     size_t n = 0;
     for (const char* p = r.name; *p && n + 1 < sizeof k; p++) k[n++] = *p == ' ' ? '_' : (char)tolower(*p);

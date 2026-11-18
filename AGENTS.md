@@ -77,6 +77,10 @@ What CONTRIBUTING.md doesn't spell out, and agents trip on:
   `MKWVK_API_VERSION`.
 - **A switch has a row.** A new `RX_`, `HOS_` or `LONGSHOT_` name read from the environment needs its row in
   `gpu/vk/switches.def`; a removed one becomes a `GONE(...)` row there (`tests/test_switch_table.py`).
+- **A saved menu row has a key.** A row of the Insert menu that holds a setting is saved under the key `ini_key`'s table
+  in `gpu/vk/vk_menu.cpp` gives its label (its line in `longshot_options.ini`, and its name over the control bridge). A
+  row added needs an entry and its key in `tests/test_menu_ini_keys.py`'s FROZEN; a row renamed keeps its old key under
+  the new label, or players lose that setting.
 - **Generated files are generated.** The SPIR-V headers in `gpu/vk/shaders/` (`*_spv.h`) are compiled from the shader
   beside them, and name its SHA-256: regenerate them with glslang (the shaders' tests show the command) rather than
   editing them.

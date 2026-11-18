@@ -1037,6 +1037,12 @@ static int oot_gamedata_string(Ctx *c, uint32_t hash, char *buf, size_t size) {
    loaded and usable (CaptionMgr_Record, f_833cd490: +640 bit 1 and a screenshot at +240, as SaveCard_Fill asks). -1: the
    game's functions are not there, or no usable record of that slot (logged). On the thread that reads the controllers,
    with its registers kept. */
+int hos_oot_title_opened(void) {   /* (1: the title's graph has started, UI_Debug_IsOpenedTitle; 0: not, or not known) */
+    Ctx *c = hos_ctx();
+    int opened = 0;
+    return c && oot_gamedata_bool(c, 0x3e302b4cu, &opened) && opened;
+}
+
 int hos_oot_boot_save_write(unsigned slot) {
     Ctx *c = hos_ctx();
     if (!c) return 0;

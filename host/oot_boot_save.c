@@ -23,6 +23,7 @@
 extern const char *hos_user_dir;   /* (host/nn_fs.c) */
 extern void hos_log(const char *fmt, ...);
 extern int hos_oot_boot_save_write(unsigned slot);   /* (host/hos_main.c: 1 written, 0 not yet, -1 cannot) */
+extern int hos_oot_title_opened(void);   /* (host/hos_main.c: 1 once the title's graph has started) */
 
 enum { SLOTS = 6 };   /* (the game's own slots, slot_00 to slot_05; Master Quest's are 06 to 11) */
 
@@ -109,7 +110,16 @@ void hos_oot_boot_save_file(const char *guest_path, uint8_t *data, uint64_t got,
 
 int hos_oot_boot_save_tick(void) {
     if (chosen() < 0 || __atomic_load_n(&refused, __ATOMIC_RELAXED)) return 0;
-    if (!__atomic_load_n(&patched, __ATOMIC_RELAXED) || written) return 1;
+    if (!__atomic_load_n(&patched, __ATOMIC_RELAXED)) {
+        /* (the title's graph started and its file was never changed: read some other way than the host's file reads.
+           The title shows, so the start is given back: the Skip title row and a test's driver press through it) */
+        if (!hos_oot_title_opened()) return 1;
+        hos_log("boot save: the title's graph started unchanged (its file was not read whole through the host): the "
+                "title screen stays");
+        __atomic_store_n(&refused, 1, __ATOMIC_RELAXED);
+        return 0;
+    }
+    if (written) return 1;
     const int r = hos_oot_boot_save_write((unsigned)slot_chosen);
     if (r > 0) {
         __atomic_store_n(&written, 1, __ATOMIC_RELAXED);

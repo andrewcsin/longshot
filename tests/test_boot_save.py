@@ -105,6 +105,8 @@ void hos_log(const char *fmt, ...) { (void)fmt; }
 static int writes, write_result = 1;
 static unsigned written_slot = 99;
 int hos_oot_boot_save_write(unsigned slot) { writes++, written_slot = slot; return write_result; }
+static int title_opened;
+int hos_oot_title_opened(void) { return title_opened; }
 /* (host/oot_autoload.c is linked for hos_oot_newest_save: its other needs) */
 int64_t hos_now_ns(void) { return 0; }
 int rx_option(int id, int otherwise) { (void)id; return otherwise; }
@@ -245,6 +247,14 @@ int main(int argc, char **argv) {
     hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", g, m, 0, m);
     CHECK(hos_oot_boot_save_tick() == 0 && !writes);
     CHECK(!strcmp(hos_oot_boot_save_state(), "refused"));
+
+    /* the title's graph started and its file was never changed (read some other way): refused, so a driver presses */
+    SET("1"), hos_oot_boot_save_reset(), writes = 0;
+    CHECK(hos_oot_boot_save_tick() == 1 && !strcmp(hos_oot_boot_save_state(), "waiting"));
+    title_opened = 1;
+    CHECK(hos_oot_boot_save_tick() == 0 && !writes && !strcmp(hos_oot_boot_save_state(), "refused"));
+    CHECK(hos_oot_boot_save_tick() == 0);
+    title_opened = 0;
 
     /* a slot that is not there: off */
     SET("slot_04"), hos_oot_boot_save_reset(), writes = 0;

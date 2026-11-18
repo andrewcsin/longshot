@@ -78,6 +78,13 @@ struct Place {
     const char* after = nullptr;    // right after this key (and the rows placed after it): the row moves to its section
     const char* before = nullptr;   // right before this key
     int at = -1;                    // a soft position among the group's items (0 the first), for an item with no anchor
+    /// The same place with a weight: the items beside one anchor go in their weights' order, whichever module they come
+    /// from (before("x").order(20))
+    Place order(int w) const {
+        Place p = *this;
+        p.weight = w;
+        return p;
+    }
 };
 Place after(const char* key);
 Place before(const char* key);

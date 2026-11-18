@@ -29,7 +29,6 @@ MAIN = r'''#include "menu_module.h"
 #include <string>
 using namespace mkwvk;
 namespace mkwvk { Options opts; }
-namespace mkwvk { const char* hdr_sdr_hint(int, int) { return nullptr; } }   // (vk_menu.cpp's: the device's)
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
 

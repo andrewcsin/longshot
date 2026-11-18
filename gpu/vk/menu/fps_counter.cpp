@@ -1,4 +1,4 @@
-// The Insert menu's FPS counter rows (#1633): on the Gameplay tab, before Menu size, the counter's level, corner and size
+// The Insert menu's FPS counter rows (#1633): on the Gameplay tab, first (before Menu size), the counter's level, corner and size
 // and the row that opens its details page; on that page, the version at every level and each of the Dev level's lines
 // (opts.fps_dev_show, in fps_stats.h's DevLine order, then the CPU, GPU and driver).
 #include "menu_module.h"
@@ -35,14 +35,14 @@ MENU_MODULE(fps_counter) {
               .lo = 0, .hi = fps_stats::kLevels - 1,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_fps_level(v)); },
-              .hint = hn_fps}, menu::before("menu_size"))
+              .hint = hn_fps}, menu::before("@Bug report").order(100))
         .row({.key = "fps_counter_position",
               .label = "FPS counter position",
               .help = "The corner the FPS counter shows in. While this menu is open it shows at the top right.",
               .value = &opts.fps_corner,
               .lo = 0, .hi = 3,
               .preset_exempt = true,
-              .text = [](int v) { return std::string(tx_fps_corner(v)); }}, menu::before("menu_size"))
+              .text = [](int v) { return std::string(tx_fps_corner(v)); }}, menu::before("@Bug report").order(110))
         .row({.key = "fps_counter_size",
               .label = "FPS counter size",
               .help = "How large the FPS counter is drawn. Auto grows with the window, as the menu does; Small, Medium and Large keep one size "
@@ -50,12 +50,12 @@ MENU_MODULE(fps_counter) {
               .value = &opts.fps_size,
               .lo = 0, .hi = 3,
               .preset_exempt = true,
-              .text = [](int v) { return std::string(tx_fps_size(v)); }}, menu::before("menu_size"))
+              .text = [](int v) { return std::string(tx_fps_size(v)); }}, menu::before("@Bug report").order(120))
         .row({.key = "@FPS counter details",
               .label = "FPS counter details",
               .help = "Which lines the FPS counter's Dev level shows, and whether the version and hardware show at every level.",
               .kind = menu::Kind::Page,
-              .opens = "fps_details"}, menu::before("menu_size"));
+              .opens = "fps_details"}, menu::before("@Bug report").order(130));
     menu::page("fps_details")
         .row({.key = "version_and_hardware_at_every_level",
               .label = "Version and hardware at every level",

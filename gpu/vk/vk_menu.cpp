@@ -50,6 +50,7 @@
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
 #include "../../host/audio_output_devices.h"
 #include "monitor_choice.h"
+#include "menu/controller.h"   // (Test vibration's cell, and the host's report of what plays the controller: #1633)
 #include "vk_fsr3.h"      // (the Upscaler row: whether AMD FSR 3.1 runs on this GPU)
 #include "vk_fsr3fi.h"    // (the Frame generation row: whether FSR 3.1 makes the frame)
 #include "vk_fsr4.h"
@@ -152,15 +153,6 @@ const char* tx_framegen(int v) {
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
 const char* tx_profile(int v) { return v ? "Handheld" : "Docked"; }   // (opts.handheld: the Profile row)
-const char* tx_menu_shortcut(int v) {
-    // (F1 is never turned off: the menu is always one key away. Esc as well, as a PC game's pause menu)
-    static const char* const names[] = {"Insert or F1", "F1 only", "Insert, F1 or Esc"};
-    return names[std::clamp(v, 0, 2)];
-}
-const char* tx_compact_menu_key(int v) {
-    static const char* const names[] = {"Right Shift", "Right Ctrl"};
-    return names[std::clamp(v, 0, 1)];
-}
 /// HDR: on, when the swapchain stayed SDR, why (dev.hdr_sdr_why, vk_main.cpp create_swapchain). Variants: each reason
 const char* hn_hdr(int v, int variant) {
     static const char* const t[] = {
@@ -187,12 +179,6 @@ const char* tx_gyro(int v) {
     if (status == 1) return v ? "On (no gyro on this pad)" : "Off (no gyro on this pad)";
     if (status == 0) return v ? "On (no controller)" : "Off (no controller)";
     return v ? "On" : "Off";
-}
-const char* tx_mousecam(int v) { return v == 2 ? "Off" : v ? "Native" : "As the stick"; }
-const char* tx_sens(int v) {
-    static char b[12];
-    snprintf(b, sizeof b, "%.2f", v / 100.0);
-    return b;
 }
 // (the game's picture and the window it is shown in, as the last present had them: menu_note_present_sizes)
 std::atomic<uint64_t> present_sizes{0};
@@ -382,18 +368,6 @@ const char* hn_dlss_pre_bloom(int v, int variant) {
     if (variant == 1) return not_dlaa;
     if (variant == 2) return env;
     return variant == 0 ? t[std::clamp(v, 0, 1)] : nullptr;
-}
-/// The Game language row (opts.game_lang): language.txt's language, written once the row is left (game_lang_tick); the game
-/// reads it at its start
-const char* tx_game_lang(int v) { return i18n::game_lang_name(v); }
-/// The Menu language row (opts.menu_lang): Auto, then each language by its own name (vk_menu_i18n.h)
-const char* tx_menu_lang(int v) {
-    if (v <= 0) return "Auto (game's language)";
-    return i18n::lang_name(v - 1);
-}
-const char* hn_menu_lang(int v, int variant) {
-    if (variant > 0) return nullptr;
-    return v <= 0 ? "Follows the game's language (language.txt in the game folder)." : "The language of this menu.";
 }
 bool mic_testing = false; // session only, never saved or restored
 int mic_levels[2] = {}, mic_test_state = 0;
@@ -840,25 +814,11 @@ const char* hn_ultrawide(int v, int variant) {
     const double r = shapes.empty() ? 16.0 / 9.0 : shapes[std::clamp(v, 0, (int)shapes.size() - 1)].r, game = 16.0 / 9.0;
     return r > game * 1.01 ? t[2] : r < game * 0.99 ? t[3] : t[1];
 }
-const char* tx_speed(int v) { return v ? "Real time" : "Per frame"; }
-const char* tx_text_speed(int v) {
-    static const char* t[] = {"Normal", "2x", "4x", "Instant"};
-    if ((unsigned)v >= sizeof t / sizeof t[0]) return t[0];
-    return t[v];
-}
-const char* tx_text_size(int v) {
-    static const char* t[] = {"Original", "110%", "125%", "150%", "175%"};
-    if ((unsigned)v >= sizeof t / sizeof t[0]) return t[0];
-    return t[v];
-}
 const char* tx_damage_taken(int v) {
     static const char* const names[] = {"Half", "Normal", "Double", "Quadruple"};
     return names[v >= 0 && v < 4 ? v : 1];
 }
-const char* tx_fov(int v) { return v == 100 ? "100% (original)" : tx_percent(v); }
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
-const char* tx_walk_mode(int v) { return v == 1 ? "Toggle" : "Hold"; }
-MENU_HINTS(hn_walk_mode, 0, "Link walks while the Walk key is held.", "One press of the Walk key walks, the next runs again.")
 const char* tx_prompts(int v) {
     static const char* t[HOS_PROMPT_N + 1] = {"Auto", "Switch", "Xbox", "PlayStation 4", "PlayStation 5", "Steam Deck",
                                               "Keyboard"};
@@ -955,7 +915,6 @@ const char* hn_output_device(int, int variant) {
 #endif
 }
 
-const char* tx_pad_menu(int v);
 // (longshot) the Microphone row: Off, the system's default, or one of the host's microphones (host/nn_audio_in.c: the
 // ocarina's input streams), told to the host by its name (host->mic_select) whenever it changes. The chosen one is kept by
 // its name, mic_want, also while it is unplugged: the row then has one more entry for it, "<name> (not connected)", the
@@ -1017,43 +976,6 @@ const char* hn_mic(int v, int variant) {
     if (variant > 1) return nullptr;
     return missing ? "Not plugged in: Default stands in until it is back." : "This microphone, by its name. A change applies at once.";
 }
-// (longshot) Vibration (host/vibration.h): what plays each controller, and how strongly. Auto plays the best a controller
-// can do, Basic its motors, Off nothing; the strength is one percent of what the game asks for, every backend's. The host
-// writes back what plays the controller used last (HOS_OPT_VIBRATION_STATUS: its kind times 16, plus what it says), which
-// Test vibration's cell and help show.
-const char* tx_vibration(int v) {
-    static const char* t[] = {"Auto", "Basic", "Off"};
-    return (unsigned)v < 3 ? t[v] : t[0];
-}
-std::atomic<int> vibration_status_cache{0};   // (no controller until the host reports)
-int vibration_says() { return vibration_status_cache.load(std::memory_order_relaxed) % 16; }
-const char* vibration_cell() {
-    static const char* t[] = {"No controller", "Off", "Motors", "HD rumble", "Fine haptics (cable)",
-                              "Fine haptics (Bluetooth)", "Four motors", "HD rumble (RenHDrum)", "Motors: no sound card",
-                              "Motors: no RenHDrum", "Motors (Bluetooth)"};
-    const int s = vibration_says();
-    return (unsigned)s < sizeof t / sizeof t[0] ? t[s] : t[2];
-}
-const char* vibration_why(int s) {
-    static const char* t[] = {
-        "No controller is connected.", "Vibration is Off.", "Its two motors play the game's vibration.",
-        "Its own HD rumble plays the game's vibration as it is.",
-        "Its voice coils play the game's fine vibration, through its USB cable.",
-        "Its voice coils play the game's fine vibration over Bluetooth. Still being tested.",
-        "All four of its motors play, the triggers' too. Still being tested.",
-        "RenHDrum makes its HD rumble. Still being tested.",
-        "Its fine haptics play through the sound card it has on a USB cable, which was not found: its motors play "
-        "meanwhile.",
-        "Its fine haptics need RenHDrum beside the game (renhdrum.dll, or renhdrum.so on Linux), which is not there: its "
-        "motors play.",
-        "Over Bluetooth its motors play; on a USB cable, its voice coils play the game's fine vibration."};
-    return (unsigned)s < sizeof t / sizeof t[0] ? t[s] : nullptr;
-}
-// (under Test vibration's help: what plays the controller now; every one, for the help's height)
-const char* hn_vibration_test(int v, int variant) {
-    (void)v;
-    return vibration_why(variant < 0 ? vibration_says() : variant);
-}
 // (longshot) Menu size: how large the overlays are drawn (vk_ui.h unit), Medium unless the player chooses Small or Large. It
 // was Auto by default, Large in fullscreen at 1080 lines and up while a controller opened the menu: the menu changed size with
 // the input that opened it, and the version in its banner no longer fitted. An options file's menu_size=0 (that Auto): Medium
@@ -1061,24 +983,12 @@ constexpr float kVersionMinPt = 10;   // (the banner's version at Small and Medi
 bool pad_last = false;   // (a controller was the menu's last input: its buttons in the prompts)
 int pad_confirm = 0, pad_back = 1;   // (the face buttons that confirm and go back, HOS_PAD_*: menu_keys::confirm_back, each tick)
 int pad_paste = 3;   // (longshot: the one that pastes into a text field while it has the keyboard: menu_keys::paste)
-const char* tx_menu_size(int v) {
-    static const char* t[] = {"Small", "Medium", "Large"};
-    return v >= 1 && v <= 3 ? t[v - 1] : t[1];
-}
-const char* tx_stick_dead_zone(int v) {
-    static const char* t[] = {"Default (24%)", "5%", "10%", "15%", "20%", "30%"};
-    return (unsigned)v < 6 ? t[v] : t[0];
-}
 // Audio output: layout read at startup (host/nn_audio.c au_menu_output); Mono averages stereo live.
 const char* tx_audio_output(int v) {
     static const char* t[] = {"Auto", "Stereo", "5.1", "Mono"};
     return (unsigned)v < 4 ? t[v] : t[0];
 }
 // (longshot) the motion's deadzone: the console's three zero-drift modes, the rate under which the pad counts as still
-const char* tx_deadzone(int v) {
-    static const char* t[] = {"Low", "Standard", "High"};
-    return t[v < 0 ? 0 : v > 2 ? 2 : v];
-}
 const char* tx_robust(int v) {
     static const char* t[] = {"Auto", "Off", "On"};
     return (unsigned)v < 3 ? t[v] : t[0];
@@ -1445,24 +1355,9 @@ const char* hn_intel_compiles(int v, int variant) {
     return hint_in(t, 3, 0, v, variant);
 }
 MENU_HINTS(hn_robust, 0, "On, on every card.", "Can be faster on some NVIDIA cards.", "Always on.")
-MENU_HINTS(hn_menu_size, 1, "Smaller, for a desk.", "The usual size.", "Larger, for a TV across the room.")
-MENU_HINTS(hn_speed, 0, "A step each frame: the game slows down whenever it runs below 60 fps.",
-           "Normal speed down to 15 fps, by taking longer steps.")
-MENU_HINTS(hn_text_speed, 0, "The game's own pace, with its pauses.", "Twice as fast.", "Four times as fast.",
-           "Each page at once, as pressing A does.")
 MENU_HINTS(hn_audio_output, 0, "5.1 when the selected/default output has 5.1 or more speakers at startup, else stereo.",
            "Stereo, whatever the device has.", "5.1, whatever the device has. Mixed down on stereo speakers.",
            "The stereo average in both ears. Changes live on stereo output; restart from 5.1.")
-MENU_HINTS(hn_text_size, 0, "The game's original size.", "A little larger.", "Larger.", "Much larger.", "Largest.")
-MENU_HINTS(hn_background, 0, "Only while the game's window has the focus.",
-           "Also behind other windows, for streaming or other apps. The keyboard and mouse still need the game's window.")
-MENU_HINTS(hn_mousecam, 0, "The mouse stands in for the right stick, with its curve and top speed.",
-           "The mouse turns the camera itself, one to one, as in a PC game.",
-           "The mouse plays no part: a click in the window doesn't capture it. For a controller or the keyboard alone.")
-MENU_HINTS(hn_mouse_invert, 0, nullptr, "Moving the mouse forward tilts the camera down.")
-MENU_HINTS(hn_gyro, 0, "The sticks alone aim.",
-           "Switch Pro controllers and pads in Switch mode, DualSense and DualShock 4. The value says whether the "
-           "connected pad has a gyroscope.")
 MENU_HINTS(hn_pad_layout, 0, "The Switch's order: A on the right, B at the bottom, X at the top, Y on the left.",
            "A at the bottom (action and talk), B on the right, X on the left, Y at the top.",
            "A at the bottom, B on the right; X and Y as on the Switch.",
@@ -1698,115 +1593,20 @@ Row rows[] = {
      "Leaving Audio, closing the menu or selecting Off stops the test; the game can still use the mic."},
 
     // Gameplay
-    {TAB_GAMEPLAY, "Menu size", &opts.menu_size, 1, 3, 1, tx_menu_size,
-     "How large this menu, the FPS counter and the start-up screen are drawn.", hn_menu_size, false, true},
-    {TAB_GAMEPLAY, "Game speed", &opts.realtime, 0, 1, 1, tx_speed, "How the game keeps time when it runs below 60 fps. 30 FPS always uses real-time game speed, even when Game speed is Per frame.",
-     hn_speed},
-    {TAB_GAMEPLAY, "Field of view", &opts.fov, 50, 150, 5, tx_fov,
-     "How much of the world you see: 100% is the original view. Higher is wider, lower is closer. Changes apply at once "
-     "during gameplay. Cutscenes keep their own view.", nullptr, false, true},
-    {TAB_GAMEPLAY, "Text speed", &opts.text_speed, 0, 3, 1, tx_text_speed,
-     "How fast the letters of dialogue and other messages appear.", hn_text_speed, false, true},
-    {TAB_GAMEPLAY, "Text size", &opts.text_size, 0, 4, 1, tx_text_size,
-     "How large the text of dialogue, Navi and signs is drawn.", hn_text_size, false, true},
-    {TAB_GAMEPLAY, "Skip title screen", &opts.skip_title, 0, 1, 1, tx_onoff,
-     "Starts a launch with the most recent saved game: presses through the title screen and its file list. Does nothing "
-     "until the game has a save. Applies after a restart.", nullptr, true, true},
-    {TAB_GAMEPLAY, "Game language", &opts.game_lang, 0, i18n::game_lang_count() - 1, 1, tx_game_lang,
-     "The game's own language, its text. Applies after a restart.", nullptr, true, true},
-    {TAB_GAMEPLAY, "Menu language", &opts.menu_lang, 0, i18n::lang_count(), 1, tx_menu_lang, "The language of this menu.",
-     hn_menu_lang, false, true},
-    {TAB_GAMEPLAY, "Discord status", &opts.discord, 0, 1, 1, tx_onoff,
-     "Shows \"Playing Longshot\" and the time played in your Discord status, while Discord runs on this PC.", nullptr, false,
-     true},
-    {TAB_GAMEPLAY, "Skip opening", &opts.skip_opening, 0, 1, 1, tx_onoff,
-     "Skips the new-game opening (the story movie and Navi waking Link) and leaves later cutscenes, the Deku Tree "
-     "meeting, and the title screen alone.", nullptr, false, true},
 
     // Controls (17 rows; Motion opens the 6 TAB_MOTION rows, Controls its page with the 2 TAB_PAGE rows)
-    {TAB_CONTROLS, "Controller in background", &opts.pad_background, 0, 1, 1, tx_onoff,
-     "Whether the controller plays the game while another window has the focus.", hn_background, false, true},
-    {TAB_CONTROLS, "Mouse camera", &opts.mouse_native, 0, 2, 1, tx_mousecam, "How the captured mouse turns the camera.",
-     hn_mousecam, false, true},
-    {TAB_CONTROLS, "Disable camera centering", &opts.disable_camera_centering, 0, 1, 1, tx_onoff,
-     "Stops the camera gradually turning toward the direction you move, useful with native mouse look. Off keeps the "
-     "game's standard behavior. Manual camera controls and recentering still work.", nullptr, false, true},
-    {TAB_CONTROLS, "Mouse sensitivity", &opts.mouse_sens, 10, 500, 10, tx_sens,
-     "How far the camera turns for a mouse movement, with either Mouse camera: at 1.00 native look turns 0.1 degree a "
-     "count. The - and = keys change it in game too.", nullptr, false, true},
-    {TAB_CONTROLS, "Invert mouse vertical", &opts.mouse_invert, 0, 1, 1, tx_onoff, "Swaps up and down for the mouse.",
-     hn_mouse_invert, false, true},
     // (with Mouse camera on Native the game's own camera inversion, which turns the right stick around, never reaches
     // the mouse: this row is how its left and right are swapped, in both modes. No line about which way the camera
     // then turns: As the stick turns it as the game turns it for the right stick, which need not be Native's way)
-    {TAB_CONTROLS, "Invert mouse horizontal", &opts.mouse_invert_x, 0, 1, 1, tx_onoff,
-     "Swaps left and right for the mouse.", nullptr, false, true},
-    {TAB_CONTROLS, "Invert camera X", &opts.invert_cam_x, 0, 1, 1, tx_onoff,
-     "Inverts horizontal look (left/right) on the right analog stick.", nullptr, false, true},
-    {TAB_CONTROLS, "Invert camera Y", &opts.invert_cam_y, 0, 1, 1, tx_onoff,
-     "Inverts vertical look (up/down) on the right analog stick.", nullptr, false, true},
-    {TAB_CONTROLS, "Camera speed", &opts.camera_speed, 50, 400, 25, tx_percent,
-     "How fast the right stick turns the camera, in percent of the game's own speed; the camera keys too, and the mouse "
-     "with Mouse camera As the stick. The game's own camera speed setting still applies.", nullptr, false, true},
-    {TAB_CONTROLS, "Stick dead zone", &opts.stick_dead_zone, 0, 5, 1, tx_stick_dead_zone,
-     "How far a stick moves from center in any direction before the game sees it. "
-     "Lower for a precise stick, higher for one that drifts. "
-     "The game's own dead zone still follows.", nullptr, false, true},
-    {TAB_CONTROLS, "Vibration", &opts.vibration, 0, 2, 1, tx_vibration,
-     "How the controller vibrates. Auto plays the best it can: a DualSense on a USB cable its voice coils, a Switch "
-     "controller its own HD rumble, every other controller its motors. Basic plays the motors on every controller. Off "
-     "stops it.", nullptr, false, true},
-    {TAB_CONTROLS, "Vibration strength", &opts.rumble, 25, 200, 25, tx_percent,
-     "How strongly the controller vibrates, in percent of what the game asks for. A change gives a short buzz at the new "
-     "strength.", nullptr, false, true},
-    {TAB_CONTROLS, "Test vibration", nullptr, 0, 0, 0, nullptr,
-     "A short buzz on the controller used last. The value says what plays its vibration now.", hn_vibration_test},
-    {TAB_MOTION, "Motion controls", &opts.gyro, 0, 1, 1, tx_gyro,
-     "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch. Works with Switch Pro "
-     "controllers and pads in Switch mode, DualSense and DualShock 4. Shown beside it: whether the connected pad has one.", hn_gyro,
-     false, true},
-    {TAB_MOTION, "Motion sensitivity X", &opts.gyro_sens_x, 10, 600, 10, tx_percent,
-     "How far the aim moves left and right for a given turn of the controller. 100% is the console's own.", nullptr, false,
-     true},
-    {TAB_MOTION, "Motion sensitivity Y", &opts.gyro_sens_y, 10, 300, 10, tx_percent,
-     "How far the aim moves up and down for a given tilt of the controller. 100% is the console's own.", nullptr, false,
-     true},
-    {TAB_MOTION, "Invert motion X", &opts.gyro_inv_x, 0, 1, 1, tx_onoff, "Turns the motion aim's left and right around.",
-     nullptr, false, true},
-    {TAB_MOTION, "Invert motion Y", &opts.gyro_inv_y, 0, 1, 1, tx_onoff, "Turns the motion aim's up and down around.",
-     nullptr, false, true},
-    {TAB_MOTION, "Motion deadzone", &opts.gyro_deadzone, 0, 2, 1, tx_deadzone,
-     "How slow a turn counts as none, the console's three settings: Standard is its own. High steadies a pad that jitters "
-     "when held still; Low keeps the smallest movements.", nullptr, false, true},
-    {TAB_CONTROLS, "Motion", nullptr, 0, 0, 0, nullptr,   // (longshot: opens the Motion page, the TAB_MOTION rows)
-     "Motion controls: aiming with the controller's gyroscope, its sensitivity and its inverts."},
     // (longshot) the Controls page's own rows, above its grid (TAB_PAGE: no tab shows them)
     {TAB_PAGE, "Layout preset", &opts.pad_layout, 0, 4, 1, tx_pad_layout,
      "Which face button is which. Binding one yourself on the Controls page makes it Custom.", hn_pad_layout, false, true},
     {TAB_PAGE, "Button prompts", &opts.prompts, 0, HOS_PROMPT_N, 1, tx_prompts,
      "The button icons the game shows, in its texts and menus: those of this controller, for the buttons your controls "
      "put each action on.", hn_prompts, true, true},
-    {TAB_CONTROLS, "Walk mode", &opts.walk_mode, 0, 1, 1, tx_walk_mode,
-     "How the Walk key makes Link walk with the movement keys: while it is held, or from one press to the next. It is Caps "
-     "Lock unless the Controls page changes it.", hn_walk_mode, false, true},
-    {TAB_CONTROLS, "Walk speed", &opts.walk_speed, 15, 90, 5, tx_percent,
-     "How far the movement keys tilt the stick while Link walks, in percent of the whole way. Controllers, the mouse and "
-     "the camera keys are not changed.", nullptr, false, true},
     {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (longshot: opens its page)
      "The layout preset, the button prompts, and which gamepad button and which keys press each of the Switch's "
      "buttons."},
-    {TAB_CONTROLS, "Menu shortcut", &opts.menu_shortcut, 0, 2, 1, tx_menu_shortcut,
-     "Which keys open and close this menu. F1 always does; F1 only leaves Insert free for an overlay. With Esc, Esc opens it "
-     "too, as a PC game's pause menu (open, Esc still goes back a page or closes it).",
-     nullptr, false, true},
-    {TAB_CONTROLS, "Controller menu button", &opts.pad_menu, 0, 3, 1, tx_pad_menu,
-     "Which of the controller's buttons opens and closes this menu, so that no keyboard is needed: Home, or one of the back "
-     "buttons of a pad that has them (GL and GR on a Switch 2 Pro Controller). None leaves all of them to the game.",
-     nullptr, false, true},
-    {TAB_CONTROLS, "Compact menu key", &opts.compact_menu_key, 0, 1, 1, tx_compact_menu_key,
-     "Which key switches between the full menu and the compact bar (or opens directly to the compact bar when held "
-     "with the menu shortcut).",
-     nullptr, false, true},
     // NFC (longshot): the NFC tags of the player's folder; the two actions hold the chosen one to the game's reader and take it away
     // (the choice is kept in the options file as any row's, by its place in the list: refresh_nfc keeps it within the list)
     {TAB_NFC, "NFC tag", &nfc_choice, 0, 0, 1, tx_nfc,
@@ -2459,9 +2259,9 @@ constexpr int64_t kMarqueeStep = 150000000LL, kMarqueeRest = 1200000000LL;   // 
 int hover_tab = -1;
 int drag_row = -1;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
-bool is_slider(const Row& r) { return (r.setting && r.setting->kind == menu::Kind::Slider) || !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool is_slider(const Row& r) { return (r.setting && r.setting->kind == menu::Kind::Slider) || !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness; }
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
-bool stops_at_ends(const Row& r) { return (r.setting && (r.setting->kind == menu::Kind::Slider || r.setting->stops_at_ends)) || !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool stops_at_ends(const Row& r) { return (r.setting && (r.setting->kind == menu::Kind::Slider || r.setting->stops_at_ends)) || !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide; }
 /// (the ini's Vibration strength, rumble_strength=, on the menu's steps: 25 to 200, the nearest 25. 0 was Off before the
 /// Vibration row, which menu_init turns into Vibration Off)
 int rumble_step(int v) { return (std::min(std::max(v, 25), 200) + 12) / 25 * 25; }
@@ -2545,41 +2345,8 @@ const char* ini_key(const Row& r) {
         {"Speaker layout", "audio_output"},
         {"Microphone", "microphone"},
         {"Microphone gain", "microphone_gain"},
-        {"Menu size", "menu_size"},
-        {"Game speed", "game_speed"},
-        {"Field of view", "field_of_view"},
-        {"Text speed", "text_speed"},
-        {"Text size", "text_size"},
-        {"Skip title screen", "skip_title_screen"},
-        {"Game language", "game_language"},
-        {"Menu language", "menu_language"},
-        {"Discord status", "discord_status"},
-        {"Skip opening", "skip_opening"},
-        {"Controller in background", "controller_in_background"},
-        {"Mouse camera", "mouse_camera"},
-        {"Disable camera centering", "disable_camera_centering"},
-        {"Mouse sensitivity", "mouse_sensitivity"},
-        {"Invert mouse vertical", "invert_mouse_vertical"},
-        {"Invert mouse horizontal", "invert_mouse_horizontal"},
-        {"Invert camera X", "invert_camera_x"},
-        {"Invert camera Y", "invert_camera_y"},
-        {"Camera speed", "camera_speed"},
-        {"Stick dead zone", "stick_dead_zone"},
-        {"Vibration", "vibration"},
-        {"Vibration strength", "rumble_strength"},   // (the key it had as Rumble strength)
-        {"Motion controls", "motion_controls"},
-        {"Motion sensitivity X", "motion_sensitivity_x"},
-        {"Motion sensitivity Y", "motion_sensitivity_y"},
-        {"Invert motion X", "invert_motion_x"},
-        {"Invert motion Y", "invert_motion_y"},
-        {"Motion deadzone", "motion_deadzone"},
         {"Layout preset", "layout_preset"},
         {"Button prompts", "button_prompts"},
-        {"Walk mode", "walk_mode"},
-        {"Walk speed", "walk_speed"},
-        {"Menu shortcut", "menu_shortcut"},
-        {"Controller menu button", "controller_menu_button"},
-        {"Compact menu key", "compact_menu_key"},
         {"NFC tag", "nfc_tag"},
         {"Debug tools", "debug_tools"},
         {"Autosave:", "autosave:"},
@@ -2632,10 +2399,6 @@ const char* tx_pad_layout(int v) {
 constexpr int kPadOwn[HOS_SW_N] = {HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK,
                                    HOS_PAD_LSHOULDER, HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START,
                                    HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP, HOS_PAD_RIGHT, HOS_PAD_DOWN};
-const char* tx_pad_menu(int v) {
-    static const char* t[] = {"None", "Home", "Back left (GL)", "Back right (GR)"};
-    return t[std::min(std::max(v, 0), 3)];
-}
 void apply_pad_layout(int layout) {
     if (!can_bind() || layout < 0 || layout > 3) return;
     if (layout == 3) { // Switch 2 Pro (and any Switch pad): every button the pad's own, and the Switch's button icons
@@ -3040,7 +2803,7 @@ void weak_laptop_apply() {
     logf("menu: Set up for a weak laptop: Render resolution %d%%, the game's own upscaler, plain scale, handheld profile (after a "
          "restart), Minimum's mip trimming", ur::percent(opts.resolution));
 }
-/// (longshot) the Test vibration row: an action, not a page (the host's rumble_test, as a strength change gives)
+/// (longshot) the Test vibration row (gpu/vk/menu/controller.cpp's): its cell and help line say what plays the controller
 bool is_vibration_test_row(const Row& r) { return !r.value && r.tab == TAB_CONTROLS && !strcmp(r.name, "Test vibration"); }
 std::string game_folder() {
     char exe[MAX_PATH];
@@ -4649,7 +4412,7 @@ void draw_options(ui::Ctx& c) {
             if (const char* says = cheat_confirm(selr.cheat)) prompt_list[prompts_n++] = {ui::kConfirm, says};
             prompt_list[prompts_n++] = {ui::kCompact, "Compact", compact_key_name};
         } else {
-            prompt_list[prompts_n++] = {ui::kConfirm, is_nfc_tap(selr) ? "Tap" : is_nfc_remove(selr) ? "Remove" : is_nfc_scan(selr) ? "Scan" : confirms ? (pending == &selr ? "Confirm" : selr.name) : selr.setting && selr.setting->verb ? selr.setting->verb : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : is_vibration_test_row(selr) ? "Test" : "Open"};
+            prompt_list[prompts_n++] = {ui::kConfirm, is_nfc_tap(selr) ? "Tap" : is_nfc_remove(selr) ? "Remove" : is_nfc_scan(selr) ? "Scan" : confirms ? (pending == &selr ? "Confirm" : selr.name) : selr.setting && selr.setting->verb ? selr.setting->verb : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : "Open"};
         }
         if (cur_tab == TAB_MOTION || cur_tab == TAB_FPS_DEV) prompt_list[prompts_n++] = {ui::kBack, "Back"};   // (Esc: to Controls, or Gameplay)
         else {
@@ -4769,7 +4532,7 @@ void draw_tune_bar(ui::Ctx& c) {
     if (r.cheat >= 0 && cheat_confirm(r.cheat)) {
         tune_prompts[1] = {ui::kConfirm, cheat_confirm(r.cheat)};
     } else if (!r.value && r.cheat < 0) {
-        tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : r.setting && r.setting->verb ? r.setting->verb : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : is_vibration_test_row(r) ? "Test" : "Open"};
+        tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : r.setting && r.setting->verb ? r.setting->verb : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : "Open"};
     }
     const float pw = ui::prompts(c, ImVec2(0, 0), tune_prompts, 4, false);
     const float px0 = bx0 + (bw - pw) * 0.5f;
@@ -5815,8 +5578,14 @@ void draw_startup(ui::Ctx& c) {
 
 } // namespace
 
-// (#1633) The HDR module's hint (menu/hdr.cpp): why HDR on stays SDR, which the device knows
+// (#1633) What modules ask the renderer (menu_module.h): the HDR row's hint, why HDR on stays SDR, which the device
+// knows; the Motion controls row's text, which asks the host about the controller; Test vibration's press, the host's
+// rumble_test (as a strength change gives)
 const char* hdr_sdr_hint(int v, int variant) { return hn_hdr(v, variant); }
+const char* motion_gyro_text(int v) { return tx_gyro(v); }
+void menu_rumble_test() {
+    if (host && host->version >= 32 && host->rumble_test) host->rumble_test();
+}
 
 void startup_fade_to(float f) { startup_fade.store(f, std::memory_order_relaxed); }
 
@@ -7205,10 +6974,6 @@ void menu_tick() {
                      !(r.setting->locked && r.setting->locked()))
                 r.setting->on_activate(), press[7] = false, changed = true;
             else if (const FieldRow* f = press[7] ? field_row(r) : nullptr) edit_start(*f->field, f->apply), changed = true;   // (longshot)
-            else if (press[7] && is_vibration_test_row(r)) {   // (longshot: Test vibration, before the page branch below)
-                if (host && host->version >= 32 && host->rumble_test) host->rumble_test();
-                press[7] = false, changed = true;
-            }
             else if (press[7] && !r.value && can_bind()) page = 1, csel = 0, ccol = menu_hit::kCtlPrimary, changed = true;
             {   // (a scan ends by itself: its line drawn again, and the tag it saved in the row's list)
                 static int scan_was = 0;

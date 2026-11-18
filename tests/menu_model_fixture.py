@@ -54,6 +54,94 @@ def menu_sources(root=None):
                      sorted((vk / "menu").glob("*.cpp")))
 
 
+TAB_OF_PAGE = {"graphics": "TAB_GRAPHICS", "audio": "TAB_AUDIO", "gameplay": "TAB_GAMEPLAY", "controls": "TAB_CONTROLS",
+               "nfc": "TAB_NFC", "mods": "TAB_MODS", "debug": "TAB_DEBUG", "motion": "TAB_MOTION", "fps_details": "TAB_FPS_DEV",
+               "controls_page": "TAB_PAGE"}
+
+
+def _fields(text):
+    """A C++ initializer's fields at its top level (strings, parens, braces, comments respected)"""
+    out, cur, depth, i = [], [], 0, 0
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            j = i + 1
+            while text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            cur.append(text[i:j + 1])
+            i = j + 1
+            continue
+        if text.startswith("//", i):
+            i = text.find("\n", i) if text.find("\n", i) >= 0 else len(text)
+            continue
+        depth += c in "({["
+        depth -= c in ")}]"
+        if c == "," and depth == 0:
+            out.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    if "".join(cur).strip():
+        out.append("".join(cur).strip())
+    return out
+
+
+def module_rows(root=None):
+    """The rows the modules describe (gpu/vk/menu/*.cpp), in each file's order: dicts of their designated fields (as
+    written) and "page", "file". A row is a .row({...}) after a menu::tab("x") or menu::page("x")"""
+    out = []
+    for path in sorted((_vk(root) / "menu").glob("*.cpp")):
+        text = path.read_text(encoding="utf-8")
+        page = None
+        for m in re.finditer(r'menu::(?:tab|page)\("(\w+)"|\.row\(\{', text):
+            if m.group(1):
+                page = m.group(1)
+                continue
+            depth, i = 1, m.end()
+            while depth:
+                c = text[i]
+                if c == '"':
+                    j = i + 1
+                    while text[j] != '"':
+                        j += 2 if text[j] == "\\" else 1
+                    i = j + 1
+                    continue
+                depth += c == "{"
+                depth -= c == "}"
+                i += 1
+            row = {"page": page, "file": path.name}
+            for f in _fields(text[m.end():i - 1]):
+                if f.startswith(".") and "=" in f:
+                    name, value = f[1:].split("=", 1)
+                    row[name.strip()] = value.strip()
+            out.append(row)
+    return out
+
+
+def table_line(row):
+    """A module's row as vk_menu.cpp's table wrote one: {TAB_X, "Label", value, lo, hi, step, text, help, hint, restart,
+    preset_exempt} (the text function by its name: tx_onoff for a Toggle with no text of its own, tx_percent for
+    menu_text::percent, the tx_ function a .text lambda returns)"""
+    text = row.get("text", "")
+    m = re.match(r"\[\]\(int v\) \{ return std::string\((\w+)\(v\)\); \}$", text)
+    name = m.group(1) if m else "tx_percent" if text == "menu_text::percent" else text or (
+        "tx_onoff" if row.get("kind") == "menu::Kind::Toggle" else "nullptr")
+    value = row.get("value", "nullptr")
+    lo, hi, step = (row.get("lo", "0"), row.get("hi", "1"), row.get("step", "1")) if value != "nullptr" else ("0", "0", "0")
+    help_ = re.sub(r'"\s+"', "", row.get("help", "nullptr"))
+    return "    {%s, %s, %s, %s, %s, %s, %s,\n     %s, %s, %s, %s}," % (
+        TAB_OF_PAGE.get(row["page"], "TAB_" + str(row["page"]).upper()), row.get("label", '""'), value, lo, hi, step, name,
+        help_, row.get("hint", "nullptr"), row.get("restart", "false"), row.get("preset_exempt", "false"))
+
+
+def menu_text(root=None):
+    """The menu's sources (menu_sources) and then the modules' rows as vk_menu.cpp's table lines (table_line): for a check
+    that reads a row, or a tx_ or hn_ function, by its text wherever it is described now (#1633)"""
+    return (menu_sources(root) + "\n// (the modules' rows as table lines: tests/menu_model_fixture.py menu_text)\nRow module_rows[] = {\n" +
+            "\n".join(table_line(r) for r in module_rows(root)) + "\n};\n")
+
+
 def core_rows(menu):
     """vk_menu.cpp's own rows in the table's order: (tab, label, value expression, heading)"""
     table = re.sub(r"//[^\n]*", "", block(menu, "Row rows[] = {"))
@@ -112,13 +200,36 @@ def module_header(root=None):
             module_h.split('#include "vk_menu.h"\n', 1)[1])
 
 
+def renderer_stand_ins(root=None):
+    """C++ standing in for what modules ask the renderer (menu_module.h's section of it): each function returning nothing,
+    "" or 0"""
+    module_h = (_vk(root) / "menu_module.h").read_text(encoding="utf-8")
+    start = module_h.index("// ---- what modules ask the renderer")
+    section = module_h[start:module_h.index("// ---- end of what modules ask the renderer", start)]
+    out = ["namespace mkwvk {"]
+    for line in section.splitlines():
+        if re.match(r"namespace \w+ \{", line) or line.startswith("}"):   # (a namespace of them: i18n)
+            out.append(line.split("//")[0].strip())
+            continue
+        m = re.match(r"([\w:<>*& ]+?)\s*\b(\w+)\(([^)]*)\);", line)
+        if not m:
+            continue
+        ret, name, params = m.groups()
+        value = '""' if ret.replace(" ", "") == "constchar*" else "" if ret.strip() == "void" else "{}"
+        unnamed = ", ".join(re.sub(r"\s*\w+$", "", p.strip()) for p in params.split(",") if p.strip())
+        out.append("%s %s(%s) { return %s; }" % (ret.strip(), name, unnamed, value) if value else
+                   "%s %s(%s) {}" % (ret.strip(), name, unnamed))
+    out.append("}")
+    return "\n" + "\n".join(out) + "\n"
+
+
 def compile_menu(cxx, main_cpp, tmp, root=None):
     """The model, every module and main_cpp (which includes "menu_module.h" and has // CORE where the core module goes)
     compiled in tmp: the executable's path"""
     vk = _vk(root)
     core, _ = core_module((vk / "vk_menu.cpp").read_text(encoding="utf-8"))
     (Path(tmp) / "menu_module.h").write_text(module_header(root), encoding="utf-8")
-    (Path(tmp) / "main.cpp").write_text(main_cpp.replace("// CORE", core), encoding="utf-8")
+    (Path(tmp) / "main.cpp").write_text(main_cpp.replace("// CORE", core) + renderer_stand_ins(root), encoding="utf-8")
     exe = Path(tmp) / "menu"
     # (the stand-in menu_module.h first, then gpu/vk for a module's own includes: fps_stats.h)
     subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(tmp), "-I" + str(vk), str(Path(tmp) / "main.cpp")] +
@@ -130,7 +241,6 @@ def compile_menu(cxx, main_cpp, tmp, root=None):
 LAYOUT_MAIN = r'''#include "menu_module.h"
 #include <cstdio>
 namespace mkwvk { Options opts; }
-namespace mkwvk { const char* hdr_sdr_hint(int, int) { return nullptr; } }   // (vk_menu.cpp's: the device's)
 using namespace mkwvk;
 // CORE
 int main() {

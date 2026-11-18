@@ -14,7 +14,18 @@
 namespace mkwvk {
 // (texts a module's rows share with the rest of the menu)
 const char* tx_hdr(int v);   // (menu/hdr.cpp: the HDR row's choice, also on the pipeline share's line)
-const char* hdr_sdr_hint(int v, int variant);   // (vk_menu.cpp: why HDR on stays SDR, which the device knows)
+
+// ---- what modules ask the renderer: vk_menu.cpp defines these; tests/menu_model_fixture.py stands in for them ----
+const char* hdr_sdr_hint(int v, int variant);   // (the HDR row's hint: why HDR on stays SDR, which the device knows)
+const char* motion_gyro_text(int v);   // (the Motion controls row: On or Off, and whether the controller has a gyroscope)
+void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)
+namespace i18n {   // (vk_menu_i18n.h: the languages the language rows choose between)
+int lang_count();
+const char* lang_name(int index);
+int game_lang_count();
+const char* game_lang_name(int index);
+} // namespace i18n
+// ---- end of what modules ask the renderer ----
 
 namespace menu_text {
 /// A percentage, "%d%%": the translations match a value's text against its printf format
@@ -23,6 +34,13 @@ inline std::string percent(int v) {
     snprintf(b, sizeof b, "%d%%", v);
     return b;
 }
+/// The same as text a function returns (a module's moved tx_ functions: vk_menu.cpp's tx_percent and tx_onoff)
+inline const char* percent_c(int v) {
+    static char b[16];
+    snprintf(b, sizeof b, "%d%%", v);
+    return b;
+}
+inline const char* onoff(int v) { return v ? "On" : "Off"; }
 /// A row's hints from a table, the value lo first (nullptr: none for that value): hint(v, -1) the one now, hint(v, 0) the
 /// one v can have, as vk_menu.cpp's hint_in
 inline const char* hint_in(const char* const* t, int n, int lo, int v, int variant) {

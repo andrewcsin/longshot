@@ -182,6 +182,7 @@ int main() {
                                j.find("\"slot_wait\":13}") != std::string::npos);
         CHECK("present labels", j.find("\"fps_cap\":0,\"present_mode\":\"mailbox\",\"vsync\":\"off\",\"framegen\":\"on\"") !=
                                     std::string::npos);
+        CHECK("presentation clock", j.find("\"shown_ms\":{\"sum\":0,\"count\":0}") != std::string::npos);
     }
 
     // the kernel out of the Bug report's system line

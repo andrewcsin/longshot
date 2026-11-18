@@ -419,6 +419,12 @@ void summarize(bool now) {
         l_swap = swap;
         for (int e = 0; e < pr::kEvents; e++) current->event[e] += events[e].exchange(0);
     }
+    {   // (the presentation clock: one sample per frame the driver confirmed as shown, drained into this summary)
+        double shown_sum = 0;
+        int64_t shown_n = 0;
+        take_shown_samples(shown_sum, shown_n);
+        current->shown_sum_ms += shown_sum, current->shown_count += shown_n;
+    }
     bool any = false;
     for (const auto& [n, t] : maps) any = any || t.any();
     if (!any) return;   // (nothing since the last: the exit right after a lost device's summary)

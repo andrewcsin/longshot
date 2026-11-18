@@ -123,12 +123,14 @@ struct MapTotals {
     double phase[kPhases] = {};   // (ms of the render thread in each phase, summed over the frames since the last summary)
     int64_t hitch[kCauses] = {};
     int64_t pacing_misses = 0, left_out = 0;
+    double shown_sum_ms = 0;   // (present-to-shown, the presentation clock; sum and count of confirmed frames)
+    int64_t shown_count = 0;
     int64_t event[kEvents] = {};
     int64_t movie_shown = 0, movie_dropped = 0, movie_late = 0, movie_fallbacks = 0;
     double movie_decode_ms = 0;
     bool any() const {
-        return seconds > 0 || movie_shown || movie_dropped || movie_late || movie_fallbacks || movie_decode_ms > 0 ||
-               std::any_of(event, event + kEvents, [](int64_t v) { return v > 0; });
+        return seconds > 0 || shown_count > 0 || movie_shown || movie_dropped || movie_late || movie_fallbacks ||
+               movie_decode_ms > 0 || std::any_of(event, event + kEvents, [](int64_t v) { return v > 0; });
     }
 };
 
@@ -260,6 +262,7 @@ inline std::string summary_json(const Machine& m, bool first, double session_s, 
         o += "},\"hitches\":{";
         for (int c = 0; c < kCauses; c++) o += std::string(c ? "," : "") + "\"" + cause_name(c) + "\":" + std::to_string(t.hitch[c]);
         o += "},\"pacing_misses\":" + std::to_string(t.pacing_misses) + ",\"draws_left_out\":" + std::to_string(t.left_out) +
+             ",\"shown_ms\":{\"sum\":" + json_num(t.shown_sum_ms) + ",\"count\":" + std::to_string(t.shown_count) + "}" +
              ",\"events\":{";
         for (int e = 0; e < kEvents; e++) o += std::string(e ? "," : "") + "\"" + event_name(e) + "\":" + std::to_string(t.event[e]);
         o += "},\"movie\":{\"shown\":" + std::to_string(t.movie_shown) + ",\"dropped\":" + std::to_string(t.movie_dropped) +

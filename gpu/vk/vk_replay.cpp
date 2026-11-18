@@ -71,6 +71,14 @@ int64_t presents_now;   // (the presents so far, for SlowWatch)
 /// frame reaching the screen: written by the presenter thread, taken by the frame trace. -1 when no present was waited
 /// for (no extension, or not FIFO), so a row says whether it has a presentation clock at all
 std::atomic<int64_t> shown_wait_us{-1};
+/// (longshot) Running total and count of present-to-shown confirmations, drained by perf_report.cpp into the next
+/// summary so the relay can show the presentation clock in the field, not only in the local frame-trace CSV
+std::atomic<int64_t> shown_sum_us{0}, shown_count{0};
+void take_shown_samples(double& sum_ms, int64_t& count) {
+    const int64_t total = shown_sum_us.exchange(0);
+    count = shown_count.exchange(0);
+    sum_ms = total / 1000.0;
+}
 void hang_watch_start();   // (EvilOOT, vk_hangdump.cpp: RX_VK_HANG_DUMP)
 void gpu_hang_watch_start();   // (below: a GPU that stops finishing work, reported and ended)
 struct CondNote { int64_t present; uint64_t addr, x, y; int mode; bool on; };   // (the last render conditions, for a dark frame)
@@ -6298,7 +6306,9 @@ void presenter_loop() {
                 if (w == VK_ERROR_DEVICE_LOST) device_lost();
                 if (w == VK_SUCCESS) {
                     shown_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
-                    shown_wait_us.store((int64_t)(shown_ms * 1000));   // (the frame trace's presentation clock)
+                    const int64_t wait_us = (int64_t)(shown_ms * 1000);
+                    shown_wait_us.store(wait_us);                        // (the frame trace's presentation clock)
+                    shown_sum_us.fetch_add(wait_us), shown_count.fetch_add(1);   // (the perf summary's)
                 }
             }
         }

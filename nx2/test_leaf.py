@@ -280,7 +280,6 @@ int main(int argc, char **argv) {
     FILE *img = fopen(argv[1], "rb"), *in = fopen(argv[2], "rb"), *out = fopen(argv[3], "wb");
     FILE *tout = argc > 4 ? fopen(argv[4], "wb") : NULL;   /* (LEAF_TIME_REPS: ns of each case's fastest run) */
     const int reps = tout && getenv("LEAF_TIME_REPS") ? atoi(getenv("LEAF_TIME_REPS")) : 0;
-    LARGE_INTEGER qf; QueryPerformanceFrequency(&qf);
     if (VirtualAlloc(A64_PTR(IMG_BASE), IMG_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != A64_PTR(IMG_BASE)) return 3;
     if (VirtualAlloc(A64_PTR(SCR_BASE), SCR_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != A64_PTR(SCR_BASE)) return 4;
     if (fread(A64_PTR(IMG_BASE), 1, IMG_SIZE, img) != IMG_SIZE) return 5;
@@ -534,7 +533,9 @@ def main():
             else:
                 ip = a.calls and (vals[16], vals[17]) != (ex_x[16], ex_x[17])
                 ip_only[i] += ip
-                # (A64_LOCAL_REGS: x9-x15, dead at a return by the ABI, are not written back: not compared then)
+                # (A64_LOCAL_REGS: x9-x15 are not compared then. The kit's write-back leaves the scratch registers out
+                # at a return: by the AAPCS64 a caller may not read x9-x15 after a call, and the lift rests on no
+                # guest caller doing so. This is that rule, not a check made weaker by accident)
                 scratch = range(9, 16) if a64_lift.local_regs() else ()
                 d += ["%s %#x != %#x" % ("sp" if r == 31 else "x%d" % r, vals[r], ex_x[r]) for r in range(32)
                       if vals[r] != ex_x[r] and not (a.calls and r in (16, 17)) and r not in scratch]

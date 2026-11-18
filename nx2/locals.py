@@ -13,6 +13,8 @@ changes three things from outside:
     registers of such a function but makes its flags locals all the same; the game's patches find their places by the
     context's flags (c->n, c->z ...) and the host code they call reads them. localize_regs is wrapped for that, and
     emit_function tells it which function is being written.
+  - keep_entered_below(): a function whose code starts below its entry joins no_local: nx2/lift_fixes.py jumps to
+    the entry from the function's head, over the place where the locals are loaded.
   - keep_spliced(): a function with C spliced after one of its instructions (Lifter.after: widescreen, the field of
     view, the shadow cascades, DLSS jitter) joins no_local: that C reads and writes the context.
   - a function the game's patches would change keeps the context as well: install(touched) takes a function that
@@ -51,6 +53,16 @@ def keep_spliced(lifter):
     spliced = {e for e, (body, _) in lifter.funcs.items() if any(pc in body for pc in lifter.after)}
     lifter.no_local |= spliced
     return len(spliced)
+
+
+def keep_entered_below(lifter):
+    """the functions whose code starts below their entry keep the context: into lifter.no_local. Returns how many.
+    nx2/lift_fixes.py writes `goto L_<entry>;` right after such a function's head, which is where localize_regs
+    declares the locals and loads them from the context: the jump would pass over the loads, and the function would
+    run on whatever the stack holds (26 functions in OoT). A PLT stub is written without its body and is not one"""
+    below = {e for e, (body, _) in lifter.funcs.items() if e not in lifter.plt and body and min(body) != e}
+    lifter.no_local |= below
+    return len(below)
 
 
 def keep_mentioned(lifter, addresses):

@@ -197,6 +197,7 @@ def main():
     discover.discover(L, img_dir, chunks.file_jobs(), max_insns=a.max_func)
     if a64_lift.local_regs() or a64_lift.local_flags():   # (C spliced after an instruction reads and writes the context)
         print("locals: %d functions with spliced code kept in the context" % local_regs.keep_spliced(L))
+        print("locals: %d functions entered above their first block kept in the context" % local_regs.keep_entered_below(L))
         print("locals: %d functions that hold an address the patches name kept in the context" % (
             local_regs.keep_mentioned(L, oot_patches.mentioned_addresses())))
     print("discovered %d functions (%.0fs)" % (len(L.funcs), time.time() - t0))

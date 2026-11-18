@@ -36,7 +36,7 @@ def main():
                  "cloth_keep::select_kept(recs, issued, frame, cloth_keep_frames(), standing);", "cloth_keep::place_of(program,", "S.st_noslot++", "for (const uint64_t k : expired) erase_cloth_entry(S, k)"):
         need(want in scene, "vk_rt_scene.cpp has " + want)
     need("captures REFUSED for want of a slot" in inc and "piece swaps under one key" in inc, "the status line says the entries, the slots, the refusals and the swaps")
-    need('env_int("RX_VK_RT_CLOTH_KEY", 0)' in scene, "the key by shape is a word, off by default: the key by place stood the tent while it was drawn")
+    need('env_int("RX_VK_RT_CLOTH_KEY", 1)' in scene, "the key by shape is the default (full7: 945 then 2,266 piece swaps a line by place, 0 by shape and the owner: tent works), the key by place a word")
     print("ok: test_rt_cloth_keep")
 
 

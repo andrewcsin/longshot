@@ -31,14 +31,16 @@ struct Live {
     int budgetkeep = -1;      // (budgetkeep=0|1: over the bottom levels' budget only the bottom levels nothing refers to are freed, up to a quarter more than the budget; -1 not said: RX_VK_RT_BUDGET_KEEP, default on)
     int hulls = -1;           // (hulls=0|1: a plain pre-pass draw (constant output, no texture, no discard) of a geometry no lit draw ever drew, sharing its object block with a lit cut-out draw, is a hull of a cut-out object and is not a ray's surface; -1 not said: RX_VK_RT_HULLS, default on)
     int cascut = -1;          // (cascut=0|1: a sun cascade's mesh draw whose program cuts out and whose cut could not be baked is a blocker (the sun's rays near the camera do not take it), not a solid caster; -1 not said: RX_VK_RT_CASCADE_CUT, default on)
-    int clothkey = -1;        // (clothkey=0|1: a swaying draw's entry is keyed by its program, place and pass (0, as full5), or also by its index stream's shape (1); -1 not said: RX_VK_RT_CLOTH_KEY, default 0)
+    int clothkey = -1;        // (clothkey=0|1: a swaying draw's entry is keyed by its program, place and pass (0), or also by its index stream's shape (1, the default since full7); -1 not said: RX_VK_RT_CLOTH_KEY)
+    int roomrule = -1;        // (roomrule=0|1: the textures' squeeze waits for room in VMA's blocks only where the IMAGE pools hold it, not our buffers' free space; -1 not said: RX_VK_RT_ROOM_RULE, default OFF)
+    int blascompact = -1;     // (blascompact=0|1: the kept models' bottom levels are built with ALLOW_COMPACTION, their compacted size asked for and copied smaller, rt_blas_compact.h; -1 not said: RX_VK_RT_BLAS_COMPACT, default OFF)
     int cloth = -1;           // (cloth=0|1: the swaying cloth's capture, vk_rt_cloth.h; -1 not said: the environment's, default on)
 };
 
 /// Whether two states of the words are the same (the line that confirms a changed word)
 inline bool same(const Live& a, const Live& b) {
     return a.keptclass == b.keptclass && a.keepall == b.keepall && a.keptswap == b.keptswap && a.keptgone == b.keptgone && a.clothscan == b.clothscan && a.warpfree == b.warpfree && a.clothkeep == b.clothkeep &&
-           a.jumpclear == b.jumpclear && a.idlekeep == b.idlekeep && a.cloth == b.cloth && a.vramline == b.vramline && a.glassintake == b.glassintake && a.preupgrade == b.preupgrade && a.budgetkeep == b.budgetkeep && a.hulls == b.hulls && a.cascut == b.cascut && a.clothkey == b.clothkey;
+           a.jumpclear == b.jumpclear && a.idlekeep == b.idlekeep && a.cloth == b.cloth && a.vramline == b.vramline && a.glassintake == b.glassintake && a.preupgrade == b.preupgrade && a.budgetkeep == b.budgetkeep && a.hulls == b.hulls && a.cascut == b.cascut && a.clothkey == b.clothkey && a.roomrule == b.roomrule && a.blascompact == b.blascompact;
 }
 
 /// The words of a control file's text (any words but these are not ours and are left alone); true when one of ours changed the state. `keepall_now` is set to the word's value when it was written
@@ -96,6 +98,12 @@ inline bool apply_text(const std::string& text, Live& l, int* keepall_now = null
         } else if (w.rfind("clothkey=", 0) == 0) {
             const int v = std::atoi(w.c_str() + 9) != 0 ? 1 : 0;
             if (v != l.clothkey) l.clothkey = v, changed = true;
+        } else if (w.rfind("roomrule=", 0) == 0) {
+            const int v = std::atoi(w.c_str() + 9) != 0 ? 1 : 0;
+            if (v != l.roomrule) l.roomrule = v, changed = true;
+        } else if (w.rfind("blascompact=", 0) == 0) {
+            const int v = std::atoi(w.c_str() + 12) != 0 ? 1 : 0;
+            if (v != l.blascompact) l.blascompact = v, changed = true;
         } else if (w.rfind("cloth=", 0) == 0) {
             const int v = std::atoi(w.c_str() + 6) != 0 ? 1 : 0;
             if (v != l.cloth) l.cloth = v, changed = true;

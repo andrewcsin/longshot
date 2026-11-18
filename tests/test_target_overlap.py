@@ -25,7 +25,7 @@ def block(text, marker):
 
 def check_source(src):
     """The eviction pass still uses the rule"""
-    for needle in ('#include "target_overlap.h"', "target_overlap::shifted_over(",
+    for needle in ('#include "target_overlap.h"', "target_overlap::ShiftedOver over{lo, hi, tex->last_frame};",
                    "const bool overwritten = shifted || drawn_over(tex);", "return !drawn_over(tex) && !drawn_over_shifted(tex);",
                    'getenv("RX_VK_DEAD_MIN_UNUSED")', "if (tex->last_value > completed)"):
         if needle not in src:

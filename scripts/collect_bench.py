@@ -9,9 +9,10 @@ collect_in, marks_clear_256 and the vector walk are cut out of the source as tes
 compiled twice in one program at -O2 (the runtime's level, nx2/build.py): HOS_MARKS_VECTOR 0 (the word walk) and as
 built (the vector walk; the program is not built where it is not). On x86-64 two programs: SSE2's loads (-mno-avx2)
 and AVX2's (-mavx2, as in a build for x86-64-v3; run where the CPU has AVX2). On arm64 NEON's. The mark array is the
-real one's size (1 << 27 marks). Each repetition sets the shape's marks, then times one walk; the two walks' pages are
-compared at every repetition, and the program stops if they differ. Prints one CSV table per program: the median and
-the fastest repetition of each walk, in microseconds.
+real one's size (1 << 27 marks). Each repetition sets the shape's marks and times one walk, then sets them again and times the
+other; the walks take turns at going first (the word walk in the even repetitions, the vector walk in the odd ones), so neither
+always runs behind the other's reads of the same marks. The two walks' pages are compared at every repetition, and the program
+stops if they differ. Prints one CSV table per program: the median and the fastest repetition of each walk, in microseconds.
 
 Shapes (the ranges' sizes and marks a submit, as measured in the game on the macOS port):
 - capture: 2,728 ranges, about 1,760 MB, 165 marks (a submit-time capture of the mirrored pools in a busy scene);
@@ -150,7 +151,8 @@ int main(int argc, char **argv) {
         for (int i = -5; i < reps; i++) {   /* (five warm-up repetitions) */
             uint32_t *got[2] = {0, 0};
             int64_t k[2];
-            for (int w = 0; w < 2; w++) {
+            for (int s2 = 0; s2 < 2; s2++) {
+                const int w = (i & 1) ? 1 - s2 : s2;   /* (the walks take turns at going first: repetition by repetition) */
                 for (size_t j = 0; j < nmarked; j++) a64_dirty[marked[j]] = 1;
                 const uint64_t t0 = now_ns();
                 k[w] = (w ? collect_in : word_collect_in)((const uint64_t (*)[2])ranges, n, &got[w]);

@@ -2892,14 +2892,22 @@ two-game proof of its round exists; **design** means this text is the contract t
   game; while the room waits for its acceptance (a member joins or leaves) enemies are each game's own. The first hold must
   show, in the log with `HOS_COOP_TRACE=1`: `lists an enemy ... life 2 of 2`, the hit lines, the owner's changes, `life written`, `killed here` once and the copy's
   own death after it.
+- **Bosses in the layer (built, game-free: `host/coop_world.[ch]`; bit 32 of rule 48; the game side is a later change).** A boss is an enemy that the
+  game side lists with `COOP_OBJ_BOSS` (a placed one; the layer lists none by itself, Queen Gohma is the first the adapter will list), and bit 32 is its own
+  bit: a room that signs 32 shares bosses and no ordinary enemy, one that signs 2 shares enemies and no boss, 34 shares both, and each class needs only its
+  own bit. The class is the first listing's and a later walk cannot change it; the owner election hears it in the list and in the owner's batch. A boss
+  differs from an ordinary enemy in two things here: a hit keeps it with its owner for 60 s (an enemy: 12 s), and it is **never asked for by distance**
+  (`coop_world_enemy_hint` answers 0 and sends no ask: each game's boss has its own body and its own AI toward its own Link, there is no pose for a nearer
+  player to take over, and the owner changes only on loss: it leaves the area, loads, is silent for 5 s or no longer lists the boss). A room that stops
+  sharing one of the two bits drops that class from the election and keeps the other, and both come back with their totals when the bit does.
 - **A forged death must not become progress.** A kill or a break is applied only when the signed room rule is present and on for that kind,
   this game has not opted out, the room is accepted and backed up on a normal save (never a temporary copy), the sender is a current
   accepted session in this game's area and fit, the object exists in this game's own listing, and, for a kill, the sender owns the object or
   the merged totals reach its life; at a bounded rate and age; and the effect goes in through the game's own routine, so the game's rules
   decide what it sets. The room key is shared: this limits what a lie costs (one object, once) and is not protection against a dishonest
   invited player.
-- **Room rule and default.** `coop_world` is signed rule 48, 0 to 63, **default 0 and absent means off**: bit 1 breakables, 2 enemies (this
-  build acts on bits 1 and 2), 4 drops, 8 enemy shots, 16 made objects, 32 bosses (bosses are their own bit so ordinary enemies can be shared
+- **Room rule and default.** `coop_world` is signed rule 48, 0 to 63, **default 0 and absent means off**: bit 1 breakables, 2 enemies, 32 bosses (this
+  build acts on bits 1, 2 and 32), 4 drops, 8 enemy shots, 16 made objects (bosses are their own bit so ordinary enemies can be shared
   before a boss is). A game opts out locally with `coop_world_share=0` (`longshot_options.ini`) or `HOS_COOP_WORLD_SHARE=0` (the environment wins);
   an opted-out game sends nothing, applies nothing and runs no world engine. With co-op off, the rule absent or the opt-out, Link's update
   returns before any read of the game.
@@ -3048,7 +3056,7 @@ Every new rule defaults to 0 and **absent means off**. Numbers in use today are 
 
 | Rule | Key | Reserved for |
 |---|---|---|
-| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate), bit 2 enemies (the layer, and the game side for the Deku Baba: one life, one owner, one kill; both run in two games). Reserved: 4 drops, 8 enemy shots, 16 made objects, 32 bosses. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
+| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate), bit 2 enemies (the layer, and the game side for the Deku Baba: one life, one owner, one kill; both run in two games), bit 32 bosses (the layer only: one shared life, one owner, one kill for a boss the game side lists; the game side is a later change). Reserved: 4 drops, 8 enemy shots, 16 made objects. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
 | 49 | `coop_dungeon` | bit 1 held played events, 2 live events, 4 platforms |
 | 50 | `coop_boss` | bit 0 intros together, bit 1 move me into a fight |
 | 51 | `coop_difficulty` | **built:** 1 gives a shared enemy (the Deku Baba) +40% life for each extra player in its area (at most 400%), fixed when its life starts; 0 and absent are off. The damage Link takes and a boss's life are reserved |

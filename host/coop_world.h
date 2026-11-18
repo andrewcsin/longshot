@@ -42,9 +42,9 @@ enum {
     COOP_WORLD_DROPS = 4,
     COOP_WORLD_SHOTS = 8,
     COOP_WORLD_MADE = 16,
-    COOP_WORLD_BOSSES = 32,
+    COOP_WORLD_BOSSES = 32,      /* bosses (round 3: Queen Gohma): the same, listed with COOP_OBJ_BOSS; a bit of its own so that enemies can be shared before a boss is, and a bosses-only room shares no enemy */
     COOP_WORLD_BITS = 63,
-    COOP_WORLD_SUPPORTED = COOP_WORLD_BREAKABLES | COOP_WORLD_ENEMIES   /* the bits this build acts on: a room that signs more changes nothing for the rest */
+    COOP_WORLD_SUPPORTED = COOP_WORLD_BREAKABLES | COOP_WORLD_ENEMIES | COOP_WORLD_BOSSES   /* the bits this build acts on: a room that signs more changes nothing for the rest */
 };
 enum {
     COOP_WORLD_SLOTS = 32,               /* pushed and not yet taken (a SET, up to 15,374 bytes, has a slot of its own) */
@@ -122,8 +122,8 @@ typedef struct { uint64_t session, at_ms; uint32_t tokens; } CoopWorldBucket;
 typedef struct { uint64_t area; CoopObjectId id; uint32_t gen; uint8_t kill; } CoopWorldOwn;
 /* an enemy this game lists: the capacity it was listed with (game life points times COOP_WORLD_LIFE_UNIT), the life (generation) it is of, the life
    percentage that life started with, and the facts a life keeps while this game's listing does not: gone (the walk unlisted it: a started or dead life is
-   remembered, any other is freed), forgot (the owner engine was told the life is over) */
-typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint8_t used, started, gone, forgot; } CoopWorldEnemy;
+   remembered, any other is freed), forgot (the owner engine was told the life is over). boss: its class is the first listing's (COOP_OBJ_BOSS) */
+typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint8_t used, started, gone, forgot, boss; } CoopWorldEnemy;
 typedef struct { CoopObjectId id; int member; } CoopWorldAsk;
 /* the owner engine's list counter (PRESENT) and the member id and session it belongs to, as they were when a running engine was dropped (a wait, a stop): the engine made again
    for the same member in the same session goes on from `last`, so the peers take its lists at once (coop_owner_resume) */
@@ -192,7 +192,7 @@ int coop_world_room_broke(const CoopWorld *w, CoopObjectId id);
 /* The game side applied the room's break to its copy (counted). */
 void coop_world_applied(CoopWorld *w);
 
-/* ---- enemies (this game's own area; the room must share COOP_WORLD_ENEMIES) */
+/* ---- enemies and bosses (this game's own area; the room must share COOP_WORLD_ENEMIES for an ordinary enemy, COOP_WORLD_BOSSES for a boss: either bit runs the machinery below for its own class) */
 /* The percentage of an enemy's life a hit counts against: 100 with the difficulty off or one player, else 100 + COOP_WORLD_LIFE_PER_PLAYER_PCT for each
    player beyond the first (the count is coop_world_players), at most COOP_WORLD_LIFE_PCT_MAX. */
 unsigned coop_world_life_pct(unsigned difficulty, unsigned players);
@@ -204,8 +204,10 @@ uint32_t coop_world_scaled_damage(uint32_t damage, unsigned pct);
 unsigned coop_world_difficulty(const CoopRules *rules);
 
 /* One enemy as this game's walk lists it, every walk (a listing not repeated is dropped by the owner engine): id (a placed one: session 0 and the
-   placement hash), the game life points it has when it is whole (1..COOP_WORLD_BASE_LIFE_MAX; the first listing's number stands), flags COOP_OBJ_*
-   (COOP_OBJ_BOSS only when the room shares bosses). 1 when listed, 0 when the world is off for enemies, the id, the life or the flags are not valid or
+   placement hash), the game life points it has when it is whole (1..COOP_WORLD_BASE_LIFE_MAX; the first listing's number stands), flags COOP_OBJ_*.
+   Its class is the first listing's: a listing with COOP_OBJ_BOSS is a boss (needs COOP_WORLD_BOSSES, and not COOP_WORLD_ENEMIES), any other an ordinary
+   enemy (needs COOP_WORLD_ENEMIES, and not COOP_WORLD_BOSSES); a later listing cannot change it, and the owner engine is told the class whatever the flags say.
+   1 when listed, 0 when the room does not share its class, the id, the life or the flags are not valid or
    the table is full. A first listing makes the enemy known to the owner election (whoever lists it can come to own it) and caps any one player's total at
    twice the life. A listing of a life that is over (the room killed it) is 1 and is not offered to the election. An enemy that was unlisted (below) after
    its life ended and is listed again is the next life: new totals, a percentage not yet fixed. */
@@ -216,6 +218,7 @@ void coop_world_enemy_unlist(CoopWorld *w, CoopObjectId id, uint64_t now);
 typedef struct {
     int owner;           /* the member that owns it, 0 for none yet (or for a dead one) */
     int mine;            /* this game owns it */
+    int boss;            /* it is a boss (listed with COOP_OBJ_BOSS) */
     int started;         /* its life has started (a first total above 0): pct is fixed from then on */
     int killed;          /* a kill of its life is recorded (by anyone, this game included): the life is over */
     unsigned pct;        /* the percentage a hit counts against: the life's own once started, else the one a hit now would start it with */
@@ -228,7 +231,7 @@ int coop_world_enemy_view(const CoopWorld *w, CoopObjectId id, CoopWorldEnemyVie
 /* This game's own hit: `damage` game life points, counted as the life's percentage says. The first hit (or a first remote total) of a life fixes pct
    (pct_now: what the caller used, kept within 100 and COOP_WORLD_LIFE_PCT_MAX; 0: the one for the players in the area now); a life that started ignores
    pct_now. Returns what is left of the enemy's life, layer units, after it (0 is dead), or 0 when nothing was counted: the enemy is not listed, the
-   world is off for enemies, there was no damage or the life is over. The enemy keeps its owner for COOP_OWNER_FIGHT_MS. */
+   world is off for enemies, there was no damage or the life is over. The enemy keeps its owner for COOP_OWNER_FIGHT_MS (a boss: COOP_OWNER_BOSS_FIGHT_MS). */
 uint32_t coop_world_enemy_hit(CoopWorld *w, CoopObjectId id, uint32_t damage, unsigned pct_now, uint64_t now);
 /* This game's own death flow ran for the enemy. Recorded and sent when this game owns it, or the totals already reach its life; a copy with less is
    refused (kills_refused): it never ends a life that the owner has not. 1 when new and sent, 0 otherwise, also when the room has killed it already (the
@@ -237,7 +240,8 @@ int coop_world_enemy_kill(CoopWorld *w, CoopObjectId id, uint64_t now);
 /* 1 when the room killed the enemy's life and this game did not: the game side makes its copy die (its own death flow, never a write of a flag). */
 int coop_world_room_killed(const CoopWorld *w, CoopObjectId id);
 /* How far this game's Link and the owner's Link are from the enemy, metres (negative: not known): a nearer player is given the enemy after a while,
-   out of a fight. 1 when an ask for it was sent. The owner's answer (the totals in the state) and the new owner's claim need nothing more from the game. */
+   out of a fight. 1 when an ask for it was sent. The owner's answer (the totals in the state) and the new owner's claim need nothing more from the game.
+   A boss is never asked for by distance (a game's boss has no pose to move: the owner changes only on loss): 0 and no ask. */
 int coop_world_enemy_hint(CoopWorld *w, CoopObjectId id, float mine_m, float owner_m, uint64_t now);
 
 /* ---- questions for the game side and for logs */

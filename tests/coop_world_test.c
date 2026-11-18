@@ -151,10 +151,17 @@ static void rule(void) {
     assert(coop_world_rule_bits(&r) == COOP_WORLD_BREAKABLES);
     r.features.bytes[1] = 63;
     assert(coop_world_rule_bits(&r) == COOP_WORLD_SUPPORTED);     /* bits this build does not act on change nothing */
+    assert(COOP_WORLD_SUPPORTED == (COOP_WORLD_BREAKABLES | COOP_WORLD_ENEMIES | COOP_WORLD_BOSSES));   /* round 3: bosses are bit 32 */
     r.features.bytes[1] = 2;
     assert(coop_world_rule_bits(&r) == COOP_WORLD_ENEMIES);       /* enemies alone are shared as well since round 2 */
     r.features.bytes[1] = 3;
     assert(coop_world_rule_bits(&r) == (COOP_WORLD_BREAKABLES | COOP_WORLD_ENEMIES));
+    r.features.bytes[1] = 32;
+    assert(coop_world_rule_bits(&r) == COOP_WORLD_BOSSES);        /* bosses alone: bit 32 is its own bit, so ordinary enemies can be shared before a boss is */
+    r.features.bytes[1] = 34;
+    assert(coop_world_rule_bits(&r) == (COOP_WORLD_ENEMIES | COOP_WORLD_BOSSES));
+    r.features.bytes[1] = 32 | 4 | 8 | 16;
+    assert(coop_world_rule_bits(&r) == COOP_WORLD_BOSSES);        /* the bits of a later change beside it are not acted on */
     r.features.bytes[1] = 4;
     assert(coop_world_rule_bits(&r) == 0);                        /* a room that shares only what a later change shares (drops): nothing here */
     r.features.bytes[1] = 0xff, r.features.bytes[2] = 0xff;       /* -1 */
@@ -575,6 +582,10 @@ static void unload(int g, unsigned k) {                /* the actor is gone from
     walking[g][k] = 0;
     coop_world_enemy_unlist(world[g], foe(k), clock_ms);
 }
+static void load_boss(int g, unsigned k, uint32_t base) {   /* this game's walk lists boss k (the class COOP_OBJ_BOSS) from now on */
+    walking[g][k] = base, walk_flags[g][k] = COOP_OBJ_BOSS;
+    coop_world_enemy_list(world[g], foe(k), base, COOP_OBJ_BOSS, clock_ms);
+}
 static uint32_t hit(int g, unsigned k, uint32_t damage) { return coop_world_enemy_hit(world[g], foe(k), damage, 0, clock_ms); }
 static CoopWorldEnemyView view_of(int g, unsigned k) {
     CoopWorldEnemyView v;
@@ -587,6 +598,11 @@ static int has_view(int g, unsigned k) {
     return coop_world_enemy_view(world[g], foe(k), &v);
 }
 static int owner_of(int g, unsigned k) { return coop_owner_owner(&world[g]->owner, foe(k), NULL); }
+static CoopOwnerObject *object_of(int g, unsigned k) {   /* the owner engine's record of enemy k in game g */
+    for (unsigned i = 0; i < COOP_OWNER_OBJECTS; i++)
+        if (world[g]->owner.o[i].used && world[g]->owner.o[i].id.key == foe(k).key) return &world[g]->owner.o[i];
+    return NULL;
+}
 static uint32_t total_of(int g, unsigned k) { return coop_ledger_total(&world[g]->ledger, foe(k)); }
 static uint32_t own_total(int g, unsigned k) { return coop_ledger_player_total(&world[g]->ledger, foe(k), SESSION[g]); }
 static int push_to(int g, int from, int event, const uint8_t *b, size_t n) { return coop_world_push(world[g], event, from, SESSION[from], b, n, clock_ms); }
@@ -1246,6 +1262,103 @@ static void enemy_bit_and_area_changes(void) {
     puts("PASS world enemies: enemies dropped from the room's rule leave the election and come back; an area left forgets what was listed and keeps its kills");
 }
 
+/* ---- bosses (round 3): the class COOP_OBJ_BOSS and bit 32 of the rule */
+
+enum { LIFE21 = 21, BOSSES = COOP_WORLD_BOSSES, ENEMIES_AND_BOSSES = COOP_WORLD_ENEMIES | COOP_WORLD_BOSSES };
+
+static void boss_class_and_bit(void) {
+    CoopWorldEnemyView v;
+    /* a room that signs bit 32 only shares bosses and nothing else: no ordinary enemy, no pot */
+    join_all(BOSSES, BOSSES, AREA_X, AREA_X);
+    step(16);
+    assert(world[1]->running && coop_world_on(world[1], COOP_WORLD_BOSSES) && !coop_world_on(world[1], COOP_WORLD_ENEMIES) && !coop_world_on(world[1], COOP_WORLD_BREAKABLES));
+    assert(coop_world_enemy_list(world[1], foe(0), LIFE2, 0, clock_ms) == 0 && coop_world_enemy_list(world[1], foe(0), LIFE2, COOP_OBJ_FIGHTING, clock_ms) == 0 && !has_view(1, 0));
+    assert(coop_world_break(world[1], pot(5), clock_ms) == 0);
+    /* the first hit of a copy that has not heard its owner yet is a boss fight all the same: 60 s, not 12 */
+    load_boss(2, 1, LIFE21);
+    assert(object_of(2, 1) && object_of(2, 1)->owner == 0);
+    assert(hit(2, 1, 1) == 2000 && object_of(2, 1)->fight_until_ms >= clock_ms + COOP_OWNER_BOSS_FIGHT_MS);
+    load_boss(1, 1, LIFE21);
+    load_boss(1, 2, LIFE21), load_boss(2, 2, LIFE21);
+    step(4000);
+    v = view_of(1, 1);
+    assert(v.boss && v.base == LIFE21 * COOP_WORLD_LIFE_UNIT && v.started && v.total == 100 && v.remaining == 2000 && v.owner == 1 && v.mine);
+    assert(view_of(2, 1).boss && view_of(2, 1).owner == 1 && !view_of(2, 1).mine);
+    v = view_of(1, 2);
+    assert(v.boss && !v.started && v.remaining == v.base && v.owner == 1);
+    /* the engine hears the class from the lister's list and from the owner's batch */
+    assert(object_of(1, 1) && (object_of(1, 1)->flags[1] & COOP_OBJ_BOSS) && object_of(2, 1) && (object_of(2, 1)->flags[1] & COOP_OBJ_BOSS) && (object_of(2, 1)->flags[2] & COOP_OBJ_BOSS));
+    CoopWorldBatch m;
+    assert(batches_sent[1] > 0 && coop_world_batch_parse(last_batch[1], last_batch_n[1], &m) && m.n == 2 && (m.e[0].flags & COOP_OBJ_BOSS) && (m.e[1].flags & COOP_OBJ_BOSS));
+    assert(batches_sent[2] == 0);                                                          /* (B owns nothing: it names nothing) */
+    /* a hit of the owner's keeps the boss with it for a boss fight; the others' totals count and are told in a room that shares only bosses */
+    assert(hit(1, 1, 1) == 1900 && object_of(1, 1)->fight_until_ms >= clock_ms + COOP_OWNER_BOSS_FIGHT_MS);
+    step(600);
+    assert(total_of(2, 1) == 200 && coop_ledger_player_total(&world[2]->ledger, foe(1), SESSION[1]) == 100);
+    assert(hit(2, 1, 1) == 1800);
+    step(600);
+    assert(total_of(1, 1) == 300 && view_of(1, 1).remaining == 1800);
+    /* the kill is the room's: told once, seen by the other game only */
+    assert(hit(1, 1, 18) == 0);
+    assert(coop_world_enemy_kill(world[1], foe(1), clock_ms) == 1);
+    step(600);
+    assert(coop_world_room_killed(world[2], foe(1)) && !coop_world_room_killed(world[1], foe(1)) && view_of(2, 1).killed && owner_of(2, 1) == 0);
+    /* the boss never asks for a hand-over by distance: the same near and far that hand an ordinary enemy to the nearer game (below) leave a boss where it is */
+    step(61000);
+    hinted[2] = 2, hint_mine[2] = 5.0f, hint_owner[2] = 60.0f;
+    step(10000);
+    assert(coop_world_enemy_hint(world[2], foe(2), 5.0f, 60.0f, clock_ms) == 0);
+    assert(world[2]->owner.stats.asks == 0 && world[1]->stats.handovers_given == 0 && owner_of(1, 2) == 1 && owner_of(2, 2) == 1);
+    hinted[2] = -1;
+
+    /* both bits: the two classes are in one room, each with its own bit; the class is the first listing's and a walk that says otherwise later cannot change it */
+    join_all(ENEMIES_AND_BOSSES, ENEMIES_AND_BOSSES, AREA_X, AREA_X);
+    step(16);
+    assert(coop_world_enemy_list(world[1], foe(3), LIFE4, 0, clock_ms) == 1 && coop_world_enemy_list(world[1], foe(3), LIFE4, COOP_OBJ_BOSS, clock_ms) == 1);
+    assert(!view_of(1, 3).boss && !(object_of(1, 3)->flags[1] & COOP_OBJ_BOSS));
+    assert(coop_world_enemy_list(world[1], foe(4), LIFE21, COOP_OBJ_BOSS, clock_ms) == 1 && coop_world_enemy_list(world[1], foe(4), LIFE21, 0, clock_ms) == 1);
+    assert(view_of(1, 4).boss && (object_of(1, 4)->flags[1] & COOP_OBJ_BOSS));
+    load(1, 3, LIFE4), load(2, 3, LIFE4), load_boss(1, 4, LIFE21), load_boss(2, 4, LIFE21);
+    step(6000);
+    assert(owner_of(1, 3) == 1 && owner_of(2, 3) == 1 && owner_of(1, 4) == 1 && owner_of(2, 4) == 1);
+    /* the same near and far: an ordinary enemy goes to the nearer game, the boss stays */
+    hinted[2] = 3, hint_mine[2] = 5.0f, hint_owner[2] = 60.0f;
+    step(6000);
+    assert(owner_of(1, 3) == 2 && owner_of(2, 3) == 2 && owner_of(1, 4) == 1 && owner_of(2, 4) == 1);
+    hinted[2] = 4;
+    step(12000);
+    assert(owner_of(1, 4) == 1 && owner_of(2, 4) == 1 && world[2]->owner.stats.asks == 1);
+    hinted[2] = -1;
+
+    /* the room stops sharing one of the two bits: that class leaves the election at once (looked at before the walk lists anything again) and the other stays;
+       the class comes back with its totals when the bit does */
+    assert(hit(1, 4, 1) == 2000);
+    assert(hit(1, 3, 1) == 300);
+    room[1].bits = COOP_WORLD_ENEMIES;
+    coop_world_room(world[1], &room[1], clock_ms);
+    assert(has_view(1, 3) && !has_view(1, 4) && object_of(1, 3)->listed_ms[1] && object_of(1, 4)->listed_ms[1] == 0);
+    step(100);
+    assert(has_view(1, 3) && !has_view(1, 4) && hit(1, 4, 1) == 0 && coop_world_enemy_list(world[1], foe(4), LIFE21, COOP_OBJ_BOSS, clock_ms) == 0);
+    room[1].bits = ENEMIES_AND_BOSSES;
+    step(400);
+    v = view_of(1, 4);
+    assert(v.boss && v.started && v.total == 100 && v.remaining == 2000);
+    room[1].bits = COOP_WORLD_BOSSES;
+    coop_world_room(world[1], &room[1], clock_ms);
+    assert(!has_view(1, 3) && has_view(1, 4) && object_of(1, 3)->listed_ms[1] == 0 && object_of(1, 4)->listed_ms[1]);
+    step(100);
+    assert(!has_view(1, 3) && has_view(1, 4) && hit(1, 3, 1) == 0 && coop_world_enemy_list(world[1], foe(3), LIFE4, 0, clock_ms) == 0);
+    room[1].bits = ENEMIES_AND_BOSSES;
+    step(400);
+    v = view_of(1, 3);
+    assert(!v.boss && v.started && v.total == 100 && v.remaining == 300);
+    /* no bit for either class: both are gone */
+    room[1].bits = COOP_WORLD_BREAKABLES;
+    coop_world_room(world[1], &room[1], clock_ms);
+    assert(!has_view(1, 3) && !has_view(1, 4) && object_of(1, 3)->listed_ms[1] == 0 && object_of(1, 4)->listed_ms[1] == 0);
+    puts("PASS world bosses: bit 32 shares bosses alone or beside enemies, a boss is listed only by its own bit, its class is the first listing's, it keeps its owner for 60 s, never asks for a hand-over by distance, and leaves the election when the bit goes");
+}
+
 static void waiting_keeps_lives(void) {
     join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
     difficulty = COOP_DIFFICULTY_AUTO;
@@ -1783,6 +1896,7 @@ int main(void) {
     respawn();
     forged_enemy_messages();
     enemy_bit_and_area_changes();
+    boss_class_and_bit();
     waiting_keeps_lives();
     owner_batch();
     late_totals();

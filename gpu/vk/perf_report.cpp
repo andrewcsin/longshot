@@ -540,6 +540,11 @@ void perf_frame(const fs::Frame& f, double wait_ms) {
     // (the render thread's time in each phase, the same intervals as the waits above, summed for the summary)
     if (primed)
         for (int p = 0; p < pr::kPhases; p++) current->phase[p] += phase_ms[p];
+    current->wait[pr::kWaitTranslate] += w.translate;
+    current->wait[pr::kWaitPipeline] += w.pipeline;
+    current->wait[pr::kWaitUpload] += w.upload;
+    current->wait[pr::kWaitMemsync] += w.memsync;
+    current->wait[pr::kWaitReadback] += w.readback;
     const bool hitch = pr::add_frame(*current, f, w, target, last_ms, usual);
     if (collecting_pose_valid) {
         collecting.frames++;

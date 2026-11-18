@@ -6259,6 +6259,7 @@ void presenter_loop() {
 #endif
     static const auto wait_for_present = dev.present_wait
         ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(dev.device, "vkWaitForPresentKHR") : nullptr;
+    static const bool frame_trace_on = getenv("RX_VK_FRAME_TRACE") && atoi(getenv("RX_VK_FRAME_TRACE"));
     VkSwapchainKHR ids_of = VK_NULL_HANDLE;   // (the swapchain the present ids count on: they start again on a new one)
     uint64_t next_id = 0;
     std::unique_lock lk(presenter.mu);
@@ -6307,8 +6308,11 @@ void presenter_loop() {
                 if (w == VK_SUCCESS) {
                     shown_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
                     const int64_t wait_us = (int64_t)(shown_ms * 1000);
-                    shown_wait_us.store(wait_us);                        // (the frame trace's presentation clock)
-                    shown_sum_us.fetch_add(wait_us), shown_count.fetch_add(1);   // (the perf summary's)
+                    // (no bookkeeping at all when neither consumer is on: the perf tick or the frame trace)
+                    if (perf_measure.load(std::memory_order_relaxed) || frame_trace_on) {
+                        shown_wait_us.store(wait_us);                      // (the frame trace's presentation clock)
+                        shown_sum_us.fetch_add(wait_us), shown_count.fetch_add(1);   // (the perf summary's)
+                    }
                 }
             }
         }

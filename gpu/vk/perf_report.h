@@ -29,6 +29,14 @@ inline int bucket_of(double ms, const double (&bounds)[N]) {
     return (int)N;
 }
 
+/// The renderer's own waits, summed over a summary's frames: what a hitch was blamed on, but as milliseconds rather
+/// than just the cause of the slowest frames. The relay's WAITS, in this order
+enum Wait { kWaitTranslate, kWaitPipeline, kWaitUpload, kWaitMemsync, kWaitReadback, kWaits };
+inline const char* wait_name(int w) {
+    static const char* const t[] = {"shader_translate", "pipeline_wait", "texture_upload", "memsync", "readback"};
+    return w >= 0 && w < kWaits ? t[w] : "";
+}
+
 /// What a slow frame waited on most (the relay's CAUSES, in its order)
 enum Cause { kPipelineWait, kShaderTranslate, kTextureUpload, kMemsync, kGpuBound, kReadback, kGameCpu, kPacing, kOther, kCauses };
 inline const char* cause_name(int c) {
@@ -125,6 +133,7 @@ struct MapTotals {
     int64_t pacing_misses = 0, left_out = 0;
     double shown_sum_ms = 0;   // (present-to-shown, the presentation clock; sum and count of confirmed frames)
     int64_t shown_count = 0;
+    double wait[kWaits] = {};  // (ms the renderer spent in each wait, summed over the frames since the last summary)
     int64_t event[kEvents] = {};
     int64_t movie_shown = 0, movie_dropped = 0, movie_late = 0, movie_fallbacks = 0;
     double movie_decode_ms = 0;
@@ -263,7 +272,9 @@ inline std::string summary_json(const Machine& m, bool first, double session_s, 
         for (int c = 0; c < kCauses; c++) o += std::string(c ? "," : "") + "\"" + cause_name(c) + "\":" + std::to_string(t.hitch[c]);
         o += "},\"pacing_misses\":" + std::to_string(t.pacing_misses) + ",\"draws_left_out\":" + std::to_string(t.left_out) +
              ",\"shown_ms\":{\"sum\":" + json_num(t.shown_sum_ms) + ",\"count\":" + std::to_string(t.shown_count) + "}" +
-             ",\"events\":{";
+             ",\"waits_ms\":{";
+        for (int w = 0; w < kWaits; w++) o += std::string(w ? "," : "") + "\"" + wait_name(w) + "\":" + json_num(t.wait[w]);
+        o += "},\"events\":{";
         for (int e = 0; e < kEvents; e++) o += std::string(e ? "," : "") + "\"" + event_name(e) + "\":" + std::to_string(t.event[e]);
         o += "},\"movie\":{\"shown\":" + std::to_string(t.movie_shown) + ",\"dropped\":" + std::to_string(t.movie_dropped) +
              ",\"late\":" + std::to_string(t.movie_late) + ",\"decode_ms\":" + json_num(t.movie_decode_ms) +

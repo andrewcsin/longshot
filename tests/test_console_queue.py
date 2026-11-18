@@ -24,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_SKIP = {"windows": "ThreadSanitizer and AddressSanitizer are Linux compiler runtimes: checked on Linux"}
 
 
 def run(cmd, **kw):
@@ -33,7 +34,7 @@ def run(cmd, **kw):
 
 def build(cc, tmp, name, sanitize, console_c, extra=()):
     oot = tmp / (name + "_oot.o")
-    run([cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), "-c", str(ROOT / "host/oot_console.c"),
+    run([cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(ROOT), "-c", str(ROOT / "host/oot_console.c"),
          "-Dhos_console_room=oot_room_stub", "-o", str(oot)], check=True)
     exe = tmp / name
     r = run([cc, "-std=gnu11", "-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=" + sanitize, "-Wall", "-Wextra", "-Werror", "-pthread"] + list(extra) + [
@@ -46,6 +47,9 @@ def main():
     p.add_argument("--cc", default="gcc")
     p.add_argument("--strict", action="store_true")
     a = p.parse_args()
+    if os.name == "nt":
+        print("SKIP: the sanitizers are Linux compiler runtimes")
+        return
     source = (ROOT / "host/console.c").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="console-queue-") as tmp:
         tmp = Path(tmp)

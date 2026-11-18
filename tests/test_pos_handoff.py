@@ -75,10 +75,10 @@ def main():
         sys.stdout.write(r.stdout)
         if r.returncode:
             raise SystemExit("FAIL: the old protocol did not tear in the model (%d): the scenario is not shown" % r.returncode)
-        run([a.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), "-c", str(ROOT / "host/oot_console.c"),
+        run([a.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(ROOT), "-c", str(ROOT / "host/oot_console.c"),
              "-Dhos_console_room=oot_room_stub", "-o", str(tmp / "oot.o")], check=True)
-        run([a.cc, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", "-I" + str(ROOT), str(ROOT / "tests/console_host_test.c"),
-             str(ROOT / "host/console.c"), str(tmp / "oot.o"), "-o", str(tmp / "host")], check=True)
+        run([a.cc, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-pthread", "-I" + str(ROOT),
+             str(ROOT / "tests/console_host_test.c"), str(ROOT / "host/console.c"), str(tmp / "oot.o"), "-o", str(tmp / "host")], check=True)
         r = run([str(tmp / "host"), "threads"], capture_output=True, text=True, timeout=600)
         sys.stdout.write(r.stdout + r.stderr)
         if r.returncode:

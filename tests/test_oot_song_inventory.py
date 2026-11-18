@@ -25,6 +25,9 @@ def function(source, signature):
 
 
 FIXTURE = r'''
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS   // (before the first include, as the Windows-target check wants: the registry's header uses memcpy and snprintf)
+#endif
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>

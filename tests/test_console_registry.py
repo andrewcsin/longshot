@@ -264,8 +264,8 @@ def main():
         check_json(rows, schema_text)
         # the host side: console.c and oot_console.c as the host builds them (oot_console.c's room stub renamed: the fixture's is the room)
         oot = tmp / "oot_console.o"
-        subprocess.run([a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I" + str(root), "-c", str(root / "host/oot_console.c"),
-                        "-Dhos_console_room=oot_room_stub", "-o", str(oot)], check=True)
+        subprocess.run([a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I" + str(root), "-c",
+                        str(root / "host/oot_console.c"), "-Dhos_console_room=oot_room_stub", "-o", str(oot)], check=True)
         host = tmp / "host"
         compile_run(a.cc, [str(ROOT / "tests/console_host_test.c"), str(root / "host/console.c"), str(oot)], host, ["-std=gnu11", "-pthread"], root, tmp)
         r = run(host)

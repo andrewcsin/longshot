@@ -8,8 +8,11 @@
 // kProgramCacheFormat: a cache of the old format is then not read, and the next start prepares again. That includes the types
 // written as they lie in memory: Program::Answer, the questions, Stage::c1 and the head's words (vk_shader.h, which the translator
 // stamp does not cover); the static_asserts beside kProgramCacheFormat stop a build whose layout of those changed, so that it is
-// raised. (Shader::Info, also written as it lies, is the recompiler's: its folders are in the translator stamp.) The pipeline notes,
-// the state lists' notes and longshot_prepared.bin are stamped with program_cache_stamp too, so they go with it
+// raised. (Shader::Info, also written as it lies, is the recompiler's: its folders are in the translator stamp, and its size is in
+// the stamp's words with the C++ library's version: they are the only sizes there. A Program is written member by member, so a
+// member added to it changes no stamp: put_head and program_cache_save say what a record holds, and only a change to that needs the
+// format. tests/test_stamp_abi.py.) The pipeline notes, the state lists' notes and longshot_prepared.bin are stamped with
+// program_cache_stamp too, so they go with it
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/file.h>
@@ -893,11 +896,10 @@ void program_cache_borrow(uint64_t key, const std::function<void(Program&)>& fn)
 }
 
 // (longshot) Which programs' graphics modules program_cache_drop_modules let go, and which of those did not make again: kept
-// here and not in Program, whose size is part of the translator's stamp (vk_shader.cpp translator_stamp, abi[]): members added
-// there made every player prepare every shader again at the first start after the update (251.6 s on a Steam Deck). By key and
-// variant, with the program let go beside them: one borrowed for the prepare (program_cache_borrow) has the same key and
-// variant as the one in play, and its own modules. The programs in play live for the session, so an entry does not outlive
-// its program. mu is taken last (after shader_mu and light_mu), and nothing is taken under it
+// here, in tables of the drop's own, and not as members of Program (a member there would change no stamp: the tables stay as they
+// were made). By key and variant, with the program let go beside them: one borrowed for the prepare (program_cache_borrow) has the
+// same key and variant as the one in play, and its own modules. The programs in play live for the session, so an entry does not
+// outlive its program. mu is taken last (after shader_mu and light_mu), and nothing is taken under it
 namespace module_remake {
 struct KeyVariant {
     uint64_t key = 0, variant = 0;

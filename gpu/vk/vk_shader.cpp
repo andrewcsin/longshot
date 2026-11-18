@@ -1339,12 +1339,20 @@ uint64_t translator_stamp() {
         add(&no_f16, sizeof no_f16);
     }
     // (the records keep Shader::Info as it lies in memory: a cache written by another C++ library (the MSVC build's, then the
-    // llvm-mingw one's libc++) has other layouts, and reading it crashed at start. The library and the sizes, so it starts again)
-    const uint32_t abi[] = {(uint32_t)sizeof(Shader::Info), (uint32_t)sizeof(Program), (uint32_t)sizeof(std::vector<uint32_t>),
+    // llvm-mingw one's libc++) has other layouts, and reading it crashed at start. The library, with its version, and the sizes of
+    // what is kept as it lies, so it starts again. Only those: a Program is written member by member (vk_progcache.cpp put_head and
+    // program_cache_save), so its layout is the cache's own format (kProgramCacheFormat and the asserts beside it) and no size of
+    // it is held here: a member added to it keeps every player's programs. tests/test_stamp_abi.py checks that no size enters
+    // this key that the cache does not write as it lies. libstdc++'s version here is its release, the major version of the GCC it
+    // comes with (the Linux sysroot's, linked statically): its layouts hold within one, so a sysroot rebuilt from the same release
+    // keeps the programs, and __GLIBCXX__ (a date) would not)
+    const uint32_t abi[] = {(uint32_t)sizeof(Shader::Info), (uint32_t)sizeof(std::vector<uint32_t>),
 #if defined(_LIBCPP_VERSION)
                             1u, (uint32_t)_LIBCPP_VERSION
 #elif defined(_MSVC_STL_VERSION)
                             2u, (uint32_t)_MSVC_STL_VERSION
+#elif defined(_GLIBCXX_RELEASE)
+                            3u, (uint32_t)_GLIBCXX_RELEASE
 #else
                             3u, 0u
 #endif

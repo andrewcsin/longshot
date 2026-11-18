@@ -1,8 +1,10 @@
 # The text form of a save
 
-A save as one JSON file (`*.ootsave.json`): every flag of its slots, with nothing of the game in it. It is for sharing
-progress (a bug report, a test, a friend's file) between Longshot, Hookshot, ReLink, NX2navi and the emulators without
-sharing the game's own files, and for moving a save between programs that keep them in different places. The commands
+A save as one JSON file (`*.ootsave.json`): every flag of its slots, with nothing of the game in it. It is for moving a save
+between Longshot, Hookshot, ReLink, NX2navi and the emulators, which keep the game's own files in different places, and for
+handing a save to a person you choose without handing over the game's own files. It is still a save: where it may be posted
+(an issue, a pull request, a chat) is what [CONTRIBUTING.md's rule](../CONTRIBUTING.md#the-rule-with-no-exceptions) says about
+saves, and this page does not change that rule. The commands
 are in [`scripts/longshot_saves.py`](../scripts/longshot_saves.py); the reader and writer are
 [`scripts/oot_save_text.py`](../scripts/oot_save_text.py), on the editor's
 [`oot_savefile.py`](../scripts/oot_savefile.py). Python 3 and nothing else: no game files are read.

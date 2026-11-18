@@ -160,5 +160,6 @@ For a portable emulator or any other folder, name it with `--from` or `--to`. Th
 To look into a save (what each slot has and is missing, by name and area) or to change one without starting the game, see
 [the save editor](save-editor.md).
 
-To send a save without sending the game's own files (a bug report, a test, a friend), or to move one between Longshot, Hookshot,
-ReLink and NX2navi as text, see [the text form](save-text.md).
+To move a save between Longshot, Hookshot, ReLink and NX2navi as text, or to hand one to a person you choose without sending the
+game's own files, see [the text form](save-text.md). It is still a save: where it may be posted is what
+[CONTRIBUTING.md's rule](../CONTRIBUTING.md#the-rule-with-no-exceptions) says about saves.

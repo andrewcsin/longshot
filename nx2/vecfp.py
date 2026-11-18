@@ -248,8 +248,12 @@ A64_VX int a64_vfpx_cvtsd(Ctx *c, uint64_t *d, const uint64_t *n) {
 
 
 def wrap(text, call):
-    """an instruction's C behind its fast path"""
-    return "if (!%s) {\n%s\n}\n" % (call, text.rstrip("\n"))
+    """an instruction's C behind its fast path. The brace that closes the `if` is indented: in the lifted C a "}" at the start
+    of a line closes a function (the lifter writes every instruction's own blocks so), and nx2/split_giants.py and
+    nx2/oot_patches.py end a function's body at the first one. With it at the start of a line 221 of the game's 368 giant
+    functions were compiled whole (a file of them 1.4 to 3.4 times as long), and two of oot_patches' edits were looked for in
+    part of their function and not made (the free camera, the camera centering). tests/test_function_ends.py"""
+    return "if (!%s) {\n%s\n    }\n" % (call, text.rstrip("\n"))
 
 
 _installed = False

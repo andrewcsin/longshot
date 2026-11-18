@@ -194,6 +194,9 @@ def texts(a64emit, a64_lift, used):
     if any(fl):
         fail("a64emit did not translate the words: %s" % fl)
     lifted = [a64_lift.op_text(t, used) for t in lifted]
+    for (asm, _, _, _), lt in zip(WORDS, lifted):   # (a "}" at the start of a line ends the function: tests/test_function_ends.py)
+        if any(ln.startswith("}") for ln in lt.split("\n")):
+            fail("the lifted C of %s puts a '}' at the start of a line:\n%s" % (asm, lt))
     a64emit.lib().a64_config(1, 0)   # (FPX off: the exact integer bodies inline, the reference; vecfp's wrapper not applied)
     try:
         exact, _ = vecfp._base[0](words)

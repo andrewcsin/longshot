@@ -51,21 +51,49 @@ void rx_wait_writebacks_reading(const void *p, uint64_t n);   /* gpu/render/rx_n
 #define WAIT_WRITEBACKS(p, n) ((void)0)
 #endif
 
+/* (longshot) A copy of bytes the destination holds already is left out, from 4 KB up (HOS_SAME_COPY=0: copied and marked
+   always). OoT copies identical data a lot (its texture manager a texture's data into the texture's memory again, NavMesh
+   workers 68 KB to and fro, SceneLowPriority: ~74,000 copies and ~1 GB in a run of Castle Town's market),
+   and each such copy marked its pages written: the submit's capture took them and the renderer saw textures rewritten.
+   A compare reads what the copy would have read; equal bytes are neither written nor marked. Per piece in copy_pieces, so
+   the interrupt polls between pieces stay */
+static int same_copy_on(void) {
+    static int on = -1;
+    if (on < 0) on = !(getenv("HOS_SAME_COPY") && getenv("HOS_SAME_COPY")[0] == '0');
+    return on;
+}
+static __attribute__((noinline, cold)) void same_copy_count(uint64_t n, const uint8_t *d, const uint8_t *s) {
+    static int64_t st_n, st_kb;
+    const int64_t k = __atomic_add_fetch(&st_n, 1, __ATOMIC_RELAXED), kb = __atomic_add_fetch(&st_kb, (int64_t)(n >> 10), __ATOMIC_RELAXED);
+    if (k <= 12 || k % 2000 == 0)
+        hos_log("mem: a copy of the same bytes left out: %llu KB to %#llx from %#llx (%lld so far, %lld MB)", (unsigned long long)(n >> 10),
+                (unsigned long long)(d - (const uint8_t *)GP(0)), (unsigned long long)(s - (const uint8_t *)GP(0)), (long long)k, (long long)(kb >> 10));
+}
+static inline int same_copy(const uint8_t *d, const uint8_t *s, uint64_t n) {
+    if (n < 0x1000 || d == s || !same_copy_on() || memcmp(d, s, (size_t)n)) return 0;
+    same_copy_count(n, d, s);
+    return 1;
+}
+
 /* d <- s, n bytes over LIBC_PIECE, memmove's result, in pieces: each marked once written, an interrupt poll between them */
 static __attribute__((noinline)) void copy_pieces(Ctx *c, uint8_t *d, const uint8_t *s, uint64_t n) {
     LIBC_COUNT(LIBC_PIECED);
     if (d <= s || d >= s + n) {          /* (forward: a piece overwrites only source bytes already copied) */
         for (uint64_t at = 0; at < n;) {
             const uint64_t k = n - at < LIBC_PIECE ? n - at : LIBC_PIECE;
-            memmove(d + at, s + at, (size_t)k);
-            HOS_WRITTEN(d + at, (size_t)k);
+            if (!same_copy(d + at, s + at, k)) {
+                memmove(d + at, s + at, (size_t)k);
+                HOS_WRITTEN(d + at, (size_t)k);
+            }
             if ((at += k) < n) A64_POLL(c);
         }
     } else {                             /* (the destination above an overlapping source: from the end) */
         for (uint64_t end = n; end;) {
             const uint64_t k = end < LIBC_PIECE ? end : LIBC_PIECE;
-            memmove(d + end - k, s + end - k, (size_t)k);
-            HOS_WRITTEN(d + end - k, (size_t)k);
+            if (!same_copy(d + end - k, s + end - k, k)) {
+                memmove(d + end - k, s + end - k, (size_t)k);
+                HOS_WRITTEN(d + end - k, (size_t)k);
+            }
             if ((end -= k)) A64_POLL(c);
         }
     }
@@ -76,6 +104,7 @@ static inline void copy_marked(Ctx *c, uint8_t *d, const uint8_t *s, uint64_t n)
         copy_pieces(c, d, s, n);
         return;
     }
+    if (same_copy(d, s, n)) return;
     memmove(d, s, (size_t)n);
     HOS_WRITTEN(d, (size_t)n);
 }

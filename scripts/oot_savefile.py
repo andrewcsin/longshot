@@ -10,7 +10,8 @@ A save file (account.sav, option.sav, slot_NN/progress.sav, slot_NN/caption.sav)
     0x28  the flag table, 8-byte entries {u32 hash, u32 value}, flags grouped by type. A {0, k} entry closes group k. The
           last entry's hash is 0xa3db7114 and its value is the offset of the key table, below
     data  the values that do not fit a word: 64-bit integers, vectors, strings, arrays, binary (a flag's value is then
-          the offset of its bytes). The picture of caption.sav is one of them
+          the offset of its bytes, and they lie in this section, sharing no byte, none in the key table or past the end: a
+          file whose table says otherwise is damaged and is refused when it is opened). The picture of caption.sav is one of them
     keys  at the offset in the last table entry, to the end of the file: the set of 64-bit keys that are true (the
           Bool64bitKey flags: one key per placed object, a chest, a Gold Skulltula, a heart piece ...), sorted, then one
           0 as the end. The only part of a file whose size changes
@@ -344,6 +345,43 @@ class SaveFile:
             if keys != sorted(keys) or len(set(keys)) != len(keys):
                 raise Fail("%s: the key table is not sorted: not written by the game, so not edited" % name, code="damaged")
             self.keys = keys
+        self._check_storage(len(self.b) if self.keys_at is None else self.keys_at)
+
+    def _check_storage(self, end):
+        """Every value the table keeps outside its entry (a string, a vector, a 64-bit number, an array: the entry's word is its
+        offset) lies inside the data section, from the table's end to the key table, and no two share a byte. The offsets are
+        the file's own: an edit that followed a damaged one would write into the table or the keys, or past the end of the file
+        (a slice assignment there appends). A flag this game's list does not name is not judged: its length is not known."""
+        spans = []
+        for h, o in self.at.items():
+            entry = self.game.flags.get(h)
+            if entry is None:
+                continue
+            tn, w = entry[0], struct.unpack_from("<I", self.b, o + 4)[0]
+            if tn == "Vector3":
+                n = 12
+            elif tn in ("UInt64", "Int64"):
+                n = 8
+            elif tn.startswith("String") and not tn.endswith("Array"):
+                n = int(tn[6:])
+            elif tn in ("IntArray", "UIntArray", "EnumArray"):
+                n = 4 + (4 * struct.unpack_from("<I", self.b, w)[0] if self.start <= w <= end - 4 else 0)     # (the count, then the elements)
+            else:
+                continue
+            if w < self.start or w + n > end:
+                raise self._storage_fail("the value of %s (%d bytes at offset %d) lies outside the data section (offsets %d to %d)"
+                                         % (self.game.name(h), n, w, self.start, end))
+            spans.append((w, w + n, h))
+        spans.sort()
+        for (_, stop, first), (begin, _, second) in zip(spans, spans[1:]):
+            if begin < stop:
+                raise self._storage_fail("the values of %s and %s share bytes (the second starts at offset %d, the first runs to %d)"
+                                         % (self.game.name(first), self.game.name(second), begin, stop))
+
+    def _storage_fail(self, what):
+        if self.revision != self.game.revision:     # (another version's list may give a flag another type: its layout is not this one's)
+            return Fail("%s: its values do not fit this game's flag list (%s)" % (self.revision_problem(), what), code="other_version")
+        return Fail("%s: %s" % (self.name, what), code="damaged")
 
     @classmethod
     def read(cls, path, game):

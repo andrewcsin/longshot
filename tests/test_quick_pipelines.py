@@ -111,7 +111,7 @@ def main():
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-pthread", "-I", str(tmp),
                         str(ROOT / "tests/test_quick_pipelines.cpp"), "-o", str(exe)], check=True)
         for driver, value, want in (("amd", None, "0"), ("nvidia", None, "0"), ("amd", "0", "0"), ("nvidia", "250", "250"),
-                                    ("amd", "8", "8"), ("amd", "8ms", "0"), ("nvidia", "fast", "0")):
+                                    ("nvidia", "required", "0"), ("amd", "8", "8"), ("amd", "8ms", "0"), ("nvidia", "fast", "0")):
             env = {k: v for k, v in os.environ.items() if k not in ("RX_VK_QUICK_MS", "RX_VK_PIPE_WAIT_MS")}
             if value is not None:
                 env["RX_VK_QUICK_MS"] = value

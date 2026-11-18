@@ -274,6 +274,14 @@ void cut_code(double want_ms) {
     Program p;
     NvnState s;
     Targets at;
+    if (const char* mode = std::getenv("RX_VK_QUICK_MS"); mode && std::strcmp(mode, "required") == 0) {
+        check(!quick_pipeline(e, p, s, at, 0, false) && calls.empty(),
+              "required mode: a skippable draw leaves all compilation to its worker");
+        check(quick_pipeline(e, p, s, at, 0, true) && e.pipeline.load() && !e.ready.load(),
+              "required mode: a later mandatory draw gets a usable temporary pipeline");
+        check(calls.size() == 2 && calls[0].asked && calls[1].quick, "required mode: cache first, then unoptimized build");
+        return;
+    }
     check(quick_budget_ms() == want_ms, "RX_VK_QUICK_MS comes to what it should on this driver");
     if (want_ms <= 0) {
         check(!quick_pipeline(e, p, s, at, 0, true) && calls.empty(), "off: nothing asked, nothing built");

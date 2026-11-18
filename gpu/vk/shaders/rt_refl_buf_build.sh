@@ -27,3 +27,4 @@ build rt_refl_buf_trace.comp rt_refl_buf_trace_hit_full_comp RT_REFL_BUF_TRACE_H
 build rt_refl_buf_trace.comp rt_refl_buf_trace_hit_alpha_comp RT_REFL_BUF_TRACE_HIT_ALPHA_COMP_SPV -DHIT -DALPHA
 build rt_refl_buf_trace.comp rt_refl_buf_trace_hit_alpha_fetch_comp RT_REFL_BUF_TRACE_HIT_ALPHA_FETCH_COMP_SPV -DHIT -DALPHA -DFETCH
 build rt_refl_buf_view.comp rt_refl_buf_view_comp RT_REFL_BUF_VIEW_COMP_SPV
+build rt_refl_buf_weight.comp rt_refl_buf_weight_comp RT_REFL_BUF_WEIGHT_COMP_SPV

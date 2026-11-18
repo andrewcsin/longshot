@@ -75,7 +75,7 @@ struct State {
 };
 static bool fail_image[3] = {false, false, false}, fail_buffer = false, fail_pipe = false;
 static int image_calls = 0, pipe_tries = 0;
-static uint8_t block_memory[8 * 256];
+static uint8_t block_memory[8 * 512];
 bool make_image3d(VkCommandBuffer, Image& im, VkFormat, uint32_t, uint32_t, uint32_t, uint32_t texel_bytes) {
     image_calls++;
     const int which = texel_bytes == 8 ? (im.image == nullptr && &im == nullptr ? 0 : 1) : 2;   // (the stand-in and the store are 8 bytes, the stamps 4)

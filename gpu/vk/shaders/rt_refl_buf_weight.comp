@@ -1,0 +1,27 @@
+#version 460
+// What the water does with the reflection it is handed (ours, not #727's; vk_rt_refl_buf.cpp measure_weight, docs/ray-tracing.md, Reflection views): on a sampled frame, at the moment the debug picture would go (everything
+// in the lit target, the water too), every pixel that holds a request the pass traced reads the buffer's radiance there and the lit picture's colour there: the sums of their luminances and the per-pixel ratio (the
+// picture over the radiance, held to 0 .. 4) go to the counters, the status line prints the means. The ratio is what the program that took the reflection makes of it: its Fresnel, its base colour and the weight of
+// the lookup; the game's own cube reflection goes through the same factor.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D rt_buffer;
+layout(binding = 1, r11f_g11f_b10f) uniform readonly image2D scene;
+layout(binding = 2) uniform sampler2D rt_buffer2;
+layout(binding = 3, std430) buffer Counts { uint c[48]; } counts;
+layout(push_constant) uniform P { ivec2 size; } pc;
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    const vec2 uv = (vec2(g) + 0.5) / vec2(pc.size);
+    const vec4 b = textureLod(rt_buffer, uv, 0.0);
+    const vec4 b2 = textureLod(rt_buffer2, uv, 0.0);
+    if (!(b2.y > 0.0) || !(b.a > 0.0) || any(isnan(b)) || any(isinf(b))) return;
+    const vec3 s = imageLoad(scene, g).rgb;
+    const float lb = dot(b.rgb, vec3(0.2126, 0.7152, 0.0722)), ls = dot(s, vec3(0.2126, 0.7152, 0.0722));
+    if (!(lb > 1e-4) || any(isnan(s))) return;
+    atomicAdd(counts.c[40], 1u);
+    atomicAdd(counts.c[41], uint(min(lb, 16.0) * 4096.0));
+    atomicAdd(counts.c[42], uint(min(ls, 16.0) * 4096.0));
+    atomicAdd(counts.c[43], uint(clamp(ls / lb, 0.0, 4.0) * 1024.0));
+    atomicAdd(counts.c[44], uint(clamp(ls / lb, 0.0, 4.0) * clamp(ls / lb, 0.0, 4.0) * 256.0));
+}

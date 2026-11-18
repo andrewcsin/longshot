@@ -337,6 +337,11 @@ struct State {
         float eye_last[3]{};
         uint64_t eye_frame = 0;
     } vol;
+    // (ours: the sky the mode's last pass used, for the reflection views: the cube's view, its decode and the sky's gain, and the frame)
+    VkImageView sky_view = VK_NULL_HANDLE;
+    float sky_decode[4]{}, sky_colour[4]{};
+    bool sky_cube = false;
+    uint64_t sky_frame = 0;
     Image vol_store, vol_owner, vol_dummy;   // (the store: rgba16f 64 x 64 x 192; its owner stamps r32ui; a 1 x 1 x 1 stand-in)
     VkBuffer vol_ubo = VK_NULL_HANDLE;
     VmaAllocation vol_ubo_memory = nullptr;
@@ -1144,6 +1149,13 @@ void read_log(State& k, uint64_t now) {
 
 int late_surface() { return st().live.late_surface; }
 int layer_guides() { return st().live.layer_guides; }
+bool sky_for_views(VkImageView* cube, float decode[4], float sky_colour[4], bool* has_cube) {
+    State& k = st();
+    if (!wanted() || !k.sky_view || k.sky_frame + 3 < texture_frame_no()) return false;
+    *cube = k.sky_view, *has_cube = k.sky_cube;
+    std::memcpy(decode, k.sky_decode, sizeof k.sky_decode), std::memcpy(sky_colour, k.sky_colour, sizeof k.sky_colour);
+    return true;
+}
 int reflection_view() {
     if (!wanted()) return 0;
     const pol::View v = st().live.view;
@@ -1828,6 +1840,8 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         for (int i = 0; i < 3; i++) fr.sky_col[i] = have_sky_colour ? k.live.sky_color[i] : k.light.sky[i];   // (no cube: the colour the knob says, else the game's ambient colour)
         fr.sky_col[3] = k.live.sky;
         fr.decode[0] = k.light.decode[0], fr.decode[1] = k.light.decode[1], fr.decode[2] = k.live.sky_level, fr.decode[3] = k.live.factor;
+        k.sky_view = cube_view ? cube_view : k.dummy_cube_view, k.sky_cube = cube_view != VK_NULL_HANDLE, k.sky_frame = now;   // (ours: the reflection views draw the same sky)
+        std::memcpy(k.sky_decode, fr.decode, sizeof k.sky_decode), std::memcpy(k.sky_colour, fr.sky_col, sizeof k.sky_colour);
         fr.size[0] = static_cast<int32_t>(v.width), fr.size[1] = static_cast<int32_t>(v.height), fr.size[2] = k.live.mode == pol::Mode::kSun ? 1 : 0, fr.size[3] = static_cast<int32_t>(k.live.view);
         const LampRules rules = lamp_rules();
         std::memcpy(fr.bias, rules.bias, sizeof fr.bias), std::memcpy(fr.stop, rules.stop, sizeof rules.stop);

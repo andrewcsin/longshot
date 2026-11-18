@@ -256,7 +256,8 @@ frame times, for anyone watching a window, a recording or the game's own picture
 
 - **Limits.** At most 2048 bytes and 16 lines of valid UTF-8 are kept; more is `bad_request` and the panel stays as it was.
   A text that is not UTF-8 is refused whole, and so is a JSON `\u` escape of one half of a surrogate pair: send a character
-  past U+FFFF as UTF-8, or leave it out (the drawn font may not have it anyway). Control characters are dropped (tab,
+  past U+FFFF as UTF-8, or leave it out (the drawn font may not have it anyway; `longshot_ctl.py` writes its requests as
+  UTF-8, not as `\u` escapes, so it does). Control characters are dropped (tab,
   carriage return, escape, the C1 range), and so are the invisible direction and zero-width marks that change how text
   reads; the `\n` that ends a line is kept, trailing blank lines are cut, and nothing but spaces is a clear. A line wider
   than the panel is cut with `...` when it is drawn; a line starting with `>` (the pilot's choice among its candidates) is

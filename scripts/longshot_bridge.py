@@ -124,7 +124,10 @@ class Bridge:
             return None
 
     def send(self, obj):
-        data = (json.dumps(obj, separators=(",", ":")) + "\n").encode()
+        # (UTF-8, not \u escapes: the bridge reads a \u escape as one character of at most U+FFFF and refuses a surrogate half,
+        # so a character past U+FFFF, which json.dumps writes as a surrogate pair of two escapes by default, would not arrive.
+        # A lone surrogate, a byte of an argument that is not UTF-8, goes out as it is and the bridge answers bad_request)
+        data = (json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8", "surrogatepass")
         if self.sock:
             self.sock.sendall(data)
         else:

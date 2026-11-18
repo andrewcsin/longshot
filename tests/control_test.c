@@ -2,11 +2,11 @@
    Unix socket on Linux, a named pipe on Windows. A thread stands in for the game (a controller read, then a present,
    every 2 ms; draws a frame as a case sets them), and the test is the client. tests/test_control.py builds and runs it.
 
-   control_test <folder> [quit | relaunch | level | overlay | mem | peersid]: the cases, quit (a child serving while the
-   parent asks it to quit), relaunch (the same, asked to start again), the HOS_CONTROL_MEM levels, the overlay panel's
-   text rules, or the memory cases at the
-   level in the environment. (Windows: peersid, HOS_CONTROL_PEER_SID's check; quitserve <pipe>, relaunchserve <pipe>
-   and servefail <pipe> are the children those start.) */
+   control_test <folder> [quit | relaunch | level | overlay | overlayserve | mem | peersid]: the cases, quit (a child serving
+   while the parent asks it to quit), relaunch (the same, asked to start again), the HOS_CONTROL_MEM levels, the overlay
+   panel's text rules, overlayserve (the bridge served until it is killed, for the shipped client to talk to), or the memory
+   cases at the level in the environment. (Windows: peersid, HOS_CONTROL_PEER_SID's check; quitserve <pipe>, relaunchserve
+   <pipe> and servefail <pipe> are the children those start.) */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -771,6 +771,31 @@ static void peer_sid_unit(void) {
 }
 #endif
 
+/* overlayserve: the real bridge, served until it is killed, with a renderer that writes down each text it is handed as the hex
+   of its bytes, one line a call ("overlay " and the hex; an empty one is a cleared panel), in <folder>/overlay.log. It prints
+   "ready <socket>" once it listens. tests/test_control.py runs the shipped client (scripts/longshot_ctl.py) against it: what
+   that client sends has to reach the renderer's hook as the text it was given, which a fake bridge written in Python cannot show */
+static FILE *overlay_log;
+static int overlay_to_log(const char *text) {
+    fputs("overlay ", overlay_log);
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) fprintf(overlay_log, "%02x", *p);
+    fputc('\n', overlay_log);
+    fflush(overlay_log);
+    return 1;
+}
+static void overlay_serve(const char *folder) {
+    char path[1100];
+    snprintf(path, sizeof path, "%s/overlay.log", folder);
+    CHECK((overlay_log = fopen(path, "w")) != NULL);
+    game.overlay = overlay_to_log;
+    transport_name(folder, "overlayserve");
+    CHECK(hos_control_serve(sock_path, &game));
+    start_thread(game_thread, NULL);
+    printf("ready %s\n", sock_path);
+    fflush(stdout);
+    for (;;) sleep_ms(1000);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2);
 #ifdef _WIN32
@@ -799,6 +824,7 @@ int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[2], "relaunch")) return relaunch_case(argv[1]), 0;
     if (argc > 2 && !strcmp(argv[2], "level")) return level_unit(), 0;
     if (argc > 2 && !strcmp(argv[2], "overlay")) return overlay_unit(), 0;
+    if (argc > 2 && !strcmp(argv[2], "overlayserve")) return overlay_serve(argv[1]), 0;
     if (argc > 2 && !strcmp(argv[2], "mem")) return mem_case(argv[1]), 0;
     static char line[70000];
 

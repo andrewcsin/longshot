@@ -35,9 +35,9 @@ import os, re, sys
 args = sys.argv[1:]
 src, obj = args[args.index("-c") + 1], args[args.index("-o") + 1]
 read = []
-def opened(path):   # (Windows: a deep temporary folder past 260 characters, opened as an extended-length path)
+def opened(path, mode="rb", **kw):   # (Windows: a deep temporary folder past 260 characters, as an extended-length path)
     full = os.path.abspath(path)
-    return open("\\\\?\\" + full if os.name == "nt" and len(full) >= 260 else path, "rb")
+    return open("\\\\?\\" + full if os.name == "nt" and len(full) >= 248 else path, mode, **kw)
 def expand(path):
     out = b""
     for line in opened(path).read().splitlines(keepends=True):
@@ -50,9 +50,10 @@ def expand(path):
             read.append(inc)
         out += expand(inc)
     return out
-open(obj, "wb").write(expand(src))
-esc = lambda p: p.replace(os.sep, "/").replace("$", "$$").replace(" ", "\\ ")   # (a backslash in a POSIX name stays)
-open(obj[:-2] + ".d", "w", encoding="utf-8").write("%s: %s\n" % (esc(obj), " ".join(esc(p) for p in [src] + read)))
+opened(obj, "wb").write(expand(src))
+# (as clang escapes: '$' doubled, ' ' and '#' after a backslash; a backslash in a POSIX name stays)
+esc = lambda p: p.replace(os.sep, "/").replace("$", "$$").replace(" ", "\\ ").replace("#", "\\#")
+opened(obj[:-2] + ".d", "w", encoding="utf-8").write("%s: %s\n" % (esc(obj), " ".join(esc(p) for p in [src] + read)))
 '''
 
 INCLUDE = re.compile(r'#\s*include\s*"([^"]+)"')

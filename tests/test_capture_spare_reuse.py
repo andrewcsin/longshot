@@ -18,6 +18,7 @@ def main():
     source = (ROOT / "gpu/vk/vk_memory.cpp").read_text()
     harness = r"""
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
@@ -39,6 +40,7 @@ static uint64_t linux_pressure_shortfall() { return shortfall; }
 static uint64_t cap_spare_max() { return budget; }
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }
+thread_local std::atomic<int64_t> cap_made_on_thread{0};   // (the counter cap_buf_get bumps when it makes a buffer on this thread)
 static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m, bool) {
     ++driver_allocations;
     if (refuse) return false;

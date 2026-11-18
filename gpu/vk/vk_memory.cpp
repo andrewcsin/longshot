@@ -22,6 +22,9 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <thread>
+#ifndef _WIN32
+#include <sys/resource.h>   // (getrusage: the probe's minor faults)
+#endif
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -1387,6 +1390,19 @@ void cap_exit_note() {
 #endif
 }
 int cap_prewarm_index(uint64_t size) { return size <= (32ull << 20) ? 0 : size <= (64ull << 20) ? 1 : size <= (128ull << 20) ? 2 : size <= (192ull << 20) ? 3 : -1; }
+// (longshot, ST5) RX_VK_CAPTURE_SLOW_MS=<ms> (unset or <= 0: off): a capture that long is logged with its parts
+int capture_slow_ms() {
+    const int v = env_int("RX_VK_CAPTURE_SLOW_MS", 0);
+    return v > 0 ? v : 0;
+}
+int64_t thread_minflt() {   // (the calling thread's minor page faults so far; 0 where unknown)
+#ifdef RUSAGE_THREAD
+    struct rusage u;
+    if (getrusage(RUSAGE_THREAD, &u) == 0) return (int64_t)u.ru_minflt;
+#endif
+    return 0;
+}
+thread_local std::atomic<int64_t> cap_made_on_thread{0};   // (capture buffers cap_buf_get made on this thread)
 void cap_spare_make(uint64_t size, int index) {
     VkBuffer b = VK_NULL_HANDLE;
     VmaAllocation a = nullptr;
@@ -1461,6 +1477,7 @@ bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& m
     if (take_spare(linux_pressure_shortfall() || cap_spare_max() <= (32ull << 20))) return true;
     size = wanted;
     map = nullptr;
+    cap_made_on_thread.fetch_add(1, std::memory_order_relaxed);
     // Retirements can add a suitable spare while the driver is allocating.
     if (create_buffer_cached(size, cap_usage(), buffer, alloc, &map,
                              size >= (16ull << 20) && !env_on("RX_VK_CAP_BLOCKS"))) return true;
@@ -2325,11 +2342,15 @@ std::unique_ptr<Capture> capture_make() {
         if (v && cap_wait == 2) c->late_value = v;
         else if (v) vk_timeline_wait(v);
     }
+    const auto t_late = std::chrono::steady_clock::now();   // (ST5 probe: after the late pages' check and wait)
+    const int64_t made0 = cap_made_on_thread.load(std::memory_order_relaxed), flt0 = capture_slow_ms() ? thread_minflt() : 0;
+    auto t_buf = t_late, t_copy = t_late;
     if (n > 0) shadow_written(pages, n);
     if (n > 0) {
         c->pages.assign(pages, pages + n);
         if ((uint64_t)n * 4096 <= (256ull << 20) &&   // (a load writes more: those are read later, as before)
             cap_buf_get((uint64_t)n * 4096, c->buffer, c->alloc, c->map, c->bsize)) {
+            t_buf = std::chrono::steady_clock::now();
             static thread_local std::vector<uint8_t> ok;
             ok.assign((size_t)n, 0);
             // (shadow staging: the pages in the texture ranges are also copied into c->stage, from guest memory first and the buffer
@@ -2353,6 +2374,7 @@ std::unique_ptr<Capture> capture_make() {
             }
             copy_pages(pages, n, (uint8_t*)c->map, ok.data(), c->sidx.empty() ? nullptr : c->stage.get(),
                        c->sidx.empty() ? nullptr : c->sidx.data());
+            t_copy = std::chrono::steady_clock::now();
             for (int64_t i = 0; i < n; i++)
                 if (ok[i]) c->copied.push_back(pages[i]), c->slots.push_back((uint32_t)i);
             c->nbytes = (size_t)n * 4096;
@@ -2360,6 +2382,23 @@ std::unique_ptr<Capture> capture_make() {
         }
     }
     if (pages) host->free_pages(pages);
+    if (const int slow = capture_slow_ms()) {   // (ST5 probe: a slow capture's parts, 200 lines at most)
+        const auto t_end = std::chrono::steady_clock::now();
+        auto ms_ = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        const double all = ms_(t0, t_end);
+        static std::atomic<int> told{0};
+        if (all >= slow && told.fetch_add(1, std::memory_order_relaxed) < 200) {
+            const bool copied = c->nbytes != 0;
+            logf("vk: slow capture %.1f ms: lock %.1f, scan %.1f, late pages %.1f, buffer %.1f%s, copy %.1f; %lld pages "
+                 "(%.1f MB), %lld minor faults, %zu late",
+                 all, ms_(t0, t_lock), ms_(t_lock, t_scan), ms_(t_scan, t_late), copied ? ms_(t_late, t_buf) : 0.0,
+                 cap_made_on_thread.load(std::memory_order_relaxed) != made0 ? " (made on this thread)" : "",
+                 copied ? ms_(t_buf, t_copy) : 0.0, (long long)n, n > 0 ? n * 4096.0 / 1048576.0 : 0.0,
+                 (long long)(thread_minflt() - flt0), c->late.size());
+        }
+    }
     {   // (what it cost, every 600 submits)
         static int64_t subs, written, copied;
         static double ms, ms_lock, ms_scan;

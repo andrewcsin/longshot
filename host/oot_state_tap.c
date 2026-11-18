@@ -158,6 +158,13 @@ static int state_number(uint64_t mgr, int kind, uint32_t hash, int64_t *v) {
     return 1;
 }
 
+/* (host/hos_main.c's oot_map_refresh, on Link's update, as the rest of this file reads the guest: the Discord status's
+   hearts and rupees) an Int flag of the game data by its hash into *v; 0 when there is none */
+int hos_oot_gamedata_int(uint32_t hash, int64_t *v) {
+    const uint64_t mgr = state_u64(state_u64(STATE_GAMEDATA_SLOT));
+    return mgr && state_number(mgr, KIND_INT, hash, v);
+}
+
 static int state_float(uint64_t mgr, uint32_t hash, float *f) {
     const uint64_t e = state_entry(mgr, KIND_FLOAT, hash);
     return e && state_peek(e + state_kind[KIND_FLOAT].value, f, 4) && isfinite(*f);

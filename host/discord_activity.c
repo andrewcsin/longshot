@@ -4,9 +4,11 @@
    name and its art; host/discord_rpc.c), and under it the status's two lines. Those are the player's to write in
    longshot_options.ini (the menu's saves keep these lines):
      discord_text=        the two lines, a template (discord_activity.h); default:
-                            {location|{location} - {age}{break}}{version} {build} {commit}
-                          so in a map "Kakariko Village - Adult" over "v3.0.0 RC7 25-g7a029028", and on the title (no
-                          location) "v3.0.0 RC7 25-g7a029028" alone: the bold name above already says Longshot
+                            {location|{location} - {age}{break}}{hearts|❤️ {hearts}/{max_hearts} · }
+                            {skulltulas|🕷️ {skulltulas} · }{version} {build} {commit}   (one line)
+                          so in a map "Kakariko Village - Adult" over "❤️ 2¾/3 · 🕷️ 12 · v3.0.0 RC7 25-g7a029028", and on
+                          the title (no location, no hearts) "v3.0.0 RC7 25-g7a029028" alone: the bold name above already
+                          says Longshot
      discord_image=       the large picture: an art asset's key of the Discord application, or an https:// link to a
                           picture (default: longshot, the application's art)
      discord_image_text=  the picture's hover text, a template (default: Longshot {version} {build} [{commit}])
@@ -18,7 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define DEFAULT_STATUS "{location|{location} - {age}{break}}{version} {build} {commit}"
+#define DEFAULT_STATUS "{location|{location} - {age}{break}}{hearts|\xe2\x9d\xa4\xef\xb8\x8f {hearts}/{max_hearts} \xc2\xb7 }{skulltulas|\xf0\x9f\x95\xb7\xef\xb8\x8f {skulltulas} \xc2\xb7 }{version} {build} {commit}"
 #define BREAK '\x1e'   /* ({break} in an expanded template: no text has it, the options file's lines being text) */
 
 void discord_settings_default(DiscordSettings *s) {
@@ -52,10 +54,12 @@ int discord_settings_line(DiscordSettings *s, const char *line) {
 /* the field called name (n bytes): its value ("" when unknown), NULL when no field has that name; break is BREAK's */
 static const char *field(const DiscordFields *f, const char *name, size_t n) {
     static const char brk[2] = {BREAK, 0};
-    static const char *const names[] = {"location", "map", "age", "version", "build", "commit", "release", "break"};
+    static const char *const names[] = {"location", "map", "age", "version", "build", "commit", "release", "break",
+                                        "hearts", "max_hearts", "rupees", "skulltulas"};
     for (size_t k = 0; k < sizeof names / sizeof *names; k++) {
         if (strlen(names[k]) != n || strncmp(names[k], name, n)) continue;
-        const char *const values[] = {f->location, f->map, f->age, f->version, f->build, f->commit, f->release, brk};
+        const char *const values[] = {f->location, f->map, f->age, f->version, f->build, f->commit, f->release, brk,
+                                      f->hearts, f->max_hearts, f->rupees, f->skulltulas};
         return values[k] ? values[k] : "";
     }
     return NULL;
@@ -154,13 +158,16 @@ static void tidy(const char *s, size_t n, char *out, size_t cap) {
         r++;
     }
     size_t a = 0, b = o;
-    for (int again = 1; again;) {   /* (outer spaces, and a dash an empty part left at either end) */
+    for (int again = 1; again;) {   /* (outer spaces, and a dash or a middle dot an empty part left at either end) */
         again = 0;
         while (a < b && buf[a] == ' ') a++;
         while (b > a && buf[b - 1] == ' ') b--;
         if (b - a >= 2 && buf[b - 1] == '-' && buf[b - 2] == ' ') b -= 2, again = 1;
         if (b - a >= 2 && buf[a] == '-' && buf[a + 1] == ' ') a += 2, again = 1;
         if (b - a == 1 && buf[a] == '-') b = a;
+        if (b - a >= 3 && (unsigned char)buf[b - 2] == 0xc2 && (unsigned char)buf[b - 1] == 0xb7 && buf[b - 3] == ' ') b -= 3, again = 1;
+        if (b - a >= 3 && (unsigned char)buf[a] == 0xc2 && (unsigned char)buf[a + 1] == 0xb7 && buf[a + 2] == ' ') a += 3, again = 1;
+        if (b - a == 2 && (unsigned char)buf[a] == 0xc2 && (unsigned char)buf[a + 1] == 0xb7) b = a;
     }
     size_t len = b - a;
     if (len > 128) len = utf8_cut(buf + a, 128);
@@ -250,6 +257,18 @@ size_t discord_activity_json(const DiscordSettings *s, const DiscordFields *f, u
         return 0;
     }
     return o;
+}
+
+void discord_hearts_text(int quarters, char *out, size_t cap) {
+    static const char *const parts[4] = {"", "\xc2\xbc", "\xc2\xbd", "\xc2\xbe"};   /* (¼ ½ ¾) */
+    if (!cap) return;
+    if (quarters < 0) {
+        out[0] = 0;
+        return;
+    }
+    const int whole = quarters / 4, q = quarters % 4;
+    if (whole || !q) snprintf(out, cap, "%d%s", whole, parts[q]);
+    else snprintf(out, cap, "%s", parts[q]);
 }
 
 int discord_in_map(int map_known, int64_t link_seen_ns, int64_t now_ns) {

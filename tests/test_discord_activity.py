@@ -80,15 +80,33 @@ int main(int argc, char **argv) {
     CHECK(hos_oot_area_name("KokiriForest_Child", out, 6) && !strcmp(out, "Kokir"));   /* (cut to the room there is) */
 
     /* the template */
-    const DiscordFields play = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028"};
-    const DiscordFields title = {"", "", "", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028"};
-    const DiscordFields release = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "", "", "v3.0.0"};
-    const DiscordFields none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    const DiscordFields play = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "", "", "", ""};
+    const DiscordFields title = {"", "", "", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "", "", "", ""};
+    const DiscordFields release = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "", "", "v3.0.0", "", "", "", ""};
+    const DiscordFields none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    const DiscordFields stats = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "2\xc2\xbe", "3", "120", "12"};
+    const DiscordFields no_tokens = {"Kokiri Forest", "KokiriForest_Child", "Child", "v3.0.0", "", "", "v3.0.0", "3", "3", "0", ""};
     DiscordSettings s;
     discord_settings_default(&s);
     CHECK(lines(s.status, &play, "Kakariko Village - Adult", "v3.0.0 RC7 25-g7a029028"));
     CHECK(lines(s.status, &title, "v3.0.0 RC7 25-g7a029028", ""));   /* (no location: the first part left out) */
     CHECK(lines(s.status, &release, "Kakariko Village - Adult", "v3.0.0"));
+    /* (the stats: hearts and tokens with their emoji, a part that is not known left out with its middle dot) */
+    CHECK(lines(s.status, &stats, "Kakariko Village - Adult",
+                "\xe2\x9d\xa4\xef\xb8\x8f 2\xc2\xbe/3 \xc2\xb7 \xf0\x9f\x95\xb7\xef\xb8\x8f 12 \xc2\xb7 v3.0.0 RC7 25-g7a029028"));
+    CHECK(lines(s.status, &no_tokens, "Kokiri Forest - Child", "\xe2\x9d\xa4\xef\xb8\x8f 3/3 \xc2\xb7 v3.0.0"));
+    CHECK(lines("{rupees} \xc2\xb7 {skulltulas}", &no_tokens, "0", ""));   /* (a dot left at the end goes) */
+    CHECK(lines("\xc2\xb7 {skulltulas} \xc2\xb7", &no_tokens, "", ""));
+    {
+        char h[16];
+        discord_hearts_text(12, h, sizeof h); CHECK(!strcmp(h, "3"));
+        discord_hearts_text(11, h, sizeof h); CHECK(!strcmp(h, "2\xc2\xbe"));
+        discord_hearts_text(2, h, sizeof h); CHECK(!strcmp(h, "\xc2\xbd"));
+        discord_hearts_text(1, h, sizeof h); CHECK(!strcmp(h, "\xc2\xbc"));
+        discord_hearts_text(0, h, sizeof h); CHECK(!strcmp(h, "0"));
+        discord_hearts_text(80, h, sizeof h); CHECK(!strcmp(h, "20"));
+        discord_hearts_text(-1, h, sizeof h); CHECK(!h[0]);
+    }
     CHECK(lines(s.image_text, &release, "Longshot v3.0.0", "") && lines(s.image_text, &play, "Longshot v3.0.0 RC7 [25-g7a029028]", ""));
     CHECK(lines("{location} - {age}{break}Longshot {version} {build} [{commit}]", &title, "", "Longshot v3.0.0 RC7 [25-g7a029028]"));
     CHECK(lines("{location|At {location}{age| as {age} Link}}", &play, "At Kakariko Village as Adult Link", ""));   /* (nesting) */
@@ -176,10 +194,13 @@ def check_source():
                         ("hos_oot_area_name(", "the place's name"), ("discord_settings_line(", "the options file's lines"),
                         ("discord_version_parts(", "the version in parts"),
                         ("in_map ? area : \"\"", "no location when Link is not in a map"),
+                        ("hos_oot_stats(", "Link's hearts, rupees and tokens"),
                         ("sent_at + 15000", "a change sent within 15 s, not more often")):
         if token not in rpc:
             raise SystemExit(f"host/discord_rpc.c: {what} is gone ({token})")
     main = (HOST / "hos_main.c").read_text(encoding="utf-8")
+    if "Item_Token_Gold" not in main or "int hos_oot_stats(" not in main:
+        raise SystemExit("host/hos_main.c: the Gold Skulltula tokens or hos_oot_stats are gone")
     if "int64_t hos_oot_player_seen_ns(void)" not in main:
         raise SystemExit("host/hos_main.c: hos_oot_player_seen_ns is gone")
 

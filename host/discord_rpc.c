@@ -48,6 +48,7 @@ int rx_option(int id, int otherwise);
 const char *hos_version(void);   /* hos_main.c */
 int hos_oot_current_map(char *out, size_t cap);   /* (hos_main.c: the map Link was last seen in) */
 int hos_oot_state(int *event, int *loading, int *child);
+int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens);   /* (hos_main.c: -1 each when not known) */
 int64_t hos_oot_player_seen_ns(void);   /* (hos_main.c: when Link's update last ran, 0 never) */
 int64_t hos_now_ns(void);
 
@@ -237,8 +238,15 @@ static void activity_now(unsigned nonce, long long started, char *json, size_t c
     if (known) hos_oot_area_name(map, area, sizeof area);
     /* (not in a map, the title: no location, age or map, so the template's {location|...} part is left out) */
     const int in_map = discord_in_map(known, hos_oot_player_seen_ns(), hos_now_ns());
+    int life = -1, max_life = -1, rupees = -1, tokens = -1;
+    char hearts[16] = "", max_hearts[16] = "", rupee_text[16] = "", token_text[16] = "";
+    if (in_map && hos_oot_stats(&life, &max_life, &rupees, &tokens)) {
+        if (life >= 0 && max_life > 0) discord_hearts_text(life, hearts, sizeof hearts), discord_hearts_text(max_life, max_hearts, sizeof max_hearts);
+        if (rupees >= 0) snprintf(rupee_text, sizeof rupee_text, "%d", rupees);
+        if (tokens >= 0) snprintf(token_text, sizeof token_text, "%d", tokens);
+    }
     const DiscordFields f = {in_map ? area : "", in_map ? map : "", in_map && have_age ? (child ? "Child" : "Adult") : "",
-                             version, build, commit, release};
+                             version, build, commit, release, hearts, max_hearts, rupee_text, token_text};
     if (!discord_activity_json(&settings, &f, nonce, process_id(), started, json, cap)) {   /* (cannot happen: the texts are cut) */
         DiscordSettings plain;
         discord_settings_default(&plain);

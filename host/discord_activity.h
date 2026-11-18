@@ -8,6 +8,8 @@
    discord_activity.c). The texts are templates:
      {location}  the place Link is (Kakariko Village), empty when he is not in a map (the title)
      {age}       Child or Adult, {map} the game's own name for the map: both empty when not in a map
+     {hearts} 2¾, {max_hearts} 3: Link's hearts (quarters as ¼ ½ ¾); {rupees} 120; {skulltulas} the Gold Skulltula
+                 tokens: all empty when not in a map
      {version} v3.0.0, {build} RC7, {commit} 25-g7a029028, {release} v3.0.0-rc.7-25-g7a029028: Longshot's version
      {break}     the end of the status's first line: what follows is its second, smaller line
      {name|text} text (itself a template) when name is not empty, else nothing
@@ -20,7 +22,11 @@ typedef struct {
 /* What the templates are filled with (NULL or "" when not known). */
 typedef struct {
     const char *location, *map, *age, *version, *build, *commit, *release;
+    const char *hearts, *max_hearts, *rupees, *skulltulas;
 } DiscordFields;
+
+/* Life in quarter hearts as hearts, the quarters as fractions: 12 "3", 11 "2¾", 2 "½"; "" for a negative (not known). */
+void discord_hearts_text(int quarters, char *out, size_t cap);
 
 /* Longshot's version ("v3.0.0-rc.7-25-g7a029028-dirty (source ...)", git describe's) in parts: version "v3.0.0", build
    "RC7" (rc.7 and rc7 alike; "beta.2" "Beta 2"; none on a release), commit "25-g7a029028-dirty" (none on the release's own

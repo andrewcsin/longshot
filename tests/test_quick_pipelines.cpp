@@ -181,6 +181,11 @@ void header_rules() {
     check(quick_pipe::take(c, false, 1000, budget, 10, ask_none, build_slow, destroy, now, poll) == quick_pipe::Got::kOther &&
               asked == 0 && built == before,
           "an entry is given one once");
+    FakeEntry during_ask;
+    const auto published = [&](bool&) { during_ask.pipeline.store(1); during_ask.ready.store(true); return 0; };
+    check(quick_pipe::take(during_ask, true, 8, budget, 11, published, build_slow, destroy, now, poll) ==
+              quick_pipe::Got::kOther && built == before,
+          "a full pipeline published during a cache miss avoids a second compile on the draw thread");
     // (the full one came first: kept, the quick one destroyed, no draw has seen it)
     FakeEntry f;
     const auto build_racing = [&](bool&) { f.pipeline.store(1); f.ready.store(true); return 77; };

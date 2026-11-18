@@ -122,7 +122,7 @@ Got take(Entry& e, bool must, double budget_ms, FrameBudget& budget, uint64_t fr
     bool busy = false;
     P pl = ask(busy);
     double t1 = 0;
-    if (pl == P{} && !busy) {
+    if (pl == P{} && !busy && !there()) {
         got = Got::kQuick, t1 = now_ms(), pl = build(busy);
         // (a build the gate let in, or one that will never be made: one that met the gate busy built nothing, and counted, it
         // would keep the frame's one build from the draws after it for as long as its program is in the driver)

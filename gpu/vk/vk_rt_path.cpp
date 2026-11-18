@@ -95,7 +95,7 @@ namespace pd = mkwvk::rt_pd;
 constexpr uint64_t kFog = 0x1a7482c0ec9991eaull;   // (the fog's composite: the opaque scene is lit before its first draw)
 constexpr uint32_t kLightBlock = 0x4240, kSceneBlock = 0x3500;   // (the fragment stage's light block and the scene's block, by their sizes: docs/ray-tracing.md)
 constexpr uint32_t kCalibBytes = 64 + (49152 + 32768) * 4;   // (16 floats, 4096 slots' sums and means (four words each), and 16384 instances' counts of bright covered pixels with no record)
-constexpr uint32_t kCountersBytes = 780 * 4, kFrameBytes = 768, kFrameSlots = 8, kDummyBytes = 256;
+constexpr uint32_t kCountersBytes = 832 * 4, kFrameBytes = 768, kFrameSlots = 8, kDummyBytes = 256;
 /// A frame's block in the ring: two for each frame, the full-size pass's (kind 0) and the scaled indirect pass's (kind 1)
 constexpr uint64_t frame_offset(uint64_t frame, uint32_t kind) { return (static_cast<uint64_t>(frame % kFrameSlots) * 2 + kind) * kFrameBytes; }
 constexpr VkDescriptorType kSampler = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kStorage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -973,6 +973,11 @@ void read_log(State& k, uint64_t now) {
     invalidate_mapped(k.counters_memory, static_cast<uint64_t>(pol::kSlots) * kCountersBytes);
     pol::Counts c;
     std::memcpy(c.w, k.counters_at + static_cast<size_t>(slot) * kCountersBytes, sizeof c.w);
+    {   // (ours: the picture's level and the daylight a window passes: the emissive cell lists' cut and a window's weight follow them)
+        const auto luma = [](const float* v) { return 0.2126f * v[0] + 0.7152f * v[1] + 0.0722f * v[2]; };
+        emitters::note_picture(static_cast<float>(pol::mean_luma(c, pol::kCntGameLuma, pol::kCntGameN)), luma(k.light.sun) * k.live.sun, luma(k.light.sky));
+    }
+    emitters::note_stand_in_pixels(c.w[pol::kCntLightGave]);   // (ours: pixels a light that is no emissive-list entry gave light to: the census's total, which must read 0)
     pol::Snapshot s;
     s.frame = k.written[slot], s.frames_run = k.frames_run, s.mode = k.live.mode, s.width = k.width, s.height = k.height;
     s.sun_known = k.light.known && k.sun_dir_known;

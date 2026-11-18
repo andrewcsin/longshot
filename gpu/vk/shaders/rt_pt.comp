@@ -54,7 +54,7 @@ layout(binding = 3) uniform sampler2D guide_albedo;     // (RGBA8: the diffuse a
 layout(binding = 4) uniform sampler2D guide_specular;   // (RGBA8: F0; the flags byte over 255: rt_guide_policy.h kFlag*)
 layout(binding = 5, r11f_g11f_b10f) uniform image2D scene;   // (the scene's colour: read and written by the invocation of its pixel alone)
 layout(binding = 6, rgba32f) uniform image2D accum;     // (six planes of the scene's width, rt_pt_policy.h kPlanes: the running mean's rgb and the frames it holds; at +width and at +5 width the surface stamps, this frame's and the frame before's in turn by the frame's parity (distance, normal x y, albedo's luminance); at +2 width (a restart's flag, the game's luminance); at +3 width this frame's diffuse irradiance and its hit distance; at +4 width its specular light over the specular albedo and its hit distance)
-layout(binding = 7, std430) buffer Counts { uint c[780]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
+layout(binding = 7, std430) buffer Counts { uint c[784]; } counts;      // (this frame's slot: rt_pt_policy.h kCnt*, then the histograms from kHistAt)
 layout(binding = 8, std430) buffer Calib { float v[16]; uint s[]; } calib;   // (v[0]: the factor the median pass measured; s: the measured emission's sums and means per material slot, rt_pt_slots.comp)
 const uint kSlotMeans = 16384u, kBrightAt = 32768u;   // (kBrightAt: a counter an instance of the top level, 16384 of them: covered pixels the game shows bright whose slot has no record; decays in rt_pt_slots.comp)   // (the words of the means, after the 4096 slots' sums)
 layout(binding = 9) uniform samplerCube sky_cube;       // (the game's environment cube, or a 1 x 1 stand-in: flags.z bit 0 says which)
@@ -316,6 +316,43 @@ bool sun_escapes(vec3 from, vec3 dir, uint am) {
     return !((pt.probe.w & 0x100) != 0 && offscreen_blocks(from, dir, am == 0u ? 1u : am));
 }
 
+/// A pane's OWN surface or a twin of it: what the ray met stands in the pane's sandwich, within kPaneLayer of its plane and inside its bounds (the pane is the lit draw of the glass, which has no instance; its twins are the depth
+/// pre-pass model of the same object, its lattice and its frame, 12 to 16 cm either side). Anything else, a wall's stone, a beam, a shutter, a pillar, is a blocker
+const float kPaneLayer = 0.22;
+bool pane_own_surface(vec3 hit, vec3 centre, vec3 n, float radius) {
+    const vec3 r = hit - centre;
+    return abs(dot(r, n)) <= kPaneLayer && dot(r, r) <= (radius + kPaneLayer) * (radius + kPaneLayer);
+}
+/// The sun ray from a pane's far face: crosses the pane's own surface and its twins (pane_own_surface) and is stopped by anything else
+bool sun_escapes_own(vec3 from, vec3 dir, uint am, RtEmissive em, vec3 n, out uint crossed) {
+    crossed = 0u;
+    float start = 0.0;
+    for (uint k = 0u; k < 5u; k++) {
+        rayQueryEXT q;
+        rayQueryInitializeEXT(q, tlas, (am == kAlphaNone ? RAYS_OPAQUE : RAYS) & ~gl_RayFlagsTerminateOnFirstHitEXT, (uint(pt.probe.w) & 0xffu), from, start, dir, 100000.0);
+        if (am == kAlphaNone) {
+            while (rayQueryProceedEXT(q)) {}
+        } else {
+#ifdef ALPHA
+            for (uint seen = 0u; rayQueryProceedEXT(q);) {
+                const float tc = rayQueryGetIntersectionTEXT(q, false);
+                if (pt_sun_solid(uint(rayQueryGetIntersectionInstanceIdEXT(q, false)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false)), rayQueryGetIntersectionBarycentricsEXT(q, false), seen++, tc,
+                                 rayQueryGetWorldRayOriginEXT(q) + rayQueryGetWorldRayDirectionEXT(q) * tc, am == 0u))
+                    rayQueryConfirmIntersectionEXT(q);
+            }
+#else
+            while (rayQueryProceedEXT(q)) {}
+#endif
+        }
+        if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+            return !((pt.probe.w & 0x100) != 0 && offscreen_blocks(from, dir, am == 0u ? 1u : am));
+        const float t = rayQueryGetIntersectionTEXT(q, true);
+        if (k == 4u || !pane_own_surface(from + dir * t, em.centre, n, em.radius)) return false;
+        crossed++;
+        start = t + 0.02;
+    }
+    return false;
+}
 /// The measured mean of a slot's emission (the running mean of the game's own colour at the slot's pixels, rt_pt_slots.comp), times its weight (it ages out when the slot is not on the screen); each channel held to the
 /// record's rgb when that is above 0 (the scene's upper bound for the class)
 vec3 measured_emission(uint slot, vec3 bound) {
@@ -452,6 +489,28 @@ float pane_visible_m(vec3 from, vec3 to, uint am, uint classes) {
     return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT ? 0.0 : 1.0;
 }
 float pane_visible(vec3 from, vec3 to, uint am) { return pane_visible_m(from, to, am, uint(pt.lights.z)); }
+/// The shadow ray to a pane's point, crossing the pane's own surface and its twins (at most 4 of them) and stopped by anything else. crossed: how many twins it passed; 1 when nothing stood between
+float pane_visible_own(vec3 from, vec3 to, uint am, uint classes, RtEmissive em, vec3 n, out uint crossed) {
+    crossed = 0u;
+    const vec3 d = to - from;
+    const float len = length(d);
+    if (!(len > 0.001) || !(len < 100000.0)) return 1.0;
+    const vec3 dir = d / len;
+    float start = min(pt.bias.x + pt.bias.y * distance(from, pt.eye.xyz) + pt.bias.z * len, pt.bias.w);
+    const float end = min(len, pt.stop.z);
+    for (uint k = 0u; k < 5u; k++) {
+        if (!(end > start)) return 1.0;
+        rayQueryEXT q;
+        rayQueryInitializeEXT(q, tlas, (am == kAlphaNone ? RAYS_OPAQUE : RAYS) & ~gl_RayFlagsTerminateOnFirstHitEXT, classes, from, start, dir, end);
+        PT_PROCEED(q, am)
+        if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return 1.0;
+        const float t = rayQueryGetIntersectionTEXT(q, true);
+        if (k == 4u || !pane_own_surface(from + dir * t, em.centre, n, em.radius)) return 0.0;
+        crossed++;
+        start = t + 0.02;
+    }
+    return 0.0;
+}
 /// A light's unit: ours in the picture's (the lantern pass's kInjectScale), the game's in the light block's, like the sun's, times the factor; both times the lights' gain
 float light_unit(RtLight l, float factor) { return (l.origin == RT_LIGHT_ORIGIN_EMITTER ? pt.lunit.x : factor) * pt.lunit.w; }
 /// The i-th candidate: the cell's lights first (their indices are in the grid), then the game's list
@@ -567,11 +626,17 @@ void lights_reservoir(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool spec, i
 // off, its strength: lit at night, next to nothing at noon). If it looks on open air what arrives is the sun (a shadow ray) and the sky along the face's normal, the same terms a surface in the open has: so
 // the hall of the temple is lit by its windows by day, a house's window glows by night and not at noon. Which face is "other" follows from the receiver: the side it is not on.
 bool is_window_pane(RtEmissive em) { return em.kind == 3u && (em.flags & kEmissiveHasSlot) != 0u && (em.flags & (kEmissiveOneSided | kEmissiveBothFaces)) != 0u; }
-vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor, bool cube) {
+vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor, bool cube, RtEmissive em) {
     vec3 out_l = vec3(0.0);
     const vec3 L = normalize(pt.sun.xyz);
     const float nl = dot(n, L);
-    if (nl > 0.0 && sun_escapes(start, L, am)) out_l += pt.sun_col.rgb * (nl / kPi) * factor * pt.sun_col.w;
+    if (nl > 0.0) {   // (from the pane's far face: its own surface and its twins are crossed, anything else stops the sun; counted: 782 reached through twins, 783 stopped by something else)
+        uint crossed;
+        if (sun_escapes_own(start, L, am, em, n, crossed)) {
+            out_l += pt.sun_col.rgb * (nl / kPi) * factor * pt.sun_col.w;
+            if (crossed > 0u) atomicAdd(counts.c[782], 1u);
+        } else atomicAdd(counts.c[783], 1u);
+    }
     if (cube && pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {   // (the sky term of the mode, the environment cube: a pane whose sky is not measured)
         const vec4 c = textureLod(sky_cube, vec3(n.x, n.y, -n.z), 7.0);
         out_l += c.rgb * pow(abs(c.a), pt.decode.y) * pt.decode.x * pt.sky_col.w * pt.lunit.y;
@@ -630,7 +695,7 @@ vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np
     }
     if (sky_side) return atomicAdd(counts.c[727], 1u << 24), e_room;
     // 3. closed in: the far side is the outdoors, the sun and the sky arriving on the far face, tinted by the pane's own texture (the mean of its slot's colour, brightness taken out)
-    const vec3 start = point + n_far * 0.30;   // (outside the pane's sandwich: its own layers stand within 12 cm)
+    const vec3 start = point + n_far * 0.02;   // (the pane's far face: its own layers and their twins are crossed by the sun's ray, sun_escapes_own)
     vec3 tint = vec3(1.0);
     if (em.slot != kEmissiveNoSlot) {
         const vec3 a = materials.m[min(em.slot, 4095u)].rgb;
@@ -638,7 +703,7 @@ vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np
         if (al > 0.01 && !any(isnan(a)) && !any(isinf(a))) tint = clamp(a / al, vec3(0.0), vec3(3.0));
     }
     const bool sky_measured = (em.flags & kEmissiveHasSky) != 0u;   // (the colour that was behind the pane's draw, measured from the picture: the radiance that arrives from outside, whatever the area's cube is)
-    vec3 e = (pane_sky_sun(start, n_far, am, factor, !sky_measured) + (sky_measured ? em.emission : vec3(0.0))) * tint * rt_emissive_window_share() * pt.emis.w;
+    vec3 e = (pane_sky_sun(start, n_far, am, factor, !sky_measured, em) + (sky_measured ? em.emission : vec3(0.0))) * tint * rt_emissive_window_share() * pt.emis.w;
     const float l = luma(e);
     if (l > pt.emis.y) e *= pt.emis.y / l;
     if (any(isnan(e)) || any(isinf(e))) return e_room;
@@ -759,13 +824,17 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
     // the pane's own layers, which are in the scene, do not stand between the receiver and it)
     const bool both = (kept_em.flags & kEmissiveBothFaces) != 0u;
     const vec3 np_end = both && dot(np, from - point) < 0.0 ? -np : np;
-    float vis = pane_visible(from, point + np_end * (both ? 0.30 : 0.05), am);
-    if (vis > 0.0) vis *= rt_volume_transmit(from, point + np_end * (both ? 0.30 : 0.05));   // (ours: volume=2: the fog's extinction on the emitter's ray, to the ray's own end)
+    uint twins = 0u;
+    float vis = both ? pane_visible_own(from, point + np_end * 0.05, am, uint(pt.lights.z), kept_em, np, twins) : pane_visible(from, point + np_end * 0.05, am);
+    if (vis > 0.0) vis *= rt_volume_transmit(from, point + np_end * 0.05);   // (ours: volume=2: the fog's extinction on the emitter's ray, to the ray's own end)
     if (vis <= 0.0) {
+        if (both) atomicAdd(counts.c[781], 1u);   // (a pane's ray stopped by something that is not its own: a real blocker)
         // (the full-size term's history: a shadow that is a skinned caster's alone moves with a character, as the sun's)
-        if (full && pt.cuts.w > 1 && pane_visible_m(from, point + np_end * (both ? 0.30 : 0.05), am, uint(pt.lights.z) & ~0x04u) > 0.0) skinned_only = true;
+        uint twins2;
+        if (full && pt.cuts.w > 1 && (both ? pane_visible_own(from, point + np_end * 0.05, am, uint(pt.lights.z) & ~0x04u, kept_em, np, twins2) : pane_visible_m(from, point + np_end * 0.05, am, uint(pt.lights.z) & ~0x04u)) > 0.0) skinned_only = true;
         return vec3(0.0);
     }
+    if (twins > 0u) atomicAdd(counts.c[780], 1u);   // (a pane's ray that reached it through its own surface or twins: the old end 30 cm out stopped these)
     atomicAdd(s_es[4], 1u);
     kept_lit_out = true;
     if (full) atomicAdd(s_ef[3], 1u);

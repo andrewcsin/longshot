@@ -56,6 +56,9 @@ enum Hook : int {
     kReflBufAfter,  // (ours: the buffer way's after_draw whole: of kReflBefore)
     kReflBufLocked, // (ours: the buffer way's after_draw under its lock: the draws that store a request, and a frame's first; of kReflBufAfter)
     kReflFast,      // (ours: refl_before_draw's lock-free path, the draws after the capture: of kReflBefore)
+    kEmVertex,      // (inside emitters::draw: the vertex stage run on the CPU for a draw's world triangles, emit::triangles_of)
+    kEmIslands,     // (inside emitters::draw: the search for a draw's flat islands, island_shapes)
+    kEmList,        // (inside emitters::draw's frame: the emissive list's and its cell lists' rebuild, Book::update)
     kHookCount
 };
 void add(Hook h, int64_t ns);

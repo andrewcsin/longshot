@@ -803,7 +803,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   Linux's Noto CJK where a game font lacks one.
 - **Discord status** shows "Playing Longshot" in bold, and under it where Link is and his age while you play
   (Kakariko Village - Adult, Inside the Deku Tree - Child, Fighting Queen Gohma - Child) with his hearts, Gold Skulltula
-  tokens and pieces of heart below that (❤️ 2.75/3 · 🕷️ 12 · 💗 2), or the version (v3.0.0 RC7) until he is in a map, and the
+  tokens and the pieces of heart he has found below that (❤️ 2.75/3 · 🕷️ 12 · 💗 5), or the version (v3.0.0 RC7) until he is in a map, and the
   time played; the version is also the picture's hover text. It is on by default and does nothing unless a Discord client is running on this PC; with the row Off nothing is sent to it. What it says is yours to change in
   `longshot_options.ini` (the menu keeps these lines):
 
@@ -816,7 +816,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 
   In the status, `{location}` is where Link is, `{age}` Child or Adult, `{map}` the game's own name for the map,
   `{hearts}` and `{max_hearts}` his hearts (quarters as .25 .5 .75), `{rupees}` his rupees, `{skulltulas}` his Gold Skulltula
-  tokens and `{heart_pieces}` his pieces of heart: all empty on the title screen. Emoji work as they are. Longshot's version comes in parts: `{version}` the release (v3.0.0), `{build}` a
+  tokens and `{heart_pieces}` the pieces of heart he has found (all of them, not only the 0 to 3 he holds: worked out from his hearts and the boss heart containers he has taken): all empty on the title screen. Emoji work as they are. Longshot's version comes in parts: `{version}` the release (v3.0.0), `{build}` a
   release candidate or nightly made readable (RC7, N486; nothing on a release), `{commit}` the commits since it and
   their hash (25-g7a029028; the defaults show it only on a nightly, N486 09a20cd6, which has no version number) and `{release}` all of it as the menu shows it (v3.0.0-rc.7-25-g7a029028). `{break}` ends the
   first line: what follows is the smaller second line. `{location|...}` shows what is inside only when there is a

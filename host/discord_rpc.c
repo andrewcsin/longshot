@@ -40,6 +40,7 @@
 #include "../gpu/vk/vk_api.h"
 #include "discord_activity.h"
 #include "oot_area_names.h"
+#include "oot_heart_containers.h"
 
 #define LONGSHOT_DISCORD_APP_ID_DEFAULT "1570559772111933578"   /* (the Longshot application's id, digits) */
 
@@ -323,6 +324,7 @@ static void presence_main(void) {
         }
         if (ipc != IPC_NONE && now_ms() >= look_at) {   /* (what it says now: a change goes out within 15 s) */
             look_at = now_ms() + 2000;
+            hos_oot_heart_containers_load();   /* (once, here and not on the game's thread: a few map files read) */
             char now_json[1600];
             activity_now(0, started, now_json, sizeof now_json);
             if (strcmp(now_json, sent) && now_ms() >= sent_at + 15000) send_at = 0;

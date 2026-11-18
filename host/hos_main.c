@@ -16,6 +16,7 @@
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include "hos_paths.h"
+#include "oot_heart_containers.h"   /* (the Discord status's pieces of heart) */
 #include "game_layout.h"
 #include "options_path.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
@@ -1271,7 +1272,9 @@ static void oot_map_refresh(Ctx *c, int64_t now) {
     static unsigned refreshes;
     if (refreshes++ % 8 == 0) {
         tokens = oot_pouch_count(c, "Item_Token_Gold");
-        pieces = oot_pouch_count(c, "Obj_Heart_Piece");   /* (Pouch_Heart_Piece's pouch content, by its actor name) */
+        /* (the pieces of heart he found: from those he holds, 0-3, Pouch_Heart_Piece's pouch content by its actor name,
+           his most life and the boss containers he took; -1 until host/oot_heart_containers.c has their ids) */
+        pieces = heart_pieces_total(stats[1], hos_oot_heart_containers_taken(), oot_pouch_count(c, "Obj_Heart_Piece"));
     }
     stats[3] = tokens, stats[4] = pieces;
     AcquireSRWLockExclusive(&oot_map_lock);

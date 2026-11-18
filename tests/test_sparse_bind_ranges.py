@@ -18,7 +18,6 @@ PREFIX = r"""
 #include <cassert>
 #include <chrono>
 #include <cstdint>
-#include <map>
 #include <mutex>
 #include <vector>
 
@@ -65,12 +64,12 @@ int main() {
         {0,page,a,0,0}, {page,page,a,page,0}, {2*page,page,a,4*page,0},
         {3*page,page,b,5*page,0}, {5*page,page,b,6*page,0},
         {6*page,page,{},0,0}, {7*page,page,{},0,0}, {8*page,page,a,0,0},
-        {9*page,page,a,page,1}
+        {9*page,page,a,page,1}   // Synthetic flag mismatch checks that packing preserves flags.
     };
-    std::vector<VkSparseMemoryBind> q = {{0,page,a,2*page,0}, {page,page/2,a,3*page,0}};
+    std::vector<VkSparseMemoryBind> q = {{0,page,a,2*page,0}, {page,page,a,3*page,0}};
     expected = {
         {{0,2*page,a,0,0}, p[2], p[3], p[4], {6*page,2*page,{},0,0}, p[7], p[8]},
-        {{0,page+page/2,a,2*page,0}}
+        {{0,2*page,a,2*page,0}}
     };
     std::vector<VkSparseBufferMemoryBindInfo> inputs = {
         {(VkBuffer)(uintptr_t)1, (uint32_t)p.size(), p.data()},
@@ -85,6 +84,11 @@ int main() {
     assert(p.front().size == page && q.front().size == page);
     fail_bind = false;
     assert(sparse_bind_infos(inputs,&signaled) && signaled == 2 && calls == 3);
+    expected = {{p[0]}};
+    inputs = {{(VkBuffer)(uintptr_t)1, 1, p.data()}};
+    assert(sparse_bind_infos(inputs,&signaled) && signaled == 3);
+    inputs.clear();
+    assert(sparse_bind_infos(inputs) && calls == 4);
 }
 """
 

@@ -26,6 +26,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #include "rt_di_policy.h"   // (kInjectScale: the light grid's lights in the picture's units)
@@ -33,6 +34,7 @@
 #include "rt_refl_spirv.h"
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
 #include "vk_rt_bindless.h"   // (the game's textures a hit's colour is made of)
+#include "vk_rt_cost.h"   // (ours: the finer timers of the draws' hook)
 #include "vk_rt_path.h"      // (ours: the path-traced mode's skip of the draws it lights)
 #include "vk_rt_hitrec.h"     // (the records and the residuals: RX_VK_RT_HIT=1)
 #include "vk_rt_show.h"       // (LampRules: the shadow rays of the lights at a hit are the Lamps picture's)
@@ -134,7 +136,8 @@ struct State {
     bool counted = false, traced_when_counted = false;
     pol::Counts counts;
     bool sampling = false;                // (this frame is a sampled one: the programs get slots)
-    std::vector<uint64_t> slot_keys, counted_keys;   // (the program keys of the sampled frame's slots, 1.., and of the one counted)
+    std::vector<uint64_t> slot_keys, counted_keys;
+    std::unordered_map<uint64_t, uint32_t> slot_of;   // (ours: slot_keys by key: the sampled frame's slot of a program, no scan)   // (the program keys of the sampled frame's slots, 1.., and of the one counted)
     uint32_t draw_extras_slot = 0;
     uint64_t pixels = 0;
     pol::Draws draws, last_draws;
@@ -594,7 +597,7 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
     full_barrier(cmd, "barrier (rt refl buffer: the requests cleared)");   // (the lit draws store into them)
     write_extras(k, now, traced, sampled);
     k.sampling = sampled;
-    if (sampled) k.slot_keys.clear();
+    if (sampled) k.slot_keys.clear(), k.slot_of.clear();
     k.req_frame = now, k.req_width = k.width, k.req_height = k.height;
     std::memcpy(k.req_view_proj, v.view_proj, sizeof k.req_view_proj);
     std::memcpy(k.req_inv_view_proj, v.inv_view_proj, sizeof k.req_inv_view_proj);
@@ -648,66 +651,95 @@ VkDescriptorSetLayout set_layout() {
 }
 
 void after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawTargets& at, const Frame& f) {
+    // (ours, not #727's: a draw that stores no request costs next to nothing here. A lit draw is classified without a lock from the program and the state (the water kind per program once a frame, the counts in
+    // thread-local tallies the next frame's first draw merges); the lock is taken for a frame's first draw and for the draws that store a request, the water's kind with the mode on. Every hook is the recording
+    // thread's own, which is what makes the tallies and the flag below safe)
     State& k = st();
-    std::lock_guard lk(k.mu);
-    const uint64_t now = texture_frame_no();
-    if (k.frame != now) {
-        k.frame = now, k.began = false;
-        k.last_draws = k.draws, k.draws = pol::Draws{};
-        free_dead(k);
-        read_counts(k, now);
-    }
-    k.draw_scene = false;
-    if (!k.tried) {   // (the "off" set and the rest, before the first lit draw is recorded with it: a lit draw into another target, before the scene's, binds it)
-        struct Disturbed {
-            ~Disturbed() { descriptors_disturbed(); }
-        } disturbed;
-        end_pass(cmd);
-        make_once(cmd, k, f);
-    }
-    if (!p.rt_refl) return;
-    // (the draw's class)
-    const bool sized = scene_sized(at);
-    if (!f.into_scene) {
-        k.draws.other_target++;
+    if (!p.rt_refl) {   // (not a lit program of the buffer way: nothing is bound or counted for it; bind_set reads the flag only for a program with a set)
         return;
     }
-    const bool blended = (s.color.blend_en & 1u) != 0, dw = at.depth && s.ds.dw, water = pol::is_water(p.key);
-    if (blended) k.draws.blended++;
-    else if (dw) k.draws.opaque_depth_write++;
-    else k.draws.opaque++;
-    if (water) k.draws.water++;
-    if (rt::water_variant(p)) k.draws.water_kind++;
-    // (ours, not #727's: with the path-traced mode on and shown, an opaque lit draw whose pixels the mode lights (it stores guides) stores no request: the mode traces its own specular ray for the smooth surfaces, and the pass was 10.5 ms of a 32 ms frame in the Deku Tree with no water in view; the water, glass and any blended or unguided lit draw still store theirs (reflskip=0 puts every request back))
-    if (path::reflection_skipped(s, p, at)) {
-        k.draws.mode_covered++;
-        return;
-    }
-    // (ours, not #727's: a blended lit draw that is not the water's kind (a character's eye layer, a decal, a particle) keeps the game's own lookup: its colour is an iris or a texture over a face, and the traced reflection of what stands a hand away (the face's own skin) replaced it: Link's eyes were flat skin-coloured ovals in the Deku Tree with the buffer way on, 2026-11-18)
-    if (blended && !water && !rt::water_variant(p)) {
-        k.draws.blended_left++;
-        return;
-    }
-    if (!f.prepared || !sized) return;
-    if (!k.ready) return;
-    if (!k.began) begin_frame(cmd, k, f, now);
-    if (!k.ready || !k.set_real) return;
-    k.draw_scene = true, k.draw_class = pol::class_index(pol::draw_flags(blended, water, dw)), k.draw_inline_offset = f.block_offset;
-    k.draw_extras_slot = k.extras_frame_slot + k.draw_class;
-    if (k.sampling) {   // (a sampled frame: the program has a slot, stored beside each lookup's outcome; its block is the class's with the slot in it)
-        uint32_t slot = 0;
-        for (uint32_t i = 0; i < k.slot_keys.size() && !slot; i++)
-            if (k.slot_keys[i] == p.key) slot = i + 1;
-        if (!slot) {
-            if (k.slot_keys.size() + 1 < pol::kSlots) k.slot_keys.push_back(p.key), slot = static_cast<uint32_t>(k.slot_keys.size());
-            else slot = pol::kSlots - 1;
+    rt_cost::timed(rt_cost::kReflBufAfter, [&] {
+        k.draw_scene = false;
+        const uint64_t now = texture_frame_no();
+        thread_local pol::Draws tally;
+        thread_local uint64_t tally_frame = 0;
+        thread_local std::unordered_map<uint64_t, bool> water_kind_of;   // (the water's kind by program, this frame's: water_variant takes the water's lock)
+        const auto locked_start = [&] {   // (the frame's first lit draw, and the "off" set before the first lit draw is recorded with it: the original's two steps)
+            std::lock_guard lk(k.mu);
+            if (k.frame != now) {
+                k.draws.opaque += tally.opaque, k.draws.opaque_depth_write += tally.opaque_depth_write, k.draws.blended += tally.blended, k.draws.water += tally.water;
+                k.draws.other_target += tally.other_target, k.draws.mode_covered += tally.mode_covered, k.draws.water_kind += tally.water_kind, k.draws.blended_left += tally.blended_left;
+                tally = pol::Draws{};
+                k.frame = now, k.began = false;
+                k.last_draws = k.draws, k.draws = pol::Draws{};
+                free_dead(k);
+                read_counts(k, now);
+            }
+            if (!k.tried) {
+                struct Disturbed {
+                    ~Disturbed() { descriptors_disturbed(); }
+                } disturbed;
+                end_pass(cmd);
+                make_once(cmd, k, f);
+            }
+        };
+        if (tally_frame != now || !k.tried) {
+            rt_cost::timed(rt_cost::kReflBufLocked, locked_start);
+            if (tally_frame != now) water_kind_of.clear();
+            tally_frame = now;
         }
-        k.draw_extras_slot = kSampledBase + slot * pol::kClasses + k.draw_class;
-        Extras e;
-        std::memcpy(&e, k.extras_at + static_cast<size_t>(k.extras_frame_slot + k.draw_class) * kExtrasStride, sizeof e);
-        e.spare[0] = static_cast<float>(slot);
-        std::memcpy(k.extras_at + static_cast<size_t>(k.draw_extras_slot) * kExtrasStride, &e, sizeof e);
-    }
+        // (the draw's class)
+        const bool sized = scene_sized(at);
+        if (!f.into_scene) {
+            tally.other_target++;
+            return;
+        }
+        const bool blended = (s.color.blend_en & 1u) != 0, dw = at.depth && s.ds.dw, water = pol::is_water(p.key);
+        if (blended) tally.blended++;
+        else if (dw) tally.opaque_depth_write++;
+        else tally.opaque++;
+        if (water) tally.water++;
+        bool water_kind;
+        const auto cached = water_kind_of.find(p.key);
+        if (cached != water_kind_of.end()) water_kind = cached->second;
+        else water_kind = rt::water_variant(p) != VK_NULL_HANDLE, water_kind_of.emplace(p.key, water_kind);
+        if (water_kind) tally.water_kind++;
+        // (ours, not #727's: with the path-traced mode on and shown, an opaque lit draw whose pixels the mode lights (it stores guides) stores no request: the mode traces its own specular ray for the smooth surfaces, and the pass
+        // would trace a second, so that draw is left out; the water's kind is not (it has no guides)). Counted
+        if (path::reflection_skipped(s, p, at)) {
+            tally.mode_covered++;
+            return;
+        }
+        // (ours, not #727's: a blended lit draw that is not the water's kind (a character's eye layer, a decal, a particle) keeps the game's own lookup: its colour is an iris or a texture over a face, and the traced reflection of
+        // the surface behind it is wrong there)
+        if (blended && !water && !water_kind) {
+            tally.blended_left++;
+            return;
+        }
+        if (!f.prepared || !sized) return;
+        rt_cost::timed(rt_cost::kReflBufLocked, [&] {   // (the draw stores a request)
+            std::lock_guard lk(k.mu);
+            if (!k.ready) return;
+            if (!k.began) begin_frame(cmd, k, f, now);
+            if (!k.ready || !k.set_real) return;
+            k.draw_scene = true, k.draw_class = pol::class_index(pol::draw_flags(blended, water, dw)), k.draw_inline_offset = f.block_offset;
+            k.draw_extras_slot = k.extras_frame_slot + k.draw_class;
+            if (k.sampling) {   // (a sampled frame: the program has a slot, stored beside each lookup's outcome; its block is the class's with the slot in it)
+                uint32_t slot = 0;
+                const auto known = k.slot_of.find(p.key);   // (a table by key, not a scan of the keys)
+                if (known != k.slot_of.end()) slot = known->second;
+                if (!slot) {
+                    if (k.slot_keys.size() + 1 < pol::kSlots) k.slot_keys.push_back(p.key), slot = static_cast<uint32_t>(k.slot_keys.size()), k.slot_of[p.key] = slot;
+                    else slot = pol::kSlots - 1;
+                }
+                k.draw_extras_slot = kSampledBase + slot * pol::kClasses + k.draw_class;
+                Extras e;
+                std::memcpy(&e, k.extras_at + static_cast<size_t>(k.extras_frame_slot + k.draw_class) * kExtrasStride, sizeof e);
+                e.spare[0] = static_cast<float>(slot);
+                std::memcpy(k.extras_at + static_cast<size_t>(k.draw_extras_slot) * kExtrasStride, &e, sizeof e);
+            }
+        });
+    });
 }
 
 void bind_set(VkCommandBuffer cmd, const Program& p, const DrawTargets&) {

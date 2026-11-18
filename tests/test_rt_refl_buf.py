@@ -174,7 +174,7 @@ def main():
     need("#version 460" in lookup and "#version 460" in count and "#version 460" in trace, "the shaders' version")
 
     # 5. the hooks in #727's file: four places, each marked, where the design says; the other files of #727's are as they were
-    need(refl.count("reflbuf::") == 9 and refl.count("ours, not #727's") >= 5, "vk_rt_refl.cpp: the hooks are few and marked (patch, set layout, bind, the frame's hand-over)")
+    need(refl.count("reflbuf::") == 14 and refl.count("ours, not #727's") >= 5, "vk_rt_refl.cpp: the hooks are few and marked (patch, set layout, bind, the frame's hand-over)")
     need(refl.index("if (reflbuf::wanted()) return reflbuf::patch_fragment(") > refl.index("uint32_t refl_patch_fragment(") and refl.index("if (reflbuf::wanted()) return reflbuf::patch_fragment(") < refl.index("static const bool quads"),
          "vk_rt_refl.cpp: the buffer's patch before the quad-operations test (it needs none)")
     need("reflbuf::set_layout()" in function(refl, "VkDescriptorSetLayout refl_set_layout()") and "reflbuf::bind_set(" in function(refl, "void refl_bind_set("), "the set's layout and bind")

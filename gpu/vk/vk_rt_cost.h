@@ -52,6 +52,10 @@ enum Hook : int {
     kDispatch,      // (mask, gi and reflections after a compute dispatch)
     kPresent,       // (scene_present, mask_present, gi_present: a frame's end)
     kCloth,         // (xfb_cloth_note: the swaying cloth's capture asked of a draw; inside scene_note_draw's time)
+    kReflLock,      // (ours: refl_before_draw's wait for its lock, in the draws that still take it: of kReflBefore)
+    kReflBufAfter,  // (ours: the buffer way's after_draw whole: of kReflBefore)
+    kReflBufLocked, // (ours: the buffer way's after_draw under its lock: the draws that store a request, and a frame's first; of kReflBufAfter)
+    kReflFast,      // (ours: refl_before_draw's lock-free path, the draws after the capture: of kReflBefore)
     kHookCount
 };
 void add(Hook h, int64_t ns);

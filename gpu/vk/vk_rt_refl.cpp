@@ -103,6 +103,7 @@
 #include "shaders/rt_refl_lookup_basic_views_frag_spv.h"
 #include "shaders/rt_refl_lookup_views_frag_spv.h"
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
+#include "vk_rt_cost.h"   // (ours: the finer timers of the draws' hook)
 #include "vk_rt_refl_buf.h"   // (ours, not #727's: the reflection buffer way, RX_VK_RT_REFL_WAY=buffer)
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
@@ -342,6 +343,8 @@ struct State {
     Texture* lit_depth = nullptr;
     uint32_t lit_level = 0, lit_layer = 0, lit_depth_level = 0, lit_depth_layer = 0;
     uint64_t lit_gen = 0;
+    reflbuf::Frame fast_fr;   // (ours: the buffer way's frame as the last locked draw built it, for the draws after the capture: refl_before_draw's lock-free path)
+    uint64_t fast_frame = 0;
     struct Vote { Texture* tex; uint32_t id; int draws; } votes[4]{};
     Light light;                        // (what the game lights the area with, as last read from a lit draw's blocks)
     // the kept picture's camera
@@ -898,8 +901,47 @@ std::string refl_rows_text() {
 void refl_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const DrawArgs&, const DrawTargets& at) {
     if (!refl_on()) return;
     State& k = st();
-    std::lock_guard lk(k.mu);
     const uint64_t now = texture_frame_no();
+    // (ours, not #727's: after the frame's capture a draw needs nothing of the state but its count, its target's vote and the buffer way's hook, and takes no lock. The votes and the count are a thread-local tally the
+    // frame's first draw merges (this hook is the recording thread's own); the buffer way's frame is the one the last locked draw cached. Before the capture, at the fog, with the debug picture on, or with the
+    // frame's first draw: the original, under the lock)
+    thread_local struct Tally {
+        State::Vote votes[4]{};
+        uint32_t lit = 0;
+    } tally;
+    if (k.frame == now && k.ready && k.captured && k.asked && p.key != kFog && !tune().debug && (!reflbuf::wanted() || k.fast_frame == now)) {
+        rt_cost::timed(rt_cost::kReflFast, [&] {
+            const bool lit = p.rt_refl != 0;
+            const bool sized = scene_sized(at);
+            if (sized && lit) {
+                for (State::Vote& v : tally.votes)
+                    if (v.tex == at.color[0] || !v.tex) {
+                        v.tex = at.color[0], v.id = at.color[0]->id, v.draws++;
+                        break;
+                    }
+            }
+            const bool scene = sized && at.color[0] == k.scene && at.color[0]->id == k.scene_id;
+            if (scene && lit) tally.lit++, k.lit_gen = texture_destroy_generation();
+            if (reflbuf::wanted()) {
+                reflbuf::Frame fr = k.fast_fr;
+                fr.into_scene = scene;
+                reflbuf::after_draw(cmd, s, p, at, fr);
+            }
+        });
+        return;
+    }
+    std::unique_lock<std::mutex> lk(k.mu, std::defer_lock);
+    rt_cost::timed(rt_cost::kReflLock, [&] { lk.lock(); });
+    for (State::Vote& tv : tally.votes) {   // (the votes and the count of the draws the fast path took, into the state the original's rules read)
+        if (!tv.tex) continue;
+        for (State::Vote& v : k.votes)
+            if (v.tex == tv.tex || !v.tex) {
+                v.tex = tv.tex, v.id = tv.id, v.draws += tv.draws;
+                break;
+            }
+        tv = {};
+    }
+    k.lit_draws += tally.lit, tally.lit = 0;
     if (k.frame != now) new_frame(k, now);
     if (!k.tried) {   // (the "off" set, before any lit program draws)
         struct Disturbed {
@@ -946,6 +988,8 @@ void refl_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, 
         fr.prepared = k.prepared && k.named.tlas, fr.into_scene = scene, fr.kept = k.kept_frame && now - k.kept_frame <= 2;
         fr.tlas = k.named.tlas, fr.block = k.block, fr.block_offset = k.block_offset, fr.block_range = kBlockStride;
         fr.kept_color = k.color.view, fr.kept_depth = k.depth.view, fr.materials = k.named.materials, fr.alpha_table = k.named.alpha_table, fr.alpha_bits = k.named.alpha_bits;
+        k.fast_fr = fr, k.fast_frame = now;   // (ours: what the lock-free path hands the buffer way for the rest of this frame)
+        lk.unlock();   // (the buffer way takes its own lock, not this one)
         reflbuf::after_draw(cmd, s, p, at, fr);
     }
 }

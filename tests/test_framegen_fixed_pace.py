@@ -449,7 +449,8 @@ def check_sources(source, main_cpp):
     assert "(s.first = fifo_catch_up(j.set->made, j.set->due, slot, left, fifo_refresh, now_ns())))" in take and \
         "s.shown -= s.first, stat.caught += s.first;" in take and "dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR" in take and \
         "present_ahead_wanted(true, j.set->made + 1, dev.swap_spare.load(std::memory_order_relaxed)) &&" in take and \
-        "fifo_refresh = s.line ? s.refresh : 0;" in take, \
+        "fifo_refresh = s.line ? s.refresh : 0;" in take and \
+        "if (!s.auto_timed && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR && on_line(j.set) &&" in take, \
         "take: under FIFO a set whose game frame would be over a refresh late leaves made frames out (fifo_catch_up)"
     assert take.index("s.shown -= s.first") < take.index("s.ahead = present_ahead_wanted("), \
         "take: the frame left out before the set's copies"

@@ -633,8 +633,10 @@ void wait_until_near(int64_t ns) {
 // id (vk_reflex.cpp reflex_present_id), and a thread of the log's own waits for that id (VK_KHR_present_wait, as the
 // presenter thread does under FIFO) and notes when it is shown. The display thread only queues the id, with the swapchain
 // and generation its present went to (a set presented ahead: its PendingPresent's). The thread looks every 0.25 ms with no
-// wait, holding present_image_mu only when it is free (a swapchain is externally synchronized: never beside a present or
-// a remake of the chain, and never in their way), and lat_sc_mu, which fg_latency_swapchain_gone takes before the chain is
+// wait, holding present_image_mu and the presenter thread's dev.presenter_queue_mu only when both are free (a swapchain
+// is externally synchronized: never beside a present call of the display thread or of the presenter thread, which a made
+// frame is handed to (RX_VK_PRESENT_THREAD), nor a remake of the chain, and never in their way; the presenter thread's own
+// present wait, outside its lock, can still meet it), and lat_sc_mu, which fg_latency_swapchain_gone takes before the chain is
 // made again or destroyed. No present wait (VK_KHR_present_wait): no <file>.shown.csv; with NVIDIA Reflex off it has its
 // first line only (no present ids)
 struct LatShown {
@@ -676,7 +678,8 @@ void lat_shown_main(FILE* fl) {
             std::lock_guard g(lat_sc_mu);
             if (s.generation < lat_gone) break;   // (made again since: the swapchain is gone)
             std::unique_lock busy(present_image_mu, std::try_to_lock);
-            if (busy.owns_lock()) r = wait_for_present(dev.device, s.sc, s.id, 0);
+            std::unique_lock handed(dev.presenter_queue_mu, std::defer_lock);
+            if (busy.owns_lock() && handed.try_lock()) r = wait_for_present(dev.device, s.sc, s.id, 0);
         }
         if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) continue;   // (suboptimal: shown too, the chain to be made again)
         LARGE_INTEGER qpc;
@@ -825,7 +828,8 @@ void display_main() {
         // over it, and their copies (fifo_catch_up, fifo_pick). 3x at 165 Hz and 60 a second without it: the game frame 82
         // ms from its hand-over to the screen, against 51 before #1442 (its latency A/B); 6x: 138 ms. left: the set
         // before's frames still to show. Only a set on the timeline, which the swapchain holds whole (present_ahead_wanted):
-        // one shown a frame at a time (7x and 8x under FIFO on an NVIDIA surface) goes out as before, all its frames
+        // one shown a frame at a time (7x and 8x under FIFO on an NVIDIA surface by the renderer's own or FSR 3.1: DLSS
+        // FG runs them at 6x, #1486) goes out as before, all its frames
         if (!s.auto_timed && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR && on_line(j.set) &&
             present_ahead_wanted(true, j.set->made + 1, dev.swap_spare.load(std::memory_order_relaxed)) &&
             (s.first = fifo_catch_up(j.set->made, j.set->due, slot, left, fifo_refresh, now_ns())))

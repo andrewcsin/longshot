@@ -77,7 +77,16 @@ MENU_MODULE(gameplay) {
               .kind = menu::Kind::Toggle,
               .value = &opts.skip_opening,
               .lo = 0, .hi = 1,
-              .preset_exempt = true}, menu::before("bug_report").order(600));
+              .preset_exempt = true}, menu::before("bug_report").order(600))
+        .row({.key = "mirror_mode",
+              .label = "Mirror mode",
+              .help = "Plays the game's world mirrored, left for right, as a mirrored second quest does. The sticks and the mouse "
+                      "turn the same way on screen as before. The HUD, the text, the menus and the movies are not mirrored. "
+                      "Applies at once.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.mirror_mode,
+              .lo = 0, .hi = 1,
+              .preset_exempt = true}, menu::before("bug_report").order(610));
 }
 
 } // namespace mkwvk

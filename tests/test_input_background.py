@@ -69,6 +69,7 @@ def main():
     constants += block(api, "enum { HOS_OPT_HOLD_TOGGLE") + ";\n"
     constants += block(api, "enum { HOS_BIND_PAD") + ";\n"   # (the live input's !bind)
     constants += block(api, "enum { HOS_OPT_WALK_MODE") + ";\n"   # (the Walk key's rows: read_input asks for them)
+    constants += block(api, "enum { HOS_OPT_MIRROR") + ";\n"   # (Mirror mode: npad_states asks hos_mirror_input)
     for name in ("STATE_SIZE", "NPAD_NO1", "ATTR_CONNECTED"):
         matches = re.findall(r"^#define " + name + r"\s+[^\n]+", hid, re.M)
         assert len(matches) == 1, name
@@ -83,6 +84,7 @@ volatile int hos_oot_live_action;
 int hos_oot_flight_shortcut_ready(void) { CHECK(!"unexpected cheat readiness query"); return 0; }
 void rx_option_set(int id, int value) { (void)id; (void)value; CHECK(!"unexpected cheat option change"); }
 void hos_oot_autoload_input(void) {}
+int hos_oot_player_seen(void) { return 0; }   /* (Mirror mode's "Link plays": tests/test_mirror_mode.py has its cases) */
 """
     # (the host's own stick, for the game's menus' mouse (host/oot_menu.c): none here; the player's input time it hides
     # the mouse by: not looked at. Its presses, hos_hid_tap and host_taps, are production's, below)
@@ -104,6 +106,7 @@ static void player_used(void) {}
         block(hid, "static int walk_held("), block(hid, "enum { WALK_SPEED_DEFAULT") + ";",
         block(hid, "static int walk_percent("), block(hid, "static void move_keys_stick("),
         block(hid, "static int flight_jump_shortcut("), read, block(hid, "static uint64_t stick_buttons("),
+        block(hid, "int hos_mirror_input(void) {"), block(hid, "static int32_t mirror_axis(int32_t v) {"),
         block(hid, "static void npad_states(")))
     glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
     actual += "\n" + "\n".join(block(glue, "uint64_t " + name + "(")

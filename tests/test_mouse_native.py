@@ -59,6 +59,7 @@ static int captured = 1, menu_invert, menu_invert_x, menu_native = 1;
 int rx_option(int id, int otherwise) {
     return id == 8 ? menu_invert : id == 61 ? menu_invert_x : id == 6 ? menu_native : otherwise;
 }
+int hos_mirror_input(void) { return 0; }   /* (host/nn_hid.c, Mirror mode: off here; tests/test_mirror_mode.py has it on) */
 int hos_mouse_take(int32_t *dx, int32_t *dy) { *dx = move_x, *dy = move_y; move_x = move_y = 0; return captured; }
 void hos_mouse_give_back(int32_t dx, int32_t dy) { move_x += dx, move_y += dy; }
 int hos_mouse_native(void);

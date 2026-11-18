@@ -84,6 +84,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "motion_sensitivity_x": "&opts.gyro_sens_x",
     "motion_sensitivity_y": "&opts.gyro_sens_y",
     "mouse_camera": "&opts.mouse_native",
+    "mirror_mode": "&opts.mirror_mode",
     "mouse_sensitivity": "&opts.mouse_sens",
     "mute_in_background": "&opts.mute_background",
     "nfc_tag": "&nfc_choice",

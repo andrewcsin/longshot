@@ -83,7 +83,8 @@ static int invert_y(void) {
 static int invert_x(void) {
     static int env = -1;
     if (env < 0) env = env_on("HOS_MOUSE_INVERT_X");
-    return env || rx_option(61, 0);   /* (the menu's Invert mouse horizontal, HOS_OPT_MOUSE_INVERT_X) */
+    int hos_mirror_input(void);   /* (host/nn_hid.c: Mirror mode, while Link plays: the world's left and right swapped) */
+    return (env || rx_option(61, 0)) != hos_mirror_input();   /* (the menu's Invert mouse horizontal, HOS_OPT_MOUSE_INVERT_X) */
 }
 
 /* a camera's angles as the game keeps them: limits in order within +-90, angles finite */

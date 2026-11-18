@@ -1155,6 +1155,16 @@ static uint64_t stick_buttons(const int32_t stick[4]) {
 }
 
 /* GetNpadStates(State* out, int count, unsigned int const& npadId): the latest state first */
+/* (longshot) Mirror mode (the Insert menu's Gameplay row, HOS_OPT_MIRROR; gpu/vk/vk_mirror.cpp mirrors the world): while
+   Link plays (his update ran in the last quarter second: not on the title, a pause menu, the item wheel or a load) and the
+   Insert menu is closed, left and right are swapped, so a push to the screen's left still goes left. host/mouse_native.c
+   asks too, for the mouse camera, which turns the camera's own angles. */
+int hos_mirror_input(void) {
+    int hos_oot_player_seen(void);   /* (host/hos_main.c) */
+    return rx_option(HOS_OPT_MIRROR, 0) == 1 && !rx_option(1, 0) && hos_oot_player_seen();
+}
+static int32_t mirror_axis(int32_t v) { return v == INT32_MIN ? INT32_MAX : -v; }
+
 static void npad_states(Ctx *c) {
     uint64_t out = ARG(0);
     /* (longshot) at most the 16 states a console keeps, all in guest memory: a count from the game's arguments wrote
@@ -1190,6 +1200,7 @@ static void npad_states(Ctx *c) {
     if (connected) {
         read_input(&buttons, &taps, stick);
         hos_hid_buttons = buttons;   /* (cheats.c: the cheats' button conditions) */
+        if (hos_mirror_input()) stick[0] = mirror_axis(stick[0]), stick[2] = mirror_axis(stick[2]);   /* (Mirror mode) */
         uint64_t axes = 0;
         uint64_t flight = 0;
         int height = 0;

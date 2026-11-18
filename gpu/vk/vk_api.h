@@ -97,6 +97,11 @@ enum { HOS_OPT_VIBRATION_STATUS = 64 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
+/* (HOS_OPT_MIRROR, 75: Gameplay's Mirror mode, 1 on: the world mirrored left to right (gpu/vk/vk_mirror.cpp, the picture
+   flipped before the HUD), and so that left stays left on screen, the sticks' and the mouse camera's left and right
+   swapped while Link plays (host/nn_hid.c, host/mouse_native.c). The existing option callback: no new member. 72 to 74 are
+   New Game+'s, in an open pull request.) */
+enum { HOS_OPT_MIRROR = 75 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

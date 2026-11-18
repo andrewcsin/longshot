@@ -1,0 +1,267 @@
+# Instruction forms that fail tests/test_insn_free.py on main (drawn, not the game's): one a line.
+# Most are forms the translator leaves unhandled (halted 7), which the game does not use. The signed
+# LSE min/max forms (ldsmax*, ldsmin*, stsmax*, stsmin*) are Unicorn's: version 2.1.4 compares them
+# unsigned (memory -1, register 1: its LDSMAX writes -1), where nx2/insn.py's C is right.
+bcax (1)
+csinv
+eor3 (1)
+fabd (5)
+fabd (6)
+facge (5)
+facge (6)
+facgt
+facgt (5)
+facgt (6)
+fadd
+fadd (5)
+fadd (6)
+faddp (5)
+faddp (6)
+fcadd (10)
+fcadd (12)
+fcadd (5)
+fcadd (6)
+fcadd (9)
+fcmeq (5)
+fcmeq (6)
+fcmge (5)
+fcmge (6)
+fcmgt
+fcmgt (5)
+fcmgt (6)
+fcmla (10)
+fcmla (12)
+fcmla (5)
+fcmla (5,8)
+fcmla (6)
+fcmla (6,8)
+fcmla (9)
+fcmla (9,11)
+fcmlt (6)
+fcvtas (6)
+fcvtau
+fcvtau (6)
+fcvtms
+fcvtmu
+fcvtns
+fcvtps
+fcvtps (6)
+fcvtpu
+fcvtpu (5)
+fcvtpu (6)
+fcvtzs
+fcvtzs (5)
+fcvtzs (6)
+fcvtzu (5)
+fdiv
+fdiv (5)
+fdiv (6)
+fjcvtzs
+fmadd
+fmax (5)
+fmax (6)
+fmaxnm
+fmaxnm (5)
+fmaxnm (6)
+fmaxnmp (5)
+fmaxnmp (6)
+fmaxp (5)
+fmaxp (6)
+fmin
+fmin (5)
+fmin (6)
+fminnm (5)
+fminnm (6)
+fminnmp (5)
+fminnmp (6)
+fminnmp (7)
+fminnmv (5)
+fminp (5)
+fminp (6)
+fmla (5)
+fmla (5,8)
+fmla (6)
+fmla (6,8)
+fmla (8)
+fmlal (6,8,9)
+fmlal (6,9)
+fmlal (7,10)
+fmlal (7,8,10)
+fmlal2 (6,8,9)
+fmlal2 (6,9)
+fmlal2 (7,8,10)
+fmls (5)
+fmls (5,8)
+fmls (6)
+fmls (6,8)
+fmls (8)
+fmlsl (6,8,9)
+fmlsl (7,10)
+fmlsl (7,8,10)
+fmlsl2 (6,8,9)
+fmlsl2 (6,9)
+fmlsl2 (7,10)
+fmlsl2 (7,8,10)
+fmov (5)
+fmov (6)
+fmsub
+fmul (5)
+fmul (5,8)
+fmul (6)
+fmul (6,8)
+fmul (8)
+fmulx
+fmulx (10)
+fmulx (10,11)
+fmulx (11)
+fmulx (12)
+fmulx (5)
+fmulx (5,8)
+fmulx (6)
+fmulx (6,8)
+fmulx (8)
+fmulx (9)
+fmulx (9,11)
+fnmul
+frecpe
+frecps
+frecps (5)
+frecps (6)
+frinti
+frsqrte (6)
+frsqrts (5)
+frsqrts (6)
+fsqrt
+fsub (5)
+fsub (6)
+ldapur
+ldapurb
+ldapurh
+ldapursb
+ldapursh
+ldapursw
+ldnp
+ldraa
+ldrab
+ldsmax
+ldsmaxa
+ldsmaxab
+ldsmaxah
+ldsmaxalb
+ldsmaxalh
+ldsmaxb
+ldsmaxh
+ldsmaxl
+ldsmaxlb
+ldsmaxlh
+ldsmin
+ldsminab
+ldsminah
+ldsminalb
+ldsminalh
+ldsminb
+ldsminh
+ldsminlb
+ldsminlh
+ldtr
+ldtrb
+ldtrh
+ldtrsb
+ldtrsh
+ldtrsw
+pmul (1)
+pmul (2)
+pmull2 (1,5)
+rax1 (12)
+rmif
+scvtf
+scvtf (5)
+scvtf (6)
+sha512h (12)
+sha512h2 (12)
+sha512su1 (12)
+sm3partw1 (9)
+sm3partw2 (9)
+sm3ss1 (9)
+sm3tt1a (9,11)
+sm3tt1b (9,11)
+sm3tt2a (9,11)
+sm3tt2b (9,11)
+sm4ekey (9)
+sqdmlal
+sqdmlal (11)
+sqdmlal (8)
+sqdmlsl
+sqdmlsl (10,11,12)
+sqdmlsl (10,12)
+sqdmlsl (11)
+sqdmlsl (6,8,9)
+sqdmlsl (6,9)
+sqdmlsl (8)
+sqdmlsl2 (5,8,9)
+sqdmlsl2 (5,9)
+sqdmlsl2 (9,11,12)
+sqdmlsl2 (9,12)
+sqdmull
+sqdmull (10,11,12)
+sqdmull (10,12)
+sqdmull (11)
+sqdmull (6,8,9)
+sqdmull (6,9)
+sqdmull (8)
+sqdmull2 (5,8,9)
+sqdmull2 (5,9)
+sqdmull2 (9,11,12)
+sqdmull2 (9,12)
+sqrdmlah
+sqrdmlah (10)
+sqrdmlah (10,11)
+sqrdmlah (11)
+sqrdmlah (5)
+sqrdmlah (5,8)
+sqrdmlah (6)
+sqrdmlah (6,8)
+sqrdmlah (8)
+sqrdmlah (9)
+sqrdmlah (9,11)
+sqrdmlsh
+sqrdmlsh (10)
+sqrdmlsh (10,11)
+sqrdmlsh (11)
+sqrdmlsh (5)
+sqrdmlsh (5,8)
+sqrdmlsh (6)
+sqrdmlsh (6,8)
+sqrdmlsh (8)
+sqrdmlsh (9)
+sqrdmlsh (9,11)
+sqshl
+sqshlu
+stlur
+stlurb
+stlurh
+stlxr
+stlxrb
+stlxrh
+stnp
+stsmax
+stsmaxb
+stsmaxh
+stsmaxl
+stsminb
+stsminlb
+sttr
+sttrb
+sttrh
+stxr
+stxrb
+stxrh
+ucvtf
+ucvtf (5)
+ucvtf (6)
+uqshl
+uqshl (10)
+uqshl (12)
+uqshl (9)
+usqadd
+xar (12)

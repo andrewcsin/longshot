@@ -20,6 +20,9 @@
 #include <cmath>
 
 #include "vk_framegen.h"
+#ifdef TRACY_ENABLE
+#include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
+#endif
 #include "vk_antilag.h"   // (AMD Anti-Lag 2: which game frame a set shows, antilag_frame / antilag_present_frame)
 #include "vk_dlss.h"   // (NVIDIA DLSS Frame Generation through NGX: dlss_fg_frames)
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
@@ -58,6 +61,7 @@
 namespace mkwvk {
 int display_refresh_mhz();   // (vk_main.cpp: the window's display, mHz; outside the unnamed namespace, where it is defined)
 extern std::atomic<uint32_t> present_kind;   // (vk_replay.cpp: the frame log's)
+extern std::mutex present_image_mu;   // (vk_replay.cpp: one present, or remake of the chain from it, at a time)
 namespace {
 
 constexpr int kMaxMult = 8;   // (up to 8x: players asked; the made frames are allocated for the multiplier chosen only)
@@ -73,8 +77,8 @@ struct OutSet {
     bool busy = false;
     // (Auto: frame[0..shown) each at its own time, due[k] (steady clock), game[k] the game's own frame; shown < 0: the
     // fixed multipliers' frames, made + 1 of them. A fixed multiplier's set with made frames has its times on the game's
-    // own timeline too, by_time (framegen_record, fixed_dues); display_main shows it at them where the swapchain does
-    // not wait for a refresh (fixed_on_timeline), else as before)
+    // own timeline too, by_time (framegen_record, fixed_dues); display_main shows it at them (fixed_on_timeline; under
+    // FIFO one a refresh at most, fifo_slot))
     int shown = -1;
     int64_t due[kMaxMult] = {};
     bool game[kMaxMult] = {};
@@ -157,8 +161,9 @@ int auto_cap() {
     const int hz = (display_refresh_mhz() + 500) / 1000;
     return std::clamp(hz > 0 ? (hz + 29) / 30 : 2, 2, 4);
 }
-int multiplier() {   // (the Insert menu; 1 Auto (its most); the game's frames alone at 0)
-    return opts.framegen == 1 ? auto_cap() : std::clamp(opts.framegen, 1, kMaxMult);
+int multiplier() {   // (the Insert menu's, as it runs: framegen_now; 1 Auto (its most); the game's frames alone at 0)
+    const int framegen = framegen_now();
+    return framegen == 1 ? auto_cap() : std::clamp(framegen, 1, kMaxMult);
 }
 /// Auto: the display's refreshes in the game frame's interval (last, now], next the first not given a frame yet (moved
 /// past them). Each one's place between the two game frames in t (1: this one) and its time in at; most of them at the
@@ -200,7 +205,7 @@ void fixed_dues(int64_t last, int64_t now, int made, int64_t delay, int64_t* due
 /// one), and its game frame that much later, where the next set's first one follows
 int64_t pace_lead(int64_t frame, int made) { return made > 0 ? frame * made / (made + 1) : 0; }
 
-// doc: docs/design.md#13-frame-generations-presents-at-v-sync-off-as-rules (rule 3: the GPU's delay from sets taken as they came)
+// doc: docs/design.md#13-frame-generations-presents-as-rules (rule 3: the GPU's delay from sets taken as they came)
 /// (longshot) The GPU's delay that a fixed multiplier's sets are shown at past their lead (fg.late_ns), from what the last
 /// set needed: its own delay (extra_ns) and how late (negative: early) its first frame could be shown against its time,
 /// and a millisecond to spare. The set's frames are done with the game frame's GPU work, so shown at times that did not
@@ -213,13 +218,62 @@ int64_t pace_delay(int64_t extra, int64_t need, int64_t frame) {
     return std::clamp<int64_t>(extra, 0, frame);
 }
 
-// doc: docs/design.md#13-frame-generations-presents-at-v-sync-off-as-rules (rule 2: sets on the game's timeline at V-Sync Off)
-/// (longshot) Whether display_main shows a fixed multiplier's set at its times on the game's timeline (by_time): where the
-/// swapchain does not wait for a refresh (immediate: V-Sync Off; mailbox), whatever Frame pacing says. There, shown as
-/// they came, a set's frames went out within a millisecond, the made frames hardly on the screen, and DLSS Frame Gen 3x
-/// at V-Sync Off looked like the game's own frame rate (RTX 5090, 165 Hz with G-Sync). FIFO (V-Sync On, and Auto with
-/// DLSS Frame Gen) shows one a refresh and keeps them as before. RX_VK_FG_TIMELINE=0 (env_off): never, as before
-bool fixed_on_timeline(bool by_time, bool fifo, bool env_off) { return by_time && !fifo && !env_off; }
+// doc: docs/design.md#13-frame-generations-presents-as-rules (rule 2: sets on the game's timeline, any mode)
+/// (longshot) Whether display_main shows a fixed multiplier's set at its times on the game's timeline (by_time): whatever
+/// Frame pacing says and whatever the swapchain's mode. Where it does not wait for a refresh (immediate: V-Sync Off;
+/// mailbox), shown as they came, a set's frames went out within a millisecond, the made frames hardly on the screen, and
+/// DLSS Frame Gen 3x at V-Sync Off looked like the game's own frame rate (RTX 5090, 165 Hz with G-Sync). Under FIFO (V-Sync
+/// On, and Auto with DLSS Frame Gen) a VRR display shows each present when it comes, one a refresh at most: shown as they
+/// came, a set's frames were a refresh apart and its last one stayed until the next set came (3x at 60 fps on a 240 Hz
+/// G-Sync display: 4.2, 4.2 and 8.3 ms), and with Frame pacing On a set that came late went out at once and the frames
+/// after it a step apart from there (RTX 5070 Ti: 3x uneven, Auto even). RX_VK_FG_TIMELINE=0 (env_off): never, as before
+bool fixed_on_timeline(bool by_time, bool env_off) { return by_time && !env_off; }
+
+/// (longshot) Under FIFO, when a frame of a set on the game's timeline is presented: at its due time, but not sooner than a
+/// refresh (refresh; 0: not known) after the time the frame before was given (slot; 0: none yet). The screen shows one a
+/// refresh at most, and frames presented sooner (the game's rate times the multiplier at or past the display's; a set's
+/// frames due together after it came late) waited in the swapchain, the next set's copies waiting for its images. The
+/// times a refresh apart from the last one given, as Auto's slots, not from when the thread presented it: a wake up to a
+/// millisecond late is not added to every frame (display_main makes a present later than that the next one's slot). A
+/// slot past by more than half a refresh (the thread held up) gives now: the frame goes at once, as display_main does with
+/// any time already past
+int64_t fifo_slot(int64_t due, int64_t slot, int64_t refresh, int64_t now) {
+    if (slot <= 0 || refresh <= 0) return due;
+    const int64_t next = slot + refresh;
+    return std::max(due, next < now - refresh / 2 ? now : next);
+}
+
+/// (longshot) The set's frame shown k-th (0-based) when `shown` of its `frames` are shown: the frames at the even steps
+/// k + 1 of shown across the set, rounded, so the frames left out are spread over it and the picture moves in even steps
+/// (6x with 3 shown: the 2nd, 4th and 6th; left out at the front the picture moved 4/6, 1/6 and 1/6 of a game frame). The
+/// last is always the set's last frame, the game's; all shown: frame k
+int fifo_pick(int frames, int shown, int k) {
+    return ((k + 1) * frames * 2 + shown) / (2 * shown) - 1;
+}
+
+// doc: docs/design.md#13-frame-generations-presents-as-rules (rule 6: under FIFO the made frames do not queue)
+/// (longshot) FIFO's catch-up (display_main's take): how many made frames a fixed multiplier's set on the game's timeline
+/// leaves out, spread over it (fifo_pick). The frames shown go a refresh apart at the least (fifo_slot), the first a
+/// refresh after each of the set before's frames still to show (left, the first of them at slot; 0: all shown, slot the
+/// last one's): the most kept so that the set's game frame, its last (due[made]), is shown no more than a refresh after
+/// its own time. None while the game's frames times the multiplier stay under the refresh; past it as many as the
+/// refresh has no room for (3x at 60 game frames a second on 165 Hz: one every few sets), unless something holds the
+/// game back (RX_VK_FG_FIFO_CAP: vk_reflex.cpp fifo_min_interval_us). At most made - 1: a made frame and the game's
+/// stay, as one frame alone is not presented ahead and would leave the timeline (present_ahead_wanted); so 2x (one made
+/// frame) keeps it. No slot or refresh yet: 0. Without it the frames queue: 6x at 165 Hz held the game to 27.5 frames a
+/// second and showed each game frame 138 ms after its hand-over
+int fifo_catch_up(int made, const int64_t* due, int64_t slot, int left, int64_t refresh, int64_t now) {
+    if (made < 2 || slot <= 0 || refresh <= 0) return 0;
+    int64_t next = slot + std::max(left, 1) * refresh;
+    if (next < now - refresh / 2) next = now;   // (as fifo_slot: a line fallen behind starts again from now)
+    for (int shown = made + 1; shown > 2; shown--) {
+        // (the frames picked, each at its slot as fifo_slot gives them: the first at next or its own time)
+        int64_t at = std::max(due[fifo_pick(made + 1, shown, 0)], next);
+        for (int k = 1; k < shown; k++) at = std::max(due[fifo_pick(made + 1, shown, k)], at + refresh);
+        if (at - due[made] <= refresh) return made + 1 - shown;
+    }
+    return made - 1;
+}
 
 void drop_pipe(Pipe& p) {
     if (p.pipe) vkDestroyPipeline(dev.device, p.pipe, nullptr);
@@ -572,7 +626,102 @@ void wait_until_near(int64_t ns) {
     std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
 }
 
-// doc: docs/design.md#13-frame-generations-presents-at-v-sync-off-as-rules (rule 4: the spare images a set presented ahead holds)
+// (longshot) RX_VK_FG_LATENCY_LOG=<file>: one CSV line for each present of the display thread, its times on the PC's
+// performance counter (QueryPerformanceCounter, the clock of PresentMon's --qpc_time): its set's game frame handed over
+// (framegen_record, the set's `at`), the present called and returned, and whether it shows the game's frame. A present's
+// call and return hold PresentMon's start of that present, so its row gives the game frame's time from its hand-over to the
+// screen; PresentMon's own latency starts at the display thread's present before, after the set's wait for its time.
+// Under FIFO that join fails: NVIDIA's driver starts each present 0.5 to 100 ms after the call, on a thread of its own, so
+// <file>.shown.csv has each game frame's time on screen as the driver tells it: its present carries NVIDIA Reflex's present
+// id (vk_reflex.cpp reflex_present_id), and a thread of the log's own waits for that id (VK_KHR_present_wait, as the
+// presenter thread does under FIFO) and notes when it is shown. The display thread only queues the id, with the swapchain
+// and generation its present went to (a set presented ahead: its PendingPresent's). The thread looks every 0.25 ms with no
+// wait, holding present_image_mu and the presenter thread's dev.presenter_queue_mu only when both are free (a swapchain
+// is externally synchronized: never beside a present call of the display thread or of the presenter thread, which a made
+// frame is handed to (RX_VK_PRESENT_THREAD), nor a remake of the chain, and never in their way; the presenter thread's own
+// present wait, outside its lock, can still meet it), and lat_sc_mu, which fg_latency_swapchain_gone takes before the chain is
+// made again or destroyed. No present wait (VK_KHR_present_wait): no <file>.shown.csv; with NVIDIA Reflex off it has its
+// first line only (no present ids)
+struct LatShown {
+    VkSwapchainKHR sc;
+    uint64_t generation, id;
+    int64_t at, called;
+};
+std::mutex lat_q_mu, lat_sc_mu;
+std::condition_variable lat_cv;
+std::deque<LatShown> lat_q;   // (lat_q_mu)
+uint64_t lat_gone = 0;        // (lat_sc_mu: the swapchains of the generations under it are gone)
+std::atomic<bool> lat_waits{false};
+
+void lat_shown_main(FILE* fl) {
+    SetThreadDescription(GetCurrentThread(), L"mkw_vk latency log");
+    const auto wait_for_present = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(dev.device, "vkWaitForPresentKHR");
+    // (a timer of its own: wait_until_near's is the display thread's)
+    const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    const auto nap = [&] {
+        LARGE_INTEGER d;
+        d.QuadPart = -2500;   // (0.25 ms, 100 ns units)
+        if (timer && SetWaitableTimerEx(timer, &d, 0, nullptr, nullptr, nullptr, 0)) WaitForSingleObject(timer, INFINITE);
+        else std::this_thread::sleep_for(std::chrono::microseconds(250));
+    };
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    std::fputs("present_id,handed_qpc,call_qpc,shown_qpc\n", fl);
+    for (uint64_t lines = 1;;) {
+        LatShown s;
+        {
+            std::unique_lock lk(lat_q_mu);
+            lat_cv.wait(lk, [] { return !lat_q.empty(); });
+            s = lat_q.front();
+            lat_q.pop_front();
+        }
+        VkResult r = VK_TIMEOUT;
+        for (int step = 0; step < 800 && r == VK_TIMEOUT; step++) {   // (200 ms at most)
+            if (step) nap();
+            std::lock_guard g(lat_sc_mu);
+            if (s.generation < lat_gone) break;   // (made again since: the swapchain is gone)
+            std::unique_lock busy(present_image_mu, std::try_to_lock);
+            std::unique_lock handed(dev.presenter_queue_mu, std::defer_lock);
+            if (busy.owns_lock() && handed.try_lock()) r = wait_for_present(dev.device, s.sc, s.id, 0);
+        }
+        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) continue;   // (suboptimal: shown too, the chain to be made again)
+        LARGE_INTEGER qpc;
+        QueryPerformanceCounter(&qpc);
+        const int64_t now = now_ns();
+        const auto ticks = [&](int64_t ns) { return qpc.QuadPart - (long long)((double)(now - ns) * freq.QuadPart / 1e9); };
+        std::fprintf(fl, "%llu,%lld,%lld,%lld\n", (unsigned long long)s.id, (long long)ticks(s.at), (long long)ticks(s.called),
+                     (long long)qpc.QuadPart);
+        if (++lines % 64 == 0) std::fflush(fl);
+    }
+}
+
+void fg_latency_note(int64_t at, int64_t called, bool game, uint64_t present_id, VkSwapchainKHR sc, uint64_t generation) {
+    static FILE* fl = getenv("RX_VK_FG_LATENCY_LOG") ? std::fopen(getenv("RX_VK_FG_LATENCY_LOG"), "w") : nullptr;
+    static uint64_t lines;
+    if (!fl) return;
+    if (!lines && dev.present_wait) {
+        const std::string shown = std::string(getenv("RX_VK_FG_LATENCY_LOG")) + ".shown.csv";
+        if (FILE* fs = std::fopen(shown.c_str(), "w")) {
+            lat_waits.store(true);
+            std::thread(lat_shown_main, fs).detach();
+        }
+    }
+    LARGE_INTEGER freq, qpc;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&qpc);
+    const int64_t now = now_ns();
+    const auto ticks = [&](int64_t ns) { return qpc.QuadPart - (long long)((double)(now - ns) * freq.QuadPart / 1e9); };
+    if (!lines) std::fputs("game,handed_qpc,call_qpc,return_qpc\n", fl);
+    std::fprintf(fl, "%d,%lld,%lld,%lld\n", game ? 1 : 0, (long long)ticks(at), (long long)ticks(called), (long long)qpc.QuadPart);
+    if (++lines % 64 == 0) std::fflush(fl);
+    if (game && present_id && sc && lat_waits.load(std::memory_order_relaxed)) {
+        std::lock_guard g(lat_q_mu);
+        if (lat_q.size() < 256) lat_q.push_back({sc, generation, present_id, at, called});
+        lat_cv.notify_one();
+    }
+}
+
+// doc: docs/design.md#13-frame-generations-presents-as-rules (rule 4: the spare images a set presented ahead holds)
 /// Present ahead (display_main): a set's copies go to the GPU together, ahead of their presents, which holds as many
 /// swapchain images acquired at once as the set has frames, so only where the swapchain has that many to spare (an acquire
 /// past them has to time out, the Vulkan spec); a set it cannot hold is shown one frame at a time. pace: Frame pacing On,
@@ -586,13 +735,20 @@ static bool present_ahead_wanted(bool pace, int shown, uint32_t spare) {
 
 void display_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk display");
+#ifdef TRACY_ENABLE
+    HT_THREAD_NAME("mkw_vk display");
+#endif
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     int64_t interval = 16666667, last_at = 0;
     // (by_time: sets on the game's timeline; early: those of them taken while the set before was shown; waited: those whose
     // copies did not go to the GPU as they came; ready: the others, ready_ns their first copies' ends past their game frames,
-    // summed)
-    struct { int on_time, late, skipped; int64_t since; int by_time, early, waited, ready; int64_t ready_ns; } stat{};
-    int64_t next_show = 0, shown_at = 0;
+    // summed; slotted: their frames held back under FIFO to a refresh after the one before, fifo_slot; caught: made frames
+    // left out by FIFO's catch-up, fifo_catch_up; games, game_ns: the sets' game frames presented and their time from the
+    // game's handing over (framegen_record) to their present call, summed)
+    struct { int on_time, late, skipped; int64_t since; int by_time, early, waited, ready; int64_t ready_ns; int slotted, caught,
+             games; int64_t game_ns; } stat{};
+    int64_t next_show = 0, shown_at = 0, slot = 0;   // (slot: the time the last frame was given, for fifo_slot)
+    int64_t fifo_refresh = 0;   // (the last set on the line's refresh, ns: take's catch-up under FIFO)
     int hist[7] = {};   // (<2 ms apart: two presents the screen hardly tells apart)
     static const char* timeline_env = getenv("RX_VK_FG_TIMELINE");
     const bool timeline_off = timeline_env && env_value_off(timeline_env);
@@ -603,26 +759,27 @@ void display_main() {
         Job j{};
         bool auto_timed = false, line = false, timed = false, ahead = false, early = false, as_came = false;
         int shown = 0, copied = 0;
+        int first = 0;   // (made frames left out, spread over the set: FIFO's catch-up, take; frame k shown is fifo_pick's)
         int64_t step = 0, ready_at = 0;
+        int64_t refresh = 0;   // (on the game's timeline: the display's refresh, ns, for fifo_slot; 0 not known)
         PendingPresent pending[kMaxMult];
     };
     Taken taken[2];   // (the set being shown, and the next one, taken early: take_early)
     int held = 0;
-    // A fixed multiplier's set at its times on the game's timeline (by_time), where the swapchain does not wait for a
-    // refresh: fixed_on_timeline. Its game[] marks its game frame, as Auto's
-    const auto on_line = [&](const OutSet* set) {
-        return set->shown < 0 && fixed_on_timeline(set->by_time, dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR, timeline_off);
-    };
+    // A fixed multiplier's set at its times on the game's timeline (by_time): fixed_on_timeline. Its game[] marks its
+    // game frame, as Auto's
+    const auto on_line = [&](const OutSet* set) { return set->shown < 0 && fixed_on_timeline(set->by_time, timeline_off); };
     // Frame k of a set presented ahead: its copy into the window to the GPU now, its present at its time (present_commit)
     const auto copy = [&](Taken& s, int k) {
         const Job& j = s.j;
         const bool timed = s.timed;
-        present_kind.store(timed ? (j.set->game[k] ? 0 : 1) : k < j.set->made ? 1 : 0);
-        reflex_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->reflex_id : 0;
-        antilag_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->antilag_id : 0;
+        const int f = s.first ? fifo_pick(j.set->made + 1, s.shown, k) : k;   // (the set's frame: the catch-up's picks)
+        present_kind.store(timed ? (j.set->game[f] ? 0 : 1) : f < j.set->made ? 1 : 0);
+        reflex_present_frame = (timed ? j.set->game[f] : f == j.set->made) ? j.set->reflex_id : 0;
+        antilag_present_frame = (timed ? j.set->game[f] : f == j.set->made) ? j.set->antilag_id : 0;
         present_defer_into = &s.pending[k];
         const int64_t t0 = now_ns();
-        present_image(j.set->frame[k].image, fg.w, fg.h, nullptr, j.set->frame[k].view);
+        present_image(j.set->frame[f].image, fg.w, fg.h, nullptr, j.set->frame[f].view);
         present_defer_into = nullptr;
         // (as it came: taken within 3 ms of its coming, and its first copy not held in present_image over 3 ms, waiting for a
         // frame slot, a swapchain image or a new swapchain: the review, 2026-11-17. A wait there grows with the delay; the
@@ -637,7 +794,7 @@ void display_main() {
         for (const int n = std::min(s.shown, room); s.copied < n; s.copied++) copy(s, s.copied);
     };
     // The set taken: its stats, how it is shown, and, presented ahead, its copies to the GPU for `room` of its frames
-    const auto take = [&](Taken& s, const Job& j, int room) {
+    const auto take = [&](Taken& s, const Job& j, int room, int left) {
         s = Taken{};
         s.j = j;
         if (last_at) {
@@ -647,18 +804,24 @@ void display_main() {
         last_at = j.at;
         if (!stat.since) stat.since = j.at;
         if (j.at - stat.since > 5000000000LL) {
+            // (the game frame's latency here: from its handing over to its present call, the same with RX_VK_FG_TIMELINE=0, so
+            // one build gives both sides. A present call, not the screen: under FIFO a present can still wait in the swapchain's
+            // queue, which main's path fills more, so this reads main's side low, never the timeline's high)
             logf("vk: frame interpolation: %d frames shown on time, %d late (over 2 ms); shown apart: <2 ms %d, 2-7 %d, 7-9 %d, "
-                 "9-12 %d, 12-17 %d, 17-25 %d, over 25 %d", stat.on_time, stat.late, hist[0], hist[1], hist[2], hist[3], hist[4],
-                 hist[5], hist[6]);
+                 "9-12 %d, 12-17 %d, 17-25 %d, over 25 %d; the game's frames presented %.1f ms after the game handed them over",
+                 stat.on_time, stat.late, hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6],
+                 stat.games ? stat.game_ns / 1e6 / stat.games : 0.0);
             if (stat.by_time)
-                logf("vk: frame interpolation: %d sets on the game's timeline (the swapchain does not wait for a refresh), "
-                     "%d taken early, %d with copies later than they came (left out of the GPU's delay); first copies "
-                     "done %.1f ms after their game frame (seen within 2 ms), %.1f ms past their lead for the GPU "
+                logf("vk: frame interpolation: %d sets on the game's timeline, %d taken early, %d with copies later than "
+                     "they came (left out of the GPU's delay), %d frames held to a refresh after the one before (FIFO), %d made "
+                     "frames left out to catch up (FIFO); first "
+                     "copies done %.1f ms after their game frame (seen within 2 ms), %.1f ms past their lead for the GPU "
                      "(RX_VK_FG_TIMELINE=0: off)",
-                     stat.by_time, stat.early, stat.waited, stat.ready ? stat.ready_ns / 1e6 / stat.ready : 0.0,
+                     stat.by_time, stat.early, stat.waited, stat.slotted, stat.caught,
+                     stat.ready ? stat.ready_ns / 1e6 / stat.ready : 0.0,
                      fg.late_ns.load(std::memory_order_relaxed) / 1e6);
             memset(hist, 0, sizeof hist);
-            stat = {0, 0, 0, j.at, 0, 0, 0, 0, 0};
+            stat = {0, 0, 0, j.at, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         }
         // (longshot) The pacer. The game hands over frames 12 to 28 ms apart around a mean of 19, and shown as they came that
         // was the stutter, whatever the frame rate. Every frame now has its place on an even line, the recent frame time
@@ -667,6 +830,16 @@ void display_main() {
         const bool pace = opts.pace != 0;
         s.auto_timed = j.set->shown >= 0;   // (Auto: each frame at its own refresh's time)
         s.shown = s.auto_timed ? j.set->shown : j.set->made + 1;
+        // (longshot) FIFO's catch-up: a set whose game frame would come over a refresh late leaves made frames out, spread
+        // over it, and their copies (fifo_catch_up, fifo_pick). 3x at 165 Hz and 60 a second without it: the game frame 82
+        // ms from its hand-over to the screen, against 51 before #1442 (its latency A/B); 6x: 138 ms. left: the set
+        // before's frames still to show. Only a set on the timeline, which the swapchain holds whole (present_ahead_wanted):
+        // one shown a frame at a time (7x and 8x under FIFO on an NVIDIA surface by the renderer's own or FSR 3.1: DLSS
+        // FG runs them at 6x, #1486) goes out as before, all its frames
+        if (!s.auto_timed && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR && on_line(j.set) &&
+            present_ahead_wanted(true, j.set->made + 1, dev.swap_spare.load(std::memory_order_relaxed)) &&
+            (s.first = fifo_catch_up(j.set->made, j.set->due, slot, left, fifo_refresh, now_ns())))
+            s.shown -= s.first, stat.caught += s.first;
         s.step = interval / std::max(s.shown, 1);
         if (s.auto_timed) menu_note_frame(true, 0);   // (the overlay's game rate: Auto counts each game frame, given a refresh or not)
         // (longshot) Present ahead (#1702). Each frame's copy into the window was submitted at its
@@ -685,14 +858,19 @@ void display_main() {
             if (!said) said = true, logf("vk: present ahead: a set's copies submitted at once, its presents on time");
             copy_up_to(s, room);
         }
+        // (fifo_slot's refresh; whether the swapchain is FIFO is read at each present: it is made again for a new mode. Asked
+        // after the copies: once a second it asks Windows, which is not the first copy's time, taken in copy)
+        const int mhz = s.line ? display_refresh_mhz() : 0;
+        s.refresh = mhz > 0 ? (int64_t)(1e12 / mhz) : 0;
+        fifo_refresh = s.line ? s.refresh : 0;   // (the catch-up's: the last set's on the timeline; 0 off it or unknown)
     };
     // (longshot) While a set on the game's timeline waits for its frames' times, the next one is taken as soon as it comes,
     // its copies to the GPU then for as many of its frames as the swapchain has images beside the ones this set still holds
-    // (left: its frames still to be presented; vk_main.cpp asks for two sets' images where the swapchain does not wait for a
-    // refresh, but an NVIDIA surface has 6 spare, under two sets of 4); the rest as this set's presents give images back.
-    // Taken once this set's frames were shown, the copies queued behind the parts of the game's next frame submitted
-    // meanwhile: they were done that much later, the set past its times, and the GPU's delay (pace_delay) grew with its own
-    // lateness. Not within 3 ms of this set's next frame (its copies take that long to submit)
+    // (left: its frames still to be presented; vk_main.cpp asks for two sets' images, but an NVIDIA surface has 6 spare,
+    // under two sets of 4); the rest as this set's presents give images back. Taken once this set's frames were shown, the
+    // copies queued behind the parts of the game's next frame submitted meanwhile: they were done that much later, the set
+    // past its times, and the GPU's delay (pace_delay) grew with its own lateness. Not within 3 ms of this set's next frame
+    // (its copies take that long to submit)
     const auto take_early = [&](int left, int64_t until) {
         if (held != 1 || !taken[0].line || until - now_ns() < 3000000) return;
         const int spare = (int)dev.swap_spare.load(std::memory_order_relaxed);
@@ -705,7 +883,7 @@ void display_main() {
             if (!on_line(j.set) || shown < 2 || shown > spare || spare - left < 1) return;
             fg.jobs.pop_front();
         }
-        take(taken[1], j, spare - left);
+        take(taken[1], j, spare - left, left);
         taken[1].early = true;
         held = 2;
     };
@@ -718,7 +896,7 @@ void display_main() {
                 j = fg.jobs.front();
                 fg.jobs.pop_front();
             }
-            take(taken[0], j, (int)dev.swap_spare.load(std::memory_order_relaxed));
+            take(taken[0], j, (int)dev.swap_spare.load(std::memory_order_relaxed), 0);
             held = 1;
         }
         Taken& s = taken[0];
@@ -753,12 +931,24 @@ void display_main() {
         }
         const bool timed = s.timed;
         for (int k = 0; k < s.shown; k++) {
-            int64_t due = timed ? j.set->due[k] : pace ? next_show : 0;
-            const int64_t own = due;   // (a frame on the game's timeline is late against its own time, below)
+            const int f = s.first ? fifo_pick(j.set->made + 1, s.shown, k) : k;   // (the set's frame: the catch-up's picks)
+            int64_t due = timed ? j.set->due[f] : pace ? next_show : 0;
+            // (a frame on the game's timeline is late against its own time, below; under FIFO against its refresh slot, a
+            // refresh after the slot before, also where fifo_slot starts again from now: so a set late from the GPU or a
+            // held thread is counted, the review, 2026-11-17)
+            int64_t own = due;
             int64_t now = now_ns();
+            if (s.refresh && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR) {   // (one a refresh at most)
+                if (slot > 0) own = std::max(due, slot + s.refresh);
+                const int64_t at = fifo_slot(due, slot, s.refresh, now);
+                stat.slotted += at > due && at > now;
+                due = at;
+            }
             if (due < now) due = now;
             if (!timed && due > j.at + interval + s.step) due = j.at + interval + s.step;
             if (timed && due > now + 100000000) due = now;   // (a game frame time gone wrong: not held back)
+            const int64_t slot_was = slot;
+            slot = due;
             // (the wait in steps of 2 ms at most while the next set may still be taken early: at 2x it comes while this set's
             // game frame waits, which a look at the wait's start alone missed; and while a set taken early has its first copy's
             // end still to be seen, ready_at. Its copies that had no images go to the GPU as this set's presents give them back)
@@ -776,19 +966,24 @@ void display_main() {
             }
             while (now_ns() < due) SwitchToThread();
             const int64_t t = now_ns();
+            if (t > slot + 1000000) slot = t;   // (presented late, the next set taken meanwhile: the next a refresh after it)
             if (s.ahead) {
                 if (!present_commit(s.pending[k])) {   // (not shown: the line goes on, and the overlay and the counts leave it out)
                     next_show = t + s.step;
+                    slot = slot_was;   // (nothing shown: its slot is not taken)
                     continue;
                 }
             } else {
-                present_kind.store(timed ? (j.set->game[k] ? 0 : 1) : k < j.set->made ? 1 : 0);
+                present_kind.store(timed ? (j.set->game[f] ? 0 : 1) : f < j.set->made ? 1 : 0);
                 // (NVIDIA Reflex: the set's game frame is presented as the game frame it was made at, made frames as none)
-                reflex_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->reflex_id : 0;
-                antilag_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->antilag_id : 0;
-                present_image(j.set->frame[k].image, fg.w, fg.h, nullptr, j.set->frame[k].view);
+                reflex_present_frame = (timed ? j.set->game[f] : f == j.set->made) ? j.set->reflex_id : 0;
+                antilag_present_frame = (timed ? j.set->game[f] : f == j.set->made) ? j.set->antilag_id : 0;
+                present_image(j.set->frame[f].image, fg.w, fg.h, nullptr, j.set->frame[f].view);
             }
-            menu_note_frame(!s.auto_timed && k == j.set->made);
+            fg_latency_note(j.at, t, timed ? j.set->game[f] : f == j.set->made, j.set->reflex_id,
+                            s.ahead ? s.pending[k].swapchain : VK_NULL_HANDLE, s.ahead ? s.pending[k].swapchain_generation : 0);   // (RX_VK_FG_LATENCY_LOG)
+            menu_note_frame(!s.auto_timed && f == j.set->made);
+            if (timed ? j.set->game[f] : f == j.set->made) stat.games++, stat.game_ns += t - j.at;   // (the set's game frame)
             if (shown_at) {
                 const int64_t d = t - shown_at;
                 hist[d < 2000000 ? 0 : d < 7000000 ? 1 : d < 9000000 ? 2 : d < 12000000 ? 3 : d < 17000000 ? 4
@@ -826,6 +1021,11 @@ void note_maker(FgMaker m) {
 }
 
 } // namespace
+
+int framegen_capped(int framegen, int dlss_most) {
+    return framegen >= 2 && dlss_most > 0 ? std::min(framegen, dlss_most + 1) : framegen;
+}
+int framegen_now() { return framegen_capped(opts.framegen, dlss_fg_most()); }
 
 FgMaker framegen_maker() {
     // (none recorded for half a second: Frame generation off, or the window's presents without it)
@@ -1058,10 +1258,15 @@ VkImage framegen_hdr(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     return hdr.out.image;
 }
 
-VkImage framegen_made_image(uint32_t* w, uint32_t* h) {
+VkImage framegen_made_image(uint32_t* w, uint32_t* h, int* index) {
     if (!fg.recorded || !fg.recorded->made) return VK_NULL_HANDLE;
     *w = fg.w, *h = fg.h;
-    return fg.recorded->frame[0].image;
+    // (RX_VK_SHOT_MADE=all: each shot the next of the set's made frames in turn, so a run of shots has every place)
+    static const bool all = [] { const char* e = getenv("RX_VK_SHOT_MADE"); return e && !strcmp(e, "all"); }();
+    static int turn = 0;
+    const int k = all ? turn++ % fg.recorded->made : 0;
+    if (index) *index = all ? k : -1;
+    return fg.recorded->frame[k].image;
 }
 
 // (longshot) The HUD for AMD FSR 3.1's frame interpolation (#1310, #1420). The game draws its HUD (hearts, minimap, button
@@ -1073,6 +1278,13 @@ VkImage framegen_made_image(uint32_t* w, uint32_t* h) {
 // that copy is the HUD, marked in the interpolation source's alpha (shaders/fg_hud.comp), and the interpolation keeps
 // those pixels where they are (vk_fsr3fi.h Inputs::hud_mask). A frame without the copy (no gameplay upscale: a menu, a
 // movie) keeps the old guess.
+// The mark alone still let the HUD smear (#1310 after #1464): the frame before's HUD stayed in the interpolation's previous
+// source and was dragged with the scene, and the inpainting spread the HUD's colours into the holes a turn opens beside it.
+// So the copy itself, cropped as the frame (hud.hudless), is what FSR 3.1 interpolates: its own HUD-less colour, the HUD in
+// neither frame, and this frame's HUD laid over the made frame after, where the presented frame differs from it
+// (vk_fsr3fi.h Inputs::present; RX_VK_FSR_FG_HUDLESS=0: the mark as before). The copy only where the HUD is: elsewhere the
+// presented frame's own pixels, or FSR 3.1 finds the two different everywhere (the copy is from before the game's last
+// pass) and every made frame is the presented one (shaders/fg_hud.comp).
 namespace {
 struct HudState {
     std::mutex mu;   // (framegen_hud_before is called from the replay's workers)
@@ -1080,6 +1292,7 @@ struct HudState {
     Pipe mask;
     Img before, after;   // (the picture after the upscale, and as presented: its format and size)
     Img source;          // (the interpolation source: the frame's crop, RGBA8, the HUD's alpha 0)
+    Img hudless;         // (the same crop of the picture before the HUD, RGBA8: FSR 3.1's HUD-less colour)
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t pw = 0, ph = 0, sw = 0, sh = 0;
     VkImage picture = VK_NULL_HANDLE;   // (the picture copied: framegen_hud_before's, its image)
@@ -1122,7 +1335,7 @@ bool hud_image(VkCommandBuffer cmd, Img& i, uint32_t w, uint32_t h, VkFormat f, 
 /// This present's interpolation source with the HUD marked (hud.source), from the game's frame cropped into fg.frames[cur]
 /// (at x0, y0 of the presented picture, sw x sh): when the picture was copied after its upscale this frame and is the
 /// presented picture's size. False: the frame as it is, the HUD guessed.
-bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, int y0, uint32_t w, uint32_t h) {
+bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, int y0, uint32_t w, uint32_t h, bool pq) {
     std::lock_guard lk(hud.mu);
     hud_free_dead();
     hud.ready = false;
@@ -1134,16 +1347,17 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
     if (!hud.init) {
         hud.init = true;
         const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        if (!make_pipe(hud.mask, BUILTIN_SPV_ARGS(FG_HUD_COMP_SPV), {S, S, S, I}, 16)) {
+        if (!make_pipe(hud.mask, BUILTIN_SPV_ARGS(FG_HUD_COMP_SPV), {S, S, S, I, I}, 20)) {
             hud.failed = true;
             logf("vk: fsr3fi: the HUD mask's pipeline was not made: the HUD guessed");
             return false;
         }
     }
-    if (hud.sw != w || hud.sh != h) hud_retire(hud.source), hud.sw = w, hud.sh = h;
+    if (hud.sw != w || hud.sh != h) hud_retire(hud.source), hud_retire(hud.hudless), hud.sw = w, hud.sh = h;
     const VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (!hud_image(cmd, hud.after, sw, sh, hud.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
-        !hud_image(cmd, hud.source, w, h, VK_FORMAT_R8G8B8A8_UNORM, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
+        !hud_image(cmd, hud.source, w, h, VK_FORMAT_R8G8B8A8_UNORM, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+        !hud_image(cmd, hud.hudless, w, h, VK_FORMAT_R8G8B8A8_UNORM, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
         hud.failed = true;
         logf("vk: fsr3fi: the HUD mask's images (%ux%u) were not made: the HUD guessed", w, h);
         return false;
@@ -1153,12 +1367,14 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
                         {sw, sh, 1}};
     vkCmdCopyImage(cmd, hud.picture, VK_IMAGE_LAYOUT_GENERAL, hud.after.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     full_barrier(cmd);
-    const int32_t pc[4] = {x0, y0, (int32_t)w, (int32_t)h};
+    // (pq: the native HDR picture, already encoded as the frame is; else linear, sRGB-encoded under the HUD: fg_hud.comp)
+    const int32_t pc[5] = {x0, y0, (int32_t)w, (int32_t)h, pq ? 1 : 0};
     pass(cmd, hud.mask,
          {{fg.frames[cur].view, fg.nearest},
           {hud.before.view, fg.nearest},
           {hud.after.view, fg.nearest},
-          {hud.source.view, VK_NULL_HANDLE}},
+          {hud.source.view, VK_NULL_HANDLE},
+          {hud.hudless.view, VK_NULL_HANDLE}},
          w, h, pc, sizeof pc);
     if (!hud.told) {
         hud.told = true;
@@ -1222,7 +1438,14 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
     fsr3fi::Inputs in;
     in.color = fg.frames[cur].view;
     in.color_image = fg.frames[cur].image;
-    if (hud.ready) {   // (the same frame, the HUD marked in its alpha: hud_source)
+    static const bool hudless = [] {
+        const char* e = getenv("RX_VK_FSR_FG_HUDLESS");
+        return !(e && *e && atoi(e) == 0);
+    }();
+    if (hud.ready && hudless) {   // (the picture before the HUD, interpolated; this frame, HUD and all, laid over it)
+        in.color = hud.hudless.view, in.color_image = hud.hudless.image;
+        in.present = fg.frames[cur].view;
+    } else if (hud.ready) {   // (the same frame, the HUD marked in its alpha: hud_source)
         in.color = hud.source.view, in.color_image = hud.source.image;
         in.hud_mask = true;
     }
@@ -1293,7 +1516,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     pass(cmd, fg.copy, {{src, fg.nearest}, {fg.frames[cur].view, VK_NULL_HANDLE}}, uw, uh, pc, sizeof pc);
     pass(cmd, fg.luma, {{fg.frames[cur].view, fg.nearest}, {fg.lumas[cur].view, VK_NULL_HANDLE}}, qw, qh);
     // (AMD FSR 3.1's source with the HUD marked, when it is asked: read by fsr3fi_frames below)
-    hud_source(cmd, cur, sw, sh, x0, y0, uw, uh);
+    hud_source(cmd, cur, sw, sh, x0, y0, uw, uh, native_pq);
     set->made = 0;
     set->shown = -1;
     set->by_time = false;   // (a reused set: only a fixed multiplier's below sets it)
@@ -1310,7 +1533,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         }
         // (longshot) AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h): each made frame at its refresh's
         // place, from the scene's depth and motion. Given every present, with none to make too, so the next set has its
-        // history; a set it does not make goes to the renderer's own below. DLSS-G is not asked: it makes a fixed 2x to 8x
+        // history; a set it does not make goes to the renderer's own below. DLSS-G is not asked: it makes a fixed 2x and up
         float made_t[kMaxMult];
         int made_slot[kMaxMult], made_n = 0;
         for (int k = 0; k < n; k++)
@@ -1391,9 +1614,9 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     }
     note_maker(maker);
     // (longshot) The set's times on the game's own timeline (fixed_dues): each frame at its place between the two game
-    // frames, its lead (pace_lead) and the GPU's delay (pace_delay) later. display_main shows the set at them where the
-    // swapchain does not wait for a refresh (fixed_on_timeline). Without a frame before it (the first, a hitch) or a made
-    // frame, none
+    // frames, its lead (pace_lead) and the GPU's delay (pace_delay) later. display_main shows the set at them
+    // (fixed_on_timeline; under FIFO one a refresh at most, fifo_slot). Without a frame before it (the first, a hitch) or a
+    // made frame, none
     if (blend && set->made > 0 && fg.game_ns > 0) {
         const int64_t extra = fg.late_ns.load(std::memory_order_relaxed);
         fixed_dues(before, now, set->made, pace_lead(fg.game_ns, set->made) + extra, set->due);
@@ -1425,5 +1648,13 @@ void framegen_queue(uint64_t value) {
 
 /// Each present (vk_replay.cpp): ultrawide's menu setting to the game's side, and the sides to treat now
 void wide_sides_tick() { wide_now = wide_sides(); }
+
+
+/// (RX_VK_FG_LATENCY_LOG) Before the swapchain is destroyed: the log's waits for its presents end first. Every time, also
+/// before the log's thread has started: its first present's id may be queued for a chain retired meanwhile
+void fg_latency_swapchain_gone() {
+    std::lock_guard g(lat_sc_mu);
+    lat_gone = dev.swapchain_generation + 1;
+}
 
 } // namespace mkwvk

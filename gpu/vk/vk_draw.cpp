@@ -60,6 +60,7 @@
 #include <unistd.h>          // (sysconf: the RAM, pcache_load_off)
 #endif
 #include "vk_reactive.h"   // (the upscalers' reactive mask: the scene copied before its transparent draws)
+#include "vk_framegen.h"      // (longshot: the gameplay upscale's output, for the item wheel's backdrop)
 #include "vk_dump.h"
 #include "vk_gprof.h"
 #include "vk_jobs.h"
@@ -9194,6 +9195,10 @@ static bool temporal_rejected_network(VkCommandBuffer cmd, uint64_t key, Texture
     if (!done) return false;
     full_barrier(cmd);
     texture_written(dst);
+    // (longshot) the item wheel's backdrop, as wheel_scene_note takes it after the stand-ins: on a card that leaves the
+    // network out (AMD), this upscale is the only one, so without it the wheel had no scene and the game's row showed behind
+    if (framegen_wheel_on() && dst->image && (dst->aspect & VK_IMAGE_ASPECT_COLOR_BIT) && dst->samples == VK_SAMPLE_COUNT_1_BIT)
+        framegen_wheel_scene(cmd, dst->image, dst->format, dst->width, dst->height, 0);
     static std::mutex mu;
     static std::unordered_set<uint64_t> seen;
     std::lock_guard lk(mu);
@@ -9203,6 +9208,29 @@ static bool temporal_rejected_network(VkCommandBuffer cmd, uint64_t key, Texture
                   : temporal_mode() == upscaler_rows::FSR3 ? "FSR 3.1 (on the temporal chain)" : "the temporal upscaler",
              src->width, src->height, dst->width, dst->height);
     return true;
+}
+
+/// (longshot) After the gameplay upscale wrote its output (the game's network, or DLSS or FSR 3.1 in its place: stood_in),
+/// with the Item wheel row on: that picture before the game draws its HUD on it, the wheel's backdrop
+/// (vk_framegen.h framegen_wheel_scene). With the row off (the default) it returns at once
+void wheel_scene_note(VkCommandBuffer cmd, const NvnState& s, const Program& p, bool stood_in) {
+    if (!framegen_wheel_on() || p.stages.empty()) return;
+    const Stage& st = p.stages[0];
+    // (the game's gameplay upscales: the 4/3 network and the full-size pass by their keys, the Render resolution row's fixed
+    // shares by their shape, a network sampling one texture into one image, as temporal_stand_in takes them)
+    if (!stood_in && !gameplay_network(p.key) &&
+        !(st.info.uses_cooperative_matrix && st.info.texture_descriptors.size() == 1 && st.info.image_descriptors.size() == 1))
+        return;
+    if (st.info.image_descriptors.empty()) return;
+    const auto& od = st.info.image_descriptors[0];
+    Texture* out = nullptr;
+    uint32_t level = 0;
+    const uint32_t handle = handle_of(s, st, od, 0);
+    if (handle) texture_view_of(handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
+    if (!out || !out->image || !(out->aspect & VK_IMAGE_ASPECT_COLOR_BIT) || out->samples != VK_SAMPLE_COUNT_1_BIT) return;
+    level = std::min(level, out->levels - 1);
+    framegen_wheel_scene(cmd, out->image, out->format, std::max(1u, out->width >> level), std::max(1u, out->height >> level),
+                         level);
 }
 bool taau_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {
     if (!taau_key(p.key) || !dev.push_descriptor || !vkCmdPushDescriptorSetKHR || p.stages.empty()) return false;
@@ -11160,9 +11188,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     // (a gameplay upscale's picture, copied for frame generation's HUD mark once it is written, whoever writes it)
     uint32_t picture_level = 0;
     Texture* const picture = upscale_picture(s, p, &picture_level);
-    if (fsr3_stand_in(cmd, s, p)) return framegen_hud_before(cmd, picture, picture_level), void(st_dispatches++);
-    if (temporal_stand_in(cmd, s, p)) return framegen_hud_before(cmd, picture, picture_level), void(st_dispatches++);
-    if (taau_stand_in(cmd, s, p)) return framegen_hud_before(cmd, picture, picture_level), void(st_dispatches++);
+    if (fsr3_stand_in(cmd, s, p))   // (longshot: wheel_scene_note too)
+        return framegen_hud_before(cmd, picture, picture_level), wheel_scene_note(cmd, s, p, true), void(st_dispatches++);
+    if (temporal_stand_in(cmd, s, p))   // (longshot: wheel_scene_note too)
+        return framegen_hud_before(cmd, picture, picture_level), wheel_scene_note(cmd, s, p, true), void(st_dispatches++);
+    if (taau_stand_in(cmd, s, p))   // (longshot: wheel_scene_note too)
+        return framegen_hud_before(cmd, picture, picture_level), wheel_scene_note(cmd, s, p, true), void(st_dispatches++);
     const VkPipeline pipe = cpipe();
     if (!pipe) SKIP_HERE();
     dump_ssbos(cmd, p, "before");
@@ -11249,6 +11280,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         }
     }
     framegen_hud_before(cmd, picture, picture_level);   // (the game's own network drew the gameplay upscale)
+    wheel_scene_note(cmd, s, p, false);   // (longshot: the game's own gameplay upscale, for the item wheel)
     if (dump_on() && dump_ssbo_wanted(p.key)) dump_ssbos(cmd, p, "after");
     if (gprof_on()) {
         char label[96];

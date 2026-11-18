@@ -41,6 +41,7 @@
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
+#include "imgui_internal.h"   // (longshot: RegisterUserTexture, the item wheel's icons)
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
@@ -145,6 +146,10 @@ const char* tx_framegen(int v) {
     return t[framegen_capped(v, dlss_fg_most())];
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
+const char* tx_cycle_items(int v) {   // (longshot: the Cycle items row, host/oot_wheel.c)
+    static const char* t[] = {"Off", "Basic", "+ Bombs", "+ Tools"};
+    return t[v];
+}
 const char* tx_fps_level(int v) { return fps_stats::level_name(v); }
 const char* tx_fps_corner(int v) { return fps_stats::corner_name(v); }
 const char* tx_fps_size(int v) {   // (the FPS counter size row: Auto, then the Menu size row's names)
@@ -1402,6 +1407,12 @@ MENU_HINTS(hn_audio_output, 0, "5.1 when the selected/default output has 5.1 or 
            "Stereo, whatever the device has.", "5.1, whatever the device has. Mixed down on stereo speakers.",
            "The stereo average in both ears. Changes live on stereo output; restart from 5.1.")
 MENU_HINTS(hn_text_size, 0, "The game's original size.", "A little larger.", "Larger.", "Much larger.", "Largest.")
+MENU_HINTS(hn_item_wheel, 0, "The game's own row of items.",
+           "A ring of all your items over the blurred game: point the left stick or the mouse at one and let go.")
+MENU_HINTS(hn_cycle_items, 0, "R and L only open the wheel, at once.",
+           "Arrows, bottles, and Din's Fire, Farore's Wind and Nayru's Love.",
+           "As Basic, and the Bomb with the Bombchu.",
+           "As + Bombs, and the Hookshot with the Megaton Hammer; for the child, the Slingshot with the Boomerang.")
 MENU_HINTS(hn_background, 0, "Only while the game's window has the focus.",
            "Also behind other windows, for streaming or other apps. The keyboard and mouse still need the game's window.")
 MENU_HINTS(hn_mousecam, 0, "The mouse stands in for the right stick, with its curve and top speed.",
@@ -1712,6 +1723,10 @@ Row rows[] = {
     {TAB_GAMEPLAY, "Skip title screen", &opts.skip_title, 0, 1, 1, tx_onoff,
      "Starts a launch with the most recent saved game: presses through the title screen and its file list. Does nothing "
      "until the game has a save. Applies after a restart.", nullptr, true, true},
+    {TAB_GAMEPLAY, "Item wheel", &opts.item_wheel, 0, 1, 1, tx_onoff,
+     "What holding R or L shows: your items in a wheel, or the game's own row.", hn_item_wheel, false, true},
+    {TAB_GAMEPLAY, "Cycle items", &opts.cycle_items, 0, 3, 1, tx_cycle_items,
+     "A tap of R puts the next item of its kind on ZR, a tap of L the one before.", hn_cycle_items, false, true},
     {TAB_GAMEPLAY, "Game language", &opts.game_lang, 0, i18n::game_lang_count() - 1, 1, tx_game_lang,
      "The game's own language, its text. Applies after a restart.", nullptr, true, true},
     {TAB_GAMEPLAY, "Menu language", &opts.menu_lang, 0, i18n::lang_count(), 1, tx_menu_lang, "The language of this menu.",
@@ -4125,7 +4140,9 @@ void draw_options(ui::Ctx& c) {
     if (is_nfc_scan(selr)) hint = nfc_scan_says(-1);
     if (is_share_row(selr) && !share_said.empty()) hint = share_said.c_str();   // (what the last save did)
     if (&selr == &rows[kBugReportRow]) hint = bug_report_hint();   // (the Bug report: where it was saved, or why not)
-    const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
+    std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
+    // (longshot: Cycle items on: the wheel waits for a short hold, said under the help with the gold mark)
+    if (pending_line.empty() && selr.value == &opts.cycle_items && opts.cycle_items) pending_line = i18n::tr("The wheel opens after a short hold");
     static float help_tall = 0, help_tall_w = 0;
     static std::string help_said;   // (Save my pipeline list's line as measured: measured again when it changes)
     if (help_tall_w != hx1 - hx0 || help_said != share_said)
@@ -5663,6 +5680,10 @@ int menu_shadow_res() {
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
 int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }   // (Normal while the tools are off; the choice is kept)
 int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order_relaxed); }
+// (longshot) an inventory count the game side reported (OOT_CHEAT_ITEM_BASE + i), for the item wheel's numbers
+int menu_item_count(int i) { return i >= 0 && i < kItems ? item_counts[i].load(std::memory_order_relaxed) : -1; }
+// (longshot) Link's age as the game side reported it (OOT_CHEAT_AGE_ID: 0 child, 1 adult, -1 no save), for the item wheel's pages
+int menu_link_age() { return link_age.load(std::memory_order_relaxed); }
 
 void menu_note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t window_w, uint32_t window_h) {
     const auto c = [](uint32_t v) { return (uint64_t)std::min(v, 0xffffu); };
@@ -6048,6 +6069,371 @@ void cheat_press(int i, const bool* press, bool& changed) {
         cheat_action.store(999);   // (host/hos_main.c OOT_AGE_ACTION)
         open_now = false;
         changed = true;
+    }
+}
+// ---- (longshot) the R button's item wheel (host/oot_wheel.c, host->wheel): a page of 8 fixed slots round the screen's
+// centre, slot 0 at the top and the rest clockwise, 45 degrees apart (an empty slot drawn faint); the equipped item in
+// gold, the item the stick points at ringed in white, the chosen item's icon in the middle and its name on a banner under
+// the ring, the pages as dots under it. Drawn on Dear ImGui's draw lists under the Insert menu and the FPS counter
+// (menu_record), the game's item icons from one texture (wheel_icons_load) ----
+static MkwVkWheel wheel_now;          // (the state drawn this frame: wheel_update)
+static float wheel_spread = 1.0f;     // (the opening's animation: the slots' distance from the centre, 0.35 to 1)
+
+constexpr float kWheelBannerGap = 3, kWheelBannerHalf = 3;   // (units: the gap above the name banner, its half height)
+// ring_r: the slots' centres' radius, slot_r a slot's, centre_r the hub's (the host's slot_under takes the hub as 12 units)
+static void wheel_geometry(float u, float* ring_r, float* slot_r, float* centre_r) {
+    *centre_r = 12 * u;
+    *ring_r = 27 * u;
+    *slot_r = (float)std::min(8.0 * u, *ring_r * std::sin(3.14159265358979 / MKWVK_WHEEL_SLOTS) * 0.9);
+}
+// the name banner's centre below the wheel's: under the slots by the gap
+static float wheel_banner_y(float u, float ring_r, float slot_r) { return ring_r + slot_r + (kWheelBannerGap + kWheelBannerHalf) * u; }
+// slot i's centre, wheel_spread of the way out
+static ImVec2 wheel_slot_at(int i, ImVec2 c, float ring_r) {
+    const double a = 2 * 3.14159265358979 * i / MKWVK_WHEEL_SLOTS, r = ring_r * (double)wheel_spread;
+    return ImVec2(c.x + (float)(std::sin(a) * r), c.y - (float)(std::cos(a) * r));
+}
+
+// The game's item icons, wheel/icons.bin in the game folder (nx2/prompt_assets.py --wheel-icons makes it from the
+// user's RomFS at every build: "HWIC", u32 version 1, u32 count, u32 size, then each icon's char name[48] and size*size
+// RGBA, straight alpha), read the first time the wheel shows into one texture: a grid of cells a pixel wider than the
+// icon on each side, the see-through pixels given their opaque neighbours' colour, so the filtering at the icons' edges
+// does not darken them. None (no file): the slots show the items' names instead
+struct WheelIcon {
+    char name[48];
+    int cell;
+    float off_x, off_y;   // (where the drawing's own middle is, from the picture's, in pictures: 0 but for the bow and the hammer)
+};
+static std::vector<WheelIcon> wheel_icons;
+static ImTextureData* wheel_atlas = nullptr;
+static int wheel_icon_px = 0, wheel_cols = 1;
+static void wheel_icons_load() {
+    static bool tried = false;
+    if (tried) return;
+    tried = true;
+    char exe[MAX_PATH];
+    const DWORD n = game_module_path(exe, MAX_PATH);
+    std::string path(exe, n);
+    path = path.substr(0, path.find_last_of("\\/") + 1) + "wheel/icons.bin";
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) {
+        logf("wheel: no icons (%s): the slots show names", path.c_str());
+        return;
+    }
+    char magic[4];
+    uint32_t hd[3];
+    std::vector<std::vector<uint8_t>> pixels;
+    if (fread(magic, 1, 4, f) == 4 && !std::memcmp(magic, "HWIC", 4) && fread(hd, 4, 3, f) == 3 && hd[0] == 1 && hd[2] >= 8 &&
+        hd[2] <= 512 && hd[1] <= 1024) {
+        const size_t bytes = (size_t)hd[2] * hd[2] * 4;
+        for (uint32_t i = 0; i < hd[1]; i++) {
+            WheelIcon ic{};
+            std::vector<uint8_t> px(bytes);
+            if (fread(ic.name, 1, sizeof ic.name, f) != sizeof ic.name || fread(px.data(), 1, bytes, f) != bytes) break;
+            ic.name[sizeof ic.name - 1] = 0;
+            ic.cell = (int)wheel_icons.size();
+            // (the drawing's box, for the icons whose drawing sits off the picture's middle: the bow and the hammer. Not for every
+            // icon: the spells' leaves differ, and centred by their boxes they moved from one to the next)
+            if (!std::strcmp(ic.name, "Weapon_Range_Bow") || !std::strcmp(ic.name, "Item_Hammer")) {
+                const int s = (int)hd[2];
+                int x0 = s, y0 = s, x1 = -1, y1 = -1;
+                for (int y = 0; y < s; y++)
+                    for (int x = 0; x < s; x++)
+                        if (px[((size_t)y * s + x) * 4 + 3] > 24) x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
+                if (x1 >= x0 && y1 >= y0)
+                    ic.off_x = ((x0 + x1 + 1) * 0.5f - s * 0.5f) / s, ic.off_y = ((y0 + y1 + 1) * 0.5f - s * 0.5f) / s;
+            }
+            wheel_icons.push_back(ic);
+            pixels.push_back(std::move(px));
+        }
+        wheel_icon_px = (int)hd[2];
+    }
+    fclose(f);
+    if (wheel_icons.empty()) {
+        logf("wheel: %s has no icons: the slots show names", path.c_str());
+        return;
+    }
+    const int s = wheel_icon_px, cell = s + 2, count = (int)wheel_icons.size();
+    wheel_cols = std::max(1, (int)std::ceil(std::sqrt((double)count)));
+    const int rows = (count + wheel_cols - 1) / wheel_cols, aw = wheel_cols * cell, ah = rows * cell;
+    wheel_atlas = IM_NEW(ImTextureData)();
+    wheel_atlas->Create(ImTextureFormat_RGBA32, aw, ah);
+    uint8_t* dst = (uint8_t*)wheel_atlas->GetPixels();
+    std::memset(dst, 0, (size_t)aw * ah * 4);
+    for (int i = 0; i < count; i++) {
+        const int x0 = i % wheel_cols * cell + 1, y0 = i / wheel_cols * cell + 1;
+        for (int y = 0; y < s; y++) std::memcpy(dst + ((size_t)(y0 + y) * aw + x0) * 4, pixels[i].data() + (size_t)y * s * 4, (size_t)s * 4);
+    }
+    // (the see-through pixels next to coloured ones take their average colour, twice outwards; the alpha stays 0)
+    std::vector<uint8_t> has((size_t)aw * ah);
+    for (size_t p = 0; p < has.size(); p++) has[p] = dst[p * 4 + 3] != 0;
+    for (int pass = 0; pass < 2; pass++) {
+        std::vector<uint8_t> next = has;
+        for (int y = 0; y < ah; y++)
+            for (int x = 0; x < aw; x++) {
+                const size_t p = (size_t)y * aw + x;
+                if (has[p]) continue;
+                int sum[3] = {0, 0, 0}, k = 0;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        const int nx = x + dx, ny = y + dy;
+                        if ((!dx && !dy) || nx < 0 || ny < 0 || nx >= aw || ny >= ah || !has[(size_t)ny * aw + nx]) continue;
+                        const uint8_t* q = dst + ((size_t)ny * aw + nx) * 4;
+                        sum[0] += q[0], sum[1] += q[1], sum[2] += q[2], k++;
+                    }
+                if (!k) continue;
+                uint8_t* d = dst + p * 4;
+                d[0] = (uint8_t)(sum[0] / k), d[1] = (uint8_t)(sum[1] / k), d[2] = (uint8_t)(sum[2] / k);
+                next[p] = 1;
+            }
+        has.swap(next);
+    }
+    wheel_atlas->UseColors = true;
+    ImGui::RegisterUserTexture(wheel_atlas);
+    logf("wheel: %d icons of %d px from %s (one %dx%d texture)", count, s, path.c_str(), aw, ah);
+}
+static const WheelIcon* wheel_icon(const char* name) {
+    for (const WheelIcon& ic : wheel_icons)
+        if (!std::strcmp(ic.name, name)) return &ic;
+    return nullptr;
+}
+// The items' names in the game's language: wheel/names.bin (nx2/wheel_names.py makes it from the game's messages at every
+// build: "HWNM", u32 version 1, u32 languages; per language char code[8] (language.txt's), u32 count and count records of
+// char name[48] (the game's item name) and char text[64] (UTF-8)), the records of the language the game runs in
+// (i18n::game_language()) read the first time the wheel shows. None (no file, or not that language): the host's labels
+static std::vector<std::pair<std::string, std::string>> wheel_names;
+static void wheel_names_load() {
+    static bool tried = false;
+    if (tried) return;
+    tried = true;
+    char exe[MAX_PATH];
+    const DWORD n = game_module_path(exe, MAX_PATH);
+    std::string path(exe, n);
+    path = path.substr(0, path.find_last_of("\\/") + 1) + "wheel/names.bin";
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) {
+        logf("wheel: no names (%s): the items' English names", path.c_str());
+        return;
+    }
+    const std::string& want = i18n::game_language();
+    auto same = [](const char* a, const std::string& b) {
+        if (strlen(a) != b.size()) return false;
+        for (size_t i = 0; i < b.size(); i++)
+            if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i])) return false;
+        return true;
+    };
+    char magic[4];
+    uint32_t hd[2];
+    if (fread(magic, 1, 4, f) == 4 && !std::memcmp(magic, "HWNM", 4) && fread(hd, 4, 2, f) == 2 && hd[0] == 1 && hd[1] <= 64) {
+        for (uint32_t l = 0; l < hd[1]; l++) {
+            char code[9] = {};
+            uint32_t count = 0;
+            if (fread(code, 1, 8, f) != 8 || fread(&count, 4, 1, f) != 1 || count > 4096) break;
+            const bool mine = same(code, want);
+            for (uint32_t i = 0; i < count; i++) {
+                char rec[112];
+                if (fread(rec, 1, sizeof rec, f) != sizeof rec) break;
+                if (!mine) continue;
+                rec[47] = 0, rec[111] = 0;
+                wheel_names.emplace_back(rec, rec + 48);
+            }
+            if (mine) break;
+        }
+    }
+    fclose(f);
+    logf("wheel: %d names in %s from %s", (int)wheel_names.size(), want.c_str(), path.c_str());
+}
+// what the player reads for an item: the game's own name in its language, else the host's label
+static const char* wheel_name(const char* name, const char* label) {
+    for (const auto& n : wheel_names)
+        if (n.first == name) return n.second.c_str();
+    return label;
+}// an icon side px wide centred on m (its cell's texels, half a texel in from the edges)
+static void wheel_draw_icon(ui::Ctx& c, const WheelIcon& ic, ImVec2 m, float side, ImU32 tint = IM_COL32_WHITE) {
+    if (!wheel_atlas || side <= 0) return;
+    const float cell = (float)(wheel_icon_px + 2), aw = (float)wheel_atlas->Width, ah = (float)wheel_atlas->Height;
+    const float x0 = ic.cell % wheel_cols * cell + 1, y0 = ic.cell / wheel_cols * cell + 1;
+    const ImVec2 uv0((x0 + 0.5f) / aw, (y0 + 0.5f) / ah), uv1((x0 + wheel_icon_px - 0.5f) / aw, (y0 + wheel_icon_px - 0.5f) / ah);
+    m = m - ImVec2(ic.off_x, ic.off_y) * side;   // (the drawing's middle on m)
+    c.d->AddImage(wheel_atlas->GetTexRef(), m - ImVec2(side, side) * 0.5f, m + ImVec2(side, side) * 0.5f, uv0, uv1, tint);
+}
+
+// This frame's wheel from the host (a seqlock: odd while the host writes it); false when it is not shown. The opening's
+// spread is worked out here
+static bool wheel_update() {
+    const MkwVkWheel* src = host && host->wheel ? host->wheel() : nullptr;
+    constexpr int64_t kSpreadNs = 160000000;
+    static int64_t opened_at = 0;
+    static bool shown = false;
+    if (!src) return shown = false;
+    const uint32_t s1 = __atomic_load_n(&src->seq, __ATOMIC_ACQUIRE);
+    if (!(s1 & 1)) {
+        MkwVkWheel copy;
+        std::memcpy(&copy, (const void*)src, sizeof copy);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (__atomic_load_n(&src->seq, __ATOMIC_ACQUIRE) == s1) {   // (else written meanwhile: the last frame's again)
+            copy.count = std::min(copy.count, (int32_t)MKWVK_WHEEL_MAX);
+            copy.held_name[sizeof copy.held_name - 1] = 0;
+            for (int i = 0; i < copy.count; i++)
+                copy.label[i][sizeof copy.label[i] - 1] = 0, copy.name[i][sizeof copy.name[i] - 1] = 0;
+            wheel_now = copy;
+            shown = copy.open && copy.count > 0;
+        }
+    }
+    if (!shown) {
+        opened_at = 0;
+        return false;
+    }
+    const int64_t t_now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!opened_at) opened_at = t_now;
+    const double t = std::min(1.0, (double)(t_now - opened_at) / kSpreadNs);
+    wheel_spread = (float)(0.35 + 0.65 * (1 - (1 - t) * (1 - t) * (1 - t)));   // (ease out)
+    return true;
+}
+
+// text with a dark outline (o pixels), its top left at p
+static void wheel_text(ui::Ctx& c, ImFont* font, float px, ImVec2 p, ImU32 col, const char* t, float o) {
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+            if (dx || dy) c.d->AddText(font, px, ImVec2(p.x + dx * o, p.y + dy * o), ui::rgba(0, 0, 0, 230), t);
+    c.d->AddText(font, px, p, col, t);
+}
+// a label centred on m, split in two lines at the space nearest its middle when it is wider than width
+static void wheel_label(ui::Ctx& c, ImFont* font, float px, ImVec2 m, const char* text, float width, ImU32 col, float o) {
+    const ImVec2 sz = ui::size_of(font, px, text);
+    const int n = (int)strlen(text);
+    int cut = -1;
+    if (sz.x > width)
+        for (int i = 0; i < n; i++)
+            if (text[i] == ' ' && (cut < 0 || std::abs(i - n / 2) < std::abs(cut - n / 2))) cut = i;
+    if (cut < 0) {
+        wheel_text(c, font, px, ImVec2(m.x - sz.x * 0.5f, ui::mid_top(font, px, m.y)), col, text, o);
+        return;
+    }
+    char a[64], b[64];
+    snprintf(a, sizeof a, "%.*s", cut, text);
+    snprintf(b, sizeof b, "%s", text + cut + 1);
+    const float line = px * 1.05f;
+    wheel_text(c, font, px, ImVec2(m.x - ui::size_of(font, px, a).x * 0.5f, ui::mid_top(font, px, m.y - line * 0.5f)), col, a, o);
+    wheel_text(c, font, px, ImVec2(m.x - ui::size_of(font, px, b).x * 0.5f, ui::mid_top(font, px, m.y + line * 0.5f)), col, b, o);
+}
+// a disc of radius r with an edge of e pixels
+static void wheel_disc(ui::Ctx& c, ImVec2 m, float r, float e, ImU32 fill, ImU32 edge) {
+    c.d->AddCircleFilled(m, r, edge);
+    c.d->AddCircleFilled(m, std::max(0.0f, r - e), fill);
+}
+
+static void draw_wheel(ui::Ctx& c) {
+    wheel_icons_load();
+    wheel_names_load();
+    const MkwVkWheel& wh = wheel_now;
+    auto label = [&](int i) { return wheel_name(wh.name[i], wh.label[i]); };
+    const int n = std::min((int)wh.count, (int)MKWVK_WHEEL_SLOTS);
+    const float u = std::max(1.0f, std::floor(c.h / 100));   // (a hundredth of the window's height)
+    const ImVec2 m(std::floor(c.w / 2), std::floor(c.h / 2));   // (host/oot_wheel.c slot_under has the same centre)
+    float ring_r, slot_r, centre_r;
+    wheel_geometry(u, &ring_r, &slot_r, &centre_r);
+    const ImU32 dark = ui::rgba(22, 24, 34), rim = ui::rgba(120, 112, 88), gold = ui::rgba(236, 196, 84),
+                gold_dark = ui::rgba(70, 56, 18), white = ui::rgba(244, 244, 236), line = ui::rgba(84, 78, 62),
+                faint = ui::rgba(22, 24, 34, 110), faint_rim = ui::rgba(120, 112, 88, 90);
+    const float thick = std::max(2.0f, u / 2), edge = std::max(2.0f, std::floor(u / 3)), o = std::max(1.0f, std::floor(u / 5));
+    c.d->AddCircle(m, ring_r * wheel_spread, line, 0, thick);
+    wheel_disc(c, m, centre_r, edge, dark, gold);
+    auto has = [&](int i) { return i >= 0 && i < n && wh.name[i][0] != 0; };
+    const bool moving = wh.held_name[0] != 0;   // (an item taken up with Y: in the hub, its slot faint, the ring where it would go)
+    // (an empty slot pointed at: nothing named, nothing in the hub)
+    const bool on_empty = wh.pick >= 0 && wh.pick < n && !has(wh.pick);
+    const int focus = moving || on_empty ? -1 : has(wh.pick) ? wh.pick : has(wh.cursor) ? wh.cursor : -1;
+    const ImU32 move_col = ui::rgba(110, 170, 240);
+    // (while an item is held and pointed somewhere else, the move is shown as it would come out: the held item in the slot
+    // pointed at, and what was there, faint, in the slot it came from; the two slots' names and counts left out)
+    const int target = moving && wh.pick >= 0 && wh.pick < n && wh.pick != wh.held ? wh.pick : -1;
+    auto in_move = [&](int i) { return moving && (i == target || i == wh.held); };
+    for (int i = 0; i < n; i++) {
+        const ImVec2 p = wheel_slot_at(i, m, ring_r);
+        const char* shown = i == target ? wh.held_name : target >= 0 && i == wh.held ? wh.name[target] : wh.name[i];
+        if (!shown[0]) {   // (an empty slot: there, so the eight directions read as eight; ringed when pointed at)
+            wheel_disc(c, p, slot_r * 0.8f, edge, faint, moving && i == wh.held ? move_col : faint_rim);
+            if (i == wh.pick) c.d->AddCircle(p, slot_r * 0.8f + std::max(1.0f, u / 4), moving ? move_col : white, 0, std::max(2.0f, u / 2));
+            continue;
+        }
+        const bool on = i == wh.cursor && !in_move(i), picked = i == wh.pick;
+        if (picked) c.d->AddCircleFilled(p, slot_r + std::max(2.0f, u / 2), moving ? move_col : white);
+        if (moving && i == wh.held) {   // (the slot it was taken from: faint, with what would go there)
+            wheel_disc(c, p, slot_r, edge, faint, move_col);
+            if (const WheelIcon* ic = wheel_icon(shown)) wheel_draw_icon(c, *ic, p, slot_r * 1.38f, IM_COL32(255, 255, 255, target >= 0 ? 140 : 70));
+            continue;
+        }
+        wheel_disc(c, p, slot_r, edge, on ? gold_dark : dark, on ? gold : rim);
+        if (const WheelIcon* ic = wheel_icon(shown)) wheel_draw_icon(c, *ic, p, slot_r * 1.38f);
+    }
+    const WheelIcon* focus_icon = moving ? wheel_icon(wh.held_name) : focus >= 0 ? wheel_icon(wh.name[focus]) : nullptr;
+    if (focus_icon) wheel_draw_icon(c, *focus_icon, m, centre_r * 1.3f);
+    ImFont* font = c.f.strong;
+    const float small = std::max(10.0f, std::round(1.7f * u)), big = std::max(14.0f, std::round(2.4f * u)),
+                name_px = std::max(16.0f, std::round(3.3f * u)), count_px = std::max(12.0f, std::round(slot_r * 0.52f));
+    for (int i = 0; i < n; i++) {   // (names only where the game has no icon for the item)
+        if (!has(i) || wheel_icon(wh.name[i]) || in_move(i)) continue;
+        wheel_label(c, font, small, wheel_slot_at(i, m, ring_r), label(i), 2 * slot_r - u, i == wh.cursor ? gold : white, o);
+    }
+    for (int i = 0; i < n; i++) {   // (the counts, as the game's HUD shows them: at a slot's lower right, grey at none left)
+        if (!has(i) || wh.amount[i] < 0 || in_move(i)) continue;
+        const ImVec2 p = wheel_slot_at(i, m, ring_r);
+        char num[12];
+        snprintf(num, sizeof num, "%d", (int)wh.amount[i]);
+        const float tw = ui::size_of(font, count_px, num).x;
+        wheel_text(c, font, count_px, ImVec2(p.x + slot_r - tw, ui::mid_top(font, count_px, p.y + slot_r - count_px * 0.45f)),
+                   wh.amount[i] ? ui::rgba(250, 250, 240) : ui::rgba(150, 150, 150), num, o);
+    }
+    if (focus >= 0 && !focus_icon)   // (an item with no icon: its name in the middle too)
+        wheel_label(c, font, big, m, label(focus), 2 * centre_r - 2 * u, focus == wh.cursor ? gold : white, o);
+    // the pages: a dot each under the banner, this one gold, with an arrow either side
+    if (wh.pages > 1) {
+        const float py = m.y + wheel_banner_y(u, ring_r, slot_r) + (kWheelBannerHalf + 1.8f) * u, dot = std::max(3.0f, 0.55f * u),
+                    gap = 2.2f * u;
+        const float x0 = m.x - gap * (wh.pages - 1) * 0.5f;
+        for (int p = 0; p < wh.pages; p++) {   // (the player's pages filled, the others' a ring, a new one a ring with a cross)
+            const ImVec2 d(x0 + gap * p, py);
+            const float r = p == wh.page ? dot * 1.3f : dot;
+            const ImU32 col = p == wh.page ? gold : rim;
+            const int kind = p < (int)sizeof wh.page_kind ? wh.page_kind[p] : 0;
+            if (kind == 0) c.d->AddCircleFilled(d, r, col);
+            else c.d->AddCircle(d, r, col, 0, std::max(1.5f, u / 4));
+            if (kind == 2) {
+                c.d->AddLine(d - ImVec2(r * 0.6f, 0), d + ImVec2(r * 0.6f, 0), col, std::max(1.5f, u / 4));
+                c.d->AddLine(d - ImVec2(0, r * 0.6f), d + ImVec2(0, r * 0.6f), col, std::max(1.5f, u / 4));
+            }
+        }
+        const float ax = gap * (wh.pages - 1) * 0.5f + 2.2f * u, ah = 0.9f * u;
+        c.d->AddTriangleFilled(ImVec2(m.x - ax - ah, py), ImVec2(m.x - ax + ah * 0.6f, py - ah), ImVec2(m.x - ax + ah * 0.6f, py + ah), white);
+        c.d->AddTriangleFilled(ImVec2(m.x + ax + ah, py), ImVec2(m.x + ax - ah * 0.6f, py - ah), ImVec2(m.x + ax - ah * 0.6f, py + ah), white);
+    }
+    // the name banner under the ring, Twilight Princess style: the focused item's name on a dark plate with round ends
+    const char* name = moving ? wheel_name(wh.held_name, wh.held_name) : focus >= 0 ? label(focus) : "";
+    if (*name) {
+        const float by = m.y + wheel_banner_y(u, ring_r, slot_r), hh = kWheelBannerHalf * u;
+        const float tw = ui::size_of(font, name_px, name).x;
+        const float half_w = std::min(c.w / 2 - 1, std::max(16 * u, tw / 2 + 4 * u));
+        const ImU32 edge_col = moving ? move_col : focus == wh.cursor ? gold : rim;
+        c.d->AddRectFilled(ImVec2(m.x - half_w, by - hh), ImVec2(m.x + half_w, by + hh), edge_col, hh);
+        c.d->AddRectFilled(ImVec2(m.x - half_w + edge, by - hh + edge), ImVec2(m.x + half_w - edge, by + hh - edge), dark,
+                           std::max(0.0f, hh - edge));
+        wheel_text(c, font, name_px, ImVec2(m.x - tw * 0.5f, ui::mid_top(font, name_px, by)), !moving && focus == wh.cursor ? gold : white,
+                   name, o);
+    }
+    // the prompts over the wheel, with the controller's dots as the Insert menu's: the button bound to the Switch's Y
+    // (wherever the layout puts it) takes an item up to move it; while one is held, it puts it down and B puts it back
+    if (n > 0) {
+        ui::Ctx k = c;
+        k.pad = true, k.s = std::max(1.0f, u / 9.0f);   // (the wheel's size: 1 at 900 pixels high)
+        const int y_at = host && host->binding ? host->binding(HOS_BIND_PAD, HOS_SW_Y, 0) : HOS_PAD_WEST;
+        k.confirm_dot = menu_keys::dot(y_at >= 0 ? y_at : HOS_PAD_WEST);
+        const std::string act = i18n::tr(moving ? "Confirm" : "Move"), back = i18n::tr("Cancel");
+        const ui::Prompt list[2] = {{ui::kConfirm, act.c_str()}, {ui::kBack, back.c_str()}};
+        const int np = moving ? 2 : 1;
+        const float pw = ui::prompts(k, ImVec2(0, 0), list, np, false);
+        const float py = m.y - (ring_r + slot_r) * wheel_spread - 1.6f * u - (17 + 10) * k.s;   // (vk_ui.h prompts: a line 27 points high)
+        ui::prompts(k, ImVec2(std::floor(m.x - pw * 0.5f), std::floor(py)), list, np, true);
     }
 }
 
@@ -6753,7 +7139,8 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    const bool wheel = wheel_update() && !start;   // (longshot: the item wheel open)
+    if (!start && !fps && !open && !wheel) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -6776,6 +7163,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     ui::Ctx c = ui_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
+    if (wheel) draw_wheel(c);     // (longshot: under the menu and the counter)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
@@ -6785,9 +7173,11 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps) return;
+    const bool wheel = wheel_update() && !startup_on.load(std::memory_order_relaxed);   // (longshot)
+    if (!open && !fps && !wheel) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
+    if (wheel) draw_wheel(c);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)

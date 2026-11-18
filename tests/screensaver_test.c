@@ -153,6 +153,11 @@ static int gm_cursor_shown(void) { return cursor_shown; }
 static void game_menu_press(LPARAM lp, LONG bit) { (void)lp; (void)bit; unexpected(); }
 static void menus_mouse(HWND w, int insert_open, int game_open) { (void)w; (void)insert_open; (void)game_open; unexpected(); }
 static void gm_cursor_off(HWND w) { CHECK("the cursor is turned off over the game's window", w == game); cursor_offs++; }
+/* (longshot: the item wheel takes the mouse while it is open, WM_APP + 20 and its clicks; never run here either) */
+static volatile LONG wheel_click, wheel_click_x, wheel_click_y;
+static int wheel_open_now, wheel_cursor_hidden, wheel_mx, wheel_my;   /* (the pointer hidden as the wheel opens: host/display.c) */
+static LONG InterlockedExchange(volatile LONG *target, LONG value) { (void)target; (void)value; unexpected(); return 0; }
+static void wheel_mouse(HWND w, int open) { (void)w; (void)open; unexpected(); }
 
 /* ACTUAL_WNDPROC */
 

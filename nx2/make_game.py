@@ -3151,6 +3151,24 @@ def main(a=None):
     if run(PY + [os.path.join(HERE, "text_assets.py"), "--romfs", romfs, "--out", texts], check=False, output=sys.stderr):
         print("the texts were not reworded for a PC: the game shows its own", flush=True)
         shutil.rmtree(texts, ignore_errors=True)
+    # (longshot) the item wheel's icons and sounds (gpu/vk/vk_menu.cpp, host/nn_audio.c): the game's own item icons and item
+    # row sounds, from the RomFS. Without them the wheel shows the items' names and its scroll tick is silent. The icons are
+    # prompt_assets.py's (Pillow and the texture decoders stay there) but a run of their own, at every build, apart from
+    # the prompts' below: their reuse (--incremental) covers the prompts' inputs and outputs alone
+    wheel = os.path.join(out, "wheel")
+    icons = os.path.join(wheel, "icons.bin")
+    if os.path.exists(icons):
+        os.remove(icons)
+    if importlib.util.find_spec("PIL") is None or importlib.util.find_spec("texture2ddecoder") is None:
+        print("the item wheel's icons were not made (no Pillow or texture2ddecoder): it shows the items' names", flush=True)
+    elif run(PY + [os.path.join(HERE, "prompt_assets.py"), "--romfs", romfs, "--wheel-icons", icons], check=False, output=sys.stderr):
+        print("the item wheel's icons were not made: it shows the items' names", flush=True)
+    if run(PY + [os.path.join(HERE, "wheel_sounds.py"), "--romfs", romfs, "--out", os.path.join(wheel, "sounds.bin")],
+           check=False, output=sys.stderr):
+        print("the item wheel's sounds were not made: its scroll tick is silent", flush=True)
+    if run(PY + [os.path.join(HERE, "wheel_names.py"), "--romfs", romfs, "--out", os.path.join(wheel, "names.bin")],
+           check=False, output=sys.stderr):
+        print("the item wheel's names were not made: it names the items in English", flush=True)
     # (longshot) the button prompts of other controllers (host/prompts.c): the game's icon font redrawn per controller, with fontTools.
     # Without it the game shows its own icons
     prompts = os.path.join(out, "prompts")

@@ -3175,12 +3175,32 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     const bool footer = level >= fs::kDev || opts.fps_version_always;
     const bool hw_lines = footer && opts.fps_dev_show[fs::kDevLines];
     const int foot = (footer ? 1 : 0) + (hw_lines ? 3 : 0);
+    // (the footer's lines fitted to the column's graph width, here and not where they are drawn: they are drawn at the column's
+    // edge and reach inward by their own width, up to gw, so the column's width has to hold the widest of them, or the box the
+    // overlay panel keeps clear of is narrower than the text it is then put over. A line too long for gw loses its end)
+    static std::string fit[4];
+    float foot_w = 0;
+    if (foot) {
+        static std::string cpu, gpu, drv;
+        static const std::string ver = std::string("Longshot ") + version_text(LONGSHOT_VERSION);
+        static float fit_w = 0;
+        const auto width = [&](const std::string& t) { return lab.width(t.c_str()); };
+        if (gpu.empty()) cpu = hardware_cpu_name(bug_report::cpu_name()), gpu = hardware_gpu_name(device_name_text()), drv = driver_text(), fit_w = 0;
+        if (fit_w != gw) {
+            fit_w = gw;
+            fit[0] = fs::fit_line(ver, gw, width);
+            fit[1] = fs::fit_line(cpu.empty() ? "-" : cpu, gw, width);
+            fit[2] = fs::fit_line(gpu.empty() ? "-" : gpu, gw, width);
+            fit[3] = fs::fit_line(drv.empty() ? "-" : drv, gw, width);
+        }
+        foot_w = fs::footer_width(fit, foot, width);
+    }
     // (the column as a box: its height from what it shows, its width the widest of its lines, the corner it sits in; published, so
     // the overlay panel keeps clear of exactly this. fps_stats.h's functions: tests/test_overlay_panel.cpp sweeps them)
     const bool ms_line = level >= fs::kFrameTime && fps_ms_text[0];
     const float h = fs::column_height(level, s, {fps_sub[0] != 0, ms_line, rt_lane, dev_shown, dev_rows, foot});
     const float ms_w = ms_line ? tab.width(fps_ms_text) + 10 * s + tab.width(fps_low_text) : 0;
-    const float colw = fs::column_width(level, s, nw + 4 * s + lw, sw, ms_w, lab.width("000.0"));
+    const float colw = fs::column_width(level, s, nw + 4 * s + lw, sw, ms_w, lab.width("000.0"), foot_w);
     const fs::Box box = fs::column_box(corner, c.w, c.h, c.safe, colw, h,
                                        under_banner && !tune_mode && page != 5 && !beside ? banner_h(c) + 10 * s : -1);
     fps_box = box, fps_box_drawn = true;
@@ -3228,28 +3248,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
         tab.draw(c.d, x + mw + gap, y, soft, fps_low_text, s);
         y += row;
     }
-    if (foot) {   // (the footer, at the column's foot: the version, as the banner says it; at Dev the CPU, the GPU, its driver. A line
-        // too long for the column's width loses its end)
-        static std::string cpu, gpu, drv, fit[4];
-        static const std::string ver = std::string("Longshot ") + version_text(LONGSHOT_VERSION);
-        static float fit_w = 0;
-        if (gpu.empty()) cpu = hardware_cpu_name(bug_report::cpu_name()), gpu = hardware_gpu_name(device_name_text()), drv = driver_text(), fit_w = 0;
-        if (fit_w != gw) {
-            fit_w = gw;
-            const auto shorten = [&](std::string t, float room) {
-                if (lab.width(t.c_str()) <= room) return t;
-                while (!t.empty() && lab.width((t + "...").c_str()) > room) {
-                    t.pop_back();
-                    while (!t.empty() && ((unsigned char)t.back() & 0xC0) == 0x80) t.pop_back();
-                }
-                while (!t.empty() && t.back() == ' ') t.pop_back();
-                return t + "...";
-            };
-            fit[0] = shorten(ver, gw);
-            fit[1] = shorten(cpu.empty() ? "-" : cpu, gw);
-            fit[2] = shorten(gpu.empty() ? "-" : gpu, gw);
-            fit[3] = shorten(drv.empty() ? "-" : drv, gw);
-        }
+    if (foot) {   // (the footer, at the column's foot: the version, as the banner says it; at Dev the CPU, the GPU, its driver; fitted above)
         float fy = top + h - foot * lh;
         for (int i = 0; i < foot; i++) lab.draw(c.d, at(lab.width(fit[i].c_str())), fy + 1 * s, soft, fit[i].c_str(), s), fy += lh;
     }

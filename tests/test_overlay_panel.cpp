@@ -40,6 +40,31 @@ static float old_height(int level, float s, bool sub, bool ms, bool rt_lane, int
     return h;
 }
 
+// the footer's lines as the counter shows them (the version as the banner says it, then the CPU, the GPU and its driver), fitted to
+// the graph's width gw by fs::fit_line as draw_fps does. There is no font here: a character is 0.55 of the label's size (12 points)
+// wide, a proportional face's usual average, so the lines come out about as wide as drawn, the long ones cut at gw. Lines past
+// gw are the case: they are drawn at the column's edge and reach inward by their own width
+struct Footer {
+    std::string line[4];
+    float w[4] = {};
+    float widest = 0;
+};
+static Footer footer_of(int foot, float cs, float gw) {
+    static const char* const text[4] = {"Longshot v3.0.0-rc.7-4-g9f88d7fb1", "13th Gen Intel(R) Core(TM) i9-13900K",
+                                        "NVIDIA GeForce RTX 4090", "NVIDIA 615.78.08 (Vulkan 1.4.312)"};
+    const auto width = [&](const std::string& t) { return 0.55f * 12 * cs * (float)t.size(); };
+    Footer f;
+    for (int i = 0; i < 4; i++) f.line[i] = fs::fit_line(text[i], gw, width);
+    for (int i = 0; i < foot; i++) f.w[i] = width(f.line[i]);
+    f.widest = fs::footer_width(f.line, foot, width);
+    return f;
+}
+// the x range of footer line i of a column in this corner: at the column's edge, reaching inward by its width
+static void footer_x(const Footer& f, int i, int corner, float win_w, float safe, float* x0, float* x1) {
+    *x0 = (corner & 1) ? safe : win_w - safe - f.w[i];
+    *x1 = *x0 + f.w[i];
+}
+
 int main() {
     // ---- the text: what the bridge hands over, cleaned again, held under its own lock ----
     {
@@ -117,10 +142,29 @@ int main() {
         CHECK("a corner out of range: the row's clamp", fs::column_box(9, 1280, 720, 18, 200, 100).x0 == 18 &&
                                                           fs::column_box(-4, 1280, 720, 18, 200, 100).x1 == 1262);
         // (the width: the widest of the lines; from the graph on the graph's own, with its scale's labels outside it)
-        CHECK("width at FPS: the number", std::fabs(fs::column_width(fs::kFps, 1, 80, 0, 0, 30) - 80) < 1e-3f);
-        CHECK("width: a longer line wins", std::fabs(fs::column_width(fs::kFrameTime, 1, 80, 120, 150, 30) - 150) < 1e-3f);
-        CHECK("width at the graph", std::fabs(fs::column_width(fs::kGraph, 2, 80, 0, 0, 60) - (208 * 2 + 5 * 2 + 60)) < 1e-3f);
-        CHECK("width at the Breakdown", std::fabs(fs::column_width(fs::kBreakdown, 1, 80, 0, 0, 30) - (280 + 5 + 30)) < 1e-3f);
+        CHECK("width at FPS: the number", std::fabs(fs::column_width(fs::kFps, 1, 80, 0, 0, 30, 0) - 80) < 1e-3f);
+        CHECK("width: a longer line wins", std::fabs(fs::column_width(fs::kFrameTime, 1, 80, 120, 150, 30, 0) - 150) < 1e-3f);
+        CHECK("width at the graph", std::fabs(fs::column_width(fs::kGraph, 2, 80, 0, 0, 60, 0) - (208 * 2 + 5 * 2 + 60)) < 1e-3f);
+        CHECK("width at the Breakdown", std::fabs(fs::column_width(fs::kBreakdown, 1, 80, 0, 0, 30, 0) - (280 + 5 + 30)) < 1e-3f);
+        // (the footer's lines count: the widest as drawn wins when it is the widest, and changes nothing when it is not)
+        CHECK("width: the footer's widest line wins", std::fabs(fs::column_width(fs::kFps, 1, 80, 0, 0, 30, 250) - 250) < 1e-3f);
+        CHECK("width: a narrower footer changes nothing", std::fabs(fs::column_width(fs::kFrameTime, 1, 80, 120, 150, 30, 140) - 150) < 1e-3f);
+        CHECK("width at the graph: a footer inside the graph's width changes nothing",
+              std::fabs(fs::column_width(fs::kGraph, 2, 80, 0, 0, 60, 208 * 2) - (208 * 2 + 5 * 2 + 60)) < 1e-3f);
+        // (the footer's lines: fitted to the room with "...", the widest of the ones shown counted)
+        {
+            const auto seven = [](const std::string& t) { return 7.0f * (float)t.size(); };
+            CHECK("a line that fits is kept", fs::fit_line("NVIDIA 615", 70, seven) == "NVIDIA 615");
+            CHECK("a line past the room loses its end", fs::fit_line("NVIDIA GeForce RTX 4090", 105, seven) == "NVIDIA GeFor...");
+            CHECK("no space before the dots", fs::fit_line("NVIDIA GeForce RTX 4090", 70, seven) == "NVIDIA...");
+            const std::string lines[4] = {"abc", "abcdefgh", "ab", "abcdefghijkl"};
+            CHECK("the widest of the lines shown", fs::footer_width(lines, 1, seven) == 21 && fs::footer_width(lines, 3, seven) == 56 &&
+                                                   fs::footer_width(lines, 4, seven) == 84 && fs::footer_width(lines, 0, seven) == 0);
+            const Footer f = footer_of(4, 1.0f, 208);
+            CHECK("the version, CPU and driver lines are cut at the room, the GPU's is not",
+                  f.w[0] <= 208 && f.w[1] <= 208 && f.w[3] <= 208 && f.line[0].size() < 34 && f.line[2] == "NVIDIA GeForce RTX 4090" &&
+                  f.widest > 190);
+        }
     }
 
     // ---- where the panel goes: beside or under the counter, never over it, inside the window ----
@@ -129,7 +173,7 @@ int main() {
         const Win wins[] = {{640, 360, true},   {1280, 720, true},  {1366, 768, true},  {1920, 1080, true}, {2560, 1440, true},
                             {3840, 2160, true}, {1280, 800, true},  {2560, 1080, true}, {3440, 1440, true}, {5120, 1440, true},
                             {1024, 768, true},  {960, 720, true},   {1280, 1024, true}, {800, 800, false},  {720, 1280, false}};
-        int checked = 0, shown = 0, beside = 0, stacked = 0, shrunk = 0, clipped = 0;
+        int checked = 0, shown = 0, beside = 0, stacked = 0, shrunk = 0, clipped = 0, footers = 0;
         for (const Win& win : wins)
             for (int size = 1; size <= 3; size++) {
                 float safe;
@@ -139,15 +183,20 @@ int main() {
                     for (int level = fs::kOff; level < fs::kLevels; level++)
                         for (int corner = 0; corner < 4; corner++)
                             for (int lines : {1, 6, 14, 16}) {
-                                for (int variant = 0; variant < 3; variant++) {
-                                    // (variant 0 the usual rows, 1 every optional row on, 2 a Dev page of 11 rows and the footer)
-                                    const fs::ColumnRows rows{variant >= 1, variant >= 1, variant >= 1, variant == 2 ? 10 : 0,
-                                                              variant == 2 ? 11 : 0, variant == 2 ? 4 : 0};
+                                for (int variant = 0; variant < 4; variant++) {
+                                    // (variant 0 the usual rows, 1 every optional row on, 2 a Dev page of 11 rows and the four footer
+                                    // lines, 3 the version line alone at the foot: Version and hardware always on, the CPU and GPU lines off)
+                                    const fs::ColumnRows rows{variant >= 1 && variant <= 2, variant >= 1 && variant <= 2,
+                                                              variant >= 1 && variant <= 2, variant == 2 ? 10 : 0,
+                                                              variant == 2 ? 11 : 0, variant == 2 ? 4 : variant == 3 ? 1 : 0};
+                                    const float gw = (level >= fs::kBreakdown ? 280 : 208) * cs;
+                                    const Footer foot_lines = footer_of(rows.foot, cs, gw);
                                     fs::Box counter{};
                                     const bool has_counter = level > fs::kOff;
                                     if (has_counter) {
                                         const float h = fs::column_height(level, cs, rows);
-                                        const float w = fs::column_width(level, cs, 100 * cs, variant ? 200 * cs : 0, variant ? 190 * cs : 0, 30 * cs);
+                                        const float w = fs::column_width(level, cs, 100 * cs, variant ? 200 * cs : 0, variant ? 190 * cs : 0, 30 * cs,
+                                                                         foot_lines.widest);
                                         counter = fs::column_box(corner, (float)win.w, (float)win.h, safe, w, h);
                                     }
                                     // (the widest panel the pilot sends: its lines at the width cap)
@@ -157,6 +206,18 @@ int main() {
                                                                    has_counter ? &counter : nullptr, op::kGap * s, size_px,
                                                                    op::kMinWidthPt * s);
                                     checked++;
+                                    if (has_counter && rows.foot) {
+                                        // (the box the panel is kept clear of holds every footer line as drawn: at the column's edge,
+                                        // reaching inward by its own width. Without the footer in the column's width it did not)
+                                        for (int i = 0; i < rows.foot; i++) {
+                                            float x0, x1;
+                                            footer_x(foot_lines, i, corner, (float)win.w, safe, &x0, &x1);
+                                            CHECKF("the counter's box holds every footer line", x0 >= counter.x0 - 0.5f && x1 <= counter.x1 + 0.5f,
+                                                   "%dx%d menu %d counter size %d level %d corner %d line %d: %g to %g, box %g to %g", win.w, win.h,
+                                                   size, fps_size, level, corner, i, x0, x1, counter.x0, counter.x1);
+                                            footers++;
+                                        }
+                                    }
                                     if (!p.shown) {
                                         CHECKF("a panel is found a place at 4:3 and wider", !win.wide_enough,
                                                "%dx%d menu %d counter size %d level %d corner %d lines %d variant %d", win.w, win.h,
@@ -203,16 +264,17 @@ int main() {
         std::printf("checked %d layouts, %d placed (%d under the counter, %d beside it, %d smaller than asked, %d narrower than asked)\n",
                     checked, shown, stacked, beside, shrunk, clipped);
         CHECK("both places are used, and the sweep is not empty", checked > 10000 && stacked > 100 && beside > 100);
+        CHECK("the footers are swept", footers > 10000);
         // the usual case, on the usual window: the panel of 14 lines beside the Breakdown, in full size, the counter's corner kept
         float safe;
         const float s = unit(1080, 2, &safe);
-        const fs::Box counter = fs::column_box(0, 1920, 1080, safe, fs::column_width(fs::kBreakdown, s, 100 * s, 0, 0, 30 * s),
+        const fs::Box counter = fs::column_box(0, 1920, 1080, safe, fs::column_width(fs::kBreakdown, s, 100 * s, 0, 0, 30 * s, 0),
                                                fs::column_height(fs::kBreakdown, s, {false, true, true, 0, 0, 0}));
         const op::Size sz{(op::kMaxTextPt + 2 * op::kPad) * s, 14 * op::kPx * op::kLineK * s + 2 * op::kPad * s};
         const op::Placed p = op::place(1920, 1080, safe, 0, &counter, op::kGap * s, sz, op::kMinWidthPt * s);
         CHECK("1080p Medium, Breakdown, top right: the panel beside it at full size", p.shown && p.beside && p.k == 1.0f &&
                                                                                      p.box.x1 <= counter.x0 && p.box.y0 == safe);
-        const fs::Box small = fs::column_box(0, 1920, 1080, safe, fs::column_width(fs::kFps, s, 100 * s, 0, 0, 30 * s),
+        const fs::Box small = fs::column_box(0, 1920, 1080, safe, fs::column_width(fs::kFps, s, 100 * s, 0, 0, 30 * s, 0),
                                              fs::column_height(fs::kFps, s, {false, false, false, 0, 0, 0}));
         const op::Placed q = op::place(1920, 1080, safe, 0, &small, op::kGap * s, sz, op::kMinWidthPt * s);
         CHECK("1080p Medium, FPS: the panel under the number, at the right edge", q.shown && !q.beside && q.box.y0 >= small.y1 &&
@@ -223,6 +285,40 @@ int main() {
         CHECK("a counter as tall as the window: beside it", r.shown && r.beside && r.box.x0 >= tall.x1 + 8 - 0.5f);
         const op::Placed none = op::place(400, 300, 15, 1, &tall, 8, {300, 200}, 250);
         CHECK("no room beside and none under: not shown", !none.shown);
+        // ---- the review's case: 1280x720, the Large Menu size, the FPS level, the four footer rows, a 16-line panel. The stack
+        // is past the reach, so the panel goes beside the counter, toward the middle; the footer's lines reach inward from the
+        // counter's edge by their own width, and with a box that did not hold them the panel was put over them ----
+        for (int corner = 0; corner < 4; corner++) {
+            float safe;
+            const float s = unit(720, 3, &safe), cs = fps_scale(s, 720, 0), gw = 208 * cs;
+            const Footer f = footer_of(4, cs, gw);
+            const fs::ColumnRows rows{false, false, false, 0, 0, 4};
+            const float h = fs::column_height(fs::kFps, cs, rows);
+            const fs::Box before = fs::column_box(corner, 1280, 720, safe, fs::column_width(fs::kFps, cs, 100 * cs, 0, 0, 30 * cs, 0), h);
+            const fs::Box now = fs::column_box(corner, 1280, 720, safe, fs::column_width(fs::kFps, cs, 100 * cs, 0, 0, 30 * cs, f.widest), h);
+            const op::Size sz{(op::kMaxTextPt + 2 * op::kPad) * s, 16 * op::kPx * op::kLineK * s + 2 * op::kPad * s};
+            const op::Placed old_p = op::place(1280, 720, safe, corner, &before, op::kGap * s, sz, op::kMinWidthPt * s);
+            const op::Placed new_p = op::place(1280, 720, safe, corner, &now, op::kGap * s, sz, op::kMinWidthPt * s);
+            // (does the panel's box meet a footer line's text: the rows are the column's last four, one lh high each)
+            const auto over_footer = [&](const op::Placed& p, const fs::Box& counter) {
+                for (int i = 0; i < 4; i++) {
+                    float x0, x1;
+                    footer_x(f, i, corner, 1280, safe, &x0, &x1);
+                    const float y0 = counter.y1 - (4 - i) * 16 * cs, y1 = y0 + 16 * cs;
+                    if (p.box.x0 < x1 && p.box.x1 > x0 && p.box.y0 < y1 && p.box.y1 > y0) return true;
+                }
+                return false;
+            };
+            CHECKF("the review's case: the footer is wider than the number", f.widest > 100 * cs + 40, "corner %d: %g", corner, f.widest);
+            CHECKF("the review's case: the stack is past the reach, so beside", old_p.shown && old_p.beside && new_p.shown && new_p.beside,
+                   "corner %d", corner);
+            CHECKF("the review's case: with the box of the width before the footer counted, the panel is put over the footer text",
+                   over_footer(old_p, before), "corner %d: panel %g %g %g %g", corner, old_p.box.x0, old_p.box.y0, old_p.box.x1, old_p.box.y1);
+            CHECKF("the review's case: with the footer in the width the panel ends clear of the box and of every footer row",
+                   !over_footer(new_p, now) && (new_p.box.x1 <= now.x0 - op::kGap * s + 0.5f || new_p.box.x0 >= now.x1 + op::kGap * s - 0.5f),
+                   "corner %d: panel %g %g %g %g, box %g %g %g %g", corner, new_p.box.x0, new_p.box.y0, new_p.box.x1, new_p.box.y1,
+                   now.x0, now.y0, now.x1, now.y1);
+        }
     }
     std::puts("PASS: overlay_panel");
     return 0;

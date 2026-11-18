@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 namespace mkwvk::fps_stats {
@@ -86,12 +87,33 @@ inline float column_height(int level, float s, const ColumnRows& r) {
     if (r.foot) h += 6 * s + r.foot * lh;
     return h;
 }
-/// Its width: the widest of the number and "FPS" (head_w), the frame generation line (sub_w) and the frame time line (ms_w); from
-/// the graph on the graph's, wider with the Breakdown's lanes, and the scale's labels outside it on its inner side (label_w
-/// the widest, 5 points off the graph)
-inline float column_width(int level, float s, float head_w, float sub_w, float ms_w, float label_w) {
-    float w = std::max({head_w, sub_w, ms_w});
+/// Its width: the widest of the number and "FPS" (head_w), the frame generation line (sub_w), the frame time line (ms_w) and the
+/// footer's lines (foot_w: the widest as drawn, footer_width; they are drawn at the column's edge and reach inward by their own
+/// width, so the version, CPU, GPU and driver lines are as much of the column as the rest); from the graph on the graph's, wider
+/// with the Breakdown's lanes, and the scale's labels outside it on its inner side (label_w the widest, 5 points off the graph)
+inline float column_width(int level, float s, float head_w, float sub_w, float ms_w, float label_w, float foot_w) {
+    float w = std::max({head_w, sub_w, ms_w, foot_w});
     if (level >= kGraph) w = std::max(w, (level >= kBreakdown ? 280 : 208) * s + 5 * s + label_w);
+    return w;
+}
+/// A footer line as the counter shows it: cut with "..." to `room` (whole UTF-8 characters, no space before the dots) when
+/// width(line) says it is wider. vk_menu.cpp draw_fps fits the version, CPU, GPU and driver lines to the column's graph width
+/// with it, before the column is measured; a test feeds it a width function of its own (tests/test_overlay_panel.cpp)
+template <class Width>
+inline std::string fit_line(std::string t, float room, Width width) {
+    if (width(t) <= room) return t;
+    while (!t.empty() && width(t + "...") > room) {
+        t.pop_back();
+        while (!t.empty() && ((unsigned char)t.back() & 0xC0) == 0x80) t.pop_back();
+    }
+    while (!t.empty() && t.back() == ' ') t.pop_back();
+    return t + "...";
+}
+/// The widest of the first `foot` footer lines as drawn, width(line) each
+template <class Width>
+inline float footer_width(const std::string* lines, int foot, Width width) {
+    float w = 0;
+    for (int i = 0; i < foot; i++) w = std::max(w, width(lines[i]));
     return w;
 }
 /// The box a column of this size has in the corner (the FPS counter position row's), `safe` in from the window's edges; the top

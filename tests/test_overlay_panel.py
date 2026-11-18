@@ -74,6 +74,12 @@ def main():
     fps = body(menu, "void draw_fps(")
     need("fs::column_height(" in fps and "fs::column_width(" in fps and "fs::column_box(" in fps and "fps_box = " in fps,
          "draw_fps does not lay its column out through fps_stats.h's functions and publish its box")
+    # (the review of #1358: the footer's lines are drawn at the column's edge and reach inward by their own width, so they are fitted, and the
+    # widest counted in the column's width, before the column is measured: a box that does not hold them lets the panel onto the text)
+    need("fs::fit_line(" in fps and "fs::footer_width(" in fps and fps.index("fs::fit_line(") < fps.index("fs::footer_width(") < fps.index("fs::column_width("),
+         "draw_fps does not fit the footer's lines and measure their width before it measures the column")
+    need(re.search(r"fs::column_width\([^;]*,\s*foot_w\);", fps) and "fs::footer_width(fit, foot, " in fps,
+         "draw_fps does not give fs::column_width the width of the footer's lines it shows")
     need("fps_box_drawn = true" in fps, "draw_fps does not say it published a box")
     draw = body(menu, "void draw_pilot_panel(")
     need("pilot_store.take(" in draw and "overlay_panel::place(" in draw and "fps_box_drawn ? &fps_box : nullptr" in draw,

@@ -1147,6 +1147,25 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
             cap_free_bytes += size;
             return;
         }
+        // Steady play can fill every slot with small buffers before the first streamed scene
+        // retires its much costlier allocation. Keep one of that large class by exchanging a
+        // duplicate small spare. Count workers' reservations and preserve the tight-budget path.
+        if (!pressure && limit > (32ull << 20) && size >= (32ull << 20) && size <= (256ull << 20) &&
+            cap_free.size() + workers >= 12 &&
+            std::none_of(cap_free.begin(), cap_free.end(), [size](const FreeBuf& f) { return f.size == size; })) {
+            for (auto& f : cap_free) {
+                if (f.size >= size || cap_free_bytes - f.size + size + pending > limit) continue;
+                if (std::none_of(cap_free.begin(), cap_free.end(), [&](const FreeBuf& other) {
+                        return &other != &f && other.size == f.size;
+                    })) continue;
+                const FreeBuf retired = f;
+                f = {buffer, alloc, map, size};
+                cap_free_bytes += size - retired.size;
+                buffer = retired.buffer;
+                alloc = retired.alloc;
+                break;
+            }
+        }
     }
     destroy_buffer(buffer, alloc);
 }
@@ -1238,7 +1257,11 @@ void cap_spare_make(uint64_t size, int index) {
     if (!cap_prewarm_busy) cap_workers_done.notify_all();
 #endif
 }
-/// A spare of at least `size` (32, 64 or 128 MB classes only) is there, or one of its class is being made (cap_free_mu held)
+// Preserve a large spare for a scene load instead of tying it up for the next 24 submissions.
+bool cap_spare_oversized(uint64_t bytes, uint64_t wanted) {
+    return bytes >= (32ull << 20) && bytes > 2 * wanted;
+}
+/// Ensure a spare usable for this class (32 to 192 MB), within the pool's limits (cap_free_mu held).
 void cap_prewarm_class(uint64_t size) {
     const int index = cap_prewarm_index(size);
     if (index < 0 || cap_shutting_down.load() || linux_pressure_shortfall()) return;
@@ -1246,7 +1269,7 @@ void cap_prewarm_class(uint64_t size) {
     const uint64_t cls = kCls[index];
     const uint64_t bytes = cls << 20;
     for (const FreeBuf& f : cap_free)
-        if (f.size >= bytes) return;
+        if (f.size >= bytes && !cap_spare_oversized(f.size, bytes)) return;
     if (cap_prewarm_class_busy[index] || cap_prewarm_busy >= 3 || cap_free.size() + cap_prewarm_busy >= 12) return;
     if (cap_free_bytes + cap_reserved_bytes + bytes > std::min<uint64_t>(cap_spare_max(), 768ull << 20)) return;
     static const bool exit_hook = [] { return std::atexit(cap_exit_note) == 0; }();
@@ -1263,7 +1286,15 @@ void cap_prewarm_class(uint64_t size) {
     }
 }
 bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& map, uint64_t& size) {
+#ifdef TRACY_ENABLE
+    HT_SCOPE("capture buffer acquire");
+#endif
     const uint64_t wanted = cap_buf_size(need);
+    static const bool profile = env_on("HOS_PROFILE");
+    const char* miss_source = nullptr;
+    size_t spare_count = 0;
+    uint64_t spare_bytes = 0;
+    int pending_workers = 0;
     auto take_spare = [&](bool any_size) {
         std::lock_guard lk(cap_free_mu);
         static bool first = true;
@@ -1274,11 +1305,20 @@ bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& m
         size_t best = cap_free.size();
         for (size_t i = 0; i < cap_free.size(); ++i) {
             const uint64_t bytes = cap_free[i].size;
-            // The load's large spare would be tied up for another 24 submissions.
-            if (!any_size && bytes >= (32ull << 20) && bytes > 2 * wanted) continue;
+            if (!any_size && cap_spare_oversized(bytes, wanted)) continue;
             if (bytes >= need && (best == cap_free.size() || bytes < cap_free[best].size)) best = i;
         }
-        if (best == cap_free.size()) return false;
+        if (best == cap_free.size()) {
+            if (profile && !miss_source && wanted >= (32ull << 20)) {
+                miss_source = cap_free.empty() ? "empty" : "undersized";
+                for (const FreeBuf& f : cap_free)
+                    if (f.size >= need) { miss_source = "oversized"; break; }
+                spare_count = cap_free.size();
+                spare_bytes = cap_free_bytes;
+                pending_workers = cap_prewarm_busy;
+            }
+            return false;
+        }
         const FreeBuf f = cap_free[best];
         buffer = f.buffer, alloc = f.alloc, map = f.map, size = f.size;
         cap_free_bytes -= size;
@@ -1287,12 +1327,23 @@ bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& m
         return true;
     };
     // Reuse any suitable buffer immediately on a tight budget, including while Linux is reclaiming RAM.
-    if (take_spare(linux_pressure_shortfall() || cap_spare_max() <= (32ull << 20))) return true;
+    const bool tight = linux_pressure_shortfall() || cap_spare_max() <= (32ull << 20);
+    if (take_spare(tight)) return true;
+    if (miss_source)
+        logf("vk: capture buffer class %llu MB needs a driver allocation (spares %s, %zu holding %llu MB, workers %d, tight %d)",
+             (unsigned long long)(wanted >> 20), miss_source, spare_count, (unsigned long long)(spare_bytes >> 20),
+             pending_workers, int(tight));
     size = wanted;
     map = nullptr;
     // Retirements can add a suitable spare while the driver is allocating.
     if (create_buffer_cached(size, cap_usage(), buffer, alloc, &map,
-                             size >= (16ull << 20) && !env_on("RX_VK_CAP_BLOCKS"))) return true;
+                             size >= (16ull << 20) && !env_on("RX_VK_CAP_BLOCKS"))) {
+        if (!tight && wanted >= (32ull << 20) && wanted <= (192ull << 20)) {
+            std::lock_guard lk(cap_free_mu);
+            cap_prewarm_class(wanted);
+        }
+        return true;
+    }
     if (take_spare(true)) return true;
     if (size == need) return false;
     size = need;
@@ -2032,6 +2083,9 @@ void copy_split(CopyPart whole, int64_t n) {
     copy_helpers.done.wait(lk, [&] { return left == 0; });
 }
 void copy_pages(const uint32_t* pages, int64_t n, uint8_t* out, uint8_t* ok, uint8_t* stage = nullptr, const int32_t* sidx = nullptr) {   // (one capture at a time: submit_order_mu)
+#ifdef TRACY_ENABLE
+    HT_SCOPE("capture page copies");
+#endif
     CopyPart w{pages, 0, n, out, ok};
     w.stage = stage, w.sidx = sidx;
     copy_split(w, n);
@@ -2152,11 +2206,18 @@ std::unique_ptr<Capture> capture_make() {
         if (v && cap_wait == 2) c->late_value = v;
         else if (v) vk_timeline_wait(v);
     }
+    static const bool profile = env_on("HOS_PROFILE");
+    auto sample = [&] { return profile ? std::chrono::steady_clock::now() : t_scan; };
+    const auto after_late = sample();
+    auto before_alloc = after_late, after_alloc = after_late, before_copy = after_late, after_copy = after_late;
     if (n > 0) shadow_written(pages, n);
     if (n > 0) {
         c->pages.assign(pages, pages + n);
+        before_alloc = sample();
+        after_alloc = before_copy = after_copy = before_alloc;
         if ((uint64_t)n * 4096 <= (256ull << 20) &&   // (a load writes more: those are read later, as before)
             cap_buf_get((uint64_t)n * 4096, c->buffer, c->alloc, c->map, c->bsize)) {
+            after_alloc = sample();
             static thread_local std::vector<uint8_t> ok;
             ok.assign((size_t)n, 0);
             // (shadow staging: the pages in the texture ranges are also copied into c->stage, from guest memory first and the buffer
@@ -2178,12 +2239,19 @@ std::unique_ptr<Capture> capture_make() {
                 }
                 if (!tn || !stage_get(*c, (size_t)tn * 4096)) c->sidx.clear();
             }
+            before_copy = sample();
             copy_pages(pages, n, (uint8_t*)c->map, ok.data(), c->sidx.empty() ? nullptr : c->stage.get(),
                        c->sidx.empty() ? nullptr : c->sidx.data());
+            after_copy = sample();
             for (int64_t i = 0; i < n; i++)
                 if (ok[i]) c->copied.push_back(pages[i]), c->slots.push_back((uint32_t)i);
             c->nbytes = (size_t)n * 4096;
+#ifdef TRACY_ENABLE
+            HT_SCOPE("capture mapped flush");
+#endif
             flush_mapped(c->alloc, c->nbytes);
+        } else {
+            after_alloc = before_copy = after_copy = sample();
         }
     }
     if (pages) host->free_pages(pages);
@@ -2193,6 +2261,16 @@ std::unique_ptr<Capture> capture_make() {
         static uint64_t span;
         subs++, written += n > 0 ? n : 0, copied += (int64_t)c->copied.size();
         const auto now = std::chrono::steady_clock::now();
+        static std::chrono::steady_clock::time_point last_slow_log{};
+        if (profile && now - t0 >= std::chrono::milliseconds(16) && now - last_slow_log >= std::chrono::seconds(1)) {
+            last_slow_log = now;
+            auto ms_between = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+            logf("vk: slow capture %lld pages, %.1f ms (ranges %.1f, scan %.1f, late %.1f, marks %.1f, "
+                 "buffer %.1f, staging %.1f, copy %.1f, finish %.1f)", (long long)n, ms_between(t0, now),
+                 ms_between(t0, t_lock), ms_between(t_lock, t_scan), ms_between(t_scan, after_late),
+                 ms_between(after_late, before_alloc), ms_between(before_alloc, after_alloc),
+                 ms_between(after_alloc, before_copy), ms_between(before_copy, after_copy), ms_between(after_copy, now));
+        }
         ms += std::chrono::duration<double, std::milli>(now - t0).count();
         ms_lock += std::chrono::duration<double, std::milli>(t_lock - t0).count();
         ms_scan += std::chrono::duration<double, std::milli>(t_scan - t_lock).count();

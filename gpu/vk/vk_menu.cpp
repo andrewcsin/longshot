@@ -3126,6 +3126,44 @@ static std::string hardware_gpu_name(std::string t) {
 static_assert(sizeof opts.fps_dev_show / sizeof *opts.fps_dev_show == fps_stats::kDevLines + 1,
               "a details page toggle for each Dev line and the CPU and GPU lines");
 
+/// The FPS counter's footer lines under the driver: the size the 3D is drawn at, of the picture's (the gameplay upscale's
+/// input and output, as last drawn: vk_temporal.cpp temporal_render_size), then what scales it up and what anti-aliases it,
+/// both from the Upscaler row as it runs (upscaler()): the game's own network does both; DLSS, FSR and XeSS scale with their
+/// Render resolution mode and anti-alias; DLAA, FSR 4's and XeSS's Native AA (and FSR 3.1 at 100%) only anti-alias, at full
+/// size; Off stretches with no anti-aliasing. "-" for the size outside play (menus, movies, loading)
+static void fps_render_lines(std::string out[2]) {
+    uint32_t rw = 0, rh = 0, ow = 0, oh = 0;
+    char b[96];
+    if (temporal_render_size(&rw, &rh, &ow, &oh) && ow && oh) {
+        const int share = (int)std::lround(100.0 * rw / ow);
+        if (rw == ow && rh == oh) snprintf(b, sizeof b, "Render %ux%u (native)", rw, rh);
+        else snprintf(b, sizeof b, "Render %ux%u (%d%%) to %ux%u", rw, rh, share, ow, oh);
+        out[0] = b;
+    } else {
+        out[0] = "Render -";
+    }
+    static const char* const name[ur::kUpscalers] = {"Game's own", "DLSS", "DLAA", "FSR 3.1", "FSR 4", "FSR 4 Native AA", "Off",
+                                                     "XeSS", "XeSS Native AA"};
+    const int up = std::clamp(upscaler(), 0, ur::kUpscalers - 1);
+    const bool fsr3_native = up == ur::FSR3 && ur::percent(opts.resolution) == 100;
+    std::string scale, aa;
+    if (up == ur::GAME) {
+        scale = "the game's network", aa = "the game's network";
+    } else if (up == ur::OFF) {
+        scale = "Off (stretched)", aa = "none";
+    } else if (ur::full_scale(up) || fsr3_native) {
+        scale = "none (native)", aa = fsr3_native ? "FSR 3.1 Native AA" : name[up];
+    } else {
+        const char* mode = ur::percent(opts.resolution) == 0 ? "Auto"
+                           : ur::is_xess(up)                  ? ur::xess_mode_name(opts.resolution)
+                                                              : ur::dlss_mode_name(opts.resolution);
+        char m[16];
+        if (!mode) snprintf(m, sizeof m, "%d%%", ur::percent(opts.resolution)), mode = m;
+        scale = std::string(name[up]) + " " + mode, aa = name[up];
+    }
+    out[1] = "Upscaler " + scale + ", AA " + aa;
+}
+
 /// The FPS counter's scale (pixels per point): the menu's with Auto; else a fixed one, Small, Medium and Large the counter's
 /// size in a 720p, 1080p and 1440p window at the Medium menu size, at most what Auto gives at the Large menu size
 float fps_scale(const ui::Ctx& c) {
@@ -3192,7 +3230,7 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     // level with Version and hardware at every level; the CPU and GPU lines row turns the last three off)
     const bool footer = level >= fs::kDev || opts.fps_version_always;
     const bool hw_lines = footer && opts.fps_dev_show[fs::kDevLines];
-    const int foot = (footer ? 1 : 0) + (hw_lines ? 3 : 0);
+    const int foot = (footer ? 1 : 0) + (hw_lines ? 5 : 0);   // (and under the driver the render line and the upscaler's: fps_render_lines)
     if (foot) h += 6 * s + foot * lh;
     const float edge = left ? c.safe : c.w - c.safe;
     const float top = bottom ? c.h - c.safe - h : under_banner && !tune_mode && page != 5 && !beside ? banner_h(c) + 10 * s : c.safe;
@@ -3240,25 +3278,32 @@ void draw_fps(ui::Ctx& c, bool under_banner) {
     }
     if (foot) {   // (the footer, at the column's foot: the version, as the banner says it; at Dev the CPU, the GPU, its driver. A line
         // too long for the column's width loses its end)
-        static std::string cpu, gpu, drv, fit[4];
+        static std::string cpu, gpu, drv, fit[6], fit_lines[2];
         static const std::string ver = std::string("Longshot ") + version_text(LONGSHOT_VERSION);
         static float fit_w = 0;
         if (gpu.empty()) cpu = hardware_cpu_name(bug_report::cpu_name()), gpu = hardware_gpu_name(device_name_text()), drv = driver_text(), fit_w = 0;
+        const auto shorten = [&](std::string t, float room) {
+            if (lab.width(t.c_str()) <= room) return t;
+            while (!t.empty() && lab.width((t + "...").c_str()) > room) {
+                t.pop_back();
+                while (!t.empty() && ((unsigned char)t.back() & 0xC0) == 0x80) t.pop_back();
+            }
+            while (!t.empty() && t.back() == ' ') t.pop_back();
+            return t + "...";
+        };
         if (fit_w != gw) {
             fit_w = gw;
-            const auto shorten = [&](std::string t, float room) {
-                if (lab.width(t.c_str()) <= room) return t;
-                while (!t.empty() && lab.width((t + "...").c_str()) > room) {
-                    t.pop_back();
-                    while (!t.empty() && ((unsigned char)t.back() & 0xC0) == 0x80) t.pop_back();
-                }
-                while (!t.empty() && t.back() == ' ') t.pop_back();
-                return t + "...";
-            };
             fit[0] = shorten(ver, gw);
             fit[1] = shorten(cpu.empty() ? "-" : cpu, gw);
             fit[2] = shorten(gpu.empty() ? "-" : gpu, gw);
             fit[3] = shorten(drv.empty() ? "-" : drv, gw);
+            fit[4] = shorten(fit_lines[0], gw), fit[5] = shorten(fit_lines[1], gw);
+        }
+        if (hw_lines) {   // (the render size and the upscaler change in play: made again when their text does)
+            std::string now[2];
+            fps_render_lines(now);
+            if (now[0] != fit_lines[0] || now[1] != fit_lines[1])
+                fit_lines[0] = now[0], fit_lines[1] = now[1], fit[4] = shorten(now[0], gw), fit[5] = shorten(now[1], gw);
         }
         float fy = top + h - foot * lh;
         for (int i = 0; i < foot; i++) lab.draw(c.d, at(lab.width(fit[i].c_str())), fy + 1 * s, soft, fit[i].c_str(), s), fy += lh;

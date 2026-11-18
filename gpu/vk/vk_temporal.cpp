@@ -222,6 +222,9 @@ struct State {
     // (the gameplay upscale's output, as last seen: the scene sizes the upscaler can take follow from it,
     // temporal_scene_size. Read on the game's draws without the lock)
     std::atomic<uint32_t> out_w{0}, out_h{0};
+    // (the gameplay upscale's input and output as last drawn, whatever draws it (the game's network, an engine, Off's stretch),
+    // and its frame: the FPS counter's render line, temporal_render_size. One word each, read without the lock)
+    std::atomic<uint64_t> drawn_sizes{0}, drawn_frame{0};
     std::atomic<uint64_t> last_frame{0};   // (the frame an engine last drew: read on the game's thread too)
     std::atomic<uint64_t> asked_frame{0};  // (longshot: the frame the game last asked for its gameplay upscale, temporal_scene_now)
     float last_jitter[2]{};   // (its camera's jitter: the frame before's, for the next one)
@@ -983,6 +986,24 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     s.pre_scene.store(pre ? color0 : nullptr, std::memory_order_relaxed);
 }
 
+/// The gameplay upscale's input (the 3D) and output (the picture) sizes, as it is asked for this frame
+static void note_drawn(const Texture* in, const Texture* out, uint32_t out_level) {
+    if (!in || !out) return;
+    State& s = st();
+    const uint64_t ow = std::max(1u, out->width >> out_level), oh = std::max(1u, out->height >> out_level);
+    s.drawn_sizes.store((uint64_t)(in->width & 0xFFFF) << 48 | (uint64_t)(in->height & 0xFFFF) << 32 | (ow & 0xFFFF) << 16 | (oh & 0xFFFF),
+                        std::memory_order_relaxed);
+    s.drawn_frame.store(texture_frame_no(), std::memory_order_relaxed);
+}
+
+bool temporal_render_size(uint32_t* rw, uint32_t* rh, uint32_t* ow, uint32_t* oh) {
+    const State& s = st();
+    const uint64_t at = s.drawn_frame.load(std::memory_order_relaxed), v = s.drawn_sizes.load(std::memory_order_relaxed);
+    if (!at || !v || texture_frame_no() - at > 30) return false;   // (no gameplay upscale for half a second: a menu, a movie)
+    *rw = (uint32_t)(v >> 48), *rh = (uint32_t)(v >> 32 & 0xFFFF), *ow = (uint32_t)(v >> 16 & 0xFFFF), *oh = (uint32_t)(v & 0xFFFF);
+    return true;
+}
+
 bool temporal_scene_size(uint32_t width, uint32_t height) {
     const State& s = st();
     return dlss_checks::scene_size_fits(width, height, s.out_w.load(std::memory_order_relaxed),
@@ -1742,6 +1763,7 @@ bool temporal_fg_inputs() { return temporal_mode() == ur::GAME && fsr3fi::frames
 bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
                       VkImageView out_view, uint32_t out_level) {
     const int mode = temporal_mode();
+    if (known) note_drawn(in, out, out_level);   // (one of the gameplay networks: the FPS counter's render line)
     // (longshot) no engine, and AMD FSR 3.1's frame interpolation asked for: the chain's motion for it all the same, the
     // network (or Off's stretch) drawing the picture as before
     if (temporal_fg_inputs()) fg_inputs(cmd, known, in, in_view, out, out_level);
@@ -1759,6 +1781,7 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
         // (one in the gameplay networks' formats whose input is not this frame's scene: counted for the status line)
         if (!c.valid || texture_frame_no() - c.frame > 1 || in->width != c.width || in->height != c.height)
             return s.status_passed++, false;
+        note_drawn(in, out, out_level);   // (the scene into the picture: the gameplay upscale)
         static std::atomic<uint64_t> told{0};
         if (told.exchange(key) != key) logf("vk: upscaler: network %016llx is the gameplay upscale (%ux%u -> %ux%u)",
                                             (unsigned long long)key, in->width, in->height, out->width >> out_level,

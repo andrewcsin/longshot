@@ -119,6 +119,9 @@ void temporal_note_present(uint32_t width, uint32_t height);
 /// scene now, whether or not an engine then drew it (failed, refused, not this frame). Not in its own menus, movies and
 /// loading screens. Without the lock (an atomic frame number)
 bool temporal_scene_now();
+/// (longshot) The gameplay upscale's input (the 3D's size) and output (the picture's), as last drawn by whatever draws it: the
+/// FPS counter's render line. False when none was in the last 30 frames (menus, movies, loading screens). Without the lock
+bool temporal_render_size(uint32_t* rw, uint32_t* rh, uint32_t* ow, uint32_t* oh);
 void temporal_reset_failure();
 
 /// For the renderer's status line (vk_replay.cpp status_tick): while an engine draws, its details since the last call into b

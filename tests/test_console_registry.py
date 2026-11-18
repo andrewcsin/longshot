@@ -39,7 +39,7 @@ JOURNEY_WHY = "a Go to friend journey is running and would fight it: wait until 
 UI, LIVE, BRIDGE = 0, 1, 2
 READ, LOCAL, WORLD = 0, 1, 2
 # the commands whose handler hands Link's update a request (the rest answer at once)
-QUEUES = {"pos.set", "mark", "return", "teleport.go", "age.set", "cheat"}
+QUEUES = {"pos.set", "mark", "return", "teleport.go", "age.set", "time.set", "cheat"}
 # what a "!cheat" number stands for: (class, journey, which reason), by the numbers the old reader took
 CHEAT_CLASSES = {2: (LOCAL, 0, None), 3: (LOCAL, 1, None), 100: (WORLD, 0, "TIME"), 123: (WORLD, 0, "TIME"), 200: (WORLD, 0, "SAVE"),
                  220: (WORLD, 0, "SAVE"), 999: (LOCAL, 0, None), 1000: (LOCAL, 1, None), 1004: (LOCAL, 1, None), 3000: (WORLD, 0, "SAVE"),
@@ -58,6 +58,8 @@ ROWS = {
     "teleport.go": ("teleport", "tp", "local", ["play"], True, False, "!cheat 1000+INDEX"),
     "age.get": ("age", None, "read", [], False, False, None),
     "age.set": ("age", None, "local", ["play"], False, False, "!cheat 999"),
+    "time.get": ("time", None, "read", [], False, False, None),
+    "time.set": ("time", None, "world", ["play"], False, False, "!cheat 100+HOUR"),
     "cheat": ("cheat", None, "local", ["play"], False, True, "!cheat N"),
     "bind": ("bind", None, "local", [], False, True, "!bind BUTTON PAD"),
     "prompts": ("prompts", None, "local", [], False, True, "!prompts ROW"),

@@ -80,6 +80,8 @@ a 33rd is refused (`busy`). Lines written in one poll all run, in the order they
 | `teleport INDEX\|MAP` (`tp`) | go to a destination of the Debug tab's Teleport, by index or map name (the map of Link's age) | local | Link in control | during a Go to friend journey | `!cheat 1000+INDEX` |
 | `age` | Link's age | read |  |  |  |
 | `age child\|adult\|toggle` | switch Link's age (the Debug tab's Switch age: the map reloads as the other age) | local | Link in control |  | `!cheat 999` |
+| `time` | the game's clock, HH:MM (it runs 120 game seconds to a real second) | read |  |  |  |
+| `time H[:MM]\|noon\|midnight` | set the game's clock to an hour and minute (19:30), an hour (19), noon or midnight; a world command | world | Link in control | in a co-op room | `!cheat 100+HOUR` |
 | `cheat N` *(legacy)* | a Debug tab action by its number (mark, return, time, pouch, inventory, age, teleport) | local | Link in control |  | `!cheat N` |
 | `bind BUTTON PAD` *(legacy)* | bind a Switch button (0 to 15) to a pad input, as the Controls page does | local |  |  | `!bind BUTTON PAD` |
 | `prompts ROW` *(legacy)* | the Button prompts row (0 Auto, else a face + 1) | local |  |  | `!prompts ROW` |

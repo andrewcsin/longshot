@@ -917,7 +917,7 @@ static ConStatus oot_inventory_edit(Ctx *c, int action) {
     return result >= 0 ? CS_OK : CS_FAILED;
 }
 
-static int oot_set_time(Ctx *c, unsigned hour) {
+static int oot_set_time(Ctx *c, unsigned seconds) {
     // ExecuteWmSetTime passes seconds since midnight to the world manager.
     const uint64_t singleton = recomp_load64(c, 0x84c9e898ULL);
     const uint64_t world = singleton ? recomp_load64(c, singleton) : 0;
@@ -928,10 +928,10 @@ static int oot_set_time(Ctx *c, unsigned hour) {
     }
     const Ctx saved = *c;
     c->x[0] = world;
-    c->x[1] = hour * 3600;
+    c->x[1] = seconds;
     set_time(c);
     *c = saved;
-    hos_log("cheats: requested %02u:00", hour);
+    hos_log("cheats: requested %02u:%02u", seconds / 3600, seconds % 3600 / 60);
     return 1;
 }
 
@@ -1570,6 +1570,7 @@ static void oot_console_sample(Ctx *c, uint64_t actor, int64_t now) {
     OotConSample s;
     memset(&s, 0, sizeof s);
     s.age = -1;
+    s.clock_s = -1;
     char map[80];
     if (oot_gamedata_string(c, 0x1d6189dau, map, sizeof map)) snprintf(s.map, sizeof s.map, "%s", map);   /* Sequence_CurrentBanc */
     int child = 1, loading = 0;
@@ -1580,6 +1581,13 @@ static void oot_console_sample(Ctx *c, uint64_t actor, int64_t now) {
     for (unsigned i = 0; i < 3; i++) {
         s.pos[i] = oot_load_float(c, actor + 796 + i * 4);
         if (!isfinite(s.pos[i])) s.have_pos = 0;
+    }
+    {   /* the game's clock: the world manager's clock, as oot_set_time finds it; its seconds of the day are at +0x28 (docs/oot/environment.md, "The clock") */
+        const uint64_t singleton = recomp_load64(c, 0x84c9e898ULL);
+        const uint64_t world = singleton ? recomp_load64(c, singleton) : 0;
+        const uint64_t clock = world ? recomp_load64(c, world + 0x510) : 0;
+        const uint32_t seconds = clock ? recomp_load32(c, clock + 0x28) : 0xffffffffu;
+        if (seconds < 86400) s.clock_s = (int)seconds;
     }
     hos_oot_console_note(&s, now);
 }
@@ -1610,6 +1618,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     int con_ticket = 0;
     memset(&typed, 0, sizeof typed);
     typed.adult = -1;
+    typed.time_s = -1;
     if (!action && hos_console_take(&request) && hos_oot_console_action(&request, &typed)) action = typed.action, con_ticket = request.ticket;
     int bridge_ticket = 0;   /* (the control bridge's teleport or age switch, host/control.c: what came of it is kept for its reply) */
     int bridge_adult = typed.adult;   /* (the age switch's age wanted, the bridge's or the registry's: 1 the adult, 0 the child, -1 the other) */
@@ -1647,7 +1656,8 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
         const ConStatus edited = oot_edit_pouch(c, action);
         con_answer(&con_ticket, edited, "%s", oot_edit_note);
     } else if (action >= 100 && action < 124) {
-        if (oot_set_time(c, action - 100)) con_answer(&con_ticket, CS_OK, "the clock is set to %02d:00", action - 100);
+        const unsigned seconds = typed.time_s >= 0 ? (unsigned)typed.time_s : (unsigned)(action - 100) * 3600;
+        if (oot_set_time(c, seconds)) con_answer(&con_ticket, CS_OK, "the clock is set to %02u:%02u", seconds / 3600, seconds % 3600 / 60);
         else con_answer(&con_ticket, CS_UNAVAILABLE, "the world clock is not there yet");
     }
     if (!flying && action != 2 && action != 3) return;

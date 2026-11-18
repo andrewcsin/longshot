@@ -261,6 +261,41 @@ static ConStatus h_age_get(const ConCall *c, ConReply *r, ConRequest *req) {
     return say(r, CS_OK, "%s%s", age_name(s.age), stale);
 }
 
+/* "H", "H:MM" (an hour of one or two digits, minutes of two), "noon", "midnight" as seconds of the day, or -1 */
+static int parse_time_of_day(const char *w) {
+    int h = 0, m = 0, digits = 0;
+    const char *p = w;
+    if (con_name_eq(w, "noon")) return 12 * 3600;
+    if (con_name_eq(w, "midnight")) return 0;
+    while (con_is_digit((unsigned char)*p) && digits < 2) h = h * 10 + (*p++ - '0'), digits++;
+    if (!digits || con_is_digit((unsigned char)*p)) return -1;
+    if (*p == ':') {
+        p++;
+        if (!(con_is_digit((unsigned char)p[0]) && con_is_digit((unsigned char)p[1]) && !p[2])) return -1;
+        m = (p[0] - '0') * 10 + (p[1] - '0');
+        p += 2;
+    }
+    return *p || h > 23 || m > 59 ? -1 : h * 3600 + m * 60;
+}
+
+static ConStatus h_time_get(const ConCall *c, ConReply *r, ConRequest *req) {
+    OotConSample s;
+    int64_t age;
+    char stale[80];
+    (void)c, (void)req;
+    if (!hos_oot_console_read(&s, hos_now_ns(), &age) || s.clock_s < 0) return say(r, CS_UNAVAILABLE, "the game's clock is not readable: no save is loaded");
+    stale_note(stale, sizeof stale, age);
+    snprintf(r->json, sizeof r->json, "{\"clock\":\"%02d:%02d\",\"seconds\":%d}", s.clock_s / 3600, s.clock_s % 3600 / 60, s.clock_s);
+    return say(r, CS_OK, "%02d:%02d%s", s.clock_s / 3600, s.clock_s % 3600 / 60, stale);
+}
+static ConStatus h_time_set(const ConCall *c, ConReply *r, ConRequest *req) {
+    const char *word = c->line->argv[0];
+    const int seconds = parse_time_of_day(word);
+    if (seconds < 0) return say(r, CS_USAGE, "H[:MM]|noon|midnight: not a time of day (an hour 0 to 23, then :00 to :59 if you like; noon; midnight): %.24s\nusage: time H[:MM]|noon|midnight", word);
+    req->op = CON_OP_TIME, req->n[0] = seconds;
+    return say(r, CS_PENDING, "set the clock to %02d:%02d", seconds / 3600, seconds % 3600 / 60);
+}
+
 static ConStatus h_pos(const ConCall *c, ConReply *r, ConRequest *req) {
     req->op = CON_OP_POS;
     for (int i = 0; i < 3; i++) req->pos[i] = (float)c->p->num[i];
@@ -370,7 +405,7 @@ static ConStatus h_flasharm(const ConCall *c, ConReply *r, ConRequest *req) {
 
 static const struct { const char *id; ConHandler fn; } handlers[] = {
     {"help", h_help}, {"pos.get", h_pos_get}, {"pos.set", h_pos}, {"mark", h_mark}, {"return", h_return}, {"teleport.list", h_teleport_list},
-    {"teleport.go", h_teleport}, {"age.get", h_age_get}, {"age.set", h_age},
+    {"teleport.go", h_teleport}, {"age.get", h_age_get}, {"age.set", h_age}, {"time.get", h_time_get}, {"time.set", h_time_set},
     {"cheat", h_cheat}, {"bind", h_bind}, {"prompts", h_prompts}, {"shots", h_shots}, {"rdoc", h_rdoc}, {"dump", h_dump},
     {"synclog", h_synclog}, {"flasharm", h_flasharm},
 };

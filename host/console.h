@@ -105,6 +105,7 @@ typedef struct OotConAction {
     int has_pos;
     float pos[3];
     int adult;
+    int time_s;   /* a CON_OP_TIME's clock, seconds of the day; -1 for any other request */
 } OotConAction;
 int hos_oot_console_action(const ConRequest *r, OotConAction *a);
 
@@ -118,6 +119,7 @@ typedef struct OotConSample {
     int have_pos;
     float pos[3];        /* Link's position, metres (the control bridge's pos) */
     int event, loading;  /* an event (a cutscene, a map change's) is playing; a map is loading */
+    int clock_s;         /* the game's clock, seconds of the day (0 to 86399); -1 not read */
 } OotConSample;
 void hos_oot_console_note(const OotConSample *s, int64_t now_ns);                   /* Link's update only */
 int hos_oot_console_read(OotConSample *out, int64_t now_ns, int64_t *age_ms);        /* any thread: 1 with the sample and how old it is, 0 none yet */

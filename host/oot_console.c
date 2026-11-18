@@ -48,6 +48,7 @@ int hos_oot_console_action(const ConRequest *r, OotConAction *a) {
     const char *why = NULL;
     memset(a, 0, sizeof *a);
     a->adult = -1;
+    a->time_s = -1;
     switch (r->op) {
     case CON_OP_MARK:
         a->action = 2;
@@ -67,9 +68,9 @@ int hos_oot_console_action(const ConRequest *r, OotConAction *a) {
         a->action = 999;
         a->adult = r->n[0] == 2 ? -1 : r->n[0] ? 1 : 0;
         break;
-    case CON_OP_TIME:   /* (whole hours: the update's dispatch takes 100 + the hour) */
-        if (r->n[0] < 0 || r->n[0] >= 24 * 3600 || r->n[0] % 3600) why = "the clock is set to a whole hour";
-        else a->action = 100 + r->n[0] / 3600;
+    case CON_OP_TIME:   /* (any second of the day; the update's dispatch takes 100 + the hour, and the second from time_s) */
+        if (r->n[0] < 0 || r->n[0] >= 24 * 3600) why = "the clock is set to a time of day";
+        else a->action = 100 + r->n[0] / 3600, a->time_s = r->n[0];
         break;
     case CON_OP_POUCH:
         if (r->n[0] < 0 || r->n[0] >= CON_POUCH_ITEMS || !r->n[1] || r->n[1] < -10 || r->n[1] > 10) why = "no such pouch change";

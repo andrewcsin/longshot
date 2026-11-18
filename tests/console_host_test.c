@@ -338,12 +338,65 @@ static void logging(void) {
     puts("PASS: one log line per line a door sent (every line of an answer for the doors with no other)");
 }
 
+static int note_clock = -1;   /* (the sample's clock: seconds of the day, -1 not read) */
 static void note(const char *map, int age, int have_pos, float x, float y, float z) {
     OotConSample smp;
     memset(&smp, 0, sizeof smp);
     snprintf(smp.map, sizeof smp.map, "%s", map);
-    smp.age = age, smp.have_pos = have_pos, smp.pos[0] = x, smp.pos[1] = y, smp.pos[2] = z;
+    smp.age = age, smp.have_pos = have_pos, smp.pos[0] = x, smp.pos[1] = y, smp.pos[2] = z, smp.clock_s = note_clock;
     hos_oot_console_note(&smp, hos_now_ns());
+}
+
+static void time_of_day(void) {   /* time reads the clock and sets it to any hour and minute */
+    ConRequest r;
+    OotConAction a;
+    static const struct { const char *word; int seconds; } good[] = {
+        {"19:30", 70200}, {"19", 68400}, {"0", 0}, {"00:00", 0}, {"23:59", 86340}, {"noon", 43200}, {"MIDNIGHT", 0}, {"07:05", 25500}, {"7:05", 25500},
+        {"7", 25200}, {"07", 25200}, {"12:00", 43200}, {"Noon", 43200}};
+    static const char *const bad[] = {"24", "12:60", "7:5", "123", "12:", ":30", "12:30:00", "-1", "noon2", "x", "1.5", "12:3x", "+7", "24:00", "99"};
+    char line[80];
+    size_t i;
+    drain();
+    clear_logs();
+    note_clock = -1;
+    note("KokiriForest_Child", 1, 1, 0, 0, 0);
+    CHECK(live("time") == CS_UNAVAILABLE && strstr(reply.text, "clock is not readable"));                      /* a clock that could not be read */
+    note_clock = 13 * 3600 + 20 * 60;
+    note("KokiriForest_Child", 1, 1, 0, 0, 0);
+    CHECK(live("time") == CS_OK && ticket == 0 && !strcmp(reply.text, "13:20") && !strcmp(reply.json, "{\"clock\":\"13:20\",\"seconds\":48000}"));
+    CHECK(log_count("console: live: time -> ok: 13:20") == 1);
+    note_clock = 86399;
+    note("KokiriForest_Child", 1, 1, 0, 0, 0);
+    CHECK(live("time") == CS_OK && !strcmp(reply.text, "23:59"));
+    note_clock = 0;
+    note("KokiriForest_Child", 1, 1, 0, 0, 0);
+    CHECK(live("time") == CS_OK && !strcmp(reply.text, "00:00"));
+    tick_ms(5000);
+    CHECK(live("time") == CS_OK && !strcmp(reply.text, "00:00\n(read 5 s ago: Link is not being updated now)"));   /* a sample that is not fresh says so */
+    for (i = 0; i < sizeof good / sizeof good[0]; i++) {
+        snprintf(line, sizeof line, "time %s", good[i].word);
+        CHECK(live(line) == CS_PENDING && ticket > 0 && take(&r) && r.op == CON_OP_TIME && r.n[0] == good[i].seconds);
+        CHECK(hos_oot_console_action(&r, &a) && a.action == 100 + good[i].seconds / 3600 && a.time_s == good[i].seconds);   /* (what the update runs) */
+        hos_console_done(r.ticket, CS_OK, "x");
+    }
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        snprintf(line, sizeof line, "time %s", bad[i]);
+        CHECK(live(line) == CS_USAGE && ticket == 0 && strstr(reply.text, "not a time of day") && strstr(reply.text, "usage: time H[:MM]|noon|midnight") && !take(&r));
+    }
+    CHECK(live("time 1 2") == CS_USAGE && live("time \"\"") == CS_USAGE);
+    /* a world command: a room refuses it at every door but the live file's and the bridge's with the override, the console never */
+    room_bits = CON_ROOM_IN;
+    put_env("HOS_CONSOLE_ROOM", NULL);
+    CHECK(live("time 12") == CS_REFUSED && strstr(reply.text, "clock of the whole room") && live("time") == CS_OK && !take(&r));
+    CHECK(run(CON_DOOR_UI, 1, "time 12") == CS_REFUSED);
+    put_env("HOS_CONSOLE_ROOM", "allow");
+    CHECK(live("time 12") == CS_PENDING && take(&r) && r.op == CON_OP_TIME && r.n[0] == 43200);
+    hos_console_done(r.ticket, CS_OK, "x");
+    CHECK(run(CON_DOOR_UI, 1, "time 12") == CS_REFUSED);
+    put_env("HOS_CONSOLE_ROOM", NULL);
+    room_bits = 0;
+    note_clock = -1;
+    puts("PASS: time reads the clock, sets any hour and minute (noon, midnight), refuses what is no time of day, and is a world command");
 }
 
 static void reads(void) {   /* pos, age and the teleport list answer at once, from the sample and the table */
@@ -390,9 +443,12 @@ static void reads(void) {   /* pos, age and the teleport list answer at once, fr
 /* ---- the gate through the host ---- */
 
 static const char *sample(const ConCommand *r, char *out, size_t cap) {
-    /* a line that satisfies a row: its arguments from their kinds */
+    /* a line that satisfies a row: its arguments from their kinds (a word that is no kind's: the row's own example) */
+    static const struct { const char *id, *line; } examples[] = {{"time.set", "time 12"}};
     size_t n = (size_t)snprintf(out, cap, "%s", r->name);
     int i;
+    for (i = 0; i < (int)(sizeof examples / sizeof examples[0]); i++)
+        if (!strcmp(r->id, examples[i].id)) return snprintf(out, cap, "%s", examples[i].line), out;
     for (i = 0; i < r->nargs; i++) {
         const ConArg *a = &r->args[i];
         if (a->optional) continue;
@@ -410,8 +466,9 @@ static void gate(void) {   /* every row (and the numbers a "!cheat" stands for) 
     static const char *const cheats[] = {"cheat 2", "cheat 3", "cheat 100", "cheat 123", "cheat 200", "cheat 220", "cheat 999", "cheat 1000", "cheat 1004", "cheat 3000", "cheat 3064"};
     char line[120];
     const int lines = n + (int)(sizeof cheats / sizeof cheats[0]);
+    note_clock = 43200;
     shots_taken = 1;   /* (this matrix is about the gate: the renderer takes the pictures, so a line the gate lets through answers ok) */
-    note("KokiriForest_Child", 1, 1, 1, 2, 3);   /* (the reads answer from a sample: one is there) */
+    note("KokiriForest_Child", 1, 1, 1, 2, 3);   /* (the reads answer from a sample: one is there, with a clock) */
     for (k = 0; k < lines; k++) {
         const ConCommand *r = k < n ? &rows[k] : NULL;
         const char *text = k < n ? NULL : cheats[k - n];
@@ -543,7 +600,11 @@ static void actions(void) {   /* every number from -50 to past the Inventory pag
         }
         r.op = CON_OP_INVENTORY, r.n[0] = 9999, r.n[1] = 0;
         CHECK(!hos_oot_console_action(&r, &a));
-        r.op = CON_OP_TIME, r.n[0] = 3600 + 60;
+        r.op = CON_OP_TIME, r.n[0] = 3600 + 60;                                  /* (any second of the day: the hour is the action's, the second travels) */
+        CHECK(hos_oot_console_action(&r, &a) && a.action == 101 && a.time_s == 3660 && !a.has_pos);
+        r.n[0] = 24 * 3600;
+        CHECK(!hos_oot_console_action(&r, &a));
+        r.n[0] = -1;
         CHECK(!hos_oot_console_action(&r, &a));
         r.op = CON_OP_POUCH, r.n[0] = 5, r.n[1] = 1;
         CHECK(!hos_oot_console_action(&r, &a));
@@ -625,7 +686,8 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "threads")) { threads(); return 0; }
     bound();
     commands();
-    reads();
+    reads();         /* (before anything has sampled: the first thing it checks) */
+    time_of_day();
     legacy_pos_log();
     tickets();
     queue();

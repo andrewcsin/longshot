@@ -268,7 +268,7 @@ static void completion(void) {
     complete(rows, n, "te");
     CHECK(cc.n == 1 && !strcmp(cc.cand[0], "teleport") && !strcmp(cc.common, "teleport"));
     complete(rows, n, "t");                                             /* the alias counts */
-    CHECK(cc.n == 2 && !strcmp(cc.cand[0], "teleport") && !strcmp(cc.cand[1], "tp") && !strcmp(cc.common, "t"));
+    CHECK(cc.n == 3 && !strcmp(cc.cand[0], "teleport") && !strcmp(cc.cand[1], "time") && !strcmp(cc.cand[2], "tp") && !strcmp(cc.common, "t"));
     complete(rows, n, "!AG");                                           /* the live marker and the case are ignored */
     CHECK(cc.n == 1 && !strcmp(cc.cand[0], "age") && cc.start == 1);
     complete(rows, n, "bi");
@@ -390,7 +390,8 @@ static void usage_text_of_the_schema(void) {
     const ConCommand *rows = con_commands(&n);
     char usage[200];
     static const char *const want[][2] = {{"help", "help [TOPIC]"}, {"pos.get", "pos"}, {"pos.set", "pos X Y Z"}, {"mark", "mark"}, {"return", "return"},
-        {"teleport.list", "teleport"}, {"teleport.go", "teleport INDEX|MAP"}, {"age.get", "age"}, {"age.set", "age child|adult|toggle"}, {"cheat", "cheat N"}, {"bind", "bind BUTTON PAD"},
+        {"teleport.list", "teleport"}, {"teleport.go", "teleport INDEX|MAP"}, {"age.get", "age"}, {"age.set", "age child|adult|toggle"},
+        {"time.get", "time"}, {"time.set", "time H[:MM]|noon|midnight"}, {"cheat", "cheat N"}, {"bind", "bind BUTTON PAD"},
         {"prompts", "prompts ROW"}, {"shots", "shots MS"}, {"rdoc", "rdoc [FRAMES]"}, {"dump", "dump [TEXT...]"}, {"synclog", "synclog [TEXT...]"},
         {"flasharm", "flasharm [TEXT...]"}};
     for (i = 0; i < (int)(sizeof want / sizeof want[0]); i++) {

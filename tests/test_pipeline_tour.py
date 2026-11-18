@@ -116,7 +116,7 @@ def source(tour, a):
         fail("the destinations' maps and the teleport list differ")
     if not 0 < a["dungeons"] < len(a["teleports"]):
         fail("the teleport list's Dungeons section not found (vk_menu.cpp teleport_sections)")
-    main_time = re.search(r"action >= (\d+) && action < (\d+)\) \{\s*if \(oot_set_time\(c, action - (\d+)\)\)", main_c)
+    main_time = re.search(r"action >= (\d+) && action < (\d+)\) \{\s*const unsigned seconds = typed\.time_s >= 0 \? \(unsigned\)typed\.time_s : \(unsigned\)\(action - (\d+)\) \* 3600;", main_c)
     if not main_time or int(main_time.group(1)) != route.TIME_ACTION or int(main_time.group(2)) < route.TIME_ACTION + 23:
         fail("host/hos_main.c's clock action is not TIME_ACTION + hour")
     # the inventory: the item list's order is the action's index; kinds 0 (unlock) and 1 (a quantity)

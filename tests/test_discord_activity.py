@@ -1,9 +1,12 @@
-"""The Discord status's text: the place Link is in a map, "Longshot" and the release elsewhere, the player's templates.
+"""The Discord status's text: the place Link is and his age, over the version; the version alone on the title; the
+player's template.
 
 host/oot_area_names.c names each of the game's maps (the 80 of the supported build, by their names alone: no game file)
-in English, and spells out one it does not know; host/discord_activity.c reads the discord_*= lines of the options file,
-fills the templates ({area}, {map}, {age}, {version}, {{ }}), cuts a line to Discord's 128 bytes at a whole letter,
-leaves out a line shorter than 2, takes a picture's key or https:// link, and writes the activity's JSON, which is
+in English, and spells out one it does not know. host/discord_activity.c reads the discord_status=, discord_image= and
+discord_image_text= lines of the options file and fills the status's template: its fields ({location}, {age}, {map},
+{version}, {build}, {commit}, {release}), {break} between its two lines, {name|text} only when name is not empty
+(nesting), {{ }} braces; what an empty part leaves ("[]", spaces, a dash) taken off; a line cut to Discord's 128 bytes at
+a whole letter and left out under 2. Longshot's version in parts, from git describe's forms. The activity's JSON is
 parsed here (quotes, backslashes and control characters in the player's text). The in-map rule: a known map and Link
 seen within 90 s. host/discord_rpc.c is checked in its source for using them and for sending a change within 15 s.
 
@@ -51,8 +54,16 @@ static int named(const char *map, const char *want) {
     return 1;
 }
 
+/* the template's two lines against what is wanted */
+static int lines(const char *tmpl, const DiscordFields *f, const char *one, const char *two) {
+    char a[200], b[200];
+    discord_lines(tmpl, f, a, sizeof a, b, sizeof b);
+    if (strcmp(a, one) || strcmp(b, two)) { fprintf(stderr, "  %s: [%s] [%s], not [%s] [%s]\n", tmpl ? tmpl : "(null)", a, b, one, two); return 0; }
+    return 1;
+}
+
 int main(int argc, char **argv) {
-    char out[1600], line[256];
+    char out[1600];
     /* every map of the game: a name from the table (no _, no "Stage"), one line */
     for (int i = 1; i < argc; i++) {
         hos_oot_area_name(argv[i], out, sizeof out);
@@ -68,29 +79,46 @@ int main(int argc, char **argv) {
     CHECK(!hos_oot_area_name("", out, sizeof out) && !out[0] && !hos_oot_area_name(NULL, out, sizeof out));
     CHECK(hos_oot_area_name("KokiriForest_Child", out, 6) && !strcmp(out, "Kokir"));   /* (cut to the room there is) */
 
-    /* the templates */
-    DiscordFields f = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "", "", "v3.0.0", 1};
-    CHECK(discord_expand("{area} as {age} Link, {map}", &f, line, sizeof line) && !strcmp(line, "Kakariko Village as Adult Link, KakarikoVillage_Adult"));
-    CHECK(discord_expand("Longshot {version} {{x}} {unknown}", &f, line, sizeof line) && !strcmp(line, "Longshot v3.0.0 {x} {unknown}"));
-    CHECK(discord_expand("   {area}   ", &f, line, sizeof line) && !strcmp(line, "Kakariko Village"));
-    DiscordFields none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0};
-    CHECK(discord_expand("{area}", &none, line, sizeof line) == 0 && !line[0]);
-    CHECK(discord_expand("{area} - {age}", &f, line, sizeof line) && !strcmp(line, "Kakariko Village - Adult"));
-    DiscordFields ageless = {"Kakariko Village", "", "", "", "", "", "", 1};   /* (a dash left by an empty field goes too) */
-    CHECK(discord_expand("{area} - {age}", &ageless, line, sizeof line) && !strcmp(line, "Kakariko Village"));
-    CHECK(discord_expand("{age} - {area}", &ageless, line, sizeof line) && !strcmp(line, "Kakariko Village"));
-    CHECK(discord_expand("{area} - {age}", &none, line, sizeof line) == 0 && !line[0]);
-    CHECK(discord_expand("Spirit-Temple - x-y", &f, line, sizeof line) && !strcmp(line, "Spirit-Temple - x-y"));
-    {   /* (Discord's 128 bytes, at a whole letter: 100 two-byte letters cut to 64) */
-        char many[256] = "";
+    /* the template */
+    const DiscordFields play = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028"};
+    const DiscordFields title = {"", "", "", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028"};
+    const DiscordFields release = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "", "", "v3.0.0"};
+    const DiscordFields none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    DiscordSettings s;
+    discord_settings_default(&s);
+    CHECK(lines(s.status, &play, "Kakariko Village - Adult", "Longshot v3.0.0 RC7 25-g7a029028"));
+    CHECK(lines(s.status, &title, "Longshot v3.0.0 RC7 25-g7a029028", ""));   /* (no location: the first part left out) */
+    CHECK(lines(s.status, &release, "Kakariko Village - Adult", "Longshot v3.0.0"));
+    CHECK(lines(s.image_text, &release, "Longshot v3.0.0", "") && lines(s.image_text, &play, "Longshot v3.0.0 RC7 [25-g7a029028]", ""));
+    CHECK(lines("{location} - {age}{break}Longshot {version} {build} [{commit}]", &title, "", "Longshot v3.0.0 RC7 [25-g7a029028]"));
+    CHECK(lines("{location|At {location}{age| as {age} Link}}", &play, "At Kakariko Village as Adult Link", ""));   /* (nesting) */
+    CHECK(lines("{location|At {location}{age| as {age} Link}}", &title, "", ""));
+    CHECK(lines("{{location}} {map} {release}", &play, "{location} KakarikoVillage_Adult v3.0.0-rc.7-25-g7a029028", ""));
+    CHECK(lines("{unknown} {unknown|x} {location", &play, "{unknown} {unknown|x} {location", ""));   /* (not fields: text) */
+    CHECK(lines("{location|{{a|b}", &play, "{a|b", "") && lines("}} {{", &play, "} {", ""));
+    CHECK(lines("one{break}two{break}three", &play, "one", "two three"));   /* (two lines: a later break is a space) */
+    CHECK(lines("Longshot {version} ({build})  x", &release, "Longshot v3.0.0 x", ""));
+    CHECK(lines("[x] (y) [ ]", &play, "[x] (y)", ""));
+    CHECK(lines("{age} - {location}", &title, "", "") && lines("Spirit-Temple - x-y", &play, "Spirit-Temple - x-y", ""));
+    CHECK(lines("   {location}   ", &none, "", "") && lines(NULL, &play, "", ""));
+    {   /* (Discord's 128 bytes, at a whole letter) */
+        char many[256] = "", a[200], b[8];
         for (int i = 0; i < 100; i++) strcat(many, "\xc3\xa9");
-        CHECK(discord_expand(many, &f, line, sizeof line) == 128 && (line[127] & 0xc0) != 0xc0);
+        discord_lines(many, &play, a, sizeof a, b, sizeof b);
+        CHECK(strlen(a) == 128 && (a[127] & 0xc0) != 0xc0);
         strcpy(many, "x");
         for (int i = 0; i < 100; i++) strcat(many, "\xc3\xa9");
-        CHECK(discord_expand(many, &f, line, sizeof line) == 127);   /* (128 would split a letter) */
+        discord_lines(many, &play, a, sizeof a, b, sizeof b);
+        CHECK(strlen(a) == 127);   /* (128 would split a letter) */
+        char deep[256] = "";   /* (nesting past 8: left out, not followed) */
+        for (int i = 0; i < 12; i++) strcat(deep, "{location|");
+        strcat(deep, "x");
+        for (int i = 0; i < 12; i++) strcat(deep, "}");
+        discord_lines(deep, &play, a, sizeof a, b, sizeof b);
+        CHECK(!a[0]);
     }
 
-    /* the version in parts, and a template that drops what an empty part leaves */
+    /* the version in parts */
     {
         char v[64], b[64], c[64], r[64];
 #define PARTS(raw, ev, eb, ec, er) do { discord_version_parts(raw, v, b, c, r, sizeof v); \
@@ -107,44 +135,32 @@ int main(int argc, char **argv) {
         PARTS("nightly-70", "", "Nightly 70", "", "nightly-70");
         PARTS("unknown", "unknown", "", "", "unknown");
         PARTS("", "", "", "", "");
-        DiscordFields rc = {"", "", "", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", 0};
-        DiscordFields rel = {"", "", "", "v3.0.0", "", "", "v3.0.0", 0};
-        CHECK(discord_expand("Longshot {version} {build} [{commit}]", &rc, line, sizeof line) && !strcmp(line, "Longshot v3.0.0 RC7 [25-g7a029028]"));
-        CHECK(discord_expand("Longshot {version} {build} [{commit}]", &rel, line, sizeof line) && !strcmp(line, "Longshot v3.0.0"));
-        CHECK(discord_expand("Longshot {version} ({build})  x", &rel, line, sizeof line) && !strcmp(line, "Longshot v3.0.0 x"));
-        CHECK(discord_expand("{release}", &rc, line, sizeof line) && !strcmp(line, "v3.0.0-rc.7-25-g7a029028"));
-        CHECK(discord_expand("[x] (y) [ ]", &rc, line, sizeof line) && !strcmp(line, "[x] (y)"));
     }
 
     /* the settings */
-    DiscordSettings s;
     discord_settings_default(&s);
-    CHECK(!strcmp(s.details, "{area} - {age}") && !strcmp(s.state, "Longshot {version} {build}") && !strcmp(s.title_details, "Longshot"));
-    CHECK(discord_settings_line(&s, "discord_state={age} Link\r\n") && !strcmp(s.state, "{age} Link"));
-    CHECK(discord_settings_line(&s, "discord_details=\n") && !s.details[0]);
+    CHECK(discord_settings_line(&s, "discord_status={location}{break}x\r\n") && !strcmp(s.status, "{location}{break}x"));
+    CHECK(discord_settings_line(&s, "discord_image=\n") && !s.image[0]);
     CHECK(!discord_settings_line(&s, "discord_app_id=123\n") && !discord_settings_line(&s, "game_frame_rate_cap=2\n"));
-    CHECK(!discord_settings_line(&s, " discord_state=x\n") && !strcmp(s.state, "{age} Link"));
+    CHECK(!discord_settings_line(&s, " discord_status=y\n") && !strcmp(s.status, "{location}{break}x"));
+    CHECK(discord_settings_line(&s, "discord_status=a\x1e" "b") && !strcmp(s.status, "a b"));   /* (no stray break) */
 
     /* the in-map rule */
     CHECK(discord_in_map(1, 1000, 1000 + DISCORD_IN_MAP_NS - 1) && !discord_in_map(1, 1000, 1000 + DISCORD_IN_MAP_NS));
     CHECK(!discord_in_map(0, 1000, 1001) && !discord_in_map(1, 0, 5));
 
-    /* the activity's JSON, parsed by the check: the defaults in a map and elsewhere, the player's text */
+    /* the activity's JSON, parsed by the check */
     discord_settings_default(&s);
-    printf("JSON play %s\n", discord_activity_json(&s, &f, 7, 42, 1700000000, out, sizeof out) ? out : "-");
-    f.in_map = 0;
-    printf("JSON title %s\n", discord_activity_json(&s, &f, 8, 42, 1700000000, out, sizeof out) ? out : "-");
-    f.in_map = 1;
-    discord_settings_line(&s, "discord_details=\"quoted\" \\ back\tslash {area}");
-    discord_settings_line(&s, "discord_state=x");   /* (shorter than 2: left out) */
+    printf("JSON play %s\n", discord_activity_json(&s, &play, 7, 42, 1700000000, out, sizeof out) ? out : "-");
+    printf("JSON title %s\n", discord_activity_json(&s, &title, 8, 42, 1700000000, out, sizeof out) ? out : "-");
+    discord_settings_line(&s, "discord_status=\"quoted\" \\ back\tslash {location}{break}x");   /* (a second line under 2: left out) */
     discord_settings_line(&s, "discord_image=https://example.org/pic.png");
     discord_settings_line(&s, "discord_image_text=");
-    printf("JSON custom %s\n", discord_activity_json(&s, &f, 9, 42, 1700000000, out, sizeof out) ? out : "-");
+    printf("JSON custom %s\n", discord_activity_json(&s, &play, 9, 42, 1700000000, out, sizeof out) ? out : "-");
     discord_settings_line(&s, "discord_image=not a key!");
-    discord_settings_line(&s, "discord_details=");
-    discord_settings_line(&s, "discord_state=");   /* (the build's line turned off: left out) */
-    printf("JSON bare %s\n", discord_activity_json(&s, &f, 10, 42, 1700000000, out, sizeof out) ? out : "-");
-    CHECK(!discord_activity_json(&s, &f, 10, 42, 1700000000, out, 40) && !out[0]);   /* (too small: nothing) */
+    discord_settings_line(&s, "discord_status=");
+    printf("JSON bare %s\n", discord_activity_json(&s, &play, 10, 42, 1700000000, out, sizeof out) ? out : "-");
+    CHECK(!discord_activity_json(&s, &play, 10, 42, 1700000000, out, 40) && !out[0]);   /* (too small: nothing) */
     return failures ? 1 : 0;
 }
 """
@@ -155,6 +171,8 @@ def check_source():
     for token, what in (("discord_activity_json(", "the activity built by discord_activity.c"),
                         ("discord_in_map(", "the in-map rule"), ("hos_oot_player_seen_ns()", "when Link was last seen"),
                         ("hos_oot_area_name(", "the place's name"), ("discord_settings_line(", "the options file's lines"),
+                        ("discord_version_parts(", "the version in parts"),
+                        ("in_map ? area : \"\"", "no location when Link is not in a map"),
                         ("sent_at + 15000", "a change sent within 15 s, not more often")):
         if token not in rpc:
             raise SystemExit(f"host/discord_rpc.c: {what} is gone ({token})")
@@ -194,22 +212,23 @@ def main():
             except ValueError as e:
                 raise SystemExit(f"the {name} activity is not JSON ({e}): {body}")
     act = {k: v["args"]["activity"] for k, v in js.items()}
+    stamp = {"start": 1700000000}
     want = {
-        "play": {"details": "Kakariko Village - Adult", "state": "Longshot v3.0.0", "timestamps": {"start": 1700000000},
-                 "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0"}},
-        "title": {"details": "Longshot", "state": "Longshot v3.0.0", "timestamps": {"start": 1700000000},
-                  "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0"}},
-        "custom": {"details": "\"quoted\" \\ back\tslash Kakariko Village", "timestamps": {"start": 1700000000},
+        "play": {"details": "Kakariko Village - Adult", "state": "Longshot v3.0.0 RC7 25-g7a029028", "timestamps": stamp,
+                 "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0 RC7 [25-g7a029028]"}},
+        "title": {"details": "Longshot v3.0.0 RC7 25-g7a029028", "timestamps": stamp,
+                  "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0 RC7 [25-g7a029028]"}},
+        "custom": {"details": "\"quoted\" \\ back slash Kakariko Village", "timestamps": stamp,
                    "assets": {"large_image": "https://example.org/pic.png"}},
-        "bare": {"timestamps": {"start": 1700000000}, "assets": {"large_image": "longshot"}},
+        "bare": {"timestamps": stamp, "assets": {"large_image": "longshot"}},
     }
     for name, expect in want.items():
         if act.get(name) != expect:
             raise SystemExit(f"the {name} activity: {act.get(name)!r}, not {expect!r}")
     if js["play"]["cmd"] != "SET_ACTIVITY" or js["play"]["args"]["pid"] != 42 or js["play"]["nonce"] != "7":
         raise SystemExit("the frame's command, pid or nonce is wrong")
-    print("PASS: the Discord status names Link's place in a map, says Longshot and the release elsewhere, and takes the "
-          "player's templates")
+    print("PASS: the Discord status names Link's place and age over the version, the version alone on the title, and "
+          "takes the player's template")
 
 
 if __name__ == "__main__":

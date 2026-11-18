@@ -235,8 +235,10 @@ static void activity_now(unsigned nonce, long long started, char *json, size_t c
     int event = 0, loading = 0, child = 1;
     const int have_age = hos_oot_state(&event, &loading, &child);
     if (known) hos_oot_area_name(map, area, sizeof area);
-    const DiscordFields f = {area, map, have_age ? (child ? "Child" : "Adult") : "", version, build, commit, release,
-                             discord_in_map(known, hos_oot_player_seen_ns(), hos_now_ns())};
+    /* (not in a map, the title: no location, age or map, so the template's {location|...} part is left out) */
+    const int in_map = discord_in_map(known, hos_oot_player_seen_ns(), hos_now_ns());
+    const DiscordFields f = {in_map ? area : "", in_map ? map : "", in_map && have_age ? (child ? "Child" : "Adult") : "",
+                             version, build, commit, release};
     if (!discord_activity_json(&settings, &f, nonce, process_id(), started, json, cap)) {   /* (cannot happen: the texts are cut) */
         DiscordSettings plain;
         discord_settings_default(&plain);

@@ -1,23 +1,25 @@
-/* (longshot) What the Discord status says (discord_activity.c): the player's settings, the templates filled in, the
+/* (longshot) What the Discord status says (discord_activity.c): the player's settings, the template filled in, the
    activity's JSON. No I/O and no game state: host/discord_rpc.c reads the settings and the game's place and sends it. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
 
-/* The status's text, from longshot_options.ini (discord_*= lines, see discord_activity.c). Each text is a template:
-   {area} the place Link is (Kakariko Village), {map} the game's own name for the map, {age} Child or Adult, and
-   Longshot's version in parts (discord_version_parts): {version} v3.0.0, {build} RC7, {commit} 25-g7a029028, {release}
-   the whole of it; {{ and }} a brace. */
+/* The status's text, from longshot_options.ini (discord_status=, discord_image=, discord_image_text=; see
+   discord_activity.c). The texts are templates:
+     {location}  the place Link is (Kakariko Village), empty when he is not in a map (the title)
+     {age}       Child or Adult, {map} the game's own name for the map: both empty when not in a map
+     {version} v3.0.0, {build} RC7, {commit} 25-g7a029028, {release} v3.0.0-rc.7-25-g7a029028: Longshot's version
+     {break}     the end of the status's first line: what follows is its second, smaller line
+     {name|text} text (itself a template) when name is not empty, else nothing
+     {{ and }}   a brace */
 typedef struct {
-    char details[256], state[256];               /* in a map */
-    char title_details[256], title_state[256];   /* anywhere else: the title, before Link is first seen */
-    char image[260], image_text[256];            /* the large picture (an art asset's key or an https:// link) and its text */
+    char status[512];
+    char image[260], image_text[256];   /* the large picture (an art asset's key or an https:// link) and its hover text */
 } DiscordSettings;
 
-/* What the templates are filled with ("" when not known). */
+/* What the templates are filled with (NULL or "" when not known). */
 typedef struct {
-    const char *area, *map, *age, *version, *build, *commit, *release;
-    int in_map;
+    const char *location, *map, *age, *version, *build, *commit, *release;
 } DiscordFields;
 
 /* Longshot's version ("v3.0.0-rc.7-25-g7a029028-dirty (source ...)", git describe's) in parts: version "v3.0.0", build
@@ -27,16 +29,17 @@ typedef struct {
 void discord_version_parts(const char *raw, char *version, char *build, char *commit, char *release, size_t cap);
 
 void discord_settings_default(DiscordSettings *s);
-/* One line of the options file: a discord_*= line sets its text (an empty value: that line of the status left out); any
-   other line is left alone. 1 when the line was one of these. */
+/* One line of the options file: a discord_status=, discord_image= or discord_image_text= line sets it (an empty status:
+   none shown but the picture); any other line is left alone. 1 when the line was one of these. */
 int discord_settings_line(DiscordSettings *s, const char *line);
 
-/* tmpl filled in (unknown {names} kept as they are), cut to Discord's 128 bytes at a whole UTF-8 letter, its outer
-   spaces taken off. Its length. */
-size_t discord_expand(const char *tmpl, const DiscordFields *f, char *out, size_t cap);
+/* tmpl filled in as the status's two lines (first: before {break}; second: after it, "" when there is none). Each line
+   cleaned of what empty parts leave ("[]", "()", runs of spaces, a dash at either end), its outer spaces off, cut to
+   Discord's 128 bytes at a whole UTF-8 letter. */
+void discord_lines(const char *tmpl, const DiscordFields *f, char *first, size_t first_cap, char *second, size_t second_cap);
 
-/* The SET_ACTIVITY frame's JSON for these settings and fields. A text shorter than Discord's 2 letters is left out. Its
-   length, 0 when it does not fit. */
+/* The SET_ACTIVITY frame's JSON for these settings and fields: the first line as Discord's details, the second as its
+   state, each left out when shorter than Discord's 2 letters. Its length, 0 when it does not fit. */
 size_t discord_activity_json(const DiscordSettings *s, const DiscordFields *f, unsigned nonce, unsigned long pid,
                              long long started, char *out, size_t cap);
 

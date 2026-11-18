@@ -39,6 +39,9 @@ const rt_grid::Params& grid_params() {
     return p;
 }
 
+constexpr size_t kIslandCacheMax = 32768;   // (geometries whose shapes are kept: a temple's models are some thousands, and a cache that empties at 512 reads every one of them again every frame)
+constexpr uint64_t kIslandBudgetNs = 4000000;   // (the island search's time a frame on the render thread)
+
 struct State {
     State() { list.cap = grid_params().capacity; }
     std::mutex mu;
@@ -130,7 +133,7 @@ struct State {
     rt_emitters::ProgramTable table;   // (the programs looked at since the last status line, and what came of their draws)
     std::unordered_map<uint64_t, std::vector<rt_emitters::PaneDraw>> islands;   // (a draw's islands by its geometry's key: the triangles of a static draw are read once)
     rt_emitters::Rank last_rank;       // (what the last grid update did: in the grid, with a game lamp, merged)
-    uint64_t cache_hits = 0, cache_misses = 0, cache_ns = 0;   // (the islands' cache since the last status line: the misses cost their time)
+    uint64_t cache_hits = 0, cache_misses = 0, cache_ns = 0, cache_evictions = 0, budget_skips = 0, budget_frame = 0, budget_used_ns = 0, loop_ns = 0, loop_draws = 0;   // (the islands' cache since the last status line: the misses cost their time)
     // (the control file's words that are the lights': rt_emitters::Live; the scene's light now for `relcut=`; what a program's draw looked like the first time it made a pane)
     rt_emitters::Live live;
     std::string last_ctl;
@@ -350,9 +353,10 @@ void tell(State& S, uint64_t frame) {
              static_cast<double>(em.cells_mean), rt_emissive::kCellMax, em.cells_capped, static_cast<unsigned long long>(em.cells_cut), rt_emissive::kCellMax, hist.c_str());
     }
     tell_flames(S);
-    logf("vk: rt emitters: islands: %llu draws' shapes taken from the cache, %llu made (%.2f ms in all, the vertices read once)", static_cast<unsigned long long>(S.cache_hits),
-         static_cast<unsigned long long>(S.cache_misses), static_cast<double>(S.cache_ns) / 1.0e6);
-    S.cache_hits = S.cache_misses = S.cache_ns = 0;
+    logf("vk: rt emitters: islands: %llu draws' shapes taken from the cache, %llu made (%.2f ms in all, the vertices read once); the cache emptied %llu times (it holds %zu geometries); %llu draws left for a later frame by the budget of %.1f ms a frame; the pane draws' bookkeeping after the cache %.2f ms in %llu draws",
+         static_cast<unsigned long long>(S.cache_hits), static_cast<unsigned long long>(S.cache_misses), static_cast<double>(S.cache_ns) / 1.0e6, static_cast<unsigned long long>(S.cache_evictions), S.islands.size(),
+         static_cast<unsigned long long>(S.budget_skips), static_cast<double>(kIslandBudgetNs) / 1.0e6, static_cast<double>(S.loop_ns) / 1.0e6, static_cast<unsigned long long>(S.loop_draws));
+    S.cache_hits = S.cache_misses = S.cache_ns = S.cache_evictions = S.budget_skips = S.loop_ns = S.loop_draws = 0;
     for (const rt_emitters::ProgramRow& row : S.table.rows()) logf("%s", rt_emitters::format_program(row).c_str());
     if (S.table.dropped()) logf("vk: rt emitters: %llu draws of programs beyond the table's %zu rows not listed", static_cast<unsigned long long>(S.table.dropped()), rt_emitters::ProgramTable::kRows);
     S.stats = {};
@@ -1074,6 +1078,10 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         {
             std::lock_guard lk(S.mu);
             miss = S.islands.find(geometry) == S.islands.end();
+            if (miss) {   // (the budget: the vertex stage runs on this thread; past the frame's share the draw waits for a later frame, and the status line says how many did)
+                if (S.budget_frame != frame) S.budget_frame = frame, S.budget_used_ns = 0;
+                if (S.budget_used_ns >= kIslandBudgetNs) return void(S.budget_skips++);
+            }
         }
         if (miss) {
             const int64_t t0 = prof_now();
@@ -1086,12 +1094,15 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
             if (emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)) built = rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW, gap);
             const int64_t dt = prof_now() - t0;
             std::lock_guard lk(S.mu);
-            if (S.islands.size() >= 512) S.islands.clear();
+            if (S.islands.size() >= kIslandCacheMax) S.islands.clear(), S.cache_evictions++;
+            S.budget_used_ns += static_cast<uint64_t>(dt > 0 ? dt : 0);
             S.islands[geometry] = built;   // (an empty list too: a draw that is not read is not read again)
             S.cache_misses++, S.cache_ns += static_cast<uint64_t>(dt > 0 ? dt : 0);
         }
     }
     std::lock_guard lk(S.mu);
+    const int64_t loop_t0 = prof_now();
+    struct LoopTimer { State& st; int64_t t0; ~LoopTimer() { const int64_t d = prof_now() - t0; st.loop_ns += static_cast<uint64_t>(d > 0 ? d : 0), st.loop_draws++; } } loop_timer{S, loop_t0};
     frame_begin(S, frame);
     S.stats.pane_draws++;
     count_program(S, p.key);

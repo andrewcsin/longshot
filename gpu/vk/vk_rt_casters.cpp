@@ -21,6 +21,7 @@ struct Row {
     uint64_t seen = 0;
     bool mesh = false;
     bool captured = false;   // (a swaying-cloth draw taken by transform feedback)
+    int captured_cut = 0;    // (ours, not #727's: its note: 0 solid (no cut-out), 1 a cut-out with its baked bits, 2 a cut-out without bits, 3 kept from its last capture: not drawn this frame)
     uint8_t real = kept::kShadowOnly;   // (rt_kept_policy.h Real)
     uint64_t frame = 0;                 // (the present it was placed at: a fresh row is of this frame only)
 };
@@ -182,10 +183,10 @@ void note(uint32_t row, int source, const Item& item, uint64_t seen, bool shown)
     }
 }
 
-void mark_captured(uint32_t row) {
+void mark_captured(uint32_t row, int cut) {
     State& S = st();
     std::lock_guard lk(S.mu);
-    if (row < S.rows.size()) S.rows[row].captured = true;
+    if (row < S.rows.size()) S.rows[row].captured = true, S.rows[row].captured_cut = cut;
 }
 
 void note_mesh(uint32_t row, int source, uint32_t triangles, uint32_t mask, uint64_t program) {
@@ -258,7 +259,7 @@ std::string describe(uint32_t row, uint64_t now, bool brief) {
     char text[900];
     int at = 0;
     const auto put = [&](const char* fmt, auto... a) { at += std::snprintf(text + at, sizeof text - static_cast<size_t>(at), fmt, a...); };
-    if (r.captured) put("a swaying-cloth draw taken by transform feedback this frame, its bottom level the captured triangles (the rest shape's cut-out bits go with it); ");
+    if (r.captured) put(r.captured_cut == 3 ? "a swaying-cloth draw NOT drawn this frame: its last captured shape stands (clothkeep), with its note's cut-out bits if it had them; " : r.captured_cut == 1 ? "a swaying-cloth draw taken by transform feedback this frame, a CUT-OUT with its baked bits; " : r.captured_cut == 2 ? "a swaying-cloth draw taken by transform feedback this frame, a cut-out WITHOUT bits (whole triangles); " : "a swaying-cloth draw taken by transform feedback this frame, a SOLID note (no cut-out: whole triangles); ");
     if (r.source < 0) put("placed as the camera's draw%s", r.mesh ? " (a mesh-shader draw: no object block or matrix)" : "");
     else {
         put("placed as %s", source_name(static_cast<uint8_t>(r.source)));

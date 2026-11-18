@@ -57,7 +57,7 @@ def main():
     need('getenv("RX_VK_RT_CLOTH")' in cloth and 'getenv("RX_VK_RT_CLOTH_TRIS")' in cloth and 'getenv("RX_VK_RT_CLOTH_RANGE")' in cloth, "the switch, the cap and the range")
     need("1.0f - 0.9f * share" in cloth, "nearest first: the radius shrinks as the budget fills")
     need("void retry_unread(State& S) {" in cloth and "retry_unread(S);" in cloth and "programs read %llu of the %llu drawn" in cloth, "a program not read at the start is read on a retry, never taken as not swaying for want of being read, and the line says read against drawn")
-    need("casters::mark_captured(row_now);" in scene, "the probe says an instance is a captured swaying-cloth draw")
+    need("casters::mark_captured(row_now, e.note.mask != kCutout ? 0 : bits ? 1 : 2);" in scene, "the probe says an instance is a captured swaying-cloth draw")
     draw = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     run = draw[draw.index("void precompile_run("):]
     need("rt::cloth::prepare_run(note_programs)" in run and "precompile_cloth_capture(*p, n);" in run, "the preparation makes the capture's stages and a pipeline for each note of a program that sways")

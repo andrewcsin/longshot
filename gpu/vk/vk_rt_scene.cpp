@@ -5275,7 +5275,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             census_src = e.cloth_cascade ? static_cast<int>(casters::kCascadeDraw) : -1;
             const uint32_t row_now = inst_base + static_cast<uint32_t>(instances.size());
             place(e.note, world, b.address, false, e.cloth_cascade, 0, bits, why);
-            if (casters::wanted()) casters::mark_captured(row_now);   // (the probe says it)
+            if (casters::wanted()) casters::mark_captured(row_now, e.note.mask != kCutout ? 0 : bits ? 1 : 2);   // (the probe says it, and whether the note was solid, a cut-out with bits or without)
             census_src = -3;
             S.st_foliage++;
             continue;
@@ -5312,7 +5312,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 hit::Why why;
                 const hit::Region bits = cut_bits(e.note, frame, &why);
                 census_src = e.cloth_cascade ? static_cast<int>(casters::kCascadeDraw) : -1;
+                const uint32_t kept_row = inst_base + static_cast<uint32_t>(instances.size());
                 place(e.note, world, e.b.address, false, e.cloth_cascade, 0, bits, why);
+                if (casters::wanted()) casters::mark_captured(kept_row, 3);
                 census_src = -3;
                 S.st_cloth_kept++, S.tot_cloth_kept++;
             }

@@ -229,14 +229,13 @@ static Ipc connect_client(const char *app_id) {
 /* the activity (host/discord_activity.c): in a map the place Link is, elsewhere "Longshot" and the release; the start of
    play for the elapsed time; the application's art. json is the activity with nonce 0, for telling a change */
 static void activity_now(unsigned nonce, long long started, char *json, size_t cap) {
-    char version[48], map[96] = "", area[128] = "";
-    snprintf(version, sizeof version, "%s", hos_version());
-    version[strcspn(version, " +")] = 0;   /* ("v2.0.12 (source ...)": the release alone) */
+    char version[64], build[64], commit[64], release[64], map[96] = "", area[128] = "";
+    discord_version_parts(hos_version(), version, build, commit, release, sizeof version);
     const int known = hos_oot_current_map(map, sizeof map);
     int event = 0, loading = 0, child = 1;
     const int have_age = hos_oot_state(&event, &loading, &child);
     if (known) hos_oot_area_name(map, area, sizeof area);
-    const DiscordFields f = {area, map, have_age ? (child ? "Child" : "Adult") : "", version,
+    const DiscordFields f = {area, map, have_age ? (child ? "Child" : "Adult") : "", version, build, commit, release,
                              discord_in_map(known, hos_oot_player_seen_ns(), hos_now_ns())};
     if (!discord_activity_json(&settings, &f, nonce, process_id(), started, json, cap)) {   /* (cannot happen: the texts are cut) */
         DiscordSettings plain;

@@ -809,15 +809,19 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   | Line | What it sets | Default |
   |---|---|---|
   | `discord_details=` | the first line while you play | `{area} - {age}` |
-  | `discord_state=` | the second line while you play | `Longshot {version}` |
+  | `discord_state=` | the second line while you play | `Longshot {version} {build}` |
   | `discord_title_details=` | the first line on the title screen | `Longshot` |
-  | `discord_title_state=` | the second line on the title screen | `Longshot {version}` |
+  | `discord_title_state=` | the second line on the title screen | `Longshot {version} {build}` |
   | `discord_image=` | the large picture: an art asset's name in the Discord application, or an `https://` link to a picture | `longshot` |
-  | `discord_image_text=` | the picture's text, shown on hover | `Longshot {version}` |
+  | `discord_image_text=` | the picture's text, shown on hover | `Longshot {version} {build} [{commit}]` |
   | `discord_app_id=` | the Discord application: its name ("Playing ...") and its art | Longshot's |
 
-  In the text, `{area}` is the place, `{age}` Child or Adult, `{map}` the game's own name for the map and `{version}`
-  Longshot's version; an empty value leaves the line out: `discord_state=` hides the version while you play,
+  In the text, `{area}` is the place, `{age}` Child or Adult and `{map}` the game's own name for the map. Longshot's
+  version comes in parts: `{version}` the release (v3.0.0), `{build}` a release candidate or nightly made readable (RC7,
+  Nightly 70; nothing on a release), `{commit}` the commits since it and their hash (25-g7a029028) and `{release}` all of
+  it as the menu shows it (v3.0.0-rc.7-25-g7a029028). A part that is empty takes its brackets and extra space with it,
+  so `Longshot {version} {build} [{commit}]` reads "Longshot v3.0.0 RC7 [25-g7a029028]" on a test build and "Longshot
+  v3.0.0" on a release; an empty value leaves the line out: `discord_state=` hides the version while you play,
   `discord_details={area}` the age and `discord_details=Longshot` the place. `discord_state={age} Link` puts "Adult
   Link" on the second line instead of the version.
 - **Send performance statistics** (a tick on the launcher's page, off by default): the game counts how its frames,

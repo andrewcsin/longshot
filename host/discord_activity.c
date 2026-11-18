@@ -4,26 +4,29 @@
    "Longshot" and the release, as before. Both are the player's to change in longshot_options.ini (kept as they are by the
    menu's saves):
      discord_details=        the first line in a map             (default: {area} - {age})
-     discord_state=          the second line in a map            (default: Longshot {version})
+     discord_state=          the second line in a map            (default: Longshot {version} {build})
      discord_title_details=  the first line anywhere else        (default: Longshot)
-     discord_title_state=    the second line anywhere else       (default: Longshot {version})
+     discord_title_state=    the second line anywhere else       (default: Longshot {version} {build})
      discord_image=          the large picture: an art asset's key of the Discord application, or an https:// link to a
                              picture (default: longshot, the application's art)
-     discord_image_text=     the picture's text                  (default: Longshot {version})
-   An empty value leaves that line out. The application itself (its name above the status, its art) is discord_app_id=
+     discord_image_text=     the picture's text                  (default: Longshot {version} {build} [{commit}])
+   The version comes in parts: {version} v3.0.0, {build} RC7, {commit} 25-g7a029028, {release} all of it
+   (v3.0.0-rc.7-25-g7a029028); a part that is empty takes with it the brackets around it and its extra space ("Longshot
+   {version} {build} [{commit}]" on a release: "Longshot v3.0.0"). An empty value leaves that line out. The application itself (its name above the status, its art) is discord_app_id=
    (host/discord_rpc.c). Discord takes 2 to 128 letters a line; longer is cut. */
 #include "discord_activity.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
 void discord_settings_default(DiscordSettings *s) {
     memset(s, 0, sizeof *s);
     snprintf(s->details, sizeof s->details, "{area} - {age}");
-    snprintf(s->state, sizeof s->state, "Longshot {version}");
+    snprintf(s->state, sizeof s->state, "Longshot {version} {build}");
     snprintf(s->title_details, sizeof s->title_details, "Longshot");
-    snprintf(s->title_state, sizeof s->title_state, "Longshot {version}");
+    snprintf(s->title_state, sizeof s->title_state, "Longshot {version} {build}");
     snprintf(s->image, sizeof s->image, "longshot");
-    snprintf(s->image_text, sizeof s->image_text, "Longshot {version}");
+    snprintf(s->image_text, sizeof s->image_text, "Longshot {version} {build} [{commit}]");
 }
 
 int discord_settings_line(DiscordSettings *s, const char *line) {
@@ -63,12 +66,12 @@ size_t discord_expand(const char *tmpl, const DiscordFields *f, char *out, size_
         }
         const char *value = NULL;
         size_t len = 0;
-        static const char *const fields[] = {"{area}", "{map}", "{age}", "{version}"};
-        for (int k = 0; k < 4; k++) {
+        static const char *const fields[] = {"{area}", "{map}", "{age}", "{version}", "{build}", "{commit}", "{release}"};
+        for (int k = 0; k < 7; k++) {
             len = strlen(fields[k]);
             if (!strncmp(p, fields[k], len)) {
-                value = k == 0 ? f->area : k == 1 ? f->map : k == 2 ? f->age : f->version;
-                if (!value) value = "";
+                const char *const values[] = {f->area, f->map, f->age, f->version, f->build, f->commit, f->release};
+                value = values[k] ? values[k] : "";
                 break;
             }
         }
@@ -80,6 +83,26 @@ size_t discord_expand(const char *tmpl, const DiscordFields *f, char *out, size_
         }
     }
     buf[o] = 0;
+    {   /* (what an empty part leaves: "[]", "()", "[ ]" go, runs of spaces become one) */
+        size_t w = 0;
+        for (size_t r = 0; r < o;) {
+            const char open = buf[r];
+            if (open == '[' || open == '(') {
+                size_t q = r + 1;
+                while (q < o && buf[q] == ' ') q++;
+                if (q < o && buf[q] == (open == '[' ? ']' : ')')) {
+                    r = q + 1;
+                    continue;
+                }
+            }
+            if (buf[r] == ' ' && w && buf[w - 1] == ' ') {
+                r++;
+                continue;
+            }
+            buf[w++] = buf[r++];
+        }
+        buf[w] = 0, o = w;
+    }
     /* (outer spaces off, and a dash left at either end by a field that was empty: "Kakariko Village - " with no age;
        then Discord's 128 bytes) */
     size_t a = 0, b = o;
@@ -169,4 +192,78 @@ size_t discord_activity_json(const DiscordSettings *s, const DiscordFields *f, u
 
 int discord_in_map(int map_known, int64_t link_seen_ns, int64_t now_ns) {
     return map_known && link_seen_ns && now_ns - link_seen_ns < DISCORD_IN_MAP_NS;
+}
+
+/* (a pre-release's name made readable: "rc.7" "RC7", "beta.2" "Beta 2", "nightly-70" "Nightly 70") */
+static void pretty_build(const char *s, size_t n, char *out, size_t cap) {
+    char word[32] = "", num[32] = "";
+    size_t i = 0, w = 0, d = 0;
+    while (i < n && isalpha((unsigned char)s[i]) && w + 1 < sizeof word) word[w++] = s[i++];
+    word[w] = 0;
+    while (i < n && (s[i] == '.' || s[i] == '-' || s[i] == '_')) i++;
+    while (i < n && isdigit((unsigned char)s[i]) && d + 1 < sizeof num) num[d++] = s[i++];
+    num[d] = 0;
+    if (!w || i != n) {   /* (not a word and a number: as it is) */
+        snprintf(out, cap, "%.*s", (int)n, s);
+        return;
+    }
+    for (size_t k = 0; k < w; k++)
+        word[k] = (char)(w <= 2 ? toupper((unsigned char)word[k]) : k ? tolower((unsigned char)word[k]) : toupper((unsigned char)word[k]));
+    snprintf(out, cap, "%s%s%s", word, d && w > 2 ? " " : "", num);
+}
+
+static int is_hex(const char *s, size_t n) {
+    if (!n) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!isxdigit((unsigned char)s[i])) return 0;
+    return 1;
+}
+
+void discord_version_parts(const char *raw, char *version, char *build, char *commit, char *release, size_t cap) {
+    if (!cap) return;
+    version[0] = build[0] = commit[0] = release[0] = 0;
+    if (!raw) return;
+    size_t n = strcspn(raw, " +");   /* ("v3.0.0-rc.7 (source ...)": the release alone) */
+    snprintf(release, cap, "%.*s", (int)n, raw);
+    const char *s = release;
+    n = strlen(s);
+    /* (from the end: -dirty, then git describe's -<count>-g<hash>) */
+    int dirty = 0;
+    if (n >= 6 && !strcmp(s + n - 6, "-dirty")) dirty = 1, n -= 6;
+    size_t tail = n;
+    {
+        size_t g = n;
+        while (g && s[g - 1] != '-') g--;   /* (the last part) */
+        if (g >= 2 && s[g] == 'g' && is_hex(s + g + 1, n - g - 1)) {
+            size_t c = g - 1;
+            while (c && s[c - 1] != '-') c--;   /* (the count before it) */
+            int digits = c < g - 1;
+            for (size_t k = c; k < g - 1; k++) digits &= isdigit((unsigned char)s[k]) != 0;
+            if (c >= 2 && digits) tail = c - 1;
+        }
+    }
+    if (tail < n) snprintf(commit, cap, "%.*s%s", (int)(n - tail - 1), s + tail + 1, dirty ? "-dirty" : "");
+    else if (dirty) snprintf(commit, cap, "dirty");
+    n = tail;
+    /* (v<numbers>.<numbers>... then an optional -<pre-release>) */
+    size_t v = 0;
+    if (v < n && s[v] == 'v') v++;
+    const size_t digits_at = v;
+    while (v < n && (isdigit((unsigned char)s[v]) || s[v] == '.')) v++;
+    if (v > digits_at && isdigit((unsigned char)s[digits_at]) && memchr(s + digits_at, '.', v - digits_at)) {
+        snprintf(version, cap, "%s%.*s", s[0] == 'v' ? "" : "v", (int)v, s);
+        if (v < n && s[v] == '-') pretty_build(s + v + 1, n - v - 1, build, cap);
+        else if (v < n) snprintf(build, cap, "%.*s", (int)(n - v), s + v);
+    } else if (!commit[0] && is_hex(s, n) && n >= 7) {
+        snprintf(commit, cap, "%.*s%s", (int)n, s, dirty ? "-dirty" : "");   /* (a bare hash: a checkout with no tag) */
+    } else {
+        /* ("nightly-70": a name and a number, made readable, as the build; anything else as it is, the version) */
+        size_t dash = 0;
+        while (dash < n && s[dash] != '-') dash++;
+        int named = dash && dash + 1 < n;
+        for (size_t k = 0; k < dash && named; k++) named &= isalpha((unsigned char)s[k]) != 0;
+        for (size_t k = dash + 1; k < n && named; k++) named &= isdigit((unsigned char)s[k]) != 0;
+        if (named) pretty_build(s, n, build, cap);
+        else snprintf(version, cap, "%.*s", (int)n, s);
+    }
 }

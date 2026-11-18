@@ -69,14 +69,14 @@ int main(int argc, char **argv) {
     CHECK(hos_oot_area_name("KokiriForest_Child", out, 6) && !strcmp(out, "Kokir"));   /* (cut to the room there is) */
 
     /* the templates */
-    DiscordFields f = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", 1};
+    DiscordFields f = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "", "", "v3.0.0", 1};
     CHECK(discord_expand("{area} as {age} Link, {map}", &f, line, sizeof line) && !strcmp(line, "Kakariko Village as Adult Link, KakarikoVillage_Adult"));
     CHECK(discord_expand("Longshot {version} {{x}} {unknown}", &f, line, sizeof line) && !strcmp(line, "Longshot v3.0.0 {x} {unknown}"));
     CHECK(discord_expand("   {area}   ", &f, line, sizeof line) && !strcmp(line, "Kakariko Village"));
-    DiscordFields none = {NULL, NULL, NULL, NULL, 0};
+    DiscordFields none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0};
     CHECK(discord_expand("{area}", &none, line, sizeof line) == 0 && !line[0]);
     CHECK(discord_expand("{area} - {age}", &f, line, sizeof line) && !strcmp(line, "Kakariko Village - Adult"));
-    DiscordFields ageless = {"Kakariko Village", "", "", "", 1};   /* (a dash left by an empty field goes too) */
+    DiscordFields ageless = {"Kakariko Village", "", "", "", "", "", "", 1};   /* (a dash left by an empty field goes too) */
     CHECK(discord_expand("{area} - {age}", &ageless, line, sizeof line) && !strcmp(line, "Kakariko Village"));
     CHECK(discord_expand("{age} - {area}", &ageless, line, sizeof line) && !strcmp(line, "Kakariko Village"));
     CHECK(discord_expand("{area} - {age}", &none, line, sizeof line) == 0 && !line[0]);
@@ -90,10 +90,36 @@ int main(int argc, char **argv) {
         CHECK(discord_expand(many, &f, line, sizeof line) == 127);   /* (128 would split a letter) */
     }
 
+    /* the version in parts, and a template that drops what an empty part leaves */
+    {
+        char v[64], b[64], c[64], r[64];
+#define PARTS(raw, ev, eb, ec, er) do { discord_version_parts(raw, v, b, c, r, sizeof v); \
+        if (strcmp(v, ev) || strcmp(b, eb) || strcmp(c, ec) || strcmp(r, er)) { CHECK(0); \
+            fprintf(stderr, "  %s: [%s] [%s] [%s] [%s]\n", raw, v, b, c, r); } } while (0)
+        PARTS("v3.0.0-rc.7-25-g7a029028 (source 1234abcd)", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028");
+        PARTS("v3.0.0-rc7-25-g7a029028", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc7-25-g7a029028");
+        PARTS("v3.0.0 (source 1234abcd)", "v3.0.0", "", "", "v3.0.0");
+        PARTS("v3.0.0-rc.7", "v3.0.0", "RC7", "", "v3.0.0-rc.7");
+        PARTS("v3.1.0-beta.2-3-gabcdef1-dirty", "v3.1.0", "Beta 2", "3-gabcdef1-dirty", "v3.1.0-beta.2-3-gabcdef1-dirty");
+        PARTS("v3.0.0-dirty", "v3.0.0", "", "dirty", "v3.0.0-dirty");
+        PARTS("2.0.12+abc", "v2.0.12", "", "", "2.0.12");
+        PARTS("7a029028", "", "", "7a029028", "7a029028");
+        PARTS("nightly-70", "", "Nightly 70", "", "nightly-70");
+        PARTS("unknown", "unknown", "", "", "unknown");
+        PARTS("", "", "", "", "");
+        DiscordFields rc = {"", "", "", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", 0};
+        DiscordFields rel = {"", "", "", "v3.0.0", "", "", "v3.0.0", 0};
+        CHECK(discord_expand("Longshot {version} {build} [{commit}]", &rc, line, sizeof line) && !strcmp(line, "Longshot v3.0.0 RC7 [25-g7a029028]"));
+        CHECK(discord_expand("Longshot {version} {build} [{commit}]", &rel, line, sizeof line) && !strcmp(line, "Longshot v3.0.0"));
+        CHECK(discord_expand("Longshot {version} ({build})  x", &rel, line, sizeof line) && !strcmp(line, "Longshot v3.0.0 x"));
+        CHECK(discord_expand("{release}", &rc, line, sizeof line) && !strcmp(line, "v3.0.0-rc.7-25-g7a029028"));
+        CHECK(discord_expand("[x] (y) [ ]", &rc, line, sizeof line) && !strcmp(line, "[x] (y)"));
+    }
+
     /* the settings */
     DiscordSettings s;
     discord_settings_default(&s);
-    CHECK(!strcmp(s.details, "{area} - {age}") && !strcmp(s.state, "Longshot {version}") && !strcmp(s.title_details, "Longshot"));
+    CHECK(!strcmp(s.details, "{area} - {age}") && !strcmp(s.state, "Longshot {version} {build}") && !strcmp(s.title_details, "Longshot"));
     CHECK(discord_settings_line(&s, "discord_state={age} Link\r\n") && !strcmp(s.state, "{age} Link"));
     CHECK(discord_settings_line(&s, "discord_details=\n") && !s.details[0]);
     CHECK(!discord_settings_line(&s, "discord_app_id=123\n") && !discord_settings_line(&s, "game_frame_rate_cap=2\n"));

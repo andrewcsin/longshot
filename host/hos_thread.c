@@ -29,6 +29,12 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #endif
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <unistd.h>
+#include <time.h>
+#include <string.h>
+#include <dlfcn.h>
+#endif
 
 struct HosThread {
     Ctx ctx;
@@ -61,6 +67,8 @@ struct HosThread {
        hos_vcore_away to hos_vcore_back, the core's wait taken out), in ns, counted while hos_fps_timing is on */
     volatile int64_t vc_wait_total, blocked_total;
     int64_t away_at;
+    int64_t aw_t0, aw_cpu0;   /* (HOS_AWAY_LOG_MS: this block's start, wall and the thread's CPU clock; 0 none) */
+    void *aw_site;            /* (HOS_AWAY_LOG_MS: the host call site that released the core) */
     CONDITION_VARIABLE vc_cv;
     /* (longshot) fibers: the context running now (NULL: ctx, the thread's own), the thread's host fiber once it
        switched to a guest fiber */
@@ -2021,8 +2029,50 @@ static void vc_yield(HosThread *t, int strict) {
 }
 /* 1 when the caller is to take a core again after its block (hos_vcore_back): it gave its core up, or it has run without
    one since an escape. An escape lasts until the thread's next block, as every other thread waits for a core after one;
-   taking none again, an escaped thread would run with no core, and the core number of a core another thread held,
-   for the rest of its life */
+   it took none again before, so an escaped thread ran with no core, and the core number of a core another thread held,
+   for the rest of its life (issue 1929) */
+/* (longshot, ST4) HOS_AWAY_LOG_MS=<ms>: a serial thread's released-core stretches (hos_vcore_away .. hos_vcore_back) of
+   <ms> or more are logged with their CPU time and host call site: what the frame trace's main_blocked_ms holds. Off
+   (unset or negative): one cached load and a branch. */
+static int away_log_ms(void) {
+    static int ms = -2;
+    int v = __atomic_load_n(&ms, __ATOMIC_RELAXED);
+    if (v == -2) {
+        const char *e = getenv("HOS_AWAY_LOG_MS");
+        v = e && *e ? atoi(e) : -1;
+        __atomic_store_n(&ms, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+static int64_t away_cpu_ns(void) {
+#if defined(_WIN32)
+    FILETIME c, e, k, u;
+    if (!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) return 0;
+    return (int64_t)((((uint64_t)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((uint64_t)u.dwHighDateTime << 32 | u.dwLowDateTime)) * 100);
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+    struct timespec ts;
+    return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) ? 0 : (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+#else
+    return 0;   /* (HOS_AWAY_LOG_MS: Linux and Windows only; no CPU-time source on this target) */
+#endif
+}
+static void away_log(HosThread *t) {
+    const int64_t now = hos_now_ns(), dt = now - t->aw_t0, cpu = away_cpu_ns() - t->aw_cpu0;
+    t->aw_t0 = 0;
+    if (dt < (int64_t)away_log_ms() * 1000000) return;
+    const char *mod = "?";
+    uintptr_t off = (uintptr_t)t->aw_site;
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    Dl_info di;
+    if (t->aw_site && dladdr(t->aw_site, &di) && di.dli_fname) {
+        const char *s = strrchr(di.dli_fname, '/');
+        mod = s ? s + 1 : di.dli_fname;
+        off = (uintptr_t)t->aw_site - (uintptr_t)di.dli_fbase;
+    }
+#endif
+    hos_log("away: %s %.1f ms (on a CPU %.1f ms) from %s+%#llx, ended at %lld ns", hos_thread_name(t), dt / 1e6, cpu / 1e6,
+            mod, (unsigned long long)off, (long long)now);
+}
 int hos_vcore_away(void) {
     HosThread *t = cur;
     if (!hos_vcores_on() || !t) return 0;
@@ -2031,6 +2081,7 @@ int hos_vcore_away(void) {
         t->vc_escaped = 0;
         return escaped;
     }
+    if (away_log_ms() >= 0 && hos_thread_serial(t)) t->aw_t0 = hos_now_ns(), t->aw_cpu0 = away_cpu_ns(), t->aw_site = __builtin_return_address(0);
     if (hos_fps_timing) t->away_at = hos_now_ns();   /* (the frame trace's blocked time: to hos_vcore_back) */
     vc_release(t);
     return 1;
@@ -2043,6 +2094,7 @@ void hos_vcore_back(void) {
        a later inner block's away answer 1 and take a core in the middle of the outer block */
     t->vc_escaped = 0;
     if (t->away_at) t->blocked_total += hos_now_ns() - t->away_at, t->away_at = 0;
+    if (t->aw_t0) away_log(t);
     if (!t->vc_held) vc_acquire(t);
 }
 /* Lifted code calls this from its interrupt polls with the loop's guest registers still in host registers (a64_poll_cur,

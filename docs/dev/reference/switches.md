@@ -283,3 +283,4 @@ The memory budget and its `vk: budget:` lines are in [architecture](architecture
 | `RX_VK_REFLEX_LOG=1`, `RX_VK_DLSS_LOG=1` | NVIDIA Reflex's latency timings, NGX's own lines ([upscalers](upscalers.md#dlsss-log-and-memory)) |
 | `HOS_MIC_LOG=1` | Each microphone stream's frames read and its peak, once a second (`audio in:`) |
 | `HOS_MOTION_DEBUG=1` | The motion sensors: what the game gets, twice a second |
+| `HOS_AWAY_LOG_MS=<ms>` | Diagnostic: logs each released-core stretch of sead::MainThread / Presentation Thread of at least this many ms, with its CPU time and host call site (`away:` lines; symbolise module+offset on serv). Unset (off) |

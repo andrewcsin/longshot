@@ -2,8 +2,8 @@
 
 One table of commands (the **registry**: `gpu/vk/console_schema.h`) sits behind every door that sends the game a line of text. Each
 command has a name, arguments, what it may touch, and who may run it; every door gets the same parser, the same checks, the same answer
-and the same log line. This page is the reference. Today there is one door, the live input file (`HOS_INPUT_LIVE`, `!pos 1 2 3`);
-the control bridge and a console in the game will use the same registry.
+and the same log line. This page is the reference. There are two doors today, the live input file (`HOS_INPUT_LIVE`, `!pos 1 2 3`) and
+the console in the game (below); the control bridge will use the same registry.
 
 ## A line
 
@@ -95,6 +95,42 @@ a 33rd is refused (`busy`). Lines written in one poll all run, in the order they
 | `synclog [TEXT...]` *(legacy)* | log the NVN syncs | local |  |  | `!synclog` |
 | `flasharm [TEXT...]` *(legacy)* | arm the flash dump (the WebGPU renderer's: the build has none, it only logs) | local |  |  | `!flasharm` |
 <!-- commands: end -->
+
+## The console in the game
+
+With **Debug tools** on (the Debug tab, or `HOS_OOT_CHEATS=1`), the key above Tab (`` ` `` and `~`, the physical key on Linux, the
+layout's on Windows) opens a console that drops from the top of the picture in 200 ms, half the picture high (the Debug tab's
+**Console height**: Third, Half, Full) and 80 % opaque (90 % at Full), with a 2 px gold line at its bottom edge. The game keeps running
+under it but gets no input while it is open (the pad too, as with the Insert menu); the mouse is free. The Debug tab's **Console** row
+opens it for a controller, which has no such key. It never opens while the Insert menu is open, and turning Debug tools off closes it.
+
+What is typed after the `]` is the line above, run as the **console door**: the same parser, checks and answers as the live file's,
+and it needs Debug tools. Every line the console runs is in the log as `console: ui: <line> -> <status>: <headline>`; the lines the
+live file and the bridge run are shown in the output as well (`live: ...`, at most 8 a second; the rest are only logged). The one
+command of the console's own is `clear` (also Ctrl+L).
+
+| Key | Does |
+|---|---|
+| Enter | runs the line (a line that needs Link's update shows a dim line now and its result as a new line later) |
+| Left, Right, Home, End, Backspace, Delete | edit the line; Ctrl+V and Shift+Insert paste its first line; the key's own `` ` `` and `~` never go in |
+| Up, Down | the last 100 lines (a held key repeats); the unsent line comes back |
+| Tab, Shift+Tab | completes the word under the caret: one candidate goes in with a space; several are printed (the usage first, then the candidates, with the commands' summaries) and their common prefix goes in; a further Tab cycles |
+| PgUp, PgDn, the wheel, Ctrl+Home, Ctrl+End | scroll the output (half a page, 3 rows a notch, the ends); a row of `^` shows while scrolled back, and the view stays on its line while output arrives |
+| a click on an output line | copies that line into the input line |
+| Esc | clears a line, then closes; Insert, F1 and F10 close it too |
+
+With the console closed, the last 4 lines of the output stay in the free strip of the top edge (27 to 78 % of the width, clear of the
+FPS counter) for the Debug tab's **Notify time** (Off, 3, 5 or 8 s), each fading over its last half second.
+
+With a controller as the last input the console is at least Half high and shows two lists above the line: **Recent** (the history,
+newest first) and **Suggested** (what the line so far can take, then the commands). The D-pad chooses, the button bound to the Switch's A
+runs the line, X copies it into the input line and edits it there (up and down cycle the character, left and right move the caret, the
+shoulders remove and add one), Y clears the line, B closes, LB and RB switch lists.
+
+The history is `longshot_console_history.txt` beside `longshot_options.ini`: plain text, one line each, read and trimmed to 100 the first
+time the console opens in a run and appended as each line runs, only while Debug tools is on. It holds only what was typed.
+
+The settings are `con_height` and `con_notifytime` in the options file (the Debug tab's rows).
 
 ## The old live lines
 

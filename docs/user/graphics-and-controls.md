@@ -157,6 +157,9 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Developer: Intel shader compiles | Auto, Side by side, One at a time (after a restart; Intel graphics on Windows only) | Auto |
 | | Developer: Intel quick compute builds | Off, On (changes at once; Intel graphics on Windows only) | On |
 | | Developer: Set up for a weak laptop | Sets the rows for integrated graphics with 4 CPU threads or fewer (shown on integrated graphics only) | |
+| | Developer: Console | Opens the Debug tools console, which drops from the top of the picture (the key above Tab opens it too; [commands](../dev/reference/console.md#the-console-in-the-game)). Debug tools on | |
+| | Developer: Console height | Third, Half, Full (live, while Debug tools is on) | Half |
+| | Developer: Notify time | Off, 3 s, 5 s, 8 s: how long the console's last lines stay at the top of the picture with it closed (live, while Debug tools is on) | 5 s |
 
 The **Debug** tab is for testing. Its **Debug tools** (or `HOS_OOT_CHEATS=1` in `longshot_env.txt`) add flight, a free
 camera, teleport, the inventory and the other tools below the row. Its **Developer** rows are workarounds to try when a

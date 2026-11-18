@@ -100,12 +100,16 @@ Edit what you mean to change and play on from a copy first.
 Every command that changes a save:
 
 1. **refuses to start while a game is running**: a running game writes its save again when it quits and would undo the edit
-   (`--force` only when the check is wrong);
-2. **copies the whole save folder first**, to `oot-save-backups/edit-<profile>-<date>-<time>` (the folder
+   (`--force` only when the check is wrong). It asks before it reads the slot, and again before it writes;
+2. **refuses to write over a save that changed since it read it**: the edit is made from the bytes the command read (a copy's
+   destination from what it held, or from holding nothing). Before the backup, and again after it, the files are compared with
+   those bytes; a file that is different (a game saved and quit while the command worked, or another program wrote) stops the
+   command with nothing written, and `--force` does not skip this: run the command again;
+3. **copies the whole save folder first**, to `oot-save-backups/edit-<profile>-<date>-<time>` (the folder
    [the save script](saves-script.md) uses; `--backup-dir` changes it). To undo an edit, close the game and put the backup's
    files back;
-3. writes each file **whole beside its place and swaps it in with a rename**, so a file is either the old one or the new one;
-4. **reads every file back** and parses it again, and if that fails, or a later write fails, puts the files back.
+4. writes each file **whole beside its place and swaps it in with a rename**, so a file is either the old one or the new one;
+5. **reads every file back** and parses it again, and if that fails, or a later write fails, puts the files back.
 
 It also refuses a save of another game version (the flag list's revision is in the file) for any edit, and a save folder that
 holds a link. A command that finds nothing to change writes nothing and makes no backup. `--dry-run` says what would
@@ -150,8 +154,9 @@ unchanged. Every object has `"schema"` (now `1`: raised only when a key is remov
 | `places` | `places` (`area`, `name`, `default`, `spec` for `start`, `age`, `loadable`) |
 
 A command that refuses exits 1 and prints `{"schema", "command", "ok": false, "error": {"code", "message"}}` (`error.games` for
-`running`, `error.backup` for `write_failed`, whose files were put back). The code is for a program to switch on and is given where the tool refuses, never read from the words of the message, so a
-rewording cannot change it: `running`, `nx2navi_pending`, `link`, `backup_inside_save`, `write_failed`, `io_error`, `no_game`,
+`running`, `error.files` for `changed_meanwhile` (the files that are not what the command read), `error.backup` for `write_failed`,
+whose files were put back). The code is for a program to switch on and is given where the tool refuses, never read from the words of the message, so a
+rewording cannot change it: `running`, `nx2navi_pending`, `link`, `backup_inside_save`, `changed_meanwhile`, `write_failed`, `io_error`, `no_game`,
 `no_zstd`, `no_language`, `unsupported_game_file`, `no_save`, `pick_profile`, `other_version`, `bad_slot`, `no_slot`,
 `would_overwrite`, `same_slot`, `unknown_target`, `unknown_item`, `ambiguous_item`, `needs_bag`, `unknown_flag`,
 `needs_value`, `out_of_range`, `bad_value`, `wrong_age`, `needs_age`, `not_loadable`, `unknown_place`, `damaged`,

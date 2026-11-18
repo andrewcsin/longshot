@@ -7203,7 +7203,11 @@ static void rt_capture_draw(VkCommandBuffer cmd, NvnState& s, Program& p, const 
 
 /// A draw captured by transform feedback for the ray tracing scene (vk_rt.h scene_xfb_wanted): the draw's own pipeline with
 /// the vertex module the scene part made of its vertex stage (build_graphics takes rt_xfb_vertex in its place), a state each
-static std::atomic<size_t> rt_xfb_pipelines_made{0};   // (ours, not #727's: the capture pipelines alive)
+static std::atomic<size_t> rt_xfb_pipelines_made{0}, rt_xfb_pipelines_let_go{0};
+struct RtXfbSet {   // (ours, not #727's: the override for this thread's one build, whatever leaves it)
+    explicit RtXfbSet(VkShaderModule v) { rt_xfb_vertex = v; }
+    ~RtXfbSet() { rt_xfb_vertex = VK_NULL_HANDLE; }
+};   // (ours, not #727's: the capture pipelines alive)
 static VkPipeline rt_xfb_pipeline(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, VkShaderModule m) {
     static std::mutex mu;
     static std::unordered_map<uint64_t, VkPipeline> made;   // (null: it could not be made, not tried again)
@@ -7212,13 +7216,9 @@ static VkPipeline rt_xfb_pipeline(const Program& p, const NvnState& s, const Tar
         std::lock_guard lk(mu);
         if (const auto it = made.find(key); it != made.end()) return it->second;
     }
-    struct Set {   // (the override for this thread's one build, whatever leaves it)
-        explicit Set(VkShaderModule v) { rt_xfb_vertex = v; }
-        ~Set() { rt_xfb_vertex = VK_NULL_HANDLE; }
-    };
     VkPipeline pl;
     {
-        const Set only(m);
+        const RtXfbSet only(m);
         pl = build_graphics(p, s, at, topo);   // (outside the lock: the preparation's workers build these at once, and a lock held across a driver's build serialized them, or stopped them with it)
     }
     std::lock_guard lk(mu);
@@ -7226,6 +7226,18 @@ static VkPipeline rt_xfb_pipeline(const Program& p, const NvnState& s, const Tar
     if (!fresh && pl) vkDestroyPipeline(dev.device, pl, nullptr);   // (another thread made it first)
     else if (pl) rt_xfb_pipelines_made++;
     return it->second;
+}
+/// (ours, not #727's) The capture pipeline built into the pipeline cache and let go at once: kept alive, a pipeline is the driver's code in video memory (2.3 GB of 33,091 at a start); made again at first sight in play it is a cache hit
+static bool rt_xfb_build_and_let_go(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, VkShaderModule m) {
+    VkPipeline pl;
+    {
+        const RtXfbSet only(m);
+        pl = build_graphics(p, s, at, topo);
+    }
+    if (!pl) return false;
+    vkDestroyPipeline(dev.device, pl, nullptr);
+    rt_xfb_pipelines_let_go++;
+    return true;
 }
 /// The same indexed draw once more, nothing rasterized, its positions into the scene part's buffer
 static void rt_xfb_capture(VkCommandBuffer cmd, const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo,
@@ -9465,8 +9477,9 @@ void precompile_water_variant(const Program& p, const PipeNote& n) {
     } else if (wmade) vkDestroyPipeline(dev.device, wmade, nullptr);
 }
 
-size_t vk_graphics_pipelines_made(size_t* cloth_capture) {   // (ours, not #727's: vk_internal.h)
+size_t vk_graphics_pipelines_made(size_t* cloth_capture, size_t* cloth_let_go) {   // (ours, not #727's: vk_internal.h)
     if (cloth_capture) *cloth_capture = rt_xfb_pipelines_made.load();
+    if (cloth_let_go) *cloth_let_go = rt_xfb_pipelines_let_go.load();
     std::lock_guard lk(note_mu);
     size_t n = 0;
     for (const auto& kv : pipelines) n += kv.second && kv.second->pipeline ? 1 : 0;
@@ -9489,7 +9502,14 @@ void precompile_cloth_capture(const Program& p, const PipeNote& n) {
         return;
     }
     const InFlightScope inside(p, "cloth capture");   // (ours, not #727's: named in the stall line)
-    if (!frame) precompile_cloth_objects++;
+    if (!frame) {   // (a program fed by an object's own words: built into the cache and let go at once, the frame class kept: the loose scan's cost in video memory is its pipelines' code)
+        precompile_cloth_objects++;
+        static const bool keep_objects = [] { const char* e = getenv("RX_VK_RT_CLOTH_PREPARE_KEEP_OBJECTS"); return e && *e && atoi(e) != 0; }();
+        if (!keep_objects && rt_xfb_build_and_let_go(p, n.s, note_targets(n), static_cast<VkPrimitiveTopology>(n.topo), m)) {
+            precompile_cloth_built++;
+            return;
+        }
+    }
     if (rt_xfb_pipeline(p, n.s, note_targets(n), static_cast<VkPrimitiveTopology>(n.topo), m)) {
         precompile_cloth_built++;
         return;

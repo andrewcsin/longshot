@@ -120,6 +120,12 @@ void note_placed(const Placed& p) {
     g.program = p.program, g.geometry = p.geometry, g.tris = p.tris, g.in_frame++, g.most = std::max(g.most, g.in_frame);
 }
 
+bool is_window(uint64_t program) {   // (ours, not #727's: the scene's pane intake)
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.windows.count(program) != 0;
+}
+
 bool poll() {
     State& S = st();
     std::lock_guard lk(S.mu);

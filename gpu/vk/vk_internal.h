@@ -438,7 +438,10 @@ struct VmaSplit {
 };
 VmaSplit vma_memory_split();
 /// (ours, not #727's) The graphics pipelines made so far (the notes', the first sight's) and, of them, the swaying cloth's capture pipelines: what the driver holds outside VMA is mostly their code
-size_t vk_graphics_pipelines_made(size_t* cloth_capture);   // (the image pools' blocks: what they hold, and their free ranges)
+size_t vk_graphics_pipelines_made(size_t* cloth_capture, size_t* cloth_let_go = nullptr);
+/// (ours, not #727's) vk_rt_casters.cpp: the textures' squeeze line in the path-traced mode (vramline=<pct>, RX_VK_RT_VRAM_LINE 86), and what the lower line took: passes, MB over it
+uint64_t rt_vram_line_pct(uint64_t base_pct, uint64_t used, uint64_t allowed);
+void rt_vram_line_stats(uint64_t* passes, uint64_t* excess_mb);   // (the image pools' blocks: what they hold, and their free ranges)
 PFN_vkGetInstanceProcAddr instance_proc();   // vk_main.cpp
 /// (longshot, the Insert menu's Bug report) The device the game runs on and its driver, as the issue form asks them: "NVIDIA
 /// GeForce RTX 4090, NVIDIA 580.95.05" (vk_main.cpp; the log has only the driver's packed number)

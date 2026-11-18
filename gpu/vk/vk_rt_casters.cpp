@@ -1,6 +1,7 @@
 // (see vk_rt_casters.h)
 #include "vk_rt_casters.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -112,7 +113,10 @@ int clothscan_word() { return st().live.clothscan; }
 int warpfree_word() { return st().live.warpfree; }
 int clothkeep_word() { return st().live.clothkeep; }
 int jumpclear_word() { return st().live.jumpclear; }
-int idlekeep_word() { return st().live.idlekeep; }   // (read without the lock: an int written by poll once a frame)
+int idlekeep_word() { return st().live.idlekeep; }
+int vramline_word() { return st().live.vramline; }
+int glassintake_word() { return st().live.glassintake; }
+int preupgrade_word() { return st().live.preupgrade; }   // (read without the lock: an int written by poll once a frame)
 bool keptclass() { return st().live.keptclass; }   // (read without the lock: a bool written by poll once a frame)
 
 bool poll(uint64_t presents) {
@@ -140,8 +144,8 @@ bool poll(uint64_t presents) {
     int keepall = -1;
     kept::apply_text(now, S.live, &keepall);
     if (!kept::same(was, S.live))   // (every word of ours is confirmed: -1 is not said; the words belong in RX_VK_RT_PT_CTL's file, not in the scene's leave.ctl)
-        logf("vk: rt kept: the path mode's control file now says: keptclass=%d keepall=%d keptswap=%d keptgone=%d cloth=%d clothscan=%d clothkeep=%d warpfree=%d jumpclear=%d idlekeep=%d (-1: not said, the environment's)", S.live.keptclass ? 1 : 0, S.live.keepall, S.live.keptswap,
-             S.live.keptgone, S.live.cloth, S.live.clothscan, S.live.clothkeep, S.live.warpfree, S.live.jumpclear, S.live.idlekeep);
+        logf("vk: rt kept: the path mode's control file now says: keptclass=%d keepall=%d keptswap=%d keptgone=%d cloth=%d clothscan=%d clothkeep=%d warpfree=%d jumpclear=%d idlekeep=%d vramline=%d glassintake=%d preupgrade=%d (-1: not said, the environment's)", S.live.keptclass ? 1 : 0, S.live.keepall, S.live.keptswap,
+             S.live.keptgone, S.live.cloth, S.live.clothscan, S.live.clothkeep, S.live.warpfree, S.live.jumpclear, S.live.idlekeep, S.live.vramline, S.live.glassintake, S.live.preupgrade);
     if (keepall >= 0) S.keepall_pending = keepall;
     if (S.live.keptclass != before) logf("vk: rt kept: keptclass is now %d (a remembered model and a static shadow map caster of the camera's geometry carry their own camera class in the path-traced mode)", S.live.keptclass ? 1 : 0);
     return S.live.keptclass != before;
@@ -281,3 +285,32 @@ std::string describe(uint32_t row, uint64_t now, bool brief) {
 }
 
 }  // namespace mkwvk::rt::casters
+
+namespace mkwvk {
+namespace {
+std::atomic<uint64_t> g_line_passes{0}, g_line_excess_mb{0};
+}
+/// (ours, not #727's) The textures' squeeze line in the path-traced mode (vk_texture.cpp, the one marked hook line): the replay's 97 % of what the driver allows on a dedicated card is 7 points past the 90 % at which the machine is watched, and the path mode holds 3 to 4 GB the textures' budget
+/// does not count. vramline=<pct> (50 to 99), RX_VK_RT_VRAM_LINE (default 86; 0: the replay's line); only with RX_VK_RT on. Counted: the passes the lower line asked for, and the MB over it
+uint64_t rt_vram_line_pct(uint64_t base_pct, uint64_t used, uint64_t allowed) {
+    static const bool rt_on = [] {
+        const char* e = getenv("RX_VK_RT");
+        return e && *e && atoi(e) != 0;
+    }();
+    if (!rt_on) return base_pct;
+    static const int env = [] {
+        const char* e = getenv("RX_VK_RT_VRAM_LINE");
+        const int n = e && *e ? atoi(e) : 86;
+        return n <= 0 ? 0 : std::clamp(n, 50, 99);
+    }();
+    const int word = rt::casters::vramline_word();
+    const uint64_t pct = word >= 0 ? static_cast<uint64_t>(word) : static_cast<uint64_t>(env);
+    if (!pct || pct >= base_pct) return base_pct;
+    const uint64_t line = allowed / 100 * pct, replay_line = allowed / 100 * base_pct;
+    if (used > line && used <= replay_line) g_line_passes++, g_line_excess_mb += (used - line) >> 20;
+    return pct;
+}
+void rt_vram_line_stats(uint64_t* passes, uint64_t* excess_mb) {
+    *passes = g_line_passes.load(), *excess_mb = g_line_excess_mb.load();
+}
+}  // namespace mkwvk

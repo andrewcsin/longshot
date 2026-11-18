@@ -226,17 +226,18 @@ void blas_orphans(State& S, uint64_t now, uint64_t keep, std::vector<std::pair<u
     std::sort(orphans.begin(), orphans.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 }
 
-/// (ours, not #727's) warpfree=0|1, RX_VK_RT_WARP_FREE (default on): 3 frames after the camera jumped (a warp from a dungeon: the old area's remembered models are let go, and their bottom levels are nothing's now) every bottom level nothing refers to is freed, whatever the video
+/// (ours, not #727's) warpfree=0|1, RX_VK_RT_WARP_FREE (default on): RX_VK_RT_WARP_WAIT frames (120) after the camera jumped (a warp from a dungeon: the old area's remembered models are let go, and their bottom levels are nothing's now) every bottom level nothing refers to is freed, whatever the video
 /// memory says: the new area's are being built at that moment, and the watchdog closes the game at 90 %. Counted in the memory line
 void warp_free_pass(State& S, uint64_t now) {
     static const bool env = env_int("RX_VK_RT_WARP_FREE", 1) != 0;
     const int word = casters::warpfree_word();
-    if (!S.warp_pending || now < S.warp_frame + 3) return;
+    static const uint64_t wait = static_cast<uint64_t>(std::clamp(env_int("RX_VK_RT_WARP_WAIT", 120), 3, 3600));   // (frames after the loading screen: what the new area draws first is used since it, and kept below)
+    if (!S.warp_pending || now < S.warp_frame + wait) return;
     S.warp_pending = false;
     if (!(word >= 0 ? word != 0 : env)) return;
     std::vector<std::pair<uint64_t, Geo>> orphans;
     uint64_t spared = 0, spared_bytes = 0;
-    blas_orphans(S, now, 2, orphans, spared, spared_bytes);
+    blas_orphans(S, now, now - S.warp_frame, orphans, spared, spared_bytes);   // (what was used since the loading screen is the new area's)
     uint64_t freed = 0, n = 0;
     for (const auto& [u, geo] : orphans) {
         const auto it = S.blas.find(geo);
@@ -319,13 +320,18 @@ void memory_report(State& S) {
         const uint64_t image_alloc = v.pool_allocations[0] + v.pool_allocations[1] + v.pool_allocations[2];
         const uint64_t buffers_blocks = v.blocks > images ? v.blocks - images : 0, buffers = v.allocations > image_alloc ? v.allocations - image_alloc : 0;
         const int64_t outside = static_cast<int64_t>(v.used) - static_cast<int64_t>(v.blocks);
-        size_t cloth_made = 0;
-        const size_t pipes = vk_graphics_pipelines_made(&cloth_made);
+        size_t cloth_made = 0, cloth_let_go = 0;
+        const size_t pipes = vk_graphics_pipelines_made(&cloth_made, &cloth_let_go);
         logf("vk: rt memory: the driver's %llu MB = textures' blocks %llu MB (%llu in use), render targets' blocks %llu MB (%llu in use), other images' blocks %llu MB (%llu in use), buffers' blocks %llu MB (%llu in use: ours %llu MB counted at our sites, the rest the mirrors, the capture buffers, uploads), "
-             "held outside VMA %lld MB (the graphics pipelines' code, %zu alive of which %zu the cloth's capture; FSR's own memory; sparse texture chunks; the driver's tables); free in VMA's blocks %llu MB",
+             "held outside VMA %lld MB (the graphics pipelines' code, %zu alive of which %zu the cloth's capture and %zu more built into the cache and let go at once; FSR's own memory; sparse texture chunks; the driver's tables); free in VMA's blocks %llu MB",
              (unsigned long long)(v.used >> 20), (unsigned long long)(v.pool_blocks[0] >> 20), (unsigned long long)(v.pool_allocations[0] >> 20), (unsigned long long)(v.pool_blocks[1] >> 20), (unsigned long long)(v.pool_allocations[1] >> 20),
              (unsigned long long)(v.pool_blocks[2] >> 20), (unsigned long long)(v.pool_allocations[2] >> 20), (unsigned long long)(buffers_blocks >> 20), (unsigned long long)(buffers >> 20), (unsigned long long)(all >> 20), static_cast<long long>(outside >> 20),
-             pipes, cloth_made, (unsigned long long)((v.blocks - std::min(v.blocks, v.allocations)) >> 20));
+             pipes, cloth_made, cloth_let_go, (unsigned long long)((v.blocks - std::min(v.blocks, v.allocations)) >> 20));
+    }
+    {
+        uint64_t passes = 0, excess = 0;
+        rt_vram_line_stats(&passes, &excess);
+        logf("vk: rt memory: the textures' squeeze line is the replay's %d %% of what the driver allows, lowered in this mode to RX_VK_RT_VRAM_LINE 86 %% (vramline=<pct>, 0 the replay's): %llu passes asked for by the lower line alone since the start, %llu MB over it in all", 97, (unsigned long long)passes, (unsigned long long)excess);
     }
     S.st_idle_spared = S.st_idle_spared_bytes = 0;
 }
@@ -420,10 +426,15 @@ void inst_bound_report(State& S, uint64_t now) {
     logf("vk: rt scene: shadow casters (remembered copies) taken away since the start, by rule and its switch: too old %llu (RX_VK_RT_KEEP_AGE), over the cap %llu (the store's cap), for the bottom levels' budget %llu, for the video memory %llu (RX_VK_RT_VRAM_HIGH, 93 %%), for a table %llu; "
          "replaced by a level of detail %llu (keptswap, off unless 1 or 2); the game's replacement %llu (keptgone, off unless 1); the swaying cloth's copies %llu (cloth=0 keeps them: the draw is captured each frame instead); "
          "bottom levels nothing refers to freed, not casters: %llu idle (unused for RX_VK_RT_IDLE_KEEP 600 frames, idlekeep=<n>), %llu after a loading screen (warpfree), and built again after we freed them: %llu (%llu within 1800 frames: a thrash; since the last line %llu, %llu); "
-         "camera jumps of 30 m with no loading screen: remembered models kept %llu times (%llu models; jumpclear=1 lets them go as before), cleared %llu times; unseen swaying draws placed from their last capture %llu (clothkeep=0, RX_VK_RT_CLOTH_KEEP 3600) this line", (unsigned long long)S.tot_bound[0], (unsigned long long)S.tot_bound[1], (unsigned long long)S.tot_bound[2], (unsigned long long)S.tot_bound[3],
+         "camera jumps of 30 m with no loading screen: remembered models kept %llu times (%llu models; jumpclear=1 lets them go as before), cleared %llu times; unseen swaying draws placed from their last capture %llu this line (on by default, RX_VK_RT_CLOTH_KEEP 3600 frames; clothkeep=0 turns it off), and swaying draws with no capture of their own whose rest shape stayed %llu", (unsigned long long)S.tot_bound[0], (unsigned long long)S.tot_bound[1], (unsigned long long)S.tot_bound[2], (unsigned long long)S.tot_bound[3],
          (unsigned long long)S.tot_bound[4], (unsigned long long)S.tot_swap, (unsigned long long)S.tot_gone, (unsigned long long)S.tot_cloth_copies, (unsigned long long)S.st_idle_freed_seen, (unsigned long long)S.st_warp_freed, (unsigned long long)S.tot_thrash, (unsigned long long)S.tot_thrash_quick, (unsigned long long)S.st_thrash, (unsigned long long)S.st_thrash_quick,
-         (unsigned long long)S.st_jump_kept, (unsigned long long)S.tot_jump_kept, (unsigned long long)S.st_jump_cleared, (unsigned long long)S.st_cloth_kept);
-    S.st_thrash = S.st_thrash_quick = S.st_jump_kept = S.st_jump_cleared = S.st_cloth_kept = 0;
+         (unsigned long long)S.st_jump_kept, (unsigned long long)S.tot_jump_kept, (unsigned long long)S.st_jump_cleared, (unsigned long long)S.st_cloth_kept, (unsigned long long)S.st_cloth_rest_kept);
+    S.st_thrash = S.st_thrash_quick = S.st_jump_kept = S.st_jump_cleared = S.st_cloth_kept = S.st_cloth_rest_kept = 0;
+    logf("vk: rt scene: window panes: %llu lit draws of window programs taken as ordinary camera instances (%llu carried to the next frame: the top level was built; since the start %llu, %llu carried), %llu of their geometries already had the pre-pass's instance (%llu); glassintake=0 leaves them to the pre-pass. "
+         "Cut-outs given by a lit draw to instances the pre-pass made solid: %llu (%llu in all), lit cut-out draws that found none %llu; preupgrade=0 turns it off",
+         (unsigned long long)S.st_pane, (unsigned long long)S.st_pane_late, (unsigned long long)S.tot_pane, (unsigned long long)S.tot_pane_late, (unsigned long long)S.st_pane_had, (unsigned long long)S.tot_pane_had, (unsigned long long)S.st_upgraded, (unsigned long long)S.tot_upgraded,
+         (unsigned long long)S.st_upgrade_misses);
+    S.st_pane = S.st_pane_late = S.st_pane_had = S.st_upgraded = S.st_upgrade_misses = 0;
     std::memset(S.st_bound, 0, sizeof S.st_bound);
     const bool blas_hot = S.blas_budget && (double)S.blas_bytes > 0.9 * (double)S.blas_budget, vram_hot = vram && (double)used > 0.9 * (double)allowed;
     if ((blas_hot || vram_hot) && now - S.bound_warned >= 600) {

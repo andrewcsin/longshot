@@ -511,27 +511,24 @@ static void cv_enter(Obj *cv, Obj *m) {
    reservation has one: each signal wakes a waiter that was in when it was made (Signal wakes under cv->lk, Broadcast
    wakes all), and that waiter comes out. A waiter still in from before the condition variable was made again (life,
    the one it came in at: a misuse) was counted in the counts obj_lookup cleared, so it does not count itself out of
-   the new ones; it may take any reservation on its own mutex, as every waiter could before, and leaves the others to
-   the new waiters, woken in case the wake it came out at was a signal's for one of them. A reservation made on another
-   mutex is given back: never left owed to nobody (all the waiters a reservation is made for wait with one mutex:
-   cv_mixed) */
+   the new ones, and no reservation is made for it (cv_in counts the new waiters only): it takes none, and taking one
+   would let it relock ahead of a new waiter a signal did wake. The wake it came out at may have been the one a signal
+   made for a new waiter, though, which then sleeps on while its mutex stays reserved, refused to every other locker:
+   so it wakes them all while a reservation is owed (the new waiters a signal moved past come out and take theirs, the
+   others sleep again; one wake could reach a waiter that came in after the signal, which sleeps again with it).
+   A reservation made on another mutex is given back: never left owed to nobody (all the waiters a reservation is made
+   for wait with one mutex: cv_mixed) */
 static int cv_same_life(Obj *cv, unsigned life) { return __atomic_load_n(&cv->life, __ATOMIC_RELAXED) == life; }
 static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {
-    const int same = cv_same_life(cv, life);
-    if (same) {
-        cv->cv_in--;
-        __atomic_sub_fetch(&cv->cv_waiting, 1, __ATOMIC_SEQ_CST);   /* (counted in by cv_count_in) */
+    if (!cv_same_life(cv, life)) {   /* (an earlier life's waiter) */
+        if (cv->cv_owed) WakeAllConditionVariable(&cv->cv);
+        return 0;
     }
+    cv->cv_in--;
+    __atomic_sub_fetch(&cv->cv_waiting, 1, __ATOMIC_SEQ_CST);   /* (counted in by cv_count_in) */
     int k = -1;
     for (int i = 0; i < cv->cv_owed; i++)
-        if (same ? cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k])
-                 : cv->cv_owed_mutex[i] == m && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k]))
-            k = i;
-    /* (a waiter from an earlier life may have taken the wake a signal made for a new waiter, on another mutex: that
-       mutex stays reserved, and every other locker refused, until its waiter comes out. Wake them all: the new waiters
-       the signal moved past come out and take what is owed, the others sleep again. One wake could reach a waiter that
-       came in after the signal, which sleeps again with it) */
-    if (!same && cv->cv_owed > (k >= 0)) WakeAllConditionVariable(&cv->cv);
+        if (cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k])) k = i;
     if (k < 0) return 0;
     Obj *r = cv->cv_owed_mutex[k];
     cv->cv_owed--;

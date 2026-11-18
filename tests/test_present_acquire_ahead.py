@@ -29,7 +29,7 @@ source's _WIN32 lines is compiled on its own. The fixture runs with RX_VK_ACQUIR
 Broken variants that must fail: the ahead acquire before the present is queued; the wait at the present removed (a late
 image dropped); the drop at a new swapchain removed; the FIFO gate removed; the ahead acquire with a timeout; the frame
 generation gate removed; the presenter thread's gate removed; an out-of-date answer to the ahead acquire taken as an image;
-the switch's value ignored (run unset).
+the present's wait for a hidden window's image not bounded at 250 ms; the switch's value ignored (run unset).
 
 No GPU.
 
@@ -291,7 +291,9 @@ int main() {
     hide();
     {
         const int s = submits;
-        step(10 * kMs);   // (with the switch: the image asked for at the last present, never given back)
+        // (with the switch: the image asked for at the last present, never given back; waited for 250 ms, no more, then held)
+        if (step(10 * kMs) != 250 * kMs)
+            problem("the first present with the window hidden did not wait the image's 250 ms (kImageFreeNs) and then go on");
         if (submits != s) problem("a copy submitted into an image the system has not given back");
         const int a = acquires, ah0 = ahead_acquires;
         for (int i = 0; i < 5; i++)
@@ -414,6 +416,9 @@ BROKEN = [
     ("an out-of-date answer to the ahead acquire taken as an image",
      "    if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {   // (no image: the fence untouched, the next present acquires)",
      "    if (res == VK_NOT_READY || res == VK_TIMEOUT) {   // (no image: the fence untouched, the next present acquires)"),
+    ("the present's wait for a hidden window's image not bounded at 250 ms (30 s)",
+     "constexpr uint64_t kImageFreeNs = 250000000ull;",
+     "constexpr uint64_t kImageFreeNs = 30000000000ull;"),
     ("the switch's value ignored (run unset)",
      'const bool on = env_on("RX_VK_ACQUIRE_AHEAD");\n        logf(',
      'const bool on = true;\n        logf(',

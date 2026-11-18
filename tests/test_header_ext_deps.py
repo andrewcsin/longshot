@@ -37,7 +37,9 @@ src, obj = args[args.index("-c") + 1], args[args.index("-o") + 1]
 read = []
 def opened(path, mode="rb", **kw):   # (Windows: a deep temporary folder past 260 characters, as an extended-length path)
     full = os.path.abspath(path)
-    return open("\\\\?\\" + full if os.name == "nt" and len(full) >= 248 else path, mode, **kw)
+    if os.name == "nt" and len(full) >= 248 and not full.startswith("\\\\?\\"):
+        path = "\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full   # (a share's path: \\?\UNC\server\...)
+    return open(path, mode, **kw)
 def expand(path):
     out = b""
     for line in opened(path).read().splitlines(keepends=True):

@@ -759,9 +759,8 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
     // the pane's own layers, which are in the scene, do not stand between the receiver and it)
     const bool both = (kept_em.flags & kEmissiveBothFaces) != 0u;
     const vec3 np_end = both && dot(np, from - point) < 0.0 ? -np : np;
-    const vec3 ray_end = point + np_end * (both ? 0.30 : 0.05);
-    float vis = pane_visible(from, ray_end, am);
-    if (vis > 0.0) vis *= rt_volume_transmit(from, ray_end);   // (ours: volume=2: the fog's extinction on the emitter's ray, to the ray's own end)
+    float vis = pane_visible(from, point + np_end * (both ? 0.30 : 0.05), am);
+    if (vis > 0.0) vis *= rt_volume_transmit(from, point + np_end * (both ? 0.30 : 0.05));   // (ours: volume=2: the fog's extinction on the emitter's ray, to the ray's own end)
     if (vis <= 0.0) {
         // (the full-size term's history: a shadow that is a skinned caster's alone moves with a character, as the sun's)
         if (full && pt.cuts.w > 1 && pane_visible_m(from, point + np_end * (both ? 0.30 : 0.05), am, uint(pt.lights.z) & ~0x04u) > 0.0) skinned_only = true;

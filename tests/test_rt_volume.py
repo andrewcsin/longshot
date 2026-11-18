@@ -91,7 +91,7 @@ def main():
     # the energy rule, the words, the view, the counters
     need(len(re.findall(r"rt_volume_march\(", pt)) == 4 and "rt_volume_march(from, dir, h.t, 2u, tp, vs1)" in pt, "the march is called from sky_and_bounces' segments alone")
     need("g_vol_part = vs1 * pt.vol0.w;" in pt and "diff += g_vol_part;" in pt and "return sky_radiance(dir) * vt;" in pt and "bounce = tp * bounce_radiance(" in pt, "L_hit x T + S into the diffuse sample")
-    need("rt_volume_transmit(from, point + np * 0.05)" in pt and "pt.vol0.x < 1.5" in glsl, "volume=2 attenuates the emitters' shadow rays, volume=1 does not")
+    need("rt_volume_transmit(from, point + np_end * (both ? 0.30 : 0.05))" in pt and "pt.vol0.x < 1.5" in glsl, "volume=2 attenuates the emitters' shadow rays, volume=1 does not")
     need("sun_escapes" in pt and "rt_volume" not in pt[pt.index("bool sun_escapes"):pt.index("bool sun_escapes") + 400], "the sun's ray gets neither")
     need("int volume = 0;" in policy and all('value("%s")' % w in policy for w in ("volume", "volsteps", "volgain", "volstore", "volcell")), "the words and the default off")
     need('"emitfull", "volume"' in policy and "kViews = 21" in policy and "view == 20 ? g_vol_part" in pt, "the volume view")

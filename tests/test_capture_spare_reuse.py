@@ -34,6 +34,9 @@ std::vector<uint64_t> warm;
 static void cap_prewarm_class(uint64_t size) { warm.push_back(size); }
 static unsigned driver_allocations;
 static bool refuse;
+static uint64_t shortfall, budget = UINT64_MAX;
+static uint64_t linux_pressure_shortfall() { return shortfall; }
+static uint64_t cap_spare_max() { return budget; }
 static bool env_on(const char*) { return false; }
 static unsigned cap_usage() { return 1; }
 static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m, bool) {
@@ -63,6 +66,17 @@ int main() {
     assert(cap_buf_get(3*MB, b, a, m, size) && b == 3 && size == 64*MB);
     assert(cap_free.empty() && cap_free_bytes == 0);
     assert(!cap_buf_get(3*MB, b, a, m, size));
+    refuse = false;
+    for (int i = 0; i < 2; ++i) {
+        shortfall = i == 0 ? MB : 0;
+        budget = i == 0 ? UINT64_MAX : 32*MB;
+        cap_free = {{4, &warm, &warm, 32*MB}};
+        cap_free_bytes = 32*MB;
+        const unsigned count = driver_allocations;
+        assert(cap_buf_get(2*MB, b, a, m, size) && b == 4 && cap_free.empty());
+        assert(driver_allocations == count);
+    }
+
 }
 """
     with tempfile.TemporaryDirectory() as folder:

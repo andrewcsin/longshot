@@ -592,27 +592,70 @@ bool memory_table_flush() {
 #endif
     table_defer = false;
     if (table_pending.empty()) return false;
-    std::vector<std::pair<uint64_t, uint64_t>> pages;   // (page, value), in the order they were set
-    for (const TableRun& r : table_pending)
-        for (uint64_t i = 0; i < r.count; i++) pages.push_back({r.first + i, r.address ? r.address + (i << 12) : 0});
-    table_pending.clear();
-    std::stable_sort(pages.begin(), pages.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    std::vector<uint64_t> run;
     VkCommandBuffer cmd = upload_command_buffer();
     GprofSpan gp(cmd, "ptable update (guest page table)");
     gp.items = 0;
-    uint64_t run_first = 0;
+    std::vector<uint64_t> batch;
+    uint64_t batch_first = 0;
     const auto emit = [&] {
-        if (!run.empty()) vkCmdUpdateBuffer(cmd, guest_pages_buffer, run_first * 8, run.size() * 8, run.data()), gp.items++, gp.bytes += run.size() * 8;
-        run.clear();
+        vkCmdUpdateBuffer(cmd, guest_pages_buffer, batch_first * 8, batch.size() * 8, batch.data());
+        gp.items++;
+        gp.bytes += batch.size() * 8;
+        batch.clear();
     };
-    for (size_t i = 0; i < pages.size(); i++) {
-        if (i + 1 < pages.size() && pages[i + 1].first == pages[i].first) continue;   // (a later change of the same page wins)
-        if (!run.empty() && (pages[i].first != run_first + run.size() || run.size() == 8192)) emit();
-        if (run.empty()) run_first = pages[i].first;
-        run.push_back(pages[i].second);
+    const auto append = [&](const TableRun& r, uint64_t first, uint64_t end) {
+        if (!batch.empty() && batch_first + batch.size() != first) emit();
+        while (first < end) {
+            if (batch.empty()) batch_first = first;
+            const size_t n = (size_t)std::min<uint64_t>(8192 - batch.size(), end - first);
+            const size_t before = batch.size();
+            if (before + n > batch.capacity())
+                batch.reserve(std::min<size_t>(8192, std::max(before + n, batch.capacity() * 2)));
+            batch.resize(before + n);   // zero mappings stay zero
+            if (r.address) {
+                const uint64_t address = r.address + ((first - r.first) << 12);
+                for (size_t i = 0; i < n; ++i) batch[before + i] = address + ((uint64_t)i << 12);
+            }
+            first += n;
+            if (batch.size() == 8192) emit();   // vkCmdUpdateBuffer takes at most 64 KiB
+        }
+    };
+    const bool ordered = std::adjacent_find(table_pending.begin(), table_pending.end(),
+        [](const TableRun& a, const TableRun& b) { return a.first + a.count > b.first; }) == table_pending.end();
+    if (ordered) {
+        for (const TableRun& r : table_pending) append(r, r.first, r.first + r.count);
+    } else {
+        // Walk range starts in page order. Among overlapping writes the highest original
+        // index owns the pages until it ends or another write starts.
+        std::vector<size_t> starts;
+        starts.reserve(table_pending.size());
+        for (size_t i = 0; i < table_pending.size(); ++i) starts.push_back(i);
+        std::sort(starts.begin(), starts.end(), [](size_t a, size_t b) {
+            return table_pending[a].first < table_pending[b].first;
+        });
+        std::vector<size_t> active;
+        size_t next = 0;
+        uint64_t page = 0;
+        while (next < starts.size() || !active.empty()) {
+            if (active.empty()) page = table_pending[starts[next]].first;
+            while (next < starts.size() && table_pending[starts[next]].first == page) {
+                active.push_back(starts[next++]);
+                std::push_heap(active.begin(), active.end());
+            }
+            const TableRun& r = table_pending[active.front()];
+            const uint64_t end = r.first + r.count;
+            if (end <= page) {
+                std::pop_heap(active.begin(), active.end());
+                active.pop_back();
+                continue;
+            }
+            const uint64_t until = next == starts.size() ? end : std::min(end, table_pending[starts[next]].first);
+            append(r, page, until);
+            page = until;
+        }
     }
-    emit();
+    if (!batch.empty()) emit();
+    table_pending.clear();
     return true;
 }
 
@@ -1172,6 +1215,11 @@ uint64_t cap_buf_size(uint64_t need) {
     uint64_t s = min;
     while (s < need && s < (16ull << 20)) s <<= 1;
     if (s >= need) return s;
+    // On a 32 MiB spare budget, rounding a 17 MiB capture up to 32 MiB leaves no room for smaller spares.
+    if (need <= (32ull << 20) && cap_spare_max() <= (32ull << 20)) {
+        constexpr uint64_t step = 4ull << 20;
+        return (need + step - 1) & ~(step - 1);
+    }
     // (longshot: above 16 MB in classes of 32, 64, 128 and 256 MB, so that a buffer given back fits the next capture)
     for (const uint64_t cm : {32, 64, 128, 192, 256})   // (stutter: 192 added, a 130-158 MB capture took the 256 MB class)
         if ((uint64_t)cm << 20 >= need) return (uint64_t)cm << 20;
@@ -3970,9 +4018,34 @@ uint64_t sparse_tl_done() {
 }
 /// Several sparse buffers' binds (memory or none) in one call, on the queue (pools_mu held, as an import's). *signaled: the
 /// value the binds' timeline reaches when they are done. Not waited for on the CPU
-bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo>& infos, uint64_t* signaled = nullptr) {
+bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo> infos, uint64_t* signaled = nullptr) {
     if (infos.empty()) return true;
     const auto t0 = std::chrono::steady_clock::now();
+    // The driver accepts a contiguous range in one VkDeviceMemory. Keep the original
+    // per-block lists for the caller's rollback and eventual independent unbinds.
+    size_t capacity = 0;
+    for (const auto& info : infos)
+        if (info.bindCount > 1) capacity += info.bindCount;
+    std::vector<VkSparseMemoryBind> ranges;
+    ranges.reserve(capacity);   // the pointers installed in earlier infos must stay valid
+    for (auto& info : infos) {
+        if (info.bindCount < 2) continue;
+        const size_t first = ranges.size();
+        for (uint32_t i = 0; i < info.bindCount; ++i) {
+            const auto& b = info.pBinds[i];
+            if (ranges.size() > first) {
+                auto& last = ranges.back();
+                if (last.resourceOffset + last.size == b.resourceOffset && last.memory == b.memory &&
+                    last.flags == b.flags && (!b.memory || last.memoryOffset + last.size == b.memoryOffset)) {
+                    last.size += b.size;
+                    continue;
+                }
+            }
+            ranges.push_back(b);
+        }
+        info.bindCount = (uint32_t)(ranges.size() - first);
+        info.pBinds = ranges.data() + first;
+    }
     VkResult res;
     uint64_t next = 0;
     {   // (as the sparse textures' and the dma-buf pools' binds, on the queue under its lock. The blocks bound are reached by no
@@ -4026,7 +4099,7 @@ namespace {
 bool sparse_bind(VkBuffer buffer, std::vector<VkSparseMemoryBind>& binds) {
     if (binds.empty()) return true;
     std::vector<VkSparseBufferMemoryBindInfo> infos{{buffer, (uint32_t)binds.size(), binds.data()}};
-    return sparse_bind_infos(infos);
+    return sparse_bind_infos(std::move(infos));
 }
 /// A new sparse mirror's memory, in the blocks live marks; false when VMA has none for one or the binding failed (nothing
 /// kept then: the buffer is the caller's)
@@ -5899,7 +5972,7 @@ void sparse_grow_all(const std::vector<Pool*>& pools) {
         std::vector<VkSparseBufferMemoryBindInfo> infos;
         for (Got& g : gots)
             if (!g.binds.empty()) infos.push_back({g.p->mirror, (uint32_t)g.binds.size(), g.binds.data()});
-        if (!infos.empty() && !sparse_bind_infos(infos)) {   // (none bound: their new memory back, those blocks left in guest memory)
+        if (!infos.empty() && !sparse_bind_infos(std::move(infos))) {   // (none bound: their new memory back, those blocks left in guest memory)
             for (Got& g : gots)
                 for (const VkSparseMemoryBind& bd : g.binds) {
                     const size_t i = (size_t)(bd.resourceOffset / sparse_block(*g.p));
@@ -6044,7 +6117,7 @@ void sparse_reap() {
     if (!unbind.empty()) {   // (every mirror's in one call)
         std::vector<VkSparseBufferMemoryBindInfo> infos;
         for (auto& [buf, binds] : unbind) infos.push_back({buf, (uint32_t)binds.size(), binds.data()});
-        sparse_bind_infos(infos, &unbound);
+        sparse_bind_infos(std::move(infos), &unbound);
     }
     // (the memory goes once the unbind is done on the GPU; the latest bind's value covers memory a destroyed buffer let go too)
     if (!frees.empty()) sparse_frees.push_back({unbound ? unbound : sparse_tl_value.load(std::memory_order_relaxed), std::move(frees)});
@@ -6084,7 +6157,7 @@ void sparse_reap() {
     for (DeadSparse& d : keep)
         if (!d.unbind.empty()) infos.push_back({d.buffer, (uint32_t)d.unbind.size(), d.unbind.data()});
     uint64_t after = 0;
-    if (!sparse_bind_infos(infos, &after)) {   // (still bound: nothing to keep them as)
+    if (!sparse_bind_infos(std::move(infos), &after)) {   // (still bound: nothing to keep them as)
         for (DeadSparse& d : keep) {
             destroy_sparse_buffer(d.buffer);
             st_spare_destroyed++;

@@ -57,9 +57,10 @@ def main():
           'vk_menu.cpp: draw_options must offer {ui::kCompact, "Compact", compact_key_name} prompt')
     check('{ui::kCompact, "Full menu", compact_key_name}' in menu_cpp,
           'vk_menu.cpp: draw_tune_bar must offer {ui::kCompact, "Full menu", compact_key_name} prompt')
-    # (Save my pipeline list and the Bug report, actions rather than pages, say Save; Test vibration says Test:
-    # tests/test_pipeline_share.py, tests/test_bug_report.py, tests/test_vibration_menu.py)
-    check('tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : is_vibration_test_row(r) ? "Test" : "Open"};' in menu_cpp,
+    # (Save my pipeline list and the Bug report, actions rather than pages, say Save: tests/test_pipeline_share.py,
+    # tests/test_bug_report.py; Test vibration says Test: tests/test_vibration_menu.py)
+    # (#1633: a module's button says its own verb)
+    check('tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : r.setting && r.setting->verb ? r.setting->verb : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : is_vibration_test_row(r) ? "Test" : "Open"};' in menu_cpp,
           "vk_menu.cpp: draw_tune_bar must use row name or Confirm for Restart/Quit")
 
     # 5. Motion tab title in compact bar

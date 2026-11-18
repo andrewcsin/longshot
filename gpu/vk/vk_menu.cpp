@@ -801,8 +801,9 @@ bool framegen_by_dlss_offered() { return dlss_fg_unavailable() == FG_SKIP_NONE; 
 /// Frame generation by with nothing to choose: RX_VK_DLSS_FG=1 chooses DLSS FG for the run (vk_dlss.cpp dlss_fg_forced)
 bool framegen_by_fixed() { return dlss_fg_forced(); }
 /// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
+bool module_locked(const int* value);   // (#1633: a module's row with this value, locked by its own locked(): below)
 bool row_fixed(const int* value) {
-    return (value == &opts.dlss && ur::upscaler_fixed(upscalers_available())) ||
+    return module_locked(value) || (value == &opts.dlss && ur::upscaler_fixed(upscalers_available())) ||
            (value == &opts.resolution && ur::render_fixed(upscaler())) || (value == &opts.upscale && !filter_needed()) ||
            (value == &opts.dlss_model && ur::model_fixed(upscaler(), dlss_preset_env() != nullptr)) ||
            (value == &opts.dlss_pre_bloom && ur::pre_bloom_fixed(upscaler(), pre_bloom_env())) ||
@@ -1999,6 +2000,7 @@ const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    
                                            "mods",     "debug",  "motion",      "fps_details",  "controls_page"};
 const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
                                               "Mods",     "Debug", "Motion",   "FPS counter details", "Controls"};
+int page_tab(const char* id);   // (a page's MenuTab by its id: below)
 constexpr int kModuleRowsMax = 64;   // (rows modules describe, headings included; past it a row is left out, and logged)
 constexpr int kMaxRows = kCoreRows + kModuleRowsMax;
 std::unordered_map<std::string, int>& core_headings() {   // (a heading row's section id: its index)
@@ -2102,9 +2104,10 @@ std::vector<Row>& row_table() {
                 }
                 if (it.heading && !it.label) continue;   // (a section with no title)
                 const menu::Setting* st = it.setting;
-                if (st && st->kind != menu::Kind::Choice && st->kind != menu::Kind::Toggle && st->kind != menu::Kind::Slider) {
+                if (st && st->kind != menu::Kind::Choice && st->kind != menu::Kind::Toggle && st->kind != menu::Kind::Slider &&
+                    st->kind != menu::Kind::Action && !(st->kind == menu::Kind::Page && page_tab(st->opens) > TAB_COUNT - 1)) {
                     logf("menu: %s: a %s row, which the Insert menu doesn't draw yet: left out", it.key ? it.key : "(no key)",
-                         st->kind == menu::Kind::Action ? "button" : "page, line or custom");
+                         st->kind == menu::Kind::Page ? "page (one the menu has no tab for)" : "line or custom");
                     continue;
                 }
                 if (slots == kModuleRowsMax) {
@@ -2140,6 +2143,23 @@ std::vector<Row>& row_table() {
         }
     });
     return table;
+}
+/// The MenuTab of a page by its id (kTabIds), -1 none
+int page_tab(const char* id) {
+    for (int t = 0; id && t <= TAB_PAGE; t++)
+        if (!strcmp(kTabIds[t], id)) return t;
+    return -1;
+}
+/// A module's row with this value, locked now by its own locked() (row_fixed asks: its cases are by value)
+bool module_locked(const int* value) {
+    if (!value) return false;
+    for (const Row& r : row_table())
+        if (r.setting && r.value == value && r.setting->locked && r.setting->locked()) return true;
+    return false;
+}
+/// The page a module's row opens (Kind::Page): its MenuTab, -1 none
+int row_opens(const Row& r) {
+    return r.setting && r.setting->kind == menu::Kind::Page ? page_tab(r.setting->opens) : -1;
 }
 /// The rows of a tab (or a page a row opens), in order: their indices in rows
 const std::vector<int>& row_order(int t) {
@@ -2379,8 +2399,12 @@ void outputs_sync() {
 
 int cur_tab = TAB_GRAPHICS;
 int tab_selected[TAB_FPS_DEV + 1] = {};   // (and the pages' a row opens: Motion, the FPS counter's details)
-bool is_motion_row(const Row& r) { return r.tab == TAB_CONTROLS && !r.value && !strcmp(r.name, "Motion"); }
-bool is_fps_dev_row(const Row& r) { return r.tab == TAB_GAMEPLAY && !r.value && !strcmp(r.name, "FPS counter details"); }
+bool is_motion_row(const Row& r) {
+    return row_opens(r) == TAB_MOTION || (r.tab == TAB_CONTROLS && !r.value && !r.setting && !strcmp(r.name, "Motion"));
+}
+bool is_fps_dev_row(const Row& r) {
+    return row_opens(r) == TAB_FPS_DEV || (r.tab == TAB_GAMEPLAY && !r.value && !r.setting && !strcmp(r.name, "FPS counter details"));
+}
 
 // ---- the rows that take a restart: their values at the start (menu_init, the GPU's at menu_set_gpu_count) ----
 namespace mr = menu_restart;
@@ -2392,6 +2416,7 @@ const char* restart_names[mr::kMax];
 /// (longshot) A row's value as a restart compares it: the Output resolution's size itself, so another size of the player's own
 /// (Custom output size), on the same choice, is a change too. Mono and Stereo share a channel layout and change live.
 int row_restart_value(const Row& r) {
+    if (r.setting && r.setting->restart_value) return r.setting->restart_value(*r.value);   // (#1633: a module's row's own)
     if (r.value == &opts.audio_output && *r.value == 3) return 1;
     if (r.value != &opts.output_res) return *r.value;
     const Out o = output_at(*r.value);
@@ -3479,8 +3504,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &output_pick && output_forced()) return;
     // (nothing else to choose: no change, no save. A saved choice that cannot run here is kept)
     if (row_fixed(r.value)) return;
-    // (#1633) a module's row: locked by its own locked(), stepped by its own step_fn
-    if (r.setting && r.setting->locked && r.setting->locked()) return;
+    // (#1633) a module's row: stepped by its own step_fn
     if (r.setting && r.setting->step_fn && dir) v = r.setting->step_fn(*r.value, dir);
     // (the scaling rows: only what can run here; the Render resolution row through the Upscaler's own steps)
     // (the Upscaler by engine; the Render resolution's Native is the engine's full-size form: upscaler_rows.h)
@@ -4717,7 +4741,7 @@ void draw_options(ui::Ctx& c) {
             if (const char* says = cheat_confirm(selr.cheat)) prompt_list[prompts_n++] = {ui::kConfirm, says};
             prompt_list[prompts_n++] = {ui::kCompact, "Compact", compact_key_name};
         } else {
-            prompt_list[prompts_n++] = {ui::kConfirm, is_nfc_tap(selr) ? "Tap" : is_nfc_remove(selr) ? "Remove" : is_nfc_scan(selr) ? "Scan" : confirms ? (pending == &selr ? "Confirm" : selr.name) : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : is_vibration_test_row(selr) ? "Test" : "Open"};
+            prompt_list[prompts_n++] = {ui::kConfirm, is_nfc_tap(selr) ? "Tap" : is_nfc_remove(selr) ? "Remove" : is_nfc_scan(selr) ? "Scan" : confirms ? (pending == &selr ? "Confirm" : selr.name) : selr.setting && selr.setting->verb ? selr.setting->verb : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : is_vibration_test_row(selr) ? "Test" : "Open"};
         }
         if (cur_tab == TAB_MOTION || cur_tab == TAB_FPS_DEV) prompt_list[prompts_n++] = {ui::kBack, "Back"};   // (Esc: to Controls, or Gameplay)
         else {
@@ -4837,7 +4861,7 @@ void draw_tune_bar(ui::Ctx& c) {
     if (r.cheat >= 0 && cheat_confirm(r.cheat)) {
         tune_prompts[1] = {ui::kConfirm, cheat_confirm(r.cheat)};
     } else if (!r.value && r.cheat < 0) {
-        tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : is_vibration_test_row(r) ? "Test" : "Open"};
+        tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : r.setting && r.setting->verb ? r.setting->verb : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : is_vibration_test_row(r) ? "Test" : "Open"};
     }
     const float pw = ui::prompts(c, ImVec2(0, 0), tune_prompts, 4, false);
     const float px0 = bx0 + (bw - pw) * 0.5f;
@@ -7269,6 +7293,9 @@ void menu_tick() {
             else if (press[7] && is_share_row(r)) share_pipeline_list(), press[7] = false, changed = true;
             else if (press[7] && is_laptop_row(r)) weak_laptop_apply(), press[7] = false, changed = true;
             else if (press[7] && &r == &rows[kBugReportRow]) bug_report_save(), press[7] = false, changed = true;
+            else if (press[7] && r.setting && r.setting->on_activate &&   // (#1633: a module's button, unless locked)
+                     !(r.setting->locked && r.setting->locked()))
+                r.setting->on_activate(), press[7] = false, changed = true;
             else if (const FieldRow* f = press[7] ? field_row(r) : nullptr) edit_start(*f->field, f->apply), changed = true;   // (longshot)
             else if (press[7] && is_vibration_test_row(r)) {   // (longshot: Test vibration, before the page branch below)
                 if (host && host->version >= 32 && host->rumble_test) host->rumble_test();

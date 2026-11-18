@@ -48,6 +48,8 @@ struct Setting {
     std::function<int(int v, int dir)> step_fn = {};   // the value one step in dir (-1, 1) from v, when it isn't v + step
     std::function<void(int v)> on_change = {};   // after the value changed
     std::function<void()> on_activate = {};
+    std::function<int(int v)> restart_value = {};  // what a restart compares, when not v (two values that run the same)
+    const char* verb = nullptr;                    // what Activate does, for a presenter's prompt ("Save", "Tap"; a text id)
     const void* tag = nullptr;          // the describer's own (the ImGui menu: its record of a row it still describes itself)   // an Action's
 };
 

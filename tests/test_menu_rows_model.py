@@ -4,8 +4,9 @@ block from kCoreRows to the end of the rows as drawn) compiled over a small tabl
 - With no module, each tab's order is the table's own, row for row (headings included, a tab's rows apart in the table
   included), and rows[i] is the table's row i: the menu draws as before.
 - With a module, its rows go where it asks (after and before a core row, a section and heading of its own), after the
-  table's rows in rows[] (so kQuitRow and the rest keep their index), with their text, hint and key from the setting, and a
-  kind the menu doesn't draw yet (a button) left out and logged.
+  table's rows in rows[] (so kQuitRow and the rest keep their index), with their text, hint and key from the setting; a
+  button with its on_activate and verb, a row that opens a page with row_opens; a kind the menu doesn't draw yet (a line)
+  left out and logged.
 
     python -I -B tests/test_menu_rows_model.py [--cxx g++]
 """
@@ -88,7 +89,7 @@ using namespace mkwvk;
 '''
 
 MODULE = r'''
-static int white = 0, peak = 400, extra = 0;
+static int white = 0, peak = 400, extra = 0, pressed = 0;
 static bool hdr_on() { return vx[3] != 0; }
 MENU_MODULE(hdr_test) {
     menu::tab("graphics").section("screen")
@@ -97,7 +98,10 @@ MENU_MODULE(hdr_test) {
               .hint = [](int v, int variant) { return variant <= 0 && v ? "Brighter" : nullptr; }}, menu::after("hdr"))
         .row({.key = "hdr_peak", .label = "HDR peak", .kind = menu::Kind::Slider, .value = &peak, .lo = 100, .hi = 1000,
               .step = 100, .text = [](int v) { return std::to_string(v) + " nits"; }}, menu::before("upscaler"))
-        .row({.key = "hdr_test_button", .label = "Test HDR", .kind = menu::Kind::Action, .on_activate = [] {}});
+        .row({.key = "hdr_test_button", .label = "Test HDR", .kind = menu::Kind::Action, .on_activate = [] { pressed++; },
+              .verb = "Test"})
+        .row({.key = "hdr_note", .label = "A note", .kind = menu::Kind::Line});
+    menu::tab("controls").row({.key = "motion_page", .label = "Motion", .kind = menu::Kind::Page, .opens = "motion"});
     menu::tab("gameplay").heading("extras", "Extras").row({.key = "extra_choice", .label = "Extra", .value = &extra,
                                                            .choices = {"A", "B", "C"}});
 }
@@ -115,11 +119,12 @@ int main() {
         CHECK(rows[i].name == core::rows[i].name && rows[i].value == core::rows[i].value && rows[i].text == core::rows[i].text &&
               !rows[i].setting);
     CHECK(&rows[kQuitRow] - &rows[0] == kCoreRows - 1 && !strcmp(rows[kBugReportRow].name, "Bug report"));
-    CHECK(order(TAB_CONTROLS) == "Motion" && order(TAB_MOTION) == "Gyro aiming" && order(TAB_NFC).empty());
+    CHECK(order(TAB_MOTION) == "Gyro aiming" && order(TAB_NFC).empty());
     CHECK(menu::diagnostics().empty());
     for (const auto& d : menu::diagnostics()) fprintf(stderr, "  diagnostic: %s\n", d.c_str());
 #ifndef WITH_MODULE
     CHECK(std::size(rows) == (size_t)kCoreRows);
+    CHECK(order(TAB_CONTROLS) == "Motion");
     CHECK(order(TAB_GRAPHICS) == "Quality preset|Resolution and upscaling|Upscaler|Screen|HDR");
     CHECK(order(TAB_GAMEPLAY) == "Text speed|Bug report|Restart|Quit");
     for (int t = 0; t <= TAB_PAGE; t++) {   // (each tab: the table's own rows of it, in the table's order)
@@ -130,12 +135,23 @@ int main() {
     CHECK(logged.empty());
     printf("rows as drawn, no module: the table's own order, row for row\n");
 #else
-    CHECK(std::size(rows) == (size_t)kCoreRows + 4);   // (the peak, the white, Extras' heading and its row; not the button)
-    CHECK(order(TAB_GRAPHICS) == "Quality preset|Resolution and upscaling|HDR peak|Upscaler|Screen|HDR|HDR paper white");
+    // (the peak, the white, the button, Extras' heading and its row, the Motion page's row; not the line)
+    CHECK(std::size(rows) == (size_t)kCoreRows + 6);
+    CHECK(order(TAB_GRAPHICS) == "Quality preset|Resolution and upscaling|HDR peak|Upscaler|Screen|HDR|HDR paper white|Test HDR");
+    CHECK(order(TAB_CONTROLS) == "Motion|Motion");   // (the table's own Motion row, then the module's)
     CHECK(order(TAB_GAMEPLAY) == "Text speed|Bug report|Restart|Quit|Extras|Extra");
     int seen = 0;
     for (const Row& r : rows) seen += r.setting != nullptr;
-    CHECK(seen == 3);
+    CHECK(seen == 5);
+    for (const Row& r : rows) {
+        if (r.setting && !strcmp(r.name, "Test HDR")) {
+            CHECK(!r.value && r.setting->verb && !strcmp(r.setting->verb, "Test") && row_opens(r) < 0);
+            r.setting->on_activate();
+            CHECK(pressed == 1);
+        }
+        if (r.setting && r.tab == TAB_CONTROLS) CHECK(row_opens(r) == TAB_MOTION && !r.value);
+        if (!r.setting) CHECK(row_opens(r) < 0);
+    }
     const Row* white_row = nullptr; const Row* peak_row = nullptr; const Row* extra_row = nullptr; const Row* heading = nullptr;
     for (const Row& r : rows) {
         if (!strcmp(r.name, "HDR paper white")) white_row = &r;
@@ -156,7 +172,7 @@ int main() {
         CHECK(heading->heading && !heading->value && heading->tab == TAB_GAMEPLAY);
     }
     bool told = false;
-    for (const auto& l : logged) told |= l.find("hdr_test_button: a button row, which the Insert menu doesn't draw yet") != std::string::npos;
+    for (const auto& l : logged) told |= l.find("hdr_note: a line or custom row, which the Insert menu doesn't draw yet") != std::string::npos;
     CHECK(told);
     printf("rows as drawn, with a module: its rows where it asked, with their own text, hint and key\n");
 #endif

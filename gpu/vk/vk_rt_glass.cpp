@@ -49,6 +49,12 @@ void note_program(uint64_t program) {
     logf("vk: rt glass: program %016llx is a window program (a flat lit pane whose colour depends on the view): %zu known", static_cast<unsigned long long>(program), S.windows.size());
 }
 
+bool is_window(uint64_t program) {   // (ours, not #727's: the scene's pane intake)
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.windows.count(program) != 0;
+}
+
 bool poll() {
     State& S = st();
     std::lock_guard lk(S.mu);

@@ -74,6 +74,8 @@ def main():
     need("rt_xfb_build_and_let_go(" in draw and "RX_VK_RT_CLOTH_PREPARE_KEEP_OBJECTS" in draw, "the object-fed class's capture pipelines are built into the cache and let go at once")
     tex = (ROOT / "gpu" / "vk" / "vk_texture.cpp").read_text(encoding="utf-8")
     need("rt_vram_line_pct(line_pct, used, allowed)" in tex and "vramline" in (ROOT / "gpu" / "vk" / "rt_kept_policy.h").read_text(encoding="utf-8"), "the textures' squeeze line follows the path mode's (one marked hook line, the word vramline)")
+    need("glass::is_window(p.key)" in scene and "n.pane = true;" in scene and "!n.pane ? static_cast<uint8_t>(kLate)" in scene and "S.st_pane_had++" in scene and 'RX_VK_RT_GLASS_INTAKE' in scene, "a window program's lit draw is an ordinary camera instance when the pre-pass has none of that geometry, keeps the camera's class when carried, and is counted")
+    need("t.mask = kCutout, cut_note(s, p, t.c)" in scene and 'RX_VK_RT_PRE_UPGRADE' in scene and "S.st_upgrade_misses++" in scene, "a lit cut-out draw gives its cut to the notes of its geometry the pre-pass made solid, counted")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("The swaying cloth" in docs and "RX_VK_RT_CLOTH_TRIS" in docs and "cloth=0|1" in docs and "default **on**" in docs, "docs/ray-tracing.md says the capture, the cap, the word and that it is off")
     print("ok: test_rt_cloth_fix")

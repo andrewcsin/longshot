@@ -430,6 +430,11 @@ void inst_bound_report(State& S, uint64_t now) {
          (unsigned long long)S.tot_bound[4], (unsigned long long)S.tot_swap, (unsigned long long)S.tot_gone, (unsigned long long)S.tot_cloth_copies, (unsigned long long)S.st_idle_freed_seen, (unsigned long long)S.st_warp_freed, (unsigned long long)S.tot_thrash, (unsigned long long)S.tot_thrash_quick, (unsigned long long)S.st_thrash, (unsigned long long)S.st_thrash_quick,
          (unsigned long long)S.st_jump_kept, (unsigned long long)S.tot_jump_kept, (unsigned long long)S.st_jump_cleared, (unsigned long long)S.st_cloth_kept, (unsigned long long)S.st_cloth_rest_kept);
     S.st_thrash = S.st_thrash_quick = S.st_jump_kept = S.st_jump_cleared = S.st_cloth_kept = S.st_cloth_rest_kept = 0;
+    logf("vk: rt scene: window panes: %llu lit draws of window programs taken as ordinary camera instances (%llu carried to the next frame: the top level was built; since the start %llu, %llu carried), %llu of their geometries already had the pre-pass's instance (%llu); glassintake=0 leaves them to the pre-pass. "
+         "Cut-outs given by a lit draw to instances the pre-pass made solid: %llu (%llu in all), lit cut-out draws that found none %llu; preupgrade=0 turns it off",
+         (unsigned long long)S.st_pane, (unsigned long long)S.st_pane_late, (unsigned long long)S.tot_pane, (unsigned long long)S.tot_pane_late, (unsigned long long)S.st_pane_had, (unsigned long long)S.tot_pane_had, (unsigned long long)S.st_upgraded, (unsigned long long)S.tot_upgraded,
+         (unsigned long long)S.st_upgrade_misses);
+    S.st_pane = S.st_pane_late = S.st_pane_had = S.st_upgraded = S.st_upgrade_misses = 0;
     std::memset(S.st_bound, 0, sizeof S.st_bound);
     const bool blas_hot = S.blas_budget && (double)S.blas_bytes > 0.9 * (double)S.blas_budget, vram_hot = vram && (double)used > 0.9 * (double)allowed;
     if ((blas_hot || vram_hot) && now - S.bound_warned >= 600) {

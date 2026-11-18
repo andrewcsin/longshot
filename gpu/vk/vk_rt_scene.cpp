@@ -328,6 +328,7 @@ struct Note {
     bool ccw = false;        // (the draw's front face is counter-clockwise)
     bool cascade = false;    // (drawn into one of the sun's cascades, not the scene)
     bool late = false;       // (drawn after its frame's top level was built: carried)
+    bool pane = false;       // (ours, not #727's: a window program's lit draw taken as an ordinary camera instance, glassintake: carried or not, it keeps the camera's class)
     hrec::Uv tex_uv;         // (its texture coordinate stream, RX_VK_RT_HIT: vk_rt_hitrec.h)
     std::vector<uint8_t> palette;   // (a skinned draw carried from the frame before: its bones as they were then)
     Skin k;
@@ -528,6 +529,8 @@ struct State {
     uint64_t st_swap = 0, st_swap_pairs = 0, st_swap_coarser = 0;
     uint64_t tot_swap = 0, tot_gone = 0, tot_cloth_copies = 0, tot_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered copies let go since the start, by rule: the line casters_taken_report prints)
     uint64_t st_cloth_rest_kept = 0, tot_cloth_rest_kept = 0;   // (ours, not #727's: the copies of swaying draws with no capture of their own, kept as their rest shape)
+    std::unordered_map<uint64_t, std::vector<uint32_t>> note_at;   // (ours, not #727's: the frame's notes by geometry: the cut-out a lit draw gives them, preupgrade)
+    uint64_t st_pane = 0, st_pane_had = 0, st_pane_late = 0, st_upgraded = 0, st_upgrade_misses = 0, tot_pane = 0, tot_pane_had = 0, tot_pane_late = 0, tot_upgraded = 0;
     uint64_t warp_frame = 0, st_warp_freed = 0, st_warp_bytes = 0;   // (ours, not #727's: the frame the camera last jumped, and what warp_free_pass freed)
     bool warp_pending = false;
     uint64_t st_jump_kept = 0, st_jump_cleared = 0, tot_jump_kept = 0, st_cloth_kept = 0, tot_cloth_kept = 0, st_thrash = 0, st_thrash_quick = 0, tot_thrash = 0, tot_thrash_quick = 0, tot_freed_by_us = 0;   // (ours, not #727's: the jumps with no loading screen, the unseen swaying draws placed from their last capture, the bottom levels we freed and built again)
@@ -2857,7 +2860,7 @@ void begin_frame(State& S, uint64_t frame) {
         S.remembered.clear(), S.skin_notes.clear(), S.gap_from = S.scene_frame, S.gap_at = frame, S.gap_stale = 0;
     if (frame != S.frame + 1) S.warp_frame = frame, S.warp_pending = true;   // (ours, not #727's: a loading screen is a warp, warp_free_pass)
     if (frame != S.frame + 1) inst::gap();   // (ours, not #727's: the remembered slots go, every row is written again)
-    S.late.clear(), S.geos.clear(), S.cam_block = 0, S.cascade_blocks.clear();
+    S.late.clear(), S.geos.clear(), S.note_at.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
     S.xfb_used = 0;
     // (the falling leaves captured after the frame before's top level: this frame's to place. Their arena is written again
@@ -3372,8 +3375,13 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     // (what is blended over the scene is not the solid world, though it writes depth: the water's surface (6aec94b96e0e8953),
     // drawn after the lighting, would be carried as a lid over what lies under it)
     const bool blended = scene && (s.color.blend_en & 1) != 0;
-    const bool late = built && s.ds.dw && !cascade && !blended;
-    const bool solid = s.ds.dw && !blended && (!built || late);
+    // (ours, not #727's: glassintake=0|1, RX_VK_RT_GLASS_INTAKE (default on): a window program's lit draw (a flat pane whose colour depends on the view, the glass of the Temple of Time's windows) writes no depth and is blended or not: it was a draw for its material only, and the glass was an
+    // instance only where its depth pre-pass draw was taken. Now the lit draw is an ordinary camera instance when the pre-pass has none of that geometry this frame, carried to the next frame when the top level is already built, and keeps the camera's class)
+    static const bool pane_env = env_int("RX_VK_RT_GLASS_INTAKE", 1) != 0;
+    const int pane_word = casters::glassintake_word();
+    const bool pane = scene && !cascade && s.ds.dt && !s.ds.dw && (pane_word >= 0 ? pane_word != 0 : pane_env) && glass::is_window(p.key);
+    const bool late = built && !cascade && ((s.ds.dw && !blended) || pane);
+    const bool solid = (s.ds.dw && !blended && (!built || late)) || pane;
     // (a falling leaf: captured by transform feedback for the sun's rays alone, leaf_note)
     if (scene && !cascade && area == S.area && S.area && leaf_program(p.key)) return void(leaf_note(S, s, p, d, frame));
     // (a draw into another target of the scene's size is asked for its material only: with the mask part running the
@@ -3422,7 +3430,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         if (area < S.area || area < 320 * 180 || !camera_of(S, s, at)) return;
         if (area > S.area || at.depth != S.depth) {
             if (area == S.area) return;   // (another target of the scene's size: the first one with a camera is the scene)
-            S.notes.clear(), S.geos.clear();
+            S.notes.clear(), S.geos.clear(), S.note_at.clear();
             S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.omm_arena_used = 0, S.mesh_pending = false;
             S.xfb_used = 0;
             std::memset(S.reasons, 0, sizeof S.reasons);
@@ -3605,9 +3613,29 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     n.object = s.ubo[0][1].addr;
     if (big::wanted()) big::drew(GeoHash{}(n.g), p.key, rt_big::pass_of(static_map, cascade, material_only, late), (s.color.blend_en & 1) != 0, s.ds.dw, s.ds.dt, static_cast<uint32_t>(d.count), false);   // (ours, not #727's: what drew this geometry, vk_rt_scene_big.h)
     if (lit) material_note(S, s, p, n.g);
+    if (lit && cutout && !cascade && skinned(s) < 0) {   // (ours, not #727's: preupgrade=0|1, RX_VK_RT_PRE_UPGRADE (default on): a lit draw that cuts out gives its cut to the notes of its geometry the pre-pass made as solid (its program has no texture: 2da3572d6933bfd1 draws a constant)
+        static const bool upgrade_env = env_int("RX_VK_RT_PRE_UPGRADE", 1) != 0;
+        const int upgrade_word = casters::preupgrade_word();
+        if (upgrade_word >= 0 ? upgrade_word != 0 : upgrade_env) {
+            const auto at_gh = S.note_at.find(GeoHash{}(n.g));
+            bool any = false;
+            if (at_gh != S.note_at.end())
+                for (const uint32_t i : at_gh->second) {
+                    Note& t = S.notes[i < S.notes.size() ? i : 0];
+                    if (i >= S.notes.size() || t.mask != kOpaque || t.skinned || t.terrain || t.cascade || t.program == p.key || !(GeoHash{}(t.g) == GeoHash{}(n.g))) continue;
+                    t.mask = kCutout, cut_note(s, p, t.c), any = true, S.st_upgraded++, S.tot_upgraded++;
+                }
+            if (!any) S.st_upgrade_misses++;
+        }
+    }
     if (census::on()) census::note(s, p, {skinned(s) >= 0 ? census::kSkinned : census::kStatic, cutout ? kCutout : skinned(s) >= 0 ? kSkinned : kOpaque, lit, cascade, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g))});
     if (!solid || material_only) return;
     const uint64_t gh = GeoHash{}(n.g);
+    if (pane) {   // (the pre-pass took this geometry this frame: its instance stands, the lit draw's material is told already; else this draw is the instance)
+        if (S.geos.count(gh)) return void(S.st_pane_had++), void(S.tot_pane_had++);
+        S.st_pane++, S.tot_pane++, S.st_pane_late += late, S.tot_pane_late += late;
+        n.pane = true;
+    }
     if (late) {
         if (S.geos.count(gh) || S.late.size() >= 4096) return;   // (in this frame's already: the lighting's draw of it)
     } else if (!cascade) {
@@ -3672,7 +3700,10 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         return leave(R_TAKEN);
     }
     if (static_map) keep_static(n);
-    else S.notes.push_back(std::move(n));
+    else {
+        if (!cascade) S.note_at[GeoHash{}(n.g)].push_back(static_cast<uint32_t>(S.notes.size()));   // (ours, not #727's: preupgrade)
+        S.notes.push_back(std::move(n));
+    }
     leave(R_TAKEN);
 }
 
@@ -3858,7 +3889,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         }
         // (what the game draws over the lit scene with depth, carried from the frame before, is its own kind unless it is a
         // character: sheets over the paths and the like, which a sun or AO ray must not stop on)
-        in.mask = n.late && n.mask == kOpaque ? (uint8_t)kLate : n.cascade && n.mask != kCutout ? (uint8_t)kBlocker : n.mask;
+        in.mask = n.late && n.mask == kOpaque && !n.pane ? static_cast<uint8_t>(kLate) : n.cascade && n.mask != kCutout ? static_cast<uint8_t>(kBlocker) : n.mask;
         // (a cascade's draw of what the scene's pre-pass has drawn before is a thing of the world out of view now: a caster a
         // reflection may show. What only the cascades ever draw is the game's shadow blocker, to no eye)
         // (ours, not #727's: in the path-traced mode with keptclass=1 a remembered model and a static shadow map caster of the camera's own geometry keep the camera's class, rt_kept_policy.h)

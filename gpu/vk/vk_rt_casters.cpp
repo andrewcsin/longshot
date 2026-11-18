@@ -114,7 +114,9 @@ int warpfree_word() { return st().live.warpfree; }
 int clothkeep_word() { return st().live.clothkeep; }
 int jumpclear_word() { return st().live.jumpclear; }
 int idlekeep_word() { return st().live.idlekeep; }
-int vramline_word() { return st().live.vramline; }   // (read without the lock: an int written by poll once a frame)
+int vramline_word() { return st().live.vramline; }
+int glassintake_word() { return st().live.glassintake; }
+int preupgrade_word() { return st().live.preupgrade; }   // (read without the lock: an int written by poll once a frame)
 bool keptclass() { return st().live.keptclass; }   // (read without the lock: a bool written by poll once a frame)
 
 bool poll(uint64_t presents) {
@@ -142,8 +144,8 @@ bool poll(uint64_t presents) {
     int keepall = -1;
     kept::apply_text(now, S.live, &keepall);
     if (!kept::same(was, S.live))   // (every word of ours is confirmed: -1 is not said; the words belong in RX_VK_RT_PT_CTL's file, not in the scene's leave.ctl)
-        logf("vk: rt kept: the path mode's control file now says: keptclass=%d keepall=%d keptswap=%d keptgone=%d cloth=%d clothscan=%d clothkeep=%d warpfree=%d jumpclear=%d idlekeep=%d vramline=%d (-1: not said, the environment's)", S.live.keptclass ? 1 : 0, S.live.keepall, S.live.keptswap,
-             S.live.keptgone, S.live.cloth, S.live.clothscan, S.live.clothkeep, S.live.warpfree, S.live.jumpclear, S.live.idlekeep, S.live.vramline);
+        logf("vk: rt kept: the path mode's control file now says: keptclass=%d keepall=%d keptswap=%d keptgone=%d cloth=%d clothscan=%d clothkeep=%d warpfree=%d jumpclear=%d idlekeep=%d vramline=%d glassintake=%d preupgrade=%d (-1: not said, the environment's)", S.live.keptclass ? 1 : 0, S.live.keepall, S.live.keptswap,
+             S.live.keptgone, S.live.cloth, S.live.clothscan, S.live.clothkeep, S.live.warpfree, S.live.jumpclear, S.live.idlekeep, S.live.vramline, S.live.glassintake, S.live.preupgrade);
     if (keepall >= 0) S.keepall_pending = keepall;
     if (S.live.keptclass != before) logf("vk: rt kept: keptclass is now %d (a remembered model and a static shadow map caster of the camera's geometry carry their own camera class in the path-traced mode)", S.live.keptclass ? 1 : 0);
     return S.live.keptclass != before;

@@ -151,11 +151,21 @@ def check_docs():
     # pool: the record is four bytes longer and its signed bytes change) and the shared world's kinds 11 and 12 (the owner election, the batch, the ledgers). An r23
     # game can read neither, so the two refuse each other in words; the world's numbers (kinds, the batch, rules 48 and 51) must not have a row of their own
     row7 = re.search(r"^\|\s*7\s*\|\s*r24\s*\|(.*)\|\s*$", section, re.M)
-    if number < 7 or len(rows) != 8 or rows[7][1] != "r24" or not row7:
+    if number < 7 or len(rows) < 8 or rows[7][1] != "r24" or not row7:
         raise SystemExit("FAIL: docs/coop.md: version 7 must be r24, the pool record's chest field and the shared world's kinds in one row (got %r)" % rows)
     for text in ("`chest`", "pool record", "`WORLD`", "`WORLD_EVENT`", "batch", "rule 48", "rule 51", "Deku Baba", "r23", "refuse each other"):
         if text not in row7.group(1):
             raise SystemExit("FAIL: docs/coop.md: the row of version 7 (r24) does not say %r" % text)
+    # version 8, r25, is the shared world's SEED (ledger message type 21): the owner of an enemy tells a game that lists it every player's total of the life and the
+    # life's percentage, which no message carried (a DAMAGE message takes a total from its own player alone); a hand-over's state is the same bytes. An r24 game reads
+    # neither, so the two refuse each other in words. One number, one row, for the whole of the boss round's layer changes (a later message of the round, the abandoned
+    # life's RESET, is in the same row)
+    row8 = re.search(r"^\|\s*8\s*\|\s*r25\s*\|(.*)\|\s*$", section, re.M)
+    if number < 8 or len(rows) != 9 or rows[8][1] != "r25" or not row8:
+        raise SystemExit("FAIL: docs/coop.md: version 8 must be r25, the shared world's SEED in one row (got %r)" % rows)
+    for text in ("SEED", "percentage", "type 21", "DAMAGE", "hand-over", "r24", "refuse each other"):
+        if text not in row8.group(1):
+            raise SystemExit("FAIL: docs/coop.md: the row of version 8 (r25) does not say %r" % text)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)
     for text in ("PlayerX uses an older co-op version (r17 or earlier). Both players need the same Longshot test build: ask PlayerX to update to the newest one.",
                  "PlayerX uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one."):

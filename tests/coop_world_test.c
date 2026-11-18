@@ -139,6 +139,11 @@ static void join_all(unsigned bits_a, unsigned bits_b, uint64_t area_a, uint64_t
     refresh_rooms();
 }
 
+static void join_lossless(unsigned bits_a, unsigned bits_b, uint64_t area_a, uint64_t area_b) {   /* join_all, and the session loses no datagram: a test of what a list says, not of losing lists */
+    join_all(bits_a, bits_b, area_a, area_b);
+    no_loss = 1;
+}
+
 /* ---- the rule */
 
 static void rule(void) {
@@ -653,6 +658,12 @@ static size_t damage_of(uint8_t *b, size_t cap, uint64_t area, unsigned k, uint3
     m.area = area, m.id = foe(k), m.gen = gen, m.n = 1, m.e[0].session = session, m.e[0].total = total;
     return coop_ledger_damage_pack(b, cap, &m);
 }
+static size_t seed_msg_of(uint8_t *b, size_t cap, uint64_t area, unsigned k, uint32_t gen, unsigned pct, uint64_t session, uint32_t total) {   /* a SEED with one player's total */
+    CoopLedgerSeedMsg m;
+    memset(&m, 0, sizeof m);
+    m.area = area, m.id = foe(k), m.gen = gen, m.pct = (uint16_t)pct, m.n = 1, m.e[0].session = session, m.e[0].total = total;
+    return coop_ledger_seed_msg_pack(b, cap, &m);
+}
 static size_t kill_of(uint8_t *b, size_t cap, uint64_t area, unsigned k, uint32_t gen) { return delta_of(b, cap, area, COOP_LEDGER_KILL, 0x7000u + k, gen); }
 static size_t ask_of(uint8_t *b, size_t cap, unsigned k, uint32_t epoch) {
     const CoopOwnerCtl c = {COOP_OWNER_ASK, AREA_X, foe(k), epoch, 0};
@@ -1100,32 +1111,43 @@ static void asks_and_states(void) {
     assert(world[1]->asks == COOP_WORLD_ASKS && world[1]->stats.asks_lost == 3);
     step(8);
     assert(world[1]->asks == 0 && world[1]->stats.handovers_given == 1);
-    /* a state that names another enemy, another area or is not a damage message is refused; the right one is taken, however it came */
+    /* a state that names another enemy, another area or is not a seed is refused; the right one is taken, however it came */
     memset(&ev, 0, sizeof ev);
     ev.type = COOP_OWNER_EV_GAINED, ev.id = foe(0), ev.area = AREA_X, ev.member = 2, ev.epoch = 9;
     uint8_t state[COOP_OWNER_STATE_MAX];
-    size_t sn = damage_of(state, sizeof state, AREA_X, 1, 1, SESSION[2], 150);            /* for foe(1) */
+    size_t sn = seed_msg_of(state, sizeof state, AREA_X, 1, 1, 100, SESSION[2], 150);     /* for foe(1) */
     ev.state = state, ev.state_n = sn;
     const uint32_t refused = world[2]->stats.refused, taken = world[2]->stats.handovers_taken;
     world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
     assert(world[2]->stats.refused == refused + 1 && world[2]->stats.handovers_taken == taken && coop_ledger_total(&world[2]->ledger, foe(1)) == 0);
-    sn = damage_of(state, sizeof state, AREA_Y, 0, 1, SESSION[1], 150);                  /* another area */
+    sn = seed_msg_of(state, sizeof state, AREA_Y, 0, 1, 100, SESSION[1], 150);           /* another area */
     ev.state = state, ev.state_n = sn;
     world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
     assert(world[2]->stats.refused == refused + 2);
     ev.state = (const uint8_t *)"\x01\x02\x03", ev.state_n = 3;
     world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
     assert(world[2]->stats.refused == refused + 3 && world[2]->stats.handovers_taken == taken);
-    sn = damage_of(state, sizeof state, AREA_X, 0, 1, SESSION[1], 150);                  /* the right one (in a game that lists it) */
+    sn = seed_msg_of(state, sizeof state, AREA_X, 0, 1, 180, SESSION[1], 150);           /* the right one (in a game that lists it) */
     ev.state = state, ev.state_n = sn;
     world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
     assert(world[2]->stats.handovers_taken == taken + 1 && coop_ledger_player_total(&world[2]->ledger, foe(0), SESSION[1]) == 150);
+    assert(view_of(2, 0).started && view_of(2, 0).pct == 180);                           /* the old owner's percentage is the new owner's */
+    ev.id = foe(5);                                                                      /* a percentage the class does not allow (an enemy's is 100 to 400): nothing is taken */
+    sn = seed_msg_of(state, sizeof state, AREA_X, 5, 1, 500, SESSION[1], 150);
+    ev.state = state, ev.state_n = sn;
+    world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
+    sn = seed_msg_of(state, sizeof state, AREA_X, 5, 1, 400, SESSION[1], 150);
+    assert(world[2]->stats.refused == refused + 4 && world[2]->stats.handovers_taken == taken + 1 && total_of(2, 5) == 0);
+    ev.state = state, ev.state_n = sn;                                                   /* 400 is the cap: taken */
+    world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
+    assert(world[2]->stats.handovers_taken == taken + 2 && total_of(2, 5) == 150 && view_of(2, 5).pct == 400);
+    ev.id = foe(0);
     ev.state = state, ev.state_n = 0;                                                    /* a state with no totals (nobody had hit it) is still a hand-over */
     world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
-    assert(world[2]->stats.handovers_taken == taken + 2);
+    assert(world[2]->stats.handovers_taken == taken + 3);
     ev.state = NULL, ev.state_n = 0;                                                     /* an election: no state, no hand-over */
     world[2]->owner.sink.event(world[2]->owner.sink.user, &ev);
-    assert(world[2]->stats.handovers_taken == taken + 2);
+    assert(world[2]->stats.handovers_taken == taken + 3);
     puts("PASS world enemies: asks are answered once at the end of the frame, declined for a dead or unlisted enemy, never queued past 8; a hand-over state is taken only for its enemy");
 }
 
@@ -1707,7 +1729,7 @@ static void boss_who_is_counted(void) {
 
 static void boss_fight_in_two_and_three_games(void) {
     /* two games: each hit counts 50 units at 200%, 42 points take the boss, whoever strikes */
-    join_all(BOSSES, BOSSES, AREA_X, AREA_X);
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
     difficulty = COOP_DIFFICULTY_AUTO;
     refresh_rooms();
     step(16);
@@ -1723,7 +1745,7 @@ static void boss_fight_in_two_and_three_games(void) {
     assert(hits == 42 && view_of(2, 5).remaining == 0 && view_of(1, 5).pct == 200 && view_of(2, 5).pct == 200);
     /* three games, a third that only lists: each striker's carry is its own, so A's 32 points count 1,066 and B's 31 count 1,033 (2,099 of 2,100): the boss needs the
        64th point, where one player alone would need 63 (and the plain floor of each hit leaves 21 units after 63) */
-    join_all(BOSSES, BOSSES, AREA_X, AREA_X);
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
     difficulty = COOP_DIFFICULTY_AUTO;
     present[3] = 1;
     set_room(3, 1, BOSSES, AREA_X);
@@ -1741,7 +1763,7 @@ static void boss_fight_in_two_and_three_games(void) {
     }
     assert(hits == 64 && view_of(3, 5).remaining == 0);
     /* the three of them strike in turn: 21 points each count 700 units each (a multiple of 3 points needs no carry), and the 63rd point kills */
-    join_all(BOSSES, BOSSES, AREA_X, AREA_X);
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_X);
     difficulty = COOP_DIFFICULTY_AUTO;
     present[3] = 1;
     set_room(3, 1, BOSSES, AREA_X);
@@ -1757,6 +1779,282 @@ static void boss_fight_in_two_and_three_games(void) {
     }
     assert(hits == 63 && own_total(1, 6) == 700 && own_total(2, 6) == 700 && own_total(3, 6) == 700);
     puts("PASS world bosses: two and three games share one life of 2,100 units at 200% and 300%: 42 points, and 63 or 64 with the carry each player keeps of its own");
+}
+
+/* ---- the owner tells a game that lists an enemy what it may not know of the life: every player's total (also of players that are gone) and the life's percentage.
+   (Round 2 had the hole for the Deku Baba: a game that listed an enemy mid-life learned another player's total only at that player's next hit, and started the
+   life at its own count of the players.) */
+
+static uint32_t seeds_sent(int g) { return world[g]->stats.seeds_sent; }
+
+static void seed_baba_late_lister(void) {
+    CoopWorldEnemyView v;
+    /* A hits a Baba three times alone (100%); B, in another area, enters A's area later and lists it: B has the totals (A tells its own total to whoever enters)
+       but would start the life at its own count of two players (140%): it takes A's percentage from the owner's seed, once, and its own hit counts what A's do */
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_Y);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    load(1, 0, LIFE4);
+    step(3000);
+    assert(hit(1, 0, 1) == 300 && hit(1, 0, 1) == 200 && hit(1, 0, 1) == 100 && view_of(1, 0).pct == 100);
+    step(600);
+    room[2].area = AREA_X;                                   /* B enters the area, and has not listed the enemy */
+    step(3000);
+    until_players(1, 2), until_players(2, 2);
+    assert(total_of(2, 0) == 300 && seeds_sent(1) == 0);     /* (a member that is only in the area is not told) */
+    load(2, 0, LIFE4);
+    step(2000);
+    v = view_of(2, 0);
+    assert(v.started && v.pct == 100 && v.total == 300 && v.remaining == 100 && v.owner == 1);
+    assert(seeds_sent(1) == 1 && world[2]->stats.seeds_taken == 1 && seeds_sent(2) == 0);
+    step(20000);
+    assert(seeds_sent(1) == 1);                              /* once */
+    assert(hit(2, 0, 1) == 0);                               /* B's hit counts 100 units, not 71: the Baba is dead */
+    puts("PASS world seed: a game that lists an enemy mid-life is told the totals and the life's percentage by the owner, once, and its own hit counts as the owner's do");
+}
+
+static void seed_percentage_of_the_owner(void) {
+    /* A and C are in the area (two players, 140%), A starts the life; B enters later (three players: its own count is 180%) and lists it: it takes 140% */
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_Y);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    refresh_rooms();
+    load(1, 0, LIFE4), load(3, 0, LIFE4);
+    step(3000);
+    assert(view_of(1, 0).pct == 140 && hit(1, 0, 1) == 329);
+    step(600);
+    room[2].area = AREA_X;
+    step(3000);
+    until_players(1, 3), until_players(2, 3);
+    load(2, 0, LIFE4);
+    step(2000);
+    CoopWorldEnemyView v = view_of(2, 0);
+    assert(v.started && v.pct == 140 && v.total == 71 && v.remaining == 329 && own_total(1, 0) == 71);
+    assert(hit(2, 0, 1) == 258);                              /* 71 more, not 55 */
+    puts("PASS world seed: a late lister takes the owner's percentage for the life, not its own count of the players");
+}
+
+static void seed_departed_players_total(void) {
+    /* A and C hit a Baba, C's game closes; B enters the area later and lists it: only A's ledger still holds C's total, and a total is told once by its own player */
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_Y);
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    refresh_rooms();
+    load(1, 0, LIFE4), load(3, 0, LIFE4);
+    step(3000);
+    assert(hit(1, 0, 1) == 300 && hit(3, 0, 1) >= 200);
+    step(600);
+    assert(total_of(1, 0) == 200 && total_of(3, 0) == 200);
+    leave(3);
+    step(3000);
+    room[2].area = AREA_X;
+    step(3000);
+    until_players(1, 2), until_players(2, 2);
+    load(2, 0, LIFE4);
+    step(3000);
+    CoopWorldEnemyView v = view_of(2, 0);
+    assert(v.started && v.total == 200 && v.remaining == 200 && coop_ledger_player_total(&world[2]->ledger, foe(0), SESSION[3]) == 100);
+    puts("PASS world seed: the totals of a player that is gone reach a game that lists the enemy later, from the owner's ledger");
+}
+
+static void seed_boss_late_lister(void) {
+    /* a boss: A fights alone (100%), B enters later with its copy asleep (unready, its own count would be 200%): it is seeded all the same, takes 100%, and once ready its hit counts 100 */
+    join_lossless(BOSSES, BOSSES, AREA_X, AREA_Y);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21);
+    step(3000);
+    assert(hit(1, 5, 1) == 2000 && hit(1, 5, 1) == 1900 && hit(1, 5, 1) == 1800 && view_of(1, 5).pct == 100);
+    step(600);
+    room[2].area = AREA_X;
+    step(3000);
+    assert(seeds_sent(1) == 0);
+    load_boss_unready(2, 5, LIFE21);
+    step(2000);
+    CoopWorldEnemyView v = view_of(2, 5);
+    assert(v.started && v.pct == 100 && v.total == 300 && v.remaining == 1800 && !v.ready && v.owner == 1 && v.listers == 2);
+    assert(seeds_sent(1) == 1 && world[2]->stats.seeds_taken == 1);
+    assert(coop_world_enemy_ready(world[2], foe(5), 1, clock_ms) == 1);
+    assert(hit(2, 5, 1) == 1700 && own_total(2, 5) == 100);
+    /* a later seed from the owner changes the percentage (the owner's is the life's) and restarts this game's carry */
+    uint8_t sb[400];
+    size_t sn = seed_msg_of(sb, sizeof sb, AREA_X, 5, 1, 300, 9990, 10);
+    assert(sn && push_to(2, 1, 1, sb, sn));
+    step(50);
+    assert(view_of(2, 5).pct == 300 && hit(2, 5, 1) == 2100 - 410 - 33 && view_of(2, 5).carry == 100);
+    sn = seed_msg_of(sb, sizeof sb, AREA_X, 5, 1, 800, 9991, 1);
+    assert(sn && push_to(2, 1, 1, sb, sn));
+    step(50);
+    assert(view_of(2, 5).pct == 800 && view_of(2, 5).carry == 0);
+    puts("PASS world seed: a boss's late lister, unready, takes the owner's totals and 100%; its hit once ready counts 100 units, not the 50 of its own count");
+}
+
+static void seed_reliable_once_and_again(void) {
+    /* the session has no room for an event when B lists: the seed is not marked as sent and goes when there is room; a game that leaves and comes back is told again */
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    load(1, 0, LIFE4);
+    step(3000);
+    assert(hit(1, 0, 1) == 329);
+    step(600);
+    net_full = 1;
+    load(2, 0, LIFE4);
+    step(1000);
+    assert(seeds_sent(1) == 0 && world[2]->stats.seeds_taken == 0);
+    net_full = 0;
+    step(1000);
+    assert(seeds_sent(1) == 1 && world[2]->stats.seeds_taken == 1);
+    leave(2);
+    step(8000);
+    present[2] = 1;
+    restart(2);
+    refresh_rooms();
+    step(4000);
+    assert(seeds_sent(1) == 2 && view_of(2, 0).started && view_of(2, 0).total == 71);
+    /* a new life of the same enemy is told again: the Baba dies (its owner's death flow), both actors go and are listed again, and A's first hit of the next life starts it */
+    assert(hit(1, 0, 3) == 115 && hit(1, 0, 3) == 0 && coop_world_enemy_kill(world[1], foe(0), clock_ms) == 1);
+    step(1000);
+    unload(1, 0), unload(2, 0);
+    step(100);
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    step(3000);
+    assert(hit(1, 0, 1) == 329);
+    step(1500);
+    assert(seeds_sent(1) == 3 && view_of(2, 0).total == 71);
+    /* a copy tells nobody, an owner that comes tells each lister once: C and B list a started life that A owns; A leaves and B, the owner now, tells C */
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    refresh_rooms();
+    for (int g = 1; g <= 3; g++) load(g, 0, LIFE4);
+    step(4000);
+    assert(owner_of(1, 0) == 1 && owner_of(2, 0) == 1 && owner_of(3, 0) == 1);
+    assert(hit(1, 0, 1) == 300);
+    step(1500);
+    assert(seeds_sent(1) == 2 && seeds_sent(2) == 0 && seeds_sent(3) == 0 && world[2]->stats.seeds_taken == 1 && world[3]->stats.seeds_taken == 1);
+    leave(1);
+    step(6000);
+    assert(owner_of(2, 0) == 2 && owner_of(3, 0) == 2 && seeds_sent(2) == 1 && seeds_sent(3) == 0 && world[3]->stats.seeds_taken == 2);
+    step(10000);
+    assert(seeds_sent(2) == 1);
+    puts("PASS world seed: a seed the session had no room for is sent when it has, a game that comes back is told again, a copy tells nobody and a new owner tells each lister once");
+}
+
+static void seed_forged_and_held(void) {
+    uint8_t b[400];
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    step(3000);
+    assert(hit(1, 0, 1) == 329);
+    step(1000);
+    assert(owner_of(1, 0) == 1 && view_of(2, 0).pct == 140 && total_of(2, 0) == 71);
+    const uint32_t taken = world[2]->stats.seeds_taken, refused = world[2]->stats.refused;
+    /* from the owner: a total of any session merges, and the percentage becomes this game's */
+    size_t n = seed_msg_of(b, sizeof b, AREA_X, 0, 1, 180, 9999, 50);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.seeds_taken == taken + 1 && coop_ledger_player_total(&world[2]->ledger, foe(0), 9999) == 50 && view_of(2, 0).pct == 180);
+    /* a percentage the class does not allow, a truncated message, another area, an enemy this game does not list, another life: nothing is taken */
+    n = seed_msg_of(b, sizeof b, AREA_X, 0, 1, 500, 9998, 50);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.refused == refused + 1 && coop_ledger_player_total(&world[2]->ledger, foe(0), 9998) == 0 && view_of(2, 0).pct == 180);
+    n = seed_msg_of(b, sizeof b, AREA_X, 0, 1, 200, 9998, 50);
+    assert(n && push_to(2, 1, 1, b, n - 1));
+    step(50);
+    assert(world[2]->stats.refused == refused + 2 && coop_ledger_player_total(&world[2]->ledger, foe(0), 9998) == 0 && view_of(2, 0).pct == 180);
+    n = seed_msg_of(b, sizeof b, AREA_Y, 0, 1, 200, 9998, 50);
+    assert(n && push_to(2, 1, 1, b, n));
+    n = seed_msg_of(b, sizeof b, AREA_X, 9, 1, 200, 9998, 50);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.refused == refused + 2 && world[2]->stats.seeds_taken == taken + 1 && total_of(2, 9) == 0 && view_of(2, 0).pct == 180);
+    n = seed_msg_of(b, sizeof b, AREA_X, 0, 5, 300, 9998, 50);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(view_of(2, 0).pct == 180 && coop_ledger_player_total(&world[2]->ledger, foe(0), 9998) == 0);   /* (the totals of a life that is not this one wait for its kill) */
+    /* from a member that is not the owner: counted, nothing taken; B tells A (the owner) a total and a percentage of its own */
+    n = seed_msg_of(b, sizeof b, AREA_X, 0, 1, 300, 9997, 999);
+    assert(n && push_to(1, 2, 1, b, n));
+    step(50);
+    assert(world[1]->stats.seeds_unproven == 1 && coop_ledger_player_total(&world[1]->ledger, foe(0), 9997) == 0 && view_of(1, 0).pct == 140);
+    /* more than the sender's allowance: the rest is dropped */
+    const uint32_t limited = world[2]->stats.limited;
+    n = seed_msg_of(b, sizeof b, AREA_X, 0, 1, 180, 9999, 50);
+    for (unsigned i = 0; i < 24; i++) assert(push_to(2, 1, 1, b, n));
+    step(8);
+    for (unsigned i = 0; i < 24; i++) assert(push_to(2, 1, 1, b, n));
+    step(8);
+    assert(world[2]->stats.limited > limited);
+    /* an owner this game has not heard yet: the seed waits for its claim, then is taken */
+    step(3000);
+    load(1, 3, LIFE4), load(2, 3, LIFE4);
+    n = seed_msg_of(b, sizeof b, AREA_X, 3, 1, 220, 9996, 40);
+    const uint32_t waited = world[2]->stats.waited;
+    assert(owner_of(2, 3) == 0 && n && push_to(2, 1, 1, b, n));
+    step(8);
+    assert(world[2]->stats.waited == waited + 1 && coop_ledger_player_total(&world[2]->ledger, foe(3), 9996) == 0);
+    step(3000);
+    assert(owner_of(2, 3) == 1 && coop_ledger_player_total(&world[2]->ledger, foe(3), 9996) == 40 && view_of(2, 3).pct == 220);
+    /* a life that is over takes nothing: enemy 4 is killed by its owner's death flow, and a seed for it arrives */
+    load(1, 4, LIFE4), load(2, 4, LIFE4);
+    step(3000);
+    assert(hit(1, 4, 3) == 186 && hit(1, 4, 3) == 0 && coop_world_enemy_kill(world[1], foe(4), clock_ms) == 1);
+    step(1000);
+    assert(view_of(2, 4).killed);
+    const uint32_t taken_dead = world[2]->stats.seeds_taken, waited_dead = world[2]->stats.waited, unproven_dead = world[2]->stats.seeds_unproven;
+    n = seed_msg_of(b, sizeof b, AREA_X, 4, 1, 260, 9990, 50);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(50);
+    assert(world[2]->stats.seeds_taken == taken_dead && total_of(2, 4) == 0);
+    assert(world[2]->stats.waited == waited_dead && world[2]->stats.seeds_unproven == unproven_dead);   /* (nothing to wait for, nothing to doubt: it is simply over) */
+    /* a seed from a member this game has not heard say it is in this area waits for that, then is dropped: A is in X, B in Y; a seed for Y's enemy from A */
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_Y);
+    refresh_rooms();
+    load(2, 0, LIFE4);
+    step(3000);
+    const uint32_t waited_away = world[2]->stats.waited, expired_away = world[2]->stats.expired, unproven_away = world[2]->stats.seeds_unproven;
+    n = seed_msg_of(b, sizeof b, AREA_Y, 0, 1, 200, 9995, 50);
+    assert(n && push_to(2, 1, 1, b, n));
+    step(8);
+    assert(world[2]->stats.waited == waited_away + 1 && world[2]->stats.seeds_unproven == unproven_away && total_of(2, 0) == 0);
+    step(3500);
+    assert(world[2]->stats.expired == expired_away + 1 && world[2]->stats.seeds_unproven == unproven_away && total_of(2, 0) == 0);
+    puts("PASS world seed: a seed is taken only from the member this game knows as the owner, for the life and the enemy it lists, with a percentage its class allows, within the sender's allowance; one that comes before the owner's claim waits for it");
+}
+
+static void handover_state_carries_the_percentage(void) {
+    uint8_t b[400];
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    step(3000);
+    assert(hit(1, 0, 1) == 329);
+    step(600);
+    uint32_t epoch = 0;
+    assert(coop_owner_owner(&world[1]->owner, foe(0), &epoch) == 1);
+    const size_t n = ask_of(b, sizeof b, 0, epoch);
+    assert(n && push_to(1, 2, 1, b, n));
+    clock_ms += 8;
+    coop_world_frame(world[1], clock_ms);
+    assert(world[1]->stats.handovers_given == 1);
+    unsigned found = 0;
+    for (unsigned i = 0; i < net_n; i++) {   /* the state A answers with, before the network delivers it */
+        CoopOwnerState s;
+        CoopLedgerSeedMsg m;
+        if (net[i].to != 2 || net[i].from != 1 || !coop_owner_state_parse(net[i].bytes, net[i].n, &s) || s.refused) continue;
+        assert(s.n && coop_ledger_seed_msg_parse(s.state, s.n, &m));
+        assert(m.pct == 140 && m.gen == 1 && m.n == 1 && m.e[0].session == SESSION[1] && m.e[0].total == 71);
+        found++;
+    }
+    assert(found == 1);
+    puts("PASS world seed: a hand-over's state is the same seed: every player's total and the life's percentage");
 }
 
 static void waiting_keeps_lives(void) {
@@ -2302,6 +2600,13 @@ int main(void) {
     boss_fight_table();
     boss_who_is_counted();
     boss_fight_in_two_and_three_games();
+    seed_baba_late_lister();
+    seed_percentage_of_the_owner();
+    seed_departed_players_total();
+    seed_boss_late_lister();
+    seed_reliable_once_and_again();
+    seed_forged_and_held();
+    handover_state_carries_the_percentage();
     waiting_keeps_lives();
     owner_batch();
     late_totals();

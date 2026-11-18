@@ -101,15 +101,22 @@ static void ask_queue(CoopWorld *w, CoopObjectId id, int member) {
     w->ask[w->asks].id = id, w->ask[w->asks].member = member, w->asks++;
 }
 
-/* A hand-over to this game: the old owner's state is every player's total of this enemy. Only a state that names this enemy in this area is taken. */
+/* a percentage a life may have: 100 at least, its class's cap at most */
+static int pct_ok(const CoopWorldEnemy *e, unsigned pct) { return pct >= 100 && pct <= (unsigned)(e->boss ? COOP_WORLD_BOSS_PCT_MAX : COOP_WORLD_LIFE_PCT_MAX); }
+static void adopt_pct(CoopWorld *w, CoopWorldEnemy *e, uint32_t gen, unsigned pct);   /* (below) */
+
+/* A hand-over to this game: the old owner's state is every player's total of this enemy and the life's percentage (a SEED). Only a state that names this enemy in
+   this area, with a percentage its class allows, is taken. */
 static void take_state(CoopWorld *w, const CoopOwnerEvent *e) {
     if (e->state_n) {
-        CoopLedgerDamageMsg m;
-        if (!coop_ledger_damage_parse(e->state, e->state_n, &m) || m.area != e->area || m.id.key != e->id.key || m.id.session != e->id.session) {
+        CoopLedgerSeedMsg m;
+        CoopWorldEnemy *x = enemy_find(w, e->id);
+        if (!coop_ledger_seed_msg_parse(e->state, e->state_n, &m) || m.area != e->area || m.id.key != e->id.key || m.id.session != e->id.session || (x && !pct_ok(x, m.pct))) {
             w->stats.refused++;
             return;
         }
-        coop_ledger_seed_take(&w->ledger, e->state, e->state_n, w->owner.now);
+        coop_ledger_seed_take(&w->ledger, e->state, e->state_n, NULL, w->owner.now);
+        if (x) adopt_pct(w, x, m.gen, m.pct);
     }
     w->stats.handovers_taken++;
 }
@@ -357,6 +364,33 @@ static size_t proven_kills(CoopWorld *w, int from, const uint8_t *bytes, size_t 
     return ok.n ? coop_ledger_delta_pack(out, cap, &ok) : 0;
 }
 
+/* A SEED: the owner of an enemy this game lists tells it every player's total of the life and the life's percentage. Taken only from the member this game knows as the
+   owner of an enemy it lists (until the owner's claim has reached this game it waits, like a total from a member whose list has not: COOP_WORLD_WAIT_MS), of the
+   life it has, with a percentage its class allows; the totals merge by the highest and the percentage becomes this game's for the life. */
+static int deliver_seed(CoopWorld *w, int from, const uint8_t *bytes, size_t n, uint64_t now, int may_hold) {
+    CoopLedgerSeedMsg m;
+    if (!enemies_on(w) || !coop_ledger_seed_msg_parse(bytes, n, &m)) return w->stats.refused++, DROPPED;
+    if (m.area != w->room.area) return DROPPED;
+    if (!(coop_owner_area_members(&w->owner, w->room.area) >> from & 1)) {   /* the sender has not said it is in this area */
+        if (may_hold) return HOLD;
+        return w->stats.expired++, DROPPED;
+    }
+    CoopWorldEnemy *e = enemy_find(w, m.id);
+    if (!e || e->gone || enemy_killed(w, e)) return DROPPED;   /* nothing to apply: this game does not list it, or its life is over */
+    const int owner = coop_owner_owner(&w->owner, e->id, NULL);
+    if (owner != from) {
+        if (!owner && may_hold) return HOLD;
+        return w->stats.seeds_unproven++, DROPPED;
+    }
+    if (!pct_ok(e, m.pct)) return w->stats.refused++, DROPPED;
+    if (!allowance(w, from, m.n, now)) return w->stats.limited++, DROPPED;
+    w->stats.taken++;
+    coop_ledger_seed_take(&w->ledger, bytes, n, NULL, now);
+    adopt_pct(w, e, m.gen, m.pct);
+    w->stats.seeds_taken++;
+    return DELIVERED;
+}
+
 static int deliver(CoopWorld *w, int from, uint64_t session, const uint8_t *bytes, size_t n, uint64_t now, int may_hold) {
     uint8_t proven[COOP_LEDGER_DELTA_HEAD + 20 * COOP_LEDGER_DAMAGE_MAX];
     if (session != w->room.session[from] || !(w->room.accepted >> from & 1)) return w->stats.refused++, DROPPED;
@@ -377,6 +411,7 @@ static int deliver(CoopWorld *w, int from, uint64_t session, const uint8_t *byte
         return DELIVERED;
     }
     if (!type_l) return w->stats.refused++, DROPPED;
+    if (type_l == COOP_LEDGER_SEED) return deliver_seed(w, from, bytes, n, now, may_hold);
     if (type_l == COOP_LEDGER_DELTA || type_l == COOP_LEDGER_DAMAGE) {
         uint64_t area = 0;
         int kind = 0;
@@ -442,6 +477,7 @@ static void batch_send(CoopWorld *w, uint64_t now) {
 
 static void answer_asks(CoopWorld *w, uint64_t now);
 static void enemies_frame(CoopWorld *w);
+static void seeds_frame(CoopWorld *w);
 
 /* A member that enters this game's area (or is heard again after this game waited) was not told the totals sent before it came, and the ledger sends a
    changed total once: this game's own total of each enemy it has damaged goes out again, to everyone in the area (a total merges by the highest). */
@@ -479,6 +515,7 @@ void coop_world_frame(CoopWorld *w, uint64_t now) {
     batch_send(w, now);
     answer_asks(w, now);
     enemies_frame(w);
+    seeds_frame(w);
 }
 
 /* ---- breaks */
@@ -578,6 +615,15 @@ static void start_life(CoopWorld *w, CoopWorldEnemy *e, unsigned pct_now) {
     e->started = 1, e->pct = pct, e->carry = 0;
 }
 
+/* The owner's percentage is this game's for the life it names (a SEED, a hand-over's state): only the life this game has, and a percentage the class allows. The life
+   starts here if it had not; another percentage than this game's own restarts its carry. */
+static void adopt_pct(CoopWorld *w, CoopWorldEnemy *e, uint32_t gen, unsigned pct) {
+    (void)w;
+    if (gen != e->gen || !pct_ok(e, pct)) return;
+    if (!e->started || e->pct != pct) e->carry = 0;
+    e->started = 1, e->pct = pct;
+}
+
 static uint32_t remaining_of(const CoopWorld *w, const CoopWorldEnemy *e) {
     const uint32_t total = coop_ledger_total(&w->ledger, e->id);
     return total >= e->base ? 0 : e->base - total;
@@ -615,7 +661,7 @@ int coop_world_enemy_list(CoopWorld *w, CoopObjectId id, uint32_t base_life, uns
     } else if (e->gone) {
         e->gone = 0;
         if (enemy_killed(w, e)) {   /* listed again after its life ended and this game's actor left: a respawn, the next life */
-            e->gen = coop_ledger_gen(&w->ledger, id), e->started = 0, e->pct = 0, e->forgot = 0;
+            e->gen = coop_ledger_gen(&w->ledger, id), e->started = 0, e->pct = 0, e->forgot = 0, e->seeded = 0;
             fresh = 1;
         }
     }
@@ -709,7 +755,7 @@ static void answer_asks(CoopWorld *w, uint64_t now) {
         size_t n = 0;
         int give = e && !e->gone && !enemy_killed(w, e);
         if (give) {
-            n = coop_ledger_seed_pack(&w->ledger, a.id, state, sizeof state);
+            n = coop_ledger_seed_pack(&w->ledger, a.id, e->started ? e->pct : default_pct(w, e), state, sizeof state);
             give = n || !coop_ledger_total(&w->ledger, a.id);
         }
         if (give) {
@@ -731,6 +777,33 @@ static void enemies_frame(CoopWorld *w) {
             if (!e->forgot) coop_owner_forget(&w->owner, e->id), e->forgot = 1;
         } else if (!e->started && coop_ledger_total(&w->ledger, e->id) > 0) {
             start_life(w, e, 0);
+        }
+    }
+}
+
+/* Once a frame, after enemies_frame: this game, as the owner of an enemy whose life has started, tells each fit member that lists it one SEED, the first time that
+   member is seen listing it (a newcomer to the enemy: it may have missed totals of players that are gone, which only this game's ledger still holds, and does not
+   know the life's percentage, which no message carries): every player's total of the life and the percentage, as a reliable event. A copy seeds nobody. A member
+   that stops listing it is a newcomer again when it lists it again; a SEED the session had no room for is tried again next frame. A game that becomes the owner
+   (a hand-over, a vacancy) tells every member that lists it, once. */
+static void seeds_frame(CoopWorld *w) {
+    if (!enemies_on(w)) return;
+    for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) {
+        CoopWorldEnemy *e = &w->enemy[i];
+        if (!e->used || e->gone || !e->started || enemy_killed(w, e)) continue;
+        if (coop_owner_owner(&w->owner, e->id, NULL) != w->room.self) {
+            e->seeded = 0;
+            continue;
+        }
+        const uint32_t to = coop_owner_listers(&w->owner, e->id) & ~(1u << w->room.self);
+        e->seeded &= (uint16_t)to;
+        for (int m = 1; m <= COOP_OWNER_MEMBERS; m++) {
+            if (!((to & ~(uint32_t)e->seeded) >> m & 1)) continue;
+            uint8_t buf[COOP_OWNER_STATE_MAX];
+            const size_t n = coop_ledger_seed_pack(&w->ledger, e->id, e->pct, buf, sizeof buf);
+            if (!n || !to_one(w, m, 1, buf, n)) break;   /* (no totals to tell; or the session has no room: the next frame) */
+            e->seeded |= (uint16_t)(1u << m);
+            w->stats.seeds_sent++;
         }
     }
 }

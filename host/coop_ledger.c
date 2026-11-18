@@ -30,7 +30,7 @@ static int id_ok(CoopObjectId id) { return id.key != 0; }
 
 int coop_ledger_type(const uint8_t *bytes, size_t n) {
     if (!bytes || n < 2 || bytes[0] != COOP_LEDGER_VERSION) return 0;
-    return bytes[1] >= COOP_LEDGER_DAMAGE && bytes[1] <= COOP_LEDGER_MADE_ASK ? bytes[1] : 0;
+    return bytes[1] >= COOP_LEDGER_DAMAGE && bytes[1] <= COOP_LEDGER_SEED ? bytes[1] : 0;
 }
 
 static int damage_ok(const CoopLedgerDamageMsg *m) {
@@ -61,6 +61,40 @@ int coop_ledger_damage_parse(const uint8_t *bytes, size_t n, CoopLedgerDamageMsg
     if (r.bad || m.n > COOP_LEDGER_DAMAGE_MAX) return 0;
     for (unsigned i = 0; i < m.n; i++) m.e[i].session = rd64(&r), m.e[i].total = rd32(&r);
     if (r.bad || r.n || !damage_ok(&m)) return 0;
+    *out = m;
+    return 1;
+}
+
+static int seed_ok(const CoopLedgerSeedMsg *m) {
+    if (!m->area || !id_ok(m->id) || m->gen < 1 || m->gen > COOP_LEDGER_GEN_MAX || m->pct < COOP_LEDGER_PCT_MIN || m->pct > COOP_LEDGER_PCT_MAX || !m->n ||
+        m->n > COOP_LEDGER_DAMAGE_MAX)
+        return 0;
+    for (unsigned i = 0; i < m->n; i++) {
+        if (!m->e[i].session || m->e[i].total > COOP_LEDGER_TOTAL_MAX) return 0;
+        for (unsigned j = 0; j < i; j++)
+            if (m->e[j].session == m->e[i].session) return 0;
+    }
+    return 1;
+}
+
+size_t coop_ledger_seed_msg_pack(uint8_t *out, size_t cap, const CoopLedgerSeedMsg *m) {
+    if (!out || !m || !seed_ok(m) || cap < COOP_LEDGER_SEED_HEAD + 12u * m->n) return 0;
+    uint8_t *w = out;
+    put8(&w, COOP_LEDGER_VERSION), put8(&w, COOP_LEDGER_SEED), put64(&w, m->area), putid(&w, m->id), put32(&w, m->gen), put16(&w, m->pct), put8(&w, m->n);
+    for (unsigned i = 0; i < m->n; i++) put64(&w, m->e[i].session), put32(&w, m->e[i].total);
+    return (size_t)(w - out);
+}
+
+int coop_ledger_seed_msg_parse(const uint8_t *bytes, size_t n, CoopLedgerSeedMsg *out) {
+    if (!bytes || !out) return 0;
+    Rd r = {bytes, n, 0};
+    CoopLedgerSeedMsg m;
+    memset(&m, 0, sizeof m);
+    if (!head_ok(&r, COOP_LEDGER_SEED)) return 0;
+    m.area = rd64(&r), m.id = rdid(&r), m.gen = rd32(&r), m.pct = rd16(&r), m.n = rd8(&r);
+    if (r.bad || m.n > COOP_LEDGER_DAMAGE_MAX) return 0;
+    for (unsigned i = 0; i < m.n; i++) m.e[i].session = rd64(&r), m.e[i].total = rd32(&r);
+    if (r.bad || r.n || !seed_ok(&m)) return 0;
     *out = m;
     return 1;
 }
@@ -431,14 +465,14 @@ uint32_t coop_ledger_life_cap(const CoopLedger *l, CoopObjectId id, uint32_t max
     return sum >= max_life ? 0 : max_life - sum;
 }
 
-size_t coop_ledger_seed_pack(const CoopLedger *l, CoopObjectId id, uint8_t *out, size_t cap) {
+size_t coop_ledger_seed_pack(const CoopLedger *l, CoopObjectId id, unsigned pct, uint8_t *out, size_t cap) {
     const CoopLedgerDamage *d = dmg_live(l, id);
-    CoopLedgerDamageMsg m;
+    CoopLedgerSeedMsg m;
     memset(&m, 0, sizeof m);
-    if (!d || !d->n) return 0;
-    m.area = d->area, m.id = d->id, m.gen = d->gen, m.n = d->n;
+    if (!d || !d->n || pct < COOP_LEDGER_PCT_MIN || pct > COOP_LEDGER_PCT_MAX) return 0;
+    m.area = d->area, m.id = d->id, m.gen = d->gen, m.pct = (uint16_t)pct, m.n = d->n;
     for (unsigned i = 0; i < d->n; i++) m.e[i].session = d->session[i], m.e[i].total = d->total[i];
-    return coop_ledger_damage_pack(out, cap, &m);
+    return coop_ledger_seed_msg_pack(out, cap, &m);
 }
 
 /* A player's total for an enemy rises to `total` (never lowers); the owner is told. 1 when it rose. */
@@ -495,12 +529,18 @@ static int damage_merge(CoopLedger *l, const CoopLedgerDamageMsg *m) {
     return raised ? COOP_LEDGER_APPLIED : COOP_LEDGER_IGNORED;
 }
 
-int coop_ledger_seed_take(CoopLedger *l, const uint8_t *bytes, size_t n, uint64_t now) {
+int coop_ledger_seed_take(CoopLedger *l, const uint8_t *bytes, size_t n, unsigned *pct_out, uint64_t now) {
     clock_of(l, now);
+    CoopLedgerSeedMsg s;
+    if (pct_out) *pct_out = 0;
+    if (!coop_ledger_seed_msg_parse(bytes, n, &s)) return -1;
     CoopLedgerDamageMsg m;
-    if (!coop_ledger_damage_parse(bytes, n, &m)) return -1;
+    memset(&m, 0, sizeof m);
+    m.area = s.area, m.id = s.id, m.gen = s.gen, m.n = s.n;
+    for (unsigned i = 0; i < s.n; i++) m.e[i].session = s.e[i].session, m.e[i].total = s.e[i].total;
     const uint32_t before = l->stats.damage_raised;
     damage_merge(l, &m);
+    if (pct_out) *pct_out = s.pct;
     return (int)(l->stats.damage_raised - before);
 }
 
@@ -600,7 +640,7 @@ static int recv_set(CoopLedger *l, int from, const uint8_t *bytes, size_t n) {
 int coop_ledger_receive(CoopLedger *l, int from, const uint8_t *bytes, size_t n, uint64_t now) {
     now = clock_of(l, now);
     const int type = coop_ledger_type(bytes, n);
-    if (!accepted(l, from) || !type || type == COOP_LEDGER_MADE_ASK) return l->stats.refused++, COOP_LEDGER_REFUSED;
+    if (!accepted(l, from) || !type || type == COOP_LEDGER_MADE_ASK || type == COOP_LEDGER_SEED) return l->stats.refused++, COOP_LEDGER_REFUSED;
     if (!l->area) return COOP_LEDGER_IGNORED;
     switch (type) {
     case COOP_LEDGER_DAMAGE: return recv_damage(l, from, bytes, n);

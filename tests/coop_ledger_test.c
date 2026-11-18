@@ -50,6 +50,14 @@ static int drop_type, drop_left;       // the next drop_left messages of this ty
 static size_t last_set_n;
 static uint64_t rng = 88172645463325252ull;
 static unsigned rnd(void) { rng ^= rng << 13, rng ^= rng >> 7, rng ^= rng << 17; return (unsigned)(rng >> 16); }
+// a DAMAGE message's totals as the SEED an owner tells (the same life, the percentage added)
+static size_t seed_of(uint8_t *out, size_t cap, const CoopLedgerDamageMsg *d, unsigned pct) {
+    CoopLedgerSeedMsg m;
+    memset(&m, 0, sizeof m);
+    m.area = d->area, m.id = d->id, m.gen = d->gen, m.pct = (uint16_t)pct, m.n = d->n;
+    for (unsigned i = 0; i < d->n; i++) m.e[i].session = d->e[i].session, m.e[i].total = d->e[i].total;
+    return coop_ledger_seed_msg_pack(out, cap, &m);
+}
 
 static int sink_send(void *user, int member, uint64_t area, int reliable, const uint8_t *bytes, size_t n) {
     const int from = (int)((Peer *)user - P);
@@ -163,8 +171,11 @@ static void test_numbers(void) {
     assert(COOP_LEDGER_SET_BYTES == 15374 && COOP_LEDGER_SET_BYTES <= 16384);
     assert(COOP_LEDGER_DAMAGE_HEAD + 12 * COOP_LEDGER_DAMAGE_MAX <= 1146 && COOP_LEDGER_DELTA_HEAD + 20 * COOP_LEDGER_DAMAGE_MAX <= 1146);
     assert(COOP_LEDGER_SET_ASK_BYTES <= 1146 && COOP_LEDGER_MADE_ASK_HEAD + 4 * COOP_LEDGER_ASK_MAX <= 1146);
+    assert(COOP_LEDGER_SEED == 21 && COOP_LEDGER_SEED_HEAD + 12 * COOP_LEDGER_DAMAGE_MAX <= COOP_OWNER_STATE_MAX + 33 && COOP_LEDGER_SEED_HEAD + 12 * 13 <= COOP_OWNER_STATE_MAX);   // (a hand-over's state holds thirteen players)
+    assert(COOP_LEDGER_PCT_MIN == 100 && COOP_LEDGER_PCT_MAX == 800);
     // the types do not meet the owner engine's
     assert((int)COOP_LEDGER_DAMAGE > (int)COOP_OWNER_OWNERS && coop_owner_type((const uint8_t *)"\1\x10", 2) == 0 && coop_ledger_type((const uint8_t *)"\1\x02", 2) == 0);
+    assert(coop_ledger_type((const uint8_t *)"\1\x15", 2) == COOP_LEDGER_SEED && coop_ledger_type((const uint8_t *)"\1\x16", 2) == 0 && coop_ledger_type((const uint8_t *)"\1\x0f", 2) == 0);
     puts("PASS ledger: the numbers are the documented ones; a SET fits one reliable event and the rest one message; the types do not meet the owner's");
 }
 
@@ -200,6 +211,45 @@ static void test_codecs(void) {
     d.n = COOP_LEDGER_DAMAGE_MAX;
     for (unsigned i = 0; i < d.n; i++) d.e[i].session = 500 + i, d.e[i].total = i;
     assert(coop_ledger_damage_pack(b, sizeof b, &d) == COOP_LEDGER_DAMAGE_HEAD + 12 * 16);
+
+    // a SEED: the totals of every player and the life's percentage
+    CoopLedgerSeedMsg sm, sq;
+    uint8_t sb[COOP_LEDGER_SEED_HEAD + 12 * COOP_LEDGER_DAMAGE_MAX + 4];
+    memset(&sm, 0, sizeof sm);
+    sm.area = AREA, sm.id = made(7, 8), sm.gen = 3, sm.pct = 300, sm.n = 3;
+    for (unsigned i = 0; i < 3; i++) sm.e[i].session = 100 + i, sm.e[i].total = 10 * (i + 1);
+    n = coop_ledger_seed_msg_pack(sb, sizeof sb, &sm);
+    assert(n == COOP_LEDGER_SEED_HEAD + 36 && coop_ledger_type(sb, n) == COOP_LEDGER_SEED);
+    assert(coop_ledger_seed_msg_parse(sb, n, &sq) && sq.gen == 3 && sq.pct == 300 && sq.n == 3 && sq.id.session == 7 && sq.e[2].total == 30 && sq.e[1].session == 101);
+    assert(!coop_ledger_damage_parse(sb, n, &dq));                                                   // (not a DAMAGE: another type)
+    for (size_t i = 0; i < n; i++) assert(!coop_ledger_seed_msg_parse(sb, i, &sq));
+    sb[n] = 0;
+    assert(!coop_ledger_seed_msg_parse(sb, n + 1, &sq));
+    for (size_t at = 0; at < n; at++)
+        for (int bit = 0; bit < 8; bit++) {
+            uint8_t c[sizeof sb], e[sizeof sb];
+            memcpy(c, sb, n), c[at] ^= (uint8_t)(1u << bit);
+            if (coop_ledger_seed_msg_parse(c, n, &sq)) assert(coop_ledger_seed_msg_pack(e, sizeof e, &sq) == n && !memcmp(c, e, n));
+        }
+    CoopLedgerSeedMsg sbad = sm;
+    sbad.n = 0; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.n = COOP_LEDGER_DAMAGE_MAX + 1; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.gen = 0; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.gen = COOP_LEDGER_GEN_MAX + 1; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.pct = 99; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.pct = 0; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.pct = 801; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.pct = 100; assert(coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.pct = 800; assert(coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.e[1].session = sbad.e[0].session; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));   // a session twice
+    sbad = sm, sbad.e[1].session = 0; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.e[1].total = COOP_LEDGER_TOTAL_MAX + 1; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.area = 0; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    sbad = sm, sbad.id.key = 0; assert(!coop_ledger_seed_msg_pack(sb, sizeof sb, &sbad));
+    assert(!coop_ledger_seed_msg_pack(sb, COOP_LEDGER_SEED_HEAD + 35, &sm));
+    sm.n = COOP_LEDGER_DAMAGE_MAX;
+    for (unsigned i = 0; i < sm.n; i++) sm.e[i].session = 500 + i, sm.e[i].total = i;
+    assert(coop_ledger_seed_msg_pack(sb, sizeof sb, &sm) == COOP_LEDGER_SEED_HEAD + 12 * 16);
 
     CoopLedgerDeltaMsg m, mq;
     uint8_t db[COOP_LEDGER_DELTA_HEAD + 20 * COOP_LEDGER_DAMAGE_MAX + 4];
@@ -353,9 +403,14 @@ static void test_damage_sources_and_caps(void) {
     n = coop_ledger_damage_pack(b, sizeof b, &m);
     assert(coop_ledger_receive(&P[1].l, 2, b, n, T) == COOP_LEDGER_REFUSED);
     // the other way in: a hand-over state from the owner carries every player's total, merged by the highest, not by the sender's session
-    assert(coop_ledger_seed_take(&P[1].l, b, n, T) == 1 && coop_ledger_player_total(&P[1].l, E1, SESS[2]) == 9);   // member 3 had 9: 5 does not lower it; member 2's 9 is new
+    uint8_t sd[COOP_LEDGER_SEED_HEAD + 24];
+    const size_t sn2 = seed_of(sd, sizeof sd, &m, 140);
+    assert(coop_ledger_receive(&P[1].l, 2, sd, sn2, T) == COOP_LEDGER_REFUSED);                         // a SEED is not a message of a player: only the layer takes it, from an owner
+    unsigned pct_out = 7;
+    assert(coop_ledger_seed_take(&P[1].l, sd, sn2, &pct_out, T) == 1 && pct_out == 140 && coop_ledger_player_total(&P[1].l, E1, SESS[2]) == 9);   // member 3 had 9: 5 does not lower it; member 2's 9 is new
     assert(coop_ledger_total(&P[1].l, E1) == 18);
-    assert(coop_ledger_seed_take(&P[1].l, b, 5, T) == -1 && coop_ledger_seed_take(&P[1].l, b, n, T) == 0);
+    assert(coop_ledger_seed_take(&P[1].l, sd, 5, &pct_out, T) == -1 && pct_out == 0 && coop_ledger_seed_take(&P[1].l, sd, sn2, NULL, T) == 0);   // (not exact: nothing, no percentage; again: nothing rose)
+    assert(coop_ledger_seed_take(&P[1].l, b, n, &pct_out, T) == -1);                                      // a DAMAGE message is no seed
     // senders that are not members, not accepted, or this game itself
     assert(coop_ledger_receive(&P[1].l, 1, b, n, T) == COOP_LEDGER_REFUSED && coop_ledger_receive(&P[1].l, 0, b, n, T) == COOP_LEDGER_REFUSED);
     assert(coop_ledger_receive(&P[1].l, 9, b, n, T) == COOP_LEDGER_REFUSED);
@@ -469,8 +524,8 @@ static void test_generations(void) {
     step(30);
     step(200);
     assert(coop_ledger_gen(&P[2].l, E1) == 2 && coop_ledger_total(&P[2].l, E1) == 0 && P[1].l.stats.obsolete >= 1);
-    uint8_t seed[COOP_LEDGER_DAMAGE_HEAD + 12 * 16];
-    assert(coop_ledger_seed_pack(&P[2].l, E1, seed, sizeof seed) == 0);                               // nothing to hand over for a life with no hits
+    uint8_t seed[COOP_LEDGER_SEED_HEAD + 12 * 16];
+    assert(coop_ledger_seed_pack(&P[2].l, E1, 100, seed, sizeof seed) == 0);                               // nothing to hand over for a life with no hits
     assert(coop_ledger_hit(&P[2].l, E1, 2, T) == 2);
     step(200);
     assert(coop_ledger_total(&P[1].l, E1) == 2 && coop_ledger_gen(&P[1].l, E1) == 2);
@@ -808,23 +863,25 @@ static void test_handover_does_not_heal(void) {
     // the new owner's last sample of the enemy shows 8 of 10 life, from before both hits: with no totals it would be healed from 5 to 8
     const uint32_t sample = 8;
     assert(coop_ledger_total(&P[3].l, E1) == 0 && coop_ledger_life_cap(&P[3].l, E1, 10) == 10);
-    uint8_t seed[COOP_LEDGER_DAMAGE_HEAD + 12 * 16];
-    const size_t sn = coop_ledger_seed_pack(&P[1].l, E1, seed, sizeof seed);
-    assert(sn == COOP_LEDGER_DAMAGE_HEAD + 24);
-    assert(coop_ledger_seed_take(&P[3].l, seed, sn, T) == 2);
+    uint8_t seed[COOP_LEDGER_SEED_HEAD + 12 * 16];
+    assert(coop_ledger_seed_pack(&P[1].l, E1, 99, seed, sizeof seed) == 0 && coop_ledger_seed_pack(&P[1].l, E1, 801, seed, sizeof seed) == 0);   // a percentage out of range is no seed
+    const size_t sn = coop_ledger_seed_pack(&P[1].l, E1, 260, seed, sizeof seed);
+    assert(sn == COOP_LEDGER_SEED_HEAD + 24);
+    unsigned pct_out = 0;
+    assert(coop_ledger_seed_take(&P[3].l, seed, sn, &pct_out, T) == 2 && pct_out == 260);
     const uint32_t cap = coop_ledger_life_cap(&P[3].l, E1, 10), life = sample < cap ? sample : cap;
     assert(cap == 5 && life == 5 && coop_ledger_player_total(&P[3].l, E1, SESS[1]) == 2 && coop_ledger_player_total(&P[3].l, E1, SESS[2]) == 3);
     // an older state (the totals of an earlier moment), taken after, lowers nothing
     CoopLedgerDamageMsg old;
-    uint8_t ob[COOP_LEDGER_DAMAGE_HEAD + 24];
+    uint8_t ob[COOP_LEDGER_SEED_HEAD + 24];
     memset(&old, 0, sizeof old);
     old.area = AREA, old.id = E1, old.gen = 1, old.n = 2, old.e[0].session = SESS[1], old.e[0].total = 1, old.e[1].session = SESS[2], old.e[1].total = 1;
-    assert(coop_ledger_seed_take(&P[3].l, ob, coop_ledger_damage_pack(ob, sizeof ob, &old), T) == 0 && coop_ledger_total(&P[3].l, E1) == 5);
+    assert(coop_ledger_seed_take(&P[3].l, ob, seed_of(ob, sizeof ob, &old, 100), NULL, T) == 0 && coop_ledger_total(&P[3].l, E1) == 5);
     // the new owner is hit again: the cap goes down with it
     assert(coop_ledger_hit(&P[3].l, E1, 2, T) == 2 && coop_ledger_life_cap(&P[3].l, E1, 10) == 3);
     // and a state for a life that already ended is no state at all
-    assert(coop_ledger_kill(&P[3].l, E1, 1, T) == 1 && coop_ledger_seed_pack(&P[3].l, E1, seed, sizeof seed) == 0);
-    assert(coop_ledger_seed_take(&P[3].l, seed, 5, T) == -1 && coop_ledger_seed_take(&P[3].l, ob, coop_ledger_damage_pack(ob, sizeof ob, &old), T) == 0);
+    assert(coop_ledger_kill(&P[3].l, E1, 1, T) == 1 && coop_ledger_seed_pack(&P[3].l, E1, 100, seed, sizeof seed) == 0);
+    assert(coop_ledger_seed_take(&P[3].l, seed, 5, NULL, T) == -1 && coop_ledger_seed_take(&P[3].l, ob, seed_of(ob, sizeof ob, &old, 100), NULL, T) == 0);
     puts("PASS ledger: a hand-over cannot heal: the old owner's totals travel in the state and cap the new owner's life at max_life - sum");
 }
 
@@ -892,11 +949,27 @@ static void test_random(void) {
            cover.obsolete, cover.ahead, cover.synced, cover.asked, cover.raised, cover.set_new, cover.delta_new);
 }
 
+// a SEED is the layer's message, never a player's: the ledger refuses it whatever it is told and wherever it is, even in no area (where a player's message is only ignored)
+static void test_seed_refused(void) {
+    world(2);
+    CoopLedgerDamageMsg m;
+    uint8_t sd[COOP_LEDGER_SEED_HEAD + 12];
+    memset(&m, 0, sizeof m);
+    m.area = AREA, m.id = E1, m.gen = 1, m.n = 1, m.e[0].session = SESS[2], m.e[0].total = 9;
+    const size_t n = seed_of(sd, sizeof sd, &m, 140);
+    const uint32_t refused = P[1].l.stats.refused;
+    assert(n && coop_ledger_receive(&P[1].l, 2, sd, n, T) == COOP_LEDGER_REFUSED && P[1].l.stats.refused == refused + 1);
+    coop_ledger_area(&P[1].l, 0, T);
+    assert(coop_ledger_receive(&P[1].l, 2, sd, n, T) == COOP_LEDGER_REFUSED && P[1].l.stats.refused == refused + 2 && coop_ledger_total(&P[1].l, E1) == 0);
+    puts("PASS ledger: a SEED is refused by the ledger's receive, in an area or in none");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_numbers();
     test_codecs();
     test_set_head();
+    test_seed_refused();
     test_damage_merge();
     test_damage_sources_and_caps();
     test_damage_send();

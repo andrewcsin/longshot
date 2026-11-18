@@ -115,6 +115,7 @@ typedef struct {
 typedef struct {
     uint32_t pushed, lost, taken, refused, waited, expired, limited, breaks_sent, breaks_known, breaks_applied, own_full;
     uint32_t enemy_hits, kills_sent, kills_refused, kills_unproven, handovers_given, handovers_taken, asks_declined, asks_lost;
+    uint32_t seeds_sent, seeds_taken, seeds_unproven;   /* the owner's totals and percentage told to a member that lists the enemy: sent, taken, refused (not from the owner) */
 } CoopWorldStats;
 
 typedef struct { uint8_t event, from; uint16_t n; uint64_t session, at_ms; uint8_t bytes[COOP_WORLD_SLOT_BYTES]; } CoopWorldSlot;
@@ -125,8 +126,9 @@ typedef struct { uint64_t area; CoopObjectId id; uint32_t gen; uint8_t kill; } C
 /* an enemy this game lists: the capacity it was listed with (game life points times COOP_WORLD_LIFE_UNIT), the life (generation) it is of, the life
    percentage that life started with, and the facts a life keeps while this game's listing does not: gone (the walk unlisted it: a started or dead life is
    remembered, any other is freed), forgot (the owner engine was told the life is over). boss: its class is the first listing's (COOP_OBJ_BOSS); ready: a boss's
-   latched readiness; flags: what the last walk said; carry: a boss's remainder of the scaled damage of this game's own hits (see coop_world_scaled_damage_carry) */
-typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint16_t carry; uint8_t used, started, gone, forgot, boss, ready, flags; } CoopWorldEnemy;
+   latched readiness; flags: what the last walk said; carry: a boss's remainder of the scaled damage of this game's own hits (see coop_world_scaled_damage_carry);
+   seeded: bit m when this game, as owner, has told member m the life's totals and percentage (coop_ledger_seed_pack) since m listed it */
+typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint16_t carry, seeded; uint8_t used, started, gone, forgot, boss, ready, flags; } CoopWorldEnemy;
 typedef struct { CoopObjectId id; int member; } CoopWorldAsk;
 /* the owner engine's list counter (PRESENT) and the member id and session it belongs to, as they were when a running engine was dropped (a wait, a stop): the engine made again
    for the same member in the same session goes on from `last`, so the peers take its lists at once (coop_owner_resume) */

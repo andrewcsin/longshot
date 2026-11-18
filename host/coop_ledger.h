@@ -57,9 +57,10 @@ enum {
 enum { COOP_LEDGER_BREAK = 1, COOP_LEDGER_KILL = 2 };   /* the two sets; a mask of both is 3 */
 
 /* message types (the owner engine's are 1..7; the version byte and the type byte come first in every message) */
-enum { COOP_LEDGER_DAMAGE = 16, COOP_LEDGER_DELTA = 17, COOP_LEDGER_SET_ASK = 18, COOP_LEDGER_SET = 19, COOP_LEDGER_MADE_ASK = 20 };
+enum { COOP_LEDGER_DAMAGE = 16, COOP_LEDGER_DELTA = 17, COOP_LEDGER_SET_ASK = 18, COOP_LEDGER_SET = 19, COOP_LEDGER_MADE_ASK = 20, COOP_LEDGER_SEED = 21 };
 enum { COOP_LEDGER_DAMAGE_HEAD = 31, COOP_LEDGER_DELTA_HEAD = 12, COOP_LEDGER_SET_ASK_BYTES = 24, COOP_LEDGER_SET_HEAD = 14,
-       COOP_LEDGER_MADE_ASK_HEAD = 11 };
+       COOP_LEDGER_MADE_ASK_HEAD = 11, COOP_LEDGER_SEED_HEAD = 33 };
+enum { COOP_LEDGER_PCT_MIN = 100, COOP_LEDGER_PCT_MAX = 800 };   /* a life's percentage on the wire: 100% is its own life, an enemy's is at most 400% and a boss's 800% (coop_world.h) */
 
 /* u8 version, u8 type, u64 area, id, u32 generation (1..COOP_LEDGER_GEN_MAX), u8 n (1..16), n x (u64 session, u32 total). No session twice. */
 typedef struct {
@@ -71,6 +72,20 @@ typedef struct {
 } CoopLedgerDamageMsg;
 size_t coop_ledger_damage_pack(uint8_t *out, size_t cap, const CoopLedgerDamageMsg *m);   /* 0 when it does not fit or is not valid */
 int coop_ledger_damage_parse(const uint8_t *bytes, size_t n, CoopLedgerDamageMsg *out);
+
+/* u8 version, u8 type, u64 area, id, u32 generation (1..COOP_LEDGER_GEN_MAX), u16 pct (COOP_LEDGER_PCT_MIN..COOP_LEDGER_PCT_MAX), u8 n (1..16), n x (u64 session, u32 total).
+   No session twice. What the owner of an enemy tells a game that lists it and may not have it (a newcomer to the enemy; a hand-over's state is the same bytes):
+   every player's total of the life, which a DAMAGE message does not carry (it takes a player's total from that player alone), and the life's percentage. */
+typedef struct {
+    uint64_t area;
+    CoopObjectId id;
+    uint32_t gen;
+    uint16_t pct;
+    uint8_t n;
+    struct { uint64_t session; uint32_t total; } e[COOP_LEDGER_DAMAGE_MAX];
+} CoopLedgerSeedMsg;
+size_t coop_ledger_seed_msg_pack(uint8_t *out, size_t cap, const CoopLedgerSeedMsg *m);   /* 0 when it does not fit or is not valid */
+int coop_ledger_seed_msg_parse(const uint8_t *bytes, size_t n, CoopLedgerSeedMsg *out);
 
 /* u8 version, u8 type, u64 area, u8 kind (COOP_LEDGER_BREAK or _KILL), u8 n (1..16), n x (id, u32 value). A break's value is 1, a kill's the
    generation that died. */
@@ -187,16 +202,18 @@ uint32_t coop_ledger_hit(CoopLedger *l, CoopObjectId id, uint32_t amount, uint64
 uint32_t coop_ledger_total(const CoopLedger *l, CoopObjectId id);                     /* every player's total, summed (saturating) */
 uint32_t coop_ledger_player_total(const CoopLedger *l, CoopObjectId id, uint64_t session);
 uint32_t coop_ledger_life_cap(const CoopLedger *l, CoopObjectId id, uint32_t max_life);   /* max_life minus the sum, not below 0: the most life it may have */
-/* What a hand-over carries: every player's total for the enemy, as a DAMAGE message (up to 16 players). 0 when there is none. */
-size_t coop_ledger_seed_pack(const CoopLedger *l, CoopObjectId id, uint8_t *out, size_t cap);
-/* The same taken from a current owner's hand-over state (the layer has checked the sender owns the enemy): entries of any session, each only
-   merged by the highest. Returns how many totals rose, -1 when the message is not exact. */
-int coop_ledger_seed_take(CoopLedger *l, const uint8_t *bytes, size_t n, uint64_t now);
+/* What a hand-over and a newcomer's seed carry: every player's total for the enemy's current life and the life's percentage (`pct`, COOP_LEDGER_PCT_MIN..MAX), as a
+   SEED message (up to 16 players). 0 when there is none: no totals, or a percentage out of range. */
+size_t coop_ledger_seed_pack(const CoopLedger *l, CoopObjectId id, unsigned pct, uint8_t *out, size_t cap);
+/* The same taken from a current owner (the layer has checked the sender owns the enemy): entries of any session, each only merged by the highest. Returns how many
+   totals rose, -1 when the message is not exact. *pct_out (may be NULL) gets the percentage the owner says when the message is exact (0 when it is not). The ledger
+   does not keep the percentage: the layer fixes the life's with it. */
+int coop_ledger_seed_take(CoopLedger *l, const uint8_t *bytes, size_t n, unsigned *pct_out, uint64_t now);
 
 /* ---- messages and time */
 enum { COOP_LEDGER_APPLIED = 1, COOP_LEDGER_IGNORED = 0, COOP_LEDGER_REFUSED = -1 };
-/* A DAMAGE, DELTA, SET_ASK, SET or MADE_ASK from member `from` (the session's sender after its checks). MADE_ASK is read by
-   coop_made_ask_parse in the layer, not here: the ledger has no made objects to resend. */
+/* A DAMAGE, DELTA, SET_ASK or SET from member `from` (the session's sender after its checks). MADE_ASK is read by coop_made_ask_parse in the layer, not here: the
+   ledger has no made objects to resend; a SEED is read by the layer too (only a current owner's is taken, coop_ledger_seed_take) and is refused here. */
 int coop_ledger_receive(CoopLedger *l, int from, const uint8_t *bytes, size_t n, uint64_t now);
 /* Timers: changed totals are sent, a newcomer's ask goes out and is repeated. area_members: bit per accepted member in this game's area
    (coop_owner_area_members); lead: the member that leads it (coop_owner_area_lead excluding this game), 0 for none. */

@@ -266,6 +266,7 @@ static void roundtrip(const uint8_t *b, size_t n) {
     CoopOwnerState s;
     CoopOwnerOwners w;
     CoopLedgerDamageMsg d;
+    CoopLedgerSeedMsg sd;
     CoopLedgerDeltaMsg e;
     CoopLedgerSetAsk a;
     CoopLedgerSetHead h;
@@ -275,6 +276,7 @@ static void roundtrip(const uint8_t *b, size_t n) {
     if (coop_owner_state_parse(b, n, &s)) FZ_REQUIRE(coop_owner_state_pack(out, sizeof out, &s) == n && !memcmp(out, b, n), "STATE round trip");
     if (coop_owner_owners_parse(b, n, &w)) FZ_REQUIRE(coop_owner_owners_pack(out, sizeof out, &w) == n && !memcmp(out, b, n), "OWNERS round trip");
     if (coop_ledger_damage_parse(b, n, &d)) FZ_REQUIRE(coop_ledger_damage_pack(out, sizeof out, &d) == n && !memcmp(out, b, n), "DAMAGE round trip");
+    if (coop_ledger_seed_msg_parse(b, n, &sd)) FZ_REQUIRE(coop_ledger_seed_msg_pack(out, sizeof out, &sd) == n && !memcmp(out, b, n), "SEED round trip");
     if (coop_ledger_delta_parse(b, n, &e)) FZ_REQUIRE(coop_ledger_delta_pack(out, sizeof out, &e) == n && !memcmp(out, b, n), "DELTA round trip");
     if (coop_ledger_set_ask_parse(b, n, &a)) FZ_REQUIRE(coop_ledger_set_ask_pack(out, sizeof out, &a) == n && !memcmp(out, b, n), "SET_ASK round trip");
     if (coop_made_ask_parse(b, n, &k)) FZ_REQUIRE(coop_made_ask_pack(out, sizeof out, &k) == n && !memcmp(out, b, n), "MADE_ASK round trip");
@@ -375,12 +377,12 @@ static void ledger_op(FzIn *f) {
     case 2: coop_ledger_kill(&n->l, idof(key), coop_ledger_gen(&n->l, idof(key)), T); break;
     case 3: coop_ledger_cap(&n->l, idof(key), 1 + fz_u8(f), T), seen_total[self][key][0] = seen_total[self][key][1] = 0; break;   // (a lower cap clamps the totals)
     case 4: {   // this game's own pack taken by another: its totals merge by the highest
-        uint8_t b[COOP_LEDGER_DAMAGE_HEAD + 12 * COOP_LEDGER_PLAYERS];
-        const size_t len = coop_ledger_seed_pack(&n->l, idof(key), b, sizeof b);
+        uint8_t b[COOP_LEDGER_SEED_HEAD + 12 * COOP_LEDGER_PLAYERS];
+        const size_t len = coop_ledger_seed_pack(&n->l, idof(key), COOP_LEDGER_PCT_MIN + fz_u8(f) % 8 * 100, b, sizeof b);
         if (len) {
             roundtrip(b, len);
             Node *to = &nodes[1 + fz_u8(f) % (unsigned)nodes_n];
-            FZ_REQUIRE(coop_ledger_seed_take(&to->l, b, len, T) >= -1, "seed take");
+            FZ_REQUIRE(coop_ledger_seed_take(&to->l, b, len, NULL, T) >= -1, "seed take");
         }
         break;
     }

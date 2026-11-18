@@ -613,6 +613,52 @@ static Run *append_runs(Run *runs, size_t nruns, Run *more, size_t nmore) {
     return out;
 }
 
+/* dynamic group boxes (prompts/<face>/groups.bin, "HPGR"): each group lists its member Switch buttons and pad inputs;
+   the browser makes the mask of members currently bound to their group input and writes that subset's runs. A subset of
+   fewer than two members has no box run: the individual lines in guide.bin stay. */
+static uint8_t *groups_bin(const char *dir, int face, long *n) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%sprompts/%s/groups.bin", dir, faces[texture_face(face)]);
+    return read_all(path, "HPGR", n);
+}
+
+static Run *groups_runs(const uint8_t *g, long gn, const int *bind, size_t *nsel) {
+    *nsel = 0;
+    if (!g || gn < 8) return NULL;
+    const uint32_t groups = rd32le(g + 4);
+    size_t at = 8;
+    Run *sel = NULL;
+    size_t cap = 0;
+    for (uint32_t gi = 0; gi < groups && at + 1 <= (size_t)gn; gi++) {
+        const int n = g[at++];
+        unsigned mask = 0;
+        for (int k = 0; k < n && at + 2 <= (size_t)gn; k++) {
+            const int sw = g[at++], pad = g[at++];
+            if (sw < HOS_SW_N && bind[sw] == pad) mask |= 1u << k;
+        }
+        if (at + 4 > (size_t)gn) break;
+        const uint32_t entries = rd32le(g + at);
+        at += 4;
+        for (uint32_t e = 0; e < entries && at + 8 <= (size_t)gn; e++) {
+            const unsigned m = g[at];
+            const uint32_t nr = rd32le(g + at + 4);
+            at += 8;
+            for (uint32_t r = 0; r < nr && at + 8 <= (size_t)gn; r++) {
+                const uint32_t off = rd32le(g + at), len = rd32le(g + at + 4);
+                at += 8;
+                const uint8_t *data = g + at;
+                if (len > (size_t)gn - at) return sel;
+                at += len;   /* (skip this run's bytes, selected or not) */
+                if (m != mask || !len) continue;   /* off is into Common.bntx, not into this file */
+                if (*nsel == cap) sel = (Run *)realloc(sel, (cap = cap ? cap * 2 : 32) * sizeof *sel);
+                if (!sel) { *nsel = 0; return NULL; }
+                sel[(*nsel)++] = (Run){off, len, 0, data};
+            }
+        }
+    }
+    return sel;
+}
+
 static void live_textures_start(const char *bntx, const Run *runs, size_t nruns);
 static void part_served(int p, int face, const int *bind);
 enum { PART_TEXTURES, PART_LAYOUTS, PART_FONT, PARTS };
@@ -632,14 +678,23 @@ static int build_textures(char *out, size_t cap) {
     Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), &nruns);
     long gn;
     uint8_t *g = guide_bin(dir, face, &gn);
+    const int *use = texture_bind(face, bind, own);
     if (g) {
         h = fnv(h, g, (size_t)gn);
-        const int *use = texture_bind(face, bind, own);
         size_t ng;
         runs = append_runs(runs, nruns, texture_runs(g, gn, use, &ng), ng);
         nruns += ng;
-        free(g);
     }
+    long cn;
+    uint8_t *boxes = groups_bin(dir, face, &cn);
+    if (boxes) {
+        h = fnv(h, boxes, (size_t)cn);
+        size_t nc;
+        runs = append_runs(runs, nruns, groups_runs(boxes, cn, use, &nc), nc);
+        nruns += nc;
+    }
+    free(g);
+    free(boxes);
     snprintf(path, sizeof path, "%sprompts/Common.bntx", dir);
     live_textures_start(path, runs, nruns);   /* (before write_patched sorts them: the ranges only) */
     char keypath[MAX_PATH], made[MAX_PATH];
@@ -759,9 +814,10 @@ static struct {
     uint8_t want[SAMPLES][SAMPLE_LEN];
     uint8_t *bins[HOS_PROMPT_N];          /* each face's textures.bin, read when first chosen (the runs point into it) */
     uint8_t *guides[HOS_PROMPT_N];        /* each face's guide.bin: the System page's per-binding lines */
+    uint8_t *groups[HOS_PROMPT_N];        /* each face's groups.bin: dynamic group boxes */
     uint32_t (*served)[2];                /* the runs of the file as served (offset, length): a pool made again holds them */
     size_t nserved;
-    long nbins[HOS_PROMPT_N], nguides[HOS_PROMPT_N];
+    long nbins[HOS_PROMPT_N], nguides[HOS_PROMPT_N], ngroups[HOS_PROMPT_N];
 } tex;
 
 /* what the game is to show now (the start's, then each change's): the face and the controls; and what each part it loaded
@@ -894,6 +950,13 @@ static int live_textures(const char *dir, int face, const int *bind) {
         size_t ng;
         runs = append_runs(runs, nruns, texture_runs(g, tex.nguides[texture_face(face)], use, &ng), ng);
         nruns += ng;
+    }
+    int tf = texture_face(face);
+    if (!tex.groups[tf]) tex.groups[tf] = groups_bin(dir, tf, &tex.ngroups[tf]);
+    if (tex.groups[tf]) {
+        size_t nc;
+        runs = append_runs(runs, nruns, groups_runs(tex.groups[tf], tex.ngroups[tf], use, &nc), nc);
+        nruns += nc;
     }
     const size_t outside = put_runs(&tex.l, runs, nruns, &written, &put_back);
     free(runs);

@@ -570,11 +570,17 @@ def guide_at(part):
     return part[0] * GUIDE_SCALE + GUIDE_AT[0], part[1] * GUIDE_SCALE + GUIDE_AT[1], part[2] * GUIDE_SCALE
 
 
+def guide_box_at(where, pads):
+    """a frame round any number of parts: centre and corners' distance (the lines' pixels)"""
+    pts = [guide_at(where[p]) for p in pads]
+    cx = sum(p[0] for p in pts) / len(pts)
+    cy = sum(p[1] for p in pts) / len(pts)
+    return cx, cy, max(max(abs(x - cx), abs(y - cy)) + r for x, y, r in pts) + 8
+
+
 def guide_frame_at(where, group):
     """a group's frame: its centre and its corners' distance from it (the lines' pixels)"""
-    pts = [guide_at(where[p]) for p in group]
-    cx, cy = sum(p[0] for p in pts) / 4, sum(p[1] for p in pts) / 4
-    return cx, cy, max(max(abs(x - cx), abs(y - cy)) + r for x, y, r in pts) + 8   # (from the centre to a corner, as the game's)
+    return guide_box_at(where, group)
 
 
 _WIDENED = {}   # (guide_route's last widened stays: {id: (the image, its 9x9 max as an array)}, the image held so its id stays its own)
@@ -724,11 +730,11 @@ def guide_line(size, bar, row, where, pad, stays):
     return guide_draw(size, way, True)
 
 
-def guide_frame(size, bar, row, where, group, stays):
-    """a group's frame (L, size; a square on its corner, rounded, round its parts) and its line from a bar's row"""
+def guide_box(size, bar, row, where, pads, stays):
+    """a frame round any subset of parts and its line from a bar's row (L, size; rounded diamond on the frame's corner)"""
     import math
     from PIL import Image, ImageChops, ImageDraw
-    cx, cy, e = guide_frame_at(where, group)
+    cx, cy, e = guide_box_at(where, pads)
     ss, round_ = 4, 0.36 * e
     a = (e + (math.sqrt(2) - 1) * round_) / math.sqrt(2)
     n = int(2 * a * ss) + 8
@@ -738,9 +744,14 @@ def guide_frame(size, bar, row, where, group, stays):
     sq = sq.resize((sq.width // ss, sq.height // ss), Image.LANCZOS)
     im = Image.new("L", size, 0)
     im.paste(sq, (round(cx - sq.width / 2), round(cy - sq.height / 2)))
-    way = guide_route(size, bar, row, where, group[0], stays, (cx, cy, e - 3)) or \
+    way = guide_route(size, bar, row, where, pads[0], stays, (cx, cy, e - 3)) or \
         [(BARS[0] if bar == 0 else BARS[1], row + 3), (cx + e - 3 if bar else cx - e + 3, row + 3)]
     return ImageChops.lighter(im, guide_draw(size, way, False))
+
+
+def guide_frame(size, bar, row, where, group, stays):
+    """a group's frame and its line from a bar's row"""
+    return guide_box(size, bar, row, where, group, stays)
 
 
 def game_line(im, bar, row):
@@ -910,6 +921,77 @@ def write_guide(path, entries):
             f.write(struct.pack("<BBHI", sw, pad, 0, len(rs)))
             for off, data in rs:
                 f.write(struct.pack("<II", off, len(data)) + bytes(data))
+
+
+# dynamic groups: when two or more members of a physical group are bound to their group inputs, one box round them
+# replaces their individual leader lines. `members` are pad inputs in `parts()`, `sws` the Switch buttons whose bindings
+# the browser watches, and `blank` the other label rows whose lines the box replaces (texture, row).
+GUIDE_DYNAMIC_GROUPS = (
+    dict(name="dpad", members=("left", "up", "right", "down"), sws=("left", "up", "right", "down"), tx=3, bar=0, row=1016,
+         blank=()),
+    dict(name="face", members=("east", "south", "north", "west"), sws=("a", "b", "x", "y"), tx=0, bar=1, row=713,
+         blank=()),
+    dict(name="shoulder-l", members=("lshoulder", "ltrigger"), sws=("l", "zl"), tx=4, bar=0, row=446, blank=((0, 333),)),
+    dict(name="shoulder-r", members=("rshoulder", "rtrigger"), sws=("r", "zr"), tx=4, bar=1, row=446, blank=((2, 333),)),
+)
+
+
+def write_groups(path, groups, entries):
+    """HPGR: u32 groups; each: u8 member count, pairs (u8 Switch button, u8 pad input), u32 entries; each entry:
+    u8 member mask, u8 0, u16 0, u32 runs, then (u32 offset, u32 length, bytes). The browser computes the mask from
+    its current bindings and writes that entry's runs; a missing entry leaves the individual lines alone."""
+    with open(path, "wb") as f:
+        f.write(b"HPGR" + struct.pack("<I", len(groups)))
+        for gi, group in enumerate(groups):
+            f.write(bytes([len(group["sws"])]))
+            for sw, pad in zip(group["sws"], group["members"]):
+                f.write(bytes([SW[sw], PADS.index(pad)]))
+            es = [e for e in entries if e[0] == gi]
+            f.write(struct.pack("<I", len(es)))
+            for _gi, mask, rs in es:
+                f.write(struct.pack("<BBHI", mask, 0, 0, len(rs)))
+                for off, data in rs:
+                    f.write(struct.pack("<II", off, len(data)) + bytes(data))
+
+
+def group_entries(b, tex, face, page="system"):
+    """(group index, member mask, runs) for every subset of two or more members of each dynamic group. The runs first
+    blank the individual lines of those members, then write the box; for shoulders they also blank the second label's
+    line in the other guide texture."""
+    from PIL import Image, ImageChops, ImageDraw
+    if face == "switch" or page != "system" or not parts(face):
+        return []
+    game = [decode(b, tex[n]) for n in GUIDES]
+    where, size = parts(face), game[0].size
+    avoid = Image.new("L", size, 0)
+    for im in game:
+        for x in BARS:
+            ImageDraw.Draw(avoid).rectangle((x - 1, 250, x + 1, 1400), fill=255)
+    entries = []
+    for gi, group in enumerate(GUIDE_DYNAMIC_GROUPS):
+        members, tx = group["members"], group["tx"]
+        if not all(p in where for p in members) or any(sw not in SW for sw in group["sws"]):
+            continue
+        n = len(members)
+        for mask in range(1, 1 << n):
+            if bin(mask).count("1") < 2:
+                continue
+            pads = [pads_i for i, pads_i in enumerate(members) if mask >> i & 1]
+            box = guide_box(size, group["bar"], group["row"], where, pads, avoid)
+            if not box.getbbox():
+                continue
+            blank = Image.new("L", size, 0)
+            for pad in pads:
+                blank = ImageChops.lighter(blank, guide_line(size, group["bar"], group["row"], where, pad, avoid))
+            rs = list(runs(tex[GUIDES[tx]], Image.new("L", size, 0), mask=blank))
+            rs += runs(tex[GUIDES[tx]], ImageChops.lighter(avoid, box), mask=box)
+            for btx, brow in group["blank"]:
+                m = Image.new("L", size, 0)
+                ImageDraw.Draw(m).rectangle((BARS[0] + 2, brow - 16, BARS[1] - 2, brow + 16), fill=255)
+                rs += runs(tex[GUIDES[btx]], Image.new("L", size, 0), mask=m)
+            entries.append((gi, mask, rs))
+            avoid = ImageChops.lighter(avoid, box)
+    return entries
 
 
 # a page's layout variant: the panes to move off screen and the panes to place in the new layout (layout units). No game text
@@ -1547,12 +1629,13 @@ def face_jobs(faces):
 
 def draw_face(job):
     """(a worker of generate) one face's textures.bin and guide.bin, from the Common.bntx at bntx_path"""
-    bntx_path, face, otf, out, guide = job
+    bntx_path, face, otf, out, guide, groups = job
     with open(bntx_path, "rb") as f:
         textures = f.read()
     tex = bntx_textures(textures)
     write_textures(out, face_textures(textures, tex, face_layers(textures, tex, face, otf)))
     write_guide(guide, guide_page_lines(textures, tex, face))
+    write_groups(groups, GUIDE_DYNAMIC_GROUPS, group_entries(textures, tex, face))
     return face
 
 
@@ -1605,13 +1688,15 @@ def generate(a):
         bntx = os.path.join(a.out, "Common.bntx")
         with concurrent.futures.ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("spawn")) as pool:
             for face in pool.map(draw_face, [(bntx, face, otf, os.path.join(a.out, face, "textures.bin"),
-                                              os.path.join(a.out, face, "guide.bin")) for face in drawn]):
+                                              os.path.join(a.out, face, "guide.bin"),
+                                              os.path.join(a.out, face, "groups.bin")) for face in drawn]):
                 print(f"prompts: {face}", file=sys.stderr)
     else:
         for face in drawn:
             layers = face_layers(textures, tex, face, otf)
             write_textures(os.path.join(a.out, face, "textures.bin"), face_textures(textures, tex, layers))
             write_guide(os.path.join(a.out, face, "guide.bin"), guide_page_lines(textures, tex, face))
+            write_groups(os.path.join(a.out, face, "groups.bin"), GUIDE_DYNAMIC_GROUPS, group_entries(textures, tex, face))
             if a.dump:
                 dump(a.dump, face, textures, tex, layers)
             print(f"prompts: {face}", file=sys.stderr)

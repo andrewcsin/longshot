@@ -462,16 +462,15 @@ void read_ctl(State& k) {
     if (k.ctl_last == std::string(text, n)) return;
     k.ctl_last.assign(text, n);
     bool ours = false;
-    static const char* const gaps = " 
-	";
-    std::string all, taken;   // (every word of the file, and the ones the buffer way took: a word nobody takes is no word of this file's other readers' either, which this line lets the reader see)
+    static const char* const gaps = " \r\n\t";
+    std::string words_all, words_taken;   // (every word of the file, and the ones the buffer way took: a word nobody takes is no word of this file's other readers' either, which this line lets the reader see)
     for (char* w = strtok(text, gaps); w; w = strtok(nullptr, gaps)) {
         const bool took = pol::live_word(k.live, w);
         ours |= took;
-        all += (all.empty() ? "" : " ") + std::string(w);
-        if (took) taken += (taken.empty() ? "" : " ") + std::string(w);
+        words_all += (words_all.empty() ? "" : " ") + std::string(w);
+        if (took) words_taken += (words_taken.empty() ? "" : " ") + std::string(w);
     }
-    logf("vk: rt refl buffer: the control file (RX_VK_RT_REFL_CTL) was read: words [%s], taken by the buffer way [%s]", all.c_str(), taken.c_str());   // (ours: every change confirmed, whatever the words)
+    logf("vk: rt refl buffer: the control file (RX_VK_RT_REFL_CTL) was read: words [%s], taken by the buffer way [%s]", words_all.c_str(), words_taken.c_str());   // (ours: every change confirmed, whatever the words)
     if (ours)
         logf("vk: rt refl buffer: switches now: virtual position %d, search %d, vector %.1f degrees, hit %d, hit lights %d (%d shadow rays; walk at most %d lights, floor %.2f, below roughness %.2f), at most %d ops, level bias %.1f", k.live.virtual_on ? 1 : 0, k.live.search,
              static_cast<double>(k.live.vector_deg), k.live.hit, k.live.hit_lights, k.live.hit_rays, k.live.hit_walk, static_cast<double>(k.live.hit_floor), static_cast<double>(k.live.hit_rough), k.live.hit_steps, static_cast<double>(k.live.hit_lod));

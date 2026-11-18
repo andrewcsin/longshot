@@ -134,6 +134,7 @@ struct Live {
     bool layer_guides = true;  // (layerguides=0|1: a surface layer of class 1 (terrain blend, decal) stores into the real guides, over the surface under it; 0: into its marker alone, as before)
     int terrain_alb = 1;       // (terrainalb=0|1|2: the harmonics' ground programs' albedo guide: 0 as the program stored it, 1 (default) its luminance with the hue of the game's own colour at the pixel, 2 its luminance alone: rt_pt_albedo.comp)
     float pixhist_x = -1.0f, pixhist_y = -1.0f;   // (pixhist=x,y[,frames]: the pixel history probe: fractions of the picture; the draws that changed that pixel's colour in the scene, in order, in the next frames (3 by default): vk_rt_path.cpp, docs/ray-tracing.md)
+    bool pix_glass = false;                       // (`glassdraw=x,y`: the pixel history's report picks the glass: see above)
     int pixhist_frames = 0;                       // (the frames asked for, consumed when the probe starts)
     float probe_x = -1.0f, probe_y = -1.0f;   // (probepixel=x,y, fractions of the picture's width and height (0 to 1): the status line says what the guides hold at that pixel, and the game's own colour there; -1 off)
     int late_probe = 0;        // (lateprobe=<frames>: the late probe logs the next frames: the draws before the fog's composite that write colour and store no guides; consumed when read)
@@ -220,6 +221,9 @@ inline bool live_word(Live& l, const char* w) {
         float xy[2];
         if (std::sscanf(v, "%f,%f", &xy[0], &xy[1]) == 2 && xy[0] >= 0.0f && xy[0] <= 1.0f && xy[1] >= 0.0f && xy[1] <= 1.0f) l.probe_x = xy[0], l.probe_y = xy[1];
         else l.probe_x = l.probe_y = -1.0f;
+    } else if ((v = value("glassdraw"))) {   // (ours: the draw pick: a pixel history of 3 frames at x,y whose report adds the geometry of the last lit draw before the fog that changed the pixel to the glass set, vk_rt_glass.h pick_draw)
+        float xy[2];
+        if (std::sscanf(v, "%f,%f", &xy[0], &xy[1]) == 2 && xy[0] >= 0.0f && xy[0] <= 1.0f && xy[1] >= 0.0f && xy[1] <= 1.0f) l.pixhist_x = xy[0], l.pixhist_y = xy[1], l.pixhist_frames = 3, l.pix_glass = true;
     } else if ((v = value("pixhist"))) {
         float xy[2];
         int frames = 3;

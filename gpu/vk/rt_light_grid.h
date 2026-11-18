@@ -342,8 +342,18 @@ public:
         const size_t before = entries_.size();
         entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.leaving && e.fade <= 0.0f; }), entries_.end());
         dirty = dirty || entries_.size() != before;
-        if (entries_.size() > p_.capacity) {   // (the capacity: the first by key stay; the others are not entered, and the log says so)
-            std::sort(entries_.begin(), entries_.end(), [](const Entry& a, const Entry& b) { return a.e.key < b.e.key; });
+        if (entries_.size() > p_.capacity) {   // (the capacity: the strongest stay; the others are not entered, and the log says so)
+            // (ours: the strongest stay, by the luminance they radiate times their area, the key breaking a tie: the first by key followed nothing, and a light entering the list moved the cut)
+            const auto strength = [](const Entry& x) {
+                float base[3];
+                base_of(x.e, base);
+                const float area = x.e.area > 0.0f ? x.e.area : 4.0f * 3.14159265f * x.e.drawn_radius * x.e.drawn_radius;
+                return (0.2126f * base[0] + 0.7152f * base[1] + 0.0722f * base[2]) * area;
+            };
+            std::sort(entries_.begin(), entries_.end(), [&](const Entry& a, const Entry& b) {
+                const float sa = strength(a), sb = strength(b);
+                return sa != sb ? sa > sb : a.e.key < b.e.key;
+            });
             over_capacity_ += static_cast<uint32_t>(entries_.size() - p_.capacity);
             entries_.resize(p_.capacity);
             dirty = true;
@@ -363,6 +373,15 @@ public:
     /// The lights' words (capacity * 20 reserved, the first count * 20 used), and a number that changes when they do
     const std::vector<uint32_t>& lights() const { return lights_; }
     uint64_t lights_version() const { return lights_version_; }
+    /// The triangles the emissive list holds for the light of this key (0: it has none there), or ~0u when the grid holds no light of that key (over its capacity, or not entered yet)
+    uint32_t emissive_triangles_of(uint64_t key) const {
+        for (size_t i = 0; i < entries_.size(); i++) {
+            if (entries_[i].e.key != key) continue;
+            const size_t rec = static_cast<size_t>(rt_emissive::kHeadWords + rt_emissive::kSlotWords) + i * rt_emissive::kLightWords;
+            return rec + 1 < emissive_.words.size() ? emissive_.words[rec + 1] : 0u;
+        }
+        return ~0u;
+    }
     /// The emissive triangles of the lights (rt_emissive.h), in the grid's light numbers, and a number that changes when the list does (the set of lights, a slot or a withheld draw: not a colour)
     const rt_emissive::Built& emissive() const { return emissive_; }
     uint64_t emissive_version() const { return emissive_version_; }

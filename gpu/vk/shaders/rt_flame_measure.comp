@@ -20,7 +20,7 @@ layout(binding = 1, FMT) uniform image2D copy;
 layout(binding = 2, std430) buffer Materials { vec4 m[]; } materials;
 layout(binding = 3, std430) buffer Sums { uint s[8]; } sums;
 layout(binding = 4, std430) buffer Result { uint r[]; } res;
-layout(push_constant) uniform Push { int mode; uint slot; uint res_at; int width; int height; } pc;
+layout(push_constant) uniform Push { int mode; uint slot; uint res_at; int width; int height; uint need; } pc;
 
 const float kChange = 1.0e-4, kScale = 256.0, kClamp = 8.0;
 const uint kMinPixels = 4u;
@@ -36,9 +36,12 @@ void main() {
         if (n >= kMinPixels) mean = vec3(float(sums.s[0]), float(sums.s[1]), float(sums.s[2])) / (kScale * float(n));
         uint n_ok = n;
         if (any(isnan(mean)) || any(isinf(mean))) mean = vec3(0.0), n_ok = 0u;
-        const bool on = n_ok >= kMinPixels && any(greaterThan(mean, vec3(0.0)));
+        // (mode 2: the frame replaces the record only when it saw the flame in full: at least pc.need pixels, the share of what a fully visible flame changes scaled by its projected area now; fewer (Link covers
+        // most of it: the pixels left are its dim edge) and the last full record stands. Mode 3: the old rule, any 4 pixels, and the record off below that)
+        const uint least = pc.mode == 2 ? max(pc.need, kMinPixels) : kMinPixels;
+        const bool on = n_ok >= least && any(greaterThan(mean, vec3(0.0)));
         if (on) materials.m[4096u + min(pc.slot, 4095u)] = vec4(clamp(mean, vec3(0.0), vec3(1000.0)), 1.0);
-        else if (pc.mode == 3 || n_ok >= kMinPixels) materials.m[4096u + min(pc.slot, 4095u)] = vec4(0.0);   // (mode 2: covered, fewer pixels than the least, the last record stands)
+        else if (pc.mode == 3) materials.m[4096u + min(pc.slot, 4095u)] = vec4(0.0);
         res.r[pc.res_at] = floatBitsToUint(mean.r), res.r[pc.res_at + 1u] = floatBitsToUint(mean.g), res.r[pc.res_at + 2u] = floatBitsToUint(mean.b);
         res.r[pc.res_at + 3u] = n, res.r[pc.res_at + 4u] = pc.slot;
         return;

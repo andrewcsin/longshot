@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "rt_emitters_policy.h"
@@ -180,6 +181,38 @@ inline Built build(const std::vector<Source>& lights) {
     size_t tri_at = light_at + lights.size() * kLightWords;
     out.words.assign(tri_at, 0u);
     uint32_t tri_number = 0;
+    // (over kTrisMax triangles the lights that keep theirs are the strongest, not the last in key order: by the luminance of what they radiate times their area, so that a pane of a window is not lost to a wall's
+    // flat islands and which lights are cut does not change with the order they were made in)
+    std::vector<uint8_t> kept(lights.size(), 1);
+    {
+        uint64_t all = 0;
+        for (const Source& s : lights) all += s.tris ? s.tris->size() / 9 : 0;
+        if (all > kTrisMax) {
+            std::vector<std::pair<double, size_t>> order;
+            for (size_t i = 0; i < lights.size(); i++) {
+                if (!lights[i].tris || lights[i].tris->empty()) continue;
+                double area = 0;
+                for (size_t t = 0; t + 9 <= lights[i].tris->size(); t += 9) {
+                    const float* v = &(*lights[i].tris)[t];
+                    const float e1[3] = {v[3] - v[0], v[4] - v[1], v[5] - v[2]}, e2[3] = {v[6] - v[0], v[7] - v[1], v[8] - v[2]};
+                    const float c[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+                    area += 0.5 * std::sqrt(static_cast<double>(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
+                }
+                const double l = 0.2126 * lights[i].emission[0] + 0.7152 * lights[i].emission[1] + 0.0722 * lights[i].emission[2];
+                order.emplace_back(-(l > 0.0 ? l : 1e-6) * area, i);
+            }
+            std::sort(order.begin(), order.end());
+            uint64_t used = 0;
+            std::fill(kept.begin(), kept.end(), static_cast<uint8_t>(0));
+            for (const auto& o : order) {
+                const uint64_t n = lights[o.second].tris->size() / 9;
+                if (used + n > kTrisMax) continue;
+                used += n, kept[o.second] = 1;
+            }
+            for (size_t i = 0; i < lights.size(); i++)
+                if (!lights[i].tris || lights[i].tris->empty()) kept[i] = 1;
+        }
+    }
     for (size_t i = 0; i < lights.size(); i++) {
         const Source& s = lights[i];
         const size_t rec = light_at + i * kLightWords;
@@ -194,7 +227,7 @@ inline Built build(const std::vector<Source>& lights) {
         if (s.slot != kNoSlot && s.slot < kSlotWords * 32) out.words[kHeadWords + s.slot / 32] |= 1u << (s.slot % 32), out.with_slot++;
         const uint32_t n = s.tris ? static_cast<uint32_t>(s.tris->size() / 9) : 0;
         if (n == 0) continue;
-        if (tri_number + n > kTrisMax) {
+        if (!kept[i] || tri_number + n > kTrisMax) {
             out.left_out += n;
             continue;
         }

@@ -276,6 +276,14 @@ void pick_resolve(uint32_t index) {
          is_new ? "added to the glass set" : "already in the glass set", rt_glass::mode_name(S.live.mode), rt_glass::passes_under(S.live.mode) ? "" : " (set glasspass=all for it to take effect)");
 }
 
+void pick_draw(uint64_t geometry, uint64_t program) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    const bool is_new = S.picked_geometry.insert(geometry).second;
+    logf("vk: rt glass: glassdraw: the lit draw of program %016llx, geometry %016llx wrote the picked pixel last before the fog: %s", static_cast<unsigned long long>(program), static_cast<unsigned long long>(geometry),
+         is_new ? "its geometry is added to the glass set (the emitters' flat window-sized islands of it become windows, glasspanes=1 or more)" : "already in the glass set");
+}
+
 void report() {
     State& S = st();
     std::lock_guard lk(S.mu);

@@ -45,6 +45,8 @@ bool probing();
 bool pick_pending(float* x, float* y);
 /// The path mode saw instance `index` (0xffffffff: nothing) at the picked pixel: its program is added to the glass set and its key logged; the pick is done
 void pick_resolve(uint32_t index);
+/// The draw pick (the path mode's `glassdraw=x,y`: the pixel history named the lit draw that last wrote the pixel before the fog): its geometry (the scene's hash) is added to the glass set, for the emitters' draws of it. Logged
+void pick_draw(uint64_t geometry, uint64_t program);
 /// The scene, for each instance it places while probing: its row in the top level and what it was made from
 void note_instance(uint32_t row, uint64_t program, uint64_t geometry, uint32_t mask, uint32_t triangles, char kind);
 /// What note_instance kept for a row (false: none)

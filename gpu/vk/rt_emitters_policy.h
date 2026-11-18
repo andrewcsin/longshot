@@ -113,6 +113,9 @@ constexpr float kParticleSpread = 1.5f;     // (metres: the live particles of a 
 constexpr float kFairyReach = 0.5f;         // (metres: a particle system whose place is this near a game lamp of the fairy's type is Navi's)
 constexpr uint64_t kFlameGrace = 3;         // (frames a flame's draw may be missing before its light starts to fade: a draw skipped for a frame or two (a partly culled torch, a particle system's burst) must not blink it)
 constexpr uint64_t kFlameFade = 6;          // (frames it then fades over before it is let go: a flame whose draw stopped (a stick burned out) is gone 9 frames after its last draw, about 0.2 s at 43 fps)
+constexpr float kGlassPaneAreaMax = 6.0f;    // (square metres: an island of an opaque glass pane (glasspanes=) larger than this is a wall's face or a floor, not a pane: a window of the temple is about 1 x 2 m)
+constexpr uint32_t kGlassPaneTrisMax = 16;   // (triangles: a pane is a quad or a few; an island of more is a surface of a model)
+constexpr float kPartial = 0.6f;             // (a measured frame updates a flame's record only when it saw at least this share of the pixels a fully visible flame changes (scaled by its projected area): else the last full record stands)
 constexpr uint32_t kHoldAbsent = 30;       // (frames a held flame's place is in view with no draw of it before it is let go: about 0.7 s at 43 fps: the flame is out, or gone)
 constexpr float kFlameConfirm = 1.0f;       // (metres: a game lamp this near a flame CONFIRMS it stands where it was seen (a wall torch has one): it is kept while its draw is out of view, never made a light of; a lamp is no light here)
 constexpr float kParticleSizeDefault = 0.2f;   // (metres: the flame's radius when the records give no size)
@@ -392,7 +395,7 @@ struct Live {
     bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
     int flame_hold = -1;        // (`flamehold=0|1`: a flame mesh's light is held while its flame is covered and while it is out of view; -1 not asked: on)
     float flame_gain = 0.0f;    // (`flamegain=<x>`: the flames' light times x beside the glow strength, 0 the default 1)
-    int glass_panes = -1;       // (`glasspanes=0|1|2`: 2 is the trial, see vk_rt_glass.h; an opaque glass pane of the glass set (rt_glass: found by the emitters, `glassprog=`, `glasspick=`) is a window of the emissive list; -1 not asked: on)
+    int glass_panes = -1;       // (`glasspanes=0|1|2|3`: 2 is the trial, 3 the intake's account, see vk_rt_glass.h and the docs; an opaque glass pane of the glass set (rt_glass: found by the emitters, `glassprog=`, `glasspick=`) is a window of the emissive list; -1 not asked: on)
     float window_share = 0.0f;  // (`windowshare=<x>`: the share of what arrives on a window pane's other face that it lets through, 0 the shader's 0.5)
     float pane_max = 0.0f;      // (`panemax=<L>`: a pane whose radiance (before the gain) is above this is no light, 0 none: a glow that never changes with the time of day is no window)
 };
@@ -421,7 +424,7 @@ inline bool apply_live_word(const char* word, Live& live) {
         const float v = static_cast<float>(std::atof(word + 10));
         return live.flame_gain = std::isfinite(v) && v > 0.0f ? std::min(v, 100.0f) : 0.0f, true;
     }
-    if (!std::strncmp(word, "glasspanes=", 11)) return live.glass_panes = std::min(std::max(std::atoi(word + 11), 0), 2), true;
+    if (!std::strncmp(word, "glasspanes=", 11)) return live.glass_panes = std::min(std::max(std::atoi(word + 11), 0), 3), true;
     if (!std::strncmp(word, "windowshare=", 12)) {
         const float v = static_cast<float>(std::atof(word + 12));
         return live.window_share = std::isfinite(v) && v > 0.0f ? std::min(v, 4.0f) : 0.0f, true;
@@ -778,7 +781,7 @@ inline bool has_lamp(const float place[3], const std::vector<rt_lights::Lamp>& l
 
 /// The counts of the status line, since the last one
 struct Stats {
-    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flames_gone = 0, flame_refused[6]{}, hold_unseen = 0, hold_released = 0, hold_covered = 0;   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
+    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flames_gone = 0, flame_refused[6]{}, hold_unseen = 0, hold_released = 0, hold_covered = 0, hold_partial = 0, hold_lamp = 0;   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
     uint64_t window_shapes = 0, window_new = 0, window_refused[kVerdicts]{};   // (the shapes of view-dependent programs' draws: given a light, new, and refused by reason)
 };
 
@@ -806,6 +809,12 @@ public:
         have.seen = frame;
         return kTaken;
     }
+    /// Each held flame mesh (hold), for the status
+    template <class F>
+    void for_each_hold(F f) const {
+        for (const auto& kv : by_key_)
+            if (kv.second.hold) f(kv.second);
+    }
     /// The keys of the held flame meshes (their lane slots are kept in use while they are held)
     template <class F>
     void held_keys(F f) const {
@@ -813,9 +822,9 @@ public:
             if (kv.second.hold) f(kv.first);
     }
     /// The held flame meshes (hold): one whose draw is not made (it is more than a frame behind: the draws come after the passes' hook) is counted unseen; when its place is in view for kHoldAbsent frames with no
-    /// draw it is let go (the torch is out, or gone: counted in `hold_released`); out of view it stays, however long. `in_view(place)` says whether the camera sees the place
-    template <class InView>
-    void release_held(uint64_t frame, InView in_view, Stats& stats) {
+    /// draw it is let go (the torch is out, or gone: counted in `hold_released`); out of view it stays, however long; a game lamp where it stood (`confirmed(place)`) keeps it always. `in_view(place)` says whether the camera has the place in its frustum (it does not know what stands in front of it)
+    template <class InView, class Confirm>
+    void release_held(uint64_t frame, InView in_view, Confirm confirmed, Stats& stats) {
         for (auto it = by_key_.begin(); it != by_key_.end();) {
             Emitter& e = it->second;
             if (!e.hold || frame <= e.seen + 1) {
@@ -824,6 +833,11 @@ public:
                 continue;
             }
             stats.hold_unseen++;
+            if (confirmed(e.place)) {   // (the game's own lamp stands where the flame stood: the torch burns, whatever its draw does: culled by distance or by what stands in front of it)
+                e.absent = 0, stats.hold_lamp++;
+                ++it;
+                continue;
+            }
             if (in_view(e.place)) {
                 if (++e.absent >= kHoldAbsent) {
                     it = by_key_.erase(it);
@@ -891,7 +905,7 @@ public:
             FlameRow* row = nullptr;
             for (FlameRow& r : out) row = r.program == h.program ? &r : row;
             if (!row) out.push_back({h.program, 0, 0, 0.0f}), row = &out.back();
-            row->n++, row->moving += h.moved > 0.0f ? 1u : 0u, row->power += 3.14159265f * peak(h) * 2.0f * h.drawn_radius * h.drawn_radius;
+            row->n++, row->moving += h.moved > 0.0f ? 1u : 0u, row->power += h.sprite ? h.sprite_power : 3.14159265f * peak(h) * 2.0f * h.drawn_radius * h.drawn_radius;   // (a sprite or mesh: its ranking power, pi x its area x the luminance of its radiance: the stand-in lamp's peak is 0 by design)
         }
         std::sort(out.begin(), out.end(), [](const FlameRow& a, const FlameRow& b) { return a.power > b.power; });
     }

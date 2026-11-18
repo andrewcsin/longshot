@@ -130,6 +130,19 @@ int main() {
         const rm::Built b = rm::build(src);
         CHECK("past the pool the light loses its triangles, counted", b.triangles == rm::kTrisMax - 10 && b.left_out == 20 && b.words[rm::kHeadWords + rm::kSlotWords + rm::kLightWords + 1] == 0);
     }
+    // over the pool the strongest lights keep their triangles, not the last in order
+    {
+        std::vector<float> big;
+        for (uint32_t i = 0; i < rm::kTrisMax - 10; i++) quad(big, 0, 1, 0, 1), big.resize(big.size() - 9);
+        std::vector<float> ten;
+        for (int i = 0; i < 20; i++) quad(ten, 0, 1, 0, 1), ten.resize(ten.size() - 9);
+        std::vector<rm::Source> src(2);
+        src[0].tris = &big, src[1].tris = &ten;
+        src[0].emission[0] = src[0].emission[1] = src[0].emission[2] = 0.1f;
+        src[1].emission[0] = src[1].emission[1] = src[1].emission[2] = 5000.0f;
+        const rm::Built b = rm::build(src);
+        CHECK("the strong small light keeps its triangles, the weak large one loses them", b.triangles == 20 && b.left_out == rm::kTrisMax - 10 && b.words[rm::kHeadWords + rm::kSlotWords + 1] == 0 && b.words[rm::kHeadWords + rm::kSlotWords + rm::kLightWords + 1] == 20);
+    }
     // the shapes of a draw carry their triangles, outward by the winding, the largest kept
     {
         std::vector<float> w;

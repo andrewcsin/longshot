@@ -155,6 +155,7 @@ enum {
     NOP_WAIT_EVENT,                             /* (mkw-recomp: a wait for an event another queue's work signals) */
     NOP_PUSH_CONST,                             /* (longshot: nvnCommandBufferPushComputeConstants) */
     NOP_CLEAR_BUF,                              /* (longshot: nvnCommandBufferClearBuffer) */
+    NOP_REPORT_VALUE,                           /* (longshot: nvnCommandBufferReportValue; after the others so that no op's number moves) */
     NOP_COUNT_
 };
 typedef struct { int32_t n; const nvn_tex *color[8]; nvn_view cview[8]; uint8_t has_cview[8]; const nvn_tex *depth; nvn_view dview; uint8_t has_dview; } nvn_p_set_rt;
@@ -190,6 +191,9 @@ typedef struct { uint64_t gpu; uint32_t mode, value; } nvn_p_signal;   /* event:
 typedef struct { uint64_t gpu; uint32_t mode, value; } nvn_p_wait_event;   /* (the same, and the wait's condition) */
 typedef struct { uint64_t type, addr; } nvn_p_counter;
 #define NVN_COUNTER_WRITTEN (1ull << 32)   /* (type: the report's counter word is in memory already: a clear flag, host/nvn_native.c) */
+/* nvnCommandBufferReportValue: the 16-byte report at addr gets the value in the low four bytes of its counter word (the upper four
+   zero) and a timestamp in its second word, in command order, as a counter's report does */
+typedef struct { uint64_t addr; uint32_t value, pad; } nvn_p_report_value;
 typedef struct { uint64_t src, dst, size; } nvn_p_copy_bb;
 typedef struct { uint64_t dst, size; /* data follows */ } nvn_p_update_ub;
 /* (longshot) compute push constants: the bytes at offset in the compute driver bank's push area */

@@ -1942,6 +1942,20 @@ NV(nvnCommandBufferReportCounter) {
         r->type |= NVN_COUNTER_WRITTEN;
     }
 }
+/* nvnCommandBufferReportValue(cmdbuf, uint32_t value, BufferAddress address): when the GPU reaches it in command order, the
+   16-byte report at address gets the value in the low four bytes of its first word (the upper four zero) and a timestamp in its
+   second word, as a counter's report does and in the same pass (gpu/vk/vk_replay.cpp, NOP_REPORT_VALUE). Recorded as the call
+   is made; the first one is logged with its caller, so a run shows whether the game reaches it. */
+NV(nvnCommandBufferReportValue) {
+    nvn_p_report_value *r = REC(CB(P(0)), NOP_REPORT_VALUE, nvn_p_report_value);
+    r->addr = U64(2);
+    r->value = U32(1);
+    {
+        static volatile LONG seen;
+        if (!InterlockedExchange(&seen, 1))
+            hos_log("nvn: the game reports a value (lr %#llx)", (unsigned long long)c->x[30]);
+    }
+}
 /* (longshot) nvnCommandBufferClearBuffer(cmdbuf, BufferAddress dst, size_t size, uint32_t value): OoT's gameplay
    clears small GPU buffers (counters, 8 bytes) with it */
 NV(nvnCommandBufferClearBuffer) {
@@ -3093,6 +3107,7 @@ static const nvn_impl impls[] = {
     {"nvnCommandBufferPushComputeConstants", n_nvnCommandBufferPushComputeConstants},
     {"nvnCommandBufferResetCounter", n_nvnCommandBufferResetCounter},
     {"nvnCommandBufferReportCounter", n_nvnCommandBufferReportCounter},
+    {"nvnCommandBufferReportValue", n_nvnCommandBufferReportValue},
     {"nvnCommandBufferCopyBufferToBuffer", n_nvnCommandBufferCopyBufferToBuffer},
     {"nvnCommandBufferClearBuffer", n_nvnCommandBufferClearBuffer},
     {"nvnCommandBufferUpdateUniformBuffer", n_nvnCommandBufferUpdateUniformBuffer},

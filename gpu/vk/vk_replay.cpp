@@ -1502,6 +1502,25 @@ bool op_is_work(uint32_t op) {
     return op == NOP_DRAW || op == NOP_DRAW_IDX || op == NOP_DRAW_INDIRECT || op == NOP_DRAW_MESH || op == NOP_DISPATCH ||
            op == NOP_DISPATCH_INDIRECT;
 }
+/// The time a report carries (a counter's, and the second word of a value's), in counter ticks (19.2 MHz, nvnDeviceGetTimestampInNanoseconds
+/// converts): the guest tick clock, scaled from the frame's present
+// doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 4: GPU timestamps drive dynamic resolution)
+// (the GPU's time as the game measures it: from the frame's present on, at RX_VK_TS_SCALE (default 0.1) times the real clock. The
+// reports are written as the replay records them, so the real clock gave the replay's time and its lag, not the GPU's: MKW's dynamic
+// resolution moved every frame (each new size a new set of ~20 render targets, re-registered textures, 20-25 ms of replay a frame)
+// and kept low. The GPU takes 6-7 ms a frame at the resolution it then holds. RX_VK_TS_SCALE=1: the real clock; RX_VK_TS_GLOBAL=1:
+// scaled from the start, not from each present.)
+uint64_t report_timestamp() {
+    static const double ts_scale = getenv("RX_VK_TS_SCALE") ? atof(getenv("RX_VK_TS_SCALE")) : 0.1;
+    static const bool ts_global = env_on("RX_VK_TS_GLOBAL");
+    static uint64_t ts_base = 0;
+    uint64_t ns = host->ticks() * 32;
+    if (ts_scale != 1.0) {
+        const uint64_t base = ts_global ? (ts_base ? ts_base : (ts_base = ns)) : std::min(ns, ts_anchor_ns ? ts_anchor_ns : ns);
+        ns = base + (uint64_t)((double)(ns - base) * ts_scale);
+    }
+    return ns * 12 / 625;
+}
 
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
@@ -1575,29 +1594,15 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             const OccRun occ_run = occ_close(s, (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED);
             const bool flag_written = (c.type & NVN_COUNTER_WRITTEN) != 0;   // (a clear flag: nvn_native.c wrote it as it was recorded)
             const bool samples = (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
-            // (timestamps on the guest tick clock in counter ticks (19.2 MHz, nvnDeviceGetTimestampInNanoseconds
-            // converts), the replay's time; occlusion counts grow with every draw, as in the WebGPU renderer)
-            // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 4: GPU timestamps drive dynamic resolution)
-            // (the GPU's time as the game measures it: from the frame's present on, at RX_VK_TS_SCALE (default 0.1)
-            // times the real clock. The reports are written as the replay records them, so the real clock gave the
-            // replay's time and its lag, not the GPU's: MKW's dynamic resolution moved every frame (each new size a
-            // new set of ~20 render targets, re-registered textures, 20-25 ms of replay a frame) and kept low. The
-            // GPU takes 6-7 ms a frame at the resolution it then holds. RX_VK_TS_SCALE=1: the real clock;
-            // RX_VK_TS_GLOBAL=1: scaled from the start, not from each present.)
-            static const double ts_scale = getenv("RX_VK_TS_SCALE") ? atof(getenv("RX_VK_TS_SCALE")) : 0.1;
-            static const bool ts_global = env_on("RX_VK_TS_GLOBAL");
-            static uint64_t ts_base = 0;
-            uint64_t ns = host->ticks() * 32;
-            if (ts_scale != 1.0) {
-                const uint64_t base = ts_global ? (ts_base ? ts_base : (ts_base = ns)) : std::min(ns, ts_anchor_ns ? ts_anchor_ns : ns);
-                ns = base + (uint64_t)((double)(ns - base) * ts_scale);
-            }
+            // (timestamps on the guest tick clock in counter ticks, the replay's time: report_timestamp; occlusion counts grow with
+            // every draw, as in the WebGPU renderer)
+            const uint64_t ts = report_timestamp();
             // (longshot) Every samples-passed report reads 4096: everything visible. The count of 16 a draw since the reset went
             // up and down from frame to frame, and OoT's sun visibility followed it: for one frame in ~70 the sunlight left the
             // ground and the haze brightened over the whole picture (one-frame flicker, most of it at load-in; 30-52 per 2,700
             // frames in Kokiri, 4-6 with this, RX 7900 GRE). RX_VK_OCC_FIXED=<n>: that value; -1: the per-draw count as before
             static const int64_t occ_fixed = getenv("RX_VK_OCC_FIXED") ? atoll(getenv("RX_VK_OCC_FIXED")) : 4096;
-            const uint64_t rec[2] = {samples ? (occ_fixed >= 0 ? (uint64_t)occ_fixed : s.samples_passed) : 0, ns * 12 / 625};
+            const uint64_t rec[2] = {samples ? (occ_fixed >= 0 ? (uint64_t)occ_fixed : s.samples_passed) : 0, ts};
             if (dump_on())
                 logf("vk: dump-op %03d REPORT_COUNTER type %d at %#llx: %llu", dump_seq(), (int)c.type,
                      (unsigned long long)c.addr, (unsigned long long)rec[0]);
@@ -1612,6 +1617,20 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             // (longshot) the GPU's count over it once its queries are done (occ_collect); a run whose count is not known is only
             // freed. The slot's report sequence moves on with every report
             occ_reported(occ_run, c.addr, rec[1], flag_written, rec_cur_value);
+            break;
+        }
+        case NOP_REPORT_VALUE: {   // (nvnCommandBufferReportValue: the 16-byte report a counter writes, with the game's value in its counter word)
+            const auto v = payload<nvn_p_report_value>(a, avail);
+            // (the 16 bytes #1513's study has the console write: the value in the counter word's low four bytes and a timestamp in the
+            // second word, no other memory. The four bytes above the value are zero as a counter's report has them: that is the study's
+            // inference, not run, and no game run has reached this call yet; the compare below reads the whole word, 8 bytes. Written
+            // now, in stream order, not on the GPU timeline, as NOP_REPORT_COUNTER's: SetRenderEnableConditional reads these words at
+            // replay time, and a game that sets or clears a gating word with a value must find it so for the conditions after it)
+            const uint64_t rec[2] = {v.value, report_timestamp()};
+            if (dump_on())
+                logf("vk: dump-op %03d REPORT_VALUE at %#llx: %u", dump_seq(), (unsigned long long)v.addr, v.value);
+            guest_cpu_write(v.addr, rec, sizeof rec);
+            memory_cpu_owned(host->gpu_guest(v.addr), sizeof rec);   // (vk_memory.cpp: kept out of the mirrors' write-backs)
             break;
         }
         case NOP_RESET_COUNTER: {

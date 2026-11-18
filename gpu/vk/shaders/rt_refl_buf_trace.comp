@@ -444,6 +444,9 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
     const vec4 seen = kind == 2 ? vec4(textureLod(rt_refl_color, on_picture, level).rgb, 1.0)
                     : rf.sun_light.w > 1.5 || self_lit ? rt_refl_screen(at, level) : vec4(0.0);
     vec3 light = seen.rgb;
+#ifdef HIT
+    g_dbg_seen = seen.a, g_dbg_albedo = seen.a > 0.5 ? seen.rgb : vec3(0.0), g_dbg_light = vec3(0.0);   // (ours: for view=reflhit, whether the picture or the lit hit gave the answer: set before the branch, a picture hit never enters it)
+#endif
     if (seen.a < 1.0) {
         // (not on the kept picture: the instance's mean albedo, lit; a march's hit has no instance: the picture's own mean)
         vec3 flat_light;
@@ -516,9 +519,6 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
             flat_light = rt_refl_level() * 0.3;
         }
         light = mix(flat_light, seen.rgb, seen.a);
-#ifdef HIT
-        g_dbg_seen = seen.a;
-#endif
     } else {
         kind = 3;
     }
@@ -672,7 +672,7 @@ void main() {
 #ifdef HIT
             if (hx.em1.w > 0.5) {   // (ours: view=reflhit: the hit's parts, three panels by the pixel's x)
                 const int panel = min(t.x * 3 / max(pass_size.x, 1), 2);
-                b = vec4(panel == 0 ? g_dbg_albedo : panel == 1 ? g_dbg_light : vec3(g_dbg_seen), 1.0);
+                b = vec4(panel == 0 ? g_dbg_albedo : panel == 1 ? g_dbg_light : kind == 0 ? vec3(0.0, 0.0, 1.0) : vec3(g_dbg_seen), 1.0);   // (the right panel: blue where the ray met nothing, else the picture's share as grey)
             }
 #endif
             b2 = vec4(min(hit_t, 65000.0), max(depth, 1e-3), oct_encode(r));

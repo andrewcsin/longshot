@@ -13,6 +13,10 @@ bool wanted();
 int view_mode();
 /// (ours) Draws it over the scene's colour (vk_rt_refl.cpp's debug hook, after the bloom's first target): true when it drew
 bool show_view(VkCommandBuffer cmd, VkImageView scene, uint32_t width, uint32_t height);
+/// (ours) On a sampled frame, at the same moment: the lit picture against the buffer's radiance over the pixels that hold a request, into the counters (the status line says the weight). Never draws
+void measure_weight(VkCommandBuffer cmd, VkImageView scene, uint32_t width, uint32_t height);
+/// (ours) Whether this is a sampled (counted) frame
+bool sampling_now();
 
 /// What vk_rt_refl.cpp's frame holds, handed over at the end of refl_before_draw (it holds its own lock: nothing here may call back into it)
 struct Frame {

@@ -33,6 +33,9 @@ bool hit_estimator(float out[6]);
 /// (ours) The reflection debug views of the path-traced control file (`view=reflection|reflhit`): 0 none, 1 what the reflection rays returned at each pixel, 2 the hit's parts apart; the reflection buffer
 /// (vk_rt_refl_buf.cpp) draws them over the scene's colour. They need the mode on (RX_VK_RT bit 64) and RX_VK_RT_REFL_WAY=buffer
 int reflection_view();
+/// (ours) The sky the mode's last pass used for a ray that escapes (rt_pt.comp sky_radiance): the environment cube's view (or the stand-in), its decode (s, k, the level, 0) and the sky's colour and gain (rgb, w), for the reflection
+/// buffer's views. False when the mode has not run a pass in the last three frames
+bool sky_for_views(VkImageView* cube, float decode[4], float sky_colour[4], bool* has_cube);
 /// (ours) Whether the water draws with its patched variant now: the path-traced mode on and shown, waterlight=1 and the Path tracing: water row on the mode's lighting
 bool water_mode_now();
 /// A lit draw of a program with the traced reflection: its reflection is not traced, the mode lights the pixels itself (vk_rt.h refl_draw_skipped)

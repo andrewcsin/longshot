@@ -136,6 +136,23 @@ int main() {
         const March m = march(st, far_eye, across_from, up_dir, 6.0f, 48, 0.5f, 200.0f);
         CHECK(m.steps_outside == 48 && m.S.r == 0.0f);
     }
+    // G. the march's cost: the steps a segment is worth (one for two cells of the finest level, at most volsteps, half of that at full size)
+    {
+        CHECK(march_steps(0.2f, 0.5f, 5, 4) == 1 && march_steps(1.0f, 0.5f, 5, 4) == 1 && march_steps(3.0f, 0.5f, 5, 4) == 3 && march_steps(10.0f, 0.5f, 5, 4) == 5 && march_steps(10.0f, 0.5f, 16, 2) == 10 && march_steps(100.0f, 0.5f, 16, 4) == 16);
+        CHECK(march_steps(10.0f, 0.5f, 5, 1) == 3 && march_steps(0.2f, 0.5f, 5, 1) == 1 && march_steps(100.0f, 0.5f, 16, 1) == 8);   // (at full size half, rounded up, never under 1)
+        for (float len = 0.1f; len < 300; len *= 1.7f)
+            for (int s = 1; s <= 16; s++)
+                for (int sc : {1, 2, 4}) {
+                    const int n = march_steps(len, 0.5f, s, sc);
+                    CHECK(n >= 1 && n <= s);
+                    if (sc == 1) CHECK(n <= (s + 1) / 2);
+                }
+        CHECK(kEscapeCap == 96.0f);
+        // (the cap holds an escaping ray's march: a ray of 500 m takes the same steps as one of 96)
+        const float dir[3] = {0, 0, 1};
+        const March a = march(st, eye, eye, dir, 500.0f, march_steps(96.0f, 0.5f, 5, 4), 0.5f, kEscapeCap), b = march(st, eye, eye, dir, 96.0f, march_steps(96.0f, 0.5f, 5, 4), 0.5f, kEscapeCap);
+        CHECK(std::fabs(a.S.r - b.S.r) < 1e-6f);
+    }
     // F. the slice mapping
     {
         CHECK(std::fabs(slice_of(c, 1.0f)) < 1e-3f && std::fabs(slice_of(c, 200.0f) - 1.0f) < 1e-5f);
@@ -150,6 +167,57 @@ int main() {
         e.exponent = 0.6682f;   // (the Deku Tree's at the start of its blend: it moved to 1)
         for (float d = 1.5f; d <= 150; d *= 2.1f) NEAR(depth_of(e, slice_of(e, d)), d, 1e-3);
         CHECK(slice_of(e, 10.0f) != slice_of(c, 10.0f));
+    }
+    // H. the calibration: a store with a wrong unit (a factor of 16 too low), and one whose error grows with depth
+    {
+        const float dir[3] = {0, 0, 1};
+        const float depths[6] = {9.5f, 11.0f, 13.0f, 16.0f, 24.0f, 40.0f};
+        Store fresh;   // (the earlier blocks moved and emptied st)
+        fill(fresh, c, vol, cam, true);
+        Store wrong = fresh;
+        for (Texel& t : wrong.texels) t.iota = t.iota * (1.0f / 16.0f);   // (the unit off by 16)
+        const auto frame = [&](Cal& cal, bool on, const Store& store, double depth_error, uint32_t salt) {
+            CalSums s;
+            const float f_use = on && cal.trusted ? cal.f : 1.0f;
+            for (uint32_t i = 0; i < 480; i++) {
+                const float d = depths[i % 6];
+                Rgb tau, ins;
+                cumulative(c, vol, 0.5f, 0.5f, d, tau, ins);
+                const March m = march(store, eye, eye, dir, d, 64, 0.5f, 200.0f);
+                const double noise = 1.0 + 0.1 * (static_cast<double>((i * 2654435761u + salt * 97u) % 1000u) / 500.0 - 1.0);
+                cal_add(s, d, mean(ins), static_cast<float>(mean(m.S) * f_use * noise * (1.0 + depth_error * (d / 40.0))));
+            }
+            cal_update(cal, on, s);
+        };
+        Cal cal;
+        for (uint32_t i = 0; i < 80; i++) frame(cal, true, wrong, 0.0, i);
+        NEAR(cal.f, 16.0, 0.15);   // (the factor recovered, within the march's own error against the composite)
+        CHECK(cal.trusted && !cal.bounded && cal.trend < kCalMaxTrend && cal.spread < kCalMaxSpread);
+        NEAR(cal.raw, 1.0 / 16.0, 0.15);   // (the ratio it reports is the store's own, with no factor: 1/16)
+        // (the same store through the right unit reads 1 and f stays 1)
+        Cal good;
+        for (uint32_t i = 0; i < 80; i++) frame(good, true, fresh, 0.0, i);
+        NEAR(good.f, 1.0, 0.15);
+        CHECK(good.trusted);
+        // (off: the factor is measured and reported but not applied: the ratio reads the store's own)
+        Cal off;
+        for (uint32_t i = 0; i < 40; i++) frame(off, false, wrong, 0.0, i);
+        NEAR(off.raw, 1.0 / 16.0, 0.15);
+        // (a depth-dependent error: the bands' ratios differ, the trend is flagged and nothing is applied: f_use is 1 where the state is not trusted)
+        Cal bent;
+        for (uint32_t i = 0; i < 80; i++) frame(bent, true, wrong, 3.0, i);
+        CHECK(!bent.trusted && bent.trend > kCalMaxTrend);
+        // (too few pixels: held; a factor beyond the bound is bounded and said)
+        Cal held = cal;
+        CalSums few;
+        cal_add(few, 10.0f, 1.0f, 1.0f);
+        cal_update(held, true, few);
+        CHECK(held.f == cal.f && held.trusted == cal.trusted);
+        Store worse = fresh;
+        for (Texel& t : worse.texels) t.iota = t.iota * (1.0f / 4096.0f);
+        Cal far;
+        for (uint32_t i = 0; i < 5; i++) frame(far, true, worse, 0.0, i);
+        CHECK(far.bounded && far.f <= kCalBound * 1.001f);
     }
     std::printf(fails ? "FAILED\n" : "ok\n");
     return fails ? 1 : 0;

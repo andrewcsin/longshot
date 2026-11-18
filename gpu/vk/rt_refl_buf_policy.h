@@ -213,7 +213,8 @@ constexpr uint32_t kCntRequests = 0,   // (requests: pixels that hold one)
                    kCntSrc = 8,        // (8 .. 15: the hits lit flat, by where their colour came from, kSrc*)
                    kCntEm = 32,   // (ours: 32 .. 39: the mode's estimator at hits: hits that drew, candidates, hits with a light kept, shadow rays, reached, windows left out, own emissions added, luminance x1024)
                    kCntLightRays = 27, kCntLightHits = 28, kCntLightWalked = 29, kCntLightFloored = 30, kCntLightHits2 = 31,   // (the shadow rays of the grid's lights at hits, and the hits that had a light that reaches them)
-                   kOutcomeAt = 16, kCntWords = 40;
+                   kCntWeight = 40,   // (ours: 40 .. 44: the water's weighting: requests counted, the buffer's radiance x 4096 summed, the lit picture's x 4096, the per-pixel ratio x 1024 and its square x 256)
+                   kOutcomeAt = 16, kCntWords = 48;
 /// Where a flat-lit hit's colour came from (the hit branch's numbers): the counters' words kCntSrc + n
 constexpr uint32_t kSrcNone = 0, kSrcExact = 1, kSrcApprox = 2, kSrcTexture = 3, kSrcCard = 4, kSrcGround = 5, kSrcUnused = 6, kSrcOff = 7;
 /// Whether this frame is a sampled one: the first frame the buffer is made for, then every kSampleEvery
@@ -280,6 +281,11 @@ inline std::string status_line(Size size, uint32_t width, uint32_t height, const
                       c.w[kCntSrc + kSrcExact], c.w[kCntSrc + kSrcApprox], c.w[kCntSrc + kSrcTexture], c.w[kCntSrc + kSrcCard], c.w[kCntSrc + kSrcGround], c.w[kCntSrc + kSrcUnused], c.w[kCntSrc + kSrcNone],
                       c.w[kCntSrc + kSrcOff], c.w[kCntLightHits2], c.w[kCntLightWalked], c.w[kCntLightFloored], c.w[kCntLightRays], c.w[kCntLightHits]);
         s += buf;
+        if (c.w[kCntWeight] > 0) {   // (ours: what the program that took the reflection makes of it, on the pixels that hold a request)
+            const double n = c.w[kCntWeight], lb = c.w[kCntWeight + 1] / 4096.0 / n, ls = c.w[kCntWeight + 2] / 4096.0 / n, r = c.w[kCntWeight + 3] / 1024.0 / n, r2 = c.w[kCntWeight + 4] / 256.0 / n;
+            std::snprintf(buf, sizeof buf, "; what the surfaces make of the reflection (%u requests' pixels at the end of the frame): the buffer's radiance %.4f, the lit picture there %.4f, the picture over the radiance %.3f per pixel +- %.3f (its Fresnel, its base colour and the lookup's weight: the game's own cube reflection goes through the same factor)", c.w[kCntWeight], lb, ls, r, std::sqrt(std::max(r2 - r * r, 0.0)));
+            s += buf;
+        }
         if (estimator == 2) {   // (ours: the hits' lights are the path-traced mode's own: the emissive list through its sampler, one shadow ray a hit)
             std::snprintf(buf, sizeof buf,
                           "; the hits' lights: the mode's own estimator (emissive sampling): %u hits drew, %u candidates with triangles, %u hits kept a light (%u shadow rays, %u reached the point), %u window candidates left out, %u own emissions added, light added %.4f a hit on average",

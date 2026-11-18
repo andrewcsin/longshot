@@ -156,7 +156,34 @@ void rt_refl_main() {
                 outcome = kOutNoRequest;   // (the pass wrote zeros: no request there)
             } else if (abs(b20.y - c0.w) > 0.05 * c0.w + 0.02) {   // (rt_refl_buf_policy.h depth_agrees: the global illumination's temporal test)
                 outcome = kOutDepth;
-            } else {
+            }
+            if (outcome == kOutNoRequest || outcome == kOutDepth) {
+                // (ours: the border of the reflecting surface. A pixel that was not this surface a frame ago (the plane's edge moved in, a thing in front of it moved off) has no request of its own there, and took the game's
+                // own lookup for a frame: a pop along every edge of the water as the camera moves. It takes the nearest request on its own plane within eight texels instead, at a share that fades with the distance)
+                const ivec2 ts = min(ivec2(uv0 * vec2(bsize)), bsize - 1);
+                const vec3 to_eye_n = to_eye / max(far, 1e-6);
+                const float foot_e = far * pixel_angle / max(abs(dot(n, to_eye_n)), 0.1);
+                float best_e = 0.0;
+                ivec2 best_te = ts;
+                for (int ring = 1; ring <= 4 && best_e <= 0.0; ring++) {
+                    const int rr = 2 * ring;
+                    for (int dir = 0; dir < 8 && best_e <= 0.0; dir++) {
+                        const ivec2 off = ivec2(dir == 0 ? 1 : dir == 1 ? -1 : dir == 2 || dir == 3 ? 0 : (dir == 4 || dir == 6 ? 1 : -1), dir == 0 || dir == 1 ? 0 : dir == 2 || dir == 4 || dir == 5 ? 1 : -1);   // (the eight directions: right, left, down, up, then the diagonals)
+                        const ivec2 tt = clamp(ts + off * rr, ivec2(0), bsize - 1);
+                        const vec4 b2e = texelFetch(rt_refl_buf2, tt, 0);
+                        if (!(b2e.y > 0.0) || !plane_ok((vec2(tt) + 0.5) / vec2(bsize), b2e.y, p, n, far, foot_e)) continue;
+                        const float xe = clamp((length(oct_decode(b2e.zw) - r) - 0.5 * min(max(rb.kind.z, 2.0 * rough * rough * rf.tune.w), 1.0)) / (0.5 * min(max(rb.kind.z, 2.0 * rough * rough * rf.tune.w), 1.0)), 0.0, 1.0);
+                        const float wte = (1.0 - xe * xe * (3.0 - 2.0 * xe)) * (1.0 - 0.2 * float(ring - 1));
+                        if (wte > best_e) best_e = wte, best_te = tt;
+                    }
+                }
+                if (best_e > 0.0) {
+                    weight = best_e;
+                    got = texelFetch(rt_refl_buf, best_te, 0);
+                    outcome = kOutSearched;
+                }
+            }
+            if (b20.y > 0.0 && abs(b20.y - c0.w) <= 0.05 * c0.w + 0.02) {   // (the texel holds this surface's request: the search of #727's way and ours)
                 vec2 uvc = uv0;
                 if (rb.spare.z != 0.0) {
                     const vec3 ray = p - rf.eye.xyz;

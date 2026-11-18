@@ -43,6 +43,7 @@
 
 #include "shaders/rt_refl_buf_count_comp_spv.h"
 #include "shaders/rt_refl_buf_view_comp_spv.h"
+#include "shaders/rt_refl_buf_weight_comp_spv.h"
 #include "shaders/rt_refl_buf_lookup_frag_spv.h"
 #include "shaders/rt_refl_buf_trace_alpha_comp_spv.h"
 #include "shaders/rt_refl_buf_trace_alpha_fetch_comp_spv.h"
@@ -98,7 +99,7 @@ struct State {
     VkDescriptorSet set_none = VK_NULL_HANDLE, ring[kSets]{}, set_real = VK_NULL_HANDLE;
     uint32_t turn = 0;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
-    Pipe count, trace, trace_hit, view;
+    Pipe count, trace, trace_hit, view, weight;
     VkBuffer hit_extra = VK_NULL_HANDLE;   // (the hit pass's block, a slot a frame in turn: rt_refl_buf_trace.comp HitExtra)
     VmaAllocation hit_extra_memory = nullptr;
     uint8_t* hit_extra_at = nullptr;
@@ -620,14 +621,44 @@ int view_mode() { return path::reflection_view(); }
 bool show_view(VkCommandBuffer cmd, VkImageView scene, uint32_t width, uint32_t height) {
     State& k = st();
     std::lock_guard lk(k.mu);
-    if (!k.ready || !k.buf.image || !scene || !k.set_real) return false;
-    if (!make_pipe(k.view, RT_REFL_BUF_VIEW_COMP_SPV, sizeof RT_REFL_BUF_VIEW_COMP_SPV, {kSampler, kStorage}, 16, "reflection view")) return false;
+    if (!k.ready || !k.buf.image || !k.buf2.image || !scene || !k.set_real) return false;
+    if (!make_pipe(k.view, RT_REFL_BUF_VIEW_COMP_SPV, sizeof RT_REFL_BUF_VIEW_COMP_SPV, {kSampler, kStorage, kSampler, kSampler}, 48, "reflection view")) return false;
+    VkImageView cube = VK_NULL_HANDLE;
+    float decode[4]{}, sky[4]{};
+    bool has_cube = false;
+    if (!path::sky_for_views(&cube, decode, sky, &has_cube)) return false;
     Writes w;
     w.sampled(k.nearest, k.buf.view);
     w.stored(scene);
-    const int32_t pc[4] = {static_cast<int32_t>(width), static_cast<int32_t>(height), path::reflection_view() == 2 ? 1 : 0, 0};
-    w.run(cmd, k.view, width, height, pc, sizeof pc);
+    w.sampled(k.nearest, k.buf2.view);
+    w.sampled(k.linear, cube);
+    struct Push {
+        int32_t size[2], panel_lines, cube;
+        float decode[4], sky_col[4];
+    } pc{{static_cast<int32_t>(width), static_cast<int32_t>(height)}, path::reflection_view() == 2 ? 1 : 0, has_cube ? 1 : 0, {decode[0], decode[1], decode[2], 0.0f}, {sky[0], sky[1], sky[2], sky[3]}};
+    w.run(cmd, k.view, width, height, &pc, sizeof pc);
     return true;
+}
+
+/// (ours) On a sampled frame, at the moment the debug picture would go: the lit picture over the pixels that hold a request, against the buffer's radiance there: the means of both and of their ratio, into the counters
+/// (kCntWeight), told in the status line. Never draws
+void measure_weight(VkCommandBuffer cmd, VkImageView scene, uint32_t width, uint32_t height) {
+    State& k = st();
+    std::lock_guard lk(k.mu);
+    if (!k.ready || !k.buf.image || !k.buf2.image || !scene || !k.set_real || !k.sampling || !k.counters) return;
+    if (!make_pipe(k.weight, RT_REFL_BUF_WEIGHT_COMP_SPV, sizeof RT_REFL_BUF_WEIGHT_COMP_SPV, {kSampler, kStorage, kSampler, kBuffer}, 8, "request weight measure")) return;
+    Writes w;
+    w.sampled(k.nearest, k.buf.view);
+    w.stored(scene);
+    w.sampled(k.nearest, k.buf2.view);
+    w.storage_buffer(k.counters, 0, kCountersBytes);
+    const int32_t pc[2] = {static_cast<int32_t>(width), static_cast<int32_t>(height)};
+    w.run(cmd, k.weight, width, height, pc, sizeof pc);
+}
+
+bool sampling_now() {
+    State& k = st();
+    return k.sampling;
 }
 
 bool wanted() {

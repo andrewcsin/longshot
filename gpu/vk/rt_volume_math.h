@@ -177,6 +177,13 @@ inline const Texel* texel_at(const Store& st, const float eye[3], const float x[
     const float cell = st.cell(l);
     return &st.texels[Store::slot(l, static_cast<int>(std::floor(x[0] / cell)), static_cast<int>(std::floor(x[1] / cell)), static_cast<int>(std::floor(x[2] / cell)))];
 }
+/// rt_volume_march's steps for a segment of `len` metres: one for each two cells of the finest level, at most `steps`, half of that (rounded up) where the indirect light is traced at full size (`scale` 1)
+inline int march_steps(float len, float cell0, int steps, int scale) {
+    int n = std::min(std::max(static_cast<int>(std::ceil(len / (2.0f * cell0))), 1), std::min(std::max(steps, 1), 16));
+    if (scale <= 1) n = std::max(1, (n + 1) / 2);
+    return n;
+}
+constexpr float kEscapeCap = 96.0f;   // (the longest march of an escaping ray, metres)
 struct March {
     Rgb T{1, 1, 1}, S;
     uint32_t steps_fresh = 0, steps_stale = 0, steps_outside = 0;
@@ -206,6 +213,59 @@ inline March march(const Store& st, const float eye[3], const float from[3], con
         m.T = m.T * tr;
     }
     return m;
+}
+
+// ---- the calibration against the composite (rt_volume_cal.comp is this arithmetic on the GPU; vk_rt_path.cpp volume_fill, docs/ray-tracing.md, The fog volume) ---------------------------------------------------------
+// 4096 pixels of a frame march the eye's own segment through the store and read what the composite adds there (I): the sums are the light the march gathered (m) and I, in three depth bands, and the per-pixel ratio's
+// first two moments. With volcal on the fill scales the in-scatter by f (only when the last frame trusted it); the check then reads m / I = f_used / unit, so the unit is f_used / (m / I) and f follows it, smoothed.
+// A ratio that is not tight (cv over 0.5) or that changes with depth (the dearest band over the cheapest by more than 1.3) is a conversion wrong in form, not a unit: volcal then applies nothing (f_use = 1) and says so.
+struct CalSums {
+    uint32_t n = 0;
+    double sum_i = 0, sum_m = 0;                     // (I, and the light the march gathered, over the n pixels)
+    uint32_t bn[3] = {0, 0, 0};                      // (the depth bands: under 6 m, 6 to 20 m, over 20 m)
+    double bi[3] = {0, 0, 0}, bm[3] = {0, 0, 0};
+    double sum_r = 0, sum_r2 = 0;                    // (the per-pixel ratio m / I, held to 0 .. 8, and its square)
+};
+inline int cal_band(float d) { return d < 6.0f ? 0 : d < 20.0f ? 1 : 2; }
+/// one pixel into the sums
+inline void cal_add(CalSums& s, float depth, float i, float m) {
+    const int b = cal_band(depth);
+    s.n++, s.sum_i += i, s.sum_m += m, s.bn[b]++, s.bi[b] += i, s.bm[b] += m;
+    const double r = std::min(std::max(i > 0 ? static_cast<double>(m) / i : 0.0, 0.0), 8.0);
+    s.sum_r += r, s.sum_r2 += r * r;
+}
+constexpr uint32_t kCalMinPixels = 64, kCalMinBand = 24;
+constexpr float kCalMaxSpread = 0.5f, kCalMaxTrend = 1.3f, kCalSmooth = 0.1f, kCalBound = 256.0f;
+struct Cal {
+    float f = 1.0f;                // (the factor the store's in-scatter is scaled by, once trusted)
+    bool primed = false, trusted = false, bounded = false;
+    float raw = 1.0f;              // (m / I with no factor: what the store reads before it is scaled)
+    float spread = 0.0f;           // (the per-pixel ratio's standard deviation over its mean)
+    float band[3] = {0, 0, 0};     // (the ratio by depth band with no factor, 0 where the band had too few pixels)
+    float trend = 1.0f;            // (the largest band ratio over the smallest)
+};
+/// one frame's sums into the state; `on` is volcal (the fill applied f if the frame before trusted it). Fewer than kCalMinPixels: the state is held as it is.
+inline void cal_update(Cal& c, bool on, const CalSums& s) {
+    if (s.n < kCalMinPixels || !(s.sum_i > 0)) return;
+    const float f_use = on && c.trusted ? c.f : 1.0f;
+    const double m = s.sum_m / s.sum_i;
+    c.raw = static_cast<float>(m / f_use);
+    const double mean_r = s.sum_r / s.n, var = s.sum_r2 / s.n - mean_r * mean_r;
+    c.spread = static_cast<float>(std::sqrt(std::max(var, 0.0)) / std::max(mean_r, 1e-6));
+    float lo = 1e30f, hi = 0.0f;
+    int present = 0;
+    for (int b = 0; b < 3; b++) {
+        c.band[b] = s.bn[b] >= kCalMinBand && s.bi[b] > 0 ? static_cast<float>(s.bm[b] / s.bi[b] / f_use) : 0.0f;
+        if (c.band[b] > 0) lo = std::min(lo, c.band[b]), hi = std::max(hi, c.band[b]), present++;
+    }
+    c.trend = present >= 2 ? hi / lo : 1.0f;
+    const bool good = m > 1e-4 && c.spread <= kCalMaxSpread && c.trend <= kCalMaxTrend;
+    const double want = f_use / std::max(m, 1e-9);
+    const double bounded = std::min(std::max(want, 1.0 / kCalBound), static_cast<double>(kCalBound));
+    c.bounded = bounded != want;
+    c.f = c.primed ? static_cast<float>(std::exp(std::log(static_cast<double>(c.f)) + kCalSmooth * (std::log(bounded) - std::log(static_cast<double>(c.f))))) : static_cast<float>(bounded);
+    c.primed = true;
+    c.trusted = good;
 }
 
 }  // namespace mkwvk::rt_volume

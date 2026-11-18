@@ -796,7 +796,9 @@ void show_buffer(VkCommandBuffer cmd, State& k) {
     const VkImageView scene = game_view(k, color, VK_IMAGE_ASPECT_COLOR_BIT, k.lit_level, k.lit_layer);
     if (!scene) return (void)(k.show_why = "buffer view: check 4");
     full_barrier(cmd, "barrier (rt refl: before the buffer's view)");
-    const bool drew = reflbuf::show_view(cmd, scene, k.width, k.height);
+    if (reflbuf::sampling_now()) reflbuf::measure_weight(cmd, scene, k.width, k.height);   // (a sampled frame: the picture against the buffer's radiance, before a view writes over it)
+    full_barrier(cmd, "barrier (rt refl: the weight's measure, before the view)");
+    const bool drew = reflbuf::view_mode() ? reflbuf::show_view(cmd, scene, k.width, k.height) : false;
     if (drew) texture_written(color);
     k.show_why = drew ? "buffer view shown" : "buffer view: the buffer way has nothing to show";
     full_barrier(cmd, "barrier (rt refl: the buffer's view)");
@@ -987,7 +989,7 @@ void refl_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, 
     // the picture was kept. Everything is in the scene's colour by then, the water too, and nothing has read it yet: the
     // copy the tone map reads is drawn after the bloom)
     if (tune().debug && k.captured && !k.shown && at.n && at.width * 8 <= k.width) show(cmd, k);
-    else if (reflbuf::wanted() && reflbuf::view_mode() && k.captured && !k.shown && at.n && at.width * 8 <= k.width) show_buffer(cmd, k);   // (ours, not #727's: view=reflection | reflhit)
+    else if (reflbuf::wanted() && (reflbuf::view_mode() || reflbuf::sampling_now()) && k.captured && !k.shown && at.n && at.width * 8 <= k.width) show_buffer(cmd, k);   // (ours, not #727's: view=reflection | reflhit)
     const bool scene = sized && at.color[0] == k.scene && at.color[0]->id == k.scene_id;
     if (scene) {
         if (lit && !k.asked) {

@@ -50,12 +50,16 @@ def wiring():
         for n in names:
             m = re.fullmatch(r"(gd:[A-Za-z][A-Za-z0-9_.]{1,120}|[A-Za-z_]+)(?:>=([1-9][0-9]*))?", n)
             check(m, "%s asks for %r: a name, or a name>=N with N of 1 or more" % (i, n))
-            check(m.group(1).startswith("gd:") or m.group(1) in known | {"Bottles"},
+            check(m.group(1).startswith("gd:") or m.group(1) in known | {"Bottles", "Milk", "Songs"},
                   "%s asks for %s, which the Inventory page does not count" % (i, m.group(1)))
     # (the bottles: each kind a pouch item; "Bottles" is their sum, from the refresh)
     bottles = re.findall(r'"([^"]+)"', header.split("#define OOT_ACHIEVEMENT_BOTTLES", 1)[1].split("\n\n", 1)[0])
     check("Item_Bottle" in bottles and len(bottles) >= 10 and all(b.startswith("Item_Bottle") for b in bottles),
           "OOT_ACHIEVEMENT_BOTTLES: %r" % bottles)
+    check(any("Milk" in b for b in bottles), "no bottle of milk among OOT_ACHIEVEMENT_BOTTLES: %r" % bottles)
+    # (the songs: the twelve, each one the Inventory page counts)
+    songs = re.findall(r'"([^"]+)"', header.split("#define OOT_ACHIEVEMENT_SONGS", 1)[1].split("\n\n", 1)[0])
+    check(len(songs) == len(set(songs)) == 12 and set(songs) <= known, "OOT_ACHIEVEMENT_SONGS: %r" % songs)
     # (ids clear of the Inventory page's: OOT_CHEAT_ITEM_BASE + every item stays below the toast's)
     base = int(re.search(r"#define OOT_CHEAT_ITEM_BASE (\d+)", items).group(1))
     toast = int(re.search(r"#define OOT_ACHIEVEMENT_TOAST_ID (\d+)", header).group(1))
@@ -81,8 +85,8 @@ def wiring():
     check(menu.count("achievement_toast_due(toast_now)") == 2, "menu_record and menu_record_image must both draw the pop-up")
     refresh = main_c[main_c.index("static void oot_inventory_refresh("):]
     refresh = refresh[:refresh.index("\n}\n")]
-    check("hos_oot_achievements_check(names, with_bottles, (int)OOT_ITEM_COUNT + 1, loaded);" in refresh and
-          'names[OOT_ITEM_COUNT] = "Bottles"' in refresh and "oot_pouch_count(c, bottles[b])" in refresh,
+    check("hos_oot_achievements_check(names, with_bottles, (int)OOT_ITEM_COUNT + 2, loaded);" in refresh and
+          'names[OOT_ITEM_COUNT] = "Bottles"' in refresh and 'names[OOT_ITEM_COUNT + 1] = "Milk"' in refresh and "oot_pouch_count(c, bottles[b])" in refresh,
           "oot_inventory_refresh does not hand its counts and the bottles to the achievements")
     tap = (ROOT / "host/oot_state_tap.c").read_text(encoding="utf-8")
     check("int hos_oot_flag_number(const char *name, int64_t *v) {" in tap, "the game flags' reader is missing")
@@ -194,10 +198,14 @@ int hos_oot_flag_number(const char *name, int64_t *v) {
     if (!strcmp(name, "PlayerStatus.MaxLife")) return *v = max_life, 1;
     return 0;
 }
-static const char *const names[] = {"Weapon_Sword_Kokiri", "Weapon_Shield_Deku", "Item_BombBag_Medium", "Item_BombBag_Large",
-                                    "Item_Melody_ZeldaLullaby", "Item_Token_Gold", "Bottles"};
-static int counts[7];
-static void tick(int loaded) { hos_oot_achievements_check(names, counts, 7, loaded); }
+static const char *const names[] = {"Item_Stone_Forest", "Item_Melody_EponaSong", "Item_BombBag_Medium", "Item_BombBag_Large",
+                                    "Item_Melody_ZeldaLullaby", "Item_Token_Gold", "Bottles", "Milk",
+                                    "Item_Melody_SariaSong", "Item_Melody_SunSong", "Item_Melody_TimeSong", "Item_Melody_StormSong",
+                                    "Item_Melody_ForestMinuet", "Item_Melody_FireBolero", "Item_Melody_WaterSerenade",
+                                    "Item_Melody_ShadowNocturne", "Item_Melody_SpiritRequiem", "Item_Melody_LightPrelude"};
+enum { N = 18 };
+static int counts[N];
+static void tick(int loaded) { hos_oot_achievements_check(names, counts, N, loaded); }
 static int at(const char *id) { int i = ach_index(id); CHECK(i >= 0); return i; }
 int main(int argc, char **argv) {
     CHECK(argc == 3);
@@ -212,15 +220,25 @@ int main(int argc, char **argv) {
         CHECK(!strcmp(when, "2024-02-29T00:00:00Z"));
         ach_stamp(when, sizeof when, 1709164799);
         CHECK(!strcmp(when, "2024-02-28T23:59:59Z"));
-        for (int i = 0; i < 7; i++) counts[i] = -1;
+        {   /* all-of and any-of, on rows of their own: every item for all-of, one for any-of, none asked never */
+            static const char *const two[] = {"Item_Stone_Forest", "Item_Token_Gold"};
+            int got[2] = {1, 0};
+            const OotAchievement all = {"t", "t", OOT_ACH_ALL, {"Item_Stone_Forest", "Item_Token_Gold", ""}};
+            const OotAchievement any = {"t", "t", OOT_ACH_ANY, {"Item_Token_Gold", "Item_Stone_Forest", ""}};
+            const OotAchievement none = {"t", "t", OOT_ACH_ANY, {"", "", ""}};
+            CHECK(!ach_met(&all, two, got, 2) && ach_met(&any, two, got, 2) && !ach_met(&none, two, got, 2));
+            got[1] = 1;
+            CHECK(ach_met(&all, two, got, 2));
+        }
+        for (int i = 0; i < N; i++) counts[i] = -1;
         tick(0);   /* no save: nothing, but the (missing) file was read */
         CHECK(toast_n == 0);
-        counts[0] = 1, counts[1] = 0, counts[2] = 0, counts[3] = 0, counts[4] = 0, counts[5] = 0, counts[6] = 0;
-        tick(1);   /* the sword alone: not the pair */
+        for (int i = 0; i < N; i++) counts[i] = 0;
+        tick(1);   /* a save holding nothing: nothing */
         CHECK(toast_n == 0);
-        counts[1] = 1;
+        counts[0] = 1;
         tick(1);
-        CHECK(toast_n == 1 && toasts[0] == at("sword_and_shield") && unlocked_sent[at("sword_and_shield")] == 1);
+        CHECK(toast_n == 1 && toasts[0] == at("stone_forest") && unlocked_sent[at("stone_forest")] == 1);
         tick(1);   /* once only */
         CHECK(toast_n == 1);
         counts[3] = 1;   /* the biggest bag alone: both tiers (any-of) */
@@ -233,31 +251,39 @@ int main(int argc, char **argv) {
         tick(1);
         CHECK(toast_n == 5 && unlocked_sent[at("skulltula_10")] == 1 && unlocked_sent[at("skulltula_20")] == 1 &&
               !unlocked_sent[at("skulltula_30")]);
-        counts[6] = 4, max_life = 39;   /* four bottles, nine and three-quarter hearts: neither */
+        counts[6] = 4, max_life = 79, counts[1] = 1;   /* four bottles, nineteen and three-quarter hearts, a song: none */
+        for (int i = 8; i < N; i++) counts[i] = 1;   /* eleven songs, the lullaby missing: not all twelve */
         tick(1);
-        CHECK(toast_n == 5);
-        counts[6] = 5, max_life = 40, ganon = 1;   /* the fifth bottle, ten hearts, Ganon: a game flag and the sum */
+        CHECK(toast_n == 5 && !unlocked_sent[at("all_songs")]);
+        counts[6] = 5, counts[7] = 1, max_life = 80, ganon = 1;   /* the fifth bottle, milk, twenty hearts, Ganon */
         tick(1);
-        CHECK(toast_n == 8 && unlocked_sent[at("all_bottles")] == 1 && unlocked_sent[at("hearts_10")] == 1 &&
-              unlocked_sent[at("hero_of_time")] == 1 && !unlocked_sent[at("hearts_20")] && !unlocked_sent[at("boss_gohma")]);
+        CHECK(toast_n == 9 && unlocked_sent[at("all_bottles")] == 1 && unlocked_sent[at("milk")] == 1 &&
+              unlocked_sent[at("hearts_20")] == 1 && unlocked_sent[at("ganon")] == 1 && !unlocked_sent[at("ride_epona")]);
         hos_oot_achievements_cheated();   /* a debug tool used: nothing new for the run, said and told once */
         CHECK(strstr(last_log, "paused") && paused_sent == 1);
         const int logged = logs;
         hos_oot_achievements_cheated();
         counts[4] = 1;
         tick(1), tick(1);
-        CHECK(toast_n == 8 && !unlocked_sent[at("song_zelda")] && logs == logged && paused_sent == 1);
+        CHECK(toast_n == 9 && !unlocked_sent[at("song_zelda")] && !unlocked_sent[at("all_songs")] && logs == logged &&
+              paused_sent == 1);
         puts("fresh ok");
     } else if (!strcmp(argv[1], "kept")) {
-        for (int i = 0; i < 7; i++) counts[i] = -1;
+        for (int i = 0; i < N; i++) counts[i] = -1;
         tick(0);   /* the file's unlocks reach the menu before anything else, with no pop-up */
         CHECK(unlocked_sent[at("song_zelda")] == 1 && toast_n == 0);
-        counts[0] = 1, counts[1] = 1, counts[2] = 0, counts[3] = 0, counts[4] = 1, counts[5] = 0, counts[6] = 0;
-        tick(1);   /* the song again: no second unlock; the pair: new */
-        CHECK(unlocked_sent[at("song_zelda")] == 1 && toast_n == 1 && toasts[0] == at("sword_and_shield"));
+        for (int i = 0; i < N; i++) counts[i] = 0;
+        counts[0] = 1, counts[4] = 1;
+        tick(1);   /* the song again: no second unlock; the stone: new */
+        CHECK(unlocked_sent[at("song_zelda")] == 1 && toast_n == 1 && toasts[0] == at("stone_forest"));
+        counts[1] = 1;
+        for (int i = 8; i < N; i++) counts[i] = 1;
+        tick(1);   /* the twelfth song: all of them */
+        CHECK(toast_n == 2 && toasts[1] == at("all_songs") && unlocked_sent[at("all_songs")] == 1);
         puts("kept ok");
     } else if (!strcmp(argv[1], "unwritable")) {
-        counts[0] = 1, counts[1] = 1;
+        for (int i = 0; i < N; i++) counts[i] = 0;
+        counts[0] = 1;
         tick(1);
         CHECK(toast_n == 1 && strstr(last_log, "could not write"));
         const int logged = logs;
@@ -300,8 +326,8 @@ def main():
         fresh.mkdir()
         subprocess.run([str(exe), "fresh", str(fresh)], check=True)
         lines = (fresh / "achievements.txt").read_text(encoding="utf-8").splitlines()
-        check([l.split()[0] for l in lines] == ["sword_and_shield", "bomb_bag_big", "bomb_bag_biggest", "skulltula_10", "skulltula_20",
-                                                     "all_bottles", "hero_of_time", "hearts_10"],
+        check([l.split()[0] for l in lines] == ["stone_forest", "ganon", "milk", "bomb_bag_big", "bomb_bag_biggest", "all_bottles",
+                                                     "hearts_20", "skulltula_10", "skulltula_20"],
               "the unlock file's lines: %r" % lines)
         check(all(STAMP.fullmatch(l.split()[1]) for l in lines), "a time is not UTC ISO 8601: %r" % lines)
         check(not (fresh / "achievements.txt.tmp").exists(), "the temporary file was left behind")
@@ -316,10 +342,11 @@ def main():
         check("song_zelda 2026-01-01T00:00:00Z" in lines, "an earlier unlock's time changed: %r" % lines)
         check("from_a_newer_build 2030-01-01T00:00:00Z" in lines, "an unknown id was dropped: %r" % lines)
         check("torn" not in lines and "" not in lines, "a torn line was kept: %r" % lines)
-        check(any(l.startswith("sword_and_shield ") for l in lines), "the new unlock is not in the file: %r" % lines)
+        check(any(l.startswith("stone_forest ") for l in lines), "the new unlock is not in the file: %r" % lines)
 
         subprocess.run([str(exe), "unwritable", str(folder / "no" / "such" / "folder")], check=True)
-    print("PASS: unlocks once, all-of and any-of, no save, the Debug tools' pause, the file kept whole, a failed write")
+    print("PASS: unlocks once, all-of and any-of, counts, songs, milk, no save, the Debug tools' pause, the file kept whole, "
+          "a failed write")
 
 
 if __name__ == "__main__":

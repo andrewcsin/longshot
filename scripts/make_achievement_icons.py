@@ -129,12 +129,6 @@ WHITE = (255, 250, 240, 255)
 GOLD, GOLD_DARK = (238, 176, 64, 255), (150, 98, 30, 255)
 
 
-def sword_and_shield():
-    blade = union(rect(0.47, 0.20, 0.53, 0.66), poly((0.47, 0.20), (0.53, 0.20), (0.50, 0.15)))
-    guard = rect(0.38, 0.62, 0.62, 0.67)
-    grip = rect(0.475, 0.67, 0.525, 0.78)
-    shield = poly((0.30, 0.36), (0.56, 0.36), (0.56, 0.58), (0.43, 0.74), (0.30, 0.58))
-    return [blade, guard, grip, ("dark", shield), minus(shield, poly((0.33, 0.39), (0.53, 0.39), (0.53, 0.57), (0.43, 0.70), (0.33, 0.57)))]
 
 
 def ocarina():
@@ -221,9 +215,6 @@ def hook(long=False):
     return [union(*chain), head, rect(0.22, 0.70, 0.34, 0.80)]
 
 
-def hammer():
-    return [line(0.34, 0.78, 0.58, 0.40, 0.06), poly((0.42, 0.30), (0.62, 0.20), (0.76, 0.46), (0.56, 0.56)),
-            ("dark", line(0.50, 0.33, 0.64, 0.52, 0.02))]
 
 
 def eye():
@@ -253,10 +244,6 @@ def card():
             ("dark", rect(0.52, 0.50, 0.66, 0.53)), ("dark", rect(0.34, 0.60, 0.66, 0.63))]
 
 
-def rumble_stone():
-    rock = poly((0.38, 0.32), (0.60, 0.30), (0.68, 0.48), (0.62, 0.70), (0.40, 0.72), (0.32, 0.52))
-    waves = [minus(ring(0.50, 0.51, 0.27, 0.30), rect(0.36, 0.0, 0.64, 1.0))]
-    return [rock, ("dark", line(0.44, 0.42, 0.54, 0.58, 0.02))] + waves
 
 
 def mask():
@@ -274,11 +261,6 @@ def bean():
             line(0.52, 0.36, 0.56, 0.24, 0.025), ellipse(0.62, 0.24, 0.07, 0.035, -0.4)]
 
 
-def flask(two=False):
-    def one(cx):
-        return [union(disc(cx, 0.58, 0.14), rect(cx - 0.05, 0.30, cx + 0.05, 0.48)), ("dark", rect(cx - 0.07, 0.26, cx + 0.07, 0.31)),
-                ("dark", minus(disc(cx, 0.58, 0.10), rect(0.0, 0.0, 1.0, 0.56)))]
-    return one(0.40) + one(0.60) if two else one(0.50)
 
 
 def heart():
@@ -307,10 +289,6 @@ def arrow():
             poly((0.28, 0.72), (0.24, 0.64), (0.32, 0.64)), poly((0.28, 0.72), (0.36, 0.76), (0.36, 0.68))]
 
 
-def wallet(tier):
-    purse = union(ellipse(0.50, 0.60, 0.22, 0.16), rect(0.30, 0.40, 0.70, 0.58))
-    return [purse, ("dark", rect(0.30, 0.40, 0.70, 0.46)), ("dark", poly((0.50, 0.54), (0.56, 0.60), (0.50, 0.66), (0.44, 0.60)))] + \
-        tiers(tier)
 
 
 def token(n):
@@ -325,12 +303,11 @@ def bottle():
     return [glass, ("dark", rect(0.42, 0.20, 0.58, 0.25)), ("dark", minus(ellipse(0.50, 0.62, 0.13, 0.15), rect(0.0, 0.0, 1.0, 0.58)))]
 
 
-def boss():
-    head = union(ellipse(0.50, 0.50, 0.20, 0.19), rect(0.38, 0.56, 0.62, 0.72))
-    horns = union(poly((0.32, 0.44), (0.20, 0.22), (0.38, 0.36)), poly((0.68, 0.44), (0.80, 0.22), (0.62, 0.36)))
-    eyes = union(ellipse(0.43, 0.50, 0.05, 0.04), ellipse(0.57, 0.50, 0.05, 0.04))
-    teeth = union(*(rect(x, 0.64, x + 0.035, 0.72) for x in (0.42, 0.48, 0.54)))
-    return [horns, head, ("dark", eyes), ("dark", minus(rect(0.40, 0.62, 0.60, 0.72), teeth))]
+def milk():
+    glass = union(rect(0.44, 0.22, 0.56, 0.36), ellipse(0.50, 0.60, 0.17, 0.20))
+    return [glass, ("dark", rect(0.42, 0.20, 0.58, 0.25)), ("dark", rect(0.36, 0.47, 0.64, 0.52))]
+
+
 
 
 def triforce():
@@ -355,25 +332,18 @@ def horseshoe():
 
 
 ITEMS = {   # (id: badge colour, emblem)
-    "all_bottles": ((60, 130, 150), bottle), "hero_of_time": ((180, 140, 40), triforce),
-    "hearts_10": ((190, 60, 70), lambda: hearts(1)), "hearts_20": ((160, 40, 60), lambda: hearts(2)),
+    "all_bottles": ((60, 130, 150), bottle), "ganon": ((180, 140, 40), triforce), "milk": ((70, 120, 160), milk),
+    "all_songs": ((130, 80, 170), lambda: note() + tiers(3)), "hearts_20": ((160, 40, 60), lambda: hearts(2)),
     "big_poes": ((80, 70, 130), poe), "ride_epona": ((150, 90, 50), horseshoe),
-    "boss_gohma": ((60, 120, 60), boss), "boss_dodongo": ((170, 70, 40), boss), "boss_barinade": ((50, 110, 170), boss),
-    "boss_phantom_ganon": ((70, 100, 70), boss), "boss_volvagia": ((190, 60, 40), boss), "boss_morpha": ((40, 100, 190), boss),
-    "boss_bongo_bongo": ((90, 60, 130), boss), "boss_twinrova": ((190, 110, 50), boss), "boss_ganondorf": ((60, 50, 70), boss),
     "master_sword": ((60, 90, 170), lambda: sword()), "biggoron_sword": ((150, 110, 60), lambda: sword(True)),
-    "mirror_shield": ((170, 50, 60), shield), "goron_tunic": ((180, 50, 40), tunic), "zora_tunic": ((40, 100, 180), tunic),
-    "iron_boots": ((80, 84, 96), lambda: boot()), "hover_boots": ((150, 120, 60), lambda: boot(True)),
-    "hookshot": ((110, 90, 70), lambda: hook()), "longshot": ((120, 70, 120), lambda: hook(True)),
-    "megaton_hammer": ((120, 80, 50), hammer), "lens_of_truth": ((110, 70, 140), lens),
+    "goron_tunic": ((180, 50, 40), tunic), "zora_tunic": ((40, 100, 180), tunic), "iron_boots": ((80, 84, 96), lambda: boot()),
+    "hookshot": ((110, 90, 70), lambda: hook()), "lens_of_truth": ((110, 70, 140), lens),
     "goron_bracelet": ((150, 80, 40), gauntlet), "silver_gauntlets": ((120, 124, 136), gauntlet),
-    "golden_gauntlets": ((190, 140, 40), gauntlet), "silver_scale": ((90, 120, 150), scale), "golden_scale": ((190, 150, 50), scale),
-    "gerudo_card": ((170, 80, 120), card), "stone_of_agony": ((100, 96, 80), rumble_stone), "mask_of_truth": ((90, 110, 150), mask),
-    "bombchus": ((140, 60, 60), bombchu), "magic_bean": ((90, 130, 50), bean), "magic_meter": ((50, 140, 80), lambda: flask()),
-    "double_magic": ((40, 110, 70), lambda: flask(True)), "double_defense": ((180, 60, 80), heart),
+    "silver_scale": ((90, 120, 150), scale), "golden_scale": ((190, 150, 50), scale),
+    "gerudo_card": ((170, 80, 120), card), "mask_of_truth": ((90, 110, 150), mask),
+    "bombchus": ((140, 60, 60), bombchu), "magic_bean": ((90, 130, 50), bean), "double_defense": ((180, 60, 80), heart),
     "dins_fire": ((200, 70, 40), flame), "farores_wind": ((50, 150, 80), wind), "nayrus_love": ((60, 100, 200), crystal),
     "fire_arrow": ((200, 80, 40), arrow), "ice_arrow": ((60, 150, 200), arrow), "light_arrow": ((210, 180, 70), arrow),
-    "wallet_adult": ((140, 100, 60), lambda: wallet(1)), "wallet_giant": ((150, 70, 60), lambda: wallet(2)),
 }
 
 
@@ -388,10 +358,6 @@ def design(id_):
     if id_ in ITEMS:   # (first: "stone_of_agony" is not one of the stones)
         colour, emblem = ITEMS[id_]
         return colour, emblem()
-    if id_ == "sword_and_shield":
-        return (70, 110, 70), sword_and_shield()
-    if id_ == "fairy_ocarina":
-        return (140, 96, 56), ocarina()
     if id_ == "ocarina_of_time":
         return (52, 96, 184), ocarina()
     if id_.startswith("stone_"):

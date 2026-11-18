@@ -136,6 +136,14 @@ static int ach_holds(const char *item, const char *const *names, const int *coun
         memcpy(flag, item + 3, len - 3), flag[len - 3] = 0;
         return hos_oot_flag_number(flag, &v) && v >= need;
     }
+    if (len == 5 && !strncmp(item, "Songs", 5)) {   /* (how many of OOT_ACHIEVEMENT_SONGS the counts hold) */
+        static const char *const songs[] = {OOT_ACHIEVEMENT_SONGS};
+        int learned = 0;
+        for (size_t s = 0; s < sizeof songs / sizeof songs[0]; s++)
+            for (int i = 0; i < n; i++)
+                if (!strcmp(names[i], songs[s])) learned += counts[i] > 0;
+        return learned >= need;
+    }
     for (int i = 0; i < n; i++)
         if (strlen(names[i]) == len && !strncmp(names[i], item, len)) return counts[i] >= need;
     return 0;

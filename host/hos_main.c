@@ -748,18 +748,20 @@ static void oot_inventory_refresh(Ctx *c, int64_t now) {
         rx_option_set(OOT_CHEAT_ITEM_BASE + (int)i, count);
     }
     {   /* the achievements, from the same counts (host/oot_achievements.c), plus "Bottles": every bottle Link holds, empty
-           or filled, each kind of bottle being a pouch item of its own (gpu/vk/oot_achievements.h OOT_ACHIEVEMENT_BOTTLES) */
+           or filled, each kind of bottle being a pouch item of its own (gpu/vk/oot_achievements.h OOT_ACHIEVEMENT_BOTTLES),
+           and "Milk": those of them holding milk */
         void hos_oot_achievements_check(const char *const *names, const int *counts, int n, int loaded);
         static const char *const bottles[] = {OOT_ACHIEVEMENT_BOTTLES};
-        const char *names[OOT_ITEM_COUNT + 1];
-        int with_bottles[OOT_ITEM_COUNT + 1], held = loaded ? 0 : -1;
+        const char *names[OOT_ITEM_COUNT + 2];
+        int with_bottles[OOT_ITEM_COUNT + 2], held = loaded ? 0 : -1, milk = held;
         for (unsigned i = 0; i < OOT_ITEM_COUNT; i++) names[i] = oot_item_names[i], with_bottles[i] = counts[i];
         for (unsigned b = 0; loaded && b < sizeof bottles / sizeof bottles[0]; b++) {
             const int n = oot_pouch_count(c, bottles[b]);
-            if (n > 0) held += n;
+            if (n > 0) held += n, milk += strstr(bottles[b], "Milk") ? n : 0;
         }
         names[OOT_ITEM_COUNT] = "Bottles", with_bottles[OOT_ITEM_COUNT] = held;
-        hos_oot_achievements_check(names, with_bottles, (int)OOT_ITEM_COUNT + 1, loaded);
+        names[OOT_ITEM_COUNT + 1] = "Milk", with_bottles[OOT_ITEM_COUNT + 1] = milk;
+        hos_oot_achievements_check(names, with_bottles, (int)OOT_ITEM_COUNT + 2, loaded);
     }
     {   /* Link's age for the Debug tab's Switch age row: 0 child, 1 adult, -1 no save loaded (Sequence_IsChildhood) */
         int child = 1;

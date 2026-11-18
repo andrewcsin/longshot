@@ -386,6 +386,11 @@ public:
     /// 0.8 m for most glass and bulbs: its irradiance falls under the cutoff at a few radii) is not where a lantern or a window matters to a surface. Off for the lantern light mode, which reads the
     /// same grid for its stand-ins
     void set_path_reach(bool on) { path_reach_ = on; }
+    /// The flames' own strength beside the glow strength (`flamegain=`; 0 the shader's 1): the region's header word 11
+    void set_flame_gain(float gain) {
+        if (gain == flame_gain_) return;
+        flame_gain_ = gain, emissive_dirty_ = true;
+    }
     /// The share of what arrives on a window's other face that the pane lets through (`windowshare=`; 0 the shader's 0.5): the region's header word 10
     void set_window_share(float share) {
         if (share == window_share_) return;
@@ -485,6 +490,7 @@ private:
         colour_dirty_ = false;
         rt_emissive::Built built = rt_emissive::build(sources);
         if (window_share_ > 0.0f && built.words.size() > 10) std::memcpy(&built.words[10], &window_share_, sizeof(float));
+        if (flame_gain_ > 0.0f && built.words.size() > 11) std::memcpy(&built.words[11], &flame_gain_, sizeof(float));
         if (reuse_cells && !cell_list_.empty() && built.words.size() >= 10) {
             built.words[8] = static_cast<uint32_t>(built.words.size()), built.words[9] = static_cast<uint32_t>(cell_list_.size());
             built.words.insert(built.words.end(), cell_list_.begin(), cell_list_.end());
@@ -561,7 +567,7 @@ private:
     bool built_ = false;
     rt_emissive::Built emissive_;
     uint64_t emissive_version_ = 0;
-    float window_share_ = 0.0f;
+    float window_share_ = 0.0f, flame_gain_ = 0.0f;
     bool emissive_dirty_ = true, colour_dirty_ = false, path_reach_ = false, sprite_dirty_ = false;
     std::vector<uint32_t> cell_list_;   // (the cell lists of the last full make: kept while only flame quads move)
     rt_emissive::Built cell_stats_;

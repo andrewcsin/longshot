@@ -1,5 +1,6 @@
 // A flame drawn as a mesh (gpu/vk/rt_flame_mesh.h): the mesh the draw's vertex stage puts in the world, the checks it passes before it is a light, and the reduction that measures its colour from the picture
 // (the same numbers as shaders/rt_flame_measure.comp). No game, no Vulkan.
+#include "../gpu/vk/rt_emitters_policy.h"
 #include "../gpu/vk/rt_flame_mesh.h"
 
 #include <cmath>
@@ -77,6 +78,35 @@ int main() {
     CHECK("too few pixels", !fm::mean_of(few, rgb) && rgb[0] == 0.0f);
     // the sums cannot overflow at the clamp over a whole 1280 x 720 picture
     CHECK("no overflow", static_cast<double>(fm::kClamp) * fm::kScale * 1280.0 * 720.0 < 4294967295.0);
+    // the words of the flames' light and the holding rule
+    {
+        mkwvk::rt_emitters::Live live;
+        CHECK("flamehold and flamegain", mkwvk::rt_emitters::apply_live_text("flamehold=0 flamegain=2.5", live) && live.flame_hold == 0 && live.flame_gain == 2.5f && mkwvk::rt_emitters::apply_live_text("flamehold=1 flamegain=0", live) && live.flame_hold == 1 && live.flame_gain == 0.0f);
+        CHECK("flamecensus=2 and glasspanes alone are applied", mkwvk::rt_emitters::apply_live_text("flamecensus=1", live) && mkwvk::rt_emitters::apply_live_text("flamecensus=2", live) && live.flame_census_all && mkwvk::rt_emitters::apply_live_text("glasspanes=2", live) && live.glass_panes == 2 && mkwvk::rt_emitters::apply_live_text("windowshare=0.7", live) && live.window_share > 0.69f);
+        mkwvk::rt_emitters::List list;
+        mkwvk::rt_emitters::Stats stats;
+        mkwvk::rt_emitters::Emitter e;
+        e.key = 7, e.flame = e.sprite = true, e.hold = true, e.place[1] = 1.0f;
+        list.note(100, e, stats);
+        const auto in_view = [](const float*) { return true; };
+        const auto out_of_view = [](const float*) { return false; };
+        for (uint64_t f = 101; f < 101 + 500; f++) list.release_held(f, out_of_view, stats);   // (out of view: held however long)
+        uint32_t held = 0;
+        list.held_keys([&](uint64_t) { held++; });
+        CHECK("held out of view", held == 1 && stats.hold_released == 0 && stats.hold_unseen > 400);
+        for (uint64_t f = 700; f < 700 + mkwvk::rt_emitters::kHoldAbsent + 2; f++) list.release_held(f, in_view, stats);   // (in view, no draw: let go)
+        held = 0;
+        list.held_keys([&](uint64_t) { held++; });
+        CHECK("let go when seen empty", held == 0 && stats.hold_released == 1);
+        e.key = 8, list.note(1000, e, stats);
+        for (uint64_t f = 1001; f < 1001 + 100; f++) {   // (drawn every other frame, the draw after the hook: never let go)
+            if (f % 2) list.note(f, e, stats);
+            list.release_held(f, in_view, stats);
+        }
+        held = 0;
+        list.held_keys([&](uint64_t) { held++; });
+        CHECK("a drawn flame stays", held == 1);
+    }
     std::puts("ok");
     return 0;
 }

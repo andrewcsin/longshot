@@ -66,10 +66,13 @@ bool sprite_pool_wanted();
 /// draw and after it, the mean of the rise over the pixels the draw changed, written into the light's record `slot`). `measure_wanted`: a program is named and the flames are on (a cheap test for the hook);
 /// `measure_take`: the DRAW just noted by `program` (on the same thread) made a measured light, its slot (taken once); `measure_result`: what the pass measured, read back some frames later, for the light's
 /// ranking and the status line
+/// (`flamecensus=2` counts every blended draw into such a target too, with the target's size)
 /// A draw into a target that is not the scene's colour (vk_rt_scene.cpp scene_note_draw, before it is recorded): a program `flameprog=` names is looked at all the same, for a flame the game draws into a particle layer
 /// and composites after (the stick's: program ada8fb4146e75f6d is the composite, the flame's own draws go into the layer). Nothing else of such a draw is looked at
-void draw_offscreen(const NvnState& s, const Program& p, const DrawArgs& d);
+void draw_offscreen(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t width, uint32_t height, uint32_t format);
 bool measure_wanted();
+/// The flame lights' own words (the control file's `flamehold=`, `flamegain=`): whether a flame mesh's light is held while covered and while unseen
+bool flame_hold();
 bool measure_take(uint64_t program, uint32_t* slot);
 void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels);
 /// The scene, after a lit draw's material is settled (vk_rt_scene.cpp material_note): the material slot of the geometry the lights this draw made stand on, and whether that slot has an emission

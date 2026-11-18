@@ -42,7 +42,13 @@ def main():
     need("emitters::measure_result(e.slot, rgb, r[3]);" in path and "if (r[4] != e.slot) continue;" in path, "the result is read back later and checked against its slot")
     need("const float kChange = 1.0e-4, kScale = 256.0, kClamp = 8.0;" in comp and "const uint kMinPixels = 4u;" in comp and "materials.m[4096u + min(pc.slot, 4095u)]" in comp, "the shader has the header's numbers and writes the slot's record")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
-    need("emitters::draw_offscreen(s, p, d);" in scene and "emitters::measure_wanted() && !(at.n >= 1" in scene, "a named flame drawn into a layer other than the scene's is looked at, before the scene's early return")
+    need("emitters::draw_offscreen(s, p, d, at.width, at.height" in scene and "emitters::measure_wanted() && !(at.n >= 1" in scene, "a named flame drawn into a layer other than the scene's is looked at, before the scene's early return")
+    comp_text = comp
+    need("else if (pc.mode == 3 || n_ok >= kMinPixels) materials.m[4096u + min(pc.slot, 4095u)] = vec4(0.0);" in comp_text and "emitters::flame_hold() ? 2 : 3" in path, "a covered flame keeps its record (mode 2); flamehold=0 is the old rule (mode 3)")
+    need("S.list.release_held(frame," in em and "release_flame_holds(S, frame);" in em and "S.list.held_keys(" in em and "e.hold = g_flame_hold.load();" in em, "a held flame is released by its place being in view with no draw, its lane slot kept in use")
+    pt = (SH / "rt_pt.comp").read_text(encoding="utf-8")
+    need("e *= rt_emissive_flame_gain();" in pt and "float rt_emissive_flame_gain()" in (SH / "rt_lights_emissive.glsl").read_text(encoding="utf-8"), "the flames' own strength beside the glow strength")
+    need("kBuiltinMeshFlames[] = {0xa2debe06673a442cull}" in em, "the torch's program is a flame mesh without a word")
     print("the pieces are where they are read")
 
 

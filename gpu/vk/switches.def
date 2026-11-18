@@ -222,6 +222,8 @@ SW(LONGSHOT_BUILDER_HOME, player, string, "not read by the game", "The Builder's
 SW(LONGSHOT_DRIVER_ENV_SET, diag, string, "not set", "Set by the game itself before it restarts, naming the driver variable it took out; not for a run to set.")
 SW(LONGSHOT_NO_AV1_NOTICE, kill, bool, "the notice window is shown once (Windows, no AV1 decoder)", "No pop-up asking to install the AV1 Video Extension; the log line is still written.")
 SW(LONGSHOT_PREPARE_ONLY, player, bool, "off: a normal game run", "Marks a --prepare-shaders run: the renderer only compiles and saves shaders, skipping work a played run does.")
+SW(LONGSHOT_SHADER_CACHE, player, string, "unset, empty or 0: the shader caches in the game folder's cache/", "Names the shader cache store: the caches in <folder>/<stamp>/ and <folder>/shared/, shared by every game folder with the same translation (--shader-cache sets it for a run).")
+SW(LONGSHOT_SHADER_CACHE_KEEP, player, bool, "off: the stamp a game folder moves away from is let go once nothing else uses it", "=1 keeps that stamp in the store, so going back to it prepares nothing (--shader-cache-keep sets it for a run).")
 SW(RX_NVN_TEXELS_LOG, diag, bool, "no logging", "Logs each WriteTexels/ReadTexels call with its data address, nonzero byte count and guest caller chain.")
 SW(RX_NVN_WATCH_AFTER, diag, int, "0 s: writes are reported from the start", "Reports watched WriteTexels-source writes only after that many seconds.")
 SW(RX_NVN_WATCH_ALL, diag, bool, "off: the Resource Memory thread's writes are not reported", "Reports watched writes from the Resource Memory thread too.")

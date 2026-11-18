@@ -41,7 +41,7 @@ def main():
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     # 1. the shader's constants and reads are the header's
     need("kHeadWords = 16, kSlotWords = 128, kLightWords = 16, kTriWords = 12;" in head and "kEmissiveHead = 16u, kEmissiveSlotWords = 128u, kEmissiveLightWords = 16u, kEmissiveTriWords = 12u;" in glsl, "the layout's constants")
-    need("kOneSided = 1,    " in head and "kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveEstimate = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u, kEmissiveTwoSided = 32u;" in glsl, "the flags")
+    need("kOneSided = 1,    " in head and "kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveEstimate = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u, kEmissiveTwoSided = 32u, kEmissiveBothFaces = 64u, kEmissiveHasSky = 128u;" in glsl, "the flags")
     need("rt_grid[7] + ((rt_grid[4] - 8u) / 20u) * kEmissivePaneLight" in glsl and "kEmissivePaneLight = 96u" in glsl and "kPaneLightWords = rt_emitters::kPatchesMax * rt_emitters::kPatchWords" in grid and
          "emissive_region_word(const Params& p) { return pane_region_word(p) + p.capacity * kPaneLightWords; }" in grid, "the region is after the pane region, found by the header's words 7 and 4")
     need("rt_grid[e + 3u] + light * kEmissiveLightWords" in glsl and "rt_grid[e + 4u]" in glsl and "out.words[3] = kHeadWords + kSlotWords, out.words[4]" in head, "the records and the triangles are where the header says")

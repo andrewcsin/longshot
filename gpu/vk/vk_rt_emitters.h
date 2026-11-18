@@ -69,13 +69,15 @@ bool sprite_pool_wanted();
 /// (`flamecensus=2` counts every blended draw into such a target too, with the target's size)
 /// A draw into a target that is not the scene's colour (vk_rt_scene.cpp scene_note_draw, before it is recorded): a program `flameprog=` names is looked at all the same, for a flame the game draws into a particle layer
 /// and composites after (the stick's: program ada8fb4146e75f6d is the composite, the flame's own draws go into the layer). Nothing else of such a draw is looked at
-void draw_offscreen(const NvnState& s, const Program& p, const DrawArgs& d, uint32_t width, uint32_t height, uint32_t format);
+void draw_offscreen(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned, uint32_t width, uint32_t height, uint32_t format);
 bool measure_wanted();
 /// The flame lights' own words (the control file's `flamehold=`, `flamegain=`): whether a flame mesh's light is held while covered and while unseen
 bool flame_hold();
 /// `need`: the pixels a frame must change for its mean to replace the light's record (the share kPartial of what a fully visible flame changes, scaled by the mesh's projected area now): fewer and the last record stands
-bool measure_take(uint64_t program, uint32_t* slot, uint32_t* need);
-void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels, uint64_t frame);
+/// `rect`: the draw's mesh on the target in fractions of its width and height (x0 y0 x1 y1, rows down), `area` its projected area in pixels of the scene's size (the group of draws whose rectangles overlap is measured
+/// together, vk_rt_path.cpp); a steady draw is not asked for in most frames
+bool measure_take(uint64_t program, uint32_t* slot, uint32_t* need, float rect[4], float* area, bool* behind);
+void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels, uint64_t frame, float group_area);
 /// The scene, after a lit draw's material is settled (vk_rt_scene.cpp material_note): the material slot of the geometry the lights this draw made stand on, and whether that slot has an emission
 /// record (the glow family's, or a window's own): the emissive list (rt_emissive.h) says so, the path mode reads the slot's record or its measured mean for the value
 void note_draw_slot(uint32_t slot, bool has_record, bool estimate);

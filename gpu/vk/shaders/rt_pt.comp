@@ -566,13 +566,13 @@ void lights_reservoir(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool spec, i
 // `windowshare=`). If that other face looks on a room (something stands within 12 m along its normal) what arrives is the room's own light, the game's glow term of the window: its record (the game's on and
 // off, its strength: lit at night, next to nothing at noon). If it looks on open air what arrives is the sun (a shadow ray) and the sky along the face's normal, the same terms a surface in the open has: so
 // the hall of the temple is lit by its windows by day, a house's window glows by night and not at noon. Which face is "other" follows from the receiver: the side it is not on.
-bool is_window_pane(RtEmissive em) { return em.kind == 3u && (em.flags & kEmissiveHasSlot) != 0u && (em.flags & kEmissiveOneSided) != 0u; }
-vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor) {
+bool is_window_pane(RtEmissive em) { return em.kind == 3u && (em.flags & kEmissiveHasSlot) != 0u && (em.flags & (kEmissiveOneSided | kEmissiveBothFaces)) != 0u; }
+vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor, bool cube) {
     vec3 out_l = vec3(0.0);
     const vec3 L = normalize(pt.sun.xyz);
     const float nl = dot(n, L);
     if (nl > 0.0 && sun_escapes(start, L, am)) out_l += pt.sun_col.rgb * (nl / kPi) * factor * pt.sun_col.w;
-    if (pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {
+    if (cube && pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {   // (the sky term of the mode, the environment cube: a pane whose sky is not measured)
         const vec4 c = textureLod(sky_cube, vec3(n.x, n.y, -n.z), 7.0);
         out_l += c.rgb * pow(abs(c.a), pt.decode.y) * pt.decode.x * pt.sky_col.w * pt.lunit.y;
     }
@@ -583,7 +583,8 @@ vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor) {
 vec3 pane_target_emission(RtEmissive em, vec3 e, float factor) {
     if (!is_window_pane(em)) return e;
     vec3 p = pt.sun_col.rgb * (0.5 / kPi) * factor * pt.sun_col.w;
-    if (pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {
+    if ((em.flags & kEmissiveHasSky) != 0u) p += 0.5 * em.emission;   // (a measured sky: the colour that was behind the pane)
+    else if (pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {
         const vec4 c = textureLod(sky_cube, vec3(0.0, 1.0, 0.0), 7.0);
         p += 0.5 * c.rgb * pow(abs(c.a), pt.decode.y) * pt.decode.x * pt.sky_col.w * pt.lunit.y;
     }
@@ -629,14 +630,15 @@ vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np
     }
     if (sky_side) return atomicAdd(counts.c[727], 1u << 24), e_room;
     // 3. closed in: the far side is the outdoors, the sun and the sky arriving on the far face, tinted by the pane's own texture (the mean of its slot's colour, brightness taken out)
-    const vec3 start = point + n_far * 0.05;
+    const vec3 start = point + n_far * 0.30;   // (outside the pane's sandwich: its own layers stand within 12 cm)
     vec3 tint = vec3(1.0);
     if (em.slot != kEmissiveNoSlot) {
         const vec3 a = materials.m[min(em.slot, 4095u)].rgb;
         const float al = luma(a);
         if (al > 0.01 && !any(isnan(a)) && !any(isinf(a))) tint = clamp(a / al, vec3(0.0), vec3(3.0));
     }
-    vec3 e = pane_sky_sun(start, n_far, am, factor) * tint * rt_emissive_window_share() * pt.emis.w;
+    const bool sky_measured = (em.flags & kEmissiveHasSky) != 0u;   // (the colour that was behind the pane's draw, measured from the picture: the radiance that arrives from outside, whatever the area's cube is)
+    vec3 e = (pane_sky_sun(start, n_far, am, factor, !sky_measured) + (sky_measured ? em.emission : vec3(0.0))) * tint * rt_emissive_window_share() * pt.emis.w;
     const float l = luma(e);
     if (l > pt.emis.y) e *= pt.emis.y / l;
     if (any(isnan(e)) || any(isinf(e))) return e_room;
@@ -739,7 +741,9 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
         kept_e = pane_final_emission(kept_em, emitter_emission(kept_em, kk), P, point, np, am, pane_factor, g, salt);
     }
     const vec3 d = point - P;
-    const float d2 = max(dot(d, d), 0.0025);   // (5 cm: the geometry term's nearest distance)
+    float d2 = max(dot(d, d), 0.0025);   // (5 cm: the geometry term's nearest distance)
+    // (a flame is a thick, two-sided emitter of the size of its mesh: near it the point-to-point term area / d2 has no bound (a receiver a few centimetres from one of its triangles got 100 times its radiance: the bright spot on the torch's bowl); the disc form area / (d2 + area / pi) holds the irradiance to pi x its radiance there and is the same far away)
+    if ((kept_em.flags & kEmissiveTwoSided) != 0u && (kept_em.flags & kEmissiveHasSlot) != 0u) d2 = dot(d, d) + area * (1.0 / kPi);
     const vec3 Lv = d * inversesqrt(max(dot(d, d), 1e-12));
     const float cos_r = dot(N, Lv);
     const float cos_e = rt_emissive_cos_emit(kept_em.flags, np, Lv);   // (rt_lights_emissive.glsl: the sign for a pane and a closed emitter: a back face is no light and the test below refuses it before the ray; 1 for a flame's quad: both sides, no cosine)
@@ -751,11 +755,16 @@ vec3 emissive_core(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool full, vec3
     if (full) atomicAdd(s_ef[2], 1u);
     const uint knd = min(kept_em.kind, 3u);
     atomicAdd(s_ek[knd], 1u);
-    float vis = pane_visible(from, point + np * 0.05, am);
-    if (vis > 0.0) vis *= rt_volume_transmit(from, point + np * 0.05);   // (ours: volume=2: the fog's extinction on the emitter's ray)
+    // (the shadow ray ends 5 cm outside the emitter's face on the receiver's side; an opaque glass pane stands in a sandwich (the lattice, the glass, the frame: layers 12 cm apart): its ray ends 30 cm out, so that
+    // the pane's own layers, which are in the scene, do not stand between the receiver and it)
+    const bool both = (kept_em.flags & kEmissiveBothFaces) != 0u;
+    const vec3 np_end = both && dot(np, from - point) < 0.0 ? -np : np;
+    const vec3 ray_end = point + np_end * (both ? 0.30 : 0.05);
+    float vis = pane_visible(from, ray_end, am);
+    if (vis > 0.0) vis *= rt_volume_transmit(from, ray_end);   // (ours: volume=2: the fog's extinction on the emitter's ray, to the ray's own end)
     if (vis <= 0.0) {
         // (the full-size term's history: a shadow that is a skinned caster's alone moves with a character, as the sun's)
-        if (full && pt.cuts.w > 1 && pane_visible_m(from, point + np * 0.05, am, uint(pt.lights.z) & ~0x04u) > 0.0) skinned_only = true;
+        if (full && pt.cuts.w > 1 && pane_visible_m(from, point + np_end * (both ? 0.30 : 0.05), am, uint(pt.lights.z) & ~0x04u) > 0.0) skinned_only = true;
         return vec3(0.0);
     }
     atomicAdd(s_es[4], 1u);

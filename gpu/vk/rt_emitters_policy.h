@@ -115,6 +115,9 @@ constexpr uint64_t kFlameGrace = 3;         // (frames a flame's draw may be mis
 constexpr uint64_t kFlameFade = 6;          // (frames it then fades over before it is let go: a flame whose draw stopped (a stick burned out) is gone 9 frames after its last draw, about 0.2 s at 43 fps)
 constexpr float kGlassPaneAreaMax = 6.0f;    // (square metres: an island of an opaque glass pane (glasspanes=) larger than this is a wall's face or a floor, not a pane: a window of the temple is about 1 x 2 m)
 constexpr uint32_t kGlassPaneTrisMax = 16;   // (triangles: a pane is a quad or a few; an island of more is a surface of a model)
+constexpr float kEmitFloor = 0.02f;         // (a measured draw whose mean rise has less luminance than this for 8 full frames in a row is no light: the program is refused for 900 frames)
+constexpr float kPowerFloor = 0.005f;       // (pi x area x luminance in square metres: a flame light below this is dropped from the list, it would take triangles for nothing)
+constexpr uint32_t kRefuseFrames = 900, kFaintRun = 8, kNoRiseRun = 60, kSteadyRun = 8, kSteadyEvery = 8, kCandidatesMax = 16;
 constexpr float kPartial = 0.6f;             // (a measured frame updates a flame's record only when it saw at least this share of the pixels a fully visible flame changes (scaled by its projected area): else the last full record stands)
 constexpr uint32_t kHoldAbsent = 30;       // (frames a held flame's place is in view with no draw of it before it is let go: about 0.7 s at 43 fps: the flame is out, or gone)
 constexpr float kFlameConfirm = 1.0f;       // (metres: a game lamp this near a flame CONFIRMS it stands where it was seen (a wall torch has one): it is kept while its draw is out of view, never made a light of; a lamp is no light here)
@@ -310,6 +313,8 @@ struct Emitter {
     bool particle = false;          // (made from the live particles of a draw read from the game's records)
     bool sprite = false;            // (a lane of a flip-book flame: one sprite's quad this frame, rt_flame_sprite.h; its record is evaluated on the GPU every frame)
     uint32_t lane = 0;
+    bool glass_sky = false;         // (the pane's `record` is the sky measured behind its draw: kHasSky)
+    bool glass = false;             // (an opaque glass pane of the glass set: radiates to both faces, by the cosine of the face the receiver is on)
     bool hold = false;              // (a flame mesh's light, held: its last triangles and record stand while its draw is covered or out of view; let go when its place is in view and no flame is drawn there, release_held)
     uint32_t absent = 0;            // (frames its place has been in view with no draw of it)
     float sprite_power = 0;         // (the sprite's upper bound, texture as 1: luminance times area, for the status and the cells' ranking)
@@ -393,6 +398,8 @@ struct Live {
     bool flame_census_all = false;   // (`flamecensus=2`: every blended draw is counted, not only the depth-tested ones that read storage blocks)
     bool flame_census = false;  // (`flamecensus=0|1`: the programs of blended, depth-testing draws that read storage blocks (a flame is a particle system) are counted and their records decoded: rt_flame_census.h)
     bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
+    int emit_auto = -1;         // (`emitauto=0|1`: the general rule decides which draws are emitters by the game's own data, not a list: -1 not asked: off, until the census has been looked at)
+    int emit_census = 0;        // (`emitcensus=<frames>`: every draw the rule takes and every draw it refuses, with the reason, for that many frames, then once)
     int flame_hold = -1;        // (`flamehold=0|1`: a flame mesh's light is held while its flame is covered and while it is out of view; -1 not asked: on)
     float flame_gain = 0.0f;    // (`flamegain=<x>`: the flames' light times x beside the glow strength, 0 the default 1)
     int glass_panes = -1;       // (`glasspanes=0|1|2|3`: 2 is the trial, 3 the intake's account, see vk_rt_glass.h and the docs; an opaque glass pane of the glass set (rt_glass: found by the emitters, `glassprog=`, `glasspick=`) is a window of the emissive list; -1 not asked: on)
@@ -419,6 +426,8 @@ inline bool apply_live_word(const char* word, Live& live) {
         const float v = static_cast<float>(std::atof(word + 8));
         return live.pane_max = std::isfinite(v) && v > 0.0f ? v : 0.0f, true;
     }
+    if (!std::strncmp(word, "emitauto=", 9)) return live.emit_auto = std::atoi(word + 9) != 0 ? 1 : 0, true;
+    if (!std::strncmp(word, "emitcensus=", 11)) return live.emit_census = std::min(std::max(std::atoi(word + 11), 0), 6000), true;
     if (!std::strncmp(word, "flamehold=", 10)) return live.flame_hold = std::atoi(word + 10) != 0 ? 1 : 0, true;
     if (!std::strncmp(word, "flamegain=", 10)) {
         const float v = static_cast<float>(std::atof(word + 10));
@@ -459,7 +468,7 @@ inline bool apply_live_text(const char* text, Live& live) {
         apply_live_word(all.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
         at = end == std::string::npos ? end : all.find_first_not_of(gaps, end);
     }
-    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census || live.flame_census_all != before.flame_census_all || live.window_share != before.window_share || live.glass_panes != before.glass_panes || live.flame_hold != before.flame_hold || live.flame_gain != before.flame_gain || std::memcmp(live.flame_prog, before.flame_prog, sizeof live.flame_prog) != 0;
+    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census || live.flame_census_all != before.flame_census_all || live.window_share != before.window_share || live.glass_panes != before.glass_panes || live.flame_hold != before.flame_hold || live.emit_auto != before.emit_auto || live.emit_census != before.emit_census || live.flame_gain != before.flame_gain || std::memcmp(live.flame_prog, before.flame_prog, sizeof live.flame_prog) != 0;
 }
 /// The scene's light now, in the units a lamp's colour has (the sun's colour is the unit): the luminance of the sun's colour plus that of the hemisphere's ambient times the game's
 /// ambient scale (the light block's words c6[20..22], c6[292..298], c6[272]: the baked probes' light is in no word of it, so by night and under cover this is the sun's or the moon's alone).
@@ -781,7 +790,7 @@ inline bool has_lamp(const float place[3], const std::vector<rt_lights::Lamp>& l
 
 /// The counts of the status line, since the last one
 struct Stats {
-    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flames_gone = 0, flame_refused[6]{}, hold_unseen = 0, hold_released = 0, hold_covered = 0, hold_partial = 0, hold_lamp = 0;   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
+    uint64_t draws = 0, pane_draws = 0, verdicts[kVerdicts]{}, created = 0, merged = 0, aged = 0, cleared = 0, dropped = 0, flame_follows = 0, flames_gone = 0, flame_refused[6]{}, hold_unseen = 0, hold_released = 0, hold_covered = 0, hold_partial = 0, hold_lamp = 0, hold_merged = 0, below_floor = 0;   // (flame_refused: a textured additive world sprite the program told no flame, by emit::SpriteAnswer)
     uint64_t window_shapes = 0, window_new = 0, window_refused[kVerdicts]{};   // (the shapes of view-dependent programs' draws: given a light, new, and refused by reason)
 };
 
@@ -808,6 +817,28 @@ public:
         if (!again || strength(e) > strength(have)) have = e;
         have.seen = frame;
         return kTaken;
+    }
+    /// The held flame of this program nearest to `place` within `radius` (centres: a flicker moves a flame's mesh by a few decimetres, never by a torch's spacing): its key, and any other held flame of the program
+    /// within the radius is let go (the same flame held again each time it was seen from a new anchor, and kept by a game lamp: stacked copies, a hot spot). false: none
+    bool claim_held(uint64_t program, const float place[3], float radius, uint64_t* key, uint32_t* merged) {
+        const Emitter* best = nullptr;
+        float best_d2 = radius * radius;
+        for (const auto& kv : by_key_) {
+            const Emitter& h = kv.second;
+            if (!h.hold || h.program != program) continue;
+            const float dx = h.place[0] - place[0], dy = h.place[1] - place[1], dz = h.place[2] - place[2];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= best_d2 && (!best || h.seen > best->seen || (h.seen == best->seen && d2 < best_d2))) best = &h, best_d2 = std::min(best_d2, d2);
+        }
+        if (!best) return false;
+        *key = best->key;
+        for (auto it = by_key_.begin(); it != by_key_.end();) {
+            const Emitter& h = it->second;
+            const float dx = h.place[0] - place[0], dy = h.place[1] - place[1], dz = h.place[2] - place[2];
+            if (h.hold && h.program == program && h.key != *key && dx * dx + dy * dy + dz * dz <= radius * radius) it = by_key_.erase(it), ++*merged;
+            else ++it;
+        }
+        return true;
     }
     /// Each held flame mesh (hold), for the status
     template <class F>

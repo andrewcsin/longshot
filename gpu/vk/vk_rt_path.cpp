@@ -230,31 +230,32 @@ struct State {
         SceneDrawFacts facts;
     };
     Pipe pixel, albedo_fix;
-    // (ours, not #727's: a flame mesh's colour measured, flame_measure_hook: the scene's colour before the draw in `fm_copy`, the sums, the host-visible result)
+    // (ours, not #727's: the measured draws' colour from the picture, flame_measure_hook: the target's colour before the first draw of a run in `fm_copy`, the groups' sums, the draws' rectangles and records, the host-visible result)
     Pipe fm_pipe, fm_pipe16;   // (the scene colour's format, and half floats: a particle layer)
     Image fm_copy;
     VkFormat fm_format = VK_FORMAT_UNDEFINED;
-    VkBuffer fm_sums = VK_NULL_HANDLE, fm_res = VK_NULL_HANDLE;
-    VmaAllocation fm_sums_mem = nullptr, fm_res_mem = nullptr;
+    VkBuffer fm_sums = VK_NULL_HANDLE, fm_res = VK_NULL_HANDLE, fm_groups = VK_NULL_HANDLE, fm_jobs = VK_NULL_HANDLE;
+    VmaAllocation fm_sums_mem = nullptr, fm_res_mem = nullptr, fm_groups_mem = nullptr, fm_jobs_mem = nullptr;
     uint32_t* fm_res_at = nullptr;
     bool fm_failed = false;
-    struct FmJob {   // (a measured draw: the target's view and size, its format, the slot of the light's record and the place of its result)
-        VkImageView view = VK_NULL_HANDLE;
-        bool half = false;
-        uint32_t slot = 0, res_at = 0, width = 0, height = 0, need = 0;   // (need: the pixels a frame must change to replace the record, emitters::measure_take)
+    struct FmJob {   // (a measured draw of a batch: the slot of its light's record, the place of its result, its rectangle, area and the pixels it needs)
+        uint32_t slot = 0, res_at = 0;
+        rt_flame_mesh::Job job;
     };
-    struct FmPending {
-        bool on = false;
+    struct FmBatch {   // (the measured draws of a run of consecutive draws into one target: one copy before the first, one reduction after the last)
+        bool on = false, half = false, behind = false;   // (behind: the draws are a glass pane's: the colour before them is what is measured)
         uint64_t frame = 0;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
-        FmJob job;
-    } fm_pending;
+        VkImageView view = VK_NULL_HANDLE;
+        uint32_t width = 0, height = 0, n = 0;
+        FmJob jobs[rt_flame_mesh::kJobsMax];
+    } fm_batch;
     struct FmEntry {
         uint64_t frame = 0;
         uint32_t slot = 0, res_at = 0;
     };
     std::vector<FmEntry> fm_entries;
-    uint32_t fm_n = 0, fm_total = 0;
+    uint32_t fm_n = 0, fm_total = 0, fm_batches = 0, fm_draws_total = 0;
     uint64_t fm_frame = ~0ull;
     VkBuffer pix_buf = VK_NULL_HANDLE;
     VmaAllocation pix_mem = nullptr;
@@ -1211,14 +1212,19 @@ void pixhist_hook(VkCommandBuffer cmd, State& k, const Program& p, const DrawTar
     }
 }
 
-// ---- a flame mesh's colour from the picture (rt_flame_mesh.h, shaders/rt_flame_measure.comp, docs/ray-tracing.md The flame as a mesh) ----
-constexpr uint32_t kFmDraws = 8, kFmWords = 8;   // (measured draws a frame, words of a draw's result)
+// ---- the measured draws' colour from the picture (rt_flame_mesh.h, shaders/rt_flame_measure.comp, docs/ray-tracing.md The general rule for emitters) ----
+constexpr uint32_t kFmDraws = rt_flame_mesh::kJobsMax, kFmWords = 8;   // (measured draws a frame, words of a draw's result)
+constexpr VkDeviceSize kFmSumsBytes = 512, kFmGroupsBytes = 16 * 16 + 4 * 16, kFmJobsBytes = 16 * 16 * 2;
 bool fm_make(State& k, bool half) {
     if (k.fm_failed) return false;
     Pipe& pipe = half ? k.fm_pipe16 : k.fm_pipe;
-    if (!pipe.pipeline && !(half ? make_pipe(pipe, RT_FLAME_MEASURE16_COMP_SPV, sizeof RT_FLAME_MEASURE16_COMP_SPV, {kStorage, kStorage, kBuffer, kBuffer, kBuffer}, 24, "flame measurement pass (half floats)")
-                                 : make_pipe(pipe, RT_FLAME_MEASURE_COMP_SPV, sizeof RT_FLAME_MEASURE_COMP_SPV, {kStorage, kStorage, kBuffer, kBuffer, kBuffer}, 24, "flame measurement pass"))) return k.fm_failed = true, false;
-    if (!k.fm_sums && !create_device_buffer(32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, k.fm_sums, k.fm_sums_mem)) return k.fm_failed = true, false;
+    const std::vector<VkDescriptorType> bindings = {kStorage, kStorage, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer};
+    if (!pipe.pipeline && !(half ? make_pipe(pipe, RT_FLAME_MEASURE16_COMP_SPV, sizeof RT_FLAME_MEASURE16_COMP_SPV, bindings, 20, "flame measurement pass (half floats)")
+                                 : make_pipe(pipe, RT_FLAME_MEASURE_COMP_SPV, sizeof RT_FLAME_MEASURE_COMP_SPV, bindings, 20, "flame measurement pass"))) return k.fm_failed = true, false;
+    const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (!k.fm_sums && !create_device_buffer(kFmSumsBytes, usage, k.fm_sums, k.fm_sums_mem)) return k.fm_failed = true, false;
+    if (!k.fm_groups && !create_device_buffer(kFmGroupsBytes, usage, k.fm_groups, k.fm_groups_mem)) return k.fm_failed = true, false;
+    if (!k.fm_jobs && !create_device_buffer(kFmJobsBytes, usage, k.fm_jobs, k.fm_jobs_mem)) return k.fm_failed = true, false;
     if (!k.fm_res) {
         void* at = nullptr;
         const uint64_t bytes = static_cast<uint64_t>(pol::kSlots) * kFmDraws * kFmWords * 4;
@@ -1228,18 +1234,46 @@ bool fm_make(State& k, bool half) {
     }
     return true;
 }
-/// One dispatch of the measurement: mode 0 copy, 1 reduce, 2 finish (k.mu held, outside a pass)
-void fm_dispatch(VkCommandBuffer cmd, State& k, const State::FmJob& j, int mode) {
+/// One dispatch of the measurement: mode 0 copy, 1 reduce, 2 finish (3: the old rule), outside a pass (k.mu held)
+void fm_dispatch(VkCommandBuffer cmd, State& k, const State::FmBatch& b, int mode, uint32_t ngroups) {
     const VkBuffer materials = scene_materials();
     if (!materials) return;
     Writes w;
-    w.stored(j.view);
+    w.stored(b.view);
     w.stored(k.fm_copy.view);
     w.storage_buffer(materials, 0, VK_WHOLE_SIZE);
-    w.storage_buffer(k.fm_sums, 0, 32);
+    w.storage_buffer(k.fm_sums, 0, kFmSumsBytes);
     w.storage_buffer(k.fm_res, 0, static_cast<VkDeviceSize>(pol::kSlots) * kFmDraws * kFmWords * 4);
-    const int32_t pc[6] = {mode, static_cast<int32_t>(j.slot), static_cast<int32_t>(j.res_at), static_cast<int32_t>(j.width), static_cast<int32_t>(j.height), static_cast<int32_t>(j.need)};
-    run(cmd, j.half ? k.fm_pipe16 : k.fm_pipe, w, mode >= 2 ? 1 : j.width, mode >= 2 ? 1 : j.height, pc, sizeof pc);
+    w.storage_buffer(k.fm_groups, 0, kFmGroupsBytes);
+    w.storage_buffer(k.fm_jobs, 0, kFmJobsBytes);
+    const int32_t pc[5] = {mode, static_cast<int32_t>(b.width), static_cast<int32_t>(b.height), static_cast<int32_t>(b.n), static_cast<int32_t>(ngroups)};
+    run(cmd, b.half ? k.fm_pipe16 : k.fm_pipe, w, mode >= 2 ? kFmDraws : b.width, mode >= 2 ? 8u : b.height, pc, sizeof pc);
+}
+/// The batch's end: the groups, their rectangles and needs and the draws' shares uploaded, one reduction over the picture, one finish (k.mu held, outside a pass)
+void fm_finish(VkCommandBuffer cmd, State& k, uint64_t now) {
+    State::FmBatch& b = k.fm_batch;
+    rt_flame_mesh::Job jobs[rt_flame_mesh::kJobsMax];
+    for (uint32_t i = 0; i < b.n; i++) jobs[i] = b.jobs[i].job;
+    const rt_flame_mesh::Groups g = rt_flame_mesh::group_jobs(jobs, b.n);
+    float gdata[16 * 4 + 16]{};
+    uint32_t* gneed = reinterpret_cast<uint32_t*>(gdata + 64);
+    for (uint32_t i = 0; i < g.count; i++) gdata[i * 4] = g.rect[i].x0, gdata[i * 4 + 1] = g.rect[i].y0, gdata[i * 4 + 2] = g.rect[i].x1, gdata[i * 4 + 3] = g.rect[i].y1, gneed[i] = g.need[i];
+    float jdata[16 * 4 * 2]{};
+    uint32_t* ja = reinterpret_cast<uint32_t*>(jdata);
+    for (uint32_t i = 0; i < b.n; i++) {
+        ja[i * 4] = b.jobs[i].slot, ja[i * 4 + 1] = g.group_of[i], ja[i * 4 + 2] = b.jobs[i].res_at, ja[i * 4 + 3] = b.behind ? 3u : 1u;
+        jdata[64 + i * 4] = g.share[i], jdata[64 + i * 4 + 1] = g.area[g.group_of[i]];
+    }
+    vkCmdUpdateBuffer(cmd, k.fm_groups, 0, sizeof gdata, gdata);
+    vkCmdUpdateBuffer(cmd, k.fm_jobs, 0, sizeof jdata, jdata);
+    full_barrier(cmd, "barrier (rt path: the measured draws' rectangles)");
+    fm_dispatch(cmd, k, b, 1, g.count);
+    full_barrier(cmd, "barrier (rt path: the measured draws, reduced)");
+    fm_dispatch(cmd, k, b, emitters::flame_hold() ? 2 : 3, g.count);
+    full_barrier(cmd, "barrier (rt path: the measured draws, written)");
+    for (uint32_t i = 0; i < b.n; i++) k.fm_entries.push_back({now, b.jobs[i].slot, b.jobs[i].res_at});
+    k.fm_batches++, k.fm_draws_total += b.n;
+    b.on = false, b.n = 0;
 }
 /// The measured results that are old enough are read and handed to the emitters (k.mu held)
 void fm_report(State& k, uint64_t now) {
@@ -1249,65 +1283,71 @@ void fm_report(State& k, uint64_t now) {
         if (!k.fm_res_at) continue;
         invalidate_mapped(k.fm_res_mem, static_cast<uint64_t>(pol::kSlots) * kFmDraws * kFmWords * 4);
         const uint32_t* r = k.fm_res_at + e.res_at;
-        float rgb[3];
-        std::memcpy(rgb, r, sizeof rgb);
+        float rgb[3], garea;
+        std::memcpy(rgb, r, sizeof rgb), std::memcpy(&garea, r + 5, sizeof garea);
         if (r[4] != e.slot) continue;   // (written by another draw since: the slot says)
-        emitters::measure_result(e.slot, rgb, r[3], e.frame);
+        emitters::measure_result(e.slot, rgb, r[3], e.frame, garea);
     }
 }
-/// The hook before every draw while a measured flame is named (k.mu held): the draw after a measured one finishes it (what it added to the scene's colour, into the light's record), a measured draw is copied
-/// first. Each of the two ends the render pass once and costs a copy of the scene's colour or one reduction over it (about 0.2 ms at 1280 x 720), only in the frames a measured flame is drawn
+/// The hook before every draw while a measured program is drawn (k.mu held): a measured draw is added to the run's batch (the first of a run copies the target's colour); the first draw that is not one more
+/// measured draw of the same target ends the batch (what the run added to the colour is reduced, per group of draws, into the lights' records). A run of consecutive measured draws costs two ends of the render pass,
+/// a copy of the target and one reduction over it (about 0.2 ms at 1280 x 720), whatever the number of draws in it; only in the frames a measured draw is made
 void flame_measure_hook(VkCommandBuffer cmd, State& k, const Program& p, const DrawTargets& at, uint64_t now) {
     fm_report(k, now);
-    if (k.fm_failed || (!emitters::measure_wanted() && !k.fm_pending.on)) return;
+    if (k.fm_failed || (!emitters::measure_wanted() && !k.fm_batch.on)) return;
     if (k.fm_frame != now) k.fm_frame = now, k.fm_n = 0;
     struct Disturbed {   // (from here commands are recorded: the game's programs push their descriptors again after)
         bool on = false;
         ~Disturbed() { if (on) descriptors_disturbed(); }
     } disturbed;
-    if (k.fm_pending.on) {   // (the draw before this one was a measured flame: its target as it left it)
-        const State::FmPending done = k.fm_pending;
-        k.fm_pending.on = false;
-        if (done.frame == now && done.cmd == cmd && k.fm_copy.view) {
-            disturbed.on = true;
-            end_pass(cmd);
-            full_barrier(cmd, "barrier (rt path: a flame's colour, after the draw)");
-            fm_dispatch(cmd, k, done.job, 1);
-            full_barrier(cmd, "barrier (rt path: a flame's colour, reduced)");
-            fm_dispatch(cmd, k, done.job, emitters::flame_hold() ? 2 : 3);
-            full_barrier(cmd, "barrier (rt path: a flame's colour, written)");
-            k.fm_entries.push_back({now, done.job.slot, done.job.res_at});
-        }
-    }
-    uint32_t slot = 0, need = 0;
     // (the draw's own target: the scene's colour for the torch, a particle layer for a flame the game composites after: its format is the scene's or half floats, its size its own)
     const bool half = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_R16G16B16A16_SFLOAT;
     const bool plain = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
-    if (!emitters::measure_wanted() || !(half || plain) || at.width == 0 || at.height == 0 || !(at.color[0]->usage & VK_IMAGE_USAGE_STORAGE_BIT) || !dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return;
-    if (!emitters::measure_take(p.key, &slot, &need) || k.fm_n >= kFmDraws) return;
-    if (!fm_make(k, half)) return;
-    disturbed.on = true;
-    end_pass(cmd);
-    if (k.fm_copy.width != at.width || k.fm_copy.height != at.height || k.fm_format != at.color_format[0]) {
-        let_go(k, k.fm_copy);
-        if (!make_image(cmd, k.fm_copy, at.color_format[0], at.width, at.height, 1, false)) return void(k.fm_failed = true);
-        k.fm_format = at.color_format[0];
+    uint32_t slot = 0, need = 0;
+    bool behind = false;
+    float rect[4] = {0, 0, 0, 0}, area = 0.0f;
+    VkImageView src = VK_NULL_HANDLE;
+    bool mine = emitters::measure_wanted() && (half || plain) && at.width != 0 && at.height != 0 && (at.color[0]->usage & VK_IMAGE_USAGE_STORAGE_BIT) && dev.push_descriptor && vkCmdPushDescriptorSetKHR &&
+                emitters::measure_take(p.key, &slot, &need, rect, &area, &behind);
+    if (mine) {
+        src = game_view(k, at.color[0], VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
+        if (!src || k.fm_n >= kFmDraws) mine = false;
     }
-    const VkImageView src = game_view(k, at.color[0], VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
-    if (!src) return;
-    full_barrier(cmd, "barrier (rt path: a flame's colour, before the draw)");
-    const uint32_t res_at = (static_cast<uint32_t>(now % pol::kSlots) * kFmDraws + k.fm_n++) * kFmWords;
-    const State::FmJob job{src, half, slot, res_at, at.width, at.height, need};
-    fm_dispatch(cmd, k, job, 0);
-    full_barrier(cmd, "barrier (rt path: a flame's colour, copied)");
-    k.fm_pending = {true, now, cmd, job};
-    if (k.fm_total++ == 0) logf("vk: rt path: a flame's colour is measured from the picture: the target's colour is copied before the draw of a measured flame and compared after it (program %016llx, slot %u, %ux%u, %s)", static_cast<unsigned long long>(p.key), slot, at.width, at.height, half ? "half floats: a particle layer" : "the scene's colour format");
+    State::FmBatch& b = k.fm_batch;
+    if (b.on && !(mine && b.frame == now && b.cmd == cmd && b.view == src && b.behind == behind && b.n < rt_flame_mesh::kJobsMax)) {   // (the run of measured draws is over, or this draw is of another target or recording)
+        if (b.frame == now && b.cmd == cmd && k.fm_copy.view) {
+            disturbed.on = true;
+            end_pass(cmd);
+            full_barrier(cmd, "barrier (rt path: the measured draws' colour, after the run)");
+            fm_finish(cmd, k, now);
+        }
+        b.on = false, b.n = 0;
+    }
+    if (!mine) return;
+    if (!fm_make(k, half)) return;
+    if (!b.on) {   // (the first measured draw of a run: the colour as it stands before it)
+        disturbed.on = true;
+        end_pass(cmd);
+        if (k.fm_copy.width != at.width || k.fm_copy.height != at.height || k.fm_format != at.color_format[0]) {
+            let_go(k, k.fm_copy);
+            if (!make_image(cmd, k.fm_copy, at.color_format[0], at.width, at.height, 1, false)) return void(k.fm_failed = true);
+            k.fm_format = at.color_format[0];
+        }
+        full_barrier(cmd, "barrier (rt path: the measured draws' colour, before the run)");
+        b.on = true, b.behind = behind, b.frame = now, b.cmd = cmd, b.view = src, b.half = half, b.width = at.width, b.height = at.height, b.n = 0;
+        fm_dispatch(cmd, k, b, 0, 0);
+        full_barrier(cmd, "barrier (rt path: the measured draws' colour, copied)");
+        if (k.fm_total++ == 0) logf("vk: rt path: measured draws' colour is read from the picture: the target's colour is copied before the first draw of a run of measured draws and compared after the last (program %016llx, slot %u, %ux%u, %s)", static_cast<unsigned long long>(p.key), slot, at.width, at.height, half ? "half floats: a particle layer" : "the scene's colour format");
+    }
+    State::FmJob& j = b.jobs[b.n++];
+    j.slot = slot, j.res_at = (static_cast<uint32_t>(now % pol::kSlots) * kFmDraws + k.fm_n++) * kFmWords;
+    j.job.rect = {rect[0], rect[1], rect[2], rect[3]}, j.job.area = area, j.job.need = need;
 }
 
 void before_late_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& at) {
     if (!wanted()) return;
     State& k = st();
-    if (k.late_left.load() <= 0 && !k.live.late_copy && k.live.pixhist_frames <= 0 && k.pix_left <= 0 && k.pix_entries.empty() && !emitters::measure_wanted() && !k.fm_pending.on && k.fm_entries.empty()) return;
+    if (k.late_left.load() <= 0 && !k.live.late_copy && k.live.pixhist_frames <= 0 && k.pix_left <= 0 && k.pix_entries.empty() && !emitters::measure_wanted() && !k.fm_batch.on && k.fm_entries.empty()) return;
     std::lock_guard lk(k.mu);
     const uint64_t now = texture_frame_no();
     pixhist_hook(cmd, k, p, at, now);   // (ours: the pixel history probe, off unless pixhist= was written)

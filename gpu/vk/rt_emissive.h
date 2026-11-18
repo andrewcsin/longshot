@@ -47,6 +47,8 @@ enum Flags : uint32_t {
     kOneSided = 1,    // (a pane: it radiates from its front side only)
     kHasSlot = 2,     // (the surface has a material slot with an emission record: read it)
     kTwoSided = 32,   // (a flame's quad: both sides radiate, with no cosine at the emitter: a thin sheet that stands for a volume)
+    kHasSky = 128,    // (a glass pane whose sky is MEASURED: `emission` is the colour that was behind its draw (the dome's), the radiance that arrives from outside; else the shader reads the sky term)
+    kBothFaces = 64,  // (an opaque glass pane of the glass set: it radiates to the face the receiver is on, with the cosine of that face: which side is outdoors is the shader's test)
     kEstimate = 4,    // (the surface's record is an ESTIMATE (the folded colour times the pane share, or a flame's coverage), not a texture's mean: the status counts the light that comes of them)
     kGuess = kEstimate,   // (the name it had)
     kBulb = 8,        // (the emission is the game's own drawn colour of an unlit ball, in no instance)

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Ported from daurosk/oot-remake-multiplayer dbb31c81, lichii/hook/coop_dbno.h (GPL-3.0-or-later), translated to C and fitted to Longshot co-op's consent rules
-// The loading rule and the last-standing route are translated from the same file at 00ed8297 (v0.11.4; its SPDX line is the same there)
+// The loading rule, the last-standing route, the spectate and respawn rules and the threat message are translated from the same file at
+// 00ed8297 (v0.11.4; its SPDX line is the same there)
 //
 // Down but not out, the rules, with no game, no socket and no lock in them (their coop_dbno_game.cpp is the game's side, and ours
 // is not written yet: docs/coop.md, "Down but not out (engine only)", lists what it needs). Co-op only, and OFF unless the room's
@@ -11,8 +12,12 @@
 //   own Life step): he crawls slowly, uses nothing, takes no more damage, and bleeds out.
 // - A teammate standing beside him holds A (the reviver sends a revive message); the downed player's own game counts the hold
 //   (the machine) and tells everyone (a status), so both see the same ring. A full hold: up again with the rules' hearts.
-// - Bled out, or nobody left standing: out. The game's own death runs then, as without co-op (a fairy in a bottle still saves
-//   Link there).
+// - Not revived in time, with the spectate rule signed too: he stops crawling and watches a teammate who is standing (a press of A:
+//   the next one), until no enemy has been near the players standing around the one he watches for 3 s. His Link is then moved
+//   beside that teammate (or, when that fails, to the entrance of his own map, or he gets up where he lies when nothing is near him)
+//   and he is up again with the continue's hearts. Without the spectate rule a bled-out player is out.
+// - Nobody left standing (everyone down, spectating or out) for 3 s: out. The game's own death runs then, as without co-op (a fairy
+//   in a bottle still saves Link there).
 //
 // What is not taken from them: their host and server (the mode is the room's signed rules here, built by coop_downed_rules from the
 // three signed values), the chat command and the English notices (presentation: the game side and its translations). The messages
@@ -34,10 +39,11 @@ enum { COOP_DOWNED_MAX_PLAYERS = 8, COOP_DOWNED_SCENE = 48 };
 typedef enum {
     COOP_DOWNED_STATE_UP = 0,
     COOP_DOWNED_STATE_DOWNED = 1,   // crawling, bleeding out, can be revived
-    COOP_DOWNED_STATE_OUT = 2,      // bled out, or nobody was left standing: the game's own death runs
+    COOP_DOWNED_STATE_OUT = 2,      // bled out with the spectate rule off, or nobody was left standing: the game's own death runs
+    COOP_DOWNED_STATE_SPECTATING = 3,   // bled out with the spectate rule on: watching a standing teammate, until the fight is over
 } CoopDownedState;
 
-// --- The room's rules (rules 56, 58 and 59 of the registry: reserved in the plan, not registered here) ---
+// --- The room's rules (rules 56, 58, 59 and 61 of the registry: reserved in the plan, not registered here) ---
 
 // The limits of the numbers, as their codec has them.
 enum {
@@ -55,20 +61,23 @@ enum {
 // What the caller passes for a value the charter does not carry (coop_feature_present false).
 #define COOP_DOWNED_ABSENT (-2147483647 - 1)
 
-// A game that has not been given the rules is off: a zeroed CoopDownedRules is the game's own death. `on` is 0 or 1 here: the signed
-// value's meaning (absent and anything but 1 is off) is coop_downed_rules'. The frame brings the numbers of a struct a caller made by
-// hand within the limits too (no bleed-out of nothing, no revive in no time).
+// A game that has not been given the rules is off: a zeroed CoopDownedRules is the game's own death. `on` and `spectate` are 0 or 1
+// here: the signed values' meaning (absent and anything but 1 is off) is coop_downed_rules'. `spectate` only counts while `on` does:
+// the frame brings it to 0 or 1, and the numbers of a struct a caller made by hand within the limits (no bleed-out of nothing, no
+// revive in no time).
 typedef struct {
     int on;
     uint8_t bleed_s;         // bleed-out time
     uint8_t revive_tenths;   // how long a revive is held
     uint8_t revive_life;     // quarter hearts a revived player gets
+    int spectate;            // a bled-out player watches a teammate and comes back, instead of being out
 } CoopDownedRules;
 
-// The rules from the room's signed values: `on` (rule 56), `bleed_s` (58), `revive_tenths` (59) and `revive_life`, each
-// COOP_DOWNED_ABSENT when the charter does not carry it. ABSENT MEANS OFF, and so does any value of `on` but 1. Each number is
-// brought within its limits (an absent one is the default), so the charter may hand over anything.
-CoopDownedRules coop_downed_rules(int on, int bleed_s, int revive_tenths, int revive_life);
+// The rules from the room's signed values: `on` (rule 56), `bleed_s` (58), `revive_tenths` (59), `revive_life` and `spectate` (rule
+// 61, `coop_downed_spectate`), each COOP_DOWNED_ABSENT when the charter does not carry it. ABSENT MEANS OFF, and so does any value
+// of `on` or `spectate` but 1; spectate is off too while `on` is. Each number is brought within its limits (an absent one is the
+// default), so the charter may hand over anything.
+CoopDownedRules coop_downed_rules(int on, int bleed_s, int revive_tenths, int revive_life, int spectate);
 uint64_t coop_downed_bleed_us(const CoopDownedRules *rules);
 uint64_t coop_downed_revive_us(const CoopDownedRules *rules);
 
@@ -161,6 +170,18 @@ int coop_downed_status_valid(const CoopDownedStatus *status, uint8_t self);
 // The same for a revive: the reviver a member (0 as sent) and not us, a target a member who is not the reviver, `holding` 0 or 1.
 int coop_downed_revive_valid(const CoopDownedRevive *revive, uint8_t self);
 
+// An enemy of the sender's game, alive, near the sender's Link (COOP_DOWNED_THREAT_REACH_M level, COOP_DOWNED_THREAT_HIGH_M high),
+// told by each player who is up; the players who spectate come back once none is near the ones standing around the one they watch.
+// `player_number` is 0 when we send and the sender's member number as the receiver fills it in. The word `near` is a macro of the
+// Windows headers: the field is enemy_near.
+typedef struct {
+    uint8_t player_number;
+    int enemy_near;   // 0 or 1
+} CoopDownedThreat;
+
+// Whether a threat is one a receiver would accept: the sender a member who is not us (0 as sent), `enemy_near` 0 or 1.
+int coop_downed_threat_valid(const CoopDownedThreat *threat, uint8_t self);
+
 // --- The downed player's side ---
 
 #define COOP_DOWNED_REVIVE_REACH_M 2.5f   // level distance, feet to feet
@@ -186,7 +207,18 @@ enum {
     // a reload) or the life stays 0 this long, so a fairy in a bottle that reads 0 while it revives him never ends the others' game.
     // Their number, "to be measured" there (a fallback only: the game over screen is the sign); here too: not measured.
     COOP_DOWNED_DYING_US = 8000000,
+    // Spectating: back up once no enemy has been near the players standing around the one watched for this long. It counts from the
+    // first frame of spectating, so spectating lasts at least this long.
+    COOP_DOWNED_QUIET_US = 3000000,
+    // The respawn's move that has not answered in this long counts as failed.
+    COOP_DOWNED_RESPAWN_WAIT_US = 20000000,
+    COOP_DOWNED_THREAT_SEND_US = 2000000,     // a threat is told again this often
+    COOP_DOWNED_THREAT_STALE_US = 6000000,    // and one older than this is unknown (never holds a respawn back)
 };
+// Life a spectating player comes back with: 3 hearts, as the game's own continue after a Game Over, capped at his own maximum.
+#define COOP_DOWNED_RESPAWN_LIFE 12
+#define COOP_DOWNED_THREAT_REACH_M 15.0f   // an enemy this near (level) counts
+#define COOP_DOWNED_THREAT_HIGH_M (COOP_DOWNED_REVIVE_HIGH_M * 4.0f)   // and at most this far above or below
 
 // Another player as presence and their status show them.
 typedef struct {
@@ -200,10 +232,18 @@ typedef struct {
     char scene[COOP_DOWNED_SCENE];
     int has_position;
     float position[3];             // at the feet, as our game shows them
+    int enemy_near;                // their last threat message said an enemy is near and is fresh (0: clear, unknown or stale)
 } CoopDownedTeammate;
 
 // Whether `at` is near enough to `self` to revive, `slack` times the reach (1.0: the reviver's own game's).
 int coop_downed_in_reach(const float self[3], const float at[3], float slack);
+
+// How the respawn's move (the game's warp: the machine asks for it in `move_beside` or `move_entrance` of an output) went.
+typedef enum {
+    COOP_DOWNED_MOVED_NONE,     // no answer yet
+    COOP_DOWNED_MOVED_DONE,
+    COOP_DOWNED_MOVED_FAILED,
+} CoopDownedMoved;
 
 typedef struct {
     uint64_t now_us;
@@ -220,6 +260,10 @@ typedef struct {
     float position[3];
     const CoopDownedTeammate *team;
     size_t team_n;
+    int button;                    // A as the player holds it: while spectating a press (down since the last frame) watches the next one
+    int enemy_near_us;             // an enemy of our game, alive, is near our Link now (COOP_DOWNED_THREAT_REACH_M): only a respawn
+                                   // that no move could bring beside a teammate looks at it
+    CoopDownedMoved moved;         // spectating: how the respawn's move asked in an earlier frame went (an answer with none asked is ignored)
 } CoopDownedInput;
 
 typedef enum {
@@ -230,6 +274,7 @@ typedef enum {
     COOP_DOWNED_EVENT_DIED,        // the game took the life anyway (a pit, a script)
     COOP_DOWNED_EVENT_GOT_UP,      // the rules turned the mode off
     COOP_DOWNED_EVENT_BACK,        // alive again after out (a fairy, a continue)
+    COOP_DOWNED_EVENT_RESPAWNED,   // spectating over: up again beside `by`
 } CoopDownedEvent;
 
 // A frame has at most one event (a state changes at most once in a frame).
@@ -242,12 +287,26 @@ typedef struct {
     CoopDownedStatus send;
     int has_event;                 // what happened in this frame, if anything
     CoopDownedEvent event;
-    uint8_t by;                    // revived: who did it
+    uint8_t by;                    // revived: who did it; bled out: whom we watch; respawned: the one we came back beside
     // For the screen, while downed.
     uint64_t left_us;
     uint8_t reviver;
     float progress;                // 0 to 1
+    // For the screen, while spectating.
+    uint8_t watching;              // whom the camera watches; 0 nobody (none is up in a map)
+    int watch_here;                // the one watched is in our map and has a place: the camera can follow, else "(out of sight)"
+    float watch_offset[3];         // and the camera moves from our Link by this (metres): where they stand from us; set only if watch_here
+    // Spectating, coming back: the game is asked to move our Link first (the answer is the next frames' `moved`), then he is up.
+    uint8_t move_beside;           // beside this member (0 none)
+    int move_entrance;             // else to the entrance of our own map
 } CoopDownedOutput;
+
+// The respawn's move under way: none, beside the one watched, or (that failed) to the entrance of our own map.
+typedef enum {
+    COOP_DOWNED_MOVE_NONE,
+    COOP_DOWNED_MOVE_BESIDE,
+    COOP_DOWNED_MOVE_ENTRANCE,
+} CoopDownedMove;
 
 // Zeroed memory is a machine that is up and has said nothing.
 typedef struct {
@@ -267,6 +326,14 @@ typedef struct {
     CoopDownedStatus sent;
     uint64_t sent_us;
     int tell_again;
+    uint8_t watch;                 // spectating: whom we watch; 0 nobody
+    uint64_t quiet_us;             // spectating: how long no enemy has been near the players standing around the one watched
+    CoopDownedMove move;           // spectating, coming back
+    uint8_t move_to;               // beside whom the move was asked
+    uint64_t move_since_us;
+    int was_button;
+    int move_refused;              // coop_downed_game_frame: the game refused the move at once: told as failed in the next frame
+    int camera_on;                 // coop_downed_game_frame: the camera was told it follows someone
 } CoopDownedMachine;
 
 void coop_downed_machine_init(CoopDownedMachine *m);
@@ -285,9 +352,17 @@ typedef struct {
     uint64_t at_us;
 } CoopDownedEntry;
 
+// An enemy near a player, as their last threat message said (the roster keeps only the newest of each player).
+typedef struct {
+    int present;
+    int enemy_near;
+    uint64_t at_us;
+} CoopDownedThreatEntry;
+
 typedef struct {
     uint8_t self;                  // our own member number: a status that says it is ours is nobody's
     CoopDownedEntry entries[COOP_DOWNED_MAX_PLAYERS + 1];
+    CoopDownedThreatEntry threats[COOP_DOWNED_MAX_PLAYERS + 1];
 } CoopDownedRoster;
 
 void coop_downed_roster_init(CoopDownedRoster *r, uint8_t self);
@@ -301,6 +376,13 @@ CoopDownedState coop_downed_roster_state_of(const CoopDownedRoster *r, uint8_t n
 int coop_downed_roster_downed(const CoopDownedRoster *r, uint8_t number, CoopDownedEntry *out);
 // Bleed-out time left now: what they said, less the time since (it stands still while someone revives them).
 uint64_t coop_downed_roster_left_us(const CoopDownedEntry *entry, uint64_t now_us);
+
+// A threat that reached us, from the member it names. 1 when it was kept; 0 when it is not one a receiver accepts
+// (coop_downed_threat_valid), names no member or names us.
+int coop_downed_roster_threat_set(CoopDownedRoster *r, const CoopDownedThreat *threat, uint64_t now_us);
+// 1 when that player's last threat said an enemy is near and is younger than COOP_DOWNED_THREAT_STALE_US; 0 for clear, none heard,
+// stale, or no member: unknown never holds a respawn back (a build that never sends it, a lost message).
+int coop_downed_roster_enemy_near(const CoopDownedRoster *r, uint8_t number, uint64_t now_us);
 
 // --- The reviver's side ---
 
@@ -354,8 +436,63 @@ typedef struct {
 CoopDownedPad coop_downed_downed_pad(const CoopDownedPad *in);
 // What it gets from a player beside a downed one: everything but A.
 CoopDownedPad coop_downed_reviver_pad(const CoopDownedPad *in);
+// What it gets from a spectating player: the pause buttons and the camera stick; Link does not move (A, the switch button, is ours).
+CoopDownedPad coop_downed_spectator_pad(const CoopDownedPad *in);
 
 // --- What the screen shows ---
 
 // "0:45", "1:02": rounds up, so 0:00 is only at the end. Returns the length of the text (snprintf's).
 int coop_downed_clock(uint64_t left_us, char *out, size_t cap);
+
+// --- Enemies near our Link, told while we are up ---
+
+// An enemy of our game, alive, where it stands (at the feet, as our game has it).
+typedef struct {
+    float position[3];
+} CoopDownedFoe;
+
+// Whether any of the `n` foes stands within COOP_DOWNED_THREAT_REACH_M of `self` (level distance), and at most
+// COOP_DOWNED_THREAT_HIGH_M above or below (an enemy on another floor of a dungeon does not count). A place that is not finite
+// counts for nothing.
+int coop_downed_any_near(const float self[3], const CoopDownedFoe *foes, size_t n);
+
+typedef struct {
+    int has_sent;
+    int sent_enemy_near;
+    uint64_t sent_us;
+} CoopDownedThreatTeller;
+
+typedef struct {
+    int has_send;
+    CoopDownedThreat send;   // player field 0
+} CoopDownedThreatOut;
+
+// Each frame. `able`: connected, the mode on, we are up and have a Link; else nothing is sent (and the next able frame tells at
+// once). Told on a change and again every COOP_DOWNED_THREAT_SEND_US.
+void coop_downed_threat_frame(CoopDownedThreatTeller *t, uint64_t now_us, int able, int enemy_near, CoopDownedThreatOut *out);
+
+// --- The game's side of spectating and the respawn ---
+
+// What the machine needs from the game, and the only things it does to it. Every member is required; a game that cannot do one says so
+// in the way the member says (a move that returns 0 is refused, `enemy_near` returning 0 is "none"), and none of them may block.
+// None of the engine is game code: the fixture's fake game implements this, and the game side fills it in when it is wired.
+typedef struct {
+    void *user;
+    // Start the respawn's move of our Link beside member `number` (the game's warp; it loads the map when the member is elsewhere). 1
+    // when the game took it (its answer comes through `moved` in a later frame), 0 when it refuses at once (travel off, an event
+    // holds the Link): that is a failed move. A new move replaces one still under way (its late answer is not meant for this one).
+    int (*move_beside)(void *user, uint8_t number);
+    // The same to the entrance of our own map (the game's own scene start).
+    int (*move_entrance)(void *user);
+    // How the move under way went: NONE while it goes on, DONE or FAILED once, and NONE again after (the answer is taken).
+    CoopDownedMoved (*moved)(void *user);
+    // Whether an enemy of our game, alive, is within COOP_DOWNED_THREAT_REACH_M of our Link now.
+    int (*enemy_near)(void *user);
+    // The camera, every frame we spectate: it watches member `watching` (0 nobody); `here` says it can follow (`offset` is then where
+    // they stand from our Link, metres; else NULL). Called once more with 0, 0, NULL in the frame that ends spectating.
+    void (*camera)(void *user, uint8_t watching, int here, const float offset[3]);
+} CoopDownedGame;
+
+// One frame with the game's hooks: reads `moved` and `enemy_near` into `in`, runs coop_downed_frame, and asks for the move and the
+// camera it names. `in->moved` and `in->enemy_near_us` are set here, whatever they were.
+void coop_downed_game_frame(CoopDownedMachine *m, const CoopDownedGame *game, CoopDownedInput *in, CoopDownedOutput *out);

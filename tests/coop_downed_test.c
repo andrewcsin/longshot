@@ -49,6 +49,7 @@ static const char *current_case = "";
 #define UP COOP_DOWNED_STATE_UP
 #define DOWNED COOP_DOWNED_STATE_DOWNED
 #define ST_OUT COOP_DOWNED_STATE_OUT
+#define ST_SPEC COOP_DOWNED_STATE_SPECTATING
 #define OFF COOP_DOWNED_GUARD_OFF
 #define LAST COOP_DOWNED_GUARD_LAST_STAND
 #define SHIELD COOP_DOWNED_GUARD_SHIELDED
@@ -66,7 +67,9 @@ static int status_eq(const CoopDownedStatus *a, const CoopDownedStatus *b) {
 #define ST(p, s, l, r, pr) ((CoopDownedStatus){(p), (s), (l), (r), (pr)})
 #define IS_STATUS(got, p, s, l, r, pr) status_eq(&(got), &(CoopDownedStatus){(p), (s), (l), (r), (pr)})
 
-static CoopDownedRules rules_on(int bleed, int tenths, int life) { return coop_downed_rules(1, bleed, tenths, life); }
+static CoopDownedRules rules_on(int bleed, int tenths, int life) { return coop_downed_rules(1, bleed, tenths, life, ABSENT); }
+/* the same with the spectate rule signed too (rule 61) */
+static CoopDownedRules rules_spec(int bleed, int tenths, int life) { return coop_downed_rules(1, bleed, tenths, life, 1); }
 
 static CoopDownedTeammate mate_at(uint8_t number, float x, float y, float z, int state, const char *scene) {
     CoopDownedTeammate t;
@@ -78,8 +81,55 @@ static CoopDownedTeammate mate_at(uint8_t number, float x, float y, float z, int
 }
 static CoopDownedTeammate mate(uint8_t number) { return mate_at(number, 1, 0, 0, UP, "spot00"); }
 
+/* ---- the game's side, as a fake: what the machine asks of the game (CoopDownedGame), answered by a script */
+typedef struct {
+    int beside_takes, entrance_takes;                  /* 1: the game takes the move; 0: it refuses at once */
+    CoopDownedMoved beside_answers, entrance_answers;  /* what the frames after the ask hear of it: DONE, FAILED, or NONE (never answers) */
+    CoopDownedMoved arriving;                          /* the answer of the move asked last, heard by the next poll */
+    int beside_asks, entrance_asks, polls, enemy_polls;
+    uint8_t beside_to;
+    int enemy_near;
+    int camera_calls, camera_ends;
+    uint8_t camera_watching;
+    int camera_here, camera_null;
+    float camera_offset[3];
+} Fake;
+static int fk_beside(void *u, uint8_t number) {
+    Fake *f = u;
+    f->beside_asks++, f->beside_to = number;
+    if (!f->beside_takes) return 0;
+    f->arriving = f->beside_answers;   /* a new move replaces one under way: its late answer is gone */
+    return 1;
+}
+static int fk_entrance(void *u) {
+    Fake *f = u;
+    f->entrance_asks++;
+    if (!f->entrance_takes) return 0;
+    f->arriving = f->entrance_answers;
+    return 1;
+}
+static CoopDownedMoved fk_moved(void *u) {
+    Fake *f = u;
+    const CoopDownedMoved a = f->arriving;
+    f->arriving = COOP_DOWNED_MOVED_NONE;   /* an answer is heard once */
+    f->polls++;
+    return a;
+}
+static int fk_enemy(void *u) {
+    Fake *f = u;
+    f->enemy_polls++;
+    return f->enemy_near;
+}
+static void fk_camera(void *u, uint8_t watching, int here, const float *offset) {
+    Fake *f = u;
+    f->camera_calls++;
+    f->camera_watching = watching, f->camera_here = here, f->camera_null = offset == NULL;
+    if (offset) memcpy(f->camera_offset, offset, sizeof f->camera_offset);
+    if (watching == 0 && !here && !offset) f->camera_ends++;
+}
+
 /* ---- one player's game: the machine, its clock and what the frame is given */
-enum { MAX_SENT = 4096, MAX_EVENTS = 256, MAX_TEAM = 8 };
+enum { MAX_SENT = 4096, MAX_EVENTS = 256, MAX_TEAM = 10 };
 typedef struct {
     CoopDownedMachine m;
     uint64_t now;
@@ -91,6 +141,9 @@ typedef struct {
     float pos[3];
     CoopDownedTeammate team[MAX_TEAM];
     size_t team_n;
+    int button;
+    Fake fk;
+    CoopDownedGame hooks;
     CoopDownedStatus sent[MAX_SENT];
     size_t n_sent;
     CoopDownedEvent ev[MAX_EVENTS];
@@ -107,6 +160,9 @@ static void game_init(Game *g) {
     g->life = 12, g->max_life = 40;
     snprintf(g->scene, sizeof g->scene, "spot00");
     g->team[0] = mate(1), g->team_n = 1;
+    g->fk.beside_takes = g->fk.entrance_takes = 1;
+    g->fk.beside_answers = g->fk.entrance_answers = COOP_DOWNED_MOVED_DONE;
+    g->hooks = (CoopDownedGame){&g->fk, fk_beside, fk_entrance, fk_moved, fk_enemy, fk_camera};
 }
 static void team_set(Game *g, int n, const CoopDownedTeammate *t) {
     g->team_n = (size_t)n;
@@ -121,9 +177,9 @@ static CoopDownedOutput g_step(Game *g, int lethal) {
     in.lethal = lethal, in.has_life = g->has_life, in.life = g->life, in.has_max_life = g->has_max, in.max_life = g->max_life;
     memcpy(in.scene, g->scene, sizeof in.scene);
     memcpy(in.position, g->pos, sizeof in.position);
-    in.team = g->team, in.team_n = g->team_n;
+    in.team = g->team, in.team_n = g->team_n, in.button = g->button;
     CoopDownedOutput out;
-    coop_downed_frame(&g->m, &in, &out);
+    coop_downed_game_frame(&g->m, &g->hooks, &in, &out);
     if (out.has_write_life) g->life = out.write_life;
     if (out.has_send && g->n_sent < MAX_SENT) g->sent[g->n_sent++] = out.send;
     if (out.has_event && g->n_ev < MAX_EVENTS) g->ev[g->n_ev++] = out.event;
@@ -464,7 +520,7 @@ static void up_guard(void) {
     CoopDownedTeammate one = mate(1);
     team_set(&g, 1, &one);
 
-    g.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT);
+    g.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT, ABSENT);
     CHECK(g_step(&g, 0).guard == OFF);
     g.rules = rules_on(ABSENT, ABSENT, ABSENT);
     g.connected = 0;
@@ -475,9 +531,9 @@ static void up_guard(void) {
     /* and a lethal flag from nowhere downs nobody then */
     CHECK(g_step(&g, 1).state == UP);
     g.guard_live = 1;
-    g.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT);
+    g.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT, ABSENT);
     CHECK(g_step(&g, 1).state == UP);   /* nor with the rule off */
-    g.rules = coop_downed_rules(ABSENT, ABSENT, ABSENT, ABSENT);
+    g.rules = coop_downed_rules(ABSENT, ABSENT, ABSENT, ABSENT, ABSENT);
     CHECK(g_step(&g, 1).state == UP);   /* nor with the rule absent */
     g.rules = rules_on(ABSENT, ABSENT, ABSENT);
     g.connected = 0;
@@ -928,7 +984,7 @@ static void rules_off(void) {
     Game g;
     game_init(&g);
     g_down(&g);
-    g.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT);
+    g.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT, ABSENT);
     const CoopDownedOutput o = g_step(&g, 0);
     CHECK(o.state == UP);
     CHECK(o.guard == OFF);
@@ -939,12 +995,12 @@ static void rules_off(void) {
     Game h;
     game_init(&h);
     g_down(&h);
-    h.rules = coop_downed_rules(ABSENT, 60, 20, 8);
+    h.rules = coop_downed_rules(ABSENT, 60, 20, 8, ABSENT);
     CHECK(g_step(&h, 0).state == UP);
     Game k;
     game_init(&k);
     g_down(&k);
-    k.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT);
+    k.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT, ABSENT);
     k.connected = 0;
     CHECK(g_step(&k, 0).state == DOWNED);
 }
@@ -1120,10 +1176,10 @@ static void last_standing(void) {
         q.team_n = 0;
         q.life = 0;
         g_run(&q, 6 * S);
-        if (variant % 4 == 0) q.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT);
+        if (variant % 4 == 0) q.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT, ABSENT);
         if (variant % 4 == 1) q.connected = 0;
         if (variant % 4 == 2) q.guard_live = 0;
-        if (variant % 4 == 3) q.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT), q.has_life = 0;   /* out of force and no Link in one frame */
+        if (variant % 4 == 3) q.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT, ABSENT), q.has_life = 0;   /* out of force and no Link in one frame */
         CHECK(g_run(&q, 20 * S).state == UP);
         if (variant < 4) {   /* a Link gone for a while, or not: the count is dropped either way */
             q.has_life = 0;
@@ -1171,6 +1227,946 @@ static void last_standing(void) {
         coop_downed_frame(&m, &in, &out);
         CHECK(out.state == ST_OUT && out.has_event && out.event == COOP_DOWNED_EVENT_DIED);
     }
+}
+
+
+/* ================ spectating and the respawn: the spectate rule (rule 61) signed ================ */
+
+/* a Link bled out into spectating: ten seconds of bleeding, and the last frame run is the one that entered the state */
+static CoopDownedOutput g_spectate(Game *g) {
+    g->rules = rules_spec(10, ABSENT, ABSENT);
+    g_down(g);
+    return g_run(g, 10 * S);
+}
+/* a teammate in our map, `x` metres away, with its last threat message (1: an enemy near it) */
+static CoopDownedTeammate mate_foe(uint8_t number, float x, int enemy_near) {
+    CoopDownedTeammate t = mate_at(number, x, 0, 0, UP, "spot00");
+    t.enemy_near = enemy_near;
+    return t;
+}
+
+static void spectate_rule(void) {
+    current_case = "spectate-rule";
+    CHECK(coop_downed_rules(1, ABSENT, ABSENT, ABSENT, 1).spectate == 1);
+    CHECK(coop_downed_rules(1, ABSENT, ABSENT, ABSENT, ABSENT).spectate == 0);   /* absent means off */
+    CHECK(coop_downed_rules(1, ABSENT, ABSENT, ABSENT, 0).spectate == 0);
+    const int not_one[] = {2, 3, -1, 255, 256, 257, 100, INT32_MAX, INT32_MIN + 1, -2};
+    for (size_t i = 0; i < sizeof not_one / sizeof *not_one; i++) CHECK(coop_downed_rules(1, 60, 25, 8, not_one[i]).spectate == 0);
+    /* it is nothing without the mode */
+    CHECK(coop_downed_rules(0, ABSENT, ABSENT, ABSENT, 1).spectate == 0);
+    CHECK(coop_downed_rules(ABSENT, ABSENT, ABSENT, ABSENT, 1).spectate == 0);
+    CHECK(coop_downed_rules(2, ABSENT, ABSENT, ABSENT, 1).spectate == 0);
+    /* and the other numbers are as they were */
+    const CoopDownedRules r = coop_downed_rules(1, 60, 25, 8, 1);
+    CHECK(r.on == 1 && r.bleed_s == 60 && r.revive_tenths == 25 && r.revive_life == 8);
+
+    /* the frame takes a hand-made switch as a switch: nonzero is on, zero is off */
+    Game g;
+    game_init(&g);
+    g.team[0] = mate_at(3, 20, 0, 0, UP, "spot00");
+    g.rules = rules_on(10, ABSENT, ABSENT);
+    g.rules.spectate = 2;
+    g_down(&g);
+    CHECK(g_run(&g, 10 * S).state == ST_SPEC);
+    Game h;
+    game_init(&h);
+    h.team[0] = mate_at(3, 20, 0, 0, UP, "spot00");
+    h.rules = rules_on(10, ABSENT, ABSENT);
+    h.rules.spectate = 0;
+    g_down(&h);
+    CHECK(g_run(&h, 10 * S).state == ST_OUT);
+    /* the switch is nothing while the frame's mode is off (offline, the rules not heard again yet): out, as without it */
+    Game k;
+    game_init(&k);
+    k.team[0] = mate_at(3, 20, 0, 0, UP, "spot00");
+    k.rules = rules_spec(10, ABSENT, ABSENT);
+    g_down(&k);
+    k.rules.on = 0;
+    k.connected = 0;
+    CHECK(g_run(&k, 10 * S).state == ST_OUT);
+    CHECK(g_saw(&k, COOP_DOWNED_EVENT_BLED_OUT));
+}
+
+static void spectate_bleed_out(void) {
+    current_case = "spectate-bleed-out";
+    Game g;
+    game_init(&g);
+    g.team[0] = mate_at(3, 20, 0, 0, UP, "spot00");
+    g.rules = rules_spec(10, ABSENT, ABSENT);
+    g_down(&g);
+    CHECK(g_run(&g, 10 * S - FRAME).state == DOWNED);   /* one frame short */
+    CoopDownedOutput o = g_step(&g, 0);
+    CHECK(o.state == ST_SPEC);
+    CHECK(coop_downed_now(&g.m) == ST_SPEC);
+    CHECK(o.guard == SHIELD);   /* nothing hurts a spectator */
+    CHECK(o.watching == 3 && o.by == 3);
+    CHECK(o.has_event && o.event == COOP_DOWNED_EVENT_BLED_OUT);
+    CHECK(g.n_ev == 2 && !g_saw(&g, COOP_DOWNED_EVENT_WIPED));   /* went down, bled out */
+    CHECK(!o.has_write_life && g.life == COOP_DOWNED_LIFE);   /* the life stays a quarter heart: the game's death does not run */
+    CHECK(o.has_send && IS_STATUS(o.send, 0, ST_SPEC, 0, 0, 0) && coop_downed_status_valid(&o.send, g.self));
+    CHECK(o.reviver == 0 && o.left_us == 0 && o.progress == 0.0f);
+    CHECK(o.move_beside == 0 && !o.move_entrance);
+    /* a heart rolled in is put back, once; with no Link to read there is nothing to put back */
+    g.life = 8;
+    o = g_step(&g, 0);
+    CHECK(o.has_write_life && o.write_life == COOP_DOWNED_LIFE);
+    CHECK(!g_step(&g, 0).has_write_life);
+    g.has_life = 0;
+    g.life = 8;
+    CHECK(!g_step(&g, 0).has_write_life);
+
+    /* without the rule the same bleed-out is out, as it was: life 0 written, nobody watched */
+    Game h;
+    game_init(&h);
+    h.team[0] = mate_at(3, 20, 0, 0, UP, "spot00");
+    h.rules = rules_on(10, ABSENT, ABSENT);
+    g_down(&h);
+    o = g_run(&h, 10 * S);
+    CHECK(o.state == ST_OUT && o.watching == 0 && o.by == 0 && h.life == 0);
+    CHECK(g_saw(&h, COOP_DOWNED_EVENT_BLED_OUT));
+
+    /* nobody standing in the last three seconds of it: the wipe, not a spectator with nobody to watch (spectate on or off) */
+    for (int spec = 0; spec < 2; spec++) {
+        Game w;
+        game_init(&w);
+        w.team[0] = mate_at(2, 20, 0, 0, UP, "spot00");
+        w.rules = spec ? rules_spec(10, ABSENT, ABSENT) : rules_on(10, ABSENT, ABSENT);
+        g_down(&w);
+        g_run(&w, 7 * S);
+        w.team[0].state = DOWNED;   /* the count of three seconds ends in the very frame the bleed-out does */
+        CHECK(g_run(&w, 3 * S - FRAME).state == DOWNED);
+        o = g_step(&w, 0);
+        CHECK(o.state == ST_OUT && g_saw(&w, COOP_DOWNED_EVENT_WIPED) && !g_saw(&w, COOP_DOWNED_EVENT_BLED_OUT));
+        CHECK(w.life == 0);
+    }
+    /* and with everyone down from the start, long before it: out after the three seconds, never spectating */
+    Game z;
+    game_init(&z);
+    z.team[0] = mate_at(2, 20, 0, 0, DOWNED, "spot00");
+    z.rules = rules_spec(60, ABSENT, ABSENT);
+    g_down(&z);
+    CHECK(g_run(&z, 3 * S - FRAME).state == DOWNED);
+    CHECK(g_step(&z, 0).state == ST_OUT);
+    CHECK(!g_saw(&z, COOP_DOWNED_EVENT_BLED_OUT) && g_saw(&z, COOP_DOWNED_EVENT_WIPED));
+}
+
+static void spectate_watch(void) {
+    current_case = "spectate-watch";
+    Game g;
+    game_init(&g);
+    CoopDownedTeammate away = mate_at(5, 3, 0, 0, UP, "other");   /* nearer, but in another map */
+    CoopDownedTeammate distant = mate_at(2, 40, 0, 0, UP, "spot00");
+    CoopDownedTeammate closest = mate_at(4, 10, 0, 0, UP, "spot00");
+    CoopDownedTeammate down = mate_at(3, 1, 0, 0, DOWNED, "spot00");
+    CoopDownedTeammate load = mate_at(6, 2, 0, 0, UP, "spot00");
+    load.in_game = 0, load.loading = 1;
+    CoopDownedTeammate title = mate_at(7, 1, 0, 0, UP, "spot00");
+    title.in_game = 0;
+    CoopDownedTeammate team[6] = {away, distant, closest, down, load, title};
+    team_set(&g, 6, team);
+    CoopDownedOutput o = g_spectate(&g);
+    CHECK(o.state == ST_SPEC && o.watching == 4);   /* the nearest in our map who is up and in it */
+    /* the one watched stays, though another comes nearer */
+    g.team[1].position[0] = 5;
+    CHECK(g_step(&g, 0).watching == 4);
+    /* a press of A watches the next one by number (2, 4, 5), round again; holding it is one press */
+    g.button = 1;
+    CHECK(g_step(&g, 0).watching == 5);
+    CHECK(g_step(&g, 0).watching == 5);
+    CHECK(g_step(&g, 0).watching == 5);
+    g.button = 0;
+    CHECK(g_step(&g, 0).watching == 5);
+    g.button = 1;
+    CHECK(g_step(&g, 0).watching == 2);
+    g.button = 0;
+    g_step(&g, 0);
+    g.button = 1;
+    CHECK(g_step(&g, 0).watching == 4);
+    g.button = 0;
+    CHECK(g_step(&g, 0).watching == 4);
+    /* the one watched goes down: the first pick again, the nearest in our map (2 is at 5 m now) */
+    g.team[2].state = DOWNED;
+    CHECK(g_step(&g, 0).watching == 2);
+    g.team[2].state = UP;
+    CHECK(g_step(&g, 0).watching == 2);   /* and the one watched stays */
+    /* it goes between maps: not watched while it loads */
+    g.team[1].in_game = 0, g.team[1].loading = 1;
+    CHECK(g_step(&g, 0).watching == 4);
+    g.team[1].loading = 0, g.team[1].state = ST_OUT;
+    g.team[2].state = ST_SPEC;
+    CHECK(g_step(&g, 0).watching == 5);   /* out and spectating ones are not watched either: only 5 is standing in a map */
+
+    /* a press already held when spectating begins is not a press of it */
+    Game h;
+    game_init(&h);
+    h.team[0] = mate_at(2, 40, 0, 0, UP, "spot00");
+    h.team[1] = mate_at(4, 10, 0, 0, UP, "spot00");
+    h.team_n = 2;
+    h.button = 1;
+    CHECK(g_spectate(&h).watching == 4);
+    CHECK(g_step(&h, 0).watching == 4);
+    CHECK(g_step(&h, 0).watching == 4);
+
+    /* nobody standing in a map, only a loading one: nobody watched, and no wipe (it is standing); it comes back and is watched */
+    Game k;
+    game_init(&k);
+    k.team[0] = mate_at(2, 3, 0, 0, UP, "spot00");
+    k.team[0].in_game = 0, k.team[0].loading = 1;
+    o = g_spectate(&k);
+    CHECK(o.state == ST_SPEC && o.watching == 0 && !o.watch_here);
+    CHECK(g_run(&k, 10 * S).state == ST_SPEC);
+    CHECK(!g_saw(&k, COOP_DOWNED_EVENT_WIPED) && k.fk.beside_asks == 0);   /* nobody to be moved beside */
+    k.team[0].in_game = 1, k.team[0].loading = 0;
+    CHECK(g_step(&k, 0).watching == 2);
+
+    /* no member, a number that is none, and ourselves are never watched */
+    Game s;
+    game_init(&s);
+    CoopDownedTeammate odd[4] = {mate(0), mate(9), mate(s.self), load};
+    team_set(&s, 4, odd);
+    CHECK(g_spectate(&s).watching == 0);
+    CHECK(g_step(&s, 0).watching == 0);
+    CHECK(g_run(&s, 30 * S).state == ST_SPEC && s.fk.beside_asks == 0 && s.fk.entrance_asks == 0);   /* nobody to be moved beside, as long as it lasts */
+
+    /* the first pick without a place to measure from: the lowest number standing in a map */
+    Game p;
+    game_init(&p);
+    CoopDownedTeammate lone[3] = {mate_at(5, 3, 0, 0, UP, "other"), mate_at(3, 3, 0, 0, UP, "other2"), mate_at(6, 3, 0, 0, UP, "spot00")};
+    lone[2].has_position = 0;
+    team_set(&p, 3, lone);
+    CHECK(g_spectate(&p).watching == 3);
+    /* a place that is not finite is never the nearest */
+    Game q;
+    game_init(&q);
+    CoopDownedTeammate nan2 = mate_at(2, 1, 0, 0, UP, "spot00");
+    nan2.position[0] = nanf("");
+    CoopDownedTeammate inf3 = mate_at(3, 1, 0, 0, UP, "spot00");
+    inf3.position[2] = INFINITY;
+    CoopDownedTeammate ok4 = mate_at(4, 30, 0, 0, UP, "spot00");
+    CoopDownedTeammate nan_first[3] = {nan2, inf3, ok4};
+    team_set(&q, 3, nan_first);
+    CHECK(g_spectate(&q).watching == 4);
+    /* a tie: the first in the list */
+    Game t;
+    game_init(&t);
+    CoopDownedTeammate tie[2] = {mate_at(4, 10, 0, 0, UP, "spot00"), mate_at(2, 10, 0, 0, UP, "spot00")};
+    team_set(&t, 2, tie);
+    CHECK(g_spectate(&t).watching == 4);
+    Game u;
+    game_init(&u);
+    CoopDownedTeammate tie2[2] = {tie[1], tie[0]};
+    team_set(&u, 2, tie2);
+    CHECK(g_spectate(&u).watching == 2);
+    /* our own place not finite, or no map of ours: the lowest number */
+    Game v;
+    game_init(&v);
+    CoopDownedTeammate two[2] = {mate_at(4, 10, 0, 0, UP, "spot00"), mate_at(2, 40, 0, 0, UP, "spot00")};
+    team_set(&v, 2, two);
+    v.pos[1] = nanf("");
+    CHECK(g_spectate(&v).watching == 2);
+    Game w;
+    game_init(&w);
+    team_set(&w, 2, two);
+    w.scene[0] = 0;
+    CHECK(g_spectate(&w).watching == 2);
+}
+
+static void spectate_view(void) {
+    current_case = "spectate-view";
+    Game g;
+    game_init(&g);
+    g.pos[0] = 1, g.pos[1] = 2, g.pos[2] = 3;
+    g.team[0] = mate_at(4, 11, 5, -7, UP, "spot00");
+    g.team[0].enemy_near = 1;   /* nobody comes back while we look */
+    CoopDownedOutput o = g_spectate(&g);
+    CHECK(o.watching == 4 && o.watch_here);
+    CHECK(o.watch_offset[0] == 10.0f && o.watch_offset[1] == 3.0f && o.watch_offset[2] == -10.0f);
+    CHECK(g.fk.camera_calls == 1 && g.fk.camera_watching == 4 && g.fk.camera_here && !g.fk.camera_null);   /* the camera is told */
+    CHECK(g.fk.camera_offset[0] == 10.0f && g.fk.camera_offset[1] == 3.0f && g.fk.camera_offset[2] == -10.0f);
+    g.team[0].position[0] = 21;   /* they move: the offset follows */
+    o = g_step(&g, 0);
+    CHECK(o.watch_offset[0] == 20.0f && g.fk.camera_offset[0] == 20.0f && g.fk.camera_calls == 2);
+    /* another map, no place, a place that is not finite, or a place of ours that is not: out of sight, no offset */
+    for (int variant = 0; variant < 7; variant++) {
+        Game h;
+        game_init(&h);
+        h.pos[0] = 1, h.pos[1] = 2, h.pos[2] = 3;
+        h.team[0] = mate_at(4, 11, 5, -7, UP, "spot00");
+        h.team[0].enemy_near = 1;
+        g_spectate(&h);
+        if (variant == 0) snprintf(h.team[0].scene, sizeof h.team[0].scene, "other");
+        if (variant == 1) h.team[0].has_position = 0;
+        if (variant == 2) h.team[0].position[1] = nanf("");
+        if (variant == 3) h.team[0].position[2] = INFINITY;
+        if (variant == 4) h.pos[0] = nanf("");
+        if (variant == 5) h.scene[0] = 0;
+        if (variant == 6) memset(h.team[0].scene, 'q', sizeof h.team[0].scene);   /* a scene that does not end is none */
+        o = g_step(&h, 0);
+        CHECK(o.state == ST_SPEC && o.watching == 4 && !o.watch_here);
+        CHECK(o.watch_offset[0] == 0.0f && o.watch_offset[1] == 0.0f && o.watch_offset[2] == 0.0f);
+        CHECK(h.fk.camera_watching == 4 && !h.fk.camera_here && h.fk.camera_null);
+    }
+    /* a number listed twice (a stale entry): the one who is up in a map is the one watched */
+    for (int variant = 0; variant < 2; variant++) {
+        Game d;
+        game_init(&d);
+        CoopDownedTeammate stale = mate_at(4, 11, 5, -7, variant ? UP : DOWNED, "other");
+        stale.in_game = variant ? 0 : 1;
+        stale.loading = variant;
+        stale.enemy_near = 1;
+        CoopDownedTeammate live = mate_at(4, 11, 5, -7, UP, "spot00");
+        live.enemy_near = 1;
+        CoopDownedTeammate both[2] = {stale, live};
+        team_set(&d, 2, both);
+        d.pos[0] = 1, d.pos[1] = 2, d.pos[2] = 3;
+        o = g_spectate(&d);
+        CHECK(o.watching == 4 && o.watch_here && o.watch_offset[0] == 10.0f);
+    }
+    /* not spectating: nobody is watched and no camera is told */
+    Game k;
+    game_init(&k);
+    g_down(&k);
+    o = g_step(&k, 0);
+    CHECK(o.state == DOWNED && o.watching == 0 && !o.watch_here && k.fk.camera_calls == 0);
+}
+
+static void spectate_respawn(void) {
+    current_case = "spectate-respawn";
+    Game g;
+    game_init(&g);
+    g.team[0] = mate_foe(2, 30, 1);
+    CoopDownedOutput o = g_spectate(&g);
+    CHECK(o.state == ST_SPEC && o.watching == 2);
+    /* a fight goes on near them: no respawn however long */
+    CHECK(g_run(&g, 20 * S).state == ST_SPEC);
+    CHECK(!g_saw(&g, COOP_DOWNED_EVENT_RESPAWNED) && g.fk.beside_asks == 0);
+    /* it is over: three seconds later (to the frame) his Link is moved beside them, and the frame after he is up */
+    g.team[0].enemy_near = 0;
+    CHECK(g_run(&g, 3 * S - FRAME).state == ST_SPEC);
+    CHECK(g.fk.beside_asks == 0);
+    o = g_step(&g, 0);
+    CHECK(o.state == ST_SPEC && o.move_beside == 2 && !o.move_entrance);
+    CHECK(g.fk.beside_asks == 1 && g.fk.beside_to == 2 && g.fk.entrance_asks == 0);
+    CHECK(!g_saw(&g, COOP_DOWNED_EVENT_RESPAWNED) && g.life == COOP_DOWNED_LIFE);
+    o = g_step(&g, 0);
+    CHECK(o.state == UP && o.by == 2 && o.watching == 0 && !o.watch_here);
+    CHECK(o.has_event && o.event == COOP_DOWNED_EVENT_RESPAWNED);
+    CHECK(g.life == 12 && o.has_write_life && o.write_life == 12);   /* the continue's three hearts */
+    CHECK(g.fk.beside_asks == 1 && g.fk.entrance_asks == 0);
+    CHECK(IS_STATUS(g.sent[g.n_sent - 1], 0, UP, 0, 0, 0));
+    CHECK(o.move_beside == 0 && !o.move_entrance);
+    /* nothing hurts him for two seconds, then the last stand is back (a teammate is up) */
+    CHECK(o.guard == SHIELD);
+    CHECK(g_run(&g, 2 * S - FRAME).guard == SHIELD);
+    CHECK(g_step(&g, 0).guard == LAST);
+    CHECK(g.n_ev == 3);   /* went down, bled out, respawned */
+    /* going down again starts a bleed-out from scratch: nothing of the spectating is left */
+    CoopDownedOutput d = g_down(&g);
+    CHECK(d.state == DOWNED && d.left_us == 10 * S && d.watching == 0);
+    g.team[1] = mate_foe(4, 5, 1);   /* a nearer teammate has come, in a fight */
+    g.team_n = 2;
+    g.team[0].enemy_near = 1;
+    o = g_run(&g, 10 * S);
+    CHECK(o.state == ST_SPEC && o.watching == 4);   /* a first pick again, not the one watched the time before */
+    /* the hearts are the continue's, whatever the revive gives */
+    Game r;
+    game_init(&r);
+    r.team[0] = mate(2);
+    r.rules = rules_spec(10, ABSENT, 20);
+    g_down(&r);
+    g_run(&r, 10 * S);
+    g_run(&r, 3 * S + FRAME);
+    CHECK(coop_downed_now(&r.m) == UP && r.life == 12);
+
+    /* the hearts are the continue's, capped at his own maximum, and never nothing */
+    static const struct { int has_max; int32_t max; int32_t want; } hearts[] = {
+        {1, 40, 12}, {1, 12, 12}, {1, 11, 11}, {1, 8, 8}, {1, 1, 1}, {0, 8, 12}, {1, 0, 12}, {1, -3, 12}, {1, 1000, 12},
+    };
+    for (size_t i = 0; i < sizeof hearts / sizeof *hearts; i++) {
+        Game h;
+        game_init(&h);
+        h.team[0] = mate(2);
+        h.has_max = hearts[i].has_max, h.max_life = hearts[i].max;
+        g_spectate(&h);
+        g_run(&h, 3 * S + FRAME);
+        CHECK(coop_downed_now(&h.m) == UP);
+        CHECK(h.life == hearts[i].want);
+    }
+    /* a quiet teammate whose last threat was never heard is no hold-up either, and the move beside is asked just once */
+    Game k;
+    game_init(&k);
+    k.team[0] = mate(2);
+    g_spectate(&k);
+    g_run(&k, 3 * S + 2 * FRAME);
+    CHECK(coop_downed_now(&k.m) == UP && g_saw(&k, COOP_DOWNED_EVENT_RESPAWNED) && k.fk.beside_asks == 1);
+}
+
+static void spectate_quiet(void) {
+    current_case = "spectate-quiet";
+    /* a fight near anyone up in the watched one's map holds the respawn; one in another map does not */
+    Game g;
+    game_init(&g);
+    CoopDownedTeammate team[3] = {mate_foe(2, 30, 0), mate_foe(3, 35, 1), mate_at(4, 0, 0, 0, UP, "elsewhere")};
+    team[2].enemy_near = 1;
+    team_set(&g, 3, team);
+    CHECK(g_spectate(&g).watching == 2);
+    CHECK(g_run(&g, 10 * S).state == ST_SPEC);
+    CHECK(g.fk.beside_asks == 0);
+    g.team[1].enemy_near = 0;   /* 3's fight is over: 4's is in another map */
+    CHECK(g_run(&g, 3 * S - FRAME).state == ST_SPEC);
+    CHECK(g_step(&g, 0).move_beside == 2);
+
+    /* a fight near the one watched holds it, and one frame of it starts the three seconds again */
+    Game h;
+    game_init(&h);
+    h.team[0] = mate_foe(2, 30, 1);
+    g_spectate(&h);
+    CHECK(g_run(&h, 5 * S).state == ST_SPEC);
+    h.team[0].enemy_near = 0;
+    g_run(&h, 3 * S - 2 * FRAME);   /* 2.9 s of quiet */
+    h.team[0].enemy_near = 1;
+    g_step(&h, 0);
+    h.team[0].enemy_near = 0;
+    CHECK(g_run(&h, 3 * S - FRAME).state == ST_SPEC);   /* 2.95 s: not yet */
+    CHECK(h.fk.beside_asks == 0);
+    CHECK(g_step(&h, 0).move_beside == 2);
+
+    /* a fight near somebody who is not standing in a map is nothing: down, out, spectating, loading, on the title screen, or no one */
+    Game k;
+    game_init(&k);
+    CoopDownedTeammate crowd[9] = {mate_foe(2, 30, 0), mate_foe(3, 2, 1), mate_foe(4, 2, 1), mate_foe(5, 2, 1), mate_foe(6, 2, 1),
+                                   mate_foe(7, 2, 1), mate_foe(0, 2, 1), mate_foe(9, 2, 1), mate_foe(k.self, 2, 1)};
+    crowd[1].state = DOWNED, crowd[2].state = ST_OUT, crowd[3].state = ST_SPEC;
+    crowd[4].in_game = 0, crowd[4].loading = 1;
+    crowd[5].in_game = 0;
+    team_set(&k, 9, crowd);
+    CHECK(g_spectate(&k).watching == 2);
+    CHECK(g_run(&k, 3 * S - FRAME).state == ST_SPEC);
+    CHECK(g_step(&k, 0).move_beside == 2);
+    /* ... and it holds when it is near one who is up and standing in the watched one's map, whoever else is where */
+    Game l;
+    game_init(&l);
+    CoopDownedTeammate watched_and_other[2] = {mate_foe(2, 30, 0), mate_foe(3, 40, 1)};
+    team_set(&l, 2, watched_and_other);
+    g_spectate(&l);
+    CHECK(g_run(&l, 6 * S).state == ST_SPEC && l.fk.beside_asks == 0);
+
+    /* the watched one is loading, so not standing in a map: nobody is watched and nothing is asked until it is back */
+    Game m;
+    game_init(&m);
+    m.team[0] = mate_foe(2, 30, 0);
+    g_spectate(&m);
+    g_run(&m, S);
+    m.team[0].in_game = 0, m.team[0].loading = 1;
+    CHECK(g_run(&m, 10 * S).state == ST_SPEC && m.fk.beside_asks == 0);
+    m.team[0].in_game = 1, m.team[0].loading = 0;
+    CHECK(g_run(&m, 3 * S - FRAME).state == ST_SPEC);
+    CHECK(g_step(&m, 0).move_beside == 2);   /* the three seconds count from its return */
+
+    /* an enemy near our own Link is not a hold on the move beside them */
+    Game n;
+    game_init(&n);
+    n.team[0] = mate_foe(2, 30, 0);
+    n.fk.enemy_near = 1;
+    g_spectate(&n);
+    g_run(&n, 3 * S - FRAME);
+    CHECK(g_step(&n, 0).move_beside == 2);
+
+    /* quiet counts only in a room and with a Link: a blip, or a load, takes no time off it */
+    Game o;
+    game_init(&o);
+    o.team[0] = mate_foe(2, 30, 0);
+    g_spectate(&o);
+    o.connected = 0;
+    CHECK(g_run(&o, 10 * S).state == ST_SPEC && o.fk.beside_asks == 0);
+    o.connected = 1;
+    CHECK(g_run(&o, 3 * S - FRAME).state == ST_SPEC);
+    CHECK(g_step(&o, 0).move_beside == 2);
+    Game p;
+    game_init(&p);
+    p.team[0] = mate_foe(2, 30, 0);
+    g_spectate(&p);
+    p.has_life = 0;
+    CHECK(g_run(&p, 10 * S).state == ST_SPEC && p.fk.beside_asks == 0);
+    p.has_life = 1;
+    CHECK(g_run(&p, 3 * S - FRAME).state == ST_SPEC);
+    CHECK(g_step(&p, 0).move_beside == 2);
+    /* a hitch (the window dragged) counts a quarter second of it at most */
+    Game q;
+    game_init(&q);
+    q.team[0] = mate_foe(2, 30, 0);
+    g_spectate(&q);
+    q.now += 30 * S;
+    CHECK(g_step(&q, 0).state == ST_SPEC && q.fk.beside_asks == 0);
+    CHECK(g_run(&q, 2 * S + 650000).state == ST_SPEC && q.fk.beside_asks == 0);   /* 0.25 s + 2.65 s + the frame to come */
+    CHECK(g_step(&q, 0).move_beside == 0);
+    CHECK(g_step(&q, 0).move_beside == 2);
+}
+
+static void spectate_moves(void) {
+    current_case = "spectate-moves";
+    /* the game refuses the move beside them: the entrance is asked in the next frame, and when that is done he is up */
+    Game g;
+    game_init(&g);
+    g.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    g.fk.beside_takes = 0;
+    g_spectate(&g);
+    CHECK(g_run(&g, 3 * S - FRAME).state == ST_SPEC);
+    CoopDownedOutput o = g_step(&g, 0);
+    CHECK(o.move_beside == 2 && !o.move_entrance && g.fk.beside_asks == 1 && g.fk.entrance_asks == 0);
+    o = g_step(&g, 0);   /* the refusal is a failed move */
+    CHECK(o.state == ST_SPEC && o.move_entrance && o.move_beside == 0 && g.fk.entrance_asks == 1);
+    o = g_step(&g, 0);
+    CHECK(o.state == UP && g_saw(&g, COOP_DOWNED_EVENT_RESPAWNED) && o.by == 2 && g.life == 12);   /* beside the one watched, by name */
+    CHECK(g.fk.beside_asks == 1 && g.fk.entrance_asks == 1);
+
+    /* the same with an enemy near him: the entrance's answer brings him up whatever, and a refused ask does not stay a failure */
+    Game g2;
+    game_init(&g2);
+    g2.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    g2.fk.beside_takes = 0;
+    g2.fk.enemy_near = 1;
+    g_spectate(&g2);
+    g_run(&g2, 3 * S - FRAME);
+    CHECK(g_step(&g2, 0).move_beside == 2);
+    CHECK(g_step(&g2, 0).move_entrance);
+    CHECK(g_step(&g2, 0).state == UP);
+    /* a refusal is heard as a failure whatever else the game says in that frame */
+    Game g3;
+    game_init(&g3);
+    g3.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    g3.fk.beside_takes = 0;
+    g_spectate(&g3);
+    g_run(&g3, 3 * S - FRAME);
+    CHECK(g_step(&g3, 0).move_beside == 2);
+    g3.fk.arriving = COOP_DOWNED_MOVED_DONE;   /* a stray answer in the very frame the refusal is heard */
+    CoopDownedOutput refused = g_step(&g3, 0);
+    CHECK(refused.state == ST_SPEC && refused.move_entrance);
+    /* the move beside answers that it failed: the same */
+    Game h;
+    game_init(&h);
+    h.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    h.fk.beside_answers = COOP_DOWNED_MOVED_FAILED;
+    g_spectate(&h);
+    g_run(&h, 3 * S - FRAME);
+    CHECK(g_step(&h, 0).move_beside == 2);
+    CHECK(g_step(&h, 0).move_entrance);   /* it answers in the next poll */
+    o = g_step(&h, 0);
+    CHECK(o.state == UP && o.by == 2 && h.fk.beside_asks == 1 && h.fk.entrance_asks == 1);
+
+    /* the entrance fails too, and an enemy is near him: he keeps watching, and it is asked again after three quiet seconds */
+    Game k;
+    game_init(&k);
+    k.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    k.fk.beside_answers = k.fk.entrance_answers = COOP_DOWNED_MOVED_FAILED;
+    k.fk.enemy_near = 1;
+    g_spectate(&k);
+    g_run(&k, 3 * S - FRAME);
+    CHECK(g_step(&k, 0).move_beside == 2);
+    CHECK(g_step(&k, 0).move_entrance);
+    CHECK(g_step(&k, 0).state == ST_SPEC);   /* failed twice: up where he lies only when nothing is near */
+    CHECK(!g_saw(&k, COOP_DOWNED_EVENT_RESPAWNED) && k.life == COOP_DOWNED_LIFE);
+    CHECK(g_run(&k, 3 * S - FRAME).state == ST_SPEC && k.fk.beside_asks == 1);   /* the three seconds start again */
+    CHECK(g_step(&k, 0).move_beside == 2 && k.fk.beside_asks == 2);
+    CHECK(g_step(&k, 0).move_entrance && k.fk.entrance_asks == 2);
+    k.fk.enemy_near = 0;   /* now nothing is near him */
+    o = g_step(&k, 0);
+    CHECK(o.state == UP && g_saw(&k, COOP_DOWNED_EVENT_RESPAWNED) && o.by == 2 && k.life == 12);
+    CHECK(k.fk.beside_asks == 2 && k.fk.entrance_asks == 2);
+
+    /* both refused at once, nothing near: up where he lies, in the third frame */
+    Game l;
+    game_init(&l);
+    l.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    l.fk.beside_takes = l.fk.entrance_takes = 0;
+    g_spectate(&l);
+    g_run(&l, 3 * S - FRAME);
+    CHECK(g_step(&l, 0).move_beside == 2);
+    CHECK(g_step(&l, 0).move_entrance);
+    o = g_step(&l, 0);
+    CHECK(o.state == UP && o.by == 2 && l.life == 12 && l.fk.beside_asks == 1 && l.fk.entrance_asks == 1);
+
+    /* a move that never answers counts as failed after twenty seconds, to the frame, the entrance too */
+    Game m;
+    game_init(&m);
+    m.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    m.fk.beside_answers = m.fk.entrance_answers = COOP_DOWNED_MOVED_NONE;
+    g_spectate(&m);
+    g_run(&m, 3 * S - FRAME);
+    CHECK(g_step(&m, 0).move_beside == 2);
+    CHECK(g_run(&m, 20 * S - FRAME).state == ST_SPEC && m.fk.entrance_asks == 0);
+    CHECK(g_step(&m, 0).move_entrance && m.fk.entrance_asks == 1);
+    CHECK(g_run(&m, 20 * S - FRAME).state == ST_SPEC);
+    o = g_step(&m, 0);
+    CHECK(o.state == UP && o.by == 2 && g_saw(&m, COOP_DOWNED_EVENT_RESPAWNED));
+    CHECK(m.fk.beside_asks == 1 && m.fk.entrance_asks == 1);
+
+    /* an answer that comes with no move asked, or after the move was given up, brings nobody back */
+    Game n;
+    game_init(&n);
+    n.team[0] = mate_foe(2, 30, 1);
+    g_spectate(&n);
+    n.fk.arriving = COOP_DOWNED_MOVED_DONE;
+    CHECK(g_step(&n, 0).state == ST_SPEC);
+    CHECK(n.fk.arriving == COOP_DOWNED_MOVED_NONE);   /* heard, and dropped */
+    n.fk.arriving = COOP_DOWNED_MOVED_FAILED;
+    n.team[0].enemy_near = 0;
+    g_step(&n, 0);
+    CHECK(g_run(&n, 3 * S - 2 * FRAME).state == ST_SPEC);   /* the stale answer took no time off the three seconds */
+    CHECK(n.fk.beside_asks == 0);
+    CHECK(g_step(&n, 0).move_beside == 2);
+    CHECK(g_step(&n, 0).state == UP);
+
+    /* the wipe goes on under a move: nobody standing for three seconds is out, whatever was asked */
+    Game wp;
+    game_init(&wp);
+    wp.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    wp.fk.beside_answers = COOP_DOWNED_MOVED_NONE;
+    g_spectate(&wp);
+    g_run(&wp, 3 * S - FRAME);
+    CHECK(g_step(&wp, 0).move_beside == 2);
+    wp.team[0].state = DOWNED;
+    CHECK(g_run(&wp, 3 * S - FRAME).state == ST_SPEC);
+    CoopDownedOutput w = g_step(&wp, 0);
+    CHECK(w.state == ST_OUT && g_saw(&wp, COOP_DOWNED_EVENT_WIPED) && wp.life == 0);
+    CHECK(w.move_beside == 0 && !w.move_entrance);
+}
+
+static void spectate_ends(void) {
+    current_case = "spectate-ends";
+    /* the one watched goes down and nobody is standing: out after three seconds, the game's own death asked for */
+    Game g;
+    game_init(&g);
+    g.team[0] = mate_foe(2, 30, 1);
+    g_spectate(&g);
+    g.team[0].state = DOWNED;
+    CHECK(g_run(&g, 2 * S).state == ST_SPEC);
+    g.team[0].state = UP;   /* standing again: the three seconds start over */
+    CHECK(g_step(&g, 0).watching == 2);
+    g.team[0].state = DOWNED;
+    CHECK(g_run(&g, 3 * S - FRAME).state == ST_SPEC);
+    CoopDownedOutput o = g_step(&g, 0);
+    CHECK(o.state == ST_OUT && o.guard == OFF && o.has_write_life && o.write_life == 0 && g.life == 0);
+    CHECK(g_saw(&g, COOP_DOWNED_EVENT_WIPED) && IS_STATUS(g.sent[g.n_sent - 1], 0, ST_OUT, 0, 0, 0));
+    CHECK(o.watching == 0 && !o.watch_here);
+    /* and the game's own death and its game over: a continue brings him back */
+    g_run(&g, S);
+    g.has_life = 0;
+    g_run(&g, S);
+    g.has_life = 1, g.life = 12;
+    CHECK(g_step(&g, 0).state == UP && g_saw(&g, COOP_DOWNED_EVENT_BACK));
+    /* a teammate who is loading is standing: no wipe */
+    Game h;
+    game_init(&h);
+    h.team[0] = mate_foe(2, 30, 1);
+    g_spectate(&h);
+    h.team[0].in_game = 0, h.team[0].loading = 1;
+    CHECK(g_run(&h, 30 * S).state == ST_SPEC);
+    /* offline nobody is counted: no wipe however long */
+    h.connected = 0;
+    h.team[0].state = DOWNED, h.team[0].loading = 0;
+    CHECK(g_run(&h, 30 * S).state == ST_SPEC);
+    CHECK(!g_saw(&h, COOP_DOWNED_EVENT_WIPED));
+
+    /* the game takes the life anyway (a pit, a script): its death runs, and he is out, with nothing written */
+    Game k;
+    game_init(&k);
+    k.team[0] = mate_foe(2, 30, 1);
+    g_spectate(&k);
+    k.life = 0;
+    o = g_step(&k, 0);
+    CHECK(o.state == ST_OUT && !o.has_write_life && g_saw(&k, COOP_DOWNED_EVENT_DIED) && !g_saw(&k, COOP_DOWNED_EVENT_WIPED));
+    k.life = 12;
+    CHECK(g_step(&k, 0).state == UP && g_saw(&k, COOP_DOWNED_EVENT_BACK));
+
+    /* the room turns the mode off: up where he lies with the rules' hearts, and up is told to those who knew him as spectating */
+    Game l;
+    game_init(&l);
+    l.team[0] = mate_foe(2, 30, 1);
+    g_spectate(&l);
+    l.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT, ABSENT);
+    o = g_step(&l, 0);
+    CHECK(o.state == UP && g_saw(&l, COOP_DOWNED_EVENT_GOT_UP) && l.life == 12 && o.guard == OFF && o.watching == 0);
+    CHECK(IS_STATUS(l.sent[l.n_sent - 1], 0, UP, 0, 0, 0));
+    /* offline it is not an off: he goes on watching; back in the room he is up (a new room is told nothing of one who is up) */
+    Game l2;
+    game_init(&l2);
+    l2.team[0] = mate_foe(2, 30, 1);
+    g_spectate(&l2);
+    l2.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT, ABSENT);
+    l2.connected = 0;
+    CHECK(g_step(&l2, 0).state == ST_SPEC);
+    l2.connected = 1;
+    CHECK(g_step(&l2, 0).state == UP && g_saw(&l2, COOP_DOWNED_EVENT_GOT_UP) && l2.life == 12);
+    /* the spectate rule turned off alone changes nothing for one who is spectating already */
+    Game m;
+    game_init(&m);
+    m.team[0] = mate_foe(2, 30, 1);
+    g_spectate(&m);
+    m.rules.spectate = 0;
+    CHECK(g_run(&m, 10 * S).state == ST_SPEC);
+
+    /* no Link for twenty seconds (the title screen): up again without a word; a Link back before then starts the count over */
+    Game n;
+    game_init(&n);
+    n.team[0] = mate_foe(2, 30, 1);
+    g_spectate(&n);
+    n.has_life = 0;
+    g_run(&n, 19 * S);
+    n.has_life = 1, n.life = COOP_DOWNED_LIFE;
+    g_step(&n, 0);
+    n.has_life = 0;
+    CHECK(g_run(&n, 19 * S).state == ST_SPEC);
+    const size_t told = n.n_sent;
+    const size_t said = n.n_ev;
+    o = g_run(&n, 2 * S);
+    CHECK(o.state == UP && n.n_ev == said && !o.has_write_life);
+    CHECK(n.n_sent == told + 1 && IS_STATUS(n.sent[told], 0, UP, 0, 0, 0));
+
+    /* a revive does not reach a spectator: nobody is revived while watching, hold or not */
+    Game p;
+    game_init(&p);
+    p.team[0] = mate_foe(1, 1, 1);
+    g_spectate(&p);
+    CHECK(g_run_held(&p, 10 * S, 1).state == ST_SPEC);
+    CHECK(!g_saw(&p, COOP_DOWNED_EVENT_REVIVED));
+
+    /* what is told: a state is news when it changes, and again when asked or when a new room is joined */
+    Game q;
+    game_init(&q);
+    q.team[0] = mate_foe(2, 30, 1);
+    g_spectate(&q);
+    CHECK(q.sent[q.n_sent - 1].state == ST_SPEC);
+    const size_t before = q.n_sent;
+    g_run(&q, 5 * S);
+    CHECK(q.n_sent == before);   /* no news, nothing said */
+    coop_downed_tell_again(&q.m);
+    g_step(&q, 0);
+    CHECK(q.n_sent == before + 1 && IS_STATUS(q.sent[before], 0, ST_SPEC, 0, 0, 0));
+    q.connected = 0;
+    g_step(&q, 0);
+    CHECK(q.n_sent == before + 1);   /* no room, nothing said */
+    q.connected = 1;
+    g_step(&q, 0);
+    CHECK(q.n_sent == before + 2 && IS_STATUS(q.sent[before + 1], 0, ST_SPEC, 0, 0, 0));   /* a new room knows nothing of us */
+}
+
+static void spectate_status(void) {
+    current_case = "spectate-status";
+    const uint8_t self = 8;
+    struct { CoopDownedStatus s; int ok; } cases[] = {
+        {ST(0, ST_SPEC, 0, 0, 0), 1},   {ST(5, ST_SPEC, 0, 0, 0), 1},   {ST(self, ST_SPEC, 0, 0, 0), 0}, {ST(9, ST_SPEC, 0, 0, 0), 0},
+        {ST(0, ST_SPEC, 1, 0, 0), 0},   {ST(0, ST_SPEC, 0, 1, 0), 0},   {ST(0, ST_SPEC, 0, 0, 1), 0},   {ST(5, ST_SPEC, 450, 6, 20), 0},
+        {ST(0, 4, 0, 0, 0), 0},         {ST(0, 255, 0, 0, 0), 0},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        if (coop_downed_status_valid(&cases[i].s, self) != cases[i].ok) {
+            fprintf(stderr, "FAIL: %s:%d (%s): status case %u: wanted %d\n", __FILE__, __LINE__, current_case, (unsigned)i, cases[i].ok);
+            failures++;
+        }
+    }
+    /* the roster keeps a spectator as one, and a spectator is nobody to revive */
+    CoopDownedRoster r;
+    coop_downed_roster_init(&r, self);
+    CoopDownedStatus s = ST(3, ST_SPEC, 0, 0, 0);
+    CHECK(coop_downed_roster_set(&r, &s, 1000));
+    CHECK(coop_downed_roster_state_of(&r, 3) == ST_SPEC);
+    CoopDownedEntry e;
+    CHECK(!coop_downed_roster_downed(&r, 3, &e));
+    s = ST(3, 4, 0, 0, 0);
+    CHECK(!coop_downed_roster_set(&r, &s, 2000));
+    CHECK(coop_downed_roster_state_of(&r, 3) == ST_SPEC);
+}
+
+static void spectate_pad(void) {
+    current_case = "spectate-pad";
+    CoopDownedPad in = {COOP_DOWNED_PAD_A | COOP_DOWNED_PAD_PLUS | COOP_DOWNED_PAD_MINUS | COOP_DOWNED_PAD_STICK_L_DIRS | COOP_DOWNED_PAD_STICK_R_DIRS | (1ull << 4),
+                        {30000, -20000, 1000, -2000}};
+    const CoopDownedPad out = coop_downed_spectator_pad(&in);
+    CHECK(out.buttons == (COOP_DOWNED_PAD_PLUS | COOP_DOWNED_PAD_MINUS | COOP_DOWNED_PAD_STICK_R_DIRS));   /* pause and the camera: A is ours, Link does not move */
+    CHECK(out.stick[0] == 0 && out.stick[1] == 0 && out.stick[2] == 1000 && out.stick[3] == -2000);
+    const CoopDownedPad none = coop_downed_spectator_pad(&(CoopDownedPad){0, {0, 0, 0, 0}});
+    CHECK(none.buttons == 0 && none.stick[2] == 0 && none.stick[3] == 0);
+}
+
+static void threat_messages(void) {
+    current_case = "threat-messages";
+    const uint8_t self = 8;
+    struct { CoopDownedThreat t; int ok; } cases[] = {
+        {{0, 0}, 1}, {{0, 1}, 1}, {{3, 0}, 1}, {{3, 1}, 1}, {{1, 1}, 1}, {{8, 1}, 0}, {{8, 0}, 0}, {{9, 1}, 0}, {{255, 0}, 0},
+        {{0, 2}, 0}, {{0, -1}, 0}, {{3, 2}, 0}, {{3, 255}, 0}, {{3, INT32_MIN}, 0},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        if (coop_downed_threat_valid(&cases[i].t, self) != cases[i].ok) {
+            fprintf(stderr, "FAIL: %s:%d (%s): threat case %u: wanted %d\n", __FILE__, __LINE__, current_case, (unsigned)i, cases[i].ok);
+            failures++;
+        }
+    }
+    CHECK(!coop_downed_threat_valid(NULL, self));
+    /* a game that does not know its number takes a message as the room sent it */
+    CHECK(coop_downed_threat_valid(&(CoopDownedThreat){8, 1}, 0));
+    /* and every one the teller sends is valid, whoever is who */
+    CoopDownedThreatTeller t;
+    memset(&t, 0, sizeof t);
+    CoopDownedThreatOut o;
+    coop_downed_threat_frame(&t, 5 * S, 1, 1, &o);
+    CHECK(o.has_send && coop_downed_threat_valid(&o.send, 1) && o.send.player_number == 0);
+}
+
+static void threat_near(void) {
+    current_case = "threat-near";
+    const float self[3] = {0, 0, 0};
+    CHECK(!coop_downed_any_near(self, NULL, 0));
+    CHECK(!coop_downed_any_near(self, NULL, 3));
+    const CoopDownedFoe none[1] = {{{1, 0, 0}}};
+    CHECK(!coop_downed_any_near(self, none, 0));
+    const struct { float foe[3]; int hit; } cases[] = {
+        {{10, 1, 10}, 1},    /* 14.1 m level */
+        {{15, 0, 0}, 1},     /* exactly the reach */
+        {{15.01f, 0, 0}, 0},
+        {{0, 0, -15}, 1},
+        {{0, 0, -15.01f}, 0},
+        {{20, 0, 0}, 0},     /* fled out of range */
+        {{1, 8, 0}, 1},      /* exactly the height */
+        {{1, 8.01f, 0}, 0},
+        {{1, -8, 0}, 1},
+        {{1, -8.01f, 0}, 0},
+        {{1, 20, 0}, 0},     /* another floor */
+        {{nanf(""), 0, 0}, 0},
+        {{0, nanf(""), 0}, 0},
+        {{0, 0, INFINITY}, 0},
+        {{-INFINITY, 0, 0}, 0},
+        {{0, 0, 0}, 1},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        const CoopDownedFoe foes[1] = {{{cases[i].foe[0], cases[i].foe[1], cases[i].foe[2]}}};
+        if (coop_downed_any_near(self, foes, 1) != cases[i].hit) {
+            fprintf(stderr, "FAIL: %s:%d (%s): foe case %u: wanted %d\n", __FILE__, __LINE__, current_case, (unsigned)i, cases[i].hit);
+            failures++;
+        }
+    }
+    /* any of them, as many as are given, and a place of ours that is not finite sees none */
+    const CoopDownedFoe two[2] = {{{40, 0, 0}}, {{3, 0, 4}}};
+    CHECK(coop_downed_any_near(self, two, 2));
+    CHECK(!coop_downed_any_near(self, two, 1));
+    const float nan_self[3] = {nanf(""), 0, 0};
+    CHECK(!coop_downed_any_near(nan_self, two, 2));
+    const float high_self[3] = {0, 100, 0};
+    const CoopDownedFoe below[1] = {{{3, 95, 4}}};
+    CHECK(coop_downed_any_near(high_self, below, 1));   /* the height is apart, not above the ground */
+    const CoopDownedFoe other[1] = {{{3, 80, 4}}};
+    CHECK(!coop_downed_any_near(high_self, other, 1));
+}
+
+static void threat_teller(void) {
+    current_case = "threat-teller";
+    CoopDownedThreatTeller t;
+    memset(&t, 0, sizeof t);
+    CoopDownedThreatOut o;
+    const uint64_t t0 = 5 * S;
+    coop_downed_threat_frame(&t, t0, 0, 1, &o);
+    CHECK(!o.has_send);   /* not able: nothing said */
+    coop_downed_threat_frame(&t, t0, 1, 1, &o);
+    CHECK(o.has_send && o.send.player_number == 0 && o.send.enemy_near == 1);
+    coop_downed_threat_frame(&t, t0 + S, 1, 1, &o);
+    CHECK(!o.has_send);
+    coop_downed_threat_frame(&t, t0 + S + FRAME, 1, 0, &o);   /* a change: at once */
+    CHECK(o.has_send && o.send.enemy_near == 0);
+    coop_downed_threat_frame(&t, t0 + 2 * S, 1, 0, &o);
+    CHECK(!o.has_send);
+    coop_downed_threat_frame(&t, t0 + S + FRAME + COOP_DOWNED_THREAT_SEND_US - 1, 1, 0, &o);
+    CHECK(!o.has_send);
+    coop_downed_threat_frame(&t, t0 + S + FRAME + COOP_DOWNED_THREAT_SEND_US, 1, 0, &o);   /* and again, to the microsecond */
+    CHECK(o.has_send && o.send.enemy_near == 0);
+    /* any nonzero is "near", and is no change from near */
+    coop_downed_threat_frame(&t, t0 + 5 * S, 1, 7, &o);
+    CHECK(o.has_send && o.send.enemy_near == 1);
+    coop_downed_threat_frame(&t, t0 + 5 * S + FRAME, 1, 3, &o);
+    CHECK(!o.has_send);
+    /* not able: nothing, and the next able frame tells at once, whatever was told last */
+    coop_downed_threat_frame(&t, t0 + 5 * S + 2 * FRAME, 0, 1, &o);
+    CHECK(!o.has_send);
+    coop_downed_threat_frame(&t, t0 + 5 * S + 3 * FRAME, 1, 1, &o);
+    CHECK(o.has_send && o.send.enemy_near == 1);
+    /* a clock of nothing still tells, and a clock that goes back tells nothing new */
+    CoopDownedThreatTeller z;
+    memset(&z, 0, sizeof z);
+    coop_downed_threat_frame(&z, 0, 1, 0, &o);
+    CHECK(o.has_send);
+    coop_downed_threat_frame(&z, 0, 1, 0, &o);
+    CHECK(!o.has_send);
+}
+
+static void threat_roster(void) {
+    current_case = "threat-roster";
+    CoopDownedRoster r;
+    coop_downed_roster_init(&r, 8);
+    CHECK(!coop_downed_roster_enemy_near(&r, 3, 100));   /* none heard: unknown, which holds nothing back */
+    CoopDownedThreat t = {3, 1};
+    CHECK(coop_downed_roster_threat_set(&r, &t, 1000000));
+    CHECK(coop_downed_roster_enemy_near(&r, 3, 1000000));
+    CHECK(coop_downed_roster_enemy_near(&r, 3, 1000000 + COOP_DOWNED_THREAT_STALE_US - 1));
+    CHECK(!coop_downed_roster_enemy_near(&r, 3, 1000000 + COOP_DOWNED_THREAT_STALE_US));   /* older than six seconds: unknown */
+    CHECK(coop_downed_roster_enemy_near(&r, 3, 1000000 + 6 * S - 1));   /* six seconds, as the number says */
+    CHECK(!coop_downed_roster_enemy_near(&r, 3, 1000000 + 6 * S));
+    CHECK(!coop_downed_roster_enemy_near(&r, 4, 1000000));
+    t.enemy_near = 0;
+    CHECK(coop_downed_roster_threat_set(&r, &t, 2000000));
+    CHECK(!coop_downed_roster_enemy_near(&r, 3, 2000000));
+    t.enemy_near = 1;
+    CHECK(coop_downed_roster_threat_set(&r, &t, 3000000));
+    CHECK(coop_downed_roster_enemy_near(&r, 3, 3000000));
+    /* what a receiver would not take changes nothing */
+    const CoopDownedThreat bad[] = {{3, 2}, {3, -1}, {8, 1}, {9, 1}, {0, 1}, {255, 1}};
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        CHECK(!coop_downed_roster_threat_set(&r, &bad[i], 3500000));
+        CHECK(coop_downed_roster_enemy_near(&r, 3, 3000000));
+        if (bad[i].player_number != 3) CHECK(!coop_downed_roster_enemy_near(&r, bad[i].player_number, 3500000));
+    }
+    /* a status of the same player is another thing: it neither adds nor takes a threat away */
+    CoopDownedStatus s = ST(3, DOWNED, 450, 0, 0);
+    CHECK(coop_downed_roster_set(&r, &s, 3000000));
+    CHECK(coop_downed_roster_enemy_near(&r, 3, 3000000));
+    /* a player who left, or the room that is left, takes the threats with it; others stay */
+    CHECK(coop_downed_roster_threat_set(&r, &(CoopDownedThreat){5, 1}, 3000000));
+    coop_downed_roster_left(&r, 3);
+    CHECK(!coop_downed_roster_enemy_near(&r, 3, 3000000));
+    CHECK(coop_downed_roster_enemy_near(&r, 5, 3000000));
+    coop_downed_roster_left(&r, 0);
+    coop_downed_roster_left(&r, 9);
+    CHECK(coop_downed_roster_enemy_near(&r, 5, 3000000));
+    coop_downed_roster_clear(&r);
+    CHECK(!coop_downed_roster_enemy_near(&r, 5, 3000000));
+    CHECK(!coop_downed_roster_enemy_near(&r, 0, 3000000) && !coop_downed_roster_enemy_near(&r, 9, 3000000));
+}
+
+static void game_hooks(void) {
+    current_case = "game-hooks";
+    Game g;
+    game_init(&g);
+    /* every frame the game is asked what it knows; the camera hears nothing while we are up or down */
+    g_run(&g, S);
+    CHECK(g.fk.polls == 20 && g.fk.enemy_polls == 20 && g.fk.camera_calls == 0);
+    g.team[0].enemy_near = 1;
+    g_spectate(&g);
+    CHECK(g.fk.camera_calls == 1 && g.fk.camera_watching == 1 && g.fk.camera_here);
+    g_run(&g, S);
+    CHECK(g.fk.camera_calls == 21);   /* every frame while spectating */
+    /* when spectating ends the camera is told once, that it follows nobody */
+    g.rules = coop_downed_rules(0, ABSENT, ABSENT, ABSENT, ABSENT);
+    CoopDownedOutput o = g_step(&g, 0);
+    CHECK(o.state == UP && g.fk.camera_calls == 22 && g.fk.camera_watching == 0 && !g.fk.camera_here && g.fk.camera_null);
+    g_run(&g, S);
+    CHECK(g.fk.camera_calls == 22);
+    /* the hook's own enemy answer is read as a yes or no */
+    Game h;
+    game_init(&h);
+    h.fk.enemy_near = 5;
+    h.fk.beside_answers = h.fk.entrance_answers = COOP_DOWNED_MOVED_FAILED;
+    h.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    g_spectate(&h);
+    g_run(&h, 3 * S + 2 * FRAME);
+    CHECK(coop_downed_now(&h.m) == ST_SPEC);   /* an enemy is near him, and both moves failed */
 }
 
 static void load_time(void) {
@@ -1575,7 +2571,7 @@ static void pad(void) {
 
 static void rules(void) {
     current_case = "rules";
-    CoopDownedRules r = coop_downed_rules(1, 60, 25, 8);
+    CoopDownedRules r = coop_downed_rules(1, 60, 25, 8, ABSENT);
     CHECK(r.on);
     CHECK(coop_downed_bleed_us(&r) == 60 * S);
     CHECK(coop_downed_revive_us(&r) == 2500000);
@@ -1585,29 +2581,29 @@ static void rules(void) {
     CHECK(!zero.on);   /* off until it is given */
 
     /* ABSENT MEANS OFF, and any value of the switch but 1 */
-    r = coop_downed_rules(ABSENT, ABSENT, ABSENT, ABSENT);
+    r = coop_downed_rules(ABSENT, ABSENT, ABSENT, ABSENT, ABSENT);
     CHECK(!r.on);
     CHECK(r.bleed_s == 45 && r.revive_tenths == 30 && r.revive_life == 12);   /* the defaults for numbers the charter does not carry */
-    r = coop_downed_rules(ABSENT, 60, 25, 8);
+    r = coop_downed_rules(ABSENT, 60, 25, 8, ABSENT);
     CHECK(!r.on);
     CHECK(r.bleed_s == 60 && r.revive_tenths == 25 && r.revive_life == 8);
     const int not_one[] = {0, 2, 3, -1, 255, 256, 257, 100, INT32_MAX, INT32_MIN + 1, -2};
     for (size_t i = 0; i < sizeof not_one / sizeof *not_one; i++) {
-        CHECK(!coop_downed_rules(not_one[i], 60, 25, 8).on);
-        CHECK(!coop_downed_rules(not_one[i], ABSENT, ABSENT, ABSENT).on);
+        CHECK(!coop_downed_rules(not_one[i], 60, 25, 8, ABSENT).on);
+        CHECK(!coop_downed_rules(not_one[i], ABSENT, ABSENT, ABSENT, ABSENT).on);
     }
-    CHECK(coop_downed_rules(1, ABSENT, ABSENT, ABSENT).on);
+    CHECK(coop_downed_rules(1, ABSENT, ABSENT, ABSENT, ABSENT).on);
 
     /* each number brought within its limits */
     const struct { int in, out; } bleed[] = {{INT32_MIN + 1, 10}, {-5, 10}, {0, 10}, {9, 10}, {10, 10}, {11, 11}, {45, 45}, {239, 239}, {240, 240}, {241, 240}, {100000, 240}, {INT32_MAX, 240}};
-    for (size_t i = 0; i < sizeof bleed / sizeof *bleed; i++) CHECK(coop_downed_rules(1, bleed[i].in, 30, 12).bleed_s == bleed[i].out);
+    for (size_t i = 0; i < sizeof bleed / sizeof *bleed; i++) CHECK(coop_downed_rules(1, bleed[i].in, 30, 12, ABSENT).bleed_s == bleed[i].out);
     const struct { int in, out; } hold[] = {{INT32_MIN + 1, 5}, {-5, 5}, {0, 5}, {4, 5}, {5, 5}, {6, 6}, {99, 99}, {100, 100}, {101, 100}, {100000, 100}, {INT32_MAX, 100}};
-    for (size_t i = 0; i < sizeof hold / sizeof *hold; i++) CHECK(coop_downed_rules(1, 45, hold[i].in, 12).revive_tenths == hold[i].out);
+    for (size_t i = 0; i < sizeof hold / sizeof *hold; i++) CHECK(coop_downed_rules(1, 45, hold[i].in, 12, ABSENT).revive_tenths == hold[i].out);
     const struct { int in, out; } hearts[] = {{INT32_MIN + 1, 1}, {-5, 1}, {0, 1}, {1, 1}, {2, 2}, {79, 79}, {80, 80}, {81, 80}, {100000, 80}, {INT32_MAX, 80}};
-    for (size_t i = 0; i < sizeof hearts / sizeof *hearts; i++) CHECK(coop_downed_rules(1, 45, 30, hearts[i].in).revive_life == hearts[i].out);
-    r = coop_downed_rules(0, 0, 0, 0);
+    for (size_t i = 0; i < sizeof hearts / sizeof *hearts; i++) CHECK(coop_downed_rules(1, 45, 30, hearts[i].in, ABSENT).revive_life == hearts[i].out);
+    r = coop_downed_rules(0, 0, 0, 0, 0);
     CHECK(!r.on && r.bleed_s == COOP_DOWNED_MIN_BLEED_S && r.revive_tenths == COOP_DOWNED_MIN_REVIVE_TENTHS && r.revive_life == COOP_DOWNED_MIN_REVIVE_LIFE);
-    r = coop_downed_rules(1, 100000, 100000, 100000);
+    r = coop_downed_rules(1, 100000, 100000, 100000, 100000);
     CHECK(r.on && r.bleed_s == COOP_DOWNED_MAX_BLEED_S && r.revive_tenths == COOP_DOWNED_MAX_REVIVE_TENTHS && r.revive_life == COOP_DOWNED_MAX_REVIVE_LIFE);
     /* the times are what the numbers say */
     r = rules_on(240, 100, 80);
@@ -1618,7 +2614,7 @@ static void rules(void) {
     /* a struct a caller filled in by hand is brought within the limits in the frame: no bleed-out of nothing, no revive in no time */
     Game g;
     game_init(&g);
-    g.rules = (CoopDownedRules){1, 0, 0, 0};
+    g.rules = (CoopDownedRules){1, 0, 0, 0, 0};
     CoopDownedOutput o = g_down(&g);
     CHECK(o.left_us == 10 * S);   /* the least bleed-out time */
     CHECK(g_run(&g, 5 * S).state == DOWNED);
@@ -1627,7 +2623,7 @@ static void rules(void) {
     o = g_run_held(&g, 400000, 1);
     CHECK(o.state == UP);
     CHECK(g.life == 1);   /* and the least hearts is the quarter heart */
-    g.rules = (CoopDownedRules){7, 255, 255, 255};   /* any number that is not 0 is on, and a number above its limit is its limit */
+    g.rules = (CoopDownedRules){7, 255, 255, 255, 0};   /* any number that is not 0 is on, and a number above its limit is its limit */
     g_down(&g);
     CHECK(g_step(&g, 0).left_us == 240 * S - FRAME);
     g_run_held(&g, 11 * S, 1);
@@ -1741,7 +2737,7 @@ static void messages(void) {
         {ST(5, DOWNED, 2401, 6, 255), 0}, {ST(5, DOWNED, 65535, 0, 0), 0},  {ST(5, DOWNED, 450, 5, 1), 0},    {ST(0, DOWNED, 450, 8, 5), 0},
         {ST(5, DOWNED, 450, 8, 5), 1},    {ST(5, DOWNED, 450, 9, 5), 0},    {ST(5, DOWNED, 450, 255, 5), 0},  {ST(5, DOWNED, 450, 0, 5), 0},
         {ST(0, UP, 1, 0, 0), 0},          {ST(0, UP, 0, 1, 0), 0},          {ST(0, UP, 0, 0, 1), 0},          {ST(0, ST_OUT, 1, 0, 0), 0},
-        {ST(0, ST_OUT, 0, 1, 0), 0},         {ST(0, ST_OUT, 0, 0, 1), 0},         {ST(0, 3, 0, 0, 0), 0},           {ST(0, 255, 0, 0, 0), 0},
+        {ST(0, ST_OUT, 0, 1, 0), 0},         {ST(0, ST_OUT, 0, 0, 1), 0},         {ST(0, 4, 0, 0, 0), 0},           {ST(0, 255, 0, 0, 0), 0},
         {ST(9, UP, 0, 0, 0), 0},          {ST(255, UP, 0, 0, 0), 0},        {ST(self, UP, 0, 0, 0), 0},       {ST(self, DOWNED, 450, 0, 0), 0},
         {ST(1, DOWNED, 450, 1, 9), 0},    {ST(8, ST_OUT, 0, 0, 0), 0},
     };
@@ -1804,10 +2800,35 @@ static int team_may_revive(const CoopDownedTeammate *t, const CoopDownedInput *i
            sqrtf(dx * dx + dz * dz) <= COOP_DOWNED_REVIVE_REACH_M * COOP_DOWNED_REVIVE_SLACK;
 }
 
+/* who may be watched, and be moved beside, in the fixture's own words: a member who is not us, up, and in a map */
+static int team_may_watch(const CoopDownedTeammate *t, const CoopDownedInput *in) {
+    return t->number >= 1 && t->number <= 8 && t->number != in->self && t->state == UP && t->in_game;
+}
+
+/* two scenes are one map, in the fixture's own words: both end within their bytes, neither is empty, and they are equal */
+static int scene_eq_fx(const char *a, const char *b) {
+    return terminated(a) && terminated(b) && a[0] && b[0] && !strcmp(a, b);
+}
+
+/* no enemy near the players standing around `watching`: him, and every member up in a map who is in his map; nobody watched is not quiet */
+static int quiet_fx(const CoopDownedTeammate *team, size_t n, uint8_t self, uint8_t watching) {
+    const CoopDownedTeammate *w = NULL;
+    for (size_t i = 0; watching && i < n && !w; i++)
+        if (team[i].number == watching && team[i].state == UP && team[i].in_game) w = &team[i];
+    if (!w) return 0;
+    for (size_t i = 0; i < n; i++) {
+        const CoopDownedTeammate *t = &team[i];
+        if (t->number < 1 || t->number > 8 || t->number == self || t->state != UP || !t->in_game) continue;
+        if ((t == w || scene_eq_fx(t->scene, w->scene)) && t->enemy_near) return 0;
+    }
+    return 1;
+}
+
 static int roster_same(const CoopDownedRoster *a, const CoopDownedRoster *b) {
     if (a->self != b->self) return 0;
     for (int i = 0; i <= COOP_DOWNED_MAX_PLAYERS; i++)
-        if (a->entries[i].present != b->entries[i].present || (a->entries[i].present && (!status_eq(&a->entries[i].status, &b->entries[i].status) || a->entries[i].at_us != b->entries[i].at_us))) return 0;
+        if (a->entries[i].present != b->entries[i].present || (a->entries[i].present && (!status_eq(&a->entries[i].status, &b->entries[i].status) || a->entries[i].at_us != b->entries[i].at_us)) ||
+            a->threats[i].present != b->threats[i].present || (a->threats[i].present && (a->threats[i].enemy_near != b->threats[i].enemy_near || a->threats[i].at_us != b->threats[i].at_us))) return 0;
     return 1;
 }
 
@@ -1854,9 +2875,10 @@ static void hostile(void) {
     for (int world = 0; world < 8; world++) {
         CoopDownedMachine m;
         coop_downed_machine_init(&m);
-        CoopDownedRules rules = world & 1 ? rules_on(10, 5, 1) : rules_on(45, 30, 12);
+        CoopDownedRules rules = world >= 2 ? (world & 1 ? rules_spec(10, 5, 1) : rules_spec(45, 30, 12)) : (world & 1 ? rules_on(10, 5, 1) : rules_on(45, 30, 12));
         uint64_t now = 1000000, left_prev = UINT64_MAX;
         int was_downed = 0, downs = 0, revives = 0;
+        CoopDownedState prev = UP;
         CoopDownedTeammate team[8];
         for (int frame = 0; frame < 20000; frame++) {
             CoopDownedInput in;
@@ -1865,7 +2887,8 @@ static void hostile(void) {
             now = t == 0 ? (uint64_t)rnd32() << rnd32() % 33 : t == 1 ? now - rnd32() % 100000 : now + 20000 + rnd32() % 60000;
             if (world >= 6 && frame > 10000) now = UINT64_MAX - rnd32() % 1000;
             in.now_us = now;
-            in.rules = world & 2 ? (CoopDownedRules){(int)rnd32(), (uint8_t)rnd32(), (uint8_t)rnd32(), (uint8_t)rnd32()} : rules;
+            in.rules = world & 2 ? (CoopDownedRules){(int)rnd32(), (uint8_t)rnd32(), (uint8_t)rnd32(), (uint8_t)rnd32(), (int)rnd32()} : rules;
+            in.button = rnd32() % 4 == 0, in.enemy_near_us = rnd32() % 3 == 0, in.moved = (CoopDownedMoved)(rnd32() % 4);
             in.self = (uint8_t)(rnd32() % 4 ? 8 : rnd32());
             in.connected = rnd32() % 16 != 0, in.guard_live = rnd32() % 32 != 0, in.lethal = rnd32() % 12 == 0;
             in.has_life = rnd32() % 24 != 0;
@@ -1885,8 +2908,10 @@ static void hostile(void) {
             for (size_t i = 0; i < n; i++) {
                 memset(&team[i], 0, sizeof team[i]);
                 team[i].number = (uint8_t)(rnd32() % 4 ? 1 + rnd32() % 8 : rnd32());
-                team[i].state = (uint8_t)(rnd32() % 3 ? rnd32() % 3 : rnd32());
+                team[i].state = (uint8_t)(rnd32() % 3 ? rnd32() % 4 : rnd32());
                 team[i].in_game = rnd32() % 5 != 0;
+                team[i].loading = rnd32() % 4 == 0;
+                team[i].enemy_near = rnd32() % 3 == 0 ? (int)rnd32() : 0;
                 team[i].has_position = rnd32() % 8 != 0;
                 for (int k = 0; k < 3; k++) team[i].position[k] = rnd32() % 6 ? (float)((int)(rnd32() % 16) - 8) / 4.0f : hostile_float();
                 if (rnd32() % 6) snprintf(team[i].scene, sizeof team[i].scene, "spot%02u", rnd32() % 2);
@@ -1904,7 +2929,26 @@ static void hostile(void) {
             else in.team = team, in.team_n = n;
             CoopDownedOutput out;
             coop_downed_frame(&m, &in, &out);
-            CHECK(out.state == UP || out.state == DOWNED || out.state == ST_OUT);
+            CHECK(out.state == UP || out.state == DOWNED || out.state == ST_OUT || out.state == ST_SPEC);
+            CHECK((prev == UP && out.state != ST_SPEC) || (prev == DOWNED) || (prev == ST_OUT && (out.state == ST_OUT || out.state == UP)) ||
+                  (prev == ST_SPEC && out.state != DOWNED));   /* the states and the ways between them */
+            if (out.state == ST_SPEC) {
+                CHECK(out.guard == SHIELD);
+                int may = out.watching == 0;
+                for (size_t i = 0; in.team && i < in.team_n && !may; i++) may = in.team[i].number == out.watching && team_may_watch(&in.team[i], &in);
+                CHECK(may);   /* nobody, or a teammate who is up and in a map */
+                if (out.watch_here)
+                    for (int k = 0; k < 3; k++) CHECK(isfinite(out.watch_offset[k]));
+                CHECK(out.watching != 0 || !out.watch_here);
+            } else {
+                CHECK(out.watching == 0 && !out.watch_here && !out.move_beside && !out.move_entrance);
+            }
+            CHECK(!(out.move_beside && out.move_entrance));
+            if (out.move_beside) {
+                int may = 0;
+                for (size_t i = 0; in.team && i < in.team_n && !may; i++) may = in.team[i].number == out.move_beside && team_may_watch(&in.team[i], &in);
+                CHECK(may);   /* only ever beside a teammate who is up and in a map */
+            }
             CHECK(out.state == (CoopDownedState)coop_downed_now(&m));
             CHECK(out.guard == OFF || out.guard == LAST || out.guard == SHIELD);
             CHECK(out.progress >= 0.0f && out.progress <= 1.0f);
@@ -1926,10 +2970,14 @@ static void hostile(void) {
                     if (in.team[i].number == out.by && team_may_revive(&in.team[i], &in)) fine = 1;
                 CHECK(fine);
                 CHECK(out.by >= 1 && out.by <= 8 && out.by != in.self);
+            } else if (out.has_event && ((out.event == COOP_DOWNED_EVENT_BLED_OUT && out.state == ST_SPEC) || out.event == COOP_DOWNED_EVENT_RESPAWNED)) {
+                CHECK(out.by <= 8 && out.by != in.self);   /* whom he watches or came back beside (nobody, when none was standing in a map) */
+                if (out.event == COOP_DOWNED_EVENT_RESPAWNED) CHECK(prev == ST_SPEC && out.state == UP && out.by >= 1);
             } else {
                 CHECK(out.by == 0);
             }
             if (out.has_event && out.event == COOP_DOWNED_EVENT_WENT_DOWN) downs++;
+            prev = out.state;
             was_downed = out.state == DOWNED;
             if (!was_downed) left_prev = UINT64_MAX;
         }
@@ -1996,13 +3044,14 @@ static void hostile(void) {
 /* ---- two and three games and a reviver, over a delayed lossy link */
 
 enum { WP = 3, QMAX = 2048, NUM = 9 };
-typedef struct { uint64_t at; int to, from, revive; CoopDownedStatus st; CoopDownedRevive rv; } Msg;
+typedef struct { uint64_t at; int to, from, revive, threat; CoopDownedStatus st; CoopDownedRevive rv; CoopDownedThreat th; } Msg;
 
 typedef struct {
     CoopDownedMachine m;
     CoopDownedReviver rev;
     CoopDownedRoster roster;
     CoopDownedLifeGuard guard;
+    CoopDownedThreatTeller teller;
     int connected, has_life, button;
     int32_t life, max_life;
     char scene[COOP_DOWNED_SCENE];
@@ -2015,6 +3064,11 @@ typedef struct {
     int has_last, told_again;
     uint64_t rev_last_send;
     int rev_target, rev_holding;
+    /* spectating, as the fixture counts it: the enemy near this Link, the moves the game was asked for and how they will go, what was watched */
+    int foe, button_prev, move_state, move_pending, watch_prev;   /* move_state: 0 none, 1 beside, 2 entrance */
+    uint64_t quiet_c, move_asked, move_due;
+    CoopDownedMoved move_result;
+    uint8_t move_to;
 } Wp;
 
 typedef struct {
@@ -2025,7 +3079,7 @@ typedef struct {
     Wp p[WP];
     Msg q[QMAX];
     int nq, fail;
-    struct { int downs, revives, bled, wiped, died, back, holds, status, dropped, blips, hostile_msgs; } n_;
+    struct { int downs, revives, bled, wiped, died, back, holds, status, dropped, blips, hostile_msgs, spec, respawns, threats; } n_;
 } World;
 
 static void world_fail(World *w, const char *what, int who) {
@@ -2039,7 +3093,8 @@ static void world_init(World *w, int n, unsigned latency, unsigned loss, int ran
     memset(w, 0, sizeof *w);
     w->n = n, w->latency = latency, w->loss = loss, w->random = random, w->hostile = hostile;
     w->now = 10 * S;
-    w->rules = rules_on(random ? 10 + (int)(rnd32() % 50) : 45, random ? 5 + (int)(rnd32() % 25) : 30, 12);
+    const int bleed = random ? 10 + (int)(rnd32() % 50) : 45, tenths = random ? 5 + (int)(rnd32() % 25) : 30;
+    w->rules = random && rnd32() % 2 ? rules_spec(bleed, tenths, 12) : rules_on(bleed, tenths, 12);   /* half the random worlds let the bled out watch */
     for (int i = 0; i < n; i++) {
         Wp *p = &w->p[i];
         coop_downed_machine_init(&p->m);
@@ -2054,7 +3109,7 @@ static void world_init(World *w, int n, unsigned latency, unsigned loss, int ran
     }
 }
 
-static void world_send(World *w, int from, int to, const CoopDownedStatus *st, const CoopDownedRevive *rv) {
+static void world_send(World *w, int from, int to, const CoopDownedStatus *st, const CoopDownedRevive *rv, const CoopDownedThreat *th) {
     if (w->loss && rnd32() % 100 < w->loss) {
         w->n_.dropped++;
         return;
@@ -2064,6 +3119,7 @@ static void world_send(World *w, int from, int to, const CoopDownedStatus *st, c
     memset(m, 0, sizeof *m);
     m->at = w->now + w->latency, m->from = from, m->to = to;
     if (rv) m->revive = 1, m->rv = *rv;
+    else if (th) m->threat = 1, m->th = *th;
     else m->st = *st;
 }
 
@@ -2100,6 +3156,10 @@ static void world_frame(World *w) {
                     coop_downed_hold(&p->m, r.player_number, r.holding, w->now);
                     p->hold_at[r.player_number] = r.holding ? w->now : 0;
                 }
+            } else if (q.threat) {
+                CoopDownedThreat t = q.th;
+                t.player_number = (uint8_t)(q.from + 1);
+                WCHECK(w, i, coop_downed_roster_threat_set(&p->roster, &t, w->now) == coop_downed_threat_valid(&t, me));
             } else {
                 CoopDownedStatus s = q.st;
                 s.player_number = (uint8_t)(q.from + 1);
@@ -2147,6 +3207,7 @@ static void world_frame(World *w) {
             if (p->scene_until && w->now >= p->scene_until) snprintf(p->scene, sizeof p->scene, "spot00"), p->scene_until = 0;
             if (!p->in_door && rnd32() % 1200 == 0) p->in_door = 1, p->door_until = w->now + S + (uint64_t)(rnd32() % 7000) * 1000;
             if (p->in_door && w->now >= p->door_until) p->in_door = 0;
+            if (rnd32() % 300 == 0) p->foe = !p->foe;   /* an enemy comes near this Link, or goes */
             if (p->has_life && p->life > 0) {
                 if (rnd32() % 1000 < 5 + (unsigned)w->hostile) world_hit(w, i, 1 + (int)(rnd32() % 8));
                 if (coop_downed_now(&p->m) == UP && p->life > 0 && rnd32() % 1000 < 3) p->life = p->life + 2 > p->max_life ? p->max_life : p->life + 2;
@@ -2169,6 +3230,7 @@ static void world_frame(World *w) {
             memset(&t, 0, sizeof t);
             t.number = (uint8_t)(j + 1);
             t.state = (uint8_t)coop_downed_roster_state_of(&p->roster, t.number);
+            t.enemy_near = coop_downed_roster_enemy_near(&p->roster, t.number, w->now);   /* what its last message said, if it is fresh */
             t.in_game = o->has_life && o->connected && !o->in_door;
             t.loading = o->has_life && o->connected && o->in_door;
             memcpy(t.scene, o->scene, sizeof t.scene);
@@ -2206,6 +3268,9 @@ static void world_frame(World *w) {
         }
         /* the frame */
         const CoopDownedState before = coop_downed_now(&p->m);
+        CoopDownedMoved heard = COOP_DOWNED_MOVED_NONE;   /* what the game says of the move it was asked for, when it says it */
+        if (p->move_pending && w->now >= p->move_due) heard = p->move_result;
+        else if (w->random && rnd32() % 400 == 0) heard = rnd32() % 2 ? COOP_DOWNED_MOVED_DONE : COOP_DOWNED_MOVED_FAILED;   /* and a stray answer for no move */
         CoopDownedInput in;
         memset(&in, 0, sizeof in);
         in.now_us = w->now, in.rules = w->rules, in.self = me, in.connected = p->connected, in.guard_live = 1;
@@ -2213,7 +3278,7 @@ static void world_frame(World *w) {
         in.has_life = p->has_life, in.life = p->life, in.has_max_life = 1, in.max_life = p->max_life;
         memcpy(in.scene, p->scene, sizeof in.scene);
         memcpy(in.position, p->pos, sizeof in.position);
-        in.team = team, in.team_n = team_n;
+        in.team = team, in.team_n = team_n, in.button = p->button, in.enemy_near_us = p->foe, in.moved = heard;
         CoopDownedOutput out;
         coop_downed_frame(&p->m, &in, &out);
         coop_downed_life_guard_set(&p->guard, out.guard);
@@ -2273,10 +3338,21 @@ static void world_frame(World *w) {
                 WCHECK(w, i, p->life == (w->rules.revive_life < p->max_life ? w->rules.revive_life : p->max_life));
                 p->mercy_until = w->now + COOP_DOWNED_MERCY_US;
                 w->n_.revives++;
+            } else if (after == ST_SPEC) {
+                WCHECK(w, i, w->rules.spectate && out.has_event && out.event == COOP_DOWNED_EVENT_BLED_OUT);   /* bled out, with the room's leave to watch */
+                WCHECK(w, i, p->unheld >= bleed && !valid_any && p->alone_c < COOP_DOWNED_WIPE_GRACE_US && p->life == COOP_DOWNED_LIFE);
+                int standing = 0, listed = out.watching == 0;
+                for (size_t k = 0; k < team_n; k++) {
+                    standing |= team_may_watch(&team[k], &in);
+                    listed |= team[k].number == out.watching && team_may_watch(&team[k], &in);
+                }
+                WCHECK(w, i, out.by == out.watching && listed && (out.watching == 0) == !standing);
+                p->watch_prev = out.watching, p->quiet_c = p->alone_c = 0, p->move_state = p->move_pending = 0;   /* a state entered starts its counts over */
+                w->n_.spec++;
             } else {
                 WCHECK(w, i, out.has_event && out.by == 0);
                 if (out.event == COOP_DOWNED_EVENT_BLED_OUT) {
-                    WCHECK(w, i, p->unheld >= bleed && !valid_any && p->life == 0);
+                    WCHECK(w, i, p->unheld >= bleed && !valid_any && p->life == 0 && !w->rules.spectate);
                     w->n_.bled++;
                 } else if (out.event == COOP_DOWNED_EVENT_WIPED) {
                     WCHECK(w, i, p->alone_c >= COOP_DOWNED_WIPE_GRACE_US && !someone && p->life == 0);
@@ -2288,14 +3364,76 @@ static void world_frame(World *w) {
                     WCHECK(w, i, 0);
                 }
             }
+        } else if (before == ST_SPEC) {
+            /* spectating, in the fixture's own words: the game's death ends it; nobody standing for three seconds ends it; else he watches a
+               teammate who is up in a map, and when no enemy has been near the players around him for three seconds he is moved and comes back */
+            const int took = in.has_life && in.life <= 0;
+            if (!took) p->alone_c = someone || !p->connected ? 0 : p->alone_c + step;
+            const int press = in.button && !p->button_prev;
+            if (took) {
+                WCHECK(w, i, after == ST_OUT && out.has_event && out.event == COOP_DOWNED_EVENT_DIED && !out.has_write_life && out.by == 0);
+                w->n_.died++;
+            } else if (p->alone_c >= COOP_DOWNED_WIPE_GRACE_US) {
+                WCHECK(w, i, after == ST_OUT && out.has_event && out.event == COOP_DOWNED_EVENT_WIPED && out.has_write_life && out.write_life == 0 && out.by == 0 && !someone);
+                w->n_.wiped++;
+            } else if (after == ST_SPEC) {
+                WCHECK(w, i, !out.has_event && out.by == 0 && p->life == COOP_DOWNED_LIFE && out.guard == SHIELD);
+                int standing = 0, listed = out.watching == 0, current = 0, lowest = 0, next_up = 0;
+                for (size_t k = 0; k < team_n; k++) {
+                    if (!team_may_watch(&team[k], &in)) continue;
+                    const int num = team[k].number;
+                    standing = 1;
+                    listed |= num == out.watching;
+                    current |= num == p->watch_prev;
+                    if (!lowest || num < lowest) lowest = num;
+                    if (num > p->watch_prev && (!next_up || num < next_up)) next_up = num;
+                }
+                WCHECK(w, i, listed && (out.watching == 0) == !standing);   /* nobody only when nobody is standing in a map */
+                if (current) WCHECK(w, i, out.watching == (press ? (next_up ? next_up : lowest) : p->watch_prev));   /* he stays on the one watched until a press */
+                p->watch_prev = out.watching;
+                p->quiet_c = p->connected && quiet_fx(team, team_n, me, out.watching) ? p->quiet_c + step : 0;
+                WCHECK(w, i, !(p->move_state != 0 && heard == COOP_DOWNED_MOVED_DONE));   /* a move that is done brings him back */
+                if (out.move_beside) {
+                    WCHECK(w, i, p->move_state == 0 && p->quiet_c >= COOP_DOWNED_QUIET_US && out.move_beside == out.watching && !out.move_entrance);
+                    p->move_state = 1, p->move_to = out.move_beside, p->move_asked = w->now;
+                } else if (p->move_state != 0 && (heard == COOP_DOWNED_MOVED_FAILED || w->now >= p->move_asked + COOP_DOWNED_RESPAWN_WAIT_US)) {
+                    if (p->move_state == 1) {
+                        WCHECK(w, i, out.move_entrance);   /* the move beside failed or never answered: the entrance */
+                        p->move_state = 2, p->move_asked = w->now;
+                    } else {
+                        WCHECK(w, i, in.enemy_near_us && !out.move_entrance);   /* neither took him and an enemy is near: he keeps watching, and it is tried again */
+                        p->move_state = 0, p->quiet_c = 0;
+                    }
+                } else {
+                    WCHECK(w, i, !out.move_entrance);
+                }
+                if (out.move_beside || out.move_entrance) {   /* the game answers: at once and well in a scripted world, as it happens to in a random one */
+                    const int r = w->random ? (int)(rnd32() % 100) : 0;
+                    p->move_pending = 1, p->move_due = w->now + (w->random ? 1 + rnd32() % 8 : 1) * FRAME;
+                    p->move_result = r < 65 ? COOP_DOWNED_MOVED_DONE : r < 93 ? COOP_DOWNED_MOVED_FAILED : COOP_DOWNED_MOVED_NONE;
+                }
+            } else {
+                WCHECK(w, i, after == UP && out.has_event && out.event == COOP_DOWNED_EVENT_RESPAWNED && p->move_state != 0);
+                WCHECK(w, i, heard == COOP_DOWNED_MOVED_DONE ||
+                                 (p->move_state == 2 && (heard == COOP_DOWNED_MOVED_FAILED || w->now >= p->move_asked + COOP_DOWNED_RESPAWN_WAIT_US) && !in.enemy_near_us));
+                WCHECK(w, i, out.by == p->move_to && out.by >= 1 && out.by <= 8 && !out.move_beside && !out.move_entrance);
+                WCHECK(w, i, out.has_write_life && p->life == (p->max_life < COOP_DOWNED_RESPAWN_LIFE ? p->max_life : COOP_DOWNED_RESPAWN_LIFE));
+                p->mercy_until = w->now + COOP_DOWNED_MERCY_US;
+                w->n_.respawns++;
+            }
+            if (after != ST_SPEC) p->move_state = p->move_pending = 0;
         } else if (after == UP) {
             WCHECK(w, i, out.has_event && out.event == COOP_DOWNED_EVENT_BACK && p->life > 0);
             w->n_.back++;
         } else {
             WCHECK(w, i, after == ST_OUT && !out.has_event);
         }
+        if (p->move_pending && w->now >= p->move_due && heard == p->move_result && before == after) p->move_pending = 0;   /* the answer is heard once */
+        p->button_prev = in.button;
+        if (after == ST_SPEC) WCHECK(w, i, out.guard == SHIELD && out.watching <= 8 && out.watching != me);
         if (after == UP) WCHECK(w, i, out.guard == (w->now < p->mercy_until ? SHIELD : (w->rules.on && p->connected && someone) ? LAST : OFF));
         if (after == ST_OUT) WCHECK(w, i, out.guard == OFF);
+        if (after != ST_SPEC) WCHECK(w, i, out.watching == 0 && !out.watch_here && !out.move_beside && !out.move_entrance);
         if (before != after) memset(p->hold_at, 0, sizeof p->hold_at);   /* a change of state forgets the holds, as the machine does */
         /* what is told */
         if (!p->connected) {
@@ -2316,9 +3454,18 @@ static void world_frame(World *w) {
                 p->last_sent = out.send, p->has_last = 1, p->told_again = 0;
                 w->n_.status++;
                 for (int j = 0; j < w->n; j++)
-                    if (j != i) world_send(w, i, j, &out.send, NULL);
+                    if (j != i) world_send(w, i, j, &out.send, NULL, NULL);
             } else {
                 WCHECK(w, i, after == known_state && (after != DOWNED || out.reviver == known_reviver));   /* every change is told in its frame */
+            }
+            /* what our game says of the enemies near it: only while it is up in a room */
+            CoopDownedThreatOut to;
+            coop_downed_threat_frame(&p->teller, w->now, p->connected && w->rules.on && after == UP && p->has_life, p->foe, &to);
+            if (to.has_send) {
+                WCHECK(w, i, coop_downed_threat_valid(&to.send, me) && to.send.player_number == 0 && to.send.enemy_near == (p->foe != 0) && p->connected && after == UP);
+                w->n_.threats++;
+                for (int j = 0; j < w->n; j++)
+                    if (j != i) world_send(w, i, j, NULL, NULL, &to.send);
             }
         }
         /* the reviver */
@@ -2361,7 +3508,7 @@ static void world_frame(World *w) {
                 p->rev_holding = 0;
             }
             w->n_.holds++;
-            if (p->connected) world_send(w, i, ro.send.target - 1, NULL, &ro.send);
+            if (p->connected) world_send(w, i, ro.send.target - 1, NULL, &ro.send, NULL);
         } else if (p->rev_holding) {
             WCHECK(w, i, ro.holding && ro.target == p->rev_target);
             WCHECK(w, i, w->now < p->rev_last_send + COOP_DOWNED_HOLD_SEND_US);   /* a hold that goes on is said every 200 ms */
@@ -2486,6 +3633,60 @@ static void dying_pair(void) {
     CHECK(!w.fail);
 }
 
+/* two games, spectating: A bleeds out far from B and watches B; B is in a fight, so A waits; the fight ends and three seconds later A is
+   moved beside B and is up; and a fight B told of and then went silent about is no hold once its word is six seconds old */
+static void pair_spectate(void) {
+    current_case = "pair-spectate";
+    rng_state = 0x8badf00d;
+    World w;
+    world_init(&w, 2, 80000, 0, 0, 0);
+    w.rules = rules_spec(10, 30, 12);
+    world_at(&w, 0, 0, 0, 0);
+    world_at(&w, 1, 20, 0, 0);   /* B is far: nobody revives A */
+    w.p[1].foe = 1;              /* and B is in a fight */
+    world_run(&w, S);
+    world_hit(&w, 0, 20);
+    world_run(&w, 300000);
+    CHECK(world_state(&w, 0) == DOWNED);
+    const uint64_t down_at = w.now;
+    while (world_state(&w, 0) == DOWNED && w.now < down_at + 15 * S) world_frame(&w);
+    CHECK(world_state(&w, 0) == ST_SPEC);
+    CHECK(w.now >= down_at + 9 * S && w.now <= down_at + 10 * S);
+    CHECK(w.p[0].life == COOP_DOWNED_LIFE);
+    world_run(&w, 200000);
+    CHECK(coop_downed_roster_state_of(&w.p[1].roster, 1) == ST_SPEC);   /* B knows A is watching */
+    world_run(&w, 15 * S);
+    CHECK(world_state(&w, 0) == ST_SPEC && w.n_.respawns == 0);   /* the fight goes on: A waits */
+    CHECK(coop_downed_roster_enemy_near(&w.p[0].roster, 2, w.now));
+    w.p[1].foe = 0;
+    const uint64_t quiet_at = w.now;
+    while (world_state(&w, 0) == ST_SPEC && w.now < quiet_at + 10 * S) world_frame(&w);
+    CHECK(world_state(&w, 0) == UP);
+    CHECK(w.now >= quiet_at + 3 * S && w.now <= quiet_at + 3 * S + 600000);   /* three quiet seconds, and the link's delay */
+    CHECK(w.p[0].life == 12 && w.n_.respawns == 1);
+    world_run(&w, 300000);
+    CHECK(coop_downed_roster_state_of(&w.p[1].roster, 1) == UP);
+
+    /* the second time B fights again and then its messages stop coming: after six seconds what it said is unknown, and A comes back */
+    world_run(&w, 3 * S);
+    w.p[1].foe = 1;
+    world_run(&w, 2 * S);
+    CHECK(coop_downed_roster_enemy_near(&w.p[0].roster, 2, w.now));
+    world_hit(&w, 0, 20);
+    CHECK(w.p[0].life == COOP_DOWNED_LIFE);
+    const uint64_t hit_at = w.now;
+    while (world_state(&w, 0) != ST_SPEC && w.now < hit_at + 15 * S) world_frame(&w);
+    CHECK(world_state(&w, 0) == ST_SPEC);
+    const uint64_t silent_at = w.now;
+    w.loss = 100;
+    w.p[1].foe = 0;
+    world_run(&w, 6 * S + 500000);
+    CHECK(world_state(&w, 0) == ST_SPEC);   /* what B said last is under six seconds old, plus three quiet seconds after it is not */
+    while (world_state(&w, 0) == ST_SPEC && w.now < silent_at + 14 * S) world_frame(&w);
+    CHECK(world_state(&w, 0) == UP);
+    CHECK(w.n_.respawns == 2 && !w.fail);
+}
+
 /* three games: two hands on one ring are one ring, and the wipe is when the last one standing is down */
 static void trio(void) {
     current_case = "trio";
@@ -2548,7 +3749,7 @@ static void lossy(void) {
 
 static void random_worlds(void) {
     current_case = "random";
-    struct { int downs, revives, bled, wiped, died, back, holds, status, dropped, blips, hostile_msgs; } total = {0};
+    struct { int downs, revives, bled, wiped, died, back, holds, status, dropped, blips, hostile_msgs, spec, respawns, threats; } total = {0};
     for (int seed = 0; seed < 48; seed++) {
         rng_state = 0x9e3779b97f4a7c15ull ^ ((uint64_t)(seed + 1) * 0x100000001b3ull);
         rnd32(), rnd32();
@@ -2557,13 +3758,15 @@ static void random_worlds(void) {
         for (int f = 0; f < 6000 && !w.fail; f++) world_frame(&w);
         total.downs += w.n_.downs, total.revives += w.n_.revives, total.bled += w.n_.bled, total.wiped += w.n_.wiped, total.died += w.n_.died;
         total.back += w.n_.back, total.holds += w.n_.holds, total.status += w.n_.status, total.dropped += w.n_.dropped, total.blips += w.n_.blips;
-        total.hostile_msgs += w.n_.hostile_msgs;
+        total.hostile_msgs += w.n_.hostile_msgs, total.spec += w.n_.spec, total.respawns += w.n_.respawns, total.threats += w.n_.threats;
     }
     /* the property runs are no use if nothing happens in them */
     CHECK(total.downs >= 150 && total.revives >= 60 && total.bled >= 20 && total.wiped >= 5 && total.died >= 5 && total.back >= 30);
     CHECK(total.holds >= 500 && total.status >= 1000 && total.dropped >= 100 && total.blips >= 20 && total.hostile_msgs >= 1000);
-    printf("random worlds: %d downs, %d revives, %d bled out, %d wiped, %d died, %d back; %d statuses, %d holds, %d lost, %d blips, %d hostile messages\n", total.downs,
-           total.revives, total.bled, total.wiped, total.died, total.back, total.status, total.holds, total.dropped, total.blips, total.hostile_msgs);
+    CHECK(total.spec >= 20 && total.respawns >= 10 && total.threats >= 500);
+    printf("random worlds: %d downs, %d revives, %d bled out, %d wiped, %d died, %d back; %d spectated, %d respawned; %d statuses, %d holds, %d threats, %d lost, %d blips, %d hostile messages\n",
+           total.downs, total.revives, total.bled, total.wiped, total.died, total.back, total.spec, total.respawns, total.status, total.holds, total.threats, total.dropped, total.blips,
+           total.hostile_msgs);
 }
 
 int main(int argc, char **argv) {
@@ -2572,11 +3775,16 @@ int main(int argc, char **argv) {
         {"threads", threads}, {"up-guard", up_guard}, {"goes-down", goes_down}, {"life-put-back", life_put_back}, {"bled-out", bled_out},
         {"out-again", out_again}, {"revive-ring", revive_ring}, {"revive-by", revive_by}, {"let-go", let_go}, {"hold-live", hold_live},
         {"who-revives", who_revives}, {"two-revivers", two_revivers}, {"wipe", wipe}, {"connection-drop", connection_drop}, {"rules-off", rules_off},
-        {"game-kills", game_kills}, {"loading-stands", loading_stands}, {"last-standing", last_standing}, {"load-time", load_time}, {"hitch", hitch},
+        {"game-kills", game_kills}, {"loading-stands", loading_stands}, {"last-standing", last_standing}, {"spectate-rule", spectate_rule},
+        {"spectate-bleed-out", spectate_bleed_out}, {"spectate-watch", spectate_watch}, {"spectate-view", spectate_view},
+        {"spectate-respawn", spectate_respawn}, {"spectate-quiet", spectate_quiet}, {"spectate-moves", spectate_moves}, {"spectate-ends", spectate_ends},
+        {"spectate-status", spectate_status}, {"spectate-pad", spectate_pad}, {"threat-messages", threat_messages}, {"threat-near", threat_near},
+        {"threat-teller", threat_teller}, {"threat-roster", threat_roster}, {"game-hooks", game_hooks},
+        {"load-time", load_time}, {"hitch", hitch},
         {"tell-again", tell_again}, {"statuses-valid", statuses_valid},
         {"roster", roster}, {"reviver-sends", reviver_sends}, {"reviver-none", reviver_none}, {"reviver-nearest", reviver_nearest}, {"pad", pad},
         {"rules", rules}, {"lowered", lowered}, {"lowering", lowering}, {"clock", clock_text}, {"messages", messages}, {"hostile", hostile},
-        {"pair", pair}, {"dying-pair", dying_pair}, {"trio", trio}, {"lossy", lossy}, {"random", random_worlds},
+        {"pair", pair}, {"dying-pair", dying_pair}, {"pair-spectate", pair_spectate}, {"trio", trio}, {"lossy", lossy}, {"random", random_worlds},
     };
     int ran = 0;
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++)

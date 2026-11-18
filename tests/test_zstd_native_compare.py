@@ -1,9 +1,9 @@
-"""HOS_ZSTD_NATIVE=2 (zstd_compare) and HOS_ZSTD_TIME (zstd_timed), not exercised by test_zstd_native_seq.py (its own
+"""HOS_ZSTD_SEQ_NATIVE=2 (zstd_compare) and HOS_ZSTD_TIME (zstd_timed), not exercised by test_zstd_native_seq.py (its own
 doubt #9). Reuses that test's frame generation and state setup, but drives the loop through hos_zstd_seq(c, self) with
 a real "self" standing in for the lifted f_801102e0 (self_same: calls seq_native again on the restored state, so the
 two runs must agree; self_corrupt: calls seq_native then flips one output byte, so they must not).
 
-Checks: (1) HOS_ZSTD_NATIVE=2 with an identical self: no difference recorded, the output equals libzstd's; (2) with
+Checks: (1) HOS_ZSTD_SEQ_NATIVE=2 with an identical self: no difference recorded, the output equals libzstd's; (2) with
 self_corrupt: a difference is recorded (hos_log's "native != lifted" line, with ZSTD_TEST_LOG=1) and the function's
 output is the corrupted (self's) one, as the comment in host/zstd_native.c promises ("the lifted run's result kept"),
 not the native one; (3) HOS_ZSTD_TIME=1 runs without crashing and logs a rate line (mode 1 and mode 0).
@@ -203,7 +203,7 @@ int main(int argc, char **argv) {
     size_t csize = fread(comp, 1, sizeof comp, ff);
     fclose(ff);
 
-    setenv("HOS_ZSTD_NATIVE", "2", 1);
+    setenv("HOS_ZSTD_SEQ_NATIVE", "2", 1);
     uint8_t out1[20000]; size_t n1 = 0;
     int ok1 = one_block(comp, csize, self_same, out1, sizeof out1, &n1);
     int differ_same = log_lines;
@@ -217,10 +217,11 @@ int main(int argc, char **argv) {
     int corrupt_kept = ok2 && n2 == sizeof text && out2[0] == (uint8_t)(text[0] ^ 0xff) && memcmp(out2 + 1, text + 1, n2 - 1) == 0;
     printf("compare, corrupting self: %s output kept, %d difference(s) logged\n", corrupt_kept ? "the corrupted (self's)" : "FAIL wrong", differ_corrupt);
 
-    unsetenv("HOS_ZSTD_NATIVE");
+    unsetenv("HOS_ZSTD_SEQ_NATIVE");
+    setenv("HOS_ZSTD_SEQ_NATIVE", "1", 1);   /* off by default now; force native for the timed path below */
     setenv("HOS_ZSTD_TIME", "1", 1);
     uint8_t out3[20000]; size_t n3 = 0;
-    int ok3 = one_block(comp, csize, self_same, out3, sizeof out3, &n3);   /* mode unset -> 1 (native), timed path */
+    int ok3 = one_block(comp, csize, self_same, out3, sizeof out3, &n3);   /* mode 1 (native), timed path */
     int timed_ok = ok3 && n3 == sizeof text && memcmp(out3, text, n3) == 0;
     printf("timed (native): %s\n", timed_ok ? "output OK" : "FAIL");
 
@@ -230,7 +231,7 @@ int main(int argc, char **argv) {
     if (!corrupt_kept) { printf("FAIL: the lifted (self's) result was not the one kept, or the output is not what self made\n"); bad = 1; }
     if (differ_corrupt == 0) { printf("FAIL: the corrupting self's difference was not logged\n"); bad = 1; }
     if (!timed_ok) { printf("FAIL: HOS_ZSTD_TIME path\n"); bad = 1; }
-    printf(bad ? "FAIL\n" : "PASS: HOS_ZSTD_NATIVE=2 (zstd_compare) really runs both and compares; HOS_ZSTD_TIME runs\n");
+    printf(bad ? "FAIL\n" : "PASS: HOS_ZSTD_SEQ_NATIVE=2 (zstd_compare) really runs both and compares; HOS_ZSTD_TIME runs\n");
     return bad;
 }
 '''

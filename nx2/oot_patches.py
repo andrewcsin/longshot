@@ -41,7 +41,7 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
 - The game's zstd sequence loop (f_801102e0) natively (host/zstd_native.c, ported from ProjectReLink bec02c50): its call at the
-  head of the lifted function (patch_zstd_seq). HOS_ZSTD_NATIVE=0 runs the lifted body as before; 2 compares both on every call.
+  head of the lifted function (patch_zstd_seq). HOS_ZSTD_SEQ_NATIVE=0 runs the lifted body as before; 2 compares both on every call.
 """
 import collections
 import glob
@@ -388,9 +388,9 @@ def patch_zstd_frames(source):
 # (relink bec02c50, ported to this lift) The game's zstd sequence loop, f_801102e0 (ZSTD_decompressSequences_body of its zstd
 # 1.4: the decoding and the execution of a block's sequences), natively: host/zstd_native.c runs it on locals and returns what
 # the lifted body would. Its call goes at the head of the lifted function, so it travels with the function (split_hot cuts the
-# file at function heads). HOS_ZSTD_NATIVE=0 leaves the lifted body to run; 2 runs both and compares (zstd_compare).
+# file at function heads). HOS_ZSTD_SEQ_NATIVE=0 leaves the lifted body to run; 2 runs both and compares (zstd_compare).
 ZSTD_SEQ_HEAD = "void f_801102e0(Ctx *__restrict A64_NOESC c) {\n"
-ZSTD_SEQ_CALL = "    if (hos_zstd_seq(c, f_801102e0)) return;   /* (nx2/oot_patches.py: HOS_ZSTD_NATIVE, host/zstd_native.c) */\n"
+ZSTD_SEQ_CALL = "    if (hos_zstd_seq(c, f_801102e0)) return;   /* (nx2/oot_patches.py: HOS_ZSTD_SEQ_NATIVE, host/zstd_native.c) */\n"
 
 
 def patch_zstd_seq(source):

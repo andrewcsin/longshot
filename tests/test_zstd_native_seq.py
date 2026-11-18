@@ -10,11 +10,11 @@ a checksum, an empty frame, and one 1000-byte frame. The frame's output must equ
 must have run on the blocks with sequences (and the executed sequences gone through the stand-in for ZSTD_execSequenceEnd,
 the lifted function the loop calls near the end of a block).
 
-A mutant of the loop (the match's start moved by one byte) must fail. HOS_ZSTD_NATIVE is read as the kill switch says (the
+A mutant of the loop (the match's start moved by one byte) must fail. HOS_ZSTD_SEQ_NATIVE is read as the kill switch says (the
 mode 0 / 1 / 2 by its values), and nx2/oot_patches.py patch_zstd_seq puts the call once at the head of f_801102e0.
 
 Byte-for-byte equality with the game's lifted f_801102e0 needs the game: not checked here. The two-run compare
-(HOS_ZSTD_NATIVE=2) and the timing (HOS_ZSTD_TIME) are not exercised here.
+(HOS_ZSTD_SEQ_NATIVE=2) and the timing (HOS_ZSTD_TIME) are not exercised here.
 
     python -I -B tests/test_zstd_native_seq.py [--cc gcc]
 """
@@ -312,7 +312,7 @@ static int decode_frame(const char *name, const uint8_t *src, size_t srcSize) {
 int main(int argc, char **argv) {
     int bad = 0;
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (argc == 2 && strcmp(argv[1], "--mode") == 0) {   /* the switch as read from HOS_ZSTD_NATIVE */
+    if (argc == 2 && strcmp(argv[1], "--mode") == 0) {   /* the switch as read from HOS_ZSTD_SEQ_NATIVE */
         printf("mode %d\n", zstd_mode());
         return 0;
     }
@@ -387,19 +387,19 @@ def run(exe, files):
 
 
 def check_mode(cc, tmp):
-    """HOS_ZSTD_NATIVE as read: unset or empty 1 (native), 0/off/false/no 0 (lifted), 2 both, anything else 1"""
+    """HOS_ZSTD_SEQ_NATIVE as read: unset or empty 0 (lifted, off by default), 0/off/false/no 0 (lifted), 2 both, anything else 1"""
     exe = build(cc, Path(tmp) / "mode", NATIVE.read_text(encoding="utf-8"))
-    want = {None: 1, "": 1, "0": 0, "off": 0, "FALSE": 0, "no": 0, "1": 1, "2": 2, "yes": 1, "junk": 1}
+    want = {None: 0, "": 0, "0": 0, "off": 0, "FALSE": 0, "no": 0, "1": 1, "2": 2, "yes": 1, "junk": 1}
     for value, mode in want.items():
         env = dict(os.environ)
-        env.pop("HOS_ZSTD_NATIVE", None)
+        env.pop("HOS_ZSTD_SEQ_NATIVE", None)
         if value is not None:
-            env["HOS_ZSTD_NATIVE"] = value
+            env["HOS_ZSTD_SEQ_NATIVE"] = value
         r = subprocess.run([str(exe), "--mode"], capture_output=True, text=True, env=env)
         got = r.stdout.strip()
         if got != "mode %d" % mode:
-            raise SystemExit("FAIL: HOS_ZSTD_NATIVE=%r gives %r, want mode %d" % (value, got, mode))
-    return "switch: HOS_ZSTD_NATIVE unset/0/off/2/junk as the kill switch reads them"
+            raise SystemExit("FAIL: HOS_ZSTD_SEQ_NATIVE=%r gives %r, want mode %d" % (value, got, mode))
+    return "switch: HOS_ZSTD_SEQ_NATIVE unset/0/off/2/junk as the kill switch reads them"
 
 
 def check_patch():

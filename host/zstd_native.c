@@ -15,8 +15,8 @@
    source: every load, store and branch is the game's, in its order (the copies with an offset under 8 read what they just
    wrote), and the label names are their guest addresses, so that guest memory and the state come out byte for byte as the
    lifted function leaves them. nx2/oot_patches.py puts the call at the head of the lifted f_801102e0.
-   HOS_ZSTD_NATIVE: 1 (default) native; 0 the lifted code; 2 both, compared on every call (the lifted run's result kept, a
-   difference logged): see zstd_compare. */
+   HOS_ZSTD_SEQ_NATIVE: 0 (default, off) the lifted code; 1 native; 2 both, compared on every call (the lifted run's result
+   kept, a difference logged): see zstd_compare. Default off until a Bosie A/B shows a gain (see the PR). */
 /* (longshot) ported from ProjectReLink bec02c50 (GPL-3.0), onto Longshot's lift: nx2/oot_patches.py patch_zstd_seq puts the
    call at the head of f_801102e0. The switches read with the one rule of gpu/vk/compat/longshot_env.h. */
 #include "hos.h"
@@ -414,10 +414,11 @@ L801107e4:
 static int zstd_mode(void) {
     static int m = -1;
     if (m < 0) {
-        /* (unset or empty: native; off/0/false/no: lifted; 2: both. The one rule: env_value_off) */
-        const char *e = getenv("HOS_ZSTD_NATIVE");
-        m = !e || !*e ? 1 : env_value_off(e) ? 0 : env_int("HOS_ZSTD_NATIVE", 1) == 2 ? 2 : 1;
-        hos_log("zstd: the sequence loop (f_801102e0) %s (HOS_ZSTD_NATIVE=%d)",
+        /* (unset or empty: lifted, off by default; off/0/false/no: lifted; a true value: native; 2: both. The one
+           rule: env_value_off) */
+        const char *e = getenv("HOS_ZSTD_SEQ_NATIVE");
+        m = !e || !*e ? 0 : env_value_off(e) ? 0 : env_int("HOS_ZSTD_SEQ_NATIVE", 1) == 2 ? 2 : 1;
+        hos_log("zstd: the sequence loop (f_801102e0) %s (HOS_ZSTD_SEQ_NATIVE=%d)",
                 m == 0 ? "lifted" : m == 2 ? "native and lifted, compared on every call" : "native", m);
     }
     return m;
@@ -425,7 +426,7 @@ static int zstd_mode(void) {
 
 static _Thread_local int zstd_bypass;   /* (zstd_compare's own call of the lifted function) */
 
-/* HOS_ZSTD_NATIVE=2: the native run on the state and output as they are, then all of it put back and the lifted function run;
+/* HOS_ZSTD_SEQ_NATIVE=2: the native run on the state and output as they are, then all of it put back and the lifted function run;
    the two compared (result, *s, nbSeq, litPtr, the output from op to oend). The lifted run's result stays */
 static void zstd_compare(Ctx *c, void (*self)(Ctx *)) {
     static volatile long calls, differ;

@@ -17,6 +17,7 @@
 #include "vk_rt_hitmesh.h"
 #include "vk_texture.h"
 
+#include "shaders/rt_ao_trace_rq_alpha_drop_comp_spv.h"
 #include "shaders/rt_ao_trace_rq_alpha_exact_comp_spv.h"
 #include "shaders/rt_gi_trace_alpha_exact_comp_spv.h"
 #include "shaders/rt_gi_trace_alpha_exact_fetch_comp_spv.h"
@@ -395,6 +396,11 @@ void bind_textures(VkCommandBuffer cmd, VkPipelineLayout layout) {
     descriptors_disturbed();   // (what the engine remembers binding is not what is bound now)
 }
 
+/// The ALPHA build of the mask part's trace with the blocker rule (sun_drop), for when the exact test is off: #727's own ALPHA header has no such rule
+const uint32_t* ao_shader_plain(size_t* words) {
+    *words = sizeof RT_AO_TRACE_RQ_ALPHA_DROP_COMP_SPV / 4;
+    return RT_AO_TRACE_RQ_ALPHA_DROP_COMP_SPV;
+}
 const uint32_t* ao_shader(size_t* words) {
     if (!variants()) return nullptr;
     *words = sizeof RT_AO_TRACE_RQ_ALPHA_EXACT_COMP_SPV / 4;

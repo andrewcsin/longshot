@@ -628,7 +628,7 @@ bool make_rq_pipe() {
         return make_pipe(st().trace_rq, exact, exact_words * 4, types, 9, 0, "ray query, cut-outs by their bits and the texture", true);
     if (scene_alpha()) {   // (no micromaps and RX_VK_RT_ALPHA: the cut-outs' bits are tested in the rays, with the table and the bits as two more buffers)
         size_t words = 0;
-        const uint32_t* code = hit::ao_shader(&words);
+        const uint32_t* code = alphax::ao_shader_plain(&words);   // (ours, not #727's: hit::ao_shader's build plus the blocker rule, rt_ao_trace.comp sun_drop)
         return make_pipe(st().trace_rq, code, words * 4, types, 8, 0, "ray query, cut-outs by their bits");
     }
     if (scene_cuts())

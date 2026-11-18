@@ -80,7 +80,7 @@ def main():
     for mine, theirs in (("const float bias = max(0.002, z * u.ao2.y);", "const float bias = max(0.002, z * u.ao2.y);"),
                          ("const vec3 Os = P0 + N * (bias * u.shadow.w * (1.0 + u.shadow2.w * (1.0 - clamp(ndl, 0.0, 1.0))));", "const vec3 Os = P + N * (bias * u.shadow.w * (1.0 + u.shadow2.w * (1.0 - clamp(ndl, 0.0, 1.0))));"),
                          ("const uint sun_drop = u.extra3.x > 0.0 && distance(P0, u.eye.xyz) <= u.extra3.x ? 0x40u : 0u;", "const uint sun_drop = u.extra3.x > 0.0 && distance(P, u.eye.xyz) <= u.extra3.x ? 0x40u : 0u;"),
-                         ("const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) & ~sun_drop;", "const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) & ~sun_drop;"),
+                         ("const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) & ~sun_drop;", "const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) SUN_DROP;"),
                          ("if (front || t > u.extra.w", "if (rayQueryGetIntersectionFrontFaceEXT(q, true) || t > u.extra.w"),
                          ("u.extra2.x + u.extra2.y * z", "u.extra2.x + u.extra2.y * z"), ("sun_mask & ~0x1au", "sun_mask & ~0x1au"), ("sun_mask & 0x1au", "sun_mask & 0x1au"),
                          ("t0 = t + 0.002;", "t0 = t + 0.002;")):

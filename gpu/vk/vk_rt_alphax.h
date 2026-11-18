@@ -43,6 +43,8 @@ void bind_textures(VkCommandBuffer cmd, VkPipelineLayout layout);
 VkDescriptorSetLayout texture_layout();
 /// The passes' EXACT builds (shaders/rt_alpha_exact_build.sh); null when variants() is false
 const uint32_t* ao_shader(size_t* words);
+/// (the same without the exact test: the blocker rule only)
+const uint32_t* ao_shader_plain(size_t* words);
 const uint32_t* gi_shader(bool fetch, size_t* words);
 
 }   // namespace mkwvk::rt::alphax

@@ -126,32 +126,34 @@ bool rt_alpha_texel(uint instance, uint prim, vec2 bary, float t, vec3 world) {
 
 // (EXACT: a candidate's place in the world too, for a terrain patch's holes; the shaders without EXACT are what they were)
 #ifdef EXACT
-#define RT_WORLD_PARAM , vec3 world
-#define RT_WORLD_ARG(q, t) , rayQueryGetWorldRayOriginEXT(q) + rayQueryGetWorldRayDirectionEXT(q) * (t)
+#define RT_WORLD_PARAM , float t, vec3 world
+#define RT_WORLD_ARG(q, t) , (t), rayQueryGetWorldRayOriginEXT(q) + rayQueryGetWorldRayDirectionEXT(q) * (t)
 #else
 #define RT_WORLD_PARAM
 #define RT_WORLD_ARG(q, t)
 #endif
 
-bool rt_alpha_solid(uint instance, uint prim, vec2 bary, uint seen, float t RT_WORLD_PARAM) {
+bool rt_alpha_solid(uint instance, uint prim, vec2 bary, uint seen RT_WORLD_PARAM) {
     if (seen >= kAlphaCap || instance >= uint(rt_alpha_table.rec.length())) return true;
     const uvec4 r = rt_alpha_table.rec[instance];
     if (r.y < 3u || r.y > 5u || prim >= r.z) return true;
     const uint micro = rt_alpha_micro(bary, r.y);
     const uint at = r.x + prim * (1u << (2u * r.y - 5u)) + (micro >> 5);
     if (at >= uint(rt_alpha_bits.w.length())) return true;
-    if (((rt_alpha_bits.w[at] >> (micro & 31u)) & 1u) == 0u) return false;
 #ifdef EXACT
+    if (((rt_alpha_bits.w[at] >> (micro & 31u)) & 1u) == 0u) return false;
     if ((r.w & 1u) != 0u) return rt_alpha_texel(instance, prim, bary, t, world);   // (the bits cover the cell: the texture says whether the point is solid)
-#endif
     return true;
+#else
+    return ((rt_alpha_bits.w[at] >> (micro & 31u)) & 1u) != 0u;
+#endif
 }
 
 #define RT_FLAGS(flags) ((flags) & ~gl_RayFlagsOpaqueEXT)
 #define RT_PROCEED(q) \
     for (uint rt_seen = 0u; rayQueryProceedEXT(q);) { \
         if (rt_alpha_solid(uint(rayQueryGetIntersectionInstanceIdEXT(q, false)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false)), \
-                           rayQueryGetIntersectionBarycentricsEXT(q, false), rt_seen++, rayQueryGetIntersectionTEXT(q, false) RT_WORLD_ARG(q, rayQueryGetIntersectionTEXT(q, false)))) \
+                           rayQueryGetIntersectionBarycentricsEXT(q, false), rt_seen++ RT_WORLD_ARG(q, rayQueryGetIntersectionTEXT(q, false)))) \
             rayQueryConfirmIntersectionEXT(q); \
     }
 #endif

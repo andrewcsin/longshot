@@ -222,12 +222,13 @@ void main() {
 #ifdef RAY_QUERY
         const int rays = clamp(int(u.shadow.z), 1, 8);
         float seen = 0.0;
-#ifdef ALPHA
-        // (ours, not #727's: a receiver within R of the camera (extra3.x; 0: the rule is off) takes the sun's mask without kBlocker, 0x40: the game's shadow-only models, which its own shadows use only far
+#if defined(EXACT) || defined(SUNDROP)   // (ours, not #727's: only our own builds, rt_alpha_exact_build.sh: #727's ALPHA header is as committed)
+        // (a receiver within R of the camera (extra3.x; 0: the rule is off) takes the sun's mask without kBlocker, 0x40: the game's shadow-only models, which its own shadows use only far
         // from the camera, would fill a tree's shadow solid there. The falling leaves are 0x48 and stay in it. docs/ray-tracing.md, Blockers)
         const uint sun_drop = u.extra3.x > 0.0 && distance(P, u.eye.xyz) <= u.extra3.x ? 0x40u : 0u;
+#define SUN_DROP & ~sun_drop
 #else
-        const uint sun_drop = 0u;
+#define SUN_DROP   // (#727's builds are what they were)
 #endif
         for (int i = 0; i < rays; i++) {
             // (a point of the sun's disc: its angular radius makes the penumbra, wider the further the caster)
@@ -239,7 +240,7 @@ void main() {
             // broad-leaf plants at the Kokiri spawn lit 0.95 of their corner of the picture, the game's 0.87; without the
             // rule on them 0.88). So the cards and the foliage (vk_rt.h kCutout | kFoliage, and kCascade: since scene's a232c89
             // the leaves the cascades draw, above and behind the view) are asked apart, every hit a hit)
-            const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) & ~sun_drop;
+            const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) SUN_DROP;
             bool dark = occluded(Os + N * u.extra.x, dir, u.shadow.y, sun_mask & ~0x1au);
             if (!dark && (sun_mask & 0x1au) != 0u) {
                 rayQueryEXT q;

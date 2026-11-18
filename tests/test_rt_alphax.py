@@ -99,8 +99,8 @@ def main():
     scene = read(VK / "vk_rt_scene.cpp")
     need("rt_alpha_near" not in glsl and "rt_alpha_near" not in ao and "& 2u" not in glsl and "kFarOnly" not in math and "far_only" not in scene, "what the candidate way of the blocker rule had is gone")
     need("(r.w & 1u) != 0u) return rt_alpha_texel(" in glsl, "the exact record's flag is bit 0")
-    need("const uint sun_drop = u.extra3.x > 0.0 && distance(P, u.eye.xyz) <= u.extra3.x ? 0x40u : 0u;" in ao and "#ifdef ALPHA" in ao[ao.index("sun_drop") - 700:ao.index("sun_drop")] and
-         "const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) & ~sun_drop;" in ao and ao.index("sun_drop") > ao.index("kFlagShadow"), "the sun ray's mask in rt_ao_trace.comp")
+    need("const uint sun_drop = u.extra3.x > 0.0 && distance(P, u.eye.xyz) <= u.extra3.x ? 0x40u : 0u;" in ao and "#if defined(EXACT) || defined(SUNDROP)" in ao[ao.index("sun_drop") - 700:ao.index("sun_drop")] and
+         "const uint sun_mask = ((uint(u.mode.z) >> 8) & 0xffu) SUN_DROP;" in ao and ao.index("sun_drop") > ao.index("kFlagShadow"), "the sun ray's mask in rt_ao_trace.comp")
     need("sun_drop" not in gi, "only the mask part's sun rays hold the rule: GI leaves it")
     need("q.extra3[0] = scene_alpha() ? alphax::blocker_near() : 0.0f," in mask, "R does not reach the mask pass's block")
     need("if (in.mask == kBlocker && scene_alpha()) hit::note_blocker();" in scene and "hit::place(row, alpha);" in scene and
@@ -109,7 +109,7 @@ def main():
     need('env_float("RX_VK_RT_BLOCKER_NEAR", 50.0f)' in alphax and "S.tune.blocker_near <= 0.0f" in alphax, "RX_VK_RT_BLOCKER_NEAR's default or its part in choosing the EXACT builds")
     # the build script and its headers; the committed ALPHA builds' script is not changed
     build = read(SH / "rt_alpha_exact_build.sh")
-    need(build.count("\nbuild ") == 3 and build.count("-DEXACT") == 3, "rt_alpha_exact_build.sh builds the three EXACT headers")
+    need(build.count("\nbuild ") == 4 and build.count("-DEXACT") == 3 and build.count("-DSUNDROP") == 1, "rt_alpha_exact_build.sh builds the three EXACT headers and the blocker rule\'s plain one")
     for f in re.findall(r"^build \S+ (\S+) ", build, re.M):
         need((SH / (f + "_spv.h")).is_file() and b"\r" not in (SH / (f + "_spv.h")).read_bytes(), "the header %s_spv.h is missing or has CRLF" % f)
     need(read(SH / "rt_alpha_build.sh").count("\nbuild ") == 10, "rt_alpha_build.sh changed")

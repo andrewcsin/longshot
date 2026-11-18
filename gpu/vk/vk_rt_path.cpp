@@ -944,8 +944,7 @@ void pixhist_report(State& k, uint64_t now) {
             if (e.facts.known) {   // (ours: what the scene's intake did with this draw and what it holds of its geometry: why a drawn surface is or is not an instance)
                 static const char* const reasons[] = {"taken", "a mesh draw", "indirect", "not indexed", "not a list of triangles", "instanced", "8-bit indices", "position format", "layout", "skinned", "no object block", "capture"};
                 char f[360];
-                std::snprintf(f, sizeof f, "
-      scene intake: geometry %016llx, %s%s, depth write %d, blended %d, %ssolid (an instance is made from a solid draw: depth write, not blended%s), left out for: %s; the scene holds of this geometry: %s",
+                std::snprintf(f, sizeof f, "\n      scene intake: geometry %016llx, %s%s, depth write %d, blended %d, %ssolid (an instance is made from a solid draw: depth write, not blended%s), left out for: %s; the scene holds of this geometry: %s",
                               static_cast<unsigned long long>(e.facts.geometry), e.facts.scene ? "into the scene's colour" : e.facts.cascade ? "a cascade's" : "another target", e.facts.lit ? ", lit" : "", e.facts.dw ? 1 : 0, e.facts.blended ? 1 : 0,
                               e.facts.solid ? "" : "NOT ", e.facts.late ? "; late: after the top level was built, class 0x20" : "", e.facts.reason < 12 ? reasons[e.facts.reason] : "nothing said",
                               e.facts.instance == 1 ? "an ordinary instance" : e.facts.instance == 2 ? "a LATE instance (class 0x20, which the rays' mask 0x9f leaves out)" : "NO instance this frame");

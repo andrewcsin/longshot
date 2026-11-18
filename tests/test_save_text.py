@@ -525,6 +525,24 @@ class Document(unittest.TestCase):
         self.refused(lambda d: d["slots"][0]["progress"].pop("tail"), "tail")
         self.refused(lambda d: d["slots"][0]["caption"]["flags"].pop("Binary"), "picture")
 
+    def test_a_hash_the_table_keeps_for_itself_is_not_a_flag(self):
+        # (0 would write a second end of a group, and the hash of a kind of file is where a reader stops: a file nothing can read)
+        for hash_ in (0, 0xA3DB7114, 0x26F3523B, 0xBE9F04BD, 0xA60BA395):
+            for member in ("progress", "caption"):
+                with self.subTest(hash=hex8(hash_), file=member):
+                    self.refused(lambda d: d["slots"][0][member]["flags"]["Bool"].append([hex8(hash_), True]),
+                                 "%08x is a hash the table keeps for itself" % hash_)
+
+    def test_an_empty_raw_value_is_refused(self):
+        for member, t in (("progress", "String64"), ("progress", "Group09"), ("caption", "String64"), ("caption", "Binary")):
+            with self.subTest(file=member, type=t):
+                self.refused(lambda d: d["slots"][0][member]["flags"][t].append(["0badf00d", {"raw": ""}]), "raw value is empty")
+
+    def test_a_file_this_tool_cannot_read_back_is_not_made(self):
+        jpeg = oot.grey_jpeg(4000, 4000)    # (kept as raw bytes it passes every check of its own; read as a picture it is refused)
+        self.refused(lambda d: d["slots"][0]["caption"]["flags"]["Binary"].append(["0badf00d", {"raw": (u32(len(jpeg)) + jpeg).hex()}]),
+                     "read back")
+
     def test_another_game_version_is_refused_unless_asked(self):
         data = made_progress(revision=REV + 1)
         files = {"slots": {0: (data, made_caption(revision=REV + 1))}, "account": None, "options": None}
@@ -884,6 +902,31 @@ class Commands(unittest.TestCase):
         self.assertIn("slot 3", err)
         self.assertEqual(tree(self.longshot), before)
         self.assertFalse(self.backups.exists())
+
+    def test_check_text_and_from_text_refuse_a_document_that_would_make_a_file_nothing_can_read(self):
+        jpeg = oot.grey_jpeg(4000, 4000)
+        bad = [("a table marker as a flag", lambda d: d["slots"][0]["progress"]["flags"]["Bool"].append(["00000000", True])),
+               ("a flag with the hash of a kind of file", lambda d: d["slots"][1]["progress"]["flags"]["Int"].append(["a3db7114", 5])),
+               ("a table marker in a caption", lambda d: d["slots"][0]["caption"]["flags"]["Bool"].append(["00000000", True])),
+               ("an empty raw value", lambda d: d["slots"][0]["progress"]["flags"]["String64"].append(["0badf00d", {"raw": ""}])),
+               ("raw bytes that cannot be read back",
+                lambda d: d["slots"][1]["caption"]["flags"]["Binary"].append(["0badf00d", {"raw": (u32(len(jpeg)) + jpeg).hex()}]))]
+        self.text_of(self.hookshot, "hookshot")
+        good = json.loads(self.out.read_text())
+        make_save(self.longshot, slots=(0,))
+        before = tree(self.longshot)
+        for why, mutate in bad:
+            with self.subTest(why):
+                doc = copy.deepcopy(good)
+                mutate(doc)
+                self.out.write_text(json.dumps(doc))
+                code, out, err = self.run_main("check-text", str(self.out))
+                self.assertEqual(code, 1, out)
+                self.assertIn("slot", err)
+                code, out, err = self.run_main("from-text", str(self.out))
+                self.assertEqual(code, 1, out)
+                self.assertEqual(tree(self.longshot), before)
+                self.assertFalse(self.backups.exists())
 
     def test_from_text_refuses_while_a_game_runs_and_a_waiting_nx2navi_commit(self):
         self.text_of(self.hookshot, "hookshot")

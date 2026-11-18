@@ -65,6 +65,7 @@ std::string send_url;                 // perf_reports= from the game folder's lo
 std::string stamp_source, game_source; // (the release flag, the launcher's Python sender used to fill in)
 bool keep_sent = true;                // keep_sent=0 in longshot_perf.ini turns off the copies (the launcher's setting)
 std::mutex send_mu;                   // one curl at a time: a start's retry can't meet a short interval's send
+std::atomic<bool> shutting_down{false};  // (exit or lost device: never queue behind a curl, leave the last summary waiting)
 std::filesystem::path folder;   // (the game folder: vk_paths.h, wide on Windows)
 std::atomic<int64_t> events[pr::kEvents];
 int64_t started_ns = 0, last_movie[5] = {};
@@ -211,11 +212,20 @@ void begin_sample() {
 
 /// Post one summary itself, as the game's side of the statistics (the launcher only configured the address and the tick):
 /// keep a copy of what the relay took in perf_sent/, drop only what it refused, and leave a busy or unreachable answer for
-/// the next summary. --disable first so a player's .curlrc can't add a redirect, a proxy or an insecure option
-void send_summary(const std::string& name) {
+/// the next summary. --disable first so a player's .curlrc can't add a redirect, a proxy or an insecure option. At exit
+/// another curl may still hold send_mu: don't queue a second wait behind it, leave this summary for the next start
+pr::SendResult send_summary(const std::string& name) {
     namespace fsys = std::filesystem;
-    std::lock_guard lk(send_mu);
-    if (send_url.empty()) return;
+    std::unique_lock<std::mutex> lk(send_mu, std::defer_lock);
+    if (shutting_down.load(std::memory_order_relaxed)) {
+        if (!lk.try_lock()) {
+            logf("vk: performance summary %s left in perf_pending: a send is still in flight at exit", name.c_str());
+            return pr::SendResult::None;
+        }
+    } else {
+        lk.lock();
+    }
+    if (send_url.empty()) return pr::SendResult::None;
     const auto pending = folder / "perf_pending";
     const auto path = pending / (name + ".json"), headers = pending / (name + ".headers.txt"),
                answer = pending / (name + ".answer.txt");
@@ -224,20 +234,23 @@ void send_summary(const std::string& name) {
     const int status = perf_curl::post(path, headers, answer, send_url);
     const pr::SendResult result = pr::send_result(status);
     fsys::remove(headers, ec), fsys::remove(answer, ec);
-    if (!pr::drop_after(result)) return;   // (busy or no answer: kept)
+    if (!pr::drop_after(result)) return result;   // (busy or no answer: kept)
     if (result == pr::SendResult::Sent && keep_sent) {
         const auto sent = folder / "perf_sent";
         fsys::create_directory(sent, ec);
         fsys::rename(path, sent / (name + ".json"), ec);   // (the copy is the file, exactly as it was sent)
-        if (!ec) return;
+        if (!ec) return result;
     }
     fsys::remove(path, ec);
+    return result;
 }
 
 /// Files a send or a write left behind when the game was killed or couldn't close cleanly: a .tmp summary cut short, and
 /// curl's header/answer files. The .json summaries stay: send_pending() retries them. Called at start and at exit
 void clean_pending() {
     namespace fsys = std::filesystem;
+    std::unique_lock<std::mutex> lk(send_mu, std::try_to_lock);
+    if (!lk.owns_lock()) return;   // (a curl still has its header/answer files: clean them at the next start)
     const auto dir = folder / "perf_pending";
     const auto ends = [](const std::string& s, const char* suffix) {
         const std::string t = suffix;
@@ -261,7 +274,10 @@ void send_pending() {
     for (fsys::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
         if (it->path().extension() == ".json") names.push_back(it->path().stem().string());
     std::sort(names.begin(), names.end());
-    for (const auto& n : names) send_summary(n);
+    for (const auto& n : names) {
+        const pr::SendResult r = send_summary(n);
+        if (!pr::drop_after(r)) break;   // (busy or unreachable: the rest wait for a later start, as the launcher's sender did)
+    }
 }
 
 void write_summary(const std::filesystem::path& dir, const std::string& name, const std::string& json) {
@@ -343,6 +359,7 @@ void summarize(bool now) {
 void at_exit() {
     std::unique_lock lk(mu, std::try_to_lock);
     if (lk) {
+        shutting_down = true;
         summarize(true);
         clean_pending();   // (the last summary's curl files, and any .tmp an exit cut short)
     }
@@ -477,6 +494,7 @@ void perf_report_final(int event) {
     if (!perf_measure.load(std::memory_order_relaxed)) return;
     perf_event(event);
     std::lock_guard lk(mu);
+    shutting_down = true;
     summarize(true);
     clean_pending();   // (as at_exit: leave perf_pending/ with only summaries still waiting to be sent)
     if (host->perf_tracking) host->perf_tracking(0);

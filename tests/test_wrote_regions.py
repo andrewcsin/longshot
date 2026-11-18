@@ -41,7 +41,10 @@ def check_source():
         raise SystemExit("gpu_wrote_into no longer asks the table")
     if into.index("wrote_regions::any(lo, hi)") > into.index("std::lock_guard lk(gpu_wrote_mu);"):
         raise SystemExit("gpu_wrote_into takes its lock before it asks the table")
-    for needle in ("it->second.second <= completed_value", "tex.gpu_wrote_seen = newest;"):
+    if "texture_complete_writes(completed);" not in block(tex, "void texture_frame(uint64_t completed) {") or \
+            "gpu_wrote.complete(completed);" not in block(tex, "void texture_complete_writes(uint64_t completed) {"):
+        raise SystemExit("completed writes are not published at the frame boundary")
+    for needle in ("gpu_wrote.newest(lo, hi)", "tex.gpu_wrote_seen = newest;"):
         if needle not in into:
             raise SystemExit("gpu_wrote_into's walk no longer has: " + needle)
 

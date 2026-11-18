@@ -1,5 +1,6 @@
 // tests/test_wrote_regions.py compiles and runs this: gpu/vk/wrote_regions.h on its own.
 #include "../gpu/vk/wrote_regions.h"
+#include "../gpu/vk/gpu_write_history.h"
 
 #include <cstdio>
 
@@ -46,6 +47,25 @@ int main() {
     CHECK(wrote_regions::any(0, 1ull << 41));
     wrote_regions::mark(0, 1ull << 41);
     CHECK(wrote_regions::any(5 * R, 5 * R + 1) && wrote_regions::any(99999 * R, 99999 * R + 1));
+    mkwvk::GpuWriteHistory history;
+    history.record(16, 96, 2);
+    history.record(32, 56, 3);
+    history.record(48, 64, 3);
+    history.record(96, 104, 2);
+    CHECK(history.newest(48, 96) == 0);
+    history.complete(2);
+    CHECK(history.newest(48, 96) == 2);
+    history.complete(3);
+    CHECK(history.newest(16, 32) == 2);
+    CHECK(history.newest(32, 33) == 3);
+    CHECK(history.newest(63, 64) == 3);
+    CHECK(history.newest(64, 104) == 2);
+    CHECK(history.newest(104, 105) == 0);
+    history.record(24, 80, 4);
+    history.complete(4);
+    CHECK(history.newest(23, 24) == 2);
+    CHECK(history.newest(24, 80) == 4);
+    CHECK(history.newest(80, 81) == 2);
     std::puts("wrote regions: ok");
     return 0;
 }

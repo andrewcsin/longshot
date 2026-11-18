@@ -1239,25 +1239,32 @@ void cap_prewarm_class(uint64_t size) {
     }
 }
 bool cap_buf_get(uint64_t need, VkBuffer& buffer, VmaAllocation& alloc, void*& map, uint64_t& size) {
-    std::lock_guard lk(cap_free_mu);
-    static bool first = true;
-    if (first) {   // (the first capture: the classes a load asks for)
-        first = false;
-        for (uint64_t c : {32ull << 20, 64ull << 20, 128ull << 20, 192ull << 20}) cap_prewarm_class(c);
-    }
-    size_t best = cap_free.size();
-    for (size_t i = 0; i < cap_free.size(); i++)
-        if (cap_free[i].size >= need && (best == cap_free.size() || cap_free[i].size < cap_free[best].size)) best = i;
-    if (best < cap_free.size()) {
-        buffer = cap_free[best].buffer, alloc = cap_free[best].alloc, map = cap_free[best].map, size = cap_free[best].size;
-        cap_free_bytes -= size;
-        cap_free.erase(cap_free.begin() + (ptrdiff_t)best);
-        return map != nullptr;
+    {
+        std::lock_guard lk(cap_free_mu);
+        static bool first = true;
+        if (first) {   // (the first capture: the classes a load asks for)
+            first = false;
+            for (uint64_t c : {32ull << 20, 64ull << 20, 128ull << 20, 192ull << 20}) cap_prewarm_class(c);
+        }
+        size_t best = cap_free.size();
+        for (size_t i = 0; i < cap_free.size(); i++)
+            if (cap_free[i].size >= need && (best == cap_free.size() || cap_free[i].size < cap_free[best].size)) best = i;
+        if (best < cap_free.size()) {
+            buffer = cap_free[best].buffer, alloc = cap_free[best].alloc, map = cap_free[best].map, size = cap_free[best].size;
+            cap_free_bytes -= size;
+            cap_free.erase(cap_free.begin() + (ptrdiff_t)best);
+            return map != nullptr;
+        }
     }
     size = cap_buf_size(need);
     map = nullptr;
-    return create_buffer_cached(size, cap_usage(), buffer, alloc, &map,
-                                size >= (16ull << 20) && !env_on("RX_VK_CAP_BLOCKS")) && map;
+    // Driver allocation may block. A replay retiring its buffers must still be
+    // able to return a spare while a submitting thread is waiting here.
+    if (create_buffer_cached(size, cap_usage(), buffer, alloc, &map,
+                             size >= (16ull << 20) && !env_on("RX_VK_CAP_BLOCKS"))) return true;
+    if (size == need) return false;
+    size = need;
+    return create_buffer_cached(size, cap_usage(), buffer, alloc, &map, false);
 }
 std::vector<std::pair<uint64_t, uint64_t>> cap_ranges;   // (the mirrored pools the captures take, as of the last one)
 std::mutex cap_ranges_mu;

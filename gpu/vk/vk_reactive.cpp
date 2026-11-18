@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "vk_draw.h"   // (descriptors_disturbed)
+#include "view_format_census.h"   // (RX_VK_LOG_VIEW_FORMATS: texture_view_noted)
 #include "vk_texture.h"
 #include "vk_temporal.h"
 
@@ -191,6 +192,7 @@ VkImageView scene_view(const Texture* t, uint32_t level, uint32_t layer) {
     vc.image = t->image, vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = t->format;
     vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, layer, 1};
     if (vkCreateImageView(dev.device, &vc, nullptr, &v.view) != VK_SUCCESS) return v = {}, VK_NULL_HANDLE;
+    texture_view_noted(t, t->format, VK_IMAGE_USAGE_SAMPLED_BIT);   // (RX_VK_LOG_VIEW_FORMATS: a view of the texture's image)
     v.image = t->image, s.view_level = level, s.view_layer = layer, s.view_gen = gen;
     return v.view;
 }

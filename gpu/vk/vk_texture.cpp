@@ -76,6 +76,7 @@
 #include "target_pool.h"
 #include "page_marks.h"   // (vw_ever: invalidate_quick)
 #include "dead_targets.h"
+#include "view_format_census.h"   // (RX_VK_LOG_VIEW_FORMATS: the formats colour images are viewed as, counted)
 #include "host_shaders/block_linear_unswizzle_2d_comp_spv.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
@@ -251,6 +252,7 @@ template <class Set> void rendered_forget(const Set& gone) {   // (before the te
     if (!gone.empty()) std::erase_if(rendered_targets, [&](Texture* t) { return gone.count(t) != 0; });
 }
 uint64_t frame_no = 1;
+std::atomic<uint64_t> frame_seen{1};   // (frame_no as the threads that are not the replay thread's read it: the display and control close paths; published by texture_frame)
 uint64_t total_bytes = 0;
 
 // (RX_VK_LOG_REMADE=1) Textures evicted and made again within 600 frames, and those of them that were then sampled
@@ -648,6 +650,64 @@ bool astc_ready() {
     return true;
 }
 
+// ---- (longshot) RX_VK_LOG_VIEW_FORMATS: the formats colour images are viewed as, counted over a run (view_format_census.h, #1512). Nothing
+// about how an image or a view is made changes: the census is told after each one is made. A diagnostic with a removal date (switches.def) ----
+bool view_census_on() {
+    static const bool on = env_on("RX_VK_LOG_VIEW_FORMATS");
+    return on;
+}
+std::mutex view_census_mu;
+view_census::Census view_census_data;
+uint64_t view_census_next = 900;   // (the present from which the next report may be made: at most one in 900, 15 s at 60 a second)
+/// (view_census_mu held) The report that is due, "play": something changed, and 900 presents passed since the last one. A report is
+/// made where the census changes (an image or a view made), so a run that makes none says nothing new. Its lines are said by
+/// view_census_say, outside the lock
+std::vector<std::string> view_census_due() {
+    const uint64_t now = frame_seen.load(std::memory_order_relaxed);   // (a snapshot: this runs on whichever thread made the view or the image)
+    if (now < view_census_next || !view_census_data.changed()) return {};
+    view_census_next = now + 900;
+    return view_census_data.report("play", now);
+}
+void view_census_say(const std::vector<std::string>& lines) {
+    for (const std::string& line : lines) logf("%s", line.c_str());
+}
+/// A view of f made on tex's image, for `usage` (sampled, a colour attachment, or storage)
+void view_census_note(const Texture* tex, VkFormat f, VkImageAspectFlags aspect, VkImageUsageFlags usage) {
+    if (!view_census_on() || !(aspect & VK_IMAGE_ASPECT_COLOR_BIT)) return;
+    const unsigned use = (usage & VK_IMAGE_USAGE_STORAGE_BIT) ? view_census::kStorage
+                       : (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ? view_census::kRendered
+                       : (usage & VK_IMAGE_USAGE_SAMPLED_BIT) ? view_census::kSampled : view_census::kOther;
+    std::vector<std::string> lines;
+    {
+        std::lock_guard lk(view_census_mu);
+        view_census_data.view_made((uint64_t)tex->image, (uint32_t)f, use);
+        lines = view_census_due();
+    }
+    view_census_say(lines);
+}
+/// A colour image made new, mutable (create: not one taken from the pool, which was counted when it was made); cls is its class
+void view_census_image(const Texture& x, uint32_t cls) {
+    if (!view_census_on() || !(x.aspect & VK_IMAGE_ASPECT_COLOR_BIT) || !(x.create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)) return;
+    view_census::Shape s;
+    s.cls = cls, s.format = (uint32_t)x.format;
+    s.compressed = is_bc(x.format) || is_astc(x.format);
+    s.storage = (x.usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0;
+    s.big = view_census::dcc_size_ok(x.width, x.height, x.layers, x.levels, (uint32_t)x.samples);
+    std::vector<std::string> lines;
+    {
+        std::lock_guard lk(view_census_mu);
+        view_census_data.image_made((uint64_t)x.image, s, x.bytes);
+        lines = view_census_due();
+    }
+    view_census_say(lines);
+}
+/// (compact_step) the texture's image made again as another: the same image to the census
+void view_census_moved(VkImage from, VkImage to) {
+    if (!view_census_on()) return;
+    std::lock_guard lk(view_census_mu);
+    view_census_data.image_moved((uint64_t)from, (uint64_t)to);
+}
+
 VkImageView make_view(Texture* tex, VkImageViewType type, VkFormat f, VkImageAspectFlags aspect, uint32_t level0,
                       uint32_t nlevels, uint32_t layer0, uint32_t nlayers, const VkComponentMapping& cm,
                       VkImageUsageFlags usage, VkResult* result = nullptr) {
@@ -668,7 +728,10 @@ VkImageView make_view(Texture* tex, VkImageViewType type, VkFormat f, VkImageAsp
     VkImageView v = VK_NULL_HANDLE;
     const VkResult first = vkCreateImageView(dev.device, &vi, nullptr, &v);
     if (result) *result = first;
-    if (first == VK_SUCCESS) return v;
+    if (first == VK_SUCCESS) {
+        view_census_note(tex, f, aspect, usage);
+        return v;
+    }
     if (!block_view || nlayers == 1) return VK_NULL_HANDLE;
     // (Vulkan 1.1 says a block-texel view is of a single layer; some drivers hold to it)
     vi.subresourceRange.layerCount = 1;
@@ -677,6 +740,7 @@ VkImageView make_view(Texture* tex, VkImageViewType type, VkFormat f, VkImageAsp
     if (result) *result = last == VK_SUCCESS || (first != VK_ERROR_OUT_OF_HOST_MEMORY && first != VK_ERROR_OUT_OF_DEVICE_MEMORY)
                               ? last : first;
     if (last != VK_SUCCESS) return VK_NULL_HANDLE;
+    view_census_note(tex, f, aspect, usage);
     return v;
 }
 
@@ -2496,6 +2560,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     x.create_flags = ci.flags;
     // (longshot, RX_VK_COMPACT) an image that is not a render target's: from the textures' own pool, the one compacted
     const bool in_textures = compact_on() && !x.sparse && !(as_target && !is_bc(x.format) && !is_astc(x.format));
+    bool pooled = false;   // (the image came from the render target pool: made, and counted by the view-format census, before)
     if (x.sparse) {
         ci.flags |= VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT;
         // (the sparse flags and usage within the device's limits for them: extent, levels, layers, samples)
@@ -2549,7 +2614,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
              x.sparse_req.formatProperties.flags & VK_SPARSE_IMAGE_FORMAT_SINGLE_MIPTAIL_BIT ? ", one for all layers" : " a layer");
     } else if (in_textures && create_image(ci, x.image, x.allocation, false, false, true)) {
         // (made in the textures' pool; one refused there is made as any other, below)
-    } else if (!(pool_key && pool_take(pool_key, x.image, x.allocation, x.views)) && (st_pool_made += pool_key != 0, true) &&
+    } else if (!(pool_key && (pooled = pool_take(pool_key, x.image, x.allocation, x.views))) && (st_pool_made += pool_key != 0, true) &&
                !create_image(ci, x.image, x.allocation, false, as_target && !is_bc(x.format) && !is_astc(x.format)) &&
                // (a compressed image refused: made again without its raw attachment usage, then without its raw storage
                // usage; its raw views are then not made)
@@ -2621,6 +2686,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         st_made_kind[k]++, st_made_kind_bytes[k] += x.bytes;
     }
     p->key_layout = key.layout, p->key_cls = key.cls;
+    if (!pooled) view_census_image(x, key.cls);   // (RX_VK_LOG_VIEW_FORMATS: a new image, counted once; not one the render target pool gave back)
     {   // (another image at this storage: what tells them apart; content one renders the other does not see)
         static int told;
         auto [a, e] = by_gpu.equal_range(p->gpu);
@@ -2667,6 +2733,20 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
 
 } // namespace
 
+/// (longshot, RX_VK_LOG_VIEW_FORMATS) A view of f made on tex's image outside this file (vk_draw.cpp, vk_reactive.cpp): for `usage`
+void texture_view_noted(const Texture* tex, VkFormat f, VkImageUsageFlags usage) {
+    if (tex) view_census_note(tex, f, tex->aspect, usage);
+}
+/// (longshot, RX_VK_LOG_VIEW_FORMATS) The census at close, changed since the last report or not
+void view_format_census_close() {
+    if (!view_census_on()) return;
+    std::vector<std::string> lines;
+    {
+        std::lock_guard lk(view_census_mu);
+        lines = view_census_data.report("close", frame_seen.load(std::memory_order_relaxed));   // (a snapshot: the replay thread writes frame_no, not under this lock)
+    }
+    view_census_say(lines);
+}
 thread_local uint64_t work_epoch = 0;   // (vk_work.h: the recording thread's own)
 thread_local bool other_work_since_barrier = true;   // (vk_work.h; true at the start: nothing known)
 namespace {
@@ -4683,6 +4763,7 @@ void compact_step(uint64_t completed) {
         for (auto& kv : t->views)
             if (kv.second) compact.old_views.push_back(kv.second);
         t->views.clear();   // (made again when next asked for)
+        view_census_moved(t->image, image);
         t->image = image;
         t->last_value = std::max(t->last_value, rec_value);   // (its end, if it goes now, waits for the copy too)
         compact.moved++, compact.moved_bytes += t->bytes + t->pad;
@@ -4997,6 +5078,7 @@ void texture_frame(uint64_t completed) {
     }
     completed_value = completed;
     texture_complete_writes(completed);
+    frame_seen.store(frame_no + 1, std::memory_order_relaxed);   // (what frame_no is a line later: published for the threads that are not the replay thread's)
     frame_no++;
     drawn_writeback_frame();
     reuse_retire_frame();

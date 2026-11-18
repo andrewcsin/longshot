@@ -52,6 +52,7 @@ bool is_bc(VkFormat f) { return f == VK_FORMAT_BC3_UNORM_BLOCK || f == VK_FORMAT
 bool is_depth_format(VkFormat f) { return f == VK_FORMAT_D32_SFLOAT; }
 bool is_astc(VkFormat f) { return f >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && f <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK; }
 void logf(const char*, ...) {}
+void view_census_note(const Texture*, VkFormat, VkImageAspectFlags, VkImageUsageFlags) {}   // (RX_VK_LOG_VIEW_FORMATS: what make_view tells the census; counting is not this fixture's question)
 // Diagnostic toggles are outside this allocation/cache fixture; do not inherit the runner's environment.
 const char* getenv(const char*) { return nullptr; }
 bool env_on(const char* name) { const char* v = getenv(name); return v && !env_value_off(v); }   // (the switches through the stand-in)

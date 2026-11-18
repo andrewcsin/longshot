@@ -480,6 +480,7 @@ SW(RX_VK_LOG_SWIZZLE, diag, bool, "no logging", "Logs the swizzle of the first 1
 SW(RX_VK_LOG_TABLE, diag, bool, "off: table-entry bound/unbound flips are logged 60 lines, then tracking stops", "Keeps logging storage table entries that are bound one frame and not the next, without the limit.")
 SW(RX_VK_LOG_TINY_FLUSH, diag, bool, "no logging", "Logs the values of up to 400 tiny (64 bytes or less) texture write-backs, such as a 1x1 luminance.")
 SW(RX_VK_LOG_UPLOADS, diag, int, "unset: no lines", "Present number from which texture uploads are logged, 200 of them.")
+SW(RX_VK_LOG_VIEW_FORMATS, diag, bool, "off: no lines", "Counts the formats each colour image is viewed as and logs, at most every 900 presents when it changed and at close, how many images and bytes (and of the render targets) a format list could cover for AMD's colour compression (#1512). Removal date: 2026-12-31.")
 SW(RX_VK_LOG_VMAP_CHANGING, diag, bool, "off: no lines", "Logs each vmap_changing call (pages about to be unmapped or remapped), up to 300 lines.")
 SW(RX_VK_LOG_WB_SKIPS, diag, bool, "no logging", "Logs the written bindings left out of the write-back, by guest range, every 600 submits.")
 SW(RX_VK_LOG_WRITEBACK, diag, bool, "off", "Logs programs binding written storage buffers of 8 MB or more, and the pools written back the most.")

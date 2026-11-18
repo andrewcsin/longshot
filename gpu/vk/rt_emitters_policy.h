@@ -313,6 +313,7 @@ struct Emitter {
     bool particle = false;          // (made from the live particles of a draw read from the game's records)
     bool sprite = false;            // (a lane of a flip-book flame: one sprite's quad this frame, rt_flame_sprite.h; its record is evaluated on the GPU every frame)
     uint32_t lane = 0;
+    bool glass_sky = false;         // (the pane's `record` is the sky measured behind its draw: kHasSky)
     bool glass = false;             // (an opaque glass pane of the glass set: radiates to both faces, by the cosine of the face the receiver is on)
     bool hold = false;              // (a flame mesh's light, held: its last triangles and record stand while its draw is covered or out of view; let go when its place is in view and no flame is drawn there, release_held)
     uint32_t absent = 0;            // (frames its place has been in view with no draw of it)

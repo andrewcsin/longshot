@@ -76,7 +76,7 @@ bool flame_hold();
 /// `need`: the pixels a frame must change for its mean to replace the light's record (the share kPartial of what a fully visible flame changes, scaled by the mesh's projected area now): fewer and the last record stands
 /// `rect`: the draw's mesh on the target in fractions of its width and height (x0 y0 x1 y1, rows down), `area` its projected area in pixels of the scene's size (the group of draws whose rectangles overlap is measured
 /// together, vk_rt_path.cpp); a steady draw is not asked for in most frames
-bool measure_take(uint64_t program, uint32_t* slot, uint32_t* need, float rect[4], float* area);
+bool measure_take(uint64_t program, uint32_t* slot, uint32_t* need, float rect[4], float* area, bool* behind);
 void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels, uint64_t frame, float group_area);
 /// The scene, after a lit draw's material is settled (vk_rt_scene.cpp material_note): the material slot of the geometry the lights this draw made stand on, and whether that slot has an emission
 /// record (the glow family's, or a window's own): the emissive list (rt_emissive.h) says so, the path mode reads the slot's record or its measured mean for the value

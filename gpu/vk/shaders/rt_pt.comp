@@ -562,12 +562,12 @@ void lights_reservoir(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool spec, i
 // off, its strength: lit at night, next to nothing at noon). If it looks on open air what arrives is the sun (a shadow ray) and the sky along the face's normal, the same terms a surface in the open has: so
 // the hall of the temple is lit by its windows by day, a house's window glows by night and not at noon. Which face is "other" follows from the receiver: the side it is not on.
 bool is_window_pane(RtEmissive em) { return em.kind == 3u && (em.flags & kEmissiveHasSlot) != 0u && (em.flags & (kEmissiveOneSided | kEmissiveBothFaces)) != 0u; }
-vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor) {
+vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor, bool cube) {
     vec3 out_l = vec3(0.0);
     const vec3 L = normalize(pt.sun.xyz);
     const float nl = dot(n, L);
     if (nl > 0.0 && sun_escapes(start, L, am)) out_l += pt.sun_col.rgb * (nl / kPi) * factor * pt.sun_col.w;
-    if (pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {
+    if (cube && pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {   // (the sky term of the mode, the environment cube: a pane whose sky is not measured)
         const vec4 c = textureLod(sky_cube, vec3(n.x, n.y, -n.z), 7.0);
         out_l += c.rgb * pow(abs(c.a), pt.decode.y) * pt.decode.x * pt.sky_col.w * pt.lunit.y;
     }
@@ -578,7 +578,8 @@ vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor) {
 vec3 pane_target_emission(RtEmissive em, vec3 e, float factor) {
     if (!is_window_pane(em)) return e;
     vec3 p = pt.sun_col.rgb * (0.5 / kPi) * factor * pt.sun_col.w;
-    if (pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {
+    if ((em.flags & kEmissiveHasSky) != 0u) p += 0.5 * em.emission;   // (a measured sky: the colour that was behind the pane)
+    else if (pt.lunit.y > 0.0 && (pt.frame.z & 1) != 0) {
         const vec4 c = textureLod(sky_cube, vec3(0.0, 1.0, 0.0), 7.0);
         p += 0.5 * c.rgb * pow(abs(c.a), pt.decode.y) * pt.decode.x * pt.sky_col.w * pt.lunit.y;
     }
@@ -631,7 +632,8 @@ vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np
         const float al = luma(a);
         if (al > 0.01 && !any(isnan(a)) && !any(isinf(a))) tint = clamp(a / al, vec3(0.0), vec3(3.0));
     }
-    vec3 e = pane_sky_sun(start, n_far, am, factor) * tint * rt_emissive_window_share() * pt.emis.w;
+    const bool sky_measured = (em.flags & kEmissiveHasSky) != 0u;   // (the colour that was behind the pane's draw, measured from the picture: the radiance that arrives from outside, whatever the area's cube is)
+    vec3 e = (pane_sky_sun(start, n_far, am, factor, !sky_measured) + (sky_measured ? em.emission : vec3(0.0))) * tint * rt_emissive_window_share() * pt.emis.w;
     const float l = luma(e);
     if (l > pt.emis.y) e *= pt.emis.y / l;
     if (any(isnan(e)) || any(isinf(e))) return e_room;

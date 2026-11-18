@@ -20,7 +20,7 @@
 const uint kEmissivePaneLight = 96u;   // (rt_light_grid.h kPaneLightWords: kPatchesMax * kPatchWords)
 const uint kEmissiveHead = 16u, kEmissiveSlotWords = 128u, kEmissiveLightWords = 16u, kEmissiveTriWords = 12u;
 const uint kEmissiveNoSlot = 0xffffffffu;
-const uint kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveEstimate = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u, kEmissiveTwoSided = 32u, kEmissiveBothFaces = 64u;   // (rt_emissive.h Flags)
+const uint kEmissiveOneSided = 1u, kEmissiveHasSlot = 2u, kEmissiveGuess = 4u, kEmissiveEstimate = 4u, kEmissiveBulb = 8u, kEmissiveClosed = 16u, kEmissiveTwoSided = 32u, kEmissiveBothFaces = 64u, kEmissiveHasSky = 128u;   // (rt_emissive.h Flags)
 
 struct RtEmissive {
     uint first, count, slot, flags;   // (the first triangle's number, how many, the material slot or kEmissiveNoSlot, the flags)

@@ -19,6 +19,26 @@ Status: design and implementation on `fix/system-guide-lines` (based on upstream
 **Still open:** moving labels to the physical order of each face (the lines no longer cross a
 wrong part, but a crossing can remain where the face's order differs) and art for other faces.
 
+## Dynamic groups: boxes instead of lines
+
+A label bound to an input that belongs to a physical group (d-pad, face buttons, a shoulder/trigger pair) should not
+get its own leader line when another label already points into the same group. A **box replaces the lines**: one frame
+around exactly the members that are in use, with one leader to that frame.
+
+- **Build**: for each group, enumerate the non-empty subsets of its members (15 for a four-way d-pad/face group, 3 for a
+  two-input L1/L2 or R1/R2 pair). For each subset, draw a frame around just those members' parts and route one line to
+  it; encode it as a run in a `groups.bin` entry keyed by (group id, member mask). A member bound outside its group keeps
+  its existing individual line in `guide.bin`.
+- **Runtime**: compute each group's mask from the current bindings (which members are on their group's inputs) and write
+  the run for that mask. The groups are data in the file, so adding a group or changing its members needs no new code.
+- **Shoulders**: L1/L2 (and R1/R2) use the same mechanism, but the two labels are on different rows. When both are in the
+  group, the box is written from one row and the other row's line is blanked by a run of zeros, so one frame replaces two
+  lines. This is the "boxes are a way to remove lines" case.
+- **Keyboard**: no pad groups exist; the bindings panel already shows one boxed key/mouse icon per action.
+
+This is the next slice after the current fix. It reduces crossing and overlap in exactly the wild rebinding cases shown
+in the PR screenshots, at the cost of more encoded runs and one more runtime selector.
+
 ## Control rebind page (F1 menu): per-row "reset to default"
 
 Planned with the bindings panel: every row of the control rebind page gets a **Reset to default**

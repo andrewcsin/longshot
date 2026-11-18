@@ -30,11 +30,13 @@ WAIT = "HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9
 TIMED = "HLE(_ZN2nn2os26TimedWaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTypeENS_8TimeSpanE) {"
 PARTS = {"@HANDOFF@": "static int handoff_on(void) {", "@ALWAYS@": "static int cv_signal_always(void) {",
          "@COUNT@": "static void cv_count_in(Obj *cv) {", "@ENTER@": "static void cv_enter(Obj *cv, Obj *m) {",
-         "@LEAVE@": "static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {", "@RESERVE@": "static void cv_reserve(Obj *cv) {",
+         "@LEAVE@": ("static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {",
+                     "static int cv_leave(Obj *cv, Obj *m) {"), "@RESERVE@": "static void cv_reserve(Obj *cv) {",
          "@UNTIL@": "static int wait_until(Obj *o, int64_t deadline) {",
          "@SAME@": "static int cv_same_life(Obj *cv, unsigned life) {",
          "@SIGNAL@": "HLE(_ZN2nn2os23SignalConditionVariableEPNS0_21ConditionVariableTypeE) {", "@WAIT@": WAIT, "@TIMED@": TIMED}
-OPTIONAL = {"@COUNT@"}   # (absent before the waiters were counted in before cv->lk: the fixture must then fail)
+OPTIONAL = {"@COUNT@", "@SAME@"}   # (@COUNT@ absent before the waiters were counted in before cv->lk: the fixture
+# must then fail; @SAME@ absent before the per-waiter hand-off, as is cv_leave's later form: older sources still cut)
 HOOK_AT = "uint64_t gen = cv->gen;\n"
 
 
@@ -248,6 +250,8 @@ def main():
     src = Path(a.source).read_text(encoding="utf-8")
     parts = {}
     for key, marker in PARTS.items():
+        if isinstance(marker, tuple):   # (the first form the source has)
+            marker = next((m for m in marker if m in src), marker[0])
         if marker not in src:
             check(key in OPTIONAL, "host/nn_os_sync.c has no '%s'" % marker)
             parts[key] = ""

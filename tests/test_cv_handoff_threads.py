@@ -35,11 +35,14 @@ With HOS_NO_HANDOFF=1 there are no reservations, and B gets the mutex first in a
 - Semaphore: a release made while a 60 s TimedAcquireSemaphore sleeps wakes it (not its timeout); a
   TimedAcquireLightSemaphore of 30 ms with no release times out after 30 ms; TryAcquireLightSemaphore takes a count only
   when there is one; four threads timed-acquire 2,000 counts released one at a time, all taken, none left.
+- bury_locked (its own fixture, the real struct and code over a fake clock): an object dead 30 s with a condition
+  variable waiter still in is not made a spare (its lock and condition variable made again under the waiter); it is
+  looked at again, and made a spare once the waiter is out.
 Broken variants must fail, each at its own check: reservations any waiter takes (anonymous, as before the per-waiter
 rule), a Signal that moves the generation before it reserves, a Signal that wakes after letting cv->lk go, a life not
 counted when the object is made again, a waiter from an earlier life held to its old generation, counted out of the new
-counts, or (Wait, TimedWait) sleeping on at a wake, a TimedWait not passing its life, and a release that does not wake
-the timed acquire.
+counts, or (Wait, TimedWait) sleeping on at a wake, a TimedWait not passing its life, a release that does not wake
+the timed acquire, and bury_locked without its guard.
 
 python -I -B tests/test_cv_handoff_threads.py [--cc gcc]
 """
@@ -77,7 +80,7 @@ FUNCS = ["static int handoff_on(void) {", "static int cv_signal_always(void) {",
          "static int sema_acquire_for(Obj *s, int64_t ns) {"]
 # (obj_lookup's branch for an address made again, run by the fixture as remake_tomb(o, kind))
 TOMB = "if (!o && (o = find_dead_locked(key))) {"
-LIFE = "__atomic_store_n(&o->life, o->life + 1, __ATOMIC_RELAXED);"
+LIFE = "__atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);"
 
 
 def check(cond, what):
@@ -630,6 +633,42 @@ int main(int argc, char **argv) {
 '''
 
 
+# bury_locked (an object dead 30 s becomes a spare, its lock and condition variable made again): not while a condition
+# variable waiter is still in it; it is looked at again later. The real struct and globals, a fake clock
+BURY_FIXTURE = r"""#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "longshot_env.h"
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+typedef struct { int x; } SRWLOCK;
+typedef struct { int x; } CONDITION_VARIABLE;
+typedef struct HosThread HosThread;
+@STRUCT@
+@GRAVES@
+static Obj *spares;
+static int64_t now_ns = 1000000000;
+static int64_t hos_now_ns(void) { return now_ns; }
+@BURY@
+static int spare(Obj *o) { for (Obj *s = spares; s; s = s->spare) if (s == o) return 1; return 0; }
+int main(void) {
+    static Obj a, b, c, d;
+    a.cv_waiting = 1;   /* (a waiter still in: a misuse) */
+    bury_locked(&a);
+    now_ns += 31000000000ll;
+    bury_locked(&b);    /* (a's 30 s are over) */
+    CHECK(!spare(&a));
+    now_ns += 31000000000ll;
+    bury_locked(&c);    /* (b's are over; a, looked at again, still has its waiter) */
+    CHECK(spare(&b) && !spare(&a));
+    a.cv_waiting = 0;   /* (the waiter out) */
+    now_ns += 31000000000ll;
+    bury_locked(&d);
+    CHECK(spare(&a) && spare(&c));
+    return 0;
+}
+"""
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
@@ -662,6 +701,25 @@ def main():
         return subprocess.run([str(exe), str(handoff)], env=e, capture_output=True, text=True, timeout=300)
 
     with tempfile.TemporaryDirectory(prefix="cv-handoff-") as tmp:
+        bury = {"@STRUCT@": struct, "@GRAVES@": between(src, "static Obj **graves;", "/* Objects are not given back"),
+                "@BURY@": block(src, "static void bury_locked(Obj *o) {")}
+        guard = "        if (__atomic_load_n(&d->cv_waiting, __ATOMIC_SEQ_CST)) {"
+        check(guard in bury["@BURY@"], "bury_locked no longer leaves an object with a condition variable waiter in ('%s')" % guard.strip())
+        for name, body in (("bury", bury["@BURY@"]), ("bury-no-guard", bury["@BURY@"].replace(guard, "        if (0) {"))):
+            text = BURY_FIXTURE
+            for key, part in dict(bury, **{"@BURY@": body}).items():
+                text = text.replace(key, part)
+            c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
+            c.write_text(text, encoding="utf-8")
+            subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I",
+                            str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)], check=True)
+            r = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60)
+            if name == "bury":
+                check(r.returncode == 0, "bury_locked: not as expected\n%s" % r.stderr)
+            else:
+                check(r.returncode != 0 and "!spare(&a)" in r.stderr,
+                      "a bury_locked making a spare of an object with a condition variable waiter in passes\n%s" % r.stderr)
+
         exe = build(tmp, "fixture")
         for no_handoff, handoff in ((None, 1), ("1", 0), ("0", 1)):
             r = run(exe, no_handoff, handoff)

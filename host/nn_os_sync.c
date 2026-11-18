@@ -112,6 +112,14 @@ static void bury_locked(Obj *o) {
         Obj *d = graves[grave_head];
         grave_head = (grave_head + 1) % grave_cap;
         grave_count--;
+        if (__atomic_load_n(&d->cv_waiting, __ATOMIC_SEQ_CST)) {
+            /* (a condition variable waiter still in, a misuse: its lock and condition variable are not made again under
+               it; looked at again in 30 s) */
+            graves[(grave_head + grave_count) % grave_cap] = d;
+            grave_times[(grave_head + grave_count) % grave_cap] = now;
+            grave_count++;
+            continue;
+        }
         if (!d->kind && !d->mw && !d->nlinks) {
             free(d->q);
             free(d->links);
@@ -253,15 +261,17 @@ static Obj *obj_lookup(uint64_t key, int kind) {
            lock and condition variable stay as they are: nothing holds them now) */
         free(o->q);
         free(o->links);
+        /* (the life first: a condition variable's waiter that comes in after the clear is of the new life, and counted
+           in it; one that came in before it is of the old one, its count cleared. Writers hold table_lock) */
+        __atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);
         memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
-        __atomic_store_n(&o->life, o->life + 1, __ATOMIC_RELAXED);   /* (writers hold table_lock) */
         __atomic_store_n(&o->kind, kind, __ATOMIC_RELEASE);
     }
     if (!o) {
         if ((o = spares)) {   /* (its old address's caches see the new key: see spares) */
             spares = o->spare;
+            __atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);   /* (as above) */
             memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
-            __atomic_store_n(&o->life, o->life + 1, __ATOMIC_RELAXED);   /* (writers hold table_lock) */
             __atomic_store_n(&o->kind, 0, __ATOMIC_RELAXED);
         } else {
             o = (Obj *)calloc(1, sizeof *o);

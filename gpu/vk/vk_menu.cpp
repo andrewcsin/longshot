@@ -3131,11 +3131,13 @@ static_assert(sizeof opts.fps_dev_show / sizeof *opts.fps_dev_show == fps_stats:
 /// input and output, as last drawn: vk_temporal.cpp temporal_render_size), then what scales it up and what anti-aliases it,
 /// both from the Upscaler row as it runs (upscaler()): the game's own network does both; DLSS, FSR and XeSS scale with their
 /// Render resolution mode and anti-alias; DLAA, FSR 4's and XeSS's Native AA (and FSR 3.1 at 100%) only anti-alias, at full
-/// size; Off stretches with no anti-aliasing. "-" for the size outside play (menus, movies, loading)
+/// size; Off stretches with no anti-aliasing. An engine on the frame chain that has not drawn lately (it failed or refused: the
+/// game's network drew instead) is said as not running. "-" for the size outside play (menus, movies, loading)
 static void fps_render_lines(std::string out[2]) {
     uint32_t rw = 0, rh = 0, ow = 0, oh = 0;
     char b[96];
-    if (temporal_render_size(&rw, &rh, &ow, &oh) && ow && oh) {
+    const bool in_play = temporal_render_size(&rw, &rh, &ow, &oh) && ow && oh;
+    if (in_play) {
         const int share = (int)std::lround(100.0 * rw / ow);
         if (rw == ow && rh == oh) snprintf(b, sizeof b, "Render %ux%u (native)", rw, rh);
         else snprintf(b, sizeof b, "Render %ux%u (%d%%) to %ux%u", rw, rh, share, ow, oh);
@@ -3148,7 +3150,10 @@ static void fps_render_lines(std::string out[2]) {
     const int up = std::clamp(upscaler(), 0, ur::kUpscalers - 1);
     const bool fsr3_native = up == ur::FSR3 && ur::percent(opts.resolution) == 100;
     std::string scale, aa;
-    if (up == ur::GAME) {
+    const bool on_chain = up != ur::GAME && up != ur::OFF && (up != ur::FSR3 || fsr3_on_chain());
+    if (in_play && on_chain && !temporal_engine_drew()) {
+        scale = aa = std::string("the game's network (") + name[up] + " not running)";
+    } else if (up == ur::GAME) {
         scale = "the game's network", aa = "the game's network";
     } else if (up == ur::OFF) {
         scale = "Off (stretched)", aa = "none";

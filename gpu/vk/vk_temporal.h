@@ -122,6 +122,9 @@ bool temporal_scene_now();
 /// (longshot) The gameplay upscale's input (the 3D's size) and output (the picture's), as last drawn by whatever draws it: the
 /// FPS counter's render line. False when none was in the last 30 frames (menus, movies, loading screens). Without the lock
 bool temporal_render_size(uint32_t* rw, uint32_t* rh, uint32_t* ow, uint32_t* oh);
+/// (longshot) Whether the chain's engine (temporal_mode: DLSS, FSR 4, XeSS, FSR 3.1 on the chain) drew the picture in the last 30
+/// frames: where it failed or refused, the game's network drew it. Without the lock
+bool temporal_engine_drew();
 void temporal_reset_failure();
 
 /// For the renderer's status line (vk_replay.cpp status_tick): while an engine draws, its details since the last call into b

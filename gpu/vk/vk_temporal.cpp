@@ -1004,6 +1004,12 @@ bool temporal_render_size(uint32_t* rw, uint32_t* rh, uint32_t* ow, uint32_t* oh
     return true;
 }
 
+bool temporal_engine_drew() {
+    const State& s = st();
+    const uint64_t last = s.last_frame.load(std::memory_order_relaxed);
+    return temporal_mode() != ur::GAME && last && texture_frame_no() - last <= 30;
+}
+
 bool temporal_scene_size(uint32_t width, uint32_t height) {
     const State& s = st();
     return dlss_checks::scene_size_fits(width, height, s.out_w.load(std::memory_order_relaxed),

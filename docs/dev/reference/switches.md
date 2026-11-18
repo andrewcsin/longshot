@@ -263,6 +263,7 @@ The memory budget and its `vk: budget:` lines are in [architecture](architecture
 | `HOS_CORES=<1..8>` | The cores the game sees (6) |
 | `HOS_RESERVE_CORE=0/1` | Keep a core for the replay (one is kept with 8 or more logical processors, but none on Windows CPUs whose L3 caches differ, unless `=1`) |
 | `HOS_AB=<switch>=<value>[,<s>[,<warm-up s>]]` | Alternate a switch within one run for an A/B ([developing](../developing.md#an-ab-within-one-run)) |
+| `HOS_BG_THROTTLE=<run us>:<sleep us>` | OoT's OptimizeChangeBank thread (guest priority 27, the lowest), which otherwise runs without end, gives its virtual core up and sleeps `<sleep>` (whole milliseconds) after each `<run>` of running, at its next checkpoint (an nn::os call or SVC): `300:3000` by default (unset or `1`), from Hookshot, where it took the thread from 35-44% of a logical processor at the Market to about 9%; `0` lets it run whenever it gets a core. The log's `threads: OptimizeChangeBanc runs ... (HOS_BG_THROTTLE)` line says what was chosen |
 
 ### Movies
 

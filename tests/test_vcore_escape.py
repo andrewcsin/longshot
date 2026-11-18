@@ -78,6 +78,7 @@ static BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK lk, DWORD
     return 1;
 }
 static void WakeConditionVariable(PCONDITION_VARIABLE cv) { (void)cv; }
+static void Sleep(DWORD ms) { (void)ms; }   /* (HOS_BG_THROTTLE's sleep: tests/test_bg_throttle.py) */
 static unsigned locks;
 static void AcquireSRWLockExclusive(PSRWLOCK l) { (void)l; ++locks; }
 static void ReleaseSRWLockExclusive(PSRWLOCK l) { (void)l; }

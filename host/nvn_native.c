@@ -757,33 +757,7 @@ NV(nvnTextureInitialize) {
     nvn_tex_layout(&o->d, &o->L);
     o->gpu = b->pool ? POOL(b->pool)->gpu + (uint64_t)b->off : 0;
     if (b->pkg_data) {   /* packaged data: copied into the storage (a CPU write the dirty tracking sees) */
-        /* (longshot) only where the storage does not hold those bytes already. OoT's texture manager finalizes a texture
-           and initializes it again over the same storage with the same packaged data (its job f_807982f0, behind its
-           aglTextureDataMgr::Compaction thread): the whole of it was copied and marked written each time, the submit's capture
-           took every page, and the renderer uploaded the texture again whole with not a byte changed: ~16 textures of 4-13 MB
-           every ~40 frames from a random moment of a visit to Castle Town's market on. Equal bytes are neither written nor
-           marked. HOS_PKG_SAME=0: copied and marked always, as before */
-        static int same_on = -1;
-        if (same_on < 0) same_on = !(getenv("HOS_PKG_SAME") && getenv("HOS_PKG_SAME")[0] == '0');
-        const uint8_t *src = (const uint8_t *)gw(b->pkg_data, o->L.size);
-        uint64_t gpu = o->gpu, left = o->L.size, kept = 0;
-        if (!gpu) die("packaged texture data without storage");
-        while (left) {
-            const uint64_t k = nvn_gpu_contiguous(gpu, left);
-            uint8_t *d = k ? nvn_gpu_host(gpu) : NULL;
-            if (!d) die("packaged texture data without storage");
-            if (same_on && !memcmp(d, src, (size_t)k)) kept += k;
-            else memcpy(d, src, (size_t)k), HOS_WRITTEN(d, (size_t)k);
-            src += k, gpu += k, left -= k;
-        }
-        if (kept) {
-            static int64_t st_n, st_kb;
-            const int64_t n = __atomic_add_fetch(&st_n, 1, __ATOMIC_RELAXED), kb = __atomic_add_fetch(&st_kb, (int64_t)(kept >> 10), __ATOMIC_RELAXED);
-            if (n <= 12 || n % 200 == 0)
-                hos_log("nvn: a texture initialized over storage that holds its packaged data already: %ux%u format %#x, %llu of %llu KB "
-                        "not written again (%lld such textures so far, %lld MB)", b->d.width, b->d.height, b->d.format,
-                        (unsigned long long)(kept >> 10), (unsigned long long)(o->L.size >> 10), (long long)n, (long long)(kb >> 10));
-        }
+        if (!o->gpu || !nvn_gpu_write(o->gpu, gw(b->pkg_data, o->L.size), o->L.size)) die("packaged texture data without storage");
     }
     o->serial = new_serial();
     live_put(o);

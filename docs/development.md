@@ -56,7 +56,7 @@ Run everything with `python -I` from this folder.
 | `python -I nx2/test_insn.py [--per 6 --states 12]` | every instruction form the game uses, Unicorn vs lifted C |
 | `python -I nx2/test_leaf.py [--count 3000 --states 4] [--calls]` | random whole functions (or call trees), Unicorn vs recompiled native code on the real image |
 | `python -I nx2/lift.py --standalone --write` then `python -I nx2/build.py --standalone --jobs 4` | the standalone game: `work/sa/build/longshot.exe` + `longshot_vk.dll` |
-| `powershell -File scripts/run-vk.ps1 [-Window] [-Seconds 120] [-Name x]` | a muted test run on Vulkan, with screenshots in `work/runs/<name>/shots` |
+| `mise run run-win [-Seconds 120] [-Name x]` | Windows: a muted windowed Vulkan test, with screenshots in `work/runs/<name>/shots`; the launcher asks the game to close, waits 10 s, then uses a reported forced stop only if needed |
 | `python -I scripts/memtour.py <game folder> --save <save folder> [--dests 13,1,2 \| all] [--dwell 40]` | a memory tour (Linux): the game folder started headless through the control bridge, the save loaded, a teleport through areas with a walk in each, and the game's resident + swapped memory, `MemAvailable` and swap sampled every 2 s: `mem.csv`, `marks.csv` and `summary.md` (peaks and each area's numbers) in a new folder. For "the game outgrows my RAM" reports, and for A/B runs of a change that should move it ([control.md](control.md)) |
 | `python -I scripts/profile_report.py <profile folder>` | the [profiling mode](#the-profiling-mode)'s folder (`HOS_PROFILE=1`) read into `report.md` (frame times, what limits the frame, the hottest code by thread, each stutter's causes), `trace.json.gz` for Perfetto (each thread's stack over time, frames, waits, counters) and `speedscope.json` (flame graphs) |
 | `python -I scripts/prof.py <stacks file>` | a profile sampled with `HOS_PROFILE_EVERY=<seconds>` + `HOS_SAMPLE=<thread>` + `HOS_SAMPLE_FILE=<stacks file>` (the sampler runs only with `HOS_PROFILE_EVERY` set), named from the linker maps |
@@ -209,8 +209,10 @@ included, has every player translate every program again at their next start, so
 elsewhere. The build reads its own from the
 environment. The README has the ones players are asked to try (`RX_VK_ASTC_RGBA8`, `RX_VK_LOW_SPEC`,
 `RX_VK_MOVIE_UPSCALE`, `RX_VK_SKIP_CODE`, `HOS_OOT_CHEATS`). A change that should be possible to A/B, turn off or roll
-back gets a switch, and the switch ships at its recommended value: on by default when that is the recommendation and it
-was measured, off when it is only for testing; never off just because it is new ([CONTRIBUTING.md](../CONTRIBUTING.md#code-and-data-conventions)).
+back gets a switch, and the switch ships at its recommended value: on by default when the change is meant for players,
+off only when it is for testing; never off just because it is new or not yet measured. The branch has that value from its
+first push, WIP or not, so every run tests what would merge; the measurements decide when it leaves WIP, not when it
+turns on ([CONTRIBUTING.md](../CONTRIBUTING.md#code-and-data-conventions)).
 A pull request that adds or changes one lists it in its description's *Flags and settings* (its value before and after,
 and the recommendation) and documents it here. There are several hundred more, most of them one-off
 experiments: `grep -rnE '(getenv|env_on)\("' host gpu/vk` lists them, and the comment where each is read says what it
@@ -1124,7 +1126,7 @@ The rules worth knowing (the script's notes have all of them):
   stores are `dev_packs.py`'s (`%LOCALAPPDATA%\Longshot\objects` and `lifts`), the settings file is
   `%APPDATA%\Longshot\dev_build.json` (beside `job_queue.json`) and a checkout's own files go in its `build-windows\`. The
   build tools are tools.lock's `windows-x64` lines, installed by `scripts/tools.py install` and set as the Windows builder
-  has them (its `llvm-mingw` as `LONGSHOT_MINGW`, `EMSDK`, `RX_CPM`); its Python, which has the build's packages, runs the
+  has them (its `llvm-mingw` as `LONGSHOT_MINGW`, and `RX_CPM`); its Python, which has the build's packages, runs the
   build, and the tree a build reads gets the builder's prebuilt `SDL2.dll` and `SDL3.dll` in `third_party\sdl2` (git
   ignores them). `env` prints PowerShell's `$env:` lines; `vk` builds `longshot_vk.dll` and checks it exports `mkwvk_init`
   (an undefined symbol already fails the link there). The game's files are found in `~\Games` and `~\Games\Longshot` (the

@@ -93,7 +93,7 @@ int main(int argc, char **argv) {
     /* the settings */
     DiscordSettings s;
     discord_settings_default(&s);
-    CHECK(!strcmp(s.details, "{area} - {age}") && !s.state[0] && !strcmp(s.title_details, "Longshot"));
+    CHECK(!strcmp(s.details, "{area} - {age}") && !strcmp(s.state, "Longshot {version}") && !strcmp(s.title_details, "Longshot"));
     CHECK(discord_settings_line(&s, "discord_state={age} Link\r\n") && !strcmp(s.state, "{age} Link"));
     CHECK(discord_settings_line(&s, "discord_details=\n") && !s.details[0]);
     CHECK(!discord_settings_line(&s, "discord_app_id=123\n") && !discord_settings_line(&s, "game_frame_rate_cap=2\n"));
@@ -116,6 +116,7 @@ int main(int argc, char **argv) {
     printf("JSON custom %s\n", discord_activity_json(&s, &f, 9, 42, 1700000000, out, sizeof out) ? out : "-");
     discord_settings_line(&s, "discord_image=not a key!");
     discord_settings_line(&s, "discord_details=");
+    discord_settings_line(&s, "discord_state=");   /* (the build's line turned off: left out) */
     printf("JSON bare %s\n", discord_activity_json(&s, &f, 10, 42, 1700000000, out, sizeof out) ? out : "-");
     CHECK(!discord_activity_json(&s, &f, 10, 42, 1700000000, out, 40) && !out[0]);   /* (too small: nothing) */
     return failures ? 1 : 0;
@@ -168,7 +169,7 @@ def main():
                 raise SystemExit(f"the {name} activity is not JSON ({e}): {body}")
     act = {k: v["args"]["activity"] for k, v in js.items()}
     want = {
-        "play": {"details": "Kakariko Village - Adult", "timestamps": {"start": 1700000000},
+        "play": {"details": "Kakariko Village - Adult", "state": "Longshot v3.0.0", "timestamps": {"start": 1700000000},
                  "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0"}},
         "title": {"details": "Longshot", "state": "Longshot v3.0.0", "timestamps": {"start": 1700000000},
                   "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0"}},

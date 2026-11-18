@@ -4,7 +4,7 @@
    "Longshot" and the release, as before. Both are the player's to change in longshot_options.ini (kept as they are by the
    menu's saves):
      discord_details=        the first line in a map             (default: {area} - {age})
-     discord_state=          the second line in a map            (default: none)
+     discord_state=          the second line in a map            (default: Longshot {version})
      discord_title_details=  the first line anywhere else        (default: Longshot)
      discord_title_state=    the second line anywhere else       (default: Longshot {version})
      discord_image=          the large picture: an art asset's key of the Discord application, or an https:// link to a
@@ -19,6 +19,7 @@
 void discord_settings_default(DiscordSettings *s) {
     memset(s, 0, sizeof *s);
     snprintf(s->details, sizeof s->details, "{area} - {age}");
+    snprintf(s->state, sizeof s->state, "Longshot {version}");
     snprintf(s->title_details, sizeof s->title_details, "Longshot");
     snprintf(s->title_state, sizeof s->title_state, "Longshot {version}");
     snprintf(s->image, sizeof s->image, "longshot");

@@ -78,9 +78,13 @@ What CONTRIBUTING.md doesn't spell out, and agents trip on:
 - **A switch has a row.** A new `RX_`, `HOS_` or `LONGSHOT_` name read from the environment needs its row in
   `gpu/vk/switches.def`; a removed one becomes a `GONE(...)` row there (`tests/test_switch_table.py`).
 - **A saved menu row has a key.** A row of the Insert menu that holds a setting is saved under the key `ini_key`'s table
-  in `gpu/vk/vk_menu.cpp` gives its label (its line in `longshot_options.ini`, and its name over the control bridge). A
-  row added needs an entry and its key in `tests/test_menu_ini_keys.py`'s FROZEN; a row renamed keeps its old key under
-  the new label, or players lose that setting.
+  in `gpu/vk/vk_menu.cpp` gives its label, or under a module's row's own `.key` (its line in `longshot_options.ini`, and
+  its name over the control bridge). A row added needs its key in `tests/test_menu_ini_keys.py`'s FROZEN; a row renamed
+  keeps its old key, or players lose that setting.
+- **A new menu row goes in a module.** A feature's rows go in a file of `gpu/vk/menu/` with their own hooks and place
+  (`MENU_MODULE`, `after`/`before`), not into `vk_menu.cpp`'s table and its checks by row (a value row; a button or a
+  page stays in the table until the menu draws a module's): the development guide's
+  [A row of the Insert menu](docs/development.md#a-row-of-the-insert-menu).
 - **Generated files are generated.** The SPIR-V headers in `gpu/vk/shaders/` (`*_spv.h`) are compiled from the shader
   beside them, and name its SHA-256: regenerate them with glslang (the shaders' tests show the command) rather than
   editing them.

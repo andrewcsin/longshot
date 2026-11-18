@@ -58,7 +58,7 @@
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "upscaler_rows.h"
-#include "menu_model.h"   // (#1633: the rows modules describe, and the order of every row)
+#include "menu_module.h"   // (#1633: the model, the rows modules describe and the order of every row)
 #include "auto_settings.h"
 #include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
@@ -167,7 +167,6 @@ const char* tx_compact_menu_key(int v) {
     static const char* const names[] = {"Right Shift", "Right Ctrl"};
     return names[std::clamp(v, 0, 1)];
 }
-const char* tx_hdr(int v) { return v == 1 ? "Expanded" : v == 2 ? "Native (the game's)" : "Off"; }
 /// HDR: on, when the swapchain stayed SDR, why (dev.hdr_sdr_why, vk_main.cpp create_swapchain). Variants: each reason
 const char* hn_hdr(int v, int variant) {
     static const char* const t[] = {
@@ -180,12 +179,6 @@ const char* hn_hdr(int v, int variant) {
     static_assert(sizeof t / sizeof *t == hdr_sdr_count - 1, "hn_hdr: a line for each HdrSdrWhy but hdr_sdr_none");
     if (variant >= 0) return variant < reasons ? t[variant] : nullptr;
     return v && dev.hdr_sdr_why != hdr_sdr_none ? t[std::clamp((int)dev.hdr_sdr_why, 1, reasons) - 1] : nullptr;
-}
-const char* tx_tonemap(int v) { return v == 1 ? "PsychoV35" : "Vanilla"; }
-const char* tx_nits(int v) {
-    static char b[24];
-    snprintf(b, sizeof b, "%d nits", v);
-    return b;
 }
 const char* tx_fps_cap(int v) {
     if (v == -1) return "30";
@@ -1712,24 +1705,7 @@ Row rows[] = {
     {TAB_GRAPHICS, "HUD layout", &opts.hud_layout, 0, 1, 1, tx_hud_layout,
      "On a screen that is not 16:9: where the hearts, buttons and minimap sit. Ultrawide menus places the menus; this, the "
      "HUD in play. At 16:9 both are the same. Changes at once.", hn_hud_layout, false, true},
-    {TAB_GRAPHICS, "HDR", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
-    {TAB_GRAPHICS, "HDR", &opts.hdr, 0, 2, 1, tx_hdr,
-     "HDR10 out on an HDR display (Windows: Use HDR on in the display settings). Expanded: the game's SDR picture, its white at "
-     "the paper white and its highlights up to the peak. Native: the game's own HDR, told the display's peak and paper white.",
-     hn_hdr, false, true},
-    {TAB_GRAPHICS, "HDR paper white", &opts.hdr_white, 80, 400, 10, tx_nits,
-     "How bright the picture's white is with HDR on. Around 200 for a normal room; higher in a bright one.", nullptr, false, true},
-    {TAB_GRAPHICS, "HDR peak brightness", &opts.hdr_peak, 400, 4000, 100, tx_nits,
-     "The brightest highlights with HDR on: set it to your display's peak brightness.", nullptr, false, true},
-    {TAB_GRAPHICS, "HDR contrast", &opts.hdr_contrast, 50, 200, 5, tx_percent,
-     "The HDR picture's contrast around mid grey, as the RenoDX HDR mods grade it: above 100% deeper shadows and brighter "
-     "highlights, which ease into the peak brightness; below it flatter. With Native the game's own HDR picture is graded too, "
-     "under the peak brightness the game is told.",
-     nullptr, false, true},
-    {TAB_GRAPHICS, "HDR tone mapper", &opts.hdr_tonemap, 0, 1, 1, tx_tonemap,
-     "With Native, how the game's scene meets the peak brightness. Vanilla: the game's own curve. PsychoV35: RenoDX's "
-     "tone mapper, the same mid grey with highlights that roll off into the peak and keep their colour.",
-     nullptr, false, true},
+    // (the HDR section: gpu/vk/menu/hdr.cpp, after Screen)
     {TAB_GRAPHICS, "Detail", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "Anisotropic filtering", &opts.anisotropy, 0, 4, 1, tx_anisotropy,
      "Keeps textures sharp on surfaces seen at a slant, such as the ground ahead: higher is sharper in the distance, for a "
@@ -2029,8 +2005,15 @@ std::unordered_map<std::string, int>& core_headings() {   // (a heading row's se
     static std::unordered_map<std::string, int> m;
     return m;
 }
-/// A core row's key in the model: its ini key for a row with a value, "@" and its name for the rest (a heading's section)
+/// The core's sections, by their heading: the ids modules place theirs by (menu_module.h names them)
+const char* const kCoreSections[][2] = {{"Resolution and upscaling", "resolution"}, {"Frame generation and latency", "framegen"},
+                                        {"Screen", "screen"},         {"Detail", "detail"},
+                                        {"GPU and memory", "gpu"},    {"Developer", "developer"}};
+/// A core row's key in the model: its ini key for a row with a value, a heading's section id, "@" and its name for the rest
 const char* core_key(const Row& r) {
+    if (r.heading)
+        for (const auto& s : kCoreSections)
+            if (!strcmp(r.name, s[0])) return s[1];
     static std::deque<std::string> keys;   // (a deque: the keys handed out stay where they are)
     keys.push_back(r.value ? std::string(ini_key(r)) : "@" + std::string(r.name));
     return keys.back().c_str();
@@ -2487,8 +2470,6 @@ bool row_shown(int i) {
            (v != &opts.dlss || ur::upscaler_shown(upscalers_available())) &&
            (v != &opts.dlss_model || ur::model_shown(dlss_why() == DLSS_OK)) &&
            (v != &opts.dlss_pre_bloom || ur::pre_bloom_shown(dlss_why() == DLSS_OK, upscaler())) &&
-           ((v != &opts.hdr_white && v != &opts.hdr_peak && v != &opts.hdr_contrast) || opts.hdr != 0) &&
-           (v != &opts.hdr_tonemap || opts.hdr == 2) &&
            // (longshot) who makes the frames only with Frame generation on; the CRT raster only with a CRT filter
            (v != &opts.framegen_by || opts.framegen != 0) && (v != &opts.crt_lines || opts.crt_filter != 0) &&
            // (#1633) a module's row: its own shown()
@@ -2606,11 +2587,6 @@ const char* ini_key(const Row& r) {
         {"CRT lines", "crt_lines"},
         {"Ultrawide menus", "ultrawide_menus"},
         {"HUD layout", "hud_layout"},
-        {"HDR", "hdr"},
-        {"HDR paper white", "hdr_paper_white"},
-        {"HDR peak brightness", "hdr_peak_brightness"},
-        {"HDR contrast", "hdr_contrast"},
-        {"HDR tone mapper", "hdr_tone_mapper"},
         {"Anisotropic filtering", "anisotropic_filtering"},
         {"Shadow resolution", "shadow_resolution"},
         {"GPU device", "gpu_device"},
@@ -5906,6 +5882,9 @@ void draw_startup(ui::Ctx& c) {
 }
 
 } // namespace
+
+// (#1633) The HDR module's hint (menu/hdr.cpp): why HDR on stays SDR, which the device knows
+const char* hdr_sdr_hint(int v, int variant) { return hn_hdr(v, variant); }
 
 void startup_fade_to(float f) { startup_fade.store(f, std::memory_order_relaxed); }
 

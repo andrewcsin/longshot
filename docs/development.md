@@ -1550,8 +1550,10 @@ The Fullscreen monitor row saves `fullscreen_monitor_id` (an opaque destination 
 Auto (current monitor). The transient menu ordinal is not saved. Windows identities are monitor interface
 paths; Linux identities use unique SDL backend-qualified display names. Choose through the menu rather
 than editing these keys; unavailable choices fall back temporarily without discarding the saved identity.
-Only `compile_shaders=`, the build's choice, stays in the game folder's file, where `make_game.py` writes it. The file holds the Insert menu's rows as `<key>=<number>`: the row's name in lower
-case with `_` for spaces (`frame_generation=2`, `invert_camera_x=1`), except Output resolution, which is `output_res`.
+Only `compile_shaders=`, the build's choice, stays in the game folder's file, where `make_game.py` writes it. The file holds the Insert menu's rows as `<key>=<number>`: each row's key
+written down (`frame_generation=2`, `invert_camera_x=1`, `output_res`), in `ini_key`'s table in `gpu/vk/vk_menu.cpp` by the
+row's label, or a module's row's own `.key` ([A row of the Insert menu](#a-row-of-the-insert-menu));
+`tests/test_menu_ini_keys.py` keeps the keys players' files hold.
 `gpu/vk/vk_menu.cpp` writes the whole file at every change (`save`), with `options_version=5`,
 `microphone_device=<name>` when a microphone is chosen by name, and the controls (`pad_<button>`, `key_<button>` and `toggle_<button>`:
 the README's [Controls](../README.md#controls)). The microphone list retains up to 64 recording endpoints, shared by physical
@@ -1708,6 +1710,43 @@ See [control.md](control.md) for the fields, sampling, bounds and examples.
 agent sets it when it runs the game as its low-rights user. Only a local user account's SID is taken (`S-1-5-21-...`, a
 RID of 1000 or more); a group such as Everyone or Users is refused and logged. Unset, the pipe is the game's user's
 alone. Set it in the environment: `longshot_env.txt` leaves it out. See [control.md](control.md#security).
+
+### A row of the Insert menu
+
+The menu's rows are moving out of `gpu/vk/vk_menu.cpp` into feature modules ([#1633](https://git.magicbean.dev/MagicBeanDev/Longshot/issues/1633)):
+one feature's rows in a file of `gpu/vk/menu/` (built with the renderer), described once with the hooks that are theirs, and
+placed by the module itself. `gpu/vk/menu_model.h` is the model (no ImGui or Vulkan in it); `gpu/vk/menu_module.h` is what a
+module includes. `gpu/vk/menu/hdr.cpp` is the first:
+
+```cpp
+MENU_MODULE(hdr) {
+    menu::tab("graphics")
+        .heading("hdr", "HDR", menu::after("screen"))   // (a section of its own, after the core's Screen)
+        .row({.key = "hdr", .label = "HDR", .help = "...", .value = &opts.hdr, .lo = 0, .hi = 2, .preset_exempt = true,
+              .text = [](int v) { return std::string(tx_hdr(v)); }})
+        .row({.key = "hdr_tone_mapper", .label = "HDR tone mapper", .help = "...", .value = &opts.hdr_tonemap,
+              .choices = {"Vanilla", "PsychoV35"}, .preset_exempt = true, .shown = [] { return opts.hdr == 2; }});
+}
+```
+
+- **Its key is its line** in `longshot_options.ini` and its name over the control bridge: a row moved from `vk_menu.cpp`
+  keeps the key it had (FROZEN in `tests/test_menu_ini_keys.py`), and a new row's key goes there on purpose.
+- **Its texts are the translations' keys**: a moved row keeps its label, help and choices to the character, and a value's
+  text keeps its printf format (`"%d nits"`), which the translations match.
+- **Where it goes**: `after(key)` or `before(key)` puts it beside a row (into that row's section), `first()`, `last()`,
+  `order(n)` and `at(n)` among its section's; a section is placed among the tab's the same way. The core's tabs are
+  `graphics`, `audio`, `gameplay`, `controls`, `nfc`, `debug` (pages `motion`, `fps_details`, `controls_page`), its sections
+  `resolution`, `framegen`, `screen`, `detail`, `gpu`, `developer`, and a core row is anchored by its ini key. With no
+  wishes, a module's rows follow the section's own. The order is worked out once, the same whatever order the modules
+  register in.
+- **What the menu draws yet**: Choice, Toggle and Slider rows and headings; a button, page, line or custom item is left
+  out and logged until the menu draws them.
+- **Its hooks** replace the checks by row elsewhere: `shown` (instead of a line in `row_shown`), `locked`, `step_fn`,
+  `on_change`, `stops_at_ends`, `restart`, `preset_exempt` (a row a preset doesn't set: the window, the controls, HDR).
+
+The checks: `tests/test_menu_modules.py` builds every module over the core's tabs, sections and rows (no game) and fails on
+a missing anchor, a cycle or a doubled key; `test_menu_sections.py` and `test_readme_menu_rows.py` read the menu as built,
+so README.md's option table follows the built order.
 
 ### CRT output stage
 

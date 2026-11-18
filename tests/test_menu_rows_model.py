@@ -91,7 +91,7 @@ MODULE = r'''
 static int white = 0, peak = 400, extra = 0;
 static bool hdr_on() { return vx[3] != 0; }
 MENU_MODULE(hdr_test) {
-    menu::tab("graphics").section("@Screen")
+    menu::tab("graphics").section("screen")
         .row({.key = "hdr_white", .label = "HDR paper white", .help = "How bright white is.", .kind = menu::Kind::Toggle,
               .value = &white, .shown = [] { return hdr_on(); },
               .hint = [](int v, int variant) { return variant <= 0 && v ? "Brighter" : nullptr; }}, menu::after("hdr"))

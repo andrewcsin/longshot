@@ -5,7 +5,8 @@ A key was made from the row's label, so renaming a row moved its setting to a ne
 control bridge script asking for the old name got nothing). Now ini_key looks the label up in its table. This check fails when
 a saved row has no entry (a row added, or renamed without its entry following), when an entry names a label no row has, when two
 rows share a key, when one of FROZEN's keys is gone or changed, when a key is new (add it to FROZEN on purpose), and when one of
-ini_key's own cases by value gives another key than the table. No game, no compiler.
+ini_key's own cases by value gives another key than the table. A row a module describes (gpu/vk/menu/*.cpp, #1633) gives
+its key itself, .key: those count with the table's. No game, no compiler.
 
     python -I -B tests/test_menu_ini_keys.py
 """
@@ -125,6 +126,15 @@ def fail(message):
     sys.exit(1)
 
 
+def module_keys():
+    """The keys of the saved rows modules describe: each .key = "..." whose row has a .value"""
+    out = []
+    for path in sorted((ROOT / "gpu" / "vk" / "menu").glob("*.cpp")):
+        parts = path.read_text(encoding="utf-8").split('.key = "')[1:]
+        out += [part[:part.index('"')] for part in parts if ".value = " in part.split('.key = "')[0]]
+    return out
+
+
 def main():
     src = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
     start = src.index("Row rows[] = {")
@@ -145,7 +155,7 @@ def main():
     stale = [label for label in table_labels if label not in labels]
     if stale:
         fail("ini_key's table names labels no row has: %s" % stale)
-    keys = [key for _, key in entries]
+    keys = [key for _, key in entries] + module_keys()
     doubled = sorted({key for key in keys if keys.count(key) > 1})
     if doubled:
         fail("two rows share a key: %s" % doubled)

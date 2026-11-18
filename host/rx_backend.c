@@ -104,8 +104,11 @@ static inline int marks_clear_256(const uint8_t *m) {
    plain read of bytes the writers store atomically): arm64's ld1 of .16b elements is sixteen single-copy atomic byte
    reads, and x86's movdqu and vmovdqu read each byte whole; the writers' granule. Like the word loads they order nothing:
    they only choose the pages the walk reads again and clears with the same relaxed load and acquire exchange, so the
-   pages found, their order, the marks cleared and what a found page's exchange makes visible are the word walk's. The asm
-   is GCC's and clang's: another compiler, or another CPU, builds the word walk alone) */
+   pages found, their order, the marks cleared and what a found page's exchange makes visible are the word walk's, and so
+   is what a pass does with a mark a producer publishes while it runs: a page after one just taken is decided by a read
+   made after that take (a window's mask is used on only while its next set mark is the next page, else the marks are read
+   again from the page after the take), so it is taken in this pass if its mark is set by then and left set for the next
+   pass if not. The asm is GCC's and clang's: another compiler, or another CPU, builds the word walk alone) */
 #ifndef HOS_MARKS_VECTOR
 #if (defined(__x86_64__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__))
 #define HOS_MARKS_VECTOR 1
@@ -282,6 +285,12 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
                 out[n++] = (uint32_t)p;
             }
             p++;
+#if HOS_MARKS_VECTOR
+            /* (the reads that decide the pages after one taken come after it, as the word walk's do: the window's mask is
+               kept only while the next mark it read set is the next page; before a gap the marks are read again from here, so
+               a mark published while this page was taken, in the gap, is taken in this pass) */
+            if (vector && set && at + (uint64_t)__builtin_ctzll(set) != p) set = marks_from(p, p1), at = p;
+#endif
         }
     }
     *pages = out;

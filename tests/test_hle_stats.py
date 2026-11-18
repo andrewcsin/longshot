@@ -120,6 +120,10 @@ typedef struct { uint64_t x[31]; } Ctx;
 typedef void (*A64Fn)(Ctx *c);
 void hos_setjmp_return(Ctx *c, uint64_t target) { (void)c; (void)target; }
 int hos_trace;
+int hos_sleep_census;   /* (HOS_SLEEP_LOG's census, host/hos_thread.c: here it counts the HLE calls it is told of) */
+static int census_told;
+void hos_census_hle(const char *name) { (void)name; census_told++; }
+void hos_census_svc(unsigned imm) { (void)imm; }
 HLE_MACRO
 HOSTCALL
 uint64_t hos_hostcall(const char *name, HostFn fn, void *user);
@@ -171,6 +175,25 @@ static int concurrent() {
 }
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "concurrent")) return concurrent();
+    if (argc > 1 && !strcmp(argv[1], "census")) {   /* (HOS_SLEEP_LOG alone: the macro takes the counted arm, the census is told, nothing is counted) */
+        hos_sleep_census = hos_hle_tap = 1;
+        Ctx c = {{0}};
+        for (int i = 0; i < 30; i++) imp__ZN2nn2os9LockMutexEPNS0_9MutexTypeE(&c);
+        for (int i = 0; i < 60; i++) imp_OVERLOAD_A(&c);
+        if (c.x[0] != 30 + 60 * 8) { puts("FAIL: an HLE function's body did not run once a call"); return 1; }
+        if (census_told != 90) { printf("FAIL: the census was told of %d calls, not 90\n", census_told); return 1; }
+        if (__atomic_load_n(&hos_hle_list, __ATOMIC_ACQUIRE) || hos_hle_stats) { puts("FAIL: the census alone counted HLE calls"); return 1; }
+        puts("census ok");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "failcensus")) {   /* (the counters cannot start with the census on: the macro keeps its counted arm for the census) */
+        hos_sleep_census = hos_hle_tap = 1;
+        create_fails = 1;
+        hos_hle_stats_start();
+        if (hos_hle_stats || !hos_hle_tap) { puts("FAIL: a failed counter start left the macro's flag wrong for the census"); return 1; }
+        puts("failcensus ok");
+        return 0;
+    }
     create_fails = argc > 1 && !strcmp(argv[1], "fail");
     const int on = argc > 1 && !create_fails;
     if (on || create_fails) hos_hle_stats_start();
@@ -184,6 +207,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 60; i++) imp_OVERLOAD_A(&c);
     for (int i = 0; i < 40; i++) imp_OVERLOAD_B(&c);
     if (c.x[0] != 30 + 20 + 4 + 60 * 8 + 40 * 16) { puts("FAIL: an HLE function's body did not run once a call"); return 1; }
+    if (census_told) { puts("FAIL: the census was told of calls while it is off"); return 1; }
     const uint64_t addr = hos_hostcall("nvnQueueSubmit", submit, NULL);
     printf("direct %d\n", a64_lookup_host(addr) != NULL);
     for (int i = 0; i < 7; i++) call_host(&c, addr);
@@ -284,6 +308,10 @@ def run(compiler, folder, hle_calls, sources, tag):
     failed = subprocess.run([str(exe), "fail"], capture_output=True, text=True, timeout=30)
     if failed.returncode or check(hle_calls, folder, failed.stdout, False):
         return "thread-creation failure did not keep the off path"
+    for mode in ("census", "failcensus"):   # (HOS_SLEEP_LOG alone takes the macro's counted arm and counts nothing; a failed counter start keeps it)
+        done = subprocess.run([str(exe), mode], capture_output=True, text=True, timeout=30)
+        if done.returncode or mode + " ok" not in done.stdout:
+            return "the %s run failed: %s" % (mode, done.stdout.strip()[-200:])
     if tag == "real":
         parallel = subprocess.run([str(exe), "concurrent"], capture_output=True, text=True, timeout=30)
         if parallel.returncode:
@@ -437,6 +465,10 @@ def main():
         raise SystemExit("FAIL: host/hos_main.c no longer starts the counters on HOS_HLE_STATS (env_on)")
     if main_c.index('env_on("HOS_HLE_STATS")') > main_c.index("if (!reserve_guest())"):
         raise SystemExit("FAIL: host/hos_main.c starts the counters after the game's memory is set up")
+    # (the macro's one flag is what keeps a call off the counted arm while both the counters and the census are off: a macro that always
+    # took it would count nothing wrong, since hos_hle_counted tests hos_hle_stats itself, and only cost a call: read here, not run)
+    if "if (hos_hle_tap) hos_hle_counted(&h, hle_##sym, c);" not in hle_macro(header):
+        raise SystemExit("FAIL: host/hos.h's HLE macro no longer takes the counted arm only while hos_hle_tap is set")
 
     real = (header, hostcall, dispatch)
     for shared, order in (("h->listed", "__ATOMIC_ACQUIRE"), ("&hos_hle_list", "__ATOMIC_ACQUIRE"),
@@ -444,8 +476,9 @@ def main():
         if "__atomic_load_n(&%s, %s)" % (shared.lstrip("&"), order) not in hostcall:
             raise SystemExit("FAIL: non-atomic counter/publication read: " + shared)
     edits = (("truncated names merge HLE overloads", 1, 'hos_log("hle: %lu %s;",', 'hos_log("hle: %lu %.64s;",'),
-             ("an HLE macro that never counts", 0, "if (hos_hle_stats) hos_hle_counted(", "if (0) hos_hle_counted("),
-             ("an HLE macro that counts with the switch off", 0, "if (hos_hle_stats) hos_hle_counted(", "if (1) hos_hle_counted("),
+             ("an HLE macro that never counts", 0, "if (hos_hle_tap) hos_hle_counted(", "if (0) hos_hle_counted("),
+             ("HLE functions counted with the switch off (the counted arm's own test gone)", 1,
+              "    if (hos_hle_stats) {\n        if (!__atomic_load_n(&h->listed", "    if (1) {\n        if (!__atomic_load_n(&h->listed"),
              ("host calls kept direct with the switch on", 1, '|| hos_trace || hos_hle_stats || env_on("HOS_HOSTCALL_SLOW")',
               '|| hos_trace || env_on("HOS_HOSTCALL_SLOW")'),
              ("NVN exports not counted", 2, "&& hos_hle_stats) fn = nvn2_counted", "&& 0) fn = nvn2_counted"),
@@ -455,8 +488,11 @@ def main():
               "const unsigned long d = now > calls[i].before ? (ULONG)now - (ULONG)calls[i].before : 0;"),
              ("a fabricated five-second duration", 1, "(double)(end_ns - begin_ns) / 1e9", "5.0"),
              ("counting after a failed thread creation", 1,
-              'if (!thread) { hos_hle_stats = 0; hos_log("hle: call counters could not start; counting stays off"); return; }',
-              'if (!thread) hos_log("hle: failed");'))
+              'if (!thread) { hos_hle_stats = 0; hos_hle_tap = hos_sleep_census; hos_log("hle: call counters could not start; counting stays off"); return; }',
+              'if (!thread) hos_log("hle: failed");'),
+             ("the counted arm never tells the census", 1, "if (hos_sleep_census) hos_census_hle(h->name);", ""),
+             ("the census told with it off", 1, "if (hos_sleep_census) hos_census_hle(h->name);", "if (1) hos_census_hle(h->name);"),
+             ("a failed counter start clears the census's flag", 1, "hos_hle_tap = hos_sleep_census;", "hos_hle_tap = 0;"))
     with tempfile.TemporaryDirectory(prefix="hle-stats-") as temporary:
         folder = Path(temporary)
         wrong = run(compiler, folder, hle_calls, real, "real")

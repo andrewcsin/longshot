@@ -363,6 +363,7 @@ static void query_memory(uint64_t out, uint64_t addr) {
 static HosThread *thread_handle(uint32_t h) { return h == CUR_THREAD ? hos_self() : hos_thread_by_handle(h); }
 
 void a64_svc(Ctx *c, uint32_t imm) {
+    if (__builtin_expect(hos_sleep_census, 0)) hos_census_svc(imm);   /* (HOS_SLEEP_LOG's census of short sleeps: a call between two sleeps) */
     hos_vcore_checkpoint();
     switch (imm) {
     case 0x01: { /* SetHeapSize(-, size) -> (result, heap address) */

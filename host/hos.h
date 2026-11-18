@@ -18,15 +18,20 @@
 
 /* HOS_HLE_STATS=1 (off by default): each HLE function counts its calls, and hos_hostcall.c logs every 5 s how often each
    ran. Off, a call costs a test of the switch and a branch more: the counted arm is a tail call, so the function saves
-   no registers for it and the body stays inlined in the other. */
+   no registers for it and the body stays inlined in the other.
+   HOS_SLEEP_LOG=1 (hos_thread.c, the census of short sleeps) takes the counted arm too, to be told of each nn::os call a
+   thread makes between two sleeps (hos_census_hle, from hos_hle_counted; hos_census_svc, from a64_svc): hos_hle_tap is
+   set while either is on, so the macro still tests one flag. */
 typedef struct HleCount { const char *name; volatile long calls, listed; long before; struct HleCount *next; } HleCount;
-extern int hos_hle_stats;
+extern int hos_hle_stats, hos_hle_tap, hos_sleep_census;
 void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c);
+void hos_census_hle(const char *name);
+void hos_census_svc(unsigned imm);
 #define HLE(sym) \
     static void hle_##sym(Ctx *c); \
     void imp_##sym(Ctx *c) { \
         static HleCount h = {#sym}; \
-        if (hos_hle_stats) hos_hle_counted(&h, hle_##sym, c); \
+        if (hos_hle_tap) hos_hle_counted(&h, hle_##sym, c); \
         else hle_##sym(c); \
     } \
     static void hle_##sym(Ctx *c)

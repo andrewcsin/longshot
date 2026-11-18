@@ -2179,6 +2179,10 @@ static int game_main(int argc, char **argv) {
         void hos_hle_stats_start(void);
         hos_hle_stats_start();
     }
+    if (env_on("HOS_SLEEP_LOG")) {
+        void hos_sleep_census_start(void);
+        hos_sleep_census_start();   /* (the census of short sleeps: HLE calls and SVCs tell it from here on) */
+    }
     if (!hos_user_dir) hos_user_dir = "user";
     recover_writes();   /* (what a write of a setting that a kill cut left: before anything reads the settings) */
     CreateDirectoryA(hos_user_dir, NULL);

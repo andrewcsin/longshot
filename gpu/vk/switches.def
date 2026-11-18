@@ -178,7 +178,7 @@ SW(HOS_SHORT_SLEEP_POLLERS, hw, int, "a quarter of the logical processors (none 
 SW(HOS_SHORT_SLEEP_TIMER, hw, bool, "the game's sub-ms sleeps wait on the timer with few logical processors, else yield", "1 puts every sub-millisecond sleep on the timer; 0 makes them all yield, as before.")
 SW(HOS_SIZE_TRACE, diag, bool, "off", "Logs who asks for the picture's texture sizes, with a backtrace (first 24).")
 SW(HOS_SKIP_OPENING, player, bool, "the menu's skip opening row", "Overrides the menu's Skip opening row for a run.")
-SW(HOS_SLEEP_LOG, diag, bool, "off", "Logs guest sleeps by caller every 5 s (count, asked, slept), and OoT's present poll sleeps.")
+SW(HOS_SLEEP_LOG, diag, bool, "off", "Logs guest sleeps by caller every 5 s (count, asked, slept), OoT's present poll sleeps, and a census of the sleeps under 100 us by thread class and run length (slows the run).")
 SW(HOS_SLOW_FRAMES, diag, string, "off", "The slow-frame recorder: all threads sampled into a ring, a late frame's samples written to <path>-n.txt.")
 SW(HOS_SLOW_FRAMES_EVERY_MS, diag, int, "4", "The slow-frame recorder's sampling period in ms.")
 SW(HOS_SLOW_FRAMES_MAX, diag, int, "40", "The most slow frames the recorder writes in a run.")

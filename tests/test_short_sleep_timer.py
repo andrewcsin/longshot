@@ -114,6 +114,7 @@ static DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
     return 0;
 }
 static void hos_log(const char *fmt, ...) { (void)fmt; logged++; }
+static void sleep_census(int64_t ns, int64_t took, int64_t now) { (void)ns, (void)took, (void)now; }   /* (HOS_SLEEP_LOG's census of short sleeps: tests/test_sleep_census.py; the log is off here) */
 static void hos_vcore_yield(void) { core_yields++; }
 static int hos_vcore_away(void) { aways++; return 1; }
 static void hos_vcore_back(void) { backs++; }

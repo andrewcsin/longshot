@@ -1391,7 +1391,162 @@ HLE(_ZN2nn2os11YieldThreadEv) {
     hos_vcore_yield();
     if (os_yield()) SwitchToThread();
 }
-/* HOS_SLEEP_LOG=1 (diagnostic): guest sleeps by caller (LR) every 5 s: count, asked, slept */
+/* ---- HOS_SLEEP_LOG's census of short sleeps (#1506, step 0) ----------------------------------------------------
+   OoT's job threads wait by sleeping 20 us and looking again, thousands of times a second, and the host cannot tell a
+   poll that finds nothing from one that ends a wait. The census counts the game's sleeps (nn::os::SleepThread and the
+   kernel's) of under CENSUS_SHORT_NS by the class of the sleeping thread's name (the name without its trailing digits,
+   spaces and underscores: the six BaseProcExecutors are one class) and by their place in a run. A run is the short sleeps
+   one thread makes in a row with no other nn::os call between: any other HLE function of nn::os and any SVC but
+   SleepThread end it, and so does a sleep of 0 or of CENSUS_SHORT_NS or more. A sleep after the first of its run is a
+   repeat: its thread looked after the sleep before, found nothing, did nothing else and slept again. Repeats are what the
+   census calls idle polls; it cannot say whether a poll was on the frame's critical path (HOS_CHAIN does). Every 5 s one
+   line gives the rates and one line for each class gives its sleeps by place in the run (1, 2-3, 4-7, ... powers of two:
+   the sleeps a rule that waits for N polls would act on are those past place N) and the calls that ended its runs, by
+   name. It only counts: while it is on every HLE call and SVC reaches hos_census_hle / hos_census_svc (hos.h's HLE tap)
+   and every sleep takes one lock, as the table below does, so a run with it on is slower and is no timing. Off (the
+   default) nothing of it runs but one flag test in each SVC. */
+enum { CENSUS_SHORT_NS = 100000, CENSUS_CLASSES = 24, CENSUS_PLACES = 11, CENSUS_ENDERS = 8, CENSUS_LONG_SLEEP = 0x101 };
+int hos_sleep_census;
+/* calls: the nn::os calls this thread has made (HLE and SVC, but not its sleeps); mark: calls at its last sleep; run: the short
+   sleeps in its run so far; first: what the first call since that sleep was (an SVC's number + 1, or an HLE function's
+   name) */
+static _Thread_local struct { uint32_t calls, mark, run; uintptr_t first; } census_thread;
+/* hos_main.c, before the game starts, with HOS_SLEEP_LOG on */
+void hos_sleep_census_start(void) {
+    hos_sleep_census = hos_hle_tap = 1;
+    hos_log("sleep: census of sleeps under %d us by thread class and run length (HOS_SLEEP_LOG): a run is one thread's short "
+            "sleeps in a row with no other nn::os call between; slower than a plain run", CENSUS_SHORT_NS / 1000);
+}
+/* an HLE function ran on this thread (hos_hle_counted): an nn::os one but SleepThread, which is the sleep itself, is a call */
+void hos_census_hle(const char *name) {
+    if (strncmp(name, "_ZN2nn2os", 9) || !strcmp(name, "_ZN2nn2os11SleepThreadENS_8TimeSpanE")) return;
+    if (!census_thread.first) census_thread.first = (uintptr_t)name;
+    census_thread.calls++;
+}
+/* an SVC ran on this thread (a64_svc) */
+void hos_census_svc(unsigned imm) {
+    if (imm == 0x0B) return;   /* (svcSleepThread: the sleep itself) */
+    if (!census_thread.first) census_thread.first = (uintptr_t)(imm & 0xFF) + 1;
+    census_thread.calls++;
+}
+typedef struct { uintptr_t what; int64_t n; } CensusEnd;   /* (what ended runs, and how many: an SVC, a name, or a sleep) */
+typedef struct {
+    char name[40];
+    int serial;   /* (the main or the Presentation thread) */
+    int64_t sleeps, slept_ns, longest, ended;
+    int64_t place[CENSUS_PLACES];   /* (short sleeps by their place in their run: 1, 2-3, 4-7, ... the last all from 1024) */
+    CensusEnd end[CENSUS_ENDERS];
+} CensusClass;
+static CensusClass census_k[CENSUS_CLASSES + 1];   /* (the last holds the classes past the table's end) */
+static int census_n;
+static int64_t census_since;
+static CensusClass *census_class(const char *name, int serial) {
+    char c[40];
+    size_t n = (size_t)snprintf(c, sizeof c, "%s", name);
+    if (n >= sizeof c) n = sizeof c - 1;
+    while (n && ((c[n - 1] >= '0' && c[n - 1] <= '9') || c[n - 1] == ' ' || c[n - 1] == '_')) n--;
+    c[n] = 0;
+    if (!n) snprintf(c, sizeof c, "%s", name[0] ? "(a number)" : "(no name)");
+    for (int i = 0; i < census_n; i++)
+        if (!strcmp(census_k[i].name, c)) return &census_k[i];
+    CensusClass *k = &census_k[CENSUS_CLASSES];
+    if (census_n < CENSUS_CLASSES) k = &census_k[census_n++];
+    snprintf(k->name, sizeof k->name, "%s", k == &census_k[CENSUS_CLASSES] ? "(other classes)" : c);
+    k->serial = serial;
+    return k;
+}
+static void census_ended(CensusClass *k, uintptr_t what) {
+    k->ended++;
+    int i = 0;
+    while (i < CENSUS_ENDERS && k->end[i].what && k->end[i].what != what) i++;
+    if (i < CENSUS_ENDERS) k->end[i].what = what, k->end[i].n++;
+}
+/* what ended a run, in words: an SVC, a sleep, or an HLE function's mangled name (_ZN2nn2os<n><name>...) as nn::os::<name> */
+static void census_what(uintptr_t what, char *out, size_t cap) {
+    if (what == CENSUS_LONG_SLEEP) {
+        snprintf(out, cap, "a sleep of 0 or %d us or more", CENSUS_SHORT_NS / 1000);
+        return;
+    }
+    if (what <= 0x100) {
+        snprintf(out, cap, "svc %#x", (unsigned)(what - 1));
+        return;
+    }
+    size_t n = 0;
+    for (const char *p = (const char *)what + 3; *p >= '0' && *p <= '9' && n < cap;) {
+        size_t len = 0, have = 0;
+        while (*p >= '0' && *p <= '9') len = len * 10 + (size_t)(*p++ - '0');
+        while (have < len && p[have]) have++;
+        n += (size_t)snprintf(out + n, cap - n, "%s%.*s", n ? "::" : "", (int)have, p);
+        p += have;
+    }
+    if (!n) snprintf(out, cap, "%s", (const char *)what);
+}
+static void sleep_census_report(int64_t now) {
+    static const char *const label[CENSUS_PLACES] = {"1", "2-3", "4-7", "8-15", "16-31", "32-63", "64-127", "128-255", "256-511", "512-1023", "1024+"};
+    const double secs = (double)(now - census_since) / 1e9;
+    int64_t all = 0, repeats = 0, others = 0, other_repeats = 0;
+    for (int i = 0; i <= CENSUS_CLASSES; i++) {
+        const CensusClass *k = &census_k[i];
+        all += k->sleeps, repeats += k->sleeps - k->place[0];
+        if (!k->serial) others += k->sleeps, other_repeats += k->sleeps - k->place[0];
+    }
+    hos_log("sleep: census over %.2f s: %.0f short sleeps (under %d us) a second, %.0f a second of them repeats (no nn::os call since "
+            "the thread's last sleep); threads other than the main and Presentation threads: %.0f a second, %.0f repeats",
+            secs, all / secs, CENSUS_SHORT_NS / 1000, repeats / secs, others / secs, other_repeats / secs);
+    for (int i = 0; i <= CENSUS_CLASSES; i++) {
+        CensusClass *k = &census_k[i];
+        if (!k->sleeps) continue;
+        char places[200] = "", ends[480] = "", what[96];
+        size_t pn = 0, en = 0;
+        for (int p = 0; p < CENSUS_PLACES; p++)
+            if (k->place[p] && pn < sizeof places)
+                pn += (size_t)snprintf(places + pn, sizeof places - pn, "%s%s: %lld", pn ? ", " : "", label[p], (long long)k->place[p]);
+        for (int e = 0; e < CENSUS_ENDERS && k->end[e].what; e++) {   /* (the commonest first) */
+            for (int j = e + 1; j < CENSUS_ENDERS && k->end[j].what; j++)
+                if (k->end[j].n > k->end[e].n) {
+                    const CensusEnd t = k->end[e];
+                    k->end[e] = k->end[j], k->end[j] = t;
+                }
+            census_what(k->end[e].what, what, sizeof what);
+            if (en < sizeof ends)
+                en += (size_t)snprintf(ends + en, sizeof ends - en, "%s%s: %lld", en ? ", " : "", what, (long long)k->end[e].n);
+        }
+        hos_log("sleep: census %s%s: %lld short sleeps (%.0f a second, %.1f us each), %lld runs begun, %lld repeats, %lld runs ended, "
+                "longest run %lld; sleeps by place in the run: %s; runs ended by: %s",
+                k->name, k->serial ? " (serial thread)" : "", (long long)k->sleeps, k->sleeps / secs, k->slept_ns / 1e3 / k->sleeps,
+                (long long)k->place[0], (long long)(k->sleeps - k->place[0]), (long long)k->ended, (long long)k->longest, places,
+                ends[0] ? ends : "none");
+    }
+    memset(census_k, 0, sizeof census_k);
+    census_n = 0;
+    census_since = now;
+}
+/* one guest sleep of ns that took took ns, finished at now (hos_sleep_logged, under its lock) */
+static void sleep_census(int64_t ns, int64_t took, int64_t now) {
+    HosThread *const self = hos_self();
+    const uint32_t between = census_thread.calls - census_thread.mark;   /* (the nn::os calls since its last sleep) */
+    const uintptr_t first = census_thread.first;
+    const int is_short = ns > 0 && ns < CENSUS_SHORT_NS;
+    const int ends = census_thread.run && (between || !is_short);   /* (the run it was in ends here) */
+    census_thread.mark = census_thread.calls;
+    census_thread.first = 0;
+    census_thread.run = is_short ? (ends ? 0 : census_thread.run) + 1 : 0;
+    if (ends || is_short) {
+        CensusClass *const k = census_class(self ? hos_thread_name(self) : "", hos_thread_serial(self));
+        if (ends) census_ended(k, between ? first : CENSUS_LONG_SLEEP);
+        if (is_short) {
+            int b = 0;
+            for (uint32_t r = census_thread.run; r > 1 && b < CENSUS_PLACES - 1; r >>= 1) b++;
+            k->place[b]++;
+            k->sleeps++;
+            k->slept_ns += took;
+            if (census_thread.run > k->longest) k->longest = census_thread.run;
+        }
+    }
+    if (!census_since) census_since = now;
+    else if (now - census_since >= 5000000000LL) sleep_census_report(now);
+}
+/* HOS_SLEEP_LOG=1 (diagnostic): guest sleeps by caller (LR) every 5 s: count, asked, slept; and the census of the short ones above */
 void hos_sleep_logged(int64_t ns, uint64_t lr) {
     /* HOS_POLL_SLEEP_NS=<ns> (experiment): a guest sleep of up to 100 us lasts at most that long. TOTK's job system
        waits for its workers by sleeping 20 us and looking again (~90 times a frame at the castle, on MainThread and
@@ -1422,6 +1577,7 @@ void hos_sleep_logged(int64_t ns, uint64_t lr) {
         tab[i].slept += took;
     }
     const int64_t now = hos_now_ns();
+    sleep_census(ns, took, now);
     if (now - last > 5000000000LL) {
         last = now;
         for (int k = 0; k < 64 && tab[k].lr; k++)

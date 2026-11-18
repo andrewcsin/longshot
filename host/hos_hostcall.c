@@ -112,15 +112,19 @@ int a64_call_miss(Ctx *c, uint64_t target) {
    (HLE functions by their full mangled name). scripts/perf.py cpu --calls reads them. HLE functions called from host
    code (one HLE function calling another) count too; the sdk's NVN exports count as their host call (nvn2_dispatch). */
 int hos_hle_stats;
+int hos_hle_tap;   /* (hos.h's HLE macro takes the counted arm while this is set: HOS_HLE_STATS's counters or HOS_SLEEP_LOG's census) */
 static HleCount *volatile hos_hle_list;
 static int64_t hos_hle_before_ns;
 void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c) {
-    if (!__atomic_load_n(&h->listed, __ATOMIC_ACQUIRE) && !InterlockedExchange(&h->listed, 1)) {
-        HleCount *head;
-        do h->next = head = __atomic_load_n(&hos_hle_list, __ATOMIC_ACQUIRE);
-        while (InterlockedCompareExchangePointer((PVOID volatile *)&hos_hle_list, h, head) != head);
+    if (hos_sleep_census) hos_census_hle(h->name);   /* (HOS_SLEEP_LOG's census of short sleeps: hos_thread.c) */
+    if (hos_hle_stats) {
+        if (!__atomic_load_n(&h->listed, __ATOMIC_ACQUIRE) && !InterlockedExchange(&h->listed, 1)) {
+            HleCount *head;
+            do h->next = head = __atomic_load_n(&hos_hle_list, __ATOMIC_ACQUIRE);
+            while (InterlockedCompareExchangePointer((PVOID volatile *)&hos_hle_list, h, head) != head);
+        }
+        InterlockedIncrement(&h->calls);
     }
-    InterlockedIncrement(&h->calls);
     fn(c);
 }
 /* (the counts wrap: a 32-bit LONG passes its maximum after 2^31 calls, so a count since the last report is the difference
@@ -173,9 +177,9 @@ static DWORD WINAPI hos_hle_thread(void *p) {
 /* hos_main.c, before the game starts: counting and the 5 s log from here on */
 void hos_hle_stats_start(void) {
     hos_hle_before_ns = hos_now_ns();
-    hos_hle_stats = 1;   /* (published to the report thread at creation; the game starts after this function) */
+    hos_hle_stats = hos_hle_tap = 1;   /* (published to the report thread at creation; the game starts after this function) */
     HANDLE thread = CreateThread(NULL, 0, hos_hle_thread, NULL, 0, NULL);
-    if (!thread) { hos_hle_stats = 0; hos_log("hle: call counters could not start; counting stays off"); return; }
+    if (!thread) { hos_hle_stats = 0; hos_hle_tap = hos_sleep_census; hos_log("hle: call counters could not start; counting stays off"); return; }
     CloseHandle(thread);
 }
 

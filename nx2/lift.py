@@ -200,6 +200,9 @@ def main():
         print("locals: %d functions entered above their first block kept in the context" % local_regs.keep_entered_below(L))
         print("locals: %d functions that hold an address the patches name kept in the context" % (
             local_regs.keep_mentioned(L, oot_patches.mentioned_addresses())))
+        cold = local_regs.keep_not_ran(L)   # (locals only where play runs the code: nx2/ran_funcs.txt, A64_LOCAL_FUNCS)
+        print("locals: every function may have them (A64_LOCAL_FUNCS=all, or no nx2/ran_funcs.txt)" if cold is None else
+              "locals: %d functions no play session ran kept in the context (nx2/ran_funcs.txt)" % cold)
     print("discovered %d functions (%.0fs)" % (len(L.funcs), time.time() - t0))
     last[0] = time.time()
 

@@ -65,6 +65,34 @@ def keep_entered_below(lifter):
     return len(below)
 
 
+RAN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ran_funcs.txt")
+
+
+def ran_functions():
+    """the functions that may get locals (A64_LOCAL_FUNCS): unset, the ones nx2/ran_funcs.txt names (the functions a
+    100-minute play session ran, recorded with scripts/coverage/cover.py: 77,725 of the game's ~295,000, issue #362);
+    `all`, every function (None). No such file: every function too. The file's contents are in the lift key (a .txt in
+    nx2/: make_game.py's lift_sources)"""
+    if os.environ.get("A64_LOCAL_FUNCS", "").strip().lower() == "all" or not os.path.isfile(RAN):
+        return None
+    with open(RAN, encoding="ascii") as f:
+        return {int(w[2:], 16) for line in f for w in line.split()[:1] if w.startswith("f_")}
+
+
+def keep_not_ran(lifter, ran=None):
+    """the functions no play session was seen to run keep the context: into lifter.no_local. Returns how many, or None
+    when every function may have locals. Locals cost compile time in every function and pay only where the code runs;
+    ~58% of the lifted C's estimated compile is for functions the list does not hold. Such a function is written as
+    main writes it (registers and flags in the context), so one the list misses that does run is as fast as before
+    this change, never slower. ran: a set of entries (ran_functions() when not given)"""
+    ran = ran_functions() if ran is None else ran
+    if ran is None:
+        return None
+    cold = {e for e in lifter.funcs if e not in ran and e not in lifter.plt}
+    lifter.no_local |= cold
+    return len(cold)
+
+
 def keep_mentioned(lifter, addresses):
     """the functions that hold one of `addresses` (an entry, or an instruction's address) keep the context: into
     lifter.no_local. Returns how many (nx2/oot_patches.py's mentioned_addresses: the places its edits are pinned to)"""

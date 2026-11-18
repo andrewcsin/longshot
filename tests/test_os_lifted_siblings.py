@@ -11,8 +11,10 @@ sema_acquire_for) over stubs: counted lock pairs and wake calls, and a fake cloc
   cv_reserve's 8; none with mixed mutexes or HOS_NO_HANDOFF=1.
 - Semaphore: a count is taken at once, a zero timeout never waits, a release inside the timeout is taken, and the
   deadline ends the wait.
+- wait_until (cut on its own, over a fake clock): a finite wait sleeps in whole ms rounded up, in steps below INFINITE
+  (0xFFFFFFFF ms is INFINITE on Windows), also for 2^32 ms and a saturated deadline.
 Broken variants must fail: one wake instead of all, no generation move, one reservation, a single wait, a count of 0
-taken, no decrement.
+taken, no decrement, a long finite wait passed as a bare DWORD, its ms rounded in int64_t (a saturated deadline wraps).
 
 python -I -B tests/test_os_lifted_siblings.py [--cc gcc]
 """
@@ -203,6 +205,58 @@ int main(int argc, char **argv) {
 }
 '''
 
+# wait_until itself (the fixture above stubs it): the real one over a fake clock and a hos_cv_sleep that notes its ms
+WAIT_FIXTURE = r'''#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+typedef uint32_t DWORD;
+#define INFINITE 0xFFFFFFFFu
+typedef struct { int held; } SRWLOCK;
+typedef struct { int x; } CONDITION_VARIABLE;
+typedef struct Obj { SRWLOCK lk; CONDITION_VARIABLE cv; } Obj;
+static int64_t now_ns = 1000000000;
+static int64_t hos_now_ns(void) { return now_ns; }
+static int sleeps;
+static unsigned slept_ms;
+static int hos_cv_sleep(void *cv, void *lk, unsigned ms) { (void)cv, (void)lk; sleeps++; slept_ms = ms; return 1; }
+
+@UNTIL@
+
+/* a finite wait of left ns: one sleep, of whole ms rounded up, never INFINITE */
+static unsigned finite(int64_t deadline) {
+    sleeps = 0;
+    CHECK(wait_until(&(Obj){{0}, {0}}, deadline) == 1 && sleeps == 1);
+    CHECK(slept_ms != INFINITE);
+    return slept_ms;
+}
+/* the longest step: below INFINITE (0x7FFFFFFF or INFINITE - 1 ms), not a wrapped or truncated count */
+static int longest(unsigned ms) { return ms == 0x7FFFFFFF || ms == INFINITE - 1; }
+int main(void) {
+    Obj o = {{0}, {0}};
+    /* 0: forever */
+    CHECK(wait_until(&o, 0) == 1 && sleeps == 1 && slept_ms == INFINITE);
+    /* a deadline now or past: a timeout, no sleep */
+    sleeps = 0;
+    CHECK(wait_until(&o, now_ns) == 0 && wait_until(&o, now_ns - 5) == 0 && sleeps == 0);
+    /* short waits round up to whole ms (never 0: a 0 ms sleep would spin) */
+    CHECK(finite(now_ns + 1) == 1 && finite(now_ns + 1000000) == 1 && finite(now_ns + 1000001) == 2);
+    CHECK(finite(now_ns + (int64_t)0x7FFFFFFE * 1000000) == 0x7FFFFFFE);
+    /* 0xFFFFFFFE ms, 0xFFFFFFFF ms (INFINITE as a DWORD), 2^32 ms (0 as a DWORD), 2^32 + 5 ms, a saturated deadline
+       (INT64_MAX, as sema_acquire_for and event_wait make for a huge TimeSpan): one long step (~24 days or more), and the
+       caller waits again */
+    CHECK(finite(now_ns + (int64_t)0xFFFFFFFEu * 1000000) >= 0x7FFFFFFF);
+    CHECK(longest(finite(now_ns + (int64_t)0xFFFFFFFFu * 1000000)));
+    CHECK(longest(finite(now_ns + ((int64_t)1 << 32) * 1000000)));
+    CHECK(longest(finite(now_ns + (((int64_t)1 << 32) + 5) * 1000000)));
+    CHECK(longest(finite(INT64_MAX)));
+    /* a clock near 0 with a saturated deadline: left + 999999 ns does not fit an int64_t (rounding must not wrap) */
+    now_ns = 1;
+    CHECK(longest(finite(INT64_MAX)));
+    return 0;
+}
+'''
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -214,15 +268,12 @@ def main():
     for name, arg in SEMA_HLE.items():
         check(re.search(r"^HLE\(%s\) \{ RET\(sema_acquire_for\(obj\(ARG\(0\), K_SEMA\), %s\)\); \}$" % (name, re.escape(arg)), src, re.M),
               "%s is not the HLE's sema_acquire_for (left to the guest SDK, it never sees an HLE release)" % name)
-    # (the fixture stubs wait_until: its clamp, below INFINITE's 0xFFFFFFFF ms, is pinned here)
     wait = block(src, "static int wait_until(Obj *o, int64_t deadline) {")
-    check("(DWORD)(ms < 0x7FFFFFFF ? ms : 0x7FFFFFFF)" in wait,
-          "wait_until no longer caps one sleep below 0xFFFFFFFF ms (INFINITE): a long finite wait could sleep forever")
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
 
-    def build(tmp, name, **changed):
-        text = FIXTURE
-        for key, part in parts.items():
+    def build(tmp, name, fixture=FIXTURE, **changed):
+        text = fixture
+        for key, part in dict(parts, **{"@UNTIL@": wait}).items():
             text = text.replace(key, changed.get(key, part))
         c, exe = Path(tmp) / (name + ".c"), Path(tmp) / (name + ".exe")
         c.write_text(text, encoding="utf-8")
@@ -256,7 +307,24 @@ def main():
                "if (s->sem <= 0) wait_until(s, deadline);", "a timed acquire that waits once passes")
         broken("take-zero", "@SEMA@", "const int ok = s->sem > 0;", "const int ok = s->sem >= 0;",
                "a timed acquire taking a count of 0 passes")
-        broken("no-take", "@SEMA@", "if (ok) s->sem--;", "", "a timed acquire not taking the count passes")
+        broken("no-take", "@SEMA@", "if (ok) __atomic_store_n(&s->sem, s->sem - 1, __ATOMIC_RELEASE);", "",
+               "a timed acquire not taking the count passes")
+
+        # wait_until: a finite wait sleeps in steps below INFINITE (0xFFFFFFFF ms is INFINITE on Windows)
+        r = subprocess.run([str(build(tmp, "wait", WAIT_FIXTURE))], capture_output=True, text=True)
+        check(r.returncode == 0, "wait_until: not as expected\n%s" % r.stderr)
+        clamp = "ms >= INFINITE ? INFINITE - 1 : (DWORD)ms"
+        check(clamp in wait, "wait_until no longer has the line the broken variant 'no-clamp' changes")
+        r = subprocess.run([str(build(tmp, "wait-no-clamp", WAIT_FIXTURE, **{"@UNTIL@": wait.replace(clamp, "(DWORD)ms")}))],
+                           capture_output=True, text=True)
+        check(r.returncode != 0 and "FAIL:" in r.stderr,
+              "a wait_until passing a long finite wait to the sleep as a bare DWORD (INFINITE, or truncated) passes")
+        rounding = "const uint64_t ms = ((uint64_t)left + 999999) / 1000000;"
+        check(rounding in wait, "wait_until no longer has the line the broken variant 'signed-rounding' changes")
+        r = subprocess.run([str(build(tmp, "wait-signed", WAIT_FIXTURE, **{"@UNTIL@": wait.replace(
+            rounding, "const int64_t ms = (left + 999999) / 1000000;")}))], capture_output=True, text=True)
+        check(r.returncode != 0 and "FAIL:" in r.stderr,
+              "a wait_until rounding a saturated deadline's ms in int64_t (it wraps) passes")
 
 
 if __name__ == "__main__":

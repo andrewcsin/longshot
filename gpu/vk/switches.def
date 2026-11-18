@@ -39,6 +39,7 @@ SW(HOS_DPI_UNAWARE, kill, bool, "the process and window thread are made per-moni
 SW(HOS_DYNRES, player, bool, "the menu's resolution row", "Overrides the menu's dynamic resolution row for a run (0 turns the game's dynamic resolution off).")
 SW(HOS_ENV_FILE, diag, string, "longshot_env.txt in the game's folder", "Reads switches from the named file instead of longshot_env.txt, for a scripted or A/B test run.")
 SW(HOS_FIXED_TIME, diag, int, "the PC's real clock", "The game's clock starts at the given POSIX seconds at boot, so runs can be compared.")
+SW(HOS_FMA_FAST, kill, bool, "on, in a build without FMA3 (x86-64-v2, for a CPU without AVX2): a correctly rounded FMA runs ahead of suyu's exact bodies", "=0 turns that fast path off, so every guest FMA takes the exact multi-word body, as before (the same values and FPSR either way); a build with FMA3 does not have it.")
 SW(HOS_FPS_CLOTH, kill, bool, "on: below 60 fps the cloth (Link's cap) steps by the frame's own time", "=0 (or off, false, no): the cloth steps 1/60 s a frame, as before.")
 SW(HOS_FPS_CLOTH_60, attempt, bool, "off: above a 60 cap the cloth is solved every frame, each solve a 60th", "=1 solves the Havok cloth at most 60 times a second above a 60 cap (the game clock's whole 60ths), keeping its last pose between.")
 SW(HOS_FPS_LOG, diag, bool, "off", "Logs the game's frame limiter, VRR flags, nominal rate and game clock speed every 300 presents.")

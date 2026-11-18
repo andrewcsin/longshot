@@ -2906,6 +2906,24 @@ two-game proof of its round exists; **design** means this text is the contract t
   elected at once. Ready is latched for the visit: a later "not ready", the walk's own flag and any word of another game (its list, its owner's batch: they
   describe that game) change nothing, and it is read from the actor, never from a flag that progress sync could bring. It ends with the actor leaving (a boss
   that comes back is a new actor), the area, the room's bit or the world stopping; a wait (a member arrives or leaves) does not end it.
+  **Life scaled by the members that list her.** With rule 51 on, a boss's life is `100 + 100 (n - 1)` percent for the `n` members that **list** her when her life
+  starts, at most 800% (eight members); with rule 51 off it is 100% however many are there, one shared life all the same. `n` counts the fit members
+  (accepted, in the area, not loading, paused, dead or downed, heard within the listing's lifetime) that list her, this game included, ready or not
+  (`coop_owner_listers`), and **not** the players in the area as an enemy's does: the arena is a room of the dungeon's map and not a map of its own, so every
+  player anywhere in the Deku Tree is in her area. It is fixed at the life's first total, this game's own hit or the first total another game sends, and never
+  changed by a member that joins or leaves afterwards. Her life in the layer's unit
+  (a hundredth of a life point) is 21 x 100 = 2,100 whatever `n` is, and a hit of `d` points counts `d x 10,000 / pct` of it. **The carry:** each hit's units
+  are rounded down and the layer keeps the remainder per player and per life, added to that player's next hit, so that over a fight a player's hits count
+  exactly `floor(points x 10,000 / pct)`. Without it the floor of each 1-point hit takes up to 4.8% too much life off at six to eight members:
+
+  | members that list her | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+  |---|---|---|---|---|---|---|---|---|
+  | her life | 100% | 200% | 300% | 400% | 500% | 600% | 700% | 800% |
+  | points of damage that take her (21 x n) | 21 | 42 | 63 | 84 | 105 | 126 | 147 | 168 |
+  | 1-point hits with the plain floor of each hit | 21 | 42 | 64 | 84 | 105 | 132 | 150 | 175 |
+
+  **Limit:** the carry is each player's own, so a boss two players strike at 300% can need one point more than one player alone (A's 32 points count 1,066 and
+  B's 31 count 1,033: 2,099 of 2,100 units, the 64th point takes her); the loss is under one unit for each player, never a hit of its own.
 - **A forged death must not become progress.** A kill or a break is applied only when the signed room rule is present and on for that kind,
   this game has not opted out, the room is accepted and backed up on a normal save (never a temporary copy), the sender is a current
   accepted session in this game's area and fit, the object exists in this game's own listing, and, for a kill, the sender owns the object or

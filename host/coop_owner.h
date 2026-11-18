@@ -217,6 +217,11 @@ void coop_owner_tick(CoopOwner *o, uint64_t now);
 /* ---- questions (in this game's own area) */
 int coop_owner_owner(const CoopOwner *o, CoopObjectId id, uint32_t *epoch);   /* member, 0 for none or unknown */
 unsigned coop_owner_owned(const CoopOwner *o, CoopObjectId *ids, uint32_t *epochs, unsigned cap);   /* what this game owns, to batch */
+/* The members that list the object now and may own it: accepted, in this game's area, with no status (loading, paused, dead, downed) and heard within the
+   listing's lifetime (this game's own listing: COOP_OWNER_SELF_TTL_MS; another member's: COOP_OWNER_LIST_TTL_MS), whatever the flags they list it with (an unready
+   copy counts). Bit m of the mask is member m (this game's own member included, bits 1..8). 0 for an object nobody lists or this game does not know, and when this
+   game is in no area. At the engine's own clock: the last time any call gave it. */
+uint32_t coop_owner_listers(const CoopOwner *o, CoopObjectId id);
 /* The member in `area` that leads it: the lowest session, then the lowest member, among accepted members that are in that area and fit
    (this game included when it is there), except `exclude` (0 for none). 0 when there is none. The sole answerer of a newcomer's ask. */
 int coop_owner_area_lead(const CoopOwner *o, uint64_t area, int exclude);

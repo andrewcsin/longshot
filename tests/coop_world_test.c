@@ -1477,6 +1477,288 @@ static void boss_readiness(void) {
     puts("PASS world bosses: a boss is listed UNREADY until the game side says ready, an unready game is never elected, ready is latched for the visit (a later not-ready, a walk's UNREADY and another game's word change nothing) and starts again with a new actor, area or world, not with a wait");
 }
 
+/* ---- bosses (round 3): a boss's life is 100 + 100 (n - 1) percent for the n members that list it when its life starts (at most 800), and a hit counts with a carry */
+
+static void boss_numbers(void) {
+    static const unsigned on[13] = {100, 100, 200, 300, 400, 500, 600, 700, 800, 800, 800, 800, 800};   /* for 0, 1, 2 ... 12 listers */
+    for (unsigned n = 0; n < 13; n++) {
+        assert(coop_world_boss_pct(COOP_DIFFICULTY_AUTO, n) == on[n]);
+        assert(coop_world_boss_pct(COOP_DIFFICULTY_OFF, n) == 100 && coop_world_boss_pct(2, n) == 100);   /* no value but 1 is on */
+    }
+    assert(coop_world_boss_pct(COOP_DIFFICULTY_AUTO, 64) == 800 && coop_world_boss_pct(COOP_DIFFICULTY_AUTO, 0xFFFFFFFFu) == 800);   /* (a ninth member cannot be: the cap says so anyway) */
+    assert(COOP_OWNER_MEMBERS == 8 && coop_world_boss_pct(COOP_DIFFICULTY_AUTO, COOP_OWNER_MEMBERS) == COOP_WORLD_BOSS_PCT_MAX);
+    /* the carry: (points * 10,000 + carry) / pct units and the remainder goes back */
+    uint32_t c = 0;
+    assert(coop_world_scaled_damage_carry(1, 300, 0, &c) == 33 && c == 100);                      /* 10,000 / 300 = 33 rest 100 */
+    assert(coop_world_scaled_damage_carry(1, 300, c, &c) == 33 && c == 200);                      /* 10,100 / 300 = 33 rest 200 */
+    assert(coop_world_scaled_damage_carry(1, 300, c, &c) == 34 && c == 0);                        /* 10,200 / 300 = 34: three hits count 100 */
+    assert(coop_world_scaled_damage_carry(1, 800, 0, &c) == 12 && c == 400 && coop_world_scaled_damage_carry(1, 800, c, &c) == 13 && c == 0);
+    assert(coop_world_scaled_damage_carry(0, 300, 123, &c) == 0 && c == 123);                      /* no damage: nothing counted, the carry stays */
+    assert(coop_world_scaled_damage_carry(0, 300, 301, &c) == 0 && c == 0);                        /* a carry that is not below pct is no carry */
+    assert(coop_world_scaled_damage_carry(1, 300, 300, &c) == 33 && c == 100);
+    assert(coop_world_scaled_damage_carry(2, 140, 0, NULL) == 142);                                /* (carry_out may be NULL) */
+    assert(coop_world_scaled_damage_carry(5, 0, 0, &c) == 500 && c == 0);                          /* a pct of 0 is taken as 100 */
+    assert(coop_world_scaled_damage_carry(1u << 20, 100, 0, &c) == (1u << 20) * 100u && c == 0);   /* no overflow */
+    assert(coop_world_scaled_damage_carry(0xFFFFFFFFu, 100, 0, &c) == 0xFFFFFFFFu && c == 0);      /* saturates, and keeps no carry of a number that is not true */
+    assert(coop_world_scaled_damage_carry(0xFFFFFFFFu, 3, 2, &c) == 0xFFFFFFFFu && c == 0);
+    /* over a fight, 1-point hits count exactly floor(points * 10,000 / pct): 21, 42, 63 ... 168 points take 2,100 units, where the plain floor of each hit needs
+       21, 42, 64, 84, 105, 132, 150 and 175 (up to 4.8% more, at six to eight members) */
+    static const unsigned plain[9] = {0, 21, 42, 64, 84, 105, 132, 150, 175};
+    static const uint32_t mix[6] = {1, 3, 2, 1, 5, 2};
+    for (unsigned n = 1; n <= 8; n++) {
+        const unsigned pct = 100 * n;
+        uint32_t carry = 0, sum = 0;
+        unsigned hits = 0;
+        while (sum < 2100) {
+            sum += coop_world_scaled_damage_carry(1, pct, carry, &carry), hits++;
+            assert(carry < pct && sum == (uint32_t)((uint64_t)hits * 10000 / pct));
+        }
+        assert(hits == 21 * n && sum == 2100);
+        assert((2100 + coop_world_scaled_damage(1, pct) - 1) / coop_world_scaled_damage(1, pct) == plain[n]);
+        carry = 0, sum = 0, hits = 0;                                                               /* mixed hits: the same exactness, and the kill is the first hit that reaches 21 n points */
+        uint32_t points = 0, last = 0;
+        while (sum < 2100) {
+            last = mix[hits % 6];
+            sum += coop_world_scaled_damage_carry(last, pct, carry, &carry), points += last, hits++;
+            assert(carry < pct && sum == (uint32_t)((uint64_t)points * 10000 / pct));
+        }
+        assert(points >= 21 * n && points - last < 21 * n);
+    }
+    puts("PASS world bosses: a boss's life percentage is 100 + 100 per extra lister, at most 800, and the carry makes 21 n points of 1-point or mixed hits take it exactly (n = 1 to 8)");
+}
+
+/* One layer (game 1) and members that only list: a PRESENT pushed from member m says it lists the boss, so a fight at eight members needs eight lists and not eight
+   games. Nothing is sent to anyone. */
+enum { BOSS66 = 66, SOLO_SILENT = 0, SOLO_LISTS = 1, SOLO_IN_AREA = 2, SOLO_OTHER = 3 };
+static struct { unsigned mode, status, flags; uint64_t area; } solo_peer[COOP_OWNER_MEMBERS + 1];
+static uint32_t solo_seq[COOP_OWNER_MEMBERS + 1];
+
+static void solo_send(unsigned m) {
+    CoopOwnerPresent p;
+    uint8_t b[64];
+    memset(&p, 0, sizeof p);
+    p.seq = ++solo_seq[m], p.area = solo_peer[m].area, p.status = (uint8_t)solo_peer[m].status;
+    if (solo_peer[m].mode == SOLO_LISTS || solo_peer[m].mode == SOLO_OTHER) {
+        p.n = 1, p.e[0].id = foe(solo_peer[m].mode == SOLO_LISTS ? BOSS66 : BOSS66 + 1), p.e[0].flags = (uint8_t)solo_peer[m].flags;
+    }
+    const size_t n = coop_owner_present_pack(b, sizeof b, &p);
+    assert(n && coop_world_push(world[1], 0, (int)m, room[1].session[m], b, n, clock_ms));
+}
+static void solo_run(unsigned ms) {   /* game 1 runs; every member that has something to say says it every 250 ms */
+    coop_world_room(world[1], &room[1], clock_ms);   /* (the room as the test changed it: who is accepted, this game's status) */
+    for (unsigned t = 0; t < ms; t += 250) {
+        for (unsigned m = 2; m <= COOP_OWNER_MEMBERS; m++)
+            if (solo_peer[m].mode != SOLO_SILENT) solo_send(m);
+        step(250);
+    }
+}
+static void solo_start(unsigned members, unsigned diff, unsigned bits) {   /* game 1 and members 2..members (accepted, silent until they list) */
+    reset();
+    difficulty = diff;
+    present[1] = 1;
+    set_room(1, 1, bits, AREA_X);
+    CoopWorldRoom *r = &room[1];
+    r->accepted = 0;
+    for (unsigned m = 2; m <= COOP_OWNER_MEMBERS; m++) {
+        r->session[m] = 5000 + m;
+        if (m <= members) r->accepted |= 1u << m;
+        memset(&solo_peer[m], 0, sizeof solo_peer[m]);
+        solo_peer[m].area = AREA_X, solo_seq[m] = 0;
+    }
+    coop_world_init(world[1], NULL);
+    walk_ms[1] = 0;
+    step(16);
+    assert(world[1]->running);
+}
+static void solo_list(unsigned m, unsigned flags) { solo_peer[m].mode = SOLO_LISTS, solo_peer[m].flags = flags; }
+
+static void boss_fight_table(void) {
+    static const unsigned pct_of[9] = {0, 100, 200, 300, 400, 500, 600, 700, 800};
+    static const uint32_t mix[6] = {1, 3, 2, 1, 5, 2};
+    /* the whole fight at n = 1 to 8 members, with 1-point hits and with mixed ones, through the layer (the ledger, the percentage fixed at the first hit) */
+    for (unsigned n = 1; n <= 8; n++)
+        for (unsigned mixed = 0; mixed < 2; mixed++) {
+            solo_start(n, COOP_DIFFICULTY_AUTO, BOSSES);
+            load_boss(1, BOSS66, LIFE21);
+            for (unsigned m = 2; m <= n; m++) solo_list(m, COOP_OBJ_BOSS | (m % 2 ? COOP_OBJ_UNREADY : 0));   /* (the odd ones are not ready: they count) */
+            solo_run(500);
+            CoopWorldEnemyView v = view_of(1, BOSS66);
+            assert(!v.started && v.listers == n && v.pct == pct_of[n] && v.carry == 0 && v.boss && v.ready);
+            uint32_t points = 0, d = 0;
+            unsigned hits = 0;
+            for (;;) {
+                d = mixed ? mix[hits % 6] : 1;
+                const uint32_t left = hit(1, BOSS66, d);
+                points += d, hits++;
+                v = view_of(1, BOSS66);
+                assert(v.started && v.pct == pct_of[n] && v.carry < pct_of[n]);
+                assert(own_total(1, BOSS66) == (uint32_t)((uint64_t)points * 10000 / pct_of[n]));
+                if (!left) break;
+                assert(points < 21 * n && v.remaining == 2100 - own_total(1, BOSS66));
+            }
+            assert(points >= 21 * n && points - d < 21 * n);
+            if (!mixed) assert(hits == 21 * n);
+            assert(v.remaining == 0);
+        }
+    /* rule 51 off: one shared life of 21 points whoever is there */
+    solo_start(8, COOP_DIFFICULTY_OFF, BOSSES);
+    load_boss(1, BOSS66, LIFE21);
+    for (unsigned m = 2; m <= 8; m++) solo_list(m, COOP_OBJ_BOSS);
+    solo_run(500);
+    assert(view_of(1, BOSS66).listers == 8 && view_of(1, BOSS66).pct == 100);
+    for (unsigned k = 1; k < 21; k++) assert(hit(1, BOSS66, 1) == 2100 - 100 * k);
+    assert(hit(1, BOSS66, 1) == 0 && view_of(1, BOSS66).pct == 100);
+    /* a ninth member cannot be: a list from member 9 is refused, a mask of accepted members above 8 adds nobody, and eight listers are 800% */
+    solo_start(8, COOP_DIFFICULTY_AUTO, BOSSES);
+    room[1].accepted |= 1u << 9 | 1u << 10 | 1u << 31;
+    load_boss(1, BOSS66, LIFE21);
+    for (unsigned m = 2; m <= 8; m++) solo_list(m, COOP_OBJ_BOSS);
+    solo_run(500);
+    CoopOwnerPresent p;
+    uint8_t b[64];
+    memset(&p, 0, sizeof p);
+    p.seq = 1, p.area = AREA_X, p.n = 1, p.e[0].id = foe(BOSS66), p.e[0].flags = COOP_OBJ_BOSS;
+    const size_t pn = coop_owner_present_pack(b, sizeof b, &p);
+    const uint32_t refused = world[1]->stats.refused;
+    assert(pn && coop_world_push(world[1], 0, 9, 5009, b, pn, clock_ms) == 0 && world[1]->stats.refused == refused + 1);
+    solo_run(250);
+    assert(view_of(1, BOSS66).listers == 8 && view_of(1, BOSS66).pct == 800);
+    /* the caller's percentage at a life's start is kept within 100 and the class's cap; a life that started ignores it */
+    solo_start(2, COOP_DIFFICULTY_AUTO, BOSSES);
+    load_boss(1, BOSS66, LIFE21), load_boss(1, BOSS66 + 1, LIFE21), load_boss(1, BOSS66 + 2, LIFE21), load_boss(1, BOSS66 + 3, LIFE21);
+    solo_run(250);
+    assert(coop_world_enemy_hit(world[1], foe(BOSS66), 1, 1000, clock_ms) == 2100 - 12 && view_of(1, BOSS66).pct == 800 && own_total(1, BOSS66) == 12);
+    assert(coop_world_enemy_hit(world[1], foe(BOSS66 + 1), 1, 50, clock_ms) == 2000 && view_of(1, BOSS66 + 1).pct == 100);
+    assert(coop_world_enemy_hit(world[1], foe(BOSS66 + 2), 1, 400, clock_ms) == 2075 && view_of(1, BOSS66 + 2).pct == 400 && own_total(1, BOSS66 + 2) == 25);
+    assert(coop_world_enemy_hit(world[1], foe(BOSS66), 1, 100, clock_ms) == 2100 - 25 && view_of(1, BOSS66).pct == 800 && view_of(1, BOSS66).carry == 0);   /* the started life's own percentage: 12, then 13 */
+    assert(coop_world_enemy_hit(world[1], foe(BOSS66 + 3), 1, 0, clock_ms) == 2000 && view_of(1, BOSS66 + 3).pct == 100);   /* (0: the members that list it: this game alone) */
+    puts("PASS world bosses: the whole fight at 1 to 8 members, 1-point and mixed hits, takes exactly 21 n points through the layer; rule 51 off is 100%; a ninth member is refused; the caller's percentage is kept within 100 and 800");
+}
+
+static void boss_who_is_counted(void) {
+    CoopWorldEnemyView v;
+    /* the members that list the boss and are fit, this game included, ready or not: not the players that are only in the area, those that list another thing, those in another
+       area, those that are paused, those whose listing lapsed */
+    solo_start(8, COOP_DIFFICULTY_AUTO, BOSSES);
+    load_boss(1, BOSS66, LIFE21);
+    solo_list(2, COOP_OBJ_BOSS | COOP_OBJ_UNREADY);
+    solo_peer[3].mode = SOLO_IN_AREA;
+    solo_peer[4].mode = SOLO_OTHER;
+    solo_list(5, COOP_OBJ_BOSS), solo_peer[5].area = AREA_Y;
+    solo_list(6, COOP_OBJ_BOSS), solo_peer[6].status = COOP_OWNER_ST_PAUSED;
+    solo_list(7, COOP_OBJ_BOSS);
+    solo_send(7);
+    solo_peer[7].mode = SOLO_SILENT;                                                               /* (it said it once) */
+    solo_run(1000);
+    v = view_of(1, BOSS66);
+    assert(!v.started && v.listers == 3 && v.pct == 300);                                          /* this game, member 2 and member 7 */
+    assert(coop_world_players(world[1]) == 5);                                                     /* (the area counts this game and members 2, 3, 4 and 7: not what a boss counts) */
+    solo_run(6000);                                                                                /* member 7's listing lapses with its last list (6 s) */
+    v = view_of(1, BOSS66);
+    assert(v.listers == 2 && v.pct == 200);
+    room[1].status = COOP_OWNER_ST_PAUSED;                                                         /* this game paused: it is no lister itself */
+    solo_run(500);
+    assert(view_of(1, BOSS66).listers == 1 && view_of(1, BOSS66).pct == 100);
+    room[1].status = 0;
+    solo_list(3, COOP_OBJ_BOSS), solo_peer[6].status = 0;
+    solo_run(1000);
+    assert(view_of(1, BOSS66).listers == 4 && view_of(1, BOSS66).pct == 400);                      /* a member that lists it counts before the first hit */
+    /* the first hit takes the count it finds, and nobody who comes or goes after it changes that */
+    solo_peer[3].mode = SOLO_SILENT, solo_peer[6].mode = SOLO_SILENT, solo_peer[5].mode = SOLO_SILENT;
+    room[1].accepted &= ~(1u << 3 | 1u << 6);
+    solo_run(500);
+    assert(view_of(1, BOSS66).listers == 2 && view_of(1, BOSS66).pct == 200);
+    assert(hit(1, BOSS66, 1) == 2050 && view_of(1, BOSS66).pct == 200 && view_of(1, BOSS66).started);
+    for (unsigned m = 3; m <= 8; m++) solo_list(m, COOP_OBJ_BOSS), solo_peer[m].area = AREA_X, solo_peer[m].status = 0;
+    room[1].accepted |= 1u << 3 | 1u << 5 | 1u << 6;
+    solo_run(1000);
+    v = view_of(1, BOSS66);
+    assert(v.listers == 8 && v.pct == 200);                                                        /* six joined: the life stays at 200% */
+    assert(hit(1, BOSS66, 1) == 2000 && own_total(1, BOSS66) == 100);
+    for (unsigned m = 2; m <= 8; m++) solo_peer[m].mode = SOLO_SILENT;
+    room[1].accepted = 0;
+    solo_run(500);
+    v = view_of(1, BOSS66);
+    assert(v.listers == 1 && v.pct == 200);                                                        /* all of them left: still 200% */
+    for (unsigned k = 3; k <= 42; k++) assert(hit(1, BOSS66, 1) == 2100 - 50 * k);
+    assert(own_total(1, BOSS66) == 2100 && view_of(1, BOSS66).remaining == 0);                     /* 42 points in all: 2,100 units at 50 each */
+    /* a life another game began starts here at the count this game sees now (the first remote total) */
+    solo_start(8, COOP_DIFFICULTY_AUTO, BOSSES);
+    load_boss(1, BOSS66, LIFE21);
+    solo_list(2, COOP_OBJ_BOSS), solo_list(3, COOP_OBJ_BOSS | COOP_OBJ_UNREADY);
+    solo_run(500);
+    uint8_t m[400];
+    const size_t mn = damage_of(m, sizeof m, AREA_X, BOSS66, 1, room[1].session[2], 100);
+    assert(mn && coop_world_push(world[1], 1, 2, room[1].session[2], m, mn, clock_ms));
+    solo_run(250);
+    v = view_of(1, BOSS66);
+    assert(v.started && v.total == 100 && v.pct == 300 && v.listers == 3);
+    assert(hit(1, BOSS66, 1) == 2100 - 100 - 33 && view_of(1, BOSS66).pct == 300 && view_of(1, BOSS66).carry == 100);
+    /* the boss dies (its owner's own death flow), the actor goes and a new one is listed: a new life, with no carry of the old one's 200 */
+    assert(owner_of(1, BOSS66) == 1 && coop_world_enemy_kill(world[1], foe(BOSS66), clock_ms) == 1);
+    unload(1, BOSS66);
+    load_boss(1, BOSS66, LIFE21);
+    solo_run(500);
+    v = view_of(1, BOSS66);
+    assert(!v.started && !v.killed && v.carry == 0);
+    assert(hit(1, BOSS66, 1) == 2100 - 33 && view_of(1, BOSS66).carry == 100 && own_total(1, BOSS66) == 33);   /* 33, not 34 */
+    puts("PASS world bosses: the count is the fit members that list the boss, this game and the unready included, fixed at the life's first total (own or remote) whoever joins or leaves; a new life starts with no carry");
+}
+
+static void boss_fight_in_two_and_three_games(void) {
+    /* two games: each hit counts 50 units at 200%, 42 points take the boss, whoever strikes */
+    join_all(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss(2, 5, LIFE21);
+    step(4000);
+    assert(view_of(1, 5).listers == 2 && view_of(2, 5).listers == 2 && view_of(1, 5).pct == 200 && view_of(2, 5).pct == 200);
+    unsigned hits = 0;
+    while (view_of(1, 5).remaining) {
+        hit(1 + hits % 2, 5, 1), hits++;
+        step(250);
+        assert(hits <= 100);
+    }
+    assert(hits == 42 && view_of(2, 5).remaining == 0 && view_of(1, 5).pct == 200 && view_of(2, 5).pct == 200);
+    /* three games, a third that only lists: each striker's carry is its own, so A's 32 points count 1,066 and B's 31 count 1,033 (2,099 of 2,100): the boss needs the
+       64th point, where one player alone would need 63 (and the plain floor of each hit leaves 21 units after 63) */
+    join_all(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    present[3] = 1;
+    set_room(3, 1, BOSSES, AREA_X);
+    refresh_rooms();
+    step(16);
+    load_boss(1, 5, LIFE21), load_boss(2, 5, LIFE21), load_boss(3, 5, LIFE21);
+    step(4000);
+    assert(view_of(1, 5).listers == 3 && view_of(2, 5).listers == 3 && view_of(3, 5).listers == 3 && view_of(1, 5).pct == 300 && view_of(3, 5).pct == 300);
+    hits = 0;
+    while (view_of(1, 5).remaining) {
+        hit(1 + hits % 2, 5, 1), hits++;
+        step(250);
+        assert(hits <= 100);
+        if (hits == 63) assert(view_of(1, 5).remaining == 1 && view_of(2, 5).remaining == 1 && own_total(1, 5) == 1066 && own_total(2, 5) == 1033);
+    }
+    assert(hits == 64 && view_of(3, 5).remaining == 0);
+    /* the three of them strike in turn: 21 points each count 700 units each (a multiple of 3 points needs no carry), and the 63rd point kills */
+    join_all(BOSSES, BOSSES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    present[3] = 1;
+    set_room(3, 1, BOSSES, AREA_X);
+    refresh_rooms();
+    step(16);
+    load_boss(1, 6, LIFE21), load_boss(2, 6, LIFE21), load_boss(3, 6, LIFE21);
+    step(4000);
+    hits = 0;
+    while (view_of(1, 6).remaining) {
+        hit(1 + hits % 3, 6, 1), hits++;
+        step(250);
+        assert(hits <= 100);
+    }
+    assert(hits == 63 && own_total(1, 6) == 700 && own_total(2, 6) == 700 && own_total(3, 6) == 700);
+    puts("PASS world bosses: two and three games share one life of 2,100 units at 200% and 300%: 42 points, and 63 or 64 with the carry each player keeps of its own");
+}
+
 static void waiting_keeps_lives(void) {
     join_all(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
     difficulty = COOP_DIFFICULTY_AUTO;
@@ -2016,6 +2298,10 @@ int main(void) {
     enemy_bit_and_area_changes();
     boss_class_and_bit();
     boss_readiness();
+    boss_numbers();
+    boss_fight_table();
+    boss_who_is_counted();
+    boss_fight_in_two_and_three_games();
     waiting_keeps_lives();
     owner_batch();
     late_totals();

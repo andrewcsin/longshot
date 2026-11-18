@@ -63,6 +63,8 @@ enum {
     COOP_WORLD_LIFE_UNIT = 100,
     COOP_WORLD_LIFE_PER_PLAYER_PCT = 40,   /* difficulty (rule 51 = 1): the enemy's life is +40% for each extra player in the area ... */
     COOP_WORLD_LIFE_PCT_MAX = 400,         /* ... at most +300% */
+    COOP_WORLD_BOSS_PCT_PER_PLAYER = 100,  /* ... and a boss's life is +100% for each extra member that lists it ... */
+    COOP_WORLD_BOSS_PCT_MAX = 800,         /* ... at most +700% (eight members) */
     COOP_WORLD_BASE_LIFE_MAX = 4096,       /* game life points of one enemy */
     COOP_WORLD_ASKS = 8                    /* hand-over questions waiting to be answered */
 };
@@ -123,8 +125,8 @@ typedef struct { uint64_t area; CoopObjectId id; uint32_t gen; uint8_t kill; } C
 /* an enemy this game lists: the capacity it was listed with (game life points times COOP_WORLD_LIFE_UNIT), the life (generation) it is of, the life
    percentage that life started with, and the facts a life keeps while this game's listing does not: gone (the walk unlisted it: a started or dead life is
    remembered, any other is freed), forgot (the owner engine was told the life is over). boss: its class is the first listing's (COOP_OBJ_BOSS); ready: a boss's
-   latched readiness; flags: what the last walk said */
-typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint8_t used, started, gone, forgot, boss, ready, flags; } CoopWorldEnemy;
+   latched readiness; flags: what the last walk said; carry: a boss's remainder of the scaled damage of this game's own hits (see coop_world_scaled_damage_carry) */
+typedef struct { CoopObjectId id; uint32_t base, pct, gen; uint16_t carry; uint8_t used, started, gone, forgot, boss, ready, flags; } CoopWorldEnemy;
 typedef struct { CoopObjectId id; int member; } CoopWorldAsk;
 /* the owner engine's list counter (PRESENT) and the member id and session it belongs to, as they were when a running engine was dropped (a wait, a stop): the engine made again
    for the same member in the same session goes on from `last`, so the peers take its lists at once (coop_owner_resume) */
@@ -200,6 +202,16 @@ unsigned coop_world_life_pct(unsigned difficulty, unsigned players);
 /* A hit of `damage` game life points counted against an enemy whose life is pct percent of its own: damage * 100 * 100 / pct layer units, at least 1
    (0 for no damage; a pct of 0 is taken as 100; saturates at 2^32 - 1). */
 uint32_t coop_world_scaled_damage(uint32_t damage, unsigned pct);
+/* The percentage of a boss's life a hit counts against: 100 with the difficulty off or one member, else 100 + COOP_WORLD_BOSS_PCT_PER_PLAYER for each member
+   beyond the first, at most COOP_WORLD_BOSS_PCT_MAX (eight members; a ninth cannot be in a room, and any count above 8 is the same 800). `listers` is the number of
+   fit members that LIST the boss when its life starts (coop_owner_listers, this game included, ready or not), not the players in the area: the arena is not a
+   map of its own, so every player in the dungeon is in the boss's area. 0 and 1 are 100. */
+unsigned coop_world_boss_pct(unsigned difficulty, unsigned listers);
+/* A hit of `damage` game life points counted against a life whose percentage is pct, with a carry: (damage * 10,000 + carry) / pct layer units, and the remainder
+   goes to *carry_out (below pct; the caller keeps it per player and life and gives it back with the next hit). Over a fight the units a player's hits count are then
+   exactly floor(points * 10,000 / pct), where coop_world_scaled_damage rounds each hit down (up to 4.8% of a boss's life at six to eight members, for 1-point hits).
+   0 for no damage (carry unchanged); a pct of 0 is taken as 100; a carry that is not below pct is taken as 0; saturates at 2^32 - 1 (carry_out 0). carry_out may be NULL. */
+uint32_t coop_world_scaled_damage_carry(uint32_t damage, unsigned pct, uint32_t carry, uint32_t *carry_out);
 /* The rule's value of rule 51 (coop_difficulty) in a signed room: COOP_DIFFICULTY_AUTO only for the value 1; absent, 0, negative or any other value is
    COOP_DIFFICULTY_OFF. The caller puts it in CoopWorldRoom.difficulty. */
 unsigned coop_world_difficulty(const CoopRules *rules);
@@ -233,14 +245,18 @@ typedef struct {
     int started;         /* its life has started (a first total above 0): pct is fixed from then on */
     int killed;          /* a kill of its life is recorded (by anyone, this game included): the life is over */
     unsigned pct;        /* the percentage a hit counts against: the life's own once started, else the one a hit now would start it with */
+    unsigned listers;    /* the fit members (this game included) that list it now: a boss's life percentage counts them when the life starts */
+    uint32_t carry;      /* a boss: this game's remainder of the scaled damage so far (below pct): the next hit counts it, see coop_world_scaled_damage_carry */
     uint32_t total;      /* every player's total of this life, layer units (0 once it is killed: the ledger forgets it) */
     uint32_t remaining;  /* capacity minus the total, never below 0, layer units; 0 when killed. The game lowers its copy's life to ceil(remaining / COOP_WORLD_LIFE_UNIT), never raises it */
     uint32_t base;       /* capacity, layer units */
 } CoopWorldEnemyView;
 /* 1 and the facts when the enemy is listed (listed and not unlisted since) and the world shares enemies, else 0. */
 int coop_world_enemy_view(const CoopWorld *w, CoopObjectId id, CoopWorldEnemyView *out);
-/* This game's own hit: `damage` game life points, counted as the life's percentage says. The first hit (or a first remote total) of a life fixes pct
-   (pct_now: what the caller used, kept within 100 and COOP_WORLD_LIFE_PCT_MAX; 0: the one for the players in the area now); a life that started ignores
+/* This game's own hit: `damage` game life points, counted as the life's percentage says (a boss's hit with the carry of coop_world_scaled_damage_carry: this game's
+   own remainder for the life, so that over a fight the hits count exactly what the percentage says). The first hit (or a first remote total) of a life fixes pct
+   (pct_now: what the caller used, kept within 100 and COOP_WORLD_LIFE_PCT_MAX, a boss's within 100 and COOP_WORLD_BOSS_PCT_MAX; 0: the one for the players in the
+   area now, a boss's the one for the members that list it); a life that started ignores
    pct_now. Returns what is left of the enemy's life, layer units, after it (0 is dead), or 0 when nothing was counted: the enemy is not listed, the
    world is off for enemies, there was no damage or the life is over. The enemy keeps its owner for COOP_OWNER_FIGHT_MS (a boss: COOP_OWNER_BOSS_FIGHT_MS). */
 uint32_t coop_world_enemy_hit(CoopWorld *w, CoopObjectId id, uint32_t damage, unsigned pct_now, uint64_t now);

@@ -526,6 +526,26 @@ uint32_t coop_world_scaled_damage(uint32_t damage, unsigned pct) {
     return v < 1 ? 1 : v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
 }
 
+unsigned coop_world_boss_pct(unsigned difficulty, unsigned listers) {
+    if (difficulty != COOP_DIFFICULTY_AUTO || listers <= 1) return 100;
+    const uint64_t pct = 100u + (uint64_t)COOP_WORLD_BOSS_PCT_PER_PLAYER * (listers - 1u);
+    return pct > COOP_WORLD_BOSS_PCT_MAX ? COOP_WORLD_BOSS_PCT_MAX : (unsigned)pct;
+}
+
+uint32_t coop_world_scaled_damage_carry(uint32_t damage, unsigned pct, uint32_t carry, uint32_t *carry_out) {
+    if (!pct) pct = 100;
+    if (carry >= pct) carry = 0;
+    uint32_t rest = carry, units = 0;
+    if (damage) {
+        const uint64_t num = (uint64_t)damage * COOP_WORLD_LIFE_UNIT * 100u + carry;
+        const uint64_t v = num / pct;
+        units = v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
+        rest = v > UINT32_MAX ? 0 : (uint32_t)(num % pct);
+    }
+    if (carry_out) *carry_out = rest;
+    return units;
+}
+
 unsigned coop_world_difficulty(const CoopRules *rules) {
     if (!rules || !rules->epoch || rules->features.count > COOP_FEATURE_MAX) return COOP_DIFFICULTY_OFF;   /* (read as rule_bits is) */
     for (unsigned i = 0; i < rules->features.count; i++) {
@@ -537,12 +557,25 @@ unsigned coop_world_difficulty(const CoopRules *rules) {
     return COOP_DIFFICULTY_OFF;
 }
 
-/* A life starts: its percentage is fixed for as long as it lasts, whoever joins or leaves meanwhile. */
+static unsigned popcount(uint32_t v) {
+    unsigned n = 0;
+    for (; v; v &= v - 1) n++;
+    return n;
+}
+
+/* The percentage a life that started now would have: an enemy's by the players in the area, a boss's by the members that list it (fit, this game included, ready or not). */
+static unsigned default_pct(const CoopWorld *w, const CoopWorldEnemy *e) {
+    return e->boss ? coop_world_boss_pct(w->room.difficulty, popcount(coop_owner_listers(&w->owner, e->id)))
+                   : coop_world_life_pct(w->room.difficulty, coop_world_players(w));
+}
+
+/* A life starts: its percentage is fixed for as long as it lasts, whoever joins or leaves meanwhile, and this game's carry starts at 0. */
 static void start_life(CoopWorld *w, CoopWorldEnemy *e, unsigned pct_now) {
-    unsigned pct = pct_now ? pct_now : coop_world_life_pct(w->room.difficulty, coop_world_players(w));
+    const unsigned max = e->boss ? COOP_WORLD_BOSS_PCT_MAX : COOP_WORLD_LIFE_PCT_MAX;
+    unsigned pct = pct_now ? pct_now : default_pct(w, e);
     if (pct < 100) pct = 100;
-    if (pct > COOP_WORLD_LIFE_PCT_MAX) pct = COOP_WORLD_LIFE_PCT_MAX;
-    e->started = 1, e->pct = pct;
+    if (pct > max) pct = max;
+    e->started = 1, e->pct = pct, e->carry = 0;
 }
 
 static uint32_t remaining_of(const CoopWorld *w, const CoopWorldEnemy *e) {
@@ -623,7 +656,8 @@ int coop_world_enemy_view(const CoopWorld *w, CoopObjectId id, CoopWorldEnemyVie
     if (!e || e->gone || !out) return 0;
     const int owner = coop_owner_owner(&w->owner, id, NULL), killed = enemy_killed(w, e);
     out->owner = owner, out->mine = owner == w->room.self, out->boss = e->boss, out->ready = e->ready, out->started = e->started, out->killed = killed;
-    out->pct = e->started ? e->pct : coop_world_life_pct(w->room.difficulty, coop_world_players(w));
+    out->pct = e->started ? e->pct : default_pct(w, e);
+    out->listers = popcount(coop_owner_listers(&w->owner, id)), out->carry = e->started ? e->carry : 0;
     out->total = killed ? 0 : coop_ledger_total(&w->ledger, id);
     out->remaining = killed ? 0 : remaining_of(w, e);
     out->base = e->base;
@@ -634,7 +668,10 @@ uint32_t coop_world_enemy_hit(CoopWorld *w, CoopObjectId id, uint32_t damage, un
     CoopWorldEnemy *e = damage && enemies_on(w) ? enemy_find(w, id) : NULL;
     if (!e || e->gone || enemy_killed(w, e)) return 0;
     if (!e->started) start_life(w, e, pct_now);
-    coop_ledger_hit(&w->ledger, id, coop_world_scaled_damage(damage, e->pct), now);
+    uint32_t units, carry = e->carry;
+    if (e->boss) units = coop_world_scaled_damage_carry(damage, e->pct, carry, &carry), e->carry = (uint16_t)carry;   /* (a boss: this game's own hits count exactly what the percentage says) */
+    else units = coop_world_scaled_damage(damage, e->pct);
+    coop_ledger_hit(&w->ledger, id, units, now);
     coop_owner_fight(&w->owner, id, e->boss, now);
     w->stats.enemy_hits++;
     return remaining_of(w, e);

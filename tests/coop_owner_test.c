@@ -1422,6 +1422,58 @@ static void test_area_lead(void) {
     puts("PASS owner: the area's lead is the lowest session among accepted, fit members in it");
 }
 
+// ---- the members that list an object (round 3: a boss's life counts them, whoever is in the area)
+
+static uint32_t listers_of(int peer, uint64_t key) { return coop_owner_listers(&P[peer].e, idk(key)); }
+
+static void test_listers(void) {
+    world(4);
+    assert(listers_of(1, 1) == 0 && coop_owner_listers(&P[1].e, oid(0)) == 0);                      // an object nobody lists, an id that is no id
+    list(1, 1, COOP_OBJ_BOSS), list(2, 1, COOP_OBJ_BOSS | COOP_OBJ_UNREADY);
+    run(400);                                                                                     // the lists have gone round
+    for (int i = 1; i <= 4; i++) assert(listers_of(i, 1) == (1u << 1 | 1u << 2));                   // this game's own listing counts, and a copy that is not ready counts too
+    list(3, 1, 0), list(4, 2, 0);
+    run(400);
+    for (int i = 1; i <= 4; i++) assert(listers_of(i, 1) == (1u << 1 | 1u << 2 | 1u << 3) && listers_of(i, 2) == 1u << 4);   // each object has its own
+    list(2, 5, 0);                                                                                // the key 5 placed is not the key 5 a member made
+    run(300);
+    assert(listers_of(1, 5) == 1u << 2 && coop_owner_listers(&P[1].e, made(SESS[1], 5)) == 0);
+    // a member that is not fit does not count (loading, paused, dead, downed) and counts again when it is
+    const unsigned states[4] = {COOP_OWNER_ST_LOADING, COOP_OWNER_ST_PAUSED, COOP_OWNER_ST_DEAD, COOP_OWNER_ST_DOWNED};
+    for (int s = 0; s < 4; s++) {
+        coop_owner_self(&P[3].e, AREA, states[s], T);
+        run(400);
+        for (int i = 1; i <= 4; i++) assert(listers_of(i, 1) == (1u << 1 | 1u << 2));
+        coop_owner_self(&P[3].e, AREA, 0, T);
+        run(400);
+        for (int i = 1; i <= 4; i++) assert(listers_of(i, 1) == (1u << 1 | 1u << 2 | 1u << 3));
+    }
+    // a member that leaves for another area takes its listings with it
+    coop_owner_self(&P[4].e, AREA2, 0, T);
+    run(400);
+    assert(listers_of(1, 2) == 0 && listers_of(1, 1) == (1u << 1 | 1u << 2 | 1u << 3));
+    // a member whose lists stop naming the object is a lister for as long as its last list lasts (6 s), then no more
+    unlist(3, 1);
+    run(3000);
+    assert(listers_of(1, 1) == (1u << 1 | 1u << 2 | 1u << 3) && listers_of(3, 1) == (1u << 1 | 1u << 2));
+    run(4000);
+    assert(listers_of(1, 1) == (1u << 1 | 1u << 2) && listers_of(2, 1) == (1u << 1 | 1u << 2));
+    // this game's own listing lasts COOP_OWNER_SELF_TTL_MS after its walk's last list
+    P[1].lists &= ~(1ull << 1);
+    run(COOP_OWNER_SELF_TTL_MS - 300);
+    assert(listers_of(1, 1) == (1u << 1 | 1u << 2));
+    run(600);
+    assert(listers_of(1, 1) == 1u << 2);
+    // consent taken back: the member's listings are gone, and with no area of its own this game knows no object
+    roster_for(1, 1u << 3 | 1u << 4);
+    assert(listers_of(1, 1) == 0 && listers_of(1, 5) == 0);
+    list(1, 1, 0);
+    run(300);
+    coop_owner_self(&P[1].e, 0, 0, T);
+    assert(listers_of(1, 1) == 0);
+    puts("PASS owner: the members that list an object are the fit ones that are heard within a listing's lifetime, this game and an unready copy included, each object its own");
+}
+
 // ---- random worlds
 
 static unsigned shadow_epoch[MAXP + 1][KEYS];
@@ -1583,6 +1635,7 @@ int main(void) {
     test_bounds();
     test_epoch_never_wraps();
     test_area_lead();
+    test_listers();
     test_random();
     return 0;
 }

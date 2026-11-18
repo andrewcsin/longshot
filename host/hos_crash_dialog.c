@@ -31,6 +31,7 @@
 #include "options_path.h"
 #include "../gpu/vk/crash_window_api.h"
 #include "../gpu/vk/compat/longshot_env.h"
+#include "../gpu/vk/compat/longshot_coop_lines.h"   /* (the log's co-op lines: no report holds one) */
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -268,6 +269,7 @@ typedef struct RunLog {
     HosCrashLog facts;
     char *lines[HOS_CRASH_LOG_LINES];   /* (the last ones, redacted, a ring) */
     int count, next, found;
+    unsigned coop;   /* (the log's lines about the co-op room: left out of the ring and of the facts, longshot_coop_lines.h) */
     char path[PATH_MAX_UTF8];
 } RunLog;
 static int log_is_run(const char *path, const char *run_id) {
@@ -302,6 +304,10 @@ static void read_log(RunLog *r, const Who *who) {
     for (uint64_t taken = 0; taken < (256ull << 20) && fgets(line, sizeof line, f);) {
         const size_t n = strlen(line);
         taken += n;
+        if (longshot_coop_line(line, n)) {   /* (names, keys, a room and addresses: never in a report, and never read for a fact) */
+            r->coop++;
+            continue;
+        }
         char *clean = redacted(who, line, n);
         if (!clean) continue;
         hos_crash_log_line(&r->facts, clean);
@@ -663,6 +669,11 @@ static char *report_text(const Report *in, size_t *len) {
             const char *line = in->log->lines[(in->log->next - in->log->count + i + HOS_CRASH_LOG_LINES) % HOS_CRASH_LOG_LINES];
             put(&b, line);
             if (!*line || line[strlen(line) - 1] != '\n') put(&b, "\n");
+        }
+        if (in->log->coop) {   /* (the one note for the lines left out, as the last line) */
+            char note[160];
+            longshot_coop_note(note, sizeof note, in->log->coop);
+            put(&b, note), put(&b, "\n");
         }
         put(&b, "```\n\n");
     } else {
@@ -1222,7 +1233,9 @@ static void put_settings(Buf *b, const Shown *s, char *mic, size_t mic_cap) {
     free(j), free(o.s), free(dtext), free(ctext);
 }
 /* The run's log again, from its file, for the crash's lines as they are (the ring of read_log is cut to fit the menu's
-   report): the 150 lines before the crash's first and its own (at most 80). 0 when the log has no crash */
+   report): the 150 lines before the crash's first and its own (at most 80). 0 when the log has no crash. The log's lines about the
+   co-op room are not read for either (they name players, a room, keys and addresses: longshot_coop_lines.h): one note, the last of the
+   150, says how many went */
 typedef struct Lines { char **at; int n, cap; } Lines;
 /* (a line's copy, by the name each C runtime links it by: the Windows build for the MSVC target links without oldnames.lib,
    so plain strdup would stop it at "undefined symbol: strdup" after the whole game had been compiled) */
@@ -1251,9 +1264,14 @@ static int crash_lines(const Shown *s, Lines *tail, Lines *crash) {
     char line[4096], one[4096];
     Lines ring = {0};
     int found = 0;
+    unsigned coop = 0;
     for (uint64_t taken = 0; taken < (256ull << 20) && fgets(line, sizeof line, f);) {
         taken += strlen(line);
         line[strcspn(line, "\r\n")] = 0;
+        if (longshot_coop_line(line, strlen(line))) {   /* (before the crash's own first line is looked for: a name could hold it) */
+            if (!found) coop++;
+            continue;
+        }
         if (!found && hos_crash_starts(line)) found = 1;
         if (!found) {   /* (the lines before it: the last 150, a ring) */
             if (ring.n < HOS_CRASH_TAIL_LINES) lines_add(&ring, line);
@@ -1266,6 +1284,16 @@ static int crash_lines(const Shown *s, Lines *tail, Lines *crash) {
         } else if (crash->n < HOS_CRASH_CRASH_LINES && hos_crash_report_line(one, sizeof one, line)) {
             lines_add(crash, one);
         }
+    }
+    if (found && coop) {
+        char note[160];
+        longshot_coop_note(note, sizeof note, coop);
+        if (ring.n == HOS_CRASH_TAIL_LINES) {
+            free(ring.at[0]);
+            memmove(ring.at, ring.at + 1, sizeof *ring.at * (HOS_CRASH_TAIL_LINES - 1));
+            ring.n--;
+        }
+        lines_add(&ring, note);
     }
     fclose(f);
     *tail = ring;

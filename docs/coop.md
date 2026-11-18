@@ -310,8 +310,9 @@ route from `/proc/net/route`; Windows uses IP Helper. Policy routing, multiple g
 as a state machine on the thread that already steps the mapper (the relay's, or the session's for the direct paths): never the game's thread,
 and no step waits for the router.
 
-The log and the Co-op tab say `hosting: players on the internet can try <address>:<port>` using the gateway's
-**returned** address and port. Give those to friends, and the secret separately. This is not an internet reachability
+The Co-op tab (and the control bridge's `coop_status`) says `hosting: players on the internet can try <address>:<port>` using the gateway's
+**returned** address and port; the log says only `hosting: a public address was granted; the Co-op tab shows it`, and has the address too
+only with `HOS_COOP_TRACE=1`. Give those to friends, and the secret separately. This is not an internet reachability
 test: another NAT or a firewall can still block it. A private address or the shared carrier-grade range
 `100.64.0.0/10` instead gets a warning that internet forwarding will not work. This mapping of the relay's port is never made when
 joining or using somebody else's relay (the same switch maps [the direct paths' port](#direct-connections) of a player with
@@ -729,8 +730,10 @@ Windows were not tried.
 Every line of the session starts with `coop: `. The room's secret never reaches the log: a room is named by its first
 three characters and `…` (`room H7K…`). A remote relay's address is logged only with `HOS_COOP_TRACE` on (`=1`; `=0`
 is off, as for every on/off switch: `env_on`). Hosting deliberately logs this PC's candidate LAN addresses and port
-so that the maker can give one to friends; the hosted relay's automatic mapping also logs the gateway's returned address/port and lease (the direct paths' mapping logs no address).
-It never logs the room secret.
+so that the maker can give one to friends (the log is where they are listed); the hosted relay's automatic mapping logs its
+lease, and the gateway's returned address and port only with `HOS_COOP_TRACE` (the Co-op tab says them; the direct paths' mapping logs no address).
+It never logs the room secret. The log still holds names (yours and the other players'), keys and the room's first characters:
+[what leaves your PC](#what-leaves-your-pc) says which of it a report takes.
 
 | Line | When |
 |---|---|
@@ -744,8 +747,8 @@ It never logs the room secret.
 | `coop_direct=probe`, `coop_direct=on`: the lines of [Direct connections](#direct-connections) | when the setting is on |
 | `relay lost; rejoining`, `room XXX… is gone from the relay`, `creating room XXX… again`, `room XXX… is open already; joining it`, `room XXX… did not come back in <n> s` | the relay went silent or restarted ([A relay that restarts](#a-relay-that-restarts)) |
 | `left room (<why>)` | leaving: `leave requested`, `the game is closing`, `co-op turned off`, `the server changed`, `the room's maker removed this player`, ... |
-| `hosting: players on the internet can try <address>:<port>` | a short automatic mapping was granted; a candidate, not a reachability test; also the Co-op tab's status |
-| `hosting: <address>:<port> is private/shared/non-public; internet forwarding will not work` | the gateway's answer cannot be used as a public internet address |
+| `hosting: a public address was granted; the Co-op tab shows it (HOS_COOP_TRACE=1 logs it)` | a short automatic mapping was granted; the tab's status (and `coop_status`) has `hosting: players on the internet can try <address>:<port>`, a candidate, not a reachability test; with `HOS_COOP_TRACE=1` the log has that line |
+| `hosting: the router's answer is private/shared/non-public; internet forwarding will not work (the Co-op tab shows it)` | the gateway's answer cannot be used as a public internet address; the tab's status has `hosting: <address>:<port> is private/shared/non-public; ...` |
 | `hosting: <PCP\|NAT-PMP\|UPnP> UDP mapping, lease <n> seconds; renewed while hosting`, `hosting: UPnP UDP mapping with no lease; it stays until it is removed` | a grant or renewal; the second: the router keeps only permanent mappings (error 725) |
 | `hosting: PCP and NAT-PMP are not available; trying UPnP on the same gateway`, `hosting: asking the local gateway for a UPnP mapping`, `hosting: UPnP: the gateway answered the search` | the gateway speaks neither: UPnP is tried at the same gateway |
 | `hosting: UPnP: the router refused the mapping (error <n>)`, `... (HTTP <n>)`, `hosting: UPnP: the router already forwards that port; asking for another`, `hosting: UPnP: the gateway's answer names another host; ignored`, `hosting: UPnP gateway's own address is private/shared/non-public; nothing was mapped`, `hosting: that mapping has no lease: remove it in the router's page` | what UPnP met; the lines carry numbers only, never a router's text |
@@ -759,6 +762,22 @@ It never logs the room secret.
 
 The relay's own log has the other side: `room <id> created`, `room <id>: <name> joined as member <n> (<k>/8)`,
 `... rejoined as member <n>`, `<name> (member <n>) left (<k>/8)`, `... dropped, silent 15 s`, `room <id> closed, ...`.
+
+### What leaves your PC
+
+The log, `longshot_log.txt`, is your file: it holds every line above, with your nickname, the other players' names and keys, the
+first characters of a room's name and, when you host, this PC's LAN addresses and port. It leaves your PC only when you send it.
+The reports the game makes for you leave out **every line that starts with `coop:`** (and a `coop[<tag>]:` one), so a report holds no
+nickname, no player, no key, no room name and no address from them:
+
+| Report | Where it goes | The co-op lines in it |
+|---|---|---|
+| The crash window's report (Report automatically, or Send crash reports automatically in the launcher): its 150 log lines before the crash | to the team's crash server, and the team's bot posts those log lines on a public issue | none; the last of the 150 lines says `coop: on; <n> log lines left out of this report (player names, room codes and addresses)` |
+| The crash window's Report manually: the last 200 log lines, on your clipboard and in `bug-reports/pending` | nowhere until you paste it into an issue | none, and the same one line at its end |
+| Gameplay, Bug report: copies of this run's log and the run before's, in `bug-reports/` | nowhere until you attach them to an issue | none, and the same one line at the end of each copy; `report.txt` says how many went |
+
+What stays in a report is that co-op was on, and how many lines went. A co-op problem is read from your own `longshot_log.txt`: read it
+before you post it, and take out what you do not want to show; the team asks for it when a report is not enough.
 
 ## Testing it
 

@@ -55,13 +55,17 @@ static int pm_public(const uint8_t *ip) {
 }
 /* Whose lines: the hosted relay's ("hosting: ...") or the direct paths' ("direct paths: ...") */
 static const char *pm_who(const CoopPortmap *p) { return p->direct ? "direct paths" : "hosting"; }
-static void pm_status(CoopPortmap *p, const char *text) {
+/* The Co-op tab's text, and the log's line: the same, unless the text holds an address, which log_text then replaces. The log goes into
+   crash reports and bug reports (and a bug report's masks only hide an address's number), so it says that an address was granted
+   and never which, unless HOS_COOP_TRACE=1 (docs/coop.md, "The log"); the Co-op tab and the control bridge's coop_status say it */
+static void pm_status_log(CoopPortmap *p, const char *text, const char *log_text) {
     coop_lock(&p->lock);
     int changed = strcmp(p->status, text) != 0;
     snprintf(p->status, sizeof p->status, "%s", text);
     coop_unlock(&p->lock);
-    if (changed) hos_log("coop: %s", text);
+    if (changed) hos_log("coop: %s", log_text && !env_on("HOS_COOP_TRACE") ? log_text : text);
 }
+static void pm_status(CoopPortmap *p, const char *text) { pm_status_log(p, text, NULL); }
 void coop_portmap_status(CoopPortmap *p, char *out, size_t cap) {
     if (!cap) return;
     out[0] = 0;
@@ -156,8 +160,8 @@ static int pm_pcp_match(CoopPortmap *p, const uint8_t *b, size_t n) {
 static int pm_pmp_match(CoopPortmap *p, const uint8_t *b, size_t n) {
     return n == 16 && b[0] == 0 && b[1] == 129 && pm_u16(b + 8) == p->port;
 }
-/* What a granted mapping says: the Co-op tab's text (or the direct paths' words) and the log. lifetime 0: a mapping that stays until
-   it is removed (a UPnP router that keeps no timed leases). */
+/* What a granted mapping says: the Co-op tab's text (or the direct paths' words) and the log (the same, but for an address: pm_status_log).
+   lifetime 0: a mapping that stays until it is removed (a UPnP router that keeps no timed leases). */
 static void pm_announce(CoopPortmap *p, const char *name, uint32_t lifetime) {
     char status[96];
     const int pub = pm_public(p->external.ip);
@@ -175,7 +179,12 @@ static void pm_announce(CoopPortmap *p, const char *name, uint32_t lifetime) {
         else
             snprintf(status, sizeof status, "hosting: %.21s is private/shared/non-public; internet forwarding will not work", address);
     }
-    pm_status(p, status);
+    if (p->direct)
+        pm_status(p, status);
+    else
+        pm_status_log(p, status, pub ? "hosting: a public address was granted; the Co-op tab shows it (HOS_COOP_TRACE=1 logs it)"
+                                     : "hosting: the router's answer is private/shared/non-public; internet forwarding will not work "
+                                       "(the Co-op tab shows it)");
     if (lifetime)
         hos_log(p->direct ? "coop: direct paths: %s UDP mapping, lease %u seconds; renewed while the direct paths are open"
                           : "coop: hosting: %s UDP mapping, lease %u seconds; renewed while hosting",

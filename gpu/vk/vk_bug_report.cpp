@@ -2,6 +2,7 @@
 // tests/test_bug_report.py compiles this file alone.
 #include "vk_bug_report.h"
 #include "compat/longshot_redact.h"
+#include "compat/longshot_coop_lines.h"   // (the log's co-op lines: no report holds one)
 
 #include <algorithm>
 #include <atomic>
@@ -165,6 +166,7 @@ struct LogFacts {
     uint64_t size = 0;
     std::time_t written = 0;
     std::string version, map, trouble;   // (its first line's version, the last map it names, its first sign of trouble)
+    unsigned coop = 0;   // (its lines about the co-op room, left out of the copy: compat/longshot_coop_lines.h)
 };
 void take_facts(const std::string& line, LogFacts& f) {
     size_t at;
@@ -193,15 +195,22 @@ LogFacts copy_log(const std::string& from, const std::string& to, const Inputs& 
     std::vector<char> buf(1 << 16);
     uint64_t read = 0, start = 0;   // (bytes read; where the line being gathered starts in the log)
     bool said_gap = false;
+    char last_byte = '\n';   // (what the copy's last byte is: the note below starts a line of its own)
     const auto put = [&] {   // (a whole line, its '\n' kept, or the last part of the log)
-        const std::string clean = masks.apply(redact(line, in.home, in.user, in.windows));
-        take_facts(clean, f);
-        if (start < gap_from || start >= gap_to) {
-            fwrite(clean.data(), 1, clean.size(), dst);
-        } else if (!said_gap) {
-            said_gap = true;
-            fprintf(dst, "[bug report: %s of this log's middle left out here: the copy keeps its first and its last part]\n",
-                    megabytes(gap_to - gap_from).c_str());
+        const bool kept = start < gap_from || start >= gap_to;
+        if (longshot_coop_line(line.data(), line.size())) {   // (names, keys, a room and addresses: not copied, not masked, not read for a fact)
+            if (kept) f.coop++;   // (a line the cut's gap leaves out anyway is not counted)
+        } else {
+            const std::string clean = masks.apply(redact(line, in.home, in.user, in.windows));
+            take_facts(clean, f);
+            if (kept) {
+                fwrite(clean.data(), 1, clean.size(), dst);
+                if (!clean.empty()) last_byte = clean.back();
+            } else if (!said_gap) {
+                said_gap = true;
+                fprintf(dst, "[bug report: %s of this log's middle left out here: the copy keeps its first and its last part]\n",
+                        megabytes(gap_to - gap_from).c_str());
+            }
         }
         start += line.size();
         line.clear();
@@ -219,6 +228,11 @@ LogFacts copy_log(const std::string& from, const std::string& to, const Inputs& 
         }
     }
     if (!line.empty()) put();
+    if (f.coop) {   // (the copy's last line: one note for all of them)
+        char note[160];
+        longshot_coop_note(note, sizeof note, f.coop);
+        fprintf(dst, "%s%s\n", last_byte == '\n' ? "" : "\n", note);
+    }
     fclose(src);
     f.copied = fclose(dst) == 0;
     return f;
@@ -1009,6 +1023,10 @@ std::string write(const Inputs& in) {
     logs += "Every IP address in them is written by its kind and its number in this report (<lan-1>, <tailscale-1>, <hamachi-1>, <radmin-1>, "
             "<loopback-1>, <public-1>: the same address is the same word in both logs, a port stays), hardware addresses <mac>, and a "
             "password, secret, token or invite code \"(removed)\".\n";
+    if (now.coop || last.coop)
+        logs += "Lines about the co-op room are left out of the copies, as they name players, rooms, keys and addresses: " +
+                std::to_string(now.coop) + " in this run's log, " + std::to_string(last.coop) +
+                " in the run before's. Each copy ends with one line that says how many.\n";
     std::string files = "report.txt (this file)";
     for (const auto& [here, name] : {std::pair{now.copied, "longshot_log.txt"}, std::pair{last.copied, "longshot_log.1.txt"},
                                      std::pair{picture, "picture.png"}})

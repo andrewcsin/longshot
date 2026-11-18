@@ -148,20 +148,23 @@ def install(touched=None):
 
 
 class _Both(str):
-    """an instruction's C as the lift writes it; .plain: the same instruction with the flags in the context"""
+    """an instruction's C as the lift writes it; .raw: the translator's text it was made from, for the same instruction
+    with the flags in the context (.plain, made the first time a function asks for it)"""
+    raw = None
     plain = None
 
 
 class _Plain:
     """a function's view of the instructions' texts as written with the flags in the context (emit_function reads
-    texts[key] only)"""
+    texts[key] only); plain_of makes such a text when it is first asked for"""
 
-    def __init__(self, texts):
+    def __init__(self, texts, plain_of):
         self.texts = texts
+        self.plain_of = plain_of
 
     def __getitem__(self, key):
         text, flags = self.texts[key]
-        return (text.plain if isinstance(text, _Both) else text), flags
+        return (self.plain_of(text) if isinstance(text, _Both) else text), flags
 
 
 def install_plain():
@@ -170,8 +173,12 @@ def install_plain():
     with the kit's context-flag text for every instruction too. The kit decides once for the whole lift how an instruction
     reads and writes the flags (a scalar compare is `{ if (!a64_fcmp32(c,a,b)) ... }` with the flags in the context and
     `_fk = a64_fcmp32k(...)` with local flags), whatever function the text ends up in; a patch finds its place by the
-    lifted text (the horse's jump blend and the moving floors' carry look for `a64_fcmp32(c,...)`). So each instruction
-    keeps both texts, and a function in no_local is written from the plain ones."""
+    lifted text (the horse's jump blend and the moving floors' carry look for `a64_fcmp32(c,...)`).
+
+    So an instruction's text keeps the translator's text it came from, and only when a function in no_local is written
+    are its instructions made once more with the flags in the context: some 75 functions' worth, not the whole game's.
+    (The FPX shapes an instruction needs are noted at its first writing, from the same translator text; the header that
+    lists them is written before any function, so the second writing notes them into a set of its own.)"""
     base_op_text = a64_lift.op_text
     base_emit = a64_lift.Lifter.emit_function
 
@@ -179,19 +186,22 @@ def install_plain():
         r = base_op_text(t, fpx)
         if not a64_lift.local_flags():
             return r
-        keep = a64_lift.local_flags
-        a64_lift.local_flags = lambda: False
-        try:
-            plain = base_op_text(t, fpx)
-        finally:
-            a64_lift.local_flags = keep
-        if plain != r:
-            r = _Both(r)
-            r.plain = plain
+        r = _Both(r)
+        r.raw = t
         return r
 
+    def plain_of(text):
+        if text.plain is None:
+            keep = a64_lift.local_flags
+            a64_lift.local_flags = lambda: False
+            try:
+                text.plain = base_op_text(text.raw, set())
+            finally:
+                a64_lift.local_flags = keep
+        return text.plain
+
     def emit_function(self, e, texts):
-        return base_emit(self, e, _Plain(texts) if e in self.no_local else texts)
+        return base_emit(self, e, _Plain(texts, plain_of) if e in self.no_local else texts)
 
     a64_lift.op_text = op_text
     a64_lift.Lifter.emit_function = emit_function

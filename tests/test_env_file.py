@@ -153,7 +153,7 @@ def main():
             "RX_VK_DUMP_DIR=dumps\nHOS_PRESENT_TRACE=t.txt\nRX_VK_DLSS_DIR=\\\\server\\share\n"
             "HOS_AUDIO_DUMP=image.bin\nRX_VK_HANG_DUMP=longshot_options.ini\nRX_VK_SHOTS=user\n"
             "HOS_INPUT_SCRIPT=1:A,2:A\nRX_VK_MENU_SCRIPT=1:INS\nHOS_CONTROL_PEER_SID=S-1-5-21-1-2-3-1001\n"
-            "RX_VK_DUMP_NATIVE=0\nRX_DUMP_IR=ir\nRX_SCREENSHOT=romfs\nRX_FLASH_LOG=user\nHOS_SCAN_DT=x\n"
+            "RX_VK_DUMP_NATIVE=0\nRX_DUMP_IR=ir\nRX_VK_FG_LATENCY_LOG=user\nHOS_SCAN_DT=x\n"
             "RX_VK_FLASH_DUMPS=6\nRX_FRAMEGEN_DUMP=1\nSDL_VIDEO_DUMMY_SAVE_FRAMES=1\n"
             "SDL_VIDEO_OFFSCREEN_SAVE_FRAMES=1\nSDL_AUDIO_DRIVER=disk\nSDL_AUDIODRIVER=pulseaudio,disk\n"
             "SDL_VIDEODRIVER=x11\nRX_VK_FRAME_TRACE=1\n"
@@ -200,7 +200,7 @@ int main(int argc, char **argv) {
     CHECK(is("HOS_AUDIO_DUMP", NULL) && is("RX_VK_HANG_DUMP", NULL) && is("RX_VK_SHOTS", NULL));
     CHECK(is("HOS_INPUT_SCRIPT", NULL) && is("RX_VK_MENU_SCRIPT", NULL));
     CHECK(is("HOS_CONTROL_PEER_SID", NULL));       /* (another account into the control pipe: never from a shared file) */
-    CHECK(is("RX_VK_DUMP_NATIVE", NULL) && is("RX_DUMP_IR", NULL) && is("RX_SCREENSHOT", NULL) && is("RX_FLASH_LOG", NULL));
+    CHECK(is("RX_VK_DUMP_NATIVE", NULL) && is("RX_DUMP_IR", NULL) && is("RX_VK_FG_LATENCY_LOG", NULL));
     CHECK(is("HOS_SCAN_DT", NULL) && is("RX_VK_FLASH_DUMPS", NULL) && is("RX_FRAMEGEN_DUMP", NULL));
     CHECK(is("RX_VK_SKIP_CODE", "2c56,ab") && is("RX_VK_DLSS_DIR", NULL));
     CHECK(is("SDL_VULKAN_LIBRARY", NULL) && is("SDL_VIDEO_EGL_DRIVER", NULL) && is("HOS_T_UP", NULL));

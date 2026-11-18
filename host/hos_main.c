@@ -538,7 +538,8 @@ static int env_line_allowed(const char *name, const char *value) {
         "RX_VK_FRAME_TRACE",   /* (longshot: longshot_frames.csv, a line each frame without end) */
         "HOS_CONTROL", "HOS_CONTROL_MEM",   /* (longshot: the control bridge's socket, a bare name in the current folder,
                                                and its guest memory reads and writes) */
-        "HOS_PGO"};   /* (longshot: a profiling build's counts, to the file it names) */
+        "HOS_PGO",   /* (longshot: a profiling build's counts, to the file it names) */
+        "RX_VK_FG_LATENCY_LOG"};   /* (longshot: frame generation's CSV of presents, to the file it names) */
     for (size_t i = 0; i < sizeof by_name / sizeof *by_name; i++) names_file |= !strcmp(name, by_name[i]);
     /* (longshot) and every dump switch by its family, not one by one (RX_VK_DUMP_NATIVE and RX_DUMP_IR had been left
        out of the list above): RX_VK_DUMP*, RX_DUMP*, HOS_*_DUMP, RX_*_DUMPS. tests/test_env_file.py also looks through

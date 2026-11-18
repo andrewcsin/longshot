@@ -1,0 +1,254 @@
+"""(longshot) The lifter's emit_function, with the points where Longshot adds to it, outside the vendored kit.
+
+a64-kit's Lifter.emit_function writes one function's C. Longshot adds to that in four places:
+  - nx2/fastfp.py gathers runs of float instructions inside the per-instruction loop and writes each as a fast float region;
+  - nx2/lift_fixes.py makes a function whose code lies below its entry start at its entry: a label there, a goto after the head;
+  - nx2/entry_hooks.py puts a host hook's call first in a function, after the head;
+  - nx2/poll.py puts an interrupt poll before every goto back to an earlier label, a pass over the function's text.
+Each used to replace or wrap the method when nx2/lift.py imported it (fastfp with a full copy of it), so what the lift wrote
+depended on the order of those imports. Here there is one copy of the kit's method, emit_function below: the kit's with the run
+gathering added, each added line tagged "# (emit)", taken at a64-kit's tree-sha256 KIT_TREE (its PROVENANCE.md).
+tests/test_lift_emit.py checks that the copy without its tagged lines is the kit's method, and that the kit's tree is still that
+one: an a64-kit refresh fails it until the copy follows.
+
+The modules register into it, and the order their additions go in is written here, not left to the order they are installed in:
+  - runs (set_runs): one gatherer, nx2/fastfp.py's. Its begin(lifter, entry) says whether a function's runs are gathered (None:
+    not), joins(state, text, dead) whether an instruction joins the run, region(lifter, state, run) the C of a finished run;
+  - START: called with (lifter, entry) before a function is written;
+  - HEAD: lines put right after a function's head ("void f_X(Ctx ...) {"), in HEAD_ORDER: entry_hooks' call first, then
+    lift_fixes' goto, as the two wrappers left them. A hook returns its line, or None for none;
+  - TEXT: passes over a function's finished text, in TEXT_ORDER.
+install() puts emit in place of the kit's method, once. The lift's new processes (nx2/chunks.py spawn_emit) run nx2/lift.py's
+module level again and register the same hooks; fingerprint() is what nx2/chunks.py's _identities compares.
+"""
+import os
+
+import a64_lift
+import a64emit
+# (the kit's names the copied method reads. nx2/insn.py replaces a64_lift.classify and a64emit.translate, which the method does
+# not name, or names through the module)
+from a64_lift import (COND, SYNC_ALL, SYNC_BACK, SYNC_CALL, SYNC_RELOAD, SYNC_RET, drop_flag_stores, frame_stores, local_regs,
+                      localize_regs, pc_relative)
+
+KIT_TREE = "6164061ea8dc7896da53490df9ebc5e43b50faa50c1da61cdf9fc5e207773f7d"   # (a64-kit's tree-sha256 the copy was taken at)
+
+START_ORDER = ("entry_label",)               # (nx2/lift_fixes.py)
+HEAD_ORDER = ("entry_call", "entry_goto")    # (nx2/entry_hooks.py, nx2/lift_fixes.py)
+TEXT_ORDER = ("polls",)                      # (nx2/poll.py)
+_ORDERS = {"start": START_ORDER, "head": HEAD_ORDER, "text": TEXT_ORDER}
+_hooks = {point: {} for point in _ORDERS}
+_lists = {point: [] for point in _ORDERS}
+_runs = [None]
+_frame = {}
+
+
+def add(point, name, fn):
+    """fn at a hook point ("start", "head" or "text") under name, which that point's order must list; again under the same
+    name, it replaces the one before"""
+    order = _ORDERS[point]
+    if name not in order:
+        raise ValueError("emit: %r is not in the %s order %s (nx2/emit.py)" % (name, point, order))
+    _hooks[point][name] = fn
+    _lists[point][:] = [_hooks[point][n] for n in order if n in _hooks[point]]
+
+
+def set_runs(gatherer):
+    """The run gatherer (nx2/fastfp.py's), or None for none"""
+    _runs[0] = gatherer
+
+
+def fingerprint():
+    """Where the hooks and the gatherer come from, as (module, qualified name), in the order they run"""
+    fns = [f for point in ("start", "head", "text") for f in _lists[point]]
+    runs = _runs[0]
+    if runs is not None:
+        fns += [runs.begin, runs.joins, runs.region]
+    return [(f.__module__, f.__qualname__) for f in fns]
+
+
+def fp_is_frame(text):
+    """a64_lift.fp_is_frame, kept by the text: emit_function asks it of every instruction (14 million in a lift of OoT, two
+    regex searches each), of far fewer distinct texts"""
+    f = _frame.get(text)
+    if f is None:
+        f = _frame[text] = a64_lift.fp_is_frame(text)
+    return f
+
+
+def emit(self, e, texts):
+    """C text of one function, and the set of C names it calls: emit_function's, with the START, HEAD and TEXT hooks"""
+    for f in _lists["start"]:
+        f(self, e)
+    text, refs = emit_function(self, e, texts)
+    if _lists["head"]:
+        lines = [line for line in (f(self, e) for f in _lists["head"]) if line is not None]
+        if lines:
+            head = "void f_%08x(Ctx *__restrict A64_NOESC c) {\n" % e
+            at = text.index(head) + len(head)
+            text = text[:at] + "".join(line + "\n" for line in lines) + text[at:]
+    for f in _lists["text"]:
+        text = f(self, e, text)
+    return text, refs
+
+
+# ---- the kit's Lifter.emit_function, with the run gathering (copied at KIT_TREE: see the module's note) ----
+def emit_function(self, e, texts):
+    """C text of one function, and the set of C names it calls."""
+    body, labels = self.funcs[e]
+    self.cur = e
+    self.refs = set()
+    out = ["void f_%08x(Ctx *__restrict A64_NOESC c) {" % e]
+    if e in self.names and self.comments:
+        out[0] = "/* %s */\n" % self.names[e] + out[0]
+    if e in self.plt:   # a PLT stub reached indirectly: x16 = GOT slot, x17 = target, as the stub leaves them
+        t, slot = self.plt[e]
+        name = self.fname(self.callee(t))
+        self.refs.add(name)
+        out.append("c->x[16] = 0x%xULL; c->x[17] = 0x%xULL; TAILCALL(%s);\n}" % (slot, t, name))
+        return "\n".join(out) + "\n", self.refs
+    pcs = sorted(body)
+    dead = {} if os.environ.get("A64_KEEP_FLAGS") else self.dead_flags(body, pcs, texts)
+    frame = not os.environ.get("A64_MARK_FRAME")
+    local = local_regs() and e not in self.no_local
+    dirty = self.dirty_regs(body, pcs, texts) if local else None
+    # (the run of joinable instructions so far, [(pc, text)], and the gatherer's state for this function: None, no runs)  # (emit)
+    runs = _runs[0]  # (emit)
+    state = runs.begin(self, e) if runs is not None else None  # (emit)
+    joins_run = runs.joins if state is not None else None  # (emit)
+    run = []  # (emit)
+    def flush():  # (emit)
+        if run:  # (emit)
+            out.append(runs.region(self, state, run))  # (emit)
+            del run[:]  # (emit)
+    for i, pc in enumerate(pcs):
+        self.cur_i = i
+        (k, w) = body[pc]
+        kind = k[0]
+        # (an instruction joins the run when nothing can enter or leave between it and the next: no label, no patch after  # (emit)
+        # it, an op a64emit handled, whose text the gatherer takes; what it appends below goes to the run instead)  # (emit)
+        joins = False  # (emit)
+        if joins_run is not None and kind == "op" and pc not in self.after and not (pc in labels or (pc == e and e in labels)):  # (emit)
+            t, f = texts[(w, pc) if pc_relative(w) else w]  # (emit)
+            if not f & (a64emit.UNHANDLED | a64emit.TERMINATOR):  # (emit)
+                joins = joins_run(state, t, dead.get(pc, 0))  # (emit)
+        if not joins:  # (emit)
+            flush()  # (emit)
+        mark = len(out)  # (emit)
+        if pc in labels or (pc == e and e in labels):
+            out.append("L_%08x:;" % pc)
+        if self.comments:
+            out.append("/* %08x: %08x */" % (pc, w))
+        nxt = pc + 4
+        falls = True
+        if kind == "op":
+            text, flags = texts[(w, pc) if pc_relative(w) else w]
+            if flags & a64emit.UNHANDLED:
+                self.unhandled[w] += 1
+                out.append(SYNC_ALL % i + "a64_trap(c, 0x%xULL, 0x%08xu); return;" % (pc, w))
+                falls = False
+            elif flags & a64emit.TERMINATOR:
+                raise SystemExit("a64emit closed a block at %#x (%08x): classify() must handle it" % (pc, w))
+            else:
+                if frame and not fp_is_frame(text):
+                    frame = False
+                if pc in dead:
+                    text = drop_flag_stores(text, dead[pc])
+                    self.stats["dead_flag_stores"] += bin(dead[pc]).count("1")
+                out.append(text.rstrip("\n"))
+                if pc in self.after:
+                    out.append(self.after[pc])
+                    self.stats["after_patches"] = self.stats.get("after_patches", 0) + 1
+        elif kind == "b":
+            out.append(self.transfer(pc, k[1], labels, body))
+            falls = False
+        elif kind == "bcond":
+            out.append("if %s { %s }" % (COND[k[2]], self.transfer(pc, k[1], labels, body)))
+        elif kind == "cbz":
+            _, t, rt, sf, nz = k
+            v = "0" if rt == 31 else ("c->x[%d]" % rt if sf else "(uint32_t)c->x[%d]" % rt)
+            out.append("if (%s %s 0) { %s }" % (v, "!=" if nz else "==", self.transfer(pc, t, labels, body)))
+        elif kind == "tbz":
+            _, t, rt, bit, nz = k
+            v = "0" if rt == 31 else "((c->x[%d] >> %d) & 1)" % (rt, bit)
+            out.append("if (%s%s) { %s }" % ("" if nz else "!", v, self.transfer(pc, t, labels, body)))
+        elif kind == "bl":
+            t = self.callee(k[1])
+            if t in self.entries and t in getattr(self, "setjmp_owner", {}):
+                # (hookshot) a call of a function that calls __setjmp: this frame takes a host setjmp. A guest
+                # longjmp's BR to one of the owner's setjmp return addresses comes back here (host/hos_setjmp.c),
+                # with the registers it restored, and runs the owner's code from there, as the owner would.
+                # (recomp_sj_setjmp, not __builtin_setjmp: on Win64 clang's frame pointer sits above the frame
+                # address the builtin saves, and its longjmp restored rbp to that, so the frame's spill slots
+                # were read 128 bytes off: c and _sj came back as garbage)
+                rets = (self.setjmp_owner[t] + [0, 0, 0, 0])[:4]
+                out.append("c->x[30] = 0x%xULL; %s{ void **_sj = recomp_sj_push(c, 0x%xULL, 0x%xULL, 0x%xULL, 0x%xULL); "
+                           "if (recomp_sj_setjmp(_sj) == 0) %s(c); else a64_icall(c, recomp_sj_target(_sj)); "
+                           "recomp_sj_pop(_sj); }%s"
+                           % (nxt, SYNC_CALL % i, rets[0], rets[1], rets[2], rets[3], self.fname(t), SYNC_BACK % i))
+                self.refs.add(self.fname(t))
+                self.stats["setjmp_call_sites"] = self.stats.get("setjmp_call_sites", 0) + 1
+            elif t in self.entries:
+                out.append("c->x[30] = 0x%xULL; %s%s(c);%s" % (nxt, SYNC_CALL % i, self.fname(t), SYNC_BACK % i))
+                self.refs.add(self.fname(t))
+            else:
+                self.stats["bad_target"] += 1
+                out.append(SYNC_ALL % i + "a64_trap(c, 0x%xULL, 0x%08xu); return;" % (pc, w))
+        elif kind == "blr":
+            usual = self.devirt.get(pc)
+            if usual in self.entries:
+                name = self.fname(self.callee(usual))
+                self.refs.add(name)
+                self.stats["devirt_sites"] += 1
+                out.append("{ uint64_t _t = c->x[%d]; c->x[30] = 0x%xULL; %sif (RECOMP_LIKELY(_t == 0x%xULL)) %s(c); "
+                           "else A64_ICALL(c, _t); %s}" % (k[1], nxt, SYNC_CALL % i, usual, name, SYNC_BACK % i))
+            else:
+                out.append("{ uint64_t _t = c->x[%d]; c->x[30] = 0x%xULL; %sA64_ICALL(c, _t); %s}"
+                           % (k[1], nxt, SYNC_CALL % i, SYNC_BACK % i))
+        elif kind == "ret":
+            out.append(SYNC_RET % i + "return;")
+            falls = False
+        elif kind == "br":
+            targets = self.jt.get(pc)
+            if targets:
+                cases = " ".join("case 0x%xULL: %s" % (t, self.transfer(pc, t, labels, body))
+                                 for t in sorted(set(targets)))
+                out.append("switch (c->x[%d]) { %s default: %sA64_IJUMP(c, c->x[%d]); return; }"
+                           % (k[1], cases, SYNC_ALL % i, k[1]))
+            else:
+                self.ijump[pc] += 1
+                out.append(SYNC_ALL % i + "A64_IJUMP(c, c->x[%d]); return;" % k[1])
+            falls = False
+        elif kind == "svc":
+            out.append(SYNC_ALL % i + "a64_svc(c, %du);" % k[1] + SYNC_RELOAD % i)
+        elif kind == "trap":
+            out.append(SYNC_ALL % i + "a64_trap(c, 0x%xULL, 0x%08xu); return;" % (pc, w))
+            falls = False
+        elif kind == "isb":
+            out.append("recomp_barrier();")
+        elif kind == "ic":
+            out.append("/* ic ivau: no self-modifying code */")
+        if joins:  # (emit)
+            run.extend((pc, t) for t in out[mark:])  # (emit)
+            del out[mark:]  # (emit)
+        if falls and (i + 1 == len(pcs) or pcs[i + 1] != nxt):  # (emit)
+            flush()  # (emit)
+        if falls and (i + 1 == len(pcs) or pcs[i + 1] != nxt):
+            out.append(self.transfer(pc, nxt, labels, body))
+    flush()  # (emit)
+    out.append("}")
+    text = "\n".join(out)
+    if frame:
+        text = frame_stores(text)
+    return localize_regs(text, local, dirty) + "\n", self.refs
+
+
+_installed = False
+
+
+def install():
+    """emit in place of the kit's emit_function. Once; each module that registers a hook calls it"""
+    global _installed
+    if _installed:
+        return
+    _installed = True
+    a64_lift.Lifter.emit_function = emit

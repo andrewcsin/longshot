@@ -61,7 +61,8 @@ message. Code specific to this game goes into new files where it can, so the sha
         │  nx2/image.py (Eden's layout from 0x80000000: rtld, main, subsdk*, sdk; we are rtld)
         ▼
  image: relocated, imports bound across modules; the HLE set hooked (nx2/standalone.py)
-        │  a64-kit lift/a64_lift.py + nx2/insn.py + nx2/lift_fixes.py + nx2/poll.py + nx2/chunks.py
+        │  a64-kit lift/a64_lift.py + nx2/insn.py + nx2/lift_fixes.py + nx2/chunks.py; each function written by nx2/emit.py
+        │  (the kit's emit, with fastfp.py's runs, lift_fixes.py's and entry_hooks.py's head lines and poll.py's polls)
         ▼
  one C function per guest function (work/sa/gen, ~1 GB, local), 64-bit guest window (nx2/rtgen.py)
         │  clang (llvm-mingw, emsdk or the system's) -O1, the hot functions -O2 with the play profile, lld (nx2/build.py --standalone)

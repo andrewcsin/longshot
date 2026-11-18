@@ -217,12 +217,14 @@ def poll_only(counters):
 
 def _identities():
     """Where the callables the emit goes through come from, as (module, qualified name): a64emit.translate (nx2/insn.py's), the
-    lifter's emit and the passes it calls (nx2/poll.py wraps emit_function). The new processes get these patches only by running
-    nx2/lift.py's module level again, so each compares its own with the lift's before it emits"""
+    lifter's emit and the passes it calls, and the hooks and run gatherer registered in nx2/emit.py (nx2/poll.py's among them).
+    The new processes get these only by running nx2/lift.py's module level again, so each compares its own with the lift's
+    before it emits"""
     import a64emit
+    import emit
     L = a64_lift.Lifter
     return [(f.__module__, f.__qualname__) for f in (a64emit.translate, a64_lift.op_text, L.emit_function, L.dead_flags,
-                                                     L.dirty_regs, L.transfer, L.callee)]
+                                                     L.dirty_regs, L.transfer, L.callee)] + emit.fingerprint()
 
 
 def _plain(L):

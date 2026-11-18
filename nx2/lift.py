@@ -30,7 +30,7 @@ long_paths.install()   # (paths past 260 characters on Windows, before anything 
 import kit
 import nso2  # noqa: F401  (DT_RELR)
 import insn
-import fastfp   # (longshot) fast float regions (A64_FASTFP): its emit_function, under lift_fixes' and poll's wrappers
+import fastfp   # (longshot) fast float regions (A64_FASTFP): the run gatherer of nx2/emit.py's emit_function
 import dead_flags   # (longshot) the kit's dead_flags, answered at once for a function that writes no flag
 import walk   # (longshot) the kit's walk, with one shared entry per plain op's word
 import discover   # (longshot) the discovery's walks in new processes where there is no fork
@@ -49,7 +49,7 @@ import a64_lift
 import a64_rtgen
 
 insn.install()
-fastfp.install()   # (before lift_fixes and poll wrap emit_function: theirs go around this one)
+fastfp.install()   # (fastfp, lift_fixes, entry_hooks and poll register into nx2/emit.py: the order of what they add is its own)
 dead_flags.install()
 walk.install()
 lift_fixes.install()

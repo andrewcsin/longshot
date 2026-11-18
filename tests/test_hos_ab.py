@@ -342,6 +342,8 @@ BROKEN_C = [
 WIRED = {
     # (read at each walk of the write marks; the pages found, their order and the marks cleared are the same either way)
     "HOS_COLLECT_WIDE": "host/rx_backend.c",
+    # (read at each nn::os::YieldThread; nothing is kept between two yields)
+    "HOS_OS_YIELD": "host/hos_thread.c",
 }
 
 

@@ -1137,6 +1137,25 @@ def unchanged(folder, expected):
         raise refusal
 
 
+def put_back(path, original):
+    """Puts one file back as `original` was (None: no file, so it is removed again). True only when the disk then holds exactly
+    that: a restore is read back and never assumed, and one that raised can still have left the file as it was."""
+    try:
+        if original is None:
+            if os.path.exists(path):
+                os.unlink(path)
+            if not os.listdir(os.path.dirname(path)):     # (the folder of a slot that was new)
+                os.rmdir(os.path.dirname(path))
+        else:
+            osf.write_atomic(path, original)
+    except OSError:
+        pass
+    try:
+        return current(path) == original
+    except OSError:
+        return False
+
+
 def commit(args, folder, game, files, expected):
     """Write {path: bytes}: backup, atomic writes, read back; restore on any failure. files in the order to write. expected is
     {path: the bytes the command read there, None for no file} for every file the edit was made from or replaces: the writes
@@ -1167,16 +1186,13 @@ def commit(args, folder, game, files, expected):
                 raise Fail("%s reads back different from what was written" % path, code="write_failed")
             osf.SaveFile(data, game.data, path)     # (it still parses)
     except BaseException as failure:
-        for path in written:
-            try:
-                if expected[path] is None:
-                    os.unlink(path)
-                    if not os.listdir(os.path.dirname(path)):     # (the folder of a slot that was new)
-                        os.rmdir(os.path.dirname(path))
-                else:
-                    osf.write_atomic(path, expected[path])
-            except OSError:
-                pass
+        left = [p for p in written if not put_back(p, expected[p])]
+        if left:
+            names = relative(folder, left)
+            lost = Fail("the edit failed (%s) and these files could NOT be put back: %s; copy them from the backup %s"
+                        % (str(failure) or type(failure).__name__, " and ".join(names), where), code="restore_failed")
+            lost.extra.update(not_restored=names, backup=where)
+            raise lost from failure
         failure.extra = dict(getattr(failure, "extra", {}), backup=where)
         if not args.json:
             print("The edit failed; the files were put back (the backup is %s)" % where, file=sys.stderr)

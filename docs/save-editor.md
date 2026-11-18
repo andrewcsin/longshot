@@ -109,7 +109,9 @@ Every command that changes a save:
    [the save script](saves-script.md) uses; `--backup-dir` changes it). To undo an edit, close the game and put the backup's
    files back;
 4. writes each file **whole beside its place and swaps it in with a rename**, so a file is either the old one or the new one;
-5. **reads every file back** and parses it again, and if that fails, or a later write fails, puts the files back.
+5. **reads every file back** and parses it again, and if that fails, or a later write fails, puts the files back and reads each
+   of those back too. If a file cannot be put back (the disk is full, the file is locked) the command says which files are left
+   changed and which backup holds them (`restore_failed`); it says the files were put back only when it has checked.
 
 It also refuses a save of another game version (the flag list's revision is in the file) for any edit, a save folder that
 holds a link, and a file that is damaged: one whose table points a string, a vector, a 64-bit number or an array outside the
@@ -127,6 +129,7 @@ The save file's layout (what the tool reads and writes, from the table to the li
 | `holds no game files` | `--game` is the folder with `romfs` in it, or the `romfs` folder (the one with `GameData`, `Banc` and `RSDB`) |
 | `reading the game's files needs zstd` | `python -m pip install zstandard`, or use Python 3.14 or newer |
 | `close Longshot first` | quit the game from its menu so it saves, then run again |
+| `could NOT be put back` | the edit failed and so did undoing it: close the game, then copy the files the message names from the backup folder it names into the save folder |
 | `was saved by another game version` | the save was written by a build with another flag list: edit it with that build's game folder |
 | `no item called ...` / `... is N items` | `items` lists the names; give the id, or more of the name |
 | `holds 0 to N now (no ... bag: give ... first)` | counted items need their bag, quiver or wallet: give it first |
@@ -156,9 +159,10 @@ unchanged. Every object has `"schema"` (now `1`: raised only when a key is remov
 | `places` | `places` (`area`, `name`, `default`, `spec` for `start`, `age`, `loadable`) |
 
 A command that refuses exits 1 and prints `{"schema", "command", "ok": false, "error": {"code", "message"}}` (`error.games` for
-`running`, `error.files` for `changed_meanwhile` (the files that are not what the command read), `error.backup` for `write_failed`,
-whose files were put back). The code is for a program to switch on and is given where the tool refuses, never read from the words of the message, so a
-rewording cannot change it: `running`, `nx2navi_pending`, `link`, `backup_inside_save`, `changed_meanwhile`, `write_failed`, `io_error`, `no_game`,
+`running`, `error.files` for `changed_meanwhile` (the files that are not what the command read), `error.backup` for `write_failed`
+and `io_error`, whose files were put back; for `restore_failed`, `error.not_restored` lists the files, relative to the save
+folder, that could not be put back and `error.backup` the backup that holds them). The code is for a program to switch on and is given where the tool refuses, never read from the words of the message, so a
+rewording cannot change it: `running`, `nx2navi_pending`, `link`, `backup_inside_save`, `changed_meanwhile`, `write_failed`, `restore_failed`, `io_error`, `no_game`,
 `no_zstd`, `no_language`, `unsupported_game_file`, `no_save`, `pick_profile`, `other_version`, `bad_slot`, `no_slot`,
 `would_overwrite`, `same_slot`, `unknown_target`, `unknown_item`, `ambiguous_item`, `needs_bag`, `unknown_flag`,
 `needs_value`, `out_of_range`, `bad_value`, `wrong_age`, `needs_age`, `not_loadable`, `unknown_place`, `damaged`,

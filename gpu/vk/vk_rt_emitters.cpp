@@ -90,6 +90,7 @@ struct State {
     };
     std::map<std::string, CensusLine> census_lines;
     int census_left = 0, census_asked = 0;
+    uint64_t census_empty = 0;   // (taken draws with no triangle or no power: not listed)
     uint64_t census_frames = 0;
     struct Measured {
         uint64_t program = 0, key = 0;   // (the program and the light's key this slot belongs to)
@@ -97,6 +98,7 @@ struct State {
         uint32_t results_seen = 0;
         uint32_t faint_run = 0, norise_run = 0, steady_run = 0;
         bool steady = false;             // (its mean has not moved for kSteadyRun measurements: measured every kSteadyEvery frames, the record held between)
+        bool ever_full = false;   // (a frame has seen it in full)
         bool partial = false;   // (the last measurement did not see the flame in full: the record is an older one)
         float rho = 0;   // (the pixels a fully visible flame changes per pixel of its projected area, smoothed over the full frames)
         float rgb[3]{};
@@ -485,12 +487,17 @@ void keep_light(State& S, uint64_t frame, const rt_emitters::Emitter& e, const c
     if (r != rt_emitters::kTaken) return void(S.stats.verdicts[r]++);
     if (S.census_left > 0) {   // (the evidence that took the light, and what a run needs to read of it)
         char evidence[300];
-        if (e.glass)
-            std::snprintf(evidence, sizeof evidence, "program (opening, %s): glass pane, radiates to the face the receiver is on (both faces), its shadow ray ends 30 cm out, sky %s %.2f %.2f %.2f, holds while unseen (kept for the area); far-side verdict: the path status line's near side outdoors / closed in / undecided", what,
-                          e.glass_sky ? "MEASURED behind the draw" : "from the mode's cube (not measured yet)", static_cast<double>(e.record[0]), static_cast<double>(e.record[1]), static_cast<double>(e.record[2]));
-        else
-            std::snprintf(evidence, sizeof evidence, "program (emission term): %s, holds while unseen (kept for the area)", what);
-        census_note(S, e.program, {evidence, nullptr, e.tris ? static_cast<uint32_t>(e.tris->size() / 9) : 0u, 0, 0, 0, e.area, e.record, e.place});
+        if (e.withheld) {   // (in the list's pool no triangle: it radiates nothing; told as a refusal, with why)
+            census_note(S, e.program, {"program (emission term)", "withheld from the emission records: its folded colour (the draw's words with the texture taken as 1: an upper bound, not the picture's emission) is above the bound, or its shape is not planar enough", 0, 0, 0, 0, e.area, nullptr, e.place});
+        } else {
+            if (e.glass)
+                std::snprintf(evidence, sizeof evidence, "program (opening, %s): glass pane, radiates to the face the receiver is on (both faces), its shadow ray ends 30 cm out, sky %s %.2f %.2f %.2f, holds while unseen (kept for the area); far-side verdict: the path status line's near side outdoors / closed in / undecided", what,
+                              e.glass_sky ? "MEASURED behind the draw" : "from the mode's cube (not measured yet)", static_cast<double>(e.record[0]), static_cast<double>(e.record[1]), static_cast<double>(e.record[2]));
+            else
+                std::snprintf(evidence, sizeof evidence, "program (emission term): %s, holds while unseen (kept for the area)", what);
+            const float ball = 4.0f * 3.14159265f * e.drawn_radius * e.drawn_radius;   // (a bulb is a ball, no triangles: its drawn colour over the ball's area)
+            census_note(S, e.program, {evidence, nullptr, e.tris ? static_cast<uint32_t>(e.tris->size() / 9) : 0u, 0, 0, 0, e.kind == rt_emitters::kBulb && !e.tris ? ball : e.area, e.kind == rt_emitters::kBulb && !e.tris ? e.shown : e.record, e.place});
+        }
     }
     if (is_new && e.kind == rt_emitters::kWindow) S.stats.window_new++;
     if (!is_new || S.told_new >= rt_emitters::kLogNew) return;
@@ -698,6 +705,7 @@ constexpr uint64_t kBuiltinMeshFlames[] = {0xa2debe06673a442cull, 0xc9e980fbc3f5
 /// `emitcensus=`: a draw the rule took (`reason` empty) or refused, by program, route and reason (S.mu held; only while a census runs)
 void census_note(State& S, uint64_t program, const CensusFacts& f) {
     if (S.census_left <= 0) return;
+    if (!f.reason && f.rgb && (f.area <= 0.0f || 0.2126f * f.rgb[0] + 0.7152f * f.rgb[1] + 0.0722f * f.rgb[2] <= 1e-4f)) return void(S.census_empty++);   // (a light with nothing in it radiates nothing: counted, not listed)
     char key[96];
     std::snprintf(key, sizeof key, "%016llx|%s|%s", static_cast<unsigned long long>(program), f.route, f.reason ? f.reason : "");
     State::CensusLine& l = S.census_lines[key];
@@ -726,7 +734,8 @@ void census_tell(State& S) {
         const State::CensusLine& l = *refused[i];
         logf("vk: rt emit census:   REFUSED %-25s program %016llx: %llu draws, target %ux%u format %u: %s", l.route.c_str(), static_cast<unsigned long long>(l.program), static_cast<unsigned long long>(l.draws), l.tw, l.th, l.tf, l.reason.c_str());
     }
-    S.census_lines.clear();
+    if (S.census_empty) logf("vk: rt emit census: %llu draws of lights with nothing in them (no triangle, or no power) are not listed", static_cast<unsigned long long>(S.census_empty));
+    S.census_empty = 0, S.census_lines.clear();
 }
 
 /// A program the control file's `flameprog=<key>` names, or (while the general rule is off) the built-in list's: taken as a flame mesh whatever the rule says, for the next run to look at; a diagnostic
@@ -827,6 +836,14 @@ void measured_flame_draw(const NvnState& s, const Program& p, const DrawArgs& d,
         return;
     }
     ms.loc = mr.location;
+    if (!got.live.empty() && rt_flame_sprite::finite3(got.live[0].origin)) {   // (the mesh's place against the record's own origin: a program whose location 12 or 15 is the camera's space, not the world's (a place of a few metres in front of the camera wherever it is), is no light there)
+        const float dx = mesh.centre[0] - got.live[0].origin[0], dy = mesh.centre[1] - got.live[0].origin[1], dz = mesh.centre[2] - got.live[0].origin[2];
+        if (dx * dx + dy * dy + dz * dz > rt_flame_sprite::kOriginBound * rt_flame_sprite::kOriginBound * 4.0f) {
+            S.refused[p.key] = {frame + rt_emitters::kRefuseFrames * 20, "its vertex stage's place is not the world's: the mesh stands far from its record's own origin (the camera's space, not the world's)", 0};
+            census_note(S, p.key, {"picture", "its vertex stage's place is not the world's: the mesh stands far from its record's own origin (the camera's space, not the world's)"});
+            return;
+        }
+    }
     if (S.pool_count == 0) return void(ms.no_slot++);
     float origin[3] = {mesh.centre[0], mesh.centre[1], mesh.centre[2]};
     if (!got.live.empty() && rt_flame_sprite::finite3(got.live[0].origin)) std::memcpy(origin, got.live[0].origin, sizeof origin);
@@ -867,7 +884,7 @@ void measured_flame_draw(const NvnState& s, const Program& p, const DrawArgs& d,
         t_measure.program = p.key, t_measure.slot = slot, t_measure.need = need, t_measure.area = area;
         t_measure.rect[0] = rect.x0, t_measure.rect[1] = rect.y0, t_measure.rect[2] = rect.x1, t_measure.rect[3] = rect.y1;
     }
-    float power_rgb[3] = {e.radiance[0], e.radiance[1], e.radiance[2]};
+    float power_rgb[3] = {mnow.rgb[0], mnow.rgb[1], mnow.rgb[2]};   // (what was measured, not the floor the ranking starts from)
     census_note(S, p.key, {mnow.steady ? "picture (rise measured, steady: every 8th frame; holds while covered and unseen)" : "picture (rise measured every frame; holds while covered and unseen)", nullptr, mesh.used, 0, 0, 0, mesh.area, power_rgb, mesh.centre});
     if (m != S.measured.end() && m->second.results_seen >= 3 && 3.14159265f * mesh.area * (0.2126f * e.radiance[0] + 0.7152f * e.radiance[1] + 0.0722f * e.radiance[2]) < rt_emitters::kPowerFloor)
         return void(S.stats.below_floor++);   // (below the power floor: not listed; measured all the same, it may brighten)
@@ -1023,6 +1040,14 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         }
         return;
     }
+    if (!glass_pane && answer == emit::LitAnswer::kYes && lit.rgb[0] == 1.0f && lit.rgb[1] == 1.0f && lit.rgb[2] == 1.0f) {   // (a folded colour of exactly white is the colour table's neutral entry: no glow colour, as the window frames' (a default block), not an emitter)
+        if (g_emit_census.load()) {
+            State& C = st();
+            std::lock_guard lk(C.mu);
+            census_note(C, p.key, {"program (emission term)", "folded colour exactly white 1 1 1: the neutral entry, no glow colour (a default block)"});
+        }
+        return;
+    }
     State& S = st();
     const uint64_t frame = texture_frame_no();
     if (answer == emit::LitAnswer::kPending) {
@@ -1139,6 +1164,13 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         // (the path mode's emissive list: a window draw that is withheld from the emission records (cloth: no plane, a folded colour above the bound) or ruled out by paneflat= / panemax= is not in it)
         e.withheld = e.kind == rt_emitters::kWindow && (!rt_emitters::window_emission_ok(pd.pane_flat, std::max({pd.rgb[0], pd.rgb[1], pd.rgb[2]})) || !rt_emitters::pane_allowed(e, S.live));
         if (!make_lights) continue;   // (panelights=0: the panes are no lights, the windows' state above is still kept)
+        // (a draw WITHHELD from the emission records (its folded colour above the bound, or not planar) is no light AT ALL: it had no triangles in the emissive list but its stand-in light, the folded colour times the pane
+        // share, shone over the range all the same: the Deku tree's web, whose burn colour 200 20 5 is a word its program multiplies by the burn state (a texture: the fold takes it as 1), lit the cave red while it was not burning)
+        if (e.withheld) {
+            if (S.census_left > 0) census_note(S, e.program, {"program (emission term)", "withheld from the emission records: its folded colour (the draw's words with the texture taken as 1: an upper bound, not what the surface puts out now) is above the bound, or its shape is not planar enough: no light, no stand-in light", 0, 0, 0, 0, e.area, nullptr, e.place});
+            S.stats.dropped += S.list.drop(e.key) ? 1 : 0;
+            continue;
+        }
         keep_light(S, frame, e, e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "a glowing object", detail);
         if (t_window.nkeys < 32) t_window.keys[t_window.nkeys++] = e.key;
         if (S.probes.find(p.key) == S.probes.end() && S.probes.size() < 256) S.probes[p.key] = probe_of(s, p, d, lit, g_order.load(), pd);
@@ -1331,6 +1363,7 @@ void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels, uint64_t
     m.results_seen++;
     m.partial = !full;
     if (full) {
+        m.ever_full = true;
         const float luma = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
         std::memcpy(m.rgb, rgb, sizeof m.rgb), m.pixels = pixels, m.frame = texture_frame_no();
         const float garea = group_area > 0.0f ? group_area : ctx.area;
@@ -1353,8 +1386,8 @@ void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels, uint64_t
         if (pixels < rt_flame_mesh::kMinPixels) {
             S.stats.hold_covered++;   // (nothing of it changed: covered, or it adds nothing)
             m.norise_run++;
-            if (m.norise_run >= rt_emitters::kNoRiseRun && ctx.area >= 200.0f && g_emit_auto.load()) {   // (a mesh of 200 pixels or more that never changes one: a shadow or a dark haze, not covered all the time)
-                S.refused[m.program] = {texture_frame_no() + rt_emitters::kRefuseFrames, "no rise: its pixels never get brighter (a shadow, a dark haze)", 0};
+            if (m.norise_run >= rt_emitters::kNoRiseRun && (ctx.area >= 200.0f || !m.ever_full) && g_emit_auto.load()) {   // (a mesh of 200 pixels or more that never changes one: a shadow or a dark haze, not covered all the time)
+                S.refused[m.program] = {texture_frame_no() + rt_emitters::kRefuseFrames, m.ever_full ? "no rise: its pixels never get brighter (a shadow, a dark haze)" : "never seen: its pixels never change where its mesh is placed (its place is not the world's, or it is not drawn there)", 0};
                 S.list.drop(m.key);
                 m.norise_run = 0;
             }

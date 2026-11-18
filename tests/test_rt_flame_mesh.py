@@ -47,6 +47,8 @@ def main():
     need("e *= rt_emissive_flame_gain();" in pt and "float rt_emissive_flame_gain()" in (SH / "rt_lights_emissive.glsl").read_text(encoding="utf-8"), "the flames' own strength beside the glow strength")
     need("d2 = dot(d, d) + area * (1.0 / kPi);" in pt, "the flame's near field is bounded by the disc form")
     need("a.w & 2u" in comp and "S.behind_slot[lane] = ghash;" in em and "e.glass_sky = true;" in em and "kEmissiveHasSky" in (SH / "rt_pt.comp").read_text(encoding="utf-8"), "an opaque glass pane's sky is the colour measured behind its draw, held with the entry; the shader uses it instead of the area's cube")
+    need("folded colour exactly white 1 1 1" in em and "the camera's space, not the world's" in em and "never seen: its pixels never change" in em and "census_empty" in em, "the census lists only what radiates; a place in the camera's space, a neutral white fold and a draw never seen are refused")
+    need("no light, no stand-in light" in em and "if (e.withheld) {" in em, "a draw withheld from the emission records is no light at all, no stand-in light either")
     need("kBuiltinMeshFlames[] = {0xa2debe06673a442cull, 0xc9e980fbc3f581c6ull, 0xba32962d41ba50faull}" in em and "if (!g_emit_auto.load())" in em, "the built-in list stands only while the general rule is off")
     need("void census_tell(State& S) {" in em and "TAKEN" in em and "REFUSED" in em and "S.refused[m.program]" in em and "m.steady = m.steady_run >= rt_emitters::kSteadyRun;" in em, "the census says what was taken and what was refused and why; the evidence refuses a faint program and finds the steady ones")
     print("the pieces are where they are read")

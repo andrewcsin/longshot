@@ -45,6 +45,9 @@ KNOWN_REVISIONS = {2982123: {"version": "1.1.1", "build": "e0f3ccfa"}}
 # The last entry of a table is the file's own SaveTypeHash (a value of 0, except progress.sav's: the offset of its key run).
 ROLES = {"progress": 0xA3DB7114, "caption": 0x26F3523B, "account": 0xBE9F04BD, "options": 0xA60BA395}
 FILE_NAMES = {"progress": "progress.sav", "caption": "caption.sav", "account": "account.sav", "options": "option.sav"}
+# The hashes the table keeps for its own entries: 0 closes a group, a kind of file's hash is its last entry (and where a reader
+# of the table stops, as oot_savefile does at progress.sav's). A flag with one of them is not a table that can be read.
+RESERVED = (0,) + tuple(ROLES.values())
 
 # The table's 32 groups, in order: group k is closed by an entry {0, k}. The names are the game's flag types; the groups
 # 9, 10, 12, 13, 14, 16, 27 and 29 to 32 have no entry in any file seen, so nothing is assumed of them: raw bytes.
@@ -209,9 +212,12 @@ def encode_span(t, value):
     """The bytes a flag of type t holds in the data section, for its JSON value. Fail when it is not a value of that type."""
     if isinstance(value, dict) and set(value) == {"raw"}:
         try:
-            return bytes.fromhex(value["raw"]) if isinstance(value["raw"], str) else _bad(value)
+            raw = bytes.fromhex(value["raw"]) if isinstance(value["raw"], str) else _bad(value)
         except ValueError:
             raise Fail("raw bytes are hexadecimal digits in pairs, not %r" % value["raw"][:40]) from None
+        if not raw:
+            raise Fail("a raw value is empty: every value in the data section has bytes, and an empty one would give the next the same offset")
+        return raw
     if t.startswith("Group"):
         raise Fail("a %s flag holds raw bytes ({\"raw\": hex}): nothing else is known of it" % t)
     if t == "BoolArray":
@@ -475,6 +481,8 @@ def build_native(file, role, revision, pictures, name=None):
             if not isinstance(item, list) or len(item) != 2:
                 raise Fail("%s: a flag is [hash, value], not %r" % (name, item))
             h = _hash(item[0])
+            if h in RESERVED:
+                raise Fail("%s: %08x is a hash the table keeps for itself (a group's end, or a kind of file), not a flag's" % (name, h))
             if h in seen:
                 raise Fail("%s: %08x is there twice" % (name, h))
             seen.add(h)
@@ -511,6 +519,10 @@ def build_native(file, role, revision, pictures, name=None):
         out += struct.pack("<%dQ" % (len(keys) + 1), *keys, 0)
     if len(out) > osf.MAX_FILE:
         raise Fail("%s would be %d bytes: larger than any save file" % (name, len(out)))
+    try:
+        read_native(out, role, pictures, name)      # (what is made has to be a file this tool reads: check-text and from-text rest on it)
+    except Fail as e:
+        raise Fail("this would not make a save file that can be read back: %s" % e) from None
     return out
 
 

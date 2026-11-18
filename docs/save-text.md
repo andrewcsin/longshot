@@ -188,9 +188,12 @@ the text says, which is what the game that wrote them had.
 ## What is refused
 
 `from-text` and `check-text` check the whole text before anything is written, and say which slot and flag: a hash that is not
-8 hexadecimal digits, a flag twice, a value the type cannot hold (an `Int` of 2^31, a `Bool` of `"yes"`, a string that does not
-fit), a type that does not exist, a slot twice or with no `progress` or `caption`, a caption without its picture entry, a
-`keys` member outside `progress`, text that is not JSON (or has `NaN`, or a member twice), a file above 128 MB.
+8 hexadecimal digits, a flag twice, a flag with a hash the table keeps for itself (`00000000`, which ends a group, or the hash
+of a kind of file: `a3db7114`, `26f3523b`, `be9f04bd`, `a60ba395`), a value the type cannot hold (an `Int` of 2^31, a `Bool` of
+`"yes"`, a string that does not fit), a `{"raw": ""}` with no bytes, a type that does not exist, a slot twice or with no
+`progress` or `caption`, a caption without its picture entry, a `keys` member outside `progress`, text that is not JSON (or has
+`NaN`, or a member twice), a file above 128 MB. Every file the text makes is also read back with the reader before anything is
+written, so a text that would make a file this tool cannot read (whatever the reason) is refused too, not installed.
 
 ## For other programs
 

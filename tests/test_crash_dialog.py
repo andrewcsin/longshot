@@ -717,7 +717,10 @@ def logic_checks(exe, menu, tmp, form):
     # what Report automatically's card says, in the manual report too (build_report's rules)
     for line, want in {"ultrawide=1": "ultrawide|1", "output_res=1920x1080\r": "output_res|1920x1080", "aspect=16,9": "aspect|16,9",
                        "fov=-5": "fov|-5", "key_a=30": "-", "pad_b=1": "-", "auto_for=12": "-", "microphone_device=Mic": "-",
-                       "name=abc": "-", "Bad=1": "-", "x=1x": "-", "x=-1x2": "-"}.items():
+                       "name=abc": "-", "Bad=1": "-", "x=1x": "-", "x=-1x2": "-",
+                       # (a nickname, a relay or a STUN server can be digits only: the keys that hold a name or an address are never listed)
+                       "coop_name=12345": "-", "coop_server=24680": "-", "coop_stun=3478": "-", "coop_stun_public=3478": "-",
+                       "coop_host=1": "coop_host|1", "coop_port=24680": "coop_port|24680", "coop_direct=1": "coop_direct|1"}.items():
         assert run(exe, "setting", line).strip() == want, (line, want)
     for line, stamp, want in (("v3.1.0 (source 1234abcd)", "1234abcd", "v3.1.0|1234abcd|1|1"),
                               ("v3.1.0 (source 1234abcd)", "99999999", "v3.1.0|1234abcd|1|0"),
@@ -1061,7 +1064,8 @@ esac
         folder = home / ("send-" + answer)
         folder.mkdir()
         (folder / "longshot_version.txt").write_text(stamp, encoding="utf-8")
-        (folder / "longshot_options.ini").write_text("ultrawide=1\nmicrophone_device=Private Mic\nkey_a=30\n", encoding="utf-8")
+        (folder / "longshot_options.ini").write_text("ultrawide=1\nmicrophone_device=Private Mic\nkey_a=30\ncoop_name=12345\ncoop_server=24680\n"
+                                                     "coop_stun=3478\ncoop_stun_public=3478\n", encoding="utf-8")
         _, got = game("crash", *log, folder=folder, buttons=buttons, extra={"CRASH_TEST_CURL": str(curl), "CURL_ANSWER": answer})
         kinds = [e[0] for e in got]
         calls = (folder / "curl-calls.txt").read_text(encoding="utf-8").splitlines()

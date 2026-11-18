@@ -452,8 +452,10 @@ def main():
         check(hw.section(report, "Where in the game").startswith("KokiriForest_Child (child)"), "a co-op line moved the player: " +
               hw.section(report, "Where in the game"))
         check("7 in this run's log" in hw.section(report, "longshot_log.txt") and
-              "Each copy ends with one line that says how many." in hw.section(report, "longshot_log.txt"),
-              "report.txt does not say how many co-op lines went: " + hw.section(report, "longshot_log.txt"))
+              "Each copy ends with one line that says how many." in hw.section(report, "longshot_log.txt") and
+              "A co-op problem needs your own longshot_log.txt (the game folder's logs folder), which holds those lines: read it before "
+              "you post it." in hw.section(report, "longshot_log.txt").replace("\n", " "),
+              "report.txt does not say how many co-op lines went, or where to find them: " + hw.section(report, "longshot_log.txt"))
 
         # 6c. the co-op lines are in the run before's log and not in this run's (the other half of the sentence in report.txt), and
         # that log's last line has no newline: the note is a line of its own

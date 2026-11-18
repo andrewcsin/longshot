@@ -432,6 +432,10 @@ void vma_log_image_blocks() {
              (unsigned long long)(d.unusedRangeSizeMax >> 20));
     }
 }
+namespace { std::atomic<int64_t> g_sparse_chunks{0}; }
+int64_t vk_sparse_chunks_alive() { return g_sparse_chunks.load(); }   // (ours, not #727's: the sparse textures' memory chunks alive, 64 MB at least each, a vkAllocateMemory outside VMA)
+void vk_sparse_chunk_delta(int n) { g_sparse_chunks += n; }
+
 VmaSplit vma_memory_split() {   // (ours, not #727's)
     VmaSplit r;
     VmaBudget b[VK_MAX_MEMORY_HEAPS]{};

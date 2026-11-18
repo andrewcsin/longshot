@@ -3800,6 +3800,7 @@ bool sparse_take(Texture* tex, VkDeviceSize n, VkDeviceMemory& mem, VkDeviceSize
             return false;
         }
         tex->sparse_chunks.push_back(m);
+        vk_sparse_chunk_delta(1);   // (ours, not #727's: counted for the memory line)
         tex->chunk_used = 0;
         tex->bytes += ai.allocationSize;
         sparse_added += ai.allocationSize;
@@ -4353,7 +4354,7 @@ void texture_frame(uint64_t completed) {
         for (VkImageView v : it->views) vkDestroyImageView(dev.device, v, nullptr);
         destroy_image(it->image, it->allocation);
         if (it->buffer) destroy_buffer(it->buffer, it->buffer_alloc);
-        for (VkDeviceMemory m : it->memory) vkFreeMemory(dev.device, m, nullptr);
+        for (VkDeviceMemory m : it->memory) vkFreeMemory(dev.device, m, nullptr), vk_sparse_chunk_delta(-1);   // (ours, not #727's)
         it = dead.erase(it);
     }
     pool_trim();

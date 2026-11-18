@@ -161,6 +161,7 @@ void inst_check(State& S, uint64_t frame, const std::vector<std::pair<uint64_t, 
 const inst::bound::Limits& inst_limits() {
     static const inst::bound::Limits L = [] {
         inst::bound::Limits l;
+        l.near_m = static_cast<float>(std::clamp(env_int("RX_VK_RT_KEEP_NEAR", 80), 0, 100000));   // (ours, not #727's: remembered casters within this many metres of the camera are never let go for the memory)
         const char* e = getenv("RX_VK_RT_INST_MAX");
         if (e && *e) l.max_slots = (uint32_t)std::max(atoi(e), 0);
         e = getenv("RX_VK_RT_INST_AGE");
@@ -323,10 +324,10 @@ void memory_report(State& S) {
         size_t cloth_made = 0, cloth_let_go = 0;
         const size_t pipes = vk_graphics_pipelines_made(&cloth_made, &cloth_let_go);
         logf("vk: rt memory: the driver's %llu MB = textures' blocks %llu MB (%llu in use), render targets' blocks %llu MB (%llu in use), other images' blocks %llu MB (%llu in use), buffers' blocks %llu MB (%llu in use: ours %llu MB counted at our sites, the rest the mirrors, the capture buffers, uploads), "
-             "held outside VMA %lld MB (the graphics pipelines' code, %zu alive of which %zu the cloth's capture and %zu more built into the cache and let go at once; FSR's own memory; sparse texture chunks; the driver's tables); free in VMA's blocks %llu MB",
+             "held outside VMA %lld MB (the graphics pipelines' code, %zu alive of which %zu the cloth's capture and %zu more built into the cache and let go at once; FSR's own memory; the sparse texture chunks, %lld alive of 64 MB at least each; the driver's tables); free in VMA's blocks %llu MB",
              (unsigned long long)(v.used >> 20), (unsigned long long)(v.pool_blocks[0] >> 20), (unsigned long long)(v.pool_allocations[0] >> 20), (unsigned long long)(v.pool_blocks[1] >> 20), (unsigned long long)(v.pool_allocations[1] >> 20),
              (unsigned long long)(v.pool_blocks[2] >> 20), (unsigned long long)(v.pool_allocations[2] >> 20), (unsigned long long)(buffers_blocks >> 20), (unsigned long long)(buffers >> 20), (unsigned long long)(all >> 20), static_cast<long long>(outside >> 20),
-             pipes, cloth_made, cloth_let_go, (unsigned long long)((v.blocks - std::min(v.blocks, v.allocations)) >> 20));
+             pipes, cloth_made, cloth_let_go, static_cast<long long>(vk_sparse_chunks_alive()), (unsigned long long)((v.blocks - std::min(v.blocks, v.allocations)) >> 20));
     }
     {
         uint64_t passes = 0, excess = 0;
@@ -374,7 +375,14 @@ void inst_bound_pass(State& S, uint64_t now, uint64_t budget) {
             pre = r->second.preload;
             if (const auto b = S.blas.find(r->second.n.g); b != S.blas.end() && b->second.as) bytes = b->second.bytes / std::max<uint32_t>(1, T.slots_on(&b->second));
         }
-        cands.push_back({slot, T.tick() - drawn, bytes, pre});
+        float dist = 1e9f;
+        if (S.cam.valid)
+            if (const auto r = S.remembered.find(T.key_of(slot)); r != S.remembered.end()) {
+                float d2 = 0;
+                for (int i = 0; i < 3; i++) d2 += (r->second.n.m[i * 4 + 3] - S.cam.eye[i]) * (r->second.n.m[i * 4 + 3] - S.cam.eye[i]);
+                dist = std::sqrt(d2);
+            }
+        cands.push_back({slot, T.tick() - drawn, bytes, pre, dist});
     }
     const inst::bound::Pick pick = inst::bound::victims(inst_limits(), p, std::move(cands));
     if (pick.by[inst::bound::kTable]) S.table_guard.fire(p.resid_held, p.bindless_held);
@@ -392,6 +400,7 @@ void inst_bound_pass(State& S, uint64_t now, uint64_t budget) {
         }
     }
     for (int i = 0; i < inst::bound::kReasons; i++) S.st_bound[i] += pick.by[i];
+    S.st_near_spared += pick.near_spared, S.tot_near_spared += pick.near_spared;
     if (pick.by[inst::bound::kBlas] || pick.by[inst::bound::kVram]) S.bound_hold = T.tick() + 300;   // (no remembered model takes a slot for 300 ticks: it would be built again at once)
     static std::atomic<int> told{0};
     if (!pick.slots.empty() && told++ < 40)
@@ -423,18 +432,24 @@ void inst_bound_report(State& S, uint64_t now) {
          (unsigned long long)(S.blas_bytes >> 20), (unsigned long long)(S.blas_budget >> 20), T.pins(), held_by_nothing, (unsigned long long)(used >> 20), (unsigned long long)(allowed >> 20),
          (unsigned long long)S.st_bound[0], (unsigned long long)S.st_bound[1], (unsigned long long)S.st_bound[2], (unsigned long long)S.st_bound[3], (unsigned long long)S.st_bound[4]);
     for (int i = 0; i < inst::bound::kReasons; i++) S.tot_bound[i] += S.st_bound[i];
+    logf("vk: rt scene: the order of giving up under memory pressure, with what each step took since the start: 1 bottom levels nothing refers to (over RX_VK_RT_IDLE_FREE_AT 88 %%, after a loading screen): %llu idle, %llu after a loading screen; 2 the textures' squeeze line (RX_VK_RT_VRAM_LINE 86 %%, the replay's own rule); "
+         "3 the FAR remembered casters, the farthest first (over RX_VK_RT_VRAM_HIGH %u %%): %llu, and %llu casters within RX_VK_RT_KEEP_NEAR %.0f m spared this interval (%llu since the start); a caster near the camera is never given up for memory",
+         (unsigned long long)S.st_idle_freed_seen, (unsigned long long)S.st_warp_freed, static_cast<unsigned>(inst_limits().vram_high * 100.0 + 0.5), (unsigned long long)S.tot_bound[inst::bound::kVram], (unsigned long long)S.st_near_spared, static_cast<double>(inst_limits().near_m), (unsigned long long)S.tot_near_spared);
+    S.st_near_spared = 0;
     logf("vk: rt scene: shadow casters (remembered copies) taken away since the start, by rule and its switch: too old %llu (RX_VK_RT_KEEP_AGE), over the cap %llu (the store's cap), for the bottom levels' budget %llu, for the video memory %llu (RX_VK_RT_VRAM_HIGH, 93 %%), for a table %llu; "
          "replaced by a level of detail %llu (keptswap, off unless 1 or 2); the game's replacement %llu (keptgone, off unless 1); the swaying cloth's copies %llu (cloth=0 keeps them: the draw is captured each frame instead); "
          "bottom levels nothing refers to freed, not casters: %llu idle (unused for RX_VK_RT_IDLE_KEEP 600 frames, idlekeep=<n>), %llu after a loading screen (warpfree), and built again after we freed them: %llu (%llu within 1800 frames: a thrash; since the last line %llu, %llu); "
-         "camera jumps of 30 m with no loading screen: remembered models kept %llu times (%llu models; jumpclear=1 lets them go as before), cleared %llu times; unseen swaying draws placed from their last capture %llu this line (on by default, RX_VK_RT_CLOTH_KEEP 3600 frames; clothkeep=0 turns it off), and swaying draws with no capture of their own whose rest shape stayed %llu", (unsigned long long)S.tot_bound[0], (unsigned long long)S.tot_bound[1], (unsigned long long)S.tot_bound[2], (unsigned long long)S.tot_bound[3],
+         "bottom levels a kept caster or a draw refers to freed for the bottom levels' budget (only past a quarter over it; budgetkeep=0, RX_VK_RT_BUDGET_KEEP): %llu in all, %llu this line, and %llu with nothing referring to them; camera jumps of 30 m with no loading screen: remembered models kept %llu times (%llu models; jumpclear=1 lets them go as before), cleared %llu times; unseen swaying draws placed from their last capture %llu this line (on by default, RX_VK_RT_CLOTH_KEEP 3600 frames; clothkeep=0 turns it off), and swaying draws with no capture of their own whose rest shape stayed %llu", (unsigned long long)S.tot_bound[0], (unsigned long long)S.tot_bound[1], (unsigned long long)S.tot_bound[2], (unsigned long long)S.tot_bound[3],
          (unsigned long long)S.tot_bound[4], (unsigned long long)S.tot_swap, (unsigned long long)S.tot_gone, (unsigned long long)S.tot_cloth_copies, (unsigned long long)S.st_idle_freed_seen, (unsigned long long)S.st_warp_freed, (unsigned long long)S.tot_thrash, (unsigned long long)S.tot_thrash_quick, (unsigned long long)S.st_thrash, (unsigned long long)S.st_thrash_quick,
+         (unsigned long long)S.tot_budget_referred, (unsigned long long)S.st_budget_referred, (unsigned long long)S.st_budget_orphans,
          (unsigned long long)S.st_jump_kept, (unsigned long long)S.tot_jump_kept, (unsigned long long)S.st_jump_cleared, (unsigned long long)S.st_cloth_kept, (unsigned long long)S.st_cloth_rest_kept);
+    S.st_budget_referred = S.st_budget_orphans = 0;
     S.st_thrash = S.st_thrash_quick = S.st_jump_kept = S.st_jump_cleared = S.st_cloth_kept = S.st_cloth_rest_kept = 0;
     logf("vk: rt scene: window panes: %llu lit draws of window programs taken as ordinary camera instances (%llu carried to the next frame: the top level was built; since the start %llu, %llu carried), %llu of their geometries already had the pre-pass's instance (%llu); glassintake=0 leaves them to the pre-pass. "
-         "Cut-outs given by a lit draw to instances the pre-pass made solid: %llu (%llu in all), lit cut-out draws that found none %llu; preupgrade=0 turns it off",
+         "Cut-outs given by a lit draw to instances the pre-pass made solid: %llu (%llu in all), lit cut-out draws whose geometry had no note this frame %llu, and whose notes were cut-outs already %llu; preupgrade=0 turns it off",
          (unsigned long long)S.st_pane, (unsigned long long)S.st_pane_late, (unsigned long long)S.tot_pane, (unsigned long long)S.tot_pane_late, (unsigned long long)S.st_pane_had, (unsigned long long)S.tot_pane_had, (unsigned long long)S.st_upgraded, (unsigned long long)S.tot_upgraded,
-         (unsigned long long)S.st_upgrade_misses);
-    S.st_pane = S.st_pane_late = S.st_pane_had = S.st_upgraded = S.st_upgrade_misses = 0;
+         (unsigned long long)S.st_upgrade_misses, (unsigned long long)S.st_upgrade_already);
+    S.st_pane = S.st_pane_late = S.st_pane_had = S.st_upgraded = S.st_upgrade_misses = S.st_upgrade_already = 0;
     std::memset(S.st_bound, 0, sizeof S.st_bound);
     const bool blas_hot = S.blas_budget && (double)S.blas_bytes > 0.9 * (double)S.blas_budget, vram_hot = vram && (double)used > 0.9 * (double)allowed;
     if ((blas_hot || vram_hot) && now - S.bound_warned >= 600) {

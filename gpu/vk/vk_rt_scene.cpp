@@ -530,7 +530,10 @@ struct State {
     uint64_t tot_swap = 0, tot_gone = 0, tot_cloth_copies = 0, tot_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered copies let go since the start, by rule: the line casters_taken_report prints)
     uint64_t st_cloth_rest_kept = 0, tot_cloth_rest_kept = 0;   // (ours, not #727's: the copies of swaying draws with no capture of their own, kept as their rest shape)
     std::unordered_map<uint64_t, std::vector<uint32_t>> note_at;   // (ours, not #727's: the frame's notes by geometry: the cut-out a lit draw gives them, preupgrade)
+    uint64_t st_upgrade_already = 0;   // (ours, not #727's: lit cut-out draws whose geometry's notes were cut-outs already)
     uint64_t st_pane = 0, st_pane_had = 0, st_pane_late = 0, st_upgraded = 0, st_upgrade_misses = 0, tot_pane = 0, tot_pane_had = 0, tot_pane_late = 0, tot_upgraded = 0;
+    uint64_t st_near_spared = 0, tot_near_spared = 0;   // (ours, not #727's: remembered casters within RX_VK_RT_KEEP_NEAR a memory rule would have taken, kept)
+    uint64_t st_budget_orphans = 0, st_budget_referred = 0, tot_budget_referred = 0;   // (ours, not #727's: bottom levels freed for the budget: nothing refers to them / a kept copy or a draw does)
     uint64_t warp_frame = 0, st_warp_freed = 0, st_warp_bytes = 0;   // (ours, not #727's: the frame the camera last jumped, and what warp_free_pass freed)
     bool warp_pending = false;
     uint64_t st_jump_kept = 0, st_jump_cleared = 0, tot_jump_kept = 0, st_cloth_kept = 0, tot_cloth_kept = 0, st_thrash = 0, st_thrash_quick = 0, tot_thrash = 0, tot_thrash_quick = 0, tot_freed_by_us = 0;   // (ours, not #727's: the jumps with no loading screen, the unseen swaying draws placed from their last capture, the bottom levels we freed and built again)
@@ -3625,7 +3628,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
                     if (i >= S.notes.size() || t.mask != kOpaque || t.skinned || t.terrain || t.cascade || t.program == p.key || !(GeoHash{}(t.g) == GeoHash{}(n.g))) continue;
                     t.mask = kCutout, cut_note(s, p, t.c), any = true, S.st_upgraded++, S.tot_upgraded++;
                 }
-            if (!any) S.st_upgrade_misses++;
+            if (!any) (at_gh == S.note_at.end() ? S.st_upgrade_misses : S.st_upgrade_already)++;   // (no note of that geometry at all / its notes are cut-outs already or of another kind)
         }
     }
     if (census::on()) census::note(s, p, {skinned(s) >= 0 ? census::kSkinned : census::kStatic, cutout ? kCutout : skinned(s) >= 0 ? kSkinned : kOpaque, lit, cascade, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g))});
@@ -3681,7 +3684,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     }
     if (!n.skinned && !late && cloth::fix_on() && !p.fallback && !p.mesh && cloth::flagged(p.key, p.variant) == 1) {   // (ours, not #727's: the swaying cloth, xfb_cloth_note)
         S.cloth_keys.insert(p.key);
-        if (static_map) return leave(R_TAKEN);   // (drawn once, while the area loads, with the wind of that moment: not kept; the cascades' own draws of it each frame follow the wind)
+        // (a static shadow map draw of the swaying cloth, drawn once while the area loads with the wind of that moment, is kept as its rest shape, ours, not #727's: a tent or banner out of both the camera's and the cascades' view has no capture and no other copy. It is not placed where a capture stands at its place)
     }
     if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);
     if (cutout && !n.skinned && !cascade && !static_map && !late)   // (ours, not #727's: the discard's terms beyond the alpha, read from the program's SPIR-V: only with fadeout=1 or a scene probe)
@@ -4011,6 +4014,10 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         T.statics_work(frame, persist_check, static_work);
     }
     size_t static_i = 0;
+    std::unordered_set<uint64_t> cloth_captured;   // (ours, not #727's: the places of the swaying draws that have a capture, this frame's or an earlier one's still kept: their rest shapes, remembered or static, are not placed)
+    if (!S.cloth_keys.empty())
+        for (const auto& kv : S.meshes)
+            if (kv.second.has_note && kv.second.b.as) cloth_captured.insert(cloth_cell(kv.second.note.program, kv.second.note.m));
     const int64_t cost_main0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
     for (size_t at = 0; at < own + carried + S.statics.size(); at++) {
         if (persist && at >= own + carried) {   // (ours, not #727's: the next caster that needs a look)
@@ -4018,7 +4025,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             at = own + carried + static_work[static_i++];
         }
         const Note& n = at < own ? S.notes[at] : at < own + carried ? S.carried[at - own] : S.statics[at - own - carried];
-        if (at >= own && !S.cloth_keys.empty() && n.program && S.cloth_keys.count(n.program)) {   // (ours, not #727's: a copy of the swaying cloth kept from before the capture took it: carried, a static shadow map caster)
+        if (at >= own && !S.cloth_keys.empty() && n.program && S.cloth_keys.count(n.program) && (at < own + carried || cloth_captured.count(cloth_cell(n.program, n.m)))) {   // (ours, not #727's: a copy of the swaying cloth kept from before the capture took it: carried, a static shadow map caster)
             if (at >= own + carried && n.inst) T.release(n.inst - 1), S.statics[at - own - carried].inst = 0;
             continue;
         }
@@ -4677,10 +4684,6 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const auto rem_next = [&] { persist ? next_work() : void(++it); };
         const auto rem_erase = [&] { persist ? (void)(S.remembered.erase(it), next_work()) : void(it = S.remembered.erase(it)); };
         if (persist) next_work();
-        std::unordered_set<uint64_t> cloth_captured;   // (ours, not #727's: the places of the swaying draws that have a capture, this frame's or an earlier one's still kept)
-        if (!S.cloth_keys.empty())
-            for (const auto& kv : S.meshes)
-                if (kv.second.has_note && kv.second.b.as) cloth_captured.insert(cloth_cell(kv.second.note.program, kv.second.note.m));
         while (it != S.remembered.end()) {
             Remembered& r = it->second;
             if (!S.cloth_keys.empty() && S.cloth_keys.count(r.n.program) && !cloth_captured.count(cloth_cell(r.n.program, r.n.m))) S.st_cloth_rest_kept++;   // (ours, not #727's: a swaying draw with no capture of its own (too far, over the cap, its stage not ready, never captured): its rest shape stays a caster)
@@ -5815,16 +5818,38 @@ void scene_present() {
         vram_idle_pass(S, now);   // (ours, not #727's: over the video memory's bound the idle bottom levels go at once, with the store or without it)
         inst_bound_pass(S, now, budget);   // (ours, not #727's: the store's kept models let go, the least recently drawn first, where the bounds say)
         if (S.blas_bytes > budget) {
-            std::vector<std::pair<uint64_t, const Geo*>> by_age;
-            for (auto& kv : S.blas)
-                if (kv.second.as && now - kv.second.used > 2 && !inst::store().pinned(&kv.second)) by_age.push_back({kv.second.used, &kv.first});
-            std::sort(by_age.begin(), by_age.end());
-            for (const auto& [used, geo] : by_age) {
-                if (S.blas_bytes <= budget) break;
-                const Geo g = *geo;
-                drop_blas(S, S.blas[g]);
-                S.blas.erase(g);
-                S.st_evicted++;
+            // (ours, not #727's: budgetkeep=0|1, RX_VK_RT_BUDGET_KEEP (default on): over the budget the bottom levels nothing refers to go first, the oldest first; the ones a remembered copy, a static shadow caster or a draw of the frame refers to stay until the count is a quarter over the budget. With the instance store off
+            // nothing is pinned: the whole kept set was evictable and rebuilt moments later (the pond in full3, with a control file's probes: 13,634 built and 3,026 let go in one interval), the models the mirror sees and the camera does not flickering in and out)
+            static const bool keep_env = env_int("RX_VK_RT_BUDGET_KEEP", 1) != 0;
+            const bool keep_referred = casters::budgetkeep_word() >= 0 ? casters::budgetkeep_word() != 0 : keep_env;
+            const uint64_t hard = budget + budget / 4;
+            if (keep_referred) {
+                std::vector<std::pair<uint64_t, Geo>> orphans;
+                uint64_t spared = 0, spared_bytes = 0;
+                blas_orphans(S, now, 2, orphans, spared, spared_bytes);
+                for (const auto& [u, geo] : orphans) {
+                    if (S.blas_bytes <= budget) break;
+                    const auto it = S.blas.find(geo);
+                    if (it == S.blas.end()) continue;
+                    note_freed(S, geo, now);
+                    drop_blas(S, it->second);
+                    S.blas.erase(it);
+                    S.st_evicted++, S.st_budget_orphans++;
+                }
+            }
+            if (S.blas_bytes > (keep_referred ? hard : budget)) {
+                std::vector<std::pair<uint64_t, const Geo*>> by_age;
+                for (auto& kv : S.blas)
+                    if (kv.second.as && now - kv.second.used > 2 && !inst::store().pinned(&kv.second)) by_age.push_back({kv.second.used, &kv.first});
+                std::sort(by_age.begin(), by_age.end());
+                for (const auto& [used, geo] : by_age) {
+                    if (S.blas_bytes <= (keep_referred ? hard : budget)) break;
+                    const Geo g = *geo;
+                    note_freed(S, g, now);
+                    drop_blas(S, S.blas[g]);
+                    S.blas.erase(g);
+                    S.st_evicted++, S.st_budget_referred++, S.tot_budget_referred++;
+                }
             }
         }
     }

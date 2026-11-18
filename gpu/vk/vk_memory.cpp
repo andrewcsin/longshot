@@ -3313,6 +3313,7 @@ bool sparse_bind_infos(std::vector<VkSparseBufferMemoryBindInfo>& infos, uint64_
         if (res == VK_SUCCESS) sparse_tl_value.store(next, std::memory_order_relaxed);
     }
     if (res == VK_SUCCESS && cpu_wait) {
+        const gpu_wait_stats::Tag tag(__FILE__, __LINE__);   // (ours, not #727's: the sparse binds' wait)
         VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
         wi.semaphoreCount = 1;
         wi.pSemaphores = &sparse_tl;

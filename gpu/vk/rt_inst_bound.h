@@ -26,6 +26,7 @@ struct Limits {
     double vram_high = 0.85, vram_low = 0.80;
     double table_high = 0.50, table_low = 0.35;
     uint32_t max_preload = 9000;    // (the preload set's own cap: remembered models marked as the area's, keepall=1; they are not aged and do not count in max_slots)
+    float near_m = 0;               // (metres: a remembered model nearer the camera than this is never let go for the bottom levels' budget, the video memory or a table; 0: none. The order under pressure, vk_rt_scene_inst.inc: what is not in the ray scene, idle textures, the FAR casters by distance, the near ones never)
     uint64_t table_pause = 3000;    // (ticks the table rule is silent after a pass that did not lower what the records hold)
 };
 
@@ -50,12 +51,14 @@ struct Cand {
     uint64_t age;     // (ticks since the camera drew it)
     uint64_t bytes;   // (what letting it go frees: its bottom level's, divided among the slots that hold it)
     bool preload = false;   // (of the preload set: not aged, its own cap, the first let go for the memory)
+    float dist = 1e9f;      // (metres from the camera: a model whose distance is not known counts as distant)
 };
 
 struct Pick {
     std::vector<uint32_t> slots;
     uint32_t by[kReasons]{};
     uint64_t freed = 0;
+    uint32_t near_spared = 0;   // (candidates a pressure rule would have taken that are nearer than Limits::near_m: kept)
 };
 
 /// The table rule's memory between passes: it fired, and what the records held then; the next pass sees whether the release helped
@@ -109,6 +112,7 @@ inline Pick victims(const Limits& L, const Pressure& p, std::vector<Cand> cands)
         out.freed += c.bytes;
         over_bytes -= static_cast<int64_t>(c.bytes), over_vram -= static_cast<int64_t>(c.bytes), table_slots--;
     };
+    const auto is_near = [&](const Cand& c) { return L.near_m > 0 && c.dist < L.near_m; };
     for (const Cand& c : pre) {
         Reason why;
         if (over_pre > 0) why = kCap, over_pre--;
@@ -116,17 +120,34 @@ inline Pick victims(const Limits& L, const Pressure& p, std::vector<Cand> cands)
         else if (over_bytes > 0) why = kBlas;
         else if (table_slots > 0) why = kTable;
         else break;
+        if (why != kCap && is_near(c)) {   // (a near model is never let go for the memory or a table)
+            out.near_spared++;
+            continue;
+        }
         take(c, why);
     }
+    std::vector<Cand> distant;   // (what the memory rules take, the farthest first, the oldest then the biggest first among the same distance (a distance not known: the oldest first, as before): the ones too old and over the cap are the oldest first as before)
     for (const Cand& c : ord) {
         Reason why;
         if (c.age > L.max_age) why = kAge;
         else if (over_slots > 0) why = kCap;
-        else if (over_vram > 0) why = kVram;
+        else {
+            if (over_vram > 0 || over_bytes > 0 || table_slots > 0) {
+                if (is_near(c)) out.near_spared++;
+                else distant.push_back(c);
+            }
+            continue;
+        }
+        over_slots--;
+        take(c, why);
+    }
+    std::sort(distant.begin(), distant.end(), [](const Cand& a, const Cand& b) { return a.dist != b.dist ? a.dist > b.dist : a.age != b.age ? a.age > b.age : a.bytes != b.bytes ? a.bytes > b.bytes : a.slot < b.slot; });
+    for (const Cand& c : distant) {
+        Reason why;
+        if (over_vram > 0) why = kVram;
         else if (over_bytes > 0) why = kBlas;
         else if (table_slots > 0) why = kTable;
         else break;
-        over_slots--;
         take(c, why);
     }
     return out;

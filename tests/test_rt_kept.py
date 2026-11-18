@@ -40,7 +40,7 @@ def main():
     need('getenv("RX_VK_RT_PT_CTL")' in casters and 'getenv("RX_VK_RT_KEPTCLASS")' in casters, "the word is read from the path mode's control file, and the environment at the start")
     need("preload_mark(S, keepall != 0)" in scene and "uint32_t preload_mark(State& S, bool on)" in inc and "r.frames < 8" in inc, "keepall marks the remembered models")
     need("&& !r.preload) {" in scene, "the preload set is not aged and not sent away by the distance")
-    need("RX_VK_RT_PRELOAD_MAX" in inc and "p.preloaded = pre;" in inc and "cands.push_back({slot, T.tick() - drawn, bytes, pre});" in inc, "the bounds' pass knows the preload set")
+    need("RX_VK_RT_PRELOAD_MAX" in inc and "p.preloaded = pre;" in inc and "cands.push_back({slot, T.tick() - drawn, bytes, pre, dist});" in inc, "the bounds' pass knows the preload set")
     need("casters::report_kept(" in scene and "vk: rt kept: instances now" in casters, "the status line")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("keptclass=0|1" in docs and "keepall=1" in docs and "vk: rt kept:" in docs and "RX_VK_RT_PRELOAD_MAX" in docs, "docs/ray-tracing.md says the words, the cap and the line")

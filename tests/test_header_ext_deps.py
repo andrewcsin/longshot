@@ -35,9 +35,12 @@ import os, re, sys
 args = sys.argv[1:]
 src, obj = args[args.index("-c") + 1], args[args.index("-o") + 1]
 read = []
+def opened(path):   # (Windows: a deep temporary folder past 260 characters, opened as an extended-length path)
+    full = os.path.abspath(path)
+    return open("\\\\?\\" + full if os.name == "nt" and len(full) >= 260 else path, "rb")
 def expand(path):
     out = b""
-    for line in open(path, "rb").read().splitlines(keepends=True):
+    for line in opened(path).read().splitlines(keepends=True):
         m = re.match(rb'\s*#include "([^"]+)"', line)
         if not m:
             out += line
@@ -48,7 +51,7 @@ def expand(path):
         out += expand(inc)
     return out
 open(obj, "wb").write(expand(src))
-esc = lambda p: p.replace("\\", "/").replace("$", "$$").replace(" ", "\\ ")
+esc = lambda p: p.replace(os.sep, "/").replace("$", "$$").replace(" ", "\\ ")   # (a backslash in a POSIX name stays)
 open(obj[:-2] + ".d", "w", encoding="utf-8").write("%s: %s\n" % (esc(obj), " ".join(esc(p) for p in [src] + read)))
 '''
 
@@ -56,14 +59,9 @@ INCLUDE = re.compile(r'#\s*include\s*"([^"]+)"')
 
 
 def uncounted(texts):
-    """The extensions of the files these sources #include "..." that the object keys would not count"""
-    found = set()
-    for text in texts:
-        for name in INCLUDE.findall(text):
-            ext = os.path.splitext(name)[1].lower()
-            if ext and ext not in build.HEADER_EXTS:
-                found.add(ext)
-    return found
+    """The files these sources #include "..." that the object keys would not count: matched as the build matches them
+    (str.endswith, so case counts: an "x.DEF" is not counted), and a name with no extension is not counted either"""
+    return {name for text in texts for name in INCLUDE.findall(text) if not name.endswith(build.HEADER_EXTS)}
 
 
 class HeaderExtensionTests(unittest.TestCase):
@@ -88,7 +86,9 @@ class HeaderExtensionTests(unittest.TestCase):
         (self.vk / "vk_draw.cpp").write_bytes(b'#include "vk_draw.h"\n')
         self.inline = self.vk / "vk_math.inl"
         self.inline.write_bytes(b"int v1;\n")
-        (self.vk / "vk_math.cpp").write_bytes(b'#include "vk_math.inl"\n')
+        # (and a header: with .inl left out its depfile key is then vk_draw.h's, not the folders' blob, which an .inl edit
+        # changes anyway)
+        (self.vk / "vk_math.cpp").write_bytes(b'#include "vk_draw.h"\n#include "vk_math.inl"\n')
         for p in (mock.patch.object(build, "OBJ_CACHE", str(d / "objcache")), mock.patch.object(build, "GATE", None),
                   mock.patch.dict(build.DEPFILE_JOBS, {}), mock.patch.dict(build.PLANNED, {})):
             p.start()
@@ -127,12 +127,20 @@ class HeaderExtensionTests(unittest.TestCase):
         self.assertIn(b"SW(RX_NEW_ROW)", main2, "a new switches.def row kept the object built with the old table")
         self.assertEqual(draw_key1, draw_key2, "a file that does not read switches.def changed its key")
 
-    def test_an_inl_edit_compiles_its_includer_again(self):
-        first, _ = self.build_one("vk_math.cpp")
+    def inl_scenario(self):
+        self.build_one("vk_math.cpp")
+        first, _ = self.build_one("vk_math.cpp")   # (keyed by its depfile now)
         self.assertIn(b"int v1;", first)
         self.inline.write_bytes(b"int v2;\n")
         second, _ = self.build_one("vk_math.cpp")
-        self.assertIn(b"int v2;", second, "an .inl edit kept the object built with the old one")
+        return second
+
+    def test_an_inl_edit_compiles_its_includer_again(self):
+        self.assertIn(b"int v2;", self.inl_scenario(), "an .inl edit kept the object built with the old one")
+
+    def test_broken_variant_without_inl_keeps_the_old_object(self):
+        with mock.patch.object(build, "HEADER_EXTS", tuple(x for x in build.HEADER_EXTS if x != ".inl")):
+            self.assertNotIn(b"int v2;", self.inl_scenario(), "the broken variant compiled it again: the .inl case proves nothing")
 
     def test_the_folders_blob_counts_def_and_inl(self):
         """A file with no depfile yet is keyed by the folders' blob: a .def or .inl edit changes it too"""
@@ -200,7 +208,8 @@ class HeaderExtensionTests(unittest.TestCase):
                       "no source includes a .def any more: gpu/vk/switches.h's switches.def was the reason for this check")
         self.assertEqual(uncounted(texts), set(), "included by name, but not in nx2/build.py's HEADER_EXTS")
         # (the check itself: an extension the keys do not count is found)
-        self.assertEqual(uncounted(['#include "vk_table.ipp"\n#include "a.h"\n']), {".ipp"})
+        self.assertEqual(uncounted(['#include "vk_table.ipp"\n#include "a.h"\n#include "extra.DEF"\n#include "table"\n']),
+                         {"vk_table.ipp", "extra.DEF", "table"})
 
 
 if __name__ == "__main__":

@@ -61,6 +61,7 @@ struct Live {
     int search = kSearchDefault;
     bool virtual_on = true;
     int hit = 1, hit_lights = 1, hit_rays = 1, hit_steps = 128;
+    float hit_bound = 1.0f;   // (the lights at a hit count in the bound near.w puts on its light: no brighter than this times that bound, 0 none: the grid's lights are not the picture's, and a hit the eye sees dark was lit orange)
     float hit_rough = 0.35f, hit_floor = 0.05f;   // (the lights at a hit only for a reflecting surface under this roughness; a light under this share of the hit's own light is passed over)
     int hit_walk = 12;                            // (the most lights of a cell looked at)
     bool hit_pipe = false;   // (the hit pass's pipeline even with the hit's colour and the lights both off: to time what the variant costs by itself)
@@ -75,6 +76,7 @@ inline Live live_from_env() {
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHTS")) && *e) l.hit_lights = std::atoi(e) != 0;
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_PIPE")) && *e) l.hit_pipe = std::atoi(e) != 0;
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_ROUGH")) && *e) l.hit_rough = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 1.0f);
+    if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_BOUND")) && *e) l.hit_bound = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 64.0f);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_LIGHT_FLOOR")) && *e) l.hit_floor = std::min(std::max(static_cast<float>(std::atof(e)), 0.0f), 4.0f);
     if ((e = std::getenv("RX_VK_RT_REFL_HIT_WALK")) && *e) l.hit_walk = std::min(std::max(std::atoi(e), 1), 32);
     l.vector_deg = [&] {
@@ -99,6 +101,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("hitlights"))) l.hit_lights = std::atoi(v) != 0;
     else if ((v = value("hitpipe"))) l.hit_pipe = std::atoi(v) != 0;
     else if ((v = value("hitlightrough"))) l.hit_rough = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 1.0f);
+    else if ((v = value("hitbound"))) l.hit_bound = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 64.0f);
     else if ((v = value("hitfloor"))) l.hit_floor = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 4.0f);
     else if ((v = value("hitwalk"))) l.hit_walk = std::min(std::max(std::atoi(v), 1), 32);
     else if ((v = value("hitrays"))) l.hit_rays = std::min(std::max(std::atoi(v), 0), 8);

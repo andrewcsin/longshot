@@ -805,7 +805,7 @@ void read_log(State& k, uint64_t now) {
 }  // namespace
 
 int late_surface() { return st().live.late_surface; }
-bool layer_guides() { return st().live.layer_guides; }
+int layer_guides() { return st().live.layer_guides; }
 
 /// ours: whether the water draws with its patched variant now: the mode shown (not hidden by F8 or the show row), `waterlight=1` and the row on the mode's lighting
 bool water_mode_now() { return wanted() && !hidden(mode(), opts.rt_shown) && st().live.water_light && opts.rt_pt_water == 0; }   // (ours: read by the guides' bind of a blended lit draw, once a draw: a bool the path mode writes once a frame)

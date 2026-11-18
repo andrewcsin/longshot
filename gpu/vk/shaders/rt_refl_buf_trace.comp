@@ -100,7 +100,7 @@ layout(binding = HB + 2, std140) uniform HitExtra {
     vec4 stop;     // (x: metres short of the lamp, y: share of the ray short of it, z: the longest ray)
     uvec4 misc;    // (x: the rays' instance mask of the lamp shadows)
     vec4 gate;     // (x: the lights only at a reflecting surface of less roughness than this: a mirror shows a lit wall, a rough surface barely does; y: a light weighing less than this share of the hit's
-                   //  own sun and ambient colour is not walked on; z: how many of a cell's lights are looked at at most; y of lights: how many get a shadow ray, 0: none, the heaviest two unshadowed)
+                   //  own sun and ambient colour is not walked on; w: the lights' sum is held to this times the bound of near.w too, 0 not; z: how many of a cell's lights are looked at at most; y of lights: how many get a shadow ray, 0: none, the heaviest two unshadowed)
 } hx;
 #define RT_LIGHTS_SET 0
 #define RT_LIGHTS_BINDING (HB + 3)   // (the game's list: declared by rt_lights.glsl, not read here)
@@ -321,6 +321,9 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
     if (seen.a < 1.0) {
         // (not on the kept picture: the instance's mean albedo, lit; a march's hit has no instance: the picture's own mean)
         vec3 flat_light;
+#ifdef HIT
+        float picture_bound = 0.0;   // (ours, not #727's: near.w times the picture around the hit: the sun's and the ambient's bound, and the lights' with hitbound)
+#endif
         if (kind == 1) {
 #ifdef HIT   // (ours, not #727's: the game's own base colour at the hit where there is a record, the mean otherwise; the cone's width: the pixel's and the lobe's)
             vec3 albedo = rt_refl_materials.m[min(record, 4095u)].rgb;
@@ -354,6 +357,9 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
                 const vec2 around_at = clamp(vec2(cl.x, -cl.y) / cl.w * 0.5 + 0.5, vec2(0.0), vec2(1.0));
                 const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
                 const float most = rf.near.w * max(dot(textureLod(rt_refl_color, around_at, 4.0).rgb, luma), 1e-5);
+#ifdef HIT
+                picture_bound = most;
+#endif
                 const float own = dot(flat_light, luma);
                 if (own > most) flat_light *= most / own;
             }
@@ -361,6 +367,10 @@ vec4 rt_refl_trace(vec3 o, vec3 r, float rough, float dither, out int kind, out 
             if (hx.lights.x != 0.0 && rough < hx.gate.x) {
                 if (pc.count != 0) atomicAdd(s_count[7], 1u);
                 flat_light += albedo * rt_buf_hit_lights(at, face, albedo, dot(flat_light, vec3(0.2126, 0.7152, 0.0722)));
+                if (hx.gate.w > 0.0 && picture_bound > 0.0) {   // (the eye sees the lit picture there: a hit that took more of the grid's lights than the picture around it shows was lit orange in a dark cave, the owner's Deku Tree water)
+                    const float lit = dot(flat_light, vec3(0.2126, 0.7152, 0.0722)), limit = picture_bound * hx.gate.w;
+                    if (lit > limit) flat_light *= limit / lit;
+                }
             }
 #endif
             // (its own light: the materials' second block, by the same record, where the scene has one (the buffer's length

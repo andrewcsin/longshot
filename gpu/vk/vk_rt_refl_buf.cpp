@@ -552,7 +552,7 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
             hx.lights[0] = k.live.hit_lights && list.buffer && list.grid ? 1.0f : 0.0f, hx.lights[1] = static_cast<float>(k.live.hit_rays), hx.lights[2] = rt_di::kInjectScale, hx.lights[3] = counting ? 1.0f : 0.0f;
             std::memcpy(hx.bias, rules.bias, sizeof hx.bias), std::memcpy(hx.stop, rules.stop, sizeof rules.stop);
             hx.misc[0] = rules.mask;
-            hx.gate[0] = k.live.hit_rough, hx.gate[1] = k.live.hit_floor, hx.gate[2] = static_cast<float>(k.live.hit_walk);
+            hx.gate[0] = k.live.hit_rough, hx.gate[1] = k.live.hit_floor, hx.gate[2] = static_cast<float>(k.live.hit_walk), hx.gate[3] = k.live.hit_bound;
             k.hit_extra_slot = static_cast<uint32_t>(now % 8);
             std::memcpy(k.hit_extra_at + static_cast<size_t>(k.hit_extra_slot) * 256, &hx, sizeof hx);
             full_barrier(cmd, "barrier (rt refl buffer: the lights, before the pass)");

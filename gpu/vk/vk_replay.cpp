@@ -6151,7 +6151,9 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
 //   present. None given at once (VK_NOT_READY, VK_TIMEOUT), or out of date, or the surface lost: nothing is out, and the next
 //   present acquires as without the switch (and meets the same result there, as before; on Linux its 100 ms timeout still
 //   tells a window that is not shown).
-// - One image out at most, acquired with an unsignaled fence that is not in use (acquire_fence_ready): none while one is held.
+// - At most one image asked for ahead, none while one is held, and only with an unsignaled fence that is not in use
+//   (acquire_fence_ready). Right after frame generation is turned off its last presents ahead may still hold images of
+//   their own; the image asked for ahead is then one more out, as the next present's own acquire would be without the switch.
 // - The swapchain is one thread's at a time: present_image_mu is held (frame generation's presents and its latency log take
 //   it too), and the presenter thread is off. The queue's lock is not held: the replay's submits go on meanwhile.
 // - Its present waits for it up to kImageFreeNs as for an image acquired then, and only then holds it (#1376's path). A

@@ -12,6 +12,7 @@
 #include "../gpu/vk/dlss_math.h"
 #include "control.h"
 #include "audio_output_devices.h"
+#include "console.h"   /* (the Debug tools console's registry: MkwVkHost.console_*) */
 int hos_monitor_count(void);
 int hos_monitor_info(int index, MkwVkMonitor *out);
 void hos_monitor_select(const char *id);
@@ -242,6 +243,24 @@ static void host_slept_ns(int64_t out[2]) {
     out[1] = hos_slept_ns[1] + __atomic_load_n(&hos_acquire_slept_ns, __ATOMIC_RELAXED);
 }
 
+/* (version 34, longshot) the Debug tools console in the game: the registry's console door and its answers (host/console.c). The reply's
+   text is cut to the caller's buffer; ConStatus travels as its number */
+static int host_console_run(const char *line, int debug_tools, int *ticket, char *text, int cap) {
+    ConReply reply;
+    const ConStatus st = hos_console_run(CON_DOOR_UI, 0, debug_tools, line, &reply, ticket);
+    if (text && cap > 0) snprintf(text, (size_t)cap, "%s", reply.text);
+    return (int)st;
+}
+static int host_console_result(int ticket, char *text, int cap) {
+    ConReply reply;
+    const ConStatus st = hos_console_result(ticket, &reply);
+    if (text && cap > 0) snprintf(text, (size_t)cap, "%s", reply.text);
+    return (int)st;
+}
+static int host_console_name(int kind, int index, char *out, int cap) { return cap > 0 ? hos_console_name(kind, index, out, (size_t)cap) : 0; }
+static int host_console_feed(unsigned *seq, char *out, int cap) { return cap > 0 ? hos_console_feed(seq, out, (size_t)cap) : 0; }
+static unsigned host_console_room(void) { return hos_console_room(); }
+
 /* (longshot) typed text for the Insert menu's text fields (MkwVkHost.take_text): the window's thread puts each character and
    editing key in (host/display.c WM_CHAR and WM_KEYDOWN, host/posix/display_sdl.c SDL's text input and key events), the menu
    takes them out at its frames, in order. Nothing is kept while no field has the keyboard, and the window then takes no text
@@ -310,6 +329,7 @@ static const MkwVkHost vk_host = {
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
+    host_console_run, host_console_result, host_console_name, host_console_feed, host_console_room,   /* (version 35, longshot: the Debug tools console) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

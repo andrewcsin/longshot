@@ -10,7 +10,9 @@
 // The font is monospace: a text's width is its length times the advance the layout was made with.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 

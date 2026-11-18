@@ -589,6 +589,89 @@ static void reads(void) {   /* pos, age and the teleport list answer at once, fr
     puts("PASS: pos, age and teleport read: the sample, the table, and the forms of one name");
 }
 
+/* ---- for the console in the game: the other doors' lines, and the names completion offers ---- */
+
+static int next_feed(unsigned *seq, char *out) { return hos_console_feed(seq, out, 320); }
+
+static void feed_and_names(void) {
+    char line[320], tiny[6];
+    unsigned a = 0, b = 0;
+    int n;
+    drain();
+    tick_ms(5000);   /* (a new second for the budget) */
+    CHECK(!next_feed(&a, line) && a > 0);                                      /* (the first ask: from now on, nothing replayed) */
+    /* the live file's line, whole headline, as the log says it without "console: " */
+    CHECK(live("!help") == CS_OK);
+    CHECK(next_feed(&a, line) && !strncmp(line, "live: !help -> ok: commands (help NAME describes one", 52));
+    CHECK(!next_feed(&a, line));                                               /* (nothing else: the answer's other lines are in the log only) */
+    /* the console's own line is not kept, nor is a bridge's read, a bridge's mistake is */
+    CHECK(run(CON_DOOR_UI, 1, "help pos") == CS_OK && !next_feed(&a, line));
+    CHECK(run_bridge(3, "help") == CS_OK && !next_feed(&a, line));
+    CHECK(run_bridge(3, "pos 1") == CS_USAGE);
+    CHECK(next_feed(&a, line) && !strncmp(line, "bridge#3: pos 1 -> usage: ", 26));
+    /* a second reader has its own place, and starts from now */
+    CHECK(!next_feed(&b, line));
+    CHECK(live("!help") == CS_OK && next_feed(&b, line) && next_feed(&a, line) && !next_feed(&b, line) && !next_feed(&a, line));
+    /* a reader that fell behind, or came with a number from the future, is put right */
+    {
+        unsigned stale = 0xfffffff0u;
+        CHECK(!next_feed(&stale, line) && stale < 0xfffffff0u);
+        CHECK(live("!help") == CS_OK && next_feed(&stale, line));
+    }
+    /* at most 8 lines a second are kept (the rest are logged only), a new second has 8 more */
+    clear_logs();
+    tick_ms(1000);
+    {
+        unsigned c = 0;
+        next_feed(&c, line);
+        for (n = 0; n < 20; n++) live("!help");
+        CHECK(log_count("console: live: !help -> ok: commands") == 20);        /* (every line is logged) */
+        for (n = 0; next_feed(&c, line); n++) {}
+        CHECK(n == 8);
+        tick_ms(1000);
+        for (n = 0; n < 20; n++) live("!help");
+        for (n = 0; next_feed(&c, line); n++) {}
+        CHECK(n == 8);
+    }
+    /* only the last 32 are held: a reader 40 lines behind is moved up to the oldest held */
+    {
+        unsigned slow = 0, last = 0;
+        char kept[320] = "";
+        next_feed(&slow, line);
+        for (n = 0; n < 5; n++) {
+            tick_ms(1000);
+            for (int k = 0; k < 8; k++) {
+                char text[40];
+                snprintf(text, sizeof text, "!rdoc %d", n * 8 + k);
+                live(text);
+            }
+        }
+        for (n = 0; next_feed(&slow, line); n++) last = (unsigned)atoi(strstr(line, "!rdoc ") + 6) + 1, snprintf(kept, sizeof kept, "%s", line);
+        CHECK(n == 32 && last == 40);
+        CHECK(strstr(kept, "live: !rdoc 39 -> ok"));
+    }
+    /* the cut: a reader's buffer is never overrun, and the text is terminated */
+    {
+        unsigned c = 0;
+        next_feed(&c, line);
+        tick_ms(1000);
+        live("!help");
+        CHECK(hos_console_feed(&c, tiny, sizeof tiny) == 1 && strlen(tiny) == 5 && !strcmp(tiny, "live:"));
+        CHECK(hos_console_feed(&c, tiny, 0) == 0);
+    }
+    /* the names of the maps: each destination's child map, then its adult map, once when they are the same, none for another kind */
+    {
+        static const char *const want[] = {"KokiriForest_Child", "KokiriForest_Adult", "HyruleField_Child", "HyruleField_Adult", "Fortress_Adult",
+                                           "Market_Child", "Market_Adult", "DeathMountain_Child", "DeathMountain_Adult"};
+        for (n = 0; n < 9; n++) CHECK(hos_console_name(CA_MAP, n, line, sizeof line) == 1 && !strcmp(line, want[n]));
+        CHECK(hos_console_name(CA_MAP, 9, line, sizeof line) == 0);
+        CHECK(hos_console_name(CA_MAP, -1, line, sizeof line) == 0);
+        CHECK(hos_console_name(CA_ITEM, 0, line, sizeof line) == 0 && hos_console_name(CA_FLAG, 0, line, sizeof line) == 0 && hos_console_name(CA_SLOT, 0, line, sizeof line) == 0);
+        CHECK(hos_console_name(CA_MAP, 1, tiny, sizeof tiny) == 1 && !strcmp(tiny, "Kokir") && hos_console_name(CA_MAP, 0, tiny, 0) == 0);
+    }
+    puts("PASS: the other doors' lines for the console (from now on, 8 a second, 32 held, a reader's own place) and the maps' names");
+}
+
 /* ---- the gate through the host ---- */
 
 static const char *sample(const ConCommand *r, char *out, size_t cap) {
@@ -793,7 +876,9 @@ static void *producer(void *arg) {
 
 static void threads(void) {
     pthread_t th;
-    unsigned long takes = 0, torn = 0, backwards = 0;
+    unsigned long takes = 0, torn = 0, backwards = 0, fed = 0, fed_bad = 0;
+    unsigned fseq = 0;
+    char fl[320];
     float last = 0;
     ConRequest r;
     drain();
@@ -818,15 +903,18 @@ static void threads(void) {
             else if (r.pos[0] <= last) backwards++;
             else last = r.pos[0];
             hos_console_done(r.ticket, CS_OK, "x");
+            if (takes % 2000 == 0) tick_ms(1000);                       /* (a new second: the feed keeps 8 more) */
+            while (next_feed(&fseq, fl)) fed++, fed_bad += strncmp(fl, "live: pos ", 10) != 0 || !(strstr(fl, " -> ok: x") || strstr(fl, " -> timeout: "));   /* (a reader beside the writers: whole lines; under load a request can wait 10 test seconds and be withdrawn: its line is whole too) */
         } else if (done) {
             break;
         }
     }
     pthread_join(th, NULL);
     pthread_join(th2, NULL);
-    printf("queue: %lu takes of %d requests, torn %lu, out of order %lu, last %g; sample: %lu reads, torn %lu\n", takes, N, torn, backwards, (double)last, reads_n, torn_reads);
+    printf("queue: %lu takes of %d requests, torn %lu, out of order %lu, last %g; sample: %lu reads, torn %lu; %lu lines fed, %lu torn\n", takes, N, torn, backwards, (double)last, reads_n, torn_reads, fed, fed_bad);
     CHECK(takes == N && torn == 0 && backwards == 0 && last == (float)N);   /* every request comes out, whole, in the order it went in */
     CHECK(reads_n > 0 && torn_reads == 0);
+    CHECK(fed > 0 && fed_bad == 0);
     puts("PASS: a thread putting requests while another takes them loses none, tears none and keeps the order");
 }
 
@@ -845,6 +933,7 @@ int main(int argc, char **argv) {
     tickets();
     queue();
     logging();
+    feed_and_names();
     room_override();
     actions();
     return 0;

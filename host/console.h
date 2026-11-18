@@ -134,6 +134,16 @@ int hos_oot_console_item(int index);                    /* any thread: the last 
    environment (never longshot_env.txt) lets the live file and the bridge run world commands in a room, as the co-op runner does. */
 unsigned hos_console_room(void);
 
+/* ---- for the console in the game (gpu/vk/vk_console.cpp, through MkwVkHost.console_*; any thread) ---- */
+
+/* The next line another door (the live file, the bridge) ran after *seq, as the log says it without "console: " ("live: pos 1 2 3 -> ok:
+   returned to 1.00 2.00 3.00"), into out; *seq moves past it. 1 with a line, 0 with none. *seq 0 starts from now on, so a console
+   that opens does not replay what ran before. At most 8 lines a second are kept (the rest are only logged), the last 32 are held. */
+int hos_console_feed(unsigned *seq, char *out, size_t cap);
+/* The names completion offers for an argument of this kind (CA_MAP, CA_ITEM, CA_FLAG, CA_SLOT): the index-th into out, 1, or 0 past
+   the last. Only the maps' (the teleport table's) so far; the other kinds answer 0 until their commands exist. */
+int hos_console_name(int kind, int index, char *out, size_t cap);
+
 /* for the tests: the handlers' ids, in the order the host binds them (NULL past the last) */
 const char *hos_console_handler_id(int i);
 

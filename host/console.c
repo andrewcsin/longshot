@@ -61,6 +61,67 @@ static void clean_line(const char *line, char *out, size_t cap) {
     out[n] = 0;
 }
 
+/* ---- the other doors' lines, for the console in the game (gpu/vk/vk_console.cpp reads them through MkwVkHost.console_feed) ----
+   Each line the live file or the bridge ran is logged as "console: <door>: <line> -> <status>: <headline>" (log_reply); the same
+   text, without "console: ", is kept here for the console to show in its output and its notify lines. The console's own lines are
+   not kept (it prints them itself). At most FEED_PER_SECOND a second are kept, the rest are only logged. */
+enum { FEED_LINES = 32, FEED_LEN = 512, FEED_PER_SECOND = 8 };   /* (a line: the label, the line's 200 bytes, the status, a headline cut at 230) */
+static char feed_text[FEED_LINES][FEED_LEN];
+static unsigned feed_next = 1;   /* the number the next line gets (0 is no line's: a reader's "from now on") */
+static int feed_lock;
+static int64_t feed_second;      /* the second feed_budget is for */
+static int feed_budget;
+
+static void feed_enter(void) { while (__atomic_exchange_n(&feed_lock, 1, __ATOMIC_ACQUIRE)) {} }
+static void feed_leave(void) { __atomic_store_n(&feed_lock, 0, __ATOMIC_RELEASE); }
+
+static void feed_put(const char *label, const char *line, ConStatus status, const char *head) {
+    const int64_t second = hos_now_ns() / 1000000000LL;
+    feed_enter();
+    if (second != feed_second) feed_second = second, feed_budget = FEED_PER_SECOND;
+    if (feed_budget > 0) {
+        feed_budget--;
+        snprintf(feed_text[feed_next % FEED_LINES], FEED_LEN, "%.23s: %.200s -> %s%s%.230s", label, line, con_status_name(status), *head ? ": " : "", head);
+        feed_next++;
+    }
+    feed_leave();
+}
+
+int hos_console_feed(unsigned *seq, char *out, size_t cap) {
+    int got = 0;
+    if (!cap) return 0;
+    out[0] = 0;
+    feed_enter();
+    if (*seq == 0 || *seq > feed_next) *seq = feed_next;                          /* (the first ask, or a stale one: from now on) */
+    else if (feed_next - *seq > FEED_LINES) *seq = feed_next - FEED_LINES;          /* (what was overwritten is gone) */
+    if (*seq < feed_next) {
+        snprintf(out, cap, "%s", feed_text[*seq % FEED_LINES]);
+        (*seq)++;
+        got = 1;
+    }
+    feed_leave();
+    return got;
+}
+
+/* the names completion offers for an argument kind: only the maps so far (the teleport table's, each destination's child map and then
+   its adult map, once when they are the same); the index-th into out, 1, or 0 past the last */
+int hos_console_name(int kind, int index, char *out, size_t cap) {
+    const char *child, *adult;
+    int at = 0;
+    if (kind != CA_MAP || index < 0 || !cap) return 0;
+    for (int d = 0; hos_oot_destination(d, &child, &adult); d++) {
+        const char *names[2] = {child, adult};
+        for (int k = 0; k < 2; k++) {
+            if (!names[k] || !*names[k] || (k == 1 && child && !strcmp(child, adult))) continue;
+            if (at++ == index) {
+                snprintf(out, cap, "%s", names[k]);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static void log_reply(int door, int door_id, const char *line, ConStatus status, const char *text) {
     char label[24], head[300];
     size_t n = strcspn(text, "\n");
@@ -71,6 +132,7 @@ static void log_reply(int door, int door_id, const char *line, ConStatus status,
     head[n] = 0;
     door_label(door, door_id, label, sizeof label);
     hos_log("console: %s: %s -> %s%s%s", label, line, con_status_name(status), *head ? ": " : "", head);
+    if (door != CON_DOOR_UI) feed_put(label, line, status, head);
     for (; door != CON_DOOR_BRIDGE && *rest && lines < 40; lines++) {   /* (the live file has no answer but the log: every line of it) */
         n = strcspn(rest, "\n");
         hos_log("console: %s: | %.*s", label, (int)(n > 300 ? 300 : n), rest);

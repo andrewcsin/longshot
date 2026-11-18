@@ -59,6 +59,7 @@ def main():
     a = p.parse_args()
     print(build_and_run(a.cxx, a.root, "console_ui_test"))
     print(build_and_run(a.cxx, a.root, "console_draw_test"))
+    print(build_and_run(a.cxx, a.root, "console_pump_test"))
     print("PASS: the console's model, layout and draw calls")
 
 

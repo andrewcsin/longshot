@@ -331,6 +331,21 @@ typedef struct MkwVkHost {
     uint64_t (*mods_changed)(void);
     int (*cheat_info)(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
     void (*cheat_set)(int i, int on);
+    /* (version 35, longshot) the Debug tools console in the game (gpu/vk/vk_console.cpp; host/console.c, docs/console.md): its lines are
+       the registry's, run as the console's door. Statuses are gpu/vk/console_core.h's ConStatus (0 ok, 1 pending, 2 usage, 3 unknown,
+       4 refused, 5 unavailable, 6 failed, 7 timeout, 8 cancelled). run: the line, debug_tools the Insert menu's switch (the console door
+       needs it); returns the status, the reply's text (lines separated by \n) into text, at most cap bytes; a pending request's ticket
+       into *ticket (0 otherwise). result: what came of a ticket (1 pending while it waits, 8 for a number no longer kept). The renderer's
+       presenting thread asks, and none of them waits */
+    int (*console_run)(const char *line, int debug_tools, int *ticket, char *text, int cap);
+    int (*console_result)(int ticket, char *text, int cap);
+    /* the names completion offers for an argument (the schema's CA_MAP 5, CA_ITEM 6, CA_FLAG 7, CA_SLOT 8): the index-th into out, 1, or
+       0 past the last */
+    int (*console_name)(int kind, int index, char *out, int cap);
+    /* the lines the live file and the bridge ran, since *seq (0: from now on): the next into out, *seq moved past it; 1, or 0 when none */
+    int (*console_feed)(unsigned *seq, char *out, int cap);
+    /* the room: 1 in a co-op room, 2 a Go to friend journey runs (gpu/vk/console_core.h CON_ROOM_*) */
+    unsigned (*console_room)(void);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

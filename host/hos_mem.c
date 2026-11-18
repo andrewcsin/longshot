@@ -28,8 +28,9 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 uint64_t hos_heap_size, hos_heap_used, hos_total_memory, hos_program_size;
 static uint64_t sys_next = HOS_SYSTEM_BASE;
 
-/* Address regions are handed out top-down from HOS_SPACE_END; the heap grows up from HOS_HEAP_BASE. */
-typedef struct { uint64_t addr, size; } Range;
+/* Address regions are handed out top-down from HOS_SPACE_END; the heap grows up from HOS_HEAP_BASE. A region being freed
+   stays listed, and so taken, until its pages are discarded (freeing: hos_region_free). */
+typedef struct { uint64_t addr, size; int freeing; } Range;
 static Range *regions;
 static int nregions, capregions;
 static uint64_t region_floor = ~0ULL;   /* the lowest region (none yet: the window's end) */
@@ -133,6 +134,7 @@ uint64_t hos_region_alloc(uint64_t size, uint64_t align) {
         memmove(&regions[at + 1], &regions[at], (nregions - at) * sizeof(Range));
         regions[at].addr = found;
         regions[at].size = size;
+        regions[at].freeing = 0;   /* (the slot still holds the entry moved up from it, which may be being freed) */
         nregions++;
         if (found < region_floor && found >= HOS_HEAP_BASE) region_floor = found;   /* (not the holes below) */
     }
@@ -197,21 +199,41 @@ int hos_regions(uint64_t (*out)[2], int cap) {
     return n;
 }
 
+/* nn::os::FreeAddressRegion's work. The discard hands the pages back to the system, milliseconds for a large region: the
+   thread gives its virtual core up for it, as for a file read, so the threads that share the core (on the console, often
+   of a higher priority than the game's resource memory thread that frees) are not held up for all of it. The region stays
+   listed until its pages are discarded, marked as being freed, so that no hos_region_alloc meanwhile is handed pages the
+   discard would wipe. A second free of the address meanwhile (the guest freeing it twice) finds it marked and does
+   nothing: were it to unlist the region, the address could be handed out again while the first discard still runs, and
+   the first free would then unlist the new region. The region leaves the list before the thread waits for its core
+   again */
 void hos_region_free(uint64_t addr) {
-    uint64_t freed = 0, freed_size = 0;
+    uint64_t size = 0;
+    int found = 0;
     LOCK();
     for (int i = 0; i < nregions; i++) {
-        if (regions[i].addr == addr) {
+        if (regions[i].addr == addr && !regions[i].freeing) {
+            regions[i].freeing = 1;
             pages_mark_used_locked(regions[i].addr, regions[i].size);
-            freed = regions[i].addr;
-            freed_size = regions[i].size;
+            size = regions[i].size;
+            found = 1;
+            break;
+        }
+    }
+    UNLOCK();
+    if (!found) return;
+    const int away = hos_vcore_away();
+    discard_pages(addr, size);   /* (nothing for a region of no size) */
+    LOCK();
+    for (int i = 0; i < nregions; i++) {
+        if (regions[i].addr == addr && regions[i].freeing) {
             memmove(&regions[i], &regions[i + 1], (nregions - i - 1) * sizeof(Range));
             nregions--;
             break;
         }
     }
     UNLOCK();
-    if (freed_size) discard_pages(freed, freed_size);
+    if (away) hos_vcore_back();
 }
 
 /* ---- nn::os memory -------------------------------------------------------------------------------------- */

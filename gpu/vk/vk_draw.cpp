@@ -3899,6 +3899,9 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         // (longshot) most 0x90-byte vertex blocks are 3D matrices, not canvases. Probe the canvas's small tail before
         // copying its projection. ub_read sees submitted captures and inline updates; never cache a rejection by program
         // or address, since either can later bind a canvas. Only candidates pay for the full signature in oot_ui_squeeze.
+        // Every rejected block still makes one 16-byte submitted read (the bound copy below makes none at a gap). Two edge
+        // cases differ from that copy's ub_overlay: ub_read overlays every pending update, also under RX_VK_UB_CUR_ONLY=1
+        // (an A/B), and a block whose submitted read fails is rejected, not taken as zeros with the updates over it.
         if (window_fit_active() && st.nvn_stage == 0 && u.size == OOT_UI_BLOCK_BYTES && n <= OOT_UI_BLOCK_BYTES) {
             uint8_t block[OOT_UI_BLOCK_BYTES];
             float tail[4], clip_scale[2];

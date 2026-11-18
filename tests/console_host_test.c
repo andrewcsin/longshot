@@ -355,11 +355,13 @@ static void logging(void) {
 }
 
 static int note_clock = -1;   /* (the sample's clock: seconds of the day, -1 not read) */
+static int note_event, note_loading;
 static void note(const char *map, int age, int have_pos, float x, float y, float z) {
     OotConSample smp;
     memset(&smp, 0, sizeof smp);
     snprintf(smp.map, sizeof smp.map, "%s", map);
     smp.age = age, smp.have_pos = have_pos, smp.pos[0] = x, smp.pos[1] = y, smp.pos[2] = z, smp.clock_s = note_clock;
+    smp.event = note_event, smp.loading = note_loading;
     hos_oot_console_note(&smp, hos_now_ns());
 }
 
@@ -461,6 +463,38 @@ static void give_take(void) {   /* give, take and items: the Inventory page's it
     puts("PASS: give, take and items: names and labels, counts and unlocks, the numbers the old reader took, what a room refuses");
 }
 
+static void status_case(void) {   /* status: what the game side saw of Link, and the room */
+    drain();
+    clear_logs();
+    note_clock = 13 * 3600 + 20 * 60;
+    note("KokiriForest_Child", 1, 1, 1, 2, 3);
+    CHECK(live("status") == CS_OK && ticket == 0);
+    CHECK(!strcmp(reply.text, "map KokiriForest_Child (child)\nstate: in play\npos 1.00 2.00 3.00\nclock 13:20\nroom: no room"));
+    CHECK(!strcmp(reply.json, "{\"link\":true,\"map\":\"KokiriForest_Child\",\"age\":\"child\",\"event\":false,\"loading\":false,\"pos\":[1.000,2.000,3.000],\"clock\":\"13:20\",\"room\":\"none\"}"));
+    CHECK(log_count("console: live: status -> ok: map KokiriForest_Child (child)") == 1 && log_count("console: live: | state: in play") == 1);
+    note_event = 1;
+    note("Market_Adult", 0, 1, -1.5f, 0, 0);
+    CHECK(live("status") == CS_OK && strstr(reply.text, "map Market_Adult (adult)\nstate: an event is playing\npos -1.50 0.00 0.00") && strstr(reply.json, "\"event\":true,\"loading\":false"));
+    note_event = 0, note_loading = 1;
+    note("", -1, 0, 0, 0, 0);
+    note_clock = -1;
+    note("", -1, 0, 0, 0, 0);                                                                           /* nothing read but a loading map */
+    CHECK(live("status") == CS_OK && !strcmp(reply.text, "map ? (unknown)\nstate: a map is loading\nroom: no room") && strstr(reply.json, "\"pos\":null,\"clock\":null"));
+    note_loading = 0;
+    note_clock = 0;
+    note("KokiriForest_Child", 1, 1, 0, 0, 0);
+    room_bits = CON_ROOM_IN;
+    CHECK(live("status") == CS_OK && strstr(reply.text, "clock 00:00\nroom: in a co-op room") && strstr(reply.json, "\"room\":\"in\""));
+    room_bits = CON_ROOM_IN | CON_ROOM_JOURNEY;
+    CHECK(live("status") == CS_OK && strstr(reply.text, "room: in a co-op room, a Go to friend journey is running"));
+    room_bits = 0;
+    tick_ms(4000);
+    CHECK(live("status") == CS_OK && strstr(reply.text, "room: no room\n(read 4 s ago: Link is not being updated now)"));
+    CHECK(live("status now") == CS_USAGE && strstr(reply.text, "too many arguments") && run(CON_DOOR_UI, 0, "status") == CS_REFUSED && run(CON_DOOR_UI, 1, "status") == CS_OK);
+    note_clock = -1;
+    puts("PASS: status says the map, age, state, position, clock and room, and what it could not read");
+}
+
 static void time_of_day(void) {   /* time reads the clock and sets it to any hour and minute */
     ConRequest r;
     OotConAction a;
@@ -520,6 +554,7 @@ static void reads(void) {   /* pos, age and the teleport list answer at once, fr
     clear_logs();
     CHECK(live("pos") == CS_UNAVAILABLE && strstr(reply.text, "no save is loaded") && ticket == 0);          /* nothing sampled yet */
     CHECK(live("age") == CS_UNAVAILABLE);
+    CHECK(live("status") == CS_OK && strstr(reply.text, "game: Link has not been updated yet") && strstr(reply.text, "room: no room") && !strcmp(reply.json, "{\"link\":false,\"room\":\"none\"}"));
     note("KokiriForest_Child", 1, 1, -52.5f, 149.9f, 180.2f);
     CHECK(live("pos") == CS_OK && ticket == 0 && !strcmp(reply.text, "pos -52.50 149.90 180.20   # KokiriForest_Child child"));
     CHECK(!strcmp(reply.json, "{\"pos\":[-52.500,149.900,180.200],\"map\":\"KokiriForest_Child\",\"age\":\"child\"}"));
@@ -804,6 +839,7 @@ int main(int argc, char **argv) {
     reads();         /* (before anything has sampled: the first thing it checks) */
     item_counts();   /* (before anything is published: the first thing it checks) */
     give_take();
+    status_case();
     time_of_day();
     legacy_pos_log();
     tickets();

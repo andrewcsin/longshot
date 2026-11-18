@@ -389,7 +389,7 @@ static void usage_text_of_the_schema(void) {
     int n, i;
     const ConCommand *rows = con_commands(&n);
     char usage[200];
-    static const char *const want[][2] = {{"help", "help [TOPIC]"}, {"pos.get", "pos"}, {"pos.set", "pos X Y Z"}, {"mark", "mark"}, {"return", "return"},
+    static const char *const want[][2] = {{"help", "help [TOPIC]"}, {"status", "status"}, {"pos.get", "pos"}, {"pos.set", "pos X Y Z"}, {"mark", "mark"}, {"return", "return"},
         {"teleport.list", "teleport"}, {"teleport.go", "teleport INDEX|MAP"}, {"age.get", "age"}, {"age.set", "age child|adult|toggle"},
         {"time.get", "time"}, {"time.set", "time H[:MM]|noon|midnight"}, {"give", "give ITEM [N]"}, {"take", "take ITEM [N]"}, {"items", "items [FILTER]"},
         {"cheat", "cheat N"}, {"bind", "bind BUTTON PAD"},

@@ -85,6 +85,8 @@ static inline const ConCommand *con_commands(int *n) {
     static const ConCommand rows[] = {
         {"help", "help", NULL, "list the commands, or describe one (help --all: the legacy forms too, help --json: the table)",
          help_args, 1, CON_READ, 0, NULL, 0, 0, NULL},
+        {"status", "status", NULL, "the map, Link's age and whether he is in play, where he is, the clock, and whether this game is in a co-op room",
+         NULL, 0, CON_READ, 0, NULL, 0, 0, NULL},
         {"pos.get", "pos", NULL, "where Link is: a pos line you can paste back (metres, the control bridge's frame), then # the map and his age",
          NULL, 0, CON_READ, 0, NULL, 0, 0, NULL},
         {"pos.set", "pos", NULL, "put Link at X Y Z (metres, the control bridge's frame) in the map he is in",

@@ -371,6 +371,37 @@ static ConStatus h_items(const ConCall *c, ConReply *r, ConRequest *req) {
     return CS_OK;
 }
 
+/* status: what the game side saw of Link (the sample), and whether this game is in a co-op room; answered at once */
+static ConStatus h_status(const ConCall *c, ConReply *r, ConRequest *req) {
+    OotConSample s;
+    int64_t age;
+    char stale[80], pos[120] = "", clock[40] = "", pos_json[120] = "null", clock_json[40] = "null";
+    ConBuf b;
+    const unsigned room = hos_console_room();
+    const char *room_text = (room & CON_ROOM_JOURNEY) ? "in a co-op room, a Go to friend journey is running" : (room & CON_ROOM_IN) ? "in a co-op room" : "no room";
+    (void)c, (void)req;
+    con_buf_init(&b, r->text, sizeof r->text);
+    if (!hos_oot_console_read(&s, hos_now_ns(), &age)) {
+        con_buf_addf(&b, "game: Link has not been updated yet (the title, or no save is loaded)\nroom: %s", room_text);
+        snprintf(r->json, sizeof r->json, "{\"link\":false,\"room\":\"%s\"}", (room & CON_ROOM_IN) ? "in" : "none");
+        return CS_OK;
+    }
+    stale_note(stale, sizeof stale, age);
+    if (s.have_pos) {
+        snprintf(pos, sizeof pos, "\npos %.2f %.2f %.2f", (double)s.pos[0], (double)s.pos[1], (double)s.pos[2]);
+        snprintf(pos_json, sizeof pos_json, "[%.3f,%.3f,%.3f]", (double)s.pos[0], (double)s.pos[1], (double)s.pos[2]);
+    }
+    if (s.clock_s >= 0) {
+        snprintf(clock, sizeof clock, "\nclock %02d:%02d", s.clock_s / 3600, s.clock_s % 3600 / 60);
+        snprintf(clock_json, sizeof clock_json, "\"%02d:%02d\"", s.clock_s / 3600, s.clock_s % 3600 / 60);
+    }
+    con_buf_addf(&b, "map %s (%s)\nstate: %s%s%s\nroom: %s%s", s.map[0] ? s.map : "?", age_name(s.age),
+                 s.loading ? "a map is loading" : s.event ? "an event is playing" : "in play", pos, clock, room_text, stale);
+    snprintf(r->json, sizeof r->json, "{\"link\":true,\"map\":\"%s\",\"age\":\"%s\",\"event\":%s,\"loading\":%s,\"pos\":%s,\"clock\":%s,\"room\":\"%s\"}", s.map,
+             age_name(s.age), s.event ? "true" : "false", s.loading ? "true" : "false", pos_json, clock_json, (room & CON_ROOM_IN) ? "in" : "none");
+    return CS_OK;
+}
+
 static ConStatus h_pos(const ConCall *c, ConReply *r, ConRequest *req) {
     req->op = CON_OP_POS;
     for (int i = 0; i < 3; i++) req->pos[i] = (float)c->p->num[i];
@@ -481,7 +512,7 @@ static ConStatus h_flasharm(const ConCall *c, ConReply *r, ConRequest *req) {
 static const struct { const char *id; ConHandler fn; } handlers[] = {
     {"help", h_help}, {"pos.get", h_pos_get}, {"pos.set", h_pos}, {"mark", h_mark}, {"return", h_return}, {"teleport.list", h_teleport_list},
     {"teleport.go", h_teleport}, {"age.get", h_age_get}, {"age.set", h_age}, {"time.get", h_time_get}, {"time.set", h_time_set},
-    {"give", h_give}, {"take", h_take}, {"items", h_items},
+    {"give", h_give}, {"take", h_take}, {"items", h_items}, {"status", h_status},
     {"cheat", h_cheat}, {"bind", h_bind}, {"prompts", h_prompts}, {"shots", h_shots}, {"rdoc", h_rdoc}, {"dump", h_dump},
     {"synclog", h_synclog}, {"flasharm", h_flasharm},
 };

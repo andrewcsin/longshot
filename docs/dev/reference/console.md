@@ -72,6 +72,7 @@ a 33rd is refused (`busy`). Lines written in one poll all run, in the order they
 | Command | Does | Class | Needs | Refused | The live file's line |
 |---|---|---|---|---|---|
 | `help [TOPIC]` | list the commands, or describe one (help --all: the legacy forms too, help --json: the table) | read |  |  |  |
+| `status` | the map, Link's age and whether he is in play, where he is, the clock, and whether this game is in a co-op room | read |  |  |  |
 | `pos` | where Link is: a pos line you can paste back (metres, the control bridge's frame), then # the map and his age | read |  |  |  |
 | `pos X Y Z` | put Link at X Y Z (metres, the control bridge's frame) in the map he is in | local | Link in control | during a Go to friend journey | `!pos X Y Z` |
 | `mark` | remember where Link stands (the Debug tab's Mark position) | local | Link in control |  | `!cheat 2` |

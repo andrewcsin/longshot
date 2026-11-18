@@ -50,6 +50,7 @@ CHEAT_CLASSES = {2: (LOCAL, 0, None), 3: (LOCAL, 1, None), 100: (WORLD, 0, "TIME
 # Kept here in its own words, so a row's class, needs or journey bit cannot change without this list saying so.
 ROWS = {
     "help": ("help", None, "read", [], False, False, None),
+    "status": ("status", None, "read", [], False, False, None),
     "pos.get": ("pos", None, "read", [], False, False, None),
     "pos.set": ("pos", None, "local", ["play"], True, False, "!pos X Y Z"),
     "mark": ("mark", None, "local", ["play"], False, False, "!cheat 2"),

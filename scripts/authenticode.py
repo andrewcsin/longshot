@@ -35,7 +35,9 @@ ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "MagicBeanDev/Longshot"
 CERTIFICATE = "AUTHENTICODE_CERTIFICATE_PEM"
 ROOT_CERTIFICATE = "AUTHENTICODE_ROOT_PEM"
-# RFC 3161 servers, tried in turn (several -ts): one server's outage does not stop a release, all of them down does.
+# RFC 3161 servers, tried in turn (several -ts). A server that fails fast (connection refused, an HTTP error, a reply that
+# is no timestamp, a closed connection) is skipped. One that accepts the connection and never answers is not: run_tool's
+# 120 s limit ends the call before the next server is tried and the job fails. All of them down fails it too.
 TIMESTAMPS = ("https://timestamp.digicert.com", "http://timestamp.sectigo.com")
 CA_FILE = "/etc/ssl/certs/ca-certificates.crt"
 PKCS11_PATHS = ("AUTHENTICODE_PKCS11_PROVIDER", "AUTHENTICODE_PKCS11_MODULE")

@@ -111,9 +111,11 @@ Every command that changes a save:
 4. writes each file **whole beside its place and swaps it in with a rename**, so a file is either the old one or the new one;
 5. **reads every file back** and parses it again, and if that fails, or a later write fails, puts the files back.
 
-It also refuses a save of another game version (the flag list's revision is in the file) for any edit, and a save folder that
-holds a link. A command that finds nothing to change writes nothing and makes no backup. `--dry-run` says what would
-change and writes nothing.
+It also refuses a save of another game version (the flag list's revision is in the file) for any edit, a save folder that
+holds a link, and a file that is damaged: one whose table points a string, a vector, a 64-bit number or an array outside the
+data section (into the table or the keys, or past the end of the file), or two of them at the same bytes. Such a file is
+refused when it is opened, so the report lists the slot as unreadable and no edit follows the offset. A command that finds
+nothing to change writes nothing and makes no backup. `--dry-run` says what would change and writes nothing.
 
 The save file's layout (what the tool reads and writes, from the table to the list of keys at the end) is in
 [`scripts/oot_savefile.py`](../scripts/oot_savefile.py)'s header.

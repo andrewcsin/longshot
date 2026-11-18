@@ -96,6 +96,11 @@ int hos_oot_boot_save_wants(const char *guest_path) {
 
 void hos_oot_boot_save_file(const char *guest_path, uint8_t *data, uint64_t got, int64_t offset, uint64_t file_size) {
     if (offset != 0 || !hos_oot_boot_save_wants(guest_path)) return;
+    if (__atomic_load_n(&patched, __ATOMIC_RELAXED) || __atomic_load_n(&refused, __ATOMIC_RELAXED)) {
+        /* (the start is made once: a title the game opens again later, Back to title, is the title) */
+        hos_log("boot save: %s read again: left as it is (the start was made once)", guest_path);
+        return;
+    }
     if (got != file_size) {
         hos_log("boot save: %s was read in parts (%llu of %llu bytes): left as it is, the title screen stays", guest_path,
                 (unsigned long long)got, (unsigned long long)file_size);

@@ -222,6 +222,13 @@ int main(int argc, char **argv) {
     write_result = 1;
     CHECK(hos_oot_boot_save_tick() == 1 && writes == 2 && written_slot == 2);
     CHECK(hos_oot_boot_save_tick() == 1 && writes == 2);   /* (once) */
+    {   /* the title's graph read again later (Back to title): the title, not the save again */
+        uint8_t *again = malloc(n);
+        memcpy(again, before, n);
+        hos_oot_boot_save_file("rom:/Sequence/NormalTitle.module.ainb", again, n, 0, n);
+        CHECK(!memcmp(again, before, n));
+        free(again);
+    }
     CHECK(!strcmp(hos_oot_boot_save_state(), "loaded"));
 
     /* the pick cannot be made: failed, and not asked again */

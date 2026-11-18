@@ -158,6 +158,7 @@ struct Source {
     const std::vector<float>* tris = nullptr;
     uint32_t slot = kNoSlot, flags = 0, kind = 0;
     float emission[3]{};
+    float power = 0;   // (the luminance the cell lists weigh the light by when it is more than its emission's: a window pane passes the sun and the sky, which its record does not hold)
 };
 
 /// The built region: the words (for the grid's buffer, from word E) and what it holds
@@ -171,6 +172,7 @@ struct Built {
     uint32_t cells = 0, cells_capped = 0, cells_hist[kCellMax + 1]{};
     uint64_t cells_cut = 0;   // (candidates the cap of kCellMax left out, over all cells: what the cap cut)   // (the cell lists: cells, those whose list was cut at kCellMax, and how many have 0 .. kCellMax lights)
     float cells_mean = 0;
+    std::vector<float> list_power;   // (per light: Source::power, the cell lists' weight of a window)
 };
 
 inline void put_float(std::vector<uint32_t>& w, size_t at, float f) { std::memcpy(&w[at], &f, 4); }
@@ -182,6 +184,7 @@ inline Built build(const std::vector<Source>& lights) {
     const size_t light_at = kHeadWords + kSlotWords;
     size_t tri_at = light_at + lights.size() * kLightWords;
     out.words.assign(tri_at, 0u);
+    out.list_power.assign(lights.size(), 0.0f);
     uint32_t tri_number = 0;
     // (over kTrisMax triangles the lights that keep theirs are the strongest, not the last in key order: by the luminance of what they radiate times their area, so that a pane of a window is not lost to a wall's
     // flat islands and which lights are cut does not change with the order they were made in)
@@ -219,6 +222,7 @@ inline Built build(const std::vector<Source>& lights) {
         const Source& s = lights[i];
         const size_t rec = light_at + i * kLightWords;
         const uint32_t kind = s.kind < 4 ? s.kind : 0;
+        out.list_power[i] = s.power;
         out.words[rec + 0] = tri_number, out.words[rec + 2] = s.slot, out.words[rec + 3] = s.flags, out.words[rec + 15] = kind;
         for (int c = 0; c < 3; c++) put_float(out.words, rec + 4 + static_cast<size_t>(c), s.emission[c]);
         out.lights_by_kind[kind]++;
@@ -298,7 +302,7 @@ inline std::vector<Info> infos_of(const Built& b) {
         o.area = f(7);
         for (int c = 0; c < 3; c++) o.centre[c] = f(8 + static_cast<size_t>(c)), o.normal[c] = f(12 + static_cast<size_t>(c));
         o.one_sided = (b.words[r + 3] & kOneSided) != 0;
-        o.power = 0.2126f * f(4) + 0.7152f * f(5) + 0.0722f * f(6);
+        o.power = std::max(0.2126f * f(4) + 0.7152f * f(5) + 0.0722f * f(6), i < b.list_power.size() ? b.list_power[i] : 0.0f);
     }
     return out;
 }

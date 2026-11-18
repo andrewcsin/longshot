@@ -41,6 +41,9 @@ enum Hook : int {
     kXfb,           // (scene_xfb_wanted, asked of each draw)
     kDispatch,      // (mask, gi and reflections after a compute dispatch)
     kPresent,       // (scene_present, mask_present, gi_present: a frame's end)
+    kEmVertex,      // (inside emitters::draw: the vertex stage run on the CPU for a draw's world triangles, emit::triangles_of)
+    kEmIslands,     // (inside emitters::draw: the search for a draw's flat islands, island_shapes)
+    kEmList,        // (inside emitters::draw's frame: the emissive list's and its cell lists' rebuild, Book::update)
     kHookCount
 };
 void add(Hook h, int64_t ns);

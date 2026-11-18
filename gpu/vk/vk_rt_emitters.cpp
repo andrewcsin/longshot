@@ -24,6 +24,7 @@
 #include "rt_flame_sprite.h"
 #include "rt_light_grid.h"
 #include "vk_menu.h"   // (opts.rt_look: the look settings, rt_look.h)
+#include "vk_rt_cost.h"   // (RX_VK_RT_COST: the emitters' inner timers)
 #include "vk_rt_census.h"   // (a program's textures, for the list of a light made by a program we cannot place: probe_of)
 #include "vk_rt_emit.h"
 #include "vk_rt_glass.h"   // (window glass that lets rays through: the programs that draw windows)
@@ -80,6 +81,10 @@ struct State {
         uint64_t frame = 0;
     };
     std::unordered_map<uint64_t, Behind> behind;
+    struct Open {   // (the opening evidence, emitauto: a lit draw with no ordinary instance is an opening when the colour behind it was the sky's: the draws asked, measurements scheduled, of them no lane, results, too few pixels, and the verdicts)
+        uint64_t asked = 0, scheduled = 0, no_lane = 0, results = 0, tiny = 0, taken = 0, unmeasured = 0, not_sky = 0, no_rect = 0;
+    } open;
+    float picture_level = 0.2f;   // (the game's mean luminance over the covered pixels: what "brighter than the room" is measured against)
     std::unordered_map<uint32_t, uint64_t> behind_slot;   // (the lane slot that stands for a pane draw's measurement -> its geometry)
     std::unordered_map<uint64_t, Refusal> refused;
     uint32_t candidates_frame = 0;   // (measured draws made this frame: the cap)
@@ -244,6 +249,12 @@ void tell_flames(State& S) {
         logf("vk: rt emitters: opaque glass panes' sky, MEASURED (the colour behind each pane draw, from the picture: a pane draw every 30th frame): %zu pane draws; the brightest %.2f %.2f %.2f, the dimmest %.2f %.2f %.2f, the oldest %llu frames old; "
              "the mode's own cube value for the same pane is not printed here (it only exists in the pass): the census line of a pane says which it uses",
              S.behind.size(), static_cast<double>(hi->rgb[0]), static_cast<double>(hi->rgb[1]), static_cast<double>(hi->rgb[2]), static_cast<double>(lo->rgb[0]), static_cast<double>(lo->rgb[1]), static_cast<double>(lo->rgb[2]), static_cast<unsigned long long>(oldest));
+    }
+    if (S.open.asked) {
+        logf("vk: rt emitters: openings by the picture (emitauto: a lit draw with no ordinary instance is a window when the colour behind it was the sky's, the pixels it drew over): %llu draws asked, measurements scheduled %llu (no lane for %llu, no rectangle on the picture for %llu), results %llu (%llu with too few pixels); verdicts of the draws: taken %llu, waiting for a first measurement %llu, refused: not the sky behind them %llu",
+             static_cast<unsigned long long>(S.open.asked), static_cast<unsigned long long>(S.open.scheduled), static_cast<unsigned long long>(S.open.no_lane), static_cast<unsigned long long>(S.open.no_rect), static_cast<unsigned long long>(S.open.results),
+             static_cast<unsigned long long>(S.open.tiny), static_cast<unsigned long long>(S.open.taken), static_cast<unsigned long long>(S.open.unmeasured), static_cast<unsigned long long>(S.open.not_sky));
+        S.open = {};
     }
     if (g_glass_panes.load() >= 3) {
         logf("vk: rt emitters: glass panes by the intake's account (glasspanes=3): %llu lit draws into the scene whose geometry the scene holds no ordinary instance of (%zu geometries), %llu islands taken as panes, %llu refused as larger than a pane (%.0f m2 or %u triangles); a draw pick (glassdraw=x,y in the path's control file) says what the intake did with a drawn surface",
@@ -1032,13 +1043,14 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
     // (an OPAQUE GLASS pane: the draw is of a program or a geometry the glass set holds (the emitters' windows, `glassprog=`, `glasspick=`, vk_rt_glass.h) and has no glow of its own: its flat islands are windows of
     // the emissive list. The game draws the glass as a lit opaque surface; what the window passes is not in its record (it has none): the shader decides by the receiver's side what arrives on its far side)
     const int glass_mode = g_glass_panes.load();
-    bool glass_pane = false;
+    bool glass_pane = false, by_evidence = false;
     if (answer == emit::LitAnswer::kNo && glass_mode != 0) {
         const uint64_t gh = scene_geometry_hash(s, d);
         glass_pane = glass::is_window_program(p.key) || glass::is_window_geometry(gh);
         // (mode 3, the intake's account: a lit draw into the scene whose geometry the scene holds no ORDINARY instance of (none, or a late one, class 0x20, which the rays' mask leaves out): drawn and not in the ray scene)
         if (!glass_pane && glass_mode >= 3 && gh && (s.color.blend_en & 1) == 0 && scene_instance_class(gh) != 1) {
             glass_pane = true;
+            by_evidence = g_emit_auto.load();   // (no pick, no program in the glass set: the picture says whether it is an opening, below)
             State& O = st();
             std::lock_guard lk(O.mu);
             O.orphan.draws++, O.orphan.geoms.insert(gh);
@@ -1091,7 +1103,9 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
                 std::lock_guard lk(S.mu);
                 gap = gap_now(S);
             }
-            if (emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world)) built = rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW, gap);
+            bool read = false;
+            cost::timed(cost::kEmVertex, [&] { read = emit::triangles_of(s, d, true, rt_emitters::kDrawTrisMax, world); });
+            if (read) cost::timed(cost::kEmIslands, [&] { built = rt_emitters::island_shapes(world, s.poly.front == NVN_FRONT_FACE_CCW, gap); });
             const int64_t dt = prof_now() - t0;
             std::lock_guard lk(S.mu);
             if (S.islands.size() >= kIslandCacheMax) S.islands.clear(), S.cache_evictions++;
@@ -1120,16 +1134,43 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
     const uint64_t ghash = glass_pane ? scene_geometry_hash(s, d) : 0;
     State::Behind behind_now;
     bool have_behind = false;
+    if (by_evidence) S.open.asked++;
     if (glass_pane && ghash) {
         const auto bh = S.behind.find(ghash);
         if (bh != S.behind.end()) behind_now = bh->second, have_behind = true;
         const uint32_t lane = lane_slot(S, ghash ^ 0xbe41d5ull, frame);
         const bool due = !have_behind || (frame % 30) == (ghash % 30);
+        if (due && !lane) S.open.no_lane++;
         if (lane && due && (s.color.blend_en & 1) == 0) {
-            S.behind_slot[lane] = ghash;
-            t_measure.program = p.key, t_measure.slot = lane, t_measure.need = 0, t_measure.area = 1.0f, t_measure.behind = true;
-            t_measure.rect[0] = 0.0f, t_measure.rect[1] = 0.0f, t_measure.rect[2] = 1.0f, t_measure.rect[3] = 1.0f;
+            // (the draw's own rectangle on the picture, from its islands' triangles: a measurement over the whole picture would merge every pane draw of the frame into one group and give each the mean of all of them)
+            std::vector<float> all;
+            for (const rt_emitters::PaneDraw& shape : shapes)
+                if (shape.tris) all.insert(all.end(), shape.tris->begin(), shape.tris->end());
+            const rt_flame_mesh::Rect rect = v.valid && !all.empty() ? rt_flame_mesh::screen_rect(all, v.view_proj, 0.0f) : rt_flame_mesh::Rect{};
+            const float area_px = v.valid && !all.empty() ? rt_flame_mesh::projected_area_px(all, v.view_proj, static_cast<float>(v.width), static_cast<float>(v.height)) : 0.0f;
+            if (rect.empty() || !(area_px > 0.0f)) S.open.no_rect++;
+            else {
+                S.behind_slot[lane] = ghash;
+                t_measure.program = p.key, t_measure.slot = lane, t_measure.need = 0, t_measure.area = area_px, t_measure.behind = true;
+                t_measure.rect[0] = rect.x0, t_measure.rect[1] = rect.y0, t_measure.rect[2] = rect.x1, t_measure.rect[3] = rect.y1;
+                S.open.scheduled++;
+            }
         }
+    }
+    if (by_evidence) {   // (the third route: no pick and no program in the glass set; the game's own picture decides. A window shows the sky behind it where the game drew it: the pixels the draw wrote held a colour far brighter than the room's mean and not the warm red of a torch's stone. The receiver's side (a ceiling over it) is the path pass's own test, pane_final_emission)
+        const float l = 0.2126f * behind_now.rgb[0] + 0.7152f * behind_now.rgb[1] + 0.0722f * behind_now.rgb[2];
+        const bool sky = have_behind && l >= 4.0f * S.picture_level && behind_now.rgb[0] <= 1.2f * behind_now.rgb[2];
+        if (!have_behind) {
+            S.open.unmeasured++;
+            census_note(S, p.key, {"program (opening evidence)", "an opening candidate (a lit draw with no ordinary instance) whose colour behind it is not measured yet"});
+            return;
+        }
+        if (!sky) {
+            S.open.not_sky++;
+            census_note(S, p.key, {"program (opening evidence)", "refused: what was behind it was not the sky (not far brighter than the picture's mean, or warm: a wall, a ceiling, stone)", 0, 0, 0, 0, 0.0f, behind_now.rgb});
+            return;
+        }
+        S.open.taken++;
     }
     for (const rt_emitters::PaneDraw& shape : shapes) {
         rt_emitters::PaneDraw pd = shape;
@@ -1267,7 +1308,7 @@ void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io) {
             S.list.eligible(lamps, eligible, &S.last_rank);
             S.lamped = S.last_rank.lamped;
             apply_live(S, frame, eligible);   // (ours: the live words of the control file)
-            S.book.update(eligible, look::emitter_values(opts.rt_look), dt, tuning(), rt_emitters::relative_cutoff(S.live.relcut, S.scene_light));
+            cost::timed(cost::kEmList, [&] { S.book.update(eligible, look::emitter_values(opts.rt_look), dt, tuning(), rt_emitters::relative_cutoff(S.live.relcut, S.scene_light)); });
             due = rt_emitters::list_due(list_every().load(), frame);
             if (due) S.list.rank(lamps, rows);
         }
@@ -1353,11 +1394,19 @@ void draw_offscreen(const NvnState& s, const Program& p, const DrawArgs& d, bool
     if (target_ok) particle_flame_draw(s, p, d, v);   // (the flip-book family, by its fragment stage: its sprites, evaluated)
 }
 
+void note_picture(float level, float sun_luma, float sky_luma) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (level > 0.0f) S.picture_level = level;
+    const float share = S.live.window_share > 0.0f ? S.live.window_share : 0.5f;
+    S.book.set_picture(level, share * (0.5f * sun_luma / 3.14159265f + 0.5f * sky_luma));
+}
+
 void note_stand_in_pixels(uint64_t pixels) {
     if (g_emit_census.load()) g_stand_in_pixels += pixels;
 }
 
-bool measure_wanted() { return flames_mode() != 0; }
+bool measure_wanted() { return flames_mode() != 0 || g_glass_panes.load() > 0; }
 
 bool flame_hold() { return g_flame_hold.load(); }
 
@@ -1373,6 +1422,8 @@ void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels, uint64_t
     State& S = st();
     std::lock_guard lk(S.mu);
     if (const auto bs = S.behind_slot.find(slot); bs != S.behind_slot.end()) {   // (a glass pane draw's measurement: the colour that was behind it, the sky)
+        S.open.results++;
+        if (pixels < rt_flame_mesh::kMinPixels) S.open.tiny++;
         if (pixels >= rt_flame_mesh::kMinPixels) {
             State::Behind& b = S.behind[bs->second];
             std::memcpy(b.rgb, rgb, sizeof b.rgb), b.pixels = pixels, b.frame = texture_frame_no();

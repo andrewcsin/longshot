@@ -542,9 +542,11 @@ enum : uint32_t {
     kCntEmitAnimEnd = kCntEmitAnim + 3,
     kCntOcc = 766,                             // (2 words: matocc: covered primary surfaces that took the game's occlusion, the sum of its red x 1024)
     kCntOccEnd = kCntOcc + 1,
-    kCntWords = kCntOccEnd + 1,
+    kCntPaneTwin = 768,                        // (4 words, ours: the pane's shadow rays that reached it by crossing its own surface or twins of it (the depth pre-pass model of the glass, its lattice, its frame; the old end 30 cm out stopped these), those stopped by something else (a real blocker); the sun's rays from a pane's far face, the same two)
+    kCntPaneTwinEnd = kCntPaneTwin + 3,
+    kCntWords = kCntPaneTwinEnd + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntOcc == 766 && kCntWords == 768 && kCntWords <= 768, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntOcc == 766 && kCntPaneTwin == 768 && kCntWords == 772 && kCntWords <= 832, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -830,7 +832,7 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
         const double asked = c.w[kCntEmitSampleReceivers];
         const double sum = static_cast<double>(c.w[kCntEmitSampleSum]);
         std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at),
-                      "\nvk: rt path: emissive sampling (emitsample %s, %d candidates): %u receivers asked, %.1f candidates each with triangles (the cell's emissive list, all of it when it has no more than the candidates), %u gave nothing, %u of them had an emissive list longer than the %d drawn (%.1f %%); %u shadow rays, %u reached the point; "
+                      "\nvk: rt path: emissive sampling (emitsample %s, %d candidates): %u receivers asked, %.1f candidates each with triangles (the cell's emissive list, all of it when it has no more than the candidates), %u found no candidate in their cell's list although the list holds lights (the cell lists' reach, cut by the picture's level), %u of them had an emissive list longer than the %d drawn (%.1f %%); %u shadow rays, %u reached the point; "
                       "light added %.4f a receiver on average (held to 4), by what the kept light radiates by: %.1f %% records with a texture's mean, %.1f %% estimates (records made from the fold, not a texture's mean), %.1f %% bulbs, %.1f %% flames; %.1f %% at bounce hits; kept points refused before the ray: %u on the emitter's back face, %u on the receiver's far side",
                       s.emit_sample ? "on" : "off", s.emit_cands, c.w[kCntEmitSampleReceivers], asked > 0.0 ? c.w[kCntEmitSampleCands] / asked : 0.0, c.w[kCntEmitSampleNone], c.w[kCntEmitSampleMany], s.emit_cands,
                       asked > 0.0 ? 100.0 * c.w[kCntEmitSampleMany] / asked : 0.0, c.w[kCntEmitSampleRays], c.w[kCntEmitSampleLit], asked > 0.0 ? sum / 1024.0 / asked : 0.0, sum > 0.0 ? 100.0 * c.w[kCntEmitSrc] / sum : 0.0,
@@ -844,6 +846,11 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
         if (static_cast<size_t>(at) < sizeof buf) {   // (ours, not #727's: a pane passes light: what the window panes were judged: kCntPaneRoom, kCntPaneOpen, unknown in the open word's top byte)
             std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: window panes judged (pane passes light, windowshare), by the receiver's side: near side outdoors (sky overhead: the far side is a room, the game's glow) %u, near side closed in (a ceiling over it: the far side is the outdoors, the sun and the sky) %u, undecided (no sky overhead but a ray over the hemisphere escapes: the room's record) %u",
                           c.w[kCntPaneRoom], c.w[kCntPaneOpen] & 0xffffffu, c.w[kCntPaneOpen] >> 24);
+            at = static_cast<int>(std::strlen(buf));
+        }
+        if (static_cast<size_t>(at) < sizeof buf) {   // (ours, not #727's: a pane's own surface and its twins are crossed: the rays that reached it only by that (the old end 30 cm out stopped them), those stopped by a real blocker)
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "\nvk: rt path: window panes' rays cross the pane's own surface and its twins (within %.2f m of its plane, inside its bounds): shadow rays to the pane that reached it through twins %u (stopped by a twin before this), stopped by a real blocker %u; the sun's rays from a pane's far face that reached the sky through twins %u, stopped by a real blocker %u",
+                          0.22, c.w[kCntPaneTwin], c.w[kCntPaneTwin + 1], c.w[kCntPaneTwin + 2], c.w[kCntPaneTwin + 3]);
             at = static_cast<int>(std::strlen(buf));
         }
     }

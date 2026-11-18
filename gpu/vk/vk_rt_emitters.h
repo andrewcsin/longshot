@@ -72,6 +72,8 @@ bool sprite_pool_wanted();
 void draw_offscreen(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned, uint32_t width, uint32_t height, uint32_t format);
 /// The path pass's counter of pixels that a light of the grid's stand-in list or the game's lamps gave light to (the reservoir's), once a frame it is read back: for the census's total of light not from the emissive list
 void note_stand_in_pixels(uint64_t pixels);
+/// The picture's level (the game's mean luminance over the covered pixels) and the luminance a window pane passes (the sun's half and the sky's half, before the pane's share): what the emissive cell lists' cut and a window's weight in them follow
+void note_picture(float level, float sun_luma, float sky_luma);
 bool measure_wanted();
 /// The flame lights' own words (the control file's `flamehold=`, `flamegain=`): whether a flame mesh's light is held while covered and while unseen
 bool flame_hold();

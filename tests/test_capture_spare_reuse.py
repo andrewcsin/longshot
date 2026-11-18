@@ -79,13 +79,85 @@ int main() {
 
 }
 """
+    # Hold a real prewarm worker inside its allocator while a retirement or pressure
+    # sample arrives. The release path and worker accounting are the production ones.
+    worker = r"""
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <mutex>
+#include <thread>
+#include <vector>
+using VkBuffer = unsigned;
+using VmaAllocation = void*;
+constexpr unsigned VK_NULL_HANDLE = 0;
+constexpr uint64_t MB = 1ull << 20;
+struct FreeBuf { VkBuffer buffer; VmaAllocation alloc; void* map; uint64_t size; };
+std::vector<FreeBuf> cap_free;
+std::mutex cap_free_mu, gate;
+std::condition_variable cap_workers_done, gate_cv;
+std::atomic<bool> cap_shutting_down{false};
+std::atomic<uint64_t> shortfall{0};
+uint64_t cap_reserved_bytes, cap_free_bytes;
+int cap_prewarm_busy;
+bool cap_prewarm_class_busy[4], entered, finish;
+std::atomic<unsigned> destroyed{0};
+static uint64_t cap_spare_max() { return 64*MB; }
+static uint64_t linux_pressure_shortfall() { return shortfall.load(); }
+static void destroy_buffer(VkBuffer, VmaAllocation) { ++destroyed; }
+static bool env_on(const char*) { return false; }
+static unsigned cap_usage() { return 1; }
+static void logf(const char*, ...) {}
+static bool create_buffer_cached(uint64_t, unsigned, VkBuffer& b, VmaAllocation& a, void** m, bool) {
+    std::unique_lock lk(gate);
+    entered = true;
+    gate_cv.notify_all();
+    gate_cv.wait(lk, [] { return finish; });
+    b = 2; a = *m = &gate; return true;
+}
+""" + "\n".join(block(source, marker) for marker in (
+        "void cap_buf_free(", "void cap_exit_note(", "int cap_prewarm_index(",
+        "void cap_spare_make(", "void cap_prewarm_class(")) + r"""
+int main() {
+    {
+        std::lock_guard lk(cap_free_mu);
+        cap_prewarm_class(64*MB);
+        cap_prewarm_class(32*MB);
+        assert(cap_prewarm_busy == 1 && cap_reserved_bytes == 64*MB);
+    }
+    {
+        std::unique_lock lk(gate);
+        gate_cv.wait(lk, [] { return entered; });
+    }
+    cap_buf_free(1, &gate, &gate, 8*MB);
+    assert(destroyed == 1);
+    shortfall = MB;
+    {
+        std::lock_guard lk(gate);
+        finish = true;
+        gate_cv.notify_all();
+    }
+    {
+        std::unique_lock lk(cap_free_mu);
+        while (cap_prewarm_busy) cap_workers_done.wait_for(lk, std::chrono::milliseconds(10));
+        assert(destroyed == 2 && cap_reserved_bytes == 0 && cap_free.empty());
+        cap_prewarm_class(32*MB);
+        assert(cap_prewarm_busy == 0);
+    }
+}
+"""
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder)
-        (path / "test.cpp").write_text(harness)
-        exe = path / "test.exe"
-        subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(path / "test.cpp"),
-                        "-o", str(exe)], check=True)
-        subprocess.run([str(exe)], check=True)
+        for program in (harness, worker):
+            (path / "test.cpp").write_text(program)
+            exe = path / "test.exe"
+            subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pthread",
+                            str(path / "test.cpp"), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True, timeout=15)
 
 
 if __name__ == "__main__":

@@ -1118,7 +1118,9 @@ std::mutex cap_free_mu;   // (the submitting threads take buffers from cap_free,
 int cap_prewarm_busy = 0;   // (cap_free_mu, also the class flags and reserved bytes)
 bool cap_prewarm_class_busy[4]{};
 uint64_t cap_reserved_bytes = 0;
+#ifndef _WIN32
 std::condition_variable cap_workers_done;
+#endif
 uint64_t cap_free_bytes = 0;   // (cap_free_mu)
 // (the spare buffers: 12 and, on a card of 6 GB or less, 32 MB of them; RX_VK_CAP_SPARE_MB=<n>: that many, 0: as before.
 // After a load the retired ones, 40-60 MB each, stayed as spares for good)
@@ -1204,9 +1206,14 @@ VkBufferUsageFlags cap_usage() {
     return u;
 }
 void cap_exit_note() {
+#ifdef _WIN32
+    // ExitProcess has already terminated the DLL's other threads, possibly inside this mutex.
+    cap_shutting_down = true;
+#else
     std::unique_lock lk(cap_free_mu);
     cap_shutting_down = true;
     cap_workers_done.wait(lk, [] { return cap_prewarm_busy == 0; });
+#endif
 }
 int cap_prewarm_index(uint64_t size) { return size <= (32ull << 20) ? 0 : size <= (64ull << 20) ? 1 : size <= (128ull << 20) ? 2 : size <= (192ull << 20) ? 3 : -1; }
 void cap_spare_make(uint64_t size, int index) {
@@ -1226,7 +1233,10 @@ void cap_spare_make(uint64_t size, int index) {
     std::lock_guard lk(cap_free_mu);
     cap_reserved_bytes -= size;
     cap_prewarm_class_busy[index] = false;
-    if (--cap_prewarm_busy == 0) cap_workers_done.notify_all();
+    --cap_prewarm_busy;
+#ifndef _WIN32
+    if (!cap_prewarm_busy) cap_workers_done.notify_all();
+#endif
 }
 /// A spare of at least `size` (32, 64 or 128 MB classes only) is there, or one of its class is being made (cap_free_mu held)
 void cap_prewarm_class(uint64_t size) {

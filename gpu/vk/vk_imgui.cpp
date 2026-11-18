@@ -501,7 +501,7 @@ bool begin(uint32_t w, uint32_t h) {
     return true;
 }
 const Fonts& fonts() { return fonts_; }
-void prebake(const float* px, int n) {
+void prebake(const float* px, int n, const float* mono_px, int mono_n) {
     if (!ready) return;
     to_bake.clear(), kept.clear(), baked_sizes.clear();   // (the sizes of the unit now only)
     for (int i = 0; i < n; i++) {
@@ -510,6 +510,7 @@ void prebake(const float* px, int n) {
         baked_sizes.push_back(size);
         for (ImFont* f : {fonts_.body, fonts_.strong, fonts_.heading}) to_bake.push_back({f, px[i]}), kept.push_back({f, px[i]});
     }
+    for (int i = 0; fonts_.mono && mono_px && i < mono_n; i++) to_bake.push_back({fonts_.mono, mono_px[i]}), kept.push_back({fonts_.mono, mono_px[i]});   // (the console's face: its own sizes)
 }
 ImTextureData* logo(float* aspect) {
     *aspect = logo_aspect;

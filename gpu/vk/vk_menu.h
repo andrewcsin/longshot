@@ -137,6 +137,8 @@ struct Options {
     int mic = 1;          // (longshot) the ocarina's microphone: 0 Off, 1 the system's default, 2.. a device as host->mic_name lists it (host/nn_audio_in.c)
     int microphone_gain = 100; // software capture gain, 0..400%; leaves the system's input volume alone
     int skip_title = 0;   // (longshot) start with the most recent save, pressing through the title and its file list (host/oot_autoload.c); read at the start
+    int con_height = 1;   // (longshot) the Debug tools console's height (console_ui.h): 0 Third, 1 Half, 2 Full. Saved as con_height
+    int con_notifytime = 2;   // (longshot) how long the console's last lines stay on the screen with it closed: 0 Off, 1 3 s, 2 5 s, 3 8 s. Saved as con_notifytime
 };
 extern Options opts;
 constexpr int kAutoPreset = 6;   // (the Quality preset Auto (this PC): menu_auto_for_gpu, auto_settings.h)

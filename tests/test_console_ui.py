@@ -14,6 +14,13 @@ tests/console_ui_test.cpp is built and run with a fake clock:
   height at 720p, 1080p, 1440p and 4K, ultrawide, the three Menu sizes, the parts from the bottom up in a sweep of windows
   from 640x360 to 5120x1440, and the notify strip's band clear of the FPS counter in each of its four corners.
 
+tests/console_draw_test.cpp records the calls gpu/vk/console_draw.h makes on a fake sink: nothing while closed at rest; the plate's
+fill first (80 % opaque, 90 % at Full) and the gold line and its hair last; the output's rows oldest first, a row apart, in their
+colours, a Tab list's name bright and its text dim, a wrapped row two cells in; the "^" row only while scrolled back; the "]" line
+with its caret block (changing every 250 ms, the character under it dark) and its sideways scroll; the room badge, the chips, the
+picker; the version at the right margin; every call moving with the plate's bottom edge as it slides; and the notify lines in the
+strip (a backing, the cut with "...", the fade).
+
 python -I -B tests/test_console_ui.py [--cxx c++] [--root OTHER_CHECKOUT]
 """
 import argparse
@@ -51,7 +58,8 @@ def main():
     p.add_argument("--root", default=str(ROOT), help="another checkout to take the headers and the programs from (mutation runs)")
     a = p.parse_args()
     print(build_and_run(a.cxx, a.root, "console_ui_test"))
-    print("PASS: the console's model and layout")
+    print(build_and_run(a.cxx, a.root, "console_draw_test"))
+    print("PASS: the console's model, layout and draw calls")
 
 
 if __name__ == "__main__":

@@ -42,6 +42,7 @@
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
+#include "vk_console.h"   // (the Debug tools console: its drawing, vk_console.cpp)
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
@@ -2960,7 +2961,8 @@ void prebake(const ui::Ctx& c) {
     constexpr int n = sizeof points / sizeof points[0];
     float px[n];
     for (int i = 0; i < n; i++) px[i] = points[i] * c.s;
-    ui::prebake(px, n);
+    float mono[8];   // (the console's monospace face at its sizes)
+    ui::prebake(px, n, mono, console::prebake_sizes(c.s, mono, 8));
     if (open_now.load(std::memory_order_relaxed)) return;
     // (and the page itself drawn once into a list of its own, thrown away: what the first open would measure and bake (the
     // help's height over every row, the exact sizes) done now, the menu's state as it was)
@@ -5011,11 +5013,31 @@ void menu_rumble_tick() {
     if (was >= 0 && opts.rumble != was && menu_is_open() && host && host->version >= 32 && host->rumble_test) host->rumble_test();
     was = opts.rumble;
 }
+/// (longshot, the Debug tools console) What the console is told at each drawing: the controller, its two settings, the build's version
+/// as the banner says it, and where the FPS counter's column is at the top edge, which the notify lines keep clear of
+console::Frame console_frame(const ui::Ctx& c) {
+    console::Frame f;
+    f.pad = pad_last;
+    f.height = opts.con_height, f.notify = opts.con_notifytime;
+    static const std::string ver = std::string("Longshot ") + version_text(LONGSHOT_VERSION);
+    f.version = ver.c_str();
+    namespace fs = fps_stats;
+    const int level = fs::level_of(opts.show_fps);
+    if (level > fs::kOff) {   // (the column's width as draw_fps has it: 280 from the Breakdown on, 208 with the graph, a number and a line before)
+        const float w = (level >= fs::kBreakdown ? 280 : level >= fs::kGraph ? 208 : 140) * fps_scale(c);
+        const int corner = std::clamp(opts.fps_corner, 0, 3);
+        if (corner == 1) f.fps_left_min = c.safe + w;
+        else if (corner == 0) f.fps_right_max = c.w - c.safe - w;
+    }
+    return f;
+}
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    const int64_t now_ms = prof_now() / 1000000;
+    const bool con = console::wants_frame(now_ms, opts.con_notifytime);   // (the console moving, open, or a notify line alive)
+    if (!start && !fps && !open && !con) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -5040,6 +5062,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     if (start) draw_startup(c);   // (under the menu)
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (con) console::draw(c, console_frame(c), now_ms);   // (over the counter too: an open console covers it)
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record(cmd, index, w, h);
 }
@@ -5047,11 +5070,14 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps) return;
+    const int64_t now_ms = prof_now() / 1000000;
+    const bool con = console::wants_frame(now_ms, opts.con_notifytime);
+    if (!open && !fps && !con) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
+    if (con) console::draw(c, console_frame(c), now_ms);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }

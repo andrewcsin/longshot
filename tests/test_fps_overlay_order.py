@@ -1,5 +1,6 @@
 """The overlays (the start-up screen, the menu, the FPS counter) over the window's image: menu_record draws them with Dear ImGui
-in one frame and one recording, the start-up screen under the menu and the counter over both; nothing at all (no ImGui frame,
+in one frame and one recording, the start-up screen under the menu and the counter over both and the Debug tools console (its plate
+and its notify lines) over all three; nothing at all (no ImGui frame,
 no render pass, only ui::idle letting old textures go) while none shows (but one frame that bakes the glyphs after a resize), and no "0 FPS" over the start-up screen.
 
 python -I -B tests/test_fps_overlay_order.py [--cxx g++] [--source path/to/vk_menu.cpp]
@@ -30,7 +31,7 @@ def main():
 #include <string>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using VkCommandBuffer = int;
-struct { bool show_fps = false; } opts;
+struct { bool show_fps = false; int con_notifytime = 2; } opts;
 std::atomic<bool> open_now{false}, startup_on{false};
 std::string calls;
 bool can_draw = true;
@@ -53,16 +54,24 @@ bool prebake_needed(uint32_t, uint32_t) { return resized; }
 void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
 void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
+bool console_on = false;
+namespace console {   // (the Debug tools console: vk_console.h)
+struct Frame {};
+bool wants_frame(int64_t, int) { return console_on; }
+void draw(ui::Ctx&, const Frame&, int64_t) { calls += "c"; }
+}
+console::Frame console_frame(const ui::Ctx&) { return {}; }
 ''' + fn + r'''
 int main() {
-    for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false}) {
+    for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false}) for (bool con : {false, true}) {
         opts.show_fps = fps;
+        console_on = con;
         open_now = menu;
         startup_on = startup;
         can_draw = can;
         calls.clear();
         menu_record(1, 2, 640, 360);
-        if (!startup && !fps && !menu) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
+        if (!startup && !fps && !menu && !con) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
             CHECK(calls == "i");
             calls.clear(), resized = true;
             menu_record(1, 2, 640, 360);
@@ -75,6 +84,7 @@ int main() {
         if (startup) want += "s";
         if (menu) want += "m";
         if (fps && !startup) want += menu ? "F" : "f";
+        if (con) want += "c";   // (the console last: it covers the menu's column, the counter and the start-up screen)
         want += "dr";   // (the recorder boundary right before the recording)
         CHECK(calls == want);
     }

@@ -26,8 +26,9 @@ void record_to(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w,
 /// A present with nothing drawn: what record let go is destroyed once the GPU is done with it, all the same
 void idle();
 /// The glyphs (printable ASCII) of every font at these pixel sizes, baked a few sizes a frame from the next begin on: the
-/// menu's sizes, before it is first opened (no hitch then). Replaces the sizes asked for before; these stay marked used on
-/// every frame drawn, so ImGui does not let them go before the menu opens
-void prebake(const float* px, int n);
+/// menu's sizes, before it is first opened (no hitch then); mono_px: the same for the console's monospace face, which the menu does
+/// not draw with. Replaces the sizes asked for before; these stay marked used on every frame drawn, so ImGui does not let them go
+/// before the menu opens
+void prebake(const float* px, int n, const float* mono_px = nullptr, int mono_n = 0);
 
 } // namespace mkwvk::ui

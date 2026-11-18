@@ -47,9 +47,9 @@ NEEDED = [
     ("the leaf's bottom level does not take its quad's micromap by the index stream",
      "k.omm.indexType = VK_INDEX_TYPE_UINT16, k.omm.indexBuffer.deviceAddress = S.leaf_index_address, k.omm.indexStride = 2;"),
     ("a kept leaf is not kBlocker | kCascade (the sun's near mask keeps kCascade: the leaves cast at every distance)",
-     "in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;"),
+     "in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (e.cards ? kCascade | kCaster : cascut_blocks(e) ? kBlocker : kCaster) : e.cards ? kFoliage : kOpaque;"),
     ("a built leaf is not kBlocker | kCascade",
-     "in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;"),
+     "in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (md.cards ? kCascade | kCaster : cascut_blocks(e) ? kBlocker : kCaster) : md.cards ? kFoliage : kOpaque;"),
 ]
 
 

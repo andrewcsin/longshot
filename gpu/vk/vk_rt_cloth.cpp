@@ -196,10 +196,13 @@ bool fix_on() {
 }
 
 int flagged(uint64_t key, uint64_t variant) {
+    // (a program's answer is known once it is read: kept per thread, so the draws of a frame ask a hash and not the scan's lock, the asked set and the scan table: 0 not swaying, 1 by any uniform, 2 by a frame word)
+    static thread_local std::unordered_map<uint64_t, int8_t> known;
+    const uint64_t id = id_of(key, variant);
+    if (const auto hit = known.find(id); hit != known.end()) return hit->second == 0 ? 0 : hit->second == 2 || !scan_tight() ? 1 : 0;
     State& S = st();
     scan_cache(S);
     std::lock_guard lk(S.mu);
-    const uint64_t id = id_of(key, variant);
     S.asked.insert(id);
     const auto it = S.scans.find(id);
     if (it == S.scans.end()) {
@@ -208,6 +211,7 @@ int flagged(uint64_t key, uint64_t variant) {
         retry_unread(S);
         return -1;
     }
+    known[id] = !it->second.ok || !it->second.sine_to_position ? 0 : it->second.frame_word ? 2 : 1;
     if (!it->second.ok || !it->second.sine_to_position) return 0;
     if (scan_tight() && !it->second.frame_word) {   // (clothscan=1: a sine of an object's own words alone is not the wind)
         S.tight_left++;

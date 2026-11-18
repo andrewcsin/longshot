@@ -840,6 +840,11 @@ public:
         }
         return true;
     }
+    /// Every light of the list
+    template <class F>
+    void for_each(F f) const {
+        for (const auto& kv : by_key_) f(kv.second);
+    }
     /// Each held flame mesh (hold), for the status
     template <class F>
     void for_each_hold(F f) const {

@@ -303,7 +303,7 @@ public:
             }
             now.push_back(light);
             rt_emitters::apply_range(now.back(), look, tuning, relative_cutoff);
-            if (path_reach_) now.back().range = std::max(now.back().range, emissive_reach(now.back(), tuning.range_max));   // (the path mode: a light is listed where its record's power reaches, not only where its stand-in does)
+            if (path_reach_) now.back().range = std::max(now.back().range, emissive_reach(now.back(), tuning.range_max, list_cut(), is_window(now.back()) ? window_power_ : 0.0f));   // (the path mode: a light is listed where its record's power reaches, not only where its stand-in does)
         }
         std::unordered_map<uint64_t, size_t> at;
         for (size_t i = 0; i < entries_.size(); i++) at[entries_[i].e.key] = i;
@@ -415,14 +415,25 @@ public:
         if (share == window_share_) return;
         window_share_ = share, emissive_dirty_ = true;
     }
+    /// The picture's level and what a window passes: the cell lists' cut follows the game's mean luminance (a hall at a tenth of the day's level lists what weighs a tenth as much), and a window pane is weighed by the sun and
+    /// the sky it passes (`window_power`, luminance) as well as by its record: the record is the room's glow, a thousandth of the daylight. A change of a quarter or more remakes the lists
+    void set_picture(float level, float window_power) {
+        level = level > 0.0f ? level : 0.2f;
+        const auto moved = [](float a, float b) { return a <= 0.0f ? b > 0.0f : std::fabs(a - b) > 0.25f * a; };
+        if (!moved(picture_level_, level) && !moved(window_power_, window_power)) return;
+        picture_level_ = level, window_power_ = window_power > 0.0f ? window_power : 0.0f, emissive_dirty_ = true;
+    }
+    /// The cut of the cell lists: the list's cut scaled by the picture's level against 0.2 (a middling grey), held to a tenth and five times
+    float list_cut() const { return rt_emissive::kListCut * std::min(std::max(picture_level_ / 0.2f, 0.1f), 5.0f); }
+    static bool is_window(const rt_emitters::Emitter& e) { return e.glass || (e.kind == rt_emitters::kWindow && e.flat); }
     /// The distance (metres) at which a light of this entry weighs the list's cut: sqrt(power * area / cut - area), power the luminance of the value the list radiates, area its triangles' or its ball's
-    static float emissive_reach(const rt_emitters::Emitter& e, float range_max) {
+    static float emissive_reach(const rt_emitters::Emitter& e, float range_max, float cut = rt_emissive::kListCut, float window_power = 0.0f) {
         float base[3];
         base_of(e, base);
-        const float power = 0.2126f * base[0] + 0.7152f * base[1] + 0.0722f * base[2];
+        const float power = std::max(0.2126f * base[0] + 0.7152f * base[1] + 0.0722f * base[2], window_power);
         const float area = e.area > 0.0f ? e.area : 4.0f * 3.14159265f * e.drawn_radius * e.drawn_radius;
         if (!(power > 0.0f) || !(area > 0.0f)) return 0.0f;
-        return std::min(std::sqrt(std::max(power * area / rt_emissive::kListCut - area, 0.0f)), range_max);
+        return std::min(std::sqrt(std::max(power * area / cut - area, 0.0f)), range_max);
     }
 private:
     void rebuild() {
@@ -505,6 +516,7 @@ private:
             s.flags = (e.glass ? rt_emissive::kBothFaces : e.flat ? rt_emissive::kOneSided : rt_emissive::kClosed) | rt_emissive::kHasSlot, s.slot = e.slot;
             if (e.glass && e.glass_sky) s.flags |= rt_emissive::kHasSky;
             if (e.slot_estimate) s.flags |= rt_emissive::kEstimate;
+            if (is_window(e)) s.power = window_power_;
         }
         for (Entry& en : entries_) base_of(en.e, en.emitted);
         colour_dirty_ = false;
@@ -541,7 +553,7 @@ private:
             box.first = w[2], box.count = w[3];
             cells.push_back(box);
         }
-        rt_emissive::append_cells(built, cells, grid_.indices, rt_emissive::kListCut);
+        rt_emissive::append_cells(built, cells, grid_.indices, list_cut());
     }
     /// A light's colour moved (the hour moves a bulb's, a guess's): the records' emission words are written again, the triangles are not made again
     void patch_emissive_colours() {
@@ -562,6 +574,7 @@ private:
         std::vector<uint32_t> w(static_cast<size_t>(p_.capacity) * kLightWords, 0u);
         std::vector<uint32_t> pw(entries_.size() * kPaneLightWords, 0u);
         for (size_t i = 0; i < entries_.size(); i++) {
+            if (path_reach_) continue;   // (the path-traced mode: NO stand-in light exists: the entry's words stay zero, and every light the mode uses is an entry of the emissive list, with its own triangles and a record that is what the surface puts out; the lights' words are for the modes without bit 64: the lantern lights' pass, the lamp shadows)
             rt_emitters::Emitter e = entries_[i].e;
             rt_emitters::apply_colour(e, look, entries_[i].fade);
             rt_lights::GpuLight g = rt_emitters::gpu_light(e);
@@ -587,7 +600,7 @@ private:
     bool built_ = false;
     rt_emissive::Built emissive_;
     uint64_t emissive_version_ = 0;
-    float window_share_ = 0.0f, flame_gain_ = 0.0f;
+    float window_share_ = 0.0f, flame_gain_ = 0.0f, picture_level_ = 0.2f, window_power_ = 0.0f;
     bool emissive_dirty_ = true, colour_dirty_ = false, path_reach_ = false, sprite_dirty_ = false;
     std::vector<uint32_t> cell_list_;   // (the cell lists of the last full make: kept while only flame quads move)
     rt_emissive::Built cell_stats_;

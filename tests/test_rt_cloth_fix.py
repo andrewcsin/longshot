@@ -25,14 +25,14 @@ def main():
     need("if (!scene_xfb_module(p)) return cloth::fix_not_ready(), false;" in note, "a draw whose capturing vertex stage is not made is left to the static note")
     need("cloth::admit(frame," in note and "!= 0) return false;" in note, "a draw over the cap or too far is left to the static note")
     need("RX_VK_RT_CLOTH_PRE" in note and "x.cloth = true, x.cloth_cascade = cascade" in note, "the pre-pass's copy has its own switch, and the pass is told")
-    need("mix(cloth_cell(p.key, m), cascade ? 0xfeedbacc1ull : 0xfeedbacc2ull)" in note and "x.prog = p.key" in note and "xfb_pending.cloth ? xfb_pending.prog == p.key" in scene, "the entry's key holds the draw's place and pass (the same banner, the same entry), and scene_xfb_wanted asks by program")
-    need("cloth_captured.count(cloth_cell(r.n.program, r.n.m))" in scene and "S.st_cloth_rest_kept++" in scene, "a swaying draw with no capture at its place keeps its rest shape; one with a capture loses the copy")
+    need("mix(cloth_cell(p.key, n.g, m), cascade ? 0xfeedbacc1ull : 0xfeedbacc2ull)" in note and "x.prog = p.key" in note and "xfb_pending.cloth ? xfb_pending.prog == p.key" in scene, "the entry's key holds the draw's place and pass (the same banner, the same entry), and scene_xfb_wanted asks by program")
+    need("cloth_captured.count(cloth_cell(r.n.program, r.n.g, r.n.m))" in scene and "S.st_cloth_rest_kept++" in scene, "a swaying draw with no capture at its place keeps its rest shape; one with a capture loses the copy")
     # the captured draw keeps everything its rest shape's note had: the note is made whole (cut-out, fade, hit record's coordinates) BEFORE the capture is asked for, is stored with the capture, and is placed by the same
     # place() as every other note, with the bits made for the rest shape's triangles (the captured corners are in the draw's index order)
-    first = scene.index("cloth::flagged(p.key, p.variant) == 1) {")
+    first = scene.index("if (cloth_class == 1) {")
     hook = scene[first:scene.index("if (cutout && (!n.skinned || skinned_bits())) cut_note(s, p, n.c);", first)]
     need("if (static_map) return leave(R_TAKEN);" not in hook and "xfb_cloth_note(" not in hook and "S.cloth_keys.insert(p.key);" in hook, "the first hook only marks the program, and the static shadow map's copy is kept as the rest shape (a tent out of every view)")
-    need("at < own + carried || cloth_captured.count(cloth_cell(n.program, n.m))" in scene, "a static copy of the swaying cloth is placed unless a capture stands at its place")
+    need("at < own + carried || cloth_captured.count(cloth_cell(n.program, n.g, n.m))" in scene, "a static copy of the swaying cloth is placed unless a capture stands at its place")
     call = scene.index("xfb_cloth_note(S, s, p, d, frame, cascade, n)")
     need(scene.rindex("cut_note(s, p, n.c);", 0, call) < call and scene.rindex("n.fade = fadeout::note(", 0, call) < call and scene.rindex("n.tex_uv = hrec::uv_of(s);", 0, call) < call,
          "the capture is asked for after the note has its cut-out, its fade terms and its hit record's coordinates")
@@ -51,7 +51,7 @@ def main():
     fix_on = cloth[cloth.index("bool fix_on() {"):cloth.index("int flagged(")]
     need("word >= 0 ? word != 0 : env;" in fix_on, "the live word over the environment")
     # with it off nothing of the capture runs: every entry is behind fix_on() and the scan and the capture are behind it
-    need("cloth::fix_on() && !p.fallback && !p.mesh && cloth::flagged(p.key, p.variant) == 1" in scene, "the note hook asks fix_on() first, so flagged() (and the cache scan it starts) and xfb_cloth_note are not reached")
+    need("cloth::fix_on() && !p.fallback && !p.mesh) cost::timed(cost::kClothFlag, [&] { cloth_class = cloth::flagged(p.key, p.variant); });" in scene, "the note hook asks fix_on() first, so flagged() (and the cache scan it starts) and xfb_cloth_note are not reached")
     need("(cloth::fix_on() && cloth::flagged(p.key, p.variant) == 1)" in scene, "the capturing vertex stage is kept for the cloth only with it on")
     need("if (!S.cloth_keys.empty() && !cloth::fix_on()) S.cloth_keys.clear();" in scene, "turned off, the kept copies are placed again")
     need('getenv("RX_VK_RT_CLOTH")' in cloth and 'getenv("RX_VK_RT_CLOTH_TRIS")' in cloth and 'getenv("RX_VK_RT_CLOTH_RANGE")' in cloth, "the switch, the cap and the range")
@@ -77,6 +77,7 @@ def main():
     need("rt_vram_line_pct(line_pct, used, allowed)" in tex and "vramline" in (ROOT / "gpu" / "vk" / "rt_kept_policy.h").read_text(encoding="utf-8"), "the textures' squeeze line follows the path mode's (one marked hook line, the word vramline)")
     need("glass::is_window(p.key)" in scene and "n.pane = true;" in scene and "!n.pane ? static_cast<uint8_t>(kLate)" in scene and "S.st_pane_had++" in scene and 'RX_VK_RT_GLASS_INTAKE' in scene, "a window program's lit draw is an ordinary camera instance when the pre-pass has none of that geometry, keeps the camera's class when carried, and is counted")
     need("t.mask = kCutout, cut_note(s, p, t.c)" in scene and 'RX_VK_RT_PRE_UPGRADE' in scene and "S.st_upgrade_misses : S.st_upgrade_already" in scene, "a lit cut-out draw gives its cut to the notes of its geometry the pre-pass made solid, counted")
+    need("hull_rule()" in scene and "S.cut_objects.count(n.object)" in scene and "cascut_blocks(e)" in scene and "RX_VK_RT_HULLS" in scene and "RX_VK_RT_CASCADE_CUT" in scene, "a pre-pass hull of a cut-out object is left out of the rays, and a cascade mesh draw whose cut was not baked is a blocker, each behind a word and counted")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("The swaying cloth" in docs and "RX_VK_RT_CLOTH_TRIS" in docs and "cloth=0|1" in docs and "default **on**" in docs, "docs/ray-tracing.md says the capture, the cap, the word and that it is off")
     print("ok: test_rt_cloth_fix")

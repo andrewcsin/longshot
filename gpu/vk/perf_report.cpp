@@ -30,19 +30,7 @@
 #include "vk_texture.h"
 #include "upscaler_rows.h"
 
-#ifdef _WIN32
-#include <windows.h>
-#include <psapi.h>
-#else
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
-
-#ifndef _WIN32
-extern "C" char** environ;   // (POSIX: posix_spawn's environment; at file scope so it keeps the C symbol's linkage)
-#endif
+#include "perf_curl.h"
 
 namespace mkwvk {
 
@@ -221,94 +209,6 @@ void begin_sample() {
     }
 }
 
-/// The system's curl (Windows ships one in System32), as the crash helper finds it: no game file leaves the PC, only a
-/// summary. RX_VK_PERF_TEST_CURL lets the game-free test stand in for it
-static bool find_curl(std::string& out) {
-#ifdef RX_VK_PERF_TEST
-    const char* stub = std::getenv("RX_VK_PERF_TEST_CURL");
-    if (stub && *stub) { out = stub; return true; }
-#endif
-#ifdef _WIN32
-    wchar_t dir[MAX_PATH];
-    const UINT n = GetSystemDirectoryW(dir, MAX_PATH);
-    if (!n || n >= MAX_PATH) return false;
-    const int len = WideCharToMultiByte(CP_UTF8, 0, dir, n, nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return false;
-    std::string utf8(len, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, dir, n, utf8.data(), len, nullptr, nullptr);
-    out = utf8 + "\\curl.exe";
-    std::error_code ec;
-    return std::filesystem::exists(std::filesystem::u8path(out), ec) && !ec;
-#else
-    static const char* const places[] = {"/usr/bin/curl", "/bin/curl", "/usr/local/bin/curl", "/run/host/usr/bin/curl"};
-    for (const char* p : places) {
-        std::error_code ec;
-        if (std::filesystem::exists(p, ec) && !ec && access(p, X_OK) == 0) { out = p; return true; }
-    }
-    return false;
-#endif
-}
-
-#if defined(_WIN32)
-/// cmd.exe's quoting (a backslash before a quote, and runs of them before one, are escaped) — UTF-8 on the way in
-static std::string quote_arg(const std::string& s) {
-    std::string o = "\"";
-    for (size_t i = 0; i < s.size(); i++) {
-        size_t bs = 0;
-        while (i < s.size() && s[i] == '\\') bs++, i++;
-        if (i == s.size()) { o.append(2 * bs, '\\'); break; }
-        if (s[i] == '"') { o.append(2 * bs + 1, '\\'); o += '"'; }
-        else { o.append(bs, '\\'), o += s[i]; }
-    }
-    return o + "\"";
-}
-#endif
-
-/// Run curl to completion, with its output nowhere: as the crash helper does, so the game's log and a launcher's pipe stay
-/// free. True when it ended within 10 s (curl's own --max-time is 8), false when it couldn't start or hung. Called only on
-/// the summary's own thread, never on a frame's: spawning a process and waiting for curl never hold up a present
-static bool run_curl(const std::string& curl, const std::vector<std::string>& args) {
-#ifdef _WIN32
-    std::string line = quote_arg(curl);
-    for (const auto& a : args) line += " " + quote_arg(a);
-    const int need = MultiByteToWideChar(CP_UTF8, 0, line.data(), (int)line.size(), nullptr, 0);
-    if (need <= 0) return false;
-    std::wstring wide(need, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, line.data(), (int)line.size(), wide.data(), need);
-    STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
-    memset(&si, 0, sizeof si), memset(&pi, 0, sizeof pi);
-    si.cb = sizeof si;
-    if (!CreateProcessW(nullptr, wide.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
-        return false;
-    const DWORD waited = WaitForSingleObject(pi.hProcess, 10000);
-    CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
-    return waited == WAIT_OBJECT_0;
-#else
-    std::vector<char*> argv;
-    argv.push_back(const_cast<char*>(curl.c_str()));
-    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-    argv.push_back(nullptr);
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
-    pid_t pid = 0;
-    const int err = posix_spawn(&pid, curl.c_str(), &fa, nullptr, argv.data(), environ);
-    posix_spawn_file_actions_destroy(&fa);
-    if (err) return false;
-    int status = 0;
-    return waitpid(pid, &status, 0) == pid;
-#endif
-}
-
-/// A path as UTF-8 bytes (u8string is char8_t; curl's arguments are plain strings on both platforms)
-static std::string u8(const std::filesystem::path& p) {
-    const auto wide = p.u8string();
-    return std::string(reinterpret_cast<const char*>(wide.data()), wide.size());
-}
-
 /// Post one summary itself, as the game's side of the statistics (the launcher only configured the address and the tick):
 /// keep a copy of what the relay took in perf_sent/, drop only what it refused, and leave a busy or unreachable answer for
 /// the next summary. --disable first so a player's .curlrc can't add a redirect, a proxy or an insecure option
@@ -316,21 +216,13 @@ void send_summary(const std::string& name) {
     namespace fsys = std::filesystem;
     std::lock_guard lk(send_mu);
     if (send_url.empty()) return;
-    std::string curl;
-    if (!find_curl(curl)) return;
     const auto pending = folder / "perf_pending";
     const auto path = pending / (name + ".json"), headers = pending / (name + ".headers.txt"),
                answer = pending / (name + ".answer.txt");
     std::error_code ec;
     fsys::remove(headers, ec), fsys::remove(answer, ec);
-    const std::vector<std::string> args = {
-        "--disable", "--silent", "--show-error", "--max-time", "8", "--connect-timeout", "3", "--proto", "=https",
-        "--header", "Content-Type: application/json", "--user-agent", "longshot-perf",
-        "--data-binary", "@" + u8(path), "--dump-header", u8(headers), "--output", u8(answer), send_url};
-    if (!run_curl(curl, args)) return;   // (no answer: leave the summary for next time)
-    std::ifstream h(headers, std::ios::binary);
-    const std::string text((std::istreambuf_iterator<char>(h)), std::istreambuf_iterator<char>());
-    const pr::SendResult result = pr::send_result(pr::http_status(text));
+    const int status = perf_curl::post(path, headers, answer, send_url);
+    const pr::SendResult result = pr::send_result(status);
     fsys::remove(headers, ec), fsys::remove(answer, ec);
     if (!pr::drop_after(result)) return;   // (busy or no answer: kept)
     if (result == pr::SendResult::Sent && keep_sent) {
@@ -552,14 +444,13 @@ void perf_frame(const fs::Frame& f, double wait_ms, int64_t pipe_waits) {
     const double cap_ms = menu_target_ms();
     const double target = cap_ms > 0 ? cap_ms : usual;
     // (the render thread's time in each phase, the same intervals as the waits above, summed for the summary)
-    if (primed)
+    if (primed) {   // (one frame's intervals: phases, waits and per-cause detail together)
         for (int p = 0; p < pr::kPhases; p++) current->phase[p] += phase_ms[p];
-    current->wait[pr::kWaitTranslate] += w.translate;
-    current->wait[pr::kWaitPipeline] += w.pipeline;
-    current->wait[pr::kWaitUpload] += w.upload;
-    current->wait[pr::kWaitMemsync] += w.memsync;
-    current->wait[pr::kWaitReadback] += w.readback;
-    if (primed) {   // (the per-cause detail, same frame intervals as the phases and waits)
+        current->wait[pr::kWaitTranslate] += w.translate;
+        current->wait[pr::kWaitPipeline] += w.pipeline;
+        current->wait[pr::kWaitUpload] += w.upload;
+        current->wait[pr::kWaitMemsync] += w.memsync;
+        current->wait[pr::kWaitReadback] += w.readback;
         current->main_cpu_ms += d_main[2] / 1e6;
         current->main_blocked_ms += d_main[1] / 1e6;
         current->main_vcore_ms += d_main[0] / 1e6;

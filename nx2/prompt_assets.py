@@ -309,10 +309,16 @@ PICTURE_BUTTONS = {"east": (869, 227, 31), "south": (800, 286, 31), "north": (80
 # (nx2/prompt_faces.py): each line's texture, bar (0 left, 1 right), row (its top; 6 pixels thick) and end: a Switch button (the
 # part of the pad input bound to it: one line per pad input, chosen by the controls; a face button or the d-pad: a frame round the
 # group, as the game's round its face buttons, the label's icon telling which) or a pad input (fixed: the sticks)
-GUIDES = ("ControllerGuide_Pro_00", "ControllerGuide_Pro_01")
+GUIDES = tuple("ControllerGuide_Pro_%02d" % i for i in range(5))
 GUIDE_SCALE, GUIDE_AT, BARS = 1.1136, (131.3, 462.6), (147, 1407)
 GUIDE_LINES = [(0, 0, 333, "zl"), (1, 0, 561, "minus"), (0, 0, 667, "lstick"), (0, 1, 558, "plus"), (0, 1, 713, "a"),
                (0, 1, 1225, "rstick")]
+# the lines the game keeps in its own guide textures (it has no per-binding image for them): the left and right bumpers and
+# triggers, and the d-pad's frame and line. They are fixed pad inputs, but they still have to follow the face's picture:
+# drawing them from the face's parts is what keeps L1/L2 and R1/R2 on their own controls and the d-pad off the left stick.
+# (texture, bar, row, pad input) and (texture, bar, row, the group framed)
+GUIDE_FIXED = ((4, 0, 446, "lshoulder"), (2, 1, 333, "rtrigger"), (4, 1, 446, "rshoulder"))
+GUIDE_FIXED_FRAMES = ((3, 0, 1016, ("up", "left", "right", "down")),)
 
 
 def bntx_textures(b):
@@ -771,6 +777,12 @@ def guide_layers(game, face):
     for tx, bar, row, end in GUIDE_LINES:   # (the lines that stay first: those that move keep off them)
         if end not in SW and face != "switch":
             keep[tx] = ImageChops.lighter(keep[tx], guide_line(size, bar, row, where, end, keep[tx]))
+    for tx, bar, row, pad in GUIDE_FIXED:
+        if face != "switch" and pad in where:
+            keep[tx] = ImageChops.lighter(keep[tx], guide_line(size, bar, row, where, pad, keep[tx]))
+    for tx, bar, row, group in GUIDE_FIXED_FRAMES:
+        if face != "switch" and all(p in where for p in group):
+            keep[tx] = ImageChops.lighter(keep[tx], guide_frame(size, bar, row, where, group, keep[tx]))
     moving = {}
     for tx, bar, row, end in GUIDE_LINES:
         if end not in SW:

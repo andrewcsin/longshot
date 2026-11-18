@@ -502,6 +502,8 @@ void perf_frame(const fs::Frame& f, double wait_ms) {
     const double translate = shader_translate_wait_ms();   // (only what a draw waited for: the jobs' run behind the game)
     const int64_t readback = texture_readback_wait_ns();
     const auto dp = [](int i) { return (prof_ns[i] - l_prof[i]) / 1e6; };
+    double phase_ms[pr::kPhases] = {};
+    for (int p = 0; p < pr::kPhases; p++) phase_ms[p] = dp(p);   // (this frame's, before l_prof moves up below)
     pr::Waits w;
     // (draw_stats3's waits are draws waiting for a program's translation; program_pick's own translation, in place, is
     // timed inside PROF_PROGRAM too: each counted once, as a translation)
@@ -531,7 +533,7 @@ void perf_frame(const fs::Frame& f, double wait_ms) {
     const double target = cap_ms > 0 ? cap_ms : usual;
     // (the render thread's time in each phase, the same intervals as the waits above, summed for the summary)
     if (primed)
-        for (int p = 0; p < pr::kPhases; p++) current->phase[p] += dp(p);
+        for (int p = 0; p < pr::kPhases; p++) current->phase[p] += phase_ms[p];
     const bool hitch = pr::add_frame(*current, f, w, target, last_ms, usual);
     if (collecting_pose_valid) {
         collecting.frames++;

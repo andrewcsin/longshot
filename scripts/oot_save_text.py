@@ -536,21 +536,29 @@ def _values(file):
     return {int(h, 16): (t, v) for t, items in file["flags"].items() for h, v in items}
 
 
+def _text(value):
+    """The text of a decoded string (text, or {"string", "residue"}: the residue the game left after the end is not part of it);
+    None for anything else, the bytes of a string with no end ({"raw": hex}) included: they are not text."""
+    if isinstance(value, dict):
+        value = value.get("string")
+    return value if isinstance(value, str) else None
+
+
 def summary(progress, caption):
     """The plain fields of a slot, read from the text forms of its progress.sav and caption.sav. Informational: the flags
-    are what a document is; a field the flags do not have is left out. No play time exists in the game's saves."""
+    are what a document is; a field the flags do not have, or have only as raw bytes, is left out. No play time exists in the
+    game's saves."""
     p, c, N = _values(progress), _values(caption), {n: osf.murmur3(n) for n in SUMMARY_NAMES + DATE_NAMES}
 
     def get(values, name, types):
         t, v = values.get(N[name] if name in N else name, (None, None))
-        if isinstance(v, dict) and "string" in v:
-            v = v["string"]   # (the residue the game left after a string's end is not part of it)
-        return v if t in types else None
+        if t not in types:
+            return None
+        return _text(v) if t.startswith("String") else v
 
     out = {}
     scene = get(c, "CaptionData.LocationName", ("String64",))
-    maps = [v["string"] if isinstance(v, dict) else v for h, (t, v) in c.items()
-            if t == "String64" and h != N["CaptionData.LocationName"] and isinstance(v, (str, dict))]
+    maps = [m for m in (_text(v) for h, (t, v) in c.items() if t == "String64" and h != N["CaptionData.LocationName"]) if m is not None]
     if scene is not None:
         out["place"] = {"scene": scene}
         if len(maps) == 1:

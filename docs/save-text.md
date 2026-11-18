@@ -143,9 +143,10 @@ is guessed: a value that is neither is refused.
 
 `summary` is what a person wants to see without the game: `place` (the Load screen's scene and map), `area`, `age`, `hearts`
 (`max` and `current`, in hearts), `rupees`, `position`, `world_clock` (the world's day and time of day: **not** time played, no
-save holds that), `cleared`, `saved`. A field the flags do not have is left out. It is read **from the flags** when the text
-is made and **never trusted** when it is used: `check-text` says when it disagrees with the flags, and the flags are what is
-written.
+save holds that), `cleared`, `saved`. A field the flags do not have is left out, and so is one they hold only as raw bytes (a
+string the game left with no end is not text: it stays in the flags as `{"raw": "hex"}`, and the summary has nothing for it).
+It is read **from the flags** when the text is made and **never trusted** when it is used: `check-text` says when it disagrees
+with the flags, and the flags are what is written.
 
 ## Round trips
 

@@ -185,6 +185,9 @@ int main() {
         CHECK("presentation clock", j.find("\"shown_ms\":{\"sum\":0,\"count\":0}") != std::string::npos);
         CHECK("renderer waits", j.find("\"waits_ms\":{\"shader_translate\":") != std::string::npos &&
                                     j.find("\"readback\":") != std::string::npos);
+        CHECK("per-cause detail", j.find("\"causes\":{\"main_cpu_ms\":") != std::string::npos &&
+                                      j.find("\"pipe_waits\":") != std::string::npos &&
+                                      j.find("\"textures_gone\":") != std::string::npos);
     }
 
     // the kernel out of the Bug report's system line

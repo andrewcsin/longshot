@@ -134,6 +134,10 @@ struct MapTotals {
     double shown_sum_ms = 0;   // (present-to-shown, the presentation clock; sum and count of confirmed frames)
     int64_t shown_count = 0;
     double wait[kWaits] = {};  // (ms the renderer spent in each wait, summed over the frames since the last summary)
+    // (per-cause detail behind the phases and waits: what a spike actually waited on)
+    double main_cpu_ms = 0, main_blocked_ms = 0, main_vcore_ms = 0;
+    double late_wait_ms = 0, tex_frame_ms = 0, upload_mb = 0;
+    int64_t uploads = 0, pipe_waits = 0, textures_gone = 0;
     int64_t event[kEvents] = {};
     int64_t movie_shown = 0, movie_dropped = 0, movie_late = 0, movie_fallbacks = 0;
     double movie_decode_ms = 0;
@@ -274,7 +278,11 @@ inline std::string summary_json(const Machine& m, bool first, double session_s, 
              ",\"shown_ms\":{\"sum\":" + json_num(t.shown_sum_ms) + ",\"count\":" + std::to_string(t.shown_count) + "}" +
              ",\"waits_ms\":{";
         for (int w = 0; w < kWaits; w++) o += std::string(w ? "," : "") + "\"" + wait_name(w) + "\":" + json_num(t.wait[w]);
-        o += "},\"events\":{";
+        o += "},\"causes\":{\"main_cpu_ms\":" + json_num(t.main_cpu_ms) + ",\"main_blocked_ms\":" +
+             json_num(t.main_blocked_ms) + ",\"main_vcore_ms\":" + json_num(t.main_vcore_ms) + ",\"late_wait_ms\":" +
+             json_num(t.late_wait_ms) + ",\"tex_frame_ms\":" + json_num(t.tex_frame_ms) + ",\"upload_mb\":" +
+             json_num(t.upload_mb) + ",\"uploads\":" + std::to_string(t.uploads) + ",\"pipe_waits\":" +
+             std::to_string(t.pipe_waits) + ",\"textures_gone\":" + std::to_string(t.textures_gone) + "},\"events\":{";
         for (int e = 0; e < kEvents; e++) o += std::string(e ? "," : "") + "\"" + event_name(e) + "\":" + std::to_string(t.event[e]);
         o += "},\"movie\":{\"shown\":" + std::to_string(t.movie_shown) + ",\"dropped\":" + std::to_string(t.movie_dropped) +
              ",\"late\":" + std::to_string(t.movie_late) + ",\"decode_ms\":" + json_num(t.movie_decode_ms) +

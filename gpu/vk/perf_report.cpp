@@ -499,7 +499,7 @@ void perf_event(int e) {
     if (e >= 0 && e < pr::kEvents && perf_measure.load(std::memory_order_relaxed)) events[e].fetch_add(1, std::memory_order_relaxed);
 }
 
-void perf_frame(const fs::Frame& f, double wait_ms) {
+void perf_frame(const fs::Frame& f, double wait_ms, int64_t pipe_waits) {
     // (the renderer's counters since the frame before: what the slow frames waited on. wait_ms: draw_stats3's, read by
     // fps_presented, which calls this only while perf_measure holds)
     static int64_t l_prof[PROF_COUNT], l_readback;
@@ -507,6 +507,20 @@ void perf_frame(const fs::Frame& f, double wait_ms) {
     static bool primed = false;   // (the first frame only takes the counters: they hold everything since the game started)
     const double translate = shader_translate_wait_ms();   // (only what a draw waited for: the jobs' run behind the game)
     const int64_t readback = texture_readback_wait_ns();
+    // (the per-cause counters, all cumulative: their differences are this frame's, as the profiler's columns are)
+    static int64_t l_late, l_tex, l_uploads, l_upload_bytes, l_gone, l_pipe_waits, l_main[3];
+    const int64_t late = memory_late_wait_ns(), tex = texture_frame_ns(), gone = (int64_t)texture_destroy_generation();
+    int64_t uploads = 0, astc = 0, upload_bytes = 0;
+    texture_stats(&uploads, &astc, &upload_bytes);
+    int64_t main[3] = {0, 0, 0};
+    if (host->main_thread_times) host->main_thread_times(main);
+    const auto delta = [](int64_t a, int64_t b) { return std::max<int64_t>(a - b, 0); };
+    const int64_t d_late = delta(late, l_late), d_tex = delta(tex, l_tex), d_gone = delta(gone, l_gone),
+                  d_uploads = delta(uploads, l_uploads), d_bytes = delta(upload_bytes, l_upload_bytes),
+                  d_pipe = delta(pipe_waits, l_pipe_waits);
+    const int64_t d_main[3] = {delta(main[0], l_main[0]), delta(main[1], l_main[1]), delta(main[2], l_main[2])};
+    l_late = late, l_tex = tex, l_gone = gone, l_uploads = uploads, l_upload_bytes = upload_bytes, l_pipe_waits = pipe_waits;
+    memcpy(l_main, main, sizeof l_main);
     const auto dp = [](int i) { return (prof_ns[i] - l_prof[i]) / 1e6; };
     double phase_ms[pr::kPhases] = {};
     for (int p = 0; p < pr::kPhases; p++) phase_ms[p] = dp(p);   // (this frame's, before l_prof moves up below)
@@ -545,6 +559,17 @@ void perf_frame(const fs::Frame& f, double wait_ms) {
     current->wait[pr::kWaitUpload] += w.upload;
     current->wait[pr::kWaitMemsync] += w.memsync;
     current->wait[pr::kWaitReadback] += w.readback;
+    if (primed) {   // (the per-cause detail, same frame intervals as the phases and waits)
+        current->main_cpu_ms += d_main[2] / 1e6;
+        current->main_blocked_ms += d_main[1] / 1e6;
+        current->main_vcore_ms += d_main[0] / 1e6;
+        current->late_wait_ms += d_late / 1e6;
+        current->tex_frame_ms += d_tex / 1e6;
+        current->upload_mb += d_bytes / 1048576.0;
+        current->uploads += d_uploads;
+        current->pipe_waits += d_pipe;
+        current->textures_gone += d_gone;
+    }
     const bool hitch = pr::add_frame(*current, f, w, target, last_ms, usual);
     if (collecting_pose_valid) {
         collecting.frames++;

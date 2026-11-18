@@ -14,7 +14,8 @@ sema_acquire_for) over stubs: counted lock pairs and wake calls, and a fake cloc
   waiters the broadcast woke keep theirs; twice in a row too, and after a Signal. Each waiter takes the oldest it may,
   so one that came in between two signals still finds the newer one. A condition variable made again (obj_lookup's
   clear) hands off as before, and a waiter still in from before it (an earlier life) may take the hand-off of one that
-  came after and is not counted out of the new counts (tests/test_cv_handoff_threads.py runs that through the waits).
+  came after (the oldest on its mutex) and is not counted out of the new counts (tests/test_cv_handoff_threads.py runs
+  that through the waits).
 - Semaphore: a count is taken at once, a zero timeout never waits, a release inside the timeout is taken, and the
   deadline ends the wait.
 - wait_until (cut on its own, over a fake clock): a finite wait sleeps in whole ms rounded up, in steps below INFINITE
@@ -274,6 +275,21 @@ int main(int argc, char **argv) {
     if (stale_owed) mo.reserved--;
     CHECK(stale_owed == handoff && cvo.cv_in == 1 && cvo.cv_waiting == 1);
     CHECK(leave_all(&mo, g + 1, 1) == 0);
+    /* two reservations on its mutex: the old-life waiter takes the oldest, so the waiter that came in between the two
+       broadcasts still finds the newer (it can take only that one) */
+    g[0] = enter(&mo);
+    const unsigned older_life = cvo.life;
+    remake();
+    g[1] = enter(&mo);
+    broadcast();
+    g[2] = enter(&mo);
+    broadcast();
+    CHECK(mo.reserved == (handoff ? 2 : 0));
+    const int stale_first = cv_leave(&cvo, &mo, g[0], older_life);
+    if (stale_first) mo.reserved--;
+    CHECK(stale_first == handoff);
+    CHECK(leave(&mo, g[2]) == handoff);
+    CHECK(leave(&mo, g[1]) == 0 && mo.reserved == 0 && cvo.cv_owed == 0 && cvo.cv_in == 0);
 
     /* semaphore: a count there is taken at once */
     CHECK(acquire(2, 0, 0) == 1 && so.sem == 1 && waits == 0);
@@ -404,6 +420,9 @@ def main():
         broken("newest-first", "@LEAVE@", eligible,
                "if (same ? cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] > cv->cv_owed_gen[k])",
                "a waiter taking the newest reservation it may (an older one is left to nobody) passes")
+        broken("stale-newest", "@LEAVE@", ": cv->cv_owed_mutex[i] == m && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k])",
+               ": cv->cv_owed_mutex[i] == m && (k < 0 || cv->cv_owed_gen[i] > cv->cv_owed_gen[k])",
+               "an old-life waiter taking the newest reservation on its mutex (a later waiter's) passes")
         broken("unstamped", "@RESERVE@", "cv->cv_owed_gen[cv->cv_owed] = cv->gen;", "cv->cv_owed_gen[cv->cv_owed] = 0;",
                "a reservation not stamped with its generation passes")
         broken("wait-once", "@SEMA@", "while (s->sem <= 0 && wait_until(s, deadline) && hos_now_ns() < deadline) {}",

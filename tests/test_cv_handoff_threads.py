@@ -230,7 +230,7 @@ static int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 }
 /* the late-waiter hook: a Signal's wake waits until the waiter that came in after the signal is either asleep (the
    newest sleeper, so the wake finds it) or blocked on a lock (a Signal that wakes under cv->lk keeps it out) */
-static int late_hook, in_wake;
+static int late_hook, in_wake, hook_done;
 static void wake_hook(CONDITION_VARIABLE *cv) {
     if (cv != &cvo.cv || !__atomic_exchange_n(&late_hook, 0, __ATOMIC_SEQ_CST)) return;
     __atomic_store_n(&in_wake, 1, __ATOMIC_SEQ_CST);
@@ -239,6 +239,7 @@ static void wake_hook(CONDITION_VARIABLE *cv) {
         CHECK(hos_now_ns() < until);
         sleep_ms(1);
     }
+    __atomic_store_n(&hook_done, 1, __ATOMIC_SEQ_CST);
 }
 
 @FUNCS@
@@ -445,7 +446,7 @@ static void *late_timed(void *p) {   /* (B: it holds the mutex before the signal
 static void *signaller(void *p) { (void)p; signal_cv(); return NULL; }   /* (without the mutex) */
 static void late_wake(void) {
     reset();
-    late_done = in_wake = late_locked = late_blocked = 0;
+    late_done = in_wake = late_locked = late_blocked = hook_done = 0;
     __atomic_store_n(&late_hook, 1, __ATOMIC_SEQ_CST);
     Waiter a = {0};
     pthread_t ta, tb, ts;
@@ -455,6 +456,7 @@ static void late_wake(void) {
     pthread_create(&tb, NULL, late_timed, NULL);
     CHECK(wait_for(&late_locked, 5000));
     pthread_create(&ts, NULL, signaller, NULL);
+    CHECK(wait_for(&hook_done, 15000));   /* (the wake is being made: from here A has 3 s) */
     const int a_woke = wait_for(&a.done, 3000);
     CHECK(a_woke);   /* (the signal's wake reached A, and A got the mutex) */
     pthread_join(ts, NULL);

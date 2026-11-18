@@ -3031,7 +3031,7 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
 double quick_budget_ms(bool must = false) {
     static const char* setting = getenv("RX_VK_QUICK_MS");
     static const bool required_only = [] {
-        if (!setting || strcmp(setting, "required") != 0) return false;
+        if (setting && strcmp(setting, "required") != 0) return false;
         logf("vk: quick pipelines only for draws that must wait (RX_VK_QUICK_MS=required)");
         return true;
     }();
@@ -3088,6 +3088,8 @@ bool quick_pipeline(PipeEntry& e, const Program& p, const NvnState& s, const Tar
     };
     double quick_took = 0;
     const auto build = [&](bool& busy) -> VkPipeline {
+        // Unoptimized native task/mesh shaders can reset RADV during a load (issue 1000).
+        if (dev.driver_id == VK_DRIVER_ID_MESA_RADV && p.mesh && !p.fallback) return VK_NULL_HANDLE;
         const double t0 = now_ms();
         gate_busy = false;
         const quick_pipe::Raise quick(quick_build);

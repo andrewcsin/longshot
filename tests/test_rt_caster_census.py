@@ -47,7 +47,7 @@ def main():
     need('env_on("RX_VK_RT_CASTER_CENSUS")' in casters and "presents % 600 == 599" in casters and "report(S)" in casters, "the census is behind RX_VK_RT_CASTER_CENSUS and logs every 600 presents")
     policy = (VK / "rt_pt_policy.h").read_text(encoding="utf-8")
     shader = (VK / "shaders" / "rt_pt.comp").read_text(encoding="utf-8")
-    need("kCntProbeSun = 675" in policy and "kCntWords == 768" in policy and "kCntProbeSun = 675u" in shader, "the probe's sun words are 675.. (after the eye ray's and the emission's) and the counters end at 768")
+    need("kCntProbeSun = 675" in policy and "kCntWords == 780" in policy and "kCntProbeSun = 675u" in shader, "the probe's sun words are 675.. (after the eye ray's and the emission's) and the counters end at 768")
     need("((uint(pt.probe.w) & 0xffu) & ~0x80u)" in shader and shader.count("kCntProbeSun + list * 13u") >= 3, "the shader lists the sun ray's instances with the mask and without 0x80")
     path = (VK / "vk_rt_path.cpp").read_text(encoding="utf-8")
     need("describe_scene_instance_sources(s.eye_instance)" in path and "probe pixel's sun ray" in path, "the path mode's probe prints the source and the sun ray's instances")

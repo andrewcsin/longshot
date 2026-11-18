@@ -103,6 +103,7 @@ struct State {
     VmaAllocation dummy_memory = nullptr;
     const char* hit_missing = nullptr;
     bool hit_told = false, hit_on_told = false, hit_traced = false, hit_traced_when_counted = false;
+    int hit_estimator = 0, hit_estimator_when_counted = 0;   // (ours: what the hits' lights are: 0 none, 1 the grid's heaviest, 2 the path-traced mode's emissive sampling)
     uint32_t hit_extra_slot = 0;
     VkBuffer extras = VK_NULL_HANDLE, counters = VK_NULL_HANDLE;
     VmaAllocation extras_memory = nullptr, counters_memory = nullptr;
@@ -440,7 +441,7 @@ void read_counts(State& k, uint64_t now) {
     invalidate_mapped(k.counters_memory, kCountersBytes);
     std::memcpy(k.counts.w, k.counters_at, sizeof k.counts.w);
     std::memcpy(k.counts.slot, k.counters_at + pol::kSlotAt * 4, sizeof k.counts.slot);
-    logf("%s", pol::status_line(size_step(), k.width, k.height, k.last_draws, k.sample_frame, static_cast<uint64_t>(k.width) * k.height, k.counts, k.traced_when_counted, k.live.vector_deg, k.hit_traced_when_counted).c_str());
+    logf("%s", pol::status_line(size_step(), k.width, k.height, k.last_draws, k.sample_frame, static_cast<uint64_t>(k.width) * k.height, k.counts, k.traced_when_counted, k.live.vector_deg, k.hit_traced_when_counted, k.hit_estimator_when_counted).c_str());
     logf("vk: rt refl buffer: the requests' sources, lit draws a frame into the scene: %u opaque and %u opaque writing depth (those the mode covers are left out below), %u blended, %u of the water programs by the old list and %u of the water's kind by the rule; %u opaque draws stored no request because the path-traced mode lights them (reflskip), %u blended draws of other programs than the water's kept the game's lookup", k.last_draws.opaque, k.last_draws.opaque_depth_write, k.last_draws.blended, k.last_draws.water, k.last_draws.water_kind, k.last_draws.mode_covered, k.last_draws.blended_left);
     logf("%s", pol::programs_line(k.counted_keys, k.counts).c_str());
 }
@@ -546,10 +547,15 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
             struct {
                 float hit[4], lights[4], bias[4], stop[4];
                 uint32_t misc[4];
+                float em0[4], em1[4];   // (ours: the mode's own estimator at a hit, rt_refl_buf_trace.comp)
                 float gate[4];
             } hx{};
             hx.hit[0] = static_cast<float>(k.live.hit), hx.hit[1] = static_cast<float>(k.live.hit_steps), hx.hit[2] = k.live.hit_lod, hx.hit[3] = static_cast<float>(bindless::capacity());
-            hx.lights[0] = k.live.hit_lights && list.buffer && list.grid ? 1.0f : 0.0f, hx.lights[1] = static_cast<float>(k.live.hit_rays), hx.lights[2] = rt_di::kInjectScale, hx.lights[3] = counting ? 1.0f : 0.0f;
+            float est[6]{};
+            const bool mode_est = k.live.hit_lights >= 2 && path::hit_estimator(est);
+            k.hit_estimator = !(k.live.hit_lights && list.buffer && list.grid) ? 0 : mode_est ? 2 : 1;   // (what the hits use: for the status line)
+            if (mode_est) hx.em0[0] = 1.0f, hx.em0[1] = est[0], hx.em0[2] = est[1], hx.em0[3] = est[2], hx.em1[0] = est[3], hx.em1[1] = est[4], hx.em1[2] = est[5];
+            hx.lights[0] = static_cast<float>(k.hit_estimator), hx.lights[1] = static_cast<float>(k.live.hit_rays), hx.lights[2] = rt_di::kInjectScale, hx.lights[3] = counting ? 1.0f : 0.0f;
             std::memcpy(hx.bias, rules.bias, sizeof hx.bias), std::memcpy(hx.stop, rules.stop, sizeof rules.stop);
             hx.misc[0] = rules.mask;
             hx.gate[0] = k.live.hit_rough, hx.gate[1] = k.live.hit_floor, hx.gate[2] = static_cast<float>(k.live.hit_walk), hx.gate[3] = k.live.hit_bound;
@@ -579,7 +585,7 @@ void begin_frame(VkCommandBuffer cmd, State& k, const Frame& f, uint64_t now) {
         k.hit_traced = hit_use;
         traced = true;
     }
-    if (counting) k.counted = true, k.count_frame = now, k.traced_when_counted = traced, k.hit_traced_when_counted = k.hit_traced && traced, k.counted_keys = k.slot_keys;
+    if (counting) k.counted = true, k.count_frame = now, k.traced_when_counted = traced, k.hit_traced_when_counted = k.hit_traced && traced, k.hit_estimator_when_counted = k.hit_estimator, k.counted_keys = k.slot_keys;
     // the requests of this frame come: cleared (a pixel no lit fragment wrote is "no request"), and on a sampled frame the outcomes
     const bool sampled = pol::sampled(now, k.last_sample);
     full_barrier(cmd, "barrier (rt refl buffer: the buffer made, before the clear)");   // (the lit draws read the buffer; the clear is after what read the requests)

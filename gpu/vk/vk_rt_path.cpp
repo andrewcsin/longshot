@@ -53,6 +53,7 @@
 #include "shaders/rt_pd_atrous_comp_spv.h"
 #include "shaders/rt_pd_compose_comp_spv.h"
 #include "shaders/rt_pd_temporal_comp_spv.h"
+#include "shaders/rt_volume_fill_comp_spv.h"
 #include "shaders/rt_pt_alpha_comp_spv.h"
 #include "shaders/rt_pt_bounce_alpha_comp_spv.h"
 #include "shaders/rt_pt_bounce_alpha_fetch_comp_spv.h"
@@ -94,7 +95,7 @@ namespace pd = mkwvk::rt_pd;
 constexpr uint64_t kFog = 0x1a7482c0ec9991eaull;   // (the fog's composite: the opaque scene is lit before its first draw)
 constexpr uint32_t kLightBlock = 0x4240, kSceneBlock = 0x3500;   // (the fragment stage's light block and the scene's block, by their sizes: docs/ray-tracing.md)
 constexpr uint32_t kCalibBytes = 64 + (49152 + 32768) * 4;   // (16 floats, 4096 slots' sums and means (four words each), and 16384 instances' counts of bright covered pixels with no record)
-constexpr uint32_t kCountersBytes = 768 * 4, kFrameBytes = 512, kFrameSlots = 8, kDummyBytes = 256;
+constexpr uint32_t kCountersBytes = 780 * 4, kFrameBytes = 768, kFrameSlots = 8, kDummyBytes = 256;
 /// A frame's block in the ring: two for each frame, the full-size pass's (kind 0) and the scaled indirect pass's (kind 1)
 constexpr uint64_t frame_offset(uint64_t frame, uint32_t kind) { return (static_cast<uint64_t>(frame % kFrameSlots) * 2 + kind) * kFrameBytes; }
 constexpr VkDescriptorType kSampler = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kStorage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -185,10 +186,11 @@ struct Frame {
     float prev_eye[4];
     float emit[4];   // (emitsample: on, candidates, cut, the glow strength: emitgain if written, else the menu row's)
     float emit2[4];  // (emitfull: on, the diffuse history's frames, the highlight's, the reuse cap)
+    float vol0[4], vol1[4];   // (ours: the fog volume, rt_pt.comp: the mode, the steps, the finest cell, the gain; the far plane)
     float jit[4];    // (xy: a static point's displacement by the jitter, texels; z: bilinear history fetch)
 };
 static_assert(sizeof(Frame) <= kFrameBytes);
-static_assert(sizeof(Frame) == 512, "rt_pt.comp's block");
+static_assert(sizeof(Frame) == 544, "rt_pt.comp's block");
 
 struct State {
     std::mutex mu;
@@ -313,6 +315,27 @@ struct State {
     std::vector<std::pair<VkImageView, uint64_t>> dead_views;
     // the game's lighting as read
     Light light;
+    // the game's fog volume (ours, docs/ray-tracing.md, The fog volume): what the composite 1a7482c0ec9991ea has bound and the world-space store the rays gather from
+    struct Volume {
+        bool known = false;          // (the composite's block and its two 3D textures were read this or the frame before)
+        uint64_t frame = 0, texture_ids[2]{};
+        Texture* tau = nullptr;      // (fs_tex2_28: the optical depth, cumulative)
+        Texture* ins = nullptr;      // (fs_tex2_20: the in-scatter, cumulative)
+        nvn_tex nt[2]{};
+        nvn_view nv[2]{};
+        bool has_view[2]{};
+        float c4[6]{};               // (c4[380] near, c4[381] far, c4[382] the slice exponent, c4[384] and c4[385] the textures' scale of u and v, c4[386] the slice scale)
+        std::string why = "no fog composite seen";
+        bool ran = false, told = false, clear_next = true;
+        uint64_t fills = 0, cleared = 0;
+        float eye_last[3]{};
+        uint64_t eye_frame = 0;
+    } vol;
+    Image vol_store, vol_owner, vol_dummy;   // (the store: rgba16f 64 x 64 x 192; its owner stamps r32ui; a 1 x 1 x 1 stand-in)
+    VkBuffer vol_ubo = VK_NULL_HANDLE;
+    VmaAllocation vol_ubo_memory = nullptr;
+    uint8_t* vol_ubo_at = nullptr;
+    Pipe vol_fill;
     float ambient_scale = 0.0f;
     // the frame
     uint64_t frame = 0, fog_frame = 0, frames_run = 0, first_run = 0;
@@ -433,6 +456,36 @@ bool make_image(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t width,
     vkCmdClearColorImage(cmd, im.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &vc.subresourceRange);
     return true;
 }
+
+/// A 3D image of the volume store (ours): the layout as make_image's, general, cleared
+bool make_image3d(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t width, uint32_t height, uint32_t depth, uint32_t texel_bytes) {
+    VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ic.imageType = VK_IMAGE_TYPE_3D, ic.format = format, ic.extent = {width, height, depth}, ic.mipLevels = 1, ic.arrayLayers = 1;
+    ic.samples = VK_SAMPLE_COUNT_1_BIT, ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ic.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!create_image(ic, im.image, im.memory)) return false;
+    VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vc.image = im.image, vc.viewType = VK_IMAGE_VIEW_TYPE_3D, vc.format = format;
+    vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(dev.device, &vc, nullptr, &im.view) != VK_SUCCESS) return false;
+    im.width = width, im.height = height;
+    im.bytes = static_cast<uint64_t>(width) * height * depth * texel_bytes;
+    State& held = st();   // (the caller holds its lock)
+    held.imgs_made++, held.bytes_live += im.bytes;
+    VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    ib.srcStageMask = VK_PIPELINE_STAGE_2_NONE, ib.srcAccessMask = VK_ACCESS_2_NONE;
+    ib.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    ib.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = im.image, ib.subresourceRange = vc.subresourceRange;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &ib;
+    vkCmdPipelineBarrier2(cmd, &di);
+    const VkClearColorValue black{};
+    vkCmdClearColorImage(cmd, im.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &vc.subresourceRange);
+    return true;
+}
 void let_go(State& k, Image& im) {
     if (im.image) k.dead.push_back({im, texture_frame_no()}), k.bytes_live -= std::min(k.bytes_live, im.bytes), k.bytes_pending += im.bytes;
     im = Image{};
@@ -484,7 +537,8 @@ bool make_pipes(State& k) {
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer};
     if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
     b.push_back(kStorage);   // (the sun's history)
-    b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
+    b.push_back(kSampler);   // (the game's light mask: the occlusion)
+    b.push_back(kSampler);   // (ours: the fog volume's store, the last binding)
     const bool ok = scene_alpha()  ? make_pipe(k.main, RT_PT_ALPHA_COMP_SPV, sizeof RT_PT_ALPHA_COMP_SPV, b, 0, "pass, cut-outs by their bits")
                     : scene_cuts() ? make_pipe(k.main, RT_PT_OMM_COMP_SPV, sizeof RT_PT_OMM_COMP_SPV, b, 0, "pass, micromaps")
                                    : make_pipe(k.main, RT_PT_COMP_SPV, sizeof RT_PT_COMP_SPV, b, 0, "pass");
@@ -510,7 +564,8 @@ bool make_bounce_pipe(State& k, bool with_hit) {
     if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
     if (with_hit) b.push_back(kBuffer), b.push_back(kBuffer);   // (the records, the residuals)
     b.push_back(kStorage);   // (the sun's history)
-    b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
+    b.push_back(kSampler);   // (the game's light mask: the occlusion)
+    b.push_back(kSampler);   // (ours: the fog volume's store, the last binding)
     VkDescriptorSetLayout second = VK_NULL_HANDLE;
     if (with_hit && !(second = bindless::layout())) return p.tried = true, false;
     const bool fetch = scene_position_fetch();
@@ -540,9 +595,157 @@ bool make_exact_pipe(State& k) {
     if (!scene_alpha() || !alphax::variants() || !(second = bindless::layout())) return p.tried = true, false;
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer};
     b.push_back(kStorage);   // (the sun's history)
-    b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
+    b.push_back(kSampler);   // (the game's light mask: the occlusion)
+    b.push_back(kSampler);   // (ours: the fog volume's store, the last binding)
     return scene_position_fetch() ? make_pipe(p, RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test, position fetch", second)
                                   : make_pipe(p, RT_PT_HIT_ALPHA_EXACT_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test", second);
+}
+
+
+// ---- the game's fog volume (ours, docs/ray-tracing.md, The fog volume) ---------------------------------------------------------------------------------------------------------------------------------
+/// The store, its owner stamps, the stand-in for a pass that has none, the fill pass and its block's buffer (k.mu held; made once, when the volume is asked for)
+bool volume_make(VkCommandBuffer cmd, State& k) {
+    if (k.vol_fill.pipeline && k.vol_store.image && k.vol_owner.image && k.vol_dummy.image && k.vol_ubo) return true;
+    if (k.vol_fill.tried) return false;
+    if (!k.vol_dummy.image && !make_image3d(cmd, k.vol_dummy, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 1, 8)) return logf("vk: rt path: the fog volume's stand-in was not made"), false;
+    if (!k.vol_store.image && !make_image3d(cmd, k.vol_store, VK_FORMAT_R16G16B16A16_SFLOAT, 64, 64, 192, 8)) return logf("vk: rt path: the fog volume's store was not made"), false;
+    if (!k.vol_owner.image && !make_image3d(cmd, k.vol_owner, VK_FORMAT_R32_UINT, 64, 64, 192, 4)) return logf("vk: rt path: the fog volume's owner stamps were not made"), false;
+    void* at = nullptr;
+    if (!k.vol_ubo && (!create_buffer(static_cast<uint64_t>(kFrameSlots) * 256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.vol_ubo, k.vol_ubo_memory, &at) || !at)) return logf("vk: rt path: the fog volume's block was not made"), false;
+    if (at) k.vol_ubo_at = static_cast<uint8_t*>(at), std::memset(at, 0, static_cast<size_t>(kFrameSlots) * 256);
+    k.vol_fill.tried = true;
+    return make_pipe(k.vol_fill, RT_VOLUME_FILL_COMP_SPV, sizeof RT_VOLUME_FILL_COMP_SPV, {kSampler, kSampler, kStorage, kStorage, kBuffer, kUniform}, 0, "fog volume store");
+}
+
+/// The composite's constant block and its two 3D textures, read at its draw (note_volume, the recording thread; once a frame): c4[380 .. 386] and the textures bound at c2+0x28 (the optical depth) and c2+0x20 (the in-scatter)
+void note_volume(const NvnState& s, const Program& p) {
+    State& k = st();
+    const uint64_t now = texture_frame_no();
+    {
+        std::lock_guard lk(k.mu);
+        if (k.vol.frame == now) return;
+    }
+    float c4[6]{};
+    bool block = false;
+    Texture* tex[2]{};
+    nvn_tex nt[2]{};
+    nvn_view nv[2]{};
+    bool has_view[2]{};
+    std::string why;
+    for (const Stage& st : p.stages) {
+        if (st.vk_stage != VK_SHADER_STAGE_FRAGMENT_BIT) continue;
+        static const uint32_t words[6] = {380, 381, 382, 384, 385, 386};
+        for (int i = 0; i < 6; i++) {
+            const uint32_t w = stage_cbuf_word(s, st, 4, words[i] * 4);
+            std::memcpy(&c4[i], &w, 4);
+        }
+        block = std::isfinite(c4[0]) && std::isfinite(c4[1]) && c4[0] > 0.0f && c4[1] > c4[0] && c4[1] < 100000.0f && std::isfinite(c4[2]) && c4[2] > 0.0f && std::isfinite(c4[3]) && std::isfinite(c4[4]) && std::isfinite(c4[5]);
+        if (!block) why = "the composite's constant block does not read as c4[380] < c4[381], a positive exponent, finite scales";
+        for (const auto& td : st.info.texture_descriptors) {
+            if (td.type != Shader::TextureType::Color3D || td.cbuf_index != 2 || (td.cbuf_offset != 0x28 && td.cbuf_offset != 0x20)) continue;
+            const int which = td.cbuf_offset == 0x28 ? 0 : 1;
+            const uint32_t handle = stage_cbuf_word(s, st, td.cbuf_index, td.cbuf_offset);
+            if (!(handle & 0xFFFFF) || !texture_of(static_cast<int>(handle & 0xFFFFF), &nt[which], &nv[which], &has_view[which])) {
+                why = "a volume's handle is not a registered texture";
+                continue;
+            }
+            tex[which] = texture_get(&nt[which], false);
+            if (tex[which] && !tex[which]->image) tex[which] = nullptr, why = "a volume's texture has no image";
+        }
+    }
+    std::lock_guard lk(k.mu);
+    k.vol.frame = now;
+    k.vol.known = block && tex[0] && tex[1];
+    if (k.vol.known) {
+        const uint64_t id0 = tex[0]->id, id1 = tex[1]->id;
+        if (id0 != k.vol.texture_ids[0] || id1 != k.vol.texture_ids[1]) k.vol.clear_next = true;   // (other textures: another place, the loading screen: the store starts empty)
+        k.vol.texture_ids[0] = id0, k.vol.texture_ids[1] = id1;
+        k.vol.tau = tex[0], k.vol.ins = tex[1];
+        for (int i = 0; i < 2; i++) k.vol.nt[i] = nt[i], k.vol.nv[i] = nv[i], k.vol.has_view[i] = has_view[i];
+        std::memcpy(k.vol.c4, c4, sizeof c4);
+        k.vol.why = "read";
+    } else {
+        k.vol.why = why.empty() ? "the composite's volumes are not both bound" : why;
+    }
+}
+
+/// The fill pass (k.mu held; outside a render pass; the counters' slot cleared): the volumes' densities into the store's cells that the frustum holds
+void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uint32_t slot) {
+    k.vol.ran = false;
+    if (k.live.volume <= 0 || !k.vol.known || k.vol.frame != now || !volume_make(cmd, k)) return;
+    if (k.vol.eye_frame + 1 == now) {
+        const float dx = v.eye[0] - k.vol.eye_last[0], dy = v.eye[1] - k.vol.eye_last[1], dz = v.eye[2] - k.vol.eye_last[2];
+        if (dx * dx + dy * dy + dz * dz > 50.0f * 50.0f) k.vol.clear_next = true;   // (a teleport: the loading screen's other place)
+    } else if (k.vol.eye_frame != 0) {
+        k.vol.clear_next = true;   // (frames passed with no fog composite: the area may have changed)
+    }
+    k.vol.eye_last[0] = v.eye[0], k.vol.eye_last[1] = v.eye[1], k.vol.eye_last[2] = v.eye[2], k.vol.eye_frame = now;
+    VkFormat f0 = VK_FORMAT_UNDEFINED, f1 = VK_FORMAT_UNDEFINED;
+    const VkImageView tau = texture_view(k.vol.tau, &k.vol.nt[0], k.vol.has_view[0] ? &k.vol.nv[0] : nullptr, VK_IMAGE_VIEW_TYPE_3D, ViewUse::Sample, &f0);
+    const VkImageView ins = texture_view(k.vol.ins, &k.vol.nt[1], k.vol.has_view[1] ? &k.vol.nv[1] : nullptr, VK_IMAGE_VIEW_TYPE_3D, ViewUse::Sample, &f1);
+    if (!tau || !ins) {
+        k.vol.why = "a volume's 3D view was not made";
+        return;
+    }
+    struct Fill {
+        float view_proj[16], view[16], eye[4], slice[4], uvs[4], mix[4];
+    } fill{};
+    std::memcpy(fill.view_proj, v.view_proj, sizeof fill.view_proj), std::memcpy(fill.view, v.view_mat, sizeof fill.view);
+    for (int i = 0; i < 3; i++) fill.eye[i] = v.eye[i];
+    fill.slice[0] = k.vol.c4[0], fill.slice[1] = k.vol.c4[1], fill.slice[2] = k.vol.c4[2], fill.slice[3] = k.vol.c4[5];
+    fill.uvs[0] = k.vol.c4[3], fill.uvs[1] = k.vol.c4[4], fill.uvs[2] = k.live.vol_cell, fill.uvs[3] = k.vol.clear_next ? 1.0f : 0.0f;
+    fill.mix[0] = 0.3f, fill.mix[1] = 1.0f, fill.mix[2] = k.live.vol_store ? 1.0f : 0.0f;
+    if (!k.live.vol_store) fill.uvs[3] = 1.0f;   // (volstore=0: nothing is kept: every cell starts empty each frame, the frustum's cells alone)
+    const uint64_t at = (now % kFrameSlots) * 256;
+    std::memcpy(k.vol_ubo_at + at, &fill, sizeof fill);
+    if (k.vol.clear_next) k.vol.cleared++;
+    k.vol.clear_next = false;
+    full_barrier(cmd, "barrier (rt path: the fog volumes, before the store's fill)");
+    Writes w;
+    w.sampled(k.linear, tau);
+    w.sampled(k.linear, ins);
+    w.stored(k.vol_store.view);
+    w.stored(k.vol_owner.view);
+    w.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
+    w.uniform_buffer(k.vol_ubo, at, 256);
+    if (w.overflow) return;
+    {
+        GprofSpan timed(cmd, "rt path: the fog volume's store");
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_fill.pipeline);
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_fill.layout, 0, w.n, w.w);
+        vkCmdDispatch(cmd, 16, 16, 48);
+    }
+    full_barrier(cmd, "barrier (rt path: the fog volume's store, before the pass)");
+    k.vol.ran = true;
+    k.vol.fills++;
+}
+
+/// The volume's status lines (the counters of the sampled frame): what the composite's block and textures are, the store, and where the gathered light came from
+std::vector<std::string> volume_lines(State& k, const pol::Counts& c) {
+    std::vector<std::string> out;
+    char buf[1100];
+    const State::Volume& vo = k.vol;
+    if (vo.known) {
+        std::snprintf(buf, sizeof buf,
+                      "vk: rt path: the fog volume (volume=%d, steps %d, gain %.2f, store %s, finest cell %.2f m): the composite's block reads near %.4g far %.4g exponent %.4g, u scale %.4g v scale %.4g slice scale %.4g; the optical depth is texture #%u %ux%u (%u layers, format %d), the in-scatter #%u %ux%u (%u layers, format %d); store fills %llu, cleared %llu times",
+                      k.live.volume, k.live.vol_steps, static_cast<double>(k.live.vol_gain), k.live.vol_store ? "on" : "off", static_cast<double>(k.live.vol_cell), static_cast<double>(vo.c4[0]), static_cast<double>(vo.c4[1]),
+                      static_cast<double>(vo.c4[2]), static_cast<double>(vo.c4[3]), static_cast<double>(vo.c4[4]), static_cast<double>(vo.c4[5]), vo.tau->id, vo.tau->width, vo.tau->height, vo.tau->layers, static_cast<int>(vo.tau->format),
+                      vo.ins->id, vo.ins->width, vo.ins->height, vo.ins->layers, static_cast<int>(vo.ins->format), static_cast<unsigned long long>(vo.fills), static_cast<unsigned long long>(vo.cleared));
+    } else {
+        std::snprintf(buf, sizeof buf, "vk: rt path: the fog volume (volume=%d): not read: %s", k.live.volume, vo.why.c_str());
+    }
+    out.push_back(buf);
+    if (k.live.volume > 0) {
+        const uint64_t steps = static_cast<uint64_t>(c.w[pol::kCntVolume + 1]) + c.w[pol::kCntVolume + 2] + c.w[pol::kCntVolume + 3];
+        const double lf = c.w[pol::kCntVolume + 4] / 1024.0, ls = c.w[pol::kCntVolume + 5] / 1024.0, lt = std::max(lf + ls, 1e-9);
+        std::snprintf(buf, sizeof buf,
+                      "vk: rt path: the fog volume's store on the sampled frame: %u cells from this frame's frustum, %u kept from earlier frames, %u cells changed hands, %u of those empty; %u rays marched (%llu steps: %.1f %% in cells of this frame's froxels, %.1f %% in cells kept from before, %.1f %% outside the store); the light gathered: %.1f %% from the froxels, %.1f %% from the store, %.1f %% from outside it (it holds none); %u shadow rays attenuated (volume=2), their mean transmittance %.3f",
+                      c.w[pol::kCntVolFill], c.w[pol::kCntVolFill + 1], c.w[pol::kCntVolFill + 2], c.w[pol::kCntVolFill + 3], c.w[pol::kCntVolume], static_cast<unsigned long long>(steps),
+                      steps ? 100.0 * c.w[pol::kCntVolume + 1] / static_cast<double>(steps) : 0.0, steps ? 100.0 * c.w[pol::kCntVolume + 2] / static_cast<double>(steps) : 0.0, steps ? 100.0 * c.w[pol::kCntVolume + 3] / static_cast<double>(steps) : 0.0,
+                      100.0 * lf / lt, 100.0 * ls / lt, 0.0, c.w[pol::kCntVolume + 6], c.w[pol::kCntVolume + 6] ? c.w[pol::kCntVolume + 7] / 1024.0 / c.w[pol::kCntVolume + 6] : 0.0);
+        out.push_back(buf);
+    }
+    return out;
 }
 
 bool make_once(VkCommandBuffer cmd, State& k) {
@@ -574,6 +777,7 @@ bool make_once(VkCommandBuffer cmd, State& k) {
     if (!make_pipes(k)) return false;
     if (!make_image(cmd, k.dummy_cube, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 6, true)) return logf("vk: rt path: the stand-in cube was not made"), false;
     k.dummy_cube_view = k.dummy_cube.view;
+    if (!make_image3d(cmd, k.vol_dummy, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 1, 8)) return logf("vk: rt path: the fog volume's stand-in was not made"), false;   // (ours: the store's stand-in, bound whatever the volume says)
     logf("vk: rt path: on (RX_VK_RT bit 64), mode %s: the guides' coverage by pixel, the calibration of the game's light values, the fog's place and the environment cube are measured (every frame for the first %d frames the pass runs, "
          "then every %u: `vk: rt path:`); %s",
          pol::mode_name(k.live.mode), k.live.log_frames, 600u,
@@ -798,7 +1002,8 @@ void read_log(State& k, uint64_t now) {
     if ((c.w[pol::kCntProbeEye2] & 2u) != 0u) s.eye2_hit = true, s.eye2_slot = c.w[pol::kCntProbeEye2] >> 8, s.eye2_instance = c.w[pol::kCntProbeEye2 + 1], std::memcpy(&s.eye2_distance, &c.w[pol::kCntProbeEye2 + 2], sizeof s.eye2_distance);
     glass::cards_counts(&s.cards_left, &s.cards_placed, &s.cards_left_max, &s.cards_placed_max);
     s.refl_skip = k.live.refl_skip, s.refl_skipped = k.refl_skipped, s.refl_rows = rt::refl_rows_text();
-    for (const std::string& line : pol::status_lines(s, c)) logf("%s", line.c_str());   // (the log cuts a line at about 1,030 characters: one logf for each of the status's lines)
+    for (const std::string& line : pol::status_lines(s, c)) logf("%s", line.c_str());
+    for (const std::string& line : volume_lines(k, c)) logf("%s", line.c_str());   // (ours: the fog volume's)   // (the log cuts a line at about 1,030 characters: one logf for each of the status's lines)
     k.written[slot] = 0;
 }
 
@@ -806,6 +1011,14 @@ void read_log(State& k, uint64_t now) {
 
 int late_surface() { return st().live.late_surface; }
 int layer_guides() { return st().live.layer_guides; }
+bool hit_estimator(float out[6]) {
+    if (!wanted()) return false;
+    State& k = st();
+    if (!(k.live.emission && k.live.emit_sample)) return false;
+    out[0] = static_cast<float>(k.live.emit_cands), out[1] = k.live.emit_cut, out[2] = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow);
+    out[3] = k.live.emis_gain, out[4] = k.live.emis_clamp, out[5] = k.live.emis_tint ? 1.0f : 0.0f;
+    return true;
+}
 
 /// ours: whether the water draws with its patched variant now: the mode shown (not hidden by F8 or the show row), `waterlight=1` and the row on the mode's lighting
 bool water_mode_now() { return wanted() && !hidden(mode(), opts.rt_shown) && st().live.water_light && opts.rt_pt_water == 0; }   // (ours: read by the guides' bind of a blended lit draw, once a draw: a bool the path mode writes once a frame)
@@ -1139,6 +1352,7 @@ void before_late_draw(VkCommandBuffer cmd, const Program& p, const DrawTargets& 
 
 void note_draw(const NvnState& s, const Program& p) {
     if (!wanted()) return;
+    if (p.key == 0x1a7482c0ec9991eaull) note_volume(s, p);   // (ours: the fog's composite: its constant block and its two 3D textures, for the fog volume's store, before at_fog)
     State& k = st();
     const uint64_t now = texture_frame_no();
     if (k.late_left.load() > 0 || k.live.late_copy) {
@@ -1385,6 +1599,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
     const uint32_t slot = static_cast<uint32_t>(now % pol::kSlots);
     clear_slot(cmd, k, slot);
     full_barrier(cmd, "barrier (rt path: the lit colour and the guides, the counters cleared)");   // (the lit draws' colour and stores)
+    volume_fill(cmd, k, v, now, slot);   // (ours: the game's fog volume into the world-space store the rays gather from)
     // latecopy: the scene's colour as it is now (the game's final colour of the frame, before the pass writes over it) is copied; with the copy taken before the first late draw, the last pass takes the late draws' change
     // over into the mode's colour (rt_pt_late.comp). Not when a guided draw came after the first copy (the frame's rule is off), nor when the picture is not shown
     const bool late_use = k.live.late_copy && show && k.late_frame == now && k.late_taken && (!k.late_stale || (k.live.late_guide && k.late_guide_copied)) && k.before.image && k.after.image && k.before_guide.image && k.before.width == v.width && k.before.height == v.height &&
@@ -1448,6 +1663,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
         fr.scaled[0] = scale, fr.scaled[1] = sample_at[0], fr.scaled[2] = sample_at[1], fr.scaled[3] = split ? 2 : 0;
         for (int i = 0; i < 3; i++) fr.prev_eye[i] = k.prev_eye[i];
         fr.prev_eye[3] = k.live.motion_dist;
+        fr.vol0[0] = k.vol.ran ? static_cast<float>(k.live.volume) : 0.0f, fr.vol0[1] = static_cast<float>(k.live.vol_steps), fr.vol0[2] = k.live.vol_cell, fr.vol0[3] = k.live.vol_gain, fr.vol1[0] = k.vol.known ? k.vol.c4[1] : 0.0f;
         fr.mover[0] = k.live.movers ? 1.0f : 0.0f, fr.mover[1] = static_cast<float>(k.live.move_keep), fr.mover[2] = k.live.move_luma, fr.mover[3] = k.live.move_dist;
         fr.frame[0] = first_picture ? 0 : static_cast<int32_t>(k.acc_frames), fr.frame[1] = static_cast<int32_t>(memory), fr.frame[2] = (cube_view ? 1 : 0) | (show ? 2 : 0) | (dn_on ? 4 : 0) | ((k.runs & 1) != 0 ? 8 : 0) | (mask_view ? 16 : 0), fr.frame[3] = static_cast<int32_t>(now & 0xffff);
         // the frame's two blocks: the full-size pass's, and the scaled indirect pass's (the same but for its kind)
@@ -1475,6 +1691,7 @@ void at_fog(VkCommandBuffer cmd, const DrawTargets& at, const guides::Images& gu
             if (use_hit) w.storage_buffer(records, 0, VK_WHOLE_SIZE), w.storage_buffer(resids, 0, VK_WHOLE_SIZE);
             w.stored(k.sunh.view);   // (the sun's history)
             w.sampled(k.point, mask_view ? mask_view : guides.albedo);   // (the game's light mask, scene size: its red the game's occlusion; the albedo guide stands in where there is none, and the frame's bit says not to read it)
+            w.sampled(k.point, k.vol.ran && k.vol_store.view ? k.vol_store.view : (k.vol_dummy.view ? k.vol_dummy.view : guides.albedo));   // (ours: the fog volume's store, or its stand-in)
         };
         const VkDescriptorSet second = use_hit ? bindless::set() : VK_NULL_HANDLE;
         const Pipe& pipe = use_exact ? k.hit_exact : use_hit ? k.hit : use_bounce ? k.bounce : k.main;

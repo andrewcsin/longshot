@@ -349,6 +349,13 @@ void memory_report(State& S) {
         rt_room_stats(&asked, &changed);
         logf("vk: rt memory: the squeeze's room test (roomrule=0|1, RX_VK_RT_ROOM_RULE, off): counted over the image pools' free space alone in %llu passes, which changed the answer (room, and not squeezed, by the replay's own count: our buffers' free space) %llu times", (unsigned long long)asked, (unsigned long long)changed);
     }
+    {
+        const blas_compact::Counters& cc = S.compactor.counters;
+        logf("vk: rt memory: bottom-level compaction (blascompact=0|1, RX_VK_RT_BLAS_COMPACT, off): %s; %llu structures registered, %llu sizes asked, %llu copies recorded, %llu compacted, %llu MB saved; skipped: %llu not smaller by enough, %llu size never returned, %llu let go while pending, %llu word switched off, %llu rebuilt while pending, %llu no room, %llu size 0; %zu pending, %u query slots in use, %u in quarantine",
+             S.compactor.enabled() ? "ON" : "off", (unsigned long long)cc.added, (unsigned long long)cc.queried, (unsigned long long)cc.copies, (unsigned long long)cc.compacted, (unsigned long long)(cc.saved >> 20),
+             (unsigned long long)cc.skipped[0], (unsigned long long)cc.skipped[1], (unsigned long long)cc.skipped[2], (unsigned long long)cc.skipped[3], (unsigned long long)cc.skipped[4], (unsigned long long)cc.skipped[5], (unsigned long long)cc.skipped[6],
+             S.compactor.pending(), S.compactor.slots_in_use(), S.compactor.slots_quarantined());
+    }
     S.st_idle_spared = S.st_idle_spared_bytes = 0;
 }
 

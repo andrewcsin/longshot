@@ -699,9 +699,9 @@ void read_log(State& k, uint64_t now) {
         const uint32_t mask = k.live.sun_cards == 1 ? 0x8fu : k.live.sun_cards == 2 ? 0x97u : rt::temple::ray_mask(0x9f);   // (ours, not #727's: the mask the probe's first list really used, inside a building with shell=1: 0x17)
         for (uint32_t list = 0; list < 2; list++) {
             const uint32_t* w = &c.w[pol::kCntProbeSun + list * pol::kCntProbeSunWords];
-            const uint32_t n = std::min<uint32_t>(w[0] & 255u, 6u);
+            const uint32_t n = std::min<uint32_t>(w[0] & 255u, 5u);
             char head[160];
-            std::snprintf(head, sizeof head, "\nvk: rt path: probe pixel's sun ray, %s (mask %#x): %u different instances met in order of their first hit (cut-outs as whole triangles; each once with how often the ray met it, 24 hits looked at)%s", list == 0 ? "with the shadow rays' mask" : "without the casters' bit 0x80", list == 0 ? mask : mask & ~0x80u, n, n ? ":" : ": none, the ray reaches the sky");
+            std::snprintf(head, sizeof head, "\nvk: rt path: probe pixel's sun ray, %s (mask %#x): %u different instances met in order of their first hit, five at most (cut-outs as whole triangles here; each once with how often the ray met it, 24 hits looked at)%s", list == 0 ? "with the shadow rays' mask" : "without the casters' bit 0x80", list == 0 ? mask : mask & ~0x80u, n, n ? ":" : ": none, the ray reaches the sky");
             s.sun_lines += head;
             for (uint32_t i = 0; i < n; i++) {
                 float t = 0.0f;
@@ -714,6 +714,22 @@ void read_log(State& k, uint64_t now) {
                 else
                     std::snprintf(one, sizeof one, " [#%u x%u, first at %.2f m, not known to the scene yet]", id, met, static_cast<double>(t));
                 s.sun_lines += one;
+            }
+            {   // (the sun's own ray with this list's classes, as the pass tests it (the cut-outs' baked bits, holes passed): the one instance that stops it, named for certain)
+                char stop[260];
+                const uint32_t who = w[11];
+                float st = 0.0f;
+                std::memcpy(&st, &w[12], sizeof st);
+                if (who) {
+                    rt::SceneInstance si;
+                    if (rt::describe_scene_instance(who - 1, &si))
+                        std::snprintf(stop, sizeof stop, "; THE SUN'S OWN RAY (cut-outs resolved by their bits, holes passed) IS STOPPED by #%u at %.2f m: mask %#x, program %016llx, geometry %016llx, %u triangles", who - 1, static_cast<double>(st), si.mask, static_cast<unsigned long long>(si.program), static_cast<unsigned long long>(si.geometry), si.triangles);
+                    else
+                        std::snprintf(stop, sizeof stop, "; THE SUN'S OWN RAY (cut-outs resolved by their bits, holes passed) IS STOPPED by #%u at %.2f m, not known to the scene yet", who - 1, static_cast<double>(st));
+                } else {
+                    std::snprintf(stop, sizeof stop, "; THE SUN'S OWN RAY (cut-outs resolved by their bits, holes passed) reaches the sky");
+                }
+                s.sun_lines += stop;
             }
         }
     }

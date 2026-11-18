@@ -90,6 +90,7 @@
 #include "rt_kept_gone.h"     // (ours, not #727's: a remembered copy the game has replaced)
 #include "rt_cloth_keep.h"    // (ours, not #727's: the swaying cloth's entries, their keys, their mesh slots)
 #include "rt_cut_rules.h"     // (ours, not #727's: hulls and the cascades' cards)
+#include "rt_blas_compact.h"  // (ours, not #727's: bottom-level compaction's bookkeeping, blascompact=1)
 #include "vk_rt_cloth.h"     // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, and the swaying cloth's capture)
 #include "vk_rt_glass.h"   // (ours, not #727's: window glass that lets rays through)
 #include "vk_gprof.h"
@@ -205,6 +206,8 @@ PFN_vkDestroyAccelerationStructureKHR as_destroy = nullptr;
 PFN_vkGetAccelerationStructureBuildSizesKHR as_sizes = nullptr;
 PFN_vkCmdBuildAccelerationStructuresKHR as_build = nullptr;
 PFN_vkGetAccelerationStructureDeviceAddressKHR as_address = nullptr;
+PFN_vkCmdWriteAccelerationStructuresPropertiesKHR as_props = nullptr;   // (ours, not #727's: bottom-level compaction, blascompact=1)
+PFN_vkCmdCopyAccelerationStructureKHR as_copy = nullptr;
 bool omm_asked = false, omm_ok = false;   // (VK_EXT_opacity_micromap: listed and asked for; its feature and functions there)
 VkPhysicalDeviceOpacityMicromapFeaturesEXT f_omm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT};
 PFN_vkCreateMicromapEXT mm_create = nullptr;
@@ -259,6 +262,8 @@ struct Blas {
     uint32_t vertices = 0;   // (a skinned draw's: the vertices it reaches from its base vertex, its largest index + 1)
     uint32_t gen = 0;        // (memory_generation when it was built: its buffers written since are built again)
     uint64_t params = 0;     // (a terrain patch's: what it was last built from, hashed)
+    uint64_t cid = 0;        // (ours, not #727's: its id in the compaction's table while it has one)
+    bool compact_flag = false, compacted = false;   // (ours, not #727's: its structure was made for builds with ALLOW_COMPACTION; the structure in place is the compacted one)
     uint64_t used = 0;       // (the frame a draw last asked for it)
     uint64_t built = 0;      // (the frame it was last built; 0: never, it is in no top level)
     uint64_t queued = 0;     // (the frame its build was last recorded)
@@ -330,6 +335,7 @@ struct Note {
     bool ccw = false;        // (the draw's front face is counter-clockwise)
     bool cascade = false;    // (drawn into one of the sun's cascades, not the scene)
     bool late = false;       // (drawn after its frame's top level was built: carried)
+    uint8_t cmask = 0;       // (ours, not #727's: the draw's colour write mask of its first target: 0 is a depth-only draw)
     bool plain = false;      // (ours, not #727's: the draw's fragment stage writes a constant: no texture, no discard; a pre-pass draw of an opaque model or a hull, hulls=0|1)
     bool pane = false;       // (ours, not #727's: a window program's lit draw taken as an ordinary camera instance, glassintake: carried or not, it keeps the camera's class)
     hrec::Uv tex_uv;         // (its texture coordinate stream, RX_VK_RT_HIT: vk_rt_hitrec.h)
@@ -709,6 +715,16 @@ struct State {
     VmaAllocation mesh_counts_memory = nullptr;
     uint32_t* mesh_counts_map = nullptr;
     uint64_t mesh_counts_address = 0;
+    blas_compact::Compactor compactor;   // (ours, not #727's: blascompact=1)
+    VkQueryPool compact_pool = VK_NULL_HANDLE;
+    struct CompactDest {
+        VkAccelerationStructureKHR as = VK_NULL_HANDLE;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation memory = nullptr;
+        uint64_t address = 0, bytes = 0;
+    };
+    std::unordered_map<uint64_t, Blas*> compact_blas;        // (the compaction's id -> the bottom level: erased by drop_blas)
+    std::unordered_map<uint64_t, CompactDest> compact_dest;   // (the destinations of copies recorded, until swapped in or given up)
     cloth_keep::SlotPool mesh_pool;   // (ours, not #727's: the mesh slots, given back when a swaying draw's entry expires or is given up for room)
     uint64_t st_noslot = 0, st_cloth_expired = 0, st_cloth_evicted = 0, st_cloth_swapped = 0, tot_noslot = 0, tot_cloth_evicted = 0, tot_cloth_expired = 0, tot_cloth_swapped = 0;
     VkPipeline mesh = VK_NULL_HANDLE;
@@ -834,7 +850,26 @@ uint64_t guest_address(uint64_t gpu, uint64_t size) {
 }
 uint64_t guest_of(uint64_t gpu) { return gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu); }
 
+/// (ours, not #727's) A copy's destination given up: destroyed after the frames in flight
+void compact_discard_destination(State& S, uint64_t id) {
+    const auto it = S.compact_dest.find(id);
+    if (it == S.compact_dest.end()) return;
+    const State::CompactDest d = it->second;
+    S.compact_dest.erase(it);
+    later(S, [d] {
+        as_destroy(dev.device, d.as, nullptr);
+        destroy_buffer(d.buffer, d.memory);
+    });
+}
+
 void drop_blas(State& S, Blas& b) {
+    if (b.cid) {   // (ours, not #727's: let go while the compaction has it: what was pending is void, a copy in flight is let to finish and its destination destroyed)
+        const blas_compact::Cancel c = S.compactor.dropped(b.cid, texture_frame_no());
+        if (c.discard_destination) compact_discard_destination(S, b.cid);
+        S.compact_blas.erase(b.cid);
+        b.cid = 0;
+    }
+    b.compact_flag = false, b.compacted = false;
     if (!b.as) return;
     if (inst::active()) inst::store().bottom_changed(&b, true);   // (ours, not #727's: its slots in the instance store are inactive until written again)
     const VkAccelerationStructureKHR as = b.as;
@@ -3264,6 +3299,8 @@ void scene_device_made() {
     RT_LOAD(as_sizes, vkGetAccelerationStructureBuildSizesKHR);
     RT_LOAD(as_build, vkCmdBuildAccelerationStructuresKHR);
     RT_LOAD(as_address, vkGetAccelerationStructureDeviceAddressKHR);
+    RT_LOAD(as_props, vkCmdWriteAccelerationStructuresPropertiesKHR);   // (ours, not #727's: not required: without them blascompact does nothing)
+    RT_LOAD(as_copy, vkCmdCopyAccelerationStructureKHR);
     if (omm_asked && f_omm.micromap) {
         RT_LOAD(mm_create, vkCreateMicromapEXT);
         RT_LOAD(mm_destroy, vkDestroyMicromapEXT);
@@ -3734,7 +3771,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     }
     n.m[3] += block[16], n.m[7] += block[17], n.m[11] += block[18];
     n.program = p.key;
-    n.mask = cutout ? kCutout : n.skinned ? kSkinned : kOpaque, n.ccw = ccw, n.cascade = cascade, n.plain = plain;
+    n.mask = cutout ? kCutout : n.skinned ? kSkinned : kOpaque, n.ccw = ccw, n.cascade = cascade, n.plain = plain, n.cmask = static_cast<uint8_t>(s.chmask.mask & 0xF);
     if (cloth::on() && !n.skinned) {   // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, a draw taken as a static model: what its vertex stage and attributes say of it)
         cloth::DrawFacts facts;
         facts.key = p.key, facts.variant = p.variant, facts.triangles = static_cast<uint32_t>(n.g.count) / 3, facts.pass = static_map ? 2 : cascade ? 1 : 0, facts.nvattr = static_cast<uint32_t>(s.nvattr);
@@ -3796,6 +3833,96 @@ hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why) {
     s.ctexture = n.c.tex, s.threshold = n.c.threshold, s.skinned = n.skinned;
     std::memcpy(s.m, n.c.m, sizeof s.m);
     return hit::cut(s, frame, why);
+}
+
+/// (ours, not #727's) blascompact=0|1, RX_VK_RT_BLAS_COMPACT (default OFF): the functions are there, and the word or the variable says so
+bool compact_wanted(State& S) {
+    (void)S;
+    static const bool env = env_int("RX_VK_RT_BLAS_COMPACT", 0) != 0;
+    const int word = casters::blascompact_word();
+    return as_props && as_copy && (word >= 0 ? word != 0 : env);
+}
+
+/// (ours, not #727's) One frame of the compaction, recorded after the frame's builds and before the top level: the sizes that came back are read (without waiting), the sizes of the structures built long enough ago are asked for,
+/// the copies of those smaller by enough are recorded, and the copies that have run are swapped in (their rows written again next frame, the old structure destroyed on the deferred list). Every Vulkan call is the extension's own:
+/// a query pool of VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR (the accelerationStructure feature), the property written by vkCmdWriteAccelerationStructuresPropertiesKHR, a destination made as a bottom level of the queried
+/// size in a buffer with the acceleration structure storage usage, and vkCmdCopyAccelerationStructureKHR in COMPACT mode from a source built with ALLOW_COMPACTION
+void compact_step(State& S, VkCommandBuffer cmd, uint64_t frame) {
+    blas_compact::Compactor& c = S.compactor;
+    c.set_enabled(compact_wanted(S), frame);
+    if (!c.enabled() && c.pending() == 0) return;
+    if (!S.compact_pool) {
+        VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qi.queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR;
+        qi.queryCount = c.limits.slots;
+        if (vkCreateQueryPool(dev.device, &qi, nullptr, &S.compact_pool) != VK_SUCCESS) {
+            S.compact_pool = VK_NULL_HANDLE;
+            c.set_enabled(false, frame);
+            return;
+        }
+    }
+    for (const auto& [id, slot] : c.asked()) {   // (the sizes that came back: read without waiting; an answer not there is not an error)
+        uint64_t data[2] = {0, 0};
+        const VkResult r = vkGetQueryPoolResults(dev.device, S.compact_pool, slot, 1, sizeof data, data, sizeof data, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        const bool available = r == VK_SUCCESS && data[1] != 0;
+        c.result(id, available, available ? data[0] : 0, frame);
+    }
+    for (const auto& [id, size] : c.to_copy()) {   // (the copies)
+        const auto bi = S.compact_blas.find(id);
+        State::CompactDest d;
+        if (bi == S.compact_blas.end() || !bi->second->as || !make_as(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, size, d.as, d.buffer, d.memory, &d.address)) {
+            c.copy_recorded(id, false, frame);
+            continue;
+        }
+        d.bytes = size;
+        VkCopyAccelerationStructureInfoKHR ci{VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR};
+        ci.src = bi->second->as, ci.dst = d.as, ci.mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR;
+        ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (recorded into cmd itself, as the builds are)
+        full_barrier(cmd, "barrier (rt scene: before a bottom level is compacted)");
+        as_copy(cmd, &ci);
+        full_barrier(cmd, "barrier (rt scene: a bottom level compacted)");
+        note_work();
+        S.compact_dest[id] = d;
+        c.copy_recorded(id, true, frame);
+    }
+    const auto asks = c.to_query(frame);
+    if (!asks.empty()) {   // (the sizes of the structures built long enough ago: asked, the answers read in the next frames)
+        ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);
+        full_barrier(cmd, "barrier (rt scene: before the compacted sizes are asked)");
+        for (const auto& [id, slot] : asks) {
+            const auto bi = S.compact_blas.find(id);
+            if (bi == S.compact_blas.end() || !bi->second->as) {
+                c.dropped(id, frame);
+                continue;
+            }
+            (::vkx::vkCmdResetQueryPool)(cmd, S.compact_pool, slot, 1);   // (direct, not through the recorder: the write below follows it in cmd)
+            const VkAccelerationStructureKHR as = bi->second->as;
+            as_props(cmd, 1, &as, VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, S.compact_pool, slot);
+        }
+        note_work();
+    }
+    for (const uint64_t id : c.to_swap(frame)) {   // (the copies that have run: swapped in)
+        const auto bi = S.compact_blas.find(id);
+        const auto di = S.compact_dest.find(id);
+        if (bi == S.compact_blas.end() || di == S.compact_dest.end()) {
+            c.dropped(id, frame);
+            continue;
+        }
+        Blas& b = *bi->second;
+        const State::CompactDest d = di->second;
+        S.compact_dest.erase(di);
+        c.swapped(id, frame);
+        const VkAccelerationStructureKHR old_as = b.as;
+        const VkBuffer old_buffer = b.buffer;
+        const VmaAllocation old_memory = b.memory;
+        later(S, [old_as, old_buffer, old_memory] {   // (the old structure: its address is in rows that are written again next frame, and in the top levels of the frames in flight)
+            as_destroy(dev.device, old_as, nullptr);
+            destroy_buffer(old_buffer, old_memory);
+        });
+        S.blas_bytes = S.blas_bytes - std::min(S.blas_bytes, b.bytes) + d.bytes;
+        b.as = d.as, b.buffer = d.buffer, b.memory = d.memory, b.address = d.address, b.bytes = d.bytes, b.compacted = true;
+        inst::store().bottom_changed(&b, false);   // (ours, not #727's: the compacted structure's address: its rows are written again)
+    }
 }
 
 #include "vk_rt_scene_inst.inc"   // (ours, not #727's: the instance store's check, which needs this file's types)
@@ -3872,6 +3999,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     struct Build {
         Blas* b;
         bool cards = false;   // (an opacity micromap over it)
+        bool compactable = false;   // (ours, not #727's: built with ALLOW_COMPACTION)
         VkMicromapUsageEXT usage;
         VkAccelerationStructureTrianglesOpacityMicromapEXT omm;
         VkAccelerationStructureGeometryKHR geo;
@@ -4111,8 +4239,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             const bool take = verdict == cut_rules::Hull::kHull && hull_rule();
             if (verdict == cut_rules::Hull::kHull && S.hull_geos.size() < 4000) S.hull_geos.insert(GeoHash{}(n.g));
             if (verdict != cut_rules::Hull::kHasLitSlot && verdict != cut_rules::Hull::kLitDrawn && verdict != cut_rules::Hull::kTooYoung && S.hull_told.size() < 48 && (verdict == cut_rules::Hull::kHull || S.hull_told.size() < 16) && S.hull_told.insert(GeoHash{}(n.g)).second)
-                logf("vk: rt scene: a plain pre-pass draw with no textured lit draw of its geometry (candidate hull): geometry %016llx, %d triangles, program %016llx, object block %#llx: %s%s", static_cast<unsigned long long>(GeoHash{}(n.g)), n.g.count / 3, static_cast<unsigned long long>(n.program),
-                     static_cast<unsigned long long>(n.object), cut_rules::hull_name(verdict), verdict == cut_rules::Hull::kHull && !take ? " (found, left in: hulls=0)" : "");
+                logf("vk: rt scene: a plain pre-pass draw with no textured lit draw of its geometry (candidate hull): geometry %016llx, %d triangles, program %016llx, object block %#llx, colour write mask %x (0: a depth-only draw), seen by the pre-pass for %llu frames: %s%s", static_cast<unsigned long long>(GeoHash{}(n.g)), n.g.count / 3, static_cast<unsigned long long>(n.program),
+                     static_cast<unsigned long long>(n.object), static_cast<unsigned>(n.cmask), static_cast<unsigned long long>(hf.frames_seen), cut_rules::hull_name(verdict), verdict == cut_rules::Hull::kHull && !take ? " (found, left in: hulls=0)" : "");
             if (take) {
                 S.st_hull++, S.tot_hull++;
                 continue;
@@ -4528,6 +4656,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (!b.shown) inst::store().bottom_changed(&b, false);   // (ours, not #727's: its caster slots are kCaster now, not kBlocker)
             b.shown = true;
         }
+        if (stale && b.compacted && b.queued != frame) drop_blas(S, b);   // (ours, not #727's: rebuilt from changed memory: the compacted structure is smaller than a build needs: given up whole, a full-size one is made below)
         if (stale && b.queued != frame && frame >= b.retry) {
             const uint32_t prims = (uint32_t)g.count / 3;
             Build k{};
@@ -4584,6 +4713,9 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
                 k.omm.indexType = VK_INDEX_TYPE_NONE_KHR, k.omm.usageCountsCount = 1, k.omm.pUsageCounts = &k.usage, k.omm.micromap = b.mm;
                 k.geo.geometry.triangles.pNext = &k.omm;   // (for the size's query; set again where the builds are recorded)
             }
+            // (ours, not #727's: blascompact=1: a structure made new here, for a model without a micromap, is made for builds with ALLOW_COMPACTION, and every later build of it has the flag too: the size asked for with the flag is the one the structure is made for. One made before the word was on, or with a micromap, never has it)
+            if (!b.as && compact_wanted(S) && !b.cut) b.compact_flag = true;
+            if (b.compact_flag) k.info.flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR, k.compactable = true;
             if (!b.as) {
                 VkAccelerationStructureBuildSizesInfoKHR sz{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
                 as_sizes(dev.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &k.info, &prims, &sz);
@@ -5473,6 +5605,16 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             if (b.built) b.rebuilds++, S.st_rebuilt++;
             else S.st_built++;
             b.built = frame, b.gen = gen;
+            if (builds[i].compactable) {   // (ours, not #727's: blascompact: a build with the flag registers the structure, or restarts its entry: what was pending is void)
+                if (b.cid) {
+                    bool was = false;
+                    const blas_compact::Cancel c = S.compactor.rebuilt(b.cid, frame, &was);
+                    if (c.discard_destination) compact_discard_destination(S, b.cid);
+                } else if (S.compactor.enabled()) {
+                    b.cid = S.compactor.add(b.bytes, frame);
+                    if (b.cid) S.compact_blas[b.cid] = &b;
+                }
+            }
         }
         if (!micromaps.empty()) {
             for (size_t i = 0; i < micromaps.size(); i++) micromaps[i].pUsageCounts = &micromap_usage[i];
@@ -5487,6 +5629,7 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         note_work();
         S.st_tris += tris;
     }
+    compact_step(S, cmd, frame);   // (ours, not #727's: blascompact=1)
     S.st_waiting += waiting;
     S.st_notes += S.notes.size();
     for (int i = 0; i < R_COUNT; i++) S.st_reasons[i] += S.reasons[i];

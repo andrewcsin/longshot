@@ -312,6 +312,29 @@ bool sun_escapes(vec3 from, vec3 dir, uint am) {
     return !((pt.probe.w & 0x100) != 0 && offscreen_blocks(from, dir, am == 0u ? 1u : am));
 }
 
+/// (the probe's) the first hit that STOPS the ray, tested as the sun's own ray tests it (sun_escapes: the baked bits where the pass has them, the exact rows where am is 0, a hole passed): the instance + 1 and the distance as a
+/// float's bits, or 0 and 0 for none. The list of instances the probe prints holds every instance met with its cut-outs as whole triangles: this is the one that matters
+uvec2 sun_blocker(vec3 from, vec3 dir, uint am, uint mask) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, tlas, am == kAlphaNone ? RAYS_OPAQUE : RAYS, mask, from, 0.0, dir, 4000.0);
+    if (am == kAlphaNone) {
+        while (rayQueryProceedEXT(q)) {}
+    } else {
+#ifdef ALPHA
+        for (uint seen = 0u; rayQueryProceedEXT(q);) {
+            const float t = rayQueryGetIntersectionTEXT(q, false);
+            if (pt_sun_solid(uint(rayQueryGetIntersectionInstanceIdEXT(q, false)), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, false)), rayQueryGetIntersectionBarycentricsEXT(q, false), seen++, t,
+                             rayQueryGetWorldRayOriginEXT(q) + rayQueryGetWorldRayDirectionEXT(q) * t, am == 0u))
+                rayQueryConfirmIntersectionEXT(q);
+        }
+#else
+        while (rayQueryProceedEXT(q)) {}
+#endif
+    }
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return uvec2(0u);
+    return uvec2(uint(rayQueryGetIntersectionInstanceIdEXT(q, true)) + 1u, floatBitsToUint(rayQueryGetIntersectionTEXT(q, true)));
+}
+
 /// The measured mean of a slot's emission (the running mean of the game's own colour at the slot's pixels, rt_pt_slots.comp), times its weight (it ages out when the slot is not on the screen); each channel held to the
 /// record's rgb when that is above 0 (the scene's upper bound for the class)
 vec3 measured_emission(uint slot, vec3 bound) {
@@ -1146,7 +1169,7 @@ void main() {
                     }
                 }
                 {   // what the sun's ray meets from this surface point, in order (the caster census's question: which instances stand between the point and the sun, with the shadow rays' mask and without the casters' bit 0x80).
-                    // Two lists of up to six different instances, 13 words each from kCntProbeSun: 1 << 8 | the number of instances, then (instance in the low 24 bits and how often the ray met it in the top 8, the first distance as a float) an instance. Cut-outs count as whole triangles here
+                    // Two lists of up to FIVE different instances, 13 words each from kCntProbeSun: 1 << 8 | the number of instances, then (instance in the low 24 bits and how often the ray met it in the top 8, the first distance as a float) an instance, and words 11 and 12: the sun's own ray with the list's classes, as the pass tests it (the cut-outs' bits, holes passed): the instance + 1 that stops it and the distance, 0 for none. Cut-outs count as whole triangles here
                     const vec3 P = world_of(g, texelFetch(scene_depth, g, 0).r);
                     const vec3 Ls = normalize(pt.sun.xyz);
                     const vec3 Nn = nlen > 1e-3 ? nr.xyz / nlen : Ls;
@@ -1171,7 +1194,7 @@ void main() {
                                     listed = true;
                                 }
                             }
-                            if (!listed && found < 6u) {
+                            if (!listed && found < 5u) {
                                 counts.c[kCntProbeSun + list * 13u + 1u + found * 2u] = iid | (1u << 24);
                                 counts.c[kCntProbeSun + list * 13u + 2u + found * 2u] = floatBitsToUint(th);
                                 found++;
@@ -1179,6 +1202,11 @@ void main() {
                             t0 = th + 0.003;
                         }
                         counts.c[kCntProbeSun + list * 13u] = 256u | found;
+                        {   // (words 11 and 12: the sun's own ray with these classes, as the pass tests it: what stops it)
+                            const uvec2 stop = sun_blocker(from, Ls, pt.lightx.w > 0.5 ? 1u : 0u, list_mask);
+                            counts.c[kCntProbeSun + list * 13u + 11u] = stop.x;
+                            counts.c[kCntProbeSun + list * 13u + 12u] = stop.y;
+                        }
                     }
                 }
             }

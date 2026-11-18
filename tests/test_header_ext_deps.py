@@ -3,7 +3,8 @@ switches.def twice, and before, the keys counted only .h, .hpp and .inc (HEADER_
 new switch row then compiled nothing again: an update with the old object cache, or a pack over a base, kept the old switch
 table in vk_main.o and vk_shader.o, and the renderer said "not a switch of this build" for the new switch. Now a .def or .inl
 edit compiles the files that read it, through the same depfile keys (renderer_deps, rekey_depfiles) the build uses, and an
-object that reads none of them keeps the key it had. The broken variant (the old extensions) must keep the old object.
+object that reads none of them keeps the key it had, and the sources' fingerprint (nx2/version.py) counts them too. The
+broken variants (the old extensions) must keep the old object and the old fingerprint.
 
 Nothing here runs a real compiler or needs the game.
 
@@ -23,6 +24,7 @@ sys.path[:0] = [str(ROOT / "nx2"), str(ROOT / "third_party" / "a64-kit" / "tools
 spec = importlib.util.spec_from_file_location("build_header_exts", ROOT / "nx2" / "build.py")
 build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
+import version  # noqa: E402  (nx2/version.py, on the path above)
 
 OLD_EXTS = (".h", ".hpp", ".inc")   # (what the keys counted before: .def and .inl left out)
 
@@ -46,8 +48,8 @@ def expand(path):
         out += expand(inc)
     return out
 open(obj, "wb").write(expand(src))
-esc = lambda p: p.replace("\\", "/").replace(" ", "\\ ")
-open(obj[:-2] + ".d", "w").write("%s: %s\n" % (esc(obj), " ".join(esc(p) for p in [src] + read)))
+esc = lambda p: p.replace("\\", "/").replace("$", "$$").replace(" ", "\\ ")
+open(obj[:-2] + ".d", "w", encoding="utf-8").write("%s: %s\n" % (esc(obj), " ".join(esc(p) for p in [src] + read)))
 '''
 
 INCLUDE = re.compile(r'#\s*include\s*"([^"]+)"')
@@ -167,6 +169,22 @@ class HeaderExtensionTests(unittest.TestCase):
         with mock.patch.object(build, "HEADER_EXTS", OLD_EXTS):
             main2, _, _ = self.new_row_scenario()
         self.assertNotIn(b"SW(RX_NEW_ROW)", main2, "the broken variant compiled the includer again: the test proves nothing")
+
+    def test_the_source_fingerprint_counts_def_and_inl(self):
+        """The game's first log line names the sources' fingerprint (nx2/version.py): a build with another switch row is
+        another build. The old extension list is the broken variant"""
+        d = Path(self.temporary.name)
+        first = version.fingerprint(str(d))
+        self.table.write_bytes(b"SW(RX_NEW_ROW)\nSW(RX_OLD_ROW)\n")
+        second = version.fingerprint(str(d))
+        self.assertNotEqual(first, second, "a switches.def edit kept the fingerprint")
+        self.inline.write_bytes(b"int v2;\n")
+        self.assertNotEqual(version.fingerprint(str(d)), second, "an .inl edit kept the fingerprint")
+        old = tuple(x for x in version.SOURCE_EXT if x not in (".def", ".inl"))
+        with mock.patch.object(version, "SOURCE_EXT", old):
+            before = version.fingerprint(str(d))
+            self.table.write_bytes(b"SW(RX_OTHER_ROW)\n")
+            self.assertEqual(version.fingerprint(str(d)), before, "the broken variant saw the edit: the check proves nothing")
 
     def test_every_extension_the_sources_include_is_counted(self):
         """Every file host/ and gpu/ #include "..." by name has an extension the keys count, so a new kind of included file

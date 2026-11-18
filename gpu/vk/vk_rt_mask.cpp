@@ -220,6 +220,7 @@ struct State {
     float last_jitter[2]{};
     uint64_t last_frame = 0;
     uint64_t depth_gen = 0;   // (texture_destroy_generation when the depth was taken)
+    uint64_t big_area = 0;    // (ours: the largest scene-formatted target with a depth seen so far: the main scene's; a target a quarter of it or less, the game's small 128 x 128 scene, is never the view)
     bool told = false;
     // (the pass)
     Tune tune;
@@ -1026,6 +1027,9 @@ void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs&, const 
     if (!at.n || !at.color[0] || !at.depth || at.color_format[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || at.width < 64) return;
     State& k = st();
     const uint64_t now = texture_frame_no();
+    const uint64_t area = static_cast<uint64_t>(at.width) * at.height;
+    if (k.big_area > 0 && k.view.valid && now > k.view.frame + 120) k.big_area = 0;   // (no main scene for two seconds: the scene became smaller (a lower resolution): the largest is told again)
+    if (k.big_area > 0 && area * 4 <= k.big_area) return;   // (ours: the game's small scene is no view: the mode's images and passes follow the main scene's, which the small one drawn before it in a frame had taken away, the guides' images made again by turns)
     if (k.view.valid && k.view.frame == now && (uint64_t)at.width * at.height <= (uint64_t)k.view.width * k.view.height) return;
     const nvn_p_bind_buf& cam = s.ubo[0][0];
     if (!cam.addr || cam.size < 0x230) return;
@@ -1097,6 +1101,7 @@ void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs&, const 
     }
     if (sun_known) std::memcpy(v.sun, sun, sizeof v.sun), v.sun_known = true;   // (else the last one known stays)
     v.depth = at.depth, v.width = at.width, v.height = at.height, v.frame = now, v.valid = true;
+    k.big_area = std::max(k.big_area, area);
     k.depth_gen = texture_destroy_generation();
     if (!k.told || (probe_every() && probe_frame())) {
         k.told = true;

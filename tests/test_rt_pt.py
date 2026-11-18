@@ -272,11 +272,14 @@ def main():
     need("k.unguided[p.key]++;" in host and "std::string unguided_report() {" in host and "s.unguided_report = unguided_report()" in host and "opaque draws into the scene of programs with no guide stores" in policy and "char buf[20000];" in policy,
          "the opaque draws of programs with no guide stores, by program, in the status (the terrain family without an environment cube has none: its triangles are the game's own colour)")
     need('value("pixhist")' in policy and "void pixhist_hook(VkCommandBuffer cmd, State& k, const Program& p, const DrawTargets& at, uint64_t now)" in host and "pixhist_hook(cmd, k, p, at, now);" in host and "build rt_pt_pixel.comp rt_pt_pixel_comp RT_PT_PIXEL_COMP_SPV" in (ROOT / "gpu" / "vk" / "shaders" / "rt_pt_build.sh").read_text(encoding="utf-8") and
-         "o.v[2 * pc.slot] = imageLoad(src, pc.px);" in (ROOT / "gpu" / "vk" / "shaders" / "rt_pt_pixel.comp").read_text(encoding="utf-8"), "the pixel history probe: the word, the hook before every draw, the one-texel copy into a host-visible buffer")
+         "o.v[pc.slot] = imageLoad(src, pc.px);" in (ROOT / "gpu" / "vk" / "shaders" / "rt_pt_pixel.comp").read_text(encoding="utf-8"), "the pixel history probe: the word, the hook before every draw, the one-texel copy into a host-visible buffer")
     need("void pixhist_off(State& k) {" in host and "return pixhist_off(k);" in host and "k.pix_left = 0, k.pix_n = 0, k.pix_frame = ~0ull, k.pix_dirty = false, k.pix_view = VK_NULL_HANDLE" in host and "k.main_area = std::max(k.main_area" in host and "a second, smaller scene" in host,
          "the pixel history probe puts everything back when its frames end, and a small pass of the frame is no scene for the late layers' images")
     need('value("terrainalb")' in policy and "int terrain_alb = 1;" in policy and "k.live.terrain_alb != 0 && show && guides.albedo && guides.specular" in host and "build rt_pt_albedo.comp rt_pt_albedo_comp RT_PT_ALBEDO_COMP_SPV" in (ROOT / "gpu" / "vk" / "shaders" / "rt_pt_build.sh").read_text(encoding="utf-8") and "(flags & 32u) == 0u" in (ROOT / "gpu" / "vk" / "shaders" / "rt_pt_albedo.comp").read_text(encoding="utf-8"),
          "terrainalb: the ground programs' albedo guide taken again before the pass, by the live word (0 as stored, 1 the game's hue, 2 grey)")
+    need("dot(nm, nb) < 0.95" in late_cs and "result = after;" in late_cs, "a layer over a surface whose colour has another hue than the game's before it keeps the game's colour after it")
+    need("if (k.big_area > 0 && area * 4 <= k.big_area) return;" in read(VK / "vk_rt_mask.cpp") and "std::string guides_sets_made() {" in read(VK / "vk_rt_guides.cpp") and "guide image sets made since the start, by scene size" in policy,
+         "the game's small scene is never the view (the guides' images follow the main scene alone), and the status counts the guide image sets made by size")
     # 6. documented
     doc = read(ROOT / "docs" / "ray-tracing.md")
     for word in ("## Path-traced mode", "RX_VK_RT_PT", "RX_VK_RT_PT_CTL", "vk: rt path:", "rt_pt_build.sh", "probe", "calibration", "the environment cube", "the fog"):

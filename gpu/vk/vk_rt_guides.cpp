@@ -71,6 +71,7 @@ struct State {
     VkDescriptorSet set_mark = VK_NULL_HANDLE, ring_mark[kSets]{}, set_mark_surface = VK_NULL_HANDLE, ring_mark_surface[kSets]{}, set_mark_writing = VK_NULL_HANDLE, ring_mark_writing[kSets]{};
     VkDescriptorSet set_none = VK_NULL_HANDLE, set_real = VK_NULL_HANDLE, ring[kSets]{};   // (the images' set is the next of a ring when the images are made again: a resize)
     uint32_t turn = 0;
+    std::map<uint64_t, uint32_t> sets_made;   // (ours: the image sets made since the start, by scene size: one each when the guides follow the main scene alone)
     std::mutex mu_no_diffuse;   // (ours: the programs the patch found no diffuse environment lookup in)
     std::unordered_set<uint64_t> no_diffuse;
     std::mutex mu_programs;   // (ours: the blended lit draws by program and class since the last report)
@@ -244,6 +245,7 @@ bool prepare(VkCommandBuffer cmd, State& k) {
         k.set_mark_writing = k.ring_mark_writing[turn];
         write_set(k.set_mark_writing, marked_writing);
         k.width = v.width, k.height = v.height;
+        k.sets_made[(static_cast<uint64_t>(v.width) << 32) | v.height]++;
         logf("vk: rt guides: images for a scene of %ux%u: normal and roughness RGBA16F, albedo RGBA8, F0 and flags RGBA8", v.width, v.height);
     } else {
         // (every pixel is "no guide" until a patched program writes it: nothing is the frame before's)
@@ -318,6 +320,18 @@ Images frame_images() {
 }  // namespace guides
 
 bool guides_on() { return guides::on(); }
+
+std::string guides_sets_made() {
+    State& k = st();
+    std::lock_guard lk(k.mu);
+    std::string out;
+    char b[48];
+    for (const auto& [key, n] : k.sets_made) {
+        std::snprintf(b, sizeof b, "%s%ux%u %u", out.empty() ? "" : ", ", static_cast<unsigned>(key >> 32), static_cast<unsigned>(key & 0xffffffffu), n);
+        out += b;
+    }
+    return out;
+}
 
 bool guides_no_diffuse(uint64_t key) {
     State& k = st();

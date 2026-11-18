@@ -58,6 +58,14 @@ void main() {
                     added = true;
                 }
             }
+            if (layer) {   // (a layer over a surface whose guide the game's own colour does not agree with: the mode's colour there has another hue than the game's colour under the layer (the Hyrule Field path: an opaque draw's albedo guide was a dark violet pattern, the layer on top the game's brown), so the ratio of the two would carry the wrong hue: the game's colour after the layer stands)
+                const vec3 nm = normalize(max(m, vec3(1e-6))), nb = normalize(max(before, vec3(1e-6)));
+                if (dot(nm, nb) < 0.95) {
+                    result = after;
+                    scaled = true;
+                    added = false;
+                }
+            }
             result = max(result, vec3(0.0));
             atomicAdd(s_c[3], 1u);
             if (layer1 || mixed) atomicAdd(s_c[4], 1u);

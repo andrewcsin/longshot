@@ -244,6 +244,8 @@ std::string water_report();
 bool program_patched(const Program& p);
 /// The guide patch found a specular lookup in the program's fragment module and no diffuse environment lookup (the forward-lit family's mark: its ambient is baked in the vertex attributes)
 bool guides_no_diffuse(uint64_t key);
+/// The guide image sets made since the start by scene size ("1280x720 1, 128x128 0"): one each, and no more, when the guides follow the main scene alone
+std::string guides_sets_made();
 void precompile_report(size_t notes, size_t patched);
 void precompile_variants_report(size_t built);   // (the water programs' variants the preparation built)
 

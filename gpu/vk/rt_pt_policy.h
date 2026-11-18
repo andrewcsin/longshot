@@ -633,6 +633,7 @@ struct Snapshot {
     int late_surface = 0;                     // (latesurface: 0 off, 1 decals, 2 and the depth-writing layers)
     uint32_t late_writing_pixels = 0;         // (covered pixels a depth-writing alpha layer painted: the ratio rule took them under latesurface=2)
     std::string unguided_report;              // (the opaque draws into the scene of programs the guide patch did not take, by program and draws: the pixels of their triangles are the game's own colour in the mode's picture)
+    std::string guide_sets;                   // (the guide image sets made since the start, by scene size)
     std::string water_report;                 // (the water programs: what the patch found, the draws with the variant and with the game's lighting, and why)
     std::string surface_programs;             // (the blended lit draws since the last status, by program and class)
     bool late_guide = false;                  // (lateguide on)
@@ -858,6 +859,10 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                       "\nvk: rt path: the sun's cut-out candidates: %u met; %u confirmed solid for want of bits (no table entry, a level or a triangle out of range, past the cap of 64, no word: a card whose bits are not baked), "
                       "%u decided by the bits with no exact row, %u with an exact row and no texture the table could lend (the bits decided)",
                       c.w[kCntAlphaCand], c.w[kCntAlphaNoBits], c.w[kCntAlphaNoExact], c.w[kCntAlphaNoTex]);
+        at = static_cast<int>(std::strlen(buf));
+    }
+    if (!s.guide_sets.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf) {
+        std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%s", ("\nvk: rt path: guide image sets made since the start, by scene size (each stays at one when the guides follow the main scene alone): " + s.guide_sets).c_str());
         at = static_cast<int>(std::strlen(buf));
     }
     if (!s.unguided_report.empty() && at > 0 && static_cast<size_t>(at) < sizeof buf) {

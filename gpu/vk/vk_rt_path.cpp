@@ -711,7 +711,7 @@ void read_log(State& k, uint64_t now) {
         const bindless::Stats b = bindless::stats();
         s.bl_capacity = bindless::capacity(), s.bl_used = b.used, s.bl_given = b.given, s.bl_expired = b.expired, s.bl_full = b.full, s.bl_refused = b.refused, s.bl_stale = b.stale;
     }
-    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? pol::depth_of(k.live.depth, opts.rt_pt_depth) : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.late_surface = k.live.late_surface, s.late_surface_pixels = c.w[pol::kCntLateSurface], s.late_writing_pixels = c.w[pol::kCntLateWriting], s.surface_programs = guides::surface_programs(), s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_reuse = k.live.emit_reuse, s.hist_bilinear = k.live.hist_bilinear, s.mat_occ = k.live.mat_occ, s.emit_anim = k.live.emit_anim, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.water_report = rt::water_report(), s.unguided_report = unguided_report(), s.late_recopies = k.late_recopy_total, s.late_guide = k.live.late_guide, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
+    s.drift_angle = k.drift.angle, s.drift_colour = k.drift.colour, s.memory_cap = k.memory_cap, s.capped_frames = k.capped_frames, s.light_cuts = k.light_cuts, s.sun_drifts = k.sun_drifts, s.camera_moved = k.camera_moved, s.denoise = k.dn_in_use, s.dn_passes = k.dn.passes, s.movers = k.live.movers, s.spec = k.live.spec && k.bounce_used, s.depth = k.bounce_used ? pol::depth_of(k.live.depth, opts.rt_pt_depth) : 1, s.sun_split = k.split_last, s.scale_wanted = pol::scale_of(k.live.ptscale, opts.rt_pt_scale), s.scale = k.scale_in_use, s.scaled_w = pol::scaled_extent(k.width, k.scale_in_use), s.scaled_h = pol::scaled_extent(k.height, k.scale_in_use), s.sample_off[0] = k.sample_at[0], s.sample_off[1] = k.sample_at[1], s.ptjitter = k.live.ptjitter, s.sunacc = k.live.sunacc, s.emis_measure = k.live.emis_measure, s.emission = k.live.emission, s.emis_clamp = k.live.emis_clamp, s.late_surface = k.live.late_surface, s.late_surface_pixels = c.w[pol::kCntLateSurface], s.late_writing_pixels = c.w[pol::kCntLateWriting], s.surface_programs = guides::surface_programs(), s.emit_full = k.live.emit_full && k.live.emit_sample && k.live.emission, s.emit_acc = k.live.emit_acc, s.emit_reuse = k.live.emit_reuse, s.hist_bilinear = k.live.hist_bilinear, s.mat_occ = k.live.mat_occ, s.emit_anim = k.live.emit_anim, s.emit_hl = k.live.emit_hl, s.glow_strength = k.live.emit_gain > 0.0f ? k.live.emit_gain : pol::glow_strength(opts.rt_pt_glow), s.emis_tint = k.live.emis_tint, s.emit_sample = k.live.emit_sample && k.live.emission, s.emit_cands = k.live.emit_cands, s.sun_alpha = k.live.sun_alpha, s.sun_cards = k.live.sun_cards, s.sun_exact = k.sun_exact, s.late_copy = k.live.late_copy, s.water_report = rt::water_report(), s.guide_sets = rt::guides_sets_made(), s.unguided_report = unguided_report(), s.late_recopies = k.late_recopy_total, s.late_guide = k.live.late_guide, s.late_copies = k.late_copies, s.late_dirty = k.late_dirty_frames, s.late_keep = k.live.late_keep, s.probe_x = k.probe_at[slot][0], s.probe_y = k.probe_at[slot][1], s.lights_cut_share = k.live.light_cut, s.lights_floor_share = k.live.light_floor, s.panes_point = emitters::panes_point(), s.bounce_alpha = k.live.bounce_alpha, s.spec_alpha = k.live.spec_alpha, s.flat_from = k.live.flat_from, s.bounce = k.bounce_used, s.hit_pipe = k.hit_in_use, s.hit_why = k.hit_why;
     s.decode[0] = k.light.decode[0], s.decode[1] = k.light.decode[1];
     s.cube = k.light.cube_frame != 0 && k.light.cube_frame + 2 >= now;
     s.cube_why = k.cube_why;
@@ -890,12 +890,12 @@ constexpr uint32_t kPixMax = 2048, kPixFrames = 8;
 /// A sample of the pixel into the next slot of the frame's part of the buffer (k.mu held; outside a pass: ended here), for the draw `d` about to be recorded (closing: the end of a run of scene draws)
 void pixhist_sample(VkCommandBuffer cmd, State& k, uint64_t now, const State::CurDraw& d, uint64_t key, uint64_t target, VkImageView view, bool closing) {
     if (k.pix_n >= kPixMax || !view) return;
-    if (!k.pixel.pipeline && !make_pipe(k.pixel, RT_PT_PIXEL_COMP_SPV, sizeof RT_PT_PIXEL_COMP_SPV, {kStorage, kBuffer, kStorage}, 12, "pixel history's copy pass")) return void(k.pix_failed = true);
+    if (!k.pixel.pipeline && !make_pipe(k.pixel, RT_PT_PIXEL_COMP_SPV, sizeof RT_PT_PIXEL_COMP_SPV, {kStorage, kBuffer}, 12, "pixel history's copy pass")) return void(k.pix_failed = true);
     if (!k.pix_buf) {
         void* at = nullptr;
-        if (!create_buffer(static_cast<uint64_t>(kPixFrames) * kPixMax * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, k.pix_buf, k.pix_mem, &at) || !at) return void(k.pix_failed = true);
+        if (!create_buffer(static_cast<uint64_t>(kPixFrames) * kPixMax * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, k.pix_buf, k.pix_mem, &at) || !at) return void(k.pix_failed = true);
         k.pix_at = static_cast<float*>(at);
-        std::memset(k.pix_at, 0, static_cast<size_t>(kPixFrames) * kPixMax * 32);
+        std::memset(k.pix_at, 0, static_cast<size_t>(kPixFrames) * kPixMax * 16);
     }
     struct Disturbed {   // (from here commands are recorded: the game's programs push their descriptors again after)
         ~Disturbed() { descriptors_disturbed(); }
@@ -922,27 +922,26 @@ void pixhist_report(State& k, uint64_t now) {
         const uint64_t frame = k.pix_entries.front().frame;
         size_t end = 0;
         while (end < k.pix_entries.size() && k.pix_entries[end].frame == frame) end++;
-        invalidate_mapped(k.pix_mem, static_cast<uint64_t>(kPixFrames) * kPixMax * 32);
-        const auto rgb = [&](const State::PixEntry& e) { return k.pix_at + static_cast<size_t>(e.slot) * 8; };   // (the scene's colour, then the albedo guide)
+        invalidate_mapped(k.pix_mem, static_cast<uint64_t>(kPixFrames) * kPixMax * 16);
+        const auto rgb = [&](const State::PixEntry& e) { return k.pix_at + static_cast<size_t>(e.slot) * 4; };
         uint32_t changed = 0;
         for (size_t i = 0; i + 1 < end; i++) {
             const State::PixEntry& e = k.pix_entries[i];
             if (e.closing) continue;
             const float* a = rgb(e);
             const float* b = rgb(k.pix_entries[i + 1]);
-            if (std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]) < 1e-6f && std::fabs(a[4] - b[4]) + std::fabs(a[5] - b[5]) + std::fabs(a[6] - b[6]) < 1e-3f) continue;
+            if (std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]) < 1e-6f) continue;
             changed++;
             // (one log line for each draw: the log cuts a line at about 1,030 characters, and the list of a busy pixel is longer)
             char t[460];
-            std::snprintf(t, sizeof t, "vk: rt pixhist: frame %llu #%zu %s the fog: program %016llx, %s%s, depth test %u write %u func %u, %s, colour mask %x, target %llu: colour %.4f %.4f %.4f -> %.4f %.4f %.4f; albedo guide %.3f %.3f %.3f (flags %.0f) -> %.3f %.3f %.3f (flags %.0f)",
+            std::snprintf(t, sizeof t, "vk: rt pixhist: frame %llu #%zu %s the fog: program %016llx, %s%s, depth test %u write %u func %u, %s, colour mask %x, target %llu: %.4f %.4f %.4f -> %.4f %.4f %.4f",
                           static_cast<unsigned long long>(frame), i, e.after_fog ? "after" : "before", static_cast<unsigned long long>(e.key), e.blended ? "blended" : "not blended",
                           e.blended ? (std::string(" (src ") + std::to_string(e.src) + " dst " + std::to_string(e.dst) + ")").c_str() : "", e.depth_test, e.depth_write, e.depth_func,
                           e.patched ? "patched, stores guides" : (e.key == kFog ? "the fog's composite (volumetric fog, drawn with the mode off too: the scene colour times the 3D extinction volume plus the 3D in-scatter volume, light shafts included; the mode's own pass runs at this draw's hook, before it)" : "not patched (stores no guides)"), e.mask, static_cast<unsigned long long>(e.target), static_cast<double>(a[0]), static_cast<double>(a[1]), static_cast<double>(a[2]),
-                          static_cast<double>(b[0]), static_cast<double>(b[1]), static_cast<double>(b[2]), static_cast<double>(a[4]), static_cast<double>(a[5]), static_cast<double>(a[6]), static_cast<double>(a[7]) * 255.0,
-                          static_cast<double>(b[4]), static_cast<double>(b[5]), static_cast<double>(b[6]), static_cast<double>(b[7]) * 255.0);
+                          static_cast<double>(b[0]), static_cast<double>(b[1]), static_cast<double>(b[2]));
             logf("%s", t);
         }
-        logf("vk: rt pixhist: frame %llu, pixel (%d, %d) of %dx%d: %zu samples (one before each scene draw and one at the end of the run), %u of them changed the pixel or its albedo guide, each told above%s", static_cast<unsigned long long>(frame), k.pix_px, k.pix_py,
+        logf("vk: rt pixhist: frame %llu, pixel (%d, %d) of %dx%d: %zu samples (one before each scene draw and one at the end of the run), %u of them changed the pixel, each told above%s", static_cast<unsigned long long>(frame), k.pix_px, k.pix_py,
              k.pix_w, k.pix_h, end, changed, end >= kPixMax ? "; the buffer's slots ran out: later draws are not told" : "");
         k.pix_entries.erase(k.pix_entries.begin(), k.pix_entries.begin() + static_cast<std::ptrdiff_t>(end));
     }

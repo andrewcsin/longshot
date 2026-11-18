@@ -30,14 +30,15 @@ With HOS_NO_HANDOFF=1 there are no reservations, and B gets the mutex first in a
   - A sleeps; made again; B waits; a wake that moves no generation reaches both: A comes out, B sleeps again, and A
     counts itself out of nothing new, so a Signal still finds B;
   - A sleeps; made again; C waits; a Signal reserves for C, and its wake goes to A (oldest first here). A, from an
-    earlier life, may take any hand-off on its mutex, as every waiter could before the per-waiter rule: it takes C's,
-    and the mutex is free afterwards;
+    earlier life, may take any hand-off on its mutex, as every waiter could before the per-waiter rule: it takes C's
+    (it gets the mutex before C), and the mutex is free afterwards;
   - A sleeps (on one mutex); made again; B waits on another (held); a broadcast owes B its mutex; A comes out first and
     leaves B's hand-off alone;
   - A sleeps (on one mutex); made again; C waits on another; a Signal reserves C's mutex, and its one wake goes to A.
     A takes nothing there and passes the wake on (all of them): C comes out and takes its mutex, which another thread
     can then lock, not left reserved for a sleeper. Again with D coming in after the signal (A held at the gate) and the
-    host waking newest first: one passed-on wake would reach D, which sleeps again.
+    host waking newest first: one passed-on wake would reach D, which sleeps again; D must sleep on (the pass-on moves
+    no generation).
 - Many rounds, no gate: four waiters (untimed and 1 ms timed waits), a thread that Broadcasts or Signals each one, then
   waits with a zero timeout: no stall (a watchdog on the rounds), and at the end nothing is owed.
 - Semaphore: a release made while a 60 s TimedAcquireSemaphore sleeps wakes it (not its timeout); a
@@ -49,8 +50,8 @@ With HOS_NO_HANDOFF=1 there are no reservations, and B gets the mutex first in a
 Broken variants must fail, each at its own check: reservations any waiter takes (anonymous, as before the per-waiter
 rule), a Signal that moves the generation before it reserves, a Signal that wakes after letting cv->lk go, a life not
 counted when the object is made again, a waiter from an earlier life held to its old generation, counted out of the new
-counts, taking another mutex's hand-off, not passing on a wake it took while another mutex's hand-off is owed, or
-passing on only one, or (Wait, TimedWait) sleeping on at a wake, a TimedWait not passing its life, a Wait passing
+counts, held to its old generation on its own mutex, taking another mutex's hand-off, not passing on a wake it took while another mutex's hand-off is owed, or
+passing on only one or moving the generation as it does, or (Wait, TimedWait) sleeping on at a wake, a TimedWait not passing its life, a Wait passing
 generation 0, a release that does not wake the timed acquire, and bury_locked without its guard.
 
 python -I -B tests/test_cv_handoff_threads.py [--cc gcc]
@@ -526,6 +527,7 @@ static void remade(int handoff, int timed) {
     pthread_create(&th, NULL, lock_and_wake, NULL);
     CHECK(wait_for(&helper_locked, 15000));   /* (the mutex is not left reserved for C while C sleeps) */
     CHECK(wait_for(&c.done, 15000));
+    CHECK(a2.got < c.got);   /* (A took the hand-off on its own mutex: it got the mutex before C) */
     pthread_join(ta, NULL), pthread_join(tc, NULL), pthread_join(th, NULL);
     CHECK(mo.reserved == 0 && cvo.cv_owed == 0 && !mo.owner);
     CHECK(cvo.cv_in == 0 && cvo.cv_waiting == 0);   /* (the waiter from before counted itself out of nothing new) */
@@ -607,7 +609,7 @@ static void remade_signal_other(int handoff, int timed, int late) {
     signal_cv();   /* (reserves mo2 for C; the wake goes to A) */
     if (late) {
         CHECK(wait_for(&in_gate, 15000));   /* (A woken, held before it looks) */
-        CHECK(!c.done && mo2.reserved == handoff);
+        CHECK(!__atomic_load_n(&c.done, __ATOMIC_SEQ_CST) && __atomic_load_n(&mo2.reserved, __ATOMIC_SEQ_CST) == handoff);
         pthread_create(&td, NULL, waiter, &d);
         CHECK(wait_for(&d.locked, 15000));
         CHECK(wait_sleepers(&cvo.cv, 2));   /* (C and D) */
@@ -619,6 +621,7 @@ static void remade_signal_other(int handoff, int timed, int late) {
     if (late) CHECK(wait_for(&mo2_free_late, 15000));
     else CHECK(wait_for(&mo2_free, 15000));
     if (handoff) CHECK(wait_for(&c.done, 15000));   /* (C came out at the passed-on wake; HOS_NO_HANDOFF=1: it may sleep on) */
+    if (late) CHECK(wait_sleepers(&cvo.cv, 1) && !__atomic_load_n(&d.done, __ATOMIC_SEQ_CST));   /* (D, in after the signal, sleeps on) */
     broadcast_cv();
     CHECK(wait_for(&c.done, 15000));
     if (late) CHECK(wait_for(&d.done, 15000));
@@ -926,9 +929,10 @@ def main():
         broken("wait-gen-0", "@WAIT@", "cv_leave(cv, m, gen, life)", "cv_leave(cv, m, 0, life)", "w[i].got < o_back",
                "a Wait handing cv_leave generation 0 (any reservation) passes", "late")
         broken("stale-old-gen", "@FUNCS@", "if (same ? cv->cv_owed_gen[i] >= gen", "if (1 ? cv->cv_owed_gen[i] >= gen",
-               "mo2.reserved, __ATOMIC_SEQ_CST) == handoff",
-               "a waiter from an earlier life held to its old generation (taking another mutex's hand-off made at the same "
-               "generation) passes", "remade")
+               "a2.got < c.got", "a waiter from an earlier life held to its old generation passes", "remade")
+        broken("stale-gen-own-mutex", "@FUNCS@", ": cv->cv_owed_mutex[i] == m && (k < 0",
+               ": cv->cv_owed_mutex[i] == m && cv->cv_owed_gen[i] >= gen && (k < 0", "a2.got < c.got",
+               "a waiter from an earlier life held to its old generation on its own mutex passes", "remade")
         pass_on = "    if (!same && cv->cv_owed > (k >= 0)) WakeAllConditionVariable(&cv->cv);\n"
         broken("no-pass-on", "@FUNCS@", pass_on, "", "wait_for(&mo2_free, 15000)",
                "a waiter from an earlier life that took a Signal's wake for another mutex's waiter, not passing it on "
@@ -937,6 +941,9 @@ def main():
                "wait_for(&mo2_free_late, 15000)",
                "an earlier life's waiter passing on one wake (it can reach a waiter that came in after the signal) passes",
                "remade")
+        broken("pass-on-moves-gen", "@FUNCS@", pass_on, pass_on.replace("WakeAll", "cv->gen++, WakeAll"),
+               "!__atomic_load_n(&d.done", "an earlier life's waiter moving the generation as it passes the wake on "
+               "(the waiter in after the signal comes out) passes", "remade")
         broken("stale-any-mutex", "@FUNCS@", ": cv->cv_owed_mutex[i] == m && (k < 0", ": (k < 0",
                "mo2.reserved, __ATOMIC_SEQ_CST) == handoff",
                "a waiter from an earlier life taking (and giving back) another mutex's hand-off passes", "remade")

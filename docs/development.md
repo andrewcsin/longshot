@@ -295,6 +295,17 @@ game network cannot run, not restored temporal AA. Its RGBA16F shader and histor
 the perceptual input once. `RX_VK_TAAU_KEYS=fd029a317a9a4b94` exercises that replacement on hardware that otherwise
 runs the native network; this is a test override, not a requirement for GPUs already using the fallback.
 
+The Render resolution row's fixed shares (67%, 58%, 50%, 33%) each have a network of their own, left out wherever the
+cooperative-matrix networks are (every GPU but NVIDIA's, software multiplies, no f16) or the movie networks' linear rule
+takes them. There the renderer draws their output in two passes (`fixed_share_upscale`, `shaders/fixed_share_upscale.comp`):
+FXAA on the input's texels at the Render resolution, then AMD FSR 1 EASU (`third_party/fidelityfx-sdk`, MIT) to the
+output's size. EASU only up to 2x a side, the largest ratio AMD's FSR 1 guide has a mode for (Performance, 2.0x per
+dimension): 67%, 58% and 50%; 33% (3x) gets the edge pass and the linear stretch. `RX_VK_TAAU_FXAA=0` leaves the edge pass
+out, here and in the 3/4 stand-in alike (`=2` draws the texels it moved), `RX_VK_FIXED_SHARE_EASU=0` stretches linearly;
+both: the plain stretch as before. The extra image is the input's size in RGBA16F (1.8 MB at 640x360), logged when it is
+made (`vk: fixed shares' upscale: its 640x360 RGBA16F image made`), and kept for the rest of the run once made.
+`RX_VK_PASS_TIMING=1` names each pass's GPU time (`fixed shares' upscale: FXAA at the Render resolution`, `... FSR 1 EASU`).
+
 
 
 **FSR 3.1 frame generation** makes the frames at any Frame generation setting (Auto, 2x to 8x) where DLSS FG does not, with

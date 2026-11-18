@@ -1,0 +1,93 @@
+#version 450
+// (longshot) The Render resolution row's fixed shares' upscale where their network is left out (vk_draw.cpp
+// fixed_share_upscale): the network's input, the square root of the scene colour at the Render resolution (as
+// taau_upscale.comp's), made into its output in two dispatches of this shader.
+//
+// Stage 0, at the input's size: each texel at its centre, with FXAA 3.11 (taau_upscale.comp's, the same thresholds) when
+// pc.mode bit 0 is set, into `mid` (RGBA16F). On texel centres FXAA's taps are the texels themselves, as it is designed;
+// run per output pixel through the linear filter, as the 3/4 stand-in runs it, each output pixel moved on its own and
+// the 2x stretch kept its 2-pixel steps.
+// Stage 1, at the output's size: `mid` stretched by AMD FSR 1 EASU (third_party/fidelityfx-sdk, MIT; bit 1), which
+// follows the edges, else by the linear filter; then squared back into `dst`. EASU's result is held between the four
+// nearest texels (its own deringing), so it is never below the input's range; a non-finite result takes the linear sample.
+// (bit 2, RX_VK_TAAU_FXAA=2: stage 0 draws the texels FXAA moved red along an edge, blue for the sub-pixel blend)
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D src;
+layout(binding = 1, rgba16f) uniform writeonly image2D mid;
+layout(binding = 2, r11f_g11f_b10f) uniform writeonly image2D dst;
+layout(push_constant) uniform P { ivec2 size; int mode; int stage; uvec4 con0, con1, con2, con3; } pc;
+
+#define FFX_GPU 1
+#define FFX_GLSL 1
+#define FFX_FSR_EASU_FLOAT 1
+#include "FidelityFX/gpu/ffx_core.h"
+FfxFloat32x4 FsrEasuRF(FfxFloat32x2 p) { return textureGather(src, p, 0); }
+FfxFloat32x4 FsrEasuGF(FfxFloat32x2 p) { return textureGather(src, p, 1); }
+FfxFloat32x4 FsrEasuBF(FfxFloat32x2 p) { return textureGather(src, p, 2); }
+#include "FidelityFX/gpu/fsr1/ffx_fsr1.h"
+
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+float L(vec2 uv) { return luma(textureLod(src, uv, 0.0).rgb); }
+vec3 fxaa(vec2 uv, vec3 rgbM, out int moved) {
+    moved = 0;
+    const vec2 px = 1.0 / vec2(textureSize(src, 0));
+    const float m = luma(rgbM);
+    float n = L(uv + vec2(0.0, -px.y)), s = L(uv + vec2(0.0, px.y));
+    const float e = L(uv + vec2(px.x, 0.0)), w = L(uv + vec2(-px.x, 0.0));
+    const float hi = max(max(max(n, s), max(e, w)), m), lo = min(min(min(n, s), min(e, w)), m);
+    const float range = hi - lo;
+    if (range < max(0.0833, hi * 0.166)) return rgbM;   // (no edge: flat areas and fine textures keep their texel)
+    const float nw = L(uv - px), se = L(uv + px), ne = L(uv + vec2(px.x, -px.y)), sw = L(uv + vec2(-px.x, px.y));
+    const float ns = n + s, we = w + e, nesw = ne + sw + nw + se;
+    const float edge_h = abs(-2.0 * w + nw + sw) + abs(-2.0 * m + ns) * 2.0 + abs(-2.0 * e + ne + se);
+    const float edge_v = abs(-2.0 * s + sw + se) + abs(-2.0 * m + we) * 2.0 + abs(-2.0 * n + nw + ne);
+    const bool horz = edge_h >= edge_v;
+    if (!horz) n = w, s = e;
+    float step = horz ? px.y : px.x;
+    const float grad_n = n - m, grad_s = s - m;
+    const bool pair_n = abs(grad_n) >= abs(grad_s);
+    const float grad = max(abs(grad_n), abs(grad_s)) * 0.25;
+    if (pair_n) step = -step;
+    const float edge_luma = (pair_n ? n + m : s + m) * 0.5;
+    vec2 pos = uv;
+    if (horz) pos.y += step * 0.5; else pos.x += step * 0.5;
+    const vec2 along = horz ? vec2(px.x, 0.0) : vec2(0.0, px.y);
+    vec2 pn = pos - along, pp = pos + along;
+    float end_n = L(pn) - edge_luma, end_p = L(pp) - edge_luma;
+    bool done_n = abs(end_n) >= grad, done_p = abs(end_p) >= grad;
+    const float q[11] = float[](1.5, 2.0, 2.0, 2.0, 2.0, 4.0, 8.0, 8.0, 8.0, 8.0, 8.0);
+    for (int i = 0; i < 11 && !(done_n && done_p); i++) {
+        if (!done_n) { pn -= along * q[i]; end_n = L(pn) - edge_luma; done_n = abs(end_n) >= grad; }
+        if (!done_p) { pp += along * q[i]; end_p = L(pp) - edge_luma; done_p = abs(end_p) >= grad; }
+    }
+    const float dn = horz ? uv.x - pn.x : uv.y - pn.y, dp = horz ? pp.x - uv.x : pp.y - uv.y;
+    const bool below = m - edge_luma < 0.0;
+    const bool good = dn < dp ? (end_n < 0.0) != below : (end_p < 0.0) != below;
+    const float span_off = good ? 0.5 - min(dn, dp) / (dn + dp) : 0.0;
+    const float sub = clamp(abs((ns * 2.0 + we * 2.0 + nesw) / 12.0 - m) / range, 0.0, 1.0);
+    const float sub_f = (-2.0 * sub + 3.0) * sub * sub;
+    const float sub_off = sub_f * sub_f * 0.5;   // (half the blend of FXAA's default 0.75: textures stay sharper)
+    const float off = max(span_off, sub_off);
+    if (horz) uv.y += off * step; else uv.x += off * step;
+    moved = span_off >= 0.1 && span_off >= sub_off ? 1 : sub_off >= 0.1 ? 2 : 0;   // (1: along an edge, 2: sub-pixel)
+    return textureLod(src, uv, 0.0).rgb;
+}
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    if (pc.stage == 0) {
+        vec3 c = texelFetch(src, g, 0).rgb;
+        int moved = 0;
+        if ((pc.mode & 1) != 0) c = fxaa((vec2(g) + 0.5) * (1.0 / vec2(pc.size)), c, moved);
+        if ((pc.mode & 4) != 0 && moved != 0) c = moved == 1 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.3, 1.0);
+        imageStore(mid, g, vec4(c, 1.0));
+        return;
+    }
+    const vec3 lin = textureLod(src, (vec2(g) + 0.5) / vec2(pc.size), 0.0).rgb;
+    vec3 s = lin;
+    if ((pc.mode & 2) != 0) ffxFsrEasuFloat(s, uvec2(g), pc.con0, pc.con1, pc.con2, pc.con3);
+    if (any(isnan(s)) || any(isinf(s))) s = lin;
+    s = max(s, vec3(0.0));
+    imageStore(dst, g, vec4(s * s, 1.0));
+}

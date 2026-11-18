@@ -84,6 +84,7 @@
 #include "shaders/clear_vert_spv.h"
 #include "shaders/taau_upscale_comp_spv.h"
 #include "shaders/taau_upscale_rgba_comp_spv.h"
+#include "shaders/fixed_share_upscale_comp_spv.h"
 #include "shaders/shadow_stab_comp_spv.h"
 #include "shaders/movie_upscale_comp_spv.h"
 #include "shader_recompiler/backend/spirv/mma_layout.h"
@@ -8761,6 +8762,13 @@ bool movie_upscale(VkCommandBuffer cmd, uint32_t in_handle, uint32_t out_handle,
 // softer. The gameplay networks are never left out. RX_VK_NETWORK_KEEP=all: never
 std::atomic<bool> movie_networks_slow{false};
 bool gameplay_network(uint64_t key) { return key == 0xfd029a317a9a4b94ull || key == 0x9dc98871eb7fc101ull; }
+/// (longshot) The Render resolution row's fixed shares' upscale networks, 67%, 58%, 50% and 33% (the last at 2048x1152). Where
+/// vk_shader.cpp leaves the cooperative-matrix networks out (a GPU not NVIDIA's, software multiplies, no f16) or the movie
+/// networks' linear rule takes them (movie_upscale_policy.h), upscale_stub draws their output: fixed_share_upscale
+static bool fixed_share_network(uint64_t key) {
+    return key == 0x6676619641320ba7ull || key == 0xf10782f9e58b6a7cull || key == 0x72ba090c70fe2614ull ||
+           key == 0x0775215f8da720e6ull;
+}
 
 static movie_upscale_policy::Mode movie_upscale_mode() {
     // Read on first dispatch, after host/hos_main.c has loaded longshot_env.txt.
@@ -8775,6 +8783,8 @@ static bool movie_keep_all_networks() {
 
 static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageView output_view,
                           Texture* out, uint32_t level, uint64_t key, const char* keys, bool temporal);
+static bool fixed_share_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageView output_view, const Texture* in,
+                                Texture* out);
 static bool temporal_rejected_network(VkCommandBuffer cmd, uint64_t key, Texture* src, const nvn_tex* in, Texture* dst,
                                       const nvn_tex* out);
 
@@ -8907,7 +8917,8 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
                                                          &output_format, VK_FORMAT_B10G11R11_UFLOAT_PACK32);
             if (input_view && output_view && input_format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 &&
                 output_format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 &&
-                typed_upscale(cmd, input_view, output_view, dst, 0, key, "generic RGB9E5 fallback", false)) {
+                ((fixed_share_network(key) && fixed_share_upscale(cmd, input_view, output_view, src, dst)) ||
+                 typed_upscale(cmd, input_view, output_view, dst, 0, key, "generic RGB9E5 fallback", false))) {
                 full_barrier(cmd);
                 texture_written(dst);
                 if (gameplay_taau) {
@@ -8974,6 +8985,163 @@ bool taau_key(uint64_t key) {
         q = *e ? e + 1 : e;
     }
     return match;
+}
+/// (longshot) A fixed share's network left out (fixed_share_network), upscale_stub's RGB9E5 input made into its packed output in
+/// two dispatches of shaders/fixed_share_upscale.comp: FXAA on the input's texels at the Render resolution into an RGBA16F
+/// image of that size, then the stretch by AMD FSR 1 EASU. A plain linear stretch of 640x360 left every edge a 2-pixel step
+/// and every bright texel a 2x2 speck at Render 50% on GPUs without the network (the Steam Deck's default).
+/// EASU only up to 2x a side, the most AMD's FSR 1 guide has a mode for (Performance, 2.0x per dimension): 67%, 58% and 50%.
+/// 33%'s 3x keeps the edge pass and stretches linearly.
+/// RX_VK_TAAU_FXAA=0: no edge pass (2: the texels it moved drawn red / blue); RX_VK_FIXED_SHARE_EASU=0: the linear stretch.
+/// Both off (or no edge pass beyond 2x), or no pipeline or image: false, and typed_upscale's plain stretch draws it as before
+static bool fixed_share_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageView output_view, const Texture* in,
+                                Texture* out) {
+    static const int fxaa = getenv("RX_VK_TAAU_FXAA") ? atoi(getenv("RX_VK_TAAU_FXAA")) : 1;
+    static const bool easu = !getenv("RX_VK_FIXED_SHARE_EASU") || env_on("RX_VK_FIXED_SHARE_EASU");
+    if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR || !input_view || !output_view || !in || !out ||
+        out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+        return false;
+    const uint32_t iw = std::max(1u, in->width), ih = std::max(1u, in->height);
+    const uint32_t ow = std::max(1u, out->width), oh = std::max(1u, out->height);
+    const bool within_2x = (uint64_t)ow * 100 <= (uint64_t)iw * 201 && (uint64_t)oh * 100 <= (uint64_t)ih * 201;
+    const int mode = (fxaa ? 1 : 0) | (easu && within_2x ? 2 : 0) | (fxaa == 2 ? 4 : 0);
+    if (!(mode & 3)) return false;
+    if (easu && !within_2x) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true, std::memory_order_relaxed))
+            logf("vk: fixed shares' upscale: %ux%u -> %ux%u is more than FSR 1's 2x a side: the edge pass, then the linear stretch",
+                 iw, ih, ow, oh);
+    }
+    static VkPipeline pipe = VK_NULL_HANDLE;
+    static VkPipelineLayout layout = VK_NULL_HANDLE;
+    static VkSampler linear = VK_NULL_HANDLE;
+    static bool tried = false;
+    struct Push { int32_t size[2]; int32_t mode, stage; uint32_t con[16]; };
+    if (!tried) {
+        tried = true;
+        VkDescriptorSetLayoutBinding b[3] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                             {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                             {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+        li.bindingCount = 3, li.pBindings = b;
+        VkDescriptorSetLayout set{};
+        vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set);
+        const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)};
+        VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pi.setLayoutCount = 1, pi.pSetLayouts = &set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
+        vkCreatePipelineLayout(dev.device, &pi, nullptr, &layout);
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        const auto spv = BUILTIN_SPV(FIXED_SHARE_UPSCALE_COMP_SPV);
+        mi.codeSize = spv.size, mi.pCode = spv.code;
+        VkShaderModule m{};
+        IntelDriverGate gate;
+        if (guarded_shader_module(&mi, &m) != VK_SUCCESS) m = VK_NULL_HANDLE;
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
+        ci.layout = layout;
+        if (!m || guarded_compute(VK_NULL_HANDLE, &ci, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
+        vkDestroyShaderModule(dev.device, m, nullptr);
+        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.maxLod = 0.25f;
+        vkCreateSampler(dev.device, &si, nullptr, &linear);
+        logf("vk: fixed shares' upscale: %s, then %s%s", mode & 1 ? "FXAA at the Render resolution" : "no edge pass",
+             mode & 2 ? "FSR 1 EASU" : "the linear stretch", pipe ? "" : ": its pipeline was not made, the plain stretch draws it");
+    }
+    if (!pipe) return false;
+    // (the Render-resolution picture between the two dispatches: made at the input's size, made again at a new one, the one
+    // before given back 120 presents later, when no work in flight can use it)
+    struct Mid { VkImage image = VK_NULL_HANDLE; VmaAllocation mem = nullptr; VkImageView view = VK_NULL_HANDLE; uint32_t w = 0, h = 0; };
+    struct Old { Mid mid; uint64_t frame; };
+    static Mid mid;
+    static std::vector<Old> old;
+    for (size_t i = 0; i < old.size();) {
+        if (texture_frame_no() - old[i].frame < 120) { i++; continue; }
+        if (old[i].mid.view) vkDestroyImageView(dev.device, old[i].mid.view, nullptr);
+        destroy_image(old[i].mid.image, old[i].mid.mem);
+        old.erase(old.begin() + (ptrdiff_t)i);
+    }
+    // (a size whose image could not be made is not tried again every frame: the plain stretch draws it, and the log says so once)
+    static uint32_t failed_w = 0, failed_h = 0;
+    if (mid.w != iw || mid.h != ih) {
+        if (failed_w == iw && failed_h == ih) return false;
+        if (mid.image) old.push_back({mid, texture_frame_no()});
+        mid = {};
+        VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ic.imageType = VK_IMAGE_TYPE_2D, ic.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        ic.extent = {iw, ih, 1}, ic.mipLevels = 1, ic.arrayLayers = 1, ic.samples = VK_SAMPLE_COUNT_1_BIT;
+        ic.tiling = VK_IMAGE_TILING_OPTIMAL, ic.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        bool made = create_image(ic, mid.image, mid.mem);
+        VkImageViewCreateInfo vc{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vc.image = mid.image, vc.viewType = VK_IMAGE_VIEW_TYPE_2D, vc.format = ic.format;
+        vc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (made && vkCreateImageView(dev.device, &vc, nullptr, &mid.view) != VK_SUCCESS) {
+            destroy_image(mid.image, mid.mem);
+            made = false;
+        }
+        if (!made) {
+            mid = {};
+            failed_w = iw, failed_h = ih;
+            logf("vk: fixed shares' upscale: its %ux%u RGBA16F image could not be made: the plain stretch draws it", iw, ih);
+            return false;
+        }
+        logf("vk: fixed shares' upscale: its %ux%u RGBA16F image made (%u KB)", iw, ih, (unsigned)((uint64_t)iw * ih * 8 / 1024));
+        VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};   // (UNDEFINED -> GENERAL, once)
+        ib.srcStageMask = VK_PIPELINE_STAGE_2_NONE, ib.srcAccessMask = VK_ACCESS_2_NONE;
+        ib.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        ib.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.image = mid.image, ib.subresourceRange = vc.subresourceRange;
+        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &ib;
+        vkCmdPipelineBarrier2(cmd, &di);
+        mid.w = iw, mid.h = ih;
+    }
+    Push pc{};
+    pc.mode = mode;
+    // (EASU's constants: ffxFsrPopulateEasuConstants in third_party/fidelityfx-sdk's gpu/fsr1/ffx_fsr1.h, the input its
+    // whole image; con3's last two unused)
+    const float sx = (float)iw / (float)ow, sy = (float)ih / (float)oh, rx = 1.0f / (float)iw, ry = 1.0f / (float)ih;
+    const float con[14] = {sx, sy, 0.5f * sx - 0.5f, 0.5f * sy - 0.5f, rx, ry, rx, -ry, -rx, 2.0f * ry, rx, 2.0f * ry, 0.0f, 4.0f * ry};
+    for (int i = 0; i < 14; i++) memcpy(&pc.con[i], &con[i], 4);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    for (int stage = 0; stage < 2; stage++) {
+        // (every binding is a valid image in both: stage 0 reads the input and writes mid, stage 1 reads mid and writes the output)
+        const VkDescriptorImageInfo src_info{linear, stage ? mid.view : input_view, VK_IMAGE_LAYOUT_GENERAL};
+        const VkDescriptorImageInfo mid_info{VK_NULL_HANDLE, mid.view, VK_IMAGE_LAYOUT_GENERAL};
+        const VkDescriptorImageInfo out_info{VK_NULL_HANDLE, output_view, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w[3]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+        w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w[0].pImageInfo = &src_info;
+        w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        w[1].pImageInfo = &mid_info;
+        w[2].dstBinding = 2, w[2].descriptorCount = 1, w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        w[2].pImageInfo = &out_info;
+        vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 3, w);
+        pc.stage = stage;
+        pc.size[0] = (int32_t)(stage ? ow : iw), pc.size[1] = (int32_t)(stage ? oh : ih);
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+        {   // (RX_VK_PASS_TIMING: each stage's GPU time by name)
+            GprofSpan gp(cmd, stage ? (mode & 2 ? "fixed shares' upscale: FSR 1 EASU" : "fixed shares' upscale: linear stretch")
+                                    : "fixed shares' upscale: FXAA at the Render resolution");
+            vkCmdDispatch(cmd, ((uint32_t)pc.size[0] + 7) / 8, ((uint32_t)pc.size[1] + 7) / 8, 1);
+        }
+        if (!stage) {   // (stage 0's writes of mid before stage 1 samples it; the next frame's stage 0 waits on upscale_stub's barrier)
+            VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+            mb.srcStageMask = mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
+            vkCmdPipelineBarrier2(cmd, &di);
+        }
+    }
+    descriptors_disturbed();   // (the program's own pushes are gone from the bind point)
+    return true;
 }
 static bool typed_upscale(VkCommandBuffer cmd, VkImageView input_view, VkImageView output_view,
                           Texture* out, uint32_t level, uint64_t key, const char* keys, bool temporal) {

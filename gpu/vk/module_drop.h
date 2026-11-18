@@ -27,6 +27,10 @@ constexpr uint64_t kMaxRam = 20ull << 30;
 /// RAM known and 20 GB or less (device_policy.h's drop_modules_small_ram is this)
 constexpr bool small_ram(uint64_t ram_bytes) { return ram_bytes > 0 && ram_bytes <= kMaxRam; }
 
+/// What a PC gets with no switch set (device_policy.h's drop_modules_small_ram): Linux with RAM known and 20 GB or less. Windows: never,
+/// the release is opt-in there (RX_VK_DROP_MODULES=1) until a Windows run shows what it frees and what it costs
+constexpr bool by_default(bool windows, uint64_t ram_bytes) { return !windows && small_ram(ram_bytes); }
+
 /// What decided, in the order it is asked
 enum class Why {
     kPreparation,   // (LONGSHOT_PREPARE_ONLY: the shader preparation's own process: kept)
@@ -34,6 +38,7 @@ enum class Why {
     kKeepSwitch,    // (RX_VK_KEEP_MODULES says keep: kept)
     kDropOff,       // (RX_VK_DROP_MODULES=0 and its off words: kept)
     kDropSwitch,    // (RX_VK_DROP_MODULES says drop: dropped)
+    kWindowsOptIn,  // (Windows, no switch: kept, the release is opt-in there until it is measured)
     kSmallRam,      // (20 GB of RAM or less: dropped)
     kShortfall,     // (already short of memory: dropped)
     kRoomy,         // (none of them: kept)
@@ -46,6 +51,7 @@ struct Inputs {
     const char* drop_env = nullptr;   // (RX_VK_DROP_MODULES)
     bool preparing = false;         // (LONGSHOT_PREPARE_ONLY)
     bool workers_left = false;      // (prepare_left_workers(): builds may still be in the driver)
+    bool windows = false;           // (the build's OS: the release is opt-in there)
 };
 
 struct Decision {
@@ -60,12 +66,14 @@ inline bool off_word(const char* v) {
 
 /// The shader preparation's own process and a start whose precompile left builds in the driver keep every module, whatever else
 /// says so. RX_VK_KEEP_MODULES set to anything but an off word keeps them; RX_VK_DROP_MODULES set (not empty) forces the answer, off
-/// words keeping and anything else dropping; unset, the RAM line and a shortfall at the start drop them
+/// words keeping and anything else dropping; unset, on Linux the RAM line and a shortfall at the start drop them, and on Windows
+/// nothing is let go (opt-in: nothing says yet what the release frees there or what it costs, issue 1474)
 inline Decision decide(const Inputs& in) {
     if (in.preparing) return {false, Why::kPreparation};
     if (in.workers_left) return {false, Why::kWorkersLeft};
     if (in.keep_env && *in.keep_env && !off_word(in.keep_env)) return {false, Why::kKeepSwitch};
     if (in.drop_env && *in.drop_env) return off_word(in.drop_env) ? Decision{false, Why::kDropOff} : Decision{true, Why::kDropSwitch};
+    if (in.windows) return {false, Why::kWindowsOptIn};   // (opt-in only until the release is measured on Windows: RX_VK_DROP_MODULES=1)
     if (small_ram(in.ram_bytes)) return {true, Why::kSmallRam};
     if (in.shortfall_bytes > 0) return {true, Why::kShortfall};
     return {false, Why::kRoomy};
@@ -87,6 +95,9 @@ inline void say(char* out, size_t room, const Inputs& in, const Decision& d, con
         case Why::kKeepSwitch: std::snprintf(out, room, "RX_VK_KEEP_MODULES=%s keeps them", keep); break;
         case Why::kDropOff: std::snprintf(out, room, "RX_VK_DROP_MODULES=%s keeps them", drop); break;
         case Why::kDropSwitch: std::snprintf(out, room, "RX_VK_DROP_MODULES=%s lets them go", drop); break;
+        case Why::kWindowsOptIn:
+            std::snprintf(out, room, "on Windows the release is opt-in until it is measured there (RX_VK_DROP_MODULES=1 lets them go)");
+            break;
         case Why::kSmallRam:
             std::snprintf(out, room, "%llu MB of RAM, %llu MB or less lets them go (RX_VK_KEEP_MODULES=1 keeps them)", ram_mb, max_mb);
             break;

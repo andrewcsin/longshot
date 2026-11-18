@@ -11777,6 +11777,7 @@ void pipeline_cache_play() {
     const CommitNow now = commit_now();
     in.ram_bytes = now.ram_bytes, in.shortfall_bytes = now.commit_short;
     short_of = "commit headroom";
+    in.windows = true;   // (opt-in there until a Windows run says what the release frees and what it costs: RX_VK_DROP_MODULES=1)
 #elif defined(__linux__)
     uint64_t avail_bytes = 0, swap_free_bytes = 0;
     bool has_swap = true;

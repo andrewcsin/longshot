@@ -62,7 +62,7 @@ def check_source():
 
     # (the rule's two homes are gone: one function decides, for both OSes)
     forbid("linux_pressure.h", pressure, ["should_drop_modules", "kModuleDropMaxRam"])
-    need("device_policy.h", policy, ['#include "module_drop.h"', "p.drop_modules_small_ram = module_drop::small_ram(f.ram);"])
+    need("device_policy.h", policy, ['#include "module_drop.h"', "p.drop_modules_small_ram = module_drop::by_default(f.windows, f.ram);"])
     forbid("device_policy.h", policy, ["!f.windows && f.ram > 0 && f.ram <= 20 * kGB"])
 
     # (the site: both OSes, the decision before anything is dropped, the reason logged, the old line kept)
@@ -96,6 +96,9 @@ def check_source():
         raise SystemExit("FAIL: vk_draw.cpp: pipeline_cache_play() calls malloc_trim outside #if defined(__GLIBC__)")
     forbid("vk_draw.cpp: pipeline_cache_play()", play, ["HeapCompact", "EmptyWorkingSet", "SetProcessWorkingSetSize"])
     need("vk_draw.cpp", draw, ['#include "module_drop.h"'])
+    # (Windows' release is opt-in, issue 1474 review 1736: the site tells the rule it is Windows, and nothing else lets them go there)
+    need("vk_draw.cpp: pipeline_cache_play()", play, ["in.windows = true;"])
+    need("device_policy.h", policy, ["module_drop::by_default(f.windows, f.ram)"])
     need("vk_draw.h", draw_h, ["struct CommitNow {", "CommitNow commit_now();", "uint64_t private_bytes_now();"])
 
     # (the precompile notes the programs whose pipelines it built on Windows too: without it nothing graphics is ever dropped)

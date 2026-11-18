@@ -8,6 +8,7 @@
    tests/console_registry_test.c builds it with stand-ins for them. */
 #include "console.h"
 #include "../gpu/vk/vk_api.h"
+#include "../gpu/vk/oot_cheat_items.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -296,6 +297,80 @@ static ConStatus h_time_set(const ConCall *c, ConReply *r, ConRequest *req) {
     return say(r, CS_PENDING, "set the clock to %02d:%02d", seconds / 3600, seconds % 3600 / 60);
 }
 
+/* ---- the Inventory page's items: give, take, items ---- */
+
+#define OOT_ITEM_LABEL(label, name, kind) label,
+#define OOT_ITEM_NAME(label, name, kind) name,
+#define OOT_ITEM_KIND(label, name, kind) kind,
+#define OOT_NO_SECTION(name)
+static const char *const item_labels[] = {OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_LABEL)};
+static const char *const item_names[] = {OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_NAME)};
+static const unsigned char item_kinds[] = {OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_KIND)};   /* 0 has or has not (unlock, relock), 1 a quantity */
+#define ITEM_COUNT ((int)(sizeof item_names / sizeof item_names[0]))
+
+/* an item by its pouch name (Item_Bomb) or its label on the page ("Bombs"; quoted when it has blanks), or -1 */
+static int find_item(const char *word) {
+    for (int i = 0; i < ITEM_COUNT; i++)
+        if (con_name_eq(item_names[i], word) || con_name_eq(item_labels[i], word)) return i;
+    return -1;
+}
+
+/* give (sign 1) or take (sign -1): a quantity item by N (1 to 63 given, 1 to 64 taken, 1 by default); one that Link has or has not
+   (equipment, songs, the quest items) is unlocked or relocked, whole: a number is refused, and an item he already has (or has not) is
+   answered at once with nothing to do. What he has comes from the counts the game side publishes twice a second (hos_oot_console_item): a count is at most
+   half a second old, so a second "give" of such an item within that time can still see the old count. */
+static ConStatus give_or_take(const ConCall *c, ConReply *r, ConRequest *req, int sign) {
+    const char *verb = sign > 0 ? "give" : "take";
+    const int item = find_item(c->line->argv[0]);
+    const int has_n = c->line->argc > 1;
+    const int n = has_n ? (int)c->p->ival[1] : 1;
+    int have;
+    if (item < 0) return say(r, CS_USAGE, "ITEM: no inventory item is called %.40s (items lists them)\nusage: %s ITEM [N]", c->line->argv[0], verb);
+    have = hos_oot_console_item(item);
+    if (have < 0) return say(r, CS_UNAVAILABLE, "the inventory is not readable yet: no save is loaded");
+    if (item_kinds[item] == 0) {
+        if (has_n) return say(r, CS_USAGE, "N: %s has no quantity: %s it without a number\nusage: %s ITEM [N]", item_names[item], verb, verb);
+        if ((sign > 0) == (have > 0)) return say(r, CS_OK, "%s: %s: nothing to do", item_names[item], have > 0 ? "Link has it already" : "Link does not have it");
+        req->op = CON_OP_INVENTORY, req->n[0] = item, req->n[1] = 200;
+        return say(r, CS_PENDING, "%s %s", sign > 0 ? "unlock" : "relock", item_names[item]);
+    }
+    req->op = CON_OP_INVENTORY, req->n[0] = item, req->n[1] = 64 + sign * n;   /* (an op of 0 to 127 changes the count by op - 64) */
+    return say(r, CS_PENDING, "%s %s %+d", verb, item_names[item], sign * n);
+}
+static ConStatus h_give(const ConCall *c, ConReply *r, ConRequest *req) { return give_or_take(c, r, req, 1); }
+static ConStatus h_take(const ConCall *c, ConReply *r, ConRequest *req) { return give_or_take(c, r, req, -1); }
+
+/* whether needle is anywhere in hay, without regard to case */
+static int contains_nocase(const char *hay, const char *needle) {
+    const size_t n = strlen(needle);
+    for (; *hay || !n; hay++) {
+        size_t k = 0;
+        while (k < n && hay[k] && con_lower((unsigned char)hay[k]) == con_lower((unsigned char)needle[k])) k++;
+        if (k == n) return 1;
+        if (!*hay) break;
+    }
+    return 0;
+}
+
+static ConStatus h_items(const ConCall *c, ConReply *r, ConRequest *req) {
+    const char *filter = c->line->argc ? c->line->argv[0] : "";
+    size_t used = 0;
+    int shown = 0, matched = 0;
+    (void)req;
+    r->text[0] = 0;
+    for (int i = 0; i < ITEM_COUNT; i++) {
+        if (!contains_nocase(item_names[i], filter) && !contains_nocase(item_labels[i], filter)) continue;
+        matched++;
+        if (used + 100 >= sizeof r->text) continue;   /* (the text is full: the rest is counted) */
+        used += (size_t)snprintf(r->text + used, sizeof r->text - used, "%s  %-26s %s%s", shown ? "\n" : "", item_names[i], item_labels[i],
+                                 item_kinds[i] ? "  (quantity)" : "");
+        shown++;
+    }
+    if (!matched) return say(r, CS_OK, "no item matches %.40s", filter);
+    if (shown < matched) snprintf(r->text + used, sizeof r->text - used, "\n(+%d more: items FILTER narrows them)", matched - shown);
+    return CS_OK;
+}
+
 static ConStatus h_pos(const ConCall *c, ConReply *r, ConRequest *req) {
     req->op = CON_OP_POS;
     for (int i = 0; i < 3; i++) req->pos[i] = (float)c->p->num[i];
@@ -406,6 +481,7 @@ static ConStatus h_flasharm(const ConCall *c, ConReply *r, ConRequest *req) {
 static const struct { const char *id; ConHandler fn; } handlers[] = {
     {"help", h_help}, {"pos.get", h_pos_get}, {"pos.set", h_pos}, {"mark", h_mark}, {"return", h_return}, {"teleport.list", h_teleport_list},
     {"teleport.go", h_teleport}, {"age.get", h_age_get}, {"age.set", h_age}, {"time.get", h_time_get}, {"time.set", h_time_set},
+    {"give", h_give}, {"take", h_take}, {"items", h_items},
     {"cheat", h_cheat}, {"bind", h_bind}, {"prompts", h_prompts}, {"shots", h_shots}, {"rdoc", h_rdoc}, {"dump", h_dump},
     {"synclog", h_synclog}, {"flasharm", h_flasharm},
 };

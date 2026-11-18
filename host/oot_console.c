@@ -44,6 +44,19 @@ int hos_oot_console_read(OotConSample *out, int64_t now_ns, int64_t *age_ms) {
     return valid;
 }
 
+/* ---- what Link has of each Inventory page item ---- */
+
+/* One word per item, count + 1 so that zero is "not read": the update stores, any thread loads. */
+static int item_have[OOT_CONSOLE_ITEMS];
+
+void hos_oot_console_item_note(int index, int count) {
+    if (index >= 0 && index < OOT_CONSOLE_ITEMS) __atomic_store_n(&item_have[index], count < 0 ? 0 : count + 1, __ATOMIC_RELAXED);
+}
+
+int hos_oot_console_item(int index) {
+    return index >= 0 && index < OOT_CONSOLE_ITEMS ? __atomic_load_n(&item_have[index], __ATOMIC_RELAXED) - 1 : -1;
+}
+
 int hos_oot_console_action(const ConRequest *r, OotConAction *a) {
     const char *why = NULL;
     memset(a, 0, sizeof *a);

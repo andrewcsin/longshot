@@ -16,6 +16,7 @@ python -I -B tests/test_console_queue.py [--cc gcc] [--strict]
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -66,7 +67,8 @@ def main():
             mutant = source.replace("q_enter();", "").replace("q_leave();", "")
             if mutant.count("while (__atomic_exchange_n(&q_lock") != 1 or mutant == source:
                 raise SystemExit("FAIL: the mutant (the queue without its lock) was not made")
-            mutant = mutant.replace('#include "console.h"', '#include "%s"' % (ROOT / "host/console.h")).replace('#include "../gpu/vk/vk_api.h"', '#include "%s"' % (ROOT / "gpu/vk/vk_api.h"))
+            # (the copy lives in a temporary folder: its includes, relative to host/, are made absolute)
+            mutant = re.sub(r'#include "(\.\./[^"]+|console\.h)"', lambda m: '#include "%s"' % (ROOT / "host" / m.group(1)).resolve(), mutant)
             (tmp / "console_nolock.c").write_text(mutant, encoding="utf-8")
             exe2, err2 = build(a.cc, tmp, "tsan_nolock", "thread", tmp / "console_nolock.c", ["-Wno-unused-function"])
             if exe2 is None:

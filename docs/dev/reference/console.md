@@ -82,6 +82,9 @@ a 33rd is refused (`busy`). Lines written in one poll all run, in the order they
 | `age child\|adult\|toggle` | switch Link's age (the Debug tab's Switch age: the map reloads as the other age) | local | Link in control |  | `!cheat 999` |
 | `time` | the game's clock, HH:MM (it runs 120 game seconds to a real second) | read |  |  |  |
 | `time H[:MM]\|noon\|midnight` | set the game's clock to an hour and minute (19:30), an hour (19), noon or midnight; a world command | world | Link in control | in a co-op room | `!cheat 100+HOUR` |
+| `give ITEM [N]` | add N (1 to 63, 1 if left out) of an Inventory page item by its pouch name or label; equipment and songs are unlocked; a world command | world | Link in control, a save loaded | in a co-op room | `!cheat 3000+ITEM*256+64+N` |
+| `take ITEM [N]` | remove N (1 to 64, 1 if left out) of an Inventory page item; equipment and songs are relocked; a world command | world | Link in control, a save loaded | in a co-op room | `!cheat 3000+ITEM*256+64-N` |
+| `items [FILTER]` | the items give and take know, by pouch name and label (items FILTER narrows them) | read |  |  |  |
 | `cheat N` *(legacy)* | a Debug tab action by its number (mark, return, time, pouch, inventory, age, teleport) | local | Link in control |  | `!cheat N` |
 | `bind BUTTON PAD` *(legacy)* | bind a Switch button (0 to 15) to a pad input, as the Controls page does | local |  |  | `!bind BUTTON PAD` |
 | `prompts ROW` *(legacy)* | the Button prompts row (0 Auto, else a face + 1) | local |  |  | `!prompts ROW` |

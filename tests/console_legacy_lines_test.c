@@ -63,6 +63,8 @@ volatile int hos_prompts_row = PROMPTS_UNSET;
 
 #ifdef LIVE_NEW
 #include "host/console.h"
+/* the Insert menu's values (the Inventory page's counts live there): none is read here */
+int rx_option(int id, int otherwise) { (void)id; return otherwise; }
 /* the teleport table's five stand-in destinations ("teleport 3" is a command now: it is checked against the table) */
 int hos_oot_destination(int index, const char **child, const char **adult) {
     static const char *const maps[] = {"Alpha_Child", "Beta_Child", "Gamma_Child", "Delta_Child", "Epsilon_Child"};

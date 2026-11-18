@@ -30,6 +30,13 @@ static void put_env(const char *name, const char *value) { if (value) setenv(nam
 #define OOT_ITEM_ONE(label, name, kind) + 1
 #define OOT_NO_SECTION(name)
 enum { ITEMS = 0 OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_ONE) };   /* (the Inventory page's rows) */
+#define OOT_ITEM_NAME_(label, name, kind) name,
+static const char *const test_item_names[] = {OOT_CHEAT_ITEMS(OOT_NO_SECTION, OOT_ITEM_NAME_)};
+static int item_index(const char *name) {
+    for (int i = 0; i < ITEMS; i++)
+        if (!strcmp(test_item_names[i], name)) return i;
+    return -1;
+}
 
 /* ---- the stand-ins ---- */
 static int64_t now_ns = 1000000000000LL;
@@ -71,6 +78,15 @@ void rx_request_rdoc_capture(int frames) { effect("rdoc %d", frames); }
 void rx_flash_dark_arm(void) { effect("flasharm"); }
 void hos_bind(int set, int button, int slot, int code) { effect("bind %d %d %d %d", set, button, slot, code); }
 volatile int hos_prompts_row = -1;
+/* The Insert menu's side of the Inventory page, as the Vulkan back end has it (gpu/vk/vk_replay.cpp, gpu/vk/vk_menu.cpp): the game side's rx_option_set stores
+   a count (-1 not read), and rx_option answers 0 for every id it has no branch for, the page's counts included: they cannot be read back through it. */
+static int menu_counts[ITEMS];
+void rx_option_set(int id, int value) { if (id >= OOT_CHEAT_ITEM_BASE && id < OOT_CHEAT_ITEM_BASE + ITEMS) menu_counts[id - OOT_CHEAT_ITEM_BASE] = value; }
+int rx_option(int id, int otherwise) { (void)id; (void)otherwise; return 0; }
+/* what the game's update does twice a second for each item (host/hos_main.c oot_inventory_refresh: tests/test_console_registry.py reads that the two calls are
+   there): publishes what Link has of it to the menu, and to the registry, which is where give and take read it */
+static void publish_have(int item, int n) { rx_option_set(OOT_CHEAT_ITEM_BASE + item, n); hos_oot_console_item_note(item, n); }
+static void set_all_have(int n) { for (int i = 0; i < ITEMS; i++) publish_have(i, n); }
 
 #define DESTINATIONS 5
 int hos_oot_destination(int index, const char **child, const char **adult) {
@@ -347,6 +363,104 @@ static void note(const char *map, int age, int have_pos, float x, float y, float
     hos_oot_console_note(&smp, hos_now_ns());
 }
 
+static void item_counts(void) {   /* the registry's own copy of what Link has: the Vulkan getter cannot give it back (rx_option answers 0), so this is where give and take look */
+    const int bomb = item_index("Item_Bomb"), bag = item_index("Item_BombBag_Small");
+    ConRequest r;
+    CHECK(bomb >= 0 && bag >= 0 && rx_option(OOT_CHEAT_ITEM_BASE + bomb, -1) == 0);                    /* (the stand-in is the getter that hid the defect) */
+    for (int i = 0; i < ITEMS; i++) CHECK(hos_oot_console_item(i) == -1);                               /* (nothing published yet: the title, no save) */
+    hos_oot_console_item_note(bomb, 0);
+    CHECK(hos_oot_console_item(bomb) == 0 && hos_oot_console_item(bomb + 1) == -1);                     /* (0 is a count, not "not read") */
+    hos_oot_console_item_note(bomb, 17);
+    CHECK(hos_oot_console_item(bomb) == 17);
+    hos_oot_console_item_note(bomb, -1);                                                                /* (the pouch is not readable: no save loaded) */
+    CHECK(hos_oot_console_item(bomb) == -1);
+    hos_oot_console_item_note(-1, 5), hos_oot_console_item_note(ITEMS, 5), hos_oot_console_item_note(ITEMS + 1000, 5), hos_oot_console_item_note(-1000, 5);
+    CHECK(hos_oot_console_item(-1) == -1 && hos_oot_console_item(ITEMS) == -1 && hos_oot_console_item(ITEMS + 1000) == -1 && hos_oot_console_item(-1000) == -1);
+    for (int i = 0; i < ITEMS; i++) CHECK(hos_oot_console_item(i) == -1);                               /* (an item the page has no row for is ignored, not stored elsewhere) */
+    /* the run that found it: a bomb bag unlocked, then given again. Link has it by the next refresh, and "give" says so instead of taking it away */
+    drain();
+    hos_oot_console_item_note(bag, 0);
+    CHECK(live("give Item_BombBag_Small") == CS_PENDING && take(&r) && r.n[0] == bag && r.n[1] == 200 && !strcmp(reply.text, "unlock Item_BombBag_Small"));
+    hos_console_done(r.ticket, CS_OK, "x");
+    hos_oot_console_item_note(bag, 1);                                                                  /* (the game's next refresh) */
+    CHECK(live("give Item_BombBag_Small") == CS_OK && ticket == 0 && !strcmp(reply.text, "Item_BombBag_Small: Link has it already: nothing to do") && !take(&r));
+    CHECK(live("take Item_BombBag_Small") == CS_PENDING && take(&r) && r.n[1] == 200 && !strcmp(reply.text, "relock Item_BombBag_Small"));
+    hos_console_done(r.ticket, CS_OK, "x");
+    hos_oot_console_item_note(bag, 0);
+    CHECK(live("take Item_BombBag_Small") == CS_OK && ticket == 0 && !strcmp(reply.text, "Item_BombBag_Small: Link does not have it: nothing to do") && !take(&r));
+    hos_oot_console_item_note(bag, -1);                                                                 /* (back to the title) */
+    CHECK(live("give Item_BombBag_Small") == CS_UNAVAILABLE && ticket == 0 && live("take Item_BombBag_Small") == CS_UNAVAILABLE && !take(&r));
+    for (int i = 0; i < ITEMS; i++) hos_oot_console_item_note(i, -1);
+    puts("PASS: give and take read what Link has from the registry's own copy of the counts (the Vulkan getter answers 0)");
+}
+
+static void give_take(void) {   /* give, take and items: the Inventory page's items by name or label */
+    ConRequest r;
+    OotConAction a;
+    ConReply got;
+    const int bomb = item_index("Item_Bomb"), longshot = item_index("Item_Longshot"), stick = item_index("Item_DekuStick"), song = item_index("Item_Melody_ZeldaLullaby");
+    char line[80];
+    CHECK(bomb >= 0 && longshot >= 0 && stick >= 0 && song >= 0);
+    drain();
+    clear_logs();
+    set_all_have(-1);                                                                                   /* no save loaded: nothing is read */
+    CHECK(live("give Item_Bomb") == CS_UNAVAILABLE && strstr(reply.text, "no save is loaded") && ticket == 0 && live("take Item_Bomb") == CS_UNAVAILABLE);
+    set_all_have(3);
+    CHECK(live("give Item_Bomb 5") == CS_PENDING && ticket > 0 && !strcmp(reply.text, "give Item_Bomb +5") && take(&r));
+    CHECK(r.op == CON_OP_INVENTORY && r.n[0] == bomb && r.n[1] == 69);                                  /* (an op of 0 to 127 changes the count by op - 64) */
+    CHECK(hos_oot_console_action(&r, &a) && a.action == OOT_CHEAT_ITEM_ACTION + bomb * 256 + 69);      /* (the number the old reader took for it) */
+    hos_console_done(r.ticket, CS_OK, "inventory Item_Bomb +5 (had 3, now 8, event status 2)");
+    CHECK(log_count("console: live: give Item_Bomb 5 -> ok: inventory Item_Bomb +5 (had 3, now 8, event status 2)") == 1);
+    static const struct { const char *line; int op; } counted[] = {
+        {"give Bombs", 65}, {"give bombs 63", 127}, {"give item-bomb 2", 66}, {"give \"Deku Sticks\" 2", 66}, {"take Item_Bomb 3", 61}, {"take Bombs 64", 0}, {"take bombs", 63}, {"TAKE BOMBS 1", 63}};
+    for (size_t i = 0; i < sizeof counted / sizeof counted[0]; i++) {
+        CHECK(live(counted[i].line) == CS_PENDING && take(&r) && r.op == CON_OP_INVENTORY && r.n[1] == counted[i].op);
+        CHECK(r.n[0] == (strstr(counted[i].line, "Stick") ? stick : bomb));
+        hos_console_done(r.ticket, CS_OK, "x");
+    }
+    static const char *const bad[] = {"give", "give bombs 64", "give bombs 0", "give bombs -1", "give bombs 1.5", "give bombs x", "give a b c", "take bombs 65", "take",
+                                      "give Nonesuch", "give \"\"", "take Item_"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(live(bad[i]) == CS_USAGE && ticket == 0 && !take(&r));
+    CHECK(live("give Nonesuch") == CS_USAGE && strstr(reply.text, "no inventory item is called Nonesuch (items lists them)"));
+    /* the items Link has or has not (equipment, songs): unlocked or relocked whole; what he has says whether anything is done */
+    publish_have(longshot, 0);
+    CHECK(live("give Item_Longshot") == CS_PENDING && take(&r) && r.n[0] == longshot && r.n[1] == 200 && !strcmp(reply.text, "unlock Item_Longshot"));
+    hos_console_done(r.ticket, CS_OK, "x");
+    CHECK(live("take Item_Longshot") == CS_OK && ticket == 0 && strstr(reply.text, "Link does not have it") && !take(&r));
+    publish_have(longshot, 1);
+    CHECK(live("give Item_Longshot") == CS_OK && ticket == 0 && strstr(reply.text, "Link has it already") && !take(&r));
+    CHECK(live("take Item_Longshot") == CS_PENDING && take(&r) && r.n[1] == 200 && !strcmp(reply.text, "relock Item_Longshot"));
+    hos_console_done(r.ticket, CS_OK, "x");
+    CHECK(live("give Item_Longshot 2") == CS_USAGE && strstr(reply.text, "Item_Longshot has no quantity: give it without a number"));
+    publish_have(song, 0);
+    CHECK(live("give Item_Melody_ZeldaLullaby") == CS_PENDING && take(&r) && r.n[0] == song && r.n[1] == 200);
+    hos_console_done(r.ticket, CS_OK, "x");
+    /* the game's update refuses what the Inventory page has no row for, and the answer is the request's */
+    memset(&r, 0, sizeof r);
+    r.op = CON_OP_INVENTORY, r.n[0] = bomb, r.n[1] = 127;
+    CHECK(hos_oot_console_action(&r, &a) && a.action == OOT_CHEAT_ITEM_ACTION + bomb * 256 + 127);
+    /* a world command: a room refuses it, the override lets the live file in, the console never */
+    room_bits = CON_ROOM_IN;
+    put_env("HOS_CONSOLE_ROOM", NULL);
+    CHECK(live("give Item_Bomb") == CS_REFUSED && strstr(reply.text, "progress sync would hand the change") && live("take Item_Bomb") == CS_REFUSED && !take(&r));
+    CHECK(live("items") == CS_OK);                                                                      /* (the list is a read) */
+    put_env("HOS_CONSOLE_ROOM", "allow");
+    CHECK(live("give Item_Bomb") == CS_PENDING && take(&r)); hos_console_done(r.ticket, CS_OK, "x");
+    CHECK(run(CON_DOOR_UI, 1, "give Item_Bomb") == CS_REFUSED);
+    put_env("HOS_CONSOLE_ROOM", NULL);
+    room_bits = 0;
+    /* items */
+    CHECK(live("items") == CS_OK && ticket == 0 && strstr(reply.text, "\n  Item_Bomb                  Bombs  (quantity)") && strstr(reply.text, "\n  Item_Longshot") && !strstr(reply.text, "Item_Longshot  (quantity)"));
+    CHECK(live("items bomb") == CS_OK && strstr(reply.text, "Item_Bomb ") && strstr(reply.text, "Item_Bombchu") && !strstr(reply.text, "Item_Longshot") && !strstr(reply.text, "more:"));
+    CHECK(live("items BOMBCHU") == CS_OK && strstr(reply.text, "Item_Bombchu") && !strstr(reply.text, "Item_Bomb  "));
+    CHECK(live("items \"deku sticks\"") == CS_OK && strstr(reply.text, "Item_DekuStick") && strstr(reply.text, "Deku Sticks"));
+    CHECK(live("items zzz") == CS_OK && !strcmp(reply.text, "no item matches zzz"));
+    CHECK(live("items a b") == CS_USAGE);
+    snprintf(line, sizeof line, "%s", "items");
+    CHECK(hos_console_result(0, &got) == CS_CANCELLED);
+    puts("PASS: give, take and items: names and labels, counts and unlocks, the numbers the old reader took, what a room refuses");
+}
+
 static void time_of_day(void) {   /* time reads the clock and sets it to any hour and minute */
     ConRequest r;
     OotConAction a;
@@ -444,7 +558,7 @@ static void reads(void) {   /* pos, age and the teleport list answer at once, fr
 
 static const char *sample(const ConCommand *r, char *out, size_t cap) {
     /* a line that satisfies a row: its arguments from their kinds (a word that is no kind's: the row's own example) */
-    static const struct { const char *id, *line; } examples[] = {{"time.set", "time 12"}};
+    static const struct { const char *id, *line; } examples[] = {{"time.set", "time 12"}, {"give", "give Item_Bomb"}, {"take", "take Item_Bomb"}};
     size_t n = (size_t)snprintf(out, cap, "%s", r->name);
     int i;
     for (i = 0; i < (int)(sizeof examples / sizeof examples[0]); i++)
@@ -467,6 +581,7 @@ static void gate(void) {   /* every row (and the numbers a "!cheat" stands for) 
     char line[120];
     const int lines = n + (int)(sizeof cheats / sizeof cheats[0]);
     note_clock = 43200;
+    set_all_have(3);
     shots_taken = 1;   /* (this matrix is about the gate: the renderer takes the pictures, so a line the gate lets through answers ok) */
     note("KokiriForest_Child", 1, 1, 1, 2, 3);   /* (the reads answer from a sample: one is there, with a clock) */
     for (k = 0; k < lines; k++) {
@@ -687,6 +802,8 @@ int main(int argc, char **argv) {
     bound();
     commands();
     reads();         /* (before anything has sampled: the first thing it checks) */
+    item_counts();   /* (before anything is published: the first thing it checks) */
+    give_take();
     time_of_day();
     legacy_pos_log();
     tickets();

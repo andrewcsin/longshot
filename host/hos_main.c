@@ -768,6 +768,7 @@ static void oot_inventory_refresh(Ctx *c, int64_t now) {
         const int count = oot_item_count(c, oot_item_names[i]);
         if (!i) loaded = count >= 0;
         rx_option_set(OOT_CHEAT_ITEM_BASE + (int)i, count);
+        hos_oot_console_item_note((int)i, count);   /* (the registry's give and take read it: the menu's copy cannot be read back) */
     }
     {   /* Link's age for the Debug tab's Switch age row: 0 child, 1 adult, -1 no save loaded (Sequence_IsChildhood) */
         int child = 1;

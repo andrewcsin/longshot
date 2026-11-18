@@ -39,7 +39,7 @@ JOURNEY_WHY = "a Go to friend journey is running and would fight it: wait until 
 UI, LIVE, BRIDGE = 0, 1, 2
 READ, LOCAL, WORLD = 0, 1, 2
 # the commands whose handler hands Link's update a request (the rest answer at once)
-QUEUES = {"pos.set", "mark", "return", "teleport.go", "age.set", "time.set", "cheat"}
+QUEUES = {"pos.set", "mark", "return", "teleport.go", "age.set", "time.set", "give", "take", "cheat"}
 # what a "!cheat" number stands for: (class, journey, which reason), by the numbers the old reader took
 CHEAT_CLASSES = {2: (LOCAL, 0, None), 3: (LOCAL, 1, None), 100: (WORLD, 0, "TIME"), 123: (WORLD, 0, "TIME"), 200: (WORLD, 0, "SAVE"),
                  220: (WORLD, 0, "SAVE"), 999: (LOCAL, 0, None), 1000: (LOCAL, 1, None), 1004: (LOCAL, 1, None), 3000: (WORLD, 0, "SAVE"),
@@ -60,6 +60,9 @@ ROWS = {
     "age.set": ("age", None, "local", ["play"], False, False, "!cheat 999"),
     "time.get": ("time", None, "read", [], False, False, None),
     "time.set": ("time", None, "world", ["play"], False, False, "!cheat 100+HOUR"),
+    "give": ("give", None, "world", ["play", "save"], False, False, "!cheat 3000+ITEM*256+64+N"),
+    "take": ("take", None, "world", ["play", "save"], False, False, "!cheat 3000+ITEM*256+64-N"),
+    "items": ("items", None, "read", [], False, False, None),
     "cheat": ("cheat", None, "local", ["play"], False, True, "!cheat N"),
     "bind": ("bind", None, "local", [], False, True, "!bind BUTTON PAD"),
     "prompts": ("prompts", None, "local", [], False, True, "!prompts ROW"),
@@ -203,6 +206,13 @@ def check_sources(root):
         raise SystemExit("FAIL: Link's update does not take its requests from the registry")
     if main.count("hos_console_take(") != 1:
         raise SystemExit("FAIL: more than one place takes from the registry's queue")
+    # (give and take look at the registry's own copy of what Link has: the Vulkan back end's rx_option answers 0 for the Inventory page's ids, so the menu's copy cannot be read back)
+    refresh = main[main.index("static void oot_inventory_refresh("):]
+    refresh = refresh[:refresh.index("\n}\n")]
+    if "rx_option_set(OOT_CHEAT_ITEM_BASE + (int)i, count);\n        hos_oot_console_item_note((int)i, count);" not in refresh:
+        raise SystemExit("FAIL: oot_inventory_refresh does not publish each item's count to the registry (hos_oot_console_item_note) beside the menu's: give and take read it there")
+    if "rx_option(" in console or "hos_oot_console_item(item)" not in console:
+        raise SystemExit("FAIL: host/console.c's give and take do not read hos_oot_console_item (rx_option cannot give the Inventory page's counts back)")
     # (every request is answered where it ends: an answer for each return of the update after the take)
     update = main[main.index("static void oot_update_player_cheats("):]
     update = update[:update.index("\n}\n")]

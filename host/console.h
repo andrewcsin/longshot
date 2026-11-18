@@ -123,6 +123,11 @@ typedef struct OotConSample {
 } OotConSample;
 void hos_oot_console_note(const OotConSample *s, int64_t now_ns);                   /* Link's update only */
 int hos_oot_console_read(OotConSample *out, int64_t now_ns, int64_t *age_ms);        /* any thread: 1 with the sample and how old it is, 0 none yet */
+/* What Link has of each Inventory page item (the page's count: a quantity, or 1/0 for what he has or has not), taken by Link's update twice a second
+   (oot_inventory_refresh) for the Insert menu and kept here too: the Vulkan back end's rx_option answers 0 for an id it has no branch for, so the
+   menu's copy cannot be read back. give and take decide "has it already" from it. */
+void hos_oot_console_item_note(int index, int count);   /* Link's update only: count -1 when the pouch is not readable (no save loaded) */
+int hos_oot_console_item(int index);                    /* any thread: the last count, -1 not read yet or no such item */
 
 /* The room: CON_ROOM_IN while this game is in a co-op room, CON_ROOM_JOURNEY while a Go to friend journey runs. Main has no
    co-op code, so host/oot_console.c answers 0; the co-op hook fills it in (docs/dev/reference/console.md). HOS_CONSOLE_ROOM=allow in the

@@ -72,6 +72,9 @@ static inline const ConCommand *con_commands(int *n) {
     static const ConArg teleport_args[] = {CON_A("INDEX|MAP", CA_MAP, 0, 0, NULL, 0, 0)};
     static const ConArg age_args[] = {CON_A("child|adult|toggle", CA_CHOICE, 0, 0, "child|adult|toggle", 0, 0)};
     static const ConArg time_args[] = {CON_A("H[:MM]|noon|midnight", CA_WORD, 0, 0, NULL, 0, 0)};
+    static const ConArg give_args[] = {CON_A("ITEM", CA_ITEM, 0, 0, NULL, 0, 0), CON_A("N", CA_INT, 1, 0, NULL, 1, 63)};
+    static const ConArg take_args[] = {CON_A("ITEM", CA_ITEM, 0, 0, NULL, 0, 0), CON_A("N", CA_INT, 1, 0, NULL, 1, 64)};
+    static const ConArg items_args[] = {CON_A("FILTER", CA_WORD, 1, 0, NULL, 0, 0)};
     static const ConArg cheat_args[] = {CON_A("N", CA_INT, 0, 0, NULL, -2147483648.0, 2147483647.0)};
     static const ConArg bind_args[] = {CON_A("BUTTON", CA_INT, 0, 0, NULL, 0, 15), CON_A("PAD", CA_INT, 0, 0, NULL, -2147483648.0, 2147483647.0)};
     static const ConArg prompts_args[] = {CON_A("ROW", CA_INT, 0, 0, NULL, -2147483648.0, 2147483647.0)};
@@ -102,6 +105,12 @@ static inline const ConCommand *con_commands(int *n) {
          NULL, 0, CON_READ, 0, NULL, 0, 0, NULL},
         {"time.set", "time", NULL, "set the game's clock to an hour and minute (19:30), an hour (19), noon or midnight; a world command",
          time_args, 1, CON_WORLD, CON_NEEDS_PLAY, CON_WHY_TIME, 0, 0, "!cheat 100+HOUR"},
+        {"give", "give", NULL, "add N (1 to 63, 1 if left out) of an Inventory page item by its pouch name or label; equipment and songs are unlocked; a world command",
+         give_args, 2, CON_WORLD, CON_NEEDS_PLAY | CON_NEEDS_SAVE, CON_WHY_SAVE, 0, 0, "!cheat 3000+ITEM*256+64+N"},
+        {"take", "take", NULL, "remove N (1 to 64, 1 if left out) of an Inventory page item; equipment and songs are relocked; a world command",
+         take_args, 2, CON_WORLD, CON_NEEDS_PLAY | CON_NEEDS_SAVE, CON_WHY_SAVE, 0, 0, "!cheat 3000+ITEM*256+64-N"},
+        {"items", "items", NULL, "the items give and take know, by pouch name and label (items FILTER narrows them)",
+         items_args, 1, CON_READ, 0, NULL, 0, 0, NULL},
         /* the old live-file forms, kept working and not listed */
         {"cheat", "cheat", NULL, "a Debug tab action by its number (mark, return, time, pouch, inventory, age, teleport)",
          cheat_args, 1, CON_LOCAL, CON_NEEDS_PLAY, NULL, 0, 1, "!cheat N"},

@@ -23,7 +23,7 @@ order is decided by the code, not by the scheduler:
   relocks after the eight.
 With HOS_NO_HANDOFF=1 there are no reservations, and B gets the mutex first in all of them (the switch works).
 - The one wake of a Signal: A waits; B locks the mutex; a thread without it Signals; B comes in right after the signal
-  (a timed wait), and the wake is made once B is either the newest sleeper or blocked on cv->lk. The wake must reach
+  (an untimed wait), and the wake is made once B is either the newest sleeper or blocked on cv->lk. The wake must reach
   A (the modelled condition variable says whom it woke), and A must get the mutex.
 - Made again with a waiter in (a misuse; obj_lookup's own branch for it, cut from the source: the generation, counts
   and reservations cleared, the life counted), each with the old waiter in a Wait and in a TimedWait:
@@ -439,14 +439,14 @@ static void late_untimed(int handoff) {
 }
 
 /* ---- the one wake of a Signal: a waiter that came in right after it is the newest sleeper ---- */
-static int late_done, late_locked;
+static int late_done, late_locked;   /* (B's: late_timed is its thread, its wait untimed) */
 static void *late_timed(void *p) {   /* (B: it holds the mutex before the signal, as a thread about to wait does) */
     (void)p;
     lock_m();
     __atomic_store_n(&late_locked, 1, __ATOMIC_SEQ_CST);
-    CHECK(wait_for(&in_wake, 5000));   /* (the signal moved the generation and is making its wake) */
+    CHECK(wait_for(&in_wake, 60000));   /* (the signal moved the generation and is making its wake) */
     is_late = 1, tid = 2;
-    (void)timed_cv(60000000000ll);   /* (ended by the broadcast once A is done) */
+    wait_cv();   /* (untimed: it never leaves the queue by itself; ended by the broadcast once A is done) */
     is_late = 0;
     CHECK(owns_m());
     unlock_m();

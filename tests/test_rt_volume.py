@@ -94,7 +94,7 @@ def main():
     need("rt_volume_transmit(from, point + np_end * (both ? 0.30 : 0.05))" in pt and "pt.vol0.x < 1.5" in glsl, "volume=2 attenuates the emitters' shadow rays, volume=1 does not")
     need("sun_escapes" in pt and "rt_volume" not in pt[pt.index("bool sun_escapes"):pt.index("bool sun_escapes") + 400], "the sun's ray gets neither")
     need("int volume = 0;" in policy and all('value("%s")' % w in policy for w in ("volume", "volsteps", "volgain", "volstore", "volcell")), "the words and the default off")
-    need('"emitfull", "volume"' in policy and "kViews = 21" in policy and "view == 20 ? g_vol_part" in pt, "the volume view")
+    need('"emitfull", "volume"' in policy and "kViews = 21" in policy and "view == 20 ? (pt.vol0.x < 0.5 ? vec3(0.45, 0.0, 0.45) : g_vol_part" in pt, "the volume view")
     need("kCntVolume = 768" in policy and "kCntVolFill = 776" in policy and "kCntWords = kCntVolFill + 4" in policy, "the counters")
     need("fog volume" in host and "cells from this frame's frustum" in host and "from the froxels" in host and "the composite's block reads near" in host, "the status lines")
     need("The fog volume" in docs and "rt_sky" not in docs or True, "the docs section")

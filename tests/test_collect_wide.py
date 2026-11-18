@@ -12,6 +12,10 @@ the vector walk off). The fixture also checks that the steps are really taken (4
 word walk and in the vector walk, none of 64; 130 clear marks from page 5: 3 vector tests of 64; 600 from page 5: 2 of 256
 and 2 of 64; one mark at page 300 of 1024; 4096 set marks: 64 vector tests of 64, each window's marks taken from one read),
 that the walk is logged once with the walk and loads this run takes, and which vector walk is built.
+A mark a producer publishes while a page is taken (the fixture's acquire exchange, the take, sets the mark of another page right
+after its n-th call, as a lifted store or HOS_WRITTEN does from another thread) must be taken in this pass if its page lies
+after the page just taken and left set for the next pass if it lies before it, in the word walk and in the walk built here, for
+every page taken in turn: no mark is lost and none is taken twice.
 Each vector walk this CPU can have is built and run: on x86-64 SSE2's (built with -mno-avx2) and AVX2's (built with
 -mavx2; run where the CPU has AVX2), on arm64 NEON's. On another CPU only the word walk is built, and it is checked
 against the plain walk.
@@ -59,6 +63,18 @@ void hos_log(const char *fmt, ...) {   /* (not static: unused where the vector w
 }
 static int hos_ab_value(const char *name, int normal) { (void)name; return normal; }   /* (host/hos_ab.c: no A/B here) */
 
+/* the seam: a producer's mark published while a page is taken. Both walks take a page with
+   __atomic_exchange_n(&a64_dirty[p], 0, __ATOMIC_ACQUIRE); in the code cut out below that call is this function, which takes the
+   page and then, after the seam_after-th page taken, sets the mark of seam_page (what a lifted store or HOS_WRITTEN does from
+   another thread, at that point of the walk) */
+static int seam_taken, seam_after = -1;
+static uint64_t seam_page;
+static inline uint8_t seam_exchange(uint8_t *m, uint8_t v) {
+    const uint8_t old = __atomic_exchange_n(m, v, __ATOMIC_ACQUIRE);
+    if (old && ++seam_taken == seam_after) a64_dirty[seam_page] = 1;
+    return old;
+}
+
 /* the word walk: the source with the vector walk left out */
 #define HOS_MARKS_VECTOR 0
 #define marks_clear_256 word_marks_clear_256
@@ -67,6 +83,7 @@ static int hos_ab_value(const char *name, int normal) { (void)name; return norma
 #define marks_clear_256(m) (word_wide_calls++, word_marks_clear_256(m))
 @VECTOR@
 #define collect_in word_collect_in
+#define __atomic_exchange_n(m, v, o) seam_exchange((m), (v))
 @COLLECT_IN@
 #undef collect_in
 #undef marks_clear_256
@@ -87,6 +104,7 @@ static int hos_ab_value(const char *name, int normal) { (void)name; return norma
 #undef marks_clear_256
 #undef marks_from
 #undef marks_vclear_256
+#undef __atomic_exchange_n
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
 static uint64_t rnd(void) {
@@ -184,6 +202,81 @@ int main(int argc, char **argv) {
             printf("round %d: the walk built here left other marks than the word walk\n", round);
             return 1;
         }
+    }
+    /* (a mark published while a page is taken, PR 936's review: every read that decides a page after the one just taken is made
+       after it, so a page that lies after it is taken in this pass, and one that lies before it stays marked for the next; the
+       word walk and the walk built here both, for random marks and ranges, the mark published after each page taken in turn.
+       No mark is lost and none is taken twice) */
+    {
+        long schedules = 0;
+        static uint32_t found[A64_DIRTY_PAGES], want[A64_DIRTY_PAGES];
+        guest_size = A64_DIRTY_PAGES << 12;
+        memset(a64_dirty, 0, sizeof a64_dirty);
+        for (int which = 0; which < 2; which++) {   /* (the review's case: pages 1 and 63 marked in [1,65), page 2 published when page 1 is taken) */
+            memset(marks, 0, sizeof marks);
+            marks[1] = marks[63] = 1;
+            ranges[0][0] = 1ull << 12, ranges[0][1] = 65ull << 12;
+            memcpy(a64_dirty, marks, 2048);
+            seam_taken = 0, seam_after = 1, seam_page = 2;
+            uint32_t *pages = 0;
+            const int64_t n = (which ? collect_in : word_collect_in)(cranges, 1, &pages);
+            seam_after = -1;
+            const int ok = n == 3 && pages[0] == 1 && pages[1] == 2 && pages[2] == 63 && !a64_dirty[1] && !a64_dirty[2] && !a64_dirty[63];
+            free(pages);
+            if (!ok) {
+                printf("%s: pages 1 and 63 marked in [1,65), page 2 published when page 1 is taken: %lld pages found, 1, 2 and 63 expected, "
+                       "page 2 %s\n", which ? "the walk built here" : "the word walk", (long long)n, a64_dirty[2] ? "left marked" : "not left marked");
+                return 1;
+            }
+        }
+        for (int round = 0; round < 500; round++) {   /* (ranges lie below page 1100: only the first 2048 marks are copied and checked) */
+            memset(marks, 0, sizeof marks);
+            const uint64_t lo = rnd() % 300, hi = lo + 1 + rnd() % 700;
+            for (int i = 1 + (int)(rnd() % 6); i > 0; i--) marks[lo + rnd() % (hi - lo)] = 1;
+            if (round % 3 == 0)
+                for (uint64_t s = lo + rnd() % (hi - lo), i = 0; i < 24 && s + i < hi; i++) marks[s + i] = 1;
+            ranges[0][0] = lo << 12, ranges[0][1] = hi << 12;
+            uint64_t at[64];
+            int nm = 0;
+            for (uint64_t p = lo; p < hi && nm < 64; p++)
+                if (marks[p]) at[nm++] = p;
+            for (int j = 1; j <= nm; j++) {
+                for (int c = 0; c < 9; c++) {
+                    uint64_t q = c == 0 ? at[j - 1] + 1 : lo + rnd() % (hi - lo);
+                    if (q >= hi || marks[q]) continue;
+                    size_t w = 0;
+                    for (int i = 0; i < nm; i++)
+                        want[w++] = (uint32_t)at[i];
+                    if (q > at[j - 1]) {   /* (after the page just taken: this pass takes it, in address order) */
+                        size_t i = w++;
+                        while (i && want[i - 1] > q) want[i] = want[i - 1], i--;
+                        want[i] = (uint32_t)q;
+                    }
+                    for (int which = 0; which < 2; which++) {
+                        memcpy(a64_dirty, marks, 2048);
+                        seam_taken = 0, seam_after = j, seam_page = q;
+                        uint32_t *pages = 0;
+                        const int64_t n = (which ? collect_in : word_collect_in)(cranges, 1, &pages);
+                        seam_after = -1;
+                        if (n > 0) memcpy(found, pages, (size_t)n * sizeof *found);
+                        free(pages);
+                        int left_q = a64_dirty[q] != 0, left_other = 0;
+                        for (uint64_t p = 0; p < 2048; p++)
+                            if (a64_dirty[p] && p != q) left_other = 1;
+                        if ((size_t)n != w || (w && memcmp(found, want, w * sizeof *found)) || left_other || left_q != (q < at[j - 1])) {
+                            printf("%s: range [%llu,%llu), %d marks, page %llu published after page %llu was taken: %lld pages found, %zu "
+                                   "expected, page %llu %s\n", which ? "the walk built here" : "the word walk", (unsigned long long)lo,
+                                   (unsigned long long)hi, nm, (unsigned long long)q, (unsigned long long)at[j - 1], (long long)n, w,
+                                   (unsigned long long)q, left_q ? "left marked" : "not left marked");
+                            return 1;
+                        }
+                        schedules++;
+                    }
+                }
+            }
+        }
+        printf("a mark published after each page taken: %ld schedules, both walks take it in the pass if it lies after the page, else leave it\n",
+               schedules);
     }
     /* (the steps are taken: 4096 clear marks in 16 tests of 256 in the word walk and in the vector walk, none with a switch
        off; the vector walk's tests of 64 only where fewer than 256 are left) */

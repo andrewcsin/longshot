@@ -29,7 +29,9 @@ def main():
     sites = []
     for call in CALLS:
         found = [i for i, line in enumerate(lines) if re.search(r"\b" + call + r"\(", line)]
-        if len(found) != (2 if call == "vkQueuePresentKHR" else 1):
+        # (two presents: the replay's queue and the presents' own; two acquires: at the present, and RX_VK_ACQUIRE_AHEAD's
+        # right after one, acquire_ahead)
+        if len(found) != (2 if call in ("vkQueuePresentKHR", "vkAcquireNextImageKHR") else 1):
             raise SystemExit("FAIL: presentation call sites changed: " + call)
         for i in found:
             snippet = lines[i].strip()
@@ -70,7 +72,7 @@ struct Lost {};
                         "if (calls!=1 || reports!=%d || continued!=%d) { "
                         "std::printf(\"FAIL: %s site%d result%%d reports%%d continued%%d\\n\",result,reports,continued); ++failed; }\n"
                         % (result, i, int(result == -4), int(result != -4), name, i))
-    fixture += 'if (!failed) { std::puts("PASS: all nine native WSI sites route device loss before continuing; other results preserved"); }\nreturn failed ? 1 : 0;\n}\n'
+    fixture += 'if (!failed) { std::puts("PASS: all ten native WSI sites route device loss before continuing; other results preserved"); }\nreturn failed ? 1 : 0;\n}\n'
     with tempfile.TemporaryDirectory(prefix="present-device-loss-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")

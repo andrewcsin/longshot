@@ -3,13 +3,22 @@
 
 #include <atomic>
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <vector>
 
 namespace mkwvk::rt::cost {
 
-bool on_read() {
+int mode_read() {
     const char* e = getenv("RX_VK_RT_COST");
-    return e && *e && atoi(e) != 0;
+    if (!e || !*e) return 2;   // (sampled: one frame in 8)
+    return atoi(e) == 0 ? 0 : 1;
+}
+
+void frame_next(uint64_t presents) {
+    static const int m = mode_read();
+    frame_flag().store(m == 1 || (m == 2 && (presents + 1) % 8 == 0), std::memory_order_relaxed);
 }
 
 namespace {
@@ -24,7 +33,7 @@ Hooks& hooks() {
 const char* const kHookNames[kHookCount] = {"the game's lamp list (lights_note_draw)", "the emission census (emit::draw)", "the emitter lights' look at a draw (emitters::draw)",
                                             "scene_note_draw (the notes, the materials; the two above are inside it)", "mask_note_draw", "gi_note_draw", "mask_before_draw (the traced AO)",
                                             "guides_before_draw", "gi_before_draw", "refl_before_draw", "lamps_before_draw", "the sets bound to a lit draw (gi, reflections, lamps, guides)",
-                                            "scene_after_draw, mask_after_draw, gi_after_draw", "scene_xfb_wanted", "mask, gi, refl after a dispatch", "scene_present, mask_present, gi_present"};
+                                            "scene_after_draw, mask_after_draw, gi_after_draw", "scene_xfb_wanted", "mask, gi, refl after a dispatch", "scene_present, mask_present, gi_present", "xfb_cloth_note (the swaying cloth, inside scene_note_draw)"};
 }   // namespace
 
 void add(Hook h, int64_t ns) {
@@ -45,6 +54,20 @@ void report(Acc& a) {
              a.dist[c][2] / f, a.dist[c][3] / f, a.dist[c][4] / f, a.dist[c][5] / f);
     logf("vk: rt scene cost: kept instances a frame by frames since the camera drew them: static shadow map's %.1f, up to 60 %.1f, up to 600 %.1f, up to 3600 %.1f, older %.1f", a.age[0] / f,
          a.age[1] / f, a.age[2] / f, a.age[3] / f, a.age[4] / f);
+    {   // (one line, sorted: every part of ours on the replay thread, the mean ms of a timed frame. The top level's parts are inside "top level", scene_note_draw's inside its own and the cloth's note inside that)
+        struct Part { const char* name; double ms; };
+        std::vector<Part> parts = {{"top level (scene_tlas) in all", a.total * ms}, {"  of it the notes' and statics' loop", a.main * ms}, {"  of it the remembered walk", a.remembered * ms}, {"  of it the instances' upload and flushes", a.flush * ms},
+                                   {"  of it the unseen swaying draws placed from their capture", a.cloth_keep * ms}};
+        for (int i = 0; i < kHookCount; i++) parts.push_back({kHookNames[i], static_cast<double>(hooks().ns[i].load()) * ms});
+        std::sort(parts.begin(), parts.end(), [](const Part& x, const Part& y) { return x.ms > y.ms; });
+        std::string line;
+        char one[220];
+        for (size_t i = 0; i < parts.size() && i < 12 && parts[i].ms > 0.0005; i++) {
+            std::snprintf(one, sizeof one, "%s%s %.3f", line.empty() ? "" : "; ", parts[i].name, parts[i].ms);
+            line += one;
+        }
+        logf("vk: rt cpu by part (ms a frame, the mean of %llu timed frames of 8, largest first): %s", static_cast<unsigned long long>(a.frames), line.c_str());
+    }
     // (the hooks of the replay's draws, apart from the top level: what ray tracing adds to the replay thread's `draw` and frame end, a frame's mean, largest first)
     int order[kHookCount];
     double total = 0;

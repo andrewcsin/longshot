@@ -37,7 +37,7 @@ def main():
     need(scene.rindex("cut_note(s, p, n.c);", 0, call) < call and scene.rindex("n.fade = fadeout::note(", 0, call) < call and scene.rindex("n.tex_uv = hrec::uv_of(s);", 0, call) < call,
          "the capture is asked for after the note has its cut-out, its fade terms and its hit record's coordinates")
     need(call < scene.index("if (static_map) keep_static(n);"), "before a note is made of the draw")
-    need("x.cloth = true, x.cloth_cascade = cascade, x.note = n;" in note and "e.has_note = true, e.cloth_cascade = x.cloth_cascade, e.note = x.note;" in scene, "the whole note goes with the capture")
+    need("x.cloth = true, x.cloth_cascade = cascade, x.note = n;" in note and "e.has_note = true, e.cloth_cascade = x.cloth_cascade, e.note = x.note, M.cloth_mesh_keys.insert(" in scene, "the whole note goes with the capture")
     mesh = scene[scene.index("if (e.has_note) {"):]
     mesh = mesh[:mesh.index("VkAccelerationStructureInstanceKHR in{};")]
     need("cut_bits(e.note, frame, &why)" in mesh and "place(e.note, world, b.address, false, e.cloth_cascade, 0, bits, why);" in mesh and "continue;" in mesh, "the captured bottom level is placed by place() with its note's bits: the class, mask, material, two-sided flag, fade and hit record come from it")

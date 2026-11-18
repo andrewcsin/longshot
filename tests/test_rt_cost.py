@@ -19,13 +19,13 @@ def need(ok, why):
 def main():
     cost = (VK / "vk_rt_cost.cpp").read_text(encoding="utf-8")
     header = (VK / "vk_rt_cost.h").read_text(encoding="utf-8")
-    need('getenv("RX_VK_RT_COST")' in cost and "static const bool v = on_read();" in header, "RX_VK_RT_COST is read once")
-    need("atoi(e) != 0" in cost, "off unless set to a non-zero number")
+    need('getenv("RX_VK_RT_COST")' in cost and "static const int m = mode_read();" in header and "frame_next(" in cost, "RX_VK_RT_COST is read once, one frame in 8 timed by default")
+    need("return atoi(e) == 0 ? 0 : 1;" in cost and "return 2;" in cost, "sampled by default, 0 none, any other number every frame")
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     for want in ('#include "vk_rt_cost.h"', "cost::TotalSpan cost_total", "cost::Span cost_near", "cost::Span cost_place", "cost::Span cost_hooks",
                  "S.cost.main +=", "S.cost.remembered +=", "S.cost.flush +=", "cost::report(S.cost)", "cost::kept(S.cost"):
         need(want in scene, "vk_rt_scene.cpp has " + want)
-    need("S.presents % 600 == 0) cost::report" in scene, "the report is every 600 presents")
+    need("S.presents % 600 == 0) cost::report" in scene and "cost::frame_next(S.presents);" in scene, "the report is every 600 presents")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("`RX_VK_RT_COST=<0\|1>`" in docs and "vk: rt scene cost" in docs, "docs/ray-tracing.md says the switch and the line")
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")

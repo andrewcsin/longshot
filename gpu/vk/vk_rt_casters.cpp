@@ -125,7 +125,8 @@ bool poll(uint64_t presents) {
     State& S = st();
     std::lock_guard lk(S.mu);
     static const bool first = [&] {
-        if (const char* e = getenv("RX_VK_RT_KEPTCLASS")) S.live.keptclass = atoi(e) != 0;
+        const char* e = getenv("RX_VK_RT_KEPTCLASS");
+        S.live.keptclass = e && *e ? atoi(e) != 0 : true;   // (default ON since the pond of 2026-11-18: with it off a kept model carries the caster class 0x80, which the reflection rays (mask 0x17) do not take, so the models the mirror sees and the camera does not drew in and out; keptclass=0 or RX_VK_RT_KEPTCLASS=0 turns it off)
         return true;
     }();
     (void)first;

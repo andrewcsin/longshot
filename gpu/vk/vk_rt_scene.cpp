@@ -529,7 +529,9 @@ struct State {
     uint64_t st_swap = 0, st_swap_pairs = 0, st_swap_coarser = 0;
     uint64_t tot_swap = 0, tot_gone = 0, tot_cloth_copies = 0, tot_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered copies let go since the start, by rule: the line casters_taken_report prints)
     uint64_t st_cloth_rest_kept = 0, tot_cloth_rest_kept = 0;   // (ours, not #727's: the copies of swaying draws with no capture of their own, kept as their rest shape)
-    std::unordered_map<uint64_t, std::vector<uint32_t>> note_at;   // (ours, not #727's: the frame's notes by geometry: the cut-out a lit draw gives them, preupgrade)
+    std::unordered_map<uint64_t, uint32_t> note_head;   // (ours, not #727's: the frame's notes by geometry, the last note of each: the cut-out a lit draw gives them, preupgrade) ...
+    std::vector<uint32_t> note_next;                    // (... and the note before it of the same geometry, by note index: ~0 none)
+    std::unordered_set<uint64_t> cloth_mesh_keys;       // (the keys of the swaying draws' entries in S.meshes: the lists above look at these alone)
     uint64_t st_upgrade_already = 0;   // (ours, not #727's: lit cut-out draws whose geometry's notes were cut-outs already)
     uint64_t st_pane = 0, st_pane_had = 0, st_pane_late = 0, st_upgraded = 0, st_upgrade_misses = 0, tot_pane = 0, tot_pane_had = 0, tot_pane_late = 0, tot_upgraded = 0;
     uint64_t st_near_spared = 0, tot_near_spared = 0;   // (ours, not #727's: remembered casters within RX_VK_RT_KEEP_NEAR a memory rule would have taken, kept)
@@ -2863,7 +2865,7 @@ void begin_frame(State& S, uint64_t frame) {
         S.remembered.clear(), S.skin_notes.clear(), S.gap_from = S.scene_frame, S.gap_at = frame, S.gap_stale = 0;
     if (frame != S.frame + 1) S.warp_frame = frame, S.warp_pending = true;   // (ours, not #727's: a loading screen is a warp, warp_free_pass)
     if (frame != S.frame + 1) inst::gap();   // (ours, not #727's: the remembered slots go, every row is written again)
-    S.late.clear(), S.geos.clear(), S.note_at.clear(), S.cam_block = 0, S.cascade_blocks.clear();
+    S.late.clear(), S.geos.clear(), S.note_head.clear(), S.note_next.clear(), S.cam_block = 0, S.cascade_blocks.clear();
     S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.mesh_pending = false, S.omm_arena_used = 0;
     S.xfb_used = 0;
     // (the falling leaves captured after the frame before's top level: this frame's to place. Their arena is written again
@@ -3433,7 +3435,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         if (area < S.area || area < 320 * 180 || !camera_of(S, s, at)) return;
         if (area > S.area || at.depth != S.depth) {
             if (area == S.area) return;   // (another target of the scene's size: the first one with a camera is the scene)
-            S.notes.clear(), S.geos.clear(), S.note_at.clear();
+            S.notes.clear(), S.geos.clear(), S.note_head.clear(), S.note_next.clear();
             S.mesh_draws.clear(), S.mesh_nth.clear(), S.mesh_arena_used = 0, S.omm_arena_used = 0, S.mesh_pending = false;
             S.xfb_used = 0;
             std::memset(S.reasons, 0, sizeof S.reasons);
@@ -3620,15 +3622,15 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         static const bool upgrade_env = env_int("RX_VK_RT_PRE_UPGRADE", 1) != 0;
         const int upgrade_word = casters::preupgrade_word();
         if (upgrade_word >= 0 ? upgrade_word != 0 : upgrade_env) {
-            const auto at_gh = S.note_at.find(GeoHash{}(n.g));
+            const auto at_gh = S.note_head.find(GeoHash{}(n.g));
             bool any = false;
-            if (at_gh != S.note_at.end())
-                for (const uint32_t i : at_gh->second) {
-                    Note& t = S.notes[i < S.notes.size() ? i : 0];
-                    if (i >= S.notes.size() || t.mask != kOpaque || t.skinned || t.terrain || t.cascade || t.program == p.key || !(GeoHash{}(t.g) == GeoHash{}(n.g))) continue;
+            if (at_gh != S.note_head.end())
+                for (uint32_t i = at_gh->second; i != ~0u && i < S.notes.size(); i = S.note_next[i]) {
+                    Note& t = S.notes[i];
+                    if (t.mask != kOpaque || t.skinned || t.terrain || t.cascade || t.program == p.key) continue;
                     t.mask = kCutout, cut_note(s, p, t.c), any = true, S.st_upgraded++, S.tot_upgraded++;
                 }
-            if (!any) (at_gh == S.note_at.end() ? S.st_upgrade_misses : S.st_upgrade_already)++;   // (no note of that geometry at all / its notes are cut-outs already or of another kind)
+            if (!any) (at_gh == S.note_head.end() ? S.st_upgrade_misses : S.st_upgrade_already)++;   // (no note of that geometry at all / its notes are cut-outs already or of another kind)
         }
     }
     if (census::on()) census::note(s, p, {skinned(s) >= 0 ? census::kSkinned : census::kStatic, cutout ? kCutout : skinned(s) >= 0 ? kSkinned : kOpaque, lit, cascade, census::colour_of(S.geo_material, S.slot_mean, GeoHash{}(n.g))});
@@ -3690,7 +3692,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     if (cutout && !n.skinned && !cascade && !static_map && !late)   // (ours, not #727's: the discard's terms beyond the alpha, read from the program's SPIR-V: only with fadeout=1 or a scene probe)
         n.fade = fadeout::note(s, p, GeoHash{}(n.g), {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half}, n.m);
     if (hrec::wanted()) n.tex_uv = hrec::uv_of(s);
-    if (!n.skinned && !late && !static_map && S.cloth_keys.count(p.key) && cloth::fix_on() && xfb_cloth_note(S, s, p, d, frame, cascade, n)) return leave(R_TAKEN);   // (ours, not #727's: the swaying cloth, with the note it would have had)
+    if (!n.skinned && !late && !static_map && S.cloth_keys.count(p.key) && cloth::fix_on() && [&] { bool ok = false; cost::timed(cost::kCloth, [&] { ok = xfb_cloth_note(S, s, p, d, frame, cascade, n); }); return ok; }()) return leave(R_TAKEN);   // (ours, not #727's: the swaying cloth, with the note it would have had)
     if (late) {
         // (a skinned one's palette as it is now: the game may write that memory again before the next frame's top level)
         if (n.skinned) {
@@ -3704,7 +3706,13 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     }
     if (static_map) keep_static(n);
     else {
-        if (!cascade) S.note_at[GeoHash{}(n.g)].push_back(static_cast<uint32_t>(S.notes.size()));   // (ours, not #727's: preupgrade)
+        if (!cascade) {   // (ours, not #727's: preupgrade: a chain by geometry, no allocation a note)
+            const uint32_t idx = static_cast<uint32_t>(S.notes.size());
+            S.note_next.resize(idx + 1, ~0u);
+            const auto head = S.note_head.find(GeoHash{}(n.g));
+            if (head != S.note_head.end()) S.note_next[idx] = head->second, head->second = idx;
+            else S.note_head.emplace(GeoHash{}(n.g), idx);
+        }
         S.notes.push_back(std::move(n));
     }
     leave(R_TAKEN);
@@ -4016,8 +4024,8 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
     size_t static_i = 0;
     std::unordered_set<uint64_t> cloth_captured;   // (ours, not #727's: the places of the swaying draws that have a capture, this frame's or an earlier one's still kept: their rest shapes, remembered or static, are not placed)
     if (!S.cloth_keys.empty())
-        for (const auto& kv : S.meshes)
-            if (kv.second.has_note && kv.second.b.as) cloth_captured.insert(cloth_cell(kv.second.note.program, kv.second.note.m));
+        for (const uint64_t key : S.cloth_mesh_keys)
+            if (const auto found = S.meshes.find(key); found != S.meshes.end() && found->second.has_note && found->second.b.as) cloth_captured.insert(cloth_cell(found->second.note.program, found->second.note.m));
     const int64_t cost_main0 = cost_on ? prof_now() : 0;   // (ours, not #727's)
     for (size_t at = 0; at < own + carried + S.statics.size(); at++) {
         if (persist && at >= own + carried) {   // (ours, not #727's: the next caster that needs a look)
@@ -5303,10 +5311,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         S.st_foliage++;
     }
     {   // (ours, not #727's: clothkeep=0|1, RX_VK_RT_CLOTH_KEEP=<frames> (3600; 0 off): a swaying draw is captured only while the camera's passes issue it; unseen, its last captured shape stays a caster, and is replaced by the next capture)
-        if (cloth_keep_frames() && !S.meshes.empty()) {
+        if (cloth_keep_frames() && !S.cloth_mesh_keys.empty()) {
+            const cost::Span cost_keep(S.cost.cloth_keep, cost_on);
             std::unordered_set<uint64_t> issued;
             for (size_t mi = 0; mi < frame_draws; mi++) issued.insert(S.mesh_draws[mi].key);
-            for (auto& [key, e] : S.meshes) {
+            for (const uint64_t key : S.cloth_mesh_keys) {
+                const auto found = S.meshes.find(key);
+                if (found == S.meshes.end()) continue;
+                MeshEntry& e = found->second;
                 if (!e.has_note || !e.b.as || !e.b.built || issued.count(key) || frame - e.b.used > cloth_keep_frames()) continue;
                 static const float world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
                 hit::Why why;
@@ -5609,7 +5621,7 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     if (!x.on || !x.begun) return;
     MeshEntry& e = M.meshes[mix(x.pk, M.mesh_nth[x.pk]++)];
     e.cascade = x.cloth ? x.cloth_cascade : !x.leaf, e.ccw = x.ccw, e.program = x.pk, e.xfb = true, e.leaf = x.leaf, e.leaf_cut = x.leaf_cut;
-    if (x.cloth) e.has_note = true, e.cloth_cascade = x.cloth_cascade, e.note = x.note;   // (ours, not #727's: the swaying cloth: placed by place() with its rest shape's note)
+    if (x.cloth) e.has_note = true, e.cloth_cascade = x.cloth_cascade, e.note = x.note, M.cloth_mesh_keys.insert(mix(x.pk, M.mesh_nth[x.pk] - 1));   // (ours, not #727's: the swaying cloth: placed by place() with its rest shape's note; its key kept for the keeping and the places' lists)
     if (!e.slot) {
         if (M.mesh_slots + 1 >= kMeshSlots) return;
         e.slot = ++M.mesh_slots;
@@ -5971,7 +5983,8 @@ void scene_present() {
     cloth::fix_report(S.presents);  // (ours, not #727's: the swaying cloth's capture, every 600 presents)
     casters::end(S.presents);   // (ours, not #727's: the census's frame ends; its line every 600 presents)   // (ours, not #727's)
     if (S.presents % 600 == 0) inst_bound_report(S, texture_frame_no());   // (ours, not #727's: also with the store off, for the bottom levels and the video memory)
-    if (cost::on() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's)
+    if (cost::enabled() && S.presents % 600 == 0) cost::report(S.cost);   // (ours, not #727's: the means of the timed frames, one line sorted)
+    cost::frame_next(S.presents);   // (ours, not #727's: whether the next frame is timed)
     big::present(S.presents);   // (ours, not #727's: the leave list's control file every 30 presents, the biggest instances told every 600)
     who::present();   // (ours, not #727's: the sun probes' answers, vk_rt_scene_who.h)
 }

@@ -1072,10 +1072,13 @@ static int queue_put(Obj *q, uint64_t v, int jam, int try_only) {
     } else {
         q->q[(q->qhead + q->qlen) % q->qcap] = v;
     }
-    __atomic_store_n(&q->qlen, q->qlen + 1, __ATOMIC_RELEASE);
+    const int length = q->qlen + 1;
+    __atomic_store_n(&q->qlen, length, __ATOMIC_RELEASE);
     if (wake_lat_on()) q->sig_ns = hos_now_ns();
+    /* Readers sleep only on empty. Publish the first item and its broadcast
+       under the same lock, including all peekers, before another put can finish. */
+    if (length == 1) WakeAllConditionVariable(&q->cv);
     ReleaseSRWLockExclusive(&q->lk);
-    WakeAllConditionVariable(&q->cv);
     poke_multiwait(q);
     return 1;
 }
@@ -1106,14 +1109,14 @@ static int queue_get(Obj *q, uint64_t *out, int take, int64_t timeout_ns) {
     *out = q->q[q->qhead];
     if (take) {
         q->qhead = (q->qhead + 1) % q->qcap;
-        __atomic_store_n(&q->qlen, q->qlen - 1, __ATOMIC_RELEASE);
+        const int length = q->qlen - 1;
+        __atomic_store_n(&q->qlen, length, __ATOMIC_RELEASE);
+        /* Writers sleep only on full. The first free slot makes them eligible. */
+        if (length == q->qcap - 1) WakeAllConditionVariable(&q->cv);
     }
     ReleaseSRWLockExclusive(&q->lk);
     if (chain) hos_chain_note(HOS_CHAIN_WOKE, q->key, 0);
-    if (take) {
-        WakeAllConditionVariable(&q->cv);
-        poke_multiwait(q);
-    }
+    if (take) poke_multiwait(q);
     return 1;
 }
 

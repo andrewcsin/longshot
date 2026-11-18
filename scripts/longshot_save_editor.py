@@ -14,8 +14,9 @@ GAME is your game folder (the one with its romfs folder), or the RomFS folder: t
 list, its items, where things are placed) from your own game files, and ships none of it. The save is Longshot's by default
 (--longshot, --profile and --save as in longshot_saves.py). A TARGET is `all`, a category (`skulltulas`), a category and an
 area (`skulltulas/KakarikoVillage`), one entry (the ids `report --missing` prints) or `flag:NAME[=VALUE]`: `targets` lists
-them. Every command that changes a save refuses while a game runs (--force), copies the save folder to the backup folder
-first, writes each file whole and swaps it in by a rename, reads it back, and puts the backup's files back if that fails.
+them. Every command that changes a save refuses while a game runs (--force) and when a file is not what it read (a game saved,
+another program wrote, while it worked), copies the save folder to the backup folder first, writes each file whole beside its
+place and swaps it in by a rename, reads it back, and puts the backup's files back if that fails.
 --dry-run says what would change and writes nothing. Needs zstd: `pip install zstandard`, or Python 3.14.
 """
 import argparse
@@ -730,6 +731,11 @@ class Slot:
     def name(self):
         return "slot_%02d" % self.number
 
+    def snapshot(self):
+        """{path: what the file held when it was read, None for a file that was not there}: what an edit of this slot is made from."""
+        return {os.path.join(self.dir, name): None if sav is None else sav.original
+                for name, sav in (("progress.sav", self.progress), ("caption.sav", self.caption))}
+
 
 def SaveFileOrNone(path, game):
     return osf.SaveFile.read(path, game.data) if os.path.isfile(path) else None
@@ -1096,22 +1102,50 @@ def read_bytes(path):
         return f.read()
 
 
-def commit(args, folder, game, files):
-    """Write {path: bytes}: backup, atomic writes, read back; restore on any failure. files in the order to write."""
-    before = {p: (read_bytes(p) if os.path.exists(p) else None) for p in files}
+def current(path):
+    """What a file holds now, or None when there is no such file."""
+    try:
+        return read_bytes(path)
+    except FileNotFoundError:
+        return None
+
+
+def guard(args, folder):
+    """The refusals that need no file: a game that runs (it writes its save again on exit and undoes the edit) and NX2navi's
+    save still waiting. A command asks before it reads a slot, and again before it writes."""
+    if args.dry_run or args.force:
+        return
+    running = saves.running_games()
+    if running:
+        refusal = Fail("close %s first: a running game writes its save again on exit and undoes the edit (--force to go on)"
+                       % " and ".join(running), code="running")
+        refusal.extra["games"] = running
+        raise refusal
+    if saves.pending_commit(folder):
+        raise Fail("NX2navi still has a save waiting in %s: start and quit it first (--force to go on)" % saves.pending_commit(folder), code="nx2navi_pending")
+
+
+def unchanged(folder, expected):
+    """Refuses when a file is not what the command read (a game saved, or another program wrote, while it worked): the edit
+    was made from the old bytes, and writing it would undo the newer save. Not tied to --force: that says the process check
+    is wrong, not that a file did not change."""
+    moved = [p for p, data in expected.items() if current(p) != data]
+    if moved:
+        names = relative(folder, moved)
+        refusal = Fail("%s changed since this command read it: nothing was written, run it again" % " and ".join(names), code="changed_meanwhile")
+        refusal.extra["files"] = names
+        raise refusal
+
+
+def commit(args, folder, game, files, expected):
+    """Write {path: bytes}: backup, atomic writes, read back; restore on any failure. files in the order to write. expected is
+    {path: the bytes the command read there, None for no file} for every file the edit was made from or replaces: the writes
+    go ahead only while the disk still holds exactly that, and it is what a failed write puts back."""
     if args.dry_run:
         if not args.json:
             print("Dry run: nothing was changed")
         return None
-    if not args.force:
-        running = saves.running_games()
-        if running:
-            refusal = Fail("close %s first: a running game writes its save again on exit and undoes the edit (--force to go on)"
-                           % " and ".join(running), code="running")
-            refusal.extra["games"] = running
-            raise refusal
-        if saves.pending_commit(folder):
-            raise Fail("NX2navi still has a save waiting in %s: start and quit it first (--force to go on)" % saves.pending_commit(folder), code="nx2navi_pending")
+    guard(args, folder)
     from_saves("link", saves.refuse_links, folder)       # (the backup and the writes would follow a link into some other folder)
     backup_dir = args.backup_dir or saves.default_backup_dir()
     try:
@@ -1120,7 +1154,9 @@ def commit(args, folder, game, files):
         inside = False
     if inside:
         raise Fail("choose a --backup-dir outside the save folder (%s)" % folder, code="backup_inside_save")
+    unchanged(folder, expected)      # (before the backup: a refused command leaves none behind)
     where = backup(folder, backup_dir, os.path.basename(os.path.normpath(folder))[:16] or "save")
+    unchanged(folder, expected)      # (the backup takes time: a game that saved meanwhile shows here)
     written = []
     try:
         for path, data in files.items():
@@ -1133,12 +1169,12 @@ def commit(args, folder, game, files):
     except BaseException as failure:
         for path in written:
             try:
-                if before[path] is None:
+                if expected[path] is None:
                     os.unlink(path)
                     if not os.listdir(os.path.dirname(path)):     # (the folder of a slot that was new)
                         os.rmdir(os.path.dirname(path))
                 else:
-                    osf.write_atomic(path, before[path])
+                    osf.write_atomic(path, expected[path])
             except OSError:
                 pass
         failure.extra = dict(getattr(failure, "extra", {}), backup=where)
@@ -1213,6 +1249,7 @@ def cmd_report(args, game, folder):
 
 
 def cmd_edit(args, game, folder, on):
+    guard(args, folder)
     slot = load_slot(folder, game, parse_slot(args.slot))
     edit = Edit(folder, game)
     before = slot.progress.to_bytes()
@@ -1221,6 +1258,7 @@ def cmd_edit(args, game, folder, on):
 
 
 def cmd_give(args, game, folder):
+    guard(args, folder)
     slot = load_slot(folder, game, parse_slot(args.slot))
     edit = Edit(folder, game)
     before = slot.progress.to_bytes()
@@ -1229,6 +1267,7 @@ def cmd_give(args, game, folder):
 
 
 def cmd_start(args, game, folder):
+    guard(args, folder)
     slot = load_slot(folder, game, parse_slot(args.slot))
     edit = Edit(folder, game)
     before = slot.progress.to_bytes()
@@ -1254,7 +1293,7 @@ def finish(args, game, folder, slot, edit, before):
     now = slot.progress.to_bytes()
     if now != before:
         files[os.path.join(slot.dir, "progress.sav")] = now
-    if slot.caption is not None and slot.caption.to_bytes() != read_bytes(os.path.join(slot.dir, "caption.sav")):
+    if slot.caption is not None and slot.caption.to_bytes() != slot.caption.original:
         files[os.path.join(slot.dir, "caption.sav")] = slot.caption.to_bytes()
     doc = {"slot": slot.name, "dry_run": bool(args.dry_run), "changed": bool(files), "said": edit.said, "changes": edit.changes,
            "files": relative(folder, files), "backup": None, "read_back": None}
@@ -1264,7 +1303,7 @@ def finish(args, game, folder, slot, edit, before):
         else:
             show(args, doc)
         return 0
-    doc["backup"] = commit(args, folder, game, files)
+    doc["backup"] = commit(args, folder, game, files, slot.snapshot())
     if not args.dry_run:
         after = evaluate(game, game.catalogue, Slot(folder, slot.number, game))
         doc["read_back"] = {"complete": after["complete"], "missing_total": after["missing_total"]}
@@ -1279,19 +1318,20 @@ def cmd_copy(args, game, folder):
     src, dst = parse_slot(args.src), parse_slot(args.dst)
     if src == dst:
         raise Fail("that is the same slot", code="same_slot")
+    guard(args, folder)
     source = load_slot(folder, game, src)
     target = os.path.join(folder, "slot_%02d" % dst)
-    if os.path.exists(os.path.join(target, "progress.sav")) and not args.overwrite:
+    held = {os.path.join(target, name): current(os.path.join(target, name)) for name in ("caption.sav", "progress.sav")}
+    if held[os.path.join(target, "progress.sav")] is not None and not args.overwrite:
         raise Fail("slot_%02d already holds a save: --overwrite replaces it (the backup keeps it)" % dst, code="would_overwrite")
     files = collections.OrderedDict()   # (the caption first: a slot exists once its progress.sav does)
-    for name in ("caption.sav", "progress.sav"):
-        p = os.path.join(source.dir, name)
-        if os.path.isfile(p):
-            files[os.path.join(target, name)] = read_bytes(p)
+    for name, sav in (("caption.sav", source.caption), ("progress.sav", source.progress)):
+        if sav is not None:
+            files[os.path.join(target, name)] = sav.original
     said = "copy slot_%02d -> slot_%02d (%s)" % (src, dst, ", ".join(os.path.basename(p) for p in files))
     if not args.json:
         print(said)
-    where = commit(args, folder, game, files)
+    where = commit(args, folder, game, files, {**source.snapshot(), **held})     # (the writes go ahead while source and destination still are as read)
     if args.json:
         show(args, {"slot": "slot_%02d" % dst, "from": "slot_%02d" % src, "to": "slot_%02d" % dst, "dry_run": bool(args.dry_run),
                     "changed": True, "said": [said], "changes": [{"copy": "slot_%02d" % src, "to": "slot_%02d" % dst}],

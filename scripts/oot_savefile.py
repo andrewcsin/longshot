@@ -315,6 +315,7 @@ class SaveFile:
         if not 0x30 <= len(data) <= MAX_FILE:
             raise Fail("%s is %d bytes: not a save file" % (name, len(data)), code="damaged")
         self.name, self.game, self.b = name, game, bytearray(data)
+        self.original = bytes(data)   # (exactly what the file held when it was read: a command compares the disk with it before it writes)
         magic, self.revision, self.start = struct.unpack_from("<III", self.b, 0)
         if magic != MAGIC:
             raise Fail("%s has no save header (%#x)" % (name, magic), code="damaged")

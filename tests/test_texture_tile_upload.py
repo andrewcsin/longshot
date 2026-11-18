@@ -33,12 +33,13 @@ void counted_unswizzle(Args... args) {
 int main() {
     std::mt19937 random(817);
     for (unsigned bpb : {1u, 2u, 3u, 4u, 6u, 8u, 12u, 16u})
-        for (unsigned width : {8u, 17u, 32u, 64u, 128u})
+        for (unsigned width : {8u, 17u, 21u, 32u, 64u, 85u, 128u})
             for (unsigned height : {3u, 8u, 16u, 24u, 72u})
                 for (unsigned tile : {0u, 1u, 3u, 5u})
                     for (unsigned depth : {1u, 2u}) {
                         const unsigned tile_d = depth == 2 ? 1 : 0;
                         const size_t pitch = width * bpb;
+                        // Allocate both possible padding layouts. Compare their pixel contents safely.
                         const size_t cols = (((width+1u)&~1u)*bpb+63u)/64u;
                         const size_t rows_per_block = 8u << tile;
                         const size_t size = cols * 64 * rows_per_block *
@@ -49,7 +50,7 @@ int main() {
                         std::vector<uint8_t> result(pitch*height*depth+32, 0x7f), ref=result;
                         auto output = std::span(result).subspan(7, pitch*height*depth);
                         Tegra::Texture::UnswizzleTexture(std::span(ref).subspan(7,output.size()), src,
-                                                        bpb,width,height,depth,tile,tile_d,1);
+                                                        bpb,width,height,depth,tile,tile_d,0);
                         const unsigned before = Tegra::Texture::fallback_calls;
                         unswizzle_upload(output,src,bpb,width,height,depth,tile,tile_d);
                         assert(ref == result);

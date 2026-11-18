@@ -1130,7 +1130,14 @@ def heatmaps(out, b, tex, faces):
     target input's colour. The endpoint squares let a reviewer see at once if a label points at the wrong control.
     Also a harsh case: every slot bound to one pad input, so all lines must end there. Written only for --heatmap."""
     from PIL import Image, ImageDraw, ImageChops
+    global GUIDE_GRID
     os.makedirs(out, exist_ok=True)
+    old_grid = GUIDE_GRID
+    GUIDE_GRID = 16   # (coarser grid for the reviewer images: same routing rules, much faster)
+    split = {"a": "north", "b": "lstick", "x": "left", "y": "up", "ls": "rtrigger", "rs": "lstick", "l": "right",
+             "r": "down", "zl": "rshoulder", "zr": "lshoulder", "plus": "back", "minus": "start", "left": "lstick",
+             "up": "lstick", "right": "ltrigger", "down": "rtrigger"}
+    cases = (("default", {}), ("split", split), ("all-to-lstick", {sw: "lstick" for sw in SW}))
     for face in faces:
         if face not in PICTURE_FACES():
             continue
@@ -1141,21 +1148,24 @@ def heatmaps(out, b, tex, faces):
         base = Image.blend(Image.new("RGBA", picture.size, (25, 25, 25, 255)), picture, 0.55)
         base.alpha_composite(button_map_image(face))
         button_map_image(face).save(os.path.join(out, face + "-ButtonMap.png"))
-        for case, bind in (("default", {}), ("all-to-lstick", {sw: "lstick" for sw in SW})):
+        for case, bind in cases:
             im = base.copy()
             stays = [Image.new("L", (1555, 1511), 0) for _ in GUIDES]
+            avoid = Image.new("L", (1555, 1511), 0)
             for s in stays:
                 for x in BARS:
                     ImageDraw.Draw(s).rectangle((x - 1, 250, x + 1, 1400), fill=255)
+                avoid = ImageChops.lighter(avoid, s)
             for _tx, bar, row, sw, group in GUIDE_PAGES["system"]:
                 pad = bind.get(sw, DEFAULT[SW[sw]])
                 if pad not in where:
                     continue
                 if group and pad in GUIDE_GROUPS[group]:
-                    line = guide_frame((1555, 1511), bar, row, where, GUIDE_GROUPS[group], stays[_tx])
+                    line = guide_frame((1555, 1511), bar, row, where, GUIDE_GROUPS[group], avoid)
                 else:
-                    line = guide_line((1555, 1511), bar, row, where, pad, stays[_tx])
+                    line = guide_line((1555, 1511), bar, row, where, pad, avoid)
                 stays[_tx] = ImageChops.lighter(stays[_tx], line)
+                avoid = ImageChops.lighter(avoid, line)
                 c = BUTTON_COLORS.get(pad, (255, 255, 255))
                 # guide pixels -> picture pixels (the build's GUIDE_SCALE/GUIDE_AT, inverted)
                 x0, y0 = GUIDE_AT
@@ -1163,6 +1173,7 @@ def heatmaps(out, b, tex, faces):
                 mask = line.crop(box).resize(im.size, Image.BOX)
                 im.paste(Image.new("RGBA", im.size, c + (255,)), (0, 0), mask)
             im.save(os.path.join(out, face + "-" + case + ".png"))
+    GUIDE_GRID = old_grid
 
 
 def PICTURE_FACES():

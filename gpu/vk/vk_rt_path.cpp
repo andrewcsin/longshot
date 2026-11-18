@@ -243,7 +243,7 @@ struct State {
         rt_flame_mesh::Job job;
     };
     struct FmBatch {   // (the measured draws of a run of consecutive draws into one target: one copy before the first, one reduction after the last)
-        bool on = false, half = false, behind = false;   // (behind: the draws are a glass pane's: the colour before them is what is measured)
+        bool on = false, half = false, behind = false, after = false;   // (behind: the draws are a glass pane's: the colour before them is what is measured; after: opaque unlit draws': the colour they wrote)
         uint64_t frame = 0;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
@@ -1339,13 +1339,13 @@ void fm_finish(VkCommandBuffer cmd, State& k, uint64_t now) {
     float jdata[16 * 4 * 2]{};
     uint32_t* ja = reinterpret_cast<uint32_t*>(jdata);
     for (uint32_t i = 0; i < b.n; i++) {
-        ja[i * 4] = b.jobs[i].slot, ja[i * 4 + 1] = g.group_of[i], ja[i * 4 + 2] = b.jobs[i].res_at, ja[i * 4 + 3] = b.behind ? 3u : 1u;
+        ja[i * 4] = b.jobs[i].slot, ja[i * 4 + 1] = g.group_of[i], ja[i * 4 + 2] = b.jobs[i].res_at, ja[i * 4 + 3] = b.behind ? 3u : b.after ? 5u : 1u;
         jdata[64 + i * 4] = g.share[i], jdata[64 + i * 4 + 1] = g.area[g.group_of[i]];
     }
     vkCmdUpdateBuffer(cmd, k.fm_groups, 0, sizeof gdata, gdata);
     vkCmdUpdateBuffer(cmd, k.fm_jobs, 0, sizeof jdata, jdata);
     full_barrier(cmd, "barrier (rt path: the measured draws' rectangles)");
-    fm_dispatch(cmd, k, b, 1, g.count);
+    fm_dispatch(cmd, k, b, 1, g.count | (b.after ? 256u : 0u));   // (bit 8 of the groups' count: the sums are of the colour written)
     full_barrier(cmd, "barrier (rt path: the measured draws, reduced)");
     fm_dispatch(cmd, k, b, emitters::flame_hold() ? 2 : 3, g.count);
     full_barrier(cmd, "barrier (rt path: the measured draws, written)");
@@ -1382,17 +1382,21 @@ void flame_measure_hook(VkCommandBuffer cmd, State& k, const Program& p, const D
     const bool half = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_R16G16B16A16_SFLOAT;
     const bool plain = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     uint32_t slot = 0, need = 0;
-    bool behind = false;
+    bool behind = false, after = false;
     float rect[4] = {0, 0, 0, 0}, area = 0.0f;
     VkImageView src = VK_NULL_HANDLE;
     bool mine = emitters::measure_wanted() && (half || plain) && at.width != 0 && at.height != 0 && (at.color[0]->usage & VK_IMAGE_USAGE_STORAGE_BIT) && dev.push_descriptor && vkCmdPushDescriptorSetKHR &&
                 emitters::measure_take(p.key, &slot, &need, rect, &area, &behind);
     if (mine) {
-        src = game_view(k, at.color[0], VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
+        if (emitters::measure_is_guide()) {   // (ours, the EMISSION GUIDE: the draw is measured on the guide image, which this frame's patched draws store the program's own emission into, not on the scene's colour: the copy before and the rise after are of it)
+            const guides::Images gi = guides::frame_images();
+            src = gi.valid && gi.emission ? gi.emission : VK_NULL_HANDLE;
+        } else src = game_view(k, at.color[0], VK_IMAGE_ASPECT_COLOR_BIT, at.color_level[0], at.color_layer[0]);
         if (!src || k.fm_n >= kFmDraws) mine = false;
     }
     State::FmBatch& b = k.fm_batch;
-    if (b.on && !(mine && b.frame == now && b.cmd == cmd && b.view == src && b.behind == behind && b.n < rt_flame_mesh::kJobsMax)) {   // (the run of measured draws is over, or this draw is of another target or recording)
+    after = mine && emitters::measure_is_after();   // (ours: an opaque unlit draw's colour, as it wrote it)
+    if (b.on && !(mine && b.frame == now && b.cmd == cmd && b.view == src && b.behind == behind && b.after == after && b.n < rt_flame_mesh::kJobsMax)) {   // (the run of measured draws is over, or this draw is of another target or recording)
         if (b.frame == now && b.cmd == cmd && k.fm_copy.view) {
             disturbed.on = true;
             end_pass(cmd);
@@ -1412,7 +1416,7 @@ void flame_measure_hook(VkCommandBuffer cmd, State& k, const Program& p, const D
             k.fm_format = at.color_format[0];
         }
         full_barrier(cmd, "barrier (rt path: the measured draws' colour, before the run)");
-        b.on = true, b.behind = behind, b.frame = now, b.cmd = cmd, b.view = src, b.half = half, b.width = at.width, b.height = at.height, b.n = 0;
+        b.on = true, b.behind = behind, b.after = after, b.frame = now, b.cmd = cmd, b.view = src, b.half = half, b.width = at.width, b.height = at.height, b.n = 0;
         fm_dispatch(cmd, k, b, 0, 0);
         full_barrier(cmd, "barrier (rt path: the measured draws' colour, copied)");
         if (k.fm_total++ == 0) logf("vk: rt path: measured draws' colour is read from the picture: the target's colour is copied before the first draw of a run of measured draws and compared after the last (program %016llx, slot %u, %ux%u, %s)", static_cast<unsigned long long>(p.key), slot, at.width, at.height, half ? "half floats: a particle layer" : "the scene's colour format");

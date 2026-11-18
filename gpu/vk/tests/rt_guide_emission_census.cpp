@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     FILE* f = std::fopen(argv[1], "rb");
     if (!f) return 2;
     std::map<std::string, long> guide_refused, emission_why;
-    long modules = 0, patched = 0, emits = 0, large = 0;
+    long modules = 0, patched = 0, emits = 0, large = 0, textured = 0;
     while (true) {
         uint64_t key;
         uint32_t words;
@@ -34,7 +34,7 @@ int main(int argc, char** argv) {
             continue;
         }
         patched++;
-        if (r.emission) emits++, large += out.size() > in.size() + 4000;
+        if (r.emission) emits++, large += out.size() > in.size() + 4000, textured += r.emission_textured;
         else emission_why[rt_guide_emission::why_text(r.emission_why)]++;
         if (dump && r.emission && dumped < dump_max) {
             for (int pass = 0; pass < 2; pass++) {
@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
         if (list && (r.emission || r.emission_why != rt_guide_emission::Why::kNothing)) std::printf("%016llx\t%s\t%zu -> %zu\n", static_cast<unsigned long long>(key), r.emission ? "stores" : rt_guide_emission::why_text(r.emission_why), in.size(), out.size());
     }
     std::fclose(f);
-    std::printf("fragment modules read: %ld; patched with guides: %ld; of them storing an emission term: %ld (%ld grew by over 4000 words)\n", modules, patched, emits, large);
+    std::printf("fragment modules read: %ld; patched with guides: %ld; of them storing an emission term: %ld (%ld grew by over 4000 words; %ld with a texture in the emission, %ld a colour of the draw\'s words alone)\n", modules, patched, emits, large, textured, emits - textured);
     for (const auto& kv : emission_why) std::printf("  no emission store, %s: %ld\n", kv.first.c_str(), kv.second);
     for (const auto& kv : guide_refused) std::printf("  no guides at all, %s: %ld\n", kv.first.c_str(), kv.second);
     return 0;

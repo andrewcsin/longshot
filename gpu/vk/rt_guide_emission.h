@@ -36,6 +36,7 @@ enum class Why : uint8_t {
     kTooBig,        // (more than kMaxClones instructions)
     kNothing,       // (the colour is 0 with the lights off whatever the state: no emission)
     kGround,        // (a harmonics' ground program (rt_guide_sh.h): not read)
+    kWordsOnly,     // (the colour is the draw's words alone, no texture: the neutral default block of a window's frame (a record of 1.3 grey over white frames), not an emission)
     kNotAvailable,  // (an operand is not defined where the copy goes)
     kType,          // (a type the copy does not take)
     kCount
@@ -43,7 +44,7 @@ enum class Why : uint8_t {
 inline const char* why_text(Why w) {
     static const char* const text[] = {"found", "no lighting loop that reads a light", "no single store of attachment 0", "the colour depends on a phi (a loop or a branch)", "a call or an atomic in the colour's cone",
                                        "a load of memory the program writes", "a built-in input (the fragment's place or face: fog, a depth term)", "the colour's cone is too large to copy", "no emission: the colour is 0 with the lights off",
-                                       "a harmonics' ground program", "an operand is not defined where the copy goes", "a type the copy does not take"};
+                                       "a harmonics' ground program", "a colour of the draw's words alone, no texture: the neutral default block, not an emission", "an operand is not defined where the copy goes", "a type the copy does not take"};
     return static_cast<size_t>(w) < sizeof text / sizeof *text ? text[static_cast<size_t>(w)] : "?";
 }
 constexpr uint32_t kMaxClones = 600;
@@ -125,6 +126,7 @@ struct Cloner {
     Why why = Why::kFound;
     uint32_t clones = 0, depth = 0, fail_id = 0, cur = 0;
     std::vector<uint32_t> trail;   // (fail_id: the id the refusal was at)
+    bool any_texture = false;   // (a texture sample in the copy: the emission has a pattern; none: a colour of the draw's words alone)
     bool any_leaf = false;   // (a texture sample or a constant-block word in the copy: the colour is not a literal)
 
     Cloner(const rrd::Mod& mod, const rrd::Cfg& cfg, Plan& p, uint32_t at, std::vector<uint32_t>& out, uint32_t& b, uint32_t f, uint32_t f3) : m(mod), c(cfg), plan(p), site(at), w(out), bound(b), f32(f), f32x3(f3) {}
@@ -257,7 +259,7 @@ struct Cloner {
             }
             any_leaf = true;
         }
-        if (code == rd::OpImageSampleImplicitLod || code == rd::OpImageSampleExplicitLod || code == rd::OpImageFetch) any_leaf = true;
+        if (code == rd::OpImageSampleImplicitLod || code == rd::OpImageSampleExplicitLod || code == rd::OpImageFetch) any_leaf = true, any_texture = true;
         std::vector<uint32_t> words(a, a + n);
         bool changed = false;
         bool ok = true;

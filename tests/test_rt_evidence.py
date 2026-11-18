@@ -34,6 +34,13 @@ def main():
     need("S.evidence.no_window(ghash)" in em and "S.evidence.lane(ghash, frame)" in em and "S.evidence.not_sky(ghash, frame)" in em and "S.islands.clear(), S.evidence.clear();" in em, "the table learns the island search, the lanes, the sky's verdict, and is cleared with the islands")
     need("S.glass_epoch != glass::epoch()" in em, "the island cache follows what is glass")
     need("rt_evidence::decide({pd.surface.area, pd.surface.tris, pd.pane_flat}, !by_evidence, measured_behind, sky_behind)" in em and "rt_evidence::sky_like(behind_now.rgb, S.picture_level)" in em and "rt_evidence::opening_island(" in em and "kGlassPaneAreaMax" not in em.split("void pane_draw(")[1].split("}  // namespace")[0], "pane_draw decides an island by the picture (rt_evidence::decide), not by the pane size caps")
+    host = (VK / "vk_rt_path.cpp").read_text(encoding="utf-8")
+    need("guides_emission_program(p.key)" in em and "G.guided_t.ask(guided_geom," in em and "t_measure.guide = !card, t_measure.after = card;" in em and "S.guided_slot[guided_lane] = guided_geom;" in em and "e.slot = guided_lane, e.slot_has_record = true, e.slot_estimate = false" in em and "e.withheld = !guided &&" in em,
+         "the emission guide's route: the table asks, the lane, the measurement on the guide image, the light's slot is the lane's, a guided program is never withheld")
+    need("S.guided_t.skip_for(gs->second, texture_frame_no(), kGuidedZeroSkip)" in em and "guided emission (the program's own term, evaluated by the program, measured on the guide image)" in em and "the emission guide does not evaluate it:" in em, "the guide's zero skip and its census lines (taken, zero, and the reason a program is not guided)")
+    need("if (emitters::measure_is_guide())" in host and "src = gi.valid && gi.emission ? gi.emission : VK_NULL_HANDLE;" in host, "the path's measurement hook reads the guide image for a guide draw")
+    need("rt_evidence::card_refusal(facts)" in em and "C.lit_blocks_prev.count(s.ubo[0][1].addr)" in em and "L.lit_blocks_now.insert(s.ubo[0][1].addr)" in em and "emit::sprite_of(s, p, u, true)" in em, "the unlit card route: the refusals are the table's, the lit blocks are noted, the program is read once")
+    need("after = mine && emitters::measure_is_after();" in host and "b.after == after" in host and "ja[i * 4 + 3] = b.behind ? 3u : b.after ? 5u : 1u;" in host and "(pc.ngroups & 256) != 0" in (VK / "shaders" / "rt_flame_measure.comp").read_text(encoding="utf-8"), "the measurement has a kind of the colour a draw wrote: the batch, the jobs' flag, the shader's sums")
     print("ok")
 
 

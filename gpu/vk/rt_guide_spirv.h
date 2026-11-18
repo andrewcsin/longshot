@@ -65,6 +65,7 @@ struct Result {
     uint32_t sites = 0;                 // (stores placed: one for each specular lookup that had everything defined)
     bool emission = false;              // (the emission guide: the module stores its own emission term, binding 3)
     rt_guide_emission::Why emission_why = rt_guide_emission::Why::kFound;   // (when it does not: why)
+    bool emission_textured = false;     // (the stored emission has a texture sample in it; false: a colour of the draw's words alone)
     uint32_t emission_at = 0;           // (the id of the module the refusal was at)
 };
 
@@ -401,7 +402,9 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, u
                 emission_value[i] = cl.colour();
                 if (!emission_value[i]) r.emission_at = cl.fail_id;
                 if (!emission_value[i]) r.emission_why = cl.why == rt_guide_emission::Why::kFound ? rt_guide_emission::Why::kType : cl.why, emission_all = false;
-                else if (!cl.any_leaf) r.emission_why = rt_guide_emission::Why::kNothing, emission_all = false;   // (a colour of literals and nothing the draw says: no emission to measure)
+                else if (cl.any_texture) r.emission_textured = true;
+                if (emission_value[i] && !cl.any_texture) r.emission_why = rt_guide_emission::Why::kWordsOnly, emission_all = false;   // (a colour of the draw's words alone is the neutral default block of a window's frame, not an emission: left alone)
+                if (emission_value[i] && !cl.any_leaf) r.emission_why = rt_guide_emission::Why::kNothing, emission_all = false;   // (a colour of literals and nothing the draw says: no emission to measure)
             }
         }
         if (emission_all) {

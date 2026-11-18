@@ -65,16 +65,51 @@ inline Take decide(const Island& i, bool glass_set, bool measured, bool sky) {
 /// An island worth a lane for its measurement: a plane no larger than an opening
 inline bool opening_island(const Island& i) { return i.flat >= kOpeningFlat && i.area <= kOpeningAreaMax && i.area > 0.0f; }
 
+// THE UNLIT CARD's refusals (vk_rt_emitters.cpp pane_draw): an opaque world draw whose program has no lighting loop and writes a colour of its own is a light (the Deku tree's mouth: a card of constant white that no lit program
+// draws). These are the facts of a draw that rule it out; nullptr is "a candidate". The colour it wrote is measured from the picture; a faint one is refused after that (make_pane's floor).
+struct CardFacts {
+    bool blended = false;            // (a blended draw is the flame and bulb routes')
+    bool scene_target = true;        // (the draw goes into the scene's colour and depth: the interface is a target of its own)
+    bool depth_test = true;          // (the sky dome and the screen effects test no depth)
+    bool writes_colour = true;       // (a depth pre-pass writes none)
+    bool mesh = true;                // (an indexed or arrayed triangle draw)
+    bool lit_program = false;        // (the program has a lighting loop, or its colour depends on the screen)
+    bool lit_blocks_known = true;    // (the lit draws of a whole frame have been seen)
+    bool object_has_lit_draw = false;   // (a lit draw of the same object block: this is its depth pre-pass, whose colour the lit pass overwrites)
+    float screen_share = 0.0f;       // (the draw's projected area over the picture's)
+};
+constexpr float kCardScreenShare = 0.4f;
+inline const char* card_refusal(const CardFacts& f) {
+    if (f.blended) return "blended: the flame and bulb routes'";
+    if (!f.scene_target) return "target is not the scene's colour and depth: the interface";
+    if (!f.depth_test) return "no depth test: the sky dome, a screen effect or the interface";
+    if (!f.writes_colour) return "writes no colour: a depth pre-pass";
+    if (!f.mesh) return "not a mesh draw";
+    if (f.lit_program) return "the program is lit, or its colour depends on the screen: its own route, if it has one";
+    if (!f.lit_blocks_known) return "the lit draws of a whole frame are not known yet (its pre-pass cannot be told from a card before)";
+    if (f.object_has_lit_draw) return "its object has a lit draw: this is that draw's depth pre-pass, whose colour a lit pass overwrites";
+    if (f.screen_share > kCardScreenShare) return "screen-sized: it covers over 40 % of the picture";
+    return nullptr;
+}
+
 enum class Ask : uint8_t { kTooBig, kSkipped, kDeferred, kSearch, kKnown };
 
 struct Counts {
     uint64_t too_big = 0, skipped = 0, deferred = 0, searched = 0, known = 0;
 };
 
+/// What a table bounds: the draws' size, the new geometries a frame, the lanes (the opening evidence's are the defaults; the emission guide's draws are larger and fewer)
+struct Limits {
+    uint32_t index_max = kIndexMax, asks = kAsks;
+    size_t lanes = kLanes;
+};
+
 class Table {
 public:
+    Table() = default;
+    explicit Table(const Limits& l) : limits_(l) {}
     Ask ask(uint64_t geometry, uint32_t index_count, uint64_t frame) {
-        if (index_count > kIndexMax) return counts_.too_big++, Ask::kTooBig;
+        if (index_count > limits_.index_max) return counts_.too_big++, Ask::kTooBig;
         const auto s = skip_.find(geometry);
         if (s != skip_.end()) {
             if (frame < s->second) return counts_.skipped++, Ask::kSkipped;
@@ -82,7 +117,7 @@ public:
         }
         if (known_.count(geometry)) return counts_.known++, Ask::kKnown;
         if (frame != asks_frame_) asks_frame_ = frame, asks_ = 0;
-        if (asks_ >= kAsks) return counts_.deferred++, Ask::kDeferred;
+        if (asks_ >= limits_.asks) return counts_.deferred++, Ask::kDeferred;
         asks_++;
         return counts_.searched++, Ask::kSearch;
     }
@@ -92,18 +127,20 @@ public:
     /// May the geometry hold a lane for its measurement (the cap; the ones that hold one keep it)
     bool lane(uint64_t geometry, uint64_t frame) {
         if (lanes_.count(geometry)) return true;
-        if (lanes_.size() >= kLanes) {   // (a lane held kLaneTtl frames with no verdict (the draw is not on the screen: no pixels to measure) is let go to another, and its geometry is asked again later)
+        if (lanes_.size() >= limits_.lanes) {   // (a lane held kLaneTtl frames with no verdict (the draw is not on the screen: no pixels to measure) is let go to another, and its geometry is asked again later)
             for (auto it = lanes_.begin(); it != lanes_.end(); ++it)
                 if (frame >= it->second + kLaneTtl) {
                     skip_[it->first] = frame + kLaneRetry, known_.erase(it->first), lanes_.erase(it);
                     break;
                 }
-            if (lanes_.size() >= kLanes) return false;
+            if (lanes_.size() >= limits_.lanes) return false;
         }
         return lanes_.emplace(geometry, frame).second;
     }
     /// The colour behind was not the sky's: left alone for kRefuse frames, its lane let go
     void not_sky(uint64_t geometry, uint64_t frame) { skip_[geometry] = frame + kRefuse, known_.erase(geometry), lanes_.erase(geometry); }
+    /// Left alone for `frames` frames (a measurement that found nothing to measure: asked again after), its lane let go
+    void skip_for(uint64_t geometry, uint64_t frame, uint64_t frames) { skip_[geometry] = frame + frames, known_.erase(geometry), lanes_.erase(geometry); }
     void clear() { skip_.clear(), known_.clear(), lanes_.clear(); }
     size_t known() const { return known_.size(); }
     size_t lanes() const { return lanes_.size(); }
@@ -114,6 +151,7 @@ private:
     std::unordered_map<uint64_t, uint64_t> skip_;
     std::unordered_set<uint64_t> known_;
     std::unordered_map<uint64_t, uint64_t> lanes_;   // (the geometry -> the frame it got its lane)
+    Limits limits_;
     uint64_t asks_frame_ = ~0ull;
     uint32_t asks_ = 0;
     Counts counts_;

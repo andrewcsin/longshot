@@ -3366,7 +3366,7 @@ static void gohma_ready_is_latched_for_the_visit(void) {
     boss_verb(g, V_LAND), step(500, &ctx);
     CHECK(gohma_view(0xD601, &v) && v.ready);
     boss_verb(g, V_PRE), step(500, &ctx);                                        /* back in her pre-battle hang: not in the fight any more */
-    CHECK(gohma_view(0xD601, &v) && !v.ready && logged("asleep again"));
+    CHECK(gohma_view(0xD601, &v) && !v.ready && logged("asleep again: not ready (a new visit)"));
     boss_verb(g, V_HANG), step(500, &ctx);
     CHECK(gohma_view(0xD601, &v) && v.ready);
     tree_remove(g);                                                              /* her actor leaves and a new one is put there: a new visit, asleep, not ready */
@@ -3971,6 +3971,10 @@ static void gohma_writer_and_policy_white_box(void) {
     CHECK(p->before(&ch, p->user) == 20);                                        /* the room has 15, the game took 1: never more of a loss than the game wanted */
     ch = (OotCoopLifeChange){1, f->life, g, f->cell, 15, 14, 14, -1, 0};
     CHECK(p->before(&ch, p->user) == 15);                                        /* a hit of 1 is 50 units at 200%: 1450 left, ceil 15: nothing lost */
+    pol_publish(g + 0x40, 1, POL_BOSS_READY, 1500, 200);                         /* a slot that is new carries its kind at once (the walk that made it may be the only one): the room's cell, not the game's */
+    ch = (OotCoopLifeChange){1, f->life, g + 0x40, f->cell, 15, 14, 14, -1, 0};
+    CHECK(p->before(&ch, p->user) == 15);
+    pol_clear(g + 0x40);
     ch = (OotCoopLifeChange){1, f->life, g, f->cell, 15, 13, 13, -2, 0};
     CHECK(p->before(&ch, p->user) == 14);                                        /* 100 units: 1400 left */
     ch = (OotCoopLifeChange){1, f->life, g, f->cell, 1, 0, 0, -1, 0};

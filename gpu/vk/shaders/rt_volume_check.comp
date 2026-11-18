@@ -10,6 +10,7 @@ layout(binding = 1) uniform sampler3D vol_ins;     // (the game's fs_tex2_20)
 layout(binding = 2) uniform sampler3D vol_store;   // (rt_volume_fill.comp's store)
 layout(binding = 3) uniform sampler2D scene_depth;
 layout(binding = 4, std430) buffer Counts { uint c[792]; } counts;
+layout(binding = 6, std430) buffer Cal { uint w[64]; } cal;   // (the calibration's sums of the frame, words 0 .. 13: rt_volume_cal.comp turns them into the state)
 layout(binding = 5, std140, row_major) uniform Check {
     mat4 inv_view_proj;
     mat4 view;
@@ -88,4 +89,16 @@ void main() {
     atomicAdd(counts.c[789], uint(r * r * 256.0));
     atomicAdd(counts.c[790], uint(clamp(t_exp, 0.0, 1.0) * 1024.0));
     atomicAdd(counts.c[791], uint(clamp(t_dense, 0.0, 1.0) * 1024.0));
+    {   // (the same pixel into the calibration's sums: the depth bands, the ratio's moments)
+        const uint b = d < 6.0 ? 0u : d < 20.0 ? 1u : 2u;
+        const uint iq = uint(min(I, 16.0) * 4096.0), mq = uint(min(s_dense, 16.0) * 4096.0);
+        atomicAdd(cal.w[0], 1u);
+        atomicAdd(cal.w[1], iq);
+        atomicAdd(cal.w[2], mq);
+        atomicAdd(cal.w[3u + b], 1u);
+        atomicAdd(cal.w[6u + b], iq);
+        atomicAdd(cal.w[9u + b], mq);
+        atomicAdd(cal.w[12], uint(r * 1024.0));
+        atomicAdd(cal.w[13], uint(r * r * 256.0));
+    }
 }

@@ -168,6 +168,57 @@ int main() {
         for (float d = 1.5f; d <= 150; d *= 2.1f) NEAR(depth_of(e, slice_of(e, d)), d, 1e-3);
         CHECK(slice_of(e, 10.0f) != slice_of(c, 10.0f));
     }
+    // H. the calibration: a store with a wrong unit (a factor of 16 too low), and one whose error grows with depth
+    {
+        const float dir[3] = {0, 0, 1};
+        const float depths[6] = {9.5f, 11.0f, 13.0f, 16.0f, 24.0f, 40.0f};
+        Store fresh;   // (the earlier blocks moved and emptied st)
+        fill(fresh, c, vol, cam, true);
+        Store wrong = fresh;
+        for (Texel& t : wrong.texels) t.iota = t.iota * (1.0f / 16.0f);   // (the unit off by 16)
+        const auto frame = [&](Cal& cal, bool on, const Store& store, double depth_error, uint32_t salt) {
+            CalSums s;
+            const float f_use = on && cal.trusted ? cal.f : 1.0f;
+            for (uint32_t i = 0; i < 480; i++) {
+                const float d = depths[i % 6];
+                Rgb tau, ins;
+                cumulative(c, vol, 0.5f, 0.5f, d, tau, ins);
+                const March m = march(store, eye, eye, dir, d, 64, 0.5f, 200.0f);
+                const double noise = 1.0 + 0.1 * (static_cast<double>((i * 2654435761u + salt * 97u) % 1000u) / 500.0 - 1.0);
+                cal_add(s, d, mean(ins), static_cast<float>(mean(m.S) * f_use * noise * (1.0 + depth_error * (d / 40.0))));
+            }
+            cal_update(cal, on, s);
+        };
+        Cal cal;
+        for (uint32_t i = 0; i < 80; i++) frame(cal, true, wrong, 0.0, i);
+        NEAR(cal.f, 16.0, 0.15);   // (the factor recovered, within the march's own error against the composite)
+        CHECK(cal.trusted && !cal.bounded && cal.trend < kCalMaxTrend && cal.spread < kCalMaxSpread);
+        NEAR(cal.raw, 1.0 / 16.0, 0.15);   // (the ratio it reports is the store's own, with no factor: 1/16)
+        // (the same store through the right unit reads 1 and f stays 1)
+        Cal good;
+        for (uint32_t i = 0; i < 80; i++) frame(good, true, fresh, 0.0, i);
+        NEAR(good.f, 1.0, 0.15);
+        CHECK(good.trusted);
+        // (off: the factor is measured and reported but not applied: the ratio reads the store's own)
+        Cal off;
+        for (uint32_t i = 0; i < 40; i++) frame(off, false, wrong, 0.0, i);
+        NEAR(off.raw, 1.0 / 16.0, 0.15);
+        // (a depth-dependent error: the bands' ratios differ, the trend is flagged and nothing is applied: f_use is 1 where the state is not trusted)
+        Cal bent;
+        for (uint32_t i = 0; i < 80; i++) frame(bent, true, wrong, 3.0, i);
+        CHECK(!bent.trusted && bent.trend > kCalMaxTrend);
+        // (too few pixels: held; a factor beyond the bound is bounded and said)
+        Cal held = cal;
+        CalSums few;
+        cal_add(few, 10.0f, 1.0f, 1.0f);
+        cal_update(held, true, few);
+        CHECK(held.f == cal.f && held.trusted == cal.trusted);
+        Store worse = fresh;
+        for (Texel& t : worse.texels) t.iota = t.iota * (1.0f / 4096.0f);
+        Cal far;
+        for (uint32_t i = 0; i < 5; i++) frame(far, true, worse, 0.0, i);
+        CHECK(far.bounded && far.f <= kCalBound * 1.001f);
+    }
     std::printf(fails ? "FAILED\n" : "ok\n");
     return fails ? 1 : 0;
 }

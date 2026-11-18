@@ -39,7 +39,7 @@ using VkBuffer = void*;
 using VmaAllocation = void*;
 constexpr VkResult VK_SUCCESS = 0;
 constexpr VkFormat VK_FORMAT_R16G16B16A16_SFLOAT = 97, VK_FORMAT_R32_UINT = 98;
-constexpr unsigned VK_IMAGE_USAGE_STORAGE_BIT = 8, VK_IMAGE_USAGE_SAMPLED_BIT = 4, VK_IMAGE_USAGE_TRANSFER_DST_BIT = 2, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT = 16;
+constexpr unsigned VK_IMAGE_USAGE_STORAGE_BIT = 8, VK_IMAGE_USAGE_SAMPLED_BIT = 4, VK_IMAGE_USAGE_TRANSFER_DST_BIT = 2, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT = 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT = 32, VK_BUFFER_USAGE_TRANSFER_DST_BIT = 1;
 constexpr int VK_IMAGE_TYPE_3D = 2, VK_IMAGE_TILING_OPTIMAL = 0;
 struct Ext { uint32_t width, height, depth; };
 struct VkImageFormatProperties { Ext maxExtent; };
@@ -65,9 +65,13 @@ constexpr int kSampler = 1, kStorage = 2, kBuffer = 3, kUniform = 4;
 constexpr unsigned kFrameSlots = 8;
 const uint32_t RT_VOLUME_FILL_COMP_SPV[] = {1, 2, 3};
 const uint32_t RT_VOLUME_CHECK_COMP_SPV[] = {4, 5, 6};
+const uint32_t RT_VOLUME_CAL_COMP_SPV[] = {7, 8, 9};
 struct State {
     Image vol_dummy, vol_store, vol_owner;
-    Pipe vol_fill, vol_check;
+    Pipe vol_fill, vol_check, vol_cal_pipe;
+    VkBuffer vol_cal = nullptr;
+    VmaAllocation vol_cal_memory = nullptr;
+    volatile uint32_t* vol_cal_at = nullptr;
     VkBuffer vol_ubo = nullptr;
     VmaAllocation vol_ubo_memory = nullptr;
     uint8_t* vol_ubo_at = nullptr;
@@ -152,9 +156,9 @@ int main() {
         State k;
         std::string why;
         CHECK(volume_make(nullptr, k, why));
-        CHECK(k.vol_fill.pipeline != nullptr && k.vol_store.image && k.vol_owner.image && k.vol_dummy.image && k.vol_ubo && k.vol_ubo_at);
-        CHECK(pipe_tries == 2 && why.empty());   // (the fill pipeline and the check's)
-        CHECK(volume_make(nullptr, k, why) && pipe_tries == 2);   // (a second call is true and makes nothing again)
+        CHECK(k.vol_fill.pipeline != nullptr && k.vol_store.image && k.vol_owner.image && k.vol_dummy.image && k.vol_ubo && k.vol_ubo_at && k.vol_cal && k.vol_cal_at && k.vol_cal_pipe.pipeline);
+        CHECK(pipe_tries == 3 && why.empty());   // (the fill pipeline, the check's and the calibration's resolve)
+        CHECK(volume_make(nullptr, k, why) && pipe_tries == 3);   // (a second call is true and makes nothing again)
     }
     {   // 2. the device does not offer the store's format
         reset();

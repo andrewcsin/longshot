@@ -55,6 +55,8 @@
 #include "shaders/rt_pd_temporal_comp_spv.h"
 #include "shaders/rt_volume_fill_comp_spv.h"
 #include "shaders/rt_volume_check_comp_spv.h"
+#include "shaders/rt_volume_cal_comp_spv.h"
+#include "rt_volume_math.h"   // (ours: the calibration's thresholds, shared with the CPU model)
 #include "shaders/rt_pt_alpha_comp_spv.h"
 #include "shaders/rt_pt_bounce_alpha_comp_spv.h"
 #include "shaders/rt_pt_bounce_alpha_fetch_comp_spv.h"
@@ -348,7 +350,10 @@ struct State {
     VkBuffer vol_ubo = VK_NULL_HANDLE;
     VmaAllocation vol_ubo_memory = nullptr;
     uint8_t* vol_ubo_at = nullptr;
-    Pipe vol_fill, vol_check;
+    Pipe vol_fill, vol_check, vol_cal_pipe;   // (the calibration's resolve pass)
+    VkBuffer vol_cal = VK_NULL_HANDLE;        // (the calibration's sums of the frame (words 0 .. 31, cleared each frame) and its state (32 ..): rt_volume_cal.comp; host-visible, the status reads it)
+    VmaAllocation vol_cal_memory = nullptr;
+    volatile uint32_t* vol_cal_at = nullptr;
     std::string vol_made_why;   // (why the store's pieces could not be made, once: volume_make)
     float ambient_scale = 0.0f;
     // the frame
@@ -619,7 +624,7 @@ bool make_exact_pipe(State& k) {
 // ---- the game's fog volume (ours, docs/ray-tracing.md, The fog volume) ---------------------------------------------------------------------------------------------------------------------------------
 /// The store, its owner stamps, the stand-in for a pass that has none, the fill pass and its block's buffer (k.mu held; made once, when the volume is asked for)
 bool volume_make(VkCommandBuffer cmd, State& k, std::string& why) {
-    if (k.vol_fill.pipeline && k.vol_store.image && k.vol_owner.image && k.vol_dummy.image && k.vol_ubo) return true;
+    if (k.vol_fill.pipeline && k.vol_store.image && k.vol_owner.image && k.vol_dummy.image && k.vol_ubo && k.vol_cal && k.vol_cal_pipe.pipeline) return true;
     if (!k.vol_made_why.empty()) return why = k.vol_made_why, false;   // (tried once: its cause, said)
     const auto fail = [&](const std::string& what) { return k.vol_made_why = what, why = what, logf("vk: rt path: the fog volume: %s", what.c_str()), false; };
     // (what the device offers for the store's images, asked before they are made and printed once)
@@ -638,10 +643,16 @@ bool volume_make(VkCommandBuffer cmd, State& k, std::string& why) {
     void* at = nullptr;
     if (!k.vol_ubo && (!create_buffer(static_cast<uint64_t>(kFrameSlots) * 512, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.vol_ubo, k.vol_ubo_memory, &at) || !at)) return fail("the fill block's buffer was not made");
     if (at) k.vol_ubo_at = static_cast<uint8_t*>(at), std::memset(at, 0, static_cast<size_t>(kFrameSlots) * 512);
+    {
+        void* cal_at = nullptr;
+        if (!k.vol_cal && (!create_buffer(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, k.vol_cal, k.vol_cal_memory, &cal_at) || !cal_at)) return fail("the calibration's buffer was not made");
+        if (cal_at) k.vol_cal_at = static_cast<volatile uint32_t*>(cal_at), std::memset(cal_at, 0, 256), k.vol_cal_at[32] = 0x3f800000u;   // (the state starts at a factor of 1, not trusted)
+    }
     // (make_pipe tries a pipe once itself and says why it failed: its own `tried` is not set here, which made every call after it refuse without a word)
-    if (!make_pipe(k.vol_fill, RT_VOLUME_FILL_COMP_SPV, sizeof RT_VOLUME_FILL_COMP_SPV, {kSampler, kSampler, kStorage, kStorage, kBuffer, kUniform}, 0, "fog volume store")) return fail("the fill pipeline was not made (its set layout, layout, module or pipeline: the line `vk: rt path: the fog volume store ...` above says which)");
-    if (!make_pipe(k.vol_check, RT_VOLUME_CHECK_COMP_SPV, sizeof RT_VOLUME_CHECK_COMP_SPV, {kSampler, kSampler, kSampler, kSampler, kBuffer, kUniform}, 0, "fog volume check")) return fail("the calibration check's pipeline was not made (the line `vk: rt path: the fog volume check ...` above says which)");
-    logf("vk: rt path: the fog volume: the store (64 x 64 x 192 rgba16f), its stamps, the fill pipeline, the calibration check's pipeline and the block are made");
+    if (!make_pipe(k.vol_fill, RT_VOLUME_FILL_COMP_SPV, sizeof RT_VOLUME_FILL_COMP_SPV, {kSampler, kSampler, kStorage, kStorage, kBuffer, kUniform, kBuffer}, 0, "fog volume store")) return fail("the fill pipeline was not made (its set layout, layout, module or pipeline: the line `vk: rt path: the fog volume store ...` above says which)");
+    if (!make_pipe(k.vol_check, RT_VOLUME_CHECK_COMP_SPV, sizeof RT_VOLUME_CHECK_COMP_SPV, {kSampler, kSampler, kSampler, kSampler, kBuffer, kUniform, kBuffer}, 0, "fog volume check")) return fail("the calibration check's pipeline was not made (the line `vk: rt path: the fog volume check ...` above says which)");
+    if (!make_pipe(k.vol_cal_pipe, RT_VOLUME_CAL_COMP_SPV, sizeof RT_VOLUME_CAL_COMP_SPV, {kBuffer}, 4, "fog volume calibration")) return fail("the calibration's resolve pipeline was not made (see the line before)");
+    logf("vk: rt path: the fog volume: the store (64 x 64 x 192 rgba16f), its stamps, the fill pipeline, the calibration check's pipeline, its resolve pipeline and the block are made");
     return true;
 }
 
@@ -798,7 +809,7 @@ void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uin
     for (int i = 0; i < 3; i++) fill.eye[i] = v.eye[i];
     fill.slice[0] = k.vol.c4[0], fill.slice[1] = k.vol.c4[1], fill.slice[2] = k.vol.c4[2], fill.slice[3] = k.vol.c4[5];
     fill.uvs[0] = k.vol.c4[3], fill.uvs[1] = k.vol.c4[4], fill.uvs[2] = k.live.vol_cell, fill.uvs[3] = k.vol.clear_next ? 1.0f : 0.0f;
-    fill.mix[0] = 0.3f, fill.mix[1] = 1.0f, fill.mix[2] = k.live.vol_store ? 1.0f : 0.0f;
+    fill.mix[0] = 0.3f, fill.mix[1] = 1.0f, fill.mix[2] = k.live.vol_store ? 1.0f : 0.0f, fill.mix[3] = k.live.vol_cal ? 1.0f : 0.0f;
     if (!k.live.vol_store) fill.uvs[3] = 1.0f;   // (volstore=0: nothing is kept: every cell starts empty each frame, the frustum's cells alone)
     const uint64_t at = (now % kFrameSlots) * 512;
     std::memcpy(k.vol_ubo_at + at, &fill, sizeof fill);
@@ -812,6 +823,7 @@ void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uin
     w.stored(k.vol_owner.view);
     w.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
     w.uniform_buffer(k.vol_ubo, at, 256);
+    w.storage_buffer(k.vol_cal, 0, 256);
     if (w.overflow) return refuse("the fill pass's writes overflow");
     k.vol.refused.clear();
     {
@@ -821,6 +833,7 @@ void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uin
         vkCmdDispatch(cmd, 16, 16, 48);
     }
     full_barrier(cmd, "barrier (rt path: the fog volume's store, before the check)");
+    if (depth) vkCmdFillBuffer(cmd, k.vol_cal, 0, 128, 0), full_barrier(cmd, "barrier (rt path: the calibration's sums cleared, before the check)");   // (words 0 .. 31 are the frame's sums; the state from word 32 stays)
     if (depth) {   // (the calibration check against the composite, on 4096 pixels: what the eye's own segment gathers through the store against what the composite adds there; counters, the status line says the ratio)
         struct Check {
             float inv_view_proj[16], view[16], eye[4], slice[4], uvs[4], info[4];
@@ -838,16 +851,38 @@ void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uin
         cw.sampled(k.point, depth);
         cw.storage_buffer(k.counters, static_cast<VkDeviceSize>(slot) * kCountersBytes, kCountersBytes);
         cw.uniform_buffer(k.vol_ubo, at + 256, 256);
+        cw.storage_buffer(k.vol_cal, 0, 256);
         if (!cw.overflow) {
             GprofSpan timed(cmd, "rt path: the fog volume's check");
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_check.pipeline);
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_check.layout, 0, cw.n, cw.w);
             vkCmdDispatch(cmd, 64, 1, 1);
+            full_barrier(cmd, "barrier (rt path: the calibration's sums, before its resolve)");
+            Writes rw;
+            rw.storage_buffer(k.vol_cal, 0, 256);
+            if (!rw.overflow) {   // (the sums into the state: the factor the next fill applies, whether it is trusted; the same arithmetic as rt_volume_math.h cal_update)
+                const uint32_t on = k.live.vol_cal ? 1u : 0u;
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_cal_pipe.pipeline);
+                vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.vol_cal_pipe.layout, 0, rw.n, rw.w);
+                vkCmdPushConstants(cmd, k.vol_cal_pipe.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof on, &on);
+                vkCmdDispatch(cmd, 1, 1, 1);
+            }
         }
     }
     full_barrier(cmd, "barrier (rt path: the fog volume's store, before the pass)");
     k.vol.ran = true;
     k.vol.fills++;
+}
+
+/// What a factor looks like, for the status line: a power of two, a constant of the arithmetic (pi, ln 2), or nothing in particular
+std::string unit_looks_like(double f) {
+    if (!(f > 0.0)) return "nothing";
+    const double pi = 3.14159265358979, l2 = std::log2(f);
+    const struct { double v; const char* name; } named[] = {{pi, "pi"}, {1.0 / pi, "1/pi"}, {2.0 * pi, "2 pi"}, {4.0 * pi, "4 pi"}, {0.69314718, "ln 2"}, {1.44269504, "1/ln 2"}, {0.5 * pi, "pi/2"}};
+    for (const auto& n : named)
+        if (std::fabs(f / n.v - 1.0) < 0.06) return std::string("close to ") + n.name;
+    if (std::fabs(l2 - std::round(l2)) < 0.09) return "a power of two (2^" + std::to_string(static_cast<int>(std::lround(l2))) + ")";
+    return "no constant of the arithmetic (not a power of two, pi or ln 2)";
 }
 
 /// The volume's status lines (the counters of the sampled frame): what the composite's block and textures are, the store, and where the gathered light came from
@@ -887,6 +922,23 @@ std::vector<std::string> volume_lines(State& k, const pol::Counts& c) {
             out.push_back(buf);
         } else {
             out.push_back("vk: rt path: the fog volume's calibration: no pixel of the sampled frame where the composite adds light and the store holds the segment (the check is told when there is one)");
+        }
+        // (the unit: the calibration's state, read from its buffer: what the store reads against the composite with no factor, by depth and in spread, and what it does about it)
+        if (k.vol_cal_at && k.vol_cal_at[34] != 0u) {
+            const auto fl = [&](uint32_t i) { const uint32_t u = k.vol_cal_at[i]; float x; std::memcpy(&x, &u, sizeof x); return static_cast<double>(x); };
+            const double f = fl(32), raw = fl(36), spread = fl(37), trend = fl(41);
+            const bool trusted = k.vol_cal_at[33] != 0u, bounded = k.vol_cal_at[35] != 0u;
+            char why[420];
+            if (trusted) std::snprintf(why, sizeof why, "the ratio is tight and the same at every depth, so it is a UNIT: the factor %.3f looks like %s", f, unit_looks_like(f).c_str());
+            else std::snprintf(why, sizeof why, "NOT TRUSTED, volcal applies nothing: %s%s%s: the conversion is wrong in its form, not in its unit; read the ratios, do not scale by them",
+                               spread > mkwvk::rt_volume::kCalMaxSpread ? "the ratio differs from pixel to pixel (spread over 0.5)" : "", spread > mkwvk::rt_volume::kCalMaxSpread && trend > mkwvk::rt_volume::kCalMaxTrend ? " and " : "", trend > mkwvk::rt_volume::kCalMaxTrend ? "the ratio changes with depth (bands differ by over 1.3)" : "");
+            std::snprintf(buf, sizeof buf,
+                          "vk: rt path: the fog volume's unit (volcal=%d, %u pixels, the eye at %.1f %.1f %.1f): the store reads %.4f of the composite's in-scatter with no factor (depth bands under 6 m %.3f, 6 to 20 m %.3f, over 20 m %.3f; trend %.2f, per-pixel spread %.2f); the factor to scale by is %.3f%s, %s; %s",
+                          k.live.vol_cal ? 1 : 0, k.vol_cal_at[42], static_cast<double>(k.vol.eye_last[0]), static_cast<double>(k.vol.eye_last[1]), static_cast<double>(k.vol.eye_last[2]), raw, fl(38), fl(39), fl(40), trend, spread, f,
+                          bounded ? " (HELD AT ITS BOUND of 1/256 .. 256: the store is further off than a unit)" : "", k.live.vol_cal ? (trusted ? "applied to the in-scatter by the fill" : "not applied") : "volcal is off: not applied", why);
+            out.push_back(buf);
+        } else {
+            out.push_back("vk: rt path: the fog volume's unit: not measured yet (fewer than 64 pixels where the composite adds light so far)");
         }
     }
     return out;

@@ -11,13 +11,14 @@ layout(binding = 1) uniform sampler3D vol_ins;                 // (the game's fs
 layout(binding = 2, rgba16f) uniform image3D store;
 layout(binding = 3, r32ui) uniform uimage3D owner;             // (the cell's world address folded to 32 bits: who owns the texel now)
 layout(binding = 4, std430) buffer Counts { uint c[780]; } counts;
+layout(binding = 6, std430) readonly buffer Cal { uint w[64]; } cal;   // (the calibration's state, rt_volume_cal.comp: word 32 the factor, 33 whether it is trusted)
 layout(binding = 5, std140, row_major) uniform Fill {
     mat4 view_proj;     // (world to clip, as the frame was drawn)
     mat4 view;          // (world to view: the camera looks down -z)
     vec4 eye;           // (xyz)
     vec4 slice;         // (x near c4[380], y far c4[381], z the exponent c4[382], w the slice scale c4[386])
     vec4 uvs;           // (x c4[384], y c4[385]; z the finest cell in metres; w 1 clear all)
-    vec4 mix_;          // (x the share of a new value over the old, y 1 the frustum is read this frame (the textures are there), z 1 the store is on)
+    vec4 mix_;          // (x the share of a new value over the old, y 1 the frustum is read this frame (the textures are there), z 1 the store is on, w 1 volcal: the in-scatter is scaled by the calibration's factor)
 } pc;
 float slice_of(float d) {
     const float s = (log2(clamp(d, pc.slice.x, pc.slice.y)) - log2(pc.slice.x)) / (log2(pc.slice.y) - log2(pc.slice.x));
@@ -72,6 +73,7 @@ void main() {
                     const float tau_mid = min(dot(0.5 * (t0 + t1), vec3(1.0 / 3.0)), 6.0);
                     vec3 iota = di / length_ray * exp2(tau_mid);
                     iota = any(isnan(iota)) || any(isinf(iota)) ? vec3(0.0) : min(iota, vec3(64.0));
+                    if (pc.mix_.w > 0.5 && cal.w[33] != 0u) iota *= uintBitsToFloat(cal.w[32]);   // (volcal: the unit the check measured against the composite)
                     value = owned ? mix(value, vec4(iota, kappa), pc.mix_.x) : vec4(iota, kappa);
                     fresh = true;
                 }

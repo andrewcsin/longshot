@@ -143,6 +143,7 @@ struct Live {
     int vol_steps = 5;         // (volsteps=<1..16>: the steps of a ray's march)
     float vol_gain = 1.0f;     // (volgain=<x>: the in-scatter's gain)
     bool vol_hit = false;      // (volhit=0|1: a specular ray's hit is lit like a primary pixel by the fog volume too: one more ray from the hit)
+    bool vol_cal = false;      // (volcal=0|1: the store's in-scatter is scaled by the factor the calibration measured against the composite, smoothed over frames and applied only while the ratio is tight and the same at every depth)
     bool vol_store = true;     // (volstore=0|1: 0 the froxels of this frame alone: no light from beyond the frustum)
     float vol_cell = 0.5f;     // (volcell=<metres>: the finest level's cell; the others 4 and 16 times it)
     int layer_guides = 2;  // (layerguides=0|1|2: a surface layer of class 1 (terrain blend, decal) stores into the real guides, over the surface under it; 2: the depth-writing alpha layers of class 2 too (Link's eyes, lashes, hair cards: the eye was a dark hole outdoors at night, the socket under it lit); 0: into the marker alone, as before)
@@ -248,6 +249,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("volsteps"))) l.vol_steps = std::min(std::max(std::atoi(v), 1), 16);
     else if ((v = value("volgain"))) l.vol_gain = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 100.0f);
     else if ((v = value("volhit"))) l.vol_hit = std::atoi(v) != 0;
+    else if ((v = value("volcal"))) l.vol_cal = std::atoi(v) != 0;
     else if ((v = value("volstore"))) l.vol_store = std::atoi(v) != 0;
     else if ((v = value("volcell"))) l.vol_cell = std::min(std::max(static_cast<float>(std::atof(v)), 0.05f), 8.0f);
     else if ((v = value("terrainalb"))) l.terrain_alb = std::min(std::max(std::atoi(v), 0), 2);

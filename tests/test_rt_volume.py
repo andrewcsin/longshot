@@ -143,6 +143,19 @@ def main():
     need(xi(base_at, 0x3f800000, 0) != xi(base_at, 0, 0), "hitseed=0: a frame's own dither changes the draw")
     mask = read(VK / "vk_rt_mask.cpp")
     need("k.gate.allow(area," in mask and "k.gate.note(area, now);" in mask and "kNeedDraws = 24" in read(VK / "rt_scene_gate.h"), "the scene gate is applied (tests/test_rt_scene_gate.py runs its rules)")
+    # volcal: the GLSL resolve is the CPU model's arithmetic (tests/test_rt_volume_math.py proves the model with a wrong unit and a depth trend); the fill and the check and the host are wired to it
+    cal = read(VK / "shaders" / "rt_volume_cal.comp")
+    chk = read(VK / "shaders" / "rt_volume_check.comp")
+    math_h = read(VK / "rt_volume_math.h")
+    need("kCalMinPixels = 64, kCalMinBand = 24;" in math_h and "kCalMaxSpread = 0.5f, kCalMaxTrend = 1.3f, kCalSmooth = 0.1f, kCalBound = 256.0f;" in math_h, "the model's thresholds")
+    need("n < 64u" in cal and "cal.w[3 + b] >= 24u" in cal and "spread <= 0.5 && trend <= 1.3" in cal and "0.1 * (log(bounded) - log(f_old))" in cal and "clamp(want, 1.0 / 256.0, 256.0)" in cal, "the resolve uses the model's thresholds")
+    need("const float f_use = (pc.on != 0u && was_trusted) ? f_old : 1.0;" in cal and "const float want = f_use / max(m, 1e-9);" in cal and "const float raw = m / f_use;" in cal, "the resolve's factor: the unit is what was applied over what was measured")
+    need("trend = present >= 2 ? hi / lo : 1.0" in cal and "var = float(cal.w[13]) / 256.0 / float(n) - mean_r * mean_r" in cal, "the spread and the trend as the model has them")
+    need("if (pc.mix_.w > 0.5 && cal.w[33] != 0u) iota *= uintBitsToFloat(cal.w[32]);" in fill, "the fill scales the in-scatter by the factor only when volcal is on and the last frame trusted it")
+    need("atomicAdd(cal.w[6u + b], iq);" in chk and "atomicAdd(cal.w[9u + b], mq);" in chk and "const uint b = d < 6.0 ? 0u : d < 20.0 ? 1u : 2u;" in chk and "inline int cal_band(float d) { return d < 6.0f ? 0 : d < 20.0f ? 1 : 2; }" in math_h, "the check's depth bands are the model's")
+    need("vkCmdFillBuffer(cmd, k.vol_cal, 0, 128, 0)" in host and "vkCmdPushConstants(cmd, k.vol_cal_pipe.layout" in host and "fill.mix[3] = k.live.vol_cal ? 1.0f : 0.0f" in host and 'value("volcal")' in policy and "bool vol_cal = false;" in policy, "the host clears the frame's sums, runs the resolve, tells the fill; the word is off by default")
+    need("NOT TRUSTED, volcal applies nothing" in host and "the conversion is wrong in its form, not in its unit" in host and "looks like %s" in host and "the fog volume's unit (volcal=%d" in host, "the status says a unit or a form fault in plain words")
+    need("`volcal=0|1`" in docs and "the fog volume's unit" in docs, "docs/ray-tracing.md names the word and the line")
     if bad:
         for b in bad:
             print("FAIL: " + b)

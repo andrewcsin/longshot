@@ -608,6 +608,42 @@ then measure the change without it ([measure skill](../.claude/skills/measure/SK
 `HOS_PROFILE=<seconds>` (the busiest threads' log alone, before the mode) turns the whole mode on now, with its seconds
 for the log's lines.
 
+#### An A/B within one run
+
+Two runs of the same build can differ by a few fps (on a 4-core PC, +-3 fps), more than the 2-5 % a change is often worth.
+`HOS_AB=<switch>=<value>[,<seconds>[,<warm-up seconds>]]` measures both sides in one run instead (`host/hos_ab.c`): after
+the warm-up (20 s by default, counted from the start of the process: make it cover the boot, the save's load and whatever
+the scene needs to settle), the switch alternates every period (3 s by default) between its normal value (side 0, first)
+and `<value>` (side 1, a whole number), and each frame is counted for the side it ran on. What drifts slower than a period
+(the PC's other work, its clocks, the scene) falls on both sides alike.
+
+```sh
+# (in the environment or longshot_env.txt) the write marks' old 32-mark walk against the 256-mark one, 3 s each after 60 s
+HOS_AB=HOS_COLLECT_WIDE=0,3,60
+RX_VK_FRAME_TRACE=1
+```
+
+```sh
+python -I scripts/ab_summary.py <game folder>/logs/longshot_frames.csv [more runs' traces]
+```
+
+The frame trace's last column, `ab_side`, is each frame's side: -1 outside the A/B, 0 or 1, and 2 or 3 for that side's
+frames in a transition (a flip inside the frame, or less than 0.3 s before its end), which the summary leaves out. It
+prints, for each side, the frames, the mean, median and 99th percentile frame time, the share of frames of 16.7 ms or more
+and the fps; then side 1 less side 0 with a 95 % interval for the mean's difference (a bootstrap that resamples whole
+periods, since a period's frames are alike) and whether the interval holds 0. It leaves out a last period the run's end cut
+short, and one more when needed so that the periods kept start and end on side 0: a frame time that drifts steadily over
+the run then moves both sides' means alike. Several traces give each, then all together. The host's own sums of the
+presents by side end the log (`ab: <switch>=<value> against its normal value, ...`, at the game's close); that line also
+says when no switch of that name was read during the A/B (both sides then ran the same).
+
+A switch takes part only where its reader asks `hos_ab_value` (`host/hos.h`) at each use rather than once: today
+`HOS_COLLECT_WIDE` (0/1: the pages a walk finds are the same either way); `tests/test_hos_ab.py` lists every wired switch.
+Wiring another means checking that it can change between two calls without breaking what the other value built (a cache
+whose every hit is checked, state that either way makes and both ways take); a switch whose value sets something up once,
+at the start or at the lift, can't. With no `HOS_AB` (or a value it refuses, which the log says), a reader's cost is one
+load.
+
 #### The switches
 
 | Switch | What it does |
@@ -630,7 +666,7 @@ for the log's lines.
 | `HOS_MOVIE_PACE=0` | Leave the pacing at the Game frame rate cap row while a movie plays, instead of raising a 60 FPS cap to 240 for the movie's pictures (issue #73); an explicit 30 FPS cap remains 30 |
 | `RX_VK_PERF_INTERVAL=<60-840>` | Seconds of play between two performance summaries, with Send performance statistics on (default 300; at most 840, a minute under the relay's 900 s a summary): [performance statistics](performance-statistics.md#switches) |
 | `RX_VK_FRAME_LOG=<csv>` | A CSV line per present: frame, seconds, frame time in ms. Also works with `HOS_HEADLESS`: CPU intervals after submitting the offscreen copy, without swapchain/display waits. Not `RX_VK_FRAMELOG` (no underscore: pictures, above) |
-| `RX_VK_FRAME_TRACE=1` | `logs/longshot_frames.csv` (with `HOS_PROFILE=1`, `frames.csv` in the profile folder): a line a present with what the frame did (waits for pipelines, translation, uploads, the memory sync, the GPU behind, the read-backs' and the capture's waits), then the frame as the FPS counter's Breakdown splits it (`game_ms`, `render_ms`, `gpu_wait_ms`, `pace_ms`, `wait_render_ms`, `wait_gpu_ms`, `wait_main_ms`; measured whatever the counter shows) and the game's main thread's own time in the frame: on the CPU (`main_cpu_ms`), blocked in waits and sleeps (`main_blocked_ms`) and waiting for a virtual core (`main_vcore_ms`); the frame less those three is its time running but off the CPU; then `at_ns`, the present on the host's clock |
+| `RX_VK_FRAME_TRACE=1` | `logs/longshot_frames.csv` (with `HOS_PROFILE=1`, `frames.csv` in the profile folder): a line a present with what the frame did (waits for pipelines, translation, uploads, the memory sync, the GPU behind, the read-backs' and the capture's waits), then the frame as the FPS counter's Breakdown splits it (`game_ms`, `render_ms`, `gpu_wait_ms`, `pace_ms`, `wait_render_ms`, `wait_gpu_ms`, `wait_main_ms`; measured whatever the counter shows) and the game's main thread's own time in the frame: on the CPU (`main_cpu_ms`), blocked in waits and sleeps (`main_blocked_ms`) and waiting for a virtual core (`main_vcore_ms`); the frame less those three is its time running but off the CPU; then `at_ns`, the present on the host's clock, and `ab_side`, the frame's side in [an A/B within one run](#an-ab-within-one-run) (-1 without `HOS_AB`) |
 | `RX_VK_PRESENTS_AHEAD=<1-8>` | How many presents the game may hand over ahead of the render thread (`RX_VK_ASYNC=1`; 1 by default) |
 | `RX_VK_FG_FIFO_CAP=1` | For a G-SYNC or FreeSync display: under FIFO (V-Sync On; Auto with DLSS Frame Gen) with a fixed frame generation multiplier, frames made and NVIDIA Reflex on, the game held to the multiplier's share of refresh - refresh²/3600 frames a second (52.5 at 3x and 165 Hz), so the made frames stay under the refresh (docs/design.md section 13, rule 6: 3x on 165 Hz with a 60 cap, 29 ms on screen against 45 to 51; uncapped, about main's). Off by default: on a display of a fixed refresh it leaves a refresh without a new frame several times a second, and the game cannot tell the two. Without it FIFO's catch-up keeps the sets from queuing (the made frames the refresh has no room for left out) |
 | `RX_VK_FG_LATENCY_LOG=<csv>` | A CSV line per present of frame generation's display thread: whether it shows the game's frame (1) or a made one (0), the game frame's hand-over (`framegen_record`), the present's call and its return, as QueryPerformanceCounter ticks. PresentMon with `--qpc_time` starts each present between that call and return, so its row gives each game frame's time from the hand-over to the screen, which PresentMon's own latency (from the display thread's present before) does not include. Under FIFO NVIDIA's driver starts each present up to 100 ms after the call, so that join cannot tell the presents apart: with NVIDIA Reflex on, `<csv>.shown.csv` has each game frame's (of a set presented ahead: not 7x and 8x under FIFO on an NVIDIA surface by the renderer's own or FSR 3.1, shown as they come) present id, hand-over, call and time on screen as the driver's present wait (`VK_KHR_present_wait`) tells it. For latency A/B runs of frame generation's pacing |

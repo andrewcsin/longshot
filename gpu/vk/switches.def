@@ -5,6 +5,7 @@
 // The kinds and the rules are in switches.h; tests/test_switch_table.py holds the table and the source to each other.
 // The rows were first written on 2026-11-16 from a reading of each switch's code: where a row and the code disagree, the
 // code is right and the row wants correcting.
+SW(HOS_AB, diag, string, "off: no A/B", "<switch>=<value>[,<seconds>[,<warm-up s>]]: after the warm-up (20 s) the switch alternates every period (3 s) between its normal value and <value>, an A/B within one run; the frame trace gets ab_side (scripts/ab_summary.py).")
 SW(HOS_ASPECT, player, float, "the menu's Aspect ratio row (ultrawide=)", "Sets the picture's aspect ratio (e.g. 2.3889) over the options file's Aspect ratio.")
 SW(HOS_AUDIO, kill, bool, "sound device opened", "=0 opens no sound device; the mixer still runs.")
 SW(HOS_AUDIO_CHANNELS, player, int, "the menu's Audio output row, else the default device's layout", "Forces the layout the game mixes for: 6 or more is 5.1, anything else stereo.")
@@ -20,7 +21,7 @@ SW(HOS_AV1_ASYNC, attempt, bool, "off: the synchronous (software) AV1 decoder is
 SW(HOS_AV1_MISSING, diag, bool, "off", "=1 behaves as if the Media Foundation AV1 decoder were missing, to see the message a player gets.")
 SW(HOS_CACHE_CORES, hw, bool, "Windows: on CPUs whose L3 caches differ in size, the game is kept to the largest L3's cores", "=0 lets the game's threads run on every core.")
 SW(HOS_CHAIN, diag, string, "off: one load and a branch per wait and signal", "Writes the guest threads' blocks and wake-ups to the given path, for the frame's critical path (scripts/chain.py).")
-SW(HOS_COLLECT_WIDE, kill, bool, "on: the written-page walk tests 256 marks at once", "=0: the walk steps over at most 32 clear write marks at a time, as before.")
+SW(HOS_COLLECT_WIDE, kill, bool, "on: the written-page walk tests 256 marks at once", "=0: the walk steps over at most 32 clear write marks at a time, as before; HOS_AB may flip it.")
 SW(HOS_COND_RECORD, attempt, enum, "0: conditional-render conditions read at replay", "1-4: conditions (and for 3, 4 the reports) are read at record time instead of at replay.")
 SW(HOS_CONTROL, diag, string, "off: no control bridge", "Starts the control bridge on the given socket path, so a local tool or test can drive the game.")
 SW(HOS_CONTROL_MEM, diag, enum, "off: the control bridge cannot read or write guest memory", "ro or rw lets control bridge clients read (or read and write) the game's memory.")

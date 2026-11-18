@@ -60,7 +60,7 @@ static int64_t hos_now_ns(void) { return now_ns; }
 static volatile int hos_fps_timing;   /* (host/hos_thread.c: the FPS counter's Breakdown off, so no frame-trace times) */
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))   /* (HOS_CHAIN off: host/hos.h) */
-static int escapes_logged, hos_fps_timing;
+static int escapes_logged;
 static void hos_log(const char *fmt, ...) { if (strstr(fmt, "ran without a core")) escapes_logged++; }
 /* (host/profiling.c: the profiling mode off, so a long wait is no event) */
 static const char *hos_profiling_dir(void) { return 0; }
@@ -68,21 +68,26 @@ static void hos_profiling_event(const char *fmt, ...) { (void)fmt; }
 static int hos_cores(void) { return 2; }
 static int sleeps;
 static void (*on_sleep)(void);   /* (what the other threads do during one look: only the test sets it) */
-/* (no other thread runs here, except what on_sleep does: a wait for a core lets the clock go on, 1 ms a look, as the real one
-   times out) */
-static BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK lk, DWORD ms, unsigned long f) {
-    (void)cv, (void)lk, (void)f;
-    now_ns += (int64_t)(ms ? ms : 1) * 1000000;
-    sleeps++;
-    if (on_sleep) on_sleep();
-    return 1;
-}
+static BOOL SwitchToThread(void) { return 1; }
 static void WakeConditionVariable(PCONDITION_VARIABLE cv) { (void)cv; }
 static unsigned locks;
 static void AcquireSRWLockExclusive(PSRWLOCK l) { (void)l; ++locks; }
 static void ReleaseSRWLockExclusive(PSRWLOCK l) { (void)l; }
 @STRUCT@
 static HosThread *cur;
+/* (no other thread runs here, except what on_sleep does: a wait for a core lasts until its time is up or a grant ends it,
+   as the real one is woken by the grant. The clock goes on 1 ms a look, and what the others do each ms (on_sleep) is done
+   at each of them) */
+static BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK lk, DWORD ms, unsigned long f) {
+    (void)cv, (void)lk, (void)f;
+    for (DWORD i = 0; i < (ms ? ms : 1); i++) {
+        now_ns += 1000000;
+        sleeps++;
+        if (on_sleep) on_sleep();
+        if (cur->vc_held) break;
+    }
+    return 1;
+}
 @CORE@
 @VCORES@
 static int bad;
@@ -106,34 +111,35 @@ static void escape(HosThread *t, HosThread *h0, HosThread *h1) {
 /* issue 262: a thread pinned to core 1 waits behind better ones. sa (16) and sb (17) are better than sw (28). */
 static HosThread sa, sb, sw;
 static int replaced, picked_better;
-static void enqueue(HosThread *t) { t->vc_since = now_ns; t->vc_queued = 1; vc_queue[vc_nq++] = t; }
+static void enqueue(HosThread *t) { t->vc_since = now_ns; vc_enqueue(t); }
+static void hold(HosThread *t, int c) { vc_core[c].owner = t; t->vc_held = c + 1; t->vc_last = c + 1; }
 static void reset(uint64_t sa_mask) {
-    memset(vc_owner, 0, sizeof vc_owner), vc_nq = 0, memset(&vc_st, 0, sizeof vc_st);
+    memset(vc_core, 0, sizeof vc_core), vc_nq = 0, memset(&vc_st, 0, sizeof vc_st);
     on_sleep = NULL, sleeps = replaced = picked_better = 0, escapes_logged = 0;
     thread(&sa, "better0", 16, sa_mask), thread(&sb, "better1", 17, 2), thread(&sw, "starved", 28, 2);
     cur = &sw;
 }
 /* the holder of core 1 blocks and is back at once: a release, then a new wait behind the others */
 static void take_turns(void) {
-    HosThread *old = vc_owner[1];
+    HosThread *old = vc_core[1].owner;
     vc_release(old);
-    if (vc_owner[1] != &sw) enqueue(old), replaced++;
+    if (vc_core[1].owner != &sw) enqueue(old), replaced++;
 }
 /* the holder runs on, and gives the core up when asked, at its next checkpoint (hos_vcore_checkpoint) */
 static void checkpoint(void) {
     HosThread *saved = cur;
-    cur = vc_owner[1];
+    cur = vc_core[1].owner;
     hos_vcore_checkpoint();
     cur = saved;
 }
 /* before the starved time the better waiter still gets the core: one release at look 300, one at 301 */
 static void order(void) {
-    if (sleeps == 300) vc_release(vc_owner[1]), picked_better = vc_owner[1] == &sb;
-    else if (sleeps == 301 && vc_owner[1] == &sb) vc_release(&sb);
+    if (sleeps == 300) vc_release(vc_core[1].owner), picked_better = vc_core[1].owner == &sb;
+    else if (sleeps == 301 && vc_core[1].owner == &sb) vc_release(&sb);
 }
 static void starvation(int off) {
     reset(2);   /* better threads take the core in turns */
-    vc_take(&sa, 1), enqueue(&sb);
+    hold(&sa, 1), enqueue(&sb);
     on_sleep = take_turns;
     hos_vcore_back();
     check(replaced > 100, "the better threads took the core in turns while sw waited");
@@ -145,7 +151,7 @@ static void starvation(int off) {
     }
 
     reset(3);   /* a better thread runs on, and answers a request at its checkpoints */
-    vc_take(&sa, 1);
+    hold(&sa, 1);
     on_sleep = checkpoint;
     hos_vcore_back();
     if (off) {
@@ -156,7 +162,7 @@ static void starvation(int off) {
     }
 
     reset(2);   /* before the starved time nothing changes: the better waiter first */
-    vc_take(&sa, 1), enqueue(&sb);
+    hold(&sa, 1), enqueue(&sb);
     on_sleep = order;
     hos_vcore_back();
     check(picked_better && escapes_logged == 0 && sw.vc_held == 2,
@@ -189,7 +195,7 @@ int main(int argc, char **argv) {
     check(hos_vcore_away() == 1 && !t.vc_held, "and gives it up at its next block as every holder does");
 
     thread(&t, "waiter", 16, 3), thread(&h0, "holder0", 16, 1), thread(&h1, "holder1", 16, 2);
-    memset(vc_owner, 0, sizeof vc_owner);
+    memset(vc_core, 0, sizeof vc_core);
     escape(&t, &h0, &h1);   /* the same through hos_cv_sleep (the nn::os waits) */
     SRWLOCK lk = SRWLOCK_INIT;
     CONDITION_VARIABLE cv = {0};
@@ -197,7 +203,7 @@ int main(int argc, char **argv) {
     check(t.vc_held == 2, "after a hos_cv_sleep the escaped thread holds the free core");
 
     thread(&t, "waiter", 16, 3), thread(&h0, "holder0", 16, 1), thread(&h1, "holder1", 16, 2);
-    memset(vc_owner, 0, sizeof vc_owner);
+    memset(vc_core, 0, sizeof vc_core);
     escape(&t, &h0, &h1);   /* a block inside a block: only the outer one takes the core again */
     const int outer = hos_vcore_away();
     const int inner = hos_vcore_away();
@@ -208,7 +214,7 @@ int main(int argc, char **argv) {
     check(t.vc_held == 2, "the core is taken after the outer block");
 
     thread(&t, "waiter", 16, 3), thread(&h0, "holder0", 16, 1), thread(&h1, "holder1", 16, 2);
-    memset(vc_owner, 0, sizeof vc_owner);
+    memset(vc_core, 0, sizeof vc_core);
     escape(&t, &h0, &h1);   /* a back without its away (as at a thread's start) takes the core: the escape is over */
     hos_vcore_back();
     check(t.vc_held == 2, "a back without an away gives the escaped thread the free core");
@@ -221,7 +227,7 @@ int main(int argc, char **argv) {
     check(t.vc_held == 2, "the core is taken after the outer block");
 
     thread(&t, "waiter", 16, 3), thread(&h0, "holder0", 16, 1), thread(&h1, "holder1", 16, 2);
-    memset(vc_owner, 0, sizeof vc_owner);
+    memset(vc_core, 0, sizeof vc_core);
     escape(&t, &h0, &h1);   /* a back without its away that escapes again: that escape ends at the next block */
     cur = &h1; hos_vcore_back();
     cur = &t;
@@ -258,7 +264,7 @@ def main():
         folder = Path(temporary)
         (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
-        subprocess.run([compiler, "-std=c++17", "-O1", "-w", "-include", ENV_ON_H, str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
+        subprocess.run([compiler, "-std=c++17", "-O1", "-w", "-D_CRT_SECURE_NO_WARNINGS", "-include", ENV_ON_H, str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
                        timeout=120)
         result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
         print(result.stdout, end="")

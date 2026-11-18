@@ -36,7 +36,12 @@ typedef struct { int closed, kind; } HostHandle;
 typedef HostHandle *HANDLE;
 typedef struct { HANDLE handle, wake; } HosThread;
 static HosThread *threads[1024], *destroying;
-static int nthreads, threads_lock, lock_held, frees, thread_closes, wake_closes, check_free_order;
+static int nthreads, threads_lock, lock_held, frees, thread_closes, wake_closes, check_free_order, gate_clear;
+/* (host/hos_thread.c's virtual-core gate: told before the thread's memory goes, that nobody is looking at it) */
+static void vc_before_free(HosThread *t) {
+    CHECK(t == destroying && !lock_held, "the gate was told with the registry lock held, or of another thread");
+    gate_clear = 1;
+}
 
 static void AcquireSRWLockExclusive(int *lock) {
     CHECK(lock == &threads_lock && !lock_held, "invalid registry lock acquisition");
@@ -66,6 +71,8 @@ static int CloseHandle(HANDLE handle) {
 }
 static void checked_free(void *memory) {
     CHECK(memory == destroying, "wrong thread freed");
+    CHECK(gate_clear, "the thread was freed before the virtual-core gate was told");
+    gate_clear = 0;
     check_unregistered();
     if (check_free_order) {
         CHECK(!destroying->handle || destroying->handle->closed, "thread handle live at free");

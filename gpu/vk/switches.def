@@ -207,6 +207,7 @@ SW(HOS_TRACY_GAME, diag, enum, "on in a LONGSHOT_TRACY build (no other build has
 SW(HOS_VCORES, kill, bool, "on: guest threads are scheduled on virtual cores", "=0 turns the virtual cores off.")
 SW(HOS_VCORE_ESCAPE_EQ_US, tune, int, "2000000 us (2 s)", "Sets how long a waiter waits for a holder of equal priority before it runs without a core.")
 SW(HOS_VCORE_ESCAPE_US, tune, int, "2000000 us (2 s)", "Sets how long a better-priority waiter waits for a core before it runs without one.")
+SW(HOS_VCORE_LOCKED, kill, bool, "off: a free core is taken and given up, and a yield with nothing to hand over made, with no lock", "=1: every take, give-up and yield of a virtual core goes through the gate's lock, as before.")
 SW(HOS_VCORE_LOG_MS, diag, int, "50 ms", "Sets how long a wait for a virtual core must last to be logged with its cause (0: none).")
 SW(HOS_VCORE_SLICE_US, tune, int, "2000 us", "Sets the wait after which a holder as good as the waiter is asked to give its core up (a time slice).")
 SW(HOS_VCORE_STARVE_US, tune, int, "1000000 us (1 s)", "Sets the wait after which a waiter goes before every other at the next core release (0: never).")

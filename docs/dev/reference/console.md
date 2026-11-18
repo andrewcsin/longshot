@@ -127,6 +127,10 @@ newest first) and **Suggested** (what the line so far can take, then the command
 runs the line, X copies it into the input line and edits it there (up and down cycle the character, left and right move the caret, the
 shoulders remove and add one), Y clears the line, B closes, LB and RB switch lists.
 
+Each choice is one line: a description longer than its box is cut with `...`. The chosen choice, when something of it was cut, has its
+whole text under the lists, on up to two lines (a text longer than two lines ends with `...`); at the Large Menu size a Half plate has no
+room for those lines and the chosen one stays cut.
+
 The history is `longshot_console_history.txt` beside `longshot_options.ini`: plain text, one line each, read and trimmed to 100 the first
 time the console opens in a run and appended as each line runs, only while Debug tools is on. It holds only what was typed.
 

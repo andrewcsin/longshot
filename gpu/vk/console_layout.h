@@ -24,7 +24,9 @@ struct Rect {
 
 constexpr float kFont = 15, kRow = 19, kNotifyFont = 12.75f, kNotifyRow = 18;   // (points)
 constexpr float kGold = 2, kHair = 1, kBottomRow = 22, kInputGap = 3, kTopPad = 4, kPickerGap = 6, kPickerPad = 8;
-constexpr int kPickerRows = 8;   // (the picker's title and its seven rows)
+constexpr int kPickerItems = 6, kPickerDetail = 2;   // (a box's rows of choices, and the lines for the chosen one's whole text)
+constexpr int kPickerRows = 1 + kPickerItems + kPickerDetail;   // (the picker's title, its choices, the chosen one's whole text)
+constexpr int kPickerMinOut = 3;   // (the output rows the picker leaves, or it gives up the lines for the whole text)
 constexpr float kStripLeft = 0.27f, kStripRight = 0.78f, kStripTop = 0.035f, kStripBottomMax = 0.15f;   // (fractions of the frame)
 
 struct Params {
@@ -44,6 +46,7 @@ struct Metrics {
     Rect frame;                // the 16:9 frame in the window (the whole window when it is not wider)
     float font = 0, row = 0, advance = 0, margin = 0;
     float gold = 0, hair = 0, bottom_row = 0, input_gap = 0, picker_h = 0;
+    int picker_rows = 0, detail_rows = 0;   // (with a pad: the picker's rows, and the lines of them for the chosen one's whole text)
     float plate_h = 0;         // the plate's height when open
     int cols = 0;              // cells between the margins
     int out_rows = 0;          // output rows when open and not scrolled back (the picker and the input line taken out)
@@ -63,7 +66,13 @@ inline Metrics metrics(const Params& p) {
     m.margin = p.safe > p.h * 0.03f ? p.safe : 9.0f * p.s;
     m.plate_h = std::floor(console_ui::height_fraction(m.effective_height) * p.h);
     m.cols = std::max(8, (int)std::floor((m.frame.w() - 2 * m.margin) / m.advance));
-    m.picker_h = p.pad ? kPickerRows * m.row + 2 * kPickerPad * p.s : 0;
+    // (the picker: with the two lines for the chosen one's whole text when the output keeps at least kPickerMinOut rows, else
+    // without them: at the Large size a Half plate has no room for both)
+    const float base = m.gold + m.bottom_row + m.input_gap + m.row + kPickerGap * p.s + kTopPad * p.s + 2 * kPickerPad * p.s;
+    const int left = (int)std::floor((m.plate_h - base - kPickerRows * m.row) / m.row);
+    m.detail_rows = p.pad && left >= kPickerMinOut ? kPickerDetail : 0;
+    m.picker_rows = 1 + kPickerItems + m.detail_rows;
+    m.picker_h = p.pad ? m.picker_rows * m.row + 2 * kPickerPad * p.s : 0;
     const float used = m.gold + m.bottom_row + m.input_gap + m.row + (p.pad ? m.picker_h + kPickerGap * p.s : 0) + kTopPad * p.s;
     m.out_rows = std::max(1, (int)std::floor((m.plate_h - used) / m.row));
     return m;
@@ -128,6 +137,23 @@ inline std::string fit(const std::string& s, int cols) {
     if ((int)s.size() <= cols) return s;
     if (cols <= 3) return std::string((size_t)std::max(cols, 0), '.');
     return s.substr(0, (size_t)cols - 3) + "...";
+}
+
+/// A text on up to two lines of cells cells: the first cut at the last space that fits (at the cells when a word is longer), the
+/// second the rest, cut with "..." when it is still too long. Both empty when there is no room
+inline void two_lines(const std::string& s, int cells, std::string& a, std::string& b) {
+    a.clear(), b.clear();
+    if (cells <= 0) return;
+    if ((int)s.size() <= cells) {
+        a = s;
+        return;
+    }
+    size_t cut = s.rfind(' ', (size_t)cells);
+    if (cut == std::string::npos || cut == 0) cut = (size_t)cells;
+    a = s.substr(0, cut);
+    while (!a.empty() && a.back() == ' ') a.pop_back();
+    const size_t rest = s.find_first_not_of(' ', cut);
+    if (rest != std::string::npos) b = fit(s.substr(rest), cells);
 }
 
 } // namespace mkwvk::console_layout

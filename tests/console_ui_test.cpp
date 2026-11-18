@@ -856,6 +856,16 @@ static void test_layout() {
     const lay::Metrics pad = lay::metrics(params_for({1280, 720, 2}, kThird, true));
     CHECK("a pad at Third is Half high", near(pad.plate_h, 360) && pad.effective_height == kHalf);
     CHECK("the picker takes its rows from the output", pad.out_rows < 16 && pad.out_rows >= 5 && pad.picker_h > 0);
+    CHECK("Medium: the picker has the two lines for the chosen one's whole text", pad.picker_rows == lay::kPickerRows && pad.detail_rows == lay::kPickerDetail && near(pad.picker_h, 9 * pad.row + 16));
+    const lay::Metrics padl = lay::metrics(params_for({1280, 720, 3}, kHalf, true));
+    CHECK("Large at Half: no room for them, the choices only, three output rows left", padl.detail_rows == 0 && padl.picker_rows == 1 + lay::kPickerItems && padl.out_rows >= lay::kPickerMinOut);
+    CHECK("no pad: no picker rows", lay::metrics(params_for({1280, 720, 2}, kHalf, false)).picker_rows == 1 + lay::kPickerItems && lay::metrics(params_for({1280, 720, 2}, kHalf, false)).detail_rows == 0 && lay::metrics(params_for({1280, 720, 2}, kHalf, false)).picker_h == 0);
+    CHECK("Full with a pad: room for them", lay::metrics(params_for({1280, 720, 3}, kFull, true)).detail_rows == lay::kPickerDetail);
+    lay::Params q = params_for({1280, 720, 2}, kHalf, true);
+    q.s = 1.15f;
+    CHECK("a scale with three rows to spare: the lines are given", lay::metrics(q).detail_rows == lay::kPickerDetail && lay::metrics(q).out_rows >= lay::kPickerMinOut);
+    q.s = 1.25f;
+    CHECK("a scale with two and a bit rows to spare: no lines, and the output keeps its three rows", lay::metrics(q).detail_rows == 0 && lay::metrics(q).out_rows >= lay::kPickerMinOut);
 
     // the parts from the bottom up never overlap and stay in the plate (a sweep of windows, heights, sizes, pad and scroll)
     int checked = 0;
@@ -878,6 +888,8 @@ static void test_layout() {
                             ok &= pl.out_rows >= 1 && pl.out_bottom - pl.out_rows * m.row >= -0.01f;
                             ok &= pl.out_bottom <= (pd ? pl.picker.y0 : pl.input_row.y0) + 0.01f;
                             ok &= m.cols >= 8 && m.out_rows >= 1 && m.margin > 0 && m.advance > 0;
+                            // the picker's two lines for the whole text: given when the output keeps three rows with them, else not
+                            ok &= pd ? (m.detail_rows == lay::kPickerDetail ? m.out_rows >= lay::kPickerMinOut : m.detail_rows == 0 && m.out_rows - lay::kPickerDetail < lay::kPickerMinOut) : m.detail_rows == 0;
                             ok &= m.frame.x0 >= 0 && m.frame.x1 <= w + 0.01f && near(m.frame.w() * 9, std::min(w, h * 16.0f / 9.0f) * 9, 1);
                             // the text never leaves the frame
                             ok &= m.margin + m.cols * m.advance <= m.frame.w() - m.margin + 0.01f;
@@ -938,6 +950,33 @@ static void test_strip() {
     CHECK("fit: short text as is", lay::fit("abc", 10) == "abc");
     CHECK("fit: cut with ...", lay::fit("abcdefghij", 8) == "abcde..." && lay::fit("abcdefghij", 10) == "abcdefghij");
     CHECK("fit: tiny", lay::fit("abcdef", 2) == ".." && lay::fit("abcdef", 0).empty());
+    // two_lines: the chosen picker entry's whole text on up to two lines
+    std::string a, b;
+    lay::two_lines("abc", 10, a, b);
+    CHECK("two_lines: a text that fits is the first line", a == "abc" && b.empty());
+    lay::two_lines("abcdefghij", 10, a, b);
+    CHECK("two_lines: exactly the width fits", a == "abcdefghij" && b.empty());
+    lay::two_lines("aaaa bbbb cccc", 9, a, b);
+    CHECK("two_lines: cut at the last space that fits, the rest below", a == "aaaa bbbb" && b == "cccc");
+    lay::two_lines("aaaa bbbb cccc", 10, a, b);
+    CHECK("two_lines: a space right after the width is the cut", a == "aaaa bbbb" && b == "cccc");
+    lay::two_lines("aaaa  bbbb", 5, a, b);
+    CHECK("two_lines: the spaces between the lines are dropped", a == "aaaa" && b == "bbbb");
+    lay::two_lines("abcdefghijklmnop", 8, a, b);
+    CHECK("two_lines: a word longer than the line is cut at the width", a == "abcdefgh" && b == "ijklmnop");
+    lay::two_lines("aaaa bbbb cccc dddd eeee", 9, a, b);
+    CHECK("two_lines: a second line that is still too long ends with ...", a == "aaaa bbbb" && b == "cccc d..." && (int)b.size() == 9);
+    lay::two_lines("abcdefghijklmnopqrstuvwxyz", 8, a, b);
+    CHECK("two_lines: a long word runs on to the second line, cut with ...", a == "abcdefgh" && b == "ijklm...");
+    lay::two_lines("aaaa bbbb", 9, a, b);
+    CHECK("two_lines: a text of exactly the width with a space in it is one line", a == "aaaa bbbb" && b.empty());
+    lay::two_lines("aaaa bbbb cccc", 8, a, b);
+    CHECK("two_lines: the first line is never longer than the width", a == "aaaa" && b == "bbbb ...");
+    lay::two_lines("abc", 0, a, b);
+    CHECK("two_lines: no room, nothing", a.empty() && b.empty());
+    lay::two_lines(" leading", 4, a, b);
+    CHECK("two_lines: a space at the start is not a cut", a == " lea" && b == "ding");
+    CHECK("picker: title, six choices, two lines of the chosen one's text", lay::kPickerItems == 6 && lay::kPickerDetail == 2 && lay::kPickerRows == 9);
 }
 
 int main(int argc, char** argv) {

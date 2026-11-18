@@ -280,6 +280,108 @@ static void test_bottom_row() {
     CHECK("and covers the lower part of the output", sy > 100);
 }
 
+// the picker's text: a choice is one line, cut with ... at the box's edge; the chosen one's whole text below the choices
+static int thin_fills_in(const Rec& r, const lay::Rect& b) {
+    int n = 0;
+    for (const Call& k : r.calls)
+        n += k.kind == Call::kFill && k.r.h() <= 1.5f && k.r.x0 >= b.x0 && k.r.x1 <= b.x1 && k.r.y0 >= b.y0 && k.r.y1 <= b.y1;
+    return n;
+}
+static void test_picker_text() {
+    Rig p(kHalf, true);
+    p.sc.chips = true;
+    const std::string longd = "go to a destination of the Debug tab's Teleport, by index or map name (the map of Link's age)";
+    const std::string shortd = "remember where Link stands";
+    std::string huge;
+    for (int i = 0; i < 40; i++) huge += "word" + std::to_string(i) + " ";
+    std::string recent;
+    for (int i = 0; i < 9; i++) recent += "give Item_Bomb " + std::to_string(i * 7 + 3) + (i < 8 ? " " : "");   // (nothing repeats: no piece equals another)
+    auto& sg = p.con.picker.items[Picker::kSuggested];
+    sg = {{"teleport", "teleport", longd}, {"mark", "mark", shortd}, {"Item_BombBag_Small", "give Item_BombBag_Small", "Bomb bag, small"}, {"words", "words", huge},
+          {"alpha", "alpha", ""}, {"beta", "beta", ""}, {"gamma", "gamma", ""}, {"delta", "delta", ""}};
+    p.con.picker.items[Picker::kRecent] = {{recent, recent, ""}, {"pos", "pos", ""}};
+    p.con.picker.tab = Picker::kSuggested;
+    p.con.picker.sel[Picker::kSuggested] = 1, p.con.picker.sel[Picker::kRecent] = 0;   // (the short one chosen; a long one waits in the other box)
+    const float adv = p.m.advance * 14.0f / 15.0f, row = p.m.row;
+    auto boxes = [](const Rec& r, lay::Rect out[2]) {
+        int k = 0;
+        for (const Call& c : r.calls)
+            if (c.kind == Call::kPill && same(c.c, dr::kBox) && k < 2) out[k++] = c.r;
+        return k == 2;
+    };
+    Rec r = p.draw(360);
+    lay::Rect box[2];
+    CHECK("two boxes", boxes(r, box));
+    const lay::Rect& bs = box[1];
+    const int cells = (int)std::floor((bs.x1 - 8 - (bs.x0 + 8 + 4)) / adv);
+    CHECK("a box is wide: dozens of cells", cells > 40 && cells < 120);
+    const int d0 = find_text_prefix(r, "go to a destination");
+    CHECK("a description longer than the line is cut to the line with ...", d0 > 0 && r.calls[d0].text == lay::fit(longd, cells - 11) && (int)r.calls[d0].text.size() == cells - 11 && r.calls[d0].text.substr(r.calls[d0].text.size() - 3) == "...");
+    CHECK("and drawn dim at the description's column", same(r.calls[d0].c, dr::kDim) && near(r.calls[d0].x, bs.x0 + 8 + 4 + 11 * adv));
+    const int d1 = find_text(r, shortd);
+    CHECK("one that fits is whole", d1 > 0 && same(r.calls[d1].c, dr::kDim));
+    CHECK("a label longer than its column is cut to 10 cells with ...", find_text(r, "Item_Bo...") > 0 && find_text(r, "Item_BombBag_Small") < 0);
+    CHECK("the long text is nowhere whole while another choice is chosen", find_text(r, longd) < 0 && find_text_prefix(r, "(the map") < 0);
+    CHECK("the chosen one fits: no line under the choices, in either box", thin_fills_in(r, bs) == 0 && thin_fills_in(r, box[0]) == 0);
+    CHECK("six choices at most in a box: the seventh waits", find_text(r, "beta") > 0 && find_text(r, "gamma") < 0 && find_text(r, "delta") < 0);
+    p.con.picker.sel[Picker::kSuggested] = 7;
+    const Rec rs = p.draw(360);
+    CHECK("the window of six follows the chosen one to the last: the first two are gone", find_text(rs, "delta") > 0 && find_text(rs, "gamma") > 0 && find_text_prefix(rs, "go to a destination") < 0 && find_text(rs, "mark") < 0 && find_text(rs, "Item_Bo...") > 0);
+    p.con.picker.sel[Picker::kSuggested] = 1;
+
+    // the chosen one cut: its whole text on two lines under the choices, after a thin line
+    p.con.picker.sel[Picker::kSuggested] = 0;
+    r = p.draw(360);
+    CHECK("the chosen long description is still cut in its row", find_text(r, lay::fit(longd, cells - 11)) > 0);
+    std::string a, c;
+    lay::two_lines(longd, cells, a, c);
+    const int ta = find_text(r, a), tc = find_text(r, c);
+    CHECK("its whole text: a line, then the rest", ta > 0 && tc > ta && !c.empty() && a + " " + c == longd);
+    CHECK("at the choices' left edge", near(r.calls[ta].x, bs.x0 + 8 + 4) && near(r.calls[tc].x, bs.x0 + 8 + 4));
+    CHECK("a row apart", near(r.calls[tc].y - r.calls[ta].y, row));
+    CHECK("below the last choice row", r.calls[ta].y > bs.y0 + 8 + row * (lay::kPickerItems) && r.calls[tc].y + row <= bs.y1);
+    CHECK("one thin line over them, the box's width less its padding", thin_fills_in(r, bs) == 1 && thin_fills_in(r, box[0]) == 0);
+    int thin = -1;
+    for (size_t i = 0; i < r.calls.size(); i++)
+        if (r.calls[i].kind == Call::kFill && r.calls[i].r.h() <= 1.5f && r.calls[i].r.x0 >= bs.x0) thin = (int)i;
+    CHECK("the thin line is before the text and above it", thin > 0 && thin < ta && r.calls[thin].r.y0 < r.calls[ta].y && near(r.calls[thin].r.w(), bs.w() - 16));
+    CHECK("the chosen row's description is bright-row, dim text, as before", same(r.calls[find_text(r, "teleport")].c, dr::kBright));
+
+    // a text of more than two lines ends with ... on the second
+    p.con.picker.sel[Picker::kSuggested] = 3;
+    r = p.draw(360);
+    lay::two_lines(huge, cells, a, c);
+    const int ha = find_text(r, a), hc = find_text(r, c);
+    CHECK("more than two lines: the second ends with ... and is the width", ha > 0 && hc > ha && (int)c.size() == cells && c.substr(c.size() - 3) == "...");
+
+    // a long line of history (Recent): its row cut, its whole text under the choices of that box only
+    p.con.picker.tab = Picker::kRecent;
+    p.con.picker.sel[Picker::kRecent] = 0;
+    r = p.draw(360);
+    const lay::Rect& br = box[0];
+    const int cr = (int)std::floor((br.x1 - 8 - (br.x0 + 8 + 4)) / adv);
+    CHECK("a long history line is cut to the box's width with ...", find_text(r, lay::fit(recent, cr)) > 0 && lay::fit(recent, cr).size() == (size_t)cr);
+    lay::two_lines(recent, cr, a, c);
+    CHECK("and in full under the choices of its box", find_text(r, a) > 0 && find_text(r, c) > 0 && thin_fills_in(r, br) == 1 && thin_fills_in(r, bs) == 0);
+    p.con.picker.sel[Picker::kRecent] = 1;   // (the short one)
+    r = p.draw(360);
+    CHECK("a short history line chosen: no whole text", thin_fills_in(r, br) == 0 && find_text(r, "pos") > 0);
+
+    // Large (a TV): the Half plate has no room for the whole text: the rows are cut and stay cut
+    Rig big(kHalf, true);
+    big.p.s = 1.3f, big.p.safe = 36;
+    big.m = lay::metrics(big.p);
+    big.con.set_view(big.m.cols, big.m.out_rows);
+    big.con.picker.items[Picker::kSuggested] = {{"teleport", "teleport", longd}};
+    big.con.picker.tab = Picker::kSuggested;
+    big.con.picker.sel[Picker::kSuggested] = 0;
+    const Rec rb = big.draw(360);
+    lay::Rect lb[2];
+    CHECK("Large: two boxes", boxes(rb, lb));
+    const int dl = find_text_prefix(rb, "go to a destination");
+    CHECK("Large: the chosen long description is cut with ... and nothing more is drawn", dl > 0 && rb.calls[dl].text.size() >= 3 && rb.calls[dl].text.substr(rb.calls[dl].text.size() - 3) == "..." && thin_fills_in(rb, lb[1]) == 0 && find_text(rb, longd) < 0);
+}
+
 static void test_notify() {
     lay::Params p;
     p.w = 1280, p.h = 720, p.s = 1;
@@ -332,6 +434,7 @@ int main() {
     test_wrap_and_scroll();
     test_caret_and_scroll_line();
     test_bottom_row();
+    test_picker_text();
     test_notify();
     if (failures) {
         std::fprintf(stderr, "%d checks failed\n", failures);

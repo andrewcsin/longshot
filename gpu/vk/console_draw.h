@@ -77,6 +77,10 @@ void out_row(S& sink, const console_ui::Output::Row& r, float x, float y, float 
         text_at(sink, x0, y, px, style_colour(l.style), l.text, r.start, r.len);
     }
 }
+/// The cells from a choice's label to its dim description, in the picker
+constexpr int kLabelCells = 11;
+/// One box of the picker. A choice is one line: a label cut to its column and a description cut with "..." at the box's edge. The
+/// chosen one, when something of it was cut, has its whole text below the choices, on up to two lines
 template <class S>
 void picker_box(S& sink, const console_ui::Picker& pk, int which, Rect b, const console_layout::Metrics& m, float s) {
     sink.pill(b, 2 * s, kBox, kChipEdge, std::max(1.0f, s));
@@ -84,15 +88,34 @@ void picker_box(S& sink, const console_ui::Picker& pk, int which, Rect b, const 
     const float adv = m.advance * 14.0f / 15.0f, px = m.font * 14.0f / 15.0f, pad = 8 * s;
     text_at(sink, b.x0 + pad, b.y0 + 4 * s, px, kGold, title);
     const auto& items = pk.items[which];
-    const int rows = console_layout::kPickerRows - 1, n = (int)items.size(), sel = pk.sel[which];
+    const int rows = console_layout::kPickerItems, n = (int)items.size(), sel = pk.sel[which];
+    const float x0 = b.x0 + pad + 4 * s;
+    const int cells = std::max(0, (int)std::floor((b.x1 - pad - x0) / adv));   // (one line of the box)
     const int first = std::clamp(sel - (rows - 1), 0, std::max(0, n - rows));
+    const std::string* whole = nullptr;   // (the chosen one's text, when its line cut it)
     for (int i = 0; i < rows && first + i < n; i++) {
         const float y = b.y0 + pad + m.row * (i + 1) - 1 * s;
         const bool on = pk.tab == which && first + i == sel;
         if (on) sink.pill({b.x0 + 3 * s, y, b.x1 - 3 * s, y + m.row}, 2 * s, kSelect, kGold, std::max(1.0f, 1.5f * s));
         const console_ui::Picker::Item& it = items[first + i];
-        text_at(sink, b.x0 + pad + 4 * s, y + 2 * s, px, on ? kBright : kInk, it.label);
-        if (!it.desc.empty()) text_at(sink, b.x0 + pad + 4 * s + 11 * adv, y + 2 * s, px, kDim, it.desc);
+        const bool desc = !it.desc.empty();
+        const std::string label = console_layout::fit(it.label, desc ? kLabelCells - 1 : cells);
+        text_at(sink, x0, y + 2 * s, px, on ? kBright : kInk, label);
+        bool cut = label.size() != it.label.size();
+        if (desc) {
+            const std::string text = console_layout::fit(it.desc, std::max(0, cells - kLabelCells));
+            if (cells > kLabelCells) text_at(sink, x0 + kLabelCells * adv, y + 2 * s, px, kDim, text);
+            cut |= text.size() != it.desc.size();
+        }
+        if (on && cut) whole = desc ? &it.desc : &it.label;
+    }
+    if (whole && m.detail_rows >= console_layout::kPickerDetail) {
+        std::string a, c;
+        console_layout::two_lines(*whole, cells, a, c);
+        const float y = b.y0 + pad + m.row * (rows + 1) - 1 * s;   // (the row after the last choice)
+        sink.fill({b.x0 + pad, y, b.x1 - pad, y + std::max(1.0f, s)}, kChipEdge);
+        text_at(sink, x0, y + 3 * s, px, kInk, a);
+        text_at(sink, x0, y + 3 * s + m.row, px, kInk, c);
     }
 }
 } // namespace detail

@@ -277,4 +277,88 @@ inline std::string kernel_of(const std::string& os_text) {
     return "";
 }
 
+/// The relay's address in a game folder's longshot_version.txt stamp (nx2/make_game.py writes it from nx2/addresses.ini):
+/// only an https:// address on a line of its own, like the crash helper's stamp reader. False when there is no such key
+inline bool stamp_address(const std::string& stamp, const std::string& key, std::string& out) {
+    const std::string prefix = key + "=";
+    size_t at = 0;
+    while (at < stamp.size()) {
+        size_t end = stamp.find('\n', at);
+        if (end == std::string::npos) end = stamp.size();
+        std::string line = stamp.substr(at, end - at);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.compare(0, prefix.size(), prefix) == 0) {
+            const std::string value = line.substr(prefix.size());
+            if (value.compare(0, 8, "https://") == 0 && value.find(' ') == std::string::npos &&
+                value.find('\t') == std::string::npos) {
+                out = value;
+                return true;
+            }
+            return false;
+        }
+        at = end + 1;
+    }
+    return false;
+}
+
+/// A release's version (the crash helper's hos_crash_release_version): vX.Y.Z, vX.Y.Z-rc.N, nightly-<count>-<8 hex>
+inline bool is_release_version(const std::string& v) {
+    size_t p = 0;
+    const auto digits = [&]() -> bool {
+        const size_t first = p;
+        while (p < v.size() && v[p] >= '0' && v[p] <= '9') p++;
+        return p > first;
+    };
+    if (v.compare(0, 8, "nightly-") == 0) {
+        p = 8;
+        if (!digits() || p >= v.size() || v[p++] != '-') return false;
+        for (int i = 0; i < 8; i++, p++)
+            if (p >= v.size() || !((v[p] >= '0' && v[p] <= '9') || (v[p] >= 'a' && v[p] <= 'f'))) return false;
+        return p == v.size();
+    }
+    if (p < v.size() && v[p] == 'v') p++;
+    for (int part = 0; part < 3; part++) {
+        if (!digits()) return false;
+        if (part < 2 && (p >= v.size() || v[p++] != '.')) return false;
+    }
+    if (v.compare(p, 4, "-rc.") == 0) {
+        p += 4;
+        if (!digits()) return false;
+    }
+    return p == v.size();
+}
+
+/// The release flag the launcher's Python sender used to fill in: a release's version, built from the release's own sources
+/// (the game's first log line names the source fingerprint that longshot_version.txt's source= names)
+inline bool is_release(const std::string& version, const std::string& source, const std::string& stamp_source) {
+    return is_release_version(version) && !source.empty() && source == stamp_source;
+}
+
+/// The HTTP status from curl's --dump-header file: the last answer (a redirect's come first), 0 without one
+inline int http_status(const std::string& headers) {
+    int status = 0;
+    size_t at = 0;
+    while ((at = headers.find("HTTP/", at)) != std::string::npos) {
+        const size_t space = headers.find(' ', at + 5);
+        if (space == std::string::npos) break;
+        const int code = atoi(headers.c_str() + space + 1);
+        if (code >= 100 && code < 600) status = code;
+        const size_t next = headers.find('\n', space);
+        if (next == std::string::npos) break;
+        at = next;
+    }
+    return status;
+}
+
+/// What the relay's answer means for a summary waiting in perf_pending/. Only a definite refusal (the relay says this
+/// summary will never do) drops it: a 404 during a deploy, a redirect, 408 or 425 keep it for next time (issue 1265)
+enum class SendResult { None, Sent, Busy, Refused };
+inline SendResult send_result(int http) {
+    if (http >= 200 && http < 300) return SendResult::Sent;
+    if (http == 400 || http == 413 || http == 415 || http == 422) return SendResult::Refused;
+    if (http <= 0) return SendResult::None;
+    return SendResult::Busy;
+}
+inline bool drop_after(SendResult r) { return r == SendResult::Sent || r == SendResult::Refused; }
+
 }   // namespace mkwvk::perf_report

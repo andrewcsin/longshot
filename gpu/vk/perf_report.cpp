@@ -16,6 +16,8 @@
 #include <fstream>
 #include <mutex>
 #include <thread>
+#include <vector>
+#include <iterator>
 
 #include "vk_bug_report.h"
 #include "vk_draw.h"
@@ -28,8 +30,12 @@
 #include "upscaler_rows.h"
 
 #ifdef _WIN32
+#include <windows.h>
 #include <psapi.h>
 #else
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -61,6 +67,9 @@ bool latest_pose_valid = false;
 pr::PositionSample collecting;
 bool collecting_pose_valid = false;
 pr::Machine machine;
+std::string send_url;                 // perf_reports= from the game folder's longshot_version.txt (the launcher stamps it)
+std::string stamp_source, game_source; // (the release flag, the launcher's Python sender used to fill in)
+bool keep_sent = true;                // keep_sent=0 in longshot_perf.ini turns off the copies (the launcher's setting)
 std::filesystem::path folder;   // (the game folder: vk_paths.h, wide on Windows)
 std::atomic<int64_t> events[pr::kEvents];
 int64_t started_ns = 0, last_movie[5] = {};
@@ -119,8 +128,14 @@ const char* preset_name(int v) {
 /// The machine, once: the GPU and its driver from Vulkan, the rest from the Bug report's system line (vk_bug_report.cpp
 /// system_text: "<cpu> (<n> threads), <ram> GB, <os> (<kernel>)...")
 void read_machine(const char* version) {
-    machine.version = version ? version : "";
-    machine.version = machine.version.substr(0, machine.version.find(" ("));   // ("<version> (source <hash>)": the version)
+    const std::string full = version ? version : "";
+    machine.version = full.substr(0, full.find(" ("));   // ("<version> (source <hash>)": the version)
+    const size_t at = full.find("(source ");
+    if (at != std::string::npos) {
+        const size_t from = at + 8, end = full.find(')', from);
+        game_source = end == std::string::npos ? full.substr(from) : full.substr(from, end - from);
+    }
+    machine.release = pr::is_release(machine.version, game_source, stamp_source);
     machine.gpu = dev.props.deviceName;
     machine.driver = driver_text();
     machine.vram_gb = vram_total_gb();
@@ -187,6 +202,157 @@ void begin_sample() {
     }
 }
 
+/// The system's curl (Windows ships one in System32), as the crash helper finds it: no game file leaves the PC, only a
+/// summary. RX_VK_PERF_TEST_CURL lets the game-free test stand in for it
+static bool find_curl(std::string& out) {
+#ifdef RX_VK_PERF_TEST
+    const char* stub = std::getenv("RX_VK_PERF_TEST_CURL");
+    if (stub && *stub) { out = stub; return true; }
+#endif
+#ifdef _WIN32
+    wchar_t dir[MAX_PATH];
+    const UINT n = GetSystemDirectoryW(dir, MAX_PATH);
+    if (!n || n >= MAX_PATH) return false;
+    const int len = WideCharToMultiByte(CP_UTF8, 0, dir, n, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return false;
+    std::string utf8(len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, dir, n, utf8.data(), len, nullptr, nullptr);
+    out = utf8 + "\\curl.exe";
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::u8path(out), ec) && !ec;
+#else
+    static const char* const places[] = {"/usr/bin/curl", "/bin/curl", "/usr/local/bin/curl", "/run/host/usr/bin/curl"};
+    for (const char* p : places) {
+        std::error_code ec;
+        if (std::filesystem::exists(p, ec) && !ec && access(p, X_OK) == 0) { out = p; return true; }
+    }
+    return false;
+#endif
+}
+
+#if defined(_WIN32)
+/// cmd.exe's quoting (a backslash before a quote, and runs of them before one, are escaped) — UTF-8 on the way in
+static std::string quote_arg(const std::string& s) {
+    std::string o = "\"";
+    for (size_t i = 0; i < s.size(); i++) {
+        size_t bs = 0;
+        while (i < s.size() && s[i] == '\\') bs++, i++;
+        if (i == s.size()) { o.append(2 * bs, '\\'); break; }
+        if (s[i] == '"') { o.append(2 * bs + 1, '\\'); o += '"'; }
+        else { o.append(bs, '\\'), o += s[i]; }
+    }
+    return o + "\"";
+}
+#endif
+
+/// Run curl to completion, with its output nowhere: as the crash helper does, so the game's log and a launcher's pipe stay
+/// free. True when it ended within 10 s (curl's own --max-time is 8), false when it couldn't start or hung. Called only on
+/// the summary's own thread, never on a frame's: spawning a process and waiting for curl never hold up a present
+static bool run_curl(const std::string& curl, const std::vector<std::string>& args) {
+#ifdef _WIN32
+    std::string line = quote_arg(curl);
+    for (const auto& a : args) line += " " + quote_arg(a);
+    const int need = MultiByteToWideChar(CP_UTF8, 0, line.data(), (int)line.size(), nullptr, 0);
+    if (need <= 0) return false;
+    std::wstring wide(need, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, line.data(), (int)line.size(), wide.data(), need);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si), memset(&pi, 0, sizeof pi);
+    si.cb = sizeof si;
+    if (!CreateProcessW(nullptr, wide.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+        return false;
+    const DWORD waited = WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+    return waited == WAIT_OBJECT_0;
+#else
+    extern char** environ;
+    std::vector<char*> argv;
+    argv.push_back(const_cast<char*>(curl.c_str()));
+    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    pid_t pid = 0;
+    const int err = posix_spawn(&pid, curl.c_str(), &fa, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&fa);
+    if (err) return false;
+    int status = 0;
+    return waitpid(pid, &status, 0) == pid;
+#endif
+}
+
+/// A path as UTF-8 bytes (u8string is char8_t; curl's arguments are plain strings on both platforms)
+static std::string u8(const std::filesystem::path& p) {
+    const auto wide = p.u8string();
+    return std::string(reinterpret_cast<const char*>(wide.data()), wide.size());
+}
+
+/// Post one summary itself, as the game's side of the statistics (the launcher only configured the address and the tick):
+/// keep a copy of what the relay took in perf_sent/, drop only what it refused, and leave a busy or unreachable answer for
+/// the next summary. --disable first so a player's .curlrc can't add a redirect, a proxy or an insecure option
+void send_summary(const std::string& name) {
+    namespace fsys = std::filesystem;
+    if (send_url.empty()) return;
+    std::string curl;
+    if (!find_curl(curl)) return;
+    const auto pending = folder / "perf_pending";
+    const auto path = pending / (name + ".json"), headers = pending / (name + ".headers.txt"),
+               answer = pending / (name + ".answer.txt");
+    std::error_code ec;
+    fsys::remove(headers, ec), fsys::remove(answer, ec);
+    const std::vector<std::string> args = {
+        "--disable", "--silent", "--show-error", "--max-time", "8", "--connect-timeout", "3", "--proto", "=https",
+        "--header", "Content-Type: application/json", "--user-agent", "longshot-perf",
+        "--data-binary", "@" + u8(path), "--dump-header", u8(headers), "--output", u8(answer), send_url};
+    if (!run_curl(curl, args)) return;   // (no answer: leave the summary for next time)
+    std::ifstream h(headers, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(h)), std::istreambuf_iterator<char>());
+    const pr::SendResult result = pr::send_result(pr::http_status(text));
+    fsys::remove(headers, ec), fsys::remove(answer, ec);
+    if (!pr::drop_after(result)) return;   // (busy or no answer: kept)
+    if (result == pr::SendResult::Sent && keep_sent) {
+        const auto sent = folder / "perf_sent";
+        fsys::create_directory(sent, ec);
+        fsys::rename(path, sent / (name + ".json"), ec);   // (the copy is the file, exactly as it was sent)
+        if (!ec) return;
+    }
+    fsys::remove(path, ec);
+}
+
+/// Files a send or a write left behind when the game was killed or couldn't close cleanly: a .tmp summary cut short, and
+/// curl's header/answer files. The .json summaries stay: send_pending() retries them. Called at start and at exit
+void clean_pending() {
+    namespace fsys = std::filesystem;
+    const auto dir = folder / "perf_pending";
+    const auto ends = [](const std::string& s, const char* suffix) {
+        const std::string t = suffix;
+        return s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0;
+    };
+    std::error_code ec;
+    for (fsys::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (ends(name, ".tmp") || ends(name, ".headers.txt") || ends(name, ".answer.txt")) fsys::remove(it->path(), ec);
+    }
+}
+
+/// Summaries an earlier session left waiting (the relay was busy or unreachable), oldest first: the game retries them at
+/// its own start now that the launcher no longer sends. On the summary thread, never on a frame's
+void send_pending() {
+    namespace fsys = std::filesystem;
+    if (send_url.empty()) return;
+    const auto dir = folder / "perf_pending";
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (fsys::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == ".json") names.push_back(it->path().stem().string());
+    std::sort(names.begin(), names.end());
+    for (const auto& n : names) send_summary(n);
+}
+
 void write_summary(const std::filesystem::path& dir, const std::string& name, const std::string& json) {
     namespace fsys = std::filesystem;
     const fsys::path pending = dir / "perf_pending";
@@ -205,7 +371,8 @@ void write_summary(const std::filesystem::path& dir, const std::string& name, co
         ok = f && f.write(json.data(), (std::streamsize)json.size()) && f.flush();
     }
     if (ok) fsys::rename(tmp, path, ec);
-    if (!ok || ec) fsys::remove(tmp, ec);   // (whole or nothing: the launcher never reads half)
+    if (!ok || ec) fsys::remove(tmp, ec);   // (whole or nothing: never send half a summary)
+    else send_summary(name);                // (the game sends what it wrote, on this thread of its own)
 }
 
 /// The summary of what came in since the one before (under mu), written on a thread of its own unless `now` (the exit, a
@@ -258,7 +425,10 @@ void summarize(bool now) {
 // this finds nothing new. Only tried: ExitProcess has already ended the other threads, and one may have held mu)
 void at_exit() {
     std::unique_lock lk(mu, std::try_to_lock);
-    if (lk) summarize(true);
+    if (lk) {
+        summarize(true);
+        clean_pending();   // (the last summary's curl files, and any .tmp an exit cut short)
+    }
 }
 
 }   // namespace
@@ -266,11 +436,27 @@ void at_exit() {
 bool perf_report_init() {
     folder = game_dir_path();
     if (!ticked(folder)) return false;
-    {   // (a summary cut short by an exit before: its .tmp, never sent and never counted)
-        std::error_code ec;
-        for (std::filesystem::directory_iterator it(folder / "perf_pending", ec), end; !ec && it != end; it.increment(ec))
-            if (it->path().extension() == ".tmp") std::filesystem::remove(it->path(), ec);
+    {   // (what the launcher configured: the relay's address, the source fingerprint and the copies setting)
+        std::ifstream stamp_file(folder / "longshot_version.txt");
+        const std::string stamp((std::istreambuf_iterator<char>(stamp_file)), std::istreambuf_iterator<char>());
+        if (!pr::stamp_address(stamp, "perf_reports", send_url)) send_url.clear();
+        size_t at = 0;
+        while (at < stamp.size()) {
+            size_t end = stamp.find('\n', at);
+            if (end == std::string::npos) end = stamp.size();
+            std::string line = stamp.substr(at, end - at);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.compare(0, 7, "source=") == 0) stamp_source = line.substr(7);
+            at = end + 1;
+        }
+        std::ifstream choice(folder / "longshot_perf.ini");
+        for (std::string line; std::getline(choice, line);)
+            if (line == "keep_sent=0") keep_sent = false;
+        if (send_url.empty()) logf("vk: performance statistics on, but no perf_reports= in longshot_version.txt: summaries stay in perf_pending");
     }
+    // (send what a previous session left first, then clear the files a crash or an unstoppable close left behind; on one
+    // thread so a curl that's still running never has its header/answer files removed under it, and never on a frame's)
+    std::thread([] { send_pending(); clean_pending(); }).detach();
     period = pr::summary_period(getenv("RX_VK_PERF_INTERVAL"));
     if (host->perf_tracking) host->perf_tracking(1);
     started_ns = fps_clock();
@@ -341,6 +527,7 @@ void perf_report_final(int event) {
     perf_event(event);
     std::lock_guard lk(mu);
     summarize(true);
+    clean_pending();   // (as at_exit: leave perf_pending/ with only summaries still waiting to be sent)
     if (host->perf_tracking) host->perf_tracking(0);
 }
 

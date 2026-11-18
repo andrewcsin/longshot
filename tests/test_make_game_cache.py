@@ -102,6 +102,7 @@ class NupCacheHarness(unittest.TestCase):
         self.assert_owned_fixture()
 
         translating = threading.Event()
+        reading_assets = threading.Event()
 
         def run(cmd, env=None, on_line=None):
             if "nx2/nup.py" in cmd:
@@ -115,6 +116,7 @@ class NupCacheHarness(unittest.TestCase):
                 if part == "exefs":
                     return
                 if part == "romfs":
+                    reading_assets.set()
                     self.assertTrue(translating.wait(5), "the asset reader must run beside translation")
                     if replace_package:
                         nup.write_bytes(b"a different package")
@@ -137,6 +139,8 @@ class NupCacheHarness(unittest.TestCase):
                 return
             if "nx2/lift.py" in cmd:
                 translating.set()
+                if overlap:
+                    self.assertTrue(reading_assets.wait(5), "translation must run beside the asset reader")
                 raise Prepared
             self.fail("Unexpected build subprocess: %r" % cmd)
 

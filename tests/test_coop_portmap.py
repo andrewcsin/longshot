@@ -112,8 +112,10 @@ class Gateway:
 
 
 class Fixture:
-    def __init__(self, exe, gateway, host=False, setting="1", ini="0", override=None, join=False, ice=False):
+    def __init__(self, exe, gateway, host=False, setting="1", ini="0", override=None, join=False, ice=False, trace=False):
         env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_COOP")}
+        if trace:
+            env["HOS_COOP_TRACE"] = "1"
         env["HOS_COOP_PORTMAP_TEST_GATEWAY"] = gateway.endpoint if override is None else override
         if setting is not None:
             env["HOS_COOP_PORTMAP"] = setting
@@ -207,6 +209,21 @@ class PortmapTests(unittest.TestCase):
         self.assertIn("removal confirmed", f.close())
         self.assertEqual(len(g.maps(True)), 1)
 
+    def test_the_log_never_holds_the_mapped_address_and_the_trace_does(self):
+        # (the Co-op tab's row says the address; the log goes into crash reports and bug reports, so it says only that one was granted,
+        # unless HOS_COOP_TRACE=1)
+        g, f = self.pair()
+        self.assertEqual(f.until("internet can try"), "hosting: players on the internet can try 8.8.4.4:45678")
+        logs = f.close()
+        self.assertNotIn("8.8.4.4", logs)
+        self.assertNotIn("45678", logs)
+        self.assertEqual(logs.count("coop: hosting: a public address was granted; the Co-op tab shows it (HOS_COOP_TRACE=1 logs it)"), 1, logs)
+        g, f = self.pair(trace=True)
+        f.until("internet can try")
+        logs = f.close()
+        self.assertEqual(logs.count("coop: hosting: players on the internet can try 8.8.4.4:45678"), 1, logs)
+        self.assertNotIn("a public address was granted", logs)
+
     def test_nat_pmp_success_renewal_removal(self):
         g, f = self.pair(mode="pmp")
         f.until("internet can try")
@@ -245,7 +262,10 @@ class PortmapTests(unittest.TestCase):
                 g, f = self.pair(address=ip)
                 self.assertIn(ip, f.until("non-public"))
                 self.assertNotIn("internet can try", f.status)
-                f.close()
+                logs = f.close()
+                self.assertNotIn(ip, logs)
+                self.assertEqual(logs.count("coop: hosting: the router's answer is private/shared/non-public; internet forwarding will not work "
+                                            "(the Co-op tab shows it)"), 1, logs)
         for ip in ("100.63.255.254", "100.128.0.1", "172.15.0.1", "172.32.0.1"):
             with self.subTest(public_boundary=ip):
                 g, f = self.pair(address=ip)

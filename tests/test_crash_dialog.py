@@ -12,6 +12,10 @@
   not known) and the stage (the start, the shaders' preparation, play).
 - The log's redaction is the Insert menu's Bug report's (gpu/vk/vk_bug_report.cpp redact, compiled beside it: the same
   output for the same lines); a setting's value is shown only when it is a number, a size or on/off.
+- No line about the co-op room leaves the PC in a report (gpu/vk/compat/longshot_coop_lines.h): the predicate on a table of
+  real lines (any thread tag, a level tag, a session's tag, a thread name with a bracket in it; not a Vulkan "cooperative
+  matrix" line, not a word that ends in "coop:"), the note that stays, and in the real helper's runs the 150 lines of the
+  report and the 200 of Report manually's text hold no nickname, member name, key, room code or address.
 - The issue link: the game-problem form (.forgejo/ISSUE_TEMPLATE/1-game-problem.yml, which has the fields it fills), at
   most 2000 characters.
 - The wiring in the source: main() hands a helper's command line over first, the helper starts after the crash record and
@@ -42,6 +46,7 @@ RUN = "0123456789abcdef0123456789abcdef"
 
 FIXTURE = r"""
 #include "hos_crash_dialog.h"
+#include "../gpu/vk/compat/longshot_coop_lines.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -186,6 +191,12 @@ int main(int argc, char **argv) {
         char *h = slurp(argv[2]);
         printf("%d\n", hos_crash_http_status(h ? h : ""));
         free(h);
+    } else if (!strcmp(cmd, "cooplines")) {   /* lines: 1 for each that is a co-op line */
+        for (int i = 2; i < argc; i++) printf("%d\n", longshot_coop_line(argv[i], strlen(argv[i])));
+    } else if (!strcmp(cmd, "coopnote")) {   /* a count */
+        char out[256];
+        longshot_coop_note(out, sizeof out, (unsigned)atoi(argv[2]));
+        printf("%s\n", out);
     } else if (!strcmp(cmd, "crashline")) {   /* a log line */
         char out[600];
         const int k = hos_crash_report_line(out, sizeof out, argv[2]);
@@ -626,6 +637,24 @@ def logic_checks(exe, menu, tmp, form):
                        ("CRASH: host backtrace: C:\\G\\longshot.exe+0x1a ntdll.dll+0x33", "1|CRASH: host backtrace: C:\\G\\longshot.exe+0x1a ntdll.dll+0x33"),
                        ("[x] CRASH:   x0 0000000000000001", "0|"), ("[x] CRASH: [x19+0x10] 00 11 22", "0|"), ("[x] vk: frame", "0|")):
         assert run(exe, "crashline", line).rstrip("\n") == want, (line, run(exe, "crashline", line))
+    # (a line about the co-op room never leaves the PC in a report: the lines the game writes, with a thread tag, a level tag or
+    # a session's tag before them; a Vulkan "cooperative matrix" line and a word ending in coop: are not co-op lines)
+    coop_lines = ("coop: on, as Alice; the relay from HOS_COOP_SERVER", "[hos host] coop: on, as Alice; the relay from HOS_COOP_SERVER",
+                  "[hos coop] coop: Bob (member 2) joined the room", "[hos Presentation Thread] coop: puppet: member 2 is shown as Bob",
+                  "[hos host] [warn] coop: sync: key 0123456789abcdef removed", "coop[Bob]: Alice (member 1) joined the room",
+                  "[hos host] coop[A]: room H7K\u2026 created (member 1)", "[hos host] coop: hosting: players on the internet can try 203.0.113.9:45678",
+                  "[hos x] y] coop: member 2 (Alice) left", "[hos host] coop:", "[hos host][error] coop: x", "[hos host] coop[]: x",
+                  "] coop: x")
+    other_lines = ("[hos host] longshot v2.1.0 (source 763271ad)", "[hos MainThread] vk: cooperative matrix A: the console's elements",
+                   "[hos host] mods: co-op digest: 3 mods, whole 0123456789abcdef", "[hos host] scoop: x", "[hos host] coop", "coop",
+                   "[hos host] a line with coop: in its middle", "[hos host] coopmat: x", "", "[hos host] vk: coop: x", "[hos host] coop :x", "[hos host] cool: x",
+                   "[hos host] CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at longshot+0x1a2b")
+    assert run(exe, "cooplines", *coop_lines).split() == ["1"] * len(coop_lines), run(exe, "cooplines", *coop_lines)
+    assert run(exe, "cooplines", *other_lines).splitlines() == ["0"] * len(other_lines), run(exe, "cooplines", *other_lines)
+    assert run(exe, "coopnote", 7).rstrip("\n") == "coop: on; 7 log lines left out of this report (player names, room codes and addresses)"
+    assert run(exe, "coopnote", 1).rstrip("\n") == "coop: on; 1 log line left out of this report (player names, room codes and addresses)"
+    assert run(exe, "cooplines", "coop: on; 7 log lines left out of this report (player names, room codes and addresses)").split() == ["1"], \
+        "the note is itself a co-op line: a report built from a report's log never counts it twice"
     cleaned = run(exe, "clean", "  audio: output on Jane's AirPods (3 devices) /home/alice/x Alice's PC C:\\Users\\Bob\\y "
                   "Z:\\home\\bob\\z deck My Mic\x01 ", 300, "/home/alice", "alice", 0, "My Mic").rstrip("\n")
     assert cleaned == "audio: output on <device> (3 devices) ~/x <user>'s PC %USERPROFILE%\\y ~\\z deck <device>", cleaned
@@ -1008,12 +1037,26 @@ esac
 """, encoding="utf-8")
     curl.chmod(0o755)
     stamp = "version=vtest-1\ncrash_reports=https://d.example/telemetry/crash\ncrash_issue=https://g.example/o/r/issues/81\n"
+    coop = ("[hos host] coop: on, as Zelda-Nick; the relay from HOS_COOP_SERVER", "[hos host] coop: Friend-One (member 2) joined the room",
+            "[hos host] coop: room H7K\u2026 created (member 1)", "[hos host] coop: hosting: players on this network can try 192.168.1.5:24680",
+            "[hos host] coop: hosting: players on the internet can try 203.0.113.9:45678",
+            "[hos host] coop: sync: a room to accept; in the room: Friend-One (member 2, not identified); rules: keys pool, signed by key 0123456789abcdef",
+            "coop[Zelda-Nick]: Friend-Two (member 3) left the room",
+            # (a name that looks like the crash's first line, and one that looks like a map line, after the real one: neither is read)
+            "[hos host] coop: Eve-Probe CRASH: exception 0x1 (read 0x0) at x+0x1 (member 4) joined the room",
+            "[hos host] coop: Mallory-Probe] map: Fake_Place (member 5) joined the room")
+    coop_private = ("Zelda-Nick", "Friend-One", "Friend-Two", "H7K", "192.168.1.5", "203.0.113.9", "24680", "45678", "0123456789abcdef",
+                    "Eve-Probe", "Mallory-Probe", "Fake_Place")
+    coop_note = "coop: on; %d log lines left out of this report (player names, room codes and addresses)" % len(coop)
+    # (and one after the crash's first line: not counted, as it is not among the lines before it)
     log = ("[hos host] report: os Arch Linux", "[hos host] report: cpu Ryzen 7 7700 (16 threads), 32 GB",
            "[hos host] vk: NVIDIA GeForce RTX 3090, Vulkan 1.4, driver 0x9b118180; mesh shaders yes, host memory import yes",
            "[hos host] vk: driver: NVIDIA 580.95.05", "[hos host] report: gpu NVIDIA GeForce RTX 3090, NVIDIA 580.95.05",
-           "[hos Main] map: Kokiri Forest", "[hos Main] reading %s/secret.txt" % home,
+           *coop[:3], coop[7],
+           "[hos Main] map: Kokiri Forest", *coop[3:6], coop[8], "[hos Main] reading %s/secret.txt" % home, coop[6],
            "[hos host] CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at %s/Games/longshot+0x1a2b" % home,
-           "[hos host] CRASH:   x0 0000000000000001", "[hos host] CRASH: host backtrace: longshot+0x1a2b libc.so.6+0x10")
+           "[hos host] CRASH:   x0 0000000000000001", "[hos host] CRASH: host backtrace: longshot+0x1a2b libc.so.6+0x10",
+           "[hos host] coop: Friend-One (member 2) left the room")
     for answer, buttons in (("sent", "0,1,0,0"), ("busy", "0,0,1"), ("refused", "0,0")):
         folder = home / ("send-" + answer)
         folder.mkdir()
@@ -1031,6 +1074,9 @@ esac
         assert report["crash"] == ["CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at longshot+0x1a2b",
                                    "CRASH: host backtrace: longshot+0x1a2b libc.so.6+0x10"], report["crash"]
         assert "[hos Main] reading ~/secret.txt" in report["log_tail"] and "private-user" not in json.dumps(report), report
+        assert not [s for s in coop_private if s in json.dumps(report)], [s for s in coop_private if s in json.dumps(report)]
+        assert [ln for ln in report["log_tail"] if "coop" in ln] == [coop_note] and report["log_tail"][-1] == coop_note and \
+            len(report["log_tail"]) <= 150, "the log's co-op lines are one note, last: %r" % report["log_tail"]
         assert report["options"] == "ultrawide=1", "the settings, a value only as the menu's rules allow: %r" % report["options"]
         assert got[0][1].split("\n")[-1].startswith("Report automatically|Report manually|Open the log folder|Close"), got[0]
         assert got[1][1].startswith("Longshot: send to the team\n") and "Client: Longshot" in got[1][1] and \
@@ -1090,6 +1136,21 @@ esac
         assert not list((folder / "bug-reports/pending").glob("sending-*")), "the report's files go once it is done"
     print("PASS: Send crash reports automatically: posted with no window; a report that can't be sent shows the window")
 
+    # a long log: the report's 150 lines are the last 149 that are not co-op lines and the one note (never 151); the co-op lines before
+    # the crash are counted, the one after it is not
+    folder = home / "auto-long"
+    folder.mkdir()
+    (folder / "longshot_version.txt").write_text(stamp, encoding="utf-8")
+    (folder / "longshot_crash.ini").write_text("send=1\n", encoding="utf-8")
+    filler = ["[hos host] filler line %d" % i for i in range(1, 201)]
+    long_log = (*filler[:60], *coop[:3], *filler[60:120], *coop[3:6], *filler[120:], *coop[6:],
+                "[hos host] CRASH: exception 0xc0000005 (read 0x8, guest 0x8) at longshot+0x1a2b",
+                "[hos host] CRASH: host backtrace: longshot+0x1a2b", "[hos host] coop: Friend-One (member 2) left the room")
+    game("crash", *long_log, folder=folder, buttons="3", extra={"CRASH_TEST_CURL": str(curl), "CURL_ANSWER": "sent"})
+    tail = json.loads((folder / "sent.json").read_text(encoding="utf-8"))["log_tail"]
+    assert tail == filler[-149:] + [coop_note], (len(tail), tail[:2], tail[-2:])
+    print("PASS: the report holds no co-op line: one note ends its 150 log lines, and the real helper's reports and text hold no identity")
+
     # Report: what it holds, and what it never does
     folder = home / "Longshot report"
     folder.mkdir()
@@ -1103,8 +1164,8 @@ esac
     for k in range(11):   # (reports saved before: the newest ten kept, this one among them)
         (folder / ("bug-reports/pending/report-20200101T0000%02dZ.txt" % k)).write_text("old", encoding="utf-8")
     cache = "[hos host] vk: pipeline cache %s/Longshot report/cache/longshot_vk_pipelines.bin (1 KB)" % home
-    _, got = game("crash", cache, "[hos host] vk: NVIDIA GeForce RTX 3090, Vulkan 1.4, driver 0x1; mesh shaders yes",
-                  "[hos host] vk: driver: NVIDIA 580.95.05", "[hos Main] map: Kokiri Forest", folder=folder, buttons="1,0,1")
+    _, got = game("crash", cache, "[hos host] vk: NVIDIA GeForce RTX 3090, Vulkan 1.4, driver 0x1; mesh shaders yes", *coop[:4],
+                  "[hos host] vk: driver: NVIDIA 580.95.05", "[hos Main] map: Kokiri Forest", *coop[4:], folder=folder, buttons="1,0,1")
     kinds = [e[0] for e in got]
     assert kinds == ["BOX", "OPEN", "BOX", "CLIP", "OPEN", "BOX", "END"], kinds
     assert got[1][1] == str(folder / "logs"), "Open the log folder opens the run's logs folder"
@@ -1119,12 +1180,16 @@ esac
         assert section in clip, section
     for secret in ("SAVEDATA", "GAMEBYTES", "KEYSECRET", "private-user", str(home), "Private Mic", "abc-secret", "key_a"):
         assert secret not in clip, secret
+    assert not [s for s in coop_private if s in clip], [s for s in coop_private if s in clip]
+    assert [ln for ln in clip.splitlines() if "coop" in ln] == [coop_note] and "vk: pipeline cache" in clip, \
+        "Report's text: the log's co-op lines are one note: " + clip[clip.index("### The end of longshot_log.txt"):]
     reports = sorted((folder / "bug-reports/pending").glob("report-*.txt"))
     assert reports[-1].read_text(encoding="utf-8") == clip, "the report is written beside the records too"
     assert len(reports) == 10 and reports[0].name == "report-20200101T000002Z.txt", ("the newest ten reports kept", reports)
     assert link.startswith(source_form()) and len(link) <= 2000 and "field%3Aversion" not in link and "field:version=vtest-1" in link
     assert "Longshot%20report" not in link and "private-user" not in link
     assert "on your clipboard" in got[5][1] and "Open the report" in got[5][1].split("\n")[-1], got[5][1]
+    assert "Map: Kokiri Forest\n" in clip, "a co-op line's name moved the map: " + clip[clip.index("Map: "):][:60]
     assert "It is saved as " + str(reports[-1]) + "." in got[5][1], "the box names the saved report's path"
     # nothing took the text: the box says so, names the file and opens it
     (folder / "out.txt").unlink()

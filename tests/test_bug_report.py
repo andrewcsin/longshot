@@ -17,6 +17,8 @@ Checked:
   listed; the link carries the switches' names and never a value;
 - a log over 10 MB keeps its start and its end, and what is in its middle still counts; a log with NUL bytes (in a line,
   or a run of them at its end, as a power cut leaves) is copied byte for byte, and what follows a NUL still counts;
+- the lines about the co-op room (they name players, rooms, keys and this PC's addresses) are not in either copy: one note
+  at the end of the copy and one in report.txt say how many went, and a name that holds "] map: " moves no one;
 - started from a terminal (no log file), the run before's log is the game folder's longshot_log.txt, and without a frame
   the report says it has no picture; a picture that comes after the report went without it is removed again; a second
   report in the same second gets a folder of its own; a folder that cannot be made is reported with the system's reason;
@@ -245,6 +247,13 @@ def wiring():
         check("id: " + field + "\n" in form, "the issue form has no field id " + field)
     check('kForm = "https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml"'
           in report, "the link does not open the game problem form")
+    # (the copies of the logs leave the co-op room's lines out: the one predicate of the crash window, compat/longshot_coop_lines.h,
+    # asked of each line before it is redacted, masked or read for a fact)
+    copy = report[report.index("LogFacts copy_log("):]
+    copy = copy[:copy.index("\n}\n")]
+    check('#include "compat/longshot_coop_lines.h"' in report and "longshot_coop_line(line.data(), line.size())" in copy and
+          copy.index("longshot_coop_line(") < copy.index("masks.apply(") < copy.index("take_facts("),
+          "copy_log does not leave the co-op lines out before it masks a line or reads a fact from it")
 
 
 def main():
@@ -321,6 +330,7 @@ def main():
             check(unwanted not in report, "report.txt holds " + unwanted)
         logs = answer("longshot_log.txt")
         check("longshot v2.0.14" in logs and "CRASH: exception 0xc0000005" in logs, "the logs' section: " + logs)
+        check("co-op" not in logs, "a report with no co-op line talks of them: " + logs)
         check("picture.png" in answer("Screenshots or video"), "the picture is not named")
         link = report[report.index("https://git.magicbean.dev/MagicBeanDev/Longshot/issues/new?template=.forgejo/ISSUE_TEMPLATE/1-game-problem.yml"):].split()[0]
         for part in ("&field:version=v2.1.0-rc.3-39-gbdfe09c%20%28source%20763271ad%29", "&field:gpu=NVIDIA%20GeForce%20RTX%204090",
@@ -359,21 +369,29 @@ def main():
         big = tmp / "big.log"
         with open(big, "w", encoding="utf-8", newline="\n") as f:
             f.write("[hos host] longshot " + VERSION + "\n")
+            f.write("[hos host] coop: on, as Zelda-Nick; first MB\n")   # (the kept start: counted)
             filler = "[hos host] vk: status: " + "x" * 100 + " " + home + "/Games\n"
-            for _ in range(60000):
+            for _ in range(30000):
+                f.write(filler)
+            f.write("[hos host] coop: Friend-Two (member 3) joined; middle\n")   # (the middle the copy leaves out: not counted)
+            for _ in range(30000):
                 f.write(filler)
             f.write("[hos Main] map: DeathMountainTrail_Child (child)\n")
             for _ in range(60000):
                 f.write(filler)
+            f.write("[hos host] coop: Friend-One (member 2) left; the end\n")   # (the kept end: counted)
             f.write("[hos host] the last line\n")
         folders, out = run(exe, "big", game, str(big), home, user, windows)
         copy_path = game_path / folders[0] / "longshot_log.txt"
         copy = copy_path.read_text(encoding="utf-8")
         check(copy_path.stat().st_size <= (10 << 20) + 4096, "the long log's copy is %d bytes" % copy_path.stat().st_size)
-        check(copy.startswith("[hos host] longshot " + VERSION) and copy.endswith("[hos host] the last line\n") and
-              "of this log's middle left out here" in copy, "the long log's copy lost its start, its end or the note")
+        check(copy.startswith("[hos host] longshot " + VERSION) and "of this log's middle left out here" in copy and
+              copy.endswith("[hos host] the last line\ncoop: on; 2 log lines left out of this report (player names, room codes and addresses)\n"),
+              "the long log's copy lost its start, its end or the note: " + copy[-200:])
         report = (game_path / folders[0] / "report.txt").read_text(encoding="utf-8")
         check(section(report, "Where in the game").startswith("DeathMountainTrail_Child (child)"), "the middle's map")
+        check("Zelda-Nick" not in copy and "Friend-" not in copy, "the long log's copy has a co-op line")
+        check("2 in this run's log" in section(report, "longshot_log.txt"), "the long log's co-op lines: " + section(report, "longshot_log.txt"))
         check(home not in copy, "the long log's copy names the home folder")
 
         # 4b. more switches than a link takes: the link stays within 2000 characters and carries the options and how many
@@ -410,6 +428,50 @@ def main():
         check(copy == nul_text.replace(home, home_as).encode("utf-8"), "the copy of a log with NUL bytes differs: %r" % copy[-200:])
         report = (game_path / folders[0] / "report.txt").read_text(encoding="utf-8")
         check(section(report, "Where in the game").startswith("LostWoods_Child (child)"), "the map after a NUL is lost")
+
+        # 6b. a log with the co-op room's lines: none is in the copy; one note says how many went (a line's name could hold
+        # "] map: " and put the player somewhere else: it is never read); every other line is as it was, in its place
+        coop_in = ["[hos host] coop: on, as Zelda-Nick; the relay from HOS_COOP_SERVER", "[hos host] coop: Friend] map: Fake_Place (member 2) joined the room",
+                   "[hos coop] coop: room H7K\u2026 created (member 1)", "[hos host] coop: hosting: players on this network can try 192.168.1.5:24680",
+                   "[hos host] coop: hosting: players on the internet can try 203.0.113.9:45678",
+                   "[hos host] [warn] coop: sync: a room to accept; rules: keys pool, signed by key 0123456789abcdef",
+                   "coop[Zelda-Nick]: Friend-Two (member 3) left the room"]
+        others = ["[hos host] longshot " + VERSION, "[hos Main] map: KokiriForest_Child (child)", "[hos host] vk: cooperative matrix A: fine",
+                  "[hos host] mods: co-op digest: 3 mods, whole 89abcdef01234567", "[hos host] the last line"]
+        mixed = tmp / "coop.log"
+        mixed.write_text("\n".join([others[0], coop_in[0], others[1], *coop_in[1:4], others[2], *coop_in[4:6], others[3], coop_in[6],
+                                    others[4]]) + "\n", encoding="utf-8")
+        folders, out = run(exe, "plain", game, str(mixed), home, user, windows)
+        files = files_of(game_path / folders[0])
+        note = "coop: on; 7 log lines left out of this report (player names, room codes and addresses)"
+        check(files["longshot_log.txt"].splitlines() == others + [note], "the copy of a log with co-op lines: %r" % files["longshot_log.txt"])
+        for name, text in files.items():
+            for private in ("Zelda-Nick", "Friend-Two", "Fake_Place", "H7K", "192.168.1.5", "203.0.113.9", "0123456789abcdef", "24680", "45678"):
+                check(private not in text, "%s holds %s" % (name, private))
+        report = files["report.txt"]
+        check(hw.section(report, "Where in the game").startswith("KokiriForest_Child (child)"), "a co-op line moved the player: " +
+              hw.section(report, "Where in the game"))
+        check("7 in this run's log" in hw.section(report, "longshot_log.txt") and
+              "Each copy ends with one line that says how many." in hw.section(report, "longshot_log.txt"),
+              "report.txt does not say how many co-op lines went: " + hw.section(report, "longshot_log.txt"))
+
+        # 6c. the co-op lines are in the run before's log and not in this run's (the other half of the sentence in report.txt), and
+        # that log's last line has no newline: the note is a line of its own
+        coop_game = tmp / "coop-game" / "Longshot"
+        (coop_game / "logs").mkdir(parents=True)
+        (coop_game / "logs" / "longshot_log.txt").write_text(
+            "[hos host] longshot v2.0.14\ncoop: Friend-One (member 2) joined the room\n[hos host] coop: room H7K\u2026 created (member 1)\n"
+            "[hos host] last line, no newline", encoding="utf-8")
+        plain = tmp / "plain-run.log"
+        plain.write_text("[hos host] longshot " + VERSION + "\n[hos Main] map: HyruleField_Child (child)\n", encoding="utf-8")
+        folders, out = run(exe, "plain", str(coop_game) + os.sep, str(plain), home, user, windows)
+        files = files_of(coop_game / folders[0])
+        check(files["longshot_log.1.txt"] == "[hos host] longshot v2.0.14\n[hos host] last line, no newline\n"
+              "coop: on; 2 log lines left out of this report (player names, room codes and addresses)\n",
+              "the run before's copy: %r" % files["longshot_log.1.txt"])
+        check(files["longshot_log.txt"] == plain.read_text(encoding="utf-8"), "a log with no co-op line got a note: %r" % files["longshot_log.txt"])
+        check("0 in this run's log, 2 in the run before's" in hw.section(files["report.txt"], "longshot_log.txt"),
+              "report.txt does not count the run before's co-op lines: " + hw.section(files["report.txt"], "longshot_log.txt"))
 
         # 7. a report's folder that cannot be made (bug-reports is a file here): the system's reason, GetLastError's on Windows
         blocked = tmp / "blocked" / "Longshot"

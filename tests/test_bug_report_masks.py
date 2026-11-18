@@ -552,23 +552,26 @@ def report(exe, tmp):
     now_log, last_log = game_path / "logs" / "longshot_log.txt", game_path / "logs" / "longshot_log.1.txt"
     now_log.write_text(
         "[hos host] longshot v2.1.0\n"
-        "[hos coop] coop: on, as alice1; the relay from HOS_COOP_SERVER\n"
-        "[hos coop] coop: hosting on this PC, UDP port 24680; the room ends when this game leaves or closes\n"
-        "[hos coop] coop: hosting: players on this network can try 192.168.1.5:24680\n"
-        "[hos coop] coop: hosting: players on this network can try [fe80::1ff:fe23:4567:890a]:24680\n"
-        "[hos coop] coop: hosting: players on the internet can try 203.0.113.9:45678\n"
-        "[hos coop] coop: the relay is 203.0.113.9:24680\n"
+        "[hos net] on, as alice1; the relay from HOS_COOP_SERVER\n"
+        "[hos net] hosting on this PC, UDP port 24680; the room ends when this game leaves or closes\n"
+        "[hos net] hosting: players on this network can try 192.168.1.5:24680\n"
+        "[hos net] hosting: players on this network can try [fe80::1ff:fe23:4567:890a]:24680\n"
+        "[hos net] hosting: players on the internet can try 203.0.113.9:45678\n"
+        "[hos net] the relay is 203.0.113.9:24680\n"
         "[hos host] net: adapter aa:bb:cc:dd:ee:ff on mooki-desktop for alice1 at 192.168.1.5\n"
-        "[hos coop] coop: join H7K3WM-BCDFGH-234567-4477@relay.example.org:24680 password = hunter2\n"
+        "[hos net] join H7K3WM-BCDFGH-234567-4477@relay.example.org:24680 password = hunter2\n"
         "[hos Main] map: KokiriForest_Child (child)\n"
         "[hos host] FATAL: connect to 203.0.113.9:24680 failed for alice1\n"
         "[hos host] cheats: inventory probe: Item_Token_Gerudo=0 Item_Token_Gold=0 Item_DekuSeed=30\n"
-        "[hos coop] coop: api Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.Zm9vYmFy token=tk4f9z\n"
-        "[hos coop] coop: proxy Authorization: Basic dXNlcjpwYXNzd29yZA== retry\n", encoding="utf-8")
+        "[hos net] api Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.Zm9vYmFy token=tk4f9z\n"
+        "[hos net] proxy Authorization: Basic dXNlcjpwYXNzd29yZA== retry\n"
+        # (the co-op room's own lines are not copied at all, and the copy's last line says how many: below)
+        "[hos coop] coop: on, as alice1; the relay from HOS_COOP_SERVER\n"
+        "[hos coop] coop: hosting: players on the internet can try 203.0.113.9:45678\n", encoding="utf-8")
     last_log.write_text(
         "[hos host] longshot v2.0.14\n"
-        "[hos coop] coop: the relay is 198.51.100.7:24680\n"
-        "[hos coop] coop: hosting: players on this network can try 192.168.1.5:24680 and 192.168.1.9:24680\n"
+        "[hos net] the relay is 198.51.100.7:24680\n"
+        "[hos net] hosting: players on this network can try 192.168.1.5:24680 and 192.168.1.9:24680\n"
         "[hos host] net: peer 203.0.113.9:45678 mac AA-BB-CC-DD-EE-FF host mooki-desktop\n"
         "[hos Main] map: Market_Child (child)\n", encoding="utf-8")
     out = subprocess.run([str(exe), "report", game, str(now_log), home, user, pc, "1" if windows else "0"], capture_output=True, text=True, timeout=120)
@@ -584,13 +587,15 @@ def report(exe, tmp):
             check(hit is None, "%s still holds %s: %s" % (name, pattern, hit))
     now, last = files["longshot_log.txt"].splitlines(), files["longshot_log.1.txt"].splitlines()
     # (the same address is the same word in both logs; the words are numbered from the first log read: this run's)
-    check("coop: hosting: players on this network can try <lan-1>:24680" in now[3] and "[<lan-2>]:24680" in now[4], "lan words in this run's log: %s" % now[3:5])
+    check("hosting: players on this network can try <lan-1>:24680" in now[3] and "[<lan-2>]:24680" in now[4], "lan words in this run's log: %s" % now[3:5])
     check("players on the internet can try <public-1>:45678" in now[5] and "the relay is <public-1>:24680" in now[6], "the public word: %s" % now[5:7])
     check("adapter <mac> on <pc> for <user> at <lan-1>" in now[7], "the adapter line: " + now[7])
     check("join (invite code removed) password = (removed)" in now[8], "the join line: " + now[8])
     check("cheats: inventory probe: Item_Token_Gerudo=0 Item_Token_Gold=0 Item_DekuSeed=30" in now[11], "the item counts were taken out: " + now[11])
-    check("coop: api Authorization: Bearer (removed) token=(removed)" in now[12], "the bearer and the token are not removed: " + now[12])
-    check("coop: proxy Authorization: Basic (removed) retry" in now[13], "the basic credential is not removed: " + now[13])
+    check("api Authorization: Bearer (removed) token=(removed)" in now[12], "the bearer and the token are not removed: " + now[12])
+    check("proxy Authorization: Basic (removed) retry" in now[13], "the basic credential is not removed: " + now[13])
+    check(len(now) == 15 and now[14] == "coop: on; 2 log lines left out of this report (player names, room codes and addresses)" and
+          not any("coop:" in l for l in now[:14] + last), "the co-op lines are in the copy, or the note is not its last line: %s" % now[13:])
     check("the relay is <public-2>:24680" in last[1], "a second public address is the second word: " + last[1])
     check("try <lan-1>:24680 and <lan-3>:24680" in last[2], "the same lan address, and another: " + last[2])
     check("peer <public-1>:45678 mac <mac> host <pc>" in last[3], "the other log's peer is the same public word: " + last[3])
@@ -608,7 +613,7 @@ def report(exe, tmp):
 
     # 20 MB of address-dense log: copied in time, every address a word
     big = tmp / "big.log"
-    line = "[hos coop] coop: the relay is 203.0.113.9:24680 from 192.168.1.5 and fe80::1 for alice1 on mooki-desktop aa:bb:cc:dd:ee:ff pad pad pad pad pad\n"
+    line = "[hos net] the relay is 203.0.113.9:24680 from 192.168.1.5 and fe80::1 for alice1 on mooki-desktop aa:bb:cc:dd:ee:ff pad pad pad pad pad\n"
     with open(big, "w", encoding="utf-8", newline="\n") as f:
         for i in range(10 * 1024 * 1024 * 2 // len(line)):
             f.write(line)

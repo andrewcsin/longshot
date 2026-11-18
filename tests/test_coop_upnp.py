@@ -998,7 +998,8 @@ class PortmapUpnpTests(unittest.TestCase):
         self.assertIn("coop: hosting: PCP and NAT-PMP are not available; trying UPnP on the same gateway", logs)
         self.assertEqual(logs.count("coop: hosting: UPnP UDP mapping, lease 600 seconds; renewed while hosting"), 2)
         self.assertIn("coop: hosting: UDP mapping removal confirmed by the gateway", logs)
-        self.assertIn("players on the internet can try 8.8.4.4:24680", logs)   # (the maker's own status line is logged, as PCP's is)
+        self.assertNotIn("8.8.4.4", logs)   # (the maker's status row says the address; the log says only that one was granted)
+        self.assertEqual(logs.count("coop: hosting: a public address was granted; the Co-op tab shows it (HOS_COOP_TRACE=1 logs it)"), 1, logs)
 
     def test_the_finish_of_the_relay_thread_asks_the_removal_and_waits_for_it(self):
         g, igd, f = self.pair()

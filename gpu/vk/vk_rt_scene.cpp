@@ -88,6 +88,8 @@
 #include "vk_rt_casters.h"   // (ours, not #727's)
 #include "rt_kept_swap.h"     // (ours, not #727's: a remembered copy a level of detail has replaced)
 #include "rt_kept_gone.h"     // (ours, not #727's: a remembered copy the game has replaced)
+#include "rt_cloth_keep.h"    // (ours, not #727's: the swaying cloth's entries, their keys, their mesh slots)
+#include "rt_cut_rules.h"     // (ours, not #727's: hulls and the cascades' cards)
 #include "vk_rt_cloth.h"     // (ours, not #727's: RX_VK_RT_CLOTH_PROBE, and the swaying cloth's capture)
 #include "vk_rt_glass.h"   // (ours, not #727's: window glass that lets rays through)
 #include "vk_gprof.h"
@@ -392,6 +394,7 @@ struct MeshEntry {
     bool cascade = false;            // (a draw of one of the sun's cascades: a caster as the sun sees it)
     bool xfb = false;                // (captured by transform feedback: scene_xfb_end)
     bool pooled = false;             // (a mesh draw of the static shadow map: its triangles in the area's pool, capture_static_mesh)
+    uint64_t cloth_used = 0, cloth_shape = 0;   // (ours, not #727's: the frame a swaying draw was last captured, and the shape of the index stream that wrote it)
     bool cut_failed = false;   // (ours, not #727's: a cascade's mesh draw whose program cuts out and whose cut was not baked: a blocker, cascut=0|1)
     bool has_note = false, cloth_cascade = false;   // (ours, not #727's: a swaying cloth draw taken by transform feedback: the note its rest shape would have had, kept to place the captured bottom level by the same place())
     Note note;
@@ -538,7 +541,7 @@ struct State {
     uint64_t st_upgrade_already = 0;   // (ours, not #727's: lit cut-out draws whose geometry's notes were cut-outs already)
     uint64_t st_pane = 0, st_pane_had = 0, st_pane_late = 0, st_upgraded = 0, st_upgrade_misses = 0, tot_pane = 0, tot_pane_had = 0, tot_pane_late = 0, tot_upgraded = 0;
     std::unordered_set<uint64_t> cut_objects;           // (ours, not #727's: the object blocks of lit cut-out draws, kept across frames: a hull of a cut-out object shares one)
-    std::unordered_set<uint64_t> hull_told;
+    std::unordered_set<uint64_t> hull_told, cascade_told;
     uint64_t st_hull = 0, tot_hull = 0, st_cas_cut = 0, tot_cas_cut = 0;   // (ours, not #727's: hulls left out; cascade mesh draws made blockers)
     uint64_t st_near_spared = 0, tot_near_spared = 0;   // (ours, not #727's: remembered casters within RX_VK_RT_KEEP_NEAR a memory rule would have taken, kept)
     uint64_t st_budget_orphans = 0, st_budget_referred = 0, tot_budget_referred = 0;   // (ours, not #727's: bottom levels freed for the budget: nothing refers to them / a kept copy or a draw does)
@@ -679,7 +682,7 @@ struct State {
     struct XfbPending {
         bool on = false, begun = false;
         uint64_t pk = 0, at = 0;   // (its draw's key; where its capture is in the buffer)
-        uint64_t prog = 0;         // (ours, not #727's: a swaying draw's program; its pk then holds its place too, so the same banner has the same entry whatever the draws' order)
+        uint64_t prog = 0, shape = 0;   // (ours, not #727's: a swaying draw's program, and the shape of its index stream; its pk then holds its place too, so the same banner has the same entry whatever the draws' order)
         uint32_t corners = 0;
         float vp[16]{};            // (its pass's view-projection, row major)
         bool ccw = false;
@@ -706,7 +709,8 @@ struct State {
     VmaAllocation mesh_counts_memory = nullptr;
     uint32_t* mesh_counts_map = nullptr;
     uint64_t mesh_counts_address = 0;
-    uint32_t mesh_slots = 0;
+    cloth_keep::SlotPool mesh_pool;   // (ours, not #727's: the mesh slots, given back when a swaying draw's entry expires or is given up for room)
+    uint64_t st_noslot = 0, st_cloth_expired = 0, st_cloth_evicted = 0, st_cloth_swapped = 0, tot_noslot = 0, tot_cloth_evicted = 0, tot_cloth_expired = 0, tot_cloth_swapped = 0;
     VkPipeline mesh = VK_NULL_HANDLE;
     VkPipelineLayout mesh_layout = VK_NULL_HANDLE;
     bool mesh_tried = false;
@@ -1962,6 +1966,11 @@ bool make_materials(State& S, VkCommandBuffer cmd) {
 
 // ---- the mesh draws ------------------------------------------------------------------------------------------------------
 constexpr uint32_t kMeshSlots = 1024, kMeshSlotWords = 128;   // (a draw's count, then its first triangle's records)
+/// (ours, not #727's) A mesh slot: from the pool, which takes back those of the entries given up (cloth_keep::SlotPool); 0 none
+uint32_t take_mesh_slot(State& S) {
+    S.mesh_pool.capacity = kMeshSlots;
+    return S.mesh_pool.take();
+}
 bool make_mesh(State& S) {
     if (S.mesh_tried) return S.mesh != VK_NULL_HANDLE;
     S.mesh_tried = true;
@@ -2168,8 +2177,8 @@ void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     MeshEntry& e = S.meshes[key];
     if (e.pooled) return;   // (taken already)
     if (!e.slot) {
-        if (S.mesh_slots + 1 >= kMeshSlots) return;
-        e.slot = ++S.mesh_slots;
+        e.slot = take_mesh_slot(S);
+        if (!e.slot) { S.st_noslot++, S.tot_noslot++; return; }
     }
     const uint64_t frame = texture_frame_no();
     e.cascade = true, e.pooled = true, e.captured = frame, e.ccw = S.mesh_ccw, e.program = p.key, e.cap = 0;
@@ -2226,11 +2235,14 @@ void capture_static_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     S.static_mesh_done++;
 }
 
-/// (ours, not #727's) cascut=0|1, RX_VK_RT_CASCADE_CUT (default on): a cascade's mesh draw (the game's own cards for the sun) whose program cuts out and whose cut was not baked is solid to a ray: a blocker instead of a caster, which the sun's rays from near the camera do not take (the camera's own model of the tree is there); far ones still shadow
-bool cascut_blocks(const MeshEntry& e) {
-    static const bool env = env_int("RX_VK_RT_CASCADE_CUT", 1) != 0;
+/// (ours, not #727's) cascut=0|1, RX_VK_RT_CASCADE_CUT (default OFF; the candidate lines say what each cascade mesh draw is): a cascade's mesh draw (the game's own cards for the sun) whose program cuts out and whose cut was not baked is solid to a ray: a blocker instead of a caster, which the sun's rays from near the camera do not take (the camera's own model of the tree is there); far ones still shadow
+bool cascut_on() {
+    static const bool env = env_int("RX_VK_RT_CASCADE_CUT", 0) != 0;
     const int word = casters::cascut_word();
-    if (!e.cut_failed || !(word >= 0 ? word != 0 : env)) return false;
+    return word >= 0 ? word != 0 : env;
+}
+bool cascut_blocks(const MeshEntry& e) {
+    if (!e.cut_failed || !cascut_on()) return false;
     st().st_cas_cut++, st().tot_cas_cut++;
     return true;
 }
@@ -2279,8 +2291,8 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     MeshEntry& e = S.meshes[mix(pk, S.mesh_nth[pk]++)];
     e.cascade = S.mesh_cascade;
     if (!e.slot) {
-        if (S.mesh_slots + 1 >= kMeshSlots) return;
-        e.slot = ++S.mesh_slots;
+        e.slot = take_mesh_slot(S);
+        if (!e.slot) { S.st_noslot++, S.tot_noslot++; return; }
     }
     // (a draw's bottom level is built again every few frames only, each draw in its own frame of them: built every frame
     // Kokiri's 24 draws (116k triangles) cost 2.2 ms of GPU a frame, the scene part's largest cost by far, and the grass a
@@ -2352,6 +2364,11 @@ void capture_mesh(State& S, VkCommandBuffer cmd, const Program& p) {
     const bool shape = !alpha && S.mesh_shape && S.mesh_uv && (make_omm(S) || scene_alpha()) && (S.omm_shape || scene_alpha());
     const bool cards = alpha != VK_NULL_HANDLE || shape;
     e.cut_failed = !cards && e.cascade && program_cuts(p);   // (ours, not #727's: cascut)
+    if (e.cascade) {   // (each cascade mesh draw's program told once: cards or solid, whether its program cuts out, what the rule says)
+        const cut_rules::Cascade cv = cut_rules::cascade_verdict(true, cards, program_cuts(p), cascut_on());
+        if (S.cascade_told.size() < 24 && S.cascade_told.insert(p.key).second)
+            logf("vk: rt scene: a cascade's mesh draw, program %016llx, %u triangles: cards %d, its program cuts out %d, why not baked: %d; verdict: %s", static_cast<unsigned long long>(p.key), e.cap / 3, cards ? 1 : 0, program_cuts(p) ? 1 : 0, static_cast<int>(e.alpha_why), cut_rules::cascade_name(cv));
+    }
     if (want > e.cap || want * 2 < e.cap || cards != e.cards) {
         drop_blas(S, e.b);
         drop_micromap(S, e);
@@ -3074,18 +3091,18 @@ hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why = nullptr);   
 /// (ours, not #727's) A draw whose vertex stage moves the position by a sine of a uniform-fed value (the swaying banners, bunting and ropes: vk_rt_cloth.h finds them in the SPIR-V) is taken by transform feedback as the
 /// particles are, each frame, so that its bottom level follows the game's own vertex stage; the view-projection is the vertex stage's own camera block's, as the mesh draws' (view: words 0 to 11, projection: 28 to 43 of
 /// uniform block 0). It needs the capturing vertex stage made (scene_xfb_module): until then, and when the frame's budget is spent or the draw is far, the draw is left to the static note (its rest shape). True: taken
-/// (ours, not #727's) hulls=0|1, RX_VK_RT_HULLS (default on)
+/// (ours, not #727's) hulls=0|1, RX_VK_RT_HULLS (default OFF: whether its facts match the game's draws is what the candidate lines tell)
 bool hull_rule() {
-    static const bool env = env_int("RX_VK_RT_HULLS", 1) != 0;
+    static const bool env = env_int("RX_VK_RT_HULLS", 0) != 0;
     const int word = casters::hulls_word();
     return word >= 0 ? word != 0 : env;
 }
 
 /// (ours, not #727's) A swaying draw's place: its program and its world translation to 1/8 m. The same banner has the same key whatever the order of the frame's draws, so its last capture is found again when it comes back, and a rest-shape copy is known to have a capture
 uint64_t cloth_cell(uint64_t program, const Geo& g, const float* m) {
-    uint64_t h = mix(mix(program, GeoHash{}(g)), 0xc10741ull);   // (the geometry too: the pieces of a tent or a banner stand in one world chunk's matrix, one place for all of them, and told apart by their order in the frame they changed hands as the camera turned)
-    for (const int i : {3, 7, 11}) h = mix(h, static_cast<uint64_t>(static_cast<int64_t>(std::floor(m[i] * 8.0f))));
-    return h;
+    static const bool env = env_int("RX_VK_RT_CLOTH_KEY", 0) != 0;
+    const int word = casters::clothkey_word();
+    return cloth_keep::place_of(program, cloth_keep::shape_of(g.ibuf, g.count, g.base_vertex, g.itype), m, word >= 0 ? word != 0 : env);   // (clothkey=1: the index stream's shape too; 0, the default: the place and the pass alone, as when the tent stood while drawn)
 }
 
 bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame, bool cascade, const Note& n) {
@@ -3127,8 +3144,8 @@ bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArg
     if (S.cam.valid)
         for (int i = 0; i < 3; i++) dist2 += (m[i * 4 + 3] - S.cam.eye[i]) * (m[i * 4 + 3] - S.cam.eye[i]);
     if (cloth::admit(frame, std::sqrt(dist2), static_cast<uint32_t>(d.count) / 3) != 0) return false;
-    const uint64_t pk = mix(cloth_cell(p.key, n.g, m), cascade ? 0xfeedbacc1ull : 0xfeedbacc2ull);   // (the place and the pass: the key of its entry)
-    x.on = true, x.pk = pk, x.prog = p.key, x.corners = static_cast<uint32_t>(d.count) / 3 * 3, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
+    const uint64_t pk = cloth_keep::mix(cloth_cell(p.key, n.g, m), cascade ? 0xfeedbacc1ull : 0xfeedbacc2ull);   // (the place and the pass: the key of its entry)
+    x.on = true, x.pk = pk, x.prog = p.key, x.shape = cloth_keep::shape_of(n.g.ibuf, n.g.count, n.g.base_vertex, n.g.itype), x.corners = static_cast<uint32_t>(d.count) / 3 * 3, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
     x.cloth = true, x.cloth_cascade = cascade, x.note = n;
     xfb_pending = x;
     xfb_wanted = true;
@@ -3450,7 +3467,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     const bool blended = scene && (s.color.blend_en & 1) != 0;
     // (ours, not #727's: glassintake=0|1, RX_VK_RT_GLASS_INTAKE (default on): a window program's lit draw (a flat pane whose colour depends on the view, the glass of the Temple of Time's windows) writes no depth and is blended or not: it was a draw for its material only, and the glass was an
     // instance only where its depth pre-pass draw was taken. Now the lit draw is an ordinary camera instance when the pre-pass has none of that geometry this frame, carried to the next frame when the top level is already built, and keeps the camera's class)
-    static const bool pane_env = env_int("RX_VK_RT_GLASS_INTAKE", 1) != 0;
+    static const bool pane_env = env_int("RX_VK_RT_GLASS_INTAKE", 0) != 0;
     const int pane_word = casters::glassintake_word();
     const bool pane = scene && !cascade && s.ds.dt && !s.ds.dw && (pane_word >= 0 ? pane_word != 0 : pane_env) && glass::is_window(p.key);
     const bool late = built && !cascade && ((s.ds.dw && !blended) || pane);
@@ -3697,7 +3714,7 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
         if (cutout && n.object && S.cut_objects.size() < 200000) S.cut_objects.insert(n.object);
     }
     if (lit && cutout && !cascade && skinned(s) < 0) {   // (ours, not #727's: preupgrade=0|1, RX_VK_RT_PRE_UPGRADE (default on): a lit draw that cuts out gives its cut to the notes of its geometry the pre-pass made as solid (its program has no texture: 2da3572d6933bfd1 draws a constant)
-        static const bool upgrade_env = env_int("RX_VK_RT_PRE_UPGRADE", 1) != 0;
+        static const bool upgrade_env = env_int("RX_VK_RT_PRE_UPGRADE", 0) != 0;
         const int upgrade_word = casters::preupgrade_word();
         if (upgrade_word >= 0 ? upgrade_word != 0 : upgrade_env) {
             const auto at_gh = S.note_head.find(GeoHash{}(n.g));
@@ -4115,11 +4132,20 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             at = own + carried + static_work[static_i++];
         }
         const Note& n = at < own ? S.notes[at] : at < own + carried ? S.carried[at - own] : S.statics[at - own - carried];
-        if (at < own && n.plain && n.mask == kOpaque && !n.skinned && !n.terrain && n.object && hull_rule() && S.cut_objects.count(n.object) && S.geo_material.find(GeoHash{}(n.g)) == S.geo_material.end()) {   // (ours, not #727's: a hull of a cut-out object: hulls=0|1)
-            S.st_hull++, S.tot_hull++;
-            if (S.hull_told.size() < 24 && S.hull_told.insert(GeoHash{}(n.g)).second)
-                logf("vk: rt scene: a plain pre-pass draw with no lit draw of its geometry, sharing its object block %#llx with a lit cut-out draw, is left out of the rays: geometry %016llx, %d triangles, program %016llx (hulls=0 keeps it)", static_cast<unsigned long long>(n.object), static_cast<unsigned long long>(GeoHash{}(n.g)), n.g.count / 3, static_cast<unsigned long long>(n.program));
-            continue;
+        if (at < own && n.plain && n.mask == kOpaque && !n.skinned && !n.terrain) {   // (ours, not #727's: a plain pre-pass draw: a hull of a cut-out object? hulls=0|1 (OFF by default); every candidate geometry is told once with the verdict and why)
+            cut_rules::HullFacts hf;
+            hf.plain = hf.opaque = true, hf.has_object = n.object != 0, hf.object_has_cutout = n.object && S.cut_objects.count(n.object);
+            const auto gm = S.geo_material.find(GeoHash{}(n.g));
+            hf.has_lit_slot = gm != S.geo_material.end() && gm->second.slot != 0;   // (the entry itself exists for every draw into the scene's colour, the pre-pass's too: the slot says a textured lit draw gave it a material)
+            const cut_rules::Hull verdict = cut_rules::hull_verdict(hf);
+            const bool take = verdict == cut_rules::Hull::kHull && hull_rule();
+            if (verdict != cut_rules::Hull::kHasLitSlot && S.hull_told.size() < 24 && S.hull_told.insert(GeoHash{}(n.g)).second)
+                logf("vk: rt scene: a plain pre-pass draw with no textured lit draw of its geometry (candidate hull): geometry %016llx, %d triangles, program %016llx, object block %#llx: %s%s", static_cast<unsigned long long>(GeoHash{}(n.g)), n.g.count / 3, static_cast<unsigned long long>(n.program),
+                     static_cast<unsigned long long>(n.object), cut_rules::hull_name(verdict), verdict == cut_rules::Hull::kHull && !take ? " (found, left in: hulls=0)" : "");
+            if (take) {
+                S.st_hull++, S.tot_hull++;
+                continue;
+            }
         }
         if (at >= own && !S.cloth_keys.empty() && n.program && S.cloth_keys.count(n.program) && (at < own + carried || cloth_captured.count(cloth_cell(n.program, n.g, n.m)))) {   // (ours, not #727's: a copy of the swaying cloth kept from before the capture took it: carried, a static shadow map caster)
             if (at >= own + carried && n.inst) T.release(n.inst - 1), S.statics[at - own - carried].inst = 0;
@@ -5403,11 +5429,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
             const cost::Span cost_keep(S.cost.cloth_keep, cost_on);
             std::unordered_set<uint64_t> issued;
             for (size_t mi = 0; mi < frame_draws; mi++) issued.insert(S.mesh_draws[mi].key);
-            for (const uint64_t key : S.cloth_mesh_keys) {
-                const auto found = S.meshes.find(key);
-                if (found == S.meshes.end()) continue;
-                MeshEntry& e = found->second;
-                if (!e.has_note || !e.b.as || !e.b.built || issued.count(key) || frame - e.b.used > cloth_keep_frames()) continue;
+            std::vector<cloth_keep::Rec> recs;
+            for (const uint64_t key : S.cloth_mesh_keys)
+                if (const auto found = S.meshes.find(key); found != S.meshes.end() && found->second.has_note)
+                    recs.push_back({key, found->second.slot, found->second.cloth_used, found->second.cloth_shape, found->second.b.as != VK_NULL_HANDLE && found->second.b.built != 0});
+            std::vector<uint64_t> standing;
+            cloth_keep::select_kept(recs, issued, frame, cloth_keep_frames(), standing);
+            for (const uint64_t key : standing) {
+                MeshEntry& e = S.meshes[key];
                 static const float world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
                 hit::Why why;
                 const hit::Region bits = cut_bits(e.note, frame, &why);
@@ -5703,6 +5732,18 @@ bool scene_xfb_begin(VkCommandBuffer cmd) {
     return true;
 }
 
+/// (ours, not #727's) A swaying draw's entry given up: its bottom level, its micromap, its slot back to the pool, its key out of the list
+void erase_cloth_entry(State& S, uint64_t key) {
+    const auto it = S.meshes.find(key);
+    if (it != S.meshes.end()) {
+        drop_blas(S, it->second.b);
+        drop_micromap(S, it->second);
+        S.mesh_pool.give(it->second.slot);
+        S.meshes.erase(it);
+    }
+    S.cloth_mesh_keys.erase(key);
+}
+
 void scene_xfb_end(VkCommandBuffer cmd) {
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (the captured draw, a packet, reaches cmd before the capture ends)
     xfb_end(cmd, 0, 0, nullptr, nullptr);
@@ -5711,12 +5752,29 @@ void scene_xfb_end(VkCommandBuffer cmd) {
     const State::XfbPending x = xfb_pending;
     xfb_pending = {};
     if (!x.on || !x.begun) return;
+    const uint64_t frame_now = texture_frame_no();
     MeshEntry& e = M.meshes[mix(x.pk, M.mesh_nth[x.pk]++)];
+    if (x.cloth) {   // (ours, not #727's: the entry is captured now; a different shape under the key it had is counted: the order of the draws moved the pieces)
+        if (e.has_note && e.cloth_shape && e.cloth_shape != x.shape) M.st_cloth_swapped++, M.tot_cloth_swapped++;
+        e.cloth_used = frame_now, e.cloth_shape = x.shape;
+    }
     e.cascade = x.cloth ? x.cloth_cascade : !x.leaf, e.ccw = x.ccw, e.program = x.pk, e.xfb = true, e.leaf = x.leaf, e.leaf_cut = x.leaf_cut;
     if (x.cloth) e.has_note = true, e.cloth_cascade = x.cloth_cascade, e.note = x.note, M.cloth_mesh_keys.insert(mix(x.pk, M.mesh_nth[x.pk] - 1));   // (ours, not #727's: the swaying cloth: placed by place() with its rest shape's note; its key kept for the keeping and the places' lists)
     if (!e.slot) {
-        if (M.mesh_slots + 1 >= kMeshSlots) return;
-        e.slot = ++M.mesh_slots;
+        e.slot = take_mesh_slot(M);
+        if (!e.slot && x.cloth) {   // (ours, not #727's: no slot left: the swaying draw captured longest ago gives its up (not one of this frame's, nor of the last few: their counts are being read)
+            std::vector<cloth_keep::Rec> recs;
+            for (const uint64_t k : M.cloth_mesh_keys)
+                if (const auto f = M.meshes.find(k); f != M.meshes.end() && f->second.slot && f->second.cloth_used + 8 < frame_now)
+                    recs.push_back({k, f->second.slot, f->second.cloth_used, f->second.cloth_shape, f->second.b.as != VK_NULL_HANDLE});
+            uint64_t victim = 0;
+            if (cloth_keep::victim(recs, frame_now, cloth_keep_frames(), &victim)) {
+                erase_cloth_entry(M, victim);
+                M.st_cloth_evicted++, M.tot_cloth_evicted++;
+                e.slot = take_mesh_slot(M);
+            }
+        }
+        if (!e.slot) { M.st_noslot++, M.tot_noslot++; return; }
     }
     // (the corners it is sized for: the draw's own count, by steps, so a few particles more or less keep the bottom level's room)
     const uint32_t want = (x.corners + 3 * 256 - 1) / (3 * 256) * (3 * 256);
@@ -5915,9 +5973,16 @@ void scene_present() {
                 ++it;
             }
         }
-        for (auto it = S.meshes.begin(); it != S.meshes.end();) {
-            if (now - it->second.b.used > (it->second.has_note && cloth_keep_frames() ? cloth_keep_frames() : 120) && it->second.b.as) drop_blas(S, it->second.b), drop_micromap(S, it->second);
-            ++it;
+        {
+            std::vector<uint64_t> expired;   // (ours, not #727's: a swaying draw's entry not captured for the keeping's time is given up whole, its slot back)
+            for (auto it = S.meshes.begin(); it != S.meshes.end(); ++it) {
+                if (it->second.has_note && cloth_keep_frames()) {
+                    if (now - it->second.cloth_used > cloth_keep_frames()) expired.push_back(it->first);
+                } else if (now - it->second.b.used > 120 && it->second.b.as) {
+                    drop_blas(S, it->second.b), drop_micromap(S, it->second);
+                }
+            }
+            for (const uint64_t k : expired) erase_cloth_entry(S, k), S.st_cloth_expired++, S.tot_cloth_expired++;
         }
         S.blas_budget = budget;
         warp_free_pass(S, now);   // (ours, not #727's: 3 frames after a camera jump)

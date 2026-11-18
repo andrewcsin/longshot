@@ -59,6 +59,7 @@ def main():
                 sources.add(dep.relative_to(source).as_posix())
         sources.update(p.relative_to(source).as_posix()
                        for p in (source / 'third_party/fonts/libertinus').iterdir() if p.is_file())
+        sources.add('assets/longshot.png')   # the banner's logo, loaded by the fixture
         tracked = set(run(['git', '-C', str(source), 'ls-files', '-z'], capture_output=True).stdout.split('\0'))
         if sources - tracked:
             parser.error('capture inputs must be tracked source files: ' + ', '.join(sorted(sources - tracked)))
@@ -73,7 +74,8 @@ def main():
         env = {k: v for k, v in os.environ.items() if not k.startswith(('HOS_', 'RX_', 'LONGSHOT_'))}
         env['HOS_DISPLAY_MODES'] = '1280x720'
         for view in dict.fromkeys(args.views):
-            run([str(exe), str(source / 'third_party/fonts/libertinus'), view, str(output / f'settings-{view}.png')], cwd=tmp, env=env)
+            run([str(exe), str(source / 'third_party/fonts/libertinus'), str(source / 'assets/longshot.png'), view,
+                 str(output / f'settings-{view}.png')], cwd=tmp, env=env)
     metadata = {'source_revision': revision, 'source_version': describe, 'source_files': hashes,
                 'fixture_files': {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest()
                                   for p in ['scripts/screenshots/menu.cpp', 'scripts/screenshots/capture_menu.py']},

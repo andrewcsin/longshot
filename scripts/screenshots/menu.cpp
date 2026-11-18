@@ -3,6 +3,7 @@
 #include "gpu/vk/vk_menu.cpp"
 #include <SDL.h>
 #include <png.h>
+#include <imgui_internal.h>
 #include <stdexcept>
 
 // Any accidental attempt to resolve a game directory fails closed.
@@ -42,6 +43,16 @@ FgMaker framegen_maker() { return static_cast<FgMaker>(0); }
 namespace bug_report {
 State state() { return kIdle; }
 std::string shown() { return {}; }
+}
+}
+
+// The banner's logo, as vk_imgui.cpp makes it for the renderer: assets/longshot.png's straight RGBA pixels in a colour texture
+// (null until main() loads it). render() below uploads it to SDL like the font atlas.
+namespace mkwvk::ui {
+static ImTextureData* banner_logo = nullptr;
+ImTextureData* logo(float* aspect) {
+    *aspect = banner_logo ? float(banner_logo->Width) / banner_logo->Height : 1.f;
+    return banner_logo;
 }
 }
 
@@ -92,9 +103,9 @@ static void render(SDL_Renderer* renderer, ImDrawData* data) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 4) { fprintf(stderr, "usage: menu-capture FONT_DIRECTORY graphics|graphics-screen|audio|controls OUTPUT.png\n"); return 2; }
+    if (argc != 5) { fprintf(stderr, "usage: menu-capture FONT_DIRECTORY LOGO.png graphics|graphics-screen|audio|controls OUTPUT.png\n"); return 2; }
     try {
-        const std::string tab = argv[2];
+        const std::string tab = argv[3];
         if (tab != "graphics" && tab != "graphics-screen" && tab != "audio" && tab != "controls") throw std::runtime_error("unsupported view");
         constexpr int width = 1280, height = 720;
         check(SDL_Init(0) == 0, "SDL initialization");
@@ -116,6 +127,21 @@ int main(int argc, char** argv) {
             return f;
         };
         mkwvk::ui::Fonts fonts{font("LibertinusSans-Regular.ttf"), font("LibertinusSans-Bold.ttf"), font("LibertinusSerif-Semibold.ttf")};
+        {   // The banner's logo: the repository's own picture, decoded to straight RGBA bytes, as the renderer's header holds it.
+            png_image logo{};
+            logo.version = PNG_IMAGE_VERSION;
+            if (!png_image_begin_read_from_file(&logo, argv[2])) throw std::runtime_error(logo.message);
+            logo.format = PNG_FORMAT_RGBA;
+            auto* texture = IM_NEW(ImTextureData)();
+            texture->Create(ImTextureFormat_RGBA32, int(logo.width), int(logo.height));
+            if (!png_image_finish_read(&logo, nullptr, texture->GetPixels(), 0, nullptr)) {
+                IM_DELETE(texture);
+                throw std::runtime_error(logo.message);
+            }
+            texture->UseColors = true;
+            ImGui::RegisterUserTexture(texture);
+            mkwvk::ui::banner_logo = texture;
+        }
         mkwvk::opts.menu_lang = 1; // English; do not read language.txt or environment-selected game language.
         mkwvk::cur_tab = tab == "audio" ? mkwvk::TAB_AUDIO : tab == "controls" ? mkwvk::TAB_CONTROLS : mkwvk::TAB_GRAPHICS;
         mkwvk::opts.ultrawide = 0; // Explicit 16:9, independent of any real monitor.
@@ -160,11 +186,13 @@ int main(int argc, char** argv) {
         check(SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_RGBA32, rgba.data(), width * 4) == 0, "capture pixels");
         png_image png{};
         png.version = PNG_IMAGE_VERSION; png.width = width; png.height = height; png.format = PNG_FORMAT_RGBA;
-        if (!png_image_write_to_file(&png, argv[3], 0, rgba.data(), width * 4, nullptr)) throw std::runtime_error(png.message);
+        if (!png_image_write_to_file(&png, argv[4], 0, rgba.data(), width * 4, nullptr)) throw std::runtime_error(png.message);
         for (auto* t : ImGui::GetPlatformIO().Textures) {
             if (t->GetTexID() != ImTextureID_Invalid) SDL_DestroyTexture(reinterpret_cast<SDL_Texture*>(t->GetTexID()));
             t->SetTexID(ImTextureID_Invalid); t->SetStatus(ImTextureStatus_Destroyed);
         }
+        ImGui::UnregisterUserTexture(mkwvk::ui::banner_logo);
+        IM_DELETE(mkwvk::ui::banner_logo);
         ImGui::DestroyContext(); SDL_DestroyRenderer(renderer); SDL_FreeSurface(surface); SDL_Quit();
         return 0;
     } catch (const std::exception& e) { fprintf(stderr, "%s\n", e.what()); return 1; }

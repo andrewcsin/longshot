@@ -110,7 +110,8 @@ int hos_oot_title_opened(void) { return title_opened; }
 /* (host/oot_autoload.c is linked for hos_oot_newest_save: its other needs) */
 int64_t hos_now_ns(void) { return 0; }
 int rx_option(int id, int otherwise) { (void)id; return otherwise; }
-int hos_oot_player_seen(void) { return 0; }
+static int player;
+int hos_oot_player_seen(void) { return player; }
 void hos_hid_tap(const char *presses) { (void)presses; }
 
 static int failures;
@@ -147,12 +148,28 @@ int main(int argc, char **argv) {
     uint8_t *d = load(path, &n), *before = malloc(n);
     memcpy(before, d, n);
     CHECK(u32(d, true_at) == 2);
-    CHECK(hos_oot_title_graph_patch(d, n, why, sizeof why) == 1);
+    uint32_t was = 99;
+    CHECK(hos_oot_title_graph_patch(d, n, why, sizeof why, &was) == 1 && was == 2);
     CHECK(u32(d, true_at) == 5);
     size_t changed = 0;
     for (size_t i = 0; i < n; i++) changed += d[i] != before[i];
     CHECK(changed == 1);   /* (2 -> 5: one byte of the little-endian u32) */
-    CHECK(hos_oot_title_graph_patch(d, n, why, sizeof why) == 1 && strstr(why, "already"));
+    CHECK(hos_oot_title_graph_patch(d, n, why, sizeof why, NULL) == 1 && strstr(why, "already"));
+
+    /* undone: the bytes as they were; only on that graph with the change in it, and back to a Sequential */
+    {
+        uint8_t *u = malloc(n);
+        memcpy(u, d, n);
+        CHECK(!hos_oot_title_graph_unpatch(u, n, 4) && !memcmp(u, d, n));   /* (node 4 is no Sequential) */
+        CHECK(!hos_oot_title_graph_unpatch(u, n, 5) && !memcmp(u, d, n));   /* (the load's own node) */
+        CHECK(!hos_oot_title_graph_unpatch(u, n / 2, 2) && !memcmp(u, d, n));   /* (cut short) */
+        CHECK(hos_oot_title_graph_unpatch(u, n, 2) == 1 && !memcmp(u, before, n));
+        CHECK(!hos_oot_title_graph_unpatch(u, n, 2) && !memcmp(u, before, n));   /* (not changed: left alone) */
+        u[0] = 'X';
+        memcpy(u + 1, d + 1, n - 1);
+        CHECK(!hos_oot_title_graph_unpatch(u, n, 2) && u[0] == 'X');   /* (no longer a graph) */
+        free(u);
+    }
 
     /* cut short anywhere: nothing read past the end (each copy is exactly that long), and either nothing changed or, when
        all the change reads is still there (a cut in the strings' unused tail), the same change as in the whole file. Cut
@@ -161,7 +178,7 @@ int main(int argc, char **argv) {
     for (size_t cut = 0; cut < n; cut++) {
         uint8_t *part = malloc(cut ? cut : 1);
         memcpy(part, before, cut);
-        const int r = hos_oot_title_graph_patch(part, cut, why, sizeof why);
+        const int r = hos_oot_title_graph_patch(part, cut, why, sizeof why, NULL);
         const int as_whole = !memcmp(part, d, cut), untouched = !memcmp(part, before, cut);
         if (r ? !as_whole : !untouched) { CHECK(r ? as_whole : untouched); fprintf(stderr, "  cut at %u\n", (unsigned)cut); }
         if (r && cut < true_at + 4) { CHECK(!r); fprintf(stderr, "  made, cut at %u\n", (unsigned)cut); }
@@ -177,7 +194,7 @@ int main(int argc, char **argv) {
         size_t m;
         uint8_t *g = load(path, &m), *copy = malloc(m);
         memcpy(copy, g, m);
-        const int r = hos_oot_title_graph_patch(g, m, why, sizeof why);
+        const int r = hos_oot_title_graph_patch(g, m, why, sizeof why, NULL);
         if (r || memcmp(g, copy, m)) { CHECK(!r && !memcmp(g, copy, m)); fprintf(stderr, "  %s\n", refused[k]); }
         free(g), free(copy);
     }
@@ -230,6 +247,12 @@ int main(int argc, char **argv) {
         free(again);
     }
     CHECK(!strcmp(hos_oot_boot_save_state(), "loaded"));
+    /* in play: the graph the game keeps is as it shipped again (a later title from it is the title), once */
+    CHECK(u32(d, true_at) == 5);
+    player = 1;
+    CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(d, before, n));
+    CHECK(hos_oot_boot_save_tick() == 1 && !memcmp(d, before, n) && writes == 2);
+    player = 0;
 
     /* the pick cannot be made: failed, and not asked again */
     SET("1"), hos_oot_boot_save_reset(), writes = 0, write_result = -1;

@@ -24,13 +24,22 @@ extern const char *hos_user_dir;   /* (host/nn_fs.c) */
 extern void hos_log(const char *fmt, ...);
 extern int hos_oot_boot_save_write(unsigned slot);   /* (host/hos_main.c: 1 written, 0 not yet, -1 cannot) */
 extern int hos_oot_title_opened(void);   /* (host/hos_main.c: 1 once the title's graph has started) */
+extern int hos_oot_player_seen(void);   /* (host/hos_main.c: the lifted player's movement ran lately) */
 
 enum { SLOTS = 6 };   /* (the game's own slots, slot_00 to slot_05; Master Quest's are 06 to 11) */
 
 static int slot_chosen = -2;   /* (-2 not yet read; -1 off) */
-static int patched, written, refused, failed;
+static int patched, written, refused, failed, restored;
+/* (the title's graph as the game keeps it, in guest memory, and the node its save branch had: put back once the save
+   has loaded, so a title the game opens again from the copy it kept, Back to title, is the title) */
+static uint8_t *graph;
+static size_t graph_size;
+static uint32_t title_node;
 
-void hos_oot_boot_save_reset(void) { slot_chosen = -2, patched = written = refused = failed = 0; }
+void hos_oot_boot_save_reset(void) {
+    slot_chosen = -2, patched = written = refused = failed = restored = 0;
+    graph = NULL, graph_size = 0, title_node = 0;
+}
 
 /* The NN of the last "slot_NN" folder in path, or -1. */
 static int slot_of(const char *path) {
@@ -108,7 +117,9 @@ void hos_oot_boot_save_file(const char *guest_path, uint8_t *data, uint64_t got,
         return;
     }
     char why[200];
-    const int ok = hos_oot_title_graph_patch(data, (size_t)got, why, sizeof why);
+    uint32_t was = 0;
+    const int ok = hos_oot_title_graph_patch(data, (size_t)got, why, sizeof why, &was);
+    if (ok) graph = data, graph_size = (size_t)got, title_node = was;
     hos_log("boot save: %s: %s%s", guest_path, why, ok ? "" : ": left as it is, the title screen stays");
     __atomic_store_n(ok ? &patched : &refused, 1, __ATOMIC_RELAXED);
 }
@@ -124,7 +135,17 @@ int hos_oot_boot_save_tick(void) {
         __atomic_store_n(&refused, 1, __ATOMIC_RELAXED);
         return 0;
     }
-    if (written) return 1;
+    if (written) {
+        /* (in play: the save branch back as it was, in the graph the game keeps; only if those bytes are still that graph
+           with the change in it, so memory the game has since given to something else is never written) */
+        if (!restored && graph && hos_oot_player_seen()) {
+            restored = 1;
+            const int undone = hos_oot_title_graph_unpatch(graph, graph_size, title_node);
+            hos_log("boot save: in play: %s", undone ? "the title's graph is as the game shipped it again"
+                                                     : "the title's graph is no longer where it was read: left alone");
+        }
+        return 1;
+    }
     const int r = hos_oot_boot_save_write((unsigned)slot_chosen);
     if (r > 0) {
         __atomic_store_n(&written, 1, __ATOMIC_RELAXED);

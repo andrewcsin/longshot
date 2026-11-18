@@ -85,29 +85,28 @@ static int load_sequence(const Graph *g, uint32_t i) {
     return 0;
 }
 
-int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_size) {
-    if (why && why_size) why[0] = 0;
-    Graph g = {data, size, 0, 0, 0};
+/* The selector's "True" record, its target and the load's Sequential, when both are found exactly once. 0: why says why */
+static int locate(uint8_t *data, size_t size, Graph *g, uint64_t *true_record, uint32_t *true_target, uint32_t *dest,
+                  char *why, size_t why_size) {
+    *g = (Graph){data, size, 0, 0, 0};
     uint32_t version = 0, commands = 0;
-    if (size < 0x74 || memcmp(data, "AIB ", 4) || !u32_at(&g, 4, &version) || version != 0x408 ||
-        !u32_at(&g, 0x0c, &commands) || !u32_at(&g, 0x10, &g.nodes) || !u32_at(&g, 0x24, &g.strings) ||
-        commands > 64 || g.nodes > 4096) {
+    if (size < 0x74 || memcmp(data, "AIB ", 4) || !u32_at(g, 4, &version) || version != 0x408 ||
+        !u32_at(g, 0x0c, &commands) || !u32_at(g, 0x10, &g->nodes) || !u32_at(g, 0x24, &g->strings) ||
+        commands > 64 || g->nodes > 4096) {
         if (why) snprintf(why, why_size, "not a script graph of version 0x408");
         return 0;
     }
-    g.node_base = 0x74 + commands * CMD_SIZE;
-    if (node_at(&g, g.nodes) > size || g.strings >= size) {
+    g->node_base = 0x74 + commands * CMD_SIZE;
+    if (node_at(g, g->nodes) > size || g->strings >= size) {
         if (why) snprintf(why, why_size, "its node table or strings lie past the end of the file");
         return 0;
     }
     int selectors = 0, sequences = 0;
-    uint64_t true_record = 0;
-    uint32_t true_target = 0, dest = 0;
-    for (uint32_t i = 0; i < g.nodes; i++) {
+    for (uint32_t i = 0; i < g->nodes; i++) {
         uint64_t record;
         uint32_t target;
-        if (save_selector(&g, i, &record, &target)) selectors++, true_record = record, true_target = target;
-        if (load_sequence(&g, i)) sequences++, dest = i;
+        if (save_selector(g, i, &record, &target)) selectors++, *true_record = record, *true_target = target;
+        if (load_sequence(g, i)) sequences++, *dest = i;
     }
     if (selectors != 1 || sequences != 1) {
         if (why)
@@ -115,6 +114,19 @@ int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_
                      "(one of each wanted)", selectors, sequences);
         return 0;
     }
+    return 1;
+}
+
+static void put_u32(uint8_t *at, uint32_t v) {
+    at[0] = (uint8_t)v, at[1] = (uint8_t)(v >> 8), at[2] = (uint8_t)(v >> 16), at[3] = (uint8_t)(v >> 24);
+}
+
+int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_size, uint32_t *title_node) {
+    if (why && why_size) why[0] = 0;
+    Graph g;
+    uint64_t true_record = 0;
+    uint32_t true_target = 0, dest = 0;
+    if (!locate(data, size, &g, &true_record, &true_target, &dest, why, why_size)) return 0;
     if (true_target == dest) {
         if (why) snprintf(why, why_size, "already changed");
         return 1;
@@ -123,9 +135,20 @@ int hos_oot_title_graph_patch(uint8_t *data, size_t size, char *why, size_t why_
         if (why) snprintf(why, why_size, "the selector's True child is not the title screen's Sequential");
         return 0;
     }
-    data[true_record] = (uint8_t)dest, data[true_record + 1] = (uint8_t)(dest >> 8);
-    data[true_record + 2] = (uint8_t)(dest >> 16), data[true_record + 3] = (uint8_t)(dest >> 24);
+    put_u32(data + true_record, dest);
+    if (title_node) *title_node = true_target;
     if (why) snprintf(why, why_size, "the save branch goes from node %u (the title screen) to node %u (the load)",
                       (unsigned)true_target, (unsigned)dest);
+    return 1;
+}
+
+int hos_oot_title_graph_unpatch(uint8_t *data, size_t size, uint32_t title_node) {
+    Graph g;
+    uint64_t true_record = 0;
+    uint32_t true_target = 0, dest = 0;
+    if (!locate(data, size, &g, &true_record, &true_target, &dest, NULL, 0)) return 0;
+    if (true_target != dest || title_node == dest || title_node >= g.nodes || node_kind(&g, title_node) != KIND_SEQUENTIAL)
+        return 0;
+    put_u32(data + true_record, title_node);
     return 1;
 }

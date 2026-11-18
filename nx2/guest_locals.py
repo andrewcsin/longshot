@@ -3,8 +3,8 @@ to fit the game's patches. A function's most used guest registers (6) and the fo
 to the context only where something else may read them (the kit's context marks), where the lifted code otherwise
 loads and stores the context around every instruction.
 
-The kit's files are not edited (third_party/: CONTRIBUTING.md). install(), called from nx2/lift.py after fastfp's,
-changes three things from outside:
+The kit's files are not edited (third_party/: CONTRIBUTING.md). install(), called from nx2/lift.py after fastfp's, and
+the keep_* functions lift.py asks before the functions are written change these from outside:
 
   - the defaults: a64_lift.local_regs / local_flags (and fastfp's imported local_regs) answer 6 registers and flags on
     with the variables unset; A64_LOCAL_REGS=0 and A64_LOCAL_FLAGS=0 turn each off (the kit took any A64_LOCAL_FLAGS
@@ -15,6 +15,8 @@ changes three things from outside:
     emit_function tells it which function is being written.
   - keep_entered_below(): a function whose code starts below its entry joins no_local: nx2/lift_fixes.py jumps to
     the entry from the function's head, over the place where the locals are loaded.
+  - keep_not_ran(): only the functions nx2/ran_funcs.txt names (play was seen to run them) may have locals; the rest
+    join no_local and are written as without this change (A64_LOCAL_FUNCS=all: every function may).
   - keep_spliced(): a function with C spliced after one of its instructions (Lifter.after: widescreen, the field of
     view, the shadow cascades, DLSS jitter) joins no_local: that C reads and writes the context.
   - a function the game's patches would change keeps the context as well: install(touched) takes a function that
@@ -220,7 +222,9 @@ def install_plain():
     lifted text (the horse's jump blend and the moving floors' carry look for `a64_fcmp32(c,...)`).
 
     So an instruction's text keeps the translator's text it came from, and only when a function in no_local is written
-    are its instructions made once more with the flags in the context: some 75 functions' worth, not the whole game's.
+    are its instructions made once more with the flags in the context, once per distinct text (cached on it). With
+    nx2/ran_funcs.txt most functions are in no_local (those play did not run), so most texts are made twice: a few
+    seconds of a lift, against the compile time the list saves.
     (The FPX shapes an instruction needs are noted at its first writing, from the same translator text; the header that
     lists them is written before any function, so the second writing notes them into a set of its own.)"""
     base_op_text = a64_lift.op_text

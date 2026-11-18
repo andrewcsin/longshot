@@ -5,6 +5,7 @@
 // (tests/test_rt_kept.cpp builds it).
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -21,8 +22,17 @@ struct Live {
     int keptgone = -1;        // (keptgone=0|1: a remembered copy the game has replaced is let go, rt_kept_gone.h; -1 not said: the environment's, default OFF)
     int clothscan = -1;       // (clothscan=0|1: only the programs a frame word feeds are the swaying cloth, vk_rt_cloth.h scan_tight; -1 not said: the environment's, default off)
     int warpfree = -1;        // (warpfree=0|1: after the camera's jump the bottom levels nothing refers to are freed at once, vk_rt_scene_inst.inc; -1 not said: the environment's RX_VK_RT_WARP_FREE, default on)
+    int clothkeep = -1;       // (clothkeep=0|1: a swaying draw's last captured shape stays a caster while the draw is not issued, vk_rt_scene.cpp; -1 not said: RX_VK_RT_CLOTH_KEEP, default on)
+    int jumpclear = -1;       // (jumpclear=0|1: a camera jump of 30 m with no loading screen lets the remembered models go, as #727's did; -1 not said: RX_VK_RT_JUMP_CLEAR, default OFF: they stay)
+    int idlekeep = -1;        // (idlekeep=<frames>: a bottom level nothing refers to is freed only when unused for that long; -1 not said: RX_VK_RT_IDLE_KEEP, default 600)
     int cloth = -1;           // (cloth=0|1: the swaying cloth's capture, vk_rt_cloth.h; -1 not said: the environment's, default on)
 };
+
+/// Whether two states of the words are the same (the line that confirms a changed word)
+inline bool same(const Live& a, const Live& b) {
+    return a.keptclass == b.keptclass && a.keepall == b.keepall && a.keptswap == b.keptswap && a.keptgone == b.keptgone && a.clothscan == b.clothscan && a.warpfree == b.warpfree && a.clothkeep == b.clothkeep &&
+           a.jumpclear == b.jumpclear && a.idlekeep == b.idlekeep && a.cloth == b.cloth;
+}
 
 /// The words of a control file's text (any words but these are not ours and are left alone); true when one of ours changed the state. `keepall_now` is set to the word's value when it was written
 inline bool apply_text(const std::string& text, Live& l, int* keepall_now = nullptr) {
@@ -49,6 +59,15 @@ inline bool apply_text(const std::string& text, Live& l, int* keepall_now = null
         } else if (w.rfind("warpfree=", 0) == 0) {
             const int v = std::atoi(w.c_str() + 9) != 0 ? 1 : 0;
             if (v != l.warpfree) l.warpfree = v, changed = true;
+        } else if (w.rfind("clothkeep=", 0) == 0) {
+            const int v = std::atoi(w.c_str() + 10) != 0 ? 1 : 0;
+            if (v != l.clothkeep) l.clothkeep = v, changed = true;
+        } else if (w.rfind("jumpclear=", 0) == 0) {
+            const int v = std::atoi(w.c_str() + 10) != 0 ? 1 : 0;
+            if (v != l.jumpclear) l.jumpclear = v, changed = true;
+        } else if (w.rfind("idlekeep=", 0) == 0) {
+            const int v = std::max(0, std::atoi(w.c_str() + 9));
+            if (v != l.idlekeep) l.idlekeep = v, changed = true;
         } else if (w.rfind("cloth=", 0) == 0) {
             const int v = std::atoi(w.c_str() + 6) != 0 ? 1 : 0;
             if (v != l.cloth) l.cloth = v, changed = true;

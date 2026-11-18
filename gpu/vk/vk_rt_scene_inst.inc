@@ -204,8 +204,14 @@ uint32_t preload_mark(State& S, bool on) {
 /// refers to a bottom level that no store slot pins and that no remembered copy, no static shadow map caster, no carried draw, no late draw and no note of this frame names by its geometry; a bottom level any of those names is a caster in use (its shadow
 /// is somebody's) and stays whatever the memory: counted as spared. The bottom levels are about 3 % of the memory in use (the Market: 300 to 400 MB of 12 GB), so this cannot bring the memory under a bound by itself; it takes the orphans a street left behind
 /// out of the 300 frames RX_VK_RT_KEEP gives them. No build is ever held back: a caster the rays need this frame is built
+/// (ours, not #727's) A geometry our passes freed: remembered (bounded) so that a build of it later is counted as a thrash
+void note_freed(State& S, const Geo& g, uint64_t now) {
+    if (S.freed_at.size() > 200000) S.freed_at.clear();
+    S.freed_at[g] = now, S.tot_freed_by_us++;
+}
+
 /// (ours, not #727's) The bottom levels nothing refers to: not a remembered copy's, a static shadow caster's, a carried, late or noted draw's geometry, not pinned by an instance, not used for 2 frames, not built or queued this frame. A caster the rays need is never in it
-void blas_orphans(State& S, uint64_t now, std::vector<std::pair<uint64_t, Geo>>& orphans, uint64_t& spared, uint64_t& spared_bytes) {
+void blas_orphans(State& S, uint64_t now, uint64_t keep, std::vector<std::pair<uint64_t, Geo>>& orphans, uint64_t& spared, uint64_t& spared_bytes) {
     std::unordered_set<Geo, GeoHash> referred;
     for (const auto& kv : S.remembered) referred.insert(kv.second.n.g);
     for (const Note& x : S.statics) referred.insert(x.g);
@@ -213,7 +219,7 @@ void blas_orphans(State& S, uint64_t now, std::vector<std::pair<uint64_t, Geo>>&
     for (const Note& x : S.late) referred.insert(x.g);
     for (const Note& x : S.notes) referred.insert(x.g);
     for (const auto& kv : S.blas) {
-        if (!kv.second.as || now - kv.second.used <= 2 || inst::store().pinned(&kv.second)) continue;
+        if (!kv.second.as || now - kv.second.used <= keep || inst::store().pinned(&kv.second)) continue;
         if (referred.count(kv.first) || kv.second.built == now || kv.second.queued == now) spared++, spared_bytes += kv.second.bytes;
         else orphans.push_back({kv.second.used, kv.first});
     }
@@ -230,12 +236,13 @@ void warp_free_pass(State& S, uint64_t now) {
     if (!(word >= 0 ? word != 0 : env)) return;
     std::vector<std::pair<uint64_t, Geo>> orphans;
     uint64_t spared = 0, spared_bytes = 0;
-    blas_orphans(S, now, orphans, spared, spared_bytes);
+    blas_orphans(S, now, 2, orphans, spared, spared_bytes);
     uint64_t freed = 0, n = 0;
     for (const auto& [u, geo] : orphans) {
         const auto it = S.blas.find(geo);
         if (it == S.blas.end()) continue;
         freed += it->second.bytes, n++;
+        note_freed(S, geo, now);
         drop_blas(S, it->second);
         S.blas.erase(it);
         S.st_evicted++;
@@ -257,7 +264,8 @@ void vram_idle_pass(State& S, uint64_t now) {
     const int64_t need = static_cast<int64_t>(used) - static_cast<int64_t>(low * static_cast<double>(allowed));
     std::vector<std::pair<uint64_t, Geo>> orphans;
     uint64_t spared = 0, spared_bytes = 0;
-    blas_orphans(S, now, orphans, spared, spared_bytes);
+    static const uint64_t keep_env = static_cast<uint64_t>(std::clamp(env_int("RX_VK_RT_IDLE_KEEP", 600), 2, 100000));
+    blas_orphans(S, now, casters::idlekeep_word() >= 0 ? std::max<uint64_t>(2, static_cast<uint64_t>(casters::idlekeep_word())) : keep_env, orphans, spared, spared_bytes);
     S.st_idle_spared += spared, S.st_idle_spared_bytes += spared_bytes;
     int64_t freed = 0;
     for (const auto& [u, geo] : orphans) {
@@ -265,6 +273,7 @@ void vram_idle_pass(State& S, uint64_t now) {
         const auto it = S.blas.find(geo);
         if (it == S.blas.end()) continue;
         freed += static_cast<int64_t>(it->second.bytes);
+        note_freed(S, geo, now);
         S.st_idle_bytes += it->second.bytes, S.st_idle_freed++, S.st_idle_bytes_seen += it->second.bytes, S.st_idle_freed_seen++;
         drop_blas(S, it->second);
         S.blas.erase(it);
@@ -303,6 +312,21 @@ void memory_report(State& S) {
          (unsigned long long)(all >> 20), (unsigned long long)(have ? used >> 20 : 0), (unsigned long long)(have ? allowed >> 20 : 0), have ? 100.0 * (double)used / (double)allowed : 0.0, (unsigned long long)(S.blas_bytes >> 20),
          parts.empty() ? "nothing counted" : parts.c_str(), (unsigned long long)S.st_idle_freed_seen, (unsigned long long)(S.st_idle_bytes_seen >> 20), (unsigned long long)S.st_idle_spared, (unsigned long long)(S.st_idle_spared_bytes >> 20),
          S.vram_hot ? "over" : "under", 88.0, (unsigned long long)S.st_warp_freed, (unsigned long long)(S.st_warp_bytes >> 20));
+    // (what holds the driver's number, by kind, from VMA's own counts and the image pools': the driver's count = the image pools' blocks + the buffers' blocks + what the driver holds outside VMA (pipelines' code, FSR's own memory, sparse texture chunks, its tables). Ours (above) is inside the buffers' and the pools')
+    if (have) {
+        const VmaSplit v = vma_memory_split();
+        const uint64_t images = v.pool_blocks[0] + v.pool_blocks[1] + v.pool_blocks[2];
+        const uint64_t image_alloc = v.pool_allocations[0] + v.pool_allocations[1] + v.pool_allocations[2];
+        const uint64_t buffers_blocks = v.blocks > images ? v.blocks - images : 0, buffers = v.allocations > image_alloc ? v.allocations - image_alloc : 0;
+        const int64_t outside = static_cast<int64_t>(v.used) - static_cast<int64_t>(v.blocks);
+        size_t cloth_made = 0;
+        const size_t pipes = vk_graphics_pipelines_made(&cloth_made);
+        logf("vk: rt memory: the driver's %llu MB = textures' blocks %llu MB (%llu in use), render targets' blocks %llu MB (%llu in use), other images' blocks %llu MB (%llu in use), buffers' blocks %llu MB (%llu in use: ours %llu MB counted at our sites, the rest the mirrors, the capture buffers, uploads), "
+             "held outside VMA %lld MB (the graphics pipelines' code, %zu alive of which %zu the cloth's capture; FSR's own memory; sparse texture chunks; the driver's tables); free in VMA's blocks %llu MB",
+             (unsigned long long)(v.used >> 20), (unsigned long long)(v.pool_blocks[0] >> 20), (unsigned long long)(v.pool_allocations[0] >> 20), (unsigned long long)(v.pool_blocks[1] >> 20), (unsigned long long)(v.pool_allocations[1] >> 20),
+             (unsigned long long)(v.pool_blocks[2] >> 20), (unsigned long long)(v.pool_allocations[2] >> 20), (unsigned long long)(buffers_blocks >> 20), (unsigned long long)(buffers >> 20), (unsigned long long)(all >> 20), static_cast<long long>(outside >> 20),
+             pipes, cloth_made, (unsigned long long)((v.blocks - std::min(v.blocks, v.allocations)) >> 20));
+    }
     S.st_idle_spared = S.st_idle_spared_bytes = 0;
 }
 
@@ -395,8 +419,11 @@ void inst_bound_report(State& S, uint64_t now) {
     for (int i = 0; i < inst::bound::kReasons; i++) S.tot_bound[i] += S.st_bound[i];
     logf("vk: rt scene: shadow casters (remembered copies) taken away since the start, by rule and its switch: too old %llu (RX_VK_RT_KEEP_AGE), over the cap %llu (the store's cap), for the bottom levels' budget %llu, for the video memory %llu (RX_VK_RT_VRAM_HIGH, 93 %%), for a table %llu; "
          "replaced by a level of detail %llu (keptswap, off unless 1 or 2); the game's replacement %llu (keptgone, off unless 1); the swaying cloth's copies %llu (cloth=0 keeps them: the draw is captured each frame instead); "
-         "bottom levels nothing refers to freed, not casters: %llu idle, %llu after a camera jump (warpfree)", (unsigned long long)S.tot_bound[0], (unsigned long long)S.tot_bound[1], (unsigned long long)S.tot_bound[2], (unsigned long long)S.tot_bound[3],
-         (unsigned long long)S.tot_bound[4], (unsigned long long)S.tot_swap, (unsigned long long)S.tot_gone, (unsigned long long)S.tot_cloth_copies, (unsigned long long)S.st_idle_freed_seen, (unsigned long long)S.st_warp_freed);
+         "bottom levels nothing refers to freed, not casters: %llu idle (unused for RX_VK_RT_IDLE_KEEP 600 frames, idlekeep=<n>), %llu after a loading screen (warpfree), and built again after we freed them: %llu (%llu within 1800 frames: a thrash; since the last line %llu, %llu); "
+         "camera jumps of 30 m with no loading screen: remembered models kept %llu times (%llu models; jumpclear=1 lets them go as before), cleared %llu times; unseen swaying draws placed from their last capture %llu (clothkeep=0, RX_VK_RT_CLOTH_KEEP 3600) this line", (unsigned long long)S.tot_bound[0], (unsigned long long)S.tot_bound[1], (unsigned long long)S.tot_bound[2], (unsigned long long)S.tot_bound[3],
+         (unsigned long long)S.tot_bound[4], (unsigned long long)S.tot_swap, (unsigned long long)S.tot_gone, (unsigned long long)S.tot_cloth_copies, (unsigned long long)S.st_idle_freed_seen, (unsigned long long)S.st_warp_freed, (unsigned long long)S.tot_thrash, (unsigned long long)S.tot_thrash_quick, (unsigned long long)S.st_thrash, (unsigned long long)S.st_thrash_quick,
+         (unsigned long long)S.st_jump_kept, (unsigned long long)S.tot_jump_kept, (unsigned long long)S.st_jump_cleared, (unsigned long long)S.st_cloth_kept);
+    S.st_thrash = S.st_thrash_quick = S.st_jump_kept = S.st_jump_cleared = S.st_cloth_kept = 0;
     std::memset(S.st_bound, 0, sizeof S.st_bound);
     const bool blas_hot = S.blas_budget && (double)S.blas_bytes > 0.9 * (double)S.blas_budget, vram_hot = vram && (double)used > 0.9 * (double)allowed;
     if ((blas_hot || vram_hot) && now - S.bound_warned >= 600) {

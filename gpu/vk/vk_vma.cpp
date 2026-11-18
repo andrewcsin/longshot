@@ -432,6 +432,24 @@ void vma_log_image_blocks() {
              (unsigned long long)(d.unusedRangeSizeMax >> 20));
     }
 }
+VmaSplit vma_memory_split() {   // (ours, not #727's)
+    VmaSplit r;
+    VmaBudget b[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(vma, b);
+    for (uint32_t h = 0; h < dev.memory.memoryHeapCount; h++)
+        if (dev.memory.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            r.used += b[h].usage, r.allowed += b[h].budget;
+            r.blocks += b[h].statistics.blockBytes, r.allocations += b[h].statistics.allocationBytes;
+        }
+    const VmaPool pools[3] = {texture_pool, target_image_pool, image_pool};
+    for (int i = 0; i < 3; i++) {
+        if (!pools[i]) continue;
+        VmaDetailedStatistics d{};
+        vmaCalculatePoolStatistics(vma, pools[i], &d);
+        r.pool_blocks[i] = d.statistics.blockBytes, r.pool_allocations[i] = d.statistics.allocationBytes;
+    }
+    return r;
+}
 void vma_log_heaps() {
     VmaBudget b[VK_MAX_MEMORY_HEAPS]{};
     vmaGetHeapBudgets(vma, b);

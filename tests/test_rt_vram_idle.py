@@ -24,7 +24,7 @@ def main():
     fn = inc[inc.index("void blas_orphans("):]
     fn = fn[:fn.index("void memory_report(State& S) {")]
     need('env_int("RX_VK_RT_IDLE_FREE_AT", 88)' in fn, "the orphans' bound is 88 % unless asked")
-    need("now - kv.second.used <= 2 || inst::store().pinned(&kv.second)) continue;" in fn, "a pinned or recently used bottom level is not a candidate")
+    need("now - kv.second.used <= keep || inst::store().pinned(&kv.second)) continue;" in fn and 'env_int("RX_VK_RT_IDLE_KEEP", 600)' in fn and "casters::idlekeep_word()" in fn, "a pinned or recently used bottom level is not a candidate")
     for what in ("S.remembered", "S.statics", "S.carried", "S.late", "S.notes"):
         need("for " in fn and what in fn[fn.index("referred"):fn.index("orphans;")], "a bottom level named by " + what + " is in use")
     need("if (referred.count(kv.first) || kv.second.built == now || kv.second.queued == now) spared++" in fn, "what is referred to is spared and counted")
@@ -36,9 +36,12 @@ def main():
     need("if (S.presents % 600 == 0) memory_report(S);" in scene and "vk: rt memory: ours" in inc, "the memory line every 600 presents")
     need("std::vector<std::pair<std::string, uint64_t>> rt_memory_by_file();" in internal and "std::source_location from = std::source_location::current()" in internal, "the allocation sites are counted by their source file")
     need("static void rt_track(" in vma and "rt_untrack(allocation);" in vma and vma.count("rt_track(allocation, from);") == 3 and vma.count("return rt_ok(allocation, from);") >= 1, "create_buffer, create_device_buffer and create_image record, destroy_buffer and destroy_image forget")
-    need("void warp_free_pass(State& S, uint64_t now) {" in inc and 'env_int("RX_VK_RT_WARP_FREE", 1)' in inc and "casters::warpfree_word()" in inc and "blas_orphans(S, now, orphans, spared, spared_bytes);" in inc.split("void warp_free_pass")[1].split("void vram_idle_pass")[0],
+    need("void warp_free_pass(State& S, uint64_t now) {" in inc and 'env_int("RX_VK_RT_WARP_FREE", 1)' in inc and "casters::warpfree_word()" in inc and "blas_orphans(S, now, 2, orphans, spared, spared_bytes);" in inc.split("void warp_free_pass")[1].split("void vram_idle_pass")[0],
          "3 frames after a camera jump the orphans are freed, behind the word warpfree and RX_VK_RT_WARP_FREE, counted, and only what nothing refers to")
     need("S.warp_frame = frame, S.warp_pending = true;" in scene and "warp_free_pass(S, now);" in scene and scene.index("warp_free_pass(S, now);") < scene.index("vram_idle_pass(S, now);"), "the jump arms it and it runs before the memory rule")
+    need("S.warp_frame = frame, S.warp_pending = true;" in scene and "if (frame != S.frame + 1) S.warp_frame" in scene and "S.st_jump_kept++" in scene and 'env_int("RX_VK_RT_JUMP_CLEAR", 0)' in scene, "a loading screen arms the warp pass; a 30 m jump with none keeps the remembered models unless jumpclear=1")
+    need("note_freed(S, geo, now);" in inc and "S.st_thrash++, S.tot_thrash++;" in scene, "a bottom level we freed and built again is counted")
+    need("cloth_keep_frames()" in scene and "S.st_cloth_kept++" in scene and 'RX_VK_RT_CLOTH_KEEP", 3600' in scene, "an unseen swaying draw keeps its last captured shape")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("RX_VK_RT_IDLE_FREE_AT" in docs and "vk: rt memory:" in docs and "RX_VK_RT_VRAM_HIGH" in docs, "docs/ray-tracing.md says the rule, the line and the store's bound")
     print("ok: test_rt_vram_idle")

@@ -430,7 +430,15 @@ uint64_t device_vram_bytes();
 /// gives no budget (VK_EXT_memory_budget): used is then the game's own allocations
 bool vram_usage_now(uint64_t* used, uint64_t* budget);
 void vma_log_heaps();
-void vma_log_image_blocks();   // (the image pools' blocks: what they hold, and their free ranges)
+void vma_log_image_blocks();
+/// (ours, not #727's) The device heap as VMA sees it, for the status line of what holds the driver's count (vk_rt_scene_inst.inc memory_report): the driver's count and allowance, VMA's blocks and the allocations in them, and the image pools' (0 textures, 1 render targets, 2 the rest): blocks and allocations
+struct VmaSplit {
+    uint64_t used = 0, allowed = 0, blocks = 0, allocations = 0;
+    uint64_t pool_blocks[3] = {}, pool_allocations[3] = {};
+};
+VmaSplit vma_memory_split();
+/// (ours, not #727's) The graphics pipelines made so far (the notes', the first sight's) and, of them, the swaying cloth's capture pipelines: what the driver holds outside VMA is mostly their code
+size_t vk_graphics_pipelines_made(size_t* cloth_capture);   // (the image pools' blocks: what they hold, and their free ranges)
 PFN_vkGetInstanceProcAddr instance_proc();   // vk_main.cpp
 /// (longshot, the Insert menu's Bug report) The device the game runs on and its driver, as the issue form asks them: "NVIDIA
 /// GeForce RTX 4090, NVIDIA 580.95.05" (vk_main.cpp; the log has only the driver's packed number)

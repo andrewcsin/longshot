@@ -49,6 +49,11 @@ SWITCH_PARTS = _parts(1159, ((348, 227, 48), (683, 348, 48)), (455, 348, 45, 17)
 # parts, and the lines it gives for the game's other textures (ControllerGuide_Pro_02 to 04) were drawn to them
 _DUALSENSE = _parts(1158, ((442, 334, 44), (716, 334, 44)), (312, 213, 45, 21), ((848, 146), (786, 213), (910, 213), (848, 279), 27),
                     (379, 115, 11), (579, 327, 26), ((340, 49), (265, 68)), touchpad=(413, 57, 751, 240), mute=(559, 376, 599, 388))
+# the Xbox face's picture, drawn by hand (nx2/prompt_faces/xbox/Controller_Pro.png, an Xbox One pad): its parts, and its lines
+# for ControllerGuide_Pro_02 to 04 were drawn to them; a bumper's end is under its trigger's, as the Menu line leaves no other
+# way to RB without a crossing
+_XBOX = _parts(1158, ((357, 202, 44), (695, 335, 44)), (462, 346, 41, 17), ((805, 146), (746, 205), (865, 206), (805, 260), 28),
+               (516, 203, 18), (581, 116, 31), ((425, 39), (385, 69)))
 
 FACES = {
     "xbox": dict(
@@ -58,8 +63,7 @@ FACES = {
             ("face", .700, .275, .080, "west"), ("face", .775, .375, .080, "south"), ("face", .775, .175, .080, "north"),
             ("face", .850, .275, .080, "east"), ("small", .498, .120, .090, "guide"), ("small", .420, .275, .052, "back"),
             ("small", .576, .275, .052, "start"), ("small", .498, .355, .044, None)]),
-        parts=_parts(1156, ((343, 210, 43), (696, 344, 43)), (451, 364, 44, 16), ((809, 160), (746, 218), (871, 218), (809, 275), 31),
-                     (513, 218, 19), (578, 129, 34), ((330, 59), (470, 57)), share=(558, 243, 598, 283)),
+        parts=_XBOX,
         icons=dict(_DPAD, south="button_a", east="button_b", west="button_x", north="button_y", back="button_view",
                    start="button_menu", lshoulder="lb", rshoulder="rb", ltrigger="lt", rtrigger="rt", lstick="ls", rstick="rs")),
     "ps4": dict(

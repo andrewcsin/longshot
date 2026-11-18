@@ -80,21 +80,29 @@ int main(int argc, char **argv) {
     CHECK(hos_oot_area_name("KokiriForest_Child", out, 6) && !strcmp(out, "Kokir"));   /* (cut to the room there is) */
 
     /* the template */
-    const DiscordFields play = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "", "", "", ""};
-    const DiscordFields title = {"", "", "", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "", "", "", ""};
-    const DiscordFields release = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "", "", "v3.0.0", "", "", "", ""};
-    const DiscordFields none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
-    const DiscordFields stats = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "2\xc2\xbe", "3", "120", "12"};
-    const DiscordFields no_tokens = {"Kokiri Forest", "KokiriForest_Child", "Child", "v3.0.0", "", "", "v3.0.0", "3", "3", "0", ""};
+    const DiscordFields play = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "", "", "", "", ""};
+    const DiscordFields title = {"", "", "", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "", "", "", "", ""};
+    const DiscordFields release = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "", "", "v3.0.0", "", "", "", "", ""};
+    const DiscordFields none = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    const DiscordFields stats = {"Kakariko Village", "KakarikoVillage_Adult", "Adult", "v3.0.0", "RC7", "25-g7a029028", "v3.0.0-rc.7-25-g7a029028", "2\xc2\xbe", "3", "120", "12", "2"};
+    const DiscordFields no_tokens = {"Kokiri Forest", "KokiriForest_Child", "Child", "v3.0.0", "", "", "v3.0.0", "3", "3", "0", "", ""};
     DiscordSettings s;
     discord_settings_default(&s);
-    CHECK(lines(s.status, &play, "Kakariko Village - Adult", "v3.0.0 RC7 25-g7a029028"));
-    CHECK(lines(s.status, &title, "v3.0.0 RC7 25-g7a029028", ""));   /* (no location: the first part left out) */
-    CHECK(lines(s.status, &release, "Kakariko Village - Adult", "v3.0.0"));
+    CHECK(lines(s.status, &play, "Kakariko Village - Adult", ""));   /* (no stats known: the second line empty) */
+    CHECK(lines(s.status, &title, "v3.0.0 RC7", ""));
+    {   /* (a nightly has no version number: its commit is shown, on the line and in the hover text) */
+        const DiscordFields nightly = {"", "", "", "", "N486", "09a20cd6", "nightly-486-09a20cd6", "", "", "", "", ""};
+        const DiscordFields nightly_play = {"Kokiri Forest", "KokiriForest_Child", "Child", "", "N486", "09a20cd6", "nightly-486-09a20cd6", "3", "3", "0", "", ""};
+        CHECK(lines(s.status, &nightly, "N486 09a20cd6", "") && lines(s.image_text, &nightly, "Longshot N486 09a20cd6", ""));
+        CHECK(lines(s.status, &nightly_play, "Kokiri Forest - Child", "\xe2\x9d\xa4\xef\xb8\x8f 3/3"));
+    }   /* (no location: the first part left out) */
+    CHECK(lines(s.status, &release, "Kakariko Village - Adult", ""));
+    CHECK(lines("{!location|{version} {build}}{location|{location}}", &title, "v3.0.0 RC7", "") && lines("{!location|t}{location|{location}}", &play, "Kakariko Village", ""));
+    CHECK(lines("{!unknown|x}", &play, "{!unknown|x}", "") && lines("{!location}", &play, "{!location}", ""));   /* (not a negation: text) */
     /* (the stats: hearts and tokens with their emoji, a part that is not known left out with its middle dot) */
     CHECK(lines(s.status, &stats, "Kakariko Village - Adult",
-                "\xe2\x9d\xa4\xef\xb8\x8f 2\xc2\xbe/3 \xc2\xb7 \xf0\x9f\x95\xb7\xef\xb8\x8f 12 \xc2\xb7 v3.0.0 RC7 25-g7a029028"));
-    CHECK(lines(s.status, &no_tokens, "Kokiri Forest - Child", "\xe2\x9d\xa4\xef\xb8\x8f 3/3 \xc2\xb7 v3.0.0"));
+                "\xe2\x9d\xa4\xef\xb8\x8f 2\xc2\xbe/3 \xc2\xb7 \xf0\x9f\x95\xb7\xef\xb8\x8f 12 \xc2\xb7 \xf0\x9f\x92\x97 2"));
+    CHECK(lines(s.status, &no_tokens, "Kokiri Forest - Child", "\xe2\x9d\xa4\xef\xb8\x8f 3/3"));
     CHECK(lines("{rupees} \xc2\xb7 {skulltulas}", &no_tokens, "0", ""));   /* (a dot left at the end goes) */
     CHECK(lines("\xc2\xb7 {skulltulas} \xc2\xb7", &no_tokens, "", ""));
     {
@@ -107,7 +115,7 @@ int main(int argc, char **argv) {
         discord_hearts_text(80, h, sizeof h); CHECK(!strcmp(h, "20"));
         discord_hearts_text(-1, h, sizeof h); CHECK(!h[0]);
     }
-    CHECK(lines(s.image_text, &release, "Longshot v3.0.0", "") && lines(s.image_text, &play, "Longshot v3.0.0 RC7 [25-g7a029028]", ""));
+    CHECK(lines(s.image_text, &release, "Longshot v3.0.0", "") && lines(s.image_text, &play, "Longshot v3.0.0 RC7", ""));
     CHECK(lines("{location} - {age}{break}Longshot {version} {build} [{commit}]", &title, "", "Longshot v3.0.0 RC7 [25-g7a029028]"));
     CHECK(lines("{location|At {location}{age| as {age} Link}}", &play, "At Kakariko Village as Adult Link", ""));   /* (nesting) */
     CHECK(lines("{location|At {location}{age| as {age} Link}}", &title, "", ""));
@@ -150,7 +158,9 @@ int main(int argc, char **argv) {
         PARTS("v3.0.0-dirty", "v3.0.0", "", "dirty", "v3.0.0-dirty");
         PARTS("2.0.12+abc", "v2.0.12", "", "", "2.0.12");
         PARTS("7a029028", "", "", "7a029028", "7a029028");
-        PARTS("nightly-70", "", "Nightly 70", "", "nightly-70");
+        PARTS("nightly-70", "", "N70", "", "nightly-70");
+        PARTS("nightly-486-09a20cd6", "", "N486", "09a20cd6", "nightly-486-09a20cd6");   /* (a nightly's own name) */
+        PARTS("nightly-486-09a2", "nightly-486-09a2", "", "", "nightly-486-09a2");   /* (too short for a hash) */
         PARTS("unknown", "unknown", "", "", "unknown");
         PARTS("", "", "", "", "");
     }
@@ -238,10 +248,10 @@ def main():
     act = {k: v["args"]["activity"] for k, v in js.items()}
     stamp = {"start": 1700000000}
     want = {
-        "play": {"details": "Kakariko Village - Adult", "state": "v3.0.0 RC7 25-g7a029028", "timestamps": stamp,
-                 "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0 RC7 [25-g7a029028]"}},
-        "title": {"details": "v3.0.0 RC7 25-g7a029028", "timestamps": stamp,
-                  "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0 RC7 [25-g7a029028]"}},
+        "play": {"details": "Kakariko Village - Adult", "timestamps": stamp,
+                 "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0 RC7"}},
+        "title": {"details": "v3.0.0 RC7", "timestamps": stamp,
+                  "assets": {"large_image": "longshot", "large_text": "Longshot v3.0.0 RC7"}},
         "custom": {"details": "\"quoted\" \\ back slash Kakariko Village", "timestamps": stamp,
                    "assets": {"large_image": "https://example.org/pic.png"}},
         "bare": {"timestamps": stamp, "assets": {"large_image": "longshot"}},

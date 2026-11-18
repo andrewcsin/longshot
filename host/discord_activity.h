@@ -9,10 +9,11 @@
      {location}  the place Link is (Kakariko Village), empty when he is not in a map (the title)
      {age}       Child or Adult, {map} the game's own name for the map: both empty when not in a map
      {hearts} 2¾, {max_hearts} 3: Link's hearts (quarters as ¼ ½ ¾); {rupees} 120; {skulltulas} the Gold Skulltula
-                 tokens: all empty when not in a map
+                 tokens; {heart_pieces} his pieces of heart: all empty when not in a map
      {version} v3.0.0, {build} RC7, {commit} 25-g7a029028, {release} v3.0.0-rc.7-25-g7a029028: Longshot's version
      {break}     the end of the status's first line: what follows is its second, smaller line
      {name|text} text (itself a template) when name is not empty, else nothing
+     {!name|text} text when name is empty (the title: {!location|...})
      {{ and }}   a brace */
 typedef struct {
     char status[512];
@@ -22,7 +23,7 @@ typedef struct {
 /* What the templates are filled with (NULL or "" when not known). */
 typedef struct {
     const char *location, *map, *age, *version, *build, *commit, *release;
-    const char *hearts, *max_hearts, *rupees, *skulltulas;
+    const char *hearts, *max_hearts, *rupees, *skulltulas, *heart_pieces;
 } DiscordFields;
 
 /* Life in quarter hearts as hearts, the quarters as fractions: 12 "3", 11 "2¾", 2 "½"; "" for a negative (not known). */
@@ -30,8 +31,8 @@ void discord_hearts_text(int quarters, char *out, size_t cap);
 
 /* Longshot's version ("v3.0.0-rc.7-25-g7a029028-dirty (source ...)", git describe's) in parts: version "v3.0.0", build
    "RC7" (rc.7 and rc7 alike; "beta.2" "Beta 2"; none on a release), commit "25-g7a029028-dirty" (none on the release's own
-   commit), release the whole before " (source". A name that is not v<numbers>: all of it the version ("nightly-70": its
-   build "Nightly 70"), or a bare hash the commit. Each out holds cap bytes. */
+   commit), release the whole before " (source". A name that is not v<numbers>: all of it the version (a nightly,
+   "nightly-486-09a20cd6": build "N486", commit "09a20cd6"), or a bare hash the commit. Each out holds cap bytes. */
 void discord_version_parts(const char *raw, char *version, char *build, char *commit, char *release, size_t cap);
 
 void discord_settings_default(DiscordSettings *s);

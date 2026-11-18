@@ -292,8 +292,8 @@ everything it does on the network or with other programs:
   from `github.com/NVIDIA/DLSS`. The game itself checks for nothing when it starts.
 - **Your Discord status, through the Discord app on this PC.** While Discord runs, it shows "Playing Longshot" with the
   time played, through the Discord app's own local connection (a named pipe on Windows; the socket `discord-ipc-0` in
-  `$XDG_RUNTIME_DIR`, `$TMPDIR` or `/tmp` on Linux). It sends where Link is and his age (Kakariko Village - Adult) with the Longshot version
-  below it while you play, the version alone on the title screen, the start time and the icon's name, or the text and
+  `$XDG_RUNTIME_DIR`, `$TMPDIR` or `/tmp` on Linux). It sends where Link is and his age (Kakariko Village - Adult) with his hearts, Gold Skulltula
+  tokens and pieces of heart below it while you play, the Longshot version until he is in a map, the start time and the icon's name, or the text and
   picture you set yourself (below). Turn it off with **Gameplay → Discord status** in the in-game menu.
 - **Files outside the game folder:** the builder's folder, the settings and the saves (above), and shortcuts if you ask
   for them. **Bug report** (Gameplay tab) writes a folder in `bug-reports` in the game folder, with your home folder and
@@ -802,29 +802,30 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   from the game's own fonts for them, with Windows' (Yu Gothic, Microsoft YaHei, Microsoft JhengHei, Malgun Gothic) or
   Linux's Noto CJK where a game font lacks one.
 - **Discord status** shows "Playing Longshot" in bold, and under it where Link is and his age while you play
-  (Kakariko Village - Adult, Inside the Deku Tree - Child, Fighting Queen Gohma - Child) with his hearts, his Gold
-  Skulltula tokens and the version below that (❤️ 2¾/3 · 🕷️ 12 · v3.0.0 RC7), or the version alone on the title screen,
-  and the time played. It is on by default and does nothing unless a Discord client is running on this PC; with the row Off nothing is sent to it. What it says is yours to change in
+  (Kakariko Village - Adult, Inside the Deku Tree - Child, Fighting Queen Gohma - Child) with his hearts, Gold Skulltula
+  tokens and pieces of heart below that (❤️ 2¾/3 · 🕷️ 12 · 💗 2), or the version (v3.0.0 RC7) until he is in a map, and the
+  time played; the version is also the picture's hover text. It is on by default and does nothing unless a Discord client is running on this PC; with the row Off nothing is sent to it. What it says is yours to change in
   `longshot_options.ini` (the menu keeps these lines):
 
   | Line | What it sets | Default |
   |---|---|---|
-  | `discord_text=` | the status's two lines | `{location\|{location} - {age}{break}}{hearts\|❤️ {hearts}/{max_hearts} · }{skulltulas\|🕷️ {skulltulas} · }{version} {build} {commit}` |
+  | `discord_text=` | the status's two lines | `{location\|{location} - {age}{break}{hearts\|❤️ {hearts}/{max_hearts} · }{skulltulas\|🕷️ {skulltulas} · }{heart_pieces\|💗 {heart_pieces}}}{!location\|{version} {build}{!version\| {commit}}}` |
   | `discord_image=` | the large picture: an art asset's name in the Discord application, or an `https://` link to a picture | `longshot` |
-  | `discord_image_text=` | the picture's text, shown on hover | `Longshot {version} {build} [{commit}]` |
+  | `discord_image_text=` | the picture's text, shown on hover | `Longshot {version} {build}{!version\| {commit}}` |
   | `discord_app_id=` | the Discord application: the bold name ("Playing Longshot") and its art; Discord shows no other name there | Longshot's |
 
   In the status, `{location}` is where Link is, `{age}` Child or Adult, `{map}` the game's own name for the map,
-  `{hearts}` and `{max_hearts}` his hearts (quarters as ¼ ½ ¾), `{rupees}` his rupees and `{skulltulas}` his Gold Skulltula
-  tokens: all empty on the title screen. Emoji work as they are. Longshot's version comes in parts: `{version}` the release (v3.0.0), `{build}` a
-  release candidate or nightly made readable (RC7, Nightly 70; nothing on a release), `{commit}` the commits since it and
-  their hash (25-g7a029028) and `{release}` all of it as the menu shows it (v3.0.0-rc.7-25-g7a029028). `{break}` ends the
+  `{hearts}` and `{max_hearts}` his hearts (quarters as ¼ ½ ¾), `{rupees}` his rupees, `{skulltulas}` his Gold Skulltula
+  tokens and `{heart_pieces}` his pieces of heart: all empty on the title screen. Emoji work as they are. Longshot's version comes in parts: `{version}` the release (v3.0.0), `{build}` a
+  release candidate or nightly made readable (RC7, N486; nothing on a release), `{commit}` the commits since it and
+  their hash (25-g7a029028; the defaults show it only on a nightly, N486 09a20cd6, which has no version number) and `{release}` all of it as the menu shows it (v3.0.0-rc.7-25-g7a029028). `{break}` ends the
   first line: what follows is the smaller second line. `{location|...}` shows what is inside only when there is a
-  location (any of the names works: `{commit| [{commit}]}`), and these nest. A part that is empty also takes its brackets
+  location (any of the names works: `{commit| [{commit}]}`), `{!location|...}` only when there is none, and these
+  nest. A part that is empty also takes its brackets
   and extra space with it, so `Longshot {version} {build} [{commit}]` reads "Longshot v3.0.0 RC7 [25-g7a029028]" on a test
   build and "Longshot v3.0.0" on a release. Write a brace as `{{`. For example:
-  - `discord_text={location|{location}{break}}Longshot {version} {build}`: the place without the age, and the version
-    without the commit;
+  - `discord_text={location|{location}{break}}{version} {build} {commit}`: the place without the age or the stats, and
+    the version with its commit;
   - `discord_text={location|{location} - {age}}`: the place and the age only, nothing on the title screen;
   - `discord_text=`: no text, the picture and the time played only.
 - **Send performance statistics** (a tick on the launcher's page, off by default): the game counts how its frames,

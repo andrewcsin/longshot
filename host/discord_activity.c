@@ -4,14 +4,16 @@
    name and its art; host/discord_rpc.c), and under it the status's two lines. Those are the player's to write in
    longshot_options.ini (the menu's saves keep these lines):
      discord_text=        the two lines, a template (discord_activity.h); default:
-                            {location|{location} - {age}{break}}{hearts|❤️ {hearts}/{max_hearts} · }
-                            {skulltulas|🕷️ {skulltulas} · }{version} {build} {commit}   (one line)
-                          so in a map "Kakariko Village - Adult" over "❤️ 2¾/3 · 🕷️ 12 · v3.0.0 RC7 25-g7a029028", and on
-                          the title (no location, no hearts) "v3.0.0 RC7 25-g7a029028" alone: the bold name above already
-                          says Longshot
+                            {location|{location} - {age}{break}{hearts|❤️ {hearts}/{max_hearts} · }
+                            {skulltulas|🕷️ {skulltulas} · }{heart_pieces|💗 {heart_pieces}}}
+                            {!location|{version} {build}{!version| {commit}}}   (one line)
+                          so in a map "Kakariko Village - Adult" over "❤️ 2¾/3 · 🕷️ 12 · 💗 2", the version on the picture's
+                          hover text; with no location (the title screen) the version, "v3.0.0 RC7": the bold name above
+                          already says Longshot. The commit only on a build with no version number (a nightly, "N486
+                          09a20cd6"; a checkout with no tag), where it is what tells two builds apart
      discord_image=       the large picture: an art asset's key of the Discord application, or an https:// link to a
                           picture (default: longshot, the application's art)
-     discord_image_text=  the picture's hover text, a template (default: Longshot {version} {build} [{commit}])
+     discord_image_text=  the picture's hover text, a template (default: Longshot {version} {build}{!version| {commit}})
    An empty part takes with it the brackets around it, its extra space and a dash it leaves at a line's end ("Longshot
    {version} {build} [{commit}]" on a release: "Longshot v3.0.0"). Discord takes 2 to 128 letters a line; a shorter line
    is left out, a longer one cut. (Not discord_status=: that is the Insert menu's own row, Discord status on or off.) */
@@ -20,14 +22,14 @@
 #include <stdio.h>
 #include <string.h>
 
-#define DEFAULT_STATUS "{location|{location} - {age}{break}}{hearts|\xe2\x9d\xa4\xef\xb8\x8f {hearts}/{max_hearts} \xc2\xb7 }{skulltulas|\xf0\x9f\x95\xb7\xef\xb8\x8f {skulltulas} \xc2\xb7 }{version} {build} {commit}"
+#define DEFAULT_STATUS "{location|{location} - {age}{break}{hearts|\xe2\x9d\xa4\xef\xb8\x8f {hearts}/{max_hearts} \xc2\xb7 }{skulltulas|\xf0\x9f\x95\xb7\xef\xb8\x8f {skulltulas} \xc2\xb7 }{heart_pieces|\xf0\x9f\x92\x97 {heart_pieces}}}{!location|{version} {build}{!version| {commit}}}"
 #define BREAK '\x1e'   /* ({break} in an expanded template: no text has it, the options file's lines being text) */
 
 void discord_settings_default(DiscordSettings *s) {
     memset(s, 0, sizeof *s);
     snprintf(s->status, sizeof s->status, "%s", DEFAULT_STATUS);
     snprintf(s->image, sizeof s->image, "longshot");
-    snprintf(s->image_text, sizeof s->image_text, "Longshot {version} {build} [{commit}]");
+    snprintf(s->image_text, sizeof s->image_text, "Longshot {version} {build}{!version| {commit}}");
 }
 
 int discord_settings_line(DiscordSettings *s, const char *line) {
@@ -55,11 +57,11 @@ int discord_settings_line(DiscordSettings *s, const char *line) {
 static const char *field(const DiscordFields *f, const char *name, size_t n) {
     static const char brk[2] = {BREAK, 0};
     static const char *const names[] = {"location", "map", "age", "version", "build", "commit", "release", "break",
-                                        "hearts", "max_hearts", "rupees", "skulltulas"};
+                                        "hearts", "max_hearts", "rupees", "skulltulas", "heart_pieces"};
     for (size_t k = 0; k < sizeof names / sizeof *names; k++) {
         if (strlen(names[k]) != n || strncmp(names[k], name, n)) continue;
         const char *const values[] = {f->location, f->map, f->age, f->version, f->build, f->commit, f->release, brk,
-                                      f->hearts, f->max_hearts, f->rupees, f->skulltulas};
+                                      f->hearts, f->max_hearts, f->rupees, f->skulltulas, f->heart_pieces};
         return values[k] ? values[k] : "";
     }
     return NULL;
@@ -75,13 +77,14 @@ static size_t closing(const char *t, size_t i, size_t n, int depth) {
                 i += 2;
                 continue;
             }
-            size_t e = i + 1;
+            const size_t at = i + 1 + (i + 1 < n && t[i + 1] == '!');   /* ({!name|...}: its name after the !) */
+            size_t e = at;
             while (e < n && (isalnum((unsigned char)t[e]) || t[e] == '_')) e++;
-            if (e > i + 1 && e < n && t[e] == '}') {
+            if (e > at && e < n && t[e] == '}' && at == i + 1) {
                 i = e + 1;
                 continue;
             }
-            if (e > i + 1 && e < n && t[e] == '|') {   /* (no limit here: the template's 512 bytes bound it; fill's is the limit) */
+            if (e > at && e < n && t[e] == '|') {   /* (no limit here: the template's 512 bytes bound it; fill's is the limit) */
                 const size_t end = closing(t, e + 1, n, depth + 1);
                 if (end >= n) return n;
                 i = end + 1;
@@ -109,17 +112,19 @@ static void fill(const char *t, size_t n, const DiscordFields *f, char *buf, siz
             continue;
         }
         if (t[i] == '{') {
-            size_t e = i + 1;
+            const int negate = i + 1 < n && t[i + 1] == '!';   /* ({!name|text}: text when name is empty) */
+            const size_t at = i + 1 + negate;
+            size_t e = at;
             while (e < n && (isalnum((unsigned char)t[e]) || t[e] == '_')) e++;
-            const char *value = e < n && (t[e] == '}' || t[e] == '|') ? field(f, t + i + 1, e - i - 1) : NULL;
-            if (value && t[e] == '}') {
+            const char *value = e < n && (t[e] == '}' || t[e] == '|') ? field(f, t + at, e - at) : NULL;
+            if (value && t[e] == '}' && !negate) {
                 add(buf, cap, o, value, strlen(value)), i = e + 1;
                 continue;
             }
             if (value && t[e] == '|') {
                 const size_t end = closing(t, e + 1, n, depth + 1);
                 if (end < n) {
-                    if (*value && depth < 8) fill(t + e + 1, end - e - 1, f, buf, cap, o, depth + 1);
+                    if ((*value != 0) != negate && depth < 8) fill(t + e + 1, end - e - 1, f, buf, cap, o, depth + 1);
                     i = end + 1;
                     continue;
                 }
@@ -277,7 +282,7 @@ int discord_in_map(int map_known, int64_t link_seen_ns, int64_t now_ns) {
 
 /* ---- the version ---- */
 
-/* (a pre-release's name made readable: "rc.7" "RC7", "beta.2" "Beta 2", "nightly-70" "Nightly 70") */
+/* (a pre-release's name made readable: "rc.7" "RC7", "beta.2" "Beta 2", "nightly-70" "N70") */
 static void pretty_build(const char *s, size_t n, char *out, size_t cap) {
     char word[32] = "", num[32] = "";
     size_t i = 0, w = 0, d = 0;
@@ -292,7 +297,8 @@ static void pretty_build(const char *s, size_t n, char *out, size_t cap) {
     }
     for (size_t k = 0; k < w; k++)
         word[k] = (char)(w <= 2 ? toupper((unsigned char)word[k]) : k ? tolower((unsigned char)word[k]) : toupper((unsigned char)word[k]));
-    snprintf(out, cap, "%s%s%s", word, d && w > 2 ? " " : "", num);
+    if (d && !strcmp(word, "Nightly")) snprintf(out, cap, "N%s", num);
+    else snprintf(out, cap, "%s%s%s", word, d && w > 2 ? " " : "", num);
 }
 
 static int is_hex(const char *s, size_t n) {
@@ -340,13 +346,24 @@ void discord_version_parts(const char *raw, char *version, char *build, char *co
     } else if (!commit[0] && is_hex(s, n) && n >= 7) {
         snprintf(commit, cap, "%.*s%s", (int)n, s, dirty ? "-dirty" : "");   /* (a bare hash: a checkout with no tag) */
     } else {
-        /* ("nightly-70": a name and a number, made readable, as the build; anything else as it is, the version) */
+        /* ("nightly-70": a name and a number, made readable, as the build, and the nightly's own name,
+           "nightly-486-09a20cd6", has its commit after the number; anything else as it is, the version) */
         size_t dash = 0;
         while (dash < n && s[dash] != '-') dash++;
-        int named = dash && dash + 1 < n;
+        size_t end = n;
+        if (dash < n) {
+            size_t d2 = dash + 1;
+            while (d2 < n && s[d2] != '-') d2++;
+            if (!commit[0] && d2 + 8 <= n && is_hex(s + d2 + 1, n - d2 - 1)) end = d2;
+        }
+        int named = dash && dash + 1 < end;
         for (size_t k = 0; k < dash && named; k++) named &= isalpha((unsigned char)s[k]) != 0;
-        for (size_t k = dash + 1; k < n && named; k++) named &= isdigit((unsigned char)s[k]) != 0;
-        if (named) pretty_build(s, n, build, cap);
-        else snprintf(version, cap, "%.*s", (int)n, s);
+        for (size_t k = dash + 1; k < end && named; k++) named &= isdigit((unsigned char)s[k]) != 0;
+        if (named) {
+            pretty_build(s, end, build, cap);
+            if (end < n) snprintf(commit, cap, "%.*s%s", (int)(n - end - 1), s + end + 1, dirty ? "-dirty" : "");
+        } else {
+            snprintf(version, cap, "%.*s", (int)n, s);
+        }
     }
 }

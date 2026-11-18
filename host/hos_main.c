@@ -1245,8 +1245,8 @@ static SRWLOCK oot_map_lock = SRWLOCK_INIT;
 static char oot_map[80];
 static int oot_flags = -1;   /* (1 an event playing, 2 a map loading, 4 the child; -1 not read yet) */
 /* (with the map, for the Discord status: Link's life and its most in quarter hearts, his rupees, his Gold Skulltula
-   tokens; -1 not known) */
-static int oot_stats[4] = {-1, -1, -1, -1};
+   tokens, his pieces of heart; -1 not known) */
+static int oot_stats[5] = {-1, -1, -1, -1, -1};
 int hos_oot_gamedata_int(uint32_t hash, int64_t *v);   /* (host/oot_state_tap.c) */
 static void oot_map_refresh(Ctx *c, int64_t now) {
     static int64_t next;
@@ -1259,7 +1259,7 @@ static void oot_map_refresh(Ctx *c, int64_t now) {
     oot_gamedata_bool(c, 0xcea220d3u, &child);     /* Sequence_IsChildhood */
     const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
     const int flags = (events && recomp_load64(c, events + 104) ? 1 : 0) | (loading ? 2 : 0) | (child ? 4 : 0);
-    int stats[4] = {-1, -1, -1, -1};
+    int stats[5] = {-1, -1, -1, -1, -1};
     static const uint32_t hashes[3] = {0x31ab5580u, 0xfbe01da1u, 0xa77921d7u};   /* PlayerStatus.Life, .MaxLife, .CurrentRupee */
     for (int i = 0; i < 3; i++) {
         int64_t v;
@@ -1267,22 +1267,25 @@ static void oot_map_refresh(Ctx *c, int64_t now) {
     }
     /* (the Gold Skulltula tokens, as the Cheats page counts them, -1 none: a call into the game, so every 2 s, not 250 ms; the
        Discord status changes at most every 15 s) */
-    static int tokens = -1;
+    static int tokens = -1, pieces = -1;
     static unsigned refreshes;
-    if (refreshes++ % 8 == 0) tokens = oot_pouch_count(c, "Item_Token_Gold");
-    stats[3] = tokens;
+    if (refreshes++ % 8 == 0) {
+        tokens = oot_pouch_count(c, "Item_Token_Gold");
+        pieces = oot_pouch_count(c, "Obj_Heart_Piece");   /* (Pouch_Heart_Piece's pouch content, by its actor name) */
+    }
+    stats[3] = tokens, stats[4] = pieces;
     AcquireSRWLockExclusive(&oot_map_lock);
     memcpy(oot_map, map, sizeof oot_map);
     oot_flags = flags;
     memcpy(oot_stats, stats, sizeof oot_stats);
     ReleaseSRWLockExclusive(&oot_map_lock);
 }
-/* (with the map, host/discord_rpc.c) Link's life and its most in quarter hearts, his rupees and Gold Skulltula tokens, each
-   -1 when not known; 0 before any */
-int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens) {
+/* (with the map, host/discord_rpc.c) Link's life and its most in quarter hearts, his rupees, Gold Skulltula tokens and pieces
+   of heart, each -1 when not known; 0 before any */
+int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens, int *pieces) {
     AcquireSRWLockShared(&oot_map_lock);
     const int have = oot_flags >= 0;
-    *life = oot_stats[0], *max_life = oot_stats[1], *rupees = oot_stats[2], *tokens = oot_stats[3];
+    *life = oot_stats[0], *max_life = oot_stats[1], *rupees = oot_stats[2], *tokens = oot_stats[3], *pieces = oot_stats[4];
     ReleaseSRWLockShared(&oot_map_lock);
     return have;
 }

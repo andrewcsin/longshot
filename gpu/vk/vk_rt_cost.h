@@ -52,6 +52,8 @@ enum Hook : int {
     kDispatch,      // (mask, gi and reflections after a compute dispatch)
     kPresent,       // (scene_present, mask_present, gi_present: a frame's end)
     kCloth,         // (xfb_cloth_note: the swaying cloth's capture asked of a draw; inside scene_note_draw's time)
+    kMaterial,      // (material_note: a lit draw's material, its tint, emission and window records, the emitters' slot note; inside scene_note_draw's time)
+    kClothFlag,     // (cloth::flagged, asked of each draw; inside scene_note_draw's time)
     kHookCount
 };
 void add(Hook h, int64_t ns);

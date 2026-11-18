@@ -51,7 +51,7 @@ def main():
     scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
     note = function(scene, "void scene_note_draw(")
     need(note.count("big::drew(") == 3, "scene_note_draw tells every kind of draw: a mesh-shader draw, an indexed one, the terrain's strip")
-    need(note.index("big::drew(GeoHash{}(n.g)") < note.index("if (lit) material_note(S, s, p, n.g);"), "an indexed draw is told before the lit draws and the late ones return (a lit draw has a signature too)")
+    need(note.index("big::drew(GeoHash{}(n.g)") < note.index("if (lit) cost::timed(cost::kMaterial, [&] { material_note(S, s, p, n.g); });"), "an indexed draw is told before the lit draws and the late ones return (a lit draw has a signature too)")
     need(note.index("big::drew(p.key, p.key") < note.index("static const bool meshes"), "a mesh-shader draw is told before its capture decides")
     tlas = function(scene, "VkAccelerationStructureKHR scene_tlas(")
     need(tlas.count("big::frame(S.cam.eye, S.cam.valid);") == 1 and tlas.index("big::frame(") < tlas.index("const auto place = "), "the frame's list begins with the top level")

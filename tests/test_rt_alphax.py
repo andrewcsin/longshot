@@ -118,8 +118,8 @@ def main():
     scene = read(VK / "vk_rt_scene.cpp")
     need("if (scene_alpha() && !e.cards) e.alpha = static_cards_alpha(S, cmd, key, records, p.fallback_record_words, frame, &e.alpha_why);" in scene, "the pool's cards get no bits")
     need("hit::mesh_bake(cmd, key, mb, frame, why)" in scene and "hrec::card_capture(cmd, key, records, words, S.mesh_uv, kStaticCardTris, S.mesh_tex, frame)" in scene, "the pool's cards: bits and soup")
-    need(scene.count("in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (e.cards ? kCascade | kCaster : kCaster) : e.cards ? kFoliage : kOpaque;") == 1 and
-         scene.count("in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (md.cards ? kCascade | kCaster : kCaster) : md.cards ? kFoliage : kOpaque;") == 1, "#727's masks of the mesh draws changed")
+    need(scene.count("in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (e.cards ? kCascade | kCaster : cascut_blocks(e) ? kBlocker : kCaster) : e.cards ? kFoliage : kOpaque;") == 1 and
+         scene.count("in.mask = e.leaf ? kBlocker | kCascade : e.cascade ? (md.cards ? kCascade | kCaster : cascut_blocks(e) ? kBlocker : kCaster) : md.cards ? kFoliage : kOpaque;") == 1, "#727's masks of the mesh draws changed")
     need("hit::note_unread_discard();" in scene, "the unread discards are not counted")
     hit = read(VK / "vk_rt_hit.cpp")
     need("m->second.used = S.frame;" in hit and "c == 3 || c == 6 || c == 7" in hit, "a placed static draw's bits are kept in use / the copies are counted")

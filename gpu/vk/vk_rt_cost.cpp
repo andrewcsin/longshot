@@ -33,7 +33,7 @@ Hooks& hooks() {
 const char* const kHookNames[kHookCount] = {"the game's lamp list (lights_note_draw)", "the emission census (emit::draw)", "the emitter lights' look at a draw (emitters::draw)",
                                             "scene_note_draw (the notes, the materials; the two above are inside it)", "mask_note_draw", "gi_note_draw", "mask_before_draw (the traced AO)",
                                             "guides_before_draw", "gi_before_draw", "refl_before_draw", "lamps_before_draw", "the sets bound to a lit draw (gi, reflections, lamps, guides)",
-                                            "scene_after_draw, mask_after_draw, gi_after_draw", "scene_xfb_wanted", "mask, gi, refl after a dispatch", "scene_present, mask_present, gi_present", "xfb_cloth_note (the swaying cloth, inside scene_note_draw)"};
+                                            "scene_after_draw, mask_after_draw, gi_after_draw", "scene_xfb_wanted", "mask, gi, refl after a dispatch", "scene_present, mask_present, gi_present", "xfb_cloth_note (the swaying cloth, inside scene_note_draw)", "material_note (a lit draw's material, tint, emission and window records, inside scene_note_draw)", "cloth::flagged (asked of each draw, inside scene_note_draw)"};
 }   // namespace
 
 void add(Hook h, int64_t ns) {

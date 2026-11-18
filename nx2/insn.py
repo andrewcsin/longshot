@@ -19,6 +19,9 @@ Model:
     Xd unchanged, PACGA writes 0. Nothing in the game's own code can tell, since no pointer is ever signed.
   - MTE: tags are always 0. STG/ST2G only do their base-register writeback.
 
+  - DMB's store-only kind: a release fence (A64_FENCE_ST, nx2/rtgen.py), no instruction on x86-64, where suyu's
+    recomp_barrier() is a full fence for every DMB (#1507). The load-only kind, full DMBs, DSB and ISB stay suyu's: with
+    the load-only kind an acquire fence as well, OoT crashed at its start, every run (either kind alone played).
 One form suyu does know is written here too, because its C is wrong for one input and the vendored kit is not edited:
   - SDIV: suyu's C divides as C does, and the most negative number divided by -1 is undefined there. x86's idiv traps
     on it (#DE), where AArch64 gives the dividend back. sdiv() writes suyu's text with that case added.
@@ -239,8 +242,22 @@ def ldar_stlr(w):
             % (rn, T, T, xr(rt), 1 << size))
 
 
+def dmb(w):
+    """DMB by its kind (#1507). suyu writes recomp_barrier(), a sequentially consistent fence, for every DMB and DSB, whatever
+    its option. The option's low two bits are the kind: 01 orders loads before later loads and stores (ISHLD, OSHLD, NSHLD,
+    LD), 10 stores before later stores (ISHST, OSHST, NSHST, ST), 11 everything. The store-only kind is a release fence
+    (A64_FENCE_ST, nx2/rtgen.py), no instruction on x86-64. The others stay suyu's: with both the load-only and the store-only
+    kind lightened OoT crashed at its start, every run (an allocation answered null); with either one alone it played"""
+    kind = (w >> 8) & 3
+    if kind == 2:
+        return "A64_FENCE_ST();"
+    return None
+
+
 def emit(w):
     """C for one of the forms above, or None (then suyu translates it)"""
+    if (w & 0xFFFFF0FF) == 0xD50330BF:                # DMB <option> (DSB is op2 100, ISB 110: not these)
+        return dmb(w)
     if (w & 0x3FBF7C00) == 0x089F7C00:                # LDAR, STLR, LDLAR, STLLR (o0 = bit 15)
         return ldar_stlr(w)
     if (w & 0xBF20FC00) == 0x0E209000 or (w & 0xBF00F400) == 0x0F003000:

@@ -33,7 +33,12 @@ void a64_poll_cur(void);
     __atomic_store_n(&(c)->poll, 0, __ATOMIC_RELAXED); a64_poll_cur(); } } while (0)
 #else
 #define A64_POLL(c) ((void)0)
-#endif"""
+#endif
+/* (nx2/insn.py, #1507) DMB's store-only kind: a release fence. The empty asm keeps the compiler from moving or merging guest
+   accesses across it whatever it makes of the fence; the fence orders them on a host that needs it. On x86-64 it is no
+   instruction: the hardware already keeps store before store, which is all this kind asks. The load-only kind, a full
+   DMB, a DSB and an ISB stay recomp_barrier(), a sequentially consistent fence. */
+#define A64_FENCE_ST() do { __asm__ __volatile__("" ::: "memory"); __atomic_thread_fence(__ATOMIC_RELEASE); } while (0)"""
 
 ADDR64 = r"""#ifndef A64_ADDR64
 #define A64_ADDR64 1   /* (nx2/rtgen.py: 64-bit guest window) */

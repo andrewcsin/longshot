@@ -527,6 +527,7 @@ struct State {
     kept_swap::CoDrawn codrawn;   // (ours, not #727's: the pairs of geometries the camera drew in one frame where their spheres overlap: parts of one thing, never levels of detail of it)
     uint64_t st_swap = 0, st_swap_pairs = 0, st_swap_coarser = 0;
     uint64_t tot_swap = 0, tot_gone = 0, tot_cloth_copies = 0, tot_bound[inst::bound::kReasons]{};   // (ours, not #727's: remembered copies let go since the start, by rule: the line casters_taken_report prints)
+    uint64_t st_cloth_rest_kept = 0, tot_cloth_rest_kept = 0;   // (ours, not #727's: the copies of swaying draws with no capture of their own, kept as their rest shape)
     uint64_t warp_frame = 0, st_warp_freed = 0, st_warp_bytes = 0;   // (ours, not #727's: the frame the camera last jumped, and what warp_free_pass freed)
     bool warp_pending = false;
     uint64_t st_jump_kept = 0, st_jump_cleared = 0, tot_jump_kept = 0, st_cloth_kept = 0, tot_cloth_kept = 0, st_thrash = 0, st_thrash_quick = 0, tot_thrash = 0, tot_thrash_quick = 0, tot_freed_by_us = 0;   // (ours, not #727's: the jumps with no loading screen, the unseen swaying draws placed from their last capture, the bottom levels we freed and built again)
@@ -664,6 +665,7 @@ struct State {
     struct XfbPending {
         bool on = false, begun = false;
         uint64_t pk = 0, at = 0;   // (its draw's key; where its capture is in the buffer)
+        uint64_t prog = 0;         // (ours, not #727's: a swaying draw's program; its pk then holds its place too, so the same banner has the same entry whatever the draws' order)
         uint32_t corners = 0;
         float vp[16]{};            // (its pass's view-projection, row major)
         bool ccw = false;
@@ -3038,6 +3040,13 @@ hit::Region cut_bits(const Note& n, uint64_t frame, hit::Why* why = nullptr);   
 /// (ours, not #727's) A draw whose vertex stage moves the position by a sine of a uniform-fed value (the swaying banners, bunting and ropes: vk_rt_cloth.h finds them in the SPIR-V) is taken by transform feedback as the
 /// particles are, each frame, so that its bottom level follows the game's own vertex stage; the view-projection is the vertex stage's own camera block's, as the mesh draws' (view: words 0 to 11, projection: 28 to 43 of
 /// uniform block 0). It needs the capturing vertex stage made (scene_xfb_module): until then, and when the frame's budget is spent or the draw is far, the draw is left to the static note (its rest shape). True: taken
+/// (ours, not #727's) A swaying draw's place: its program and its world translation to 1/8 m. The same banner has the same key whatever the order of the frame's draws, so its last capture is found again when it comes back, and a rest-shape copy is known to have a capture
+uint64_t cloth_cell(uint64_t program, const float* m) {
+    uint64_t h = mix(program, 0xc10741ull);
+    for (const int i : {3, 7, 11}) h = mix(h, static_cast<uint64_t>(static_cast<int64_t>(std::floor(m[i] * 8.0f))));
+    return h;
+}
+
 bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArgs& d, uint64_t frame, bool cascade, const Note& n) {
     const float* m = n.m;
     if (!xfb_ok || d.mesh || !d.indexed || d.indirect || d.prim != NVN_DRAW_PRIMITIVE_TRIANGLES || d.count < 3 || d.instances != 1 || d.count > 3 * 40000) return false;
@@ -3077,8 +3086,8 @@ bool xfb_cloth_note(State& S, const NvnState& s, const Program& p, const DrawArg
     if (S.cam.valid)
         for (int i = 0; i < 3; i++) dist2 += (m[i * 4 + 3] - S.cam.eye[i]) * (m[i * 4 + 3] - S.cam.eye[i]);
     if (cloth::admit(frame, std::sqrt(dist2), static_cast<uint32_t>(d.count) / 3) != 0) return false;
-    const uint64_t pk = mix(p.key, 0xfeedbacc0ull);
-    x.on = true, x.pk = pk, x.corners = static_cast<uint32_t>(d.count) / 3 * 3, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
+    const uint64_t pk = mix(cloth_cell(p.key, m), cascade ? 0xfeedbacc1ull : 0xfeedbacc2ull);   // (the place and the pass: the key of its entry)
+    x.on = true, x.pk = pk, x.prog = p.key, x.corners = static_cast<uint32_t>(d.count) / 3 * 3, x.ccw = s.poly.front == NVN_FRONT_FACE_CCW;
     x.cloth = true, x.cloth_cascade = cascade, x.note = n;
     xfb_pending = x;
     xfb_wanted = true;
@@ -4637,9 +4646,14 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         const auto rem_next = [&] { persist ? next_work() : void(++it); };
         const auto rem_erase = [&] { persist ? (void)(S.remembered.erase(it), next_work()) : void(it = S.remembered.erase(it)); };
         if (persist) next_work();
+        std::unordered_set<uint64_t> cloth_captured;   // (ours, not #727's: the places of the swaying draws that have a capture, this frame's or an earlier one's still kept)
+        if (!S.cloth_keys.empty())
+            for (const auto& kv : S.meshes)
+                if (kv.second.has_note && kv.second.b.as) cloth_captured.insert(cloth_cell(kv.second.note.program, kv.second.note.m));
         while (it != S.remembered.end()) {
             Remembered& r = it->second;
-            if (!S.cloth_keys.empty() && S.cloth_keys.count(r.n.program)) {   // (ours, not #727's: the swaying cloth is taken each frame now: its kept copy goes)
+            if (!S.cloth_keys.empty() && S.cloth_keys.count(r.n.program) && !cloth_captured.count(cloth_cell(r.n.program, r.n.m))) S.st_cloth_rest_kept++;   // (ours, not #727's: a swaying draw with no capture of its own (too far, over the cap, its stage not ready, never captured): its rest shape stays a caster)
+            else if (!S.cloth_keys.empty() && S.cloth_keys.count(r.n.program)) {   // (ours, not #727's: the swaying cloth has a capture at its place, kept or this frame's: its rest shape's copy goes, the capture is the caster)
                 S.tot_cloth_copies++;
                 if (persist && r.inst && r.inst != kDormant) T.release(r.inst - 1);
                 rem_erase();
@@ -5437,7 +5451,7 @@ bool scene_xfb_wanted(const Program& p) {
     State& M = st();
     std::lock_guard mk(M.mu);
     // (asked for by this program's note: a draw left out between its note and its record leaves the asking behind)
-    if (xfb_pending.on && xfb_pending.pk == mix(p.key, xfb_pending.leaf ? 0x1eaf1eafull : 0xfeedbacc0ull)) return true;
+    if (xfb_pending.on && (xfb_pending.cloth ? xfb_pending.prog == p.key : xfb_pending.pk == mix(p.key, xfb_pending.leaf ? 0x1eaf1eafull : 0xfeedbacc0ull))) return true;   // (a swaying draw: by its program, its pk holds its place)
     xfb_pending = {};
     return false;
 }

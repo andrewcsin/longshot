@@ -4521,7 +4521,7 @@ void texture_frame(uint64_t completed) {
     // (longshot) an integrated GPU's line is lower: vram_compact::count_line_pct
     static const bool integrated = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     static const uint64_t line_pct = vram_compact::count_line_pct(integrated);
-    const uint64_t count_line = allowed / 100 * line_pct;
+    const uint64_t count_line = allowed / 100 * rt_vram_line_pct(line_pct, used, allowed);   // (the pct: ours, not #727's: the path-traced mode's line, 86 unless vramline says; vk_rt_casters.cpp)
     // (longshot) and on an integrated GPU no room in the blocks spares it: vram_compact::room_in_blocks
     const bool room_in_blocks = !squeeze_always && vram_compact::room_in_blocks(used, allowed, block_free, integrated);
     // (nor while the textures' pool is down to its blocks made at the start, which VMA keeps: what this evicts would leave the

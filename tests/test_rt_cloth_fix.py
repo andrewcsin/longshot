@@ -25,7 +25,8 @@ def main():
     need("if (!scene_xfb_module(p)) return cloth::fix_not_ready(), false;" in note, "a draw whose capturing vertex stage is not made is left to the static note")
     need("cloth::admit(frame," in note and "!= 0) return false;" in note, "a draw over the cap or too far is left to the static note")
     need("RX_VK_RT_CLOTH_PRE" in note and "x.cloth = true, x.cloth_cascade = cascade" in note, "the pre-pass's copy has its own switch, and the pass is told")
-    need("mix(p.key, 0xfeedbacc0ull)" in note, "the key scene_xfb_wanted asks for")
+    need("mix(cloth_cell(p.key, m), cascade ? 0xfeedbacc1ull : 0xfeedbacc2ull)" in note and "x.prog = p.key" in note and "xfb_pending.cloth ? xfb_pending.prog == p.key" in scene, "the entry's key holds the draw's place and pass (the same banner, the same entry), and scene_xfb_wanted asks by program")
+    need("cloth_captured.count(cloth_cell(r.n.program, r.n.m))" in scene and "S.st_cloth_rest_kept++" in scene, "a swaying draw with no capture at its place keeps its rest shape; one with a capture loses the copy")
     # the captured draw keeps everything its rest shape's note had: the note is made whole (cut-out, fade, hit record's coordinates) BEFORE the capture is asked for, is stored with the capture, and is placed by the same
     # place() as every other note, with the bits made for the rest shape's triangles (the captured corners are in the draw's index order)
     first = scene.index("cloth::flagged(p.key, p.variant) == 1) {")
@@ -64,12 +65,15 @@ def main():
     publish = run[run.index("{   // (the lock for the publication only"):run.index("precompile_cloth_capture(*p, n);")]
     need("{   // (the lock for the publication only" in publish and "std::lock_guard lk(note_mu);" in publish and publish.rstrip().endswith("}"), "the hooks run after note_mu is let go: precompile_water_variant takes it too, and a std::mutex taken twice by one thread stopped the preparation (2026-11-17)")
     xp = draw[draw.index("static VkPipeline rt_xfb_pipeline("):draw.index("static void rt_xfb_capture(")]
-    need("build_graphics(p, s, at, topo);" in xp and xp.index("build_graphics") > xp.index("return it->second;") and "thread_local VkShaderModule rt_xfb_vertex" in draw and "~Set() { rt_xfb_vertex = VK_NULL_HANDLE; }" in xp, "no lock is held across the capture pipeline's build, and the override is thread-local, set and cleared by a guard")
+    need("build_graphics(p, s, at, topo);" in xp and xp.index("build_graphics") > xp.index("return it->second;") and "thread_local VkShaderModule rt_xfb_vertex" in draw and "~RtXfbSet() { rt_xfb_vertex = VK_NULL_HANDLE; }" in draw, "no lock is held across the capture pipeline's build, and the override is thread-local, set and cleared by a guard")
     need('getenv("RX_VK_RT_CLOTH_PREPARE")' in cloth and "RX_VK_RT_CLOTH_PREPARE_MAX" in draw and "was not made: left to play" in draw, "a switch for the preparation's part, a cap, and a pipeline not made is counted with its key")
     need("frame_word" in (ROOT / "gpu" / "vk" / "rt_cloth_scan.h").read_text(encoding="utf-8") and "kFrameWordFrom = 140" in (ROOT / "gpu" / "vk" / "rt_cloth_scan.h").read_text(encoding="utf-8"), "the scan says which programs a frame word feeds")
     need("scan_tight() && !it->second.frame_word" in cloth and "clothscan_word()" in cloth and 'RX_VK_RT_CLOTH_SCAN' in cloth, "clothscan=1 takes the frame class alone, default the loose scan")
     need("S.cache_done.load() ? make_stages(S, \"preparation\", &wanted) : 0" in cloth, "the preparation waits for the translate hook's scan and makes the stages from it (0 stages made once)")
     need("RX_VK_RT_CLOTH_PREPARE_OBJECTS" in draw and "prepare_class(p.key, p.variant)" in draw, "the preparation caps the object-fed class")
+    need("rt_xfb_build_and_let_go(" in draw and "RX_VK_RT_CLOTH_PREPARE_KEEP_OBJECTS" in draw, "the object-fed class's capture pipelines are built into the cache and let go at once")
+    tex = (ROOT / "gpu" / "vk" / "vk_texture.cpp").read_text(encoding="utf-8")
+    need("rt_vram_line_pct(line_pct, used, allowed)" in tex and "vramline" in (ROOT / "gpu" / "vk" / "rt_kept_policy.h").read_text(encoding="utf-8"), "the textures' squeeze line follows the path mode's (one marked hook line, the word vramline)")
     docs = (ROOT / "docs" / "ray-tracing.md").read_text(encoding="utf-8")
     need("The swaying cloth" in docs and "RX_VK_RT_CLOTH_TRIS" in docs and "cloth=0|1" in docs and "default **on**" in docs, "docs/ray-tracing.md says the capture, the cap, the word and that it is off")
     print("ok: test_rt_cloth_fix")

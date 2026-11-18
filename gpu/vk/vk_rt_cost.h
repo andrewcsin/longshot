@@ -59,6 +59,8 @@ enum Hook : int {
     kEmVertex,      // (inside emitters::draw: the vertex stage run on the CPU for a draw's world triangles, emit::triangles_of)
     kEmIslands,     // (inside emitters::draw: the search for a draw's flat islands, island_shapes)
     kEmList,        // (inside emitters::draw's frame: the emissive list's and its cell lists' rebuild, Book::update)
+    kMaterial,      // (material_note: a lit draw's material, its tint, emission and window records, the emitters' slot note; inside scene_note_draw's time)
+    kClothFlag,     // (cloth::flagged, asked of each draw; inside scene_note_draw's time)
     kHookCount
 };
 void add(Hook h, int64_t ns);

@@ -29,13 +29,15 @@ struct Live {
     int glassintake = -1;     // (glassintake=0|1: a lit draw of a window program that writes no depth is taken as an ordinary camera instance, vk_rt_scene.cpp; -1 not said: RX_VK_RT_GLASS_INTAKE, default on)
     int preupgrade = -1;      // (preupgrade=0|1: a lit draw with a cut-out gives its cut-out to the instances of its geometry the pre-pass made as solid; -1 not said: RX_VK_RT_PRE_UPGRADE, default on)
     int budgetkeep = -1;      // (budgetkeep=0|1: over the bottom levels' budget only the bottom levels nothing refers to are freed, up to a quarter more than the budget; -1 not said: RX_VK_RT_BUDGET_KEEP, default on)
+    int hulls = -1;           // (hulls=0|1: a plain pre-pass draw (constant output, no texture, no discard) of a geometry no lit draw ever drew, sharing its object block with a lit cut-out draw, is a hull of a cut-out object and is not a ray's surface; -1 not said: RX_VK_RT_HULLS, default on)
+    int cascut = -1;          // (cascut=0|1: a sun cascade's mesh draw whose program cuts out and whose cut could not be baked is a blocker (the sun's rays near the camera do not take it), not a solid caster; -1 not said: RX_VK_RT_CASCADE_CUT, default on)
     int cloth = -1;           // (cloth=0|1: the swaying cloth's capture, vk_rt_cloth.h; -1 not said: the environment's, default on)
 };
 
 /// Whether two states of the words are the same (the line that confirms a changed word)
 inline bool same(const Live& a, const Live& b) {
     return a.keptclass == b.keptclass && a.keepall == b.keepall && a.keptswap == b.keptswap && a.keptgone == b.keptgone && a.clothscan == b.clothscan && a.warpfree == b.warpfree && a.clothkeep == b.clothkeep &&
-           a.jumpclear == b.jumpclear && a.idlekeep == b.idlekeep && a.cloth == b.cloth && a.vramline == b.vramline && a.glassintake == b.glassintake && a.preupgrade == b.preupgrade && a.budgetkeep == b.budgetkeep;
+           a.jumpclear == b.jumpclear && a.idlekeep == b.idlekeep && a.cloth == b.cloth && a.vramline == b.vramline && a.glassintake == b.glassintake && a.preupgrade == b.preupgrade && a.budgetkeep == b.budgetkeep && a.hulls == b.hulls && a.cascut == b.cascut;
 }
 
 /// The words of a control file's text (any words but these are not ours and are left alone); true when one of ours changed the state. `keepall_now` is set to the word's value when it was written
@@ -84,6 +86,12 @@ inline bool apply_text(const std::string& text, Live& l, int* keepall_now = null
         } else if (w.rfind("budgetkeep=", 0) == 0) {
             const int v = std::atoi(w.c_str() + 11) != 0 ? 1 : 0;
             if (v != l.budgetkeep) l.budgetkeep = v, changed = true;
+        } else if (w.rfind("hulls=", 0) == 0) {
+            const int v = std::atoi(w.c_str() + 6) != 0 ? 1 : 0;
+            if (v != l.hulls) l.hulls = v, changed = true;
+        } else if (w.rfind("cascut=", 0) == 0) {
+            const int v = std::atoi(w.c_str() + 7) != 0 ? 1 : 0;
+            if (v != l.cascut) l.cascut = v, changed = true;
         } else if (w.rfind("cloth=", 0) == 0) {
             const int v = std::atoi(w.c_str() + 6) != 0 ? 1 : 0;
             if (v != l.cloth) l.cloth = v, changed = true;

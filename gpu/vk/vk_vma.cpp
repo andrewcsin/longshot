@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <array>
 #include <cstring>
 #include <map>
 #include <mutex>

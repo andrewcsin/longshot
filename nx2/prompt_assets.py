@@ -1105,23 +1105,48 @@ BUTTON_COLORS = {
 }
 
 
+# the three left-hand controls people call L1/L2/L3 (and their right-hand mirrors) on any face: the bumper, the trigger
+# and the stick press. Shown as large labels with a leader on the invisible map, because they are the easiest to confuse.
+BUTTON_LABELS = {"lshoulder": "L1", "ltrigger": "L2", "lstick": "L3", "rshoulder": "R1", "rtrigger": "R2",
+                 "rstick": "R3", "back": "VIEW / -", "start": "MENU / +", "guide": "HOME"}
+BUTTON_LEGEND = "L1 = bumper, L2 = trigger, L3 = stick click (R1/R2/R3 on the right)"
+
+
+def _label(d, xy, text, fill=(255, 255, 255, 255)):
+    d.text(xy, text, fill=fill, stroke_width=3, stroke_fill=(0, 0, 0, 255))
+
+
 def button_map_image(face, picture=None):
-    """an invisible-to-the-game map of this face's picture: each pad input is a filled colour disc (a box for a screen,
-    touchpad or other keep-out) and its name. Data for authors/checks, not a texture written to the game."""
+    """an invisible-to-the-game map of this face's picture: one colour per pad input. Buttons and sticks are filled discs;
+    the bumpers and triggers (radius 0 in parts) are diamonds with a leader and a large L1/L2/R1/R2 label, and the sticks
+    are labelled L3/R3. Data for authors/checks, not a texture written into the game."""
     from PIL import Image, ImageDraw
     size = (picture.width, picture.height) if picture else (1160, 680)
     im = (picture.copy().convert("RGBA") if picture else Image.new("RGBA", size, (0, 0, 0, 0)))
     d = ImageDraw.Draw(im)
+    _label(d, (12, 8), BUTTON_LEGEND, fill=(255, 255, 255, 255))
     for pad, part in parts(face).items():
         if len(part) == 4:
             x0, y0, x1, y1 = part
             d.rectangle((x0, y0, x1, y1), outline=(180, 180, 180, 255), width=2)
-            d.text((x0 + 4, y0 + 4), pad, fill=(180, 180, 180, 255))
+            _label(d, (x0 + 4, y0 + 4), pad, fill=(180, 180, 180, 255))
             continue
         x, y, r = part
         c = BUTTON_COLORS.get(pad, (255, 255, 255))
-        d.ellipse((x - r, y - r, x + r, y + r), fill=c + (160,), outline=(0, 0, 0, 255), width=2)
-        d.text((x - 8, y - 5), pad[:4], fill=(0, 0, 0, 255))
+        name = BUTTON_LABELS.get(pad, pad[:4])
+        if r <= 0:   # a bumper or trigger: its part is an edge point, mark it clearly and lead the label away
+            left = x < size[0] / 2
+            d.polygon(((x, y - 11), (x + 11, y), (x, y + 11), (x - 11, y)), fill=c + (255,), outline=(0, 0, 0, 255))
+            lx, ly = x + (-78 if left else 78), y - 34
+            d.line((x, y, lx, ly + 9), fill=c + (255,), width=3)
+            _label(d, (lx - 16, ly), name, fill=c + (255,))
+        else:
+            d.ellipse((x - r, y - r, x + r, y + r), fill=c + (160,), outline=(0, 0, 0, 255), width=2)
+            if pad in ("lstick", "rstick"):
+                _label(d, (x - 9, y - 8), pad[:4], fill=(0, 0, 0, 255))
+                _label(d, (x - 32, y + r + 4), name + " click", fill=(255, 255, 255, 255))
+            else:
+                _label(d, (x - 9, y - 8), name, fill=(0, 0, 0, 255) if pad not in BUTTON_LABELS else c + (255,))
     return im
 
 

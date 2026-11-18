@@ -677,8 +677,8 @@ def main():
     if len(re.findall(r"case 0x303:", sdl_lib)) != 2 or "HOS_SDL_EV_TEXT" not in sdl_lib:
         raise SystemExit("FAIL: hos_sdl.c: SDL3's and SDL2's text input events are not both read")
     tick = block(menu, "void menu_tick() {")
-    need(tick, r"host->take_text\(!editing \? HOS_TEXT_OFF : pasting \? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64\)",
-         "menu_tick: the host is not told whether a field has the keyboard")
+    need(tick, r"host->take_text\(console_text \? HOS_TEXT_ON : !editing \? HOS_TEXT_OFF : pasting \? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64\)",
+         "menu_tick: the host is not told whether a field (or the console) has the keyboard")
     # (while a field has the keyboard, its branch comes before every page's: no key does anything else)
     first = tick.index("if (open_now.load() && editing) {")
     if first > tick.index("} else if (open_now.load() && page == 5) {"):

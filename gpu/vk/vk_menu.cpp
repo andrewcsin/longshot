@@ -215,6 +215,7 @@ bool row_fixed(const int* value) {
            (value == &opts.framegen_by && framegen_by_fixed()) ||   // (its line says why)
            (value == &opts.hud_layout && getenv("HOS_WIDE_UI") && *getenv("HOS_WIDE_UI"));   // (host/hos_wide_ui.c's, first)
 }
+
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
 // (longshot) Menu size: how large the overlays are drawn (vk_ui.h unit), Medium unless the player chooses Small or Large. It
 // was Auto by default, Large in fullscreen at 1080 lines and up while a controller opened the menu: the menu changed size with
@@ -379,8 +380,9 @@ Row rows[] = {
     {TAB_DEBUG, "Movement speed", nullptr, 0, 0, 0, nullptr,
      "How fast Link walks, runs and swims, as a multiple of his own speed. Choose with Left or Right.", nullptr, false, true, 11},
     {TAB_DEBUG, "Developer", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
-    // (its rows: gpu/vk/menu/pipeline_list.cpp's Save my pipeline list first, then the features' (framegen.cpp's Frame pacing,
-    // threads.cpp, replay_cache.cpp, gpu.cpp's Robust buffers and ASTC as RGBA8, intel.cpp), laptop.cpp's last)
+    // (its rows: gpu/vk/menu/pipeline_list.cpp's Save my pipeline list first, then console.cpp's Console, Console height and Notify
+    // time, then the features' (framegen.cpp's Frame pacing, threads.cpp, replay_cache.cpp, gpu.cpp's Robust buffers and ASTC as RGBA8,
+    // intel.cpp), laptop.cpp's last)
     // (the Gameplay tab's last rows: Bug report, gpu/vk/menu/bug_report.cpp; Restart and Quit, session.cpp)
 };
 } // namespace core
@@ -2106,6 +2108,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
         if (r.setting && r.setting->kind == menu::Kind::Action && r.setting->text)
             choice_cell(c, va, vb, r.setting->text(0), selected, false, false);
         else if (pending == &r) choice_cell(c, va, vb, "Press again to confirm", selected, false, false);
+
         else {
             choice_cell(c, va, vb, "", selected, false, false);
             ui::triangle(c, ImVec2(vb.x - 15 * s, mid), 10 * s, 1, selected ? ui::kGoldInk : ui::kInk);
@@ -3563,7 +3566,8 @@ void draw_startup(ui::Ctx& c) {
 // (#1633) What modules ask the renderer (menu_module.h): the HDR row's hint, why HDR on stays SDR, which the device
 // knows; the Motion controls row's text, which asks the host about the controller; the display rows' (menu/display.cpp)
 // V-Sync switch for the run, whether the window needs scaling and a filter's name; whether the game presents Native HDR
-// (menu/crt.cpp); Test vibration's press, the host's rumble_test (as a strength change gives)
+// (menu/crt.cpp); Test vibration's press, the host's rumble_test (as a strength change gives); whether the Debug tools are on and
+// the Console row's press, which opens the Debug tools console (menu/console.cpp)
 const char* hdr_sdr_hint(int v, int variant) { return hn_hdr(v, variant); }
 const char* display_vsync_env() { return vsync_env(); }
 bool display_filter_needed() { return filter_needed(); }
@@ -3589,6 +3593,12 @@ bool menu_on_tab(const char* tab) { return open_now.load() && page == 0 && !strc
 const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
     if (host && host->version >= 32 && host->rumble_test) host->rumble_test();
+}
+bool menu_cheats_on() { return cheats_on(); }
+/// (longshot) The Console row: the Insert menu closes and the Debug tools console opens at the next tick (vk_console.cpp)
+void menu_open_console() {
+    open_now = false, tune_mode = false, quick_debug = false, page = 0;
+    console::request_open();
 }
 
 void startup_fade_to(float f) { startup_fade.store(f, std::memory_order_relaxed); }
@@ -3902,7 +3912,7 @@ void menu_set_gpu_count(int count) {
         if (rows[i].value == &opts.gpu_device) restart_state.restart_value(restart_slot[i], opts.gpu_device);
 }
 
-bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
+bool menu_is_open() { return open_now.load(std::memory_order_relaxed) || console::captures_input(); }   // (the host drops the game's input while the Debug tools console is open too)
 double menu_target_ms() { return fps_target_ms(); }   // (the performance summary's: perf_report.cpp)
 int menu_fps_cap() { return fps_cap_now(); }          // (likewise: its fps_cap label)
 bool scene_tonemap_on() { return dev.hdr && opts.hdr == 2 && opts.hdr_tonemap == 1; }
@@ -4399,18 +4409,45 @@ void outputs_follow_screen() {
          dm::ratio_name({sw, sh}).c_str(), added);
 }
 
+/// (longshot, the Debug tools console) Its clock in milliseconds: the present's own; and, in a run of shots of every present (headless, the file
+/// RX_VK_SHOT_GO names is there), 1/60 s for each tick of the menu, so that the picture of a frame is the same in every run and a count of
+/// frames can say how long a slide took. Moved on once a tick (advance); the drawing only reads it
+int64_t console_now_ms(bool advance) {
+    static int64_t virt_us = 0, last_us = 0;
+    if (advance) {
+        const int64_t real_us = prof_now() / 1000;
+        bool fixed = false;
+#ifndef _WIN32
+        static const char* go = getenv("RX_VK_SHOT_GO");
+        struct stat sb;
+        fixed = dev.offscreen && go && stat(go, &sb) == 0;
+#endif
+        virt_us += fixed ? 16667 : last_us ? real_us - last_us : 0;
+        last_us = real_us;
+    }
+    return virt_us / 1000;
+}
+/// longshot_console_history.txt beside the options file ("" when the options have no place)
+std::string console_history_path() {
+    const std::string ini = ini_path();
+    if (ini.empty()) return "";
+    const size_t cut = ini.find_last_of("/\\");
+    return (cut == std::string::npos ? std::string() : ini.substr(0, cut + 1)) + "longshot_console_history.txt";
+}
 void menu_tick() {
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     share_finish();   // (Save my pipeline list's worker, done)
     fullscreen_tick();
     game_lang_tick();
     outputs_follow_screen();
-    enum { K_N = 18 };
+    enum { K_N = 20 };
+    static_assert(K_N == console::kKeys, "menu_tick's keys are the console's (vk_console.h Key)");
     static bool held[K_N];
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
                                   VK_RETURN, VK_DELETE, VK_BACK,
                                   'Q', 'E', VK_TAB,   // (the tabs: Q and E, Tab and Shift+Tab)
-                                  VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_F10};   // (the long lists: a page, the ends)
+                                  VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_F10,   // (the long lists: a page, the ends)
+                                  VK_OEM_3, 'L'};   // (the Debug tools console: its key, ` and ~, and Ctrl+L)
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
@@ -4494,7 +4531,8 @@ void menu_tick() {
         press[1] |= pad(HOS_PAD_UP), press[2] |= pad(HOS_PAD_DOWN), press[3] |= pad(HOS_PAD_LEFT);
         press[4] |= pad(HOS_PAD_RIGHT), press[5] |= pad(pad_back), press[7] |= pad(pad_confirm);
     }
-    std::vector<uint32_t> scripted;   // (longshot: RX_VK_MENU_SCRIPT's typing, for the text field that has the keyboard)
+    std::vector<uint32_t> scripted;   // (longshot: RX_VK_MENU_SCRIPT's typing, for the text field or the console that has the keyboard)
+    bool script_shift = false, script_ctrl = false;   // (the scripted Shift+Tab and Ctrl+L)
     {   // RX_VK_MENU_SCRIPT (test runs, which never have the focus): timed menu keys, "<seconds>:<INS|UP|DOWN|LEFT|RIGHT|ESC|ENTER|TABL|TABR>,...";
         // and the gamepad's face buttons by position, PADS PADE PADW PADN (bottom, right, left, top), as a controller's press.
         // (longshot) TYPE:<text> types the text up to the next comma, as the keyboard would; while a text field has the
@@ -4515,8 +4553,15 @@ void menu_tick() {
                 n += (int)len + 1;
             }
             for (const auto& k : edit_keys)
-                if (editing && !strcmp(key, k.name)) scripted.push_back(HOS_TEXT_KEY | (uint32_t)k.vk);
+                if ((editing || console::captures_input()) && !strcmp(key, k.name)) scripted.push_back(HOS_TEXT_KEY | (uint32_t)k.vk);
             for (int i = 0; i < 12; i++) press[i] |= *names[i] && !strcmp(key, names[i]);
+            {   // (the Debug tools console's keys: CONSOLE opens and closes it, TAB, SHTAB, PGUP, PGDN and CTRLL as the keyboard's)
+                static const struct { const char* name; int key; bool shift, ctrl; } console_script[] = {
+                    {"CONSOLE", 18, false, false}, {"TAB", 12, false, false}, {"SHTAB", 12, true, false},
+                    {"PGUP", 13, false, false}, {"PGDN", 14, false, false}, {"CTRLL", 19, false, true}};
+                for (const auto& k : console_script)
+                    if (!strcmp(key, k.name)) press[k.key] = true, script_shift |= k.shift, script_ctrl |= k.ctrl, pad_last = false;
+            }
             static const char* pads[] = {"PADS", "PADE", "PADW", "PADN"};
             for (int p = 0; p < 4; p++)
                 if (!strcmp(key, pads[p]) && open_now.load() && listening != 1) {
@@ -4533,7 +4578,8 @@ void menu_tick() {
     uint32_t typed[64];
     int typed_n = 0;
     const bool pasting = editing && open_now.load() && pad(pad_paste);
-    if (host && host->take_text) typed_n = host->take_text(!editing ? HOS_TEXT_OFF : pasting ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64);
+    const bool console_text = console::captures_input();   // (the console has the keyboard while it is open)
+    if (host && host->take_text) typed_n = host->take_text(console_text ? HOS_TEXT_ON : !editing ? HOS_TEXT_OFF : pasting ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64);
     if (editing && press[0] && !(pad(HOS_PAD_GUIDE) || chord_now)) press[0] = false;   // (Insert is the field's: Shift+Insert pastes)
     if (editing && (press[0] || press[6])) edit_end(false);   // (F1 or Home: the menu closes, the text as it was)
     // (the keyboard's Enter or Esc that ended an edit, as the menu's own press too: its queued press or its key state can come a
@@ -4551,18 +4597,44 @@ void menu_tick() {
     // controls as last drawn (hits, vk_menu_hit.h), whether it moved since the last frame, and its clicks and wheel since then
     MkwVkPointer ptr{};
     int mx = -1, my = -1;
+    float console_x = -1, console_y = -1;   // (the cursor in the window image's pixels, for the console)
     bool mouse = false, moved = false;
-    if (open_now.load() && host && host->pointer) {
+    if ((open_now.load() || console::captures_input()) && host && host->pointer) {
         mouse = host->pointer(&ptr) != 0;
         int ix = 0, iy = 0;
         menu_hit::to_image(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height,
                            &ix, &iy);
-        if (mouse) mx = ix - (int)menu_ox, my = iy;   // (the menu's column's pixels: draw_menu)
+        if (mouse) mx = ix - (int)menu_ox, my = iy, console_x = (float)ix, console_y = (float)iy;   // (the menu's column's pixels: draw_menu)
         static int last_x = -1, last_y = -1;
         moved = mouse && mouse_read && (mx != last_x || my != last_y);   // (not the first read: a cursor resting over the
         last_x = mx, last_y = my, mouse_read = true;                     // menu as it opens leaves the selection alone)
         if (moved) pad_last = false;
         if (!mouse) ptr.pressed = 0, ptr.wheel = 0;
+    }
+    {   // (longshot) the Debug tools console (vk_console.cpp): its key, its text, its keys and its pad while Debug tools is on; while it is open the
+        // menu's own keys (Insert, Esc, F1, Home, Enter, F10) are its, and the game gets no input (menu_is_open)
+        console::Input in;
+        in.now_ms = console_now_ms(true);
+        in.debug_tools = cheats_on();
+        in.menu_open = open_now.load();
+        in.press = press, in.held = held;
+        in.shift = (mine && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) || script_shift;
+        in.ctrl = (mine && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) || script_ctrl;
+        std::vector<uint32_t> console_typed(typed, typed + typed_n);
+        console_typed.insert(console_typed.end(), scripted.begin(), scripted.end());
+        in.typed = console_typed.data(), in.typed_n = (int)console_typed.size();
+        in.pad_press = pad_press, in.pad_confirm = pad_confirm, in.pad_back = pad_back, in.pad_last = pad_last;
+        if (can_bind()) in.pad_x = host->binding(HOS_BIND_PAD, HOS_SW_X, 0), in.pad_y = host->binding(HOS_BIND_PAD, HOS_SW_Y, 0);
+        in.mouse = mouse, in.x = console_x, in.y = console_y, in.pressed = ptr.pressed, in.wheel = ptr.wheel;
+        static const std::string history = console_history_path();
+        in.history_path = history.c_str();
+        in.host = host;
+        const console::Result cr = console::tick(in);
+        if (cr.eat) {
+            press[0] = press[5] = press[6] = press[7] = press[15] = press[17] = false;
+            edit_keys_until = prof_now() + 50000000LL;   // (an Enter or Esc of the console's, as the menu's own press a frame later: not taken)
+        }
+        if (cr.slide) logf("menu: the console finished %s in %d ticks, %d ms", cr.slide == 1 ? "opening" : "closing", cr.slide_ticks, cr.slide_ms);
     }
     // (closing with a setting that takes a restart changed: the restart question first, Later already chosen on it)
     auto later = [&] {
@@ -4980,9 +5052,10 @@ void menu_tick() {
             pending = nullptr;
             edit_end(false);   // (longshot: a text field being edited, its text as it was)
         }
-        if (now_open != told && app_window()) {
-            told = now_open;
-            PostMessageA(app_window(), WM_APP + 8, (WPARAM)now_open, (LPARAM)(now_open && esc_opens));
+        const bool free_mouse = now_open || console::captures_input();   // (the window lets the mouse go for the Debug tools console too)
+        if (free_mouse != told && app_window()) {
+            told = free_mouse;
+            PostMessageA(app_window(), WM_APP + 8, (WPARAM)free_mouse, (LPARAM)(free_mouse && esc_opens));
         }
     }
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);   // (what vk_fps.cpp measures)
@@ -5035,7 +5108,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const bool start = startup_on.load(std::memory_order_acquire);
     const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    const int64_t now_ms = prof_now() / 1000000;
+    const int64_t now_ms = console_now_ms(false);
     const bool con = console::wants_frame(now_ms, opts.con_notifytime);   // (the console moving, open, or a notify line alive)
     if (!start && !fps && !open && !con) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
@@ -5070,7 +5143,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    const int64_t now_ms = prof_now() / 1000000;
+    const int64_t now_ms = console_now_ms(false);
     const bool con = console::wants_frame(now_ms, opts.con_notifytime);
     if (!open && !fps && !con) return;
     if (!ui::begin(w, h)) return;

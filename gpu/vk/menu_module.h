@@ -43,6 +43,8 @@ const char* menu_version();   // (this build's version: nx2/build.py gives it to
 void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)
 bool menu_on_tab(const char* tab);   // (the menu is open on this tab (its id), not on a page of it)
 void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)
+bool menu_cheats_on();   // (the Debug tools are on: their row, or HOS_OOT_CHEATS=1. The Debug tools console's rows show then)
+void menu_open_console();   // (the Console row: the menu closes, the Debug tools console opens at the next tick, vk_console.h)
 namespace i18n {   // (vk_menu_i18n.h: the languages the language rows choose between)
 int lang_count();
 const char* lang_name(int index);

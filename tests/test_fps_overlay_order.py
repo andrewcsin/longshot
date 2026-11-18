@@ -61,6 +61,7 @@ bool wants_frame(int64_t, int) { return console_on; }
 void draw(ui::Ctx&, const Frame&, int64_t) { calls += "c"; }
 }
 console::Frame console_frame(const ui::Ctx&) { return {}; }
+int64_t console_now_ms(bool advance) { CHECK(!advance); return 0; }   // (the drawing only reads the console's clock; menu_tick moves it on)
 ''' + fn + r'''
 int main() {
     for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false}) for (bool con : {false, true}) {

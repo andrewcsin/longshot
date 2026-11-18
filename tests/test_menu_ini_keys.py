@@ -28,6 +28,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "button_prompts": "&opts.prompts",
     "camera_speed": "&opts.camera_speed",
     "compact_menu_key": "&opts.compact_menu_key",
+    "con_height": "&opts.con_height",   # (#1641: the Debug tools console's two, new on purpose; Console, an action, saves none)
+    "con_notifytime": "&opts.con_notifytime",
     "controller_in_background": "&opts.pad_background",
     "controller_menu_button": "&opts.pad_menu",
     "cpu_and_gpu_lines": "&opts.fps_dev_show[11]",

@@ -123,7 +123,10 @@ struct RuntimeInfo {
     /// (#1477 BC-0, RX_VK_MESH_FB_NO_EXPORT=1, test builds only, never on by default) the fallback epilogue keeps the
     /// records' validity words and the draw's counts but leaves the attribute lines unwritten: the mesh program still runs,
     /// so the run's frame time says how much of the fallback is the game's decode and how much is our record-export traffic.
-    /// The picture is garbage by design (the vertex stage reads stale payload); a timing instrument, not a rendering mode.
+    /// The slots then hold whatever the records buffer last carried (it is reused across programs, and only its header is
+    /// reset per draw), so the picture is stale garbage and some draws may show nothing at all: the arms' delta also folds
+    /// in the raster/fragment work the stale positions change, which the fb spans alongside read back out. A timing
+    /// instrument, not a rendering mode.
     bool mesh_fallback_no_export{};
 
     TessPrimitive tess_primitive{};

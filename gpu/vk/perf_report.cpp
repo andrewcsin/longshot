@@ -49,6 +49,8 @@ double period = pr::kPeriodDefault;   // (seconds of play between summaries: RX_
 constexpr double kMapEvery = 1;      // (seconds between asking the host where Link is)
 constexpr int kMaxPending = 48;      // (summaries waiting in perf_pending at most, about four hours of play: a player who never
                                      // starts the launcher, or is offline, doesn't fill the disk; the newest go unwritten)
+constexpr int kDrainPerSummary = 12; // (older summaries retried each period, the launcher sender's default: a full queue
+                                     // drains after a relay recovers instead of dropping every new summary)
 
 std::mutex mu;   // (the presenting thread's frames, against the exit's and a lost device's last summary)
 std::map<std::string, pr::MapTotals> maps;
@@ -263,9 +265,10 @@ void clean_pending() {
     }
 }
 
-/// Summaries an earlier session left waiting (the relay was busy or unreachable), oldest first: the game retries them at
-/// its own start now that the launcher no longer sends. On the summary thread, never on a frame's
-void send_pending() {
+/// Summaries left waiting (the relay was busy or unreachable), oldest first: at start all of them, then a bounded few
+/// from each period so a full queue can drain after the relay recovers. Stops on the first busy/unreachable answer,
+/// and skips a summary the caller has just sent itself. On the summary thread, never on a frame's
+void send_pending(int limit = kMaxPending, const std::string& skip = "") {
     namespace fsys = std::filesystem;
     if (send_url.empty()) return;
     const auto dir = folder / "perf_pending";
@@ -274,9 +277,12 @@ void send_pending() {
     for (fsys::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
         if (it->path().extension() == ".json") names.push_back(it->path().stem().string());
     std::sort(names.begin(), names.end());
+    int tried = 0;
     for (const auto& n : names) {
+        if (n == skip) continue;
         const pr::SendResult r = send_summary(n);
-        if (!pr::drop_after(r)) break;   // (busy or unreachable: the rest wait for a later start, as the launcher's sender did)
+        if (!pr::drop_after(r)) break;   // (busy or unreachable: the rest wait for a later pass, as the launcher's sender did)
+        if (++tried >= limit) break;
     }
 }
 
@@ -288,7 +294,13 @@ void write_summary(const std::filesystem::path& dir, const std::string& name, co
         int waiting = 0;
         for (fsys::directory_iterator it(pending, ec), end; !ec && it != end; it.increment(ec))
             waiting += it->path().extension() == ".json";
-        if (waiting >= kMaxPending) return;
+        if (waiting >= kMaxPending) {
+            send_pending(kDrainPerSummary);   // (make room for this one when the relay has recovered)
+            waiting = 0;
+            for (fsys::directory_iterator it(pending, ec), end; !ec && it != end; it.increment(ec))
+                waiting += it->path().extension() == ".json";
+            if (waiting >= kMaxPending) return;
+        }
     }
     fsys::create_directory(pending, ec);
     const fsys::path tmp = pending / (name + ".tmp"), path = pending / (name + ".json");
@@ -299,7 +311,8 @@ void write_summary(const std::filesystem::path& dir, const std::string& name, co
     }
     if (ok) fsys::rename(tmp, path, ec);
     if (!ok || ec) fsys::remove(tmp, ec);   // (whole or nothing: never send half a summary)
-    else send_summary(name);                // (the game sends what it wrote, on this thread of its own)
+    else if (pr::drop_after(send_summary(name)))
+        send_pending(kDrainPerSummary, name);   // (drain the older ones too, once what this period wrote is on its way)
 }
 
 /// The summary of what came in since the one before (under mu), written on a thread of its own unless `now` (the exit, a

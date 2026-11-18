@@ -72,6 +72,7 @@ typedef struct ZsDict {
 typedef struct ZsStream {
     uint64_t guest;   /* the stream object's guest address; 0: a free entry */
     ZSTD_DCtx *z;
+    size_t block_size_max;
     ZsDict *dict;
 } ZsStream;
 
@@ -249,14 +250,20 @@ static void zs_drop(uint64_t g) {   /* (stream object g's context, if it has one
 #define S_CTX(g) G64((g) + 48)
 
 /* one decompressContinue of n bytes at src, its output added to the output fields as the game adds it */
-static size_t zs_continue(ZSTD_DCtx *z, uint64_t g, uint64_t src, size_t n) {
+static size_t zs_continue(ZsStream *s, uint64_t g, uint64_t src, size_t n) {
     const uint64_t dst = S_DST(g);
-    const size_t room = (size_t)(int64_t)(int32_t)S_ROOM(g);
-    const size_t r = ZSTD_decompressContinue(z, GP(dst), room, GP(src), n);
-    /* (marked also when it fails: a block that ran out of room was partly written. libzstd may keep a block's literals in
-       the output room past the block, up to two blocks on: marked too) */
-    const size_t out = ZSTD_isError(r) ? 0 : r, span = out > (2u << 17) + 64 ? out : (2u << 17) + 64;
-    HOS_WRITTEN(GP(dst), span < room ? span : room);
+    const int32_t available = (int32_t)S_ROOM(g);
+    const size_t room = available > 0 ? (size_t)available : 0;
+    const ZSTD_nextInputType_e input = ZSTD_nextInputType(s->z);
+    const size_t r = ZSTD_decompressContinue(s->z, GP(dst), room, GP(src), n);
+    if (input == ZSTDnit_block || input == ZSTDnit_lastBlock) {
+        /* Streaming literals can occupy the current output block, with over-copy slack. Headers,
+           checksums and skippable input only change the decoder. A failed block may have written
+           before libzstd diagnosed it, so publish the whole supplied output room on that path. */
+        size_t span = room;
+        if (!ZSTD_isError(r) && span > s->block_size_max + 64) span = s->block_size_max + 64;
+        HOS_WRITTEN(GP(dst), span);
+    }
     if (ZSTD_isError(r)) return r;
     S_DST(g) = dst + (uint64_t)(int64_t)(int32_t)r;
     S_ROOM(g) -= (uint32_t)r;
@@ -265,7 +272,8 @@ static size_t zs_continue(ZSTD_DCtx *z, uint64_t g, uint64_t src, size_t n) {
 }
 
 /* f_80115c80's loop over one chunk (src, n) of a started stream: its result */
-static int32_t zs_chunk(ZSTD_DCtx *z, uint64_t g, uint64_t src, int32_t n) {
+static int32_t zs_chunk(ZsStream *s, uint64_t g, uint64_t src, int32_t n) {
+    ZSTD_DCtx *z = s->z;
     while (n >= 1) {
         const size_t want = ZSTD_nextSrcSizeToDecompress(z);
         if (want == 0) {   /* (input after the frame's end) */
@@ -286,7 +294,7 @@ static int32_t zs_chunk(ZSTD_DCtx *z, uint64_t g, uint64_t src, int32_t n) {
                 n -= take;
             }
             if (staged < w) continue;
-            r = zs_continue(z, g, S_STAGE(g), want);
+            r = zs_continue(s, g, S_STAGE(g), want);
             if (ZSTD_isError(r)) goto fail;
             staged = (int32_t)S_STAGED(g);
             if (staged != w) {
@@ -306,7 +314,7 @@ static int32_t zs_chunk(ZSTD_DCtx *z, uint64_t g, uint64_t src, int32_t n) {
             S_STAGED(g) = (uint32_t)n;
             break;
         }
-        r = zs_continue(z, g, src, want);
+        r = zs_continue(s, g, src, want);
         if (ZSTD_isError(r)) goto fail;
         src += want;
         n -= w;
@@ -348,6 +356,8 @@ int hos_zstd_stream(Ctx *c) {
             zs_note(why);
             return 0;
         }
+        /* A prefilled staging buffer can supply a different header to the decoder. */
+        s->block_size_max = S_STAGED(g) ? ZSTD_BLOCKSIZE_MAX : fh.blockSizeMax;
         S_LEFT(g) = (uint32_t)size;
         ZSTD_decompressBegin_usingDDict(s->z, s->dict ? s->dict->dd : NULL);
         S_CTX(g) = S_WORK(g);
@@ -356,7 +366,7 @@ int hos_zstd_stream(Ctx *c) {
         return 0;   /* (a stream that started lifted) */
     }
     const int away = mode == 1 ? hos_vcore_away() : 0;
-    const int32_t ret = zs_chunk(s->z, g, src, n);
+    const int32_t ret = zs_chunk(s, g, src, n);
     if (away) hos_vcore_back();
     HOS_WRITTEN(GP(g), 56);   /* (after its last write: a mark taken by the GPU mirror's scan in between would miss them) */
     zs_give(s, S_STATE(g) == 3 || S_STATE(g) == 4);

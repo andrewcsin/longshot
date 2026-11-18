@@ -152,12 +152,15 @@ int main(int argc, char **argv) {
         const int32_t st[2] = {*(uint8_t *)GP(g), (int32_t)G32(g + 20)};   /* (the object's state, still to come, output) */
         fwrite(st, 4, 2, out);
         fwrite(GP(g + 8), 8, 1, out);
+        uint32_t output_pages = 0;
+        for (size_t q = 0x%x >> 12; q < (0x%x >> 12); q++) output_pages += marks[q];
+        fwrite(&output_pages, 4, 1, out);
     }
     fwrite(zs_mem, 1, SIZE, out);
     fclose(out);
     return 0;
 }
-''' % (SIZE, S0)
+''' % (SIZE, S0, DST - BASE, DST + DST_CAP - BASE)
 
 # first calls from two threads at once. Held in the log: the second runs start to end while the first is in its first log
 # line (a stand-in hos_log holds it there), so a switch published after its log line, or a log line written under zs_lock,
@@ -389,8 +392,9 @@ def run(exe, tmp, ops, mode="1", pre=()):
     if r.returncode:
         raise Crash("the fixture stopped with %#x" % (r.returncode & 0xFFFFFFFF))
     raw = res.read_bytes()
-    calls = [struct.unpack_from("<5iQiiQ", raw, 44 * k) for k in range(len(ops))]
-    mem = raw[44 * len(ops):]
+    record = struct.Struct("<5iQiiQI")
+    calls = [record.unpack_from(raw, record.size * k) for k in range(len(ops))]
+    mem = raw[record.size * len(ops):]
     return calls, mem
 
 
@@ -460,6 +464,20 @@ def checks(exe, tmp, quick=False):
     raw = zstandard.ZstdCompressionDict(synth("text", 16 << 10, 7), dict_type=zstandard.DICT_TYPE_RAWCONTENT)
     text, mesh, mixed = synth("text", 200 << 10, 1), synth("mesh", 64 << 10, 2), synth("mixed", 300 << 10, 3)
     zero, noise, small = synth("zero", 300 << 10, 4), synth("noise", 150 << 10, 5), synth("text", 48 << 10, 6)
+    # Feed the header, final data block, and checksum separately into a much larger destination.
+    frame = compress(b"A", 3, True)
+    head = zstandard.frame_header_size(frame)
+    pieces = (frame[:head + 3], frame[head + 3:-4], frame[-4:])
+    ops = [([(SRC[0], part)], [s_obj(0), SRC[0], len(part), 0]) for part in pieces]
+    calls, mem = run(exe, tmp, ops, pre=[s_init(0)])
+    check_calls(chk, "one-byte stream metadata", calls)
+    marked = [call[9] for call in calls]
+    chk(marked == [0, 1, 0] and mem[DST - BASE] == ord("A"),
+        "one-byte stream: header, data and checksum marked %s output pages (expected 0, 1, 0)" % marked)
+    ops = stream(0, frame, "whole", init=s_init(0, room=-1))
+    calls, mem = run(exe, tmp, ops)
+    chk(signed(calls[-1][5]) == -2 and calls[-1][9] == 0 and mem[DST - BASE] == 0,
+        "negative output capacity must reject a data block without writes or output marks")
     frames = [("text", text, compress(text, 3), None, None), ("mesh-l19-ck", mesh, compress(mesh, 19, True), None, None),
               ("mixed-ck", mixed, compress(mixed, 6, True), None, None), ("rle", zero, compress(zero, 1), None, None),
               ("raw-ck", noise, compress(noise, 1, True), None, None), ("empty", b"", compress(b""), None, None),

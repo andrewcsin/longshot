@@ -311,7 +311,8 @@ PICTURE_BUTTONS = {"east": (869, 227, 31), "south": (800, 286, 31), "north": (80
 # group, as the game's round its face buttons, the label's icon telling which) or a pad input (fixed: the sticks)
 GUIDES = ("ControllerGuide_Pro_00", "ControllerGuide_Pro_01")
 # (longshot) the page's other leader line textures: a face may give any of the five by hand, and a hand-given one is
-# written whole, with no line drawn over it (nx2/prompt_faces/README.md)
+# written whole, with no line drawn over it; 02 to 04 (ZR, the d-pad, L and R) over the game's labels' bars, kept from the
+# game's (nx2/prompt_faces/README.md)
 HAND_GUIDES = tuple(f"ControllerGuide_Pro_0{i}" for i in range(5))
 GUIDE_SCALE, GUIDE_AT, BARS = 1.1136, (131.3, 462.6), (147, 1407)
 GUIDE_LINES = [(0, 0, 333, "zl"), (1, 0, 561, "minus"), (0, 0, 667, "lstick"), (0, 1, 558, "plus"), (0, 1, 713, "a"),
@@ -521,9 +522,16 @@ def face_layers(b, tex, face, otf):
         r = max(c[2] for c in PICTURE_BUTTONS.values())
         layers.append(Layer(name + ".png", name, 0xFF, 0, im, (min(xs) - r, min(ys) - r, max(xs) + r + 1, max(ys) + r + 1)))
     layers += guide_layers_of(b, tex, face)
+    return hand_layers(face, layers)
+
+
+def hand_layers(face, layers):
+    """layers with each image nx2/prompt_faces/<face>/ has by its name in place of the made one (of the same size, or the
+    build stops); not ControllerGuide_Pro_02 to 04, which guide_layers_of has already put over the game's labels' bars"""
+    from PIL import Image
     for layer in layers:
         hand = override(face, layer.name)
-        if hand:
+        if hand and not (layer.texture in HAND_GUIDES and layer.texture not in GUIDES):
             im = Image.open(hand).convert(layer.im.mode)
             if im.size != layer.im.size:
                 raise SystemExit(f"prompts: {hand} is {im.size[0]}x{im.size[1]}, the texture {layer.im.size[0]}x{layer.im.size[1]}")
@@ -827,11 +835,16 @@ def guide_layers_of(b, tex, face):
         if not hand:
             continue
         im = Image.open(hand).convert("L")
-        mine = im.getbbox()
-        if not mine:
+        own = decode(b, tex[name])
+        if im.size != own.size:
+            raise SystemExit(f"prompts: {hand} is {im.size[0]}x{im.size[1]}, the texture {own.size[0]}x{own.size[1]}")
+        box = ImageChops.lighter(own, im).getbbox()   # (the game's own lines go with ours: ours cover them; none: no lines)
+        if not box:
             continue
-        box = ImageChops.lighter(decode(b, tex[name]), im).getbbox() or mine   # (the game's own lines go with ours: ours cover them)
-        layers.append(Layer(name + ".png", name, 0xFF, 0, im, box))
+        bars = Image.new("L", own.size, 0)   # (the game's labels' bars stay under the lines given: nothing of the game's in git)
+        bars.paste(own.crop((0, 0, BARS[0], own.height)), (0, 0))
+        bars.paste(own.crop((BARS[1], 0, own.width, own.height)), (BARS[1], 0))
+        layers.append(Layer(name + ".png", name, 0xFF, 0, ImageChops.lighter(bars, im), box))
     return layers
 
 

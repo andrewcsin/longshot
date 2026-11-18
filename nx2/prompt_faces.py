@@ -45,6 +45,10 @@ def _parts(axis, sticks, dpad, face, small, home, shoulders, **boxes):
 
 SWITCH_PARTS = _parts(1159, ((348, 227, 48), (683, 348, 48)), (455, 348, 45, 17),
                       ((800, 168), (731, 227), (869, 227), (800, 286), 32), (477, 161, 19), (631, 227, 21), ((375, 39), (290, 60)))
+# the PlayStation faces' picture, drawn by hand (nx2/prompt_faces/ps4/ and ps5/Controller_Pro.png, the same DualSense): its
+# parts, and the lines it gives for the game's other textures (ControllerGuide_Pro_02 to 04) were drawn to them
+_DUALSENSE = _parts(1158, ((442, 334, 44), (716, 334, 44)), (312, 213, 45, 21), ((848, 146), (786, 213), (910, 213), (848, 279), 27),
+                    (379, 115, 11), (579, 327, 26), ((340, 49), (265, 68)), touchpad=(413, 57, 751, 240), mute=(559, 376, 599, 388))
 
 FACES = {
     "xbox": dict(
@@ -65,8 +69,7 @@ FACES = {
             ("pad", .499, .200, (.320, .280), None), ("face", .742, .285, .072, "west"), ("face", .814, .175, .072, "north"),
             ("face", .814, .395, .072, "south"), ("face", .886, .285, .072, "east"), ("small", .298, .130, .036, "back"),
             ("small", .702, .130, .036, "start"), ("small", .500, .510, .046, "guide")]),
-        parts=_parts(1160, ((447, 357, 40), (713, 357, 40)), (326, 237, 49, 18), ((841, 177), (781, 234), (901, 234), (841, 292), 28),
-                     (412, 153, 12), (580, 352, 16), ((320, 67), (408, 97)), touchpad=(446, 117, 712, 263)),
+        parts=_DUALSENSE,
         icons=dict(_DPAD, south="button_cross", east="button_circle", west="button_square", north="button_triangle",
                    back="/playstation4_button_share", start="/playstation4_button_options", lshoulder="trigger_l1",
                    rshoulder="trigger_r1", ltrigger="trigger_l2", rtrigger="trigger_r2", lstick="button_l3", rstick="button_r3")),
@@ -77,8 +80,7 @@ FACES = {
             ("pad", .498, .175, (.400, .300), None), ("face", .765, .265, .078, "west"), ("face", .840, .150, .078, "north"),
             ("face", .840, .380, .078, "south"), ("face", .915, .265, .078, "east"), ("small", .248, .080, .036, "back"),
             ("small", .750, .080, .036, "start"), ("small", .496, .480, .046, "guide"), ("small", .496, .575, .030, None)]),
-        parts=_parts(1158, ((432, 350, 55), (726, 350, 55)), (292, 222, 46, 26), ((869, 158), (804, 221), (929, 221), (869, 286), 29),
-                     (366, 125, 12), (579, 353, 26), ((338, 58), (311, 63)), touchpad=(402, 70, 758, 248), mute=(558, 391, 601, 399)),
+        parts=_DUALSENSE,
         icons=dict(_DPAD, south="button_cross", east="button_circle", west="button_square", north="button_triangle",
                    back="/playstation5_button_create", start="/playstation5_button_options", lshoulder="trigger_l1",
                    rshoulder="trigger_r1", ltrigger="trigger_l2", rtrigger="trigger_r2", lstick="button_l3", rstick="button_r3")),

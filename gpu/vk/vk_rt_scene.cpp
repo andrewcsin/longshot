@@ -108,6 +108,7 @@
 #include "vk_rt_scene_big.h"
 #include "vk_rt_scene_who.h"
 #include "vk_rt_holes.h"   // (ours, not #727's: a terrain patch open at the game's holes, without micromaps)
+#include "rt_sunpass.h"   // (ours, not #727's: the sun through a confirmed opening)
 #include "vk_rt_cost.h"   // (ours, not #727's: RX_VK_RT_COST, where the top level's CPU time goes)
 #include "vk_rt_inst.h"   // (ours, not #727's: RX_VK_RT_PERSIST, the instances that keep their slot in the top level)
 #include "vk_rt_bindless.h"   // (ours, not #727's: the store's bound looks at the bindless table the records keep in use)
@@ -3367,10 +3368,11 @@ void scene_note_draw(const NvnState& s, const Program& p, const DrawArgs& d, con
     t_facts = SceneDrawFacts{}, t_facts.known = true, t_facts.program = p.key, t_facts.geometry = scene_geometry_hash(s, d), t_facts.dw = s.ds.dw != 0, t_facts.blended = (s.color.blend_en & 1) != 0;   // (ours, not #727's: what the intake does with this draw, scene_last_draw)
     if (emitters::measure_wanted() && !(at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && at.depth && at.depth_format == VK_FORMAT_D32_SFLOAT)) emitters::draw_offscreen(s, p, d, skinned(s) >= 0, at.width, at.height, static_cast<uint32_t>(at.n >= 1 ? at.color_format[0] : 0));   // (ours, not #727's: a named flame drawn into a particle layer)
     // (the scene's depth pre-pass and whatever else writes its depth: the forward lighting's draws test it and leave it)
-    if (!at.depth || !s.ds.dt || s.raster_discard) return;
+    if (!at.depth || !s.ds.dt || s.raster_discard) return emitters::note_not_scene(p, !at.depth ? "the draw has no depth target" : !s.ds.dt ? "no depth test: the sky dome, a screen effect or the interface" : "raster discard");   // (ours, not #727's: the emission census says why a draw never came to the emitters' look)
     const bool color = at.n >= 1 && at.color[0] && at.color_format[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     const bool d32 = at.depth_format == VK_FORMAT_D32_SFLOAT;
     const bool scene = color && d32;
+    if (!scene) emitters::note_not_scene(p, "target is not the scene's colour and depth (a shadow map, a particle layer, the interface): the offscreen route's, flames=1");   // (ours, not #727's)
     // (the forward lighting's draws write the scene's colour: their textures say what the geometry's material is. They write
     // the depth again too, equal to the pre-pass's: the same geometry at the same place, in the top level once)
     // (any draw into the scene's colour is asked: the channel mask did not tell the lighting's draws from the pre-pass's, and
@@ -4011,6 +4013,12 @@ VkAccelerationStructureKHR scene_tlas(VkCommandBuffer cmd) {
         if (path_mode && (census_src == -1 || census_src == static_cast<int>(casters::kRemembered)) && !n.skinned && !n.terrain && (n.mask == kOpaque || n.mask == kCutout) && n.g.count >= 900)   // (ours, not #727's: a model of the camera's, its box for the estimate of being inside a building: vk_rt_temple.h)
             temple::note_model(GeoHash{}(n.g), {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half}, m);
         if (glass::passes(n.program)) in.mask = 0;   // (ours, not #727's: the glass of a window under glasspass=all is taken by no ray: the sun and the sky come in)
+        // THE SUN THROUGH A CONFIRMED OPENING (ours, not #727's: the emitters' sunpass=1, rt_sunpass.h, docs/ray-tracing.md): an instance of an opening's object block that stands in the opening's footprint (its pre-pass twin, its frame: not a door of the
+        // same block, which stands elsewhere) has the pass mask 0x20, which the sun's, the sky's, the lights' and the eye's rays leave out; the pane drops the sun's part of its far-face term, so the sun is counted once. The rows are written again when the set changes
+        if (n.object && !n.skinned && !n.terrain && emitters::sun_pass_active()) {
+            float lo[3], hi[3];
+            if (big::world_box(GeoHash{}(n.g), {n.g.vbuf, n.g.vsize, n.g.ibuf, n.g.stride, n.g.pos, n.g.count, n.g.base_vertex, n.g.itype, n.g.half}, m, lo, hi) && emitters::sun_passes_box(n.object, lo, hi)) in.mask = rt_sunpass::kPassMask, emitters::note_sun_instance();   // (ours, not #727's: the sun through a confirmed opening)
+        }
         if (big::active()) {   // (ours, not #727's: the biggest instances told, the leave list: vk_rt_scene_big.h)
             big::Placed bp;
             bp.key = GeoHash{}(n.g), bp.program = n.program, bp.mask = in.mask, bp.tris = static_cast<uint32_t>(n.g.count) / 3;

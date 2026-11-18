@@ -18,6 +18,7 @@
 
 #include "rt_emit_evidence.h"
 #include "rt_emit_islands.h"
+#include "rt_sunpass.h"
 #include "rt_look.h"
 #include "rt_emitters_report.h"
 #include "rt_flame_census.h"
@@ -43,6 +44,8 @@ const rt_grid::Params& grid_params() {
 
 constexpr size_t kIslandCacheMax = 32768;   // (geometries whose shapes are kept: a temple's models are some thousands, and a cache that empties at 512 reads every one of them again every frame)
 constexpr uint64_t kIslandBudgetNs = 4000000;
+constexpr uint32_t kBehindTinyRun = 6;       // (measurements in a row that found no pixel the draw wrote)
+constexpr uint64_t kBehindTinyRetry = 300;  // (frames such a candidate is left alone)
 constexpr uint64_t kCardBigSkip = 600;   // (frames a screen-sized unlit draw is left alone)
 constexpr uint64_t kGuidedZeroSkip = 120;   // (frames a geometry whose guide read nothing in three measurements is left alone: a web that catches fire is looked at again within two seconds)
 
@@ -85,11 +88,24 @@ struct State {
     };
     std::unordered_map<uint64_t, Behind> behind;
     struct Open {   // (the opening evidence, emitauto: a lit draw with no ordinary instance is an opening when the colour behind it was the sky's: the draws asked, measurements scheduled, of them no lane, results, too few pixels, and the verdicts)
-        uint64_t asked = 0, scheduled = 0, no_lane = 0, results = 0, tiny = 0, taken = 0, unmeasured = 0, not_sky = 0, no_rect = 0, no_island = 0, too_big = 0, skipped = 0, deferred = 0, island_not_sky = 0, large_taken = 0;
+        uint64_t asked = 0, scheduled = 0, no_lane = 0, results = 0, tiny = 0, taken = 0, unmeasured = 0, not_sky = 0, no_rect = 0, no_island = 0, too_big = 0, skipped = 0, deferred = 0, island_not_sky = 0, large_taken = 0, released = 0;
     } open;
+    // (ours, sunpass: the confirmed openings' object blocks and footprints, their life, and what the status line counts)
+    rt_sunpass::Set sun_set;
+    struct SunStats {
+        uint64_t confirmed = 0, expired = 0, cleared = 0, panes_flagged = 0;
+    } sunpass;
+    // (ours, the emission guide: per guided program this interval: its results, the pixels they counted, the sum of colour x pixels, the brightest draw's mean)
+    struct GuidedStat {
+        uint64_t results = 0, pixels = 0;
+        double sum[3]{};
+        float peak_luma = 0.0f, peak[3]{};
+    };
+    std::unordered_map<uint64_t, GuidedStat> gstats;
     rt_evidence::Table evidence;   // (the opening evidence's table, rt_emit_evidence.h: which draws are looked at)
     uint64_t glass_epoch = 0;                          // (vk_rt_glass.h epoch(): the cache of islands is of this)
     float picture_level = 0.2f;   // (the game's mean luminance over the covered pixels: what "brighter than the room" is measured against)
+    std::unordered_map<uint64_t, uint32_t> behind_tiny;   // (a candidate geometry -> its measurements in a row with no pixel)
     std::unordered_map<uint32_t, uint64_t> behind_slot;   // (the lane slot that stands for a pane draw's measurement -> its geometry)
     std::unordered_map<uint64_t, Refusal> refused;
     uint32_t candidates_frame = 0;   // (measured draws made this frame: the cap)
@@ -126,8 +142,13 @@ struct State {
         uint64_t asked = 0, scheduled = 0, no_lane = 0, no_rect = 0, results = 0, tiny = 0, lights = 0, zero = 0, no_island = 0;
     } guide;
     struct Card {   // (the unlit card route: draws asked, refused by the cheap tests, screen-sized)
-        uint64_t asked = 0, refused = 0, screen_sized = 0;
+        uint64_t asked = 0, refused = 0, screen_sized = 0, pending = 0;
     } card;
+    struct CardTrace {   // (the unlit card gate by program: the draws that came to it and the reason of the last refusal)
+        uint64_t draws = 0;
+        const char* why = "";
+    };
+    std::unordered_map<uint64_t, CardTrace> card_trace;
     std::unordered_map<uint64_t, int8_t> card_prog;   // (a program -> whether it has no lighting loop and a colour that does not depend on the screen: 1, 0)
     std::unordered_set<uint64_t> lit_blocks_now, lit_blocks_prev;   // (the object blocks of this frame's and the last frame's lit draws: an unlit draw of the same object is its pre-pass)
     uint64_t lit_blocks_frame = 0;
@@ -189,7 +210,17 @@ std::atomic<bool> g_census{[] {
 }()};   // (`flamecensus=` of the control file, or RX_VK_RT_FLAME_CENSUS: off by default)
 std::atomic<uint64_t> g_stand_in_pixels{0};   // (pixels lit by a light that is no emissive-list entry, summed over the census)
 std::atomic<bool> g_emit_census{false};   // (`emitcensus=`: a census is running)
-std::atomic<bool> g_emit_auto{false};   // (`emitauto=0|1`: the general rule: off until the census has been looked at)
+std::atomic<bool> g_emit_auto{false};
+std::atomic<bool> g_sunpass{false}, g_guide_on{true};   // (ours: `sunpass=0|1` (the emitters' word); the path's `emitguide=0|1`, set each frame)
+std::atomic<uint64_t> g_sun_instances{0};          // (the instances the intake gave the pass mask since the last status line)
+// (ours: the rule's BUDGETS a frame, on the thread that notes the draws: the offscreen look (the draws into particle layers and the like: with emitauto every blended one is looked at) and the emitters' look at the scene's draws. Past a budget
+// the rest of the frame's draws are left alone, and counted)
+constexpr int64_t kOffscreenBudgetNs = 3000000, kRuleBudgetNs = 8000000;
+thread_local uint64_t t_off_frame = ~0ull, t_rule_frame = ~0ull;
+thread_local int64_t t_off_ns = 0, t_rule_ns = 0;
+thread_local bool t_rule_off = false;
+std::atomic<uint64_t> g_off_looked{0}, g_off_skipped{0}, g_off_ns{0}, g_rule_hits{0}, g_rule_skipped{0};
+inline bool rule_on() { return g_emit_auto.load() && !t_rule_off; }   // (`emitauto=0|1`: the general rule: off until the census has been looked at)
 std::atomic<bool> g_flame_hold{true};   // (`flamehold=0|1`, on by default)
 std::atomic<int> g_glass_panes{1};   // (`glasspanes=0|1|2|3`: 1 by default: 2 the camera-only trial, 3 the lit draws the scene's intake holds no ordinary instance of)
 std::atomic<bool> g_census_all{false};   // (`flamecensus=2`: every blended draw)
@@ -270,21 +301,64 @@ void tell_flames(State& S) {
     }
     logf("vk: rt emitters: sprite lights dropped with their draw (a bulb drawn in fewer than %u distinct frames is a particle's and has no light when its draw ends; anchored bulbs are kept while unseen): %llu", rt_emitters::kAnchorFrames, static_cast<unsigned long long>(S.stats.sprites_dropped));
     S.stats.sprites_dropped = 0;
-    if (S.card.asked || S.card.refused) {
-        logf("vk: rt emitters: the unlit card route (emitauto: an opaque world draw whose program has no lighting loop and writes a colour of its own): %llu draws asked, %llu refused by the cheap tests (no depth test, no colour written, not a mesh, its object has a lit draw), %llu screen-sized",
-             static_cast<unsigned long long>(S.card.asked), static_cast<unsigned long long>(S.card.refused), static_cast<unsigned long long>(S.card.screen_sized));
+    if (g_emit_auto.load()) {
+        const uint64_t looked = g_off_looked.exchange(0), skipped = g_off_skipped.exchange(0), ns = g_off_ns.exchange(0), hits = g_rule_hits.exchange(0), rule_skipped = g_rule_skipped.exchange(0);
+        logf("vk: rt emitters: the rule's budgets a frame (emitauto): the offscreen look (blended draws into particle layers and the like) looked at %llu draws in %.2f ms, %llu left alone for want of its %.0f ms a frame; the emitters' look at the scene's draws passed its %.0f ms in %llu frames (%llu draws then looked at without the rule)",
+             static_cast<unsigned long long>(looked), static_cast<double>(ns) / 1.0e6, static_cast<unsigned long long>(skipped), static_cast<double>(kOffscreenBudgetNs) / 1.0e6, static_cast<double>(kRuleBudgetNs) / 1.0e6, static_cast<unsigned long long>(hits), static_cast<unsigned long long>(rule_skipped));
+    }
+    if (g_sunpass.load() || S.sunpass.confirmed || S.sun_set.size()) {
+        logf("vk: rt emitters: the sun through confirmed openings (sunpass=%d): %zu openings' object blocks hold (confirmed %llu, let go unseen %llu, cleared with the area %llu this interval), %llu instances were given the pass mask (counted as the intake places them each frame), %llu pane lights flagged to drop the sun's part",
+             g_sunpass.load() ? 1 : 0, S.sun_set.size(), static_cast<unsigned long long>(S.sunpass.confirmed), static_cast<unsigned long long>(S.sunpass.expired), static_cast<unsigned long long>(S.sunpass.cleared), static_cast<unsigned long long>(g_sun_instances.exchange(0)), static_cast<unsigned long long>(S.sunpass.panes_flagged));
+        S.sunpass = {};
+    }
+    if (S.card.asked || S.card.refused || S.card.pending) {
+        std::vector<std::pair<uint64_t, uint64_t>> order;   // (draws, program)
+        for (const auto& kv : S.card_trace) order.emplace_back(kv.second.draws, kv.first);
+        std::sort(order.begin(), order.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+        std::string by_program;
+        for (size_t i = 0; i < order.size() && i < 10; i++) {
+            char t[400];
+            std::snprintf(t, sizeof t, "%s%016llx %llu draws: %s", i ? "; " : "", static_cast<unsigned long long>(order[i].second), static_cast<unsigned long long>(order[i].first), S.card_trace[order[i].second].why);
+            by_program += t;
+        }
+        logf("vk: rt emitters: the unlit card route (emitauto: an opaque world draw whose program has no lighting loop and writes a colour of its own): %llu draws asked, %llu refused by the cheap tests, %llu waiting for the program to be read, %llu screen-sized; the draws that came to the gate by program, with the last test that turned each away (the ten with most): %s",
+             static_cast<unsigned long long>(S.card.asked), static_cast<unsigned long long>(S.card.refused), static_cast<unsigned long long>(S.card.pending), static_cast<unsigned long long>(S.card.screen_sized), by_program.empty() ? "none" : by_program.c_str());
         S.card = {};
+        S.card_trace.clear();
     }
     if (S.guide.asked) {
         logf("vk: rt emitters: the emission guide's draws (a lit program that stores its own emission term, emitauto): %llu asked (a geometry the table knows to be of no use costs a lookup), measurements scheduled %llu (no lane %llu, no rectangle on the picture %llu, no island %llu), results %llu (%llu with no pixel of the draw holding an emission), lights made %llu, draws with a zero or faint mean %llu; %s",
              static_cast<unsigned long long>(S.guide.asked), static_cast<unsigned long long>(S.guide.scheduled), static_cast<unsigned long long>(S.guide.no_lane), static_cast<unsigned long long>(S.guide.no_rect), static_cast<unsigned long long>(S.guide.no_island),
              static_cast<unsigned long long>(S.guide.results), static_cast<unsigned long long>(S.guide.tiny), static_cast<unsigned long long>(S.guide.lights), static_cast<unsigned long long>(S.guide.zero), guides_emission_summary().c_str());
+        {
+            std::vector<std::pair<uint64_t, uint64_t>> order;   // (pixels, program)
+            for (const auto& kv : S.gstats) order.emplace_back(kv.second.pixels, kv.first);
+            std::sort(order.begin(), order.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+            std::string list;
+            const auto add = [&](uint64_t key) {
+                const auto it = S.gstats.find(key);
+                char t[300];
+                if (it == S.gstats.end()) std::snprintf(t, sizeof t, "%s%016llx not measured this interval", list.empty() ? "" : "; ", static_cast<unsigned long long>(key));
+                else {
+                    const State::GuidedStat& g = it->second;
+                    const double px = g.pixels ? static_cast<double>(g.pixels) : 1.0;
+                    std::snprintf(t, sizeof t, "%s%016llx %llu results %llu pixels, mean %.3f %.3f %.3f, brightest draw %.3f %.3f %.3f", list.empty() ? "" : "; ", static_cast<unsigned long long>(key), static_cast<unsigned long long>(g.results), static_cast<unsigned long long>(g.pixels),
+                                  g.sum[0] / px, g.sum[1] / px, g.sum[2] / px, static_cast<double>(g.peak[0]), static_cast<double>(g.peak[1]), static_cast<double>(g.peak[2]));
+                }
+                list += t;
+            };
+            for (const uint64_t watched : {0x927f31eddda79218ull, 0x39088edc226f40a5ull, 0x34c2e1017db6282dull}) add(watched);   // (the hall's two large windows and the web: always named)
+            for (size_t i = 0; i < order.size() && i < 10; i++)
+                if (order[i].second != 0x927f31eddda79218ull && order[i].second != 0x39088edc226f40a5ull && order[i].second != 0x34c2e1017db6282dull) add(order[i].second);
+            logf("vk: rt emitters: the emission guide per program this interval (the pixels its draws changed in the guide, the mean over them, the brightest draw's mean; the hall's windows 927f31eddda79218 and 39088edc226f40a5 and the web 34c2e1017db6282d always, then the ten with most pixels): %s", list.c_str());
+            S.gstats.clear();
+        }
         S.guide = {};
     }
     if (S.open.asked || S.open.large_taken) {
-        logf("vk: rt emitters: openings by the picture (emitauto: a lit draw with no ordinary instance is a window when the colour behind it was the sky's, the pixels it drew over): %llu draws asked, measurements scheduled %llu (no lane for %llu, no rectangle on the picture for %llu; %llu draws had no flat window-sized island; islands taken that are larger than a pane, on the sky's evidence %llu, islands refused with stone behind %llu; left alone by the rule's own table %llu, of more than 1200 triangles %llu, deferred by the per-frame bound %llu), results %llu (%llu with too few pixels); verdicts of the draws: taken %llu, waiting for a first measurement %llu, refused: not the sky behind them %llu",
+        logf("vk: rt emitters: openings by the picture (emitauto: a lit draw with no ordinary instance is a window when the colour behind it was the sky's, the pixels it drew over): %llu draws asked, measurements scheduled %llu (no lane for %llu, no rectangle on the picture for %llu; %llu draws had no flat window-sized island; islands taken that are larger than a pane, on the sky's evidence %llu, islands refused with stone behind %llu; left alone by the rule's own table %llu, of more than 1200 triangles %llu, deferred by the per-frame bound %llu), results %llu (%llu with too few pixels; %llu candidates let go for six in a row); verdicts of the draws: taken %llu, waiting for a first measurement %llu, refused: not the sky behind them %llu",
              static_cast<unsigned long long>(S.open.asked), static_cast<unsigned long long>(S.open.scheduled), static_cast<unsigned long long>(S.open.no_lane), static_cast<unsigned long long>(S.open.no_rect), static_cast<unsigned long long>(S.open.no_island), static_cast<unsigned long long>(S.open.large_taken), static_cast<unsigned long long>(S.open.island_not_sky), static_cast<unsigned long long>(S.open.skipped), static_cast<unsigned long long>(S.open.too_big), static_cast<unsigned long long>(S.open.deferred), static_cast<unsigned long long>(S.open.results),
-             static_cast<unsigned long long>(S.open.tiny), static_cast<unsigned long long>(S.open.taken), static_cast<unsigned long long>(S.open.unmeasured), static_cast<unsigned long long>(S.open.not_sky));
+             static_cast<unsigned long long>(S.open.tiny), static_cast<unsigned long long>(S.open.released), static_cast<unsigned long long>(S.open.taken), static_cast<unsigned long long>(S.open.unmeasured), static_cast<unsigned long long>(S.open.not_sky));
         S.open = {};
     }
     if (g_glass_panes.load() >= 3) {
@@ -425,6 +499,7 @@ void census_note(State& S, uint64_t program, const CensusFacts& f);
 
 void frame_begin(State& S, uint64_t frame) {
     if (frame == S.frame) return;
+    if (const size_t gone = S.sun_set.expire(frame)) S.sunpass.expired += gone, glass::rules_changed();   // (ours, sunpass: an opening unseen for kKeep frames is let go)
     if (S.sp.quads_frame > 0) {   // (the frame that ended: the flames' power in it (the sprites' upper bound), for the interval's least and greatest)
         S.sp.power_min = std::min(S.sp.power_min, S.sp.power_frame), S.sp.power_max = std::max(S.sp.power_max, S.sp.power_frame);
         S.sp.power_sum += S.sp.power_frame, S.sp.frames++, S.sp.quads_max = std::max(S.sp.quads_max, S.sp.quads_frame);
@@ -466,6 +541,8 @@ void poll_ctl(State& S) {
     g_pane_lights.store(S.live.pane_lights), g_point.store(S.live.point), g_block.store(S.live.relcut > 0.0f), g_flames.store(S.live.flames), g_census_all.store(S.live.flame_census_all), g_glass_panes.store(S.live.glass_panes < 0 ? 1 : S.live.glass_panes), g_flame_hold.store(S.live.flame_hold != 0), g_emit_auto.store(S.live.emit_auto > 0), S.book.set_flame_gain(S.live.flame_gain), g_census.store(S.live.flame_census || (getenv("RX_VK_RT_FLAME_CENSUS") && std::atoi(getenv("RX_VK_RT_FLAME_CENSUS")) != 0));
     S.list.flames_beside_lamps = S.live.flame_lamp || g_path_mode.load();
     S.book.set_window_share(S.live.window_share);
+    g_sunpass.store(S.live.sun_pass != 0);
+    if (S.live.sun_pass == 0 && S.sun_set.clear()) glass::rules_changed();   // (sunpass=0: the instances have their masks again, the rows are written again)
     if (gap_now(S) != gap_before) {
         clear_islands(S);
         const uint32_t gone = S.list.drop_panes();
@@ -1076,11 +1153,53 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
     // (#727's glow family first, by its c5 words as emission_note reads them; then the emission analysis' classes)
     emit::LitAnswer answer = (accept & emit::kGlowFamily) && emit::glow_family_of(s, p, d, lit) ? emit::LitAnswer::kYes : emit::LitAnswer::kNo;
     if (answer == emit::LitAnswer::kNo && (accept & ~static_cast<uint32_t>(emit::kGlowFamily))) answer = emit::lit_of(s, p, lit, accept & ~static_cast<uint32_t>(emit::kGlowFamily));
+    // (THE UNLIT CARD, ours: an opaque world draw whose program has no lighting loop and writes a colour of its own (the Deku tree's mouth: a card of constant white, drawn by no lit program) is a light, its triangles the light and the colour it
+    // wrote the record. The gate comes FIRST: such a program has no texture (a constant: sprite_of says "no texture: a bulb's program") and was turned away as lit; a pre-pass draw of an unlit program is neither a card nor a glass candidate.
+    // What stays out, each with its line in the census and its place in the status line by program: a draw that tests no depth (the sky dome, a screen effect), writes no colour (a depth pre-pass), is not a mesh, whose object has a lit draw
+    // (the card is that draw's pre-pass: a constant white too), is as big as the screen, is faint or has no place in the world)
+    bool card = false;
+    if (answer == emit::LitAnswer::kNo && rule_on() && (s.color.blend_en & 1) == 0 && !p.rt_guide && !p.rt_gi && !p.rt_refl && !p.rt_lamp) {
+        rt_evidence::CardFacts facts;
+        facts.depth_test = s.ds.dt != 0, facts.writes_colour = (s.chmask.mask & 0x7u) != 0, facts.mesh = !(d.mesh || d.count < 3);
+        State& C = st();
+        int8_t known = -1;
+        {
+            std::lock_guard lk(C.mu);
+            const auto kp = C.card_prog.find(p.key);
+            if (kp != C.card_prog.end()) known = kp->second;
+        }
+        if (known < 0) {   // (the program has no lighting loop and its colour does not depend on the screen: read once by program, not a lit program that merely has no guides)
+            emit::Unlit u;
+            const emit::SpriteAnswer sa = emit::sprite_of(s, p, u, true);
+            if (sa == emit::SpriteAnswer::kPending) {   // (read in a later frame: counted, not silent)
+                std::lock_guard lk(C.mu);
+                C.card.pending++;
+                return;
+            }
+            const rt_evidence::SpriteKind kind = sa == emit::SpriteAnswer::kYes ? rt_evidence::SpriteKind::kUnlitSolid : sa == emit::SpriteAnswer::kNo ? rt_evidence::SpriteKind::kNoTexture : rt_evidence::SpriteKind::kOther;
+            known = rt_evidence::card_unlit(kind, kind == rt_evidence::SpriteKind::kNoTexture && emit::unlit_of(s, p, u)) ? 1 : 0;   // (a program with no texture is unlit_of's: a constant, or the draw's words)
+            std::lock_guard lk(C.mu);
+            C.card_prog[p.key] = known;
+        }
+        facts.lit_program = known == 0;
+        std::lock_guard lk(C.mu);
+        facts.lit_blocks_known = !C.lit_blocks_prev.empty();
+        facts.object_has_lit_draw = C.lit_blocks_prev.count(s.ubo[0][1].addr) != 0 || C.lit_blocks_now.count(s.ubo[0][1].addr) != 0;
+        const char* why = rt_evidence::card_refusal(facts);
+        auto& trace = C.card_trace[p.key];
+        trace.draws++;
+        if (why) {
+            C.card.refused++;
+            trace.why = why;
+            if (g_emit_census.load()) census_note(C, p.key, {"unlit card (the colour a draw with no lighting wrote)", why});
+            if (known == 1) return;   // (an unlit program's draw that is no card (a pre-pass, a quad as big as the screen) is not a glass candidate either)
+        } else card = true, trace.why = "taken as a card: asked";
+    }
     // (an OPAQUE GLASS pane: the draw is of a program or a geometry the glass set holds (the emitters' windows, `glassprog=`, `glasspick=`, vk_rt_glass.h) and has no glow of its own: its flat islands are windows of
     // the emissive list. The game draws the glass as a lit opaque surface; what the window passes is not in its record (it has none): the shader decides by the receiver's side what arrives on its far side)
     const int glass_mode = g_glass_panes.load();
     bool glass_pane = false, by_evidence = false;
-    if (answer == emit::LitAnswer::kNo && glass_mode != 0) {
+    if (answer == emit::LitAnswer::kNo && glass_mode != 0 && !card) {
         const uint64_t gh = scene_geometry_hash(s, d);
         glass_pane = glass::is_window_program(p.key) || glass::is_window_geometry(gh);
         // (mode 3, the intake's account: a lit draw into the scene whose geometry the scene holds no ORDINARY instance of (none, or a late one, class 0x20, which the rays' mask leaves out): drawn and not in the ray scene)
@@ -1088,7 +1207,7 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
             State& O = st();
             std::lock_guard lk(O.mu);
             const uint64_t now = texture_frame_no();
-            if (g_emit_auto.load()) {   // (the opening evidence: no pick, no program in the glass set: the picture says whether it is an opening, below. Only a draw of a window's size is asked; a geometry known to have no flat window-sized island, or whose colour behind was not the sky's lately, costs this one lookup; the new ones are asked at most kEvidenceAsks a frame)
+            if (rule_on()) {   // (the opening evidence: no pick, no program in the glass set: the picture says whether it is an opening, below. Only a draw of a window's size is asked; a geometry known to have no flat window-sized island, or whose colour behind was not the sky's lately, costs this one lookup; the new ones are asked at most kEvidenceAsks a frame)
                 const int64_t t0 = cost::on() ? prof_now() : 0;
                 switch (O.evidence.ask(gh, static_cast<uint32_t>(d.count), now)) {
                 case rt_evidence::Ask::kTooBig: O.open.too_big++; break;
@@ -1097,46 +1216,12 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
                 case rt_evidence::Ask::kSearch: case rt_evidence::Ask::kKnown: glass_pane = by_evidence = true; break;
                 }
                 if (cost::on()) cost::add(cost::kEmAsk, prof_now() - t0);
-            } else glass_pane = true;
+            } else if (!g_emit_auto.load()) glass_pane = true;   // (the rule off: every orphan is a glass candidate as before; the rule over its budget: none)
             if (glass_pane) O.orphan.draws++, O.orphan.geoms.insert(gh);
         }
     }
     // (THE EMISSION GUIDE, ours: a lit program whose module stores its own emission term is looked at by the guide's rule, emitauto: one lookup of a geometry the table knows to be of no use, a bounded number of new ones a frame)
-    const bool guided_prog = !glass_pane && g_emit_auto.load() && guides_emission_program(p.key);
-    // (THE UNLIT CARD, ours: an opaque world draw whose program has no lighting loop and writes a colour of its own (the Deku tree's mouth: a card of constant white, drawn by no lit program) is a light, its triangles the light and the colour it
-    // wrote the record. What stays out, each with its line in the census: a draw that tests no depth (the sky dome, a screen effect), writes no colour (a depth pre-pass), is not a mesh, whose object has a lit draw (the card is that draw's
-    // pre-pass: a constant white too), is as big as the screen, is faint or has no place in the world)
-    bool card = false;
-    if (answer == emit::LitAnswer::kNo && !glass_pane && !guided_prog && g_emit_auto.load() && (s.color.blend_en & 1) == 0 && !p.rt_guide && !p.rt_gi && !p.rt_refl && !p.rt_lamp) {
-        rt_evidence::CardFacts facts;
-        facts.depth_test = s.ds.dt != 0, facts.writes_colour = (s.chmask.mask & 0x7u) != 0, facts.mesh = !(d.mesh || d.count < 3);
-        State& C = st();
-        if (facts.depth_test && facts.writes_colour && facts.mesh) {   // (the program has no lighting loop and its colour does not depend on the screen: read once by program (emit::sprite_of), not a lit program that merely has no guides)
-            int8_t known = -1;
-            {
-                std::lock_guard lk(C.mu);
-                const auto kp = C.card_prog.find(p.key);
-                if (kp != C.card_prog.end()) known = kp->second;
-            }
-            if (known < 0) {
-                emit::Unlit u;
-                const emit::SpriteAnswer sa = emit::sprite_of(s, p, u, true);
-                if (sa == emit::SpriteAnswer::kPending) return;   // (read in a later frame)
-                known = sa == emit::SpriteAnswer::kYes ? 1 : 0;
-                std::lock_guard lk(C.mu);
-                C.card_prog[p.key] = known;
-            }
-            facts.lit_program = known == 0;
-        }
-        std::lock_guard lk(C.mu);
-        facts.lit_blocks_known = !C.lit_blocks_prev.empty();
-        facts.object_has_lit_draw = C.lit_blocks_prev.count(s.ubo[0][1].addr) != 0 || C.lit_blocks_now.count(s.ubo[0][1].addr) != 0;
-        const char* why = rt_evidence::card_refusal(facts);
-        if (why) {
-            C.card.refused++;
-            if (g_emit_census.load()) census_note(C, p.key, {"unlit card (the colour a draw with no lighting wrote)", why});
-        } else card = true;
-    }
+    const bool guided_prog = !glass_pane && rule_on() && g_guide_on.load() && guides_emission_program(p.key);
     const bool guided = guided_prog || card;
     uint64_t guided_geom = 0;
     if (guided) {
@@ -1334,6 +1419,7 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
         const rt_emitters::Verdict verdict = rt_emitters::make_pane(pd, tuning(), v.valid ? v.eye : nullptr, p.key, e);
         if (verdict == rt_emitters::kTaken || verdict == rt_emitters::kDim) note_surface_value(S, e, pd, lit.cls, verdict == rt_emitters::kTaken);
         if (guided && verdict == rt_emitters::kTaken) {   // (the record is the measured lane's, not the scene's slot: no estimate, no texture's mean; no stand-in light)
+            e.guided = true;
             e.slot = guided_lane, e.slot_has_record = true, e.slot_estimate = false, e.colour[0] = e.colour[1] = e.colour[2] = 0.0f;
             for (int i = 0; i < 3; i++) e.record[i] = e.radiance[i] = guided_rgb[i];
             S.guide.lights++;
@@ -1397,6 +1483,13 @@ void pane_draw(const NvnState& s, const Program& p, const DrawArgs& d, const Vie
             S.stats.dropped += S.list.drop(e.key) ? 1 : 0;
             continue;
         }
+        if (g_sunpass.load() && e.flat && (((by_evidence && sky_behind) || (glass_pane && !by_evidence)) || (guided_prog && guided_rgb[0] + guided_rgb[1] + guided_rgb[2] > 0.0f))) {   // (ours, sunpass: an opening is confirmed: the sky's evidence, a glass of the glass set (a pick), a pane of the glow family the guide measured: its object block and footprint)
+            rt_sunpass::Footprint fp;
+            for (int i = 0; i < 3; i++) fp.centre[i] = e.place[i], fp.normal[i] = e.normal[i];
+            fp.radius = std::max(e.radius, e.stop);
+            if (S.sun_set.confirm(s.ubo[0][1].addr, fp, frame)) S.sunpass.confirmed++, glass::rules_changed();
+        }
+        if (g_sunpass.load() && S.sun_set.contains(s.ubo[0][1].addr)) e.sun_passes = true, S.sunpass.panes_flagged++;   // (the light's flag: the pane's far-face term keeps no sun)
         keep_light(S, frame, e, e.kind == rt_emitters::kGlass ? "a glass" : e.flat ? "a pane" : "a glowing object", detail);
         if (guided && S.census_left > 0) census_note(S, p.key, {card ? "unlit card (the colour a draw with no lighting wrote, measured from the picture)" : "guided emission (the program's own term, evaluated by the program, measured on the guide image)", nullptr, pd.surface.tris, 0, 0, 0, e.area, guided_rgb, e.place});
         if (t_window.nkeys < 32) t_window.keys[t_window.nkeys++] = e.key;
@@ -1413,6 +1506,16 @@ void draw(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned) 
     if (plan.nothing) return;
     const View& v = view();
     const uint64_t f = texture_frame_no();
+    if (t_rule_frame != f) t_rule_frame = f, t_rule_ns = 0, t_rule_off = false;
+    struct RuleTimer {   // (the emitters' look at this frame's scene draws is bounded: past kRuleBudgetNs the rule (the openings, the guide's lights, the cards, the offscreen look) is off for the rest of the frame)
+        int64_t t0 = g_emit_auto.load() ? prof_now() : 0;
+        ~RuleTimer() {
+            if (!t0) return;
+            t_rule_ns += prof_now() - t0;
+            if (t_rule_ns > kRuleBudgetNs && !t_rule_off) t_rule_off = true, g_rule_hits.fetch_add(1, std::memory_order_relaxed);
+            if (t_rule_off) g_rule_skipped.fetch_add(1, std::memory_order_relaxed);
+        }
+    } rule_timer;
     if (g_order_frame.exchange(f) != f) g_order.store(0);
     g_order.fetch_add(1);
     if (g_emit_auto.load() && p.rt_guide && s.ubo[0][1].addr) {   // (ours, the unlit card route: the object blocks of the lit draws, this frame's and the last: an unlit draw of one of them is its depth pre-pass)
@@ -1436,6 +1539,7 @@ void camera(const float eye[3], uint64_t frame) {
     std::lock_guard lk(S.mu);
     if (S.last_camera_frame && rt_emitters::area_changed(eye, S.last_eye, frame, S.last_camera_frame)) {
         clear_islands(S);
+        if (const size_t n = S.sun_set.clear()) S.sunpass.cleared += n, glass::rules_changed();   // (ours, sunpass: the area was left)
         const uint32_t gone = S.list.clear();
         S.stats.cleared += gone;
         S.told_new = 0;
@@ -1477,6 +1581,7 @@ void grid_frame(const std::vector<rt_lights::Lamp>& lamps, GridFrame& io) {
             std::vector<rt_emitters::Emitter> eligible;
             release_flame_holds(S, frame, lamps);   // (ours: the held flame meshes)
             S.list.drop_sprites(frame, S.stats);   // (ours: a sprite's light exists while its draw is made)
+            if (!g_guide_on.load()) S.list.drop_guided();   // (ours: emitguide=0)
             S.list.age_flames(frame, lamps, S.stats);   // (a flame whose draw stopped fades and is let go; a game lamp where it stood keeps it)
             S.list.eligible(lamps, eligible, &S.last_rank);
             S.lamped = S.last_rank.lamped;
@@ -1555,6 +1660,19 @@ bool sprite_pool_wanted() {
 void draw_offscreen(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned, uint32_t width, uint32_t height, uint32_t format) {
     t_measure = {};
     if ((s.color.blend_en & 1) == 0 || flames_mode() == 0) return;
+    {   // (the budget: past kOffscreenBudgetNs in a frame the rest of its offscreen draws are not looked at; counted)
+        const uint64_t f = texture_frame_no();
+        if (t_off_frame != f) t_off_frame = f, t_off_ns = 0;
+        if (t_off_ns >= kOffscreenBudgetNs) return void(g_off_skipped.fetch_add(1, std::memory_order_relaxed));
+    }
+    struct OffTimer {
+        int64_t t0 = prof_now();
+        ~OffTimer() {
+            const int64_t dt = prof_now() - t0;
+            t_off_ns += dt, g_off_ns.fetch_add(static_cast<uint64_t>(dt > 0 ? dt : 0), std::memory_order_relaxed), g_off_looked.fetch_add(1, std::memory_order_relaxed);
+            if (cost::on()) cost::add(cost::kEmOffscreen, dt);
+        }
+    } off_timer;
     if (g_census_all.load() && g_census.load()) census_draw(s, p, d, width, height, format);
     const bool forced = named_flame(p.key);
     if (!forced && !g_emit_auto.load()) return;
@@ -1574,6 +1692,38 @@ void note_picture(float level, float sun_luma, float sky_luma) {
     if (S.live.list_level == 0) return void(S.book.set_picture(0.2f, 0.0f));   // (listlevel=0: the lists' cut is the old one and a window is weighed by its record)
     const float share = S.live.window_share > 0.0f ? S.live.window_share : 0.5f;
     S.book.set_picture(level, share * (0.5f * sun_luma / 3.14159265f + 0.5f * sky_luma));
+}
+
+bool sun_pass_on() { return g_sunpass.load(); }
+
+bool sun_pass_active() {
+    if (!g_sunpass.load()) return false;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.sun_set.size() != 0;
+}
+
+bool sun_passes_box(uint64_t object_block, const float lo[3], const float hi[3]) {
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    return S.sun_set.passes(object_block, lo, hi);
+}
+
+void note_sun_instance() { g_sun_instances.fetch_add(1, std::memory_order_relaxed); }
+
+void set_guide_on(bool on) {
+    if (g_guide_on.exchange(on) == on) return;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    if (!on) logf("vk: rt emitters: the emission guide is switched off (emitguide=0): its lights are let go, the mode ignores the guide's image");
+    else logf("vk: rt emitters: the emission guide is switched on (emitguide=1)");
+}
+
+void note_not_scene(const Program& p, const char* why) {
+    if (!g_emit_census.load()) return;
+    State& S = st();
+    std::lock_guard lk(S.mu);
+    census_note(S, p.key, {"intake (a draw that never came to the emitters' look)", why});
 }
 
 void note_stand_in_pixels(uint64_t pixels) {
@@ -1608,6 +1758,16 @@ void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels, uint64_t
     if (const auto gs = S.guided_slot.find(slot); gs != S.guided_slot.end()) {   // (the EMISSION GUIDE's measurement: the mean of the guide over the draw's pixels is the surface's record (written by the pass); here only the host's copy for the light's ranking)
         State::Measured& m = S.measured[slot];
         m.results_seen++, S.guide.results++;
+        {   // (the status line names each guided program with pixels on the screen: its mean and its brightest draw's mean this interval)
+            State::GuidedStat& gs2 = S.gstats[m.program];
+            gs2.results++;
+            if (pixels >= rt_flame_mesh::kMinPixels) {
+                gs2.pixels += pixels;
+                for (int c = 0; c < 3; c++) gs2.sum[c] += static_cast<double>(rgb[c]) * pixels;
+                const float l = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
+                if (l > gs2.peak_luma) gs2.peak_luma = l, std::memcpy(gs2.peak, rgb, sizeof gs2.peak);
+            }
+        }
         if (pixels >= rt_flame_mesh::kMinPixels) {
             std::memcpy(m.rgb, rgb, sizeof m.rgb), m.pixels = pixels, m.frame = texture_frame_no(), m.ever_full = true;
         } else {
@@ -1619,7 +1779,15 @@ void measure_result(uint32_t slot, const float rgb[3], uint32_t pixels, uint64_t
     }
     if (const auto bs = S.behind_slot.find(slot); bs != S.behind_slot.end()) {   // (a glass pane draw's measurement: the colour that was behind it, the sky)
         S.open.results++;
-        if (pixels < rt_flame_mesh::kMinPixels) S.open.tiny++;
+        if (pixels < rt_flame_mesh::kMinPixels) {
+            S.open.tiny++;
+            // (a candidate whose measurements find no pixel the draw wrote kBehindTinyRun times in a row is a draw that changes none (a depth pre-pass, hidden): its lane is let go and it is asked again later, not measured for ever)
+            if (++S.behind_tiny[bs->second] >= kBehindTinyRun) {
+                S.evidence.skip_for(bs->second, texture_frame_no(), kBehindTinyRetry);
+                S.behind_tiny.erase(bs->second);
+                S.open.released++;
+            }
+        } else S.behind_tiny.erase(bs->second);
         if (pixels >= rt_flame_mesh::kMinPixels) {
             State::Behind& b = S.behind[bs->second];
             std::memcpy(b.rgb, rgb, sizeof b.rgb), b.pixels = pixels, b.frame = texture_frame_no();

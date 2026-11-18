@@ -28,6 +28,7 @@ int main() {
     pt::Live l;
     CHECK("the bounce is on by default, with the hit's colour", l.bounce && l.hit == 1 && l.bounce_gain == -1.0f && pt::bounce_strength(3) == 4.0f && pt::bounce_strength(0) == 1.0f && pt::bounce_strength(5) == 8.0f && l.bounce_ambient == 0.0f);
     CHECK("the defaults", l.mode == pt::Mode::kSun && l.sun == 1.0f && l.sky == 1.0f && l.factor == 0.0f && l.calpct == 0.25f && l.cap == 1024 && l.settle == 2 && l.log_frames == 60 && !l.reset);
+    CHECK("the emission guide is on until emitguide=0 switches the mode off ignoring it, live; panetwin is off until asked", l.emit_guide && !l.pane_twin && pt::live_word(l, "emitguide=0") && !l.emit_guide && pt::live_word(l, "emitguide=1") && l.emit_guide && pt::live_word(l, "panetwin=1") && l.pane_twin && pt::live_word(l, "panetwin=0") && !l.pane_twin);
     CHECK("mode words", pt::live_word(l, "probe") && l.mode == pt::Mode::kProbe && pt::live_word(l, "sun") && l.mode == pt::Mode::kSun && pt::live_word(l, "off") && l.mode == pt::Mode::kOff);
     CHECK("numbers", pt::live_word(l, "sungain=2") && l.sun == 2.0f && pt::live_word(l, "sky=0.5") && l.sky == 0.5f && pt::live_word(l, "factor=3.5") && l.factor == 3.5f && pt::live_word(l, "calpct=0.5") && l.calpct == 0.5f &&
                          pt::live_word(l, "skylevel=4") && l.sky_level == 4.0f && pt::live_word(l, "cone=1") && l.cone_deg == 1.0f && pt::live_word(l, "cap=0") && l.cap == 1 && pt::live_word(l, "settle=3") && l.settle == 3 &&

@@ -41,6 +41,13 @@ def main():
     need("if (emitters::measure_is_guide())" in host and "src = gi.valid && gi.emission ? gi.emission : VK_NULL_HANDLE;" in host, "the path's measurement hook reads the guide image for a guide draw")
     need("rt_evidence::card_refusal(facts)" in em and "C.lit_blocks_prev.count(s.ubo[0][1].addr)" in em and "L.lit_blocks_now.insert(s.ubo[0][1].addr)" in em and "emit::sprite_of(s, p, u, true)" in em, "the unlit card route: the refusals are the table's, the lit blocks are noted, the program is read once")
     need("after = mine && emitters::measure_is_after();" in host and "b.after == after" in host and "ja[i * 4 + 3] = b.behind ? 3u : b.after ? 5u : 1u;" in host and "(pc.ngroups & 256) != 0" in (VK / "shaders" / "rt_flame_measure.comp").read_text(encoding="utf-8"), "the measurement has a kind of the colour a draw wrote: the batch, the jobs' flag, the shader's sums")
+    sc = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
+    pd = em[em.index("void pane_draw("):]
+    need(pd.index("bool card = false;") < pd.index("if (answer == emit::LitAnswer::kNo && glass_mode != 0 && !card)") and "rt_evidence::card_unlit(kind, kind == rt_evidence::SpriteKind::kNoTexture && emit::unlit_of(s, p, u))" in em and "C.card.pending++;" in em and "if (known == 1) return;" in em,
+         "the card gate comes before the glass block, a program with no texture is read by unlit_of, a pending read is counted, and an unlit pre-pass draw is not a glass candidate")
+    need("emitters::note_not_scene(p," in sc and sc.count("emitters::note_not_scene(") == 2 and "void note_not_scene(const Program& p, const char* why)" in em, "the intake says why a draw never came to the emitters' look (two hook lines)")
+    need("kOffscreenBudgetNs = 3000000, kRuleBudgetNs = 8000000" in em and "if (t_off_ns >= kOffscreenBudgetNs) return void(g_off_skipped" in em and "t_rule_off = true, g_rule_hits" in em and "else if (!g_emit_auto.load()) glass_pane = true;" in em, "the rule's budgets: the offscreen look 3 ms, the emitters' look 8 ms a frame, counted")
+    need("++S.behind_tiny[bs->second] >= kBehindTinyRun" in em and "S.evidence.skip_for(bs->second, texture_frame_no(), kBehindTinyRetry)" in em, "a candidate whose measurements find no pixel six times in a row is let go and asked again later")
     print("ok")
 
 

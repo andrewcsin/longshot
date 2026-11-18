@@ -157,6 +157,7 @@ struct Live {
     bool emission = true;      // (emission=0|1: a path that lands on a glowing surface takes its glow, and a covered pixel that shows one has it: rt_scene_emission.comp's record, the mean of the glow)
     float emis_clamp = 200.0f; // (emisclamp=<luminance>: the most one hit or pixel adds: a firefly's cap, generous)
     bool refl_skip = true;     // (reflskip=0|1: a lit draw whose pixels the mode covers (it stores guides) does not trace its reflection while the mode is on and shown: the mode overwrites them)
+    bool emit_guide = true;     // (ours: emitguide=0|1: the emission guide's contribution (the pixels, the lights measured on it); 0: the patched modules store it and the mode ignores it, live)
     bool pane_twin = false;    // (ours: panetwin=0|1: a window pane's rays cross the pane's own surface and its twins (the depth pre-pass model of the glass, its lattice, its frame) and end 5 cm out, the sun's from the far face 2 cm; off: the ends 30 cm out, as before. Not tried in the game yet)
     bool emit_sample = true;   // (emitsample=0|1: step 4: at the primary surface and at each bounce hit, one shadow ray to a point of an emissive light's real triangles, chosen by a reservoir of emitcands candidates of the cell's lights; with emission=1)
     int emit_cands = 8;        // (emitcands=<1-16>: the cell's emissive list holds at most 8 lights: with 8 or more the reservoir takes all of them and is exact)
@@ -261,6 +262,7 @@ inline bool live_word(Live& l, const char* w) {
     else if ((v = value("brightlog"))) l.bright_log = std::atoi(v) != 0;
     else if ((v = value("emitsample"))) l.emit_sample = std::atoi(v) != 0;
     else if ((v = value("panetwin"))) l.pane_twin = std::atoi(v) != 0;
+    else if ((v = value("emitguide"))) l.emit_guide = std::atoi(v) != 0;
     else if ((v = value("emitcands"))) l.emit_cands = std::min(std::max(std::atoi(v), 1), 16);
     else if ((v = value("emitgain"))) l.emit_gain = std::min(std::max(static_cast<float>(std::atof(v)), 0.0f), 1000.0f);
     else if ((v = value("emitfull"))) l.emit_full = std::atoi(v) != 0;
@@ -576,11 +578,14 @@ enum : uint32_t {
     kCntPaneTwinEnd = kCntPaneTwin + 3,
     kCntEmitGuide = 784,                       // (2 words, ours: the emission guide: covered pixels that took the guide's emission as their own, and the sum of its luminance x 1024)
     kCntEmitGuideEnd = kCntEmitGuide + 1,
+    kCntGuideBound = 786,                      // (ours: the emission guide's covered pixels held to the hard bound)
+    kCntSunPassed = 787,                       // (ours, sunpass: the sun's rays that crossed an opening's instance, from a sample of one pixel in sixteen, x 16)
+    kCntSunDropped = 788,                      // (ours, sunpass: the pane samples whose far-face term dropped the sun's part)
     kCntVolCheck = 789,                        // (ours, 8 words, rt_volume_check.comp: the calibration against the composite on 4096 pixels a frame: pixels counted, the composite's in-scatter summed x 4096, the live march's and a 32 steps march's through the store, the dense one's per-pixel ratio x 1024 and its square x 256, the composite's transmittance x 1024 and the dense march's)
     kCntVolCheckEnd = kCntVolCheck + 7,
     kCntWords = kCntVolCheckEnd + 1,
 };
-static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntOcc == 766 && kCntVolume == 768 && kCntVolFill == 776 && kCntPaneTwin == 780 && kCntEmitGuide == 784 && kCntVolCheck == 789 && kCntWords == 797 && kCntWords <= 832, "the counters' words");
+static_assert(kCntMoved == 608 && kCntPdCovered == 622 && kCntLightFloored == 630 && kCntProbe == 634 && kCntLateSeen == 640 && kCntAlphaCand == 644 && kCntEmitHits == 648 && kCntEmitCmpN == 652 && kCntProbeEye == 655 && kCntEyeNone == 658 && kCntWinFlagged == 666 && kCntProbeRec == 670 && kCntProbeSun == 675 && kCntEmitSampleReceivers == 701 && kCntKeptOnEmitter == 712 && kCntOffRays == 713 && kCntShadowKind == 716 && kCntProbeEye2 == 728 && kCntSunReused == 731 && kCntEmitFull == 735 && kCntLateSurface == 743 && kCntEmitSrc == 744 && kCntEmitHist == 752 && kCntLateReguided == 760 && kCntLateWriting == 761 && kCntEmitAnim == 762 && kCntOcc == 766 && kCntVolume == 768 && kCntVolFill == 776 && kCntPaneTwin == 780 && kCntEmitGuide == 784 && kCntGuideBound == 786 && kCntSunPassed == 787 && kCntSunDropped == 788 && kCntVolCheck == 789 && kCntWords == 797 && kCntWords <= 832, "the counters' words");
 /// The luminance sums are fixed point: the group's sum times kLumaScale, a pixel's luminance held at kLumaMax
 constexpr float kLumaScale = 8.0f, kLumaMax = 16.0f;
 
@@ -646,6 +651,7 @@ struct Snapshot {
     bool emis_measure = false;                      // (emismeasure on)
     bool refl_skip = false;                         // (reflskip on)
     bool emit_sample = false;                       // (emitsample on and emission on: the emissive triangles are sampled)
+    bool emit_guide = true, sun_pass = false;       // (ours: emitguide, and sunpass (the emitters' word): the status lines')
     bool emis_tint = false;
     bool emit_full = false;                         // (emitfull on)
     int emit_acc = 0, emit_hl = 0, emit_reuse = 0;
@@ -889,9 +895,14 @@ inline std::string status_line(const Snapshot& s, const Counts& c) {
                           0.22, c.w[kCntPaneTwin], c.w[kCntPaneTwin + 1], c.w[kCntPaneTwin + 2], c.w[kCntPaneTwin + 3]);
             at = static_cast<int>(std::strlen(buf));
         }
-        if (static_cast<size_t>(at) < sizeof buf) {   // (ours, the EMISSION GUIDE: the covered pixels that took the guide's emission as their own)
-            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: emission guide: %u covered pixels took the emission their program stored (mean luminance %.3f)",
-                          "\n", c.w[kCntEmitGuide], c.w[kCntEmitGuide] ? static_cast<double>(c.w[kCntEmitGuide + 1]) / 1024.0 / c.w[kCntEmitGuide] : 0.0);
+        if (static_cast<size_t>(at) < sizeof buf) {   // (ours, the EMISSION GUIDE: the covered pixels that took the guide's emission as their own, of the pixels with every guide; those held to the hard bound; the word that switches it)
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: emission guide (emitguide=%d): %u pixels took the emission their program stored, %.2f %% of the %u pixels with every guide (mean luminance %.3f), %u of them held to the hard bound of 16; a WRONG residual term shows here first: a share of the pixels in the tens of percent, or a mean that does not move with the burn or the glow",
+                          "\n", s.emit_guide ? 1 : 0, c.w[kCntEmitGuide], c.w[kCntFull] ? 100.0 * c.w[kCntEmitGuide] / c.w[kCntFull] : 0.0, c.w[kCntFull], c.w[kCntEmitGuide] ? static_cast<double>(c.w[kCntEmitGuide + 1]) / 1024.0 / c.w[kCntEmitGuide] : 0.0, c.w[kCntGuideBound]);
+            at = static_cast<int>(std::strlen(buf));
+        }
+        if (static_cast<size_t>(at) < sizeof buf) {   // (ours, sunpass: the sun's rays that crossed an opening's instance, and the pane samples that dropped the sun's part)
+            std::snprintf(buf + at, sizeof buf - static_cast<size_t>(at), "%svk: rt path: the sun through openings (sunpass=%d): %u sun rays crossed an opening's instance (a sample of one pixel in sixteen, counted x 16), %u pane samples dropped the sun's part of their far-face term",
+                          "\n", s.sun_pass ? 1 : 0, c.w[kCntSunPassed], c.w[kCntSunDropped]);
             at = static_cast<int>(std::strlen(buf));
         }
     }

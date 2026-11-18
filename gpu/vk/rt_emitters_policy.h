@@ -327,6 +327,8 @@ struct Emitter {
     // not a texture mean; a bulb's `radiance` is the drawn colour times the blend's weight, not capped: the list's ball radiates it whole)
     float record[3]{}, radiance[3]{};
     bool slot_estimate = false, glass_estimate = false;
+    bool sun_passes = false;        // (ours: sunpass=1 and its opening is confirmed: the sun's ray passes it, the far-face term keeps no sun)
+    bool guided = false;            // (ours: the emission guide's light: its record is measured on the guide image)
     float glass_record[3]{};
     float proxy_gain = 1.0f;        // (the proxy's radiance over the colour: 8 R^2 over the proxy's area)
     float moved = 0;                // (metres the flame has moved since it was first drawn, for the status)
@@ -400,6 +402,7 @@ struct Live {
     bool flame_census_all = false;   // (`flamecensus=2`: every blended draw is counted, not only the depth-tested ones that read storage blocks)
     bool flame_census = false;  // (`flamecensus=0|1`: the programs of blended, depth-testing draws that read storage blocks (a flame is a particle system) are counted and their records decoded: rt_flame_census.h)
     bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
+    int sun_pass = 0;           // (`sunpass=0|1`: the sun's ray passes a confirmed opening (the instances of its object block that stand in its footprint have the pass mask, rt_sunpass.h) and the pane keeps no sun in its far-face term: not tried in the game yet, 0 off)
     int list_level = 0;         // (`listlevel=0|1`: the emissive cell lists' cut follows the picture's level and a window is weighed by the daylight it passes: not tried in the game yet, 0 the old cut)
     int emit_auto = -1;         // (`emitauto=0|1`: the general rule decides which draws are emitters by the game's own data, not a list: -1 not asked: off, until the census has been looked at)
     int emit_census = 0;        // (`emitcensus=<frames>`: every draw the rule takes and every draw it refuses, with the reason, for that many frames, then once)
@@ -429,6 +432,7 @@ inline bool apply_live_word(const char* word, Live& live) {
         const float v = static_cast<float>(std::atof(word + 8));
         return live.pane_max = std::isfinite(v) && v > 0.0f ? v : 0.0f, true;
     }
+    if (!std::strncmp(word, "sunpass=", 8)) return live.sun_pass = std::atoi(word + 8) != 0 ? 1 : 0, true;
     if (!std::strncmp(word, "listlevel=", 10)) return live.list_level = std::atoi(word + 10) != 0 ? 1 : 0, true;
     if (!std::strncmp(word, "emitauto=", 9)) return live.emit_auto = std::atoi(word + 9) != 0 ? 1 : 0, true;
     if (!std::strncmp(word, "emitcensus=", 11)) return live.emit_census = std::min(std::max(std::atoi(word + 11), 0), 6000), true;
@@ -472,7 +476,7 @@ inline bool apply_live_text(const char* text, Live& live) {
         apply_live_word(all.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
         at = end == std::string::npos ? end : all.find_first_not_of(gaps, end);
     }
-    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census || live.flame_census_all != before.flame_census_all || live.window_share != before.window_share || live.glass_panes != before.glass_panes || live.flame_hold != before.flame_hold || live.emit_auto != before.emit_auto || live.list_level != before.list_level || live.emit_census != before.emit_census || live.flame_gain != before.flame_gain || std::memcmp(live.flame_prog, before.flame_prog, sizeof live.flame_prog) != 0;
+    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census || live.flame_census_all != before.flame_census_all || live.window_share != before.window_share || live.glass_panes != before.glass_panes || live.flame_hold != before.flame_hold || live.emit_auto != before.emit_auto || live.list_level != before.list_level || live.sun_pass != before.sun_pass || live.emit_census != before.emit_census || live.flame_gain != before.flame_gain || std::memcmp(live.flame_prog, before.flame_prog, sizeof live.flame_prog) != 0;
 }
 /// The scene's light now, in the units a lamp's colour has (the sun's colour is the unit): the luminance of the sun's colour plus that of the hemisphere's ambient times the game's
 /// ambient scale (the light block's words c6[20..22], c6[292..298], c6[272]: the baked probes' light is in no word of it, so by night and under cover this is the sun's or the moon's alone).
@@ -983,6 +987,15 @@ public:
     }
     /// A light a draw now gives no colour (the time of day turned it off): gone; whether there was one
     bool drop(uint64_t key) { return by_key_.erase(key) != 0; }
+    /// The emission guide is switched off (emitguide=0): the lights measured on it are let go; the number
+    size_t drop_guided() {
+        size_t n = 0;
+        for (auto it = by_key_.begin(); it != by_key_.end();) {
+            if (it->second.guided) it = by_key_.erase(it), n++;
+            else ++it;
+        }
+        return n;
+    }
     /// The material slot of the draw that made the lights `keys` (the scene knows it after the draw): the emissive list reads that slot's record
     void set_slot(const uint64_t* keys, uint32_t n, uint32_t slot, bool has_record, bool estimate) {
         for (uint32_t i = 0; i < n; i++)

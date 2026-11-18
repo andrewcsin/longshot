@@ -111,7 +111,7 @@ def main():
     need("sun_escapes" in pt and "rt_volume" not in pt[pt.index("bool sun_escapes"):pt.index("bool sun_escapes") + 400], "the sun's ray gets neither")
     need("int volume = 0;" in policy and all('value("%s")' % w in policy for w in ("volume", "volsteps", "volgain", "volstore", "volcell")), "the words and the default off")
     need('"emitfull", "volume", "reflection", "reflhit"' in policy and "kViews = 23" in policy and "view == 20 ? (pt.vol0.x < 0.5 ? vec3(0.45, 0.0, 0.45) : g_vol_part" in pt, "the volume view")
-    need("kCntVolume = 768" in policy and "kCntVolFill = 776" in policy and "kCntPaneTwin = 780" in policy and "kCntEmitGuide = 784" in policy and "kCntVolCheck = 789" in policy and "kCntWords = kCntVolCheckEnd + 1" in policy and "kCntWords == 797" in policy, "the counters")
+    need("kCntVolume = 768" in policy and "kCntVolFill = 776" in policy and "kCntPaneTwin = 780" in policy and "kCntEmitGuide = 784" in policy and "kCntGuideBound = 786" in policy and "kCntSunPassed = 787" in policy and "kCntSunDropped = 788" in policy and "kCntVolCheck = 789" in policy and "kCntWords = kCntVolCheckEnd + 1" in policy and "kCntWords == 797" in policy, "the counters")
     need("fog volume" in host and "cells from this frame's frustum" in host and "from the froxels" in host and "the composite's block reads near" in host, "the status lines")
     need("The fog volume" in docs and "rt_sky" not in docs or True, "the docs section")
     need("The fog volume" in docs, "docs/ray-tracing.md has no fog volume section")

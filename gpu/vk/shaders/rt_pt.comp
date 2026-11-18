@@ -368,11 +368,13 @@ vec3 measured_emission(uint slot, vec3 bound) {
 /// emission record (rt_scene_emission.comp: the mean of the glow, alpha 1 or 2) is the surface's own light, with no stand-in light and no light list. A patterned glow (a stained glass) keeps its pattern as the game's colour
 /// over the mean (emispattern: at most that many times; 0 the flat mean): a heuristic, which includes the game's lighting of the surface in the factor. Its luminance is held to emisclamp. Counted: the pixels that showed one
 bool on_emitter(vec3 P, uvec2 cell);
+const float kGuideBound = 16.0;   // (the emission guide's hard bound a pixel, luminance in the picture's units: a lantern's glass is 2 to 6, a torch's flame 8)
 vec3 pixel_emission(vec3 P, float dist, vec3 game, ivec2 gpx) {
     if (pt.emis.x <= 0.0) return vec3(0.0);
     if ((pt.frame.z & 32) != 0) {   // (the emission guide: the surface's own emission as its program computes it with the real textures and state words, exact: no record, no mean, no guess)
-        const vec3 ge = texelFetch(guide_emission, gpx, 0).rgb;
-        const float ge_l = luma(ge);
+        vec3 ge = texelFetch(guide_emission, gpx, 0).rgb;
+        float ge_l = luma(ge);
+        if (ge_l > kGuideBound && !isinf(ge_l)) ge *= kGuideBound / ge_l, ge_l = kGuideBound, atomicAdd(counts.c[786], 1u);   // (the HARD BOUND on what the guide may add at a pixel: its luminance held to kGuideBound, the pixels held counted)
         if (ge_l > 1e-6 && !isnan(ge_l) && !isinf(ge_l)) {
             atomicAdd(counts.c[784], 1u), atomicAdd(counts.c[785], uint(min(ge_l, 16.0) * 1024.0));
             vec3 le = clamp(ge, vec3(0.0), vec3(400.0)) * pt.emis.w;
@@ -638,11 +640,12 @@ void lights_reservoir(vec3 P, vec3 N, vec3 V, float rough, vec3 f0, bool spec, i
 // off, its strength: lit at night, next to nothing at noon). If it looks on open air what arrives is the sun (a shadow ray) and the sky along the face's normal, the same terms a surface in the open has: so
 // the hall of the temple is lit by its windows by day, a house's window glows by night and not at noon. Which face is "other" follows from the receiver: the side it is not on.
 bool is_window_pane(RtEmissive em) { return em.kind == 3u && (em.flags & kEmissiveHasSlot) != 0u && (em.flags & (kEmissiveOneSided | kEmissiveBothFaces)) != 0u; }
-vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor, bool cube, RtEmissive em, bool twin_rule) {
+vec3 pane_sky_sun(vec3 start, vec3 n, uint am, float factor, bool cube, RtEmissive em, bool twin_rule, bool sun_kept) {
     vec3 out_l = vec3(0.0);
     const vec3 L = normalize(pt.sun.xyz);
     const float nl = dot(n, L);
-    if (nl > 0.0) {   // (from the pane's far face: its own surface and its twins are crossed, anything else stops the sun; counted: 782 reached through twins, 783 stopped by something else)
+    if (nl > 0.0 && !sun_kept) atomicAdd(counts.c[788], 1u);   // (sunpass: the opening lets the sun's ray pass: no sun in the term, counted)
+    if (nl > 0.0 && sun_kept) {   // (from the pane's far face: its own surface and its twins are crossed, anything else stops the sun; counted: 782 reached through twins, 783 stopped by something else)
         uint crossed = 0u;
         const bool escapes = twin_rule ? sun_escapes_own(start, L, am, em, n, crossed) : sun_escapes(start, L, am);
         if (escapes) {
@@ -717,7 +720,7 @@ vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np
         if (al > 0.01 && !any(isnan(a)) && !any(isinf(a))) tint = clamp(a / al, vec3(0.0), vec3(3.0));
     }
     const bool sky_measured = (em.flags & kEmissiveHasSky) != 0u;   // (the colour that was behind the pane's draw, measured from the picture: the radiance that arrives from outside, whatever the area's cube is)
-    vec3 e = (pane_sky_sun(start, n_far, am, factor, !sky_measured, em, twin_rule) + (sky_measured ? em.emission : vec3(0.0))) * tint * rt_emissive_window_share() * pt.emis.w;
+    vec3 e = (pane_sky_sun(start, n_far, am, factor, !sky_measured, em, twin_rule, (em.flags & kEmissiveSunPasses) == 0u) + (sky_measured ? em.emission : vec3(0.0))) * tint * rt_emissive_window_share() * pt.emis.w;
     const float l = luma(e);
     if (l > pt.emis.y) e *= pt.emis.y / l;
     if (any(isnan(e)) || any(isinf(e))) return e_room;
@@ -1397,6 +1400,12 @@ void main() {
                     const float phi = 6.2831853 * xi.y, r = tan(pt.sun.w) * sqrt(xi.x);
                     const vec3 sun_dir = normalize(L + t * (r * cos(phi)) + b * (r * sin(phi)));
                     vis = sun_escapes(from, sun_dir, pt.lightx.w > 0.5 ? 1u : 0u) ? 1.0 : 0.0;
+                    if (vis > 0.0 && (pt.frame.z & 128) != 0 && ((g.x + 3 * g.y) & 15) == 0) {   // (sunpass: a probe ray with the pass mask, one pixel in sixteen: did the sun's ray cross an opening's instance? counted x 16, word 787)
+                        rayQueryEXT pq;
+                        rayQueryInitializeEXT(pq, tlas, RAYS_OPAQUE, 0x20u, from, 0.0, sun_dir, 100000.0);
+                        while (rayQueryProceedEXT(pq)) {}
+                        if (rayQueryGetIntersectionTypeEXT(pq, true) != gl_RayQueryCommittedIntersectionNoneEXT) atomicAdd(counts.c[787], 16u);
+                    }
                     if (vis <= 0.0 && pt.cuts.w > 1) sun_skinned = escapes_classes(from, sun_dir, (uint(pt.probe.w) & 0xffu) & ~0x04u);   // (blocked, and not by anything but a skinned caster)
                     atomicAdd(s_cnt[kCntPaths], 1u);
                 }

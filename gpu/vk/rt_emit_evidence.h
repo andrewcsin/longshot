@@ -79,6 +79,11 @@ struct CardFacts {
     float screen_share = 0.0f;       // (the draw's projected area over the picture's)
 };
 constexpr float kCardScreenShare = 0.4f;
+/// What emit::sprite_of said of the program: it has no texture (a constant, or the draw's words: `unlit_of` decides), it is unlit and solid, or it is lit or depends on the screen
+enum class SpriteKind : uint8_t { kNoTexture, kUnlitSolid, kOther };
+/// Is the program one with no lighting loop and a colour that does not depend on the screen? The Deku tree's mouth is program a849686ddf1ed202: no texture at all, constant 1.0 to the four channels: sprite_of says kNoTexture,
+/// and it was taken for lit: a program with no texture is the bulb's `unlit_of`'s
+inline bool card_unlit(SpriteKind kind, bool unlit_of_ok) { return kind == SpriteKind::kUnlitSolid || (kind == SpriteKind::kNoTexture && unlit_of_ok); }
 inline const char* card_refusal(const CardFacts& f) {
     if (f.blended) return "blended: the flame and bulb routes'";
     if (!f.scene_target) return "target is not the scene's colour and depth: the interface";

@@ -318,7 +318,7 @@ public:
                     else if (have.e.tris != e.tris) sprite_dirty_ = true;
                 } else if (have.e.slot != e.slot || have.e.slot_has_record != e.slot_has_record || have.e.withheld != e.withheld || have.e.tris != e.tris ||
                     have.e.glass_tris != e.glass_tris || have.e.glass_slot != e.glass_slot || have.e.glass_has_record != e.glass_has_record || have.e.slot_estimate != e.slot_estimate || (e.flame && have.e.slot != e.slot) ||
-                    have.e.glass_estimate != e.glass_estimate || have.e.glass_sky != e.glass_sky) emissive_dirty_ = true;   // (the emissive list is made again)
+                    have.e.glass_estimate != e.glass_estimate || have.e.glass_sky != e.glass_sky || have.e.sun_passes != e.sun_passes) emissive_dirty_ = true;   // (the emissive list is made again)
                 float base[3];
                 base_of(e, base);
                 for (int c = 0; c < 3; c++)
@@ -515,6 +515,7 @@ private:
             s.tris = e.tris.get();
             s.flags = (e.glass ? rt_emissive::kBothFaces : e.flat ? rt_emissive::kOneSided : rt_emissive::kClosed) | rt_emissive::kHasSlot, s.slot = e.slot;
             if (e.glass && e.glass_sky) s.flags |= rt_emissive::kHasSky;
+            if (e.sun_passes) s.flags |= rt_emissive::kSunPasses;
             if (e.slot_estimate) s.flags |= rt_emissive::kEstimate;
             if (is_window(e)) s.power = window_power_;
         }

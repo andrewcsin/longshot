@@ -1233,6 +1233,83 @@ class Safety(Case):
         self.assertEqual(self.tree(), expected)
 
 
+class BadValues(Case):
+    """A value that is not a number, does not fit its flag or has the wrong shape is a refusal with a reason code (bad_value or
+    out_of_range): one JSON object with --json, one line without it, the save and the backup folder untouched. Never a traceback."""
+
+    CASES = [(("give", "0", "hearts=abc"), "bad_value"), (("give", "0", "hearts=1.5"), "bad_value"),
+             (("give", "0", "rupees=abc"), "bad_value"), (("give", "0", "TestTemple-keys=abc"), "bad_value"),
+             (("give", "0", "bombs=abc"), "bad_value"), (("give", "0", "Item_Hookshot=abc"), "bad_value"),
+             (("give", "0", "bombs=99999999999999999999"), "out_of_range"),
+             (("set", "0", "flag:PlayerStatus.CurrentRupee=abc"), "bad_value"),
+             (("set", "0", "flag:PlayerStatus.CurrentRupee=99999999999"), "out_of_range"),
+             (("set", "0", "flag:PlayerStatus.CurrentRupee=-99999999999"), "out_of_range"),
+             (("set", "0", "flag:PlayerStatus.SavePosRadY=abc"), "bad_value"),
+             (("set", "0", "flag:PlayerStatus.SavePosRadY=1e39"), "out_of_range"),
+             (("set", "0", "flag:PlayerStatus.SavePos=1,2"), "bad_value"),
+             (("set", "0", "flag:PlayerStatus.SavePos=1,2,3,4"), "bad_value"),
+             (("set", "0", "flag:PlayerStatus.SavePos=1,x,3"), "bad_value"),
+             (("set", "0", "flag:0xEF10B80F=-1"), "out_of_range"),
+             (("set", "0", "flag:0xEF10B80F=0x1ffffffffffffffff"), "out_of_range"),
+             (("set", "0", "flag:0xEF10B80F=abc"), "bad_value"),
+             (("set", "0", "flag:Test_Array=abc"), "bad_value"), (("set", "0", "flag:Test_Array=1"), "bad_value"),
+             (("set", "0", "flag:Test_Array=x:1"), "bad_value"), (("set", "0", "flag:Test_Array=1:abc"), "bad_value"),
+             (("set", "0", "flag:Test_Array=1:99999999999"), "out_of_range"),
+             (("set", "0", "flag:0xZZ=1"), "bad_value"),
+             (("set", "0", "flag:Step_QuestA=Nope"), "bad_value"),
+             (("set", "0", "flag:Sequence_CurrentBanc=\udc80"), "bad_value")]        # (text that cannot be written as UTF-8)
+
+    def setUp(self):
+        super().setUp()
+        make_save_folder(self.save, self.game, slots=(0,), values={"IsGet.Item_BombBag_Small": True, "IsGet.Item_Wallet_Small": True,
+                                                                  "PouchData.Item_BombBag_Small.StockNum": 1})
+        self.before = {p: p.read_bytes() for p in sorted(self.save.rglob("*")) if p.is_file()}
+
+    def untouched(self):
+        self.assertEqual({p: p.read_bytes() for p in sorted(self.save.rglob("*")) if p.is_file()}, self.before)
+        self.assertFalse(self.backups.exists())
+
+    def test_every_bad_value_is_one_json_refusal_with_its_reason_code(self):
+        for args, code in self.CASES:
+            with self.subTest(args=args):
+                rc, out, err = self.run_refused(*args, "--json")
+                self.assertEqual((rc, err), (1, ""))
+                error = json.loads(out)["error"]
+                self.assertEqual(error["code"], code, error)
+                self.assertTrue(error["message"])
+                self.untouched()
+
+    def test_every_bad_value_is_one_line_of_text_and_no_traceback(self):
+        for args, code in self.CASES:
+            with self.subTest(args=args):
+                rc, out, err = self.run_refused(*args)
+                self.assertEqual((rc, out), (1, ""))
+                self.assertTrue(err.startswith("error: ") and err.count("\n") == 1, err)
+                self.untouched()
+
+    def test_set_refuses_a_value_that_does_not_fit_its_flag(self):
+        s = self.sav()
+        data = s.to_bytes()
+        for flag, value, code in (("PlayerStatus.CurrentRupee", 2 ** 40, "out_of_range"), ("PlayerStatus.CurrentRupee", "abc", "bad_value"),
+                                  ("PlayerStatus.SavePosRadY", 1e39, "out_of_range"), (CLOCK, -1, "out_of_range"),
+                                  (CLOCK, 2 ** 64, "out_of_range"), ("PlayerStatus.SavePos", (1.0, 2.0), "bad_value"),
+                                  ("PlayerStatus.SavePos", (1.0, 2.0, 3.0, 4.0), "bad_value"), ("PlayerStatus.SavePos", 5, "bad_value"),
+                                  ("Test_Array", (0, 2 ** 40), "out_of_range")):
+            with self.subTest(flag=flag, value=value):
+                with self.assertRaises(osf.Fail) as caught:
+                    s.set(flag if isinstance(flag, int) else h(flag), value)
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(s.to_bytes(), data)
+
+    def test_the_values_that_do_fit_are_still_written(self):
+        code, out, err = self.run_main("set", "0", "flag:PlayerStatus.SavePos=1,2,3", "flag:Test_Array=1:-7", "flag:0xEF10B80F=0xffffffffffffffff",
+                                       "flag:PlayerStatus.CurrentRupee=-5")
+        self.assertEqual((code, err), (0, ""))
+        s = self.slot()
+        self.assertEqual((s.get(h("PlayerStatus.SavePos")), s.get(h("Test_Array")), s.get(CLOCK), s.get(h("PlayerStatus.CurrentRupee"))),
+                         ((1.0, 2.0, 3.0), [3, -7, 2], 2 ** 64 - 1, -5))
+
+
 class Listings(Case):
     def test_the_switch_the_tool_reads_is_in_the_development_guide(self):
         source = (ROOT / "scripts" / "longshot_save_editor.py").read_text(encoding="utf-8")

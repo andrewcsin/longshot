@@ -12,6 +12,9 @@ row, or HOS_INPUT_BACKGROUND=1, lets the pads through; the keyboard and mouse st
 menu-side-buttons: while one of the game's menus has the mouse, its side buttons stay their controls' (Mouse 4 on A
 confirms a choice, Longshot #1306); the left button stays that menu's click.
 
+held-input: an input held down is the player's input (the game menus' cursor hides by it) when it goes down, not at every
+read while it stays down, so the mouse's hover works while ZL is held for the ocarina's song sheet (Longshot #1253).
+
 python -I -B tests/test_input_background.py [--cc gcc]
 """
 import argparse
@@ -36,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = ("foreground", "script-background", "script-background-switch", "headless", "noactivate", "live-background",
          "no-script-background", "exclusive-foreground", "exclusive-background", "pads-env", "pads-menu", "pads-off",
          "frame-hold", "live-frame", "reuse-frame", "wall", "zero", "empty", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle",
-         "hold-taps", "menu-side-buttons")
+         "hold-taps", "menu-side-buttons", "held-input")
 
 
 def main():
@@ -89,7 +92,7 @@ void hos_oot_autoload_input(void) {}
     host_spies = """
 static void host_stick_read(int32_t stick[4]) { (void)stick; }
 static void host_drag_read(int32_t stick[4]) { (void)stick; }
-static void player_used(void) {}
+static void player_used(void) { player_stamps++; }
 """
     actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies, host_spies, block(hid, "static int key("), block(hid, "static int kmap_down("),
         block(hid, "static int game_in_front("), hid[start:end],
@@ -131,7 +134,7 @@ static void player_used(void) {}
              "-I" + str(folder), str(ROOT / "tests/input_background_test.c"), "-o", str(exe)])
         for case in ((a.case,) if a.case else CASES):
             case_env = dict(env)
-            if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons"):
+            if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons", "held-input"):
                 case_env["HOS_INPUT_SCRIPT"] = "0:A+LUP/200"
             if case in ("frame-hold", "live-frame", "reuse-frame"):
                 case_env["HOS_INPUT_FRAME_CLOCK"] = "1"

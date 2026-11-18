@@ -66,6 +66,9 @@ FIXTURE = r'''
 #include <vector>
 using namespace mkwvk;
 namespace ur = mkwvk::upscaler_rows;
+#include "look_picker.h"   // (the Link's colours row: save() writes it and menu_init() reads it through look_picker; menu_setting_set tells the page's side, link_tunic_set)
+namespace look_picker = mkwvk::look_picker;
+void link_tunic_set(int) {}
 int failures = 0, checks = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); } } while (0)
 // set_row also dispatches Debug-row neighbours in the same product function.

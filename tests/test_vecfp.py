@@ -177,6 +177,19 @@ def check_python():
     if vecfp.groups() != {"minmax", "fcvt"} or vecfp.fast_call(0x4FA29034, vecfp.groups()) or \
             not vecfp.fast_call(0x1E62403A, vecfp.groups()):
         fail("A64_VECFP=minmax,fcvt is not those two groups")
+    for v, want in (("true", set(vecfp.GROUPS)), ("Yes", set(vecfp.GROUPS)), ("no", set()), ("false", set())):
+        os.environ["A64_VECFP"] = v
+        if vecfp.groups() != want:
+            fail("A64_VECFP=%s gives %s" % (v, sorted(vecfp.groups())))
+    for v in ("ture", "minmax,fcvtt", "2"):
+        os.environ["A64_VECFP"] = v
+        try:
+            vecfp.groups()
+        except SystemExit as e:
+            if "A64_VECFP=" not in str(e):
+                fail("A64_VECFP=%s stops without naming the switch: %s" % (v, e))
+        else:
+            fail("A64_VECFP=%s is taken silently" % v)
     os.environ.pop("A64_VECFP")
     text = vecfp.wrap("{ a64_fpx_mul32_fma32(c,1,2,0); }", vecfp.fast_call(0x4FA29034, on))
     if not text.startswith("if (!a64_vfpx_mul32e(c,c->vreg[20],c->vreg[1],(const uint8_t*)c->vreg[2]+4,4)) {") or \

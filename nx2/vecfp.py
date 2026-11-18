@@ -1,8 +1,8 @@
 """(longshot) SSE fast paths for the float forms the translator does lane by lane or with no fast path at all (A64_VECFP).
 
 What the per-instruction translator (third_party/a64-kit/lift/suyu/arm64_to_c.h) writes for these forms, and what it costs on
-the exact path (outside a fast float region; cycles a call on a Ryzen 9 5900X, lifted and compiled as the build does, in
-longshot-dev's measurements):
+the exact path (outside a fast float region; cycles a call on a Ryzen 9 5900X, measured offline on game routines lifted and
+compiled as the build does):
   - FMUL, FMLA, FMLS by element (4S, 2S) and vector FMLA, FMLS (4S, 2S), FMUL 2S, FDIV (4S, 2S): a loop over the lanes, each
     lane a call of the scalar FPX helper (its gate, its native op, its keep test): 40 to 60 for a 4-lane one, where the
     kit's own vectorize_fpx makes 2- and 4-lane FADD/FSUB and 4-lane FMUL one SSE op (13);
@@ -26,8 +26,10 @@ The helpers' names begin a64_vfpx_ (and take the context first), so nx2/fastfp.p
 join a fast float region as the lane loops did; inside a region's fast copy they run as they are (SSE with their own tests,
 correct with the region's MXCSR window or without), and their lane loops' scalar helpers are the region's own (FF_CONV).
 
-A64_VECFP (lift time, so in the lift key: an A64_ variable): unset or "1" all of the above; "0" none (the lift as before);
-or a comma list of the groups: elem (by element), vec (vector FMLA/FMLS, FMUL 2S, FDIV), minmax, fcvt.
+A64_VECFP (lift time, so in the lift key: an A64_ variable): unset or "1" (also "on", "all", "true", "yes") all of the
+above; "0" ("off", "none", "false", "no") none (the lift as before); or a comma list of the groups: elem (by element), vec
+(vector FMLA/FMLS, FMUL 2S, FDIV), minmax, fcvt. Anything else stops the lift with a message, so a typo cannot turn every
+path off unnoticed.
 Game-free tests: tests/test_vecfp.py (every form against the same word translated with FPX off, on random and edge cases).
 install() is run by nx2/lift.py at its module level, after nx2/insn.py's (it wraps that translate).
 """
@@ -42,11 +44,16 @@ GROUPS = ("elem", "vec", "minmax", "fcvt")
 def groups():
     """the groups A64_VECFP turns on"""
     v = os.environ.get("A64_VECFP", "1").strip().lower()
-    if v in ("", "1", "on", "all"):
+    if v in ("", "1", "on", "all", "true", "yes"):
         return set(GROUPS)
-    if v in ("0", "off", "none"):
+    if v in ("0", "off", "none", "false", "no"):
         return set()
-    return {g.strip() for g in v.split(",") if g.strip() in GROUPS}
+    names = [g.strip() for g in v.split(",") if g.strip()]
+    bad = [g for g in names if g not in GROUPS]
+    if bad:
+        raise SystemExit("A64_VECFP=%s: unknown %s (1 or 0, or a comma list of %s)" % (
+            os.environ.get("A64_VECFP"), ", ".join(bad), ", ".join(GROUPS)))
+    return set(names)
 
 
 def fast_call(w, on):

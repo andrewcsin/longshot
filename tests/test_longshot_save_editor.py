@@ -222,6 +222,7 @@ def flag_list():
         add(n, "Vector3", {"x": 0.0, "y": 0.0, "z": 0.0})
     for n in ("PlayerStatus.SavePosRadY", "Player_Rot_For_Map"):
         add(n, "Float", 0.0)
+    add("Test_Array", "IntArray", [3, 1, 2])
     flags.append(({"Hash": CLOCK, "DefaultValue": 0, "ResetTypeValue": 0, "SaveFileIndex": 0}, "UInt64"))
     flags.append(({"Hash": 0x0CCCC6CD, "DefaultValue": "", "ResetTypeValue": 0, "SaveFileIndex": 2}, "String64"))
     for key in list(SKULL.values()) + [CONTAINER, PIECE]:
@@ -293,7 +294,7 @@ def make_game(root):
 
 
 # -------------------------------------------------------------------------------------------------- the save files
-TYPE_ORDER = ["Bool", "Int", "Enum", "Float", "String64", "Vector3", "UInt64"]
+TYPE_ORDER = ["Bool", "Int", "Enum", "Float", "String64", "Vector3", "UInt64", "IntArray"]
 
 
 def make_sav(game, values=None, keys=(), revision=REVISION, caption=False):
@@ -333,6 +334,8 @@ def make_sav(game, values=None, keys=(), revision=REVISION, caption=False):
                 blob += struct.pack("<3f", *(v.values() if isinstance(v, dict) else v))
             elif tn == "UInt64":
                 blob += struct.pack("<Q", v)
+            elif tn == "IntArray":
+                blob += struct.pack("<I%di" % len(v), len(v), *v)
         table.append(struct.pack("<II", ent["Hash"], word))
     keys_at = start + len(blob)
     table.append(struct.pack("<II", osf.TAIL_HASH, keys_at))
@@ -468,6 +471,115 @@ class Format(Case):
         self.assertEqual(names.of("Item_Bottle_Poe"), "Item Bottle Poe")    # (no text: the identifier, cut into words)
         with self.assertRaises(osf.Fail):
             editor.Names(self.game.files, "XXxx")
+
+
+class Storage(Case):
+    """A string, a vector, a 64-bit number or an array is kept outside its table entry, at an offset into the data section. A
+    file whose offset points anywhere else (the header, the table, the keys, past the end of the file) is damaged and is refused
+    when it is opened: an edit that followed the offset would write into the table or the keys, or past the end."""
+
+    FLAGS = {"String64": h("Sequence_CurrentBanc"), "Vector3": h("PlayerStatus.SavePos"), "UInt64": CLOCK, "IntArray": h("Test_Array")}
+    SET = {"String64": "flag:Sequence_CurrentBanc=Hello", "Vector3": "flag:PlayerStatus.SavePos=1,2,3",
+           "UInt64": "flag:0xEF10B80F=5", "IntArray": "flag:Test_Array=1:7"}
+
+    def places(self, good):
+        return {"the header": 4, "the table": osf.TABLE, "the end of the table": good.start - 8, "the key table": good.keys_at,
+                "across the end of the data": good.keys_at - 4, "past the end of the file": len(good.b) + 100, "far away": 0xFFFFFFF0}
+
+    def padded(self, data):
+        """The save with four spare bytes at the end of the data section: a value can then lie across its end without lying over another."""
+        data, good = bytearray(data), osf.SaveFile(data, self.game.data)
+        struct.pack_into("<I", data, good.start - 4, good.keys_at + 4)     # (the table's last entry: where the key table is now)
+        return bytes(data[:good.keys_at]) + bytes(4) + bytes(data[good.keys_at:])
+
+    def points(self, kind, place, data=None):
+        """The made-up save (padded) with the table entry of `kind` pointing at `place` (a name of places(), or an offset)."""
+        data = bytearray(self.padded(data or make_sav(self.game)))
+        good = osf.SaveFile(bytes(data), self.game.data)
+        struct.pack_into("<I", data, good.at[self.FLAGS[kind]] + 4, self.places(good).get(place, place))
+        return bytes(data)
+
+    def damaged_slot(self, bad, number=0):
+        make_save_folder(self.save, self.game, slots=(0, 1))
+        (self.save / ("slot_%02d" % number) / "progress.sav").write_bytes(bad)
+
+    def test_a_value_that_lies_outside_the_data_section_is_refused_when_the_file_is_opened(self):
+        for kind in self.FLAGS:
+            for place in self.places(osf.SaveFile(make_sav(self.game), self.game.data)):
+                if kind == "IntArray" and place == "across the end of the data":
+                    continue        # (four bytes of zero are an empty array and do lie inside: its count past the end is the next check)
+                with self.subTest(kind=kind, place=place):
+                    with self.assertRaises(osf.Fail) as caught:
+                        osf.SaveFile(self.points(kind, place), self.game.data, "made-up")
+                    self.assertEqual(caught.exception.code, "damaged")
+
+    def test_an_array_whose_count_runs_past_the_data_section_is_refused(self):
+        data = bytearray(make_sav(self.game))
+        good = osf.SaveFile(bytes(data), self.game.data)
+        for count in (0x1000000, 0xFFFFFFFF):
+            struct.pack_into("<I", data, good._word(self.FLAGS["IntArray"]), count)
+            with self.subTest(count=count):
+                with self.assertRaises(osf.Fail) as caught:
+                    osf.SaveFile(bytes(data), self.game.data)
+                self.assertEqual(caught.exception.code, "damaged")
+
+    def test_two_values_that_share_bytes_are_refused(self):
+        data = bytearray(make_sav(self.game))
+        good = osf.SaveFile(bytes(data), self.game.data)
+        pos, other = good.at[h("PlayerStatus.SavePos")], good.at[h("Player_Pos_For_Map")]
+        for shift in (0, 4, 8):         # (the same place, partly the same, the last bytes)
+            struct.pack_into("<I", data, other + 4, good._word(h("PlayerStatus.SavePos")) + shift)
+            with self.subTest(shift=shift):
+                with self.assertRaises(osf.Fail) as caught:
+                    osf.SaveFile(bytes(data), self.game.data)
+                self.assertEqual(caught.exception.code, "damaged")
+        struct.pack_into("<I", data, other + 4, good._word(h("PlayerStatus.SavePos")) + 12)     # (the next bytes: fine)
+        osf.SaveFile(bytes(data), self.game.data)
+
+    def test_no_command_writes_through_a_damaged_offset(self):
+        for kind in self.FLAGS:
+            for place in ("the header", "the table", "the key table", "past the end of the file"):
+                self.damaged_slot(self.points(kind, place))
+                before = {p: p.read_bytes() for p in sorted(self.save.rglob("*")) if p.is_file()}
+                for args in (("set", "0", self.SET[kind]), ("give", "0", "hearts=4"), ("start", "0", "TestTemple/EntrancePos"),
+                             ("clear", "0", "skulltulas"), ("copy", "0", "3")):
+                    with self.subTest(kind=kind, place=place, args=args):
+                        code, out, err = self.run_main(*args, "--json")
+                        self.assertEqual((code, json.loads(out).get("error", {}).get("code")), (1, "damaged"))
+                        self.assertEqual({p: p.read_bytes() for p in sorted(self.save.rglob("*")) if p.is_file()}, before)
+                        self.assertFalse(self.backups.exists())
+
+    def test_the_refusal_is_said_in_text_and_names_the_slot(self):
+        self.damaged_slot(self.points("String64", "the table"))
+        code, out, err = self.run_main("set", "0", self.SET["String64"])
+        self.assertEqual(code, 1)
+        self.assertIn("slot_00/progress.sav", err)
+        self.assertIn("outside the data section", err)
+
+    def test_a_report_says_which_slot_is_damaged_and_still_reads_the_others(self):
+        self.damaged_slot(self.points("String64", "the table"))
+        code, out, err = self.run_main("report", "--json")
+        self.assertEqual((code, err), (0, ""))
+        slots = json.loads(out)["slots"]
+        self.assertIn("outside the data section", slots[0]["unreadable"])
+        self.assertEqual(slots[0]["slot"], "slot_00")
+        self.assertNotIn("unreadable", slots[1])
+        self.assertTrue(slots[1]["categories"])
+        code, out, err = self.run_main("report", "0", "--json")
+        self.assertEqual((code, json.loads(out)["error"]["code"]), (1, "damaged"))
+
+    def test_only_the_flags_the_game_lists_are_judged(self):
+        data = bytearray(make_sav(self.game))
+        entry = osf.SaveFile(bytes(data), self.game.data).at[h("PlayerStatus.SavePos")]
+        struct.pack_into("<II", data, entry, 0x12345678, 0xFFFFFFF0)       # (a flag this game does not list, its word nonsense)
+        osf.SaveFile(bytes(data), self.game.data)
+
+    def test_a_save_of_another_version_that_does_not_fit_the_flag_list_is_said_to_be_that(self):
+        data = make_sav(self.game, revision=REVISION + 1)
+        with self.assertRaises(osf.Fail) as caught:
+            osf.SaveFile(self.points("Vector3", "the table", data), self.game.data)
+        self.assertEqual(caught.exception.code, "other_version")
+        self.assertIn("another game version", str(caught.exception))
 
 
 class CatalogueTest(Case):

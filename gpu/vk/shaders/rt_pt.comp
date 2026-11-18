@@ -591,21 +591,25 @@ vec3 pane_target_emission(RtEmissive em, vec3 e, float factor) {
 vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np, uint am, float factor, ivec2 g, uint salt) {
     if (!is_window_pane(em)) return e_room;
     // (which side is outdoors is decided from the receiver's side, which is always in the scene, and not from the far side, whose room may not be: a house with no back wall drawn would read as open air)
-    const vec3 n_near = dot(np, P - point) > 0.0 ? np : -np;   // (the face the receiver is on)
+    const vec3 n_near = dot(np, P - em.centre) > 0.0 ? np : -np;   // (the face the receiver is on)
+    // (the near side is the PANE's property, not the sample's: the rays start at the pane's centre and the hemisphere ray's direction comes from the centre's hash, so every receiver and every frame gets the same answer for a pane: a per-sample random ray flipped the hall's soft light between lit and dark whenever a history restarted)
+    const vec3 c0 = em.centre;
+    const uvec2 hc = uvec2(floatBitsToUint(c0.x), floatBitsToUint(c0.y) ^ (floatBitsToUint(c0.z) * 0x9e3779b9u));
+    const vec2 xi_fixed = vec2(float(hash(hc) & 0xffffu), float(hash(hc + uvec2(0x85ebca6bu, 7u)) & 0xffffu)) * (1.0 / 65536.0);
     const vec3 n_far = -n_near;
     const uint mask = uint(pt.probe.w) & 0xffu;
     // 1. out of the facade as far as it is free (up to a metre: an eave, a balcony) and then straight up: sky overhead means the near side is outdoors
     float out_t = 1.0;
     {
         rayQueryEXT q;
-        rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, mask, point + n_near * 0.05, 0.0, n_near, 1.0);
+        rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, mask, c0 + n_near * 0.05, 0.0, n_near, 1.0);
         while (rayQueryProceedEXT(q)) {}
         if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) out_t = max(rayQueryGetIntersectionTEXT(q, true), 0.0);
     }
     bool sky_above;
     {
         rayQueryEXT q;
-        rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, mask, point + n_near * (0.05 + max(out_t - 0.1, 0.0)), 0.0, vec3(0.0, 1.0, 0.0), 1000.0);
+        rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, mask, c0 + n_near * (0.05 + max(out_t - 0.1, 0.0)), 0.0, vec3(0.0, 1.0, 0.0), 1000.0);
         while (rayQueryProceedEXT(q)) {}
         sky_above = rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
     }
@@ -614,7 +618,7 @@ vec3 pane_final_emission(RtEmissive em, vec3 e_room, vec3 P, vec3 point, vec3 np
     bool sky_side;
     {
         rayQueryEXT q;
-        rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, mask, point + n_near * 0.05, 0.0, cosine_dir(n_near, square(g, salt + 50u)), 1000.0);
+        rayQueryInitializeEXT(q, tlas, RAYS_OPAQUE, mask, c0 + n_near * 0.05, 0.0, cosine_dir(n_near, xi_fixed), 1000.0);
         while (rayQueryProceedEXT(q)) {}
         sky_side = rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT;
     }

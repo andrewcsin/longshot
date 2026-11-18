@@ -342,8 +342,18 @@ public:
         const size_t before = entries_.size();
         entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.leaving && e.fade <= 0.0f; }), entries_.end());
         dirty = dirty || entries_.size() != before;
-        if (entries_.size() > p_.capacity) {   // (the capacity: the first by key stay; the others are not entered, and the log says so)
-            std::sort(entries_.begin(), entries_.end(), [](const Entry& a, const Entry& b) { return a.e.key < b.e.key; });
+        if (entries_.size() > p_.capacity) {   // (the capacity: the strongest stay; the others are not entered, and the log says so)
+            // (ours: the strongest stay, by the luminance they radiate times their area, the key breaking a tie: the first by key followed nothing, and a light entering the list moved the cut)
+            const auto strength = [](const Entry& x) {
+                float base[3];
+                base_of(x.e, base);
+                const float area = x.e.area > 0.0f ? x.e.area : 4.0f * 3.14159265f * x.e.drawn_radius * x.e.drawn_radius;
+                return (0.2126f * base[0] + 0.7152f * base[1] + 0.0722f * base[2]) * area;
+            };
+            std::sort(entries_.begin(), entries_.end(), [&](const Entry& a, const Entry& b) {
+                const float sa = strength(a), sb = strength(b);
+                return sa != sb ? sa > sb : a.e.key < b.e.key;
+            });
             over_capacity_ += static_cast<uint32_t>(entries_.size() - p_.capacity);
             entries_.resize(p_.capacity);
             dirty = true;

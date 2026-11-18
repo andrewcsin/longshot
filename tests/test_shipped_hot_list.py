@@ -10,10 +10,13 @@
     touched; with --work in the checkout's own work folder and no list of its own, the committed one is read where it is
     (no copy there, which would count as the checkout's own list from then on);
   - the lift key: another committed list translates the game again, the same one does not, and a build with no list never
-    takes the key of one with the list, also when the checkout's own list sits in its own work folder.
+    takes the key of one with the list, also when the checkout's own list sits in its own work folder;
+  - the Windows builder's package (scripts/builder_package.py) carries assets/profiles/, where make_game.py finds the list
+    when it runs from the package's tools folder (the AppImage carries assets/ whole: tests/test_appimage_player_build.py).
 
     python -I -B tests/test_shipped_hot_list.py
 """
+import argparse
 import ast
 import contextlib
 import io
@@ -261,6 +264,47 @@ class TheLiftKey(unittest.TestCase):
                 none_own = key(LONGSHOT_HOT_LIST="0")
                 with mock.patch.dict(os.environ, {"A64_HOT_FUNCS": str(mine)}):
                     self.assertEqual(key(LONGSHOT_HOT_LIST="0"), none_own)
+
+
+class TheWindowsPackage(unittest.TestCase):
+    def test_it_carries_the_profiles(self):
+        with tempfile.TemporaryDirectory(prefix="longshot-hot-package-") as d:
+            d = Path(d)
+            repo = d / "repo"
+            (repo / "assets" / "profiles").mkdir(parents=True)
+            (repo / "nx2").mkdir()
+            (repo / "LICENSE").write_text("license")
+            (repo / "assets" / "profiles" / "hot_funcs.txt").write_text("f_80001000\n")
+            (repo / "assets" / "profiles" / "README.md").write_text("note\n")
+            (repo / "nx2" / "x.py").write_text("x = 1\n")
+            bp = load("builder_package_under_test", ROOT / "scripts" / "builder_package.py")
+            bp.ROOT = str(repo)
+            asked = []
+
+            def tracked(*paths):   # (git ls-files over the small repository)
+                asked.extend(paths)
+                return sorted(str(p.relative_to(repo)).replace(os.sep, "/") for top in paths
+                              for p in (repo / top).rglob("*") if p.is_file())
+
+            bp.tracked = tracked
+            bp.state_list = lambda tools: 0   # (the pipeline state list: tests/test_ship_state_list.py)
+            publish = d / "publish"
+            publish.mkdir()
+            (publish / "LongshotBuilder.exe").write_bytes(b"MZ")
+            setup = d / "setup.exe"
+            setup.write_bytes(b"MZ")
+            out = d / "package"
+            a = argparse.Namespace(out=str(out), publish=str(publish), setup=str(setup), third_party_objects=None)
+            self.assertEqual(bp.package(a), 0)
+            self.assertIn("assets/profiles", asked)
+            tools = out / "tools"
+            self.assertEqual((tools / "assets" / "profiles" / "hot_funcs.txt").read_text(), "f_80001000\n")
+            self.assertTrue((tools / "assets" / "profiles" / "README.md").is_file())
+            # (make_game.py, run from tools/ as the builder runs it, finds it there)
+            work = d / "work"
+            work.mkdir()
+            self.assertEqual(make_game.hot_list_for(str(work), {}, root=str(tools)), str(work / "hot_funcs.txt"))
+            self.assertEqual((work / "hot_funcs.txt").read_text(), "f_80001000\n")
 
 
 if __name__ == "__main__":

@@ -341,6 +341,7 @@ struct State {
     VmaAllocation vol_ubo_memory = nullptr;
     uint8_t* vol_ubo_at = nullptr;
     Pipe vol_fill;
+    std::string vol_made_why;   // (why the store's pieces could not be made, once: volume_make)
     float ambient_scale = 0.0f;
     // the frame
     uint64_t frame = 0, fog_frame = 0, frames_run = 0, first_run = 0;
@@ -609,17 +610,30 @@ bool make_exact_pipe(State& k) {
 
 // ---- the game's fog volume (ours, docs/ray-tracing.md, The fog volume) ---------------------------------------------------------------------------------------------------------------------------------
 /// The store, its owner stamps, the stand-in for a pass that has none, the fill pass and its block's buffer (k.mu held; made once, when the volume is asked for)
-bool volume_make(VkCommandBuffer cmd, State& k) {
+bool volume_make(VkCommandBuffer cmd, State& k, std::string& why) {
     if (k.vol_fill.pipeline && k.vol_store.image && k.vol_owner.image && k.vol_dummy.image && k.vol_ubo) return true;
-    if (k.vol_fill.tried) return false;
-    if (!k.vol_dummy.image && !make_image3d(cmd, k.vol_dummy, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 1, 8)) return logf("vk: rt path: the fog volume's stand-in was not made"), false;
-    if (!k.vol_store.image && !make_image3d(cmd, k.vol_store, VK_FORMAT_R16G16B16A16_SFLOAT, 64, 64, 192, 8)) return logf("vk: rt path: the fog volume's store was not made"), false;
-    if (!k.vol_owner.image && !make_image3d(cmd, k.vol_owner, VK_FORMAT_R32_UINT, 64, 64, 192, 4)) return logf("vk: rt path: the fog volume's owner stamps were not made"), false;
+    if (!k.vol_made_why.empty()) return why = k.vol_made_why, false;   // (tried once: its cause, said)
+    const auto fail = [&](const std::string& what) { return k.vol_made_why = what, why = what, logf("vk: rt path: the fog volume: %s", what.c_str()), false; };
+    // (what the device offers for the store's images, asked before they are made and printed once)
+    const struct { VkFormat format; const char* name; VkImageUsageFlags usage; } want[2] = {
+        {VK_FORMAT_R16G16B16A16_SFLOAT, "the store (rgba16f)", VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT},
+        {VK_FORMAT_R32_UINT, "the owner stamps (r32ui)", VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT}};
+    for (const auto& w : want) {
+        VkImageFormatProperties fp{};
+        const VkResult r = vkGetPhysicalDeviceImageFormatProperties(dev.physical, w.format, VK_IMAGE_TYPE_3D, VK_IMAGE_TILING_OPTIMAL, w.usage, 0, &fp);
+        logf("vk: rt path: the fog volume: the device's answer for %s as a 3D image with storage, sampled and transfer-dst usage: result %d, largest extent %ux%ux%u", w.name, static_cast<int>(r), fp.maxExtent.width, fp.maxExtent.height, fp.maxExtent.depth);
+        if (r != VK_SUCCESS || fp.maxExtent.depth < 192) return fail(std::string(w.name) + " is not offered as a 3D storage image of 64 x 64 x 192 (result " + std::to_string(static_cast<int>(r)) + ")");
+    }
+    if (!k.vol_dummy.image && !make_image3d(cmd, k.vol_dummy, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 1, 8)) return fail("the 1 x 1 x 1 stand-in image was not made (create_image or its view failed)");
+    if (!k.vol_store.image && !make_image3d(cmd, k.vol_store, VK_FORMAT_R16G16B16A16_SFLOAT, 64, 64, 192, 8)) return fail("the store image (rgba16f 64 x 64 x 192) was not made (create_image or its view failed)");
+    if (!k.vol_owner.image && !make_image3d(cmd, k.vol_owner, VK_FORMAT_R32_UINT, 64, 64, 192, 4)) return fail("the owner stamps' image (r32ui 64 x 64 x 192) was not made (create_image or its view failed)");
     void* at = nullptr;
-    if (!k.vol_ubo && (!create_buffer(static_cast<uint64_t>(kFrameSlots) * 256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.vol_ubo, k.vol_ubo_memory, &at) || !at)) return logf("vk: rt path: the fog volume's block was not made"), false;
+    if (!k.vol_ubo && (!create_buffer(static_cast<uint64_t>(kFrameSlots) * 256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, k.vol_ubo, k.vol_ubo_memory, &at) || !at)) return fail("the fill block's buffer was not made");
     if (at) k.vol_ubo_at = static_cast<uint8_t*>(at), std::memset(at, 0, static_cast<size_t>(kFrameSlots) * 256);
-    k.vol_fill.tried = true;
-    return make_pipe(k.vol_fill, RT_VOLUME_FILL_COMP_SPV, sizeof RT_VOLUME_FILL_COMP_SPV, {kSampler, kSampler, kStorage, kStorage, kBuffer, kUniform}, 0, "fog volume store");
+    // (make_pipe tries a pipe once itself and says why it failed: its own `tried` is not set here, which made every call after it refuse without a word)
+    if (!make_pipe(k.vol_fill, RT_VOLUME_FILL_COMP_SPV, sizeof RT_VOLUME_FILL_COMP_SPV, {kSampler, kSampler, kStorage, kStorage, kBuffer, kUniform}, 0, "fog volume store")) return fail("the fill pipeline was not made (its set layout, layout, module or pipeline: the line `vk: rt path: the fog volume store ...` above says which)");
+    logf("vk: rt path: the fog volume: the store (64 x 64 x 192 rgba16f), its stamps, the fill pipeline and its block are made");
+    return true;
 }
 
 /// The composite's constant block and its two 3D textures, read at its draw (note_volume, the recording thread; once a frame): c4[380 .. 386] and the textures bound at c2+0x28 (the optical depth) and c2+0x20 (the in-scatter)
@@ -742,7 +756,8 @@ void volume_fill(VkCommandBuffer cmd, State& k, const View& v, uint64_t now, uin
     };
     if (!k.vol.known) return refuse("the composite's block or its two volumes were not read: " + k.vol.why);
     if (k.vol.frame != now) return refuse("the composite did not draw in this frame before the pass (its draw was noted in frame " + std::to_string(k.vol.frame) + ", this is " + std::to_string(now) + ")");
-    if (!volume_make(cmd, k)) return refuse(std::string("the store, its stamps or the fill pass could not be made") + (k.vol_fill.tried ? " (the pipeline was tried)" : ""));
+    std::string made;
+    if (!volume_make(cmd, k, made)) return refuse("the store's pieces could not be made: " + made);
     if (k.vol.eye_frame + 1 == now) {
         const float dx = v.eye[0] - k.vol.eye_last[0], dy = v.eye[1] - k.vol.eye_last[1], dz = v.eye[2] - k.vol.eye_last[2];
         if (dx * dx + dy * dy + dz * dz > 50.0f * 50.0f) k.vol.clear_next = true;   // (a teleport: the loading screen's other place)

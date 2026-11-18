@@ -21,7 +21,7 @@ order is decided by the code, not by the scheduler:
 - #156: A waits; B Signals, unlocks and locks again: A gets the mutex first.
 With HOS_NO_HANDOFF=1 there are no reservations, and B gets the mutex first in all of them (the switch works).
 - The one wake of a Signal: A waits; B locks the mutex; a thread without it Signals; B comes in right after the signal
-  (a timed wait) and is the newest sleeper when the wake is made. A must wake and get the mutex, and B's timeout must not leave
+  (a timed wait), and the wake is made once B is either the newest sleeper or blocked on cv->lk. A must wake and get the mutex, and B's timeout must not leave
   the mutex reserved for A while A sleeps on.
 - Made again with a waiter in: A waits; the condition variable is made again in place (obj_lookup's own clear, cut from
   the source); C waits; a Signal reserves for C, and its wake goes to A (oldest first here). A comes out and takes the
@@ -29,7 +29,7 @@ With HOS_NO_HANDOFF=1 there are no reservations, and B gets the mutex first in a
   either slept on (its generation again) or could not take it, and the mutex stayed reserved.
 - Many rounds, no gate: four waiters (untimed and 1 ms timed waits), a thread that Broadcasts or Signals each one, then
   waits with a zero timeout: no stall (a watchdog on the rounds), and at the end nothing is owed.
-- Semaphore: a release made while a 3 s TimedAcquireSemaphore sleeps wakes it (not its timeout); a
+- Semaphore: a release made while a 60 s TimedAcquireSemaphore sleeps wakes it (not its timeout); a
   TimedAcquireLightSemaphore of 30 ms with no release times out after 30 ms; TryAcquireLightSemaphore takes a count only
   when there is one; four threads timed-acquire 2,000 counts released one at a time, all taken, none left.
 Broken variants must fail, each at its own check: reservations any waiter takes (anonymous, as before the per-waiter
@@ -102,7 +102,14 @@ static int64_t hos_now_ns(void) {
 }
 /* (the Win32 lock: a pthread mutex) */
 typedef pthread_mutex_t SRWLOCK;
-static void AcquireSRWLockExclusive(SRWLOCK *l) { pthread_mutex_lock(l); }
+static _Thread_local int is_late;   /* (the late waiter: it says when it blocks on a lock) */
+static int late_blocked;
+static void AcquireSRWLockExclusive(SRWLOCK *l) {
+    if (is_late && pthread_mutex_trylock(l) == 0) return;
+    if (is_late) __atomic_store_n(&late_blocked, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_lock(l);
+    if (is_late) __atomic_store_n(&late_blocked, 0, __ATOMIC_SEQ_CST);
+}
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { pthread_mutex_unlock(l); }
 /* (the Win32 condition variable: its sleepers queued, newest at the head; a wake takes the newest, or the oldest) */
 typedef struct CvNode { struct CvNode *next; int woken; pthread_cond_t c; } CvNode;
@@ -197,14 +204,17 @@ static int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
     }
     return r;
 }
-/* the late-waiter hook: a Signal's wake waits (up to 300 ms) for a timed waiter that came in after the signal to be
-   asleep, so the wake finds it the newest sleeper. A Signal that wakes under cv->lk keeps it out: the hook times out */
+/* the late-waiter hook: a Signal's wake waits until the waiter that came in after the signal is either asleep (the
+   newest sleeper, so the wake finds it) or blocked on a lock (a Signal that wakes under cv->lk keeps it out) */
 static int late_hook, in_wake;
 static void wake_hook(CONDITION_VARIABLE *cv) {
     if (cv != &cvo.cv || !__atomic_exchange_n(&late_hook, 0, __ATOMIC_SEQ_CST)) return;
     __atomic_store_n(&in_wake, 1, __ATOMIC_SEQ_CST);
-    const int64_t until = hos_now_ns() + 300000000;
-    while (sleepers(cv) < 2 && hos_now_ns() < until) sleep_ms(1);
+    const int64_t until = hos_now_ns() + 10000000000ll;
+    while (sleepers(cv) < 2 && !__atomic_load_n(&late_blocked, __ATOMIC_SEQ_CST)) {
+        CHECK(hos_now_ns() < until);
+        sleep_ms(1);
+    }
 }
 
 @FUNCS@
@@ -335,13 +345,15 @@ static void ordering(int k, int handoff) {
 }
 
 /* ---- the one wake of a Signal: a waiter that came in right after it is the newest sleeper ---- */
-static int late_ret, late_done, late_locked;
+static int late_done, late_locked;
 static void *late_timed(void *p) {   /* (B: it holds the mutex before the signal, as a thread about to wait does) */
     (void)p;
     lock_m();
     __atomic_store_n(&late_locked, 1, __ATOMIC_SEQ_CST);
     CHECK(wait_for(&in_wake, 5000));   /* (the signal moved the generation and is making its wake) */
-    late_ret = timed_cv(200000000);
+    is_late = 1;
+    (void)timed_cv(60000000000ll);   /* (ended by the broadcast once A is done) */
+    is_late = 0;
     CHECK(owns_m());
     unlock_m();
     __atomic_store_n(&late_done, 1, __ATOMIC_SEQ_CST);
@@ -350,7 +362,7 @@ static void *late_timed(void *p) {   /* (B: it holds the mutex before the signal
 static void *signaller(void *p) { (void)p; signal_cv(); return NULL; }   /* (without the mutex) */
 static void late_wake(void) {
     reset();
-    late_ret = -1, late_done = in_wake = late_locked = 0;
+    late_done = in_wake = late_locked = late_blocked = 0;
     __atomic_store_n(&late_hook, 1, __ATOMIC_SEQ_CST);
     Waiter a = {0, 0, 0, 0};
     pthread_t ta, tb, ts;
@@ -362,9 +374,12 @@ static void late_wake(void) {
     pthread_create(&ts, NULL, signaller, NULL);
     const int a_woke = wait_for(&a.done, 3000);
     CHECK(a_woke);   /* (the signal's wake reached A, and A got the mutex) */
+    pthread_join(ts, NULL);
+    lock_m();
+    broadcast_cv();   /* (B, asleep since after the signal: it comes out, and is owed nothing) */
+    unlock_m();
     CHECK(wait_for(&late_done, 5000));
-    pthread_join(ta, NULL), pthread_join(tb, NULL), pthread_join(ts, NULL);
-    CHECK(late_ret == 0);
+    pthread_join(ta, NULL), pthread_join(tb, NULL);
     CHECK(mo.reserved == 0 && cvo.cv_owed == 0 && cvo.cv_in == 0 && cvo.cv_waiting == 0 && !mo.owner);
 }
 
@@ -406,7 +421,7 @@ static void remade(int handoff) {
     CHECK(wait_for(&c.locked, 5000));
     CHECK(wait_sleepers(&cvo.cv, 2));
     signal_cv();   /* (reserves for C, the one waiter it counts in; the wake goes to the oldest sleeper, A) */
-    CHECK(mo.reserved <= 1);
+    CHECK(__atomic_load_n(&mo.reserved, __ATOMIC_SEQ_CST) <= 1);
     CHECK(wait_for(&a2.done, 5000));   /* (A woke, came out and got the mutex) */
     helper_locked = 0;
     pthread_create(&th, NULL, lock_and_wake, NULL);
@@ -494,7 +509,13 @@ static int tlacquire(int64_t ns) {
     return (int)c.x[0];
 }
 static int trylacquire(void) { Ctx c = {{0x3000}}; _ZN2nn2os24TryAcquireLightSemaphoreEPNS0_18LightSemaphoreTypeE(&c); return (int)c.x[0]; }
-static void *release_when_asleep(void *p) { (void)p; CHECK(wait_sleepers(&so.cv, 1)); release_s(1); return NULL; }
+static int acq_ok, acq_done;
+static void *long_acquire(void *p) {
+    (void)p;
+    __atomic_store_n(&acq_ok, tacquire(60000000000ll), __ATOMIC_SEQ_CST);
+    __atomic_store_n(&acq_done, 1, __ATOMIC_SEQ_CST);
+    return NULL;
+}
 static int taken[4];
 static void *acquirer(void *p) {
     const int j = (int)(intptr_t)p;
@@ -503,13 +524,15 @@ static void *acquirer(void *p) {
 }
 static void semaphores(void) {
     reset();
-    /* a release made while a 3 s timed acquire sleeps: it wakes the acquire, which takes it */
+    /* a release made while a 60 s timed acquire sleeps: it wakes the acquire, which takes it (not at its deadline) */
     pthread_t t;
-    sema_woken = -1;
-    pthread_create(&t, NULL, release_when_asleep, NULL);
-    CHECK(tacquire(3000000000ll) == 1);
+    sema_woken = -1, acq_ok = acq_done = 0;
+    pthread_create(&t, NULL, long_acquire, NULL);
+    CHECK(wait_sleepers(&so.cv, 1));
+    release_s(1);
+    CHECK(wait_for(&acq_done, 5000) && sema_woken == 1);
     pthread_join(t, NULL);
-    CHECK(sema_woken == 1 && so.sem == 0);
+    CHECK(acq_ok == 1 && so.sem == 0);
     /* no release: a 30 ms light timed acquire times out after 30 ms */
     const int64_t t0 = hos_now_ns();
     CHECK(tlacquire(30000000) == 0);
@@ -576,8 +599,9 @@ def main():
     src = path.read_text(encoding="utf-8")
     struct = between(src, "typedef struct Obj {", "static int wake_lat_on(void);")
     funcs = "\n".join(block(src, marker) for marker in FUNCS)
-    check(REMAKE in block(src, "static Obj *obj_lookup(uint64_t key, int kind) {"),
-          "obj_lookup no longer clears a remade object with '%s'" % REMAKE)
+    lookup = block(src, "static Obj *obj_lookup(uint64_t key, int kind) {")
+    check(lookup.count("memset(") == 2 and lookup.count(REMAKE) == 2,
+          "obj_lookup no longer clears a remade object (its tombstone and its spare) with '%s' alone" % REMAKE)
     parts = {"@STRUCT@": struct, "@FUNCS@": funcs, "@REMAKE@": REMAKE.rstrip(";")}
     parts.update({key: block(src, marker) for key, marker in HLE.items()})
     env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
@@ -626,7 +650,7 @@ def main():
         check(r.returncode != 0 and "a2.done" in r.stderr,
               "a generation cleared when the object is made again passes\n%s" % r.stderr.strip()[-300:])
         broken("release-no-wake", "@FUNCS@", "    WakeAllConditionVariable(&s->cv);\n    poke_multiwait(s);",
-               "    poke_multiwait(s);", "sema_woken == 1", "a semaphore release that does not wake a timed acquire passes")
+               "    poke_multiwait(s);", "acq_done", "a semaphore release that does not wake a timed acquire passes")
 
 
 if __name__ == "__main__":

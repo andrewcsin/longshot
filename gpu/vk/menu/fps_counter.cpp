@@ -1,6 +1,6 @@
 // The Insert menu's FPS counter rows (#1633): on the Gameplay tab, first (before Menu size), the counter's level, corner and size
 // and the row that opens its details page; on that page, the version at every level and each of the Dev level's lines
-// (opts.fps_dev_show, in fps_stats.h's DevLine order, then the CPU, GPU and driver).
+// (opts.fps_dev_show, in fps_stats.h's DevLine order, then the footer's CPU, GPU and driver, and render lines).
 #include "menu_module.h"
 
 #include "fps_stats.h"
@@ -60,7 +60,7 @@ MENU_MODULE(fps_counter) {
         .row({.key = "version_and_hardware_at_every_level",
               .label = "Version and hardware at every level",
               .help = "The version, as this menu's banner shows it, and the CPU, the GPU and its driver at the foot of the FPS counter at every "
-                      "level, not only at Dev: for screenshots and recordings. The CPU and GPU lines row below still turns those off.",
+                      "level, not only at Dev: for screenshots and recordings. The CPU, GPU and render rows below still turn those off.",
               .kind = menu::Kind::Toggle,
               .value = &opts.fps_version_always,
               .lo = 0, .hi = 1,
@@ -142,11 +142,25 @@ MENU_MODULE(fps_counter) {
               .value = &opts.fps_dev_show[10],
               .lo = 0, .hi = 1,
               .preset_exempt = true})
-        .row({.key = "cpu_and_gpu_lines",
-              .label = "CPU and GPU lines",
+        .row({.key = "cpu_line",
+              .label = "CPU line",
               .help = kFpsDevLineHelp,
               .kind = menu::Kind::Toggle,
               .value = &opts.fps_dev_show[11],
+              .lo = 0, .hi = 1,
+              .preset_exempt = true})
+        .row({.key = "gpu_and_driver_lines",
+              .label = "GPU and driver lines",
+              .help = kFpsDevLineHelp,
+              .kind = menu::Kind::Toggle,
+              .value = &opts.fps_dev_show[12],
+              .lo = 0, .hi = 1,
+              .preset_exempt = true})
+        .row({.key = "render_lines",
+              .label = "Render lines",
+              .help = kFpsDevLineHelp,
+              .kind = menu::Kind::Toggle,
+              .value = &opts.fps_dev_show[13],
               .lo = 0, .hi = 1,
               .preset_exempt = true});
 }

@@ -6,7 +6,7 @@ tests/console_ui_test.cpp is built and run with a fake clock:
   the input line (255 bytes of printable ASCII, a caret, sideways scrolling; ` and ~ never go in), the history (dedupe, the bound
   of 100, the unsent line comes back, the file's text and the file itself: round trip, bad lines left out, a missing or
   unwritable file is an empty history and never an error), wrapping (a blank where it can, two cells narrower for the rows after
-  the first, nothing lost), the output ring (append only, 200 lines of 160 bytes, a view pinned to its line while output
+  the first, nothing lost), the output ring (append only, 200 lines of 320 bytes, a view pinned to its line while output
   arrives, scrolled by rows, a new width keeps the line), the notify lines (the last 4, each with its own clock, a fade over the
   last half second, cleared by the toggle), the keys (Enter, Esc, Tab that prints the candidates and puts in the common prefix,
   cycles with Tab and Shift+Tab, prints the usage when there is nothing to complete, PgUp and PgDn half a page, the wheel 3

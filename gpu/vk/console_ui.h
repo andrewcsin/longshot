@@ -8,7 +8,7 @@
 //              reversible from where it is
 //   LineEdit   the input line: 255 bytes of printable ASCII, a caret, sideways scrolling; ` and ~ never go in
 //   History    the last 100 lines, the unsent one comes back, and the file's text in and out
-//   Output     200 lines of at most 160 bytes, append only, wrapped when asked for at a width, scrolled back with a pinned view,
+//   Output     200 lines of at most 320 bytes, append only, wrapped when asked for at a width, scrolled back with a pinned view,
 //              and the notify lines (the last 4, each with its own clock and a fade)
 //   Console    all of them with the keys: Enter, Esc, Tab (prints the candidates), PgUp and PgDn, the pad's picker
 #pragma once
@@ -27,7 +27,7 @@ namespace mkwvk::console_ui {
 
 constexpr int kSlideMs = 200;       // (the plate's way, whatever its height)
 constexpr int kRingLines = 200;     // (the output's lines)
-constexpr int kRingBytes = 160;     // (one line's bytes: a longer one is several lines)
+constexpr int kRingBytes = 320;     // (one line's bytes: a longer one is several lines; the registry's longest help row is about 180)
 constexpr int kHistoryMax = 100;
 constexpr int kNotifyLines = 4;     // (Quake's NUM_CON_TIMES)
 constexpr int kFadeMs = 500;        // (a notify line's last half second)

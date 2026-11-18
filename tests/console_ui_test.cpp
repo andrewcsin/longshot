@@ -271,10 +271,18 @@ static void test_output() {
     o.print("tab\there\r\nctl\x01\x7f" "x\xc3\xa9", Style::kInk, 100);
     CHECK("tabs are blanks, control characters dropped, other bytes ?", o.at(4).text == "tab here" && o.at(5).text == "ctlx??");
     Output l;
-    l.print(std::string(400, 'a').c_str(), Style::kInk, 0);
-    CHECK("a line of 400 bytes is 160 + 160 + 80", l.size() == 3 && l.at(0).text.size() == 160 && l.at(1).text.size() == 160 && l.at(2).text.size() == 80);
+    l.print(std::string(700, 'a').c_str(), Style::kInk, 0);
+    CHECK("a line of 700 bytes is 320 + 320 + 60", l.size() == 3 && l.at(0).text.size() == 320 && l.at(1).text.size() == 320 && l.at(2).text.size() == 60);
+    // the registry's longest help row (a name column and a description of about 150 bytes) is one line, wrapped at a space
+    const std::string help_row = "  give ITEM [N]              add N (1 to 63, 1 if left out) of an Inventory page item by its pouch name or label; equipment and songs are unlocked; a world command  [world]";
+    Output hr;
+    hr.print(help_row.c_str(), Style::kName, 0, 29);
+    std::vector<Span> sp;
+    wrap(help_row, 131, sp);
+    CHECK("a help row of 175 bytes is one line of the output, its name split kept", help_row.size() > 160 && hr.size() == 1 && hr.at(0).text == help_row && hr.at(0).split == 29);
+    CHECK("and wraps into two rows, cut at a blank, nothing lost", sp.size() == 2 && sp[1].start > 0 && help_row[(size_t)sp[1].start - 1] == ' ' && sp[1].start + sp[1].len == (int)help_row.size());
     Output nm;
-    nm.print(("   " + std::string(200, 'n')).c_str(), Style::kName, 0, 3);
+    nm.print(("   " + std::string(400, 'n')).c_str(), Style::kName, 0, 3);
     CHECK("a Tab list's split is kept in the first piece only", nm.at(0).split == 3 && nm.at(1).split == 0 && nm.at(1).style == Style::kDim);
     Output r;
     for (int i = 0; i < 250; i++) r.print(("line " + std::to_string(i)).c_str(), Style::kInk, 0);

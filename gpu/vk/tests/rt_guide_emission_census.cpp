@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
         }
         patched++;
         if (r.emission) emits++, large += out.size() > in.size() + 4000;
+        else emission_why[rt_guide_emission::why_text(r.emission_why)]++;
         if (dump && r.emission && dumped < dump_max) {
             for (int pass = 0; pass < 2; pass++) {
                 char name[512];
@@ -46,7 +47,6 @@ int main(int argc, char** argv) {
             }
             dumped++;
         }
-        else emission_why[rt_guide_emission::why_text(r.emission_why)]++;
         if (list && (r.emission || r.emission_why != rt_guide_emission::Why::kNothing)) std::printf("%016llx\t%s\t%zu -> %zu\n", static_cast<unsigned long long>(key), r.emission ? "stores" : rt_guide_emission::why_text(r.emission_why), in.size(), out.size());
     }
     std::fclose(f);

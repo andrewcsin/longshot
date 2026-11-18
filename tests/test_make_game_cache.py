@@ -17,6 +17,7 @@ import stat
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -190,6 +191,24 @@ class NupCacheHarness(unittest.TestCase):
 
 
 class NupCacheTests(NupCacheHarness):
+    def test_first_install_overlap_uses_available_memory_jobs_and_disk(self):
+        fresh = self.root / "fresh"
+        package = SimpleNamespace(st_size=1 << 30)
+        paths = fresh, self.work, fresh / ".longshot_exefs", fresh / "romfs"
+        with mock.patch("build.free_mb", return_value=8192) as memory, \
+                mock.patch.object(make_game, "spinning_disk", return_value=False) as drive:
+            self.assertTrue(make_game.overlap_package_read(2, package, *paths))
+            self.assertFalse(make_game.overlap_package_read(1, package, *paths))
+            self.assertFalse(make_game.overlap_package_read(2, self.new_nup.stat(), *paths))
+            memory.return_value = 8191
+            self.assertFalse(make_game.overlap_package_read(2, package, *paths))
+            memory.return_value = 8192
+            drive.side_effect = lambda path: path == self.work
+            self.assertFalse(make_game.overlap_package_read(2, package, *paths))
+            drive.side_effect = None
+            (fresh / "romfs").mkdir(parents=True)
+            self.assertFalse(make_game.overlap_package_read(2, package, *paths))
+
     def test_fresh_assets_complete_beside_translation(self):
         self.out = self.root / "fresh"
         self.out.mkdir()

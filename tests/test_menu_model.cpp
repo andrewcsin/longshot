@@ -183,6 +183,12 @@ static void presenting() {
     CHECK(keys("p") == "#h2 shown_x note locked act more ends odd grid");   // (h1's only row hidden: no heading)
     show_x = false;
     CHECK(keys("p") == "#h2 note locked act more ends odd grid");
+    {   // (the layout: every item, shown or not, a heading's key its section's id)
+        std::string all;
+        for (const auto& it : menu::layout("p")) all += std::string(all.empty() ? "" : " ") + (it.heading ? "#" : "") + it.key;
+        CHECK(all == "#h1 hidden #h2 shown_x note locked act more ends odd grid");
+        CHECK(menu::layout("p")[1].setting == menu::find("hidden") && !menu::layout("p")[0].setting);
+    }
     show_x = true;
     CHECK(menu::tabs().size() == 3 && keys("sub") == "deep");   // (a page is not a tab)
 

@@ -36,6 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from srccut import block  # noqa: E402
+from menu_model_fixture import menu_model_prelude  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -313,7 +314,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="framegen-by-") as tmp:
         src = Path(tmp) / "row.cpp"
         exe = Path(tmp) / ("row.exe" if os.name == "nt" else "row")
-        src.write_text(src_text, encoding="utf-8")
+        src.write_text(menu_model_prelude() + src_text, encoding="utf-8")
         if Path(args.cxx).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe"):
             command = [args.cxx, "/nologo", "/std:c++20", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS", str(src),
                        "/Fo" + str(Path(tmp) / "row.obj"), "/Fe" + str(exe)]

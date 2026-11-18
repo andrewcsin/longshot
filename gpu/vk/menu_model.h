@@ -47,7 +47,8 @@ struct Setting {
     std::function<const char*(int v, int variant)> hint = {};
     std::function<int(int v, int dir)> step_fn = {};   // the value one step in dir (-1, 1) from v, when it isn't v + step
     std::function<void(int v)> on_change = {};   // after the value changed
-    std::function<void()> on_activate = {};   // an Action's
+    std::function<void()> on_activate = {};
+    const void* tag = nullptr;          // the describer's own (the ImGui menu: its record of a row it still describes itself)   // an Action's
 };
 
 /// A presenter: whatever draws a snapshot (the ImGui menu, the game's menu). A custom item asks it for its name.
@@ -139,6 +140,16 @@ const char* page_label(const char* page);
 /// The setting by its key or by its HOS_OPT_* id (nullptr: none). A Custom's fallback is its setting.
 const Setting* find(const char* key);
 const Setting* find_option(int host_option);
+
+/// A page's items in the order worked out, shown or not, untranslated: for a presenter that keeps rules of its own (the
+/// ImGui menu while its rows move into modules). The pointers hold until the next build.
+struct LayoutItem {
+    bool heading = false;
+    const char* key = nullptr;          // (a heading's: its section's id)
+    const char* label = nullptr;
+    const Setting* setting = nullptr;   // (nullptr for a heading)
+};
+std::vector<LayoutItem> layout(const char* page);
 
 /// One item of a page as a presenter shows it: filtered (shown) and translated
 struct ItemView {

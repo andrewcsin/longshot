@@ -9,6 +9,10 @@ python -I -B tests/test_audio_output_menu.py [--cxx clang++]
 import argparse
 import os
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from menu_model_fixture import menu_model_prelude, menu_model_member  # noqa: E402
 import re
 import subprocess
 import tempfile
@@ -48,7 +52,7 @@ static void au_unlock(void) {}
 static int device_channels, device_asked;
 static int au_device_channels(void) { device_asked++; return device_channels; }
 HOST
-struct Row { int tab; const char* name; int* value; };
+struct Row { int tab; const char* name; int* value; MODEL_MEMBER};
 struct { int output_res, vsync, resolution, fps_cap, upscale, dlss, dlss_pre_bloom, handheld, ultrawide, audio_output, vibration, rumble; } opts;   // (ultrawide: the Aspect ratio row's key; vibration, rumble: the Vibration rows' keys)
 int monitor_pick; // Unexercised fullscreen selector referenced by the real ini_key().
 MENU
@@ -141,7 +145,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="audio-output-menu-") as tmp:
         work = Path(tmp)
         source, exe = work / "fixture.cpp", work / "fixture.exe"
-        source.write_text(FIXTURE.replace("HOST", host).replace("MENU", menu_part), encoding="utf-8")
+        source.write_text(menu_model_prelude() + FIXTURE.replace("MODEL_MEMBER", menu_model_member()).replace("HOST", host)
+                          .replace("MENU", menu_part), encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), str(source), "-o", str(exe)], check=True)
         for saved, env_channels, device, want, asked, log in CASES:
             ini = work / "longshot_options.ini"

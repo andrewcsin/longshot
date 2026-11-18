@@ -14,6 +14,10 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from menu_model_fixture import menu_model_prelude, menu_model_member  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MENU = ROOT / "gpu" / "vk" / "vk_menu.cpp"
@@ -241,7 +245,7 @@ def main():
     option_ids()
     with tempfile.TemporaryDirectory(prefix="rumble-menu-") as tmp:
         src, exe = Path(tmp) / "rumble_menu.cpp", Path(tmp) / "rumble_menu"
-        src.write_text(menu_fixture(), encoding="utf-8")
+        src.write_text(menu_model_prelude() + menu_fixture(), encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
     print("PASS: the menu's Vibration strength stops at 25% and 200%, and option 9 is its own")

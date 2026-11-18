@@ -676,6 +676,22 @@ const Setting* find_option(int host_option) {
     return nullptr;
 }
 
+std::vector<LayoutItem> layout(const char* page) {
+    std::vector<LayoutItem> out;
+    const auto found = model().layout.find(page ? page : "");
+    if (found == model().layout.end()) return out;
+    for (const Entry& e : found->second) {
+        if (e.heading) {
+            const SectionRec& s = model().sections[e.index];
+            out.push_back({true, s.id, s.label, nullptr});
+        } else {
+            const ItemRec& it = model().items[e.index];
+            out.push_back({false, it.s.key, it.s.label, &it.s});
+        }
+    }
+    return out;
+}
+
 std::vector<ItemView> snapshot(const char* page) {
     std::vector<ItemView> out;
     for (const Entry& e : visible(page)) out.push_back(view_of(e));

@@ -23,6 +23,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <deque>
+#include <array>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -56,6 +58,7 @@
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "upscaler_rows.h"
+#include "menu_model.h"   // (#1633: the rows modules describe, and the order of every row)
 #include "auto_settings.h"
 #include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
@@ -122,6 +125,8 @@ struct Row {
                                   // tests/test_preset_exempt.py)
     signed char cheat = -1;   // (a debug tool, on the Debug tab with the tools on: its index in the cheat_ tables, -1 none)
     bool heading = false;     // (a section's title on its tab, not a row: the selection steps over it)
+    const menu::Setting* setting = nullptr;   // (#1633: a row a module describes (menu_model.h): its hooks; nullptr for this
+                                              // file's own rows)
 };
 /// A row's hints from a table, the value lo first (nullptr: none for that value)
 const char* hint_in(const char* const* t, int n, int lo, int v, int variant) {
@@ -1627,6 +1632,9 @@ const char* nfc_scan_says(int variant) {
 }
 
 const char* const kFpsDevLineHelp = "Whether the FPS counter's Dev level shows this line.";   // (the details page's rows)
+// (#1633) This file's own rows: the core module's (MENU_MODULE(core) below). The menu draws `rows`, these and the rows
+// modules describe, in the order the model works out
+namespace core {
 Row rows[] = {
     // Graphics, in sections: a heading row is a section's title (draw_options draws it, the selection steps over it). The
     // Quality preset first, as it sets rows in every section. (Reflex, Anti-Lag 2, the Upscaler and the DLSS model only where
@@ -1998,9 +2006,172 @@ Row rows[] = {
     {TAB_GAMEPLAY, "Quit", nullptr, 0, 0, 0, nullptr,
      "Save your progress first. Press Enter or A twice to quit. Esc or B cancels."},
 };
-constexpr int kQuitRow = sizeof rows / sizeof rows[0] - 1;
+} // namespace core
+constexpr int kCoreRows = sizeof core::rows / sizeof core::rows[0];
+constexpr int kQuitRow = kCoreRows - 1;
 constexpr int kRestartRow = kQuitRow - 1;
 constexpr int kBugReportRow = kRestartRow - 1;
+
+// ---- (#1633) the rows as drawn: this file's and the modules', through the model (menu_model.h) ----
+// rows[i] is core::rows[i] for i < kCoreRows (the same index, so kQuitRow and the rest stay what they were), then the rows
+// modules describe. Each tab's order is the model's (row_order); nothing else changes for this file's rows. Built the first
+// time anything asks, never while the DLL starts: a module in another file registers then, in an order nothing promises.
+// tests/test_menu_rows_model.py checks it.
+const char* (ini_key)(const Row& r);   // (spelled apart from its definition: the checks cut that by its text)
+/// The model's page for each MenuTab: the strip's tabs, then the pages a row opens
+const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    "controls",     "nfc",
+                                           "mods",     "debug",  "motion",      "fps_details",  "controls_page"};
+const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
+                                              "Mods",     "Debug", "Motion",   "FPS counter details", "Controls"};
+constexpr int kModuleRowsMax = 64;   // (rows modules describe, headings included; past it a row is left out, and logged)
+constexpr int kMaxRows = kCoreRows + kModuleRowsMax;
+std::unordered_map<std::string, int>& core_headings() {   // (a heading row's section id: its index)
+    static std::unordered_map<std::string, int> m;
+    return m;
+}
+/// A core row's key in the model: its ini key for a row with a value, "@" and its name for the rest (a heading's section)
+const char* core_key(const Row& r) {
+    static std::deque<std::string> keys;   // (a deque: the keys handed out stay where they are)
+    keys.push_back(r.value ? std::string(ini_key(r)) : "@" + std::string(r.name));
+    return keys.back().c_str();
+}
+MENU_MODULE(core) {
+    core_headings().clear();
+    for (int t = 0; t <= TAB_PAGE; t++) {
+        menu::PageBuilder b = t < TAB_COUNT ? menu::tab(kTabIds[t], kTabLabels[t], menu::order((t + 1) * 100))
+                                            : menu::page(kTabIds[t], kTabLabels[t]);
+        for (int i = 0; i < kCoreRows; i++) {
+            const Row& r = core::rows[i];
+            if (r.tab != t) continue;
+            if (r.heading) {
+                const char* id = core_key(r);
+                core_headings()[id] = i;
+                b.heading(id, r.name);
+                continue;
+            }
+            menu::Setting st;
+            st.key = core_key(r);
+            st.label = r.name;
+            st.help = r.help;
+            st.kind = r.value ? menu::Kind::Choice : menu::Kind::Action;
+            st.value = r.value;
+            st.lo = r.lo, st.hi = r.hi, st.step = r.step;
+            st.restart = r.restart;
+            st.preset_exempt = r.preset_exempt;
+            st.tag = &r;
+            b.row(std::move(st));
+        }
+    }
+}
+// (a module's row: its text and hint as this file's rows have them, function pointers, one pair a slot)
+const menu::Setting* module_settings[kModuleRowsMax];
+const char* module_text(int slot, int v) {
+    const menu::Setting& s = *module_settings[slot];
+    static std::string said[kModuleRowsMax][4];   // (a few at once: a caller may hold the lo and the hi ends' texts)
+    static int next[kModuleRowsMax];
+    if (!s.text && !s.choices.empty()) return s.choices[std::clamp(v - s.lo, 0, (int)s.choices.size() - 1)];
+    if (!s.text && s.kind == menu::Kind::Toggle) return v ? "On" : "Off";
+    std::string& out = said[slot][next[slot]++ & 3];
+    out = s.text ? s.text(v) : std::to_string(v);
+    return out.c_str();
+}
+const char* module_hint(int slot, int v, int variant) {
+    const menu::Setting& s = *module_settings[slot];
+    return s.hint ? s.hint(v, variant) : nullptr;
+}
+template <int I> const char* module_text_at(int v) { return module_text(I, v); }
+template <int I> const char* module_hint_at(int v, int variant) { return module_hint(I, v, variant); }
+template <int... I> constexpr auto module_texts(std::integer_sequence<int, I...>) {
+    return std::array<const char* (*)(int), sizeof...(I)>{module_text_at<I>...};
+}
+template <int... I> constexpr auto module_hints(std::integer_sequence<int, I...>) {
+    return std::array<const char* (*)(int, int), sizeof...(I)>{module_hint_at<I>...};
+}
+std::vector<int>* tab_orders() {
+    static std::vector<int> order[TAB_PAGE + 1];
+    return order;
+}
+std::vector<Row>& row_table() {
+    static std::vector<Row> table;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        static constexpr auto texts = module_texts(std::make_integer_sequence<int, kModuleRowsMax>{});
+        static constexpr auto hints = module_hints(std::make_integer_sequence<int, kModuleRowsMax>{});
+        menu::set_log([](const char* line) { logf("menu: %s", line); });
+        menu::build();
+        table.reserve(kMaxRows);
+        table.assign(std::begin(core::rows), std::end(core::rows));
+        int slots = 0;
+        for (int t = 0; t <= TAB_PAGE; t++) {
+            std::vector<int>& order = tab_orders()[t];
+            for (const menu::LayoutItem& it : menu::layout(kTabIds[t])) {
+                const Row* own = it.setting ? (const Row*)it.setting->tag : nullptr;
+                if (own >= core::rows && own < core::rows + kCoreRows) {
+                    order.push_back((int)(own - core::rows));
+                    continue;
+                }
+                if (it.heading) {
+                    const auto found = core_headings().find(it.key);
+                    if (found != core_headings().end()) {
+                        order.push_back(found->second);
+                        continue;
+                    }
+                }
+                if (it.heading && !it.label) continue;   // (a section with no title)
+                const menu::Setting* st = it.setting;
+                if (st && st->kind != menu::Kind::Choice && st->kind != menu::Kind::Toggle && st->kind != menu::Kind::Slider) {
+                    logf("menu: %s: a %s row, which the Insert menu doesn't draw yet: left out", it.key ? it.key : "(no key)",
+                         st->kind == menu::Kind::Action ? "button" : "page, line or custom");
+                    continue;
+                }
+                if (slots == kModuleRowsMax) {
+                    logf("menu: %s: more than %d rows from modules: left out", it.key ? it.key : "(no key)", kModuleRowsMax);
+                    continue;
+                }
+                Row r{(MenuTab)t, it.label, nullptr, 0, 0, 0, nullptr, nullptr};
+                if (it.heading) {
+                    r.heading = true;
+                } else {
+                    module_settings[slots] = st;
+                    r.value = st->value;
+                    r.lo = st->lo, r.hi = st->hi, r.step = st->step;
+                    r.text = texts[slots];
+                    r.help = st->help;
+                    r.hint = st->hint ? hints[slots] : nullptr;
+                    r.restart = st->restart;
+                    r.preset_exempt = st->preset_exempt;
+                    r.setting = st;
+                    slots++;
+                }
+                order.push_back((int)table.size());
+                table.push_back(r);
+            }
+            // (this file's rows keep their own order: only a place() could move them, and none does)
+            int last = -1;
+            for (int i : order)
+                if (i < kCoreRows) {
+                    if (i < last) logf("menu: %s: this file's rows out of their order (%s after %s)", kTabIds[t],
+                                       core::rows[i].name, core::rows[last].name);
+                    last = i;
+                }
+        }
+    });
+    return table;
+}
+/// The rows of a tab (or a page a row opens), in order: their indices in rows
+const std::vector<int>& row_order(int t) {
+    row_table();
+    return tab_orders()[t];
+}
+/// rows: this file's rows and the modules', as an array (rows[i], for (const Row& r : rows), std::size(rows))
+struct RowTable {
+    Row& operator[](int i) const { return row_table()[(size_t)i]; }
+    Row* begin() const { return row_table().data(); }
+    Row* end() const { return row_table().data() + row_table().size(); }
+    size_t size() const { return row_table().size(); }
+};
+RowTable rows;
+// ---- end of the rows as drawn ----
 const Row* pending = nullptr;   // (Restart or Quit: shows Confirm until its second press)
 bool cheats_env = false;   // (HOS_OOT_CHEATS=1: on whatever the Debug tab says)
 /// The debug tools: the Debug tab's row, or HOS_OOT_CHEATS=1
@@ -2172,7 +2343,6 @@ const char* cheat_button_text(int i) {
     static const char* const buttons[kCheatRows] = {"", "", "Mark", "Return", "", "", "", "", "Choose map", "Switch", "Edit items", ""};
     return i >= 0 && i < kCheatRows ? buttons[i] : "";
 }
-constexpr int kRows = sizeof rows / sizeof rows[0];
 bool is_nfc_tap(const Row& r) { return r.tab == TAB_NFC && !r.value && !strcmp(r.name, "Tap tag"); }
 bool is_nfc_remove(const Row& r) { return r.tab == TAB_NFC && !r.value && !strcmp(r.name, "Remove tag"); }
 bool is_nfc_scan(const Row& r) { return r.tab == TAB_NFC && !r.value && !strcmp(r.name, "Scan tag on controller"); }
@@ -2234,7 +2404,7 @@ namespace mr = menu_restart;
 mr::State restart_state;
 int mods_slot = -1;   // (hookshot: the Mods tab's slot in restart_state: its order and switches)
 bool can_mods();      // (the Mods tab, below: whether the host has mods' functions)
-int restart_slot[kRows];             // (a row's slot in restart_state, -1 none)
+int restart_slot[kMaxRows];          // (a row's slot in restart_state, -1 none)
 const char* restart_names[mr::kMax];
 /// (longshot) A row's value as a restart compares it: the Output resolution's size itself, so another size of the player's own
 /// (Custom output size), on the same choice, is a change too. Mono and Stereo share a channel layout and change live.
@@ -2249,21 +2419,21 @@ void restart_init() {
     if (done) return;
     done = true;
     opts.game_lang = i18n::game_lang_index();   // (language.txt's, the language the game started in)
-    for (int i = 0; i < kRows; i++) {
+    for (int i = 0; i < (int)std::size(rows); i++) {
         restart_slot[i] = rows[i].restart && rows[i].value ? restart_state.add(row_restart_value(rows[i])) : -1;
         if (restart_slot[i] >= 0) restart_names[restart_slot[i]] = rows[i].name;
     }
     mods_slot = restart_state.add(0);   // (hookshot: the Mods tab's order and switches, 0 as the game started)
     if (mods_slot >= 0) restart_names[mods_slot] = "the mods";
 }
-int restart_slot_of(const Row& r) { return restart_slot[&r - rows]; }
+int restart_slot_of(const Row& r) { return restart_slot[&r - &rows[0]]; }
 /// A row that takes a restart, changed from what the game started with (a row past menu_restart.h's kMax has no slot: never)
 bool restart_changed(const Row& r) {
     const int slot = restart_slot_of(r);
     return r.value && r.restart && slot >= 0 && row_restart_value(r) != restart_state.start[slot];
 }
 void restart_values(int* now) {
-    for (int i = 0; i < kRows; i++)
+    for (int i = 0; i < (int)std::size(rows); i++)
         if (restart_slot[i] >= 0) now[restart_slot[i]] = row_restart_value(rows[i]);
     if (mods_slot >= 0) {   // (the mods' order and switches: 0 while they are the start's, else a number for them)
         const uint64_t k = can_mods() ? host->mods_changed() : 0;
@@ -2320,18 +2490,20 @@ bool row_shown(int i) {
            ((v != &opts.hdr_white && v != &opts.hdr_peak && v != &opts.hdr_contrast) || opts.hdr != 0) &&
            (v != &opts.hdr_tonemap || opts.hdr == 2) &&
            // (longshot) who makes the frames only with Frame generation on; the CRT raster only with a CRT filter
-           (v != &opts.framegen_by || opts.framegen != 0) && (v != &opts.crt_lines || opts.crt_filter != 0);
+           (v != &opts.framegen_by || opts.framegen != 0) && (v != &opts.crt_lines || opts.crt_filter != 0) &&
+           // (#1633) a module's row: its own shown()
+           (!rows[i].setting || !rows[i].setting->shown || rows[i].setting->shown());
 }
 int tab_row_count(int t) {
     int c = 0;
-    for (int i = 0; i < kRows; i++) if (rows[i].tab == (MenuTab)t && row_shown(i)) c++;
+    for (int i : row_order(t)) if (row_shown(i)) c++;
     return c;
 }
 
 int tab_row_to_global(int t, int local_idx) {
     int count = 0;
-    for (int i = 0; i < kRows; i++) {
-        if (rows[i].tab == (MenuTab)t && row_shown(i)) {
+    for (int i : row_order(t)) {
+        if (row_shown(i)) {
             if (count == local_idx) return i;
             count++;
         }
@@ -2353,9 +2525,9 @@ constexpr int64_t kMarqueeStep = 150000000LL, kMarqueeRest = 1200000000LL;   // 
 int hover_tab = -1;
 int drag_row = -1;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
-bool is_slider(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool is_slider(const Row& r) { return (r.setting && r.setting->kind == menu::Kind::Slider) || !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
-bool stops_at_ends(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
+bool stops_at_ends(const Row& r) { return (r.setting && (r.setting->kind == menu::Kind::Slider || r.setting->stops_at_ends)) || !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
 /// (the ini's Vibration strength, rumble_strength=, on the menu's steps: 25 to 200, the nearest 25. 0 was Off before the
 /// Vibration row, which menu_init turns into Vibration Off)
 int rumble_step(int v) { return (std::min(std::max(v, 25), 200) + 12) / 25 * 25; }
@@ -2513,6 +2685,7 @@ const char* ini_key(const Row& r) {
         {"Intel shader compiles", "intel_shader_compiles"},
         {"Intel quick compute builds", "intel_quick_compute_builds"},
     };
+    if (r.setting && r.setting->key) return r.setting->key;   // (#1633: a module's row: its own key)
     if (r.value == &monitor_pick) return "fullscreen_monitor";
     if (r.value == &opts.output_res) return "output_res";   // (host/nn_applet.c reads it at the start)
     if (r.value == &opts.vsync) return "vsync";
@@ -3330,6 +3503,9 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &output_pick && output_forced()) return;
     // (nothing else to choose: no change, no save. A saved choice that cannot run here is kept)
     if (row_fixed(r.value)) return;
+    // (#1633) a module's row: locked by its own locked(), stepped by its own step_fn
+    if (r.setting && r.setting->locked && r.setting->locked()) return;
+    if (r.setting && r.setting->step_fn && dir) v = r.setting->step_fn(*r.value, dir);
     // (the scaling rows: only what can run here; the Render resolution row through the Upscaler's own steps)
     // (the Upscaler by engine; the Render resolution's Native is the engine's full-size form: upscaler_rows.h)
     if (r.value == &opts.dlss) v = ur::step_engine(upscaler(), dir, upscalers_available());
@@ -3378,6 +3554,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
             opts.preset = 0; // Custom
         }
     }
+    if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);   // (#1633: a module's row's own)
     if (r.value == &opts.transition_autosave) sync_transition_autosave();
     if (r.value == &opts.mic && can_mic()) mic_chosen();   // (longshot)
     if (r.value == &output_pick) output_chosen();
@@ -3617,7 +3794,12 @@ const std::vector<int>& bindable_keys() {
 int page = 0;          // 0 the options, 1 the controls, 3 the teleport list, 4 the inventory, 5 the restart question (2: was the
                        // debug tools' own page, now on the Debug tab)
 int csel = 0, ccol = menu_hit::kCtlPrimary;   // the page's row (options, then bindings and reset) and binding column
-const int kTop = tab_row_count(TAB_PAGE);   // (Layout preset and Button prompts: a preset shows in the grid at once)
+// (Layout preset and Button prompts: a preset shows in the grid at once. Counted the first time it is asked, not while the
+// DLL starts: the rows are built then, after every module registered)
+int top_rows() {
+    static const int n = tab_row_count(TAB_PAGE);
+    return n;
+}
 int listening = 0;     // waiting for the new input: 1 a gamepad's, 2 a key
 bool listen_armed = false;   // (once what started it was let go)
 int64_t listen_end = 0;
@@ -4688,14 +4870,14 @@ void draw_tune_bar(ui::Ctx& c) {
 
 void draw_controls(ui::Ctx& c) {
     using enum menu_hit::CtlColumn;
-    // (the page's own rows first, kTop of them (the layout preset, the button prompts), then a row per control and Reset to
+    // (the page's own rows first, top_rows() of them (the layout preset, the button prompts), then a row per control and Reset to
     // defaults: one list, csel its selection)
     const float s = c.s, hh = title_banner(c, "Controls", nullptr);
     float cx0, cx1, hx0, hx1;
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
-    const int n = kTop + kControls + 1, sel_i = csel - kTop;   // (sel_i: the control's, kControls Reset; negative: a page row)
+    const int n = top_rows() + kControls + 1, sel_i = csel - top_rows();   // (sel_i: the control's, kControls Reset; negative: a page row)
     const ui::Prompt idle[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Bind"}, {ui::kKey, "Clear", "Del"},
                                {ui::kBack, "Back"}};
     const ui::Prompt option[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kBack, "Back"}};
@@ -4743,7 +4925,7 @@ void draw_controls(ui::Ctx& c) {
         const float y = top + (j - first) * pitch;
         if (y + rh < top - 8 * s || y > bottom + 8 * s) continue;
         const bool sel = j == csel;
-        const int i = j - kTop;
+        const int i = j - top_rows();
         const float y0 = std::max(y, top - 8 * s), y1 = std::min(y + rh, bottom + 8 * s);
         if (i < 0) {   // (one of the page's own rows: a name and a choice, as on the tabs)
             const Row& r = rows[tab_row_to_global(TAB_PAGE, j)];
@@ -6039,7 +6221,7 @@ void menu_set_gpu_count(int count) {
         }
     }
     restart_init();
-    for (int i = 0; i < kRows; i++)   // (the row's value the game started with, the cards counted)
+    for (int i = 0; i < (int)std::size(rows); i++)   // (the row's value the game started with, the cards counted)
         if (rows[i].value == &opts.gpu_device) restart_state.restart_value(restart_slot[i], opts.gpu_device);
 }
 
@@ -6239,7 +6421,7 @@ static void bridge_probe_first() { (void)upscalers_available(), (void)dlss_why()
 int menu_setting(int index, MkwVkSetting* out) {
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
-    for (int i = 0, n = 0; i < kRows; i++)
+    for (int i = 0, n = 0; i < (int)std::size(rows); i++)
         if (bridge_row(i) && n++ == index) return bridge_fill(i, out), 1;
     return 0;
 }
@@ -6340,8 +6522,8 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     bridge_probe_first();
     std::lock_guard lk(menu_mu);
     int i = 0;
-    while (i < kRows && !(bridge_row(i) && !strcmp(ini_key(rows[i]), key))) i++;
-    if (i == kRows) return 0;
+    while (i < (int)std::size(rows) && !(bridge_row(i) && !strcmp(ini_key(rows[i]), key))) i++;
+    if (i == (int)std::size(rows)) return 0;
     Row& r = rows[i];
     if (row_fixed(r.value)) return bridge_fill(i, out), -1;
     const int want = std::min(std::max(value, r.lo), r.value == &opts.pad_layout ? std::min(r.hi, 3) : r.hi);   // (4: Custom, shown only)
@@ -6471,7 +6653,7 @@ void cheat_press(int i, const bool* press, bool& changed) {
 /// back to what language.txt says, so it never shows a language that was not saved
 void game_lang_tick() {
     static const int row = [] {
-        for (int i = 0; i < kRows; i++)
+        for (int i = 0; i < (int)std::size(rows); i++)
             if (rows[i].value == &opts.game_lang) return i;
         return -1;
     }();
@@ -6842,7 +7024,7 @@ void menu_tick() {
                 else if (const uint32_t p = pad_press & ~(1u << HOS_PAD_GUIDE) & ~(1u << HOS_PAD_TOUCHPAD)) {
                     int bit = 0;
                     while (!(p >> bit & 1)) bit++;
-                    host->bind(HOS_BIND_PAD, controls[csel - kTop].button, ccol, bit);
+                    host->bind(HOS_BIND_PAD, controls[csel - top_rows()].button, ccol, bit);
                     listening = 0, changed = true;
                     opts.pad_layout = detect_pad_layout();
                     save();
@@ -6856,8 +7038,8 @@ void menu_tick() {
                     }
                 if (!listen_armed) listen_armed = !down;
                 else if (down) {
-                    host->bind(HOS_BIND_KEY, controls[csel - kTop].button, 0, down);
-                    host->bind(HOS_BIND_KEY, controls[csel - kTop].button, 1, 0);
+                    host->bind(HOS_BIND_KEY, controls[csel - top_rows()].button, 0, down);
+                    host->bind(HOS_BIND_KEY, controls[csel - top_rows()].button, 1, 0);
                     listening = 0, changed = true;
                     save();
                 }
@@ -6868,7 +7050,7 @@ void menu_tick() {
                 const menu_hit::Hit hit = hits.at((float)mx, (float)my);
                 const bool option = hit.part == menu_hit::kCtlOption;
                 const bool on = option || hit.part == menu_hit::kCtlRow || hit.part == menu_hit::kCtlCell;
-                const int at = option ? hit.index : kTop + hit.index;   // (the page's row: its own rows first)
+                const int at = option ? hit.index : top_rows() + hit.index;   // (the page's row: its own rows first)
                 if (on && (moved || ptr.pressed)) {
                     if (at != csel) csel = at, changed = true;
                     if (hit.part == menu_hit::kCtlCell && !keys_only(hit.index) && ccol != hit.side) ccol = hit.side, changed = true;
@@ -6881,10 +7063,10 @@ void menu_tick() {
                 if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
                 if (ptr.wheel) wheel_rows[kControlsSlot] += ptr.wheel, changed = true;   // (scrolls; the selection stays)
             }
-            const int n = kTop + kControls + 1;
+            const int n = top_rows() + kControls + 1;
             if (press[1]) csel = (csel + n - 1) % n, changed = true;
             if (press[2]) csel = (csel + 1) % n, changed = true;
-            const int i = csel - kTop;   // (i: the control's, or reset's)
+            const int i = csel - top_rows();   // (i: the control's, or reset's)
             if (press[5]) page = 0, changed = true;
             else if (i < 0 && (press[3] || press[4] || press[7])) {   // (the page's own rows: Enter as Right)
                 Row& r = rows[tab_row_to_global(TAB_PAGE, csel)];   // (Custom is only what the bindings are: set_row skips it)

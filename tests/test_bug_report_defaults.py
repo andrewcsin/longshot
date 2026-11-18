@@ -82,6 +82,7 @@ def fixture(source):
 #include "host/hos_wide_size.h"
 #include "gpu/vk/display_modes.h"
 #include "gpu/vk/upscaler_rows.h"
+namespace mkwvk::menu { struct Setting; }   // (Row.setting: a module's row, #1633)
 using namespace mkwvk;
 namespace ur = upscaler_rows;
 ''' + options + r'''

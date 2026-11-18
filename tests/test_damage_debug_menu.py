@@ -34,6 +34,7 @@ def main():
     assert '{TAB_GAMEPLAY, "Damage taken"' not in table
     assert sum('"Damage taken"' in entry for entry in entries) == 1
     source = '#include <atomic>\n#include <cassert>\n#include <cstring>\n#include <iterator>\n'
+    source += 'namespace menu { struct Setting; }   // (Row.setting: a module\'s row, #1633)\n'
     source += block(header, "struct Options {") + ';\nOptions opts;\n'
     source += block(menu, "enum MenuTab {") + ';\n'
     source += block(menu, "struct Row {") + ';\n'

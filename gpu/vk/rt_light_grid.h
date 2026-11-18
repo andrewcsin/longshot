@@ -562,6 +562,7 @@ private:
         std::vector<uint32_t> w(static_cast<size_t>(p_.capacity) * kLightWords, 0u);
         std::vector<uint32_t> pw(entries_.size() * kPaneLightWords, 0u);
         for (size_t i = 0; i < entries_.size(); i++) {
+            if (path_reach_) continue;   // (the path-traced mode: NO stand-in light exists: the entry's words stay zero, and every light the mode uses is an entry of the emissive list, with its own triangles and a record that is what the surface puts out; the lights' words are for the modes without bit 64: the lantern lights' pass, the lamp shadows)
             rt_emitters::Emitter e = entries_[i].e;
             rt_emitters::apply_colour(e, look, entries_[i].fade);
             rt_lights::GpuLight g = rt_emitters::gpu_light(e);

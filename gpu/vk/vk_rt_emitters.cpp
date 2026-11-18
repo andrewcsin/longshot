@@ -161,6 +161,7 @@ std::atomic<bool> g_census{[] {
     const char* e = getenv("RX_VK_RT_FLAME_CENSUS");
     return e && *e && std::atoi(e) != 0;
 }()};   // (`flamecensus=` of the control file, or RX_VK_RT_FLAME_CENSUS: off by default)
+std::atomic<uint64_t> g_stand_in_pixels{0};   // (pixels lit by a light that is no emissive-list entry, summed over the census)
 std::atomic<bool> g_emit_census{false};   // (`emitcensus=`: a census is running)
 std::atomic<bool> g_emit_auto{false};   // (`emitauto=0|1`: the general rule: off until the census has been looked at)
 std::atomic<bool> g_flame_hold{true};   // (`flamehold=0|1`, on by default)
@@ -408,7 +409,7 @@ void poll_ctl(State& S) {
     if (!rt_emitters::apply_live_text(text, now)) return;
     S.live = now;
     if (S.live.emit_census != S.census_asked) {   // (a new `emitcensus=` word: the census starts again)
-        S.census_asked = S.live.emit_census, S.census_left = S.live.emit_census, S.census_frames = 0, S.census_lines.clear();
+        S.census_asked = S.live.emit_census, S.census_left = S.live.emit_census, S.census_frames = 0, S.census_lines.clear(), g_stand_in_pixels.store(0);
         g_emit_census.store(S.census_left > 0);
     }
     g_pane_lights.store(S.live.pane_lights), g_point.store(S.live.point), g_block.store(S.live.relcut > 0.0f), g_flames.store(S.live.flames), g_census_all.store(S.live.flame_census_all), g_glass_panes.store(S.live.glass_panes < 0 ? 1 : S.live.glass_panes), g_flame_hold.store(S.live.flame_hold != 0), g_emit_auto.store(S.live.emit_auto > 0), S.book.set_flame_gain(S.live.flame_gain), g_census.store(S.live.flame_census || (getenv("RX_VK_RT_FLAME_CENSUS") && std::atoi(getenv("RX_VK_RT_FLAME_CENSUS")) != 0));
@@ -716,6 +717,13 @@ void census_note(State& S, uint64_t program, const CensusFacts& f) {
 }
 /// The census's end: the lights taken, strongest first, then the draws refused by their number of draws, one line each, and the totals
 void census_tell(State& S) {
+    // (the list's lights that have no triangle in the emissive list give no light in the path-traced mode: told as refusals, by program)
+    S.list.for_each([&](const rt_emitters::Emitter& e) {
+        if (e.hold) return;
+        const uint32_t n = S.book.emissive_triangles_of(e.key);
+        if (n == ~0u) census_note(S, e.program, {"program (emission term)", "not in the grid (over its capacity): gives no light in the path-traced mode", 0, 0, 0, 0, e.area, nullptr, e.place});
+        else if (n == 0 && !e.withheld) census_note(S, e.program, {"program (emission term)", "no triangle in the emissive list (no material slot or no record): gives no light in the path-traced mode: there is no stand-in light", 0, 0, 0, 0, e.area, nullptr, e.place});
+    });
     std::vector<const State::CensusLine*> taken, refused;
     uint64_t taken_draws = 0, refused_draws = 0;
     for (const auto& kv : S.census_lines) (kv.second.taken ? taken : refused).push_back(&kv.second), (kv.second.taken ? taken_draws : refused_draws) += kv.second.draws;
@@ -734,6 +742,7 @@ void census_tell(State& S) {
         const State::CensusLine& l = *refused[i];
         logf("vk: rt emit census:   REFUSED %-25s program %016llx: %llu draws, target %ux%u format %u: %s", l.route.c_str(), static_cast<unsigned long long>(l.program), static_cast<unsigned long long>(l.draws), l.tw, l.th, l.tf, l.reason.c_str());
     }
+    logf("vk: rt emit census: pixels lit this census by a light that is NOT an emissive-list entry (the grid's stand-in lights, the game's lamps, the lantern lights' pass): %llu (it must read 0 in the path-traced mode)", static_cast<unsigned long long>(g_stand_in_pixels.load()));
     if (S.census_empty) logf("vk: rt emit census: %llu draws of lights with nothing in them (no triangle, or no power) are not listed", static_cast<unsigned long long>(S.census_empty));
     S.census_empty = 0, S.census_lines.clear();
 }
@@ -1331,6 +1340,10 @@ void draw_offscreen(const NvnState& s, const Program& p, const DrawArgs& d, bool
     t_sprites.clear(), t_sprite_program = 0;
     if (mesh_flame_program(s, p, d, skinned, TargetFacts{target_ok, width, height, format})) return measured_flame_draw(s, p, d, v);
     if (target_ok) particle_flame_draw(s, p, d, v);   // (the flip-book family, by its fragment stage: its sprites, evaluated)
+}
+
+void note_stand_in_pixels(uint64_t pixels) {
+    if (g_emit_census.load()) g_stand_in_pixels += pixels;
 }
 
 bool measure_wanted() { return flames_mode() != 0; }

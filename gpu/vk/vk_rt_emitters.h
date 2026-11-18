@@ -70,6 +70,8 @@ bool sprite_pool_wanted();
 /// A draw into a target that is not the scene's colour (vk_rt_scene.cpp scene_note_draw, before it is recorded): a program `flameprog=` names is looked at all the same, for a flame the game draws into a particle layer
 /// and composites after (the stick's: program ada8fb4146e75f6d is the composite, the flame's own draws go into the layer). Nothing else of such a draw is looked at
 void draw_offscreen(const NvnState& s, const Program& p, const DrawArgs& d, bool skinned, uint32_t width, uint32_t height, uint32_t format);
+/// The path pass's counter of pixels that a light of the grid's stand-in list or the game's lamps gave light to (the reservoir's), once a frame it is read back: for the census's total of light not from the emissive list
+void note_stand_in_pixels(uint64_t pixels);
 bool measure_wanted();
 /// The flame lights' own words (the control file's `flamehold=`, `flamegain=`): whether a flame mesh's light is held while covered and while unseen
 bool flame_hold();

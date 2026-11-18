@@ -697,6 +697,7 @@ void read_log(State& k, uint64_t now) {
     invalidate_mapped(k.counters_memory, static_cast<uint64_t>(pol::kSlots) * kCountersBytes);
     pol::Counts c;
     std::memcpy(c.w, k.counters_at + static_cast<size_t>(slot) * kCountersBytes, sizeof c.w);
+    emitters::note_stand_in_pixels(c.w[pol::kCntLightGave]);   // (ours: pixels a light that is no emissive-list entry gave light to: the census's total, which must read 0)
     pol::Snapshot s;
     s.frame = k.written[slot], s.frames_run = k.frames_run, s.mode = k.live.mode, s.width = k.width, s.height = k.height;
     s.sun_known = k.light.known && k.sun_dir_known;

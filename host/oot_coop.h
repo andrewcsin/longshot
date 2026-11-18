@@ -119,6 +119,10 @@ void hos_oot_coop_world_start(void);
 void hos_oot_coop_world_update(Ctx *c, uint64_t actor);
 void hos_oot_coop_world_tick(int open);
 void hos_oot_coop_world_end(void);
+/* The damage the local Link takes at the shared world's difficulty (rule 52 coop_damage; host/oot_damage.c calls it from the Life step of his own component, on a guest worker): a hit of `hit`
+   life points scaled by the percentage the world published (+20% for each member of the fight beyond the first, at most 200%, a boss fight's 240%), with a carry so that over a fight the points
+   taken are exactly floor(points x pct / 100). The hit itself when the rule is off, the world does not run or this game is alone. Lock-free. */
+uint32_t hos_oot_coop_world_damage(uint32_t hit);
 
 /* host/nn_fs.c: the save folder copied, under the lock the save mount's writes take, to <user>/<folder>/<prefix><UTC
    time>/ (the newest keep copies without a prefix are kept; prefixed ones stay until the player deletes them). 1 and

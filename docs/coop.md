@@ -2843,7 +2843,7 @@ The status of each part is said where it is described: **built** means the code 
 two-game proof of its round exists; **design** means this text is the contract the round will be checked against.
 
 - **Shared: things that have one true state for everyone in the same area.** A broken pot or crate (built, run in two games: round 1), an enemy and its
-  death (round 2: built for the Deku Baba and run in two games: one life, one owner, one kill, 140% for two players, the hand-over), a boss and its fight (design: round 3). **Not shared, each game's own:** hearts, magic, the damage Link
+  death (round 2: built for the Deku Baba and run in two games: one life, one owner, one kill, 140% for two players, the hand-over), a boss and its fight (round 3: built for Queen Gohma, fixtures only, not run in a game yet). **Not shared, each game's own:** hearts, magic, the damage Link
   takes, the player's own death, drops and pickups (a pot's rupee is rolled in each game; sharing drops is a later change), progress
   sync's pools and counts, anything a player moves without breaking it, platform timing, enemy shots and bombs, cutscenes.
 - **One owner per shared object, no host.** An enemy or boss has one owner at a time, chosen by the rules of "Owner election" above: the
@@ -2893,7 +2893,7 @@ two-game proof of its round exists; **design** means this text is the contract t
   game; while the room waits for its acceptance (a member joins or leaves) enemies are each game's own. The first hold must
   show, in the log with `HOS_COOP_TRACE=1`: `lists an enemy ... life 2 of 2`, the hit lines, the owner's changes, `life written`, `killed here` once and the copy's
   own death after it.
-- **Bosses in the layer (built, game-free: `host/coop_world.[ch]`; bit 32 of rule 48; the game side is a later change).** A boss is an enemy that the
+- **Bosses in the layer (built, game-free: `host/coop_world.[ch]`; bit 32 of rule 48; the game side is the next paragraph).** A boss is an enemy that the
   game side lists with `COOP_OBJ_BOSS` (a placed one; the layer lists none by itself, Queen Gohma is the first the adapter will list), and bit 32 is its own
   bit: a room that signs 32 shares bosses and no ordinary enemy, one that signs 2 shares enemies and no boss, 34 shares both, and each class needs only its
   own bit. The class is the first listing's and a later walk cannot change it; the owner election hears it in the list and in the owner's batch. A boss
@@ -2944,10 +2944,41 @@ two-game proof of its round exists; **design** means this text is the contract t
   once as a DELTA of kind 4 (RESET), the generation goes up by one, the totals are gone, and a total of the old generation that arrives late changes nothing. A game
   takes a RESET only for a boss it lists unready, of the life it has or an earlier one, when it knows no other fit member that lists her ready, and counts and drops
   any other (`resets_unproven`): a game whose copy is ready, or that sees a ready member, is in a fight and keeps it. A game that does not list the boss is told by
-  the comparison of the sets (every 5 s, one member in turn). Nothing is killed: no drop, no flag, she is alive at full life for whoever enters next. The game side (a later change) lowers a copy's life only once
+  the comparison of the sets (every 5 s, one member in turn). Nothing is killed: no drop, no flag, she is alive at full life for whoever enters next. The game side lowers a copy's life only once
   it is ready, so that an unready game's copy does not show the life of a fight that was ended. **Limits:** 20 s is the only measure of "nobody is in the fight": a ready
   player who is away for longer (loading, paused, dead, downed: not fit) while an unready game is left is not counted as there; two unready games each end the same
   generation (once in the ledger); a RESET is not sent for an ordinary enemy (the next lister of a Deku Baba owns its life).
+- **Queen Gohma, the game side (built, `host/oot_coop_world.c`, with fixtures only: no game has run it; bit 32 of rule 48).** The first boss the adapter lists. Bit 32 lists her
+  in the Deku Tree's map only (the arena is a room of the dungeon's map; the Dream World's rematch is another map and another fight and is not shared), by her exact actor
+  name (her eggs and larvae, the museum's display actors and other bosses are not her), as a placed actor in the map with a Life component, a Death component and a readable
+  maximum life. A boss whose maximum cannot be read is not listed: unlike a Baba she may be half dead when first met, so the life she has is no base. Without the game's own
+  death routine in the image she is not listed and one line says so; the breakables and the Babas are not affected. A room that signs bit 2 and not 32 shares the Babas and
+  not her; with 32 and not 2 the Life policy runs once she is tracked.
+  **Ready.** Each game decides for its own copy whether it is in the fight, from a state her own AI keeps in her actor and never from a flag (progress sync can bring the played events of
+  her intro to a game whose copy still hangs asleep): the copy was seen waiting in her room this visit and has now left that state for the fight. A copy that is first met in the fight
+  (the world was away), one seen outside her room and then in the fight, and any other change of that state are not ready. The adapter tells the layer every walk it holds, and the layer
+  latches it. It ends when the copy is seen waiting again (a new visit: she was reloaded), a new actor takes her place or the map changes or no save is loaded; a closed gate, a menu
+  or a pause of a minute does not end it. An unready game is no owner and its hits are not counted.
+  **Her life.** The game's Life step asks the Life policy for every loss of every Life component. For her copy that is not in the fight the policy holds a lethal loss at 1 and
+  leaves everything else as the game made it; for a copy that is in the fight it answers a loss with her cell as the room has it, `ceil(remaining / 100)` and at least 1, never more
+  of a loss than the game wanted and never above what the copy has, and the loss is queued with the percentage the policy used and counted with the carry of the layer. At 200% a hit of 1
+  counts 50 of 2,100 units and moves her cell every second hit. A lethal hit is held at 1 in every game, the owner's too: her death is decided by the ledger, never by whichever
+  game lands the last point. The walk also lowers a copy's cell to what the other games' totals leave (never up, never to 0), only once the copy is in the fight, and not for a
+  life the room has ended. A game that was away has its cell below the room's and keeps it, and a room that stops sharing her lets her copy go untouched and holds it again, with the
+  totals the layer kept, when the bit is back.
+  **Her death.** The game's own death routine, asked on her Death component with the reason her Life step passes: when the room has killed her (a kill the layer believed: from
+  the owner, or with the totals reaching her life) or when all her life is counted. It is never a write of her life (the game's own step would raise it again) and never a delete
+  (no death flow, no end set). It waits while an event plays in this game, an event manager that cannot be read counting as one, then is asked once a second until her death has started
+  and is given up after ten seconds from the first ask, with one line. Her game's own death flow then sets that game's own flags and plays that game's own scenes. A kill told by the owner
+  needs her death word to say a death was requested: a cell that reads 0, a copy that leaves the registry, a world that stops or forgets, an area change and a quit are not kills. A copy
+  whose own death starts first tells the kill once when it owns her or the totals reach her life, as a Baba does; a death asked for a room's kill is not told back.
+  **A game that comes later** is told by the owner (the SEED) and by the comparison of the sets; its copy keeps full life while it is not in the fight and is lowered to the room's remainder
+  at once when it is, and a game that comes after her death is told the kill and its copy dies its own way. **A fight no ready game is in** ends after 20 s as above and
+  the copy meets her whole life. **Limits:** her phases are each game's own (the shared life falls at the sum of the players' rates and each copy's own stun and floor windows decide where
+  hits land); the cell shared by the games can end a copy's floor phase early; a copy that is asleep when the kill arrives dies without playing its own intro; a game that is in an event for a
+  long time asks nothing until it ends; whether the game's death routine accepts a request on her at 1 life outside her stun, and in what animation, is not known until a game has run it.
+  With `HOS_COOP_TRACE=1` the log says `lists a boss`, `brain verb ... this game's copy is in the fight (ready)`, `never seen asleep`, `asleep again`, each hit (`a hit of 1 points counts 50
+  units at 200% (2 listers)`), `life written`, `the room killed her: Death_Request asked (answer N)` or `all her life is counted: ...`, `her death waits`, `given up` and `her life restarted`.
 - **A forged death must not become progress.** A kill or a break is applied only when the signed room rule is present and on for that kind,
   this game has not opted out, the room is accepted and backed up on a normal save (never a temporary copy), the sender is a current
   accepted session in this game's area and fit, the object exists in this game's own listing, and, for a kill, the sender owns the object or
@@ -3092,22 +3123,31 @@ two-game proof of its round exists; **design** means this text is the contract t
   absent, negative or any other value is off): a shared enemy has 100% of its life plus 40% for each accepted member in the same area beyond
   the first (this game counted when it is fit), at most 400%: 2 players 140%, 3 players 180%, 4 players 220%, 8 players 380%, 9 or more 400%.
   The percentage is fixed when the enemy's life starts and never changes during it, so a player who joins or leaves neither heals nor kills it; each
-  game scales its own hits by the percentage it fixed (units above: a hit of 2 at 140% counts 142 of 200, a hit of 1 at 400% counts 25). The damage
-  Link takes (+20% per extra player) and a boss's life (+100%) are designed and not built. The numbers are the other project's starting point,
-  described and not copied, and are **not measured here**: two players do not both stand in reach of the same enemy all the time, so +40% is a
-  guess meant to keep a fight both join shorter than alone and one only one fights longer, not a slog.
+  game scales its own hits by the percentage it fixed (units above: a hit of 2 at 140% counts 142 of 200, a hit of 1 at 400% counts 25). The numbers are
+  the other project's starting point, described and not copied, and are **not measured here**: two players do not both stand in reach of the same enemy
+  all the time, so +40% is a guess meant to keep a fight both join shorter than alone and one only one fights longer, not a slog.
+- **The damage Link takes by the number of members** (rule 52 `coop_damage`, **built** in the layer and the game side, fixtures only; signed, 0 off and
+  the default, 1 on; absent, negative or any other value is off; it needs rule 48 with enemies or bosses on, as the percentage above does): each game
+  multiplies the damage its own Link takes by 100% plus 20% for each member beyond the first, at most 200% (two players 120%, three 140%, six or more
+  200%), and in the fight of a shared boss 240% at most (the members that list her, so eight members). The count is the members that list the boss
+  while her life is started and a copy of hers is in the fight, and the players in the area otherwise. The scaling comes after the player's own Damage
+  taken option and is not applied to healing or to Protect hearts. The part of a hit the percentage cuts off is carried to the next hit, so over a
+  fight the damage taken is exactly the points times the percentage: at 120% five hits of one quarter heart cost 1, 1, 1, 1 and 2. A closed gate, the
+  rule off or nothing shared leaves a game's damage its own at once. The game cannot tell which enemy hurt Link, so in a boss's fight every hit counts at
+  the boss's percentage. This is **not measured in a game**: what a run has to settle is listed in the local run plan.
 - **New message kinds, new version.** Kinds 11 and 12 raised the co-op version together with the pool record's `chest` field, once for this build (version 7, `r24`); the owner's batch and the enemy messages, the first of which the Deku Baba's game side sends, went out under the same number. The ledger's SEED (type 21: the owner's totals of every player and the life's percentage, also a hand-over's state) raised it to 8 (`r25`), the first change of a message after the world shipped; the same number carries the RESET (a DELTA of kind 4) that the layer's boss life gained after it.
 
 ### Reserved numbers
 
-Every new rule defaults to 0 and **absent means off**. Numbers in use today are 16, 18–21, 30–48, 51, 57 (`coop_clock`), 64, 66 (`coop_story_scenes`), 72, 80, 83–99 and 101.
+Every new rule defaults to 0 and **absent means off**. Numbers in use today are 16, 18–21, 30–48, 51, 52, 57 (`coop_clock`), 64, 66 (`coop_story_scenes`), 72, 80, 83–99 and 101.
 
 | Rule | Key | Reserved for |
 |---|---|---|
-| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate), bit 2 enemies (the layer, and the game side for the Deku Baba: one life, one owner, one kill; both run in two games), bit 32 bosses (the layer only: one shared life, one owner, one kill for a boss the game side lists, a fight no ready game is in for 20 s ends without a death; the game side is a later change). Reserved: 4 drops, 8 enemy shots, 16 made objects. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
+| 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate), bit 2 enemies (the layer, and the game side for the Deku Baba: one life, one owner, one kill; both run in two games), bit 32 bosses (the layer and the game side for Queen Gohma: one shared life, one owner, one kill, her death the game's own routine's; fixtures only, no game has run it; a fight no ready game is in for 20 s ends without a death). Reserved: 4 drops, 8 enemy shots, 16 made objects. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
 | 49 | `coop_dungeon` | bit 1 held played events, 2 live events, 4 platforms |
 | 50 | `coop_boss` | bit 0 intros together, bit 1 move me into a fight |
-| 51 | `coop_difficulty` | **built:** 1 gives a shared enemy (the Deku Baba) +40% life for each extra player in its area (at most 400%), fixed when its life starts; 0 and absent are off. The damage Link takes and a boss's life are reserved |
+| 51 | `coop_difficulty` | **built:** 1 gives a shared enemy (the Deku Baba) +40% life for each extra player in its area (at most 400%) and a boss (Queen Gohma, layer and adapter, fixtures only) +100% for each extra member that lists it (at most 800%), fixed when its life starts; 0 and absent are off |
+| 52 | `coop_damage` | **built (fixtures only):** 1 makes the damage each Link takes +20% for each extra member (at most 200%, a boss's fight 240%), with the cut-off part carried to the next hit; 0 and absent are off |
 | 56 | `coop_downed` | the down-but-not-out player (58 bleed seconds, 59 revive hold in tenths) |
 | 60 | `coop_voice` | proximity voice |
 

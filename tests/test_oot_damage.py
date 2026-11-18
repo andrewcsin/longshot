@@ -77,6 +77,13 @@ uint32_t hos_oot_hits_before(Ctx *c, uint64_t token, unsigned path) {
 void hos_oot_hits_committed(Ctx *c, uint64_t token, unsigned path, uint32_t requested) {
     (void)c; (void)token; (void)path; (void)requested; abort();
 }
+/* host/oot_coop_world.c (rule 52): the percentage of the shared world with its carry, as the real hook does it; 100 is the hit itself */
+static uint32_t world_pct = 100, world_carry;
+uint32_t hos_oot_coop_world_damage(uint32_t hit) {
+    const uint64_t n = (uint64_t)hit * world_pct + world_carry;
+    world_carry = (uint32_t)(n % 100u);
+    return (uint32_t)(n / 100u);
+}
 '''
     main_c = r'''
 int main(void) {
@@ -143,7 +150,25 @@ int main(void) {
     site(&lethal, 1); assert(lethal.x[12] == 0 && lethal.x[9] == 4);
     setting = -1; assert(hos_oot_damage(12, 8, 4) == 8);
     setting = 4; assert(hos_oot_damage(12, 8, 4) == 8);
-    puts("PASS: damage arithmetic, lethal/quarter hits, healing, protection, both player guards and option wiring");
+    /* The shared world's percentage (rule 52) goes on the player's own result, with its carry: Normal keeps the game's result until the hit grows, Half and Double and Quadruple multiply first. */
+    protection = 0; world_pct = 120; world_carry = 0;
+    setting = 1;
+    for (int i = 0; i < 4; i++) assert(hos_oot_damage(20, 19, 1) == 19);  /* 1, 1, 1, 1: the game's own result */
+    assert(hos_oot_damage(20, 19, 1) == 18 && world_carry == 0);          /* and the fifth costs 2 */
+    setting = 2; world_carry = 0;
+    assert(hos_oot_damage(20, 19, 1) == 18 && hos_oot_damage(20, 19, 1) == 18 && hos_oot_damage(20, 19, 1) == 17);   /* Double: 2 x 120% with the carry, 2, 2, 3 */
+    setting = 0; world_carry = 0;
+    assert(hos_oot_damage(20, 12, 8) == 16 && hos_oot_damage(20, 12, 8) == 15);   /* Half of 8 is 4, then 4 x 120%: 4 and 5 */
+    setting = 3; world_carry = 0;
+    assert(hos_oot_damage(20, 19, 1) == 16 && world_carry == 80);         /* Quadruple: 4 x 120% = 4.8: 4 with the carry 80 */
+    setting = 1; world_carry = 55;
+    assert(hos_oot_damage(10, 12, 0) == 12 && world_carry == 55);         /* a heal, and no change: not scaled, the carry untouched */
+    protection = 1;
+    assert(hos_oot_damage(10, 9, 1) == 10 && world_carry == 55);          /* Protect hearts: no damage, the carry untouched */
+    protection = 0; world_pct = 240; world_carry = 0; setting = 1;
+    assert(hos_oot_damage(6, 2, 4) == 0);                                 /* 4 x 240% = 9.6 -> 9: lethal, never an underflow */
+    world_pct = 100; world_carry = 0;
+    puts("PASS: damage arithmetic, lethal/quarter hits, healing, protection, both player guards, option wiring and the shared world's percentage with its carry");
 }
 '''
     site = r'''

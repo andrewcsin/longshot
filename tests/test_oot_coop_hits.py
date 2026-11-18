@@ -79,6 +79,7 @@ int hos_oot_is_player(Ctx*c,uint64_t a) {(void)c;return classify_player && a==LI
 static unsigned local_logs,remote_logs,attack_logs,activation_logs,drop_logs;
 static char loss_report[512],activation_report[512],setup_report[512],player_report[512],last_loss[512];
 static unsigned capture_records, seen_loss[20000], seen_activation[20000];
+uint32_t hos_oot_coop_world_damage(uint32_t hit) {return hit;}   /* host/oot_coop_world.c (rule 52): no shared percentage here */
 static void hos_log(const char *fmt,...) {
     CHECK(!locked);
     char line[1024];va_list ap;va_start(ap,fmt);vsnprintf(line,sizeof line,fmt,ap);va_end(ap);

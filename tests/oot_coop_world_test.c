@@ -114,7 +114,7 @@ static int ini_share = -1;   /* coop_world_share in the options file: 0 or 1, or
 int hos_ini_option(const char *key, int otherwise) { return !strcmp(key, "coop_world_share") && ini_share >= 0 ? ini_share : otherwise; }
 
 /* ---- the game's routines */
-enum { FN_DELETE, FN_LOCK, FN_UNLOCK, FNS };
+enum { FN_DELETE, FN_LOCK, FN_UNLOCK, FN_DEATH, FNS };
 static int calls[FNS], missing_fn = -1, locked;
 static uint64_t deleted_actor[16];
 static unsigned deletes;
@@ -132,8 +132,10 @@ static void fake_delete(Ctx *c) {
 }
 static void fake_lock(Ctx *c) { calls[FN_LOCK]++; CHECK(!locked); locked = 1; clobber(c); }
 static void fake_unlock(Ctx *c) { calls[FN_UNLOCK]++; CHECK(locked); locked = 0; clobber(c); }
+static void fake_death_request(Ctx *c);
 static A64Fn a64_lookup(uint64_t addr) {
     if (addr == 0x800c6490ULL) return missing_fn == FN_DELETE ? NULL : fake_delete;
+    if (addr == 0x803c8bb0ULL) return missing_fn == FN_DEATH ? NULL : fake_death_request;
     if (addr == 0x851047f0ULL) return fake_lock;
     if (addr == 0x851048a0ULL) return fake_unlock;
     return NULL;
@@ -142,6 +144,7 @@ static A64Fn a64_lookup(uint64_t addr) {
 /* ---- the game's actors: a system whose tree is a chain of entries (+8 the node: left at +0, right at +8 of it; +40 the actor; +56 the next) */
 enum { E_NODE = 8, E_ACTOR = 40, E_NEXT = 56, E_SIZE = 64 };
 static uint64_t the_sys, last_node;
+static uint64_t ev_events;   /* the event manager's object ([[0x84c9e090]]): +104 is the event that plays now, 0 for none (the adapter's boss death waits for it) */
 typedef struct { uint64_t actor, orig, entry, life, cell, maxcell, record, death; uint32_t number; uint64_t dying_at; int deaf, keyed; } FakeActor;
 static FakeActor actors[320];
 static unsigned nactors;
@@ -214,6 +217,25 @@ static void game_frame(void) {
         else if ((flags & 0x4000) && f->dying_at && now_ms - f->dying_at >= 300) tree_remove(f->actor);
     }
 }
+
+/* The game's Death_Request(death, reason, arg, force) (f_803c8bb0): it starts a death on the Death component it is given. death_mode 0: the game accepts (bit 14 of the death word, the
+   actor's death starts, the answer is 1); 1: it refuses (nothing changes, the answer is 0). Every call is kept. */
+typedef struct { uint64_t death, reason, arg, force, at; } DeathCall;
+static DeathCall death_call[64];
+static unsigned death_calls_n;
+static int death_mode;
+static void fake_death_request(Ctx *c) {
+    calls[FN_DEATH]++;
+    CHECK(!(c->x[31] & 15));
+    if (death_calls_n < 64) death_call[death_calls_n] = (DeathCall){c->x[0], c->x[1], c->x[2], c->x[3], now_ms};
+    death_calls_n++;
+    uint64_t answer = 0;
+    if (death_mode == 0)
+        for (unsigned i = 0; i < nactors; i++)
+            if (actors[i].actor && actors[i].death == c->x[0]) dying(actors[i].actor), answer = 1;
+    c->x[0] = answer;
+    clobber(c);
+}
 static int32_t life_of(uint64_t actor) { FakeActor *f = fake_find(actor); return (int32_t)ld(f->cell + 8, 4); }
 static void set_life(uint64_t actor, int32_t v) { FakeActor *f = fake_find(actor); st(f->cell + 8, (uint64_t)(uint32_t)v, 4); }
 static uint64_t link_actor;
@@ -229,6 +251,7 @@ static int offer_present = 1, offer_has_rules = 1, ticket_missing;   /* the room
 static int ticket_busy, member_ticket_busy, own_ticket_busy;   /* the gameplay lock is busy (the engine's thread holds it): for every ticket; for the members' tickets from this member id on (1: all of them, 3: member 3 and up); for the room's own ticket only */
 static unsigned rule_bits = 1;
 static int difficulty_rule = -1;   /* rule 51: -1 for absent, else its value */
+static int damage_rule = -1;       /* rule 52: -1 for absent, else its value */
 static char map_name[64] = "TestField";
 static CoopMsgFn msg_fn;
 static CoopEventFn event_fn;
@@ -246,6 +269,7 @@ int hos_oot_coop_offer(CoopOffer *out) {
         out->rules.epoch = 1;
         if (rule_bits != 0xffff) coop_feature_set(&out->rules, COOP_RULE_WORLD, (int)rule_bits);
         if (difficulty_rule >= 0) coop_feature_set(&out->rules, COOP_RULE_DIFFICULTY, difficulty_rule);
+        if (damage_rule >= 0) coop_feature_set(&out->rules, COOP_RULE_DAMAGE, damage_rule);
     }
     return 1;
 }
@@ -354,14 +378,15 @@ static uint64_t area_token(const char *name) { return coop_owner_area_token(name
 static uint64_t event_id;
 
 static uint64_t peer_hash[64];   /* what the second game lists of the enemies (as an adapter's walk would, about every 100 ms) */
-static uint32_t peer_base[64];
+static uint32_t peer_base[64], peer_flags[64];
 static unsigned peer_n;
+static int peer_ready[64];       /* a boss it lists: its game says its copy is in the fight */
 
 static void peer_start(const char *area) {
     const CoopWorldSink s = {peer_datagram, peer_event, NULL, NULL};
     coop_world_init(&peer, &s);
     memset(&peer_room, 0, sizeof peer_room);
-    peer_room.bits = rule_bits >= 1 && rule_bits <= 3 ? rule_bits : 1, peer_room.self = 2, peer_room.area = area_token(area);
+    peer_room.bits = (rule_bits & 35) && !(rule_bits & ~35u) ? rule_bits : 1, peer_room.self = 2, peer_room.area = area_token(area);
     peer_room.difficulty = difficulty_rule == 1 ? COOP_DIFFICULTY_AUTO : COOP_DIFFICULTY_OFF;
     peer_room.session[1] = 101, peer_room.session[2] = 202, peer_room.accepted = 1u << 1;
 }
@@ -375,7 +400,10 @@ static void step(unsigned ms, Ctx *c) {
         outn = 0;
         coop_world_room(&peer, &peer_room, now_ms);
         if (peer_n && now_ms % 96 < 8)
-            for (unsigned i = 0; i < peer_n; i++) coop_world_enemy_list(&peer, (CoopObjectId){0, peer_hash[i]}, peer_base[i], 0, now_ms);
+            for (unsigned i = 0; i < peer_n; i++) {
+                coop_world_enemy_list(&peer, (CoopObjectId){0, peer_hash[i]}, peer_base[i], peer_flags[i], now_ms);
+                if (peer_ready[i]) coop_world_enemy_ready(&peer, (CoopObjectId){0, peer_hash[i]}, 1, now_ms);
+            }
         coop_world_frame(&peer, now_ms);
         for (unsigned i = 0; i < to_adapter_n; i++) {
             if (to_adapter[i].event) event_fn(2, 202, ++event_id, to_adapter[i].bytes, to_adapter[i].n, NULL);
@@ -394,11 +422,13 @@ static void fresh(void) {
     W.said_state = 0, W.said_why = NULL, W.held_said = 0, W.busy_ms = 0;   /* (nothing said yet, no busy lock seen) */
     lp_reset();
     coop_world_init(&W.world, &(CoopWorldSink){sink_datagram, sink_event, on_owned, NULL});
-    playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1, difficulty_rule = -1, offer_present = 1, offer_has_rules = 1, ticket_missing = 0;
+    playing = 1, temporary = 0, offer_accepted = 1, member2_accepted = 1, rule_bits = 1, difficulty_rule = -1, damage_rule = -1, offer_present = 1, offer_has_rules = 1, ticket_missing = 0;
+    DM.pct = DM.carry = 0, W.damage_rule = 0;
     ticket_busy = member_ticket_busy = own_ticket_busy = 0, tries_busy = 0;
     snprintf(map_name, sizeof map_name, "TestField");
     outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, sent_total = 0, dispatch_refused = 0, dispatch_busy = 0, event_full = 0;
-    policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0;
+    policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0, death_mode = 0, death_calls_n = 0;
+    if (ev_events) st(ev_events + 104, 0, 8);   /* no event plays */
     memset(body_have, 0, sizeof body_have);
     W.share = 1;
     hos_oot_coop_world_tick(1);   /* (an open tick: no closed gate is being timed from an earlier case) */
@@ -896,7 +926,7 @@ static void waiting_forgets_when_it_should(void) {
 /* ---- the Deku Baba: the shared enemies' game side */
 
 static void enemies_on(int difficulty) { rule_bits = 3, difficulty_rule = difficulty; peer_start("TestField"); }
-static void peer_lists(uint64_t hash, uint32_t base) { peer_hash[peer_n] = hash, peer_base[peer_n++] = base; }
+static void peer_lists(uint64_t hash, uint32_t base) { peer_hash[peer_n] = hash, peer_base[peer_n] = base, peer_flags[peer_n] = 0, peer_ready[peer_n++] = 0; }
 static uint64_t baba_at(uint64_t hash, int32_t life, int32_t max, float x) { return add_baba("Enemy_Dekubaba", hash, life, max, x); }
 static uint64_t withered_at(uint64_t hash, float x) { return add_baba("Enemy_Dekubaba_Withered", hash, 1, 1, x); }
 static int view_of(const CoopWorld *w, uint64_t hash, CoopWorldEnemyView *v) { return coop_world_enemy_view(w, idof(hash), v); }
@@ -3153,11 +3183,975 @@ static void a_closed_gate_ends_the_busy_count(void) {
     puts("PASS world game side: a closed gate ends the count of busy refreshes: the lock is not taken for gone 3 s after a menu that came in the middle of it");
 }
 
+/* ---- Queen Gohma shared (round 3's adapter): bit 32 of rule 48 lists her in the Deku Tree, her game says when its own copy is in the fight, the cell of her Life is the room's remainder, and
+   her death is the game's own (Death_Request on her Death component), asked when the room has killed her or all her life is counted, never a write of her life and never a delete */
+
+#define DEKU "InsideTheDekuTree"
+enum { V_DORMANT = 0x1, V_PRE = 0x8, V_HANG = 0xc, V_LAND = 0xf };   /* her brain verbs as the third observation read them: outside her room, the pre-battle hang, the hanging battle, the next */
+static uint64_t gohma_at(uint64_t hash, uint32_t verb) { return add_boss(BOSS, hash, 21, 21, 4, 6, 0, 0, verb); }
+static void gohma_room_in(const char *map, unsigned bits, int difficulty) {
+    fresh();
+    snprintf(map_name, sizeof map_name, "%s", map);
+    rule_bits = bits, difficulty_rule = difficulty;
+    peer_start(map);
+    new_link();
+    W.trace = 1;
+}
+static void gohma_room(unsigned bits, int difficulty) { gohma_room_in(DEKU, bits, difficulty); }
+static void peer_boss(uint64_t hash, int ready) { peer_hash[peer_n] = hash, peer_base[peer_n] = 21, peer_flags[peer_n] = COOP_OBJ_BOSS, peer_ready[peer_n++] = ready; }
+static int gohma_view(uint64_t hash, CoopWorldEnemyView *v) { return view_of(&W.world, hash, v); }
+static void event_plays(int on) { st(ev_events + 104, on ? 0x1234 : 0, 8); }
+/* Her intro ends: the copy is seen in its pre-battle hang, then in the fight */
+static void gohma_wakes(uint64_t g) {
+    boss_verb(g, V_PRE);
+    step(300, &ctx);
+    boss_verb(g, V_HANG);
+    step(300, &ctx);
+}
+
+static void gohma_is_listed_by_bit_32_in_her_map(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);                                                           /* bit 32 alone: her, and no Baba */
+    const uint64_t g = gohma_at(0xD401, V_PRE);
+    baba_at(0xD402, 2, 2, 3);
+    join_settle();
+    CHECK(coop_world_on(&W.world, COOP_WORLD_BOSSES) && !coop_world_on(&W.world, COOP_WORLD_ENEMIES));
+    CHECK(W.n.e_listed == 1 && enemy_of(0xD401) && !enemy_of(0xD402));
+    CHECK(gohma_view(0xD401, &v) && v.boss && !v.ready && v.base == 2100 && v.remaining == 2100 && !v.started && v.owner == 0 && !v.mine);   /* (unready: nobody owns her) */
+    CHECK(policy_on_state == 1 && pol_known(g) && pol_hold(g));
+    CHECK(logged("coop: world: lists a boss at 6.00 0.00 0.00 (placement 000000000000d401, life 21 of 21, brain verb 0x8)") && !logged("lists an enemy"));
+    CHECK(ctx.x[1] == 0x11 && ctx.x[31] == 0x7000);                              /* (the registers are as they were) */
+    gohma_room(2, 0);                                                            /* bit 2 alone: the Baba, not her */
+    gohma_at(0xD411, V_PRE), baba_at(0xD412, 2, 2, 3);
+    join_settle();
+    CHECK(W.n.e_listed == 1 && enemy_of(0xD412) && !enemy_of(0xD411));
+    gohma_room(34, 0);                                                           /* both: each in its own class */
+    gohma_at(0xD421, V_PRE), baba_at(0xD422, 2, 2, 3);
+    join_settle();
+    CHECK(W.n.e_listed == 2 && gohma_view(0xD421, &v) && v.boss && gohma_view(0xD422, &v) && !v.boss);
+    gohma_room(1, 0);                                                            /* breakables only: nothing of her, and no policy */
+    gohma_at(0xD431, V_PRE);
+    join_settle();
+    CHECK(W.n.e_listed == 0 && !enemy_of(0xD431) && policy_on_calls == 0);
+    static const char *const elsewhere[] = {"DreamWorld", "TestField", "InsideTheDekuTreeX", "InsideTheDeku", "insidethedekutree", ""};
+    for (unsigned i = 0; i < sizeof elsewhere / sizeof *elsewhere; i++) {        /* only the Deku Tree's map: the Dream World's rematch is another fight */
+        gohma_room_in(elsewhere[i], 32, 0);
+        gohma_at(0xD440 + i, V_PRE);
+        join_settle();
+        CHECK(W.n.e_listed == 0 && !enemy_of(0xD440 + i));
+        if (W.n.e_listed) fprintf(stderr, "   (a Gohma listed in the map \"%s\")\n", elsewhere[i]);
+    }
+    gohma_room(32, 0);                                                           /* her name exactly: not her egg, a display actor, a larva, another boss or a name that only starts like hers */
+    add_boss("Enemy_DungeonBoss_Gohma_Egg", 0xD451, 1, 1, 4, 1, 0, 0, V_PRE);
+    add_boss("Enemy_DungeonBoss_Gohma_Dictionary", 0xD452, 21, 21, 4, 2, 0, 0, V_PRE);
+    add_boss("Enemy_Gohma_Larva", 0xD453, 2, 2, 4, 3, 0, 0, V_PRE);
+    add_boss("Enemy_DungeonBoss_Dodongo", 0xD454, 21, 21, 4, 4, 0, 0, V_PRE);
+    add_boss("Enemy_DungeonBoss_GohmaX", 0xD455, 21, 21, 4, 5, 0, 0, V_PRE);
+    add_boss("enemy_dungeonboss_gohma", 0xD456, 21, 21, 4, 6, 0, 0, V_PRE);
+    join_settle();
+    CHECK(W.n.e_listed == 0);
+    for (unsigned i = 0; i < 6; i++) CHECK(!enemy_of(0xD451 + i));
+    gohma_room(32, 0);                                                           /* a Gohma that is not a placed, whole, living one in the map */
+    add_boss(BOSS, ~0ULL, 21, 21, 4, 1, 0, 0, V_PRE);                            /* an actor the game made: no placement */
+    add_boss(BOSS, 0, 21, 21, 4, 2, 0, 0, V_PRE);                                /* a record with no hash at all */
+    add_boss(BOSS, 0xD462, 21, 21, 3, 3, 0, 0, V_PRE);                           /* not in the map yet */
+    const uint64_t nolife = gohma_at(0xD463, V_PRE), nodeath = gohma_at(0xD464, V_PRE), nomax = gohma_at(0xD465, V_PRE), zero = gohma_at(0xD466, V_PRE), huge = gohma_at(0xD467, V_PRE);
+    st(fake_find(nolife)->life, 0, 8);                                           /* a life component that is not a life component */
+    boss_part(nodeath, 0x1c0, 0);                                                /* no death component */
+    st(fake_find(nomax)->life + 0x1c18, 0, 8);                                   /* no pointer to the maximum cell: her life is not a base to take from what she has now */
+    boss_max(zero, 0);
+    boss_max(huge, 5000);
+    join_settle();
+    CHECK(W.n.e_listed == 0);
+    for (unsigned i = 0; i < 6; i++) CHECK(!enemy_of(0xD462 + i));
+    gohma_room(32, 0);                                                           /* the game's own death routine is not in the image: she is not shared (the breakables and the Babas go on) */
+    missing_fn = FN_DEATH;
+    __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
+    gameplay = (CoopGameplay){0};
+    registered = 0;
+    log_clear();
+    hos_oot_coop_world_start();
+    CHECK(W.on && logged("the shared boss is off") && logged("death routine"));
+    W.trace = 1;
+    gohma_at(0xD471, V_PRE);
+    join_settle();
+    CHECK(W.n.e_listed == 0 && !enemy_of(0xD471));
+    missing_fn = -1;
+    __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
+    gameplay = (CoopGameplay){0};
+    registered = 0;
+    hos_oot_coop_world_start();
+    CHECK(W.on && W.enemies_ok);
+    puts("PASS world game side: bit 32 lists Queen Gohma (her exact name, a placed one in the Deku Tree's map with a Life component and a readable maximum) as a boss, unready, with the Life policy on; bit 2 lists the Baba and not her; the Dream World, her egg, a display actor and other names are not her; without the game's death routine she is not shared");
+}
+
+static void gohma_ready_follows_her_brain(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);                                                           /* outside her room, then the pre-battle hang, then the fight: ready, once */
+    uint64_t g = gohma_at(0xD501, V_DORMANT);
+    join_settle();
+    CHECK(gohma_view(0xD501, &v) && !v.ready && v.owner == 0);
+    boss_verb(g, V_PRE);
+    step(1000, &ctx);
+    CHECK(gohma_view(0xD501, &v) && !v.ready && v.owner == 0 && !logged("is in the fight") && W.n.e_listed == 1);
+    boss_verb(g, V_HANG);
+    step(300, &ctx);
+    CHECK(gohma_view(0xD501, &v) && v.ready);
+    CHECK(logged("coop: world: boss 000000000000d501: brain verb 0x8 -> 0xc: this game's copy is in the fight (ready)") && logged_count("is in the fight") == 1);
+    step(2500, &ctx);
+    CHECK(gohma_view(0xD501, &v) && v.ready && v.mine && logged_count("is in the fight") == 1 && W.n.b_ready == 1);   /* (elected once ready, and said once) */
+    step(10000, &ctx);                                                           /* (the summary says it too) */
+    CHECK(logged("coop: world: Queen Gohma: her copy told in the fight 1 times, her death asked 0 times (given up 0), the Life policy answered 0 losses with her cell as the room has it"));
+    gohma_room(32, 0);                                                           /* the next verb the observation read, 0xf, is the fight too */
+    g = gohma_at(0xD511, V_PRE);
+    join_settle();
+    boss_verb(g, V_LAND);
+    step(300, &ctx);
+    CHECK(gohma_view(0xD511, &v) && v.ready && logged("brain verb 0x8 -> 0xf: this game's copy is in the fight (ready)"));
+    gohma_room(32, 0);                                                           /* first met already in the fight (the world was away): never seen asleep, so not ready; said once */
+    g = gohma_at(0xD521, V_HANG);
+    join_settle();
+    CHECK(gohma_view(0xD521, &v) && !v.ready && v.owner == 0 && logged_count("never seen asleep") == 1);
+    step(3000, &ctx);
+    CHECK(gohma_view(0xD521, &v) && !v.ready && logged_count("never seen asleep") == 1);
+    gohma_wakes(g);                                                              /* ... until it is seen asleep and then in the fight */
+    CHECK(gohma_view(0xD521, &v) && v.ready);
+    gohma_room(32, 0);                                                           /* outside her room straight to the fight: not asleep in it, not ready */
+    g = gohma_at(0xD531, V_DORMANT);
+    join_settle();
+    boss_verb(g, V_HANG);
+    step(1000, &ctx);
+    CHECK(gohma_view(0xD531, &v) && !v.ready && logged("never seen asleep"));
+    gohma_room(32, 0);                                                           /* any other verb after the hang is not the fight */
+    g = gohma_at(0xD541, V_PRE);
+    join_settle();
+    static const uint32_t others[] = {0x0, 0x2, 0x7, 0x9, 0xb, 0xd, 0xe, 0x10, 0xffffffffu};
+    for (unsigned i = 0; i < sizeof others / sizeof *others; i++) {
+        boss_verb(g, others[i]);
+        step(300, &ctx);
+        CHECK(gohma_view(0xD541, &v) && !v.ready);
+        boss_verb(g, V_PRE);
+        step(300, &ctx);
+    }
+    boss_verb(g, V_HANG);
+    step(300, &ctx);
+    CHECK(gohma_view(0xD541, &v) && v.ready);
+    gohma_room(32, 0);                                                           /* no brain component: no verb to read, never ready, and her line says so */
+    g = gohma_at(0xD551, V_PRE);
+    boss_part(g, 0x188, 0);
+    join_settle();
+    step(3000, &ctx);
+    CHECK(gohma_view(0xD551, &v) && !v.ready && logged("brain verb none)"));
+    gohma_room(32, 0);                                                           /* the other game's copy is in the fight and owns her: an unready game is no owner */
+    peer_boss(0xD561, 1);
+    step(2500, &ctx);
+    gohma_at(0xD561, V_PRE);
+    step(2000, &ctx);
+    CHECK(gohma_view(0xD561, &v) && !v.ready && v.owner == 2 && !v.mine);
+    puts("PASS world game side: her copy is ready once it was seen in the pre-battle hang (verb 8) and is now in the fight (c or f), said once; never asleep, outside her room or another verb is not; an unready game owns nothing");
+}
+
+static void gohma_ready_is_latched_for_the_visit(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);
+    uint64_t g = gohma_at(0xD601, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(2500, &ctx);
+    CHECK(gohma_view(0xD601, &v) && v.ready && v.mine);
+    boss_verb(g, 0x7), step(500, &ctx);                                          /* the fight goes through other verbs: still ready */
+    CHECK(gohma_view(0xD601, &v) && v.ready);
+    boss_verb(g, V_DORMANT), step(500, &ctx);
+    CHECK(gohma_view(0xD601, &v) && v.ready);
+    boss_verb(g, V_LAND), step(500, &ctx);
+    CHECK(gohma_view(0xD601, &v) && v.ready);
+    boss_verb(g, V_PRE), step(500, &ctx);                                        /* back in her pre-battle hang: not in the fight any more */
+    CHECK(gohma_view(0xD601, &v) && !v.ready && logged("asleep again"));
+    boss_verb(g, V_HANG), step(500, &ctx);
+    CHECK(gohma_view(0xD601, &v) && v.ready);
+    tree_remove(g);                                                              /* her actor leaves and a new one is put there: a new visit, asleep, not ready */
+    step(700, &ctx);
+    g = gohma_at(0xD601, V_DORMANT);
+    step(500, &ctx);
+    CHECK(gohma_view(0xD601, &v) && !v.ready && logged_count("is in the fight") == 2);
+    gohma_room(32, 0);                                                           /* a closed gate (a menu, the intro): the world waits and keeps her ready */
+    g = gohma_at(0xD611, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(2500, &ctx);
+    CHECK(gohma_view(0xD611, &v) && v.ready && v.mine);
+    closed_for(5000);
+    reopened();
+    step(3000, &ctx);
+    CHECK(gohma_view(0xD611, &v) && v.ready && pol_known(g) && pol_hold(g) && logged_count("is in the fight") == 1);
+    gohma_room(32, 0);                                                           /* a minute of it: the world forgets, her copy is still in the fight: it is ready again */
+    g = gohma_at(0xD621, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(2500, &ctx);
+    closed_for(65000);
+    reopened();
+    step(3000, &ctx);
+    CHECK(gohma_view(0xD621, &v) && v.ready && pol_known(g) && v.mine);
+    gohma_room(32, 0);                                                           /* no save is loaded (a hard stop): a new visit, she is first met in the fight and is not ready */
+    g = gohma_at(0xD631, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(2500, &ctx);
+    CHECK(gohma_view(0xD631, &v) && v.ready);
+    hos_oot_coop_world_end();
+    playing = 1;
+    hos_oot_coop_world_tick(1);
+    step(3000, &ctx);
+    CHECK(gohma_view(0xD631, &v) && !v.ready && logged("never seen asleep"));
+    gohma_room(32, 0);                                                           /* another map and back: a new visit (the copy there is not the one that was seen) */
+    g = gohma_at(0xD641, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(2500, &ctx);
+    CHECK(gohma_view(0xD641, &v) && v.ready);
+    snprintf(map_name, sizeof map_name, "TestField");
+    step(1500, &ctx);
+    snprintf(map_name, sizeof map_name, "%s", DEKU);
+    step(3000, &ctx);
+    CHECK(gohma_view(0xD641, &v) && !v.ready && logged("never seen asleep"));
+    puts("PASS world game side: her readiness is latched for the visit (other verbs and the dormant one change nothing), ends when she is seen in the pre-battle hang again or a new actor takes her place, and stays through a closed gate and a minute's pause but not a hard stop");
+}
+
+/* Her Life, the room's: a hit counts exactly what her percentage says, her cell is what the room has left, and her game's own number never takes more of it */
+static void gohma_hits_are_scaled_by_her_percentage(void) {
+    CoopWorldEnemyView v, pv;
+    gohma_room(32, 1);                                                           /* rule 51 on: two members list her, so her life is 200% */
+    peer_boss(0xD701, 1);
+    step(2500, &ctx);                                                            /* the other game's copy is in the fight and owns her */
+    const uint64_t g = gohma_at(0xD701, V_PRE);
+    step(300, &ctx);
+    boss_verb(g, V_HANG);
+    step(400, &ctx);
+    CHECK(gohma_view(0xD701, &v) && v.ready && v.owner == 2 && v.pct == 200 && v.listers == 2 && v.base == 2100 && v.remaining == 2100 && !v.started);
+    CHECK(policy_on_state == 1 && pol_hold(g));
+    for (unsigned n = 1; n <= 12; n++) {                                         /* a hit of 1 counts 50 of 2100 units; her cell is ceil(remaining / 100): it falls every second hit */
+        const int32_t want = (int32_t)((2100 - 50 * n + 99) / 100);
+        CHECK(lift_hit(g, 1) == (uint32_t)want && life_of(g) == want);
+        if (life_of(g) != want) fprintf(stderr, "   (hit %u: her cell reads %d, the room says %d)\n", n, (int)life_of(g), (int)want);
+        step(250, &ctx);
+        CHECK(gohma_view(0xD701, &v) && v.started && v.pct == 200 && v.total == 50 * n && v.remaining == 2100 - 50 * n);
+    }
+    CHECK(W.n.hits == 12 && W.n.lowered == 0 && life_of(g) == 15);               /* (the policy kept the cell: the walk never had to lower it) */
+    CHECK(coop_world_enemy_view(&peer, idof(0xD701), &pv) && pv.total == 600 && pv.remaining == 1500);
+    CHECK(logged("coop: world: boss 000000000000d701: a hit of 1 points counts 50 units at 200% (2 listers): 2050 of 2100 units left"));
+    set_life(g, 1);                                                              /* her cell is 1: a lethal hit is held there (it is not her death) */
+    CHECK(lift_hit(g, 1) == 1 && life_of(g) == 1 && LP.held == 1);
+    step(300, &ctx);
+    CHECK(!death_started(g) && W.n.died == 0 && death_calls_n == 0 && gohma_view(0xD701, &v) && v.total == 650 && v.remaining == 1450);
+    FakeActor *f = fake_find(g);                                                 /* what is not a loss is left alone: a heal, no change, and any other Life component */
+    OotCoopLifeChange ch = {1, f->life, g, f->cell, 5, 9, 9, 4, 0};
+    CHECK(bound_policy->before(&ch, bound_policy->user) == 9);
+    ch.requested = 5, ch.after = 5, ch.delta = 0;
+    CHECK(bound_policy->before(&ch, bound_policy->user) == 5);
+    ch = (OotCoopLifeChange){1, f->life, link_actor, f->cell, 8, 2, 2, -6, 0};
+    CHECK(bound_policy->before(&ch, bound_policy->user) == 2);
+    puts("PASS world game side: at 200% (two members list her) a hit of 1 counts 50 of her 2100 units and her cell is ceil(remaining / 100), so it falls every second hit; a lethal hit is held at 1; a heal, no change and another Life component are left alone");
+}
+
+static void gohma_unready_hits_are_not_counted(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);
+    const uint64_t g = gohma_at(0xD711, V_PRE);
+    join_settle();
+    CHECK(lift_hit(g, 1) == 20 && life_of(g) == 20);                             /* her game's own number: nothing of the room's applies to a copy that is not in the fight */
+    step(500, &ctx);
+    CHECK(LP.losses == 0 && W.n.hits == 0 && gohma_view(0xD711, &v) && v.total == 0 && !v.started && life_of(g) == 20);
+    set_life(g, 1);
+    CHECK(lift_hit(g, 1) == 1 && life_of(g) == 1);                               /* a lethal hit is held at 1 all the same: a listed copy never dies of its own hit */
+    step(500, &ctx);
+    CHECK(!death_started(g) && W.n.died == 0 && death_calls_n == 0 && W.n.hits == 0 && gohma_view(0xD711, &v) && v.total == 0);
+    puts("PASS world game side: a copy that is not in the fight has its hits left as the game made them, none counted, and a lethal one held at 1");
+}
+
+static void gohma_follows_the_totals_of_the_room_once_ready(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);
+    peer_boss(0xD721, 1);
+    step(2500, &ctx);
+    const uint64_t g = gohma_at(0xD721, V_PRE);
+    step(300, &ctx);
+    CHECK(coop_world_enemy_hit(&peer, idof(0xD721), 6, 0, now_ms) == 1500);      /* the other game's hits: 600 of her 2100 units */
+    step(600, &ctx);
+    CHECK(gohma_view(0xD721, &v) && v.total == 600 && v.started && !v.ready);
+    CHECK(life_of(g) == 21 && W.n.lowered == 0);                                 /* a copy that is not in the fight keeps the life it has */
+    boss_verb(g, V_HANG);
+    step(300, &ctx);
+    CHECK(life_of(g) == 15 && W.n.lowered == 1 && W.n.hits == 0);
+    CHECK(logged("coop: world: enemy 000000000000d721: life written 15 (the room has 1500 units left)"));
+    CHECK(coop_world_enemy_hit(&peer, idof(0xD721), 4, 0, now_ms) == 1100);
+    step(400, &ctx);
+    CHECK(life_of(g) == 11 && W.n.lowered == 2);
+    set_life(g, 3);                                                              /* never raised */
+    step(500, &ctx);
+    CHECK(life_of(g) == 3 && W.n.lowered == 2);
+    CHECK(coop_world_enemy_hit(&peer, idof(0xD721), 10, 0, now_ms) == 100);      /* a unit of her life left: the cell is 1, never 0 */
+    step(500, &ctx);
+    CHECK(life_of(g) == 1 && W.n.lowered == 3 && !death_started(g) && death_calls_n == 0 && W.n.died == 0);
+    puts("PASS world game side: the other game's totals lower her copy's cell to ceil(remaining / 100) once her game says the copy is in the fight, never before, never up and never to 0");
+}
+
+static void gohma_dies_by_her_own_death_flow_when_the_room_kills_her(void) {
+    for (int ready = 0; ready < 2; ready++) {                                    /* her copy asleep or in the fight: a listed copy dies either way */
+        gohma_room(32, 0);
+        const uint64_t h = 0xD731 + (uint64_t)ready;
+        peer_boss(h, 1);
+        step(2500, &ctx);
+        const uint64_t g = gohma_at(h, V_PRE);
+        step(500, &ctx);
+        if (ready) boss_verb(g, V_HANG);
+        step(1000, &ctx);
+        CoopWorldEnemyView v;
+        CHECK(gohma_view(h, &v) && v.owner == 2 && !death_started(g) && death_calls_n == 0);
+        CHECK(coop_world_enemy_kill(&peer, idof(h), now_ms) == 1);               /* the owner's game killed her */
+        step(500, &ctx);
+        CHECK(coop_world_room_killed(&W.world, idof(h)));
+        CHECK(death_calls_n == 1 && death_call[0].death == fake_find(g)->death && death_call[0].reason == 10 && death_call[0].arg == 0 && death_call[0].force == 0);
+        CHECK(death_started(g) && W.n.died == 1 && life_of(g) == 21 && deletes == 0);   /* her own death routine: no write of her life, no delete */
+        CHECK(logged("the room killed her: Death_Request asked (answer 1)"));
+        step(3000, &ctx);
+        CHECK(death_calls_n == 1 && W.n.kill_calls == 0 && W.n.kills == 0 && W.world.stats.kills_sent == 0 && deletes == 0 && !logged("killed here"));   /* (her own death flow is no kill to tell back) */
+    }
+    puts("PASS world game side: a kill the room made is carried out on her copy, asleep or in the fight, as one Death_Request on her Death component (reason 10), once, with no write of her life, no delete, and not told back");
+}
+
+static void gohma_death_waits_for_an_event_and_is_retried_but_never_deleted(void) {
+    gohma_room(32, 0);                                                           /* an event plays in her game (a cutscene): the death waits and is asked when it ends */
+    peer_boss(0xD741, 1);
+    step(2500, &ctx);
+    uint64_t g = gohma_at(0xD741, V_PRE);
+    step(1000, &ctx);
+    event_plays(1);
+    CHECK(coop_world_enemy_kill(&peer, idof(0xD741), now_ms) == 1);
+    step(5000, &ctx);
+    CHECK(coop_world_room_killed(&W.world, idof(0xD741)) && death_calls_n == 0 && !death_started(g) && logged_count("her death waits: an event plays") == 1);
+    event_plays(0);
+    step(300, &ctx);
+    CHECK(death_calls_n == 1 && death_started(g));
+    gohma_room(32, 0);                                                           /* an event manager that cannot be read is not idle: the death waits for it */
+    peer_boss(0xD745, 1);
+    step(2500, &ctx);
+    g = gohma_at(0xD745, V_PRE);
+    step(1000, &ctx);
+    const uint64_t holder = ld(0x84c9e090ull, 8);
+    st(0x84c9e090ull, 0, 8);
+    CHECK(coop_world_enemy_kill(&peer, idof(0xD745), now_ms) == 1);
+    step(3000, &ctx);
+    CHECK(death_calls_n == 0 && !death_started(g) && logged("her death waits: an event plays"));
+    st(0x84c9e090ull, holder, 8);
+    step(300, &ctx);
+    CHECK(death_calls_n == 1 && death_started(g));
+    gohma_room(32, 0);                                                           /* the game does not accept the request: asked about once a second for 10 s, then given up, and she is never deleted */
+    death_mode = 1;
+    peer_boss(0xD742, 1);
+    step(2500, &ctx);
+    g = gohma_at(0xD742, V_PRE);
+    step(1000, &ctx);
+    CHECK(coop_world_enemy_kill(&peer, idof(0xD742), now_ms) == 1);
+    step(15000, &ctx);
+    CHECK(death_calls_n >= 9 && death_calls_n <= 11 && !death_started(g) && deletes == 0 && logged_count("given up (she is never deleted)") == 1 && W.n.died == 0);
+    CHECK(logged("her death did not start") && logged("she is never deleted"));
+    const unsigned asked = death_calls_n;
+    step(8000, &ctx);
+    CoopWorldEnemyView still;
+    CHECK(death_calls_n == asked && deletes == 0 && gohma_view(0xD742, &still) && still.killed);   /* (the room has her dead; her copy does not die: it is asked no more) */
+    gohma_room(32, 0);                                                           /* a request that is accepted on the fourth try is the last */
+    death_mode = 1;
+    peer_boss(0xD743, 1);
+    step(2500, &ctx);
+    g = gohma_at(0xD743, V_PRE);
+    step(1000, &ctx);
+    CHECK(coop_world_enemy_kill(&peer, idof(0xD743), now_ms) == 1);
+    for (unsigned t = 0; t < 8000 && death_calls_n < 3; t += 8) step(8, &ctx);
+    CHECK(death_calls_n == 3 && !death_started(g));
+    death_mode = 0;
+    step(1500, &ctx);
+    CHECK(death_calls_n == 4 && death_started(g));
+    step(3000, &ctx);
+    CHECK(death_calls_n == 4);
+    gohma_room(32, 0);                                                           /* a copy whose own death has started already is not asked again */
+    peer_boss(0xD744, 1);
+    step(2500, &ctx);
+    g = gohma_at(0xD744, V_PRE);
+    step(1000, &ctx);
+    boss_death(g, 0x4000);
+    step(300, &ctx);
+    CHECK(!pol_hold(g));                                                         /* (her death has started: nothing is held for her any more) */
+    CHECK(coop_world_enemy_kill(&peer, idof(0xD744), now_ms) == 1);
+    step(3000, &ctx);
+    CHECK(coop_world_room_killed(&W.world, idof(0xD744)) && death_calls_n == 0 && deletes == 0);
+    puts("PASS world game side: her death waits for an event, is asked about once a second for 10 s when the game does not take it, then given up with one line, and she is never deleted; a copy already dying is not asked");
+}
+
+static void gohma_forged_deaths_do_nothing(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);
+    const uint64_t h = 0xD751, g = gohma_at(h, V_PRE);
+    join_settle();
+    boss_verb(g, V_HANG);
+    step(2500, &ctx);
+    CHECK(gohma_view(h, &v) && v.mine && v.ready);                               /* her copy is in the fight, alone in the room: this game owns her */
+    uint8_t b[96];
+    CoopLedgerDeltaMsg d;
+    memset(&d, 0, sizeof d);
+    d.area = area_token(DEKU), d.kind = COOP_LEDGER_KILL, d.n = 1, d.e[0].id = idof(h), d.e[0].value = 1;
+    const size_t n = coop_ledger_delta_pack(b, sizeof b, &d);
+    CHECK(n > 0);
+    event_fn(2, 202, ++event_id, b, n, NULL);                                    /* a kill from a member that is not her owner, with her totals short */
+    step(1000, &ctx);
+    CHECK(W.world.stats.kills_unproven == 1 && !coop_world_room_killed(&W.world, idof(h)) && death_calls_n == 0 && !death_started(g) && W.n.died == 0 && deletes == 0);
+    const uint32_t refused = W.world.stats.refused;
+    event_fn(2, 999, ++event_id, b, n, NULL);                                    /* one from a session that is not the roster's */
+    step(500, &ctx);
+    CHECK(W.world.stats.refused > refused && !coop_world_room_killed(&W.world, idof(h)) && death_calls_n == 0);
+    d.e[0].id = idof(0xD752);                                                    /* a kill of something this game does not list */
+    const size_t other = coop_ledger_delta_pack(b, sizeof b, &d);
+    event_fn(2, 202, ++event_id, b, other, NULL);
+    step(500, &ctx);
+    CHECK(!coop_world_room_killed(&W.world, idof(0xD752)) && death_calls_n == 0);
+    d.e[0].id = idof(h), d.area = area_token("TestField");                       /* one for another area */
+    const size_t elsewhere = coop_ledger_delta_pack(b, sizeof b, &d);
+    event_fn(2, 202, ++event_id, b, elsewhere, NULL);
+    step(500, &ctx);
+    CHECK(!coop_world_room_killed(&W.world, idof(h)) && death_calls_n == 0 && !death_started(g) && W.n.died == 0 && deletes == 0 && W.n.lowered == 0);
+    step(3000, &ctx);
+    CHECK(death_calls_n == 0 && life_of(g) == 21 && gohma_view(h, &v) && !v.killed && v.mine);
+    puts("PASS world game side: a kill from a member that is not her owner with her totals short, from a session the roster does not have, for another placement or another area does nothing to her copy");
+}
+
+static void gohma_dies_when_all_her_life_is_counted(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);                                                           /* the other game's hits reach her whole life: no kill word yet, the totals prove it: her copy dies, and this game tells the kill */
+    peer_boss(0xD761, 1);
+    step(2500, &ctx);
+    uint64_t g = gohma_at(0xD761, V_PRE);
+    step(300, &ctx);
+    boss_verb(g, V_HANG);
+    step(500, &ctx);
+    CHECK(coop_world_enemy_hit(&peer, idof(0xD761), 21, 0, now_ms) == 0);
+    step(600, &ctx);
+    CHECK(death_calls_n == 1 && death_started(g) && W.n.died == 1 && life_of(g) == 21 && deletes == 0 && W.n.e_refused == 0);
+    CHECK(logged("all her life is counted: Death_Request asked (answer 1)"));
+    step(1000, &ctx);
+    CHECK(W.n.kill_calls == 1 && W.n.kills == 1 && W.world.stats.kills_sent == 1 && coop_world_room_killed(&peer, idof(0xD761)));
+    gohma_room(32, 0);                                                           /* this game owns her and lands the last point itself: held at 1, then the walk's death */
+    g = gohma_at(0xD762, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(2500, &ctx);
+    CHECK(gohma_view(0xD762, &v) && v.mine && v.ready && v.pct == 100);
+    for (unsigned n = 1; n <= 20; n++) {
+        CHECK(lift_hit(g, 1) == 21 - n);
+        step(250, &ctx);
+    }
+    CHECK(life_of(g) == 1 && !death_started(g) && death_calls_n == 0 && gohma_view(0xD762, &v) && v.remaining == 100);
+    CHECK(lift_hit(g, 1) == 1 && life_of(g) == 1 && death_calls_n == 0);         /* the last point is held at 1: her death is not her own hit's */
+    step(400, &ctx);
+    CHECK(death_calls_n == 1 && death_started(g) && W.n.died == 1 && W.n.kills == 1 && W.world.stats.kills_sent == 1);
+    CHECK(logged("all her life is counted: Death_Request asked") && logged("coop: world: enemy 000000000000d762: killed here: told to the room"));
+    puts("PASS world game side: when the totals reach her whole life (the other game's hits, or this game's own last point held at 1) her copy's own death is asked once, and this game tells the kill, which the owner accepts");
+}
+
+static void gohma_late_joiner_is_seeded_and_not_made_to_fight_again(void) {
+    CoopWorldEnemyView v, pv;
+    gohma_room(32, 1);
+    peer_boss(0xD771, 1);
+    step(2500, &ctx);
+    CHECK(coop_world_enemy_hit(&peer, idof(0xD771), 6, 400, now_ms) == 1950);    /* the other game's first hit starts her life at 400%: 6 points are 150 of 2100 units */
+    step(300, &ctx);
+    const uint64_t g = gohma_at(0xD771, V_DORMANT);                              /* this game's Link comes later: her copy is asleep, at full life */
+    step(1500, &ctx);
+    CHECK(gohma_view(0xD771, &v) && v.started && v.pct == 400 && v.total == 150 && v.remaining == 1950 && !v.ready && v.gen == 1);
+    CHECK(W.world.stats.seeds_taken == 1 && life_of(g) == 21 && W.n.lowered == 0);   /* (its copy keeps full life until it is in the fight) */
+    boss_verb(g, V_PRE);
+    step(500, &ctx);
+    boss_verb(g, V_HANG);
+    step(300, &ctx);
+    CHECK(gohma_view(0xD771, &v) && v.ready && life_of(g) == 20 && W.n.lowered == 1);   /* ceil(1950 / 100): as hurt as the room's, at once */
+    CHECK(lift_hit(g, 4) == 19);                                                 /* a hit of 4 at 400% counts 100: 1850 left, her cell 19 */
+    step(300, &ctx);
+    CHECK(gohma_view(0xD771, &v) && v.total == 250 && v.remaining == 1850 && v.pct == 400 && v.gen == 1 && W.world.stats.resets_sent == 0);
+    CHECK(coop_world_enemy_view(&peer, idof(0xD771), &pv) && pv.total == 250);
+    gohma_room(32, 0);                                                           /* the other way: this game owns her, hurt; the other game lists her later and is told */
+    const uint64_t a = gohma_at(0xD772, V_PRE);
+    join_settle();
+    gohma_wakes(a);
+    step(2500, &ctx);
+    CHECK(lift_hit(a, 6) == 15);
+    step(500, &ctx);
+    peer_boss(0xD772, 0);
+    step(2000, &ctx);
+    CHECK(coop_world_enemy_view(&peer, idof(0xD772), &pv) && pv.started && pv.total == 600 && pv.pct == 100 && !pv.ready && W.world.stats.seeds_sent == 1);
+    puts("PASS world game side: a game that lists her later is given the totals and her percentage by the owner, keeps her copy's full life until it is in the fight and then lowers it to the room's at once; a late lister of this game's fight is told the same");
+}
+
+static void gohma_late_joiner_after_her_death_sees_her_die(void) {
+    gohma_room(32, 0);
+    peer_boss(0xD781, 1);
+    step(2500, &ctx);
+    CHECK(coop_world_enemy_kill(&peer, idof(0xD781), now_ms) == 1);              /* she died in the other game, before this one's Link came */
+    step(500, &ctx);
+    const uint64_t g = gohma_at(0xD781, V_PRE);                                  /* her copy here is asleep */
+    step(12000, &ctx);                                                           /* (the sets are compared every 5 s) */
+    CHECK(coop_ledger_killed(&W.world.ledger, idof(0xD781)) == 1 && death_calls_n == 1 && death_started(g) && W.n.died == 1 && deletes == 0);
+    CHECK(W.n.kill_calls == 0 && W.world.stats.kills_sent == 0);
+    puts("PASS world game side: a game whose Link comes after her death is told the kill and her copy dies its own way, once");
+}
+
+static void gohma_abandoned_fight_starts_over(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);                                                           /* the other game fought her, then left; this game's copy is asleep at the door */
+    peer_boss(0xD791, 1);
+    step(2500, &ctx);
+    CHECK(coop_world_enemy_hit(&peer, idof(0xD791), 6, 0, now_ms) == 1500);
+    step(300, &ctx);
+    const uint64_t g = gohma_at(0xD791, V_PRE);
+    step(1500, &ctx);
+    CHECK(gohma_view(0xD791, &v) && v.started && v.total == 600 && !v.ready && v.gen == 1 && life_of(g) == 21);
+    member2_accepted = 0, peer_n = 0;
+    step(19000, &ctx);
+    CHECK(gohma_view(0xD791, &v) && v.gen == 1 && v.total == 600 && W.world.stats.resets_sent == 0);
+    step(2500, &ctx);
+    CHECK(gohma_view(0xD791, &v) && v.gen == 2 && !v.started && v.total == 0 && v.remaining == 2100 && !v.killed && W.world.stats.resets_sent == 1);
+    CHECK(life_of(g) == 21 && death_calls_n == 0 && !death_started(g) && deletes == 0);   /* nothing is killed, her copy is as it was */
+    CHECK(logged("her life restarted (generation 2)"));
+    boss_verb(g, V_HANG);                                                        /* she wakes: a hit counts in the new life, from the whole of it */
+    step(300, &ctx);
+    CHECK(gohma_view(0xD791, &v) && v.ready);
+    CHECK(lift_hit(g, 1) == 20);
+    step(300, &ctx);
+    CHECK(gohma_view(0xD791, &v) && v.gen == 2 && v.started && v.total == 100 && v.remaining == 2000);
+    gohma_room(32, 0);                                                           /* a copy that is in the fight does not take a RESET: it is the fight */
+    peer_boss(0xD792, 1);
+    step(2500, &ctx);
+    const uint64_t r = gohma_at(0xD792, V_PRE);
+    step(300, &ctx);
+    boss_verb(r, V_HANG);
+    step(300, &ctx);
+    CHECK(coop_world_enemy_hit(&peer, idof(0xD792), 6, 0, now_ms) == 1500);
+    step(600, &ctx);
+    CHECK(life_of(r) == 15 && gohma_view(0xD792, &v) && v.ready);
+    member2_accepted = 0, peer_n = 0;
+    step(30000, &ctx);
+    CHECK(gohma_view(0xD792, &v) && v.gen == 1 && v.started && v.total == 600 && W.world.stats.resets_sent == 0 && life_of(r) == 15);
+    puts("PASS world game side: a fight that only an asleep copy is left in ends after 20 s without a death and her copy then meets her whole life; a copy that is in the fight never takes a reset");
+}
+
+static void gohma_follows_the_rule_and_the_consent(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);                                                           /* the rule loses the bit: she is let go (the Baba's bit is not hers) */
+    uint64_t g = gohma_at(0xD7A1, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(1000, &ctx);
+    CHECK(gohma_view(0xD7A1, &v) && v.ready && pol_known(g));
+    rule_bits = 2, peer_start(DEKU);
+    step(2500, &ctx);
+    CHECK(!gohma_view(0xD7A1, &v) && !pol_known(g) && lift_hit(g, 1) == 20);
+    rule_bits = 32, peer_start(DEKU);
+    step(2500, &ctx);
+    CHECK(gohma_view(0xD7A1, &v) && v.boss && pol_known(g));
+    W.share = 0;                                                                 /* this game opts out: nothing of her is shared or applied */
+    step(1000, &ctx);
+    CHECK(!gohma_view(0xD7A1, &v) && !pol_known(g));
+    gohma_room(32, 0);                                                           /* the room's offer is not accepted at the moment the walk would carry the kill out: nothing is asked, and it is when the room is back */
+    peer_boss(0xD7A2, 1);
+    step(2500, &ctx);
+    g = gohma_at(0xD7A2, V_PRE);
+    step(1000, &ctx);
+    CHECK(coop_world_enemy_kill(&peer, idof(0xD7A2), now_ms) == 1);
+    W.walk_ms = now_ms;                                                          /* (no walk for the next 100 ms) */
+    step(32, &ctx);                                                              /* the kill is in; the walk has not carried it out yet */
+    member2_accepted = 0;
+    offer_accepted = 0;
+    step(1000, &ctx);
+    CHECK(death_calls_n == 0 && !death_started(g) && deletes == 0);
+    offer_accepted = 1, member2_accepted = 1;
+    step(6000, &ctx);
+    CHECK(death_calls_n == 1 && death_started(g) && deletes == 0);
+    gohma_room(32, 0);                                                           /* a temporary copy: no durable ticket, the world stops and forgets, nothing is asked meanwhile; the real save that comes back is caught up once */
+    peer_boss(0xD7A3, 1);
+    step(2500, &ctx);
+    g = gohma_at(0xD7A3, V_PRE);
+    step(1000, &ctx);
+    CHECK(coop_world_enemy_kill(&peer, idof(0xD7A3), now_ms) == 1);
+    W.walk_ms = now_ms;
+    step(32, &ctx);
+    temporary = 1;
+    step(3000, &ctx);
+    CHECK(death_calls_n == 0 && !death_started(g) && deletes == 0);
+    temporary = 0;
+    step(6000, &ctx);
+    CHECK(death_calls_n == 1 && death_started(g) && deletes == 0);
+    puts("PASS world game side: a room that drops bit 32, an opt-out, a temporary copy and an offer that is not accepted share nothing of her and ask no death");
+}
+
+/* K7 of reports/SquadalaDiff.md ("gone is not dead": Game Over, an area change, a quit or a host that loads are guesses, and only a reading of her own death counts): a copy that leaves, a world that stops
+   or forgets, an area change, or a cell that reads 0 with no death requested is no kill; her death word saying a death was requested is. */
+static void gohma_gone_is_not_dead(void) {
+    CoopWorldEnemyView v;
+    for (int how = 0; how < 4; how++) {
+        gohma_room(32, 0);
+        const uint64_t h = 0xD801 + (uint64_t)how, g = gohma_at(h, V_PRE);
+        join_settle();
+        gohma_wakes(g);
+        step(2500, &ctx);
+        CHECK(lift_hit(g, 6) == 15);                                             /* hurt: 600 of her 2100 units, alone in the room, so this game owns her */
+        step(300, &ctx);
+        CHECK(gohma_view(h, &v) && v.mine && v.total == 600);
+        if (how == 0) tree_remove(g);                                            /* Game Over: she leaves the registry */
+        else if (how == 1) closed_for(65000);                                    /* a long pause: the world forgets */
+        else if (how == 2) snprintf(map_name, sizeof map_name, "TestField");     /* an area change */
+        else hos_oot_coop_world_end();                                           /* a quit: no save is loaded */
+        step(5000, &ctx);
+        if (how == 1) reopened();
+        else if (how == 3) playing = 1, hos_oot_coop_world_tick(1);
+        step(3000, &ctx);
+        CHECK(W.n.kill_calls == 0 && W.n.kills == 0 && W.world.stats.kills_sent == 0 && coop_ledger_killed(&W.world.ledger, idof(h)) == 0 && death_calls_n == 0 && deletes == 0);
+        CHECK(!coop_world_room_killed(&peer, idof(h)) && !coop_ledger_killed(&peer.ledger, idof(h)));
+        if (W.n.kills || death_calls_n) fprintf(stderr, "   (case %d)\n", how);
+    }
+    gohma_room(32, 0);                                                           /* a cell that reads 0 is no death; her death word saying one was requested is, and the owner tells it once */
+    const uint64_t g = gohma_at(0xD811, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(2500, &ctx);
+    fake_find(g)->deaf = 1;                                                      /* (the game does not start a death for it: a cell that reads 0, nothing more) */
+    set_life(g, 0);
+    step(3000, &ctx);
+    CHECK(W.n.kill_calls == 0 && W.world.stats.kills_sent == 0 && death_calls_n == 0);
+    set_life(g, 21);
+    boss_death(g, 0x4000);
+    step(500, &ctx);
+    CHECK(W.n.kill_calls == 1 && W.n.kills == 1 && W.world.stats.kills_sent == 1 && coop_ledger_killed(&W.world.ledger, idof(0xD811)) == 1 && death_calls_n == 0);
+    puts("PASS world game side: a copy that leaves, a world that stops, forgets or changes area, and a cell that reads 0 are no kill; her death word saying a death was requested is, told once by her owner");
+}
+
+/* a kill from a game whose copy is not in the fight (it lists her unready), or whose owner is elsewhere, is not believed by the game that is */
+static void gohma_a_kill_from_a_copy_that_is_not_in_the_fight_is_not_believed(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);
+    const uint64_t h = 0xD821, g = gohma_at(h, V_PRE);
+    peer_boss(h, 0);                                                             /* the other game lists her too, asleep */
+    join_settle();
+    boss_verb(g, V_HANG);
+    step(2500, &ctx);
+    CHECK(gohma_view(h, &v) && v.mine && v.ready && v.listers == 2);             /* only this game's copy is in the fight: it owns her */
+    uint8_t b[96];
+    CoopLedgerDeltaMsg d;
+    memset(&d, 0, sizeof d);
+    d.area = area_token(DEKU), d.kind = COOP_LEDGER_KILL, d.n = 1, d.e[0].id = idof(h), d.e[0].value = 1;
+    const size_t n = coop_ledger_delta_pack(b, sizeof b, &d);
+    event_fn(2, 202, ++event_id, b, n, NULL);
+    step(1500, &ctx);
+    CHECK(W.world.stats.kills_unproven == 1 && !coop_world_room_killed(&W.world, idof(h)) && death_calls_n == 0 && !death_started(g) && gohma_view(h, &v) && !v.killed && v.mine);
+    puts("PASS world game side: a kill from a game that lists her asleep is not believed by the game whose copy is in the fight: nothing is asked of her copy");
+}
+
+/* K8 ("a copy held at 1 when the owner's session ends"): the owner leaves with her at 1 unit of life; this game's copy is held at 1 too, becomes the owner and finishes her with the totals; and a room that stops
+   sharing her lets her copy go (nothing is held, nothing is written, her cell is never raised) and holds it again when it comes back */
+static void gohma_owner_leaves_and_the_fight_goes_on(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 0);
+    peer_boss(0xD831, 1);
+    step(2500, &ctx);
+    const uint64_t g = gohma_at(0xD831, V_PRE);
+    step(300, &ctx);
+    boss_verb(g, V_HANG);
+    step(300, &ctx);
+    CHECK(coop_world_enemy_hit(&peer, idof(0xD831), 20, 0, now_ms) == 100);      /* 2000 of 2100 units: her cell here is 1 */
+    step(600, &ctx);
+    CHECK(life_of(g) == 1 && gohma_view(0xD831, &v) && v.owner == 2 && v.ready);
+    member2_accepted = 0, peer_n = 0;                                            /* the owner's session ends */
+    step(7000, &ctx);
+    CHECK(gohma_view(0xD831, &v) && v.mine && v.ready && v.total == 2000 && v.remaining == 100 && !v.killed && death_calls_n == 0 && !death_started(g));
+    CHECK(lift_hit(g, 1) == 1 && life_of(g) == 1);                               /* held at 1: her death is not her own hit's, and nobody holds it for her but this game */
+    step(500, &ctx);
+    CHECK(death_calls_n == 1 && death_started(g) && W.n.kills == 1 && W.world.stats.kills_sent == 1);
+    gohma_room(32, 0);                                                           /* the rule loses her bit mid-fight, and gets it back */
+    const uint64_t a = gohma_at(0xD832, V_PRE);
+    join_settle();
+    gohma_wakes(a);
+    step(2500, &ctx);
+    CHECK(lift_hit(a, 6) == 15);
+    step(300, &ctx);
+    rule_bits = 2, peer_start(DEKU);
+    step(2500, &ctx);
+    CHECK(!gohma_view(0xD832, &v) && !pol_known(a) && life_of(a) == 15 && death_calls_n == 0 && W.n.kill_calls == 0 && W.world.stats.kills_sent == 0);
+    CHECK(lift_hit(a, 3) == 12);                                                 /* nothing is shared: the game's own number, held by no one, counted by no one */
+    rule_bits = 32, peer_start(DEKU);
+    step(2500, &ctx);
+    CHECK(gohma_view(0xD832, &v) && v.boss && v.ready && pol_hold(a) && v.total == 600 && v.remaining == 1500 && life_of(a) == 12 && W.n.lowered == 0);   /* her totals come back with the bit; her cell, below them, is never raised */
+    set_life(a, 1);
+    CHECK(lift_hit(a, 1) == 1 && life_of(a) == 1);                               /* held at 1 again */
+    step(500, &ctx);
+    CHECK(!death_started(a) && death_calls_n == 0 && gohma_view(0xD832, &v) && v.total == 700);
+    puts("PASS world game side: when her owner's session ends this game's copy, held at 1, becomes the owner and finishes her with the totals; a room that stops sharing her lets her copy go untouched and holds it again, never raising her cell");
+}
+
+/* K9 ("both walk through the boss door at once"): two copies asleep, then both in the fight in the same frame: one owner (the lowest member), the same for both games, and her percentage is the count when her life
+   starts, whoever leaves after */
+static void gohma_both_wake_in_the_same_frame(void) {
+    CoopWorldEnemyView v, pv;
+    gohma_room(32, 1);
+    const uint64_t h = 0xD841, g = gohma_at(h, V_PRE);
+    peer_boss(h, 0);
+    step(2500, &ctx);
+    CHECK(gohma_view(h, &v) && !v.ready && v.owner == 0 && v.listers == 2 && v.pct == 200);
+    peer_ready[0] = 1;
+    boss_verb(g, V_HANG);                                                        /* both are in the fight in the same frame */
+    step(3000, &ctx);
+    CHECK(gohma_view(h, &v) && v.ready && coop_world_enemy_view(&peer, idof(h), &pv) && pv.ready);
+    CHECK((v.owner == 1 || v.owner == 2) && v.owner == pv.owner && v.mine == (v.owner == 1) && pv.mine == (pv.owner == 2));   /* one owner, the same in both games (which one is the engine's: its fixtures pin the lowest member of a same-epoch claim) */
+    CHECK(lift_hit(g, 1) == 21);                                                 /* a hit of 1 counts 50 units at 200%: her life has started with the count of two */
+    step(300, &ctx);
+    member2_accepted = 0, peer_n = 0;                                            /* the other leaves: her percentage is the life's, not the count's now */
+    step(8000, &ctx);
+    CHECK(gohma_view(h, &v) && v.mine && v.started && v.pct == 200 && v.listers == 1 && v.total == 50);
+    CHECK(lift_hit(g, 1) == 20);                                                 /* the second hit: 50 more units, 2000 left, her cell 20 */
+    step(300, &ctx);
+    CHECK(gohma_view(h, &v) && v.pct == 200 && v.total == 100 && v.remaining == 2000 && life_of(g) == 20);
+    puts("PASS world game side: two copies that wake in the same frame have one owner, the same in both games, and her percentage stays what the count was when her life started");
+}
+
+/* The writer's boss mode and the policy's table, called as the lift and the walk call them: what the room asks of her copy and of nothing else */
+static void gohma_writer_and_policy_white_box(void) {
+    gohma_room(32, 0);
+    const uint64_t h = 0xD851, g = gohma_at(h, V_PRE), pot = pot_at(0xD852, 3);
+    join_settle();
+    gohma_wakes(g);
+    step(500, &ctx);
+    FakeActor *f = fake_find(g);
+    const uint32_t number = f->number;
+    WorldWrite d = {g, h, number, WRITE_DEATH, 0};
+    CHECK(world_write(&ctx, &d) == 1 && death_calls_n == 1 && death_call[0].death == f->death && death_call[0].reason == 10 && death_call[0].arg == 0 && death_call[0].force == 0 && W.death_answer == 1);
+    CHECK(life_of(g) == 21 && deletes == 0);                                     /* (no write of her life, no delete) */
+    boss_death(g, 0x0);                                                          /* the fake game's answer started a death: put her back to ask again */
+    f->dying_at = 0;
+    d.number = number + 1;
+    CHECK(!world_write(&ctx, &d) && death_calls_n == 1);                         /* another actor's number */
+    d.number = number, d.hash = 0xD8FF;
+    CHECK(!world_write(&ctx, &d) && death_calls_n == 1);                         /* another placement */
+    d.hash = h, d.actor = 0;
+    CHECK(!world_write(&ctx, &d) && death_calls_n == 1);
+    d.actor = pot, d.hash = 0xD852, d.number = fake_find(pot)->number;           /* a pot is no boss */
+    CHECK(!world_write(&ctx, &d) && death_calls_n == 1);
+    d = (WorldWrite){g, h, number, WRITE_DELETE, 0};                             /* she is never deleted */
+    CHECK(!world_write(&ctx, &d) && deletes == 0 && death_calls_n == 1);
+    d.mode = WRITE_DIE;                                                          /* her cell is never written 0 */
+    CHECK(!world_write(&ctx, &d) && life_of(g) == 21);
+    d.mode = WRITE_LIFE;
+    CHECK(!world_write(&ctx, &d) && life_of(g) == 21);
+    d.mode = WRITE_LOWER, d.value = 15;                                          /* lowered, never up, never to 0 */
+    CHECK(world_write(&ctx, &d) == 1 && life_of(g) == 15);
+    d.value = 20;
+    CHECK(!world_write(&ctx, &d) && life_of(g) == 15);
+    d.value = 0;
+    CHECK(!world_write(&ctx, &d) && life_of(g) == 15);
+    d.mode = WRITE_DEATH;
+    boss_death(g, 0x4000);                                                       /* a death already requested: not asked again */
+    CHECK(!world_write(&ctx, &d) && death_calls_n == 1);
+    boss_death(g, 0x0);
+    missing_fn = FN_DEATH;                                                       /* the routine is not in the image: the writer does not call a thing */
+    CHECK(!world_write(&ctx, &d) && death_calls_n == 1);
+    missing_fn = -1;
+    const uint64_t baba = baba_at(0xD853, 2, 2, 5);                              /* a Baba never takes a Death_Request: its death is its cell's */
+    d = (WorldWrite){baba, 0xD853, fake_find(baba)->number, WRITE_DEATH, 0};
+    CHECK(!world_write(&ctx, &d) && death_calls_n == 1);
+    /* the policy's table: a ready boss answers a loss with her cell as the room has it, and only then */
+    ring_drop();
+    pol_publish(g, 1, POL_BOSS_READY, 1500, 200);
+    const OotCoopLifePolicy *p = bound_policy;
+    OotCoopLifeChange ch = {1, f->life, g, f->cell, 21, 20, 20, -1, 0};
+    CHECK(p->before(&ch, p->user) == 20);                                        /* the room has 15, the game took 1: never more of a loss than the game wanted */
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 15, 14, 14, -1, 0};
+    CHECK(p->before(&ch, p->user) == 15);                                        /* a hit of 1 is 50 units at 200%: 1450 left, ceil 15: nothing lost */
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 15, 13, 13, -2, 0};
+    CHECK(p->before(&ch, p->user) == 14);                                        /* 100 units: 1400 left */
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 1, 0, 0, -1, 0};
+    CHECK(p->before(&ch, p->user) == 1);                                         /* a lethal hit at 1 is held at 1 */
+    pol_publish(g, 1, POL_BOSS_READY, 250, 200);
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 3, (uint32_t)-2, 0, -5, 0};
+    CHECK(p->before(&ch, p->user) == 1);                                         /* an overkill: 250 units are all that is left, her cell is 1, never 0 */
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 3, 2, 2, -1, 0};
+    CHECK(p->before(&ch, p->user) == 2);                                         /* a hit of 1 counts 50 of 250 units: 200 left, ceil 2 */
+    pol_publish(g, 1, POL_BOSS_READY, 2100, 800);
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 21, 18, 18, -3, 0};
+    CHECK(p->before(&ch, p->user) == 21);                                        /* 3 points at 800% are 37 units (floor): 2063 left, ceil 21 */
+    pol_publish(g, 1, POL_BOSS_READY, 1500, 200);
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 21, 22, 22, 1, 0};
+    CHECK(p->before(&ch, p->user) == 22);                                        /* a heal is left alone */
+    ch.requested = 21, ch.after = 21, ch.delta = 0;
+    CHECK(p->before(&ch, p->user) == 21);
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 0, 0, 0, 0, 0};
+    CHECK(p->before(&ch, p->user) == 0);                                         /* a life that is over is not held up */
+    pol_publish(g, 0, POL_BOSS_READY, 1500, 200);                                /* not held (her death has started): as requested */
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 21, 20, 20, -1, 0};
+    CHECK(p->before(&ch, p->user) == 20);
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 3, 0, 0, -3, 0};
+    CHECK(p->before(&ch, p->user) == 0);
+    pol_publish(g, 1, POL_BOSS_ASLEEP, 1500, 200);                               /* a copy that is not in the fight: held at 1, otherwise the game's own number, nothing queued */
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 21, 20, 20, -1, 0};
+    CHECK(p->before(&ch, p->user) == 20);
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 3, 0, 0, -3, 0};
+    CHECK(p->before(&ch, p->user) == 1);
+    const uint32_t losses = LP.losses;
+    p->committed(&ch, p->user);
+    CHECK(LP.losses == losses);
+    pol_publish(g, 1, POL_BOSS_READY, 1500, 200);                                /* a loss on a copy that is in the fight is queued with the percentage the policy used */
+    ch = (OotCoopLifeChange){1, f->life, g, f->cell, 21, 20, 20, -1, 0};
+    p->committed(&ch, p->user);
+    HitSlot hit;
+    CHECK(LP.losses == losses + 1 && ring_take(&hit) && hit.actor == g && hit.points == 1 && hit.pct == 200 && !ring_take(&hit));
+    pol_set(g, 1);                                                               /* a Baba's slot: the percentage is the layer's own (0 in the queue) */
+    p->committed(&ch, p->user);
+    CHECK(ring_take(&hit) && hit.pct == 0);
+    CHECK(LP.scaled >= 6);
+    /* what the room says of a copy, carried out: a room that killed her does not lower her cell, a copy that is not in the fight is not lowered, all her life counted is asked and not lowered to 0 */
+    gohma_room(32, 0);
+    const uint64_t g2 = gohma_at(0xD861, V_PRE);
+    join_settle();
+    gohma_wakes(g2);
+    step(500, &ctx);
+    Enemy *e2 = enemy_of(0xD861);
+    CoopWorldEnemyView cv;
+    memset(&cv, 0, sizeof cv);
+    cv.ready = 1, cv.remaining = 1500, cv.gen = e2->gen, cv.pct = 100, cv.base = 2100, cv.boss = 1;
+    unsigned done = 0;
+    carry_boss(&ctx, e2, 1, &cv, 1, &done, now_ms);
+    CHECK(W.n.lowered == 0 && life_of(g2) == 21 && death_calls_n == 1);
+    gohma_room(32, 0);
+    const uint64_t g3 = gohma_at(0xD862, V_PRE);
+    join_settle();
+    gohma_wakes(g3);
+    step(500, &ctx);
+    e2 = enemy_of(0xD862);
+    cv.gen = e2->gen, done = 0;
+    cv.ready = 0;
+    carry_boss(&ctx, e2, 1, &cv, 0, &done, now_ms);
+    CHECK(W.n.lowered == 0 && life_of(g3) == 21 && death_calls_n == 0);
+    cv.ready = 1;
+    carry_boss(&ctx, e2, 1, &cv, 0, &done, now_ms);
+    CHECK(W.n.lowered == 1 && life_of(g3) == 15 && death_calls_n == 0);
+    cv.remaining = 0;
+    carry_boss(&ctx, e2, 1, &cv, 0, &done, now_ms);
+    CHECK(W.n.lowered == 1 && life_of(g3) == 15 && death_calls_n == 1 && W.n.e_refused == 0);   /* (all her life is counted: her death, no write of her cell) */
+    /* a hit counted with the percentage the policy used, not the one the room would give now */
+    gohma_room(32, 0);
+    const uint64_t g4 = gohma_at(0xD863, V_PRE);
+    join_settle();
+    gohma_wakes(g4);
+    step(500, &ctx);
+    ring_drop();
+    ring_put_pct(g4, 3, 400);
+    drain_hits(now_ms);
+    CHECK(gohma_view(0xD863, &cv) && cv.pct == 400 && cv.total == 75 && cv.started);
+    puts("PASS world game side: the writer's boss mode asks Death_Request on her Death component only (never a delete, never a write of her cell to 0, never a pot, a Baba, a dying or a stale copy, nothing without the routine); the policy answers a loss on her copy with the room's cell, never more than the game wanted or above what she has, and queues only what is counted");
+}
+
+/* The damage the local Link takes (rule 52): +20% for each member of the fight beyond the first, published by the walk, applied at the damage hook with a carry; off unless the rule is on and the world runs */
+static unsigned damage_taken(unsigned hits, uint32_t each) {
+    unsigned total = 0;
+    for (unsigned i = 0; i < hits; i++) total += hos_oot_coop_world_damage(each);
+    return total;
+}
+static void damage_is_scaled_by_the_members_of_the_fight(void) {
+    fresh();                                                                     /* two players in the area, a Baba shared: 120% when the rule is signed, nothing when it is not */
+    enemies_on(1);
+    new_link();
+    peer_lists(0xDA01, 2);
+    baba_at(0xDA01, 2, 2, 3);
+    join_settle();
+    CHECK(coop_world_players(&W.world) == 2 && hos_oot_coop_world_damage(5) == 5 && hos_oot_coop_world_damage(1) == 1);   /* (the rule is absent) */
+    damage_rule = 0;
+    step(400, &ctx);
+    CHECK(hos_oot_coop_world_damage(5) == 5);
+    damage_rule = 2;                                                             /* no value but 1 is on */
+    step(400, &ctx);
+    CHECK(hos_oot_coop_world_damage(5) == 5);
+    damage_rule = 1;
+    step(400, &ctx);
+    CHECK(DM.pct == 120);
+    CHECK(hos_oot_coop_world_damage(1) == 1 && hos_oot_coop_world_damage(1) == 1 && hos_oot_coop_world_damage(1) == 1 && hos_oot_coop_world_damage(1) == 1 && hos_oot_coop_world_damage(1) == 2);
+    CHECK(damage_taken(20, 1) == 24 && hos_oot_coop_world_damage(10) == 12 && hos_oot_coop_world_damage(0) == 0);   /* every five 1-point hits cost six, and the carry is back to 0 */
+    for (unsigned i = 0; i < 4; i++) hos_oot_coop_world_damage(1);               /* the carry is 80: a rule that goes off ends it ... */
+    damage_rule = 0;
+    step(400, &ctx);
+    CHECK(DM.pct == 100 && DM.carry == 0 && hos_oot_coop_world_damage(3) == 3);
+    damage_rule = 1;
+    step(400, &ctx);
+    CHECK(hos_oot_coop_world_damage(1) == 1);                                    /* ... and the next fight starts at 0 (a stale 80 would have made it 2) */
+    for (unsigned i = 0; i < 3; i++) hos_oot_coop_world_damage(1);
+    closed_for(2000);                                                            /* a closed gate: the game is not played, the damage is the game's own and the carry is over */
+    CHECK(DM.pct == 100 && DM.carry == 0 && hos_oot_coop_world_damage(7) == 7);
+    reopened();
+    step(600, &ctx);
+    CHECK(DM.pct == 120 && hos_oot_coop_world_damage(1) == 1);
+    rule_bits = 1, peer_start("TestField");                                      /* the world no longer shares enemies: nothing is scaled, though the rule is signed */
+    step(600, &ctx);
+    CHECK(DM.pct == 100 && hos_oot_coop_world_damage(9) == 9);
+    rule_bits = 3, peer_start("TestField");
+    step(3000, &ctx);
+    CHECK(DM.pct == 120);
+    hos_oot_coop_world_end();                                                    /* a hard stop */
+    CHECK(DM.pct == 100 && hos_oot_coop_world_damage(9) == 9);
+    playing = 1, hos_oot_coop_world_tick(1);
+    member2_accepted = 0;                                                        /* alone in the area again: the same damage */
+    step(3000, &ctx);
+    CHECK(coop_world_players(&W.world) == 1 && DM.pct == 100 && hos_oot_coop_world_damage(4) == 4);
+    puts("PASS world game side: with rule 52 signed and the world running, the damage the local Link takes is +20% for each player in the area beyond the first, with a carry that makes five 1-point hits cost six; nothing without the rule (absent, 0, another value), a room that does not run enemies, a closed gate, a hard stop or alone");
+}
+
+static void damage_in_a_boss_fight_counts_her_lifes_members(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 1);                                                           /* her life was fixed for four members: the damage counts four (160%), not the two in the area (120%) */
+    damage_rule = 1;
+    peer_boss(0xDA11, 1);
+    step(2500, &ctx);
+    const uint64_t g = gohma_at(0xDA11, V_PRE);
+    step(300, &ctx);
+    CHECK(coop_world_enemy_hit(&peer, idof(0xDA11), 6, 400, now_ms) == 1950);
+    step(600, &ctx);
+    CHECK(gohma_view(0xDA11, &v) && v.started && v.pct == 400 && !v.ready && DM.pct == 120);   /* (her copy is asleep: the players in the area count) */
+    gohma_wakes(g);
+    step(300, &ctx);
+    CHECK(gohma_view(0xDA11, &v) && v.ready && DM.pct == 160);
+    CHECK(damage_taken(5, 1) == 8);
+    gohma_room(32, 1);                                                           /* eight members: 100 + 140 = 240%, a boss's cap (an ordinary enemy's would stop at 200%) */
+    damage_rule = 1;
+    peer_boss(0xDA12, 1);
+    step(2500, &ctx);
+    const uint64_t h = gohma_at(0xDA12, V_PRE);
+    step(300, &ctx);
+    CHECK(coop_world_enemy_hit(&peer, idof(0xDA12), 6, 800, now_ms) == 2100 - 75);
+    gohma_wakes(h);
+    step(600, &ctx);
+    CHECK(gohma_view(0xDA12, &v) && v.pct == 800 && v.ready && DM.pct == 240 && damage_taken(5, 1) == 12);
+    gohma_room(32, 1);                                                           /* a bosses-only room with the rule signed and her life not started: the players in the area, two */
+    damage_rule = 1;
+    const uint64_t k = gohma_at(0xDA13, V_PRE);
+    join_settle();
+    gohma_wakes(k);
+    step(600, &ctx);
+    CHECK(gohma_view(0xDA13, &v) && v.ready && !v.started && coop_world_players(&W.world) == 2 && DM.pct == 120);   /* (the two players in the area) */
+    puts("PASS world game side: in a boss fight the damage counts the members her life was fixed for (400% is four: 160%, 800% is eight: the boss's 240%), not the players in the area; a copy that is asleep or a life that has not started counts the players");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
     the_sys = galloc(0x1000);
     st(0x84eb0d90ull, the_sys, 8);
+    {   /* the event manager: a holder that points at the manager object, no event playing */
+        const uint64_t holder = galloc(16);
+        ev_events = galloc(0x80);
+        st(0x84c9e090ull, holder, 8), st(holder, ev_events, 8);
+    }
     memset(&view, 0, sizeof view);
     view.state = COOP_JOINED, view.self = 1, view.session = 101, view.n = 2;
     view.member[0].id = 1, view.member[0].session = 101, view.member[0].compat = COOP_COMPAT_SAME;
@@ -3245,6 +4239,27 @@ int main(int argc, char **argv) {
     the_busy_bound_is_three_seconds();
     no_answer_leaves_everything_as_it_was();
     a_real_missing_ticket_still_waits_and_drops_only_the_engines();
+    gohma_is_listed_by_bit_32_in_her_map();
+    gohma_ready_follows_her_brain();
+    gohma_ready_is_latched_for_the_visit();
+    gohma_hits_are_scaled_by_her_percentage();
+    gohma_unready_hits_are_not_counted();
+    gohma_follows_the_totals_of_the_room_once_ready();
+    gohma_dies_by_her_own_death_flow_when_the_room_kills_her();
+    gohma_death_waits_for_an_event_and_is_retried_but_never_deleted();
+    gohma_forged_deaths_do_nothing();
+    gohma_dies_when_all_her_life_is_counted();
+    gohma_late_joiner_is_seeded_and_not_made_to_fight_again();
+    gohma_late_joiner_after_her_death_sees_her_die();
+    gohma_abandoned_fight_starts_over();
+    gohma_follows_the_rule_and_the_consent();
+    gohma_gone_is_not_dead();
+    gohma_a_kill_from_a_copy_that_is_not_in_the_fight_is_not_believed();
+    gohma_owner_leaves_and_the_fight_goes_on();
+    gohma_both_wake_in_the_same_frame();
+    gohma_writer_and_policy_white_box();
+    damage_is_scaled_by_the_members_of_the_fight();
+    damage_in_a_boss_fight_counts_her_lifes_members();
     a_closed_gate_ends_the_busy_count();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);

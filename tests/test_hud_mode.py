@@ -32,6 +32,12 @@ def main():
     row = re.search(r'\{TAB_GRAPHICS, "HUD mode".*?\},', menu, re.S).group(0)
     assert re.search(r", nullptr, true, true\},$", row), "HUD mode must use the existing restart tracking"
     assert "next start" in row
+    # (HOS_HUD_MODE, one run's mode, is read before restart_init: it is then the value this start applies; the start's
+    # value is logged after it)
+    init = menu[menu.index("// (the environment over the saved rows"):]
+    assert init.index('getenv("HOS_HUD_MODE")') < init.index("restart_init();") < init.index(
+        'logf("vk: HUD mode %s from this start", tx_hud_mode(menu_hud_mode()));'), \
+        "HOS_HUD_MODE must be read before restart_init and the start's HUD mode logged after it"
     restart = menu[menu.index("namespace mr = menu_restart;"):menu.index("void restart_values(int* now)")]
     accessor = menu[menu.index("int menu_hud_mode() {"):].split("\n}", 1)[0] + "\n}\n"
     restart += accessor

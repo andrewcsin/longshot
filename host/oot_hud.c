@@ -2,6 +2,7 @@
 #include "hos.h"
 #include "../gpu/vk/vk_api.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 
 int rx_option(int id, int otherwise);
@@ -56,6 +57,8 @@ void hos_oot_hud_screen(Ctx *c, A64Fn update) {
         update(c);   /* an unknown projection is not a gameplay HUD */
         return;
     }
+    static atomic_int said;   /* (the readback that Hidden reached a gameplay canvas: once a run) */
+    if (!atomic_exchange(&said, 1)) hos_log("hud: Hidden: the gameplay HUD's map hidden (the first time this run)");
     for (unsigned i = 0; i < 4; i++) recomp_store32(c, canvas + 4 * indices[i], 0);
     update(c);
     for (unsigned i = 0; i < 4; i++) recomp_store32(c, canvas + 4 * indices[i], saved[i]);

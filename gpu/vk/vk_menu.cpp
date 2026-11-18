@@ -5536,12 +5536,23 @@ void menu_init() {
     if (const char* e = getenv("RX_VK_PRESENT_QUEUE"); e && *e) env_override(&opts.present_queue, !env_value_off(e));
     if (const char* e = getenv("RX_VK_NO_INTEL_SERIAL")) env_override(&opts.intel_compiles, env_value_off(e) ? 2 : 1);
     if (const char* e = getenv("RX_VK_COMPUTE_QUICK_FIRST")) env_override(&opts.intel_quick, !env_value_off(e));
+    // (one run's HUD mode, as a test plan sets it before the start on one side only: read before restart_init, so it is the
+    // value this start applies)
+    if (const char* e = getenv("HOS_HUD_MODE")) {
+        if ((e[0] == '0' || e[0] == '1') && !e[1]) {
+            env_override(&opts.hud_mode, e[0] - '0');
+            logf("vk: HUD mode %s for this run (HOS_HUD_MODE=%s), over the options file", tx_hud_mode(e[0] - '0'), e);
+        } else {
+            logf("vk: HOS_HUD_MODE=%s is not 0 (Hidden) or 1 (Normal): ignored", e);
+        }
+    }
     if (const char* e = getenv("HOS_OUTPUT_RES")) {
         player_custom_output = custom_output;   // (parse_output replaces the player's own size with the environment's)
         env_override(&opts.output_res, parse_output(e));
     }
     outputs_sync();   // (the Aspect ratio follows the size read)
     restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
+    logf("vk: HUD mode %s from this start", tx_hud_mode(menu_hud_mode()));   // (the restart-only row's value this run applies)
 }
 
 /// (longshot) The Quality preset "Auto (this PC)", once the card is chosen (vk_main.cpp pick_device): the profile auto_settings.h

@@ -1,4 +1,6 @@
-"""The shared map canvas: hide only its minimap draw, preserve its update and restore every projection bit."""
+"""The shared map canvas: hide only its minimap draw, preserve its update and restore every projection bit.
+
+Hidden says once a run, in the log, that it reached a gameplay canvas: the line a test plan checks for Hidden engaged."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -26,6 +28,8 @@ def main():
     host = "".join(line for line in host.splitlines(keepends=True) if not line.startswith("#include"))
     source = r'''
 #include <assert.h>
+#include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -47,6 +51,12 @@ static void put64(uint64_t a,uint64_t v) { memcpy(ptr(a,8),&v,8); }
 static void put32(uint64_t a,uint32_t v) { memcpy(ptr(a,4),&v,4); }
 static void putf(uint64_t a,float f) { memcpy(ptr(a,4),&f,4); }
 int rx_option(int id,int otherwise) { assert(id==HOS_OPT_HUD_MODE && otherwise==1); return mode; }
+static int engaged_lines, other_lines;
+void hos_log(const char *fmt, ...) {
+    char line[256]; va_list a; va_start(a, fmt); vsnprintf(line, sizeof line, fmt, a); va_end(a);
+    if (!strcmp(line, "hud: Hidden: the gameplay HUD's map hidden (the first time this run)")) engaged_lines++;
+    else other_lines++;
+}
 HOST
 static const unsigned coefficients[] = {0,5,16,21};
 static void render(Ctx *c) {
@@ -87,7 +97,9 @@ int main(void) {
     for(int shape=0;shape<2;shape++) {
         float scale=shape ? (2448.0f/1848)/(16.0f/9) : 1;
         setup(1490,scale); mode=1; run(0); assert(!reads);
+        assert(engaged_lines==(shape ? 1 : 0)); // (Normal says nothing)
         mode=0; run(1);
+        assert(engaged_lines==1); // (Hidden on a gameplay canvas: said once, however often it hides it)
         putf(0x7000+0xb0+0x4c,0); run(0); // full map, including its vertical slide
         putf(0x7000+0xb0+0x4c,1490); run(1); // back to gameplay, same canvas
         putf(0x7000+0xb0+0x4c,NAN); run(0);
@@ -97,7 +109,9 @@ int main(void) {
         setup(1490,scale); strcpy(ptr(0x5200,13),"Unknown"); run(0);
         setup(1490,scale); putf(canvas+84,0.1f); run(0); // unknown projection stays visible
     }
-    puts("PASS: minimap/full-map transitions, scoped projection restoration, unknown layouts and zero Normal reads");
+    assert(engaged_lines==1 && !other_lines);
+    puts("PASS: minimap/full-map transitions, scoped projection restoration, unknown layouts, zero Normal reads, and "
+         "Hidden's one log line");
 }
 '''.replace("HOST", host).replace("PATCHED", patched.replace('#include "a64.h"\n', ""))
     with tempfile.TemporaryDirectory(prefix="longshot-hud-map-") as temp:

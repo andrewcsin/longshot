@@ -445,7 +445,8 @@ changes visibility only, not HUD position or size. In `longshot_options.ini`:
 hud_mode=1
 ```
 
-`1` is Normal (the default); `0` is Hidden. The menu saves the choice with the other options.
+`1` is Normal (the default); `0` is Hidden. The menu saves the choice with the other options. `HOS_HUD_MODE=0` (or
+`1`) starts one run Hidden (or Normal) and leaves the saved choice as it is.
 
 The Graphics tab groups its rows under section titles: Resolution and upscaling, Frame generation and latency, Screen,
 HDR, Detail, and GPU and memory (last: the rows to change when something is wrong). The table lists them in that order.
@@ -1269,7 +1270,8 @@ in a file named by `HOS_ENV_FILE`.
 A switch set in the environment the game is started with (a shell's `HOS_FULLSCREEN=0 ./longshot`, a launcher's own)
 goes over the same name in the file, and the log says so; within the file, a later line replaces an earlier one. A
 switch that stands in for a menu row (`RX_VK_PACE`, `RX_VK_UPSCALE`, `RX_VK_FRAMEGEN_MULT`, `HOS_REALTIME_STEP`,
-`HOS_DYNRES`, `HOS_OUTPUT_RES`) applies to that run only: `longshot_options.ini` keeps the value chosen in the menu.
+`HOS_DYNRES`, `HOS_OUTPUT_RES`, `HOS_HUD_MODE`) applies to that run only: `longshot_options.ini` keeps the value
+chosen in the menu.
 
 To enable the debug tools, turn **Debug tools** on in the menu's Debug tab (or add `HOS_OOT_CHEATS=1` to
 `longshot_env.txt` in the game folder). The tools then show below it on the same tab. **Damage taken** is in the

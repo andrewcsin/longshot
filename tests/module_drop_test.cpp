@@ -128,6 +128,56 @@ void test_switches() {
     CHECK(decide(64 * GB, 1, nullptr, "1", false, false).drop);   // (and neither of them: as the switch says)
 }
 
+void test_windows_opt_in() {
+    // (Windows: nothing is let go unless RX_VK_DROP_MODULES says so, until the release is measured there, issue 1474 and review 1736;
+    // Linux's default is as it was)
+    for (const uint64_t ram : {8 * GB, 16106 * MB, 20 * GB, 32 * GB, 65117 * MB}) {
+        for (const uint64_t shortfall : {uint64_t{0}, 2281 * MB}) {
+            Inputs in = inputs(ram, shortfall);
+            in.windows = true;
+            const Decision d = module_drop::decide(in);
+            CHECK(!d.drop && d.why == Why::kWindowsOptIn);
+            in.windows = false;   // (the same PC on Linux: the rule as it was)
+            CHECK(module_drop::decide(in).drop == (module_drop::small_ram(ram) || shortfall > 0));
+        }
+    }
+    for (const char* v : {"1", "yes", "true", "on"}) {   // (the opt-in: the existing force switch)
+        Inputs in = inputs(16106 * MB, 0, nullptr, v);
+        in.windows = true;
+        const Decision d = module_drop::decide(in);
+        CHECK(d.drop && d.why == Why::kDropSwitch);
+    }
+    for (const char* v : {"0", "off", "false", "no"}) {   // (its off words keep, said as the switch)
+        Inputs in = inputs(16106 * MB, 2281 * MB, nullptr, v);
+        in.windows = true;
+        CHECK(!module_drop::decide(in).drop && module_drop::decide(in).why == Why::kDropOff);
+    }
+    {   // (an empty value is no value: opt-in still needed; KEEP and the preparation's guards still win over the opt-in)
+        Inputs in = inputs(16106 * MB, 0, nullptr, "");
+        in.windows = true;
+        CHECK(!module_drop::decide(in).drop && module_drop::decide(in).why == Why::kWindowsOptIn);
+        in = inputs(16106 * MB, 0, "1", "1");
+        in.windows = true;
+        CHECK(!module_drop::decide(in).drop && module_drop::decide(in).why == Why::kKeepSwitch);
+        in = inputs(16106 * MB, 0, nullptr, "1", true, false);
+        in.windows = true;
+        CHECK(!module_drop::decide(in).drop && module_drop::decide(in).why == Why::kPreparation);
+        in = inputs(16106 * MB, 0, nullptr, "1", false, true);
+        in.windows = true;
+        CHECK(!module_drop::decide(in).drop && module_drop::decide(in).why == Why::kWorkersLeft);
+    }
+    // (device_policy.h's field: on by default for Linux PCs with 20 GB or less, never by default on Windows)
+    CHECK(module_drop::by_default(false, 16 * GB) && module_drop::by_default(false, 20 * GB));
+    CHECK(!module_drop::by_default(false, 20 * GB + 1) && !module_drop::by_default(false, 0));
+    CHECK(!module_drop::by_default(true, 16 * GB) && !module_drop::by_default(true, 8 * GB));
+    {   // (the words)
+        Inputs in = inputs(16106 * MB, 0);
+        in.windows = true;
+        const std::string text = say(in);
+        CHECK(has(text, "opt-in") && has(text, "RX_VK_DROP_MODULES=1"));
+    }
+}
+
 void test_words() {
     // the reason, in words, for each answer: the numbers that decided it and the switch that changes it
     const std::string small = say(inputs(16106 * MB, 0));
@@ -161,6 +211,7 @@ int main() {
     test_shortfall();
     test_switches();
     test_words();
-    std::printf("PASS: the shader-module release's rule: RAM, shortfall, both switches and the preparation, the same on Linux and Windows\n");
+    test_windows_opt_in();
+    std::printf("PASS: the shader-module release's rule: RAM, shortfall, both switches and the preparation; Linux's default as before, Windows' opt-in\n");
     return 0;
 }

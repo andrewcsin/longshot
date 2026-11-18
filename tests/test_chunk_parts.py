@@ -99,6 +99,10 @@ def test_chunk_opt_selects():
         Path(gen, "code_hot_0.c").write_text(PREAMBLE + function(0x82000000, 2000), newline=chr(10))
         old = os.environ.get("LONGSHOT_CHUNK_OPT")
         try:
+            os.environ["LONGSHOT_CHUNK_OPT"] = "executor"
+            preset = build.chunk_opt_o2(gen)
+            check("executor selects the eight measured chunks", len(preset) == 8 and "code_000.c" in preset)
+            check("executor keeps the dedicated hot unit on its own path", "code_hot_0.c" not in preset)
             os.environ["LONGSHOT_CHUNK_OPT"] = "all"
             check("all selects every chunk", build.chunk_opt_o2(gen) == "*")
             os.environ["LONGSHOT_CHUNK_OPT"] = ""

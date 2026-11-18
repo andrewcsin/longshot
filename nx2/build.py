@@ -726,6 +726,10 @@ def chunk_opt_o2(gen):
         return None
     if raw.lower() == "all":
         return "*"
+    if raw.lower() == "executor":
+        # Build translation units sampled on the Actor executor's completion path at the selected optimization level.
+        return {"code_000.c", "code_000_1.c", "code_017.c", "code_019_1.c",
+                "code_021.c", "code_023.c", "code_024.c", "code_026_2.c"}
     want, chunks = set(), set()
     try:
         with open(raw, encoding="utf-8", errors="replace") as f:

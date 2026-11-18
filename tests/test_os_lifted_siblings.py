@@ -398,11 +398,11 @@ def main():
         broken("no-gen", "@BROADCAST@", "cv->gen++;", "", "a broadcast not moving the generation passes")
         broken("owe-one", "@BROADCAST@", "for (int n = cv->cv_in - cv->cv_owed; n > 0; n--) cv_reserve(cv);",
                "cv_reserve(cv);", "a broadcast owing the mutex to one waiter passes")
-        eligible = "if (cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k])) k = i;"
-        broken("anonymous", "@LEAVE@", eligible, "if ((void)gen, k < 0) k = i;",
+        eligible = "if (same ? cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k])"
+        broken("anonymous", "@LEAVE@", eligible, "if (same ? ((void)gen, k < 0)",
                "a waiter that came in after the broadcast taking its hand-off (anonymous reservations) passes")
         broken("newest-first", "@LEAVE@", eligible,
-               "if (cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] > cv->cv_owed_gen[k])) k = i;",
+               "if (same ? cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] > cv->cv_owed_gen[k])",
                "a waiter taking the newest reservation it may (an older one is left to nobody) passes")
         broken("unstamped", "@RESERVE@", "cv->cv_owed_gen[cv->cv_owed] = cv->gen;", "cv->cv_owed_gen[cv->cv_owed] = 0;",
                "a reservation not stamped with its generation passes")

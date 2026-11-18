@@ -112,7 +112,7 @@ static void bury_locked(Obj *o) {
         Obj *d = graves[grave_head];
         grave_head = (grave_head + 1) % grave_cap;
         grave_count--;
-        if (__atomic_load_n(&d->cv_waiting, __ATOMIC_SEQ_CST)) {
+        if (__atomic_load_n(&d->cv_waiting, __ATOMIC_SEQ_CST) > 0) {
             /* (a condition variable waiter still in, a misuse: its lock and condition variable are not made again under
                it; looked at again in 30 s) */
             graves[(grave_head + grave_count) % grave_cap] = d;
@@ -511,20 +511,21 @@ static void cv_enter(Obj *cv, Obj *m) {
    reservation has one: each signal wakes a waiter that was in when it was made (Signal wakes under cv->lk, Broadcast
    wakes all), and that waiter comes out. A waiter still in from before the condition variable was made again (life,
    the one it came in at: a misuse) was counted in the counts obj_lookup cleared, so it does not count itself out of
-   the new ones, and it may take any reservation, as every waiter could before. A reservation made on another mutex
-   is given back: never left owed to nobody (all the waiters a reservation is made for wait with one mutex:
-   cv_mixed) */
+   the new ones; it may take any reservation on its own mutex, as every waiter could before, and leaves the others to
+   the new waiters. A reservation made on another mutex is given back: never left owed to nobody (all the waiters a
+   reservation is made for wait with one mutex: cv_mixed) */
 static int cv_same_life(Obj *cv, unsigned life) { return __atomic_load_n(&cv->life, __ATOMIC_RELAXED) == life; }
 static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {
-    if (cv_same_life(cv, life)) {
+    const int same = cv_same_life(cv, life);
+    if (same) {
         cv->cv_in--;
         __atomic_sub_fetch(&cv->cv_waiting, 1, __ATOMIC_SEQ_CST);   /* (counted in by cv_count_in) */
-    } else {
-        gen = 0;
     }
     int k = -1;
     for (int i = 0; i < cv->cv_owed; i++)
-        if (cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k])) k = i;
+        if (same ? cv->cv_owed_gen[i] >= gen && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k])
+                 : cv->cv_owed_mutex[i] == m && (k < 0 || cv->cv_owed_gen[i] < cv->cv_owed_gen[k]))
+            k = i;
     if (k < 0) return 0;
     Obj *r = cv->cv_owed_mutex[k];
     cv->cv_owed--;

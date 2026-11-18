@@ -80,6 +80,15 @@ def check_source():
     for needle in ("ahead_on()", "texture_ahead::room(", "ahead_drawn.count(", "texture_get(&t, true)", "ahead_allow_ns"):
         if needle not in run:
             fail.append("texture_ahead_run no longer has: " + needle)
+    # (RX_VK_TEX_AHEAD=2: every block-compressed texture the game makes, the list neither asked nor grown; the same room
+    # and allowance)
+    every = block(tex, "bool ahead_all()")
+    if 'getenv("RX_VK_TEX_AHEAD")' not in every or "atoi(e) == 2" not in every:
+        fail.append("ahead_all: RX_VK_TEX_AHEAD=2 no longer chooses every texture, or another value does")
+    if "if (!ahead_on() || ahead_all() || !ahead_wanted(tex.d, tex.gpu, tex.L.size)) return;" not in learn:
+        fail.append("ahead_learn: with RX_VK_TEX_AHEAD=2 the list of textures drawn still grows")
+    if "known = ahead_all() || ahead_drawn.count(" not in run:
+        fail.append("texture_ahead_run: RX_VK_TEX_AHEAD=2 does not prepare a texture no earlier load drew")
     frame = block(tex, "void texture_ahead_frame(int64_t draws)")
     for needle in ("texture_ahead::allowance_ns(draws, ", "ahead_queue.trim(", "texture_ahead::save_drawn("):
         if needle not in frame:
@@ -92,7 +101,7 @@ def check_source():
     rows = {name: next((l for l in (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8").splitlines()
                         if l.startswith("SW(%s," % name)), "") for name in ("RX_VK_TEX_AHEAD", "RX_VK_TEX_AHEAD_MS")}
     for name, needle in (("RX_VK_TEX_AHEAD", "=1 makes and uploads"), ("RX_VK_TEX_AHEAD", "longshot_textures_drawn.bin"),
-                         ("RX_VK_TEX_AHEAD_MS", "<n>")):
+                         ("RX_VK_TEX_AHEAD", "=2 every block-compressed texture"), ("RX_VK_TEX_AHEAD_MS", "<n>")):
         if needle not in rows[name]:
             fail.append("gpu/vk/switches.def: %s's row does not document: %s" % (name, needle))
     if fail:

@@ -2941,7 +2941,8 @@ bool upload_defer(const Texture& tex) {
 }  // namespace
 
 // ---- (longshot, smoothness) textures prepared ahead of their first draw: texture_ahead.h says why and holds the rules ----
-// RX_VK_TEX_AHEAD=1: on (off without it: measured on a Steam Deck only, after a save is loaded). RX_VK_TEX_AHEAD_MS=<n>: what a
+// RX_VK_TEX_AHEAD=1: on (off without it: measured on a Steam Deck only, after a save is loaded); =2: every block-compressed texture
+// the game makes, drawn before or not (ahead_all). RX_VK_TEX_AHEAD_MS=<n>: what a
 // light frame may spend preparing (12 ms). The list of textures drawn before: the game folder's cache/longshot_textures_drawn.bin
 namespace {
 bool ahead_on() {
@@ -2950,6 +2951,20 @@ bool ahead_on() {
         return e && atoi(e) != 0;
     }();
     return on;
+}
+/// (RX_VK_TEX_AHEAD=2) every block-compressed texture the game makes is prepared, not only those an earlier load drew. The
+/// textures an area change in play draws were mostly made seconds before it, at addresses no earlier load had them at, so
+/// the list of textures drawn finds few of them: walking the market, Kakariko and Hyrule Field by debug teleport, 9950X3D and
+/// RTX 4070 SUPER, the frames of 25 ms or more in the 3 s after an arrival came to 958, 1086, 584, 860 and 486 ms with =0
+/// against 601, 430, 402, 562, 248 and 200 ms with this, the worst 147-256 ms against 89-140, the loading screens no longer.
+/// It prepares many the game never draws (8000-9500 in those walks, 6.3-6.9 GB of images over a walk): texture_ahead::room
+/// keeps it under the cache's budget, so a card with less video memory prepares fewer. The list is not kept with it
+bool ahead_all() {
+    static const bool all = [] {
+        const char* e = getenv("RX_VK_TEX_AHEAD");
+        return e && atoi(e) == 2;
+    }();
+    return all;
 }
 std::mutex ahead_mu;   // (the host's threads announce textures, the replay's prepare them: the queue, the list, the counts)
 texture_ahead::Queue<nvn_tex> ahead_queue;
@@ -2988,7 +3003,7 @@ void ahead_load() {   // (ahead_mu held)
 }
 /// A first upload a draw asked for: the texture is remembered, for the next time the game makes it
 void ahead_learn(const Texture& tex) {
-    if (!ahead_on() || !ahead_wanted(tex.d, tex.gpu, tex.L.size)) return;
+    if (!ahead_on() || ahead_all() || !ahead_wanted(tex.d, tex.gpu, tex.L.size)) return;
     std::lock_guard lk(ahead_mu);
     // (only one first drawn soon after the game made it: a load's. One met minutes later in play would be prepared at
     // every load from then on, for nothing most of the time)
@@ -3064,7 +3079,7 @@ void texture_ahead_run() {
                 break;
             }
             if (!ahead_queue.take(now, &t)) break;
-            known = ahead_drawn.count(ahead_signature(t.d, t.L, t.gpu)) != 0;
+            known = ahead_all() || ahead_drawn.count(ahead_signature(t.d, t.L, t.gpu)) != 0;
             if (!known) ahead_n.not_drawn_before++;
         }
         if (!known) continue;

@@ -3,8 +3,8 @@
 #include <stddef.h>
 
 /* The backups' folder: HOS_SAVE_BACKUPS, else the launcher's and scripts/longshot_saves.py's (docs/saves.md):
-   %LOCALAPPDATA%\Longshot\oot-save-backups on Windows, $XDG_DATA_HOME/oot-save-backups (~/.local/share/oot-save-backups)
-   on Linux. 0: no such place */
+   %LOCALAPPDATA%\Longshot\oot-save-backups on Windows, $XDG_DATA_HOME/longshot/save-backup
+   (~/.local/share/longshot/save-backup) on Linux. 0: no such place */
 int hos_save_backups_dir(char *out, size_t cap);
 /* At start, once the user folder is known (user_given: --user named it): whether this run's saves are the player's own
    (see save_backup.c), then an empty save folder restored from the newest backup and this start's saves backed up */

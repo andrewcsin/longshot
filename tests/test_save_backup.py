@@ -106,7 +106,11 @@ int main(int argc, char **argv) {
     /* (the start: only the player's own saves, and no scripted run) */
     char xdg[1100], own[1100], xroot[1100];
     snprintf(xdg, sizeof xdg, "%s/xdg", base);
-    snprintf(xroot, sizeof xroot, "%s/xdg/oot-save-backups", base);
+#ifdef _WIN32
+    snprintf(xroot, sizeof xroot, "%s/xdg/Longshot/oot-save-backups", base);
+#else
+    snprintf(xroot, sizeof xroot, "%s/xdg/longshot/save-backup", base);
+#endif
     snprintf(own, sizeof own, "%s/game4/user", base);
     set("HOS_SAVE_BACKUPS", NULL); set("XDG_DATA_HOME", xdg); set("LOCALAPPDATA", xdg); set("APPDATA", xdg);
     put("game4/user/save/acct/option.sav", "four");

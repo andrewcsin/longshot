@@ -5,7 +5,7 @@
    deleted or broken save in the shared folder is gone as well.
 
    So the game keeps copies itself, in the folder the launcher and scripts/longshot_saves.py already back saves up to
-   (docs/saves.md): %LOCALAPPDATA%\Longshot\oot-save-backups on Windows, $XDG_DATA_HOME/oot-save-backups on Linux. A backup
+   (docs/saves.md): %LOCALAPPDATA%\Longshot\oot-save-backups on Windows, $XDG_DATA_HOME/longshot/save-backup on Linux. A backup
    is a folder named game-YYYYmmdd-HHMMSS holding a copy of the save folder, as the launcher's own (<command>-<name>-<time>)
    are, so one goes back the same way: its contents into the save folder. One is made at each start and after the game
    commits its save data (at most every 20 s), only when something in the save folder is newer than the last one; the 20
@@ -198,9 +198,9 @@ int hos_save_backups_dir(char *out, size_t cap) {
     return snprintf(out, cap, "%s\\Longshot\\oot-save-backups", base) < (int)cap;
 #else
     const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    if (data && *data) return snprintf(out, cap, "%s/oot-save-backups", data) < (int)cap;
+    if (data && *data) return snprintf(out, cap, "%s/longshot/save-backup", data) < (int)cap;
     if (!home || !*home) return 0;
-    return snprintf(out, cap, "%s/.local/share/oot-save-backups", home) < (int)cap;
+    return snprintf(out, cap, "%s/.local/share/longshot/save-backup", home) < (int)cap;
 #endif
 }
 

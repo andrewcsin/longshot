@@ -24,6 +24,10 @@ namespace mkwvk::perf_report {
 /// Frame times around the usual refresh rates (240, 144, 120, 90, 60, 50, 40, 30, 20 fps) and the stutters past them, ms
 constexpr double kFrameBuckets[] = {4.17, 6.94, 8.33, 11.1, 16.7, 20, 25, 33.3, 50, 100, 250, 1000};
 constexpr int kFrameBucketCount = sizeof kFrameBuckets / sizeof kFrameBuckets[0] + 1;   // (+Inf last)
+/// Version 3 adds a finer set around a 60 Hz cap: the coarse 16.7-20 ms bucket reads 49-50 fps on perfectly paced 60 fps
+/// play, so the field dashboard's 1% low is misleading. These boundaries keep 16.7 and split either side of it
+constexpr double kFineBuckets[] = {4.17, 6.94, 8.33, 11.1, 13.9, 15.5, 16.0, 16.7, 17.5, 18.5, 20, 22, 25, 33.3, 50, 100, 250, 1000};
+constexpr int kFineBucketCount = sizeof kFineBuckets / sizeof kFineBuckets[0] + 1;
 /// The GPU's own time a frame, ms
 constexpr double kGpuBuckets[] = {2, 4, 6, 8.33, 11.1, 16.7, 25, 33.3, 50, 100};
 constexpr int kGpuBucketCount = sizeof kGpuBuckets / sizeof kGpuBuckets[0] + 1;
@@ -121,6 +125,7 @@ struct MapTotals {
     bool fresh = true;   // (the first summary of this session with this map: the relay counts it as a session on it)
     double seconds = 0;
     int64_t frame[kFrameBucketCount] = {};
+    int64_t fine[kFineBucketCount] = {};   // (v3: the finer histogram around 60 Hz, same frames as frame[])
     double frame_sum = 0;
     int64_t gpu[kGpuBucketCount] = {};
     double gpu_sum = 0;
@@ -153,6 +158,7 @@ inline bool add_frame(MapTotals& m, const fps_stats::Frame& f, const Waits& w, d
                       double usual_ms = 0) {
     m.seconds += f.ms / 1000.0;
     m.frame[bucket_of(f.ms, kFrameBuckets)]++;
+    m.fine[bucket_of(f.ms, kFineBuckets)]++;
     m.frame_sum += f.ms;
     if (f.gpu_ms > 0) m.gpu[bucket_of(f.gpu_ms, kGpuBuckets)]++, m.gpu_sum += f.gpu_ms;
     for (int p = 0; p < fps_stats::kParts; p++) m.part[p] += f.part[p];
@@ -254,8 +260,9 @@ inline std::string summary_json(const Machine& m, bool first, double session_s, 
     for (const auto& [name, t] : maps) {
         if (!t.any()) continue;
         o += std::string(comma ? "," : "") + json_text(name) + ":{\"new\":" + (t.fresh ? "true" : "false") +
-             ",\"seconds\":" + json_num(t.seconds) + ",\"frame_ms\":" + json_list(t.frame) + ",\"frame_ms_sum\":" +
-             json_num(t.frame_sum) + ",\"gpu_ms\":" + json_list(t.gpu) + ",\"gpu_ms_sum\":" + json_num(t.gpu_sum) +
+             ",\"seconds\":" + json_num(t.seconds) + ",\"frame_ms\":" + json_list(t.frame) + ",\"fine_ms\":" +
+             json_list(t.fine) + ",\"frame_ms_sum\":" + json_num(t.frame_sum) + ",\"gpu_ms\":" + json_list(t.gpu) +
+             ",\"gpu_ms_sum\":" + json_num(t.gpu_sum) +
              ",\"parts_ms\":{\"game\":" + json_num(t.part[fps_stats::kGame]) + ",\"render\":" +
              json_num(t.part[fps_stats::kRender]) + ",\"gpu_wait\":" + json_num(t.part[fps_stats::kGpuWait]) + ",\"pace\":" +
              json_num(t.part[fps_stats::kPace]) + "},\"phases_ms\":{";

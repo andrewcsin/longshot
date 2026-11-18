@@ -249,7 +249,8 @@ static inline int hos_crash_release(const char *version, const char *source, con
     return hos_crash_release_version(version) && source[0] && !strcmp(source, stamp_source);
 }
 /* A setting the reports hold (Report automatically's options and the manual report's): key=value, the value a number, a size (1920x1080)
-   or a pair (16,9), never the bindings, the microphone's name or the hardware hashes. 1 with its key and value */
+   or a pair (16,9), never the bindings, the microphone's name, the hardware hashes or the co-op keys that hold a name or an address (a
+   nickname, a relay or a STUN server can be digits only). 1 with its key and value */
 static inline int hos_crash_setting(const char *line, char *key, size_t kcap, char *value, size_t vcap) {
     while (*line == ' ' || *line == '\t') line++;
     const char *eq = strchr(line, '=');
@@ -266,7 +267,8 @@ static inline int hos_crash_setting(const char *line, char *key, size_t kcap, ch
     else if (ok && *v != '-' && (*p == 'x' || *p == ',')) p++, ok = hos_crash_digits(&p) && p == v + vn;
     else ok = 0;
     if (!ok) return 0;
-    static const char *const left_out[] = {"microphone_device", "auto_for", "auto_tuned"};
+    static const char *const left_out[] = {"microphone_device", "auto_for", "auto_tuned", "coop_name", "coop_server", "coop_stun",
+                                           "coop_stun_public"};
     if (!strncmp(line, "key_", 4) || !strncmp(line, "pad_", 4)) return 0;
     for (size_t i = 0; i < sizeof left_out / sizeof left_out[0]; i++)
         if (kn == strlen(left_out[i]) && !strncmp(line, left_out[i], kn)) return 0;

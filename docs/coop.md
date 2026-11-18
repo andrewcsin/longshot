@@ -776,8 +776,10 @@ nickname, no player, no key, no room name and no address from them:
 | The crash window's Report manually: the last 200 log lines, on your clipboard and in `bug-reports/pending` | nowhere until you paste it into an issue | none, and the same one line at its end |
 | Gameplay, Bug report: copies of this run's log and the run before's, in `bug-reports/` | nowhere until you attach them to an issue | none, and the same one line at the end of each copy; `report.txt` says how many went |
 
-What stays in a report is that co-op was on, and how many lines went. A co-op problem is read from your own `longshot_log.txt`: read it
-before you post it, and take out what you do not want to show; the team asks for it when a report is not enough.
+What stays in a report is that co-op was on, and how many lines went; the crash report's and Report manually's settings leave out
+`coop_name`, `coop_server`, `coop_stun` and `coop_stun_public` as well. A co-op problem is read from your own `longshot_log.txt` (the
+Bug report's `report.txt` says so): read it before you post it, and take out what you do not want to show; the team asks for it when a
+report is not enough.
 
 ## Testing it
 

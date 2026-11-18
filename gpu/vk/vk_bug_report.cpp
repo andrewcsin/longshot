@@ -1026,7 +1026,8 @@ std::string write(const Inputs& in) {
     if (now.coop || last.coop)
         logs += "Lines about the co-op room are left out of the copies, as they name players, rooms, keys and addresses: " +
                 std::to_string(now.coop) + " in this run's log, " + std::to_string(last.coop) +
-                " in the run before's. Each copy ends with one line that says how many.\n";
+                " in the run before's. Each copy ends with one line that says how many. A co-op problem needs your own longshot_log.txt "
+                "(the game folder's logs folder), which holds those lines: read it before you post it.\n";
     std::string files = "report.txt (this file)";
     for (const auto& [here, name] : {std::pair{now.copied, "longshot_log.txt"}, std::pair{last.copied, "longshot_log.1.txt"},
                                      std::pair{picture, "picture.png"}})

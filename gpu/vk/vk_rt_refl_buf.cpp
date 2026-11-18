@@ -658,7 +658,7 @@ void after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const 
     if (!p.rt_refl) {   // (not a lit program of the buffer way: nothing is bound or counted for it; bind_set reads the flag only for a program with a set)
         return;
     }
-    rt_cost::timed(rt_cost::kReflBufAfter, [&] {
+    cost::timed(cost::kReflBufAfter, [&] {
         k.draw_scene = false;
         const uint64_t now = texture_frame_no();
         thread_local pol::Draws tally;
@@ -684,7 +684,7 @@ void after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const 
             }
         };
         if (tally_frame != now || !k.tried) {
-            rt_cost::timed(rt_cost::kReflBufLocked, locked_start);
+            cost::timed(cost::kReflBufLocked, locked_start);
             if (tally_frame != now) water_kind_of.clear();
             tally_frame = now;
         }
@@ -717,7 +717,7 @@ void after_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, const 
             return;
         }
         if (!f.prepared || !sized) return;
-        rt_cost::timed(rt_cost::kReflBufLocked, [&] {   // (the draw stores a request)
+        cost::timed(cost::kReflBufLocked, [&] {   // (the draw stores a request)
             std::lock_guard lk(k.mu);
             if (!k.ready) return;
             if (!k.began) begin_frame(cmd, k, f, now);

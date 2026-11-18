@@ -910,7 +910,7 @@ void refl_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, 
         uint32_t lit = 0;
     } tally;
     if (k.frame == now && k.ready && k.captured && k.asked && p.key != kFog && !tune().debug && (!reflbuf::wanted() || k.fast_frame == now)) {
-        rt_cost::timed(rt_cost::kReflFast, [&] {
+        cost::timed(cost::kReflFast, [&] {
             const bool lit = p.rt_refl != 0;
             const bool sized = scene_sized(at);
             if (sized && lit) {
@@ -931,7 +931,7 @@ void refl_before_draw(VkCommandBuffer cmd, const NvnState& s, const Program& p, 
         return;
     }
     std::unique_lock<std::mutex> lk(k.mu, std::defer_lock);
-    rt_cost::timed(rt_cost::kReflLock, [&] { lk.lock(); });
+    cost::timed(cost::kReflLock, [&] { lk.lock(); });
     for (State::Vote& tv : tally.votes) {   // (the votes and the count of the draws the fast path took, into the state the original's rules read)
         if (!tv.tex) continue;
         for (State::Vote& v : k.votes)

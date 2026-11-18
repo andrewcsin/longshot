@@ -537,8 +537,8 @@ bool make_pipes(State& k) {
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer};
     if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
     b.push_back(kStorage);   // (the sun's history)
-    b.push_back(kSampler);   // (the game's light mask: the occlusion)
-    b.push_back(kSampler);   // (ours: the fog volume's store, the last binding)
+    b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
+    b.push_back(kSampler);   // (ours: the fog volume's store, after it)
     const bool ok = scene_alpha()  ? make_pipe(k.main, RT_PT_ALPHA_COMP_SPV, sizeof RT_PT_ALPHA_COMP_SPV, b, 0, "pass, cut-outs by their bits")
                     : scene_cuts() ? make_pipe(k.main, RT_PT_OMM_COMP_SPV, sizeof RT_PT_OMM_COMP_SPV, b, 0, "pass, micromaps")
                                    : make_pipe(k.main, RT_PT_COMP_SPV, sizeof RT_PT_COMP_SPV, b, 0, "pass");
@@ -564,8 +564,8 @@ bool make_bounce_pipe(State& k, bool with_hit) {
     if (scene_alpha()) b.push_back(kBuffer), b.push_back(kBuffer);
     if (with_hit) b.push_back(kBuffer), b.push_back(kBuffer);   // (the records, the residuals)
     b.push_back(kStorage);   // (the sun's history)
-    b.push_back(kSampler);   // (the game's light mask: the occlusion)
-    b.push_back(kSampler);   // (ours: the fog volume's store, the last binding)
+    b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
+    b.push_back(kSampler);   // (ours: the fog volume's store, after it)
     VkDescriptorSetLayout second = VK_NULL_HANDLE;
     if (with_hit && !(second = bindless::layout())) return p.tried = true, false;
     const bool fetch = scene_position_fetch();
@@ -595,8 +595,8 @@ bool make_exact_pipe(State& k) {
     if (!scene_alpha() || !alphax::variants() || !(second = bindless::layout())) return p.tried = true, false;
     std::vector<VkDescriptorType> b = {kStructure, kSampler, kSampler, kSampler, kSampler, kStorage, kStorage, kBuffer, kBuffer, kSampler, kUniform, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer, kBuffer};
     b.push_back(kStorage);   // (the sun's history)
-    b.push_back(kSampler);   // (the game's light mask: the occlusion)
-    b.push_back(kSampler);   // (ours: the fog volume's store, the last binding)
+    b.push_back(kSampler);   // (the game's light mask: the occlusion, the last binding)
+    b.push_back(kSampler);   // (ours: the fog volume's store, after it)
     return scene_position_fetch() ? make_pipe(p, RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_FETCH_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test, position fetch", second)
                                   : make_pipe(p, RT_PT_HIT_ALPHA_EXACT_COMP_SPV, sizeof RT_PT_HIT_ALPHA_EXACT_COMP_SPV, b, 0, "pass with the bounce, the hit's colour and the exact test", second);
 }

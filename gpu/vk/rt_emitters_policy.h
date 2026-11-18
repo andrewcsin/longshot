@@ -398,6 +398,7 @@ struct Live {
     bool flame_census_all = false;   // (`flamecensus=2`: every blended draw is counted, not only the depth-tested ones that read storage blocks)
     bool flame_census = false;  // (`flamecensus=0|1`: the programs of blended, depth-testing draws that read storage blocks (a flame is a particle system) are counted and their records decoded: rt_flame_census.h)
     bool flame_lamp = false;    // (`flamelamp=1`: a flame next to a game lamp is kept: for the path mode, which does not use the game's lamps)
+    int list_level = 0;         // (`listlevel=0|1`: the emissive cell lists' cut follows the picture's level and a window is weighed by the daylight it passes: not tried in the game yet, 0 the old cut)
     int emit_auto = -1;         // (`emitauto=0|1`: the general rule decides which draws are emitters by the game's own data, not a list: -1 not asked: off, until the census has been looked at)
     int emit_census = 0;        // (`emitcensus=<frames>`: every draw the rule takes and every draw it refuses, with the reason, for that many frames, then once)
     int flame_hold = -1;        // (`flamehold=0|1`: a flame mesh's light is held while its flame is covered and while it is out of view; -1 not asked: on)
@@ -426,6 +427,7 @@ inline bool apply_live_word(const char* word, Live& live) {
         const float v = static_cast<float>(std::atof(word + 8));
         return live.pane_max = std::isfinite(v) && v > 0.0f ? v : 0.0f, true;
     }
+    if (!std::strncmp(word, "listlevel=", 10)) return live.list_level = std::atoi(word + 10) != 0 ? 1 : 0, true;
     if (!std::strncmp(word, "emitauto=", 9)) return live.emit_auto = std::atoi(word + 9) != 0 ? 1 : 0, true;
     if (!std::strncmp(word, "emitcensus=", 11)) return live.emit_census = std::min(std::max(std::atoi(word + 11), 0), 6000), true;
     if (!std::strncmp(word, "flamehold=", 10)) return live.flame_hold = std::atoi(word + 10) != 0 ? 1 : 0, true;
@@ -468,7 +470,7 @@ inline bool apply_live_text(const char* text, Live& live) {
         apply_live_word(all.substr(at, end == std::string::npos ? std::string::npos : end - at).c_str(), live);
         at = end == std::string::npos ? end : all.find_first_not_of(gaps, end);
     }
-    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census || live.flame_census_all != before.flame_census_all || live.window_share != before.window_share || live.glass_panes != before.glass_panes || live.flame_hold != before.flame_hold || live.emit_auto != before.emit_auto || live.emit_census != before.emit_census || live.flame_gain != before.flame_gain || std::memcmp(live.flame_prog, before.flame_prog, sizeof live.flame_prog) != 0;
+    return live.point != before.point || live.pane_lights != before.pane_lights || live.island_gap != before.island_gap || live.relcut != before.relcut || live.keep != before.keep || live.pane_flat != before.pane_flat || live.pane_max != before.pane_max || live.flames != before.flames || live.flame_lamp != before.flame_lamp || live.flame_census != before.flame_census || live.flame_census_all != before.flame_census_all || live.window_share != before.window_share || live.glass_panes != before.glass_panes || live.flame_hold != before.flame_hold || live.emit_auto != before.emit_auto || live.list_level != before.list_level || live.emit_census != before.emit_census || live.flame_gain != before.flame_gain || std::memcmp(live.flame_prog, before.flame_prog, sizeof live.flame_prog) != 0;
 }
 /// The scene's light now, in the units a lamp's colour has (the sun's colour is the unit): the luminance of the sun's colour plus that of the hemisphere's ambient times the game's
 /// ambient scale (the light block's words c6[20..22], c6[292..298], c6[272]: the baked probes' light is in no word of it, so by night and under cover this is the sun's or the moon's alone).

@@ -50,7 +50,7 @@ namespace {
 constexpr uint64_t kFog = 0x1a7482c0ec9991eaull;   // (the fog's composite: the opaque scene is lit before its first draw; the deferred pass runs just before it)
 constexpr uint32_t kLogEvery = 600, kSets = 16;
 constexpr int kReasons = static_cast<int>(rt_guide_spirv::Reason::kCount);
-constexpr VkFormat kFormats[rt_guide::kBindings] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM};
+constexpr VkFormat kFormats[rt_guide::kBindings] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B10G11R11_UFLOAT_PACK32};   // (the fourth: the emission guide's, the scene's own colour format)
 
 struct Image {
     VkImage image = VK_NULL_HANDLE;
@@ -92,6 +92,12 @@ struct State {
     std::atomic<int64_t> modules{0}, full{0}, shading{0}, unpatched{0}, order_guess{0}, material_f0{0}, f0_approx{0};
     std::atomic<int64_t> refused[kReasons]{};
     std::atomic<int64_t> told_sets{0};
+    // (ours: the emission guide, rt_guide_emission.h: the programs whose module stores its emission term, and why the others (lit programs with the guides) do not)
+    std::mutex mu_emission;
+    std::unordered_set<uint64_t> emission_programs;
+    std::unordered_map<uint64_t, uint8_t> emission_refused;   // (program -> rt_guide_emission::Why)
+    std::atomic<int64_t> emission_ok{0};
+    std::atomic<int64_t> emission_why[static_cast<int>(rt_guide_emission::Why::kCount)]{};
 };
 State& st() {
     static State& s = *new State;   // (never destroyed: the game's threads may come while the process leaves)
@@ -234,7 +240,7 @@ bool prepare(VkCommandBuffer cmd, State& k) {
         k.set_real = k.ring[turn];   // (the next of 16: the one before may be in a recording still; a resize is not 16 times in a few frames)
         write_set(k.set_real, k.real);
         Set3 marked;   // (the scratch images but for the F0-and-flags one: the marker)
-        marked.image[0] = k.none.image[0], marked.image[1] = k.none.image[1], marked.image[2] = k.mark;
+        marked.image[0] = k.none.image[0], marked.image[1] = k.none.image[1], marked.image[2] = k.mark, marked.image[3] = k.none.image[3];   // (the emission guide's scratch: a blended draw's emission is not stored)
         k.set_mark = k.ring_mark[turn];
         write_set(k.set_mark, marked);
         Set3 marked_surface = marked;   // (ours: the same but for the marker of the surface layers)
@@ -314,6 +320,7 @@ Images frame_images() {
     im.valid = true, im.width = k.width, im.height = k.height;
     im.normal_image = k.real.image[0].image, im.albedo_image = k.real.image[1].image, im.specular_image = k.real.image[2].image;
     im.normal = k.real.image[0].view, im.albedo = k.real.image[1].view, im.specular = k.real.image[2].view;
+    im.emission_image = k.real.image[3].image, im.emission = k.real.image[3].view;   // (ours: the emission guide)
     im.mark = k.mark.view, im.mark_image = k.mark.image, im.mark_surface = k.mark_surface.view, im.mark_writing = k.mark_writing.view;
     return im;
 }
@@ -336,6 +343,32 @@ std::string guides_sets_made() {
     for (const auto& [key, n] : k.sets_made) {
         std::snprintf(b, sizeof b, "%s%ux%u %u", out.empty() ? "" : ", ", static_cast<unsigned>(key >> 32), static_cast<unsigned>(key & 0xffffffffu), n);
         out += b;
+    }
+    return out;
+}
+
+bool guides_emission_program(uint64_t key, std::string* why) {
+    State& k = st();
+    std::lock_guard lk(k.mu_emission);
+    if (k.emission_programs.count(key)) return true;
+    if (why) {
+        const auto r = k.emission_refused.find(key);
+        *why = r == k.emission_refused.end() ? "" : rt_guide_emission::why_text(static_cast<rt_guide_emission::Why>(r->second));
+    }
+    return false;
+}
+
+std::string guides_emission_summary() {
+    State& k = st();
+    std::string out;
+    char t[128];
+    std::snprintf(t, sizeof t, "stores its emission term: %lld", static_cast<long long>(k.emission_ok.load()));
+    out = t;
+    for (int i = 1; i < static_cast<int>(rt_guide_emission::Why::kCount); i++) {
+        const long long n = k.emission_why[i].load();
+        if (!n) continue;
+        std::snprintf(t, sizeof t, ", %s: %lld", rt_guide_emission::why_text(static_cast<rt_guide_emission::Why>(i)), n);
+        out += t;
     }
     return out;
 }
@@ -385,6 +418,15 @@ uint32_t guides_patch_fragment(std::vector<uint32_t>& spirv, bool after_gi, uint
     }
     spirv.swap(out);
     count_modules(k, r.flags);
+    {   // (ours: the emission guide's verdict for this module, by program for the emitters' census)
+        const int w = static_cast<int>(r.emission ? rt_guide_emission::Why::kFound : r.emission_why);
+        k.emission_why[w]++;
+        if (key) {
+            std::lock_guard el(k.mu_emission);
+            if (r.emission) k.emission_programs.insert(key), k.emission_ok++;
+            else k.emission_refused[key] = static_cast<uint8_t>(r.emission_why);
+        }
+    }
     const int64_t n = k.full.load() + k.shading.load();
     static std::atomic<bool> told_pipelines{false};
     if (!told_pipelines.exchange(true))

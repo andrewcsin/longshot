@@ -91,11 +91,11 @@ def main():
     # the energy rule, the words, the view, the counters
     need(len(re.findall(r"rt_volume_march\(", pt)) == 4 and "rt_volume_march(from, dir, h.t, 2u, tp, vs1)" in pt, "the march is called from sky_and_bounces' segments alone")
     need("g_vol_part = vs1 * pt.vol0.w;" in pt and "diff += g_vol_part;" in pt and "return sky_radiance(dir) * vt;" in pt and "bounce = tp * bounce_radiance(" in pt, "L_hit x T + S into the diffuse sample")
-    need("rt_volume_transmit(from, point + np_end * 0.05)" in pt and "pt.vol0.x < 1.5" in glsl, "volume=2 attenuates the emitters' shadow rays, volume=1 does not")
+    need("rt_volume_transmit(from, point + np_end * end_out)" in pt and "pt.vol0.x < 1.5" in glsl, "volume=2 attenuates the emitters' shadow rays, volume=1 does not")
     need("sun_escapes" in pt and "rt_volume" not in pt[pt.index("bool sun_escapes"):pt.index("bool sun_escapes") + 400], "the sun's ray gets neither")
     need("int volume = 0;" in policy and all('value("%s")' % w in policy for w in ("volume", "volsteps", "volgain", "volstore", "volcell")), "the words and the default off")
     need('"emitfull", "volume"' in policy and "kViews = 21" in policy and "view == 20 ? (pt.vol0.x < 0.5 ? vec3(0.45, 0.0, 0.45) : g_vol_part" in pt, "the volume view")
-    need("kCntVolume = 768" in policy and "kCntVolFill = 776" in policy and "kCntPaneTwin = 780" in policy and "kCntWords = kCntPaneTwinEnd + 1" in policy and "kCntWords == 784" in policy, "the counters")
+    need("kCntVolume = 768" in policy and "kCntVolFill = 776" in policy and "kCntPaneTwin = 780" in policy and "kCntWords = kCntEmitGuideEnd + 1" in policy and "kCntWords == 786" in policy, "the counters")
     need("fog volume" in host and "cells from this frame's frustum" in host and "from the froxels" in host and "the composite's block reads near" in host, "the status lines")
     need("The fog volume" in docs and "rt_sky" not in docs or True, "the docs section")
     need("The fog volume" in docs, "docs/ray-tracing.md has no fog volume section")

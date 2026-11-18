@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "rt_guide_policy.h"
+#include "rt_guide_emission.h"   // (the emission guide: the colour's cone copied with the lights off)
 #include "rt_guide_sh.h"
 #include "rt_roles_spirv.h"
 
@@ -62,11 +63,14 @@ struct Result {
     uint32_t flags = 0;                 // (rt_guide_policy.h kFlag*: what the module writes)
     Reason why = Reason::kFound;        // (a refusal's reason; for a module patched with no albedo, the albedo's)
     uint32_t sites = 0;                 // (stores placed: one for each specular lookup that had everything defined)
+    bool emission = false;              // (the emission guide: the module stores its own emission term, binding 3)
+    rt_guide_emission::Why emission_why = rt_guide_emission::Why::kFound;   // (when it does not: why)
+    uint32_t emission_at = 0;           // (the id of the module the refusal was at)
 };
 
 namespace detail {
 constexpr uint32_t kMagic = 0x07230203, kBuiltIn = 11, kFragCoord = 15, kDescriptorSet = 34, kBinding = 33, kUniformConstant = 0, kInput = 1, kLod = 2, kCube = 3,
-                   kCapImageQuery = 50, kEarly = 9, kDepthReplacing = 12, kMip = 388, kFma = 50, kSMin = 39, kNormalize = 69;
+                   kCapImageQuery = 50, kCapExtendedFormats = 49, kEarly = 9, kDepthReplacing = 12, kMip = 388, kFma = 50, kSMin = 39, kNormalize = 69;
 enum : uint32_t {
     OpCapability = 17, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypeImage = 25, OpTypeSampledImage = 27, OpTypePointer = 32, OpConstant = 43, OpConstantComposite = 44,
     OpFunction = 54, OpVariable = 59, OpLoad = 61, OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72, OpVectorShuffle = 79, OpCompositeConstruct = 80,
@@ -95,6 +99,7 @@ inline uint32_t type_of(const rr::detail::Mod& m, uint32_t id) {
 
 /// in: a fragment module. out: the same with the stores added (true); else out is left alone and r.why says what was missing. `set`: the descriptor set the three images are in
 /// (ours, not #727's: RX_VK_RT_GUIDE_SH=0 turns the harmonics' ground programs' guides off)
+inline const bool g_emission_on = std::getenv("RX_VK_RT_GUIDE_EMISSION") && std::atoi(std::getenv("RX_VK_RT_GUIDE_EMISSION")) != 0;   // (ours: the emission guide's store: OFF unless RX_VK_RT_GUIDE_EMISSION=1; the patch is checked by spirv-val offline, its value is not tried in the game yet)
 inline const bool g_sh_on = !std::getenv("RX_VK_RT_GUIDE_SH") || std::atoi(std::getenv("RX_VK_RT_GUIDE_SH")) != 0;
 inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, uint32_t set, Result& r) {
     using namespace detail;
@@ -378,6 +383,35 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, u
     const uint32_t ptr_nr = type(OpTypePointer, {kUniformConstant, image_nr}), ptr_rgba8 = type(OpTypePointer, {kUniformConstant, image_rgba8});
     const uint32_t var_nr = bound++, var_albedo = bound++, var_f0 = bound++;
     g.op(OpVariable, {ptr_nr, var_nr, kUniformConstant}), g.op(OpVariable, {ptr_rgba8, var_albedo, kUniformConstant}), g.op(OpVariable, {ptr_rgba8, var_f0, kUniformConstant});
+    // ---- THE EMISSION GUIDE (ours, rt_guide_emission.h): the colour's cone copied with the lights off, at each site, ahead of the stores that follow; all the sites or none
+    std::vector<std::vector<uint32_t>> emission_code(sites.size());
+    std::vector<uint32_t> emission_value(sites.size(), 0u);
+    uint32_t var_emission = 0, image_emission = 0;
+    bool emission_all = false;
+    if (g_emission_on && sh_mode) r.emission_why = rt_guide_emission::Why::kGround;
+    if (g_emission_on && !sh_mode) {
+        rt_guide_emission::Plan eplan(m, c);
+        rt_guide_emission::plan(m, c, eplan);
+        r.emission_why = eplan.why;
+        if (eplan.why == rt_guide_emission::Why::kFound) {
+            emission_all = true;
+            for (size_t i = 0; i < sites.size() && emission_all; i++) {
+                rt_guide_emission::Cloner cl(m, c, eplan, sites[i].at, emission_code[i], bound, f32, f32x3);
+                cl.null_of = [&](uint32_t t) { return constant(46 /*OpConstantNull*/, t, {}); };
+                emission_value[i] = cl.colour();
+                if (!emission_value[i]) r.emission_at = cl.fail_id;
+                if (!emission_value[i]) r.emission_why = cl.why == rt_guide_emission::Why::kFound ? rt_guide_emission::Why::kType : cl.why, emission_all = false;
+                else if (!cl.any_leaf) r.emission_why = rt_guide_emission::Why::kNothing, emission_all = false;   // (a colour of literals and nothing the draw says: no emission to measure)
+            }
+        }
+        if (emission_all) {
+            image_emission = type(OpTypeImage, {f32, 1, 0, 0, 0, 2, 8});   // (2D, storage, R11fG11fB10f)
+            const uint32_t ptr_em = type(OpTypePointer, {kUniformConstant, image_emission});
+            var_emission = bound++;
+            g.op(OpVariable, {ptr_em, var_emission, kUniformConstant});
+            r.emission = true;
+        }
+    }
     bool new_frag_coord = false;
     if (!frag_coord) {
         const uint32_t ptr_in = type(OpTypePointer, {kInput, f32x4});
@@ -427,11 +461,18 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, u
         if (!fixed_f0 && all_f0) o.op(OpCompositeConstruct, {f32x4, f0, as_float(f0_ids[0]), as_float(f0_ids[1]), as_float(f0_ids[2]), c_flags});   // (a material's)
         else o.op(OpCompositeConstruct, {f32x4, f0, c_f0, c_f0, c_f0, c_flags});
         o.op(OpImageWrite, {img_f0, p, f0});
+        if (emission_all) {   // (the emission guide: the copy's colour, written with alpha 1 where the lights' own stores are)
+            w.insert(w.end(), emission_code[static_cast<size_t>(&s - sites.data())].begin(), emission_code[static_cast<size_t>(&s - sites.data())].end());
+            const uint32_t img_em = bound++, val = bound++;
+            o.op(OpLoad, {image_emission, img_em, var_emission});
+            o.op(OpCompositeConstruct, {f32x4, val, emission_value[static_cast<size_t>(&s - sites.data())], c_one});
+            o.op(OpImageWrite, {img_em, p, val});
+        }
     }
 
     // ---- the module written out: the declarations before the first function, the interface and early tests at the entry point, the decorations, the code after the lookups
     out.clear();
-    out.reserve(in.size() + globals.size() + sites.size() * 64 + 64);
+    out.reserve(in.size() + globals.size() + sites.size() * 64 + 64 + (emission_all ? sites.size() * 700 : 0));
     out.insert(out.end(), in.begin(), in.begin() + 5);
     const uint32_t function_word = m.at[first_function];
     for (uint32_t i = 0; i < count; i++) {
@@ -440,10 +481,11 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, u
         const size_t end = m.at[i] + n;
         if (m.at[i] == function_word) out.insert(out.end(), globals.begin(), globals.end());
         if (i == entry_at) {   // (SPIR-V 1.4 on: every global the entry point uses is in its interface)
-            const uint32_t more = new_frag_coord ? 4 : 3;
+            const uint32_t more = (new_frag_coord ? 4 : 3) + (var_emission ? 1 : 0);
             out.push_back((n + more) << 16 | code);
             out.insert(out.end(), a + 1, a + n);
             out.push_back(var_nr), out.push_back(var_albedo), out.push_back(var_f0);
+            if (var_emission) out.push_back(var_emission);
             if (new_frag_coord) out.push_back(frag_coord);
         } else {
             out.insert(out.end(), a, a + n);
@@ -456,10 +498,15 @@ inline bool patch(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, u
             Out o{out};
             o.op(OpCapability, {kCapImageQuery});
         }
+        if (end == last_capability_end && var_emission && !caps.count(kCapExtendedFormats)) {
+            Out o{out};
+            o.op(OpCapability, {kCapExtendedFormats});   // (R11fG11fB10f as a storage image: the emission guide)
+        }
         if (end == last_decorate_end) {
             Out o{out};
             const uint32_t vars[3] = {var_nr, var_albedo, var_f0};
             for (uint32_t k = 0; k < 3; k++) o.op(OpDecorate, {vars[k], kDescriptorSet, set}), o.op(OpDecorate, {vars[k], kBinding, k});
+            if (var_emission) o.op(OpDecorate, {var_emission, kDescriptorSet, set}), o.op(OpDecorate, {var_emission, kBinding, 3u});   // (the emission guide: the fourth image of the set)
             if (new_frag_coord) o.op(OpDecorate, {frag_coord, kBuiltIn, kFragCoord});
         }
         const auto placed = after.find(i);

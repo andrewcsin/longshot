@@ -5746,6 +5746,8 @@ std::atomic<uint32_t> present_kind{0};   // (vk_framegen.cpp: 1 while a made fra
 // the swapchain had no image free, twice a frame with frame interpolation.
 std::mutex present_image_mu;
 static bool present_out(uint32_t index, std::unique_lock<std::mutex>& qk);   // (present_image's end, below)
+static bool acquire_ahead_wanted();   // (RX_VK_ACQUIRE_AHEAD, after present_image)
+static void acquire_ahead();
 thread_local PendingPresent* present_defer_into = nullptr;
 static VkFence present_copy_done = VK_NULL_HANDLE;   // (present_image's copy, while it presents: the presenter thread may take it)
 namespace {
@@ -5781,8 +5783,31 @@ struct HeldImage {
     bool held = false;
     uint32_t index = 0;
     uint64_t generation = 0;   // (dev.swapchain_generation it was acquired from)
+    // (RX_VK_ACQUIRE_AHEAD=1: acquired right after the present before, acquire_ahead, not at a present that found it busy. Its
+    // present waits for it up to kImageFreeNs, as for an image acquired then; only then is it held as above)
+    bool ahead = false;
 };
 static HeldImage held_image;
+// (the window's image: what the presents waited for it, the acquire and its fence, said every 600 presents; and what became
+// of the images asked for a present ahead. present_image_mu)
+struct ImageWaits {
+    int64_t ns = 0;
+    uint32_t presents = 0, ahead = 0, ahead_free = 0, ahead_waited = 0, ahead_dropped = 0, ahead_not_given = 0;
+};
+static ImageWaits image_waits;
+static void image_waits_note(int64_t ns) {
+    image_waits.ns += ns;
+    if (++image_waits.presents < 600) return;
+    const ImageWaits& w = image_waits;
+    if (w.ahead || w.ahead_not_given || w.ahead_dropped)
+        logf("vk: the window's image (600 presents): waited for %.2f ms a present (its acquire and its fence); asked for a "
+             "present ahead (RX_VK_ACQUIRE_AHEAD=1) %u times: %u free at their present, %u waited for there, %u let go with "
+             "their swapchain; %u times none given at once", w.ns / 1e6 / w.presents, w.ahead, w.ahead_free, w.ahead_waited,
+             w.ahead_dropped, w.ahead_not_given);
+    else
+        logf("vk: the window's image (600 presents): waited for %.2f ms a present (its acquire and its fence)", w.ns / 1e6 / w.presents);
+    image_waits = {};
+}
 // (250 ms: past a refresh of a 24 Hz display for each image FIFO may hold queued, at frame generation's most; far under the GPU
 // hang watch's 30 s)
 constexpr uint64_t kImageFreeNs = 250000000ull;
@@ -5803,7 +5828,8 @@ static bool image_free(uint64_t timeout_ns) {
 /// (the old one is left as it is, not destroyed: the presentation engine may still signal it). With none made, no acquire
 /// until one is (acquire_fence_ready)
 static void held_image_drop() {
-    held_image.held = false;
+    if (held_image.ahead) image_waits.ahead_dropped++;
+    held_image.held = false, held_image.ahead = false;
     if (image_free(0)) return;
     acquire_fence = VK_NULL_HANDLE;
 }
@@ -5904,9 +5930,11 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
 #endif
     if (held_image.held && held_image.generation != dev.swapchain_generation) held_image_drop();   // (its swapchain is gone)
     const bool was_held = held_image.held;
+    const bool was_ahead = was_held && held_image.ahead;   // (RX_VK_ACQUIRE_AHEAD: asked for right after the present before)
     if (!was_held && !acquire_fence_ready()) return;   // (no fence to acquire with: the frame is not shown)
     if (was_held) index = held_image.index;   // (acquired at an earlier present, not free then: no other acquire meanwhile)
     VkResult res = VK_SUCCESS;
+    const int64_t image_t0 = fps_clock();   // (the window's image: its acquire and its fence, image_waits)
     if (!was_held) res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, VK_NULL_HANDLE, acquire_fence, &index);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (acquire_t0) fps_wait(fps_stats::kPace, fps_clock() - acquire_t0);
@@ -5934,22 +5962,31 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
         return;
     }
     if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) return;
-    {   // (#1376: the image free before any work for it goes to the queue; a held one is looked at without waiting)
+    {   // (#1376: the image free before any work for it goes to the queue; a held one is looked at without waiting, and one
+        // asked for a present ahead is waited for as one acquired now, once it is not free at once)
         const int64_t free_t0 = fence_t0 ? fps_clock() : 0;
-        const bool ready = image_free(was_held ? 0 : kImageFreeNs);
+        bool ready;
+        if (was_ahead) {
+            ready = image_free(0);
+            if (ready) image_waits.ahead_free++;
+            else image_waits.ahead_waited++, ready = image_free(kImageFreeNs);
+        } else {
+            ready = image_free(was_held ? 0 : kImageFreeNs);
+        }
         if (free_t0) fps_wait(fps_stats::kPace, fps_clock() - free_t0);
+        image_waits_note(fps_clock() - image_t0);
         static int said;     // (the first 16 holds are said, and their ends)
         static bool told;    // (this hold was said)
         if (!ready) {
-            if (!was_held) {
+            if (!was_held || was_ahead) {
                 told = said < 16;
                 if (told) said++, logf("vk: the window's image was not given back in 250 ms (the window hidden?): frames are not "
                                        "shown until it is");
             }
-            held_image = {true, index, dev.swapchain_generation};
+            held_image = {true, index, dev.swapchain_generation, false};
             return;
         }
-        held_image.held = false;
+        held_image.held = false, held_image.ahead = false;
         if (was_held && told) told = false, logf("vk: the window's image was given back: frames are shown again");
     }
     if (vkResetFences(dev.device, 1, &f.done) == VK_ERROR_DEVICE_LOST) device_lost();
@@ -6092,8 +6129,68 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
         return;
     }
     present_copy_done = f.done;
-    present_out(index, qk);
+    const uint64_t generation = dev.swapchain_generation;
+    const bool shown = present_out(index, qk);
     present_copy_done = VK_NULL_HANDLE;
+    // (RX_VK_ACQUIRE_AHEAD=1: the next present's image asked for now, with the queue's lock let go, so that its fence has the
+    // next frame to be signaled in. Only after a game frame's present that was made, on the swapchain it was copied for)
+    if (acquire_ahead_wanted() && shown && src && generation == dev.swapchain_generation) {
+        if (qk.owns_lock()) qk.unlock();
+        acquire_ahead();
+    }
+}
+
+// (longshot) RX_VK_ACQUIRE_AHEAD=1 (off by default; 0 or unset: each image asked for at its own present, #1458's order). Since
+// #1376 the window's image is waited for on the CPU, at its present, on every GPU: in its fence (image_free) where the driver
+// hands the image back from vkAcquireNextImageKHR at once (AMD's on Windows), in the acquire itself where it waits there
+// (NVIDIA's, Mesa's). Asked for right after the present before, the image has the next frame's work to come back in, whichever
+// part holds the wait. Measured so far on AMD's Windows driver only: in a window the system gave the image back at its next
+// composition and the render thread waited 2.8-3.2 ms a frame for it (RX 9070 XT, driver 26.11.1, a 1280x720 window on a
+// 144 Hz desktop; full screen 0). The rules, the same on every GPU and system:
+// - Never waited for here: a timeout of 0, so a driver that waits in the acquire never holds the render thread after the
+//   present. None given at once (VK_NOT_READY, VK_TIMEOUT), or out of date, or the surface lost: nothing is out, and the next
+//   present acquires as without the switch (and meets the same result there, as before; on Linux its 100 ms timeout still
+//   tells a window that is not shown).
+// - One image out at most, acquired with an unsignaled fence that is not in use (acquire_fence_ready): none while one is held.
+// - The swapchain is one thread's at a time: present_image_mu is held (frame generation's presents and its latency log take
+//   it too), and the presenter thread is off. The queue's lock is not held: the replay's submits go on meanwhile.
+// - Its present waits for it up to kImageFreeNs as for an image acquired then, and only then holds it (#1376's path). A
+//   swapchain made again meanwhile lets it go (held_image_drop: its fence reused if signaled, else a new one).
+// - Not while frame generation runs (its presents ahead hold images of their own), with the presenter thread on, or under
+//   FIFO (V-Sync On, or a driver's only mode: the acquire is what paces there): each image asked for at its present, as before.
+static bool acquire_ahead_wanted() {
+    static const bool wanted = [] {
+        const bool on = env_on("RX_VK_ACQUIRE_AHEAD");
+        logf("vk: acquire ahead: %s", on ? "on: the next image asked for right after each present (RX_VK_ACQUIRE_AHEAD=1; "
+                                           "measured so far on AMD's Windows driver in a window)"
+                                         : "off (RX_VK_ACQUIRE_AHEAD=1: on)");
+        return on;
+    }();
+    if (!wanted) return false;
+    const int why = framegen_on() ? 1 : present_thread_on() ? 2
+                    : dev.swap_mode != VK_PRESENT_MODE_IMMEDIATE_KHR && dev.swap_mode != VK_PRESENT_MODE_MAILBOX_KHR ? 3 : 0;
+    static int told = -1;
+    if (why != told) {
+        told = why;
+        static const char* const whys[] = {"", "frame generation runs", "the presenter thread is on (RX_VK_PRESENT_THREAD=1)",
+                                           "the swapchain is FIFO (V-Sync On, or the window's only mode)"};
+        if (why) logf("vk: acquire ahead: not now, %s: each image asked for at its present", whys[why]);
+        else logf("vk: acquire ahead: each next image asked for right after the present");
+    }
+    return !why;
+}
+/// (present_image_mu held, the queue's lock not; right after a present that was made) The next present's image, asked for now
+static void acquire_ahead() {
+    if (held_image.held || !dev.swapchain || !acquire_fence_ready()) return;
+    uint32_t index = 0;
+    const VkResult res = vkAcquireNextImageKHR(dev.device, dev.swapchain, 0, VK_NULL_HANDLE, acquire_fence, &index);
+    if (res == VK_ERROR_DEVICE_LOST) device_lost();
+    if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {   // (no image: the fence untouched, the next present acquires)
+        image_waits.ahead_not_given++;
+        return;
+    }
+    held_image = {true, index, dev.swapchain_generation, true};
+    image_waits.ahead++;
 }
 
 bool present_commit(const PendingPresent& p) {

@@ -80,7 +80,7 @@ static void monitor_init(pthread_mutex_t *mu, pthread_cond_t *cv) {
         }                                                                                                             \
     } while (0)
 
-/* ---- futexes: condition variables, WaitOnAddress ---- */
+/* ---- futexes: SRW locks, condition variables, WaitOnAddress ---- */
 static long futex(volatile uint32_t *a, int op, uint32_t v, const struct timespec *ts) {
     return syscall(SYS_futex, a, op, v, ts, NULL, 0);
 }
@@ -88,19 +88,19 @@ static struct timespec rel_ms(DWORD ms) {
     struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
     return ts;
 }
-/* A sleeper registers under its associated lock before releasing that lock.
-   The sequence handles a wake between the unlock and entering the kernel. */
-static void cv_wake(CONDITION_VARIABLE *cv, int count) {
-    if (!__atomic_load_n(&cv->waiters, __ATOMIC_SEQ_CST)) return;
+/* Condition variables: seq moves at every wake that has a waiter, and a waiter sleeps on the value it read before it let
+   its lock go. waiters counts the threads between "about to let the lock go" and "awake again": a wake that reads 0 makes
+   no system call. The waiter counts itself in (sequentially consistent) while it still holds the lock it waits with, and
+   the waker, who changed what the waiter tests under that lock (or took it after the change), reads the count after
+   that: it sees the waiter, or the waiter had not yet checked and sees the change. */
+void posix_cv_wake(CONDITION_VARIABLE *cv, int n) {
     __atomic_add_fetch(&cv->seq, 1, __ATOMIC_SEQ_CST);
-    futex(&cv->seq, FUTEX_WAKE_PRIVATE, count, NULL);
+    futex(&cv->seq, FUTEX_WAKE_PRIVATE, (uint32_t)n, NULL);
 }
-void WakeConditionVariable(CONDITION_VARIABLE *cv) { cv_wake(cv, 1); }
-void WakeAllConditionVariable(CONDITION_VARIABLE *cv) { cv_wake(cv, INT_MAX); }
-static BOOL cv_wait(CONDITION_VARIABLE *cv, DWORD ms, void (*unlock)(void *), void (*relock)(void *, ULONG), void *l, ULONG flags) {
+static BOOL cv_wait(CONDITION_VARIABLE *cv, DWORD ms, void (*unlock)(void *, ULONG), void (*relock)(void *, ULONG), void *l, ULONG flags) {
     __atomic_add_fetch(&cv->waiters, 1, __ATOMIC_SEQ_CST);
     const uint32_t seq = __atomic_load_n(&cv->seq, __ATOMIC_SEQ_CST);
-    unlock(l);
+    unlock(l, flags);
     struct timespec ts = rel_ms(ms);
     const long r = futex(&cv->seq, FUTEX_WAIT_PRIVATE, seq, ms == INFINITE ? NULL : &ts);
     const int timed_out = r == -1 && errno == ETIMEDOUT;
@@ -109,12 +109,15 @@ static BOOL cv_wait(CONDITION_VARIABLE *cv, DWORD ms, void (*unlock)(void *), vo
     if (timed_out) { last_error = ERROR_TIMEOUT; return FALSE; }
     return TRUE;
 }
-static void srw_unlock(void *l) { pthread_rwlock_unlock((pthread_rwlock_t *)l); }
-static void srw_relock(void *l, ULONG flags) {
-    if (flags & CONDITION_VARIABLE_LOCKMODE_SHARED) pthread_rwlock_rdlock((pthread_rwlock_t *)l);
-    else pthread_rwlock_wrlock((pthread_rwlock_t *)l);
+static void srw_unlock(void *l, ULONG flags) {
+    if (flags & CONDITION_VARIABLE_LOCKMODE_SHARED) ReleaseSRWLockShared((SRWLOCK *)l);
+    else ReleaseSRWLockExclusive((SRWLOCK *)l);
 }
-static void cs_unlock(void *l) { pthread_mutex_unlock((pthread_mutex_t *)l); }
+static void srw_relock(void *l, ULONG flags) {
+    if (flags & CONDITION_VARIABLE_LOCKMODE_SHARED) AcquireSRWLockShared((SRWLOCK *)l);
+    else AcquireSRWLockExclusive((SRWLOCK *)l);
+}
+static void cs_unlock(void *l, ULONG flags) { (void)flags; pthread_mutex_unlock((pthread_mutex_t *)l); }
 static void cs_relock(void *l, ULONG flags) { (void)flags; pthread_mutex_lock((pthread_mutex_t *)l); }
 BOOL SleepConditionVariableSRW(CONDITION_VARIABLE *cv, SRWLOCK *l, DWORD ms, ULONG flags) {
     return cv_wait(cv, ms, srw_unlock, srw_relock, l, flags);

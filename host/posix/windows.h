@@ -12,6 +12,7 @@
 #define _GNU_SOURCE
 #endif
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stddef.h>
@@ -20,7 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <linux/futex.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -150,33 +153,164 @@ void SetLastError(DWORD e);
 #define _ReadWriteBarrier() __atomic_signal_fence(__ATOMIC_SEQ_CST)
 #define YieldProcessor() __builtin_ia32_pause()
 
-/* ---- locks: SRW locks are POSIX rwlocks (zero-initialised is valid, as on Windows); condition variables a futex
-   word, so they wait with either an SRW lock or a critical section ---- */
-typedef pthread_rwlock_t SRWLOCK, *PSRWLOCK;
-#define SRWLOCK_INIT PTHREAD_RWLOCK_INITIALIZER
-typedef struct { volatile uint32_t seq, waiters; } CONDITION_VARIABLE, *PCONDITION_VARIABLE;
+/* ---- locks: an SRW lock is one futex word (zero-initialised is valid, as on Windows): the writer bit, a count of readers
+   and two flags that say a thread may be asleep on the word, so a release with nobody asleep is one atomic exchange and no
+   system call. A busy lock is spun on a little (win32_posix.c) before its thread sleeps, as Windows' is; glibc's
+   pthread_rwlock_t it replaces slept at once. Readers do not wait for a waiting writer (glibc's default too: the host's
+   readers take a lock again while they hold it). A condition variable is a generation word and a count of its waiters:
+   a wake with no waiter makes no system call. That is right where the waker changes what the waiters test under the lock
+   they sleep with, or takes that lock after the change and before the wake, as every wake in host/ does; a waiter counts
+   itself in before it lets the lock go. They wait with either an SRW lock or a critical section ---- */
+typedef struct { volatile uint32_t state; } SRWLOCK, *PSRWLOCK;
+#define SRWLOCK_INIT {0}
+#define POSIX_SRW_WRITER 0x1u       /* held exclusive */
+#define POSIX_SRW_SLEEP_X 0x2u      /* an exclusive acquirer may be asleep: a release wakes one */
+#define POSIX_SRW_SLEEP_S 0x4u      /* a shared acquirer may be asleep: a release wakes all */
+#define POSIX_SRW_SLEEP (POSIX_SRW_SLEEP_X | POSIX_SRW_SLEEP_S)
+#define POSIX_SRW_READER 0x8u       /* one shared holder */
+typedef struct { volatile uint32_t seq; volatile uint32_t waiters; } CONDITION_VARIABLE, *PCONDITION_VARIABLE;
 #define CONDITION_VARIABLE_INIT {0, 0}
 #define CONDITION_VARIABLE_LOCKMODE_SHARED 0x1
 typedef pthread_mutex_t CRITICAL_SECTION, *LPCRITICAL_SECTION;
-static inline void InitializeSRWLock(SRWLOCK *l) { pthread_rwlock_init(l, NULL); }
-static inline void AcquireSRWLockExclusive(SRWLOCK *l) { pthread_rwlock_wrlock(l); }
-static inline void ReleaseSRWLockExclusive(SRWLOCK *l) { pthread_rwlock_unlock(l); }
-static inline void AcquireSRWLockShared(SRWLOCK *l) { pthread_rwlock_rdlock(l); }
-static inline void ReleaseSRWLockShared(SRWLOCK *l) { pthread_rwlock_unlock(l); }
-static inline BOOL TryAcquireSRWLockExclusive(SRWLOCK *l) { return pthread_rwlock_trywrlock(l) == 0; }
-static inline BOOL TryAcquireSRWLockShared(SRWLOCK *l) { return pthread_rwlock_tryrdlock(l) == 0; }
+void posix_cv_wake(CONDITION_VARIABLE *cv, int n);   /* (win32_posix.c) */
+/* The system's part of the locks: sleep while *w still reads `expected` (returns at once when it does not), and wake up to
+   n sleepers on w. Everything else here is portable; another system's wait-on-address replaces these two. */
+static inline void posix_srw_sleep(volatile uint32_t *w, uint32_t expected) { syscall(SYS_futex, w, FUTEX_WAIT_PRIVATE, expected, NULL, NULL, 0); }
+static inline void posix_srw_wake_n(volatile uint32_t *w, int n) { syscall(SYS_futex, w, FUTEX_WAKE_PRIVATE, (uint32_t)n, NULL, NULL, 0); }
+/* SRW locks: the fast paths are the inline functions below (one compare-and-swap to take a free lock, one exchange to give an
+   exclusive one back, no system call unless a thread sleeps on it); these are the busy cases, kept out of line. The word is
+   the writer bit, the readers (counted in POSIX_SRW_READER units) and the two sleep flags. A thread that finds the lock busy
+   spins a few hundred pauses (the holder is usually about to let go: the host's critical sections are short), then raises its
+   flag with a compare-and-swap that fails when the lock changed meanwhile, and sleeps on the word as it read it (the system
+   refuses to sleep when the word has moved on, so a release between the flag and the sleep is not missed). A release that
+   finds a flag clears both with the exchange that lets go (or, for the last reader, with a compare-and-swap that only
+   succeeds while nobody holds the lock) and wakes: everyone when a reader may be asleep, else one. That one, once it has
+   the lock, raises the exclusive flag again for the sleepers behind it, so a chain of releases hands the lock on. Whoever
+   takes a free lock keeps the flags it finds: the sleepers are woken by whoever lets go next. The wake is made after the
+   release: the woken thread does not find the lock still held by the thread that woke it. */
+#ifndef POSIX_SRW_SPIN_PAUSES
+#define POSIX_SRW_SPIN_PAUSES 200   /* (tests/test_posix_srwlock.py --bench builds it with other values) */
+#endif
+/* (static and noinline, not inline: GCC's -Werror=attributes refuses both; `unused` for the files that never take an SRW lock. The usable processors
+   are read with the raw system call, so nothing here needs _GNU_SOURCE (the define at the top of this file comes too late for a file that
+   included a libc header first): sched_getaffinity and CPU_COUNT are declared only with it) */
+#ifndef __cplusplus
+extern long syscall(long number, ...);   /* (declared by unistd.h only with _DEFAULT_SOURCE: not in strict -std=c11) */
+#endif
+static __attribute__((noinline, unused)) int posix_srw_spins(void) {
+    static int spins = -1;   /* (benign race: every thread computes the same value) */
+    int s = __atomic_load_n(&spins, __ATOMIC_RELAXED);
+    if (s < 0) {
+        unsigned long set[16];   /* (1024 processors, as glibc's cpu_set_t: a mask the kernel cannot fit in it fails, as before) */
+        const long bytes = syscall(SYS_sched_getaffinity, 0, sizeof set, set);   /* (the bytes of mask the kernel wrote, or -1) */
+        int cpus = 0;
+        for (long i = 0; i < bytes / (long)sizeof set[0]; i++) cpus += __builtin_popcountl(set[i]);
+        s = bytes > 0 && cpus > 1 ? POSIX_SRW_SPIN_PAUSES : 0;   /* (a spin cannot see the holder let go on one processor) */
+        __atomic_store_n(&spins, s, __ATOMIC_RELAXED);
+    }
+    return s;
+}
+static __attribute__((noinline, unused)) void posix_srw_acquire_exclusive(SRWLOCK *l) {
+    const int spins = posix_srw_spins();
+    uint32_t asleep = 0;   /* (POSIX_SRW_SLEEP_X once this thread has slept: the ones behind it may still be) */
+    uint32_t s = __atomic_load_n(&l->state, __ATOMIC_RELAXED);
+    for (int spun = 0;;) {
+        if (!(s & ~POSIX_SRW_SLEEP)) {   /* (nobody holds it) */
+            if (__atomic_compare_exchange_n(&l->state, &s, s | POSIX_SRW_WRITER | asleep, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+            continue;
+        }
+        if (spun < spins) {
+            spun++;
+            __builtin_ia32_pause();
+            s = __atomic_load_n(&l->state, __ATOMIC_RELAXED);
+            continue;
+        }
+        if (!(s & POSIX_SRW_SLEEP_X)) {
+            if (!__atomic_compare_exchange_n(&l->state, &s, s | POSIX_SRW_SLEEP_X, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) continue;
+            s |= POSIX_SRW_SLEEP_X;
+        }
+        posix_srw_sleep(&l->state, s);
+        asleep = POSIX_SRW_SLEEP_X;
+        s = __atomic_load_n(&l->state, __ATOMIC_RELAXED);
+    }
+}
+static __attribute__((noinline, unused)) void posix_srw_acquire_shared(SRWLOCK *l) {
+    const int spins = posix_srw_spins();
+    uint32_t s = __atomic_load_n(&l->state, __ATOMIC_RELAXED);
+    for (int spun = 0;;) {
+        if (!(s & POSIX_SRW_WRITER)) {
+            if (__atomic_compare_exchange_n(&l->state, &s, s + POSIX_SRW_READER, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+            continue;
+        }
+        if (spun < spins) {
+            spun++;
+            __builtin_ia32_pause();
+            s = __atomic_load_n(&l->state, __ATOMIC_RELAXED);
+            continue;
+        }
+        if (!(s & POSIX_SRW_SLEEP_S)) {
+            if (!__atomic_compare_exchange_n(&l->state, &s, s | POSIX_SRW_SLEEP_S, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) continue;
+            s |= POSIX_SRW_SLEEP_S;
+        }
+        posix_srw_sleep(&l->state, s);
+        s = __atomic_load_n(&l->state, __ATOMIC_RELAXED);
+    }
+}
+/* an exclusive release that cleared the flags `flags_seen` */
+static __attribute__((noinline, unused)) void posix_srw_wake(SRWLOCK *l, uint32_t flags_seen) {
+    posix_srw_wake_n(&l->state, flags_seen & POSIX_SRW_SLEEP_S ? INT_MAX : 1);
+}
+/* the last reader has let go and sleepers' flags are up: clear them if nobody has taken the lock since (whoever has will
+   find them when it lets go) and wake */
+static __attribute__((noinline, unused)) void posix_srw_release_shared(SRWLOCK *l) {
+    uint32_t s = __atomic_load_n(&l->state, __ATOMIC_RELAXED);
+    while (!(s & ~POSIX_SRW_SLEEP) && (s & POSIX_SRW_SLEEP)) {
+        if (__atomic_compare_exchange_n(&l->state, &s, 0, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+            posix_srw_wake(l, s);
+            return;
+        }
+    }
+}
+static inline void InitializeSRWLock(SRWLOCK *l) { __atomic_store_n(&l->state, 0, __ATOMIC_RELAXED); }
+static inline void AcquireSRWLockExclusive(SRWLOCK *l) {
+    uint32_t free_lock = 0;
+    if (__builtin_expect(!__atomic_compare_exchange_n(&l->state, &free_lock, POSIX_SRW_WRITER, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED), 0))
+        posix_srw_acquire_exclusive(l);
+}
+static inline void ReleaseSRWLockExclusive(SRWLOCK *l) {
+    const uint32_t was = __atomic_exchange_n(&l->state, 0, __ATOMIC_RELEASE);   /* (only the writer and the sleepers' flags are set) */
+    if (__builtin_expect(was & POSIX_SRW_SLEEP, 0)) posix_srw_wake(l, was);
+}
+static inline void AcquireSRWLockShared(SRWLOCK *l) {
+    uint32_t s = __atomic_load_n(&l->state, __ATOMIC_RELAXED);
+    if (__builtin_expect((s & POSIX_SRW_WRITER) || !__atomic_compare_exchange_n(&l->state, &s, s + POSIX_SRW_READER, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED), 0))
+        posix_srw_acquire_shared(l);
+}
+static inline void ReleaseSRWLockShared(SRWLOCK *l) {
+    const uint32_t was = __atomic_fetch_sub(&l->state, POSIX_SRW_READER, __ATOMIC_RELEASE);
+    if (__builtin_expect((was & POSIX_SRW_SLEEP) && (was & ~POSIX_SRW_SLEEP) == POSIX_SRW_READER, 0)) posix_srw_release_shared(l);   /* (the last reader, with sleepers) */
+}
+static inline BOOL TryAcquireSRWLockExclusive(SRWLOCK *l) {
+    uint32_t s = __atomic_load_n(&l->state, __ATOMIC_RELAXED);
+    while (!(s & ~POSIX_SRW_SLEEP))
+        if (__atomic_compare_exchange_n(&l->state, &s, s | POSIX_SRW_WRITER, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return TRUE;
+    return FALSE;
+}
+static inline BOOL TryAcquireSRWLockShared(SRWLOCK *l) {
+    uint32_t s = __atomic_load_n(&l->state, __ATOMIC_RELAXED);
+    while (!(s & POSIX_SRW_WRITER))
+        if (__atomic_compare_exchange_n(&l->state, &s, s + POSIX_SRW_READER, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return TRUE;
+    return FALSE;
+}
 void InitializeCriticalSection(CRITICAL_SECTION *cs);
 static inline BOOL InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION *cs, DWORD n) { (void)n; InitializeCriticalSection(cs); return TRUE; }
 static inline void EnterCriticalSection(CRITICAL_SECTION *cs) { pthread_mutex_lock(cs); }
 static inline void LeaveCriticalSection(CRITICAL_SECTION *cs) { pthread_mutex_unlock(cs); }
 static inline BOOL TryEnterCriticalSection(CRITICAL_SECTION *cs) { return pthread_mutex_trylock(cs) == 0; }
 static inline void DeleteCriticalSection(CRITICAL_SECTION *cs) { pthread_mutex_destroy(cs); }
-static inline void InitializeConditionVariable(CONDITION_VARIABLE *cv) {
-    cv->waiters = 0;
-    cv->seq = 0;
-}
-void WakeConditionVariable(CONDITION_VARIABLE *cv);
-void WakeAllConditionVariable(CONDITION_VARIABLE *cv);
+static inline void InitializeConditionVariable(CONDITION_VARIABLE *cv) { __atomic_store_n(&cv->seq, 0, __ATOMIC_RELAXED); __atomic_store_n(&cv->waiters, 0, __ATOMIC_RELAXED); }
+static inline void WakeConditionVariable(CONDITION_VARIABLE *cv) { if (__atomic_load_n(&cv->waiters, __ATOMIC_SEQ_CST)) posix_cv_wake(cv, 1); }
+static inline void WakeAllConditionVariable(CONDITION_VARIABLE *cv) { if (__atomic_load_n(&cv->waiters, __ATOMIC_SEQ_CST)) posix_cv_wake(cv, INT_MAX); }
 BOOL SleepConditionVariableSRW(CONDITION_VARIABLE *cv, SRWLOCK *l, DWORD ms, ULONG flags);
 BOOL SleepConditionVariableCS(CONDITION_VARIABLE *cv, CRITICAL_SECTION *cs, DWORD ms);
 BOOL WaitOnAddress(volatile void *addr, void *compare, SIZE_T size, DWORD ms);

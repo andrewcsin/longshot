@@ -191,7 +191,7 @@ struct SrwMutex {   // (a slim reader/writer lock: half std::mutex's cost, taken
     void unlock() { ReleaseSRWLockExclusive(&l); }
 };
 #else
-// (off Windows SRWLOCK is a pthread rwlock, host/posix/windows.h: more atomic steps than a mutex for a lock only ever taken whole)
+// (off Windows it stays a std::mutex, as when SRWLOCK was a pthread rwlock: host/posix/windows.h's is one futex word now, and this was not measured with it)
 using SrwMutex = std::mutex;
 #endif
 SrwMutex pools_mu;

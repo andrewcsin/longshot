@@ -84,6 +84,32 @@ int game_call(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *args,
     return 0;
 }
 
+/* the game's own Bool setter (host/game/flag_set.c's place): queued for the game's next update, which writes the live byte
+   and the save's copy (save_copy_of: the save's byte of that flag, as the game keeps it apart) */
+static struct { uint64_t mgr; uint32_t hash; int value; } setter_queue[8];
+static int nsetter;
+static uint8_t save_copy[64];
+static uint32_t save_copy_hash[64];
+int game_flag_set_bool_queued(uint64_t mgr, uint32_t hash, int value) {
+    if (!mgr || nsetter == 8) return 0;
+    setter_queue[nsetter].mgr = mgr, setter_queue[nsetter].hash = hash, setter_queue[nsetter].value = value, nsetter++;
+    return 1;
+}
+static int save_copy_of(uint32_t hash) {
+    for (int i = 0; i < 64; i++)
+        if (save_copy_hash[i] == hash) return save_copy[i];
+    return 0;
+}
+static void game_update(void) {   /* (applies the queued sets: the live byte through flags.c, the save's copy here) */
+    for (int i = 0; i < nsetter; i++) {
+        CHECK(game_flag_set_bool(setter_queue[i].mgr, setter_queue[i].hash, setter_queue[i].value));
+        int k = 0;
+        while (k < 63 && save_copy_hash[k] && save_copy_hash[k] != setter_queue[i].hash) k++;
+        save_copy_hash[k] = setter_queue[i].hash, save_copy[k] = (uint8_t)setter_queue[i].value;
+    }
+    nsetter = 0;
+}
+
 /* ---- GameDataMgr: a Bool container (flags.c's layout) and the Bool64bitKey container ---- */
 #define MGR (HEAP + 0x1000)
 #define BOOL_ENTRIES (HEAP + 0x4000)
@@ -245,7 +271,15 @@ int main(void) {
     put8(saria, 1);
     poll();
     CHECK(ngrants == 1 && !strcmp(grants[0].item, "Item_Melody_SariaSong") && grants[0].reason == GAME_ITEM_LEARNED);
-    CHECK(game_items_give("Item_Melody_SunSong", 1, 9) == 1 && *(uint8_t *)hos_guest_range(sun, 1) == 1);
+    /* a song given by a mod: through the game's own setter (queued: the live byte and the save's copy at its next update),
+       reported with the grant's tag once it is set, and not before */
+    CHECK(game_items_give("Item_Melody_SunSong", 1, 9) == 1 && *(uint8_t *)hos_guest_range(sun, 1) == 0 && nsetter == 1);
+    CHECK(game_items_give("Item_Melody_SunSong", 1, 11) == 1 && nsetter == 1);   /* (given, not applied yet: once) */
+    poll();
+    CHECK(!ngrants);
+    game_update();
+    CHECK(*(uint8_t *)hos_guest_range(sun, 1) == 1);
+    CHECK(save_copy_of(game_flag_hash("IsGet.Item_Melody_SunSong", strlen("IsGet.Item_Melody_SunSong"))) == 1);
     poll();
     CHECK(ngrants == 1 && !strcmp(grants[0].item, "Item_Melody_SunSong") && grants[0].tag == 9);
     poll();

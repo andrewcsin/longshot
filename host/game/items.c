@@ -212,6 +212,9 @@ static GameItemsScan scan;
 static uint8_t *scan_buf;
 static size_t scan_cap;
 static signed char song_was[SONGS];   /* -1 not known yet */
+/* a song a mod gave through the game's own setter (game_items_give): its grant's tag, reported by the poll when the flag
+   is seen set (the setter applies at the game's next update), 0 none */
+static uint32_t song_tag[SONGS];
 static uint32_t loads_seen, saves_seen;
 
 void game_items_watch(int on) {
@@ -219,6 +222,7 @@ void game_items_watch(int on) {
     if (on) {
         loads_seen = __atomic_load_n(&loads, __ATOMIC_ACQUIRE), saves_seen = __atomic_load_n(&saves, __ATOMIC_ACQUIRE);
         memset(song_was, -1, sizeof song_was);
+        memset(song_tag, 0, sizeof song_tag);
         __atomic_store_n(&watching, 1, __ATOMIC_RELEASE);
         hos_site_set("items.pouchAdd", game_items_site_add);
         hos_site_set("items.pouchAdded", game_items_site_added);
@@ -299,9 +303,11 @@ void game_items_poll(const GameItemsSink *sink, void *user) {
             GameItemGrant g;
             memset(&g, 0, sizeof g);
             snprintf(g.item, sizeof g.item, "%s", songs[i]);
-            g.count = 1, g.reason = GAME_ITEM_LEARNED;
+            g.count = 1, g.reason = GAME_ITEM_LEARNED, g.tag = song_tag[i];   /* (a mod's, when it gave it) */
             record(&g);
+            song_tag[i] = 0;
         }
+        if (reloaded) song_tag[i] = 0;   /* (a load before the setter applied: the grant's queue gives it again) */
         if (song_now[i] >= 0) song_was[i] = (signed char)song_now[i];
     }
 
@@ -383,14 +389,12 @@ int game_items_give(const char *name, int count, uint32_t tag) {
         const uint64_t mgr = game_flags_mgr();
         int v;
         if (!game_flag_bool(mgr, song_flag(song), &v)) return 0;
-        if (v) return 1;   /* (known already: nothing reaches the inventory, nothing is reported) */
-        if (!game_flag_set_bool(mgr, song_flag(song), 1)) return 0;
-        GameItemGrant g;
-        memset(&g, 0, sizeof g);
-        snprintf(g.item, sizeof g.item, "%s", name);
-        g.count = 1, g.reason = GAME_ITEM_LEARNED, g.tag = tag;
-        record(&g);
-        song_was[song] = 1;   /* (so the poll does not report it a second time, as the game's) */
+        if (v || song_tag[song]) return 1;   /* (known already, or given and not applied yet: nothing more is reported) */
+        /* the game's own Bool setter, which queues the live value and the save's copy for its next update (writing the
+           live byte alone would be lost at the next load: the save's copy would not have it). The poll reports it with
+           the tag when it sees the flag set */
+        if (!game_flag_set_bool_queued(mgr, song_flag(song), 1)) return 0;
+        song_tag[song] = tag ? tag : 1;
         return 1;
     }
     if (!(game_items_features() & GAME_ITEMS_GIVE)) return -1;

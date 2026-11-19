@@ -188,11 +188,12 @@ def core_module(menu):
     if len(tab_ids) != len(TABS) or not sections:
         raise SystemExit("vk_menu.cpp: kTabIds or kCoreSections not as menu_model_fixture.py reads them")
     fn = block(menu, "const char* ini_key(const Row& r) {")
-    keys = dict(re.findall(r'\{"((?:[^"\\]|\\.)*)", "([^"]+)"\}', fn[:fn.index("};")]))
+    # (its table of labels and keys, while one was left: every saved row is a module's now, #1633)
+    keys = dict(re.findall(r'\{"((?:[^"\\]|\\.)*)", "([^"]+)"\}', fn[:fn.index("};")])) if "};" in fn else {}
     by_value = dict(re.findall(r'if \(r\.value == (&[\w.]+)\) return "([^"]+)";', fn))
     rows = core_rows(menu)
     values = {}
-    out = ["static int core_value[%d];" % max(1, len(rows)), "MENU_MODULE(core) {"]
+    out = ["[[maybe_unused]] static int core_value[%d];   // (the core's value rows: none left, #1633)" % max(1, len(rows)), "MENU_MODULE(core) {"]
     for t, tab in enumerate(TABS):
         label = tab_ids[t]
         out.append('    { auto b = %s;' % ('menu::tab("%s", "%s", menu::order(%d))' % (label, label, (t + 1) * 100) if t < 6 else

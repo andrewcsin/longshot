@@ -143,9 +143,10 @@ def main():
     saved = [(label, value) for _, label, value in rows if value != "nullptr"]
     fn = src[src.index("const char* ini_key(const Row& r) {"):]
     fn = fn[:fn.index("\n}\n")]
-    entries = re.findall(r'\{"((?:[^"\\]|\\.)*)", "([^"]+)"\}', fn[:fn.index("};")])
+    # (ini_key's table of labels, while the table had saved rows: none now, every saved row a module's with its own key)
+    entries = re.findall(r'\{"((?:[^"\\]|\\.)*)", "([^"]+)"\}', fn[:fn.index("};")]) if "};" in fn else []
     by_value = dict(re.findall(r'if \(r\.value == (&[\w.]+)\) return "([^"]+)";', fn))
-    if not saved or not entries:
+    if (saved or entries) and not (saved and entries) or not module_keys():
         fail("vk_menu.cpp: the rows table or ini_key's table was not found")
     labels = {label for label, _ in saved}
     table_labels = [label for label, _ in entries]
@@ -169,7 +170,7 @@ def main():
     for label, value in saved:
         if value in by_value and label in table_of and table_of[label] != by_value[value]:
             fail("%s: ini_key gives %s by its value and %s by its table" % (label, by_value[value], table_of[label]))
-    print("PASS: %d saved rows, each with its key; %d keys as players' files hold them" % (len(saved), len(FROZEN)))
+    print("PASS: %d saved rows, each with its key; %d keys as players' files hold them" % (len(saved) + len(module_keys()), len(FROZEN)))
     return 0
 
 

@@ -213,10 +213,6 @@ bool row_fixed(const int* value) {
            (value == &opts.framegen_by && framegen_by_fixed()) ||   // (its line says why)
            (value == &opts.hud_layout && getenv("HOS_WIDE_UI") && *getenv("HOS_WIDE_UI"));   // (host/hos_wide_ui.c's, first)
 }
-const char* tx_damage_taken(int v) {
-    static const char* const names[] = {"Half", "Normal", "Double", "Quadruple"};
-    return names[v >= 0 && v < 4 ? v : 1];
-}
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
 // (longshot) Menu size: how large the overlays are drawn (vk_ui.h unit), Medium unless the player chooses Small or Large. It
 // was Auto by default, Large in fullscreen at 1080 lines and up while a controller opened the menu: the menu changed size with
@@ -320,6 +316,10 @@ void text_set(TextField& f, const char* t) {
 // (#1633) This file's own rows: the core module's (MENU_MODULE(core) below). The menu draws `rows`, these and the rows
 // modules describe, in the order the model works out
 namespace core {
+// (#1633: every other row is a module's, gpu/vk/menu/. What is left here is the core's section headings and the ImGui menu's
+// custom section: the rows it draws and presses with its own code until the panels' rework (bespoke_row: the model has them
+// as Custom, their label a fallback for another presenter): Custom output size's text field, the Controls row's bindings
+// grid, and the Debug tools' panel)
 Row rows[] = {
     // Graphics, in sections: a heading row is a section's title (draw_options draws it, the selection steps over it). The
     // Quality preset first, as it sets rows in every section. (Reflex, Anti-Lag 2, the Upscaler and the DLSS model only where
@@ -350,19 +350,10 @@ Row rows[] = {
     {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (longshot: opens its page)
      "The layout preset, the button prompts, and which gamepad button and which keys press each of the Switch's "
      "buttons."},
-    // Debug: the tools' switch, the tools themselves below it while they are on (cheat: menu_tick does what they do), then the
-    // developer's rows
-    {TAB_DEBUG, "Debug tools", &opts.debug_tools, 0, 1, 1, tx_onoff,
-     "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection and "
-     "movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed and damage.", nullptr, false, true},
+    // Debug: the tools' switch, Autosave and Damage taken (gpu/vk/menu/debug_tools.cpp), the tools themselves below it while
+    // they are on (cheat: menu_tick does what they do, draw_debug_rows lays them out), then the developer's rows
     {TAB_DEBUG, "Heart protection", nullptr, 0, 0, 0, nullptr,
      "Protects Link's hearts. Hits can still knock him back.", nullptr, false, true, 0},
-    {TAB_DEBUG, "Autosave:", &opts.transition_autosave, 0, 1, 1, tx_onoff,
-     "Works with Debug tools off. Turning it off skips supported autosaves. You can still save manually.", nullptr, false, true},
-    {TAB_DEBUG, "Damage taken", &opts.damage_taken, 0, 3, 1, tx_damage_taken,
-     "How much health Link loses from a hit. Normal is unchanged. Half rounds up to the next quarter heart. "
-     "Changes apply at once; healing is unchanged. Heart protection takes priority. Debug tools Off makes it Normal "
-     "until they are on again.", nullptr, false, true},
     {TAB_DEBUG, "No-clip flight", nullptr, 0, 0, 0, nullptr,
      "Enable double-tap Jump for takeoff and landing. Hold Jump to climb or L to descend.", nullptr, false, true, 1},
     {TAB_DEBUG, "Mark position", nullptr, 0, 0, 0, nullptr,
@@ -422,6 +413,12 @@ const char* core_key(const Row& r) {
     keys.push_back(r.value ? std::string(ini_key(r)) : "@" + std::string(r.name));
     return keys.back().c_str();
 }
+/// (the ImGui menu's own rows, drawn and pressed by its own code until the panels' rework: the Debug tools' panel (cheat),
+/// Custom output size's text field (field_rows), the Controls row's bindings grid (page 1). Custom to the model)
+bool bespoke_row(const Row& r) {
+    return r.cheat >= 0 ||
+           (!r.value && (!strcmp(r.name, "Custom output size") || (r.tab == TAB_CONTROLS && !strcmp(r.name, "Controls"))));
+}
 MENU_MODULE(core) {
     core_headings().clear();
     for (int t = 0; t <= TAB_PAGE; t++) {
@@ -440,7 +437,7 @@ MENU_MODULE(core) {
             st.key = core_key(r);
             st.label = r.name;
             st.help = r.help;
-            st.kind = r.value ? menu::Kind::Choice : menu::Kind::Action;
+            st.kind = r.value ? menu::Kind::Choice : bespoke_row(r) ? menu::Kind::Custom : menu::Kind::Action;
             st.value = r.value;
             st.lo = r.lo, st.hi = r.hi, st.step = r.step;
             st.restart = r.restart;
@@ -938,19 +935,10 @@ bool env_holds(const int* value) {
 Out player_custom_output{0, 0};   // (the player's own Output resolution size when HOS_OUTPUT_RES names another of its own)
 std::string ini_path() { return options_path(); }   // (the user folder's when --user names one: vk_paths.h)
 /// A row's line in longshot_options.ini (and its key over the control bridge, option_get and option_set). (longshot, #1633)
-/// Every saved row's key is written here, by the row's label, as players' files hold it: tests/test_menu_ini_keys.py
-/// keeps the list as it is. A row renamed keeps its key under its new label, and a row added gets one here; before, the
-/// key was made from the label, so renaming a row moved its setting and a player's value was lost. A label not here (a
-/// check's own rows) still gets the key made from it, as before.
+/// Every saved row is a module's, its key its own (Setting.key), as players' files hold it: tests/test_menu_ini_keys.py
+/// keeps them as they are, so renaming a row never moves its setting. A row with none (a check's own rows) gets the key
+/// made from its label, as before.
 const char* ini_key(const Row& r) {
-    static const struct {
-        const char* label;
-        const char* key;
-    } keys[] = {
-        {"Debug tools", "debug_tools"},
-        {"Autosave:", "autosave:"},
-        {"Damage taken", "damage_taken"},
-    };
     if (r.setting && r.setting->key) return r.setting->key;   // (#1633: a module's row: its own key)
     if (r.value == &monitor_pick) return "fullscreen_monitor";
     if (r.value == &opts.output_res) return "output_res";   // (host/nn_applet.c reads it at the start)
@@ -967,8 +955,6 @@ const char* ini_key(const Row& r) {
     // (longshot) Vibration (host/vibration.h), and its strength under the key it had as Rumble strength
     if (r.value == &opts.vibration) return "vibration";
     if (r.value == &opts.rumble) return "rumble_strength";
-    for (const auto& e : keys)
-        if (!strcmp(r.name, e.label)) return e.key;
     static char k[48];
     size_t n = 0;
     for (const char* p = r.name; *p && n + 1 < sizeof k; p++) k[n++] = *p == ' ' ? '_' : (char)tolower(*p);

@@ -50,6 +50,7 @@
 #include "modapi/modrt.h"
 #include "modapi/modrt_internal.h"
 #include "modapi/storage.h"
+#include "modapi/ui.h"
 #include "game/phases.h"
 
 /* ---- the host's ---- */
@@ -229,13 +230,16 @@ static void step(void) {
     }
     modstore_frame();
     modrt_frame_begin((int64_t)frame_no);
+    modui_frame_begin();
     const lsapi_frame fe = {(int64_t)frame_no, 1.0 / 60};
     lsapi_fire_game_frame(&fe);
     modstore_fire_loaded();
     lsapi_fire_game_update(&fe);
+    modui_update_end();
     modrt_writes_apply();
     modrt_frame_end();
     modrt_reap(gone);
+    modui_frame_end();
 }
 
 static const char *dash(const char *s) { return s && strcmp(s, "-") ? s : NULL; }

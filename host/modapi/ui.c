@@ -183,6 +183,7 @@ struct ModUi {
     ModUiEventSink sink;
     void *sink_user;
     JSValue js_events;        /* onEvents's function (JS_UNDEFINED none) */
+    JSValue js_flush;         /* requestFlush's function, called at the end of this frame's update round (JS_UNDEFINED none) */
     int snap_mod;             /* (the snapshot being built: its index in mods; -1 not in it) */
 };
 
@@ -299,7 +300,7 @@ static ModUi *ui_new(ModRt *m) {
     u->serial = ++next_serial;
     u->free_head = -1;
     u->snap_mod = -1;
-    u->js_events = JS_UNDEFINED;
+    u->js_events = u->js_flush = JS_UNDEFINED;
     for (int i = 0; i < MOUNTS; i++) u->mounts[i].node = -1;
     uis[nuis++] = u;
     m->ui = u;
@@ -1181,9 +1182,9 @@ void modui_mod_gone(ModRt *m) {
     ModUi *u = m->ui;
     if (!u) return;
 #ifndef MODUI_NO_JS
-    if (m->cx) JS_FreeValue(m->cx, u->js_events);
+    if (m->cx) JS_FreeValue(m->cx, u->js_events), JS_FreeValue(m->cx, u->js_flush);
 #endif
-    u->js_events = JS_UNDEFINED;
+    u->js_events = u->js_flush = JS_UNDEFINED;
     for (int i = 0; i < nuis; i++)
         if (uis[i] == u) {
             uis[i] = uis[--nuis];
@@ -1647,13 +1648,49 @@ static JSValue js_on_events(JSContext *cx, JSValueConst this_val, int argc, JSVa
     return JS_UNDEFINED;
 }
 
+static JSValue js_request_flush(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    if (!m || m->stopped) return JS_UNDEFINED;
+    if (argc < 1 || !JS_IsFunction(cx, argv[0])) return JS_ThrowTypeError(cx, "longshot/ui requestFlush: a function");
+    ModUi *u = m->ui ? m->ui : ui_new(m);
+    if (!u) return JS_ThrowOutOfMemory(cx);
+    JS_FreeValue(cx, u->js_flush);   /* (asked again this frame: the newest function, still called once) */
+    u->js_flush = JS_DupValue(cx, argv[0]);
+    return JS_UNDEFINED;
+}
+
+void modui_update_end(void) {
+    /* in load order; each mod's function is taken before it is called, so a request made during the call is the next
+       frame's (modrt_running does not change here: a mod a fault stops is reaped after, in modrt_reap) */
+    for (int r = 0; r < modrt_nrunning; r++) {
+        ModRt *m = modrt_running[r];
+        ModUi *u = m->ui;
+        if (!u || JS_IsUndefined(u->js_flush)) continue;
+        JSValue fn = u->js_flush;
+        u->js_flush = JS_UNDEFINED;
+        if (!m->stopped && m->cx) {
+            JS_UpdateStackTop(m->rt);
+            modrt_call(m, fn, 0, NULL, "longshot/ui flush", MODRT_CALLBACK_NS);
+        }
+        JS_FreeValue(m->cx, fn);
+    }
+}
+
 int modui_js_define(ModRt *m, JSValueConst obj) {
     JSContext *cx = m->cx;
     JSValue commit = JS_NewCFunction(cx, js_commit, "commit", 1);
     if (JS_IsException(commit) || JS_DefinePropertyValueStr(cx, obj, "commit", commit, JS_PROP_ENUMERABLE) < 0) return 0;
     JSValue on = JS_NewCFunction(cx, js_on_events, "onEvents", 1);
     if (JS_IsException(on) || JS_DefinePropertyValueStr(cx, obj, "onEvents", on, JS_PROP_ENUMERABLE) < 0) return 0;
+    JSValue flush = JS_NewCFunction(cx, js_request_flush, "requestFlush", 1);
+    if (JS_IsException(flush) || JS_DefinePropertyValueStr(cx, obj, "requestFlush", flush, JS_PROP_ENUMERABLE) < 0)
+        return 0;
     return 1;
 }
+
+#else
+
+void modui_update_end(void) {}
 
 #endif

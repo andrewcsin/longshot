@@ -230,6 +230,22 @@ log.info(out.join(" "));
                        'mount(h(Hud, null, h(Broken, null)));\n', after=["frames 1", "faults"])
     c.true("ui: a component that throws is the mod's fault, naming it",
            any("<Broken> threw while it rendered: RangeError: no hearts" in l for l in lines), "\n".join(lines))
+    # requestFlush (ui.c): the reconciler's batch once, at the end of the frame's update round; a render asked for while
+    # it runs (an effect that sets state) is the next frame's
+    lines = run_direct(exe, tmp, "ui_flush",
+                       'import { h, mount, Hud, Text, useState, useEffect } from "longshot/ui";\n'
+                       'game.update.on((e) => log.info("update", e.frame));\n'
+                       'function Count() {\n'
+                       '  const [n, setN] = useState(0);\n'
+                       '  log.info("render", n);\n'
+                       '  useEffect(() => { if (n < 2) setN(n + 1); }, [n]);\n'
+                       '  return h(Text, null, "n " + n);\n'
+                       '}\n'
+                       'mount(h(Hud, null, h(Count, null)));\n', after=["frames 4", "faults"])
+    c.eq("ui: requestFlush renders at the end of each frame's update round, a request made during it the next frame's",
+         mod_lines(lines, "local/ui_flush"),
+         ["update 1", "render 0", "update 2", "render 1", "update 3", "render 2", "update 4"])
+    c.eq("ui: requestFlush costs no fault", [l for l in lines if l.startswith("faults")], ["faults local/ui_flush 0 0"])
     lines = run_direct(exe, tmp, "imp_noexport", 'import { nothing } from "longshot/game";\n')
     c.true("imports: an export the module does not have fails to link",
            any(l.startswith("run failed SyntaxError") and "nothing" in l for l in lines), "\n".join(lines))

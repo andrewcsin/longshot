@@ -142,10 +142,11 @@ The source is one function expression, `(native, api) => ({ [specifier]: moduleO
 mod's context the first time the mod imports one of its modules (`host/modapi/ui_module.c`, from the module loader, under
 the entry's budget), so a mod that never imports it never pays for it, and calls it with:
 
-- `native`: the host's part, `modui_js_define`'s object (the UI's host side, [the channel](ui-channel.md)): `commit(ops)`
-  and `onEvents(fn)`; and, when the host has them, `requestFlush(fn)` (call `fn` once at the end of this frame's update
-  round; without it the reconciler commits from a promise job) and `settings` (`get(id)`, `set(id, value)`,
-  `onChange(fn)`; without it `useSetting` throws `NotAvailableError`);
+- `native`: the host's part, `modui_js_define`'s object (the UI's host side, [the channel](ui-channel.md)): `commit(ops)`,
+  `onEvents(fn)` and `requestFlush(fn)` (call `fn` once at the end of this frame's update round; a host without it
+  would have the reconciler commit from a promise job); and, when the host has it, `settings` (`get(id)`,
+  `set(id, value)`, `onChange(fn)`: the settings service's, not built yet; without it `useSetting` throws
+  `NotAvailableError`);
 - `api`: `{ game, longshot }`, the mod's own frozen objects of those modules (events to subscribe to, error classes).
 
 It returns each module's object, frozen; `bindings.c` makes a C module of it as of a schema namespace (its own members

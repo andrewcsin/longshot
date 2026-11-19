@@ -10,7 +10,8 @@ in load order; the HUD's regions; events to the owning mod's sink, a closed wind
 of other mods' slots.
 
 Then, in the source (tests/srccut.py): the runtime gives a mod's UI back before its context (modrt_destroy), the loader
-delivers the events at the frame event and builds the snapshot after the reap, the host table gives the renderer
+delivers the events at the frame event, calls the mods' requestFlush functions after the update event's listeners and
+builds the snapshot after the reap, the host table gives the renderer
 modui_host_snapshot and modui_host_post in MkwVkHost's last two places at version 38, the snapshot's one relaxed load with
 nothing new, and the renderer's hooks: its tick before the menu reads keys, nothing drawn and no ImGui frame for it while
 no mod shows anything, the game's input held back while a mod window has the focus, the menu's text input left to a mod's
@@ -50,13 +51,17 @@ def source_checks():
 
     loader = read("host/modapi/loader.c")
     frame = block(loader, "static void on_frame(void *user, uint64_t frame) {")
-    check(0 <= frame.index("modui_frame_begin();") < frame.index("lsapi_fire_game_frame(&e);"),
-          "host/modapi/loader.c: the UI's events are not delivered before the frame event")
+    check(frame.index("modrt_frame_begin(") < frame.index("modui_frame_begin();")
+          < frame.index("lsapi_fire_game_frame(&frame_payload);"),
+          "host/modapi/loader.c: the UI's events are not delivered before the frame event (in the frame's budget)")
     check(frame.index("if (!modrt_nrunning) return;") < frame.index("modui_frame_begin();"),
           "host/modapi/loader.c: the UI's events are looked at with no mod running")
     update = block(loader, "static void on_update(void *user, uint64_t frame) {")
     check(0 <= update.index("modrt_reap(on_gone);") < update.index("modui_frame_end();"),
           "host/modapi/loader.c: the snapshot is not built after the reap")
+    check(update.index("lsapi_fire_game_update(&frame_payload);") < update.index("modui_update_end();")
+          < update.index("modrt_writes_apply();"),
+          "host/modapi/loader.c: the mods' requestFlush functions are not called after the update event's listeners")
 
     ui = read("host/modapi/ui.c")
     take = block(ui, "const MkwVkUiSnapshot *modui_host_snapshot(void) {")

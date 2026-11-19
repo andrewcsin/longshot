@@ -72,6 +72,9 @@ void modrt_ui_set_event_sink(ModRt *m, ModUiEventSink sink, void *user);
 void modui_mod_gone(ModRt *m);
 /* At the frame event, before the mods' frame callbacks: the events posted since the last frame, to their mods' sinks */
 void modui_frame_begin(void);
+/* At the end of the update round (after the update event's listeners, before the frame's writes are made): each mod's
+   requestFlush function, once, in load order; a request made during that call is the next frame's */
+void modui_update_end(void);
 /* After the update event and modrt_reap: a new snapshot, when anything changed since the last */
 void modui_frame_end(void);
 
@@ -85,11 +88,15 @@ void modui_host_post(const MkwVkUiEvent *e);
 
 /* ---- the script's side: the native part of the module longshot/ui ---- */
 
-/* commit(ops) and onEvents(fn) defined on obj (an object of the mod's context): 1, or 0 with the context's exception pending.
+/* commit(ops), onEvents(fn) and requestFlush(fn) defined on obj (an object of the mod's context): 1, or 0 with the
+   context's exception pending. The native part of the module longshot/ui (and its jsx-runtime), which is JavaScript the
+   host ships (modapi/ui/runtime.js, made at the first import by host/modapi/ui_module.c).
    commit(ops): ops an array of ops (or its JSON text); true when applied, false when refused (a fault: the log says why).
    onEvents(fn): fn([[nodeId, eventName, payload], ...]) once a frame with the frame's events, under the callback budget.
-   TODO(Modding API M4 piece 7): the module longshot/ui (and longshot/ui/jsx-runtime) is the JS side's; it imports these as
-   its native part. They are not in the API schema (modapi/schema) until the API's modules land: the module names them */
+   requestFlush(fn): fn() once, at the end of this frame's update round (modui_update_end), under the callback budget; a
+   request made during that call counts for the next frame, as the fake game's (modapi/packages/mod-tools/lib/prelude.js).
+   The settings registry (native.settings: useSetting) comes with the settings service: without it useSetting throws
+   NotAvailableError */
 int modui_js_define(ModRt *m, JSValueConst obj);
 
 #ifdef __cplusplus

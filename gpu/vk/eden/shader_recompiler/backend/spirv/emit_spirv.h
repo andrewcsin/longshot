@@ -83,13 +83,19 @@ constexpr u32 WARP_BALLOT_WORDS = 2;
 constexpr u32 WARP_SHUFFLE_WORDS = 33;
 constexpr u32 WARP_BROADCAST_WORDS = 2;
 constexpr u32 WARP_WAIT = 1u << 16;   // (a wait for other lanes gives up after this many reads: a wrong word, not a hung GPU)
-// (its counters, three words right past the records buffer's regular end, which vk_draw.cpp fallback_buffers_of adds and
-// clears when the switch is on: the waits that gave up, and with RX_VK_MESH_SHARED_WARP_CHECK the answers compared with the
-// subgroup's and those that differed. They only grow and wrap; fallback_warp_counters logs them)
+// (its counters, four words right past the records buffer's regular end, which vk_draw.cpp fallback_buffers_of adds and
+// clears when the shared warp or the attribute pool is on: the waits that gave up, with RX_VK_MESH_SHARED_WARP_CHECK the
+// answers compared with the subgroup's and those that differed, and the attribute pool's waits for a slot that gave up
+// (mma_layout.h mesh_fallback_global_attributes). They only grow and wrap; fallback_warp_counters logs them)
 constexpr u32 WARP_COUNTER_BYTES = 16;
 constexpr u32 WARP_COUNTER_WAITS = 0;
 constexpr u32 WARP_COUNTER_COMPARED = 4;
 constexpr u32 WARP_COUNTER_DIFFERENT = 8;
+constexpr u32 WARP_COUNTER_POOL_WAITS = 12;
+/// Whether the records buffer carries those counters past its regular end: the shared warp's and the pool's waits count there
+[[nodiscard]] inline bool MeshFallbackCounters() {
+    return mesh_fallback_shared_warp || mesh_fallback_global_attributes;
+}
 /// The fallback's records buffer without those counters: the header and the records, and the attribute regions' pool where
 /// mma_layout.h mesh_fallback_global_attributes is on
 [[nodiscard]] inline u64 MeshFallbackRecordsBytes() {

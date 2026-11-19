@@ -27,9 +27,10 @@ constexpr uint64_t MESH_FALLBACK_CAPACITY = 5, MESH_FALLBACK_HEADER_WORDS = 8, M
 // (mma_layout.h mesh_fallback_global_attributes: the records buffer then holds the attribute regions' pool past the records)
 constexpr uint64_t MESH_FALLBACK_POOL_OFFSET = 128, MESH_FALLBACK_POOL_BYTES = 64;
 inline bool mesh_fallback_global_attributes = false;
-// (mma_layout.h mesh_fallback_shared_warp: its counters past the records, or past the pool)
+// (mma_layout.h mesh_fallback_shared_warp: its counters past the records, or past the pool; the pool's own wait counts there too)
 constexpr uint64_t WARP_COUNTER_BYTES = 16;
 inline bool mesh_fallback_shared_warp = false;
+inline bool MeshFallbackCounters() { return mesh_fallback_shared_warp || mesh_fallback_global_attributes; }
 }
 struct Program {
     uint32_t fallback_vertices_per_workgroup = 3;
@@ -153,12 +154,13 @@ static void run(const std::string& name) {
     } else if (name == "task_success") {
         success_reuse(true);
     } else if (name == "pool_records") {
-        // (the attribute regions' pool: the records buffer reaches its end, the payload as without it)
+        // (the attribute regions' pool: the records buffer reaches its end, then the counters its wait counts in; the payload as
+        // without it)
         Shader::Backend::SPIRV::mesh_fallback_global_attributes = true;
         require(fallback_buffers_of(p, out) && out && out->records_address, "initialization with the pool failed");
-        require(out->records_bytes == 128 + 64, "the records buffer does not hold the pool past the records");
+        require(out->records_bytes == 128 + 64 + 16, "the records buffer does not hold the pool, and its counters, past the records");
         require(out->payload_bytes == 44, "the pool changed the payload buffer");
-        require(!(records_usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT), "without the shared warp nothing copies out of the records");
+        require(records_usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT, "the pool's counters cannot be copied out of the records");
     } else if (name == "warp_counters" || name == "warp_counters_pool") {
         // (the shared warp's counters: right past the records' regular end, with the pool or without, and the buffer a copy's source)
         Shader::Backend::SPIRV::mesh_fallback_shared_warp = true;

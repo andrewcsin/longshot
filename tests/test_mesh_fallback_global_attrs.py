@@ -139,6 +139,7 @@ def emission():
                         ("Const(MESH_FALLBACK_POOL_SLOT_SHIFT)", "its generation from the rest"),
                         ("OpAtomicLoad(U32[1], slot_word", "the slot's word read until handed on"),
                         ("Const(MESH_FALLBACK_POOL_WAIT)", "a bounded wait"),
+                        ("MeshFallbackWarpCounter(WARP_COUNTER_POOL_WAITS)", "a wait that gives up counted"),
                         ("OpLoopMerge(done, next, spv::LoopControlMask::DontUnroll)", "the wait a loop"),
                         ("OpStore(mesh_attribute_ticket_shared, ticket)", "the ticket handed to the workgroup")):
         need(claim, needed, f"the slot's claim: {why}")

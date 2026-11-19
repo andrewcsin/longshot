@@ -197,13 +197,13 @@ def constants():
     text = (SPIRV / "emit_spirv.h").read_text(encoding="utf-8")
     v = {name: int(value) for name, value in re.findall(r"constexpr u32 (WARP_\w+) = (\d+);", text)}
     for name in ("WARP_REGION_WORDS", "WARP_BALLOT_WORDS", "WARP_SHUFFLE_WORDS", "WARP_BROADCAST_WORDS", "WARP_COUNTER_BYTES",
-                 "WARP_COUNTER_WAITS", "WARP_COUNTER_COMPARED", "WARP_COUNTER_DIFFERENT"):
+                 "WARP_COUNTER_WAITS", "WARP_COUNTER_COMPARED", "WARP_COUNTER_DIFFERENT", "WARP_COUNTER_POOL_WAITS"):
         if name not in v:
             raise SystemExit(f"emit_spirv.h has no {name}")
     if v["WARP_SHUFFLE_WORDS"] != 33:   # (a value a lane and the arrivals)
         raise SystemExit("a shuffle's words are not 32 values and an arrival word")
-    counters = (v["WARP_COUNTER_WAITS"], v["WARP_COUNTER_COMPARED"], v["WARP_COUNTER_DIFFERENT"])
-    if len(set(counters)) != 3 or any(c % 4 or c + 4 > v["WARP_COUNTER_BYTES"] for c in counters):
+    counters = (v["WARP_COUNTER_WAITS"], v["WARP_COUNTER_COMPARED"], v["WARP_COUNTER_DIFFERENT"], v["WARP_COUNTER_POOL_WAITS"])
+    if len(set(counters)) != 4 or any(c % 4 or c + 4 > v["WARP_COUNTER_BYTES"] for c in counters):
         raise SystemExit("the shared warp's counters overlap or pass their bytes")
     need(text, "constexpr u32 WARP_WAIT = 1u << 16;", "the wait's bound changed")
     need(block(text, "inline u64 MeshFallbackRecordsBytes("), "mesh_fallback_global_attributes",
@@ -213,7 +213,7 @@ def constants():
 def host():
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     buffers = block(draw, "bool fallback_buffers_of(")
-    need(buffers, "mesh_fallback_shared_warp ? Shader::Backend::SPIRV::WARP_COUNTER_BYTES : 0", "the records buffer has no room for the counters")
+    need(buffers, "MeshFallbackCounters() ? Shader::Backend::SPIRV::WARP_COUNTER_BYTES : 0", "the records buffer has no room for the counters")
     need(buffers, "(warp_counters ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : 0)", "the counters cannot be copied out")
     record = block(draw, "bool fallback_record(")
     clear = record.index("vkCmdFillBuffer(cmd, f->records, Shader::Backend::SPIRV::MeshFallbackRecordsBytes()")

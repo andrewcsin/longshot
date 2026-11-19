@@ -2577,7 +2577,9 @@ void EmitContext::DefineMesh(const IR::Program& program) {
         // (thread 0 takes the next ticket, waits until the slot's holder a pool's length of tickets before has handed it on, and
         // leaves the ticket in the workgroup word. In a function of its own: the prologue must not branch, its block is a phi
         // predecessor of later ones. The holder started before, so it runs and hands the slot on; the wait is bounded all the
-        // same, as a hung GPU is worse than a wrong region: MESH_FALLBACK_POOL_WAIT reads)
+        // same, as a hung GPU is worse than a wrong region: MESH_FALLBACK_POOL_WAIT reads. A wait that gives up shares the
+        // slot with its last holder, so it is counted past the records (emit_spirv.h WARP_COUNTER_POOL_WAITS: the host logs
+        // it, vk_draw.cpp fallback_warp_counters))
         const Id function_type{TypeFunction(void_id, U32[1])};
         mesh_attribute_claim = OpFunction(void_id, spv::FunctionControlMask::MaskNone, function_type);
         Name(mesh_attribute_claim, "isbe_attribute_claim");
@@ -2619,6 +2621,15 @@ void EmitContext::DefineMesh(const IR::Program& program) {
         OpStore(waited, OpIAdd(U32[1], count, Const(1U)));
         OpBranch(header);
         AddLabel(done);
+        const Id gave_up{OpUGreaterThanEqual(U1, OpLoad(U32[1], waited), Const(MESH_FALLBACK_POOL_WAIT))};
+        const Id counted{OpLabel()};
+        const Id told{OpLabel()};
+        OpSelectionMerge(told, spv::SelectionControlMask::MaskNone);
+        OpBranchConditional(gave_up, counted, told);
+        AddLabel(counted);
+        OpAtomicIAdd(U32[1], MeshFallbackWarpCounter(WARP_COUNTER_POOL_WAITS), device, u32_zero_value, Const(1U));
+        OpBranch(told);
+        AddLabel(told);
         OpStore(mesh_attribute_ticket_shared, ticket);
         OpBranch(end_label);
         AddLabel(end_label);

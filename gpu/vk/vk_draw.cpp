@@ -7205,9 +7205,9 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     // from, a primitive's corners at a time: only the primitives the mesh workgroups output, not a slot's worst case each.
     // Slots a primitive could fill were ~650 MB for the floor grass's ~13900 slots; it outputs ~17 MB)
     // (and with mma_layout.h mesh_fallback_global_attributes, the attribute regions' pool past them: ~32 MB)
-    // (and with mma_layout.h mesh_fallback_shared_warp, its counters past those: emit_spirv.h WARP_COUNTER_BYTES, where the
-    // stages find them at MeshFallbackRecordsBytes())
-    const uint64_t warp_counters = Shader::Backend::SPIRV::mesh_fallback_shared_warp ? Shader::Backend::SPIRV::WARP_COUNTER_BYTES : 0;
+    // (and with mma_layout.h mesh_fallback_shared_warp or mesh_fallback_global_attributes, their counters past those:
+    // emit_spirv.h WARP_COUNTER_BYTES, where the stages find them at MeshFallbackRecordsBytes())
+    const uint64_t warp_counters = Shader::Backend::SPIRV::MeshFallbackCounters() ? Shader::Backend::SPIRV::WARP_COUNTER_BYTES : 0;
     const uint64_t records = (Shader::Backend::SPIRV::mesh_fallback_global_attributes
                                   ? Shader::Backend::SPIRV::MESH_FALLBACK_POOL_OFFSET + Shader::Backend::SPIRV::MESH_FALLBACK_POOL_BYTES
                                   : (uint64_t)(Shader::Backend::SPIRV::MESH_FALLBACK_HEADER_WORDS +
@@ -7226,7 +7226,7 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
     }
     FallbackBuffers f;
     void* mapped = nullptr;
-    // (TRANSFER_SRC: the shared warp's counters are copied out of the records, fallback_warp_counters)
+    // (TRANSFER_SRC: the shared warp's and the pool's counters are copied out of the records, fallback_warp_counters)
     const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | (warp_counters ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : 0);
     // (only the payload outgrown: the newest pair's records, which every program takes from, go with the bigger payload. Made
@@ -7446,18 +7446,20 @@ bool fallback_pipelines_ready(Program& p) {
 
 /// (longshot, mma_layout.h mesh_fallback_shared_warp) The shared warp's counters, the words past the records (emit_spirv.h
 /// WARP_COUNTER_*): the waits for other lanes that gave up, after which a ballot or a shuffle may have had a wrong answer, and
-/// with RX_VK_MESH_SHARED_WARP_CHECK the answers compared with the subgroup's and those that differed. Copied out after one
+/// with RX_VK_MESH_SHARED_WARP_CHECK the answers compared with the subgroup's and those that differed, and the attribute pool's
+/// waits for a slot that gave up (mma_layout.h mesh_fallback_global_attributes). Copied out after one
 /// fallback draw of a frame in every 600 and logged 30 frames later: each time with the check, otherwise only when more waits
 /// gave up since the last line. Called after the barrier that follows the draw's stages.
 void fallback_warp_counters(VkCommandBuffer cmd, const FallbackBuffers& f) {
     namespace spirv = Shader::Backend::SPIRV;
-    if (!spirv::mesh_fallback_shared_warp || !f.warp_counters_cleared) return;
+    if (!spirv::MeshFallbackCounters() || !f.warp_counters_cleared) return;
     thread_local VkBuffer copy = VK_NULL_HANDLE;
     thread_local VmaAllocation copy_mem = nullptr;
     thread_local uint32_t* words = nullptr;
     thread_local uint64_t copied = 0;   // (the frame of the last copy)
     thread_local bool pending = false;
     thread_local uint32_t waits_told = 0;
+    thread_local uint32_t pool_waits_told = 0;
     const uint64_t frame = texture_frame_no();
     if (pending && frame > copied + 30) {
         pending = false;
@@ -7470,6 +7472,11 @@ void fallback_warp_counters(VkCommandBuffer cmd, const FallbackBuffers& f) {
             logf("vk: the mesh fallback's shared warp: %u waits for other lanes gave up so far, and the ballots and shuffles after "
                  "them may be wrong (RX_VK_MESH_SHARED_WARP=0: the subgroup's warp)", waits);
         waits_told = waits;
+        const uint32_t pool_waits = words[spirv::WARP_COUNTER_POOL_WAITS / 4];
+        if (pool_waits != pool_waits_told)
+            logf("vk: the mesh fallback's attribute pool: %u waits for a slot gave up so far, and those workgroups shared a "
+                 "region with another, whose geometry may be wrong (RX_VK_MESH_GLOBAL_ATTRS=0: the regions in workgroup memory)", pool_waits);
+        pool_waits_told = pool_waits;
     }
     if (pending || frame % 600 != 300 || frame == copied) return;
     if (!copy && !create_buffer_cached(spirv::WARP_COUNTER_BYTES, VK_BUFFER_USAGE_TRANSFER_DST_BIT, copy, copy_mem, (void**)&words)) return;
@@ -7518,9 +7525,9 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     if (f->records_bytes >= Shader::Backend::SPIRV::MESH_FALLBACK_POOL_OFFSET + Shader::Backend::SPIRV::MESH_FALLBACK_POOL_BYTES)
         vkCmdFillBuffer(cmd, f->records, Shader::Backend::SPIRV::MESH_FALLBACK_POOL_OFFSET,
                         Shader::Backend::SPIRV::MESH_FALLBACK_POOL_HEADER_BYTES, 0);
-    // (the shared warp's counters past the records, emit_spirv.h WARP_COUNTER_*: at zero once, when the buffer is first used;
-    // from then on they only grow)
-    if (Shader::Backend::SPIRV::mesh_fallback_shared_warp && !f->warp_counters_cleared &&
+    // (the shared warp's and the pool's counters past the records, emit_spirv.h WARP_COUNTER_*: at zero once, when the buffer
+    // is first used; from then on they only grow)
+    if (Shader::Backend::SPIRV::MeshFallbackCounters() && !f->warp_counters_cleared &&
         f->records_bytes >= Shader::Backend::SPIRV::MeshFallbackRecordsBytes() + Shader::Backend::SPIRV::WARP_COUNTER_BYTES) {
         vkCmdFillBuffer(cmd, f->records, Shader::Backend::SPIRV::MeshFallbackRecordsBytes(), Shader::Backend::SPIRV::WARP_COUNTER_BYTES, 0);
         f->warp_counters_cleared = true;

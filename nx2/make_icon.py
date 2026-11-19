@@ -35,6 +35,22 @@ def images_of(im):
     return [(s, png_of(square(im, s))) for s in SIZES]
 
 
+def images_of_ico(data):
+    """[(size, PNG bytes)] of an .ico whose images are PNGs (as ico_of writes them, and builder/setup/longshot.ico has them):
+    read as they are, with no Pillow (the builders that make releases need none)"""
+    reserved, kind, n = struct.unpack("<HHH", data[:6])
+    if reserved or kind != 1 or not n:
+        raise ValueError("not an icon file")
+    out = []
+    for i in range(n):
+        w, _h, _colours, _, _planes, _bits, size, at = struct.unpack("<BBBBHHII", data[6 + 16 * i:22 + 16 * i])
+        png = data[at:at + size]
+        if png[:8] != b"\x89PNG\r\n\x1a\n":
+            raise ValueError("an icon image that is not a PNG (%d pixels)" % (w or 256))
+        out.append((w or 256, png))
+    return out
+
+
 def res_entry(kind, name, data, flags=0x1010):
     header = struct.pack("<II", len(data), 32) + struct.pack("<HHHH", 0xFFFF, kind, 0xFFFF, name)
     header += struct.pack("<IHHII", 0, flags, 0x0409, 0, 0)

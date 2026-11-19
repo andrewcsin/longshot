@@ -426,14 +426,37 @@ GPU = os.path.join(kit.HERE, "..", "gpu")
 FFMPEG = None   # (found in the CPM caches below, once cpm_dirs is defined)
 
 
-def exe_resources():
+BRAND_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "builder", "setup", "longshot.ico")
+BRAND_RES = "longshot_brand.res"
+
+
+def exe_resources(work=None, brand=BRAND_ICON):
     """(Windows) the .res with the exe's icon (and the name Windows shows for it) to link: the game's own, which the builder made
     from its .nup (work/longshot_game.res, nx2/game_title.py), else a developer's picture (work/longshot.res, nx2/make_icon.py),
-    else none. Only one: both are icon 1"""
+    else Longshot's own icon (builder/setup/longshot.ico, the builder's and the launcher's: work/longshot_brand.res), so a
+    release's exe, built where there is no .nup, has an icon in its window and taskbar too. Only one: each is icon 1"""
+    work = work or kit.WORK
     for name in ("longshot_game.res", "longshot.res"):
-        if os.path.exists(os.path.join(kit.WORK, name)):
-            return [os.path.join(kit.WORK, name)]
-    return []
+        if os.path.exists(os.path.join(work, name)):
+            return [os.path.join(work, name)]
+    try:
+        with open(brand, "rb") as f:
+            data = f.read()
+    except OSError:
+        return []
+    import make_icon
+    res = os.path.join(work, BRAND_RES)
+    made = make_icon.res_of(make_icon.images_of_ico(data))
+    try:
+        with open(res, "rb") as f:
+            if f.read() == made:
+                return [res]
+    except OSError:
+        pass
+    os.makedirs(work, exist_ok=True)
+    with open(res, "wb") as f:
+        f.write(made)
+    return [res]
 
 
 def tree_headers(*roots, skip=()):

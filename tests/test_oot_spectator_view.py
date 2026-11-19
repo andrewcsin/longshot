@@ -96,7 +96,7 @@ def build_and_run(cc, header_text):
         (tmp / "oot_spectator_view.h").write_text(header_text, encoding="utf-8")
         (tmp / "check.c").write_text(FIXTURE, encoding="utf-8")
         exe = tmp / "check"
-        flags = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
+        flags = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
         r = subprocess.run([cc, *flags, "-I" + str(tmp), str(tmp / "check.c"), "-lm", "-o", str(exe)], capture_output=True, text=True)
         if r.returncode:
             return None, r.stdout + r.stderr

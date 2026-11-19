@@ -157,7 +157,6 @@ enum { kUpDown, kPaste, kConfirm, kBack, kLeftRight, kCompact, kTabs, kAddChar, 
 struct Prompt { int action; const char* text; const char* key = nullptr; };
 }
 struct FieldRow { TextField* field; };
-constexpr int kRestartRow = 0, kQuitRow = 0, kBugReportRow = 0;
 static bool cheat_chooses(int) { return false; }
 static bool age_shown(int) { return false; }
 static const char* cheat_confirm(int) { return nullptr; }

@@ -4493,6 +4493,14 @@ static void gohma_test_death_modes(void) {
     CHECK(death_calls_n == 0 && life_step_calls == 2 && life_step_seen[0] == 21 && life_step_seen[1] == 21 && life_of(g) == 0 && death_started(g));   /* (her last life's hit is the largest a hit can be: the game may take part of a small one away) */
     CHECK(logged("coop: test: HOS_COOP_TEST_BOSS_DEATH: boss 000000000000db51: all her life is counted: her last life (1) is taken by the game's own Life step: her cell 1 -> 0") && !logged("Death_Request asked"));
     CHECK(logged_count("a hit of ") == 1);                                       /* the 21-point hit counted; her last life's hit is not a counted hit */
+    CHECK(logged_count("the Life policy at her last life: before 1, requested 0, her slot found (hold 0, kind 1)") == 1 && logged_count("the Life policy at her last life") == 1);   /* (HOS_COOP_TEST_BOSS_DEATH=step: what the policy was asked at the one step that takes her last life: not at the 21-point hit before it) */
+    {   /* the trace for an actor the policy has no slot for: said as not found, with 0 and 0 (the policy answers the request as asked) */
+        OotCoopLifeChange ch = {1, 0, 0xBADBADull, 0, 5, 3, 3, -2, 0};
+        __atomic_store_n(&step_trace, 1, __ATOMIC_RELAXED);
+        const uint32_t answer = bound_policy->before(&ch, bound_policy->user);
+        __atomic_store_n(&step_trace, 0, __ATOMIC_RELAXED);
+        CHECK(answer == 3 && logged("the Life policy at her last life: before 5, requested 3, her slot not found (hold 0, kind 0)"));
+    }
     step(5000, &ctx);
     CHECK(life_step_calls == 2 && death_calls_n == 0 && LP.losses == 1);        /* once, and only the 21-point hit was a loss of the policy's (her last life's is not) */
     /* step, her guard stops it: tried every second, given up after 10 s, never deleted, her cell stays 1 */
@@ -4507,6 +4515,7 @@ static void gohma_test_death_modes(void) {
     step(15700, &ctx);
     CHECK(life_step_calls >= 6 && life_step_calls <= 14 && life_of(g) == 1 && !death_started(g) && deletes == 0);
     CHECK(logged("her death did not start within 10 s") && death_calls_n == 0);
+    CHECK(!logged("the Life policy at her last life"));                          /* (the guard stops the step before its damage site: the policy is not asked, and the trace of the scenario before is off) */
     life_step_guard_after = 0;
     puts("PASS world game side: HOS_COOP_TEST_BOSS_DEATH asks her death as before (force 0), with force 1, or has her last life taken by the game's own Life step (no Death_Request from here, the lethal hit let through, tried every second and given up after 10 s when her guard stops it)");
 }

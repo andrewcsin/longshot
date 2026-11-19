@@ -262,7 +262,7 @@ typedef struct {
 typedef struct { uint64_t actor, hash; uint32_t number; int mode; uint32_t value; } WorldWrite;
 /* LIFE: a breakable's life store of 0; DELETE: the generic delete (a breakable or a Baba, never a boss); LOWER: an enemy's or a boss's life cell down to value (1 or more, below what it is);
    DIE: an enemy's life cell 0, so that the game's own life step starts its death; DEATH: a boss's Death_Request (her cell is not written: her death is the game's own routine's). */
-enum { WRITE_LIFE, WRITE_DELETE, WRITE_LOWER, WRITE_DIE, WRITE_DEATH, WRITE_TEST_HIT };
+enum { WRITE_LIFE, WRITE_DELETE, WRITE_LOWER, WRITE_DIE, WRITE_DEATH, WRITE_TEST_HIT, WRITE_TEST_LAST };   /* WRITE_TEST_LAST: HOS_COOP_TEST_BOSS_DEATH=step's hit on her last life (a hit as WRITE_TEST_HIT, with the policy's trace on) */
 /* TEST_HIT: HOS_COOP_TEST_BOSS_HIT's hit on a boss: the game's own Life step is called on her Life component with the hit amount (value points) at +0x228 of it, and the amount is put back. */
 typedef struct { uint32_t points, at_s; } TestHit;
 enum { TEST_HITS = 16, TEST_TRIES = 5, TEST_GAP_MS = 1000, TEST_STEP_POINTS = 21 };   /* TEST_STEP_POINTS: the hit that takes her last life is the largest a hit can be (in a game a hit of 1 on her last cell left it at 1) */
@@ -341,6 +341,7 @@ static struct {
     uint64_t write, read;
     uint32_t asked, held, losses, path1, lost, scaled;   /* path1: the losses that came by the Life step's second (accumulated signed change) path; scaled: a boss's losses the policy answered with her cell as the room has it */
 } LP;
+static uint32_t step_trace;   /* 1 while the step's hit on her last life runs (HOS_COOP_TEST_BOSS_DEATH=step): the Life policy says what it was asked and answers (a test trace) */
 
 static void pol_publish(uint64_t actor, uint32_t hold, uint32_t kind, uint32_t rem, uint32_t pct) {
     unsigned free_slot = ENEMIES;
@@ -458,6 +459,10 @@ static uint32_t policy_before(const OotCoopLifeChange *ch, void *user) {
     PolSlot s;
     uint32_t answer;
     if (hos_oot_coop_downed_life(ch, &answer)) return answer;
+    if (__atomic_load_n(&step_trace, __ATOMIC_RELAXED)) {   /* HOS_COOP_TEST_BOSS_DEATH=step: what the policy is asked at the step that takes her last life */
+        const int found = pol_get(ch->owner, &s);
+        hos_log("coop: test: HOS_COOP_TEST_BOSS_DEATH: the Life policy at her last life: before %d, requested %d, her slot %s (hold %u, kind %u)", (int)ch->before, (int)ch->requested, found ? "found" : "not found", found ? (unsigned)s.hold : 0u, found ? (unsigned)s.kind : 0u);
+    }
     if ((int32_t)ch->before < 1 || !pol_get(ch->owner, &s) || !s.hold) return ch->requested;
     if (s.kind == POL_BOSS_READY && (int32_t)ch->requested < (int32_t)ch->before) return boss_cell(ch, &s);
     if ((int32_t)ch->requested > 0) return ch->requested;
@@ -807,7 +812,7 @@ static unsigned walk(Ctx *c, Seen *out, unsigned want, Census *census, Registry 
 static int world_write(void *game, const void *payload) {
     Ctx *c = game;
     const WorldWrite *w = payload;
-    if (!w->actor || !w->hash || (unsigned)w->mode > WRITE_TEST_HIT) return 0;
+    if (!w->actor || !w->hash || (unsigned)w->mode > WRITE_TEST_LAST) return 0;
     Seen s;
     const unsigned kind = seen_of(c, w->actor, WANT_B | WANT_E | WANT_BOSS, &s, NULL);
     if (!kind || s.hash != w->hash || s.number != w->number) return 0;   /* the actor this game listed, still that one */
@@ -817,14 +822,16 @@ static int world_write(void *game, const void *payload) {
         game_call(c, ACTOR_DELETE_FN, &k);
         return 1;
     }
-    if (w->mode == WRITE_TEST_HIT) {   /* HOS_COOP_TEST_BOSS_HIT: a hit as the game's own Life step takes it, on her only */
+    if (w->mode == WRITE_TEST_HIT || w->mode == WRITE_TEST_LAST) {   /* HOS_COOP_TEST_BOSS_HIT: a hit as the game's own Life step takes it, on her only */
         if (kind != K_BOSS || s.dying || s.life <= 0 || !a64_lookup(LIFE_STEP_FN)) return 0;
         const uint64_t life = rd64(c, rd64(c, w->actor + A_PARTS) + PARTS_LIFE), cell = rd64(c, life + LIFE_CELL);
         const uint32_t was = rd32(c, life + LIFE_HIT_AMOUNT);
         W.test_before = (int32_t)rd32(c, cell + CELL_VALUE);
         recomp_store32(c, life + LIFE_HIT_AMOUNT, w->value);
         const Call k = {.x = {life}};
+        if (w->mode == WRITE_TEST_LAST) __atomic_store_n(&step_trace, 1, __ATOMIC_RELAXED);
         game_call(c, LIFE_STEP_FN, &k);
+        __atomic_store_n(&step_trace, 0, __ATOMIC_RELAXED);
         recomp_store32(c, life + LIFE_HIT_AMOUNT, was);
         W.test_after = (int32_t)rd32(c, cell + CELL_VALUE);
         return 1;
@@ -1358,7 +1365,7 @@ static void boss_ask_death(Ctx *c, Enemy *e, int room, unsigned *done, uint64_t 
     if (W.test_death == TEST_DEATH_STEP) {   /* HOS_COOP_TEST_BOSS_DEATH=step (a test switch): her last life is taken by the game's own Life step, which starts her death itself; the policy lets that one hit through */
         pol_publish(e->actor, 0, POL_BOSS_ASLEEP, 0, 0);
         const int32_t last = e->life > 0 ? e->life : 1;
-        WorldWrite t = {e->actor, e->hash, e->number, WRITE_TEST_HIT, TEST_STEP_POINTS};
+        WorldWrite t = {e->actor, e->hash, e->number, WRITE_TEST_LAST, TEST_STEP_POINTS};
         const int r = hos_oot_coop_gameplay_dispatch(&W.ticket, &t, sizeof t, c);
         if (r > 0) {
             if (!e->written) e->written = 1, e->wrote_ms = now, e->by_room = room != 0;

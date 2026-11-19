@@ -94,6 +94,10 @@ from a mod.
   builder for a launcher instance must pass `--mods` with that instance's list:** the game started with
   `HOS_MODS_LIST` leaves no note, so a build without `--mods` reads the game folder's list (or none) and takes no mod
   the instance's list accepted.
+- **An entry's `id`** is a manifest mod's own id (`owner/name`: the launcher installs one into `mods/<owner>/<name>/`,
+  and a folder in an owner's folder that is not at its id's path is refused, [Ids](../../modding/manifest.md#ids)), else
+  `local/` and the mod's path under the mods folder, with `/` between folders (`local/contents/demo-title/00-nested`).
+  A refused manifest folder is named the second way, and nothing of it is served.
 - **`accepted`** (in a mod's entry): the code the player accepted, for a mod that changes the game's code (its
   `exefs` folder has patch files, `.ips` or `.pchtxt`, or code modules, `subsdk*`; any case; a patch set,
   `atmosphere/exefs_patches/<name>/`, has its patch files in the folder itself, and those are its code). A mod with

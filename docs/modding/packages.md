@@ -21,7 +21,7 @@ What goes in `mod.json` is in [manifest.md](manifest.md).
 | What | How Longshot recognises it | Its id |
 |---|---|---|
 | A **package** `something.lsmod` | a zip with `mod.json` at its root | the manifest's |
-| A **folder mod** | a folder with `mod.json` | the manifest's. A folder wins over a package of the same id, which is what you want while developing |
+| A **folder mod** | a folder with `mod.json`: directly in `mods/`, or at `<owner>/<name>/` of its id as the launcher installs it ([Ids](manifest.md#ids)) | the manifest's. A folder wins over a package of the same id, which is what you want while developing |
 | An **emulator mod** | a folder, or a plain `.zip`, with `romfs/` or `exefs/` one to four levels down, and no `mod.json` | `local/<folder or file name>` |
 
 While you develop, use a folder mod: nothing to pack, and the files are read where they are. Pack when you publish or

@@ -374,8 +374,8 @@ static int mod_id(const char *name, char *out, size_t cap) {
 }
 
 /* The build (nx2/exefs_patches.py list_file) is given the game folder only, so a list that is not there is named there:
-   modcache/mods_json.txt holds its path, and is taken away when the list is beside the game. With or without mods: a build
-   may come after mods are added. A run with a settings file of its own (HOS_OPTIONS_FILE: a test, a script) leaves the note
+   modcache/mods_json.txt holds its path, and is taken away when the list is beside the game or not there at all. With or
+   without mods, once the list exists: a build may come after mods are added. A run with a settings file of its own (HOS_OPTIONS_FILE: a test, a script) leaves the note
    as it is, as it leaves the player's settings */
 static void note_state_file(const char *game_dir) {
     const char *own = getenv("HOS_OPTIONS_FILE");
@@ -383,6 +383,12 @@ static void note_state_file(const char *game_dir) {
     char beside[MAX_PATH], path[MAX_PATH + 2];
     snprintf(beside, sizeof beside, "%smods.json", game_dir);
     if (same_path(beside, state_path) || !mods_list_utf8(state_path)) {   /* (the note is UTF-8, as the game's paths are) */
+        remove(state_note);
+        return;
+    }
+    /* No list there yet (no mods, none switched): nothing to name. The build follows a note only to a file that is there,
+       so it reads the game folder's list either way; this keeps a start with no mods from writing into the game folder */
+    if (GetFileAttributesA(state_path) == INVALID_FILE_ATTRIBUTES) {
         remove(state_note);
         return;
     }

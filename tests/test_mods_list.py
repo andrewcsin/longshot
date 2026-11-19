@@ -410,13 +410,16 @@ def where_and_round_trip(built, tmp):
     need(start == [("a", True), ("b", True)] and not note.exists(), "started by itself after --user: %r" % start)
     order, named = g.build_order()
     need(order == end == [("a", True), ("b", False)] and same_file(named, g.dir / "mods.json"), "the build after: %s" % named)
-    # (no mods: the note is written and taken away all the same; a build may come after mods are added)
+    # (no mods and no list in the user folder: no note is written into the game folder; the build reads the game folder's
+    # list, as it does when a note names a file that is not there)
     g = Game(built, tmp / "no-mods", [])
     user = g.top / "user-folder"
     user.mkdir()
     note = g.dir / "modcache" / "mods_json.txt"
     g.run("--user", str(user))
-    need(note.exists() and same_file(note.read_text(encoding="utf-8").strip(), user / "mods.json"), "no mods: no note")
+    need(not note.exists(), "no mods: a note was written with no list to name")
+    order, named = g.build_order()
+    need(order == [] and same_file(named, g.dir / "mods.json"), "no mods: the build after: %r %s" % (order, named))
     g.run()
     need(not note.exists(), "no mods: the note stays when the game is started by itself")
     print("ok: mods.json beside the settings file (the game folder, --user, HOS_OPTIONS_FILE); the build names the same file")

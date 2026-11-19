@@ -156,7 +156,11 @@ Data written by a **newer version of your mod** than the one running (a player w
 the older one: every call on that scope throws `NewerDataError`, whose `scope` and `version` say which scope and which
 version wrote it (its message names both versions), and the file is kept exactly as it is, for the newer version to find
 again. The same holds for data from a newer Longshot (its `version` is the mod version in the file, or `unknown`).
-Catch it if your mod can work without that scope.
+Catch it if your mod can work without that scope. For `save`, the file stays in the slot it was read from: when the game
+saves that playthrough to another slot, that slot keeps none of your mod's data.
+
+A save keeps nothing of `storage.save` that your mod never touched in that playthrough, and leaves no file of another
+playthrough in the slot either: a new game saved over an old slot starts that slot's data empty.
 
 ## Testing it
 

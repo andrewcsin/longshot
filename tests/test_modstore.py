@@ -340,6 +340,23 @@ def check_save(exe, tmp, c):
     c.eq("save: a newer version's slot is NewerDataError", modrt.mod_lines(lines, "local/t"),
          ["slot null n 1", "loaded 4", "NewerDataError", "NewerDataError"])
     c.eq("save: and is not written over at a save", f4.read_text(encoding="utf-8"), newer)
+    # saved to another slot, the newer data stays in slot 4, and slot 7 keeps no other playthrough's file
+    f7 = mod_file(user, "save", slot=7)
+    f7.parent.mkdir(parents=True)
+    f7.write_text(newer.replace('"slot":4', '"slot":7').replace("2.0.0", "1.0.0"), encoding="utf-8")
+    lines = drive(exe, start + ["frames 1", "note read 4", "frames 1", "note written 7", "frames 1", "flush"])
+    c.eq("save: a newer version's data saved to another slot stays where it was", f4.read_text(encoding="utf-8"), newer)
+    c.true("save: and the other slot's old file goes", not f7.exists(), "\n".join(lines))
+    # a mod that keeps nothing in storage.save: a new game saved over a slot leaves no other playthrough's file there
+    quiet = modrt.write_mod(tmp / "quiet", STORAGE + 'log.info("quiet");\n', {"permissions": ["state.read", "storage"]})
+    f6 = mod_file(user, "save", slot=6)
+    f6.parent.mkdir(parents=True)
+    f6.write_text(newer.replace('"slot":4', '"slot":6').replace("2.0.0", "1.0.0"), encoding="utf-8")
+    lines = drive(exe, ["user %s" % user, "state title", "grant state.read storage", "attach local/t 1.0.0",
+                        "run local/t %s main.js" % quiet, "frames 1", "state play field child 12", "frames 1",
+                        "note written 6", "frames 1", "flush"])
+    c.true("save: an untouched storage.save saved over a slot removes that slot's old file", not f6.exists(),
+           "\n".join(lines))
 
 
 # ---- the example, through the loader, as its fake-game tests run it ----

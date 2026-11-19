@@ -634,7 +634,7 @@ static void load_file(Store *s, int sc, const char *path, Data *into, int *refus
 
 /* ---- the writer ---- */
 
-enum { JOB_WRITE, JOB_DELETE_DIR };
+enum { JOB_WRITE, JOB_DELETE_DIR, JOB_DELETE_FILE };
 
 typedef struct Job {
     struct Job *next;
@@ -679,6 +679,10 @@ static void delete_dir(const char *dir) {
 static void run_job(Job *j) {
     if (j->kind == JOB_DELETE_DIR) {
         delete_dir(j->path);
+        return;
+    }
+    if (j->kind == JOB_DELETE_FILE) {   /* (none there is no error: most saves of a mod that keeps nothing) */
+        DeleteFileA(j->path);
         return;
     }
     size_t len = 0;
@@ -738,6 +742,7 @@ static void enqueue(Job *j) {
         for (Job *q = q_head; q; q = q->next) {
             if (q->kind == JOB_WRITE && !strcmp(q->path, j->path)) same = q;
             else if (q->kind == JOB_DELETE_DIR && under(j->path, q->path)) same = NULL;
+            else if (q->kind == JOB_DELETE_FILE && !strcmp(q->path, j->path)) same = NULL;   /* (the write stays after it) */
         }
         if (same) {
             Job *next = same->next;
@@ -769,7 +774,8 @@ static int peek_queue(const char *path, Data *out) {
             if (q->kind == JOB_WRITE && !strcmp(q->path, path)) {
                 if (found > 0) data_free(out);
                 found = data_copy(out, &q->d) ? 1 : 0;
-            } else if (q->kind == JOB_DELETE_DIR && under(path, q->path)) {
+            } else if ((q->kind == JOB_DELETE_DIR && under(path, q->path)) ||
+                       (q->kind == JOB_DELETE_FILE && !strcmp(q->path, path))) {
                 if (found > 0) data_free(out);
                 found = -1;
             }
@@ -942,6 +948,24 @@ void modstore_note(int what, int slot) {
     ReleaseSRWLockExclusive(&note_lock);
 }
 
+/* The mod's storage.save file of slot removed, in order with the writer's other jobs: a save that keeps nothing of this
+   playthrough must not leave another playthrough's file there (a new game saved over a slot, or this one saved to another) */
+static void delete_scope_file(Store *s, int slot) {
+    Job *j = (Job *)calloc(1, sizeof *j);
+    if (!j || !scope_path(s, SC_SAVE, slot, j->path, sizeof j->path)) {
+        free(j);
+        hos_log_at(MODRT_LOG_WARN, "mod storage: %s: slot %d's old storage.save could not be handed to the writer to remove",
+                   s->id, slot);
+        return;
+    }
+    j->kind = JOB_DELETE_FILE;
+    enqueue(j);
+    if (s->base_slot == slot) {
+        data_free(&s->base);
+        s->base_slot = -1, s->base_refused = 0;
+    }
+}
+
 /* storage.save committed to slot: the snapshot of the game's save request (or the data now, when no request was seen) */
 static void commit(Store *s, int slot) {
     Scope *w = &s->sc[SC_SAVE];
@@ -954,12 +978,18 @@ static void commit(Store *s, int slot) {
         hos_log_at(MODRT_LOG_WARN, "mod storage: %s: out of memory: storage.save was not committed to slot %d", s->id, slot);
         return;
     }
-    if (w->refused) {   /* (a newer version's data: kept on the disk as it is) */
+    if (w->refused) {   /* (a newer version's data: kept on the disk as it is, in the slot it was read from) */
         data_free(&snap);
+        if (!(s->base_refused && s->base_slot == slot)) {
+            hos_log_at(MODRT_LOG_WARN, "mod storage: %s: storage.save is a newer version's, read from slot %d: it stays "
+                       "there, and slot %d keeps none of this mod's data", s->id, s->base_slot, slot);
+            delete_scope_file(s, slot);
+        }
         return;
     }
-    if (!w->touched && !(s->base_slot == slot && (s->base.n || s->base.data_version))) {   /* (nothing to keep: no file made) */
+    if (!w->touched && !(s->base_slot == slot && (s->base.n || s->base.data_version))) {   /* (nothing to keep) */
         data_free(&snap);
+        delete_scope_file(s, slot);   /* (no file made, and none left of another playthrough's) */
         return;
     }
     data_free(&s->base);

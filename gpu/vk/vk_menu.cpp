@@ -39,6 +39,7 @@
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
 #include "vk_texture.h"   // (the FPS counter's Dev level: texture_count, texture_bytes, texture_stats)
 #include "oot_cheat_items.h"
+#include "oot_ngplus.h"   // (longshot: New Game+'s reports from the game side, host/oot_ngplus.c)
 #include "vk_progress.h"   // (StartupView, version_text: the start-up screen)
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
@@ -68,6 +69,7 @@
 #include "menu/pipeline_list.h"   // (Save my pipeline list's, still used here: its worker finished, its line measured)
 #include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
 #include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
+#include "menu/ngplus.h"   // (the New Game+ module's, still used here: its reports, the warning, the row kept as the save is)
 #include "auto_settings.h"
 #include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
@@ -1187,10 +1189,19 @@ void weak_laptop_apply() {
 namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 bool debug_warning = false;
 int debug_warning_choice = 0;
+bool ngplus_warning = false;   // (the warning shown is New Game+'s, not Debug tools': debug_warning's dialog and keys)
 
 void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &opts.debug_tools && !opts.debug_tools && v > 0) {
         debug_warning = true;
+        ngplus_warning = false;
+        debug_warning_choice = 0;
+        menu_refresh = true;
+        return;
+    }
+    // (New Game+: On asks first. Once this save is New Game+ the row is locked: menu/ngplus.cpp)
+    if (r.value == &opts.ngplus && !opts.ngplus && v > 0 && !ngplus_is_locked()) {
+        debug_warning = ngplus_warning = true;
         debug_warning_choice = 0;
         menu_refresh = true;
         return;
@@ -2906,11 +2917,15 @@ void draw_debug_warning(ui::Ctx& c) {
     c.d->AddRectFilled(a, b, ui::kCellDark);
     c.d->AddRect(a, b, ui::kEdge, 0, 2 * s);
     c.d->AddRectFilled(a, ImVec2(b.x, a.y + 48 * s), ui::kBanner);
-    ui::text_mid_centre(c, c.f.heading, 23 * s, (a.x + b.x) * .5f, a.y + 24 * s, ui::kBannerInk, "Enable Debug Tools?");
+    ui::text_mid_centre(c, c.f.heading, 23 * s, (a.x + b.x) * .5f, a.y + 24 * s, ui::kBannerInk,
+                        ngplus_warning ? "Make this save New Game+?" : "Enable Debug Tools?");
     ui::para(c, c.f.body, 18 * s, a + ImVec2(24 * s, 62 * s), ui::kInk,
-             "Debug tools can change your progress. Use a backup save. Enabling Debug tools turns off autosave. "
-             "You can turn it back on in the Debug tab.", width - 48 * s);
-    const char* labels[] = {"Cancel", "Enable Debug Tools"};
+             ngplus_warning ? "This can't be undone. Your save is backed up first, to user/ngplus-backup, and then New Game+ "
+                              "stays on for this save: its gear, difficulty and run timer. Only restoring the backup by hand "
+                              "goes back."
+                            : "Debug tools can change your progress. Use a backup save. Enabling Debug tools turns off autosave. "
+                              "You can turn it back on in the Debug tab.", width - 48 * s);
+    const char* labels[] = {"Cancel", ngplus_warning ? "Make it New Game+" : "Enable Debug Tools"};
     const float button_w = (width - 60 * s) / 2;
     for (int i = 0; i < 2; ++i) {
         const ImVec2 p(a.x + 24 * s + i * (button_w + 12 * s), b.y - 66 * s);
@@ -3929,6 +3944,7 @@ int menu_shadow_res() {
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
 int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }   // (Normal while the tools are off; the choice is kept)
 int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order_relaxed); }
+int menu_take_ngplus_action() { return ngplus_action.exchange(0, std::memory_order_relaxed); }
 // (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
@@ -4046,6 +4062,13 @@ std::recursive_mutex menu_mu;
 void menu_option_set(int id, int value) {
     if (id == OOT_CHEAT_AGE_ID) {   // (Link's age: the Switch age row shows it)
         if (link_age.exchange(value, std::memory_order_relaxed) != value && page == 0 && cur_tab == TAB_DEBUG) menu_refresh = true;
+        return;
+    }
+    if (id >= OOT_NGPLUS_CYCLE_ID && id <= OOT_NGPLUS_LOCKED_ID) {   // (New Game+'s reports: the Gameplay tab's status line)
+        std::atomic<int>* const to[] = {&ngplus_cycle, &ngplus_active, &ngplus_run, &ngplus_best, &ngplus_result,
+                                        &ngplus_split, &ngplus_split_time, &ngplus_split_best, &ngplus_locked};
+        if (to[id - OOT_NGPLUS_CYCLE_ID]->exchange(value, std::memory_order_relaxed) != value && page == 0 && cur_tab == TAB_GAMEPLAY)
+            menu_refresh = true;
         return;
     }
     if (id >= OOT_CHEAT_ITEM_BASE && id < OOT_CHEAT_ITEM_BASE + kItems) {   // (the game side's inventory counts)
@@ -4397,9 +4420,20 @@ void outputs_follow_screen() {
          dm::ratio_name({sw, sh}).c_str(), added);
 }
 
+/// New Game+'s row as the game side found it: On for good once this save is New Game+; back to Off when turning it on
+/// was refused (no finished game, no backup), so the next On asks again
+void ngplus_sync() {
+    const int result = ngplus_result.load(std::memory_order_relaxed);
+    const bool refused = result == OOT_NGPLUS_RESULT_NO_CLEAR || result == OOT_NGPLUS_RESULT_BACKUP_FAILED ||
+                         result == OOT_NGPLUS_RESULT_UNREADABLE || result == OOT_NGPLUS_RESULT_WRITE_FAILED;
+    const bool locked = ngplus_is_locked();
+    if (locked != (opts.ngplus != 0) && (locked || refused)) opts.ngplus = locked, save(), menu_refresh = true;
+}
+
 void menu_tick() {
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     share_finish();   // (Save my pipeline list's worker, done)
+    ngplus_sync();
     fullscreen_tick();
     game_lang_tick();
     outputs_follow_screen();
@@ -4626,7 +4660,11 @@ void menu_tick() {
             if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
         }
         if (press[5] || press[7]) {
-            if (!press[5] && debug_warning_choice != 0) {
+            if (!press[5] && debug_warning_choice != 0 && ngplus_warning) {
+                opts.ngplus = 1;   // (the game side backs the save up and makes it New Game+: host/oot_ngplus.c ng_lock)
+                ngplus_result.store(0);
+                save();
+            } else if (!press[5] && debug_warning_choice != 0) {
                 opts.debug_tools = 1;
                 opts.transition_autosave = 0;
                 sync_transition_autosave();

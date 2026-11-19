@@ -102,6 +102,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "shadow_resolution": "&opts.shadow_res",
     "sharpness": "&opts.sharpness",
     "skip_opening": "&opts.skip_opening",
+    "new_game+": "&opts.ngplus",   # (menu/ngplus.cpp: the key the table made from the label before #1633)
+    "new_game+_difficulty": "&opts.ngplus_hero",
     "skip_title_screen": "&opts.skip_title",
     "stick_dead_zone": "&opts.stick_dead_zone",
     "text_size": "&opts.text_size",

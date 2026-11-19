@@ -22,10 +22,12 @@
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/oot_cheat_items.h"
+#include "oot_ngplus.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>   /* (New Game+'s backup folder's name) */
 const char *hos_version(void);   /* (host/version.c: the one file nx2/build.py gives the version to) */
 #ifndef LONGSHOT_VERSION   /* (a test that cuts a piece of this file out may give its own) */
 #define LONGSHOT_VERSION hos_version()
@@ -1203,6 +1205,106 @@ static int oot_gamedata_set_bool(Ctx *c, uint32_t hash, int value) {
     return 0;
 }
 
+/* (longshot) An Int's entry in GameDataMgr, 0 when it has none: the Int container at +0xc8 (count +8, 40-byte entries at +16
+   with the value at +28, the {hash, index} table at +24 and its size at +36), as host/oot_state_tap.c reads it. */
+static uint64_t oot_gamedata_int_entry(Ctx *c, uint32_t hash) {
+    const uint64_t mgr = oot_singleton(c, OOT_GAMEDATA_SLOT);
+    if (!mgr || !hash) return 0;
+    const uint64_t box = mgr + 0xc8, entries = recomp_load64(c, box + 16), table = recomp_load64(c, box + 24);
+    const uint32_t count = recomp_load32(c, box + 8), size = recomp_load32(c, box + 36);
+    if (!entries || !table || !size || size > (1u << 22)) return 0;
+    for (uint32_t probe = 0, slot = hash % size; probe < size; probe++, slot = (slot + 1) % size) {
+        const uint32_t key = recomp_load32(c, table + slot * 8ULL);
+        if (!key) return 0;
+        if (key != hash) continue;
+        const uint32_t index = recomp_load32(c, table + slot * 8ULL + 4);
+        return index < count ? entries + index * 40ULL : 0;
+    }
+    return 0;
+}
+
+static int oot_gamedata_int(Ctx *c, uint32_t hash, int *value) {
+    const uint64_t entry = oot_gamedata_int_entry(c, hash);
+    if (!entry) return 0;
+    *value = (int)(int32_t)recomp_load32(c, entry + 28);
+    return 1;
+}
+
+/* New Game+ (host/oot_ngplus.c): its only ways into the game, from Link's update under cheats_lock */
+static int ng_op_count(void *u, const char *name) { return oot_pouch_count((Ctx *)u, name); }
+static int ng_op_add(void *u, const char *name, int delta) { return oot_pouch_change((Ctx *)u, name, delta); }
+static int ng_op_get_int(void *u, uint32_t hash, int *v) { return oot_gamedata_int((Ctx *)u, hash, v); }
+static int ng_op_get_bool(void *u, uint32_t hash, int *v) { return oot_gamedata_bool((Ctx *)u, hash, v); }
+static int ng_op_map(void *u, char *buf, size_t cap) { return oot_gamedata_string((Ctx *)u, 0x1d6189dau, buf, cap) && buf[0]; }   /* (Sequence_CurrentBanc) */
+static void ng_op_path(char *path, size_t n) { snprintf(path, n, "%s" SEP_S "ngplus.json", hos_user_dir ? hos_user_dir : "user"); }
+static long ng_op_load(void *u, char *buf, size_t cap) {
+    (void)u;
+    char path[MAX_PATH];
+    ng_op_path(path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    const size_t n = fread(buf, 1, cap, f);
+    fclose(f);
+    return (long)n;
+}
+static int ng_op_save(void *u, const char *data, size_t n) {
+    (void)u;
+    char path[MAX_PATH];
+    ng_op_path(path, sizeof path);
+    return hos_atomic_write(path, data, n);
+}
+static void ng_op_log(void *u, const char *line) { (void)u; hos_log("%s", line); }
+/* The save folder's plain files copied into to (a folder made here), its slot_NN folders one level down: what New Game+
+   copies aside before it grants. Links and anything deeper are left out. 1 when every file was copied. */
+static int ng_copy_saves(const char *from, const char *to, int depth) {
+    if (!CreateDirectoryA(to, NULL) && GetFileAttributesA(to) == INVALID_FILE_ATTRIBUTES) return 0;
+    char pattern[MAX_PATH];
+    snprintf(pattern, sizeof pattern, "%s" SEP_S "*", from);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 1;   /* (an empty folder) */
+    int ok = 1;
+    do {
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+        char a[MAX_PATH], b[MAX_PATH];
+        snprintf(a, sizeof a, "%s" SEP_S "%s", from, fd.cFileName);
+        snprintf(b, sizeof b, "%s" SEP_S "%s", to, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (depth < 1 && !strncmp(fd.cFileName, "slot_", 5)) ok = ng_copy_saves(a, b, depth + 1);
+        } else {
+            ok = hos_atomic_copy_file(a, b);
+        }
+    } while (ok && FindNextFileA(h, &fd));
+    FindClose(h);
+    return ok;
+}
+static int ng_op_backup(void *u) {
+    (void)u;
+    int hos_fs_save_root(char *out, size_t cap);   /* (host/nn_fs.c) */
+    char saves[MAX_PATH], dir[MAX_PATH];
+    if (!hos_fs_save_root(saves, sizeof saves)) return 0;
+    for (char *p = saves; *p; p++) if (*p == '\\' || *p == '/') *p = SEP;   /* (the mount's own separators) */
+    const time_t t = time(NULL);
+    struct tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &t);
+#else
+    localtime_r(&t, &tmv);
+#endif
+    snprintf(dir, sizeof dir, "%s" SEP_S "ngplus-backup", hos_user_dir ? hos_user_dir : "user");
+    CreateDirectoryA(dir, NULL);
+    snprintf(dir + strlen(dir), sizeof dir - strlen(dir), SEP_S "%04d-%02d-%02d_%02d-%02d-%02d", tmv.tm_year + 1900,
+             tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    const int ok = ng_copy_saves(saves, dir, 0);
+    hos_log("ngplus: saves %s %s", ok ? "copied to" : "not all copied to", dir);
+    return ok;
+}
+
+static void oot_ngplus(Ctx *c) {
+    const NgOps ops = {c, ng_op_count, ng_op_add, ng_op_get_int, ng_op_get_bool, ng_op_map, ng_op_load, ng_op_save, ng_op_backup, ng_op_log};
+    hos_ngplus_tick(&ops, hos_now_ns());
+}
+
 /* Age toggle: flips Sequence_IsChildhood (what the Temple of Time event sets) and reloads the current map, or the
    Market when this map is not in oot_destinations, through the teleport so the other age's map and Link load. 1: the map
    change was sent (teleport.banc its map); 0: not, teleport.why says why (the control bridge's reply) */
@@ -1813,6 +1915,7 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     static SRWLOCK cheats_lock = SRWLOCK_INIT;
     if (!TryAcquireSRWLockExclusive(&cheats_lock)) return;
     oot_update_player_cheats(c, actor, components);
+    oot_ngplus(c);   /* (New Game+, host/oot_ngplus.c: off unless its row is on) */
     void hos_oot_state_tap(uint64_t actor);   /* the control bridge's copied snapshot and per-connection samples */
     hos_oot_state_tap(actor);
     ReleaseSRWLockExclusive(&cheats_lock);

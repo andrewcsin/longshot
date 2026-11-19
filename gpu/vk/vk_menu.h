@@ -130,6 +130,8 @@ struct Options {
     int debug_tools = 0;   // (longshot) the Debug tab's tools (flight, free camera, teleport, inventory): 0 off; HOS_OOT_CHEATS=1 also turns them on
     int volume = 100;     // (longshot) the game's sound in percent, 0 to 100 (host/nn_audio.c: HOS_OPT_VOLUME, 27)
     int mute_background = 0;   // (longshot) no sound while another window has the focus (host/nn_audio.c: HOS_OPT_MUTE_BACKGROUND, 28)
+    int ngplus = 0;         // (longshot) New Game+ (host/oot_ngplus.c: HOS_OPT_NGPLUS, 72). Off
+    int ngplus_hero = 0;    // (longshot) New Game+'s damage step: 0 Auto (by the cycle), 1 Normal, 2 Double, 3 Quadruple (HOS_OPT_NGPLUS_HERO, 73)
     int skip_opening = 0;   // (longshot) skip the new-game opening (host/hos_main.c hos_oot_opening: HOS_OPT_SKIP_OPENING, 52). Off
     int game_lang = 0;    // the game's language (vk_menu_i18n.h game_lang_code): language.txt's, not kept in the options file
     int menu_lang = 0;    // this menu's language: 0 Auto (the game's own, language.txt), else menu_i18n::kLangs[menu_lang - 1]
@@ -179,6 +181,7 @@ int menu_shadow_res();   // (Shadow resolution, HOS_OPT_SHADOW_RES: the size dra
 int menu_damage_taken();   // (Damage taken, HOS_OPT_DAMAGE_TAKEN: 1, Normal, while the tools are off)
 int menu_take_cheat_action();
 int menu_vibration_status_option();   // (longshot) what plays the controller used last (HOS_OPT_VIBRATION_STATUS)
+int menu_take_ngplus_action();   // (New Game+'s Record press, HOS_OPT_NGPLUS_ACTION: 1 once, then 0)
 void menu_note_frame(bool game_frame, int shown = 1);   // (the frame rates the FPS counter shows)
 /// The game's picture's size (the Output resolution, its crop) and the window's, at each present: the Window scaling filter
 /// row says when it is not needed

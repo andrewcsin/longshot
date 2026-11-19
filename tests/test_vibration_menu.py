@@ -66,6 +66,8 @@ Options opts;
 int saves = 0, presets = 0;
 int debug_warning_choice = 0, output_pick = 0, monitor_pick = 0;
 bool debug_warning = false, menu_refresh = false;
+bool ngplus_warning = false;   // (New Game+'s warning: set_row asks before On)
+bool ngplus_is_locked() { return false; }
 void save() { saves++; }
 void apply_pad_layout(int) {}
 int detect_pad_layout() { return opts.pad_layout; }

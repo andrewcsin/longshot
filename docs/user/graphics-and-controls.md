@@ -116,6 +116,9 @@ after a restart, only on some GPUs or builds, only while HDR is on, or set for y
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
 | | Discord status | Off, On ("Playing Longshot" and the time played in your Discord status, while Discord runs on this PC) | On |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and Navi waking Link; later cutscenes and the title screen stay) | Off |
+| | New Game+ | Off, On (makes this save New Game+ for good, after a warning, backing it up first: a finished save's next new game, or a save in play at once, gets the hearts, wallet and rupees you finished with, and its bigger bags when the story gives the bag; never a story item, song or event: [docs/new-game-plus.md](docs/new-game-plus.md)) | Off |
+| | New Game+ difficulty | Auto, Normal, Double, Quadruple (damage taken on a New Game+ file; Auto doubles it at New Game+ 1 and quadruples it after) | Auto |
+| | Record New Game+ gear | (records the file you play, at Ganon's Castle with its barriers cleared or later, for the next new file) | |
 | | Bug report | Saves a report into a new folder in `bug-reports` | |
 | Controls | Controller in background | Off, On | Off |
 | | Mouse camera | As the stick, Native, Off | As the stick |

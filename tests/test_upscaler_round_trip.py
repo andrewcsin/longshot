@@ -76,6 +76,8 @@ void menu_debug_rows(int, int) { CHECK(false); }
 Options opts;
 bool debug_warning = false;
 int debug_warning_choice = 0;
+bool ngplus_warning = false;   // (New Game+'s warning: set_row asks before On)
+bool ngplus_is_locked() { return false; }
 void sync_transition_autosave() {}
 
 /* TABS */

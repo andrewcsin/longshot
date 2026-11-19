@@ -75,7 +75,8 @@ bool model_shown(bool available) { return available; }
     warning = block(menu, "if (open_now.load() && debug_warning) {")
     source += '''
 std::atomic<bool> open_now{true};
-bool debug_warning = true, changed = false, mouse = false, moved = false;
+bool debug_warning = true, changed = false, mouse = false, moved = false, ngplus_warning = false;
+std::atomic<int> ngplus_result{5};
 int debug_warning_choice = 0, mx = 0, my = 0, saves = 0;
 bool press[8]{};
 struct { int pressed; } ptr{};
@@ -114,6 +115,16 @@ int main() {
     warning_input();
     assert(!debug_warning && opts.debug_tools == 1 && opts.transition_autosave == 0);
     assert(menu_transition_autosave() == 0 && saves == 1);
+    // (New Game+'s warning, the same dialog: its confirm turns New Game+ on, not Debug tools; Cancel nothing)
+    opts.debug_tools = 0;
+    debug_warning = ngplus_warning = true, debug_warning_choice = 0;
+    warning_input();
+    assert(!debug_warning && opts.ngplus == 0 && saves == 1);
+    debug_warning = true, debug_warning_choice = 1;
+    warning_input();
+    assert(!debug_warning && opts.ngplus == 1 && opts.debug_tools == 0 && ngplus_result.load() == 0 && saves == 2);
+    ngplus_warning = false;
+    press[7] = false;
     int order[64], dev, heading;
     const char* expected[] = {"Debug tools", "Autosave:", "Heart protection", "Damage taken", "No-clip flight",
         "Movement speed", "Switch age", "Inventory", "Teleport", "Mark position", "Return to mark",

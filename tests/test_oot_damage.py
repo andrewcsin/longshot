@@ -51,6 +51,8 @@ enum { HOS_OPT_DAMAGE_TAKEN = 55 };
 static int setting = 1, protection, player = 1;
 int rx_option(int id, int otherwise) { assert(id == 55 && otherwise == 1); return setting; }
 int hos_oot_hearts_enabled(void) { return protection; }
+static int ngplus_step = 1;
+int hos_ngplus_damage_step(void) { return ngplus_step; }
 typedef struct { uint64_t x[32]; } Ctx;
 static int hos_oot_is_player(Ctx *c, uint64_t actor) { (void)c; return player && actor == 100; }
 static uint64_t recomp_load64(Ctx *c, uint64_t address) { (void)c; assert(address == 100 + 7184); return 200; }
@@ -120,6 +122,13 @@ int main(void) {
     site(&lethal, 1); assert(lethal.x[12] == 0 && lethal.x[9] == 4);
     setting = -1; assert(hos_oot_damage(12, 8, 4) == 8);
     setting = 4; assert(hos_oot_damage(12, 8, 4) == 8);
+    /* New Game+'s step applies only while the Debug tab's choice is Normal, and heart protection still wins. */
+    setting = 1; ngplus_step = 2; assert(hos_oot_damage(12, 8, 4) == 4);
+    ngplus_step = 3; assert(hos_oot_damage(20, 16, 4) == 4);
+    setting = 0; assert(hos_oot_damage(12, 8, 4) == 10);
+    setting = 2; assert(hos_oot_damage(12, 8, 4) == 4);
+    setting = 1; protection = 1; assert(hos_oot_damage(12, 8, 4) == 12); protection = 0;
+    ngplus_step = 1; assert(hos_oot_damage(12, 8, 4) == 8);
     puts("PASS: damage arithmetic, lethal/quarter hits, healing, protection, both player guards and option wiring");
 }
 '''

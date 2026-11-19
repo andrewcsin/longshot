@@ -97,6 +97,13 @@ enum { HOS_OPT_VIBRATION_STATUS = 64 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
+/* (HOS_OPT_NGPLUS, 72; HOS_OPT_NGPLUS_HERO, 73; HOS_OPT_NGPLUS_ACTION, 74: Gameplay's New Game+ rows, host/oot_ngplus.c
+   (docs/new-game-plus.md). 72: 0 Off, 1 On. 73: the damage step on a New Game+ file, 0 Auto (Double at New Game+ 1,
+   Quadruple from 2), 1 Normal, 2 Double, 3 Quadruple. 74: the Record row's press, answered once (1), then 0. The existing
+   option callback: no new member.) */
+enum { HOS_OPT_NGPLUS = 72 };
+enum { HOS_OPT_NGPLUS_HERO = 73 };
+enum { HOS_OPT_NGPLUS_ACTION = 74 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

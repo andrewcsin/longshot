@@ -7546,6 +7546,9 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_SHADOW_RES) return menu_shadow_res();
         if (id == HOS_OPT_DAMAGE_TAKEN) return menu_damage_taken();
         if (id == HOS_OPT_SKIP_OPENING) return opts.skip_opening;
+        if (id == HOS_OPT_NGPLUS) return opts.ngplus;
+        if (id == HOS_OPT_NGPLUS_HERO) return opts.ngplus_hero;
+        if (id == HOS_OPT_NGPLUS_ACTION) return menu_take_ngplus_action();
         if (id == HOS_OPT_FPS_CAP) return opts.fps_cap;
         if (id == HOS_OPT_HOLD_TOGGLE) return opts.hold_toggle;
         if (id == HOS_OPT_MOUSE_INVERT_X) return opts.mouse_invert_x;

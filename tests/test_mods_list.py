@@ -26,7 +26,8 @@ list before and after. Checked:
   unasked; a mod whose name, or a code file's, holds a tab or a line break or is not UTF-8 (Linux) is never accepted, on
   both sides, and its warning says why; the migration's kinds are one rule on both sides (code, data or empty exactly,
   never code+switch<n>); "accepted" twice in an entry: the first counts on both sides, in either order, and one that is
-  not a string (null too) matches nothing and is no migration;
+  not a string (null too) matches nothing and is no migration; a folder in atmosphere/exefs_patches/ that also has a
+  romfs, exefs or cheats folder is no patch set on either side, and the game's hash is the build's for each layout;
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -810,6 +811,37 @@ def accepted_twice(built, tmp):
     print("ok: \"accepted\" twice: the first counts in the game and the build; one that is not a string matches nothing")
 
 
+def patch_sets(built, tmp):
+    """A folder in atmosphere/exefs_patches/ is a patch set (its patch files right in it its code) only without a romfs, exefs
+    or cheats folder, in the game (find_mods) and in the build (patch_set): one that has such a folder is a mod of the usual
+    layout, its code in its exefs folder. The game's hash (kept at Accept) is the build's for each layout"""
+    g = Game(built, tmp / "sets", [])
+    sets = g.dir / "mods" / "pack" / "atmosphere" / "exefs_patches"
+    put = lambda path, data: (path.parent.mkdir(parents=True, exist_ok=True), path.write_bytes(data))   # noqa: E731
+    put(sets / "both" / "x.ips", b"PATCH" + b"EOF")         # (a romfs folder beside it: no code, x.ips is not its code)
+    put(sets / "both" / "romfs" / "a.txt", b"a file")
+    put(sets / "pure" / "w.ips", b"PATCH" + b"EOF")         # (a patch set: w.ips is its code)
+    put(sets / "withexefs" / "y.ips", b"PATCH" + b"EOF")    # (an exefs folder: its z.pchtxt is the code, y.ips is not)
+    put(sets / "withexefs" / "exefs" / "z.pchtxt", b"@nsobid-00\n")
+    with clean_env():
+        found = dict(ep.find_mods(str(g.dir / "mods")))
+        names = ["pack/atmosphere/exefs_patches/" + n for n in ("both", "pure", "withexefs")]
+        need(sorted(found) == names and [ep.patch_set(found[n]) for n in names] == [False, True, False],
+             "the build's patch sets: %r" % {n: ep.patch_set(p) for n, p in found.items()})
+        hashes = [ep.code_hash(found[n]) for n in names]
+        need(hashes == [None, code_hash(sets / "pure"), code_hash(sets / "withexefs" / "exefs")],
+             "the build's code of each layout: %r" % hashes)
+        start, end, log = g.run(ops=["code", 0, "edit", 1, 4, "edit", 2, 4])
+        need(start == [(names[0], True), (names[1], False), (names[2], False)] and "code 0 0" in log and
+             end == [(n, True) for n in names], "the game's patch sets: %r %r\n%s" % (start, end, log))
+        kept = {e["id"]: e.get("accepted") for e in read(g.dir / "mods.json")["mods"]}
+        need(kept.get("local/" + names[1]) == hashes[1] and kept.get("local/" + names[2]) == hashes[2],
+             "the game's hash is not the build's: game %r, build %r" % (kept, hashes))
+        asks = ep.mods_in_order(str(g.dir))[1]
+        need(not asks, "the build does not take what the game accepted: %r" % asks)
+    print("ok: a patch set is one with no romfs, exefs or cheats folder, in the game and the build, and their hashes agree")
+
+
 def unknown_kept(built, tmp):
     g = Game(built, tmp / "kept", ["a", "b", "new"])
     path = g.dir / "mods.json"
@@ -1248,6 +1280,7 @@ def main():
         forged_lines(built, tmp)
         migration_kinds(built, tmp)
         accepted_twice(built, tmp)
+        patch_sets(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         migration(built, tmp)

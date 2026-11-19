@@ -88,9 +88,13 @@ def mods_root(game):
 
 
 def patch_set(path):
-    """True for a folder in an "exefs_patches" folder (any case) that holds .ips or .pchtxt files: Atmosphere's
-    atmosphere/exefs_patches/<name>/, a mod whose patch files are right in it (host/mods.c patch_set)"""
+    """True for a folder in an "exefs_patches" folder (any case) that holds .ips or .pchtxt files and no romfs, exefs or
+    cheats folder: Atmosphere's atmosphere/exefs_patches/<name>/, a mod whose patch files are right in it (host/mods.c
+    find_mods and patch_set). One that has such a folder is a mod of the usual layout, its code in its exefs folder: the
+    game hashes it so, and the build must take the same files"""
     if os.path.basename(os.path.dirname(os.path.normpath(path))).lower() != "exefs_patches":
+        return False
+    if any(os.path.isdir(os.path.join(path, p)) for p in ("romfs", "exefs", "cheats")):
         return False
     try:
         return any(n.lower().endswith((".ips", ".pchtxt")) and os.path.isfile(os.path.join(path, n)) for n in os.listdir(path))

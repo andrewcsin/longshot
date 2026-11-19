@@ -82,6 +82,7 @@ void hos_prompts_live(void) {}   /* (host/prompts.c: the button prompts follow t
 volatile int hos_prompts_row = -1;   /* (host/prompts.c: "!prompts" in the live input) */
 void hos_bind(int set, int button, int slot, int code) { (void)set, (void)button, (void)slot, (void)code; }   /* ("!bind") */
 int hos_coop_duel_live(const char *action) { (void)action; commands++; return 1; }   /* ("!duel ready", host/coop_duel_menu.c) */
+void hos_oot_coop_downed_pad(uint64_t *buttons, int32_t stick[4]) { (void)buttons; (void)stick; }   /* (host/oot_coop_downed.c: down but not out filters the pad of a player who is down; off: nothing) */
 void hos_log(const char *format, ...) {
     va_list args; va_start(args, format); vsnprintf(last_log, sizeof last_log, format, args); va_end(args);
     if (!strncmp(last_log, "hid: input script of ", 21)) {

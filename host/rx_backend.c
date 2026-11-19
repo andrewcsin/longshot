@@ -460,6 +460,7 @@ uint64_t hos_mods_changed(void);
 int hos_cheat_info(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
 void hos_cheat_set(int i, int on);
 int hos_mod_code(int i, const char **warning);
+int hos_mod_build(int i);
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
@@ -514,6 +515,7 @@ static const MkwVkHost vk_host = {
     hos_rebind_control,
     hos_binding_is_default,
     hos_mod_code,   /* (version 36, longshot: a mod's code waits for the player's acceptance, host/mods.c) */
+    hos_mod_build,   /* (version 37, longshot: a switched mod whose code waits for a build, host/mods.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

@@ -42,7 +42,8 @@ of its own.
 Open Longshot's menu in the game (<kbd>F1</kbd>) and go to the **Mods** tab (it is there when you have mods). It
 lists your mods, each On or Off: Left and Right switch the selected one. The change applies at the next start, and
 closing the menu offers the restart: its question lists each mod switched, with On or Off, and the order when it
-changed. The menu's "Restart needed" line names one switched mod and counts more ("2 mods"), and a mod switched since
+changed. The menu's "Restart needed" line names one switched mod and counts more ("2 mods", or "2 mods (1 needs a build)" with a code
+mod whose code waits for a build, [below](#mods-that-change-the-games-code)), and a mod switched since
 the start has the gold mark a changed setting has.
 
 With the game closed you can also rename a mod's folder so that it starts with `_` or `-`, for example
@@ -136,6 +137,11 @@ a mod with a code module (`exefs/subsdk*`), a mod that changes a place Longshot 
 more mods change one function of the game, the extra ones. Off on the tab then leaves its code in the game until the
 next build. And when two code mods write the same bytes (most often the free space after the game's code), the one
 lower in the list wins; if you swap them, the game keeps the old winner and both mods say they wait for a build.
+
+When you close the menu after switching mods, the restart question lists each one with On or Off. A code mod whose code
+the restart does not switch is listed as "(On, its code needs a build)" or "(Off, its code needs a build)": its other
+files follow the restart, its code the next build. A mod listed with only On or Off is switched whole by the restart. A
+mod whose warning you have not accepted stays off and is not listed until you accept it.
 
 A patch made for another version of the game is left out, and the tab says so.
 

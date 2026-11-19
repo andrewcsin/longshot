@@ -1910,6 +1910,19 @@ int hos_mod_code(int i, const char **warning) {
     return 1;
 }
 
+/* (longshot) whether mod i, as it is switched now, has code a restart does not switch (the menu's restart texts: "needs a
+   build"): on, with ExeFS patches or code modules that are not in the game (not built yet, left out while it was off or not
+   accepted, accepted since the start) or with a switched mod it writes the same bytes as in another order than at the build
+   (order_waits); off, with ExeFS patches built in for good (not behind a switch) or code modules, which stay in the game until
+   it is built again (as mod_text's note says). 0 for a mod whose switch a restart applies whole: RomFS, cheats, and the ExeFS
+   patches the build made a switch (mod_switch.c) */
+int hos_mod_build(int i) {
+    if (i < 0 || i >= nmods) return 0;
+    const Mod *m = &mods[i];
+    if (m->enabled) return m->exefs_waiting > 0 || m->module_files > m->module_built + m->module_left || m->order_waits;
+    return m->exefs_built > m->exefs_switched || m->module_built > 0;
+}
+
 /* 0 while the order and the switches are the start's, else a number for them (the menu's restart question) */
 uint64_t hos_mods_changed(void) {
     const uint64_t k = state_key();

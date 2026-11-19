@@ -40,6 +40,7 @@
 #include "../gpu/vk/vk_api.h"   /* (the controls' names: HOS_SW_*, HOS_PAD_*) */
 #include "hos_motion.h"
 #include "hold_toggle.h"
+#include "game/pad.h"   /* (script mods' input: game_pad_hook) */
 #include "input_movie.h"   /* (MoviePad, MovieMotion: input recordings) */
 _Static_assert(sizeof(HosMotionState) == sizeof(((MovieMotion *)0)->v), "a motion reading is 18 floats in a recording");
 #include "hos_atomic_file.h"   /* (the sensitivity is written whole or not at all) */
@@ -294,6 +295,11 @@ static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
 /* A bound key is down: Enter held with Alt is no button (Alt+Enter is fullscreen, host/display.c and
    host/posix/display_sdl.c). tests/test_alt_enter.py */
 static int kmap_down(int vk, int (*down)(int)) { return down(vk) && !(vk == VK_RETURN && down(VK_MENU)); }
+
+static int game_in_front(void);
+/* A key as the game's own bindings see it (never while the Insert menu or a mod's window has the keyboard, never while the
+   game is in the background): a script mod's action's key (host/modapi/services_input.c) */
+int hos_hid_key(int vk) { return vk > 0 && vk < 256 && game_in_front() && key(vk); }
 
 static int game_in_front(void) {
     DWORD pid = 0;
@@ -1663,6 +1669,9 @@ static void npad_states(Ctx *c) {
     if (connected && !played) buttons = hos_title_input(buttons);
     uint64_t hos_frame_step_buttons(uint64_t buttons);   /* nn_vi.c: the frame step of the wheel and quick menus */
     if (connected && !played) buttons = hos_frame_step_buttons(buttons);
+    /* (script mods' input, host/game/pad.h: the player's read recorded, then the mods' filters, consumed buttons and presses;
+       with no mod using input, one relaxed load) */
+    game_pad_hook(connected, &buttons, stick);
     /* (no stick direction bits 16-23 in the state: the game's own controllers take bits 16-19 as the D-pad, so the left
        stick pushed forward, bit 17, held one and A pressed while running forward did not roll. They work out the
        sticks' directions from the axes themselves) */

@@ -1,0 +1,36 @@
+/* The gameplay camera, for mods (host/game/camera.c; docs/camera.md): its view as the game last built it, and a view a mod
+   sets in its place. The game's half runs where the free camera and the field-of-view row already sit: hos_main.c's
+   hos_oot_free_view (camera zero's view, after the game's own camera update: nx2/oot_patches.py patch_view) and
+   host/oot_fov.c (the projection's vertical angle, nx2/oot_fov.py). host/modapi/camera.c reads and sets it at the acquire
+   phase. Those hooks may run on the game's job workers: each side copies whole records under a sequence count.
+
+   With nothing watched or overridden (no mod uses the camera), each hook costs one relaxed load. */
+#ifndef LONGSHOT_GAME_CAMERA_H
+#define LONGSHOT_GAME_CAMERA_H
+#include <stdint.h>
+
+typedef struct {
+    double eye[3], target[3];   /* metres, the game's axes (y up) */
+    double fov;                 /* the vertical angle the projection was built with, radians; 0 unknown */
+    int64_t at_ns;              /* when the view was last built (hos_now_ns) */
+} GameCamera;
+
+#define GAME_CAMERA_LIVE_NS 250000000LL   /* a view built within it is the camera now (none: a title screen, a load) */
+
+/* Records (1) or stops recording (0) the views the game builds */
+void game_camera_watch(int on);
+/* The view as last built: 1 while it is live (GAME_CAMERA_LIVE_NS), else 0 */
+int game_camera_last(GameCamera *out);
+/* The view the game builds from now on: on, from eye to target, fov radians (0: the game's own); off: the game's */
+void game_camera_set(int on, const double eye[3], const double target[3], double fov);
+
+/* (hos_main.c hos_oot_free_view, camera zero's view) The game's eye and target recorded when watched; 1 with the override's
+   eye and target when one is on (the hook writes its matrix instead of the game's), else 0 */
+int game_camera_view_hook(const double eye[3], const double target[3], double out_eye[3], double out_target[3]);
+/* (host/oot_fov.c, camera zero's projection outside events) The angle recorded when watched; the override's angle in its
+   place when one is on with a field of view: 1 with *angle changed */
+int game_camera_fov_hook(float *angle);
+/* 1 when anything is watched or set (the hooks' first look: one relaxed load) */
+int game_camera_active(void);
+
+#endif

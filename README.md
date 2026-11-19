@@ -439,9 +439,12 @@ A row for something this PC cannot use is not shown: NVIDIA Reflex and AMD Anti-
 have them, the DLSS model where DLSS does not run. HDR paper white and
 HDR peak brightness and HDR contrast show only while HDR is on, the HDR tone mapper only with HDR set to Native.
 
-**HUD mode:** Normal is unchanged. Hidden removes the gameplay HUD, including health, action prompts and the minimap.
-Dialogue, item messages, loading screens and menus remain visible. The choice applies on the next start. Choose Normal and restart to restore it. This option
-changes visibility only, not HUD position or size. In `longshot_options.ini`:
+**HUD mode:** Normal is unchanged. Hidden removes the gameplay HUD: the hearts, magic and item buttons, the action
+prompts and the action guide, the button guide, Epona's carrots and the minimap. Dialogue, item messages, loading
+screens, menus and the pause menu's map remain visible, and so do the ocarina's notes while a song is played, timers,
+the counts shown when one changes (as in a shop), a minigame's score and items, and a shop's prices. The choice applies
+on the next start. Choose Normal and restart to restore it. This option changes visibility only, not HUD position or
+size. In `longshot_options.ini`:
 
 ```ini
 hud_mode=1

@@ -111,9 +111,13 @@ static void canvas(Ctx *c) {
 }
 int main(void) {
     /* The plugin's screen identities, not a catch-all for UI or #95's dialogue layouts. */
-    const uint64_t gameplay[] = {0x84c0b710ULL, 0x84c05a50ULL, 0x84c02d48ULL,
-        0x84c07400ULL, 0x84c0a140ULL, 0x84c05318ULL};
-    const uint64_t kept[] = {0, 0xdeadbeef, 0x84c08300ULL, 0x84c0d098ULL, 0x84c04fb0ULL, 0x84c061c8ULL, 0x84c07b30ULL};
+    /* (UIPlayerStatusScreen, UIDoCommandScreen, UIActionGuideScreen, UIHorseGaugeScreen, UICtrlGuideScreen) */
+    const uint64_t gameplay[] = {0x84c0b710ULL, 0x84c05a50ULL, 0x84c02d48ULL, 0x84c07400ULL, 0x84c05318ULL};
+    /* (unknown; UIMapMenuScreen (host/oot_hud.c's); the KEEP_VTABLES screens; and the screens with information a player
+       needs: UINumDisplayScreen, UIOcarinaScreen, UITimerScreen, UINumDisplayMiniGameScreen, UIPlayerStatusMiniGameScreen,
+       UIShopBuyScreen) */
+    const uint64_t kept[] = {0, 0xdeadbeef, 0x84c08300ULL, 0x84c0d098ULL, 0x84c04fb0ULL, 0x84c061c8ULL, 0x84c07b30ULL,
+        0x84c0a140ULL, 0x84c0a4f8ULL, 0x84c10348ULL, 0x84c09da8ULL, 0x84c0b378ULL, 0x84c0cd00ULL};
     const float shapes[] = {0, 1, 0.75f, (2448.0f / 1848) / (16.0f / 9), 16.0f / 21};
     for (unsigned shape = 0; shape < sizeof shapes / sizeof *shapes; shape++) {
         hos_wide_squeeze = shapes[shape];

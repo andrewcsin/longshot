@@ -115,7 +115,7 @@ const char* hn_dlss_model(int, int) { return ""; }
 const char* tx_preset(int) { return ""; }
 const char* hn_preset(int, int) { return ""; }
 Row rows[] = {/* UPSCALER_ROW */, /* RESOLUTION_ROW */, /* MODEL_ROW */, /* PRESET_ROW */};
-constexpr int kRows = sizeof rows / sizeof rows[0];
+[[maybe_unused]] constexpr int kRows = sizeof rows / sizeof rows[0];   // (#1633: the cut functions take std::size(rows))
 /* OVERRIDES */
 int monitor_pick;
 std::string monitor_want, monitor_saved_name;

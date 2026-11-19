@@ -12,7 +12,7 @@ menu_model_member(root): the member a fixture's own Row stub needs for those to 
 menu_sources(root): the menu's source text, vk_menu.cpp's and every module's, for a check that looks for the menu's texts.
 
 built_menu(cxx): the menu as the model orders it, tab by tab: the model and every module compiled (gpu/vk/menu_module.h with
-vk_menu.h's Options in place of vk_menu.h, no Vulkan) over a stand-in for the core module made from vk_menu.cpp's own text
+vk_menu.h's Options in place of vk_menu.h, no Vulkan; MENU_LAYOUT_ONLY, so a module's hooks that ask the renderer, MENU_HOOK, are none) over a stand-in for the core module made from vk_menu.cpp's own text
 (core_module), run, and read back: {page: [Item]}, plus build()'s diagnostics. For a check of the menu's order or sections.
 """
 from collections import namedtuple
@@ -119,10 +119,16 @@ def module_rows(root=None):
     return out
 
 
+def unhook(text):
+    """MENU_HOOK(x) as x (menu_module.h)"""
+    return text[len("MENU_HOOK("):-1] if isinstance(text, str) and text.startswith("MENU_HOOK(") and text.endswith(")") else text
+
+
 def table_line(row):
     """A module's row as vk_menu.cpp's table wrote one: {TAB_X, "Label", value, lo, hi, step, text, help, hint, restart,
     preset_exempt} (the text function by its name: tx_onoff for a Toggle with no text of its own, tx_percent for
     menu_text::percent, the tx_ function a .text lambda returns)"""
+    row = {k: unhook(v) for k, v in row.items()}   # (a hook that asks the renderer, MENU_HOOK(...): what it wraps)
     text = row.get("text", "")
     m = re.match(r"\[\]\(int v\) \{ return std::string\((\w+)\(v\)\); \}$", text)
     name = m.group(1) if m else "tx_percent" if text == "menu_text::percent" else text or (
@@ -232,7 +238,8 @@ def compile_menu(cxx, main_cpp, tmp, root=None):
     (Path(tmp) / "main.cpp").write_text(main_cpp.replace("// CORE", core) + renderer_stand_ins(root), encoding="utf-8")
     exe = Path(tmp) / "menu"
     # (the stand-in menu_module.h first, then gpu/vk for a module's own includes: fps_stats.h)
-    subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(tmp), "-I" + str(vk), str(Path(tmp) / "main.cpp")] +
+    subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-DMENU_LAYOUT_ONLY", "-I" + str(tmp), "-I" + str(vk),
+                    str(Path(tmp) / "main.cpp")] +
                    [str(m) for m in sorted((vk / "menu").glob("*.cpp"))] + [str(vk / "menu_model.cpp"), "-o", str(exe)],
                    check=True)
     return exe

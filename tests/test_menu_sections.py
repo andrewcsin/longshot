@@ -60,8 +60,8 @@ def main():
 
     # the values row_shown can hide, and a module's row with a shown() of its own: a section needs a row that is neither
     hidable = set(re.findall(r"&opts\.\w+", function(menu, "bool row_shown(int i) {")))
-    if "&opts.reflex" not in hidable or not any(shown for *_, shown in rows):
-        raise SystemExit("FAIL: row_shown, or a module's shown(), no longer reads as expected (Reflex, HDR's levels)")
+    if "&opts.dlss" not in hidable or not any(shown for *_, shown in rows):   # (#1633: Reflex is a module's shown())
+        raise SystemExit("FAIL: row_shown, or a module's shown(), no longer reads as expected (the Upscaler, HDR's levels)")
 
     tabs = {}
     for tab, name, value, heading, shown in rows:

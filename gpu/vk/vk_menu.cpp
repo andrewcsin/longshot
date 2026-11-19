@@ -60,6 +60,7 @@
 #include "vk_antilag.h"
 #include "upscaler_rows.h"
 #include "menu_module.h"   // (#1633: the model, the rows modules describe and the order of every row)
+#include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
 #include "auto_settings.h"
 #include "menu_restart.h"
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
@@ -138,19 +139,6 @@ const char* hint_in(const char* const* t, int n, int lo, int v, int variant) {
         static const char* const t[] = {__VA_ARGS__};                                                                        \
         return hint_in(t, (int)(sizeof t / sizeof t[0]), lo, v, variant);                                                    \
     }
-const char* tx_framegen(int v) {
-    static const char* t[] = {"Off", "Auto", "2x", "3x", "4x", "5x", "6x", "7x", "8x"};
-    // (Auto, chosen: who makes its frames now (vk_framegen.cpp framegen_maker, as the FPS counter names it). NVIDIA DLSS FG
-    // makes fixed multipliers only, so they are AMD FSR 3.1's or the built-in one's; none made lately (the game keeps up with
-    // the display): Auto alone)
-    if (v == 1 && opts.framegen == 1) {
-        const FgMaker m = framegen_maker();
-        if (m == FgMaker::Fsr3) return "Auto (FSR 3.1 FG)";
-        if (m == FgMaker::BuiltIn) return "Auto (Built-in FG)";
-    }
-    // (as it runs: a saved value past DLSS FG's top while it makes the frames shows as the top, vk_framegen.h framegen_capped)
-    return t[framegen_capped(v, dlss_fg_most())];
-}
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
 const char* tx_profile(int v) { return v ? "Handheld" : "Docked"; }   // (opts.handheld: the Profile row)
 /// HDR: on, when the swapchain stayed SDR, why (dev.hdr_sdr_why, vk_main.cpp create_swapchain). Variants: each reason
@@ -165,11 +153,6 @@ const char* hn_hdr(int v, int variant) {
     static_assert(sizeof t / sizeof *t == hdr_sdr_count - 1, "hn_hdr: a line for each HdrSdrWhy but hdr_sdr_none");
     if (variant >= 0) return variant < reasons ? t[variant] : nullptr;
     return v && dev.hdr_sdr_why != hdr_sdr_none ? t[std::clamp((int)dev.hdr_sdr_why, 1, reasons) - 1] : nullptr;
-}
-const char* tx_fps_cap(int v) {
-    if (v == -1) return "30";
-    static const char* const t[] = {"60 (the console's)", "90", "120", "144", "165", "240", "Uncapped"};
-    return t[v < 0 ? 0 : v > 6 ? 6 : v];
 }
 // (longshot) Motion controls: the choice, and whether a connected controller has a gyroscope (host/pad_sdl.c). Either can be
 // chosen whatever is connected: a pad plugged in later is read when it comes
@@ -191,22 +174,6 @@ const char* tx_upscale(int v) {
     static const char* t[] = {"Off", "Catmull-Rom", "Lanczos"};
     if ((unsigned)v >= sizeof t / sizeof t[0]) return t[0];   // (a setting past the row: the label, not the next bytes)
     return t[v];
-}
-const char* tx_reflex(int v) {
-    static const char* t[] = {"Off", "On", "On + Boost"};
-    return t[reflex_available() ? std::clamp(v, 0, 2) : 0];
-}
-/// Reflex: on the value (the row is shown only where Reflex runs: row_shown)
-const char* hn_reflex(int v, int variant) {
-    static const char* const t[] = {"The game as without it.", "The driver paces the frames for less latency.",
-                                    "As On, and the GPU's clocks are kept up as well."};
-    return variant <= 0 ? t[std::clamp(v, 0, 2)] : nullptr;
-}
-const char* tx_antilag(int v) { return antilag_available() && v ? "On" : "Off"; }
-/// Anti-Lag 2: on the value (the row is shown only where Anti-Lag 2 runs: row_shown)
-const char* hn_antilag(int v, int variant) {
-    static const char* const t[] = {"The game as without it.", "The driver delays each frame's start for less latency."};
-    return variant <= 0 ? t[v ? 1 : 0] : nullptr;
 }
 // The Upscaler (opts.dlss): what scales the 3D up to the output. DLSS and DLAA only where dlss_why() lets them run, FSR 3.1
 // only where vk_fsr3.cpp says it does, FSR 4 and its native AA only where fsr4_why() does, Intel XeSS and its Native AA only
@@ -752,12 +719,6 @@ const char* hn_resolution(int v, int variant) {
     if (p == 100) return "The 3D at the output's full size: the sharpest, and the slowest.";
     return "A steady size: lower is faster, and softer.";
 }
-/// (longshot) Whether the Frame generation by row offers DLSS FG: where DLSS-G can run in this process as far as is known
-/// (vk_dlss.cpp dlss_fg_unavailable). Where it cannot, the row has FSR 3.1 FG (0, the default, and 2 the same) and Built-in
-/// FG, and its line at FSR 3.1 FG says why not DLSS FG
-bool framegen_by_dlss_offered() { return dlss_fg_unavailable() == FG_SKIP_NONE; }
-/// Frame generation by with nothing to choose: RX_VK_DLSS_FG=1 chooses DLSS FG for the run (vk_dlss.cpp dlss_fg_forced)
-bool framegen_by_fixed() { return dlss_fg_forced(); }
 /// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
 bool module_locked(const int* value);   // (#1633: a module's row with this value, locked by its own locked(): below)
 bool row_fixed(const int* value) {
@@ -1066,23 +1027,6 @@ MENU_HINTS(hn_preset, 0, "Each row as you set it. Changing most rows yourself co
            "Chosen for this PC from its graphics card, video memory and screen, and chosen again when they change. The log's "
            "\"Auto (this PC)\" line says why.")
 MENU_HINTS(hn_gpu, 0, "The best dedicated GPU.")
-/// Frame generation: how many frames are made for each of the game's
-const char* hn_framegen(int v, int variant) {
-    const int dlss_most = variant < 0 ? dlss_fg_most() : 0;
-    if (variant < 0) v = framegen_capped(v, dlss_most);   // (the value shown: DLSS FG's top for a saved one past it)
-    // (2x: by AMD FSR 3.1 where it makes the frame, from the scene's depth and motion: vk_framegen.cpp. Not while NVIDIA
-    // DLSS FG makes it (dlss_fg_most: chosen, on a temporal Upscaler, its runtime's answer a yes, not given up): FSR 3.1 is
-    // asked then too (fsr3fi::frames_wanted), but only for the sets DLSS-G does not make. Variant 1 is that text)
-    if (v == 2 && (variant < 0 ? dlss_most == 0 && fsr3fi::frames_wanted() != 0 : variant == 1))
-        return "One made frame between each two of the game's, by AMD FSR 3.1 from the scene's depth and motion.";
-    if (variant > 0) return nullptr;
-    if (v <= 0) return "Only the game's own frames: no added delay.";
-    if (v == 1) return "A frame for each of the display's refreshes: none made when the game keeps up. Frame pacing does not apply.";
-    static char b[9][96];
-    snprintf(b[v], sizeof b[v], "%s between each two of the game's.", v == 2 ? "One made frame" : v == 3 ? "Two made frames" : v == 4 ? "Three made frames"
-             : v == 5 ? "Four made frames" : v == 6 ? "Five made frames" : v == 7 ? "Six made frames" : "Seven made frames");
-    return b[std::clamp(v, 2, 8)];
-}
 MENU_HINTS(hn_pace, 0,
            "As soon as it is ready. Frame generation's fixed multipliers show each frame at its own time.",
            "At an even interval: less stutter, at up to one frame of delay. Frame generation's fixed multipliers show each "
@@ -1099,108 +1043,6 @@ const char* framegen_maker_name() {
     case FgMaker::DlssPaused: return "DLSS FG paused";
     default: return nullptr;
     }
-}
-/// Frame generation by: the choice, DLSS FG (0), Built-in FG (1) or FSR 3.1 FG (2); where DLSS FG cannot run, 0 is FSR 3.1
-/// FG (AMD FSR 3.1's frame interpolation, vk_fsr3fi.cpp asked); DLSS FG with RX_VK_DLSS_FG=1.
-/// Who makes the frames now (the game's own menus give DLSS-G nothing to make them from) is the row's line and the FPS
-/// counter's (framegen_maker_name), not the choice's name
-const char* tx_framegen_by(int v) {
-    if (framegen_by_dlss_offered() && (v == 0 || dlss_fg_forced())) return "DLSS FG";
-    return v == 1 ? "Built-in FG" : "FSR 3.1 FG";
-}
-/// Why DLSS-G does not make the frames now (vk_dlss.h FgSkip, and the Auto multiplier's FG_SKIP_COUNT), the row's line after
-/// "Not DLSS FG now: ". most: its runtime's most made frames, for FG_SKIP_TOO_MANY
-const char* framegen_skip_text(int why, unsigned most) {
-    switch (why) {
-    case FG_SKIP_OFF: return "DLSS Frame Generation is turned off for this run (RX_VK_DLSS_FG=0).";
-    case FG_SKIP_DEVICE: return "NVIDIA DLSS does not run on this GPU.";
-    case FG_SKIP_START:
-        return "NVIDIA's runtime did not start DLSS Frame Generation: it needs an RTX 40 or newer, and nvngx_dlssg.dll in the "
-               "game's ngx folder (the builder's NVIDIA DLSS tick).";
-    case FG_SKIP_TOO_MANY: {
-        static char b[160];
-        snprintf(b, sizeof b, "Its runtime makes %u made frames at most: a lower Frame generation, or a newer nvngx_dlssg.dll.",
-                 most ? most : 1u);
-        return b;
-    }
-    case FG_SKIP_INPUTS:
-        return "No picture from a temporal Upscaler to make them from: NVIDIA DLSS or DLAA, or AMD FSR, on the Upscaler row. "
-               "The game's own menus have none.";
-    case FG_SKIP_REFUSED: return "NGX refused its frames.";
-    case FG_SKIP_NOT_BUILT: return "This build has no NVIDIA DLSS (the builder's NVIDIA DLSS tick).";
-    case FG_SKIP_COUNT: return "DLSS Frame Generation makes a fixed 2x and up, not Frame generation's Auto.";
-    default: return nullptr;
-    }
-}
-/// Its line: the choice's. Where DLSS FG cannot run in this run, why, whatever is saved ("DLSS FG cannot run: " and
-/// framegen_skip_text, or for DLSS itself dlss_why_text: the log has NGX's own answer); with RX_VK_DLSS_FG=1, that it chooses.
-/// At DLSS FG with the game's frames alone now (its own menus, movies and loading screens draw no 3D to make frames from:
-/// vk_dlss.cpp dlss_fg_holds), that it is paused; with another making the frames now, why ("Not DLSS FG now: "). Variants
-/// (every one): the choice's; at DLSS FG "Not DLSS FG now: " with each reason, and the paused line; the switch's line; then
-/// "DLSS FG cannot run: " with each of its reasons
-const char* hn_framegen_by(int v, int variant) {
-    static const char* const t[] = {
-        "NVIDIA DLSS Frame Generation (RTX 40 and newer), made from the Upscaler's depth and motion.",
-        "The renderer's own: made from the finished picture alone.",
-        "AMD FSR 3.1 frame interpolation, made from the scene's depth and motion: any GPU.",
-    };
-    static const char* const paused = "DLSS FG paused: the game's own menus, movies and loading screens draw no 3D to make "
-                                      "frames from, so only the game's own frames show.";
-    // (dlss_fg_unavailable's reasons, each for the whole run; FG_SKIP_DEVICE with each of DLSS's own, dlss_why)
-    struct Cannot { int why, dlss; };
-    static const Cannot cannot[] = {{FG_SKIP_OFF, 0},
-                                    {FG_SKIP_DEVICE, DLSS_ENV_OFF},
-                                    {FG_SKIP_DEVICE, DLSS_NEEDS_RTX},
-                                    {FG_SKIP_DEVICE, DLSS_NEEDS_DRIVER},
-                                    {FG_SKIP_DEVICE, DLSS_NO_RUNTIME},
-                                    {FG_SKIP_DEVICE, DLSS_RUNTIME_NOT_ASCII},
-                                    {FG_SKIP_START, 0},
-                                    {FG_SKIP_REFUSED, 0},
-                                    {FG_SKIP_NOT_BUILT, 0}};
-    constexpr int kCannot = (int)(sizeof cannot / sizeof cannot[0]);
-    // (at DLSS FG: 1 .. FG_SKIP_COUNT each reason, FG_SKIP_COUNT the Auto multiplier's; then the paused line)
-    const int nows = v == 0 ? (int)FG_SKIP_COUNT + 1 : 0;
-    const int forced_at = nows + 1;   // (the switch's line; the reasons it cannot run after it)
-    static char b[FG_SKIP_COUNT + kCannot + 4][400];
-    int why = FG_SKIP_NONE, dlss = (int)DLSS_OK;
-    unsigned most = 0;
-    bool off = false;      // (DLSS FG cannot run: not offered)
-    bool forced = false;   // (RX_VK_DLSS_FG=1 chooses)
-    if (variant >= 0) {
-        if (variant == 0) return t[std::clamp(v, 0, 2)];
-        if (variant < nows) why = variant;
-        else if (variant == nows) return paused;
-        else if (variant > forced_at && variant - forced_at <= kCannot) {
-            const Cannot& c = cannot[variant - forced_at - 1];
-            why = c.why, dlss = c.dlss, off = true;
-        } else if (variant == forced_at) {
-            forced = true;
-        } else {
-            return nullptr;
-        }
-    } else if (v == 1 && !dlss_fg_forced()) {
-        return t[1];   // (Built-in FG, chosen)
-    } else if ((why = dlss_fg_unavailable()) != FG_SKIP_NONE) {   // (FSR 3.1 FG makes them: why not DLSS FG)
-        off = true, dlss = (int)dlss_why();
-    } else if (dlss_fg_forced()) {
-        forced = true;
-    } else {
-        if (v != 0) return t[v == 2 ? 2 : 1];
-        const FgMaker m = opts.framegen >= 1 ? framegen_maker() : FgMaker::None;
-        if (m == FgMaker::DlssPaused) return paused;
-        if (m != FgMaker::BuiltIn && m != FgMaker::Fsr3) return t[0];
-        why = opts.framegen == 1 ? (int)FG_SKIP_COUNT : dlss_fg_skip(&most);
-    }
-    char* out = b[variant >= 0 ? variant : FG_SKIP_COUNT + kCannot + 3];
-    if (forced) {   // (as the V-Sync row's switches)
-        snprintf(out, sizeof b[0], "%s is set: it chooses for this run.", "RX_VK_DLSS_FG=1");
-        return out;
-    }
-    const char* text = off && why == FG_SKIP_DEVICE && dlss_why_text(dlss) ? dlss_why_text(dlss)
-                                                                          : framegen_skip_text(why, most);
-    if (!text) return t[off || v == 2 ? 2 : v == 1 ? 1 : 0];
-    snprintf(out, sizeof b[0], off ? "DLSS FG cannot run: %s" : "Not DLSS FG now: %s", text);
-    return out;
 }
 /// (the environment's switch for this run, over the row: menu_vsync)
 const char* vsync_env() {
@@ -1461,26 +1303,6 @@ Row rows[] = {
      "The share of the output the 3D is drawn at; the Upscaler fills in the rest.", hn_resolution},
     {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx_percent,
      "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges.", hn_sharpness},
-    {TAB_GRAPHICS, "Frame generation and latency", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
-    {TAB_GRAPHICS, "Frame generation", &opts.framegen, 0, 8, 1, tx_framegen,
-     "Makes frames between the game's own, for smoother motion, at a little input delay. Fast motion or camera cuts can "
-     "show artifacts. With NVIDIA DLSS Frame Generation it goes up to what NVIDIA's runtime makes on this GPU: 6x on an "
-     "RTX 50, 2x on an RTX 40.", hn_framegen, false, true},
-    {TAB_GRAPHICS, "Frame generation by", &opts.framegen_by, 0, 2, 1, tx_framegen_by,
-     "Who makes the frames at 2x and up. NVIDIA DLSS Frame Generation needs a temporal Upscaler (DLSS, DLAA or FSR) for "
-     "the scene's depth and motion. Changes at once.", hn_framegen_by, false, true},
-    {TAB_GRAPHICS, "Game frame rate cap", &opts.fps_cap, -1, 6, 1, tx_fps_cap,
-     "Limits frames rendered by the game. Generated frames are additional. Changes at once. "
-     "Past 60 is experimental: the game keeps real time, but some cutscenes and bosses can misbehave (Gohma, the intro's "
-     "narration). 60 is the safe choice. Uncapped: as fast as the PC can, still at real time; with V-Sync on, the display's "
-     "refresh rate is the limit. 30 FPS always uses real-time game speed, even when Game speed is Per frame.",
-     nullptr, false, true},
-    {TAB_GRAPHICS, "NVIDIA Reflex", &opts.reflex, 0, 2, 1, tx_reflex,
-     "NVIDIA GPUs: each frame starts as late as it can, for less input delay. With frame generation too: it paces the "
-     "game's frames.", hn_reflex, false, true},
-    {TAB_GRAPHICS, "AMD Anti-Lag 2", &opts.antilag, 0, 1, 1, tx_antilag,
-     "AMD GPUs: each frame starts as late as it can, for less input delay. With frame generation too: it paces "
-     "the game's frames.", hn_antilag, false, true},
     {TAB_GRAPHICS, "Screen", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "Fullscreen monitor", &monitor_pick, 0, 0, 1, tx_fullscreen_monitor,
      "Choose the screen used by Fullscreen, F11 and Alt+Enter. Auto uses the window's current monitor.", hn_fullscreen_monitor, false, true},
@@ -2131,8 +1953,8 @@ bool laptop_row() { return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEG
 bool is_laptop_row(const Row& r) { return !r.value && r.tab == TAB_DEBUG && !strcmp(r.name, "Set up for a weak laptop"); }
 bool row_shown(int i) {
     const int* v = rows[i].value;
-    return ((rows[i].cheat < 0 && v != &opts.damage_taken) || cheats_on()) && (v != &opts.reflex || reflex_available()) &&
-           (v != &opts.antilag || antilag_available()) && (v != &opts.intel_compiles || intel_compiler_row()) &&
+    return ((rows[i].cheat < 0 && v != &opts.damage_taken) || cheats_on()) &&
+           (v != &opts.intel_compiles || intel_compiler_row()) &&
            (v != &opts.intel_quick || intel_compiler_row()) &&
            (!is_laptop_row(rows[i]) || laptop_row()) &&
            (v != &opts.dlss || ur::upscaler_shown(upscalers_available())) &&
@@ -2242,11 +2064,6 @@ const char* ini_key(const Row& r) {
         {"DLAA before the bloom", "dlss_pre_bloom"},
         {"Render resolution", "resolution"},
         {"Sharpness", "sharpness"},
-        {"Frame generation", "frame_generation"},
-        {"Frame generation by", "frame_generation_by"},
-        {"Game frame rate cap", "frame_rate_cap"},
-        {"NVIDIA Reflex", "nvidia_reflex"},
-        {"AMD Anti-Lag 2", "amd_anti-lag_2"},
         {"Fullscreen monitor", "fullscreen_monitor"},
         {"GPU device", "gpu_device"},
         {"Output device", "output_device"},
@@ -3084,7 +2901,8 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     // (nothing else to choose: no change, no save. A saved choice that cannot run here is kept)
     if (row_fixed(r.value)) return;
     // (#1633) a module's row: stepped by its own step_fn
-    if (r.setting && r.setting->step_fn && dir) v = r.setting->step_fn(*r.value, dir);
+    // (an arrow's step alone, the value one step from the row's: a value set as it is, or a jump, is kept as asked)
+    if (r.setting && r.setting->step_fn && dir && v == *r.value + dir * r.step) v = r.setting->step_fn(*r.value, dir);
     // (the scaling rows: only what can run here; the Render resolution row through the Upscaler's own steps)
     // (the Upscaler by engine; the Render resolution's Native is the engine's full-size form: upscaler_rows.h)
     if (r.value == &opts.dlss) v = ur::step_engine(upscaler(), dir, upscalers_available());
@@ -3100,17 +2918,6 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     }
     // (longshot) Frame generation by where DLSS FG cannot run: FSR 3.1 FG (0; a 2 is the same) and Built-in FG (1)
     if (r.value == &opts.framegen_by && !framegen_by_dlss_offered()) v = (v % 2 + 2) % 2;
-    // (longshot) Frame generation while NVIDIA DLSS FG makes the frames ends at its runtime's most made frames + 1
-    // (vk_framegen.h framegen_capped: 6x on an RTX 50's runtime, 2x on an RTX 40's), as if that were its last value. A saved
-    // value past it shows as that top (tx_framegen), so an arrow (a step from the saved value) steps from the value shown;
-    // past the top it goes round to Off and down from Off to the top, as at 8x. A value set as it is (the control bridge's,
-    // dir 0) is kept as asked: past the top it runs as the top
-    if (r.value == &opts.framegen && dir && v == *r.value + dir * r.step) {
-        const int most = dlss_fg_most(), top = framegen_capped(r.hi, most);
-        if (*r.value >= 2) v = framegen_capped(*r.value, most) + dir * r.step;
-        if (v > top) v = r.lo;
-        else if (v < r.lo) v = top;
-    }
     if (stops_at_ends(r)) v = std::min(std::max(v, r.lo), r.hi);   // (a scale: it stops at its ends)
     if (r.value == &opts.pad_layout) {
         if (v > 3) v = dir > 0 ? 0 : 3;   // (4, Custom, is shown only)
@@ -5495,6 +5302,7 @@ const char* display_vsync_env() { return vsync_env(); }
 bool display_filter_needed() { return filter_needed(); }
 const char* display_upscale_text(int v) { return tx_upscale(v); }
 bool crt_native_pq() { return present_native_pq.load(std::memory_order_relaxed); }
+const char* menu_dlss_why_text(int why) { return dlss_why_text(why); }
 const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
     if (host && host->version >= 32 && host->rumble_test) host->rumble_test();

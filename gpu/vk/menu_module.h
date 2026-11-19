@@ -8,7 +8,11 @@
 #include "menu_model.h"
 #include "vk_menu.h"
 
+#include <algorithm>   // (what a module's texts and hints commonly use)
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iterator>
 #include <string>
 
 namespace mkwvk {
@@ -21,6 +25,7 @@ const char* hdr_sdr_hint(int v, int variant);   // (the HDR row's hint: why HDR 
 const char* display_vsync_env();   // (the V-Sync switch set for this run, RX_VK_FIFO or RX_VK_IMMEDIATE, or nullptr)
 bool display_filter_needed();   // (the window is not the Output resolution's size: the Window scaling filter has work)
 const char* display_upscale_text(int v);   // (the Window scaling filter's name for a value)
+const char* menu_dlss_why_text(int why);   // (why NVIDIA DLSS does not run here, for DLSS's DlssWhy: the Upscaler's and DLSS FG's lines)
 bool crt_native_pq();   // (the game presents Native HDR (PQ): the CRT filters are bypassed)
 const char* motion_gyro_text(int v);   // (the Motion controls row: On or Off, and whether the controller has a gyroscope)
 void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)
@@ -53,6 +58,15 @@ inline const char* hint_in(const char* const* t, int n, int lo, int v, int varia
 }
 } // namespace menu_text
 } // namespace mkwvk
+
+/// A module's hook that asks the renderer (its own code under #ifndef MENU_LAYOUT_ONLY, with the renderer's headers): the hook
+/// in the game, none where the menu is built for its layout alone (tests/menu_model_fixture.py compiles every module with
+/// MENU_LAYOUT_ONLY, without Vulkan: the rows, keys, texts, sections and order checked, the hooks not)
+#ifdef MENU_LAYOUT_ONLY
+#define MENU_HOOK(...) nullptr
+#else
+#define MENU_HOOK(...) __VA_ARGS__
+#endif
 
 /// A module's row's hints, one a value from lo (as vk_menu.cpp's MENU_HINTS): MODULE_HINTS(hn_x, 0, "...", nullptr, "...")
 #define MODULE_HINTS(fn, lo, ...)                                                                                            \

@@ -1,16 +1,18 @@
-"""A mod's ExeFS patch that changes a place where Longshot hooks the game's code is named (nx2/exefs_patches.py,
-port_hooks).
+"""A mod's ExeFS patch file that changes a place where Longshot hooks the game's code is refused, and Longshot's hook stays
+(nx2/exefs_patches.py port_hooks; Modding API spec 8.4: the mod is refused and named, not the engine's hook dropped).
 
 The lift adds Longshot's own C after a few of the game's instructions (nx2/oot_wide.py, oot_fov.py, oot_jitter.py), each
-found by its address and instruction word; where a patch changes that word the hook is left out. Checked here, on a
-made-up main as large as the real one's code (zeros, with the hooks' own words at their places; no game bytes):
+found by its address and instruction word; were a patch to change that word, the hook would be left out. Checked here, on
+a made-up main as large as the real one's code (zeros, with the hooks' own words at their places; no game bytes):
   - port_sites() is those three modules' lists, at their offsets, with their words;
-  - a file that changes a widescreen site's word, one of the field of view's three words, or a jitter site's word gets a
-    note and a log line naming the place and the hook; one that writes the same word, writes next to a site, is off or
-    is another version's, does not; nor does a site whose word this main does not have (another game version: the hook
-    is left out anyway);
-  - the claim holds: oot_wide.install and oot_jitter.install leave out a site whose word differs, and oot_fov.install
-    its hook when any of its words differs.
+  - a file that changes a widescreen site's word, one of the field of view's three words, or a jitter site's word is
+    "unsupported" with no writes (nothing of it applied: applied() leaves the hook's word as the game has it), its note
+    and a log line naming the place and the hook; one that changes two places counts the second; one that writes the
+    same word, writes next to a site, is off or is another version's, is left as it is; nor does a site whose word this
+    main does not have (another game version) refuse anything;
+  - collect refuses such a file before the switches' plan (port_hooks is called before exefs_switch.plan);
+  - why: oot_wide.install and oot_jitter.install leave out a site whose word differs, and oot_fov.install its hook when
+    any of its words differs.
 
 python -I -B tests/test_exefs_port_hooks.py
 """
@@ -83,16 +85,33 @@ class PortHooks(unittest.TestCase):
         self.assertEqual((fov[0], struct.unpack("<3I", fov[1])), (FOV, oot_fov.WORDS))
         self.assertTrue(all(o + len(b) <= SIZE for o, b, _ in sites))
 
-    def test_a_changed_word_is_named(self):
+    def test_a_changed_word_refuses_the_file(self):
         for off, what in ((WIDE, "widescreen (nx2/oot_wide.py)"), (FOV + 4, "the field of view (nx2/oot_fov.py)"),
                           (JITTER, "the upscalers' camera jitter (nx2/oot_jitter.py)")):
-            f = entry(self.main, word_at(off, 0xD503201F))
+            more = {0x100 + i: b for i, b in enumerate(struct.pack("<I", 0xD503201F))}   # (and elsewhere: none of it applied)
+            f = entry(self.main, dict(word_at(off, 0xD503201F), **more))
             hits, lines = self.run_on(f)
             site = FOV if off == FOV + 4 else off
-            text = "it changes main+%X, where Longshot hooks the game's code for %s: that hook is left out" % (site, what)
-            self.assertEqual(f["note"], text)
-            self.assertEqual(lines, ["exefs: M/exefs/p.ips: " + text])
+            self.assertEqual((f["kind"], f["writes"]), ("unsupported", []))
+            self.assertEqual(f["note"], "it changes main+%X, where Longshot hooks the game's code for %s: left out, Longshot's "
+                                        "hook stays" % (site, what))
+            self.assertEqual(lines, ["exefs: M/exefs/p.ips: it changes main+%X, where Longshot hooks the game's code for %s: the "
+                                     "file is left out" % (site, what)])
             self.assertEqual(len(hits), 1)
+            self.assertEqual(ep.applied([f]), {})
+
+    def test_two_places(self):
+        f = entry(self.main, dict(word_at(WIDE, 0xD503201F), **word_at(JITTER, 0xD503201F)))
+        hits, lines = self.run_on(f)
+        self.assertEqual((f["kind"], len(hits), len(lines)), ("unsupported", 2, 2))
+        self.assertTrue(f["note"].endswith("(and 1 more such place): left out, Longshot's hook stays"), f["note"])
+
+    def test_refused_before_the_plan(self):
+        src = (ROOT / "nx2" / "exefs_patches.py").read_text(encoding="utf-8")
+        body = src[src.index("def collect("):]
+        body = body[:body.index("\ndef ")]
+        self.assertLess(body.index("port_hooks(main, out, log)"), body.index("exefs_switch.plan("))
+        self.assertEqual(body.count("port_hooks("), 1)
 
     def test_what_is_not_named(self):
         same = entry(self.main, word_at(WIDE, oot_wide.SITES[0][1]))      # (the word it has: nothing kept)
@@ -102,14 +121,15 @@ class PortHooks(unittest.TestCase):
         hits, lines = self.run_on(same, beside, off, other)
         self.assertEqual((hits, lines), ([], []))
         self.assertEqual([f["note"] for f in (same, beside)], ["", ""])
+        self.assertEqual([f["kind"] for f in (same, beside, off, other)], ["empty", "code", "off", "other"])
 
     def test_another_game_version(self):
         main = ep.Main(BigMain(without=(WIDE,)))
         hits, _ = self.run_on(entry(main, word_at(WIDE, 0xD503201F)), main=main)
         self.assertEqual(hits, [])
 
-    def test_the_hook_is_left_out(self):
-        """what the note says, from the hooks' own install code"""
+    def test_the_hook_would_be_left_out(self):
+        """why the file is refused, from the hooks' own install code"""
         image = BigMain()
         image.image[WIDE:WIDE + 4] = struct.pack("<I", 0xD503201F)
         image.image[FOV + 4:FOV + 8] = struct.pack("<I", 0xD503201F)

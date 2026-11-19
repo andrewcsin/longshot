@@ -911,10 +911,11 @@ def mods_in_order(game, user=None, mods=None, said=None):
 # ---- a write where Longshot itself hooks the game's code
 #
 # The lift adds Longshot's own C after a few of the game's instructions (widescreen, the field of view, the upscalers'
-# camera jitter), each found by its address and its instruction word: where a mod's patch changes such a word, the hook
-# is left out (the lift prints that, in words a player does not see). The file's note and the build's log say it.
-# Longshot's other changes to the game's code (nx2/oot_patches.py) match the translated C's text and have no list of
-# addresses: a patch there is not named here.
+# camera jitter), each found by its address and its instruction word: a word a mod's patch changed would leave the hook
+# out. Modding API spec 8.4: a patch must not break the engine, and it is the mod's fault, so the mod's file that writes
+# there is refused ("unsupported": none of its bytes are applied, its note and the build's log name the place and the
+# hook) and Longshot's hook stays. Longshot's other changes to the game's code (nx2/oot_patches.py) match the translated
+# C's text and have no list of addresses: a patch there is not found here.
 
 def port_sites():
     """[(main offset, the original bytes, what)]: the places nx2/oot_wide.py, oot_fov.py and oot_jitter.py hook"""
@@ -930,19 +931,26 @@ def port_sites():
 
 def port_hooks(main, files, log=print):
     """Each file that applies and changes a place Longshot hooks (on this game version: its bytes are the ones the hook
-    looks for): a note and a log line a hook. [(file, main offset, what)]"""
+    looks for) is refused: "unsupported", no writes, its note naming the first such place and its hook (and counting the
+    others), a log line a place; Longshot's hooks stay. Before the switches' plan and the passes over the files together
+    (collect), so none of them sees the refused bytes. [(file, main offset, what)]"""
     sites = [(o, b, what) for o, b, what in port_sites() if bytes(main.image[o:o + len(b)]) == b]
     out = []
     for f in files:
         if f["kind"] not in ("code", "data"):
             continue
         written = {o for o, _ in f["writes"]}
-        for o, b, what in sites:
-            if any(x in written for x in range(o, o + len(b))):
-                text = "it changes main+%X, where Longshot hooks the game's code for %s: that hook is left out" % (o, what)
-                f["note"] = "; ".join(([f["note"]] if f["note"] else []) + [text])
-                log("exefs: %s/exefs/%s: %s" % (f["mod"], f["file"], text))
-                out.append((f, o, what))
+        hit = [(o, what) for o, b, what in sites if any(x in written for x in range(o, o + len(b)))]
+        if not hit:
+            continue
+        for o, what in hit:
+            log("exefs: %s/exefs/%s: it changes main+%X, where Longshot hooks the game's code for %s: the file is left out"
+                % (f["mod"], f["file"], o, what))
+            out.append((f, o, what))
+        o, what = hit[0]
+        f["kind"], f["writes"] = "unsupported", []
+        f["note"] = "it changes main+%X, where Longshot hooks the game's code for %s%s: left out, Longshot's hook stays" % (
+            o, what, " (and %d more such place%s)" % (len(hit) - 1, "" if len(hit) == 2 else "s") if len(hit) > 1 else "")
     return out
 
 
@@ -978,6 +986,7 @@ def collect(exefs, game, log=print, user=None, mods=None):
         out.append({"mod": name, "file": f, "hash": "%08x" % fnv32(raw) if raw is not None else "", "kind": kind, "note": note,
                     "on": on, "switch": None, "writes": [[o, writes[o]] for o in sorted(writes)]})
         raws.append(raw)
+    port_hooks(main, out, log)   # (a file that writes where Longshot hooks: refused before anything else sees its bytes)
     sites = [(o, len(b)) for o, b, _ in port_sites() if bytes(main.image[o:o + len(b)]) == b]
     parsed = [parse_file(main, f["file"], raw) if f["kind"] in ("code", "data", "empty") else None for f, raw in zip(out, raws)]
     # (which mods are switches is settled first, on copies: a switched mod must not decide how another one's hook goes back,
@@ -1012,7 +1021,6 @@ def collect(exefs, game, log=print, user=None, mods=None):
     # make_returns must see; and it compares each file's own parse, not the RETs make_returns writes)
     overlaps(main, out, written, log)
     make_returns(main, out, log)
-    port_hooks(main, out, log)
     return out
 
 

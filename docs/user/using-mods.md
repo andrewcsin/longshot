@@ -134,8 +134,9 @@ for it. Build again after adding or removing a mod with patches, or after changi
 mod waits for one. Mods without an `exefs` folder never need a build.
 
 Some code mods are switched only by a build, and the tab says so in the mod's line ("switched only by a build"):
-a mod with a code module (`exefs/subsdk*`), a mod that changes a place Longshot itself hooks, and, where three or
-more mods change one function of the game, the extra ones. Off on the tab then leaves its code in the game until the
+a mod with a code module (`exefs/subsdk*`), and, where three or more mods change one function of the game, the extra
+ones. A patch file that changes a place where Longshot itself hooks the game's code (widescreen, the field of view, the
+upscalers' camera jitter) is not applied at all: the tab names the place, and Longshot's own change stays. Off on the tab then leaves its code in the game until the
 next build. And when two code mods write the same bytes (most often the free space after the game's code), the one
 lower in the list wins; if you swap them, the game keeps the old winner and both mods say they wait for a build.
 

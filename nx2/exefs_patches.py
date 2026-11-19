@@ -385,6 +385,11 @@ class Main:
         self.starts = set(getattr(n, "eh_funcs", ()))
         self.starts |= {s["value"] for s in getattr(n, "symbols", ()) if s.get("defined") and s.get("type") == "func"}
         self.starts |= {r["addend"] for r in n.relocs if r["type"] == "RELATIVE" and r.get("addend") is not None}
+        # (and as the lift's own entries, nx_image._entries: ABS64 pointers into main, DT_INIT / DT_FINI)
+        here = {s["name"]: s["value"] for s in getattr(n, "symbols", ()) if s.get("defined") and s.get("name")}
+        self.starts |= {(here[r["sym"]] if r.get("sym") else 0) + (r.get("addend") or 0) for r in n.relocs
+                        if r["type"] == "ABS64" and (not r.get("sym") or r["sym"] in here)}
+        self.starts |= {n.dynamic[k][0] for k in ("INIT", "FINI") if k in n.dynamic}
 
     def classify(self, writes):
         """(kind, note, {offset: byte}): code / data (what stays: bytes that differ from main's), empty, or unsupported"""

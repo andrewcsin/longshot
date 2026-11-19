@@ -248,6 +248,7 @@ int hos_coop_menu_feature(int index, MkwVkCoopFeature *out);
 int hos_coop_overlay_snapshot(MkwVkCoopOverlay *out, int labels);
 int hos_coop_feed(MkwVkCoopFeed *out);
 int hos_coop_chat_command(int command, const char *text, uint32_t number);
+int hos_coop_downed_hud(MkwVkCoopDownedHud *out);   /* (host/oot_coop_downed_hud.c: down but not out's HUD) */
 
 /* (longshot) typed text for the Insert menu's text fields (MkwVkHost.take_text): the window's thread puts each character and
    editing key in (host/display.c WM_CHAR and WM_KEYDOWN, host/posix/display_sdl.c SDL's text input and key events), the menu
@@ -320,6 +321,7 @@ static const MkwVkHost vk_host = {
     hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,
     hos_coop_overlay_snapshot,
     hos_coop_feed, hos_coop_chat_command,
+    hos_coop_downed_hud,
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

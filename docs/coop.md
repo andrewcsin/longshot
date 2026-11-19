@@ -3327,6 +3327,7 @@ GPL version 3 licence and whose other files are marked GPL-3.0-or-later, and are
 | `host/coop_owner.[ch]` | `server/session.cpp`, `docs/objects.md` | none in either file (no SPDX line at 866b2b86 or at dbb31c81): from his project, licensed under the GPL version 3 (its `LICENSE` file), whose other files are marked GPL-3.0-or-later; used with the author's permission | the thresholds of the hand-over rule and the sequence owner, epoch, ask, state, claim, as a description; no code |
 | `host/coop_ledger.[ch]` | `server/world.cpp`, `server/session.hpp` (`dead_`), `lichii/hook/coop_drops.cpp` (`DROP_ASK`) | `server/world.cpp` and `lichii/hook/coop_drops.cpp`: `SPDX-License-Identifier: GPL-3.0-or-later` (at 866b2b86 and at dbb31c81); `server/session.hpp`: none, from his project as above, used with the author's permission | the shape of the retained world and of the newcomer's ask, as a description; no code |
 | `host/coop_downed.[ch]` | `lichii/hook/coop_dbno.h`, `lichii/hook/coop_dbno.cpp` at dbb31c81; the loading rule, the last-standing route, the spectate and respawn rules and the threat message at 00ed8297 (v0.11.4) | `SPDX-License-Identifier: GPL-3.0-or-later` in both files, the same at both commits; the translated files carry that line and this note | the rules of a downed player, translated to C and fitted to this co-op's consent rules (the file headers name what); his game-side file (`coop_dbno_game.cpp`) and drawing are not used: `host/oot_coop_downed.c` and `host/coop_downed_room.[ch]` are written here |
+| `host/oot_coop_downed_hud.[ch]`, `gpu/vk/vk_coop_downed_hud.[ch\|cpp]` | `lichii/hook/coop_dbno.cpp` (`coop_dbno_draw`) at dbb31c81 | `SPDX-License-Identifier: GPL-3.0-or-later`, the same file as the row above | only the idea of the three situations the screen shows (down with a time and the helper's ring, watching, holding to revive); his drawing code is not used, and the words, the numbers, the layout and the code are this project's own |
 
 ## Down but not out (engine only)
 
@@ -3392,6 +3393,14 @@ down, watching or out. `tests/test_oot_coop_downed.py` runs the layer against a 
 while it is open, and the respawn's quiet seconds wait the same way. A friend whose game is paused or has its menu open is told to the others as loading, and a loading friend counts as standing for up to 120
 seconds (so his pause does not wipe the room, and does not let the other player die in the meantime). The forced-down test switch counts its updates only while a friend stands, so a friend's open menu delays
 it by about the time it stays open. None of this is a bug of the layer; it is what the rules of the engine say and a player may notice it.
+
+**The HUD (drawn in the window's own pass; written, not yet looked at in a pair of games).** While a player is down, a box at the foot of the picture says "You are down 0:41"; while a friend helps him up it also says
+"<name> is helping you up" and a ring fills as far as the help has come. A watching player sees "Watching <name>". A player who is up and stands beside a downed friend sees "Hold A to revive <name>" and the ring of that
+help, drawn only while the help is his own (a ring that is another friend's help is not shown as his). The words are English, as the Co-op tab's status words are; names are drawn as they are, never translated and never
+as a format. Nothing is drawn while rule 56 is not signed with 1, and then the renderer pays one atomic read a frame. The numbers come from Link's own update (`host/oot_coop_downed_hud.[ch]`, fed by
+`host/oot_coop_downed.c`) and are shown for 400 ms after the last update, so a game whose Link stops updating (a load, the game's own menu) loses the HUD at once; `gpu/vk/vk_coop_downed_hud.cpp` draws it, and nothing is drawn
+while Longshot's own menu is open. `tests/test_oot_coop_downed_hud.py` (the numbers and the hand-over), the adapter fixture (what Link's update gives it) and `tests/test_coop_downed_hud_renderer.py` (the drawing, with a
+recording draw list) run each with deliberately broken copies.
 
 **What it decides.** With a teammate up, a hit that would take the last quarter heart leaves a quarter heart and downs the player (the
 life guard, asked by the game's own Life step); a downed player crawls (a stick held to 30 percent, only the pause buttons and the

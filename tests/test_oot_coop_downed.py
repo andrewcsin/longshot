@@ -54,6 +54,7 @@ static int unsetenv(const char *name) { return _putenv_s(name, ""); }
 #include "oot_coop.h"
 #include "oot_coop_hits.h"
 #include "oot_coop_warp.h"
+#include "oot_coop_downed_hud.h"
 #include "../gpu/vk/compat/longshot_env.h"
 
 typedef int SRWLOCK;
@@ -129,6 +130,13 @@ int hos_oot_coop_warp_destination(const char *map, int child) { return !strcmp(m
 int hos_oot_coop_warp_travel(Ctx *c, uint64_t actor, int destination) { (void)c, (void)actor; travel_calls++, travel_dest = destination; return travel_result; }
 static uint32_t shown;
 uint32_t hos_oot_coop_shown(void) { return shown; }
+static int hud_calls, hud_nulls, hud_have;   /* the HUD's hand-over (host/oot_coop_downed_hud.c, tests/test_oot_coop_downed_hud.py): every call, those with NULL, and the last numbers */
+static OotCoopDownedHudIn hud_last;
+void oot_coop_downed_hud_publish(const OotCoopDownedHudIn *in) {
+    hud_calls++;
+    if (in) hud_last = *in, hud_have = 1;
+    else hud_nulls++, hud_have = 0, memset(&hud_last, 0, sizeof hud_last);
+}
 static CoopView view;
 void coop_view_get(CoopView *out) { *out = view; }
 static CoopOffer offer;
@@ -199,6 +207,7 @@ static void reset(void) {
     travel_calls = 0, travel_dest = -1, travel_result = 1, dest_value = -1, dest_child = 0;
     guard_bound = 1, guard_state = guard_calls = 0;
     reads = stores = 0;
+    hud_calls = hud_nulls = hud_have = 0, memset(&hud_last, 0, sizeof hud_last);
     unsetenv("HOS_COOP_TEST_DOWN"); unsetenv("HOS_COOP_TEST_HOLD"); unsetenv("HOS_COOP_TRACE");
     snprintf(map_name, sizeof map_name, "Field");
     memset(actor_mem, 0, sizeof actor_mem); memset(parts_mem, 0, sizeof parts_mem); memset(life_mem, 0, sizeof life_mem);
@@ -209,7 +218,10 @@ static void reset(void) {
     { const float x = 100.0f; uint32_t u; memcpy(&u, &x, 4); put(ACTOR + 0x31c, u, 4); }   /* Link stands at x = 100 */
     now_ms += 100000;
     view.state = COOP_JOINED, view.self = 1, view.n = 3, view.session = 101;
-    for (int i = 0; i < 3; i++) view.member[i].id = (uint8_t)(i + 1), view.member[i].session = 101u + 101u * (unsigned)i;
+    for (int i = 0; i < 3; i++) {
+        view.member[i].id = (uint8_t)(i + 1), view.member[i].session = 101u + 101u * (unsigned)i;
+        snprintf(view.member[i].name, sizeof view.member[i].name, "Friend%d", i + 1);
+    }
     shown = 1u << 2;
     member_here(2, 101.0f);
     offer.token = 12, offer.accepted = 1, offer.n = 2;
@@ -723,6 +735,92 @@ int main(void) {
         int32_t stick[4] = {30000, 0, 0, 0};
         hos_oot_coop_downed_pad(&buttons, stick);
         assert(buttons == COOP_DOWNED_PAD_A && stick[0] == 30000);
+    }
+
+    /* the HUD's numbers: every update of a live layer hands the screen this player's own state, the bleed-out time, the helper and the ring, whom he watches, whom he stands beside and that
+       member's ring (only when it is his own help), and the members' names by number; a layer that is off hands NULL; a Link that is not read is not live */
+    ready();
+    {
+        const int before = hud_calls;
+        run(170);                                                        /* ten updates */
+        assert(hud_calls == before + 10 && hud_nulls == 0 && hud_have && hud_last.live == 1 && hud_last.state == COOP_DOWNED_STATE_UP);
+        assert(!hud_last.reviver && !hud_last.watching && !hud_last.revive_target && !hud_last.progress && !hud_last.target_progress);
+        assert(!strcmp(hud_last.names[1], "Friend1") && !strcmp(hud_last.names[2], "Friend2") && !strcmp(hud_last.names[3], "Friend3") && !hud_last.names[4][0] && !hud_last.names[0][0]);
+        snprintf(view.member[1].name, sizeof view.member[1].name, "Renamed");
+        run(400);
+        assert(!strcmp(hud_last.names[2], "Renamed"));                   /* the names are read again with the consent */
+        view.member[1].id = 3, view.member[2].id = 8;                    /* numbers that are not the order: each name stands at its number (8 is the last member), and the old ones are forgotten */
+        snprintf(view.member[2].name, sizeof view.member[2].name, "Eighth");
+        run(400);
+        assert(!strcmp(hud_last.names[1], "Friend1") && !strcmp(hud_last.names[3], "Renamed") && !strcmp(hud_last.names[8], "Eighth") && !hud_last.names[2][0]);
+        view.n = 2;                                                      /* a member who left is not a name */
+        run(400);
+        assert(!strcmp(hud_last.names[1], "Friend1") && !strcmp(hud_last.names[3], "Renamed") && !hud_last.names[8][0]);
+        view.n = 3, view.member[2].id = 9;                               /* a number that is no member is dropped, not written past the table */
+        run(400);
+        assert(!strcmp(hud_last.names[1], "Friend1") && !strcmp(hud_last.names[3], "Renamed") && !hud_last.names[8][0]);
+        view.member[2].id = 0;
+        run(400);
+        assert(!strcmp(hud_last.names[1], "Friend1") && !hud_last.names[0][0]);
+        memset(view.member[0].name, 'W', sizeof view.member[0].name - 1);   /* the longest name the room allows is carried whole, with its end */
+        view.member[0].name[sizeof view.member[0].name - 1] = 0;
+        run(400);
+        assert(strlen(hud_last.names[1]) == sizeof view.member[0].name - 1 && hud_last.names[1][sizeof hud_last.names[1] - 1] == 0);
+    }
+    ready();                                                             /* down: the time left, the helper and the ring */
+    game_hit(30);
+    run(300);
+    assert(hud_last.live == 1 && hud_last.state == COOP_DOWNED_STATE_DOWNED && hud_last.left_us > 9000000 && hud_last.left_us <= 10000000);
+    assert(!hud_last.reviver && !hud_last.progress && !hud_last.revive_target);
+    for (int i = 0; i < 30; i++) {
+        member_holds(2, 1, 1);
+        run(50);
+    }
+    assert(hud_last.state == COOP_DOWNED_STATE_DOWNED && hud_last.reviver == 2 && hud_last.progress >= 90 && hud_last.progress <= 170);   /* half-way through a three seconds' hold */
+    assert(hud_last.left_us > 0 && !hud_last.watching);
+    for (int i = 0; i < 100 && coop_downed_now(&D.room.machine) != COOP_DOWNED_STATE_UP; i++) {
+        member_holds(2, 1, 1);
+        run(50);
+    }
+    run(100);
+    assert(hud_last.state == COOP_DOWNED_STATE_UP && !hud_last.reviver && !hud_last.progress);
+    ready();                                                             /* watching: whom */
+    game_hit(30);
+    run(11500);
+    assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_SPECTATING);
+    assert(hud_last.live == 1 && hud_last.state == COOP_DOWNED_STATE_SPECTATING && hud_last.watching == 2 && !hud_last.reviver && !hud_last.revive_target);
+    ready();                                                             /* up beside a downed member: his number and his ring, only while the ring is this player's */
+    member_down(2, 450);
+    run(1000);
+    assert(hud_last.state == COOP_DOWNED_STATE_UP && hud_last.revive_target == 2 && hud_last.target_progress == 0);
+    {
+        CoopDownedStatus s = {0, COOP_DOWNED_STATE_DOWNED, 400, 1, 200};   /* member 2 is down and this player (member 1) is reviving it: the ring as it says */
+        uint8_t b[8];
+        say(2, b, coop_downed_pack_status(b, sizeof b, &s));
+        run(100);
+        assert(hud_last.revive_target == 2 && hud_last.target_progress == 200);
+        s.reviver = 3;                                                 /* someone else is helping it: that ring is not ours */
+        say(2, b, coop_downed_pack_status(b, sizeof b, &s));
+        run(100);
+        assert(hud_last.revive_target == 2 && hud_last.target_progress == 0);
+    }
+    ready();                                                             /* a Link that is not read: the screen shows nothing of it, and comes back */
+    readable = 0;
+    run(300);
+    assert(hud_have && hud_last.live == 0);
+    readable = 1;
+    run(300);
+    assert(hud_have && hud_last.live == 1);
+    ready();                                                             /* the rule goes off: NULL on every update from then on, whatever the state was */
+    game_hit(30);
+    run(300);
+    assert(hud_last.state == COOP_DOWNED_STATE_DOWNED && hud_nulls == 0);
+    assert(coop_feature_set(&offer.rules, COOP_RULE_DOWNED, 0));
+    run(2000);
+    {
+        const int nulls = hud_nulls, calls = hud_calls;
+        run(170);
+        assert(!hud_have && hud_nulls == nulls + 10 && hud_calls == calls + 10);
     }
 
     /* the Life policy is not bound: no guard, the rest runs, and it says so */
@@ -1291,6 +1389,29 @@ MUTATIONS = {
     "member-view-self-left-lost": ("        left_us = __atomic_load_n(&D.last_left_us, __ATOMIC_RELAXED);", "        left_us = 0;"),
     "member-view-left-not-kept": ("    __atomic_store_n(&D.last_left_us, out.frame.left_us, __ATOMIC_RELAXED);\n", ""),
     "member-view-state-time": ("coop_downed_room_view(&D.room, (uint8_t)id, coop_now_ms() * 1000, &v);", "coop_downed_room_view(&D.room, (uint8_t)id, 0, &v);"),
+    "hud-never-published": ("        oot_coop_downed_hud_publish(&hud);\n", "        (void)hud;\n"),
+    "hud-null-early-lost": ("        oot_coop_downed_hud_publish(NULL);\n        D.was_playing = playing;", "        D.was_playing = playing;"),
+    "hud-always-live-when-unread": ("        hud.live = has;", "        hud.live = enabled;"),
+    "hud-always-live": ("        hud.live = has;", "        hud.live = 1;"),
+    "hud-never-live": ("        hud.live = has;", "        hud.live = 0;"),
+    "hud-state-lost": ("hud.state = (uint8_t)out.frame.state,", "hud.state = 0,"),
+    "hud-left-lost": ("hud.left_us = out.frame.left_us,", "hud.left_us = 0,"),
+    "hud-reviver-lost": ("hud.reviver = out.frame.reviver;", "hud.reviver = 0;"),
+    "hud-progress-lost": ("hud.progress = (uint8_t)(out.frame.progress * 255.0f);", "hud.progress = 0;"),
+    "hud-progress-scale": ("hud.progress = (uint8_t)(out.frame.progress * 255.0f);", "hud.progress = (uint8_t)(out.frame.progress * 25.0f);"),
+    "hud-watching-lost": ("hud.watching = out.frame.watching,", "hud.watching = 0,"),
+    "hud-target-lost": ("hud.revive_target = out.revive_target;", "hud.revive_target = 0;"),
+    "hud-target-ring-lost": ("hud.target_progress = has_target_view && target_view.reviver == D.self ? target_view.progress : 0;", "hud.target_progress = 0;"),
+    "hud-target-ring-anyones": ("has_target_view && target_view.reviver == D.self ? target_view.progress : 0;", "has_target_view ? target_view.progress : 0;"),
+    "hud-target-ring-always": ("has_target_view && target_view.reviver == D.self ? target_view.progress : 0;", "target_view.reviver == D.self || 1 ? target_view.progress : 0;"),
+    "hud-names-lost": ("        memcpy(hud.names, hud_names, sizeof hud.names);\n", ""),
+    "names-not-cleared": ("        memset(hud_names, 0, sizeof hud_names);\n", ""),
+    "names-by-order": ("snprintf(hud_names[view.member[i].id],", "snprintf(hud_names[i + 1],"),
+    "names-id-zero": ("if (view.member[i].id >= 1 && view.member[i].id <= OOT_HUD_MEMBERS) snprintf", "if (view.member[i].id >= 0 && view.member[i].id <= OOT_HUD_MEMBERS) snprintf"),
+    "names-id-last": ("if (view.member[i].id >= 1 && view.member[i].id <= OOT_HUD_MEMBERS) snprintf", "if (view.member[i].id >= 1 && view.member[i].id < OOT_HUD_MEMBERS) snprintf"),
+    "names-id-over": ("if (view.member[i].id >= 1 && view.member[i].id <= OOT_HUD_MEMBERS) snprintf", "if (view.member[i].id >= 1 && view.member[i].id <= OOT_HUD_MEMBERS + 1) snprintf"),
+    "names-count": ("for (int i = 0; i < view.n && i < COOP_MAX_MEMBERS; i++)\n            if (view.member[i].id", "for (int i = 0; i < COOP_MAX_MEMBERS; i++)\n            if (view.member[i].id"),
+    "names-not-read": ("        memset(hud_names, 0, sizeof hud_names);\n        for (int i = 0; i < view.n && i < COOP_MAX_MEMBERS; i++)\n            if (view.member[i].id >= 1 && view.member[i].id <= OOT_HUD_MEMBERS) snprintf(hud_names[view.member[i].id], sizeof hud_names[0], \"%s\", view.member[i].name);\n", "        memset(hud_names, 0, sizeof hud_names);\n"),
 }
 
 

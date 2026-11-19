@@ -38,6 +38,7 @@
 #include "oot_coop.h"
 #include "oot_coop_hits.h"
 #include "oot_coop_warp.h"
+#include "oot_coop_downed_hud.h"
 #ifndef LONGSHOT_ENV_H   /* (env_value_off: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -56,6 +57,7 @@ enum {
 };
 
 enum { DW_LIFE, DW_PLACE, DW_TRAVEL };
+_Static_assert((int)COOP_MAX_MEMBERS == (int)OOT_HUD_MEMBERS, "the HUD's names table has a row for every member of a room");
 typedef struct { uint64_t cell; uint32_t life; int op; float pos[3]; int dest; } DownedWrite;   /* op DW_LIFE writes `life` to `cell`; DW_PLACE puts Link at `pos`; DW_TRAVEL asks the map change to destination `dest` */
 typedef struct { uint64_t at; float position[3], yaw; char scene[COOP_POS_TEXT + 1]; } HeldPlace;
 typedef struct { Ctx *c; uint64_t actor; } DownedGame;
@@ -81,6 +83,7 @@ static struct {
     uint8_t last_target, last_holding;
     CoopDownedRules rules;         /* the signed rules, as the last consent read them */
 } D = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT, .cam_lock = SRWLOCK_INIT};
+static char hud_names[OOT_HUD_MEMBERS + 1][32];   /* each member's name by number, read with the consent: the HUD's captions (game thread only; a table of its own, so a number past the end is caught as the overflow it is) */
 
 static int rd_ok(uint64_t a, uint64_t n) { return a >= 0x100000 && hos_guest_range(a, n) != NULL; }
 static uint64_t rd64(Ctx *c, uint64_t a) { return rd_ok(a, 8) ? recomp_load64(c, a) : 0; }
@@ -170,6 +173,9 @@ static void refresh_consent(uint64_t now) {
     if (ok) {
         CoopView view;
         coop_view_get(&view);
+        memset(hud_names, 0, sizeof hud_names);
+        for (int i = 0; i < view.n && i < COOP_MAX_MEMBERS; i++)
+            if (view.member[i].id >= 1 && view.member[i].id <= OOT_HUD_MEMBERS) snprintf(hud_names[view.member[i].id], sizeof hud_names[0], "%s", view.member[i].name);
         D.self = view.state == COOP_JOINED ? view.self : 0;
         ok = D.self != 0;
         D.deny_since = 0;
@@ -416,6 +422,7 @@ static void update(Ctx *c, uint64_t actor) {
     if (has && D.test_down_at && coop_downed_life_guard_get(coop_downed_room_guard(&D.room)) == COOP_DOWNED_GUARD_LAST_STAND && ++D.test_down_updates >= D.test_down_at)
         D.test_down_at = 0, test_down(c, &ll), ll.life = (int32_t)recomp_load32(c, ll.cell);
     if (!enabled && !D.active) {   /* (not on, and nothing left to put away) */
+        oot_coop_downed_hud_publish(NULL);
         D.was_playing = playing;
         return;
     }
@@ -448,6 +455,8 @@ static void update(Ctx *c, uint64_t actor) {
     }
     D.shown_was = shown;
     coop_downed_room_frame(&D.room, &in, &out);
+    CoopDownedView target_view = {0};
+    const int has_target_view = out.revive_target && coop_downed_room_view(&D.room, out.revive_target, in.now_us, &target_view);
     if (!enabled) coop_downed_room_reset(&D.room), memset(&D.mv, 0, sizeof D.mv);   /* (the frame that said so has put the guard and the state away) */
     ReleaseSRWLockExclusive(&D.lock);
     __atomic_store_n(&D.pad_mode, enabled ? (int)out.pad : (int)COOP_DOWNED_PADMODE_GAME, __ATOMIC_RELEASE);
@@ -477,6 +486,17 @@ static void update(Ctx *c, uint64_t actor) {
     }
     __atomic_store_n(&D.last_left_us, out.frame.left_us, __ATOMIC_RELAXED);
     log_state(&out, in.life);
+    {   /* (the screen's numbers: host/oot_coop_downed_hud.h; `live` needs the layer on, so a frame of a layer that has just gone off shows nothing and the early return above takes it back on every later update; a ring that is another member's help is not shown as ours) */
+        OotCoopDownedHudIn hud;
+        memset(&hud, 0, sizeof hud);
+        hud.live = has;
+        hud.state = (uint8_t)out.frame.state, hud.left_us = out.frame.left_us, hud.reviver = out.frame.reviver;
+        hud.progress = (uint8_t)(out.frame.progress * 255.0f);   /* (the engine's ring is 0 to 1) */
+        hud.watching = out.frame.watching, hud.revive_target = out.revive_target;
+        hud.target_progress = has_target_view && target_view.reviver == D.self ? target_view.progress : 0;
+        memcpy(hud.names, hud_names, sizeof hud.names);
+        oot_coop_downed_hud_publish(&hud);
+    }
     if (D.trace && enabled && playing && (!D.status_at || now - D.status_at >= STATUS_MS)) {
         hos_log("coop: downed: state %d, life %d, max %s, %zu members, pad mode %d, guard %d", (int)out.frame.state, (int)in.life,
                 in.has_max_life ? "read" : "not plausible", in.members_n, (int)out.pad, (int)out.frame.guard);

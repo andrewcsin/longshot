@@ -10,12 +10,16 @@ both ways, and the game picks one at its start (host/mod_switch.c):
   every switch on. Every function that holds a word a switch wrote is walked again for each other state of the switches
   that touch it, over main as that state has it (View), with the same entries. Where a walk meets words of a further
   switch, that switch is one of the function's too.
-- The function as the lift wrote it (every switch on) gets one line at its top: when its switches are not all on, it
-  tail calls the version for their state (line). Those versions are in a64_switch.c (write), each under its
-  function's own name, which a #define around it changes to f_<addr>__s<state>: so the game's own edits of the lifted
-  C (nx2/oot_patches.py, which find a function by its head, and the page marks) are made in them as in the function
-  itself, each version by itself (edit). The line goes in after those edits (nx2/chunks.py edit_c: add_lines), so they
-  see the function as the lift wrote it. Every other function is written once, as before.
+- The function as written, in its chunk (or the hot file, at -O2 with the profile), is the state the mods are in at
+  the build: the player runs that one until a switch is flipped (install, written: where that state's code differs
+  from the lift's, every switch on, the two texts change places, and the lift's goes to a64_switch.c as one more
+  version). It gets one line at its top: when its switches are not in that state, it tail calls the version for
+  theirs (line). Those versions are in a64_switch.c (write), each under its function's own name, which a #define
+  around it changes to f_<addr>__s<state>: so the game's own edits of the lifted C (nx2/oot_patches.py, which find a
+  function by its head, and the page marks) are made in them as in the function itself, each version by itself (edit).
+  The line goes in after those edits (nx2/chunks.py edit_c: add_lines), so they see the function as the lift wrote it.
+  Every other function is written once, as before. Which state is written is not in the lift's key (a kept
+  translation stays right for every state, only slower in the others): the state of the build that translated.
 - A code cave needs no rule: it is part of the versions that reach it, or a function of its own that only they call.
 - A switch may change a jump table the lift read (a `switch` whose targets come from a table in .rodata, found
   through the code before the jump): each indirect jump's table is read again with the switches off, and where its
@@ -278,14 +282,18 @@ class View:
 
 
 class Switch:
-    """What install() found: sets (Sets), funcs {entry: (its switches, in order, [(state bits, name)])}, texts {name:
-    C text}, refs (the C names those texts call), stats"""
+    """What install() found: sets (Sets), funcs {entry: (its switches, in order, [(state bits, name)] for each state but
+    the one written, the state the function is written in)}, swap {entry: (text, refs)} for the functions written in
+    another state than every switch on (written()), texts {name: C text}, refs (the C names those texts call), written
+    {entry: the function's text as written} (filled by written(): edit's comparison), stats"""
 
     def __init__(self, sets):
         self.sets = sets
         self.funcs = {}
+        self.swap = {}
         self.texts = collections.OrderedDict()
         self.refs = set()
+        self.written = {}
         self.stats = collections.Counter()
 
 
@@ -512,29 +520,57 @@ def install(L, img, log=print, translate=None):
         a64_lift.fpx_header = lambda used: base(set(used) | fpx)
     for e in sorted(found):
         ks, versions = found[e]
+        full = (1 << len(ks)) - 1
+        # (the state the mods are in at the build: the function as written, in its chunk or the hot file, at -O2 and in the
+        # profile's order there, is this one; with every switch on it is what the lift walked, else that state's version)
+        base = sum(1 << i for i, k in enumerate(ks) if sets.sets[k]["on"])
         head = "void f_%08x(" % e
         made = {}      # a version's text -> its name: two states with the same code share one
-        names = []
-        for bits, X, _ in versions:
+        emitted, same = {}, set()   # (a state's own text and refs; the states whose code is the one with every switch on)
+        for bits, X, walked in versions:
             if X is None:
-                names.append((bits, None))
+                if walked is not None:   # (the same code as with every switch on; None: no call comes here in that state)
+                    same.add(bits)
                 continue
             text, refs = X.emit_function(e, texts)
             if text.count(head) != 1:
                 raise SystemExit("exefs_switch: f_%08x's text has no head of its own" % e)
+            emitted[bits] = (text, refs)
+            sw.stats["instructions"] += len(X.funcs[e][0])
+        # (the build's state has code of its own: that text is written as the function (written(), from nx2/chunks.py write),
+        # and the lift's own text, every switch on, becomes the version __s<full> here. Else the function as written is the
+        # lift's, which is right for the build's state too)
+        swap = base != full and base in emitted
+        if swap:
+            sw.swap[e] = emitted[base]
+            made[emitted[base][0]] = None   # (another state with the same code runs the function as written)
+        at = base if swap else full
+        on_all = "f_%08x__s%d" % (e, full)
+        names = []
+        for bits in range(full + 1):
+            if bits == at:
+                continue
+            if bits == full or bits in same:
+                names.append((bits, on_all if swap else None))
+                continue
+            if bits not in emitted:
+                names.append((bits, None))
+                continue
+            text, refs = emitted[bits]
             if text not in made:
                 made[text] = "f_%08x__s%d" % (e, bits)
                 sw.texts[made[text]] = "#define f_%08x %s\n%s#undef f_%08x\n" % (e, made[text], text, e)
                 sw.refs |= set(refs)
                 sw.stats["versions"] += 1
-                sw.stats["instructions"] += len(X.funcs[e][0])
             names.append((bits, made[text]))
-        sw.funcs[e] = (ks, names)
+        sw.funcs[e] = (ks, names, at)
     sw.stats["functions"] = len(sw.funcs)
+    sw.stats["written_other"] = len(sw.swap)
     live = sorted(sets.live())
-    log("exefs: switched at a start: %d mod%s (%s); %d functions have %d more versions (%d instructions)" % (
-        len(live), "" if len(live) == 1 else "s", ", ".join(sets.sets[k]["mod"] for k in live) or "none", len(sw.funcs),
-        sw.stats["versions"], sw.stats["instructions"]))
+    log("exefs: switched at a start: %d mod%s (%s); %d functions have %d more versions (%d instructions); %d of them are "
+        "written in the state the mods are in at this build" % (
+            len(live), "" if len(live) == 1 else "s", ", ".join(sets.sets[k]["mod"] for k in live) or "none", len(sw.funcs),
+            sw.stats["versions"] + len(sw.swap), sw.stats["instructions"], len(sw.swap)))
     return sw
 
 
@@ -545,16 +581,35 @@ def versions(sw, e):
     return {name for _, name in sw.funcs[e][1] if name}
 
 
+def written(sw, e, text, refs):
+    """(nx2/chunks.py write, for each function the lift writes) The function as written and what it calls: (text, refs).
+    A switched function is written in the state its mods are in at the build (install: sw.swap), so the state the player
+    runs until a switch is flipped is the one in the chunks and the hot file, at their flags and in the profile's order;
+    the lift's own text (every switch on) goes to a64_switch.c as one more version. Every other function as it came"""
+    if not sw or e not in sw.funcs:
+        return text, refs
+    if e in sw.swap:
+        name = "f_%08x__s%d" % (e, (1 << len(sw.funcs[e][0])) - 1)
+        if text.count("void f_%08x(" % e) != 1:
+            raise SystemExit("exefs_switch: f_%08x's text has no head of its own" % e)
+        if name not in sw.texts:
+            sw.stats["versions"] += 1
+        sw.texts[name] = "#define f_%08x %s\n%s#undef f_%08x\n" % (e, name, text, e)
+        sw.refs |= set(refs)
+        text, refs = sw.swap[e]
+    sw.written[e] = text
+    return text, set(refs) | versions(sw, e)
+
+
 def line(sw, e):
     """The line at the top of f_<e> as the lift wrote it: it leaves for another version when the function's switches are
-    not all on"""
-    ks, names = sw.funcs[e]
+    not in the state the function was written in (install: the mods' state at the build, or every switch on)"""
+    ks, names, at = sw.funcs[e]
     number = sw.sets.number()
     state = " | ".join("%s[%d]%s" % (FLAG, number[k], " << %d" % i if i else "") for i, k in enumerate(ks))
-    full = (1 << len(ks)) - 1
     # (a state whose code is the function's own, or that never comes here: no case; the function goes on)
     cases = "".join(" if (_s == %du) { TAILCALL(%s); }" % (bits, name) for bits, name in names if name)
-    return "{ extern uint8_t %s[]; const unsigned _s = %s; if (_s != %du) {%s } }\n" % (FLAG, state, full, cases)
+    return "{ extern uint8_t %s[]; const unsigned _s = %s; if (_s != %du) {%s } }\n" % (FLAG, state, at, cases)
 
 
 # The line and Longshot's own edits of the lifted C (nx2/oot_patches.py) do not meet. Those edits find a function by its

@@ -457,7 +457,7 @@ typedef struct MkwVkHost {
     void (*mod_prompt_answer)(uint32_t serial, int allow);
     int (*mod_dev)(int k, struct MkwVkModDev *out);
     void (*mod_reload)(int k);
-    /* (version 40, longshot) texture packs (host/texture_packs.c; docs/design.md#14-texture-packs-replace-at-upload): replacement
+    /* (version 40, longshot) texture packs (host/texture_packs.c; docs/dev/reference/architecture.md#texture-packs-replace-at-upload): replacement
        i of the packs that are on, 0 past the end (0 for i = 0: no pack, and the renderer adds nothing for them). The pack's
        image of replacement i decoded to RGBA8, *w x *h, no side over max_side (malloc'd; NULL when it cannot be read, and the
        host's log says why), given back with texture_replacement_free. Any thread */

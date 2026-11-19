@@ -1,6 +1,6 @@
 """(longshot) The texture index: which of the game's textures is which, made from the player's own RomFS at build time, so a
 texture pack can name the game's textures and the renderer can know them when they are uploaded (the Modding API spec's 6.3,
-docs/modding/textures.md, docs/design.md#14-texture-packs-replace-at-upload).
+docs/modding/textures.md, docs/dev/reference/architecture.md#texture-packs-replace-at-upload).
 
     python -I nx2/texture_index.py --romfs <romfs> --out <game folder>            (make_game.py runs it)
     python -I nx2/texture_index.py --list <game folder> [--match <text>]          (a pack's author: the names to use)

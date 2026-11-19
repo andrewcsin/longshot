@@ -21,6 +21,7 @@ ANCHOR = re.compile(r"(?://|#)\s*doc: (\S+?)(?:#([^\s)]+))?(?=[\s)]|$)")
 RULES = "docs/dev/reference/architecture.md#rules-from-mkw"
 FG_RULES = "docs/dev/reference/architecture.md#frame-generations-presents"
 MODUI_RULES = "docs/dev/reference/architecture.md#mod-ui-in-the-renderer"
+PACK_RULES = "docs/dev/reference/architecture.md#texture-packs-replace-at-upload"
 REQUIRED = [
     ("gpu/vk/vk_replay.cpp", "/// A submit on the replay thread: replayed as far", RULES),
     ("gpu/vk/vk_memory.cpp", "// (and the game's pools up to RX_VK_CAPTURE_POOL_MB", RULES),
@@ -37,6 +38,10 @@ REQUIRED = [
     ("gpu/vk/vk_imgui.cpp", "// (in a window, what a present's copy used is let go this many presents later", FG_RULES),
     ("host/modapi/ui.c", "const MkwVkUiSnapshot *modui_host_snapshot(void) {", MODUI_RULES),
     ("gpu/vk/vk_modui.cpp", "void modui_tick() {", MODUI_RULES),
+    ("gpu/vk/vk_texture.cpp", "/// A texture's first whole upload, with a pack on: looked up", PACK_RULES),
+    ("gpu/vk/vk_texture.cpp", "/// A texture's override taken away: the GPU wrote it", PACK_RULES),
+    ("gpu/vk/vk_texture.cpp", "/// The override's view for a sampled view of the whole texture", PACK_RULES),
+    ("gpu/vk/vk_texture.cpp", "/// Whether a pack is on: asked of the host once", PACK_RULES),
 ]
 
 

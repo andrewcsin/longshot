@@ -88,7 +88,9 @@ struct Texture {   // (the fields the code cut out uses, as gpu/vk/vk_texture.h 
     uint64_t last_written = 0, first_written = 0, bytes = 0;
     uint32_t id = 0;
     uint64_t first_seen = 0, pool_key = 0, last_value = 0;
+    struct PackImage* pack = nullptr;   // (a texture pack's image: none here)
 };
+void pack_detach(Texture&, const char*) {}   // (texture packs, gpu/vk/texture_pack.h: none here)
 struct nvn_tex { uint64_t gpu = 0; bool output_preview = false; struct { uint64_t size = 0; } L; };
 struct TextureKey {
     uint64_t gpu;

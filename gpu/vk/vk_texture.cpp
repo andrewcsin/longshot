@@ -28,6 +28,7 @@
 #include <list>
 #include <map>
 #include <optional>
+#include <condition_variable>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -65,6 +66,7 @@
 #include "bc_levels.h"
 #include "astc_bc_policy.h"
 #include "astc_reuse.h"
+#include "texture_pack.h"
 #include "drawn_writeback.h"
 #include "vram_compact.h"
 #include "commit_room.h"
@@ -1996,6 +1998,310 @@ bool upload(Texture& tex, const Ranges* dirty) {
     }
     return ok;
 }
+// ---- (longshot) texture packs replaced at upload (texture_pack.h has the rules; docs/dev/reference/architecture.md#texture-packs-replace-at-upload).
+// A texture whose first whole upload is one a pack replaces gets an override: the pack's image, made once for every texture
+// with those bytes, used by sampled views of the whole texture only (texture_view). The texture's own image is uploaded as
+// always and stays what copies, render passes and storage views use, so the game's content is never lost; the override goes
+// when the GPU writes the texture (texture_written) or the CPU writes its storage again (upload_inner). With no pack none of
+// this runs: pack_on() asks the host once, and answers false ----
+}  // namespace
+/// (longshot) a texture pack's image, for every texture with the bytes it replaces (texture_pack.h's Images)
+struct PackImage {
+    uint64_t hash = 0;
+    int index = -1;              // (the host's replacement: MkwVkHost::texture_replacement)
+    std::atomic<int> state{0};   // (PACK_*)
+    uint8_t* rgba = nullptr;     // (decoded by the host, until it is on the GPU)
+    uint32_t w = 0, h = 0, levels = 1;
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation allocation = nullptr;
+    std::unordered_map<uint64_t, VkImageView> views;
+    int users = 0;               // (textures it overrides now)
+    uint64_t bytes = 0, last_frame = 0, last_value = 0;
+    bool busy() const {
+        const int s = state.load(std::memory_order_acquire);
+        return s == 0 || s == 1;   // (PACK_QUEUED, PACK_DECODING: the decode thread has it)
+    }
+};
+namespace {
+enum { PACK_QUEUED, PACK_DECODING, PACK_DECODED, PACK_FAILED, PACK_READY };
+constexpr uint64_t kPackKeep = 512ull << 20;   // (the pack's images no texture uses, kept up to this for the next one)
+std::mutex pack_mu;   // (the images, their decode queue and the counts: uploads come from a parallel replay's threads)
+texture_pack::Table pack_table;   // (filled once, by pack_on, and only read after)
+texture_pack::Images<PackImage> pack_images;
+std::deque<PackImage*> pack_queue;
+std::condition_variable pack_cv;
+bool pack_thread = false;
+std::atomic<bool> pack_decoded{false};   // (an image was decoded: texture_frame makes the resolved views stale)
+texture_pack::Counts pack_counts;
+int64_t pack_ns = 0, pack_attached = 0, pack_dropped = 0;
+void views_stale();   // (below: destroy_gen, what the draws' resolved views are checked against)
+
+// doc: docs/dev/reference/architecture.md#texture-packs-replace-at-upload (rule 6: no pack, nothing runs)
+/// Whether a pack is on: asked of the host once (MkwVkHost version 40). False with none, and nothing else here runs then
+bool pack_on() {
+    static const bool on = [] {
+        MkwVkTextureReplacement r{};
+        if (host->version < 40 || !host->texture_replacement || !host->texture_replacement_image ||
+            !host->texture_replacement_free || !host->texture_replacement(0, &r))
+            return false;
+        if (const char* e = getenv("RX_VK_TEX_PACKS"); e && env_value_off(e)) {
+            logf("vk: texture packs: off (RX_VK_TEX_PACKS=%s): the game's own textures are drawn", e);
+            return false;
+        }
+        for (int i = 0; host->texture_replacement(i, &r); i++) pack_table.add({r.hash, r.signature, r.size, i});
+        logf("vk: texture packs: %zu textures are replaced when the game uploads them", pack_table.size());
+        return !pack_table.empty();
+    }();
+    return on;
+}
+/// The sampled format's kind for an override: 0 none (depth, integer, float, signed: not what an 8-bit image stands for),
+/// 1 UNORM, 2 sRGB
+int pack_format_kind(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_SRGB: case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+    case VK_FORMAT_BC1_RGB_SRGB_BLOCK: case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: case VK_FORMAT_BC2_SRGB_BLOCK:
+    case VK_FORMAT_BC3_SRGB_BLOCK: case VK_FORMAT_BC7_SRGB_BLOCK:
+        return 2;
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+    case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R5G6B5_UNORM_PACK16: case VK_FORMAT_B5G6R5_UNORM_PACK16:
+    case VK_FORMAT_A1R5G5B5_UNORM_PACK16: case VK_FORMAT_R4G4B4A4_UNORM_PACK16: case VK_FORMAT_A4B4G4R4_UNORM_PACK16:
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_BC1_RGB_UNORM_BLOCK: case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+    case VK_FORMAT_BC2_UNORM_BLOCK: case VK_FORMAT_BC3_UNORM_BLOCK: case VK_FORMAT_BC4_UNORM_BLOCK:
+    case VK_FORMAT_BC5_UNORM_BLOCK: case VK_FORMAT_BC7_UNORM_BLOCK:
+        return 1;
+    default:
+        return 0;
+    }
+}
+/// The format the texture is sampled in as a whole, by its own descriptor (no view)
+VkFormat pack_sampled_format(const Texture& tex) {
+    return view_format_of(tex.format, tex.astc, tex.bc, tex.nvn_format, ViewUse::Sample, VK_FORMAT_UNDEFINED);
+}
+/// (pack_mu) The image queued for the decode thread, which is made at the first
+void pack_decode_queue(PackImage* img) {
+    pack_queue.push_back(img);
+    if (!pack_thread) {
+        pack_thread = true;
+        std::thread([] {
+            helper_thread_start();
+            const uint32_t most = std::min<uint32_t>(8192, dev.props.limits.maxImageDimension2D);
+            for (;;) {
+                PackImage* img;
+                {
+                    std::unique_lock lk(pack_mu);
+                    pack_cv.wait(lk, [] { return !pack_queue.empty(); });
+                    img = pack_queue.front();
+                    pack_queue.pop_front();
+                    img->state = PACK_DECODING;
+                }
+                uint32_t w = 0, h = 0;
+                void* px = host->texture_replacement_image(img->index, most, &w, &h);   // (the host logs why not)
+                {
+                    std::lock_guard lk(pack_mu);
+                    if (px && w && h) {
+                        img->rgba = (uint8_t*)px, img->w = w, img->h = h, img->bytes = (uint64_t)w * h * 4;
+                        img->state = PACK_DECODED;
+                    } else {
+                        if (px) host->texture_replacement_free(px);
+                        img->state = PACK_FAILED;
+                    }
+                }
+                pack_decoded.store(true, std::memory_order_release);
+            }
+        }).detach();
+    }
+    pack_cv.notify_one();
+}
+// doc: docs/dev/reference/architecture.md#texture-packs-replace-at-upload (rule 4: the override goes when the texture stops being the file's)
+/// A texture's override taken away: the GPU wrote it, its storage was written again, or it goes (why null: no log)
+void pack_detach(Texture& tex, const char* why) {
+    PackImage* img = tex.pack;
+    if (!img) return;
+    tex.pack = nullptr;
+    std::lock_guard lk(pack_mu);
+    img->last_value = std::max({img->last_value, tex.last_value, rec_value});   // (its image may still be read by those)
+    texture_pack::Images<PackImage>::detach(img, frame_no);
+    views_stale();   // (a draw's view resolved to the pack's image is looked up again: the texture's own now)
+    if (why && pack_dropped++ < 16)
+        logf("vk: texture #%u %#llx: the texture pack's image no longer stands for it (%s): its own texels are drawn",
+             tex.id, (unsigned long long)tex.gpu, why);
+}
+// doc: docs/dev/reference/architecture.md#texture-packs-replace-at-upload (rules 1, 2: known by its bytes, in two stages)
+/// A texture's first whole upload, with a pack on: looked up (the two stages of texture_pack::lookup), and on a hit given the
+/// pack's image as its override
+void pack_upload(Texture& tex, uint64_t total) {
+    if (tex.pack || !total || !texture_pack::replaceable(tex.type == VK_IMAGE_TYPE_2D, tex.layers, (uint32_t)tex.samples,
+                                                         tex.cube, tex.sparse, pack_format_kind(pack_sampled_format(tex)) != 0))
+        return;
+    const auto t0 = std::chrono::steady_clock::now();
+    static thread_local std::vector<uint8_t> scratch;
+    auto read = [&](uint64_t off, uint8_t* out) {
+        const uint8_t* p = guest_bytes(tex.gpu + off, 64, scratch);
+        if (p) std::memcpy(out, p, 64);
+        return p != nullptr;
+    };
+    auto bytes = [&](uint64_t off, uint64_t n) { return guest_bytes(tex.gpu + off, n, scratch); };
+    texture_pack::Counts c;
+    const texture_pack::Wanted* w = texture_pack::lookup(pack_table, total, tex.astc ? tex.blocks_hash : 0, read, bytes, &c);
+    std::lock_guard lk(pack_mu);
+    pack_counts.looked += c.looked, pack_counts.signatures += c.signatures, pack_counts.candidates += c.candidates;
+    pack_counts.hashed += c.hashed, pack_counts.hashed_bytes += c.hashed_bytes, pack_counts.hits += c.hits;
+    pack_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    if (!w) return;
+    PackImage* img = pack_images.find(w->hash);
+    if (!img) {
+        auto made = std::make_unique<PackImage>();
+        made->hash = w->hash, made->index = w->index;
+        img = pack_images.add(w->hash, std::move(made));
+        pack_decode_queue(img);
+    } else if (img->state == PACK_FAILED) {
+        return;   // (its image could not be read: the game's own, as the host's log said)
+    }
+    texture_pack::Images<PackImage>::attach(img);
+    tex.pack = img;
+    if (++pack_attached <= 8 || pack_attached % 500 == 0) {
+        MkwVkTextureReplacement r{};
+        host->texture_replacement(w->index, &r);
+        logf("vk: texture #%u %#llx %ux%u NVN %#x: %s from %s (%lld so far; %lld uploads looked at, %lld signatures, %lld "
+             "hashed, %.1f ms in all)", tex.id, (unsigned long long)tex.gpu, tex.d.width, tex.d.height, tex.nvn_format,
+             r.name ? r.name : "?", r.mod ? r.mod : "?", (long long)pack_attached, (long long)pack_counts.looked,
+             (long long)pack_counts.signatures, (long long)pack_counts.hashed, pack_ns / 1e6);
+    }
+}
+/// (RX_VK_LOG_TEX_HASH, spike S5) a first whole upload's L.size, full hash and signature, for nx2/texture_index.py --check-log
+void pack_log_hash(const Texture& tex, uint64_t total) {
+    static std::atomic<int> logged{0};
+    if (!total || logged.fetch_add(1, std::memory_order_relaxed) >= 50000) return;
+    static thread_local std::vector<uint8_t> scratch;
+    auto read = [&](uint64_t off, uint8_t* out) {
+        const uint8_t* p = guest_bytes(tex.gpu + off, 64, scratch);
+        if (p) std::memcpy(out, p, 64);
+        return p != nullptr;
+    };
+    const uint64_t sig = texture_pack::sample_signature(total, read);
+    const uint64_t hash = tex.astc && tex.blocks_hash ? tex.blocks_hash
+                        : texture_pack::full_hash(total, [&](uint64_t off, uint64_t n) { return guest_bytes(tex.gpu + off, n, scratch); });
+    logf("vk: texture hash #%u gpu %#llx NVN %#x %ux%u levels %u%s size %llu xxh64 %016llx sig %016llx", tex.id,
+         (unsigned long long)tex.gpu, tex.nvn_format, tex.d.width, tex.d.height, tex.d.levels, tex.astc ? " ASTC" : "",
+         (unsigned long long)total, (unsigned long long)hash, (unsigned long long)sig);
+}
+/// A texture's first whole upload (an ASTC one's blocks hashed by then): logged for S5 when asked, and looked up when a pack is on
+void pack_first_upload(Texture& tex, uint64_t total) {
+    static const bool log_hash = env_on("RX_VK_LOG_TEX_HASH");
+    if (log_hash) pack_log_hash(tex, total);
+    if (pack_on()) pack_upload(tex, total);
+}
+/// (pack_mu) A decoded image put on the GPU: its own image with every level, the levels made by blits from the first, in the
+/// recording's uploads. False when it cannot be now (no memory: tried again at the next view)
+bool pack_to_gpu(PackImage& img, bool srgb) {
+    img.levels = texture_pack::chain_levels(img.w, img.h);
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;   // (one image, viewed as UNORM or sRGB as the texture's view is)
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;   // (sRGB: its levels averaged in linear light)
+    ci.extent = {img.w, img.h, 1};
+    ci.mipLevels = img.levels;
+    ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!create_image(ci, img.image, img.allocation, false, false, true)) return false;
+    const uint64_t n = (uint64_t)img.w * img.h * 4;
+    const Staging st = staging(n, 16);
+    if (!st.buffer) {
+        destroy_image(img.image, img.allocation);
+        img.image = VK_NULL_HANDLE, img.allocation = nullptr;
+        return false;
+    }
+    std::memcpy(st.data, img.rgba, n);
+    {   // (its first layout change in queue order, as a texture's: create())
+        InitRedirect redirect;
+        VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img.image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
+        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        di.imageMemoryBarrierCount = 1;
+        di.pImageMemoryBarriers = &b;
+        vkCmdPipelineBarrier2(upload_cmd(), &di);
+    }
+    VkCommandBuffer cmd = upload_cmd();
+    full_barrier(cmd);
+    VkBufferImageCopy c{};
+    c.bufferOffset = st.offset;
+    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    c.imageExtent = {img.w, img.h, 1};
+    vkCmdCopyBufferToImage(cmd, st.buffer, img.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    for (uint32_t l = 1; l < img.levels; l++) {   // (each level from the one above it, once that one is written)
+        full_barrier(cmd);
+        VkImageBlit bl{};
+        bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l - 1, 0, 1};
+        bl.srcOffsets[1] = {(int32_t)std::max(1u, img.w >> (l - 1)), (int32_t)std::max(1u, img.h >> (l - 1)), 1};
+        bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1};
+        bl.dstOffsets[1] = {(int32_t)std::max(1u, img.w >> l), (int32_t)std::max(1u, img.h >> l), 1};
+        vkCmdBlitImage(cmd, img.image, VK_IMAGE_LAYOUT_GENERAL, img.image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+    }
+    full_barrier(cmd);
+    host->texture_replacement_free(img.rgba);
+    img.rgba = nullptr;
+    img.bytes = allocation_size(img.allocation);
+    img.last_value = std::max(img.last_value, rec_value);
+    img.state = PACK_READY;
+    return true;
+}
+// doc: docs/dev/reference/architecture.md#texture-packs-replace-at-upload (rule 3: a separate image, for sampling only)
+/// The override's view for a sampled view of the whole texture (null: the texture's own view is used: a view of some
+/// levels or layers, a format an 8-bit image does not stand for, or the pack's image not decoded yet)
+VkImageView pack_view(Texture* tex, VkImageViewType type, VkFormat f, const VkComponentMapping& cm, uint32_t level0,
+                      uint32_t nlevels, uint32_t layer0, uint32_t nlayers, VkFormat* format_out) {
+    const int kind = pack_format_kind(f);
+    const bool view_2d = (type == VK_IMAGE_VIEW_TYPE_2D || type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) && layer0 == 0 && nlayers == 1;
+    if (!kind || !texture_pack::view_takes(true, view_2d, level0, nlevels, tex->levels)) return VK_NULL_HANDLE;
+    PackImage& img = *tex->pack;
+    std::lock_guard lk(pack_mu);
+    if (img.state == PACK_DECODED && !pack_to_gpu(img, kind == 2)) return VK_NULL_HANDLE;
+    if (img.state != PACK_READY) return VK_NULL_HANDLE;
+    const VkFormat vf = kind == 2 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    const uint64_t key = (uint64_t)type << 56 ^ (uint64_t)vf << 32 ^ (uint64_t)cm.r << 24 ^ (uint64_t)cm.g << 16 ^
+                         (uint64_t)cm.b << 8 ^ (uint64_t)cm.a;
+    VkImageView view = VK_NULL_HANDLE;
+    if (auto it = img.views.find(key); it != img.views.end()) {
+        view = it->second;
+    } else {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = img.image;
+        vi.viewType = type;
+        vi.format = vf;
+        vi.components = cm;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, img.levels, 0, 1};
+        if (vkCreateImageView(dev.device, &vi, nullptr, &view) != VK_SUCCESS) return VK_NULL_HANDLE;
+        img.views[key] = view;
+    }
+    img.last_value = std::max(img.last_value, rec_value);
+    if (format_out) *format_out = vf;
+    return view;
+}
+/// texture_frame: a newly decoded image makes the draws' resolved views stale (each is looked up again, and takes it), and
+/// the images no texture uses go, oldest first, past kPackKeep (their image and views once the GPU is done with them)
+void pack_frame() {
+    if (pack_decoded.exchange(false, std::memory_order_acq_rel)) views_stale();
+    if (!pack_on()) return;
+    std::lock_guard lk(pack_mu);
+    for (auto& img : pack_images.trim(kPackKeep)) {
+        if (img->image) {
+            Dead d{img->last_value, img->image, img->allocation, {}, {}};
+            for (auto& kv : img->views) d.views.push_back(kv.second);
+            dead.push_back(std::move(d));
+        }
+        if (img->rgba) host->texture_replacement_free(img->rgba);
+    }
+}
+
 // ---- (longshot) decoded ASTC used again (astc_reuse.h): a new texture whose blocks and image are those of one the game
 // finalized takes that one's image by a GPU copy, and the old one goes at the next texture_frame ----
 std::mutex reuse_mu;
@@ -2041,6 +2347,7 @@ bool reuse_upload(Texture& tex, uint64_t total) {
     tex.blocks_hash = h.h | 1;
     st_reuse_hash_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
     st_reuse_hash_bytes += (int64_t)total;
+    pack_first_upload(tex, total);   // (texture packs: the hash just made is the full one their lookup checks with)
     if (tex.sparse || tex.type != VK_IMAGE_TYPE_2D || !tex.image) return false;
     Texture* from;
     {
@@ -2212,9 +2519,14 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                  (unsigned long long)tex.first_seen);
         }
     }
+    // (longshot) a texture pack's override goes when the CPU wrote the storage again: the texture is the game's own content
+    // then. A first whole upload is looked up (an ASTC one's in reuse_upload, with its blocks' hash)
+    if (tex.pack && !texture_pack::keeps(tex.gpu_written, dirty || tex.uploaded)) pack_detach(tex, "its storage was written again");
     if (tex.astc) {
         tex.blocks_hash = 0;
         if (!dirty && !tex.uploaded && reuse_upload(tex, total)) return up_route = UP_ASTC, true;
+    } else if (!dirty && !tex.uploaded) {
+        pack_first_upload(tex, total);
     }
     if (tex.astc && (up_route = UP_ASTC, upload_astc_gpu(tex, total, dirty))) return true;
     up_route = UP_CPU;
@@ -2537,6 +2849,7 @@ bool texture_dirty(Texture& tex, uint64_t gen, Ranges& out) {
 }
 
 uint64_t destroy_gen = 1;   // (bumped when textures go: what was resolved to them goes stale)
+void views_stale() { destroy_gen++; }   // (longshot: a texture pack's override came or went, pack_frame and pack_detach)
 
 /// (`completed`: the newest submission the GPU has finished. A render target's image it is done with goes to the pool now, not
 /// at the next present: the next frame is recorded between the two, and its target of the same shape made a new image while
@@ -2568,6 +2881,7 @@ void forget_gpu(Texture* tex) {
     }
     vw_forget(*tex);
     reuse_drop(*tex);
+    pack_detach(*tex, nullptr);   // (longshot: a texture pack's image it had)
     auto [a, b] = by_gpu.equal_range(tex->gpu);
     for (auto it = a; it != b; ++it)
         if (it->second == tex) {
@@ -3931,6 +4245,9 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
         static const bool swap_9e5 = env_on("RX_VK_9E5_SWAP");   // (longshot, diagnosis: R and B swapped)
         if (swap_9e5 && nf == NVN_FORMAT_RGB9E5F) std::swap(sw[0], sw[2]);
         cm = {component(sw[0]), component(sw[1]), component(sw[2]), component(sw[3])};
+        // (longshot) a texture pack's override, for a sampled view of the whole texture (pack_view says when)
+        if (tex->pack)
+            if (const VkImageView pv = pack_view(tex, type, f, cm, level0, nlevels, layer0, nlayers, format_out)) return pv;
         static const bool log_swizzle = env_on("RX_VK_LOG_SWIZZLE");   // (longshot: RGB9E5 and R11G11B10 views)
         static int swizzle_logged;
         if (log_swizzle && nf == NVN_FORMAT_RGB9E5F && swizzle_logged++ < 12)
@@ -4714,6 +5031,7 @@ void texture_written(Texture* tex, const char* why) {
         texture_dirty(*tex, 0, mapped);
     }
     tex->last_written = frame_no;
+    if (tex->pack) pack_detach(*tex, why ? why : "the GPU wrote it");   // (longshot: the GPU's texels are its content now)
     tex->gpu_written = true;
     tex->gpu_gen = memory_generation();
     tex->released = false;
@@ -5601,6 +5919,7 @@ void texture_frame(uint64_t completed) {
     drawn_writeback_frame();
     rewrites_frame();   // (RX_VK_LOG_REWRITES)
     reuse_retire_frame();
+    pack_frame();   // (longshot: texture packs' decoded images, and the unused ones past the budget)
     if (memory_refused.exchange(false, std::memory_order_relaxed)) {   // (#1879: a submit refused for want of memory since the last)
         linux_entered_pressure = true;   // (every idle arena below)
         const uint64_t freed = reap_now(UINT64_MAX, true) + reap_now(UINT64_MAX, false);

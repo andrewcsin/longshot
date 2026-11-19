@@ -287,6 +287,21 @@ static int claim_ok(const char *s) {
     return 1;
 }
 
+/* An export's name: a JavaScript identifier of ASCII letters, digits, _ and $, not starting with a digit, at most 64
+   bytes, and not "default" (a module's default export is never another mod's to call) */
+static int export_ok(const char *s) {
+    const size_t n = strlen(s);
+    if (!n || n > 64 || (*s >= '0' && *s <= '9') || !strcmp(s, "default")) return 0;
+    for (; *s; s++)
+        if (!lower_or_digit(*s) && !(*s >= 'A' && *s <= 'Z') && *s != '_' && *s != '$') return 0;
+    return 1;
+}
+/* An entry of "net": "*" (any server: the permission net:*), or an origin a mod may reach, wss: or https: only (spec 9.4) */
+static int net_decl_ok(const char *s) {
+    if (!strcmp(s, "*")) return 1;
+    return (!strncmp(s, "wss://", 6) || !strncmp(s, "https://", 8)) && net_origin(s);
+}
+
 static const char *str_of(Err *e, const ModJson *root, const char *field, int required, int *ok) {
     const ModJson *v = mod_json_get(root, field);
     *ok = 1;
@@ -786,6 +801,37 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
     if ((v = mod_json_get(root, "claims")) && !strings(e, "claims", v, claim_ok, "a claim's name", &m->claims, &m->nclaims))
         return 0;
 
+    if ((v = mod_json_get(root, "exports"))) {
+        if (!strings(e, "exports", v, export_ok, "an export's name (a JavaScript name, not \"default\")", &m->exports,
+                     &m->nexports))
+            return 0;
+        if (m->nexports > MOD_EXPORTS_MAX) return bad(e, "exports", "more than %d names", MOD_EXPORTS_MAX);
+        if (m->nexports && !m->runtime) return bad(e, "exports", "exports without a runtime (only a script exports)");
+    }
+
+    /* net: the origins it may reach. Each is a permission too, net:<origin> (net:* for "*"): required, unless the manifest
+       lists it in optionalPermissions; added to permissions here, so the grant, the Mods tab and the resolver see one list.
+       A net: permission listed without a "net" entry declares its origin as well (manifests written before "net") */
+    if ((v = mod_json_get(root, "net"))) {
+        if (!strings(e, "net", v, net_decl_ok, "\"*\" or an origin, \"wss://host[:port]\" or \"https://host[:port]\"",
+                     &m->net, &m->nnet))
+            return 0;
+        if (m->nnet > MOD_NET_MAX) return bad(e, "net", "more than %d origins", MOD_NET_MAX);
+        if (m->nnet && !m->runtime) return bad(e, "net", "net without a runtime (only a script talks to a server)");
+        for (int i = 0; i < m->nnet; i++) {
+            char perm[300];
+            snprintf(perm, sizeof perm, "net:%s", m->net[i]);
+            if (has(m->permissions, m->npermissions, perm) || has(m->optional_permissions, m->noptional_permissions, perm))
+                continue;
+            char **grown = (char **)realloc(m->permissions, (size_t)(m->npermissions + 2) * sizeof *grown);
+            if (!grown) return bad(e, "net", "out of memory");
+            m->permissions = grown;
+            m->permissions[m->npermissions + 1] = NULL;
+            if (!(m->permissions[m->npermissions] = dup(perm))) return bad(e, "net", "out of memory");
+            m->npermissions++;
+        }
+    }
+
     m->multiplayer = MOD_MP_LOCAL;
     if ((s = str_of(e, root, "multiplayer", 0, &ok))) {
         if (!strcmp(s, "local")) m->multiplayer = MOD_MP_LOCAL;
@@ -861,5 +907,7 @@ void mod_manifest_free(ModManifest *m) {
     if (m->settings)
         for (int i = 0; i < m->nsettings; i++) setting_free(&m->settings[i]);
     free(m->settings);
+    free_list(m->exports, m->nexports);
+    free_list(m->net, m->nnet);
     memset(m, 0, sizeof *m);
 }

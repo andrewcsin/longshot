@@ -21,6 +21,7 @@ typedef struct { uint32_t major, minor, patch; } ModVersion;
 
 enum { MOD_ID_PART = 64 };   /* bytes of an owner or a name */
 enum { MOD_VERSION_PART_MAX = 65535 };
+enum { MOD_EXPORTS_MAX = 256, MOD_NET_MAX = 64 };   /* names in "exports", origins in "net" */
 
 enum ModDepKind {
     MOD_DEP_REQUIRED,      /* (no prefix) loads after it; does not load without it */
@@ -114,6 +115,11 @@ typedef struct {
     int ndeps;
     char **requires, **claims, **replaces;
     int nrequires, nclaims, nreplaces;
+    char **exports;               /* the entry module's named exports other mods may call (spec 9.8) */
+    int nexports;
+    char **net;                   /* the origins it may reach ("wss://host[:port]", "https://host[:port]", "*"); each is
+                                     also a permission "net:<origin>" ("net:*"), required unless optional (spec 9.4) */
+    int nnet;
     int multiplayer, saves;       /* ModMultiplayer, ModSaves */
     ModSetting *settings;         /* declared settings (section 11.5), in mod.json's order */
     int nsettings;

@@ -39,8 +39,16 @@ def main():
     if len(found) != 1:
         fail("vk_menu.cpp: kModuleRowsMax, the module rows' slots, was not found once")
     slots = int(found[0])
-    if "if (slots == kModuleRowsMax) {" not in menu:
-        fail("vk_menu.cpp: row_table no longer stops at kModuleRowsMax: this check counts against the wrong limit")
+    if "if (slots == kModuleRowsMax || (int)table.size() == kMaxRows) {" not in menu:
+        fail("vk_menu.cpp: row_table does not stop at kModuleRowsMax's text slots and at kMaxRows rows (a module's heading "
+             "takes a row but no slot: past kMaxRows, restart_slot[kMaxRows] is written out of its bounds)")
+    # (a module row's value text: written by the menu's drawing and by the control bridge's thread (bridge_fill), so each
+    # thread its own buffers; a std::string written by both at once can break the heap)
+    text_fn = menu[menu.index("const char* module_text(int slot, int v) {"):]
+    text_fn = text_fn[:text_fn.index("\n}\n")]
+    if ("static thread_local std::string said[kModuleRowsMax][4];" not in text_fn or
+            "static thread_local int next[kModuleRowsMax];" not in text_fn):
+        fail("vk_menu.cpp: module_text's buffers are shared by the drawing and the control bridge's threads")
     pages, _ = built_menu(args.cxx)
     items = sum(len(v) for v in pages.values())
     own = len(core_rows(menu))

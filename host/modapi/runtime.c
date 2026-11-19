@@ -20,7 +20,12 @@ typedef struct {
     size_t pad;   /* (16 bytes: what malloc aligns to stays aligned) */
 } Head;
 
+/* What one allocation costs the counter beyond its size: our header and an estimate of the C library's own (so many small
+   allocations cannot hold far more than the limit) */
+#define HEAD_COST (sizeof(Head) + 16)
+
 static int charge(ModRtHeap *h, size_t n) {
+    if (n > (size_t)-1 / 2) return 0;
     const size_t now = __atomic_add_fetch(&h->used, n, __ATOMIC_RELAXED);
     if (now >= n && now <= h->limit) return 1;
     __atomic_sub_fetch(&h->used, n, __ATOMIC_RELAXED);
@@ -31,10 +36,10 @@ static void uncharge(ModRtHeap *h, size_t n) { __atomic_sub_fetch(&h->used, n, _
 
 static void *heap_malloc(void *opaque, size_t size) {
     ModRtHeap *h = (ModRtHeap *)opaque;
-    if (size > (size_t)-1 - sizeof(Head) || !charge(h, size)) return NULL;
+    if (size > (size_t)-1 - sizeof(Head) || !charge(h, size + HEAD_COST)) return NULL;
     Head *b = (Head *)malloc(sizeof(Head) + size);
     if (!b) {
-        uncharge(h, size);
+        uncharge(h, size + HEAD_COST);
         return NULL;
     }
     b->size = size;
@@ -44,10 +49,10 @@ static void *heap_calloc(void *opaque, size_t count, size_t size) {
     ModRtHeap *h = (ModRtHeap *)opaque;
     if (size && count > ((size_t)-1 - sizeof(Head)) / size) return NULL;
     const size_t n = count * size;
-    if (!charge(h, n)) return NULL;
+    if (n > (size_t)-1 - sizeof(Head) || !charge(h, n + HEAD_COST)) return NULL;
     Head *b = (Head *)calloc(1, sizeof(Head) + n);
     if (!b) {
-        uncharge(h, n);
+        uncharge(h, n + HEAD_COST);
         return NULL;
     }
     b->size = n;
@@ -56,7 +61,7 @@ static void *heap_calloc(void *opaque, size_t count, size_t size) {
 static void heap_free(void *opaque, void *ptr) {
     if (!ptr) return;
     Head *b = (Head *)ptr - 1;
-    uncharge((ModRtHeap *)opaque, b->size);
+    uncharge((ModRtHeap *)opaque, b->size + HEAD_COST);
     free(b);
 }
 static void *heap_realloc(void *opaque, void *ptr, size_t size) {
@@ -107,6 +112,10 @@ static void on_rejection(JSContext *cx, JSValueConst promise, JSValueConst reaso
             }
         return;
     }
+    if (m->nrejected >= 2 * MODRT_REJECTIONS_KEPT) {   /* (counted, not kept: the list is libc memory the heap does not count) */
+        m->rejected_more++;
+        return;
+    }
     if (m->nrejected + 2 > m->caprejected) {
         const int cap = m->caprejected ? m->caprejected * 2 : 8;
         JSValue *grown = (JSValue *)realloc(m->rejected, sizeof *grown * (size_t)cap);
@@ -120,6 +129,18 @@ static void on_rejection(JSContext *cx, JSValueConst promise, JSValueConst reaso
 static void drop_rejections(ModRt *m) {
     for (int i = 0; i < m->nrejected; i++) JS_FreeValue(m->cx, m->rejected[i]);
     m->nrejected = 0;
+    m->rejected_more = 0;
+}
+
+/* import(): refused, always. A mod's modules are its static imports (spec 7.2), read before its entry runs; the fake
+   game's realm refuses import() too. (A dynamic import would read and compile a file in a job, in native code that no
+   budget interrupts) */
+static void refuse_import(JSContext *cx, const char *base, const char *name, JSValue token, JSValueConst attributes,
+                          void *opaque) {
+    (void)attributes, (void)opaque;
+    JS_ThrowTypeError(cx, "import(\"%s\") in %s: a mod's modules are its static imports; import() is not available",
+                      name, base);
+    JS_FinishDynamicImport(cx, token, JS_EXCEPTION, JS_GetException(cx));
 }
 
 /* ---- modules: only the mod's own files, by relative path, as source (spec 7.2) ---- */
@@ -236,6 +257,7 @@ ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t h
     JS_SetInterruptHandler(m->rt, on_interrupt, m);
     JS_SetHostPromiseRejectionTracker(m->rt, on_rejection, m);
     JS_SetModuleLoaderFunc(m->rt, module_normalize, module_load, m);
+    JS_SetDynamicImportFunc(m->rt, refuse_import, m);
     JS_SetCanBlock(m->rt, false);
     /* The intrinsics of JS_NewContext but `performance`, atob/btoa and DOMException: the language and nothing of a host.
        Eval stays as an intrinsic, since modules are compiled through it; the prelude takes eval and the Function
@@ -265,6 +287,12 @@ ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t h
    one threw */
 static int run_jobs(ModRt *m, char *what, size_t cap) {
     for (;;) {
+        /* (a job can be native work the interrupt never sees: the deadline is looked at between jobs too. What is left
+           stays queued for the mod's next callback) */
+        if (m->deadline && JS_IsJobPending(m->rt) && hos_now_ns() > m->deadline) {
+            snprintf(what, cap, "it ran out of its %.0f ms with promise jobs still queued", (double)m->budget_ns / 1e6);
+            return 0;
+        }
         JSContext *jc = NULL;
         const int r = JS_ExecutePendingJob(m->rt, &jc);
         if (r > 0) continue;
@@ -312,6 +340,8 @@ int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap) {
     m->deadline = 0;
     if (ok && took > MODRT_ENTRY_NS) ok = say(why, why_cap, "its entry module ran %.0f ms, over the %lld ms it may",
                                              (double)took / 1e6, MODRT_ENTRY_NS / 1000000);
+    if (ok && m->rejected_more && !m->nrejected) ok = say(why, why_cap, "%d promises were rejected and nothing handled them",
+                                                          m->rejected_more);
     if (ok && m->nrejected) {
         char r[200];
         modrt_describe(m, m->rejected[1], r, sizeof r);
@@ -394,6 +424,7 @@ int modrt_call(ModRt *m, JSValueConst fn, int argc, JSValueConst *argv, const ch
     m->budget_ns = budget_ns;
     m->interrupted = 0;
     m->depth++;
+    drop_rejections(m);   /* (a rejection is the fault of the call it happened in) */
     char what[320] = "";
     int ok = 1;
     JSValue r = JS_Call(m->cx, fn, JS_UNDEFINED, argc, argv);
@@ -406,6 +437,10 @@ int modrt_call(ModRt *m, JSValueConst fn, int argc, JSValueConst *argv, const ch
         JS_FreeValue(m->cx, r);
     }
     if (ok && !m->interrupted) ok = run_jobs(m, what, sizeof what);
+    if (ok && m->rejected_more && !m->nrejected) {
+        snprintf(what, sizeof what, "%d promises were rejected and nothing handled them", m->rejected_more);
+        ok = 0;
+    }
     if (ok && m->nrejected) {
         char reason[240];
         modrt_describe(m, m->rejected[1], reason, sizeof reason);

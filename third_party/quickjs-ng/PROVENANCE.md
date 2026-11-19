@@ -18,8 +18,12 @@ on: with none, no runtime is created. How it is held in (docs/modding/scripting.
   `performance`, `atob`/`btoa` or DOMException. The eval intrinsic stays (modules are compiled through it), and a prelude
   takes `eval`, the Function constructors, `SharedArrayBuffer` and `Atomics` away and freezes the built-ins before the
   mod's code runs;
-- an interrupt handler, polled by the interpreter every 10,000 ticks, stops a callback past its budget; native builtins,
-  the garbage collector and Longshot's own bindings are not polled, so an overrun there is counted when they return;
+- an interrupt handler, polled by the interpreter every 10,000 ticks (and by regular expressions), stops a callback past its
+  budget; other native builtins, the garbage collector and Longshot's own bindings are not polled, so an overrun there is
+  counted when they return. Array.prototype's methods walk ToLength(this.length) without polling, so the prelude refuses
+  lengths above 2^22 before they start; BigInt maths up to the engine's million bits is not capped (a fault on return);
+- Error.prepareStackTrace and Error.stackTraceLimit, accessors that Object.freeze leaves working, are fixed as plain values;
+- import() is refused (a dynamic import reads and compiles in a job no budget interrupts);
 - modules are read as source from the mod's own folder only; bytecode (JS_ReadObject) is never read from a mod.
 
 upstream: https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz

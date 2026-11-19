@@ -114,6 +114,19 @@ static void js_number(double d, char *out, size_t cap) {
 
 enum { LINE_MAX_BYTES = 4096 };
 
+/* The bytes of a character at s a log line must not carry as it is, or 0: C0 and C1 controls (NEL among them), DEL, the
+   line and paragraph separators, and the marks and overrides that turn text's direction (a line could otherwise be
+   broken in two, or shown in another order than it is written) */
+static size_t hidden(const char *s, size_t n) {
+    const unsigned char a = (unsigned char)s[0], b = n > 1 ? (unsigned char)s[1] : 0, c = n > 2 ? (unsigned char)s[2] : 0;
+    if (a < 0x20 || a == 0x7f) return 1;
+    if (a == 0xC2 && b >= 0x80 && b <= 0x9F) return 2;                       /* U+0080..U+009F */
+    if (a == 0xD8 && b == 0x9C) return 2;                                    /* U+061C ARABIC LETTER MARK */
+    if (a == 0xE2 && b == 0x80 && ((c >= 0x8E && c <= 0x8F) || (c >= 0xA8 && c <= 0xAE))) return 3;   /* U+200E-F, 2028-202E */
+    if (a == 0xE2 && b == 0x81 && c >= 0xA6 && c <= 0xA9) return 3;         /* U+2066..U+2069 */
+    return 0;
+}
+
 static lsapi_status log_line(lsapi_ctx *ctx, int level, const char *what, const lsapi_value *parts, size_t n) {
     ModRt *m = ctx->mod;
     const int64_t now = hos_now_ns();
@@ -141,8 +154,15 @@ static lsapi_status log_line(lsapi_ctx *ctx, int level, const char *what, const 
         if (s == num || parts[i].kind == LSAPI_V_BOOL || parts[i].kind == LSAPI_V_NULL || parts[i].kind == LSAPI_V_HANDLE)
             len = strlen(s);
         if (i) line[o++] = ' ';
-        for (size_t k = 0; k < len && o < sizeof line - 1; k++)
-            line[o++] = (unsigned char)s[k] < 0x20 || s[k] == 0x7f ? ' ' : s[k];   /* (one line: no line of the mod's may pass as the host's) */
+        for (size_t k = 0; k < len && o < sizeof line - 1;) {
+            const size_t n = hidden(s + k, len - k);
+            if (n) {   /* (one line, shown as it reads: no line of the mod's may pass as the host's) */
+                line[o++] = ' ';
+                k += n;
+            } else {
+                line[o++] = s[k++];
+            }
+        }
     }
     /* (cut at a character's start, not inside one) */
     while (o && o == sizeof line - 1 && ((unsigned char)line[o - 1] & 0xC0) == 0x80) o--;

@@ -18,6 +18,11 @@ typedef enum { GAME_FLAG_BOOL, GAME_FLAG_INT, GAME_FLAG_FLOAT, GAME_FLAG_ENUM, G
 typedef struct { uint32_t at, stride, value; } GameFlagLayout;
 extern const GameFlagLayout game_flag_layout[GAME_FLAG_KINDS];
 
+/* n guest bytes at a into dst, copied at once: 0 (dst untouched) for a null pointer's page (below 1 MB) or anything
+   outside the guest window. The bounded read every game service reads guest memory with (flags.c, state.c, player.c)
+   and the control bridge's samples too (host/oot_state_tap.c) */
+int game_peek(uint64_t a, void *dst, size_t n);
+
 /* the hash a flag is named by, of the n bytes at name */
 uint32_t game_flag_hash(const char *name, size_t n);
 /* the game's GameDataMgr, 0 before it is made */

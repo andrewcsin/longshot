@@ -158,6 +158,11 @@ enum { FPS_UNCAPPED = 1000, FPS_MOVIE = 240 };   /* (FPS_MOVIE: the pacing while
    over MOVIE_STALE_NS is over: fps_refresh comes back to the game's cap, so play keeps the 60 the game asked for) */
 static volatile uint64_t movie_seen_at;
 static const int64_t MOVIE_STALE_NS = 250000000LL;   /* (a quarter second: three 60 fps frames of grace) */
+/* 1 while a movie plays: its player updated within MOVIE_STALE_NS (the pacing below; host/game/state.c's mode) */
+int hos_movie_playing(void) {
+    const uint64_t seen = __atomic_load_n(&movie_seen_at, __ATOMIC_RELAXED);
+    return seen && hos_now_ns() - (int64_t)seen < MOVIE_STALE_NS;
+}
 static volatile int fps_now;   /* (the cap this present runs at, 0 before the first: fps_refresh) */
 static int fps_of(int want) { return want == 30 ? 30 : want > 60 ? (want > FPS_UNCAPPED ? FPS_UNCAPPED : want) : 60; }
 static void fps_refresh(void) {
@@ -191,10 +196,7 @@ static void fps_refresh(void) {
        left alone - the player asked for its own pacing. Measured on a Deck OLED at cap 240: intro skips 1,055 -> 567
        of 5,947, the title's looped movies 4-86 of 1,800, game clock 0.998-1.005; middle caps measured worse than both
        ends (cap 73 skipped 1,216, later movies 465/275), so jump straight to 240 rather than nudge past 60) */
-    if (movie_pace && row == 60) {
-        const uint64_t seen = __atomic_load_n(&movie_seen_at, __ATOMIC_RELAXED);
-        if (seen && hos_now_ns() - (int64_t)seen < MOVIE_STALE_NS) v = FPS_MOVIE;
-    }
+    if (movie_pace && row == 60 && hos_movie_playing()) v = FPS_MOVIE;
     const int was = fps_now;
     if (v == was) return;
     fps_now = v;

@@ -69,6 +69,26 @@ at the build, the AppImage's Play), so the shaders are prepared in the store the
 - **Game-specific hooks** are gated on the game's build ID, never matched by guest address alone. For example, MKW's
   hooks check `hos_game_is_mkw`.
 
+### Game services
+
+What host code (and the script runtime above it, Modding API plan M3) knows of the game, each read in one place under
+`host/game/`. Every guest read is bounded (`game_peek`, `flags.h`): an address outside the guest window reads as
+nothing, never a fault, so any thread may read; none takes a lock, allocates or calls into the game. They are made for the
+frame phase `GAME_PHASE_ACQUIRE` (the main thread, between its frames). There the game's background threads (actor
+create/delete, loading, placement) still run and the job workers' join is not proven (spike S1), so a value is as the
+game left it at its read: whole within a field, but two fields can straddle a change for a frame (the old map's name with
+the new load's flag), and Link's position can mix two frames if his update overlaps the read. A field that cannot be read
+is left out (`have`), never guessed; each service says which fields this build can give (`*_features()`, none on MKW).
+
+| Service | Fields | How each is read and kept safe |
+|---|---|---|
+| `flags.h` | the game's flags by name (Bool, Int, Float, Enum, String64, UInt) | GameDataMgr's tables, the table size capped, an entry past the count none, a String64 copied whole and ended |
+| `state.h` `game_state_read` | mode (title, loading, play, paused, movie), map (the game's name), age, loading, paused, event, movie | the flags (`Sequence_CurrentBanc`, `_IsLoadingBanc`, `_IsChildhood`), EventMgr's event (+104), the movie pacing's last movie update (`host/nn_vi.c`) and when Link was last updated (`player.h`). Title: no flags, no map, Link never updated or not for 90 s; play: Link updated within 250 ms; paused: not for longer (inferred: the pause menu stops his update, and nothing else of it is read; back at the title it reads paused until the 90 s pass). **Time of day: absent** (the host reads no clock) |
+| `player.h` `game_player_read` | present, position (m), facing (degrees, 0 toward +z), life and max life (quarter hearts), rupees | Link's actor as his last update handed it (`hos_oot_lift_player`), used only within 250 ms of it and while his vtable and his movement's back pointer still name him; the position finite and within 1e6 m; life, rupees and facing from the flags. **Velocity and wallet: absent** (the host reads neither) |
+
+The control bridge's samples (`host/oot_state_tap.c`) read the map, load, age, event, position, facing, life and rupees
+through these; `tests/test_game_state.py` checks them over made-up guest memory.
+
 ### The renderer
 
 - `host/nvn_native.c` implements NVN2 over guest memory in place: objects live wherever the game puts them. Command

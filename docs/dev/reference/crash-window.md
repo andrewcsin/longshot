@@ -55,7 +55,7 @@ press nothing.
 |---|---|
 | `version` | The log's first line |
 | `release` | True when the version is a channel's ([releases](releases.md)) and the log's source fingerprint matches `longshot_version.txt`'s `source=`. A sorting label, not proof |
-| `os`, `cpu`, `gpu`, `renderer` | The log's `report:` lines (from `host/rx_backend.c` and `gpu/vk/vk_main.cpp`) |
+| `os`, `cpu`, `gpu`, `renderer` | The log's `report:` lines (from `host/rx_backend.c` and `gpu/vk/vk_main.cpp`); `renderer` names the back end chosen, whether or not it then started |
 | `map` | The last `map:` line before the crash |
 | `options` | Every setting, changed ones first, up to 4000 characters |
 | `crash` | The `CRASH:` lines, up to 80; a library is named by its module, not its path |

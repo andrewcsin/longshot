@@ -31,9 +31,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import parse_qs, urlsplit
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import between   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -394,8 +397,7 @@ def source_checks():
     dialog = (ROOT / "host/hos_crash_dialog.c").read_text(encoding="utf-8")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     # (the crash report's renderer is logged before the back end's start(), which prepares the shaders: a crash in there has one)
-    start = backend[backend.index("int rx_start(void *hwnd) {"):]
-    start = start[:start.index("\n}\n")]
+    start = between(backend, "int rx_start(void *hwnd) {", "\n}\n")
     assert start.index('hos_log("report: renderer Vulkan")') < start.index("r->start(hwnd)"), \
         "report: renderer is logged before the Vulkan back end starts, so a crash while it prepares the shaders names it"
     first = "const int helper = hos_crash_helper_main(argc, argv);\n        if (helper >= 0) return helper;"

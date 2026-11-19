@@ -466,6 +466,28 @@ typedef struct {
 } Parsed;
 
 /* A file's text into its data: 1, or 0 with why (not a file of ours) */
+/* A file's "format", read before anything else of it (-1: none found, or not a JSON object): a newer format's file may
+   have a shape this reader does not know, and is refused as newer, never put aside as not a storage file */
+static int64_t format_of(const char *t, size_t n) {
+    size_t i = ws(t, n, 0);
+    if (i >= n || t[i] != '{' || !lsapi_json_scan(t + i, n - i, LSAPI_VALUE_DEPTH + 2)) return -1;
+    i = ws(t, n, i + 1);
+    while (i < n && t[i] != '}') {
+        char name[32];
+        const size_t kl = lsapi_json_scan(t + i, n - i, 1);
+        if (!kl) return -1;
+        const long nl = decode_string(t + i, kl, name, sizeof name - 1);
+        i = ws(t, n, ws(t, n, i + kl) + 1);   /* (past the ':') */
+        const size_t vl = lsapi_json_scan(t + i, n - i, LSAPI_VALUE_DEPTH + 1);
+        if (!vl) return -1;
+        int64_t f;
+        if (nl == 6 && !memcmp(name, "format", 6)) return whole(t + i, vl, 0, INT64_MAX / 2, &f) ? f : -1;
+        i = ws(t, n, i + vl);
+        if (i < n && t[i] == ',') i = ws(t, n, i + 1);
+    }
+    return -1;
+}
+
 static int parse_file(const char *t, size_t n, size_t quota, Parsed *out, char *why, size_t why_cap) {
     memset(out, 0, sizeof *out);
     size_t i = ws(t, n, 0);
@@ -596,6 +618,15 @@ static void load_file(Store *s, int sc, const char *path, Data *into, int *refus
         return;
     }
     *existed = 1;
+    const int64_t format = format_of(text, len);
+    if (format > MODSTORE_FORMAT) {   /* (before its shape: a newer format's is kept as it is, whatever it holds) */
+        free(text);
+        *refused = 1;
+        snprintf(refused_why, why_cap, "its data was written by a newer Longshot (storage format %lld): it is kept as it is and "
+                 "not read (update Longshot)", (long long)format);
+        hos_log_at(MODRT_LOG_WARN, "mod storage: %s: storage.%s: %s", s->id, scope_names[sc], refused_why);
+        return;
+    }
     Parsed p;
     if (!parse_file(text, len, quotas[sc], &p, why, sizeof why)) {
         data_free(&p.d);
@@ -851,6 +882,20 @@ static void work_empty(Store *s) {
     w->refused = 0, w->why[0] = 0, w->touched = 0;
 }
 
+/* Whether a file name is one of Windows' device names before its first '.' (con, prn, aux, nul, com1-9, lpt1-9, any case):
+   such a name opens the device, with any extension, on every Windows */
+static int device_name(const char *name) {
+    size_t n = 0;
+    char stem[8];
+    for (; name[n] && name[n] != '.' && n < sizeof stem - 1; n++) stem[n] = (char)(name[n] >= 'A' && name[n] <= 'Z' ? name[n] + 32 : name[n]);
+    if (name[n] && name[n] != '.') return 0;   /* (longer than any) */
+    stem[n] = 0;
+    static const char *const fixed[] = {"con", "prn", "aux", "nul"};
+    for (size_t i = 0; i < sizeof fixed / sizeof *fixed; i++)
+        if (!strcmp(stem, fixed[i])) return 1;
+    return n == 4 && (!strncmp(stem, "com", 3) || !strncmp(stem, "lpt", 3)) && stem[3] >= '1' && stem[3] <= '9';
+}
+
 /* A store for the mod, its global and profile data read (judged against ver when attached) */
 static Store *store_make(const char *id, const uint32_t ver[3], int attached) {
     if (nstores == capstores) {
@@ -871,6 +916,10 @@ static Store *store_make(const char *id, const uint32_t ver[3], int attached) {
     snprintf(s->file, sizeof s->file, "%s.json", id);
     for (char *c = s->file; *c; c++)
         if (*c == '/' || *c == '\\' || *c == ':') *c = '~';
+    if (device_name(s->file)) {   /* ("nul.x~y.json" is NUL on Windows: '_' first, which no id begins with, so no clash) */
+        memmove(s->file + 1, s->file, strnlen(s->file, sizeof s->file - 2) + 1);
+        s->file[0] = '_';
+    }
     s->base_slot = -1;
     for (int sc = SC_GLOBAL; sc <= SC_PROFILE; sc++) {
         char path[MODSTORE_PATH];
@@ -1171,8 +1220,24 @@ static lsapi_status do_get(lsapi_ctx *ctx, int sc, lsapi_str key, lsapi_json *ou
     if (st == LSAPI_OK) st = check_key(ctx, key);
     if (st == LSAPI_OK) {
         const int at = data_find(&c->d, key.ptr, key.len);
-        /* (the entry outlives the call: only this thread takes one out of the data, and not before the adapter copied it) */
-        if (at >= 0) *out = (lsapi_json){EVAL(c->d.v[at]), c->d.v[at]->vlen};
+        /* (copied while the lock is held, into a buffer of the API's thread kept until its next get: the entry itself may
+           be taken out of the data once the lock is let go, by the writer's hand-over or a later call) */
+        static char *buf;
+        static size_t cap;
+        if (at >= 0) {
+            const size_t n = c->d.v[at]->vlen;
+            if (n > cap) {
+                char *grown = (char *)realloc(buf, n);
+                if (grown) buf = grown, cap = n;
+            }
+            if (n <= cap) {
+                memcpy(buf, EVAL(c->d.v[at]), n);
+                *out = (lsapi_json){buf, n};
+            } else {
+                modrt_message(ctx, "out of memory");
+                st = LSAPI_E_LIMIT;
+            }
+        }
     }
     ReleaseSRWLockExclusive(&lock);
     return st;

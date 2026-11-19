@@ -636,8 +636,10 @@ static int start_pending(void) {
         const ModManifest *man = &r->chosen->man;
         char why[320];
         const int64_t t0 = hos_now_ns();
-        /* (its storage first: the entry module may read it at once; host/modapi/storage.c) */
-        modstore_attach(r->id, man->version.major, man->version.minor, man->version.patch);
+        /* (its storage first: the entry module may read it at once; host/modapi/storage.c. Only a mod granted storage: a
+           store is the files of its three scopes read, and the save moments acted on for it) */
+        if (r->start_grants >> LSAPI_PERM_STORAGE & 1u)
+            modstore_attach(r->id, man->version.major, man->version.minor, man->version.patch);
         ModRt *m = modrt_create(r->id, r->root, r->start_grants, MODRT_HEAP_LIMIT, why, sizeof why);
         if (m && !modrt_run_entry(m, man->entry, why, sizeof why)) {
             modrt_destroy(m);

@@ -237,6 +237,10 @@ def check_files(exe, tmp, c):
     if p.exists():
         c.eq("files: the profile's label", json.loads(p.read_text(encoding="utf-8")).get("profile"), "default")
     c.eq("files: no .hosnew left", [str(x) for x in (user / "modstore").rglob("*.hosnew")], [])
+    # an id whose file would be a Windows device (nul.dev~m.json is NUL there): '_' first, which no id begins with
+    drive(exe, ["user %s" % user, "grant storage", "attach nul.dev/m 1.0.0", "run nul.dev/m %s main.js" % w, "flush"])
+    c.true("files: a device's name is never a file's", mod_file(user, "global", mod="_nul.dev~m.json").exists() and
+           not mod_file(user, "global", mod="nul.dev~m.json").exists())
     # a restart reads them
     lines = drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.2.3", "run local/t %s main.js" % r])
     c.eq("files: read back after a restart", modrt.mod_lines(lines, "local/t"),
@@ -276,6 +280,14 @@ for (const f of [() => storage.global.get("a"), () => storage.global.set("a", 2)
     lines = drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.0.0", "run local/t %s main.js" % root])
     c.true("refused: a newer format too", any("newer Longshot (storage format 2)" in l for l in modrt.mod_lines(lines, "local/t")),
            "\n".join(lines))
+    # a newer format's file whose shape this one does not know (its data a list): refused as newer, never put aside
+    shaped = '{"format":3,"mod":"local/t","modVersion":"1.0.0","scope":"global","data":[1,2]}\n'
+    g.write_text(shaped, encoding="utf-8")
+    lines = drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.0.0", "run local/t %s main.js" % root, "flush"])
+    c.true("refused: a newer format is said before its shape is judged",
+           any("newer Longshot (storage format 3)" in l for l in modrt.mod_lines(lines, "local/t")), "\n".join(lines))
+    c.eq("refused: and its file is kept where it is", g.read_text(encoding="utf-8"), shaped)
+    c.true("refused: not put aside as .bad", not Path(str(g) + ".bad").exists())
     g.write_text("{ not json", encoding="utf-8")
     lines = drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.0.0", "run local/t %s main.js" % root, "flush"])
     c.true("broken: kept aside as .bad, with a warning", any("is not a storage file" in l and "kept aside as .bad" in l

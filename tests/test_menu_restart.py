@@ -106,7 +106,9 @@ def sources():
         if at < 0:
             raise SystemExit("vk_menu.cpp: a row that takes a restart is missing: " + row)
         entry = menu[at:menu.index("},", at)]
-        if not re.search(r",\s*true$", entry):
+        # (the restart flag: the ninth field from the name, strings and comments out; a module's row, a table line, has preset_exempt after it)
+        fields = [f.strip() for f in re.sub(r'"(?:[^"\\]|\\.)*"|//[^\n]*', '""', entry).split(",")]
+        if len(fields) < 9 or fields[8] != "true":
             raise SystemExit("vk_menu.cpp: %s is not marked as taking a restart" % row.split(",")[0])
     # (the Profile row was "Handheld profile": its key stays the one host/nn_applet.c reads, and its values say Docked and Handheld)
     if not re.search(r'&opts\.handheld\)\s*return\s*"handheld_profile"', function(menu, "const char* ini_key(const Row& r) {")):

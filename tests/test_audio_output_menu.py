@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_model_prelude, menu_model_member, menu_text  # noqa: E402
+from menu_model_fixture import menu_model_prelude, menu_model_member, menu_text, output_engine  # noqa: E402
 import re
 import subprocess
 import tempfile
@@ -148,7 +148,7 @@ def main():
         hints.group(0).replace("MODULE_HINTS(", "MENU_HINTS(") + restart.group(0) + \
         between(module, "const char* tx_audio_output(int v) {", "void refresh_outputs() {") + \
         between(menu, "const char* ini_key(const Row& r) {", "// (longshot) the controls, kept by the host")
-    menu_part += between(menu, "struct Out {", "/// The choice of size w x h:")
+    menu_part += output_engine(ROOT, "/// The choice of size w x h:")   # (the output module's, #1633)
     menu_part += between(menu, "int row_restart_value(const Row& r) {", "void restart_init() {")
     assert "restart_state.add(row_restart_value(rows[i]))" in menu
     assert "now[restart_slot[i]] = row_restart_value(rows[i]);" in menu

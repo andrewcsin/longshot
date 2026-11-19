@@ -141,6 +141,23 @@ def table_line(row):
         help_, row.get("hint", "nullptr"), row.get("restart", "false"), row.get("preset_exempt", "false"))
 
 
+def output_engine(root=None, end=None):
+    """The output engine as vk_menu.cpp had it from struct Out, for a check that compiles part of it (#1633: the output
+    module's now): struct Out and kGameOutput (gpu/vk/menu/output.h), the display_modes alias, then gpu/vk/menu/output.cpp's
+    engine from the Output resolution's choices up to end (a marker of output.cpp; by default the engine's end, before the
+    rows' own texts)"""
+    vk = _vk(root)
+    header = (vk / "menu" / "output.h").read_text(encoding="utf-8")
+    at = header.index("struct Out {")
+    types = header[at:header.index("\n", header.index("inline constexpr Out kGameOutput", at)) + 1]
+    src = (vk / "menu" / "output.cpp").read_text(encoding="utf-8")
+    start = src.index("// The Output resolution's choices:")
+    stop = src.index(end or "const char* tx_output_res(int v) {", start)
+    # (picture_for's default, which output.h's declaration carries, on its definition as vk_menu.cpp had it)
+    engine = src[start:stop].replace("Out picture_for(int v, bool* native) {", "Out picture_for(int v, bool* native = nullptr) {")
+    return types.replace("inline constexpr", "constexpr") + "namespace dm = display_modes;\n" + engine
+
+
 def menu_text(root=None):
     """The menu's sources (menu_sources) and then the modules' rows as vk_menu.cpp's table lines (table_line): for a check
     that reads a row, or a tx_ or hn_ function, by its text wherever it is described now (#1633)"""

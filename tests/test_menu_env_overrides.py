@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_model_prelude, menu_model_member  # noqa: E402
+from menu_model_fixture import menu_model_prelude, menu_model_member, output_engine  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -206,8 +206,6 @@ def fixture(source):
     row = re.search(r"struct Row \{.*?\n\};", menu, re.S)
     if not options or not tabs or not row:
         raise SystemExit("the menu's options, tabs, or row definition is missing")
-    outputs_from = menu.index("struct Out {")
-    outputs_to = menu.index("dm::Size size_of(Out o)", outputs_from)
     helpers_from = menu.index("struct EnvOverride {")
     save = definition(menu, "void save")
     init = definition(menu, "void menu_init")
@@ -224,7 +222,7 @@ def fixture(source):
         "/* OPTIONS */": options.group(0),
         "/* TABS */": tabs.group(0),
         "/* ROW */": row.group(0),
-        "/* OUTPUTS */": menu[outputs_from:outputs_to],
+        "/* OUTPUTS */": output_engine(source, "dm::Size size_of(Out o)"),   # (the output module's, #1633)
         "/* INI_KEY */": definition(menu, "const char* ini_key"),
         "/* SAVE */": menu[helpers_from:menu.index("std::string ini_path() {")] + save,
         "/* ENV */": env,

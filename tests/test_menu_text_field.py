@@ -25,6 +25,9 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+import sys  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from menu_model_fixture import output_engine  # noqa: E402
 
 
 def block(text, marker):
@@ -606,7 +609,7 @@ def main():
         raise SystemExit("FAIL: vk_api.h: no HOS_TEXT_KEY and HOS_TEXT_OFF/ON/PASTE")
     cut = "\n".join([block(menu, "struct TextField {"), between(menu, "enum { kTextGoOn", "\n") + "\n",
                      block(menu, "int text_edit("), block(menu, "void text_set("),
-                     between(menu, "struct Out {", "Out shown_output()"),
+                     output_engine(ROOT, "Out shown_output()"),   # (the output module's, #1633)
                      block(menu, "void outputs_sync("), block(menu, "int row_restart_value("),
                      block(menu, "int restart_slot_of("), block(menu, "bool restart_changed("),
                      block(menu, "void restart_values("),

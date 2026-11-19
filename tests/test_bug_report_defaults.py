@@ -14,7 +14,7 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from menu_model_fixture import menu_text  # noqa: E402
+from menu_model_fixture import menu_text, output_engine  # noqa: E402
 
 
 def definition(text, name):
@@ -116,7 +116,7 @@ bool mic_missing = false; int mic_listed = 1; std::string mic_want;
 bool can_mic() { return true; }
 void utf8_whole(char*) {} // the missing-device path is not used; names must be suppressed first
 void logf(const char*, ...) {}
-''' + menu[menu.index("struct Out {"):menu.index("} // namespace   // (#1633: asked by the modules too, menu_module.h's \"what modules ask the renderer\")\nvoid game_size(")] + "\n" + "\n".join(source_parts) + "\n" + tabs + "\n" + row + r'''
+''' + output_engine(source, "void game_size(float scale") + "\n" + "\n".join(source_parts) + "\n" + tabs + "\n" + row + r'''
 const char* tx_number(int value) { static char text[24]; std::snprintf(text, sizeof text, "%d", value); return text; }
 Row rows[] = {
 ''' + rows + r'''

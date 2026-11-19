@@ -907,7 +907,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "sha256:bcf6cb05c43b9f67c47c352209a46d744a616d4f329aa88b6415dfdb06a7b84d",
+        "revision": "sha256:0cb300df9ca5f3182ae15095dc0a56b1b4a48aaad7f5041ad5302e29ccb29458",
         "files": {
           "assets/longshot.png": "9186c5ea9c3c5d4b22725d3dbffd4eb81a8965f66cebbcfa1c492423b9defb2b",
           "gpu/render/nvn_api.h": "f40e44b4b63aa20892399547167d367a652c1ed0793ca4a0f9299a8988289b82",
@@ -935,9 +935,9 @@
           "gpu/vk/target_pool.h": "fcd0096799b87a3383f9482dd2570a1b40f2e86dcf12de4870703f3d99ec05ec",
           "gpu/vk/texture_budget.h": "f076cd5aa9dd1963ad9ccf407eda40e0c3d9aef93925faea8359fbe75f9af35a",
           "gpu/vk/threaded_rendering.h": "9b2e2f15e40dafe80cad3ff5f8f91994eddf761523ab55883e0cb475b62ac0ca",
-          "gpu/vk/upscaler_rows.h": "c77883df60bc52e74306c741a46f9344ddbe3cfe535cad291425474f6829c99a",
+          "gpu/vk/upscaler_rows.h": "9dcd98577ae0a286d1d4efecd83e316594bfb93a984486d34454a8e68a9a98e5",
           "gpu/vk/vk_antilag.h": "e43538dde4493328eef266c1580a983e2187645c613d00a108fa92ed1376b5be",
-          "gpu/vk/vk_api.h": "0ccbf789a3ab819ce043cda026961e8775cd074d5698d057da39e6a1e01009b4",
+          "gpu/vk/vk_api.h": "13ffbbbf4e2bedd53f600e8ac8fc511093d5aa3c0c2611c37d454c493f8bddb5",
           "gpu/vk/vk_bug_report.h": "3a9d8bf79b99e8592cb008df93f247fae9b376dd8149a818a75fd9976b35183e",
           "gpu/vk/vk_dlss.h": "7211632a5e345a24ed4bc030e7caa42e4dec66f3cf4a22637b16043f60c97597",
           "gpu/vk/vk_draw.h": "a5660ae2c0573ca5de1db91b79b7aad598ef52d14e14c7ae992daba22017d843",
@@ -947,10 +947,10 @@
           "gpu/vk/vk_fsr3fi.h": "0c7e755466185493690609d7ac1445e4c6499f41043f512bfed98f406c2eb4b3",
           "gpu/vk/vk_fsr4.h": "f577f70073044c9c9bc5a85c9ced40d569a312ca25d7e4ad349d776ccb96507e",
           "gpu/vk/vk_imgui.h": "45aada65115337b5b949f6d956b29190dd21e476ce8b73e90d65b49088e25177",
-          "gpu/vk/vk_internal.h": "8dcacdd0edcc0e4e5a593b941be8742fa7f2b07512a3669a6eaa62b155ed264d",
+          "gpu/vk/vk_internal.h": "6a76b70e119aed4d88ba92a7a4784cbc5c97ce96ce05cfaf0384cb81dd54958e",
           "gpu/vk/vk_loader.h": "39ab0d15d59867f2234f797e795f7268d0f21460e0bc58ea753ee8ca2970170d",
-          "gpu/vk/vk_menu.cpp": "1da857624ef8da7cc5dffcb6c982657733ada0533c14e13936ea8d0f26fe8eed",
-          "gpu/vk/vk_menu.h": "f95854b5fb873602a3cc31ade5b3f84f08db1888e0e509b51c1c01e677f739c4",
+          "gpu/vk/vk_menu.cpp": "03111fbf8471d79e6ebbb5cbdc2bfbec8b9c288b0f4e0f05f13f7d19fc9fd7b1",
+          "gpu/vk/vk_menu.h": "7e29ef9969514418103ba7410f9174de0da1fd237511d894ab521abfc53b349e",
           "gpu/vk/vk_menu_hit.h": "bec415bc52f29b1429cfb6164ff02af6122e6f43861642b79ded7b2cb8b713f9",
           "gpu/vk/vk_menu_i18n.cpp": "fa5bfc1b6c8a1563605892d64e63e8d42e42eb447016d0671567f68b4e523ad3",
           "gpu/vk/vk_menu_i18n.h": "282f9c3ab0f4ce253a822a6e866650a3acd0dece2d2512226bedf44e65ef92eb",
@@ -961,7 +961,7 @@
           "gpu/vk/vk_recorder.h": "9ccfc509bd3cdb9aef0509580efa78846a75b42ff71b9ab8e38b6be61e2a6273",
           "gpu/vk/vk_reflex.h": "0f096ea364e6cbd8b97c84ea8c220a92f54bd6d27f71c7ac7eebfcd68a99ba6c",
           "gpu/vk/vk_state.h": "667332378ab8c3a7690d50f75d8be890485f8dec6b48bc8bae86be3e8b189d78",
-          "gpu/vk/vk_temporal.h": "92694ca0037263a5f4716f20afd025c27a840ca4c4136cd01f931a0650b69aa1",
+          "gpu/vk/vk_temporal.h": "497d2efbc6ca0fdd6fb1058834e2e548181e30f55ec31c9cf4a5711a014a7dc7",
           "gpu/vk/vk_texture.h": "cd89aecbe2e1ea172728b143f80a1f59d86fb318e01b63173aea3f662d07ff1d",
           "gpu/vk/vk_ui.h": "bb192efc4b3abbd3c69404609a0520816c6971b4e1203d96b2641673a7b4c627",
           "gpu/vk/vk_ui_fonts.h": "5067b3d0f3b9ab3f18adfe2c7ef2a8f1a1b48e18ee4690b7620d5d4a013cba4f",
@@ -989,7 +989,7 @@
         }
       },
       "fixture_files": {
-        "scripts/screenshots/menu.cpp": "f051e76ded2220ab5f0a9bedff9635fcffeb32bc7dc62aef0f288087e0fb6bb6",
+        "scripts/screenshots/menu.cpp": "06fff21948df52daf843436ff065c9c4b8902ef5478ae76be5bc82e1ca22fe10",
         "scripts/screenshots/capture_menu.py": "93e2784a1266fe05ae0e13692d5f0e31328764b908fae46a7981c91003fdce80"
       },
       "capture": {

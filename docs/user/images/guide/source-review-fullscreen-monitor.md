@@ -196,3 +196,17 @@ prompts below. The guide's text does not list the tabs.
 
 Not claimed: a website build or a rendered-page inspection, Windows, a live Vulkan frame, any other tab or row of the menu (only
 the first Graphics view is published), or a render with the toolchain the previous PNG recorded.
+
+## Retention after #1678, #1701, #919, #902 and #1502 (2026-11-19)
+
+Retained by comparison, not by recapture. `scripts/check_guide_screenshots.py --review-sources` printed lines for `settings-graphics.png` against main `1013b4347`, and again as main moved to `abd4894a6`, after the recapture above was made on `1055077d6`: `vk_menu.cpp`, `vk_menu.h`, `upscaler_rows.h` and `vk_temporal.h` (#1678, DLAA before the bloom), `vk_internal.h` (#1701, #919 and #902, declarations) and `vk_api.h` (#1502, a comment). #1678 adds a row to the Graphics tab, "DLAA before the bloom", which the menu lists only with NVIDIA DLSS chosen where it runs; the fixture's `dlss_why()` is `DLSS_NOT_BUILT`, so the first Graphics view has the same rows. The helper's render of `1013b4347` differs from the published picture in 444 of 921,600 pixels, x 1184 to 1261, y 25 to 35: the version text ("v3.0.0-rc.8 dev"), nothing else; the helper's dependency list is unchanged (77 files). The fixture also frees the logo's texture before its read error is thrown; the helper renders `2f1c0c9c1` with it to a PNG byte-identical to the published one.
+
+- `gpu/vk/upscaler_rows.h` (#1678): no. `pre_bloom_shown` and `pre_bloom_fixed`, the rules of the new DLAA before the bloom row on the Graphics tab: the row is shown only with NVIDIA DLSS chosen where it runs, and the fixture's `dlss_why()` is `DLSS_NOT_BUILT`, so it is hidden in this view.
+- `gpu/vk/vk_api.h` (#1502): no. Comment only: `perf_info`'s comment gives the pose's units and range and the cases where `has_pose` is 0; no declaration or value changes.
+- `gpu/vk/vk_internal.h` (#902 #919 #1701): no. Declarations, `texture_pipelines_warm()` (#1701) and `driver_env_note()` (#902), and a `Device` member, `max_vertex_divisor` (#919); the fixture's `Device` is empty.
+- `gpu/vk/vk_menu.cpp` (#1678): no. The DLAA before the bloom row with its hint, its saved key (`dlss_pre_bloom`) and the environment override; the row is listed only where `ur::pre_bloom_shown(dlss_why() == DLSS_OK, upscaler())` is true, which it is not in the fixture, so the first Graphics view lists the same rows. The render of main now differs from the picture in the version text only.
+- `gpu/vk/vk_menu.h` (#1678): no. `Options::dlss_pre_bloom` (default 0) and its comment.
+- `gpu/vk/vk_temporal.h` (#1678): no. `temporal_pre_bloom` returns a bool now, and its comment names the new row; declarations the menu does not draw from.
+- `scripts/screenshots/menu.cpp` (ae2b9d69d8): the fixture frees the logo's texture before its read error is thrown (a review nit on the first commit of this change). The error path only: rendering `2f1c0c9c1` with this fixture gives a PNG byte-identical to the published one.
+
+The reviewed-source hashes and the review revision (the SHA-256 of the sorted file/hash lines) advance to the inspected content; the capture revision, fixture identity and PNG remain unchanged. No new image capture, game build, runtime check or performance measurement is claimed.

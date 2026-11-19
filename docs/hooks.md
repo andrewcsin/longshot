@@ -11,6 +11,7 @@ plan's M2; the spec's sections 4 and 8).
 | The reader, the resolver and the emitter | `nx2/hooks.py`, called by `nx2/lift.py` in the standalone lift |
 | Each site's flag byte and callback slot | `host/game/sites.def` (the list), `host/game/sites.c`, `host/game/sites.h` |
 | The checks | `tests/test_hooks.py`, `tests/test_hooks_emit.py`, and each converted feature's own (`tests/test_text_speed.py`) |
+| The first named hooks for mods: the items' (`items.pouchAdd`, `items.pouchAdded`, `save.load`) | `host/game/items.c`; how they were found and what they cover: [items.md](items.md) |
 
 The build id is main's 40-digit build id in lower case, as `nx2/lift.py` reads it from the image (the supported dump's is
 `e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no folder gets no hooks, as today an
@@ -262,9 +263,11 @@ game ships it; files that stop a site only together still stop the lift, whose m
 
 ## Not yet
 
-- One callback per site: several subscribers (the mods') and the event queue for worker-thread sites come with the
-  API's hook namespaces. The script runtime (`host/modapi/`) is in, but API 0.1 has no namespace that subscribes to a
-  site: its events are the acquire phase's `frame` and `update`.
+- One callback per site: several subscribers (the mods') come with the API's hook namespaces. The first sites a mod's
+  events come from are the items' ([items.md](items.md)): their service owns their slots, records what the game's
+  threads report under a small lock, and hands it over at the next acquire phase, where `items.checked` and
+  `items.granted` fire (the spec's 8.2 for worker-thread sites). A general queue for any site comes with the hook
+  namespaces.
 - The unsafe tier (a mod's own sites, `builds` addresses, "Rebuild for mods").
 - Templates that read a table, and a way to change the control flow beyond `can_return` and `branch` (a branch not
   taken; a jump elsewhere): added with their first users.

@@ -32,6 +32,8 @@ static void modstore_note(int what, int slot) {
     requests++;
 }
 #define hos_log(...) ((void)0)
+static int saves_noted;   /* (host/game/items.h: a request let through is told to the item service) */
+static void game_items_note_save(void) { ++saves_noted; }
 
 int rx_option(int option, int fallback) {
     assert(option == HOS_OPT_TRANSITION_AUTOSAVE && fallback == 1);
@@ -48,9 +50,11 @@ static void check(uint64_t caller, uint64_t site, unsigned reason, unsigned mode
     c.x[30] = caller;
     parent = site;
     requests = 0;
+    const int noted = saves_noted;
     assert(hos_oot_trace_save(&c) == blocked);
     assert(c.x[0] == (blocked ? 0 : 123));
     assert(requests == !blocked);   /* a suppressed request is no save moment */
+    assert(saves_noted == noted + !blocked);   /* (a dropped request is no save) */
 }
 
 int main(void) {

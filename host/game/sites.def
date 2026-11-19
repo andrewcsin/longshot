@@ -38,3 +38,9 @@ HOS_SITE_ENGINE(dynres_fixedScale, "dynres.fixedScale", hos_site_dynres_fixed_sc
 /* The frame's real time at the step divides (inline rules: host/nn_vi.c owns both values) */
 HOS_VALUE(frame_seconds, "frame.seconds", uint32_t, hos_frame_seconds_bits)
 HOS_VALUE(frame_stepObject, "frame.stepObject", uint64_t, hos_step_probe)
+
+/* Items: host/game/items.c, on while something watches the items (game_items_watch): the pouch's add and its answer, and
+   the save's load */
+HOS_SITE(items_pouchAdd, "items.pouchAdd")
+HOS_SITE(items_pouchAdded, "items.pouchAdded")
+HOS_SITE(save_load, "save.load")

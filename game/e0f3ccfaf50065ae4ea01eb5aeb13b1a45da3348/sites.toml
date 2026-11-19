@@ -198,3 +198,45 @@ thread = "worker"
 rule = "mul_f32"
 value = "frame.seconds"
 args = ["s0:f32:out", "s1:f32:in"]
+
+# Items (host/game/items.c; what the game's item path is and how it was found: docs/items.md). f_8112d570 is the pouch's
+# add, (pouch, &name, ?, count, reason, ...) -> bool: the event actions OneShotAddOrRemovePouchContent,
+# OneShotPouchContentPushToPouchOwnInEvent and SeqOneShotPushToPouch, an item actor taken by Link and the enemy museum all
+# reach it, and it is where the game reports its own play report "pouch_content_change" with the reason (w4, the game's
+# ChangeReason: PickUp, Use, Put, Break, Sell, Buy, Borrow, Event, Seq, Script, EnemyMuseum, EnemyMuseumRestore). The name is
+# a string whose first word points at its text (x1). It calls itself for a wallet's or a quiver's growth.
+[[site]]
+name = "items.pouchAdd"
+doc = "An item is about to be added to the pouch: x1 its name's string, w3 the count, w4 the game's reason"
+function = "f_8112d570"
+signature_offset = 0x20
+signature = "d11083ff b90073e7 2a0503f7 aa0403f8"   # (sub sp, sp, #0x420; str w7, [sp, #0x70]; mov w23, w5; mov x24, x4)
+shape = "event"
+thread = "worker"
+args = ["x1:ptr:name", "w3:i32:count", "w4:u32:reason"]
+
+[[site]]
+name = "items.pouchAdded"
+doc = "The pouch's add returned: w0 bit 0 whether the item was added"
+function = "f_8112d570"
+at = "return"
+signature_offset = 0x20
+signature = "d11083ff b90073e7 2a0503f7 aa0403f8"
+shape = "event"
+thread = "worker"
+args = ["w0:u32:added"]
+
+# The save's load (host/game/items.c: grants given since the last save are given again). f_832518e0 is a step of the game's
+# sequence (a vtable's method; it names "load_save_data" and "LoadSaveData", and reads the save's Bool64bitKey flags through
+# f_8059b0a0). It returns at once unless its request byte (+0x388) is set; the site is the first instruction past that test.
+[[site]]
+name = "save.load"
+doc = "The sequence's load of the save data runs (its request was set): the game's flags are about to be the save's"
+function = "f_832518e0"
+at = "before"
+offset = 0x10                      # (pacibsp, past ldr w8, [x0, #0x388]; tst w8, #0xff; b.ne; ret)
+signature_offset = 0x3c
+signature = "d13203ff 5284c308"   # (sub sp, sp, #0xc80; mov w8, #0x2618)
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:sequence"]

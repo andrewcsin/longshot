@@ -191,6 +191,59 @@ lsapi_status lsapi_impl_items_held(lsapi_ctx *ctx, lsapi_str item, bool *present
 }
 void modrt_items_frame(void) {}
 
+/* (input and camera: services_input.c's place. The pad, keys, mouse and camera are scripted by commands; what the API
+   hands the game is printed, for tests/test_modrt.py: PAD, PRESS, RUMBLE, CAMERA lines) */
+static ModRtPad pad;
+static int pad_read_yet, pad_watching;
+static char keys_down[8][24];
+static int nkeys_down;
+static double pointer_dx, pointer_dy;
+static int camera_live;
+static double camera_eye[3], camera_target[3], camera_fov;
+bool modrt_input_game_has(lsapi_feature f) { return modrt_game_has(f) && f != LSAPI_FEATURE_GAME_PAUSE; }
+void modrt_game_pad_watch(int on) {
+    if (on != pad_watching) printf("PAD watch %d\n", on);
+    pad_watching = on;
+}
+int modrt_game_pad_read(ModRtPad *out) {
+    *out = pad;
+    return pad_read_yet;
+}
+void modrt_game_pad_publish(int replace, const ModRtPad *p, uint32_t consume) {
+    if (replace)
+        printf("PAD publish %d %#x %.2f %.2f %.2f %.2f consume %#x\n", p->connected, p->buttons, p->stick[0], p->stick[1],
+               p->stick[2], p->stick[3], consume);
+    else
+        printf("PAD own consume %#x\n", consume);
+}
+void modrt_game_pad_press(int button, int64_t until_ns) {
+    printf("PRESS %s %lld\n", lsapi_pad_button_names[button], (long long)((until_ns - hos_now_ns() + 5000000) / 10000000) * 10);
+}
+int modrt_game_key_down(const char *name) {
+    if (!strcmp(name, "Bogus")) return -1;
+    for (int i = 0; i < nkeys_down; i++)
+        if (!strcmp(keys_down[i], name)) return 1;
+    return 0;
+}
+void modrt_game_rumble(double strength, int ms) { printf("RUMBLE %.2f %d\n", strength, ms); }
+int modrt_game_pointer_take(double *dx, double *dy) {
+    *dx = pointer_dx, *dy = pointer_dy;
+    pointer_dx = pointer_dy = 0;
+    return 1;
+}
+int modrt_game_camera_read(double eye[3], double target[3], double *fov, int *has_fov) {
+    if (!camera_live) return 0;
+    memcpy(eye, camera_eye, sizeof camera_eye);
+    memcpy(target, camera_target, sizeof camera_target);
+    *fov = camera_fov, *has_fov = camera_fov > 0;
+    return 1;
+}
+void modrt_game_camera_override(int on, const double eye[3], const double target[3], double fov) {
+    if (on) printf("CAMERA on %.2f %.2f %.2f -> %.2f %.2f %.2f fov %.1f\n", eye[0], eye[1], eye[2], target[0], target[1],
+                   target[2], fov);
+    else printf("CAMERA off\n");
+}
+
 /* the writes' game half (host/modapi/writes.c holds the rules): flags by an FNV-1a hash of their names */
 uint32_t modrt_game_flag_hash(const char *name, size_t len) {
     uint32_t h = 2166136261u;
@@ -277,6 +330,7 @@ static void step(void) {
     lsapi_fire_game_update(&fe);
     modrt_settings_fire();
     modrt_perms_fire();
+    modrt_input_frame();
     modui_update_end();
     modrt_writes_apply();
     modrt_frame_end();
@@ -368,6 +422,21 @@ int main(void) {
             snprintf(flags[nflags].name, sizeof flags[nflags].name, "%s", argv[1]);
             snprintf(flags[nflags].kind, sizeof flags[nflags].kind, "%s", argc == 4 ? argv[3] : "int");
             flags[nflags++].value = atoll(argv[2]);
+        } else if (!strcmp(c, "pad") && argc == 6) {   /* pad <buttons by lsapi_pad_button, hex> lx ly rx ry */
+            pad.connected = 1, pad_read_yet = 1;
+            pad.buttons = (uint32_t)strtoul(argv[1], NULL, 16);
+            for (int i = 0; i < 4; i++) pad.stick[i] = (float)atof(argv[2 + i]);
+        } else if (!strcmp(c, "keys")) {   /* keys [name...]: the keys down now */
+            nkeys_down = 0;
+            for (int i = 1; i < argc && nkeys_down < 8; i++) snprintf(keys_down[nkeys_down++], sizeof keys_down[0], "%s", argv[i]);
+        } else if (!strcmp(c, "pointer") && argc == 3) {
+            pointer_dx += atof(argv[1]), pointer_dy += atof(argv[2]);
+        } else if (!strcmp(c, "camera") && argc == 8) {   /* camera ex ey ez tx ty tz fov; "nocamera" */
+            camera_live = 1;
+            for (int i = 0; i < 3; i++) camera_eye[i] = atof(argv[1 + i]), camera_target[i] = atof(argv[4 + i]);
+            camera_fov = atof(argv[7]);
+        } else if (!strcmp(c, "nocamera")) {
+            camera_live = 0;
         } else if (!strcmp(c, "takes") && argc == 2) {
             takes = atoi(argv[1]);
         } else if (!strcmp(c, "trace")) {

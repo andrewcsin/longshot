@@ -14,7 +14,8 @@ version = "0.1"
 # in a module (below): its own `module` key, or by default the module of its top-level name ("longshot" is the module
 # "longshot", "game" and "game.flags" are "longshot/game"). A nested namespace is a member of its parent's object.
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
-              "storage.save", "items", "settings", "permissions", "dev", "time"]
+              "storage.save", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
+              "input.pointer", "camera"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -79,6 +80,15 @@ doc = "Helpers for making a mod: values that survive a hot reload, and `reloadin
 [[module]]
 name = "longshot/time"
 doc = "Real-time timers: `after` and `every`, in seconds of the clock on the wall, menus and loading included."
+
+[[module]]
+name = "longshot/input"
+doc = """The controller (spec 9.9): the mod's actions from its keybind settings, the pad as the game reads it, a \
+filter on what the game reads, timed presses, rumble, and the mouse for a mod's own window."""
+
+[[module]]
+name = "longshot/camera"
+doc = "The camera (spec 9.10): its view each frame, and a view a mod sets in its place under the claim `camera`."
 
 [[module]]
 name = "longshot/worker"
@@ -170,6 +180,21 @@ fields = [
 ]
 
 [[error]]
+name = "StaleHandleError"
+doc = """The handle is no longer live: it was released (its `release()`, or the end of its `using` block), or the mod \
+stopped (spec 9.2). Releasing it again is no error; anything else it is asked is."""
+
+[[error]]
+name = "ClaimError"
+doc = """Another mod holds the exclusive claim this call needs (spec 9.8: `camera`, `input.pad`), or names it in its \
+manifest's `claims`. Nothing was taken. A claim is held from the call that takes it until its handle is released or \
+the mod stops."""
+fields = [
+  { name = "claim", type = "string", doc = "The claim, as a manifest names it: `camera` or `input.pad`." },
+  { name = "holder", type = "string", doc = "The id of the mod that holds it, or names it in its `claims`." },
+]
+
+[[error]]
 name = "LimitError"
 doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once."
 
@@ -223,6 +248,28 @@ name = "items.read"
 risk = "low"
 told = "Can see the items you find and the places you take them from"
 since = "0.1"
+
+[[permission]]
+name = "input.read"
+risk = "low"
+told = "Can see the buttons you press on your controller"
+since = "0.1"
+# (spec 12.4.) Never the keyboard: a mod sees its own actions, the game's buttons and sticks, and the mouse only while
+# its own window has it (docs/modding/input.md).
+
+[[permission]]
+name = "input.write"
+risk = "medium"
+told = "Can press buttons for you, and change what your controller does"
+since = "0.1"
+
+[[permission]]
+name = "camera.write"
+risk = "low"
+told = "Can move the camera, pause the game and hide its HUD"
+since = "0.1"
+# (spec 12.4's camera.control, named for what it changes as state.write is.) game.pause and longshot/ui's hideGameHud
+# need it too: they are what a photo mode asks for beside the camera (docs/modding/camera.md).
 
 [[permission]]
 name = "items.grant"

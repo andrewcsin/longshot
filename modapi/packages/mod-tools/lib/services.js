@@ -198,6 +198,25 @@ export const services = {
     itemName(item);
     return game._state.mode === "title" ? null : (game._held.get(item) ?? 0);
   },
+
+  // input and camera (lib/fake-input.js, as host/modapi/input.c and camera.c); a handle crosses as its id, and its
+  // methods get it first
+  "game.pause": (game) => game._pause(),
+  "input.action": (game, setting, options = {}) => game.input._action(setting, options),
+  "input.press": (game, button, options = {}) => game.input._press(button, options),
+  "input.rumble": (game, options = {}) => game.input._rumble(options),
+  "input.pad.state": (game) => game.input._padState(),
+  "input.pointer.capture": (game) => game.input._capture(),
+  "camera.state": (game) => game.camera._state(),
+  "camera.override": (game, rig = {}) => game.camera._overrideStart(rig),
+  "action.held": (game, id) => game.input._actionHeld(id),
+  "action.release": (game, id) => game.input._actionRelease(id),
+  "pointerCapture.release": (game, id) => game.input._captureRelease(id),
+  "cameraOverride.setPosition": (game, id, position) => game.camera._setPosition(id, position),
+  "cameraOverride.setTarget": (game, id, target) => game.camera._setTarget(id, target),
+  "cameraOverride.setFov": (game, id, fov) => game.camera._setFov(id, fov),
+  "cameraOverride.release": (game, id) => game.camera._release(id),
+  "gamePause.release": (game, id) => game._unpause(id),
 };
 
 const ITEM_NAME = /^[A-Za-z0-9_]{1,63}$/;

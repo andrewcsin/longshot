@@ -343,3 +343,283 @@ contexts = ["mod"]
 doc = "Sets the data's version number, once the mod has migrated its data to that shape."
 params = [{ name = "version", type = "int", doc = "The number, from 0 to 2^31 - 1." }]
 throws = ["NewerDataError"]
+
+# ---- input (docs/modding/input.md; docs/input.md has where each comes from in the host) ----
+
+[[unit]]
+name = "Degrees"
+of = "number"
+since = "0.1"
+doc = "An angle, in degrees."
+
+[[enum]]
+name = "PadButton"
+since = "0.1"
+doc = """A button of the game's controller (a Switch Pro Controller's, whatever the player holds: the player's own \
+bindings map their device onto these)."""
+values = [
+  { name = "a", doc = "A." },
+  { name = "b", doc = "B." },
+  { name = "x", doc = "X." },
+  { name = "y", doc = "Y." },
+  { name = "l", doc = "L." },
+  { name = "r", doc = "R." },
+  { name = "zl", doc = "ZL." },
+  { name = "zr", doc = "ZR." },
+  { name = "plus", doc = "Plus (+)." },
+  { name = "minus", doc = "Minus (-)." },
+  { name = "ls", doc = "The left stick pressed in." },
+  { name = "rs", doc = "The right stick pressed in." },
+  { name = "dpadLeft", doc = "The D-pad's left." },
+  { name = "dpadUp", doc = "The D-pad's up." },
+  { name = "dpadRight", doc = "The D-pad's right." },
+  { name = "dpadDown", doc = "The D-pad's down." },
+]
+
+[[record]]
+name = "PadButtons"
+since = "0.1"
+doc = "Each button of the controller: true while it is down. The names are `PadButton`'s."
+fields = [
+  { name = "a", type = "bool", doc = "A." },
+  { name = "b", type = "bool", doc = "B." },
+  { name = "x", type = "bool", doc = "X." },
+  { name = "y", type = "bool", doc = "Y." },
+  { name = "l", type = "bool", doc = "L." },
+  { name = "r", type = "bool", doc = "R." },
+  { name = "zl", type = "bool", doc = "ZL." },
+  { name = "zr", type = "bool", doc = "ZR." },
+  { name = "plus", type = "bool", doc = "Plus (+)." },
+  { name = "minus", type = "bool", doc = "Minus (-)." },
+  { name = "ls", type = "bool", doc = "The left stick pressed in." },
+  { name = "rs", type = "bool", doc = "The right stick pressed in." },
+  { name = "dpadLeft", type = "bool", doc = "The D-pad's left." },
+  { name = "dpadUp", type = "bool", doc = "The D-pad's up." },
+  { name = "dpadRight", type = "bool", doc = "The D-pad's right." },
+  { name = "dpadDown", type = "bool", doc = "The D-pad's down." },
+]
+
+[[record]]
+name = "Stick"
+since = "0.1"
+doc = """A stick's deflection, each axis from -1 to 1 (0 at rest; up and right are positive). A filter that sets a value \
+outside that range has it clamped where the game reads it."""
+fields = [
+  { name = "x", type = "number", doc = "Left (-1) to right (1)." },
+  { name = "y", type = "number", doc = "Down (-1) to up (1)." },
+]
+
+[[record]]
+name = "PadState"
+since = "0.1"
+doc = """The controller as the game reads it, in one game frame: the player's devices through their bindings (keyboard \
+and mouse included, as the game sees them), before any mod's filter or press. Frozen when `pad.state()` gives it; a \
+filter's draft is this record with every field but `frame` and `connected` writable."""
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was read in (`Frame.frame`)." },
+  { name = "connected", type = "bool", doc = "Whether the game sees a controller at all (false: every button up, the sticks at rest)." },
+  { name = "buttons", type = "PadButtons", doc = "The buttons." },
+  { name = "left", type = "Stick", doc = "The left stick: Link's movement." },
+  { name = "right", type = "Stick", doc = "The right stick: the camera." },
+]
+
+[[record]]
+name = "PressOptions"
+since = "0.1"
+options = true
+doc = "The options of `input.press`: each may be left out. A field this version does not have is an ArgumentError."
+fields = [
+  { name = "seconds", type = "Seconds", doc = "How long the button is held, 0.01 to 60; left out, 0.1 (a tap the game sees for a few frames)." },
+]
+
+[[record]]
+name = "RumbleOptions"
+since = "0.1"
+options = true
+doc = "The options of `input.rumble`: each may be left out. A field this version does not have is an ArgumentError."
+fields = [
+  { name = "strength", type = "number", doc = "0 (nothing) to 1 (the player's strongest, after their Vibration setting); left out, 0.5." },
+  { name = "seconds", type = "Seconds", doc = "How long, 0.01 to 2; left out, 0.2." },
+]
+
+[[record]]
+name = "ActionOptions"
+since = "0.1"
+options = true
+doc = "The options of `input.action`: each may be left out. A field this version does not have is an ArgumentError."
+fields = [
+  { name = "consume", type = "bool", doc = """While the action's controller buttons are held, the game does not see them \
+(needs `input.write`); left out, false: the game sees them too. Its key is never the game's either way.""" },
+]
+
+[[record]]
+name = "ActionEvent"
+since = "0.1"
+doc = "What an action's `pressed` and `released` carry."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it happened in (`Frame.frame`)." },
+]
+
+[[record]]
+name = "PointerMoved"
+since = "0.1"
+doc = "What a pointer capture's `moved` carries: how far the mouse moved since the last frame, in its own counts."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame (`Frame.frame`)." },
+  { name = "dx", type = "number", doc = "To the right (positive) or left, in the mouse's counts, after the player's mouse sensitivity." },
+  { name = "dy", type = "number", doc = "Down (positive) or up, in the same counts." },
+]
+
+[[record]]
+name = "FilterOptions"
+since = "0.1"
+options = true
+doc = """The options of a filter (`input.pad.intercept`): each may be left out. A field this version does not have is an \
+ArgumentError."""
+fields = [
+  { name = "exclusive", type = "bool", doc = """Take the filter's claim (`input.pad`): this filter runs after every other \
+mod's and has the last word, and no other mod may take the claim while it is on. Left out, false.""" },
+]
+
+# ---- camera (docs/modding/camera.md; docs/camera.md has the host's side) ----
+
+[[record]]
+name = "CameraState"
+since = "0.1"
+doc = """The camera the game draws with, in one game frame: where it is, what it looks at, and its field of view. With a \
+mod's override on, it is the overriding view. Frozen, the same object for every call within one game frame."""
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was read in (`Frame.frame`)." },
+  { name = "position", type = "Vec3", doc = "The eye, in metres." },
+  { name = "target", type = "Vec3", doc = "The point it looks at, in metres." },
+  { name = "fov", type = "Degrees", doc = "The vertical field of view, after the player's field-of-view setting.", feature = "camera.state.fov" },
+  { name = "overridden", type = "bool", doc = "True while a mod's `camera.override` sets the view." },
+]
+
+[[record]]
+name = "CameraRig"
+since = "0.1"
+options = true
+doc = """The options of `camera.override`: each may be left out (the view then starts where the game's camera is). A \
+field this version does not have is an ArgumentError."""
+fields = [
+  { name = "fov", type = "Degrees", doc = "The vertical field of view, 5 to 140; left out, the game's." },
+]
+
+# ---- handles (docs/modding/api-schema.md#handles): objects a call gives that the mod releases ----
+
+[[handle]]
+name = "Action"
+since = "0.1"
+release = "release"
+doc = """One of the mod's actions: a keybind setting of its manifest, held while its key, or its controller buttons, are \
+down. The player rebinds the key in the mod's settings page. Released (its `release()`, a `using` block's end, the \
+mod's stop), it no longer fires."""
+
+[[handle.function]]
+name = "held"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Whether the action is held in this game frame."
+returns = { type = "bool", doc = "True while its key or its buttons are down." }
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Ends the action: its events no longer fire, and a consumed button goes back to the game. A second release does nothing."
+
+[[handle.event]]
+name = "pressed"
+since = "0.1"
+permission = "none"
+phase = "acquire"
+order = 7
+payload = "ActionEvent"
+doc = "The action went down this frame (its key or its buttons, whichever came first)."
+
+[[handle.event]]
+name = "released"
+since = "0.1"
+permission = "none"
+phase = "acquire"
+order = 8
+payload = "ActionEvent"
+doc = "The action went up this frame."
+
+[[handle]]
+name = "PointerCapture"
+since = "0.1"
+release = "release"
+doc = """The mouse's movement, given to the mod instead of the game's mouse look while the mod's own window has the \
+focus or the mod holds the camera (spec 9.9). The mouse's position on the screen is never given."""
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Gives the mouse back to the game. A second release does nothing."
+
+[[handle.event]]
+name = "moved"
+since = "0.1"
+permission = "none"
+phase = "acquire"
+order = 9
+payload = "PointerMoved"
+doc = "The mouse moved since the last frame, while the capture applies (not while the Insert menu is open)."
+
+[[handle]]
+name = "CameraOverride"
+since = "0.1"
+release = "release"
+doc = """A view the mod sets in place of the game's camera, under the claim `camera`. It is applied where the game builds \
+its view each frame, after the game's own camera update, so culling and the picture follow it; the game's camera keeps \
+running underneath and is back the frame after the release."""
+
+[[handle.function]]
+name = "setPosition"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = "Moves the eye. Takes effect at the next view the game builds."
+params = [{ name = "position", type = "Vec3", doc = "The eye, in metres." }]
+
+[[handle.function]]
+name = "setTarget"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = "Turns the view to look at a point (at least a centimetre from the eye; up is the world's up)."
+params = [{ name = "target", type = "Vec3", doc = "The point, in metres." }]
+
+[[handle.function]]
+name = "setFov"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = "Sets the vertical field of view."
+params = [{ name = "fov", type = "Degrees", doc = "5 to 140." }]
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Gives the view back to the game and lets go of the claim `camera`. A second release does nothing."
+
+[[handle]]
+name = "GamePause"
+since = "0.1"
+release = "release"
+doc = "The game held still by the mod. The game runs again when every mod's pause is released."
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Lets the game run again (when no other mod holds it still). A second release does nothing."

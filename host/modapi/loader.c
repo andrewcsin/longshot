@@ -789,9 +789,10 @@ static void on_update(void *user, uint64_t frame) {
     modrt_items_frame();    /* (items.checked and items.granted: their order is after update's, items.toml) */
     modrt_settings_fire();  /* (settings.changed, order 5: host/modapi/settings.c) */
     modrt_perms_fire();     /* (permissions.changed, order 6: host/modapi/perms.c) */
+    modrt_input_frame();    /* (the actions' and the pointer's events, orders 7 to 9, then the pad's filters: input.c) */
     modui_update_end();     /* (each mod's UI batch, once, after its update listeners: longshot/ui's requestFlush) */
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
-    modrt_dev_frame();      /* (dev.reloading, order 7, and the reloads: stopped here, reaped below, started next frame) */
+    modrt_dev_frame();      /* (dev.reloading, order 10, and the reloads: stopped here, reaped below, started next frame) */
     modrt_frame_end();
     publish_stats();
     modrt_reap(on_gone);
@@ -811,6 +812,44 @@ void modrt_start(void) {
     for (int i = 0; i < nrows; i++)
         if (rows[i].state == ROW_PENDING) set_state(&rows[i], ROW_FAILED, "the frame's phase table is full");
     hos_log_at(MODRT_LOG_ERROR, "script runtime: the acquire phase's table is full: no script mod starts");
+}
+
+/* ---- what the run time asks of the manifests: claims and keybind settings ---- */
+
+const char *modrt_claim_declarer(const char *claim, const char *except_id) {
+    for (int i = 0; i < nrows; i++) {
+        const Row *r = &rows[i];
+        const int st = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+        if (!r->chosen || (st != ROW_RUNNING && st != ROW_PENDING) || (except_id && !strcmp(r->id, except_id))) continue;
+        for (int k = 0; k < r->chosen->man.nclaims; k++)
+            if (!strcmp(r->chosen->man.claims[k], claim)) return r->id;
+    }
+    return NULL;
+}
+
+int modrt_keybind_setting(const char *id, const char *setting, char *key, size_t key_cap, char *pad, size_t pad_cap) {
+    if (key_cap) key[0] = 0;
+    if (pad_cap) pad[0] = 0;
+    const Row *r = id ? row_of(id) : NULL;
+    if (!r || !r->chosen || !r->chosen->text) return 0;
+    char why[128];
+    ModJson *root = mod_json_parse(r->chosen->text, r->chosen->text_len, why, sizeof why);
+    const ModJson *list = root ? mod_json_get(root, "settings") : NULL;
+    int found = 0;
+    for (const ModJson *x = list && list->type == MOD_JSON_ARRAY ? list->child : NULL; x && !found; x = x->next) {
+        const ModJson *sid = x->type == MOD_JSON_OBJECT ? mod_json_get(x, "id") : NULL;
+        if (!sid || sid->type != MOD_JSON_STRING || strcmp(sid->str, setting)) continue;
+        const ModJson *type = mod_json_get(x, "type"), *def = mod_json_get(x, "default"), *p = mod_json_get(x, "pad");
+        if (!type || type->type != MOD_JSON_STRING || strcmp(type->str, "keybind")) {
+            found = -1;
+            break;
+        }
+        found = 1;
+        if (def && def->type == MOD_JSON_STRING) snprintf(key, key_cap, "%s", def->str);
+        if (p && p->type == MOD_JSON_STRING) snprintf(pad, pad_cap, "%s", p->str);
+    }
+    mod_json_free(root);
+    return found;
 }
 
 /* ---- the Mods tab ---- */
@@ -849,7 +888,12 @@ void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size
     case ROW_WAITS: ADD(note, note_cap, "Not started: %s.", r->why); break;
     case ROW_CANNOT: ADD(note, note_cap, "Not started: %s.", r->why); break;
     case ROW_PENDING: ADD(note, note_cap, "Starts at the first frame."); break;
-    case ROW_RUNNING: ADD(note, note_cap, "Running."); break;
+    case ROW_RUNNING: {
+        char claims[400];
+        modrt_claims_note(r->id, claims, sizeof claims);   /* (what it holds of camera and input.pad: claims.c) */
+        ADD(note, note_cap, "Running.%s%s", claims[0] ? " " : "", claims);
+        break;
+    }
     case ROW_FAILED: ADD(note, note_cap, "Did not start: %s.", r->why); break;
     case ROW_STOPPED: ADD(note, note_cap, "Stopped for this session: %s.", r->why); break;
     default: break;

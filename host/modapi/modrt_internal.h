@@ -73,12 +73,17 @@ typedef struct {
 } ModRtHeap;
 
 typedef struct {
-    int event;            /* lsapi_event_id, or MODRT_CALLBACK: a callback argument the host keeps (a timer's) */
+    int event;            /* lsapi_event_id, -1 for a filter's, or MODRT_CALLBACK: a callback argument the host keeps (a
+                             timer's) */
     uint32_t id;          /* the subscription's number, for off(); a callback's lsapi_callback */
     JSValue fn;           /* JS_UNDEFINED once off: the slot is free for the next on() */
     uint64_t round;       /* the round of lsapi_host_fire it was made in (it waits for the next) */
+    int filter;           /* lsapi_filter_id of a filter's subscription (input.pad.intercept), or -1 */
+    int exclusive;        /* a filter's that took its claim (lsapi_filters[filter].claim): given back with off() */
+    int has_handle;       /* an event of one handle (an Action's pressed): only that handle's fire reaches it */
+    lsapi_handle handle;
 } ModRtSub;
-#define MODRT_CALLBACK (-1)
+#define MODRT_CALLBACK (-2)   /* (not -1: a filter's subscription has event -1) */
 
 /* A Promise of an asynchronous call (lsapi_host_promise), until the host settles it (lsapi_host_settle) */
 typedef struct {
@@ -174,6 +179,7 @@ struct ModRt {
     ModRtStats stats;
     char last_error[200];
     int64_t frame_max_ns;
+    int filter_cancel;    /* (lsapi_host_filter) the running filter's draft.cancel() was called */
 };
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
@@ -375,6 +381,75 @@ int modrt_dev_request(const char *id);
 int modrt_rows_restart(const char *id);
 /* The writes a mod queued that are not made yet, dropped as at its stop (a dev.reloading listener's: writes.c) */
 void modrt_writes_drop(const char *id);
+
+/* ---- claims (claims.c): what one mod at a time may own (spec 9.8), at run time ---- */
+
+#define MODRT_CLAIM_MAX 128   /* a claim's name, with its NUL (a manifest's claims are up to 128 bytes) */
+/* Takes the claim for m: 1, or 0 with holder set to the id of the mod that holds it or declares it in its manifest's
+   claims (another running one), or why there is no room. Taking one m holds already counts it again */
+int modrt_claim_take(ModRt *m, const char *claim, char *holder, size_t holder_cap);
+/* Gives one take of the claim back (the claim is free after the last). Nothing when m does not hold it */
+void modrt_claim_release(ModRt *m, const char *claim);
+/* The id of the mod that holds the claim, or NULL */
+const char *modrt_claim_holder(const char *claim);
+/* Every claim m holds given back (its stop: runtime.c modrt_destroy) */
+void modrt_claims_gone(ModRt *m);
+/* The Mods tab's words for a mod's claims: what it holds, and the last it was refused and who held it ("" for none). Any
+   thread */
+void modrt_claims_note(const char *id, char *out, size_t cap);
+/* (loader.c) The id of a running or starting mod other than except_id whose manifest declares the claim, or NULL */
+const char *modrt_claim_declarer(const char *claim, const char *except_id);
+
+/* ---- input and camera (input.c, camera.c): longshot/input, longshot/camera and game.pause (docs/input.md, camera.md) ----
+
+   The API's halves; the game's halves below are services_input.c's over host/game/pad.h and camera.h (in the game-free
+   tests, tests/modrt_test.c's scripted game). Called on the game's main thread at the acquire phase. With no mod that uses
+   them, nothing here runs and the game's hooks cost one relaxed load each. */
+
+/* After update (loader.c on_update): the actions' events, the pointer capture's movement, then the pad's filters, and what
+   the game reads until the next frame handed to it */
+void modrt_input_frame(void);
+/* A mod's handles and claims of input, camera and pause given back (runtime.c modrt_destroy) */
+void modrt_input_gone(ModRt *m);
+void modrt_camera_gone(ModRt *m);
+/* (loader.c) The keybind setting of a mod's manifest: 1 with its key (the setting's value: the default until a settings
+   service keeps the player's) and its controller buttons ("pad", "" none); 0 when the manifest has no such setting; -1 when
+   it has one of another type */
+int modrt_keybind_setting(const char *id, const char *setting, char *key, size_t key_cap, char *pad, size_t pad_cap);
+/* (ui.c) 1 while one of the mod's windows is mounted and open */
+int modui_window_open(ModRt *m);
+/* (bindings.c) How many live subscriptions a filter has, all mods together */
+int modrt_filter_subscribed(int filter);
+
+/* (services_input.c) The features of longshot/input, longshot/camera and game.pause in this game build */
+bool modrt_input_game_has(lsapi_feature f);
+/* The game's halves. The pad: buttons are bits by lsapi_pad_button (a = 0 ... dpadDown = 15), sticks -1 to 1 */
+typedef struct {
+    int connected;
+    uint32_t buttons;
+    float stick[4];       /* left x, left y, right x, right y */
+} ModRtPad;
+/* Starts (1) or stops (0) recording what the player holds each time the game reads the controller */
+void modrt_game_pad_watch(int on);
+/* The player's controller as the game last read it (before any mod): 1, or 0 when it has not been read since watching */
+int modrt_game_pad_read(ModRtPad *out);
+/* What the game reads until the next call: replace (the filters' draft, a cancelled one all zero) when replace, and the
+   buttons in consume kept from it either way; replace 0 and consume 0 restore the game's own read */
+void modrt_game_pad_publish(int replace, const ModRtPad *pad, uint32_t consume);
+/* A button held for the game until until_ns (hos_now_ns): added to what it reads */
+void modrt_game_pad_press(int button, int64_t until_ns);
+/* Whether a key, by the name a Keybind gives ("F6", "A", "Num1", "Space"), is down for the game's window now (never while
+   the Insert menu has the keyboard): 1 down, 0 up, -1 a name the host does not know */
+int modrt_game_key_down(const char *name);
+/* A rumble on the player's controller: strength 0..1 (before their Vibration setting), for ms */
+void modrt_game_rumble(double strength, int ms);
+/* The mouse's movement since the last call (taken from the game's mouse look): 1 when the mouse is captured */
+int modrt_game_pointer_take(double *dx, double *dy);
+/* The camera: 1 with the gameplay view's eye, target and vertical field of view (degrees; *has_fov 0 when unknown) as it
+   was last built, 0 when there is none now (the title screen, loading). Starts watching it */
+int modrt_game_camera_read(double eye[3], double target[3], double *fov, int *has_fov);
+/* The view the game builds from now on: on, with eye, target and fov (degrees; 0: the game's); off restores the game's */
+void modrt_game_camera_override(int on, const double eye[3], const double target[3], double fov);
 
 /* ---- the loader (loader.c) ---- */
 

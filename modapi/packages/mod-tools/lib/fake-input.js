@@ -1,0 +1,322 @@
+// The fake game's controller, camera, pause and claims: what host/modapi/input.c, camera.c and claims.c do in the game,
+// against state a test scripts. FakeGame makes one of each (game.input, game.camera) and lib/services.js calls them.
+//
+// What a test does with them (docs/modding/input.md and camera.md show it in full):
+//
+//   game.input.setPad({ buttons: { a: true }, left: { x: 1, y: 0 } });   // what the player holds from now on
+//   game.input.holdKey("F6"); game.input.releaseKey("F6");                 // a key, for the mod's actions only
+//   game.input.movePointer(12, -3);                                         // the mouse, for a pointer capture
+//   await game.frames(1);
+//   game.input.gameReads    // what the game reads this frame: after the filters, consumed buttons and presses
+//   game.input.presses      // every input.press: { frame, button, seconds }
+//   game.input.rumbles      // every rumble played: { frame, strength, seconds }
+//   game.camera.set({ position, target, fov }); game.camera.set(null);      // the game's camera, or none (a load)
+//   game.camera.view        // the view the game would draw: the override's while one is on
+//   game.claims             // { camera: "other/mod" }: what another mod holds (options.claims), and what this one took
+//
+// Nothing here comes from the game: the fake game has no game behind it.
+
+import { ApiError } from "./services.js";
+
+const BUTTONS = ["a", "b", "x", "y", "l", "r", "zl", "zr", "plus", "minus", "ls", "rs", "dpadLeft", "dpadUp",
+  "dpadRight", "dpadDown"];
+const PRESSES_A_FRAME = 64;
+const RUMBLES_A_SECOND = 10;
+
+const what = (name) => (name.includes(".") ? name : `longshot/input ${name}`);
+
+function zeroPad() {
+  return { buttons: Object.fromEntries(BUTTONS.map((b) => [b, false])), left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
+}
+
+function copyPad(p) {
+  return { buttons: { ...p.buttons }, left: { ...p.left }, right: { ...p.right } };
+}
+
+export class FakeInput {
+  constructor(game) {
+    this._game = game;
+    this._pad = zeroPad();
+    this._connected = true;
+    this._keys = new Set();
+    this._pointer = { dx: 0, dy: 0 };
+    this._actions = new Map();   // id -> { key, chord: [button], consume, held, live }
+    this._captures = new Map();  // id -> { live }
+    this._nextId = 1;
+    this._pressUntil = new Map();   // button -> fake time it is held until
+    this._counts = { frame: -1, presses: 0, second: -1, rumbles: 0 };
+    /** What the game reads this frame (after the mod's filters, consumed buttons and presses). */
+    this.gameReads = { connected: true, ...zeroPad() };
+    /** Every input.press the mod made: { frame, button, seconds }. */
+    this.presses = [];
+    /** Every rumble played: { frame, strength, seconds } (one past ten in a second is dropped, as in the game). */
+    this.rumbles = [];
+  }
+
+  // ---- what a test scripts ----
+
+  /** What the player holds from now on: buttons by PadButton's names, sticks from -1 to 1. Left out: as it was. */
+  setPad({ buttons, left, right, connected } = {}) {
+    if (buttons)
+      for (const [k, v] of Object.entries(buttons)) {
+        if (!BUTTONS.includes(k))
+          throw new Error(`setPad: "${k}" is not a PadButton (${BUTTONS.join(", ")})`);
+        this._pad.buttons[k] = !!v;
+      }
+    if (left)
+      this._pad.left = { x: left.x ?? this._pad.left.x, y: left.y ?? this._pad.left.y };
+    if (right)
+      this._pad.right = { x: right.x ?? this._pad.right.x, y: right.y ?? this._pad.right.y };
+    if (connected !== undefined)
+      this._connected = !!connected;
+    return this._game;
+  }
+
+  /** A key down (by the names a Keybind gives: "F6", "A", "Num1", "Space"): only the mod's actions see it. */
+  holdKey(name) {
+    this._keys.add(name);
+    return this._game;
+  }
+
+  releaseKey(name) {
+    this._keys.delete(name);
+    return this._game;
+  }
+
+  /** The mouse moves, before the next frame. */
+  movePointer(dx, dy) {
+    this._pointer.dx += dx;
+    this._pointer.dy += dy;
+    return this._game;
+  }
+
+  // ---- the services (lib/services.js) ----
+
+  _padState() {
+    return { frame: this._game.frame, connected: this._connected, ...copyPad(this._connected ? this._pad : zeroPad()) };
+  }
+
+  _action(setting, options) {
+    const row = this._game._settingRows.get(setting);
+    if (!row)
+      throw new ApiError("UnknownNameError", `${what("action()")}: no setting "${setting}" in mod.json's "settings"`,
+        { list: "settings", value: setting });
+    if (row.type !== "keybind")
+      throw new ApiError("ArgumentError", `${what("action()")}: the setting "${setting}" is not a keybind (its "type" is `
+        + "not \"keybind\")");
+    const chord = [];
+    if (typeof row.pad === "string" && row.pad) {
+      const parts = row.pad.split("+");
+      if (parts.some((p) => !BUTTONS.includes(p)))
+        throw new ApiError("ArgumentError", `${what("action()")}: the setting "${setting}"'s "pad" is "${row.pad}": `
+          + "PadButton names joined with +, such as \"l+r\"");
+      chord.push(...parts);
+    }
+    const consume = options.consume === true;
+    if (consume && !this._game.granted.has("input.write"))
+      throw new ApiError("PermissionError", `${what("action()")}: consume needs the permission "input.write": the mod's `
+        + "mod.json must ask for it in \"permissions\", and the player must grant it", { permission: "input.write" });
+    const id = this._nextId++;
+    const key = typeof this._game._settings.get(setting) === "string" ? this._game._settings.get(setting) : "";
+    this._actions.set(id, { setting, key, chord, consume, held: false, live: true });
+    return id;
+  }
+
+  _actionHeld(id) {
+    const a = this._actions.get(id);
+    if (!a || !a.live)
+      throw new ApiError("StaleHandleError", "Action.held(): the action was released");
+    return a.held;
+  }
+
+  _actionRelease(id) {
+    const a = this._actions.get(id);
+    if (a)
+      a.live = false;
+  }
+
+  _press(button, options) {
+    const seconds = options.seconds ?? 0.1;
+    if (!(seconds >= 0.01 && seconds <= 60))
+      throw new ApiError("ArgumentError", `${what("press()")}: seconds is from 0.01 to 60, given ${seconds}`);
+    if (this._counts.frame !== this._game.frame)
+      this._counts.frame = this._game.frame, this._counts.presses = 0;
+    if (++this._counts.presses > PRESSES_A_FRAME)
+      throw new ApiError("LimitError", `${what("press()")}: a mod may press ${PRESSES_A_FRAME} times a frame`);
+    const until = this._game.time + seconds;
+    this._pressUntil.set(button, Math.max(this._pressUntil.get(button) ?? 0, until));
+    this.presses.push({ frame: this._game.frame, button, seconds });
+  }
+
+  _rumble(options) {
+    const strength = options.strength ?? 0.5, seconds = options.seconds ?? 0.2;
+    if (!(strength >= 0 && strength <= 1))
+      throw new ApiError("ArgumentError", `${what("rumble()")}: strength is from 0 to 1, given ${strength}`);
+    if (!(seconds >= 0.01 && seconds <= 2))
+      throw new ApiError("ArgumentError", `${what("rumble()")}: seconds is from 0.01 to 2, given ${seconds}`);
+    const second = Math.floor(this._game.time);
+    if (this._counts.second !== second)
+      this._counts.second = second, this._counts.rumbles = 0;
+    if (++this._counts.rumbles > RUMBLES_A_SECOND)
+      return;   // (dropped, not refused)
+    this.rumbles.push({ frame: this._game.frame, strength, seconds });
+  }
+
+  _capture() {
+    if ([...this._captures.values()].some((c) => c.live))
+      throw new ApiError("ContextError", "longshot/input pointer.capture(): the mod has a pointer capture already: "
+        + "release it first");
+    const id = this._nextId++;
+    this._captures.set(id, { live: true });
+    return id;
+  }
+
+  _captureRelease(id) {
+    const c = this._captures.get(id);
+    if (c)
+      c.live = false;
+  }
+
+  // ---- the frame: after update, as host/modapi/input.c modrt_input_frame ----
+
+  _frame() {
+    const g = this._game;
+    const pad = this._padState();
+    // the actions: held by key or by chord; pressed and released fire on the change
+    for (const [id, a] of this._actions) {
+      if (!a.live || g.stopped)
+        continue;
+      const held = (a.key !== "" && this._keys.has(a.key)) || (a.chord.length > 0 && a.chord.every((b) => pad.buttons[b]));
+      if (held === a.held)
+        continue;
+      a.held = held;
+      g._fireHandle(held ? "action.pressed" : "action.released", id, { frame: g.frame });
+    }
+    // the pointer, for a mod with an open window or the camera
+    for (const [id, c] of this._captures) {
+      if (!c.live || g.stopped)
+        continue;
+      if (!g.ui.hasOpenWindow?.() && g.claims.camera !== g.manifest.id)
+        continue;
+      const { dx, dy } = this._pointer;
+      this._pointer = { dx: 0, dy: 0 };
+      if (dx || dy)
+        g._fireHandle("pointerCapture.moved", id, { frame: g.frame, dx, dy });
+      break;
+    }
+    // the filters, then the consumed buttons and the presses: what the game reads
+    let reads = { connected: pad.connected, ...copyPad(pad) };
+    if (g._hasFilters("input.pad.intercept") && !g.stopped) {
+      const out = g._runFilter("input.pad.intercept", pad);
+      reads = out ? { connected: pad.connected, buttons: out.buttons, left: out.left, right: out.right }
+        : { connected: pad.connected, ...zeroPad() };
+      for (const s of ["left", "right"])
+        for (const k of ["x", "y"])
+          reads[s][k] = Math.max(-1, Math.min(1, reads[s][k]));
+    }
+    for (const a of this._actions.values())
+      if (a.live && a.consume && a.held)
+        for (const b of a.chord)
+          reads.buttons[b] = false;
+    for (const [b, until] of this._pressUntil)
+      if (g.time < until)
+        reads.buttons[b] = true;
+    this.gameReads = reads;
+  }
+
+  _gone() {
+    for (const a of this._actions.values())
+      a.live = false;
+    for (const c of this._captures.values())
+      c.live = false;
+  }
+}
+
+export class FakeCamera {
+  constructor(game) {
+    this._game = game;
+    this._view = { position: { x: 0, y: 1.6, z: 3 }, target: { x: 0, y: 1, z: 0 }, fov: 50 };
+    this._live = true;
+    this._override = null;   // { id, position, target, fov } while one is on
+    this._nextId = 1;
+  }
+
+  /** The game's camera from now on ({ position, target, fov }, each optional), or null: none (the title screen, a load). */
+  set(view) {
+    if (view === null) {
+      this._live = false;
+      return this._game;
+    }
+    this._live = true;
+    this._view = { position: { ...(view.position ?? this._view.position) }, target: { ...(view.target ?? this._view.target) },
+      fov: view.fov ?? this._view.fov };
+    return this._game;
+  }
+
+  /** The view the game would draw: the override's while one is on, else the game's (null when there is none). */
+  get view() {
+    if (!this._live)
+      return null;
+    const o = this._override;
+    return o ? { position: { ...o.position }, target: { ...o.target }, fov: o.fov ?? this._view.fov, overridden: true }
+      : { ...structuredClone(this._view), overridden: false };
+  }
+
+  _state() {
+    const v = this.view;
+    return v ? { frame: this._game.frame, position: v.position, target: v.target, fov: v.fov, overridden: v.overridden }
+      : null;
+  }
+
+  _overrideStart(rig) {
+    const where = "longshot/camera override()";
+    if (rig.fov !== undefined && !(rig.fov >= 5 && rig.fov <= 140))
+      throw new ApiError("ArgumentError", `${where}: the rig's fov is from 5 to 140 degrees, given ${rig.fov}`);
+    if (this._override)
+      throw new ApiError("ContextError", `${where}: the mod overrides the camera already: release that override first`);
+    if (!this._live)
+      throw new ApiError("ContextError", `${where}: there is no gameplay camera now (the title screen, a map loading): `
+        + "override it in play");
+    this._game._claim("camera", where);
+    const id = this._nextId++;
+    this._override = { id, position: { ...this._view.position }, target: { ...this._view.target }, fov: rig.fov ?? null };
+    return id;
+  }
+
+  _live_(id, method) {
+    if (!this._override || this._override.id !== id)
+      throw new ApiError("StaleHandleError", `CameraOverride.${method}(): the override was released`);
+    return this._override;
+  }
+
+  _setPosition(id, p) {
+    this._live_(id, "setPosition").position = { x: p.x, y: p.y, z: p.z };
+  }
+
+  _setTarget(id, t) {
+    const o = this._live_(id, "setTarget");
+    const d = Math.hypot(t.x - o.position.x, t.y - o.position.y, t.z - o.position.z);
+    if (!(d >= 0.01))
+      throw new ApiError("ArgumentError", `CameraOverride.setTarget(): the target is ${d} m from the eye: at least 0.01 m`);
+    o.target = { x: t.x, y: t.y, z: t.z };
+  }
+
+  _setFov(id, fov) {
+    const o = this._live_(id, "setFov");
+    if (!(fov >= 5 && fov <= 140))
+      throw new ApiError("ArgumentError", `CameraOverride.setFov(): fov is from 5 to 140 degrees, given ${fov}`);
+    o.fov = fov;
+  }
+
+  _release(id) {
+    if (this._override && this._override.id === id) {
+      this._override = null;
+      this._game._unclaim("camera");
+    }
+  }
+
+  _gone() {
+    if (this._override)
+      this._release(this._override.id);
+  }
+}

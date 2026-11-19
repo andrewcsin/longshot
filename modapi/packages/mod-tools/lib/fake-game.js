@@ -25,6 +25,7 @@ import { FakeUi } from "./fake-ui.js";
 import { ApiError, WRITES, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage } from "./storage.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
+import { FakeCamera, FakeInput } from "./fake-input.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -34,7 +35,12 @@ const PRELUDE = fs.readFileSync(path.join(HERE, "prelude.js"), "utf8").trim();
 // longshot/ui's reconciler: the game's own source (modapi/ui/runtime.js), copied here by modapi/generate.py
 const UI_RUNTIME = path.join(HERE, "ui-runtime.js");
 
-const FUNCTIONS = new Map(schema.namespaces.flatMap((n) => n.functions.map((f) => [f.path, f])));
+const FUNCTIONS = new Map([...schema.namespaces.flatMap((n) => n.functions.map((f) => [f.path, f])),
+  ...schema.handles.flatMap((h) => h.functions.map((f) => [f.path, f]))]);
+// A handle's events ("action.pressed"), and the handles by the lowerCamel name their paths start with
+const HANDLE_EVENTS = new Map(schema.handles.flatMap((h) => h.events.map((e) => [e.path, e])));
+const HANDLES = new Map(schema.handles.map((h) => [h.name[0].toLowerCase() + h.name.slice(1), h]));
+const FILTERS = new Map(schema.namespaces.flatMap((n) => n.filters.map((x) => [x.path, x])));
 const EVENTS = new Map(schema.namespaces.flatMap((n) => n.events.map((e) => [e.path, e])));
 const CONSTANTS = new Map(schema.namespaces.flatMap((n) => n.constants.filter((c) => c.value === null)
   .map((c) => [c.path, c])));
@@ -84,6 +90,8 @@ const KEEP_KEY_BYTES = 256;
 /** A member as the messages name it: "longshot/game flags.get()" (the C bindings' words). */
 function memberName(path, suffix) {
   const dot = path.lastIndexOf(".");
+  if (HANDLES.has(path.slice(0, dot)))   // (a handle's method: "CameraOverride.setPosition()")
+    return `${HANDLES.get(path.slice(0, dot)).name}.${path.slice(dot + 1)}${suffix}`;
   const ns = schema.namespaces.find((n) => n.name === (dot < 0 ? "longshot" : path.slice(0, dot)));
   return `${ns.module} ${ns.parent ? ns.member + "." : ""}${path.slice(dot + 1)}${suffix}`;
 }
@@ -180,6 +188,9 @@ export class FakeGame {
    * @param {number} [options.dt]        seconds per game frame (default 1/60)
    * @param {boolean} [options.echo]     also print the mod's log lines
    * @param {object} [options.storage]  the mod's stored data as an earlier game left it (storageSnapshot()): a restart
+   * @param {object} [options.claims]   claims another mod holds, as { camera: "other/mod" } (spec 9.8)
+   * @param {boolean} [options.pausable] the game can be paused by a mod (game.pause); false as in the game today
+   * @param {boolean} [options.hudHidable] the game's HUD can be hidden by a mod (longshot/ui hideGameHud); false as today
    * @param {boolean} [options.dev]      dev mode (HOS_MODS_DEV=1): what dev.enabled() says (default false)
    */
   constructor(options = {}) {
@@ -197,7 +208,19 @@ export class FakeGame {
     this.strict = options.strict ?? true;
     this.dt = options.dt ?? 1 / 60;
     this.echo = options.echo ?? false;
-    this.removed = new Set();
+    // (game.pause has no safe point in the game yet: absent here too unless a test says the game can, docs/camera.md)
+    this.removed = new Set(options.pausable ? [] : ["game.pause"]);
+    this._hudHidable = options.hudHidable ?? false;
+    /** Claims and their holders: another mod's (options.claims), and this mod's while it holds one. */
+    this.claims = { ...(options.claims ?? {}) };
+    /** Whether the mod holds the game still (game.pause), and the game's HUD hidden (longshot/ui hideGameHud). */
+    this.paused = false;
+    this.hudHidden = false;
+    this._pauses = new Set();
+    this._hudHides = 0;
+    /** The controller and the camera (lib/fake-input.js): what the player holds, what the game reads, the view. */
+    this.input = new FakeInput(this);
+    this.camera = new FakeCamera(this);
 
     /** Game frames so far. */
     this.frame = 0;
@@ -278,6 +301,29 @@ export class FakeGame {
         this._permChanges.push({ permission: p, granted: true });
       this.granted.add(p);
     }
+    return this;
+  }
+
+  /**
+   * What the game cannot do for a mod yet, done here as a later game would (docs/camera.md): game.pause (its feature is
+   * absent until then, as in the game) and longshot/ui's hideGameHud. Call before the first frames().
+   */
+  allowPause() {
+    this.removed.delete("game.pause");
+    return this;
+  }
+
+  allowHideHud() {
+    this._hudHidable = true;
+    return this;
+  }
+
+  /** Another mod holds a claim (spec 9.8): this mod's call that needs it is refused with ClaimError naming it. */
+  claimHeldBy(claim, modId) {
+    if (modId === null)
+      delete this.claims[claim];
+    else
+      this.claims[claim] = modId;
     return this;
   }
 
@@ -737,6 +783,9 @@ export class FakeGame {
         this._fireTimers();
       this._settingChanges.clear();   // (no listener this frame: the changes are not kept for a later one, as in the game)
       this._permChanges = [];
+      // (the actions', the pointer's events and the pad's filters: after update and the items' events, host/modapi/input.c)
+      if (!this.stopped)
+        this.input._frame();
       // (the reconciler's batch: once, at the end of the update round, when it asked for one)
       if (this._uiFlush && !this.stopped) {
         this._uiFlush = false;
@@ -752,6 +801,14 @@ export class FakeGame {
 
   /** Stops the mod: every subscription it made ends (spec 7.6), its timers and callbacks too. */
   stop() {
+    this.input._gone();
+    this.camera._gone();
+    for (const [claim, holder] of Object.entries(this.claims))
+      if (holder === this.manifest.id)
+        delete this.claims[claim];
+    this._pauses.clear();
+    this.paused = false;
+    this.hudHidden = false;
     if (this._realm)
       this._realm.dispose();
     this._subscribers.clear();
@@ -979,6 +1036,37 @@ export class FakeGame {
         this._enter(memberName(a, ".on()"), e.permission, e.feature, ["mod"]);
         return "null";
       }
+      if (op === "hudHidable")
+        return JSON.stringify({ value: this._hudHidable });
+      if (op === "hideHud") {
+        this._enter("longshot/ui hideGameHud()", "camera.write", null, ["mod"]);
+        this._hudHides++;
+        this.hudHidden = true;
+        return "null";
+      }
+      if (op === "showHud") {
+        this._hudHides = Math.max(0, this._hudHides - 1);
+        this.hudHidden = this._hudHides > 0;
+        return "null";
+      }
+      if (op === "enterHandleEvent") {
+        if (this.stopped)
+          throw new ApiError("ContextError", `${memberName(a, ".on()")}: the mod is stopped`);
+        return "null";
+      }
+      if (op === "enterFilter") {
+        const x = FILTERS.get(a);
+        this._enter(memberName(a, "()"), x.permission, x.feature, ["mod"]);
+        return "null";
+      }
+      if (op === "claim") {
+        this._claim(a, b);
+        return "null";
+      }
+      if (op === "unclaim") {
+        this._unclaim(a);
+        return "null";
+      }
       if (op === "subscribe") {
         const live = [...this._subscribers.values()].reduce((sum, n) => sum + n, 0);
         if (live >= SUBSCRIPTIONS)
@@ -1028,6 +1116,69 @@ export class FakeGame {
       // (the fake's own checks of what it returns: in the game this is HostError, a Longshot bug)
       return JSON.stringify({ error: { name: "HostError", message: `fake game: ${err.stack}` } });
     }
+  }
+
+  // ---- claims, pause, and what lib/fake-input.js asks of the realm ----
+
+  // A claim taken for this mod (another's: ClaimError naming it); taken twice by this mod, counted
+  _claim(claim, where) {
+    const holder = this.claims[claim];
+    if (holder && holder !== this.manifest.id)
+      throw new ApiError("ClaimError", `${where}: the claim "${claim}" is ${holder}'s`, { claim, holder });
+    this._claimCounts = this._claimCounts ?? new Map();
+    this._claimCounts.set(claim, (this._claimCounts.get(claim) ?? 0) + 1);
+    this.claims[claim] = this.manifest.id;
+  }
+
+  _unclaim(claim) {
+    const n = (this._claimCounts?.get(claim) ?? 0) - 1;
+    this._claimCounts?.set(claim, Math.max(0, n));
+    if (n <= 0 && this.claims[claim] === this.manifest.id)
+      delete this.claims[claim];
+  }
+
+  _pause() {
+    const id = (this._nextPause = (this._nextPause ?? 0) + 1);
+    this._pauses.add(id);
+    this.paused = true;
+    return id;
+  }
+
+  _unpause(id) {
+    this._pauses.delete(id);
+    this.paused = this._pauses.size > 0;
+  }
+
+  // A handle's event to its listeners in the realm (host/modapi/bindings.c lsapi_host_fire_handle)
+  _fireHandle(path, id, payload) {
+    const e = HANDLE_EVENTS.get(path);
+    const err = checkValue(schema, { kind: "record", name: e.payload }, payload, `${path}'s payload`);
+    if (err)
+      throw new Error(`fake game: ${err}`);
+    this._realmCall(`${path}#${id}`, payload, `${HANDLES.get(path.split(".")[0]).name}.${e.name} listener`);
+  }
+
+  _hasFilters(path) {
+    return (this._subscribers.get(path) ?? 0) > 0 && this.granted.has(FILTERS.get(path).permission)
+      && this.hasFeature(path);
+  }
+
+  // A filter's chain on a draft: what the last filter left, or null when one cancelled
+  _runFilter(path, draft) {
+    const x = FILTERS.get(path);
+    let out;
+    try {
+      out = JSON.parse(new vm.Script(
+        `globalThis[${JSON.stringify(this._dispatchName)}](${JSON.stringify("filter:" + path)}, ${JSON.stringify(
+          JSON.stringify({ draft, readonly: x.readonly, record: x.draft }))})`,
+      ).runInContext(this._context, { timeout: RUN_LIMIT_MS }));
+    } catch (err) {
+      out = { faults: [{ name: "Timeout", message: `${path}'s filters ran over ${RUN_LIMIT_MS} ms (${err.message})`,
+        stack: "" }], draft, cancelled: false };
+    }
+    for (const fault of out.faults)
+      this._fault(`${memberName(path, "")} filter`, fault);
+    return out.cancelled ? null : out.draft;
   }
 
   _enter(what, permission, feature, contexts) {

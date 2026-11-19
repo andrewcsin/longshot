@@ -87,6 +87,8 @@ export function checkValue(schema, type, value, where) {
     }
     case "unit":
       return checkValue(schema, type.of, value, where);
+    case "handle":   // (a handle crosses the fake game's bridge as its id: the prelude makes its object)
+      return Number.isSafeInteger(value) && value > 0 ? null : where + " must be a " + type.name + " handle's id";
     case "feature":
       // (any text: a name this API version does not have is no feature here, and has() says false, as the game's
       // lsapi_arg_feature does; the types keep the closed list)

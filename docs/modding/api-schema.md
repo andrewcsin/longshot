@@ -14,6 +14,9 @@ fake game with `longshot-mod test`.
 > `longshot/storage` is the host's own (`host/modapi/storage.c`): three namespaces binding one interface, `Store`.
 > Writes (M7 piece 1: `game.flags.set` and `player.set`, behind `state.write`) are `host/modapi/writes.c`'s, checked at
 > the call and made after `update`, with their rules in the schema ([below](#the-write-rules); [writes.md](writes.md)).
+> `longshot/input` and `longshot/camera` (M7 piece 6, with the claims of piece 8) are `host/modapi/input.c`, `camera.c`
+> and `claims.c`, over the game's halves in `services_input.c` (host/game/pad.h, camera.h); they brought the schema's
+> [handles](#handles) and [filters](#filters).
 
 ## Layout
 
@@ -27,6 +30,7 @@ modapi/                                  the modding API, apart from the game's 
     lib/schema.json                      the fake game's copy of the schema (generated)
     lib/fake-game.js, prelude.js, services.js, values.js, storage.js, test-runner.js, env-types.js
     lib/fake-ui.js                       the fake game's UI host: a mod's batches applied, read and pressed by tests
+    lib/fake-input.js                    the fake game's controller and camera (game.input, game.camera)
     lib/ui-runtime.js                    longshot/ui's reconciler, for the fake game (generated from modapi/ui/runtime.js)
     lib/compile.js, ts-hooks.js          TypeScript: the compiler (the mod's typescript, else Node's type stripping)
     lib/build.js, check.js, pack.js      longshot-mod build, check and pack
@@ -45,6 +49,10 @@ host/modapi/storage.c, storage.h        longshot/storage (the Store's services):
 host/modapi/writes.c                     the writes' lsapi_impl_*: the deny list, kinds and ranges, the queue made after
                                          update (modrt_writes_apply), the trace
 host/modapi/items.c                      items: their events, the mods' grants and their queue (docs/items.md)
+host/modapi/input.c, camera.c            longshot/input and longshot/camera, game.pause: actions, filters, presses, rumble,
+                                         the pointer, the camera override (docs/input.md, docs/camera.md)
+host/modapi/claims.c                     claims at run time (spec 9.8): camera, input.pad; the Mods tab's note
+host/modapi/services_input.c             their game halves, over host/game/pad.h and camera.h
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 host/modapi/ui_module.c, ui_js.h         the modules the host ships as JavaScript, made at the first import (ui_js.h generated)
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
@@ -343,6 +351,80 @@ What each output makes of it:
 
 The interface's name is a type name (UpperCamelCase, not taken); an interface no namespace implements is refused.
 
+### Handles
+
+A `[[handle]]` in types.toml is an object a call gives the mod, which the mod ends: an `Action`, a `CameraOverride`.
+It has methods (`[[handle.function]]`, a function as a namespace's, mod context only, not cached) and may have events
+(`[[handle.event]]`, an event as a namespace's, whose listeners hear only that one handle). `release` names the method
+that ends it: it takes nothing, returns nothing, needs no permission, and is also the object's `[Symbol.dispose]`, so
+`using view = camera.override()` releases at the block's end.
+
+```toml
+[[handle]]
+name = "CameraOverride"
+since = "0.1"
+release = "release"
+doc = "..."
+
+[[handle.function]]
+name = "setPosition"
+permission = "camera.write"
+contexts = ["mod"]
+params = [{ name = "position", type = "Vec3", doc = "..." }]
+...
+```
+
+A function returns one by naming its type (`returns = { type = "CameraOverride" }`). What each output makes of it:
+
+- **C**: the service writes an `lsapi_handle` (an id and a generation it chose; `id` 0 is refused as a host bug), and a
+  method's service gets it first: `lsapi_impl_camera_override_set_position(ctx, lsapi_handle self, ...)`. Methods are rows
+  of `lsapi_functions` with `ns` -1 and `handle` their type (`lsapi_handle_types`, with each type's release); their thunk
+  takes the handle as its first argument (the adapter puts it there) and counts the script's arguments after it. A
+  handle's events are rows of `lsapi_events` with `handle` set, fired with `lsapi_fire_<handle>_<event>(h, &payload)`
+  (`lsapi_host_fire_handle`). A method whose handle is no longer live answers `StaleHandleError` (the service's check:
+  the generator adds it to every method but `release`); `release` of a released handle does nothing.
+- **The adapter** (`bindings.c` `handle_object`): a frozen object of the handle class (so it crosses back as
+  `LSAPI_V_HANDLE`), each method a function bound to the handle, each event an object with `on`.
+- **TypeScript**: `export interface CameraOverride extends Handle` in `"longshot"`, its methods and events as members.
+- **The fake game**: a handle crosses the bridge as its id; `lib/prelude.js` `makeHandle` makes the object, and each
+  method's fake in `services.js` (by its path, `cameraOverride.setPosition`) gets the id first.
+
+Handles have no features of their own: a handle exists only where the function that made it does. The service gives a
+handle back when the mod stops (`runtime.c` `modrt_destroy` calls `modrt_input_gone`, `modrt_camera_gone`,
+`modrt_claims_gone`).
+
+### Filters
+
+A `[[filter]]` in a namespace's file is spec 8.2's filter shape: `name(filter, options?)` subscribes a function that is
+handed a **draft** of a record at a phase and may change it; filters chain in the mods' load order. `readonly` lists the
+draft's fixed fields, and `claim` the exclusive claim `options.exclusive` takes (then that filter runs last, after every
+other). Its options are the record `FilterOptions`, whose one field is `exclusive`.
+
+```toml
+[[filter]]                         # in input.pad.toml
+name = "intercept"
+since = "0.1"
+permission = "input.write"         # a filter changes the game: it needs a permission
+phase = "acquire"
+order = 0                          # among the phase's filters
+draft = "PadState"
+readonly = ["frame", "connected"]
+claim = "input.pad"
+doc = "..."
+```
+
+- **C**: `lsapi_filters` (path, phase, permission, feature, the draft's descriptor, the fixed fields' bits, the claim) and
+  a typed runner, `bool lsapi_filter_input_pad_intercept(lsapi_pad_state *draft)` (`lsapi_host_filter`): false when a filter
+  cancelled. The service calls it at the phase with the record it made, and uses what comes back.
+- **The adapter** (`bindings.c` `run_filter`): the draft is a plain object (nested records too), sealed, its fixed fields
+  not writable, with `cancel()`. After each filter it is read back field by field (`draft_from_js`): a value of another type
+  (or not finite) skips that filter for the frame and counts as a fault, as a throw does.
+- **TypeScript**: `export function intercept(filter: (draft: Draft<PadState, "frame" | "connected">) => void, options?:
+  FilterOptions): Subscription`.
+- **The fake game**: `lib/prelude.js` `makeFilter` and `runFilters`, the same rules.
+
+A filter is a feature (`input.pad.intercept`), as a function is.
+
 ### Rules the generator enforces
 
 - Every name is ASCII lowerCamelCase (types UpperCamelCase) and none is a reserved word of JavaScript, Lua or C, so
@@ -357,7 +439,8 @@ The interface's name is a type name (UpperCamelCase, not taken); an interface no
   optionals as parameters, and `bytes` or a list of anything but `bool`, `int`, `number` and `string` as a result, are
   refused until the bindings grow them (the first user extends `generate.py`'s argument helpers).
 - A record parameter is an options record with fields (`options = true`: every field may be left out, none is null),
-  whose fields are scalars, enums or units (`player.set`'s `PlayerChanges`). The adapter hands a plain object's own
+  whose fields are scalars, enums or units (`player.set`'s `PlayerChanges`), or a plain record of scalars whose every
+  field must be given (`setPosition`'s `Vec3`: the thunk refuses one short of a field). The adapter hands a plain object's own
   fields over by name (`LSAPI_V_FIELDS`; a field holding `undefined` is left out, as TypeScript's optional fields are);
   the thunk's generated `lsapi_arg_rec_<record>` checks each (known, given once, of its type) into a C struct with a
   `has_<field>` beside each field, and the service gets a pointer to it. `lsapi_function.record_args` says which

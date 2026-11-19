@@ -392,6 +392,11 @@ export class FakeUi {
     this._mounts = this._mounts.filter((m) => m.node !== n.id);
   }
 
+  /** Whether one of the mod's windows is mounted and open (a pointer capture applies then: host/modapi/ui.c) */
+  hasOpenWindow() {
+    return this._mounts.some((m) => m.surface === "window" && !m.closed);
+  }
+
   _mountOf(n) {
     return this._mounts.find((m) => m.node === n.id) ?? null;
   }

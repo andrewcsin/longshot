@@ -1759,3 +1759,11 @@ int modui_js_define(ModRt *m, JSValueConst obj) {
 void modui_update_end(void) {}
 
 #endif
+
+/* A mod's open window (input.c: a pointer capture applies while it has one) */
+int modui_window_open(ModRt *m) {
+    const ModUi *u = m ? m->ui : NULL;
+    for (int i = 0; u && i < MOUNTS; i++)
+        if (u->mounts[i].node >= 0 && u->mounts[i].surface == SURF_WINDOW && !u->mounts[i].closed) return 1;
+    return 0;
+}

@@ -392,6 +392,9 @@ void modrt_destroy(ModRt *m) {
     if (!m) return;
     modui_mod_gone(m);   /* (its UI first: the function it registered for its events is the context's) */
     modrt_perms_gone(m);   /* (its prompts: a request's answer finds no mod) */
+    modrt_input_gone(m);   /* (its actions, filters' claims and pointer capture: input.c) */
+    modrt_camera_gone(m);  /* (its camera override and pause: the game's view back at once; camera.c) */
+    modrt_claims_gone(m);
     if (m->cx) {
         modrt_free_values(m);
         JS_FreeContext(m->cx);

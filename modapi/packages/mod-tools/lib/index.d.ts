@@ -5,7 +5,8 @@
 // It names the API's types by importing them from the module "longshot", which the mod's tsconfig.json brings in with
 // "types": ["@longshot/api"]. (No `/// <reference types>` here: npm links a file: dependency, and from this file's
 // real folder @longshot/api would not be found.)
-import type { Age, ErrorName, Feature, GameState, ItemReason, Permission, PlayerState, Value, Vec3, Version } from "longshot";
+import type { Age, ErrorName, Feature, GameState, ItemReason, PadButton, PadButtons, Permission, PlayerState, Stick, Value, Vec3,
+  Version } from "longshot";
 
 export interface LogLine {
   readonly level: "debug" | "info" | "warn" | "error";
@@ -136,8 +137,46 @@ export interface FakeGameOptions {
   echo?: boolean;
   /** The mod's stored data as an earlier game left it (`storageSnapshot()`): a restart. */
   storage?: StorageSnapshot;
+  /** Claims another mod holds, as `{ camera: "other/mod" }` (spec 9.8). */
+  claims?: { [claim: string]: string };
+  /** The game can be paused by a mod (game.pause); false, as in the game today. */
+  pausable?: boolean;
+  /** The game's HUD can be hidden by a mod (longshot/ui hideGameHud); false, as in the game today. */
+  hudHidable?: boolean;
   /** Dev mode (HOS_MODS_DEV=1): what `dev.enabled()` says. Default false. */
   dev?: boolean;
+}
+
+/** What the game reads from the controller in a frame (lib/fake-input.js). */
+export interface PadRead {
+  readonly connected: boolean;
+  readonly buttons: PadButtons;
+  readonly left: Stick;
+  readonly right: Stick;
+}
+
+/** The controller (longshot/input): what the player holds, and what the game reads after the mod. */
+export interface FakeInput {
+  /** What the player holds from now on; a field left out is kept. */
+  setPad(pad: { buttons?: Partial<Record<PadButton, boolean>>; left?: Partial<Stick>; right?: Partial<Stick>;
+    connected?: boolean }): FakeGame;
+  /** A key down or up, by a Keybind's names ("F6", "A", "Num1", "Space"): only the mod's actions see keys. */
+  holdKey(name: string): FakeGame;
+  releaseKey(name: string): FakeGame;
+  /** The mouse moves before the next frame (a pointer capture's `moved`). */
+  movePointer(dx: number, dy: number): FakeGame;
+  /** What the game reads this frame: after the filters, the consumed buttons and the presses. */
+  readonly gameReads: PadRead;
+  readonly presses: ReadonlyArray<{ readonly frame: number; readonly button: PadButton; readonly seconds: number }>;
+  readonly rumbles: ReadonlyArray<{ readonly frame: number; readonly strength: number; readonly seconds: number }>;
+}
+
+/** The camera (longshot/camera). */
+export interface FakeCamera {
+  /** The game's camera from now on, or null: none (the title screen, a load). */
+  set(view: null | { position?: Vec3; target?: Vec3; fov?: number }): FakeGame;
+  /** The view the game would draw: the override's while one is on; null with no camera. */
+  readonly view: null | { readonly position: Vec3; readonly target: Vec3; readonly fov: number; readonly overridden: boolean };
 }
 
 /** What the disk holds for the mod: its global and profile data, and each slot's committed data. */
@@ -165,6 +204,19 @@ export declare class FakeGame {
   readonly stopped: boolean;
   /** The mod's UI (longshot/ui): its tree, and the player's side. */
   readonly ui: FakeUi;
+  /** The controller and the camera. */
+  readonly input: FakeInput;
+  readonly camera: FakeCamera;
+  /** Claims and their holders: another mod's (claimHeldBy, options.claims), and this mod's while it holds one. */
+  readonly claims: { readonly [claim: string]: string };
+  /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */
+  readonly paused: boolean;
+  readonly hudHidden: boolean;
+  /** What the game cannot do for a mod yet, done as a later game would: game.pause and hideGameHud. */
+  allowPause(): this;
+  allowHideHud(): this;
+  /** Another mod holds a claim (null: no one). */
+  claimHeldBy(claim: string, modId: string | null): this;
   grant(...permissions: Permission[]): this;
   revoke(...permissions: Permission[]): this;
   removeFeature(...features: Feature[]): this;

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "e82dafb2ecab85ab683dac2f5e3d09f0708711b079eb53d5b0c1527020d47b8f",
+ "schemaSha256": "76b520e05f9694c730e13d582c3e293c87fdf03d4f73a8403166cd8ad07215d3",
  "version": "0.1",
  "modules": [
   {
@@ -72,6 +72,18 @@
   {
    "name": "longshot/time",
    "namespace": "time",
+   "reserved": false,
+   "js": false
+  },
+  {
+   "name": "longshot/input",
+   "namespace": "input",
+   "reserved": false,
+   "js": false
+  },
+  {
+   "name": "longshot/camera",
+   "namespace": "camera",
    "reserved": false,
    "js": false
   },
@@ -157,6 +169,19 @@
    ]
   },
   {
+   "name": "StaleHandleError",
+   "base": false,
+   "fields": []
+  },
+  {
+   "name": "ClaimError",
+   "base": false,
+   "fields": [
+    "claim",
+    "holder"
+   ]
+  },
+  {
    "name": "LimitError",
    "base": false,
    "fields": []
@@ -201,6 +226,27 @@
    "host": null
   },
   {
+   "name": "input.read",
+   "risk": "low",
+   "told": "Can see the buttons you press on your controller",
+   "since": "0.1",
+   "host": null
+  },
+  {
+   "name": "input.write",
+   "risk": "medium",
+   "told": "Can press buttons for you, and change what your controller does",
+   "since": "0.1",
+   "host": null
+  },
+  {
+   "name": "camera.write",
+   "risk": "low",
+   "told": "Can move the camera, pause the game and hide its HUD",
+   "since": "0.1",
+   "host": null
+  },
+  {
    "name": "items.grant",
    "risk": "medium",
    "told": "Can give you items, and keeps a list of what it gave",
@@ -230,6 +276,22 @@
   }
  ],
  "features": [
+  {
+   "name": "camera",
+   "kind": "namespace"
+  },
+  {
+   "name": "camera.override",
+   "kind": "function"
+  },
+  {
+   "name": "camera.state",
+   "kind": "function"
+  },
+  {
+   "name": "camera.state.fov",
+   "kind": "field"
+  },
   {
    "name": "dev",
    "kind": "namespace"
@@ -275,6 +337,10 @@
    "kind": "event"
   },
   {
+   "name": "game.pause",
+   "kind": "function"
+  },
+  {
    "name": "game.state",
    "kind": "function"
   },
@@ -285,6 +351,42 @@
   {
    "name": "game.update",
    "kind": "event"
+  },
+  {
+   "name": "input",
+   "kind": "namespace"
+  },
+  {
+   "name": "input.action",
+   "kind": "function"
+  },
+  {
+   "name": "input.pad",
+   "kind": "namespace"
+  },
+  {
+   "name": "input.pad.intercept",
+   "kind": "filter"
+  },
+  {
+   "name": "input.pad.state",
+   "kind": "function"
+  },
+  {
+   "name": "input.pointer",
+   "kind": "namespace"
+  },
+  {
+   "name": "input.pointer.capture",
+   "kind": "function"
+  },
+  {
+   "name": "input.press",
+   "kind": "function"
+  },
+  {
+   "name": "input.rumble",
+   "kind": "function"
   },
   {
    "name": "items",
@@ -543,6 +645,10 @@
   {
    "name": "Hours",
    "of": "number"
+  },
+  {
+   "name": "Degrees",
+   "of": "number"
   }
  ],
  "enums": [
@@ -603,6 +709,27 @@
     "queued",
     "known"
    ]
+  },
+  {
+   "name": "PadButton",
+   "values": [
+    "a",
+    "b",
+    "x",
+    "y",
+    "l",
+    "r",
+    "zl",
+    "zr",
+    "plus",
+    "minus",
+    "ls",
+    "rs",
+    "dpadLeft",
+    "dpadUp",
+    "dpadRight",
+    "dpadDown"
+   ]
   }
  ],
  "interfaces": [
@@ -623,6 +750,286 @@
     "storage.profile",
     "storage.save"
    ]
+  }
+ ],
+ "handles": [
+  {
+   "name": "Action",
+   "release": "release",
+   "functions": [
+    {
+     "name": "held",
+     "path": "action.held",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "Action"
+    },
+    {
+     "name": "release",
+     "path": "action.release",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError"
+     ],
+     "interface": null,
+     "handle": "Action"
+    }
+   ],
+   "events": [
+    {
+     "name": "pressed",
+     "path": "action.pressed",
+     "permission": "none",
+     "phase": "acquire",
+     "order": 7,
+     "payload": "ActionEvent"
+    },
+    {
+     "name": "released",
+     "path": "action.released",
+     "permission": "none",
+     "phase": "acquire",
+     "order": 8,
+     "payload": "ActionEvent"
+    }
+   ]
+  },
+  {
+   "name": "PointerCapture",
+   "release": "release",
+   "functions": [
+    {
+     "name": "release",
+     "path": "pointerCapture.release",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError"
+     ],
+     "interface": null,
+     "handle": "PointerCapture"
+    }
+   ],
+   "events": [
+    {
+     "name": "moved",
+     "path": "pointerCapture.moved",
+     "permission": "none",
+     "phase": "acquire",
+     "order": 9,
+     "payload": "PointerMoved"
+    }
+   ]
+  },
+  {
+   "name": "CameraOverride",
+   "release": "release",
+   "functions": [
+    {
+     "name": "setPosition",
+     "path": "cameraOverride.setPosition",
+     "permission": "camera.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "position",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "CameraOverride"
+    },
+    {
+     "name": "setTarget",
+     "path": "cameraOverride.setTarget",
+     "permission": "camera.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "target",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "CameraOverride"
+    },
+    {
+     "name": "setFov",
+     "path": "cameraOverride.setFov",
+     "permission": "camera.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "fov",
+       "type": {
+        "kind": "unit",
+        "name": "Degrees",
+        "of": {
+         "kind": "number"
+        }
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "CameraOverride"
+    },
+    {
+     "name": "release",
+     "path": "cameraOverride.release",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError"
+     ],
+     "interface": null,
+     "handle": "CameraOverride"
+    }
+   ],
+   "events": []
+  },
+  {
+   "name": "GamePause",
+   "release": "release",
+   "functions": [
+    {
+     "name": "release",
+     "path": "gamePause.release",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError"
+     ],
+     "interface": null,
+     "handle": "GamePause"
+    }
+   ],
+   "events": []
   }
  ],
  "records": [
@@ -1026,6 +1433,359 @@
      "feature": null
     }
    ]
+  },
+  {
+   "name": "PadButtons",
+   "options": false,
+   "fields": [
+    {
+     "name": "a",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "b",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "x",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "y",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "l",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "r",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "zl",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "zr",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "plus",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "minus",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "ls",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "rs",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "dpadLeft",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "dpadUp",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "dpadRight",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "dpadDown",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "Stick",
+   "options": false,
+   "fields": [
+    {
+     "name": "x",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "y",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "PadState",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "connected",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "buttons",
+     "type": {
+      "kind": "record",
+      "name": "PadButtons"
+     },
+     "feature": null
+    },
+    {
+     "name": "left",
+     "type": {
+      "kind": "record",
+      "name": "Stick"
+     },
+     "feature": null
+    },
+    {
+     "name": "right",
+     "type": {
+      "kind": "record",
+      "name": "Stick"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "PressOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "seconds",
+     "type": {
+      "kind": "unit",
+      "name": "Seconds",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "RumbleOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "strength",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "seconds",
+     "type": {
+      "kind": "unit",
+      "name": "Seconds",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActionOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "consume",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActionEvent",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "PointerMoved",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "dx",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "dy",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "FilterOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "exclusive",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "CameraState",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "position",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
+     },
+     "feature": null
+    },
+    {
+     "name": "target",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
+     },
+     "feature": null
+    },
+    {
+     "name": "fov",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": "camera.state.fov"
+    },
+    {
+     "name": "overridden",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "CameraRig",
+   "options": true,
+   "fields": [
+    {
+     "name": "fov",
+     "type": {
+      "kind": "unit",
+      "name": "Degrees",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    }
+   ]
   }
  ],
  "namespaces": [
@@ -1080,9 +1840,11 @@
       "ArgumentError",
       "ContextError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
    "events": []
   },
   {
@@ -1125,7 +1887,8 @@
       "ContextError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "info",
@@ -1159,7 +1922,8 @@
       "ContextError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "warn",
@@ -1193,7 +1957,8 @@
       "ContextError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "error",
@@ -1227,9 +1992,11 @@
       "ContextError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
    "events": []
   },
   {
@@ -1264,7 +2031,8 @@
       "PermissionError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "after",
@@ -1315,9 +2083,38 @@
       "NotAvailableError",
       "LimitError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
+    },
+    {
+     "name": "pause",
+     "path": "game.pause",
+     "permission": "camera.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "game.pause",
+     "params": [],
+     "returns": {
+      "kind": "handle",
+      "name": "GamePause"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
    "events": [
     {
      "name": "frame",
@@ -1387,7 +2184,8 @@
       "NotAvailableError",
       "UnknownNameError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "has",
@@ -1423,7 +2221,8 @@
       "PermissionError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "set",
@@ -1474,9 +2273,11 @@
       "UnknownNameError",
       "WriteRefusedError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
    "events": []
   },
   {
@@ -1514,7 +2315,8 @@
       "PermissionError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "set",
@@ -1552,9 +2354,11 @@
       "NotAvailableError",
       "WriteRefusedError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
    "events": []
   },
   {
@@ -1565,6 +2369,7 @@
    "implements": null,
    "constants": [],
    "functions": [],
+   "filters": [],
    "events": []
   },
   {
@@ -1610,7 +2415,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "has",
@@ -1647,7 +2453,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "set",
@@ -1693,7 +2500,8 @@
       "QuotaError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "remove",
@@ -1728,7 +2536,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "keys",
@@ -1757,7 +2566,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "usedBytes",
@@ -1783,7 +2593,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "dataVersion",
@@ -1809,7 +2620,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "setDataVersion",
@@ -1844,9 +2656,11 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     }
    ],
+   "filters": [],
    "events": []
   },
   {
@@ -1892,7 +2706,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "has",
@@ -1929,7 +2744,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "set",
@@ -1975,7 +2791,8 @@
       "QuotaError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "remove",
@@ -2010,7 +2827,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "keys",
@@ -2039,7 +2857,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "usedBytes",
@@ -2065,7 +2884,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "dataVersion",
@@ -2091,7 +2911,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "setDataVersion",
@@ -2126,9 +2947,11 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     }
    ],
+   "filters": [],
    "events": []
   },
   {
@@ -2174,7 +2997,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "has",
@@ -2211,7 +3035,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "set",
@@ -2257,7 +3082,8 @@
       "QuotaError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "remove",
@@ -2292,7 +3118,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "keys",
@@ -2321,7 +3148,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "usedBytes",
@@ -2347,7 +3175,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "dataVersion",
@@ -2373,7 +3202,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "setDataVersion",
@@ -2408,7 +3238,8 @@
       "NotAvailableError",
       "NewerDataError"
      ],
-     "interface": "Store"
+     "interface": "Store",
+     "handle": null
     },
     {
      "name": "slot",
@@ -2436,9 +3267,11 @@
       "PermissionError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
    "events": [
     {
      "name": "loaded",
@@ -2511,7 +3344,8 @@
       "UnknownNameError",
       "LimitError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "pending",
@@ -2536,7 +3370,8 @@
       "PermissionError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "held",
@@ -2579,9 +3414,11 @@
       "NotAvailableError",
       "UnknownNameError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
    "events": [
     {
      "name": "checked",
@@ -2650,7 +3487,8 @@
       "NotAvailableError",
       "UnknownNameError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "set",
@@ -2699,9 +3537,11 @@
       "QuotaError",
       "NewerDataError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
    "events": [
     {
      "name": "changed",
@@ -2756,7 +3596,8 @@
       "ContextError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "request",
@@ -2792,9 +3633,11 @@
       "NotAvailableError",
       "LimitError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
    "events": [
     {
      "name": "changed",
@@ -2860,7 +3703,8 @@
       "NotAvailableError",
       "LimitError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "enabled",
@@ -2884,16 +3728,18 @@
       "ContextError",
       "NotAvailableError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
    "events": [
     {
      "name": "reloading",
      "path": "dev.reloading",
      "permission": "none",
      "phase": "acquire",
-     "order": 7,
+     "order": 10,
      "payload": "Reloading",
      "feature": "dev.reloading",
      "scope": "mod"
@@ -2956,7 +3802,8 @@
       "NotAvailableError",
       "LimitError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     },
     {
      "name": "every",
@@ -3006,9 +3853,336 @@
       "NotAvailableError",
       "LimitError"
      ],
-     "interface": null
+     "interface": null,
+     "handle": null
     }
    ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "input",
+   "module": "longshot/input",
+   "parent": null,
+   "member": "input",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "action",
+     "path": "input.action",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "input.action",
+     "params": [
+      {
+       "name": "setting",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "ActionOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "ActionOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Action"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": {
+      "list": "settings",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null
+    },
+    {
+     "name": "press",
+     "path": "input.press",
+     "permission": "input.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "input.press",
+     "params": [
+      {
+       "name": "button",
+       "type": {
+        "kind": "enum",
+        "name": "PadButton"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "PressOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "PressOptions",
+       "optional": true
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null
+    },
+    {
+     "name": "rumble",
+     "path": "input.rumble",
+     "permission": "input.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "input.rumble",
+     "params": [
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "RumbleOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RumbleOptions",
+       "optional": true
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "input.pad",
+   "module": "longshot/input",
+   "parent": "input",
+   "member": "pad",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "state",
+     "path": "input.pad.state",
+     "permission": "input.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "input.pad.state",
+     "params": [],
+     "returns": {
+      "kind": "record",
+      "name": "PadState"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": "frame",
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null
+    }
+   ],
+   "filters": [
+    {
+     "name": "intercept",
+     "path": "input.pad.intercept",
+     "permission": "input.write",
+     "phase": "acquire",
+     "order": 0,
+     "draft": "PadState",
+     "readonly": [
+      "frame",
+      "connected"
+     ],
+     "claim": "input.pad",
+     "feature": "input.pad.intercept"
+    }
+   ],
+   "events": []
+  },
+  {
+   "name": "input.pointer",
+   "module": "longshot/input",
+   "parent": "input",
+   "member": "pointer",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "capture",
+     "path": "input.pointer.capture",
+     "permission": "input.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "input.pointer.capture",
+     "params": [],
+     "returns": {
+      "kind": "handle",
+      "name": "PointerCapture"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "camera",
+   "module": "longshot/camera",
+   "parent": null,
+   "member": "camera",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "state",
+     "path": "camera.state",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "camera.state",
+     "params": [],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "CameraState"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": "frame",
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null
+    },
+    {
+     "name": "override",
+     "path": "camera.override",
+     "permission": "camera.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "camera.override",
+     "params": [
+      {
+       "name": "rig",
+       "type": {
+        "kind": "record",
+        "name": "CameraRig"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "CameraRig",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "CameraOverride"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "ClaimError"
+     ],
+     "interface": null,
+     "handle": null
+    }
+   ],
+   "filters": [],
    "events": []
   }
  ],

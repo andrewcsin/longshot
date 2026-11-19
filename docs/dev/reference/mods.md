@@ -224,13 +224,19 @@ own archive gave it) and is kept uncompressed.
 
 The game sets aside a fixed size per file in its `System/Resource/ResourceSizeTable.*.rsizetable.zs`
 (`ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs` in the current version). At a start with mod files,
-Longshot serves one table made from the game's own, with the button prompts' font entry raised in it, every enabled mod's
-own table merged in (the larger entry wins) and the entry of every file a mod serves raised to what its size needs; a
+Longshot serves one table made from the final files: the game's own, with the button prompts' font entry raised in
+it, every enabled mod's own table merged in (the larger entry wins, a mod's own table is a floor) and the entry of every
+file the layers serve raised to what its size needs; a
 file the game doesn't have gets an estimate unless a mod's table gives it. Two mods that each grow files load together.
 The table is written to `modcache/rsizetable.zs` in the game folder. A mod file whose path is in another case than the
-game's takes the game's entry. A mod's table for another game version only raises the entries of its own mod's files. The files inside
-a pack a mod serves have entries of their own and are raised the same way (`restbl_pack_raise`);
-`tests/test_mods_packs.py` checks that on made-up packs.
+game's takes the game's entry. A mod's table for another game version only raises the entries of its own mod's files.
+The files inside a pack a mod serves have entries of their own and are raised the same way (`restbl_pack_raise`);
+`tests/test_mods_packs.py` checks that on made-up packs. The table is kept with a record of what it was made of
+(`modcache/rsizetable.txt`: the game's table, the prompts', each mod's own table and each served file, by their content
+hashes in `modcache/hashes.txt`): a start with the same files serves it as it is and reads no file whole, and one
+changed file, another order or another mod switched makes it again. A file's hash is read again only when its size or
+last write changes, so a file rewritten in place with the same size within the file system's time step (two seconds on
+FAT) is not seen as changed: stop the game, change the file, start it.
 
 If the table can't be made, the last enabled mod's own table is served, with `host/prompts.c` merging the button
 prompts' entries into it (the larger size of each), keyed by the game's own table name; a table it cannot merge is

@@ -372,6 +372,33 @@ def mods_checks(cc, tmp, zstandard):
     print("ok: host/mods.c: members of dictionary-compressed and plain packs raised from the pack that is served, an "
           "unreadable pack named, the log's count")
 
+    # the table is kept by what it was made of (modcache/rsizetable.txt, the files' content hashes in modcache/hashes.txt): a
+    # second start with the same files serves it as it is, writes nothing and reads no file whole again
+    cache = game / "modcache"
+    stamps = {f.name: f.stat().st_mtime_ns for f in (cache / "rsizetable.zs", cache / "rsizetable.txt", cache / "hashes.txt")}
+    table_bytes = Path(served).read_bytes()
+    r = subprocess.run([str(exe), TABLE], env=env, cwd=game, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0, "the second start failed (exit %d)\n%s%s" % (r.returncode, r.stdout, r.stderr))
+    again = next((line.split(": ", 1)[1] for line in r.stdout.splitlines() if line.startswith("open " + TABLE)), "")
+    check(again == served and Path(again).read_bytes() == table_bytes and
+          "mods: resource size table: as made before from the same files" in r.stdout and "for the members of" in r.stdout,
+          "a second start with the same files does not serve the table made before:\n" + r.stdout)
+    check({f: (cache / f).stat().st_mtime_ns for f in stamps} == stamps, "a second start with the same files wrote modcache again")
+    # one mod's pack changed (a member grown more): made again, with the new member's entry
+    put(m / "03-plain" / "romfs" / PLAIN_PACK, raw_frame(sarc({D + "Plain.bgyml": text(500)})))
+    r = subprocess.run([str(exe), TABLE], env=env, cwd=game, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0 and "as made before" not in r.stdout.split("resource size table:", 1)[-1].split("\n", 1)[0],
+          "a changed pack: the table is not made again:\n" + r.stdout)
+    t = table_entries(unframe(Path(served).read_bytes()))
+    check(t.get(zlib.crc32((D + "Plain.bgyml").encode()), 0) == grow(5600, 100, 500), "a changed pack: its member's entry")
+    # another order: the table is made again (another copy of the pack is served)
+    (game / "mods.json").write_text('{"mods": [{"id": "local/02-second", "enabled": true}, {"id": "local/01-first", "enabled": true}]}',
+                                    encoding="utf-8")
+    r = subprocess.run([str(exe), TABLE], env=env, cwd=game, capture_output=True, text=True, timeout=60)
+    check(r.returncode == 0 and "mods: resource size table: as made before" not in r.stdout, "another order: the table made before is "
+          "served:\n" + r.stdout)
+    print("ok: host/mods.c: the table made before served as it is for the same files, made again for a changed file or order")
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)

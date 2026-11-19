@@ -9,10 +9,10 @@ own (tests/test_mods_sizes.py), with the headers HEADERS before them.
     sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
     import mods_build
 """
-HOST = ("romfs_layers.c",)
+HOST = ("romfs_layers.c", "modcache.c")
 PURE = ()
-CUT = {"romfs_layers.c": "/* ---- the layers"}
-HEADERS = ("romfs_layers.h",)
+CUT = {"romfs_layers.c": "/* ---- the layers", "modcache.c": "/* ---- the cache's folder"}
+HEADERS = ("romfs_layers.h", "modcache.h")
 
 
 def copy_host(host, src):

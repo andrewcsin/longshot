@@ -27,3 +27,17 @@ The layers are built once at each start, before the game opens its first file. S
 edit a mod's files, then start it again.
 
 With no mod on, nothing is indexed and nothing is written: every file is the game's own.
+
+## The resource size table
+
+The game sizes the memory it loads a file into from its entry in the resource size table
+(`System/Resource/ResourceSizeTable.*.rsizetable.zs`). A file larger than the game's own needs a larger entry, and a file
+the game does not have needs one of its own, or the game can wait at a loading screen for ever.
+
+**Do not count on shipping a table.** Longshot computes the table from the final files at each start that needs it: the
+game's entries, each served file's entry raised to fit its size, and each file inside a pack (`Pack/.../*.pack.zs`) the
+same. A table a mod ships is still read: its entries are a floor (the larger entry wins), so an emulator mod made with
+its own table keeps working. A table for another game version gives only the entries of its own mod's files.
+
+The table is kept in `modcache/` with a record of the files it was made of, by their content: a start with the same mods
+serves the table made before and does no work. Changing a file, the order or a switch makes it again.

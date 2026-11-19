@@ -623,7 +623,7 @@ int main(void) {
         assert(sent_kind_to(2, from3, COOP_DOWNED_MSG_REVIVE) <= 1 && !D.last_holding);   /* let go: told once more, then nothing */
     }
 
-    /* the test switch: a lethal hit at Link's n-th update, through the guard */
+    /* the test switch: a lethal hit at Link's n-th update with a friend standing, through the guard; with nobody standing the updates are not counted (a lone game would only die) */
     for (int stands = 1; stands >= 0; stands--) {
         reset();
         setenv("HOS_COOP_TEST_DOWN", "40", 1);
@@ -632,12 +632,17 @@ int main(void) {
         if (!stands) pl[2].have = 0;
         run(500);
         assert(life() == 12);                                          /* update 29 or so: not yet */
-        run(1000);
-        assert(life() == (stands ? 1 : 0) && says("HOS_COOP_TEST_DOWN: a lethal hit"));
-        assert(D.test_down_at == 0);                                   /* once */
+        run(stands ? 1000 : 3000);
         if (stands) {
+            assert(life() == 1 && says("HOS_COOP_TEST_DOWN: a lethal hit"));
+            assert(D.test_down_at == 0);                               /* once */
             run(300);
             assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_DOWNED);
+        } else {
+            assert(life() == 12 && D.test_down_at == 40 && D.test_down_updates == 0 && !says("HOS_COOP_TEST_DOWN: a lethal hit"));
+            pl[2].have = 1;                                            /* the friend comes: the count starts */
+            run(2500);
+            assert(life() == 1 && D.test_down_at == 0);
         }
     }
 
@@ -825,6 +830,7 @@ MUTATIONS = {
     "test-down-without-guard": ("const int32_t take = coop_downed_life_guard_step(coop_downed_room_guard(&D.room), ll->life, ll->life);", "const int32_t take = ll->life;"),
     "test-down-every-time": ("D.test_down_at = 0, test_down(c, &ll)", "test_down(c, &ll)"),
     "test-down-early": ("++D.test_down_updates >= D.test_down_at", "++D.test_down_updates >= 1"),
+    "test-down-counts-alone": ("D.test_down_at && coop_downed_life_guard_get(coop_downed_room_guard(&D.room)) == COOP_DOWNED_GUARD_LAST_STAND && ++D.test_down_updates", "D.test_down_at && ++D.test_down_updates"),
     "test-hold-never": ("D.test_hold = env_on(\"HOS_COOP_TEST_HOLD\");", "D.test_hold = 0;"),
     "test-hold-ignored": ("in.button = __atomic_load_n(&D.raw_a, __ATOMIC_RELAXED) || D.test_hold;", "in.button = __atomic_load_n(&D.raw_a, __ATOMIC_RELAXED);"),
     "a-ignored": ("in.button = __atomic_load_n(&D.raw_a, __ATOMIC_RELAXED) || D.test_hold;", "in.button = D.test_hold;"),

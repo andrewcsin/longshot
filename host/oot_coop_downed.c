@@ -20,8 +20,8 @@
    the receive handler runs on the co-op thread and only puts what arrived into the room layer, under its lock, for a member whose current accepted
    session holds a ticket. Co-op off, or no save being played, and the layer on nothing: two reads and a return.
 
-   Switches (test only). HOS_COOP_TEST_DOWN=<n>: at Link's n-th update, once, a lethal hit as the Life step takes it, through the guard (so the game's own
-   death when nobody stands, down when somebody does). HOS_COOP_TEST_HOLD=1: this game counts A as held (a game with no controller reviving a downed
+   Switches (test only). HOS_COOP_TEST_DOWN=<n>: at Link's n-th update with a friend standing (the updates are counted only while the guard stands), once, a lethal hit as the
+   Life step takes it, through the guard (so the player goes down; a lone game never counts). HOS_COOP_TEST_HOLD=1: this game counts A as held (a game with no controller reviving a downed
    friend beside it).
 
    Credit: the engine's rules are translated from daurosk/oot-remake-multiplayer (host/coop_downed.h names the files); this file is Longshot's own. */
@@ -229,7 +229,9 @@ static void update(Ctx *c, uint64_t actor) {
     LinkLife ll;
     const int has = enabled && playing && read_life(c, actor, &ll);
     __atomic_store_n(&D.cell, has ? ll.cell : 0, __ATOMIC_RELEASE);
-    if (has && D.test_down_at && ++D.test_down_updates >= D.test_down_at) D.test_down_at = 0, test_down(c, &ll), ll.life = (int32_t)recomp_load32(c, ll.cell);
+    /* (HOS_COOP_TEST_DOWN counts the updates in which the guard stands, that is while a friend is up: a lone game would only die, and the other game of a pair is not there yet at its start) */
+    if (has && D.test_down_at && coop_downed_life_guard_get(coop_downed_room_guard(&D.room)) == COOP_DOWNED_GUARD_LAST_STAND && ++D.test_down_updates >= D.test_down_at)
+        D.test_down_at = 0, test_down(c, &ll), ll.life = (int32_t)recomp_load32(c, ll.cell);
     if (!enabled && !D.active) {   /* (not on, and nothing left to put away) */
         D.was_playing = playing;
         return;

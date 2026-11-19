@@ -3380,9 +3380,9 @@ asks the policy while either the world or this layer wants it, `hos_oot_hits_gua
 DOWNED writer (slot 8, durable: only on a normal save the room accepted in full; a busy owner is retried and a write older than 3 s dropped), takes kind 23 only behind the member's ticket, and
 filters the pad in `npad_states` while keeping the player's own A for the reviver. It is on only while the maker's rule 56 is 1 and the room is
 accepted. The places of the others come from the presence layer (a member whose pose is not readable has no place and is not revived). Test
-switches: `HOS_COOP_TEST_DOWN=<n>` (a lethal hit at Link's n-th update, through the guard) and `HOS_COOP_TEST_HOLD=1` (A counted as held).
-**Not done:** the respawn's moves are refused (a bled-out player who may watch gets up where he lies), the camera, the crawl pose, the enemies near
-(the threat message says 0) and the room list's statuses. `tests/test_oot_coop_downed.py` runs the layer against a synthetic guest with broken copies.
+switches: `HOS_COOP_TEST_DOWN=<n>` (a lethal hit through the guard at Link's n-th update with a friend standing: the updates are counted only while the guard stands) and `HOS_COOP_TEST_HOLD=1` (A counted as held).
+**Not done:** the respawn's moves are refused (a bled-out player who may watch gets up where he lies), the camera, the crawl pose and the enemies near
+(the threat message says 0). The Co-op tab's players rows say who is down, watching or out. `tests/test_oot_coop_downed.py` runs the layer against a synthetic guest with broken copies.
 
 **What it decides.** With a teammate up, a hit that would take the last quarter heart leaves a quarter heart and downs the player (the
 life guard, asked by the game's own Life step); a downed player crawls (a stick held to 30 percent, only the pause buttons and the

@@ -225,7 +225,8 @@ static void game_frame(void) {
 typedef struct { uint64_t death, reason, arg, force, at; } DeathCall;
 static DeathCall death_call[64];
 static unsigned life_step_calls, life_step_seen[16];   /* the game's Life step (the test switch calls it): the calls and the hit amount each saw at +0x228 */
-static int life_step_guarded;
+static int life_step_guarded, life_step_kills;   /* life_step_kills: the game's Life step starts the actor's death itself when the cell reaches 0 (its own Death_Request) */
+static unsigned life_step_guard_after;           /* the guard starts after this many calls (0: it does not) */
 static unsigned death_calls_n;
 static int death_mode;
 static void fake_death_request(Ctx *c) {
@@ -441,7 +442,7 @@ static void fresh(void) {
     ticket_busy = member_ticket_busy = own_ticket_busy = 0, tries_busy = 0;
     snprintf(map_name, sizeof map_name, "TestField");
     outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, sent_total = 0, dispatch_refused = 0, dispatch_busy = 0, event_full = 0;
-    policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0, death_mode = 0, death_calls_n = 0, life_step_calls = 0, life_step_guarded = 0, W.test_n = 0;
+    policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0, death_mode = 0, death_calls_n = 0, life_step_calls = 0, life_step_guarded = 0, life_step_kills = 0, life_step_guard_after = 0, W.test_n = 0, W.test_death = 0;
     if (ev_events) st(ev_events + 104, 0, 8);   /* no event plays */
     memset(body_have, 0, sizeof body_have);
     W.share = 1;
@@ -991,7 +992,11 @@ static void fake_life_step(Ctx *c) {
     const uint32_t amount = (uint32_t)ld(life + 0x228, 4);
     if (life_step_calls < 16) life_step_seen[life_step_calls] = amount;
     life_step_calls++;
-    if (!life_step_guarded && amount) lift_hit(ld(life + 0x18, 8), amount);
+    if (!(life_step_guarded || (life_step_guard_after && life_step_calls > life_step_guard_after)) && amount) {
+        const uint64_t actor = ld(life + 0x18, 8);
+        lift_hit(actor, amount);
+        if (life_step_kills && life_of(actor) <= 0) dying(actor);
+    }
     clobber(c);
 }
 
@@ -1030,15 +1035,18 @@ static void gohma_test_hits_are_read_from_the_environment(void) {
     gameplay = (CoopGameplay){0};
     registered = 0;
     setenv("HOS_COOP_TEST_BOSS_HIT", "3@1,4@2", 1);
+    setenv("HOS_COOP_TEST_BOSS_DEATH", "step", 1);
     log_clear();
     hos_oot_coop_world_start();
     CHECK(W.on && W.test_n == 2 && W.test[0].points == 3 && W.test[1].at_s == 2 && logged("coop: test: HOS_COOP_TEST_BOSS_HIT is on: 2 hits"));
+    CHECK(W.test_death == TEST_DEATH_STEP && logged("coop: test: HOS_COOP_TEST_BOSS_DEATH is on"));
     unsetenv("HOS_COOP_TEST_BOSS_HIT");
+    unsetenv("HOS_COOP_TEST_BOSS_DEATH");
     __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
     gameplay = (CoopGameplay){0};
     registered = 0;
     hos_oot_coop_world_start();
-    CHECK(W.on && W.test_n == 0);                                                /* not set: no hit */
+    CHECK(W.on && W.test_n == 0 && W.test_death == TEST_DEATH_ASK);             /* not set: no hit, the death asked as before */
     puts("PASS world game side: the test switch is read from HOS_COOP_TEST_BOSS_HIT when the world starts, and is off when it is not set");
 }
 
@@ -4435,6 +4443,74 @@ static void gohma_test_hits_meet_her_guard(void) {
     puts("PASS world game side: a hit her guard does not let through is tried five times a second apart, said each time, given up, and the next hit goes on");
 }
 
+/* HOS_COOP_TEST_BOSS_DEATH (a test switch): the death as asked (default, force 0), with force 1, or her last life taken by the game's own Life step */
+static void gohma_test_death_modes(void) {
+    const char *bad[] = {"x", "Step", "forced", "ask "};
+    log_clear();
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+        W.test_death = 9;
+        test_death_parse(bad[i]);
+        CHECK(W.test_death == TEST_DEATH_ASK);
+    }
+    CHECK(!logged("HOS_COOP_TEST_BOSS_DEATH is on") && logged("stopped at \"forced\""));   /* (a value that is not taken is not said to be on) */
+    log_clear();
+    test_death_parse("force");
+    CHECK(W.test_death == TEST_DEATH_FORCE && logged("coop: test: HOS_COOP_TEST_BOSS_DEATH is on: her death is Death_Request with force 1"));
+    test_death_parse("step");
+    CHECK(W.test_death == TEST_DEATH_STEP && logged("her death is her last life taken by the game's own Life step"));
+    test_death_parse("ask");
+    CHECK(W.test_death == TEST_DEATH_ASK);
+    test_death_parse(NULL);
+    CHECK(W.test_death == TEST_DEATH_ASK);
+    test_death_parse("");
+    CHECK(W.test_death == TEST_DEATH_ASK);
+    /* the default: Death_Request(death, 10, 0, 0) */
+    gohma_room(32, 1);
+    test_hits_parse("21@1");
+    uint64_t g = gohma_at(0xDB31, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(3000, &ctx);
+    CHECK(death_calls_n == 1 && death_call[0].reason == 10 && death_call[0].arg == 0 && death_call[0].force == 0 && death_started(g));
+    /* force: the same call with force 1 */
+    gohma_room(32, 1);
+    test_hits_parse("21@1");
+    test_death_parse("force");
+    g = gohma_at(0xDB41, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(3000, &ctx);
+    CHECK(death_calls_n == 1 && death_call[0].reason == 10 && death_call[0].arg == 0 && death_call[0].force == 1 && death_started(g));
+    /* step: no Death_Request from here; the policy lets the last life through; the game's own step takes it and starts her death */
+    gohma_room(32, 1);
+    test_hits_parse("21@1");
+    test_death_parse("step");
+    life_step_kills = 1;
+    g = gohma_at(0xDB51, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(3000, &ctx);
+    CHECK(death_calls_n == 0 && life_step_calls == 2 && life_step_seen[0] == 21 && life_step_seen[1] == 1 && life_of(g) == 0 && death_started(g));
+    CHECK(logged("coop: test: HOS_COOP_TEST_BOSS_DEATH: boss 000000000000db51: all her life is counted: her last life (1) is taken by the game's own Life step: her cell 1 -> 0") && !logged("Death_Request asked"));
+    CHECK(logged_count("a hit of ") == 1);                                       /* the 21-point hit counted; her last life's hit is not a counted hit */
+    step(5000, &ctx);
+    CHECK(life_step_calls == 2 && death_calls_n == 0 && LP.losses == 1);        /* once, and only the 21-point hit was a loss of the policy's (her last life's is not) */
+    /* step, her guard stops it: tried every second, given up after 10 s, never deleted, her cell stays 1 */
+    gohma_room(32, 1);
+    test_hits_parse("21@1");
+    test_death_parse("step");
+    life_step_kills = 1;
+    g = gohma_at(0xDB61, V_PRE);
+    join_settle();
+    life_step_guard_after = 1;                                                   /* the hit (call 1) goes through, her guard stops every call after it: the last life is not taken */
+    gohma_wakes(g);
+    step(15700, &ctx);
+    CHECK(life_step_calls >= 6 && life_step_calls <= 14 && life_of(g) == 1 && !death_started(g) && deletes == 0);
+    CHECK(logged("her death did not start within 10 s") && death_calls_n == 0);
+    life_step_guard_after = 0;
+    puts("PASS world game side: HOS_COOP_TEST_BOSS_DEATH asks her death as before (force 0), with force 1, or has her last life taken by the game's own Life step (no Death_Request from here, the lethal hit let through, tried every second and given up after 10 s when her guard stops it)");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -4562,6 +4638,7 @@ int main(int argc, char **argv) {
     gohma_test_hits_go_through_the_games_life_step();
     gohma_test_hits_kill_her_by_the_totals();
     gohma_test_hits_meet_her_guard();
+    gohma_test_death_modes();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

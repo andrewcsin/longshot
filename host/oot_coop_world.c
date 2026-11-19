@@ -266,6 +266,7 @@ enum { WRITE_LIFE, WRITE_DELETE, WRITE_LOWER, WRITE_DIE, WRITE_DEATH, WRITE_TEST
 /* TEST_HIT: HOS_COOP_TEST_BOSS_HIT's hit on a boss: the game's own Life step is called on her Life component with the hit amount (value points) at +0x228 of it, and the amount is put back. */
 typedef struct { uint32_t points, at_s; } TestHit;
 enum { TEST_HITS = 16, TEST_TRIES = 5, TEST_GAP_MS = 1000 };
+enum { TEST_DEATH_ASK, TEST_DEATH_FORCE, TEST_DEATH_STEP };   /* HOS_COOP_TEST_BOSS_DEATH: the death as the adapter asks it (default), the same with force 1, or her last life taken by the game's own Life step */
 
 /* What the layer is told each refresh. STOPS: nothing (a room that says nothing), and the layer forgets what it kept. WAITS: the room says holding: nothing runs, is sent, taken or
    recorded, and the layer keeps the breaks it knows for this member id and session, so a member that arrives is given them. RUNS: the whole room. DEFERS: no answer this refresh, the
@@ -318,7 +319,7 @@ static struct {
     uint32_t death_answer;       /* what the game's Death_Request answered the last time the writer asked (the trace says it) */
     int damage_rule;             /* rule 52 is on in the room this game runs in (refresh) */
     TestHit test[TEST_HITS];     /* HOS_COOP_TEST_BOSS_HIT: the hits on her (a test switch), each at_s seconds after this game's copy of her is in the fight */
-    unsigned test_n;
+    unsigned test_n, test_death;
     int32_t test_before, test_after;   /* her cell as the writer found it before the game's Life step and left it after */
 } W = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
 
@@ -831,7 +832,7 @@ static int world_write(void *game, const void *payload) {
     if (w->mode == WRITE_DEATH) {   /* the game's own start of her death, as its Life step and the AI's death node ask it: no write of her life */
         const uint64_t death = rd64(c, rd64(c, w->actor + A_PARTS) + PARTS_DEATH);   /* (seen_of has read it: a listed boss has one) */
         if (kind != K_BOSS || s.dying || !a64_lookup(DEATH_REQUEST_FN)) return 0;
-        const Call k = {.x = {death, DEATH_REASON, 0, 0}};
+        const Call k = {.x = {death, DEATH_REASON, 0, W.test_death == TEST_DEATH_FORCE}};   /* (force: 0 as the AI's death node passes it; 1 only by the test switch) */
         W.death_answer = (uint32_t)game_call(c, DEATH_REQUEST_FN, &k);
         return 1;
     }
@@ -1354,6 +1355,20 @@ static void boss_ask_death(Ctx *c, Enemy *e, int room, unsigned *done, uint64_t 
         return;
     }
     if ((e->asked_ms && now - e->asked_ms < DEATH_RETRY_MS) || *done >= APPLY_PER_WALK) return;
+    if (W.test_death == TEST_DEATH_STEP) {   /* HOS_COOP_TEST_BOSS_DEATH=step (a test switch): her last life is taken by the game's own Life step, which starts her death itself; the policy lets that one hit through */
+        pol_publish(e->actor, 0, POL_BOSS_ASLEEP, 0, 0);
+        WorldWrite t = {e->actor, e->hash, e->number, WRITE_TEST_HIT, e->life > 0 ? (uint32_t)e->life : 1u};
+        const int r = hos_oot_coop_gameplay_dispatch(&W.ticket, &t, sizeof t, c);
+        if (r > 0) {
+            if (!e->written) e->written = 1, e->wrote_ms = now, e->by_room = room != 0;
+            e->asked_ms = now, e->asks++, (*done)++, W.n.b_asked++;
+            hos_log("coop: test: HOS_COOP_TEST_BOSS_DEATH: boss %016llx: %s: her last life (%d) is taken by the game's own Life step: her cell %d -> %d", (unsigned long long)e->hash,
+                    room ? "the room killed her" : "all her life is counted", (int)t.value, (int)W.test_before, (int)W.test_after);
+        } else if (r == 0 && !e->refused) {
+            e->refused = 1, W.n.e_refused++;
+        }
+        return;
+    }
     WorldWrite w = {e->actor, e->hash, e->number, WRITE_DEATH, 0};
     const int r = hos_oot_coop_gameplay_dispatch(&W.ticket, &w, sizeof w, c);
     if (r > 0) {
@@ -1364,6 +1379,20 @@ static void boss_ask_death(Ctx *c, Enemy *e, int room, unsigned *done, uint64_t 
     } else if (r == 0 && !e->refused) {
         e->refused = 1, W.n.e_refused++;   /* (the capability or the writer said no: the consent just ended, the actor is not the one listed any more; tried again next walk; counted once) */
     }
+}
+
+/* HOS_COOP_TEST_BOSS_DEATH (a TEST switch): "ask" (the default: Death_Request with the argument the AI's death node passes, force 0), "force" (the same with force 1, the Life step's own argument when comps+0x1d8 is 0) or "step" (her last life is
+   taken by the game's own Life step with the policy letting the lethal hit through, so the step's own death request starts her death: no Death_Request from here). To find out what the game does with each. */
+static void test_death_parse(const char *s) {
+    W.test_death = TEST_DEATH_ASK;
+    if (!s || !*s || !strcmp(s, "ask")) return;
+    if (!strcmp(s, "force")) W.test_death = TEST_DEATH_FORCE;
+    else if (!strcmp(s, "step")) W.test_death = TEST_DEATH_STEP;
+    else {
+        hos_log("coop: test: HOS_COOP_TEST_BOSS_DEATH is \"ask\", \"force\" or \"step\"; stopped at \"%s\"", s);
+        return;
+    }
+    hos_log("coop: test: HOS_COOP_TEST_BOSS_DEATH is on: %s (a test switch)", W.test_death == TEST_DEATH_FORCE ? "her death is Death_Request with force 1" : "her death is her last life taken by the game's own Life step");
 }
 
 /* HOS_COOP_TEST_BOSS_HIT (a TEST switch, never on by itself): "points@seconds,..." at most TEST_HITS hits on Queen Gohma, each `seconds` after this game's copy of her is first seen in the fight. Each is made through
@@ -1627,6 +1656,7 @@ void hos_oot_coop_world_start(void) {
     for (size_t i = 0; W.known && i < sizeof game_fns / sizeof game_fns[0]; i++) W.known = a64_lookup(game_fns[i]) != NULL;
     W.boss_ok = W.known && a64_lookup(DEATH_REQUEST_FN) != NULL;   /* (her death is the game's own routine's: without it she is not shared, and nothing else is affected) */
     test_hits_parse(getenv("HOS_COOP_TEST_BOSS_HIT"));   /* (a test switch: no hit unless it is set) */
+    test_death_parse(getenv("HOS_COOP_TEST_BOSS_DEATH"));   /* (a test switch: the death is asked as before unless it is set) */
     if (W.known && !W.boss_ok && W.share)
         hos_log("coop: world: the shared boss is off: the game's death routine is not in the image (the breakables and the Babas are not affected)");
     if (!W.known) {

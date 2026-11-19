@@ -21,7 +21,8 @@
    (hookshot) The resource size table (restbl.h): when the mods serve files, the game's table (or the button prompts' copy of
    it) is served with every enabled mod's own table merged in (an entry larger than the game's wins) and the entry of every file
    a mod serves raised to what its size needs: two mods that each grow files load together. Written to
-   modcache/rsizetable.zs in the game folder at each start that needs it (merge_sizes). The members of a pack a mod serves
+   modcache/rsizetable.zs in the game folder, and kept there by what it was made of (the files' content hashes: host/modcache.h),
+   so a start with the same files serves it as it is (fit_sizes). The members of a pack a mod serves
    (Pack/.../x.pack.zs) have entries of their own: those that grew are raised too (pack_members, restbl.h restbl_pack_raise).
    (longshot) An archive several mods have (a SARC archive in a .zs file that the game has too: an actor pack, a layout or a
    text archive): the lowest mod's whole file used to win it and the others' changes were lost, though they may be to other
@@ -46,6 +47,7 @@
 #include "hos_paths.h"
 #include "mods_list.h"
 #include "options_path.h"
+#include "modcache.h"
 #include "restbl.h"
 #include "romfs_layers.h"
 #include <stdio.h>
@@ -1311,7 +1313,7 @@ static void hold_back(void) {
 
 /* ---- (longshot) an archive several mods have: one archive made of their copies (restbl.h restbl_sarc_merge) */
 #define ARCHIVE_MAX (256u << 20)   /* (the largest archive read, and made, decompressed: the game's largest is 24 MiB) */
-#define MERGE_RECORD "longshot archive merge 2"   /* (a record's first line: another number when what is made changes) */
+#define MERGE_RECORD "longshot archive merge 3"   /* (a record's first line: another number when what is made changes) */
 #define MERGE_LINES 16   /* (the files several mods changed that the log names, an archive) */
 
 static uint8_t *file_bytes(const char *path, size_t *n) {
@@ -1334,19 +1336,6 @@ static long long file_size(const char *path) {
     fclose(f);
     return size;
 }
-/* (FNV-1a over 8 bytes at a time, then the rest: only this PC's own record is compared with it) */
-static uint64_t hash_bytes(uint64_t h, const void *data, size_t n) {
-    const uint8_t *p = (const uint8_t *)data;
-    for (; n >= 8; p += 8, n -= 8) {
-        uint64_t w;
-        memcpy(&w, p, 8);
-        h = (h ^ w) * 0x100000001b3ull;
-        h ^= h >> 29;
-    }
-    for (; n; p++, n--) h = (h ^ *p) * 0x100000001b3ull;
-    return h;
-}
-
 /* the files inside an archive that a copy changed and another copy's change took the place of: for the log and the record.
    A name is any bytes up to a NUL, so it is kept without control characters (a line break in a name must not make a line of
    its own in the record or the log) and cut at MERGE_NAME bytes; the copies' numbers are kept as numbers, never read back out
@@ -1420,13 +1409,12 @@ static int record_read(const char *path, uint64_t key, long long *bytes, uint64_
     return ok;
 }
 
-/* 1 with the hash of the file at path; with want_bytes >= 0 only when it is that size */
+/* 1 with the content hash of the file at path (modcache.h: read only when its size or last write changed); with
+   want_bytes >= 0 only when it is that size */
 static int file_hash(const char *path, long long want_bytes, long long *bytes, uint64_t *hash) {
-    size_t n = 0;
-    uint8_t *b = want_bytes < 0 || file_size(path) == want_bytes ? file_bytes(path, &n) : NULL;
-    if (!b) return 0;
-    *bytes = (long long)n, *hash = hash_bytes(0xcbf29ce484222325ull, b, n);
-    free(b);
+    uint64_t n = 0;
+    if (!modcache_hash_path(path, hash, &n) || (want_bytes >= 0 && (long long)n != want_bytes)) return 0;
+    *bytes = (long long)n;
     return 1;
 }
 
@@ -1466,25 +1454,33 @@ static void merge_one(RomfsPath *e, MergeCount *count) {
     long long bytes = 0, has_bytes = 0;
     uint64_t hash = 0, has_hash = 0;
     if (!z || !plain || !zn || !who || !copies || !clashes) goto done;
-    uint64_t key = hash_bytes(hash_bytes(0xcbf29ce484222325ull, MERGE_RECORD, sizeof MERGE_RECORD), e->key, strlen(e->key) + 1);
-    for (int i = 0; i <= nc; i++) {   /* (what the archive is made of: each copy's bytes, in the list's order, then the game's) */
-        char host[MAX_PATH];
-        snprintf(host, sizeof host, "%s", i < nc ? u[i].host : game);
-        for (char *p = host; *p; p++) if (*p == '\\') *p = '/';
-        if (i < nc) who[i] = u[i].layer;
-        if (!(z[i] = file_bytes(host, &zn[i]))) {
+    /* (what the archive is made of: each copy's bytes, in the list's order, then the game's, by their content hashes: a start
+       with the same files reads none of them, modcache.h) */
+    uint64_t key = modcache_mix(modcache_mix(MODCACHE_HASH0, MERGE_RECORD, sizeof MERGE_RECORD), e->key, strlen(e->key) + 1);
+    for (int i = 0; i <= nc; i++) {
+        uint64_t h = 0, size = 0;
+        if (i < nc) who[i] = u[i].layer, size = u[i].size;
+        if (i < nc ? !modcache_hash(u[i].host, u[i].size, u[i].mtime, &h) : !modcache_hash_path(game, &h, &size)) {
             bad = i;
             break;
         }
-        const uint64_t size = zn[i];
-        key = hash_bytes(hash_bytes(key, &size, sizeof size), z[i], zn[i]);
+        key = modcache_mix64(modcache_mix64(key, size), h);
     }
     if (bad == -2 && record_read(record, key, &bytes, &hash, &members, copies, nc, clashes) &&
         (!bytes || (file_hash(path, bytes, &has_bytes, &has_hash) && has_hash == hash))) {
         cached = 1, made = bytes > 0;
     } else if (bad == -2) {
         clashes->n = 0, clashes->count = 0;
-        for (int i = 0; i <= nc; i++) {
+        for (int i = 0; i <= nc; i++) {   /* (the copies read only now: something of them changed) */
+            char host[MAX_PATH];
+            snprintf(host, sizeof host, "%s", i < nc ? u[i].host : game);
+            for (char *p = host; *p; p++) if (*p == '\\') *p = '/';
+            if (!(z[i] = file_bytes(host, &zn[i]))) {
+                bad = i;
+                break;
+            }
+        }
+        for (int i = 0; bad == -2 && i <= nc; i++) {
             size_t n = 0;
             plain[i] = hos_zs_decode(z[i], zn[i], &n, ARCHIVE_MAX);
             free(z[i]), z[i] = NULL;
@@ -1624,6 +1620,63 @@ static int pack_members(const RomfsPath *e, const char *host, const Restbl *base
     return r;
 }
 
+/* (longshot) The table is made from the final files and kept with a record of what it was made of (modcache/rsizetable.txt):
+   this code's version, the game's table and the prompts', each mod's own table, and each file the layers serve (its path, the
+   mod it is from and its bytes' hash: modcache.h). A start whose files are the same serves the table made before and reads
+   nothing (the hashes are kept by the files' size and last write); one file changed, added, taken away, or another order
+   that serves another copy, and it is made again. The first start after new files reads each served file's header and each
+   pack (seconds). */
+#define SIZES_RECORD "longshot size table 1"
+typedef struct { int tables, merged, raised, estimated, members, packs; } SizesCount;
+
+/* the key of what the table would be made of; 0 when a file of it cannot be read (it is made, and not kept) */
+static int sizes_content(const char *game_table, const char *prompts_table, uint64_t *key) {
+    uint64_t k = modcache_mix(MODCACHE_HASH0, SIZES_RECORD, sizeof SIZES_RECORD), h = 0, n = 0, set = 0;
+    if (!modcache_hash_path(game_table, &h, &n)) return 0;
+    k = modcache_mix64(k, h);
+    k = modcache_mix64(k, GetFileAttributesA(prompts_table) != INVALID_FILE_ATTRIBUTES && modcache_hash_path(prompts_table, &h, &n) ? h : 0);
+    for (int s = 0; s < nshipped; s++) {   /* (merged whatever their order: the larger entry wins) */
+        uint64_t e = modcache_mix(MODCACHE_HASH0, shipped[s].key, strlen(shipped[s].key) + 1);
+        e = modcache_mix(e, mods[shipped[s].mod].name, strlen(mods[shipped[s].mod].name) + 1);
+        e = modcache_mix64(e, (uint64_t)shipped[s].other << 1 | (uint64_t)(mods[shipped[s].mod].enabled != 0));
+        set += modcache_mix64(e, modcache_hash_path(shipped[s].host, &h, &n) ? h : 0);
+    }
+    for (size_t i = 0; i < romfs_slots(); i++) {   /* (each served file, whatever the table's order) */
+        const RomfsPath *p = romfs_slot(i);
+        const RomfsCopy *top = p ? romfs_top(p) : NULL;
+        if (!p || p->is_dir || (!top && !p->made)) continue;
+        if (p->made ? !modcache_hash_path(p->made, &h, &n) : !modcache_hash(top->host, top->size, top->mtime, &h)) return 0;
+        const char *from = p->made ? "" : mods[top->layer].name;
+        uint64_t e = modcache_mix(MODCACHE_HASH0, p->key, strlen(p->key) + 1);
+        e = modcache_mix(e, p->rel, strlen(p->rel) + 1);
+        e = modcache_mix(e, from, strlen(from) + 1);
+        set += modcache_mix64(e, h);
+    }
+    *key = modcache_mix64(modcache_mix64(k, set), (uint64_t)nshipped);
+    return 1;
+}
+
+/* the record at path: 1 when it is of key, with the table's size and hash (size 0: the game's own fits, none was made) */
+static int sizes_record_read(const char *path, uint64_t key, uint64_t *bytes, uint64_t *hash, SizesCount *c) {
+    char *text = read_text(path);
+    if (!text) return 0;
+    unsigned long long k = 0, b = 0, h = 0;
+    const int ok = !strncmp(text, SIZES_RECORD "\n", sizeof SIZES_RECORD) &&
+                   sscanf(text + sizeof SIZES_RECORD, "key %llx\nbytes %llu\nhash %llx\ncounts %d %d %d %d %d %d", &k, &b, &h,
+                          &c->tables, &c->merged, &c->raised, &c->estimated, &c->members, &c->packs) == 9 && k == key;
+    free(text);
+    if (ok) *bytes = b, *hash = h;
+    return ok;
+}
+static void sizes_record_write(const char *path, uint64_t key, uint64_t bytes, uint64_t hash, const SizesCount *c) {
+    char text[512];
+    const int n = snprintf(text, sizeof text, SIZES_RECORD "\nkey %016llx\nbytes %llu\nhash %016llx\ncounts %d %d %d %d %d %d\n",
+                           (unsigned long long)key, (unsigned long long)bytes, (unsigned long long)hash, c->tables, c->merged,
+                           c->raised, c->estimated, c->members, c->packs);
+    CreateDirectoryA(cache_dir, NULL);
+    if (n > 0 && (size_t)n < sizeof text && !write_file(path, text, (size_t)n)) remove(path);
+}
+
 static int fit_sizes(const char *game_dir) {
     if (!sizes_rel[0]) return 0;
     int any = nshipped > 0;
@@ -1633,14 +1686,29 @@ static int fit_sizes(const char *game_dir) {
     char path[MAX_PATH];
     size_t n = 0;
     snprintf(path, sizeof path, "%s/%s", hos_romfs_dir, sizes_rel);
-    uint8_t *raw = hos_zs_read(path, &n, 64u << 20);
-    Restbl *base = raw ? restbl_parse(raw, n) : NULL;
-    free(raw);
     /* (what is served without mods: the button prompts' copy where they made one, with room for their fonts; else the game's) */
     /* (prompts.c hos_prompts_romfs serves prompts/rsizetable.zs whenever the build made one: read here, not through it, as its
        first call chooses the controller's face, which is not known yet) */
-    char prompts_table[MAX_PATH];
+    char prompts_table[MAX_PATH], record[MAX_PATH + 8];
     snprintf(prompts_table, sizeof prompts_table, "%sprompts/rsizetable.zs", game_dir);
+    snprintf(record, sizeof record, "%srsizetable.txt", cache_dir);
+    uint64_t content = 0, was_bytes = 0, was_hash = 0, has_hash = 0, has_bytes = 0;
+    SizesCount was = {0};
+    const int keyed = sizes_content(path, prompts_table, &content);
+    if (keyed && sizes_record_read(record, content, &was_bytes, &was_hash, &was)) {
+        char made[MAX_PATH];
+        snprintf(made, sizeof made, "%srsizetable.zs", cache_dir);
+        if (!was_bytes || (modcache_hash_path(made, &has_hash, &has_bytes) && has_hash == was_hash && has_bytes == was_bytes)) {
+            if (was_bytes) snprintf(sizes_served, sizeof sizes_served, "%s", made), sizes_merged = 1;
+            hos_log("mods: resource size table: as made before from the same files (%d tables of mods merged, %d entries raised "
+                    "for mod files, %d for the members of %d packs)%s, %.0f ms", was.tables, was.raised, was.members, was.packs,
+                    was_bytes ? ", served from modcache" : ": the game's fits", (hos_now_ns() - t0) / 1e6);
+            return was_bytes > 0;
+        }
+    }
+    uint8_t *raw = hos_zs_read(path, &n, 64u << 20);
+    Restbl *base = raw ? restbl_parse(raw, n) : NULL;
+    free(raw);
     Restbl *out = NULL;
     if ((raw = hos_zs_read(prompts_table, &n, 64u << 20)) != NULL) {
         out = restbl_parse(raw, n);
@@ -1742,6 +1810,11 @@ static int fit_sizes(const char *game_dir) {
         }
     }
     restbl_free(out);
+    if (keyed && (served || !(merged || raised || members))) {   /* (kept: the next start with the same files serves it as it is) */
+        const SizesCount c = {tables, merged, raised, estimated, members, packs};
+        if (!served) sizes_record_write(record, content, 0, 0, &c);
+        else if (modcache_hash_path(sizes_served, &has_hash, &has_bytes)) sizes_record_write(record, content, has_bytes, has_hash, &c);
+    }
     hos_log("mods: resource size table: %d tables of mods merged (%d entries), %d entries raised for mod files (%d added files "
             "estimated), %d for the members of %d packs%s, %.0f ms (tables %.0f, files %.0f of which packs %.0f, writing %.0f)", tables,
             merged, raised, estimated, members, packs, served ? ", served from modcache" : ": the game's fits", (hos_now_ns() - t0) / 1e6,
@@ -1790,6 +1863,7 @@ void hos_mods_init(const char *image_path) {
     else snprintf(root_dir, sizeof root_dir, "%smods", game_dir);
     state_file(game_dir);
     snprintf(cache_dir, sizeof cache_dir, "%smodcache/", game_dir);
+    modcache_open(cache_dir);   /* (nothing is made there until a step asks) */
     carry_state(game_dir);
     note_state_file(game_dir);   /* (with or without mods: the build reads it) */
     if (GetFileAttributesA(root_dir) == INVALID_FILE_ATTRIBUTES) return;
@@ -1833,6 +1907,7 @@ void hos_mods_init(const char *image_path) {
        own with the prompts' entries merged in) */
     if (fit_sizes(game_dir)) romfs_serve(sizes_key, sizes_served, 1);
     else if (sizes_fallback[0]) romfs_serve(sizes_key, sizes_fallback, 0);
+    modcache_save();   /* (the files hashed at this start, by their size and last write: the next start reads none of them again) */
     for (int i = 0; i < nmods; i++) mod_text(&mods[i]);
     hos_log("mods: %d mods from %s: %zu RomFS entries", nmods, root_dir, romfs_count());
 }

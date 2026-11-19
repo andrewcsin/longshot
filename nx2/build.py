@@ -2082,7 +2082,9 @@ def main():
             lib = os.path.relpath(src, vk).split(os.sep)[0] in ("eden", "sirit")
             obj = os.path.join(obj_dir, "vk_" + name + ".o")
             extras = ((logo_text if os.path.basename(src) == "vk_imgui.cpp" else b"") +
-                      (output_device_deps if os.path.basename(src) == "vk_menu.cpp" else b"") +
+                      # (the playback devices' header, outside vdeps_roots: its users, the menu and its Audio tab's module, #1633)
+                      (output_device_deps if os.path.relpath(src, vk).replace(os.sep, "/") in ("vk_menu.cpp", "menu/audio.cpp")
+                       else b"") +
                       (ngx_deps if os.path.basename(src) == "vk_dlss.cpp" else b"") +
                       (xess_deps if os.path.basename(src) == "vk_xess.cpp" else b"") +
                       (imgui_deps if os.path.basename(src) in imgui_users else b""))

@@ -1882,6 +1882,7 @@ int debug_rows(int* out, int* dev, int* dev_head) {
 int debug_step(int sel, int dir) {
     int order[64], dev = 0, head = -1;
     const int n = debug_rows(order, &dev, &head);
+    if (n == 0) return sel;   // (#1633: no row shown on the tab: nothing to step to)
     int at = 0;
     while (at < n && order[at] != sel) at++;
     if (at == n) return order[0];
@@ -2445,6 +2446,7 @@ void draw_tune_bar(ui::Ctx& c) {
     }
     const float s = c.s;
     const int count = tab_row_count(cur_tab);
+    if (count == 0) return;   // (#1633: a tab with no row shown: no bar, and no count to step by)
     int& sel = tab_selected[cur_tab];
     if (sel >= count) sel = count - 1;
     auto heading_at = [&](int k) { return rows[tab_row_to_global(cur_tab, k)].heading; };
@@ -4892,6 +4894,9 @@ void menu_tick() {
         if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)
             if (pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: not on this tab)
             mods_tick(press, changed);
+        } else if (tab_row_count(cur_tab) == 0) {
+            // (#1633: a tab with no row shown, every row's shown() false: nothing to select or press, and no count to step
+            // by; tests/test_menu_empty_tab.py)
         } else {
             const int tab_count = tab_row_count(cur_tab);
             int& selected = tab_selected[cur_tab];

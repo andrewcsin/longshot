@@ -62,18 +62,18 @@ into a busy outdoor save takes a minute or two of stutter while the world stream
 
 Create a `longshot_env.txt` next to the launcher's runtime (the launcher writes it; see
 [Report slow performance](performance-report.md) for the file's format — it takes
-`NAME=value` lines, not shell syntax). These two are the Deck wins we measured:
+`NAME=value` lines, not shell syntax). These two are the Deck wins we measured; the first is now
+the Deck's default, so only the second needs the file:
 
 ```
-RX_VK_READBACK_LATE=newest
 HOS_SHORT_SLEEP_TIMER=1
 ```
 
 - `RX_VK_READBACK_LATE=newest` stops the host from waiting on the GPU before reading
   back small game textures. #238's Deck measurements (OLED, clock pinned) put it at
   about +20%: the main outdoor area 21.9 to 26.4 fps, the heavy view 24.3 to 30.3 fps. Our Deck
-  LCD arms (issue #716) all ran with it on. It is merged (#238) but off by default while
-  its desktop A/B settles; on Deck, it wins.
+  LCD arms (issue #716) all ran with it on. It is on by default on the Deck and the
+  handhelds Steam runs as one, and off elsewhere (`RX_VK_READBACK_LATE=0` turns it off).
 - `HOS_SHORT_SLEEP_TIMER=1` makes the host's waits resolve on a finer timer. On Deck it
   is worth a few percent and shortens the game's reaction to input.
 

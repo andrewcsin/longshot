@@ -3737,8 +3737,11 @@ void rb_diag_finish(RbDiag& d, uint64_t value) {
 bool readback_late_wanted(uint64_t size, bool newest) {
     static const readback_late::Rules rules = [] {
         const char* e = getenv("RX_VK_READBACK_LATE");
-        const readback_late::Rules r = readback_late::parse(e);
-        if (r.any()) logf("vk: readbacks read without their wait: RX_VK_READBACK_LATE=%s (newest %d, %d sizes)", e, (int)r.newest, (int)r.sizes.size());
+        readback_late::Rules r = readback_late::parse(e);
+        if (!e || !*e) r.newest = dev.policy.readback_late_newest;   // (unset: the device's default, device_policy.h)
+        if (r.any())
+            logf("vk: readbacks read without their wait: %s%s (newest %d, %d sizes)", e && *e ? "RX_VK_READBACK_LATE=" : "",
+                 e && *e ? e : "the default on a handheld", (int)r.newest, (int)r.sizes.size());
         return r;
     }();
     return readback_late::wanted(rules, size, newest);

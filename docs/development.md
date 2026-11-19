@@ -266,7 +266,9 @@ A CPU read of GPU results waits for the write-back of the submission that writes
 `RX_VK_READBACK_LATE=<rule>[,<rule>...]` names the ranges read without that wait, which then hold the frame before's
 values: `newest` (the range's writer is the newest submission handed out: the game reads it right after submitting the
 work that fills it, so it cannot count on that work being done) and a hex size (the ranges of exactly that many bytes);
-either rule is enough (`gpu/vk/readback_late.h`). Off unless set. On a Steam Deck OLED `newest` alone gives nearly all of
+either rule is enough (`gpu/vk/readback_late.h`). Unset, `newest` on the Steam Deck and the handhelds Steam runs as one
+(`device_policy.h` `readback_late_newest`) and none elsewhere: on an RTX 3090 the waits are 0.04-0.2 ms and the rule
+changed nothing measurable; set, the switch replaces that (`0`: none). On a Steam Deck OLED `newest` alone gives nearly all of
 the gain (a heavy view: 24.3 fps with no rule, 30.1 with `newest`, 24.9 with `3980`, 30.3 with both): two 0x3980-byte
 ranges are 40 to 45% of the readbacks' wait there, larger ranges the rest. It is not a rule for every range: the exposure
 meter read late is the white flashes the wait is there for. `RX_VK_LOG_READBACK_RANGES=1` logs the readbacks by range

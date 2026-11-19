@@ -12,7 +12,8 @@ as the game has it: the next one asked for, else the current one while it loads 
 units in use by its path; none with a direct request in. The switch's value: not set or empty is the default, a whole number
 its milliseconds, "off" 0, anything else the default.
 
-The patch: the choice goes through the host once, in the update only, where the update tests it; a file patched before, or
+The patch: the choice goes through the host once, in the update only, where the update tests it (with the registers as
+locals, only where the manager's register has its local: else not patched); a file patched before, or
 whose code differs (another game version), is left as it is; the host's function is declared.
 
 python -I -B tests/test_ocb_hold.py
@@ -198,6 +199,14 @@ class OcbHoldTests(unittest.TestCase):
         out, n = oot_patches.patch_ocb_hold(plain)
         self.assertEqual(n, 1)
         self.assertIn("    c->x[21] = hos_oot_ocb_pick(c, c->x[19], c->x[21]);", out)
+
+    def test_patch_locals_without_the_managers_local(self):
+        # (the choice in x21's local but no local for x19, the manager: c->x[19] may be stale there, so not patched)
+        no_x19 = LIFTED.replace(" x19_ = c->x[19],", "", 1)
+        self.assertNotEqual(no_x19, LIFTED)
+        self.assertEqual(oot_patches.patch_ocb_hold(no_x19), (no_x19, 0))
+        out, counts, lines = oot_patches.patch_file(no_x19, "code_037.c", False)
+        self.assertNotIn("hos_oot_ocb_pick", out)
 
     def test_patch_file_counts_it(self):
         out, counts, lines = oot_patches.patch_file(LIFTED, "code_037.c", False)

@@ -701,11 +701,37 @@ def main():
             f.write('#include "a64.h"\n%sf_80001000 { extern uint8_t hos_patch_on[]; const unsigned _s = hos_patch_on[0]; if (_s != 1u) '
                     '{ if (_s == 0u) { TAILCALL(f_80001000__s0); } } } */\n#define f_80001000 f_80001000__s0\n%s%s\nreturn;\n}\n'
                     '#undef f_80001000\n' % (sw.NOTE, head, olds[-1]))
+        # (a second version, in its own file, without the place: the review's point that an edit one version has and another has
+        # not goes unsaid. Now said, with the version's name)
+        with open(os.path.join(gen, "a64_switch_2.c"), "w", newline="\n") as f:
+            f.write('#include "a64.h"\n#define f_80001000 f_80001000__s1\n%s    c->x[0] += 2ULL;\nreturn;\n}\n#undef f_80001000\n' % head)
         with contextlib.redirect_stdout(io.StringIO()) as said:
             chunks.edit_c(gen, collections.Counter(), True, whole=True, jobs=1)   # (before: SystemExit, "found ... times")
         need("are only in a function's version with a mod switched off" in said.getvalue()
              and oot_patches.OUT_EDITS[-1][1] in open(os.path.join(gen, sw.FILE), encoding="utf-8").read(),
              "an output-size place only a version has: %s" % said.getvalue())
+        need("f_80001000__s1: Longshot's edit output size place %d of %d (nx2/oot_patches.py) is not found in it"
+             % (len(olds) - 1, len(olds)) in said.getvalue() and "f_80001000__s0: Longshot's edit" not in said.getvalue(),
+             "an edit one version has and another has not is not said: %s" % said.getvalue())
+
+        # ---- the review's point on #1576: the check that no patched function has locals reads the versions too
+        import guest_locals
+        gen = os.path.join(tmp, "locals")
+        os.makedirs(gen)
+        head = "void f_80003000(Ctx *__restrict A64_NOESC c) {\n"
+        with open(os.path.join(gen, "code_000.c"), "w", newline="\n") as f:
+            f.write('#include "a64.h"\n%s    c->x[0] += 1ULL;\nreturn;\n}\n' % head)
+        with open(os.path.join(gen, sw.FILE), "w", newline="\n") as f:
+            f.write('#include "a64.h"\n')
+        with open(os.path.join(gen, "a64_switch_1.c"), "w", newline="\n") as f:
+            f.write('#include "a64.h"\n#define f_80003000 f_80003000__s0\n%s    uint64_t x0_ = c->x[0];\n    hos_x(c);   /* %s) */\n'
+                    'return;\n}\n#undef f_80003000\n' % (head, guest_locals.PATCH_MARK))
+        try:
+            guest_locals.check_patched(gen)
+            stopped = ""
+        except SystemExit as e:
+            stopped = str(e)
+        need("80003000" in stopped, "a version with a patch's mark and locals passes the check: %r" % stopped)
     print("PASS: ExeFS patches switched at a start: a mod's code built in on or off, each function it changes in a version a "
           "state, run in every state against an interpreter (a cave with a branch, a call and an adr; a function only the "
           "unpatched code calls; two mods on one function; a third built in for good or left out; the hot file and the "

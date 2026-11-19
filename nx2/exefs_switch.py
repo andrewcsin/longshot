@@ -688,6 +688,9 @@ def rebuilt_for(gen, files):
     return out
 
 
+_current = None   # (the Switch write() wrote last, in this process: edit compares its functions as written)
+
+
 def lines(gen):
     """{a switched function's name: its line}, as a64_switch.c in gen records them; {} without the file or without any"""
     try:
@@ -736,16 +739,27 @@ def files(gen):
     return [os.path.join(gen, n) for n in [FILE] + more]
 
 
+def _found(counts, here):
+    """The names of Longshot's edits (nx2/oot_patches.py) a text had: patch_file's counts and output_size_file's places"""
+    import oot_patches
+    out = {k for k, v in counts.items() if v}
+    out |= {"output size place %d of %d" % (i, len(oot_patches.OUT_EDITS)) for i, n in enumerate(here) if n}
+    return out
+
+
 def edit(gen, supported, stepped):
     """(nx2/chunks.py edit_c) Longshot's edits and the page marks in the other versions, each version by itself: the edits
     find the first function with a head and want their places once, and a function with two switches has three other
     versions under one head. Counted nowhere: edit_c's counts are of the game's functions as written, once each.
-    stepped: the step divides' hook stayed in (oot_patches.report's rule, both or neither). Returns (the lines to print,
-    each output-size place's count over the versions)"""
+    stepped: the step divides' hook stayed in (oot_patches.report's rule, both or neither). An edit found in one version of a
+    function (or the function as written, when this lift wrote it: written()) and not in another is said: a mod's patch
+    changed the code it looks for, so that version runs without it (review of #1036). Returns (the lines to print, each
+    output-size place's count over the versions)"""
     import a64_lift
     import oot_patches
     import whole_write
     said, sizes = [], [0] * len(oot_patches.OUT_EDITS)
+    seen = collections.defaultdict(list)   # f_<addr> -> [(the version's name, the edits found in it)]
     for path in files(gen):
         with open(path, encoding="utf-8", newline="") as f:
             text = f.read()
@@ -754,12 +768,13 @@ def edit(gen, supported, stepped):
             continue
         parts = [text[:starts[0]]]
         for a, b in zip(starts, starts[1:] + [len(text)]):
-            name = BLOCK.match(text, a).group(2)
+            fn, name = BLOCK.match(text, a).groups()
             out, counts, rows = oot_patches.patch_file(INCLUDE + text[a:b], name, supported)
             if counts["step sites"] and not stepped:
                 out = oot_patches.unpatch_frame_seconds(out)
             out, here, more = oot_patches.output_size_file(out, name)
             sizes = [x + y for x, y in zip(sizes, here)]
+            seen[fn].append((name, _found(counts, here)))
             if not os.environ.get("A64_MARK_EACH"):
                 out = a64_lift.mark_groups(out, collections.Counter())
             # (an edit declares what it calls right after the include: those lines go below the version's #define, so they
@@ -773,6 +788,21 @@ def edit(gen, supported, stepped):
         new = "".join(parts)
         if new != text:
             whole_write.write_whole(path, new, newline="")
+    # (the function as written, as this lift's write() made it, before its edits: the same edits looked for in a copy)
+    own = _current if _current is not None and getattr(_current, "gen", None) == gen else None
+    for fn in sorted(seen):
+        rows = list(seen[fn])
+        e = int(fn[2:], 16)
+        if own is not None and e in own.written:
+            counts, _, _ = oot_patches.patch_file(INCLUDE + own.written[e], fn, supported)
+            _, here, _ = oot_patches.output_size_file(INCLUDE + own.written[e], fn)
+            rows.insert(0, ("%s as written" % fn, _found(counts, here)))
+        every = set().union(*(f for _, f in rows))
+        for name, f in rows:
+            for what in sorted(every - f):
+                said.append("exefs_switch: %s: Longshot's edit %s (nx2/oot_patches.py) is not found in it, as it is in another "
+                            "version of %s: a switched mod changes the code it looks for, and in that state the game runs "
+                            "without it" % (name, what, fn))
     return said, sizes
 
 
@@ -824,6 +854,7 @@ def write(sw, gen):
     a64_switch_<n>.c: the n-th other version of each function (install, written()), so no file holds two versions of one
     function (a giant's versions are compiled side by side, each cut into pieces: nx2/build.py). Written by every lift, with
     no switches too (the host reads the count); a64_switch_<n>.c an earlier lift left and this one does not write go"""
+    global _current
     text = "".join(sw.texts.values()) if sw else ""
     names = (set(sw.refs) | set(sw.texts) | {"f_%08x" % e for e in sw.funcs}) if sw else set()
     head = INCLUDE
@@ -848,4 +879,7 @@ def write(sw, gen):
         m = VERSION_FILE.fullmatch(old)
         if m and int(m.group(1)) not in slots:
             os.remove(os.path.join(gen, old))
+    if sw:
+        sw.gen = gen
+        _current = sw   # (edit: the functions as written, to look for the same edits in)
     return path

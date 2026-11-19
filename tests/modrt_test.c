@@ -156,8 +156,12 @@ lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, bool *present, lsapi_player
 /* (items: host/modapi/items.c's place. Its queue and the item service have their own checks, tests/test_game_items.py; here
    the namespace only has to exist: a grant is queued and never given, nothing is held, no item event fires) */
 static int64_t items_queued;
-lsapi_status lsapi_impl_items_grant(lsapi_ctx *ctx, lsapi_str item, int64_t count, lsapi_str key, lsapi_grant_state *out) {
-    (void)ctx, (void)item, (void)count, (void)key;
+lsapi_status lsapi_impl_items_grant(lsapi_ctx *ctx, lsapi_str item, const lsapi_grant_options *options,
+                                    lsapi_grant_state *out) {
+    (void)ctx;
+    /* (what the options record brought, for tests/test_modrt.py: the count and the key, "-" left out) */
+    printf("GRANT %.*s %lld %.*s\n", (int)item.len, item.ptr, options->has_count ? (long long)options->count : -1LL,
+           options->has_key ? (int)options->key.len : 1, options->has_key ? options->key.ptr : "-");
     items_queued++;
     *out = LSAPI_GRANT_STATE_QUEUED;
     return LSAPI_OK;

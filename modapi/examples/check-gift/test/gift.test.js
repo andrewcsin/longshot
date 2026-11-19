@@ -41,10 +41,10 @@ export default {
     game.enterMap("test-field");
     game.checkPlace(A);
     await game.frames(2);
-    game.loadSave();   // (the save does not have the bomb)
+    game.loadSlot(0);   // (the save does not have the bomb)
     await game.frames(2);
     assert.equal(gifts(game).length, 2, "given again");
-    game.saveGame().loadSave();
+    game.saveGame(0).loadSlot(0);
     await game.frames(2);
     assert.equal(gifts(game).length, 2, "in the save now");
   },
@@ -61,6 +61,6 @@ export default {
     await game.start();   // (subscribing needs items.read only)
     game.enterMap("test-field");
     game.checkPlace(A);
-    await assert.rejects(game.frames(1), /PermissionDenied: .*items\.grant/);
+    await assert.rejects(game.frames(1), /PermissionError: .*items\.grant/);
   },
 };

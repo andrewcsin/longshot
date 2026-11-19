@@ -14,15 +14,16 @@ since = "0.1"
 permission = "items.grant"
 contexts = ["mod"]
 doc = """Gives Link an item. The grant waits in the mod's queue, saved on the PC, and is given at the next frame where \
-the game can take an item (in play, not in a cutscene, not loading); `items.granted` then fires with this mod's id and \
+the game can take an item (in play, not in a cutscene, not loading); `granted` then fires with this mod's id and \
 the key. A grant given since the game last saved is given again when a save is loaded (an older save does not have \
 it). With a key, a grant is made once: a second grant with the same key does nothing and says `known`, in this session \
 and later ones, as a multiworld client needs."""
 params = [
   { name = "item", type = "string", doc = "The item by the game's own actor name, such as `Item_Bomb` or `Item_Melody_SariaSong`." },
-  { name = "count", type = "int", doc = "How many, 1 to 999." },
-  { name = "key", type = "string", doc = "A key that makes the grant once only (such as a multiworld item's index), up to 200 bytes; empty for none." },
+  { name = "options", type = "GrantOptions", optional = true, doc = "How many, and the grant's key; left out, one with no key." },
 ]
+# (spec 9.1 has grant return a Promise; the bindings have no asynchronous call yet, so it answers at once: queued, or
+# known. The grant's arrival is `granted`, with this mod's id and the key.)
 returns = { type = "GrantState", doc = "Whether it was queued, or a grant with this key was made before." }
 throws = ["UnknownNameError", "LimitError"]
 unknown_name = { list = "items", param = "item" }

@@ -61,6 +61,6 @@ export default {
 
   "cannot start without items.read": async (game, assert) => {
     game.revoke("items.read");
-    await assert.rejects(game.start(), /PermissionDenied: .*items\.read/);
+    await assert.rejects(game.start(), /PermissionError: .*items\.read/);
   },
 };

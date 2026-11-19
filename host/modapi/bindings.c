@@ -661,6 +661,9 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
         modrt_message(&m->api, "more than %d arguments", MODRT_ARGS);
         return throw_status(m, what, LSAPI_E_ARGUMENT, &res, argc, argv);
     }
+    /* a trailing options record given as undefined is left out (grant(item, undefined) is grant(item)): the thunk says
+       whether that one may be (a parameter with optional = true), as for a call that did not pass it */
+    if (argc > 0 && argc <= 32 && (f->record_args >> (argc - 1) & 1u) && JS_IsUndefined(argv[argc - 1])) argc--;
     lsapi_value vals[MODRT_ARGS];
     Held held[MODRT_ARGS];
     /* a structured argument the adapter refused: which, and why (its message, when the thunk refuses that argument) */

@@ -837,16 +837,16 @@ export class FakeGame {
     return out;
   }
 
-  // items.grant (host/modapi/items.c): queued, or known when a grant with the key was made before
-  _grantItem(item, count, key) {
+  // items.grant(item, { count, key }) (host/modapi/items.c): queued, or known when a grant with the key was made before
+  _grantItem(item, { count = 1, key } = {}) {
     itemName(item);
     if (count < 1 || count > 999)
       throw new ApiError("ArgumentError", `count: 1 to 999, not ${count}`);
-    if (new TextEncoder().encode(key).length > 200 || key.includes("\0"))
-      throw new ApiError("ArgumentError", "key: at most 200 bytes, without a NUL");
-    if (key !== "" && this._grants.some((g) => g.key === key))
+    if (key !== undefined && (key === "" || new TextEncoder().encode(key).length > 200 || key.includes("\0")))
+      throw new ApiError("ArgumentError", "key: 1 to 200 bytes, without a NUL (leave it out for none)");
+    if (key !== undefined && this._grants.some((g) => g.key === key))
       return "known";
-    this._grants.push({ item, count, key: key === "" ? null : key, state: "queued" });
+    this._grants.push({ item, count, key: key ?? null, state: "queued" });
     return "queued";
   }
 

@@ -144,6 +144,8 @@
   function makeFunction(f, ns) {
     const fixed = f.params.filter((p) => !p.variadic);
     const variadic = f.params.find((p) => p.variadic);
+    const optional = fixed.length > 0 && fixed[fixed.length - 1].optional === true;
+    const required = optional ? fixed.length - 1 : fixed.length;
     const name = what(ns, f.name, "()");
     let cached = null;   // { frame, value }: a function cached per frame (f.cache === "frame")
     const holder = {
@@ -152,10 +154,14 @@
           return cached.value;
         // The order of the C thunks: context, permission and feature first (the host), then the arguments.
         ask("enter", f.path, "");
-        if (args.length < fixed.length || (!variadic && args.length > fixed.length))
-          throw makeError("ArgumentError", name + " takes " + fixed.length + " argument(s), given " + args.length);
+        // (a trailing options record may be left out, or given as undefined: its fields all absent; as the C adapter)
+        if (optional && args.length === fixed.length && args[args.length - 1] === undefined)
+          args.pop();
+        if (args.length < required || (!variadic && args.length > fixed.length))
+          throw makeError("ArgumentError", name + " takes " + (required === fixed.length ? fixed.length
+            : required + " or " + fixed.length) + " argument(s), given " + args.length);
         const sent = [];
-        for (let i = 0; i < fixed.length; i++) {
+        for (let i = 0; i < Math.min(fixed.length, args.length); i++) {
           const err = checkValue(schema, fixed[i].type, args[i], name + "'s " + fixed[i].name);
           if (err)
             throw makeError("ArgumentError", err);

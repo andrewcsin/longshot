@@ -22,6 +22,7 @@ RULES = "docs/dev/reference/architecture.md#rules-from-mkw"
 FG_RULES = "docs/dev/reference/architecture.md#frame-generations-presents"
 MODUI_RULES = "docs/dev/reference/architecture.md#mod-ui-in-the-renderer"
 PACK_RULES = "docs/dev/reference/architecture.md#texture-packs-replace-at-upload"
+SANDBOX_RULES = "docs/dev/reference/architecture.md#the-process-sandbox"
 REQUIRED = [
     ("gpu/vk/vk_replay.cpp", "/// A submit on the replay thread: replayed as far", RULES),
     ("gpu/vk/vk_memory.cpp", "// (and the game's pools up to RX_VK_CAPTURE_POOL_MB", RULES),
@@ -42,6 +43,9 @@ REQUIRED = [
     ("gpu/vk/vk_texture.cpp", "/// A texture's override taken away: the GPU wrote it", PACK_RULES),
     ("gpu/vk/vk_texture.cpp", "/// The override's view for a sampled view of the whole texture", PACK_RULES),
     ("gpu/vk/vk_texture.cpp", "/// Whether a pack is on: asked of the host once", PACK_RULES),
+    ("host/hos_main.c", "/* (longshot) the process sandbox (host/sandbox_linux.c): the broker started, then", SANDBOX_RULES),
+    ("host/sandbox_linux.c", "int hos_sandbox_start(int argc, char **argv) {", SANDBOX_RULES),
+    ("host/broker.c", "int hos_broker_launch(const char *game_dir) {", SANDBOX_RULES),
 ]
 
 

@@ -2009,6 +2009,10 @@ static int game_main(int argc, char **argv) {
     hos_log("run_id: %s", hos_report_run_id());
     hos_game_layout_log();
     driver_env_log();
+    {
+        void hos_sandbox_log(void);   /* (what the process sandbox did before the log was open: host/sandbox_linux.c) */
+        hos_sandbox_log();
+    }
     void hos_crash_record_log_notes(void);
     hos_crash_record_log_notes();
     removed_switch_notes();
@@ -2333,6 +2337,11 @@ static void driver_env_choose(void) {
     fprintf(stderr, "%s\n", driver_env_said);
 }
 int main(int argc, char **argv) {
+    {   /* (longshot) the network broker (host/broker.c, `--broker`): first, so it starts nothing of the game */
+        int hos_broker_main(int argc, char **argv);
+        const int broker = hos_broker_main(argc, argv);
+        if (broker >= 0) return broker;
+    }
     {   /* (longshot) the crash window's helper of this run (host/hos_crash_dialog.c): first, so it starts nothing of the game */
         int hos_crash_helper_main(int argc, char **argv);
         const int helper = hos_crash_helper_main(argc, argv);
@@ -2359,6 +2368,14 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--prepare-shaders")) prepare_shaders = 1;
         else if (!strcmp(argv[i], "--romfs") || !strcmp(argv[i], "--user") || !strcmp(argv[i], "--compile-shaders")) i++;
+    }
+    // doc: docs/dev/reference/architecture.md#the-process-sandbox
+    /* (longshot) the process sandbox (host/sandbox_linux.c): the broker started, then the process confined, before SDL, the
+       sound or Vulkan start a thread (one already running would stay outside Landlock below ABI 8). Not for the builder's
+       preparation, which runs no game. HOS_SANDBOX=strict that cannot confine ends the start here */
+    if (!prepare_shaders) {
+        int hos_sandbox_start(int argc, char **argv);
+        if (hos_sandbox_start(argc, argv) < 0) return 1;
     }
     /* The builder's preparation worker needs Vulkan, but no SDL display. */
     const int window = prepare_shaders ? 0 : hos_display_init();

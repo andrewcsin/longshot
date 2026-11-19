@@ -27,7 +27,7 @@ How each part is implemented.
 
 Features: [crash window](reference/crash-window.md) · [fullscreen monitor](reference/fullscreen.md) ·
 [input](reference/input.md) · [mods](reference/mods.md) · [NFC tags](reference/nfc.md) · [saves](reference/saves.md) ·
-[upscalers and frame generation](reference/upscalers.md)
+[the process sandbox](reference/sandbox.md) · [upscalers and frame generation](reference/upscalers.md)
 
 The Modding API's core, for people working on Longshot (mod authors read [docs/modding](../modding/README.md)):
 [hook sites](reference/hooks.md) · [parity gates](reference/parity-gates.md) · [the controller's path and the mods'

@@ -354,7 +354,7 @@ MUTATIONS = {
     "held-numbers-swapped": ('"coop: world: breaks held %u -> %u", W.held_said, held);', '"coop: world: breaks held %u -> %u", held, W.held_said);'),
     "held-not-said-after-a-walk": ("    say_held();\n    ReleaseSRWLockExclusive(&W.game_lock);\n}\n\nvoid hos_oot_coop_world_start", "    ReleaseSRWLockExclusive(&W.game_lock);\n}\n\nvoid hos_oot_coop_world_start"),
     "held-not-said-after-a-stop": ('(breaks held %u)", held);\n    say_held();\n}', '(breaks held %u)", held);\n}'),
-    "held-not-said-after-a-wait": ("PAUSED_SAY_MS / 1000u);\n    say_held();\n}", "PAUSED_SAY_MS / 1000u);\n}"),
+    "held-not-said-after-a-wait": ("PAUSED_SAY_MS / 1000u);\n    }\n    say_held();\n}", "PAUSED_SAY_MS / 1000u);\n    }\n}"),
     # a gameplay lock that is busy when a ticket is asked is no answer (the seventh hold, h7): the room's own ticket and the members', the refresh that has none, the bound and the count
     "busy-own-ticket-waits": ('VERDICT(WORLD_DEFERS, "");', 'VERDICT(WORLD_WAITS, "no durable ticket");'),
     "busy-own-ticket-forgets": ('VERDICT(WORLD_DEFERS, "");', 'VERDICT(WORLD_STOPS, "no durable ticket");'),

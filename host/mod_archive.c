@@ -1070,3 +1070,60 @@ int mod_archive_unpack(ModArchive *a, const char *cache, char *out, size_t out_c
     return ok;
 #endif
 }
+
+int mod_archive_sweep(const char *cache, unsigned min_age) {
+    int removed = 0;
+#ifdef _WIN32
+    wchar_t *wcache = wide_path(cache);
+    if (!wcache) return 0;
+    const size_t n = wcslen(wcache);
+    wchar_t *pat = (wchar_t *)malloc((n + 16) * sizeof *pat);
+    if (!pat) {
+        free(wcache);
+        return 0;
+    }
+    swprintf(pat, n + 16, L"%ls\\.unpack-*", wcache);
+    FILETIME now_ft;
+    GetSystemTimeAsFileTime(&now_ft);
+    const uint64_t now = (uint64_t)now_ft.dwHighDateTime << 32 | now_ft.dwLowDateTime;   /* (100 ns since 1601) */
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(pat, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            const uint64_t at = (uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32 | fd.ftLastWriteTime.dwLowDateTime;
+            if (at > now || now - at < (uint64_t)min_age * 10000000ull) continue;
+            const size_t pn = n + wcslen(fd.cFileName) + 2;
+            wchar_t *p = (wchar_t *)malloc(pn * sizeof *p);
+            if (!p) continue;
+            swprintf(p, pn, L"%ls\\%ls", wcache, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(p);
+            else remove_tree(p);
+            removed++;
+            free(p);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    free(pat), free(wcache);
+#else
+    const int cfd = open(cache, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (cfd < 0) return 0;
+    const int dfd = dup(cfd);
+    DIR *d = dfd >= 0 ? fdopendir(dfd) : NULL;
+    if (!d && dfd >= 0) close(dfd);
+    const time_t now = time(NULL);
+    struct dirent *de;
+    while (d && (de = readdir(d))) {
+        if (strncmp(de->d_name, ".unpack-", 8)) continue;
+        struct stat st;
+        if (fstatat(cfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW)) continue;
+        if (st.st_mtime > now || (uint64_t)(now - st.st_mtime) < min_age) continue;
+        if (S_ISDIR(st.st_mode)) remove_tree_at(cfd, de->d_name);
+        else unlinkat(cfd, de->d_name, 0);
+        removed++;
+    }
+    if (d) closedir(d);
+    close(cfd);
+#endif
+    return removed;
+}

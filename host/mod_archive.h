@@ -99,6 +99,10 @@ int mod_archive_sha256(ModArchive *a, char hex[65]);
 /* Every entry unpacked into <cache>/<sha256> (cache: an existing folder, UTF-8). out: that folder's path. 1 when it holds
    the package (unpacked now, or before), or 0 with why and nothing left behind */
 int mod_archive_unpack(ModArchive *a, const char *cache, char *out, size_t out_cap, char *why, size_t why_cap);
+/* The fresh folders an unpack left in cache (`.unpack-*`: a run stopped in the middle of one) removed, when they were last
+   written at least min_age seconds ago (younger ones may be another run's unpack, going on now). Links are removed as links,
+   never followed. Returns how many were removed */
+int mod_archive_sweep(const char *cache, unsigned min_age);
 
 #ifdef __cplusplus
 }

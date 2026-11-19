@@ -10,6 +10,9 @@ extern "C" {
 
 /* The largest side png_decode_rgba takes at all (a caller's max_side above it is lowered to it) */
 #define PNG_DECODE_MAX_SIDE 16384u
+/* ...and at 16 bits a channel, whose inflated rows are twice an 8-bit image's (the decode's peak: the inflated rows and the
+   RGBA8 result, about 8 x the pixels for an 8-bit RGBA image, 12 x at 16 bits) */
+#define PNG_DECODE_MAX_SIDE_16 4096u
 
 /* The PNG in data[0, n) as RGBA8 rows, top first: malloc'd, *w x *h x 4 bytes. Takes every PNG of the standard's colour
    types and bit depths (grey, grey and alpha, RGB, RGBA, a palette; 1 to 16 bits, 16 kept as their high byte; tRNS),

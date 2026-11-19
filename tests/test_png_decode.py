@@ -202,6 +202,7 @@ def main():
             ("a height past the cap", png(ihdr(4, 65, 8, 6), idat, iend)),
             ("a height of 2^20", png(ihdr(4, 1 << 20, 8, 6), idat, iend)),
             ("interlaced", png(ihdr(4, 4, 8, 6, interlace=1), idat, iend)),
+            ("16 bits a channel past 4096 on a side", png(ihdr(4097, 1, 16, 6), idat, iend), 8192),
             ("another compression method", png(ihdr(4, 4, 8, 6, comp=1), idat, iend)),
             ("RGB at 4 bits", png(ihdr(4, 4, 4, 2), idat, iend)),
             ("a palette at 16 bits", png(ihdr(4, 4, 16, 3), idat, iend)),
@@ -221,8 +222,8 @@ def main():
             ("a length past the file", SIG + struct.pack(">I", 0xFFFFFFF0) + b"IHDR" + bytes(17)),
             ("a length over 2^31", SIG + struct.pack(">I", 0x80000001) + b"IHDR" + bytes(64)),
         ]
-        for name, data in refused:
-            out, _ = run(exe, tmp, data)
+        for name, data, *cap in refused:
+            out, _ = run(exe, tmp, data, *cap)
             if not out.startswith("refused: "):
                 raise SystemExit("FAIL: %s: not refused (%s)" % (name, out))
         # the cap is the caller's: the same 4 x 65 image is taken under a larger one

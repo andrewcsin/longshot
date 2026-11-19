@@ -54,7 +54,10 @@ from a mod.
   there are kept. A file that isn't a list leaves every mod on for that start and is kept as `mods.json.bad` once the
   player changes something; files of 1 MB or more are refused. A game folder's `longshot_mods.txt` is read once and
   renamed `longshot_mods.txt.imported`. The build reads the same list by the same rules: `make_game.py --mods <path to
-  mods.json>` (the file the launcher names to the game with `HOS_MODS_LIST`) ahead of every other rule, then
+  mods.json>` (the file the launcher names to the game with `HOS_MODS_LIST`) ahead of every other rule (a game folder
+  built by tools that take it has a `mods_switches=` line in its `longshot_version.txt`, the mods' switches that
+  folder's game reads, comma-separated: `HOS_MODS_LIST,HOS_NO_MODS`, `MODS_SWITCHES` in `nx2/make_game.py`; a launcher
+  sets them only for a game that has them, and a folder without the line was built by tools from before them), then
   `make_game.py --user <folder>`, `HOS_OPTIONS_FILE`, or the note the game leaves in `modcache/mods_json.txt`.
 - **`accepted`** (in a mod's entry): the code the player accepted, for a mod that changes the game's code (its
   `exefs` folder has patch files, `.ips` or `.pchtxt`, or code modules, `subsdk*`; any case). A mod with code is off

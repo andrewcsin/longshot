@@ -2168,6 +2168,10 @@ def lift_reads_env(name):
             and name not in COMPILE_ONLY_ENV)
 
 
+# (the mods' switches this build's game reads, for the launcher: longshot_version.txt's mods_switches= line. HOS_MODS_LIST
+# names the instance's mods.json, HOS_NO_MODS=1 is its Safe start (host/mods.c); a folder whose stamp lacks the line is from
+# tools before them. tests/test_mods_list.py checks each is read there)
+MODS_SWITCHES = ("HOS_MODS_LIST", "HOS_NO_MODS")
 LIFT_SCRIPTS = ("lift.py", "split_hot.py")   # (in nx2/: the two steps of the lift)
 LIFT_DATA = (".c", ".h", ".cpp", ".hpp", ".txt", ".json")
 
@@ -3535,6 +3539,7 @@ def main(a=None):
             f.write("source=%s\n" % _version.fingerprint(ROOT))
             if os.environ.get("LONGSHOT_BUILDER_EXE"):
                 f.write("builder=%s\n" % os.environ["LONGSHOT_BUILDER_EXE"])
+            f.write("mods_switches=%s\n" % ",".join(MODS_SWITCHES))   # (what the launcher may set for this folder's game)
             # (where the crash window's Report automatically posts the report: the game sends it itself, with the system's
             # curl (host/hos_crash_dialog.c). Left out of nx2/addresses.ini: no Send)
             import addresses as _addresses

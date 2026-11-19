@@ -1568,6 +1568,18 @@ static void spectate_respawn(void) {
     g.team[0].enemy_near = 1;
     o = g_run(&g, 10 * S);
     CHECK(o.state == ST_SPEC && o.watching == 4);   /* a first pick again, not the one watched the time before */
+    /* he comes back beside the one the move was asked for, though a press has moved the camera to another since */
+    Game b;
+    game_init(&b);
+    CoopDownedTeammate beside_two[2] = {mate(2), mate_at(4, 10, 0, 0, UP, "spot00")};
+    beside_two[0].position[0] = 40;
+    team_set(&b, 2, beside_two);
+    CHECK(g_spectate(&b).watching == 4);
+    g_run(&b, 3 * S - FRAME);
+    CHECK(g_step(&b, 0).move_beside == 4);
+    b.button = 1;   /* the answer comes in the frame the press watches the next one (2) */
+    CoopDownedOutput back = g_step(&b, 0);
+    CHECK(back.state == UP && back.by == 4);
     /* the hearts are the continue's, whatever the revive gives */
     Game r;
     game_init(&r);
@@ -2088,6 +2100,14 @@ static void threat_teller(void) {
     CHECK(!o.has_send);
     coop_downed_threat_frame(&t, t0 + 5 * S + 3 * FRAME, 1, 1, &o);
     CHECK(o.has_send && o.send.enemy_near == 1);
+    /* two seconds, as the number says */
+    CoopDownedThreatTeller two;
+    memset(&two, 0, sizeof two);
+    coop_downed_threat_frame(&two, 5 * S, 1, 1, &o);
+    coop_downed_threat_frame(&two, 7 * S - 1, 1, 1, &o);
+    CHECK(!o.has_send);
+    coop_downed_threat_frame(&two, 7 * S, 1, 1, &o);
+    CHECK(o.has_send);
     /* a clock of nothing still tells, and a clock that goes back tells nothing new */
     CoopDownedThreatTeller z;
     memset(&z, 0, sizeof z);

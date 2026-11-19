@@ -563,7 +563,7 @@ SW(RX_VK_PIPE_SKIP, kill, enum, "1: translation is waited for; a pending pipelin
 SW(RX_VK_PIPE_WAIT_MS, attempt, float, "off (0: no wait)", "Milliseconds a frame a draw on earlier frames' targets may wait for its pipeline, moved to the queue's front.")
 SW(RX_VK_PLAY_CACHE, kill, bool, "on (what play makes goes into play cache files; needs pipelineCreationCacheControl)", "0 puts every pipeline play makes into the one pipeline cache, as before the play generations.")
 SW(RX_VK_PLAY_SAVE_START_MB, tune, int, "64 MB (0: any growth, as before)", "Growth of the start's pipeline cache past which it is written again in play.")
-SW(RX_VK_POOL_IDLE, tune, int, "8 presents (target_pool::kIdlePresents)", "How many presents a pooled render target may wait unused before it is destroyed.")
+SW(RX_VK_POOL_IDLE, hw, int, "64 presents on an integrated GPU while render targets' memory is taken by size (RX_VK_TARGET_REUSE_MEMORY 1 or 2), else 8 (target_pool::idle_presents)", "How many presents a pooled render target may wait unused before it is destroyed.")
 SW(RX_VK_PRECOMPILE, kill, bool, "on in LONGSHOT_RELEASE builds (the builders'), off in development builds", "Turns the shader preparation before the title off (0) or on (1).")
 SW(RX_VK_PRECOMPILE_COMPUTES, tune, enum, "listed on Most and on Mesa's Intel driver; all for a preparation on All elsewhere", "Which compute programs the preparation builds: all, listed, learned or none.")
 SW(RX_VK_PRECOMPILE_SAVE_S, tune, int, "30 seconds (0: never)", "Build time of the noted pipelines past which the pipeline cache is written before the title.")

@@ -90,4 +90,20 @@ inline Miss miss_reason(const Tally& t) {
     return t.unusable ? Miss::unusable : Miss::too_new;
 }
 
+// The pool's hold while a pooled image's memory can be taken by size, on an integrated GPU: a shape not coming back is then no
+// longer memory held for nothing, it is the next new shape's allocation, and there each allocation is a kernel call. On a Steam
+// Deck in a camera turn, 8 presents let 2,255-2,946 images go idle and 1,006-1,104 new targets found the pool empty; 64 left
+// 22-29 empty, took 1,058-1,108 by size instead of 425-516, and the turn's frame rate rose past the control's spread. What bounds it
+// then is the pool's byte cap (default_mb), halved or given back under pressure (pool_pressure). Holding without the take measured
+// worse; on a discrete card the pool would fill to its cap, up to 768 MB of VRAM, for a gain measured only where an allocation is a
+// kernel call
+inline constexpr uint64_t kIdlePresentsReuse = 64;
+
+/// How long an image waits in the pool for a target of its shape, in presents: RX_VK_POOL_IDLE as set (at least 1), else
+/// kIdlePresentsReuse while the take by size is on (`reuse_level` 1 or 2) on an integrated GPU, kIdlePresents otherwise
+inline uint64_t idle_presents(const char* env, int reuse_level, bool integrated) {
+    if (env && *env) return (uint64_t)std::max(1, atoi(env));
+    return reuse_level >= 1 && integrated ? kIdlePresentsReuse : kIdlePresents;
+}
+
 }  // namespace mkwvk::target_pool

@@ -64,7 +64,9 @@ uint64_t hos_region_floor(void) { return region_floor; }
 
 /* (longshot, the control bridge: host/control.c) Whether [addr, addr + size) is wholly inside memory the runtime has
    mapped for the game: the image, the system region in use (our own objects), the heap, or an address region. A read or
-   write outside it is refused, never faulted. The classes it may fall in (0 none): */
+   write outside it is refused, never faulted. A region being freed (hos_region_free) counts as mapped until its pages are
+   handed back: a bridge read there meanwhile may return zeros, or old and new bytes mixed (harmless: the guest has freed
+   it). The classes it may fall in (0 none): */
 enum { HOS_MEM_IMAGE = 1, HOS_MEM_SYSTEM, HOS_MEM_HEAP, HOS_MEM_REGION };
 int hos_mem_region(uint64_t addr, uint64_t size) {
     uint64_t end;
@@ -206,7 +208,9 @@ int hos_regions(uint64_t (*out)[2], int cap) {
    discard would wipe. A second free of the address meanwhile (the guest freeing it twice) finds it marked and does
    nothing: were it to unlist the region, the address could be handed out again while the first discard still runs, and
    the first free would then unlist the new region. The region leaves the list before the thread waits for its core
-   again */
+   again. The renderer's question in discard_pages (rx_guest_imported) gives a core up and takes one back on its own;
+   here the thread holds none by then, so its hos_vcore_away answers 0 (this away has cleared any escape) and only the
+   hos_vcore_back below takes a core back: once for each region freed, as before this function gave its core up */
 void hos_region_free(uint64_t addr) {
     uint64_t size = 0;
     int found = 0;

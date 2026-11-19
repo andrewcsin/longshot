@@ -126,7 +126,9 @@ for events from worker-thread sites. They are off (one byte load) until somethin
 - `game_items_give(name, count, tag)` gives through `OneShotAddOrRemovePouchContent` with the reason `Script` (the
   Debug tab's call, moved here from `host/hos_main.c`), or sets a song's flag. The add it makes is reported to the next
   poll with the tag, which is how the API tells a mod its own grant arrived. A full pouch takes nothing, as for the
-  game's own scripts: the action finishes and the add says it did not add, so no `granted` event comes.
+  game's own scripts: the action finishes and the add says it did not add, so no `granted` event comes. While the
+  service watches (its add site on) such a give answers GAME_ITEMS_FULL, and the API keeps the grant queued and tries it
+  again 300 frames later.
 - `game_items_held(name)` is the pouch's count (the Debug tab's) or a song's flag.
 
 ## The API's side (`host/modapi/items.c`)

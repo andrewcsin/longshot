@@ -94,6 +94,7 @@ static _Thread_local struct {
     GameItemGrant open[ADD_DEPTH];
     int depth;
     uint32_t tag;
+    int added;   /* game_items_give: an add of its tag happened (the pouch took it; a full one takes nothing) */
 } tl;
 
 /* a C string at a guest address, bounded: at most GAME_ITEM_NAME - 1 bytes, "" when unreadable */
@@ -124,6 +125,7 @@ int game_items_site_added(Ctx *c) {
     if (tl.depth <= 0) return 0;   /* (the site was turned on during this add: its entry was not seen) */
     const int d = --tl.depth;
     if (d >= ADD_DEPTH) return 0;
+    if ((c->x[0] & 1) && tl.tag && tl.open[d].tag == tl.tag) tl.added = 1;
     if ((c->x[0] & 1) && __atomic_load_n(&watching, __ATOMIC_RELAXED) && tl.open[d].count > 0 && tl.open[d].item[0])
         record(&tl.open[d]);
     return 0;
@@ -400,11 +402,14 @@ int game_items_give(const char *name, int count, uint32_t tag) {
     if (!(game_items_features() & GAME_ITEMS_GIVE)) return -1;
     Ctx *c = own_ctx();
     if (!c) return 0;
-    tl.tag = tag;   /* (the add the action makes on this thread is reported with it) */
+    tl.tag = tag, tl.added = 0;   /* (the add the action makes on this thread is reported with it) */
     const int status = game_items_pouch_change(c, name, count);
-    tl.tag = 0;
+    const int added = tl.added;
+    tl.tag = 0, tl.added = 0;
     /* status 2: the action finished, whether or not the pouch had room (a full pouch takes nothing, as for the game's own
-       events: only the add that happened is reported); 3: it refused (the name is no pouch content); -1: not ready */
+       events: only the add that happened is reported); 3: it refused (the name is no pouch content); -1: not ready. With
+       the add site on (the service watched) a finish with no add of its tag is a full pouch: GAME_ITEMS_FULL, not taken */
     if (status < 0) return 0;
-    return status == 2 ? 1 : -1;
+    if (status != 2) return -1;
+    return added || !__atomic_load_n(&watching, __ATOMIC_RELAXED) ? 1 : GAME_ITEMS_FULL;
 }

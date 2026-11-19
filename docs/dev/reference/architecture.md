@@ -468,6 +468,45 @@ Script mods describe their UI as trees the host keeps (`host/modapi/ui.c`); the 
    text while it is typed into is the one exception (shown at once, sent as change events), and a window the player
    closes is hidden by the host at once whatever the mod does.
 
+## Texture packs replace at upload
+
+How a texture pack's image takes a game texture's place (the Modding API spec's 6.3, spike S5; a pack's author reads
+[docs/modding/textures.md](../../modding/textures.md)). The rules live in `gpu/vk/texture_pack.h` (no Vulkan, tested by
+`tests/test_texture_pack.py`); `gpu/vk/vk_texture.cpp`'s `pack_*` functions and `host/texture_packs.c` follow them.
+
+1. **A texture is known by its bytes, never by its address.** The renderer's texture is a GPU address and a descriptor, and
+   the game moves its textures (`host/oot_tex_compact.h`), so nothing else names it. The build writes a local index of every
+   BRTI in the player's own `**/*.bntx.zs` (`nx2/texture_index.py`: file, name, format, size, data offset, signature), and the
+   host takes, for each texture a pack replaces, its data's size, signature and full hash from the file the game is served
+   (`host/texture_packs.c`, cached in `modcache/texture_hashes.txt`). The index is made from the game: it stays in the game
+   folder, like the prompts and texts.
+2. **Two stages, and the second only on a candidate.** At a texture's first whole upload, for each replaced size equal to the
+   storage's or up to `kSlack` (256 KB) below it, the shape-free `texture_ahead::signature` (eight runs of 64 bytes, read where
+   they are); only when one matches, the full XXH64 over that size as `astc_reuse::Hasher` makes it. An ASTC texture's
+   `blocks_hash`, made at every first whole upload already (0.08 ms/MB), is that hash when the sizes are equal. Other formats
+   are hashed only while a pack is on.
+3. **The override is a separate image, for sampling only.** The game's image is uploaded as always; the pack's image (any
+   size, its own full chain of levels made by blits, RGBA8 viewed as UNORM or sRGB as the game's view is) is used by
+   `texture_view(..., ViewUse::Sample)` for a view of the whole texture (every level from the first, one 2D layer) in an
+   8-bit normalized format. Copies, render passes, storage views and views of some levels keep the game's image, so the
+   game's content is never lost and nothing the game reads back changes. A shader's texel fetch through a sampled view
+   cannot be told from a sample there: it reads the pack's image at the game's coordinates (a limit; textures loaded from
+   `.bntx` files are sampled).
+4. **The override goes when the texture stops being the file's.** `texture_written` (the GPU rendered, copied or stored into
+   it) and an upload after the first (the CPU wrote its storage) take it away; the draws' resolved views go stale with it
+   (`destroy_gen`), as when a texture goes, and a newly decoded image makes them stale too, so the next lookup takes it.
+5. **The game's thread never waits for a pack.** Images are decoded by the host on the renderer's decode thread (a PNG, size
+   capped: `host/png_decode.c`); until one is ready its textures sample their own image. One image serves every texture with
+   those bytes; the ones no texture uses are kept up to `kPackKeep` (512 MB) and then let go oldest first. They are not in
+   the texture cache's budget.
+6. **No pack, nothing runs.** `pack_on()` asks the host once (`MkwVkHost` version 38); with no replacement nothing is hashed
+   beyond what the ASTC reuse does, and the host reads neither the index nor a game file.
+7. **Unverified (S5): the uploaded storage is the BRTI's data byte for byte**, including the padding of its levels. The
+   check is one game run, twice: `RX_VK_LOG_TEX_HASH=1` in one area (each first whole upload's L.size, full hash and
+   signature), then `python -I nx2/texture_index.py --check-log <log 1> <log 2> --index <game folder> --romfs <romfs>`. It
+   reports how many uploads the index knows by signature, how many of those have the file's full hash, and how many hashes
+   the two runs share. `kSlack` covers a storage longer than the data; a storage shorter than it is never a candidate.
+
 ## The Insert menu
 
 Every row of the Insert (F1) menu belongs to a feature module: one feature's rows in a file of `gpu/vk/menu/`, with the

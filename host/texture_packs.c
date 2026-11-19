@@ -1,6 +1,6 @@
 /* (longshot) Texture packs: which of the game's textures the mods that are on replace, and with which image (the Modding API
    spec's 6.3; texture_packs.h; a pack's author reads docs/modding/textures.md, the renderer's side is
-   docs/design.md#14-texture-packs-replace-at-upload).
+   docs/dev/reference/architecture.md#texture-packs-replace-at-upload).
 
    A pack is a manifest mod that lists "gfx.textures" and has a textures/ folder of PNG images, each named for one of the
    game's textures:

@@ -19,6 +19,8 @@
 
 namespace mkwvk {
 
+struct PackImage;   // (longshot: a texture pack's image, vk_texture.cpp; texture_pack.h)
+
 struct Texture {
     VkImage image = VK_NULL_HANDLE;
     VmaAllocation allocation = nullptr;
@@ -78,6 +80,7 @@ struct Texture {
     uint64_t blocks_hash = 0;      // (longshot) decoded ASTC: its blocks' hash at its last whole upload, 0 when unknown (astc_reuse.h)
     bool freed_listed = false;     // (finalized by the game and listed by blocks_hash: its image may serve a new texture)
     bool reuse_retire = false;     // (its image served one: it goes at the next texture_frame unless used again first)
+    PackImage* pack = nullptr;     // (longshot) a texture pack's image its sampled views use instead: texture_pack.h
     uint32_t checked_epoch = 0;
     uint64_t last_frame = 0;  // the present it was last used in (the cache's age)
     uint64_t first_render_frame = 0;   // the present it was first rendered into in (0: never)

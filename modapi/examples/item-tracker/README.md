@@ -1,0 +1,21 @@
+# Item Tracker
+
+Logs each place Link checks (`check 3: <map>/<placement id>`) and each item that reaches his inventory (`item 5: 10 x
+Item_Arrow_Normal (pickUp)`), and at the first frame in play how many he holds of a few items. Places the game resets
+by itself (pots, grass, enemies) are counted but not logged.
+
+What it shows:
+
+- `items.on("checked")` and `items.on("granted")`, two events for two things: a chest opened, and the item it gave
+  (spec 8.2; in a multiworld one comes without the other);
+- the game's own names: items by their actor names (`Item_Bomb`), places by map and placement id, reasons as the game
+  gives them (`pickUp`, `buy`, `event`...). [docs/items.md](../../../docs/items.md) says where each comes from;
+- `items.held()` asked once, not every frame, since it calls into the game;
+- `longshot.has()` per event, so a build that has items but not checks still logs items.
+
+Its tests ([test/items.test.js](test/items.test.js)) script the fake game's `checkPlace`, `takeItem` and `setHeld`.
+Run them from the root of a Longshot checkout (Node 22 or later):
+
+```sh
+node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/item-tracker
+```

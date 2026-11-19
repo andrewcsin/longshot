@@ -1,8 +1,9 @@
 # Example mods
 
-Nine example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
+Eleven example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
 tests in the fake game and a README. They use only API 0.1 (the [reference](reference.md)), and hold no game data: map
-and flag names in them are made up.
+and flag names and placement ids in them are made up; item names are the game's own actor names, which the repository
+already holds ([items.md](../items.md)).
 
 Four are **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts`, tests in
 `test/*.test.ts`, the recommended `tsconfig.json`, a `package.json` with `typescript` (6.0.3) and the two `@longshot`
@@ -32,6 +33,8 @@ an example's `src/`, run `npm run build` in its folder and commit `dist/` with i
 | [speedrun-timer](../../modapi/examples/speedrun-timer) | Both events of a frame, each for its job (`frame` counts time, `update` reads `state()`), map changes and modes, and `requires` for the features it cannot do without | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/speedrun-timer` |
 | [save-tally](../../modapi/examples/save-tally) | [Storage](storage.md) in its three scopes, each a `Store` (`global`, `profile`, `save` of `longshot/storage`): per save (committed when the game saves, back with a reload, copied and deleted with the slot), across all saves, per mod list; a migration by `dataVersion` when the mod starts and at `save.loaded`, and a newer version's data refused (`NewerDataError`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/save-tally`; in the real runtime: `python -I tests/test_modstore.py --cc gcc` |
 | [flag-tracker](../../modapi/examples/flag-tracker) | `flags` read safely (`has` before `get`), reporting changes rather than every frame, and a fallback with `has()` where a build cannot read flags | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/flag-tracker` |
+| [item-tracker](../../modapi/examples/item-tracker) | `items.checked` and `items.granted`, two events for two things (a chest opened, and its item), the game's own names and reasons, `items.held()` asked once, and a fallback per event with `longshot.has()` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/item-tracker` |
+| [check-gift](../../modapi/examples/check-gift) | A multiworld client's core: `items.grant` with a key that makes a grant once only, its queue (given in play only, one a frame), `items.granted` naming the mod and the key, and a save loaded before the game saved giving the grant again | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/check-gift` |
 | [lib-and-dependent](../../modapi/examples/lib-and-dependent) | A library mod and a mod that depends on it with a version bound, and manifest variants the resolver refuses or reorders (too old, pinned, missing, off, optional, incompatible, a cycle and its fix with `~`). API 0.1 has no calls between mods, so the dependency is the manifests' alone | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib` and `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/dependent`; the resolver cases and the packages: `python -I tests/test_mod_manifest.py --cc gcc` and `python -I tests/test_mod_examples.py --cc gcc` |
 | [rupee-rain](../../modapi/examples/rupee-rain) | Changing the game with `state.write` ([Writes](writes.md)): `player.set({ rupees })` clamped to its range before the write, `flags.set` on a switch, waiting outside play (a write there returns false), a write landing after update, and `game.writes` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-rain` |
 | [link-hud](../../modapi/examples/link-hud) | A UI in TSX ([Mods' UI](ui.md)): Link's hearts and rupees on the HUD through `useGame`, a window with a `List` and a `Button`, `useState`, `useRef`, `useEffect`, style tokens; `tsconfig.json` with `jsxImportSource: "longshot/ui"`, the source in `src/` and the compiled `main.js` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/link-hud` |
@@ -50,9 +53,12 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
   `mods` namespace is M7), so lib-and-dependent's dependent keeps its own copy of the library's helper.
 - **A version range.** A dependency takes one operator (`>= 1.1.0`) and an id may not be listed twice, so an upper
   bound cannot be written beside a lower one.
-- **The spec's other permissions.** API 0.1 has three, `state.read`, `storage` (save-tally) and `state.write`
-  (rupee-rain); actors, items, UI and the network arrive with their modules.
+- **The spec's other permissions.** API 0.1 has five, `state.read`, `storage` (save-tally), `state.write`
+  (rupee-rain), `items.read` (item-tracker) and `items.grant` (check-gift); actors, UI and the network arrive with
+  their modules.
 - **A non-finite number argument.** The writes take whole numbers (`int`) only, so a mod cannot pass `NaN` or an
   infinity to a `number` parameter: misbehaving shows that check on the fake game's own `setPlayer` and `setState`.
 - **Hearts, the wallet and Link's position.** rupee-rain fills to 999 rather than the wallet's size (not read yet),
   heart containers are denied until `items.grant`, and Link cannot be moved ([Writes](writes.md#not-written-and-why)).
+- **A Promise.** `items.grant` cannot return one yet (the bindings have no asynchronous call): it says `queued` or
+  `known`, and the mod hears its grant arrive through `items.granted`, with its `mod` and `key`.

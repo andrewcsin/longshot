@@ -370,7 +370,8 @@ log.info("parts", 0.1, 1e21, 1.5e-7, -0, NaN, -Infinity, 123456789012, true, nul
          [2], new Uint8Array([1]), Symbol("s"), 5n, __handle(1, 1));
 const errs = [];
 for (const f of [() => game.flags.get(), () => game.flags.get(1), () => game.flags.get("\uD800"),
-                 () => game.flags.get("a", "b"), () => game.flags.get("nope"), () => has("nothing"), () => has(1),
+                 () => game.flags.get("a", "b"), () => game.flags.get("nope"),
+                 () => { if (has("nothing.newer") !== false) throw new Error("not false"); }, () => has(1),
                  () => game.frame.on(3), () => game.frame.on(() => {}, { once: true }), () => game.frame.on(() => {}, null),
                  () => game.frame.on(() => {}, undefined).off()]) {
   try { f(); errs.push("ok"); } catch (e) { errs.push(e.name); }
@@ -405,8 +406,9 @@ def check_values(exe, tmp, c):
         c.true("values: %s" % part, part in first, first)
     c.eq("values: log's parts, as the fake game shows them", got[1:2], [
         'parts 0.1 1e+21 1.5e-7 0 NaN -Infinity 123456789012 true null undefined {"a":[1]} [2] {"0":1} Symbol(s) 5 [handle]'])
-    c.eq("values: refusals by class name (has() takes only the API's features; on() only known options)", got[2:3], [
-        "ArgumentError ArgumentError ArgumentError ArgumentError UnknownNameError ArgumentError ArgumentError "
+    c.eq("values: refusals by class name (has() is false for a name this API lacks, a newer one's; on() takes only "
+         "known options)", got[2:3], [
+        "ArgumentError ArgumentError ArgumentError ArgumentError UnknownNameError ok ArgumentError "
         "ArgumentError ArgumentError ArgumentError ok"])
     c.eq("errors: the mod's own classes, their names and fields", got[3:4], [
         "true true true UnknownNameError flags nope true HostError ArgumentError function list,value"])

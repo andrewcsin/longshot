@@ -25,7 +25,8 @@
   const ObjectC = Object, ArrayC = Array, ErrorC = Error, TypeErrorC = TypeError, JSONC = JSON, MapC = Map, SetC = Set,
     WeakSetC = WeakSet, PromiseC = Promise, StringC = String, SymbolC = Symbol;
   const freezeOne = ObjectC.freeze, isArray = ArrayC.isArray, is = ObjectC.is, keysOf = ObjectC.keys,
-    hasOwn = ObjectC.prototype.hasOwnProperty, define = ObjectC.defineProperty;
+    hasOwn = ObjectC.prototype.hasOwnProperty, define = ObjectC.defineProperty, protoOf = ObjectC.getPrototypeOf,
+    OBJECT_PROTO = ObjectC.prototype;
   const DISPOSE = typeof SymbolC.dispose === "symbol" ? SymbolC.dispose : null;
   const game = api.game, L = api.longshot;
   const MAX_ID = 2147483647;
@@ -253,10 +254,20 @@
     return d;
   }
 
+  // (a plain object, as an object literal or a frozen record of the API makes one, or an array: what a selector returns)
+  function plain(v) {
+    if (isArray(v))
+      return true;
+    const p = protoOf(v);
+    return p === OBJECT_PROTO || p === null;
+  }
+
+  /** useGame's default: Object.is, or for two plain objects or two arrays their own keys' values by Object.is, one
+   *  level deep (so { life, rupees } or [a, b] made anew each update is the same value when its parts are) */
   function shallowEqual(a, b) {
     if (is(a, b))
       return true;
-    if (a === null || b === null || typeof a !== "object" || typeof b !== "object")
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || !plain(a) || !plain(b))
       return false;
     const ka = keysOf(a), kb = keysOf(b);
     if (ka.length !== kb.length || isArray(a) !== isArray(b))
@@ -599,17 +610,17 @@
     }
   }
 
-  function same(a, b) {
-    return is(a, b) || shallowEqual(a, b);
-  }
 
-  /** The value of selector(), read again at each `update`; the component renders again only when it changes (by
-   *  value, or shallowly for an object or an array) */
-  function useGame(selector) {
+  /** The value of selector(), read again at each `update`; the component renders again only when it changes: by
+   *  isEqual(previous, next) when given, else shallowly (shallowEqual) */
+  function useGame(selector, isEqual) {
     const [hk, first] = hook("useGame", "useGame");
     if (typeof selector !== "function")
       throw new TypeErrorC("useGame takes a selector function, such as () => player.state()?.life");
+    if (isEqual !== undefined && typeof isEqual !== "function")
+      throw new TypeErrorC("useGame's second argument is an equality function (previous, next) => boolean, or left out");
     hk.selector = selector;
+    hk.isEqual = isEqual || shallowEqual;
     hk.value = selector();
     if (first) {
       hk.watch = gameWatchers;
@@ -632,7 +643,13 @@
         markDirty(hk.f);
         continue;
       }
-      if (!same(v, hk.value))
+      let equal;
+      try {
+        equal = hk.isEqual(hk.value, v);
+      } catch (e) {   // (an equality function that throws: the value counts as changed, and the component renders again)
+        equal = false;
+      }
+      if (!equal)
         markDirty(hk.f);
     }
   }

@@ -50,9 +50,11 @@ export default {
     await assert.rejects(game.frames(1), /ArgumentError: longshot has\(\)'s feature must be a string/);
   },
 
-  "a name that is no feature: ArgumentError, not false": async (game, assert) => {
+  "a name that is no feature of this API: false, not an error": async (game, assert) => {
     game.enterMap("misbehave-unknown-feature");
-    await assert.rejects(game.frames(1), /ArgumentError: longshot has\(\)'s feature names no feature of API 0\.1/);
+    await game.frames(1);
+    assert.ok(game.logs.some((l) => l.text === "mana: false"));
+    assert.deepEqual(game.faults, []);
   },
 
   "a missing argument: ArgumentError": async (game, assert) => {

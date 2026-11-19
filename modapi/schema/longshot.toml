@@ -20,9 +20,10 @@ permission = "none"
 contexts = ["mod", "worker"]
 doc = """Whether a feature exists in this game build: a namespace (`game.flags`), a function or an event \
 (`game.flags.get`, `game.frame`) or a record's field (`player.state.life`). A named hook can be missing on one game \
-build until its site is mapped, so one mod can support several builds. A name that is no feature of this API version \
-is an ArgumentError, not false: the list of names is closed, and the types know it."""
+build until its site is mapped, so one mod can support several builds. A name this API version does not have is \
+false, not an error, so a mod written for a newer API asks an older game and is told no; the types list this \
+version's names, so a typo is still caught where the mod is written."""
 params = [
-  { name = "feature", type = "feature", doc = "The feature's name." },
+  { name = "feature", type = "feature", doc = "The feature's name (any text at run time; the types name this version's)." },
 ]
 returns = { type = "bool", doc = "True when the feature exists here." }

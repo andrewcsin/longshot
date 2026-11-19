@@ -55,7 +55,8 @@ int modrt_release(uint32_t *major, uint32_t *minor, uint32_t *patch) {
 
 lsapi_status lsapi_impl_has(lsapi_ctx *ctx, lsapi_feature feature, bool *out) {
     (void)ctx;
-    *out = lsapi_host_feature(feature);   /* (the thunk took only a name of the API's list) */
+    /* (LSAPI_FEATURE_NONE: a name this API version does not have, from a mod for a newer one: false, not an error) */
+    *out = feature != LSAPI_FEATURE_NONE && lsapi_host_feature(feature);
     return LSAPI_OK;
 }
 

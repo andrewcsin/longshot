@@ -161,7 +161,7 @@ loop, a callback or after an early `return`. A different order is a fault that s
 | `useRef(initial)` | `{ current }`, the same object every render |
 | `useMemo(fn, deps)` | `fn()` again only when a dep changed |
 | `useEffect(fn, deps?)` | `fn` after the frame's batch is committed; the function it returns is its cleanup, run before it runs again and when the component goes. No deps: after every render; `[]`: once |
-| `useGame(selector)` | `selector()` now, and again at each `update`; the component renders again only when the value changed (by `Object.is`, or shallowly for an object or an array, so `{ life, rupees }` is fine). The selector's calls need their permissions (`state.read`) |
+| `useGame(selector, isEqual?)` | `selector()` now, and again at each `update`; the component renders again only when the value changed: by default `Object.is`, or for two plain objects or two arrays their own keys' values one level deep, so a new `{ life, rupees }` each update is fine. `isEqual(previous, next)` decides instead when given (`true`: the same, no render), for a deeper value or a coarser test. The selector's calls need their permissions (`state.read`) |
 | `useSetting(id)` | `[value, set]` of one of the mod's declared settings (`mod.json` `"settings"`, spec 11.5); renders again when the player changes it |
 | `useEvent(event, fn)` | `event.on(fn)` for the component's life, for any event of the API (`update` of `"longshot/game"`); `fn` may change between renders without subscribing again |
 | `useFrame(fn)` | `fn(frame)` every game frame (`{ frame, dt }`), for animation: the one hook that costs every frame |

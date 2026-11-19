@@ -1608,10 +1608,12 @@ def emit_header(s):
       "        size_t k = 0;\n        while (k < s.len && n[k] && n[k] == s.ptr[k])\n            k++;\n"
       "        if (k == s.len && !n[k]) {\n            *out = (int)i;\n            return true;\n        }\n    }\n"
       "    return false;\n}\n\n")
-    w("/* A feature's name: well-formed text that names a feature of this API version (the list is closed) */\n")
+    w("/* A feature's name: well-formed text. One this API version does not have is LSAPI_FEATURE_NONE, which the service\n"
+      "   answers false: a mod written for a newer API asks has() of an older game and is told no, not thrown at. (The\n"
+      "   types keep the closed list: they name what this version has) */\n")
     w("static inline bool lsapi_arg_feature(const lsapi_value *v, lsapi_feature *out)\n{\n"
       "    lsapi_str s;\n    if (!lsapi_arg_string(v, &s))\n        return false;\n"
-      "    *out = lsapi_feature_find(s);\n    return *out != LSAPI_FEATURE_NONE;\n}\n\n")
+      "    *out = lsapi_feature_find(s);\n    return true;\n}\n\n")
     w("static inline bool lsapi_arg_value(const lsapi_value *v)\n{\n"
       "    switch (v->kind) {\n    case LSAPI_V_STRING:\n    case LSAPI_V_TEXT:\n"
       "        return (!v->as.s.len || v->as.s.ptr) && lsapi_utf8_ok(v->as.s);\n"
@@ -1801,9 +1803,6 @@ def emit_header(s):
                 w("    %s %s;\n" % (c_type(t), a))
                 w("    if (!lsapi_arg_%s(&args[%d], &%s)) {\n" % (k, i, a))
                 w("        res->arg = %d;\n" % i)
-                if k == "feature":
-                    w("        if (args[%d].kind == LSAPI_V_STRING)\n"
-                      "            res->why = \"names no feature of API %s\";\n" % (i, version))
                 w("        return %s;\n    }\n" % E_ARG)
                 call.append(a)
             if variadic:

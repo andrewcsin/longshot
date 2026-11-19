@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `f32b761275bed515`).
+This guide describes API **0.1** (schema sha256 `f4e9c9d24276bded`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -551,8 +551,9 @@ What that means for you:
 A part of the API that depends on a hook into the game's code can be missing on a game build until that hook is
 mapped for it. Such parts are **features**: a namespace, a function, an event, or a field of a record, named by its
 path (`game.flags.get`, `game.update`, `player.state.life`). `has(name)` says whether one exists here, and a
-manifest's `requires` keeps the mod off a build that lacks one. The list is closed: `has()` takes only these names
-and throws `ArgumentError` for any other, so a typo is caught rather than read as "missing". *From the schema:*
+manifest's `requires` keeps the mod off a build that lacks one. The types list exactly these names (`Feature`), so
+TypeScript catches a typo; at run time `has()` takes any text and says `false` for a name this API version does not
+have, so a mod written for a newer API runs on an older game and asks rather than throws. *From the schema:*
 
 <!-- generated:features -->
 `game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`

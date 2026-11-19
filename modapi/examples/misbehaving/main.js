@@ -24,8 +24,9 @@ const misdeeds = {
   },
   // a number where the API takes a feature's name: ArgumentError
   "misbehave-wrong-type": () => has(42),
-  // a name that is no feature of the API: ArgumentError, not false (the list is closed)
-  "misbehave-unknown-feature": () => has("player.state.mana"),
+  // a name that is no feature of this API (a newer API's, or a typo TypeScript would catch): false, not an error, so a
+  // mod for a newer API runs on an older game and asks
+  "misbehave-unknown-feature": () => log.info("mana:", has("player.state.mana")),
   // too few arguments: ArgumentError
   "misbehave-no-argument": () => flags.has(),
   // half of a UTF-16 surrogate pair, which has no UTF-8 form: ArgumentError

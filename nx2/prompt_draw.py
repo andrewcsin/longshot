@@ -21,7 +21,9 @@ import prompt_keys  # noqa: E402
 BODY, PART, INK, EDGE = (51, 51, 51, 255), (100, 100, 100, 255), (205, 205, 205, 255), (0, 0, 0, 255)
 # the Pro Controller's stick and d-pad (centre, half size in its picture's pixels) and the box the body is fitted in
 STICK, DPAD = (347, 228, 74), (453, 348, 70)
-BOX, DECK_BOX = (151, 43, 1009, 651), (70, 105, 1088, 573)
+from prompt_faces import DECK_FIT, DECK_MID  # noqa: E402
+BOX = (151, 43, 1009, 651)
+DECK_BOX = tuple(round(DECK_MID[i % 2] + (c - DECK_MID[i % 2]) * DECK_FIT) for i, c in enumerate((70, 105, 1088, 573)))
 SS = 4   # (the drawing's scale before the picture's size)
 
 
@@ -265,7 +267,8 @@ def keyboard_glyphs(add, gset, cmap, chars, hmtx, label_otf, kset, draw):
     """the keyboard face's glyphs into the game's font (add(name, charstring, width): faces_font's; kset: Kenney's font's glyphs;
     draw(target, Kenney name, scale): that glyph in the box of the game's glyph target, its charstring and width; label_otf: the
     game's bold font, for the keys whose names are words): {code point: glyph name} for every key at KEY_BASE + its code and
-    the sticks at STICK_KEYS.. (nx2/prompt_keys.py), and each key's advance by its code (256 of them: 0 none)"""
+    the sticks at STICK_KEYS.. (nx2/prompt_keys.py), and each key's advance by its code (256 of them: 0 none), then each
+    stick icon's at STICK_KEYS.. and at STICK_GAME.. (prompt_keys.STICKS' order)"""
     import io
     from fontTools.pens.boundsPen import BoundsPen
     from fontTools.pens.recordingPen import RecordingPen
@@ -317,6 +320,9 @@ def keyboard_glyphs(add, gset, cmap, chars, hmtx, label_otf, kset, draw):
             placed[prompt_keys.STICK_KEYS + i] = made[label]
         else:
             placed[prompt_keys.STICK_KEYS + i] = cmap[code]
+    # (then each stick icon's advance, the keys' own and the game's: a label shows them, host/prompts.c stick_shows)
+    widths += [hmtx[placed[prompt_keys.STICK_KEYS + i]][0] for i in range(len(prompt_keys.STICKS))]
+    widths += [hmtx[placed[prompt_keys.STICK_GAME + i]][0] for i in range(len(prompt_keys.STICKS))]
     return placed, widths
 
 

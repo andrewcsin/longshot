@@ -55,6 +55,22 @@ _DUALSENSE = _parts(1158, ((442, 334, 44), (716, 334, 44)), (312, 213, 45, 21), 
 _XBOX = _parts(1158, ((357, 202, 44), (695, 335, 44)), (462, 346, 41, 17), ((805, 146), (746, 205), (865, 206), (805, 260), 28),
                (516, 203, 18), (581, 116, 31), ((425, 39), (385, 69)))
 
+# the Steam Deck is drawn as wide as the other controllers (DECK_FIT of its box, nx2/prompt_draw.py DECK_BOX, about its
+# middle): wider, its d-pad and face buttons were under the page's labels, and no line came in to them straight
+DECK_FIT, DECK_MID = 0.84, (579.5, 339.0)
+
+
+def _fit(parts, k, mid):
+    """parts drawn k times the size about mid"""
+    out = {}
+    for name, v in parts.items():
+        if len(v) == 3:
+            out[name] = (mid[0] + (v[0] - mid[0]) * k, mid[1] + (v[1] - mid[1]) * k, v[2] * k)
+        else:   # (a box)
+            out[name] = tuple(mid[i % 2] + (c - mid[i % 2]) * k for i, c in enumerate(v))
+    return out
+
+
 FACES = {
     "xbox": dict(
         font="kenney_input_xbox_series.otf", prefix="xbox_",
@@ -96,9 +112,9 @@ FACES = {
             ("face", .935, .090, .036, "north"), ("face", .935, .270, .036, "south"), ("face", .900, .180, .036, "west"),
             ("face", .970, .180, .036, "east"), ("small", .125, .075, .024, "back"), ("small", .875, .075, .024, "start"),
             ("small", .150, .755, .030, "guide"), ("small", .850, .755, .030, None)]),
-        parts=_parts(1159, ((242, 230, 27), (917, 230, 27)), (157, 222, 25, 9), ((1009, 180), (974, 215), (1043, 215), (1009, 249), 16),
+        parts=_fit(_parts(1159, ((242, 230, 27), (917, 230, 27)), (157, 222, 25, 9), ((1009, 180), (974, 215), (1043, 215), (1009, 249), 16),
                      (209, 174, 9), (234, 437, 12), ((115, 153), (165, 144)), screen=(294, 159, 866, 491),
-                     ltrackpad=(169, 290, 279, 394), rtrackpad=(880, 290, 990, 394), more=(908, 420, 942, 454)),
+                     ltrackpad=(169, 290, 279, 394), rtrackpad=(880, 290, 990, 394), more=(908, 420, 942, 454)), DECK_FIT, DECK_MID),
         icons=dict(_DPAD, south="button_a", east="button_b", west="button_x", north="button_y", back="button_view",
                    start="button_options", lshoulder="button_l1", rshoulder="button_r1", ltrigger="button_l2",
                    rtrigger="button_r2")),

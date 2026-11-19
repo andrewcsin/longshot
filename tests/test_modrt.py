@@ -109,16 +109,69 @@ try { Array.prototype.extra = 1; r.push("assigned"); } catch (e) { r.push("assig
 r.push("instanceof:" + ((function () {}) instanceof Function));
 r.push("global open:" + (globalThis.mine = 1, globalThis.mine === 1));
 try { longshot.log = null; r.push("longshot writable"); } catch (e) { r.push("longshot:" + e.name); }
+for (const k of ["prepareStackTrace", "stackTraceLimit"]) {
+  const d = Object.getOwnPropertyDescriptor(Error, k);
+  r.push(k + ":" + ("value" in d && !d.writable && !d.configurable ? String(d.value) : "accessor"));
+  try { Error[k] = () => "mine"; r.push(k + " set"); } catch (e) { r.push(k + " set:" + e.name); }
+}
+import("./main.js").then(() => longshot.log.info("import() loaded"), (e) => longshot.log.info("import():" + e.name));
 longshot.log.info(r.join(" "));
 """
 CUTS_WANT = ("eval:undefined Function:TypeError ctor:TypeError async:TypeError gen:TypeError asyncgen:TypeError "
              "sab:undefined atomics:undefined wasm:undefined std:undefined os:undefined performance:undefined frozen:true "
-             "assign:TypeError instanceof:true global open:true longshot:TypeError")
+             "assign:TypeError instanceof:true global open:true longshot:TypeError prepareStackTrace:undefined "
+             "prepareStackTrace set:TypeError stackTraceLimit:10 stackTraceLimit set:TypeError")
 
 
 def check_prelude(exe, tmp, c):
     lines = run_direct(exe, tmp, "cuts", CUTS)
-    c.eq("prelude: the cuts and the freeze", mod_lines(lines, "local/cuts"), [CUTS_WANT])
+    c.eq("prelude: the cuts and the freeze, and import() refused", mod_lines(lines, "local/cuts"),
+         [CUTS_WANT, "import():TypeError"])
+    # Array.prototype's methods over a length they would walk without the interrupt: refused, quickly
+    t0 = time.monotonic()
+    lines = run_direct(exe, tmp, "arrays", r"""
+const out = [];
+const tryit = (name, f) => { try { out.push(name + ":" + f()); } catch (e) { out.push(name + ":" + e.name); } };
+tryit("join", () => Array.prototype.join.call({ length: 2 ** 53 - 1 }, ""));
+tryit("reverse", () => { const a = []; a.length = 2 ** 32 - 1; a.reverse(); return "done"; });
+tryit("copyWithin", () => Array.prototype.copyWithin.call({ length: 2 ** 40 }, 0, 1));
+tryit("concat", () => [].concat({ length: 2 ** 40, [Symbol.isConcatSpreadable]: true }).length);
+let n = 0;
+const sneaky = { get length() { return n++ ? 2 ** 53 - 1 : 1; }, 0: "a" };
+tryit("accessor", () => Array.prototype.join.call(sneaky, "-"));
+tryit("accessor mutating", () => Array.prototype.reverse.call({ get length() { return 2; } }));
+tryit("ordinary", () => [3, 1, 2].sort().join() + "/" + Array.prototype.map.call("ab", (x) => x + x).join("") +
+  "/" + Array.prototype.slice.call({ length: 2, 0: "x", 1: "y" }).join("") + "/" + [1, [2, [3]]].flat(2).length +
+  "/" + Array.prototype.join.name + Array.prototype.join.length);
+longshot.game.on("frame", () => { try { Array.prototype.shift.call({ length: 2 ** 53 - 1 }); } catch (e) { longshot.log.info("frame:" + e.name); } });
+tryit("flat", () => [1, [2, [3, [4]]]].flat(Infinity).join("") + [1, 2].flatMap((x) => [x, x * 10]).join(","));
+longshot.game.on("update", () => { const a = []; a.length = 2 ** 32 - 1; [a].flat(); });
+longshot.log.info(out.join(" "));
+""", after=["frames 1"])
+    c.eq("arrays: lengths over the cap refused, ordinary use kept", mod_lines(lines, "local/arrays"), [
+        "join:RangeError reverse:RangeError copyWithin:RangeError concat:RangeError accessor:a accessor mutating:TypeError "
+        "ordinary:1,2,3/aabb/xy/3/join1 flat:12341,10,2,20", "frame:RangeError"])
+    c.true("arrays: flat() over a sparse 2^32 - 1 is interrupted, not a hang",
+           any('fault in longshot.game.on("update"): interrupted' in l for l in lines), "\n".join(lines))
+    c.true("arrays: no hang", time.monotonic() - t0 < 20)
+    # the normalizer's own guard, a superscript device name, a FIFO, deep recursion
+    lines = run_direct(exe, tmp, "dotdot", 'import "./a/../../x.js";\n', files={"a/k.js": ""})
+    c.true("imports: ./a/../../ leaves the folder: refused", any(l.startswith("run failed") and "outside" in l for l in lines),
+           "\n".join(lines))
+    lines = run_direct(exe, tmp, "com", 'import "./COM\u00b9.js";\n', files={"COM\u00b9.js": ""})
+    c.true("imports: COM\u00b9 refused", any(l.startswith("run failed") for l in lines), "\n".join(lines))
+    if hasattr(os, "mkfifo"):
+        root = write_mod(tmp / "fifo", 'import "./pipe.js";\n')
+        os.mkfifo(root / "pipe.js")
+        t0 = time.monotonic()
+        lines = drive(exe, ["run local/fifo %s main.js" % root])
+        c.true("imports: a FIFO is not a file, and does not block", any(l.startswith("run failed") for l in lines) and
+               time.monotonic() - t0 < 20, "\n".join(lines))
+    lines = run_direct(exe, tmp, "deep", 'function f(n) { return f(n + 1) + 1; }\n'
+                       'try { f(0); } catch (e) { longshot.log.info("caught", e.name); }\n'
+                       'longshot.game.on("frame", () => f(0));\n', after=["frames 1", "faults"])
+    c.eq("stack: deep recursion is a RangeError", mod_lines(lines, "local/deep"), ["caught RangeError"])
+    c.eq("stack: uncaught, a fault, and the game goes on", [l for l in lines if l.startswith("faults")], ["faults local/deep 1 0"])
     # imports: only the mod's own files, by relative path, as source
     lines = run_direct(exe, tmp, "imp", 'import { x } from "./lib/x.js";\nlongshot.log.info("x", x);\n',
                        files={"lib/x.js": "export const x = 7;\n"})
@@ -188,6 +241,37 @@ def check_budgets(exe, tmp, c):
                        after=["frames 1"])
     c.true("faults: a rejected promise nothing handles", any("rejected and nothing handled it" in l for l in lines),
            "\n".join(lines))
+    # BigInt maths near the engine's million bits: not interruptible, a fault when it returns
+    lines = run_direct(exe, tmp, "bigint", 'longshot.game.on("frame", () => { (2n ** 999000n).toString().length; });\n',
+                       after=["frames 1"], files=None)
+    c.true("budget: a huge BigInt's text is a fault when it returns", any("it ran" in l for l in lines), "\n".join(lines))
+    # promise jobs: the deadline is looked at between them, what is left stays queued
+    lines = run_direct(exe, tmp, "jobs", r"""
+const big = Array.from({ length: 200000 }, (_, i) => String((i * 7919) % 200003));
+longshot.game.on("frame", (e) => {
+  if (e.frame !== 1) return;
+  for (let i = 0; i < 100; i++) Promise.resolve().then(big.toSorted.bind(big));
+});
+""", after=["frames 1"])
+    c.true("jobs: out of time between jobs is a fault", any("promise jobs still queued" in l or "it ran" in l for l in lines),
+           "\n".join(lines))
+    # subscriptions: slots used again, the stored ones bounded
+    lines = run_direct(exe, tmp, "subs", r"""
+for (let i = 0; i < 5000; i++) longshot.game.on("frame", () => {}).off();
+let n = 0;
+try { for (;;) { longshot.game.on("update", () => {}); n++; } } catch (e) { longshot.log.info(n, e.name); }
+""")
+    c.eq("subscriptions: off() frees the slot; 1,024 at once", mod_lines(lines, "local/subs"), ["1024 LimitExceeded"])
+    # a Uint8Array changed by a later argument's conversion: copied before
+    lines = run_direct(exe, tmp, "detach", r"""
+const u = new Uint8Array(1 << 20);
+longshot.log.info(u.length, { toJSON() { u.buffer.transfer(); return "gone"; } }, u.length);
+""")
+    c.eq("values: a buffer detached while the arguments are converted", mod_lines(lines, "local/detach"),
+         ['1048576 "gone" 1048576'])
+    # what a log line cannot carry
+    lines = run_direct(exe, tmp, "bidi", 'longshot.log.info("a\u0085b\u202ec\u2028d\x1be");\n')
+    c.eq("log: controls, NEL, separators and overrides become spaces", mod_lines(lines, "local/bidi"), ["a b c d e"])
     # the log's limit
     lines = run_direct(exe, tmp, "spam", 'let n = 0; try { for (;;) { longshot.log.info("x"); n++; } } catch (e) { '
                        'longshot.log.warn(e.name); }\n')
@@ -315,6 +399,15 @@ def check_loader(exe, tmp, c):
     lines = drive(exe, ["found %s a.pkg_1.0.0.lsmod 1" % pkg, "found %s a/pkg 0" % (mods / "a" / "pkg"),
                         "listed a/pkg 1 - [\"state.read\"]", "resolve %s" % cache, "start", "frames 1"])
     c.eq("loader: the folder wins", mod_lines(lines, "a/pkg"), ["the folder"])
+    # one mod's start a frame, in load order
+    write_mod(mods / "s" / "one", 'longshot.log.info("one");\n', {"id": "s/one"})
+    write_mod(mods / "s" / "two", 'longshot.log.info("two");\n', {"id": "s/two"})
+    lines = drive(exe, ["found %s s/one 0" % (mods / "s" / "one"), "found %s s/two 0" % (mods / "s" / "two"),
+                        "listed s/one 1 - [\"state.read\"]", "listed s/two 1 - [\"state.read\"]", "resolve %s" % cache,
+                        "start", "frames 1", "loads s/two", "frames 1"])
+    starts = [l for l in lines if "script runtime: started" in l or l.startswith("loads")]
+    c.true("loader: one entry module a frame", len(starts) == 3 and "s/one" in starts[0] and starts[1] == "loads 1" and
+           "s/two" in starts[2], "\n".join(lines))
     # off by default when mods.json does not say on; off with the resolver's reason; a broken manifest named
     write_mod(mods / "b" / "needs", "", {"id": "b/needs", "dependencies": ["c/missing >= 1.0.0"]})
     (mods / "broken").mkdir()

@@ -217,7 +217,7 @@ int modrt_game_flag_write(uint32_t hash, const char *kind, int64_t value);
    level has each, and the tests read them) */
 typedef struct {
     int64_t at_ns;        /* hos_now_ns() */
-    char mod[64];         /* the mod's id */
+    char mod[136];        /* the mod's id (whole: an id is at most 129 bytes; writes.c finds its mod by it) */
     char call[24];        /* "game.flags.set" or "player.set" */
     char flag[64];        /* the flag's name (cut to fit) */
     int64_t before;       /* its value before (0 when the write was refused before it was read) */

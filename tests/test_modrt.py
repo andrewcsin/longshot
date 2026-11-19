@@ -755,6 +755,16 @@ def check_writes(exe, tmp, c):
     c.true("writes: the mod's first write is at info, once", sum("changed the game" in l for l in lines) == 1 and
            any(l.startswith("LOG %d " % 2) and "changed the game" in l for l in lines), "\n".join(lines))
 
+    # a mod stopped in the frame of its write (its third fault): nothing of it is made
+    lines = run_direct(exe, tmp / "stopped", "writes",
+                       'import player from "longshot/player";\n'
+                       'game.update.on(() => { log.info("taken", player.set({ rupees: 50 })); });\n'
+                       'for (let i = 0; i < 3; i++) game.update.on(() => { throw new Error("fault " + i); });\n',
+                       grant=("state.read", "state.write"), before=["state play test-field child 12"] + WRITES_FLAGS,
+                       after=["frames 1", "trace"])
+    c.true("writes: taken at the call", "taken true" in mod_lines(lines, mid), "\n".join(lines))
+    trace = [l.split(" ")[1:] for l in lines if l.startswith("trace ") and l != "trace end"]
+    c.eq("writes: a mod stopped before its write is made: not made", trace[0][-1] if trace else None, "WriteRefusedError")
     # outside play: false, nothing written (the title, a load, the pause menu, a cutscene)
     for mode in ("title", "loading", "paused", "movie"):
         lines = run_direct(exe, tmp / mode, "writes", main, grant=("state.read", "state.write"),

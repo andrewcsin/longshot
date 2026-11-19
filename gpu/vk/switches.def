@@ -490,7 +490,7 @@ SW(RX_VK_LOG_RESTART, diag, bool, "off", "Logs the primitive restarts draws ask 
 SW(RX_VK_LOG_STAMP, diag, string, "no logging", "<lo>:<hi> hex guest addresses: logs up to 300 memory stamps in that range with their callers.")
 SW(RX_VK_LOG_SWIZZLE, diag, bool, "no logging", "Logs the swizzle of the first 12 sampled views of RGB9E5 textures.")
 SW(RX_VK_LOG_TABLE, diag, bool, "off: table-entry bound/unbound flips are logged 60 lines, then tracking stops", "Keeps logging storage table entries that are bound one frame and not the next, without the limit.")
-SW(RX_VK_LOG_TEX_HASH, diag, bool, "no logging", "Logs each texture's first whole upload (its L.size, full XXH64 and signature, up to 50000 lines), for nx2/texture_index.py --check-log: spike S5's check that uploads are the .bntx data byte for byte.")
+SW(RX_VK_LOG_TEX_HASH, diag, bool, "no logging", "Logs each texture's first whole upload (its L.size, full XXH64 and signature; with a texture pack on, also over the replaced sizes the slack reaches; up to 50000 lines), for nx2/texture_index.py --check-log: spike S5's check that uploads are the .bntx data byte for byte. A diagnosis switch: the lines are hashes of the game's data, so such a log stays on your PC, not in a report.")
 SW(RX_VK_LOG_TINY_FLUSH, diag, bool, "no logging", "Logs the values of up to 400 tiny (64 bytes or less) texture write-backs, such as a 1x1 luminance.")
 SW(RX_VK_LOG_UPLOADS, diag, int, "unset: no lines", "Present number from which texture uploads are logged, 200 of them.")
 SW(RX_VK_LOG_VMAP_CHANGING, diag, bool, "off: no lines", "Logs each vmap_changing call (pages about to be unmapped or remapped), up to 300 lines.")

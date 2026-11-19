@@ -95,6 +95,16 @@ MAX_WORDS = 16   # (a signature names as few words as make it unique: docs/hooks
 
 FORMS = ("entry", "return", "after", "before", "replace", "branch")
 AT_OFFSET = ("after", "before", "replace", "branch")   # (the forms at an instruction inside the function)
+# (the life rules' C: %%(table)s is the table's ident, %%(sym)s its symbol, %s the hit each template fills in)
+LIFE_RULES = (
+    "    { extern const void *volatile %%(sym)s; extern volatile uint32_t hos_table_readers_%%(table)s; "
+    "extern uint32_t hos_rules_life(Ctx *, const void *, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t); "
+    "if (__atomic_load_n(&%%(sym)s, __ATOMIC_RELAXED)) { "
+    "__atomic_add_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_SEQ_CST); "
+    "const void *_t = __atomic_load_n(&%%(sym)s, __ATOMIC_SEQ_CST); "
+    "if (_t) c->x[%%(next)s] = hos_rules_life(c, _t, c->x[%%(target)s], c->x[%%(life)s], (uint32_t)c->x[%%(old)s], "
+    "(uint32_t)c->x[%%(next)s], %s); "
+    "__atomic_sub_fetch(&hos_table_readers_%%(table)s, 1, __ATOMIC_RELEASE); } }   /* (nx2/hooks.py: rule %%(name)s) */")
 # The data rules' templates: (the host value's C type, {argument name: register letter}, the C, with %(sym)s the value's
 # symbol and %(<argument>)s each register's number). Each is the compiler's own C: a table names a template, never C
 RULES = {
@@ -111,6 +121,19 @@ RULES = {
     # the value = a register (the game tells the host something, as data: a store, no call)
     "note_u64": ("uint64_t", {"what": "x"},
                  "    { extern volatile uint64_t %(sym)s; %(sym)s = c->x[%(what)s]; }   /* (nx2/hooks.py: rule %(name)s) */"),
+    # An actor's life about to be written by a compare-and-swap (old: the life loaded, next: the life it writes, hit: the
+    # damage before the game clamped next at 0, target: the actor's life component, life: the address written), with the
+    # mods' damage rules: a table (a HOS_TABLE line; "table" is its type here), read only while one is published. Off (no
+    # table) is one load and a predicted branch; on, the host's C applies the table (host/game/rules.c hos_rules_life,
+    # never script) and answers the life to write, inside the table's reader count (sites.h's hos_table_enter and
+    # hos_table_leave, written out: a lifted file includes only a64.h). The relaxed load first keeps the count's two atomic
+    # adds off every write while no rule is set
+    "life_rules_hit": ("table", {"target": "x", "life": "x", "old": "w", "next": "w", "hit": "w"},
+                       LIFE_RULES % "(uint32_t)c->x[%(hit)s]"),
+    # the same at a write whose hit is what it takes off (old - next; host/game/rules.c applies nothing unless next is
+    # below old)
+    "life_rules": ("table", {"target": "x", "life": "x", "old": "w", "next": "w"},
+                   LIFE_RULES % "(uint32_t)c->x[%(old)s] - (uint32_t)c->x[%(next)s]"),
 }
 RULE_FORMS = ("entry", "return", "after", "before")
 
@@ -282,7 +305,8 @@ def check_site(raw):
         if can_return:
             raise ValueError("a rule cannot return from the function")
         if not isinstance(value, str) or not NAME.match(value):
-            raise ValueError("value: the name of the host value the rule reads (host/game/sites.def's HOS_VALUE lines)")
+            raise ValueError("value: the name of the host value the rule reads (host/game/sites.def's HOS_VALUE lines, or "
+                             "for a rule over a table its HOS_TABLE line)")
         regs = {a.split(":")[2]: a.split(":")[0] for a in args if a.count(":") == 2}
         for want, letter in sorted(RULES[rule][1].items()):
             if want not in regs or regs[want][0] != letter:
@@ -463,9 +487,9 @@ def line(s, values=None):
     is the instruction, closed by the emit). A rule: its template, with its value's symbol (values: host_values())"""
     if s.rule:
         ctype, regs, text = RULES[s.rule]
-        sym = (values or {}).get(s.value, (None, None, "hos_value_" + ident(s.value)))[2]
+        table, _, sym = (values or {}).get(s.value, (ident(s.value), None, "hos_value_" + ident(s.value)))
         named = {a.split(":")[2]: a.split(":")[0][1:] for a in s.args if a.count(":") == 2}
-        return text % dict(named, sym=sym, name=s.name)
+        return text % dict(named, sym=sym, name=s.name, table=table)
     d = CALLBACK % {"i": s.ident}
     i, note = s.ident, "   /* (nx2/hooks.py: site %s) */" % s.name
     if s.at == "branch":
@@ -594,12 +618,16 @@ def host_sites(path=SITES_DEF):
 
 
 def host_values(path=SITES_DEF):
-    """{name: (ident, C type, symbol)} of the values the host gives the rules (host/game/sites.def's HOS_VALUE lines)"""
+    """{name: (ident, C type, symbol)} of the values the host gives the rules (host/game/sites.def's HOS_VALUE lines), and
+    of its tables (HOS_TABLE lines: their type "table")"""
     if not os.path.isfile(path):
         return {}
     with open(path, encoding="utf-8") as f:
-        return {n: (i, t, sym) for i, n, t, sym in
-                re.findall(r'^HOS_VALUE\((\w+),\s*"([^"]+)",\s*(\w+),\s*(\w+)\)', f.read(), re.M)}
+        text = f.read()
+    out = {n: (i, t, sym) for i, n, t, sym in
+           re.findall(r'^HOS_VALUE\((\w+),\s*"([^"]+)",\s*(\w+),\s*(\w+)\)', text, re.M)}
+    out.update({n: (i, "table", sym) for i, n, sym in re.findall(r'^HOS_TABLE\((\w+),\s*"([^"]+)",\s*(\w+)\)', text, re.M)})
+    return out
 
 
 def apply(lifter, img, build_id, game=GAME, host_def=SITES_DEF, log=print):
@@ -620,8 +648,8 @@ def apply(lifter, img, build_id, game=GAME, host_def=SITES_DEF, log=print):
     wrong = ["%s (%s)" % (s.name, s.value) for s in sites if s.rule and
              (s.value not in values or values[s.value][1] != RULES[s.rule][0])]
     if wrong:
-        raise ResolveError("hooks: host/game/sites.def has no HOS_VALUE line of the rule's type for %s: the game would not "
-                           "link" % ", ".join(wrong))
+        raise ResolveError("hooks: host/game/sites.def has no HOS_VALUE line of the rule's type (a HOS_TABLE line for a rule "
+                           "over a table) for %s: the game would not link" % ", ".join(wrong))
     later = [s.name for s in sites if s.kind == "vslot"]
     if later:
         raise ResolveError("hooks: %s: vslot sites are part of the format but not implemented yet (the Modding API plan's "

@@ -240,3 +240,55 @@ signature = "d13203ff 5284c308"   # (sub sp, sp, #0xc80; mov w8, #0x2618)
 shape = "event"
 thread = "worker"
 args = ["x0:ptr:sequence"]
+
+# The mods' damage rules (host/game/rules.c; how the damage path was found, and what is known and not: docs/actors.md).
+# f_804bd8c0 applies a hit to an actor's life component (x19: the component an actor's components hold at +0x2b8, which
+# the event query QueryActorLife reads an actor's life and maximum through), called once a frame by GameActor's method
+# f_82c3d740 for each actor (Link and the enemies alike). It writes the life with one of two compare-and-swaps (cas w11,
+# w12, [x13]: the life loaded in w11, the new life in w12, x13 the life's address: the pointer at +0x1c10, plus 8). The
+# first is the damage, x9 still the whole hit before the game clamped the life at 0; the second adds w10 (the difference
+# is the hit when it lowers the life). Inline table rules, before each: off (no rule published) one load. The same two
+# places as the Debug tab's Damage taken (nx2/oot_patches.py patch_life here; the sites player.lifeHit and
+# player.lifeWrite where those are sites): this rule runs first, the Debug tab's scale after it.
+[[site]]
+name = "rules.lifeHit"
+doc = "An actor's life is about to be written by the damage's compare-and-swap: the mods' damage rules give the new life (w12)"
+function = "f_804bd8c0"
+at = "before"
+offset = 0x438
+signature_offset = 0x42c
+signature = "7201019f 1a8b13ec 2a0a03eb 88ab7dac 6b0a017f"   # (tst w12, #0x80000000; csel w12, wzr, w11, ne; mov w11, w10; cas w11, w12, [x13]; cmp w11, w10)
+shape = "data"
+thread = "worker"
+rule = "life_rules_hit"
+value = "rules.life"
+args = ["x19:ptr:target", "x13:ptr:life", "w11:u32:old", "w12:u32:next", "w9:u32:hit"]
+
+[[site]]
+name = "rules.lifeWrite"
+doc = "An actor's life is about to be written by the other compare-and-swap: the mods' damage rules give the new life (w12)"
+function = "f_804bd8c0"
+at = "before"
+offset = 0x610
+signature_offset = 0x608
+signature = "0b0a016c 2a0a03eb 88ab7dac 6b0a017f"   # (add w12, w11, w10; mov w11, w10; cas w11, w12, [x13]; cmp w11, w10)
+shape = "data"
+thread = "worker"
+rule = "life_rules"
+value = "rules.life"
+args = ["x19:ptr:target", "x13:ptr:life", "w11:u32:old", "w12:u32:next"]
+
+# The actors (host/game/actors.c; docs/actors.md). f_82c3d740 is a method of GameActor (its vtable 0x84b45e18, slot 51;
+# the class is registered under the name "GameActor" by f_83392300, with f_80ad3230 its creator), which Link and the other
+# actors share. It begins each actor's frame (it applies the hits above through the actor's life component). The site is
+# its entry: x0 the actor. Off until a mod holding actors.read runs; then each actor seen is recorded, and the service
+# makes its list at the next acquire phase.
+[[site]]
+name = "actors.update"
+doc = "A GameActor's frame begins (x0 the actor): the actor service notes that it is live"
+function = "f_82c3d740"
+signature_offset = 0x24
+signature = "d10f83ff aa0103f4 aa0003f3 94000000/fc000000 b946a668"   # (sub sp, sp, #0x3e0; mov x20, x1; mov x19, x0; bl *; ldr w8, [x19, #0x6a4])
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:actor"]

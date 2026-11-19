@@ -12,6 +12,7 @@ plan's M2; the spec's sections 4 and 8).
 | Each site's flag byte and callback slot | `host/game/sites.def` (the list), `host/game/sites.c`, `host/game/sites.h` |
 | The checks | `tests/test_hooks.py`, `tests/test_hooks_emit.py`, and each converted feature's own (`tests/test_text_speed.py`) |
 | The first named hooks for mods: the items' (`items.pouchAdd`, `items.pouchAdded`, `save.load`) | `host/game/items.c`; how they were found and what they cover: [items.md](items.md) |
+| The damage rules' (`rules.lifeHit`, `rules.lifeWrite`: inline rules over a table) and the actors' (`actors.update`) | `host/game/rules.c`, `host/game/actors.c`; how they were found: [actors.md](actors.md) |
 
 The build id is main's 40-digit build id in lower case, as `nx2/lift.py` reads it from the image (the supported dump's is
 `e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no folder gets no hooks, as today an
@@ -48,7 +49,7 @@ That is the supported build's first site: the Insert menu's Text speed and Text 
 | `offset` | bytes from the function's entry to the instruction of the site, a multiple of 4; `after`, `before`, `replace` and `branch` only | |
 | `can_return` | `entry` only: the callback's non-zero answer returns from the function at once | `false` |
 | `rule` | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | |
-| `value` | a rule's host value, by name (`host/game/sites.def`'s `HOS_VALUE` lines) | |
+| `value` | a rule's host value, by name (`host/game/sites.def`'s `HOS_VALUE` lines; a `HOS_TABLE` line for a rule over a table) | |
 | `signature` | the instruction words that find the site (below) | required |
 | `signature_offset` | bytes from the function's entry to the signature's first word, a multiple of 4 | 0 |
 | `shape` | `event` (tells), `filter` (may change the outcome; a serial site only) or `data` (a rule applied in C), the spec's 8.2 | required |
@@ -114,6 +115,8 @@ template's type instead). Off is a value of 0: one load and a predicted branch.
 | `mul_f32` | `sN:f32:out`, `sM:f32:in` | `uint32_t`, a float's bits | `out = in * value` when the value is not 0 (after a divide: the divide still runs, its flags as before) |
 | `scale_f32` | `sN:f32:out` | `uint32_t`, a float's bits | `out *= value` unless the value is 0 or 1.0 |
 | `note_u64` | `xN:...:what` | `uint64_t` | `value = what`: the game tells the host something with a store, no call |
+| `life_rules_hit` | `xN:ptr:target`, `xN:ptr:life`, `wN:u32:old`, `wN:u32:next`, `wN:u32:hit` | a table (`HOS_TABLE`) | while a table is published, `next = hos_rules_life(c, table, target, life, old, next, hit)`: the mods' damage rules at an actor's life write ([actors.md](actors.md)) |
+| `life_rules` | the same without `hit` | a table | the same, the hit being `old - next` |
 
 A table names a template and its registers, never C: a mod's rule (later) is the same data. Templates are added to
 `RULES` in `nx2/hooks.py` with their first user.
@@ -126,8 +129,12 @@ How the host fills a rule, with no lock on the game's side (`host/game/sites.h`)
 - a **table** (`HOS_TABLE(<ident>, "<name>", <symbol>)`, for rules over many keys: rewards, damage by source) is built
   whole by the host or a mod, never written again, and published with one atomic exchange of the pointer
   (`hos_table_publish`); a hook that loaded the old pointer finishes with the old table, so the old one is retired and
-  freed only once no hook can still hold it (below). No template reads a table yet: the first is added with its first
-  user, and reads it through `hos_table_enter` / `hos_table_leave`.
+  freed only once no hook can still hold it (below). The first templates that read one are `life_rules_hit` and
+  `life_rules` (the mods' damage rules): they test the pointer with a relaxed load first, so with no table published
+  they cost that load and a branch, and only then enter and leave the table as below (written out in the template, as
+  `hos_table_enter` and `hos_table_leave` do it: a lifted file includes only `a64.h`). On, the template calls the
+  host's C (`hos_rules_life`), never script: a table rule that needs more than a few instructions does its work in a
+  host function, called only while a table is there.
 
 #### When a replaced table is freed
 
@@ -269,6 +276,6 @@ game ships it; files that stop a site only together still stop the lift, whose m
   `items.granted` fire (the spec's 8.2 for worker-thread sites). A general queue for any site comes with the hook
   namespaces.
 - The unsafe tier (a mod's own sites, `builds` addresses, "Rebuild for mods").
-- Templates that read a table, and a way to change the control flow beyond `can_return` and `branch` (a branch not
-  taken; a jump elsewhere): added with their first users.
+- A way to change the control flow beyond `can_return` and `branch` (a branch not taken; a jump elsewhere): added with
+  its first users (the hook conversions' `allow` and `jump` forms).
 - `vslot` sites.

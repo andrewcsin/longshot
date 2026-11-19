@@ -24,7 +24,7 @@ For script mod authors:
 - [Mods' UI](ui.md): components in TSX, the elements, hooks, the HUD, windows, the settings page and slots, style,
   performance, and testing a UI in the fake game.
 - [Items](items.md): checks, items reaching the inventory, and giving items, for trackers and multiworld clients.
-- [The example mods](examples.md): nine examples with their tests, five in TypeScript, from
+- [The example mods](examples.md): eleven examples with their tests, five in TypeScript, from
   [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that depends on it, a
   TSX HUD, and test mods that break every rule.
 

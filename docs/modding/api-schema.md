@@ -317,6 +317,9 @@ The interface's name is a type name (UpperCamelCase, not taken); an interface no
   the thunk's generated `lsapi_arg_rec_<record>` checks each (known, given once, of its type) into a C struct with a
   `has_<field>` beside each field, and the service gets a pointer to it. `lsapi_function.record_args` says which
   arguments are records; the fake game's `values.js` makes the same checks.
+- The last parameter, when it is an options record, may be declared `optional = true` (`items.grant`'s `options`):
+  then the call may leave it out, or pass `undefined` (the adapter drops a trailing `undefined` record), and the thunk
+  hands the service a record with no field given (`lsapi_no_fields`). TypeScript sees `options?: GrantOptions`.
 - A structured `value` (a parameter that is not variadic, or a result) needs `api.toml`'s `[value]` table: `depth`,
   `bytes` and its `doc`. The adapter turns the script's value into JSON text, refusing what JSON cannot hold as it is
   (host/modapi/bindings.c `to_json`); the thunk checks the text again (`lsapi_json_scan`: well-formed, UTF-8, finite
@@ -428,7 +431,7 @@ rules (docs/modding/packages.md). `longshot-mod types` writes the mod's `longsho
 | 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | **Done** (writes.md). Checked at the call, made after `update` (reads within a frame see its snapshot); `player.set` takes a record (`PlayerChanges`) |
 | 8.2 | `once()`/`next()` and filters (`intercept`) on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority) |
 | 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | Frozen tables applied in C on worker threads: a new kind beside function and event |
-| 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/items.md](../items.md)); the rest M7 piece 3 | `grant` answers `queued`/`known` and takes `(item, count, key)`: a Promise result (`async = true`) and an options record wait for the bindings to have them; `items.rewards` is a data rule (below) |
+| 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/items.md](../items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers `queued`/`known`: a Promise result (`async = true`) waits for the bindings to have one; `items.rewards` is a data rule (below) |
 | 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | First handle type: `handle<Actor>` in the type grammar, `StaleHandle` error |
 | 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | The filter needs no site (plan S1) |
 | 9.10 | `camera` | `state.read`, `camera.control` | M7 piece 6 | |

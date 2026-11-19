@@ -5,7 +5,10 @@
 // one can come without the other. A place the game resets by itself (a pot, grass, an enemy) is counted apart and not
 // logged, so the log stays far below its 100 lines a second. Plain JavaScript.
 
-const { log, game, items } = longshot;
+import { has } from "longshot";
+import { state, update } from "longshot/game";
+import { checked, granted, held } from "longshot/items";
+import log from "longshot/log";
 
 // Items to report at the start, by the game's own actor names (docs/items.md).
 const WATCH = ["Item_Bomb", "Item_Arrow_Normal", "Item_DekuNut", "Item_Melody_SariaSong"];
@@ -14,8 +17,8 @@ let checks = 0;      // lasting checks this session
 let resetting = 0;   // checks of places the game resets by itself
 let got = 0;         // items that reached the inventory
 
-if (longshot.has("items.checked"))
-  items.on("checked", (e) => {
+if (has("items.checked"))
+  checked.on((e) => {
     if (e.resets) {
       resetting += 1;
       return;
@@ -26,21 +29,21 @@ if (longshot.has("items.checked"))
 else
   log.warn("item-tracker: this game build cannot see checks; only items are logged");
 
-if (longshot.has("items.granted"))
-  items.on("granted", (e) => {
+if (has("items.granted"))
+  granted.on((e) => {
     got += 1;
     const from = e.mod ? `, from ${e.mod}` : "";
     log.info(`item ${got}: ${e.count} x ${e.item} (${e.reason}${from})`);
   });
 
-if (longshot.has("items.held")) {
+if (has("items.held")) {
   let summarised = false;
-  game.on("update", () => {
-    if (summarised || game.state().mode !== "play")
+  update.on(() => {
+    if (summarised || state().mode !== "play")
       return;
     summarised = true;
     // held() asks the game at the call: once, here, not every frame
-    log.info(`holding: ${WATCH.map((name) => `${name} ${items.held(name) ?? "?"}`).join(", ")}`);
+    log.info(`holding: ${WATCH.map((name) => `${name} ${held(name) ?? "?"}`).join(", ")}`);
   });
 }
 

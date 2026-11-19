@@ -1,11 +1,11 @@
-/* The `items` namespace (modapi/schema/items.toml): its events from the item service (host/game/items.h) and the mods'
+/* The module longshot/items (modapi/schema/items.toml): its events from the item service (host/game/items.h) and the mods'
    grants, with their queue kept on the PC. What the game's item path is and what each piece covers: docs/items.md.
 
    Events. While a running mod holds items.read or items.grant, the service watches (its sites on, the flags compared at
    each poll) and is polled after `update` at the acquire phase (loader.c, modrt_items_frame): each check it reports fires
    `items.checked`, each add `items.granted`, in the order the game made them. With no such mod nothing is watched.
 
-   Grants. `items.grant` puts a grant in its mod's queue: (mod, item, count, key), in one of three states:
+   Grants. `grant(item, { count, key })` puts a grant in its mod's queue: (mod, item, count, key), in one of three states:
 
      queued   waits; at most one grant a frame is given, when the game can take one (game_items_ready) and its mod runs
      given    the game took it since its last save: a save loaded (the service's `reloaded`) puts it back to queued, since
@@ -207,8 +207,12 @@ static int find_key(const char *mod, const char *key) {
     return -1;
 }
 
-lsapi_status lsapi_impl_items_grant(lsapi_ctx *ctx, lsapi_str item, int64_t count, lsapi_str key, lsapi_grant_state *out) {
+lsapi_status lsapi_impl_items_grant(lsapi_ctx *ctx, lsapi_str item, const lsapi_grant_options *options,
+                                    lsapi_grant_state *out) {
     char name[GAME_ITEM_NAME], k[KEY_MAX + 1];
+    /* (the options record: each field may be left out, never null: one with no key) */
+    const int64_t count = options->has_count ? options->count : 1;
+    const lsapi_str key = options->has_key ? options->key : (lsapi_str){"", 0};
     if (!game_item_name_ok(item.ptr, item.len)) {
         modrt_message(ctx, "\"%.*s\" is not an item's name (the game's actor names: letters, digits and _, as Item_Bomb)",
                       (int)(item.len > 64 ? 64 : item.len), item.ptr);
@@ -218,8 +222,8 @@ lsapi_status lsapi_impl_items_grant(lsapi_ctx *ctx, lsapi_str item, int64_t coun
         modrt_message(ctx, "count: 1 to 999, not %lld", (long long)count);
         return LSAPI_E_ARGUMENT;
     }
-    if (key.len > KEY_MAX || memchr(key.ptr, 0, key.len)) {
-        modrt_message(ctx, "key: at most %d bytes, without a NUL", KEY_MAX);
+    if ((options->has_key && !key.len) || key.len > KEY_MAX || memchr(key.ptr, 0, key.len)) {
+        modrt_message(ctx, "key: 1 to %d bytes, without a NUL (leave it out for none)", KEY_MAX);
         return LSAPI_E_ARGUMENT;
     }
     memcpy(name, item.ptr, item.len), name[item.len] = 0;

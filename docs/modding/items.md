@@ -1,20 +1,24 @@
 # Items: checks, items and grants
 
-`longshot.items` tells a mod when Link checks a place and when an item reaches his inventory, and lets a mod give him
-items. It is what a tracker, a randomizer's client or a multiworld (Archipelago) client is built on. The reference is
-[reference.md#items](reference.md#items); how the game does it underneath is [docs/items.md](../items.md).
+The module `longshot/items` tells a mod when Link checks a place and when an item reaches his inventory, and lets a
+mod give him items. It is what a tracker, a randomizer's client or a multiworld (Archipelago) client is built on. The
+reference is [longshot/items](reference.md#longshotitems); how the game does it underneath is
+[docs/items.md](../items.md).
 
 > **Preview.** Built from reading the game's code; not yet played with. [docs/items.md](../items.md#what-a-game-run-has-to-confirm)
 > lists what a first run will confirm.
 
 ## Two events: a check, and an item
 
-```js
-const { log, items } = longshot;
+```ts
+import { checked, granted } from "longshot/items";
+import * as log from "longshot/log";
 
-items.on("checked", (e) => log.info(`checked ${e.location}`));          // a chest opened, a heart taken
-items.on("granted", (e) => log.info(`got ${e.count} x ${e.item} (${e.reason})`));
+checked.on((e) => log.info(`checked ${e.location}`));          // a chest opened, a heart taken
+granted.on((e) => log.info(`got ${e.count} x ${e.item} (${e.reason})`));
 ```
+
+Each event is a value with `on(listener)`, as `update` is, and returns a subscription (`off()`).
 
 A **check** and an **item** are different things (the spec's 8.2): opening a chest is a check, and its item is a grant.
 In a multiworld, a chest may hold another player's item, so the check comes without a local item; and an item sent by
@@ -28,7 +32,7 @@ order the game made them. The game adds items on its own threads; they are told 
 | What | Named by | Example |
 |---|---|---|
 | An item | the game's actor name of it | `Item_Bomb`, `Item_Arrow_Normal`, `Item_DekuNut`, `Obj_Heart_Piece`, `Item_Token_Gold`, `Item_Melody_SariaSong` |
-| A place (a check) | `map/id`: the map Link was in (as `game.state().map`) and the placement's 64-bit id, 16 hex digits | `InsideTheDekuTree/00a1b2c3d4e5f607` |
+| A place (a check) | `map/id`: the map Link was in (as `state().map` of `longshot/game`) and the placement's 64-bit id, 16 hex digits | `InsideTheDekuTree/00a1b2c3d4e5f607` |
 | A reason | the game's own reasons for an item reaching the pouch, plus `learned` for a song | `pickUp`, `buy`, `borrow`, `event`, `script`... |
 
 The ids are stable: the same chest has the same id in every save and every session. Readable names for places (which
@@ -46,15 +50,23 @@ chest is which) are not in the API yet; a tracker keeps its own table from id to
 
 ### Reading the inventory
 
-`items.held(item)` says how many Link holds now (1 or 0 for a song), or `null` when the game cannot say (the title
+`held(item)` says how many Link holds now (1 or 0 for a song), or `null` when the game cannot say (the title
 screen). It asks the game at the call, so ask it in `update` or an item event, not every frame for a long list.
 
 ## Giving items
 
-```js
+```ts
+import { grant } from "longshot/items";
+
 // needs "items.grant" in mod.json's permissions
-const state = items.grant("Item_Bomb", 5, "ap-item-42");   // "queued", or "known" when this key was granted before
+const state = grant("Item_Bomb", { count: 5, key: "ap-item-42" });   // "queued", or "known" when this key was granted before
+grant("Item_Melody_SariaSong");                                       // one, with no key
 ```
+
+`grant(item, options)` takes an options record, `{ count, key }` ([GrantOptions](reference.md#grantoptions-record)):
+both may be left out (one, no key), and so may the record. `count` is 1 to 999; a `key` is 1 to 200 bytes. A name that
+is not an item's name is `UnknownNameError`; a count or key out of range `ArgumentError`; a full queue (65,536 grants)
+`LimitError`.
 
 - The grant **waits in the mod's queue** and is given at the next frame where the game can take an item: in play, not
   in a cutscene, not loading. One is given a frame.
@@ -65,21 +77,21 @@ const state = items.grant("Item_Bomb", 5, "ap-item-42");   // "queued", or "know
   the key, and can then grant everything the server sends after a reconnect without counting.
 - **Saves and loads.** A grant given since the game last saved is not in the save. When a save is loaded, such grants
   wait in the queue again and are given again; once the game has saved after a grant, a load does not give it again.
-- When it arrives, `items.granted` fires with `mod` (your id) and `key`, `reason: "script"` (`learned` for a song):
+- When it arrives, `granted` fires with `mod` (your id) and `key`, `reason: "script"` (`learned` for a song):
 
-```js
-items.on("granted", (e) => {
+```ts
+granted.on((e) => {
   if (e.mod === "mooki/ap-client") log.info(`received ${e.item} (${e.key})`);
 });
 ```
 
-- `items.pending()` says how many of your grants wait.
+- `pending()` says how many of your grants wait.
 - A name the game does not have is dropped when its turn comes, with a line in the log. A pouch with no room takes
   nothing, as for the game's own gifts, and no `granted` fires for it.
 
-**Not yet:** `grant` returns its state, not a Promise that resolves when the item arrives (the spec's form): listen to
-`granted` for your key instead. And it takes `(item, count, key)`, not the spec's `(item, { count, key })`. The queue is
-one per mod, not one per save slot: play a multiworld seed in one slot until save profiles arrive.
+**Not yet:** `grant` returns its state (`"queued"` or `"known"`), not a Promise that resolves when the item arrives
+(the spec's form): the API's bindings have no asynchronous call yet. Listen to `granted` for your key instead. The queue
+is one per mod, not one per save slot: play a multiworld seed in one slot until save profiles arrive.
 
 ## In the fake game
 
@@ -87,8 +99,8 @@ one per mod, not one per save slot: play a multiworld seed in one slot until sav
 |---|---|
 | `game.checkPlace(id, { map, resets })` | Link checks a place (`id`: 16 hex digits; the map is the current one unless given) |
 | `game.takeItem(item, count, reason)` | An item reaches the inventory by the game's doing (`reason` default `pickUp`) |
-| `game.setHeld(item, count)` | What `items.held` reads, with no event |
-| `game.saveGame()`, `game.loadSave()` | The game saves; a save is loaded (grants given since the last save wait again) |
+| `game.setHeld(item, count)` | What `held` reads, with no event |
+| `game.saveGame(slot)`, `game.loadSlot(slot)`, `game.reload()` | The game saves (the grants given so far are in the save); a save is loaded (grants given since the last save wait again) |
 
 Each is reported at the next frame, as in the game; a queued grant is given after a frame's events, in play only, one
 a frame, and its `granted` comes the frame after. See the examples

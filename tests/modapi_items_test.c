@@ -96,10 +96,19 @@ void game_items_poll(const GameItemsSink *sink, void *user) {
 /* ---- helpers ---- */
 static lsapi_str S(const char *s) { return (lsapi_str){s, strlen(s)}; }
 static lsapi_ctx ctx_a = {&mod_a, LSAPI_CONTEXT_MOD};
-static lsapi_grant_state grant(const char *item, int64_t count, const char *key, lsapi_status want) {
+/* grant(item, { count, key }): count -1 and key NULL are left out of the options record; key "" is given empty */
+static lsapi_grant_state grant_with(const char *item, int64_t count, const char *key, lsapi_status want) {
     lsapi_grant_state st = LSAPI_GRANT_STATE_COUNT;
-    CHECK(lsapi_impl_items_grant(&ctx_a, S(item), count, S(key), &st) == want);
+    lsapi_grant_options o;
+    memset(&o, 0, sizeof o);
+    if (count >= 0) o.has_count = true, o.count = count;
+    if (key) o.has_key = true, o.key = S(key);
+    CHECK(lsapi_impl_items_grant(&ctx_a, S(item), &o, &st) == want);
     return st;
+}
+/* (the common case: a count, and a key unless it is "") */
+static lsapi_grant_state grant(const char *item, int64_t count, const char *key, lsapi_status want) {
+    return grant_with(item, count, key[0] ? key : NULL, want);
 }
 static int64_t pending(void) {
     int64_t n = -1;
@@ -148,6 +157,9 @@ int main(int argc, char **argv) {
     CHECK(grant("Item_Arrow_Normal", 5, "", LSAPI_OK) == LSAPI_GRANT_STATE_QUEUED);   /* (no key: every one is a grant) */
     CHECK(grant("Item_DekuSeed", 1, "x y%\xc3\xa9", LSAPI_OK) == LSAPI_GRANT_STATE_QUEUED);
     CHECK(pending() == 5);
+    grant_with("Item_Bomb", -1, "", LSAPI_E_ARGUMENT);   /* (a key given empty: leave it out for none) */
+    CHECK(strstr(mod_a.message, "leave it out"));
+
     read_journal();
     CHECK(strstr(file, "\ns 1 a/one Item_Bomb old%20key\n") && strstr(file, "\nq 3 a/one Item_DekuNut -\n"));
     CHECK(strstr(file, "\nq 1 b/two Item_Bomb k1\n") && strstr(file, "\nq 2 a/one Item_Bomb k1\n"));
@@ -205,8 +217,8 @@ int main(int argc, char **argv) {
     frame();
     CHECK(pending() == 0);   /* (saved stays saved) */
 
-    /* refused by the game: dropped, and said */
-    CHECK(grant("Item_Nope", 1, "", LSAPI_OK) == LSAPI_GRANT_STATE_QUEUED);
+    /* refused by the game: dropped, and said (its options left out: one, with no key) */
+    CHECK(grant_with("Item_Nope", -1, NULL, LSAPI_OK) == LSAPI_GRANT_STATE_QUEUED);
     give_answer = -1;
     frame();
     CHECK(pending() == 0 && strstr(said, "would not take 1 Item_Nope from a/one"));

@@ -436,6 +436,19 @@ def check_values(exe, tmp, c):
          mod_lines(lines, "local/nofeat"), ["function false", "true game.flags.get"])
     c.true("features: a missing namespace takes its members with it",
            any(l.startswith("run failed NotAvailableError") and "flags.get" in l for l in lines), "\n".join(lines))
+    # a trailing options record that may be left out (items.grant's, optional = true): left out, undefined, or given;
+    # still a record when given, and still an argument too many past it
+    lines = run_direct(exe, tmp, "grant_opts",
+                       'import { grant } from "longshot/items";\n'
+                       'log.info(grant("Item_Bomb"), grant("Item_Bomb", undefined), grant("Item_Bomb", { count: 2 }),\n'
+                       '  grant("Item_Bomb", { key: "k", count: undefined }));\n'
+                       'for (const bad of [() => grant(), () => grant("Item_Bomb", 2), () => grant("Item_Bomb", {}, 1),\n'
+                       '                   () => grant("Item_Bomb", { colour: 1 })])\n'
+                       '  try { bad(); log.info("ok"); } catch (e) { log.info(e.name); }\n', grant=("items.grant",))
+    c.eq("options: a trailing options record left out or undefined is no field given", mod_lines(lines, "local/grant_opts"),
+         ["queued queued queued queued", "ArgumentError", "ArgumentError", "ArgumentError", "ArgumentError"])
+    c.eq("options: the service gets the fields given", [l for l in lines if l.startswith("GRANT ")],
+         ["GRANT Item_Bomb -1 -", "GRANT Item_Bomb -1 -", "GRANT Item_Bomb 2 -", "GRANT Item_Bomb -1 k"])
     # the frame event needs no permission; update does
     lines = run_direct(exe, tmp, "noperm_frame", 'game.frame.on((e) => { if (e.frame === 1) log.info("frame, no grant"); });\n'
                        'try { game.update.on(() => {}); } catch (e) { log.info(e.name); }\n', grant=(), after=["frames 1"])

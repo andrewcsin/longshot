@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "c881ad0f13c30a970c66795072b178cff1267aa4fa2d7687f1745819c6f25ef5",
+ "schemaSha256": "f32b761275bed51568094b76bfde821cbedc3a10cebe4a8ba90b42218b97b817",
  "version": "0.1",
  "modules": [
   {
@@ -742,6 +742,26 @@
    "fields": []
   },
   {
+   "name": "GrantOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "count",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "key",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
    "name": "ItemCheckedEvent",
    "options": false,
    "fields": [
@@ -860,7 +880,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {
@@ -902,7 +923,8 @@
        },
        "variadic": true,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -932,7 +954,8 @@
        },
        "variadic": true,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -962,7 +985,8 @@
        },
        "variadic": true,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -992,7 +1016,8 @@
        },
        "variadic": true,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -1085,7 +1110,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {
@@ -1121,7 +1147,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {
@@ -1153,7 +1180,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       },
       {
        "name": "value",
@@ -1162,7 +1190,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {
@@ -1237,7 +1266,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": "PlayerChanges"
+       "record": "PlayerChanges",
+       "optional": false
       }
      ],
      "returns": {
@@ -1291,7 +1321,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {
@@ -1324,7 +1355,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {
@@ -1357,7 +1389,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       },
       {
        "name": "value",
@@ -1366,7 +1399,8 @@
        },
        "variadic": false,
        "structured": true,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -1398,7 +1432,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -1501,7 +1536,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -1543,7 +1579,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {
@@ -1576,7 +1613,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {
@@ -1609,7 +1647,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       },
       {
        "name": "value",
@@ -1618,7 +1657,8 @@
        },
        "variadic": false,
        "structured": true,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -1650,7 +1690,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -1753,7 +1794,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -1795,7 +1837,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {
@@ -1828,7 +1871,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {
@@ -1861,7 +1905,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       },
       {
        "name": "value",
@@ -1870,7 +1915,8 @@
        },
        "variadic": false,
        "structured": true,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -1902,7 +1948,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -2005,7 +2052,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": null,
@@ -2082,25 +2130,19 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       },
       {
-       "name": "count",
+       "name": "options",
        "type": {
-        "kind": "int"
+        "kind": "record",
+        "name": "GrantOptions"
        },
        "variadic": false,
        "structured": false,
-       "record": null
-      },
-      {
-       "name": "key",
-       "type": {
-        "kind": "string"
-       },
-       "variadic": false,
-       "structured": false,
-       "record": null
+       "record": "GrantOptions",
+       "optional": true
       }
      ],
      "returns": {
@@ -2160,7 +2202,8 @@
        },
        "variadic": false,
        "structured": false,
-       "record": null
+       "record": null,
+       "optional": false
       }
      ],
      "returns": {

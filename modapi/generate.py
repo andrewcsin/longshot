@@ -422,7 +422,7 @@ def load():
         params, pseen = [], set()
         for j, p in enumerate(f.get("params", [])):
             pw = "%s param %s" % (where, p.get("name"))
-            keys(pw, p, ["name", "type", "doc"], ["variadic"])
+            keys(pw, p, ["name", "type", "doc"], ["variadic", "optional"])
             member_name(pw, p["name"])
             if p["name"] in pseen:
                 fail(pw, "declared twice")
@@ -438,6 +438,11 @@ def load():
                 fail(pw, "a record parameter is an options record with fields (options = true in types.toml)")
             if variadic and j != len(f["params"]) - 1:
                 fail(pw, "only the last parameter can be variadic")
+            # a trailing options record may be left out (items.grant(item) as items.grant(item, {})): its fields are all
+            # absent then. Only the last parameter, and only an options record: a function that grows takes one
+            optional = bool(p.get("optional", False))
+            if optional and (j != len(f["params"]) - 1 or t["kind"] != "record" or variadic):
+                fail(pw, "only the last parameter, an options record, can be optional (optional = true)")
             if variadic and t["kind"] != "value":
                 fail(pw, "only a 'value' parameter can be variadic (log's parts)")
             # a `value` that is not variadic is a structured value: data, crossing as JSON text (api.toml [value])
@@ -445,7 +450,8 @@ def load():
             if structured and s["value"] is None:
                 fail(pw, "a structured 'value' parameter needs api.toml's [value] limits")
             params.append({"name": p["name"], "type": t, "doc": text(pw, p["doc"]), "variadic": variadic,
-                           "structured": structured, "record": t["name"] if t["kind"] == "record" else None})
+                           "structured": structured, "record": t["name"] if t["kind"] == "record" else None,
+                           "optional": optional})
         returns = None
         if "returns" in f:
             keys(where + " returns", f["returns"], ["type", "doc"])
@@ -1674,6 +1680,8 @@ def emit_header(s):
     if arg_records:
         w("static inline bool lsapi_str_is(lsapi_str s, const char *c)\n{\n    size_t i = 0;\n"
           "    while (i < s.len && c[i] && c[i] == s.ptr[i])\n        i++;\n    return i == s.len && !c[i];\n}\n\n")
+        w("/* An options record left out (a trailing parameter with optional = true): no field given. */\n"
+          "static const lsapi_value lsapi_no_fields = {LSAPI_V_FIELDS, {0}};\n\n")
     for name in arg_records:
         r = next(x for x in s["records"] if x["name"] == name)
         ci = c_ident(name)
@@ -1756,6 +1764,9 @@ def emit_header(s):
                 w("    if (argc < %d) {\n        res->arg = (int)argc;\n        return %s;\n    }\n" % (len(fixed), E_ARG))
             elif not variadic and not fixed:
                 w("    (void)args;\n    if (argc != 0) {\n        res->arg = 0;\n        return %s;\n    }\n" % E_ARG)
+            elif not variadic and fixed[-1]["optional"]:   # (the trailing options record may be left out)
+                w("    if (argc < %d || argc > %d) {\n        res->arg = argc < %d ? (int)argc : %d;\n"
+                  "        return %s;\n    }\n" % (len(fixed) - 1, len(fixed), len(fixed) - 1, len(fixed), E_ARG))
             elif not variadic:
                 w("    if (argc != %d) {\n        res->arg = argc < %d ? (int)argc : %d;\n"
                   "        return %s;\n    }\n" % (len(fixed), len(fixed), len(fixed), E_ARG))
@@ -1770,7 +1781,8 @@ def emit_header(s):
                 k = t["kind"]
                 if p["record"]:
                     w("    lsapi_%s %s;\n" % (c_ident(p["record"]), a))
-                    w("    if (!lsapi_arg_rec_%s(&args[%d], &%s, &res->why)) {\n" % (c_ident(p["record"]), i, a))
+                    arg = ("argc > %d ? &args[%d] : &lsapi_no_fields" % (i, i)) if p["optional"] else "&args[%d]" % i
+                    w("    if (!lsapi_arg_rec_%s(%s, &%s, &res->why)) {\n" % (c_ident(p["record"]), arg, a))
                     w("        res->arg = %d;\n        return %s;\n    }\n" % (i, E_ARG))
                     call.append("&" + a)
                     continue
@@ -1961,7 +1973,8 @@ def emit_dts(s):
     def fn_sig(f):
         params = ", ".join(("...%s: %s[]" % (p["name"], "unknown" if p["type"]["kind"] == "value"
                                                else ts_type(p["type"]))) if p["variadic"]
-                           else "%s: %s" % (p["name"], ts_type(p["type"])) for p in f["params"])
+                           else "%s%s: %s" % (p["name"], "?" if p["optional"] else "", ts_type(p["type"]))
+                           for p in f["params"])
         ret = ts_type(f["returns"]["type"]) if f["returns"] else "void"
         return "%s(%s): %s" % (f["name"], params, ret)
 
@@ -2200,7 +2213,8 @@ def emit_json(s):
             "functions": [{"name": f["name"], "path": f["path"], "permission": f["permission"],
                            "contexts": f["contexts"], "feature": f["feature"],
                            "params": [{"name": p["name"], "type": p["type"], "variadic": p["variadic"],
-                                       "structured": p["structured"], "record": p["record"]} for p in f["params"]],
+                                       "structured": p["structured"], "record": p["record"],
+                                       "optional": p["optional"]} for p in f["params"]],
                            "returns": f["returns"]["type"] if f["returns"] else None,
                            "cache": f["cache"],
                            "unknownName": ({"list": f["unknown_name"]["list"], "param": f["unknown_name"]["index"]}
@@ -2240,7 +2254,8 @@ def local_name(n, member):
 
 def md_sig(n, f):
     params = ", ".join(("...%s: %s" % (p["name"], type_text(p["type"]))) if p["variadic"]
-                       else "%s: %s" % (p["name"], type_text(p["type"])) for p in f["params"])
+                       else "%s%s: %s" % (p["name"], "?" if p["optional"] else "", type_text(p["type"]))
+                       for p in f["params"])
     ret = type_text(f["returns"]["type"]) if f["returns"] else "void"
     return "%s(%s) -> %s" % (local_name(n, f["name"]), params, ret)
 

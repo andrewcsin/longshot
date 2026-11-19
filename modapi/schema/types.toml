@@ -171,6 +171,17 @@ values = [
 ]
 
 [[record]]
+name = "GrantOptions"
+since = "0.1"
+options = true
+doc = """The options of `grant`: each may be left out. Never null: leave a field out instead. A field this version does \
+not have is an ArgumentError."""
+fields = [
+  { name = "count", type = "int", doc = "How many, 1 to 999; 1 when left out." },
+  { name = "key", type = "string", doc = "A key that makes the grant once only (such as a multiworld item's index), 1 to 200 bytes; left out, the grant has none." },
+]
+
+[[record]]
 name = "ItemCheckedEvent"
 since = "0.1"
 doc = """What `items.checked` carries: a place in the game whose taken-or-opened state the save keeps (a chest, a piece \

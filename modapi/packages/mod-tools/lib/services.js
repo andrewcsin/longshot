@@ -168,7 +168,7 @@ export const services = {
   "storage.save.setDataVersion": (game, version) => game._storage.setDataVersion("save", version),
   "storage.save.slot": (game) => game._storage.slot,
 
-  "items.grant": (game, item, count, key) => game._grantItem(item, count, key),
+  "items.grant": (game, item, options = {}) => game._grantItem(item, options),
   "items.pending": (game) => game._grants.filter((g) => g.state === "queued").length,
   "items.held": (game, item) => {
     itemName(item);

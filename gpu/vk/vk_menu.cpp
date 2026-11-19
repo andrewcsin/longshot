@@ -4059,6 +4059,9 @@ void draw_debug_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, 
 // report_default has the Aspect ratio's, the Game language's and Frame generation by's.
 // The DLSS model's depends on RX_VK_DLSS_PRESET, and on the card's memory (CNN (E) under 7 GB).
 bool report_default_depends_on_pc(const Row& r) {
+    // (a Quality preset leaves Ground detail distance on Auto, which this PC's memory tier resolves; on Custom its
+    // default is plain Auto)
+    if (r.value == &opts.ground_detail) return opts.preset != 0;
     if (r.value == &opts.sharpness || r.value == &opts.pace || r.value == &opts.realtime ||
         r.value == &opts.handheld)
         return opts.preset != 0 || auto_for != 0;

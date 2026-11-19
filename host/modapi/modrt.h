@@ -32,6 +32,9 @@ extern "C" {
    NULL for a .zip with no mod.json at its root, which is not the loader's (an emulator mod's plain .zip) */
 const char *modrt_found(const char *path, const char *rel, int package);
 
+/* 1 when the mod.json modrt_found read for this id cannot be read (the id is then "local/<rel>") */
+int modrt_broken(const char *id);
+
 /* Each row modrt_found gave, in the Mods tab's order (mods.json's, then the mods it does not name): whether it is on, and its
    entry's "version" (the pinned version) and "granted" values as mods.json has them (JSON text; NULL when the entry has
    none) */

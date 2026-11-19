@@ -69,9 +69,34 @@ bool horizontal(int type);
 void padding_of(const MkwVkUiNode& n, float out[4]);
 float gap_of(const MkwVkUiNode& n);
 
+/// What measure found, by node and the room it was given: a node's size depends on nothing else within one snapshot, one
+/// text measure and one Tabs selection, so it is asked of each (node, room) once. Without it nested Rows that overflow
+/// measure each child again at a narrower width, at every level: some 2^depth calls a present. Kept across presents by the
+/// renderer while its key (the snapshot's serial, the text's scale, the tabs shown) is the same (vk_modui.cpp)
+struct MeasureMemo {
+    struct Entry {
+        float max_w, max_h, w, h;
+    };
+    // (rooms remembered a node; past it the oldest is asked again. A Row too wide gives each child a narrower room as well
+    // as its own, so a node d levels down is asked about d + 1 rooms: 2 * MODUI_DEPTH covers the deepest tree the host
+    // takes, so the calls grow with nodes times depth, never 2^depth)
+    static constexpr size_t kPerNode = 128;
+    std::vector<std::vector<Entry>> by_node;
+    std::vector<uint8_t> next;              // (the entry a full node's next room replaces)
+    uint64_t key = 0;
+    bool valid = false;
+    size_t calls = 0;                       // (measures that were not remembered: the tests count them)
+    void reset(size_t nodes, uint64_t k) {
+        by_node.assign(nodes, {});
+        next.assign(nodes, 0);
+        key = k, valid = true, calls = 0;
+    }
+};
+
 class Layout {
 public:
-    Layout(const MkwVkUiSnapshot& s, const TextMeasure& m, const Inputs& in);
+    /// memo: kept by the caller across presents (reset by it when its key changes); null: this layout's own
+    Layout(const MkwVkUiSnapshot& s, const TextMeasure& m, const Inputs& in, MeasureMemo* memo = nullptr);
     /// The size node wants with at most max_w x max_h of room (a negative or infinite one: no limit)
     void measure(int node, float max_w, float max_h, float* w, float* h);
     /// node and its subtree placed in r (virtual px), shown within clip: into out
@@ -87,6 +112,9 @@ private:
     void flex(int node, float inner_w, float inner_h, bool definite, std::vector<Item>& items, std::vector<int>& line_end,
               std::vector<float>& line_cross);
     void text_size(int node, float max_w, float* w, float* h);
+    void measure_node(int node, float max_w, float max_h, float* w, float* h);
+    MeasureMemo own_;
+    MeasureMemo* memo_;
     const MkwVkUiSnapshot& s_;
     TextMeasure m_;
     Inputs in_;

@@ -942,6 +942,17 @@ void modui_tick() {
     }
 }
 
+// The key of a layout's measures: the snapshot (its serial), the text's scale and the tabs shown (FNV-1a over them)
+static uint64_t memo_key_of(uint64_t serial, float scale, const std::vector<int>& tabs) {
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](const void* p, size_t n) {
+        for (size_t i = 0; i < n; i++) h = (h ^ ((const unsigned char*)p)[i]) * 1099511628211ull;
+    };
+    mix(&serial, sizeof serial), mix(&scale, sizeof scale);
+    if (!tabs.empty()) mix(tabs.data(), tabs.size() * sizeof tabs[0]);
+    return h;
+}
+
 void modui_draw(ui::Ctx& c, bool menu_open) {
     if (!snap || !snap->nsurfaces) return;
     const modui::Screen scr = modui::screen_for(c.w, c.h, opts.hud_layout == 1);
@@ -955,7 +966,12 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         if (const auto it = scroll_px.find(k); it != scroll_px.end()) scroll[i] = it->second;
         if (const auto it = tab_sel.find(k); it != tab_sel.end()) tabs[i] = it->second;
     }
-    modui::Layout lay(*snap, tm, modui::Inputs{scroll.data(), tabs.data()});
+    // (what measure found, kept across presents while the snapshot, the text's scale and the tabs shown are the same:
+    // modui::MeasureMemo; placing is then one walk of the tree a present)
+    static modui::MeasureMemo memo;
+    const uint64_t memo_key = memo_key_of(snap_serial, scale, tabs);
+    if (!memo.valid || memo.key != memo_key) memo.reset(snap->nnodes, memo_key);
+    modui::Layout lay(*snap, tm, modui::Inputs{scroll.data(), tabs.data()}, &memo);
     Draw d{c, scr, &lay, false, false};
     d.k.s = scr.scale * 1.5f;   // (the menu's points: 720 to the height, 1080 virtual px)
     // the HUD: each region's roots stacked in load order, never over each other
@@ -1141,7 +1157,10 @@ void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, flo
     scr.v = Rect{0, 0, w, h};
     float scale = scr.scale;
     const modui::TextMeasure tm{&scale, measure_text};
-    modui::Layout lay(*snap, tm, modui::Inputs{});
+    static modui::MeasureMemo page_memo;   // (the settings page's own: another scale than the HUD's and windows')
+    const uint64_t page_key = memo_key_of(snap_serial, scale, {});
+    if (!page_memo.valid || page_memo.key != page_key) page_memo.reset(snap->nnodes, page_key);
+    modui::Layout lay(*snap, tm, modui::Inputs{}, &page_memo);
     float cw = 0, ch = 0;
     lay.measure(sf->root, w, -1, &cw, &ch);
     if (content_h) *content_h = ch;

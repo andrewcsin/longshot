@@ -1,0 +1,275 @@
+/* (longshot) The network broker's messages (host/broker.c, docs/dev/reference/sandbox.md#the-broker), as plain C: their framing with its
+   limits, the checks on the Discord frames it passes on, and its rule for what it opens in the browser or the file manager.
+   tests/test_broker_frame.py builds this header alone and gives it malformed, oversized and hostile frames.
+
+   A message is one datagram of a SOCK_SEQPACKET socket pair: an 8-byte header, then at most BROKER_PAYLOAD_MAX bytes.
+     u16 type   (a request's; its reply has BROKER_REPLY set)
+     u16 flags  (0: anything else is refused, so a later version can use them)
+     u32 length (the payload's, which must be exactly what follows)
+   little-endian. A reply's payload starts with an i32 result (0 done, else a BROKER_E_*), then what the request asked for.
+   A file descriptor travels beside a message (SCM_RIGHTS), never in it: the payload of the crash report, a Discord stream, a
+   new channel. A peer that sends a frame that breaks these rules loses its channel: the broker answers nothing more on it. */
+#pragma once
+
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE   /* (struct ucred; the host is built with -D_GNU_SOURCE on Linux, and the tests too) */
+#endif
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define BROKER_VERSION 1u
+#define BROKER_HEADER 8u
+#define BROKER_PAYLOAD_MAX (16u << 10)    /* (16 KiB: a URL, a Discord answer; a crash report goes as a file) */
+#define BROKER_REPLY 0x8000u
+#define BROKER_URL_MAX 4096u
+#define BROKER_DISCORD_FRAME_MAX (64u << 10)   /* (one Discord frame either way: discord_rpc.c's are under 2 KB) */
+#define BROKER_DISCORD_OUT_JSON_MAX (16u << 10)
+
+enum {
+    BROKER_HELLO = 1,          /* u32 version -> u32 version, u32 what this broker does (1 << type for each type it takes) */
+    BROKER_CHANNEL = 2,        /* -> a new channel (fd), for a child process such as the crash window's helper */
+    BROKER_DISCORD_OPEN = 3,   /* u8 index 0..9 -> a stream (fd) the broker relays to Discord's discord-ipc-<index> */
+    BROKER_OPEN = 4,           /* a URL or a path -> opened in the browser or the file manager, when the rule allows it */
+    BROKER_CRASH_SEND = 5,     /* the report (fd, a plain file) -> i32 HTTP status, the answer's body */
+    BROKER_OWN_SCOPE = 6,      /* -> the caller (by its socket's credentials) and the broker into a systemd scope of their own */
+    BROKER_TYPE_LAST = 6,
+};
+enum {
+    BROKER_OK = 0,
+    BROKER_E_FRAME = 1,     /* the frame broke the rules */
+    BROKER_E_POLICY = 2,    /* not allowed */
+    BROKER_E_NONE = 3,      /* nothing there (no Discord client, no address to send to) */
+    BROKER_E_BUSY = 4,      /* a limit reached: too many channels, streams or sends */
+    BROKER_E_FAILED = 5,    /* tried, and it failed */
+};
+enum {   /* what broker_frame_parse says of a datagram */
+    BROKER_PARSE_OK = 0,
+    BROKER_PARSE_SHORT = -1,      /* less than a header */
+    BROKER_PARSE_OVERSIZE = -2,   /* a length over BROKER_PAYLOAD_MAX, or a datagram cut (MSG_TRUNC) */
+    BROKER_PARSE_LENGTH = -3,     /* the length is not what came */
+    BROKER_PARSE_FLAGS = -4,      /* flags not 0 */
+    BROKER_PARSE_TYPE = -5,       /* a type this version does not know */
+};
+
+typedef struct {
+    uint16_t type, flags;
+    uint32_t length;
+    const uint8_t *payload;
+} BrokerFrame;
+
+static inline uint32_t broker_le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static inline void broker_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8), p[2] = (uint8_t)(v >> 16), p[3] = (uint8_t)(v >> 24); }
+
+/* n bytes received (truncated: the datagram was longer than the buffer). replies: whether replies are what this side takes */
+static inline int broker_frame_parse(const uint8_t *buf, size_t n, int truncated, int replies, BrokerFrame *f) {
+    memset(f, 0, sizeof *f);
+    if (truncated) return BROKER_PARSE_OVERSIZE;
+    if (n < BROKER_HEADER) return BROKER_PARSE_SHORT;
+    f->type = (uint16_t)(buf[0] | buf[1] << 8);
+    f->flags = (uint16_t)(buf[2] | buf[3] << 8);
+    f->length = broker_le32(buf + 4);
+    if (f->length > BROKER_PAYLOAD_MAX || n > BROKER_HEADER + BROKER_PAYLOAD_MAX) return BROKER_PARSE_OVERSIZE;
+    if (n - BROKER_HEADER != f->length) return BROKER_PARSE_LENGTH;
+    if (f->flags) return BROKER_PARSE_FLAGS;
+    const unsigned base = f->type & ~BROKER_REPLY;
+    if (!!(f->type & BROKER_REPLY) != !!replies || base < 1 || base > BROKER_TYPE_LAST) return BROKER_PARSE_TYPE;
+    f->payload = buf + BROKER_HEADER;
+    return BROKER_PARSE_OK;
+}
+/* a frame into out (cap): its size, 0 when the payload is over the limit or out too small */
+static inline size_t broker_frame_put(uint8_t *out, size_t cap, uint16_t type, const void *payload, size_t n) {
+    if (n > BROKER_PAYLOAD_MAX || cap < BROKER_HEADER + n) return 0;
+    out[0] = (uint8_t)type, out[1] = (uint8_t)(type >> 8), out[2] = out[3] = 0;
+    broker_put32(out + 4, (uint32_t)n);
+    if (n) memcpy(out + BROKER_HEADER, payload, n);
+    return BROKER_HEADER + n;
+}
+
+/* ---- Discord: what the broker passes on ----
+   Discord's IPC frame: <opcode u32 LE><length u32 LE><JSON>; Handshake 0, Frame 1, Close 2, Ping 3, Pong 4 (host/discord_rpc.c).
+   To Discord the game may send the handshake ({"v":1,"client_id":"<digits>"}), SET_ACTIVITY and nothing else of the RPC's
+   commands, a Pong and a Close. From Discord anything comes back, a frame at a time and within the size. */
+enum { BROKER_DISCORD_HANDSHAKE = 0, BROKER_DISCORD_FRAME = 1, BROKER_DISCORD_CLOSE = 2, BROKER_DISCORD_PING = 3, BROKER_DISCORD_PONG = 4 };
+enum { BROKER_DISCORD_PASS = 0, BROKER_DISCORD_BAD_OP = 1, BROKER_DISCORD_TOO_BIG = 2, BROKER_DISCORD_BAD_HANDSHAKE = 3,
+       BROKER_DISCORD_NOT_ACTIVITY = 4 };
+
+static inline int broker_discord_check(int to_discord, uint32_t op, const uint8_t *json, uint32_t len) {
+    if (op > BROKER_DISCORD_PONG) return BROKER_DISCORD_BAD_OP;
+    if (len > (to_discord ? BROKER_DISCORD_OUT_JSON_MAX : BROKER_DISCORD_FRAME_MAX)) return BROKER_DISCORD_TOO_BIG;
+    if (!to_discord) return BROKER_DISCORD_PASS;
+    if (op == BROKER_DISCORD_PING) return BROKER_DISCORD_BAD_OP;   /* (the game answers Pings; it does not send them) */
+    if (op == BROKER_DISCORD_HANDSHAKE) {
+        static const char head[] = "{\"v\":1,\"client_id\":\"";
+        const uint32_t h = (uint32_t)sizeof head - 1;
+        if (len < h + 3 || memcmp(json, head, h) || json[len - 2] != '"' || json[len - 1] != '}') return BROKER_DISCORD_BAD_HANDSHAKE;
+        const uint32_t digits = len - 2 - h;
+        if (digits < 1 || digits > 20) return BROKER_DISCORD_BAD_HANDSHAKE;
+        for (uint32_t i = h; i < len - 2; i++)
+            if (json[i] < '0' || json[i] > '9') return BROKER_DISCORD_BAD_HANDSHAKE;
+        return BROKER_DISCORD_PASS;
+    }
+    if (op == BROKER_DISCORD_FRAME) {
+        static const char head[] = "{\"cmd\":\"SET_ACTIVITY\",";   /* (host/discord_activity.c's first bytes) */
+        const uint32_t h = (uint32_t)sizeof head - 1;
+        if (len < h || memcmp(json, head, h)) return BROKER_DISCORD_NOT_ACTIVITY;
+        /* (one command: no second "cmd" key a parser that takes the last would act on) */
+        for (uint32_t i = h; i + 5 <= len; i++)
+            if (!memcmp(json + i, "\"cmd\"", 5)) return BROKER_DISCORD_NOT_ACTIVITY;
+        return BROKER_DISCORD_PASS;
+    }
+    return BROKER_DISCORD_PASS;   /* (Close, Pong) */
+}
+
+/* A stream's frames one at a time: bytes go in as they come (broker_discord_feed), a whole frame comes out. The broker keeps
+   one for each side of each stream */
+typedef struct {
+    uint8_t head[8];
+    uint32_t got_head, parsed, op, len, got;
+    uint8_t *body;   /* (BROKER_DISCORD_FRAME_MAX bytes, the caller's) */
+} BrokerDiscordReader;
+/* takes from data (n bytes) until a frame is whole: the bytes taken; *done 1 when a frame is whole (reader's op, len, body),
+   -1 when its header names a frame too long (the stream is to be closed) */
+static inline size_t broker_discord_feed(BrokerDiscordReader *r, const uint8_t *data, size_t n, int *done) {
+    size_t used = 0;
+    *done = 0;
+    while (used < n && r->got_head < 8) r->head[r->got_head++] = data[used++];
+    if (r->got_head < 8) return used;
+    if (!r->parsed) {   /* (the header just completed) */
+        r->op = broker_le32(r->head), r->len = broker_le32(r->head + 4), r->parsed = 1;
+        if (r->len > BROKER_DISCORD_FRAME_MAX) return *done = -1, used;
+    }
+    size_t want = r->len - r->got;
+    if (want > n - used) want = n - used;
+    memcpy(r->body + r->got, data + used, want);
+    r->got += (uint32_t)want, used += want;
+    if (r->got == r->len) *done = 1;
+    return used;
+}
+static inline void broker_discord_next(BrokerDiscordReader *r) { r->got_head = r->parsed = r->op = r->len = r->got = 0; }
+
+/* ---- what the broker opens ----
+   A URL: https only, and only under one of the prefixes the broker was given (the crash window's issue form, from the game
+   folder's longshot_version.txt, read by the broker before the game was confined; Longshot's own pages). The prefix must end
+   at a '/' or the URL's end, so https://example.org.evil/ is not https://example.org's. No control characters, no spaces,
+   no quotes, at most BROKER_URL_MAX bytes.
+   A local path (already made whole and real by the broker, links followed): a folder, or a .txt/.json/.log file, under one of
+   the folders allowed (the game folder's logs/ and bug-reports/). Never anything else: xdg-open would run a program for a
+   .desktop file or a script */
+static inline int broker_url_clean(const char *s, size_t n) {
+    if (!n || n > BROKER_URL_MAX) return 0;
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c < 0x21 || c == 0x7f || c == '"' || c == '\'' || c == '\\' || c == '`' || c == '<' || c == '>') return 0;
+    }
+    return 1;
+}
+static inline int broker_url_allowed(const char *url, size_t n, const char *const *prefixes, int nprefixes) {
+    if (!broker_url_clean(url, n) || n < 9 || memcmp(url, "https://", 8)) return 0;
+    for (int i = 0; i < nprefixes; i++) {
+        const char *p = prefixes[i];
+        const size_t k = p ? strlen(p) : 0;
+        if (k < 9 || memcmp(p, "https://", 8) || k > n || memcmp(url, p, k)) continue;
+        if (p[k - 1] == '/' || n == k || url[k] == '/' || url[k] == '?' || url[k] == '#') return 1;
+    }
+    return 0;
+}
+/* real: the path made whole (realpath); is_dir: it is a folder */
+static inline int broker_path_allowed(const char *real, int is_dir, const char *const *roots, int nroots) {
+    if (!real || real[0] != '/' || strstr(real, "/../") || strstr(real, "/./")) return 0;
+    if (!broker_url_clean(real, strlen(real))) return 0;   /* (no space either: the crash window's folders have none) */
+    for (int i = 0; i < nroots; i++) {
+        const char *root = roots[i];
+        const size_t k = root ? strlen(root) : 0;
+        if (k < 2 || strncmp(real, root, k) || (real[k] != 0 && real[k] != '/')) continue;
+        if (is_dir) return 1;
+        const size_t n = strlen(real);
+        return (n > 4 && (!strcmp(real + n - 4, ".txt") || !strcmp(real + n - 4, ".log"))) || (n > 5 && !strcmp(real + n - 5, ".json"));
+    }
+    return 0;
+}
+
+/* The status and the body of curl's output with --write-out "\n@@status %{http_code}" after the body: the status (0 none),
+   *body_len the body's bytes (the line before the marker, without the newline curl's -w adds) */
+static inline int broker_curl_status(const char *out, size_t n, size_t *body_len) {
+    static const char mark[] = "\n@@status ";
+    const size_t k = sizeof mark - 1;
+    *body_len = 0;
+    for (size_t i = n >= k ? n - k + 1 : 0; i-- > 0;) {
+        if (memcmp(out + i, mark, k)) continue;
+        int status = 0;
+        for (size_t j = i + k; j < n && out[j] >= '0' && out[j] <= '9' && status < 1000; j++) status = status * 10 + (out[j] - '0');
+        *body_len = i;
+        return status >= 100 && status < 600 ? status : 0;
+    }
+    return 0;
+}
+
+#ifdef __linux__
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <unistd.h>
+/* One datagram from a SOCK_SEQPACKET channel into buf (cap >= BROKER_HEADER + BROKER_PAYLOAD_MAX + 1), with the fd beside it
+   (*fd, -1 none; a second one, or anything but one fd, is closed and the frame refused): what broker_frame_parse says, or 1
+   when the peer has gone (end of file), 2 when there was nothing to read (EAGAIN, EINTR). pid (may be NULL): the sender's
+   process id as the kernel vouches for it (SCM_CREDENTIALS, on a socket with SO_PASSCRED), 0 when none came */
+static inline int broker_recv(int sock, uint8_t *buf, size_t cap, int replies, BrokerFrame *f, int *fd, int *pid) {
+    *fd = -1;
+    if (pid) *pid = 0;
+    struct iovec io = {buf, cap};
+    union { struct cmsghdr h; char space[CMSG_SPACE(sizeof(int) * 4) + CMSG_SPACE(sizeof(struct ucred))]; } ctl;
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    m.msg_iov = &io, m.msg_iovlen = 1, m.msg_control = &ctl, m.msg_controllen = sizeof ctl;
+    const ssize_t n = recvmsg(sock, &m, MSG_CMSG_CLOEXEC | MSG_DONTWAIT);
+    if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 2 : 1;
+    if (n == 0) return 1;
+    int fds = 0, bad = 0;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS && c->cmsg_len >= CMSG_LEN(sizeof(struct ucred))) {
+            struct ucred u;
+            memcpy(&u, CMSG_DATA(c), sizeof u);
+            if (pid) *pid = (int)u.pid;
+            continue;
+        }
+        if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) { bad = 1; continue; }
+        const int count = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+        for (int i = 0; i < count; i++) {
+            int one;
+            memcpy(&one, CMSG_DATA(c) + i * sizeof(int), sizeof one);
+            if (fds++ == 0) *fd = one;
+            else close(one), bad = 1;
+        }
+    }
+    const int truncated = (m.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 || (size_t)n >= cap;
+    int r = broker_frame_parse(buf, (size_t)n, truncated, replies, f);
+    if (r == BROKER_PARSE_OK && bad) r = BROKER_PARSE_FLAGS;
+    if (r != BROKER_PARSE_OK && *fd >= 0) close(*fd), *fd = -1;
+    return r;
+}
+/* One frame, with fd beside it when fd >= 0: 1 sent whole */
+static inline int broker_send(int sock, uint16_t type, const void *payload, size_t n, int fd) {
+    uint8_t buf[BROKER_HEADER + BROKER_PAYLOAD_MAX];
+    const size_t len = broker_frame_put(buf, sizeof buf, type, payload, n);
+    if (!len) return 0;
+    struct iovec io = {buf, len};
+    union { struct cmsghdr h; char space[CMSG_SPACE(sizeof(int))]; } ctl;
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    m.msg_iov = &io, m.msg_iovlen = 1;
+    if (fd >= 0) {
+        memset(&ctl, 0, sizeof ctl);
+        m.msg_control = &ctl, m.msg_controllen = sizeof ctl;
+        struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+        c->cmsg_level = SOL_SOCKET, c->cmsg_type = SCM_RIGHTS, c->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(c), &fd, sizeof fd);
+    }
+    for (;;) {
+        const ssize_t w = sendmsg(sock, &m, MSG_NOSIGNAL);
+        if (w < 0 && errno == EINTR) continue;
+        return w == (ssize_t)len;
+    }
+}
+#endif

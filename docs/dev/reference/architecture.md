@@ -588,6 +588,29 @@ renderer asks `gfx_recipe` (MkwVkHost version 41).
 2. **The player's setting wins.** `menu_shadow_res` takes the recipe only where the row is Auto.
 3. **No recipe, nothing read**: one file looked for in each `gfx.textures` mod's folder at the start.
 
+## The process sandbox
+
+The game confines itself on Linux for every player (spec 12.2; what and why: [the sandbox](sandbox.md)). These rules keep
+it confined without stopping a start. `tests/test_sandbox_linux.py` and `tests/test_broker_frame.py` hold them.
+
+1. **Confine before the first thread** (`host/hos_main.c` main, `host/sandbox_linux.c` `hos_sandbox_start`). Landlock and
+   seccomp bind the calling thread and what it starts later; a thread already running stays outside. So the sandbox comes
+   after `longshot_env.txt` and the settings file are read and before SDL, the sound, Vulkan, the log's writer or the
+   Discord thread start one. Landlock's TSYNC (ABI 8) and seccomp's TSYNC cover the others anyway, but nothing may rely on
+   them. Anything moved ahead of it that starts a thread (the control bridge, Tracy) is outside on older kernels.
+2. **The broker starts before the sandbox, and only it holds the network** (`hos_broker_launch` before `apply_landlock`).
+   A process the confined game starts is confined too; a broker started later would have no network. A restart hands its
+   channel down (`LONGSHOT_BROKER_FD`) rather than start another from inside.
+3. **The broker trusts its own reading, never a client's.** The crash report's address and the links it opens come from
+   the game folder's `longshot_version.txt`, read by the broker before the game was confined, and from Longshot's own
+   pages; a request names neither. A frame that breaks the framing loses its channel.
+4. **A folder the game writes must be there before its rule.** Landlock's rules name what exists when they are made: the
+   user folder, `bug-reports/`, `modcache/` and the drivers' caches are made first (`make_dirs`), as the game would make
+   them later anyway.
+5. **A failure confines less, never stops the start** (`HOS_SANDBOX=strict` aside). A rule Landlock refuses drops the whole
+   Landlock part (a partial ruleset would deny what the missing rule should have allowed); a refused seccomp filter leaves
+   the network open; both are logged. What stays open on the kernel's ABI is logged too.
+
 ## The Insert menu
 
 Every row of the Insert (F1) menu belongs to a feature module: one feature's rows in a file of `gpu/vk/menu/`, with the

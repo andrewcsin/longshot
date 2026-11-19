@@ -57,6 +57,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -392,6 +393,14 @@ def build_entry(built, tmp):
          "nx2/make_game.py does not take --user or does not give it to the patches' collection")
     need('p.add_argument("--mods"' in make and 'mods=getattr(a, "mods", None))' in make,
          "nx2/make_game.py does not take --mods or does not give it to the patches' collection")
+    # (longshot_version.txt's mods_switches=: exactly the mods' switches the game reads that a launcher sets, each read)
+    stamp = make[make.index('with open(os.path.join(out, "longshot_version.txt")'):]
+    switches = re.search(r'^MODS_SWITCHES = \(([^)]*)\)', make, re.M)
+    mods_c = (ROOT / "host" / "mods.c").read_text(encoding="utf-8")
+    named = re.findall(r'"([A-Z_]+)"', switches.group(1)) if switches else []
+    need(named == ["HOS_MODS_LIST", "HOS_NO_MODS"] and all('getenv("%s")' % n in mods_c for n in named) and
+         'f.write("mods_switches=%s\\n" % ",".join(MODS_SWITCHES))' in stamp[:stamp.index("PHASES.part(")],
+         "nx2/make_game.py does not stamp mods_switches= with the switches host/mods.c reads: %r" % named)
     need('applied = [f for f in patch_files if f["kind"] in ("code", "data")]' in make and "json.dump(applied, f)" in make,
          "nx2/make_game.py's patches JSON (its hash is in the lift key) holds more than the files applied: a mod that is off, "
          "left out or not accepted would change the key")

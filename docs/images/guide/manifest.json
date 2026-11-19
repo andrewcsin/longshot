@@ -896,7 +896,7 @@
       },
       "reviewed_source": {
         "repository": "https://git.magicbean.dev/MagicBeanDev/Longshot",
-        "revision": "sha256:2c5f5737139f10ea8c837d24b1cc7bb0330e09e112d09d19a1a74bd9d9214a91",
+        "revision": "sha256:4179c3f3d6f121635148401ca32b40133749c113f3ceb4032215aae45e54316b",
         "files": {
           "gpu/render/nvn_api.h": "f40e44b4b63aa20892399547167d367a652c1ed0793ca4a0f9299a8988289b82",
           "gpu/render/rx_nvn.h": "1e0ddee230142034e7859d859a12e9201b92b280d66cb992f5f2883cbdc96b4d",
@@ -912,7 +912,7 @@
           "gpu/vk/gpu_clock.h": "43dbf5a36d7d614b0862f2958e9b8dbf3a633ce5fb57cc27ff27cbc21e94f1e4",
           "gpu/vk/gpu_wait_stats.h": "72620a8e4603f6391792d9fc5f630d48f14a694d409347546d307f1d8cdf0ee9",
           "gpu/vk/intel_compiles.h": "6be624205fe6d8b02596b5d7bd2c08bf0131841e0640ed3be1695fa0d7364dc6",
-          "gpu/vk/menu_i18n.h": "b8d5ff7df29654e336e28015e68b7e121d5e6a98013caa8831b2e79ec09fb96e",
+          "gpu/vk/menu_i18n.h": "bcac6693b9110f3b52ca41e2f779e5a79991b15396f86b3651f3804aa096a127",
           "gpu/vk/menu_restart.h": "89dc8e1be7471344dd5aef1ebcde3378dec986b648c69dc86b9da4a72f23e55c",
           "gpu/vk/mesh_mode.h": "4309bddb296124b3a931967d8caac70c58b1829a5c4f0b5e68de990ce3c24001",
           "gpu/vk/mirror_budget.h": "416c74a99cd4e41789f5fe731c7dd89ccc6d5874265fa08341b3cca7412497e7",
@@ -925,7 +925,7 @@
           "gpu/vk/threaded_rendering.h": "9b2e2f15e40dafe80cad3ff5f8f91994eddf761523ab55883e0cb475b62ac0ca",
           "gpu/vk/upscaler_rows.h": "9dcd98577ae0a286d1d4efecd83e316594bfb93a984486d34454a8e68a9a98e5",
           "gpu/vk/vk_antilag.h": "e43538dde4493328eef266c1580a983e2187645c613d00a108fa92ed1376b5be",
-          "gpu/vk/vk_api.h": "3ba3a4834d226a6119483cef5819ed7f3b9ebbe7bbb582ce1c9e5c856c608330",
+          "gpu/vk/vk_api.h": "1a3e4f4282297805d4864049933ce4fd4ad8307cbc65956a64fd9022ccc84cb8",
           "gpu/vk/vk_bug_report.h": "3a9d8bf79b99e8592cb008df93f247fae9b376dd8149a818a75fd9976b35183e",
           "gpu/vk/vk_dlss.h": "7211632a5e345a24ed4bc030e7caa42e4dec66f3cf4a22637b16043f60c97597",
           "gpu/vk/vk_draw.h": "a5660ae2c0573ca5de1db91b79b7aad598ef52d14e14c7ae992daba22017d843",
@@ -937,8 +937,8 @@
           "gpu/vk/vk_imgui.h": "45aada65115337b5b949f6d956b29190dd21e476ce8b73e90d65b49088e25177",
           "gpu/vk/vk_internal.h": "8dcacdd0edcc0e4e5a593b941be8742fa7f2b07512a3669a6eaa62b155ed264d",
           "gpu/vk/vk_loader.h": "39ab0d15d59867f2234f797e795f7268d0f21460e0bc58ea753ee8ca2970170d",
-          "gpu/vk/vk_menu.cpp": "480f2d6efc4204c72c245244a1fe1f243fb452145b2154ec3ebfb21b048cb8d3",
-          "gpu/vk/vk_menu.h": "585a8ecc59a1051f544de4553546ba560e318e1140b663b10420e9f249447c50",
+          "gpu/vk/vk_menu.cpp": "3d7184ecf9a7488b55b3cf4fef79e0e6ba00e08f24f627373b051d225b331e71",
+          "gpu/vk/vk_menu.h": "b0e65b2e28c8e07e2fd5d2b1fb7cf27e02e8c763bc111cf1b78a6fca5486dea1",
           "gpu/vk/vk_menu_hit.h": "bec415bc52f29b1429cfb6164ff02af6122e6f43861642b79ded7b2cb8b713f9",
           "gpu/vk/vk_menu_i18n.cpp": "fa5bfc1b6c8a1563605892d64e63e8d42e42eb447016d0671567f68b4e523ad3",
           "gpu/vk/vk_menu_i18n.h": "282f9c3ab0f4ce253a822a6e866650a3acd0dece2d2512226bedf44e65ef92eb",
@@ -999,7 +999,7 @@
         "contains_save_data": false,
         "contains_private_paths": false,
         "font_source": "Bundled Libertinus Sans Regular/Bold and Serif Semibold; third_party/fonts/libertinus/OFL.txt.",
-        "notes": "Recaptured for fullscreen monitor PR #1277 from clean 54d25c79 with the maintained game-free menu fixture, bundled ImGui/Libertinus and SDL software rendering. The final first-view Graphics capture, Quality preset help, labels and navigation were visually compared with the previous a06f7e2e illustration; the current source revision and scrollbar are recorded rather than relabeling the older capture. Fullscreen monitor is below this view in Screen, demonstrated by a separate same-position before/after PR pair. Compiler-discovered dependency provenance includes monitor_choice.h; no game, live monitor probe, save, private path or game-derived asset is used. Fixture-only graphics-screen mode does not alter this standard graphics view. Retained after rebase onto 8e9cfc3a, reviewed at 0aa01320: dependency discovery adds or removes no inputs. Changes are the appended main-thread timing/ABI declarations, optional DLSS CNN model choices below the captured view, and an Intel compiler hint outside the view. The maintained default Graphics/Screen rows, illustrated values and help are unchanged. No new rendering is claimed; captured_source, game_version, PNG and original fixture hashes retain their actual identities. Retained after rebase onto f88e6e3a: preprocessing adds only vk_new.h, with no removed dependency. The ABI 29 header preserves upstream out_of_memory before monitor callbacks; vk_internal.h adds allocation-handler declarations; vk_recorder.h and vk_new.h guard nothrow allocations. These inputs do not change the illustrated menu controls or help. No new rendering is claimed; original capture, fixture and PNG identities remain unchanged. Rebased PR #405 review (sha256:2c5f5737139f10ea8c837d24b1cc7bb0330e09e112d09d19a1a74bd9d9214a91): see source-review-2c5f5737.md for the changed inputs on main 47430e81 + feat/dualsense-haptics (vk_vendor.h removed by #1390, hos_tracy.h added by #1543). PR #405 only adds four haptic rows on TAB_CONTROLS; pictured Graphics rows, defaults and help remain applicable. No fresh rendering or pixel equivalence is claimed."
+        "notes": "Recaptured for fullscreen monitor PR #1277 from clean 54d25c79 with the maintained game-free menu fixture, bundled ImGui/Libertinus and SDL software rendering. The final first-view Graphics capture, Quality preset help, labels and navigation were visually compared with the previous a06f7e2e illustration; the current source revision and scrollbar are recorded rather than relabeling the older capture. Fullscreen monitor is below this view in Screen, demonstrated by a separate same-position before/after PR pair. Compiler-discovered dependency provenance includes monitor_choice.h; no game, live monitor probe, save, private path or game-derived asset is used. Fixture-only graphics-screen mode does not alter this standard graphics view. Retained after rebase onto 8e9cfc3a, reviewed at 0aa01320: dependency discovery adds or removes no inputs. Changes are the appended main-thread timing/ABI declarations, optional DLSS CNN model choices below the captured view, and an Intel compiler hint outside the view. The maintained default Graphics/Screen rows, illustrated values and help are unchanged. No new rendering is claimed; captured_source, game_version, PNG and original fixture hashes retain their actual identities. Retained after rebase onto f88e6e3a: preprocessing adds only vk_new.h, with no removed dependency. The ABI 29 header preserves upstream out_of_memory before monitor callbacks; vk_internal.h adds allocation-handler declarations; vk_recorder.h and vk_new.h guard nothrow allocations. These inputs do not change the illustrated menu controls or help. No new rendering is claimed; original capture, fixture and PNG identities remain unchanged. Rebased PR #405 review (sha256:2c5f5737139f10ea8c837d24b1cc7bb0330e09e112d09d19a1a74bd9d9214a91): see source-review-2c5f5737.md for the changed inputs on main 47430e81 + feat/dualsense-haptics (vk_vendor.h removed by #1390, hos_tracy.h added by #1543). PR #405 only adds four haptic rows on TAB_CONTROLS; pictured Graphics rows, defaults and help remain applicable. No fresh rendering or pixel equivalence is claimed. Vibration rework review (sha256:4179c3f3d6f121635148401ca32b40133749c113f3ceb4032215aae45e54316b): see source-review-4179c3f3.md. The Controls tab's haptic rows become Vibration, Vibration strength and Test vibration; the pictured Graphics rows, defaults and help are unchanged. No fresh rendering or pixel equivalence is claimed."
       }
     },
     {

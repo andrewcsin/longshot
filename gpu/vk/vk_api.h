@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 33
+#define MKWVK_API_VERSION 34
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -268,9 +268,11 @@ typedef struct MkwVkHost {
        keep up with the sound, [2] shown late (over 50 ms after the one before), [3] decoding time in ns, [4] decoders that did
        not start (another one took over). Returns the build's version (LONGSHOT_VERSION).
        Version 30: and Link's pose, for the one-second samples: pose = {x, y, z} his world position (game units), then the
-       gameplay camera's {yaw, pitch} (radians), exact (perf_report.h sends them as cells and bins). *has_pose is 1 only
-       when they are current: 0 unless perf_tracking(1) was called, and 0 while Link isn't updating (the title, the file
-       select, a load: nothing set in the last second) or camera zero isn't the gameplay view (a cutscene's) */
+       gameplay camera's {yaw, pitch} (radians: yaw 0 toward +z and pi/2 toward +x, in [-pi, pi]; pitch above 0 looking up, in
+       [-pi/2, pi/2]), exact (perf_report.h sends them as cells and bins). *has_pose is 1 only when they are current: 0 unless
+       perf_tracking(1) was called, 0 while Link isn't updating (the title, the file select, a load: nothing set in the last
+       second), while no map is set (map is empty), while an event plays (a cutscene) and from a change of the map until his
+       next update, or when camera zero isn't the gameplay view */
     const char *(*perf_info)(char *map, int cap, int64_t movie[5], float pose[5], int *has_pose);
     /* Version 27 (longshot): the frame trace's main-thread columns (RX_VK_FRAME_TRACE, gpu/vk/vk_replay.cpp): the game's main
        thread's (sead::MainThread) time so far, in ns: [0] waiting for a virtual core, [1] blocked in a wait or sleep, both
@@ -306,6 +308,11 @@ typedef struct MkwVkHost {
        seconds, 4 the tag is not a figure's, 5 no such controller over USB, 6 it could not be read or written */
     int (*nfc_scan)(int start);
     const char *(*nfc_scan_name)(void);
+    /* (version 34, longshot): the A/B within one run (host/hos_ab.c, HOS_AB), for the frame trace's ab_side column: the side
+       of the frame from from_ns to to_ns (the host's clock, now_ns; from_ns 0 when not known): -1 outside the A/B (none set,
+       its warm-up), 0 the switch's normal value, 1 the A/B's, 2 or 3 those sides in a transition (a flip inside the frame,
+       or less than 0.3 s before its end), which scripts/ab_summary.py leaves out */
+    int (*ab_frame)(int64_t from_ns, int64_t to_ns);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

@@ -38,6 +38,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include "broker.h"
 #endif
 
 #include "../gpu/vk/vk_api.h"
@@ -102,6 +103,9 @@ static uint64_t now_ms(void) {
 }
 static void sleep_ms(unsigned ms) { usleep(ms * 1000u); }
 static Ipc ipc_connect(int i) {
+    /* (in the process sandbox, through the broker: a stream it relays to Discord, the handshake and SET_ACTIVITY only
+       (host/broker.c). It answers -1 when no Discord client is on that socket, and then this one is not tried directly) */
+    if (hos_broker_running()) return hos_broker_discord_open(i);
     const char *dir = getenv("XDG_RUNTIME_DIR");
     if (!dir) dir = getenv("TMPDIR");
     if (!dir) dir = "/tmp";

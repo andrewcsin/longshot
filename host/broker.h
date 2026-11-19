@@ -1,0 +1,35 @@
+/* (longshot) The network broker (host/broker.c, docs/dev/reference/sandbox.md#the-broker): a small process the game starts before it
+   confines itself (host/sandbox_linux.c), which keeps what the confined game cannot have: Discord's local socket, sending a
+   crash report, opening a link or a folder on the desktop. The game, and the crash window's helper, ask it over a channel of
+   their own (host/broker_frame.h has the messages). Linux only for now; on Windows every call says there is no broker (-1).
+
+   Mods' `net` (spec 9.4) comes later through the same broker, as more message types. */
+#pragma once
+
+/* (the game, before the sandbox) the broker started, or the one a restart handed down adopted (LONGSHOT_BROKER_FD): 1 running.
+   game_dir: the game folder, with or without its separator; the broker reads its longshot_version.txt itself */
+int hos_broker_launch(const char *game_dir);
+/* main()'s first call: the broker's own work and its exit code (`longshot --broker <fd> <game folder>`), -1 for anything else */
+int hos_broker_main(int argc, char **argv);
+/* whether this process holds a channel to a broker */
+int hos_broker_running(void);
+/* (the crash window's helper) the channel the game handed it (LONGSHOT_BROKER_FD), taken: its fd (kept open by the helper's
+   close_inherited), -1 none */
+int hos_broker_from_env(void);
+/* a new channel for a child process, which it receives as LONGSHOT_BROKER_FD: its fd (close it once the child has it), -1 none */
+int hos_broker_child_channel(void);
+/* (a restart, host/hos_relaunch.c) envp with LONGSHOT_BROKER_FD=<the channel> added, the channel kept across execve: malloc'd
+   (its strings envp's and one of its own), or envp itself when there is no broker */
+char **hos_broker_exec_env(char **envp);
+
+/* Discord's discord-ipc-<index>, through the broker: a stream fd whose frames the broker passes on (SET_ACTIVITY only), -1 none */
+int hos_broker_discord_open(int index);
+/* a https:// link (under the addresses the broker allows) or a folder or text file of the game folder's logs/ and
+   bug-reports/, opened on the desktop: 1 opened, 0 refused or failed, -1 no broker */
+int hos_broker_open(const char *what);
+/* the crash report in the file at path sent to the address in the game folder's longshot_version.txt: the HTTP status (0 no
+   answer), *body the answer's body (malloc'd, NULL none); -1 no broker */
+int hos_broker_crash_send(const char *path, char **body);
+/* this process and the broker moved into a systemd scope of their own (so they outlive an out-of-memory stop of the game's):
+   1 asked, 0 refused, -1 no broker */
+int hos_broker_own_scope(void);

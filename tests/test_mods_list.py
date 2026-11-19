@@ -13,6 +13,8 @@ list before and after. Checked:
 - HOS_MODS_LIST=<path> (the launcher's list for an instance): that file is read and written ahead of the settings file's
   folder (HOS_OPTIONS_FILE's too); nothing is carried into it (not the game folder's list, not longshot_mods.txt, which is
   left as it is) and no note is left for the build;
+- HOS_NO_MODS=1 (the launcher's Safe start): no mod is loaded, the log says so in one line, the list is not read or
+  written and nothing is counted as changed; =0 is as unset;
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -264,7 +266,7 @@ class Game:
 
     def run(self, *args, ops=(), **env):
         """The game started with args, the Mods tab's changes ops: ([(name, on)] at the start, the same at the end, the log)"""
-        e = {k: v for k, v in os.environ.items() if k not in ("HOS_OPTIONS_FILE", "HOS_MODS", "T_PARSE")}
+        e = {k: v for k, v in os.environ.items() if k not in ("HOS_OPTIONS_FILE", "HOS_MODS", "HOS_MODS_LIST", "HOS_NO_MODS", "T_PARSE")}
         e.update(env)
         r = subprocess.run([str(self.dir / EXE), *args, "--", *map(str, ops)], cwd=self.cwd, env=e, capture_output=True, timeout=60)
         self.names = "mbcs" if b"names mbcs" in r.stdout else "utf-8"   # (how the program's file names and log are text)
@@ -482,6 +484,28 @@ def named_list(built, tmp):
     start, end, log = g.run()
     need(start == mine, "by itself after HOS_MODS_LIST: %r" % start)
     print("ok: HOS_MODS_LIST names the list, ahead of the settings file's folder; nothing is carried into it and no note is left")
+
+
+def safe_start(built, tmp):
+    """HOS_NO_MODS: a start with no mods, the list left as it is"""
+    g = Game(built, tmp / "safe", ["a", "b"])
+    inst = g.top / "instance"
+    inst.mkdir()
+    named = inst / "mods.json"
+    start, end, log = g.run(ops=["edit", 0, 0], HOS_MODS_LIST=str(named))
+    need(end == [("a", False), ("b", True)] and named.exists(), "before the safe start: %r" % end)
+    was = named.read_bytes()
+    for env in ({"HOS_NO_MODS": "1"}, {"HOS_NO_MODS": "1", "HOS_MODS_LIST": str(named)}):
+        start, end, log = g.run(ops=["edit", 0, 1, "edit", 1, 2], **env)
+        need(start == end == [] and "changed 0" in log, "HOS_NO_MODS: mods were loaded: %r\n%s" % (start, log))
+        told = [line for line in log.splitlines() if "HOS_NO_MODS" in line]
+        need(len(told) == 1 and told[0].startswith("log: mods: off for this start (HOS_NO_MODS)") and "built into the game" in told[0],
+             "HOS_NO_MODS: the log does not say it in one line:\n" + log)
+        need(named.read_bytes() == was and not (g.dir / "mods.json").exists() and not (g.dir / "modcache").exists(),
+             "HOS_NO_MODS: a list was written: %r" % sorted(p.name for p in g.dir.iterdir()))
+    start, end, log = g.run(HOS_NO_MODS="0", HOS_MODS_LIST=str(named))
+    need(start == [("a", False), ("b", True)] and "HOS_NO_MODS" not in log, "HOS_NO_MODS=0: %r\n%s" % (start, log))
+    print("ok: HOS_NO_MODS starts with no mods and leaves the list as it is")
 
 
 def unknown_kept(built, tmp):
@@ -916,6 +940,7 @@ def main():
         where_and_round_trip(built, tmp)
         no_mods(built, tmp)
         named_list(built, tmp)
+        safe_start(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         migration(built, tmp)

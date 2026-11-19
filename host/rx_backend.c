@@ -456,6 +456,7 @@ void hos_mod_edit(int i, int op);
 uint64_t hos_mods_changed(void);
 int hos_cheat_info(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
 void hos_cheat_set(int i, int on);
+int hos_mod_code(int i, const char **warning);
 
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,
@@ -474,6 +475,7 @@ static const MkwVkHost vk_host = {
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
     host_ab_value,  /* (version 36, longshot: a renderer switch's A/B value, host/hos_ab.c) */
+    hos_mod_code,   /* (version 36, longshot: a mod's code waits for the player's acceptance, host/mods.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

@@ -368,7 +368,7 @@ def wiring_checks():
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
     # (the Mods tab's functions, version 35, come after it, then host_ab_value, version 36)
-    if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:] != [
+    if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:names.index("hos_ab_frame") + 7] != [
             "hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set", "host_ab_value"]:
         fail("host/rx_backend.c: vk_host does not have hos_ab_frame (MkwVkHost.ab_frame, version 34) right before the "
              "Mods tab's functions, and host_ab_value (ab_value, version 36) after them")

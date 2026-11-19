@@ -343,6 +343,11 @@ typedef struct MkwVkHost {
        keeps the names it has seen by their address). gpu/vk/vk_draw.cpp asks for RX_VK_MESH_CONV at each recording's start,
        so HOS_AB=RX_VK_MESH_CONV=<v> measures the indirect mesh draws' conversion one way against the other */
     int (*ab_value)(const char *name, int normal);
+    /* (version 36, longshot) a mod's code and the player's acceptance of it (host/mods.c): mod_code returns 1 while mod i has
+       code (ExeFS patches, code modules) not accepted as it is now, with the warning to show in *warning; 0 for a mod without
+       code or whose code is accepted. Such a mod is off and mod_edit's op 1 does not turn it on: op 4 accepts the warning,
+       keeps the code's hash in mods.json and turns the mod on */
+    int (*mod_code)(int i, const char **warning);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

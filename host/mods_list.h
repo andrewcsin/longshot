@@ -44,5 +44,12 @@ void mods_list_free(ModsList *list);
 /* A cheat's switch: the list's when it has one for key, else otherwise */
 int mods_list_cheat(const ModsList *list, const char *key, int otherwise);
 void mods_list_cheat_set(ModsList *list, const char *key, int on);
+/* A key of a mod's entry that this code keeps as it is written (ModsListExtra), read as a string: 1 with the string in out
+   (cut to cap), 0 when the entry has the key and its value is not a string, -1 when it has no such key. "accepted" (the hash
+   of the mod's code the player accepted, host/mods.c code_hash) is read and written this way, so a list with it stays a
+   list for a reader that does not know it */
+int mods_list_mod_string(const ModsListMod *m, const char *key, char *out, size_t cap);
+/* The key's value in a mod's entry set to the string value (added after its other keys when it has none); 0 out of memory */
+int mods_list_mod_set_string(ModsListMod *m, const char *key, const char *value);
 /* 1 when s is UTF-8 text a JSON string can hold as it is (no NUL: it ends there) */
 int mods_list_utf8(const char *s);

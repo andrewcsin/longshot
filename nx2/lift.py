@@ -229,6 +229,8 @@ def main():
         gen = os.path.join(out_dir, "gen")
         files = chunks.write(L, gen, os.path.join(a.work, "image"), a.rechunk and not a.standalone,
                              counters=[] if a.no_polls else [poll.stats], took=took, beside=report)
+        if not a.max_func:   # (a lift of the first functions only leaves sites out)
+            hooks.check_written(L)   # (every site written into its function; how many keep their locals)
         main_build = next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), "")
         def tables():   # (the runtime tables and the standalone files: they read the image, not the lifted C)
             lines = []

@@ -6,12 +6,18 @@ compiles to.
   - resolve, over made-up code: a signature that matches exactly once gives the site's address (`at` counted); none, two,
     an address that disagrees, or another module stop it, every bad site named at once; a masked word matches only where
     its bits do; a match must be word-aligned;
-  - install: an "after" site's C goes into Lifter.after (joined to C already there), an "entry" site's line into
-    Lifter.site_entries, and an entry site where no function starts stops the lift; a build with no table gets no sites;
+  - install: an "after" site's C goes into Lifter.site_after (not Lifter.after, whose C makes a function keep the
+    context), an "entry" site's line into Lifter.site_entries, and an entry site where no function starts stops the lift; a
+    build with no table gets no sites;
   - emitted through the lift's own emitter (nx2/emit.py, nx2/lift_fixes.py, nx2/guest_locals.py installed as nx2/lift.py
-    installs them), a made-up function with an entry site and an after site: with local registers on, the entry line comes
-    after the locals are loaded and reads them all again after a call that lets the function go on; the after site's C
-    follows its instruction; with no sites the function is written as before;
+    installs them), a made-up function with an entry site and an after site. **A site keeps its function fast:** the
+    function keeps its local registers, and a dormant site touches no register, only its byte. Set, the after site writes
+    back exactly the locals changed since the entry before the handler and reads them all again after it; the entry line
+    comes after the locals are loaded and reads them again after a call that lets the function go on. The after C follows
+    its instruction (after a patch's C spliced there, whose function then keeps the context); each site is counted where it
+    is written, and a site written nowhere stops the lift; with no sites the function is written as before;
+  - the emitted function compiled and run (with --cc): dormant, it computes what it did; with a handler, the handler reads
+    the registers the function changed and what it writes is what the function goes on with;
   - every table in nx2/sites/ is valid;
   - the host's side, host/hook_sites.c, compiled with the a64_sites.c nx2/hooks.py writes for three made-up sites: a
     handler attached by name (HOS_SITE: before main), handlers called in the order attached until one says the function
@@ -149,6 +155,7 @@ def fake_lifter():
     import a64_lift
     L = object.__new__(a64_lift.Lifter)
     L.names, L.plt, L.no_local, L.after, L.jt, L.devirt = {}, {}, set(), {}, {}, {}
+    L.site_after = {}
     L.comments, L.setjmp_owner = False, {}
     L.stats, L.unhandled, L.ijump = collections.Counter(), collections.Counter(), collections.Counter()
     return L
@@ -187,9 +194,12 @@ def check_install():
     sites = with_table(TABLE, lambda: hooks.install(L, FakeImage(CODE, {BASE}), "b1"))
     if [(s.name, s.pc) for s in sites] != [("speed", BASE + 8), ("start", BASE)]:
         fail("install resolved %r" % sites)
-    after = L.after[BASE + 8].split("\n")
-    if after[0] != "/* spliced before */" or "hos_sites[0]" not in after[1] or "hos_site_call(c, 0u)" not in after[1]:
-        fail("the after site's C is not joined after what was spliced there: %r" % L.after[BASE + 8])
+    if L.after[BASE + 8] != "/* spliced before */":
+        fail("an after site went into Lifter.after, which makes its function keep the context: %r" % L.after[BASE + 8])
+    after = L.site_after.get(BASE + 8, "")
+    if ("hos_sites[0]" not in after or "hos_site_call(c, 0u)" not in after or hooks.TAIL_HERE not in after
+            or hooks.RELOAD_HERE not in after):
+        fail("the after site's C is not in Lifter.site_after with its marks: %r" % after)
     if set(L.site_entries) != {BASE} or "hos_sites[1]" not in L.site_entries[BASE]:
         fail("the entry site's line is not in Lifter.site_entries: %r" % L.site_entries)
     try:
@@ -207,7 +217,8 @@ def check_install():
     else:
         fail("a site matching nowhere did not stop the lift")
     L = fake_lifter()
-    if with_table(TABLE, lambda: hooks.install(L, FakeImage(CODE, {BASE}), "other")) != [] or L.after or L.site_entries:
+    if (with_table(TABLE, lambda: hooks.install(L, FakeImage(CODE, {BASE}), "other")) != [] or L.after or L.site_entries
+            or L.site_after):
         fail("a build with no table got sites")
     L = fake_lifter()
     L.site_entries = {BASE: hooks.site_head(hooks.Site(0, "s", "entry", [], 0, "main", None, "serial", ""))}
@@ -217,16 +228,29 @@ def check_install():
     if "\x01" in hooks.entry_head(L, BASE):   # (a PLT stub's head lines go into its finished text: a mark would stay raw)
         fail("a PLT stub's entry line keeps a context mark")
     import chunks
-    if "site_entries" not in chunks.EMIT_TABLES or "after" not in chunks.EMIT_TABLES:
-        fail("nx2/chunks.py's EMIT_TABLES lacks site_entries or after: the emit's new processes would write no sites")
-    print("ok   install: after sites into Lifter.after (joined), entry sites into site_entries; bad ones stop the lift")
+    if not {"site_entries", "site_after"} <= set(chunks.EMIT_TABLES):
+        fail("nx2/chunks.py's EMIT_TABLES lacks site_entries or site_after: the emit's new processes would write no sites")
+    print("ok   install: after sites into site_after, entry sites into site_entries; bad ones stop the lift")
 
 
 E = BASE + 0x100   # (a made-up function: x0 += 1; ldrh w9, [x19]; cbz w9; x0 += 1; ret)
 
 
-def emit_function(local, sites):
-    """the made-up function's C, written by the lift's emitter with local registers or without, with or without sites"""
+class Gatherer:
+    """a stand-in for nx2/fastfp.py's run gatherer (nx2/emit.py set_runs): every op joins, a run is written as one region"""
+    def begin(self, lifter, e):
+        return []
+
+    def joins(self, state, text, dead):
+        return True
+
+    def region(self, lifter, state, run):
+        return "/* run */ " + " ".join(t for _, t in run) + " /* end */"
+
+
+def emit_function(local, sites, patch=False, gather=False):
+    """the made-up function's C and its lifter, written by the lift's emitter with local registers or without, with or
+    without sites; patch: C spliced after the cbz too (Lifter.after, as a patch of the engine's), before the after site"""
     import a64_lift
     import emit
     import guest_locals
@@ -247,16 +271,24 @@ def emit_function(local, sites):
     if "entry" in sites:
         L.site_entries[E] = hooks.site_head(hooks.Site(1, "start", "entry", [], 0, "main", None, "serial", ""))
     if "after" in sites:
-        L.after[E + 8] = hooks.site_call(hooks.Site(0, "speed", "after", [], 0, "main", None, "serial", ""))
+        L.site_after[E + 8] = hooks.site_call(hooks.Site(0, "speed", "after", [], 0, "main", None, "serial", ""))
+    if patch:
+        L.after[E + 8] = "/* a patch's C */"
+    if "op" in sites:   # (after the ldrh, an op: one the run gatherer would take)
+        L.site_after[E + 4] = hooks.site_call(hooks.Site(2, "load", "after", [], 0, "main", None, None, ""))
     guest_locals.keep_spliced(L)   # (as nx2/lift.py: a function with C spliced in keeps the context)
-    text, _ = a64_lift.Lifter.emit_function(L, E, texts)
+    emit.set_runs(Gatherer() if gather else None)
+    try:
+        text, _ = a64_lift.Lifter.emit_function(L, E, texts)
+    finally:
+        emit.set_runs(None)
     assert emit.emit is a64_lift.Lifter.emit_function
-    return text
+    return text, L
 
 
 def check_emitted():
     for local in (True, False):
-        lines = [ln.strip() for ln in emit_function(local, ("entry",)).split("\n")]
+        lines = [ln.strip() for ln in emit_function(local, ("entry",))[0].split("\n")]
         entry = next((i for i, ln in enumerate(lines) if "hos_sites[1]" in ln), None)
         if entry is None or any("\x01" in ln for ln in lines):
             fail("local=%s: the entry site's C is missing, or a context mark was left:\n%s" % (local, "\n".join(lines)))
@@ -270,18 +302,144 @@ def check_emitted():
         elif "x0_" in lines[entry]:
             fail("without locals the entry site reads locals")
     for local in (True, False):
-        lines = [ln.strip() for ln in emit_function(local, ("entry", "after")).split("\n")]
+        text, L = emit_function(local, ("entry", "after"))
+        lines = [ln.strip() for ln in text.split("\n")]
         after = next((i for i, ln in enumerate(lines) if "hos_sites[0]" in ln), None)
         cbz = next(i for i, ln in enumerate(lines) if "goto L_%08x" % (E + 16) in ln and ln.startswith("if"))
         if after != cbz + 1:
             fail("local=%s: the after site's C does not follow its instruction, the cbz's fall-through:\n%s"
                  % (local, "\n".join(lines)))
-        if any(ln.startswith("uint64_t x") for ln in lines):
-            fail("local=%s: a function with an after site has locals: its handler would read a stale context" % local)
+        if any("\x01" in ln for ln in lines):
+            fail("local=%s: a context mark was left in the written C:\n%s" % (local, "\n".join(lines)))
+        if L.stats.get("hook_site 0") != 1 or L.stats.get("hook_site 1") != 1:
+            fail("local=%s: the sites written were not counted once each: %r" % (local, dict(L.stats)))
+        dormant, _, taken = lines[after].partition("__builtin_expect(hos_sites[0], 0))")
+        if not taken or "c->" in dormant or "x0_" in dormant:
+            fail("local=%s: a dormant after site touches registers, not only its byte: %s" % (local, lines[after]))
+        before, _, behind = taken.partition("hos_site_call(c, 0u)")
+        if not local:
+            if "x0_" in lines[after]:
+                fail("without locals the after site reads locals: %s" % lines[after])
+            continue
+        if E in L.no_local or not any(ln.startswith("uint64_t x") for ln in lines):
+            fail("a function with an after site lost its local registers: a site would slow the code it is in")
+        if "c->x[0] = x0_;" not in before or "c->x[9] = x9_;" not in before:
+            fail("the after site does not write back the locals changed before it (x0, x9): the handler would read stale "
+                 "registers: %s" % lines[after])
+        if "c->x[19] = x19_;" in before:
+            fail("the after site writes back x19, unchanged since the entry: more than the handler needs: %s" % lines[after])
+        if any("x%d_ = c->x[%d];" % (r, r) not in behind for r in (0, 9, 19)):
+            fail("the after site does not read every local again after the handler: %s" % lines[after])
+    text, L = emit_function(True, ("after",), patch=True)
+    lines = [ln.strip() for ln in text.split("\n")]
+    at = next((i for i, ln in enumerate(lines) if ln == "/* a patch's C */"), None)
+    if at is None or "hos_sites[0]" not in lines[at + 1] or E not in L.no_local:
+        fail("a patch and an after site on one instruction: not the patch's C, then the site's, in a function kept in the "
+             "context:\n%s" % "\n".join(lines))
+    text, L = emit_function(True, ("op",), gather=True)
+    lines = [ln.strip() for ln in text.split("\n")]
+    at = next((i for i, ln in enumerate(lines) if "hos_sites[2]" in ln), None)
+    if (at is None or "/* run */" in lines[at] or not lines[at - 1].startswith("x9_=recomp_load16")
+            or "c->x[9] = x9_;" not in lines[at]):
+        fail("an after site on an op is not written right after it, outside the run gatherer's runs, with its write-back:"
+             "\n%s" % "\n".join(lines))
     for local in (True, False):
-        if "hos_site" in emit_function(local, ()):
+        if "hos_site" in emit_function(local, ())[0]:
             fail("a function with no sites has site code")
-    print("ok   emitted: the entry line after the locals' loads, reading them again; the after C right after its instruction")
+    print("ok   emitted: sites keep the function's locals, a dormant one touches only its byte; set, the after site writes back"
+          " what changed and reads all again; the entry line after the locals' loads")
+
+
+def check_written():
+    """hooks.check_written: a site written nowhere stops the lift; else a line naming the sites in context-kept functions"""
+    import contextlib
+    import io
+    L = fake_lifter()
+    L.funcs = {E: ({E: (("op",), 0), E + 4: (("op",), 0)}, set())}
+    s0 = hooks.Site(0, "speed", "after", [], 0, "main", None, None, "")
+    s0.pc = E + 4
+    s1 = hooks.Site(1, "start", "entry", [], 0, "main", None, None, "")
+    s1.pc = E
+    L.hook_sites = [s0, s1]
+    L.stats["hook_site 1"] = 1
+    try:
+        hooks.check_written(L)
+    except SystemExit as e:
+        if "speed" not in str(e) or "start" in str(e):
+            fail("check_written named the wrong sites: %s" % e)
+    else:
+        fail("a site written into no function did not stop the lift")
+    L.stats["hook_site 0"] = 2   # (code two functions share: written twice)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        hooks.check_written(L)
+    if "2 sites written, 2 in functions with locals" not in out.getvalue():
+        fail("check_written's line: %r" % out.getvalue())
+    L.no_local.add(E)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        hooks.check_written(L)
+    if "0 in functions with locals" not in out.getvalue() or "speed (f_%08x)" % E not in out.getvalue():
+        fail("check_written does not name the sites in functions kept in the context: %r" % out.getvalue())
+    hooks.check_written(fake_lifter())   # (no sites: nothing to check)
+    print("ok   written: a site written nowhere stops the lift; the sites in context-kept functions named")
+
+
+RUN_FIXTURE = r'''#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+typedef struct { uint64_t x[32]; uint8_t n, z, c, v; } Ctx;
+#define A64_NOESC
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+static uint16_t mem[4];
+static inline uint64_t recomp_load16(Ctx *c, uint64_t a) { (void)c; return mem[a / 2]; }
+volatile unsigned char hos_sites[2];
+static uint64_t seen0, seen9, seen19;
+int hos_site_call(Ctx *c, unsigned id) {   /* the after site, 0: reads what the function computed, changes x0 */
+    if (id != 0) return 0;
+    seen0 = c->x[0]; seen9 = c->x[9]; seen19 = c->x[19];
+    c->x[0] = 100;
+    return 0;
+}
+FUNCTION
+int main(void) {
+    Ctx c = {0};
+    mem[0] = 7;
+    c.x[19] = 0;
+    f_test(&c);
+    CHECK(c.x[0] == 2 && seen0 == 0);   /* dormant: x0 += 1, twice; the handler not called (x9 is scratch: not written back) */
+    hos_sites[0] = 1;
+    c = (Ctx){0};
+    f_test(&c);
+    CHECK(seen0 == 1 && seen9 == 7 && seen19 == 0);   /* the handler reads what the function wrote */
+    CHECK(c.x[0] == 101);   /* and the function goes on with what it wrote */
+    mem[0] = 0;
+    c = (Ctx){0}; seen0 = 0;
+    f_test(&c);
+    CHECK(c.x[0] == 1 && seen0 == 0);   /* the cbz taken: the site after its fall-through not run */
+    printf("PASS\n");
+    return 0;
+}
+'''
+
+
+def check_run(cc):
+    """the made-up function with its after site, written with locals, compiled and run"""
+    import subprocess
+    text, _ = emit_function(True, ("after",))
+    name = "f_%08x" % E
+    text = text.replace(name, "f_test").replace("extern int hos_site_call(Ctx *c, unsigned id); ", "")
+    with tempfile.TemporaryDirectory(prefix="hook-sites-run-") as d:
+        src, exe = os.path.join(d, "run.c"), os.path.join(d, "run.exe")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(RUN_FIXTURE.replace("FUNCTION", text))
+        r = subprocess.run([cc, "-std=gnu11", "-O2", "-w", src, "-o", exe], capture_output=True, text=True)
+        if r.returncode != 0:
+            fail("the emitted function does not compile:\n%s\n%s" % (r.stderr[-1500:], text))
+        r = subprocess.run([exe], capture_output=True, text=True)
+        if r.returncode != 0:
+            fail("the emitted function with its site: %s\n%s" % ((r.stderr or r.stdout).strip(), text))
+    print("ok   run: dormant as before; set, the handler reads the function's registers and the function goes on with its own")
 
 
 def check_tables():
@@ -373,8 +531,10 @@ def main():
     check_resolve()
     check_install()
     check_emitted()
+    check_written()
     check_tables()
     check_host(a.cc)
+    check_run(a.cc)
     print("PASS: hook sites: the table, the resolver and what a site compiles to")
 
 

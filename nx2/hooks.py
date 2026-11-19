@@ -23,9 +23,10 @@ The table:
     note = "the letters' block of f_80b1e140"   # optional: what the place is
 
 What a site compiles to: a byte of the host's (hos_sites[n], n the site's place in the table) and a call of
-hos_site_call(c, n) when it is set, so a site no handler wants costs a load and a predicted branch. An "after" site is C
-spliced after its instruction (Lifter.after: the function then keeps its registers in the context, nx2/guest_locals.py
-keep_spliced); an "entry" site is a head line (nx2/emit.py's head hooks) whose call returns nonzero when the function is
+hos_site_call(c, n) when it is set, so a site no handler wants costs a load and a predicted branch, and its function keeps its
+registers in C locals (nx2/guest_locals.py): a site does not move a function off the fast path. An "after" site is C
+spliced after its instruction (Lifter.site_after, nx2/emit.py) that writes the locals back only when its byte is set, and
+reads them again after the call (site_call); an "entry" site is a head line (nx2/emit.py's head hooks) whose call returns nonzero when the function is
 done, and it returns at once; otherwise the function's locals are read again from the context, and it goes on. The host's side, the byte table, the call and the handlers by
 name, comes with the first site.
 
@@ -204,14 +205,60 @@ def resolve(sites, modules):
     return sites
 
 
-def site_call(s):
-    """the C of an "after" site"""
-    return ("{ extern volatile unsigned char hos_sites[]; extern int hos_site_call(Ctx *c, unsigned id); "
-            "if (__builtin_expect(hos_sites[%d], 0)) (void)hos_site_call(c, %du); }   /* (nx2/hooks.py: site %s) */"
-            % (s.index, s.index, s.name))
-
-
 RELOAD = "\x01L0\x01"   # (a64_lift.SYNC_RELOAD of the first instruction: localize_regs reads every local again there)
+TAIL_HERE, RELOAD_HERE = "\x01T*\x01", "\x01L*\x01"   # (the marks of the instruction an after site follows: after_text)
+
+
+def site_call(s):
+    """the C of an "after" site. Inside the branch a set byte takes, the instruction's own marks (after_text puts its index
+    in): SYNC_TAIL writes back the locals that may differ from the context there, and the flags, so the handler reads the
+    guest's state; SYNC_RELOAD reads them all again, so what it changed is what the function goes on with. The function keeps
+    its locals, and a dormant site writes back nothing: a load of its byte and a branch"""
+    return ("{ extern volatile unsigned char hos_sites[]; extern int hos_site_call(Ctx *c, unsigned id); "
+            "if (__builtin_expect(hos_sites[%d], 0)) { %s(void)hos_site_call(c, %du); %s} }   /* (nx2/hooks.py: site %s) */"
+            % (s.index, TAIL_HERE, s.index, RELOAD_HERE, s.name))
+
+
+SITE_ID = re.compile(r"hos_site_call\(c, (\d+)u\)")
+
+
+def count(lifter, c_text):
+    """one written place more for each site in c_text, in the lifter's counters (which come back from the emit's worker
+    processes): check_written reads them"""
+    for n in SITE_ID.findall(c_text):
+        key = "hook_site %s" % n
+        lifter.stats[key] = lifter.stats.get(key, 0) + 1
+
+
+def after_text(lifter, c_text, i):
+    """(nx2/emit.py) an after site's C (Lifter.site_after) for the instruction of index i: its marks made that
+    instruction's. Counted"""
+    count(lifter, c_text)
+    return c_text.replace(TAIL_HERE, "\x01T%d\x01" % i).replace(RELOAD_HERE, "\x01L%d\x01" % i)
+
+
+def check_written(lifter):
+    """(nx2/lift.py, after the code is written) stops the lift when a site was written into no function: its table did not
+    reach the emit (nx2/chunks.py EMIT_TABLES), or its place is in no function's code. Else a line: the sites, and how many
+    of their functions have locals (each of the others is in Lifter.no_local for a reason of its own: not seen to run, a
+    patch in it ...; a site does not put it there)"""
+    sites = getattr(lifter, "hook_sites", None) or []
+    lost = [s.name for s in sites if not lifter.stats.get("hook_site %d" % s.index)]
+    if lost:
+        raise SystemExit("hooks: sites written into no function: %s" % ", ".join(lost))
+    if sites:
+        entries = sorted(lifter.funcs)
+        import bisect
+
+        def owner(pc):
+            if pc in lifter.funcs:
+                return pc
+            i = bisect.bisect_right(entries, pc) - 1
+            return entries[i] if i >= 0 and pc in lifter.funcs[entries[i]][0] else None
+        kept = [s for s in sites if owner(s.pc) in lifter.no_local]
+        print("hooks: %d sites written, %d in functions with locals%s" % (
+            len(sites), len(sites) - len(kept),
+            "; in the context: " + ", ".join("%s (f_%08x)" % (s.name, owner(s.pc)) for s in kept) if kept else ""))
 
 
 def site_head(s):
@@ -229,7 +276,10 @@ def entry_head(lifter, e):
     stub's head lines are spliced into its finished text, where no mark is expanded any more: its line has none (a stub
     has no locals to read again)"""
     line = (getattr(lifter, "site_entries", None) or {}).get(e)
-    return line.replace(RELOAD, "") if line is not None and e in lifter.plt else line
+    if line is None:
+        return None
+    count(lifter, line)
+    return line.replace(RELOAD, "") if e in lifter.plt else line
 
 
 def install_emit():
@@ -258,7 +308,8 @@ def write(gen, sites):
 
 
 def install(lifter, img, build_id):
-    """the build's sites resolved and put into the lift: "after" ones into lifter.after, "entry" ones as head lines.
+    """the build's sites resolved and put into the lift: "after" ones into lifter.site_after (not Lifter.after, whose C
+    makes its function keep the context: nx2/guest_locals.py keep_spliced), "entry" ones as head lines.
     Returns the sites; stops the lift when the table is not valid or a site does not resolve"""
     try:
         sites = load(build_id)
@@ -268,10 +319,11 @@ def install(lifter, img, build_id):
     except SiteError as e:
         raise SystemExit("hooks: %s" % e) from None
     entries = lifter.site_entries = {}
+    after = lifter.site_after = {}
     lifter.hook_sites = sites   # (for write: nx2/lift.py)
     for s in sites:
         if s.when == "after":
-            lifter.after[s.pc] = (lifter.after[s.pc] + "\n" if s.pc in lifter.after else "") + site_call(s)
+            after[s.pc] = (after[s.pc] + "\n" if s.pc in after else "") + site_call(s)
         else:
             if s.pc not in img.entries:
                 raise SystemExit("hooks: %s: an entry site at %#x, where no function starts" % (s.name, s.pc))

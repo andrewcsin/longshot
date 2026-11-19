@@ -35,6 +35,7 @@ import os
 
 import a64_lift
 import a64emit
+import hooks
 # (the kit's names the copied method reads. nx2/insn.py replaces a64_lift.classify and a64emit.translate, which the method does
 # not name, or names through the module)
 from a64_lift import COND, SYNC_ALL, SYNC_BACK, SYNC_CALL, SYNC_RELOAD, SYNC_RET, drop_flag_stores, frame_stores, pc_relative
@@ -161,6 +162,7 @@ def emit_function(self, e, texts):
     state = runs.begin(self, e) if runs is not None else None  # (emit)
     joins_run = runs.joins if state is not None else None  # (emit)
     run = []  # (emit)
+    sites = getattr(self, "site_after", None) or {}   # (nx2/hooks.py's after sites: C that keeps the locals)  # (emit)
     def flush():  # (emit)
         if run:  # (emit)
             out.append(runs.region(self, state, run))  # (emit)
@@ -172,7 +174,7 @@ def emit_function(self, e, texts):
         # (an instruction joins the run when nothing can enter or leave between it and the next: no label, no patch after  # (emit)
         # it, an op a64emit handled, whose text the gatherer takes; what it appends below goes to the run instead)  # (emit)
         joins = False  # (emit)
-        if joins_run is not None and kind == "op" and pc not in self.after and not (pc in labels or (pc == e and e in labels)):  # (emit)
+        if joins_run is not None and kind == "op" and pc not in self.after and pc not in sites and not (pc in labels or (pc == e and e in labels)):  # (emit)
             t, f = texts[(w, pc) if pc_relative(w) else w]  # (emit)
             if not f & (a64emit.UNHANDLED | a64emit.TERMINATOR):  # (emit)
                 joins = joins_run(state, t, dead.get(pc, 0))  # (emit)
@@ -203,6 +205,8 @@ def emit_function(self, e, texts):
                 if pc in self.after:
                     out.append(self.after[pc])
                     self.stats["after_patches"] = self.stats.get("after_patches", 0) + 1
+                if pc in sites:  # (emit)
+                    out.append(hooks.after_text(self, sites[pc], i))  # (emit)
         elif kind == "b":
             out.append(self.transfer(pc, k[1], labels, body))
             falls = False
@@ -277,6 +281,10 @@ def emit_function(self, e, texts):
         if kind != "op" and falls and pc in self.after:  # (emit)
             out.append(self.after[pc])  # (emit)
             self.stats["after_patches"] = self.stats.get("after_patches", 0) + 1  # (emit)
+        # (a hook site after it, nx2/hooks.py: its marks are this instruction's, so the locals are written back and read  # (emit)
+        # again only where its byte is set; after a spliced patch's C, as above for an op)  # (emit)
+        if kind != "op" and falls and pc in sites:  # (emit)
+            out.append(hooks.after_text(self, sites[pc], i))  # (emit)
         if joins:  # (emit)
             run.extend((pc, t) for t in out[mark:])  # (emit)
             del out[mark:]  # (emit)

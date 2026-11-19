@@ -23,6 +23,14 @@ bool can_bind() { return host && host->binding && host->bind && host->pad_raw; }
 constexpr int kPadOwn[HOS_SW_N] = {HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK,
                                    HOS_PAD_LSHOULDER, HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START,
                                    HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP, HOS_PAD_RIGHT, HOS_PAD_DOWN};
+// (the face buttons, and each layout preset's gamepad inputs for them: Nintendo, Xbox / PC, Swap Face; vk_menu.cpp's row
+// Reset puts a face button back to its preset's)
+constexpr int kFaceButtons[4] = {HOS_SW_A, HOS_SW_B, HOS_SW_X, HOS_SW_Y};
+constexpr int kPresetFace[3][4] = {
+    {HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST},   // Nintendo (Default: Bottom=B, Right=A, Top=X, Left=Y)
+    {HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH},   // Xbox / PC Standard (Bottom=A, Right=B, Left=X, Top=Y)
+    {HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_NORTH, HOS_PAD_WEST},   // Swap Face Buttons (Bottom=A, Right=B, Top=X, Left=Y)
+};
 void apply_pad_layout(int layout) {
     if (!can_bind() || layout < 0 || layout > 3) return;
     if (layout == 3) { // Switch 2 Pro (and any Switch pad): every button the pad's own, and the Switch's button icons
@@ -39,19 +47,13 @@ void apply_pad_layout(int layout) {
         opts.prompts = 1;   // (Switch: the Button prompts row)
         return;
     }
-    static const int face[4] = {HOS_SW_A, HOS_SW_B, HOS_SW_X, HOS_SW_Y};
-    static const int want[3][4] = {
-        {HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST},   // Nintendo (Default: Bottom=B, Right=A, Top=X, Left=Y)
-        {HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH},   // Xbox / PC Standard (Bottom=A, Right=B, Left=X, Top=Y)
-        {HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_NORTH, HOS_PAD_WEST},   // Swap Face Buttons (Bottom=A, Right=B, Top=X, Left=Y)
-    };
     // (again while a face button is not the preset's: the host leaves an empty Input 1 as it is when the input asked for is
     // another button's only one (hos_bind), and that button may take its own new input later in the same pass)
     for (int pass = 0; pass < 4; pass++) {
         bool done = true;
         for (int i = 0; i < 4; i++)
-            if (host->binding(HOS_BIND_PAD, face[i], 0) != want[layout][i]) {
-                host->bind(HOS_BIND_PAD, face[i], 0, want[layout][i]);
+            if (host->binding(HOS_BIND_PAD, kFaceButtons[i], 0) != kPresetFace[layout][i]) {
+                host->bind(HOS_BIND_PAD, kFaceButtons[i], 0, kPresetFace[layout][i]);
                 done = false;
             }
         if (done) break;

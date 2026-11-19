@@ -1379,6 +1379,25 @@ bool keys_only(int i) {
     return i < kControls && ((controls[i].button >= HOS_KEY_MOVE_UP && controls[i].button <= HOS_KEY_CAM_RIGHT) ||
                              controls[i].button == HOS_KEY_WALK);
 }
+bool can_reset_control() { return can_bind() && host->version >= 37 && host->binding_default; }
+// (longshot) a row back to its default: Input 1 the layout preset's (Nintendo's under Custom: the defaults' own), no Input 2,
+// its default keys, no hold-to-toggle. Through bind as a rebind: an input another button has trades places with this
+// one's (hos_bind), so none is left doubled, and a default key is taken from the row that has it
+void reset_control(int i) {
+    if (i < 0 || i >= kControls || !can_reset_control()) return;
+    const int b = controls[i].button;
+    if (!keys_only(i)) {
+        int code = host->binding_default(HOS_BIND_PAD, b, 0);
+        for (int f = 0; f < 4; f++)
+            if (b == kFaceButtons[f] && opts.pad_layout >= 1 && opts.pad_layout <= 2) code = kPresetFace[opts.pad_layout][f];
+        host->bind(HOS_BIND_PAD, b, 0, code);
+        host->bind(HOS_BIND_PAD, b, 1, -1);
+    }
+    for (int k = 0; k < 2; k++) host->bind(HOS_BIND_KEY, b, k, host->binding_default(HOS_BIND_KEY, b, k));
+    if (b < HOS_SW_N) opts.hold_toggle &= ~(1 << b);
+    opts.pad_layout = detect_pad_layout();
+    save();
+}
 // a pad input's name on the controller of the button prompts (the Button prompts row's choice; Auto: the face in use),
 // else by its place
 const char* pad_name(int p) {
@@ -2524,7 +2543,9 @@ void draw_controls(ui::Ctx& c) {
     column(c, cx0, cx1, hh);
     const int n = top_rows() + kControls + 1, sel_i = csel - top_rows();   // (sel_i: the control's, kControls Reset; negative: a page row)
     const ui::Prompt idle[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Bind"}, {ui::kKey, "Clear", "Del"},
-                               {ui::kBack, "Back"}};
+                               {ui::kReset, "Reset row"}, {ui::kBack, "Back"}};
+    const int nidle = sel_i < kControls && can_reset_control() ? 6 : 5;   // (Reset row: on a control's row)
+    const ui::Prompt idle_plain[] = {idle[0], idle[1], idle[2], idle[3], idle[5]};
     const ui::Prompt option[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kBack, "Back"}};
     const ui::Prompt wait[] = {{ui::kBack, "Cancel"}};
     const float bar_top = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
@@ -2552,8 +2573,11 @@ void draw_controls(ui::Ctx& c) {
                  hh + 18 * s, bar_top - 12 * s);
     }
     const float rx0 = cx0 + 44 * s, rx1 = cx1 - 44 * s, width = rx1 - rx0;
-    const float pad_x = rx0 + width * 0.28f, key_x = rx0 + width * 0.64f, toggle_x = rx0 + width * 0.87f;
-    const float col_x[] = {pad_x, (pad_x + key_x) * 0.5f, key_x, toggle_x, rx1};
+    // (a row's Reset at its end, when the host can give the defaults)
+    const float reset_w = can_reset_control() ? width * 0.085f : 0, row_x1 = rx1 - (reset_w > 0 ? reset_w + 6 * s : 0);
+    const float pad_x = rx0 + width * 0.28f, key_x = rx0 + width * (reset_w > 0 ? 0.62f : 0.64f);
+    const float toggle_x = rx0 + width * (reset_w > 0 ? 0.81f : 0.87f);
+    const float col_x[] = {pad_x, (pad_x + key_x) * 0.5f, key_x, toggle_x, row_x1};
     float top = hh + 22 * s;
     ui::text_mid_centre(c, c.f.body, 15 * s, col_x[kCtlAlternate], top + 8 * s, ui::kDim, "Gamepad");
     ui::text_mid(c, c.f.body, 15 * s, rx0 + 20 * s, top + 27 * s, ui::kDim, "Button");
@@ -2611,9 +2635,13 @@ void draw_controls(ui::Ctx& c) {
             }
             if (!disabled) hits.add(a, y0, b, y1, menu_hit::kCtlCell, i, 0, 0, 0, 0, col);
         }
+        if (reset_w > 0) {
+            ui::button(c, ImVec2(rx1 - reset_w, y), ImVec2(rx1, y + rh), "Reset", false);
+            hits.add(rx1 - reset_w, y0, rx1, y1, menu_hit::kCtlReset, i);
+        }
     }
     c.d->PopClipRect();
-    (void)(listening ? ui::prompt_bar(c, wait, 1) : sel_i < 0 ? ui::prompt_bar(c, option, 3) : ui::prompt_bar(c, idle, 5));   // (the prompts, on top of the help and the rows)
+    (void)(listening ? ui::prompt_bar(c, wait, 1) : sel_i < 0 ? ui::prompt_bar(c, option, 3) : ui::prompt_bar(c, nidle == 6 ? idle : idle_plain, nidle));   // (the prompts, on top of the help and the rows)
 }
 
 /// A small square page arrow at a (its size side): dir 0 back, 1 on; dim when it cannot go that way
@@ -4404,12 +4432,13 @@ void menu_tick() {
     fullscreen_tick();
     game_lang_tick();
     outputs_follow_screen();
-    enum { K_N = 18 };
+    enum { K_N = 19 };
     static bool held[K_N];
     static const int keys[K_N] = {VK_INSERT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_ESCAPE, VK_F1,   // (F1: for keyboards without Insert)
                                   VK_RETURN, VK_DELETE, VK_BACK,
                                   'Q', 'E', VK_TAB,   // (the tabs: Q and E, Tab and Shift+Tab)
-                                  VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_F10};   // (the long lists: a page, the ends)
+                                  VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_F10,   // (the long lists: a page, the ends)
+                                  'R'};   // (the Controls page: the selected row back to its default)
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
     if (fg) GetWindowThreadProcessId(fg, &pid);
@@ -4718,7 +4747,7 @@ void menu_tick() {
                            // Reset resets; the wheel scrolls the page, a right click goes back)
                 const menu_hit::Hit hit = hits.at((float)mx, (float)my);
                 const bool option = hit.part == menu_hit::kCtlOption;
-                const bool on = option || hit.part == menu_hit::kCtlRow || hit.part == menu_hit::kCtlCell;
+                const bool on = option || hit.part == menu_hit::kCtlRow || hit.part == menu_hit::kCtlCell || hit.part == menu_hit::kCtlReset;
                 const int at = option ? hit.index : top_rows() + hit.index;   // (the page's row: its own rows first)
                 if (on && (moved || ptr.pressed)) {
                     if (at != csel) csel = at, changed = true;
@@ -4728,6 +4757,7 @@ void menu_tick() {
                     if (option) press[hit.side < 0 ? 3 : 4] = true;   // (a value's halves: Left and Right; the name: Right)
                     else if (hit.part == menu_hit::kCtlCell || (hit.part == menu_hit::kCtlRow && hit.index == kControls))
                         press[7] = true;   // (as Enter)
+                    else if (hit.part == menu_hit::kCtlReset) press[18] = true;   // (as R)
                 }
                 if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
                 if (ptr.wheel) wheel_rows[kControlsSlot] += ptr.wheel, changed = true;   // (scrolls; the selection stays)
@@ -4764,7 +4794,11 @@ void menu_tick() {
                     else listening = col == kCtlKeyboard ? 2 : 1, listen_armed = false, listen_end = prof_now() + 6000000000LL;
                     changed = true;
                 }
-                if ((press[8] || press[9]) && i < kControls) {
+                if ((press[18] || pad(pad_paste)) && i < kControls && can_reset_control()) {   // (R, or the button neither
+                                                                                                // confirms nor goes back)
+                    reset_control(i);
+                    changed = true;
+                } else if ((press[8] || press[9]) && i < kControls) {
                     if (col == kCtlToggle) opts.hold_toggle &= ~(1 << controls[i].button);
                     else if (col != kCtlKeyboard) {
                         host->bind(HOS_BIND_PAD, controls[i].button, col, -1);

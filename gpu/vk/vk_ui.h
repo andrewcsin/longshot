@@ -177,7 +177,7 @@ inline void glow(Ctx& c, ImVec2 a0, ImVec2 b0) {
 inline void gold(Ctx& c, ImVec2 a0, ImVec2 b0) { c.d->AddRectFilledMultiColor(a0, b0, kGoldHi, kGoldHi, kGold, kGold); }
 
 // ---- the button prompts: the keys, or a controller's buttons by position (any layout: the dot lit) ----
-enum Glyph { kUpDown, kLeftRight, kTabs, kConfirm, kBack, kKey, kCompact, kPaste, kAddChar, kRemoveChar };
+enum Glyph { kUpDown, kLeftRight, kTabs, kConfirm, kBack, kKey, kCompact, kPaste, kAddChar, kRemoveChar, kReset };
 struct Prompt {
     Glyph g;
     const char* what;
@@ -228,6 +228,7 @@ inline float glyph(Ctx& c, float px, ImVec2 p, const Prompt& pr, bool draw) {
         case kPaste: return key(p.x, "Ctrl+V");
         case kAddChar: return key(p.x, "Ins");
         case kRemoveChar: return key(p.x, "Del");
+        case kReset: return key(p.x, "R");
         default: return key(p.x, "Esc");
         }
     }
@@ -255,7 +256,8 @@ inline float glyph(Ctx& c, float px, ImVec2 p, const Prompt& pr, bool draw) {
         c.d->AddRectFilled(m - ImVec2(len, arm), m + ImVec2(len, arm), v ? dim : ink, arm * 0.5f);
         c.d->AddRectFilled(m - ImVec2(arm, arm), m + ImVec2(arm, arm), ink);
     } else {   // (the face buttons, four dots: the bottom one confirms, the right one goes back)
-        const int lit = pr.g == kConfirm ? c.confirm_dot : pr.g == kPaste ? c.paste_dot : c.back_dot;   // (0 top, 1 right, 2 left, 3 bottom)
+        // (0 top, 1 right, 2 left, 3 bottom; the Controls page's row Reset: the button neither confirms nor goes back, as Paste)
+        const int lit = pr.g == kConfirm ? c.confirm_dot : pr.g == kPaste || pr.g == kReset ? c.paste_dot : c.back_dot;
         const ImVec2 at[4] = {m + ImVec2(0, -r * 0.5f), m + ImVec2(r * 0.5f, 0), m + ImVec2(-r * 0.5f, 0), m + ImVec2(0, r * 0.5f)};
         for (int i = 0; i < 4; i++) {
             if (i == lit) c.d->AddCircleFilled(at[i], r * 0.27f, ink);

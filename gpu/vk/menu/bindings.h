@@ -6,4 +6,6 @@ namespace mkwvk {
 bool can_bind();             // (the host takes bindings: the grid and the Layout preset work)
 void apply_pad_layout(int layout);   // (preset layout's face buttons (3: every button the Switch pad's own) bound)
 int detect_pad_layout();     // (the preset the bindings are now; 4, Custom, when none)
+extern const int kFaceButtons[4];      // (A B X Y, HOS_SW_*)
+extern const int kPresetFace[3][4];    // (each preset's gamepad inputs for them: Nintendo, Xbox / PC, Swap Face)
 } // namespace mkwvk

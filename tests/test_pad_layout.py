@@ -6,7 +6,9 @@ asked for South while B still had it: B then moved to East and A stayed unbound,
 is now asked again while a face button is not the preset's, and the row takes its value from detect_pad_layout, so a
 preset that cannot be had (South the only input of a button outside the four) shows Custom. The Switch 2 Pro preset gives
 every button the pad's own input.
-The menu's apply_pad_layout and detect_pad_layout are compiled with host/nn_hid.c's real binding table as the host.
+A row's Reset (reset_control) puts that row alone back: Input 1 the preset's, no Input 2, its default keys, no hold-to-toggle;
+an input it takes back from another button gives that one the row's input before, so none is on two buttons.
+The menu's apply_pad_layout, detect_pad_layout and reset_control are compiled with host/nn_hid.c's real binding table as the host.
 python -I -B tests/test_pad_layout.py   (needs a C and a C++ compiler)
 """
 import re
@@ -81,16 +83,26 @@ static const char *hos_options_file(void) { return ""; }   /* (no options file: 
 """
 
 FIXTURE = r"""
+#include <cstdint>
 #include <cstdio>
 /* BINDING ENUMS */
 extern "C" int hos_binding(int set, int button, int slot);
 extern "C" void hos_bind(int set, int button, int slot, int code);
-struct Host { int (*binding)(int, int, int); void (*bind)(int, int, int, int); } host_value{hos_binding, hos_bind}, *host = &host_value;
+extern "C" int hos_binding_default(int set, int button, int slot);
+struct Host {
+    uint32_t version;
+    int (*binding)(int, int, int);
+    void (*bind)(int, int, int, int);
+    int (*binding_default)(int, int, int);
+} host_value{37, hos_binding, hos_bind, hos_binding_default}, *host = &host_value;
 bool can_bind() { return true; }
-struct { int pad_layout = 0; int prompts = 0; } opts;
+struct { int pad_layout = 0; int prompts = 0; int hold_toggle = 0; } opts;
+static int saved;
+static void save() { saved++; }
 /* OWN */
 /* APPLY */
 /* DETECT */
+/* CONTROLS */   // (the rows, keys_only, can_reset_control, reset_control)
 
 static int fails;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
@@ -145,6 +157,56 @@ int main() {
     hos_bind(HOS_BIND_PAD, HOS_SW_A, 1, HOS_PAD_RPADDLE1);
     apply_pad_layout(1);
     CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 1) == HOS_PAD_RPADDLE1 && detect_pad_layout() == 1);
+    // A row's Reset, under each preset: A's Input 1 taken from L (L got A's), an Input 2, a key moved to it, hold-to-toggle
+    // on; reset: the preset's Input 1 back (L's back to L), no Input 2, its default keys, no toggle, the preset kept
+    auto row = [](int button) { for (int i = 0; i < kControls; i++) if (controls[i].button == button) return i; return -1; };
+    for (int layout = 0; layout < 4; layout++) {
+        defaults();
+        opts.prompts = layout == 3, opts.pad_layout = layout, apply_pad_layout(layout);
+        opts.pad_layout = detect_pad_layout();
+        const int a1 = hos_binding(HOS_BIND_PAD, HOS_SW_A, 0), l1 = hos_binding(HOS_BIND_PAD, HOS_SW_L, 0);
+        hos_bind(HOS_BIND_PAD, HOS_SW_A, 0, l1);
+        hos_bind(HOS_BIND_PAD, HOS_SW_A, 1, HOS_PAD_RPADDLE1);
+        hos_bind(HOS_BIND_KEY, HOS_SW_A, 0, 'Q');
+        opts.hold_toggle = 1 << HOS_SW_A | 1 << HOS_SW_B;
+        CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_L, 0) == a1);
+        const int before = saved;
+        reset_control(row(HOS_SW_A));
+        CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 0) == a1 && hos_binding(HOS_BIND_PAD, HOS_SW_A, 1) == -1);
+        CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_L, 0) == l1);
+        CHECK(hos_binding(HOS_BIND_KEY, HOS_SW_A, 0) == 'E' && hos_binding(HOS_BIND_KEY, HOS_SW_A, 1) == 0);
+        CHECK(opts.hold_toggle == 1 << HOS_SW_B && opts.pad_layout == layout && saved == before + 1);
+        for (int p = 0; p < HOS_PAD_N; p++) {   // (no gamepad input on two buttons)
+            int on = 0;
+            for (int i = 0; i < HOS_SW_N; i++) on += (hos_binding(HOS_BIND_PAD, i, 0) == p) + (hos_binding(HOS_BIND_PAD, i, 1) == p);
+            CHECK(on <= 1);
+        }
+    }
+    // a face button reset under Custom: the defaults' own (Nintendo's) input
+    defaults();
+    apply_pad_layout(1);
+    hos_bind(HOS_BIND_PAD, HOS_SW_A, 0, HOS_PAD_LTRIGGER);
+    opts.pad_layout = detect_pad_layout();
+    CHECK(opts.pad_layout == 4);
+    reset_control(row(HOS_SW_A));
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 0) == HOS_PAD_EAST);
+    // keys only (Walk): its key back; an ocarina note row: unset again (no gamepad input, no key)
+    defaults();
+    hos_bind(HOS_BIND_KEY, HOS_KEY_WALK, 0, 'P');
+    reset_control(row(HOS_KEY_WALK));
+    CHECK(hos_binding(HOS_BIND_KEY, HOS_KEY_WALK, 0) == hos_binding_default(HOS_BIND_KEY, HOS_KEY_WALK, 0) &&
+          hos_binding(HOS_BIND_KEY, HOS_KEY_WALK, 0) != 'P');
+    hos_bind(HOS_BIND_PAD, HOS_KEY_OC_NOTE_L, 0, HOS_PAD_NORTH);
+    hos_bind(HOS_BIND_KEY, HOS_KEY_OC_NOTE_L, 0, 'K');
+    reset_control(row(HOS_KEY_OC_NOTE_L));
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_KEY_OC_NOTE_L, 0) == -1 && hos_binding(HOS_BIND_KEY, HOS_KEY_OC_NOTE_L, 0) == 0);
+    // an older host (no binding_default): nothing changes
+    defaults();
+    hos_bind(HOS_BIND_PAD, HOS_SW_A, 1, HOS_PAD_RPADDLE1);
+    host_value.version = 34;
+    reset_control(row(HOS_SW_A));
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 1) == HOS_PAD_RPADDLE1);
+    host_value.version = 35;
     if (!fails) std::puts("PASS");
     return fails != 0;
 }
@@ -156,14 +218,18 @@ def sources(root):
     menu = (root / "gpu" / "vk" / "menu" / "bindings.cpp").read_text(encoding="utf-8")
     api = (root / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
     hid = (root / "host" / "nn_hid.c").read_text(encoding="utf-8")
+    # (the Controls grid and its row Reset: vk_menu.cpp's)
+    grid = (root / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
     # (the controls' enums from gpu/vk/vk_api.h: the header itself is C, with C's _Static_assert)
     enums = [re.search(r"enum \{ " + first + r"\b.*?\};", api, re.S) for first in ("HOS_SW_A", "HOS_PAD_SOUTH", "HOS_BIND_PAD", "HOS_KEY_MOVE_UP")]
     if not all(enums):
         raise SystemExit("gpu/vk/vk_api.h: the controls' enums are missing")
     cxx = (FIXTURE.replace("/* BINDING ENUMS */", "\n".join(e.group(0) for e in enums))
-           .replace("/* OWN */", re.search(r"constexpr int kPadOwn\[HOS_SW_N\] = \{.*?\};", menu, re.S).group(0))
+           .replace("/* OWN */", re.search(r"constexpr int kPadOwn\[HOS_SW_N\] = \{.*?\};", menu, re.S).group(0) + "\n" +
+                    re.search(r"constexpr int kFaceButtons\[4\] = .*?\n\};", menu, re.S).group(0))
            .replace("/* APPLY */", definition(menu, "void apply_pad_layout"))
-           .replace("/* DETECT */", definition(menu, "int detect_pad_layout")))
+           .replace("/* DETECT */", definition(menu, "int detect_pad_layout"))
+           .replace("/* CONTROLS */", grid[grid.index("struct Control {"):grid.index("// a pad input's name on the controller")]))
     table_from = hid.rindex("\n", 0, hid.index("static const char *const bind_names[HOS_KEY_N]")) + 1
     table = hid[table_from:hid.index("\nvoid hos_bind(")] + "\n" + definition(hid, "void hos_bind")
     return HID.replace("/* TABLE */", table), cxx, menu

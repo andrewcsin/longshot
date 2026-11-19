@@ -648,6 +648,12 @@ int hos_binding(int set, int button, int slot) {
     ReleaseSRWLockShared(&pad_bind_lock);
     return code;
 }
+/* a control's default (binds_default's): the gamepad input (-1 none) or the key (0 none) */
+int hos_binding_default(int set, int button, int slot) {
+    if (button < 0 || button >= HOS_KEY_N || slot < 0 || slot > 1) return set == HOS_BIND_PAD ? -1 : 0;
+    if (set != HOS_BIND_PAD) return key_default[button][slot];
+    return slot == 0 && button < HOS_SW_N ? pad_default[button] : -1;
+}
 /* A gamepad input already bound to a slot trades places with the input being replaced; into an empty slot it is
    taken only from a button that keeps another gamepad input (no button left without one). A key moved to a slot
    is taken from the others. The ocarina's note rows are outside both rules: they take nothing and are not taken

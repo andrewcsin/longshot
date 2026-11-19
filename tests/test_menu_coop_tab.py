@@ -1584,8 +1584,8 @@ def main():
                          "int (*coop_chat)(int command, const char *text, uint32_t number);"]:
         raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow the playback callbacks, the microphone test and main's performance, out-of-memory, monitor, opt-in performance sample, Rumble test, NFC and A/B callbacks, which follow options_path, in host initializer order")
     if version != 40:
-        raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30, the version gate's notice kind API 31, the view's terms number API 32, "
-                         "the mark's cutscene label (HOS_COOP_MARK_EVENT) API 33")
+        raise SystemExit("FAIL: vk_api.h: the co-op members (the tab's view and commands, the members' path tag and HOS_COOP_CMD_DIRECT, the version gate's notice kind, "
+                         "the view's terms number, the mark's cutscene label HOS_COOP_MARK_EVENT) are one interface number, API 40")
     need(backend, r"host_take_text, hos_options_file,\s*hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,\s*hos_mic_test, hos_perf_info, host_main_thread_times, host_out_of_memory,\s*hos_monitor_count, hos_monitor_info, hos_monitor_select, hos_perf_tracking,\s*hos_sdl_rumble_test,\s*hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,\s*hos_ab_frame,[^\n]*\n\s*hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
          "rx_backend.c: vk_host does not end with the combined co-op callbacks")
     need(menu, r"TAB_NFC = 4,[^\n]*\n\s*TAB_DEBUG = 5,[^\n]*\n\s*TAB_COOP = 6,[^\n]*\n\s*TAB_COUNT = 7,", "vk_menu.cpp: the Co-op tab is not the strip's last")
@@ -1635,7 +1635,7 @@ def main():
     need(block(menu, "void menu_init() {"), r'!strcmp\(line, "coop_name"\) \|\| !strcmp\(line, "coop_server"\).*'
          r'host->coop_command\(HOS_COOP_CMD_NAME, coop_name_field\.text, 0\)', "menu_init: the saved name and relay are not read")
     need(block(menu, "void draw_options(ui::Ctx& c) {"), r"if \(cur_tab == TAB_COOP\) \{.*?draw_coop_rows\(", "draw_options: no Co-op layout")
-    # ---- the Direct connections row and the members' path tags (API 30) ----
+    # ---- the Direct connections row and the members' path tags ----
     member_type = between(api, "typedef struct MkwVkCoopMember {", "} MkwVkCoopMember;")
     need(member_type, r"uint8_t pos_incompatible;[^\n]*\n\s*uint8_t path;", "vk_api.h: MkwVkCoopMember's path tag does not come last, after pos_incompatible")
     need(api, r"enum \{ HOS_COOP_PATH_NONE, HOS_COOP_PATH_RELAY, HOS_COOP_PATH_DIRECT, HOS_COOP_PATH_CHECKING \};", "vk_api.h: no HOS_COOP_PATH_* words for the tag")
@@ -1651,11 +1651,11 @@ def main():
     need(menu, r'\{&opts\.coop_direct, "coop_direct"\}', "vk_menu.cpp: coop_options does not name the row's key")
     need(coop_draw, r"row_fixed\(r\.value\)", "draw_coop_rows: a row held by the environment is shown with arrows")
     need(coop_draw, r"if \(const char\* path = coop_path_tag\(p\)\)", "draw_coop_rows: the member list does not show the path tag")
-    # ---- the version gate's notice (API 31): a feed line that carries its own words, after the others' kinds ----
+    # ---- the version gate's notice: a feed line that carries its own words, after the others' kinds ----
     need(api, r"HOS_COOP_FEED_LOST, HOS_COOP_FEED_BACK, HOS_COOP_FEED_ITEM, HOS_COOP_FEED_VERSION \};", "vk_api.h: no HOS_COOP_FEED_VERSION after the others' kinds")
     need(block(menu, "void draw_chat(ui::Ctx& c) {"), r'line\.kind == HOS_COOP_FEED_VERSION\) snprintf\(text, sizeof text, "%s", line\.text\)',
          "draw_chat: the version gate's notice is not drawn as its own words")
-    # ---- the cutscene label (API 33): a mark flag, and its words from the menu's own translations (the label is the only localized text of the overlay) ----
+    # ---- the cutscene label: a mark flag, and its words from the menu's own translations (the label is the only localized text of the overlay) ----
     need(api, r"enum \{ HOS_COOP_MARK_NAME = 1, HOS_COOP_MARK_ARROW = 2, HOS_COOP_MARK_EVENT = 4 \};", "vk_api.h: no HOS_COOP_MARK_EVENT after the mark's name and arrow flags")
     need(menu, r'const char\* coop_cutscene_label\(\) \{ return i18n::tr\("in a cutscene"\); \}', "vk_menu.cpp: the cutscene label is not the menu's translation of \"in a cutscene\"")
     need((root / "gpu/vk/vk_menu.h").read_text(encoding="utf-8"), r"const char\* coop_cutscene_label\(\);", "vk_menu.h: coop_cutscene_label is not declared for the overlay")

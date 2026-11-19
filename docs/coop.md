@@ -115,7 +115,7 @@ screen as notices (below), and the log has both sentences in one line. The name 
 cleaned as every name is. A removal's own refusal still shows in the status for its 15 seconds.
 
 **On screen.** Notices (**Notices** is not Off) show the two lines for 8 seconds, once for each session of the member and
-verdict, in the feed above the dialogue, even though no room was accepted: the feed kind `HOS_COOP_FEED_VERSION` (renderer API 31)
+verdict, in the feed above the dialogue, even though no room was accepted: the feed kind `HOS_COOP_FEED_VERSION` (renderer API 40)
 carries the host's own words, drawn without a name before them; a scene or a cutscene hides them like the other lines, and leaving
 the room takes them away.
 
@@ -127,7 +127,7 @@ gate; ...`; and when a later number makes the pair match again `member <n> (<nam
 `tests/coop_version_test.c` with `tests/test_coop_version.py` (real sessions: the same version, a newer maker and a newer joiner, a
 game that sends no number as maker and as joiner, a number that arrives late, junk, a member that is never heard, a member that
 comes back in another session, three in a room; and the docs' table), `tests/coop_chat_test.c` (the notice),
-`tests/test_menu_coop_tab.py` (the tab's two lines and the interface's version 33) and `tests/coop_join_publication_test.c` (progress sync
+`tests/test_menu_coop_tab.py` (the tab's two lines and the interface's version 40) and `tests/coop_join_publication_test.c` (progress sync
 does not wait for a refused member). Checked against real games: the build with the gate against r16's, in both directions.
 
 ### Mods
@@ -534,7 +534,7 @@ the game waits to try again), **direct** (a direct path was found and proven; wi
 the relay, with **Direct (on)** they go over the path) or **checking** (a path is being looked for, its addresses are being tried, or a
 direct path that heard nothing for 1.5 s is being looked at again). They are the states of the pair in the [log](#log-lines): relay and
 waiting show **relay**, gathering, checking and suspect show **checking**, direct shows **direct**. A player this PC has not accepted, and you,
-get no word; none shows while the row is Off. (Renderer API 30: `MkwVkCoopMember.path` and the host command `HOS_COOP_CMD_DIRECT`,
+get no word; none shows while the row is Off. (Renderer API 40: `MkwVkCoopMember.path` and the host command `HOS_COOP_CMD_DIRECT`,
 `gpu/vk/vk_api.h`.)
 
 **A player whose game is another co-op version** ([Co-op version](#co-op-version)) is named in the status box's two lines, in words:
@@ -1660,10 +1660,10 @@ engine to sign the changed draft and everyone must accept it again, so the chang
 PvP Accept help and the acceptance log describe setup only:
 no progress is shared and no fight starts. Co-op keeps its progress-sharing help and copy/apply log wording.
 The normal copy-before-progress rule remains in force. Joining, accepting and readiness are separate decisions.
-The host/renderer view uses API 28 for the combined membership revision, pool epoch and temporary-profile status
-(27 is the terms-only view; 26 was the earlier temporary-profile view). API 32 adds the view's `terms` number (the room's terms this
-player accepted, 0 when not), which the maker's Room rules page and Go to friend read instead of the whole
-offer's `accepted`. API 33 adds `HOS_COOP_MARK_EVENT`, the mark flag of the cutscene label ([While a player is in a cutscene](#while-a-player-is-in-a-cutscene)).
+The host/renderer view (renderer API 40) carries the combined membership revision, pool epoch and temporary-profile status, and the
+view's `terms` number (the room's terms this player accepted, 0 when not), which the maker's Room rules page and Go to friend read
+instead of the whole offer's `accepted`. The mark flag `HOS_COOP_MARK_EVENT` is the cutscene label's
+([While a player is in a cutscene](#while-a-player-is-in-a-cutscene)).
 Both binaries must use the matching interface.
 
 The first Accept stays armed across menu frames while you read the signed terms, including moving between their rows.
@@ -1776,7 +1776,7 @@ The tab identifies the temporary domain on its own line, alongside the room stat
 a refusal never disappears behind the copy banner. Normal progress synchronization is
 suspended there until a separately consented progress-return policy is available.
 The capability owner refuses durable writers for this domain as well as stopping the
-native progress scan. Renderer API 28 combines the signed received terms and membership/pool revisions (API 27)
+native progress scan. Renderer API 40 combines the signed received terms and membership/pool revisions
 with temporary-save status; rules-changed command 9 and copy/return command 10 stay distinct.
 
 In a room on a copy, choose **Accept to see and talk**. Read the named members and compare their fingerprints,
@@ -2673,7 +2673,7 @@ The room secret is shared: a malicious invited holder can still impersonate ephe
 chat or disrupt another sender's sequence. Chat is always labelled as a member's text,
 never interpreted as a command, path, link action or system notice.
 
-Renderer API29 combines the names overlay, feed and chat callbacks with the travel, kit and duel views. Input option61
+Renderer API 40 combines the names overlay, feed and chat callbacks with the travel, kit and duel views. Input option61
 (`HOS_OPT_CHAT_FOCUS`) is the field/release fence; duel Ready/start admission must include it.
 `tests/test_coop_chat.py` exercises the production core, runtime callbacks, signed progress
 observer and menu/input entry without a game; `--mutations` requires broken copies to fail.

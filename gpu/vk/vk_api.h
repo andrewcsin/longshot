@@ -157,7 +157,7 @@ typedef struct MkwVkSetting {
 enum { HOS_TEXT_KEY = 0x40000000 };
 enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
 
-/* (longshot, version 24) the Insert menu's Co-op tab (MkwVkHost.coop_view and coop_command, host/coop_menu.c): the room as
+/* (longshot, version 40) the Insert menu's Co-op tab (MkwVkHost.coop_view and coop_command, host/coop_menu.c): the room as
    the tab shows it. state: host/coop.h's CoopState, in order. A member's key is its identity key's fingerprint
    (xxxx-xxxx-xxxx-xxxx, "" until it is known) and accepted whether this player accepted it; offer is the number of the room's
    offer to accept (0: none, or it waits for unidentified members), accepted whether it was; remedies 1 when this game holds
@@ -166,7 +166,7 @@ enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
 enum { HOS_COOP_STATE_OFF, HOS_COOP_STATE_LEFT, HOS_COOP_STATE_CONNECTING, HOS_COOP_STATE_JOINED, HOS_COOP_STATE_RECONNECTING };
 enum { HOS_COOP_MEMBERS = 8 };
 enum { HOS_COOP_RULE_CATEGORIES = 7, HOS_COOP_FEATURES = 64 };
-/* (version 30) a member's path, the word the tab shows beside an accepted member while Direct connections is not Off: none (not
+/* (version 40) a member's path, the word the tab shows beside an accepted member while Direct connections is not Off: none (not
    accepted, no path layer, the member is yourself), relay (what its messages go through), direct (a direct path was found and
    proven), checking (a path is being looked for, or one that went quiet is being checked). host/coop_menu.c maps the path layer's
    states to these */
@@ -178,7 +178,7 @@ typedef struct MkwVkCoopMember {
     int32_t place; /* 0 unknown/stale/private, -1 other area, positive: existing destination index + 1 */
     uint16_t health_q, max_health_q; /* max=0 unknown/stale/private, never interpreted as zero health */
     uint8_t pos_incompatible; /* authenticated peer positions use another payload version */
-    uint8_t path;             /* (version 30) HOS_COOP_PATH_* */
+    uint8_t path;             /* (version 40) HOS_COOP_PATH_* */
 } MkwVkCoopMember;
 typedef struct MkwVkCoopView {
     uint32_t version;
@@ -192,22 +192,22 @@ typedef struct MkwVkCoopView {
     uint32_t offer;
     int32_t accepted, unidentified;
     int32_t remedies;
-    /* (version 25) received signed terms, not this player's saved defaults. No Ready capability in this build. */
+    /* (version 40) received signed terms, not this player's saved defaults. No Ready capability in this build. */
     uint32_t rules_epoch;
     uint8_t category[HOS_COOP_RULE_CATEGORIES], feature_count, feature_id[HOS_COOP_FEATURES];
     int16_t feature_value[HOS_COOP_FEATURES];
     char maker_key[24], room_title[40];
-    /* (version 27; 26 belongs to the older temporary-profile view) cancellation explanations only, not consent tokens. */
+    /* (version 40) cancellation explanations only, not consent tokens. */
     uint32_t membership_revision;   /* signed admission/removal sets changed, even with an unchanged visible roster */
     uint32_t pool_epoch;            /* signed pool reset, not a member or category/feature edit */
-    int32_t temporary_save;   /* (version 28 combined view) native save mounts point to a local copy until exit */
+    int32_t temporary_save;   /* (version 40) native save mounts point to a local copy until exit */
     char save_note[160];
-    char travel_note[160];   /* (version 27) local confirmed journey, including refusal/cancellation */
-    /* (version 27) diagnostic-only duel preview. No native fight can start in this build. */
+    char travel_note[160];   /* (version 40) local confirmed journey, including refusal/cancellation */
+    /* (version 40) diagnostic-only duel preview. No native fight can start in this build. */
     int32_t duel_diagnostic;
     char duel_terms[192], duel_note[160], duel_digest[65], duel_score[160];
-    char kit_token[64];   /* API29: exact offer/epoch/session/copy-generation confirmation, empty when unavailable */
-    /* (version 32) the number over the room's terms this player accepted (the rules, a permission, the key that signs them, the save; on a copy see and
+    char kit_token[64];   /* (version 40) exact offer/epoch/session/copy-generation confirmation, empty when unavailable */
+    /* (version 40) the number over the room's terms this player accepted (the rules, a permission, the key that signs them, the save; on a copy see and
        talk), 0 when not: it moves with those and nothing else, so it stays while a member who just appeared, one that waits for acceptance or one that left
        changes offer and accepted. The maker's Room rules page and Go to friend and its row stand on it and not on accepted. */
     uint32_t terms;
@@ -220,11 +220,11 @@ enum { HOS_COOP_CMD_MAKE = 1, HOS_COOP_CMD_JOIN, HOS_COOP_CMD_LEAVE, HOS_COOP_CM
        HOS_COOP_CMD_REMOVE, HOS_COOP_CMD_RESET_POOLS, HOS_COOP_CMD_RULES_CHANGED, HOS_COOP_CMD_TEMP_SAVE = 10,
        HOS_COOP_CMD_GO_FRIEND = 11, HOS_COOP_CMD_DUEL_READY = 12, HOS_COOP_CMD_PRESENCE_ACCEPT = 13,
        HOS_COOP_CMD_KIT_ACCEPT = 14,
-       /* (version 30) Direct connections: number 0 off, 1 probe, 2 on (host/coop.h's coop_set_direct_mode); 1 when the session
+       /* (version 40) Direct connections: number 0 off, 1 probe, 2 on (host/coop.h's coop_set_direct_mode); 1 when the session
           follows, 0 when it cannot (a number that is no mode, or HOS_COOP_DIRECT in the environment holds the setting) */
        HOS_COOP_CMD_DIRECT = 15 };
 
-/* (version 24) compiled feature-rule metadata, indexed in registry order. Strings belong to the host's immutable
+/* (version 40) compiled feature-rule metadata, indexed in registry order. Strings belong to the host's immutable
    registry for its lifetime. name NULL/empty: no menu row; help NULL: generic rule help. The menu renders at most
    63 bytes of name and 255 bytes of help. key is the exact options-file key, never the display label. */
 typedef struct MkwVkCoopFeature {
@@ -232,8 +232,8 @@ typedef struct MkwVkCoopFeature {
     const char *key, *name, *help;
 } MkwVkCoopFeature;
 
-/* (version 27) accepted same-map presentation; copied host values, no guest pointers.
-   (version 33) HOS_COOP_MARK_EVENT: the member's game is playing an event (a cutscene, a conversation) and has been for a second: the renderer draws the
+/* (version 40) accepted same-map presentation; copied host values, no guest pointers.
+   HOS_COOP_MARK_EVENT: the member's game is playing an event (a cutscene, a conversation) and has been for a second: the renderer draws the
    menu's localized label under the name box, or alone when the host sends no name (the maker's names off). The flag is what changed: a mark with it
    is a mark to draw even with neither NAME nor ARROW. */
 enum { HOS_COOP_MARK_NAME = 1, HOS_COOP_MARK_ARROW = 2, HOS_COOP_MARK_EVENT = 4 };
@@ -246,10 +246,10 @@ typedef struct MkwVkCoopOverlay {
     int32_t nmarks;
     MkwVkCoopMark mark[HOS_COOP_MEMBERS];
 } MkwVkCoopOverlay;
-/* (version 27) host-only transient feed. Text is data, never a format string or action. */
+/* (version 40) host-only transient feed. Text is data, never a format string or action. */
 enum { HOS_COOP_CHAT_BYTES = 192, HOS_COOP_FEED_LINES = 4 };
 enum { HOS_COOP_CHAT_SEND = 1, HOS_COOP_CHAT_MUTE, HOS_COOP_CHAT_NOTICES };
-/* (version 31) HOS_COOP_FEED_VERSION: a line of the host's own words about a player whose co-op version is not this game's (host/coop.c's gate,
+/* (version 40) HOS_COOP_FEED_VERSION: a line of the host's own words about a player whose co-op version is not this game's (host/coop.c's gate,
    docs/coop.md, "Co-op version"): drawn as its text alone, with no name before it. It needs no accepted room: two lines come together. */
 enum { HOS_COOP_FEED_CHAT, HOS_COOP_FEED_JOIN, HOS_COOP_FEED_LEFT,
        HOS_COOP_FEED_LOST, HOS_COOP_FEED_BACK, HOS_COOP_FEED_ITEM, HOS_COOP_FEED_VERSION };
@@ -439,12 +439,12 @@ typedef struct MkwVkHost {
     uint64_t (*mods_changed)(void);
     int (*cheat_info)(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
     void (*cheat_set)(int i, int on);
-    /* (longshot, version 24) the Co-op tab (host/coop_menu.c; the types above): the room as it is now, and what the tab asks,
+    /* (longshot, version 40) the Co-op tab (host/coop_menu.c; the types above): the room as it is now, and what the tab asks,
        from the menu's thread. coop_command: 1 when taken, 0 when not (a secret that is not one, a relay that is not host or
        host:port, an offer that is not the current one, co-op that could not start) */
     void (*coop_view)(MkwVkCoopView *out);
     int (*coop_command)(int cmd, const char *text, uint32_t number);
-    /* (version 24) one registered rule, including rules without a menu label; 0 past the end. No session is started. */
+    /* (version 40) one registered rule, including rules without a menu label; 0 past the end. No session is started. */
     int (*coop_feature)(int index, MkwVkCoopFeature *out);
     /* labels: 0 off, 1 names, 2 names and arrows; receiver-local display choice only. */
     int (*coop_overlay)(MkwVkCoopOverlay *out, int labels);

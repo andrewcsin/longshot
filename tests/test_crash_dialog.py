@@ -1158,6 +1158,31 @@ esac
     assert tail == filler[-149:] + [coop_note], (len(tail), tail[:2], tail[-2:])
     print("PASS: the report holds no co-op line: one note ends its 150 log lines, and the real helper's reports and text hold no identity")
 
+    # a real-sized options file: the posted report is whole JSON whatever the settings' size (putf cut every string of over 2047 characters,
+    # so a longer `options` came out unterminated and the relay refused it); a list longer than the report's 4000 characters ends at a
+    # whole row, and the keys that hold a name or an address (coop_name ...) and the bindings are never in it
+    for label, n_rows in (("3k", 150), ("past-cap", 330)):
+        folder = home / ("auto-options-" + label)
+        folder.mkdir()
+        (folder / "longshot_version.txt").write_text(stamp, encoding="utf-8")
+        (folder / "longshot_crash.ini").write_text("send=1\n", encoding="utf-8")
+        rows = ["option_%03d=%d" % (i, 1000 + i) for i in range(n_rows)]
+        (folder / "longshot_options.ini").write_text("\n".join(rows + ["coop_name=12345", "coop_server=24680", "microphone_device=Private Mic",
+                                                                         "key_a=30", "ultrawide=1"]) + "\n", encoding="utf-8")
+        game("crash", *log, folder=folder, buttons="3", extra={"CRASH_TEST_CURL": str(curl), "CURL_ANSWER": "sent"})
+        raw = (folder / "sent.json").read_text(encoding="utf-8")
+        report = json.loads(raw)   # (strict: an unterminated string is an error)
+        wanted = sorted(rows + ["ultrawide=1"])
+        got = report["options"].split("\n")
+        assert got == wanted[:len(got)] and len(report["options"]) <= 4000, (label, len(raw), report["options"][-60:])
+        if label == "3k":
+            assert got == wanted and len(report["options"]) > 2047, (label, len(got), len(report["options"]))
+        else:
+            assert 200 < len(got) < len(wanted), (label, len(got), "the list stops at the cap, at a whole row")
+        assert "coop_name" not in raw and "coop_server" not in raw and "key_a" not in raw and "Private Mic" not in raw, label
+        assert raw.endswith("\n}\n") and report["crash"] and report["log_tail"], (label, raw[-40:])
+    print("PASS: the report is whole JSON with a real-sized options file (3 KB, and one past the 4000-character cap)")
+
     # Report: what it holds, and what it never does
     folder = home / "Longshot report"
     folder.mkdir()

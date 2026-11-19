@@ -32,7 +32,11 @@ For script mod authors:
   filter on what the game reads, timed presses, rumble, and the mouse for a mod's own window or camera.
 - [Camera](camera.md): the camera (`longshot/camera`): its view each frame, an override under the claim `camera`, and
   the pause and HUD a photo mode asks for.
-- [The example mods](examples.md): fourteen examples with their tests, six in TypeScript, from
+- [Rules](rules.md): data rules (`longshot/rules`), values the game applies on its own threads: the damage Link takes
+  and deals, how several mods' rules combine, and testing them.
+- [Actors](actors.md): the game's live actors (`longshot/actors`): a frozen list each frame, handles, and their
+  spawned, removed and died events with filters.
+- [The example mods](examples.md): sixteen examples with their tests, six in TypeScript, from
   [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that depends on it, a
   TSX HUD, and test mods that break every rule.
 

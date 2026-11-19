@@ -170,6 +170,16 @@ These override a menu row for the run only (kind `player`).
 | `RX_VK_NO_INTEL_SERIAL=1/0` | Intel shader compiles: Side by side, One at a time ([below](#intels-compiler-on-windows)) |
 | `RX_VK_ASTC_RGBA8=1` | ASTC as RGBA8 (Debug tab): ASTC textures decoded to RGBA8 instead of BC, which takes much more memory |
 
+### Mods
+
+The [mods](mods.md) a run loads. From the environment only: `longshot_env.txt` takes none of them.
+
+| Switch | What it does |
+|---|---|
+| `HOS_MODS=<folder>` | The folder the mods are loaded from, in place of the game folder's `mods` (`host/mods.c`) |
+| `HOS_MODS_LIST=<path>` | The `mods.json` the game reads and writes the mods' order and switches in, ahead of the settings file's folder: the launcher's list for an instance. Nothing is carried into it, no note is left for the build (give the build the same file: `make_game.py --mods <path>`) |
+| `HOS_NO_MODS=1` | A start without mods, the launcher's Safe start: no mod files and no cheats, the list neither read nor written, one log line saying so. ExeFS patches a build took stay in the game until it is built again |
+
 ### GPU debugging
 
 | Switch | What it does |

@@ -138,5 +138,7 @@ disabling and what the loader does not provide, with an example checked without 
 - **Cheats** run as Atmosphere runs them, every frame (opcodes 0 to A and C0 to C3), from
   `mods/<name>/cheats/E0F3CCFAF50065AE.txt`. `{Master}` codes are always on.
 - **The size table** Longshot makes at each start is written to `modcache/rsizetable.zs` in the game folder.
-- **Elsewhere:** `HOS_MODS=<folder>` in `longshot_env.txt` names the folder that holds the mods, not one mod's
-  `romfs`. `HOS_TEXTS=0` shows the game's own texts instead of the ones reworded for a PC.
+- **Elsewhere:** `HOS_MODS=<folder>`, set in the game's environment (a shell, a script or a launcher), names the
+  folder that holds the mods, not one mod's `romfs`. The game does not take `HOS_MODS` from `longshot_env.txt`, as it
+  takes no switch there that names a folder or a file.
+  `HOS_TEXTS=0` shows the game's own texts instead of the ones reworded for a PC.

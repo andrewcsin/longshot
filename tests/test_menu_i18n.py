@@ -238,6 +238,34 @@ class MenuI18nTests(unittest.TestCase):
             with self.subTest(table=table):
                 self.assertIn(text, dict(pairs), "missing Experimental label (English fallback is allowed)")
 
+    def test_coop_preset_texts_have_catalogue_entries(self):
+        # The Room rules page's Preset row (gpu/vk/coop_presets.h): its name, the five presets' names with the line under each, and the
+        # row's own help, in every table (English fallback is allowed, as for the Co-op tab's other rows). The PvP lines say what this
+        # build does with a duel; both change when the duel no longer needs the test switch.
+        texts = (
+            "Preset", "Co-op classic", "Shared world", "Down but not out", "PvP: Quick duel", "PvP: Native", "Custom",
+            "Sets every rule below, except Co-op at start, for the rooms you make. Change any row afterwards and this reads Custom. "
+            "The preset itself is not sent: each player who joins reads the signed rules and accepts them.",
+            "Co-op as it is without a preset: progress, items, songs and quest items shared, small keys in one pool, rupees and "
+            "ammunition per player. Nothing else is on.",
+            "Classic, plus pots, crates and enemies shared by everyone in an area; enemies have more life, and you take more "
+            "damage, for each extra player. Bosses are not shared by a preset yet.",
+            "Classic, plus Down but not out: at no hearts you are down, a friend who holds A beside you helps you up, and a "
+            "player nobody helps watches a friend and comes back. It lets players see each other's bodies and places.",
+            "A PvP setup room for a quick duel: 5 hearts, damage 200%, best of 3. In this build the duel can be started only "
+            "with the test switch (HOS_COOP_PVP_NATIVE=1). No progress is shared.",
+            "A PvP setup room at the game's own numbers: 10 hearts, damage 100%, best of 3. In this build the duel can be "
+            "started only with the test switch (HOS_COOP_PVP_NATIVE=1). No progress is shared.",
+            "The rows below as you set them. Pick a preset to set them all again.",
+        )
+        self.assertEqual(len(self.tables), 13)
+        for text in texts:
+            with self.subTest(menu_text=text):
+                self.assertIn(text, self.menu)
+            for table, pairs in self.tables.items():
+                with self.subTest(table=table, text=text):
+                    self.assertIn(text, dict(pairs), "missing preset text (English fallback is allowed)")
+
     def test_plural_forms(self):
         # (i18n::plural: Russian and Polish ask for a third form, " settings (many)", for 5 and up; the menu shows it
         # nowhere else, so only their tables have it)

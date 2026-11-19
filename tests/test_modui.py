@@ -129,11 +129,18 @@ def main():
     source_checks()
     with tempfile.TemporaryDirectory() as tmp:
         exe = os.path.join(tmp, "modui_test" + (".exe" if os.name == "nt" else ""))
-        subprocess.run([a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Werror=implicit-function-declaration", "-DMODUI_NO_JS",
-                        "-I", str(ROOT / "host"), "-I", str(ROOT / "host/modapi"), "-I", str(ROOT / "third_party/quickjs-ng"),
-                        str(ROOT / "tests/modui_test.c"), str(ROOT / "host/modapi/ui.c"), str(ROOT / "host/mod_json.c"),
-                        "-lm", "-o", exe], check=True)
-        out = subprocess.run([exe], capture_output=True, text=True, timeout=120)
+        build = [a.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Werror=implicit-function-declaration", "-DMODUI_NO_JS",
+                 "-I", str(ROOT / "host"), "-I", str(ROOT / "host/modapi"), "-I", str(ROOT / "third_party/quickjs-ng"),
+                 str(ROOT / "tests/modui_test.c"), str(ROOT / "host/modapi/ui.c"), str(ROOT / "host/mod_json.c"), "-lm", "-o", exe]
+        # with AddressSanitizer where the compiler has it (a snapshot freed while the renderer holds it, a rollback that
+        # writes past a node, are crashes then, not luck); without it elsewhere (llvm-mingw has none), said so
+        sanitized = subprocess.run(build[:1] + ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] + build[1:],
+                                   capture_output=True, text=True).returncode == 0
+        if not sanitized:
+            print("note: this compiler builds no AddressSanitizer: modui_test runs without it")
+            subprocess.run(build, check=True)
+        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0:abort_on_error=0", UBSAN_OPTIONS="halt_on_error=1")
+        out = subprocess.run([exe], capture_output=True, text=True, timeout=120, env=env)
         sys.stdout.write(out.stdout)
         if out.returncode:
             raise SystemExit("FAIL: modui_test exited %d: %s" % (out.returncode, out.stderr[-2000:]))

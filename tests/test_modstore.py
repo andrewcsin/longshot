@@ -344,6 +344,13 @@ def check_save(exe, tmp, c):
     lines = drive(exe, start + ["frames 1", "note read 0", "frames 1", "note created 3", "frames 1"])
     c.eq("save: a restart, then the slot loaded; a new game in another slot", modrt.mod_lines(lines, "local/t"),
          ["slot null n 1", "loaded 0", "slot 0 n 3", "loaded null", "slot null n 1"])
+    # the writer's queue: a write of a slot after a delete of its folder is not folded into a write before the delete (the
+    # file is there after both); a read of a slot whose delete still waits sees it gone (peek_queue)
+    lines = drive(exe, start + ["frames 2", "note written 5", "note deleted 5", "note written 5", "frames 1", "flush"])
+    c.eq("save: a write after a delete of its folder stays after it", slot_n(user, 5), 2)
+    lines = drive(exe, start + ["frames 2", "note written 6", "note deleted 6", "note read 6", "frames 1"])
+    c.eq("save: a slot read while its delete waits is empty", [l for l in modrt.mod_lines(lines, "local/t") if l.startswith("slot 6")],
+         ["slot 6 n 1"])
     # a newer version's slot: refused, and never written over
     newer = '{"format":1,"mod":"local/t","modVersion":"2.0.0","scope":"save","slot":4,"dataVersion":0,"data":{"n":40}}\n'
     f4 = mod_file(user, "save", slot=4)

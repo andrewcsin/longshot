@@ -5864,11 +5864,10 @@ void menu_tick() {
         // (the tabs: LB and RB, Q and E, or Tab; from the Motion page, as from Controls)
         if ((tab_left || tab_right) && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS;
         if ((tab_left || tab_right) && cur_tab == TAB_FPS_DEV) cur_tab = TAB_GAMEPLAY;
+        if ((tab_left || tab_right) && cur_tab == TAB_RULES) cur_tab = TAB_COOP;   // (longshot: as from Co-op)
         if (tab_left || tab_right) {   // (the tabs shown: the Mods tab only with mods)
             do cur_tab = (cur_tab + (tab_left ? TAB_COUNT - 1 : 1)) % TAB_COUNT;
             while (!tab_shown(cur_tab));
-        if ((tab_left || tab_right) && cur_tab == TAB_RULES) cur_tab = TAB_COOP;   // (longshot: as from Co-op)
-
             changed = true;
         }
         if (!tab_shown(cur_tab)) cur_tab = TAB_GRAPHICS;   // (the Mods tab, its mods gone: never, as the list is the start's)

@@ -19,6 +19,8 @@
 #include "oot_heart_containers.h"   /* (the Discord status's pieces of heart) */
 #include "game/game.h"    /* (game_call: the Debug tab's calls into the game) */
 #include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, the Discord status's numbers) */
+#include "game/player.h"  /* (Link's update seen: game_player_seen) */
+#include "game/state.h"   /* (GAME_PLAYER_PRESENT_NS) */
 #include "game_layout.h"
 #include "options_path.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
@@ -1382,7 +1384,6 @@ static void oot_perf_pose(Ctx *c, uint64_t actor) {
 static _Thread_local uint64_t flight_transform_controller;
 static _Thread_local uint64_t flight_pose_actor;
 static _Thread_local float flight_transform_yaw;
-static int64_t flight_player_seen;
 
 /* Link's controller (vtable 0x84c54f10, the one OneShotPhysicsCctChangePosition moves) from his components, 0 when the chain
    is not there */
@@ -1437,7 +1438,6 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     if (flying && oot_event_playing(c)) flying = 0;
     if (!flying) flying_actor = 0;
     const int64_t now = hos_now_ns();
-    __atomic_store_n(&flight_player_seen, now, __ATOMIC_RELAXED);
     if (marked_actor != actor || now - last_player_tick > 2000000000LL) marked_controller = 0;
     last_player_tick = now;
     int action = rx_option(HOS_OPT_CHEAT_ACTION, 0);
@@ -1566,22 +1566,12 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
 #endif
 
 /* (host/discord_rpc.c) when Link's update last ran (hos_now_ns), 0 never: the place in the Discord status is his map's while
-   he has been seen lately */
-int64_t hos_oot_player_seen_ns(void) {
-#if defined(_WIN32) || defined(__linux__)
-    return __atomic_load_n(&flight_player_seen, __ATOMIC_RELAXED);
-#else
-    return 0;
-#endif
-}
+   he has been seen lately. The player service keeps it (host/game/player.c game_player_seen) */
+int64_t hos_oot_player_seen_ns(void) { return game_player_seen_ns(); }
 
 int hos_oot_player_seen(void) {
-#if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
-    const int64_t seen = __atomic_load_n(&flight_player_seen, __ATOMIC_RELAXED);
-    return seen && hos_now_ns() - seen < 250000000;
-#else
-    return 0;
-#endif
+    const int64_t seen = game_player_seen_ns();
+    return seen && hos_now_ns() - seen < GAME_PLAYER_PRESENT_NS;
 }
 
 int hos_oot_flight_shortcut_ready(void) {
@@ -1709,6 +1699,7 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     const uint64_t movement = components ? recomp_load64(c, components + 800) : 0;
     if (movement < HOS_HEAP_BASE + 0x1d50 || recomp_load64(c, movement + 24) != actor ||
         !hos_oot_is_player(c, movement - 0x1d50)) return;
+    game_player_seen(actor);   /* (host/game/player.h: Link's actor and when, for the services and hos_oot_player_seen) */
     if (!oot_event_playing(c)) hos_oot_opening(c, 3);   /* the opening has let Link go: later events keep their own skip */
     void hos_oot_note_link(uint64_t components);   /* host/oot_high_fps.c: his driven body's target above 60 fps (here, in the
                                                      debug tools' block, as the player's other hooks: built on both) */

@@ -18,8 +18,8 @@ const GameFlagLayout game_flag_layout[GAME_FLAG_KINDS] = {
 #define FLAG_TABLE_MAX (1u << 22)   /* (slots: a larger size is a header read mid-change, or not a table) */
 #define FLAG_BOOL64 0xc58u
 
-/* n guest bytes at a into dst: 0 for a null pointer's page or anything outside the guest window */
-static int flag_peek(uint64_t a, void *dst, size_t n) {
+/* (flags.h) */
+int game_peek(uint64_t a, void *dst, size_t n) {
     const void *p = a >= 0x100000 ? hos_guest_range(a, n) : NULL;
     if (!p) return 0;
     memcpy(dst, p, n);
@@ -27,11 +27,11 @@ static int flag_peek(uint64_t a, void *dst, size_t n) {
 }
 static uint64_t flag_u64(uint64_t a) {
     uint64_t v = 0;
-    return flag_peek(a, &v, 8) ? v : 0;
+    return game_peek(a, &v, 8) ? v : 0;
 }
 static uint32_t flag_u32(uint64_t a) {
     uint32_t v = 0;
-    return flag_peek(a, &v, 4) ? v : 0;
+    return game_peek(a, &v, 4) ? v : 0;
 }
 
 uint32_t game_flag_hash(const char *s, size_t n) {
@@ -63,7 +63,7 @@ uint64_t game_flag_entry(uint64_t mgr, int kind, uint32_t hash) {
     if (!entries || !table || !size || size > FLAG_TABLE_MAX || !hash) return 0;
     for (uint32_t probe = 0, slot = hash % size; probe < size; probe++, slot = slot + 1 == size ? 0 : slot + 1) {
         uint32_t pair[2];
-        if (!flag_peek(table + slot * 8ULL, pair, sizeof pair) || !pair[0]) return 0;
+        if (!game_peek(table + slot * 8ULL, pair, sizeof pair) || !pair[0]) return 0;
         if (pair[0] == hash) return pair[1] < count ? entries + (uint64_t)pair[1] * game_flag_layout[kind].stride : 0;
     }
     return 0;
@@ -76,8 +76,8 @@ int game_flag_number(uint64_t mgr, int kind, uint32_t hash, int64_t *v) {
     const uint64_t at = e + game_flag_layout[kind].value;
     uint8_t b;
     uint32_t u;
-    if (kind == GAME_FLAG_BOOL) return flag_peek(at, &b, 1) && (*v = b, 1);
-    if (!flag_peek(at, &u, 4)) return 0;
+    if (kind == GAME_FLAG_BOOL) return game_peek(at, &b, 1) && (*v = b, 1);
+    if (!game_peek(at, &u, 4)) return 0;
     *v = kind == GAME_FLAG_INT ? (int64_t)(int32_t)u : (int64_t)u;
     return 1;
 }
@@ -91,7 +91,7 @@ int game_flag_bool(uint64_t mgr, uint32_t hash, int *value) {
 
 int game_flag_float(uint64_t mgr, uint32_t hash, float *f) {
     const uint64_t e = game_flag_entry(mgr, GAME_FLAG_FLOAT, hash);
-    return e && flag_peek(e + game_flag_layout[GAME_FLAG_FLOAT].value, f, 4) && isfinite(*f);
+    return e && game_peek(e + game_flag_layout[GAME_FLAG_FLOAT].value, f, 4) && isfinite(*f);
 }
 
 int game_flag_text(uint64_t mgr, uint32_t hash, char *buf, size_t size) {
@@ -99,7 +99,7 @@ int game_flag_text(uint64_t mgr, uint32_t hash, char *buf, size_t size) {
     buf[0] = 0;
     const uint64_t e = game_flag_entry(mgr, GAME_FLAG_TEXT, hash), p = e ? flag_u64(e + game_flag_layout[GAME_FLAG_TEXT].value) : 0;
     const size_t n = size < 64 ? size : 64;
-    if (!p || !flag_peek(p, buf, n)) return buf[0] = 0, 0;
+    if (!p || !game_peek(p, buf, n)) return buf[0] = 0, 0;
     buf[n - 1] = 0;
     return 1;
 }
@@ -134,8 +134,8 @@ int game_flag_bool64(uint64_t mgr, uint64_t id, int *at) {
 int game_flag_table(uint64_t mgr, int kind, GameFlagTable *h) {
     if (!mgr || kind < 0 || kind >= GAME_FLAG_KINDS) return 0;
     const uint64_t box = mgr + game_flag_layout[kind].at;
-    if (!flag_peek(box + 16, &h->entries, 8) || !flag_peek(box + 24, &h->table, 8) ||
-        !flag_peek(box + 8, &h->count, 4) || !flag_peek(box + 36, &h->size, 4)) return 0;
+    if (!game_peek(box + 16, &h->entries, 8) || !game_peek(box + 24, &h->table, 8) ||
+        !game_peek(box + 8, &h->count, 4) || !game_peek(box + 36, &h->size, 4)) return 0;
     return h->entries >= 0x100000 && h->table >= 0x100000 && h->size && h->size <= FLAG_TABLE_MAX &&
         h->count <= h->size && hos_guest_range(h->table, (uint64_t)h->size * 8) &&
         (!h->count || hos_guest_range(h->entries, (uint64_t)h->count * game_flag_layout[kind].stride));
@@ -145,16 +145,16 @@ int game_flag_slot(const GameFlagTable *h, int kind, uint32_t slot, uint32_t *ke
     uint32_t pair[2], again[2], v = 0;
     uint8_t b;
     *key = *value = 0;
-    if (kind < 0 || kind >= GAME_FLAG_KINDS || slot >= h->size || !flag_peek(h->table + slot * 8ULL, pair, sizeof pair)) return -1;
+    if (kind < 0 || kind >= GAME_FLAG_KINDS || slot >= h->size || !game_peek(h->table + slot * 8ULL, pair, sizeof pair)) return -1;
     if (!pair[0]) return 0;
     if (pair[1] >= h->count) return -1;
     const uint64_t at = h->entries + (uint64_t)pair[1] * game_flag_layout[kind].stride + game_flag_layout[kind].value;
     if (kind == GAME_FLAG_BOOL) {
-        if (!flag_peek(at, &b, 1)) return -1;
+        if (!game_peek(at, &b, 1)) return -1;
         v = b;
-    } else if (!flag_peek(at, &v, 4)) return -1;
+    } else if (!game_peek(at, &v, 4)) return -1;
     /* (the pair again: a slot rewritten while it was read names another entry's value) */
-    if (!flag_peek(h->table + slot * 8ULL, again, sizeof again) || memcmp(pair, again, sizeof pair)) return -1;
+    if (!game_peek(h->table + slot * 8ULL, again, sizeof again) || memcmp(pair, again, sizeof pair)) return -1;
     *key = pair[0], *value = v;
     return 1;
 }

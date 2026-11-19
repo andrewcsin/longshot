@@ -437,7 +437,7 @@ static const CoopFeatureRule feature_rules[] = {
     {COOP_RULE_DOWNED_HOLD, "coop_downed_hold", 5, 100, 30, "Revive hold (tenths of a second)",
      "How long a friend holds A beside a downed player to help them up. Needs Down but not out."},
     {COOP_RULE_DOWNED_SPECTATE, "coop_downed_spectate", 0, 1, 0, "Watch when not helped",
-     "On: a player nobody helps in time watches a friend who is still standing and comes back beside them once no enemy is near. Off: he is out and the game's own game over runs. Needs Down but not out. On also shares each player's place with the room."},
+     "On: a player nobody helps in time watches a friend who is still standing and comes back beside them once no enemy is near. Off: he is out and the game's own game over runs. Needs Down but not out. On also shares each player's place with the room; going to a friend needs a signed place plus bodies or arrows, to know where to go."},
     {COOP_RULE_DOWNED_HEARTS, "coop_downed_hearts", 1, 80, 12, "Hearts after a revive (quarter hearts)",
      "The hearts a helped player gets up with. Needs Down but not out."},
 };

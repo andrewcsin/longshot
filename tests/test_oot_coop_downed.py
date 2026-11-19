@@ -541,13 +541,14 @@ int main(void) {
         run(500);
         assert(sent_kind_to(2, from, COOP_DOWNED_MSG_REVIVE) >= 1);
     }
-    for (int mode = 0; mode < 2; mode++) {   /* a pose heard long ago, or one that says its Link is in no map, is no place */
+    for (int mode = 0; mode < 3; mode++) {   /* a pose heard long ago, one that says its Link is in no map, or one that shares no precise position, is no place */
         reset();
         setenv("HOS_COOP_TEST_HOLD", "1", 1);
         start();
         run(1000);
         if (mode == 0) snap[2].age = 6000;
-        else snap[2].pose.flags = 0;
+        else if (mode == 1) snap[2].pose.flags = 0;
+        else snap[2].pose.flags |= COOP_POS_SLOW;
         run(2000);
         member_down(2, 450);
         const int from = n_sent;
@@ -923,7 +924,8 @@ MUTATIONS = {
     "member-held-position-not-kept": ("            memcpy(D.held[id].position, pose.pos, sizeof D.held[id].position);\n", ""),
     "member-held-scene-not-kept": ("            memcpy(D.held[id].scene, pose.area, sizeof D.held[id].scene);\n", ""),
     "member-stale-pose": ("hos_oot_coop_players_snapshot(id, &pose, &age) && age < FRESH_MS &&", "hos_oot_coop_players_snapshot(id, &pose, &age) &&"),
-    "member-pose-not-in-world": ("(pose.flags & COOP_POS_IN_WORLD) && pose.area[0]) {", "pose.area[0]) {"),
+    "member-pose-not-in-world": ("(pose.flags & COOP_POS_IN_WORLD) && !(pose.flags & COOP_POS_SLOW) && pose.area[0]) {", "!(pose.flags & COOP_POS_SLOW) && pose.area[0]) {"),
+    "member-slow-pose": ("&& !(pose.flags & COOP_POS_SLOW) && pose.area[0]) {", "&& pose.area[0]) {"),
     "member-count-lost": ("    in.members_n = enabled ? members_of(now, members) : 0;", "    in.members_n = 0;"),
     "member-left-unseen": ("        if ((D.shown_was >> id & 1) && !(shown >> id & 1)) coop_downed_room_left(&D.room, (uint8_t)id);\n", ""),
     "member-joined-unseen": ("        if (!(D.shown_was >> id & 1) && (shown >> id & 1)) coop_downed_room_joined(&D.room);\n", ""),

@@ -197,7 +197,7 @@ static size_t members_of(uint64_t now, CoopDownedMember *out) {
             D.loading_since[id] = 0;
         }
         CoopPos pose;
-        if (m->in_game && hos_oot_coop_players_snapshot(id, &pose, &age) && age < FRESH_MS && (pose.flags & COOP_POS_IN_WORLD) && pose.area[0]) {
+        if (m->in_game && hos_oot_coop_players_snapshot(id, &pose, &age) && age < FRESH_MS && (pose.flags & COOP_POS_IN_WORLD) && !(pose.flags & COOP_POS_SLOW) && pose.area[0]) {
             m->has_position = 1;
             memcpy(m->position, pose.pos, sizeof m->position);
             memcpy(m->scene, pose.area, sizeof m->scene);

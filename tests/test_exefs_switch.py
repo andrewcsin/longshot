@@ -673,6 +673,29 @@ def main():
         need([(f["switch"], f["kind"]) for f in files] == [(0, "code"), (None, "off")], "LONGSHOT_PATCH_SWITCH=on: %r" % files)
         del os.environ[sw.ENV]
 
+        # ---- review of #1036: a mod that writes one of the game's import stubs (PLT: the lift takes it as a call of its target,
+        # with no line of its own) and a mod with a code module (its start-up runs whatever the switch says) are no switches,
+        # and a mod that is on says why in its files' note; a mod whose code is not accepted keeps its kind, on or off
+        main = ep.Main(FakeMain())
+        stub = 0x880
+        for i, w in enumerate((0x90000010, 0xF9400211, 0x91000210, 0xD61F0220)):   # (adrp x16; ldr x17; add x16; br x17)
+            struct.pack_into("<I", main.image, stub + 4 * i, w)
+        entry = lambda mod, kind, on, writes, note="": {"mod": mod, "file": "p.ips", "hash": "0", "kind": kind, "note": note,
+                                                         "on": on, "switch": None, "writes": [list(x) for x in writes]}
+        files = [entry("plt", "code", True, [(stub + 8, 0x1F)]), entry("module", "code", True, [(F, 1)]),
+                 entry("plain", "code", False, [(0x980, 1)]), entry("new", "unaccepted", False, [], "not accepted yet")]
+        lines = []
+        planned = sw.plan(main, files, [], log=lines.append, barred={"module": "it has a code module (exefs/subsdk0)"})
+        need(planned == ["plain"] and [f["switch"] for f in files] == [None, None, 0, None]
+             and "switched only by a build: it changes the game's import stub at main+%X" % stub in files[0]["note"]
+             and "switched only by a build: it has a code module" in files[1]["note"] and files[3]["kind"] == "unaccepted"
+             and files[3]["note"] == "not accepted yet" and any("plt: its switch takes a build" in x for x in lines),
+             "a mod at an import stub, one with a module, one not accepted: %r %r" % (files, lines))
+        files = [entry("made", "code", True, [(0x990 + o, b) for o, b in enumerate(struct.pack("<4I", 0x90000010, 0xF9400211,
+                                                                                                0x91000210, 0xD61F0220))])]
+        need(sw.plan(main, files, [], log=lines.append) == [] and files[0]["switch"] is None,
+             "a mod that makes an import stub of its own is switched: %r" % files)
+
         # ---- finding 8: jump tables. A stand-in lifter whose one indirect jump takes its target from a byte of main
         # (in data: a switch that writes that byte, and one that writes another)
         sets, mem = sets_of([[(DATA, 3)], [(DATA + 8, 9)]])

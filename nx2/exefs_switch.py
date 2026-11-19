@@ -84,9 +84,10 @@ def mode():
 def plan(main, files, sites, log=print, barred=None):
     """Gives each mod with code its switch: f["switch"] = its number for each of its code and data files, None for the
     files of a mod that is not switched. A file of a mod that is off and not switched is left out as before (kind "off",
-    no writes). files: collect's, every file classified whether its mod is on or off; sites: [(main offset, length)] of
-    the places Longshot hooks; barred: {mod: why it is no switch} (entangled). Returns the mods switched, in the list's
-    order"""
+    no writes); a mod whose code was not accepted (kind "unaccepted") is no switch and keeps its kind, on or off. files:
+    collect's, every file classified whether its mod is on or off; sites: [(main offset, length)] of the places Longshot
+    hooks; barred: {mod: why it is no switch} (a code module, entangled). A mod that is no switch and is on gets the reason
+    in its files' notes (the Mods tab: it is switched by a build). Returns the mods switched, in the list's order"""
     barred = barred or {}
     how = mode()
     mods = collections.OrderedDict()
@@ -106,6 +107,9 @@ def plan(main, files, sites, log=print, barred=None):
                 why = "it changes main+%X, where Longshot hooks the game's code" % hooked[0]
             elif mod in barred:
                 why = barred[mod]
+            elif plt_stub(main, code) is not None:
+                why = ("it changes the game's import stub at main+%X, which the translation reads as a call of what it "
+                       "imports" % plt_stub(main, code))
             elif len(switched) >= MAX_SETS:
                 why = "more than %d mods with code" % MAX_SETS
             if not why:
@@ -114,10 +118,13 @@ def plan(main, files, sites, log=print, barred=None):
                 switched.append(mod)
             elif how != "off":
                 log("exefs: %s: its switch takes a build (%s)" % (mod, why))
+                if fs[0]["on"]:   # (the Mods tab's note: switched off, its code stays until a build, and why)
+                    for f in code:
+                        f["note"] = "; ".join(([f["note"]] if f["note"] else []) + ["switched only by a build: " + why])
         if not fs[0]["on"]:
             for f in fs:
-                if f["switch"] is None:   # (a mod that is off and no switch: not in the game, as before)
-                    f["kind"], f["note"], f["writes"] = "off", "", []
+                if f["switch"] is None and f["kind"] != "unaccepted":   # (a mod that is off and no switch: not in the game, as
+                    f["kind"], f["note"], f["writes"] = "off", "", []   # before; one not accepted is listed as such)
     # (the switches are numbered by what they write, not by the list's place: by the first byte each writes, then by all it
     # writes. a64_switch.c's tables are by number, and the lift's key (exefs_patches.bytes_key) holds the numbers, so two lists
     # with the same mods in another order, or other mods on or off, number them alike and share one translation; mods that
@@ -143,6 +150,35 @@ def plan(main, files, sites, log=print, barred=None):
         log("exefs: %d mod%s switched at a start, without a build: %s" % (len(switched), "" if len(switched) == 1 else "s",
                                                                          ", ".join(switched)))
     return switched
+
+
+def _plt_words(w):
+    """a64-kit's PLT stub (a64_lift.Lifter.plt_target): adrp x16; ldr x17, [x16, #]; add x16, x16, #; br x17"""
+    return ((w[0] & 0x9F00001F) == 0x90000010 and (w[1] & 0xFFC003FF) == 0xF9400211 and (w[2] & 0xFFC003FF) == 0x91000210
+            and w[3] == 0xD61F0220)
+
+
+def plt_stub(main, code):
+    """The main offset of an import stub (PLT) the files in code write a word of, in the game's code or as the files make
+    it, or None. The lift takes such a stub as a call of its target wherever the code calls it (a64_lift: callee, plt), not as
+    a function with a line of its own, so a mod that writes one cannot be switched: it is barred, as one at a place Longshot
+    hooks. main: exefs_patches.Main (None: nothing to look at)"""
+    image, end = getattr(main, "image", None), getattr(main, "code_end", None)
+    if image is None or end is None:
+        return None
+    own = {}
+    for f in code:
+        own.update((o, b) for o, b in f["writes"])
+    for w in sorted({o & ~3 for o in own if o < end}):
+        for s in range(max(0, w - 12), w + 1, 4):
+            if s + 16 > end:
+                continue
+            for over in ({}, own):
+                words = [struct.unpack("<I", bytes(over.get(x, image[x]) for x in range(s + 4 * i, s + 4 * i + 4)))[0]
+                         for i in range(4)]
+                if _plt_words(words):
+                    return s
+    return None
 
 
 def entangled(main, files):

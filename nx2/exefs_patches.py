@@ -901,7 +901,17 @@ def collect(exefs, game, log=print, user=None, mods=None):
     # exefs_switch.entangled; those that would are barred and the plan made again, until none is)
     import copy
     quiet = lambda *_: None
+    # (a mod with a code module (exefs/subsdk*, nx2/exefs_modules.py) is no switch: the module is built in only with its mod on
+    # at the build, and once in it starts with the game whatever a switch says. Switched off, its stubs would be off and its
+    # start-up still run; built while off and switched on, its stubs would call a module that is not there. So such a mod is
+    # built in or left out whole as it is at the build, and its switch takes a build, as the Mods tab says (its files' note))
+    import exefs_modules
     barred = {}
+    for name, path, on in mods:
+        found = [] if name in asks else exefs_modules.module_files(path)[0]
+        if found:
+            barred[name] = ("it has a code module (exefs/%s): a module starts with the game whatever its mod's switch says"
+                            % found[0])
     while True:
         trial = copy.deepcopy(out)
         exefs_switch.plan(main, trial, sites, quiet, barred)

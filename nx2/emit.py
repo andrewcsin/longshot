@@ -1,10 +1,12 @@
 """(longshot) The lifter's emit_function, with the points where Longshot adds to it, outside the vendored kit.
 
-a64-kit's Lifter.emit_function writes one function's C. Longshot adds to that in four places:
+a64-kit's Lifter.emit_function writes one function's C. Longshot adds to that in six places:
   - nx2/fastfp.py gathers runs of float instructions inside the per-instruction loop and writes each as a fast float region;
   - nx2/lift_fixes.py makes a function whose code lies below its entry start at its entry: a label there, a goto after the head;
   - nx2/entry_hooks.py puts a host hook's call first in a function, after the head;
-  - nx2/poll.py puts an interrupt poll before every goto back to an earlier label, a pass over the function's text.
+  - nx2/poll.py puts an interrupt poll before every goto back to an earlier label, a pass over the function's text;
+  - nx2/guest_locals.py gives a function's registers and flags C locals, or keeps them in the context for a function the
+    game's patches or the host's spliced C read there; such a function reads its instructions' context-flag texts too.
 Each used to replace or wrap the method when nx2/lift.py imported it (fastfp with a full copy of it), so what the lift wrote
 depended on the order of those imports. Here there is one copy of the kit's method, emit_function below: the kit's with the run
 gathering added, each added line tagged "# (emit)", taken at a64-kit's tree-sha256 KIT_TREE (its PROVENANCE.md).
@@ -14,10 +16,16 @@ one: an a64-kit refresh fails it until the copy follows.
 The modules register into it, and the order their additions go in is written here, not left to the order they are installed in:
   - runs (set_runs): one gatherer, nx2/fastfp.py's. Its begin(lifter, entry) says whether a function's runs are gathered (None:
     not), joins(state, text, dead) whether an instruction joins the run, region(lifter, state, run) the C of a finished run;
+  - TEXTS: called with (lifter, entry, texts) before a function is written, in TEXTS_ORDER; it returns the instruction texts
+    the function reads (nx2/guest_locals.py's plain: the context-flag ones for a function that keeps the context);
   - START: called with (lifter, entry) before a function is written;
   - HEAD: lines put right after a function's head ("void f_X(Ctx ...) {"), in HEAD_ORDER: entry_hooks' call first, then
     lift_fixes' goto, as the two wrappers left them. A hook returns its line, or None for none;
-  - TEXT: passes over a function's finished text, in TEXT_ORDER.
+  - TEXT: passes over a function's finished text, in TEXT_ORDER;
+  - localize (set_localize): one hook, nx2/guest_locals.py's, where the copied method makes the registers and flags locals
+    (the kit's localize_regs, which it calls without the function): it is told the function being written.
+The copied method reads local_regs and localize_regs through this module's own two functions, asked when it runs, so a module
+that sets the kit's defaults after this one is imported (nx2/guest_locals.py) is seen.
 install() puts emit in place of the kit's method, once. The lift's new processes (nx2/chunks.py spawn_emit) run nx2/lift.py's
 module level again and register the same hooks; fingerprint() is what nx2/chunks.py's _identities compares.
 """
@@ -27,24 +35,26 @@ import a64_lift
 import a64emit
 # (the kit's names the copied method reads. nx2/insn.py replaces a64_lift.classify and a64emit.translate, which the method does
 # not name, or names through the module)
-from a64_lift import (COND, SYNC_ALL, SYNC_BACK, SYNC_CALL, SYNC_RELOAD, SYNC_RET, drop_flag_stores, frame_stores, local_regs,
-                      localize_regs, pc_relative)
+from a64_lift import COND, SYNC_ALL, SYNC_BACK, SYNC_CALL, SYNC_RELOAD, SYNC_RET, drop_flag_stores, frame_stores, pc_relative
 
 KIT_TREE = "6164061ea8dc7896da53490df9ebc5e43b50faa50c1da61cdf9fc5e207773f7d"   # (a64-kit's tree-sha256 the copy was taken at)
 
+TEXTS_ORDER = ("plain",)                     # (nx2/guest_locals.py)
 START_ORDER = ("entry_label",)               # (nx2/lift_fixes.py)
 HEAD_ORDER = ("entry_call", "entry_goto")    # (nx2/entry_hooks.py, nx2/lift_fixes.py)
 TEXT_ORDER = ("polls",)                      # (nx2/poll.py)
-_ORDERS = {"start": START_ORDER, "head": HEAD_ORDER, "text": TEXT_ORDER}
+_ORDERS = {"texts": TEXTS_ORDER, "start": START_ORDER, "head": HEAD_ORDER, "text": TEXT_ORDER}
 _hooks = {point: {} for point in _ORDERS}
 _lists = {point: [] for point in _ORDERS}
 _runs = [None]
+_localize = [None]
+_current = [None, None]   # (the lifter and the entry of the function emit is writing, for the localize hook)
 _frame = {}
 
 
 def add(point, name, fn):
-    """fn at a hook point ("start", "head" or "text") under name, which that point's order must list; again under the same
-    name, it replaces the one before"""
+    """fn at a hook point ("texts", "start", "head" or "text") under name, which that point's order must list; again under
+    the same name, it replaces the one before"""
     order = _ORDERS[point]
     if name not in order:
         raise ValueError("emit: %r is not in the %s order %s (nx2/emit.py)" % (name, point, order))
@@ -57,13 +67,36 @@ def set_runs(gatherer):
     _runs[0] = gatherer
 
 
+def set_localize(fn):
+    """The localize hook (nx2/guest_locals.py's), or None for the kit's localize_regs: fn(lifter, e, text, local, dirty)
+    gives a function's text with its registers and flags made locals, as a64_lift.localize_regs(text, local, dirty) does,
+    told which function it is"""
+    _localize[0] = fn
+
+
 def fingerprint():
     """Where the hooks and the gatherer come from, as (module, qualified name), in the order they run"""
-    fns = [f for point in ("start", "head", "text") for f in _lists[point]]
+    fns = [f for point in ("texts", "start", "head", "text") for f in _lists[point]]
+    if _localize[0] is not None:
+        fns.append(_localize[0])
     runs = _runs[0]
     if runs is not None:
         fns += [runs.begin, runs.joins, runs.region]
     return [(f.__module__, f.__qualname__) for f in fns]
+
+
+def local_regs():
+    """(a name the copied method reads) a64_lift.local_regs, asked when the method runs: nx2/guest_locals.py sets the lift's
+    default there, after this module is imported"""
+    return a64_lift.local_regs()
+
+
+def localize_regs(text, local, dirty):
+    """(a name the copied method reads) the localize hook, given the function being written, or the kit's localize_regs"""
+    f = _localize[0]
+    if f is None:
+        return a64_lift.localize_regs(text, local, dirty)
+    return f(_current[0], _current[1], text, local, dirty)
 
 
 def fp_is_frame(text):
@@ -76,10 +109,17 @@ def fp_is_frame(text):
 
 
 def emit(self, e, texts):
-    """C text of one function, and the set of C names it calls: emit_function's, with the START, HEAD and TEXT hooks"""
+    """C text of one function, and the set of C names it calls: emit_function's, with the TEXTS, START, LOCALIZE, HEAD and
+    TEXT hooks"""
+    for f in _lists["texts"]:
+        texts = f(self, e, texts)
     for f in _lists["start"]:
         f(self, e)
-    text, refs = emit_function(self, e, texts)
+    _current[:] = [self, e]
+    try:
+        text, refs = emit_function(self, e, texts)
+    finally:
+        _current[:] = [None, None]
     if _lists["head"]:
         lines = [line for line in (f(self, e) for f in _lists["head"]) if line is not None]
         if lines:

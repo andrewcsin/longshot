@@ -3,16 +3,17 @@ to fit the game's patches. A function's most used guest registers (6) and the fo
 to the context only where something else may read them (the kit's context marks), where the lifted code otherwise
 loads and stores the context around every instruction.
 
-The kit's files are not edited (third_party/: CONTRIBUTING.md). install(), called from nx2/lift.py after fastfp's (which puts nx2/emit.py's emit_function in place), and
-the keep_* functions lift.py asks before the functions are written change these from outside:
+The kit's files are not edited (third_party/: CONTRIBUTING.md). install() and install_plain(), called from nx2/lift.py
+after fastfp's (which puts nx2/emit.py's emit_function in place), and the keep_* functions lift.py asks before the
+functions are written change these from outside:
 
-  - the defaults: a64_lift.local_regs / local_flags (and the names nx2/emit.py's copy of emit_function imported) answer 6 registers and flags on
-    with the variables unset; A64_LOCAL_REGS=0 and A64_LOCAL_FLAGS=0 turn each off (the kit took any A64_LOCAL_FLAGS
-    value, "0" too, as on). Lift-time switches: the lift key holds them.
+  - the defaults: a64_lift.local_regs / local_flags (nx2/emit.py asks a64_lift's when it writes a function) answer 6
+    registers and flags on with the variables unset; A64_LOCAL_REGS=0 and A64_LOCAL_FLAGS=0 turn each off (the kit took
+    any A64_LOCAL_FLAGS value, "0" too, as on). Lift-time switches: the lift key holds them.
   - a function that keeps its registers in the context (Lifter.no_local) keeps its flags there too. The kit keeps the
     registers of such a function but makes its flags locals all the same; the game's patches find their places by the
-    context's flags (c->n, c->z ...) and the host code they call reads them. localize_regs is wrapped for that, and
-    emit_function tells it which function is being written.
+    context's flags (c->n, c->z ...) and the host code they call reads them. localize() below is nx2/emit.py's localize
+    hook for that: emit tells it which function is being written.
   - keep_entered_below(): a function whose code starts below its entry joins no_local: nx2/lift_fixes.py jumps to
     the entry from the function's head, over the place where the locals are loaded.
   - keep_not_ran(): only the functions nx2/ran_funcs.txt names (play was seen to run them) may have locals; the rest
@@ -21,7 +22,7 @@ the keep_* functions lift.py asks before the functions are written change these 
     view, the shadow cascades, DLSS jitter) joins no_local: that C reads and writes the context.
   - a function the game's patches would change keeps the context as well: install(touched) takes a function that
     answers that for one function's text as it reads with the context kept (nx2/oot_patches.py's touches), and
-    localize_regs asks it of every function before giving it locals. The patches find their places by the lifted text
+    localize() asks it of every function before giving it locals. The patches find their places by the lifted text
     (c->x[8], c->n ...) and the host code they call reads the context, so such a function must not have locals; asking
     the patches themselves means no list of them is kept by hand. An edit may want more than its own function in view
     before it acts, and then answers no for a function it would change in a whole file; so, on the safe side,
@@ -143,24 +144,20 @@ def check_patched(gen):
     return seen
 
 
-_keep = [False]   # (the function being emitted keeps its context: emit_function below sets it for localize_regs)
-_kept = [0]       # (functions the patches would change, kept in the context by localize_regs since emit_function last read it)
 _installed = False
 
 
 def install(touched=None):
-    """the defaults, and localize_regs and emit_function wrapped. Once; after fastfp.install(), which puts nx2/emit.py's
-    emit_function in place: this wraps it. touched(text): whether the game's patches would change this function, given
-    with the context kept"""
+    """the defaults, and the localize hook of nx2/emit.py's emit_function. Once; after fastfp.install(), which puts
+    emit in place. touched(text): whether the game's patches would change this function, given with the context kept"""
     global _installed
     if _installed:
         return
     _installed = True
     import emit
-    a64_lift.local_regs = emit.local_regs = local_regs
+    a64_lift.local_regs = local_regs
     a64_lift.local_flags = local_flags
     base_localize = a64_lift.localize_regs
-    base_emit = a64_lift.Lifter.emit_function
 
     def kept(text):
         """the function with its registers and flags in the context"""
@@ -170,28 +167,19 @@ def install(touched=None):
         finally:
             a64_lift.local_flags = local_flags
 
-    def localize_regs(text, local, dirty):
-        if _keep[0]:
+    def localize(lifter, e, text, local, dirty):
+        """(nx2/emit.py's localize) the function's locals, or none for a function that keeps the context: one in
+        no_local, or one the game's patches would change"""
+        if e in lifter.no_local:
             return kept(text)
         if touched is not None and (local or local_flags()):
             plain = kept(text)
             if touched(plain):   # (a patch finds its place here: it stays as the patch expects it)
-                _kept[0] += 1
+                lifter.stats["locals_kept_for_patches"] += 1
                 return plain
         return base_localize(text, local, dirty)
 
-    def emit_function(self, e, texts):
-        _keep[0] = e in self.no_local
-        _kept[0] = 0
-        try:
-            return base_emit(self, e, texts)
-        finally:
-            _keep[0] = False
-            if _kept[0]:
-                self.stats["locals_kept_for_patches"] += 1
-
-    a64_lift.localize_regs = emit.localize_regs = localize_regs
-    a64_lift.Lifter.emit_function = emit_function
+    emit.set_localize(localize)
 
 
 class _Both(str):
@@ -215,8 +203,8 @@ class _Plain:
 
 
 def install_plain():
-    """op_text and emit_function wrapped, after install() (lift.py): a function that keeps its registers in the context
-    because a game patch names it (Lifter.no_local: nx2/oot_patches.py's addresses, the spliced and hooked ones) is written
+    """op_text wrapped, and nx2/emit.py's texts hook, after install() (lift.py): a function that keeps its registers in
+    the context because a game patch names it (Lifter.no_local: nx2/oot_patches.py's addresses, the spliced and hooked ones) is written
     with the kit's context-flag text for every instruction too. The kit decides once for the whole lift how an instruction
     reads and writes the flags (a scalar compare is `{ if (!a64_fcmp32(c,a,b)) ... }` with the flags in the context and
     `_fk = a64_fcmp32k(...)` with local flags), whatever function the text ends up in; a patch finds its place by the
@@ -228,8 +216,8 @@ def install_plain():
     seconds of a lift, against the compile time the list saves.
     (The FPX shapes an instruction needs are noted at its first writing, from the same translator text; the header that
     lists them is written before any function, so the second writing notes them into a set of its own.)"""
+    import emit
     base_op_text = a64_lift.op_text
-    base_emit = a64_lift.Lifter.emit_function
 
     def op_text(t, fpx):
         r = base_op_text(t, fpx)
@@ -249,8 +237,9 @@ def install_plain():
                 a64_lift.local_flags = keep
         return text.plain
 
-    def emit_function(self, e, texts):
-        return base_emit(self, e, _Plain(texts, plain_of) if e in self.no_local else texts)
+    def plain(lifter, e, texts):
+        """(nx2/emit.py's texts) a function in no_local reads every instruction's context-flag text"""
+        return _Plain(texts, plain_of) if e in lifter.no_local else texts
 
     a64_lift.op_text = op_text
-    a64_lift.Lifter.emit_function = emit_function
+    emit.add("texts", "plain", plain)

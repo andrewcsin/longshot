@@ -18,10 +18,16 @@ a compiler:
   - with nx2/lift_fixes.py, nx2/entry_hooks.py and nx2/poll.py registered, a made-up function with code below its entry, a
     host hook and loops is written as the wrappers they replaced wrote it (the kit's method, then lift_fixes' goto after the
     head, then entry_hooks' call after the head, then poll's pass over the text), whatever order they are registered in; and
-    a name that is in no order is refused.
+    a name that is in no order is refused;
+  - with nx2/guest_locals.py installed (its texts and localize hooks), a made-up function that uses two registers and the
+    flags is written as the kit's own method writes it with the defaults guest_locals sets (so emit asks a64_lift's
+    local_regs when it writes a function, not the one it imported), with register and flag locals; one in no_local, and
+    one the game's patches would change (counted once), keeps the context; the localize hook is told the function it
+    writes; and emit.fingerprint() names both hooks, which the lift's new processes compare.
 
 It has teeth (each by hand, then restored, 2026-11-17): a line of the copy changed without the tag, the tag dropped from an
-added line, KIT_TREE one digit off, and emit.HEAD_ORDER's two names swapped each fail it.
+added line, KIT_TREE one digit off, and emit.HEAD_ORDER's two names swapped each fail it. The guest-locals part (in memory,
+2026-11-19): emit's local_regs answering 0 as the imported one would, and a localize hook that ignores no_local, each fail it.
 
     python -I -B tests/test_lift_emit.py
 """
@@ -247,11 +253,80 @@ def check_hooks():
           (emit.HEAD_ORDER,))
 
 
+# ---- nx2/guest_locals.py's texts and localize hooks ----
+def registers(L):
+    """A function at 0x3000 that adds two registers, compares them (the flags) and returns; the instruction texts by word"""
+    e = 0x3000
+    body = {0x3000: (("op",), 0x8b040063), 0x3004: (("op",), 0xeb04007f), 0x3008: (("ret",), 0xd65f03c0)}
+    texts = {0x8b040063: ("c->x[3] = c->x[3] + c->x[4];", 0),
+             0xeb04007f: ("{ uint64_t _r = c->x[3] - c->x[4]; c->n = (int64_t)_r < 0; c->z = _r == 0; }", 0)}
+    L.funcs = {e: (body, set())}
+    L.entries = {e}
+    return e, texts
+
+
+TOUCHED = [False]   # (what the made-up patch question answers: check_locals sets it)
+
+
+def check_locals():
+    import guest_locals
+    os.environ["A64_KEEP_FLAGS"] = "1"
+    os.environ["A64_FASTFP"] = "0"
+    guest_locals.install(lambda text: TOUCHED[0] and "c->x[4]" in text)
+    guest_locals.install_plain()
+    try:
+        L = lifter(False)
+        e, texts = registers(L)
+        want, _ = KIT_EMIT(L, e, texts)   # (the kit's method asks a64_lift's local_regs, the default guest_locals set there)
+        got, _ = a64_lift.Lifter.emit_function(L, e, texts)
+        if got != want:
+            fail("guest locals installed: emit wrote\n%s\nthe kit's method with the same defaults\n%s" % (got, want))
+        if "uint64_t x3_ = c->x[3]" not in got or "uint8_t fn_ = c->n" not in got:
+            fail("guest locals installed, the function has no register or flag locals (emit did not ask a64_lift's "
+                 "local_regs when it wrote it):\n" + got)
+        L = lifter(False)
+        e, texts = registers(L)
+        L.no_local.add(e)
+        got, _ = a64_lift.Lifter.emit_function(L, e, texts)
+        if "x3_" in got or "fn_" in got or "c->x[3] = c->x[3] + c->x[4];" not in got:
+            fail("a function in no_local got locals (registers or flags):\n" + got)
+        TOUCHED[0] = True
+        L = lifter(False)
+        e, texts = registers(L)
+        got, _ = a64_lift.Lifter.emit_function(L, e, texts)
+        if "x3_" in got or "fn_" in got or L.stats.get("locals_kept_for_patches") != 1:
+            fail("a function the patches would change got locals, or was not counted once (%s):\n%s"
+                 % (dict(L.stats), got))
+        TOUCHED[0] = False
+        seen = []
+        hook = emit._localize[0]
+        emit.set_localize(lambda lifter, e, text, local, dirty: seen.append((lifter, e)) or hook(lifter, e, text, local, dirty))
+        try:
+            L = lifter(False)
+            e, texts = registers(L)
+            a64_lift.Lifter.emit_function(L, e, texts)
+        finally:
+            emit.set_localize(hook)
+        if seen != [(L, e)]:
+            fail("the localize hook was not told the function being written once: %s" % seen)
+        names = emit.fingerprint()
+        if ("guest_locals", "install.<locals>.localize") not in names or \
+                ("guest_locals", "install_plain.<locals>.plain") not in names:
+            fail("emit.fingerprint() leaves out guest_locals' hooks (the new processes would not compare them): %s" % names)
+    finally:
+        os.environ.pop("A64_KEEP_FLAGS", None)
+        os.environ.pop("A64_FASTFP", None)
+        TOUCHED[0] = False
+    print("ok   guest locals as hooks: the kit's defaults asked when a function is written; no_local and patched functions "
+          "keep the context; the localize hook told its function")
+
+
 def main():
     check_text()
     check_tree()
     check_run()
     check_hooks()
+    check_locals()
     print("lift emit: ok")
 
 

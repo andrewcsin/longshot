@@ -105,8 +105,10 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="longshot-close-waits-") as temp:
         src, exe = Path(temp) / "close_waits.c", Path(temp) / "close_waits.exe"
-        src.write_text(HARNESS.replace("/* NN_FS_WRITES */", between(fs, "static int writes_open;", "/* ---- mounts")),
-                       encoding="utf-8")
+        # (the wait's own code: its counters, its clock and the function. The co-op save copy's lock and its functions
+        # (hos_save_copy) follow it in the file and need the Windows API: not part of the cut)
+        wait = between(fs, "static int writes_open;", "void hos_fs_wait_writes(void) {") + block(fs, "void hos_fs_wait_writes(void) {")
+        src.write_text(HARNESS.replace("/* NN_FS_WRITES */", wait), encoding="utf-8")
         subprocess.run([args.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)],
                        check=True, timeout=120)
         out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)

@@ -60,6 +60,7 @@
 #include "upscaler_rows.h"
 #include "menu_module.h"   // (#1633: the model, the rows modules describe and the order of every row)
 #include "menu/audio.h"   // (the Audio module's, still used here: the options file's lines, set_row, the test's meter)
+#include "menu/display.h"   // (the display module's, still used here: the options file's lines, the screen followed)
 #include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
 #include "auto_settings.h"
 #include "menu_restart.h"
@@ -771,33 +772,6 @@ const char* tx_prompts(int v) {
     return t[std::min(std::max(v, 0), (int)HOS_PROMPT_N)];
 }
 const char* tx_pad_layout(int v);
-std::vector<monitor_choice::Choice> fullscreen_monitors;
-int monitor_pick = 0;
-std::string monitor_want, monitor_saved_name;
-bool monitor_missing = false;
-bool can_monitors() { return host && host->monitor_count && host->monitor_info && host->monitor_select; }
-const char* tx_fullscreen_monitor(int value) {
-    static std::string text;
-    if (value <= 0) return "Auto (current monitor)";
-    if (monitor_missing && value == (int)fullscreen_monitors.size() + 1) {
-        text = (monitor_saved_name.empty() ? std::string(i18n::tr("Selected monitor")) : monitor_saved_name) +
-               i18n::tr(" (not connected)");
-        return text.c_str();
-    }
-    if ((size_t)(value - 1) >= fullscreen_monitors.size()) return "Auto (current monitor)";
-    const auto& choice = fullscreen_monitors[value - 1];
-    text = choice.name + " (" + std::to_string(choice.width) + "x" + std::to_string(choice.height) + ")";
-    int duplicates = 0;
-    for (const auto& c : fullscreen_monitors) if (c.name == choice.name) duplicates++;
-    if (duplicates > 1) text += " [" + std::to_string(value) + "]";
-    return text.c_str();
-}
-const char* hn_fullscreen_monitor(int, int variant) {
-    if (variant > 0) return nullptr;
-    if (variant < 0) return "Choose the screen used by Fullscreen, F11 and Alt+Enter. Auto uses the window's current monitor.";
-    if (monitor_missing) return "The selected monitor is unavailable. The current monitor is used temporarily; the saved choice is kept.";
-    return "While windowed, this chooses the next fullscreen screen. While fullscreen, it moves the game now. Leaving fullscreen restores the window.";
-}
 // (longshot) Menu size: how large the overlays are drawn (vk_ui.h unit), Medium unless the player chooses Small or Large. It
 // was Auto by default, Large in fullscreen at 1080 lines and up while a controller opened the menu: the menu changed size with
 // the input that opened it, and the version in its banner no longer fitted. An options file's menu_size=0 (that Auto): Medium
@@ -1106,8 +1080,7 @@ Row rows[] = {
     {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx_percent,
      "Sharpens the picture as it goes to the window, with any filter. Too much shows halos around edges.", hn_sharpness},
     {TAB_GRAPHICS, "Screen", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
-    {TAB_GRAPHICS, "Fullscreen monitor", &monitor_pick, 0, 0, 1, tx_fullscreen_monitor,
-     "Choose the screen used by Fullscreen, F11 and Alt+Enter. Auto uses the window's current monitor.", hn_fullscreen_monitor, false, true},
+    // (its rows: gpu/vk/menu/display.cpp, crt.cpp and widescreen.cpp)
     // (the HDR section: gpu/vk/menu/hdr.cpp, after Screen)
     // (the GPU and memory section: gpu/vk/menu/gpu.cpp, last. No Mesh shaders row: changing it translated every shader
     // again at the next start, for nothing a player gains. A launch switch now, RX_VK_MESH_SHADERS: gpu/vk/mesh_mode.h)
@@ -1805,7 +1778,6 @@ const char* ini_key(const Row& r) {
         {"DLAA before the bloom", "dlss_pre_bloom"},
         {"Render resolution", "resolution"},
         {"Sharpness", "sharpness"},
-        {"Fullscreen monitor", "fullscreen_monitor"},
         {"Layout preset", "layout_preset"},
         {"Button prompts", "button_prompts"},
         {"NFC tag", "nfc_tag"},
@@ -1901,41 +1873,6 @@ int detect_pad_layout() {
     if (a == HOS_PAD_SOUTH && b == HOS_PAD_EAST && x == HOS_PAD_WEST && y == HOS_PAD_NORTH) return 1;
     if (a == HOS_PAD_SOUTH && b == HOS_PAD_EAST && x == HOS_PAD_NORTH && y == HOS_PAD_WEST) return 2;
     return 4;
-}
-// (longshot) the row's choice to the host: off, the default, or a microphone by its name (and its place in the host's list,
-// -1 while it is unplugged: of two with one name, the one chosen). Unplugged, the name is the kept one, cut: the host takes
-// a name that starts with it
-void refresh_monitors() {
-    const int old_count = (int)fullscreen_monitors.size(), old_pick = monitor_pick;
-    const bool old_missing = monitor_missing;
-    const std::string old_name = monitor_saved_name;
-    fullscreen_monitors.clear();
-    if (can_monitors()) {
-        const int count = std::min(64, std::max(0, host->monitor_count()));
-        for (int i = 0; i < count; i++) {
-            MkwVkMonitor monitor{};
-            if (!host->monitor_info(i, &monitor)) continue;
-            monitor.id[sizeof monitor.id - 1] = monitor.name[sizeof monitor.name - 1] = 0;
-            const std::string id = monitor_choice::id_key(monitor.id);
-            if (!id.empty()) fullscreen_monitors.push_back({id, output_name_key(monitor.name), monitor.width, monitor.height, monitor.flags});
-        }
-    }
-    monitor_pick = monitor_choice::pick(fullscreen_monitors, monitor_want);
-    monitor_missing = monitor_pick > (int)fullscreen_monitors.size();
-    if (monitor_pick > 0 && !monitor_missing) monitor_saved_name = fullscreen_monitors[monitor_pick - 1].name;
-    for (Row& r : rows) if (r.value == &monitor_pick) r.hi = (int)fullscreen_monitors.size() + (monitor_missing ? 1 : 0);
-    if (old_count != (int)fullscreen_monitors.size() || old_pick != monitor_pick ||
-        old_missing != monitor_missing || old_name != monitor_saved_name) menu_refresh = true;
-}
-void monitor_chosen() {
-    if (!can_monitors()) return;
-    if (monitor_pick <= 0) monitor_want.clear(), monitor_saved_name.clear();
-    else if ((size_t)(monitor_pick - 1) < fullscreen_monitors.size()) {
-        monitor_want = fullscreen_monitors[monitor_pick - 1].id;
-        monitor_saved_name = fullscreen_monitors[monitor_pick - 1].name;
-    }
-    host->monitor_select(monitor_want.c_str());
-    refresh_monitors();
 }
 void save() {
     // (one writer at a time: the present's thread, the game's (menu_option_set) and the control bridge's, menu_setting_set)
@@ -2600,7 +2537,6 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     }
     if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);   // (#1633: a module's row's own)
     if (r.value == &opts.transition_autosave) sync_transition_autosave();
-    if (r.value == &monitor_pick) monitor_chosen();
     // (longshot: the samplers made again, at once: their anisotropy, and the upscalers' LOD bias, vk_draw.cpp upscale_lod_bias)
     if (r.value == &opts.anisotropy || r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.preset)
         samplers_changed();
@@ -4962,6 +4898,7 @@ void menu_row_top(const int* value, int hi) {
     for (Row& r : rows)
         if (r.value == value) r.hi = hi;
 }
+void menu_redraw() { menu_refresh = true; }
 bool menu_on_tab(const char* tab) { return open_now.load() && page == 0 && !strcmp(kTabIds[cur_tab], tab); }
 const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {

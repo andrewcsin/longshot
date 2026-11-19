@@ -30,6 +30,7 @@ const char* menu_dlss_why_text(int why);   // (why NVIDIA DLSS does not run here
 bool crt_native_pq();   // (the game presents Native HDR (PQ): the CRT filters are bypassed)
 const char* motion_gyro_text(int v);   // (the Motion controls row: On or Off, and whether the controller has a gyroscope)
 void menu_row_top(const int* value, int hi);   // (the row of this value ends at hi now: a list counted again)
+void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)
 bool menu_on_tab(const char* tab);   // (the menu is open on this tab (its id), not on a page of it)
 void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)
 namespace i18n {   // (vk_menu_i18n.h: the languages the language rows choose between)

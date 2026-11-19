@@ -169,6 +169,9 @@ void output_chosen() {
     host->audio_output_select(output_want.c_str());
     refresh_outputs();
 }
+// (longshot) the row's choice to the host: off, the default, or a microphone by its name (and its place in the host's list,
+// -1 while it is unplugged: of two with one name, the one chosen). Unplugged, the name is the kept one, cut: the host takes
+// a name that starts with it
 void mic_tell_host() {
     if (!can_mic()) return;
     if (opts.mic <= 1) host->mic_select(opts.mic <= 0 ? 0 : 1, "", -1);

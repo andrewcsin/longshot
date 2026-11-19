@@ -1,0 +1,134 @@
+# Texture packs
+
+A texture pack replaces the game's textures with your own images, at any resolution. Longshot swaps them in the renderer
+when the game uploads the texture: the game's files, memory and resource size table are not touched, so a pack cannot cause
+the endless loading screens that oversized RomFS textures do, and your images are decoded by Longshot, never by the game.
+
+> **Where this stands.** Longshot reads texture packs and the renderer replaces textures at upload, but no game run has
+> confirmed yet that every texture is recognised (spike S5: [below](#if-a-texture-is-not-replaced)). Packs of authored PNG
+> images only; KTX2 and upscale recipes come later.
+
+- [What a pack is](#what-a-pack-is)
+- [Naming the game's textures](#naming-the-games-textures)
+- [The images](#the-images)
+- [What can and cannot be replaced](#what-can-and-cannot-be-replaced)
+- [Two packs, one texture](#two-packs-one-texture)
+- [If a texture is not replaced](#if-a-texture-is-not-replaced)
+- [How it works](#how-it-works)
+
+## What a pack is
+
+A mod folder (or `.lsmod` package) with a `mod.json` that asks for `gfx.textures`, and a `textures/` folder of PNG images:
+
+```
+mods/
+  mooki-hd-grass/
+    mod.json
+    textures/
+      Grass_A_Alb.png
+      Tex/Rock_B_Nrm/Rock_B_Nrm.png
+      UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2/Btn_A.png
+```
+
+```json
+{
+  "id": "mooki/hd-grass",
+  "name": "HD Grass",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0",
+  "permissions": ["gfx.textures"]
+}
+```
+
+`gfx.textures` is a low permission: a pack can change how the game looks, and nothing else. A pack has no script (`runtime`
+and `entry` are left out); a script mod cannot ask for `gfx.textures` yet. Turn the pack on in the Insert menu's Mods tab, or
+in the launcher, and start the game.
+
+**A pack holds your own images only.** Never put the game's textures in it, nor images made from them (an upscale or a
+repaint of the game's texture is made from the game's file). The mod portal refuses those (the Modding API spec's 15.4),
+and Longshot's rule is that nothing from the game leaves the player's PC. An upscale pack will be a recipe the launcher runs
+on each player's own game, later.
+
+## Naming the game's textures
+
+Each image is named for one of the game's textures, in one of two forms:
+
+| File in `textures/` | Replaces |
+|---|---|
+| `<name>.png` | The texture called `<name>`, when only one of the game's files has a texture of that name (most do: the game keeps one texture a file under `Tex/`) |
+| `<file>/<name>.png` | Texture `<name>` of the game's `<file>.bntx.zs`, `<file>` being its path in the RomFS without `.bntx.zs`. Always exactly one texture |
+
+Names are matched without regard to case. Folders may be nested as deep as the file's path needs.
+
+The names come from **your own copy of the game**. Building the game writes `texture_index.txt` into the game folder: every
+texture of every `.bntx.zs` file, made from your RomFS (it stays on your PC; never share it). To see the names, with both
+forms and each texture's size:
+
+```
+mise run texture-names <game folder> --match "*Grass*"
+python -I nx2/texture_index.py --list <game folder> --match "*Grass*"     (the same, without mise)
+```
+
+```
+textures/Grass_A_Alb.png                       textures/Tex/Grass_A_Alb/Grass_A_Alb.png          1024x1024 format 2d06
+(the name is in 2 files: use the long form)    textures/UI/Other/Shared_Name.png                   32x16   format 0b01
+```
+
+`--match` takes a glob (`*_Alb`, any case) or a part of the path. `--all` lists the textures that cannot be replaced too.
+The name tells you what a texture is for, as the game's own tools named them: `_Alb` is the colour (albedo), `_Nrm` a
+normal map, `_Rgh` roughness, `_AO` ambient occlusion.
+
+## The images
+
+- **PNG**, any resolution up to 8192 on a side, not interlaced. Every PNG colour type and bit depth is read (greyscale,
+  palette, RGB, with or without alpha, 1 to 16 bits; 16-bit channels keep their high byte). At most 64 MB a file.
+- **Any size.** The image does not need the game texture's size or shape: the renderer samples it in its place, with its
+  own full chain of mip levels made from your image. Keep the aspect ratio of the texture you replace, or it is stretched.
+- **The channels are the texture's channels.** Red, green, blue and alpha go where the game's texture has them, and the
+  game reads them as it reads its own: a normal map's X and Y in red and green as the game's normal map has them, a
+  single-channel texture (roughness, a mask) in red. Look at the game's own texture (on your own PC) to see which channels
+  it uses.
+- **Colour space follows the game's texture.** An image replacing an sRGB texture (most `_Alb`) is read as sRGB, one
+  replacing linear data (normal maps, roughness) as linear: save the image as you would see it, with no colour profile
+  conversion.
+
+## What can and cannot be replaced
+
+- **Can:** any plain 2D texture of a `.bntx.zs` file the game loads, sampled as 8-bit colour data (colour, normals,
+  masks, UI images).
+- **Cannot:** texture arrays, cube maps and 3D textures (the lighting bakes under `RBake_`, the sky); HDR (float)
+  textures; textures the game makes while it runs (render targets, text, the map's fog): they have no file and no name.
+  The list's long form says `(array: not replaceable)` for the first kind.
+- **The game's own texture stays.** The renderer keeps the game's texture for everything but drawing with it (copies,
+  render passes, what the game reads back), and stops using your image as soon as the game draws into the texture or
+  writes it again.
+
+## Two packs, one texture
+
+The pack lower in the mod list wins, as for files two mods both replace. The log says which: `texture packs: b/pack's
+Tex/Rock_B_Nrm.bntx.zs:Rock_B_Nrm takes the place of a/pack's`. A mod that replaces the game's `.bntx.zs` file itself (a
+RomFS mod) changes what the texture is: a pack's image then replaces that mod's texture, if its name is still there.
+
+## If a texture is not replaced
+
+`logs/longshot_log.txt` says, at the start:
+
+- `texture packs: <mod>: <n> images, <m> name a texture of the game` and, for each image not used, why: a name the game
+  has not, a name two files have (use the long form), an array or cube texture;
+- `no texture_index.txt in the game folder`: build the game again with this Longshot;
+- `<mod>: <image>: <why> (the game's own texture is drawn)`: the PNG could not be read;
+
+and while the game runs, `vk: texture #... : <file>:<name> from <mod>` for the first textures replaced.
+
+The texture is recognised by its bytes, which is checked against the game's file when it is uploaded. That the two are the
+same, byte for byte, for every texture is the part not yet confirmed in a game run (spike S5); a texture whose upload
+differs from its file stays the game's own. For Longshot's developers, the run that settles it: start the game twice in
+one area with `RX_VK_LOG_TEX_HASH=1`, then `python -I nx2/texture_index.py --check-log <log 1> <log 2> --index <game
+folder> --romfs <romfs>` reports how many uploads the index knows and whether their bytes are the file's.
+
+`RX_VK_TEX_PACKS=0` draws the game's own textures with packs on, to compare.
+
+## How it works
+
+For Longshot's developers: [design.md, section 15](../design.md#15-texture-packs-replace-at-upload) has the renderer's
+rules, `host/texture_packs.c` the pack's side and `nx2/texture_index.py` the index.

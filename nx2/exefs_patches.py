@@ -65,6 +65,7 @@ def fnv32(data):
 # code. The migration (taken_before, host/mods.c built_before) reads only a list without it: one a build from before wrote
 LIST_HEADER = "# exefs_patches.txt "
 LIST_FORMAT = 2
+LIST_TEXT_MAX = 16 << 20   # (host/mods.c read_text: a list of this many bytes or more is not read)
 
 
 def listable(name):
@@ -388,15 +389,22 @@ def taken_before(game, name, mod_path):
     now, is one the last build applied (the game folder's exefs_patches.txt: code, data, or nothing to apply in this version),
     and it has no code module. Only for a mod whose entry has no "accepted" key, and only from a list a build before wrote:
     one whose first line does not start with LIST_HEADER (a list of these builds is never a way to take a mod's code unasked,
-    whatever names it holds). Lines end at line feeds alone, as the game reads them"""
+    whatever names it holds). The list is read as the game reads it (host/mods.c built_before, read_text): under 16 MB, up to
+    a NUL, lines ending at line feeds alone (a carriage return before one dropped), the first line for a file counting, a
+    line starting with '#' a comment (so a mod whose name does is never taken); a line's kind is exactly code, data or
+    empty, as a build before wrote them (never this branch's code+switch<n>, which no list the migration reads has)"""
     files = code_files(mod_path)
-    if not files or any(not n.lower().endswith((".ips", ".pchtxt")) for n in files) or not listable(name):
+    if not files or any(not n.lower().endswith((".ips", ".pchtxt")) for n in files) or not listable(name) or name.startswith("#"):
         return False
     try:
-        with open(os.path.join(game, "exefs_patches.txt"), encoding="utf-8", errors="replace") as f:
-            lines = [line[:-1] if line.endswith("\r") else line for line in f.read().split("\n")]
+        with open(os.path.join(game, "exefs_patches.txt"), "rb") as f:
+            raw = f.read(LIST_TEXT_MAX)
     except OSError:
         return False
+    if len(raw) >= LIST_TEXT_MAX:   # (read_text: a file of 16 MB or more is not read)
+        return False
+    text = raw.split(b"\0", 1)[0].decode("utf-8", errors="replace")
+    lines = [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
     if lines[0].startswith(LIST_HEADER):
         return False
     built = {}

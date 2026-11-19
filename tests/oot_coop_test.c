@@ -2056,6 +2056,10 @@ static void check_scenes(Ctx *c) {
     CHECK(build_table(c, mgr) == 1 && G.schema == plain_schema && G.nscene == 0);   /* no list, the schema of before */
     printf("PASS: story scenes: classified, held, applied and told to the engine by the room's rule; the list is awaited; the rule is read from the offer\n");
 }
+
+/* what a game that skipped a scene gets from the room and what it does not (tests/oot_coop_skip_checks.h) */
+#include "oot_coop_skip_checks.h"
+
 /* The ticket calls under the gameplay lock (host/oot_coop.c): the plain one reads a lock that is busy this moment as no ticket (0), which is right for a caller that asks
    once a frame and wants the ticket; the _try one says -1 for it (no answer: nothing was asked, nothing is known, and it is no revocation), and 1 or 0 only when it asked.
    The shared world's decision reads the second: the seventh hold (h7) showed a world that waited and ran again about every 15 s because a busy lock was taken for a
@@ -3058,6 +3062,7 @@ int main(int argc, char **argv) {
     check_boss_sets(&c);
     check_boss_proof_is_not_a_scene();
     check_guard_flags(&c);
+    check_skipped_scene(&c);
     check_consent_publication();
     check_consent_keep_publication();
     check_consent_relax_publication();

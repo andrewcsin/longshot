@@ -1570,6 +1570,21 @@ flags that no other data of the game names, so the list above would keep them ea
 reached a game ([A beaten boss](#a-beaten-boss)), so the proof flags stay shared progress whatever the rule says (`tests/oot_coop_test.c`,
 `check_boss_proof_is_not_a_scene`). The set itself is still given whole, once, as that section says; a scene a boss's end plays is still played by each player.
 
+**A game that skipped a scene.** Under Shared, and for a played flag that other data of the game names (whatever the rule says), a game that takes the played flag from
+the room skips the scene: the scene's own flow, which would have set what the scene is for, never runs there. That game gets of it only what the room carries: the saved flags
+that are progress (a door that opens; the flag that lets the day clock run after the owl in the field; the flag that opens the Threads tab of the menu: the two flags the other
+co-op's issue names are saved flags of exactly that kind in the player's own flag list, so they cross like any), the item counts, songs, quest items and the counters the room
+pools. It does **not** get what the room does not carry, which stays in the games that played the scene: a flag of the room's own list (each game's own: where a player stands, a
+failed try, a refill, a Great Fairy fountain's visits), a flag that reverts at a scene change or is saved in another file or not at all, a count that is each player's own (the trade
+items, rented masks), a plain counter, a quest's step (only a beaten boss's end set writes one), a number or a text of the game. So a scene whose results are all carried flags and
+items is skipped without a loss, and one that also sets something else leaves that result out of the game that skipped it for good: the sync does not know which scene sets what, and
+nothing delivers the results of a skipped scene (a limit; no change here). Under Per player (the default) a game skips only the scenes whose played flag other data of the game
+names (the list is made on each PC, about 160 events by the last count of the player's data); every other scene plays in each game when its player reaches it, and the flags the room gave
+that game beforehand are set again by the scene, which only raises them. Whether the owl's scene is one of the skipped ones is not known: it needs the owl's played flag in the
+player's own list (`coop-scene-flags.bin`), which is not looked at here.
+`tests/oot_coop_skip_checks.h` (`check_skipped_scene`) states this for a made-up scene with every kind of result and two real engines, under both rules; it found no bug. Not run in a
+game: a late joiner who joins a host that is past the owl, with the shared clock on (does the clock run in the joiner's game, does its Threads tab open?).
+
 **Where the list comes from.** Not from the source: no list of the game's played flags is in it, and none is distributed (the source names only the
 played events of the bosses' end sets, [A beaten boss](#a-beaten-boss), which are a set of their own).
 At the first start with co-op on, and again when a file of the folders scanned changes size, a thread of its own reads this PC's
@@ -1662,6 +1677,9 @@ of one shop's keeper): each is named by its own flow, and nothing says its flow 
   own). One player's reading of a sign then marks it read for the other.
 - **A set can meet the game's drain.** Progress sets run on the presenting thread, the game's drain of the pending sets on a
   worker of the frame's module phase, and nothing orders them. A set that lands between a setter taking a ring slot and
+- **A skipped scene's results that the room does not carry are not delivered.** A game that took a scene's played flag from the room (Shared, or a flag other data names) never runs
+  the scene, and gets only the carried flags, counts and items the scene set ([A game that skipped a scene](#story-scenes)); a plain counter, a quest's step, a count that is each
+  player's own or a flag each game keeps to itself that the scene would have set is not there, and nothing sets it later.
   finishing (about twenty instructions) ends the game, one that lands just before the drain's exchange is lost. Making the
   sets from Link's update (as the body, kit and travel writers do) would close it.
 

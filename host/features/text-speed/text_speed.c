@@ -22,9 +22,9 @@ static float text_speed_scale(int v) {
 /* (textStep: host/features/text-speed/feature.toml) */
 int text_speed_step(Ctx *c, void *user) {
     (void)user;
-    static const char *env;
-    static int looked;
-    if (!looked) looked = 1, env = getenv("HOS_TEXT_SPEED");
+    static const char *volatile env;
+    static volatile int looked;
+    if (!looked) env = getenv("HOS_TEXT_SPEED"), looked = 1;   /* (game threads: env before looked; two first calls both read it) */
     const float scale = text_speed_scale(env && *env ? atoi(env) : rx_option(OPTION_TEXT_SPEED, 0));
     if (scale != 1.0f) {
         float t;

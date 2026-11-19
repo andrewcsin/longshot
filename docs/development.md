@@ -1841,21 +1841,24 @@ host/features/text-speed/
 
 ```toml
 summary = "The Insert menu's Text speed: dialogue's letters typed 2x or 4x as fast, or each page shown at once"
-shares = []                  # optional: features that hook the same functions as this one, acknowledged
 
 [[hook]]
 site = "textStep"            # a file of nx2/sites/
 handler = "text_speed_step"  # int text_speed_step(Ctx *c, void *user) in the folder's C, not static
 after = []                   # optional: features whose handlers on this site run before this one
+shares = []                  # optional: features with sites in this site's function, acknowledged there
 ```
 
-A handler gets the guest's context at the site (`c->x[]`, `c->vreg[]`, the flags) and returns 0; at an `entry` site,
-nonzero says it did the function's work and the function returns at once. What it writes into the context is what the game
-goes on with. The build compiles every feature's C with the host's, and writes `features.c`, the table `host/hook_sites.c`
+A handler gets the guest's context at the site (`c->x[]`, the stack pointer, `c->vreg[]`, FPCR; not the flags, which the
+lift may not have stored) and returns 0; at an `entry` site, nonzero says it did the function's work and the function
+returns at once (an `after` site runs every handler and does not look at what they return). What it writes into the context
+is what the game goes on with. It must not keep `c` past its return (`host/hook_sites.h` has the rest). The build compiles every feature's C with the host's, and writes `features.c`, the table `host/hook_sites.c`
 attaches the handlers from, in the declared order: a manifest is the only way a handler is attached, so the manifests are
 the whole list of what the engine hooks.
 
-Keep a feature's code in its folder: its option reads, its switches' reads (`getenv`), its state. The Insert menu's row
+Keep a feature's code in its folder: its option reads, its switches' reads (`getenv`), its state. What the lift reads
+from `host/*.c` itself (an `ENTRY_HOOK_SYM`, an HLE function) stays in `host/`: the lift does not read the features'
+folders, so a feature's change never translates the game again, and the audit refuses those there. The Insert menu's row
 and the switch's row in `gpu/vk/switches.def` are still where they were.
 
 ### A hook site
@@ -1873,9 +1876,10 @@ function = "0x80b1e140"      # the function it is in (checked by the lift)
 
 The signature must match exactly once in the module, at the address given, or the lift stops and says why. Choose words
 that pin the place down (`python -I nx2/hooks.py <exefs>` resolves every site without lifting), and mask what an update
-could move (branch offsets, immediates). A site is free while no handler is attached (a byte load and a predicted branch),
-and keeps its function on the fast path: the function's registers stay C locals, written back and read again only when
-the site is set. Prove a new site changes only its own function: `scripts/lift_parity.py lift` before and after, then
+could move (branch offsets, immediates). A site is free while no handler is attached (a load of its own byte,
+`hos_site_<name>`, and a predicted branch), and keeps its function on the fast path: the function's registers stay C
+locals, written back and read again only when the site is set. The C names the site, not a number, so a new site changes
+no other site's function. Prove a new site changes only its own function: `scripts/lift_parity.py lift` before and after, then
 `compare`.
 
 ### The audit
@@ -1885,11 +1889,18 @@ sites without the game, by the functions the site files declare. It stops on:
 
 - a manifest that is not valid, a site no file names, a handler the folder's C does not define, or one two features define;
 - two features on one site with no order between them: one of the two says `after = ["<the other>"]`;
-- two features with sites in one function, neither acknowledging the other: one of the two lists the other in `shares`
-  (an order on a site counts as well). Read the other feature first: the acknowledgement is what a reviewer looks for.
+- two features with sites in one function, neither acknowledging the other there: a hook of one of the two, on a site in
+  that function, lists the other in its `shares` (or its `after`). An acknowledgement holds for that function only, so a
+  pair that meets in a second function is found again. Read the other feature first: the acknowledgement is what a
+  reviewer looks for;
+- two sites at one place (one site, which features share), the lift's own markers in a feature's C, and two files with one
+  object name.
 
 It warns of a hooked function that `nx2/oot_patches.py`'s text patches still name. And it prints the **hook map**: for each
 game build, each hooked function, its sites and the features on each, in the order they run.
+
+What it cannot see: two features, or a feature and other host code, a text patch or an entry hook, writing the same guest
+memory or host state through different functions. That stays the review's.
 
 ### Adding a feature
 

@@ -9,7 +9,7 @@
    HOS_TEXT_SIZE=<0..4> stands over the menu (0 Original, 1 110%, 2 125%, 3 150%, 4 175%), as HOS_TEXT_SPEED does for Text
    speed (host/features/text-speed). */
 #include "hook_sites.h"
-#include "../gpu/vk/vk_api.h"
+#include "../../../gpu/vk/vk_api.h"   /* (from this folder: what a pack reads as the game's, scripts/dev_packs.py) */
 #include <stdlib.h>
 #include <string.h>
 
@@ -41,9 +41,9 @@ static uint32_t text_size_value(TextSizeField *f, uint32_t now, float s) {
 }
 
 static void text_pane(Ctx *c, uint64_t anim) {
-    static const char *env;
-    static int looked;
-    if (!looked) looked = 1, env = getenv("HOS_TEXT_SIZE");
+    static const char *volatile env;
+    static volatile int looked;
+    if (!looked) env = getenv("HOS_TEXT_SIZE"), looked = 1;   /* (game threads: env before looked) */
     const float s = text_size_scale(env && *env ? atoi(env) : rx_option(HOS_OPT_TEXT_SIZE, 0));
     const uint64_t wrapper = anim ? recomp_load64(c, anim + TEXT_ANIM_WRAPPER) : 0;
     if (!wrapper || !recomp_load64(c, wrapper + TEXT_WRAPPER_PANE)) return;   /* (a pane not set up yet) */

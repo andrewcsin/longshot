@@ -45,6 +45,7 @@ import long_paths  # noqa: E402
 long_paths.install()   # (paths past 260 characters on Windows, before anything reads a file: #1115)
 import kit
 import lifted_c
+import features   # (longshot) the engine's features, host/features/ (nx2/features.py)
 import rtgen
 import logo_rgba
 import object_store
@@ -1301,15 +1302,6 @@ def source_flags(src, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl=None):
     return fl
 
 
-def host_object(src):
-    """a host source's object's name: host_<file>.o; a feature's (host/features/<name>/), host_<name>__<file>.o (two
-    features may each have a file of one name)"""
-    folder = os.path.dirname(os.path.abspath(src))
-    if os.path.dirname(folder) == os.path.abspath(os.path.join(HOST, "features")):
-        return "host_%s__%s.o" % (os.path.basename(folder).replace("-", "_"), os.path.basename(src)[:-2])
-    return "host_" + os.path.basename(src)[:-2] + ".o"
-
-
 def write_info(out):
     meta = json.load(open(os.path.join(kit.WORK, "image", "image.json")))
     mods = {m["name"]: m for m in meta["modules"]}
@@ -1798,7 +1790,6 @@ def main():
             host_srcs += [os.path.join(POSIX, f) for f in ("win32_posix.c", "display_sdl.c", "linux_stubs.c", "prof.c")]
         # (longshot) the engine's features, a folder each (host/features/, nx2/features.py): their C, and features.c, the table
         # host/hook_sites.c attaches their handlers from. Their audit stops the build: what they hook must not conflict
-        import features
         try:
             feats, feat_table, feat_warnings, _ = features.checked()
         except features.FeatureError as e:
@@ -1905,7 +1896,7 @@ def main():
         print("AV1 movies: dav1d (%s)" % dav1d, flush=True)
     zstd_api = b"".join(open(os.path.join(ZSTD, f), "rb").read() for f in sorted(os.listdir(ZSTD)) if f.endswith(".h"))   # (ZSTD_HOST's)
     for s in host_srcs:
-        obj = os.path.join(obj_dir, host_object(s))
+        obj = os.path.join(obj_dir, features.object_name(s))   # (a feature's by its folder too: nx2/features.py)
         extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"")
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)
         jobs.append((cc, s, obj,

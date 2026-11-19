@@ -24,8 +24,8 @@ A site's file (its name, the file's: what features attach to; letters, digits an
     function = "0x80b1e140"            # the function it is in, checked by the lift (check_written): what nx2/features.py
                                        # audits the features by, without the game
 
-A build's sites are numbered in name order (hos_sites[n]). What a site compiles to: a byte of the host's and a call of
-hos_site_call(c, n) when it is set, so a site no handler wants costs a load and a predicted branch, and its function keeps its
+What a site compiles to: a byte of its own, hos_site_<name>, and a call of hos_site_call(c, hos_site_id_<name>) when it
+is set (a build's sites are numbered in name order, in a64_sites.c alone, so a new site changes no other site's function), so a site no handler wants costs a load and a predicted branch, and its function keeps its
 registers in C locals (nx2/guest_locals.py): a site does not move a function off the fast path. An "after" site is C spliced
 after its instruction (Lifter.site_after, nx2/emit.py) that writes the locals back only when its byte is set, and reads them
 again after the call (site_call); an "entry" site is a head line (nx2/emit.py's head hooks) whose call returns nonzero when
@@ -173,6 +173,13 @@ def catalogue(folder=None):
             errors.append("%s: %s" % (where, e))
         except SiteError as e:
             errors.append(str(e))
+    places = {}
+    for name, d in out.items():
+        for build, (address, _) in d.builds.items():
+            other = places.setdefault((build, address, d.when), name)
+            if other != name:
+                errors.append("%s and %s: the same place (%s at %#x in build %s): one site, which features share"
+                              % (other, name, d.when, address, build[:12]))
     if errors:
         raise SiteError("hook sites that are not valid (nx2/sites/, nx2/hooks.py):\n  " + "\n  ".join(errors))
     return out
@@ -266,19 +273,25 @@ RELOAD = "\x01L0\x01"   # (a64_lift.SYNC_RELOAD of the first instruction: locali
 TAIL_HERE, RELOAD_HERE = "\x01T*\x01", "\x01L*\x01"   # (the marks of the instruction an after site follows: after_text)
 
 
+def declared(s):
+    """the names a site's C reads, declared: its byte and its number (a64_sites.c), and the host's call, whose context
+    parameter is A64_NOESC as every call lifted code makes (a64-kit's a64.h): without it the call "captures" the context in
+    the whole function, the dormant path too, and the compiler reloads the context's registers after every guest store"""
+    return ("extern volatile unsigned char hos_site_%s; extern const unsigned hos_site_id_%s; "
+            "extern int hos_site_call(Ctx *A64_NOESC c, unsigned id);" % (s.name, s.name))
+
+
 def site_call(s):
-    """the C of an "after" site. hos_site_call's context is A64_NOESC, as every call lifted code makes (a64-kit's a64.h):
-    without it the call "captures" the context in the whole function, the dormant path too, and the compiler reloads the
-    context's registers after every guest store. Inside the branch a set byte takes, the instruction's own marks (after_text puts its index
+    """the C of an "after" site. Inside the branch a set byte takes, the instruction's own marks (after_text puts its index
     in): SYNC_TAIL writes back the locals that may differ from the context there, and the flags, so the handler reads the
     guest's state; SYNC_RELOAD reads them all again, so what it changed is what the function goes on with. The function keeps
-    its locals, and a dormant site writes back nothing: a load of its byte and a branch"""
-    return ("{ extern volatile unsigned char hos_sites[]; extern int hos_site_call(Ctx *A64_NOESC c, unsigned id); "
-            "if (__builtin_expect(hos_sites[%d], 0)) { %s(void)hos_site_call(c, %du); %s} }   /* (nx2/hooks.py: site %s) */"
-            % (s.index, TAIL_HERE, s.index, RELOAD_HERE, s.name))
+    its locals, and a dormant site writes back nothing: a load of its byte and a branch. The C names the site, not its
+    number, so another site added changes nothing here"""
+    return ("{ %s if (__builtin_expect(hos_site_%s, 0)) { %s(void)hos_site_call(c, hos_site_id_%s); %s} }   "
+            "/* (nx2/hooks.py: site %s) */" % (declared(s), s.name, TAIL_HERE, s.name, RELOAD_HERE, s.name))
 
 
-SITE_ID = re.compile(r"hos_site_call\(c, (\d+)u\)")
+SITE_ID = re.compile(r"hos_site_call\(c, hos_site_id_(\w+)\)")
 
 
 def count(lifter, c_text):
@@ -303,7 +316,7 @@ def check_written(lifter):
     of their functions have locals (each of the others is in Lifter.no_local for a reason of its own: not seen to run, a
     patch in it ...; a site does not put it there)"""
     sites = getattr(lifter, "hook_sites", None) or []
-    lost = [s.name for s in sites if not lifter.stats.get("hook_site %d" % s.index)]
+    lost = [s.name for s in sites if not lifter.stats.get("hook_site %s" % s.name)]
     if lost:
         raise SystemExit("hooks: sites written into no function: %s" % ", ".join(lost))
     if sites:
@@ -315,24 +328,29 @@ def check_written(lifter):
                 return pc
             i = bisect.bisect_right(entries, pc) - 1
             return entries[i] if i >= 0 and pc in lifter.funcs[entries[i]][0] else None
-        wrong = ["%s: declares the function %#x, is in %s" % (s.name, s.function,
-                                                              "%#x" % owner(s.pc) if owner(s.pc) is not None else "none")
-                 for s in sites if s.function is not None and owner(s.pc) != s.function]
+        # (the declared function's own code must hold the site: the lifter's nearest entry below it may be a return
+        # address it starts a piece at, a setjmp's, and not the function's start)
+        wrong = ["%s: declares the function %#x, which %s" % (
+                     s.name, s.function, "the lift does not start a function at" if s.function not in lifter.funcs else
+                     "does not hold the site (the lift's nearest function start below it: %s)"
+                     % ("%#x" % owner(s.pc) if owner(s.pc) is not None else "none"))
+                 for s in sites if s.function is not None
+                 and not (s.function in lifter.funcs and s.pc in lifter.funcs[s.function][0])]
         if wrong:   # (nx2/features.py audits by the declared functions, without the game: they must be the lift's)
             raise SystemExit("hooks: sites in another function than their file says (nx2/sites/):\n  " + "\n  ".join(wrong))
-        kept = [s for s in sites if owner(s.pc) in lifter.no_local]
+        kept = [s for s in sites if (s.function if s.function is not None else owner(s.pc)) in lifter.no_local]
         print("hooks: %d sites written, %d in functions with locals%s" % (
             len(sites), len(sites) - len(kept),
-            "; in the context: " + ", ".join("%s (f_%08x)" % (s.name, owner(s.pc)) for s in kept) if kept else ""))
+            "; in the context: " + ", ".join("%s (f_%08x)" % (s.name, s.function if s.function is not None else owner(s.pc))
+                                             for s in kept) if kept else ""))
 
 
 def site_head(s):
     """the head line of an "entry" site. It goes in before the function's locals are declared (nx2/emit.py), and they are
     declared, loaded from the context, above it: after a call that lets the function go on, the RELOAD mark reads them
     again, so what the handler changed in the context is what the function sees"""
-    return ("    { extern volatile unsigned char hos_sites[]; extern int hos_site_call(Ctx *A64_NOESC c, unsigned id); "
-            "if (__builtin_expect(hos_sites[%d], 0)) { if (hos_site_call(c, %du)) return; %s} }   /* (nx2/hooks.py: site %s) */"
-            % (s.index, s.index, RELOAD, s.name))
+    return ("    { %s if (__builtin_expect(hos_site_%s, 0)) { if (hos_site_call(c, hos_site_id_%s)) return; %s} }   "
+            "/* (nx2/hooks.py: site %s) */" % (declared(s), s.name, s.name, RELOAD, s.name))
 
 
 def entry_head(lifter, e):
@@ -359,18 +377,23 @@ SITES_MAX = 512   # (host/hook_sites.c's table: a lift with more is refused, not
 
 
 def write(gen, sites):
-    """a64_sites.c: the sites' count, names (which host/hook_sites.c attaches handlers by) and kinds, and the byte of each
-    that the lifted code reads (hos_sites). Written by every lift, with no sites too"""
+    """a64_sites.c: the sites' count, names (which host/hook_sites.c attaches handlers by) and kinds; for each the byte the
+    lifted code reads (hos_site_<name>, set while it has a handler) and its number (hos_site_id_<name>), and the bytes in
+    order for the host. Written by every lift, with no sites too"""
     if len(sites) > SITES_MAX:
         raise SystemExit("hooks: %d sites, more than host/hook_sites.c holds (SITES_MAX %d)" % (len(sites), SITES_MAX))
     names = "".join('    "%s",\n' % s.name for s in sites)
     kinds = "".join("%d, " % (s.when == "entry") for s in sites)
+    own = "".join("volatile unsigned char hos_site_%s;\nconst unsigned hos_site_id_%s = %du;\n" % (s.name, s.name, s.index)
+                  for s in sites)
+    bytes_ = "".join("&hos_site_%s, " % s.name for s in sites)
     text = ("/* Generated by nx2/hooks.py: this lift's hook sites (nx2/sites/), in their order. Do not edit. */\n"
             "const unsigned a64_site_count = %du;\n"
             "const char *const a64_site_names[] = {\n%s    0\n};\n"
             "const unsigned char a64_site_entry[] = {%s0};   /* (1: an entry site, whose handler may end its function) */\n"
-            "volatile unsigned char hos_sites[%d];   /* (set while a site has a handler: host/hook_sites.c) */\n"
-            % (len(sites), names, kinds, len(sites) + 1))
+            "%s"
+            "volatile unsigned char *const a64_site_bytes[] = {%s0};   /* (host/hook_sites.c sets them) */\n"
+            % (len(sites), names, kinds, own, bytes_))
     path = os.path.join(gen, SITES_C)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)

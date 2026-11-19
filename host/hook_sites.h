@@ -3,8 +3,8 @@
    a folder each); mods will, later, through the same table.
 
    A handler gets the guest's context at the site and returns 0, or, at an "entry" site, nonzero when it has done the
-   function's work (the function returns at once). An "after" site runs all its handlers, in the order they attached, and
-   does not look at what they return; an entry site runs them until one returns nonzero.
+   function's work (the function returns at once). An "after" site runs all its handlers, in order, and does not look at
+   what they return; an entry site runs them until one returns nonzero.
 
    What a handler may rely on: the guest's general registers (c->x[], the stack pointer), its vector registers and FPCR as
    the game has them there. Not the flags (c->n, z, c, v): the lift drops flag stores no later instruction reads. It must
@@ -14,7 +14,7 @@
    A feature's handlers are attached from hos_feature_hooks, which the build writes from the features' manifests
    (nx2/features.py: features/<name>/feature.toml), in the order they declare, when the program starts and before any game
    code runs. hos_site_attach is for that time only: a handler attached while game threads run could be seen half
-   written. A site the game build lacks is not attached, and its feature does nothing there. */
+   written. A site the game build lacks is not attached, and its feature does nothing there (said once at start). */
 #pragma once
 #include "hos.h"
 

@@ -118,13 +118,34 @@ def check_parse():
         refused(e, expect)
     refused(entry(), "the name '1st'", name="1st")
     # (the folder: a file a site; every bad one named at once; names that differ by case only refused)
-    good = 'when = "after"\nsignature = ["d503201f"]\n[builds.%s]\naddress = "0x80000004"\nfunction = "0x80000000"\n' % B
-    got = in_folder({"b.toml": good, "a.toml": good, "notes.txt": "x"}, hooks.catalogue)
+    at = lambda a: ('when = "after"\nsignature = ["d503201f"]\n[builds.%s]\naddress = "%#x"\nfunction = "0x80000000"\n'
+                    % (B, a))   # noqa: E731
+    good, other = at(0x80000004), at(0x80000008)
+    got = in_folder({"b.toml": other, "a.toml": good, "notes.txt": "x"}, hooks.catalogue)
     if list(got) != ["a", "b"]:
         fail("the folder's sites read wrong, or not in name order: %r" % list(got))
-    if [(s.name, s.index) for s in in_folder({"b.toml": good, "a.toml": good}, lambda d: hooks.load(B, d))] != [("a", 0),
-                                                                                                             ("b", 1)]:
-        fail("a build's sites are not numbered in name order")
+    elsewhere = good.replace(B, "f" * 40)   # (a site of another build only: not numbered in this one's)
+    if [(s.name, s.index) for s in in_folder({"c.toml": other, "a.toml": good, "b.toml": elsewhere},
+                                             lambda d: hooks.load(B, d))] != [("a", 0), ("c", 1)]:
+        fail("a build's sites are not numbered in name order, among its own")
+    try:
+        in_folder({"a.toml": good, "b.toml": good}, hooks.catalogue)
+    except hooks.SiteError as e:
+        if "a and b: the same place" not in str(e):
+            fail("two sites at one place were refused for another reason: %s" % e)
+    else:
+        fail("two sites at one place were taken (their features' order would be an accident)")
+    if not in_folder({"a.toml": good, "b.toml": good.replace("after", "entry").replace("0x80000004", "0x80000000")
+                      .replace('function = "0x80000000"', 'function = "0x80000000"')}, hooks.catalogue):
+        fail("an entry site and an after site at other places refused")
+    try:
+        hooks.write(tempfile.gettempdir(), [hooks.Site(i, "s%d" % i, "after", [], 0, "main", None, None, "")
+                                            for i in range(hooks.SITES_MAX + 1)])
+    except SystemExit as e:
+        if "more than host/hook_sites.c holds" not in str(e):
+            fail("too many sites stopped the lift for another reason: %s" % e)
+    else:
+        fail("more sites than host/hook_sites.c holds were written: the rest would be dropped without a word")
     if in_folder({"a.toml": good}, lambda d: hooks.load("f" * 40, d)) != []:
         fail("a build no site names got sites")
     try:
@@ -199,14 +220,6 @@ def check_resolve():
             fail("never_falls(%#010x) is %s: an after site there %s" % (w, not never, "never runs" if never else "does run"))
     if resolve_one(["79400000/ffc00000", "34000009/ff00001f"]) != BASE + 4:   # (no exact word: every aligned place tried)
         fail("a signature of masked words alone did not resolve")
-    try:
-        hooks.write(tempfile.gettempdir(), [hooks.Site(i, "s%d" % i, "after", [], 0, "main", None, None, "")
-                                            for i in range(hooks.SITES_MAX + 1)])
-    except SystemExit as e:
-        if "more than host/hook_sites.c holds" not in str(e):
-            fail("too many sites stopped the lift for another reason: %s" % e)
-    else:
-        fail("more sites than host/hook_sites.c holds were written: the rest would be dropped without a word")
     # (a match two bytes off a word boundary is not a match: the words shifted by 2 bytes, at an aligned base)
     if hooks.matches(code_bytes(CODE, b"\0\0"), BASE, [(0x79400269, 0xffffffff)]):
         fail("an unaligned match was taken")
@@ -275,10 +288,10 @@ def check_install():
     if L.after[BASE + 8] != "/* spliced before */":
         fail("an after site went into Lifter.after, which makes its function keep the context: %r" % L.after[BASE + 8])
     after = L.site_after.get(BASE + 8, "")
-    if ("hos_sites[0]" not in after or "hos_site_call(c, 0u)" not in after or hooks.TAIL_HERE not in after
+    if ("hos_site_speed" not in after or "hos_site_call(c, hos_site_id_speed)" not in after or hooks.TAIL_HERE not in after
             or hooks.RELOAD_HERE not in after):
         fail("the after site's C is not in Lifter.site_after with its marks: %r" % after)
-    if set(L.site_entries) != {BASE} or "hos_sites[1]" not in L.site_entries[BASE]:
+    if set(L.site_entries) != {BASE} or "hos_site_start" not in L.site_entries[BASE]:
         fail("the entry site's line is not in Lifter.site_entries: %r" % L.site_entries)
     try:
         with_table(TABLE, lambda: hooks.install(fake_lifter(), FakeImage(CODE, set()), B))
@@ -353,6 +366,8 @@ def emit_function(local, sites, patch=False, gather=False):
         L.site_after[E + 8] = hooks.site_call(hooks.Site(0, "speed", "after", [], 0, "main", None, "serial", ""))
     if patch:
         L.after[E + 8] = "/* a patch's C */"
+    if "first" in sites:   # (after the first op: x0 changed since the entry, x9 not yet)
+        L.site_after[E] = hooks.site_call(hooks.Site(3, "first", "after", [], 0, "main", None, None, ""))
     if "op" in sites:   # (after the ldrh, an op: one the run gatherer would take)
         L.site_after[E + 4] = hooks.site_call(hooks.Site(2, "load", "after", [], 0, "main", None, None, ""))
     guest_locals.keep_spliced(L)   # (as nx2/lift.py: a function with C spliced in keeps the context)
@@ -368,7 +383,7 @@ def emit_function(local, sites, patch=False, gather=False):
 def check_emitted():
     for local in (True, False):
         lines = [ln.strip() for ln in emit_function(local, ("entry",))[0].split("\n")]
-        entry = next((i for i, ln in enumerate(lines) if "hos_sites[1]" in ln), None)
+        entry = next((i for i, ln in enumerate(lines) if "hos_site_start" in ln), None)
         if entry is None or any("\x01" in ln for ln in lines):
             fail("local=%s: the entry site's C is missing, or a context mark was left:\n%s" % (local, "\n".join(lines)))
         if local:
@@ -383,23 +398,23 @@ def check_emitted():
     for local in (True, False):
         text, L = emit_function(local, ("entry", "after"))
         lines = [ln.strip() for ln in text.split("\n")]
-        after = next((i for i, ln in enumerate(lines) if "hos_sites[0]" in ln), None)
+        after = next((i for i, ln in enumerate(lines) if "hos_site_speed" in ln), None)
         cbz = next(i for i, ln in enumerate(lines) if "goto L_%08x" % (E + 16) in ln and ln.startswith("if"))
         if after != cbz + 1:
             fail("local=%s: the after site's C does not follow its instruction, the cbz's fall-through:\n%s"
                  % (local, "\n".join(lines)))
         if any("\x01" in ln for ln in lines):
             fail("local=%s: a context mark was left in the written C:\n%s" % (local, "\n".join(lines)))
-        if L.stats.get("hook_site 0") != 1 or L.stats.get("hook_site 1") != 1:
+        if L.stats.get("hook_site speed") != 1 or L.stats.get("hook_site start") != 1:
             fail("local=%s: the sites written were not counted once each: %r" % (local, dict(L.stats)))
-        head = next(ln for ln in lines if "hos_sites[1]" in ln)
+        head = next(ln for ln in lines if "hos_site_start" in ln)
         if "hos_site_call(Ctx *A64_NOESC c, unsigned id)" not in lines[after] or "Ctx *A64_NOESC c" not in head:
             fail("local=%s: a site declares hos_site_call without A64_NOESC: the call captures the context in the whole "
                  "function, its dormant path too (a64-kit's a64.h)" % local)
-        dormant, _, taken = lines[after].partition("__builtin_expect(hos_sites[0], 0))")
+        dormant, _, taken = lines[after].partition("__builtin_expect(hos_site_speed, 0))")
         if not taken or "c->" in dormant or "x0_" in dormant:
             fail("local=%s: a dormant after site touches registers, not only its byte: %s" % (local, lines[after]))
-        before, _, behind = taken.partition("hos_site_call(c, 0u)")
+        before, _, behind = taken.partition("hos_site_call(c, hos_site_id_speed)")
         if not local:
             if "x0_" in lines[after]:
                 fail("without locals the after site reads locals: %s" % lines[after])
@@ -416,16 +431,22 @@ def check_emitted():
     text, L = emit_function(True, ("after",), patch=True)
     lines = [ln.strip() for ln in text.split("\n")]
     at = next((i for i, ln in enumerate(lines) if ln == "/* a patch's C */"), None)
-    if at is None or "hos_sites[0]" not in lines[at + 1] or E not in L.no_local:
+    if at is None or "hos_site_speed" not in lines[at + 1] or E not in L.no_local:
         fail("a patch and an after site on one instruction: not the patch's C, then the site's, in a function kept in the "
              "context:\n%s" % "\n".join(lines))
     text, L = emit_function(True, ("op",), gather=True)
     lines = [ln.strip() for ln in text.split("\n")]
-    at = next((i for i, ln in enumerate(lines) if "hos_sites[2]" in ln), None)
+    at = next((i for i, ln in enumerate(lines) if "hos_site_load" in ln), None)
     if (at is None or "/* run */" in lines[at] or not lines[at - 1].startswith("x9_=recomp_load16")
             or "c->x[9] = x9_;" not in lines[at]):
         fail("an after site on an op is not written right after it, outside the run gatherer's runs, with its write-back:"
              "\n%s" % "\n".join(lines))
+    # (the marks are the site's own instruction's: after the first op only x0 changed, so x9 is not written back)
+    text, _ = emit_function(True, ("first",))
+    line = next(ln for ln in text.split("\n") if "hos_site_first" in ln)
+    stores = line.partition("hos_site_call(c, ")[0]
+    if "c->x[0] = x0_;" not in stores or "c->x[9] = x9_;" in stores:
+        fail("an after site's marks are not its own instruction's (x0 written back, x9 not): %s" % line)
     for local in (True, False):
         if "hos_site" in emit_function(local, ())[0]:
             fail("a function with no sites has site code")
@@ -444,7 +465,7 @@ def check_written():
     s1 = hooks.Site(1, "start", "entry", [], 0, "main", None, None, "")
     s1.pc = E
     L.hook_sites = [s0, s1]
-    L.stats["hook_site 1"] = 1
+    L.stats["hook_site start"] = 1
     try:
         hooks.check_written(L)
     except SystemExit as e:
@@ -452,16 +473,21 @@ def check_written():
             fail("check_written named the wrong sites: %s" % e)
     else:
         fail("a site written into no function did not stop the lift")
-    L.stats["hook_site 0"] = 2   # (code two functions share: written twice)
+    L.stats["hook_site speed"] = 2   # (code two functions share: written twice)
     s0.function = E + 8   # (its file says another function than the one it is in)
     try:
         hooks.check_written(L)
     except SystemExit as e:
-        if "speed: declares the function %#x, is in %#x" % (E + 8, E) not in str(e):
+        if "speed: declares the function %#x, which the lift does not start a function at" % (E + 8) not in str(e):
             fail("check_written stopped on a wrong function for another reason: %s" % e)
     else:
         fail("a site in another function than its file says did not stop the lift")
     s0.function = E
+    L.funcs[E + 4] = ({E + 4: (("op",), 0)}, set())   # (a piece the lift starts inside E, as at a setjmp's return)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        hooks.check_written(L)   # (the site is E's: the nearest start below it is the piece's, not E)
+    del L.funcs[E + 4]
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         hooks.check_written(L)
@@ -485,7 +511,9 @@ typedef struct { uint64_t x[32]; uint8_t n, z, c, v; } Ctx;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 static uint16_t mem[4];
 static inline uint64_t recomp_load16(Ctx *c, uint64_t a) { (void)c; return mem[a / 2]; }
-volatile unsigned char hos_sites[2];
+#define A64_NOESC
+volatile unsigned char hos_site_speed;
+const unsigned hos_site_id_speed = 0;
 static uint64_t seen0, seen9, seen19;
 int hos_site_call(Ctx *c, unsigned id) {   /* the after site, 0: reads what the function computed, changes x0 */
     if (id != 0) return 0;
@@ -500,7 +528,7 @@ int main(void) {
     c.x[19] = 0;
     f_test(&c);
     CHECK(c.x[0] == 2 && seen0 == 0);   /* dormant: x0 += 1, twice; the handler not called (x9 is scratch: not written back) */
-    hos_sites[0] = 1;
+    hos_site_speed = 1;
     c = (Ctx){0};
     f_test(&c);
     CHECK(seen0 == 1 && seen9 == 7 && seen19 == 0);   /* the handler reads what the function wrote */
@@ -520,7 +548,7 @@ def check_run(cc):
     import subprocess
     text, _ = emit_function(True, ("after",))
     name = "f_%08x" % E
-    text = text.replace(name, "f_test").replace("extern int hos_site_call(Ctx *A64_NOESC c, unsigned id); ", "")
+    text = text.replace(name, "f_test").replace("extern int hos_site_call(Ctx *A64_NOESC c, unsigned id);", "")
     with tempfile.TemporaryDirectory(prefix="hook-sites-run-") as d:
         src, exe = os.path.join(d, "run.c"), os.path.join(d, "run.exe")
         with open(src, "w", encoding="utf-8") as f:
@@ -544,14 +572,24 @@ def check_tables():
     others = [f for f in os.listdir(hooks.SITES_DIR) if not f.endswith(".toml")]
     if others:
         fail("nx2/sites/ holds files that are no site: %s" % others)
-    print("ok   nx2/sites/: %d site(s), each valid" % len(sites))
+    # (a64_sites.c in the lift's order, which numbers the sites, whatever the names' order)
+    with tempfile.TemporaryDirectory(prefix="hook-sites-") as d:
+        made = [hooks.Site(0, "zeta", "entry", [], 0, "main", None, None, ""),
+                hooks.Site(1, "alpha", "after", [], 0, "main", None, None, "")]
+        text = open(hooks.write(d, made), encoding="utf-8").read()
+    if (text.index('"zeta"') > text.index('"alpha"') or "hos_site_id_zeta = 0u" not in text
+            or "hos_site_id_alpha = 1u" not in text or "a64_site_entry[] = {1, 0, 0}" not in text
+            or "a64_site_bytes[] = {&hos_site_zeta, &hos_site_alpha, 0}" not in text):
+        fail("a64_sites.c does not keep the lift's order of the sites (names, numbers, kinds, bytes):\n%s" % text)
+    print("ok   nx2/sites/: %d site(s), each valid; a64_sites.c in the lift's order" % len(sites))
 
 
 HOST_FIXTURE = r'''#include <stdio.h>
 #include <stdlib.h>
 #include "hook_sites.h"
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
-extern volatile unsigned char hos_sites[];   /* (a64_sites.c, written by nx2/hooks.py write for three made-up sites) */
+extern volatile unsigned char *const a64_site_bytes[];   /* (a64_sites.c: nx2/hooks.py write, three made-up sites) */
+extern volatile unsigned char hos_site_beta;
 static int order[16], n;
 static int first(Ctx *c, void *user) { (void)c; order[n++] = 1; return (int)(intptr_t)user; }
 static int second(Ctx *c, void *user) { (void)c; (void)user; order[n++] = 2; return 0; }
@@ -563,11 +601,12 @@ const hos_feature_hook hos_feature_hooks[] = {   /* (the build's features.c: nx2
 };
 int main(void) {
     Ctx c;
-    CHECK(hos_sites[1] == 1 && hos_sites[0] == 0 && hos_sites[2] == 0);   /* the features' attached before main, only theirs */
+    CHECK(*a64_site_bytes[1] == 1 && *a64_site_bytes[0] == 0 && *a64_site_bytes[2] == 0);   /* the features', before main */
+    CHECK(a64_site_bytes[1] == &hos_site_beta);   /* the byte the lifted code reads */
     CHECK(hos_site_find("gamma") == 2 && hos_site_find("delta") == -1);
     CHECK(hos_site_attach("delta", first, 0) == -1);   /* a site this lift lacks: nothing attached */
     CHECK(hos_site_call(&c, 0) == 0 && n == 0);   /* a site with no handler: nothing runs */
-    CHECK(hos_site_attach("alpha", first, (void *)1) == 0 && hos_site_attach("alpha", second, 0) == 0 && hos_sites[0] == 1);
+    CHECK(hos_site_attach("alpha", first, (void *)1) == 0 && hos_site_attach("alpha", second, 0) == 0 && *a64_site_bytes[0] == 1);
     CHECK(hos_site_call(&c, 0) == 0 && n == 2 && order[0] == 1 && order[1] == 2);   /* an after site: all, in order */
     n = 0;
     CHECK(hos_site_attach("gamma", first, (void *)1) == 2 && hos_site_attach("gamma", second, 0) == 2);

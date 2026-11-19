@@ -4,7 +4,7 @@ A feature module, host/features/text-speed/ (nx2/features.py): its handler, text
 (nx2/sites/textStep.toml), the letters' block of f_80b1e140, a LetterAnimControl's step, past its letter-count check. It
 multiplies the step's time argument (s0) by the menu's choice (option 5, HOS_TEXT_SPEED over it); at Normal the register is
 left as it is. Here: the site is where the patch was, the feature hooks it, the menu's row reaches the host, and the handler,
-compiled with stubs, scales only when asked (and HOS_TEXT_SPEED stands over the menu).
+compiled with stubs, scales only when asked (and HOS_TEXT_SPEED stands over the menu; set empty, it does not).
 
 python -I -B tests/test_text_speed.py [--cc gcc]
 """
@@ -101,7 +101,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="text-speed-") as tmp:
         c = Path(tmp) / "fixture.c"
         c.write_text(fixture, encoding="utf-8")
-        for name, defs in (("menu", ["-DENV=NULL"]), ("env", ['-DENV="0"', "-DENV_ZERO"])):
+        for name, defs in (("menu", ["-DENV=NULL"]), ("empty", ['-DENV=""']), ("env", ['-DENV="0"', "-DENV_ZERO"])):
             exe = Path(tmp) / ("fixture-" + name)
             subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function"] + defs +
                            [str(c), "-o", str(exe)], check=True)

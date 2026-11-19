@@ -181,6 +181,25 @@ class LiftKey(unittest.TestCase):
         text = (ROOT / "nx2/make_game.py").read_text(encoding="utf-8")
         self.assertIn("env.update(exefs_patches.lift_env(patch_files, os.path.join(work, \"exefs_patches.json\")))", text)
         self.assertNotIn("env[exefs_patches.ENV + \"_SHA1\"] = hashlib.sha1(", text)
+        self.assertIn("env[exefs_modules.ENV + \"_SHA1\"] = exefs_modules.modules_key(module_files)", text)
+        self.assertNotIn("env[exefs_modules.ENV + \"_SHA1\"] = hashlib.sha1(", text)
+
+    def test_modules_key(self):
+        """the code modules' key: their bytes and order and the name the lift gives each, not the mods' names or notes"""
+        import exefs_modules
+
+        def m(mod, sha1, copy, kind="module", name="subsdk7", note=""):
+            return {"mod": mod, "file": name, "hash": "%08x" % len(mod), "kind": kind, "note": note, "on": True, "sha1": sha1,
+                    "copy": copy}
+        key = exefs_modules.modules_key
+        base = [m("A", "aa", "1.subsdk7"), m("B", "bb", "2.subsdk8"), m("C", "", "", kind="unaccepted")]
+        same = [m("Renamed", "aa", "1.subsdk7", name="SubSdk7", note="x"), m("B v2", "bb", "2.subsdk8"),
+                m("C", "", "", kind="unsupported", note="other")]
+        self.assertEqual(key(base), key(same))
+        self.assertEqual(key(base), key(base[:2]))
+        self.assertNotEqual(key(base), key([m("A", "ab", "1.subsdk7"), base[1]]))          # (other bytes)
+        self.assertNotEqual(key(base), key([m("B", "bb", "1.subsdk8"), m("A", "aa", "2.subsdk7")]))   # (another order)
+        self.assertNotEqual(key(base), key([]))
 
 
 if __name__ == "__main__":

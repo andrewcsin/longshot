@@ -403,21 +403,14 @@ Row rows[] = {
      "version, where you are, your graphics card and driver, CPU, RAM and system, the options and switches you changed), the logs "
      "of this run and the last one, and a picture of the game. Your user name and home folder are taken out of them. No saves "
      "or game files go in, and nothing is sent."},
-    // (Restart and Quit stay the table's last two: kRestartRow and kQuitRow count back from its end; Bug report is before them)
-    {TAB_GAMEPLAY, "Restart", nullptr, 0, 0, 0, nullptr,
-     "Starts the game again. Save your progress first. Press Enter or A twice to restart. Esc or B "
-     "cancels."},
-    {TAB_GAMEPLAY, "Quit", nullptr, 0, 0, 0, nullptr,
-     "Save your progress first. Press Enter or A twice to quit. Esc or B cancels."},
+    // (Bug report stays the table's last: kBugReportRow. Restart and Quit after it: gpu/vk/menu/session.cpp)
 };
 } // namespace core
 constexpr int kCoreRows = sizeof core::rows / sizeof core::rows[0];
-constexpr int kQuitRow = kCoreRows - 1;
-constexpr int kRestartRow = kQuitRow - 1;
-constexpr int kBugReportRow = kRestartRow - 1;
+constexpr int kBugReportRow = kCoreRows - 1;   // (the table's last row)
 
 // ---- (#1633) the rows as drawn: this file's and the modules', through the model (menu_model.h) ----
-// rows[i] is core::rows[i] for i < kCoreRows (the same index, so kQuitRow and the rest stay what they were), then the rows
+// rows[i] is core::rows[i] for i < kCoreRows (the same index, so kBugReportRow and the rest stay what they were), then the rows
 // modules describe. Each tab's order is the model's (row_order); nothing else changes for this file's rows. Built the first
 // time anything asks, never while the DLL starts: a module in another file registers then, in an order nothing promises.
 // tests/test_menu_rows_model.py checks it.
@@ -2819,7 +2812,7 @@ void draw_options(ui::Ctx& c) {
     if (help_tall_w != hx1 - hx0 || help_said != share_said)
         help_tall_w = hx1 - hx0, help_said = share_said, help_tall = measure_help(c, hx1 - hx0 - 48 * s);
     // (a row that opens a page (Motion, Controls, Open debug tools): A or Enter opens it; Restart and Quit: A or Enter twice)
-    const bool confirms = &selr == &rows[kRestartRow] || &selr == &rows[kQuitRow];
+    const bool confirms = selr.setting && selr.setting->confirm;   // (Restart, Quit: press again to confirm)
     ui::Prompt prompt_list[7] = {{ui::kUpDown, "Choose"}};
     int prompts_n = 1;
     const char* compact_key_name = opts.compact_menu_key == 1 ? "RCtrl" : "RShift";
@@ -2960,7 +2953,7 @@ void draw_tune_bar(ui::Ctx& c) {
         {ui::kCompact, "Full menu", compact_key_name},
         {ui::kBack, "Close"}
     };
-    const bool confirms = &r == &rows[kRestartRow] || &r == &rows[kQuitRow];
+    const bool confirms = r.setting && r.setting->confirm;
     if (r.cheat >= 0 && cheat_confirm(r.cheat)) {
         tune_prompts[1] = {ui::kConfirm, cheat_confirm(r.cheat)};
     } else if (!r.value && r.cheat < 0) {
@@ -4025,6 +4018,15 @@ void menu_row_top(const int* value, int hi) {
         if (r.value == value) r.hi = hi;
 }
 void menu_redraw() { menu_refresh = true; }
+/// (as the restart question's Restart now: the window closes, then the game starts again, host/hos_relaunch.c)
+void menu_restart_game() {
+    logf("menu: restart");
+    open_now = false;
+    if (const HWND window = app_window()) PostMessageA(window, WM_APP + 9, 0, 0);
+}
+void menu_quit_game() {
+    if (const HWND window = app_window()) PostMessageA(window, WM_CLOSE, 0, 0);
+}
 bool menu_on_tab(const char* tab) { return open_now.load() && page == 0 && !strcmp(kTabIds[cur_tab], tab); }
 const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
@@ -5367,7 +5369,7 @@ void menu_tick() {
                 }
             }
             Row& r = rows[tab_row_to_global(cur_tab, selected)];
-            const bool confirm_selected = &r == &rows[kQuitRow] || &r == &rows[kRestartRow];
+            const bool confirm_selected = r.setting && r.setting->confirm;   // (#1633: Restart, Quit: gpu/vk/menu/session.cpp)
             if (pending && (pending != &r || !mine)) pending = nullptr, changed = true;
             if (press[7] && confirm_selected) {
                 if (mine && !press[5]) {
@@ -5377,13 +5379,8 @@ void menu_tick() {
                         save();
                         pipeline_cache_save(true);
                         pending = nullptr;
-                        if (&r == &rows[kRestartRow]) {   // (the restart question's Restart now: the window closes, then the game starts again)
-                            logf("menu: restart");
-                            open_now = false, changed = true;
-                            if (const HWND window = app_window()) PostMessageA(window, WM_APP + 9, 0, 0);
-                        } else if (const HWND window = app_window()) {
-                            PostMessageA(window, WM_CLOSE, 0, 0);
-                        }
+                        if (r.setting->on_activate) r.setting->on_activate();   // (Restart's, Quit's: menu_restart_game, menu_quit_game)
+                        changed = true;
                     }
                 }
             } else if (r.cheat >= 0) cheat_press(r.cheat, press, changed);   // (a debug tool: on the Debug tab itself)

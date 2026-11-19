@@ -188,8 +188,11 @@ def wiring():
     row = menu[at:menu.index("},", at)]
     for word in ("report.txt", "logs", "picture", "user name", "No saves", "nothing is sent"):
         check(word in row, "the row's help does not say " + word)
-    check(menu.index('"Bug report"') < menu.index('{TAB_GAMEPLAY, "Restart"') and
-          "constexpr int kBugReportRow = kRestartRow - 1;" in menu, "the row is not the one before Restart")
+    # (the table's last row; Restart and Quit after it, their module's: gpu/vk/menu/session.cpp, #1633)
+    session = (ROOT / "gpu" / "vk" / "menu" / "session.cpp").read_text(encoding="utf-8")
+    check("constexpr int kBugReportRow = kCoreRows - 1;" in menu and
+          session.count('menu::after("@Bug report")') == 2 and session.index('"restart"') < session.index('"quit"'),
+          "the row is not the one before Restart")
     check("&r == &rows[kBugReportRow]) bug_report_save()" in menu[menu.index("void menu_tick() {"):],
           "A or Enter on the row does not save the report")
     # (Test vibration's Test: its module's verb, #1633: tests/test_vibration_menu.py)

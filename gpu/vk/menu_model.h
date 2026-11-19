@@ -50,7 +50,8 @@ struct Setting {
     std::function<void()> on_activate = {};
     std::function<int(int v)> restart_value = {};  // what a restart compares, when not v (two values that run the same)
     const char* verb = nullptr;                    // what Activate does, for a presenter's prompt ("Save", "Tap"; a text id)
-    const void* tag = nullptr;          // the describer's own (the ImGui menu: its record of a row it still describes itself)   // an Action's
+    const void* tag = nullptr;          // the describer's own (the ImGui menu: its record of a row it still describes itself)
+    bool confirm = false;               // an Action that asks for a second Activate before it acts (Restart, Quit)
 };
 
 /// A presenter: whatever draws a snapshot (the ImGui menu, the game's menu). A custom item asks it for its name.

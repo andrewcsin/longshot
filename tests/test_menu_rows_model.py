@@ -4,7 +4,7 @@ block from kCoreRows to the end of the rows as drawn) compiled over a small tabl
 - With no module, each tab's order is the table's own, row for row (headings included, a tab's rows apart in the table
   included), and rows[i] is the table's row i: the menu draws as before.
 - With a module, its rows go where it asks (after and before a core row, a section and heading of its own), after the
-  table's rows in rows[] (so kQuitRow and the rest keep their index), with their text, hint and key from the setting; a
+  table's rows in rows[] (so kBugReportRow and the rest keep their index), with their text, hint and key from the setting; a
   button with its on_activate and verb, a row that opens a page with row_opens; a kind the menu doesn't draw yet (a line)
   left out and logged.
 
@@ -67,9 +67,7 @@ Row rows[] = {
     {TAB_GRAPHICS, "HDR", &vx[3], 0, 2, 1, tx_level, "High dynamic range.", nullptr, true},
     {TAB_CONTROLS, "Motion", nullptr, 0, 0, 0, nullptr, "Opens the Motion page."},
     {TAB_MOTION, "Gyro aiming", &vx[4], 0, 1, 1, tx_level, "Aims with the controller."},
-    {TAB_GAMEPLAY, "Bug report", nullptr, 0, 0, 0, nullptr, "Saves a report."},
-    {TAB_GAMEPLAY, "Restart", nullptr, 0, 0, 0, nullptr, "Starts again."},
-    {TAB_GAMEPLAY, "Quit", nullptr, 0, 0, 0, nullptr, "Quits."},
+    {TAB_GAMEPLAY, "Bug report", nullptr, 0, 0, 0, nullptr, "Saves a report."},   // (the table's last, as vk_menu.cpp's)
 };
 } // namespace core
 '''
@@ -118,7 +116,7 @@ int main() {
     for (int i = 0; i < kCoreRows; i++)
         CHECK(rows[i].name == core::rows[i].name && rows[i].value == core::rows[i].value && rows[i].text == core::rows[i].text &&
               !rows[i].setting);
-    CHECK(&rows[kQuitRow] - &rows[0] == kCoreRows - 1 && !strcmp(rows[kBugReportRow].name, "Bug report"));
+    CHECK(&rows[kBugReportRow] - &rows[0] == kCoreRows - 1 && !strcmp(rows[kBugReportRow].name, "Bug report"));
     CHECK(order(TAB_MOTION) == "Gyro aiming" && order(TAB_NFC).empty());
     CHECK(menu::diagnostics().empty());
     for (const auto& d : menu::diagnostics()) fprintf(stderr, "  diagnostic: %s\n", d.c_str());
@@ -126,7 +124,7 @@ int main() {
     CHECK(std::size(rows) == (size_t)kCoreRows);
     CHECK(order(TAB_CONTROLS) == "Motion");
     CHECK(order(TAB_GRAPHICS) == "Quality preset|Resolution and upscaling|Upscaler|Screen|HDR");
-    CHECK(order(TAB_GAMEPLAY) == "Text speed|Bug report|Restart|Quit");
+    CHECK(order(TAB_GAMEPLAY) == "Text speed|Bug report");
     for (int t = 0; t <= TAB_PAGE; t++) {   // (each tab: the table's own rows of it, in the table's order)
         std::vector<int> own;
         for (int i = 0; i < kCoreRows; i++) if (core::rows[i].tab == t) own.push_back(i);
@@ -139,7 +137,7 @@ int main() {
     CHECK(std::size(rows) == (size_t)kCoreRows + 6);
     CHECK(order(TAB_GRAPHICS) == "Quality preset|Resolution and upscaling|HDR peak|Upscaler|Screen|HDR|HDR paper white|Test HDR");
     CHECK(order(TAB_CONTROLS) == "Motion|Motion");   // (the table's own Motion row, then the module's)
-    CHECK(order(TAB_GAMEPLAY) == "Text speed|Bug report|Restart|Quit|Extras|Extra");
+    CHECK(order(TAB_GAMEPLAY) == "Text speed|Bug report|Extras|Extra");
     int seen = 0;
     for (const Row& r : rows) seen += r.setting != nullptr;
     CHECK(seen == 5);

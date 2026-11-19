@@ -781,6 +781,10 @@ What stays in a report is that co-op was on, and how many lines went; the crash 
 Bug report's `report.txt` says so): read it before you post it, and take out what you do not want to show; the team asks for it when a
 report is not enough.
 
+The game's start-up line that lists the switches you set (`vk: switches set (n): ...`) is a line of the log that is not a co-op line, so
+a report copies it: it says `HOS_COOP_NAME`, `HOS_COOP_ROOM`, `HOS_COOP_SERVER`, `HOS_COOP_STUN`, `HOS_COOP_STUN_PUBLIC`,
+`HOS_COOP_INVITE` and the other co-op switches that hold a name, a key or an address as `<private>`, never your nickname or a relay.
+
 ## Testing it
 
 `tests/test_coop_session.py` (in `tests/run_all.py`) compiles `host/coop.c` and `host/coop_net.c` with

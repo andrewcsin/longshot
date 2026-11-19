@@ -241,12 +241,12 @@ LogFacts copy_log(const std::string& from, const std::string& to, const Inputs& 
 /// Whether a switch's value goes into the report. CONTRIBUTING.md lists longshot_env.txt among the files never to share, so
 /// only a value that cannot hold anything private is written: a number of at most 12 characters (60, -1, 1.5), a size
 /// (1920x1080), or on/off, true/false, yes/no; and never for a name that may hold a secret, a place or a person (TOKEN, KEY,
-/// ROOM, SECRET, PASS, SERVER, INVITE or USER in it). Every other value is left out, paths and addresses with them
+/// ROOM, SECRET, PASS, SERVER, INVITE, USER, COOP_NAME or COOP_STUN in it: a nickname or a STUN server can be digits only). Every other value is left out, paths and addresses with them
 bool value_shown(const std::string& name, const std::string& value) {
     std::string upper = name, lower = value;
     for (char& ch : upper) ch = (char)std::toupper((unsigned char)ch);
     for (char& ch : lower) ch = (char)std::tolower((unsigned char)ch);
-    for (const char* word : {"TOKEN", "KEY", "ROOM", "SECRET", "PASS", "SERVER", "INVITE", "USER"})
+    for (const char* word : {"TOKEN", "KEY", "ROOM", "SECRET", "PASS", "SERVER", "INVITE", "USER", "COOP_NAME", "COOP_STUN"})
         if (upper.find(word) != std::string::npos) return false;
     for (const char* word : {"", "on", "off", "true", "false", "yes", "no"})
         if (lower == word) return true;

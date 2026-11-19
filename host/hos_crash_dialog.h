@@ -522,10 +522,11 @@ static inline size_t hos_crash_redact_line(char *out, size_t cap, const char *li
 }
 /* Whether a setting's value goes into the report: a number of at most 12 characters (60, -1, 1.5), a size (1920x1080), or
    on/off, true/false, yes/no, or empty; and, for a switch (name not NULL), never for a name that may hold a secret, a place or
-   a person (TOKEN, KEY, ROOM, SECRET, PASS, SERVER or USER in it). The menu's value_shown; every other value is left out */
+   a person (TOKEN, KEY, ROOM, SECRET, PASS, SERVER, INVITE, USER, COOP_NAME or COOP_STUN in it). The menu's value_shown; every other
+   value is left out */
 static inline int hos_crash_value_shown(const char *name, const char *value) {
     if (name) {
-        static const char *const words[] = {"TOKEN", "KEY", "ROOM", "SECRET", "PASS", "SERVER", "USER"};
+        static const char *const words[] = {"TOKEN", "KEY", "ROOM", "SECRET", "PASS", "SERVER", "INVITE", "USER", "COOP_NAME", "COOP_STUN"};
         char upper[128];
         size_t n = 0;
         for (; name[n] && n + 1 < sizeof upper; n++) upper[n] = (name[n] >= 'a' && name[n] <= 'z') ? (char)(name[n] - 32) : name[n];

@@ -85,11 +85,16 @@ inline bool ours(const char* name, size_t len) {
 }
 /// Whether a name could be a row at all: one of the three families
 inline bool listed_family(const char* name, size_t len) { return ours(name, len) || (len > 9 && !std::strncmp(name, "LONGSHOT_", 9)); }
-/// Whether the list leaves a switch's value out. Co-op never logs its room's secret nor an address (docs/coop.md, invite codes;
-/// host/coop.c's settings lines): the secret, the relay and the STUN servers are said as set, "<private>". (A whole invite code is
-/// taken out of the environment before the renderer starts, and the few files that may name its variable are fixed by a test: not this one)
+/// Whether the list leaves a switch's value out. Co-op never logs its room's secret, a player's name nor an address (docs/coop.md,
+/// invite codes; host/coop.c's settings lines): the secret, the player's name (HOS_COOP_NAME), the relay and the STUN servers, an
+/// invite code, a restart's ticket and the portmap tests' loopback addresses are said as set, "<private>": the log is copied whole into
+/// the Insert menu's Bug report. The other co-op switches hold a flag, a number, a choice or a file the paths rule hides, and say their
+/// value. (A whole invite code is taken out of the environment before the renderer starts, and the few files that may name its variable
+/// are fixed by a test: not this one)
 inline bool value_private(const char* name) {
-    static const char* const names[] = {"HOS_COOP_ROOM", "HOS_COOP_SERVER", "HOS_COOP_STUN", "HOS_COOP_STUN_PUBLIC"};
+    static const char* const names[] = {"HOS_COOP_ROOM", "HOS_COOP_SERVER", "HOS_COOP_STUN", "HOS_COOP_STUN_PUBLIC", "HOS_COOP_NAME",
+                                        "HOS_COOP_INVITE", "HOS_COOP_PROFILE_TICKET", "HOS_COOP_PORTMAP_TEST_GATEWAY",
+                                        "HOS_COOP_PORTMAP_TEST_UPNP"};
     for (const char* n : names)
         if (!std::strcmp(name, n)) return true;
     return false;

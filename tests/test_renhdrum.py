@@ -253,7 +253,8 @@ class Build(unittest.TestCase):
     def test_no_llvm_mingw(self):
         with contextlib.redirect_stderr(io.StringIO()), mock.patch.dict(os.environ, {"LONGSHOT_MINGW": ""}), \
                 self.assertRaises(SystemExit):
-            rh.main(["build", "--llvm-mingw", os.path.join(self.dir, "nothing"), "--cache", self.cache])
+            rh.main(["build", "--target", "windows", "--llvm-mingw", os.path.join(self.dir, "nothing"), "--cache",
+                     self.cache])
 
     def test_a_download_that_is_not_the_pin(self):
         class Body(io.BytesIO):
@@ -325,7 +326,9 @@ class Ships(unittest.TestCase):
                 self.assertEqual(os.path.isfile(shipped), want == 0, name)
         # (a player's build takes it from there: the tools' copy of the checkout's layout)
         build = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-        self.assertIn('os.path.join(kit.HERE, "..", "third_party", "renhdrum", "renhdrum.dll")', build)
+        self.assertIn('rh = os.path.join(kit.HERE, "..", "third_party", "renhdrum", name)', build)
+        self.assertIn('copy_renhdrum(out, "renhdrum.dll")', build)
+        self.assertIn('copy_renhdrum(out, "renhdrum.so")', build)
 
 
 if __name__ == "__main__":

@@ -140,7 +140,7 @@ def pe_info(data):
                 base = at(names)
                 exports = [name(struct.unpack_from("<I", data, base + 4 * i)[0]) for i in range(min(count, 4096))]
         return machine, imports, exports
-    except (struct.error, ValueError) as e:
+    except (struct.error, ValueError, OverflowError) as e:
         fail("not a usable PE image (%s)" % e)
 
 
@@ -172,7 +172,7 @@ def elf_info(data):
                     if name and shndx:
                         symbols.append(strings(link, name))
         return machine, needed, symbols
-    except (struct.error, ValueError, IndexError) as e:
+    except (struct.error, ValueError, IndexError, OverflowError) as e:   # (an offset past the file: OverflowError)
         fail("not a usable ELF image (%s)" % e)
 
 

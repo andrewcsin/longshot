@@ -100,8 +100,8 @@ def main():
         c = Path(d) / "vibration_pick.c"
         c.write_text(TEST, encoding="utf-8")
         exe = Path(d) / ("vibration_pick.exe" if os.name == "nt" else "vibration_pick")
-        subprocess.run([a.cxx, "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-x", "none", "-I",
-                        str(ROOT / "host"), "-o", str(exe)], check=True)
+        subprocess.run([a.cxx, "-I", str(ROOT / "host"), "-x", "c", "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o",
+                        str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

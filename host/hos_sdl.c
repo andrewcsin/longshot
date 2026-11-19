@@ -32,7 +32,7 @@ static struct {
     void *PadWireless;   /* (optional: a pad's transport, SDL_GetJoystickConnectionState) */
     /* (optional, host/pad_sdl.c's vibration: an Xbox pad's trigger motors; a pad's HID device, written beside SDL for a
        DualSense's Bluetooth haptics. Without them those pads keep their two motors) */
-    void *PadTriggers, *PadPath, *HidOpenPath, *HidWrite, *HidClose;
+    void *PadTriggers, *HidOpenPath, *HidWrite, *HidClose;
     void *GetGamepads, *GetGamepadID, *Free;   /* (SDL3) */
     void *NumJoysticks, *IsGameController, *DeviceInstanceID, *GetJoystick, *JoystickInstanceID;   /* (SDL2; GetJoystick also SDL3's diagnostics) */
 } f;
@@ -80,7 +80,6 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.PadEffect = GetProcAddress(m, three ? "SDL_SendGamepadEffect" : "SDL_GameControllerSendEffect");
     /* (longshot, vibration: SDL2 2.0.14 / 2.0.18 / 2.24 on, every SDL3) */
     *(FARPROC *)&f.PadTriggers = GetProcAddress(m, three ? "SDL_RumbleGamepadTriggers" : "SDL_GameControllerRumbleTriggers");
-    *(FARPROC *)&f.PadPath = GetProcAddress(m, three ? "SDL_GetGamepadPath" : "SDL_GameControllerPath");
     *(FARPROC *)&f.HidOpenPath = GetProcAddress(m, "SDL_hid_open_path");
     *(FARPROC *)&f.HidWrite = GetProcAddress(m, "SDL_hid_write");
     *(FARPROC *)&f.HidClose = GetProcAddress(m, "SDL_hid_close");
@@ -1075,7 +1074,16 @@ int hos_sdl_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, uint32
 /* a pad's device path ("" when the SDL cannot say), and a second handle on it, written beside SDL's own (a DualSense's
    Bluetooth haptics, report 0x32). hos_sdl_hid_write: the bytes written, -1 on failure */
 const char *hos_sdl_pad_path(void *pad) {
-    const char *p = f.PadPath && pad ? CALL(const char *(*)(void *), PadPath)(pad) : NULL;
+    /* (looked up here, on first use, not with the rest at load: the connection diagnostics read no path or serial
+       number, tests/test_sdl_pad_diagnostics.py. The path only opens the device; it is never logged) */
+    static void *path_of;
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        HMODULE m = load_one(version == 3 ? "SDL3.dll" : "SDL2.dll");   /* (the one loaded: the same handle back) */
+        if (m) *(FARPROC *)&path_of = GetProcAddress(m, version == 3 ? "SDL_GetGamepadPath" : "SDL_GameControllerPath");
+    }
+    const char *p = path_of && pad ? ((const char *(*)(void *))path_of)(pad) : NULL;
     return p ? p : "";
 }
 int hos_sdl_hid_can(void) { return f.HidOpenPath && f.HidWrite && f.HidClose; }

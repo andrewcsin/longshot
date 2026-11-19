@@ -137,7 +137,7 @@ static void put(const char *key, const char *host, const char *rel, uint64_t siz
 
 /* (hookshot) the size tables the mods carry: those for this game version (the game's own name) are merged into it, those for
    another version give only their entries for the files their own mod serves */
-typedef struct { char *host, *key; int mod, other; } Shipped;
+typedef struct { char *host, *key; int mod, other; uint64_t size; } Shipped;   /* (size: the file's bytes, as the index has them) */
 static Shipped *shipped;
 static int nshipped;
 static char sizes_rel[MAX_PATH];   /* the game's table, its RomFS path ("System/Resource/ResourceSizeTable...zs"), "" none */
@@ -219,7 +219,7 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
         const int is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         if (!is_dir && is_sizes(key)) {   /* (a size table: merged, never served as it is) */
             shipped = (Shipped *)realloc(shipped, sizeof *shipped * (size_t)(nshipped + 1));
-            shipped[nshipped++] = (Shipped){_strdup(host), _strdup(key), mod, strcmp(key, sizes_key) != 0};
+            shipped[nshipped++] = (Shipped){_strdup(host), _strdup(key), mod, strcmp(key, sizes_key) != 0, ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow};
             for (char *p = shipped[nshipped - 1].host; *p; p++) if (*p == '\\') *p = '/';   /* (read with fopen: hos_zs_read) */
             continue;   /* (not one of its files: the merged table is served in the game's) */
         }
@@ -306,7 +306,7 @@ static int coop_assets_complete(void) {
         lower_slash(key);
         if (is_sizes(key)) {   /* (a size table is not an entry of the table: it is kept to be merged, shipped, mod -1 for this folder's) */
             int have = 0;
-            for (int s = 0; s < nshipped && !have; s++) have = shipped[s].mod < 0 && !strcmp(shipped[s].key, key);
+            for (int s = 0; s < nshipped && !have; s++) have = shipped[s].mod < 0 && !strcmp(shipped[s].key, key) && shipped[s].size;   /* (as for any file of the set: not empty) */
             if (!have) return 0;
             continue;
         }

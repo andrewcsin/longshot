@@ -1,0 +1,284 @@
+/* The script runtime (host/modapi/runtime.c, bindings.c, services.c, loader.c) with a stub host and a scripted game in
+   place of host/modapi/services_game.c, for tests/test_modrt.py. No game: the host's few functions, the frame phases
+   (host/game/phases.h) and the game's state are this file's, driven by commands on stdin, one a line:
+
+     grant <perm>...              the grants of the next `run` (default: none)
+     heap <bytes>                 the heap limit of the next `run` (default 64 MB)
+     run <id> <root> <entry>      a runtime made and its entry run directly (no loader): "run ok" or "run failed <why>";
+                                  its global gets __roundtrip(v), __handle(id, gen) and __handleId(h) (the value model)
+     found <path> <rel> <0|1>     modrt_found: "found <id>" or "found -"
+     listed <id> <0|1> <version json or -> <granted json or ->
+     resolve <cache>              modrt_resolve
+     start                        modrt_start: "phases <n>" (callbacks added)
+     loads <id>, tab <id>         "loads 0|1", "tab <detail>\t<note>"
+     frames <n>                   n game frames: the acquire phase's callbacks in their order (or, after `run`, the events)
+     state <mode> [map age time]  game.state (map "-" for none)
+     player <present> <life> <maxLife> <rupees> <x> <y> <z>
+     flag <name> <value>          game.flags (names "sleep:<ms>" sleep in native code, for the budgets)
+     remove <feature>             this build lacks the feature
+     advance <seconds>            the clock moves on (fault windows)
+     heapused                     "heapused <bytes>" of every running mod
+     faults                       "faults <id> <total> <stopped 0|1>" for each running mod
+     reap                         stopped mods destroyed
+     stopall                      every mod stopped and destroyed: "freed <bytes left on its heap>" each (0 when nothing leaked)
+
+   Logs come out as "LOG <level> <text>". */
+#define _GNU_SOURCE
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "modapi/modrt.h"
+#include "modapi/modrt_internal.h"
+#include "game/phases.h"
+
+/* ---- the host's ---- */
+
+static int64_t offset_ns;
+int64_t hos_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec + offset_ns;
+}
+void hos_log_at(int level, const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    printf("LOG %d ", level);
+    vprintf(fmt, a);
+    printf("\n");
+    va_end(a);
+    fflush(stdout);
+}
+const char *hos_version(void) { return "v0.9.0-3-gabcdef1 (source 12345678)"; }
+const char hos_main_build_id[] = "00112233445566778899AABBCCDDEEFF";
+
+/* ---- the frame phases ---- */
+
+static struct { int order; GamePhaseFn fn; void *user; } phases[8];
+static int nphases;
+int game_phase_add(GamePhase phase, int order, GamePhaseFn fn, void *user) {
+    (void)phase;
+    if (nphases == 8) return 0;
+    int i = nphases++;
+    while (i && phases[i - 1].order > order) phases[i] = phases[i - 1], i--;
+    phases[i].order = order, phases[i].fn = fn, phases[i].user = user;
+    return nphases;
+}
+void game_phase_remove(int handle) { (void)handle; }
+void game_phase_run(GamePhase phase, uint64_t frame) {
+    (void)phase;
+    for (int i = 0; i < nphases; i++) phases[i].fn(phases[i].user, frame);
+}
+int game_phase_on_thread(GamePhase phase) { (void)phase; return 1; }
+
+/* ---- the scripted game (services_game.c's place) ---- */
+
+static lsapi_game_state state;
+static char map[64];
+static lsapi_player player;
+static struct { char name[64]; int64_t value; } flags[64];
+static int nflags;
+static char removed[16][48];
+static int nremoved;
+
+bool modrt_game_has(lsapi_feature f) {
+    for (int i = 0; i < nremoved; i++)
+        if (!strcmp(removed[i], lsapi_feature_names[f])) return false;
+    return true;
+}
+lsapi_status lsapi_impl_game_state(lsapi_ctx *ctx, lsapi_game_state *out) {
+    (void)ctx;
+    *out = state;
+    out->map = (lsapi_str){map, strlen(map)};
+    return LSAPI_OK;
+}
+lsapi_status lsapi_impl_game_flags_get(lsapi_ctx *ctx, lsapi_str name, int64_t *out) {
+    if (name.len > 6 && !memcmp(name.ptr, "sleep:", 6)) {   /* (time in native code, where the interrupt is not asked) */
+        const long ms = atol(name.ptr + 6);
+        struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+        nanosleep(&ts, NULL);
+        *out = ms;
+        return LSAPI_OK;
+    }
+    for (int i = 0; i < nflags; i++)
+        if (strlen(flags[i].name) == name.len && !memcmp(flags[i].name, name.ptr, name.len)) {
+            *out = flags[i].value;
+            return LSAPI_OK;
+        }
+    modrt_message(ctx, "no flag named \"%.*s\" in this build's name list", (int)name.len, name.ptr);
+    return LSAPI_E_UNKNOWN_NAME;
+}
+lsapi_status lsapi_impl_game_flags_exists(lsapi_ctx *ctx, lsapi_str name, bool *out) {
+    int64_t v;
+    *out = lsapi_impl_game_flags_get(ctx, name, &v) == LSAPI_OK;
+    ctx->mod->message[0] = 0;
+    return LSAPI_OK;
+}
+lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, lsapi_player *out) {
+    (void)ctx;
+    *out = player;
+    return LSAPI_OK;
+}
+
+/* ---- test natives on a directly run mod's global ---- */
+
+static JSValue t_roundtrip(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    lsapi_value v;
+    if (argc < 1 || !modrt_value_from_js(m, argv[0], &v)) return JS_EXCEPTION;
+    static const char *const kinds[] = {"null", "bool", "int", "number", "string", "bytes", "handle", "record", "text"};
+    JSValue r = modrt_value_to_js(m, &v), o = JS_NewObject(cx);
+    JS_SetPropertyStr(cx, o, "kind", JS_NewString(cx, kinds[v.kind]));
+    JS_SetPropertyStr(cx, o, "value", r);
+    modrt_value_release(m, &v);
+    return o;
+}
+static JSValue t_handle(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t id = 0, gen = 0;
+    if (argc > 0) JS_ToInt32(cx, &id, argv[0]);
+    if (argc > 1) JS_ToInt32(cx, &gen, argv[1]);
+    lsapi_value v = {LSAPI_V_HANDLE, {0}};
+    v.as.handle.id = (uint32_t)id, v.as.handle.generation = (uint32_t)gen;
+    return modrt_value_to_js((ModRt *)JS_GetContextOpaque(cx), &v);
+}
+static JSValue t_handle_id(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    lsapi_value v;
+    if (argc < 1 || !modrt_value_from_js(m, argv[0], &v)) return JS_EXCEPTION;
+    char s[64] = "not a handle";
+    if (v.kind == LSAPI_V_HANDLE) snprintf(s, sizeof s, "%u:%u", v.as.handle.id, v.as.handle.generation);
+    modrt_value_release(m, &v);
+    return JS_NewString(cx, s);
+}
+
+/* ---- the commands ---- */
+
+static uint32_t grants;
+static size_t heap_limit;
+static uint64_t frame_no;
+static int direct;
+
+static void gone(const ModRt *m) { printf("gone %s: %s\n", m->id, m->stop_why); }
+
+static void step(void) {
+    frame_no++;
+    if (!direct) {
+        game_phase_run(GAME_PHASE_ACQUIRE, frame_no);
+        return;
+    }
+    modrt_frame_begin();
+    const lsapi_frame_event fe = {(int64_t)frame_no, 1.0 / 60};
+    lsapi_fire_game_frame(&fe);
+    const lsapi_update_event ue = {(int64_t)frame_no};
+    lsapi_fire_game_update(&ue);
+    modrt_frame_end();
+    modrt_reap(gone);
+}
+
+static const char *dash(const char *s) { return s && strcmp(s, "-") ? s : NULL; }
+
+int main(void) {
+    char line[4096];
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    while (fgets(line, sizeof line, stdin)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *argv[16];
+        int argc = 0;
+        for (char *t = strtok(line, " "); t && argc < 16; t = strtok(NULL, " ")) argv[argc++] = t;
+        if (!argc) continue;
+        const char *c = argv[0];
+        if (!strcmp(c, "grant")) {
+            for (int i = 1; i < argc; i++)
+                for (int p = 1; p < LSAPI_PERM_COUNT; p++)
+                    if (!strcmp(argv[i], lsapi_permissions[p].name)) grants |= 1u << p;
+        } else if (!strcmp(c, "heap") && argc == 2) {
+            heap_limit = (size_t)strtoull(argv[1], NULL, 10);
+        } else if (!strcmp(c, "run") && argc == 4) {
+            char why[512] = "";
+            direct = 1;
+            ModRt *m = modrt_create(argv[1], argv[2], grants, heap_limit, why, sizeof why);
+            if (m) {
+                JSValue g = JS_GetGlobalObject(m->cx);
+                JS_SetPropertyStr(m->cx, g, "__roundtrip", JS_NewCFunction(m->cx, t_roundtrip, "__roundtrip", 1));
+                JS_SetPropertyStr(m->cx, g, "__handle", JS_NewCFunction(m->cx, t_handle, "__handle", 2));
+                JS_SetPropertyStr(m->cx, g, "__handleId", JS_NewCFunction(m->cx, t_handle_id, "__handleId", 1));
+                JS_FreeValue(m->cx, g);
+                if (!modrt_run_entry(m, argv[3], why, sizeof why)) modrt_destroy(m), m = NULL;
+            }
+            if (m) modrt_run_add(m);
+            printf(m ? "run ok\n" : "run failed %s\n", why);
+        } else if (!strcmp(c, "found") && argc == 4) {
+            const char *id = modrt_found(argv[1], argv[2], atoi(argv[3]));
+            printf("found %s\n", id ? id : "-");
+        } else if (!strcmp(c, "listed") && argc == 5) {
+            modrt_listed(argv[1], atoi(argv[2]), dash(argv[3]), dash(argv[4]));
+        } else if (!strcmp(c, "resolve") && argc == 2) {
+            modrt_resolve(argv[1]);
+        } else if (!strcmp(c, "start")) {
+            modrt_start();
+            printf("phases %d\n", nphases);
+        } else if (!strcmp(c, "loads") && argc == 2) {
+            printf("loads %d\n", modrt_loads(argv[1]));
+        } else if (!strcmp(c, "tab") && argc == 2) {
+            char detail[512], note[512];
+            modrt_tab(argv[1], detail, sizeof detail, note, sizeof note);
+            printf("tab %s\t%s\n", detail, note);
+        } else if (!strcmp(c, "frames") && argc == 2) {
+            for (int i = atoi(argv[1]); i > 0; i--) step();
+        } else if (!strcmp(c, "state") && argc >= 2) {
+            memset(&state, 0, sizeof state);
+            for (int i = 0; i < LSAPI_GAME_MODE_COUNT; i++)
+                if (!strcmp(argv[1], lsapi_game_mode_names[i])) state.mode = (lsapi_game_mode)i;
+            map[0] = 0;
+            if (argc > 2 && dash(argv[2])) state.has_map = 1, snprintf(map, sizeof map, "%s", argv[2]);
+            if (argc > 3 && dash(argv[3])) state.has_age = 1, state.age = !strcmp(argv[3], "adult") ? LSAPI_AGE_ADULT : LSAPI_AGE_CHILD;
+            if (argc > 4 && dash(argv[4])) state.has_time_of_day = 1, state.time_of_day = atof(argv[4]);
+        } else if (!strcmp(c, "player") && argc == 8) {
+            memset(&player, 0, sizeof player);
+            player.present = atoi(argv[1]) != 0;
+            player.life = atoll(argv[2]), player.max_life = atoll(argv[3]), player.rupees = atoll(argv[4]);
+            player.pos = (lsapi_vec3){atof(argv[5]), atof(argv[6]), atof(argv[7])};
+        } else if (!strcmp(c, "flag") && argc == 3 && nflags < 64) {
+            snprintf(flags[nflags].name, sizeof flags[nflags].name, "%s", argv[1]);
+            flags[nflags++].value = atoll(argv[2]);
+        } else if (!strcmp(c, "remove") && argc == 2 && nremoved < 16) {
+            snprintf(removed[nremoved++], sizeof removed[0], "%s", argv[1]);
+        } else if (!strcmp(c, "advance") && argc == 2) {
+            offset_ns += (int64_t)(atof(argv[1]) * 1e9);
+        } else if (!strcmp(c, "heapused")) {
+            for (int i = 0; i < modrt_nrunning; i++) printf("heapused %s %zu\n", modrt_running[i]->id, modrt_running[i]->heap.used);
+        } else if (!strcmp(c, "faults")) {
+            for (int i = 0; i < modrt_nrunning; i++)
+                printf("faults %s %d %d\n", modrt_running[i]->id, modrt_running[i]->faults_total, modrt_running[i]->stopped);
+        } else if (!strcmp(c, "reap")) {
+            modrt_reap(gone);
+        } else if (!strcmp(c, "stopall")) {
+            for (int i = 0; i < modrt_nrunning; i++) {
+                ModRt *m = modrt_running[i];
+                ModRtHeap *h = &m->heap;
+                /* (the counter outlives the runtime here only to be read: modrt_destroy frees m, so read it first by
+                   freeing the runtime's parts by hand) */
+                for (int k = 0; k < m->nsubs; k++) JS_FreeValue(m->cx, m->subs[k].fn);
+                m->nsubs = 0;
+                JS_FreeValue(m->cx, m->display);
+                m->display = JS_UNDEFINED;
+                JS_FreeContext(m->cx);
+                m->cx = NULL;
+                JS_FreeRuntime(m->rt);
+                m->rt = NULL;
+                printf("freed %s %zu\n", m->id, h->used);
+                modrt_destroy(m);
+            }
+            modrt_nrunning = 0;
+        } else {
+            printf("unknown command %s\n", c);
+        }
+        fflush(stdout);
+    }
+    return 0;
+}

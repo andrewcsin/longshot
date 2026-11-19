@@ -162,11 +162,19 @@ def check_docs():
     # life's RESET, is in the same row), and the table's third change: the eight Great Fairy flags a game keeps to itself (`unshared_flags` grows, so the schema
     # moves), folded into this number because no build of it has been released
     row8 = re.search(r"^\|\s*8\s*\|\s*r25\s*\|(.*)\|\s*$", section, re.M)
-    if number < 8 or len(rows) != 9 or rows[8][1] != "r25" or not row8:
+    if number < 8 or len(rows) < 9 or rows[8][1] != "r25" or not row8:
         raise SystemExit("FAIL: docs/coop.md: version 8 must be r25, the shared world's SEED in one row (got %r)" % rows)
     for text in ("SEED", "percentage", "type 21", "DAMAGE", "hand-over", "r24", "refuse each other", "RESET", "kind 4", "Great Fairy", "`unshared_flags`", "schema"):
         if text not in row8.group(1):
             raise SystemExit("FAIL: docs/coop.md: the row of version 8 (r25) does not say %r" % text)
+    # version 9, r26, is down but not out: message kind 23 (the player's state, a revive hold, a threat) and the signed rules 56, 58, 59, 61 and 62. An r25 game does not
+    # know the kind, so the two refuse each other in words
+    row9 = re.search(r"^\|\s*9\s*\|\s*r26\s*\|(.*)\|\s*$", section, re.M)
+    if number < 9 or len(rows) != 10 or rows[9][1] != "r26" or not row9:
+        raise SystemExit("FAIL: docs/coop.md: version 9 must be r26, down but not out's kind 23 in one row (got %r)" % rows)
+    for text in ("kind 23", "DOWNED", "rules 56", "`coop_downed`", "`coop_downed_spectate`", "r25", "refuse each other"):
+        if text not in row9.group(1):
+            raise SystemExit("FAIL: docs/coop.md: the row of version 9 (r26) does not say %r" % text)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)
     for text in ("PlayerX uses an older co-op version (r17 or earlier). Both players need the same Longshot test build: ask PlayerX to update to the newest one.",
                  "PlayerX uses a newer co-op version (r19). Both players need the same Longshot test build: update your game to the newest one."):

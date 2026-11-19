@@ -45,6 +45,7 @@ each has the other's number and it matches its own, which takes the round trip o
 | 6 | r23 | The progress schema (the u32 in every DIGEST and SECTION) carries each flag's story-scene bit, and rule 66 `coop_story_scenes` is registered (see [Story scenes](#story-scenes)): a build without the feature makes another table and merges nothing with this one, so r22 and r23 refuse each other in words instead of staying silent. No message's layout changed. The same schema also carries the markers of the hints, tutorials and first talks ([Hints, tutorials and first talks](#hints-tutorials-and-first-talks)), which raises no number of its own: the schema hash changes with them (a build before them makes another table and merges nothing with this one, without a word), and the version stays 6 because no r23 build has left the maker's PC. |
 | 7 | r24 | What a game says to the room changes in two ways. A pool record gains a field, `chest`: the flag of the chest that gave its owner's latest gift (0 when none), signed with the rest, so that a chest two players opened counts once in a pool ([Known limits of progress sync](#known-limits-of-progress-sync)); the record is four bytes longer and its signed bytes change. And the shared world speaks: kind 11 `WORLD` (the owner election's PRESENT and OWNERS, and the owner's **batch**, every 250 ms to the members in the area: each enemy the sender owns with its epoch and flags) and kind 12 `WORLD_EVENT` (the ledgers' break sets and totals, the owner's claims and the hand-over events ASK, STATE, ACK, CLAIM and RELEASE, the DAMAGE totals and kill DELTAs for enemies). What they carry: a pot or a crate that one game broke (signed rule 48 bit 1) and a Deku Baba, one life, one owner and one kill for everyone in the area, its life scaled by the players there (signed rule 48 bit 2, difficulty rule 51). A game of version 6 (r23) cannot read the record and does not know the kinds, so the two refuse each other in words, as every other change of a message does, instead of dropping what it does not understand. Kind 13 (CLOCK) is version 3's and does not change. |
 | 8 | r25 | The shared world's ledger gains a message: a **SEED** (type 21, a reliable event of kind 12). The owner of an enemy or a boss tells a game that lists it, the first time it sees that game list it, every player's total of the life and the life's percentage: a DAMAGE message cannot carry other players' totals (it takes a player's total from that player alone, so the total of a player that has left reaches a late lister only from the owner's ledger) and no message carried the percentage (a late lister started the life at its own count of the players: a hole for the Deku Baba since round 2). A hand-over's state is the same bytes, so a hand-over carries the percentage too. Its second change is a **RESET**, a DELTA of kind 4 carrying the generation of a boss's life that ended without a death (a boss that only unready games have listed for 20 s: the ready ones are gone); the kill set keeps it flagged beside the kills, so a newcomer's SET and the five-second comparison carry it. A game of version 7 (r24) does not know the type and reads a hand-over's state as a DAMAGE message, which r25 does not send, so r24 and r25 refuse each other in words. Its third change is in the table the games compare: `unshared_flags` grows by the eight flags a visit to a Great Fairy fountain sets, which each game now keeps to itself ([What is shared](#what-is-shared)), so the schema moves and a build with the old table drops this one's progress digests without a word. It is folded into this number, not a new one: no build of version 8 had been released when it was made. See [Bosses in the layer](#the-shared-world-owners-and-ledgers). |
+| 9 | r26 | Down but not out: message kind 23 (DOWNED: a player's state, a revive hold, a threat; see [Down but not out](#down-but-not-out-engine-only)) and the signed rules 56 `coop_downed`, 58 and 59 (the bleed-out seconds and the revive hold), 61 `coop_downed_spectate` and 62 (the hearts of a revive). A game of version 8 (r25) does not know kind 23 and the two refuse each other in words, so a room never has one player down and another not seeing it. The version moves because the kind is new, not folded into 8, whose row says no build of it had been released: the line that carries this one is the unmerged pull request, and the number is its own so that a test build of r25 is told apart. |
 
 **When the number goes up.** By one, in the commit that changes a message of any layer or the way a layer reads one (a new
 version of POS, a new field in a charter, a new kind a layer needs the other to have): `COOP_VERSION` in `host/coop_proto.h`,
@@ -1042,7 +1043,7 @@ co-op registry before using it. This is the allocation table; a reservation is n
 | 20 | SAVE_CHUNK | In use: checkpoint transfer chunk |
 | 21 | PATH | In use: the candidate exchange of the direct connections |
 | 22 | SHOT | Reserved for shots in flight (seeds, arrows, nuts, bombs, hook): one batched datagram per sender |
-| 23 | DOWNED | Reserved for the down-but-not-out player |
+| 23 | DOWNED | The down-but-not-out player: a status (6 bytes, reliable at a change, otherwise 2 a second while down), a revive hold (3 bytes, to the downed player) and a threat (2 bytes); the bytes are in `host/coop_downed.h` and [Down but not out](#down-but-not-out-engine-only). Version 9 (r26) |
 | 24 | VOICE | Reserved for proximity voice (two 20 ms frames a datagram) |
 | 25 | BOSS | Reserved for boss rooms and scenes |
 | 26 | DUNGEON_EVENT | Reserved for live dungeon events; held played events ride kind 12 |
@@ -3284,10 +3285,12 @@ Every new rule defaults to 0 and **absent means off**. Numbers in use today are 
 | 50 | `coop_boss` | bit 0 intros together, bit 1 move me into a fight |
 | 51 | `coop_difficulty` | **built:** 1 gives a shared enemy (the Deku Baba) +40% life for each extra player in its area (at most 400%) and a boss (Queen Gohma, layer and adapter, fixtures only) +100% for each extra member that lists it (at most 800%), fixed when its life starts and the owner's for every game (a member that went quiet still counts for 15 s); 0 and absent are off |
 | 52 | `coop_damage` | **built (fixtures only):** 1 makes the damage each Link takes +20% for each extra member (at most 200%, a boss's fight 240%), with the cut-off part carried to the next hit; 0 and absent are off |
-| 56 | `coop_downed` | the down-but-not-out player (58 bleed seconds, 59 revive hold in tenths) |
+| 56 | `coop_downed` | **registered (0 or 1, default 0):** the down-but-not-out player; 1 turns it on, 0 and absent are off. 58 and 59 are its bleed-out seconds and revive hold; the game side is the next work |
+| 58 | `coop_downed_bleed` | **registered (10 to 240, default 45):** the seconds a downed player can be helped before the bleed-out ends |
+| 59 | `coop_downed_hold` | **registered (5 to 100, default 30):** the seconds, in tenths, a friend holds A beside a downed player to help them up |
 | 60 | `coop_voice` | proximity voice |
-| 61 | `coop_downed_spectate` | **engine only (`host/coop_downed.[ch]`, fixture only; not registered, no game calls it):** 1 lets a bled-out player watch a teammate and come back instead of being out; it counts only while 56 is on; 0 and absent are off |
-| 62 | none yet | **reserved, not taken:** the hearts a revive gives (1 to 80 quarter hearts; the engine's `revive_life`) |
+| 61 | `coop_downed_spectate` | **registered (0 or 1, default 0):** 1 lets a bled-out player watch a teammate and come back instead of being out; it counts only while 56 is on; 0 and absent are off |
+| 62 | `coop_downed_hearts` | **registered (1 to 80, default 12; taken, it was reserved):** the quarter hearts a revive gives (the engine's `revive_life`); no more than the player's own hearts |
 
 Presence bits (rule 99) in use: 1, 2, 4, 8, 16, 64. Reserved: 32 colours, 128 sounds, 256 Epona (`COOP_PRESENCE_SUPPORTED` widens with each).
 
@@ -3333,24 +3336,50 @@ seconds, everyone's game runs its own game over, as without co-op (a fairy in a 
 passing through a door or a loading zone counts as standing. **A room has to turn this on** (Room rules, off unless its maker signed
 it), and may turn the watching off: then a bled-out player is out and the game's own game over runs, as before.
 
-**The rules (not registered yet: no rule, message kind, hook, menu line or translation exists).** Rule 56 `coop_downed` is the mode
-(0 or absent: off; only 1 is on); 58 and 59 are the bleed-out seconds (10 to 240) and the revive hold in tenths of a second (5 to
-100); the hearts of a revive (1 to 80 quarter hearts) have **rule 62 reserved** (not taken here). **Rule 61 `coop_downed_spectate`**
-is new in this work: 0 or absent: a bled-out player is out; 1: he watches and comes back; it counts only while 56 is on, and any
-value but 1 is off. 61 was the next free number in `reports/coop-next.md` and in the reserved-numbers table of this document (56, 58 to
-60, 57 and 48 to 55 were taken or reserved there); the table now has the rows 61 and 62, and neither number collides with a rule that
-is registered (62 is reserved for the hearts of a revive; no rule of the downed engine is registered). **Default: 0 for both
+**The rules (registered with kind 23: rows of the Room rules page, signed by the maker, absent is the default).** Rule 56 `coop_downed` is
+the mode (0 or absent: off; only 1 is on); 58 `coop_downed_bleed` and 59 `coop_downed_hold` are the bleed-out seconds (10 to 240, default
+45) and the revive hold in tenths of a second (5 to 100, default 30); **62 `coop_downed_hearts`**, taken here (it was reserved), is the
+quarter hearts a revive gives (1 to 80, default 12, and no more than the player's own hearts). **Rule 61 `coop_downed_spectate`** is
+new in this work: 0 or absent: a bled-out player is out; 1: he watches and comes back; it counts only while 56 is on, and any value but
+1 is off. 61 was the next free number in `reports/coop-next.md` and in the reserved-numbers table of this document. **Default: 0 for
 56 and 61** (the house rule: every new rule defaults to 0 and an absent rule is off, so a room that signs nothing keeps the game's own
-death). Turning 61 on by default once 56 is on is a later, one-number change in the registry row, to be made only after a game run
-has proved the spectating and the respawn.
+death); the numbers 58, 59 and 62 only matter while 56 is on. Turning 61 on by default once 56 is on is a later, one-number change in
+the registry row, to be made only after a game run has proved the spectating and the respawn. `coop_downed_room_rules` reads the five
+from the signed list (`host/coop_downed_room.h`).
+
+**The message (kind 23, co-op version 9, r26).** One byte of type, then the fields, and the sender is never in the bytes (it is the
+member the session says sent it): a **status** (type 1, 6 bytes: the state 0 up, 1 down, 2 out, 3 watching; the time left in tenths of
+a second as two bytes, low first, at most 2400 and only while down; the number of the member who is reviving, 0 for none and only while
+down; the progress of the ring, 0 to 255, and 0 when nobody is reviving), a **revive** (type 2, 3 bytes: the target, a member's number,
+and whether the hold goes on, 0 or 1; sent to the downed player only) and a **threat** (type 3, 2 bytes: 1 when an enemy is near the
+sender's Link, else 0). A parser takes an exact length of a known type with values a machine can send, and nothing else;
+`coop_downed_parse` returns a message with no sender, and the room layer puts the sender in from the session. A game of version 8 does
+not know kind 23, so the two refuse each other in words.
 
 **What exists.** `host/coop_downed.[ch]` is the rules of a downed player, translated from daurosk's `coop_dbno` (see **Credits and
 ports**) and tested with no game and no socket. `tests/coop_downed_test.c` runs the rules one by one, then the hostile numbers a member
 can send, then two and three games and a reviver over a delayed lossy link, half of the random worlds with the spectate rule on, with
 an oracle worked out in the fixture from the inputs (its own counts of the wipe, the quiet seconds, the moves and the watching), and
 `tests/test_coop_downed.py` compiles it with GCC or Clang under the address and undefined-behaviour sanitizers, runs the thread cases
-under ThreadSanitizer, and compiles deliberately broken copies of the engine, each of which must fail. **Nothing in the game calls this
-engine yet.**
+under ThreadSanitizer, and compiles deliberately broken copies of the engine, each of which must fail. The game side is `host/oot_coop_downed.c`
+(see **What the game side does**, below). The room's side is `host/coop_downed_room.[ch]` (Longshot's own, with no game, socket or clock): one `CoopDownedRoom` holds the
+machine, the roster of what the others said, the reviver, the threat teller and the life guard; it takes a message of kind 23 from the
+member the session names, and turns one frame of what the game gives it (the life, the place, the pad's A, the others as the game shows
+them, how a move went) into what the game has to do (a life to write, the messages and who gets them, the pad mode, the revive we hold,
+the camera and the moves of a spectator). `tests/coop_downed_room_test.c` runs it (the rules, the messages it may and may not take,
+one frame, who stands for the guard, and two games through their own messages: a hit and a revive, a bleed-out into watching and the
+respawn) and `tests/test_coop_downed_room.py` breaks it 121 ways, each of which must fail.
+
+**What the game side does (written, never run in a game).** `host/oot_coop_downed.c` reads Link's Life component as the shared world's layer
+does (`[[actor+0x270]+0x2b8]`, the life cell at `+0x1c10` and its quarter hearts at `+8`, the maximum's cell at `+0x1c18`, used only when it reads like
+quarter hearts), answers the Life policy for a loss on Link's own life cell (`policy_before` in `host/oot_coop_world.c` asks it first; the hits layer
+asks the policy while either the world or this layer wants it, `hos_oot_hits_guard_on`), writes the life of a revive, a respawn and the put-back through the
+DOWNED writer (slot 8, temporary; a busy owner is retried and a write older than 3 s dropped), takes kind 23 only behind the member's ticket, and
+filters the pad in `npad_states` while keeping the player's own A for the reviver. It is on only while the maker's rule 56 is 1 and the room is
+accepted. The places of the others come from the presence layer (a member whose pose is not readable has no place and is not revived). Test
+switches: `HOS_COOP_TEST_DOWN=<n>` (a lethal hit at Link's n-th update, through the guard) and `HOS_COOP_TEST_HOLD=1` (A counted as held).
+**Not done:** the respawn's moves are refused (a bled-out player who may watch gets up where he lies), the camera, the crawl pose, the enemies near
+(the threat message says 0) and the room list's statuses. `tests/test_oot_coop_downed.py` runs the layer against a synthetic guest with broken copies.
 
 **What it decides.** With a teammate up, a hit that would take the last quarter heart leaves a quarter heart and downs the player (the
 life guard, asked by the game's own Life step); a downed player crawls (a stick held to 30 percent, only the pause buttons and the
@@ -3406,10 +3435,11 @@ unknown and never holds a respawn back.
   a result and does not yet reach the entrance of the player's own map), `move_entrance`, `moved`, `enemy_near` (an alive enemy of the
   game within the reach, from the shared-world adapter's lists) and `camera` (a shift of the game's own camera by the offset). The
   dungeon-room rule for "out of sight" is the game side's.
-- **A wire kind and the rules.** Kind 23 (reserved in the plan) carries the 6-byte status (now with state 3; told at 2 a second while
-  downed, 10 a second while the ring fills, at once on a change), the 3-byte revive (5 a second while held, to the downed player
-  only) and the threat, with the rules above and a co-op version bump; the receiver calls the three `_valid` functions and keeps statuses
-  and threats in a `CoopDownedRoster` whose `self` is its own member number.
+- **A wire kind and the rules (done in this work, game-free).** Kind 23 carries the 6-byte status (told at 2 a second while downed, 10 a
+  second while the ring fills, at once on a change), the 3-byte revive (5 a second while held, to the downed player only) and the
+  threat, with the rules above and the co-op version bump; the room layer (`host/coop_downed_room.[ch]`) takes a member's message only
+  as a receiver would (the session's member number, the three `_valid` functions) and keeps statuses and threats in a `CoopDownedRoster`
+  whose `self` is its own member number.
 - **The screen and the words.** The ring, the clock (`coop_downed_clock`), the caption ("watching Saria", "(out of sight)"), the chat
   notices and the rules line and their translations are presentation of the game side; none is ported.
 - **PvP's write.** A write of our own past the Life step (`host/oot_coop_pvp.c`, when the game's hit did not come in time) must go

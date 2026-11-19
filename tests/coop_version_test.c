@@ -85,7 +85,7 @@ static void start(int i, uint16_t version, const char *label, int gate_off) {
         snprintf(s->build_label, sizeof s->build_label, "%s", label);
     }
     for (unsigned k = 0; k < KINDS; k++)
-        if (k == COOP_K_TEST || k == COOP_K_DIGEST || k == COOP_K_SECTION || k == COOP_K_BYE || k == COOP_K_CLOCK) coop_sess_on_message(s, (uint8_t)k, on_message, (void *)(uintptr_t)((unsigned)i << 8 | k));
+        if (k == COOP_K_TEST || k == COOP_K_DIGEST || k == COOP_K_SECTION || k == COOP_K_BYE || k == COOP_K_CLOCK || k == COOP_K_DOWNED) coop_sess_on_message(s, (uint8_t)k, on_message, (void *)(uintptr_t)((unsigned)i << 8 | k));
 }
 
 static void relay_packet(int i, uint8_t type, const void *payload, size_t n, uint32_t seq) {
@@ -704,6 +704,38 @@ static void flags_need_their_version(void) {
     puts("PASS version: the progress digest crosses between two games of version 4 and not between version 4 and version 3");
 }
 
+// Down but not out (message kind 23, room rules 56, 58, 59, 61 and 62) is version 9's (docs/coop.md, "Co-op version"): a build before it (version 8, r25) does not know the
+// kind, so a game of version 9 refuses the pair instead of telling it that a player is down, and neither game takes a DOWNED message of the other; two games of version 9 talk.
+static void downed_needs_its_version(void) {
+    CHECK(COOP_K_DOWNED == 23 && COOP_VERSION >= 9, "the downed kind is %d and this build's co-op version is %d: kind 23 needs version 9", (int)COOP_K_DOWNED, (int)COOP_VERSION);
+    {
+        const uint16_t v[] = {9, 9};
+        const char *const l[] = {"r26", "r26"};
+        room(2, v, l);
+        run(3000);
+        say_all(0, COOP_K_DOWNED), say_all(1, COOP_K_DOWNED);
+        CHECK(got(1, 1, COOP_K_DOWNED) == 1 && got(0, 2, COOP_K_DOWNED) == 1, "two games of version 9 did not exchange a DOWNED message (%u, %u)", got(1, 1, COOP_K_DOWNED), got(0, 2, COOP_K_DOWNED));
+        room_end();
+    }
+    for (int maker_newer = 1; maker_newer >= 0; maker_newer--) {
+        const uint16_t v[] = {maker_newer ? 9 : 8, maker_newer ? 8 : 9};
+        const char *const l[] = {maker_newer ? "r26" : "r25", maker_newer ? "r25" : "r26"};
+        room(2, v, l);
+        run(3500);
+        const int newer = maker_newer ? 0 : 1, older = 1 - newer;
+        CoopView vn = view_of(newer), vo = view_of(older);
+        CHECK(peer(&vn, older + 1)->compat == COOP_COMPAT_OLDER && peer(&vo, newer + 1)->compat == COOP_COMPAT_NEWER, "version 9 and version 8 are not refused (%d, %d)", peer(&vn, older + 1)->compat, peer(&vo, newer + 1)->compat);
+        char want_n[96], want_o[96];
+        snprintf(want_n, sizeof want_n, "%s uses an older co-op version (r25).", names[older]);
+        snprintf(want_o, sizeof want_o, "%s uses a newer co-op version (r26).", names[newer]);
+        CHECK(!strcmp(vn.status, want_n) && !strcmp(vo.status, want_o), "the words of version 9 against version 8: '%s' | '%s'", vn.status, vo.status);
+        say_all(newer, COOP_K_DOWNED), say_all(older, COOP_K_DOWNED);
+        CHECK(got(older, newer + 1, COOP_K_DOWNED) == 0 && got(newer, older + 1, COOP_K_DOWNED) == 0, "a DOWNED message crossed between version 9 and version 8 (%u, %u)", got(older, newer + 1, COOP_K_DOWNED), got(newer, older + 1, COOP_K_DOWNED));
+        room_end();
+    }
+    puts("PASS version: the downed kind crosses between two games of version 9 and not between version 9 and version 8");
+}
+
 int main(void) {
     same_version();
     newer_and_older(1);
@@ -723,6 +755,7 @@ int main(void) {
     mods_three();
     clock_needs_its_version();
     flags_need_their_version();
+    downed_needs_its_version();
     if (fails) {
         fprintf(stderr, "coop_version: %d checks failed\n", fails);
         return 1;

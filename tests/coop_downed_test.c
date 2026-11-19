@@ -3828,9 +3828,118 @@ static void loading_cap(void) {
     CHECK(coop_downed_now(&k.m) == ST_OUT && g_saw(&k, COOP_DOWNED_EVENT_WIPED));
 }
 
+/* ---- the wire: kind 23 */
+
+static void wire(void) {
+    current_case = "wire";
+    uint8_t b[16];
+    CoopDownedMsg m;
+    /* the bytes, as the document says them */
+    const CoopDownedStatus down = ST(0, DOWNED, 450, 3, 200);
+    CHECK(coop_downed_pack_status(b, sizeof b, &down) == 6);
+    CHECK(b[0] == 1 && b[1] == 1 && b[2] == 0xC2 && b[3] == 0x01 && b[4] == 3 && b[5] == 200);
+    CHECK(coop_downed_parse(b, 6, &m) && m.type == COOP_DOWNED_MSG_STATUS && status_eq(&m.status, &down));
+    const CoopDownedStatus spec = ST(0, ST_SPEC, 0, 0, 0), up = ST(0, UP, 0, 0, 0), out_s = ST(0, ST_OUT, 0, 0, 0);
+    const CoopDownedStatus all[] = {spec, up, out_s, ST(0, DOWNED, 2400, 8, 255), ST(0, DOWNED, 0, 0, 0), ST(0, DOWNED, 1, 1, 0)};
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
+        CHECK(coop_downed_pack_status(b, sizeof b, &all[i]) == 6);
+        CHECK(coop_downed_parse(b, 6, &m) && m.type == 1 && status_eq(&m.status, &all[i]) && m.status.player_number == 0);
+    }
+    const CoopDownedRevive rv = {0, 5, 1};
+    CHECK(coop_downed_pack_revive(b, sizeof b, &rv) == 3 && b[0] == 2 && b[1] == 5 && b[2] == 1);
+    CHECK(coop_downed_parse(b, 3, &m) && m.type == COOP_DOWNED_MSG_REVIVE && m.revive.target == 5 && m.revive.holding == 1 && m.revive.player_number == 0);
+    const CoopDownedRevive let_go = {0, 8, 0};
+    CHECK(coop_downed_pack_revive(b, sizeof b, &let_go) == 3 && b[1] == 8 && b[2] == 0);
+    CHECK(coop_downed_parse(b, 3, &m) && m.revive.holding == 0);
+    const CoopDownedThreat th = {0, 1};
+    CHECK(coop_downed_pack_threat(b, sizeof b, &th) == 2 && b[0] == 3 && b[1] == 1);
+    CHECK(coop_downed_parse(b, 2, &m) && m.type == COOP_DOWNED_MSG_THREAT && m.threat.enemy_near == 1 && m.threat.player_number == 0);
+    const CoopDownedThreat clear = {0, 0};
+    CHECK(coop_downed_pack_threat(b, sizeof b, &clear) == 2 && b[1] == 0);
+    /* the sender's number is never a byte: whatever the struct says (even a number no member has), nothing of it is sent */
+    const uint8_t numbers[] = {1, 5, 8, 9, 99, 255};
+    for (size_t i = 0; i < sizeof numbers; i++) {
+        CoopDownedStatus named = down;
+        named.player_number = numbers[i];
+        CoopDownedRevive named_r = rv;
+        named_r.player_number = numbers[i];
+        CoopDownedThreat named_t = th;
+        named_t.player_number = numbers[i];
+        uint8_t c[8], d[8], e[8];
+        CHECK(coop_downed_pack_status(b, sizeof b, &down) == 6 && coop_downed_pack_status(c, sizeof c, &named) == 6 && !memcmp(b, c, 6));
+        CHECK(coop_downed_pack_revive(d, sizeof d, &rv) == 3 && coop_downed_pack_revive(e, sizeof e, &named_r) == 3 && !memcmp(d, e, 3));
+        CHECK(coop_downed_pack_threat(d, sizeof d, &th) == 2 && coop_downed_pack_threat(e, sizeof e, &named_t) == 2 && !memcmp(d, e, 2));
+    }
+    CHECK(!coop_downed_parse(NULL, 0, &m) && m.type == 0);
+    /* a message that does not fit, or is not one a receiver takes, is not written */
+    CHECK(coop_downed_pack_status(b, 5, &down) == 0 && coop_downed_pack_revive(b, 2, &rv) == 0 && coop_downed_pack_threat(b, 1, &th) == 0);
+    CHECK(coop_downed_pack_status(b, 0, &down) == 0);
+    const CoopDownedStatus bad_s[] = {ST(0, 4, 0, 0, 0), ST(0, UP, 1, 0, 0), ST(0, DOWNED, 2401, 0, 0), ST(0, DOWNED, 10, 9, 0), ST(0, DOWNED, 10, 0, 7)};
+    for (size_t i = 0; i < sizeof bad_s / sizeof *bad_s; i++) CHECK(coop_downed_pack_status(b, sizeof b, &bad_s[i]) == 0);
+    const CoopDownedRevive bad_r[] = {{0, 0, 1}, {0, 9, 1}, {0, 3, 2}, {0, 3, -1}};
+    for (size_t i = 0; i < sizeof bad_r / sizeof *bad_r; i++) CHECK(coop_downed_pack_revive(b, sizeof b, &bad_r[i]) == 0);
+    const CoopDownedThreat bad_t[] = {{0, 2}, {0, -1}};
+    for (size_t i = 0; i < sizeof bad_t / sizeof *bad_t; i++) CHECK(coop_downed_pack_threat(b, sizeof b, &bad_t[i]) == 0);
+    /* a parser takes an exact length of a known type: nothing shorter, longer, empty or of another type */
+    CHECK(coop_downed_pack_status(b, sizeof b, &down) == 6);
+    for (size_t n = 0; n <= 8; n++) {
+        uint8_t x[8] = {1, 1, 0xC2, 0x01, 3, 200, 0, 0};
+        CHECK(coop_downed_parse(x, n, &m) == (n == 6));
+        if (n != 6) CHECK(m.type == 0 && m.status.state == 0 && m.revive.target == 0 && m.threat.enemy_near == 0);
+    }
+    for (size_t n = 0; n <= 5; n++) {
+        uint8_t x[8] = {2, 3, 1, 0, 0, 0, 0, 0};
+        CHECK(coop_downed_parse(x, n, &m) == (n == 3));
+        uint8_t y[8] = {3, 1, 0, 0, 0, 0, 0, 0};
+        CHECK(coop_downed_parse(y, n, &m) == (n == 2));
+    }
+    /* a type that is none of the three is nothing, at any length */
+    for (int type = 0; type < 256; type++) {
+        if (type >= 1 && type <= 3) continue;
+        uint8_t x[6] = {(uint8_t)type, 1, 0, 0, 0, 0};
+        for (size_t n = 1; n <= 6; n++) CHECK(!coop_downed_parse(x, n, &m) && m.type == 0);
+    }
+    /* values a receiver would not take, in a message of the right length */
+    const uint8_t bad_status[][6] = {{1, 4, 0, 0, 0, 0}, {1, 1, 0x62, 0x09, 0, 0}, {1, 0, 1, 0, 0, 0}, {1, 1, 10, 0, 9, 0}, {1, 1, 10, 0, 0, 5}, {1, 1, 10, 0, 255, 0}};
+    for (size_t i = 0; i < sizeof bad_status / sizeof *bad_status; i++) CHECK(!coop_downed_parse(bad_status[i], 6, &m));
+    const uint8_t bad_revive[][3] = {{2, 0, 1}, {2, 9, 1}, {2, 3, 2}, {2, 3, 255}};
+    for (size_t i = 0; i < sizeof bad_revive / sizeof *bad_revive; i++) CHECK(!coop_downed_parse(bad_revive[i], 3, &m));
+    const uint8_t bad_threat[][2] = {{3, 2}, {3, 255}};
+    for (size_t i = 0; i < sizeof bad_threat / sizeof *bad_threat; i++) CHECK(!coop_downed_parse(bad_threat[i], 2, &m));
+    /* whatever the bytes, what is taken is a canonical message of a known type and what packs again is those bytes */
+    int taken = 0;
+    for (int i = 0; i < 300000; i++) {
+        uint8_t x[8];
+        const size_t n = rnd32() % 8;
+        for (size_t k = 0; k < sizeof x; k++) x[k] = (uint8_t)(rnd32() % 4 ? rnd32() % 4 : rnd32());
+        if (n >= 1 && rnd32() % 2) x[0] = (uint8_t)(1 + rnd32() % 3);
+        if (!coop_downed_parse(x, n, &m)) {
+            CHECK(m.type == 0);
+            continue;
+        }
+        taken++;
+        uint8_t y[8];
+        size_t w = 0;
+        if (m.type == 1) {
+            w = coop_downed_pack_status(y, sizeof y, &m.status);
+            CHECK(n == 6 && coop_downed_status_valid(&m.status, 0) && m.status.player_number == 0);
+        } else if (m.type == 2) {
+            w = coop_downed_pack_revive(y, sizeof y, &m.revive);
+            CHECK(n == 3 && coop_downed_revive_valid(&m.revive, 0) && m.revive.player_number == 0);
+        } else if (m.type == 3) {
+            w = coop_downed_pack_threat(y, sizeof y, &m.threat);
+            CHECK(n == 2 && coop_downed_threat_valid(&m.threat, 0) && m.threat.player_number == 0);
+        } else {
+            CHECK(0);
+        }
+        CHECK(w == n && !memcmp(x, y, n));
+    }
+    CHECK(taken > 1000);
+}
+
 int main(int argc, char **argv) {
     static const struct { const char *name; void (*fn)(void); } cases[] = {
-        {"guard-kills", guard_kills}, {"guard-off-shielded", guard_off_shielded}, {"life-guard", life_guard}, {"guarded-write", guarded_write},
+        {"wire", wire}, {"guard-kills", guard_kills}, {"guard-off-shielded", guard_off_shielded}, {"life-guard", life_guard}, {"guarded-write", guarded_write},
         {"threads", threads}, {"up-guard", up_guard}, {"goes-down", goes_down}, {"life-put-back", life_put_back}, {"bled-out", bled_out},
         {"out-again", out_again}, {"revive-ring", revive_ring}, {"revive-by", revive_by}, {"let-go", let_go}, {"hold-live", hold_live},
         {"who-revives", who_revives}, {"two-revivers", two_revivers}, {"wipe", wipe}, {"connection-drop", connection_drop}, {"rules-off", rules_off},

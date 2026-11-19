@@ -500,3 +500,28 @@ typedef struct {
 // One frame with the game's hooks: reads `moved` and `enemy_near` into `in`, runs coop_downed_frame, and asks for the move and the
 // camera it names. `in->moved` and `in->enemy_near_us` are set here, whatever they were.
 void coop_downed_game_frame(CoopDownedMachine *m, const CoopDownedGame *game, CoopDownedInput *in, CoopDownedOutput *out);
+
+// --- The wire: kind 23 (COOP_K_DOWNED of coop_proto.h) ---
+
+// The bytes after the kind, little endian: u8 type, then for a status (6 bytes in all) u8 state, u16 bleed-out left in tenths of a second,
+// u8 reviver, u8 progress; for a revive (3) u8 target, u8 holding; for a threat (2) u8 enemy near. The sender is the authenticated member
+// the session names, never a byte of the message: the player fields of what a parser returns are 0 and the receiver sets them. A parser
+// takes an exact length of a known type with values a receiver would take (the _valid functions above, with no number of its own known),
+// and nothing else.
+enum { COOP_DOWNED_KIND = 23 };
+enum { COOP_DOWNED_MSG_STATUS = 1, COOP_DOWNED_MSG_REVIVE = 2, COOP_DOWNED_MSG_THREAT = 3 };
+enum { COOP_DOWNED_STATUS_BYTES = 6, COOP_DOWNED_REVIVE_BYTES = 3, COOP_DOWNED_THREAT_BYTES = 2, COOP_DOWNED_WIRE_MAX = 6 };
+
+typedef struct {
+    int type;   // a COOP_DOWNED_MSG_*; 0: none
+    CoopDownedStatus status;
+    CoopDownedRevive revive;
+    CoopDownedThreat threat;
+} CoopDownedMsg;
+
+// The size of the message written, 0 when it does not fit in `cap` or is not one a receiver would take (the player field is not sent).
+size_t coop_downed_pack_status(uint8_t *out, size_t cap, const CoopDownedStatus *status);
+size_t coop_downed_pack_revive(uint8_t *out, size_t cap, const CoopDownedRevive *revive);
+size_t coop_downed_pack_threat(uint8_t *out, size_t cap, const CoopDownedThreat *threat);
+// 1 and *out for one message; 0 and a zeroed *out for anything else.
+int coop_downed_parse(const uint8_t *bytes, size_t n, CoopDownedMsg *out);

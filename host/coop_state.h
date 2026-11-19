@@ -109,6 +109,9 @@ enum { COOP_RULE_CLOCK = 57 };   // 0 off, 1 players in the same map follow the 
 enum { COOP_RULE_WORLD = 48 };   // coop_world: bits of what is shared in the world (host/coop_world.h); 0 and absent are off
 enum { COOP_RULE_DIFFICULTY = 51 };   // coop_difficulty: 1 scales an enemy's life by the players in its area (host/coop_world.h); 0, absent and any other value are off
 enum { COOP_RULE_DAMAGE = 52 };   // coop_damage: 1 scales the damage the local Link takes by the members of the fight, +20% for each beyond the first (host/coop_world.h); 0, absent and any other value are off
+// Down but not out (host/coop_downed.h, host/coop_downed_room.h): 56 the mode (0 and absent off, only 1 on), 58 the bleed-out seconds (10 to 240), 59 the revive hold in tenths of a second
+// (5 to 100), 61 spectating (0 and absent: a bled-out player is out; 1: he watches a teammate and comes back; counts only while 56 is on), 62 the quarter hearts a revive gives (1 to 80).
+enum { COOP_RULE_DOWNED = 56, COOP_RULE_DOWNED_BLEED = 58, COOP_RULE_DOWNED_HOLD = 59, COOP_RULE_DOWNED_SPECTATE = 61, COOP_RULE_DOWNED_HEARTS = 62 };
 typedef struct {
     uint8_t count;
     uint8_t bytes[3 * COOP_FEATURE_MAX];   // ascending unique u8 ID, little-endian i16 value; ID 0 is reserved

@@ -645,3 +645,53 @@ void coop_downed_game_frame(CoopDownedMachine *m, const CoopDownedGame *game, Co
         m->camera_on = 0;
     }
 }
+
+// --- The wire
+
+size_t coop_downed_pack_status(uint8_t *out, size_t cap, const CoopDownedStatus *status) {
+    CoopDownedStatus sent = *status;
+    sent.player_number = 0;   // the sender is the session's word, never a byte
+    if (cap < COOP_DOWNED_STATUS_BYTES || !coop_downed_status_valid(&sent, 0)) return 0;
+    out[0] = COOP_DOWNED_MSG_STATUS, out[1] = sent.state;
+    out[2] = (uint8_t)(sent.left_tenths & 0xFF), out[3] = (uint8_t)(sent.left_tenths >> 8);
+    out[4] = sent.reviver, out[5] = sent.progress;
+    return COOP_DOWNED_STATUS_BYTES;
+}
+
+size_t coop_downed_pack_revive(uint8_t *out, size_t cap, const CoopDownedRevive *revive) {
+    CoopDownedRevive sent = *revive;
+    sent.player_number = 0;
+    if (cap < COOP_DOWNED_REVIVE_BYTES || !coop_downed_revive_valid(&sent, 0)) return 0;
+    out[0] = COOP_DOWNED_MSG_REVIVE, out[1] = sent.target, out[2] = (uint8_t)sent.holding;
+    return COOP_DOWNED_REVIVE_BYTES;
+}
+
+size_t coop_downed_pack_threat(uint8_t *out, size_t cap, const CoopDownedThreat *threat) {
+    CoopDownedThreat sent = *threat;
+    sent.player_number = 0;
+    if (cap < COOP_DOWNED_THREAT_BYTES || !coop_downed_threat_valid(&sent, 0)) return 0;
+    out[0] = COOP_DOWNED_MSG_THREAT, out[1] = (uint8_t)sent.enemy_near;
+    return COOP_DOWNED_THREAT_BYTES;
+}
+
+int coop_downed_parse(const uint8_t *bytes, size_t n, CoopDownedMsg *out) {
+    CoopDownedMsg m;
+    memset(&m, 0, sizeof m);
+    memset(out, 0, sizeof *out);
+    if (n < 1) return 0;
+    if (bytes[0] == COOP_DOWNED_MSG_STATUS && n == COOP_DOWNED_STATUS_BYTES) {
+        m.status = (CoopDownedStatus){0, bytes[1], (uint16_t)(bytes[2] | bytes[3] << 8), bytes[4], bytes[5]};
+        if (!coop_downed_status_valid(&m.status, 0)) return 0;
+    } else if (bytes[0] == COOP_DOWNED_MSG_REVIVE && n == COOP_DOWNED_REVIVE_BYTES) {
+        m.revive = (CoopDownedRevive){0, bytes[1], bytes[2]};
+        if (!coop_downed_revive_valid(&m.revive, 0)) return 0;
+    } else if (bytes[0] == COOP_DOWNED_MSG_THREAT && n == COOP_DOWNED_THREAT_BYTES) {
+        m.threat = (CoopDownedThreat){0, bytes[1]};
+        if (!coop_downed_threat_valid(&m.threat, 0)) return 0;
+    } else {
+        return 0;
+    }
+    m.type = bytes[0];
+    *out = m;
+    return 1;
+}

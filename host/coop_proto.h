@@ -68,6 +68,8 @@ enum { COOP_K_HELLO = 1, COOP_K_POS = 2, COOP_K_DIGEST = 3, COOP_K_SECTION = 4, 
 enum { COOP_K_PATH = 21, COOP_K_BUILD = 22 };
 // 13: CLOCK, the shared day and night (docs/coop.md, "Shared day and night"): host/coop_clock.h has the message.
 enum { COOP_K_CLOCK = 13 };
+// 23: DOWNED, down but not out (docs/coop.md, "Down but not out"): a player's state (down, watching, out), a revive hold, a threat; host/coop_downed.h has the bytes.
+enum { COOP_K_DOWNED = 23 };
 
 typedef struct {
     uint8_t ver, type;
@@ -320,8 +322,8 @@ int coop_path_parse(const uint8_t *p, size_t n, CoopPathMsg *m);        // 1 whe
 // (a relay and a client talk only when it is equal), this is what two players' games speak between them.
 // COOP_VERSION goes up by one whenever a message of any layer or the way a layer reads one changes, in the commit that changes it, with
 // a row in docs/coop.md's table and a new COOP_BUILD_LABEL: tests/test_coop_version.py checks the table ends with the pair below.
-enum { COOP_VERSION = 8, COOP_BUILD_V1 = 1, COOP_BUILD_LABEL_MAX = 15, COOP_VERSION_LINE = 72 };
-#define COOP_BUILD_LABEL "r25"
+enum { COOP_VERSION = 9, COOP_BUILD_V1 = 1, COOP_BUILD_LABEL_MAX = 15, COOP_VERSION_LINE = 72 };
+#define COOP_BUILD_LABEL "r26"
 #define COOP_BUILD_LAST_UNVERSIONED "r17"   // the newest build that sends no number: how an older one is named in words
 // What two numbers say of a pair of games, as the receiver sees it. SAME is 0: a view that nobody judged (a test's, a layer's own) refuses nobody.
 // PENDING: the other game's number has not come, and the wait for it is not over; NONE: it sends no number (an older build than the gate).

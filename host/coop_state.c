@@ -429,6 +429,17 @@ static const CoopFeatureRule feature_rules[] = {
     // Shared damage (host/coop_world.h): 1 makes the damage the local Link takes 20% greater for each member of the fight beyond the first (at most 200%, a boss's at most 240%). Absent and 0 are off.
     {COOP_RULE_DAMAGE, "coop_damage", 0, 1, 0, "Shared damage",
      "On: the damage you take is 20% more for each other player in the fight (up to 200%, from a shared boss up to 240%), on top of your own Damage taken setting. Needs coop_world bit 2 or 32."},
+    // Down but not out (host/coop_downed_room.h): off unless the maker signs 1 (rule 56); the numbers are the engine's defaults when absent.
+    {COOP_RULE_DOWNED, "coop_downed", 0, 1, 0, "Down but not out",
+     "On: at no hearts, with a friend still standing, you are down: you crawl, nothing hurts you, and a friend who holds A beside you for a few seconds helps you up. Off: the game's own death."},
+    {COOP_RULE_DOWNED_BLEED, "coop_downed_bleed", 10, 240, 45, "Bleed-out seconds",
+     "How long a downed player can be helped before the bleed-out ends. Needs Down but not out."},
+    {COOP_RULE_DOWNED_HOLD, "coop_downed_hold", 5, 100, 30, "Revive hold (tenths of a second)",
+     "How long a friend holds A beside a downed player to help them up. Needs Down but not out."},
+    {COOP_RULE_DOWNED_SPECTATE, "coop_downed_spectate", 0, 1, 0, "Watch when not helped",
+     "On: a player nobody helps in time watches a friend who is still standing and comes back beside them once no enemy is near. Off: he is out and the game's own game over runs. Needs Down but not out."},
+    {COOP_RULE_DOWNED_HEARTS, "coop_downed_hearts", 1, 80, 12, "Hearts after a revive (quarter hearts)",
+     "The hearts a helped player gets up with. Needs Down but not out."},
 };
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop

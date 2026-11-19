@@ -803,6 +803,32 @@
    }
   },
   {
+   "name": "a field's feature, named by its record's path in lowerCamelCase",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hearts",
+    "name": "Hearts",
+    "version": "1.0.0",
+    "requires": [
+     "player.state.maxLife",
+     "game.state.timeOfDay"
+    ]
+   }
+  },
+  {
+   "name": "a feature with a part that starts with a capital",
+   "valid": false,
+   "field": "requires",
+   "manifest": {
+    "id": "mooki/hearts",
+    "name": "Hearts",
+    "version": "1.0.0",
+    "requires": [
+     "player.State.life"
+    ]
+   }
+  },
+  {
    "name": "a name that is not a string",
    "valid": false,
    "field": "name",

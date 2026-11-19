@@ -231,6 +231,7 @@ typedef struct {
     char *id, *path, *rel;
     int package;
     int ok;                 /* the manifest was read */
+    int misplaced;          /* it was, but the folder's place does not match its id (folder_matches) */
     ModManifest man;
     char *text;             /* mod.json's bytes, as read (a package's are compared at its unpack) */
     size_t text_len;
@@ -287,6 +288,18 @@ static void set_state(Row *r, int state, const char *fmt, ...) {
     __atomic_store_n(&r->state, state, __ATOMIC_RELEASE);
 }
 
+/* Whether a folder with mod.json sits where its id says (docs/modding/manifest.md, Ids). The launcher installs a mod of the
+   portal into mods/<owner>/<name>/, its id owner/name: a folder in a folder of the mods folder is at <owner>/<name> of its
+   id (rel ends with "/<id>", or is it: mods/<owner>/<name>/, or deeper as emulators keep folders of folders), so two
+   copies cannot claim one id from two unrelated places, and a folder renamed by hand is named, not loaded under an id it
+   no longer shows. A folder directly in the mods folder (mods/<name>/: no owner folder) may hold any id: a mod put there
+   by hand or being made. Byte for byte: ids are lower case, and so are the folders the launcher makes */
+static int folder_matches(const char *rel, const char *id) {
+    if (!strchr(rel, '/')) return 1;
+    const size_t rl = strlen(rel), il = strlen(id);
+    return rl >= il && !memcmp(rel + rl - il, id, il) && (rl == il || rel[rl - il - 1] == '/');
+}
+
 const char *modrt_found(const char *path, const char *rel, int package) {
     Found f;
     memset(&f, 0, sizeof f);
@@ -336,6 +349,11 @@ const char *modrt_found(const char *path, const char *rel, int package) {
         if (!f.ok) {
             mod_manifest_free(&f.man);
             snprintf(f.why, sizeof f.why, "mod.json%s%s: %s", *field ? ", " : "", field, why);
+        } else if (!package && !folder_matches(rel, f.man.id)) {
+            snprintf(f.why, sizeof f.why, "its folder mods/%.80s is not where its id %.130s goes: a mod in an owner's folder "
+                     "is at mods/<owner>/<name>/ of its id", rel, f.man.id);
+            mod_manifest_free(&f.man);
+            f.ok = 0, f.misplaced = 1;
         }
     }
     if (f.ok) f.id = dupstr(f.man.id);
@@ -596,7 +614,7 @@ void modrt_resolve(const char *cache_dir) {
 
 int modrt_broken(const char *id) {
     for (int i = 0; i < nfound; i++)
-        if (!strcmp(found[i].id, id)) return !found[i].ok;
+        if (!strcmp(found[i].id, id)) return !found[i].ok && !found[i].misplaced;   /* (a misplaced one serves nothing) */
     return 0;
 }
 
@@ -718,7 +736,8 @@ void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size
     size_t k = 0;
 #define ADD(buf, cap, ...) (k += (size_t)snprintf(buf + k, k < cap ? cap - k : 0, __VA_ARGS__), k = k < cap ? k : cap - 1)
     if (!f->ok) {
-        ADD(detail, detail_cap, "%s: mod.json cannot be read.", f->package ? "A package" : "A folder");
+        if (f->misplaced) ADD(detail, detail_cap, "A folder: not where its id goes.");
+        else ADD(detail, detail_cap, "%s: mod.json cannot be read.", f->package ? "A package" : "A folder");
     } else {
         const ModManifest *m = &f->man;
         ADD(detail, detail_cap, "%s %u.%u.%u%s. ", m->name ? m->name : m->id, m->version.major, m->version.minor,

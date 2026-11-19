@@ -563,6 +563,26 @@ def check_loader(exe, tmp, c):
     c.true("loader: and the tab says why", any(l.startswith("tab A folder: mod.json cannot be read.") for l in lines),
            "\n".join(lines))
     c.true("resolver: not loaded", "loads 0" in lines)
+    # where a folder with mod.json sits: in an owner's folder at <owner>/<name> of its id (the launcher's mods/<owner>/<name>/,
+    # or deeper), directly in mods/ with any id; elsewhere refused, as no mod.json read, and nothing of it served
+    write_mod(mods / "o" / "placed", "", {"id": "o/placed"})
+    write_mod(mods / "contents" / "o" / "deep", "", {"id": "o/deep"})
+    write_mod(mods / "solo", "", {"id": "someone/solo-mod"})
+    write_mod(mods / "o" / "renamed", "", {"id": "o/original"})
+    write_mod(mods / "p" / "q" / "r", "", {"id": "q/other"})
+    lines = drive(exe, ["found %s o/placed 0" % (mods / "o" / "placed"),
+                        "found %s contents/o/deep 0" % (mods / "contents" / "o" / "deep"),
+                        "found %s solo 0" % (mods / "solo"), "found %s o/renamed 0" % (mods / "o" / "renamed"),
+                        "found %s p/q/r 0" % (mods / "p" / "q" / "r"), "listed local/o/renamed 1 - -", "resolve %s" % cache,
+                        "tab local/o/renamed"])
+    c.eq("loader: a folder's id is its manifest's where the folder matches it, local/ and its path where not",
+         [l for l in lines if l.startswith("found ")],
+         ["found o/placed", "found o/deep", "found someone/solo-mod", "found local/o/renamed", "found local/p/q/r"])
+    c.true("loader: a misplaced folder is named, with where its id goes",
+           any("o/renamed: not a mod that can load: its folder mods/o/renamed is not where its id o/original goes" in l
+               for l in lines), "\n".join(lines))
+    c.true("loader: and its tab row says so", any(l.startswith("tab A folder: not where its id goes.") for l in lines),
+           "\n".join(lines))
     # requires a feature this build lacks (a field's, named by its record's path)
     write_mod(mods / "c" / "req", "", {"id": "c/req", "requires": ["player.state.maxLife"]})
     lines = drive(exe, ["remove player.state.maxLife", "found %s c/req 0" % (mods / "c" / "req"),

@@ -130,6 +130,14 @@ A mod you never publish can use any owner, by convention `local/`.
 | `a/-b`, `a/b..c`, `a/b/c` | refused |
 | `longshot/hud` | refused: reserved |
 
+**Where the folder goes.** A mod from the portal is installed by the launcher into `mods/<owner>/<name>/`, its id's
+own path, and named `owner/name` in `mods.json`. A folder with `mod.json` inside another folder of the `mods` folder
+must sit at `<owner>/<name>` of its id (`mods/mooki/heart-tracker/` for `mooki/heart-tracker`; deeper is fine as long as
+it ends so); one that does not is refused, with the reason in the log and its Mods tab row (`its folder mods/... is
+not where its id ... goes`), and nothing of it is served. A folder directly in `mods/` (`mods/heart-tracker/`) may hold
+any id: that is how a mod you are making, or one you unpacked by hand, sits. A folder or file **without** `mod.json`
+(an emulator mod) has no owner and is named `local/` and its path under the mods folder.
+
 ## Versions
 
 A mod's `version` is exactly three whole numbers, `major.minor.patch`, each from 0 to 65535, with no leading zeros:

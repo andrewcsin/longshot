@@ -28,11 +28,14 @@ extern "C" {
 /* host/mods.c, walking the mods folder: path (UTF-8) is a folder holding mod.json (package 0), or a .lsmod or .zip file
    (package 1); rel is its place under the mods folder, '/' between folders. Reads its manifest (from the archive's index for a
    package: nothing is unpacked here). Returns the mod's id, the loader's own copy (valid for the run): the manifest's, or
-   "local/<rel>" for a folder or a .lsmod whose mod.json cannot be read (it never loads; the log and the Mods tab say why).
+   "local/<rel>" for a folder or a .lsmod whose mod.json cannot be read, and for a folder that is not where its id goes (a
+   folder in a folder must be at <owner>/<name> of its id, as the launcher installs mods/<owner>/<name>/; one directly in
+   the mods folder may hold any id): it never loads; the log and the Mods tab say why.
    NULL for a .zip with no mod.json at its root, which is not the loader's (an emulator mod's plain .zip) */
 const char *modrt_found(const char *path, const char *rel, int package);
 
-/* 1 when the mod.json modrt_found read for this id cannot be read (the id is then "local/<rel>") */
+/* 1 when the mod.json modrt_found read for this id cannot be read (the id is then "local/<rel>"; host/mods.c serves its
+   romfs folder as an emulator mod's). 0 for a folder that is not where its id goes: it is refused whole, romfs too */
 int modrt_broken(const char *id);
 
 /* Each row modrt_found gave, in the Mods tab's order (mods.json's, then the mods it does not name): whether it is on, and its

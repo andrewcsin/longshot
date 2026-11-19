@@ -46,7 +46,9 @@
    waits for a build, from that line, as for a patch file. The game's own main, rtld or sdk replaced whole cannot be loaded:
    the game's code is compiled ahead of time, and the build never takes one (exefs_module, exefs_status).
    (longshot) Manifest mods (the Modding API spec's 5.5): a folder holding mod.json, or a package (.lsmod, or a .zip with
-   mod.json at its root), anywhere a mod may be. Each is one row under its manifest's id, off when mods.json does not name it
+   mod.json at its root), anywhere a mod may be. Each is one row under its manifest's id (a folder in a folder must sit at
+   <owner>/<name> of that id, as the launcher installs mods/<owner>/<name>/: the loader refuses one that does not, under
+   local/ and its path, and nothing of it is served; host/modapi/loader.c folder_matches), off when mods.json does not name it
    yet (the player has not seen what it asks for); the loader of host/modapi/ reads the manifests, resolves their
    dependencies, and starts the scripts (host/modapi/modrt.h). A manifest mod's romfs folder is served as an emulator mod's
    when the resolver loads it. With none, the loader is never called.

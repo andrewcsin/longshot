@@ -1,0 +1,32 @@
+# Misbehaving: a test mod, never to be published
+
+> **This is not an example to follow, and not a mod to install or publish.** It breaks the modding API's rules on
+> purpose, so that its tests can check the fake game turns each misdeed into the fault the docs promise, and goes on.
+> Its `mod.json` says so in a field of its own (`x-test-only`) and has no `license`, which the portal requires.
+
+Each update, the mod does what the name of Link's map says (the tests pick the map):
+
+| Map | Misdeed | What it becomes |
+|---|---|---|
+| (the test revokes `state.read`) | `game.on("update")` without its permission | `PermissionDenied` naming `state.read`; the mod does not start |
+| `misbehave-flood` | 150 log lines in one frame | `LimitExceeded` at the 101st; the first 100 are kept |
+| `misbehave-loop` | a listener that never returns | cut off after 2 s: a `Timeout` fault, and the next frames run normally |
+| `misbehave-wrong-type` | `longshot.has(42)` | `BadArgument`: the feature must be a string |
+| `misbehave-no-argument` | `game.flags.exists()` | `BadArgument`: it takes 1 argument |
+| `misbehave-lone-surrogate` | `log.info("\uD83D")` | `BadArgument`: not well-formed text; nothing logged |
+| `misbehave-no-such-event` | `game.on("no-such-event", ...)` | `BadArgument`, naming the events there are |
+| `misbehave-throw` | a listener that throws | a fault carrying the mod's own error |
+
+The fault count is checked with a lenient fake game (`strict: false`, as the game counts): three faults in a minute
+stop the mod (and a stopped mod gets no more frames), three spread over more than a minute do not, and every kind of
+fault above counts.
+
+**A non-finite number** (`NaN`, an infinity) cannot be passed by a mod in API 0.1: no function takes a number. The
+tests show the check where it applies today, on the test's own `setPlayer` and `setState`; a mod-side case comes with
+the first function that takes a number.
+
+Run the tests from the root of a Longshot checkout (Node 22 or later); the endless loop takes 2 s:
+
+```sh
+node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving
+```

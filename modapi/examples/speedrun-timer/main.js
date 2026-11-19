@@ -1,0 +1,58 @@
+// Speedrun Timer: keeps a split for each stretch of the run spent in one area (map), and logs each split as the
+// area changes, then the run's total and the time per area when the game goes back to the title screen.
+//
+// Time counts only in play: not on the title screen, while loading, paused or in a movie. Plain JavaScript.
+
+const { log, game } = longshot;
+
+/** Seconds as the splits show them. */
+const fmt = (seconds) => seconds.toFixed(2);
+
+/** @type {{ area: string, seconds: number }[]} this run's splits, in order */
+let splits = [];
+/** @type {Map<string, number>} seconds in each area over the whole run, in the order first entered */
+let perArea = new Map();
+/** @type {string | null} the area of the split being timed; null on the title screen */
+let area = null;
+let seconds = 0;
+/** Real seconds of the frames since the last update. */
+let pending = 0;
+
+function closeSplit() {
+  if (area === null)
+    return;
+  splits.push({ area, seconds });
+  perArea.set(area, (perArea.get(area) ?? 0) + seconds);
+  log.info(`split ${splits.length}: ${area} ${fmt(seconds)} s`);
+}
+
+function endRun() {
+  if (!splits.length)
+    return;
+  const total = splits.reduce((sum, s) => sum + s.seconds, 0);
+  const areas = [...perArea].map(([name, s]) => `${name} ${fmt(s)}`).join(", ");
+  log.info(`run: ${splits.length} splits, ${fmt(total)} s; ${areas}`);
+  splits = [];
+  perArea = new Map();
+}
+
+// `frame` comes first in a frame and carries the real time since the last one: count it here...
+game.on("frame", (e) => {
+  pending += e.dt;
+});
+
+// ...and give it to an area in `update`, where the game's state is read consistently.
+game.on("update", () => {
+  const s = game.state();
+  const dt = pending;
+  pending = 0;
+  if (s.map !== area) {     // a new area, or the title screen (map is null there)
+    closeSplit();
+    if (s.map === null)
+      endRun();
+    area = s.map;
+    seconds = 0;
+  }
+  if (area !== null && s.mode === "play")
+    seconds += dt;
+});

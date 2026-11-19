@@ -71,7 +71,8 @@ from a mod.
   on and goes after the named ones, by its path below the root, ignoring case. With no `mods.json` the order is the
   paths', so numbering mods (`01-...`, `02-...`) at one level still sets it.
 - **The list.** `mods.json` is the file `HOS_MODS_LIST=<path>` names, when it is set (the launcher keeps one list per
-  instance and names it at every start; nothing is carried into it and the game leaves no note for the build); else it
+  instance and names it at every start; nothing is carried into it and the game leaves no note for the build, and takes away a note an earlier start left, so
+  that a build not given the list does not take the acceptance of another list's mods); else it
   sits beside `longshot_options.ini` (the user folder, else the game folder):
   `{ "mods": [ { "id": "local/<path under mods>", "enabled": true }, ... ], "cheats": { "<key>": true } }`. The game
   writes only what the tab changed, onto the file as it is then; keys it doesn't know and entries of mods that aren't
@@ -82,7 +83,10 @@ from a mod.
   built by tools that take it has a `mods_switches=` line in its `longshot_version.txt`, the mods' switches that
   folder's game reads, comma-separated: `HOS_MODS_LIST,HOS_NO_MODS`, `MODS_SWITCHES` in `nx2/make_game.py`; a launcher
   sets them only for a game that has them, and a folder without the line was built by tools from before them), then
-  `make_game.py --user <folder>`, `HOS_OPTIONS_FILE`, or the note the game leaves in `modcache/mods_json.txt`.
+  `make_game.py --user <folder>`, `HOS_OPTIONS_FILE`, or the note the game leaves in `modcache/mods_json.txt`. **A
+  builder for a launcher instance must pass `--mods` with that instance's list:** the game started with
+  `HOS_MODS_LIST` leaves no note, so a build without `--mods` reads the game folder's list (or none) and takes no mod
+  the instance's list accepted.
 - **`accepted`** (in a mod's entry): the code the player accepted, for a mod that changes the game's code (its
   `exefs` folder has patch files, `.ips` or `.pchtxt`, or code modules, `subsdk*`; any case; a patch set,
   `atmosphere/exefs_patches/<name>/`, has its patch files in the folder itself, and those are its code). A mod with

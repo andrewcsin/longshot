@@ -544,7 +544,8 @@ LAUNCHER = '''{ "profile": "randomizer",
 
 
 def named_list(built, tmp):
-    """HOS_MODS_LIST: the launcher names the list for an instance; nothing is carried into it and no note is left"""
+    """HOS_MODS_LIST: the launcher names the list for an instance; nothing is carried into it, no note is left, and a note an
+    earlier start left is taken away (a build without --mods must not read another list's acceptance)"""
     g = Game(built, tmp / "named", ["a", "b", "c"])
     user, inst, own = g.top / "user-folder", g.top / "instance", g.top / "own"
     for d in (user, inst, own):
@@ -552,6 +553,12 @@ def named_list(built, tmp):
     mine = [("a", False), ("c", True), ("b", True)]
     start, end, log = g.run(ops=["edit", 0, 0, "edit", 2, 2])   # (by itself first: the game folder's list)
     need(end == mine, "by itself: %r" % end)
+    # (a start through another user folder (the game folder's list copied there) leaves the note a build follows;
+    # HOS_MODS_LIST's next start takes it away)
+    other = g.top / "other-user"
+    other.mkdir()
+    g.run("--user", str(other))
+    need((g.dir / "modcache" / "mods_json.txt").exists(), "a start with a user folder left no note for the build")
     beside = (g.dir / "mods.json").read_bytes()
     old_text = "off b\n"
     (g.dir / "longshot_mods.txt").write_text(old_text, encoding="utf-8")
@@ -564,7 +571,8 @@ def named_list(built, tmp):
     need((g.dir / "mods.json").read_bytes() == beside and not (user / "mods.json").exists() and "copied" not in log and
          (g.dir / "longshot_mods.txt").read_text(encoding="utf-8") == old_text and not (g.dir / "longshot_mods.txt.imported").exists(),
          "HOS_MODS_LIST: another list was written, carried or imported:\n" + log)
-    need(not (g.dir / "modcache" / "mods_json.txt").exists(), "HOS_MODS_LIST: a note was left for the build")
+    need(not (g.dir / "modcache" / "mods_json.txt").exists() and "mods_json.txt is taken away" in log,
+         "HOS_MODS_LIST: an older note was left for the build:\n" + log)
     need("the list (the order and the switches) is" not in log and "no list yet (%s)" % named in log, "the log of the first start:\n" + log)
     # (the build given the same file, make_game.py --mods: it counts before --user and HOS_OPTIONS_FILE, and the game folder's
     # lists are not read in its place)
@@ -582,7 +590,8 @@ def named_list(built, tmp):
     # (without it again: the game folder's list, as it was)
     start, end, log = g.run()
     need(start == mine, "by itself after HOS_MODS_LIST: %r" % start)
-    print("ok: HOS_MODS_LIST names the list, ahead of the settings file's folder; nothing is carried into it and no note is left")
+    print("ok: HOS_MODS_LIST names the list, ahead of the settings file's folder; nothing is carried into it, no note is left "
+          "and an older one is taken away")
 
 
 def safe_start(built, tmp):

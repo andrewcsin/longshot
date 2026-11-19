@@ -163,7 +163,7 @@ MUTATIONS = {
     "timer-never-cancelled": ("    if (open) {\n        W.closed_ms = 0;\n        return;\n    }\n", "    if (open) return;\n"),
     "open-tick-closes": ("    if (open) {\n        W.closed_ms = 0;\n        return;\n    }\n", "    if (open) W.closed_ms = 0;\n"),
     "timer-restarted-every-tick": ("if (!W.closed_ms) W.closed_ms = now;", "W.closed_ms = now;"),
-    "end-waits": ("    world_forgets(coop_now_ms(), 0);\n", "    world_waits(coop_now_ms());\n"),
+    "end-waits": ("    world_forgets(coop_now_ms(), 0);\n", "    world_waits(coop_now_ms(), 0);\n"),
     "wait-without-holding": ("room.session[W.self] = W.session, room.holding = 1;", "room.session[W.self] = W.session;"),
     "wait-without-session": ("room.session[W.self] = W.session, room.holding = 1;", "room.holding = 1;"),
     "wait-wrong-session": ("room.session[W.self] = W.session, room.holding = 1;", "room.session[W.self] = W.session + 1, room.holding = 1;"),

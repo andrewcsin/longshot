@@ -50,12 +50,13 @@ enum {
     A_PARTS = 0x270, A_POS = 0x31c, PARTS_LIFE = 0x2b8, LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, LIFE_MAX_CELL = 0x1c18, CELL_VALUE = 8,
     CONSENT_MS = 250, DENY_MS = 1000, FRESH_MS = 5000, WRITE_RETRY_MS = 3000, STATUS_MS = 10000, POSE_HOLD_MS = 1500,
     MOVE_TRY_MS = 3000, MOVE_KEEP_MS = 250, MOVE_FAIL_MS = 2000, MOVE_NEAR_SQ = 4,   /* the respawn's move: the owner may be busy this long; Link is read this long after the placement, and given up on after this; near is within 2 m */
+    TRAVEL_FAIL_MS = 15000, TRAVEL_GAP_MS = 400, TRAVEL_SETTLE_MS = 750,   /* the respawn at the own map's entrance: given up on after this; Link's updates stopped this long means the map reloaded; no event and no loading this long after, and it is done */
     CAM_FRESH_MS = 250,   /* the spectator camera is the game's own again when no frame has set it for this long */
     MAX_PLAUSIBLE_MIN = 12, MAX_PLAUSIBLE_MAX = 80   /* a maximum in quarter hearts: three hearts to twenty */
 };
 
-enum { DW_LIFE, DW_PLACE };
-typedef struct { uint64_t cell; uint32_t life; int op; float pos[3]; } DownedWrite;   /* op DW_LIFE writes `life` to `cell`; DW_PLACE puts Link at `pos` */
+enum { DW_LIFE, DW_PLACE, DW_TRAVEL };
+typedef struct { uint64_t cell; uint32_t life; int op; float pos[3]; int dest; } DownedWrite;   /* op DW_LIFE writes `life` to `cell`; DW_PLACE puts Link at `pos`; DW_TRAVEL asks the map change to destination `dest` */
 typedef struct { uint64_t at; float position[3], yaw; char scene[COOP_POS_TEXT + 1]; } HeldPlace;
 typedef struct { Ctx *c; uint64_t actor; } DownedGame;
 
@@ -70,7 +71,8 @@ static struct {
     uint64_t consent_at, deny_since, status_at, write_since, loading_since[COOP_MAX_MEMBERS + 1];
     uint32_t pending_life, shown_was;
     HeldPlace held[COOP_MAX_MEMBERS + 1];   /* each member's last place read, for a moment */
-    struct { int phase, answer; uint8_t member; float target[3]; uint64_t since; } mv;   /* the respawn's move beside a member (move_start) */
+    struct { int phase, answer, dest, reloaded; uint8_t member; float target[3]; uint64_t since, busy_at, last_at, actor0; } mv;   /* the respawn's move (move_start: beside a member; entrance_start: the own map's entrance) */
+    int entrance_dest;             /* the destination of Link's own map while spectating, -1 when it has none (entrance_dest) */
     SRWLOCK cam_lock;              /* the spectator camera: set on Link's update, read by the view hook, maybe on another worker thread of the game */
     struct { int on; uint8_t member; uint64_t at; double eye[3], target[3]; } cam;
     uint8_t cam_logged;            /* the member the camera was last said to follow (0 none) */
@@ -121,9 +123,15 @@ static int place_link(const DownedGame *g, const float pos[3]) {
     OotCoopWarpLocal local;
     return parts && hos_oot_coop_warp_local(g->c, g->actor, parts, &local) && !local.event && !local.loading && local.safe && hos_oot_coop_warp_place(g->c, parts, pos);
 }
+static int travel_link(const DownedGame *g, int dest) {
+    const uint64_t parts = rd64(g->c, g->actor + A_PARTS);
+    OotCoopWarpLocal local;
+    return parts && hos_oot_coop_warp_local(g->c, g->actor, parts, &local) && !local.event && !local.loading && local.safe && !local.travelling && hos_oot_coop_warp_travel(g->c, g->actor, dest);
+}
 static int downed_write(void *game, const void *payload) {
     const DownedWrite *w = payload;
     const DownedGame *g = game;
+    if (w->op == DW_TRAVEL) return g && g->c && hos_oot_coop_playing() && travel_link(g, w->dest);
     if (w->op == DW_PLACE) return g && g->c && hos_oot_coop_playing() && place_link(g, w->pos);
     LinkLife now;
     if (!g || !g->c || !hos_oot_coop_playing() || !read_life(g->c, g->actor, &now) || now.cell != w->cell) return 0;
@@ -242,12 +250,13 @@ static void test_down(Ctx *c, const LinkLife *ll) {
 
 /* The respawn's move beside a member (the engine's move_beside, asked once; it then polls `moved` until DONE, FAILED or 20 s). Link is placed 1.25 m from the member along its
    heading and 0.1 m up, as Go to friend places a traveller (host/oot_coop_warp.c), but through the DOWNED writer, so the room's rule 64 does not gate it, and only in the map Link is
-   in: his own map's entrance is not made, so a failed move leaves the engine to get him up where he lies. The answer comes in a later frame: DONE once Link reads near the place,
+   in. A failed move leaves the engine to ask for the entrance of Link's own map (entrance_start), and after that to get him up where he lies. The answer comes in a later frame: DONE once Link reads near the place,
    FAILED when no fresh precise place of the member is known in this map, the game refuses, Link is not near the place MOVE_FAIL_MS after it was made, or the owner stays busy MOVE_TRY_MS. */
-enum { MV_NONE, MV_PLACE, MV_CHECK };
+enum { MV_NONE, MV_PLACE, MV_CHECK, MV_TRAVEL, MV_RELOAD };
 
 static void move_fail(const char *why) {
-    hos_log("coop: downed: the move beside member %u failed: %s", D.mv.member, why);
+    if (D.mv.member) hos_log("coop: downed: the move beside member %u failed: %s", D.mv.member, why);
+    else hos_log("coop: downed: the move to the entrance of this player's own map failed: %s", why);
     D.mv.phase = MV_NONE, D.mv.answer = COOP_DOWNED_MOVED_FAILED;
 }
 
@@ -278,13 +287,62 @@ static void move_start(const CoopDownedRoomIn *in, uint8_t number, uint64_t now)
     D.mv.phase = MV_PLACE, D.mv.since = now;
 }
 
+/* The respawn at the entrance of Link's own map (the engine's move_entrance, asked after the move beside a friend failed: no friend in this map, no place of his, a refusal). The entrance is the
+   start position of the destination whose map is Link's own map and age in the host's list (host/hos_main.c: the Go to friend layer proved two, Kokiri Forest and Hyrule Field; any other map has
+   none and Link gets up where he lies), reached by the game's own map change, whose arrival event puts him there. Through the DOWNED writer, so rule 64 does not gate it. Link's updates stop during
+   the load: it counts as reloaded when his actor changed or two updates were TRAVEL_GAP_MS apart, and it is done when no event, no load and no travel has been seen for TRAVEL_SETTLE_MS after that. */
+static int entrance_dest(Ctx *c, uint64_t actor, const char *scene) {
+    const uint64_t parts = rd64(c, actor + A_PARTS);
+    OotCoopWarpLocal local;
+    if (!parts || !hos_oot_coop_warp_local(c, actor, parts, &local)) return -1;
+    return hos_oot_coop_warp_destination(scene, local.child);
+}
+
+static void entrance_start(uint64_t now) {
+    memset(&D.mv, 0, sizeof D.mv);
+    D.mv.dest = D.entrance_dest;
+    hos_log("coop: downed: the respawn moves this player to the entrance of his own map");
+    D.mv.phase = MV_TRAVEL, D.mv.since = now;
+}
+
+static void travel_step(Ctx *c, uint64_t actor, uint64_t now) {
+    if (D.mv.phase == MV_TRAVEL) {
+        CoopGameplayTicket ticket;
+        int result = -1;
+        if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {
+            const DownedWrite w = {0, 0, DW_TRAVEL, {0, 0, 0}, D.mv.dest};
+            const DownedGame g = {c, actor};
+            result = hos_oot_coop_gameplay_dispatch(&ticket, &w, sizeof w, (void *)&g);
+        }
+        if (result == 1) D.mv.phase = MV_RELOAD, D.mv.since = D.mv.busy_at = D.mv.last_at = now, D.mv.actor0 = actor;
+        else if (result == 0) move_fail("the game refused the map change");
+        else if (now - D.mv.since >= MOVE_TRY_MS) move_fail("the owner was busy");
+        return;
+    }
+    if (actor != D.mv.actor0 || now - D.mv.last_at >= TRAVEL_GAP_MS) D.mv.reloaded = 1;
+    D.mv.last_at = now;
+    const uint64_t parts = rd64(c, actor + A_PARTS);
+    OotCoopWarpLocal local;
+    if (!parts || !hos_oot_coop_warp_local(c, actor, parts, &local) || local.event || local.loading || !local.safe || local.travelling) D.mv.busy_at = now;
+    if (D.mv.reloaded && now - D.mv.busy_at >= TRAVEL_SETTLE_MS) {
+        hos_log("coop: downed: back at the entrance of this player's own map");
+        D.mv.phase = MV_NONE, D.mv.answer = COOP_DOWNED_MOVED_DONE;
+    } else if (now - D.mv.since >= TRAVEL_FAIL_MS) {
+        move_fail("the map did not come back");
+    }
+}
+
 static void move_step(Ctx *c, uint64_t actor, const CoopDownedRoomIn *in, uint64_t now) {
     if (D.mv.phase == MV_NONE) return;
+    if (D.mv.phase == MV_TRAVEL || D.mv.phase == MV_RELOAD) {
+        travel_step(c, actor, now);
+        return;
+    }
     if (D.mv.phase == MV_PLACE) {
         CoopGameplayTicket ticket;
         int result = -1;
         if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {
-            const DownedWrite w = {0, 0, DW_PLACE, {D.mv.target[0], D.mv.target[1], D.mv.target[2]}};
+            const DownedWrite w = {0, 0, DW_PLACE, {D.mv.target[0], D.mv.target[1], D.mv.target[2]}, 0};
             const DownedGame g = {c, actor};
             result = hos_oot_coop_gameplay_dispatch(&ticket, &w, sizeof w, (void *)&g);
         }
@@ -305,7 +363,8 @@ static void move_step(Ctx *c, uint64_t actor, const CoopDownedRoomIn *in, uint64
 }
 
 /* The spectator camera (down but not out): while this player watches a friend who is in this map with a place read in the last 1.5 s, the gameplay view is a third-person look at
-   that friend: the target his chest (1 m up), the eye 4 m behind him along his heading and 2 m up (host/hos_main.c hos_oot_free_view makes the matrix: host/oot_spectator_view.h). Nothing
+   that friend: the target his chest (1 m up), the eye 2.5 m behind him along his heading and 1.5 m up (host/hos_main.c hos_oot_free_view makes the matrix: host/oot_spectator_view.h). The eye is kept near
+   because nothing here casts a ray against the game's geometry (no row of the function map says where its physics world is or how a cast is asked: docs/coop.md says so): in a small room a far eye sat behind a pillar. Nothing
    else turns it on: not watching, a friend in another map or with no fresh place, and the camera is the game's own. */
 static void camera_set(const CoopDownedRoomOut *out, uint64_t now) {
     const uint8_t who = out->camera_here ? out->camera_watching : 0;   /* (the engine says 0 or a member number, 1 to COOP_MAX_MEMBERS, and `here` only for one in this map with a place; held[0] is never read) */
@@ -315,7 +374,7 @@ static void camera_set(const CoopDownedRoomOut *out, uint64_t now) {
     if (on) {
         for (int i = 0; i < 3; i++) target[i] = h->position[i];
         target[1] += 1.0;
-        eye[0] = target[0] - 4.0 * cos(h->yaw), eye[1] = target[1] + 2.0, eye[2] = target[2] + 4.0 * sin(h->yaw);
+        eye[0] = target[0] - 2.5 * cos(h->yaw), eye[1] = target[1] + 1.5, eye[2] = target[2] + 2.5 * sin(h->yaw);
     }
     AcquireSRWLockExclusive(&D.cam_lock);
     D.cam.on = on, D.cam.member = on ? who : 0, D.cam.at = now;
@@ -375,8 +434,9 @@ static void update(Ctx *c, uint64_t actor) {
     CoopDownedMember members[COOP_MAX_MEMBERS];
     in.members = members;
     in.members_n = enabled ? members_of(now, members) : 0;
-    in.move_beside_takes = has;   /* (placed in this map; the entrance of Link's own map is not made: a failed placement leaves the engine to get him up where he lies) */
-    in.move_entrance_takes = 0;
+    in.move_beside_takes = has;   /* (placed in this map: a failed placement leaves the engine to ask for the entrance of Link's own map, and after that to get him up where he lies) */
+    D.entrance_dest = has && D.last_state == COOP_DOWNED_STATE_SPECTATING ? entrance_dest(c, actor, in.scene) : -1;
+    in.move_entrance_takes = D.entrance_dest >= 0;
     in.moved = (CoopDownedMoved)D.mv.answer, D.mv.answer = COOP_DOWNED_MOVED_NONE;
     const uint32_t shown = enabled ? hos_oot_coop_shown() : 0;
 
@@ -393,6 +453,7 @@ static void update(Ctx *c, uint64_t actor) {
     __atomic_store_n(&D.pad_mode, enabled ? (int)out.pad : (int)COOP_DOWNED_PADMODE_GAME, __ATOMIC_RELEASE);
     for (size_t i = 0; i < out.n_send; i++) send_to_members(&out.send[i]);
     if (out.move_beside) move_start(&in, out.move_beside, now);
+    if (out.move_entrance && in.move_entrance_takes) entrance_start(now);
     move_step(c, actor, &in, now);
     camera_set(&out, now);
 
@@ -401,7 +462,7 @@ static void update(Ctx *c, uint64_t actor) {
         CoopGameplayTicket ticket;
         int result = 0;
         if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {
-            const DownedWrite w = {ll.cell, D.pending_life, DW_LIFE, {0}};
+            const DownedWrite w = {ll.cell, D.pending_life, DW_LIFE, {0}, 0};
             const DownedGame g = {c, actor};
             result = hos_oot_coop_gameplay_dispatch(&ticket, &w, sizeof w, (void *)&g);
         }

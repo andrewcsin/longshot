@@ -103,12 +103,12 @@ int hos_oot_current_map(char *out, size_t cap) { snprintf(out, cap, "%s", map_na
 static int playing, warp_event, offers_read;
 int hos_oot_coop_playing(void) { return playing; }
 int hos_oot_coop_warp_event(Ctx *c) { (void)c; return warp_event; }
-static int place_calls, place_result = 1, place_moves = 1, local_safe = 1, local_loading;   /* place_moves: 0 the game keeps Link where he was, 1 puts him there, 2 puts him 5 m off */
+static int place_calls, place_result = 1, place_moves = 1, local_safe = 1, local_loading, local_travelling, local_child;   /* place_moves: 0 the game keeps Link where he was, 1 puts him there, 2 puts him 5 m off */
 static float place_pos[3];
 int hos_oot_coop_warp_local(Ctx *c, uint64_t actor, uint64_t components, OotCoopWarpLocal *out) {
     (void)c, (void)actor, (void)components;
     memset(out, 0, sizeof *out);
-    out->safe = local_safe, out->loading = local_loading, out->event = warp_event;
+    out->safe = local_safe, out->loading = local_loading, out->event = warp_event, out->travelling = local_travelling, out->child = local_child;
     return 1;
 }
 int hos_oot_coop_warp_place(Ctx *c, uint64_t components, const float pos[3]) {
@@ -124,6 +124,9 @@ int hos_oot_coop_warp_place(Ctx *c, uint64_t components, const float pos[3]) {
         }
     return place_result;
 }
+static int travel_calls, travel_dest = -1, travel_result = 1, dest_value = -1, dest_child;   /* dest_value: the destination the own map ("Field") has for the age dest_child, -1 none */
+int hos_oot_coop_warp_destination(const char *map, int child) { return !strcmp(map, "Field") && child == dest_child ? dest_value : -1; }
+int hos_oot_coop_warp_travel(Ctx *c, uint64_t actor, int destination) { (void)c, (void)actor; travel_calls++, travel_dest = destination; return travel_result; }
 static uint32_t shown;
 uint32_t hos_oot_coop_shown(void) { return shown; }
 static CoopView view;
@@ -192,7 +195,8 @@ static void reset(void) {
     readable = 1; build_id = good_id;
     try_calls = 0;
     owner_busy = dispatch_busy = ticket_fails = lock_fail = dispatches = warp_event = offers_read = tickets_asked = 0;
-    place_calls = 0, place_result = place_moves = local_safe = 1, local_loading = 0;
+    place_calls = 0, place_result = place_moves = local_safe = 1, local_loading = local_travelling = local_child = 0;
+    travel_calls = 0, travel_dest = -1, travel_result = 1, dest_value = -1, dest_child = 0;
     guard_bound = 1, guard_state = guard_calls = 0;
     reads = stores = 0;
     unsetenv("HOS_COOP_TEST_DOWN"); unsetenv("HOS_COOP_TEST_HOLD"); unsetenv("HOS_COOP_TRACE");
@@ -481,7 +485,7 @@ int main(void) {
     {
         Ctx c = {{0}};
         DownedGame g = {&c, ACTOR};
-        DownedWrite w = {CELL, 9, DW_LIFE, {0}};
+        DownedWrite w = {CELL, 9, DW_LIFE, {0}, 0};
         assert(downed_write(&g, &w) == 1 && life() == 9);
         w.cell = CELL + 4;
         assert(downed_write(&g, &w) == 0 && life() == 9);
@@ -892,7 +896,7 @@ int main(void) {
         assert(D.mv.answer == COOP_DOWNED_MOVED_NONE && D.mv.phase == MV_PLACE);
         CoopGameplayTicket t;
         assert(hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &t));
-        const DownedWrite w = {0, 0, DW_PLACE, {1.0f, 2.0f, 3.0f}};
+        const DownedWrite w = {0, 0, DW_PLACE, {1.0f, 2.0f, 3.0f}, 0};
         Ctx c = {{0}};
         const DownedGame g = {&c, ACTOR};
         place_calls = 0;
@@ -903,9 +907,28 @@ int main(void) {
         assert(hos_oot_coop_gameplay_dispatch(&t, &w, sizeof w, (void *)&g) == 0 && place_calls == 0);
         put(ACTOR + 0x270, PARTS, 8);
         assert(hos_oot_coop_gameplay_dispatch(&t, &w, sizeof w, (void *)&g) == 1 && place_calls == 1 && place_pos[2] == 3.0f);
+        /* the map change through the writer: only a game being played, only with Link's parts readable, not in an event, not loading, at a safe moment, with no travel under way */
+        const DownedWrite wt = {0, 0, DW_TRAVEL, {0, 0, 0}, 5};
+        travel_calls = 0;
+        playing = 0;
+        assert(hos_oot_coop_gameplay_dispatch(&t, &wt, sizeof wt, (void *)&g) == 0 && travel_calls == 0);
+        playing = 1;
+        put(ACTOR + 0x270, 0, 8);
+        assert(hos_oot_coop_gameplay_dispatch(&t, &wt, sizeof wt, (void *)&g) == 0 && travel_calls == 0);
+        put(ACTOR + 0x270, PARTS, 8);
+        local_safe = 0;
+        assert(hos_oot_coop_gameplay_dispatch(&t, &wt, sizeof wt, (void *)&g) == 0 && travel_calls == 0);
+        local_safe = 1, local_travelling = 1;
+        assert(hos_oot_coop_gameplay_dispatch(&t, &wt, sizeof wt, (void *)&g) == 0 && travel_calls == 0);
+        local_travelling = 0, local_loading = 1;
+        assert(hos_oot_coop_gameplay_dispatch(&t, &wt, sizeof wt, (void *)&g) == 0 && travel_calls == 0);
+        local_loading = 0, warp_event = 1;
+        assert(hos_oot_coop_gameplay_dispatch(&t, &wt, sizeof wt, (void *)&g) == 0 && travel_calls == 0);
+        warp_event = 0;
+        assert(hos_oot_coop_gameplay_dispatch(&t, &wt, sizeof wt, (void *)&g) == 1 && travel_calls == 1 && travel_dest == 5);
     }
 
-    /* the spectator camera: while this player watches a friend whose place is fresh in this map, the gameplay view looks at him from behind (the eye 4 m behind along his heading, 2 m up; the
+    /* the spectator camera: while this player watches a friend whose place is fresh in this map, the gameplay view looks at him from behind (the eye 2.5 m behind along his heading, 1.5 m up; the
        target his chest); otherwise, and before and after, the game's own camera */
     for (int scenario = 0; scenario < 4; scenario++) {   /* 0 follows, the clock jumps, the layer is off, then the respawn ends it; 1 the friend's place goes; 2 the friend is in another map; 3 his heading is no number */
         double eye[3], target[3];
@@ -928,7 +951,7 @@ int main(void) {
         }
         assert(hos_oot_coop_downed_camera(eye, target) && says("the camera follows member 2"));
         assert(fabs(target[0] - 101.0) < 1e-3 && fabs(target[1] - 1.0) < 1e-3 && fabs(target[2]) < 1e-3);
-        assert(fabs(eye[0] - (101.0 - 4.0 * cos(0.5))) < 1e-3 && fabs(eye[1] - 3.0) < 1e-3 && fabs(eye[2] - 4.0 * sin(0.5)) < 1e-3);
+        assert(fabs(eye[0] - (101.0 - 2.5 * cos(0.5))) < 1e-3 && fabs(eye[1] - 2.5) < 1e-3 && fabs(eye[2] - 2.5 * sin(0.5)) < 1e-3);
         if (scenario == 0) {
             now_ms += 300;                                                 /* no frame for 300 ms: the game's own, until a frame sets it again */
             assert(!hos_oot_coop_downed_camera(eye, target));
@@ -951,6 +974,70 @@ int main(void) {
             assert(hos_oot_coop_downed_camera(eye, target) && !says("back on this player's Link"));
             run(700);
             assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_SPECTATING && !hos_oot_coop_downed_camera(eye, target) && says("back on this player's Link"));
+        }
+    }
+
+    /* the respawn at the entrance of the player's own map: the engine asks for it when the move beside a friend failed (the friend is in another map, or has no place); the adapter asks the map
+       change through the writer, waits for Link's updates to stop (the load) and for the arrival event to end, and answers done. Variants: 0 done (an event plays on arrival); 1 the own map has no entrance
+       (he gets up where he lies); 2 the game refuses; 3 the map never reloads; 4 the owner is busy a second, then a load shows; 5 the owner stays busy; 6 not a safe moment; 7 a travel is under way;
+       8 the friend has no place and a travel shows after the load; 9 the actor changes with no gap; 10 Link is loading; 11 an event plays */
+    for (int variant = 0; variant < 12; variant++) {
+        ready();
+        dest_value = variant == 1 ? -1 : 3, dest_child = local_child = 1;
+        travel_result = variant != 2, local_safe = variant != 6, local_travelling = variant == 7, local_loading = variant == 10, warp_event = variant == 11;
+        snap[2].pose.yaw = 0.5f;
+        if (variant == 8) snap[2].have = 0;
+        else {
+            snprintf(pl[2].area, sizeof pl[2].area, "Cave");
+            snprintf(snap[2].pose.area, sizeof snap[2].pose.area, "Cave");
+        }
+        game_hit(30);
+        run(300);
+        assert(D.entrance_dest == -1);                                     /* not watching yet: no entrance asked about */
+        for (int i = 0; i < 400 && coop_downed_now(&D.room.machine) != COOP_DOWNED_STATE_SPECTATING; i++) run(100);
+        assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_SPECTATING);
+        run(100);
+        assert(D.entrance_dest == (variant == 1 ? -1 : 3));
+        if (variant == 4 || variant == 5) dispatch_busy = 1;
+        for (int i = 0; i < 100 && !says("the respawn moves this player to the entrance") && coop_downed_now(&D.room.machine) != COOP_DOWNED_STATE_UP; i++) run(100);
+        assert(says("the respawn moves this player beside member 2") && says("the respawn moves this player to the entrance") == (variant != 1));
+        const uint64_t asked = now_ms;
+        if (variant == 4) {
+            (void)0;
+            run(1000);
+            assert(travel_calls == 0);
+            dispatch_busy = 0;
+        }
+        int loaded = 0;
+        for (int i = 0; i < 300 && coop_downed_now(&D.room.machine) != COOP_DOWNED_STATE_UP; i++) {
+            if (travel_calls == 1 && !loaded && variant != 3 && variant != 2) {
+                loaded = 1;
+                if (variant == 9) D.mv.actor0 ^= 1;                        /* (the actor is another one, with no pause between two updates) */
+                else now_ms += 2000;                                       /* no update at all for two seconds: the map reloads */
+                warp_event = variant == 0 || variant == 11 ? 1 : 0, local_loading = variant == 4, local_travelling = variant == 8;
+                if (variant != 9) run(600);                                /* what the arrival shows */
+                warp_event = local_loading = local_travelling = 0;
+            }
+            run(100);
+        }
+        const uint64_t took = now_ms - asked;
+        dispatch_busy = 0;
+        assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_UP);
+        run(300);
+        assert(D.mv.phase == MV_NONE && D.mv.answer == COOP_DOWNED_MOVED_NONE);
+        if (variant == 0 || variant == 4 || variant == 8) {
+            assert(travel_calls == 1 && travel_dest == 3 && says("back at the entrance of this player's own map") && !says("the move to the entrance"));
+            assert(life() == 12 && took >= (variant == 4 ? 4300 : 3300) && took < 9000);   /* (a second busy first in 4,) 2 s of load, 0.6 s of arrival, 0.75 s of quiet */
+        } else if (variant == 9) {
+            assert(travel_calls == 1 && says("back at the entrance of this player's own map") && life() == 12 && took < 2500);
+        } else if (variant == 1) {
+            assert(travel_calls == 0 && !says("the move to the entrance") && life() == 12 && took < 3000);
+        } else if (variant == 3) {
+            assert(travel_calls == 1 && says("the map did not come back") && took >= 15000 && took < 18000 && life() == 12);
+        } else if (variant == 5) {
+            assert(travel_calls == 0 && says("the owner was busy") && took >= 3000 && took < 9000);
+        } else {   /* 2, 6, 7, 10, 11: refused */
+            assert(travel_calls == (variant == 2 ? 1 : 0) && says("the game refused the map change") && !says("back at the entrance") && life() == 12 && took < 3000);
         }
     }
     return 0;
@@ -1122,29 +1209,56 @@ MUTATIONS = {
     "move-near-far": ("d2 <= MOVE_NEAR_SQ", "d2 <= 400"),
     "move-check-early": ("    if (now - D.mv.since < MOVE_KEEP_MS) return;\n", ""),
     "move-never-fails": ("else if (now - D.mv.since >= MOVE_FAIL_MS) {", "else if (0) {"),
-    "move-busy-forever": ("else if (now - D.mv.since >= MOVE_TRY_MS) move_fail(\"the owner was busy\");", "else if (0) move_fail(\"the owner was busy\");"),
+    "move-busy-forever": ("move_fail(\"the game refused the placement\");\n        else if (now - D.mv.since >= MOVE_TRY_MS) move_fail(\"the owner was busy\");", "move_fail(\"the game refused the placement\");\n        else if (0) move_fail(\"the owner was busy\");"),
     "move-refused-ignored": ("else if (result == 0) move_fail(\"the game refused the placement\");", "else if (0) move_fail(\"the game refused the placement\");"),
-    "move-done-kept": ("D.mv.phase = MV_NONE, D.mv.answer = COOP_DOWNED_MOVED_DONE;", "D.mv.answer = COOP_DOWNED_MOVED_DONE;"),
+    "move-done-kept": ("hos_log(\"coop: downed: placed beside member %u\", D.mv.member);\n        D.mv.phase = MV_NONE, D.mv.answer = COOP_DOWNED_MOVED_DONE;", "hos_log(\"coop: downed: placed beside member %u\", D.mv.member);\n        D.mv.answer = COOP_DOWNED_MOVED_DONE;"),
     "move-fail-kept": ("D.mv.phase = MV_NONE, D.mv.answer = COOP_DOWNED_MOVED_FAILED;", "D.mv.answer = COOP_DOWNED_MOVED_FAILED;"),
     "move-check-never-starts": ("if (result == 1) D.mv.phase = MV_CHECK, D.mv.since = now;", "if (result == 1) D.mv.phase = MV_CHECK;"),
     "place-op-ignored": ("if (w->op == DW_PLACE) return", "if (0) return"),
     "place-not-playing": ("if (w->op == DW_PLACE) return g && g->c && hos_oot_coop_playing() && place_link(g, w->pos);", "if (w->op == DW_PLACE) return g && g->c && place_link(g, w->pos);"),
-    "place-parts-unread": ("return parts && hos_oot_coop_warp_local(", "return hos_oot_coop_warp_local("),
+    "place-parts-unread": ("return parts && hos_oot_coop_warp_local(g->c, g->actor, parts, &local) && !local.event && !local.loading && local.safe && hos_oot_coop_warp_place", "return hos_oot_coop_warp_local(g->c, g->actor, parts, &local) && !local.event && !local.loading && local.safe && hos_oot_coop_warp_place"),
     "place-unsafe-ok": ("!local.loading && local.safe && hos_oot_coop_warp_place", "!local.loading && hos_oot_coop_warp_place"),
-    "place-loading-ok": ("!local.event && !local.loading && local.safe", "!local.event && local.safe"),
-    "place-event-ok": ("&& !local.event && !local.loading", "&& !local.loading"),
+    "place-loading-ok": ("!local.event && !local.loading && local.safe && hos_oot_coop_warp_place", "!local.event && local.safe && hos_oot_coop_warp_place"),
+    "place-event-ok": ("&& !local.event && !local.loading && local.safe && hos_oot_coop_warp_place", "&& !local.loading && local.safe && hos_oot_coop_warp_place"),
+    "entrance-not-offered": ("in.move_entrance_takes = D.entrance_dest >= 0;", "in.move_entrance_takes = 0;"),
+    "entrance-always-offered": ("in.move_entrance_takes = D.entrance_dest >= 0;", "in.move_entrance_takes = 1;"),
+    "entrance-ask-ignored": ("    if (out.move_entrance && in.move_entrance_takes) entrance_start(now);\n", ""),
+    "entrance-without-takes": ("if (out.move_entrance && in.move_entrance_takes) entrance_start(now);", "if (out.move_entrance) entrance_start(now);"),
+    "entrance-asked-before-watching": ("D.entrance_dest = has && D.last_state == COOP_DOWNED_STATE_SPECTATING ? entrance_dest(c, actor, in.scene) : -1;", "D.entrance_dest = has ? entrance_dest(c, actor, in.scene) : -1;"),
+    "entrance-age-lost": ("hos_oot_coop_warp_destination(scene, local.child)", "hos_oot_coop_warp_destination(scene, 0)"),
+    "entrance-dest-lost": ("D.mv.dest = D.entrance_dest;", "D.mv.dest = 0;"),
+    "travel-op-ignored": ("if (w->op == DW_TRAVEL) return", "if (0) return"),
+    "travel-not-playing": ("if (w->op == DW_TRAVEL) return g && g->c && hos_oot_coop_playing() && travel_link(g, w->dest);", "if (w->op == DW_TRAVEL) return g && g->c && travel_link(g, w->dest);"),
+    "travel-parts-unread": ("return parts && hos_oot_coop_warp_local(g->c, g->actor, parts, &local) && !local.event && !local.loading && local.safe && !local.travelling", "return hos_oot_coop_warp_local(g->c, g->actor, parts, &local) && !local.event && !local.loading && local.safe && !local.travelling"),
+    "travel-unsafe-ok": ("local.safe && !local.travelling && hos_oot_coop_warp_travel", "!local.travelling && hos_oot_coop_warp_travel"),
+    "travel-busy-ok": ("&& !local.travelling && hos_oot_coop_warp_travel", "&& hos_oot_coop_warp_travel"),
+    "travel-loading-ok": ("!local.event && !local.loading && local.safe && !local.travelling", "!local.event && local.safe && !local.travelling"),
+    "travel-event-ok": ("&& !local.event && !local.loading && local.safe && !local.travelling", "&& !local.loading && local.safe && !local.travelling"),
+    "travel-refused-ignored": ("else if (result == 0) move_fail(\"the game refused the map change\");", "else if (0) move_fail(\"the game refused the map change\");"),
+    "travel-busy-forever": ("move_fail(\"the game refused the map change\");\n        else if (now - D.mv.since >= MOVE_TRY_MS) move_fail(\"the owner was busy\");", "move_fail(\"the game refused the map change\");\n        else if (0) move_fail(\"the owner was busy\");"),
+    "travel-never-gives-up": ("} else if (now - D.mv.since >= TRAVEL_FAIL_MS) {", "} else if (0) {"),
+    "reload-by-actor-lost": ("if (actor != D.mv.actor0 || now - D.mv.last_at >= TRAVEL_GAP_MS) D.mv.reloaded = 1;", "if (now - D.mv.last_at >= TRAVEL_GAP_MS) D.mv.reloaded = 1;"),
+    "reload-by-gap-lost": ("if (actor != D.mv.actor0 || now - D.mv.last_at >= TRAVEL_GAP_MS) D.mv.reloaded = 1;", "if (actor != D.mv.actor0) D.mv.reloaded = 1;"),
+    "reload-not-needed": ("if (D.mv.reloaded && now - D.mv.busy_at >= TRAVEL_SETTLE_MS) {", "if (now - D.mv.busy_at >= TRAVEL_SETTLE_MS) {"),
+    "reload-settle-lost": ("D.mv.reloaded && now - D.mv.busy_at >= TRAVEL_SETTLE_MS", "D.mv.reloaded"),
+    "reload-event-ignored": ("|| local.event || local.loading || !local.safe || local.travelling) D.mv.busy_at", "|| local.loading || !local.safe || local.travelling) D.mv.busy_at"),
+    "reload-loading-ignored": ("|| local.event || local.loading || !local.safe || local.travelling) D.mv.busy_at", "|| local.event || !local.safe || local.travelling) D.mv.busy_at"),
+    "reload-travelling-ignored": ("|| local.event || local.loading || !local.safe || local.travelling) D.mv.busy_at", "|| local.event || local.loading || !local.safe) D.mv.busy_at"),
+    "reload-actor-not-kept": ("D.mv.last_at = now, D.mv.actor0 = actor;", "D.mv.last_at = now;"),
+    "reload-last-not-kept": ("    D.mv.last_at = now;\n    const uint64_t parts", "    const uint64_t parts"),
+    "entrance-done-kept": ("        D.mv.phase = MV_NONE, D.mv.answer = COOP_DOWNED_MOVED_DONE;\n    } else if (now - D.mv.since >= TRAVEL_FAIL_MS) {", "        D.mv.answer = COOP_DOWNED_MOVED_DONE;\n    } else if (now - D.mv.since >= TRAVEL_FAIL_MS) {"),
     "camera-not-set": ("    camera_set(&out, now);\n", ""),
     "camera-here-ignored": ("out->camera_here ? out->camera_watching : 0", "out->camera_watching"),
     "camera-nobody-ok": ("who && isfinite(h->yaw);", "isfinite(h->yaw);"),
     "camera-yaw-unchecked": ("who && isfinite(h->yaw);", "who;"),
     "camera-target-not-copied": ("target[i] = h->position[i];", "target[i] = 0;"),
     "camera-chest-lost": ("        target[1] += 1.0;\n", ""),
-    "camera-eye-height-lost": ("eye[1] = target[1] + 2.0", "eye[1] = target[1]"),
-    "camera-eye-back-lost": ("eye[0] = target[0] - 4.0 * cos(h->yaw)", "eye[0] = target[0]"),
-    "camera-eye-back-sign": ("target[0] - 4.0 * cos(h->yaw)", "target[0] + 4.0 * cos(h->yaw)"),
-    "camera-eye-z-lost": ("eye[2] = target[2] + 4.0 * sin(h->yaw)", "eye[2] = target[2]"),
-    "camera-eye-z-sign": ("target[2] + 4.0 * sin(h->yaw)", "target[2] - 4.0 * sin(h->yaw)"),
-    "camera-eye-distance": ("4.0 * cos(h->yaw)", "2.0 * cos(h->yaw)"),
+    "camera-eye-height-lost": ("eye[1] = target[1] + 1.5", "eye[1] = target[1]"),
+    "camera-eye-back-lost": ("eye[0] = target[0] - 2.5 * cos(h->yaw)", "eye[0] = target[0]"),
+    "camera-eye-back-sign": ("target[0] - 2.5 * cos(h->yaw)", "target[0] + 2.5 * cos(h->yaw)"),
+    "camera-eye-z-lost": ("eye[2] = target[2] + 2.5 * sin(h->yaw)", "eye[2] = target[2]"),
+    "camera-eye-z-sign": ("target[2] + 2.5 * sin(h->yaw)", "target[2] - 2.5 * sin(h->yaw)"),
+    "camera-eye-distance": ("2.5 * cos(h->yaw)", "4.0 * cos(h->yaw)"),
     "camera-never-fresh": ("D.cam.on && coop_now_ms() - D.cam.at < CAM_FRESH_MS;", "D.cam.on;"),
     "camera-live-ignored": ("int hos_oot_coop_downed_camera(double eye[3], double target[3]) {\n    if (!__atomic_load_n(&D.live, __ATOMIC_ACQUIRE)) return 0;\n", "int hos_oot_coop_downed_camera(double eye[3], double target[3]) {\n"),
     "camera-eye-not-given": ("memcpy(eye, D.cam.eye, sizeof D.cam.eye), ", ""),

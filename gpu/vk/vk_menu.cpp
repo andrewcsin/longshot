@@ -44,6 +44,7 @@
 #include "vk_imgui.h"   // (the renderer's side of the overlay: begin, fonts, logo, record)
 #include "vk_ui.h"
 #include "vk_coop_overlay.h"
+#include "vk_coop_downed_hud.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
 #include "vk_framegen.h"   // (Frame generation by: who makes the frames now, framegen_maker)
@@ -6003,8 +6004,10 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     MkwVkCoopOverlay co{};
     const bool coop = coop_overlay_read(co, start || open ? 0 : opts.coop_labels);
+    MkwVkCoopDownedHud downed{};
+    const bool down = !start && !open && coop_downed_hud_read(downed);
     const bool feed = !start && !open && chat_drawn();
-    if (!start && !fps && !open && !coop && !feed) {   // no overlay: no ImGui frame or render pass
+    if (!start && !fps && !open && !coop && !down && !feed) {   // no overlay: no ImGui frame or render pass
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -6028,6 +6031,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
     if (coop) coop_overlay_draw(c, co);
+    if (down) coop_downed_hud_draw(c, downed);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     if (feed) draw_chat(c);
@@ -6040,12 +6044,15 @@ void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uin
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
     MkwVkCoopOverlay co{};
     const bool coop = coop_overlay_read(co, open || startup_on.load(std::memory_order_acquire) ? 0 : opts.coop_labels);
+    MkwVkCoopDownedHud downed{};
+    const bool down = !open && !startup_on.load(std::memory_order_acquire) && coop_downed_hud_read(downed);
     const bool feed = !startup_on.load(std::memory_order_acquire) && !open && chat_drawn();
-    if (!open && !fps && !coop && !feed) return;
+    if (!open && !fps && !coop && !down && !feed) return;
     if (!ui::begin(w, h)) return;
     ease_step = 1.0f;   // (a picture is not an animation: the lists stand where the selection puts them, as they do after a moment in the menu)
     ui::Ctx c = ui_ctx(w, h);
     if (coop) coop_overlay_draw(c, co);
+    if (down) coop_downed_hud_draw(c, downed);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     if (feed) draw_chat(c);

@@ -250,6 +250,15 @@ typedef struct MkwVkCoopOverlay {
     int32_t nmarks;
     MkwVkCoopMark mark[HOS_COOP_MEMBERS];
 } MkwVkCoopOverlay;
+/* (version 40) down but not out's HUD (host/oot_coop_downed_hud.c, docs/coop.md): what to draw for this player, in the screen's own space, over the game. kind 0: nothing. DOWN: "You are down 0:41"
+   (left_s the seconds of bleed-out left) and, while a friend helps him up (helped), his name (`name`) and the ring (progress, 0 to 255). WATCH: "Watching <name>". REVIVE: "Hold A to revive <name>"
+   and the ring of his help (progress). Names are literal data, never a format. */
+enum { HOS_COOP_HUD_NONE, HOS_COOP_HUD_DOWN, HOS_COOP_HUD_WATCH, HOS_COOP_HUD_REVIVE };
+typedef struct MkwVkCoopDownedHud {
+    uint8_t kind, helped, progress;
+    uint16_t left_s;
+    char name[32];
+} MkwVkCoopDownedHud;
 /* (version 40) host-only transient feed. Text is data, never a format string or action. */
 enum { HOS_COOP_CHAT_BYTES = 192, HOS_COOP_FEED_LINES = 4 };
 enum { HOS_COOP_CHAT_SEND = 1, HOS_COOP_CHAT_MUTE, HOS_COOP_CHAT_NOTICES };
@@ -455,6 +464,8 @@ typedef struct MkwVkHost {
     /* No guest reads: a bounded copy, and local send/mute/notice-mode commands. */
     int (*coop_feed)(MkwVkCoopFeed *out);
     int (*coop_chat)(int command, const char *text, uint32_t number);
+    /* (version 40) down but not out's HUD: 1 with what to draw, 0 for nothing; one atomic read when the rule is off. From the render thread, never waiting for long. */
+    int (*coop_downed_hud)(MkwVkCoopDownedHud *out);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

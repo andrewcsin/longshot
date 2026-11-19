@@ -43,6 +43,12 @@ def main():
         a, b = build.mem_need(small), build.mem_need(giant)
         check("a giant function counts for more than plain code of its size (%d, %d MB)" % (a, b), b > a + 200)
         check("a hot piece's need is not its size (%d MB)" % build.mem_need(hot), build.mem_need(hot) >= 1000)
+        # (nx2/exefs_switch.py's versions of a giant function a mod changes: counted as a chunk is, not as 400 MB)
+        version = os.path.join(d, "a64_switch_1.c")
+        Path(version).write_text(PREAMBLE + "#define f_81000000 f_81000000__s0\n" + function(0x81000000, 2000000) +
+                                 "#undef f_81000000\n", newline=chr(10))
+        check("a giant's version counts as the giant (%d, %d MB)" % (build.mem_need(version), b),
+              abs(build.mem_need(version) - b) < 10)
 
     real = build.free_mb
     try:

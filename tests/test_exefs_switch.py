@@ -327,6 +327,11 @@ int main(void) {
 '''
 
 
+def switch_text(d):
+    """a64_switch.c and the a64_switch_<n>.c beside it (each the n-th other version of the switched functions), as one text"""
+    return "".join(open(p, encoding="utf-8").read() for p in sw.files(d))
+
+
 def compile_and_run(cc, d, sources):
     with open(os.path.join(d, "a64.h"), "w", newline="\n") as f:
         f.write(A64_H)
@@ -335,7 +340,7 @@ def compile_and_run(cc, d, sources):
                           "calls": " ".join('run("%s", f_%08x, state, x1);' % (n, BASE + e) for n, e in ENTRIES)})
     exe = os.path.join(d, "prog.exe" if os.name == "nt" else "prog")
     subprocess.run([cc, "-std=gnu11", "-O1", "-Werror=implicit-function-declaration", "-I", d] + sources +
-                   [os.path.join(d, sw.FILE), os.path.join(d, "main.c"), "-o", exe], check=True)
+                   sw.files(d) + [os.path.join(d, "main.c"), "-o", exe], check=True)
     return subprocess.run([exe], capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
 
 
@@ -395,15 +400,19 @@ def through_the_lift(cc, tmp, name, L, switch, supported=False, hot=(), giants=(
     if hot:
         need(any("code_hot_" in c for c in code), "the hot file was not cut: %r" % code)
     if giants:
-        cut = 0
-        for c in code:
+        # (and their versions, a64_switch_<n>.c, one version of a function a file, as nx2/build.py compiles them: with the
+        # chunks' flags, so cut the same way; two versions in one file would give two pieces of one name)
+        cut, want = 0, len(giants)
+        for c in code + sw.files(gen)[1:]:
             with open(c, encoding="utf-8", newline="") as f:
                 text = f.read()
+            if c not in code:
+                want += sum(1 for e in giants if "#define f_%08x " % (BASE + e) in text)
             out, st = split_giants.split_text(text, piece_kb=0, only={"f_%08x" % (BASE + e) for e in giants})
             cut += st["functions_split"]
             with open(c, "w", encoding="utf-8", newline="") as f:
                 f.write(out)
-        need(cut == len(giants), "the compile's cut was made on %d of %d functions" % (cut, len(giants)))
+        need(cut == want > len(giants), "the compile's cut was made on %d of %d functions and versions" % (cut, want))
     return compile_and_run(cc, gen, code), said.getvalue(), gen
 
 
@@ -502,7 +511,7 @@ def main():
                                       "N 1 0: 9 0 0 0"], "A alone: the two states by hand: %r" % got)
         # (finding 3: T is a function only because N calls it, and A replaces that call: with A off N must still reach T)
         need(BASE + T in L.funcs and not any("TRAP" in x for x in got), "N's call of T with A off: %r" % got)
-        text = open(os.path.join(d, sw.FILE), encoding="utf-8").read()
+        text = switch_text(d)
         need("#define f_%08x f_%08x__s0\nvoid f_%08x(Ctx *__restrict A64_NOESC c) {" % (BASE + F, BASE + F, BASE + F) in text
              and "#undef f_%08x\n" % (BASE + F) in text, "the other version is not under its function's own head")
         need("const uint32_t hos_patch_count = 1;" in text and "0x%xu" % DATA in text and "hos_patch_base = 0x%xull;" % BASE in text, "a64_switch.c's tables: %s" % text[:600])
@@ -525,7 +534,7 @@ def main():
         need(s_off.funcs == {BASE + F: ([0], [(1, fn(F, 1))], 0), BASE + N: ([0], [(1, fn(N, 1))], 0)} and set(s_off.swap) == {BASE + F, BASE + N},
              "A off at the build: the functions are not written with A off: %r" % s_off.funcs)
         line_off = "{ extern uint8_t hos_patch_on[]; const unsigned _s = hos_patch_on[0]; if (_s != 0u) { if (_s == 1u) { TAILCALL(f_%08x__s1); } } }" % (BASE + F)
-        text_off = open(os.path.join(d_off, sw.FILE), encoding="utf-8").read()
+        text_off = switch_text(d_off)
         need(code_off.count(head + line_off) == 1 and "f_%08x__s0" % (BASE + F) not in code_off + text_off
              and "#define f_%08x f_%08x__s1\nvoid f_%08x(" % (BASE + F, BASE + F, BASE + F) in text_off
              and code_off.count(head) == 1 and text_off.count("void f_%08x(" % (BASE + CAVE)) == 0,
@@ -546,7 +555,7 @@ def main():
         again, _, _, s_again, _, got_again, d_again = case(a.cc, tmp, "a-again", {"09-other-name": ips(MOD_A, [(DATA, 0xAA)], reverse=True)})
         need(again[0]["hash"] != files[0]["hash"] and again[0]["writes"] == files[0]["writes"] and ep.bytes_key(again) == key_on,
              "the same writes from another file: the key %s, not %s" % (ep.bytes_key(again), key_on))
-        need(open(os.path.join(d_again, sw.FILE), encoding="utf-8").read() == text and got_again == got,
+        need(switch_text(d_again) == text and got_again == got,
              "the lift's key is the same and a64_switch.c is not: a kept translation would not fit the mod")
         need("01-a" not in text and BID.upper() not in text and files[0]["hash"] not in text, "a64_switch.c names a mod, a file or a hash")
 
@@ -604,8 +613,14 @@ def main():
         at = chunk.index(oot_patches.MENU_TICK_HEAD) + len(oot_patches.MENU_TICK_HEAD)
         need(chunk.startswith("{ extern uint8_t hos_patch_on[];", at) and chunk.index("hos_oot_menu_tick(c,", at) > chunk.index("\n", at),
              "the line is not the first thing the menus' update does: %r" % chunk[at:at + 300])
-        need(open(os.path.join(gen, sw.FILE), encoding="utf-8").read().count("hos_oot_menu_tick(c, c->x[0]);") == 3,
+        need(switch_text(gen).count("hos_oot_menu_tick(c, c->x[0]);") == 3,
              "the menus' call is not in each of the three other versions")
+        # (review point 2: one version of a function a file, so a giant's versions are compiled side by side, each cut into
+        # pieces as the chunks' are; the menus' update has three other versions: three files)
+        need([os.path.basename(p) for p in sw.files(gen)] == [sw.FILE, "a64_switch_1.c", "a64_switch_2.c", "a64_switch_3.c"]
+             and all(open(p, encoding="utf-8").read().count("#define f_%08x " % (BASE + TICK)) == 1 for p in sw.files(gen)[1:])
+             and "#define " not in open(os.path.join(gen, sw.FILE), encoding="utf-8").read(),
+             "the versions' files: %r" % [os.path.basename(p) for p in sw.files(gen)])
         # (a lift edited a second time: the lines come out, the edits find their places made, the lines go back in)
         import chunks
         before = {n: open(os.path.join(gen, n), encoding="utf-8").read() for n in os.listdir(gen) if n.endswith(".c")}

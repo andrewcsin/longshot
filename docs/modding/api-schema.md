@@ -11,6 +11,7 @@ fake game with `longshot-mod test`.
 > the loader of script mods (pieces 3 to 5: `host/modapi/`, below). `game.flags`, `game.state` and `player` read M3's
 > game services (`host/game/flags.h`, `state.h`, `player.h`); `host/modapi/services_game.c` maps the schema's fields onto
 > theirs, and the fields no service reads yet (`timeOfDay`, `velocity`, `maxRupees`) have their features absent.
+> `longshot/storage` is the host's own (`host/modapi/storage.c`): three namespaces binding one interface, `Store`.
 
 ## Layout
 
@@ -30,7 +31,7 @@ host/modapi/runtime.c                    one QuickJS-ng runtime per mod: its hea
 host/modapi/bindings.c                   the adapter: the API's objects and modules, the value model, lsapi_host_*, events,
                                          the error classes, the prelude
 host/modapi/services.c, services_game.c  the lsapi_impl_*: the host's own, and the game's (M3's)
-host/modapi/storage.c, storage.h        the storage namespace: files under the user folder, a writer thread, storage.save
+host/modapi/storage.c, storage.h        longshot/storage (the Store's services): files under the user folder, a writer thread, save
                                          following the game's save slots (host/nn_fs.c, hos_main.c tell it; storage.md)
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
@@ -64,7 +65,7 @@ schema and run the generator.
 | File | What it is |
 |---|---|
 | `host/modapi/longshot_api.h` | The host's half, in C (and C++-clean), with no interpreter in it. See [The C bindings](#the-c-bindings) |
-| `modapi/packages/api/longshot.d.ts` | One `declare module` per module (`"longshot"`, `"longshot/game"`...), each with its named exports and its default (the namespace object); every member with its permission, context, feature, errors and `@since` in its doc comment. The shared types, the closed `Feature` union, `Opt<F, T>` and the error classes are the module `"longshot"`'s |
+| `modapi/packages/api/longshot.d.ts` | One `declare module` per module (`"longshot"`, `"longshot/game"`...), each with its named exports and its default (the namespace object); every member with its permission, context, feature, errors and `@since` in its doc comment. The shared types, the interfaces (`Store`), the closed `Feature` union, `Opt<F, T>` and the error classes are the module `"longshot"`'s |
 | `modapi/packages/mod-tools/lib/schema.json` | The schema resolved to plain JSON for the fake game: types already parsed, implied errors added, features listed |
 | `docs/modding/reference.md` | The reference |
 | `docs/modding/permissions.md` | The permission table, with what needs each permission |
@@ -84,7 +85,7 @@ namespaces = ["longshot", "log", "game", "game.flags", "player"]
 
 [[module]]              # what a script imports: "longshot", "longshot/game", "longshot/player", "longshot/log";
                         # reserved = true for a name kept for later ("longshot/ui", "longshot/ui/jsx-runtime",
-                        # "longshot/storage", "longshot/worker"): importing it is refused, saying so
+                        # "longshot/worker"): importing it is refused, saying so
 [[context]]             # where script runs: "mod" (the mod's interpreter) and "worker"
 [[thread]]              # the game's threads events fire on: "main"
 [[phase]]               # serial points of the frame: "acquire", on the main thread (plan S1)
@@ -145,7 +146,7 @@ name = "update"
 since = "0.1"
 permission = "state.read"          # checked when a mod subscribes
 phase = "acquire"                  # where it fires; the thread comes from the phase
-order = 1                          # within the phase: frame is 0, update 1
+order = 2                          # within the phase: frame is 0, storage.save.loaded 1, update 2
 payload = "Frame"                  # a record of types.toml (frame and update share it)
 doc = "..."
 ```
@@ -182,10 +183,50 @@ TypeScript type is `Opt<"player.state.life", QuarterHearts>`, which a mod's `lon
 from its manifest's `requires`) narrows to the plain type. Records may contain records declared before them. An
 `options = true` record is an argument's options: all its fields may be left out, and it may have none yet.
 
+### Interfaces
+
+An `[[interface]]` in types.toml is a set of functions written **once** and bound by every namespace that says
+`implements = "<Name>"` in its `[namespace]`. `Store` is the first: `storage.global`, `storage.profile` and
+`storage.save` each bind it, and `storage.save` adds its own members (`slot`, the event `loaded`) beside it.
+
+```toml
+[[interface]]                      # in types.toml
+name = "Store"
+since = "0.1"
+doc = "A key-value store of the mod's own data..."
+
+[[interface.function]]             # a function as a namespace's, without cache
+name = "get"
+permission = "storage"
+...
+
+[namespace]                        # in storage.global.toml
+name = "storage.global"
+implements = "Store"
+```
+
+What each output makes of it:
+
+- **Bindings**: each binding gets the interface's functions as its own members, first, with its own path and feature
+  (`storage.global.get`), so `has()`, `requires`, permissions and the fake game see three ordinary functions. Every
+  function is a plain one (no `this`): `const { get } = save` works, and so does Lua's `storage.save.get(k)` with a
+  `.`, no `self`, on a table with the same members (the reason for an interface rather than a class).
+- **C**: one service a function, `lsapi_impl_store_get(ctx, lsapi_store_binding binding, ...)`, told which binding
+  was called (`LSAPI_STORE_STORAGE_GLOBAL`...; `lsapi_store_bindings` names them); each binding still has its own
+  thunk and table row.
+- **TypeScript**: `export interface Store` in the module `"longshot"`, and each binding a `const` of it
+  (`export const global: Store;`), or of `Store & { ... }` when it has members of its own.
+- **The reference**: the interface once, under Types (`Store (interface)`), and each binding says it is one.
+- **The fake game**: a fake per binding's function in `services.js` (they call one implementation, `lib/storage.js`).
+
+The interface's name is a type name (UpperCamelCase, not taken); an interface no namespace implements is refused.
+
 ### Rules the generator enforces
 
 - Every name is ASCII lowerCamelCase (types UpperCamelCase) and none is a reserved word of JavaScript, Lua or C, so
-  the same names work in a Lua adapter later. No overloading, no default arguments, no classes: functions, records,
+  the same names work in a Lua adapter later. (One exception, `global`, which Lua 5.5 reserves for declarations:
+  `storage.global` keeps it, as the Lua adapter is to be built with `LUA_COMPAT_GLOBAL`; see `generate.py`'s
+  RESERVED.) No overloading, no default arguments, no classes: functions, records,
   enums, events.
 - Every item has `since`, and every `since` is 0.x and not newer than the API's version.
 - Unknown keys are errors, so a typo does not silently drop a field.
@@ -218,7 +259,8 @@ thunks; the rest get declarations.
   module), `lsapi_permissions`, `lsapi_feature_names` (sorted, with `lsapi_feature_find`), `lsapi_functions` (path,
   namespace, permission, contexts, feature, since, cached per frame, thunk), `lsapi_events` (namespace, phase, order,
   thread, permission, payload), `lsapi_constants` (a string's value, or a record's getter), `lsapi_status_names` and
-  `lsapi_status_fields` (the error classes a script sees, and their fields; `LSAPI_ERROR_BASE` is the base's name).
+  `lsapi_status_fields` (the error classes a script sees, and their fields; `LSAPI_ERROR_BASE` is the base's name),
+  `lsapi_<interface>_bindings` (each binding's namespace, by `lsapi_<interface>_binding`).
 - **Records** as C structs, with `lsapi_record_desc` field descriptors (name, kind, offset, feature) so an adapter
   turns any record result into a script object without knowing it.
 - **Thunks**: `lsapi_call_<path>(ctx, args, argc, result, scratch)` checks the context, the permission, the feature,

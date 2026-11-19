@@ -29,7 +29,8 @@
      note <what> <slot>           the game's save moment: request, read, written, created or deleted (slot -1 for request)
      flush                        modstore_flush: everything handed to the writer, and waited for (5 s)
 
-   In a directly run mod each frame calls modstore_frame first, as the loader's acquire phase does.
+   In a directly run mod each frame calls modstore_frame first, and modstore_fire_loaded between frame and update, as the loader's
+   acquire phase does.
 
    Logs come out as "LOG <level> <text>". */
 #ifndef _GNU_SOURCE
@@ -199,6 +200,7 @@ static void step(void) {
     modrt_frame_begin((int64_t)frame_no);
     const lsapi_frame fe = {(int64_t)frame_no, 1.0 / 60};
     lsapi_fire_game_frame(&fe);
+    modstore_fire_loaded();
     lsapi_fire_game_update(&fe);
     modrt_frame_end();
     modrt_reap(gone);

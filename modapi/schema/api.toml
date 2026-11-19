@@ -52,7 +52,7 @@ doc = "The JSX runtime TSX compiles to (`jsxImportSource: \"longshot/ui\"`, spec
 
 [[module]]
 name = "longshot/storage"
-doc = "The mod's own data (spec 9.5)."
+doc = "The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`."
 
 [[module]]
 name = "longshot/worker"
@@ -119,9 +119,19 @@ fields = [
 ]
 
 [[error]]
+name = "QuotaError"
+doc = """A `Store`'s `set` would pass its scope's quota of bytes or of keys: refused, with nothing changed (spec 9.5, \
+12.6). The message says how much."""
+fields = [{ name = "scope", type = "string", doc = "Which scope: `global`, `profile` or `save`." }]
+
+[[error]]
 name = "NewerDataError"
 doc = """The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it \
 is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions."""
+fields = [
+  { name = "scope", type = "string", doc = "Which scope: `global`, `profile` or `save`." },
+  { name = "version", type = "string", doc = "The version of the mod that wrote it, such as `1.2.0`." },
+]
 
 [[error]]
 name = "LimitError"
@@ -144,7 +154,7 @@ doc = """JSON's data: `null`, a boolean, a finite number, a string, a list of va
 strings and whose values are values. Nothing else crosses, and nothing is silently dropped or changed: `undefined`, a \
 function, a symbol, a BigInt, NaN or an infinity, a string with a lone surrogate, an array with a hole, an object whose \
 property holds `undefined`, and an object that is not plain (a class's instance, a Map, a Date, a typed array, a \
-handle, a Proxy) are each refused with BadArgument naming where in the value it is. A value handed back is a fresh \
+handle, a Proxy) are each refused with ArgumentError naming where in the value it is. A value handed back is a fresh \
 copy: changing it changes nothing stored. `-0` comes back as `0`, and an object's keys come back in JavaScript's own \
 order (whole-number keys first)."""
 

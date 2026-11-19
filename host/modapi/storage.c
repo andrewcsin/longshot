@@ -1,4 +1,5 @@
-/* The `storage` namespace (Modding API spec 9.5, 9.6; host/modapi/longshot_api.h's lsapi_impl_storage_*): each script mod's
+/* The module "longshot/storage" (Modding API spec 9.5, 9.6; host/modapi/longshot_api.h's lsapi_impl_store_*, the Store
+   interface written once for its three bindings, and lsapi_impl_storage_save_slot, and the event storage.save.loaded): each script mod's
    own key-value data in three scopes, kept as files under the user folder (the folder the game keeps its saves and settings
    in: --user, else the data folder or the game folder's user/, host/hos_main.c), never inside the game's own save files.
 
@@ -13,15 +14,15 @@
 
    A file, one a mod and a scope (format 1; docs/modding/storage.md#on-the-disk):
 
-     {"format":1,"mod":"owner/name","modVersion":"1.2.0","scope":"save","slot":0,"schema":3,"data":{
+     {"format":1,"mod":"owner/name","modVersion":"1.2.0","scope":"save","slot":0,"dataVersion":3,"data":{
      "key":<the value's JSON>,
      ...
      }}
 
    (with "profile":"<the list's path, or default>" for a profile's). Keys are in byte order, one a line. "modVersion" is the
-   mod's version that wrote it and "schema" the mod's own number for its data's shape (storage.*.schema/setSchema): a mod
-   migrates its data itself, spec 9.6's migrate(from). A file from a newer version of the mod than the one running, or of a
-   newer format, is refused for this run (NewerData) and never written over; a file that is not one is kept aside as
+   mod's version that wrote it and "dataVersion" the mod's own number for its data's shape (Store's dataVersion and
+   setDataVersion): a mod migrates its data itself, spec 9.6's migrate(from). A file from a newer version of the mod than the
+   one running, or of a newer format, is refused for this run (NewerDataError) and never written over; a file that is not one is kept aside as
    <file>.bad and the scope starts empty, with a warning in the log.
 
    Threads. Every API call runs on the game's main thread at the acquire phase (where scripts run), and so does modstore_frame;
@@ -37,7 +38,9 @@
    (MODSTORE_REQUEST) it is snapshotted; when the game has written that slot's progress.sav (MODSTORE_WRITTEN) the snapshot is
    committed to the slot and written. When the game reads a slot's progress.sav (MODSTORE_READ: a load, or going back to the
    last save), the working data becomes that slot's committed data: what changed since is dropped, as the game drops its own.
-   On builds with the game.state feature, the title screen empties the working data (no playthrough). The game's slot moments
+   On builds with the game.state feature, the title screen empties the working data (no playthrough). Each time the working
+   data becomes a slot's (or none: a new game, the title screen) storage.save.loaded fires, between frame and update in
+   that frame's acquire phase (modstore_fire_loaded, from the loader). The game's slot moments
    are seen at the file system (host/nn_fs.c), so a game that keeps a slot it read in memory and loads it again without
    reading it would not be seen: docs/modding/storage.md says what a game run must confirm.
 
@@ -68,7 +71,7 @@
 #define MODSTORE_SLOTS 100               /* slot_00 to slot_99 */
 #define MODSTORE_PATH 1024
 #define MODSTORE_NOTES 64
-#define MODSTORE_SCHEMA_MAX 2147483647LL
+#define MODSTORE_DATA_VERSION_MAX 2147483647LL
 
 extern const char *hos_user_dir;   /* (host/nn_fs.c: --user's folder, set by host/hos_main.c) */
 int hos_fs_save_root(char *out, size_t cap);   /* (host/nn_fs.c: the folder the game's saves are mounted from) */
@@ -98,12 +101,12 @@ static void ent_unref(Ent *e) {
     if (e && __atomic_sub_fetch(&e->refs, 1, __ATOMIC_ACQ_REL) == 0) free(e);
 }
 
-/* One scope's data: entries sorted by key (bytes), what they add up to, the schema number, the version that wrote it */
+/* One scope's data: entries sorted by key (bytes), what they add up to, its data version, the version that wrote it */
 typedef struct {
     Ent **v;
     int n, cap;
     size_t bytes;
-    int64_t schema;
+    int64_t data_version;
     uint32_t ver[3];
 } Data;
 
@@ -185,8 +188,9 @@ static const size_t quotas[SC_COUNT] = {MODSTORE_GLOBAL_QUOTA, MODSTORE_PROFILE_
 
 typedef struct {
     Data d;
-    int refused;          /* NewerData: its file is a newer version's (or format's), kept as it is and never written */
+    int refused;          /* NewerDataError: its file is a newer version's (or format's), kept as it is and never written */
     char why[200];        /* (the message) */
+    char ver[48];         /* (the error's version: the mod version that wrote it, or what stands for it) */
     int dirty;            /* global, profile: changed since it was handed to the writer */
     int64_t changed_at;
     int touched;          /* save: worth writing at a commit (it has data, it came from a file, or it was changed) */
@@ -202,7 +206,7 @@ typedef struct {
     int has_pending;
     Data base;            /* the committed data of slot base_slot, as on the disk or about to be */
     int base_slot, base_refused;
-    char base_why[200];
+    char base_why[200], base_ver[48];
     lsapi_str *keys;      /* keys()'s result, valid until the next call */
     int keys_cap;
 } Store;
@@ -213,6 +217,8 @@ static SRWLOCK lock = SRWLOCK_INIT;   /* the stores, for modstore_flush from the
 static int watching;                   /* a mod started: the file system's notes are wanted */
 static int cur_slot = -1;              /* the playthrough's slot: loaded or last saved; -1 none */
 static int title_was;                  /* (game.state's title, at the last frame) */
+static int loaded_pending;             /* storage.save's data became a slot's (or none) since the last firing */
+static int loaded_slot = -1;
 
 static void put_ver(char *out, size_t cap, const uint32_t v[3]) { snprintf(out, cap, "%u.%u.%u", v[0], v[1], v[2]); }
 
@@ -365,7 +371,7 @@ static char *file_text(const char *mod, const uint32_t ver[3], int sc, int slot,
         puts_(&b, ",\"profile\":");
         put_string(&b, profile, strlen(profile));
     }
-    snprintf(head, sizeof head, ",\"schema\":%lld,\"data\":{", (long long)d->schema);
+    snprintf(head, sizeof head, ",\"dataVersion\":%lld,\"data\":{", (long long)d->data_version);
     puts_(&b, head);
     for (int i = 0; i < d->n; i++) {
         put(&b, i ? ",\n" : "\n", i ? 2 : 1);
@@ -491,9 +497,10 @@ static int parse_file(const char *t, size_t n, size_t quota, Parsed *out, char *
                 return snprintf(why, why_cap, "its \"modVersion\" is not a version"), 0;
             out->d.ver[0] = a, out->d.ver[1] = b, out->d.ver[2] = c;
             out->has_ver = 1;
-        } else if (!strcmp(name, "schema")) {
-            if (!whole(v, vl, 0, MODSTORE_SCHEMA_MAX, &num)) return snprintf(why, why_cap, "its \"schema\" is not a number"), 0;
-            out->d.schema = num;
+        } else if (!strcmp(name, "dataVersion")) {
+            if (!whole(v, vl, 0, MODSTORE_DATA_VERSION_MAX, &num))
+                return snprintf(why, why_cap, "its \"dataVersion\" is not a number"), 0;
+            out->d.data_version = num;
         } else if (!strcmp(name, "data")) {
             if (v[0] != '{') return snprintf(why, why_cap, "its \"data\" is not an object"), 0;
             has_data = 1;
@@ -571,12 +578,13 @@ static char *read_whole(const char *path, size_t max, size_t *len, int *missing,
 /* A scope's file into scope (empty when there is none). A newer version's or format's is refused (kept, never written); one
    that is not ours is put aside as <file>.bad. Logged */
 static void load_file(Store *s, int sc, const char *path, Data *into, int *refused, char *refused_why, size_t why_cap,
-                      int *existed) {
+                      char *refused_ver, int *existed) {
     char why[200];
     size_t len = 0;
     int missing = 0;
     memset(into, 0, sizeof *into);
     *refused = 0, *existed = 0;
+    snprintf(refused_ver, 48, "unknown");
     char *text = read_whole(path, MODSTORE_FILE_MAX(quotas[sc]), &len, &missing, why, sizeof why);
     if (!text) {
         if (!missing) {
@@ -608,6 +616,7 @@ static void load_file(Store *s, int sc, const char *path, Data *into, int *refus
     char have[48], mine[48];
     put_ver(have, sizeof have, p.d.ver);
     put_ver(mine, sizeof mine, s->ver);
+    if (p.has_ver) snprintf(refused_ver, 48, "%s", have);
     if (p.format > MODSTORE_FORMAT) {
         snprintf(refused_why, why_cap, "its data was written by a newer Longshot (storage format %lld): it is kept as it is and "
                  "not read (update Longshot)", (long long)p.format);
@@ -812,7 +821,7 @@ static void load_base(Store *s, int slot) {
         return;
     }
     int existed;
-    load_file(s, SC_SAVE, path, &s->base, &s->base_refused, s->base_why, sizeof s->base_why, &existed);
+    load_file(s, SC_SAVE, path, &s->base, &s->base_refused, s->base_why, sizeof s->base_why, s->base_ver, &existed);
 }
 
 /* storage.save becomes slot's committed data (the game loaded it) */
@@ -823,9 +832,10 @@ static void work_from_slot(Store *s, int slot) {
     load_base(s, slot);
     w->refused = s->base_refused;
     snprintf(w->why, sizeof w->why, "%s", s->base_why);
+    snprintf(w->ver, sizeof w->ver, "%s", s->base_ver);
     if (!w->refused && !data_copy(&w->d, &s->base))
         hos_log_at(MODRT_LOG_WARN, "mod storage: %s: out of memory: storage.save starts empty", s->id);
-    w->touched = w->d.n > 0 || w->d.schema != 0;
+    w->touched = w->d.n > 0 || w->d.data_version != 0;
 }
 
 static void work_empty(Store *s) {
@@ -860,7 +870,8 @@ static Store *store_make(const char *id, const uint32_t ver[3], int attached) {
         char path[MODSTORE_PATH];
         int existed;
         if (scope_path(s, sc, 0, path, sizeof path))
-            load_file(s, sc, path, &s->sc[sc].d, &s->sc[sc].refused, s->sc[sc].why, sizeof s->sc[sc].why, &existed);
+            load_file(s, sc, path, &s->sc[sc].d, &s->sc[sc].refused, s->sc[sc].why, sizeof s->sc[sc].why, s->sc[sc].ver,
+                      &existed);
     }
     if (cur_slot >= 0) work_from_slot(s, cur_slot);
     stores[nstores++] = s;
@@ -947,7 +958,7 @@ static void commit(Store *s, int slot) {
         data_free(&snap);
         return;
     }
-    if (!w->touched && !(s->base_slot == slot && (s->base.n || s->base.schema))) {   /* (nothing to keep: no file made) */
+    if (!w->touched && !(s->base_slot == slot && (s->base.n || s->base.data_version))) {   /* (nothing to keep: no file made) */
         data_free(&snap);
         return;
     }
@@ -969,6 +980,7 @@ static void act(int what, int slot) {
     case MODSTORE_READ:
         for (int i = 0; i < nstores; i++) work_from_slot(stores[i], slot);
         cur_slot = slot;
+        loaded_pending = 1, loaded_slot = slot;
         break;
     case MODSTORE_WRITTEN:
         for (int i = 0; i < nstores; i++) commit(stores[i], slot);
@@ -981,6 +993,7 @@ static void act(int what, int slot) {
         if (cur_slot < 0 || cur_slot == slot) break;
         for (int i = 0; i < nstores; i++) work_empty(stores[i]);
         cur_slot = -1;
+        loaded_pending = 1, loaded_slot = -1;
         break;
     case MODSTORE_DELETED: {
         Job *j = (Job *)calloc(1, sizeof *j);
@@ -1041,6 +1054,7 @@ static void watch_title(void) {
     if (title && !title_was) {
         for (int i = 0; i < nstores; i++) work_empty(stores[i]);
         cur_slot = -1;
+        loaded_pending = 1, loaded_slot = -1;
     }
     title_was = title;
 }
@@ -1052,6 +1066,17 @@ void modstore_frame(void) {
     act_on_notes();
     hand_over(0);
     ReleaseSRWLockExclusive(&lock);
+}
+
+void modstore_fire_loaded(void) {
+    if (!modstore_watching()) return;
+    AcquireSRWLockExclusive(&lock);
+    const int pending = loaded_pending, slot = loaded_slot;
+    loaded_pending = 0;
+    ReleaseSRWLockExclusive(&lock);
+    if (!pending) return;
+    const lsapi_save_loaded e = {slot >= 0, slot >= 0 ? slot : 0};
+    lsapi_fire_storage_save_loaded(&e);   /* (outside the lock: a listener calls the Store) */
 }
 
 void modstore_flush(int64_t timeout_ns) {
@@ -1073,21 +1098,23 @@ void modstore_flush(int64_t timeout_ns) {
                             "not written keep their last copy");
 }
 
-/* ---- the API (longshot_api.h's lsapi_impl_storage_*): main thread, under the lock ---- */
+/* ---- the API (longshot_api.h's lsapi_impl_store_*, told which binding; and storage.save.slot): main thread, under the
+   lock ---- */
 
 static const char null_json[] = "null";
 
-/* The mod's scope, or an error: NewerData when its data is refused */
+/* The mod's scope, or an error: NewerDataError (its fields: the scope, the version that wrote it) when its data is refused */
 static lsapi_status enter(lsapi_ctx *ctx, int sc, Store **out_s, Scope **out_c) {
     Store *s = store_find(ctx->mod->id);
     if (!s) s = store_make(ctx->mod->id, (const uint32_t[3]){0, 0, 0}, 0);   /* (a run without the loader: tests) */
     if (!s) {
         modrt_message(ctx, "out of memory");
-        return LSAPI_E_LIMIT_EXCEEDED;
+        return LSAPI_E_LIMIT;
     }
     Scope *c = &s->sc[sc];
     if (c->refused) {
         modrt_message(ctx, "%s", c->why);
+        modrt_error_fields(ctx, scope_names[sc], c->ver);
         return LSAPI_E_NEWER_DATA;
     }
     *out_s = s, *out_c = c;
@@ -1097,7 +1124,7 @@ static lsapi_status enter(lsapi_ctx *ctx, int sc, Store **out_s, Scope **out_c) 
 static lsapi_status check_key(lsapi_ctx *ctx, lsapi_str key) {
     if (key.len >= 1 && key.len <= MODSTORE_KEY_BYTES) return LSAPI_OK;
     modrt_message(ctx, "a key is 1 to %d bytes of text (this one is %zu)", MODSTORE_KEY_BYTES, key.len);
-    return LSAPI_E_BAD_ARGUMENT;
+    return LSAPI_E_ARGUMENT;
 }
 
 static void changed(Scope *c) {
@@ -1146,23 +1173,37 @@ static lsapi_status do_set(lsapi_ctx *ctx, int sc, lsapi_str key, lsapi_json val
         const int at = data_find(&c->d, key.ptr, key.len);
         const size_t before = c->d.bytes, after = before - (at >= 0 ? ESIZE(c->d.v[at]) : 0) + key.len + value.len;
         if (at < 0 && c->d.n >= MODSTORE_KEYS) {
-            modrt_message(ctx, "storage.%s holds at most %d keys", scope_names[sc], MODSTORE_KEYS);
-            st = LSAPI_E_LIMIT_EXCEEDED;
+            modrt_message(ctx, "storage.%s holds at most %d keys; nothing was changed", scope_names[sc], MODSTORE_KEYS);
+            modrt_error_fields(ctx, scope_names[sc], NULL);
+            st = LSAPI_E_QUOTA;
         } else if (after > quotas[sc] && after > before) {
             modrt_message(ctx, "%zu bytes would pass storage.%s's quota of %zu (spec 12.6); nothing was changed", after,
                           scope_names[sc], quotas[sc]);
-            st = LSAPI_E_LIMIT_EXCEEDED;
+            modrt_error_fields(ctx, scope_names[sc], NULL);
+            st = LSAPI_E_QUOTA;
         } else {
             Ent *e = ent_new(key.ptr, key.len, value.ptr, value.len);
             if (!e || !data_put(&c->d, e)) {
                 free(e);
                 modrt_message(ctx, "out of memory: nothing was changed");
-                st = LSAPI_E_LIMIT_EXCEEDED;
+                st = LSAPI_E_LIMIT;
             } else {
                 changed(c);
             }
         }
     }
+    ReleaseSRWLockExclusive(&lock);
+    return st;
+}
+
+static lsapi_status do_has(lsapi_ctx *ctx, int sc, lsapi_str key, bool *out) {
+    Store *s;
+    Scope *c;
+    *out = false;
+    AcquireSRWLockExclusive(&lock);
+    lsapi_status st = enter(ctx, sc, &s, &c);
+    if (st == LSAPI_OK) st = check_key(ctx, key);
+    if (st == LSAPI_OK) *out = data_find(&c->d, key.ptr, key.len) >= 0;
     ReleaseSRWLockExclusive(&lock);
     return st;
 }
@@ -1184,7 +1225,7 @@ static lsapi_status do_keys(lsapi_ctx *ctx, int sc, lsapi_str_list *out) {
         lsapi_str *g = (lsapi_str *)realloc(s->keys, sizeof *g * (size_t)c->d.n);
         if (!g) {
             modrt_message(ctx, "out of memory");
-            st = LSAPI_E_LIMIT_EXCEEDED;
+            st = LSAPI_E_LIMIT;
         } else {
             s->keys = g, s->keys_cap = c->d.n;
         }
@@ -1208,52 +1249,80 @@ static lsapi_status do_used(lsapi_ctx *ctx, int sc, int64_t *out) {
     return st;
 }
 
-static lsapi_status do_schema(lsapi_ctx *ctx, int sc, int64_t *out) {
+static lsapi_status do_data_version(lsapi_ctx *ctx, int sc, int64_t *out) {
     Store *s;
     Scope *c;
     *out = 0;
     AcquireSRWLockExclusive(&lock);
     const lsapi_status st = enter(ctx, sc, &s, &c);
-    if (st == LSAPI_OK) *out = c->d.schema;
+    if (st == LSAPI_OK) *out = c->d.data_version;
     ReleaseSRWLockExclusive(&lock);
     return st;
 }
 
-static lsapi_status do_set_schema(lsapi_ctx *ctx, int sc, int64_t schema) {
+static lsapi_status do_set_data_version(lsapi_ctx *ctx, int sc, int64_t version) {
     Store *s;
     Scope *c;
     AcquireSRWLockExclusive(&lock);
     lsapi_status st = enter(ctx, sc, &s, &c);
-    if (st == LSAPI_OK && (schema < 0 || schema > MODSTORE_SCHEMA_MAX)) {
-        modrt_message(ctx, "the schema is from 0 to %lld", MODSTORE_SCHEMA_MAX);
-        st = LSAPI_E_BAD_ARGUMENT;
+    if (st == LSAPI_OK && (version < 0 || version > MODSTORE_DATA_VERSION_MAX)) {
+        modrt_message(ctx, "the version is from 0 to %lld", MODSTORE_DATA_VERSION_MAX);
+        st = LSAPI_E_ARGUMENT;
     }
-    if (st == LSAPI_OK && c->d.schema != schema) {
-        c->d.schema = schema;
+    if (st == LSAPI_OK && c->d.data_version != version) {
+        c->d.data_version = version;
         changed(c);
     }
     ReleaseSRWLockExclusive(&lock);
     return st;
 }
 
-#define SCOPE_FUNCTIONS(name, SC)                                                                                          \
-    lsapi_status lsapi_impl_storage_##name##_get(lsapi_ctx *ctx, lsapi_str key, lsapi_json *out) {                         \
-        return do_get(ctx, SC, key, out);                                                                                 \
-    }                                                                                                                      \
-    lsapi_status lsapi_impl_storage_##name##_set(lsapi_ctx *ctx, lsapi_str key, lsapi_json value) {                       \
-        return do_set(ctx, SC, key, value);                                                                               \
-    }                                                                                                                      \
-    lsapi_status lsapi_impl_storage_##name##_remove(lsapi_ctx *ctx, lsapi_str key) { return do_remove(ctx, SC, key); }    \
-    lsapi_status lsapi_impl_storage_##name##_keys(lsapi_ctx *ctx, lsapi_str_list *out) { return do_keys(ctx, SC, out); } \
-    lsapi_status lsapi_impl_storage_##name##_used(lsapi_ctx *ctx, int64_t *out) { return do_used(ctx, SC, out); }         \
-    lsapi_status lsapi_impl_storage_##name##_schema(lsapi_ctx *ctx, int64_t *out) { return do_schema(ctx, SC, out); }     \
-    lsapi_status lsapi_impl_storage_##name##_set_schema(lsapi_ctx *ctx, int64_t schema) {                                 \
-        return do_set_schema(ctx, SC, schema);                                                                            \
+/* The Store's binding as the scope it is (the generated enum names the bindings in the schema's order: global, profile,
+   save); anything else is no scope, which the thunks never pass */
+static int scope_of(lsapi_store_binding b) {
+    switch (b) {
+    case LSAPI_STORE_STORAGE_GLOBAL: return SC_GLOBAL;
+    case LSAPI_STORE_STORAGE_PROFILE: return SC_PROFILE;
+    case LSAPI_STORE_STORAGE_SAVE: return SC_SAVE;
+    default: return -1;
     }
+}
+#define SCOPE_OR_HOST_ERROR(b)                                                                                             \
+    const int sc = scope_of(b);                                                                                            \
+    if (sc < 0) return LSAPI_E_HOST
 
-SCOPE_FUNCTIONS(global, SC_GLOBAL)
-SCOPE_FUNCTIONS(profile, SC_PROFILE)
-SCOPE_FUNCTIONS(save, SC_SAVE)
+lsapi_status lsapi_impl_store_get(lsapi_ctx *ctx, lsapi_store_binding b, lsapi_str key, lsapi_json *out) {
+    SCOPE_OR_HOST_ERROR(b);
+    return do_get(ctx, sc, key, out);
+}
+lsapi_status lsapi_impl_store_has(lsapi_ctx *ctx, lsapi_store_binding b, lsapi_str key, bool *out) {
+    SCOPE_OR_HOST_ERROR(b);
+    return do_has(ctx, sc, key, out);
+}
+lsapi_status lsapi_impl_store_set(lsapi_ctx *ctx, lsapi_store_binding b, lsapi_str key, lsapi_json value) {
+    SCOPE_OR_HOST_ERROR(b);
+    return do_set(ctx, sc, key, value);
+}
+lsapi_status lsapi_impl_store_remove(lsapi_ctx *ctx, lsapi_store_binding b, lsapi_str key) {
+    SCOPE_OR_HOST_ERROR(b);
+    return do_remove(ctx, sc, key);
+}
+lsapi_status lsapi_impl_store_keys(lsapi_ctx *ctx, lsapi_store_binding b, lsapi_str_list *out) {
+    SCOPE_OR_HOST_ERROR(b);
+    return do_keys(ctx, sc, out);
+}
+lsapi_status lsapi_impl_store_used_bytes(lsapi_ctx *ctx, lsapi_store_binding b, int64_t *out) {
+    SCOPE_OR_HOST_ERROR(b);
+    return do_used(ctx, sc, out);
+}
+lsapi_status lsapi_impl_store_data_version(lsapi_ctx *ctx, lsapi_store_binding b, int64_t *out) {
+    SCOPE_OR_HOST_ERROR(b);
+    return do_data_version(ctx, sc, out);
+}
+lsapi_status lsapi_impl_store_set_data_version(lsapi_ctx *ctx, lsapi_store_binding b, int64_t version) {
+    SCOPE_OR_HOST_ERROR(b);
+    return do_set_data_version(ctx, sc, version);
+}
 
 lsapi_status lsapi_impl_storage_save_slot(lsapi_ctx *ctx, bool *present, int64_t *out) {
     (void)ctx;

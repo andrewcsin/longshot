@@ -115,6 +115,8 @@ struct ModRt {
     int log_lines, log_dropped;   /* this second's lines, and those dropped past MODRT_LOG_LINES */
     /* what a service says with its error (modrt_message) */
     char message[256];
+    /* the fields of a service's own error (QuotaError's scope...), in lsapi_status_fields' order (modrt_error_fields) */
+    char fields[2][128];
 };
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
@@ -170,6 +172,8 @@ JSValue modrt_value_to_js(ModRt *m, const lsapi_value *v);
 int modrt_prelude(ModRt *m, char *why, size_t why_cap);
 /* What a service's error says, for the exception's message (set by an lsapi_impl_* before it returns its status) */
 void modrt_message(lsapi_ctx *ctx, const char *fmt, ...);
+/* The fields of a service's own error, in the order lsapi_status_fields lists them (NULL: none, or ""); set with its message */
+void modrt_error_fields(lsapi_ctx *ctx, const char *first, const char *second);
 /* 1 when s is well-formed UTF-8, by the API's own rule (longshot_api.h's lsapi_utf8_ok) */
 int modrt_utf8(const char *s, size_t n);
 

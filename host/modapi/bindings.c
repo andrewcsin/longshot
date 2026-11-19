@@ -29,6 +29,11 @@ void modrt_message(lsapi_ctx *ctx, const char *fmt, ...) {
     va_end(a);
 }
 
+void modrt_error_fields(lsapi_ctx *ctx, const char *first, const char *second) {
+    snprintf(ctx->mod->fields[0], sizeof ctx->mod->fields[0], "%s", first ? first : "");
+    snprintf(ctx->mod->fields[1], sizeof ctx->mod->fields[1], "%s", second ? second : "");
+}
+
 /* ---- the hooks the generated thunks call ---- */
 
 lsapi_context lsapi_host_context(const lsapi_ctx *ctx) { return ctx->where; }
@@ -535,9 +540,16 @@ static JSValue throw_status(ModRt *m, const char *what, lsapi_status st, const l
     case LSAPI_E_LIMIT:
         return throw_error(m, st, 0, NULL, "%s: %s", what, said ? said : "a limit of the sandbox was hit (spec 12.6)");
     default:
-        /* (an error of a service's own, such as NewerDataError: its name, and what the service said) */
-        if (st > LSAPI_OK && st < LSAPI_STATUS_COUNT && st != LSAPI_E_HOST && said)
-            return throw_error(m, st, 0, NULL, "%s: %s", what, said);
+        /* (an error of a service's own, such as QuotaError: its name, what the service said, and the fields it set) */
+        if (st > LSAPI_OK && st < LSAPI_STATUS_COUNT && st != LSAPI_E_HOST && said) {
+            const char *names = lsapi_status_fields[st];
+            const int n = !names[0] ? 0 : strchr(names, ',') ? 2 : 1;
+            JSValue f[2] = {JS_NewString(m->cx, m->fields[0]), JS_NewString(m->cx, m->fields[1])};
+            JSValue r = throw_error(m, st, n, f, "%s: %s", what, said);
+            JS_FreeValue(m->cx, f[0]);
+            JS_FreeValue(m->cx, f[1]);
+            return r;
+        }
         return throw_error(m, LSAPI_E_HOST, 0, NULL, "%s: Longshot broke its own promise%s%s (a bug in Longshot, worth "
                            "reporting)", what, said ? ": " : "", said ? said : "");
     }
@@ -562,7 +574,7 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
         return JS_DupValue(cx, m->cache[magic].value);
     char what[96];
     member_what(what, sizeof what, f->ns, f->name, "()");
-    m->message[0] = 0;
+    m->message[0] = 0, m->fields[0][0] = 0, m->fields[1][0] = 0;
     if (argc > MODRT_ARGS) {
         lsapi_result res;
         memset(&res, 0, sizeof res);
@@ -589,7 +601,7 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     memset(&res, 0, sizeof res);
     res.arg = -1, res.name_arg = -1;
     lsapi_status st = f->call(&m->api, vals, (size_t)argc, &res, &scratch);
-    if (st == LSAPI_E_BAD_ARGUMENT && res.arg == refused && !m->message[0]) modrt_message(&m->api, "%s", refused_why);
+    if (st == LSAPI_E_ARGUMENT && res.arg == refused && !m->message[0]) modrt_message(&m->api, "%s", refused_why);
     /* Bytes and handles are offered to a `value` parameter (log's parts) as their text, which is what such a parameter
        takes (longshot_api.h's lsapi_arg_value): the thunk checked every argument before it called the service, so asking
        again is safe */
@@ -600,7 +612,7 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
             release(cx, held, argc);
             return JS_EXCEPTION;
         }
-        m->message[0] = 0;
+        m->message[0] = 0, m->fields[0][0] = 0, m->fields[1][0] = 0;
         st = f->call(&m->api, vals, (size_t)argc, &res, &scratch);
     }
     JSValue out = st == LSAPI_OK ? from_value(m, &res.value, f->cache_frame)
@@ -648,7 +660,7 @@ static JSValue api_on(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
     lsapi_result res;
     memset(&res, 0, sizeof res);
     res.arg = -1, res.name_arg = -1;
-    m->message[0] = 0;
+    m->message[0] = 0, m->fields[0][0] = 0, m->fields[1][0] = 0;
     if (m->api.where != LSAPI_CONTEXT_MOD) return throw_status(m, what, LSAPI_E_CONTEXT, &res, argc, argv);
     if (!lsapi_host_granted(&m->api, ev->permission)) {
         res.permission = ev->permission;

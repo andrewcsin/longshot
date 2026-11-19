@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `c9fe6c5fd53fff9d`).
+This guide describes API **0.1** (schema sha256 `68c2e0a136bacdad`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -242,11 +242,11 @@ The API is a few modules, each imported by name. *From the schema:*
 <!-- generated:modules -->
 | Module | What it is | Exports | Permission | Reference |
 |---|---|---|---|---|
-| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `NewerDataError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
+| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `QuotaError`, `NewerDataError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
 | `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `frame`, `update`, `flags` | `none`, `state.read` | [longshot/game](reference.md#longshotgame) |
 | `longshot/player` | Link. | `state` | `state.read` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
-| `longshot/storage` | The mod's own data (spec 9.5). | `global`, `profile`, `save` | `storage` | [longshot/storage](reference.md#longshotstorage) |
+| `longshot/storage` | The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`. | `global`, `profile`, `save` | `storage` | [longshot/storage](reference.md#longshotstorage) |
 
 Reserved for later versions (importing one is refused, naming why): `longshot/ui`, `longshot/ui/jsx-runtime`, `longshot/worker`.
 <!-- /generated:modules -->
@@ -272,7 +272,8 @@ Some conventions hold everywhere:
 - **Nothing blocks.** Every call answers at once; anything that will have to wait (none yet) will return a Promise.
   Storage too: reads come from memory and writes reach the disk in the background ([storage](storage.md)).
 - **Data is JSON's.** A [`value`](reference.md#values) (what `storage` keeps) is null, booleans, finite numbers,
-  strings, lists and plain objects; anything else is refused with `BadArgument`, never quietly changed.
+  strings, lists and plain objects (`Value` in the types); anything else is refused with `ArgumentError`, never quietly
+  changed.
 
 ## Worked examples
 
@@ -392,7 +393,8 @@ and these events, in the order they fire within a frame, *from the schema:*
 | Event | Module | Fires | Thread | Order | Permission | Carries |
 |---|---|---|---|---|---|---|
 | `frame.on(listener)` | `longshot/game` | at the `acquire` phase | main | 0 | `none` | [Frame](reference.md#frame-record) |
-| `update.on(listener)` | `longshot/game` | at the `acquire` phase | main | 1 | `state.read` | [Frame](reference.md#frame-record) |
+| `save.loaded.on(listener)` | `longshot/storage` | at the `acquire` phase | main | 1 | `storage` | [SaveLoaded](reference.md#saveloaded-record) |
+| `update.on(listener)` | `longshot/game` | at the `acquire` phase | main | 2 | `state.read` | [Frame](reference.md#frame-record) |
 <!-- /generated:events -->
 
 What that means for you:
@@ -417,7 +419,7 @@ manifest's `requires` keeps the mod off a build that lacks one. The list is clos
 and throws `ArgumentError` for any other, so a typo is caught rather than read as "missing". *From the schema:*
 
 <!-- generated:features -->
-`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.get`, `storage.global.keys`, `storage.global.remove`, `storage.global.schema`, `storage.global.set`, `storage.global.setSchema`, `storage.global.used`, `storage.profile`, `storage.profile.get`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.schema`, `storage.profile.set`, `storage.profile.setSchema`, `storage.profile.used`, `storage.save`, `storage.save.get`, `storage.save.keys`, `storage.save.remove`, `storage.save.schema`, `storage.save.set`, `storage.save.setSchema`, `storage.save.slot`, `storage.save.used`
+`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`
 <!-- /generated:features -->
 
 ```js
@@ -464,7 +466,8 @@ The API's errors are classes of the module `longshot`, so a mod tells them apart
 | `PermissionError` | The mod does not hold the permission the call needs. The message names the permission. | `permission` |
 | `NotAvailableError` | The feature does not exist in this game build (`has()` says false). The message names the feature. | `feature` |
 | `UnknownNameError` | A name (a flag, a map, an item) is not in this game build's name list. | `list`, `value` |
-| `NewerDataError` | The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions. |  |
+| `QuotaError` | A `Store`'s `set` would pass its scope's quota of bytes or of keys: refused, with nothing changed (spec 9.5, 12.6). The message says how much. | `scope` |
+| `NewerDataError` | The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions. | `scope`, `version` |
 | `LimitError` | A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once. |  |
 | `HostError` | Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, worth reporting; any call can throw it. (Not the interpreter's own InternalError, which is what running out of memory or time looks like, and which a mod cannot catch.) |  |
 <!-- /generated:errors -->
@@ -539,8 +542,8 @@ One faulting callback does not stop the others, and does not stop the mod until 
 ## Coming later
 
 The [spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec) describes the whole API; each
-module arrives when the game service under it exists. In rough order: `longshot/storage`, settings and `longshot/ui`
-(HUD, windows, a settings page) in the rest of milestone M4; writing flags and Link's values, data rules, items,
+module arrives when the game service under it exists. In rough order: settings and `longshot/ui` (HUD, windows, a
+settings page) in the rest of milestone M4 (`longshot/storage` is here: [storage](storage.md)); writing flags and Link's values, data rules, items,
 actors, content, input, the camera and the network in M7; multiplayer in M9; graphics in M10. Workers, when they
 come, import only `longshot/worker`. Later and additive: `once()` and filters on events. How the API is put together,
 for people working on Longshot itself, is in [The API schema](api-schema.md).

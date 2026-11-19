@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "c9fe6c5fd53fff9d5050ce913398e9442bd714c1eb793022f17ece149a05b9f4",
+ "schemaSha256": "68c2e0a136bacdad1442b5989b54c6582c6c278fd8df080cfa441b6685168c8f",
  "version": "0.1",
  "modules": [
   {
@@ -96,9 +96,19 @@
    ]
   },
   {
+   "name": "QuotaError",
+   "base": false,
+   "fields": [
+    "scope"
+   ]
+  },
+  {
    "name": "NewerDataError",
    "base": false,
-   "fields": []
+   "fields": [
+    "scope",
+    "version"
+   ]
   },
   {
    "name": "LimitError",
@@ -223,7 +233,15 @@
    "kind": "namespace"
   },
   {
+   "name": "storage.global.dataVersion",
+   "kind": "function"
+  },
+  {
    "name": "storage.global.get",
+   "kind": "function"
+  },
+  {
+   "name": "storage.global.has",
    "kind": "function"
   },
   {
@@ -235,19 +253,15 @@
    "kind": "function"
   },
   {
-   "name": "storage.global.schema",
-   "kind": "function"
-  },
-  {
    "name": "storage.global.set",
    "kind": "function"
   },
   {
-   "name": "storage.global.setSchema",
+   "name": "storage.global.setDataVersion",
    "kind": "function"
   },
   {
-   "name": "storage.global.used",
+   "name": "storage.global.usedBytes",
    "kind": "function"
   },
   {
@@ -255,7 +269,15 @@
    "kind": "namespace"
   },
   {
+   "name": "storage.profile.dataVersion",
+   "kind": "function"
+  },
+  {
    "name": "storage.profile.get",
+   "kind": "function"
+  },
+  {
+   "name": "storage.profile.has",
    "kind": "function"
   },
   {
@@ -267,19 +289,15 @@
    "kind": "function"
   },
   {
-   "name": "storage.profile.schema",
-   "kind": "function"
-  },
-  {
    "name": "storage.profile.set",
    "kind": "function"
   },
   {
-   "name": "storage.profile.setSchema",
+   "name": "storage.profile.setDataVersion",
    "kind": "function"
   },
   {
-   "name": "storage.profile.used",
+   "name": "storage.profile.usedBytes",
    "kind": "function"
   },
   {
@@ -287,7 +305,15 @@
    "kind": "namespace"
   },
   {
+   "name": "storage.save.dataVersion",
+   "kind": "function"
+  },
+  {
    "name": "storage.save.get",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.has",
    "kind": "function"
   },
   {
@@ -295,11 +321,11 @@
    "kind": "function"
   },
   {
-   "name": "storage.save.remove",
-   "kind": "function"
+   "name": "storage.save.loaded",
+   "kind": "event"
   },
   {
-   "name": "storage.save.schema",
+   "name": "storage.save.remove",
    "kind": "function"
   },
   {
@@ -307,7 +333,7 @@
    "kind": "function"
   },
   {
-   "name": "storage.save.setSchema",
+   "name": "storage.save.setDataVersion",
    "kind": "function"
   },
   {
@@ -315,7 +341,7 @@
    "kind": "function"
   },
   {
-   "name": "storage.save.used",
+   "name": "storage.save.usedBytes",
    "kind": "function"
   }
  ],
@@ -349,6 +375,26 @@
    "values": [
     "child",
     "adult"
+   ]
+  }
+ ],
+ "interfaces": [
+  {
+   "name": "Store",
+   "functions": [
+    "get",
+    "has",
+    "set",
+    "remove",
+    "keys",
+    "usedBytes",
+    "dataVersion",
+    "setDataVersion"
+   ],
+   "bindings": [
+    "storage.global",
+    "storage.profile",
+    "storage.save"
    ]
   }
  ],
@@ -553,6 +599,22 @@
    ]
   },
   {
+   "name": "SaveLoaded",
+   "options": false,
+   "fields": [
+    {
+     "name": "slot",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
    "name": "SubscribeOptions",
    "options": true,
    "fields": []
@@ -564,6 +626,7 @@
    "module": "longshot",
    "parent": null,
    "member": "longshot",
+   "implements": null,
    "constants": [
     {
      "name": "version",
@@ -603,7 +666,8 @@
      "throws": [
       "ArgumentError",
       "ContextError"
-     ]
+     ],
+     "interface": null
     }
    ],
    "events": []
@@ -613,6 +677,7 @@
    "module": "longshot/log",
    "parent": null,
    "member": "log",
+   "implements": null,
    "constants": [],
    "functions": [
     {
@@ -641,7 +706,8 @@
       "ArgumentError",
       "ContextError",
       "NotAvailableError"
-     ]
+     ],
+     "interface": null
     },
     {
      "name": "info",
@@ -669,7 +735,8 @@
       "ArgumentError",
       "ContextError",
       "NotAvailableError"
-     ]
+     ],
+     "interface": null
     },
     {
      "name": "warn",
@@ -697,7 +764,8 @@
       "ArgumentError",
       "ContextError",
       "NotAvailableError"
-     ]
+     ],
+     "interface": null
     },
     {
      "name": "error",
@@ -725,7 +793,8 @@
       "ArgumentError",
       "ContextError",
       "NotAvailableError"
-     ]
+     ],
+     "interface": null
     }
    ],
    "events": []
@@ -735,6 +804,7 @@
    "module": "longshot/game",
    "parent": null,
    "member": "game",
+   "implements": null,
    "constants": [],
    "functions": [
     {
@@ -757,7 +827,8 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
-     ]
+     ],
+     "interface": null
     }
    ],
    "events": [
@@ -775,7 +846,7 @@
      "path": "game.update",
      "permission": "state.read",
      "phase": "acquire",
-     "order": 1,
+     "order": 2,
      "payload": "Frame",
      "feature": "game.update"
     }
@@ -786,6 +857,7 @@
    "module": "longshot/game",
    "parent": "game",
    "member": "flags",
+   "implements": null,
    "constants": [],
    "functions": [
     {
@@ -820,7 +892,8 @@
       "PermissionError",
       "NotAvailableError",
       "UnknownNameError"
-     ]
+     ],
+     "interface": null
     },
     {
      "name": "has",
@@ -850,7 +923,8 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
-     ]
+     ],
+     "interface": null
     }
    ],
    "events": []
@@ -860,6 +934,7 @@
    "module": "longshot/player",
    "parent": null,
    "member": "player",
+   "implements": null,
    "constants": [],
    "functions": [
     {
@@ -885,7 +960,8 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
-     ]
+     ],
+     "interface": null
     }
    ],
    "events": []
@@ -895,6 +971,7 @@
    "module": "longshot/storage",
    "parent": null,
    "member": "storage",
+   "implements": null,
    "constants": [],
    "functions": [],
    "events": []
@@ -904,6 +981,7 @@
    "module": "longshot/storage",
    "parent": "storage",
    "member": "global",
+   "implements": "Store",
    "constants": [],
    "functions": [
     {
@@ -935,7 +1013,40 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
+    },
+    {
+     "name": "has",
+     "path": "storage.global.has",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.global.has",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ],
+     "interface": "Store"
     },
     {
      "name": "set",
@@ -971,9 +1082,10 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError",
-      "NewerDataError",
-      "LimitError"
-     ]
+      "QuotaError",
+      "NewerDataError"
+     ],
+     "interface": "Store"
     },
     {
      "name": "remove",
@@ -1002,7 +1114,8 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
      "name": "keys",
@@ -1027,16 +1140,17 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
-     "name": "used",
-     "path": "storage.global.used",
+     "name": "usedBytes",
+     "path": "storage.global.usedBytes",
      "permission": "storage",
      "contexts": [
       "mod"
      ],
-     "feature": "storage.global.used",
+     "feature": "storage.global.usedBytes",
      "params": [],
      "returns": {
       "kind": "int"
@@ -1049,16 +1163,17 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
-     "name": "schema",
-     "path": "storage.global.schema",
+     "name": "dataVersion",
+     "path": "storage.global.dataVersion",
      "permission": "storage",
      "contexts": [
       "mod"
      ],
-     "feature": "storage.global.schema",
+     "feature": "storage.global.dataVersion",
      "params": [],
      "returns": {
       "kind": "int"
@@ -1071,19 +1186,20 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
-     "name": "setSchema",
-     "path": "storage.global.setSchema",
+     "name": "setDataVersion",
+     "path": "storage.global.setDataVersion",
      "permission": "storage",
      "contexts": [
       "mod"
      ],
-     "feature": "storage.global.setSchema",
+     "feature": "storage.global.setDataVersion",
      "params": [
       {
-       "name": "schema",
+       "name": "version",
        "type": {
         "kind": "int"
        },
@@ -1100,7 +1216,8 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     }
    ],
    "events": []
@@ -1110,6 +1227,7 @@
    "module": "longshot/storage",
    "parent": "storage",
    "member": "profile",
+   "implements": "Store",
    "constants": [],
    "functions": [
     {
@@ -1141,7 +1259,40 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
+    },
+    {
+     "name": "has",
+     "path": "storage.profile.has",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.profile.has",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ],
+     "interface": "Store"
     },
     {
      "name": "set",
@@ -1177,9 +1328,10 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError",
-      "NewerDataError",
-      "LimitError"
-     ]
+      "QuotaError",
+      "NewerDataError"
+     ],
+     "interface": "Store"
     },
     {
      "name": "remove",
@@ -1208,7 +1360,8 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
      "name": "keys",
@@ -1233,16 +1386,17 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
-     "name": "used",
-     "path": "storage.profile.used",
+     "name": "usedBytes",
+     "path": "storage.profile.usedBytes",
      "permission": "storage",
      "contexts": [
       "mod"
      ],
-     "feature": "storage.profile.used",
+     "feature": "storage.profile.usedBytes",
      "params": [],
      "returns": {
       "kind": "int"
@@ -1255,16 +1409,17 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
-     "name": "schema",
-     "path": "storage.profile.schema",
+     "name": "dataVersion",
+     "path": "storage.profile.dataVersion",
      "permission": "storage",
      "contexts": [
       "mod"
      ],
-     "feature": "storage.profile.schema",
+     "feature": "storage.profile.dataVersion",
      "params": [],
      "returns": {
       "kind": "int"
@@ -1277,19 +1432,20 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
-     "name": "setSchema",
-     "path": "storage.profile.setSchema",
+     "name": "setDataVersion",
+     "path": "storage.profile.setDataVersion",
      "permission": "storage",
      "contexts": [
       "mod"
      ],
-     "feature": "storage.profile.setSchema",
+     "feature": "storage.profile.setDataVersion",
      "params": [
       {
-       "name": "schema",
+       "name": "version",
        "type": {
         "kind": "int"
        },
@@ -1306,7 +1462,8 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     }
    ],
    "events": []
@@ -1316,6 +1473,7 @@
    "module": "longshot/storage",
    "parent": "storage",
    "member": "save",
+   "implements": "Store",
    "constants": [],
    "functions": [
     {
@@ -1347,7 +1505,40 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
+    },
+    {
+     "name": "has",
+     "path": "storage.save.has",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.has",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ],
+     "interface": "Store"
     },
     {
      "name": "set",
@@ -1383,9 +1574,10 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError",
-      "NewerDataError",
-      "LimitError"
-     ]
+      "QuotaError",
+      "NewerDataError"
+     ],
+     "interface": "Store"
     },
     {
      "name": "remove",
@@ -1414,7 +1606,8 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
      "name": "keys",
@@ -1439,16 +1632,17 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
-     "name": "used",
-     "path": "storage.save.used",
+     "name": "usedBytes",
+     "path": "storage.save.usedBytes",
      "permission": "storage",
      "contexts": [
       "mod"
      ],
-     "feature": "storage.save.used",
+     "feature": "storage.save.usedBytes",
      "params": [],
      "returns": {
       "kind": "int"
@@ -1461,16 +1655,17 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
-     "name": "schema",
-     "path": "storage.save.schema",
+     "name": "dataVersion",
+     "path": "storage.save.dataVersion",
      "permission": "storage",
      "contexts": [
       "mod"
      ],
-     "feature": "storage.save.schema",
+     "feature": "storage.save.dataVersion",
      "params": [],
      "returns": {
       "kind": "int"
@@ -1483,19 +1678,20 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
-     "name": "setSchema",
-     "path": "storage.save.setSchema",
+     "name": "setDataVersion",
+     "path": "storage.save.setDataVersion",
      "permission": "storage",
      "contexts": [
       "mod"
      ],
-     "feature": "storage.save.setSchema",
+     "feature": "storage.save.setDataVersion",
      "params": [
       {
-       "name": "schema",
+       "name": "version",
        "type": {
         "kind": "int"
        },
@@ -1512,7 +1708,8 @@
       "PermissionError",
       "NotAvailableError",
       "NewerDataError"
-     ]
+     ],
+     "interface": "Store"
     },
     {
      "name": "slot",
@@ -1536,10 +1733,21 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
-     ]
+     ],
+     "interface": null
     }
    ],
-   "events": []
+   "events": [
+    {
+     "name": "loaded",
+     "path": "storage.save.loaded",
+     "permission": "storage",
+     "phase": "acquire",
+     "order": 1,
+     "payload": "SaveLoaded",
+     "feature": "storage.save.loaded"
+    }
+   ]
   }
  ]
 }

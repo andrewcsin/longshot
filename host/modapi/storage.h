@@ -43,6 +43,10 @@ void modstore_attach(const char *id, uint32_t major, uint32_t minor, uint32_t pa
    data that changed handed to the writer */
 void modstore_frame(void);
 
+/* storage.save.loaded fired, when the working data became a slot's (or none) since the last time: after the frame event
+   and before update, at the acquire phase, on the main thread (the loader calls it; nothing when no script mod started) */
+void modstore_fire_loaded(void);
+
 /* Every change kept so far handed to the writer (the notes not yet acted on are acted on first), then up to timeout_ns
    waiting for it to be on the disk. Any thread: the game's close calls it (host/nn_fs.c hos_fs_wait_writes) */
 void modstore_flush(int64_t timeout_ns);

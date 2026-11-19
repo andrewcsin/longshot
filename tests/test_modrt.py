@@ -202,7 +202,7 @@ log.info(out.join(" "));
     c.true("imports: an unknown API module is named, with the ones there are",
            any(l.startswith("run failed") and "API 0.1 has no such module" in l and '"longshot/game"' in l
                for l in lines), "\n".join(lines))
-    for spec in ("longshot/ui", "longshot/ui/jsx-runtime", "longshot/storage", "longshot/worker"):
+    for spec in ("longshot/ui", "longshot/ui/jsx-runtime", "longshot/worker"):
         lines = run_direct(exe, tmp, "imp_" + spec.replace("/", "_"), 'import "%s";\n' % spec)
         c.true("imports: %s is reserved, and said so" % spec,
                any(l.startswith("run failed") and "reserved for a later API version" in l for l in lines),

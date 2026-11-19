@@ -15,8 +15,12 @@ python -I -B tests/test_mods_menu.py [--cxx g++]
 import argparse
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from srccut import block  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
@@ -182,9 +186,14 @@ def main():
          "the restart question does not count the settings and the mods and list them under it")
     at = menu.find("if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)")
     keys = menu[at:menu.find("} else {", at)] if at >= 0 else ""
-    order = [keys.find(s) for s in ("mods_keep_start();", "mods_tick(press, changed);", "restart_state.note(now);")]
-    need(min(order) >= 0 and order == sorted(order),
-         "menu_tick does not keep the mods' start before the Mods tab's keys, or does not tell the restart state of a mod's change")
+    order = [keys.find(s) for s in ("mods_tick(press, changed);", "restart_state.note(now);")]
+    need(min(order) >= 0 and order == sorted(order), "menu_tick does not tell the restart state of a mod's change")
+    # (the start's mods are kept once, in restart_init (menu_init), before any frame or the control bridge: restart_values runs
+    # on the draw path without menu_mu and on the bridge's thread, and two of those at once wrote mods_start and called mod_info)
+    need("mods_keep_start();" in block(menu, "void restart_init() {"),
+         "restart_init does not keep the mods as the game started (mods_keep_start)")
+    need(menu.count("mods_keep_start();") == 1,
+         "mods_keep_start is called outside restart_init: from the draw path or the control bridge it races itself")
     need("mod_switched(n, e != 0)" in menu, "a mod switched otherwise than at the start is not marked on its line")
     body = menu[menu.index("bool can_mods() {"):menu.index("/// The Mods tab's rows and help")]
     with tempfile.TemporaryDirectory(prefix="mods-menu-") as tmp:

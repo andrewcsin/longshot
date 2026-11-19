@@ -4,8 +4,9 @@
 // `import { count } from "mod:local/example-lib"`. API 0.1 has no such calls, and the fake game refuses "mod:"
 // imports, so today the dependency is the manifests' alone: the resolver loads this mod first.
 
+import log from "longshot/log";
 import { count } from "./format.js";
 
 export { count };
 
-longshot.log.info(`example-lib ready: ${count(1, "helper", "helpers")}`);
+log.info(`example-lib ready: ${count(1, "helper", "helpers")}`);

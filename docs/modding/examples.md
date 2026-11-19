@@ -15,11 +15,11 @@ it is not.
 
 | Example | What it shows | Its tests |
 |---|---|---|
-| [heart-log](../../modapi/examples/heart-log) | The smallest useful mod, the one [the guide](scripting.md) walks through: one permission, one required feature, an `update` listener reading `player.state()` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log` |
-| [speedrun-timer](../../modapi/examples/speedrun-timer) | Both events of a frame, each for its job (`frame` counts time, `update` reads `game.state()`), map changes and modes, and `requires` for the features it cannot do without | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/speedrun-timer` |
-| [flag-tracker](../../modapi/examples/flag-tracker) | `game.flags` read safely (`exists` before `get`), reporting changes rather than every frame, and a fallback with `longshot.has()` where a build cannot read flags | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/flag-tracker` |
+| [heart-log](../../modapi/examples/heart-log) | The smallest useful mod, the one [the guide](scripting.md) walks through: imports of the API's modules, one permission, the two features it requires, an `update` listener reading `player.state()` (null when there is no Link) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log` |
+| [speedrun-timer](../../modapi/examples/speedrun-timer) | Both events of a frame, each for its job (`frame` counts time, `update` reads `state()`), map changes and modes, and `requires` for the features it cannot do without | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/speedrun-timer` |
+| [flag-tracker](../../modapi/examples/flag-tracker) | `flags` read safely (`has` before `get`), reporting changes rather than every frame, and a fallback with `has()` where a build cannot read flags | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/flag-tracker` |
 | [lib-and-dependent](../../modapi/examples/lib-and-dependent) | A library mod and a mod that depends on it with a version bound, and manifest variants the resolver refuses or reorders (too old, pinned, missing, off, optional, incompatible, a cycle and its fix with `~`). API 0.1 has no calls between mods, so the dependency is the manifests' alone | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib` and `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/dependent`; the resolver cases and the packages: `python -I tests/test_mod_manifest.py --cc gcc` and `python -I tests/test_mod_examples.py --cc gcc` |
-| [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published.** It breaks each rule on purpose: its tests check `PermissionDenied`, `LimitExceeded`, a `Timeout`, `BadArgument` (a wrong type, a missing argument, a lone surrogate, an unknown event), a thrown error, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
+| [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published.** It breaks each rule on purpose: its tests check `PermissionError`, a flooded log (dropped and counted, never thrown), a `Timeout`, `ArgumentError` (a wrong type, a name that is no feature, a missing argument, a lone surrogate, an option `on()` does not have), the frozen API, a thrown error, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
 
 To start a mod of your own, copy heart-log (or the example closest to what you want) and change its `id` and `name`.
 Do not copy misbehaving.
@@ -34,5 +34,5 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
   bound cannot be written beside a lower one.
 - **A number argument.** No function of API 0.1 takes a number, so a mod cannot pass `NaN` or an infinity: misbehaving
   shows that check on the fake game's own `setPlayer` and `setState`.
-- **A second permission.** With `state.read` the only one, a `PermissionDenied` can only come from a mod without it,
+- **A second permission.** With `state.read` the only one, a `PermissionError` can only come from a mod without it,
   at load.

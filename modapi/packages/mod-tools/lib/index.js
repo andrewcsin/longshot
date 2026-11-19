@@ -2,3 +2,4 @@
 export { FakeGame, readManifest, schema } from "./fake-game.js";
 export { ApiError } from "./services.js";
 export { runTests } from "./test-runner.js";
+export { envTypes, writeEnvTypes } from "./env-types.js";

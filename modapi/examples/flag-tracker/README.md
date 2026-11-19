@@ -6,10 +6,10 @@ name list.
 
 What it shows:
 
-- reading `game.flags` safely: `exists` before `get`, since `get` throws `UnknownName` for a name the build's list
-  does not have;
+- reading `flags` of `longshot/game` safely: `has` before `get`, since `get` throws `UnknownNameError` for a name the
+  build's list does not have;
 - reporting changes, not every frame, so the log stays far below its limit of 100 lines a second;
-- `longshot.has()` for a fallback: on a build that cannot read flags it says so once and stays quiet, instead of
+- `has()` of `longshot` for a fallback: on a build that cannot read flags it says so once and stays quiet, instead of
   putting `game.flags` in `requires` (which would keep it off).
 
 Its tests ([test/flags.test.js](test/flags.test.js)) set flags with `game.setFlag` and check the first report, one

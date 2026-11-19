@@ -1,6 +1,7 @@
-// The fake game (spec 13): the modding API with no game behind it. A mod's script runs in its own realm with only
-// `longshot` (lib/prelude.js), against state a test scripts, and its events fire when the test steps frames. It
-// follows lib/schema.json, generated from modapi/schema, and refuses to start when its services do not match it.
+// The fake game (spec 13): the modding API with no game behind it. A mod's script runs in its own realm, where it can
+// import the API's modules ("longshot", "longshot/game"...: lib/prelude.js builds them) and nothing else but its own
+// files, against state a test scripts, and its events fire when the test steps frames. It follows lib/schema.json,
+// generated from modapi/schema, and refuses to start when its services do not match it.
 //
 // Needs node:vm's SourceTextModule: run under `node --experimental-vm-modules` (bin/longshot-mod.js does that).
 //
@@ -15,7 +16,7 @@ import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
-import { ApiError, events as eventPayloads, services } from "./services.js";
+import { ApiError, constants as constantValues, events as eventPayloads, services } from "./services.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -25,7 +26,10 @@ const PRELUDE = fs.readFileSync(path.join(HERE, "prelude.js"), "utf8").trim();
 
 const FUNCTIONS = new Map(schema.namespaces.flatMap((n) => n.functions.map((f) => [f.path, f])));
 const EVENTS = new Map(schema.namespaces.flatMap((n) => n.events.map((e) => [e.path, e])));
+const CONSTANTS = new Map(schema.namespaces.flatMap((n) => n.constants.filter((c) => c.value === null)
+  .map((c) => [c.path, c])));
 const FEATURES = new Set(schema.features.map((f) => f.name));
+const MODULES = new Map(schema.modules.map((m) => [m.name, m]));
 const PERMISSIONS = new Set(schema.permissions.map((p) => p.name));
 const RECORDS = new Map(schema.records.map((r) => [r.name, r]));
 
@@ -34,7 +38,7 @@ const RECORDS = new Map(schema.records.map((r) => [r.name, r]));
   const problems = [];
   for (const p of FUNCTIONS.keys())
     if (!(p in services))
-      problems.push(`longshot.${p} has no fake in lib/services.js`);
+      problems.push(`${p} has no fake in lib/services.js`);
   for (const p of Object.keys(services))
     if (!FUNCTIONS.has(p))
       problems.push(`lib/services.js fakes ${p}, which the schema does not have`);
@@ -44,11 +48,34 @@ const RECORDS = new Map(schema.records.map((r) => [r.name, r]));
   for (const p of Object.keys(eventPayloads))
     if (!EVENTS.has(p))
       problems.push(`lib/services.js has a payload for ${p}, which the schema does not have`);
+  for (const p of CONSTANTS.keys())
+    if (!(p in constantValues))
+      problems.push(`constant ${p} has no value in lib/services.js`);
+  for (const p of Object.keys(constantValues))
+    if (!CONSTANTS.has(p))
+      problems.push(`lib/services.js has a value for ${p}, which the schema does not have`);
   if (problems.length)
     throw new Error(`the fake game does not match API ${schema.version}:\n  ${problems.join("\n  ")}`);
 })();
 
 const ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
+// The game's limits the fake game holds too (host/modapi/modrt_internal.h)
+const LOG_LINES = 100;
+const SUBSCRIPTIONS = 1024;
+
+/** A member as the messages name it: "longshot/game flags.get()" (the C bindings' words). */
+function memberName(path, suffix) {
+  const dot = path.lastIndexOf(".");
+  const ns = schema.namespaces.find((n) => n.name === (dot < 0 ? "longshot" : path.slice(0, dot)));
+  return `${ns.module} ${ns.parent ? ns.member + "." : ""}${path.slice(dot + 1)}${suffix}`;
+}
+
+/** Link from zeros: where setPlayer starts when there was no Link. */
+function zeroPlayer() {
+  const p = zeroOf(schema, { kind: "record", name: "PlayerState" });
+  delete p.frame;
+  return p;
+}
 
 /**
  * Reads and checks a mod's mod.json (spec 5.2) as far as scripts need it.
@@ -70,11 +97,13 @@ export function readManifest(modDir) {
     problems.push(`"runtime" must be "js" for a mod with a script`);
   if (typeof manifest.entry !== "string" || !/\.m?js$/.test(manifest.entry))
     problems.push(`"entry" must name the mod's JavaScript module, such as "main.js"`);
+  // (checked before a line of the mod is read, as the game's resolver does: a mismatch is said as one, never as an
+  //  import that fails to link)
   if (typeof manifest.api !== "string" || !/^\d+\.\d+$/.test(manifest.api))
     problems.push(`"api" must be the API version the mod was written for, such as "${schema.version}"`);
-  else if (manifest.api !== schema.version)
-    warnings.push(`mod.json says "api": "${manifest.api}"; this fake game is API ${schema.version}, and while the `
-      + "API is 0.x a minor version may break (spec 14.1)");
+  else if (!apiFits(manifest.api))
+    problems.push(`"api": "${manifest.api}" is not this fake game's API ${schema.version}: while the API is 0.x a `
+      + "minor version may break, so the game keeps such a mod off (reason \"api\"; spec 14.1)");
   const perms = manifest.permissions ?? [];
   if (!Array.isArray(perms) || perms.some((p) => typeof p !== "string"))
     problems.push(`"permissions" must be a list of strings`);
@@ -88,6 +117,13 @@ export function readManifest(modDir) {
   if (problems.length)
     throw new Error(`${file}:\n  ${problems.join("\n  ")}`);
   return { manifest, warnings };
+}
+
+/** Whether a mod written for API `api` runs here: the same major, and while it is 0 the same minor too. */
+function apiFits(api) {
+  const [major, minor] = api.split(".").map(Number);
+  const [ourMajor, ourMinor] = schema.version.split(".").map(Number);
+  return major === ourMajor && (major === 0 ? minor === ourMinor : minor <= ourMinor);
 }
 
 function inside(root, file) {
@@ -147,11 +183,12 @@ export class FakeGame {
     this.stopped = false;
 
     this._state = { mode: "title", map: null, age: null, timeOfDay: null };
-    this._version = { build: "0000000000000000000000000000000000000000", longshot: "0.0.0-fake" };
-    this._player = zeroOf(schema, { kind: "record", name: "Player" });
+    this._version = { api: schema.version, longshot: "0.0.0-fake", gameBuild: "0000000000000000000000000000000000000000" };
+    /** Link, or null when there is none (the title screen, loading): what player.state() gives */
+    this._player = null;
     this._flags = new Map();
     this._subscribers = new Map();
-    this._logWindow = { second: -1, lines: 0 };
+    this._logWindow = { second: -1, lines: 0, dropped: 0 };
     this._faultsReported = 0;
   }
 
@@ -184,39 +221,49 @@ export class FakeGame {
     return this;
   }
 
-  /** Changes the game's state: {mode, map, age, timeOfDay}. */
+  /** Changes the game's state: {mode, map, age, timeOfDay} (its `frame` is the game's). */
   setState(partial) {
     const next = { ...this._state, ...partial };
-    const err = checkValue(schema, { kind: "record", name: "GameState" }, next, "setState");
+    delete next.frame;
+    const err = checkValue(schema, { kind: "record", name: "GameState" }, { ...next, frame: 0 }, "setState");
     if (err)
       throw new Error(err);
     this._state = next;
     return this;
   }
 
-  /** Changes Link: {present, pos, vel, life, maxLife, rupees, wallet}; pos and vel may be partial. */
+  /**
+   * Changes Link: {position, velocity, life, maxLife, rupees, maxRupees}; position and velocity may be partial. Link is
+   * there from then on (player.state() is not null), from zeros when he was not; setPlayer(null) takes him away.
+   */
   setPlayer(partial) {
-    const next = { ...this._player, ...partial };
-    for (const k of ["pos", "vel"])
+    if (partial === null) {
+      this._player = null;
+      return this;
+    }
+    const base = this._player ?? zeroPlayer();
+    const next = { ...base, ...partial };
+    delete next.frame;
+    for (const k of ["position", "velocity"])
       if (partial[k])
-        next[k] = { ...this._player[k], ...partial[k] };
-    const err = checkValue(schema, { kind: "record", name: "Player" }, next, "setPlayer");
+        next[k] = { ...base[k], ...partial[k] };
+    const err = checkValue(schema, { kind: "record", name: "PlayerState" }, { ...next, frame: 0 }, "setPlayer");
     if (err)
       throw new Error(err);
     this._player = next;
     return this;
   }
 
-  /** Puts Link in a map: mode "play", the map, his age, and present. */
+  /** Puts Link in a map: mode "play", the map, his age, and Link there. */
   enterMap(map, { age = "child", timeOfDay = 12 } = {}) {
     this.setState({ mode: "play", map, age, timeOfDay });
-    return this.setPlayer({ present: true });
+    return this.setPlayer({});
   }
 
   /** Back to the title screen: no map, no Link. */
   toTitle() {
     this._state = { mode: "title", map: null, age: null, timeOfDay: null };
-    this._player = zeroOf(schema, { kind: "record", name: "Player" });
+    this._player = null;
     return this;
   }
 
@@ -228,9 +275,15 @@ export class FakeGame {
     return this;
   }
 
-  /** The build and the Longshot release game.version() reports. */
+  /** The Longshot release and the game build `version` reports: {longshot, gameBuild}. Before start(): it is fixed
+   *  for the session once the mod runs. */
   setVersion(partial) {
-    this._version = { ...this._version, ...partial };
+    if (this.started)
+      throw new Error("setVersion: before start(), as `version` is the same for the whole session");
+    this._version = { ...this._version, ...partial, api: schema.version };
+    const err = checkValue(schema, { kind: "record", name: "Version" }, this._version, "setVersion");
+    if (err)
+      throw new Error(err);
     return this;
   }
 
@@ -272,6 +325,26 @@ export class FakeGame {
     if (typeof vm.SourceTextModule !== "function")
       throw new Error("the fake game needs node --experimental-vm-modules (longshot-mod test passes it)");
     const modules = new Map();
+    // The API's modules: one SyntheticModule per specifier, its exports the frozen object's members and `default`
+    const apiModules = new Map();
+    const apiModule = (specifier) => {
+      const m = MODULES.get(specifier);
+      if (!m)
+        throw new Error(`import "${specifier}": API ${schema.version} has no such module (it has `
+          + `${schema.modules.filter((x) => !x.reserved).map((x) => JSON.stringify(x.name)).join(", ")})`);
+      if (m.reserved)
+        throw new Error(`import "${specifier}": reserved for a later API version; API ${schema.version} does not have it`);
+      if (!apiModules.has(specifier)) {
+        const obj = this._realm.modules[specifier];
+        const names = Object.keys(obj);
+        apiModules.set(specifier, new vm.SyntheticModule([...names, "default"], function init() {
+          for (const name of names)
+            this.setExport(name, obj[name]);
+          this.setExport("default", obj);
+        }, { context, identifier: `longshot:${specifier}` }));
+      }
+      return apiModules.get(specifier);
+    };
     const load = (file) => {
       if (!modules.has(file))
         modules.set(file, new vm.SourceTextModule(fs.readFileSync(file, "utf8"), {
@@ -281,11 +354,14 @@ export class FakeGame {
       return modules.get(file);
     };
     const linker = async (specifier, referencing) => {
+      if (specifier === "longshot" || specifier.startsWith("longshot/"))
+        return apiModule(specifier);
       if (specifier.startsWith("mod:"))
         throw new Error(`import "${specifier}": other mods are not in the fake game yet`);
       if (!specifier.startsWith("./") && !specifier.startsWith("../"))
-        throw new Error(`import "${specifier}" in ${referencing.identifier}: a mod imports its own files by relative `
-          + `path and other mods as "mod:owner/name"; nothing else resolves (spec 7.2). Bundle npm packages first`);
+        throw new Error(`import "${specifier}" in ${referencing.identifier}: a mod imports the API's modules `
+          + `("longshot/game"), its own files by relative path ("./x.js"), and nothing else (spec 7.2). Bundle npm `
+          + "packages first");
       const from = path.dirname(fileURLToPath(referencing.identifier));
       return load(inside(this.modDir, path.join(from, specifier)));
     };
@@ -313,6 +389,7 @@ export class FakeGame {
       this.frame += 1;
       this.lastDt = dt ?? this.dt;
       this.time += this.lastDt;
+      this._logTick();
       for (const e of order) {
         if (this.stopped || !this._subscribers.get(e.path))
           continue;  // (an event builds no payload when nothing listens)
@@ -355,14 +432,30 @@ export class FakeGame {
     try {
       if (op === "call")
         return JSON.stringify({ value: this._call(a, JSON.parse(b)) ?? null });
+      if (op === "frame")
+        return JSON.stringify({ value: this.frame });
+      if (op === "constant") {
+        const value = constantValues[a](this);
+        const c = CONSTANTS.get(a);
+        const err = checkValue(schema, c.type, value, `the constant ${a}`);
+        if (err)
+          throw new Error(`fake game: ${err}`);
+        return JSON.stringify({ value });
+      }
       if (op === "enter") {
         const f = FUNCTIONS.get(a);
-        this._enter(`longshot.${a}`, f.permission, f.feature, f.contexts);
+        this._enter(memberName(a, "()"), f.permission, f.feature, f.contexts);
+        return "null";
+      }
+      if (op === "enterEvent") {
+        const e = EVENTS.get(a);
+        this._enter(memberName(a, ".on()"), e.permission, e.feature, ["mod"]);
         return "null";
       }
       if (op === "subscribe") {
-        const e = EVENTS.get(a);
-        this._enter(`longshot.${a.slice(0, a.lastIndexOf("."))}.on("${e.name}")`, e.permission, e.feature, ["mod"]);
+        const live = [...this._subscribers.values()].reduce((sum, n) => sum + n, 0);
+        if (live >= SUBSCRIPTIONS)
+          throw new ApiError("LimitError", `${memberName(a, ".on()")}: a mod may have ${SUBSCRIPTIONS} subscriptions at once`);
         this._subscribers.set(a, (this._subscribers.get(a) ?? 0) + 1);
         return "null";
       }
@@ -377,38 +470,39 @@ export class FakeGame {
       throw new Error(`unknown bridge operation ${op}`);
     } catch (err) {
       if (err instanceof ApiError)
-        return JSON.stringify({ error: { name: err.name, message: err.message } });
-      // (the fake's own checks of what it returns: in the game this is InternalError, a Longshot bug)
-      return JSON.stringify({ error: { name: "InternalError", message: `fake game: ${err.stack}` } });
+        return JSON.stringify({ error: { name: err.name, message: err.message, fields: err.fields } });
+      // (the fake's own checks of what it returns: in the game this is HostError, a Longshot bug)
+      return JSON.stringify({ error: { name: "HostError", message: `fake game: ${err.stack}` } });
     }
   }
 
   _enter(what, permission, feature, contexts) {
     if (this.stopped)
-      throw new ApiError("WrongContext", `${what}: the mod is stopped`);
+      throw new ApiError("ContextError", `${what}: the mod is stopped`);
     if (!contexts.includes("mod"))
-      throw new ApiError("WrongContext", `${what} cannot be called from the mod's own script`);
+      throw new ApiError("ContextError", `${what} cannot be called from the mod's own script`);
     if (permission !== "none" && !this.granted.has(permission))
-      throw new ApiError("PermissionDenied",
-        `${what} needs the permission "${permission}": add it to mod.json's "permissions"`);
+      throw new ApiError("PermissionError",
+        `${what} needs the permission "${permission}": add it to mod.json's "permissions"`, { permission });
     if (feature && !this.hasFeature(feature))
-      throw new ApiError("NotAvailable", `${what}: this game build has no "${feature}" (longshot.has)`);
+      throw new ApiError("NotAvailableError", `${what}: this game build has no "${feature}" (has() says false)`,
+        { feature });
   }
 
   _call(fnPath, args) {
     const f = FUNCTIONS.get(fnPath);
-    this._enter(`longshot.${fnPath}`, f.permission, f.feature, f.contexts);
+    this._enter(memberName(fnPath, "()"), f.permission, f.feature, f.contexts);
     let value = services[fnPath](this, ...args);
     if (!f.returns)
       return undefined;
     value = this._withoutMissing(f.returns, value);
-    const err = checkValue(schema, f.returns, value, `longshot.${fnPath}'s result`);
+    const err = checkValue(schema, f.returns, value, `${memberName(fnPath, "()")}'s result`);
     if (err)
       throw new Error(`fake game: ${err}`);
     return value;
   }
 
-  // A field whose feature this build lacks reads its zero (types.toml's Player).
+  // A field whose feature this build lacks reads null, never a made-up 0 (types.toml's records).
   _withoutMissing(type, value) {
     const t = type.kind === "optional" ? type.of : type;
     if (t.kind !== "record" || value === null || value === undefined)
@@ -416,20 +510,35 @@ export class FakeGame {
     const out = { ...value };
     for (const f of RECORDS.get(t.name).fields) {
       if (f.feature && !this.hasFeature(f.feature))
-        out[f.name] = zeroOf(schema, f.type);
+        out[f.name] = null;
       else
         out[f.name] = this._withoutMissing(f.type, out[f.name]);
     }
     return out;
   }
 
-  _log(level, parts) {
+  // The log's second (of fake time): when it has passed, the lines dropped in it are told, once.
+  _logTick() {
     const second = Math.floor(this.time);
-    if (this._logWindow.second !== second)
-      this._logWindow = { second, lines: 0 };
-    if (++this._logWindow.lines > 100)
-      throw new ApiError("LimitExceeded", "more than 100 log lines in a second (spec 12.6)");
-    const line = { level, text: parts.join(" "), frame: this.frame };
+    if (this._logWindow.second === second)
+      return;
+    if (this._logWindow.dropped)
+      this._pushLog("warn", `${this._logWindow.dropped} log lines dropped (more than ${LOG_LINES} in a second)`);
+    this._logWindow = { second, lines: 0, dropped: 0 };
+  }
+
+  // Never throws: past 100 lines a second they are dropped and counted (spec 12.6), as in the game.
+  _log(level, parts) {
+    this._logTick();
+    if (++this._logWindow.lines > LOG_LINES) {
+      this._logWindow.dropped++;
+      return;
+    }
+    this._pushLog(level, parts.join(" "));
+  }
+
+  _pushLog(level, text) {
+    const line = { level, text, frame: this.frame };
     this.logs.push(line);
     if (this.echo)
       console.log(`  [${this.manifest.id} ${level}] ${line.text}`);

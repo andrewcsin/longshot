@@ -1818,7 +1818,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "local/example-lib >= 1.1.0"
@@ -1880,7 +1880,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "local/example-lib >= 1.1.0"
@@ -1947,7 +1947,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "local/example-lib >= 1.1.0"
@@ -2030,7 +2030,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "local/example-lib >= 1.1.0"
@@ -2085,7 +2085,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "local/example-lib >= 1.1.0"
@@ -2150,7 +2150,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "? local/example-lib >= 1.1.0"
@@ -2192,7 +2192,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "? local/example-lib >= 1.1.0"
@@ -2254,7 +2254,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "? local/example-lib >= 1.1.0"
@@ -2321,7 +2321,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "local/example-lib >= 1.1.0"
@@ -2402,7 +2402,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "local/example-lib >= 1.1.0"
@@ -2475,7 +2475,7 @@
       "state.read"
      ],
      "requires": [
-      "player.rupees"
+      "player.state.rupees"
      ],
      "dependencies": [
       "local/example-lib >= 1.1.0"

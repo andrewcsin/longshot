@@ -3,9 +3,9 @@
 const hearts = (game) => game.logs.filter((l) => l.text.startsWith("hearts:")).map((l) => l.text);
 
 export default {
-  "says hello when it loads": async (game, assert) => {
+  "loads quietly": async (game, assert) => {
     await game.start();
-    assert.match(game.logs[0].text, /^heart-log on API \d+\.\d+/);
+    assert.deepEqual(game.logs, []);
   },
 
   "says nothing about hearts on the title screen": async (game, assert) => {
@@ -33,6 +33,6 @@ export default {
 
   "cannot subscribe without state.read": async (game, assert) => {
     game.revoke("state.read");
-    await assert.rejects(game.start(), /PermissionDenied/);
+    await assert.rejects(game.start(), /PermissionError: longshot\/game update\.on\(\) needs the permission "state\.read"/);
   },
 };

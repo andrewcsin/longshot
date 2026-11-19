@@ -10,7 +10,7 @@ fake game with `longshot-mod test`.
 > **Status:** the schema, the generator and the fake game (pieces 1 and 2), and in the game the QuickJS-ng runtime and
 > the loader of script mods (pieces 3 to 5: `host/modapi/`, below). `game.flags`, `game.state` and `player` read M3's
 > game services (`host/game/flags.h`, `state.h`, `player.h`); `host/modapi/services_game.c` maps the schema's fields onto
-> theirs, and the fields no service reads yet (`timeOfDay`, `vel`, `wallet`) have their features absent.
+> theirs, and the fields no service reads yet (`timeOfDay`, `velocity`, `maxRupees`) have their features absent.
 
 ## Layout
 
@@ -22,12 +22,13 @@ modapi/                                  the modding API, apart from the game's 
   packages/mod-tools/                    @longshot/mod-tools: the longshot-mod command and the fake game
     bin/longshot-mod.js                  the command
     lib/schema.json                      the fake game's copy of the schema (generated)
-    lib/fake-game.js, prelude.js, services.js, values.js, test-runner.js
+    lib/fake-game.js, prelude.js, services.js, values.js, test-runner.js, env-types.js
   examples/                              example mods with their tests (examples.md); heart-log is the guide's
 host/modapi/longshot_api.h               the host's bindings (generated)
 host/modapi/modrt.h                      the loader, as host/mods.c sees it
 host/modapi/runtime.c                    one QuickJS-ng runtime per mod: its heap, budgets and faults
-host/modapi/bindings.c                   the adapter: `longshot`, the value model, lsapi_host_*, events, the prelude
+host/modapi/bindings.c                   the adapter: the API's objects and modules, the value model, lsapi_host_*, events,
+                                         the error classes, the prelude
 host/modapi/services.c, services_game.c  the lsapi_impl_*: the host's own, and the game's (M3's)
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
@@ -60,7 +61,7 @@ schema and run the generator.
 | File | What it is |
 |---|---|
 | `host/modapi/longshot_api.h` | The host's half, in C (and C++-clean), with no interpreter in it. See [The C bindings](#the-c-bindings) |
-| `modapi/packages/api/longshot.d.ts` | `declare namespace longshot`: every member with its permission, context, feature, errors and `@since` in its doc comment |
+| `modapi/packages/api/longshot.d.ts` | One `declare module` per module (`"longshot"`, `"longshot/game"`...), each with its named exports and its default (the namespace object); every member with its permission, context, feature, errors and `@since` in its doc comment. The shared types, the closed `Feature` union, `Opt<F, T>` and the error classes are the module `"longshot"`'s |
 | `modapi/packages/mod-tools/lib/schema.json` | The schema resolved to plain JSON for the fake game: types already parsed, implied errors added, features listed |
 | `docs/modding/reference.md` | The reference |
 | `docs/modding/permissions.md` | The permission table, with what needs each permission |
@@ -70,19 +71,43 @@ The generator also checks that both packages' `version` is the API's `major.mino
 
 ## The schema
 
-`modapi/schema/api.toml` is the root: the API version, the namespaces in order, and the shared vocabulary.
+`modapi/schema/api.toml` is the root: the API version, the namespaces in order, the modules, and the shared
+vocabulary.
 
 ```toml
 [api]
 version = "0.1"
 namespaces = ["longshot", "log", "game", "game.flags", "player"]
 
+[[module]]              # what a script imports: "longshot", "longshot/game", "longshot/player", "longshot/log";
+                        # reserved = true for a name kept for later ("longshot/ui", "longshot/ui/jsx-runtime",
+                        # "longshot/storage", "longshot/worker"): importing it is refused, saying so
 [[context]]             # where script runs: "mod" (the mod's interpreter) and "worker"
 [[thread]]              # the game's threads events fire on: "main"
 [[phase]]               # serial points of the frame: "acquire", on the main thread (plan S1)
-[[error]]               # PermissionDenied, NotAvailable, WrongContext, BadArgument, UnknownName, LimitExceeded
+[[error]]               # classes: the base (LongshotError, base = true), then ArgumentError, ContextError,
+                        # PermissionError, NotAvailableError, UnknownNameError, LimitError, HostError, with fields
 [[permission]]          # name, risk (low/medium/high/unsafe), told (what the player reads), since
 ```
+
+### Modules
+
+The API is reached only by import: there is no global. A namespace lives in a module: its own `module` key in
+`[namespace]`, or by default the module of its top-level name (`longshot` is the module `"longshot"`; `game` and
+`game.flags` are `"longshot/game"`). Each module that is not reserved holds exactly one namespace at its top, and that
+namespace's object is the module's **default export**; its members, and its nested namespaces (`flags`), are its
+**named exports**. So `import game from "longshot/game"; game.flags.get(...)` and `import { flags } from
+"longshot/game"` reach the same function. The module `"longshot"` also exports the error classes.
+
+A module's exports are **fixed for an API version**: the bindings make every member on every game build, and one whose
+feature the build lacks throws `NotAvailableError` when called. An import therefore never fails because of the game
+build, and the export lists are what the types say. A mod written for another API version never gets as far as
+linking: the resolver keeps it off from its manifest's `api` (reason `api`).
+
+**Lua** (after 1.0, spec 7.1) gets the same modules as tables: `require("longshot.game")` returns the table whose
+members are the module's exports, the same objects `import game from "longshot/game"` gives JavaScript.
+
+**Workers** (spec 7.4, not yet built) will import only `"longshot/worker"`, which is reserved until they exist.
 
 Each namespace is a file named after it (`game.flags.toml`), with functions, events and constants:
 
@@ -100,7 +125,15 @@ contexts = ["mod"]                 # only longshot and log may add "worker" (spe
 doc = "A flag's value. A flag that is a switch reads 0 or 1."
 params = [{ name = "name", type = "string", doc = "The flag's name from the name list." }]
 returns = { type = "int", doc = "Its value now." }
-throws = ["UnknownName"]           # the others are implied (below)
+throws = ["UnknownNameError"]      # the others are implied (below)
+unknown_name = { list = "flags", param = "name" }   # what UnknownNameError's list and value say
+```
+
+```toml
+[[function]]                       # in game.toml
+name = "state"
+cache = "frame"                    # the result is frozen and the same object within a game frame
+returns = { type = "GameState", doc = "..." }      # a cached record carries its `frame`
 ```
 
 ```toml
@@ -110,12 +143,16 @@ since = "0.1"
 permission = "state.read"          # checked when a mod subscribes
 phase = "acquire"                  # where it fires; the thread comes from the phase
 order = 1                          # within the phase: frame is 0, update 1
-payload = "UpdateEvent"            # a record of types.toml
+payload = "Frame"                  # a record of types.toml (frame and update share it)
 doc = "..."
 ```
 
-A namespace with events gets `on(event, listener) -> Subscription`; there is no `off` member, the subscription has
-it. A `[[constant]]` is a string; `"{api.version}"` in its value is replaced.
+An event is a value: the export `update` is an object whose `on(listener, options?)` returns a `Subscription`, whose
+`off()` is also its `[Symbol.dispose]` (so `using sub = update.on(fn)` works). `options` is the record
+`SubscribeOptions`, which has no field yet: a function that will grow takes a trailing options record from the start
+(an `options = true` record in types.toml), so what it gains later is a field, not an argument. A `[[constant]]` is a
+string (its `value` here; `"{api.version}"` is replaced) or a record, whose value the host gives once a runtime
+(`version`).
 
 ### Types
 
@@ -130,12 +167,17 @@ value model's (the spec's 7.1):
 | `string` | UTF-8 text | `lsapi_str` (pointer, length) | `string` |
 | `bytes` | a byte buffer (no user yet) | `lsapi_bytes` | `Uint8Array` |
 | `value` | any value, for log's parts only | `lsapi_value` | `unknown` |
+| `feature` | a feature's name, of the closed list (has()'s parameter): any other is an `ArgumentError` | `lsapi_feature` | `Feature` |
+| a `[[unit]]` | an `int` or `number` with a meaning (`QuarterHearts`, `Seconds`, `Hours`), named in the types | its number type | `type QuarterHearts = number` |
 | `list<T>` | (no user yet) | | `readonly T[]` |
 | `T?` | T or nothing | `bool has_x` beside the field | `T \| null` |
 | `Name` | an enum or record | `lsapi_<name>` | `Name` |
 
-A record field may name a **feature** (`feature = "player.life"`): on a build without it, the field reads its zero.
-Records may contain records declared before them.
+A record field may name a **feature**, the path of the function returning its record then the field's name
+(`feature = "player.state.life"`): on a build without it, the field reads `null`, never a made-up 0, and its
+TypeScript type is `Opt<"player.state.life", QuarterHearts>`, which a mod's `longshot-env.d.ts` (`longshot-mod types`,
+from its manifest's `requires`) narrows to the plain type. Records may contain records declared before them. An
+`options = true` record is an argument's options: all its fields may be left out, and it may have none yet.
 
 ### Rules the generator enforces
 
@@ -144,14 +186,17 @@ Records may contain records declared before them.
   enums, events.
 - Every item has `since`, and every `since` is 0.x and not newer than the API's version.
 - Unknown keys are errors, so a typo does not silently drop a field.
-- A permission must be used by something; it arrives with its first user.
+- A permission must be used by something; it arrives with its first user. So must a unit.
 - Parameters are scalars, enums or a trailing variadic; records, lists, bytes and optionals as parameters and
   `list`/`bytes`/`value` as results are refused until the bindings grow them (the first user extends
   `generate.py`'s argument helpers).
-- Every function also throws `BadArgument` and `WrongContext`; one with a permission `PermissionDenied`; one below the
-  global `NotAvailable`. These are added for you.
-- **Features**: every namespace below the global, every function and event in them (`game.flags.get`, `game.frame`),
-  and every field feature. The global's own members always exist.
+- Every function also throws `ArgumentError` and `ContextError`; one with a permission `PermissionError`; one outside
+  the module `longshot` `NotAvailableError`. These are added for you. One that throws `UnknownNameError` says which
+  list and which argument (`unknown_name`).
+- **Features**: every namespace but `longshot`'s own, every function and event in them (`game.flags.get`,
+  `game.frame`), and every field feature (named by its record's path). The module `longshot`'s own members always
+  exist. The list is closed: `has()` refuses any other name, and the types know the union.
+- A function cached per frame takes nothing and returns a record that has a `frame` field.
 
 ## The C bindings
 
@@ -161,18 +206,28 @@ thunks; the rest get declarations.
 
 - **The value model**: `lsapi_value`, a tagged union a runtime adapter converts its own values to and from. Handles
   are an id and a generation, never a pointer.
-- **Tables**: `lsapi_permissions`, `lsapi_feature_names` (sorted, with `lsapi_feature_find`), `lsapi_functions`
-  (path, permission, contexts, feature, since, thunk), `lsapi_events` (phase, order, thread, permission, payload),
-  `lsapi_constants`, `lsapi_status_names` (the error names a script sees).
+- **Tables**: `lsapi_modules` (specifier, its namespace, reserved), `lsapi_namespaces` (name, member name, parent,
+  module), `lsapi_permissions`, `lsapi_feature_names` (sorted, with `lsapi_feature_find`), `lsapi_functions` (path,
+  namespace, permission, contexts, feature, since, cached per frame, thunk), `lsapi_events` (namespace, phase, order,
+  thread, permission, payload), `lsapi_constants` (a string's value, or a record's getter), `lsapi_status_names` and
+  `lsapi_status_fields` (the error classes a script sees, and their fields; `LSAPI_ERROR_BASE` is the base's name).
 - **Records** as C structs, with `lsapi_record_desc` field descriptors (name, kind, offset, feature) so an adapter
   turns any record result into a script object without knowing it.
 - **Thunks**: `lsapi_call_<path>(ctx, args, argc, result, scratch)` checks the context, the permission, the feature,
-  the argument count and each argument (UTF-8, whole numbers within ±2^53, enum names), then calls
-  `lsapi_impl_<path>` with typed arguments, and puts its typed result into `result->value`. No allocation: a record
-  result lives in the caller's `lsapi_scratch`.
+  the argument count and each argument (UTF-8, whole numbers within ±2^53, enum names, feature names), then calls
+  `lsapi_impl_<path>` with typed arguments, and puts its typed result into `result->value` (a `T?` result: the
+  service sets `*present`). No allocation: a record result lives in the caller's `lsapi_scratch`. The result carries
+  what the error needs: the argument and why, the permission, the feature, the name list and the name's argument.
 - **What the host writes**: `lsapi_host_context`, `lsapi_host_granted`, `lsapi_host_feature`, `lsapi_host_fire`
-  (the runtime), and every `lsapi_impl_*` (the services). The game services fire events with the typed
-  `lsapi_fire_<path>(&payload)` at their phase.
+  (the runtime), every `lsapi_impl_*` (the services) and `lsapi_impl_const_*` (a record constant). The game services
+  fire events with the typed `lsapi_fire_<path>(&payload)` at their phase.
+
+How the runtime (`host/modapi/bindings.c`) makes the modules: at a runtime's start it builds one object per namespace
+(functions, event objects with their `on`, constants, a nested namespace on its parent) and keeps them; the prelude
+adds the error classes to the module `"longshot"`'s object and freezes them all. When a script imports
+`"longshot/game"`, the module loader resolves exactly the specifiers of `lsapi_modules` (a reserved one is refused
+naming why, any other bare specifier as before) and makes a C module (`JS_NewCModule`) whose exports are the frozen
+object's own members and `default` (the object itself). Nothing is put on the global.
 
 ## The fake game
 
@@ -184,15 +239,17 @@ it:
    `generate.py --check` makes the same comparison by reading `services.js` as text, so it fails without Node too.
 2. Each mod gets a fresh `node:vm` context (`vm.constants.DONT_CONTEXTIFY`, so its global is its own realm's)
    with code generation from strings and WebAssembly off.
-   `lib/prelude.js` runs in it first and builds the `longshot` global from the schema, in the mod's own realm:
-   argument checks (`lib/values.js`, the same function the host side uses), `on()` with its subscriptions, then the
-   language cuts (`eval`, `SharedArrayBuffer`, `Atomics`, `WebAssembly` removed) and a deep freeze of the built-ins
-   and the API. Only strings cross between the realm and the fake game, so the API never hands a script a host
-   object. **This is fidelity, not security:** `node:vm` is not a security boundary, a hostile mod can reach Node
+   `lib/prelude.js` runs in it first and builds the API's objects from the schema, in the mod's own realm: argument
+   checks (`lib/values.js`, the same function the host side uses), the events' `on()` with their subscriptions, the
+   per-frame records, the error classes, then the language cuts (`eval`, `SharedArrayBuffer`, `Atomics`,
+   `WebAssembly` removed) and a deep freeze of the built-ins and the API. The fake game makes one
+   `vm.SyntheticModule` per specifier from those objects (named exports and `default`); nothing goes on the global.
+   Only strings cross between the realm and the fake game, so the API never hands a script a host object. **This is fidelity, not security:** `node:vm` is not a security boundary, a hostile mod can reach Node
    from it, and the guide tells authors to run only the tests of mods they trust. The game's protection is the
    QuickJS runtime and the process sandbox, not this.
 3. The mod's entry is loaded as ES modules (`vm.SourceTextModule`, hence `--experimental-vm-modules`, which the
-   command adds itself). Only relative imports inside the mod's folder resolve, as in the game.
+   command adds itself). Only the API's modules and relative imports inside the mod's folder resolve, as in the game;
+   a manifest whose `api` is not the fake game's is refused before the mod's code is read.
 4. A test scripts state (`enterMap`, `setPlayer`, `setFlag`, `grant`, `removeFeature`...) and calls
    `frames(n)`: each frame walks the schema's phases and fires their events in order, skipping events nobody
    listens to or that a revoked permission or a removed feature no longer delivers, then lets the mod's promises
@@ -201,14 +258,18 @@ it:
    have a time limit (2 s, to catch an endless loop, not the game's 5 ms budget).
 
 `longshot-mod test` finds `test/**/*.test.js`, gives each test a fresh fake game and `node:assert/strict`, and exits
-1 when one fails. The other commands of the spec (`dev`, `lint`, `pack`, `publish`) answer "not yet".
+1 when one fails. `longshot-mod types` writes the mod's `longshot-env.d.ts` from its manifest's `requires`. The other
+commands of the spec (`dev`, `lint`, `pack`, `publish`) answer "not yet".
 
 ## Adding to the API
 
 1. Add the namespace's file to `modapi/schema/` and its name to `api.toml`'s list (a nested namespace after its
-   parent), or add members to an existing file. New permissions go to `api.toml` with their first user.
+   parent), or add members to an existing file. A new module is a `[[module]]` in `api.toml` (drop `reserved` from one
+   that was kept for it). New permissions go to `api.toml` with their first user. A function that will grow takes a
+   trailing options record now.
 2. `python -I modapi/generate.py`.
-3. Add the fakes to `modapi/packages/mod-tools/lib/services.js` (and fake state with its setter in `fake-game.js`).
+3. Add the fakes to `modapi/packages/mod-tools/lib/services.js` (a function's, an event's payload, a record constant's
+   value; and fake state with its setter in `fake-game.js`).
 4. Write the host's `lsapi_impl_*`: in `host/modapi/services.c` when the host has it itself, in
    `host/modapi/services_game.c` (with its feature turned on in `modrt_game_has`) when it reads the game through an M3
    service. Until the service exists, the function returns `NotAvailable` and its feature stays absent. Add its scripted
@@ -218,12 +279,13 @@ it:
 
 ## Where the later namespaces go
 
-| Spec section | Namespace | Permission | Milestone | Notes for the schema |
+| Spec section | Namespace (module) | Permission | Milestone | Notes for the schema |
 |---|---|---|---|---|
-| 7.6 | `dev` (`keep`), root event `reload` | none | M4 piece 5 | The first event on the global: lift the "events belong to a namespace" rule then |
-| 9.5 | `storage` (`global`, `profile`, `save`) | `storage` | M4 / M6 | Needs `value`-typed (structured) parameters and results: extend the thunks and `lsapi_value` with records and lists |
-| 11 | `ui`, settings | `ui.*` | M4 pieces 6 and 7 | UI trees are data; the TSX types go to `@longshot/api` as a second, hand-written file |
-| 9.3 | `game.flags.set`, `player.set...` | `state.write` | M7 piece 1 | Writes are queued for `update`; say so with a new key on the function |
+| 7.6 | `dev` (`keep`), event `reload` | none | M4 piece 5 | Its own module (`longshot/dev`); `reload` an event value there |
+| 9.5 | `storage` (`longshot/storage`, reserved) | `storage` | M4 / M6 | Needs `value`-typed (structured) parameters and results: extend the thunks and `lsapi_value` with records and lists |
+| 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`, reserved) | `ui.*` | M4 pieces 6 and 7 | UI trees are data; the TSX types go to `@longshot/api` as a second, hand-written file |
+| 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | Writes are queued for `update`; say so with a new key on the function; `set` takes a record (an options-like partial) |
+| 8.2 | `once()`/`next()` and filters (`intercept`) on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority) |
 | 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | Frozen tables applied in C on worker threads: a new kind beside function and event |
 | 9.1 | `items` | `items.read`, `items.grant` | M7 piece 3 | `grant` returns a Promise: add `async = true` and a Promise result |
 | 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | First handle type: `handle<Actor>` in the type grammar, `StaleHandle` error |
@@ -231,7 +293,7 @@ it:
 | 9.10 | `camera` | `state.read`, `camera.control` | M7 piece 6 | |
 | 9.4 | `net` | `net:<origin>` | M7 piece 7 | A parameterised permission: the permission grammar grows an origin |
 | 9.8 | `mods` | none | M7 piece 8 | Exports and events between mods cross as values: the value model is already the contract |
-| 7.4 | `worker` | none | with M4 piece 3 | The `worker` context exists already; only `longshot` and `log` allow it |
+| 7.4 | `worker` (`longshot/worker`, reserved) | none | with M4 piece 3 | The `worker` context exists already; only `longshot` and `log` allow it. A worker's runtime imports only `longshot/worker` |
 | 9.7 | `session` | `session` | M9 | |
 | 10 | `gfx`, `world`, `capture` | `gfx.world`, `gfx.shader` | M10 | |
 | 8, 9.2 | `hooks`, `memory` | `hooks.unsafe`, `memory.*` | M11 | Generated from the site table, not written by hand (the spec's 7.1) |

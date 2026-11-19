@@ -18,16 +18,22 @@ async function lenient(game, body) {
 export default {
   // ---- each misdeed, by name (strict) ----
 
-  "a call without its permission: PermissionDenied, and the mod does not start": async (game, assert) => {
+  "a call without its permission: PermissionError, and the mod does not start": async (game, assert) => {
     game.revoke("state.read");
-    await assert.rejects(game.start(), /PermissionDenied: longshot\.game\.on\("update"\) needs the permission "state\.read"/);
+    await assert.rejects(game.start(), /PermissionError: longshot\/game update\.on\(\) needs the permission "state\.read"/);
     assert.deepEqual(game.logs, []);
   },
 
-  "flooding the log: LimitExceeded at the 101st line": async (game, assert) => {
+  "flooding the log: no error; past 100 lines they are dropped, and the log says how many": async (game, assert) => {
     game.enterMap("misbehave-flood");
-    await assert.rejects(game.frames(1), /LimitExceeded: more than 100 log lines in a second/);
+    await game.frames(1);
     assert.equal(game.logs.filter((l) => l.text.startsWith("flood line ")).length, 100);
+    assert.deepEqual(game.faults, []);
+    game.enterMap("calm-room");
+    await game.frames(1, { dt: 1 });              // the second is over: the count is said, once
+    await game.frames(1, { dt: 1 });
+    assert.deepEqual(game.logs.filter((l) => !l.text.startsWith("flood line ")),
+      [{ level: "warn", text: "50 log lines dropped (more than 100 in a second)", frame: 2 }]);
   },
 
   "a listener that never returns: Timeout, and the game goes on": async (game, assert) => {
@@ -39,30 +45,40 @@ export default {
     assert.equal(game.stopped, false);
   },
 
-  "a number for a string: BadArgument": async (game, assert) => {
+  "a number for a feature's name: ArgumentError": async (game, assert) => {
     game.enterMap("misbehave-wrong-type");
-    await assert.rejects(game.frames(1), /BadArgument: longshot\.has's feature must be a string/);
+    await assert.rejects(game.frames(1), /ArgumentError: longshot has\(\)'s feature must be a string/);
   },
 
-  "a missing argument: BadArgument": async (game, assert) => {
+  "a name that is no feature: ArgumentError, not false": async (game, assert) => {
+    game.enterMap("misbehave-unknown-feature");
+    await assert.rejects(game.frames(1), /ArgumentError: longshot has\(\)'s feature names no feature of API 0\.1/);
+  },
+
+  "a missing argument: ArgumentError": async (game, assert) => {
     game.enterMap("misbehave-no-argument");
-    await assert.rejects(game.frames(1), /BadArgument: longshot\.game\.flags\.exists takes 1 argument\(s\), given 0/);
+    await assert.rejects(game.frames(1), /ArgumentError: longshot\/game flags\.has\(\) takes 1 argument\(s\), given 0/);
   },
 
-  "a lone surrogate: BadArgument, and nothing logged": async (game, assert) => {
+  "a lone surrogate: ArgumentError, and nothing logged": async (game, assert) => {
     game.enterMap("misbehave-lone-surrogate");
-    await assert.rejects(game.frames(1), /BadArgument: longshot\.log\.info's parts\[0\] must be well-formed text/);
+    await assert.rejects(game.frames(1), /ArgumentError: longshot\/log info\(\)'s parts\[0\] must be well-formed text/);
     assert.deepEqual(game.logs, []);
   },
 
-  "an event the namespace lacks: BadArgument": async (game, assert) => {
-    game.enterMap("misbehave-no-such-event");
-    await assert.rejects(game.frames(1), /BadArgument: longshot\.game has no event "no-such-event"/);
+  "an option on() does not have: ArgumentError, naming it": async (game, assert) => {
+    game.enterMap("misbehave-bad-option");
+    await assert.rejects(game.frames(1), /ArgumentError: longshot\/game update\.on\(\): its options have no field "once"/);
+  },
+
+  "the API's objects are frozen: assigning to one throws": async (game, assert) => {
+    game.enterMap("misbehave-assign");
+    await assert.rejects(game.frames(1), /the mod threw in game\.update at frame 1: TypeError/);
   },
 
   "a non-finite number is refused (API 0.1 takes none from a mod: the test's own setters show the check)":
     async (game, assert) => {
-      assert.throws(() => game.setPlayer({ pos: { x: Number.NaN } }), /setPlayer\.pos\.x must be a finite number/);
+      assert.throws(() => game.setPlayer({ position: { x: Number.NaN } }), /setPlayer\.position\.x must be a finite number/);
       assert.throws(() => game.setState({ mode: "play", map: "calm-room", age: "child", timeOfDay: Infinity }),
         /setState\.timeOfDay must be a finite number/);
     },
@@ -100,11 +116,11 @@ export default {
 
   "every kind of fault counts toward the stop": async (game, assert) => {
     await lenient(game, async (g) => {
-      for (const map of ["misbehave-flood", "misbehave-wrong-type", "misbehave-lone-surrogate"]) {
+      for (const map of ["misbehave-unknown-feature", "misbehave-wrong-type", "misbehave-lone-surrogate"]) {
         g.enterMap(map);
         await g.frames(1);
       }
-      assert.deepEqual(g.faults.map((f) => f.name), ["LimitExceeded", "BadArgument", "BadArgument"]);
+      assert.deepEqual(g.faults.map((f) => f.name), ["ArgumentError", "ArgumentError", "ArgumentError"]);
       assert.equal(g.stopped, true);
     });
   },

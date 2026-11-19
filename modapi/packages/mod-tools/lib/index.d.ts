@@ -2,6 +2,7 @@
 // The API a mod's script calls is in @longshot/api's longshot.d.ts, generated from the schema; this file is the test
 // harness around it and is written by hand (lib/fake-game.js).
 /// <reference types="@longshot/api" />
+import type { Age, ErrorName, Feature, GameState, Permission, PlayerState, Vec3, Version } from "longshot";
 
 export interface LogLine {
   readonly level: "debug" | "info" | "warn" | "error";
@@ -21,7 +22,7 @@ export interface Fault {
 export interface FakeGameOptions {
   modDir?: string;
   manifest?: object;
-  grant?: longshot.Permission[];
+  grant?: Permission[];
   strict?: boolean;
   dt?: number;
   echo?: boolean;
@@ -38,15 +39,18 @@ export declare class FakeGame {
   readonly faults: Fault[];
   readonly started: boolean;
   readonly stopped: boolean;
-  grant(...permissions: longshot.Permission[]): this;
-  revoke(...permissions: longshot.Permission[]): this;
-  removeFeature(...features: longshot.Feature[]): this;
-  setState(partial: Partial<longshot.GameState>): this;
-  setPlayer(partial: Partial<Omit<longshot.Player, "pos" | "vel">> & { pos?: Partial<longshot.Vec3>; vel?: Partial<longshot.Vec3> }): this;
-  enterMap(map: string, options?: { age?: longshot.Age; timeOfDay?: number }): this;
+  grant(...permissions: Permission[]): this;
+  revoke(...permissions: Permission[]): this;
+  removeFeature(...features: Feature[]): this;
+  setState(partial: Partial<Omit<GameState, "frame">>): this;
+  /** Link's fields (he is there from then on); null takes him away, as on the title screen. */
+  setPlayer(partial: null | (Partial<{ [K in Exclude<keyof PlayerState, "frame" | "position" | "velocity">]: number }>
+    & { position?: Partial<Vec3>; velocity?: Partial<Vec3> })): this;
+  enterMap(map: string, options?: { age?: Age; timeOfDay?: number }): this;
   toTitle(): this;
   setFlag(name: string, value: number): this;
-  setVersion(partial: Partial<longshot.GameVersion>): this;
+  /** Before start(): what `version` says for the session. */
+  setVersion(partial: Partial<Omit<Version, "api">>): this;
   hasFeature(name: string): boolean;
   start(): Promise<this>;
   frames(count?: number, options?: { dt?: number }): Promise<this>;
@@ -58,6 +62,12 @@ export type Test = (game: FakeGame, assert: typeof import("node:assert/strict"))
 export declare function runTests(options?: { modDir?: string; filter?: string; echo?: boolean; print?: (line: string) => void }): Promise<number>;
 export declare function readManifest(modDir: string): { manifest: object; warnings: string[] };
 export declare const schema: object;
+/** An error the fake game's services throw: the script sees the API's class of that name, with these fields. */
 export declare class ApiError extends Error {
-  constructor(name: longshot.ErrorName, message: string);
+  constructor(name: ErrorName, message: string, fields?: Record<string, string>);
+  readonly fields: Record<string, string>;
 }
+/** The text of a mod's longshot-env.d.ts for the features its mod.json requires (`longshot-mod types`). */
+export declare function envTypes(requires: readonly string[]): string;
+/** Writes <modDir>/longshot-env.d.ts from its mod.json's "requires". */
+export declare function writeEnvTypes(modDir: string): { file: string; warnings: string[] };

@@ -14,10 +14,12 @@ contexts = ["mod"]
 doc = "A flag's value. A flag that is a switch reads 0 or 1."
 params = [{ name = "name", type = "string", doc = "The flag's name from the name list, such as `PlayerStatus.Life`." }]
 returns = { type = "int", doc = "Its value now." }
-throws = ["UnknownName"]
+throws = ["UnknownNameError"]
+# (an unknown name is UnknownNameError with list "flags" and value the argument `name`)
+unknown_name = { list = "flags", param = "name" }
 
 [[function]]
-name = "exists"
+name = "has"
 since = "0.1"
 permission = "state.read"
 contexts = ["mod"]

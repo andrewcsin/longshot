@@ -4,24 +4,25 @@
 // On a game build that cannot read flags, it says so once and does nothing more, rather than keeping itself off
 // (which "requires": ["game.flags"] in mod.json would do). Plain JavaScript.
 
-const { log, game } = longshot;
-const { flags } = game;
+import { has } from "longshot";
+import { flags, update } from "longshot/game";
+import log from "longshot/log";
 
 // The flags to follow. These names are made up for the example: a real tracker takes its names from Longshot's
 // flag name list (spec 9.2), and this one only shows how.
 const GOALS = ["example.first-goal", "example.second-goal", "example.third-goal"];
 
-if (!longshot.has("game.flags.exists") || !longshot.has("game.flags.get") || !longshot.has("game.update")) {
+if (!has("game.flags.has") || !has("game.flags.get") || !has("game.update")) {
   log.warn("flag-tracker: this game build cannot read flags; tracking is off");
 } else {
   /** @type {Set<string> | null} the goals done at the last check; null before the first */
   let done = null;
 
-  game.on("update", () => {
-    // `get` throws UnknownName for a name the build's list lacks: ask `exists` first.
-    const now = new Set(GOALS.filter((name) => flags.exists(name) && flags.get(name) !== 0));
+  update.on(() => {
+    // `get` throws UnknownNameError for a name the build's list lacks: ask `has` first.
+    const now = new Set(GOALS.filter((name) => flags.has(name) && flags.get(name) !== 0));
     if (done === null) {
-      const missing = GOALS.filter((name) => !flags.exists(name));
+      const missing = GOALS.filter((name) => !flags.has(name));
       if (missing.length)
         log.warn(`flag-tracker: not in this build's flag list: ${missing.join(", ")}`);
       log.info(`flags: ${now.size} / ${GOALS.length}${now.size === GOALS.length ? ", all done" : ""}`);

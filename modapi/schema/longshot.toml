@@ -1,16 +1,17 @@
-# The global itself: `longshot`. Its members always exist, so they have no feature of their own.
+# The module "longshot": the API itself. Its members always exist, so they have no feature of their own.
 
 [namespace]
 name = "longshot"
 since = "0.1"
-doc = "The one global a mod's script sees. Everything else is a namespace below it."
+doc = """The API itself: which version runs, whether a feature exists, the error classes, and the types the other \
+modules share."""
 
 [[constant]]
-name = "apiVersion"
-type = "string"
-value = "{api.version}"
+name = "version"
+type = "Version"
 since = "0.1"
-doc = "The API version this Longshot implements, as `major.minor` (a manifest's `api` names the one a mod was written for)."
+doc = """Which API, which Longshot and which game build are running: the same, frozen record for the whole session. \
+`api` is the API version this Longshot implements (a manifest's `api` names the one a mod was written for)."""
 
 [[function]]
 name = "has"
@@ -18,9 +19,10 @@ since = "0.1"
 permission = "none"
 contexts = ["mod", "worker"]
 doc = """Whether a feature exists in this game build: a namespace (`game.flags`), a function or an event \
-(`game.flags.get`, `game.frame`) or a field's feature (`player.life`). A named hook can be missing on one game build \
-until its site is mapped, so one mod can support several builds. Unknown names are simply false."""
+(`game.flags.get`, `game.frame`) or a record's field (`player.state.life`). A named hook can be missing on one game \
+build until its site is mapped, so one mod can support several builds. A name that is no feature of this API version \
+is an ArgumentError, not false: the list of names is closed, and the types know it."""
 params = [
-  { name = "feature", type = "string", doc = "The feature's name." },
+  { name = "feature", type = "feature", doc = "The feature's name." },
 ]
 returns = { type = "bool", doc = "True when the feature exists here." }

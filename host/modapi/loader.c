@@ -650,6 +650,9 @@ static void on_gone(const ModRt *m) {
         }
 }
 
+/* The game frame's payload, the same for frame and update: made at frame, given again at update */
+static lsapi_frame frame_payload;
+
 static void on_frame(void *user, uint64_t frame) {
     (void)user;
     static int started, told;   /* started: every mod that waited has been started (or failed to) */
@@ -661,18 +664,19 @@ static void on_frame(void *user, uint64_t frame) {
     }
     if (!started) started = !start_pending();
     if (!modrt_nrunning) return;
-    modrt_frame_begin();
     const int64_t now = hos_now_ns();
-    const lsapi_frame_event e = {(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), last ? (double)(now - last) / 1e9 : 0.0};
+    frame_payload = (lsapi_frame){(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), last ? (double)(now - last) / 1e9 : 0.0};
     last = now;
-    lsapi_fire_game_frame(&e);
+    modrt_frame_begin(frame_payload.frame);
+    lsapi_fire_game_frame(&frame_payload);
 }
 
 static void on_update(void *user, uint64_t frame) {
     (void)user;
     if (!modrt_nrunning || !game_phase_on_thread(GAME_PHASE_ACQUIRE)) return;
-    const lsapi_update_event e = {(int64_t)(frame & (uint64_t)LSAPI_INT_MAX)};
-    lsapi_fire_game_update(&e);
+    if (frame_payload.frame != (int64_t)(frame & (uint64_t)LSAPI_INT_MAX))   /* (frame's ran first this frame) */
+        frame_payload = (lsapi_frame){(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), 0.0};
+    lsapi_fire_game_update(&frame_payload);
     modrt_frame_end();
     modrt_reap(on_gone);
 }

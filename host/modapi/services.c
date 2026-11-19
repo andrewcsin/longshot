@@ -1,9 +1,10 @@
 /* The services of API 0.1 the host gives itself (host/modapi/longshot_api.h's lsapi_impl_*), and which features this game
-   has (longshot.has(), a manifest's "requires"): longshot.has, the log (with its limit of 100 lines a second, spec 12.6),
-   game.version, and the frame and update events (fired at the acquire phase by host/modapi/loader.c).
+   has (has(), a manifest's "requires"): the module longshot's has() and version, the log (which never throws: past 100
+   lines a second a mod's lines are dropped and counted, spec 12.6), and the frame and update events (fired at the acquire
+   phase by host/modapi/loader.c).
 
-   The services that read the game (game.state, game.flags.*, player.*) are host/modapi/services_game.c's, over the game
-   services of milestone M3 (host/game/); the game-free tests put a scripted game in its place (tests/modrt_test.c). */
+   The services that read the game (game.state, game.flags.*, player.state) are host/modapi/services_game.c's, over the
+   game services of milestone M3 (host/game/); the game-free tests put a scripted game in its place (tests/modrt_test.c). */
 #include "modrt_internal.h"
 
 #include <ctype.h>
@@ -23,7 +24,6 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_LOG_WARN:
     case LSAPI_FEATURE_LOG_ERROR:
     case LSAPI_FEATURE_GAME:
-    case LSAPI_FEATURE_GAME_VERSION:
     case LSAPI_FEATURE_GAME_FRAME:    /* (the acquire phase: host/game/phases.h) */
     case LSAPI_FEATURE_GAME_UPDATE:
         return true;
@@ -49,12 +49,27 @@ int modrt_release(uint32_t *major, uint32_t *minor, uint32_t *patch) {
     return 1;
 }
 
-/* ---- longshot ---- */
+/* ---- the module longshot ---- */
 
-lsapi_status lsapi_impl_has(lsapi_ctx *ctx, lsapi_str feature, bool *out) {
+lsapi_status lsapi_impl_has(lsapi_ctx *ctx, lsapi_feature feature, bool *out) {
     (void)ctx;
-    const lsapi_feature f = lsapi_feature_find(feature);
-    *out = f != LSAPI_FEATURE_NONE && lsapi_host_feature(f);
+    *out = lsapi_host_feature(feature);   /* (the thunk took only a name of the API's list) */
+    return LSAPI_OK;
+}
+
+lsapi_status lsapi_impl_const_version(lsapi_ctx *ctx, lsapi_version *out) {
+    (void)ctx;
+    /* (the strings stay valid until the next call: the runtime copies them into the script's at once) */
+    static char build[80], release[96];
+    size_t n = 0;
+    for (const char *p = hos_main_build_id; *p && n < sizeof build - 1; p++) build[n++] = (char)tolower((unsigned char)*p);
+    build[n] = 0;
+    const char *v = hos_version();
+    const char *cut = v ? strstr(v, " (") : NULL;   /* "<release> (source <fingerprint>)": the release */
+    snprintf(release, sizeof release, "%.*s", cut ? (int)(cut - v) : (int)(v ? strlen(v) : 0), v ? v : "");
+    out->api = (lsapi_str){LSAPI_VERSION, strlen(LSAPI_VERSION)};
+    out->longshot = (lsapi_str){release, strlen(release)};
+    out->game_build = (lsapi_str){build, n};
     return LSAPI_OK;
 }
 
@@ -126,13 +141,20 @@ static size_t hidden(const char *s, size_t n) {
     return 0;
 }
 
+void modrt_log_tick(ModRt *m, int64_t now) {
+    if (now - m->log_window < 1000000000LL && now >= m->log_window) return;
+    if (m->log_dropped)
+        hos_log_at(MODRT_LOG_WARN, "script runtime: %s: %d log lines dropped (more than %d in a second)", m->id,
+                   m->log_dropped, MODRT_LOG_LINES);
+    m->log_window = now, m->log_lines = 0, m->log_dropped = 0;
+}
+
 static lsapi_status log_line(lsapi_ctx *ctx, int level, const char *what, const lsapi_value *parts, size_t n) {
     ModRt *m = ctx->mod;
-    const int64_t now = hos_now_ns();
-    if (now - m->log_window >= 1000000000LL || now < m->log_window) m->log_window = now, m->log_lines = 0;
-    if (++m->log_lines > MODRT_LOG_LINES) {
-        modrt_message(ctx, "more than %d log lines in a second (spec 12.6)", MODRT_LOG_LINES);
-        return LSAPI_E_LIMIT_EXCEEDED;
+    modrt_log_tick(m, hos_now_ns());
+    if (++m->log_lines > MODRT_LOG_LINES) {   /* (dropped and counted: logging never throws) */
+        m->log_dropped++;
+        return LSAPI_OK;
     }
     if (level == MODRT_LOG_DEBUG) return LSAPI_OK;   /* (shown with dev mode on: there is no dev mode yet) */
     char line[LINE_MAX_BYTES];
@@ -182,21 +204,4 @@ lsapi_status lsapi_impl_log_warn(lsapi_ctx *ctx, const lsapi_value *parts, size_
 }
 lsapi_status lsapi_impl_log_error(lsapi_ctx *ctx, const lsapi_value *parts, size_t n) {
     return log_line(ctx, MODRT_LOG_ERROR, "", parts, n);
-}
-
-/* ---- game ---- */
-
-lsapi_status lsapi_impl_game_version(lsapi_ctx *ctx, lsapi_game_version *out) {
-    (void)ctx;
-    /* (the strings stay valid until the next call: the runtime copies them into the script's at once) */
-    static char build[80], release[96];
-    size_t n = 0;
-    for (const char *p = hos_main_build_id; *p && n < sizeof build - 1; p++) build[n++] = (char)tolower((unsigned char)*p);
-    build[n] = 0;
-    const char *v = hos_version();
-    const char *cut = v ? strstr(v, " (") : NULL;   /* "<release> (source <fingerprint>)": the release */
-    snprintf(release, sizeof release, "%.*s", cut ? (int)(cut - v) : (int)(v ? strlen(v) : 0), v ? v : "");
-    out->build = (lsapi_str){build, n};
-    out->longshot = (lsapi_str){release, strlen(release)};
-    return LSAPI_OK;
 }

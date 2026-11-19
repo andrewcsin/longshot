@@ -19,7 +19,8 @@
                   frame: API 0.1's events are frame and update, whose point is this frame, so nothing is deferred yet.)
      faults       3 in a minute (real time) stop the mod for the session; the log and the Mods tab name it.
      entry        the entry module, its imports included, may run for 1 s before the mod counts as not started.
-     log          100 lines a second a mod; more throw LimitExceeded.
+     log          100 lines a second a mod; more are dropped and counted, never thrown (the log says how many once the
+                  second is over).
      stack        1 MB of the main thread's stack (64 MB host stacks: host/hos_thread.c), re-anchored at every entry. */
 #pragma once
 #include <stdbool.h>
@@ -86,6 +87,12 @@ struct ModRt {
     JSContext *cx;
     JSClassID handle_class;
     JSValue display;      /* the prelude's display(): a value as log prints it */
+    JSValue make_error;   /* the prelude's makeError(name, message, ...fields): an instance of the mod's own error class */
+    JSAtom atom_dispose;  /* Symbol.dispose, for a subscription's [Symbol.dispose] */
+    /* the API's objects, by lsapi_namespaces index: a module's own namespace object is its default export */
+    JSValue ns[LSAPI_NS_COUNT];
+    /* the results of the functions cached per frame (lsapi_function.cache_frame): the frame they were made in */
+    struct { int64_t frame; int valid; JSValue value; } cache[LSAPI_FN_COUNT];
     /* the subscriptions, in the order they were made */
     ModRtSub *subs;
     int nsubs, capsubs, livesubs;
@@ -105,12 +112,12 @@ struct ModRt {
     /* time */
     int64_t frame_ns, warned_at, last_frame_ns;
     int64_t log_window;
-    int log_lines;
+    int log_lines, log_dropped;   /* this second's lines, and those dropped past MODRT_LOG_LINES */
     /* what a service says with its error (modrt_message) */
     char message[256];
 };
 
-/* A runtime for the mod: its context with the language cuts, `longshot`, and the frozen built-ins. NULL with why */
+/* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
 ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t heap_limit, char *why, size_t why_cap);
 /* The entry module (a path inside the mod's folder) run within MODRT_ENTRY_NS: 1, or 0 with why */
 int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap);
@@ -132,23 +139,34 @@ void modrt_describe(ModRt *m, JSValueConst exc, char *out, size_t cap);
 extern ModRt **modrt_running;
 extern int modrt_nrunning;
 int modrt_run_add(ModRt *m);
-/* Each frame: begun at the frame phase, ended after update (the budgets of a frame) */
-void modrt_frame_begin(void);
+/* Each frame: begun at the frame phase with the game frame's number, ended after update (the budgets of a frame; the
+   log's dropped lines told) */
+void modrt_frame_begin(int64_t frame);
 void modrt_frame_end(void);
+/* The game frame modrt_frame_begin was last given: what the per-frame cache and a record's `frame` field say */
+extern int64_t modrt_frame_no;
 /* The stopped mods destroyed; on_gone(id, why) told of each. Never from inside a mod's callback */
 void modrt_reap(void (*on_gone)(const ModRt *m));
 
 /* ---- the adapter (bindings.c) ---- */
 
-/* `longshot` on the context's global, from the generated tables */
+/* The API's objects (one per namespace, from the generated tables), kept on the ModRt: the modules a script imports
+   ("longshot", "longshot/game"...) are made from them when it first imports one. Nothing goes on the global */
 int modrt_bind(ModRt *m);
+/* The module loader's part for the API: the specifier "longshot..." checked (an unknown or reserved one refused, with
+   the script's exception pending: NULL), or a copy of it (js_malloc'd) */
+char *modrt_api_normalize(JSContext *cx, const char *name);
+/* The host module of that specifier (a normalized one), its exports set from the frozen API object: NULL with the
+   exception pending */
+JSModuleDef *modrt_api_module(JSContext *cx, ModRt *m, const char *name);
 /* A script's value in the value model (the conversion of every API call's arguments): 1, or 0 with the script's
    exception pending. A string's or a text's bytes are the context's until modrt_value_release */
 int modrt_value_from_js(ModRt *m, JSValueConst v, lsapi_value *out);
 void modrt_value_release(ModRt *m, lsapi_value *v);
 /* A value of the value model as the script's (results and payloads): a new value, or JS_EXCEPTION */
 JSValue modrt_value_to_js(ModRt *m, const lsapi_value *v);
-/* The prelude (the language cuts, the freeze), run before any of the mod's code: 1, or 0 with why */
+/* The prelude (the language cuts, the error classes, the freeze of the built-ins and the API), run before any of the
+   mod's code: 1, or 0 with why */
 int modrt_prelude(ModRt *m, char *why, size_t why_cap);
 /* What a service's error says, for the exception's message (set by an lsapi_impl_* before it returns its status) */
 void modrt_message(lsapi_ctx *ctx, const char *fmt, ...);
@@ -156,6 +174,9 @@ void modrt_message(lsapi_ctx *ctx, const char *fmt, ...);
 int modrt_utf8(const char *s, size_t n);
 
 /* ---- the services (services.c) ---- */
+
+/* The log's second: when it has passed, the lines dropped in it are told (once) and the count starts again */
+void modrt_log_tick(ModRt *m, int64_t now);
 
 /* Whether this game has the feature itself (its service exists), before its namespaces are looked at:
    lsapi_host_feature asks this for the feature and each namespace above it */

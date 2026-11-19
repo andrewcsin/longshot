@@ -1,35 +1,29 @@
-# The game as a whole: its state, its version, and the frame's events. Read-only.
+# The module "longshot/game": the game as a whole, its state and the frame's events. Read-only.
 
 [namespace]
 name = "game"
 since = "0.1"
-doc = "The game as a whole: what it is doing, which build it is, and the events of its frame."
+doc = "The game as a whole: what it is doing, its flags, and the events of its frame."
 
 [[function]]
 name = "state"
 since = "0.1"
 permission = "state.read"
 contexts = ["mod"]
-doc = "What the game is doing now: the mode, the map, Link's age and the time of day."
-returns = { type = "GameState", doc = "A copy, made at the call." }
-
-[[function]]
-name = "version"
-since = "0.1"
-permission = "none"
-contexts = ["mod"]
-doc = "Which game build and which Longshot release are running."
-returns = { type = "GameVersion", doc = "The same for the whole session." }
+cache = "frame"
+doc = """What the game is doing now: the mode, the map, Link's age and the time of day. The record is frozen, and the \
+same object for every call within one game frame (its `frame` says which)."""
+returns = { type = "GameState", doc = "The game's state in this frame." }
 
 [[event]]
 name = "frame"
 since = "0.1"
-permission = "state.read"
+permission = "none"
 phase = "acquire"
 order = 0
-payload = "FrameEvent"
-doc = """Once per game frame, first of the frame's events. For per-frame work that does not need the game's state to \
-be consistent: timers, animation of the mod's own UI."""
+payload = "Frame"
+doc = """Once per game frame, first of the frame's events. For per-frame work that does not need the game's state: \
+timers, animation of the mod's own UI. Needs no permission."""
 
 [[event]]
 name = "update"
@@ -37,6 +31,6 @@ since = "0.1"
 permission = "state.read"
 phase = "acquire"
 order = 1
-payload = "UpdateEvent"
+payload = "Frame"
 doc = """Once per game frame, after `frame`, at the point where the game's state is read consistently. Read state \
 here; writes made elsewhere are queued for it (when writes exist)."""

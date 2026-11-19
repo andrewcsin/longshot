@@ -34,7 +34,6 @@
 
 #include "vk_paths.h"
 #include "vk_menu.h"
-#include "intel_compiles.h"
 #include "vk_menu_hit.h"
 #include "vk_fps.h"    // (the FPS counter's levels and numbers)
 #include "vk_draw.h"   // (pipeline_cache_save: Restart now keeps what was built)
@@ -726,10 +725,7 @@ bool row_fixed(const int* value) {
            (value == &opts.dlss_model && ur::model_fixed(upscaler(), dlss_preset_env() != nullptr)) ||
            (value == &opts.dlss_pre_bloom && ur::pre_bloom_fixed(upscaler(), pre_bloom_env())) ||
            (value == &opts.framegen_by && framegen_by_fixed()) ||   // (its line says why)
-           (value == &opts.astc_rgba8 && getenv("RX_VK_ASTC_RGBA8")) ||   // (set for the run: vk_texture.cpp reads it first)
-           (value == &opts.present_queue && getenv("RX_VK_PRESENT_QUEUE") && *getenv("RX_VK_PRESENT_QUEUE")) ||   // (create_device's, first)
-           (value == &opts.hud_layout && getenv("HOS_WIDE_UI") && *getenv("HOS_WIDE_UI")) ||   // (host/hos_wide_ui.c's, first)
-           (value == &opts.intel_compiles && getenv("RX_VK_NO_INTEL_SERIAL"));
+           (value == &opts.hud_layout && getenv("HOS_WIDE_UI") && *getenv("HOS_WIDE_UI"));   // (host/hos_wide_ui.c's, first)
 }
 const char* tx_output_res(int v) {
     static char b[40];
@@ -809,11 +805,6 @@ constexpr float kVersionMinPt = 10;   // (the banner's version at Small and Medi
 bool pad_last = false;   // (a controller was the menu's last input: its buttons in the prompts)
 int pad_confirm = 0, pad_back = 1;   // (the face buttons that confirm and go back, HOS_PAD_*: menu_keys::confirm_back, each tick)
 int pad_paste = 3;   // (longshot: the one that pastes into a text field while it has the keyboard: menu_keys::paste)
-// (longshot) the motion's deadzone: the console's three zero-drift modes, the rate under which the pad counts as still
-const char* tx_robust(int v) {
-    static const char* t[] = {"Auto", "Off", "On"};
-    return (unsigned)v < 3 ? t[v] : t[0];
-}
 const char* tx_preset(int v) {
     static const char* t[] = {"Custom", "Minimum (4GB)", "Low (6GB)", "Balanced (8GB)", "High (12GB)", "Ultra (16GB+)",
                               "Auto (this PC)"};
@@ -896,10 +887,6 @@ MENU_HINTS(hn_preset, 0, "Each row as you set it. Changing most rows yourself co
            "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%.",
            "Chosen for this PC from its graphics card, video memory and screen, and chosen again when they change. The log's "
            "\"Auto (this PC)\" line says why.")
-MENU_HINTS(hn_pace, 0,
-           "As soon as it is ready. Frame generation's fixed multipliers show each frame at its own time.",
-           "At an even interval: less stutter, at up to one frame of delay. Frame generation's fixed multipliers show each "
-           "frame at its own time.")
 /// (longshot) Who made the made frames lately (vk_framegen.cpp framegen_maker), with Frame generation on; nullptr: none made.
 /// One name each, "<engine> FG", on the Frame generation by row and the FPS counter alike; "DLSS FG paused" where DLSS FG
 /// showed the game's frames alone (the game's own menus: vk_dlss.cpp dlss_fg_holds)
@@ -918,31 +905,6 @@ const char* vsync_env() {
     if (env_on("RX_VK_FIFO")) return "RX_VK_FIFO";
     if (env_on("RX_VK_IMMEDIATE")) return "RX_VK_IMMEDIATE";
     return nullptr;
-}
-/// (the environment's switch for this run, over the Threaded rendering row: RX_VK_ASYNC chooses the render thread, and
-/// RX_VK_RECORDER the recorder, each for its own half; with both set the first is named)
-const char* threaded_env() {
-    if (getenv("RX_VK_ASYNC")) return "RX_VK_ASYNC";
-    if (getenv("RX_VK_RECORDER")) return "RX_VK_RECORDER";
-    return nullptr;
-}
-/// (Auto's line says what Auto is: the CPU's rule with threaded::kAutoEnabled on, Off everywhere were it off. Its tiers are
-/// threaded::kAutoRenderCores and kAutoRecorderCores, 4 and 6 cores: tests/test_threaded_rendering.py holds the text to them)
-const char* hn_threaded(int v, int variant) {
-    static const char* const t[] = {
-        threaded::kAutoEnabled
-            ? "On with 6 or more processor cores for the game, the render thread alone with 4 or 5, Off with fewer or where "
-              "ruled out."
-            : "The same as Off, on every PC.",
-        "The picture is drawn on threads of its own while the game goes on to its next frame. Still being tested: it "
-        "can show flashes.",
-        "The picture is drawn on the game's own thread, as before."};
-    if (variant == 1 || (variant < 0 && threaded_env())) {
-        static char b[96];
-        snprintf(b, sizeof b, "%s is set: it chooses for this run.", threaded_env() ? threaded_env() : "RX_VK_ASYNC or RX_VK_RECORDER");
-        return b;
-    }
-    return variant <= 0 ? t[std::clamp(v, 0, 2)] : nullptr;
 }
 /// The Output resolution: the game's own reduced size, the player's own, or one of the screen's sizes as it compares with the
 /// screen (its own, larger, smaller; nothing where the screen's size is not known)
@@ -973,32 +935,6 @@ const char* hn_sharpness(int v, int variant) {
 }
 MENU_HINTS(hn_handheld, 0, "As on a TV: the game at the Output resolution's size.",
            "As in the hands: the game at the console's handheld size (1536x864), lighter on the GPU.")
-/// (the ASTC as RGBA8 row's line while RX_VK_ASTC_RGBA8 holds it: the old readme's way, still in some longshot_env.txt files)
-const char* hn_astc_rgba8(int, int variant) {
-    return variant <= 0 && getenv("RX_VK_ASTC_RGBA8") ? "Set by RX_VK_ASTC_RGBA8 (longshot_env.txt or the environment): remove that line to choose here."
-                                       : nullptr;
-}
-/// (the Present queue row's line while RX_VK_PRESENT_QUEUE holds it, as RX_VK_ASTC_RGBA8 the ASTC row)
-const char* hn_present_queue(int, int variant) {
-    const char* e = getenv("RX_VK_PRESENT_QUEUE");
-    return variant <= 0 && e && *e ? "Set by RX_VK_PRESENT_QUEUE (longshot_env.txt or the environment): remove that line to choose here."
-                                   : nullptr;
-}
-const char* tx_intel_compiles(int v) { return v == 1 ? "Side by side" : v == 2 ? "One at a time" : "Auto"; }
-/// (the Intel shader compiles row's line: RX_VK_NO_INTEL_SERIAL holds it, as RX_VK_ASTC_RGBA8 the ASTC row)
-const char* hn_intel_compiles(int v, int variant) {
-    if (variant <= 0 && getenv("RX_VK_NO_INTEL_SERIAL"))
-        return "Set by RX_VK_NO_INTEL_SERIAL: the launcher's build settings (Intel shader compiles), longshot_env.txt or the "
-               "environment. Change it there to choose here.";
-    static const char* const t[] = {"Side by side on the Arc B-series (driver 101.9154 or newer), where it was measured; one at "
-                                    "a time on other Intel graphics.",
-                                    "Shaders are built faster on a CPU with many cores, but Intel's driver can crash the game "
-                                    "while it builds them.",
-                                    "The safe choice, and the best on a CPU with 4 cores or fewer: a shader Intel's compiler "
-                                    "faults on is left out instead of closing the game."};
-    return hint_in(t, 3, 0, v, variant);
-}
-MENU_HINTS(hn_robust, 0, "On, on every card.", "Can be faster on some NVIDIA cards.", "Always on.")
 MENU_HINTS(hn_pad_layout, 0, "The Switch's order: A on the right, B at the bottom, X at the top, Y on the left.",
            "A at the bottom (action and talk), B on the right, X on the left, Y at the top.",
            "A at the bottom, B on the right; X and Y as on the Switch.",
@@ -1246,39 +1182,8 @@ Row rows[] = {
      "Helps remove first-load stutter for everyone: saves the pipelines your play built (shader hashes and draw state, no game "
      "data) with a filled-in report as a zip in Downloads, copies the report and opens the \"Submit your pipelines\" issue. "
      "Attach the zip there and paste the report. Nothing is uploaded for you."},
-    // (longshot) for testing, not a player's choice: when each made frame is shown (vk_framegen.cpp)
-    {TAB_DEBUG, "Frame pacing", &opts.pace, 0, 1, 1, tx_onoff, "When each frame is shown.", hn_pace},
-    // (longshot, threaded_rendering.h: the render thread and the recorder thread, one row: On both, Auto by the cores (both,
-    // the render thread alone or neither). Auto, On, Off as V-Sync's, so its text is tx_vsync's. Read once, at the start:
-    // threaded_choice)
-    {TAB_DEBUG, "Threaded rendering", &opts.threaded_rendering, 0, 2, 1, tx_vsync,
-     "Draws the picture on threads of its own, beside the game's, on a processor with threads to spare. Applies after a "
-     "restart.", hn_threaded, true, true},
-    {TAB_DEBUG, "Descriptor reuse", &opts.descriptor_reuse, 0, 1, 1, tx_onoff,
-     "A draw keeps its descriptors while the texture slots it samples are unchanged, so streaming elsewhere in the game no longer "
-     "rebuilds every set each frame. Changes at once.", nullptr, false, true},
-    {TAB_DEBUG, "Sampler cache", &opts.sampler_cache, 0, 1, 1, tx_onoff,
-     "What a sampler holds is kept beside it on the replay thread, so resolving a sampler that was not registered anew takes no "
-     "lock. Helps while the game streams textures. Changes at once.", nullptr, false, true},
-    {TAB_DEBUG, "Robust buffers", &opts.robust, 0, 2, 1, tx_robust,
-     "Bounds-checked buffer reads: a read past a buffer's end is dropped instead of stopping the GPU. Applies after a "
-     "restart.", hn_robust, true, true},
-    // (longshot) the presents' own queue (vk_main.cpp create_device; RX_VK_PRESENT_QUEUE over it): off by default since #1549,
-    // here so a player can try it without editing a file and say which way the game runs. Read once, at the start
-    {TAB_DEBUG, "Present queue", &opts.present_queue, 0, 1, 1, tx_onoff,
-     "The presents on a GPU queue of their own, beside the game's: frame generation's frames more even with V-Sync Off on some "
-     "cards, the GPU lost with frame generation on others (an RTX 5080). Applies after a restart.", hn_present_queue, true, true},
-    {TAB_DEBUG, "ASTC as RGBA8", &opts.astc_rgba8, 0, 1, 1, tx_onoff,
-     "Big ASTC textures kept as decoded RGBA8 instead of re-encoded to BC3: a workaround for texture artifacts seen on some AMD "
-     "cards (issues 57 and 1006). Takes far more video memory. Applies after restart.", hn_astc_rgba8, true, true},
-    // (longshot, Intel graphics on Windows only: row_shown) IntelDriverGate, vk_internal.h
-    {TAB_DEBUG, "Intel shader compiles", &opts.intel_compiles, 0, 2, 1, tx_intel_compiles,
-     "Intel graphics: how many shaders Intel's compiler is given at once. Applies after a restart.", hn_intel_compiles, true, true},
-    // (longshot, Intel graphics on Windows only: row_shown) vk_draw.cpp compute_optimize
-    {TAB_DEBUG, "Intel quick compute builds", &opts.intel_quick, 0, 1, 1, tx_onoff,
-     "Intel graphics, shaders one at a time: a pass over the scene (its light, its exposure) is built first without the "
-     "compiler's optimizer, in seconds instead of minutes, and drawn with until the optimized one is ready. Changes at once.",
-     nullptr, false, true},
+    // (the Developer rows of the features between these two, after Save my pipeline list: gpu/vk/menu/framegen.cpp's Frame
+    // pacing, threads.cpp, replay_cache.cpp, gpu.cpp's Robust buffers and ASTC as RGBA8, intel.cpp)
     // (longshot, integrated graphics only: row_shown) weak_laptop_apply
     {TAB_DEBUG, "Set up for a weak laptop", nullptr, 0, 0, 0, nullptr,
      "For integrated graphics with 4 CPU threads or fewer (an i3 laptop's UHD Graphics): Render resolution 33% with the game's own "
@@ -1787,21 +1692,11 @@ int ask_sel = 0;   // (the restart question's choice: 0 Later, 1 Restart now)
 /// runs); HDR's paper white, peak brightness and contrast only with HDR on. A row that comes or goes moves those after it: the
 /// selection is a place on its tab (tab_selected), so a row hidden after the selected one leaves the selection where it is,
 /// and menu_tick brings back one past the end
-/// (longshot) The Intel shader compiles row: Intel graphics on Windows, the only place IntelDriverGate holds the compiler
-bool intel_compiler_row() {
-#ifdef _WIN32
-    return dev.props.vendorID == 0x8086;
-#else
-    return false;
-#endif
-}
 bool laptop_row() { return dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }   // (Set up for a weak laptop)
 bool is_laptop_row(const Row& r) { return !r.value && r.tab == TAB_DEBUG && !strcmp(r.name, "Set up for a weak laptop"); }
 bool row_shown(int i) {
     const int* v = rows[i].value;
     return ((rows[i].cheat < 0 && v != &opts.damage_taken) || cheats_on()) &&
-           (v != &opts.intel_compiles || intel_compiler_row()) &&
-           (v != &opts.intel_quick || intel_compiler_row()) &&
            (!is_laptop_row(rows[i]) || laptop_row()) &&
            (v != &opts.dlss || ur::upscaler_shown(upscalers_available())) &&
            (v != &opts.dlss_model || ur::model_shown(dlss_why() == DLSS_OK)) &&
@@ -1917,15 +1812,6 @@ const char* ini_key(const Row& r) {
         {"Debug tools", "debug_tools"},
         {"Autosave:", "autosave:"},
         {"Damage taken", "damage_taken"},
-        {"Frame pacing", "frame_pacing"},
-        {"Threaded rendering", "threaded_rendering"},
-        {"Descriptor reuse", "descriptor_reuse"},
-        {"Sampler cache", "sampler_cache"},
-        {"Robust buffers", "robust_buffers"},
-        {"Present queue", "present_queue"},
-        {"ASTC as RGBA8", "astc_as_rgba8"},
-        {"Intel shader compiles", "intel_shader_compiles"},
-        {"Intel quick compute builds", "intel_quick_compute_builds"},
     };
     if (r.setting && r.setting->key) return r.setting->key;   // (#1633: a module's row: its own key)
     if (r.value == &monitor_pick) return "fullscreen_monitor";
@@ -2720,8 +2606,6 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         samplers_changed();
     if (r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.dlss_model)
         temporal_reset_failure();
-    if (r.value == &opts.descriptor_reuse || r.value == &opts.sampler_cache)   // (longshot: in play, vk_draw.cpp)
-        menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);
     prompts_at_once(r);   // (longshot)
     {   // (a row that takes a restart, or a preset that sets one: asked again at the next close)
         int now[mr::kMax];
@@ -5365,12 +5249,6 @@ static const threaded::Choice& threaded_choice() {
 }
 bool menu_render_thread() { return threaded_choice().render_thread; }
 bool menu_recorder_thread() { return threaded_choice().recorder_thread; }
-bool intel_compiles_side_by_side() {   // (RX_VK_NO_INTEL_SERIAL in the row: menu_init. Asked once the device is made)
-    return intel_side_by_side_chosen(opts.intel_compiles, dev.props.deviceID, dev.props.driverVersion);
-}
-// (Intel's Windows driver only, where the row shows: Mesa's ANV ignores DISABLE_OPTIMIZATION, same instructions, spills and
-// compile time on an Iris Xe, its slow part register allocation at SIMD32)
-bool intel_quick_compute() { return opts.intel_quick != 0 && intel_compiler_row(); }   // (RX_VK_COMPUTE_QUICK_FIRST in it: menu_init)
 bool resolution_auto() { return opts.resolution == 0; }
 int resolution_scale() {
     const float s = upscaler_rows::percent(ur::snap_render(upscaler(), opts.resolution)) / 100.0f;

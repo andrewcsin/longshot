@@ -1,7 +1,8 @@
 // The Insert menu's frame generation and latency rows (#1633): the Graphics tab's section after Resolution and upscaling.
 // Frame generation and who makes the frames (NVIDIA DLSS FG, the built-in one, AMD FSR 3.1: vk_framegen.h, vk_dlss.h), the
 // game's frame rate cap, and NVIDIA Reflex and AMD Anti-Lag 2 where they run (vk_reflex.h, vk_antilag.h). The parts that ask
-// the renderer are fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK: menu_module.h).
+// the renderer are fenced from a layout-only build (MENU_LAYOUT_ONLY, MENU_HOOK: menu_module.h). On the Debug tab, for
+// testing and not a player's choice: Frame pacing, when each made frame is shown (vk_framegen.cpp).
 #include "menu_module.h"
 
 #ifndef MENU_LAYOUT_ONLY
@@ -42,6 +43,10 @@ bool framegen_by_fixed() { return dlss_fg_forced(); }
 #endif
 
 namespace {
+MODULE_HINTS(hn_pace, 0,
+             "As soon as it is ready. Frame generation's fixed multipliers show each frame at its own time.",
+             "At an even interval: less stutter, at up to one frame of delay. Frame generation's fixed multipliers show each "
+             "frame at its own time.")
 #ifndef MENU_LAYOUT_ONLY
 /// Frame generation: how many frames are made for each of the game's
 const char* hn_framegen(int v, int variant) {
@@ -251,6 +256,14 @@ MENU_MODULE(framegen) {
               .shown = MENU_HOOK([] { return antilag_available(); }),
               .text = MENU_HOOK([](int v) { return std::string(tx_antilag(v)); }),
               .hint = MENU_HOOK(hn_antilag)});
+    menu::tab("debug")
+        .row({.key = "frame_pacing",
+              .label = "Frame pacing",
+              .help = "When each frame is shown.",
+              .kind = menu::Kind::Toggle,
+              .value = &opts.pace,
+              .lo = 0, .hi = 1,
+              .hint = hn_pace}, menu::after("@Save my pipeline list").order(10));
 }
 
 } // namespace mkwvk

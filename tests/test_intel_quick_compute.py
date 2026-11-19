@@ -12,6 +12,9 @@ python -I -B tests/test_intel_quick_compute.py
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+import sys  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from menu_model_fixture import menu_text  # noqa: E402
 
 
 def block(text, marker, start_at=0):
@@ -80,9 +83,11 @@ def main():
          "jobs_push_serial([q] { compute_optimize(*q); });") < first.index("const VkPipeline optimized ="),
          "the first dispatch of a precompiled quick pipeline does not queue its optimized build once, before binding")
 
-    menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    # (vk_menu.cpp and its modules, their rows as table lines: menu_text, #1633)
+    menu = menu_text(ROOT)
     need('{TAB_DEBUG, "Intel quick compute builds", &opts.intel_quick, 0, 1, 1, tx_onoff,' in menu, "no Intel quick compute builds row")
-    need("(v != &opts.intel_quick || intel_compiler_row())" in block(menu, "bool row_shown(int i) {"),
+    intel = (ROOT / "gpu/vk/menu/intel.cpp").read_text(encoding="utf-8")   # (the row's own visibility, #1633)
+    need(".shown = MENU_HOOK(intel_compiler_row)" in intel[intel.index('.key = "intel_quick_compute_builds"'):],
          "the quick builds row is not limited to Intel graphics on Windows")
     need('if (const char* e = getenv("RX_VK_COMPUTE_QUICK_FIRST")) env_override(&opts.intel_quick, !env_value_off(e));'
          in block(menu, "void menu_init() {"), "RX_VK_COMPUTE_QUICK_FIRST does not set the row")

@@ -201,6 +201,36 @@ def check_python():
     print("vecfp: python checks passed")
 
 
+def check_main(a64emit, a64_lift):
+    """beside main's own vector paths (nx2/fastvec.py installed, as the lift has it): FMUL 4S by element is left to main's
+    a64_vfpx_mul32_elem and every other form is wrapped; A64_NO_VFPX_ELEM=1 hands FMUL 4S by element back to vecfp; A64_VECFP=0
+    gives the translator's text unchanged for every word"""
+    words = [(0x1000, w) for _, w, _, _ in WORDS]
+    base, _ = vecfp._base[0](words)
+    for env, mine in ((None, {0x4FA29034}), ("1", set())):
+        if env:
+            os.environ["A64_NO_VFPX_ELEM"] = env
+        try:
+            got, _ = a64emit.translate(words)
+        finally:
+            os.environ.pop("A64_NO_VFPX_ELEM", None)
+        for (asm, w, _, _), t, b in zip(WORDS, got, base):
+            if w in mine:
+                if t != b or "a64_vfpx_mul32_elem(" not in a64_lift.op_text(t, set()):
+                    fail("%s is not left to main's by-element path:\n%s" % (asm, t))
+            elif not t.startswith("if (!a64_vfpx_"):
+                fail("%s is not wrapped (A64_NO_VFPX_ELEM=%s):\n%s" % (asm, env, t))
+    os.environ["A64_VECFP"] = "0"
+    try:
+        got, _ = a64emit.translate(words)
+    finally:
+        os.environ.pop("A64_VECFP")
+    if got != base:
+        fail("A64_VECFP=0 changes the translator's text")
+    print("vecfp: beside main's vector paths: FMUL 4S by element left to main, %d forms wrapped, A64_VECFP=0 unchanged"
+          % (len(WORDS) - 1))
+
+
 def texts(a64emit, a64_lift, used):
     words = [(0x1000, w) for _, w, _, _ in WORDS]
     lifted, fl = a64emit.translate(words)
@@ -247,13 +277,16 @@ def main():
         S.generate(cxx, tmp, S.target_flags(cxx, tmp))
         import a64_lift
         import a64emit
+        import fastvec
+        fastvec.install()   # (as nx2/lift.py: main's passes first, then vecfp around insn's translate)
         vecfp.install()
+        check_main(a64emit, a64_lift)
         os.environ["A64_FASTFP"] = "1"
         used = set()
         funcs, table = texts(a64emit, a64_lift, used)
         with open(os.path.join(tmp, "a64_fpx.h"), "w", newline="\n") as f:   # (as the lift writes it: kit, vecfp, fastfp)
             f.write(a64_lift.fpx_header(used | {("mul32", "fma32", 2, 3), ("fma32", "fma32", 3, 3)}) + vecfp.HEADER +
-                    fastfp.FASTFP_HEADER)
+                    fastfp.FASTFP_HEADER + fastfp.FF_VX_HEADER)
         with open(os.path.join(tmp, "vecfp_test.c"), "w", newline="\n") as f:
             f.write(DRIVER % {"funcs": funcs, "table": table})
         if a64emit._lib is not None:

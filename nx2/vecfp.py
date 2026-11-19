@@ -30,8 +30,15 @@ A64_VECFP (lift time, so in the lift key: an A64_ variable): unset or "1" (also 
 above; "0" ("off", "none", "false", "no") none (the lift as before); or a comma list of the groups: elem (by element), vec
 (vector FMLA/FMLS, FMUL 2S, FDIV), minmax, fcvt. Anything else stops the lift with a message, so a typo cannot turn every
 path off unnoticed.
+With A64_VECFP=0 nothing is wrapped and neither this HEADER nor nx2/fastfp.py's FF_VX_HEADER is written: the lift's C and
+a64_fpx.h are main's to the byte. A form the lift's own passes already make a vector op (the kit's 4-lane FMUL, nx2/fastvec.py's
+FMUL 4S by element) is left to them (main_handles). Guest registers as C locals (nx2/guest_locals.py) cover the general
+registers and NZCV only; these helpers read and write c->vreg, c->fpcr and c->fpsr, which stay in the context, so a wrapped
+instruction is right in a function with locals as without.
 Game-free tests: tests/test_vecfp.py (every form against the same word translated with FPX off, on random and edge cases).
-install() is run by nx2/lift.py at its module level, after nx2/insn.py's (it wraps that translate).
+install() is run by nx2/lift.py at its module level, after nx2/insn.py's (it wraps that translate); the lift's new emit
+processes on Windows (nx2/chunks.py spawn_emit) run that module level again, and _spawn_init compares their a64emit.translate
+with the lift's (_identities), so a process without vecfp's wrapper stops rather than emit different C.
 """
 import os
 
@@ -254,6 +261,15 @@ A64_VX int a64_vfpx_cvtsd(Ctx *c, uint64_t *d, const uint64_t *n) {
 """
 
 
+def main_handles(text):
+    """whether the lift's own passes already give this instruction's C a vector fast path: the kit's vectorize_fpx (4-lane
+    FMUL, 2- and 4-lane FADD/FSUB) or nx2/fastvec.py's wrapper of it (FMUL 4S by element as a64_vfpx_mul32_elem, #1576).
+    Asked of the translator's text as op_text makes it (outline_fpx, then vectorize_fpx as installed): a form main handles is
+    left to main, so vecfp adds a path only where main has none; A64_NO_VFPX_ELEM=1 (main's by-element pass off) hands FMUL
+    4S by element back to vecfp"""
+    return "a64_vfpx_" in a64_lift.vectorize_fpx(a64_lift.outline_fpx(text, set()))
+
+
 def wrap(text, call):
     """an instruction's C behind its fast path. The brace that closes the `if` is indented: in the lifted C a "}" at the start
     of a line closes a function (the lifter writes every instruction's own blocks so), and nx2/split_giants.py and
@@ -265,6 +281,11 @@ def wrap(text, call):
 
 _installed = False
 _base = []   # (the translate this one wraps: tests take their reference from it)
+
+
+def installed():
+    """install() has run (nx2/fastfp.py asks before it appends the region twins, FF_VX_HEADER)"""
+    return _installed
 
 
 def install():
@@ -284,7 +305,7 @@ def install():
             for i, (pc, w) in enumerate(items):
                 if not flags[i]:
                     call = fast_call(w, on)
-                    if call:
+                    if call and not main_handles(texts[i]):
                         texts[i] = wrap(texts[i], call)
         return texts, flags
 
@@ -293,8 +314,9 @@ def install():
 
     def write(self, out_dir, chunk_bytes=a64_lift.CHUNK_BYTES):
         files = base_write(self, out_dir, chunk_bytes=chunk_bytes)
-        with open(os.path.join(out_dir, "a64_fpx.h"), "a", newline="\n") as f:
-            f.write(HEADER)
+        if groups():   # (A64_VECFP=0: a64_fpx.h as main writes it, to the byte)
+            with open(os.path.join(out_dir, "a64_fpx.h"), "a", newline="\n") as f:
+                f.write(HEADER)
         return files
 
     a64_lift.Lifter.write = write

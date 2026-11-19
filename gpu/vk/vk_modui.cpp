@@ -1,0 +1,1155 @@
+// (longshot) Script mods' UI in the renderer: what it does is vk_modui.h; the channel docs/modding/ui.md; the rules it keeps
+// docs/dev/reference/architecture.md, Mod UI in the renderer.
+//
+// Each present, modui_tick takes the host's newest snapshot (MkwVkHost.ui_snapshot: a pointer, the host's until the next call)
+// and, while a window has the focus and the menu is closed, its input: the keys (taken from the window's queue before the menu
+// reads it), the controller (its D-pad and the buttons A and B are bound to, as the menu answers them: vk_menu_keys.h), the
+// mouse (released by the window while a mod window has the focus, as the menu has it released) and typed text. modui_draw
+// then lays the surfaces out (modui_layout.h) in the 1920x1080 virtual space scaled to the window, ultrawide-aware, and
+// draws them with the menu's own look (vk_ui.h). The input acts on what was last drawn (the controls' places, as the menu's
+// mouse does: vk_menu_hit.h). What the player does is posted back (MkwVkHost.ui_post) for the mod's next frame; the renderer
+// never changes a mod's value itself, except a text field's text while it is typed into.
+//
+// A mod never gets ImGui, a Vulkan handle, a font atlas or a pixel: it gets events.
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "vk_modui.h"
+#include "vk_internal.h"
+#include "vk_imgui.h"       // (ui::fonts)
+#include "vk_ui.h"          // (the menu's look)
+#include "vk_menu.h"        // (opts.hud_layout, menu_is_open)
+#include "vk_menu_keys.h"   // (the buttons that confirm and go back)
+#include "vk_menu_hit.h"    // (to_image: the pointer in the window image's pixels)
+#include "modui_layout.h"
+
+namespace mkwvk {
+HWND app_window();   // (vk_main.cpp: the mouse let go while a window has the focus, WM_APP + 8)
+
+namespace {
+using modui::Rect;
+
+// ---- the snapshot of this present ----
+
+const MkwVkUiSnapshot* snap = nullptr;   // (the host's until the next ui_snapshot call: never kept past it)
+uint64_t snap_serial = 0;
+std::unordered_map<uint64_t, int> by_key;   // (a node's key: its mod's serial and its id; to its index in snap)
+
+uint64_t key_of(int node) { return (uint64_t)snap->mods[snap->nodes[node].mod].serial << 32 | snap->nodes[node].id; }
+int node_of(uint64_t key) {
+    const auto it = by_key.find(key);
+    return it == by_key.end() ? -1 : it->second;
+}
+std::string window_key(const MkwVkUiSurface& s) { return std::to_string(snap->mods[s.mod].serial) + "/" + (s.key ? s.key : ""); }
+
+// ---- the renderer's own state, by node key (it outlives a snapshot) ----
+
+std::unordered_map<uint64_t, float> scroll_px;   // (a Scroll's or a List's offset, virtual px; a window's body by its root)
+std::unordered_map<uint64_t, int> tab_sel;       // (a Tabs' tab when the mod does not say)
+std::unordered_map<uint64_t, std::pair<float, float>> layout_sent;   // (the size last posted to an onLayout node)
+std::vector<std::string> window_order;           // (back to front)
+std::unordered_map<std::string, uint64_t> window_opened;   // (each window's opening last seen: a new one takes the focus)
+std::unordered_set<std::string> closing;         // (closed by the player: hidden until the host's snapshot hides it)
+std::string focus_win;                           // (the window with the focus: "" none)
+uint64_t focus_node = 0;                         // (the focused control's key; 0: choose one at the next drawing)
+int focus_item = -1;                             // (a List's item, a Tabs' tab; -1: the node itself)
+std::string focus_fkey;                          // (its focusKey: found again after the tree changed)
+std::atomic<bool> captures{false}, text_owned{false};
+bool editing = false, listening = false;
+uint64_t edit_key = 0;
+std::string edit_text, edit_was;
+size_t caret = 0;
+bool released = false;                           // (the mouse let go of for a mod window)
+int64_t edit_keys_until = 0;                     // (the Enter or Esc that ended an edit: its queued press can come a frame
+                                                 // later, and would open the field again or close the window. As the menu)
+
+// ---- what was drawn: the input acts on it ----
+
+struct Focusable {
+    uint64_t key;
+    int item;
+    int type;
+    Rect r;           // (pixels)
+    float t0, t1;     // (a Slider's track, pixels)
+    bool auto_focus;
+    std::string fkey;
+};
+std::vector<Focusable> focusables;   // (the focused window's, in reading order)
+struct Scrollable {
+    uint64_t key;
+    Rect r;           // (pixels)
+};
+std::vector<Scrollable> scrollables;   // (the focused window's: the wheel's)
+Rect close_box;                        // (the focused window's close box, pixels)
+float drawn_scale = 1;                 // (pixels per virtual px, as last drawn)
+
+// ---- events ----
+
+void post(uint64_t key, int kind, int value_kind = MKWVK_UI_VALUE_NONE, double a = 0, double b = 0, const std::string* text = nullptr) {
+    if (!host || host->version < 38 || !host->ui_post) return;
+    MkwVkUiEvent e{};
+    e.mod = (uint32_t)(key >> 32), e.node = (uint32_t)key;
+    e.kind = (uint8_t)kind, e.value_kind = (uint8_t)value_kind;
+    e.a = a, e.b = b;
+    if (text) e.text = text->data(), e.text_len = (uint32_t)text->size();
+    host->ui_post(&e);
+}
+bool wants(uint64_t key, uint32_t want) {
+    const int n = node_of(key);
+    return n >= 0 && (snap->nodes[n].events & want);
+}
+
+void set_focus(uint64_t key, int item, const std::string& fkey) {
+    if (key == focus_node && item == focus_item) return;
+    if (focus_node && wants(focus_node, MKWVK_UI_WANT_BLUR)) post(focus_node, MKWVK_UI_EVENT_BLUR);
+    focus_node = key, focus_item = item, focus_fkey = fkey;
+    if (key && wants(key, MKWVK_UI_WANT_FOCUS)) post(key, MKWVK_UI_EVENT_FOCUS);
+}
+
+// ---- the snapshot taken ----
+
+void adopt() {
+    by_key.clear();
+    for (uint32_t i = 0; i < snap->nnodes; i++) by_key[key_of((int)i)] = (int)i;
+    // the windows: a new opening of one that takes the focus brings it to the front with the focus
+    std::vector<std::string> present;
+    for (uint32_t i = 0; i < snap->nsurfaces; i++) {
+        const MkwVkUiSurface& s = snap->surfaces[i];
+        if (s.kind != MKWVK_UI_SURFACE_WINDOW) continue;
+        const std::string wk = window_key(s);
+        present.push_back(wk);
+        auto it = window_opened.find(wk);
+        if (it == window_opened.end() || it->second != s.opened) {
+            window_opened[wk] = s.opened;
+            closing.erase(wk);
+            window_order.erase(std::remove(window_order.begin(), window_order.end(), wk), window_order.end());
+            window_order.push_back(wk);
+            if (s.focus) {
+                if (focus_win != wk) set_focus(0, -1, "");
+                focus_win = wk, focus_node = 0;
+            }
+        }
+    }
+    auto gone = [&](const std::string& wk) { return std::find(present.begin(), present.end(), wk) == present.end(); };
+    window_order.erase(std::remove_if(window_order.begin(), window_order.end(), gone), window_order.end());
+    for (auto it = window_opened.begin(); it != window_opened.end();) it = gone(it->first) ? window_opened.erase(it) : std::next(it);
+    for (auto it = closing.begin(); it != closing.end();) it = gone(*it) ? closing.erase(it) : std::next(it);
+    // the focused control gone: found again by its focusKey at the next drawing, else the first one
+    if (focus_node && node_of(focus_node) < 0) focus_node = 0;
+}
+
+const MkwVkUiSurface* window_surface(const std::string& wk) {
+    for (uint32_t i = 0; snap && i < snap->nsurfaces; i++)
+        if (snap->surfaces[i].kind == MKWVK_UI_SURFACE_WINDOW && window_key(snap->surfaces[i]) == wk) return &snap->surfaces[i];
+    return nullptr;
+}
+
+/// The front window that takes the focus, after wk lost it ("" none)
+std::string next_focus() {
+    for (auto it = window_order.rbegin(); it != window_order.rend(); ++it) {
+        const MkwVkUiSurface* s = window_surface(*it);
+        if (s && s->focus && !closing.count(*it)) return *it;
+    }
+    return "";
+}
+
+// ---- text: the menu's fonts, mod text never translated ----
+
+struct Lines {
+    ImFont* f;
+    float px, wrap;
+};
+/// Each line of t (wrapped at wrap pixels, 0: its own lines only), as vk_ui.h para wraps
+template <class Fn>
+void each_line(const Lines& L, const char* t, const char* end, Fn fn) {
+    const char* p = t;
+    for (;;) {
+        const char* le = (const char*)memchr(p, '\n', (size_t)(end - p));
+        if (!le) le = end;
+        if (p == le) fn(p, p);
+        while (p < le) {
+            const char* cut = L.wrap > 0 ? L.f->CalcWordWrapPosition(L.px, p, le, L.wrap) : le;
+            if (cut <= p) {   // (a word wider than the line: a whole UTF-8 letter at least)
+                cut = p + 1;
+                while (cut < le && ((unsigned char)*cut & 0xC0) == 0x80) cut++;
+            }
+            fn(p, cut);
+            p = cut;
+            while (p < le && *p == ' ') p++;
+        }
+        if (le >= end) break;
+        p = le + 1;
+    }
+}
+
+void measure_text(void* user, const char* t, size_t n, float px, bool bold, float wrap, float* w, float* h) {
+    const float s = *(const float*)user;
+    const ui::Fonts& F = ui::fonts();
+    ImFont* f = bold ? F.strong : F.body;
+    *w = 0, *h = 0;
+    if (!f || !t) return;
+    int lines = 0;
+    float most = 0;
+    each_line(Lines{f, px * s, wrap * s}, t, t + n, [&](const char* b, const char* e) {
+        most = std::max(most, f->CalcTextSizeA(px * s, FLT_MAX, 0, b, e).x);
+        lines++;
+    });
+    *w = most / s;
+    *h = lines ? ((float)lines * modui::kLine - 0.3f) * px : 0;
+}
+
+ImU32 color_of(const MkwVkUiNode& n, ImU32 fallback) {
+    switch (n.color) {
+    case MKWVK_UI_COLOR_ACCENT: return ui::kAccent;
+    case MKWVK_UI_COLOR_MUTED: return ui::kDim;
+    case MKWVK_UI_COLOR_DANGER: return ui::rgba(236, 110, 90);
+    case MKWVK_UI_COLOR_INK: return ui::kInkBright;
+    case MKWVK_UI_COLOR_RGB: return ui::rgba((int)(n.rgb >> 16 & 255), (int)(n.rgb >> 8 & 255), (int)(n.rgb & 255));
+    default: return fallback;
+    }
+}
+
+// ---- drawing ----
+
+struct Draw {
+    ui::Ctx k;            // (the menu's, its unit at this scale: k.s points are 1.5 virtual px)
+    modui::Screen scr;
+    const modui::Layout* lay;
+    bool focused_window;  // (this window has the input: its focused control drawn selected)
+    bool collect;         // (its controls recorded for the input)
+};
+
+ImVec2 px(const Draw& d, float x, float y) { return ImVec2(d.scr.ox + x * d.scr.scale, d.scr.oy + y * d.scr.scale); }
+Rect px_rect(const Draw& d, const Rect& r) {
+    const ImVec2 a = px(d, r.x, r.y);
+    return Rect{a.x, a.y, r.w * d.scr.scale, r.h * d.scr.scale};
+}
+
+void text_lines(const Draw& d, ImFont* f, float vpx, Rect r, ImU32 col, const char* t, size_t n, bool wrap, bool outline,
+                bool centre = false) {
+    const float p = vpx * d.scr.scale;
+    float y = d.scr.oy + r.y * d.scr.scale;
+    const float x0 = d.scr.ox + r.x * d.scr.scale, w = r.w * d.scr.scale;
+    each_line(Lines{f, p, wrap ? w + 0.5f : 0}, t, t + n, [&](const char* b, const char* e) {
+        const float x = centre ? x0 + (w - f->CalcTextSizeA(p, FLT_MAX, 0, b, e).x) * 0.5f : x0;
+        if (outline) {
+            const float o = std::max(1.0f, d.scr.scale * 1.5f);
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (dx || dy) d.k.d->AddText(f, p, ImVec2(x + dx * o, y + dy * o), ui::rgba(0, 0, 0, 200), b, e);
+        }
+        d.k.d->AddText(f, p, ImVec2(x, y), col, b, e);
+        y += p * modui::kLine;
+    });
+}
+
+/// The menu's row: a name cell (its label) and a value cell beside it; returns the value cell (pixels)
+Rect row_cells(const Draw& d, Rect r, const MkwVkUiNode& n, bool sel) {
+    const float s = d.k.s;
+    if (!n.label || !*n.label) return r;
+    const float split = r.x + r.w * 0.55f;
+    const ImVec2 a(r.x, r.y), b(split, r.y + r.h);
+    d.k.d->AddRectFilled(a, b, sel ? ui::kCellNameSel : ui::kCellName);
+    d.k.d->AddRect(a, b, ui::kEdge, 0, std::max(1.0f, s));
+    if (sel) d.k.d->AddRectFilled(a, ImVec2(a.x + 4 * s, b.y), ui::kGoldHi);
+    ImFont* f = sel ? d.k.f.strong : d.k.f.body;
+    const float p = 18 * s;
+    d.k.d->PushClipRect(a, b, true);
+    d.k.d->AddText(f, p, ImVec2(a.x + 20 * s, ui::mid_top(f, p, (a.y + b.y) * 0.5f)), sel ? ui::kInkBright : ui::kInk, n.label);
+    d.k.d->PopClipRect();
+    return Rect{split, r.y, r.x + r.w - split, r.h};
+}
+
+void value_cell(const Draw& d, Rect v, bool sel, bool disabled) {
+    const float s = d.k.s, in = 4 * s;
+    const ImVec2 a(v.x, v.y), b(v.x + v.w, v.y + v.h);
+    d.k.d->AddRectFilled(a, b, ui::kCellDark);
+    d.k.d->AddRect(a, b, ui::kEdge, 0, std::max(1.0f, s));
+    if (sel && !disabled) ui::gold(const_cast<ui::Ctx&>(d.k), a + ImVec2(in, in), b - ImVec2(in, in));
+}
+
+void cell_text(const Draw& d, Rect v, const char* t, bool sel, bool disabled, bool centre, float pad = 0) {
+    const float s = d.k.s, p = 18 * s;
+    ImFont* f = sel ? d.k.f.strong : d.k.f.body;
+    const ImVec2 a(v.x + 4 * s + pad, v.y), b(v.x + v.w - 4 * s - pad, v.y + v.h);
+    d.k.d->PushClipRect(a, b, true);
+    const float w = f->CalcTextSizeA(p, FLT_MAX, 0, t).x;
+    const float x = centre ? std::max(a.x, (a.x + b.x - w) * 0.5f) : a.x + 8 * s;
+    d.k.d->AddText(f, p, ImVec2(x, ui::mid_top(f, p, (a.y + b.y) * 0.5f)), disabled ? ui::kDim : sel ? ui::kGoldInk : ui::kInk, t);
+    d.k.d->PopClipRect();
+}
+
+void focusable(Draw& d, uint64_t key, int item, const MkwVkUiNode& n, Rect r, float t0 = 0, float t1 = 0) {
+    if (!d.collect || (n.flags & MKWVK_UI_FLAG_DISABLED)) return;
+    focusables.push_back(Focusable{key, item, n.type, r, t0, t1, (n.flags & MKWVK_UI_FLAG_AUTOFOCUS) != 0,
+                                   n.focus_key ? n.focus_key : ""});
+}
+bool is_focused(const Draw& d, uint64_t key, int item) { return d.focused_window && key == focus_node && item == focus_item; }
+
+std::string number_text(double v, const char* unit) {
+    char b[64];
+    if (v == std::floor(v) && std::fabs(v) < 1e15) snprintf(b, sizeof b, "%.0f%s", v, unit ? unit : "");
+    else snprintf(b, sizeof b, "%.2f%s", v, unit ? unit : "");
+    return b;
+}
+
+void draw_node(Draw& d, int node, ImU32 ink, bool bare);
+
+void draw_children(Draw& d, int node, ImU32 ink, bool bare) {
+    for (int c = snap->nodes[node].first; c >= 0; c = snap->nodes[c].next) draw_node(d, c, ink, bare);
+}
+
+void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
+    const modui::Laid& L = d.lay->out[(size_t)node];
+    if (L.hidden || L.clip.w <= 0 || L.clip.h <= 0) return;
+    const Rect vis = modui::intersect(L.box, L.clip);
+    if ((vis.w <= 0 || vis.h <= 0) && snap->nodes[node].type != MKWVK_UI_TEXT) return;
+    const MkwVkUiNode& n = snap->nodes[node];
+    const uint64_t key = key_of(node);
+    const Rect r = px_rect(d, L.box), clip = px_rect(d, L.clip);
+    ImDrawList* dl = d.k.d;
+    const float s = d.k.s;
+    const bool disabled = (n.flags & MKWVK_UI_FLAG_DISABLED) != 0;
+    const ImVec2 a(r.x, r.y), b(r.x + r.w, r.y + r.h);
+    dl->PushClipRect(ImVec2(clip.x, clip.y), ImVec2(clip.x + clip.w, clip.y + clip.h), true);
+    switch (n.type) {
+    case MKWVK_UI_TEXT: {
+        const bool wrap = !(n.flags & MKWVK_UI_FLAG_HAS_WRAP) || (n.flags & MKWVK_UI_FLAG_WRAP);
+        ImFont* f = (n.flags & MKWVK_UI_FLAG_BOLD) ? d.k.f.strong : d.k.f.body;
+        text_lines(d, f, modui::text_px(*snap, node), L.box, color_of(n, ink), n.text ? n.text : "", n.text_len, wrap,
+                   bare || (n.flags & MKWVK_UI_FLAG_OUTLINE));
+        break;
+    }
+    case MKWVK_UI_SECTION:
+        if (n.title) {
+            text_lines(d, d.k.f.strong, modui::kTextTitle, L.box, color_of(n, ui::kAccent), n.title, strlen(n.title), true, bare);
+            float tw = 0, th = 0;
+            float scale = d.scr.scale;
+            measure_text(&scale, n.title, strlen(n.title), modui::kTextTitle, true, L.box.w, &tw, &th);
+            const float y = r.y + (th + modui::kSectionGap * 0.5f) * d.scr.scale;
+            dl->AddLine(ImVec2(r.x, y), ImVec2(r.x + r.w, y), ui::alpha(ui::kEdge, 0.8f), std::max(1.0f, s));
+        }
+        if (n.flags & MKWVK_UI_FLAG_OUTLINE) ui::box(d.k, a, b);
+        draw_children(d, node, ink, bare && !(n.flags & MKWVK_UI_FLAG_OUTLINE));
+        break;
+    case MKWVK_UI_BADGE: {
+        const ImU32 fill = n.color == MKWVK_UI_COLOR_DEFAULT ? ui::kBronze : ui::alpha(color_of(n, ui::kBronze), 0.85f);
+        dl->AddRectFilled(a, b, fill, r.h * 0.5f);
+        dl->AddRect(a, b, ui::kBannerEdge, r.h * 0.5f, 0, std::max(1.0f, s));
+        draw_children(d, node, ui::kInkBright, false);
+        break;
+    }
+    case MKWVK_UI_PROGRESS: {
+        const double most = n.max > 0 ? n.max : 1;
+        const float k = (float)std::clamp(n.value / most, 0.0, 1.0);
+        dl->AddRectFilled(a, b, ui::rgba(0, 0, 0, 150), r.h * 0.5f);
+        if (k > 0) dl->AddRectFilled(a, ImVec2(a.x + r.w * k, b.y), color_of(n, ui::kAccent), r.h * 0.5f);
+        dl->AddRect(a, b, ui::kEdge, r.h * 0.5f, 0, std::max(1.0f, s));
+        break;
+    }
+    case MKWVK_UI_DIVIDER: {
+        const bool across = n.parent >= 0 && modui::horizontal(snap->nodes[n.parent].type);
+        const ImU32 col = color_of(n, ui::alpha(ui::kEdge, 1.0f));
+        if (across) dl->AddLine(ImVec2((a.x + b.x) * 0.5f, a.y), ImVec2((a.x + b.x) * 0.5f, b.y), col, std::max(1.0f, 2 * d.scr.scale));
+        else dl->AddLine(ImVec2(a.x, (a.y + b.y) * 0.5f), ImVec2(b.x, (a.y + b.y) * 0.5f), col, std::max(1.0f, 2 * d.scr.scale));
+        break;
+    }
+    case MKWVK_UI_IMAGE:   // (not yet: the host's decoding of the mod's PNGs is a later piece; its place is kept)
+        dl->AddRectFilled(a, b, ui::kCellDark);
+        dl->AddRect(a, b, ui::kEdge, 0, std::max(1.0f, s));
+        break;
+    case MKWVK_UI_ICON:    // (not yet: the icon set is a later piece; a mark in its place)
+        ui::diamond(d.k, ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), std::min(r.w, r.h) * 0.3f, color_of(n, ink));
+        break;
+    case MKWVK_UI_BUTTON_PROMPT: {
+        static const ui::Glyph glyphs[] = {ui::kConfirm, ui::kBack, ui::kUpDown, ui::kLeftRight, ui::kTabs, ui::kKey};
+        const ui::Prompt pr{glyphs[std::min<int>(n.prompt, 5)], "", n.key ? n.key : "?"};
+        const float p = (modui::kPromptH / 1.5f - 10) * s;
+        ui::glyph(d.k, p, ImVec2(a.x, a.y + (r.h - (p + 10 * s)) * 0.5f), pr, true);
+        break;
+    }
+    case MKWVK_UI_CANVAS:   // (not yet: its draw list is a later piece; it keeps its place)
+    case MKWVK_UI_SPACER:
+    case MKWVK_UI_WORLD:
+        break;
+    case MKWVK_UI_BUTTON: {
+        const bool sel = is_focused(d, key, -1);
+        if (sel && !disabled) ui::gold(d.k, a, b);
+        else dl->AddRectFilled(a, b, ui::kCellName);
+        dl->AddRect(a + ImVec2(4 * s, 4 * s), b - ImVec2(4 * s, 4 * s), sel ? ui::rgba(36, 24, 8, 60) : ui::rgba(190, 154, 98, 90), 0,
+                    std::max(1.0f, s));
+        dl->AddRect(a, b, ui::kBannerEdge, 0, std::max(1.0f, s));
+        focusable(d, key, -1, n, r);
+        draw_children(d, node, disabled ? ui::kDim : sel ? ui::kGoldInk : ui::kInk, false);
+        if (sel && !disabled) ui::glow(d.k, a, b);
+        break;
+    }
+    case MKWVK_UI_TOGGLE: {
+        const bool sel = is_focused(d, key, -1), on = n.value != 0;
+        const Rect v = row_cells(d, r, n, sel);
+        value_cell(d, v, false, disabled);
+        const float xm = v.x + v.w * 0.5f, in = 4 * s;
+        const ImVec2 fa = on ? ImVec2(xm, v.y + in) : ImVec2(v.x + in, v.y + in),
+                     fb = on ? ImVec2(v.x + v.w - in, v.y + v.h - in) : ImVec2(xm, v.y + v.h - in);
+        if (sel && !disabled) ui::gold(d.k, fa, fb);
+        else dl->AddRectFilled(fa, fb, ui::kBronze);
+        const ImU32 lit = sel && !disabled ? ui::kGoldInk : ui::kInk;
+        ui::text_mid_centre(d.k, on ? d.k.f.body : d.k.f.strong, 18 * s, (v.x + xm) * 0.5f, v.y + v.h * 0.5f, on ? ui::kDim : lit, "Off");
+        ui::text_mid_centre(d.k, on ? d.k.f.strong : d.k.f.body, 18 * s, (xm + v.x + v.w) * 0.5f, v.y + v.h * 0.5f, on ? lit : ui::kDim, "On");
+        focusable(d, key, -1, n, r);
+        if (sel) ui::glow(d.k, a, b);
+        break;
+    }
+    case MKWVK_UI_CHOICE: {
+        const bool sel = is_focused(d, key, -1);
+        const Rect v = row_cells(d, r, n, sel);
+        value_cell(d, v, sel, disabled);
+        const int i = (int)n.value;
+        const char* t = n.options && i >= 0 && i < n.noptions ? n.options[i] : "";
+        const ImU32 arrow = sel && !disabled ? ui::kGoldInk : ui::kDim;
+        if (i > 0) ui::triangle(d.k, ImVec2(v.x + 15 * s, v.y + v.h * 0.5f), 9 * s, 0, arrow);
+        if (i + 1 < n.noptions) ui::triangle(d.k, ImVec2(v.x + v.w - 15 * s, v.y + v.h * 0.5f), 9 * s, 1, arrow);
+        cell_text(d, v, t, sel, disabled, true, 24 * s);
+        focusable(d, key, -1, n, r);
+        if (sel) ui::glow(d.k, a, b);
+        break;
+    }
+    case MKWVK_UI_SLIDER: {
+        const bool sel = is_focused(d, key, -1);
+        const Rect v = row_cells(d, r, n, sel);
+        value_cell(d, v, sel, disabled);
+        const double lo = n.min, hi = n.max > n.min ? n.max : n.min + 1;
+        const float k = (float)std::clamp((n.value - lo) / (hi - lo), 0.0, 1.0), in = 4 * s;
+        const float x0 = v.x + in + 24 * s, x1 = v.x + v.w - in - 24 * s, xv = x0 + (x1 - x0) * k, ty = v.y + v.h - in - 5.5f * s;
+        const ImU32 done = sel ? ui::kGoldInk : ui::kAccent;
+        dl->AddRectFilled(ImVec2(x0, ty - 1.5f * s), ImVec2(x1, ty + 1.5f * s), sel ? ui::rgba(36, 24, 8, 80) : ui::rgba(255, 255, 255, 40), 1.5f * s);
+        dl->AddRectFilled(ImVec2(x0, ty - 1.5f * s), ImVec2(xv, ty + 1.5f * s), done, 1.5f * s);
+        ui::diamond(d.k, ImVec2(xv, ty), 4.5f * s, done);
+        const std::string t = number_text(n.value, n.unit);
+        cell_text(d, Rect{v.x, v.y - 3 * s, v.w, v.h}, t.c_str(), sel, disabled, true, 24 * s);
+        const ImU32 arrow = sel ? ui::kGoldInk : ui::kDim;
+        ui::triangle(d.k, ImVec2(v.x + in + 11 * s, v.y + v.h * 0.5f), 9 * s, 0, arrow);
+        ui::triangle(d.k, ImVec2(v.x + v.w - in - 11 * s, v.y + v.h * 0.5f), 9 * s, 1, arrow);
+        focusable(d, key, -1, n, r, x0, x1);
+        if (sel) ui::glow(d.k, a, b);
+        break;
+    }
+    case MKWVK_UI_TEXT_INPUT: {
+        const bool sel = is_focused(d, key, -1), typing = editing && edit_key == key;
+        const Rect v = row_cells(d, r, n, sel);
+        value_cell(d, v, sel && !typing, disabled);
+        const std::string t = typing ? edit_text : std::string(n.text ? n.text : "", n.text_len);
+        const float p = 18 * s, x0 = v.x + 16 * s, room = v.w - 32 * s;
+        ImFont* f = sel ? d.k.f.strong : d.k.f.body;
+        const float mid = v.y + v.h * 0.5f;
+        dl->PushClipRect(ImVec2(x0 - 3 * s, v.y), ImVec2(x0 + room + 3 * s, v.y + v.h), true);
+        if (t.empty() && !typing) {
+            if (n.placeholder) dl->AddText(d.k.f.body, p, ImVec2(x0, ui::mid_top(d.k.f.body, p, mid)), sel ? ui::kGoldInk : ui::kDim, n.placeholder);
+        } else {
+            const float cx = typing ? f->CalcTextSizeA(p, FLT_MAX, 0, t.c_str(), t.c_str() + std::min(caret, t.size())).x : 0;
+            const float shift = std::max(0.0f, cx - room);
+            dl->AddText(f, p, ImVec2(x0 - shift, ui::mid_top(f, p, mid)), typing ? ui::kInkBright : sel ? ui::kGoldInk : ui::kInk,
+                        t.c_str(), t.c_str() + t.size());
+            if (typing) dl->AddRectFilled(ImVec2(x0 - shift + cx, mid - 11 * s), ImVec2(x0 - shift + cx + 2 * s, mid + 11 * s), ui::kGoldHi);
+        }
+        dl->PopClipRect();
+        if (typing) dl->AddRect(ImVec2(v.x + 2 * s, v.y + 2 * s), ImVec2(v.x + v.w - 2 * s, v.y + v.h - 2 * s), ui::kGoldHi, 0, 2.5f * s);
+        focusable(d, key, -1, n, r);
+        if (sel) ui::glow(d.k, a, b);
+        break;
+    }
+    case MKWVK_UI_KEYBIND: {
+        const bool sel = is_focused(d, key, -1), wait = listening && edit_key == key;
+        const Rect v = row_cells(d, r, n, sel);
+        value_cell(d, v, sel && !wait, disabled);
+        if (wait) {
+            dl->AddRectFilled(ImVec2(v.x, v.y), ImVec2(v.x + v.w, v.y + v.h), ui::kListen);
+            cell_text(d, v, "Press a key", false, false, true);
+        } else {
+            const ui::Prompt pr{ui::kKey, "", n.text && *n.text ? n.text : "-"};
+            const float p = 17 * s, gw = ui::glyph(d.k, p, ImVec2(), pr, false);
+            ui::glyph(d.k, p, ImVec2(v.x + (v.w - gw) * 0.5f, v.y + (v.h - p - 10 * s) * 0.5f), pr, true);
+        }
+        focusable(d, key, -1, n, r);
+        if (sel) ui::glow(d.k, a, b);
+        break;
+    }
+    case MKWVK_UI_TABS: {
+        int i = 0;
+        float x = r.x;
+        const float th = modui::kTabStrip * d.scr.scale;
+        for (int c = n.first; c >= 0; c = snap->nodes[c].next, i++) {
+            const char* t = snap->nodes[c].title ? snap->nodes[c].title : "";
+            const float w = d.k.f.strong->CalcTextSizeA(18 * s, FLT_MAX, 0, t).x + 48 * d.scr.scale;
+            const ImVec2 ta(x, r.y), tb(x + w, r.y + th);
+            const bool sel = is_focused(d, key, i), shown = i == L.tab;
+            if (shown) ui::gold(d.k, ta, tb);
+            else dl->AddRectFilled(ta, tb, ui::kTabInset);
+            dl->AddRect(ta, tb, ui::kBannerEdge, 0, std::max(1.0f, s));
+            dl->AddText(shown ? d.k.f.strong : d.k.f.body, 18 * s,
+                        ImVec2(ta.x + 24 * d.scr.scale, ui::mid_top(d.k.f.body, 18 * s, (ta.y + tb.y) * 0.5f)),
+                        shown ? ui::kGoldInk : ui::kInk, t);
+            focusable(d, key, i, n, Rect{ta.x, ta.y, tb.x - ta.x, tb.y - ta.y});
+            if (sel) ui::glow(d.k, ta, tb);
+            x += w + 4 * s;
+        }
+        draw_children(d, node, ink, bare);
+        break;
+    }
+    case MKWVK_UI_LIST: {
+        int i = 0;
+        for (int c = n.first; c >= 0; c = snap->nodes[c].next, i++) {
+            const modui::Laid& C = d.lay->out[(size_t)c];
+            if (C.hidden) continue;
+            const Rect cr = px_rect(d, C.box);
+            const ImVec2 ca(cr.x, cr.y), cb(cr.x + cr.w, cr.y + cr.h);
+            const bool sel = is_focused(d, key, i), chosen = (n.flags & MKWVK_UI_FLAG_HAS_SELECTED) && n.selected == i;
+            dl->AddRectFilled(ca, cb, sel ? ui::kCellNameSel : chosen ? ui::kBronze : ui::alpha(ui::kCellName, 0.6f));
+            if (sel) dl->AddRectFilled(ca, ImVec2(ca.x + 4 * s, cb.y), ui::kGoldHi);
+            const Rect visible = modui::intersect(cr, clip);
+            if (visible.h > 0) focusable(d, key, i, n, cr);
+            draw_node(d, c, sel ? ui::kInkBright : ink, false);
+            if (sel) ui::glow(d.k, ca, cb);
+        }
+        [[fallthrough]];
+    }
+    case MKWVK_UI_SCROLL:
+        if (n.type == MKWVK_UI_SCROLL) {
+            if (n.flags & MKWVK_UI_FLAG_OUTLINE) ui::box(d.k, a, b);
+            draw_children(d, node, ink, bare && !(n.flags & MKWVK_UI_FLAG_OUTLINE));
+        }
+        if (L.content_h > L.box.h + 0.5f) {   // (the scroll bar, as the menu's)
+            const float span = r.h, first = scroll_px.count(key) ? scroll_px[key] : 0;
+            const float y0 = r.y + span * first / L.content_h, y1 = r.y + span * std::min(1.0f, (first + L.box.h) / L.content_h);
+            dl->AddRectFilled(ImVec2(b.x - 4 * s, a.y), ImVec2(b.x, b.y), ui::rgba(0, 0, 0, 140), 2 * s);
+            dl->AddRectFilled(ImVec2(b.x - 4 * s, y0), ImVec2(b.x, y1), ui::kAccent, 2 * s);
+        }
+        if (d.collect) scrollables.push_back(Scrollable{key, r});
+        break;
+    default:   // (Row, Column, Stack, Grid, Tab, and the surfaces' roots)
+        if (n.flags & MKWVK_UI_FLAG_OUTLINE) ui::box(d.k, a, b);
+        draw_children(d, node, ink, bare && !(n.flags & MKWVK_UI_FLAG_OUTLINE));
+        break;
+    }
+    dl->PopClipRect();
+}
+
+// ---- input ----
+
+const char* key_name(int vk) {
+    static char one[2];
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return one[0] = (char)vk, one[1] = 0, one;
+    if (vk >= 0x70 && vk <= 0x87) {
+        static char f[4];
+        snprintf(f, sizeof f, "F%d", vk - 0x6F);
+        return f;
+    }
+    if (vk >= 0x60 && vk <= 0x69) {
+        static char nk[5];
+        snprintf(nk, sizeof nk, "Num%d", vk - 0x60);
+        return nk;
+    }
+    switch (vk) {
+    case 0x08: return "Backspace";
+    case 0x09: return "Tab";
+    case 0x0D: return "Enter";
+    case 0x10: return "Shift";
+    case 0x11: return "Ctrl";
+    case 0x12: return "Alt";
+    case 0x20: return "Space";
+    case 0x21: return "PageUp";
+    case 0x22: return "PageDown";
+    case 0x23: return "End";
+    case 0x24: return "Home";
+    case 0x25: return "Left";
+    case 0x26: return "Up";
+    case 0x27: return "Right";
+    case 0x28: return "Down";
+    case 0x2E: return "Delete";
+    case 0x6A: return "Num*";
+    case 0x6B: return "Num+";
+    case 0x6D: return "Num-";
+    case 0x6E: return "Num.";
+    case 0x6F: return "Num/";
+    case 0xA0: return "LShift";
+    case 0xA1: return "RShift";
+    case 0xA2: return "LCtrl";
+    case 0xA3: return "RCtrl";
+    case 0xA4: return "LAlt";
+    case 0xA5: return "RAlt";
+    case 0xBA: return ";";
+    case 0xBB: return "=";
+    case 0xBC: return ",";
+    case 0xBD: return "-";
+    case 0xBE: return ".";
+    case 0xBF: return "/";
+    case 0xC0: return "`";
+    case 0xDB: return "[";
+    case 0xDC: return "\\";
+    case 0xDD: return "]";
+    case 0xDE: return "'";
+    default: return nullptr;
+    }
+}
+
+void end_edit(bool keep) {
+    if (!editing) return;
+    if (!keep && edit_text != edit_was) {
+        edit_text = edit_was;
+        if (wants(edit_key, MKWVK_UI_WANT_CHANGE)) post(edit_key, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_VALUE_TEXT, 0, 0, &edit_text);
+    }
+    editing = false;
+    edit_keys_until = prof_now() + 50000000LL;
+    uint32_t drop[64];
+    if (host && host->take_text) host->take_text(HOS_TEXT_OFF, drop, 64);
+    text_owned.store(false, std::memory_order_relaxed);
+}
+
+void begin_edit(uint64_t key, int node) {
+    const MkwVkUiNode& n = snap->nodes[node];
+    editing = true, edit_key = key;
+    edit_text.assign(n.text ? n.text : "", n.text_len);
+    edit_was = edit_text, caret = edit_text.size();
+    text_owned.store(true, std::memory_order_relaxed);
+}
+
+size_t utf8_back(const std::string& t, size_t at) {
+    if (!at) return 0;
+    do at--;
+    while (at && ((unsigned char)t[at] & 0xC0) == 0x80);
+    return at;
+}
+size_t utf8_fwd(const std::string& t, size_t at) {
+    if (at >= t.size()) return t.size();
+    do at++;
+    while (at < t.size() && ((unsigned char)t[at] & 0xC0) == 0x80);
+    return at;
+}
+void utf8_put(std::string& out, uint32_t c) {
+    if (c < 0x80) out += (char)c;
+    else if (c < 0x800) out += (char)(0xC0 | c >> 6), out += (char)(0x80 | (c & 63));
+    else if (c < 0x10000) out += (char)(0xE0 | c >> 12), out += (char)(0x80 | (c >> 6 & 63)), out += (char)(0x80 | (c & 63));
+    else out += (char)(0xF0 | c >> 18), out += (char)(0x80 | (c >> 12 & 63)), out += (char)(0x80 | (c >> 6 & 63)), out += (char)(0x80 | (c & 63));
+}
+
+/// A text field's keys and characters this present (confirm, back: the controller's)
+void edit_tick(bool confirm, bool back, bool paste) {
+    const int node = node_of(edit_key);
+    if (node < 0) {
+        end_edit(false);
+        return;
+    }
+    const MkwVkUiNode& n = snap->nodes[node];
+    const size_t most = n.max_length > 0 ? (size_t)n.max_length : 4096;
+    uint32_t typed[64];
+    const int got = host->take_text ? host->take_text(paste ? HOS_TEXT_PASTE : HOS_TEXT_ON, typed, 64) : 0;
+    bool changed = false, submit = confirm, cancel = back;
+    for (int i = 0; i < got; i++) {
+        const uint32_t c = typed[i];
+        if (c & HOS_TEXT_KEY) {
+            switch ((int)(c & 0xFFFF)) {
+            case VK_LEFT: caret = utf8_back(edit_text, caret); break;
+            case VK_RIGHT: caret = utf8_fwd(edit_text, caret); break;
+            case VK_HOME: caret = 0; break;
+            case VK_END: caret = edit_text.size(); break;
+            case VK_BACK:
+                if (caret) {
+                    const size_t from = utf8_back(edit_text, caret);
+                    edit_text.erase(from, caret - from), caret = from, changed = true;
+                }
+                break;
+            case VK_DELETE:
+                if (caret < edit_text.size()) edit_text.erase(caret, utf8_fwd(edit_text, caret) - caret), changed = true;
+                break;
+            case VK_RETURN: submit = true; break;
+            case VK_ESCAPE: cancel = true; break;
+            default: break;
+            }
+            continue;
+        }
+        if (c < 0x20 || c == 0x7F || (c >= 0x80 && c < 0xA0) || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000)) continue;
+        std::string ch;
+        utf8_put(ch, c);
+        if (edit_text.size() + ch.size() > most) continue;
+        edit_text.insert(caret, ch), caret += ch.size(), changed = true;
+    }
+    if (changed && wants(edit_key, MKWVK_UI_WANT_CHANGE)) post(edit_key, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_VALUE_TEXT, 0, 0, &edit_text);
+    if (cancel) {
+        end_edit(false);
+    } else if (submit) {
+        if (wants(edit_key, MKWVK_UI_WANT_SUBMIT)) post(edit_key, MKWVK_UI_EVENT_SUBMIT, MKWVK_UI_VALUE_TEXT, 0, 0, &edit_text);
+        end_edit(true);
+    }
+}
+
+int focused_index() {
+    for (size_t i = 0; i < focusables.size(); i++)
+        if (focusables[i].key == focus_node && focusables[i].item == focus_item) return (int)i;
+    return -1;
+}
+
+void change_number(uint64_t key, double v) {
+    if (wants(key, MKWVK_UI_WANT_CHANGE)) post(key, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_VALUE_NUMBER, v);
+}
+
+/// Left (dir -1) or Right (+1) on the focused control: 1 when it took it
+bool adjust(const Focusable& f, int dir) {
+    const int node = node_of(f.key);
+    if (node < 0) return false;
+    const MkwVkUiNode& n = snap->nodes[node];
+    switch (n.type) {
+    case MKWVK_UI_CHOICE: {
+        const int v = (int)n.value + dir;
+        if (v >= 0 && v < n.noptions) change_number(f.key, v);
+        return true;
+    }
+    case MKWVK_UI_SLIDER: {
+        const double hi = n.max > n.min ? n.max : n.min + 1, step = n.step > 0 ? n.step : (hi - n.min) / 20;
+        const double v = std::clamp(n.value + dir * step, n.min, hi);
+        if (v != n.value) change_number(f.key, v);
+        return true;
+    }
+    case MKWVK_UI_TOGGLE:
+        if ((dir > 0) != (n.value != 0) && wants(f.key, MKWVK_UI_WANT_CHANGE))
+            post(f.key, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_VALUE_BOOL, dir > 0);
+        return true;
+    default:
+        return false;
+    }
+}
+
+void activate(const Focusable& f) {
+    const int node = node_of(f.key);
+    if (node < 0) return;
+    const MkwVkUiNode& n = snap->nodes[node];
+    switch (n.type) {
+    case MKWVK_UI_BUTTON:
+        if (n.events & MKWVK_UI_WANT_PRESS) post(f.key, MKWVK_UI_EVENT_PRESS);
+        break;
+    case MKWVK_UI_TOGGLE:
+        if (n.events & MKWVK_UI_WANT_CHANGE) post(f.key, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_VALUE_BOOL, n.value == 0);
+        break;
+    case MKWVK_UI_CHOICE:
+        if (n.noptions) change_number(f.key, ((int)n.value + 1) % n.noptions);
+        break;
+    case MKWVK_UI_TEXT_INPUT: begin_edit(f.key, node); break;
+    case MKWVK_UI_KEYBIND: listening = true, edit_key = f.key, edit_keys_until = prof_now() + 50000000LL; break;
+    case MKWVK_UI_LIST:
+        if (n.events & MKWVK_UI_WANT_PRESS) post(f.key, MKWVK_UI_EVENT_PRESS, MKWVK_UI_VALUE_NUMBER, f.item);
+        break;
+    case MKWVK_UI_TABS:
+        if (!(n.flags & MKWVK_UI_FLAG_HAS_SELECTED)) tab_sel[f.key] = f.item;
+        change_number(f.key, f.item);
+        break;
+    default: break;
+    }
+}
+
+void focus_to(const Focusable& f) {
+    set_focus(f.key, f.item, f.fkey);
+    const int node = node_of(f.key);   // (a List's item chosen: its selection, as the menu's lists)
+    if (node >= 0 && snap->nodes[node].type == MKWVK_UI_LIST && f.item >= 0) change_number(f.key, f.item);
+}
+
+void close_window(const std::string& wk) {
+    const MkwVkUiSurface* s = window_surface(wk);
+    if (!s) return;
+    if (editing) end_edit(false);
+    listening = false;
+    post((uint64_t)snap->mods[s->mod].serial << 32 | snap->nodes[s->root].id, MKWVK_UI_EVENT_CLOSE);
+    closing.insert(wk);
+    set_focus(0, -1, "");
+    focus_win = next_focus();
+}
+
+}  // namespace
+
+bool modui_captures_input() { return captures.load(std::memory_order_relaxed); }
+bool modui_owns_text() { return text_owned.load(std::memory_order_relaxed); }
+
+bool modui_shown() {
+    if (!snap) return false;
+    for (uint32_t i = 0; i < snap->nsurfaces; i++)
+        if (snap->surfaces[i].kind == MKWVK_UI_SURFACE_HUD ||
+            (snap->surfaces[i].kind == MKWVK_UI_SURFACE_WINDOW && !closing.count(window_key(snap->surfaces[i]))))
+            return true;
+    return false;
+}
+
+// doc: docs/dev/reference/architecture.md#mod-ui-in-the-renderer (rules 1 and 2: the snapshot until the next call; nothing without one)
+void modui_tick() {
+    if (!host || host->version < 38 || !host->ui_snapshot) return;   // (gate 5: with no mod UI, this call returns NULL)
+    const MkwVkUiSnapshot* s = host->ui_snapshot();
+    snap = s && s->version == MKWVK_UI_SNAPSHOT_VERSION ? s : nullptr;
+    if (!snap) {
+        if (captures.load(std::memory_order_relaxed) || editing) end_edit(false), captures.store(false), listening = false;
+        return;
+    }
+    if (snap->serial != snap_serial) snap_serial = snap->serial, adopt();
+    if (!focus_win.empty() && (!window_surface(focus_win) || closing.count(focus_win))) {
+        set_focus(0, -1, "");
+        focus_win = next_focus();
+    }
+    const bool menu_open = menu_is_open();
+    const bool want = !focus_win.empty() && !menu_open;
+    captures.store(want, std::memory_order_relaxed);
+    {   // (the mouse let go of while a mod window has the input; the menu does the same while it is open: host/display.c)
+        if (want != released && app_window() && !menu_open) PostMessageA(app_window(), WM_APP + 8, (WPARAM)want, 0);
+        if (want != released) released = want;
+    }
+    if (!want) {
+        if (editing) end_edit(false);
+        listening = false;
+        return;
+    }
+    // the keys: taken from the window's queue, so the menu never sees them (Esc closes the window, not opens the menu)
+    auto key = [](int vk) { return host->take_key_press && host->take_key_press(vk) != 0; };
+    const bool k_up = key(VK_UP), k_down = key(VK_DOWN), k_left = key(VK_LEFT), k_right = key(VK_RIGHT);
+    bool k_enter = key(VK_RETURN), k_esc = key(VK_ESCAPE);
+    const bool k_tab = key(VK_TAB);
+    if (edit_keys_until && (prof_now() < edit_keys_until || ((GetAsyncKeyState(VK_RETURN) | GetAsyncKeyState(VK_ESCAPE)) & 0x8000)))
+        k_enter = k_esc = false;
+    else edit_keys_until = 0;
+    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    // the controller: its D-pad, and the buttons A and B are bound to (as the menu), the shoulders between windows
+    static uint32_t pad_held = 0;
+    const uint32_t raw = host->pad_raw ? host->pad_raw() : 0, press = raw & ~pad_held;
+    pad_held = raw;
+    int confirm = menu_keys::kSouth, back = menu_keys::kEast;
+    if (host->binding) menu_keys::confirm_back(host->binding(HOS_BIND_PAD, HOS_SW_A, 0), host->binding(HOS_BIND_PAD, HOS_SW_B, 0), &confirm, &back);
+    const int paste_button = menu_keys::paste(confirm, back);
+    auto pad = [&](int p) { return (press >> p & 1) != 0; };
+    bool up = k_up || pad(HOS_PAD_UP), down = k_down || pad(HOS_PAD_DOWN), left = k_left || pad(HOS_PAD_LEFT),
+         right = k_right || pad(HOS_PAD_RIGHT);
+    {   // (held: repeated after 0.35 s, 12 a second, as the menu's)
+        static int64_t since[4], next[4];
+        const int pads[4] = {HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
+        bool* dirs[4] = {&up, &down, &left, &right};
+        const int64_t t = prof_now();
+        for (int i = 0; i < 4; i++) {
+            if (!(raw >> pads[i] & 1)) { since[i] = 0; continue; }
+            if (!since[i]) { since[i] = t, next[i] = t + 350000000LL; continue; }
+            if (t >= next[i]) *dirs[i] = true, next[i] = t + 83000000LL;
+        }
+    }
+    const bool ok = k_enter || pad(confirm), cancel = k_esc || pad(back);
+    if (editing) {   // (a text field has the keyboard: its keys come as text, the controller's confirm and back end it)
+        edit_tick(pad(confirm), pad(back), pad(paste_button));
+        return;
+    }
+    if (listening) {   // (a Keybind waits for a key: the first one pressed, Esc or back to give up)
+        if (cancel) {
+            listening = false;
+            return;
+        }
+        for (int vk = 0x08; vk <= 0xFE; vk++) {
+            if (vk == VK_ESCAPE || vk == 0x70 /* F1: the menu's */ || vk == 0x2D /* Insert: the menu's */) continue;
+            const char* name = key_name(vk);
+            // (the keys taken above for the window's own use count as pressed here)
+            const bool taken = (vk == VK_UP && k_up) || (vk == VK_DOWN && k_down) || (vk == VK_LEFT && k_left) ||
+                               (vk == VK_RIGHT && k_right) || (vk == VK_RETURN && k_enter) || (vk == VK_TAB && k_tab);
+            if (!name || !(taken || key(vk))) continue;
+            const std::string t = name;
+            if (wants(edit_key, MKWVK_UI_WANT_CHANGE)) post(edit_key, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_VALUE_TEXT, 0, 0, &t);
+            listening = false;
+            break;
+        }
+        return;
+    }
+    // the mouse: over a control focuses it, a click activates it (a Slider's track sets it), the wheel scrolls
+    MkwVkPointer ptr{};
+    int mx = -1, my = -1;
+    if (host->pointer && host->pointer(&ptr)) {
+        menu_hit::to_image(ptr.x, ptr.y, ptr.width, ptr.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &mx, &my);
+        static int last_x = -1, last_y = -1;
+        const bool moved = mx != last_x || my != last_y;
+        last_x = mx, last_y = my;
+        auto inside = [&](const Rect& r) { return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h; };
+        if ((ptr.pressed & HOS_MOUSE_LEFT) && inside(close_box)) {
+            close_window(focus_win);
+            return;
+        }
+        for (const Focusable& f : focusables)
+            if (inside(f.r)) {
+                if (moved || ptr.pressed) focus_to(f);
+                if (ptr.pressed & HOS_MOUSE_LEFT) {
+                    const int node = node_of(f.key);
+                    if (node >= 0 && f.type == MKWVK_UI_SLIDER && f.t1 > f.t0 && mx >= f.t0 - 8 && mx <= f.t1 + 8) {
+                        const MkwVkUiNode& n = snap->nodes[node];
+                        const double hi = n.max > n.min ? n.max : n.min + 1, step = n.step > 0 ? n.step : 0;
+                        double v = n.min + (hi - n.min) * std::clamp((mx - f.t0) / (f.t1 - f.t0), 0.0f, 1.0f);
+                        if (step > 0) v = n.min + std::round((v - n.min) / step) * step;
+                        change_number(f.key, std::clamp(v, n.min, hi));
+                    } else if (f.type == MKWVK_UI_CHOICE) {
+                        adjust(f, mx < f.r.x + f.r.w * 0.775f ? -1 : 1);   // (its value cell's halves, as the menu's)
+                    } else {
+                        activate(f);
+                    }
+                }
+                break;
+            }
+        if (ptr.pressed & HOS_MOUSE_RIGHT) {
+            close_window(focus_win);
+            return;
+        }
+        if (ptr.wheel)
+            for (auto it = scrollables.rbegin(); it != scrollables.rend(); ++it)   // (the innermost under the cursor)
+                if (inside(it->r)) {
+                    scroll_px[it->key] = std::max(0.0f, (scroll_px.count(it->key) ? scroll_px[it->key] : 0) - (float)ptr.wheel * 3 * modui::kRowH / 2);
+                    break;
+                }
+    }
+    if (cancel) {
+        close_window(focus_win);
+        return;
+    }
+    if (pad(HOS_PAD_LSHOULDER) || pad(HOS_PAD_RSHOULDER)) {   // (the next window that takes the focus)
+        std::vector<std::string> can;
+        for (const std::string& wk : window_order) {
+            const MkwVkUiSurface* sf = window_surface(wk);
+            if (sf && sf->focus && !closing.count(wk)) can.push_back(wk);
+        }
+        if (can.size() > 1) {
+            auto it = std::find(can.begin(), can.end(), focus_win);
+            const size_t at = it == can.end() ? 0 : (size_t)(it - can.begin());
+            const std::string next = can[(at + (pad(HOS_PAD_RSHOULDER) ? 1 : can.size() - 1)) % can.size()];
+            set_focus(0, -1, "");
+            focus_win = next;
+            window_order.erase(std::remove(window_order.begin(), window_order.end(), next), window_order.end());
+            window_order.push_back(next);
+        }
+        return;
+    }
+    const int cur = focused_index();
+    if (cur >= 0 && (left || right) && adjust(focusables[(size_t)cur], left ? -1 : 1)) left = right = false;
+    if (cur >= 0 && ok) activate(focusables[(size_t)cur]);
+    if (k_tab && !focusables.empty()) {   // (Tab and Shift+Tab: the controls in reading order)
+        const int n = (int)focusables.size();
+        focus_to(focusables[(size_t)(((cur < 0 ? (shift ? 0 : -1) : cur) + (shift ? n - 1 : 1)) % n)]);
+    }
+    if (up || down || left || right) {
+        std::vector<Rect> rects;
+        for (const Focusable& f : focusables) rects.push_back(f.r);
+        const int to = modui::nav(rects, cur, up ? 0 : down ? 1 : left ? 2 : 3);
+        if (to >= 0) focus_to(focusables[(size_t)to]);
+    }
+}
+
+void modui_draw(ui::Ctx& c, bool menu_open) {
+    if (!snap || !snap->nsurfaces) return;
+    const modui::Screen scr = modui::screen_for(c.w, c.h, opts.hud_layout == 1);
+    drawn_scale = scr.scale;
+    float scale = scr.scale;
+    const modui::TextMeasure tm{&scale, measure_text};
+    std::vector<float> scroll(snap->nnodes, 0.0f);
+    std::vector<int> tabs(snap->nnodes, 0);
+    for (uint32_t i = 0; i < snap->nnodes; i++) {
+        const uint64_t k = key_of((int)i);
+        if (const auto it = scroll_px.find(k); it != scroll_px.end()) scroll[i] = it->second;
+        if (const auto it = tab_sel.find(k); it != tab_sel.end()) tabs[i] = it->second;
+    }
+    modui::Layout lay(*snap, tm, modui::Inputs{scroll.data(), tabs.data()});
+    Draw d{c, scr, &lay, false, false};
+    d.k.s = scr.scale * 1.5f;   // (the menu's points: 720 to the height, 1080 virtual px)
+    // the HUD: each region's roots stacked in load order, never over each other
+    for (int region = 0; region < MKWVK_UI_REGION_COUNT; region++) {
+        std::vector<int> roots, anchors;
+        std::vector<Rect> sizes;
+        float margin = 0;
+        for (uint32_t i = 0; i < snap->nsurfaces; i++) {
+            const MkwVkUiSurface& s = snap->surfaces[i];
+            if (s.kind != MKWVK_UI_SURFACE_HUD || s.region != region) continue;
+            margin = std::max(margin, s.margin);
+            roots.push_back(s.root), anchors.push_back(s.anchor);
+        }
+        if (roots.empty()) continue;
+        const Rect cell = modui::hud_cell(region, scr.v, margin);
+        for (int r : roots) {
+            float w = 0, h = 0;
+            lay.measure(r, cell.w, -1, &w, &h);
+            sizes.push_back(Rect{0, 0, w, h});
+        }
+        const std::vector<Rect> at = modui::hud_stack(region, cell, sizes, anchors, modui::kHudGap);
+        for (size_t i = 0; i < roots.size(); i++) {
+            lay.place(roots[i], at[i], cell);
+            draw_node(d, roots[i], ui::kInk, true);
+        }
+    }
+    // the windows, back to front: a frame with the game's title bar (the mod's name, never the mod's own), its body scrolling
+    focusables.clear(), scrollables.clear();
+    close_box = Rect{};
+    int cascade = 0;
+    for (const std::string& wk : window_order) {
+        const MkwVkUiSurface* sf = window_surface(wk);
+        if (!sf || closing.count(wk)) continue;
+        const MkwVkUiNode& root = snap->nodes[sf->root];
+        const uint64_t rkey = key_of(sf->root);
+        const float most_w = scr.v.w - 80, most_h = scr.v.h - 80;
+        const float w = std::min(most_w, (root.flags & MKWVK_UI_FLAG_HAS_WIDTH) ? root.width : modui::kWindowW);
+        float cw = 0, ch = 0;
+        lay.measure(sf->root, w, -1, &cw, &ch);
+        const float body_h = std::min(most_h - modui::kTitleBar, (root.flags & MKWVK_UI_FLAG_HAS_HEIGHT) ? root.height : ch);
+        const float x = scr.v.x + (scr.v.w - w) * 0.5f + 40.0f * (float)cascade, y = scr.v.y + (scr.v.h - body_h - modui::kTitleBar) * 0.5f + 40.0f * (float)cascade;
+        cascade = (cascade + 1) % 6;
+        const Rect frame{x, y, w, modui::kTitleBar + body_h}, body{x, y + modui::kTitleBar, w, body_h};
+        float& sc = scroll_px[rkey];
+        sc = std::clamp(sc, 0.0f, std::max(0.0f, ch - body_h));
+        const bool focused = wk == focus_win && !menu_open;
+        Draw wd = d;
+        wd.focused_window = focused, wd.collect = focused;
+        // the frame and the title bar
+        const Rect fp = px_rect(d, frame);
+        const ImVec2 fa(fp.x, fp.y), fb(fp.x + fp.w, fp.y + fp.h);
+        ui::box(wd.k, fa, fb);
+        const float tb = modui::kTitleBar * scr.scale, s = wd.k.s;
+        c.d->AddRectFilledMultiColor(fa, ImVec2(fb.x, fa.y + tb), ui::kBannerTop, ui::kBannerTop, ui::kBanner, ui::kBanner);
+        c.d->AddRectFilled(ImVec2(fa.x, fa.y + tb - 3 * s), ImVec2(fb.x, fa.y + tb), ui::kBannerEdge);
+        const char* mod_id = snap->mods[sf->mod].id ? snap->mods[sf->mod].id : "";
+        const float cb = tb * 0.62f;   // (the close box)
+        const ImVec2 ca(fb.x - tb * 0.5f - cb * 0.5f, fa.y + (tb - cb) * 0.5f - 1.5f * s), cbx(ca.x + cb, ca.y + cb);
+        c.d->PushClipRect(fa, ImVec2(ca.x - 8 * s, fa.y + tb), true);
+        const float mid = fa.y + tb * 0.5f - 1.5f * s;
+        const float title_w = sf->title && *sf->title
+                                  ? wd.k.f.heading->CalcTextSizeA(21 * s, FLT_MAX, 0, sf->title).x : 0;
+        if (title_w > 0) c.d->AddText(wd.k.f.heading, 21 * s, ImVec2(fa.x + 18 * s, ui::mid_top(wd.k.f.heading, 21 * s, mid)), ui::kBannerInk, sf->title);
+        c.d->AddText(wd.k.f.body, 15 * s, ImVec2(fa.x + 18 * s + title_w + (title_w > 0 ? 14 * s : 0), ui::mid_top(wd.k.f.body, 15 * s, mid)),
+                     ui::alpha(ui::kBannerInk, 0.75f), mod_id);
+        c.d->PopClipRect();
+        c.d->AddRect(ca, cbx, ui::kBannerInk, 2 * s, 0, std::max(1.0f, 1.5f * s));
+        const float xo = cb * 0.28f;
+        c.d->AddLine(ImVec2(ca.x + xo, ca.y + xo), ImVec2(cbx.x - xo, cbx.y - xo), ui::kBannerInk, std::max(1.0f, 2 * s));
+        c.d->AddLine(ImVec2(cbx.x - xo, ca.y + xo), ImVec2(ca.x + xo, cbx.y - xo), ui::kBannerInk, std::max(1.0f, 2 * s));
+        if (focused) close_box = Rect{ca.x, ca.y, cb, cb};
+        if (!focused) c.d->AddRectFilled(fa, fb, ui::rgba(0, 0, 0, 70));   // (a window without the input sits back)
+        // the body
+        lay.place(sf->root, Rect{body.x, body.y - sc, w, std::max(ch, body_h)}, body);
+        draw_node(wd, sf->root, ui::kInk, false);
+        const Rect bp = px_rect(d, body);
+        if (focused) scrollables.insert(scrollables.begin(), Scrollable{rkey, bp});
+        if (ch > body_h + 0.5f) {
+            const float y0 = bp.y + bp.h * sc / ch, y1 = bp.y + bp.h * std::min(1.0f, (sc + body_h) / ch);
+            c.d->AddRectFilled(ImVec2(fb.x - 6 * s, bp.y), ImVec2(fb.x - 2 * s, bp.y + bp.h), ui::rgba(0, 0, 0, 140), 2 * s);
+            c.d->AddRectFilled(ImVec2(fb.x - 6 * s, y0), ImVec2(fb.x - 2 * s, y1), ui::kAccent, 2 * s);
+        }
+        if (!focused) continue;
+        // the focus: kept (or found again by its focusKey), else autoFocus, else the first control in reading order
+        if (!focusables.empty() && focused_index() < 0) {
+            int pick = -1;
+            for (size_t i = 0; i < focusables.size() && pick < 0 && !focus_fkey.empty(); i++)
+                if (focusables[i].fkey == focus_fkey) pick = (int)i;
+            for (size_t i = 0; i < focusables.size() && pick < 0; i++)
+                if (focusables[i].auto_focus) pick = (int)i;
+            if (pick < 0) {
+                pick = 0;
+                for (size_t i = 1; i < focusables.size(); i++) {
+                    const Rect& p = focusables[(size_t)pick].r;
+                    const Rect& q = focusables[i].r;
+                    if (q.y < p.y - 1 || (std::fabs(q.y - p.y) <= 1 && q.x < p.x)) pick = (int)i;
+                }
+            }
+            set_focus(focusables[(size_t)pick].key, focusables[(size_t)pick].item, focusables[(size_t)pick].fkey);
+        }
+        // the focused control kept in view: its scrolling parent (or the window's body) moved for the next drawing
+        const int fi = focused_index();
+        if (fi >= 0) {
+            const int node = node_of(focus_node);
+            const Rect fr = focusables[(size_t)fi].r;   // (pixels)
+            int sp = node >= 0 ? snap->nodes[node].parent : -1;
+            if (node >= 0 && snap->nodes[node].type == MKWVK_UI_LIST) sp = node;
+            while (sp >= 0 && snap->nodes[sp].type != MKWVK_UI_SCROLL && snap->nodes[sp].type != MKWVK_UI_LIST) sp = snap->nodes[sp].parent;
+            const Rect view = sp >= 0 ? px_rect(d, lay.out[(size_t)sp].box) : bp;
+            const uint64_t sk = sp >= 0 ? key_of(sp) : rkey;
+            float delta = 0;
+            if (fr.y < view.y) delta = fr.y - view.y;
+            else if (fr.y + fr.h > view.y + view.h) delta = std::min(fr.y - view.y, fr.y + fr.h - view.y - view.h);
+            if (delta != 0) scroll_px[sk] = std::max(0.0f, (scroll_px.count(sk) ? scroll_px[sk] : 0) + delta / scr.scale);
+            // its help, in the menu's help box under the window (over it when there is no room)
+            if (node >= 0 && snap->nodes[node].help && *snap->nodes[node].help) {
+                const char* help = snap->nodes[node].help;
+                const float hw = fp.w, pad = 24 * s, p = 18 * s;
+                int lines = 0;
+                each_line(Lines{wd.k.f.body, p, hw - 2 * pad}, help, help + strlen(help), [&](const char*, const char*) { lines++; });
+                const float hh = 2 * pad + (lines * 1.3f - 0.3f) * p;
+                float hy = fb.y + 12 * s;
+                if (hy + hh > c.h - c.safe - 60 * s) hy = std::max(0.0f, fa.y - 12 * s - hh);
+                ui::box(wd.k, ImVec2(fa.x, hy), ImVec2(fb.x, hy + hh));
+                float ly = hy + pad;
+                each_line(Lines{wd.k.f.body, p, hw - 2 * pad}, help, help + strlen(help), [&](const char* b2, const char* e2) {
+                    c.d->AddText(wd.k.f.body, p, ImVec2(fa.x + pad, ly), ui::kInk, b2, e2);
+                    ly += p * 1.3f;
+                });
+            }
+        }
+    }
+    // onLayout: a node's laid-out size, when it changed (virtual px)
+    std::unordered_map<uint64_t, std::pair<float, float>> sent;
+    for (uint32_t i = 0; i < snap->nnodes; i++) {
+        if (!(snap->nodes[i].events & MKWVK_UI_WANT_LAYOUT) || lay.out[i].hidden) continue;
+        const uint64_t k = key_of((int)i);
+        const std::pair<float, float> size{std::round(lay.out[i].box.w), std::round(lay.out[i].box.h)};
+        const auto it = layout_sent.find(k);
+        if (it == layout_sent.end() || it->second != size) post(k, MKWVK_UI_EVENT_LAYOUT, MKWVK_UI_VALUE_SIZE, size.first, size.second);
+        sent[k] = size;
+    }
+    layout_sent.swap(sent);
+    // the prompts of a window with the input, as the menu's strip
+    if (!focus_win.empty() && !menu_open) {
+        const int fi = focused_index();
+        const int t = fi >= 0 ? focusables[(size_t)fi].type : 0;
+        ui::Prompt list[4];
+        int n = 0;
+        if (editing) {
+            list[n++] = {ui::kConfirm, "Done"}, list[n++] = {ui::kBack, "Cancel"};
+        } else {
+            list[n++] = {ui::kUpDown, "Choose"};
+            if (t == MKWVK_UI_CHOICE || t == MKWVK_UI_SLIDER || t == MKWVK_UI_TOGGLE) list[n++] = {ui::kLeftRight, "Change"};
+            if (t && t != MKWVK_UI_SLIDER) list[n++] = {ui::kConfirm, t == MKWVK_UI_TEXT_INPUT ? "Type" : "Select"};
+            list[n++] = {ui::kBack, "Close"};
+        }
+        ui::prompt_bar(c, list, n);
+    }
+}
+
+bool modui_has_settings(const char* mod_id) {
+    for (uint32_t i = 0; snap && mod_id && i < snap->nsurfaces; i++)
+        if (snap->surfaces[i].kind == MKWVK_UI_SURFACE_SETTINGS && snap->mods[snap->surfaces[i].mod].id &&
+            !strcmp(snap->mods[snap->surfaces[i].mod].id, mod_id))
+            return true;
+    return false;
+}
+
+void modui_draw_settings(ui::Ctx& c, const char* mod_id, float x0, float y0, float x1, float y1, float scroll, float* content_h) {
+    if (content_h) *content_h = 0;
+    if (!snap || !mod_id) return;
+    const MkwVkUiSurface* sf = nullptr;
+    for (uint32_t i = 0; i < snap->nsurfaces && !sf; i++)
+        if (snap->surfaces[i].kind == MKWVK_UI_SURFACE_SETTINGS && snap->mods[snap->surfaces[i].mod].id &&
+            !strcmp(snap->mods[snap->surfaces[i].mod].id, mod_id))
+            sf = &snap->surfaces[i];
+    if (!sf) return;
+    // (the page in the virtual space at the menu's own scale: its area's pixels are virtual px times it)
+    modui::Screen scr;
+    scr.scale = c.s / 1.5f, scr.ox = x0, scr.oy = y0;
+    const float w = (x1 - x0) / scr.scale, h = (y1 - y0) / scr.scale;
+    scr.v = Rect{0, 0, w, h};
+    float scale = scr.scale;
+    const modui::TextMeasure tm{&scale, measure_text};
+    modui::Layout lay(*snap, tm, modui::Inputs{});
+    float cw = 0, ch = 0;
+    lay.measure(sf->root, w, -1, &cw, &ch);
+    if (content_h) *content_h = ch;
+    const float sc = std::clamp(scroll, 0.0f, std::max(0.0f, ch - h));
+    lay.place(sf->root, Rect{0, -sc, w, std::max(ch, h)}, Rect{0, 0, w, h});
+    Draw d{c, scr, &lay, false, false};
+    d.k.s = c.s;
+    draw_node(d, sf->root, ui::kInk, false);
+}
+
+}  // namespace mkwvk

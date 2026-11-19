@@ -3,6 +3,7 @@
    only at the acquire phase, one callback at a time (spec 7.4); JS_UpdateStackTop anchors its stack check at each entry,
    so the thread it was made on does not matter. */
 #include "modrt_internal.h"
+#include "ui.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -364,6 +365,7 @@ int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap) {
 
 void modrt_destroy(ModRt *m) {
     if (!m) return;
+    modui_mod_gone(m);   /* (its UI first: the function it registered for its events is the context's) */
     if (m->cx) {
         for (int i = 0; i < m->nsubs; i++) JS_FreeValue(m->cx, m->subs[i].fn);
         drop_rejections(m);

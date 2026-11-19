@@ -1,0 +1,291 @@
+"""Script mods' UI, the renderer's layout (gpu/vk/modui_layout.cpp) on synthetic trees, without ImGui or a GPU.
+
+The layout is built as it is with a stand-in for the fonts (every byte 0.5 em wide, wrapped at a whole number of bytes, lines
+1.3 em apart) and checked on trees made here: a Column's padding, gap and stretch; a Row's grow (a Spacer), its justify
+(between, center) and its shrink when too wide (inputs given half each); align center; wrap into lines; a Text wrapped to
+its room; a Scroll's content height, its offset held to its ends, and its clip; a Grid's cells; Tabs laying out only the tab
+shown; fixed width and height; the HUD's 3x3 cells and its roots stacked in a region without overlap (from the top and from
+the bottom, at their anchors); the virtual screen at 16:9, ultrawide (the HUD to the screen's edges, or the middle 16:9),
+21:9 at 1440 lines and 4:3; and the navigation between controls by direction.
+
+python -I -B tests/test_modui_layout.py [--cxx g++]
+"""
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cxx", "{cxx}"]
+ROOT = Path(__file__).resolve().parents[1]
+
+FIXTURE = r'''#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "modui_layout.h"
+using namespace mkwvk::modui;
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
+static bool near(float a, float b) { return std::fabs(a - b) < 0.01f; }
+static bool box(const Laid& l, float x, float y, float w, float h) {
+    if (!(near(l.box.x, x) && near(l.box.y, y) && near(l.box.w, w) && near(l.box.h, h)))
+        fprintf(stderr, "  box %.2f %.2f %.2f %.2f, want %.2f %.2f %.2f %.2f\n", l.box.x, l.box.y, l.box.w, l.box.h, x, y, w, h);
+    return near(l.box.x, x) && near(l.box.y, y) && near(l.box.w, w) && near(l.box.h, h);
+}
+
+/* (the fonts' stand-in: 0.5 em a byte, wrapped at whole bytes) */
+static void measure(void*, const char* t, size_t n, float px, bool, float wrap, float* w, float* h) {
+    const float cw = 0.5f * px;
+    size_t per = wrap > 0 ? (size_t)std::floor(wrap / cw + 1e-4f) : n;
+    if (per == 0) per = 1;
+    const size_t lines = n ? (n + per - 1) / per : 1;
+    *w = (float)(n < per ? n : per) * cw;
+    *h = ((float)lines * kLine - 0.3f) * px;
+}
+
+struct Tree {
+    std::vector<MkwVkUiNode> n;
+    std::vector<int> last;
+    MkwVkUiMod mod{1, "m"};
+    MkwVkUiSnapshot s{};
+    int add(int type, int parent) {
+        MkwVkUiNode x{};
+        x.id = (uint32_t)n.size() + 1, x.type = (uint16_t)type, x.parent = parent, x.first = x.next = -1;
+        n.push_back(x), last.push_back(-1);
+        const int i = (int)n.size() - 1;
+        if (parent >= 0) {
+            if (last[(size_t)parent] < 0) n[(size_t)parent].first = i;
+            else n[(size_t)last[(size_t)parent]].next = i;
+            last[(size_t)parent] = i;
+        }
+        return i;
+    }
+    int text(const char* t, int parent, float size = 20) {
+        const int i = add(MKWVK_UI_TEXT, parent);
+        n[(size_t)i].text = t, n[(size_t)i].text_len = (uint32_t)strlen(t), n[(size_t)i].size = size;
+        return i;
+    }
+    void gap(int i, float g) { n[(size_t)i].gap = g, n[(size_t)i].flags |= MKWVK_UI_FLAG_HAS_GAP; }
+    void width(int i, float w) { n[(size_t)i].width = w, n[(size_t)i].flags |= MKWVK_UI_FLAG_HAS_WIDTH; }
+    void height(int i, float h) { n[(size_t)i].height = h, n[(size_t)i].flags |= MKWVK_UI_FLAG_HAS_HEIGHT; }
+    const MkwVkUiSnapshot& snap() {
+        s.version = MKWVK_UI_SNAPSHOT_VERSION, s.nnodes = (uint32_t)n.size(), s.nmods = 1, s.nodes = n.data(), s.mods = &mod;
+        return s;
+    }
+};
+static const TextMeasure tm{nullptr, measure};
+static const Rect all{-1e6f, -1e6f, 2e6f, 2e6f};
+
+int main() {
+    {   /* a Column: padding 10, gap 5, its children stretched across */
+        Tree t;
+        const int col = t.add(MKWVK_UI_COLUMN, -1);
+        t.gap(col, 5);
+        for (float& p : t.n[(size_t)col].padding) p = 10;
+        t.n[(size_t)col].flags |= MKWVK_UI_FLAG_HAS_PADDING;
+        const int a = t.text("abcd", col), b = t.text("ab", col);
+        Layout l(t.snap(), tm, Inputs{});
+        float w = 0, h = 0;
+        l.measure(col, -1, -1, &w, &h);
+        CHECK(near(w, 60) && near(h, 65));
+        l.place(col, Rect{0, 0, w, h}, all);
+        CHECK(box(l.out[(size_t)a], 10, 10, 40, 20) && box(l.out[(size_t)b], 10, 35, 40, 20));
+        CHECK(!l.out[(size_t)a].hidden);
+    }
+    {   /* a Row: a Spacer takes the free room; the texts centred across */
+        Tree t;
+        const int row = t.add(MKWVK_UI_ROW, -1);
+        t.gap(row, 0);
+        const int a = t.text("ab", row), sp = t.add(MKWVK_UI_SPACER, row), b = t.text("abc", row);
+        Layout l(t.snap(), tm, Inputs{});
+        l.place(row, Rect{0, 0, 300, 40}, all);
+        CHECK(box(l.out[(size_t)a], 0, 10, 20, 20) && box(l.out[(size_t)sp], 20, 0, 250, 40) && box(l.out[(size_t)b], 270, 10, 30, 20));
+    }
+    {   /* justify: between, then center */
+        Tree t;
+        const int row = t.add(MKWVK_UI_ROW, -1);
+        t.gap(row, 0);
+        const int a = t.text("ab", row), b = t.text("ab", row), c = t.text("ab", row);
+        t.n[(size_t)row].justify = MKWVK_UI_JUSTIFY_BETWEEN;
+        Layout l(t.snap(), tm, Inputs{});
+        l.place(row, Rect{0, 0, 100, 20}, all);
+        CHECK(near(l.out[(size_t)a].box.x, 0) && near(l.out[(size_t)b].box.x, 40) && near(l.out[(size_t)c].box.x, 80));
+        t.n[(size_t)row].justify = MKWVK_UI_JUSTIFY_CENTER;
+        Layout l2(t.snap(), tm, Inputs{});
+        l2.place(row, Rect{0, 0, 100, 20}, all);
+        CHECK(near(l2.out[(size_t)a].box.x, 20) && near(l2.out[(size_t)b].box.x, 40) && near(l2.out[(size_t)c].box.x, 60));
+    }
+    {   /* a Row too wide: its inputs give up their room, half each */
+        Tree t;
+        const int row = t.add(MKWVK_UI_ROW, -1);
+        t.gap(row, 0);
+        const int a = t.add(MKWVK_UI_TOGGLE, row), b = t.add(MKWVK_UI_CHOICE, row);
+        Layout l(t.snap(), tm, Inputs{});
+        l.place(row, Rect{0, 0, 100, 60}, all);
+        CHECK(box(l.out[(size_t)a], 0, 0, 50, 60) && box(l.out[(size_t)b], 50, 0, 50, 60));
+    }
+    {   /* align center in a Column */
+        Tree t;
+        const int col = t.add(MKWVK_UI_COLUMN, -1);
+        t.n[(size_t)col].align = MKWVK_UI_ALIGN_CENTER;
+        const int a = t.text("ab", col);
+        Layout l(t.snap(), tm, Inputs{});
+        l.place(col, Rect{0, 0, 100, 100}, all);
+        CHECK(box(l.out[(size_t)a], 40, 0, 20, 20));
+    }
+    {   /* wrap: four 40-wide children in 100, two lines */
+        Tree t;
+        const int row = t.add(MKWVK_UI_ROW, -1);
+        t.gap(row, 10);
+        t.n[(size_t)row].flags |= MKWVK_UI_FLAG_WRAP | MKWVK_UI_FLAG_HAS_WRAP;
+        int k[4];
+        for (int& i : k) i = t.add(MKWVK_UI_CANVAS, row), t.width(i, 40), t.height(i, 10);
+        Layout l(t.snap(), tm, Inputs{});
+        float w = 0, h = 0;
+        l.measure(row, 100, -1, &w, &h);
+        CHECK(near(w, 90) && near(h, 30));
+        l.place(row, Rect{0, 0, 100, 30}, all);
+        CHECK(box(l.out[(size_t)k[0]], 0, 0, 40, 10) && box(l.out[(size_t)k[1]], 50, 0, 40, 10));
+        CHECK(box(l.out[(size_t)k[2]], 0, 20, 40, 10) && box(l.out[(size_t)k[3]], 50, 20, 40, 10));
+    }
+    {   /* a Text wrapped to its room: 10 bytes at 4 a line, three lines */
+        Tree t;
+        const int a = t.text("abcdefghij", -1);
+        Layout l(t.snap(), tm, Inputs{});
+        float w = 0, h = 0;
+        l.measure(a, 45, -1, &w, &h);
+        CHECK(near(w, 40) && near(h, (3 * kLine - 0.3f) * 20));
+        t.n[(size_t)a].flags |= MKWVK_UI_FLAG_HAS_WRAP;   /* (wrap: false) */
+        Layout l2(t.snap(), tm, Inputs{});
+        l2.measure(a, 45, -1, &w, &h);
+        CHECK(near(w, 45) && near(h, 20));   /* (one line, held to its room) */
+    }
+    {   /* a Scroll: 80 of content in 50, scrolled by 20, then by too much (held to 30); its children clipped to it */
+        Tree t;
+        const int sc = t.add(MKWVK_UI_SCROLL, -1);
+        t.gap(sc, 0), t.height(sc, 50);
+        int k[4];
+        for (int& i : k) i = t.text("ab", sc);
+        float off = 20;
+        std::vector<float> scroll(t.n.size(), 0.0f);
+        scroll[(size_t)sc] = off;
+        Layout l(t.snap(), tm, Inputs{scroll.data(), nullptr});
+        float w = 0, h = 0;
+        l.measure(sc, 100, 500, &w, &h);
+        CHECK(near(h, 50));
+        l.place(sc, Rect{0, 0, 100, 50}, all);
+        CHECK(near(l.out[(size_t)sc].content_h, 80) && near(l.out[(size_t)k[0]].box.y, -20) && near(l.out[(size_t)k[1]].box.y, 0));
+        CHECK(near(l.out[(size_t)k[0]].clip.y, 0) && near(l.out[(size_t)k[0]].clip.h, 50));
+        scroll[(size_t)sc] = 100;
+        Layout l2(t.snap(), tm, Inputs{scroll.data(), nullptr});
+        l2.place(sc, Rect{0, 0, 100, 50}, all);
+        CHECK(near(l2.out[(size_t)k[0]].box.y, -30) && near(l2.out[(size_t)k[3]].box.y, 30));
+    }
+    {   /* a Column too tall: its Scroll gives up room, the rest keeps its own */
+        Tree t;
+        const int col = t.add(MKWVK_UI_COLUMN, -1);
+        t.gap(col, 0);
+        const int head = t.text("ab", col), sc = t.add(MKWVK_UI_SCROLL, col);
+        t.gap(sc, 0);
+        for (int i = 0; i < 10; i++) t.text("ab", sc);
+        Layout l(t.snap(), tm, Inputs{});
+        l.place(col, Rect{0, 0, 100, 120}, all);
+        CHECK(box(l.out[(size_t)head], 0, 0, 100, 20) && box(l.out[(size_t)sc], 0, 20, 100, 100));
+        CHECK(near(l.out[(size_t)sc].content_h, 200));
+    }
+    {   /* a Grid: 2 columns of 100 in 210, the third child on the second row */
+        Tree t;
+        const int g = t.add(MKWVK_UI_GRID, -1);
+        t.gap(g, 10), t.n[(size_t)g].columns = 2;
+        const int a = t.text("ab", g), b = t.text("ab", g), c = t.text("ab", g);
+        Layout l(t.snap(), tm, Inputs{});
+        l.place(g, Rect{0, 0, 210, 50}, all);
+        CHECK(box(l.out[(size_t)a], 0, 0, 100, 20) && box(l.out[(size_t)b], 110, 0, 100, 20) && box(l.out[(size_t)c], 0, 30, 100, 20));
+    }
+    {   /* Tabs: only the tab shown is laid out, under the strip */
+        Tree t;
+        const int tabs = t.add(MKWVK_UI_TABS, -1);
+        const int t0 = t.add(MKWVK_UI_TAB, tabs), t1 = t.add(MKWVK_UI_TAB, tabs);
+        const int x0 = t.text("ab", t0), x1 = t.text("ab", t1);
+        t.n[(size_t)tabs].selected = 1, t.n[(size_t)tabs].flags |= MKWVK_UI_FLAG_HAS_SELECTED;
+        Layout l(t.snap(), tm, Inputs{});
+        l.place(tabs, Rect{0, 0, 400, 300}, all);
+        CHECK(l.out[(size_t)t0].hidden && l.out[(size_t)x0].hidden && !l.out[(size_t)t1].hidden && !l.out[(size_t)x1].hidden);
+        CHECK(near(l.out[(size_t)t1].box.y, kTabStrip + kGap) && l.out[(size_t)tabs].tab == 1);
+    }
+    {   /* fixed sizes win over content; a Button is at least its minimum */
+        Tree t;
+        const int col = t.add(MKWVK_UI_COLUMN, -1);
+        t.width(col, 333), t.height(col, 44);
+        Layout l(t.snap(), tm, Inputs{});
+        float w = 0, h = 0;
+        l.measure(col, 1000, 1000, &w, &h);
+        CHECK(near(w, 333) && near(h, 44));
+        Tree u;
+        const int btn = u.add(MKWVK_UI_BUTTON, -1);
+        u.text("ok", btn);
+        Layout l2(u.snap(), tm, Inputs{});
+        l2.measure(btn, -1, -1, &w, &h);
+        CHECK(near(w, kButtonMinW) && near(h, kButtonMinH));
+    }
+    {   /* the HUD: the 3x3 cells; roots stacked in a region, never over each other */
+        const Rect v{0, 0, 1920, 1080};
+        const Rect tr = hud_cell(MKWVK_UI_REGION_TOP_RIGHT, v, 30);
+        CHECK(near(tr.x, 1270) && near(tr.y, 30) && near(tr.w, 620) && near(tr.h, 340));
+        const std::vector<Rect> sizes{{0, 0, 200, 50}, {0, 0, 300, 40}};
+        std::vector<Rect> at = hud_stack(MKWVK_UI_REGION_TOP_RIGHT, tr, sizes, {0, 0}, 12);
+        CHECK(near(at[0].x, 1690) && near(at[0].y, 30) && near(at[1].x, 1590) && near(at[1].y, 92));
+        CHECK(at[0].y + at[0].h <= at[1].y);
+        const Rect bl = hud_cell(MKWVK_UI_REGION_BOTTOM_LEFT, v, 30);
+        at = hud_stack(MKWVK_UI_REGION_BOTTOM_LEFT, bl, sizes, {MKWVK_UI_ALIGN_DEFAULT, MKWVK_UI_ALIGN_END}, 12);
+        CHECK(near(at[0].x, 30) && near(at[0].y, 948) && near(at[1].y, 1010) && near(at[1].y + at[1].h, bl.y + bl.h));
+        CHECK(near(at[1].x, 30 + 620 - 300));
+        const Rect mid = hud_cell(MKWVK_UI_REGION_CENTER, v, 0);
+        at = hud_stack(MKWVK_UI_REGION_CENTER, mid, {{0, 0, 100, 100}}, {0}, 12);
+        CHECK(near(at[0].x, 640 + 270) && near(at[0].y, 360 + 130));
+    }
+    {   /* the virtual screen: 16:9, ultrawide (its HUD to the edges, or the middle 16:9), 21:9 at 1440, 4:3 */
+        Screen s = screen_for(3840, 2160, false);
+        CHECK(near(s.scale, 2) && near(s.v.w, 1920) && near(s.v.h, 1080) && near(s.ox, 0));
+        s = screen_for(2560, 1080, false);
+        CHECK(near(s.scale, 1) && near(s.v.w, 2560) && near(s.v.h, 1080));
+        s = screen_for(2560, 1080, true);
+        CHECK(near(s.scale, 1) && near(s.v.w, 1920) && near(s.ox, 320) && near(s.oy, 0));
+        s = screen_for(3440, 1440, false);
+        CHECK(near(s.scale, 1440.0f / 1080) && near(s.v.w, 3440 * 1080.0f / 1440) && near(s.v.h, 1080));
+        s = screen_for(1600, 1200, false);
+        CHECK(near(s.scale, 1600.0f / 1920) && near(s.v.w, 1920) && near(s.v.h, 1440));
+    }
+    {   /* navigation: down, right, none up; from the far corner left and up */
+        const std::vector<Rect> r{{0, 0, 10, 10}, {20, 0, 10, 10}, {0, 20, 10, 10}, {20, 20, 10, 10}};
+        CHECK(nav(r, 0, 1) == 2 && nav(r, 0, 3) == 1 && nav(r, 0, 0) == -1 && nav(r, 0, 2) == -1);
+        CHECK(nav(r, 3, 2) == 2 && nav(r, 3, 0) == 1);
+        CHECK(nav(r, -1, 1) == 0 && nav({}, 0, 1) == -1);
+    }
+    printf("PASS: the mods' UI layout: columns, rows, grow, justify, shrink, align, wrap, text, scroll, grid, tabs, sizes, "
+           "the HUD's regions, the virtual screen, navigation\n");
+    return 0;
+}
+'''
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cxx", default="g++")
+    a = p.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "modui_layout_test.cpp")
+        exe = os.path.join(tmp, "modui_layout_test" + (".exe" if os.name == "nt" else ""))
+        Path(src).write_text(FIXTURE, encoding="utf-8")
+        subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-I", str(ROOT / "gpu/vk"), src,
+                        str(ROOT / "gpu/vk/modui_layout.cpp"), "-o", exe], check=True)
+        out = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        sys.stdout.write(out.stdout)
+        if out.returncode:
+            raise SystemExit("FAIL: modui_layout_test exited %d: %s" % (out.returncode, out.stderr[-2000:]))
+
+
+if __name__ == "__main__":
+    main()

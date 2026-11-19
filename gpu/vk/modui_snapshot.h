@@ -1,0 +1,125 @@
+/* (longshot) Script mods' UI as the renderer sees it (Modding API spec 11; docs/modding/ui.md): one immutable snapshot of every
+   mod's mounted trees, composed, built by the host at the acquire phase (host/modapi/ui.c) and handed over through
+   MkwVkHost.ui_snapshot (gpu/vk/vk_api.h, version 38); and the events the renderer gives back (MkwVkHost.ui_post).
+
+   A snapshot is one block: its nodes, surfaces, mods and every string they point at live in it, and nothing in it changes once
+   it is published. The renderer reads the one ui_snapshot returned until its next call to ui_snapshot, on the thread that
+   presents, and never keeps a pointer into it past that call (the host frees it once a newer one has been taken).
+
+   Sizes are in the 1920x1080 virtual space (docs/modding/ui.md "Sizes"); the renderer scales them to the picture. Plain C:
+   the host's C and the renderer's C++ both include it. */
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MKWVK_UI_SNAPSHOT_VERSION 1
+
+/* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
+enum {
+    MKWVK_UI_NONE = 0,
+    MKWVK_UI_ROW, MKWVK_UI_COLUMN, MKWVK_UI_STACK, MKWVK_UI_GRID, MKWVK_UI_SCROLL, MKWVK_UI_SPACER, MKWVK_UI_DIVIDER,
+    MKWVK_UI_TABS, MKWVK_UI_TAB, MKWVK_UI_SECTION,
+    MKWVK_UI_TEXT, MKWVK_UI_IMAGE, MKWVK_UI_ICON, MKWVK_UI_BADGE, MKWVK_UI_PROGRESS, MKWVK_UI_BUTTON_PROMPT, MKWVK_UI_CANVAS,
+    MKWVK_UI_BUTTON, MKWVK_UI_TOGGLE, MKWVK_UI_CHOICE, MKWVK_UI_SLIDER, MKWVK_UI_TEXT_INPUT, MKWVK_UI_KEYBIND, MKWVK_UI_LIST,
+    MKWVK_UI_HUD, MKWVK_UI_WINDOW, MKWVK_UI_SETTINGS_PAGE, MKWVK_UI_WORLD,
+    MKWVK_UI_TYPE_COUNT
+};
+
+/* align (a container's children across its axis), justify (along it) */
+enum { MKWVK_UI_ALIGN_DEFAULT, MKWVK_UI_ALIGN_START, MKWVK_UI_ALIGN_CENTER, MKWVK_UI_ALIGN_END, MKWVK_UI_ALIGN_STRETCH };
+enum { MKWVK_UI_JUSTIFY_START, MKWVK_UI_JUSTIFY_CENTER, MKWVK_UI_JUSTIFY_END, MKWVK_UI_JUSTIFY_BETWEEN, MKWVK_UI_JUSTIFY_AROUND };
+/* color: a token, or MKWVK_UI_COLOR_RGB with MkwVkUiNode.rgb */
+enum { MKWVK_UI_COLOR_DEFAULT, MKWVK_UI_COLOR_ACCENT, MKWVK_UI_COLOR_MUTED, MKWVK_UI_COLOR_DANGER, MKWVK_UI_COLOR_INK,
+       MKWVK_UI_COLOR_RGB };
+/* ButtonPrompt's action */
+enum { MKWVK_UI_PROMPT_CONFIRM, MKWVK_UI_PROMPT_BACK, MKWVK_UI_PROMPT_UPDOWN, MKWVK_UI_PROMPT_LEFTRIGHT, MKWVK_UI_PROMPT_TABS,
+       MKWVK_UI_PROMPT_KEY };
+/* A HUD root's region of the screen: its roots stack there in load order, never over each other */
+enum { MKWVK_UI_REGION_TOP_LEFT, MKWVK_UI_REGION_TOP, MKWVK_UI_REGION_TOP_RIGHT, MKWVK_UI_REGION_LEFT, MKWVK_UI_REGION_CENTER,
+       MKWVK_UI_REGION_RIGHT, MKWVK_UI_REGION_BOTTOM_LEFT, MKWVK_UI_REGION_BOTTOM, MKWVK_UI_REGION_BOTTOM_RIGHT,
+       MKWVK_UI_REGION_COUNT };
+enum { MKWVK_UI_SURFACE_HUD = 1, MKWVK_UI_SURFACE_WINDOW, MKWVK_UI_SURFACE_SETTINGS };
+
+/* The events a node wants (its on* props): MkwVkUiNode.events */
+enum { MKWVK_UI_WANT_PRESS = 1, MKWVK_UI_WANT_CHANGE = 2, MKWVK_UI_WANT_SUBMIT = 4, MKWVK_UI_WANT_FOCUS = 8,
+       MKWVK_UI_WANT_BLUR = 16, MKWVK_UI_WANT_CLOSE = 32, MKWVK_UI_WANT_LAYOUT = 64 };
+/* MkwVkUiNode.flags */
+enum { MKWVK_UI_FLAG_DISABLED = 1, MKWVK_UI_FLAG_AUTOFOCUS = 2, MKWVK_UI_FLAG_OUTLINE = 4, MKWVK_UI_FLAG_WRAP = 8,
+       MKWVK_UI_FLAG_BOLD = 16, MKWVK_UI_FLAG_HAS_WIDTH = 32, MKWVK_UI_FLAG_HAS_HEIGHT = 64, MKWVK_UI_FLAG_HAS_SELECTED = 128,
+       MKWVK_UI_FLAG_HAS_WRAP = 256, MKWVK_UI_FLAG_HAS_GAP = 512, MKWVK_UI_FLAG_HAS_PADDING = 1024,
+       MKWVK_UI_FLAG_SLOT = 2048 /* a declared slot: the roots of the mods that fill it are its last children */ };
+
+typedef struct MkwVkUiNode {
+    uint32_t id;              /* the mod's node id (events name it) */
+    uint16_t type;            /* MKWVK_UI_* */
+    uint16_t mod;             /* its mod: an index into MkwVkUiSnapshot.mods (a slot's fillers are other mods') */
+    int32_t parent, first, next;   /* indexes into nodes; -1 none. Children in order: first, then each one's next */
+    uint32_t events;          /* MKWVK_UI_WANT_* */
+    uint32_t flags;           /* MKWVK_UI_FLAG_* */
+    float width, height;      /* virtual px, when MKWVK_UI_FLAG_HAS_WIDTH / _HEIGHT */
+    float grow;               /* a share of the free room along its parent's axis (0 none) */
+    float gap;                /* between children (MKWVK_UI_FLAG_HAS_GAP; else the element's default) */
+    float padding[4];         /* top, right, bottom, left (MKWVK_UI_FLAG_HAS_PADDING; else the element's default) */
+    float size;               /* Text, Icon: the text's size in virtual px (0: the default); Spacer: its length along the axis */
+    uint8_t align, justify;   /* MKWVK_UI_ALIGN_*, MKWVK_UI_JUSTIFY_* */
+    uint8_t color;            /* MKWVK_UI_COLOR_* */
+    uint8_t prompt;           /* ButtonPrompt: MKWVK_UI_PROMPT_* */
+    uint32_t rgb;             /* 0xRRGGBB, with MKWVK_UI_COLOR_RGB */
+    int32_t columns;          /* Grid: 1 or more */
+    int32_t selected;         /* Tabs, List: the selected child (MKWVK_UI_FLAG_HAS_SELECTED; else the renderer's own) */
+    int32_t max_length;       /* TextInput: bytes, 0 the default (4096) */
+    double value, min, max, step;   /* Slider; Progress (value of max); Choice (an option's index); Toggle (0 or 1) */
+    const char *text;         /* Text's text, TextInput's and Keybind's value ("" none); text_len its bytes */
+    uint32_t text_len;
+    const char *label, *title, *placeholder, *help, *unit, *focus_key, *key, *src;   /* NULL when not given */
+    const char *const *options;   /* Choice: noptions strings */
+    int32_t noptions;
+} MkwVkUiNode;
+
+typedef struct MkwVkUiSurface {
+    uint8_t kind;             /* MKWVK_UI_SURFACE_* */
+    uint8_t region, anchor;   /* HUD: MKWVK_UI_REGION_*, and the root's place across its region (MKWVK_UI_ALIGN_START..END) */
+    uint8_t focus;            /* window: take the focus when it opens */
+    uint16_t mod;             /* index into mods */
+    int32_t root;             /* index into nodes */
+    float margin;             /* HUD: from the screen's edges, virtual px */
+    const char *key;          /* window: its id (unique among its mod's windows) */
+    const char *title;        /* window: its title ("" none); the game adds the mod's name */
+    uint64_t opened;          /* a number that changes each time the surface is mounted or opened again */
+} MkwVkUiSurface;
+
+typedef struct MkwVkUiMod {
+    uint32_t serial;          /* the mod's UI, for events (never reused in a run) */
+    const char *id;           /* the manifest's id: windows' title bars, the Mods tab's settings page */
+} MkwVkUiMod;
+
+typedef struct MkwVkUiSnapshot {
+    uint32_t version;         /* MKWVK_UI_SNAPSHOT_VERSION */
+    uint32_t nnodes, nsurfaces, nmods;
+    uint64_t serial;          /* one more for each snapshot published */
+    const MkwVkUiNode *nodes;
+    const MkwVkUiSurface *surfaces;   /* HUD roots (load order), then windows, then settings pages */
+    const MkwVkUiMod *mods;           /* in load order */
+} MkwVkUiSnapshot;
+
+/* An event of the renderer's, for the mod that owns the node: copied by ui_post before it returns */
+enum { MKWVK_UI_EVENT_PRESS = 1, MKWVK_UI_EVENT_CHANGE, MKWVK_UI_EVENT_SUBMIT, MKWVK_UI_EVENT_FOCUS, MKWVK_UI_EVENT_BLUR,
+       MKWVK_UI_EVENT_CLOSE, MKWVK_UI_EVENT_LAYOUT, MKWVK_UI_EVENT_COUNT };
+enum { MKWVK_UI_VALUE_NONE, MKWVK_UI_VALUE_NUMBER, MKWVK_UI_VALUE_BOOL, MKWVK_UI_VALUE_TEXT, MKWVK_UI_VALUE_SIZE };
+typedef struct MkwVkUiEvent {
+    uint32_t mod;             /* MkwVkUiMod.serial */
+    uint32_t node;            /* MkwVkUiNode.id */
+    uint8_t kind;             /* MKWVK_UI_EVENT_* */
+    uint8_t value_kind;       /* MKWVK_UI_VALUE_*: number (a, an index too), bool (a != 0), text, size (a wide, b high) */
+    double a, b;
+    const char *text;         /* MKWVK_UI_VALUE_TEXT: UTF-8, text_len bytes */
+    uint32_t text_len;
+} MkwVkUiEvent;
+
+#ifdef __cplusplus
+}
+#endif

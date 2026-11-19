@@ -461,6 +461,9 @@ int hos_cheat_info(int i, const char **name, const char **mod, const char **note
 void hos_cheat_set(int i, int on);
 int hos_mod_code(int i, const char **warning);
 int hos_mod_build(int i);
+/* (version 38) script mods' UI: host/modapi/ui.h */
+const struct MkwVkUiSnapshot *modui_host_snapshot(void);
+void modui_host_post(const struct MkwVkUiEvent *e);
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
@@ -516,6 +519,7 @@ static const MkwVkHost vk_host = {
     hos_binding_is_default,
     hos_mod_code,   /* (version 36, longshot: a mod's code waits for the player's acceptance, host/mods.c) */
     hos_mod_build,   /* (version 37, longshot: a switched mod whose code waits for a build, host/mods.c) */
+    modui_host_snapshot, modui_host_post,   /* (version 38: script mods' UI, host/modapi/ui.h) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

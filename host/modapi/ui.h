@@ -1,0 +1,97 @@
+/* Script mods' UI, the host's side (Modding API spec 11, the channel of docs/modding/ui.md): each mod's retained tree, the
+   batches of ops its reconciler commits, the surfaces they are mounted on, the slots other mods fill, the snapshot the
+   renderer draws, and the events the renderer gives back.
+
+   Everything here but the two MkwVkHost functions runs on the game's main thread, at the acquire phase (like the rest of the
+   runtime: host/modapi/modrt_internal.h):
+
+     - a batch (modui_commit_json, or the script's commit()) is checked whole first, then applied, and a batch that breaks a
+       rule or a cap changes nothing: it is refused, and the refusal is one of the mod's faults (modrt_fault);
+     - modui_frame_begin, at the frame event (host/modapi/loader.c on_frame), hands each mod the events the renderer posted
+       since the last frame, through the sink its reconciler registered;
+     - modui_frame_end, after the update event and the reap of stopped mods (on_update), builds one immutable snapshot of
+       every mounted tree, composed across mods, when anything changed, and publishes it.
+
+   The renderer (gpu/vk/vk_modui.cpp) takes it with MkwVkHost.ui_snapshot on the thread that presents: a pointer handed over
+   with an atomic exchange, no lock. Its events come back through MkwVkHost.ui_post (any thread; a short spin lock).
+
+   With no script mod nothing here runs: no allocation, no snapshot; ui_snapshot is one relaxed load that returns NULL
+   (docs/parity-gates.md, gate 5). */
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#include "quickjs.h"
+
+#include "../../gpu/vk/modui_snapshot.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The caps of the channel (the UI contract; values to be tuned). A batch over one is refused whole */
+#define MODUI_NODES 4096          /* nodes a mod has at once */
+#define MODUI_OPS 4096            /* ops in one batch (the batch's JSON array holds at most this: host/mod_json.h) */
+#define MODUI_TEXT_BYTES 4096     /* a Text's text, a TextInput's value */
+#define MODUI_PROPS_BYTES 8192    /* one node's props, as counted by ui.c (props_bytes) */
+#define MODUI_DEPTH 64            /* a tree's depth, root included; also the composed depth across slots */
+#define MODUI_WINDOWS 4           /* windows a mod has mounted */
+#define MODUI_HUD_ROOTS 8         /* HUD roots a mod has mounted */
+#define MODUI_SLOT_FILLS 16       /* roots a mod has mounted into slots (its own guard: the contract names none) */
+#define MODUI_SLOTS 64            /* slots a mod declares */
+#define MODUI_BATCH_BYTES (1 << 20)   /* a batch's JSON text (host/mod_json.h MOD_JSON_MAX) */
+#define MODUI_EVENTS 256          /* events waiting for the next frame, all mods together; more are dropped (and counted) */
+
+typedef struct ModRt ModRt;
+typedef struct ModUi ModUi;
+
+/* A batch of ops, as JSON text: [["create", id, type, props], ...] (docs/modding/ui.md). 1 when it was applied; 0 when it was
+   refused (nothing changed; why says what, and the mod has a fault for it), or when the mod is stopped */
+int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t why_cap);
+
+/* An event for a mod, as its sink gets it. node: the mod's node id; kind: MKWVK_UI_EVENT_*; value as MkwVkUiEvent's */
+typedef struct ModUiEvent {
+    uint32_t node;
+    int kind;                 /* MKWVK_UI_EVENT_* */
+    int value_kind;           /* MKWVK_UI_VALUE_* */
+    double a, b;
+    const char *text;         /* valid during the sink's call */
+    size_t text_len;
+} ModUiEvent;
+/* The name of an event kind as the reconciler gets it: "press", "change", "submit", "focus", "blur", "close", "layout" */
+const char *modui_event_name(int kind);
+
+/* The events of one frame for the mod, in the order the renderer posted them, n at least 1 */
+typedef void (*ModUiEventSink)(ModRt *m, const ModUiEvent *events, int n, void *user);
+/* The sink the mod's reconciler registers (the JS side of longshot/ui; modui_js_define's onEvents registers one of its own).
+   NULL: the mod's events are dropped. The registration ends with the mod */
+void modrt_ui_set_event_sink(ModRt *m, ModUiEventSink sink, void *user);
+
+/* The runtime's: a mod's UI given back with it (runtime.c modrt_destroy, before its context goes): its arena, its mounts,
+   what other mods' slots showed of it */
+void modui_mod_gone(ModRt *m);
+/* At the frame event, before the mods' frame callbacks: the events posted since the last frame, to their mods' sinks */
+void modui_frame_begin(void);
+/* After the update event and modrt_reap: a new snapshot, when anything changed since the last */
+void modui_frame_end(void);
+
+/* ---- MkwVkHost's (host/rx_backend.c): the renderer's thread ---- */
+
+/* The newest snapshot: the one returned before until a newer one is published (then the older is given back to the host).
+   NULL while no mod has mounted anything. The renderer reads it until its next call, from one thread */
+const MkwVkUiSnapshot *modui_host_snapshot(void);
+/* An event of the renderer's, copied (its text too) for the next frame */
+void modui_host_post(const MkwVkUiEvent *e);
+
+/* ---- the script's side: the native part of the module longshot/ui ---- */
+
+/* commit(ops) and onEvents(fn) defined on obj (an object of the mod's context): 1, or 0 with the context's exception pending.
+   commit(ops): ops an array of ops (or its JSON text); true when applied, false when refused (a fault: the log says why).
+   onEvents(fn): fn([[nodeId, eventName, payload], ...]) once a frame with the frame's events, under the callback budget.
+   TODO(Modding API M4 piece 7): the module longshot/ui (and longshot/ui/jsx-runtime) is the JS side's; it imports these as
+   its native part. They are not in the API schema (modapi/schema) until the API's modules land: the module names them */
+int modui_js_define(ModRt *m, JSValueConst obj);
+
+#ifdef __cplusplus
+}
+#endif

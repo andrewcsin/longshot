@@ -1,0 +1,1659 @@
+/* Script mods' UI, the host's side: what it does and when is host/modapi/ui.h; the channel's rules for contributors are
+   docs/modding/ui.md, and the design the Modding API spec's section 11.
+
+   Each mod's tree lives in an arena of its own (ModUi): a pool of nodes, each node's props and text in blocks of its own, an
+   index from the mod's node ids to the pool, and its mounts, all given back together when the mod goes (modui_mod_gone). A
+   batch is applied op by op with an undo journal: an op that breaks a rule, or a cap reached, rolls the whole batch back, so a
+   batch is applied whole or not at all. What a removed node held, and what a changed prop replaced, is freed only once the
+   batch is kept; a removed node's id cannot be used again in the batch that removed it (the contract's "after the host's
+   ack": the commit that removed it returned).
+
+   The snapshot (gpu/vk/modui_snapshot.h) is built from the trees in one pass into one block, the mods in load order
+   (modrt_running's), and published with an atomic exchange; the renderer takes it with another (modui_host_snapshot). A
+   block the renderer has let go comes back on a lock-free stack and is freed at the next build, on the main thread. */
+#include "ui.h"
+#include "modrt_internal.h"
+#include "mod_json.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- the elements and their props (spec 11.4) ---- */
+
+static const char *const type_names[MKWVK_UI_TYPE_COUNT] = {
+    "", "Row", "Column", "Stack", "Grid", "Scroll", "Spacer", "Divider", "Tabs", "Tab", "Section",
+    "Text", "Image", "Icon", "Badge", "Progress", "ButtonPrompt", "Canvas",
+    "Button", "Toggle", "Choice", "Slider", "TextInput", "Keybind", "List",
+    "Hud", "Window", "SettingsPage", "World"};
+
+#define E(t) (1u << MKWVK_UI_##t)
+#define E_SURFACES (E(HUD) | E(WINDOW) | E(SETTINGS_PAGE))
+#define E_CONTAINERS (E(ROW) | E(COLUMN) | E(STACK) | E(GRID) | E(SCROLL) | E(SECTION) | E(TABS) | E(TAB) | E(LIST))
+#define E_INPUTS (E(BUTTON) | E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(TEXT_INPUT) | E(KEYBIND) | E(LIST))
+#define E_ELEMENTS ((((1u << MKWVK_UI_TYPE_COUNT) - 1) & ~1u) & ~E_SURFACES & ~E(WORLD))
+/* (the elements that hold children: the containers, the surfaces, and Button and Badge, whose children are their label) */
+#define E_PARENTS (E_CONTAINERS | E_SURFACES | E(BUTTON) | E(BADGE))
+
+/* the strings a node's props hold */
+enum { S_LABEL, S_TITLE, S_PLACEHOLDER, S_HELP, S_UNIT, S_FOCUS_KEY, S_KEY, S_SRC, S_VALUE, S_ID, S_COUNT };
+
+typedef enum { K_NUM, K_INT, K_BOOL, K_STR, K_ENUM, K_COLOR, K_PAD, K_GROW, K_EVENT, K_OPTIONS, K_VALUE, K_SIZE } Kind;
+
+enum {
+    P_WIDTH, P_HEIGHT, P_GROW, P_GAP, P_PADDING, P_ALIGN, P_JUSTIFY, P_WRAP, P_COLUMNS, P_COLOR, P_SIZE, P_WEIGHT, P_OUTLINE,
+    P_TITLE, P_LABEL, P_HELP, P_PLACEHOLDER, P_VALUE, P_MIN, P_MAX, P_STEP, P_UNIT, P_OPTIONS, P_SELECTED, P_MAX_LENGTH,
+    P_DISABLED, P_FOCUS_KEY, P_AUTO_FOCUS, P_SRC, P_NAME, P_ACTION, P_KEY, P_REGION, P_ANCHOR, P_MARGIN, P_ID,
+    P_ON_PRESS, P_ON_CHANGE, P_ON_SUBMIT, P_ON_FOCUS, P_ON_BLUR, P_ON_CLOSE, P_ON_LAYOUT,
+    P_COUNT
+};
+
+static const char *const align_names[] = {"start", "center", "end", "stretch", NULL};   /* (+1: MKWVK_UI_ALIGN_*) */
+static const char *const justify_names[] = {"start", "center", "end", "between", "around", NULL};
+static const char *const weight_names[] = {"regular", "bold", NULL};
+static const char *const action_names[] = {"confirm", "back", "updown", "leftright", "tabs", "key", NULL};
+static const char *const region_names[] = {"top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom",
+                                           "bottom-right", NULL};
+static const char *const anchor_names[] = {"start", "center", "end", NULL};   /* (+1: MKWVK_UI_ALIGN_START..END) */
+
+typedef struct {
+    const char *name;
+    uint8_t kind;
+    int8_t str;               /* K_STR: S_*, -1 none */
+    double lo, hi;            /* K_NUM, K_INT, K_GROW, K_SIZE: the range; K_STR: the most bytes */
+    const char *const *names; /* K_ENUM */
+    uint32_t elems;           /* the elements that take it */
+} Prop;
+
+static const Prop props_table[P_COUNT] = {
+    [P_WIDTH] = {"width", K_NUM, -1, 0, 8192, NULL, E_ELEMENTS | E(WINDOW)},
+    [P_HEIGHT] = {"height", K_NUM, -1, 0, 8192, NULL, E_ELEMENTS | E(WINDOW)},
+    [P_GROW] = {"grow", K_GROW, -1, 0, 64, NULL, E_ELEMENTS},
+    [P_GAP] = {"gap", K_NUM, -1, 0, 512, NULL, E_CONTAINERS | E_SURFACES},
+    [P_PADDING] = {"padding", K_PAD, -1, 0, 512, NULL, E_CONTAINERS | E_SURFACES | E(BUTTON) | E(BADGE)},
+    [P_ALIGN] = {"align", K_ENUM, -1, 0, 0, align_names, E_CONTAINERS | E_SURFACES},
+    [P_JUSTIFY] = {"justify", K_ENUM, -1, 0, 0, justify_names,
+                   E(ROW) | E(COLUMN) | E(STACK) | E(SCROLL) | E(SECTION) | E(TAB) | E_SURFACES},
+    [P_WRAP] = {"wrap", K_BOOL, -1, 0, 0, NULL, E(ROW) | E(COLUMN) | E(TEXT)},
+    [P_COLUMNS] = {"columns", K_INT, -1, 1, 32, NULL, E(GRID)},
+    [P_COLOR] = {"color", K_COLOR, -1, 0, 0, NULL, E(TEXT) | E(BADGE) | E(PROGRESS) | E(DIVIDER) | E(ICON) | E(SECTION)},
+    [P_SIZE] = {"size", K_SIZE, -1, 0, 4096, NULL, E(TEXT) | E(ICON) | E(SPACER)},
+    [P_WEIGHT] = {"weight", K_ENUM, -1, 0, 0, weight_names, E(TEXT)},
+    [P_OUTLINE] = {"outline", K_BOOL, -1, 0, 0, NULL,
+                   E(TEXT) | E(BADGE) | E(ROW) | E(COLUMN) | E(STACK) | E(GRID) | E(SCROLL) | E(SECTION) | E(HUD)},
+    [P_TITLE] = {"title", K_STR, S_TITLE, 0, 256, NULL, E(SECTION) | E(TAB) | E(WINDOW)},
+    [P_LABEL] = {"label", K_STR, S_LABEL, 0, 256, NULL, E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(TEXT_INPUT) | E(KEYBIND)},
+    [P_HELP] = {"help", K_STR, S_HELP, 0, 1024, NULL, E_INPUTS},
+    [P_PLACEHOLDER] = {"placeholder", K_STR, S_PLACEHOLDER, 0, 256, NULL, E(TEXT_INPUT)},
+    [P_VALUE] = {"value", K_VALUE, S_VALUE, -1e9, 1e9, NULL,
+                 E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(PROGRESS) | E(TEXT_INPUT) | E(KEYBIND)},
+    [P_MIN] = {"min", K_NUM, -1, -1e9, 1e9, NULL, E(SLIDER)},
+    [P_MAX] = {"max", K_NUM, -1, -1e9, 1e9, NULL, E(SLIDER) | E(PROGRESS)},
+    [P_STEP] = {"step", K_NUM, -1, 0, 1e9, NULL, E(SLIDER)},
+    [P_UNIT] = {"unit", K_STR, S_UNIT, 0, 16, NULL, E(SLIDER)},
+    [P_OPTIONS] = {"options", K_OPTIONS, -1, 0, 0, NULL, E(CHOICE)},
+    [P_SELECTED] = {"selected", K_INT, -1, 0, MODUI_NODES - 1, NULL, E(TABS) | E(LIST)},
+    [P_MAX_LENGTH] = {"maxLength", K_INT, -1, 1, MODUI_TEXT_BYTES, NULL, E(TEXT_INPUT)},
+    [P_DISABLED] = {"disabled", K_BOOL, -1, 0, 0, NULL, E_INPUTS},
+    [P_FOCUS_KEY] = {"focusKey", K_STR, S_FOCUS_KEY, 0, 64, NULL, E_INPUTS},
+    [P_AUTO_FOCUS] = {"autoFocus", K_BOOL, -1, 0, 0, NULL, E_INPUTS},
+    [P_SRC] = {"src", K_STR, S_SRC, 0, 256, NULL, E(IMAGE)},
+    [P_NAME] = {"name", K_STR, S_SRC, 0, 64, NULL, E(ICON)},
+    [P_ACTION] = {"action", K_ENUM, -1, 0, 0, action_names, E(BUTTON_PROMPT)},
+    [P_KEY] = {"key", K_STR, S_KEY, 0, 32, NULL, E(BUTTON_PROMPT)},
+    [P_REGION] = {"region", K_ENUM, -1, 0, 0, region_names, E(HUD)},
+    [P_ANCHOR] = {"anchor", K_ENUM, -1, 0, 0, anchor_names, E(HUD)},
+    [P_MARGIN] = {"margin", K_NUM, -1, 0, 512, NULL, E(HUD)},
+    [P_ID] = {"id", K_STR, S_ID, 1, 64, NULL, E(WINDOW)},
+    [P_ON_PRESS] = {"onPress", K_EVENT, -1, MKWVK_UI_WANT_PRESS, 0, NULL, E(BUTTON) | E(LIST)},
+    [P_ON_CHANGE] = {"onChange", K_EVENT, -1, MKWVK_UI_WANT_CHANGE, 0, NULL,
+                     E(TOGGLE) | E(CHOICE) | E(SLIDER) | E(TEXT_INPUT) | E(KEYBIND) | E(LIST) | E(TABS)},
+    [P_ON_SUBMIT] = {"onSubmit", K_EVENT, -1, MKWVK_UI_WANT_SUBMIT, 0, NULL, E(TEXT_INPUT)},
+    [P_ON_FOCUS] = {"onFocus", K_EVENT, -1, MKWVK_UI_WANT_FOCUS, 0, NULL, E_INPUTS},
+    [P_ON_BLUR] = {"onBlur", K_EVENT, -1, MKWVK_UI_WANT_BLUR, 0, NULL, E_INPUTS},
+    [P_ON_CLOSE] = {"onClose", K_EVENT, -1, MKWVK_UI_WANT_CLOSE, 0, NULL, E(WINDOW)},
+    [P_ON_LAYOUT] = {"onLayout", K_EVENT, -1, MKWVK_UI_WANT_LAYOUT, 0, NULL, E_ELEMENTS | E_SURFACES},
+};
+
+#define OPTIONS_MAX 64            /* a Choice's options */
+#define OPTION_BYTES 128          /* one option's text */
+#define TEXT_SIZE_SMALL 21.0f     /* (the size tokens, virtual px: the Insert menu's 14, 18, 21 and 24 points at 1080 lines) */
+#define TEXT_SIZE_BODY 27.0f
+#define TEXT_SIZE_LARGE 32.0f
+#define TEXT_SIZE_TITLE 36.0f
+
+/* A node's props: the numbers as the snapshot has them (n's strings unused), the strings here */
+typedef struct UiProps {
+    uint64_t has;             /* 1 << P_*: the props given */
+    MkwVkUiNode n;
+    char *s[S_COUNT];
+    uint32_t slen[S_COUNT];
+    char **options;
+    int noptions;
+    uint8_t region, anchor;   /* Hud (P_REGION, P_ANCHOR) */
+    float margin;             /* Hud (P_MARGIN) */
+} UiProps;
+
+/* ---- a mod's arena ---- */
+
+typedef struct UiNode {
+    uint32_t id;              /* 0: a free slot (next: the free list) */
+    uint8_t type;
+    uint8_t dead;             /* removed in the batch being applied: freed when it is kept */
+    int32_t parent, first, last, prev, next;
+    int32_t mount;            /* its mount (index into ModUi.mounts), -1 */
+    UiProps *props;
+    char *text;               /* Text's (NULL: "") */
+    uint32_t text_len;
+    char *slot;               /* the slot it declares, or NULL */
+    int32_t snap;             /* (the snapshot being built: its index there) */
+} UiNode;
+
+enum { SURF_HUD = MKWVK_UI_SURFACE_HUD, SURF_WINDOW = MKWVK_UI_SURFACE_WINDOW, SURF_SETTINGS = MKWVK_UI_SURFACE_SETTINGS,
+       SURF_SLOT = 8 };
+#define MOUNTS (MODUI_WINDOWS + MODUI_HUD_ROOTS + 1 + MODUI_SLOT_FILLS)
+
+typedef struct UiMount {
+    int32_t node;             /* the root's pool index; -1: a free mount */
+    uint8_t surface;          /* SURF_* */
+    uint8_t has_region, has_anchor, has_margin;
+    uint8_t region, anchor, focus, closed;
+    uint8_t emitting;         /* (being emitted into a snapshot: a slot inside it that it would fill is not filled again) */
+    float margin;
+    char *key, *title;        /* window */
+    char *owner, *slot;       /* slot fill: the owning mod's id, and the slot's name */
+    uint64_t order;           /* when it was mounted: a mod's surfaces in that order */
+    uint64_t opened;
+} UiMount;
+
+#define HASH_SIZE 16384       /* (twice the nodes a batch can hold at once: the live ones and as many created after removals) */
+
+struct ModUi {
+    ModRt *m;
+    uint32_t serial;
+    UiNode *nodes;
+    int32_t nnodes, capnodes, free_head;
+    int live;                 /* nodes not dead */
+    uint32_t *hkeys;          /* the index: id -> pool slot (0 key: empty) */
+    int32_t *hvals;
+    UiMount mounts[MOUNTS];
+    int nslots;               /* slots declared */
+    ModUiEventSink sink;
+    void *sink_user;
+    JSValue js_events;        /* onEvents's function (JS_UNDEFINED none) */
+    int snap_mod;             /* (the snapshot being built: its index in mods; -1 not in it) */
+};
+
+static ModUi **uis;           /* every mod's UI, in no order (the snapshot takes modrt_running's) */
+static int nuis, capuis;
+static uint32_t next_serial;
+static uint64_t mount_order, open_serial;
+static int dirty;             /* something changed since the last snapshot */
+
+static uint32_t hash_of(uint32_t id) { return (id * 2654435761u) & (HASH_SIZE - 1); }
+
+static int32_t find(const ModUi *u, uint32_t id) {
+    if (!id) return -1;
+    for (uint32_t h = hash_of(id);; h = (h + 1) & (HASH_SIZE - 1)) {
+        if (!u->hkeys[h]) return -1;
+        if (u->hkeys[h] == id) return u->hvals[h];
+    }
+}
+static void hash_put(ModUi *u, uint32_t id, int32_t slot) {
+    uint32_t h = hash_of(id);
+    while (u->hkeys[h] && u->hkeys[h] != id) h = (h + 1) & (HASH_SIZE - 1);
+    u->hkeys[h] = id, u->hvals[h] = slot;
+}
+static void hash_del(ModUi *u, uint32_t id) {
+    uint32_t h = hash_of(id);
+    while (u->hkeys[h] != id) {
+        if (!u->hkeys[h]) return;
+        h = (h + 1) & (HASH_SIZE - 1);
+    }
+    /* (backward-shift deletion: the entries after it that would no longer be found move up) */
+    for (uint32_t j = (h + 1) & (HASH_SIZE - 1);; j = (j + 1) & (HASH_SIZE - 1)) {
+        if (!u->hkeys[j]) break;
+        const uint32_t home = hash_of(u->hkeys[j]);
+        if (((j - home) & (HASH_SIZE - 1)) >= ((j - h) & (HASH_SIZE - 1))) {
+            u->hkeys[h] = u->hkeys[j], u->hvals[h] = u->hvals[j];
+            h = j;
+        }
+    }
+    u->hkeys[h] = 0;
+}
+
+static void props_free(UiProps *p) {
+    if (!p) return;
+    for (int i = 0; i < S_COUNT; i++) free(p->s[i]);
+    for (int i = 0; i < p->noptions; i++) free(p->options[i]);
+    free(p->options);
+    free(p);
+}
+
+static UiProps *props_copy(const UiProps *p) {
+    UiProps *c = (UiProps *)calloc(1, sizeof *c);
+    if (!c) return NULL;
+    if (!p) return c;
+    *c = *p;
+    memset(c->s, 0, sizeof c->s);
+    c->options = NULL, c->noptions = 0;
+    for (int i = 0; i < S_COUNT; i++)
+        if (p->s[i] && !(c->s[i] = (char *)malloc(p->slen[i] + 1))) return props_free(c), NULL;
+        else if (p->s[i]) memcpy(c->s[i], p->s[i], p->slen[i] + 1);
+    if (p->noptions) {
+        if (!(c->options = (char **)calloc((size_t)p->noptions, sizeof *c->options))) return props_free(c), NULL;
+        for (int i = 0; i < p->noptions; i++, c->noptions++)
+            if (!(c->options[i] = strdup(p->options[i]))) return props_free(c), NULL;
+    }
+    return c;
+}
+
+/* What a node's props count against MODUI_PROPS_BYTES: their strings' bytes, and 16 for each prop given */
+static size_t props_bytes(const UiProps *p) {
+    size_t n = 0;
+    for (int i = 0; i < S_COUNT; i++) n += p->s[i] ? p->slen[i] : 0;
+    for (int i = 0; i < p->noptions; i++) n += strlen(p->options[i]) + 1;
+    for (uint64_t h = p->has; h; h &= h - 1) n += 16;
+    return n;
+}
+
+static void node_free_contents(UiNode *n) {
+    props_free(n->props);
+    free(n->text);
+    free(n->slot);
+    n->props = NULL, n->text = NULL, n->slot = NULL;
+}
+
+static void mount_free(UiMount *mt) {
+    free(mt->key), free(mt->title), free(mt->owner), free(mt->slot);
+    memset(mt, 0, sizeof *mt);
+    mt->node = -1;
+}
+
+static void slot_release(ModUi *u, int32_t i) {
+    UiNode *n = &u->nodes[i];
+    if (n->slot) u->nslots--;
+    node_free_contents(n);
+    n->id = 0;
+    n->next = u->free_head;
+    u->free_head = i;
+}
+
+static ModUi *ui_new(ModRt *m) {
+    if (nuis == capuis) {
+        const int cap = capuis ? capuis * 2 : 8;
+        ModUi **grown = (ModUi **)realloc(uis, sizeof *grown * (size_t)cap);
+        if (!grown) return NULL;
+        uis = grown, capuis = cap;
+    }
+    ModUi *u = (ModUi *)calloc(1, sizeof *u);
+    if (!u || !(u->hkeys = (uint32_t *)calloc(HASH_SIZE, sizeof *u->hkeys)) ||
+        !(u->hvals = (int32_t *)calloc(HASH_SIZE, sizeof *u->hvals))) {
+        if (u) free(u->hkeys), free(u->hvals);
+        free(u);
+        return NULL;
+    }
+    u->m = m;
+    u->serial = ++next_serial;
+    u->free_head = -1;
+    u->snap_mod = -1;
+    u->js_events = JS_UNDEFINED;
+    for (int i = 0; i < MOUNTS; i++) u->mounts[i].node = -1;
+    uis[nuis++] = u;
+    m->ui = u;
+    return u;
+}
+
+static void ui_free(ModUi *u) {
+    for (int32_t i = 0; i < u->nnodes; i++)
+        if (u->nodes[i].id) node_free_contents(&u->nodes[i]);
+    for (int i = 0; i < MOUNTS; i++) mount_free(&u->mounts[i]);
+    free(u->nodes);
+    free(u->hkeys);
+    free(u->hvals);
+    free(u);
+}
+
+/* ---- refusals ---- */
+
+typedef struct {
+    ModUi *u;
+    char *why;
+    size_t cap;
+    int op;                   /* the op being applied (0-based), for the message */
+    const char *opname;
+    /* the undo journal */
+    struct Undo *undo;
+    int nundo, capundo;
+    int linked;               /* an op linked a node somewhere: the depth is checked before the batch is kept */
+} Batch;
+
+static int refuse(Batch *b, const char *fmt, ...) {
+    char msg[256];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(msg, sizeof msg, fmt, a);
+    va_end(a);
+    if (b->op >= 0) snprintf(b->why, b->cap, "op %d (%s): %s", b->op, b->opname ? b->opname : "?", msg);
+    else snprintf(b->why, b->cap, "%s", msg);
+    return 0;
+}
+
+/* ---- props ---- */
+
+static int is_int(const ModJson *v, double lo, double hi) {
+    return v->type == MOD_JSON_NUMBER && v->num == floor(v->num) && v->num >= lo && v->num <= hi;
+}
+
+static int enum_of(const ModJson *v, const char *const *names) {
+    if (v->type != MOD_JSON_STRING) return -1;
+    for (int i = 0; names[i]; i++)
+        if (!strcmp(v->str, names[i])) return i;
+    return -1;
+}
+
+static int set_str(UiProps *p, int s, const char *text, size_t len) {
+    char *c = (char *)malloc(len + 1);
+    if (!c) return 0;
+    memcpy(c, text, len);
+    c[len] = 0;
+    free(p->s[s]);
+    p->s[s] = c, p->slen[s] = (uint32_t)len;
+    return 1;
+}
+
+static void clear_prop(UiProps *p, int k) {
+    MkwVkUiNode *n = &p->n;
+    const Prop *d = &props_table[k];
+    p->has &= ~((uint64_t)1 << k);
+    if (d->str >= 0 && k != P_VALUE) {
+        free(p->s[d->str]), p->s[d->str] = NULL, p->slen[d->str] = 0;
+        return;
+    }
+    switch (k) {
+    case P_WIDTH: n->width = 0, n->flags &= ~(uint32_t)MKWVK_UI_FLAG_HAS_WIDTH; break;
+    case P_HEIGHT: n->height = 0, n->flags &= ~(uint32_t)MKWVK_UI_FLAG_HAS_HEIGHT; break;
+    case P_GROW: n->grow = 0; break;
+    case P_GAP: n->gap = 0, n->flags &= ~(uint32_t)MKWVK_UI_FLAG_HAS_GAP; break;
+    case P_PADDING: memset(n->padding, 0, sizeof n->padding), n->flags &= ~(uint32_t)MKWVK_UI_FLAG_HAS_PADDING; break;
+    case P_ALIGN: n->align = MKWVK_UI_ALIGN_DEFAULT; break;
+    case P_JUSTIFY: n->justify = MKWVK_UI_JUSTIFY_START; break;
+    case P_WRAP: n->flags &= ~(uint32_t)(MKWVK_UI_FLAG_WRAP | MKWVK_UI_FLAG_HAS_WRAP); break;
+    case P_COLUMNS: n->columns = 0; break;
+    case P_COLOR: n->color = MKWVK_UI_COLOR_DEFAULT, n->rgb = 0; break;
+    case P_SIZE: n->size = 0; break;
+    case P_WEIGHT: n->flags &= ~(uint32_t)MKWVK_UI_FLAG_BOLD; break;
+    case P_OUTLINE: n->flags &= ~(uint32_t)MKWVK_UI_FLAG_OUTLINE; break;
+    case P_VALUE:
+        n->value = 0;
+        free(p->s[S_VALUE]), p->s[S_VALUE] = NULL, p->slen[S_VALUE] = 0;
+        break;
+    case P_MIN: n->min = 0; break;
+    case P_MAX: n->max = 0; break;
+    case P_STEP: n->step = 0; break;
+    case P_OPTIONS:
+        for (int i = 0; i < p->noptions; i++) free(p->options[i]);
+        free(p->options), p->options = NULL, p->noptions = 0;
+        break;
+    case P_SELECTED: n->selected = 0, n->flags &= ~(uint32_t)MKWVK_UI_FLAG_HAS_SELECTED; break;
+    case P_MAX_LENGTH: n->max_length = 0; break;
+    case P_DISABLED: n->flags &= ~(uint32_t)MKWVK_UI_FLAG_DISABLED; break;
+    case P_AUTO_FOCUS: n->flags &= ~(uint32_t)MKWVK_UI_FLAG_AUTOFOCUS; break;
+    case P_ACTION: n->prompt = 0; break;
+    case P_REGION: p->region = 0; break;
+    case P_ANCHOR: p->anchor = 0; break;
+    case P_MARGIN: p->margin = 0; break;
+    default:
+        if (d->kind == K_EVENT) n->events &= ~(uint32_t)d->lo;
+        break;
+    }
+}
+
+/* One prop of an element of type t set from its JSON value (null: taken off). 1, or 0 with the refusal said */
+static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJson *v) {
+    int k = 0;
+    while (k < P_COUNT && strcmp(props_table[k].name, name)) k++;
+    if (k == P_COUNT) return refuse(b, "%s has no prop \"%.40s\" (docs/modding/ui.md lists each element's)", type_names[t], name);
+    const Prop *d = &props_table[k];
+    if (!(d->elems & (1u << t))) return refuse(b, "%s takes no \"%s\"", type_names[t], d->name);
+    if (v->type == MOD_JSON_NULL) {
+        clear_prop(p, k);
+        return 1;
+    }
+    MkwVkUiNode *n = &p->n;
+    switch (d->kind) {
+    case K_NUM:
+        if (v->type != MOD_JSON_NUMBER || v->num < d->lo || v->num > d->hi)
+            return refuse(b, "%s's \"%s\" is a number from %g to %g", type_names[t], d->name, d->lo, d->hi);
+        switch (k) {
+        case P_WIDTH: n->width = (float)v->num, n->flags |= MKWVK_UI_FLAG_HAS_WIDTH; break;
+        case P_HEIGHT: n->height = (float)v->num, n->flags |= MKWVK_UI_FLAG_HAS_HEIGHT; break;
+        case P_GAP: n->gap = (float)v->num, n->flags |= MKWVK_UI_FLAG_HAS_GAP; break;
+        case P_MIN: n->min = v->num; break;
+        case P_MAX: n->max = v->num; break;
+        case P_STEP: n->step = v->num; break;
+        case P_MARGIN: p->margin = (float)v->num; break;
+        }
+        break;
+    case K_INT:
+        if (!is_int(v, d->lo, d->hi))
+            return refuse(b, "%s's \"%s\" is a whole number from %g to %g", type_names[t], d->name, d->lo, d->hi);
+        if (k == P_COLUMNS) n->columns = (int32_t)v->num;
+        else if (k == P_SELECTED) n->selected = (int32_t)v->num, n->flags |= MKWVK_UI_FLAG_HAS_SELECTED;
+        else if (k == P_MAX_LENGTH) n->max_length = (int32_t)v->num;
+        break;
+    case K_BOOL:
+    case K_EVENT: {
+        if (v->type != MOD_JSON_TRUE && v->type != MOD_JSON_FALSE)
+            return refuse(b, "%s's \"%s\" is true or false%s", type_names[t], d->name,
+                          d->kind == K_EVENT ? " (the reconciler sends true for a handler it holds; never a function)" : "");
+        const int on = v->type == MOD_JSON_TRUE;
+        uint32_t bit = 0;
+        switch (k) {
+        case P_WRAP: bit = MKWVK_UI_FLAG_WRAP, n->flags |= MKWVK_UI_FLAG_HAS_WRAP; break;
+        case P_OUTLINE: bit = MKWVK_UI_FLAG_OUTLINE; break;
+        case P_DISABLED: bit = MKWVK_UI_FLAG_DISABLED; break;
+        case P_AUTO_FOCUS: bit = MKWVK_UI_FLAG_AUTOFOCUS; break;
+        }
+        if (d->kind == K_EVENT) n->events = on ? n->events | (uint32_t)d->lo : n->events & ~(uint32_t)d->lo;
+        else n->flags = on ? n->flags | bit : n->flags & ~bit;
+        break;
+    }
+    case K_STR:
+        if (v->type != MOD_JSON_STRING || strlen(v->str) > (size_t)d->hi || strlen(v->str) < (size_t)d->lo)
+            return refuse(b, "%s's \"%s\" is text of %g to %g bytes", type_names[t], d->name, d->lo, d->hi);
+        if (!set_str(p, d->str, v->str, strlen(v->str))) return refuse(b, "out of memory");
+        break;
+    case K_ENUM: {
+        const int e = enum_of(v, d->names);
+        if (e < 0) {
+            char list[160] = "";
+            size_t o = 0;
+            for (int i = 0; d->names[i] && o < sizeof list; i++)
+                o += (size_t)snprintf(list + o, sizeof list - o, "%s\"%s\"", i ? ", " : "", d->names[i]);
+            return refuse(b, "%s's \"%s\" is one of %s", type_names[t], d->name, list);
+        }
+        switch (k) {
+        case P_ALIGN: n->align = (uint8_t)(e + 1); break;
+        case P_JUSTIFY: n->justify = (uint8_t)e; break;
+        case P_WEIGHT: n->flags = e ? n->flags | MKWVK_UI_FLAG_BOLD : n->flags & ~(uint32_t)MKWVK_UI_FLAG_BOLD; break;
+        case P_ACTION: n->prompt = (uint8_t)e; break;
+        case P_REGION: p->region = (uint8_t)e; break;
+        case P_ANCHOR: p->anchor = (uint8_t)(e + 1); break;
+        }
+        break;
+    }
+    case K_COLOR: {
+        static const char *const tokens[] = {"accent", "muted", "danger", "ink", NULL};
+        const int e = enum_of(v, tokens);
+        unsigned rgb = 0;
+        int used = 0;
+        if (e >= 0) n->color = (uint8_t)(MKWVK_UI_COLOR_ACCENT + e), n->rgb = 0;
+        else if (v->type == MOD_JSON_STRING && strlen(v->str) == 7 && v->str[0] == '#' &&
+                 sscanf(v->str + 1, "%6x%n", &rgb, &used) == 1 && used == 6)
+            n->color = MKWVK_UI_COLOR_RGB, n->rgb = rgb;
+        else
+            return refuse(b, "%s's \"color\" is \"accent\", \"muted\", \"danger\", \"ink\" or \"#rrggbb\" (style is tokens, "
+                          "not CSS)", type_names[t]);
+        break;
+    }
+    case K_PAD: {
+        float pad[4];
+        if (v->type == MOD_JSON_NUMBER && v->num >= d->lo && v->num <= d->hi) {
+            pad[0] = pad[1] = pad[2] = pad[3] = (float)v->num;
+        } else if (v->type == MOD_JSON_ARRAY && (v->count == 2 || v->count == 4)) {
+            float got[4];
+            int i = 0;
+            for (const ModJson *c = v->child; c; c = c->next, i++) {
+                if (c->type != MOD_JSON_NUMBER || c->num < d->lo || c->num > d->hi) goto bad_pad;
+                got[i] = (float)c->num;
+            }
+            if (v->count == 2) pad[0] = pad[2] = got[0], pad[1] = pad[3] = got[1];
+            else memcpy(pad, got, sizeof pad);
+        } else {
+        bad_pad:
+            return refuse(b, "%s's \"padding\" is a number, [vertical, horizontal] or [top, right, bottom, left], each 0 to "
+                          "512", type_names[t]);
+        }
+        memcpy(n->padding, pad, sizeof pad);
+        n->flags |= MKWVK_UI_FLAG_HAS_PADDING;
+        break;
+    }
+    case K_GROW:
+        if (v->type == MOD_JSON_TRUE || v->type == MOD_JSON_FALSE) n->grow = v->type == MOD_JSON_TRUE ? 1.0f : 0.0f;
+        else if (v->type == MOD_JSON_NUMBER && v->num >= d->lo && v->num <= d->hi) n->grow = (float)v->num;
+        else return refuse(b, "%s's \"grow\" is true, false or a number from 0 to 64", type_names[t]);
+        break;
+    case K_SIZE:
+        if (t == MKWVK_UI_SPACER) {
+            if (v->type != MOD_JSON_NUMBER || v->num < 0 || v->num > d->hi)
+                return refuse(b, "Spacer's \"size\" is a number from 0 to 4096 (its length)");
+            n->size = (float)v->num;
+        } else {
+            static const char *const tokens[] = {"small", "body", "large", "title", NULL};
+            static const float px[] = {TEXT_SIZE_SMALL, TEXT_SIZE_BODY, TEXT_SIZE_LARGE, TEXT_SIZE_TITLE};
+            const int e = enum_of(v, tokens);
+            if (e >= 0) n->size = px[e];
+            else if (v->type == MOD_JSON_NUMBER && v->num >= 8 && v->num <= 96) n->size = (float)v->num;
+            else return refuse(b, "%s's \"size\" is \"small\", \"body\", \"large\", \"title\" or a number from 8 to 96",
+                               type_names[t]);
+        }
+        break;
+    case K_OPTIONS: {
+        if (v->type != MOD_JSON_ARRAY || v->count > OPTIONS_MAX)
+            return refuse(b, "Choice's \"options\" is an array of at most %d texts", OPTIONS_MAX);
+        for (const ModJson *c = v->child; c; c = c->next)
+            if (c->type != MOD_JSON_STRING || strlen(c->str) > OPTION_BYTES)
+                return refuse(b, "Choice's \"options\" are texts of at most %d bytes", OPTION_BYTES);
+        clear_prop(p, P_OPTIONS);
+        if (v->count && !(p->options = (char **)calloc((size_t)v->count, sizeof *p->options))) return refuse(b, "out of memory");
+        for (const ModJson *c = v->child; c; c = c->next, p->noptions++)
+            if (!(p->options[p->noptions] = strdup(c->str))) return refuse(b, "out of memory");
+        break;
+    }
+    case K_VALUE:
+        switch (t) {
+        case MKWVK_UI_TOGGLE:
+            if (v->type != MOD_JSON_TRUE && v->type != MOD_JSON_FALSE) return refuse(b, "Toggle's \"value\" is true or false");
+            n->value = v->type == MOD_JSON_TRUE;
+            break;
+        case MKWVK_UI_CHOICE:
+            if (!is_int(v, 0, OPTIONS_MAX - 1)) return refuse(b, "Choice's \"value\" is an option's index, 0 to %d", OPTIONS_MAX - 1);
+            n->value = v->num;
+            break;
+        case MKWVK_UI_SLIDER:
+        case MKWVK_UI_PROGRESS:
+            if (v->type != MOD_JSON_NUMBER || v->num < d->lo || v->num > d->hi)
+                return refuse(b, "%s's \"value\" is a number", type_names[t]);
+            n->value = v->num;
+            break;
+        default: {   /* TextInput, Keybind: text */
+            const size_t most = t == MKWVK_UI_TEXT_INPUT ? MODUI_TEXT_BYTES : 32;
+            if (v->type != MOD_JSON_STRING || strlen(v->str) > most)
+                return refuse(b, "%s's \"value\" is text of at most %zu bytes", type_names[t], most);
+            if (!set_str(p, S_VALUE, v->str, strlen(v->str))) return refuse(b, "out of memory");
+            break;
+        }
+        }
+        break;
+    }
+    p->has |= (uint64_t)1 << k;
+    return 1;
+}
+
+/* The props of an element from a JSON object, over base (a copy: base is left as it is). NULL with the refusal said */
+static UiProps *props_from(Batch *b, int t, const UiProps *base, const ModJson *obj) {
+    if (obj && obj->type != MOD_JSON_OBJECT && obj->type != MOD_JSON_NULL)
+        return refuse(b, "props are an object of plain values"), NULL;
+    UiProps *p = props_copy(base);
+    if (!p) return refuse(b, "out of memory"), NULL;
+    if (obj && obj->type == MOD_JSON_OBJECT)
+        for (const ModJson *v = obj->child; v; v = v->next)
+            if (!apply_prop(b, p, t, v->key, v)) return props_free(p), NULL;
+    const size_t bytes = props_bytes(p);
+    if (bytes > MODUI_PROPS_BYTES) {
+        props_free(p);
+        return refuse(b, "its props come to %zu bytes, over the %d a node may have", bytes, MODUI_PROPS_BYTES), NULL;
+    }
+    return p;
+}
+
+/* ---- the journal ---- */
+
+enum { U_CREATE, U_PROPS, U_TEXT, U_LINK, U_REMOVE, U_MOUNT, U_SLOT };
+typedef struct Undo {
+    int kind;
+    int32_t node;
+    int32_t parent, before;   /* U_LINK: where it was (parent -1: nowhere), before the sibling it was before (-1: last) */
+    void *ptr;                /* U_PROPS, U_TEXT, U_SLOT: what it had */
+    uint32_t len;
+    int count;                /* U_REMOVE: the nodes it took off the live count */
+    int mount;                /* U_MOUNT: the mount's index */
+    UiMount was;              /* U_MOUNT: the mount as it was */
+    int32_t node_mount;       /* U_MOUNT: the node's mount field before */
+} Undo;
+
+static int journal(Batch *b, const Undo *e) {
+    if (b->nundo == b->capundo) {
+        const int cap = b->capundo ? b->capundo * 2 : 64;
+        Undo *grown = (Undo *)realloc(b->undo, sizeof *grown * (size_t)cap);
+        if (!grown) return refuse(b, "out of memory");
+        b->undo = grown, b->capundo = cap;
+    }
+    b->undo[b->nundo++] = *e;
+    return 1;
+}
+
+static void unlink_node(ModUi *u, int32_t i) {
+    UiNode *n = &u->nodes[i];
+    if (n->parent < 0) return;
+    UiNode *p = &u->nodes[n->parent];
+    if (n->prev >= 0) u->nodes[n->prev].next = n->next;
+    else p->first = n->next;
+    if (n->next >= 0) u->nodes[n->next].prev = n->prev;
+    else p->last = n->prev;
+    n->parent = n->prev = n->next = -1;
+}
+
+/* i made a child of parent, before `before` (-1: last) */
+static void link_node(ModUi *u, int32_t i, int32_t parent, int32_t before) {
+    UiNode *n = &u->nodes[i], *p = &u->nodes[parent];
+    n->parent = parent;
+    n->next = before;
+    n->prev = before >= 0 ? u->nodes[before].prev : p->last;
+    if (n->prev >= 0) u->nodes[n->prev].next = i;
+    else p->first = i;
+    if (before >= 0) u->nodes[before].prev = i;
+    else p->last = i;
+}
+
+/* Each node of i's subtree marked dead (or alive again); their count */
+static int mark_subtree(ModUi *u, int32_t i, int dead) {
+    int count = 0;
+    for (int32_t c = i;;) {
+        u->nodes[c].dead = (uint8_t)dead;
+        count++;
+        if (u->nodes[c].first >= 0) {
+            c = u->nodes[c].first;
+            continue;
+        }
+        while (c != i && u->nodes[c].next < 0) c = u->nodes[c].parent;
+        if (c == i) break;
+        c = u->nodes[c].next;
+    }
+    return count;
+}
+
+static void free_subtree(ModUi *u, int32_t i) {
+    /* (post-order without recursion: a child freed before its parent; the parent's links are read before) */
+    int32_t c = i;
+    for (;;) {
+        while (u->nodes[c].first >= 0) c = u->nodes[c].first;
+        const int32_t parent = u->nodes[c].parent, next = u->nodes[c].next;
+        if (c == i) {
+            hash_del(u, u->nodes[c].id);
+            slot_release(u, c);
+            return;
+        }
+        u->nodes[parent].first = next;   /* (taken off its parent: the parent ends up a leaf, freed in its turn) */
+        if (next >= 0) u->nodes[next].prev = -1;
+        hash_del(u, u->nodes[c].id);
+        slot_release(u, c);
+        c = next >= 0 ? next : parent;
+    }
+}
+
+static void rollback(Batch *b) {
+    ModUi *u = b->u;
+    for (int k = b->nundo - 1; k >= 0; k--) {
+        Undo *e = &b->undo[k];
+        UiNode *n = &u->nodes[e->node >= 0 ? e->node : 0];
+        switch (e->kind) {
+        case U_CREATE:
+            hash_del(u, n->id);
+            slot_release(u, e->node);
+            u->live--;
+            break;
+        case U_PROPS:
+            props_free(n->props);
+            n->props = (UiProps *)e->ptr;
+            break;
+        case U_TEXT:
+            free(n->text);
+            n->text = (char *)e->ptr, n->text_len = e->len;
+            break;
+        case U_SLOT:
+            if (n->slot && !e->ptr) u->nslots--;
+            if (!n->slot && e->ptr) u->nslots++;
+            free(n->slot);
+            n->slot = (char *)e->ptr;
+            break;
+        case U_LINK:
+            unlink_node(u, e->node);
+            if (e->parent >= 0) link_node(u, e->node, e->parent, e->before);
+            break;
+        case U_REMOVE:
+            mark_subtree(u, e->node, 0);
+            u->live += e->count;
+            break;
+        case U_MOUNT: {
+            UiMount *mt = &u->mounts[e->mount];
+            free(mt->key), free(mt->title), free(mt->owner), free(mt->slot);
+            *mt = e->was;
+            u->nodes[e->node].mount = e->node_mount;
+            break;
+        }
+        }
+    }
+    b->nundo = 0;
+}
+
+static void keep(Batch *b) {
+    ModUi *u = b->u;
+    for (int k = 0; k < b->nundo; k++) {
+        Undo *e = &b->undo[k];
+        switch (e->kind) {
+        case U_PROPS: props_free((UiProps *)e->ptr); break;
+        case U_TEXT:
+        case U_SLOT: free(e->ptr); break;
+        case U_MOUNT: free(e->was.key), free(e->was.title), free(e->was.owner), free(e->was.slot); break;
+        case U_REMOVE: free_subtree(u, e->node); break;
+        }
+    }
+    b->nundo = 0;
+}
+
+/* ---- the ops ---- */
+
+static int32_t take_slot(ModUi *u) {
+    if (u->free_head >= 0) {
+        const int32_t i = u->free_head;
+        u->free_head = u->nodes[i].next;
+        return i;
+    }
+    if (u->nnodes == u->capnodes) {
+        const int32_t cap = u->capnodes ? u->capnodes * 2 : 64;
+        UiNode *grown = (UiNode *)realloc(u->nodes, sizeof *grown * (size_t)cap);
+        if (!grown) return -1;
+        u->nodes = grown, u->capnodes = cap;
+    }
+    return u->nnodes++;
+}
+
+static int id_arg(Batch *b, const ModJson *v, const char *what, uint32_t *out) {
+    if (!v || !is_int(v, 1, 2147483647.0)) return refuse(b, "%s is a node id, a whole number from 1 to 2^31 - 1", what);
+    *out = (uint32_t)v->num;
+    return 1;
+}
+
+/* A live node of the mod's by id: its slot, or -1 with the refusal said */
+static int32_t node_arg(Batch *b, const ModJson *v, const char *what) {
+    uint32_t id;
+    if (!id_arg(b, v, what, &id)) return -1;
+    const int32_t i = find(b->u, id);
+    if (i < 0 || b->u->nodes[i].dead) {
+        refuse(b, "%s %u is no node of the mod's%s", what, id, i >= 0 ? " (removed by this batch)" : "");
+        return -1;
+    }
+    return i;
+}
+
+static int op_create(Batch *b, const ModJson *const *a, int n) {
+    ModUi *u = b->u;
+    uint32_t id;
+    if (n != 4) return refuse(b, "[\"create\", id, type, props]");
+    if (!id_arg(b, a[1], "its id", &id)) return 0;
+    const int32_t was = find(u, id);
+    if (was >= 0) return refuse(b, "node %u %s", id, u->nodes[was].dead ? "was removed by this batch: an id is used again only "
+                                "after the commit that removed it" : "already exists");
+    if (a[2]->type != MOD_JSON_STRING) return refuse(b, "its type is an element's name");
+    int t = 1;
+    while (t < MKWVK_UI_TYPE_COUNT && strcmp(type_names[t], a[2]->str)) t++;
+    if (t == MKWVK_UI_TYPE_COUNT) return refuse(b, "\"%.40s\" is not an element (docs/modding/ui.md lists them)", a[2]->str);
+    if (t == MKWVK_UI_WORLD) return refuse(b, "World is not there yet (the world layer, spec 10.2, is a later piece)");
+    if (u->live >= MODUI_NODES) return refuse(b, "a mod may have %d nodes", MODUI_NODES);
+    UiProps *p = props_from(b, t, NULL, a[3]);
+    if (!p) return 0;
+    const int32_t i = take_slot(u);
+    if (i < 0) return props_free(p), refuse(b, "out of memory");
+    UiNode *nd = &u->nodes[i];
+    memset(nd, 0, sizeof *nd);
+    nd->id = id, nd->type = (uint8_t)t, nd->props = p;
+    nd->parent = nd->first = nd->last = nd->prev = nd->next = nd->mount = -1;
+    hash_put(u, id, i);
+    u->live++;
+    const Undo e = {U_CREATE, i, -1, -1, NULL, 0, 0, 0, {0}, 0};
+    if (!journal(b, &e)) {
+        hash_del(u, id), slot_release(u, i), u->live--;
+        return 0;
+    }
+    return 1;
+}
+
+static int op_set(Batch *b, const ModJson *const *a, int n) {
+    if (n != 3) return refuse(b, "[\"set\", id, props]");
+    const int32_t i = node_arg(b, a[1], "its id");
+    if (i < 0) return 0;
+    UiNode *nd = &b->u->nodes[i];
+    if (a[2]->type != MOD_JSON_OBJECT) return refuse(b, "props are an object of plain values");
+    UiProps *p = props_from(b, nd->type, nd->props, a[2]);
+    if (!p) return 0;
+    const Undo e = {U_PROPS, i, -1, -1, nd->props, 0, 0, 0, {0}, 0};
+    if (!journal(b, &e)) return props_free(p), 0;
+    nd->props = p;
+    return 1;
+}
+
+static int op_text(Batch *b, const ModJson *const *a, int n) {
+    if (n != 3) return refuse(b, "[\"text\", id, string]");
+    const int32_t i = node_arg(b, a[1], "its id");
+    if (i < 0) return 0;
+    UiNode *nd = &b->u->nodes[i];
+    if (nd->type != MKWVK_UI_TEXT) return refuse(b, "node %u is a %s: only a Text has text", nd->id, type_names[nd->type]);
+    if (a[2]->type != MOD_JSON_STRING) return refuse(b, "a Text's text is a string");
+    const size_t len = strlen(a[2]->str);
+    if (len > MODUI_TEXT_BYTES) return refuse(b, "a Text's text is at most %d bytes (it has %zu)", MODUI_TEXT_BYTES, len);
+    char *t = (char *)malloc(len + 1);
+    if (!t) return refuse(b, "out of memory");
+    memcpy(t, a[2]->str, len + 1);
+    const Undo e = {U_TEXT, i, -1, -1, nd->text, nd->text_len, 0, 0, {0}, 0};
+    if (!journal(b, &e)) return free(t), 0;
+    nd->text = t, nd->text_len = (uint32_t)len;
+    return 1;
+}
+
+/* Whether a child of type c may go into a parent of type p (1), or why not */
+static const char *fits(int p, int c) {
+    if (!(E_PARENTS & (1u << p))) return "takes no children";
+    if (E_SURFACES & (1u << c)) return "cannot hold a surface (Hud, Window and SettingsPage are mounted, not inserted)";
+    if (p == MKWVK_UI_TABS && c != MKWVK_UI_TAB) return "holds only Tab";
+    if (c == MKWVK_UI_TAB && p != MKWVK_UI_TABS) return "cannot hold a Tab (a Tab goes in Tabs)";
+    return NULL;
+}
+
+static int op_insert(Batch *b, const ModJson *const *a, int n) {
+    ModUi *u = b->u;
+    if (n != 4) return refuse(b, "[\"insert\", parentId, id, beforeId or 0]");
+    const int32_t parent = node_arg(b, a[1], "its parent");
+    if (parent < 0) return 0;
+    const int32_t i = node_arg(b, a[2], "its node");
+    if (i < 0) return 0;
+    int32_t before = -1;
+    if (!(a[3]->type == MOD_JSON_NUMBER && a[3]->num == 0) && (before = node_arg(b, a[3], "before")) < 0) return 0;
+    UiNode *nd = &u->nodes[i];
+    const char *no = fits(u->nodes[parent].type, nd->type);
+    if (no) return refuse(b, "a %s %s", type_names[u->nodes[parent].type], no);
+    if (nd->mount >= 0) return refuse(b, "node %u is mounted: unmount it before it goes into a tree", nd->id);
+    if (before >= 0 && (u->nodes[before].parent != parent || before == i))
+        return refuse(b, "node %u is not a child of node %u", u->nodes[before].id, u->nodes[parent].id);
+    for (int32_t p = parent, steps = 0; p >= 0; p = u->nodes[p].parent)
+        if (p == i || ++steps > 2 * MODUI_NODES) return refuse(b, "node %u would be inside itself", nd->id);
+    const Undo e = {U_LINK, i, nd->parent, nd->parent >= 0 ? nd->next : -1, NULL, 0, 0, 0, {0}, 0};
+    if (!journal(b, &e)) return 0;
+    unlink_node(u, i);
+    link_node(u, i, parent, before);
+    b->linked = 1;
+    return 1;
+}
+
+static int unmount(Batch *b, int32_t i);
+
+static int op_remove(Batch *b, const ModJson *const *a, int n) {
+    ModUi *u = b->u;
+    if (n != 2) return refuse(b, "[\"remove\", id]");
+    const int32_t i = node_arg(b, a[1], "its id");
+    if (i < 0) return 0;
+    UiNode *nd = &u->nodes[i];
+    if (nd->mount >= 0 && !unmount(b, i)) return 0;
+    const Undo link = {U_LINK, i, nd->parent, nd->parent >= 0 ? nd->next : -1, NULL, 0, 0, 0, {0}, 0};
+    if (!journal(b, &link)) return 0;
+    unlink_node(u, i);
+    /* (the slots its subtree declares go when it is freed, once the batch is kept: until then they count, and their names
+       are free for another node: op_slot looks at live nodes only) */
+    const int count = mark_subtree(u, i, 1);
+    const Undo e = {U_REMOVE, i, -1, -1, NULL, 0, count, 0, {0}, 0};
+    if (!journal(b, &e)) {
+        mark_subtree(u, i, 0);
+        return 0;
+    }
+    u->live -= count;
+    return 1;
+}
+
+static int journal_mount(Batch *b, int k, int32_t node) {
+    UiMount *mt = &b->u->mounts[k];
+    const Undo e = {U_MOUNT, node, -1, -1, NULL, 0, 0, k, *mt, b->u->nodes[node].mount};
+    if (!journal(b, &e)) return 0;
+    /* (the journal holds the old strings now: the mount gets copies of its own when it keeps them) */
+    mt->key = mt->title = mt->owner = mt->slot = NULL;
+    if (e.was.key) mt->key = strdup(e.was.key);
+    if (e.was.title) mt->title = strdup(e.was.title);
+    if (e.was.owner) mt->owner = strdup(e.was.owner);
+    if (e.was.slot) mt->slot = strdup(e.was.slot);
+    if ((e.was.key && !mt->key) || (e.was.title && !mt->title) || (e.was.owner && !mt->owner) || (e.was.slot && !mt->slot))
+        return refuse(b, "out of memory");
+    return 1;
+}
+
+static int unmount(Batch *b, int32_t i) {
+    ModUi *u = b->u;
+    const int k = u->nodes[i].mount;
+    if (!journal_mount(b, k, i)) return 0;
+    mount_free(&u->mounts[k]);
+    u->nodes[i].mount = -1;
+    dirty = 1;
+    return 1;
+}
+
+static int op_unmount(Batch *b, const ModJson *const *a, int n) {
+    if (n != 2) return refuse(b, "[\"unmount\", id]");
+    const int32_t i = node_arg(b, a[1], "its id");
+    if (i < 0) return 0;
+    if (b->u->nodes[i].mount < 0) return refuse(b, "node %u is not mounted", b->u->nodes[i].id);
+    return unmount(b, i);
+}
+
+static int name_ok(const char *s) {
+    const size_t n = strlen(s);
+    if (!n || n > 64) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') ||
+              strchr("._:-", s[i])))
+            return 0;
+    return 1;
+}
+
+static int op_mount(Batch *b, const ModJson *const *a, int n) {
+    ModUi *u = b->u;
+    if (n != 3 && n != 4) return refuse(b, "[\"mount\", id, surface, opts]");
+    const int32_t i = node_arg(b, a[1], "its id");
+    if (i < 0) return 0;
+    UiNode *nd = &u->nodes[i];
+    if (a[2]->type != MOD_JSON_STRING) return refuse(b, "the surface is \"hud\", \"window\", \"settings\" or \"slot\"");
+    const char *sname = a[2]->str;
+    const int surface = !strcmp(sname, "hud") ? SURF_HUD : !strcmp(sname, "window") ? SURF_WINDOW
+                      : !strcmp(sname, "settings") ? SURF_SETTINGS : !strcmp(sname, "slot") ? SURF_SLOT : 0;
+    if (!strcmp(sname, "world")) return refuse(b, "the World surface is not there yet (spec 10.2: a later piece)");
+    if (!surface) return refuse(b, "\"%.20s\" is no surface: \"hud\", \"window\", \"settings\" or \"slot\"", sname);
+    const ModJson *opts = n == 4 ? a[3] : NULL;
+    if (opts && opts->type != MOD_JSON_OBJECT && opts->type != MOD_JSON_NULL) return refuse(b, "opts are an object");
+    if (nd->parent >= 0) return refuse(b, "node %u is in a tree: a root is mounted, not a child", nd->id);
+    /* the root's element: the surface's own, or any element but a surface (a slot's: never a surface) */
+    const int own = surface == SURF_HUD ? MKWVK_UI_HUD : surface == SURF_WINDOW ? MKWVK_UI_WINDOW
+                  : surface == SURF_SETTINGS ? MKWVK_UI_SETTINGS_PAGE : 0;
+    if ((E_SURFACES & (1u << nd->type)) && nd->type != own)
+        return refuse(b, "a %s cannot be mounted on \"%s\"", type_names[nd->type], sname);
+    /* the opts */
+    UiMount want;
+    memset(&want, 0, sizeof want);
+    want.node = i, want.surface = (uint8_t)surface, want.focus = 1;
+    char *strs[4] = {NULL, NULL, NULL, NULL};   /* key, title, owner, slot */
+    if (opts && opts->type == MOD_JSON_OBJECT)
+        for (const ModJson *v = opts->child; v; v = v->next) {
+            const char *k = v->key;
+            if (surface == SURF_HUD && !strcmp(k, "region") && enum_of(v, region_names) >= 0)
+                want.region = (uint8_t)enum_of(v, region_names), want.has_region = 1;
+            else if (surface == SURF_HUD && !strcmp(k, "anchor") && enum_of(v, anchor_names) >= 0)
+                want.anchor = (uint8_t)(enum_of(v, anchor_names) + 1), want.has_anchor = 1;
+            else if (surface == SURF_HUD && !strcmp(k, "margin") && v->type == MOD_JSON_NUMBER && v->num >= 0 && v->num <= 512)
+                want.margin = (float)v->num, want.has_margin = 1;
+            else if (surface == SURF_WINDOW && !strcmp(k, "id") && v->type == MOD_JSON_STRING && name_ok(v->str))
+                strs[0] = v->str;
+            else if (surface == SURF_WINDOW && !strcmp(k, "title") && v->type == MOD_JSON_STRING && strlen(v->str) <= 256)
+                strs[1] = v->str;
+            else if (surface == SURF_WINDOW && !strcmp(k, "focus") && (v->type == MOD_JSON_TRUE || v->type == MOD_JSON_FALSE))
+                want.focus = v->type == MOD_JSON_TRUE;
+            else if (surface == SURF_SLOT && !strcmp(k, "mod") && v->type == MOD_JSON_STRING && strlen(v->str) <= 256)
+                strs[2] = v->str;
+            else if (surface == SURF_SLOT && !strcmp(k, "name") && v->type == MOD_JSON_STRING && name_ok(v->str))
+                strs[3] = v->str;
+            else
+                return refuse(b, "\"%s\"'s opts take no \"%.40s\" of that value (docs/modding/ui.md, Surfaces)", sname, k);
+        }
+    if (surface == SURF_WINDOW && !strs[0]) {   /* (the Window element's id, else none) */
+        if (nd->props && nd->props->s[S_ID]) strs[0] = nd->props->s[S_ID];
+        else return refuse(b, "a window needs an id (its opts' \"id\", or the Window's)");
+    }
+    if (surface == SURF_SLOT && (!strs[2] || !strs[3])) return refuse(b, "a slot's opts are {mod: its owner's id, name}");
+    /* mounted already: a window the player closed opens again; anything else is refused */
+    if (nd->mount >= 0) {
+        UiMount *mt = &u->mounts[nd->mount];
+        if (!(mt->surface == SURF_WINDOW && surface == SURF_WINDOW && mt->closed))
+            return refuse(b, "node %u is mounted already", nd->id);
+    }
+    /* the caps, and the uniqueness of a window's id and of the settings page */
+    int windows = 0, huds = 0, fills = 0, k = -1;
+    for (int j = 0; j < MOUNTS; j++) {
+        const UiMount *mt = &u->mounts[j];
+        if (mt->node < 0) {
+            if (k < 0) k = j;
+            continue;
+        }
+        if (mt->node == i) continue;
+        windows += mt->surface == SURF_WINDOW, huds += mt->surface == SURF_HUD, fills += mt->surface == SURF_SLOT;
+        if (surface == SURF_SETTINGS && mt->surface == SURF_SETTINGS) return refuse(b, "the mod's settings page is mounted already");
+        if (surface == SURF_WINDOW && mt->surface == SURF_WINDOW && mt->key && !strcmp(mt->key, strs[0]))
+            return refuse(b, "the mod has a window \"%s\" already", strs[0]);
+    }
+    if (surface == SURF_WINDOW && windows >= MODUI_WINDOWS) return refuse(b, "a mod may have %d windows", MODUI_WINDOWS);
+    if (surface == SURF_HUD && huds >= MODUI_HUD_ROOTS) return refuse(b, "a mod may have %d HUD roots", MODUI_HUD_ROOTS);
+    if (surface == SURF_SLOT && fills >= MODUI_SLOT_FILLS) return refuse(b, "a mod may fill %d slots", MODUI_SLOT_FILLS);
+    if (nd->mount >= 0) k = nd->mount;
+    if (k < 0) return refuse(b, "the mod's mounts are full");
+    if (!journal_mount(b, k, i)) return 0;
+    UiMount *mt = &u->mounts[k];
+    free(mt->key), free(mt->title), free(mt->owner), free(mt->slot);
+    *mt = want;
+    if ((strs[0] && !(mt->key = strdup(strs[0]))) || (strs[1] && !(mt->title = strdup(strs[1]))) ||
+        (strs[2] && !(mt->owner = strdup(strs[2]))) || (strs[3] && !(mt->slot = strdup(strs[3]))))
+        return refuse(b, "out of memory");
+    mt->order = ++mount_order;
+    mt->opened = ++open_serial;
+    nd->mount = k;
+    dirty = 1;
+    return 1;
+}
+
+static int op_slot(Batch *b, const ModJson *const *a, int n) {
+    ModUi *u = b->u;
+    if (n != 3) return refuse(b, "[\"slot\", id, name or null]");
+    const int32_t i = node_arg(b, a[1], "its id");
+    if (i < 0) return 0;
+    UiNode *nd = &u->nodes[i];
+    char *name = NULL;
+    if (a[2]->type != MOD_JSON_NULL) {
+        if (a[2]->type != MOD_JSON_STRING || !name_ok(a[2]->str))
+            return refuse(b, "a slot's name is 1 to 64 of a-z, A-Z, 0-9, '.', '_', ':' and '-'");
+        if (!(E_PARENTS & (1u << nd->type)) || (E_SURFACES & (1u << nd->type)) || nd->type == MKWVK_UI_TABS)
+            return refuse(b, "a %s cannot be a slot (a slot holds other mods' roots: a container, a Button or a Badge)",
+                          type_names[nd->type]);
+        for (int32_t c = 0; c < u->nnodes; c++)
+            if (c != i && u->nodes[c].id && !u->nodes[c].dead && u->nodes[c].slot && !strcmp(u->nodes[c].slot, a[2]->str))
+                return refuse(b, "the mod has a slot \"%s\" already (node %u)", a[2]->str, u->nodes[c].id);
+        if (!nd->slot && u->nslots >= MODUI_SLOTS) return refuse(b, "a mod may declare %d slots", MODUI_SLOTS);
+        if (!(name = strdup(a[2]->str))) return refuse(b, "out of memory");
+    }
+    const Undo e = {U_SLOT, i, -1, -1, nd->slot, 0, 0, 0, {0}, 0};
+    if (!journal(b, &e)) return free(name), 0;
+    if (nd->slot && !name) u->nslots--;
+    if (!nd->slot && name) u->nslots++;
+    nd->slot = name;
+    return 1;
+}
+
+/* Every tree's depth within MODUI_DEPTH: 1, or 0 with the refusal said */
+static int depth_ok(Batch *b) {
+    ModUi *u = b->u;
+    for (int32_t r = 0; r < u->nnodes; r++) {
+        if (!u->nodes[r].id || u->nodes[r].dead || u->nodes[r].parent >= 0) continue;
+        int depth = 1;
+        for (int32_t c = r;;) {
+            if (depth > MODUI_DEPTH) return refuse(b, "node %u's tree is deeper than %d", u->nodes[r].id, MODUI_DEPTH);
+            if (u->nodes[c].first >= 0) {
+                c = u->nodes[c].first, depth++;
+                continue;
+            }
+            while (c != r && u->nodes[c].next < 0) c = u->nodes[c].parent, depth--;
+            if (c == r) break;
+            c = u->nodes[c].next;
+        }
+    }
+    return 1;
+}
+
+static const struct {
+    const char *name;
+    int (*fn)(Batch *, const ModJson *const *, int);
+} ops[] = {{"create", op_create}, {"set", op_set},         {"text", op_text},   {"insert", op_insert},
+           {"remove", op_remove}, {"mount", op_mount},     {"unmount", op_unmount}, {"slot", op_slot}};
+
+static int fault(ModRt *m, const char *why) {
+    modrt_fault(m, "longshot/ui commit", why);
+    return 0;
+}
+
+int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t why_cap) {
+    char own[320];
+    if (!why || !why_cap) why = own, why_cap = sizeof own;
+    why[0] = 0;
+    if (!m || m->stopped) return snprintf(why, why_cap, "the mod is stopped"), 0;
+    if (len > MODUI_BATCH_BYTES) {
+        snprintf(why, why_cap, "the batch is %zu bytes of JSON, over the %d a batch may be", len, MODUI_BATCH_BYTES);
+        return fault(m, why);
+    }
+    char jwhy[200];
+    ModJson *root = mod_json_parse(text, len, jwhy, sizeof jwhy);
+    if (!root) {
+        snprintf(why, why_cap, "the batch is not JSON the host takes: %s", jwhy);
+        return fault(m, why);
+    }
+    if (root->type != MOD_JSON_ARRAY) {
+        mod_json_free(root);
+        snprintf(why, why_cap, "a batch is an array of ops");
+        return fault(m, why);
+    }
+    if (root->count > MODUI_OPS) {   /* (mod_json refuses more first: the same cap) */
+        mod_json_free(root);
+        snprintf(why, why_cap, "a batch has at most %d ops", MODUI_OPS);
+        return fault(m, why);
+    }
+    ModUi *u = m->ui ? m->ui : ui_new(m);
+    if (!u) {
+        mod_json_free(root);
+        snprintf(why, why_cap, "out of memory");
+        return fault(m, why);
+    }
+    Batch b = {u, why, why_cap, -1, NULL, NULL, 0, 0, 0};
+    int ok = 1, index = 0;
+    for (const ModJson *op = root->child; ok && op; op = op->next, index++) {
+        b.op = index, b.opname = NULL;
+        const ModJson *a[5];
+        int n = 0;
+        if (op->type != MOD_JSON_ARRAY || !op->child || op->child->type != MOD_JSON_STRING) {
+            ok = refuse(&b, "an op is an array that starts with its name");
+            break;
+        }
+        for (const ModJson *v = op->child; v && n < 5; v = v->next) a[n++] = v;
+        if (op->count > 4) {
+            ok = refuse(&b, "too many parts");
+            break;
+        }
+        b.opname = a[0]->str;
+        size_t k = 0;
+        while (k < sizeof ops / sizeof *ops && strcmp(ops[k].name, a[0]->str)) k++;
+        if (k == sizeof ops / sizeof *ops) {
+            b.opname = NULL;
+            ok = refuse(&b, "\"%.20s\" is no op: create, set, text, insert, remove, mount, unmount, slot", a[0]->str);
+            break;
+        }
+        ok = ops[k].fn(&b, a, n);
+    }
+    b.op = -1;
+    if (ok && b.linked) ok = depth_ok(&b);
+    if (ok) {
+        keep(&b);
+        dirty = 1;
+    } else {
+        rollback(&b);
+    }
+    free(b.undo);
+    mod_json_free(root);
+    return ok ? 1 : fault(m, why);
+}
+
+/* ---- the mods: gone, and their events ---- */
+
+static ModUi *ui_by_serial(uint32_t serial) {
+    for (int i = 0; i < nuis; i++)
+        if (uis[i]->serial == serial) return uis[i];
+    return NULL;
+}
+
+void modrt_ui_set_event_sink(ModRt *m, ModUiEventSink sink, void *user) {
+    ModUi *u = m->ui ? m->ui : ui_new(m);
+    if (!u) return;
+    u->sink = sink, u->sink_user = user;
+}
+
+void modui_mod_gone(ModRt *m) {
+    ModUi *u = m->ui;
+    if (!u) return;
+#ifndef MODUI_NO_JS
+    if (m->cx) JS_FreeValue(m->cx, u->js_events);
+#endif
+    u->js_events = JS_UNDEFINED;
+    for (int i = 0; i < nuis; i++)
+        if (uis[i] == u) {
+            uis[i] = uis[--nuis];
+            break;
+        }
+    ui_free(u);
+    m->ui = NULL;
+    dirty = 1;
+}
+
+const char *modui_event_name(int kind) {
+    static const char *const names[MKWVK_UI_EVENT_COUNT] = {"", "press", "change", "submit", "focus", "blur", "close", "layout"};
+    return kind > 0 && kind < MKWVK_UI_EVENT_COUNT ? names[kind] : "";
+}
+
+typedef struct {
+    MkwVkUiEvent e;
+    char *text;               /* (malloc'd copy) */
+} Posted;
+static Posted ring[MODUI_EVENTS];
+static int ring_first, ring_n;
+static char ring_lock;
+static uint64_t ring_dropped;
+
+static void lock(void) {
+    while (__atomic_test_and_set(&ring_lock, __ATOMIC_ACQUIRE))
+        while (__atomic_load_n(&ring_lock, __ATOMIC_RELAXED)) {
+        }
+}
+static void unlock(void) { __atomic_clear(&ring_lock, __ATOMIC_RELEASE); }
+
+void modui_host_post(const MkwVkUiEvent *e) {
+    if (!e || e->kind < MKWVK_UI_EVENT_PRESS || e->kind >= MKWVK_UI_EVENT_COUNT) return;
+    char *text = NULL;
+    if (e->value_kind == MKWVK_UI_VALUE_TEXT) {
+        const uint32_t n = e->text && e->text_len <= MODUI_TEXT_BYTES ? e->text_len : 0;
+        if (!(text = (char *)malloc(n + 1))) return;
+        if (n) memcpy(text, e->text, n);
+        text[n] = 0;
+    }
+    lock();
+    if (ring_n == MODUI_EVENTS) {
+        ring_dropped++;
+        unlock();
+        free(text);
+        return;
+    }
+    Posted *p = &ring[(ring_first + ring_n++) % MODUI_EVENTS];
+    p->e = *e;
+    p->e.text = NULL;
+    p->text = text;
+    if (text) p->e.text_len = (uint32_t)strlen(text);
+    unlock();
+}
+
+void modui_frame_begin(void) {
+    static Posted taken[MODUI_EVENTS];
+    static uint64_t told_dropped;
+    if (!__atomic_load_n(&ring_n, __ATOMIC_RELAXED)) return;
+    lock();
+    const int n = ring_n;
+    for (int i = 0; i < n; i++) taken[i] = ring[(ring_first + i) % MODUI_EVENTS];
+    ring_first = (ring_first + n) % MODUI_EVENTS, ring_n = 0;
+    const uint64_t dropped = ring_dropped;
+    unlock();
+    if (dropped != told_dropped) {
+        hos_log_at(MODRT_LOG_WARN, "script runtime: the mods' UI dropped %llu events (more than %d in a frame)",
+                   (unsigned long long)(dropped - told_dropped), MODUI_EVENTS);
+        told_dropped = dropped;
+    }
+    /* a window the player closed: hidden at once, whatever the mod does with the event */
+    for (int i = 0; i < n; i++) {
+        if (taken[i].e.kind != MKWVK_UI_EVENT_CLOSE) continue;
+        ModUi *u = ui_by_serial(taken[i].e.mod);
+        const int32_t node = u ? find(u, taken[i].e.node) : -1;
+        if (node >= 0 && u->nodes[node].mount >= 0 && u->mounts[u->nodes[node].mount].surface == SURF_WINDOW)
+            u->mounts[u->nodes[node].mount].closed = 1, dirty = 1;
+    }
+    /* each mod's events, in load order, in the order they came */
+    ModUiEvent evs[MODUI_EVENTS];
+    for (int r = 0; r < modrt_nrunning; r++) {
+        ModRt *m = modrt_running[r];
+        ModUi *u = m->ui;
+        if (!u || m->stopped || !u->sink) continue;
+        int k = 0;
+        for (int i = 0; i < n; i++)
+            if (taken[i].e.mod == u->serial) {
+                const MkwVkUiEvent *e = &taken[i].e;
+                evs[k++] = (ModUiEvent){e->node, e->kind, e->value_kind, e->a, e->b, taken[i].text ? taken[i].text : "",
+                                        taken[i].text ? e->text_len : 0};
+            }
+        if (k) u->sink(m, evs, k, u->sink_user);
+    }
+    for (int i = 0; i < n; i++) free(taken[i].text);
+}
+
+/* ---- the snapshot ---- */
+
+/* A snapshot's block: the header the host needs, then the snapshot and everything it points at */
+typedef struct SnapBlock {
+    struct SnapBlock *next;   /* (on the stack of the ones the renderer let go) */
+    MkwVkUiSnapshot s;
+} SnapBlock;
+
+static SnapBlock *latest;     /* published, not taken yet (atomic) */
+static SnapBlock *held;       /* the renderer's (its thread only) */
+static SnapBlock *retired;    /* let go by the renderer, to free (a lock-free stack: pushed by it, taken whole here) */
+static uint64_t snap_serial;
+
+typedef struct {
+    MkwVkUiNode *nodes;
+    int nnodes, capnodes;
+    MkwVkUiSurface *surfaces;
+    int nsurfaces, capsurfaces;
+    MkwVkUiMod *mods;
+    int nmods;
+    char *strs;               /* the strings, each NUL-terminated; a pointer in a node is its offset + 1 until the end */
+    size_t nstrs, capstrs;
+    size_t *ptrs;             /* the options' arrays: string offsets + 1 */
+    int nptrs, capptrs;
+    int failed;
+} Build;
+
+static void *grow(void *p, int *cap, int need, size_t each, int *failed) {
+    if (need <= *cap) return p;
+    int cap2 = *cap ? *cap : 64;
+    while (cap2 < need) cap2 *= 2;
+    void *g = realloc(p, each * (size_t)cap2);
+    if (!g) {
+        *failed = 1;
+        return p;
+    }
+    *cap = cap2;
+    return g;
+}
+
+/* A string into the pool: its offset + 1 as a pointer (NULL stays NULL) */
+static const char *pool(Build *bd, const char *s, size_t n) {
+    if (!s) return NULL;
+    if (bd->nstrs + n + 1 > bd->capstrs) {
+        size_t cap = bd->capstrs ? bd->capstrs : 4096;
+        while (cap < bd->nstrs + n + 1) cap *= 2;
+        char *g = (char *)realloc(bd->strs, cap);
+        if (!g) {
+            bd->failed = 1;
+            return NULL;
+        }
+        bd->strs = g, bd->capstrs = cap;
+    }
+    const size_t at = bd->nstrs;
+    memcpy(bd->strs + at, s, n);
+    bd->strs[at + n] = 0;
+    bd->nstrs += n + 1;
+    return (const char *)(uintptr_t)(at + 1);
+}
+
+static void told_deep(void) {
+    static int told;
+    if (!told++) hos_log_at(MODRT_LOG_WARN, "script runtime: the mods' UI, composed through slots, is deeper than %d: the "
+                            "deeper part is not shown", MODUI_DEPTH);
+}
+
+/* Node i of u's tree, and its subtree, into the snapshot under parent: its index, or -1 when it is not shown */
+static int emit(Build *bd, ModUi *u, int32_t i, int parent, int depth) {
+    if (depth > MODUI_DEPTH) {
+        told_deep();
+        return -1;
+    }
+    bd->nodes = (MkwVkUiNode *)grow(bd->nodes, &bd->capnodes, bd->nnodes + 1, sizeof *bd->nodes, &bd->failed);
+    if (bd->failed) return -1;
+    const UiNode *nd = &u->nodes[i];
+    const UiProps *p = nd->props;
+    const int at = bd->nnodes++;
+    MkwVkUiNode out = p ? p->n : (MkwVkUiNode){0};
+    out.id = nd->id, out.type = nd->type, out.mod = (uint16_t)u->snap_mod;
+    out.parent = parent, out.first = out.next = -1;
+    if (nd->slot) out.flags |= MKWVK_UI_FLAG_SLOT;
+    out.text = NULL, out.text_len = 0;
+    out.label = out.title = out.placeholder = out.help = out.unit = out.focus_key = out.key = out.src = NULL;
+    out.options = NULL, out.noptions = 0;
+    if (nd->type == MKWVK_UI_TEXT) out.text = pool(bd, nd->text ? nd->text : "", nd->text_len), out.text_len = nd->text_len;
+    if (p) {
+        if (nd->type == MKWVK_UI_TEXT_INPUT || nd->type == MKWVK_UI_KEYBIND)
+            out.text = pool(bd, p->s[S_VALUE] ? p->s[S_VALUE] : "", p->slen[S_VALUE]), out.text_len = p->slen[S_VALUE];
+        out.label = pool(bd, p->s[S_LABEL], p->slen[S_LABEL]);
+        out.title = pool(bd, p->s[S_TITLE], p->slen[S_TITLE]);
+        out.placeholder = pool(bd, p->s[S_PLACEHOLDER], p->slen[S_PLACEHOLDER]);
+        out.help = pool(bd, p->s[S_HELP], p->slen[S_HELP]);
+        out.unit = pool(bd, p->s[S_UNIT], p->slen[S_UNIT]);
+        out.focus_key = pool(bd, p->s[S_FOCUS_KEY], p->slen[S_FOCUS_KEY]);
+        out.key = pool(bd, p->s[S_KEY], p->slen[S_KEY]);
+        out.src = pool(bd, p->s[S_SRC], p->slen[S_SRC]);
+        if (p->noptions) {
+            bd->ptrs = (size_t *)grow(bd->ptrs, &bd->capptrs, bd->nptrs + p->noptions, sizeof *bd->ptrs, &bd->failed);
+            if (bd->failed) return -1;
+            out.options = (const char *const *)(uintptr_t)(bd->nptrs + 1);
+            out.noptions = p->noptions;
+            for (int k = 0; k < p->noptions; k++)
+                bd->ptrs[bd->nptrs++] = (size_t)(uintptr_t)pool(bd, p->options[k], strlen(p->options[k]));
+        }
+    }
+    bd->nodes[at] = out;
+    int prev = -1;
+    for (int32_t c = nd->first; c >= 0; c = u->nodes[c].next) {
+        const int k = emit(bd, u, c, at, depth + 1);
+        if (k < 0) continue;
+        if (prev < 0) bd->nodes[at].first = k;
+        else bd->nodes[prev].next = k;
+        prev = k;
+    }
+    if (nd->slot) {   /* the roots other mods (or this one) mounted into it, in load order, then in the order mounted */
+        for (int r = 0; r < modrt_nrunning; r++) {
+            ModUi *f = modrt_running[r]->ui;
+            if (!f || f->snap_mod < 0) continue;
+            for (;;) {   /* (the fills of this mod's in mount order: the oldest not yet emitted, each time) */
+                UiMount *best = NULL;
+                for (int j = 0; j < MOUNTS; j++) {
+                    UiMount *mt = &f->mounts[j];
+                    if (mt->node < 0 || mt->surface != SURF_SLOT || mt->emitting || mt->closed) continue;
+                    if (strcmp(mt->owner, u->m->id) || strcmp(mt->slot, nd->slot)) continue;
+                    if (f->nodes[mt->node].snap == (int32_t)snap_serial) continue;   /* (emitted already) */
+                    if (!best || mt->order < best->order) best = mt;
+                }
+                if (!best) break;
+                best->emitting = 1;
+                f->nodes[best->node].snap = (int32_t)snap_serial;
+                const int k = emit(bd, f, best->node, at, depth + 1);
+                best->emitting = 0;
+                if (k < 0) continue;
+                if (prev < 0) bd->nodes[at].first = k;
+                else bd->nodes[prev].next = k;
+                prev = k;
+            }
+        }
+    }
+    return at;
+}
+
+static void surfaces_of(Build *bd, int kind) {
+    for (int r = 0; r < modrt_nrunning; r++) {
+        ModUi *u = modrt_running[r]->ui;
+        if (!u || u->snap_mod < 0) continue;
+        uint64_t after = 0;
+        for (;;) {   /* (this mod's mounts of the kind, in the order mounted) */
+            UiMount *mt = NULL;
+            for (int j = 0; j < MOUNTS; j++) {
+                UiMount *c = &u->mounts[j];
+                if (c->node >= 0 && c->surface == kind && c->order > after && (!mt || c->order < mt->order)) mt = c;
+            }
+            if (!mt) break;
+            after = mt->order;
+            if (mt->closed) continue;
+            mt->emitting = 1;
+            const int root = emit(bd, u, mt->node, -1, 1);
+            mt->emitting = 0;
+            if (root < 0) continue;
+            bd->surfaces = (MkwVkUiSurface *)grow(bd->surfaces, &bd->capsurfaces, bd->nsurfaces + 1, sizeof *bd->surfaces,
+                                                   &bd->failed);
+            if (bd->failed) return;
+            const UiProps *p = u->nodes[mt->node].props;
+            const int hud_el = u->nodes[mt->node].type == MKWVK_UI_HUD && p;
+            MkwVkUiSurface s = {0};
+            s.kind = (uint8_t)kind;
+            s.mod = (uint16_t)u->snap_mod;
+            s.root = root;
+            s.focus = mt->focus;
+            s.opened = mt->opened;
+            if (kind == SURF_HUD) {
+                s.region = mt->has_region ? mt->region : hud_el && (p->has >> P_REGION & 1) ? p->region : MKWVK_UI_REGION_TOP_LEFT;
+                s.anchor = mt->has_anchor ? mt->anchor : hud_el && (p->has >> P_ANCHOR & 1) ? p->anchor : MKWVK_UI_ALIGN_DEFAULT;
+                s.margin = mt->has_margin ? mt->margin : hud_el && (p->has >> P_MARGIN & 1) ? p->margin : 32.0f;
+            }
+            if (kind == SURF_WINDOW) {
+                const char *title = mt->title ? mt->title : p && p->s[S_TITLE] ? p->s[S_TITLE] : "";
+                s.key = pool(bd, mt->key, strlen(mt->key));
+                s.title = pool(bd, title, strlen(title));
+            }
+            bd->surfaces[bd->nsurfaces++] = s;
+        }
+    }
+}
+
+static void free_retired(void) {
+    SnapBlock *r = __atomic_exchange_n(&retired, NULL, __ATOMIC_ACQUIRE);
+    while (r) {
+        SnapBlock *next = r->next;
+        free(r);
+        r = next;
+    }
+}
+
+/* The block of a build: the snapshot, its nodes, surfaces, mods, the options' arrays and the strings, every pointer made
+   real. NULL when out of memory */
+static SnapBlock *finish(Build *bd) {
+    const size_t nodes = sizeof(MkwVkUiNode) * (size_t)bd->nnodes, surfaces = sizeof(MkwVkUiSurface) * (size_t)bd->nsurfaces,
+                 mods = sizeof(MkwVkUiMod) * (size_t)bd->nmods, ptrs = sizeof(const char *) * (size_t)bd->nptrs;
+    SnapBlock *blk = (SnapBlock *)malloc(sizeof *blk + nodes + surfaces + mods + ptrs + bd->nstrs);
+    if (!blk) return NULL;
+    char *at = (char *)(blk + 1);
+    MkwVkUiNode *n = (MkwVkUiNode *)at;
+    at += nodes;
+    MkwVkUiSurface *s = (MkwVkUiSurface *)at;
+    at += surfaces;
+    MkwVkUiMod *md = (MkwVkUiMod *)at;
+    at += mods;
+    const char **pa = (const char **)at;
+    at += ptrs;
+    char *strs = at;
+    if (bd->nstrs) memcpy(strs, bd->strs, bd->nstrs);
+#define REAL(p) ((p) ? strs + ((uintptr_t)(p) - 1) : NULL)
+    for (int i = 0; i < bd->nptrs; i++) pa[i] = bd->ptrs[i] ? strs + (bd->ptrs[i] - 1) : NULL;
+    for (int i = 0; i < bd->nnodes; i++) {
+        n[i] = bd->nodes[i];
+        n[i].text = REAL(n[i].text), n[i].label = REAL(n[i].label), n[i].title = REAL(n[i].title);
+        n[i].placeholder = REAL(n[i].placeholder), n[i].help = REAL(n[i].help), n[i].unit = REAL(n[i].unit);
+        n[i].focus_key = REAL(n[i].focus_key), n[i].key = REAL(n[i].key), n[i].src = REAL(n[i].src);
+        n[i].options = n[i].options ? pa + ((uintptr_t)n[i].options - 1) : NULL;
+    }
+    for (int i = 0; i < bd->nsurfaces; i++) {
+        s[i] = bd->surfaces[i];
+        s[i].key = REAL(s[i].key), s[i].title = REAL(s[i].title);
+    }
+    for (int i = 0; i < bd->nmods; i++) md[i].serial = bd->mods[i].serial, md[i].id = REAL(bd->mods[i].id);
+#undef REAL
+    blk->next = NULL;
+    blk->s.version = MKWVK_UI_SNAPSHOT_VERSION;
+    blk->s.nnodes = (uint32_t)bd->nnodes, blk->s.nsurfaces = (uint32_t)bd->nsurfaces, blk->s.nmods = (uint32_t)bd->nmods;
+    blk->s.serial = snap_serial;
+    blk->s.nodes = n, blk->s.surfaces = s, blk->s.mods = md;
+    return blk;
+}
+
+void modui_frame_end(void) {
+    free_retired();
+    if (!dirty) return;
+    dirty = 0;
+    snap_serial++;
+    Build bd;
+    memset(&bd, 0, sizeof bd);
+    /* the mods in load order: the running ones with a UI */
+    bd.mods = (MkwVkUiMod *)calloc((size_t)(modrt_nrunning ? modrt_nrunning : 1), sizeof *bd.mods);
+    if (!bd.mods) bd.failed = 1;
+    for (int i = 0; i < nuis; i++) uis[i]->snap_mod = -1;
+    for (int r = 0; r < modrt_nrunning && !bd.failed; r++) {
+        ModRt *m = modrt_running[r];
+        if (!m->ui || m->stopped) continue;
+        m->ui->snap_mod = bd.nmods;
+        bd.mods[bd.nmods].serial = m->ui->serial;
+        bd.mods[bd.nmods].id = pool(&bd, m->id, strlen(m->id));
+        bd.nmods++;
+    }
+    if (!bd.failed) surfaces_of(&bd, SURF_HUD);
+    if (!bd.failed) surfaces_of(&bd, SURF_WINDOW);
+    if (!bd.failed) surfaces_of(&bd, SURF_SETTINGS);
+    SnapBlock *blk = bd.failed ? NULL : finish(&bd);
+    free(bd.nodes), free(bd.surfaces), free(bd.mods), free(bd.strs), free(bd.ptrs);
+    if (!blk) {
+        dirty = 1;   /* (tried again next frame) */
+        static int told;
+        if (!told++) hos_log_at(MODRT_LOG_WARN, "script runtime: the mods' UI could not be put together (out of memory)");
+        return;
+    }
+    SnapBlock *old = __atomic_exchange_n(&latest, blk, __ATOMIC_ACQ_REL);
+    free(old);   /* (published and never taken: the renderer never saw it) */
+}
+
+// doc: docs/dev/reference/architecture.md#mod-ui-in-the-renderer (rule 1: one immutable snapshot, handed over by a pointer)
+const MkwVkUiSnapshot *modui_host_snapshot(void) {
+    if (__atomic_load_n(&latest, __ATOMIC_RELAXED)) {
+        SnapBlock *n = __atomic_exchange_n(&latest, NULL, __ATOMIC_ACQUIRE);
+        if (n) {
+            if (held) {   /* (let go: pushed for the main thread to free) */
+                SnapBlock *top = __atomic_load_n(&retired, __ATOMIC_RELAXED);
+                do held->next = top;
+                while (!__atomic_compare_exchange_n(&retired, &top, held, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+            }
+            held = n;
+        }
+    }
+    return held ? &held->s : NULL;
+}
+
+/* ---- the script's side ---- */
+
+#ifndef MODUI_NO_JS
+
+static JSValue js_commit(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    if (!m || m->stopped) return JS_FALSE;
+    JSValue text = argc < 1 ? JS_UNDEFINED
+                 : JS_IsString(argv[0]) ? JS_DupValue(cx, argv[0]) : JS_JSONStringify(cx, argv[0], JS_UNDEFINED, JS_UNDEFINED);
+    if (JS_IsException(text)) return text;   /* (the script's own error: a getter threw, a cycle) */
+    size_t len = 0;
+    const char *s = JS_IsString(text) ? JS_ToCStringLen(cx, &len, text) : NULL;
+    JS_FreeValue(cx, text);
+    if (!s) {
+        if (JS_HasException(cx)) return JS_EXCEPTION;
+        return JS_ThrowTypeError(cx, "longshot/ui commit: ops are an array of ops");
+    }
+    char why[320];
+    const int ok = modui_commit_json(m, s, len, why, sizeof why);
+    JS_FreeCString(cx, s);
+    return JS_NewBool(cx, ok);
+}
+
+/* onEvents's sink: the frame's events to the mod's function, as [[nodeId, eventName, payload], ...] */
+static void js_sink(ModRt *m, const ModUiEvent *evs, int n, void *user) {
+    (void)user;
+    ModUi *u = m->ui;
+    if (!u || !JS_IsFunction(m->cx, u->js_events)) return;
+    JSContext *cx = m->cx;
+    JS_UpdateStackTop(m->rt);
+    JSValue list = JS_NewArray(cx);
+    for (int i = 0; i < n && !JS_IsException(list); i++) {
+        const ModUiEvent *e = &evs[i];
+        JSValue one = JS_NewArray(cx), payload = JS_NULL;
+        switch (e->value_kind) {
+        case MKWVK_UI_VALUE_NUMBER: payload = JS_NewFloat64(cx, e->a); break;
+        case MKWVK_UI_VALUE_BOOL: payload = JS_NewBool(cx, e->a != 0); break;
+        case MKWVK_UI_VALUE_TEXT: payload = JS_NewStringLen(cx, e->text, e->text_len); break;
+        case MKWVK_UI_VALUE_SIZE:
+            payload = JS_NewObject(cx);
+            if (!JS_IsException(payload)) {
+                JS_DefinePropertyValueStr(cx, payload, "width", JS_NewFloat64(cx, e->a), JS_PROP_C_W_E);
+                JS_DefinePropertyValueStr(cx, payload, "height", JS_NewFloat64(cx, e->b), JS_PROP_C_W_E);
+            }
+            break;
+        }
+        if (JS_IsException(one) || JS_IsException(payload) ||
+            JS_DefinePropertyValueUint32(cx, one, 0, JS_NewInt64(cx, e->node), JS_PROP_C_W_E) < 0 ||
+            JS_DefinePropertyValueUint32(cx, one, 1, JS_NewString(cx, modui_event_name(e->kind)), JS_PROP_C_W_E) < 0 ||
+            JS_DefinePropertyValueUint32(cx, one, 2, payload, JS_PROP_C_W_E) < 0 ||
+            JS_DefinePropertyValueUint32(cx, list, (uint32_t)i, one, JS_PROP_C_W_E) < 0) {
+            JS_FreeValue(cx, list);
+            list = JS_EXCEPTION;
+        }
+    }
+    if (JS_IsException(list)) {
+        JS_FreeValue(cx, JS_GetException(cx));
+        modrt_fault(m, "longshot/ui events", "its events could not be made: out of memory");
+        return;
+    }
+    JSValue fn = JS_DupValue(cx, u->js_events);   /* (the call may replace it) */
+    modrt_call(m, fn, 1, &list, "longshot/ui events", MODRT_CALLBACK_NS);
+    JS_FreeValue(cx, fn);
+    JS_FreeValue(cx, list);
+}
+
+static JSValue js_on_events(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    if (!m) return JS_UNDEFINED;
+    if (argc < 1 || !(JS_IsFunction(cx, argv[0]) || JS_IsNull(argv[0])))
+        return JS_ThrowTypeError(cx, "longshot/ui onEvents: a function (or null)");
+    ModUi *u = m->ui ? m->ui : ui_new(m);
+    if (!u) return JS_ThrowOutOfMemory(cx);
+    JS_FreeValue(cx, u->js_events);
+    u->js_events = JS_IsNull(argv[0]) ? JS_UNDEFINED : JS_DupValue(cx, argv[0]);
+    u->sink = JS_IsNull(argv[0]) ? NULL : js_sink;
+    return JS_UNDEFINED;
+}
+
+int modui_js_define(ModRt *m, JSValueConst obj) {
+    JSContext *cx = m->cx;
+    JSValue commit = JS_NewCFunction(cx, js_commit, "commit", 1);
+    if (JS_IsException(commit) || JS_DefinePropertyValueStr(cx, obj, "commit", commit, JS_PROP_ENUMERABLE) < 0) return 0;
+    JSValue on = JS_NewCFunction(cx, js_on_events, "onEvents", 1);
+    if (JS_IsException(on) || JS_DefinePropertyValueStr(cx, obj, "onEvents", on, JS_PROP_ENUMERABLE) < 0) return 0;
+    return 1;
+}
+
+#endif

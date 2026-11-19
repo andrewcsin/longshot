@@ -11,6 +11,7 @@
 #include "mod_archive.h"
 #include "mod_json.h"
 #include "mod_manifest.h"
+#include "ui.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -672,6 +673,7 @@ static void on_frame(void *user, uint64_t frame) {
     frame_payload = (lsapi_frame){(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), last ? (double)(now - last) / 1e9 : 0.0};
     last = now;
     modrt_frame_begin(frame_payload.frame);
+    modui_frame_begin();   /* (the UI's events of the last frame first: the frame's callbacks see their state) */
     lsapi_fire_game_frame(&frame_payload);
     modstore_fire_loaded();   /* (storage.save.loaded, order 1: after frame, before update; host/modapi/storage.c) */
 }
@@ -685,6 +687,7 @@ static void on_update(void *user, uint64_t frame) {
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
     modrt_frame_end();
     modrt_reap(on_gone);
+    modui_frame_end();   /* (after the reap: a stopped mod's UI is gone from the snapshot the frame it stops) */
 }
 
 void modrt_start(void) {

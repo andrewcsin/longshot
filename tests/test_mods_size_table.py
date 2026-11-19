@@ -271,8 +271,9 @@ def documented_example_checks(exe, tmp):
     run("a single mod is not the collection root", mods / "_01-example", expected)
 
 
-def routing_checks(cc, tmp, zstandard, host):
-    """mods.c and prompts.c as they are, over folders: what the game is served"""
+def build_fixture(cc, tmp, host):
+    """the fixture program: mods.c, prompts.c, texts.c and the rest as they are, over the POSIX file calls and a main that opens the
+    paths it is given (hos_mods_init, then hos_mods_romfs for each): its output is 'open <path>: <what was served>' per path"""
     posix = (ROOT / "host/posix/win32_posix.c").read_text(encoding="utf-8")
     src = tmp / "src"
     src.mkdir(parents=True)
@@ -350,7 +351,12 @@ int main(int argc, char **argv) {
                     str(src / "mods.c"),
                     str(src / "mods_list.c"), str(src / "prompts.c"), str(src / "texts.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(tmp / "posix.c"), str(tmp / "main.c"),
                     *(str(ZSTD / f) for f in ZSTD_SOURCES), "-o", str(exe)], check=True)
+    return exe
 
+
+def routing_checks(cc, tmp, zstandard, host):
+    """mods.c and prompts.c as they are, over folders: what the game is served"""
+    exe = build_fixture(cc, tmp, host)
     documented_example_checks(exe, tmp / "documented-example")
 
     def case(name, mods, ours=OURS, opens=(TABLE, FONT), generated=None, coop=False):

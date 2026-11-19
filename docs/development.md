@@ -1766,7 +1766,8 @@ MENU_MODULE(laptop) {
   Page rows (`opens` one of the pages above). A Line or a Custom item from a module is left out and logged.
 - **Its hooks** replace the checks by row elsewhere: `shown` (instead of a line in `row_shown`), `locked` (why it can't
   change now), `text`, `hint` (`MODULE_HINTS` makes one from a table), `step_fn`, `on_change`, `on_activate`,
-  `restart_value`, `stops_at_ends`, `restart`, `preset_exempt` (a row a preset doesn't set: the window, the controls, HDR).
+  `restart_value`, `stops_at_ends` (a Choice held at its ends; a Slider is, unless it `wraps`, as Sharpness), `restart`,
+  `preset_exempt` (a row a preset doesn't set: the window, the controls, HDR).
 - **What needs the renderer is fenced.** The checks compile every module with `MENU_LAYOUT_ONLY`, without Vulkan: code
   that needs the renderer's headers goes under `#ifndef MENU_LAYOUT_ONLY`, and a hook that calls it is
   `MENU_HOOK(...)` (nullptr there). A hook that reads `opts` alone needs neither. What a module asks of the renderer

@@ -66,10 +66,13 @@ struct lsapi_ctx {
     lsapi_context where;
 };
 
-/* The heap a mod's runtime and its workers share: one counter, charged by every allocation */
-typedef struct {
-    size_t used, limit;   /* (__atomic: workers will charge it from their threads) */
+/* The heap a mod's runtime and its workers share: one counter, charged by every allocation. A worker's runtime has a heap
+   of its own whose `shared` is its mod's: every allocation is charged to the mod's counter, against the mod's limit, and
+   a refusal is marked on the runtime that asked */
+typedef struct ModRtHeap {
+    size_t used, limit;   /* (__atomic: workers charge it from their threads) */
     int refused;          /* an allocation was refused since the last look */
+    struct ModRtHeap *shared;   /* (a worker's) the mod's heap, which is charged instead; NULL for a mod's own */
 } ModRtHeap;
 
 typedef struct {
@@ -184,10 +187,27 @@ struct ModRt {
     int64_t frame_max_ns;
     int filter_cancel;    /* (lsapi_host_filter) the running filter's own draft's cancel() was called */
     uint32_t filter_draft;   /* (lsapi_host_filter) the running draft's number: an older draft's cancel() does nothing */
+    /* ---- working with others (host/modapi/together.h: longshot/mods, longshot/net, longshot/worker) ---- */
+    const ModManifest *man; /* its manifest, the loader's (deps, exports, claims, permissions); NULL for a worker, or in tests */
+    struct ModRt *parent;   /* a worker's runtime: the mod that started it (api.where is LSAPI_CONTEXT_WORKER); else NULL */
+    int worker_id;          /* (a worker's) its number for the mod */
+    JSValue exports_ns;     /* the entry module's namespace (what dependents call), JS_UNDEFINED until the entry ran */
+    JSValue js_together;    /* the together source's modules by specifier (ui_module.c), JS_UNDEFINED until imported */
+    JSValue deliver;        /* the function the together source gave native.onDeliver, JS_UNDEFINED none */
+    const char *caller;     /* the mod whose call into an export runs now (its id), NULL outside one */
+    struct ModTogether *tg; /* its listens, promises, workers and sockets (together.c), NULL until the first */
+    char **origins;         /* the net origins the player granted it (normalized: no default port), and their count */
+    int norigins;
+    int raw_data;           /* its manifest holds romfs.read or memory.read: no value of it reaches a mod with the net */
+    int cancel;             /* (__atomic) set from another thread: the running callback is interrupted (a worker stopped) */
+    char last_fault[256];   /* what its last fault was (worker.c tells the mod) */
 };
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
 ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t heap_limit, char *why, size_t why_cap);
+/* The same for a worker of parent (host/modapi/worker.c): context LSAPI_CONTEXT_WORKER, no grants, its allocations
+   charged to the parent's heap. Made on the worker's thread; the parent outlives it */
+ModRt *modrt_create_worker(ModRt *parent, const char *id, char *why, size_t why_cap);
 /* The entry module (a path inside the mod's folder) run within MODRT_ENTRY_NS: 1, or 0 with why */
 int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap);
 /* Everything the mod made, its subscriptions with it, and the runtime itself, given back */
@@ -201,6 +221,12 @@ void modrt_free_values(ModRt *m);
    allocation refused, a promise rejected with nothing to handle it or a run past the budget is a fault, counted (at most one
    a call). 1 when it returned without one */
 int modrt_call(ModRt *m, JSValueConst fn, int argc, JSValueConst *argv, const char *where, int64_t budget_ns);
+/* The same, with the function's own result and throw handed back rather than counted: *result (a new value, or
+   JS_UNDEFINED) when it returned, *thrown (a new value) when the function itself threw, which is then not a fault (another
+   mod's export that throws rejects its caller's promise). An interrupt, an allocation refused, a rejection nothing handled
+   in its jobs or a run past the budget is still a fault. 1 when it returned */
+int modrt_call_ex(ModRt *m, JSValueConst fn, JSValueConst this_val, int argc, JSValueConst *argv, const char *where,
+                  int64_t budget_ns, JSValue *result, JSValue *thrown);
 /* A fault: logged and counted; the mod is stopped at MODRT_FAULTS in a minute */
 void modrt_fault(ModRt *m, const char *where, const char *what);
 /* Stops the mod for the session (once; logged). It is destroyed by modrt_reap, outside its own callbacks */
@@ -243,6 +269,17 @@ int modrt_value_from_js(ModRt *m, JSValueConst v, lsapi_value *out);
 void modrt_value_release(ModRt *m, lsapi_value *v);
 /* A value of the value model as the script's (results and payloads): a new value, or JS_EXCEPTION */
 JSValue modrt_value_to_js(ModRt *m, const lsapi_value *v);
+/* A structured value (api.toml [value]: JSON's data) as JSON text, refusing what JSON cannot hold as it is, of at most
+   limit bytes (and LSAPI_VALUE_DEPTH deep): 1 with *text (malloc'd) and *len; 0 refused, why says where and why; -1 the
+   script's exception is pending. what names the value in why ("value", "argument 2") */
+int modrt_json_of(ModRt *m, JSValueConst v, const char *what, size_t limit, char **text, size_t *len, char *why, size_t why_cap);
+/* JSON text made by modrt_json_of (in any runtime) as a value of this one: a new value, or JS_EXCEPTION */
+JSValue modrt_json_parse(ModRt *m, const char *text, size_t len);
+/* An instance of one of the API's error classes in this runtime (the prelude's makeError), with its fields in the order
+   lsapi_status_fields lists them (NULL for none): a new value, or JS_EXCEPTION */
+JSValue modrt_make_error(ModRt *m, lsapi_status st, const char *field0, const char *field1, const char *fmt, ...);
+/* The same, thrown: JS_EXCEPTION */
+JSValue modrt_throw(ModRt *m, lsapi_status st, const char *field0, const char *field1, const char *fmt, ...);
 /* The prelude (the language cuts, the error classes, the freeze of the built-ins and the API), run before any of the
    mod's code: 1, or 0 with why */
 int modrt_prelude(ModRt *m, char *why, size_t why_cap);
@@ -490,6 +527,9 @@ void modrt_actors_frame(void);
 /* The manifest of a mod the loader found (its chosen version when it loads), NULL when none: what the services read of it
    (its settings, its optional permissions). Valid for the run; read-only */
 const ModManifest *modrt_manifest(const char *id);
+
+/* The manifest of a mod the resolver loads (the version it chose), or NULL: what an import "mod:<id>" links against */
+const ModManifest *modrt_loaded_manifest(const char *id);
 
 /* A file of the mod's folder, read whole: rel is '/'-separated, inside root, and no part of it may be a link. NUL-terminated
    (malloc'd); NULL with why */

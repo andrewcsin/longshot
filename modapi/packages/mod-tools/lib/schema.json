@@ -1,109 +1,140 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "42cfd0484268a5ead320db84570103c72cfd399f2faa9612dc3c6aec5d5903aa",
+ "schemaSha256": "1493a8ec335718cd8dc3aa59f1d942e81797a99f1271e5f1f2f4b04f5c308077",
  "version": "0.1",
  "modules": [
   {
    "name": "longshot",
    "namespace": "longshot",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/game",
    "namespace": "game",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/player",
    "namespace": "player",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/log",
    "namespace": "log",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/ui",
    "namespace": null,
    "reserved": false,
-   "js": true
+   "js": true,
+   "source": "modapi/ui/runtime.js"
   },
   {
    "name": "longshot/ui/jsx-runtime",
    "namespace": null,
    "reserved": false,
-   "js": true
+   "js": true,
+   "source": "modapi/ui/runtime.js"
   },
   {
    "name": "longshot/storage",
    "namespace": "storage",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/items",
    "namespace": "items",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/settings",
    "namespace": "settings",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/permissions",
    "namespace": "permissions",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/dev",
    "namespace": "dev",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/time",
    "namespace": "time",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/input",
    "namespace": "input",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/camera",
    "namespace": "camera",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/rules",
    "namespace": "rules",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
   },
   {
    "name": "longshot/actors",
    "namespace": "actors",
    "reserved": false,
-   "js": false
+   "js": false,
+   "source": null
+  },
+  {
+   "name": "longshot/mods",
+   "namespace": null,
+   "reserved": false,
+   "js": true,
+   "source": "modapi/together/runtime.js"
+  },
+  {
+   "name": "longshot/net",
+   "namespace": null,
+   "reserved": false,
+   "js": true,
+   "source": "modapi/together/runtime.js"
   },
   {
    "name": "longshot/worker",
    "namespace": null,
-   "reserved": true,
-   "js": false
+   "reserved": false,
+   "js": true,
+   "source": "modapi/together/runtime.js"
   }
  ],
  "contexts": [
@@ -199,6 +230,22 @@
    "fields": []
   },
   {
+   "name": "ModCallError",
+   "base": false,
+   "fields": [
+    "mod",
+    "reason"
+   ]
+  },
+  {
+   "name": "NetError",
+   "base": false,
+   "fields": [
+    "url",
+    "reason"
+   ]
+  },
+  {
    "name": "HostError",
    "base": false,
    "fields": []
@@ -292,6 +339,27 @@
    "told": "Can show its own page in the Mods tab",
    "since": "0.1",
    "host": "longshot/ui's mount() of a SettingsPage (host/modapi/ui.c)"
+  },
+  {
+   "name": "net:<origin>",
+   "risk": "medium",
+   "told": "Can talk to <origin>",
+   "since": "0.1",
+   "host": null
+  },
+  {
+   "name": "net:*",
+   "risk": "high",
+   "told": "Can talk to any server on the internet",
+   "since": "0.1",
+   "host": null
+  },
+  {
+   "name": "net.lan",
+   "risk": "high",
+   "told": "Can talk to devices on your home network",
+   "since": "0.1",
+   "host": null
   }
  ],
  "features": [
@@ -477,6 +545,22 @@
   },
   {
    "name": "log.warn",
+   "kind": "function"
+  },
+  {
+   "name": "mods",
+   "kind": "module"
+  },
+  {
+   "name": "net",
+   "kind": "module"
+  },
+  {
+   "name": "net.connect",
+   "kind": "function"
+  },
+  {
+   "name": "net.fetch",
    "kind": "function"
   },
   {
@@ -702,6 +786,10 @@
   {
    "name": "time.every",
    "kind": "function"
+  },
+  {
+   "name": "worker",
+   "kind": "module"
   }
  ],
  "units": [

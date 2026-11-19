@@ -3,6 +3,7 @@
    only at the acquire phase, one callback at a time (spec 7.4); JS_UpdateStackTop anchors its stack check at each entry,
    so the thread it was made on does not matter. */
 #include "modrt_internal.h"
+#include "together.h"
 #include "ui.h"
 
 #include <stdarg.h>
@@ -27,14 +28,15 @@ typedef struct {
 #define HEAD_COST (sizeof(Head) + 16)
 
 static int charge(ModRtHeap *h, size_t n) {
+    ModRtHeap *c = h->shared ? h->shared : h;   /* (a worker's allocations count against its mod's limit) */
     if (n > (size_t)-1 / 2) return 0;
-    const size_t now = __atomic_add_fetch(&h->used, n, __ATOMIC_RELAXED);
-    if (now >= n && now <= h->limit) return 1;
-    __atomic_sub_fetch(&h->used, n, __ATOMIC_RELAXED);
+    const size_t now = __atomic_add_fetch(&c->used, n, __ATOMIC_RELAXED);
+    if (now >= n && now <= c->limit) return 1;
+    __atomic_sub_fetch(&c->used, n, __ATOMIC_RELAXED);
     __atomic_store_n(&h->refused, 1, __ATOMIC_RELAXED);
     return 0;
 }
-static void uncharge(ModRtHeap *h, size_t n) { __atomic_sub_fetch(&h->used, n, __ATOMIC_RELAXED); }
+static void uncharge(ModRtHeap *h, size_t n) { __atomic_sub_fetch(h->shared ? &h->shared->used : &h->used, n, __ATOMIC_RELAXED); }
 
 static void *heap_malloc(void *opaque, size_t size) {
     ModRtHeap *h = (ModRtHeap *)opaque;
@@ -94,6 +96,10 @@ static const JSMallocFunctions heap_functions = {heap_calloc, heap_malloc, heap_
 static int on_interrupt(JSContext *cx, void *opaque) {
     (void)cx;
     ModRt *m = (ModRt *)opaque;
+    if (__atomic_load_n(&m->cancel, __ATOMIC_RELAXED)) {   /* (a worker stopped by its mod, from the main thread) */
+        m->interrupted = 1;
+        return 1;
+    }
     if (m->deadline && hos_now_ns() > m->deadline) {
         m->interrupted = 1;
         return 1;
@@ -147,15 +153,30 @@ static void refuse_import(JSContext *cx, const char *base, const char *name, JSV
 
 /* ---- modules: the API's by name, and the mod's own files by relative path, as source (spec 7.2) ---- */
 
+/* What a worker may import of the API (spec 7.4): no game, only the version and errors, the log and its messages */
+static int worker_module(const char *name) {
+    return !strcmp(name, "longshot") || !strcmp(name, "longshot/log") || !strcmp(name, "longshot/worker");
+}
+
 static char *module_normalize(JSContext *cx, const char *base, const char *name, void *opaque) {
-    (void)opaque;
+    ModRt *m = (ModRt *)opaque;
     /* the API's modules: exactly the specifiers of the tables (a reserved one refused, naming why). Their normalized
        names have no leading '/', so no file of the mod's can be one */
-    if (!strcmp(name, "longshot") || !strncmp(name, "longshot/", 9)) return modrt_api_normalize(cx, name);
+    if (!strcmp(name, "longshot") || !strncmp(name, "longshot/", 9)) {
+        if (m->api.where == LSAPI_CONTEXT_WORKER && !worker_module(name)) {
+            JS_ThrowReferenceError(cx, "import \"%s\" in a worker: a worker has no game API; it imports \"longshot\", "
+                                   "\"longshot/log\", \"longshot/worker\" and its mod's own files (spec 7.4)", name);
+            return NULL;
+        }
+        return modrt_api_normalize(cx, name);
+    }
+    /* another mod's exports (spec 9.8): a dependency of this mod's manifest. "mod:<id>" has no leading '/' either */
     if (!strncmp(name, "mod:", 4)) {
-        JS_ThrowReferenceError(cx, "import \"%s\": another mod's exports cannot be imported yet (API %s has no mods "
-                               "namespace)", name, LSAPI_VERSION);
-        return NULL;
+        if (!modtogether_import_ok(cx, m, name + 4)) return NULL;
+        const size_t n = strlen(name);
+        char *copy = (char *)js_malloc(cx, n + 1);
+        if (copy) memcpy(copy, name, n + 1);
+        return copy;
     }
     if (strncmp(name, "./", 2) && strncmp(name, "../", 3)) {
         JS_ThrowReferenceError(cx, "import \"%s\" in %s: a mod imports the API's modules (\"longshot/game\"), its own "
@@ -220,6 +241,7 @@ static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
 }
 
 static JSModuleDef *module_load(JSContext *cx, const char *name, void *opaque) {
+    if (!strncmp(name, "mod:", 4)) return modtogether_module(cx, (ModRt *)opaque, name);   /* (another mod's exports) */
     if (name[0] != '/') return modrt_api_module(cx, (ModRt *)opaque, name);   /* (the normalizer's API module) */
     JSValue v = compile_module(cx, (ModRt *)opaque, name);
     if (JS_IsException(v)) return NULL;
@@ -238,7 +260,8 @@ static int say(char *why, size_t cap, const char *fmt, ...) {
     return 0;
 }
 
-ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t heap_limit, char *why, size_t why_cap) {
+static ModRt *create(const char *id, const char *root, uint32_t granted, size_t heap_limit, ModRt *parent, char *why,
+                     size_t why_cap) {
     if (why_cap) why[0] = 0;
     ModRt *m = (ModRt *)calloc(1, sizeof *m);
     if (!m || !(m->id = strdup(id)) || !(m->root = strdup(root))) {
@@ -248,9 +271,14 @@ ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t h
         return NULL;
     }
     m->api.mod = m;
-    m->api.where = LSAPI_CONTEXT_MOD;
-    m->granted = granted;
+    m->api.where = parent ? LSAPI_CONTEXT_WORKER : LSAPI_CONTEXT_MOD;
+    m->granted = parent ? 0 : granted;
+    m->parent = parent;
     m->heap.limit = heap_limit ? heap_limit : MODRT_HEAP_LIMIT;
+    if (parent) m->heap.shared = &parent->heap, m->heap.limit = parent->heap.limit;
+    m->exports_ns = JS_UNDEFINED;
+    m->js_together = JS_UNDEFINED;
+    m->deliver = JS_UNDEFINED;
     m->display = JS_UNDEFINED;
     m->make_error = JS_UNDEFINED;
     for (int i = 0; i < LSAPI_NS_COUNT; i++) m->ns[i] = JS_UNDEFINED;
@@ -296,6 +324,14 @@ ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t h
     return m;
 }
 
+ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t heap_limit, char *why, size_t why_cap) {
+    return create(id, root, granted, heap_limit, NULL, why, why_cap);
+}
+
+ModRt *modrt_create_worker(ModRt *parent, const char *id, char *why, size_t why_cap) {
+    return create(id, parent->root, 0, 0, parent, why, why_cap);
+}
+
 /* The jobs queued (promise reactions, module evaluation), until none is left or the call is out of time. 0 with what when
    one threw */
 static int run_jobs(ModRt *m, char *what, size_t cap) {
@@ -329,8 +365,10 @@ int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap) {
     int ok = 1;
     if (snprintf(name, sizeof name, "/%s", entry) >= (int)sizeof name) ok = say(why, why_cap, "the entry's path is too long");
     JSValue promise = JS_UNDEFINED;
+    JSModuleDef *def = NULL;
     if (ok) {
         JSValue mod = compile_module(m->cx, m, name);
+        if (!JS_IsException(mod)) def = (JSModuleDef *)JS_VALUE_GET_PTR(mod);
         promise = JS_IsException(mod) ? JS_EXCEPTION : JS_EvalFunction(m->cx, mod);
         if (JS_IsException(promise)) {
             JSValue exc = JS_GetException(m->cx);
@@ -348,6 +386,15 @@ int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap) {
         ok = 0;
     }
     JS_FreeValue(m->cx, promise);
+    /* its namespace: what another mod calls (its exports, spec 9.8), read by name at each call */
+    if (ok && def) {
+        JS_FreeValue(m->cx, m->exports_ns);
+        m->exports_ns = JS_GetModuleNamespace(m->cx, def);
+        if (JS_IsException(m->exports_ns)) {
+            JS_FreeValue(m->cx, JS_GetException(m->cx));
+            m->exports_ns = JS_UNDEFINED;
+        }
+    }
     m->depth--;
     const int64_t took = hos_now_ns() - t0;
     m->deadline = 0;
@@ -368,6 +415,10 @@ int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap) {
 
 void modrt_free_values(ModRt *m) {
     if (!m->cx) return;
+    JS_FreeValue(m->cx, m->exports_ns);   /* (together.c's: what dependents call, its modules, its deliver function) */
+    JS_FreeValue(m->cx, m->js_together);
+    JS_FreeValue(m->cx, m->deliver);
+    m->exports_ns = m->js_together = m->deliver = JS_UNDEFINED;
     for (int i = 0; i < m->nsubs; i++) modrt_sub_clear(m, &m->subs[i]);
     m->nsubs = 0, m->livesubs = 0;
     drop_rejections(m);
@@ -393,11 +444,12 @@ void modrt_free_values(ModRt *m) {
 
 void modrt_destroy(ModRt *m) {
     if (!m) return;
-    modui_mod_gone(m);   /* (its UI first: the function it registered for its events is the context's) */
+    if (!m->parent) modui_mod_gone(m);   /* (its UI first: the function it registered for its events is the context's) */
     modrt_perms_gone(m);   /* (its prompts: a request's answer finds no mod) */
     modrt_input_gone(m);   /* (its actions, filters' claims and pointer capture: input.c) */
     modrt_camera_gone(m);  /* (its camera override and pause: the game's view back at once; camera.c) */
     modrt_claims_gone(m);
+    modtogether_gone(m);   /* (its listens, entries, calls, workers and sockets: they hold the context's values) */
     modrt_rules_mod_gone(m);   /* (its data rules: out of the game's table at the next frame, rules.c) */
     if (m->cx) {
         modrt_free_values(m);
@@ -413,6 +465,8 @@ void modrt_destroy(ModRt *m) {
     free(m->timers);
     free(m->kept);
     free(m->callback_json);
+    for (int i = 0; i < m->norigins; i++) free(m->origins[i]);
+    free(m->origins);
     free(m->id);
     free(m->root);
     free(m);
@@ -461,6 +515,13 @@ void modrt_describe(ModRt *m, JSValueConst exc, char *out, size_t cap) {
 }
 
 int modrt_call(ModRt *m, JSValueConst fn, int argc, JSValueConst *argv, const char *where, int64_t budget_ns) {
+    return modrt_call_ex(m, fn, JS_UNDEFINED, argc, argv, where, budget_ns, NULL, NULL);
+}
+
+int modrt_call_ex(ModRt *m, JSValueConst fn, JSValueConst this_val, int argc, JSValueConst *argv, const char *where,
+                  int64_t budget_ns, JSValue *result, JSValue *thrown) {
+    if (result) *result = JS_UNDEFINED;
+    if (thrown) *thrown = JS_UNDEFINED;
     if (m->stopped) return 0;
     JS_UpdateStackTop(m->rt);
     const int64_t t0 = hos_now_ns();
@@ -473,15 +534,25 @@ int modrt_call(ModRt *m, JSValueConst fn, int argc, JSValueConst *argv, const ch
     drop_rejections(m);   /* (a rejection is the fault of the call it happened in) */
     char what[320] = "";
     int ok = 1;
-    JSValue r = JS_Call(m->cx, fn, JS_UNDEFINED, argc, argv);
+    JSValue r = JS_Call(m->cx, fn, this_val, argc, argv);
+    int own_throw = 0;
     if (JS_IsException(r)) {
         JSValue exc = JS_GetException(m->cx);
-        modrt_describe(m, exc, what, sizeof what);
-        JS_FreeValue(m->cx, exc);
+        /* (the function's own throw, handed back: not when it was the interrupt or out of memory, which are faults) */
+        if (thrown && !m->interrupted && !__atomic_load_n(&m->heap.refused, __ATOMIC_RELAXED)) {
+            *thrown = exc;
+            own_throw = 1;
+        } else {
+            modrt_describe(m, exc, what, sizeof what);
+            JS_FreeValue(m->cx, exc);
+        }
         ok = 0;
+    } else if (result) {
+        *result = r;
     } else {
         JS_FreeValue(m->cx, r);
     }
+    if (own_throw) ok = 1;   /* (its jobs and budget are still looked at below) */
     if (ok && !m->interrupted) ok = run_jobs(m, what, sizeof what);
     if (ok && m->rejected_more && !m->nrejected) {
         snprintf(what, sizeof what, "%d promises were rejected and nothing handled them", m->rejected_more);
@@ -505,8 +576,13 @@ int modrt_call(ModRt *m, JSValueConst fn, int argc, JSValueConst *argv, const ch
     }
     __atomic_store_n(&m->heap.refused, 0, __ATOMIC_RELAXED);
     m->interrupted = 0;
-    if (!ok) modrt_fault(m, where, what);
-    return ok;
+    if (!ok) {
+        if (result) JS_FreeValue(m->cx, *result), *result = JS_UNDEFINED;
+        if (thrown) JS_FreeValue(m->cx, *thrown), *thrown = JS_UNDEFINED;
+        modrt_fault(m, where, what);
+        return 0;
+    }
+    return !own_throw;
 }
 
 void modrt_fault(ModRt *m, const char *where, const char *what) {
@@ -516,6 +592,7 @@ void modrt_fault(ModRt *m, const char *where, const char *what) {
     m->fault_at[0] = now;
     if (m->nfaults < MODRT_FAULTS) m->nfaults++;
     snprintf(m->last_error, sizeof m->last_error, "%s: %s", where, what);
+    snprintf(m->last_fault, sizeof m->last_fault, "fault in %s: %s", where, what);
     hos_log_at(MODRT_LOG_WARN, "script runtime: %s: fault in %s: %s", m->id, where, what);
     if (m->nfaults == MODRT_FAULTS && now - m->fault_at[MODRT_FAULTS - 1] < MODRT_FAULT_WINDOW_NS) {
         char why[sizeof m->stop_why];

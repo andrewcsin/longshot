@@ -1,0 +1,76 @@
+# Workers
+
+A mod that has heavy work to do (generating a seed, pathfinding, parsing a big file) can start a worker: another
+interpreter of the same mod, on a thread of Longshot's, that computes and answers by messages while the game goes on.
+The module is `longshot/worker`. The design is the
+[Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), section 7.4.
+
+```ts
+// main.ts: the mod
+import { start } from "longshot/worker";
+import log from "longshot/log";
+
+const gen = start("dist/generate.js");
+gen.message.on((m) => log.info(`placed ${m.placements.length} items`));
+gen.error.on((e) => log.warn(`the generator failed: ${e.message}`));
+gen.post({ seed: 1234 });
+```
+
+```ts
+// generate.ts: the worker
+import { parent } from "longshot/worker";
+
+parent.message.on((m) => {
+  const placements = shuffle(m.seed);   // seconds of work, off the game's threads
+  parent.post({ placements });
+});
+```
+
+## What a worker is
+
+- **Its own interpreter**, with its own globals: nothing is shared with the mod but messages. Its memory counts against
+  the mod's 64 MB.
+- **No game API.** A worker imports `longshot` (the version, `has()`, the error classes), `longshot/log` and
+  `longshot/worker`, and the mod's own files; importing anything else (`longshot/game`, `longshot/ui`, another mod's
+  `mod:` exports) is refused, and the worker does not start. So it cannot race the game. `longshot/mods` and
+  `longshot/net` throw `ContextError` in a worker: its mod does that.
+- **Messages are copied** as the API's structured values (JSON's data), at most 1 MB each. A worker's message reaches its
+  mod at the next serial phase of the frame (after `update`); a mod's message reaches its worker at the worker's next turn.
+- **Turns.** A worker runs its entry module, then one message at a time. One message's handling may take 10 seconds; the
+  entry module 1 second, so do the heavy work in a message, not at the top of the module.
+- **Faults** count as a mod's do: a throw, running out of time or memory. The mod hears each on `error`; at 3 in a
+  minute the worker is stopped (`error` with `stopped: true`) and `running` turns false.
+- **Threads.** Workers run on a small pool of low-priority threads Longshot sizes itself (two), not one each, because the
+  CPU is what this game runs out of first.
+
+## Limits
+
+| Limit | | When passed |
+|---|---|---|
+| Workers running at once, a mod | 2 | `start()` throws `LimitError` |
+| A message | 1 MB as JSON | `post()` throws `LimitError` (and `ArgumentError` for what is not a value) |
+| Messages waiting, each way | 64 | `post()` throws `LimitError` |
+| One message's handling | 10 s | interrupted; a fault |
+
+`limits` of `longshot/worker` says them.
+
+## Starting and stopping
+
+- `start(path)` takes a `.js` or `.mjs` file of the mod's own folder, by its path there (`"dist/generate.js"` or
+  `"./generate.js"`). A TypeScript mod names the file its build makes.
+- `terminate()` stops a worker at once; what it had not handled is dropped. A stopped mod's workers are stopped with it.
+- The same `Worker` object posts (`post`), and hears `message` and `error`.
+
+## Testing it
+
+The fake game runs a worker in a realm of its own and its turns between frames, in order: see the
+[worker-sum example](../../modapi/examples/worker-sum) and its tests.
+
+## For contributors
+
+`host/modapi/worker.c`: a worker is a `ModRt` made by `modrt_create_worker` (context `worker`, no grants, its heap's
+allocations charged to its mod's), on a pool thread. Only one thread runs a worker at a time, and each entry anchors the
+interpreter's stack check (`JS_UpdateStackTop`). The mod's thread stops a worker by setting `cancel`, which the interrupt
+handler reads, and waits for the turn to end before it destroys the runtime (`modworker_gone`, from `modrt_destroy`). The
+mod hears what its workers posted at the together step ([mods together](mods-together.md#for-contributors)).
+`tests/test_mods_together.py` runs workers on the real pool.

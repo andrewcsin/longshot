@@ -17,6 +17,10 @@ fake game with `longshot-mod test`.
 > `longshot/input` and `longshot/camera` (M7 piece 6, with the claims of piece 8) are `host/modapi/input.c`, `camera.c`
 > and `claims.c`, over the game's halves in `services_input.c` (host/game/pad.h, camera.h); they brought the schema's
 > [handles](#handles) and [filters](#filters).
+>
+> Mods working together (M7: `longshot/mods`, `longshot/net`, `longshot/worker`) are modules the host ships as
+> JavaScript, `modapi/together/runtime.js`, over `host/modapi/together.c`, `net.c` and `worker.c`
+> ([mods together](mods-together.md#for-contributors), [the network](net.md), [workers](workers.md)).
 
 ## Layout
 
@@ -55,6 +59,11 @@ host/modapi/claims.c                     claims at run time (spec 9.8): camera, 
 host/modapi/services_input.c             their game halves, over host/game/pad.h and camera.h
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 host/modapi/ui_module.c, ui_js.h         the modules the host ships as JavaScript, made at the first import (ui_js.h generated)
+host/modapi/together.c, together.h,     longshot/mods (exports, events, registries), claims, longshot/worker and longshot/net's
+  claims.c, worker.c, net.c, together_js.h  game side (mods-together.md, workers.md, net.md; together_js.h generated)
+host/broker_net.c, broker_net.h,         the network engine longshot/net uses, and its messages (docs/broker-net.md)
+  broker_net_frame.h
+modapi/together/runtime.js, *.d.ts       longshot/mods, longshot/net and longshot/worker in JavaScript, and their types
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
 docs/modding/                            the guide, and the reference and permission table (generated)
 tests/test_modapi_schema.py              generated files match the schema; the examples' tests in the fake game, and
@@ -93,6 +102,7 @@ schema and run the generator.
 | `docs/modding/permissions.md` | The permission table, with what needs each permission |
 | `docs/modding/scripting.md` | Only the blocks between `<!-- generated:NAME -->` and `<!-- /generated:NAME -->`: the namespace, permission, phase, event and feature tables. The prose around them is hand-written |
 | `host/modapi/ui_js.h` | `modapi/ui/runtime.js` as a C string (`modui_js_source`), naming the source's own SHA-256 (`MODUI_JS_SOURCE_SHA256`) |
+| `host/modapi/together_js.h`, `modapi/packages/mod-tools/lib/together-runtime.js` | `modapi/together/runtime.js` the same way (`modtogether_js_source`) |
 | `modapi/packages/mod-tools/lib/ui-runtime.js` | The same source, for the fake game, with a line naming where it comes from |
 
 The generator also checks that both packages' `version` is the API's `major.minor`.
@@ -108,15 +118,16 @@ version = "0.1"
 namespaces = ["longshot", "log", "game", "game.flags", "player"]
 
 [[module]]              # what a script imports: "longshot", "longshot/game", "longshot/player", "longshot/log";
-                        # js + types for one the host ships as JavaScript ("longshot/ui", "longshot/ui/jsx-runtime");
-                        # reserved = true for a name kept for later ("longshot/worker"): importing it is refused,
-                        # saying so
+                        # js + types + guide for one the host ships as JavaScript ("longshot/ui", "longshot/mods"...),
+                        # with the features has() answers for it and the permissions its members check;
+                        # reserved = true for a name kept for later: importing it is refused, saying so
 [[context]]             # where script runs: "mod" (the mod's interpreter) and "worker"
 [[thread]]              # the game's threads events fire on: "main"
 [[phase]]               # serial points of the frame: "acquire", on the main thread (plan S1)
 [[error]]               # classes: the base (LongshotError, base = true), then ArgumentError, ContextError,
                         # PermissionError, NotAvailableError, UnknownNameError, LimitError, HostError, with fields
-[[permission]]          # name, risk (low/medium/high/unsafe), told (what the player reads), since
+[[permission]]          # name, risk (low/medium/high/unsafe), told (what the player reads), since. A permission with
+                        # an argument is written as its pattern: "net:<origin>" (LSAPI_PERM_NET_ORIGIN), "net:*"
 ```
 
 ### Modules
@@ -136,7 +147,12 @@ linking: the resolver keeps it off from its manifest's `api` (reason `api`).
 **Lua** (after 1.0, spec 7.1) gets the same modules as tables: `require("longshot.game")` returns the table whose
 members are the module's exports, the same objects `import game from "longshot/game"` gives JavaScript.
 
-**Workers** (spec 7.4, not yet built) will import only `"longshot/worker"`, which is reserved until they exist.
+**Workers** (spec 7.4, [workers.md](workers.md)) import only `"longshot"`, `"longshot/log"`, `"longshot/worker"` and
+their mod's own files (`host/modapi/runtime.c`'s module normalizer); their context is `worker`, so the thunks refuse every
+function whose `contexts` does not name it.
+
+**Another mod's exports** are imported as `"mod:<owner>/<name>"` (spec 9.8): not a module of the schema but the callee's
+manifest's `exports`, each an async function ([mods together](mods-together.md)).
 
 ### Modules implemented in JavaScript
 
@@ -163,6 +179,14 @@ It returns each module's object, frozen; `bindings.c` makes a C module of it as 
 named exports, the object the default). The fake game does the same in the mod's realm (`lib/prelude.js` makes the
 `native` object there, so the source never holds a Node object). `lsapi_modules` marks such a module `js` (its `ns` is
 -1); the prelude does not freeze it (it freezes itself). The guide for authors is [Mods' UI](ui.md).
+
+A second source, `modapi/together/runtime.js` (made into `host/modapi/together_js.h` and `lib/together-runtime.js`),
+makes `longshot/mods`, `longshot/net` and `longshot/worker`, in a mod's runtime or a worker's. It is called with
+`native`, `modtogether_js_define`'s object (`host/modapi/together.c`, with `worker.c`'s and `net.c`'s members; the list
+is in [mods together](mods-together.md#for-contributors)), and `api`, `{ longshot }`. `ui_module.c` picks the source by
+the specifier (`longshot/ui...` is the UI's). Such a module's `[[module]]` also names its `guide` (the page of
+`docs/modding/`), its `features` (what `has()` answers: `mods`, `net`, `net.connect`, `net.fetch`, `worker`, answered by
+`host/modapi/services.c`) and the `permissions` its members check (so the permission table lists them).
 
 Each namespace is a file named after it (`game.flags.toml`), with functions, events and constants:
 
@@ -550,6 +574,11 @@ it:
    settle. Every call checks context, permission and feature first and then the arguments, in the C thunks'
    order; every result and payload is checked against the schema. The entry module and each round of listeners
    have a time limit (2 s, to catch an endless loop, not the game's 5 ms budget).
+5. **Mods together** (`lib/together.js`): a test can add mods (`game.addMod(folder)`, before the first frame) and stand
+   in for one (`game.fakeMod(id, { exports, ... })`); they share the world and run in load order, and the together step
+   runs after items as in the game, in the same rounds. `game.net.server(origin)` is a fake server (WebSocket handlers,
+   HTTPS routes) the mod's `longshot/net` reaches under the host's rules. A worker is a realm of its own, its turns run
+   between the step's rounds (in order, not on a thread: determinism over realism).
 
 `longshot-mod test` finds `test/**/*.test.ts` and `.test.js` (and `.mts`, `.mjs`), gives each test a fresh fake game
 and `node:assert/strict`, and exits 1 when one fails. TypeScript tests load through `lib/ts-hooks.js`, registered with
@@ -557,7 +586,8 @@ and `node:assert/strict`, and exits 1 when one fails. TypeScript tests load thro
 compiler. `longshot-mod build` writes `dist/` from `src/` and links the result without running it, `check` runs
 `tsc --noEmit`, and `pack` builds and writes the `.lsmod` after checking its names against `host/mod_archive.c`'s
 rules (docs/modding/packages.md). `longshot-mod types` writes the mod's `longshot-env.d.ts` from its manifest's
-`requires`. The other commands of the spec (`dev`, `lint`, `publish`) answer "not yet".
+`requires`. For a library (a manifest with `exports`) `build` also writes `dist/mod.d.ts`, its exports' types with every
+return wrapped in `Promise`, as dependents see them (`lib/declarations.js`). The other commands of the spec (`dev`, `lint`, `publish`) answer "not yet".
 
 ## Adding to the API
 
@@ -588,9 +618,9 @@ rules (docs/modding/packages.md). `longshot-mod types` writes the mod's `longsho
 | 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | **In** for reading ([actors.md](actors.md)): the first handles (`Actor`, and `Rule`), a list of records, filtered events. A handle that is gone answers null and false rather than throwing a `StaleHandle`; `actors.write` (spawn, life, position) waits for a safe write point |
 | 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | The filter needs no site (plan S1) |
 | 9.10 | `camera` | `state.read`, `camera.write` | M7 piece 6 | Spec 12.4's `camera.control`, named for what it changes as `state.write` is |
-| 9.4 | `net` | `net:<origin>` | M7 piece 7 | A parameterised permission: the permission grammar grows an origin |
-| 9.8 | `mods` | none | M7 piece 8 | Exports and events between mods cross as values: the value model is already the contract |
-| 7.4 | `worker` (`longshot/worker`, reserved) | none | with M4 piece 3 | The `worker` context exists already; only `longshot` and `log` allow it. A worker's runtime imports only `longshot/worker` |
+| 9.4 | `net` (`longshot/net`: JavaScript) | `net:<origin>`, `net:*`, `net.lan` | M7 | **In** ([net.md](net.md)). The permission grammar has its pattern form (`net:<origin>`); the network is the engine of `host/broker_net.h`, the broker's once the sandbox branch joins ([broker-net.md](../broker-net.md)) |
+| 9.8 | `mods` (`longshot/mods`: JavaScript) | none | M7 | **In** ([mods-together.md](mods-together.md)): exports (`"mod:<id>"`), events, registries, claims; values cross as the value model |
+| 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log` and `longshot/worker` |
 | 9.7 | `session` | `session` | M9 | |
 | 10 | `gfx`, `world`, `capture` | `gfx.world`, `gfx.shader` | M10 | |
 | 8, 9.2 | `hooks`, `memory` | `hooks.unsafe`, `memory.*` | M11 | Generated from the site table, not written by hand (the spec's 7.1) |

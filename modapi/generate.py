@@ -44,12 +44,16 @@ GUIDE = "docs/modding/scripting.md"
 # Modules implemented in JavaScript the host ships (a [[module]]'s `js`): no schema namespace, their exports made by the
 # source when a mod first imports one. Each source is one function expression (modapi/ui/runtime.js says how it is
 # called); it is made into a C string for the host and copied for the fake game. A [[module]]'s `types` names the
-# hand-written declarations included in longshot.d.ts (one file may declare several modules).
+# hand-written declarations included in longshot.d.ts (one file may declare several modules), and its `guide` the page of
+# docs/modding/ that explains them. Such a module may also list the `features` has() answers for it and the
+# `permissions` its members check (the C side checks them itself; listing them here puts them in the tables).
 JS_SOURCES = {
     "modapi/ui/runtime.js": {"c": "host/modapi/ui_js.h", "symbol": "modui_js_source",
                              "lib": "modapi/packages/mod-tools/lib/ui-runtime.js"},
+    "modapi/together/runtime.js": {"c": "host/modapi/together_js.h", "symbol": "modtogether_js_source",
+                                   "lib": "modapi/packages/mod-tools/lib/together-runtime.js"},
 }
-JS_TYPES = {"modapi/ui/longshot-ui.d.ts"}
+JS_TYPES = {"modapi/ui/longshot-ui.d.ts", "modapi/together/longshot-together.d.ts"}
 
 # The packages whose version follows the API's (spec 13: "@longshot/api": "~0.3" is a mod's "api": "0.3").
 PACKAGES = ["modapi/packages/api/package.json", "modapi/packages/mod-tools/package.json"]
@@ -112,7 +116,8 @@ RESERVED_TYPES = set("""
 MEMBER = re.compile(r"[a-z][A-Za-z0-9]*\Z")
 TYPENAME = re.compile(r"[A-Z][A-Za-z0-9]*\Z")
 ERRNAME = re.compile(r"[A-Z][A-Za-z0-9]*Error\Z")
-PERMNAME = re.compile(r"[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)*\Z")
+# (a permission with an argument is written as its pattern: "net:<origin>" for each origin, "net:*" for any)
+PERMNAME = re.compile(r"[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)*(:(<[a-z]+>|\*))?\Z")
 FEATURE = re.compile(r"[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*\Z")
 MODULE = re.compile(r"longshot(/[a-z][a-z0-9-]*)*\Z")
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -276,13 +281,24 @@ def load():
         return out
 
     s["modules"] = [{"name": m["name"], "doc": m["doc"], "reserved": bool(m.get("reserved", False)),
-                     "js": m.get("js"), "types": m.get("types")}
-                    for m in named("module", MODULE, extra_optional=["reserved", "js", "types"])]
+                     "js": m.get("js"), "types": m.get("types"), "guide": m.get("guide"),
+                     "features": list(m.get("features", [])), "permissions": list(m.get("permissions", []))}
+                    for m in named("module", MODULE, extra_optional=["reserved", "js", "types", "guide", "features",
+                                                                     "permissions"])]
     for m in s["modules"]:
         where = "api.toml [[module]] " + m["name"]
-        if (m["js"] is None) != (m["types"] is None):
-            fail(where, "a module the host ships as JavaScript has both `js` (its source) and `types` (its declarations)")
+        if (m["js"] is None) != (m["types"] is None) or (m["js"] is None) != (m["guide"] is None):
+            fail(where, "a module the host ships as JavaScript has `js` (its source), `types` (its declarations) and "
+                 "`guide` (its page), all three")
+        if m["js"] is None and (m["features"] or m["permissions"]):
+            fail(where, "only a module the host ships as JavaScript lists its features and permissions; a schema "
+                 "namespace's come from its members")
+        for f in m["features"]:
+            if not isinstance(f, str) or not FEATURE.match(f):
+                fail(where, "feature '%s' is not dotted lowerCamelCase" % f)
         if m["js"] is not None:
+            if not (ROOT / "docs" / "modding" / m["guide"]).is_file():
+                fail(where, "guide docs/modding/%s is missing" % m["guide"])
             if m["reserved"]:
                 fail(where, "a module is reserved or implemented (`js`), not both")
             if m["js"] not in JS_SOURCES:
@@ -894,6 +910,11 @@ def load():
             features[e["feature"]] = "event"
         for x in n["filters"]:
             features[x["feature"]] = "filter"
+    for m in s["modules"]:   # (a module the host ships as JavaScript names its own: "net", "net.connect")
+        for f in m["features"]:
+            if f in features:
+                fail("api.toml [[module]] " + m["name"], "feature '%s' is already a %s" % (f, features[f]))
+            features[f] = "module" if "." not in f else "function"
     returning = {}
     for n in s["namespaces"]:
         for f in n["functions"]:
@@ -915,6 +936,11 @@ def load():
 
     used = {f["permission"] for n in s["namespaces"] for f in n["functions"] + n["events"] + n["filters"]} \
         | {f["permission"] for h in s["handles"] for f in h["functions"] + h["events"]}
+    for m in s["modules"]:
+        for p in m["permissions"]:
+            if p not in {q["name"] for q in s["permissions"]}:
+                fail("api.toml [[module]] " + m["name"], "permission '%s' is not declared" % p)
+            used.add(p)
     for p in s["permissions"]:
         if p["name"] not in used and not p.get("host"):
             fail("permission " + p["name"], "nothing in the schema needs it; declare it with its first user (or say "
@@ -1087,7 +1113,7 @@ def check_c_names(s):
            + [(c_upper(e["path"]), "event " + e["path"]) for h in s["handles"] for e in h["events"]], "events")
     unique([(c_upper(x["path"]), "filter " + x["path"]) for n in s["namespaces"] for x in n["filters"]], "filters")
     unique([(c_upper(f["name"]), "feature " + f["name"]) for f in s["features"]], "features")
-    unique([(c_upper(p["name"]), "permission " + p["name"]) for p in s["permissions"]], "permissions")
+    unique([(c_perm(p["name"]), "permission " + p["name"]) for p in s["permissions"]], "permissions")
     unique([(c_upper(e["name"]), "error " + e["name"]) for e in s["errors"]], "errors")
     unique([(c_upper(m["name"]), "module " + m["name"]) for m in s["modules"]], "modules")
     for e in s["enums"]:
@@ -1142,7 +1168,8 @@ def c_type(t):
 
 
 def c_perm(p):
-    return "LSAPI_PERM_" + (c_upper(p) if p != "none" else "NONE")
+    # ("net:<origin>" is LSAPI_PERM_NET_ORIGIN, "net:*" LSAPI_PERM_NET_ANY)
+    return "LSAPI_PERM_" + (c_upper(p.replace(":*", ".any").replace(":<", ".").replace(">", "")) if p != "none" else "NONE")
 
 
 def c_result_type(t):
@@ -1508,7 +1535,7 @@ def emit_header(s):
     w("extern const lsapi_phase_info lsapi_phases[LSAPI_PHASE_COUNT];\n\n")
 
     w("/* ---- permissions (docs/modding/permissions.md) ---- */\n\n")
-    enum_block("lsapi_permission", "LSAPI_PERM_", ["NONE"] + [c_upper(p["name"]) for p in s["permissions"]],
+    enum_block("lsapi_permission", "LSAPI_PERM_", ["NONE"] + [c_perm(p["name"])[len("LSAPI_PERM_"):] for p in s["permissions"]],
                ["needs no grant"] + [p["told"] for p in s["permissions"]])
     enum_block("lsapi_risk", "LSAPI_RISK_", [r.upper() for r in RISKS], count=False)
     w("typedef struct lsapi_permission_info {\n    const char *name;  /* as a manifest writes it */\n"
@@ -2526,7 +2553,9 @@ def emit_dts(s):
               "without it), `T | null` otherwise."], ind))
     w(ind + "export type Opt<F extends Feature, T> = F extends keyof RequiredFeatures ? T : T | null;\n\n")
     w(ts_doc(["A permission a manifest can ask for."], ind))
-    w(ind + "export type Permission = %s;\n\n" % " | ".join(json.dumps(p["name"]) for p in s["permissions"]))
+    # ("net:<origin>" is a template type: `net:${string}`)
+    w(ind + "export type Permission = %s;\n\n" % " | ".join(
+        "`%s${string}`" % p["name"].split("<")[0] if "<" in p["name"] else json.dumps(p["name"]) for p in s["permissions"]))
     w(ts_doc(["The `name` of an error the API throws: one of its classes below (never the base)."], ind))
     w(ind + "export type ErrorName = %s;\n\n" % " | ".join(json.dumps(e["name"]) for e in s["thrown"]))
     if s["value"]:
@@ -2792,8 +2821,8 @@ def emit_json(s):
         "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
         "schemaSha256": s["hash"],
         "version": s["version"],
-        "modules": [{"name": m["name"], "namespace": m["ns"], "reserved": m["reserved"], "js": bool(m["js"])}
-                    for m in s["modules"]],
+        "modules": [{"name": m["name"], "namespace": m["ns"], "reserved": m["reserved"], "js": bool(m["js"]),
+                     "source": m["js"]} for m in s["modules"]],
         "contexts": [c["name"] for c in s["contexts"]],
         "threads": [t["name"] for t in s["threads"]],
         "phases": [{"name": p["name"], "thread": p["thread"]} for p in s["phases"]],
@@ -2919,8 +2948,12 @@ def emit_reference(s):
         if m["js"]:
             w("## %s\n\n" % m["name"])
             w(" ".join(m["doc"].split()) + "\n\n")
-            w("JavaScript Longshot ships (`%s`), not schema functions: its exports, their props and the hooks' rules are "
-              "in\n[Mods' UI](ui.md), and their types in `%s`, included in `@longshot/api`.\n\n" % (m["js"], m["types"]))
+            w("JavaScript Longshot ships (`%s`), not schema functions: its exports and their rules are in\n[%s](%s), and "
+              "their types in `%s`, included in `@longshot/api`.\n\n" % (m["js"], m["guide"], m["guide"], m["types"]))
+            if m["permissions"]:
+                w("Permissions its members check: %s.\n\n" % ", ".join("`%s`" % p for p in m["permissions"]))
+            if m["features"]:
+                w("Features (`has()`): %s.\n\n" % ", ".join("`%s`" % f for f in m["features"]))
             continue
         ns_list = [n for n in s["namespaces"] if n["module"] == m["name"]]
         top = ns_list[0]
@@ -3197,6 +3230,8 @@ def emit_permissions(s):
                   if x["permission"] == p["name"]]
         users += ["[`%s`](reference.md#%s)`.%s()`" % (h["name"], md_anchor(h["name"] + " (handle)"), f["name"])
                   for h in s["handles"] for f in h["functions"] if f["permission"] == p["name"]]
+        users += ["`%s` ([%s](%s))" % (m["name"], m["guide"], m["guide"]) for m in s["modules"]
+                  if p["name"] in m["permissions"]]
         w("| `%s` | %s | %s | %s | %s |\n" % (p["name"], p["told"], p["risk"], p["since"], ", ".join(users)))
     none = [where(n, f["name"], "()") for n in s["namespaces"] for f in n["functions"]
             if f["permission"] == "none" and not f["interface"]]
@@ -3218,8 +3253,9 @@ def guide_blocks(s):
         perms = sorted({x["permission"] for n in nss for x in n["functions"] + n["events"] + n["filters"]})
         first = " ".join(m["doc"].split()).split(". ")[0].rstrip(".") + "."
         if m["js"]:
-            mods.append("| `%s` | %s | [Mods' UI](ui.md) | (none yet) | [%s](reference.md#%s) |" % (
-                m["name"], first, m["name"], md_anchor(m["name"])))
+            mods.append("| `%s` | %s | [%s](%s) | %s | [%s](reference.md#%s) |" % (
+                m["name"], first, m["guide"], m["guide"],
+                ", ".join("`%s`" % p for p in m["permissions"]) or "(none)", m["name"], md_anchor(m["name"])))
             continue
         mods.append("| `%s` | %s | %s | %s | [%s](reference.md#%s) |" % (
             m["name"], first, ", ".join("`%s`" % x for x, _, _ in module_exports(s, m)),

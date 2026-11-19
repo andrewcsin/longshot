@@ -41,9 +41,11 @@ def build(cc, out):
     miniz = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
              "-DMINIZ_NO_TIME"]
     # (storage.c files and threads through the Windows API: host/posix's, compiled apart so nothing else sees its windows.h)
-    # (dev.c's watcher thread too: dev mode's file watch)
+    # (dev.c's watcher thread too: dev mode's file watch; worker.c's pool and the network engine, host/broker_net.c, take
+    #  their threads and locks from the same windows.h)
     for name, src in (("storage.o", "host/modapi/storage.c"), ("dev.o", "host/modapi/dev.c"),
-                      ("win32_posix.o", "host/posix/win32_posix.c")):
+                      ("win32_posix.o", "host/posix/win32_posix.c"), ("worker.o", "host/modapi/worker.c"),
+                      ("broker_net.o", "host/broker_net.c")):
         obj = out / name
         subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-w" if "posix" in src else "-Wall",
                         "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "host" / "modapi"),
@@ -54,6 +56,7 @@ def build(cc, out):
             "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c",
             "host/modapi/rules.c", "host/modapi/actors.c",
+            "host/modapi/together.c", "host/modapi/net.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "third_party/miniz/miniz.c"]
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
@@ -218,11 +221,11 @@ log.info(out.join(" "));
     c.true("imports: an unknown API module is named, with the ones there are",
            any(l.startswith("run failed") and "API 0.1 has no such module" in l and '"longshot/game"' in l
                for l in lines), "\n".join(lines))
-    for spec in ("longshot/worker",):
+    # (longshot/worker was reserved until workers came: now it is one of the modules the host ships as JavaScript, with
+    #  longshot/mods and longshot/net; tests/test_mods_together.py runs them)
+    for spec in ("longshot/worker", "longshot/mods", "longshot/net"):
         lines = run_direct(exe, tmp, "imp_" + spec.replace("/", "_"), 'import "%s";\n' % spec)
-        c.true("imports: %s is reserved, and said so" % spec,
-               any(l.startswith("run failed") and "reserved for a later API version" in l for l in lines),
-               "\n".join(lines))
+        c.true("imports: %s is imported" % spec, "run ok" in lines, "\n".join(lines))
     # longshot/ui and its jsx-runtime: JavaScript the host ships (host/modapi/ui_js.h), made at the first import, frozen
     lines = run_direct(exe, tmp, "imp_ui",
                        'import ui, { h, mount, Hud, Text, useState, List } from "longshot/ui";\n'
@@ -557,8 +560,9 @@ def check_loader(exe, tmp, c):
     c.true("permissions: nothing runs until the grant", "phases 2" in lines and not mod_lines(lines, "a/pkg"),
            "\n".join(lines))
     # a permission this API has not got
-    write_mod(mods / "local" / "net", "", {"id": "local/net", "permissions": ["net:wss://x.example"]})
-    lines = drive(exe, ["found %s local/net 0" % (mods / "local" / "net"), "listed local/net 1 - [\"net:wss://x.example\"]",
+    # (net:<origin> is one now, longshot/net's: romfs.read is not, until the file layer's runtime reads arrive)
+    write_mod(mods / "local" / "net", "", {"id": "local/net", "permissions": ["romfs.read"]})
+    lines = drive(exe, ["found %s local/net 0" % (mods / "local" / "net"), "listed local/net 1 - [\"romfs.read\"]",
                         "resolve %s" % cache])
     c.true("permissions: one this Longshot lacks keeps it off", any("does not have" in l for l in lines), "\n".join(lines))
     # a folder wins over a package of the same id

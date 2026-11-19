@@ -25,6 +25,8 @@
      heapused                     "heapused <bytes>" of every running mod
      faults                       "faults <id> <total> <stopped 0|1>" for each running mod
      reap                         stopped mods destroyed
+     wait                         until no worker has a turn to run (host/modapi/worker.c's pool, real threads), at most
+                                  5 s: "idle 1", or "idle 0" when they did not finish (tests/test_mods_together.py)
      stopall                      every mod stopped and destroyed: "freed <bytes left on its heap>" each (0 when nothing leaked)
 
    Rules and actors (host/modapi/rules.c and actors.c, over this file's scripted game in place of host/game/rules.c and
@@ -76,6 +78,7 @@
 #include "modapi/ui.h"
 #include "game/actors.h"
 #include "game/flags.h"
+#include "modapi/together.h"
 #include "game/phases.h"
 #include "game/rules.h"
 
@@ -448,6 +451,7 @@ static void step(void) {
     modrt_settings_fire();
     modrt_perms_fire();
     if (modrt_nrunning) modrt_input_frame();   /* (as host/modapi/loader.c on_update: none with no mod running) */
+    modtogether_frame();
     modui_update_end();
     modrt_writes_apply();
     modrt_rules_frame();
@@ -616,6 +620,13 @@ int main(void) {
         } else if (!strcmp(c, "flush")) {
             modstore_flush(5000000000LL);
             printf("flushed\n");
+        } else if (!strcmp(c, "wait")) {
+            int idle = 0;
+            for (int i = 0; i < 5000 && !(idle = modworker_idle()); i++) {
+                const struct timespec ms = {0, 1000000};
+                nanosleep(&ms, NULL);
+            }
+            printf("idle %d\n", idle);
         } else if (!strcmp(c, "reap")) {
             modrt_reap(gone);
         } else if (!strcmp(c, "stopall")) {

@@ -39,7 +39,7 @@ import walk   # (longshot) the kit's walk, with one shared entry per plain op's 
 import discover   # (longshot) the discovery's walks in new processes where there is no fork
 import lift_fixes
 import entry_hooks
-import hooks   # (longshot) the hook sites of the game, nx2/sites/<build id>.toml
+import hooks   # (longshot) the hook sites of the game, nx2/sites/<name>.toml
 import suyu_rt_fixes
 import chunks
 import standalone

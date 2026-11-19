@@ -1301,6 +1301,15 @@ def source_flags(src, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl=None):
     return fl
 
 
+def host_object(src):
+    """a host source's object's name: host_<file>.o; a feature's (host/features/<name>/), host_<name>__<file>.o (two
+    features may each have a file of one name)"""
+    folder = os.path.dirname(os.path.abspath(src))
+    if os.path.dirname(folder) == os.path.abspath(os.path.join(HOST, "features")):
+        return "host_%s__%s.o" % (os.path.basename(folder).replace("-", "_"), os.path.basename(src)[:-2])
+    return "host_" + os.path.basename(src)[:-2] + ".o"
+
+
 def write_info(out):
     meta = json.load(open(os.path.join(kit.WORK, "image", "image.json")))
     mods = {m["name"]: m for m in meta["modules"]}
@@ -1787,6 +1796,17 @@ def main():
                            and (f != "dav1d_av1.c" or dav1d_windows()))
         if LINUX:   # (the window on SDL2, the Win32 calls on POSIX, no Media Foundation)
             host_srcs += [os.path.join(POSIX, f) for f in ("win32_posix.c", "display_sdl.c", "linux_stubs.c", "prof.c")]
+        # (longshot) the engine's features, a folder each (host/features/, nx2/features.py): their C, and features.c, the table
+        # host/hook_sites.c attaches their handlers from. Their audit stops the build: what they hook must not conflict
+        import features
+        try:
+            feats, feat_table, feat_warnings, _ = features.checked()
+        except features.FeatureError as e:
+            sys.exit("build: %s" % e)
+        for w in feat_warnings:
+            print("build: features: warning: %s" % w, flush=True)
+        host_srcs += features.sources(feats) + [features.write_c(out, feat_table)]
+        print("build: %d features, %d hooks (host/features/)" % (len(feats), len(feat_table)), flush=True)
     else:
         srcs += [os.path.join(NX2_RT, "eden_shim.c"), write_info(out)]
     if kit.env_on("RX_VK_ONLY"):   # (no lift needed: the back end alone)
@@ -1885,7 +1905,7 @@ def main():
         print("AV1 movies: dav1d (%s)" % dav1d, flush=True)
     zstd_api = b"".join(open(os.path.join(ZSTD, f), "rb").read() for f in sorted(os.listdir(ZSTD)) if f.endswith(".h"))   # (ZSTD_HOST's)
     for s in host_srcs:
-        obj = os.path.join(obj_dir, "host_" + os.path.basename(s)[:-2] + ".o")
+        obj = os.path.join(obj_dir, host_object(s))
         extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"")
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)
         jobs.append((cc, s, obj,

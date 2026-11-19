@@ -83,7 +83,7 @@ int hos_ini_option(const char *key, int otherwise) {   /* (frame_rate_cap=: the 
 volatile uint64_t hos_gfx_module = MOD;
 volatile int hos_fixed_resolution, hos_dynres_runs, hos_scene_rgba16f;
 volatile uint32_t hos_fixed_scale_bits;
-volatile float hos_text_scale, hos_camera_scale;
+volatile float hos_camera_scale;
 @OPTS@
 static int live_cap = -2;   /* (the Game frame rate cap row changed in play: HOS_OPT_FPS_CAP's answer, -1 the renderer not up) */
 int rx_option(int id, int otherwise) { return id == 0 && getenv("T_PER_FRAME") ? 0 : id == HOS_OPT_FPS_CAP && live_cap >= -1 ? live_cap : otherwise; }
@@ -268,7 +268,7 @@ def main():
     vi = (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8")
     fps = vi[vi.index("enum { FPS_UNCAPPED"):]   # (the cap's values and fps_of, fps_refresh, fps_max)
     fps = fps[:fps.index(block(vi, "static int fps_max(void) {")) + len(block(vi, "static int fps_max(void) {"))]
-    host = "\n".join([block(vi, "static float text_scale("), block(vi, "static float camera_scale("), fps] +
+    host = "\n".join([block(vi, "static float camera_scale("), fps] +
                      [block(vi, m) for m in ("int hos_vi_native_interval(", "static int realtime_rate(", "static void realtime_step(")])
     # (the option ids realtime_step names: vk_api.h's HOS_OPT_* enums)
     opts = "\n".join(re.findall(r"enum \{ HOS_OPT_[^}]*\};", (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")))

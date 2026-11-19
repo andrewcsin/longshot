@@ -1,26 +1,29 @@
-"""(longshot) The hook compiler, nx2/hooks.py, game-free: the site table's format, the signature resolver and what a site
-compiles to.
+"""(longshot) The hook compiler, nx2/hooks.py, game-free: the sites' files, the signature resolver and what a site compiles
+to.
 
-  - parse: a valid table; each kind of mistake (an unknown key, a missing or repeated name, a bad `when`, word, mask,
-    `at`, address or thread, a signature with no word to match) refused with the site named;
+  - parse: a valid site's file, and a build's sites numbered in name order; each kind of mistake (an unknown key, a bad
+    name, `when`, word, mask, `at` or thread, a signature with no word to match, a build's id, address or function wrong
+    or missing, an entry site off its function's start) refused with the site named; a folder's bad files all named at
+    once, and names that differ only by case refused;
   - resolve, over made-up code: a signature that matches exactly once gives the site's address (`at` counted); none, two,
     an address that disagrees, or another module stop it, every bad site named at once; a masked word matches only where
     its bits do; a match must be word-aligned;
   - install: an "after" site's C goes into Lifter.site_after (not Lifter.after, whose C makes a function keep the
     context), an "entry" site's line into Lifter.site_entries, and an entry site where no function starts stops the lift; a
-    build with no table gets no sites;
+    build no site names gets none;
   - emitted through the lift's own emitter (nx2/emit.py, nx2/lift_fixes.py, nx2/guest_locals.py installed as nx2/lift.py
     installs them), a made-up function with an entry site and an after site. **A site keeps its function fast:** the
     function keeps its local registers, and a dormant site touches no register, only its byte. Set, the after site writes
     back exactly the locals changed since the entry before the handler and reads them all again after it; the entry line
     comes after the locals are loaded and reads them again after a call that lets the function go on. The after C follows
     its instruction (after a patch's C spliced there, whose function then keeps the context); each site is counted where it
-    is written, and a site written nowhere stops the lift; with no sites the function is written as before;
+    is written, and a site written nowhere, or in another function than its file declares, stops the lift; with no
+    sites the function is written as before;
   - the emitted function compiled and run (with --cc): dormant, it computes what it did; with a handler, the handler reads
     the registers the function changed and what it writes is what the function goes on with;
-  - every table in nx2/sites/ is valid;
+  - every site in nx2/sites/ is valid;
   - the host's side, host/hook_sites.c, compiled with the a64_sites.c nx2/hooks.py writes for three made-up sites: a
-    handler attached by name (HOS_SITE: before main), handlers called in the order attached until one says the function
+    feature's handler attached from the build's table before main (one on a site the lift lacks left out), handlers called in the order attached until one says the function
     is done, a site's byte set only while it has a handler, an unknown name and a full site refused.
 
     python -I -B tests/test_hook_sites.py [--cc gcc]
@@ -30,7 +33,6 @@ import os
 import struct
 import sys
 import tempfile
-import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KIT = os.path.join(ROOT, "third_party", "a64-kit")
@@ -46,46 +48,107 @@ def fail(msg):
     raise SystemExit("hook sites: " + msg)
 
 
-def refused(table, expect):
+B = "0123456789abcdef0123456789abcdef01234567"   # (a made-up game build)
+
+
+def entry(**kw):
+    e = {"when": "after", "signature": ["79400269/ffc003ff", "34000009"],
+         "builds": {B: {"address": "0x80b1e1b8", "function": "0x80b1e140"}}}
+    e.update(kw)
+    return e
+
+
+def refused(e, expect, name="textSpeed"):
     try:
-        hooks.parse(table, "t")
-    except hooks.SiteError as e:
-        if expect not in str(e):
-            fail("a bad table was refused, but not for %r: %s" % (expect, e))
+        hooks.parse(name, e, "t")
+    except hooks.SiteError as err:
+        if expect not in str(err):
+            fail("a bad site was refused, but not for %r: %s" % (expect, err))
         return
-    fail("a bad table was taken (expected: %s): %s" % (expect, table))
+    fail("a bad site was taken (expected: %s): %s" % (expect, e))
 
 
-def site(**kw):
-    s = {"name": "textSpeed", "when": "after", "signature": ["79400269/ffc003ff", "34000009"]}
-    s.update(kw)
-    return {"site": [s]}
+def at_build(**place):
+    return {B: dict({"address": "0x80b1e1b8", "function": "0x80b1e140"}, **place)}
+
+
+def in_folder(files, fn):
+    """fn(folder) with a folder holding files ({name: text})"""
+    with tempfile.TemporaryDirectory(prefix="hook-sites-") as d:
+        for name, text in files.items():
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        return fn(d)
 
 
 def check_parse():
-    (s,) = hooks.parse(site(at=1, address="0x80b1e1b8", thread="worker", note="n"), "t")
-    if (s.name, s.when, s.at, s.address, s.thread, s.module) != ("textSpeed", "after", 1, 0x80b1e1b8, "worker", "main"):
-        fail("a valid site read wrong: %r" % vars(s))
-    if s.words != [(0x79400269, 0xffc003ff), (0x34000009, 0xffffffff)]:
-        fail("the signature's words read wrong: %r" % s.words)
-    if hooks.parse({}, "t") != [] or hooks.parse_word("*") != (0, 0):
-        fail("an empty table or a * word read wrong")
-    refused({"sites": []}, "unknown top-level keys")
-    refused(site(where="x"), "unknown keys ['where']")
-    refused({"site": [{"when": "after", "signature": ["d503201f"]}]}, "no name")
-    refused({"site": [site()["site"][0], site()["site"][0]]}, "named twice")
-    refused(site(name="1st"), "name '1st'")
-    refused(site(when="before"), "when = 'before'")
-    refused(site(signature=["d503201"]), "8 hex digits")
-    refused(site(signature=["d503201f/0000ffff"]), "bits the mask leaves out")
-    refused(site(signature=["*", "*"]), "no word to match")
-    refused(site(signature=[]), "a list of words")
-    refused(site(at=2), "at = 2")
-    refused(site(at=True), "at = True")
-    refused(site(address="80b1e1b8g"), "address")
-    refused(site(address=0x80b1e1b8), "address")
-    refused(site(thread="main"), "thread = 'main'")
-    print("ok   parse: a valid table read; 16 kinds of mistake refused, each named")
+    d = hooks.parse("textSpeed", entry(at=1, thread="worker", note="n"), "t")
+    if (d.name, d.when, d.at, d.thread, d.module, d.builds) != ("textSpeed", "after", 1, "worker", "main",
+                                                                 {B: (0x80b1e1b8, 0x80b1e140)}):
+        fail("a valid site read wrong: %r" % vars(d))
+    if d.words != [(0x79400269, 0xffc003ff), (0x34000009, 0xffffffff)] or hooks.parse_word("*") != (0, 0):
+        fail("the signature's words read wrong: %r" % d.words)
+    (s,) = hooks.for_build([d], B.upper())
+    if (s.index, s.address, s.function) != (0, 0x80b1e1b8, 0x80b1e140) or hooks.for_build([d], "f" * 40):
+        fail("a site's place in its build read wrong: %r" % vars(s))
+    cases = [
+        (entry(where="x"), "unknown keys ['where']"),
+        ({"signature": ["d503201f"], "builds": at_build()}, "no when"),
+        ({"when": "after", "signature": ["d503201f"]}, "no builds"),
+        (entry(when="before"), "when = 'before'"),
+        (entry(signature=["d503201"]), "8 hex digits"),
+        (entry(signature=["d503201f/0000ffff"]), "bits the mask leaves out"),
+        (entry(signature=["*", "*"]), "no word to match"),
+        (entry(signature=[]), "a list of words"),
+        (entry(at=2), "at = 2"),
+        (entry(at=True), "at = True"),
+        (entry(thread="main"), "thread = 'main'"),
+        (entry(builds={}), "builds: a table per game build"),
+        (entry(builds={"e0f3": {"address": "0x80b1e1b8", "function": "0x80b1e140"}}), "40 lower-case hex digits"),
+        (entry(builds={B.upper(): {"address": "0x80b1e1b8", "function": "0x80b1e140"}}), "40 lower-case hex digits"),
+        (entry(builds=at_build(size=4)), "unknown keys ['size']"),
+        (entry(builds={B: {"function": "0x80b1e140"}}), "address: a hex string"),
+        (entry(builds=at_build(address=0x80b1e1b8)), "address: a hex string"),
+        (entry(builds=at_build(function="80b1e140")), "function: a hex string"),
+        (entry(builds=at_build(address="0x80b1e1b9")), "a multiple of 4"),
+        (entry(builds=at_build(function="0x80b1e1bc")), "the function starts after the site"),
+        (entry(when="entry"), "an entry site is the start of its function"),
+    ]
+    for e, expect in cases:
+        refused(e, expect)
+    refused(entry(), "the name '1st'", name="1st")
+    # (the folder: a file a site; every bad one named at once; names that differ by case only refused)
+    good = 'when = "after"\nsignature = ["d503201f"]\n[builds.%s]\naddress = "0x80000004"\nfunction = "0x80000000"\n' % B
+    got = in_folder({"b.toml": good, "a.toml": good, "notes.txt": "x"}, hooks.catalogue)
+    if list(got) != ["a", "b"]:
+        fail("the folder's sites read wrong, or not in name order: %r" % list(got))
+    if [(s.name, s.index) for s in in_folder({"b.toml": good, "a.toml": good}, lambda d: hooks.load(B, d))] != [("a", 0),
+                                                                                                             ("b", 1)]:
+        fail("a build's sites are not numbered in name order")
+    if in_folder({"a.toml": good}, lambda d: hooks.load("f" * 40, d)) != []:
+        fail("a build no site names got sites")
+    try:
+        in_folder({"a.toml": good.replace("after", "never"), "b.toml": "when = ", "c.toml": good}, hooks.catalogue)
+    except hooks.SiteError as e:
+        if not all(x in str(e) for x in ("a.toml: when = 'never'", "b.toml")):
+            fail("not every bad file of the folder is named: %s" % e)
+    else:
+        fail("a folder with bad files was taken")
+    # (two names that differ by case only: one file where the file system ignores case, as Windows' does, so the folder
+    # is listed as a case-sensitive one would list it)
+    real = os.listdir
+    try:
+        os.listdir = lambda d: ["c.toml", "C.toml"]
+        in_folder({"c.toml": good}, hooks.catalogue)
+    except hooks.SiteError as e:
+        if "but for its case" not in str(e):
+            fail("names that differ by case only were refused for another reason: %s" % e)
+    else:
+        fail("names that differ by case only were taken")
+    finally:
+        os.listdir = real
+    print("ok   parse: a site's file read, its builds numbered in name order; %d kinds of mistake refused, each named"
+          % (len(cases) + 4))
 
 
 BASE = 0x80000000
@@ -97,8 +160,15 @@ def code_bytes(words, pad=b""):
     return pad + b"".join(struct.pack("<I", w) for w in words)
 
 
+def made_site(signature, at=0, address=None, module="main", name="textSpeed"):
+    """a Site of build B (address: the one its file gives, else none checked)"""
+    (s,) = hooks.for_build([hooks.parse(name, entry(signature=signature, at=at, module=module), "t")], B)
+    s.address = int(address, 16) if address else None
+    return s
+
+
 def resolve_one(signature, at=0, address=None, module="main", modules=None):
-    (s,) = hooks.parse(site(signature=signature, at=at, **({"address": address} if address else {}), module=module), "t")
+    s = made_site(signature, at, address, module)
     hooks.resolve([s], modules or {"main": (BASE, code_bytes(CODE))})
     return s.pc
 
@@ -144,8 +214,7 @@ def check_resolve():
     if hooks.matches(code_bytes([0xd503201f] * 4), BASE, [(0xd503201f, 0xffffffff)] * 2) != [BASE, BASE + 4, BASE + 8]:
         fail("overlapping matches were missed")
     # (every bad site named at once)
-    sites = hooks.parse({"site": [dict(site()["site"][0], name="a", signature=["aaaaaaaa"]),
-                                  dict(site()["site"][0], name="b", signature=["bbbbbbbb"])]}, "t")
+    sites = [made_site(["aaaaaaaa"], name="a"), made_site(["bbbbbbbb"], name="b")]
     try:
         hooks.resolve(sites, {"main": (BASE, code_bytes(CODE))})
     except hooks.SiteError as e:
@@ -176,12 +245,13 @@ def fake_lifter():
     return L
 
 
-def with_table(text, fn):
-    """fn() with nx2/sites/ replaced by a folder holding text as build "b1"'s table"""
+def with_table(files, fn):
+    """fn() with nx2/sites/ replaced by a folder holding files ({name: text})"""
     old = hooks.SITES_DIR
     with tempfile.TemporaryDirectory(prefix="hook-sites-") as d:
-        with open(os.path.join(d, "b1.toml"), "w", encoding="utf-8") as f:
-            f.write(text)
+        for name, text in files.items():
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(text)
         hooks.SITES_DIR = d
         try:
             return fn()
@@ -189,24 +259,17 @@ def with_table(text, fn):
             hooks.SITES_DIR = old
 
 
-TABLE = """
-[[site]]
-name = "speed"
-when = "after"
-signature = ["79400269", "34000009"]
-at = 1
-
-[[site]]
-name = "start"
-when = "entry"
-signature = ["d503201f", "79400269"]
-"""
+PLACE = '[builds.%s]\naddress = "%s"\nfunction = "0x80000000"\n'
+TABLE = {
+    "speed.toml": 'when = "after"\nsignature = ["79400269", "34000009"]\nat = 1\n' + PLACE % (B, "0x80000008"),
+    "start.toml": 'when = "entry"\nsignature = ["d503201f", "79400269"]\n' + PLACE % (B, "0x80000000"),
+}
 
 
 def check_install():
     L = fake_lifter()
     L.after[BASE + 8] = "/* spliced before */"
-    sites = with_table(TABLE, lambda: hooks.install(L, FakeImage(CODE, {BASE}), "b1"))
+    sites = with_table(TABLE, lambda: hooks.install(L, FakeImage(CODE, {BASE}), B))
     if [(s.name, s.pc) for s in sites] != [("speed", BASE + 8), ("start", BASE)]:
         fail("install resolved %r" % sites)
     if L.after[BASE + 8] != "/* spliced before */":
@@ -218,21 +281,22 @@ def check_install():
     if set(L.site_entries) != {BASE} or "hos_sites[1]" not in L.site_entries[BASE]:
         fail("the entry site's line is not in Lifter.site_entries: %r" % L.site_entries)
     try:
-        with_table(TABLE, lambda: hooks.install(fake_lifter(), FakeImage(CODE, set()), "b1"))
+        with_table(TABLE, lambda: hooks.install(fake_lifter(), FakeImage(CODE, set()), B))
     except SystemExit as e:
         if "where no function starts" not in str(e):
             fail("an entry site off a function's start stopped for another reason: %s" % e)
     else:
         fail("an entry site where no function starts was put in")
     try:
-        with_table(TABLE.replace('"d503201f", ', '"aaaaaaaa", '), lambda: hooks.install(fake_lifter(), FakeImage(CODE, {BASE}), "b1"))
+        with_table(dict(TABLE, **{"start.toml": TABLE["start.toml"].replace('"d503201f", ', '"aaaaaaaa", ')}),
+                   lambda: hooks.install(fake_lifter(), FakeImage(CODE, {BASE}), B))
     except SystemExit as e:
         if "start: its signature matches 0 places" not in str(e):
             fail("a site matching nowhere stopped the lift for another reason: %s" % e)
     else:
         fail("a site matching nowhere did not stop the lift")
     L = fake_lifter()
-    if (with_table(TABLE, lambda: hooks.install(L, FakeImage(CODE, {BASE}), "other")) != [] or L.after or L.site_entries
+    if (with_table(TABLE, lambda: hooks.install(L, FakeImage(CODE, {BASE}), "f" * 40)) != [] or L.after or L.site_entries
             or L.site_after):
         fail("a build with no table got sites")
     L = fake_lifter()
@@ -389,6 +453,15 @@ def check_written():
     else:
         fail("a site written into no function did not stop the lift")
     L.stats["hook_site 0"] = 2   # (code two functions share: written twice)
+    s0.function = E + 8   # (its file says another function than the one it is in)
+    try:
+        hooks.check_written(L)
+    except SystemExit as e:
+        if "speed: declares the function %#x, is in %#x" % (E + 8, E) not in str(e):
+            fail("check_written stopped on a wrong function for another reason: %s" % e)
+    else:
+        fail("a site in another function than its file says did not stop the lift")
+    s0.function = E
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         hooks.check_written(L)
@@ -462,19 +535,16 @@ def check_run(cc):
 
 
 def check_tables():
-    names = [f for f in os.listdir(hooks.SITES_DIR) if f.endswith(".toml")]
-    if not names:
-        fail("nx2/sites/ has no table")
-    for f in names:
-        build = f[:-5]
-        if len(build) != 40 or build.lower() != build or any(ch not in "0123456789abcdef" for ch in build):
-            fail("nx2/sites/%s: not named by a build id (40 lower-case hex digits)" % f)
-        with open(os.path.join(hooks.SITES_DIR, f), "rb") as fh:
-            try:
-                hooks.parse(tomllib.load(fh), f)
-            except (hooks.SiteError, tomllib.TOMLDecodeError) as e:
-                fail("nx2/sites/%s: %s" % (f, e))
-    print("ok   nx2/sites/: %d table(s), each valid" % len(names))
+    try:
+        sites = hooks.catalogue()
+    except hooks.SiteError as e:
+        fail(str(e))
+    if not sites:
+        fail("nx2/sites/ has no site")
+    others = [f for f in os.listdir(hooks.SITES_DIR) if not f.endswith(".toml")]
+    if others:
+        fail("nx2/sites/ holds files that are no site: %s" % others)
+    print("ok   nx2/sites/: %d site(s), each valid" % len(sites))
 
 
 HOST_FIXTURE = r'''#include <stdio.h>
@@ -486,10 +556,14 @@ static int order[16], n;
 static int first(Ctx *c, void *user) { (void)c; order[n++] = 1; return (int)(intptr_t)user; }
 static int second(Ctx *c, void *user) { (void)c; (void)user; order[n++] = 2; return 0; }
 static int at_start(Ctx *c, void *user) { (void)c; (void)user; order[n++] = 9; return 0; }
-HOS_SITE("beta", at_start)
+const hos_feature_hook hos_feature_hooks[] = {   /* (the build's features.c: nx2/features.py) */
+    {"beta", "f", at_start},
+    {"delta", "g", at_start},   /* (a site this lift lacks: left out) */
+    {0, 0, 0}
+};
 int main(void) {
     Ctx c;
-    CHECK(hos_sites[1] == 1 && hos_sites[0] == 0 && hos_sites[2] == 0);   /* HOS_SITE attached before main, only its site */
+    CHECK(hos_sites[1] == 1 && hos_sites[0] == 0 && hos_sites[2] == 0);   /* the features' attached before main, only theirs */
     CHECK(hos_site_find("gamma") == 2 && hos_site_find("delta") == -1);
     CHECK(hos_site_attach("delta", first, 0) == -1);   /* a site this lift lacks: nothing attached */
     CHECK(hos_site_call(&c, 0) == 0 && n == 0);   /* a site with no handler: nothing runs */

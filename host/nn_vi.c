@@ -298,13 +298,6 @@ extern volatile uint64_t hos_gfx_module;
 volatile int hos_fixed_resolution = 0;   /* (the lifted code reads these: nx2/oot_patches.py) */
 volatile uint32_t hos_fixed_scale_bits = 0x3f800000;   /* (HOS_RES_SCALE: the fixed path's scale) */
 volatile int hos_dynres_runs = 0;   /* (the dynamic path's frames: it fills fields the 3D reads, +8 +16 +168) */
-volatile float hos_text_scale = 1.0f;   /* (the letters' clock of a text pane, f_80b1e140: the hook site textStep, host/oot_text_step.c) */
-/* The Insert menu's Text speed (0 Normal, 1 2x, 2 4x, 3 Instant), HOS_TEXT_SPEED=<0..3> over it: what the time of a letter
-   animation's step is multiplied by. Instant: the page at once, as the game's own skip on A */
-static float text_scale(const char *env, int menu) {
-    const int v = env && *env ? atoi(env) : menu;
-    return v == 1 ? 2.0f : v == 2 ? 4.0f : v >= 3 ? 1e6f : 1.0f;
-}
 volatile float hos_camera_scale = 1.0f;   /* (the right stick's camera turn speeds, f_80643f10 and three more: nx2/oot_patches.py) */
 /* The Insert menu's Camera speed, in percent of the game's own turn speed (50 to 400; anything else, as without the Vulkan
    renderer's menu: the game's): what the turn speeds are multiplied by. Even the fastest of the game's own camera speeds turned
@@ -427,12 +420,6 @@ static void realtime_step(int64_t now) {
     /* (Resolution 100% from the start: the fixed path skipped the dynamic block from the first frame, its fields stayed
        unset and the 3D came out black. The dynamic path runs a few frames first, as when the menu turns it on in game) */
     hos_fixed_resolution = !rx_option(2, 1) && hos_dynres_runs >= 30;
-    {
-        static const char *env;
-        static int looked;
-        if (!looked) looked = 1, env = getenv("HOS_TEXT_SPEED");
-        hos_text_scale = text_scale(env, rx_option(5, 0));
-    }
     hos_camera_scale = camera_scale(rx_option(HOS_OPT_CAMERA_SPEED, 100));
     hos_scene_rgba16f = rx_option(HOS_OPT_HDR_TONEMAP, 0) != 0;
     {   /* (the Insert menu's Resolution: the fixed path's scale in 1/10000, live; HOS_RES_SCALE

@@ -102,11 +102,11 @@ class MsvcLinkTests(unittest.TestCase):
         # (#983's crash window copied log lines with strdup: every MSVC-target build then stopped at the link, at
         # "lld-link: error: undefined symbol: strdup", after the whole game had been translated and compiled)
         found = []
-        for path in sorted((ROOT / "host").glob("*.[ch]")):
+        for path in sorted(list((ROOT / "host").glob("*.[ch]")) + list((ROOT / "host" / "features").rglob("*.[ch]"))):   # (features' too)
             if path.name == "msvc_oldnames.c":
                 continue
             names = [n for n in LEGACY if n not in ALIASES]
-            found += ["host/%s:%d %s" % (path.name, line, name)
+            found += ["%s:%d %s" % (path.relative_to(ROOT).as_posix(), line, name)
                       for line, name in windows_calls(path.read_text(encoding="utf-8", errors="replace"), names)]
         self.assertEqual(found, [], "the Windows build for the MSVC target links without oldnames.lib (issue 439): "
                          "call the C runtime's own name there (_strdup), or keep the call out of the Windows build")

@@ -1,56 +1,68 @@
-"""(longshot) The hook compiler: hook sites of the game, as data, compiled into the lifted code (the Modding API Spec, section 8.1;
-the plan's milestone M2).
+"""(longshot) The hook compiler: hook sites of the game, as data, compiled into the lifted code (the Modding API Spec, sections
+8.1 and 8.3; the plan's milestone M2).
 
-A site is a place in the game's code where the host can step in: the engine's own features (text speed, the field of view ...)
-and, later, mods. Each supported game build has one table of them, nx2/sites/<the main module's build id>.toml, read here when
-the game is lifted. A site names its place by a **signature**, the instruction words around it, not by an address, so it finds
-itself again when the game is updated; a site whose signature does not match exactly once in its module stops the lift, with
-the reason. A game build with no table gets no sites.
+A site is a place in the game's code where the host can step in: the engine's own features (features/: text speed, the field
+of view ...) and, later, mods. Each site is a file of its own, nx2/sites/<name>.toml, so a change that adds one adds a file and
+touches no other change's lines; the lift reads them all. A site names its place by a **signature**, the instruction words
+around it, and says where that is in each game build it supports: a site whose signature does not match exactly once in its
+module, or matches elsewhere than the address it gives, stops the lift with the reason. A game build no site names gets none.
 
-The table:
+A site's file (its name, the file's: what features attach to; letters, digits and _):
 
-    [[site]]
-    name = "textSpeed"                 # unique; what the host attaches a handler to (letters, digits and _)
     when = "after"                     # "after": once the instruction at the site has run, when it falls through to the next
                                        # (a taken branch skips it); "entry": first thing in the function the site starts
     signature = ["79400269/ffc003ff", "34000009"]   # instruction words, in order: 8 hex digits, "/" and a mask for the
                                        # bits that must match, or "*" for any word
     at = 1                             # which word of the signature the site is (0, the default: the first)
     module = "main"                    # the module searched (default main)
-    address = "0x80b1e1b8"             # optional: where it is in this build, checked against the signature
     thread = "serial"                  # optional, for the script API: "serial" or "worker", where the code runs, when it is
                                        # known (left out: not known, so taken as a worker thread: no script filter there)
-    note = "the letters' block of f_80b1e140"   # optional: what the place is
+    note = "..."                       # optional: what the place is
 
-What a site compiles to: a byte of the host's (hos_sites[n], n the site's place in the table) and a call of
+    [builds.e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348]   # each game build it is in (the main module's build id)
+    address = "0x80b1e1b8"             # the site, checked against the signature
+    function = "0x80b1e140"            # the function it is in, checked by the lift (check_written): what nx2/features.py
+                                       # audits the features by, without the game
+
+A build's sites are numbered in name order (hos_sites[n]). What a site compiles to: a byte of the host's and a call of
 hos_site_call(c, n) when it is set, so a site no handler wants costs a load and a predicted branch, and its function keeps its
-registers in C locals (nx2/guest_locals.py): a site does not move a function off the fast path. An "after" site is C
-spliced after its instruction (Lifter.site_after, nx2/emit.py) that writes the locals back only when its byte is set, and
-reads them again after the call (site_call); an "entry" site is a head line (nx2/emit.py's head hooks) whose call returns nonzero when the function is
-done, and it returns at once; otherwise the function's locals are read again from the context, and it goes on. The host's side, the byte table, the call and the handlers by
-name, comes with the first site.
+registers in C locals (nx2/guest_locals.py): a site does not move a function off the fast path. An "after" site is C spliced
+after its instruction (Lifter.site_after, nx2/emit.py) that writes the locals back only when its byte is set, and reads them
+again after the call (site_call); an "entry" site is a head line (nx2/emit.py's head hooks) whose call returns nonzero when
+the function is done, and it returns at once; otherwise the function's locals are read again from the context, and it goes
+on. The host's side, the byte table, the call and the handlers by name: host/hook_sites.c; which handlers: features/.
 
-`python -I nx2/hooks.py <exefs>` resolves the table of that game build and prints each site's address, without lifting."""
+`python -I nx2/hooks.py <exefs>` resolves the sites of that game build and prints each site's address, without lifting."""
 import os
 import re
 import sys
 
 SITES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sites")
-KEYS = {"name", "when", "signature", "at", "module", "address", "thread", "note"}
+KEYS = {"when", "signature", "at", "module", "thread", "note", "builds"}
+BUILD_KEYS = {"address", "function"}
 WHEN = ("after", "entry")
 THREADS = ("serial", "worker")
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 WORD = re.compile(r"^([0-9a-fA-F]{8})(?:/([0-9a-fA-F]{8}))?$")
+BUILD = re.compile(r"^[0-9a-f]{40}$")
 
 
 class SiteError(Exception):
     """a table that is not valid, or a site that does not resolve: the lift stops with it"""
 
 
+class Declared:
+    """a site as its file declares it: builds is {build id: (address, function)}"""
+    def __init__(self, name, when, words, at, module, thread, note, builds):
+        self.name, self.when, self.words, self.at, self.module = name, when, words, at, module
+        self.thread, self.note, self.builds = thread, note, builds
+
+
 class Site:
-    def __init__(self, index, name, when, words, at, module, address, thread, note):
+    """a site of one game build, as the lift compiles it: index is its place among the build's sites (by name)"""
+    def __init__(self, index, name, when, words, at, module, address, thread, note, function=None):
         self.index, self.name, self.when, self.words, self.at = index, name, when, words, at
-        self.module, self.address, self.thread, self.note = module, address, thread, note
+        self.module, self.address, self.thread, self.note, self.function = module, address, thread, note, function
         self.pc = None   # (resolved: the site's address)
 
     def __repr__(self):
@@ -71,75 +83,115 @@ def parse_word(text):
     return value, mask
 
 
-def parse(table, where="the site table"):
-    """[Site] of a table read by tomllib ({"site": [...]}; no key at all: no sites)"""
-    unknown = set(table) - {"site"}
-    if unknown:
-        raise SiteError("%s: unknown top-level keys %s (only [[site]] entries)" % (where, sorted(unknown)))
-    sites, names = [], set()
-    for i, entry in enumerate(table.get("site", [])):
-        label = "%s, site %d" % (where, i + 1)
-        if not isinstance(entry, dict):
-            raise SiteError("%s: not a table" % label)
-        bad = set(entry) - KEYS
+def hex_address(value):
+    try:
+        return int(value, 16) if isinstance(value, str) and value.lower().startswith("0x") else None
+    except ValueError:
+        return None
+
+
+def parse(name, entry, where=None):
+    """the Declared site of one file's table (read by tomllib), named by its file"""
+    label = where or name
+    if not isinstance(name, str) or not NAME.match(name):
+        raise SiteError("%s: the name %r: a letter, then letters, digits or _ (64 at most)" % (label, name))
+    if not isinstance(entry, dict):
+        raise SiteError("%s: not a table" % label)
+    bad = set(entry) - KEYS
+    if bad:
+        raise SiteError("%s: unknown keys %s" % (label, sorted(bad)))
+    for key in ("when", "signature", "builds"):
+        if key not in entry:
+            raise SiteError("%s: no %s" % (label, key))
+    if entry["when"] not in WHEN:
+        raise SiteError("%s: when = %r: one of %s" % (label, entry["when"], ", ".join(WHEN)))
+    sig = entry["signature"]
+    if not isinstance(sig, list) or not sig or not all(isinstance(w, str) for w in sig):
+        raise SiteError("%s: signature: a list of words" % label)
+    try:
+        words = [parse_word(w) for w in sig]
+    except SiteError as e:
+        raise SiteError("%s: %s" % (label, e)) from None
+    if not any(mask for _, mask in words):
+        raise SiteError("%s: the signature has no word to match" % label)
+    at = entry.get("at", 0)
+    if not isinstance(at, int) or isinstance(at, bool) or not 0 <= at < len(words):
+        raise SiteError("%s: at = %r: a word of the signature (0 to %d)" % (label, at, len(words) - 1))
+    thread = entry.get("thread")
+    if thread is not None and thread not in THREADS:
+        raise SiteError("%s: thread = %r: one of %s" % (label, thread, ", ".join(THREADS)))
+    module = entry.get("module", "main")
+    if not isinstance(module, str):
+        raise SiteError("%s: module: a module's name" % label)
+    builds_in = entry["builds"]
+    if not isinstance(builds_in, dict) or not builds_in:
+        raise SiteError("%s: builds: a table per game build ([builds.<build id>], with address and function)" % label)
+    builds = {}
+    for build, place in builds_in.items():
+        blabel = "%s, build %s" % (label, build)
+        if not BUILD.match(build):
+            raise SiteError("%s: a build id is 40 lower-case hex digits" % blabel)
+        if not isinstance(place, dict):
+            raise SiteError("%s: not a table (address and function)" % blabel)
+        bad = set(place) - BUILD_KEYS
         if bad:
-            raise SiteError("%s: unknown keys %s" % (label, sorted(bad)))
-        for key in ("name", "when", "signature"):
-            if key not in entry:
-                raise SiteError("%s: no %s" % (label, key))
-        name = entry["name"]
-        if not isinstance(name, str) or not NAME.match(name):
-            raise SiteError("%s: name %r: a letter, then letters, digits or _ (64 at most)" % (label, name))
-        if name in names:
-            raise SiteError("%s: %s is named twice" % (label, name))
-        names.add(name)
-        label = "%s (%s)" % (where, name)
-        if entry["when"] not in WHEN:
-            raise SiteError("%s: when = %r: one of %s" % (label, entry["when"], ", ".join(WHEN)))
-        sig = entry["signature"]
-        if not isinstance(sig, list) or not sig or not all(isinstance(w, str) for w in sig):
-            raise SiteError("%s: signature: a list of words" % label)
-        try:
-            words = [parse_word(w) for w in sig]
-        except SiteError as e:
-            raise SiteError("%s: %s" % (label, e)) from None
-        if not any(mask for _, mask in words):
-            raise SiteError("%s: the signature has no word to match" % label)
-        at = entry.get("at", 0)
-        if not isinstance(at, int) or isinstance(at, bool) or not 0 <= at < len(words):
-            raise SiteError("%s: at = %r: a word of the signature (0 to %d)" % (label, at, len(words) - 1))
-        address = entry.get("address")
-        if address is not None:
-            try:
-                address = int(address, 16) if isinstance(address, str) else None
-            except ValueError:
-                address = None
-            if address is None:
-                raise SiteError("%s: address: a hex string such as \"0x80b1e1b8\"" % label)
-        thread = entry.get("thread")
-        if thread is not None and thread not in THREADS:
-            raise SiteError("%s: thread = %r: one of %s" % (label, thread, ", ".join(THREADS)))
-        sites.append(Site(len(sites), name, entry["when"], words, at, entry.get("module", "main"), address, thread,
-                          entry.get("note", "")))
-    return sites
+            raise SiteError("%s: unknown keys %s" % (blabel, sorted(bad)))
+        found = []
+        for key in ("address", "function"):
+            v = hex_address(place.get(key))
+            if v is None:
+                raise SiteError("%s: %s: a hex string such as \"0x80b1e1b8\"" % (blabel, key))
+            found.append(v)
+        address, function = found
+        if address & 3 or function & 3:
+            raise SiteError("%s: address and function are instruction addresses (a multiple of 4)" % blabel)
+        if function > address:
+            raise SiteError("%s: the function starts after the site" % blabel)
+        if entry["when"] == "entry" and address != function:
+            raise SiteError("%s: an entry site is the start of its function: address and function the same" % blabel)
+        builds[build] = (address, function)
+    return Declared(name, entry["when"], words, at, module, thread, entry.get("note", ""), builds)
 
 
-def table_path(build_id):
-    return os.path.join(SITES_DIR, "%s.toml" % build_id.lower())
-
-
-def load(build_id):
-    """[Site] of a game build's table; [] when it has none (an unsupported build: no sites)"""
+def catalogue(folder=None):
+    """{name: Declared} of every site in nx2/sites/ (a file each, named by the site), in name order. Stops with every file
+    that is not valid, and with names that differ only by case (one file system's files are another's one file)"""
     import tomllib
-    path = table_path(build_id) if build_id else None
-    if not path or not os.path.isfile(path):
-        return []
-    with open(path, "rb") as f:
+    folder = folder or SITES_DIR
+    out, errors, lower = {}, [], {}
+    names = sorted(f for f in os.listdir(folder) if f.endswith(".toml")) if os.path.isdir(folder) else []
+    for f in names:
+        name, where = f[:-5], os.path.join(os.path.basename(folder), f)
+        if name.lower() in lower:
+            errors.append("%s: the same name as %s but for its case" % (where, lower[name.lower()]))
+            continue
+        lower[name.lower()] = f
         try:
-            table = tomllib.load(f)
+            with open(os.path.join(folder, f), "rb") as fh:
+                out[name] = parse(name, tomllib.load(fh), where)
         except tomllib.TOMLDecodeError as e:
-            raise SiteError("%s: %s" % (os.path.relpath(path), e)) from None
-    return parse(table, os.path.relpath(path))
+            errors.append("%s: %s" % (where, e))
+        except SiteError as e:
+            errors.append(str(e))
+    if errors:
+        raise SiteError("hook sites that are not valid (nx2/sites/, nx2/hooks.py):\n  " + "\n  ".join(errors))
+    return out
+
+
+def load(build_id, folder=None):
+    """[Site] of one game build: the sites that name it, in name order (their numbers, hos_sites[n]); [] for a build none
+    names (an unsupported build: no sites)"""
+    if not build_id:
+        return []
+    return for_build(catalogue(folder).values(), build_id)
+
+
+def for_build(declared, build_id):
+    """[Site] of one build, of the Declared sites that name it, numbered in the order given"""
+    b = build_id.lower()
+    found = [d for d in declared if b in d.builds]
+    return [Site(i, d.name, d.when, d.words, d.at, d.module, d.builds[b][0], d.thread, d.note, d.builds[b][1])
+            for i, d in enumerate(found)]
 
 
 def anchor(words):
@@ -246,7 +298,8 @@ def after_text(lifter, c_text, i):
 
 def check_written(lifter):
     """(nx2/lift.py, after the code is written) stops the lift when a site was written into no function: its table did not
-    reach the emit (nx2/chunks.py EMIT_TABLES), or its place is in no function's code. Else a line: the sites, and how many
+    reach the emit (nx2/chunks.py EMIT_TABLES), or its place is in no function's code; or when a site is not in the function
+    its file declares for this build. Else a line: the sites, and how many
     of their functions have locals (each of the others is in Lifter.no_local for a reason of its own: not seen to run, a
     patch in it ...; a site does not put it there)"""
     sites = getattr(lifter, "hook_sites", None) or []
@@ -262,6 +315,11 @@ def check_written(lifter):
                 return pc
             i = bisect.bisect_right(entries, pc) - 1
             return entries[i] if i >= 0 and pc in lifter.funcs[entries[i]][0] else None
+        wrong = ["%s: declares the function %#x, is in %s" % (s.name, s.function,
+                                                              "%#x" % owner(s.pc) if owner(s.pc) is not None else "none")
+                 for s in sites if s.function is not None and owner(s.pc) != s.function]
+        if wrong:   # (nx2/features.py audits by the declared functions, without the game: they must be the lift's)
+            raise SystemExit("hooks: sites in another function than their file says (nx2/sites/):\n  " + "\n  ".join(wrong))
         kept = [s for s in sites if owner(s.pc) in lifter.no_local]
         print("hooks: %d sites written, %d in functions with locals%s" % (
             len(sites), len(sites) - len(kept),
@@ -340,7 +398,7 @@ def install(lifter, img, build_id):
             if s.pc not in img.entries:
                 raise SystemExit("hooks: %s: an entry site at %#x, where no function starts" % (s.name, s.pc))
             entries[s.pc] = (entries[s.pc] + "\n" if s.pc in entries else "") + site_head(s)
-    print("hooks: %d sites (%s)" % (len(sites), os.path.relpath(table_path(build_id)) if build_id else "no build id"))
+    print("hooks: %d sites of build %s (nx2/sites/)" % (len(sites), build_id[:12] if build_id else "(none)"))
     return sites
 
 

@@ -1,14 +1,14 @@
-/* (longshot) The Insert menu's Text size: the text of dialogue, Navi and signs drawn larger.
-
-   The hook site textStep's handler (host/oot_text_step.c) calls hos_oot_text_pane in f_80b1e140, the step of a LetterAnimControl (the text panes with
-   "LetterAnimOn"), with that control. The control's +0x28 is the game's pane wrapper: its +8 is the Layout2 text box pane,
-   and its +0x28 and +0x38 are the diagonal of the text's 2D scale (0.8 each for dialogue). Each of the two keeps the
-   game's own value, taken again whenever the game has written it since, and gets that value times the menu's scale. At
-   Original a field never scaled is left alone, and one scaled before gets the game's value back.
+/* (longshot) The Insert menu's Text size: the text of dialogue, Navi and signs drawn larger. A feature module
+   (host/features/, nx2/features.py): its handler, text_size_step, is on the hook site textStep (nx2/sites/), in f_80b1e140,
+   the step of a LetterAnimControl (the text panes with "LetterAnimOn"), and gets that control in x19. The control's +0x28 is
+   the game's pane wrapper: its +8 is the Layout2 text box pane, and its +0x28 and +0x38 are the diagonal of the text's 2D
+   scale (0.8 each for dialogue). Each of the two keeps the game's own value, taken again whenever the game has written it
+   since, and gets that value times the menu's scale. At Original a field never scaled is left alone, and one scaled before
+   gets the game's value back.
 
    HOS_TEXT_SIZE=<0..4> stands over the menu (0 Original, 1 110%, 2 125%, 3 150%, 4 175%), as HOS_TEXT_SPEED does for Text
-   speed (host/nn_vi.c). */
-#include "hos.h"
+   speed (host/features/text-speed). */
+#include "hook_sites.h"
 #include "../gpu/vk/vk_api.h"
 #include <stdlib.h>
 #include <string.h>
@@ -40,7 +40,7 @@ static uint32_t text_size_value(TextSizeField *f, uint32_t now, float s) {
     return f->written;
 }
 
-void hos_oot_text_pane(Ctx *c, uint64_t anim) {
+static void text_pane(Ctx *c, uint64_t anim) {
     static const char *env;
     static int looked;
     if (!looked) looked = 1, env = getenv("HOS_TEXT_SIZE");
@@ -73,4 +73,11 @@ void hos_oot_text_pane(Ctx *c, uint64_t anim) {
         if (v != now) recomp_store32(c, a, v);
     }
     __sync_lock_release(&lock);
+}
+
+/* (textStep, after the letter count is known to be nonzero: host/features/text-size/feature.toml) */
+int text_size_step(Ctx *c, void *user) {
+    (void)user;
+    text_pane(c, c->x[19]);
+    return 0;
 }

@@ -167,8 +167,8 @@ def main():
 
     failures = []
     used = set()
-    for path in sorted((ROOT / "host").glob("*.c")):
-        rel = "host/" + path.name
+    for path in sorted(list((ROOT / "host").glob("*.c")) + list((ROOT / "host" / "features").rglob("*.c"))):   # (features' too)
+        rel = path.relative_to(ROOT).as_posix()
         allowed = ALLOWED.get(rel, [])
         for number, line, marked in scan(path.read_text(encoding="utf-8")):
             if marked:

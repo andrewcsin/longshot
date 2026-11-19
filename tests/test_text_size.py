@@ -1,7 +1,7 @@
 """The Insert menu's Text size scales the text of dialogue, Navi and signs, and only when the player asks for it.
 
-The hook site textStep's handler (host/oot_text_step.c) calls hos_oot_text_pane (host/oot_text_size.c) in f_80b1e140, a
-LetterAnimControl's step, with the control in x19. The host scales the 2D scale of the control's pane wrapper (+0x28 x, +0x38 y) by the menu's choice, from the
+A feature module, host/features/text-size/ (nx2/features.py): its handler, text_size_step, is on the hook site textStep
+(nx2/sites/textStep.toml) in f_80b1e140, a LetterAnimControl's step, after Text speed's, and gets the control in x19. It scales the 2D scale of the control's pane wrapper (+0x28 x, +0x38 y) by the menu's choice, from the
 game's own value: never twice, again from the game's value whenever the game writes it, and back to it at Original.
 
 python -I -B tests/test_text_size.py [--cc gcc]
@@ -19,6 +19,9 @@ from menu_model_fixture import menu_text  # noqa: E402
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "nx2"))
+import features  # noqa: E402
+SOURCE = ROOT / "host" / "features" / "text-size" / "text_size.c"
 
 # (the host file with a guest memory of its own: a flat buffer from BASE, and the menu's choice in a variable)
 FIXTURE_HEAD = r'''#include <stdint.h>
@@ -26,7 +29,7 @@ FIXTURE_HEAD = r'''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
-typedef struct { int unused; } Ctx;
+typedef struct { uint64_t x[32]; } Ctx;
 enum { HOS_OPT_TEXT_SIZE = 10 };
 #define BASE 0x10000000ull
 static unsigned char mem[0x40000];
@@ -52,52 +55,58 @@ int main(void) {
     Ctx c;
     const uint64_t anim = BASE + 0x1000, w = pane_at(anim, 0.8f);
 
-    hos_oot_text_pane(&c, anim);   /* Original: nothing written */
+    text_pane(&c, anim);   /* Original: nothing written */
     CHECK(writes == 0 && getf(w + 0x28) == 0.8f && getf(w + 0x38) == 0.8f);
 
     menu = 4;   /* 175%: both fields, once, from the game's value */
-    hos_oot_text_pane(&c, anim);
+    text_pane(&c, anim);
     CHECK(near(getf(w + 0x28), 1.4f) && near(getf(w + 0x38), 1.4f));
     const int after = writes;
-    hos_oot_text_pane(&c, anim);
-    hos_oot_text_pane(&c, anim);
+    text_pane(&c, anim);
+    text_pane(&c, anim);
     CHECK(writes == after && near(getf(w + 0x28), 1.4f));   /* not again on the next steps */
 
     putf(w + 0x28, 0.5f);   /* the game writes its own value again */
-    hos_oot_text_pane(&c, anim);
+    text_pane(&c, anim);
     CHECK(near(getf(w + 0x28), 0.875f) && near(getf(w + 0x38), 1.4f));
 
     menu = 2;   /* another choice: from the game's value, not the scaled one */
-    hos_oot_text_pane(&c, anim);
+    text_pane(&c, anim);
     CHECK(near(getf(w + 0x28), 0.625f) && near(getf(w + 0x38), 1.0f));
 
     menu = 0;   /* back to Original: the game's own values */
-    hos_oot_text_pane(&c, anim);
+    text_pane(&c, anim);
     CHECK(getf(w + 0x28) == 0.5f && getf(w + 0x38) == 0.8f);
 
     menu = 99;   /* out of range: Original */
-    hos_oot_text_pane(&c, anim);
+    text_pane(&c, anim);
     CHECK(getf(w + 0x28) == 0.5f);
 
     menu = 3;   /* no control, no wrapper, no pane: nothing read past them, nothing written */
     writes = 0;
-    hos_oot_text_pane(&c, 0);
+    text_pane(&c, 0);
     put64(BASE + 0x9000 + 0x28, 0);
-    hos_oot_text_pane(&c, BASE + 0x9000);
+    text_pane(&c, BASE + 0x9000);
     const uint64_t bare = pane_at(BASE + 0xa000, 0.8f);
     put64(bare + 8, 0);
-    hos_oot_text_pane(&c, BASE + 0xa000);
+    text_pane(&c, BASE + 0xa000);
     CHECK(writes == 0 && getf(bare + 0x28) == 0.8f);
 
     /* more panes than the host keeps: each new one is still scaled, and the one on screen keeps its own value */
     for (int i = 0; i < 200; i++) {
         const uint64_t a = BASE + 0x10000 + (uint64_t)i * 0x300, wi = pane_at(a, 0.8f);
-        hos_oot_text_pane(&c, a);
-        hos_oot_text_pane(&c, anim);
+        text_pane(&c, a);
+        text_pane(&c, anim);
         CHECK(near(getf(wi + 0x28), 1.2f) && near(getf(w + 0x38), 1.2f));
     }
-    hos_oot_text_pane(&c, anim);
+    text_pane(&c, anim);
     CHECK(near(getf(w + 0x38), 1.2f));
+
+    /* the handler on textStep: the control in x19, and the function goes on */
+    menu = 4;
+    const uint64_t other = BASE + 0x30000, wo = pane_at(other, 0.8f);
+    c.x[19] = other;
+    CHECK(text_size_step(&c, NULL) == 0 && near(getf(wo + 0x28), 1.4f));
 
     printf("PASS: text size scales the text pane's 2D scale from the game's own value\n");
     return 0;
@@ -115,7 +124,7 @@ def main():
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
 
-    host = (ROOT / "host" / "oot_text_size.c").read_text(encoding="utf-8")
+    host = SOURCE.read_text(encoding="utf-8")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
     menu = menu_text()   # (vk_menu.cpp and its modules' rows, #1633)
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
@@ -129,10 +138,11 @@ def main():
     check("rx_option(HOS_OPT_TEXT_SIZE, 0)" in host, "the host does not read the menu's row")
     check('getenv("HOS_TEXT_SIZE")' in host, "no HOS_TEXT_SIZE switch")
 
-    step = (ROOT / "host" / "oot_text_step.c").read_text(encoding="utf-8")
-    check(step.count("hos_oot_text_pane(c, c->x[19]);") == 1, "the textStep site's handler does not call the text size hook")
-    check("void hos_oot_text_pane(Ctx *c, uint64_t anim);" in step, "host/oot_text_step.c does not declare the hook")
-    check("void hos_oot_text_pane(Ctx *c, uint64_t anim)" in host, "the host's hook has another signature")
+    feat = features.load().get("text-size")
+    check(feat is not None and [(h.site, h.handler, h.after) for h in feat.hooks] == [("textStep", "text_size_step",
+                                                                                     ["text-speed"])],
+          "host/features/text-size does not hook textStep with text_size_step, after text-speed")
+    check(host.count("text_pane(c, c->x[19]);") == 1, "the handler does not give the text panes the control (x19)")
 
     body = "".join(line for line in host.splitlines(keepends=True) if not line.startswith("#include"))
     body = body.replace("int rx_option(int id, int otherwise);\n", "", 1)

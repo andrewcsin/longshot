@@ -1,0 +1,5 @@
+summary = "The Insert menu's Text speed: dialogue's letters typed 2x or 4x as fast, or each page shown at once (HOS_TEXT_SPEED over it)"
+
+[[hook]]
+site = "textStep"
+handler = "text_speed_step"

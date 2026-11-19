@@ -2,9 +2,10 @@
 
    a64_sites.c, which the lift writes, names this lift's sites in order and holds a byte for each (hos_sites), which the
    lifted code reads before it calls hos_site_call: set while the site has a handler, so a site with none costs a load and
-   a predicted branch. Handlers are attached before the game's threads start (HOS_SITE's constructors) and never removed,
+   a predicted branch. Handlers are attached before the game's threads start (the features', below) and never removed,
    so the call reads the table without a lock. */
 #include "hook_sites.h"
+#include <stdio.h>
 #include <string.h>
 
 extern const unsigned a64_site_count;
@@ -36,6 +37,14 @@ int hos_site_attach(const char *name, hos_site_fn fn, void *user) {
         }
     }
     return -1;
+}
+
+/* the features' handlers, in the table's order (nx2/features.py: each site's in the order the manifests declare). A hook
+   on a site this lift lacks is left out; one a full site refuses is said. */
+static void __attribute__((constructor)) attach_features(void) {
+    for (const hos_feature_hook *h = hos_feature_hooks; h->site; h++)
+        if (hos_site_find(h->site) >= 0 && hos_site_attach(h->site, h->fn, 0) < 0)
+            fprintf(stderr, "hook sites: %s: no room for the handler of %s\n", h->site, h->feature);
 }
 
 /* Every handler of an "after" site runs (their results are not looked at); at an "entry" site they run until one says

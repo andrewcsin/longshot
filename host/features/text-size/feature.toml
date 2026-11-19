@@ -1,0 +1,6 @@
+summary = "The Insert menu's Text size: dialogue, Navi's and signs' text drawn up to 175% larger (HOS_TEXT_SIZE over it)"
+
+[[hook]]
+site = "textStep"
+handler = "text_size_step"
+after = ["text-speed"]   # (independent of it: the order the two ran in as one handler)

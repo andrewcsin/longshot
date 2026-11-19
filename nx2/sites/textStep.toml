@@ -1,0 +1,10 @@
+# The hook site textStep: the letters' block of a text pane's LetterAnimControl step, past its early returns, with letters to
+# show (s0: the time step; x19: the control). The format: nx2/hooks.py. Its users: features/text-speed, features/text-size.
+when = "after"
+# (retab; ldrh w9, [x19, #0x6e]: the letter count; cbz w9: none, out; tbnz w8, #4. The branches' offsets masked)
+signature = ["d65f0fff", "7940de69", "34000009/ff00001f", "37200008/fff8001f"]
+at = 2
+
+[builds.e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348]   # (Ocarina of Time 1.1.1's main module)
+address = "0x80b1e1b8"
+function = "0x80b1e140"

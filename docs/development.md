@@ -1815,6 +1815,90 @@ presets, composite/NTSC simulation, phosphor persistence, bezels and arbitrary d
 Off allocates no CRT GPU resources and records no CRT dispatches. New menu text uses the existing English fallback
 where no translation is available.
 
+## Feature modules
+
+The engine's own features are moving into **feature modules**: one folder each, `host/features/<name>/`, holding the
+feature's host code and a manifest of what it hooks in the game (`feature.toml`). A feature reaches the game's code only at
+**hook sites**, named places in it: one file each, `nx2/sites/<name>.toml`, compiled into the lifted code by
+`nx2/hooks.py`. This is the Modding API Spec's machinery (sections 1 and 8): the engine's features are its first users, built
+in as native code, and the format is the one a compiled mod will use later.
+
+**What a feature's pull request changes is its own folder.** Two features never edit the same lines, so they do not
+conflict in git, and what could still collide, two features hooking the same place, is found by the audit below, before the
+pull request opens. A change to a feature that uses existing sites compiles a little host code and does not translate the
+game again; a new site does (it is a new file in `nx2/sites/`, which the lift reads).
+
+So far: Text speed and Text size (both on the site `textStep`). The rest of `nx2/oot_patches.py`'s text patches move here one
+feature per pull request (the plan's milestone M2), each deleting its text patch in the same change.
+
+### A feature's folder
+
+```
+host/features/text-speed/
+  feature.toml      what it is and what it hooks
+  text_speed.c      its host code: the handler, and anything else it needs (more .c files are fine)
+```
+
+```toml
+summary = "The Insert menu's Text speed: dialogue's letters typed 2x or 4x as fast, or each page shown at once"
+shares = []                  # optional: features that hook the same functions as this one, acknowledged
+
+[[hook]]
+site = "textStep"            # a file of nx2/sites/
+handler = "text_speed_step"  # int text_speed_step(Ctx *c, void *user) in the folder's C, not static
+after = []                   # optional: features whose handlers on this site run before this one
+```
+
+A handler gets the guest's context at the site (`c->x[]`, `c->vreg[]`, the flags) and returns 0; at an `entry` site,
+nonzero says it did the function's work and the function returns at once. What it writes into the context is what the game
+goes on with. The build compiles every feature's C with the host's, and writes `features.c`, the table `host/hook_sites.c`
+attaches the handlers from, in the declared order: a manifest is the only way a handler is attached, so the manifests are
+the whole list of what the engine hooks.
+
+Keep a feature's code in its folder: its option reads, its switches' reads (`getenv`), its state. The Insert menu's row
+and the switch's row in `gpu/vk/switches.def` are still where they were.
+
+### A hook site
+
+```toml
+# nx2/sites/textStep.toml: what the place is, in a comment
+when = "after"               # "after": once the instruction has run and falls through; "entry": the function's start
+signature = ["d65f0fff", "7940de69", "34000009/ff00001f", "37200008/fff8001f"]   # words, "/mask", or "*"
+at = 2                       # the signature's word the site is
+
+[builds.e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348]
+address = "0x80b1e1b8"       # where the site is in this build (checked against the signature)
+function = "0x80b1e140"      # the function it is in (checked by the lift)
+```
+
+The signature must match exactly once in the module, at the address given, or the lift stops and says why. Choose words
+that pin the place down (`python -I nx2/hooks.py <exefs>` resolves every site without lifting), and mask what an update
+could move (branch offsets, immediates). A site is free while no handler is attached (a byte load and a predicted branch),
+and keeps its function on the fast path: the function's registers stay C locals, written back and read again only when
+the site is set. Prove a new site changes only its own function: `scripts/lift_parity.py lift` before and after, then
+`compare`.
+
+### The audit
+
+`python -I nx2/features.py audit` (also run by every build and by `tests/test_features.py`) checks the features against the
+sites without the game, by the functions the site files declare. It stops on:
+
+- a manifest that is not valid, a site no file names, a handler the folder's C does not define, or one two features define;
+- two features on one site with no order between them: one of the two says `after = ["<the other>"]`;
+- two features with sites in one function, neither acknowledging the other: one of the two lists the other in `shares`
+  (an order on a site counts as well). Read the other feature first: the acknowledgement is what a reviewer looks for.
+
+It warns of a hooked function that `nx2/oot_patches.py`'s text patches still name. And it prints the **hook map**: for each
+game build, each hooked function, its sites and the features on each, in the order they run.
+
+### Adding a feature
+
+1. Look for the site in `nx2/sites/`; if there is none, add one (above), and check it with a lift parity comparison.
+2. Make `host/features/<name>/` with its manifest and C. Move the feature's code there, out of `host/` and out of
+   `nx2/oot_patches.py` (deleting its text patch).
+3. `python -I nx2/features.py audit`, then the feature's own check in `tests/`, then `mise run test`.
+4. In the game: the feature, its area, as any change the game runs (`--tested-in-game`).
+
 ## Layout
 
 | Path | What |
@@ -1822,6 +1906,7 @@ where no translation is available.
 | `docs/design.md` | why mkw-recomp's pipeline, the architecture, MKW's lessons as rules, stages, testing |
 | `nx2/` | the lift pipeline and its tests (mkw-recomp's, made game-neutral; `kit.py` has the paths), and `make_game.py`, which the launcher and the builders run. Every script the build runs calls `long_paths.install()` as it loads, so its file calls take paths past Windows' 260 characters (a Builder, work folder or game folder deep in the file system, #1115); a new one does too, and joins `ENTRY_SCRIPTS` in `tests/test_build_long_paths.py` |
 | `host/` | the standalone Horizon runtime (TOTKPort's `hos/` as adapted by mkw-recomp), with the native NVN2 layer `nvn_native.c`; `host/posix` has the Win32 calls on Linux |
+| `host/features/`, `nx2/sites/` | the engine's features, a folder each with its manifest, and the hook sites they attach to, a file each ([Feature modules](#feature-modules)) |
 | `gpu/vk/` | the Vulkan back end (`longshot_vk.dll`, `longshot_vk.so`), with Eden's shader recompiler and sirit |
 | `gpu/render/`, `gpu/third_party/` | the op stream the host records and the Vulkan back end replays (`rx_nvn.h`, `nvn_api.h`), and suyu's texture decoders; what is left of TOTKPort's WebGPU renderer, which is built no more (suyu's WGSL recompiler stays in `gpu/third_party/suyu`, uncompiled) |
 | `builder/` | Longshot Builder, command-line only (players use the Longshot Launcher): the Windows `--cli` program (.NET 8), its setup (also a game folder's `longshot.exe`), and the Linux AppImage's `AppRun`, tools and game folder scripts |

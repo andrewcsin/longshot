@@ -423,6 +423,8 @@ _last = "0x%08x,   /* %s */" % (murmur3(FAIRY_NAMES[-1]), FAIRY_NAMES[-1])
 MUTATIONS["fairy-hash-one-bit-off"] = (_last, "0x%08x,   /* %s */" % (murmur3(FAIRY_NAMES[-1]) ^ 1, FAIRY_NAMES[-1]))
 MUTATIONS["fairy-hash-listed-twice"] = (_last, _last + "\n    " + _last)
 MUTATIONS["unshared-list-not-asked"] = ("COOP_FLAG_IN(unshared_flags, h) || boss_own(h)) return k;", "boss_own(h)) return k;")
+MUTATIONS["downed-not-started"] = ("    hos_oot_coop_downed_start();\n", "")
+MUTATIONS["presence-raw-read"] = ("presence = coop_presence_permissions(&offer.rules);", "coop_feature_present(&offer.rules, COOP_RULE_PRESENCE, &presence);")
 
 # each breaks one rule of a dungeon's guard flags (held while this game is inside their dungeon, set once it is outside): every row of the list in turn (its hash one bit off, its
 # dungeon another), the list's size and the dungeons' names, and the hold, the release and their wiring. Rows are read from the fixture's own list (tests/oot_coop_guard_checks.h).
@@ -697,13 +699,22 @@ def reason_wiring(coop, docs):
             problems.append("docs/coop.md's paragraph 'A game that waits says' does not say %r" % words)
     return problems
 
+def presence_wiring(coop):
+    """The presence capability is granted from the permissions the game applies (coop_presence_permissions: the room's mask and the place bit that down but not out implies), not from the raw rule."""
+    problems = []
+    if coop.count("presence = coop_presence_permissions(&offer.rules);") != 1:
+        problems.append("gameplay_context_locked does not take the presence permissions from coop_presence_permissions(&offer.rules)")
+    if "COOP_RULE_PRESENCE" in coop:
+        problems.append("host/oot_coop.c reads the presence rule itself (COOP_RULE_PRESENCE); coop_presence_permissions applies the place bit that down but not out implies")
+    return problems
+
 def run_mutation(a, host, coop, docs, temp, name):
     """One broken copy of host/oot_coop.c (MUTATIONS[name]): (name, whether it was caught, the first line of what caught it)."""
     old, new = MUTATIONS[name]
     if coop.count(old) != 1:
         raise SystemExit("mutation anchor missing or ambiguous: %s (%d): %s" % (name, coop.count(old), old[:70]))
     broken = coop.replace(old, new, 1)
-    if boss_wiring(broken, docs) or hint_wiring(broken) or chest_wiring(broken) or guard_wiring(broken, docs) or reason_wiring(broken, docs):
+    if boss_wiring(broken, docs) or hint_wiring(broken) or chest_wiring(broken) or guard_wiring(broken, docs) or reason_wiring(broken, docs) or presence_wiring(broken):
         return name, True, "the wiring check fails"
     # (a broken copy compiles without -Werror and without the sanitizers, and may leave a variable unused: only the real source is held to them)
     extra, r = run_fixture(a, host, broken, temp, name, [["-Wno-error"]])
@@ -746,6 +757,7 @@ def main():
     boss_problems += hint_wiring(coop)
     boss_problems += chest_wiring(coop)
     boss_problems += guard_wiring(coop, docs)
+    boss_problems += presence_wiring(coop)
     boss_problems += reason_wiring(coop, docs)
     boss_problems += fairy_wiring(coop, docs)
     for problem in boss_problems:   # (reported, and the fixture still runs: a failing-before run shows the behaviour's checks too)

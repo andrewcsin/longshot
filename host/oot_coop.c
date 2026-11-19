@@ -2924,8 +2924,8 @@ static void gameplay_context_locked(void) {
            (and only those) back: the durable capability, the offer's numbers that bind it, and a copy's kit. Go to friend (the temporary capability of a normal
            save) stands on the terms and on the friend it uses, not on the whole offer. */
         context.capabilities = temporary || !(present & 2) ? 0 : COOP_GAMEPLAY_DURABLE;
-        if (coop_feature_present(&offer.rules, COOP_RULE_PRESENCE, &presence) &&
-            (presence & (COOP_PRESENCE_BODIES | COOP_PRESENCE_HEALTH | COOP_PRESENCE_ARROWS | COOP_PRESENCE_PLACE)))
+        presence = coop_presence_permissions(&offer.rules);
+        if (presence & (COOP_PRESENCE_BODIES | COOP_PRESENCE_HEALTH | COOP_PRESENCE_ARROWS | COOP_PRESENCE_PLACE))
             context.capabilities |= COOP_GAMEPLAY_PRESENTATION;
         int warp = 0;
         if ((!temporary && coop_feature_present(&offer.rules, COOP_RULE_WARP, &warp) && warp == 1) ||
@@ -3258,7 +3258,7 @@ static int start(void) {
        maker's signed rule 57 says 1 and the room is accepted in full */
     hos_oot_coop_clock_start();
     hos_oot_coop_world_start();   /* host/oot_coop_world.c: the shared world's breakables (the room's rule 48 decides; the writer is durable) */
-    /* host/oot_coop_downed.c: down but not out; it registers its writer (temporary) and the handler of kind 23 here and does nothing until the maker's
+    /* host/oot_coop_downed.c: down but not out; it registers its writer (durable) and the handler of kind 23 here and does nothing until the maker's
        signed rule 56 says 1 and the room is accepted */
     hos_oot_coop_downed_start();
     if (want) sync_on();

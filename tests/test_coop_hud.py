@@ -56,6 +56,26 @@ int main(void) {
         assert((m.place!=0)==!!(mask&COOP_PRESENCE_PLACE));
         assert((m.max_health_q!=0)==!!(mask&COOP_PRESENCE_HEALTH));
     }
+    // down but not out (56) or its respawn (61), signed with 1, implies the place bit and nothing else of the mask; absent or 0 implies nothing
+    assert(coop_feature_set(&rules,COOP_RULE_PRESENCE,COOP_PRESENCE_HEALTH));
+    assert(coop_presence_permissions(&rules)==COOP_PRESENCE_HEALTH);
+    for(int which=0;which<4;which++) {
+        CoopRules r=rules;
+        if(which&1) assert(coop_feature_set(&r,COOP_RULE_DOWNED,1));
+        if(which&2) assert(coop_feature_set(&r,COOP_RULE_DOWNED_SPECTATE,1));
+        m=(MkwVkCoopMember){.id=2,.accepted=1}; friend_information(&m,&r);
+        assert((m.place!=0)==(which!=0) && m.max_health_q==12);
+        assert(coop_presence_permissions(&r)==(which?(COOP_PRESENCE_HEALTH|COOP_PRESENCE_PLACE):COOP_PRESENCE_HEALTH));
+    }
+    {
+        CoopRules r={.epoch=1};
+        assert(coop_presence_permissions(&r)==0);
+        assert(coop_feature_set(&r,COOP_RULE_DOWNED,1)); assert(coop_presence_permissions(&r)==COOP_PRESENCE_PLACE);
+        m=(MkwVkCoopMember){.id=2,.accepted=1}; friend_information(&m,&r); assert(m.place==1 && !m.max_health_q);
+        assert(coop_feature_set(&r,COOP_RULE_DOWNED,0)); assert(coop_presence_permissions(&r)==0);
+        assert(coop_feature_set(&r,COOP_RULE_DOWNED_SPECTATE,0)); assert(coop_presence_permissions(&r)==0);
+        assert(coop_feature_set(&r,COOP_RULE_DOWNED_SPECTATE,1)); assert(coop_presence_permissions(&r)==COOP_PRESENCE_PLACE);
+    }
     coop_feature_set(&rules,COOP_RULE_PRESENCE,COOP_PRESENCE_SUPPORTED);
     for(int state=0;state<6;state++) {
         m=(MkwVkCoopMember){.id=2,.accepted=1};
@@ -128,17 +148,25 @@ int main() {
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--cc',default=os.environ.get('CC','gcc'))
-    ap.add_argument('--mutation',choices=['stale','health','place','accept','behind','bounds'])
+    ap.add_argument('--mutation',choices=['stale','health','place','accept','behind','bounds','implied-56','implied-61','implied-replaces','implied-always','implied-value'])
     a=ap.parse_args(); menu=(ROOT/'host/coop_menu.c').read_text()
     helpers=function(menu,'static int friend_place(')+'\n'+function(menu,'static void friend_information(')
     changes={'stale':('age >= 3000','age > 3000'), 'health':('if (permissions & COOP_PRESENCE_HEALTH)','if (1)'),
              'place':('(permissions & COOP_PRESENCE_PLACE)','1'), 'accept':('!m->accepted || ','')}
     if a.mutation in changes: helpers=helpers.replace(*changes[a.mutation])
+    header=(ROOT/'host/coop_state.h').read_text()
+    implied={'implied-56':('(coop_feature_present(rules, COOP_RULE_DOWNED, &on) && on == 1) || ',''),
+             'implied-61':(' || (coop_feature_present(rules, COOP_RULE_DOWNED_SPECTATE, &on) && on == 1)',''),
+             'implied-replaces':('mask |= COOP_PRESENCE_PLACE;','mask = COOP_PRESENCE_PLACE;'),
+             'implied-always':('    if ((coop_feature_present(rules, COOP_RULE_DOWNED, &on) && on == 1) ||','    if (1 || (coop_feature_present(rules, COOP_RULE_DOWNED, &on) && on == 1) ||'),
+             'implied-value':('on == 1','on >= 0')}
+    if a.mutation in implied:
+        old,new=implied[a.mutation]; assert old in header, a.mutation; header=header.replace(old,new)
     math=(ROOT/'gpu/vk/coop_overlay_math.h').read_text()
     if a.mutation=='behind': math=math.replace('double dx=c[0]*viewport[2]/crop[2], dy=-c[1]*viewport[3]/crop[3];','double dx=c[0]/w*viewport[2]/crop[2], dy=-c[1]/w*viewport[3]/crop[3];')
     if a.mutation=='bounds': math=math.replace('text_w+2*margin>viewport[2]','false')
     with tempfile.TemporaryDirectory(prefix='longshot-hud-') as tmp:
-        d=Path(tmp); (d/'check.c').write_text(C.replace('@@HELPERS@@',helpers)); (d/'check.cpp').write_text(CPP); (d/'coop_overlay_math.h').write_text(math)
+        d=Path(tmp); (d/'check.c').write_text(C.replace('@@HELPERS@@',helpers)); (d/'check.cpp').write_text(CPP); (d/'coop_overlay_math.h').write_text(math); (d/'coop_state.h').write_text(header)
         common=['-Wall','-Wextra','-Werror','-D_CRT_SECURE_NO_WARNINGS']
         subprocess.run([a.cc,'-std=gnu11',*common,'-I'+str(ROOT/'host'),'-I'+str(ROOT/'gpu/vk'),str(d/'check.c'),str(ROOT/'host/coop_state.c'),str(ROOT/'host/coop_proto.c'),str(ROOT/'third_party/monocypher/monocypher.c'),'-lm','-o',str(d/'c')],check=True)
         subprocess.run([str(d/'c')],check=True)

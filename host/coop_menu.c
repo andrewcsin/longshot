@@ -208,10 +208,10 @@ static int friend_place(const char *area) {
 }
 
 static void friend_information(MkwVkCoopMember *m, const CoopRules *rules) {
-    int permissions = 0;
+    const int permissions = coop_presence_permissions(rules);
     CoopPos pose;
     uint64_t age = 0;
-    if (!m->accepted || m->self || m->away || !coop_feature_present(rules, COOP_RULE_PRESENCE, &permissions) ||
+    if (!m->accepted || m->self || m->away || !permissions ||
         !hos_oot_coop_players_snapshot(m->id, &pose, &age) || age >= 3000 || !(pose.flags & COOP_POS_IN_WORLD)) return;
     if ((permissions & COOP_PRESENCE_PLACE) && pose.area[0]) m->place = friend_place(pose.area);
     if (permissions & COOP_PRESENCE_HEALTH) m->health_q = pose.health_q, m->max_health_q = pose.max_health_q;

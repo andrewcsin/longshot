@@ -3316,8 +3316,8 @@ Presence bits (rule 99) in use: 1, 2, 4, 8, 16, 64. Reserved: 32 colours, 128 so
 
 Co-op's shared world follows the work of daurosk (`daurosk/oot-remake-multiplayer`), used with the author's permission. His repository is
 licensed under the GNU General Public License version 3 (its `LICENSE` file), and many of its files are marked
-`SPDX-License-Identifier: GPL-3.0-or-later`. No code of his is copied here: what is taken is the shape and the numbers of his design, as a
-description. Of the five files named below, `server/world.cpp` and `lichii/hook/coop_drops.cpp` are marked GPL-3.0-or-later in his project;
+`SPDX-License-Identifier: GPL-3.0-or-later`. Except for the translation in the last row, no code of his is copied here: what is taken is the shape and the numbers of his design, as a
+description. Of the five files named in the first two rows, `server/world.cpp` and `lichii/hook/coop_drops.cpp` are marked GPL-3.0-or-later in his project;
 `server/session.cpp`, `server/session.hpp` and `docs/objects.md` have no notice of their own: they come from his project, which has the
 GPL version 3 licence and whose other files are marked GPL-3.0-or-later, and are used with his permission. The same at 866b2b86 and at
 0.11.2 (dbb31c81).
@@ -3326,10 +3326,11 @@ GPL version 3 licence and whose other files are marked GPL-3.0-or-later, and are
 |---|---|---|---|
 | `host/coop_owner.[ch]` | `server/session.cpp`, `docs/objects.md` | none in either file (no SPDX line at 866b2b86 or at dbb31c81): from his project, licensed under the GPL version 3 (its `LICENSE` file), whose other files are marked GPL-3.0-or-later; used with the author's permission | the thresholds of the hand-over rule and the sequence owner, epoch, ask, state, claim, as a description; no code |
 | `host/coop_ledger.[ch]` | `server/world.cpp`, `server/session.hpp` (`dead_`), `lichii/hook/coop_drops.cpp` (`DROP_ASK`) | `server/world.cpp` and `lichii/hook/coop_drops.cpp`: `SPDX-License-Identifier: GPL-3.0-or-later` (at 866b2b86 and at dbb31c81); `server/session.hpp`: none, from his project as above, used with the author's permission | the shape of the retained world and of the newcomer's ask, as a description; no code |
+| `host/coop_downed.[ch]` | `lichii/hook/coop_dbno.h`, `lichii/hook/coop_dbno.cpp` at dbb31c81; the loading rule, the last-standing route, the spectate and respawn rules and the threat message at 00ed8297 (v0.11.4) | `SPDX-License-Identifier: GPL-3.0-or-later` in both files, the same at both commits; the translated files carry that line and this note | the rules of a downed player, translated to C and fitted to this co-op's consent rules (the file headers name what); his game-side file (`coop_dbno_game.cpp`) and drawing are not used: `host/oot_coop_downed.c` and `host/coop_downed_room.[ch]` are written here |
 
 ## Down but not out (engine only)
 
-**What it is for players, in plain words (not in the game yet).** At no hearts you are not dead if a friend is still standing: you are
+**What it is for players, in plain words (the revive and the wait work in a game; the respawn, the crawl and the camera not yet).** At no hearts you are not dead if a friend is still standing: you are
 **down**. You crawl slowly, nothing hurts you, and a clock counts your bleed-out time (45 seconds by default). A friend who stands
 beside you and **holds A for 3 seconds** helps you up with 3 hearts, and nothing can hurt you for 2 more seconds. If nobody comes in
 time, **and the room allows watching**, you stop crawling and **watch a friend who is still standing** (A: the next friend). Once no
@@ -3373,16 +3374,19 @@ the camera and the moves of a spectator). `tests/coop_downed_room_test.c` runs i
 one frame, who stands for the guard, and two games through their own messages: a hit and a revive, a bleed-out into watching and the
 respawn) and `tests/test_coop_downed_room.py` breaks it 121 ways, each of which must fail.
 
-**What the game side does (written, never run in a game).** `host/oot_coop_downed.c` reads Link's Life component as the shared world's layer
+**What the game side does (run in a pair of games: the revive, and the get-up after the bleed-out, passed).** `host/oot_coop_downed.c` reads Link's Life component as the shared world's layer
 does (`[[actor+0x270]+0x2b8]`, the life cell at `+0x1c10` and its quarter hearts at `+8`, the maximum's cell at `+0x1c18`, used only when it reads like
 quarter hearts), answers the Life policy for a loss on Link's own life cell (`policy_before` in `host/oot_coop_world.c` asks it first; the hits layer
 asks the policy while either the world or this layer wants it, `hos_oot_hits_guard_on`), writes the life of a revive, a respawn and the put-back through the
 DOWNED writer (slot 8, durable: only on a normal save the room accepted in full; a busy owner is retried and a write older than 3 s dropped), takes kind 23 only behind the member's ticket, and
 filters the pad in `npad_states` while keeping the player's own A for the reviver. It is on only while the maker's rule 56 is 1 and the room is
-accepted. The places of the others come from the presence layer (a member whose pose is not readable has no place and is not revived). Test
+accepted. The places of the others come from the presence layer: **rule 56 or rule 61 signed with 1 implies the presence place bit** (`coop_presence_permissions` in `host/coop_state.h`, used by the Co-op tab and the presence capability), whether or not the maker signed Friend information. The place is the area's name only, so a revive (within 2.5 m) also needs exact positions: turn on bodies or arrows in Friend information. A member whose pose is not readable, is loading or shares no precise position has no place and is not revived; a place read a moment ago is kept for 1.5 s. Test
 switches: `HOS_COOP_TEST_DOWN=<n>` (a lethal hit through the guard at Link's n-th update with a friend standing: the updates are counted only while the guard stands) and `HOS_COOP_TEST_HOLD=1` (A counted as held).
-**Not done:** the respawn's moves are refused (a bled-out player who may watch gets up where he lies), the camera, the crawl pose and the enemies near
-(the threat message says 0). The Co-op tab's players rows say who is down, watching or out. `tests/test_oot_coop_downed.py` runs the layer against a synthetic guest with broken copies.
+**Status.** In a pair of games (two cases, each judged by a reader over both logs) a player forced down by the test switch went down with a quarter heart, a friend beside him
+who held A revived him with the rule's hearts after about the revive hold, and, with nobody holding, the bleed-out ended at the rule's seconds and he got up with the rule's hearts after the quiet
+seconds. **A bled-out player gets up where he lies**: the respawn warp (beside a friend, or at the entrance) is not wired yet. **Open:** the crawl pose (a downed player is slowed by the stick limit
+but plays no crawl animation) and the spectator camera (a watching player's view stays on his own Link) are not implemented, and the enemies near (the threat message says 0). The Co-op tab's players rows say who is
+down, watching or out. `tests/test_oot_coop_downed.py` runs the layer against a synthetic guest with broken copies.
 
 **What it decides.** With a teammate up, a hit that would take the last quarter heart leaves a quarter heart and downs the player (the
 life guard, asked by the game's own Life step); a downed player crawls (a stick held to 30 percent, only the pause buttons and the

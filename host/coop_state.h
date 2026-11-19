@@ -244,6 +244,15 @@ typedef struct {
 } CoopOffer;
 // A signed, explicitly present rule; unlike coop_feature_rule, absence never substitutes a local default.
 int coop_feature_present(const CoopRules *rules, int id, int *value);
+// The room's presence permissions as the game applies them: the signed mask of rule 99 (0 when absent) and, while the maker signed down but not out (56)
+// or its respawn (61) with 1, the place bit as well: a revive and a respawn name the places of the others. The place is the area's name only; exact
+// positions still need bodies or arrows in the mask.
+static inline int coop_presence_permissions(const CoopRules *rules) {
+    int mask = 0, on = 0;
+    coop_feature_present(rules, COOP_RULE_PRESENCE, &mask);
+    if ((coop_feature_present(rules, COOP_RULE_DOWNED, &on) && on == 1) || (coop_feature_present(rules, COOP_RULE_DOWNED_SPECTATE, &on) && on == 1)) mask |= COOP_PRESENCE_PLACE;
+    return mask;
+}
 int coop_sync_offer(CoopSync *s, CoopOffer *out, uint64_t now_ms);   // 1 when there is an offer
 // Accepts the offer of that number: its identities, rules and maker's key (pinned from now on in this room). 1 when
 // token is the current offer's and no member in the room is unidentified. A copy of the save is wanted when none was

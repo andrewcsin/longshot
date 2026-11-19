@@ -75,7 +75,7 @@ typedef struct {
     int files, replaced, added, overridden; /* its RomFS files; those the game has, those it has not; those a mod below takes */
     int exefs_files, exefs_built, exefs_waiting, exefs_other, exefs_bad;   /* its ExeFS patch files, by their state */
     char exefs_note[160];
-    char exefs_said[160];                   /* the note of a patch file built in: e.g. bytes another mod's file takes */
+    char exefs_said[320];                   /* the note of a patch file built in: e.g. bytes another mod's file takes */
     int cheat_count;                        /* cheats.c: the cheats of its file */
     char detail[320], note[320];            /* the Mods tab's lines (mod_text) */
 } Mod;

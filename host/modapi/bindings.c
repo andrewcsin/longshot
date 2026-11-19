@@ -54,15 +54,19 @@ bool lsapi_host_feature(lsapi_feature feature) {
 
 typedef struct {
     const char *cstr;   /* a C string of the context's, freed after the call */
+    uint8_t *bytes;     /* a copy of a Uint8Array's bytes (malloc'd), freed after the call */
 } Held;
 
 static void release(JSContext *cx, Held *held, int n) {
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < n; i++) {
         if (held[i].cstr) JS_FreeCString(cx, held[i].cstr), held[i].cstr = NULL;
+        free(held[i].bytes), held[i].bytes = NULL;
+    }
 }
 
 /* A value as text, as log shows it: the prelude's display() (strings as they are, the rest as the fake game prints them) */
 static int as_text(ModRt *m, JSValueConst v, lsapi_value *out, Held *held) {
+    free(held->bytes), held->bytes = NULL;   /* (offered again as text: the bytes' copy is no longer needed) */
     JSValue t = JS_Call(m->cx, m->display, JS_UNDEFINED, 1, &v);
     if (JS_IsException(t)) return 0;
     size_t len = 0;
@@ -81,7 +85,7 @@ static int as_text(ModRt *m, JSValueConst v, lsapi_value *out, Held *held) {
    takes. 0 with the script's exception pending */
 static int to_value(ModRt *m, JSValueConst v, lsapi_value *out, Held *held) {
     memset(out, 0, sizeof *out);
-    held->cstr = NULL;
+    held->cstr = NULL, held->bytes = NULL;
     if (JS_IsString(v)) {
         size_t len = 0;
         const char *s = JS_ToCStringLen(m->cx, &len, v);
@@ -123,8 +127,15 @@ static int to_value(ModRt *m, JSValueConst v, lsapi_value *out, Held *held) {
             size_t size = 0;
             uint8_t *p = JS_GetUint8Array(m->cx, &size, v);
             if (!p && JS_HasException(m->cx)) return 0;   /* (a detached buffer) */
+            /* copied now: converting a later argument runs the script's code (display()), which could detach or shrink
+               this buffer before the call reads it */
+            if (p && size && !(held->bytes = (uint8_t *)malloc(size))) {
+                JS_ThrowOutOfMemory(m->cx);
+                return 0;
+            }
+            if (p && size) memcpy(held->bytes, p, size);
             out->kind = LSAPI_V_BYTES;
-            out->as.bytes.ptr = p, out->as.bytes.len = p ? size : 0;
+            out->as.bytes.ptr = held->bytes, out->as.bytes.len = held->bytes ? size : 0;
             return 1;
         }
     }
@@ -301,6 +312,8 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
         }
     lsapi_result res;
     lsapi_scratch scratch;
+    memset(&res, 0, sizeof res);
+    res.arg = -1;
     lsapi_status st = f->call(&m->api, vals, (size_t)argc, &res, &scratch);
     /* Bytes and handles are offered to a `value` parameter (log's parts) as their text, which is what such a parameter
        takes (longshot_api.h's lsapi_arg_value): the thunk checked every argument before it called the service, so asking
@@ -333,12 +346,17 @@ static int ns_index(const char *ns) {
     return nns++;
 }
 
+/* Each round of lsapi_host_fire has a number; a subscription made during a round waits for the next one (its slot may be
+   one the round has not reached yet) */
+static uint64_t fire_round;
+
 static JSValue api_off(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValueConst *data) {
     (void)this_val, (void)argc, (void)argv, (void)magic;
     ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
-    int32_t id = 0;
+    int32_t id = 0, slot = -1;
     JS_ToInt32(cx, &id, data[0]);
-    for (int i = 0; i < m->nsubs; i++)
+    JS_ToInt32(cx, &slot, data[1]);
+    for (int i = slot >= 0 && slot < m->nsubs ? slot : m->nsubs; i < m->nsubs && i == slot; i++)
         if (m->subs[i].id == (uint32_t)id) {
             if (!JS_IsUndefined(m->subs[i].fn)) {   /* (a listener running now holds its own reference: lsapi_host_fire) */
                 JS_FreeValue(cx, m->subs[i].fn);
@@ -387,24 +405,36 @@ static JSValue api_on(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
     }
     if (argc < 2 || !JS_IsFunction(cx, argv[1]))
         return throw_api(m, LSAPI_E_BAD_ARGUMENT, "%s needs a function as its second argument", what);
-    if (m->livesubs >= MODRT_SUBSCRIPTIONS)
+    /* a free slot (one taken off), else a new one: the slots stored are bounded, not only the live ones */
+    int slot = 0;
+    while (slot < m->nsubs && !JS_IsUndefined(m->subs[slot].fn)) slot++;
+    if (slot == m->nsubs && m->nsubs >= MODRT_SUBSCRIPTIONS)
         return throw_api(m, LSAPI_E_LIMIT_EXCEEDED, "%s: a mod may have %d subscriptions at once", what, MODRT_SUBSCRIPTIONS);
-    if (m->nsubs == m->capsubs) {
+    if (slot == m->nsubs && m->nsubs == m->capsubs) {
         const int cap = m->capsubs ? m->capsubs * 2 : 8;
         ModRtSub *grown = (ModRtSub *)realloc(m->subs, sizeof *grown * (size_t)cap);
         if (!grown) return JS_ThrowOutOfMemory(cx);
         m->subs = grown, m->capsubs = cap;
     }
-    const uint32_t id = ++m->next_sub & 0x7fffffffu;
-    JSValue idv = JS_NewInt32(cx, (int32_t)id);
-    JSValue sub = JS_NewObject(cx), off = JS_NewCFunctionData(cx, api_off, 0, 0, 1, &idv);
+    /* an id from 1 to 2^31 - 1 that no live subscription has (so a stale off() never takes another one off) */
+    uint32_t id;
+    for (;;) {
+        id = ++m->next_sub & 0x7fffffffu;
+        if (!id) continue;
+        int taken = 0;
+        for (int i = 0; i < m->nsubs && !taken; i++) taken = !JS_IsUndefined(m->subs[i].fn) && m->subs[i].id == id;
+        if (!taken) break;
+    }
+    JSValue data[2] = {JS_NewInt32(cx, (int32_t)id), JS_NewInt32(cx, slot)};
+    JSValue sub = JS_NewObject(cx), off = JS_NewCFunctionData(cx, api_off, 0, 0, 2, data);
     if (JS_IsException(sub) || JS_IsException(off) ||
         JS_DefinePropertyValueStr(cx, sub, "off", off, JS_PROP_ENUMERABLE) < 0 || JS_FreezeObject(cx, sub) < 0) {
         if (!JS_IsException(off) && JS_IsException(sub)) JS_FreeValue(cx, off);
         JS_FreeValue(cx, sub);
         return JS_EXCEPTION;
     }
-    m->subs[m->nsubs++] = (ModRtSub){e, id, JS_DupValue(cx, argv[1])};
+    m->subs[slot] = (ModRtSub){e, id, JS_DupValue(cx, argv[1]), fire_round};
+    if (slot == m->nsubs) m->nsubs++;
     m->livesubs++;
     return sub;
 }
@@ -424,12 +454,13 @@ void lsapi_host_fire(int event, const void *payload) {
     }
     char where[96];
     snprintf(where, sizeof where, "longshot.%s.on(\"%s\")", ev->ns, ev->name);
+    const uint64_t round = ++fire_round;
     for (int k = 0; k < modrt_nrunning; k++) {
         ModRt *m = modrt_running[k];
         if (m->stopped || !lsapi_host_granted(&m->api, ev->permission)) continue;
         const int n = m->nsubs;
         for (int i = 0; i < n && !m->stopped; i++) {
-            if (m->subs[i].event != event || JS_IsUndefined(m->subs[i].fn)) continue;
+            if (m->subs[i].event != event || JS_IsUndefined(m->subs[i].fn) || m->subs[i].round == round) continue;
             JSValue fn = JS_DupValue(m->cx, m->subs[i].fn);
             JS_UpdateStackTop(m->rt);
             JSValue arg = record_to_js(m, ev->payload, payload, 0);
@@ -554,6 +585,84 @@ static const char prelude_src[] =
     "  for (const name of ['eval', 'SharedArrayBuffer', 'Atomics', 'WebAssembly'])\n"
     "    delete g[name];\n"
     "  define(g, 'Function', { value: FunctionStub, writable: true, enumerable: false, configurable: true });\n"
+    /* Error's V8 hooks are accessors in QuickJS-ng (prepareStackTrace runs a mod's function inside the engine's own error
+       paths and hands it the frames' functions); freezing Error leaves accessors working, so they become fixed values */
+    "  define(ErrorC, 'prepareStackTrace', { value: undefined, writable: false, enumerable: false, configurable: false });\n"
+    "  define(ErrorC, 'stackTraceLimit', { value: 10, writable: false, enumerable: false, configurable: false });\n"
+    /* QuickJS-ng's Array methods loop over ToLength(this.length) in C without asking the interrupt handler (join,
+       reverse, copyWithin, splice, shift, unshift, slice, concat, flat, toString...), so `join.call({length: 2**53 - 1})`
+       would hold the main thread for ever without allocating. Each method refuses a length above ARRAY_CAP (no array a
+       mod's heap can hold is longer); a length the method would read a second time (an accessor, an inherited one, an
+       object's valueOf) is read once here, and the method is given a stand-in with that length (mutating methods refuse
+       such objects instead). The iterators (values, keys, entries) are left as they are: each step is a call */
+    "  const ARRAY_CAP = 4194304, ArrayProto = Array.prototype, isArray = Array.isArray, create = Object.create,\n"
+    "    apply = Reflect.apply, RangeErrorC = RangeError;\n"
+    "  const mutating = ['copyWithin', 'fill', 'pop', 'push', 'reverse', 'shift', 'sort', 'splice', 'unshift'];\n"
+    "  function tooLong(name, n) {\n"
+    "    return new RangeErrorC('Array.prototype.' + name + ': a length of ' + n + ' is over the ' + ARRAY_CAP +\n"
+    "      ' a mod\\'s array methods take (Longshot\\'s sandbox)');\n"
+    "  }\n"
+    "  function receiver(o, name, mutates) {\n"
+    "    if (o === null || o === undefined || (typeof o !== 'object' && typeof o !== 'function')) return o;\n"
+    "    if (isArray(o)) {\n"
+    "      const n = o.length;\n"
+    "      if (n > ARRAY_CAP) throw tooLong(name, n);\n"
+    "      return o;\n"
+    "    }\n"
+    "    const d = describeOwn(o, 'length');\n"
+    "    if (d && 'value' in d && typeof d.value === 'number') {\n"
+    "      if (d.value > ARRAY_CAP) throw tooLong(name, d.value);\n"
+    "      return o;\n"
+    "    }\n"
+    "    if (mutates) throw new TypeErrorC('Array.prototype.' + name + ' takes arrays, and objects with a plain number as ' +\n"
+    "      'their own length, in a mod');\n"
+    "    let n = +o.length;\n"
+    "    n = n > 0 ? Math.floor(n) : 0;\n"
+    "    if (n > ARRAY_CAP) throw tooLong(name, n);\n"
+    "    return create(o, { length: { value: n } });\n"
+    "  }\n"
+    /* flat and flatMap descend into nested arrays, any of which may be a sparse array of length 2^32 - 1: they are
+       written here in JavaScript, whose loops the interrupt sees (no array species, as for every array a mod makes) */
+    "  const ObjectC = Object, TypeErrorF = TypeErrorC;\n"
+    "  function flatInto(out, src, depth, mapper, thisArg) {\n"
+    "    let len = +src.length;\n"
+    "    len = len > 0 ? Math.min(Math.floor(len), 2 ** 53 - 1) : 0;\n"
+    "    for (let i = 0; i < len; i++) {\n"
+    "      if (!(i in src)) continue;\n"
+    "      let v = src[i];\n"
+    "      if (mapper) v = apply(mapper, thisArg, [v, i, src]);\n"
+    "      if (depth > 0 && isArray(v)) flatInto(out, v, depth - 1);\n"
+    "      else define(out, out.length, { value: v, writable: true, enumerable: true, configurable: true });\n"
+    "    }\n"
+    "    return out;\n"
+    "  }\n"
+    "  const flat = { flat(depth) {\n"
+    "    if (this === null || this === undefined) throw new TypeErrorF('Array.prototype.flat called on ' + this);\n"
+    "    let d = depth === undefined ? 1 : +depth;\n"
+    "    d = d !== d ? 0 : d;\n"
+    "    return flatInto([], ObjectC(this), d);\n"
+    "  } }.flat;\n"
+    "  const flatMap = { flatMap(mapper, thisArg) {\n"
+    "    if (this === null || this === undefined) throw new TypeErrorF('Array.prototype.flatMap called on ' + this);\n"
+    "    if (typeof mapper !== 'function') throw new TypeErrorF('Array.prototype.flatMap: the mapper is not a function');\n"
+    "    return flatInto([], ObjectC(this), 1, mapper, thisArg);\n"
+    "  } }.flatMap;\n"
+    "  for (const k of ownKeys(ArrayProto)) {\n"
+    "    const d = describeOwn(ArrayProto, k);\n"
+    "    if (typeof k !== 'string' || k === 'constructor' || k === 'values' || k === 'keys' || k === 'entries' ||\n"
+    "        !d || typeof d.value !== 'function') continue;\n"
+    "    const original = d.value, mutates = mutating.includes(k);\n"
+    "    const guarded = k === 'flat' ? flat : k === 'flatMap' ? flatMap : k === 'concat' ?\n"
+    "      { [k](...args) {\n"
+    "        for (let i = 0; i < args.length; i++)\n"
+    "          if (args[i] !== null && typeof args[i] === 'object' && (isArray(args[i]) || args[i][Symbol.isConcatSpreadable]))\n"
+    "            args[i] = receiver(args[i], k, false);\n"
+    "        return apply(original, receiver(this, k, false), args);\n"
+    "      } }[k] :\n"
+    "      { [k](...args) { return apply(original, receiver(this, k, mutates), args); } }[k];\n"
+    "    define(guarded, 'length', { value: original.length, configurable: true });\n"
+    "    define(ArrayProto, k, { value: guarded, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable });\n"
+    "  }\n"
     "  function display(v) {\n"
     "    if (typeof v === 'string') return v;\n"
     "    if (v === undefined) return 'undefined';\n"
@@ -615,13 +724,12 @@ int modrt_prelude(ModRt *m, char *why, size_t why_cap) {
 
 int modrt_value_from_js(ModRt *m, JSValueConst v, lsapi_value *out) {
     Held held;
-    if (!to_value(m, v, out, &held)) return 0;
-    if (!held.cstr && (out->kind == LSAPI_V_STRING || out->kind == LSAPI_V_TEXT)) out->as.s.ptr = out->as.s.ptr ? out->as.s.ptr : "";
-    return 1;
+    return to_value(m, v, out, &held);   /* (what it holds is out's own: modrt_value_release frees it) */
 }
 
 void modrt_value_release(ModRt *m, lsapi_value *v) {
     if ((v->kind == LSAPI_V_STRING || v->kind == LSAPI_V_TEXT) && v->as.s.ptr) JS_FreeCString(m->cx, v->as.s.ptr);
+    if (v->kind == LSAPI_V_BYTES) free((void *)v->as.bytes.ptr);
     v->kind = LSAPI_V_NULL;
 }
 

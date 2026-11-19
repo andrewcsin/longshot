@@ -8,8 +8,12 @@
                   workers, when there are workers: they will charge the same counter). Past it the allocation fails
                   and the script gets an out-of-memory error it cannot catch (QuickJS-ng 0.18): the callback faults.
      callback     5 ms. The interpreter asks the interrupt handler every 10,000 ticks, so a callback is stopped at the
-                  first check after 5 ms; time in native code (a builtin, the garbage collector, the API's own C) is
-                  not checked, and a callback that ran past 5 ms there is counted as a fault when it returns.
+                  first check after 5 ms (regular expressions are checked too); time in other native code (a builtin,
+                  the garbage collector, the API's own C) is not, and a callback that ran past 5 ms there is counted as
+                  a fault when it returns. Two kinds of builtin could run on for ever, or for seconds, without
+                  allocating: Array.prototype's methods over a huge length (the prelude refuses lengths above 2^22) and
+                  maths on BigInts of up to a million bits (not capped: a fault when it returns; the guide says so).
+                  Promise jobs run in the same budget, and the deadline is looked at between them.
      mod a frame  2 ms of one mod's script in a game frame is warned about (in the log, at most every 10 s), 8 ms faults.
      all a frame  4 ms of every mod's script together in a frame is warned about. (Spec 7.5 defers what can wait to the next
                   frame: API 0.1's events are frame and update, whose point is this frame, so nothing is deferred yet.)
@@ -36,9 +40,10 @@
 #define MODRT_ENTRY_NS 1000000000LL
 #define MODRT_LOG_LINES 100
 #define MODRT_STACK ((size_t)1 << 20)
-#define MODRT_SUBSCRIPTIONS 1024   /* a mod's live subscriptions, all events together */
+#define MODRT_SUBSCRIPTIONS 1024   /* a mod's subscriptions (their slots), all events together */
 #define MODRT_MODULE_MAX ((size_t)8 << 20)   /* bytes of one module's source */
 #define MODRT_MANIFEST_MAX ((size_t)1 << 20)   /* mod.json (MOD_JSON_MAX) */
+#define MODRT_REJECTIONS_KEPT 32   /* unhandled rejections a call keeps to describe; more are counted */
 #define MODRT_ARGS 64   /* arguments of one API call (log's parts) */
 
 /* ---- the host's, declared here so the runtime's files need nothing else of host/ (and its tests stub just these) ---- */
@@ -67,7 +72,8 @@ typedef struct {
 typedef struct {
     int event;            /* lsapi_event_id */
     uint32_t id;          /* the subscription's number, for off() */
-    JSValue fn;           /* JS_UNDEFINED once off */
+    JSValue fn;           /* JS_UNDEFINED once off: the slot is free for the next on() */
+    uint64_t round;       /* the round of lsapi_host_fire it was made in (it waits for the next) */
 } ModRtSub;
 
 struct ModRt {
@@ -90,7 +96,7 @@ struct ModRt {
     int interrupted, depth;
     /* promises rejected with nothing to handle them, since the callback began */
     JSValue *rejected;    /* pairs: the promise, the reason */
-    int nrejected, caprejected;
+    int nrejected, caprejected, rejected_more;   /* (at most MODRT_REJECTIONS_KEPT kept; the rest counted) */
     /* faults: the times of the last MODRT_FAULTS */
     int64_t fault_at[MODRT_FAULTS];
     int nfaults, faults_total;

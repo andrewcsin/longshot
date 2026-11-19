@@ -18,8 +18,13 @@
     "bin",
     "lib"
   ],
-  "dependencies": {
+  "peerDependencies": {
     "@longshot/api": "~0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@longshot/api": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=22"

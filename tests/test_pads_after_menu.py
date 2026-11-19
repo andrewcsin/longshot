@@ -64,12 +64,15 @@ static int menu_open;
 int rx_option(int id, int otherwise) { return id == 1 ? menu_open : id == 11 || id == 16 || id == 17 ? 0 : otherwise; }
 static uint64_t pads_down;      /* (by position, 1 << HOS_PAD_*: every pad SDL has, merged as pad_sdl.c merges them) */
 static int32_t pads_stick[4];
-int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]) { *buttons |= pads_down; memcpy(stick, pads_stick, sizeof pads_stick); return 2; }
+int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) { (void)deck_builtin_input; *buttons |= pads_down; memcpy(stick, pads_stick, sizeof pads_stick); return 2; }
 static void player_used(void) {}
 static void binds_load(void) {}
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static int pad_bind[HOS_SW_N][2];
 static uint64_t oc_consumed_pads;
+static volatile int xinput_pads_now;
+static volatile LONG pad_count_now;
+void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]) { (void)zone; out[0] = x; out[1] = y; }
 """
 
 MAIN = r"""
@@ -78,7 +81,7 @@ static uint64_t game(int32_t stick[4]) {
     now_ns += 16000000;   /* (past pads_read's 2 ms cache) */
     uint64_t buttons = 0;
     memset(stick, 0, 4 * sizeof *stick);
-    game_pads(&buttons, stick);
+    game_pads(&buttons, stick, NULL);
     return buttons;
 }
 #define PAD(p) (1ULL << HOS_PAD_##p)
@@ -140,10 +143,13 @@ def main():
         PRELUDE,
         block(hid, "static const signed char pad_default[HOS_SW_N] =") + ";",
         block(hid, "static void stick_max("), block(hid, "static uint64_t bound_pad_buttons("), state,
-        block(hid, "void hos_filter_stick("),
-        re.search(r"^static volatile int xinput_pads_now;.*$", hid, re.M).group(0),
         block(hid, "static void pads_read("),
-        "static void game_pads(uint64_t *buttons, int32_t stick[4]) " + pads,
+        "static void game_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {\n"
+        "    int deck_builtin = 0;\n"
+        "    if (deck_builtin_input) *deck_builtin_input = 0;\n"
+        + pads.replace("deck_builtin_input", "deck_builtin") +
+        "    if (deck_builtin_input) *deck_builtin_input = deck_builtin;\n"
+        "}",
         MAIN))
     with tempfile.TemporaryDirectory(prefix="longshot-pads-after-menu-") as tmp:
         src = Path(tmp) / "t.c"

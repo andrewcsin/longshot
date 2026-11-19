@@ -12,6 +12,7 @@ static int controls_case, mouse_mode, native_free = 1, mouse_pointing;
 static int mouse_let_go, game_menu_mouse, side_binds;   /* (the game's menus and the mouse's side buttons: menu_side_case) */
 static int held_keys[256], walk_mode, walk_speed;
 static uint64_t physical_buttons;
+static int physical_deck_builtin;   /* (the Deck's built-in controls give gameplay input: its mouse must not) */
 static int InterlockedExchange(int *p, int v) { int old = *p; *p = v; return old; }
 /* API spies must not collide with Windows SDK/import-library names. */
 #define GetCurrentProcessId fixture_GetCurrentProcessId
@@ -100,11 +101,14 @@ short GetAsyncKeyState(int key) {
     key_queries++;
     return (controls_case ? held_keys[key & 255] : key == 'P' || key == 'D') ? (short)-32768 : 0;
 }
-int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]) {
-    bootstrap_polls++; *buttons = 1ULL << B_Y; stick[0] = -31000; return 1;
+int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
+    bootstrap_polls++; *buttons = 1ULL << B_Y; stick[0] = -31000;
+    if (deck_builtin_input) *deck_builtin_input = 0;
+    return 1;
 }
-void pads_read(uint64_t *buttons, int32_t stick[4]) {
+void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     /* The physical backend boundary is a spy; actual routing merges its result with the script below. */
+    if (deck_builtin_input) *deck_builtin_input = physical_deck_builtin;
     if (controls_case) { *buttons |= physical_buttons; return; }
     pad_merges++; *buttons |= 1ULL << B_B; stick[0] = -12000; stick[2] = 8000;
 }
@@ -291,6 +295,43 @@ static void menu_side_case(void) {
     held_keys[VK_XBUTTON1] = 0; packet(0, 0, 0, 0);
 }
 
+/* The Steam Deck's built-in controls expose a mouse interface as well as the pad (in its desktop layout R2 is a left
+   click, L2 a right one), so a gameplay control bound to a mouse button fired twice: once from the pad, once from
+   that click. While those controls give gameplay input the mouse's gameplay bindings must not count; its pointer and
+   its clicks in one of the game's menus are not touched. Through the real read_input. */
+static void deck_mouse_case(void) {
+    const uint64_t a = 1ULL << B_A, y = 1ULL << B_Y;
+    front = controls_case = side_binds = 1;
+    mouse_mode = 1;   /* (Native: the fake camera holds the capture, so the mouse's buttons can be controls) */
+    packet(0, 0, 0, 0);
+    /* an ordinary pad: the left button is Y, as its binding says */
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    /* the Deck's built-in controls give gameplay input: the same click is not Y, and the pad's own press counts */
+    physical_buttons = a; physical_deck_builtin = 1;
+    packet(a, 0, 0, 0);
+    /* let go and pressed again while they still give input: still nothing from the mouse */
+    held_keys[VK_LBUTTON] = 0; packet(a, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(a, 0, 0, 0);
+    /* the controls go, the button held through: it must be let go before it is Y again */
+    physical_buttons = 0; physical_deck_builtin = 0;
+    packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    /* one of the game's menus has the mouse: its pointer and left click are the menu's either way */
+    mouse_let_go = game_menu_mouse = 1;
+    physical_deck_builtin = 1; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    physical_deck_builtin = 0; packet(0, 0, 0, 0);
+    mouse_let_go = game_menu_mouse = 0; packet(0, 0, 0, 0);
+    /* the mouse free in play (Esc): no button of it is a control, the built-in controls or not */
+    mouse_let_go = 1;
+    physical_buttons = a; physical_deck_builtin = 1;
+    held_keys[VK_LBUTTON] = 1; packet(a, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; physical_buttons = 0; physical_deck_builtin = 0; packet(0, 0, 0, 0);
+}
+
 /* Walk reads its raw key before the Npad button latch. Neither toggle drives the other. */
 static void walk_toggle_case(void) {
     const uint64_t zl = 1ULL << B_ZL;
@@ -432,6 +473,11 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "menu-side-buttons")) {
         menu_side_case();
         puts("PASS: the mouse's side buttons stay their controls' while one of the game's menus has the mouse");
+        free(memory); return 0;
+    }
+    if (!strcmp(name, "deck-mouse")) {
+        deck_mouse_case();
+        puts("PASS: the Deck's built-in controls give their actions once, not twice through the mouse interface they also expose");
         free(memory); return 0;
     }
     if (!strcmp(name, "hold-taps")) {

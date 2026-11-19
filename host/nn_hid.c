@@ -327,10 +327,10 @@ static int parse_presses(const char *s, int64_t base_ms, int live);   /* (live: 
 
 static void parse_script(void) {
     {   /* start SDL's controller thread now: pads are open by the time the game window comes to the front */
-        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]);
+        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);
         uint64_t b = 0;
         int32_t st[4] = {0};
-        hos_sdl_pads(&b, st);
+        hos_sdl_pads(&b, st, NULL);
     }
     npresses = 0;
     script_t0 = hos_now_ns();
@@ -729,25 +729,28 @@ void hos_filter_stick(int16_t x, int16_t y, int zone, int32_t out[2]) {
 static volatile int xinput_pads_now;   /* (pads_read: the controllers XInput has, while it is polled) */
 int hos_xinput_pads(void) { return xinput_pads_now; }   /* (host/prompts.c: Auto's face) */
 
-static void pads_read(uint64_t *buttons, int32_t stick[4]) {
+static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     static int64_t next_read, retry[XUSER_MAX_COUNT];
     static int was_connected[XUSER_MAX_COUNT];
     static uint64_t cached_buttons;
     static int32_t cached_stick[4];
+    static int cached_deck_builtin;
     const int64_t now = hos_now_ns();
     if (now < next_read) {
         *buttons |= cached_buttons;
         stick_max(stick, cached_stick);
+        if (deck_builtin_input) *deck_builtin_input = cached_deck_builtin;   /* (the same poll as the buttons) */
         return;
     }
     next_read = now + 2000000;
     uint64_t raw = 0;   /* (by position: 1 << HOS_PAD_*) */
     int32_t s[4] = {0};
     int sdl_pads = 0;
+    int deck_builtin = 0;   /* (the Deck's built-in controls give gameplay input: its mouse must not) */
     {   /* every controller SDL knows (DualSense, DualShock 4, Switch Pro, ...: hos/pad_sdl.c) */
-        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]);
+        int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input);
         static int was;
-        const int n = hos_sdl_pads(&raw, s);
+        const int n = hos_sdl_pads(&raw, s, &deck_builtin);
         if (n != was) hos_log("hid: %d controller%s through SDL", n, n == 1 ? "" : "s");
         was = n;
         sdl_pads = n;
@@ -823,6 +826,8 @@ static void pads_read(uint64_t *buttons, int32_t stick[4]) {
     const uint64_t b = bound_pad_buttons(raw);
     cached_buttons = b;
     memcpy(cached_stick, s, sizeof s);
+    cached_deck_builtin = deck_builtin;
+    if (deck_builtin_input) *deck_builtin_input = deck_builtin;
     *buttons |= b;
     stick_max(stick, s);
 }
@@ -1059,17 +1064,18 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_INPUT_BACKGROUND");
-        if (pads_in_background(env, rx_option(4, 0))) pads_read(buttons, stick);
+        if (pads_in_background(env, rx_option(4, 0))) pads_read(buttons, stick, NULL);
         walk_held(0, 0, rx_option(HOS_OPT_WALK_MODE, 0) == 1);   /* (behind: a toggled walk is kept) */
         return;
     }
+    int deck_builtin_input = 0;   /* (longshot) the Deck's built-in controls give gameplay input: its mouse must not */
     {   /* (longshot) while the Insert menu is open the pads are its own, as the keyboard is (key()), and after it
            closed each input it had waits until it is let go (the press that closed it never reaches the game); the
            others and the sticks count again at once, so one input that stays down (a worn trigger, a second pad)
            no longer keeps the rest from the game */
         uint64_t pb = 0;
         int32_t ps[4] = {0};
-        pads_read(&pb, ps);
+        pads_read(&pb, ps, &deck_builtin_input);
         static int menu_was;
         const int menu = rx_option(1, 0);
         if (menu || menu_was) pad_after_menu |= (uint32_t)pad_raw_now;   /* (the first read after the close too) */
@@ -1114,7 +1120,11 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     /* (the side buttons in the game's menus; not with Mouse camera Off, where no button of the mouse is a control) */
     int hos_mouse_in_game_menu(void);   /* display.c */
     const int menu_mouse = mode != 2 && hos_mouse_in_game_menu();
-    mouse_buttons_arm(captured, menu_mouse);
+    /* (the Deck's built-in controls put gameplay actions on the mouse's buttons as well: in its desktop layout R2 is
+       a left click and L2 a right one, and the pad's own buttons already carry those actions, so the mouse interface
+       must not fire them too. Menus keep their pointer and clicks. Arm every read, so a button held while this
+       applies is let go before counting again.) */
+    mouse_buttons_arm(captured && !deck_builtin_input, menu_mouse);
     captured |= menu_mouse;   /* (from here on: whether a mouse button can be a control; the armed ones are) */
     if (captured)
         for (int i = 0; i < HOS_SW_N; i++)

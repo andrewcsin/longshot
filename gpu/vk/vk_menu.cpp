@@ -61,6 +61,7 @@
 #include "menu_module.h"   // (#1633: the model, the rows modules describe and the order of every row)
 #include "menu/audio.h"   // (the Audio module's, still used here: the options file's lines, set_row, the test's meter)
 #include "menu/display.h"   // (the display module's, still used here: the options file's lines, the screen followed)
+#include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
 #include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
 #include "auto_settings.h"
 #include "menu_restart.h"
@@ -990,55 +991,6 @@ void text_set(TextField& f, const char* t) {
     snprintf(f.text, sizeof f.text, "%.*s", std::clamp(f.max, 0, (int)sizeof f.text - 1), t ? t : "");
     f.len = f.caret = (int)strlen(f.text);
 }
-// (longshot) the NFC tab: the NFC tags in the player's folder (host/nn_nfp.c: the Longshot Launcher's NFC page puts them there),
-// one chosen and held to the game's reader. The list is the host's, asked again each time the menu opens (refresh_nfc)
-constexpr int kMaxNfc = 256;
-int nfc_choice = 0, nfc_listed = 0;
-std::string nfc_said;   // (what the last tap did, under the row's help)
-bool can_nfc() { return host && host->nfc_count && host->nfc_name && host->nfc_tap && host->nfc_state; }
-const char* tx_nfc(int v) {
-    static char b[160];
-    if (!can_nfc() || !nfc_listed) return "None in your NFC folder";
-    snprintf(b, sizeof b, "%s", host->nfc_name(std::clamp(v, 0, nfc_listed - 1)));
-    return b;
-}
-/* The NFC tag row: what the game's reader is doing now (variant 0: the longest, for the help's height) */
-const char* hn_nfc(int, int variant) {
-    static const char* const waiting = "The game is waiting for an NFC tag: Tap tag holds the chosen one to it.";
-    if (variant > 0) return nullptr;
-    if (variant == 0 || !can_nfc()) return waiting;
-    const int st = host->nfc_state();
-    static int said_for = -1;   // (what a tap said stays until another tag is chosen)
-    if (said_for != nfc_choice) said_for = nfc_choice, nfc_said.clear();
-    if (!nfc_said.empty()) return nfc_said.c_str();
-    if (!nfc_listed) return "Add tag files on the Longshot Launcher's NFC page, or put them in the folder yourself.";
-    if (st & 8) return "The game has read the NFC tag.";
-    if (st & 2) return waiting;
-    if (st & 4) return "An NFC tag is at the reader: the game reads it when it next asks for one.";
-    if (st & 1) return "The game is not asking for an NFC tag now. Open its NFC screen first, or tap one ahead.";
-    return "The game has not started its NFC reader yet.";
-}
-bool is_nfc_tap(const struct Row& r);
-bool is_nfc_remove(const struct Row& r);
-bool is_nfc_scan(const struct Row& r);
-/* The Scan row: what the scan is doing, or did (variant 0: the longest) */
-const char* nfc_scan_says(int variant) {
-    static char b[200];
-    static const char* const looking = "Hold the tag to the controller: on the logo in the middle of a Switch 2 Pro Controller, for up to ten seconds.";
-    if (variant == 0 || !host || !host->nfc_scan) return looking;
-    switch (host->nfc_scan(0)) {
-    case 1: return looking;
-    case 2:
-        snprintf(b, sizeof b, "Saved as \"%s\": it is in the NFC tag row's list now. The launcher's NFC page renames it.",
-                 host->nfc_scan_name ? host->nfc_scan_name() : "");
-        return b;
-    case 3: return "No tag was found in ten seconds. Hold it flat on the controller's logo and scan again.";
-    case 4: return "That tag was read, but it is not a figure's tag: nothing was saved.";
-    case 5: return "No Switch 2 Pro Controller over USB: plug it in, with Steam and any bridge program closed.";
-    case 6: return "The tag could not be read, or its file could not be written. Scan again.";
-    default: return nullptr;
-    }
-}
 
 // (#1633) This file's own rows: the core module's (MENU_MODULE(core) below). The menu draws `rows`, these and the rows
 // modules describe, in the order the model works out
@@ -1102,18 +1054,6 @@ Row rows[] = {
     {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (longshot: opens its page)
      "The layout preset, the button prompts, and which gamepad button and which keys press each of the Switch's "
      "buttons."},
-    // NFC (longshot): the NFC tags of the player's folder; the two actions hold the chosen one to the game's reader and take it away
-    // (the choice is kept in the options file as any row's, by its place in the list: refresh_nfc keeps it within the list)
-    {TAB_NFC, "NFC tag", &nfc_choice, 0, 0, 1, tx_nfc,
-     "Which of your NFC tags to use: the files of your NFC folder, by their names. The Longshot Launcher's NFC page adds and "
-     "removes them; dumps of your own figures (.bin, or a Flipper Zero's .nfc).", hn_nfc, false, true},
-    {TAB_NFC, "Tap tag", nullptr, 0, 0, 0, nullptr,
-     "Holds the chosen NFC tag to the reader, as tapping the figure on the controller does. It stays there until the game "
-     "has read it."},
-    {TAB_NFC, "Remove tag", nullptr, 0, 0, 0, nullptr, "Takes the NFC tag off the reader."},
-    {TAB_NFC, "Scan tag on controller", nullptr, 0, 0, 0, nullptr,
-     "Reads a tag you own with a Switch 2 Pro Controller's reader (over USB) and saves it in your NFC folder, so it can be "
-     "tapped from this tab from then on. The tag itself is not changed."},
     // Debug: the tools' switch, the tools themselves below it while they are on (cheat: menu_tick does what they do), then the
     // developer's rows
     {TAB_DEBUG, "Debug tools", &opts.debug_tools, 0, 1, 1, tx_onoff,
@@ -1536,36 +1476,6 @@ const char* cheat_button_text(int i) {
     static const char* const buttons[kCheatRows] = {"", "", "Mark", "Return", "", "", "", "", "Choose map", "Switch", "Edit items", ""};
     return i >= 0 && i < kCheatRows ? buttons[i] : "";
 }
-bool is_nfc_tap(const Row& r) { return r.tab == TAB_NFC && !r.value && !strcmp(r.name, "Tap tag"); }
-bool is_nfc_remove(const Row& r) { return r.tab == TAB_NFC && !r.value && !strcmp(r.name, "Remove tag"); }
-bool is_nfc_scan(const Row& r) { return r.tab == TAB_NFC && !r.value && !strcmp(r.name, "Scan tag on controller"); }
-/// The NFC tags listed again (the menu opened): the row's range is theirs, the choice kept by its name
-void refresh_nfc() {
-    if (!can_nfc()) return;
-    const std::string was = nfc_listed ? host->nfc_name(std::clamp(nfc_choice, 0, nfc_listed - 1)) : "";
-    nfc_listed = std::min(host->nfc_count(), kMaxNfc);
-    nfc_choice = 0;
-    for (int i = 0; i < nfc_listed && !was.empty(); i++)
-        if (was == host->nfc_name(i)) nfc_choice = i;
-    for (Row& r : rows)
-        if (r.value == &nfc_choice) r.hi = std::max(0, nfc_listed - 1);
-    nfc_said.clear();
-}
-void nfc_press(bool tap) {
-    if (!can_nfc()) return;
-    if (!tap) {
-        host->nfc_tap(-1);
-        nfc_said = "The NFC tag is off the reader.";
-    } else if (!nfc_listed) {
-        nfc_said = "There is no tag to tap: add one on the Longshot Launcher's NFC page.";
-    } else if (!host->nfc_tap(nfc_choice)) {
-        nfc_said = std::string("\"") + host->nfc_name(nfc_choice) + "\" is not an NFC tag's dump.";
-    } else {
-        nfc_said = std::string("\"") + host->nfc_name(nfc_choice) + ((host->nfc_state() & 2) || (host->nfc_state() & 8)
-                       ? "\" is at the reader: close the menu and the game reads it."
-                       : "\" is at the reader. The game is not asking for one yet: it reads it when it does.");
-    }
-}
 
 int ultrawide_read = 1;   // (ultrawide= as read: saved again while HOS_OUTPUT_RES holds the Output resolution and the row is as it was)
 /// (longshot) The Aspect ratio and Output resolution rows' ends from the screen's sizes and the player's own (known once the
@@ -1780,7 +1690,6 @@ const char* ini_key(const Row& r) {
         {"Sharpness", "sharpness"},
         {"Layout preset", "layout_preset"},
         {"Button prompts", "button_prompts"},
-        {"NFC tag", "nfc_tag"},
         {"Debug tools", "debug_tools"},
         {"Autosave:", "autosave:"},
         {"Damage taken", "damage_taken"},
@@ -3682,8 +3591,8 @@ void draw_options(ui::Ctx& c) {
     const bool mic_help = mic_help_row(selr);
     const FieldRow* field = field_row(selr);   // (longshot: a text field: why Enter did not take it, while it is edited)
     const char* hint = selr.value && selr.hint ? selr.hint(*selr.value, -1) : field && editing == field->field ? edit_why : nullptr;
-    if ((is_nfc_tap(selr) || is_nfc_remove(selr)) && !nfc_said.empty()) hint = nfc_said.c_str();   // (what the press did)
-    if (is_nfc_scan(selr)) hint = nfc_scan_says(-1);
+    // (#1633: a module's button's own line, as the NFC tab's: what its press did, or what its scan is doing)
+    if (!selr.value && selr.setting && selr.setting->hint) hint = selr.setting->hint(0, -1);
     if (is_share_row(selr) && !share_said.empty()) hint = share_said.c_str();   // (what the last save did)
     if (&selr == &rows[kBugReportRow]) hint = bug_report_hint();   // (the Bug report: where it was saved, or why not)
     if (is_vibration_test_row(selr) && selr.hint) hint = selr.hint(0, -1);   // (longshot: what plays the controller now)
@@ -3718,7 +3627,7 @@ void draw_options(ui::Ctx& c) {
             if (const char* says = cheat_confirm(selr.cheat)) prompt_list[prompts_n++] = {ui::kConfirm, says};
             prompt_list[prompts_n++] = {ui::kCompact, "Compact", compact_key_name};
         } else {
-            prompt_list[prompts_n++] = {ui::kConfirm, is_nfc_tap(selr) ? "Tap" : is_nfc_remove(selr) ? "Remove" : is_nfc_scan(selr) ? "Scan" : confirms ? (pending == &selr ? "Confirm" : selr.name) : selr.setting && selr.setting->verb ? selr.setting->verb : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : "Open"};
+            prompt_list[prompts_n++] = {ui::kConfirm, confirms ? (pending == &selr ? "Confirm" : selr.name) : selr.setting && selr.setting->verb ? selr.setting->verb : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : "Open"};
         }
         if (cur_tab == TAB_MOTION || cur_tab == TAB_FPS_DEV) prompt_list[prompts_n++] = {ui::kBack, "Back"};   // (Esc: to Controls, or Gameplay)
         else {
@@ -6263,11 +6172,6 @@ void menu_tick() {
             } else if (r.cheat >= 0) cheat_press(r.cheat, press, changed);   // (a debug tool: on the Debug tab itself)
             else if (press[7] && is_motion_row(r)) cur_tab = TAB_MOTION, tab_selected[TAB_MOTION] = 0, press[7] = false, changed = true;
             else if (press[7] && is_fps_dev_row(r)) cur_tab = TAB_FPS_DEV, tab_selected[TAB_FPS_DEV] = 0, press[7] = false, changed = true;
-            else if (press[7] && (is_nfc_tap(r) || is_nfc_remove(r))) nfc_press(is_nfc_tap(r)), press[7] = false, changed = true;
-            else if (press[7] && is_nfc_scan(r)) {
-                if (host && host->nfc_scan) host->nfc_scan(1);
-                press[7] = false, changed = true;
-            }
             else if (press[7] && is_share_row(r)) share_pipeline_list(), press[7] = false, changed = true;
             else if (press[7] && is_laptop_row(r)) weak_laptop_apply(), press[7] = false, changed = true;
             else if (press[7] && &r == &rows[kBugReportRow]) bug_report_save(), press[7] = false, changed = true;
@@ -6276,14 +6180,7 @@ void menu_tick() {
                 r.setting->on_activate(), press[7] = false, changed = true;
             else if (const FieldRow* f = press[7] ? field_row(r) : nullptr) edit_start(*f->field, f->apply), changed = true;   // (longshot)
             else if (press[7] && !r.value && can_bind()) page = 1, csel = 0, ccol = menu_hit::kCtlPrimary, changed = true;
-            {   // (a scan ends by itself: its line drawn again, and the tag it saved in the row's list)
-                static int scan_was = 0;
-                const int scan = host && host->nfc_scan ? host->nfc_scan(0) : 0;
-                if (scan != scan_was) {
-                    if (scan == 2) refresh_nfc();
-                    scan_was = scan, changed = true;
-                }
-            }
+            if (nfc_scan_moved()) changed = true;   // (a scan ends by itself: its line drawn again: gpu/vk/menu/nfc.cpp)
             if ((press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
                 if (press[7]) press[4] = true;
                 set_row(r, *r.value + (press[4] ? r.step : -r.step), press[4] ? 1 : -1);

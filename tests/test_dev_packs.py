@@ -200,8 +200,8 @@ def test_guards(d):
 
 
 def test_pack_folders(d):
-    """The lift key hashes the work and game folders' paths (make_game passes them to the lift as OOT_WORK and OOT_DUMP): a game
-    pack reuses a translation only when every pack of a base builds in the same two folders"""
+    """Every pack of a base builds in the same two folders, so a game pack after the first finds the translation there. The lift
+    key leaves the folders' paths out (make_game.py LIFT_PATH_ENV): the same in another folder"""
     f = packs.pack_folders(str(d))
     check("the same folders for every pack", f == packs.pack_folders(str(d)) and not f["game_work"].startswith(os.path.join(str(d), "packs")))
     exefs, work, out = d / "exefs", Path(f["game_work"]), Path(f["game_out"])
@@ -209,8 +209,8 @@ def test_pack_folders(d):
     env = lambda w, o: {"OOT_WORK": str(w), "OOT_DUMP": str(o), "RX_RELEASE": "1", "A64_HOT_CHUNK": "1"}
     key = make_game.lift_key(str(exefs), str(work), env(work, out))
     check("the key is the same in the same folders", key == make_game.lift_key(str(exefs), str(work), env(work, out)))
-    check("...and differs in another (why packs share one folder)",
-          key != make_game.lift_key(str(exefs), str(d / "other"), env(d / "other", out)))
+    check("...and in another (the folders' paths are not in it)",
+          key == make_game.lift_key(str(exefs), str(d / "other"), env(d / "other", out)))
     base = d / "base-work"
     write(base / "objcache" / "ab" / "abcdef.o", b"object")
     write(base / "system_headers.txt", b"headers")
@@ -385,6 +385,25 @@ def fake_base(d, predict_s=0):
     packs.write_base(str(base_dir), {"commit": "c" * 40, "work": str(base_dir / "work"), "game": str(game), "romfs": "r",
                                      "exefs": "e", "predict_s": predict_s})
     return base_dir, game
+
+
+def test_renderer_build_jobs():
+    """A pack of the renderer alone compiles several files at once: nx2/build.py run by itself compiles one at a time, so the
+    command carries --jobs: LONGSHOT_JOBS when it is set, as the game's build takes it, else one for every four CPU threads"""
+    cmd = packs.renderer_build_cmd
+    check("the renderer is built alone by build.py", cmd({}, 16)[1:4] == ["-I", "nx2/build.py", "--standalone"])
+    check("LONGSHOT_JOBS is the compilers at once", cmd({"LONGSHOT_JOBS": "14"}, 16)[-2:] == ["--jobs", "14"])
+    check("unset: one for every four threads", cmd({}, 16)[-2:] == ["--jobs", "4"])
+    check("0 and empty are automatic too", cmd({"LONGSHOT_JOBS": "0"}, 24)[-2:] == ["--jobs", "6"]
+          and cmd({"LONGSHOT_JOBS": ""}, 8)[-2:] == ["--jobs", "2"])
+    check("never none", cmd({}, 1)[-2:] == ["--jobs", "1"] and cmd({}, 3)[-2:] == ["--jobs", "1"])
+    for bad in ("many", "-2", "1.5"):
+        try:
+            cmd({"LONGSHOT_JOBS": bad}, 16)
+        except SystemExit as e:
+            check("a LONGSHOT_JOBS that is no count is named", "LONGSHOT_JOBS" in str(e))
+        else:
+            check("LONGSHOT_JOBS=%s is refused" % bad, False)
 
 
 def test_predict_budget(d):
@@ -666,6 +685,7 @@ def main():
     test_stamped_objects_match_build()
     test_caches_named_in_renderer()
     test_inputs_beside_the_objects()
+    test_renderer_build_jobs()
     with tempfile.TemporaryDirectory(prefix="longshot-dev-packs-") as d:
         d = Path(d)
         for name, t in (("mc", test_module_changed), ("pf", test_pack_folders), ("rt", test_generated_and_runtime),

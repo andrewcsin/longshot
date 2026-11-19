@@ -22,6 +22,7 @@ void hos_input_clear_toggles(void);
 void rx_close_asked(void);   /* host/rx_backend.c */
 #include "../gpu/vk/vk_api.h"
 #include "display_pointer.h"
+#include "map_editor_mode.h"   /* (the map editor: the cursor free as in a menu) */
 #include "fullscreen_monitor.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -59,6 +60,9 @@ void hos_mouse_give_back(int32_t dx, int32_t dy) {
 /* the free mouse, for the Insert menu (gpu/vk/vk_api.h MkwVkPointer): set on the window's thread, read on the renderer's */
 static HosPointer pointer = HOS_POINTER_INIT;
 static int menu_open, captured_before_menu;
+/* (the map editor's mode, gpu/vk/vk_editor.cpp: the mouse is free as in a menu while it is on, whichever way the Insert menu is;
+   insert_asked is what the menu itself last said) */
+static int editor_open, insert_asked;
 static int pointer_tracking;
 /* Esc let the captured mouse go just before it opened the Insert menu (WM_KEYDOWN; Menu shortcut "Insert,
    F1 or Esc", gpu/vk/vk_menu.cpp): the capture that comes back when the menu closes. Spent by the next capture or menu */
@@ -118,8 +122,15 @@ static void pointer_publish_at(HWND w, POINT at, uint32_t pressed, int wheel) {
     hos_pointer_publish(&game_pointer, sample, active && game_menu_open && !menu_open);
 }
 
+static void editor_sync(HWND w);   /* (the map editor's mode, below menus_mouse) */
+
+/* The map editor's look (gpu/vk/vk_editor.cpp asks, MkwVkHost.editor_look): the right mouse button held over the picture turns the free camera. The window's thread
+   captures the mouse for the hold (the cursor hidden and kept in the window, its motion raw: nn_hid.c reads it as the right stick, with the menu's sensitivity and
+   inversion) and, on the button's release, lets it go and puts the cursor back where it was. Nothing else about the camera changes */
+
 /* Moving/resizing with a stationary cursor also changes its client point. */
 static void pointer_update(HWND w, uint32_t pressed, int wheel) {
+    editor_sync(w);
     if (mouse_captured) return;   /* mouse_capture cleared both mailboxes on entry */
     POINT at = {0};
     if (!GetCursorPos(&at) || !ScreenToClient(w, &at)) {
@@ -297,6 +308,30 @@ static void mouse_capture(HWND w, int on) {
     }
     pointer_update(w, 0, 0);
 }
+static volatile LONG look_on;
+static POINT look_saved;
+static void look_end(HWND w) {
+    if (!InterlockedExchange(&look_on, 0)) return;
+    mouse_capture(w, 0);
+    SetCursorPos(look_saved.x, look_saved.y);
+    pointer_update(w, 0, 0);
+}
+static void look_begin(HWND w) {
+    if (look_on && !mouse_captured) InterlockedExchange(&look_on, 0);   /* (Esc or a lost focus let the capture go meanwhile) */
+    if (look_on || !editor_open || mouse_captured || !(GetAsyncKeyState(VK_RBUTTON) & 0x8000) || GetForegroundWindow() != w) return;   /* (a click already over is no look) */
+    GetCursorPos(&look_saved);
+    mouse_capture(w, 1);   /* (refused with the menu's Mouse camera Off) */
+    if (mouse_captured) InterlockedExchange(&look_on, 1);
+}
+int hos_editor_looking(void) { return (int)InterlockedCompareExchange(&look_on, 0, 0) && mouse_captured && (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0; }
+/* begin 1: ask for a look (taken on the window's thread, only while the right button is still held); 0: whether one is under way */
+int hos_editor_look(int begin) {
+    if (begin) {
+        if (hwnd) PostMessageA(hwnd, WM_APP + 13, 1, 0);
+        return 1;
+    }
+    return hos_editor_looking();
+}
 
 /* the cursor hidden now while it is over the window (not at the next move's WM_SETCURSOR) */
 static void gm_cursor_off(HWND w) {
@@ -307,6 +342,7 @@ static void gm_cursor_off(HWND w) {
 /* a menu opened (the Insert menu or the game's): the mouse let go (its capture kept for later); both closed: the capture
    back, if the window still has the focus */
 static void menus_mouse(HWND w, int insert_open, int game_open) {
+    insert_open = insert_open || editor_open;   /* (the map editor frees the mouse as an open menu does) */
     const int was = menu_open || game_menu_open, now = insert_open || game_open, game_was = game_menu_open;
     if ((insert_open && !menu_open) || (game_open && !game_was)) hos_input_clear_toggles();
     menu_open = insert_open, game_menu_open = game_open;
@@ -333,7 +369,15 @@ static void menus_mouse(HWND w, int insert_open, int game_open) {
     hos_pointer_reset(&game_pointer);
     pointer_update(w, 0, 0);
 }
+/* (the map editor's mode changed: looked at at every pointer update and timer tick; one cached read while HOS_MAP_EDITOR is off) */
+static void editor_sync(HWND w) {
+    if (!hos_map_editor_switch() || hos_map_editor_active() == editor_open) return;
+    editor_open = !editor_open;
+    if (!editor_open) look_end(w);   /* (the editor left while the right button is held: the capture let go, the cursor back) */
+    menus_mouse(w, insert_asked, game_menu_open);
+}
 static void menu_mouse(HWND w, int open, int opened_by_escape) {
+    insert_asked = open;
     if (open == menu_open) return;
     if (!opened_by_escape) esc_had_capture = 0;
     menus_mouse(w, open, game_menu_open);
@@ -432,9 +476,13 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (menu_open) menu_press(w, lp, HOS_MOUSE_MIDDLE);
         else if (game_menu_open) game_menu_press(lp, HOS_MOUSE_MIDDLE);
         return 0;
+    case WM_APP + 13:   /* (the map editor asks for a look: hos_editor_look) */
+        if (wp) look_begin(w);
+        return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP:
     case WM_MBUTTONUP:
+        if (msg == WM_RBUTTONUP) look_end(w);   /* (the hold ended: the cursor comes back where it was) */
         if (GetCapture() == w && !(wp & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) ReleaseCapture();
         pointer_update(w, 0, 0);
         return 0;
@@ -448,6 +496,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (game_menu_open) menus_mouse(w, menu_open, 0);
         return 0;
     case WM_TIMER: {
+        if (look_on && !(GetAsyncKeyState(VK_RBUTTON) & 0x8000)) look_end(w);   /* (the release was missed: a safety net, the look never outlives the button) */
         static DWORD monitor_poll;
         static char previous_monitor[512];
         char wanted_monitor[512]; hos_monitor_wanted(wanted_monitor);
@@ -568,6 +617,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CANCELMODE:
         hos_input_clear_toggles();
         esc_had_capture = 0;
+        look_end(w);   /* (a look under way: ended, the cursor put back) */
         mouse_capture(w, 0);
         hos_pointer_reset(&pointer);
         hos_pointer_reset(&game_pointer);
@@ -599,6 +649,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         hos_relaunch_ask();
         /* fall through */
     case WM_CLOSE:
+        look_end(w);   /* (the game ends with the right button held: the cursor is shown again first) */
         rx_close_asked();   /* (a start still preparing the shaders keeps what it made) */
         hos_window_closed_exit();
         return 0;

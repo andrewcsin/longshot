@@ -47,6 +47,8 @@
 #include "draw_key.h"     // (the draw path's questions answered from their arguments alone: pipe_same, dyn_same, ...)
 #include "flat_map.h"
 #include "vk_menu.h"          // (opts.anisotropy: the Anisotropic filtering row; resolution_scale)
+#include "vk_editor.h"   // (the map editor: its mode, markers and panel)
+#include "vk_editor_depth.h"   // (the map editor: its depth pick, a one-texel copy at a pass's end)
 #include "upscaler_rows.h"    // (upscale_lod_bias: which upscalers draw the 3D smaller)
 #include "dlss_actor.h"
 #include "hidden_mesh.h"      // (longshot, #1370: a hidden mesh's depth draws left out, hidden_depth_draw)
@@ -6268,6 +6270,7 @@ void end_pass(VkCommandBuffer cmd) {
     vkCmdEndRendering(cmd);
     ps.open = false;
     note_pass_end(cmd);   // (before the dumps and probes below: they record work, and the next pass's barrier is then a full one)
+    if (editor_depth::wants() && ps.depth_tex) editor_depth::note_pass_end(cmd, ps.depth_tex, ps.depth_level, ps.depth_layer, ps.width, ps.height);   // (map editor: its depth pick's texel, while one waits)
     if (ps.has_block_images) {
         full_barrier(cmd, "barrier (before BC slice stores)");
         for (int i = 0; i < ps.n; i++)
@@ -8094,6 +8097,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (at.n && at.color[0] && at.depth) {
         temporal_note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
         fsr3_inputs::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
+        editor::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);   // (map editor: its markers' matrix, whatever the Upscaler)
     }
     uint8_t types[8];
     color_types_of(at, types);

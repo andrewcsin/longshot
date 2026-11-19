@@ -53,16 +53,22 @@ bool prebake_needed(uint32_t, uint32_t) { return resized; }
 void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
 void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
+namespace editor {   // (the map editor, vk_editor.h: its panel draws in the same frame, after the counter)
+bool on = false;
+bool wants_frame() { return on; }
+void draw(uint32_t w, uint32_t h) { CHECK(w == 640 && h == 360); calls += "E"; }
+}
 ''' + fn + r'''
 int main() {
-    for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false}) {
+    for (bool ed : {false, true}) for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false}) {
+        editor::on = ed;
         opts.show_fps = fps;
         open_now = menu;
         startup_on = startup;
         can_draw = can;
         calls.clear();
         menu_record(1, 2, 640, 360);
-        if (!startup && !fps && !menu) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
+        if (!startup && !fps && !menu && !ed) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
             CHECK(calls == "i");
             calls.clear(), resized = true;
             menu_record(1, 2, 640, 360);
@@ -75,10 +81,11 @@ int main() {
         if (startup) want += "s";
         if (menu) want += "m";
         if (fps && !startup) want += menu ? "F" : "f";
+        if (ed) want += "E";
         want += "dr";   // (the recorder boundary right before the recording)
         CHECK(calls == want);
     }
-    std::printf("PASS: one ImGui frame and recording for whatever shows, in order, nothing while nothing shows\n");
+    std::printf("PASS: one ImGui frame and recording for whatever shows (the map editor's panel last), in order, nothing while nothing shows\n");
 }
 '''
     with tempfile.TemporaryDirectory(prefix="fps-overlay-") as tmp:

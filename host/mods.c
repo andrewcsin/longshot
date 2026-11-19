@@ -31,6 +31,7 @@
 #include "mods_list.h"
 #include "options_path.h"
 #include "restbl.h"
+#include "map_lights.h"   /* map lights */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -897,6 +898,7 @@ void hos_mods_init(const char *image_path) {
 
 /* nn_fs.c: the mod file for a RomFS path ("UI/x.zs", no mount, no leading slash), or 0 */
 int hos_mods_romfs(const char *rel, char *out, size_t cap) {
+    if (hos_map_lights_on && hos_map_lights_romfs(rel, out, cap)) return 1;   /* map lights */
     char key[MAX_PATH];
     snprintf(key, sizeof key, "%s", rel);
     lower_slash(key);

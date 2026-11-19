@@ -60,8 +60,11 @@ NX2_RT = os.path.join(kit.HERE, "rt")
 HOST = os.path.join(kit.HERE, "..", "host")
 OPUS = os.path.join(kit.HERE, "..", "third_party", "opus")
 ZSTD = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "zstd", "lib"))
-ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "oot_heart_containers.c")   # (the host files that use it: a mod's size table; the game's
-# stream decode; the mods' packs; the boss heart containers' ids, read from the map files for the Discord status)
+ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "oot_romfs.c", "oot_banc.c", "map_lights.c", "oot_heart_containers.c")   # (the host files that use it: a mod's size
+# table; the game's stream decode; the mods' packs; the game's files and frames, and the map's placements (HOS_MAP_EDITOR); the boss heart
+# containers' ids, read from the map files for the Discord status; the map-lights feed's reads of the game's files)
+HOST_CXX = ("map_lights_json.cpp",)   # (host/*.cpp: the executable's only C++, the map editor's own file reader (gpu/vk/map_editor_file.h, HOS_MAP_LIGHTS), compiled
+# as the Vulkan back end's files are and linked as C++ (the runtime of C++ in: -lc++ on Windows, -static-libstdc++ on Linux))
 OBJ_CACHE = os.path.join(kit.WORK, "objcache")
 # (LONGSHOT_OBJ_STORE: one store of objects for every work folder, nx2/object_store.py. Its folder for this work folder's compiler
 # and headers, or None)
@@ -1896,6 +1899,13 @@ def main():
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))
+    for s in HOST_CXX if host_srcs else ():   # (map lights: the host's C++ files, as the Vulkan back end's are compiled)
+        obj = os.path.join(obj_dir, "host_" + s[:-4] + ".o")
+        DEPFILE_JOBS[obj] = (host_blob, host_roots, host_extras)
+        jobs.append((toolchain.need(toolchain.find("clang++")), os.path.join(HOST, s), obj,
+                     target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) +
+                     ["-I" + HOST, "-std=c++20", "-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-MD"],
+                     renderer_deps(host_blob, host_roots, obj) + host_extras))
     # (LONGSHOT_TRACY) the lifted game code's own zones: nx2/tracy_funcs.py. The listed functions' wrappers are a file of
     # the build's own; a chunk whose listed function's indirect calls are zones too (`calls`) is compiled again with a
     # header that says where; the chunks' objects are given their wrappers' names after the compile (tracy_patch, below).
@@ -2043,7 +2053,7 @@ def main():
                        "-DIMGUI_DISABLE_WIN32_FUNCTIONS", "-DIMGUI_DISABLE_DEMO_WINDOWS", "-DIMGUI_DISABLE_DEBUG_TOOLS"]
         imgui_deps = b"".join(open(os.path.join(d, f), "rb").read() for d in (imgui, os.path.join(imgui, "backends"), zbic)
                               for f in sorted(os.listdir(d)) if f.endswith(".h"))
-        imgui_users = ("vk_imgui.cpp", "vk_menu.cpp", "vk_crash_window.cpp")
+        imgui_users = ("vk_imgui.cpp", "vk_menu.cpp", "vk_crash_window.cpp", "vk_editor.cpp", "vk_editor_lights.cpp")
         for f in ("imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp", "backends/imgui_impl_vulkan.cpp"):
             vk_jobs.append((cxx, os.path.join(imgui, *f.split("/")),
                             os.path.join(obj_dir, "vk_imgui_" + os.path.basename(f)[:-4] + ".o"), tp_vflags + imgui_flags,
@@ -2256,10 +2266,11 @@ def main():
         # (--export-dynamic-symbol: the window's state, which the Vulkan back end's own Win32 calls read by name)
         # (LONGSHOT_TRACY: Tracy's client is C++, so the C++ driver links, its runtime inside as the back end's is, and the
         # client's C API is exported for the back end's module)
-        r = run_link([toolchain.need(toolchain.find("clang++")) if TRACY else cc] + target() + ["-fuse-ld=lld", "-o", exe] +
+        r = run_link([toolchain.need(toolchain.find("clang++")) if TRACY or HOST_CXX else cc] + target() + ["-fuse-ld=lld", "-o", exe] +
                      linker("-Map=" + exe + ".map") +
                      ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*", "@" + rsp] + HOT_ORDER() +
-                     (["-Wl,--export-dynamic-symbol=___tracy_*", "-static-libstdc++", "-static-libgcc"] if TRACY else []) +
+                     (["-Wl,--export-dynamic-symbol=___tracy_*"] if TRACY else []) +
+                     (["-static-libstdc++", "-static-libgcc"] if TRACY or HOST_CXX else []) +   # (map lights: host/map_lights_json.cpp)
                      (["-fprofile-instr-generate"] if PGO == "gen" else []) +
                      (FFMPEG_LX[1] if FFMPEG_LX else []) + HOST_LIBS, exe)
         undefined = sorted({l.strip() for l in (r.stdout + r.stderr).splitlines() if "undefined symbol" in l})

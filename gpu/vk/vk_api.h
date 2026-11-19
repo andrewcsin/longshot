@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 35
+#define MKWVK_API_VERSION 46
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -97,6 +97,10 @@ enum { HOS_OPT_VIBRATION_STATUS = 64 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
+/* (HOS_OPT_MAP_EDITOR, 100: the map editor's mode, gpu/vk/vk_editor.cpp: 1 while it is on, which only HOS_MAP_EDITOR=1 allows,
+   else 0. The host reads it (host/map_editor_mode.h): on, the free camera answers without the debug tools, the mouse is free and
+   its presses and wheel come to the renderer as they do in a menu, and no buttons reach the game. The existing option callback.) */
+enum { HOS_OPT_MAP_EDITOR = 100 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:
@@ -155,7 +159,246 @@ typedef struct MkwVkSetting {
 enum { HOS_TEXT_KEY = 0x40000000 };
 enum { HOS_TEXT_OFF, HOS_TEXT_ON, HOS_TEXT_PASTE };
 
+/* (longshot, version 36) the map editor's data (host/map_editor_data.c, HOS_MAP_EDITOR=1): one map's placed objects, as the host
+   read them from the game's files. A snapshot never changes once it is given out; its strings and objects live until the
+   renderer's map_release of it */
+enum { HOS_MAP_OFF, HOS_MAP_LOADING, HOS_MAP_LOADED, HOS_MAP_FAILED };
+enum { HOS_MAP_STATIC, HOS_MAP_DYNAMIC };   /* MkwVkMapObject.list: the map's static placement list, its dynamic one */
+typedef struct MkwVkMapObject {
+    uint64_t hash;                                /* unique within a list */
+    float position[3], rotation[3], scale[3];     /* the game's units, radians; (0, 0, 0) / (0, 0, 0) / (1, 1, 1) where the entry has none */
+    const char *actor;                            /* never NULL */
+    const char *model_project, *model_name;       /* NULL both when the actor's files lead to no model */
+    uint8_t list;                                 /* HOS_MAP_STATIC or HOS_MAP_DYNAMIC */
+    uint8_t has_model;                            /* 1 when the model's file is there */
+    uint8_t object_class;                         /* (version 43) MODEL_OBJ_* (host/oot_model_class.h): what the actor's name and model say it is */
+} MkwVkMapObject;
+/* (version 38) a pair of texts: an emission option "ns_emission_select" = "1", a parameter of a fog volume ... */
+typedef struct MkwVkMapKV {
+    const char *key, *value;
+} MkwVkMapKV;
+
+/* A light's setting as its file gives it (host/oot_scene_light.h SlLight). `has` says which values the file gave: the others are 0. */
+enum {
+    HOS_LP_COLOR = 1, HOS_LP_TEMPERATURE = 2, HOS_LP_INTENSITY = 4, HOS_LP_RADIUS = 8, HOS_LP_INNER = 0x10, HOS_LP_OUTER = 0x20,
+    HOS_LP_ENABLE = 0x40, HOS_LP_ATTENUATION = 0x80, HOS_LP_OFFSET = 0x100, HOS_LP_LATLON = 0x200, HOS_LP_FLICKER = 0x400
+};
+enum { HOS_LIGHT_POINT = 1, HOS_LIGHT_SPOT = 2, HOS_LIGHT_AMPLIFIER = 3 };   /* a placed or rig light's kind (0: it names no setting) */
+typedef struct MkwVkMapLightParams {
+    uint32_t has;                                 /* HOS_LP_* */
+    uint8_t use_temperature, enable, flicker, found;   /* found: the setting file was read */
+    float color[4];                               /* linear RGBA */
+    float color_temperature;                      /* Kelvin */
+    float intensity, inner_angle, outer_angle;    /* angles in degrees */
+    float source_radius, attenuation_distance;
+    float offset[3];                              /* a rig light: on its bone, in the bone's space */
+    float latitude, longitude;                    /* degrees */
+    float flicker_speed, flicker_rate;
+    const char *file, *name;                      /* the setting file as named, its Name: "" when none */
+} MkwVkMapLightParams;
+
+/* a light placed in the scene (LocationalLightScenePlacement). Its identity is group + key */
+typedef struct MkwVkMapPlacedLight {
+    const char *group, *key;
+    uint8_t kind;                                 /* HOS_LIGHT_* */
+    uint8_t has_direction;                        /* the file gave Latitude and Longitude */
+    float position[3];                            /* world */
+    float direction[3];                           /* world, from latitude and longitude (sl_direction); 0 when there is none */
+    MkwVkMapLightParams p;
+} MkwVkMapPlacedLight;
+
+/* a light rigged to an object, for one placed object and one setting slot of one rig entry. Its identity is key + bone + slot */
+typedef struct MkwVkMapRigLight {
+    uint32_t object;                              /* index into the snapshot's objects */
+    const char *key;                              /* "actor:<name>", "instance:<hash>", or "bone:<prefix>" for an entry with no key */
+    const char *bone;                             /* the entry's bone name or prefix ("" none) */
+    const char *bone_found;                       /* the model's bone it names ("" none or not found) */
+    uint8_t slot;                                 /* 0 point, 1 spot, 2 amplifier */
+    uint8_t exact;                                /* the entry's bone name is exact (else a prefix) */
+    uint8_t has_bone_pose;                        /* bone_world is the bone's rest pose in the model's space (else the object's origin) */
+    uint8_t has_direction;
+    float bone_world[12];                         /* 3x4 row by row */
+    float direction[3];                           /* in the bone's (or the object's) space, from latitude and longitude */
+    MkwVkMapLightParams p;
+} MkwVkMapRigLight;
+
+/* a light of the baked list (Bake/Light): the reading of docs/map-data.md, and the record's floats as stored */
+enum { HOS_BAKED_POINT, HOS_BAKED_SPOT, HOS_BAKED_RECT };
+typedef struct MkwVkMapBakedLight {
+    uint8_t kind, n;                              /* HOS_BAKED_*; floats used in raw (7, 13, 15) */
+    float raw[15];
+    float position[3], direction[3], color[3];
+    float inner_angle, outer_angle, radius;
+    float axis_u[3], axis_v[3], extent[2], weight;
+} MkwVkMapBakedLight;
+
+/* one palette's values that light a scene: `has` bit k is set when value k is given (host/oot_scene_light.h SL_PS_*) */
+typedef struct MkwVkMapPalette {
+    const char *name;
+    uint32_t has;
+    float ambient_intensity, hemi_top[4], hemi_bottom[4], hemi_intensity, sun_color[4], sun_intensity, fog_color[4], fog_start, fog_end, exposure;
+    float bloom_intensity;
+} MkwVkMapPalette;
+typedef struct MkwVkMapTimeEntry {
+    const char *name;
+    int32_t hour, minute;
+    float blend_time;
+    uint8_t has_palette;
+    MkwVkMapPalette palette;
+} MkwVkMapTimeEntry;
+enum { HOS_SLOT_DEFAULT = 1, HOS_SLOT_INDOOR, HOS_SLOT_AREA, HOS_SLOT_BLUESKY, HOS_SLOT_CLOUDY };
+typedef struct MkwVkMapEnvSlot {
+    uint8_t slot;                                 /* HOS_SLOT_* */
+    uint8_t is_table, has_palette;
+    const char *condition;                        /* "" for the base */
+    const char *file;
+    MkwVkMapPalette palette;                      /* a palette slot's (has_palette) */
+    uint32_t entry_count;
+    const MkwVkMapTimeEntry *entries;             /* a table slot's, the hours rising */
+} MkwVkMapEnvSlot;
+typedef struct MkwVkMapEnvLight {
+    uint8_t kind;                                 /* 1 directional, 2 hemisphere */
+    uint8_t enable, has_direction;
+    float direction[3], intensity, color_a[4], color_b[4];   /* directional: diffuse, backside. hemisphere: sky, ground */
+} MkwVkMapEnvLight;
+typedef struct MkwVkMapFog {
+    uint64_t hash;
+    uint8_t list, has;                            /* the placement's list, and its has bits (1 translate, 2 rotate, 4 scale) */
+    float translate[3], rotate[3], scale[3];
+    const char *fog_params;
+    uint32_t value_count;
+    const MkwVkMapKV *values;                     /* the volume's parameter file's scalars */
+} MkwVkMapFog;
+typedef struct MkwVkMapLightTime {
+    const char *table, *entry;
+    int32_t hour;
+    float color[4], intensity;
+} MkwVkMapLightTime;
+
+typedef struct MkwVkMapLighting {
+    const char *reason;                           /* "" when the lighting was read; else why none of it was */
+    uint32_t failures;                            /* parts that could not be read (the others are there) */
+    uint32_t placed_count;
+    const MkwVkMapPlacedLight *placed;
+    uint32_t rig_count;
+    const MkwVkMapRigLight *rig;
+    uint32_t baked_count[3];
+    const MkwVkMapBakedLight *baked[3];           /* by HOS_BAKED_* */
+    const char *env_set, *world;
+    uint8_t has_main_light;                       /* the world's MainLightAzimuth and MainLightElevation */
+    float main_light_azimuth, main_light_elevation;
+    uint32_t env_light_count;
+    const MkwVkMapEnvLight *env_lights;
+    uint32_t slot_count;
+    const MkwVkMapEnvSlot *slots;
+    uint32_t fog_count;
+    const MkwVkMapFog *fog;
+    uint32_t light_time_count;
+    const MkwVkMapLightTime *light_times;         /* the light time tables the scene's objects name */
+    uint32_t object_time_keys;                    /* placed objects that name one */
+} MkwVkMapLighting;
+
+/* a model's facts (host/oot_model.h): no vertex data */
+enum { HOS_BLEND_OPAQUE, HOS_BLEND_CUTOUT, HOS_BLEND_BLENDED };
+typedef struct MkwVkMapParam {
+    const char *name;
+    uint8_t kind, count, nondefault;              /* kind: 1 bool, 2 int, 3 uint, 4 float, 5 other; nondefault: differs from the shader's default */
+    float f[4];
+    int32_t i[4];
+} MkwVkMapParam;
+typedef struct MkwVkMapSampler {
+    const char *name, *texture;
+} MkwVkMapSampler;
+typedef struct MkwVkMapMaterial {
+    const char *name;
+    uint8_t blend;                                /* HOS_BLEND_* */
+    int8_t emission_option;                       /* ns_enable_emission: -1 not listed, else its value */
+    uint8_t by_option, by_map, by_values;         /* the three facts, kept apart: the option is listed, an emission map is bound, a value is not its default */
+    uint32_t emission_map_count;
+    const MkwVkMapSampler *emission_maps;
+    uint32_t value_count;
+    const MkwVkMapParam *values;                  /* the emission or glow named parameters */
+    uint32_t option_count;
+    const MkwVkMapKV *options;                    /* the emission or glow named options */
+    uint8_t material_class, emissive;             /* (version 43) MODEL_MAT_* (host/oot_model_class.h); 1 when the model's own emission facts are on the material */
+} MkwVkMapMaterial;
+typedef struct MkwVkMapShape {
+    const char *name;
+    int32_t material, bone;
+    uint8_t has_box, skinned;
+    float box_center[3], box_extent[3];           /* the file's box: centre and half size, in the space of `bone` (an unskinned shape) or the model's */
+    const char *node;                             /* (version 43) the sub-object the name says (host/oot_model_mesh.h model_shape_node): "" for none */
+    uint8_t node_generic;                         /* the node's name is the modelling tool's own default */
+} MkwVkMapShape;
+typedef struct MkwVkMapBone {
+    const char *name;
+    int32_t parent;
+    float world[12];                              /* the rest pose in the model's space, 3x4 row by row */
+} MkwVkMapBone;
+typedef struct MkwVkMapModel {
+    const char *project, *name, *actor;           /* the model; the first actor of the scene that uses it */
+    const char *reason;                           /* "" when read; else why not (the arrays are empty) */
+    uint8_t has_bound;
+    float bound_min[3], bound_max[3];             /* the whole model's, rest pose */
+    uint32_t shape_count, material_count, bone_count;
+    const MkwVkMapShape *shapes;
+    const MkwVkMapMaterial *materials;
+    const MkwVkMapBone *bones;
+} MkwVkMapModel;
+typedef struct MkwVkMapModels {
+    uint32_t count;
+    const MkwVkMapModel *models;
+    const int32_t *object_model;                  /* one per object of the snapshot: index into models, -1 for none */
+    uint32_t failed;                              /* models that could not be read */
+} MkwVkMapModels;
+
+typedef struct MkwVkMapSnapshot {
+    const char *scene;                            /* the map's name (Sequence_CurrentBanc) */
+    uint32_t generation;                          /* from 1, new with every snapshot made */
+    uint32_t count;
+    const MkwVkMapObject *objects;
+    /* ---- version 38: the lighting the game ships for the map and the facts of its models (host/map_editor_light_snap.h). Parts
+       that could not be read are empty and carry their reason; the rest is usable. Every pointer lives as long as the snapshot */
+    const MkwVkMapLighting *lighting;             /* NULL for a host older than 37 (the renderer checks host->version) */
+    const MkwVkMapModels *models;                 /* NULL likewise */
+} MkwVkMapSnapshot;
+
 /* what the executable gives the back end */
+/* (version 39, longshot) the map editor's lights live in the game (host/map_lights_live.h, which these mirror field for field: tests assert the sizes).
+   kind: 0 a point, 1 a spot. set: the bits of MlLiveValues (1 intensity, 2 colour, 4 position, 8 direction, 16 cone, 32 attenuation distance, 64 radius) */
+typedef struct MkwVkLiveValues {
+    uint32_t set;
+    float intensity, color[3], position[3], direction[3], inner, outer, attenuation, radius;
+} MkwVkLiveValues;
+typedef struct MkwVkLiveLight {
+    int32_t found, kind;
+    uint64_t object;
+    float intensity, color[3], position[3], direction[3], inner_rad, outer_rad, attenuation, radius, range, exposure;
+} MkwVkLiveLight;
+typedef struct MkwVkLiveInfo {
+    int32_t available, off;
+    char reason[160];
+    uint32_t generation;
+    int32_t spares_free[2];
+    int32_t loading;
+} MkwVkLiveInfo;
+
+/* (version 42, longshot) a surface of the map editor: the triangles of one shape or of one connected piece of it, in the world (host/map_editor_surface.c). Owned by the caller until given back
+   with MkwVkHost.editor_surface_release. found 0 with outline_only 1: the mesh reader cannot give the shape (smooth-skinned, meshlet): the editor keeps the shape's box */
+typedef struct MkwVkSurface {
+    int32_t found, outline_only;
+    int32_t piece, piece_count;      /* the piece (-1 the whole shape) and how many the shape has */
+    char name[48];                   /* the piece's stable name "x,y,z:n" (the centre in millimetres in the model's space, the triangle count) */
+    float centre[3], normal[3];      /* the piece's area-weighted centre and unit normal, in the world */
+    float area;
+    int32_t flat;                    /* nearly flat: the area-weighted normal is at least 90 % of the area */
+    uint32_t tri_count;
+    float *tris;                     /* tri_count x 9: three world points each (thinned above 6000) */
+    uint32_t seg_count;
+    float *segs;                     /* seg_count x 6: the piece's boundary edges (used by one triangle only), world */
+    char reason[96];
+} MkwVkSurface;
+
 typedef struct MkwVkHost {
     uint32_t version;   /* MKWVK_API_VERSION */
     void (*log)(const char *line);
@@ -331,6 +574,47 @@ typedef struct MkwVkHost {
     uint64_t (*mods_changed)(void);
     int (*cheat_info)(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
     void (*cheat_set)(int i, int on);
+    /* (version 36, longshot) the map editor's data. map_acquire returns the state, HOS_MAP_*: OFF (HOS_MAP_EDITOR is not set),
+       LOADING (a map's table is being read, or none was asked for yet), LOADED, or FAILED (reason: why, UTF-8, at most cap bytes
+       with the end). *snapshot is the table only while LOADED, else NULL; every non-NULL one is given back with map_release,
+       and is not freed before. The snapshot is the same pointer until a new map's table comes. Any thread */
+    int (*map_acquire)(const MkwVkMapSnapshot **snapshot, char *reason, int cap);
+    void (*map_release)(const MkwVkMapSnapshot *snapshot);
+    /* (version 37, longshot) the folder of the map editor's per-scene tag files (<scene>.json): LONGSHOT_MAPS_DIR, else `maps` beside
+       the NFC tags' folder (%LOCALAPPDATA%\Longshot\maps, $XDG_DATA_HOME/longshot/maps). UTF-8; the folder may not exist yet (the
+       renderer makes it when it first writes). The renderer reads and writes the files itself (hos_atomic_write) */
+    const char *(*maps_dir)(void);
+    /* (version 39, longshot) the map editor's lights live in the game, with the game's own thread writing (host/map_lights_live.h): live_info of a scene (its
+       spares are watched from the first ask), live_queue the values of the light with that SearchHash name (0: off, or the scene is not the map the game is in),
+       a free spare of a kind and its release, the last look at a light's object (0 before the first), and "reload this map" (0: this map is not a destination
+       the host can send Link to; else a ticket) */
+    void (*live_info)(const char *scene, MkwVkLiveInfo *out);
+    int (*live_queue)(const char *scene, const char *name, int kind, const MkwVkLiveValues *v);
+    int (*live_spare_take)(const char *scene, int kind, char *name, size_t cap);
+    void (*live_spare_release)(const char *scene, const char *name);
+    int (*live_read)(const char *scene, const char *name, MkwVkLiveLight *out);
+    int (*live_reload_map)(void);
+    /* (version 40, longshot) the map editor's look: the right mouse button held over the picture turns the free camera (host/display.c). editor_look(1) asks for
+       it (the host takes it on the window's thread, only while the button is still held, captures the mouse, and ends it at the button's release, putting the cursor
+       back); editor_look(0) is 1 while one is under way (the pointer then reads as gone). Without a host that has it (a null member) the editor's mouse does not look */
+    int (*editor_look)(int begin);
+    /* (version 41, longshot) the map editor's camera flight: set the free camera's pose (the eye and the point it looks at, world coordinates). Taken at the free camera's next update
+       on the game's own thread. 0: refused, the user is driving the camera (a stick, a key, the look): the editor ends its flight then. Not called outside the editor */
+    int (*editor_camera)(const float eye[3], const float target[3]);
+    /* (version 41) Link's last known position (world), 0 when none yet: for the editor's line about a target the game may not draw from here */
+    int (*editor_link)(float pos[3]);
+    /* (version 42) the surface of a shape of a model (project, model name, shape index): xf the model's space to the world (3x4, row by row), piece_request -2 the piece nearest to `point`
+       within tol metres, -1 the whole shape, 0 and more that piece. 1 with *out filled; 0 with out->reason. Give *out back with editor_surface_release */
+    int (*editor_surface)(const char *project, const char *model, int shape, const float xf[12], const float point[3], float tol, int piece_request, MkwVkSurface *out);
+    void (*editor_surface_release)(MkwVkSurface *s);
+    /* (version 44) the map editor's time of day: freeze 1 holds the day's clock at `seconds` (0 to 86399: the host sets it through the game's own setter on the game's thread, once a second, while the
+       editor is on), freeze 0 lets it run from the last one set; apply_now 1 sets `seconds` at once (a slider moved), also with freeze 0. Returns 1 when the call was taken. Not called outside the editor */
+    int (*editor_time)(int freeze, int seconds, int apply_now);
+    /* (version 45) the cursor's ray against the triangles of one shape (the arguments of editor_surface; origin and a UNIT dir in the world): 1 on a hit with *t the distance along dir, *piece the
+       piece it is in (-1 none) and point the hit; 0 on none; -1 when the shape has no mesh to test (the reason in why) */
+    int (*editor_ray)(const char *project, const char *model, int shape, const float xf[12], const float origin[3], const float dir[3], float *t, int *piece, float point[3], char why[96]);
+    /* (version 46) Link put at a world point (the "Return to mark" path of the Debug tab, on the game's thread): the editor's way to stand in a place the game draws only around him. 1 when taken */
+    int (*editor_teleport)(const float pos[3]);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

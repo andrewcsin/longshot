@@ -1874,6 +1874,12 @@ int start(void* hwnd) {
     if (!hwnd) {   // (HOS_HEADLESS: no window; the frames are rendered all the same, RX_VK_SHOTS writes them out)
         dev.offscreen = true;
         dev.swap_extent = {1920, 1080};
+        {   // (a run with RX_VK_SHOT_W / RX_VK_SHOT_H presents at that size too: the picture, the editor's rectangle and its pictures then agree, as a window's do)
+            const char* sw = std::getenv("RX_VK_SHOT_W");
+            const char* sh = std::getenv("RX_VK_SHOT_H");
+            const long w = sw ? std::strtol(sw, nullptr, 10) : 0, h = sh ? std::strtol(sh, nullptr, 10) : 0;
+            if (w >= 320 && w <= 7680 && h >= 180 && h <= 4320) dev.swap_extent = {(uint32_t)w, (uint32_t)h};
+        }
         dev.swap_format = VK_FORMAT_R8G8B8A8_UNORM;
         logf("vk: no window: presents render offscreen (%ux%u)", dev.swap_extent.width, dev.swap_extent.height);
         if (!started_up()) return 0;

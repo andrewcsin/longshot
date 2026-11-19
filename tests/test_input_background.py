@@ -9,6 +9,10 @@ Controllers counted only while the game's window was in front, so a game streame
 and Moonlight), or left running behind another window, ignored the pad. The Insert menu's "Controller in background"
 row, or HOS_INPUT_BACKGROUND=1, lets the pads through; the keyboard and mouse stay with the window in front.
 
+map-editor, map-editor-off: the map editor's mode (HOS_MAP_EDITOR=1, host/map_editor_mode.h): while the renderer says it is on, no
+button reaches the game and the sticks and the height go to the free camera; off, or with the switch unset (the renderer is never
+asked), the game has its buttons as before.
+
 menu-side-buttons: while one of the game's menus has the mouse, its side buttons stay their controls' (Mouse 4 on A
 confirms a choice, Longshot #1306); the left button stays that menu's click.
 
@@ -36,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = ("foreground", "script-background", "script-background-switch", "headless", "noactivate", "live-background",
          "no-script-background", "exclusive-foreground", "exclusive-background", "pads-env", "pads-menu", "pads-off",
          "frame-hold", "live-frame", "reuse-frame", "wall", "zero", "empty", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle",
-         "hold-taps", "menu-side-buttons")
+         "hold-taps", "menu-side-buttons", "map-editor", "map-editor-off")
 
 
 def main():
@@ -67,6 +71,8 @@ def main():
     constants += block(api, "enum { HOS_KEY_MOVE_UP") + ";\n"   # (the keys-only controls)
     constants += block(api, "enum { HOS_OPT_CHEAT_HEARTS") + ";\n"
     constants += block(api, "enum { HOS_OPT_HOLD_TOGGLE") + ";\n"
+    constants += block(api, "enum { HOS_OPT_MAP_EDITOR") + ";\n"   # (the map editor's mode: read_input's gate)
+    mode = (ROOT / "host/map_editor_mode.h").read_text(encoding="utf-8")
     constants += block(api, "enum { HOS_BIND_PAD") + ";\n"   # (the live input's !bind)
     constants += block(api, "enum { HOS_OPT_WALK_MODE") + ";\n"   # (the Walk key's rows: read_input asks for them)
     for name in ("STATE_SIZE", "NPAD_NO1", "ATTR_CONNECTED"):
@@ -83,6 +89,8 @@ volatile int hos_oot_live_action;
 int hos_oot_flight_shortcut_ready(void) { CHECK(!"unexpected cheat readiness query"); return 0; }
 void rx_option_set(int id, int value) { (void)id; (void)value; CHECK(!"unexpected cheat option change"); }
 void hos_oot_autoload_input(void) {}
+int hos_editor_looking(void) { return 0; }   /* (the map editor's look and its text field: neither is on here) */
+int hos_text_focus(void) { return 0; }
 """
     # (the host's own stick, for the game's menus' mouse (host/oot_menu.c): none here; the player's input time it hides
     # the mouse by: not looked at. Its presses, hos_hid_tap and host_taps, are production's, below)
@@ -91,7 +99,8 @@ static void host_stick_read(int32_t stick[4]) { (void)stick; }
 static void host_drag_read(int32_t stick[4]) { (void)stick; }
 static void player_used(void) {}
 """
-    actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies, host_spies, block(hid, "static int key("), block(hid, "static int kmap_down("),
+    actual = "\n".join(("static HoldToggle toggles;", cheat_state, cheat_spies,
+        block(mode, "static inline int hos_map_editor_switch(void) {"), block(mode, "static inline int hos_map_editor_active(void) {"), host_spies, block(hid, "static int key("), block(hid, "static int kmap_down("),
         block(hid, "static int game_in_front("), hid[start:end],
         re.search(r"^static SRWLOCK tap_lock = SRWLOCK_INIT;\nstatic char tap_text\[256\];", hid, re.M).group(0),
         block(hid, "void hos_hid_tap("), block(hid, "static void host_taps(void) {"), block(hid, "static void stick_max("),
@@ -110,7 +119,7 @@ static void player_used(void) {}
                                   for name in ("hos_title_input", "hos_frame_step_buttons"))
     env = os.environ.copy()
     for name in list(env):
-        if name.startswith("HOS_INPUT_") or name in ("HOS_HEADLESS", "HOS_WINDOW_NOACTIVATE"):
+        if name.startswith("HOS_INPUT_") or name in ("HOS_HEADLESS", "HOS_WINDOW_NOACTIVATE", "HOS_MAP_EDITOR"):
             del env[name]
     flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     def run(command, environment=None):
@@ -131,7 +140,7 @@ static void player_used(void) {}
              "-I" + str(folder), str(ROOT / "tests/input_background_test.c"), "-o", str(exe)])
         for case in ((a.case,) if a.case else CASES):
             case_env = dict(env)
-            if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons"):
+            if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons", "map-editor", "map-editor-off"):
                 case_env["HOS_INPUT_SCRIPT"] = "0:A+LUP/200"
             if case in ("frame-hold", "live-frame", "reuse-frame"):
                 case_env["HOS_INPUT_FRAME_CLOCK"] = "1"
@@ -143,6 +152,8 @@ static void player_used(void) {}
                 case_env["HOS_INPUT_BACKGROUND"] = "1" if case == "pads-env" else "0"
             if case == "script-background-switch":   # (the player typing in another window: still kept out)
                 case_env["HOS_INPUT_SCRIPT_BACKGROUND"] = "1"
+            if case == "map-editor":
+                case_env["HOS_MAP_EDITOR"] = "1"
             if case == "headless":
                 case_env["HOS_HEADLESS"] = "1"
             if case == "noactivate":

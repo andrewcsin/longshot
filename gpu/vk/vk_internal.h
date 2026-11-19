@@ -427,6 +427,8 @@ bool memory_gpu_writes_any();
 bool uniform_snapshot_on();
 /// (vk_replay.cpp) The GPU's progress on the recordings' timeline, and a wait for it to reach v
 uint64_t vk_timeline_completed();
+/// (vk_replay.cpp) The highest value a submission already in the queue signals: when vk_timeline_completed reaches it, all that has been submitted so far is done
+uint64_t vk_timeline_sent();
 /// A future submission completion covering images retired during replay; zero: no safe value.
 uint64_t vk_retirement_value();
 void vk_timeline_wait(uint64_t v);

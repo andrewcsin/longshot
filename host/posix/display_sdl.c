@@ -28,6 +28,7 @@ void hos_input_clear_toggles(void);
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../../gpu/vk/compat/longshot_env.h"
 #endif
+#include "../map_editor_mode.h"   /* (the map editor: the cursor free as in a menu) */
 
 int rx_start(void *hwnd);
 void rx_resize(int width, int height);
@@ -44,6 +45,14 @@ __attribute__((visibility("default"))) volatile uint8_t hos_posix_keys[256];
 __attribute__((visibility("default"))) volatile int hos_posix_window[4];   /* focused, screen width, screen height, fullscreen */
 
 static volatile LONG mouse_dx, mouse_dy, mouse_captured;
+/* (the map editor's look, host/display.c's: held right button turns the free camera. Not made here: a clean no-op, said once in the log; the Linux editor turns the camera
+   with a controller) */
+int hos_editor_looking(void) { return 0; }
+int hos_editor_look(int begin) {
+    static int said;
+    if (begin && !said) said = 1, hos_log("map editor: the right mouse button does not turn the camera on this platform (use a controller)");
+    return 0;
+}
 int hos_mouse_take(int32_t *dx, int32_t *dy) {
     *dx = InterlockedExchange(&mouse_dx, 0);
     *dy = InterlockedExchange(&mouse_dy, 0);
@@ -64,6 +73,9 @@ static HosPointer pointer = HOS_POINTER_INIT;
 static int ptr_in;
 static uint32_t ptr_held;
 static int menu_open;   /* window-thread only */
+/* (the map editor's mode, gpu/vk/vk_editor.cpp: the mouse is free as in a menu while it is on; insert_asked is what the menu itself
+   last said. host/display.c has the same) */
+static int editor_open, insert_asked;
 static void *window;
 int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
 
@@ -242,8 +254,7 @@ __attribute__((visibility("default"))) void hos_posix_post_message(uint32_t msg,
 }
 /* the menu opened: the mouse let go (its capture kept for later); closed: the capture back, if the window still has the focus */
 static int captured_before_menu;
-static void menu_mouse(int request) {
-    const int open = request != 0;
+static void menu_set(int request, int open) {
     if (open == menu_open) return;
     menu_open = open;
     if (open) {
@@ -257,6 +268,16 @@ static void menu_mouse(int request) {
         if (captured_before_menu && hos_posix_window[0]) mouse_capture(1);
         captured_before_menu = 0;
     }
+}
+static void menu_mouse(int request) {
+    insert_asked = request != 0;
+    menu_set(request, insert_asked || editor_open);
+}
+/* (the map editor's mode changed: looked at each pass of the loop; one cached read while HOS_MAP_EDITOR is off) */
+static void editor_sync(void) {
+    if (!hos_map_editor_switch() || hos_map_editor_active() == editor_open) return;
+    editor_open = !editor_open;
+    menu_set(0, insert_asked || editor_open);
 }
 static int sdl_ready;
 int hos_display_owns_sdl(void) { return sdl_ready; }   /* (controllers stay on this thread while it runs SDL) */
@@ -468,6 +489,7 @@ void hos_display_loop(void) {
         if (asked >= 0) set_fullscreen(asked);
         const int menu = __atomic_exchange_n(&menu_asked, -1, __ATOMIC_ACQ_REL);
         if (menu >= 0) menu_mouse(menu);
+        editor_sync();   /* (map editor) */
         if (__atomic_load_n(&restart_asked, __ATOMIC_ACQUIRE)) {
             hos_relaunch_ask();
             rx_close_asked();

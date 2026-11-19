@@ -17,6 +17,11 @@
 #endif
 #include "hos_paths.h"
 #include "oot_heart_containers.h"   /* (the Discord status's pieces of heart) */
+#include "map_lights.h"   /* map lights */
+#include "map_lights_live.h"   /* map lights: live writes while the map editor is on */
+#include "map_editor_mode.h"   /* (hos_map_editor_active: Link's position kept for the map editor) */
+#include "oot_banc.h"   /* (HOS_MAP_EDITOR: the map's placed objects) */
+#include "free_camera_gate.h"   /* (the free camera in a headless run) */
 #include "game_layout.h"
 #include "options_path.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
@@ -888,20 +893,25 @@ static void oot_inventory_edit(Ctx *c, int action) {
     hos_log("cheats: inventory %s %+d (had %d, now %d, event status %d)", name, delta, have, oot_item_count(c, name), result);
 }
 
-static void oot_set_time(Ctx *c, unsigned hour) {
-    // ExecuteWmSetTime passes seconds since midnight to the world manager.
+/* The day's clock set to a time of day in seconds (0 to 86399): the game's own setter, ExecuteWmSetTime, which takes seconds since midnight. 1 when it was called */
+static int oot_set_time_seconds(Ctx *c, unsigned seconds) {
     const uint64_t singleton = recomp_load64(c, 0x84c9e898ULL);
     const uint64_t world = singleton ? recomp_load64(c, singleton) : 0;
     A64Fn set_time = a64_lookup(0x834722d0ULL);
-    if (!set_time || !world || !recomp_load64(c, world + 0x510)) {
+    if (!set_time || !world || !recomp_load64(c, world + 0x510)) return 0;
+    const Ctx saved = *c;
+    c->x[0] = world;
+    c->x[1] = seconds;
+    set_time(c);
+    *c = saved;
+    return 1;
+}
+
+static void oot_set_time(Ctx *c, unsigned hour) {
+    if (!oot_set_time_seconds(c, hour * 3600)) {
         hos_log("cheats: world clock unavailable");
         return;
     }
-    const Ctx saved = *c;
-    c->x[0] = world;
-    c->x[1] = hour * 3600;
-    set_time(c);
-    *c = saved;
     hos_log("cheats: requested %02u:00", hour);
 }
 
@@ -1267,6 +1277,7 @@ static void oot_map_refresh(Ctx *c, int64_t now) {
     next = now + 250000000LL;
     char map[80];
     if (!oot_gamedata_string(c, 0x1d6189dau, map, sizeof map) || !map[0]) return;   /* Sequence_CurrentBanc */
+    if (env_on("HOS_MAP_EDITOR")) hos_oot_banc_refresh(map);   /* (host/oot_banc.c: the map's placements, when its name changes) */
     int loading = 0, child = 1;
     oot_gamedata_bool(c, 0xef2b60c2u, &loading);   /* Sequence_IsLoadingBanc */
     oot_gamedata_bool(c, 0xcea220d3u, &child);     /* Sequence_IsChildhood */
@@ -1338,6 +1349,7 @@ static struct {
 } oot_bridge_tp;
 int hos_oot_teleport_ask(int index) {
     if (index < 0 || index >= (int)(sizeof oot_destinations / sizeof oot_destinations[0])) return 0;
+    ml_live_quiet("a teleport was asked for");   /* (map lights live: quiet first, then ask the game: no write of a light reaches a map that is going away) */
     AcquireSRWLockExclusive(&oot_map_lock);
     const int ticket = ++oot_bridge_tp.ticket;
     __atomic_store_n(&oot_bridge_tp.asked, index + 1, __ATOMIC_RELAXED);   /* (read without the lock first: take) */
@@ -1348,6 +1360,7 @@ int hos_oot_teleport_ask(int index) {
    a teleport is, with the same tickets, result and cancel. The age wanted goes with it and is checked when it is taken (the
    bridge's sample of Link's age can be old): already that age, nothing is done (result 2) */
 int hos_oot_age_ask(int adult) {
+    ml_live_quiet("an age switch was asked for");
     AcquireSRWLockExclusive(&oot_map_lock);
     const int ticket = ++oot_bridge_tp.ticket;
     __atomic_store_n(&oot_bridge_tp.asked, OOT_BRIDGE_AGE | (adult ? 1 : 0), __ATOMIC_RELAXED);
@@ -1518,6 +1531,21 @@ static int oot_flight_moved_away(Ctx *c, uint64_t actor, const float held[3]) {
     return apart > 2.0f * 2.0f;
 }
 
+/* The map editor puts Link at a point (the check's way into the Temple of Time's hall, which the game draws only around Link): the position is taken as the mark and "Return to mark" is
+   run on the game's thread, the same path as the Debug tab's */
+static struct {
+    float pos[3];
+    int pending;
+} editor_teleport;
+
+int hos_editor_teleport(const float pos[3]) {
+    if (!hos_map_editor_active() || !pos || !isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(pos[2])) return 0;
+    ml_live_quiet("the editor put Link somewhere");
+    for (int i = 0; i < 3; i++) editor_teleport.pos[i] = pos[i];
+    __atomic_store_n(&editor_teleport.pending, 1, __ATOMIC_RELEASE);
+    return 1;
+}
+
 static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components) {
     int rx_option(int id, int otherwise);
     static uint64_t flying_actor, marked_actor, marked_controller;
@@ -1567,6 +1595,8 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     } else if (action >= 100 && action < 124) {
         oot_set_time(c, action - 100);
     }
+    const int editor_asked = __atomic_exchange_n(&editor_teleport.pending, 0, __ATOMIC_ACQUIRE);
+    if (editor_asked) action = 3;   // (the editor's teleport: the mark is set below, then it is returned to)
     if (!flying && action != 2 && action != 3) return;
 
     // Follow OneShotPhysicsCctChangePosition to Link's controller.
@@ -1583,6 +1613,11 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
         marked_actor = actor;
         marked_controller = controller;
         hos_log("cheats: marked position %.2f %.2f %.2f", mark[0], mark[1], mark[2]);
+    }
+    if (editor_asked) {
+        memcpy(mark, editor_teleport.pos, sizeof mark);
+        marked_actor = actor, marked_controller = controller;
+        hos_log("editor: Link put at %.2f %.2f %.2f", mark[0], mark[1], mark[2]);
     }
     const int returning = action == 3 && marked_controller == controller;
     if (action == 3 && !returning) hos_log("cheats: no mark for this player controller");
@@ -1796,6 +1831,149 @@ int hos_oot_opening(Ctx *c, int mode) {
     return 0;
 }
 
+/* Link's last position (the player's update, with the editor on), for the editor's "this is far from Link" line */
+static struct { volatile int have; float pos[3]; } editor_link;
+int hos_editor_link(float pos[3]) {
+    if (!__atomic_load_n(&editor_link.have, __ATOMIC_ACQUIRE)) return 0;
+    for (int i = 0; i < 3; i++) pos[i] = editor_link.pos[i];
+    return 1;
+}
+/* ---- map lights live (host/map_lights_live.c): the glue to the game's memory and the game's own thread ---- */
+static void *live_host(uint64_t addr, uint64_t size) { return hos_mem_region(addr, size) ? GP(addr) : NULL; }
+static void live_wrote(void *p, size_t n) { HOS_WRITTEN(p, n); }
+static void live_log(const char *line) { hos_log("%s", line); }
+static int live_on;   /* (set once at the start: with the editor off the tick is one test) */
+static int live_trace;   /* (HOS_MAP_LIVE_LOG: a line for every write and probe of the module, and for the reserved map's changes) */
+void hos_live_lights_init(void) {
+    static const MlLiveMem mem = {live_host, live_wrote};
+    /* (the addresses are build e0f3ccfa's: the build id's first eight digits, as nx2/make_game.py names it; anything else leaves the module off) */
+    ml_live_init(&mem, !strncmp(hos_main_build_id, "e0f3ccfa", 8), live_log);
+    live_on = 1;
+    live_trace = env_on("HOS_MAP_LIVE_LOG");
+    ml_live_trace(live_trace);
+}
+/* "Reload this map" for the editor. The game ignores a change to the map it is in (the event's check says reserved == current), so the reload goes away and back, as the feed's
+   check does: the bridge's teleport to another destination, and, once that map is loaded, the teleport to the map the game was in (its entrance). A small state machine ticked
+   on the game's thread; a start asked from the renderer's thread; it gives up after about a minute. 0 when this map is not a destination of the table */
+static struct {
+    int phase;                 /* 0 idle, 1 asked (to start), 2 away: waiting for its arrival, 3 back: waiting for the return */
+    int home, away;            /* destination indices */
+    char home_name[80], away_name[80];
+    unsigned ticks, settled, since_ask;
+} live_reload;
+static int live_destination_of(const char *map) {   /* the index of the destination that is this map, or -1 */
+    for (int i = 0;; i++) {
+        const char *child, *adult;
+        if (!hos_oot_destination(i, &child, &adult)) return -1;
+        if ((child && !strcmp(child, map)) || (adult && !strcmp(adult, map))) return i;
+    }
+}
+static const char *live_destination_name(int index, const char *like) {   /* the destination's map of the age `like` is (a "_Adult" name: the adult's) */
+    const char *child, *adult;
+    if (!hos_oot_destination(index, &child, &adult)) return NULL;
+    const size_t n = strlen(like);
+    const int is_adult = n >= 6 && !strcmp(like + n - 6, "_Adult");
+    return is_adult ? adult : child;
+}
+int hos_live_reload_map(void) {
+    if (!live_on) return 0;
+    if (__atomic_load_n(&live_reload.phase, __ATOMIC_ACQUIRE)) return 1;   /* (one is under way) */
+    char map[80];
+    if (!hos_oot_current_map(map, sizeof map)) return 0;
+    const int home = live_destination_of(map);
+    if (home < 0) return 0;
+    int away = live_destination_of("HyruleField_Child");
+    if (away < 0 || away == home) away = live_destination_of("LostWood_Child");
+    const char *away_name = away >= 0 ? live_destination_name(away, map) : NULL;
+    if (away < 0 || away == home || !away_name) return 0;
+    ml_live_quiet("the editor asked for a map reload");   /* (quiet first: the queue dropped now, on this thread, before the game's thread can ask for anything) */
+    live_reload.home = home, live_reload.away = away, live_reload.ticks = live_reload.settled = live_reload.since_ask = 0;
+    snprintf(live_reload.home_name, sizeof live_reload.home_name, "%s", map);
+    snprintf(live_reload.away_name, sizeof live_reload.away_name, "%s", away_name);
+    __atomic_store_n(&live_reload.phase, 1, __ATOMIC_RELEASE);
+    return 1;
+}
+static void live_reload_tick(const char *map, int loading, int event) {
+    if (!live_reload.phase) return;
+    if (++live_reload.ticks > 9000) {   /* (given up) */
+        hos_log("map lights live: reload this map: given up (phase %d)", live_reload.phase);
+        live_reload.phase = 0;
+        return;
+    }
+    if (live_reload.phase == 1) {
+        hos_log("map lights live: reload this map: away to %s, then back to %s", live_reload.away_name, live_reload.home_name);
+        hos_oot_teleport_ask(live_reload.away);
+        live_reload.phase = 2;
+    } else if (live_reload.phase == 2 && !loading && !event && !strcmp(map, live_reload.away_name)) {   /* (arrived, and the arrival's event over: a teleport is refused while one plays) */
+        if (++live_reload.settled < 240) return;
+        hos_oot_teleport_ask(live_reload.home);
+        live_reload.phase = 3, live_reload.since_ask = live_reload.ticks;
+    } else if (live_reload.phase == 3 && !loading && !strcmp(map, live_reload.home_name)) {
+        hos_log("map lights live: reload this map: back in %s", map);
+        live_reload.phase = 0;
+    } else if (live_reload.phase == 3 && live_reload.ticks - live_reload.since_ask > 900) {   /* (not taken: asked again) */
+        hos_oot_teleport_ask(live_reload.home);
+        live_reload.since_ask = live_reload.ticks;
+    }
+}
+/* The game's own thread, once a frame with the player's update (under cheats_lock): the queued writes, at the safe point where the host calls the game already */
+static void live_lights_tick(Ctx *c) {
+    char map[80];
+    int event = 0, loading = 0, child = 0;
+    if (!live_on || !hos_oot_current_map(map, sizeof map)) return;
+    hos_oot_state(&event, &loading, &child);
+    live_reload_tick(map, loading, event);
+    /* The earliest signs that the scene is going away, read fresh at each update (the cached state above is up to 250 ms old): the game's map change is RESERVED
+       (Sequence_ReservedNextBanc names another map than Sequence_CurrentBanc) before it is loaded, a map loading, an event playing (a door, a cutscene). The module is
+       quiet while any is set. The window that remains: from the game's decision to change the map to its writing the reservation, and one update */
+    char next[80] = "", current[80] = "";
+    int loading_now = 0;
+    oot_gamedata_string(c, 0xee27bf71u, next, sizeof next);
+    oot_gamedata_string(c, 0x1d6189dau, current, sizeof current);
+    oot_gamedata_bool(c, 0xef2b60c2u, &loading_now);
+    static char last_next[80];
+    if (strcmp(last_next, next)) {
+        snprintf(last_next, sizeof last_next, "%s", next);
+        if (live_trace) hos_log("map lights live: the game's reserved next map is \"%s\" (current \"%s\")", next, current);
+    }
+    const int leaving = (next[0] && strcmp(next, current)) || oot_event_playing(c);
+    ml_live_tick(current[0] ? current : map, loading || loading_now, leaving);
+}
+
+/* The map editor's time of day (version 44). The editor says what to hold (hos_editor_time); the game's own thread applies it here, once a frame with the player's update: the time again
+   once a second while frozen (the day's clock runs faster than real time: a slower rate would let the sun creep and snap back), at once for a slider move. Nothing is applied outside the editor,
+   and on leaving it the clock simply runs on from where it was. */
+static struct {
+    int freeze, seconds, apply_now, have;
+    int64_t last_ns;
+    int unavailable_logged;
+} editor_time;
+
+int hos_editor_time(int freeze, int seconds, int apply_now) {
+    if (!hos_map_editor_active() || seconds < 0 || seconds > 86399) return 0;
+    __atomic_store_n(&editor_time.seconds, seconds, __ATOMIC_RELAXED);
+    __atomic_store_n(&editor_time.freeze, freeze != 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&editor_time.have, 1, __ATOMIC_RELAXED);
+    if (apply_now) __atomic_store_n(&editor_time.apply_now, 1, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static void editor_time_tick(Ctx *c) {
+    if (!hos_map_editor_active() || !__atomic_load_n(&editor_time.have, __ATOMIC_ACQUIRE)) return;
+    const int freeze = __atomic_load_n(&editor_time.freeze, __ATOMIC_RELAXED);
+    const int now_asked = __atomic_exchange_n(&editor_time.apply_now, 0, __ATOMIC_ACQUIRE);
+    const int64_t now = (int64_t)hos_now_ns();
+    if (!now_asked && !(freeze && now - editor_time.last_ns >= 1000000000LL)) return;
+    editor_time.last_ns = now;
+    const int seconds = __atomic_load_n(&editor_time.seconds, __ATOMIC_RELAXED);
+    if (oot_set_time_seconds(c, (unsigned)seconds)) {
+        if (now_asked) hos_log("editor: time of day set to %02d:%02d:%02d%s", seconds / 3600, seconds / 60 % 60, seconds % 60, freeze ? " (held)" : "");
+    } else if (!editor_time.unavailable_logged) {
+        editor_time.unavailable_logged = 1;
+        hos_log("editor: the world clock is not available yet (no map loaded); the time is set when it is");
+    }
+}
+
 void hos_oot_lift_player(Ctx *c, uint64_t actor) {
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
     flight_pose_actor = 0;
@@ -1813,6 +1991,16 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     static SRWLOCK cheats_lock = SRWLOCK_INIT;
     if (!TryAcquireSRWLockExclusive(&cheats_lock)) return;
     oot_update_player_cheats(c, actor, components);
+    live_lights_tick(c);   /* (map lights live: only with the map editor on) */
+    editor_time_tick(c);   /* (the editor's held time of day) */
+    if (hos_map_editor_active() && hos_mem_region(actor + 0x31c, 12)) {   /* (Link's position: the actor's float triple at +0x31c, as oot_state_tap.c reads it) */
+        float p[3];
+        memcpy(p, GP(actor + 0x31c), sizeof p);
+        if (isfinite(p[0]) && isfinite(p[1]) && isfinite(p[2])) {
+            for (int i = 0; i < 3; i++) editor_link.pos[i] = p[i];
+            __atomic_store_n(&editor_link.have, 1, __ATOMIC_RELEASE);
+        }
+    }
     void hos_oot_state_tap(uint64_t actor);   /* the control bridge's copied snapshot and per-connection samples */
     hos_oot_state_tap(actor);
     ReleaseSRWLockExclusive(&cheats_lock);
@@ -1823,6 +2011,23 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
 }
 
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
+/* The map editor's camera flight (MkwVkHost.editor_camera, gpu/vk/vk_editor.cpp): the renderer sets a pose each frame of a flight, the next free-camera update on the game's own thread
+   takes it (the eye, and the point it looks at: yaw and pitch as the update derives them from its own eye and target). The sticks, the keys and the editor's look take over at
+   once: a pose is refused (0) while the user drives the camera (an axis, a key of the free camera, or the mouse look), and the editor ends the flight */
+int hos_editor_looking(void);   /* (display.c) */
+static struct {
+    volatile int pending;
+    volatile int64_t driven_ns;   /* the last time the free camera had input */
+    double eye[3], target[3];
+} editor_cam;
+int hos_editor_camera(const float eye[3], const float target[3]) {
+    const int64_t now = hos_now_ns();
+    if (now - __atomic_load_n(&editor_cam.driven_ns, __ATOMIC_RELAXED) < 150000000LL) return 0;   /* (the user is driving) */
+    for (int i = 0; i < 3; i++) editor_cam.eye[i] = eye[i], editor_cam.target[i] = target[i];
+    __atomic_store_n(&editor_cam.pending, 1, __ATOMIC_RELEASE);
+    return 1;
+}
+
 static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
     int rx_option(int id, int otherwise);
     static uint64_t active_view;
@@ -1849,10 +2054,17 @@ static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
     DWORD foreground = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
     const double dt = elapsed > 0 && elapsed < 100000000 ? (double)elapsed * 1e-9 : 0;
-    const int control = foreground == GetCurrentProcessId() && !rx_option(1, 0);
+    const int control = hos_free_camera_has_front(foreground, GetCurrentProcessId()) && !rx_option(1, 0);   /* (a headless run has no window: in front) */
     int height = 0;
     uint64_t hos_free_camera_input(int *height);
     const uint64_t input = control ? hos_free_camera_input(&height) : 0;
+    if (control && (input || height || (GetAsyncKeyState(VK_PRIOR) | GetAsyncKeyState(VK_NEXT)) < 0 || hos_editor_looking())) __atomic_store_n(&editor_cam.driven_ns, now, __ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&editor_cam.pending, 0, __ATOMIC_ACQUIRE)) {   /* (the editor's flight: its pose) */
+        for (int i = 0; i < 3; i++) eye[i] = editor_cam.eye[i];
+        const double x = eye[0] - editor_cam.target[0], y = eye[1] - editor_cam.target[1], z = eye[2] - editor_cam.target[2];
+        yaw = atan2(x, z);
+        pitch = fmax(-1.55, fmin(1.55, atan2(y, hypot(x, z))));
+    }
     if (control) {
         yaw -= 1.6 * dt * (int16_t)(input >> 32) / 32767.0;
         pitch -= 1.2 * dt * (int16_t)(input >> 48) / 32767.0;
@@ -1861,7 +2073,7 @@ static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
     const double sy = sin(yaw), cy = cos(yaw), sp = sin(pitch), cp = cos(pitch);
     const double axes[3][3] = {{cy, 0, -sy}, {-sp * sy, cp, -sp * cy}, {cp * sy, sp, cp * cy}};
     if (control) {
-        const double step = dt * (GetAsyncKeyState(VK_CONTROL) < 0 ? 30.0 : 8.0);
+        const double step = dt * ((hos_map_editor_active() ? GetAsyncKeyState(VK_SHIFT) : GetAsyncKeyState(VK_CONTROL)) < 0 ? 30.0 : 8.0);   // (the editor's fast key is Shift; the Debug tab's camera keeps Ctrl)
         const double right = (int16_t)input / 32767.0;
         const double forward = (int16_t)(input >> 16) / 32767.0;
         const int key_height = (GetAsyncKeyState(VK_PRIOR) < 0) - (GetAsyncKeyState(VK_NEXT) < 0);
@@ -2290,6 +2502,8 @@ static int game_main(int argc, char **argv) {
     hos_mods_init(image);   /* mods.c: <exe folder>\mods (RomFS files) */
     void hos_cheats_init(void);
     hos_cheats_init();   /* (hookshot) cheats.c: the cheats of the mods that are on */
+    if (env_on("HOS_MAP_LIGHTS")) hos_map_lights_init();   /* map lights: the editor's lights as the game's own lighting files (host/map_lights.c) */
+    if (env_on("HOS_MAP_EDITOR")) hos_live_lights_init();   /* map lights live: the editor's changes written into the game's light objects (host/map_lights_live.c) */
 
     Ctx *c = hos_boot_main_thread(hos_main_stack_size);
     uint64_t sp = c->x[31];

@@ -12,6 +12,7 @@
 #include "vk_present_rect.h"
 #include "vk_present_trace.h"
 using namespace mkwvk;
+namespace editor { inline void note_picture(uint32_t, uint32_t, uint32_t, uint32_t) {} }   // (the map editor, vk_editor.h: told the picture's place)
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using VkImage = uint64_t;
 using VkImageView = uint64_t;

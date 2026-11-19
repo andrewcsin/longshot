@@ -8,6 +8,7 @@
 #include "input_constants.inc"
 #include "../host/hold_toggle.h"
 static int toggle_flags, toggle_reset;
+static int editor_on, editor_free, editor_asks;   /* (the map editor: the renderer's option answers, and how often it was asked) */
 static int controls_case, mouse_mode, native_free = 1, mouse_pointing;
 static int mouse_let_go, game_menu_mouse, side_binds;   /* (the game's menus and the mouse's side buttons: menu_side_case) */
 static int held_keys[256], walk_mode, walk_speed;
@@ -68,7 +69,8 @@ static void *hos_guest_range(uint64_t a, uint64_t n) { return a <= 512 && n <= 5
 #define RET(value) (c->x[0] = (uint64_t)(value))
 
 int rx_option(int id, int otherwise) {
-    return id == HOS_OPT_HOLD_TOGGLE ? toggle_flags : id == HOS_OPT_WALK_MODE ? walk_mode :
+    if (id == HOS_OPT_MAP_EDITOR) editor_asks++;
+    return id == HOS_OPT_MAP_EDITOR ? editor_on : id == HOS_OPT_CHEAT_CAMERA ? editor_free : id == HOS_OPT_HOLD_TOGGLE ? toggle_flags : id == HOS_OPT_WALK_MODE ? walk_mode :
            id == HOS_OPT_WALK_SPEED ? walk_speed : id == 6 ? mouse_mode : id == 4 ? menu_background : id == 1 ? menu_open : otherwise;
 }
 int64_t hos_now_ns(void) { return now_ns; }
@@ -244,6 +246,38 @@ static void hold_background_case(void) {
     physical_buttons = 0; packet(1ULL << B_ZL, 0, 0, 0);
     physical_buttons = 1ULL << B_ZL; packet(0, 0, 0, 0);
     physical_buttons = 0; packet(0, 0, 0, 0);
+}
+
+/* The map editor's mode (host/map_editor_mode.h), through the real read_input and Npad writer: while it is on no button reaches the
+   game (a key, a pad button, the shoulder buttons that move the camera up and down), the sticks and the height go to the free
+   camera; off, everything is as before; and with HOS_MAP_EDITOR unset the renderer is never asked, whatever it would say. */
+static void map_editor_case(int switch_on) {
+    const uint64_t x = 1ULL << B_X, r = 1ULL << B_R;
+    front = controls_case = 1;
+    mouse_mode = 2;   /* (the mouse plays no part) */
+    walk_speed = 35;
+    packet(0, 0, 0, 0);
+    held_keys['P'] = 1; packet(x, 0, 0, 0);   /* the editor off: the key is B_X */
+    held_keys['P'] = 0; physical_buttons = r; packet(r, 0, 0, 0);
+    physical_buttons = 0; packet(0, 0, 0, 0);
+    editor_on = 1, editor_free = switch_on;   /* (the renderer: the mode on, and with it the free camera, when the switch allows) */
+    held_keys['P'] = 1; physical_buttons = r;
+    if (!switch_on) {   /* (the switch unset: the renderer is not asked, the game has its buttons) */
+        editor_asks = 0;
+        packet(x | r, 0, 0, 0);
+        CHECK(editor_asks == 0);
+        return;
+    }
+    packet(0, 0, 0, 0);
+    CHECK(editor_asks > 0 && free_camera_height == 1);   /* (R is the camera up) */
+    held_keys['P'] = 0; physical_buttons = 0;
+    held_keys['W'] = 1; packet(0, 0, 0, 0);   /* the forward key: no stick for the game, the camera has it */
+    CHECK((int16_t)(free_camera_axes >> 16) != 0 && free_camera_height == 0);
+    held_keys['W'] = 0; packet(0, 0, 0, 0);
+    CHECK(free_camera_axes == 0);
+    editor_on = editor_free = 0;   /* the mode ends: the buttons are the game's again */
+    held_keys['P'] = 1; packet(x, 0, 0, 0);
+    held_keys['P'] = 0; packet(0, 0, 0, 0);
 }
 
 /* One of the game's menus takes the mouse: its capture ends, and the left, right and middle buttons are that menu's
@@ -427,6 +461,11 @@ int main(int argc, char **argv) {
         if (!strcmp(name, "hold-mouse")) hold_mouse_case();
         else hold_background_case();
         puts("PASS: latch mouse/background routing");
+        free(memory); return 0;
+    }
+    if (!strcmp(name, "map-editor") || !strcmp(name, "map-editor-off")) {
+        map_editor_case(!strcmp(name, "map-editor"));
+        puts("PASS: the map editor's mode takes every button from the game and gives the sticks to the camera; off, nothing changes");
         free(memory); return 0;
     }
     if (!strcmp(name, "menu-side-buttons")) {

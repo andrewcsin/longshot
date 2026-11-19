@@ -25,7 +25,7 @@ The wiring's safety under flips, with the existing check of that switch run whil
 tests/test_collect_wide.py's 400 rounds of random marks and ranges (every walk's pages, their order and the marks left those
 of a plain walk, the 256-mark step and the 32-mark one taking turns).
 The places of the calls (hos_ab_start before the game's threads, hos_ab_present in rx_nvn_present, hos_ab_end in
-hos_close_finish, hos_ab_frame last in vk_host) and the list of wired switches are read from the source.
+hos_close_finish, hos_ab_frame in vk_host, the map editor's two members after it) and the list of wired switches are read from the source.
 
 scripts/ab_summary.py on made-up traces: known means per side (16 and 18 ms), the warm-up's and the transitions' frames (50 and
 100 ms) left out, a last period cut short left out and one more for the same side at both ends, two files together, and a
@@ -364,7 +364,7 @@ def wiring_checks():
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
     # (the Mods tab's functions, version 35, come after it)
-    if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:] != [
+    if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:][:5] != [
             "hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set"]:
         fail("host/rx_backend.c: vk_host does not have hos_ab_frame (MkwVkHost.ab_frame, version 34) right before the "
              "Mods tab's functions")

@@ -209,6 +209,24 @@ static float host_wide_menus(uint32_t keep_mask) {   /* (MkwVkHost.wide_menus) *
     return hos_wide_margin;
 }
 int hos_mouse_pointer(MkwVkPointer *out);   /* display.c, posix/display_sdl.c */
+int hos_map_acquire(const MkwVkMapSnapshot **snapshot, char *reason, int cap);   /* host/map_editor_data.c */
+void hos_map_release(const MkwVkMapSnapshot *snapshot);
+const char *hos_maps_dir(void);
+#include "map_lights_live.h"
+int hos_live_reload_map(void);   /* (hos_main.c) */
+int hos_editor_look(int begin);   /* (display.c; host/posix/display_sdl.c: a no-op) */
+int hos_editor_camera(const float eye[3], const float target[3]);   /* (hos_main.c) */
+int hos_editor_link(float pos[3]);   /* (hos_main.c) */
+int hos_editor_surface(const char *project, const char *model, int shape, const float xf[12], const float point[3], float tol, int piece_request, MkwVkSurface *out);   /* (map_editor_surface.c) */
+void hos_editor_surface_release(MkwVkSurface *s);
+int hos_editor_time(int freeze, int seconds, int apply_now);   /* (hos_main.c) */
+int hos_editor_teleport(const float pos[3]);   /* (hos_main.c) */
+int hos_editor_ray(const char *project, const char *model, int shape, const float xf[12], const float origin[3], const float dir[3], float *t, int *piece, float point[3], char why[96]);   /* (map_editor_surface.c) */
+/* (version 38) the live lights' interface: the module's own types and the API's mirror each other */
+_Static_assert(sizeof(MkwVkLiveValues) == sizeof(MlLiveValues) && sizeof(MkwVkLiveLight) == sizeof(MlLiveLight) && sizeof(MkwVkLiveInfo) == sizeof(MlLiveInfo), "vk_api.h and map_lights_live.h differ");
+static void live_info(const char *scene, MkwVkLiveInfo *out) { ml_live_info(scene, (MlLiveInfo *)out); }
+static int live_queue(const char *scene, const char *name, int kind, const MkwVkLiveValues *v) { return ml_live_queue(scene, name, kind, (const MlLiveValues *)v); }
+static int live_read(const char *scene, const char *name, MkwVkLiveLight *out) { return ml_live_read(scene, name, (MlLiveLight *)out); }
 int hos_sdl_gyro_status(void);   /* pad_sdl.c */
 extern const char *hos_romfs_dir;   /* nn_fs.c, set by hos_main.c */
 static const char *host_romfs_dir(void) { return hos_romfs_dir; }
@@ -310,6 +328,15 @@ static const MkwVkHost vk_host = {
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
+    hos_map_acquire, hos_map_release,   /* (version 36, longshot: the map editor's placed objects, host/map_editor_data.c) */
+    hos_maps_dir,   /* (version 37, longshot: the folder of the map editor's tag files) */
+    live_info, live_queue, ml_live_spare_take, ml_live_spare_release, live_read, hos_live_reload_map,   /* (version 39, longshot: the editor's lights live in the game) */
+    hos_editor_look,   /* (version 40, longshot: the map editor's look with the right mouse button) */
+    hos_editor_camera, hos_editor_link,   /* (version 41, longshot: the map editor's camera flight, and where Link is) */
+    hos_editor_surface, hos_editor_surface_release,   /* (version 42, longshot: the triangles of a shape or a piece of it) */
+    hos_editor_time,   /* (version 44, longshot: the map editor's time of day: set, and held) */
+    hos_editor_ray,    /* (version 45, longshot: the cursor's ray against a shape's triangles, for the see-through surfaces) */
+    hos_editor_teleport,   /* (version 46, longshot: Link put at a point) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

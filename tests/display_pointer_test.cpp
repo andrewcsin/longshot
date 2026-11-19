@@ -35,6 +35,12 @@ namespace win {
 [[maybe_unused]] static int mouse_captured, pointer_tracking, cursor_hidden;
 static HosPointer game_pointer = HOS_POINTER_INIT;
 static int menu_open = 1, game_menu_open;
+// (the map editor's mode, host/map_editor_mode.h: off here, so the editor changes nothing of what is checked)
+[[maybe_unused]] static int editor_open, insert_asked;
+[[maybe_unused]] static int hos_map_editor_switch() { return 0; }
+[[maybe_unused]] static int hos_map_editor_active() { return 0; }
+static void editor_sync(HWND w);
+static void look_end(HWND) {}   // (the editor's look, host/display.c: not under test here)
 static LONG game_menu_mouse;   // (a game menu has the mouse, the Insert menu closed: the side buttons' rule, nn_hid.c)
 [[maybe_unused]] static LONG gm_mx, gm_my, gm_shown;
 static LONG play_wheel;
@@ -117,6 +123,9 @@ namespace sdl {
 [[maybe_unused]] static int mouse_captured, ptr_in = 1, hos_posix_window[4] = {1, 0, 0, 0};
 [[maybe_unused]] static uint32_t ptr_held;
 static int menu_open=1, renderer;
+[[maybe_unused]] static int editor_open, insert_asked;   // (the map editor's mode, host/map_editor_mode.h: off here)
+[[maybe_unused]] static int hos_map_editor_switch() { return 0; }
+[[maybe_unused]] static int hos_map_editor_active() { return 0; }
 static void mouse_capture(int on){mouse_captured=on;}
 [[maybe_unused]] static LONG ptr_x, ptr_y, ptr_pressed, ptr_wheel;
 [[maybe_unused]] static void* window = (void*)(uintptr_t)1;

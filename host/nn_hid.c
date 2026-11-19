@@ -44,6 +44,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include "map_editor_mode.h"   /* (the map editor: no button reaches the game while it is on) */
 
 enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN };
 #define STATE_SIZE 0x28
@@ -60,6 +61,8 @@ int rx_option(int id, int otherwise);
 static int key(int vk) { return !rx_option(1, 0) && (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 int hos_mouse_take(int32_t *dx, int32_t *dy);   /* display.c */
+int hos_editor_looking(void);                   /* (display.c: the map editor's hold of the right mouse button: the mouse turns the free camera) */
+int hos_text_focus(void);                       /* (host/rx_backend.c: a text field of the Insert menu or the map editor's panel has the keyboard) */
 
 /* The captured mouse's sensitivity (mouse_stick below): - and = change it, kept in <user>/mouse_sens.txt */
 double hos_mouse_sens = 0;   /* (display.c shows it in the title) */
@@ -1096,11 +1099,12 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     static int native_looked;
     if (!native_looked) native_looked = 1, native_env = getenv("HOS_MOUSE_NATIVE");
     const int mode = native_env ? !env_value_off(native_env) : rx_option(6, 0);   /* (2: Off, the mouse never captured) */
-    const int native = mode == 1;
+    const int looking = hos_editor_looking();   /* (the map editor, right button held: the mouse is the right stick, which the free camera takes, whatever the camera mode) */
+    const int native = mode == 1 && !looking;
     int hos_mouse_native(void);
     void hos_mouse_native_free(int free);
     const uint64_t game_stick = (1ULL << B_ZR) | (1ULL << B_L) | (1ULL << B_R);
-    int captured = 0, as_stick = mode == 0;
+    int captured = 0, as_stick = mode == 0 || looking;
     if (native) {
         mouse_setup();
         mouse_sens_keys();
@@ -1129,7 +1133,9 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
                     walk ? walk_percent(rx_option(HOS_OPT_WALK_SPEED, 0)) : 0, move);
     const int cx = bound_down(HOS_KEY_CAM_RIGHT, captured) - bound_down(HOS_KEY_CAM_LEFT, captured),
               cy = bound_down(HOS_KEY_CAM_UP, captured) - bound_down(HOS_KEY_CAM_DOWN, captured);
-    const int32_t keys[4] = {move[0], move[1], cx * 32767, cy * 32767};
+    /* (the map editor: a text field of its panel has the keyboard: W, A, S, D, the camera's keys, E and Q do not move the camera) */
+    const int typing = hos_map_editor_active() && hos_text_focus();
+    const int32_t keys[4] = {typing ? 0 : move[0], typing ? 0 : move[1], typing ? 0 : cx * 32767, typing ? 0 : cy * 32767};
     stick_max(stick, keys);
     if (keys[0] || keys[1] || keys[2] || keys[3]) player_used();
     /* (longshot, mouse_native.c) the keys and the pads are the right stick too: while they turn the camera, its angles are
@@ -1206,7 +1212,11 @@ static void npad_states(Ctx *c) {
         const int flying = flight_jump_shortcut(&buttons, rx_option(HOS_OPT_CHEAT_FLIGHT, -1), menu_open, free_camera);
         if (free_camera && !menu_open) {
             for (int i = 0; i < 4; i++) axes |= (uint64_t)(uint16_t)stick[i] << (16 * i);
-            height = (int)(buttons >> B_R & 1) - (int)(buttons >> B_L & 1);
+            height = (int)(buttons >> B_R & 1) - (int)(buttons >> B_L & 1);   /* (R up and Q, which is L, down; E is up too in the map editor) */
+            if (hos_map_editor_active()) {
+                if (key('E')) height = 1;
+                if (hos_text_focus()) height = 0;   /* (typing in the panel) */
+            }
             memset(stick, 0, sizeof stick);
             buttons &= ~((1ULL << B_L) | (1ULL << B_R));
         } else if (flying && !menu_open) {
@@ -1217,6 +1227,7 @@ static void npad_states(Ctx *c) {
             stick[0] = stick[1] = 0;
             buttons &= ~(climb | (1ULL << B_L));
         }
+        if (hos_map_editor_active()) buttons = 0;   /* (map editor: the camera has the sticks above; no button reaches the game) */
         __atomic_store_n(&flight_input, flight, __ATOMIC_RELAXED);
         __atomic_store_n(&move_stick_held, abs(stick[0]) > 4096 || abs(stick[1]) > 4096, __ATOMIC_RELAXED);
         __atomic_store_n(&free_camera_axes, axes, __ATOMIC_RELAXED);

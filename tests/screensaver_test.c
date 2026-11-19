@@ -154,6 +154,12 @@ static void game_menu_press(LPARAM lp, LONG bit) { (void)lp; (void)bit; unexpect
 static void menus_mouse(HWND w, int insert_open, int game_open) { (void)w; (void)insert_open; (void)game_open; unexpected(); }
 static void gm_cursor_off(HWND w) { CHECK("the cursor is turned off over the game's window", w == game); cursor_offs++; }
 
+/* (the map editor's look in host/display.c: no editor runs here, so the hold is never on, and its begin and end do nothing) */
+enum { VK_RBUTTON = 2 };
+static volatile long look_on;
+short GetAsyncKeyState(int vkey) { (void)vkey; return 0; }
+static void look_begin(HWND w) { (void)w; }
+static void look_end(HWND w) { (void)w; }
 /* ACTUAL_WNDPROC */
 
 static void reset(void) {

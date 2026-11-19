@@ -112,6 +112,7 @@ int heart_pieces_total(int max_life, int containers, int held) {
 }
 
 #ifndef HEART_CONTAINERS_NO_GAME   /* (tests/test_discord_activity.py compiles the readers above alone) */
+#include "oot_romfs.h"   /* (the files and the frames: host/oot_romfs.c) */
 #include "zstd.h"   /* (third_party/zstd: nx2/build.py's ZSTD_HOST) */
 
 extern const char *hos_romfs_dir;   /* (host/nn_fs.c) */
@@ -125,35 +126,6 @@ static const char *const HEART_DUNGEONS[HEART_CONTAINERS] = {"InsideTheDekuTree"
 static uint64_t heart_ids[HEART_CONTAINERS];
 static int heart_ready;   /* (1 once heart_ids holds all eight; published with release, read with acquire) */
 
-static uint8_t *read_all(const char *path, size_t *n) {
-    FILE *f = fopen(path, "rb");   /* (a UTF-8 path: the game's code page is UTF-8, tests/test_utf8_paths.py) */
-    if (!f) return NULL;
-    uint8_t *d = NULL;
-    long len = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
-    if (len > 0 && len < (1L << 30) && !fseek(f, 0, SEEK_SET) && (d = malloc((size_t)len)) && fread(d, 1, (size_t)len, f) != (size_t)len)
-        free(d), d = NULL;
-    fclose(f);
-    *n = d ? (size_t)len : 0;
-    return d;
-}
-
-/* a whole zstd frame (its size in its header) decoded with ddict (NULL: none) */
-static uint8_t *unzstd(const uint8_t *src, size_t n, const ZSTD_DDict *ddict, size_t *out_n) {
-    const unsigned long long size = ZSTD_getFrameContentSize(src, n);
-    if (size == ZSTD_CONTENTSIZE_UNKNOWN || size == ZSTD_CONTENTSIZE_ERROR || size == 0 || size > (1ull << 30)) return NULL;
-    uint8_t *out = malloc((size_t)size);
-    ZSTD_DCtx *dctx = out ? ZSTD_createDCtx() : NULL;
-    const size_t got = dctx ? (ddict ? ZSTD_decompress_usingDDict(dctx, out, (size_t)size, src, n, ddict)
-                                     : ZSTD_decompressDCtx(dctx, out, (size_t)size, src, n)) : 0;
-    if (dctx) ZSTD_freeDCtx(dctx);
-    if (!dctx || ZSTD_isError(got) || got != size) {
-        free(out);
-        return NULL;
-    }
-    *out_n = (size_t)size;
-    return out;
-}
-
 void hos_oot_heart_containers_load(void) {
     static int tried;
     if (tried || !hos_romfs_dir) return;
@@ -161,7 +133,7 @@ void hos_oot_heart_containers_load(void) {
     char path[1024];
     size_t n = 0, packed_n = 0;
     snprintf(path, sizeof path, "%s/Pack/ZsDic.pack.zs", hos_romfs_dir);
-    uint8_t *file = read_all(path, &n), *pack = file ? unzstd(file, n, NULL, &packed_n) : NULL;
+    uint8_t *file = romfs_read_path(path, &n), *pack = file ? romfs_unzstd(file, n, NULL, &packed_n) : NULL;
     free(file);
     size_t s = 0, e = 0;
     ZSTD_DDict *ddict = pack && heart_sarc_find(pack, packed_n, "bcett.byml.zsdic", &s, &e) ? ZSTD_createDDict(pack + s, e - s) : NULL;
@@ -171,7 +143,7 @@ void hos_oot_heart_containers_load(void) {
     for (int i = 0; i < HEART_CONTAINERS && ddict; i++) {
         snprintf(path, sizeof path, "%s/Banc/%s/%s_Static.bcett.byml.zs", hos_romfs_dir, HEART_DUNGEONS[i], HEART_DUNGEONS[i]);
         size_t map_n = 0;
-        uint8_t *packed = read_all(path, &n), *map = packed ? unzstd(packed, n, ddict, &map_n) : NULL;
+        uint8_t *packed = romfs_read_path(path, &n), *map = packed ? romfs_unzstd(packed, n, ddict, &map_n) : NULL;
         free(packed);
         uint64_t one;
         if (map && heart_byml_actor_ids(map, map_n, "Obj_Heart_Container", &one, 1) == 1) ids[got++] = one;

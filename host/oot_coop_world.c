@@ -174,7 +174,8 @@ enum {
 };
 enum { WALK_MS = 100, WALK_FAST_MS = 33, FAST_HOLD_MS = 500, BREAK_HOLD_MS = 700, APPLY_DELETE_MS = 1500, FORGET_MS = 5000, REFRESH_MS = 100, CENSUS_MS = 10000,
        UNLIST_MS = 500, FIGHT_MS = 3000,
-       CLOSED_FORGET_MS = 60000 };   /* a gate closed for this long at a stretch (a menu, a pause, a cutscene, a load) stops the world and makes it forget */
+       CLOSED_FORGET_MS = 60000,   /* a gate closed for this long at a stretch (a menu, a pause, a cutscene, a load) stops the world and makes it forget */
+       PAUSED_SAY_MS = 6000 };     /* a gate closed for this long at a stretch: this game says "paused" to the room (the owner engine's header: the sender's own game counts the paused 6 s), so a member's fight is not left to a game that is not there */
 enum { TICKET_BUSY_MS = 3000 };   /* refreshes in a row that found the gameplay lock busy for this long: the lock is taken for a ticket this game does not get (the trace says "3 s") */
 #define BREAK_NEAR_M 3.0f
 #define BREAK_NEAR_MOVED_M 8.0f
@@ -1603,11 +1604,13 @@ static void world_waits(uint64_t now) {
     AcquireSRWLockExclusive(&W.lock);
     const int was = W.world.running;
     coop_world_room(&W.world, &room, now);
+    const int said = now - W.closed_ms >= PAUSED_SAY_MS ? coop_world_status(&W.world, COOP_OWNER_ST_PAUSED, now) : 0;   /* (a closed gate cannot run the owner engine that would say it) */
     const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);
     ReleaseSRWLockExclusive(&W.lock);
     drop_listing();
     if (was) W.said_state = WORLD_UNSAID;   /* (the trace said the world waits: when Link's next update brings it back, that is said too) */
     if (was && W.trace) hos_log("coop: world: the game is not being played: the shared world waits, for up to %u s (breaks held %u)", CLOSED_FORGET_MS / 1000u, held);
+    if (said && W.trace) hos_log("coop: world: the game has not been played for %u s: its status, paused, is told to the room", PAUSED_SAY_MS / 1000u);
     say_held();
 }
 

@@ -4146,6 +4146,40 @@ static void damage_in_a_boss_fight_counts_her_lifes_members(void) {
     puts("PASS world game side: in a boss fight the damage counts the members her life was fixed for (400% is four: 160%, 800% is eight: the boss's 240%), not the players in the area; a copy that is asleep or a life that has not started counts the players");
 }
 
+/* K1: a gate closed for 6 s at a stretch (a menu, a pause, a long load) makes this game say "paused" to the room, once; an open tick starts the six seconds again; the game that runs again says it is fit */
+static void a_closed_gate_says_paused_after_six_seconds(void) {
+    fresh();
+    W.trace = 1;
+    pot_at(0x9A01, 1);
+    join_settle();                                                               /* both games are in the room from the start */
+    CHECK(W.world.running && peer.owner.m[1].status == 0 && W.world.status_said == 0);
+    closed_for(5900);                                                            /* a menu: nothing is said ... */
+    step(100, &ctx);
+    CHECK(W.world.kept && peer.owner.m[1].status == 0 && !logged("its status, paused"));
+    closed_for(300);                                                             /* ... and after 6 s the game says paused to the room */
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_PAUSED && logged_count("its status, paused, is told to the room") == 1 && W.world.status_said == COOP_OWNER_ST_PAUSED);
+    closed_for(20000);
+    step(100, &ctx);
+    CHECK(logged_count("its status, paused, is told to the room") == 1 && peer.owner.m[1].status == COOP_OWNER_ST_PAUSED);   /* said once */
+    reopened();
+    step(600, &ctx);
+    CHECK(W.world.running && peer.owner.m[1].status == 0);                       /* it runs again: its own list says it is fit */
+    closed_for(5000);                                                            /* the six seconds start again with an open tick */
+    reopened();
+    step(200, &ctx);
+    closed_for(5000);
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == 0 && logged_count("its status, paused, is told to the room") == 1);
+    closed_for(2000);                                                            /* a second stretch of 7 s says it again */
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_PAUSED && logged_count("its status, paused, is told to the room") == 2);
+    reopened();
+    step(600, &ctx);
+    W.trace = 0;
+    puts("PASS world game side: a gate closed for 6 s says paused to the room once (the owner engine cannot: the layer waits), an open tick starts the six seconds again, and the game that runs again is fit");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -4265,6 +4299,7 @@ int main(int argc, char **argv) {
     damage_is_scaled_by_the_members_of_the_fight();
     damage_in_a_boss_fight_counts_her_lifes_members();
     a_closed_gate_ends_the_busy_count();
+    a_closed_gate_says_paused_after_six_seconds();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

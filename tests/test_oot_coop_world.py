@@ -157,8 +157,8 @@ MUTATIONS = {
     # a closed gate (a menu, a pause, a cutscene, a loading screen, an area change) makes the world wait and forget nothing; a minute of it, or a hard stop, forgets
     "soft-close-removed": ("if (now - W.closed_ms >= CLOSED_FORGET_MS) world_forgets(now, 1);", "if (1) world_forgets(now, 1);"),
     "wait-removed": ("    else world_waits(now);", "    else if (0) world_waits(now);"),
-    "grace-too-short": ("CLOSED_FORGET_MS = 60000 };", "CLOSED_FORGET_MS = 30000 };"),
-    "grace-too-long": ("CLOSED_FORGET_MS = 60000 };", "CLOSED_FORGET_MS = 120000 };"),
+    "grace-too-short": ("CLOSED_FORGET_MS = 60000,", "CLOSED_FORGET_MS = 30000,"),
+    "grace-too-long": ("CLOSED_FORGET_MS = 60000,", "CLOSED_FORGET_MS = 120000,"),
     "grace-boundary": ("if (now - W.closed_ms >= CLOSED_FORGET_MS)", "if (now - W.closed_ms > CLOSED_FORGET_MS)"),
     "timer-never-cancelled": ("    if (open) {\n        W.closed_ms = 0;\n        return;\n    }\n", "    if (open) return;\n"),
     "open-tick-closes": ("    if (open) {\n        W.closed_ms = 0;\n        return;\n    }\n", "    if (open) W.closed_ms = 0;\n"),
@@ -354,7 +354,7 @@ MUTATIONS = {
     "held-numbers-swapped": ('"coop: world: breaks held %u -> %u", W.held_said, held);', '"coop: world: breaks held %u -> %u", held, W.held_said);'),
     "held-not-said-after-a-walk": ("    say_held();\n    ReleaseSRWLockExclusive(&W.game_lock);\n}\n\nvoid hos_oot_coop_world_start", "    ReleaseSRWLockExclusive(&W.game_lock);\n}\n\nvoid hos_oot_coop_world_start"),
     "held-not-said-after-a-stop": ('(breaks held %u)", held);\n    say_held();\n}', '(breaks held %u)", held);\n}'),
-    "held-not-said-after-a-wait": ("CLOSED_FORGET_MS / 1000u, held);\n    say_held();\n}", "CLOSED_FORGET_MS / 1000u, held);\n}"),
+    "held-not-said-after-a-wait": ("PAUSED_SAY_MS / 1000u);\n    say_held();\n}", "PAUSED_SAY_MS / 1000u);\n}"),
     # a gameplay lock that is busy when a ticket is asked is no answer (the seventh hold, h7): the room's own ticket and the members', the refresh that has none, the bound and the count
     "busy-own-ticket-waits": ('VERDICT(WORLD_DEFERS, "");', 'VERDICT(WORLD_WAITS, "no durable ticket");'),
     "busy-own-ticket-forgets": ('VERDICT(WORLD_DEFERS, "");', 'VERDICT(WORLD_STOPS, "no durable ticket");'),
@@ -567,6 +567,16 @@ MUTATIONS = {
     "damage-hook-no-carry": ("coop_world_damage_scaled(hit, pct, carry, &rest)", "coop_world_damage_scaled(hit, pct, 0, &rest)"),
     "damage-hook-carry-not-kept": ("    while (!__atomic_compare_exchange_n(&DM.carry, &carry, rest, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED));", "    while (0);"),
     "damage-hook-ignores-the-percentage": ("coop_world_damage_scaled(hit, pct, carry, &rest)", "coop_world_damage_scaled(hit, 100, carry, &rest)"),
+    # K1: a gate closed for 6 s says paused to the room (the layer waits and its owner engine cannot)
+    "status-not-said-by-the-gate": ("const int said = now - W.closed_ms >= PAUSED_SAY_MS ? coop_world_status(&W.world, COOP_OWNER_ST_PAUSED, now) : 0;", "const int said = 0;"),
+    "status-said-at-once": ("const int said = now - W.closed_ms >= PAUSED_SAY_MS ?", "const int said = now - W.closed_ms >= 0 ?"),
+    "status-said-after-5-s": ("PAUSED_SAY_MS = 6000 }", "PAUSED_SAY_MS = 5000 }"),
+    "status-said-after-8-s": ("PAUSED_SAY_MS = 6000 }", "PAUSED_SAY_MS = 8000 }"),
+    "status-is-loading-not-paused": ("coop_world_status(&W.world, COOP_OWNER_ST_PAUSED, now) : 0;", "coop_world_status(&W.world, COOP_OWNER_ST_LOADING, now) : 0;"),
+    "status-line-not-said": ("if (said && W.trace) hos_log(", "if (0 && said && W.trace) hos_log("),
+    "status-line-said-every-frame": ("if (said && W.trace) hos_log(", "if (W.trace) hos_log("),
+    "status-line-spelled": ("its status, paused, is told to the room", "its status is told"),
+    "status-timer-kept-through-an-open-tick": ("    if (open) {\n        W.closed_ms = 0;\n        return;\n    }", "    if (open) {\n        return;\n    }"),
 }
 
 # each reason is spelled as the trace says it: a changed word is a changed line

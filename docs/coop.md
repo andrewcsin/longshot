@@ -3056,6 +3056,13 @@ two-game proof of its round exists; **design** means this text is the contract t
   present at those two places; a closed gate of a save that is played calls `hos_oot_coop_world_tick(open)` and only waits). With the trace on, the log says
   once `the game is not being played: the shared world waits, for up to 60 s (breaks held N)` and, when it stops, `the game was not played for 60 s: the
   shared world stops and forgets (breaks held N)` or (a hard stop) `the game is not being played: the shared world stops (breaks held N)`.
+  **A game that waits says "paused".** The wait drops the owner engine, which is the part that says what a game is doing, so for the whole wait the other games would take
+  this one for fit and ready, and a fight (a boss it owns, a boss only it lists ready) would be left to it. When the gate has been closed for 6 s at a stretch (a menu,
+  a pause, a long load, a cutscene) the layer therefore sends one small message, the same one the engine repeats every two seconds when it runs, with no listings and
+  one thing in it: the status "paused", and the number of its lists goes on from it. It says it once for each wait, a second apart from any other status at the
+  earliest, and an open tick starts the six seconds again; a closed gate of less than 6 s says nothing. A game that runs again says it is fit with its first list, as
+  it did before. The trace says `the game has not been played for 6 s: its status, paused, is told to the room` once. Loading, dead and downed are not said by the game
+  side yet (the layer carries them: the game side has no fact for them). Nothing is added to the wire.
 - **A world that waits and runs again keeps its list counter (the Baba hold 2).** In the second Baba hold B's first hit on the shared Baba counted `100 units at 100% (1 players in
   the area)` while A's counted `71 units at 140% (2 players in the area)`: B, whose world had run for 17 s, believed A was not in the area, so its life of the Baba started at
   100% and the two games disagreed on the scale of the same life. A's log shows its world waiting twice before that hit: `the shared world waits: no durable ticket` about 80 s before it, and

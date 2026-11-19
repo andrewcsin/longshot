@@ -7,6 +7,7 @@
    host/modapi/services_game.c's, over the game services of milestone M3 (host/game/); the game-free tests put a scripted
    game in its place (tests/modrt_test.c). */
 #include "modrt_internal.h"
+#include "together.h"
 #include "storage.h"
 
 #include <ctype.h>
@@ -44,7 +45,13 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_TIME:
     case LSAPI_FEATURE_TIME_AFTER:
     case LSAPI_FEATURE_TIME_EVERY:
+    case LSAPI_FEATURE_MODS:      /* (longshot/mods and longshot/worker are the host's own: host/modapi/together.c) */
+    case LSAPI_FEATURE_WORKER:
         return true;
+    case LSAPI_FEATURE_NET:       /* (an engine for longshot/net: host/broker_net.h, asked through host/modapi/net.c) */
+    case LSAPI_FEATURE_NET_CONNECT:
+    case LSAPI_FEATURE_NET_FETCH:
+        return modnet_available() != 0;
     default:
         return modstore_has(f) || modrt_game_has(f);   /* (storage is the host's own: host/modapi/storage.c) */
     }

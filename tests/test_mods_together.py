@@ -1,0 +1,274 @@
+"""Mods working together in the real runtime, game-free (Modding API spec 7.4, 9.4, 9.8): host/modapi/together.c (exports,
+mods' events, registries, claims), worker.c (a mod's workers, on the pool's real threads) and net.c's refusals (nothing
+here reaches the network: every connection is refused before the engine of host/broker_net.h would start).
+
+The mods run through the loader (found, listed, resolve, start, frames) with tests/modrt_test.c's stub host, built as
+tests/test_modrt.py builds it, so the imports "mod:<id>" link against the manifests the resolver loaded, in load order.
+The same behaviour in the fake game is the examples' own tests (modapi/examples/lib-and-dependent, echo-client).
+
+    python -I tests/test_mods_together.py [--cc gcc]
+"""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from srccut import block   # noqa: E402
+
+RUN_ALL_ARGS = ["--cc", "gcc"]
+ROOT = Path(__file__).resolve().parents[1]
+
+_spec = importlib.util.spec_from_file_location("test_modrt", ROOT / "tests" / "test_modrt.py")
+modrt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(modrt)
+
+
+def write(folder, manifest, files):
+    folder.mkdir(parents=True, exist_ok=True)
+    m = {"name": "T", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js", "permissions": []}
+    m.update(manifest)
+    (folder / "mod.json").write_text(json.dumps(m), encoding="utf-8")
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8")
+    return folder
+
+
+def load_mods(mods, cache, entries, after):
+    """found/listed for each (id, granted list), resolve, start, then the commands after"""
+    cmds = []
+    for mid, _ in entries:
+        cmds.append("found %s %s 0" % (mods / mid, mid))
+    for mid, granted in entries:
+        cmds.append("listed %s 1 - %s" % (mid, json.dumps(granted, separators=(",", ":")) if granted else "-"))
+    return cmds + ["resolve %s" % cache, "start"] + list(after)
+
+
+LIB = r"""
+import log from "longshot/log";
+import { caller, event, registry, claims, guard } from "longshot/mods";
+
+export function count(n, one, many) { return n + " " + (Math.abs(n) === 1 ? one : many); }
+export async function later(x) { const by = caller(); await null; return { twice: x * 2, by, after: caller() }; }
+export function who() { return caller(); }
+export function bad() { throw new Error("no"); }
+export function fn() { return () => 1; }
+export const give = guard("items.grant", (item) => "given " + item);
+const changed = event("changed");
+export function ping(v) { changed.emit({ v }); return true; }
+registry("markers").add({ name: "lib's" });
+log.info("lib claims " + claims().join(","));
+"""
+
+APP = r"""
+import log from "longshot/log";
+import { update } from "longshot/game";
+import { count, later, who, bad, fn, give, ping, missing } from "mod:local/lib";
+import { event, registry, running, claimant, load, caller } from "longshot/mods";
+
+event("local/lib:changed").on((d) => log.info("heard " + JSON.stringify(d)));
+registry("markers").add({ name: "app's" });
+let once = false;
+update.on(async () => {
+  if (once) return;
+  once = true;
+  log.info(await count(2, "rupee", "rupees"));
+  log.info(JSON.stringify(await later(21)));
+  log.info("who " + (await who()));
+  for (const f of [() => bad(), () => fn(), () => give("Item_Bomb"), () => missing(), () => count(() => 1)]) {
+    try {
+      await f();
+      log.info("no throw");
+    } catch (e) {
+      log.info(e.name + ":" + (e.reason || e.permission || "") + (e.mod ? ":" + e.mod : ""));
+    }
+  }
+  await ping(5);
+  log.info("running " + running("local/lib") + " " + running("local/none"));
+  log.info("claimant " + claimant("rewards") + " " + claimant("none"));
+  log.info("markers " + registry("markers").list().map((e) => e.mod + "=" + e.entry.name).join(","));
+  try { event("local/lib:changed").emit(1); } catch (e) { log.info("emit " + e.name); }
+  const lib = await load("local/lib");
+  log.info("load " + Object.keys(lib).join(",") + " " + (await lib.count(1, "heart", "hearts")));
+  log.info("caller outside " + caller());
+});
+"""
+
+
+def check_exports(exe, tmp, c):
+    mods, cache = tmp / "mods", tmp / "cache"
+    write(mods / "local" / "lib", {"id": "local/lib", "claims": ["rewards"],
+                                   "exports": ["count", "later", "who", "bad", "fn", "give", "ping", "missing"]},
+          {"main.js": LIB})
+    write(mods / "local" / "app", {"id": "local/app", "permissions": ["state.read"],
+                                   "dependencies": ["local/lib >= 1.0.0"]}, {"main.js": APP})
+    lines = modrt.drive(exe, load_mods(mods, cache, [("local/app", ["state.read"]), ("local/lib", None)],
+                                       ["frames 12"]))
+    lib, app = modrt.mod_lines(lines, "local/lib"), modrt.mod_lines(lines, "local/app")
+    c.eq("together: the library starts first and holds its claim", lib, ["lib claims rewards"])
+    want = ["2 rupees", '{"twice":42,"by":"local/app","after":null}', "who local/app",
+            "ModCallError:threw:local/lib", "ModCallError:value:local/lib", "PermissionError:items.grant",
+            "ModCallError:no-export:local/lib", "ModCallError:value:local/lib",
+            "running true false", "claimant local/lib null", "markers local/lib=lib's,local/app=app's",
+            "emit ContextError", "load count,later,who,bad,fn,give,ping,missing 1 heart", "caller outside null"]
+    c.eq("together: calls, their errors, registries, claims and load, in order", [l for l in app if not l.startswith("heard")],
+         want)
+    c.eq("together: the library's event is heard once, copied", [l for l in app if l.startswith("heard")], ['heard {"v":5}'])
+    c.true("together: no fault", not any("fault" in l for l in lines), "\n".join(l for l in lines if "fault" in l))
+
+    # imports: an optional dependency is refused (load() is the way), and so is a mod that is not a dependency
+    write(mods / "local" / "opt", {"id": "local/opt", "dependencies": ["? local/lib"]},
+          {"main.js": 'import { count } from "mod:local/lib";\n'})
+    write(mods / "local" / "stranger", {"id": "local/stranger"}, {"main.js": 'import { count } from "mod:local/lib";\n'})
+    lines = modrt.drive(exe, load_mods(mods, cache, [("local/lib", None), ("local/opt", None), ("local/stranger", None)],
+                                       ["frames 4", "tab local/opt", "tab local/stranger"]))
+    tabs = [l for l in lines if l.startswith("tab")]
+    c.true("together: an optional dependency is not imported", "load(\"local/lib\")" in tabs[0], tabs[0])
+    c.true("together: a mod that is not a dependency is not imported", "not one of local/stranger's dependencies" in tabs[1],
+           tabs[1])
+
+    # a call to a mod that is not running: its promise rejects (not-running)
+    write(mods / "local" / "gone", {"id": "local/gone", "exports": ["f"]},
+          {"main.js": 'export function f() { return 1; }\nthrow new Error("never starts");\n'})
+    write(mods / "local" / "caller", {"id": "local/caller", "permissions": ["state.read"], "dependencies": ["local/gone"]},
+          {"main.js": 'import log from "longshot/log";\nimport { update } from "longshot/game";\n'
+                      'import { f } from "mod:local/gone";\nlet once = false;\n'
+                      'update.on(() => { if (once) return; once = true;\n'
+                      '  f().then(() => log.info("answered"), (e) => log.info(e.name + ":" + e.reason)); });\n'})
+    lines = modrt.drive(exe, load_mods(mods, cache, [("local/gone", None), ("local/caller", ["state.read"])], ["frames 4"]))
+    c.eq("together: a call to a mod that did not start", modrt.mod_lines(lines, "local/caller"), ["ModCallError:not-running"])
+
+
+WORKER_MAIN = r"""
+import log from "longshot/log";
+import { start, limits } from "longshot/worker";
+const w = start("work.js");
+w.message.on((m) => log.info("from worker " + JSON.stringify(m)));
+w.error.on((e) => log.info("worker error " + e.message));
+w.post({ n: 20 });
+const w2 = start("./work.js");
+try { start("work.js"); } catch (e) { log.info("third " + e.name); }
+try { start("../outside.js"); } catch (e) { log.info("outside " + e.name); }
+try { w.post({ f: () => 1 }); } catch (e) { log.info("post " + e.name); }
+log.info("limits " + limits.workers + " " + limits.queue + " " + limits.messageBytes);
+w2.terminate();
+log.info("terminated " + w2.running);
+"""
+
+WORKER_WORK = r"""
+import { parent } from "longshot/worker";
+import log from "longshot/log";
+import { has } from "longshot";
+parent.message.on((m) => {
+  let s = 0;
+  for (let i = 1; i <= m.n; i++) s += i;
+  parent.post({ sum: s, worker: has("worker") });
+});
+log.info("worker up");
+"""
+
+
+def check_workers(exe, tmp, c):
+    mods, cache = tmp / "mods", tmp / "cache"
+    write(mods / "local" / "w", {"id": "local/w"}, {"main.js": WORKER_MAIN, "work.js": WORKER_WORK})
+    write(mods / "local" / "wbad", {"id": "local/wbad"},
+          {"main.js": 'import log from "longshot/log";\nimport { start } from "longshot/worker";\n'
+                      'start("bad.js").error.on((e) => log.info("bad " + e.stopped + " " +\n'
+                      '  e.message.includes("a worker has no game API")));\n',
+           "bad.js": 'import game from "longshot/game";\n'})
+    steps = ["frames 1", "wait", "frames 1", "wait", "frames 1", "wait", "frames 1", "wait", "frames 1"]
+    lines = modrt.drive(exe, load_mods(mods, cache, [("local/w", None), ("local/wbad", None)], steps))
+    w = modrt.mod_lines(lines, "local/w")
+    c.eq("workers: the mod's side", [l for l in w if not l.startswith("from")],
+         ["third LimitError", "outside ArgumentError", "post ArgumentError", "limits 2 64 1048576", "terminated false"])
+    c.eq("workers: the answer, copied", [l for l in w if l.startswith("from")], ['from worker {"sum":210,"worker":true}'])
+    c.true("workers: the worker logs under its own name", any("local/w (worker 1, work.js): worker up" in l for l in lines),
+           "\n".join(lines))
+    c.eq("workers: a worker that imports the game does not start", modrt.mod_lines(lines, "local/wbad"), ["bad true true"])
+    c.true("workers: the pool went idle", "idle 0" not in lines)
+
+
+NET = r"""
+import log from "longshot/log";
+import net from "longshot/net";
+const tries = [["other origin", () => net.connect("wss://other.example.org")],
+               ["ws:", () => net.connect("ws://echo.example.org")],
+               ["fetch not declared", () => net.fetch("https://echo.example.org/x")],
+               ["bad method", () => net.fetch("https://api.example.org/x", { method: "TRACE" })],
+               ["host header", () => net.fetch("https://api.example.org/x", { headers: { Host: "evil.example" } })]];
+for (const [what, f] of tries)
+  f().then(() => log.info(what + " opened"), (e) => log.info(what + " " + e.name + (e.permission ? " " + e.permission : "")));
+log.info("limits " + net.limits.connections + " " + net.limits.messageBytes + " " + net.limits.bytesPerSecond);
+"""
+
+
+def check_net(exe, tmp, c):
+    mods, cache = tmp / "mods", tmp / "cache"
+    write(mods / "local" / "n", {"id": "local/n", "net": ["wss://echo.example.org", "https://api.example.org"]},
+          {"main.js": NET})
+    lines = modrt.drive(exe, load_mods(mods, cache, [("local/n", ["net:wss://echo.example.org",
+                                                                  "net:https://api.example.org"])], ["frames 2"]))
+    got = sorted(modrt.mod_lines(lines, "local/n"))
+    c.eq("net: refused before the network", got, sorted([
+        "limits 8 1048576 1048576", "other origin PermissionError net:wss://other.example.org", "ws: ArgumentError",
+        "fetch not declared PermissionError net:https://echo.example.org", "bad method ArgumentError",
+        "host header ArgumentError"]))
+    c.true("net: nothing started the engine", not any("the engine started" in l for l in lines), "\n".join(lines))
+    # an origin declared and not granted keeps the mod waiting for the grant
+    lines = modrt.drive(exe, load_mods(mods, cache, [("local/n", ["net:wss://echo.example.org"])], ["tab local/n"]))
+    c.true("net: each declared origin is a permission the player grants",
+           any("waits for the player to grant: net:https://api.example.org" in l for l in lines), "\n".join(lines))
+
+
+def check_sources(c):
+    loader = (ROOT / "host/modapi/loader.c").read_text(encoding="utf-8")
+    update = block(loader, "static void on_update(void *user, uint64_t frame) {")
+    c.true("loader: the together step runs after items and before the UI's flush and the writes",
+           0 <= update.index("modrt_items_frame();") < update.index("modtogether_frame();") <
+           update.index("modui_update_end();") < update.index("modrt_writes_apply();"))
+    start = block(loader, "static int start_pending(void) {")
+    c.true("loader: a mod's manifest and origins are on its runtime before its entry runs (its imports need them)",
+           0 <= start.index("m->man = man;") < start.index("modrt_run_entry(m, man->entry"))
+    runtime = (ROOT / "host/modapi/runtime.c").read_text(encoding="utf-8")
+    destroy = block(runtime, "void modrt_destroy(ModRt *m) {")
+    c.true("runtime: what a mod made with others is let go before its context",
+           0 <= destroy.index("modtogether_gone(m);") < destroy.index("JS_FreeContext(m->cx);"))
+    normalize = block(runtime, "static char *module_normalize(JSContext *cx, const char *base, const char *name, void *opaque) {")
+    c.true("runtime: a worker's imports of the API are checked before the API's own",
+           0 <= normalize.index("worker_module(name)") < normalize.index("modrt_api_normalize(cx, name)"))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--cc", default="gcc")
+    a = p.parse_args()
+    c = modrt.Checks()
+    check_sources(c)
+    if os.name == "nt" or not shutil.which(a.cc):
+        print("no %s (or Windows): only the source checks ran" % a.cc)
+    else:
+        with tempfile.TemporaryDirectory(prefix="longshot-together-") as t:
+            tmp = Path(t)
+            exe = modrt.build(a.cc, tmp)
+            for check in (check_exports, check_workers, check_net):
+                sub = tmp / check.__name__
+                sub.mkdir()
+                try:
+                    check(exe, sub, c)
+                except Exception as e:   # (one check's crash is its failure, not the end of the others)
+                    c.failures.append("%s: %r" % (check.__name__, e))
+    for f in c.failures:
+        print("FAIL:", f)
+    if c.failures:
+        return 1
+    print("mods together: exports, events, registries, claims, workers and the network's refusals pass")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -179,11 +179,13 @@ typedef struct {
     char *buf;
     size_t len, cap;
     char why[200];
+    size_t limit;   /* bytes the text may have; 0: LSAPI_VALUE_BYTES (modrt_json_of gives others: a worker's message) */
 } Json;
 
 static int json_put(Json *j, const char *s, size_t n) {
-    if (j->len + n > (size_t)LSAPI_VALUE_BYTES) {
-        snprintf(j->why, sizeof j->why, "the value is more than %d bytes as JSON", LSAPI_VALUE_BYTES);
+    const size_t limit = j->limit ? j->limit : (size_t)LSAPI_VALUE_BYTES;
+    if (j->len + n > limit) {
+        snprintf(j->why, sizeof j->why, "the value is more than %zu bytes as JSON", limit);
         return 0;
     }
     if (j->len + n > j->cap) {
@@ -648,12 +650,7 @@ static int record_ok(const lsapi_record_desc *desc, const void *data) {
 
 /* Throws the error of status st: an instance of the API's class of that name, made in the mod's realm by the prelude's
    makeError, with its fields (as lsapi_status_fields lists them) */
-static JSValue throw_error(ModRt *m, lsapi_status st, int nfields, JSValueConst *fields, const char *fmt, ...) {
-    char msg[512];
-    va_list a;
-    va_start(a, fmt);
-    vsnprintf(msg, sizeof msg, fmt, a);
-    va_end(a);
+static JSValue make_error(ModRt *m, lsapi_status st, int nfields, JSValueConst *fields, const char *msg) {
     if ((unsigned)st >= LSAPI_STATUS_COUNT || st == LSAPI_OK) st = LSAPI_E_HOST;
     JSValue err;
     if (JS_IsFunction(m->cx, m->make_error)) {
@@ -670,7 +667,44 @@ static JSValue throw_error(ModRt *m, lsapi_status st, int nfields, JSValueConst 
         JS_DefinePropertyValueStr(m->cx, err, "name", JS_NewString(m->cx, lsapi_status_names[st]),
                                   JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
     }
-    return JS_Throw(m->cx, err);
+    return err;
+}
+
+static JSValue throw_error(ModRt *m, lsapi_status st, int nfields, JSValueConst *fields, const char *fmt, ...) {
+    char msg[512];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(msg, sizeof msg, fmt, a);
+    va_end(a);
+    JSValue err = make_error(m, st, nfields, fields, msg);
+    return JS_IsException(err) ? err : JS_Throw(m->cx, err);
+}
+
+/* (for together.c, worker.c and net.c: the API's errors with up to two string fields) */
+static JSValue make_error_va(ModRt *m, lsapi_status st, const char *f0, const char *f1, const char *fmt, va_list a) {
+    char msg[512];
+    vsnprintf(msg, sizeof msg, fmt, a);
+    JSValue fields[2] = {f0 ? JS_NewString(m->cx, f0) : JS_UNDEFINED, f1 ? JS_NewString(m->cx, f1) : JS_UNDEFINED};
+    JSValue err = make_error(m, st, 2, fields, msg);
+    JS_FreeValue(m->cx, fields[0]);
+    JS_FreeValue(m->cx, fields[1]);
+    return err;
+}
+
+JSValue modrt_make_error(ModRt *m, lsapi_status st, const char *field0, const char *field1, const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    JSValue err = make_error_va(m, st, field0, field1, fmt, a);
+    va_end(a);
+    return err;
+}
+
+JSValue modrt_throw(ModRt *m, lsapi_status st, const char *field0, const char *field1, const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    JSValue err = make_error_va(m, st, field0, field1, fmt, a);
+    va_end(a);
+    return JS_IsException(err) ? err : JS_Throw(m->cx, err);
 }
 
 /* The error of a call that was refused: what names the call ("longshot/game flags.get()") */
@@ -2200,3 +2234,35 @@ void modrt_value_release(ModRt *m, lsapi_value *v) {
 }
 
 JSValue modrt_value_to_js(ModRt *m, const lsapi_value *v) { return from_value(m, v, 0); }
+
+int modrt_json_of(ModRt *m, JSValueConst v, const char *what, size_t limit, char **text, size_t *len, char *why,
+                  size_t why_cap) {
+    *text = NULL, *len = 0;
+    if (why_cap) why[0] = 0;
+    JSValue probe = JS_NewObject(m->cx);   /* (the realm's Object.prototype: frozen, as in to_json) */
+    if (JS_IsException(probe)) return -1;
+    JSValue plain = JS_GetPrototype(m->cx, probe);
+    JS_FreeValue(m->cx, probe);
+    if (JS_IsException(plain)) return -1;
+    Json j = {NULL, 0, 0, "", limit};
+    const int r = json_value(m, v, &j, plain, what, 0);
+    JS_FreeValue(m->cx, plain);
+    if (r <= 0) {
+        free(j.buf);
+        if (!r) snprintf(why, why_cap, "%s", j.why);
+        return r;
+    }
+    if (!json_put(&j, "", 0) || !(*text = (char *)realloc(j.buf, j.len + 1))) {   /* (room for the NUL) */
+        free(j.buf);
+        snprintf(why, why_cap, "out of memory");
+        return 0;
+    }
+    (*text)[j.len] = 0;
+    *len = j.len;
+    return 1;
+}
+
+JSValue modrt_json_parse(ModRt *m, const char *text, size_t len) {
+    /* (JS_ParseJSON wants the text NUL-terminated; modrt_json_of's is) */
+    return JS_ParseJSON(m->cx, text, len, "<value>");
+}

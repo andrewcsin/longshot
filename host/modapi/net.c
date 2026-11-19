@@ -1,0 +1,612 @@
+/* longshot/net (Modding API spec 9.4): the game's side of mods' WebSockets and HTTPS. The network itself is the engine's
+   (host/broker_net.h: the broker's, or a thread of the game's until the sandbox branch joins); this file holds what a mod
+   may do and what it is owed: its granted origins (sent to the engine, which enforces them again), the limits that are
+   an exception in the script (connections, message size, the send rate), and its promises and events, settled and
+   delivered at the together step of the acquire phase (modnet_frame).
+
+   The link to the engine is opened at the first connect or fetch of any mod (spec 12.7: with no mod using the network,
+   nothing starts), and a mod's grant is sent before its first connection. The guide is docs/modding/net.md. */
+#include "together.h"
+#include "broker_net.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NET_EVENTS_A_FRAME 512   /* engine events handled in one frame; the rest wait for the next */
+
+typedef struct Conn {
+    struct Conn *next;
+    uint32_t conn;
+    ModRt *m;
+    int kind;            /* BNET_FETCH, BNET_WEBSOCKET */
+    uint32_t promise;    /* until opened (a WebSocket) or done (a fetch); 0 after */
+    int opened;
+    char *url;
+    /* a fetch's answer, gathered */
+    int status;
+    char *final_url, *headers;
+    uint8_t *body;
+    size_t body_len;
+} Conn;
+
+typedef struct NetMod {
+    struct NetMod *next;
+    ModRt *m;
+    uint32_t no;         /* its number for the engine */
+    int granted;         /* its grant was sent */
+    int64_t window;      /* the second its sends are counted in */
+    size_t sent;
+} NetMod;
+
+static BNetLink *link_;
+static int link_failed;
+static Conn *conns;
+static NetMod *nmods;
+static uint32_t next_conn, next_mod;
+
+int modnet_available(void) { return bnet_available(); }
+
+static NetMod *netmod_of(ModRt *m, int make) {
+    for (NetMod *n = nmods; n; n = n->next)
+        if (n->m == m) return n;
+    if (!make) return NULL;
+    NetMod *n = (NetMod *)calloc(1, sizeof *n);
+    if (!n) return NULL;
+    n->m = m;
+    do n->no = ++next_mod;
+    while (!n->no);
+    n->next = nmods;
+    nmods = n;
+    return n;
+}
+
+static int conns_of(const ModRt *m) {
+    int k = 0;
+    for (Conn *c = conns; c; c = c->next) k += c->m == m;
+    return k;
+}
+
+static Conn *conn_of(ModRt *m, uint32_t id) {
+    for (Conn *c = conns; c; c = c->next)
+        if (c->conn == id && (!m || c->m == m)) return c;
+    return NULL;
+}
+
+static void conn_drop(Conn *c) {
+    for (Conn **pp = &conns; *pp; pp = &(*pp)->next)
+        if (*pp == c) {
+            *pp = c->next;
+            break;
+        }
+    free(c->url), free(c->final_url), free(c->headers), free(c->body);
+    free(c);
+}
+
+/* The link, opened at the first use; the mod's grant sent before its first connection. 0 when there is no engine */
+static int ready(ModRt *m, NetMod *n) {
+    if (!link_ && !link_failed) {
+        link_ = bnet_link_open();
+        if (!link_) {
+            link_failed = 1;
+            hos_log_at(MODRT_LOG_WARN, "mods' network: no engine (%s): longshot/net refuses every connection",
+                       bnet_available() ? "it could not start" : "no TLS library with WebSockets here");
+        } else {
+            hos_log_at(MODRT_LOG_INFO, "mods' network: the engine started");
+        }
+    }
+    if (!link_) return 0;
+    if (!n->granted) {
+        const ModRt *g = m->parent ? m->parent : m;
+        n->granted = bnet_grant(link_, n->no, (g->granted >> LSAPI_PERM_NET_ANY & 1u) != 0,
+                                (g->granted >> LSAPI_PERM_NET_LAN & 1u) != 0, (const char *const *)g->origins,
+                                g->norigins);
+    }
+    return n->granted;
+}
+
+/* A rejected promise with the exception pending (PermissionError, LimitError, ArgumentError the checks threw) */
+static JSValue rejected_pending(ModRt *m) {
+    JSValue err = JS_GetException(m->cx);
+    JSValue fns[2];
+    JSValue promise = JS_NewPromiseCapability(m->cx, fns);
+    if (!JS_IsException(promise)) {
+        JSValue r = JS_Call(m->cx, fns[1], JS_UNDEFINED, 1, (JSValueConst *)&err);
+        JS_FreeValue(m->cx, r);
+        JS_FreeValue(m->cx, fns[0]);
+        JS_FreeValue(m->cx, fns[1]);
+    }
+    JS_FreeValue(m->cx, err);
+    return promise;
+}
+
+/* Whether m may reach url (its origin granted, or net:*): 1, or 0 with PermissionError (or ArgumentError) pending */
+static int may_reach(ModRt *m, const char *url, const char *scheme, const char *what) {
+    char origin[300];
+    const char *rest = NULL;
+    if (strncmp(url, scheme, strlen(scheme)) || !bnet_origin_of(url, origin, sizeof origin, &rest)) {
+        modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/net %s: \"%.200s\" is not a %s URL (only wss: and https: "
+                    "are reached, spec 9.4)", what, url, scheme);
+        return 0;
+    }
+    if (strlen(url) > BNET_URL_MAX) {
+        modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/net %s: the URL is longer than %u bytes", what, BNET_URL_MAX);
+        return 0;
+    }
+    if (m->granted >> LSAPI_PERM_NET_ANY & 1u) return 1;
+    for (int i = 0; i < m->norigins; i++)
+        if (!strcmp(m->origins[i], origin)) return 1;
+    char perm[320];
+    snprintf(perm, sizeof perm, "net:%s", origin);
+    modrt_throw(m, LSAPI_E_PERMISSION, perm, NULL, "longshot/net %s: %s is not granted %s (its manifest's \"net\" declares "
+                "the origins; the player grants each)", what, m->id, perm);
+    return 0;
+}
+
+/* The send rate: n more bytes this second, or 0 with LimitError pending */
+static int rate_ok(ModRt *m, NetMod *n, size_t bytes, const char *what) {
+    const int64_t now = hos_now_ns() / 1000000000LL;
+    if (n->window != now) n->window = now, n->sent = 0;
+    if (n->sent + bytes > BNET_RATE) {
+        modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "longshot/net %s: more than %u bytes a second sent (wait for the next "
+                    "frames)", what, BNET_RATE);
+        return 0;
+    }
+    n->sent += bytes;
+    return 1;
+}
+
+/* A string or a Uint8Array's bytes (copied, malloc'd), or NULL with the exception pending. *binary 1 for bytes */
+static uint8_t *bytes_of(ModRt *m, JSValueConst v, size_t *len, int *binary, const char *what) {
+    *len = 0, *binary = 0;
+    if (JS_IsString(v)) {
+        size_t n = 0;
+        const char *s = JS_ToCStringLen(m->cx, &n, v);
+        if (!s) return NULL;
+        if (!modrt_utf8(s, n)) {
+            JS_FreeCString(m->cx, s);
+            modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/net %s: a string with a lone surrogate (it has no UTF-8 "
+                        "form)", what);
+            return NULL;
+        }
+        uint8_t *b = (uint8_t *)malloc(n ? n : 1);
+        if (b && n) memcpy(b, s, n);
+        JS_FreeCString(m->cx, s);
+        if (!b) JS_ThrowOutOfMemory(m->cx);
+        *len = n;
+        return b;
+    }
+    if (JS_GetTypedArrayType(v) == JS_TYPED_ARRAY_UINT8) {
+        size_t n = 0;
+        uint8_t *p = JS_GetUint8Array(m->cx, &n, v);
+        if (!p && JS_HasException(m->cx)) return NULL;
+        uint8_t *b = (uint8_t *)malloc(n ? n : 1);
+        if (!b) {
+            JS_ThrowOutOfMemory(m->cx);
+            return NULL;
+        }
+        if (n) memcpy(b, p, n);
+        *len = n, *binary = 1;
+        return b;
+    }
+    modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/net %s: a string or a Uint8Array", what);
+    return NULL;
+}
+
+static ModRt *mod_of(JSContext *cx) { return (ModRt *)JS_GetContextOpaque(cx); }
+
+static JSValue in_mod_only(ModRt *m, const char *what) {
+    return modrt_throw(m, LSAPI_E_CONTEXT, NULL, NULL, "longshot/net %s: a worker has no network; its mod has", what);
+}
+
+/* A new connection of m's, its promise made: the Conn, or NULL with the exception pending */
+static Conn *conn_new(ModRt *m, int kind, const char *url, JSValue *promise) {
+    if (conns_of(m) >= BNET_CONNECTIONS) {
+        modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "longshot/net: a mod has %d sockets and requests at once",
+                    BNET_CONNECTIONS);
+        return NULL;
+    }
+    Conn *c = (Conn *)calloc(1, sizeof *c);
+    if (!c || !(c->url = (char *)malloc(strlen(url) + 1))) {
+        free(c);
+        JS_ThrowOutOfMemory(m->cx);
+        return NULL;
+    }
+    strcpy(c->url, url);
+    *promise = modtogether_promise(m, &c->promise);
+    if (JS_IsException(*promise)) {
+        free(c->url);
+        free(c);
+        return NULL;
+    }
+    c->m = m, c->kind = kind;
+    do c->conn = ++next_conn;
+    while (!c->conn);
+    c->next = conns;
+    conns = c;
+    return c;
+}
+
+static JSValue n_connect(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = mod_of(cx);
+    if (m->parent) return in_mod_only(m, "connect()");
+    if (argc < 1 || !JS_IsString(argv[0]))
+        return modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/net connect(): the URL is a string");
+    const char *url = JS_ToCString(cx, argv[0]);
+    if (!url) return JS_EXCEPTION;
+    JSValue r = JS_UNDEFINED;
+    char protocols[1024] = "";
+    size_t pl = 0;
+    int64_t np = 0;
+    if (argc > 1 && JS_IsArray(argv[1]) && JS_GetLength(cx, argv[1], &np) == 0) {
+        for (int64_t i = 0; i < np && i < 16; i++) {
+            JSValue p = JS_GetPropertyUint32(cx, argv[1], (uint32_t)i);
+            const char *s = JS_IsString(p) ? JS_ToCString(cx, p) : NULL;
+            int ok = s && *s && strlen(s) < 64;
+            for (const char *q = s; ok && *q; q++) ok = *q > 0x20 && *q < 0x7f && !strchr("()<>@,;:\\\"/[]?={}", *q);
+            if (ok) pl += (size_t)snprintf(protocols + pl, sizeof protocols - pl, "%s%s", pl ? ", " : "", s);
+            JS_FreeCString(cx, s);
+            JS_FreeValue(cx, p);
+            if (!ok) {
+                JS_FreeCString(cx, url);
+                modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/net connect(): a protocol is a token of at most 63 "
+                            "characters");
+                return rejected_pending(m);
+            }
+        }
+    }
+    NetMod *n = netmod_of(m, 1);
+    Conn *c = NULL;
+    if (!n) {
+        r = JS_ThrowOutOfMemory(cx);
+    } else if (!may_reach(m, url, "wss://", "connect()") || !(c = conn_new(m, BNET_WEBSOCKET, url, &r))) {
+        r = rejected_pending(m);
+    } else if (!ready(m, n) || !bnet_open(link_, n->no, c->conn, BNET_WEBSOCKET, url, NULL, NULL, protocols, NULL, 0,
+                                          30000)) {
+        JSValue err = modrt_make_error(m, LSAPI_E_NET, url, bnet_result_name(BNET_E_UNAVAILABLE), "longshot/net connect(%s): "
+                                       "the network is not available here", url);
+        if (!JS_IsException(err)) modtogether_reject_now(m, c->promise, err);   /* (its reactions: this callback's jobs) */
+        c->promise = 0;
+        conn_drop(c);
+    }
+    JS_FreeCString(cx, url);
+    return r;
+}
+
+static JSValue n_fetch(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = mod_of(cx);
+    if (m->parent) return in_mod_only(m, "fetch()");
+    if (argc < 5 || !JS_IsString(argv[0]) || !JS_IsString(argv[1]) || !JS_IsObject(argv[2]))
+        return modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/net fetch(): (url, method, headers, body, timeout)");
+    const char *url = JS_ToCString(cx, argv[0]), *method = JS_ToCString(cx, argv[1]);
+    char *headers = NULL;
+    uint8_t *body = NULL;
+    size_t body_len = 0, hl = 0, hcap = 0;
+    double timeout = 30;
+    JSValue r = JS_UNDEFINED;
+    NetMod *n = netmod_of(m, 1);
+    Conn *c = NULL;
+    int ok = url && method && n;
+    if (!ok) {
+        r = JS_ThrowOutOfMemory(cx);
+        goto out;
+    }
+    /* the headers: "name: value\n" lines, checked by the engine's rule (bnet_headers_ok) here first */
+    JSPropertyEnum *tab = NULL;
+    uint32_t count = 0;
+    if (JS_GetOwnPropertyNames(cx, &tab, &count, argv[2], JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) {
+        r = JS_EXCEPTION;
+        goto out;
+    }
+    for (uint32_t i = 0; ok && i < count; i++) {
+        const char *k = JS_AtomToCString(cx, tab[i].atom);
+        JSValue v = JS_GetProperty(cx, argv[2], tab[i].atom);
+        const char *vs = JS_IsString(v) ? JS_ToCString(cx, v) : NULL;
+        ok = k && vs && *k && !strpbrk(k, "\r\n:") && !strpbrk(vs, "\r\n");   /* (one line each: nothing smuggled in) */
+        if (ok) {
+            const size_t need = hl + strlen(k) + strlen(vs) + 4;
+            if (need > BNET_HEADERS_MAX) ok = 0;
+            else if (need > hcap) {
+                char *g = (char *)realloc(headers, need * 2);
+                if (!g) ok = 0;
+                else headers = g, hcap = need * 2;
+            }
+            if (ok) hl += (size_t)snprintf(headers + hl, hcap - hl, "%s: %s\n", k, vs);
+        }
+        JS_FreeCString(cx, k);
+        JS_FreeCString(cx, vs);
+        JS_FreeValue(cx, v);
+    }
+    JS_FreePropertyEnum(cx, tab, count);
+    char why[200] = "";
+    if (!ok || (headers && !bnet_headers_ok(headers, why, sizeof why))) {
+        modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/net fetch(): its headers: %s",
+                    why[0] ? why : "more than 16 KB, not strings, or a name or value with a line break");
+        r = rejected_pending(m);
+        goto out;
+    }
+    if (!JS_IsNull(argv[3]) && !JS_IsUndefined(argv[3])) {
+        int binary = 0;
+        if (!(body = bytes_of(m, argv[3], &body_len, &binary, "fetch()'s body"))) {
+            r = rejected_pending(m);
+            goto out;
+        }
+    }
+    JS_ToFloat64(cx, &timeout, argv[4]);
+    if (!(timeout > 0 && timeout <= BNET_TIMEOUT_MAX_MS / 1000)) timeout = 30;
+    if (!bnet_method_ok(method, strlen(method), body != NULL)) {
+        modrt_throw(m, LSAPI_E_ARGUMENT, NULL, NULL, "longshot/net fetch(): method %s (GET and HEAD send no body)", method);
+        r = rejected_pending(m);
+        goto out;
+    }
+    if (body_len > BNET_MESSAGE_MAX) {
+        modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "longshot/net fetch(): a body is at most %u bytes", BNET_MESSAGE_MAX);
+        r = rejected_pending(m);
+        goto out;
+    }
+    if (!may_reach(m, url, "https://", "fetch()") || !rate_ok(m, n, body_len, "fetch()") ||
+        !(c = conn_new(m, BNET_FETCH, url, &r))) {
+        r = rejected_pending(m);
+        goto out;
+    }
+    if (!ready(m, n) || !bnet_open(link_, n->no, c->conn, BNET_FETCH, url, method, headers, NULL, body, body_len,
+                                   (uint32_t)(timeout * 1000))) {
+        JSValue err = modrt_make_error(m, LSAPI_E_NET, url, bnet_result_name(BNET_E_UNAVAILABLE), "longshot/net fetch(%s): "
+                                       "the network is not available here", url);
+        if (!JS_IsException(err)) modtogether_reject_now(m, c->promise, err);
+        c->promise = 0;
+        conn_drop(c);
+    }
+out:
+    JS_FreeCString(cx, url);
+    JS_FreeCString(cx, method);
+    free(headers);
+    free(body);
+    return r;
+}
+
+static JSValue n_send(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = mod_of(cx);
+    if (m->parent) return in_mod_only(m, "send()");
+    uint32_t id = 0;
+    if (argc < 2 || JS_ToUint32(cx, &id, argv[0])) return JS_EXCEPTION;
+    Conn *c = conn_of(m, id);
+    if (!c || c->kind != BNET_WEBSOCKET || !c->opened)
+        return modrt_throw(m, LSAPI_E_CONTEXT, NULL, NULL, "socket send(): the socket is closed");
+    size_t len = 0;
+    int binary = 0;
+    uint8_t *b = bytes_of(m, argv[1], &len, &binary, "send()");
+    if (!b) return JS_EXCEPTION;
+    NetMod *n = netmod_of(m, 0);
+    JSValue r = JS_UNDEFINED;
+    if (len > BNET_MESSAGE_MAX)
+        r = modrt_throw(m, LSAPI_E_LIMIT, NULL, NULL, "socket send(): a message is at most %u bytes", BNET_MESSAGE_MAX);
+    else if (!n || !rate_ok(m, n, len, "send()"))
+        r = JS_EXCEPTION;
+    else if (!link_ || !bnet_send(link_, c->conn, binary, b, len))
+        r = modrt_throw(m, LSAPI_E_NET, c->url, bnet_result_name(BNET_E_UNAVAILABLE), "socket send(): the network has gone");
+    free(b);
+    return r;
+}
+
+static JSValue n_close(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    ModRt *m = mod_of(cx);
+    if (m->parent) return in_mod_only(m, "close()");
+    uint32_t id = 0;
+    int32_t code = 1000;
+    if (argc < 1 || JS_ToUint32(cx, &id, argv[0])) return JS_EXCEPTION;
+    if (argc > 1) JS_ToInt32(cx, &code, argv[1]);
+    const char *reason = argc > 2 && JS_IsString(argv[2]) ? JS_ToCString(cx, argv[2]) : NULL;
+    Conn *c = conn_of(m, id);
+    if (c && link_) bnet_close(link_, c->conn, code, reason && strlen(reason) <= 123 ? reason : "");
+    JS_FreeCString(cx, reason);
+    return JS_UNDEFINED;
+}
+
+static JSValue n_limits(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc, (void)argv;
+    JSValue o = JS_NewObject(cx);
+    if (JS_IsException(o)) return o;
+    JS_DefinePropertyValueStr(cx, o, "connections", JS_NewInt32(cx, BNET_CONNECTIONS), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(cx, o, "messageBytes", JS_NewInt64(cx, BNET_MESSAGE_MAX), JS_PROP_ENUMERABLE);
+    JS_DefinePropertyValueStr(cx, o, "bytesPerSecond", JS_NewInt64(cx, BNET_RATE), JS_PROP_ENUMERABLE);
+    return o;
+}
+
+int modnet_define(ModRt *m, JSValueConst native) {
+    JSContext *cx = m->cx;
+    static const struct {
+        const char *name;
+        JSCFunction *fn;
+        int length;
+    } fns[] = {{"netConnect", n_connect, 2}, {"netFetch", n_fetch, 5}, {"netSend", n_send, 2}, {"netClose", n_close, 3},
+               {"netLimits", n_limits, 0}};
+    int ok = 1;
+    for (size_t i = 0; ok && i < sizeof fns / sizeof *fns; i++)
+        ok = JS_DefinePropertyValueStr(cx, native, fns[i].name, JS_NewCFunction(cx, fns[i].fn, fns[i].name, fns[i].length),
+                                       JS_PROP_ENUMERABLE) >= 0;
+    return ok;
+}
+
+/* ---- what the engine says ---- */
+
+/* "name: value\n" lines as an object (names already lower case) */
+static JSValue headers_obj(ModRt *m, const char *h) {
+    JSValue o = JS_NewObject(m->cx);
+    for (const char *p = h; p && *p && !JS_IsException(o);) {
+        const char *nl = strchr(p, '\n');
+        const size_t n = nl ? (size_t)(nl - p) : strlen(p);
+        const char *colon = memchr(p, ':', n);
+        if (colon) {
+            char name[128];
+            const size_t kl = (size_t)(colon - p) < sizeof name - 1 ? (size_t)(colon - p) : sizeof name - 1;
+            memcpy(name, p, kl);
+            name[kl] = 0;
+            const char *v = colon + 1;
+            while (v < p + n && *v == ' ') v++;
+            JSValue old = JS_GetPropertyStr(m->cx, o, name);
+            JSValue val = JS_NewStringLen(m->cx, v, (size_t)(p + n - v));
+            if (JS_IsString(old)) {   /* (a header twice: joined with ", ", as fetch() does) */
+                const char *a = JS_ToCString(m->cx, old), *b = JS_ToCString(m->cx, val);
+                char *j = a && b ? (char *)malloc(strlen(a) + strlen(b) + 3) : NULL;
+                if (j) {
+                    sprintf(j, "%s, %s", a, b);
+                    JS_FreeValue(m->cx, val);
+                    val = JS_NewString(m->cx, j);
+                    free(j);
+                }
+                JS_FreeCString(m->cx, a), JS_FreeCString(m->cx, b);
+            }
+            JS_FreeValue(m->cx, old);
+            if (modrt_utf8(v, (size_t)(p + n - v))) JS_SetPropertyStr(m->cx, o, name, val);
+            else JS_FreeValue(m->cx, val);
+        }
+        p = nl ? nl + 1 : p + n;
+    }
+    return o;
+}
+
+static void fail(Conn *c, int result, const char *reason) {
+    ModRt *m = c->m;
+    if (c->promise) {
+        JSValue err = modrt_make_error(m, LSAPI_E_NET, c->url, bnet_result_name(result), "longshot/net %s %s: %s%s%s",
+                                       c->kind == BNET_FETCH ? "fetch" : "connect", c->url, bnet_result_name(result),
+                                       reason && *reason ? ": " : "", reason ? reason : "");
+        if (!JS_IsException(err)) modtogether_settle(m, c->promise, 0, err);
+        else JS_FreeValue(m->cx, JS_GetException(m->cx));
+        c->promise = 0;
+    }
+}
+
+static void on_event(BNetEvent *ev) {
+    Conn *c = conn_of(NULL, ev->conn);
+    if (!c) return;   /* (closed and forgotten already) */
+    ModRt *m = c->m;
+    JS_UpdateStackTop(m->rt);
+    switch (ev->type) {
+    case BNET_EV_OPENED:
+        if (ev->result != BNET_OK) {
+            fail(c, ev->result, ev->reason);
+            if (c->kind == BNET_FETCH) conn_drop(c);   /* (a WebSocket's CLOSED follows and drops it) */
+            break;
+        }
+        if (c->kind == BNET_WEBSOCKET) {
+            c->opened = 1;
+            JSValue a = JS_NewArray(m->cx);
+            JS_SetPropertyUint32(m->cx, a, 0, JS_NewUint32(m->cx, c->conn));
+            JS_SetPropertyUint32(m->cx, a, 1, JS_NewString(m->cx, ev->protocol ? ev->protocol : ""));
+            JS_SetPropertyUint32(m->cx, a, 2, JS_NewString(m->cx, ev->url ? ev->url : c->url));
+            const uint32_t p = c->promise;
+            c->promise = 0;
+            modtogether_settle(m, p, 1, a);
+        } else {
+            c->status = ev->status;
+            free(c->final_url), free(c->headers);
+            c->final_url = ev->url, ev->url = NULL;
+            c->headers = ev->headers, ev->headers = NULL;
+        }
+        break;
+    case BNET_EV_DATA:
+        if (c->kind == BNET_FETCH) {
+            free(c->body);
+            c->body = ev->data, c->body_len = ev->len;
+            ev->data = NULL;
+            break;
+        }
+        if (c->opened) {
+            JSValue args[3] = {JS_NewUint32(m->cx, c->conn), JS_NULL, JS_NULL};
+            if (ev->binary) args[2] = JS_NewUint8ArrayCopy(m->cx, ev->data ? ev->data : (const uint8_t *)"", ev->len);
+            else if (modrt_utf8((const char *)(ev->data ? ev->data : (uint8_t *)""), ev->len))
+                args[1] = JS_NewStringLen(m->cx, (const char *)(ev->data ? ev->data : (uint8_t *)""), ev->len);
+            else   /* (the engine passes text it read as text; one that is not UTF-8 arrives as bytes) */
+                args[2] = JS_NewUint8ArrayCopy(m->cx, ev->data ? ev->data : (const uint8_t *)"", ev->len);
+            modtogether_deliver(m, "net-message", 3, args);
+        }
+        break;
+    case BNET_EV_CLOSED:
+        if (c->kind == BNET_FETCH) {
+            if (ev->result != BNET_OK) {
+                fail(c, ev->result, ev->reason);
+            } else if (c->promise) {
+                JSValue o = JS_NewObject(m->cx);
+                const uint8_t *b = c->body ? c->body : (const uint8_t *)"";
+                JS_DefinePropertyValueStr(m->cx, o, "status", JS_NewInt32(m->cx, c->status), JS_PROP_ENUMERABLE);
+                JS_DefinePropertyValueStr(m->cx, o, "url", JS_NewString(m->cx, c->final_url ? c->final_url : c->url),
+                                          JS_PROP_ENUMERABLE);
+                JS_DefinePropertyValueStr(m->cx, o, "headers", headers_obj(m, c->headers), JS_PROP_ENUMERABLE);
+                JS_DefinePropertyValueStr(m->cx, o, "body", JS_NewUint8ArrayCopy(m->cx, b, c->body_len), JS_PROP_ENUMERABLE);
+                JS_DefinePropertyValueStr(m->cx, o, "text",
+                                          modrt_utf8((const char *)b, c->body_len)
+                                              ? JS_NewStringLen(m->cx, (const char *)b, c->body_len) : JS_NULL,
+                                          JS_PROP_ENUMERABLE);
+                const uint32_t p = c->promise;
+                c->promise = 0;
+                modtogether_settle(m, p, 1, o);
+            }
+        } else if (!c->opened) {
+            fail(c, ev->result != BNET_OK ? ev->result : BNET_E_FAILED, ev->reason);
+        } else {
+            JSValue args[4] = {JS_NewUint32(m->cx, c->conn), JS_NewInt32(m->cx, ev->code ? ev->code : 1006),
+                               JS_NewString(m->cx, ev->result == BNET_OK && ev->reason ? ev->reason : ""),
+                               ev->result == BNET_OK ? JS_NULL
+                                                     : JS_NewString(m->cx, ev->reason && *ev->reason
+                                                                               ? ev->reason : bnet_result_name(ev->result))};
+            modtogether_deliver(m, "net-close", 4, args);
+        }
+        conn_drop(c);
+        break;
+    }
+}
+
+void modnet_frame(void) {
+    if (!link_) return;
+    for (int i = 0; i < NET_EVENTS_A_FRAME; i++) {
+        BNetEvent ev;
+        memset(&ev, 0, sizeof ev);
+        const int r = bnet_poll(link_, &ev);
+        if (r == 0) break;
+        if (r < 0) {   /* (the engine has gone: every connection with it) */
+            hos_log_at(MODRT_LOG_WARN, "mods' network: the engine has gone: every socket and request ends");
+            while (conns) {
+                Conn *c = conns;
+                if (c->kind == BNET_WEBSOCKET && c->opened) {
+                    JSValue args[4] = {JS_NewUint32(c->m->cx, c->conn), JS_NewInt32(c->m->cx, 1006), JS_NewString(c->m->cx, ""),
+                                       JS_NewString(c->m->cx, "the network engine has gone")};
+                    modtogether_deliver(c->m, "net-close", 4, args);
+                } else {
+                    fail(c, BNET_E_UNAVAILABLE, "the network engine has gone");
+                }
+                conn_drop(c);
+            }
+            for (NetMod *n = nmods; n; n = n->next) n->granted = 0;
+            bnet_link_close(link_);
+            link_ = NULL;
+            link_failed = 1;
+            return;
+        }
+        on_event(&ev);
+        bnet_event_free(&ev);
+    }
+}
+
+void modnet_gone(ModRt *m) {
+    for (Conn *c = conns, *next; c; c = next) {
+        next = c->next;
+        if (c->m != m) continue;
+        if (link_) bnet_close(link_, c->conn, 1001, "the mod stopped");
+        c->promise = 0;   /* (its promises go with its context) */
+        conn_drop(c);
+    }
+    for (NetMod **pp = &nmods; *pp; pp = &(*pp)->next)
+        if ((*pp)->m == m) {
+            NetMod *n = *pp;
+            if (link_ && n->granted) bnet_grant(link_, n->no, 0, 0, NULL, 0);
+            *pp = n->next;
+            free(n);
+            break;
+        }
+}

@@ -23,8 +23,9 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
 # Its export list is fixed for an API version: a feature a game build lacks keeps its export, which throws
 # NotAvailableError when called. A reserved module is a name kept for a later version: importing it is refused with
 # that reason, and nothing else under "longshot" resolves. A module with `js` is JavaScript Longshot ships (its source,
-# made into host/modapi/ui_js.h and the fake game's copy) with hand-written `types`, and no schema namespace: its exports
-# are what the source makes, the first time a mod imports it. Lua (after 1.0) maps "longshot/game" to
+# made into a C header and the fake game's copy) with hand-written `types` and its `guide` page, and no schema
+# namespace: its exports are what the source makes, the first time a mod imports it; its `features` are what has()
+# answers for it, and its `permissions` the ones its members check. Lua (after 1.0) maps "longshot/game" to
 # require("longshot.game"), the same table.
 
 [[module]]
@@ -47,6 +48,7 @@ doc = "The mod's log."
 name = "longshot/ui"
 js = "modapi/ui/runtime.js"
 types = "modapi/ui/longshot-ui.d.ts"
+guide = "ui.md"
 doc = """Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, windows, the settings page and \
 other mods' slots. Longshot's own reconciler, in JavaScript, run in the mod's own runtime."""
 
@@ -54,6 +56,7 @@ other mods' slots. Longshot's own reconciler, in JavaScript, run in the mod's ow
 name = "longshot/ui/jsx-runtime"
 js = "modapi/ui/runtime.js"
 types = "modapi/ui/longshot-ui.d.ts"
+guide = "ui.md"
 doc = "The JSX runtime TSX compiles to (`jsxImportSource: \"longshot/ui\"`, spec 11.2): jsx, jsxs and Fragment."
 
 [[module]]
@@ -100,10 +103,32 @@ name = "longshot/actors"
 doc = "The game's live actors (spec 9.3): a frozen list each frame, handles, and their spawned, removed and died events."
 
 [[module]]
+name = "longshot/mods"
+js = "modapi/together/runtime.js"
+types = "modapi/together/longshot-together.d.ts"
+guide = "mods-together.md"
+features = ["mods"]
+doc = """Other mods (spec 9.8): their exports (`import ... from "mod:owner/name"`, or `load()` for an optional one), \
+their events, registries several mods add to, and claims. Calls between mods are asynchronous and copy their values."""
+
+[[module]]
+name = "longshot/net"
+js = "modapi/together/runtime.js"
+types = "modapi/together/longshot-together.d.ts"
+guide = "net.md"
+features = ["net", "net.connect", "net.fetch"]
+permissions = ["net:<origin>", "net:*", "net.lan"]
+doc = """The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player \
+granted, made by Longshot's network broker; what arrives is heard at a serial phase."""
+
+[[module]]
 name = "longshot/worker"
-reserved = true
-doc = """The only module a worker's runtime may import (spec 7.4): its messages and `log`. Reserved: there are no \
-workers in this API version, so no runtime can import it yet."""
+js = "modapi/together/runtime.js"
+types = "modapi/together/longshot-together.d.ts"
+guide = "workers.md"
+features = ["worker"]
+doc = """Workers (spec 7.4): a mod starts an interpreter of its own on a host thread for heavy work, and the two talk \
+by messages. In a worker, the only module besides `longshot` and `longshot/log`."""
 
 # ---- where script runs ----
 
@@ -113,8 +138,9 @@ doc = "The mod's own interpreter, run only in the serial phases of the frame."
 
 [[context]]
 name = "worker"
-doc = """A worker the mod started: it computes and answers, and has no game API except `log` (spec 7.4). Workers do \
-not exist yet; a worker will import only `longshot/worker`."""
+doc = """A worker the mod started (`longshot/worker`): it computes and answers on a host thread, and has no game API \
+(spec 7.4). It imports only `longshot` (the version, `has()`, the errors), `longshot/log`, `longshot/worker` and its \
+mod's own files."""
 
 [[thread]]
 name = "main"
@@ -206,6 +232,24 @@ fields = [
 [[error]]
 name = "LimitError"
 doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once."
+
+[[error]]
+name = "ModCallError"
+doc = """A call to another mod's export failed (spec 9.8): the mod is not running or stopped during the call, the export \
+is not one it has, a value could not cross, or the export threw (the message says what it threw)."""
+fields = [
+  { name = "mod", type = "string", doc = "The mod called." },
+  { name = "reason", type = "string", doc = "`not-running`, `no-export`, `value`, `threw` or `refused` (game data may not reach a mod with the network)." },
+]
+
+[[error]]
+name = "NetError"
+doc = """A connection or a request failed or was refused by the network's rules (spec 9.4): an address on your own \
+network without `net.lan`, a redirect to an origin not granted, a failed handshake, an unreachable server."""
+fields = [
+  { name = "url", type = "string", doc = "The URL it was for." },
+  { name = "reason", type = "string", doc = "`refused`, `address`, `redirect`, `failed`, `timeout`, `limit`, `not-text` or `unavailable`." },
+]
 
 [[error]]
 name = "HostError"
@@ -315,3 +359,23 @@ risk = "low"
 told = "Can show its own page in the Mods tab"
 since = "0.1"
 host = "longshot/ui's mount() of a SettingsPage (host/modapi/ui.c)"
+
+[[permission]]
+name = "net:<origin>"
+risk = "medium"
+told = "Can talk to <origin>"
+since = "0.1"
+# (spec 9.4, 12.4.) One permission per origin the manifest's `net` declares (net:wss://ap.example.org:38281); the player
+# grants each. The C side keeps a mod's granted origins beside its bits (host/modapi/net.c).
+
+[[permission]]
+name = "net:*"
+risk = "high"
+told = "Can talk to any server on the internet"
+since = "0.1"
+
+[[permission]]
+name = "net.lan"
+risk = "high"
+told = "Can talk to devices on your home network"
+since = "0.1"

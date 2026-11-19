@@ -12,6 +12,8 @@
 #include "mod_json.h"
 #include "mod_manifest.h"
 #include "ui.h"
+#include "together.h"
+#include "broker_net.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -245,6 +247,8 @@ typedef struct {
     int enabled, listed;
     char *version;          /* the pin */
     uint32_t granted;       /* the permissions mods.json grants it (bits of lsapi_permission) */
+    char **granted_net;     /* the net:<origin> permissions mods.json grants it, as written there */
+    int ngranted_net;
     const Found *chosen;    /* the version the resolver chose */
     int reason;             /* (ROW_NOT_LOADED) ModOffReason */
     char other[128];
@@ -253,6 +257,8 @@ typedef struct {
     uint32_t start_grants;
     uint32_t missing;       /* (ROW_WAITS) the permissions it waits for */
     int had_granted;        /* mods.json had a "granted" list for it: a prompt for more is an update's */
+    char **start_origins;   /* the origins of its granted net:<origin> permissions, normalized (bnet_origin_of) */
+    int nstart_origins;
     char why[320];          /* what the state says: written before the state */
     ModRt *rt;
     ModRtStats stats;       /* its runtime's numbers at the last frame's end, for the menu's thread (stats_lock) */
@@ -406,9 +412,16 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
     if (granted_json) {
         ModJson *g = mod_json_parse(granted_json, strlen(granted_json), why, sizeof why);
         if (g && g->type == MOD_JSON_ARRAY)
-            for (const ModJson *e = g->child; e; e = e->next)
+            for (const ModJson *e = g->child; e; e = e->next) {
                 for (int p = 1; e->type == MOD_JSON_STRING && p < LSAPI_PERM_COUNT; p++)
                     if (!strcmp(e->str, lsapi_permissions[p].name)) r->granted |= 1u << p;
+                /* (an origin's grant, net:wss://...: kept as written, matched against the manifest's at the start) */
+                if (e->type == MOD_JSON_STRING && !strncmp(e->str, "net:", 4) && strcmp(e->str, "net:*")) {
+                    char **grown = (char **)realloc(r->granted_net, sizeof *grown * (size_t)(r->ngranted_net + 1));
+                    if (grown && (grown[r->ngranted_net] = dupstr(e->str))) r->ngranted_net++;
+                    if (grown) r->granted_net = grown;
+                }
+            }
         mod_json_free(g);
     }
 }
@@ -436,8 +449,31 @@ static const char *off_text(int reason) {
 
 static int permission_of(const char *name) {
     for (int p = 1; p < LSAPI_PERM_COUNT; p++)
-        if (!strcmp(name, lsapi_permissions[p].name)) return p;
+        if (!strchr(lsapi_permissions[p].name, '<') && !strcmp(name, lsapi_permissions[p].name)) return p;
+    /* net:<origin>: one permission per origin, all of them LSAPI_PERM_NET_ORIGIN (the origins are kept beside the bits) */
+    if (!strncmp(name, "net:", 4)) return LSAPI_PERM_NET_ORIGIN;
     return 0;
+}
+
+/* Whether the player granted this manifest permission: a bit, or for net:<origin> that very origin */
+static int row_granted(const Row *r, uint32_t have, const char *name, int p) {
+    if (p != LSAPI_PERM_NET_ORIGIN) return (int)(have >> p & 1u);   /* (have: perms.c's, mods.json's and the answers since) */
+    for (int i = 0; i < r->ngranted_net; i++)
+        if (!strcmp(r->granted_net[i], name)) return 1;
+    return 0;
+}
+
+/* A granted net:<origin>'s origin, normalized, kept for the runtime (an origin no mod can reach, ws: or http:, is not) */
+static void keep_origin(Row *r, const char *perm) {
+    char origin[300];
+    const char *rest = NULL;
+    if (!bnet_origin_of(perm + 4, origin, sizeof origin, &rest) || *rest) return;
+    for (int i = 0; i < r->nstart_origins; i++)
+        if (!strcmp(r->start_origins[i], origin)) return;
+    char **grown = (char **)realloc(r->start_origins, sizeof *grown * (size_t)(r->nstart_origins + 1));
+    if (!grown) return;
+    r->start_origins = grown;
+    if ((grown[r->nstart_origins] = dupstr(origin))) r->nstart_origins++;
 }
 
 /* The grants a row has now: host/modapi/perms.c's, which hold mods.json's and every answer and switch since (the player's
@@ -481,14 +517,19 @@ static int can_start(Row *r) {
     for (int i = 0; i < m->npermissions; i++) {
         const int p = permission_of(m->permissions[i]);
         if (!p) ADD(unknown, u, "%s%s", u ? ", " : "", m->permissions[i]);
-        else if (!(have >> p & 1u)) ADD(missing, k, "%s%s", k ? ", " : "", m->permissions[i]), lacks |= 1u << p;
+        else if (!row_granted(r, have, m->permissions[i], p))
+            ADD(missing, k, "%s%s", k ? ", " : "", m->permissions[i]), lacks |= 1u << p;
         else grants |= 1u << p;
+        if (p == LSAPI_PERM_NET_ORIGIN && row_granted(r, have, m->permissions[i], p)) keep_origin(r, m->permissions[i]);
         if (p) ADD(listed, l, "%s\"%s\"", l ? ", " : "", m->permissions[i]);
     }
 #undef ADD
     for (int i = 0; i < m->noptional_permissions; i++) {
         const int p = permission_of(m->optional_permissions[i]);
-        if (p && (have >> p & 1u)) grants |= 1u << p;
+        if (p && row_granted(r, have, m->optional_permissions[i], p)) {
+            grants |= 1u << p;
+            if (p == LSAPI_PERM_NET_ORIGIN) keep_origin(r, m->optional_permissions[i]);
+        }
     }
     if (u) {
         set_state(r, ROW_CANNOT, "it needs permissions this Longshot does not have (API %s): %s", LSAPI_VERSION, unknown);
@@ -657,6 +698,11 @@ int modrt_broken(const char *id) {
     return 0;
 }
 
+const ModManifest *modrt_loaded_manifest(const char *id) {
+    const Row *r = row_of(id);
+    return r && r->chosen && modrt_loads(id) ? &r->chosen->man : NULL;
+}
+
 int modrt_loads(const char *id) {
     const Row *r = row_of(id);
     if (!r || !r->chosen) return 0;
@@ -692,6 +738,16 @@ static int start_pending(void) {
             modstore_attach(r->id, man->version.major, man->version.minor, man->version.patch);
         modrt_settings_attach(r->id, man);   /* (its declared settings' values: host/modapi/settings.c, no permission) */
         ModRt *m = modrt_create(r->id, r->root, r->start_grants, MODRT_HEAP_LIMIT, why, sizeof why);
+        if (m) {   /* (what working with others needs before the entry runs: its imports and its grants; together.h) */
+            m->man = man;
+            for (int p = 0; p < man->npermissions; p++)
+                if (!strcmp(man->permissions[p], "romfs.read") || !strncmp(man->permissions[p], "memory.read", 11))
+                    m->raw_data = 1;
+            if (r->nstart_origins) {
+                m->origins = r->start_origins, m->norigins = r->nstart_origins;
+                r->start_origins = NULL, r->nstart_origins = 0;
+            }
+        }
         if (m && !modrt_run_entry(m, man->entry, why, sizeof why)) {
             modrt_destroy(m);
             m = NULL;
@@ -709,6 +765,7 @@ static int start_pending(void) {
             return 1;
         }
         r->rt = m;
+        modtogether_started(m);   /* (its claims: longshot/mods claimant()) */
         set_state(r, ROW_RUNNING, NULL);
         hos_log_at(MODRT_LOG_INFO, "script runtime: started %s %u.%u.%u (%.1f ms, %zu KB of its %zu MB heap, %d "
                    "subscriptions)", r->id, man->version.major, man->version.minor, man->version.patch,
@@ -794,6 +851,7 @@ static void on_update(void *user, uint64_t frame) {
     modrt_settings_fire();  /* (settings.changed, order 8: host/modapi/settings.c) */
     modrt_perms_fire();     /* (permissions.changed, order 9: host/modapi/perms.c) */
     modrt_input_frame();    /* (the actions' and the pointer's events, orders 10 to 12, then the pad's filters: input.c) */
+    modtogether_frame();    /* (calls between mods and their answers, mods' events, registries, the network, workers) */
     modui_update_end();     /* (each mod's UI batch, once, after its update listeners: longshot/ui's requestFlush) */
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
     modrt_rules_frame();    /* (the rules added or removed this frame, to the game's table: host/modapi/rules.c) */

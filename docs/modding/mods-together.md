@@ -1,0 +1,221 @@
+# Mods working together
+
+A mod can call another mod's functions, hear its events, add to lists several mods share, and see which mod holds a
+claim. Everything between two mods goes through Longshot, which copies the values and knows who is calling. This page is
+for mod authors; [For contributors](#for-contributors) at the end says how the host does it. The design is the
+[Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec), section 9.8.
+
+The module is `longshot/mods`. It needs no permission. Its types are in `@longshot/api`
+(`modapi/together/longshot-together.d.ts`).
+
+## A library and a mod that uses it
+
+The library lists the functions other mods may call in its manifest's `exports`, and exports them from its entry
+module:
+
+```json
+{ "id": "mooki/item-names", "version": "2.0.0", "runtime": "js", "entry": "dist/main.js",
+  "exports": ["displayName"] }
+```
+
+```ts
+// mooki/item-names, src/main.ts
+export function displayName(item: string): string {
+  return item.replace(/^Item_/, "").replace(/_/g, " ");
+}
+```
+
+A mod that names the library in its `dependencies` imports it with the `mod:` prefix:
+
+```json
+{ "id": "mooki/heart-tracker", "dependencies": ["mooki/item-names >= 2.0.0"] }
+```
+
+```ts
+import { displayName } from "mod:mooki/item-names";
+
+const name = await displayName("Item_Bomb");   // "Bomb"
+```
+
+- **Calls are asynchronous.** The function is the library's own, written as an ordinary function, but a call from another
+  mod returns a Promise. The call is made at the next serial phase of the frame (after `update`), in the library's own
+  runtime, and its answer settles the caller's promise in the same step. A library function that is itself `async` works
+  the same way: the caller's promise settles when the library's does.
+- **Values cross, nothing else.** The arguments and the answer are copied as the API's structured values (JSON's data,
+  at most 256 KB, the same values `longshot/storage` keeps). A function, a class instance, a `Map` or `undefined` inside
+  a value is refused with `ModCallError` (reason `value`). A trailing `undefined` argument is left out, so optional
+  parameters work; an answer of `undefined` arrives as `null`.
+- **Time is the caller's.** The library's time in the call counts against the calling mod's frame budget (spec 7.5).
+  The call itself has the 5 ms a callback has.
+- **Only declared dependencies are imported.** `import ... from "mod:x/y"` resolves only when `x/y` is in the importer's
+  `dependencies` as a required dependency (`"x/y >= 1.0.0"`) or an unordered one (`"~ x/y"`). An optional one is refused
+  at the import: it may not be there, so use `load()` (below). Only the names in the library's `exports` can be
+  imported; a name it lists but its entry module does not export answers `ModCallError` (reason `no-export`).
+- **The published types.** `longshot-mod build` writes the library's `dist/mod.d.ts`, declaring the module
+  `"mod:<id>"` with each export's return type wrapped in `Promise`, as dependents see it. The portal publishes it with
+  the release (spec 9.8).
+
+What a call can be refused with: `ModCallError`, whose `mod` is the mod called and whose `reason` says why:
+
+| `reason` | When |
+|---|---|
+| `not-running` | The library is not running: it failed to start, it stopped, or it stopped before it answered |
+| `no-export` | The library does not export a function of that name |
+| `value` | An argument or the answer is not a value that can cross |
+| `threw` | The library's function threw, or its promise rejected; the message says what it threw |
+| `refused` | A value would cross from a mod holding raw game data to one holding the network (spec 12.5) |
+
+When the library throws one of the API's own errors (`PermissionError`, `ArgumentError`...), the caller gets that error,
+with its fields, rather than a `ModCallError`.
+
+### Optional dependencies: `load()`
+
+```ts
+import { load } from "longshot/mods";
+
+const minimap = await load("ana/minimap");   // its exports, or null when it is not running
+if (minimap) await minimap.addPin({ x: 1, y: 2 });
+```
+
+`load(id)` takes a mod named in `dependencies` (optional, above all: `"? ana/minimap >= 1.1.0"`) and resolves at the next
+serial phase with an object of its exports, each an async function, or `null` when that mod is not running. A mod that is
+not a dependency is refused with `ArgumentError`. `running(id)` says whether a mod is running now.
+
+### Who is calling, and guarded exports
+
+A function runs with the permissions of the mod that defined it, not the caller's. While an export runs, `caller()` is the
+id of the mod that called it (`null` outside a call). It is set for the function's synchronous part: read it before the
+first `await`.
+
+An export that does something with a permission can require the caller to hold it too:
+
+```ts
+import { guard } from "longshot/mods";
+import items from "longshot/items";
+
+export const grant = guard("items.grant", (item: string) => items.grant(item));
+```
+
+Called by another mod that does not hold `items.grant`, it throws `PermissionError` to that mod, naming the permission.
+Called from the library itself, it runs as it is. The portal flags a mod that holds a medium or higher permission and
+exports functions without a guard.
+
+## Events between mods
+
+```ts
+// mooki/heart-tracker: its own event
+import { event } from "longshot/mods";
+const changed = event<{ hearts: number }>("changed");
+changed.emit({ hearts: 3 });
+
+// any other mod
+import { event } from "longshot/mods";
+event<{ hearts: number }>("mooki/heart-tracker:changed").on((e) => log.info(`${e.hearts} hearts`));
+```
+
+- A short name (`"changed"`: a lower-case letter, then letters and digits) is the mod's own event; other mods hear it as
+  `"<its id>:changed"`. Only the mod itself emits it, so a mod cannot speak as another: `emit()` on another mod's event
+  throws `ContextError`. `emit("changed", data)` is the same as `event("changed").emit(data)`.
+- Any mod can listen, with no dependency: events are the way to couple mods that may or may not both be installed.
+- The data is copied when it is emitted (256 KB at most). Listeners are called at the next serial phase, in the mods'
+  load order, each with its own copy. An event emitted while another mod's call or event is being handled is heard in the
+  same step, in the next of its rounds ([below](#for-contributors)).
+- A mod emits at most 256 events a frame (`LimitError` past that) and listens to at most 256 names.
+- `on()` returns a `Subscription` (`off()`, or `using`), as the game's events do.
+
+## Registries: lists several mods add to
+
+```ts
+import { registry } from "longshot/mods";
+
+const markers = registry<{ x: number; z: number; label: string }>("markers");
+using entry = markers.add({ x: 10, z: -4, label: "Chest" });
+for (const { mod, entry } of markers.list()) draw(mod, entry);
+markers.changed.on(() => redraw());
+```
+
+- `list()` gives every entry, in the mods' load order, then the order each mod added them, each with the `mod` that added
+  it. Entries are copied values (64 KB each); `remove()` takes one out, and a stopped mod's entries go with it.
+- Longshot's own registries are `keybinds`, `hud`, `markers`, `commands`, `items`, `locations` and `actors` (spec 9.8).
+  In this version they are lists mods share; the engine's menus that resolve them (the keybind conflicts, the command
+  palette, the map layer) come with their own pieces.
+- A short name (`"targets"`) is the mod's own registry, which others name `"<its id>:targets"`; a full name is another
+  mod's. Any mod can add to any registry.
+- `changed` is heard at the next serial phase after an entry was added or removed.
+- Limits: 128 registries in all, 256 entries a mod in one registry.
+
+## Claims
+
+A mod lists what it takes for itself alone in its manifest's `claims` (the reward table, the controller, a save
+profile). Two enabled mods with the same claim are a conflict shown before the game starts
+([manifest.md](manifest.md#how-the-resolver-decides)). While the game runs, a declared claim is kept for its mod: a call
+of the API that needs a claim (the camera's override, an exclusive input filter) takes it for the mod that makes it, and
+another mod's call is refused with `ClaimError` (`claim`, `holder`) while one holds it or declares it. A mod may take a
+claim it did not declare only while no running mod holds or declares it; it is given back when its handle is released or
+the mod stops, and the Mods tab says what each mod holds or was refused. `claimant(claim)` says which running mod holds a
+claim, or else declares it (or `null`), and `claims()` lists the claims this mod's manifest declares.
+
+## Game data stays on the PC
+
+A mod holding raw game data (`romfs.read`, `memory.read`) never sends a value to a mod holding the network (any `net`
+permission): its calls and answers are refused (`ModCallError`, reason `refused`), its events are not delivered to such
+a mod, and its registry entries are not listed to one (spec 12.5). Neither raw permission is in this API version yet, so
+the rule is in place before its first user.
+
+## Testing it
+
+The fake game runs several mods together: see the [lib-and-dependent example](../../modapi/examples/lib-and-dependent)
+and its tests (`game.addMod(folder)`, and `game.fakeMod(id, { exports })` to stand in for a mod a test does not have).
+
+## For contributors
+
+The module is JavaScript Longshot ships, `modapi/together/runtime.js` (one source for `longshot/mods`, `longshot/net`
+and `longshot/worker`), made into `host/modapi/together_js.h` by `modapi/generate.py` and evaluated in a mod's runtime
+at its first import of one of them (`host/modapi/ui_module.c`). It is a thin layer: every check is the host's, in C.
+
+| File | What it holds |
+|---|---|
+| `host/modapi/together.h` | The interface and the limits |
+| `host/modapi/together.c` | The native object; exports and their calls, `load()`, events, registries; the together step |
+| `host/modapi/claims.c` | The claims at run time: `modrt_claim_take`/`release`/`holder`, `modrt_claims_gone`, `modrt_claims_note` (the same file and interface as the input branch's, so the two join as one) |
+| `host/modapi/worker.c` | Workers ([workers.md](workers.md)) |
+| `host/modapi/net.c` | The network, the game's side ([net.md](net.md); the engine is `host/broker_net.c`, [broker-net.md](../broker-net.md)) |
+| `host/mod_manifest.c` | `exports` and `net` in mod.json ([manifest.md](manifest.md)) |
+| `tests/test_mods_together.py` | The runtime with the stub host: calls, errors, events, registries, claims, workers, the network's refusals |
+
+The native object's members, which the fake game's copy (`modapi/packages/mod-tools/lib/`) implements too:
+
+| Member | Does |
+|---|---|
+| `context`, `self` | `"mod"` or `"worker"`; the mod's id |
+| `onDeliver(fn)` | What arrives is `fn(kind, ...)` at a serial phase: `event` (name, data, from), `registry` (name), `net-message` (socket, text, bytes), `net-close` (socket, code, reason, error), `worker-message` (worker, value), `worker-error` (worker, message, stopped), `worker-exit` (worker), and in a worker `parent-message` (value) |
+| `running(id)`, `caller()`, `callerHas(p)`, `checkPermission(p)` | As above; `checkPermission` throws `ArgumentError` for a name that is not a permission |
+| `load(id)`, `call(id, name, args)` | Promises: the export names (or null), a call's answer |
+| `listen(name, on)`, `emit(local, data)` | The event names this mod hears; an event of its own, queued |
+| `regAdd`, `regRemove`, `regList`, `regWatch` | A registry's entries, and whether this mod hears its changes |
+| `claimant(c)`, `claims()` | `host/modapi/claims.c`'s holder, else `loader.c`'s `modrt_claim_declarer`; the manifest's `claims` |
+| `netConnect`, `netFetch`, `netSend`, `netClose`, `netLimits` | `host/modapi/net.c` |
+| `workerStart`, `workerPost`, `workerStop`, `parentPost`, `workerLimits` | `host/modapi/worker.c` |
+
+**The together step** (`modtogether_frame`, from `host/modapi/loader.c`'s `on_update`, after `update` and the items'
+events, before the UI's flush and the writes): the network's events and the workers' messages, then up to 8 rounds while
+anything waits. Each round hears the mods' events in the order emitted, tells the watchers of the registries that changed,
+then makes the calls between mods and settles their answers. What a round's callbacks emit, change or call is the next
+round's; what is left after 8 waits for the next frame. The fake game steps the same way.
+
+**A call**: the caller's `call()` converts the arguments to JSON text in the caller's runtime and queues them with the
+caller's promise. At the step the callee's export is read from its entry module's namespace (kept by `modrt_run_entry`),
+the arguments are parsed in the callee's runtime, and the function runs with `modrt_call_ex` under 5 ms with `caller`
+set. A throw is the caller's rejection, not the callee's fault (an interrupt or running out of memory still is). An answer
+that is a promise still waiting gets reactions (`then`) that queue the answer when it settles. The answer is JSON again,
+parsed in the caller's runtime. A mod that stops answers what it owed with `not-running` (`modtogether_gone`, from
+`modrt_destroy`).
+
+**Decided here, where the spec was silent**:
+
+- Exports are functions only (a constant is a function returning it). The manifest lists their names, so an import links
+  before the library runs, and the published types come from one list.
+- A call's values are the API's structured values, not a structured clone (no `Map`, `Date` or typed array), so they are
+  the same in every language later.
+- `caller()` is a function, not a property, because module objects are frozen.
+- Mods' events are named `<owner>/<name>:<event>`, and a mod's registries `<owner>/<name>:<registry>`.

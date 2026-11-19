@@ -729,14 +729,25 @@ static void pack_note(const char *key, uint32_t was, uint32_t now, void *ctx) {
     if ((*pn->lines)++ < 16) hos_log("mods: resource size table: %s in %s (%s): entry %u -> %u", key, pn->pack, pn->mod, was, now);
 }
 /* the members of the pack e serves, raised in out against the game's table base and the game's copy of the pack: the number
-   raised, -1 when it cannot be read as a pack (a frame without the game's dictionary, not a SARC archive) */
-static int pack_members(const Entry *e, const char *host, const Restbl *base, Restbl *out, int *lines) {
+   raised, -1 when it cannot be read as a pack (a frame without the game's dictionary, not a SARC archive), with *why which
+   copy failed. A game's copy that is there but cannot be read is a failure too, not a pack the game lacks: that would
+   estimate every member */
+static int pack_members(const Entry *e, const char *host, const Restbl *base, Restbl *out, int *lines, const char **why) {
     size_t n = 0, orig_n = 0;
     uint8_t *mod = hos_zs_read(host, &n, PACK_MAX), *orig = NULL;
     char game[MAX_PATH];
-    if (mod && game_file(e->rel, game, sizeof game)) orig = hos_zs_read(game, &orig_n, PACK_MAX);   /* (none: each an estimate) */
+    if (!mod) {
+        *why = "the mod's copy cannot be decompressed";
+        return -1;
+    }
+    if (game_file(e->rel, game, sizeof game) && !(orig = hos_zs_read(game, &orig_n, PACK_MAX))) {
+        free(mod);
+        *why = "the game's copy cannot be decompressed";
+        return -1;
+    }
     PackNote pn = {e->rel, e->mod >= 0 ? mods[e->mod].name : "", lines};
-    const int r = mod ? restbl_pack_raise(out, base, mod, n, orig, orig_n, pack_note, &pn) : -1;
+    const int r = restbl_pack_raise(out, base, mod, n, orig, orig_n, pack_note, &pn);   /* (orig NULL: each an estimate) */
+    if (r < 0) *why = orig ? "the mod's or the game's copy is not a SARC archive" : "the mod's copy is not a SARC archive";
     free(mod);
     free(orig);
     return r;
@@ -810,11 +821,12 @@ static int fit_sizes(const char *game_dir) {
         const int zs = ends_ci(e->rel, ".zs");
         if (ends_ci(e->rel, ".pack.zs")) {   /* (a pack: its members' entries, then its own below) */
             const int64_t p0 = hos_now_ns();
-            const int r = pack_members(e, host, base, out, &lines);
+            const char *why = "";
+            const int r = pack_members(e, host, base, out, &lines, &why);
             pack_ns += hos_now_ns() - p0;
             if (r < 0 && bad_packs++ < 4)
-                hos_log("mods: %s (%s) cannot be read as a pack: its members keep the game's entries", e->rel,
-                        e->mod >= 0 ? mods[e->mod].name : "");
+                hos_log("mods: %s (%s) cannot be read as a pack (%s): its members keep the game's entries", e->rel,
+                        e->mod >= 0 ? mods[e->mod].name : "", why);
             members += r > 0 ? r : 0;
             packs += r > 0;
         }

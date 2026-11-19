@@ -358,7 +358,8 @@ def mods_checks(cc, tmp, zstandard):
     check(e(D + "Same.bgyml") == 5400, "Same: %d" % e(D + "Same.bgyml"))
     check(e(D + "Plain.bgyml") == grow(5600, 100, 250), "a pack without a dictionary: %d" % e(D + "Plain.bgyml"))
     check(e(D + "Bad.bgyml") == 5700, "the pack that cannot be read: %d" % e(D + "Bad.bgyml"))
-    check("mods: %s (04-bad) cannot be read as a pack: its members keep the game's entries" % BAD_PACK in out,
+    check("mods: %s (04-bad) cannot be read as a pack (the mod's copy cannot be decompressed): its members keep the game's "
+          "entries" % BAD_PACK in out,
           "the unreadable pack is not named:\n" + out)
     check("2 for the members of 2 packs, served from modcache" in out and " of which packs " in out,
           "the log line's count and its parts of the time:\n" + out)

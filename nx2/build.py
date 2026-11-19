@@ -1775,7 +1775,7 @@ def main():
         print("build: LONGSHOT_CHUNK_OPT: %d lifted chunks at -%s: %s" % (len(CHUNK_OPT_O2), chunk_level(), " ".join(sorted(CHUNK_OPT_O2))), flush=True)
     srcs = [os.path.join(gen, c) for c in chunks]
     host_srcs = []
-    srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c")] + \
+    srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c", "a64_sites.c")] + \
             [os.path.join(rt64, "a64_rt.c")]
     if a.standalone:
         srcs += [os.path.join(gen, f) for f in ("a64_stubs.c", "hos_image.c", "nvn2_exports.c")]

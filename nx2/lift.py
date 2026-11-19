@@ -233,6 +233,7 @@ def main():
         def tables():   # (the runtime tables and the standalone files: they read the image, not the lifted C)
             lines = []
             a64_rtgen.write(gen)
+            hooks.write(gen, getattr(L, "hook_sites", []))   # (a64_sites.c: the sites' names and bytes, none too)
             if a.standalone:
                 start, exit_ = standalone.write_image_c(gen, img, meta, a.exefs)
                 lines.append("standalone: hos_image.c (thread hooks %#x, %#x), %d import stubs" % (

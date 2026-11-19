@@ -12,9 +12,12 @@ compiles to.
     installs them), a made-up function with an entry site and an after site: with local registers on, the entry line comes
     after the locals are loaded and reads them all again after a call that lets the function go on; the after site's C
     follows its instruction; with no sites the function is written as before;
-  - every table in nx2/sites/ is valid.
+  - every table in nx2/sites/ is valid;
+  - the host's side, host/hook_sites.c, compiled with the a64_sites.c nx2/hooks.py writes for three made-up sites: a
+    handler attached by name (HOS_SITE: before main), handlers called in the order attached until one says the function
+    is done, a site's byte set only while it has a handler, an unknown name and a full site refused.
 
-    python -I -B tests/test_hook_sites.py
+    python -I -B tests/test_hook_sites.py [--cc gcc]
 """
 import collections
 import os
@@ -297,12 +300,81 @@ def check_tables():
     print("ok   nx2/sites/: %d table(s), each valid" % len(names))
 
 
+HOST_FIXTURE = r'''#include <stdio.h>
+#include <stdlib.h>
+#include "hook_sites.h"
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+extern volatile unsigned char hos_sites[];   /* (a64_sites.c, written by nx2/hooks.py write for three made-up sites) */
+static int order[16], n;
+static int first(Ctx *c, void *user) { (void)c; order[n++] = 1; return (int)(intptr_t)user; }
+static int second(Ctx *c, void *user) { (void)c; (void)user; order[n++] = 2; return 0; }
+static int at_start(Ctx *c, void *user) { (void)c; (void)user; order[n++] = 9; return 0; }
+HOS_SITE("beta", at_start)
+int main(void) {
+    Ctx c;
+    CHECK(hos_sites[1] == 1 && hos_sites[0] == 0 && hos_sites[2] == 0);   /* HOS_SITE attached before main, only its site */
+    CHECK(hos_site_find("gamma") == 2 && hos_site_find("delta") == -1);
+    CHECK(hos_site_attach("delta", first, 0) == -1);   /* a site this lift lacks: nothing attached */
+    CHECK(hos_site_call(&c, 0) == 0 && n == 0);   /* a site with no handler: nothing runs */
+    CHECK(hos_site_attach("alpha", first, (void *)0) == 0 && hos_site_attach("alpha", second, 0) == 0 && hos_sites[0] == 1);
+    CHECK(hos_site_call(&c, 0) == 0 && n == 2 && order[0] == 1 && order[1] == 2);   /* in the order attached */
+    n = 0;
+    CHECK(hos_site_attach("gamma", first, (void *)1) == 2 && hos_site_attach("gamma", second, 0) == 2);
+    CHECK(hos_site_call(&c, 2) == 1 && n == 1);   /* the first that says the function is done stops the rest */
+    n = 0;
+    CHECK(hos_site_call(&c, 1) == 0 && n == 1 && order[0] == 9);
+    CHECK(hos_site_call(&c, 3) == 0 && hos_site_call(&c, 1000) == 0);   /* past the lift's sites: nothing */
+    int k = 0;
+    while (hos_site_attach("alpha", second, 0) == 0) k++;
+    CHECK(k > 0 && k < 64);   /* a site's handlers are bounded: a full site refuses one more */
+    printf("PASS: host/hook_sites.c attaches by name and calls in order\n");
+    return 0;
+}
+'''
+
+
+def check_host(cc):
+    """host/hook_sites.c compiled with a made-up site table (and a hos.h giving only Ctx), run"""
+    import subprocess
+    with tempfile.TemporaryDirectory(prefix="hook-sites-host-") as d:
+        with open(os.path.join(d, "hos.h"), "w", encoding="utf-8") as f:
+            f.write("#pragma once\n#include <stdint.h>\ntypedef struct { uint64_t x[32]; } Ctx;\n")
+        with open(os.path.join(d, "fixture.c"), "w", encoding="utf-8") as f:
+            f.write(HOST_FIXTURE)
+        exe = os.path.join(d, "fixture.exe")
+        host = os.path.join(ROOT, "host")
+        # (copied beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
+        for name in ("hook_sites.h", "hook_sites.c"):
+            shutil_copy(os.path.join(host, name), d)
+        made = [hooks.Site(i, n, "after", [], 0, "main", None, None, "") for i, n in enumerate(("alpha", "beta", "gamma"))]
+        sites_c = hooks.write(d, made)
+        subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", os.path.join(d, "fixture.c"),
+                        os.path.join(d, "hook_sites.c"), sites_c, "-o", exe], check=True)
+        r = subprocess.run([exe], capture_output=True, text=True)
+        if r.returncode != 0:
+            fail("host/hook_sites.c: " + (r.stderr or r.stdout).strip())
+    print("ok   host: attached by name (at start too), called in order, stopped by a done function, bounded")
+
+
+def shutil_copy(src, dst):
+    import shutil
+    shutil.copy(src, dst)
+
+
+RUN_ALL_ARGS = ["--cc", "gcc"]
+
+
 def main():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--cc", default="gcc")
+    a = p.parse_args()
     check_parse()
     check_resolve()
     check_install()
     check_emitted()
     check_tables()
+    check_host(a.cc)
     print("PASS: hook sites: the table, the resolver and what a site compiles to")
 
 

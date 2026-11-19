@@ -248,7 +248,7 @@ value model's (the spec's 7.1):
 | `string` | UTF-8 text | `lsapi_str` (pointer, length) | `string` |
 | `bytes` | a byte buffer (no user yet) | `lsapi_bytes` | `Uint8Array` |
 | `value` | as log's variadic parts: anything, shown as text. Anywhere else, a structured value: JSON's data within `api.toml`'s `[value]` limits (depth, bytes), crossing as checked JSON text (`LSAPI_V_JSON`) | `lsapi_value` (parts); `lsapi_json` | `unknown` (parts); `Value` |
-| `feature` | a feature's name, of the closed list (has()'s parameter): any other is an `ArgumentError` | `lsapi_feature` | `Feature` |
+| `feature` | a feature's name (has()'s parameter): any text at run time, `LSAPI_FEATURE_NONE` for a name this version does not have (has() says false); the types name the closed list | `lsapi_feature` | `Feature` |
 | a `[[unit]]` | an `int` or `number` with a meaning (`QuarterHearts`, `Seconds`, `Hours`), named in the types | its number type | `type QuarterHearts = number` |
 | `list<T>` | as a result only, of `bool`, `int`, `number` or `string` (`storage.*.keys`) | `lsapi_<t>_list` (pointer, count; `LSAPI_V_LIST`) | `readonly T[]` |
 | `T?` | T or nothing | `bool has_x` beside the field | `T \| null` |
@@ -330,7 +330,8 @@ The interface's name is a type name (UpperCamelCase, not taken); an interface no
   list and which argument (`unknown_name`).
 - **Features**: every namespace but `longshot`'s own, every function and event in them (`game.flags.get`,
   `game.frame`), and every field feature (named by its record's path). The module `longshot`'s own members always
-  exist. The list is closed: `has()` refuses any other name, and the types know the union.
+  exist. The types' `Feature` union is this version's closed list; at run time `has()` takes any text and answers
+  `false` for a name the version does not have (a newer API's), so a mod for a newer API asks an older game.
 - A function cached per frame takes nothing and returns a record that has a `frame` field.
 
 ## The C bindings

@@ -1,6 +1,6 @@
 // UI cases: a test mod for longshot/ui's reconciler, never to be published. Each case is a small tree, chosen by the
 // setting "case" (a test sets it before the mod starts), that its tests in test/ drive through the fake game: keys,
-// effects, a component that throws, hooks out of order, useFrame, useGame, settings, slots, a refused batch.
+// effects, a component that throws, hooks out of order, useFrame, useGame and its equality, settings, slots, a refused batch.
 // Plain JavaScript with h(): no build step.
 
 import { Badge, Button, Column, List, Row, SettingsPage, Slot, Text, TextInput, Toggle, Window, h, mount, useEffect,
@@ -100,7 +100,25 @@ function Refused() {
     h(Button, { onPress: () => setBad(true) }, "Break"));
 }
 
-const CASES = { keys: Keys, idle: Idle, effects: Effects, throws: Throws, order: Order, frame: Ticker, game: Rupees,
+// useGame's equality: a new { life, rupees } each update is the same value when its parts are (shallow, the default);
+// isEqual decides instead when given (here: rupees by the ten)
+function Purse() {
+  const renders = useRef(0);
+  renders.current++;
+  const link = useGame(() => ({ life: player.state()?.life ?? 0, rupees: player.state()?.rupees ?? 0 }));
+  const tens = useGame(() => player.state()?.rupees ?? 0, (a, b) => Math.floor(a / 10) === Math.floor(b / 10));
+  return h(Window, { id: "purse" }, h(Text, null, "life " + link.life + " tens " + Math.floor(tens / 10)),
+    h(Text, null, "renders " + renders.current));
+}
+
+function Tens() {
+  const renders = useRef(0);
+  renders.current++;
+  const rupees = useGame(() => player.state()?.rupees ?? 0, (a, b) => Math.floor(a / 10) === Math.floor(b / 10));
+  return h(Window, { id: "tens" }, h(Text, null, "rupees " + rupees), h(Text, null, "renders " + renders.current));
+}
+
+const CASES = { keys: Keys, idle: Idle, effects: Effects, throws: Throws, order: Order, frame: Ticker, game: Rupees, purse: Purse, tens: Tens,
   settings: Settings, slots: Slots, chat: Chat, refused: Refused };
 
 function Pick() {

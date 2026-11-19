@@ -88,10 +88,11 @@ export function checkValue(schema, type, value, where) {
     case "unit":
       return checkValue(schema, type.of, value, where);
     case "feature":
+      // (any text: a name this API version does not have is no feature here, and has() says false, as the game's
+      // lsapi_arg_feature does; the types keep the closed list)
       if (typeof value !== "string")
         return where + " must be a string";
-      return schema.features.some((f) => f.name === value) ? null
-        : where + " names no feature of API " + schema.version + " (" + JSON.stringify(value) + ")";
+      return null;
     case "list": {
       if (!Array.isArray(value))
         return where + " must be a list";

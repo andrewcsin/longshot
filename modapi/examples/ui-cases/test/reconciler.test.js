@@ -78,6 +78,29 @@ export default {
     assert.equal(game.ui.text(), "rupees 7 renders 2");
   },
 
+  "useGame compares a new object shallowly by default": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, rupees: 5 });
+    await start(game, "purse");
+    assert.equal(game.ui.text(), "life 12 tens 0 renders 1");
+    await game.frames(5);   // (a new { life, rupees } each update, the same parts: no render)
+    assert.equal(game.ui.text(), "life 12 tens 0 renders 1");
+    game.setPlayer({ life: 8 });
+    await game.frames(1);
+    assert.equal(game.ui.text(), "life 8 tens 0 renders 2");
+  },
+
+  "useGame's isEqual decides when given": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ rupees: 5 });
+    await start(game, "tens");
+    assert.equal(game.ui.text(), "rupees 5 renders 1");
+    game.setPlayer({ rupees: 9 });
+    await game.frames(2);   // (5 and 9: the same ten, so the same to it)
+    assert.equal(game.ui.text(), "rupees 5 renders 1");
+    game.setPlayer({ rupees: 12 });
+    await game.frames(1);
+    assert.equal(game.ui.text(), "rupees 12 renders 2");
+  },
+
   "useSetting reads and sets a declared setting, and hears the player change it": async (game, assert) => {
     await start(game, "settings");
     const toggle = game.ui.find({ type: "Toggle", label: "Loud" });

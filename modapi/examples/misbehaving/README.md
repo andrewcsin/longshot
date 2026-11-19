@@ -17,7 +17,7 @@ Each update, the mod does what the name of Link's map says (the tests pick the m
 | `misbehave-flood` | 150 log lines in one frame | no error: the first 100 are kept, the rest dropped, and once the second is over the log says `50 log lines dropped` |
 | `misbehave-loop` | a listener that never returns | cut off after 2 s: a `Timeout` fault, and the next frames run normally |
 | `misbehave-wrong-type` | `has(42)` | `ArgumentError`: the feature must be a string |
-| `misbehave-unknown-feature` | `has("player.state.mana")` | `ArgumentError`: no feature of the API by that name (not `false`: the list is closed) |
+| `misbehave-unknown-feature` | `has("player.state.mana")` | no error: `false`, as for a feature of a newer API (the types list this version's names, so TypeScript marks it) |
 | `misbehave-no-argument` | `flags.has()` | `ArgumentError`: it takes 1 argument |
 | `misbehave-lone-surrogate` | `log.info("\uD83D")` | `ArgumentError`: not well-formed text; nothing logged |
 | `misbehave-bad-option` | `update.on(fn, { once: true })` | `ArgumentError`, naming the option API 0.1 does not have |

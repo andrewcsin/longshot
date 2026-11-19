@@ -337,10 +337,12 @@ declare module "longshot/ui" {
   export function useEffect(fn: () => void | (() => void), deps?: readonly unknown[]): void;
   /**
    * selector()'s value, read again at each `update` (it needs the permission the calls in it need, state.read for
-   * player.state()); the component renders again only when the value changes (by value, or shallowly for an object
-   * or an array).
+   * player.state()); the component renders again only when the value changes. By default that is shallow: `Object.is`,
+   * or, for two plain objects or two arrays, their own keys' values by `Object.is` one level deep, so a selector may
+   * return a new `{ life, rupees }` or `[a, b]` each time. `isEqual(previous, next)` replaces it (true: the same, no
+   * render), for a deeper value or a cheaper test.
    */
-  export function useGame<T>(selector: () => T): T;
+  export function useGame<T>(selector: () => T, isEqual?: (previous: T, next: T) => boolean): T;
   /** A declared setting of the mod's (mod.json "settings") and its setter; renders again when it changes. */
   export function useSetting<T = boolean | number | string>(id: string): [T, (value: T) => void];
   /** event.on(fn) for the component's life (fn may change between renders without subscribing again). */

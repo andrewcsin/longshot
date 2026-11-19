@@ -125,10 +125,14 @@ HEAD = re.compile(r"^void f_([0-9a-f]+)\(Ctx \*__restrict A64_NOESC c\) \{$", re
 
 
 def check_patched(gen):
-    """the written C: no function with a patch's mark has locals (the patch's host code would read a stale context).
-    Stops the lift naming them; returns how many patched functions it looked at"""
+    """the written C (the lifted chunks and the switched functions' versions): no function with a patch's mark has locals (the
+    patch's host code would read a stale context). Stops the lift naming them; returns how many patched functions it looked at"""
     bad, seen = [], 0
-    for path in sorted(glob.glob(os.path.join(glob.escape(gen), "code_*.c"))):
+    # (and the other versions of the functions the mods' switches change, nx2/exefs_switch.py: a64_switch.c and
+    # a64_switch_<n>.c, each version under its function's own head, edited as the functions themselves)
+    paths = sorted(glob.glob(os.path.join(glob.escape(gen), "code_*.c")))
+    paths += sorted(glob.glob(os.path.join(glob.escape(gen), "a64_switch*.c")))
+    for path in paths:
         with open(path, encoding="utf-8", newline="") as f:
             s = f.read()
         if PATCH_MARK not in s:

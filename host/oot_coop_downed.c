@@ -28,6 +28,7 @@
 #include "coop_net.h"   /* (first: winsock2.h before windows.h) */
 #include <windows.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -48,10 +49,13 @@ int hos_oot_current_map(char *out, size_t cap);   /* (hos_main.c: Sequence_Curre
 enum {
     A_PARTS = 0x270, A_POS = 0x31c, PARTS_LIFE = 0x2b8, LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, LIFE_MAX_CELL = 0x1c18, CELL_VALUE = 8,
     CONSENT_MS = 250, DENY_MS = 1000, FRESH_MS = 5000, WRITE_RETRY_MS = 3000, STATUS_MS = 10000, POSE_HOLD_MS = 1500,
+    MOVE_TRY_MS = 3000, MOVE_KEEP_MS = 250, MOVE_FAIL_MS = 2000, MOVE_NEAR_SQ = 4,   /* the respawn's move: the owner may be busy this long; Link is read this long after the placement, and given up on after this; near is within 2 m */
     MAX_PLAUSIBLE_MIN = 12, MAX_PLAUSIBLE_MAX = 80   /* a maximum in quarter hearts: three hearts to twenty */
 };
 
-typedef struct { uint64_t cell; uint32_t life; } DownedWrite;
+enum { DW_LIFE, DW_PLACE };
+typedef struct { uint64_t cell; uint32_t life; int op; float pos[3]; } DownedWrite;   /* op DW_LIFE writes `life` to `cell`; DW_PLACE puts Link at `pos` */
+typedef struct { uint64_t at; float position[3], yaw; char scene[COOP_POS_TEXT + 1]; } HeldPlace;
 typedef struct { Ctx *c; uint64_t actor; } DownedGame;
 
 static struct {
@@ -64,7 +68,8 @@ static struct {
     int consent, self, was_playing, guard_on, guard_bound, trace, test_hold, test_down_at, test_down_updates;
     uint64_t consent_at, deny_since, status_at, write_since, loading_since[COOP_MAX_MEMBERS + 1];
     uint32_t pending_life, shown_was;
-    struct { uint64_t at; float position[3]; char scene[COOP_POS_TEXT + 1]; } held[COOP_MAX_MEMBERS + 1];   /* each member's last place read, for a moment */
+    HeldPlace held[COOP_MAX_MEMBERS + 1];   /* each member's last place read, for a moment */
+    struct { int phase, answer; uint8_t member; float target[3]; uint64_t since; } mv;   /* the respawn's move beside a member (move_start) */
     int pending, active, last_state, last_reviver;
     uint64_t last_left_us;         /* the bleed-out time left, as this game's last frame said (atomic) */
     uint8_t last_target, last_holding;
@@ -107,9 +112,15 @@ static int read_life(Ctx *c, uint64_t actor, LinkLife *out) {
 
 /* Called under the gameplay owner's lock (hos_oot_coop_gameplay_dispatch), on Link's update: the last look before the game is written. A game being played,
    and the cell is still Link's. */
+static int place_link(const DownedGame *g, const float pos[3]) {
+    const uint64_t parts = rd64(g->c, g->actor + A_PARTS);
+    OotCoopWarpLocal local;
+    return parts && hos_oot_coop_warp_local(g->c, g->actor, parts, &local) && !local.event && !local.loading && local.safe && hos_oot_coop_warp_place(g->c, parts, pos);
+}
 static int downed_write(void *game, const void *payload) {
     const DownedWrite *w = payload;
     const DownedGame *g = game;
+    if (w->op == DW_PLACE) return g && g->c && hos_oot_coop_playing() && place_link(g, w->pos);
     LinkLife now;
     if (!g || !g->c || !hos_oot_coop_playing() || !read_life(g->c, g->actor, &now) || now.cell != w->cell) return 0;
     recomp_store32(g->c, w->cell, w->life);
@@ -202,6 +213,7 @@ static size_t members_of(uint64_t now, CoopDownedMember *out) {
             memcpy(m->position, pose.pos, sizeof m->position);
             memcpy(m->scene, pose.area, sizeof m->scene);
             D.held[id].at = now;
+            D.held[id].yaw = pose.yaw;
             memcpy(D.held[id].position, pose.pos, sizeof D.held[id].position);
             memcpy(D.held[id].scene, pose.area, sizeof D.held[id].scene);
         } else if (m->in_game && D.held[id].at && now - D.held[id].at < POSE_HOLD_MS) {
@@ -222,6 +234,70 @@ static void test_down(Ctx *c, const LinkLife *ll) {
     recomp_store32(c, ll->cell, (uint32_t)(ll->life - take));
     hos_log("coop: test: HOS_COOP_TEST_DOWN: a lethal hit at Link's update %d: life %d -> %d (the guard left %d)", D.test_down_updates, (int)ll->life, (int)(ll->life - take),
             (int)(ll->life - take));
+}
+
+/* The respawn's move beside a member (the engine's move_beside, asked once; it then polls `moved` until DONE, FAILED or 20 s). Link is placed 1.25 m from the member along its
+   heading and 0.1 m up, as Go to friend places a traveller (host/oot_coop_warp.c), but through the DOWNED writer, so the room's rule 64 does not gate it, and only in the map Link is
+   in: his own map's entrance is not made, so a failed move leaves the engine to get him up where he lies. The answer comes in a later frame: DONE once Link reads near the place,
+   FAILED when no fresh precise place of the member is known in this map, the game refuses, Link is not near the place MOVE_FAIL_MS after it was made, or the owner stays busy MOVE_TRY_MS. */
+enum { MV_NONE, MV_PLACE, MV_CHECK };
+
+static void move_fail(const char *why) {
+    hos_log("coop: downed: the move beside member %u failed: %s", D.mv.member, why);
+    D.mv.phase = MV_NONE, D.mv.answer = COOP_DOWNED_MOVED_FAILED;
+}
+
+static void move_start(const CoopDownedRoomIn *in, uint8_t number, uint64_t now) {
+    memset(&D.mv, 0, sizeof D.mv);
+    D.mv.member = number;
+    hos_log("coop: downed: the respawn moves this player beside member %u", number);
+    if (number < 1 || number > COOP_MAX_MEMBERS) {
+        move_fail("not a member");
+        return;
+    }
+    const HeldPlace *h = &D.held[number];
+    if (!h->at || now - h->at >= POSE_HOLD_MS) {
+        move_fail("no place of that member is known");
+        return;
+    }
+    if (strcmp(h->scene, in->scene)) {
+        move_fail("it is in another map");
+        return;
+    }
+    if (!isfinite(h->yaw)) {
+        move_fail("its heading is not readable");
+        return;
+    }
+    D.mv.target[0] = h->position[0] + 1.25f * cosf(h->yaw);
+    D.mv.target[1] = h->position[1] + 0.1f;
+    D.mv.target[2] = h->position[2] - 1.25f * sinf(h->yaw);
+    D.mv.phase = MV_PLACE, D.mv.since = now;
+}
+
+static void move_step(Ctx *c, uint64_t actor, const CoopDownedRoomIn *in, uint64_t now) {
+    if (D.mv.phase == MV_NONE) return;
+    if (D.mv.phase == MV_PLACE) {
+        CoopGameplayTicket ticket;
+        int result = -1;
+        if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {
+            const DownedWrite w = {0, 0, DW_PLACE, {D.mv.target[0], D.mv.target[1], D.mv.target[2]}};
+            const DownedGame g = {c, actor};
+            result = hos_oot_coop_gameplay_dispatch(&ticket, &w, sizeof w, (void *)&g);
+        }
+        if (result == 1) D.mv.phase = MV_CHECK, D.mv.since = now;
+        else if (result == 0) move_fail("the game refused the placement");
+        else if (now - D.mv.since >= MOVE_TRY_MS) move_fail("the owner was busy");   /* (-1: busy this frame, or no ticket: the same placement comes again) */
+        return;
+    }
+    if (now - D.mv.since < MOVE_KEEP_MS) return;
+    float d2 = 0;
+    for (int i = 0; i < 3; i++) d2 += (in->position[i] - D.mv.target[i]) * (in->position[i] - D.mv.target[i]);
+    if (isfinite(d2) && d2 <= MOVE_NEAR_SQ) {
+        hos_log("coop: downed: placed beside member %u", D.mv.member);
+        D.mv.phase = MV_NONE, D.mv.answer = COOP_DOWNED_MOVED_DONE;
+    } else if (now - D.mv.since >= MOVE_FAIL_MS) {
+        move_fail("the game did not keep the place");
+    }
 }
 
 static void update(Ctx *c, uint64_t actor) {
@@ -260,7 +336,9 @@ static void update(Ctx *c, uint64_t actor) {
     CoopDownedMember members[COOP_MAX_MEMBERS];
     in.members = members;
     in.members_n = enabled ? members_of(now, members) : 0;
-    in.move_beside_takes = in.move_entrance_takes = 0;   /* (the respawn's moves are the next work: the engine falls back to getting up where he lies when nothing is near) */
+    in.move_beside_takes = has;   /* (placed in this map; the entrance of Link's own map is not made: a failed placement leaves the engine to get him up where he lies) */
+    in.move_entrance_takes = 0;
+    in.moved = (CoopDownedMoved)D.mv.answer, D.mv.answer = COOP_DOWNED_MOVED_NONE;
     const uint32_t shown = enabled ? hos_oot_coop_shown() : 0;
 
     CoopDownedRoomOut out;
@@ -271,17 +349,19 @@ static void update(Ctx *c, uint64_t actor) {
     }
     D.shown_was = shown;
     coop_downed_room_frame(&D.room, &in, &out);
-    if (!enabled) coop_downed_room_reset(&D.room);   /* (the frame that said so has put the guard and the state away) */
+    if (!enabled) coop_downed_room_reset(&D.room), memset(&D.mv, 0, sizeof D.mv);   /* (the frame that said so has put the guard and the state away) */
     ReleaseSRWLockExclusive(&D.lock);
     __atomic_store_n(&D.pad_mode, enabled ? (int)out.pad : (int)COOP_DOWNED_PADMODE_GAME, __ATOMIC_RELEASE);
     for (size_t i = 0; i < out.n_send; i++) send_to_members(&out.send[i]);
+    if (out.move_beside) move_start(&in, out.move_beside, now);
+    move_step(c, actor, &in, now);
 
     if (out.has_write_life) D.pending = 1, D.pending_life = (uint32_t)out.write_life, D.write_since = now;
     if (D.pending && has) {
         CoopGameplayTicket ticket;
         int result = 0;
         if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {
-            const DownedWrite w = {ll.cell, D.pending_life};
+            const DownedWrite w = {ll.cell, D.pending_life, DW_LIFE, {0}};
             const DownedGame g = {c, actor};
             result = hos_oot_coop_gameplay_dispatch(&ticket, &w, sizeof w, (void *)&g);
         }

@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''
 #include <assert.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -102,6 +103,27 @@ int hos_oot_current_map(char *out, size_t cap) { snprintf(out, cap, "%s", map_na
 static int playing, warp_event, offers_read;
 int hos_oot_coop_playing(void) { return playing; }
 int hos_oot_coop_warp_event(Ctx *c) { (void)c; return warp_event; }
+static int place_calls, place_result = 1, place_moves = 1, local_safe = 1, local_loading;   /* place_moves: 0 the game keeps Link where he was, 1 puts him there, 2 puts him 5 m off */
+static float place_pos[3];
+int hos_oot_coop_warp_local(Ctx *c, uint64_t actor, uint64_t components, OotCoopWarpLocal *out) {
+    (void)c, (void)actor, (void)components;
+    memset(out, 0, sizeof *out);
+    out->safe = local_safe, out->loading = local_loading, out->event = warp_event;
+    return 1;
+}
+int hos_oot_coop_warp_place(Ctx *c, uint64_t components, const float pos[3]) {
+    (void)c, (void)components;
+    place_calls++;
+    memcpy(place_pos, pos, sizeof place_pos);
+    if (place_result && place_moves)
+        for (int i = 0; i < 3; i++) {
+            const float at = pos[i] + (i == 0 && place_moves == 2 ? 5.0f : 0.0f);
+            uint32_t u;
+            memcpy(&u, &at, 4);
+            put(ACTOR + 0x31c + 4u * (unsigned)i, u, 4);
+        }
+    return place_result;
+}
 static uint32_t shown;
 uint32_t hos_oot_coop_shown(void) { return shown; }
 static CoopView view;
@@ -170,6 +192,7 @@ static void reset(void) {
     readable = 1; build_id = good_id;
     try_calls = 0;
     owner_busy = dispatch_busy = ticket_fails = lock_fail = dispatches = warp_event = offers_read = tickets_asked = 0;
+    place_calls = 0, place_result = place_moves = local_safe = 1, local_loading = 0;
     guard_bound = 1, guard_state = guard_calls = 0;
     reads = stores = 0;
     unsetenv("HOS_COOP_TEST_DOWN"); unsetenv("HOS_COOP_TEST_HOLD"); unsetenv("HOS_COOP_TRACE");
@@ -458,7 +481,7 @@ int main(void) {
     {
         Ctx c = {{0}};
         DownedGame g = {&c, ACTOR};
-        DownedWrite w = {CELL, 9};
+        DownedWrite w = {CELL, 9, DW_LIFE, {0}};
         assert(downed_write(&g, &w) == 1 && life() == 9);
         w.cell = CELL + 4;
         assert(downed_write(&g, &w) == 0 && life() == 9);
@@ -787,6 +810,100 @@ int main(void) {
         D.last_left_us = 5000000;
         assert(hos_oot_coop_downed_member(1, &st, &left) && st == COOP_DOWNED_STATE_SPECTATING && left == 0);
     }
+
+    /* the respawn's move beside a friend: the engine asks once, the adapter puts Link 1.25 m from the friend along its heading in the same map, and the answer comes in a later frame
+       (done once Link reads near the place). Variants: 0 done; 1 the game refuses; 2 the game keeps him where he was; 3 the friend is in another map; 4 the owner is busy a second; 5 the owner stays
+       busy; 6 not a safe moment; 7 a load; 8 a heading that is not a number; 9 the layer goes off while the placement waits; 10 an event; 11 the game puts him 5 m off */
+    for (int variant = 0; variant < 12; variant++) {
+        ready();
+        place_result = variant != 1, place_moves = variant == 2 || variant == 9 ? 0 : variant == 11 ? 2 : 1, local_safe = variant != 6, local_loading = variant == 7, warp_event = variant == 10;
+        snap[2].pose.yaw = variant == 8 ? NAN : 0.5f, snap[2].pose.pos[1] = 0.0f, snap[2].pose.pos[2] = 0.0f;
+        if (variant == 3) {
+            snprintf(pl[2].area, sizeof pl[2].area, "Cave");
+            snprintf(snap[2].pose.area, sizeof snap[2].pose.area, "Cave");
+        }
+        game_hit(30);
+        run(300);
+        assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_DOWNED);
+        for (int i = 0; i < 400 && coop_downed_now(&D.room.machine) != COOP_DOWNED_STATE_SPECTATING; i++) run(100);   /* the bleed-out's 10 s */
+        assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_SPECTATING);
+        if (variant == 4 || variant == 5) dispatch_busy = 1;
+        for (int i = 0; i < 100 && !says("the respawn moves this player beside member 2"); i++) run(100);   /* three quiet seconds */
+        assert(says("the respawn moves this player beside member 2"));
+        const uint64_t asked = now_ms;
+        if (variant == 4) {
+            run(1000);
+            assert(place_calls == 0 && coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_SPECTATING);
+            dispatch_busy = 0;
+        }
+        if (variant == 9) {
+            offer.accepted = 0;
+            run(2500);
+            assert(!D.consent && D.mv.phase == MV_NONE && D.mv.answer == COOP_DOWNED_MOVED_NONE && place_calls == 1 && !says("failed"));
+            continue;
+        }
+        for (int i = 0; i < 300 && coop_downed_now(&D.room.machine) != COOP_DOWNED_STATE_UP; i++) run(100);
+        const uint64_t took = now_ms - asked;
+        dispatch_busy = 0;
+        assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_UP);
+        run(300);
+        assert(D.mv.phase == MV_NONE && D.mv.answer == COOP_DOWNED_MOVED_NONE);
+        const int calls[] = {1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 1};
+        assert(place_calls == calls[variant]);
+        if (variant == 0 || variant == 4) {
+            assert(says("placed beside member 2") && !says("failed"));
+            assert(fabsf(place_pos[0] - (101.0f + 1.25f * cosf(0.5f))) < 0.01f && fabsf(place_pos[1] - 0.1f) < 0.01f && fabsf(place_pos[2] + 1.25f * sinf(0.5f)) < 0.01f);
+            assert(life() == 12);
+            assert(variant == 4 ? took >= 1250 && took < 4000 : took >= 250 && took < 2000);   /* (4: the placement came a second late, and Link is read 250 ms after it) */
+        } else {
+            assert(says("the move beside member 2 failed") && !says("placed beside"));
+            if (variant != 5) assert(life() == 12);                        /* (up where he lies, with the revive's hearts) */
+            if (variant == 2 || variant == 11) assert(took >= 2000 && took < 6000);
+            else if (variant == 5) assert(took >= 3000 && took < 9000);
+            else assert(took < 1500);
+        }
+    }
+    /* the same move, below the engine: a number that is no member, a member never read or read long ago, and the writer's own checks */
+    ready();
+    {
+        CoopDownedRoomIn in;
+        memset(&in, 0, sizeof in);
+        snprintf(in.scene, sizeof in.scene, "Field");
+        move_start(&in, 0, now_ms);
+        assert(D.mv.answer == COOP_DOWNED_MOVED_FAILED && says("not a member") && D.mv.phase == MV_NONE);
+        D.mv.answer = COOP_DOWNED_MOVED_NONE;
+        log_text[0] = 0;
+        move_start(&in, COOP_MAX_MEMBERS + 1, now_ms);
+        assert(D.mv.answer == COOP_DOWNED_MOVED_FAILED && D.mv.phase == MV_NONE && says("not a member"));
+        D.mv.answer = COOP_DOWNED_MOVED_NONE;
+        log_text[0] = 0;
+        move_start(&in, 3, 100);                                           /* never read, early in the session: still no place */
+        assert(D.mv.answer == COOP_DOWNED_MOVED_FAILED && says("no place of that member is known"));
+        D.mv.answer = COOP_DOWNED_MOVED_NONE;
+        move_start(&in, 3, now_ms);                                        /* never read */
+        assert(D.mv.answer == COOP_DOWNED_MOVED_FAILED && says("no place of that member is known") && D.mv.phase == MV_NONE);
+        D.mv.answer = COOP_DOWNED_MOVED_NONE;
+        D.held[3].at = now_ms - 2000, D.held[3].position[0] = 5.0f, snprintf(D.held[3].scene, sizeof D.held[3].scene, "Field");
+        move_start(&in, 3, now_ms);                                        /* read 2 s ago: too long */
+        assert(D.mv.answer == COOP_DOWNED_MOVED_FAILED && D.mv.phase == MV_NONE);
+        D.mv.answer = COOP_DOWNED_MOVED_NONE;
+        D.held[3].at = now_ms - 1000;
+        move_start(&in, 3, now_ms);                                        /* read a second ago: placed */
+        assert(D.mv.answer == COOP_DOWNED_MOVED_NONE && D.mv.phase == MV_PLACE);
+        CoopGameplayTicket t;
+        assert(hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &t));
+        const DownedWrite w = {0, 0, DW_PLACE, {1.0f, 2.0f, 3.0f}};
+        Ctx c = {{0}};
+        const DownedGame g = {&c, ACTOR};
+        place_calls = 0;
+        playing = 0;
+        assert(hos_oot_coop_gameplay_dispatch(&t, &w, sizeof w, (void *)&g) == 0 && place_calls == 0);
+        playing = 1;
+        put(ACTOR + 0x270, 0, 8);
+        assert(hos_oot_coop_gameplay_dispatch(&t, &w, sizeof w, (void *)&g) == 0 && place_calls == 0);
+        put(ACTOR + 0x270, PARTS, 8);
+        assert(hos_oot_coop_gameplay_dispatch(&t, &w, sizeof w, (void *)&g) == 1 && place_calls == 1 && place_pos[2] == 3.0f);
+    }
     return 0;
 }
 '''
@@ -887,8 +1004,10 @@ MUTATIONS = {
     "write-never-ok": ("    recomp_store32(g->c, w->cell, w->life);\n    return 1;", "    recomp_store32(g->c, w->cell, w->life);\n    return 0;"),
     "write-not-asked": ("    if (out.has_write_life) D.pending = 1, D.pending_life = (uint32_t)out.write_life, D.write_since = now;\n", ""),
     "write-wrong-life": ("D.pending_life = (uint32_t)out.write_life,", "D.pending_life = (uint32_t)in.life,"),
-    "write-without-a-ticket": ("        if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {", "        if (1) {"),
-    "write-ticket-wrong-slot": ("if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {\n            const DownedWrite", "if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_CLOCK, 0, &ticket)) {\n            const DownedWrite"),
+    "write-without-a-ticket": ("        if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {\n            const DownedWrite w = {ll.cell", "        if (1) {\n            const DownedWrite w = {ll.cell"),
+    "write-ticket-wrong-slot": ("if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {\n            const DownedWrite w = {ll.cell", "if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_CLOCK, 0, &ticket)) {\n            const DownedWrite w = {ll.cell"),
+    "move-without-a-ticket": ("        if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {\n            const DownedWrite w = {0, 0, DW_PLACE", "        if (1) {\n            const DownedWrite w = {0, 0, DW_PLACE"),
+    "move-ticket-wrong-slot": ("if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_DOWNED, 0, &ticket)) {\n            const DownedWrite w = {0, 0, DW_PLACE", "if (hos_oot_coop_gameplay_ticket(COOP_GAMEPLAY_CLOCK, 0, &ticket)) {\n            const DownedWrite w = {0, 0, DW_PLACE"),
     "write-busy-is-done": ("        if (result == 1) {", "        if (result) {"),
     "write-refused-is-done": ("        if (result == 1) {", "        if (1) {"),
     "write-never-dropped": ("    if (D.pending && now - D.write_since >= WRITE_RETRY_MS) {", "    if (0) {"),
@@ -926,11 +1045,45 @@ MUTATIONS = {
     "member-stale-pose": ("hos_oot_coop_players_snapshot(id, &pose, &age) && age < FRESH_MS &&", "hos_oot_coop_players_snapshot(id, &pose, &age) &&"),
     "member-pose-not-in-world": ("(pose.flags & COOP_POS_IN_WORLD) && !(pose.flags & COOP_POS_SLOW) && pose.area[0]) {", "!(pose.flags & COOP_POS_SLOW) && pose.area[0]) {"),
     "member-slow-pose": ("&& !(pose.flags & COOP_POS_SLOW) && pose.area[0]) {", "&& pose.area[0]) {"),
+    "move-never-taken": ("in.move_beside_takes = has;", "in.move_beside_takes = 0;"),
+    "move-ask-ignored": ("    if (out.move_beside) move_start(&in, out.move_beside, now);\n", ""),
+    "move-step-lost": ("    move_step(c, actor, &in, now);\n", ""),
+    "move-answer-kept": ("in.moved = (CoopDownedMoved)D.mv.answer, D.mv.answer = COOP_DOWNED_MOVED_NONE;", "in.moved = (CoopDownedMoved)D.mv.answer;"),
+    "move-not-reset": ("coop_downed_room_reset(&D.room), memset(&D.mv, 0, sizeof D.mv);", "coop_downed_room_reset(&D.room);"),
+    "move-number-unchecked": ("if (number < 1 || number > COOP_MAX_MEMBERS) {", "if (0) {"),
+    "move-number-zero-ok": ("if (number < 1 || number > COOP_MAX_MEMBERS) {", "if (number > COOP_MAX_MEMBERS) {"),
+    "move-number-high-ok": ("if (number < 1 || number > COOP_MAX_MEMBERS) {", "if (number < 1) {"),
+    "move-place-unknown-ok": ("if (!h->at || now - h->at >= POSE_HOLD_MS) {", "if (0) {"),
+    "move-place-never-read-ok": ("if (!h->at || now - h->at >= POSE_HOLD_MS) {", "if (now - h->at >= POSE_HOLD_MS) {"),
+    "move-place-stale-ok": ("if (!h->at || now - h->at >= POSE_HOLD_MS) {", "if (!h->at) {"),
+    "move-scene-ignored": ("if (strcmp(h->scene, in->scene)) {", "if (0) {"),
+    "move-heading-unchecked": ("if (!isfinite(h->yaw)) {", "if (0) {"),
+    "move-target-x-lost": ("h->position[0] + 1.25f * cosf(h->yaw)", "h->position[0]"),
+    "move-target-x-sign": ("h->position[0] + 1.25f * cosf(h->yaw)", "h->position[0] - 1.25f * cosf(h->yaw)"),
+    "move-target-distance": ("1.25f * cosf(h->yaw)", "2.5f * cosf(h->yaw)"),
+    "move-target-height-lost": ("h->position[1] + 0.1f", "h->position[1]"),
+    "move-target-z-lost": ("h->position[2] - 1.25f * sinf(h->yaw)", "h->position[2]"),
+    "move-target-z-sign": ("h->position[2] - 1.25f * sinf(h->yaw)", "h->position[2] + 1.25f * sinf(h->yaw)"),
+    "move-unverified": ("if (isfinite(d2) && d2 <= MOVE_NEAR_SQ) {", "if (1) {"),
+    "move-near-far": ("d2 <= MOVE_NEAR_SQ", "d2 <= 400"),
+    "move-check-early": ("    if (now - D.mv.since < MOVE_KEEP_MS) return;\n", ""),
+    "move-never-fails": ("else if (now - D.mv.since >= MOVE_FAIL_MS) {", "else if (0) {"),
+    "move-busy-forever": ("else if (now - D.mv.since >= MOVE_TRY_MS) move_fail(\"the owner was busy\");", "else if (0) move_fail(\"the owner was busy\");"),
+    "move-refused-ignored": ("else if (result == 0) move_fail(\"the game refused the placement\");", "else if (0) move_fail(\"the game refused the placement\");"),
+    "move-done-kept": ("D.mv.phase = MV_NONE, D.mv.answer = COOP_DOWNED_MOVED_DONE;", "D.mv.answer = COOP_DOWNED_MOVED_DONE;"),
+    "move-fail-kept": ("D.mv.phase = MV_NONE, D.mv.answer = COOP_DOWNED_MOVED_FAILED;", "D.mv.answer = COOP_DOWNED_MOVED_FAILED;"),
+    "move-check-never-starts": ("if (result == 1) D.mv.phase = MV_CHECK, D.mv.since = now;", "if (result == 1) D.mv.phase = MV_CHECK;"),
+    "place-op-ignored": ("if (w->op == DW_PLACE) return", "if (0) return"),
+    "place-not-playing": ("if (w->op == DW_PLACE) return g && g->c && hos_oot_coop_playing() && place_link(g, w->pos);", "if (w->op == DW_PLACE) return g && g->c && place_link(g, w->pos);"),
+    "place-parts-unread": ("return parts && hos_oot_coop_warp_local(", "return hos_oot_coop_warp_local("),
+    "place-unsafe-ok": ("!local.loading && local.safe && hos_oot_coop_warp_place", "!local.loading && hos_oot_coop_warp_place"),
+    "place-loading-ok": ("!local.event && !local.loading && local.safe", "!local.event && local.safe"),
+    "place-event-ok": ("&& !local.event && !local.loading", "&& !local.loading"),
     "member-count-lost": ("    in.members_n = enabled ? members_of(now, members) : 0;", "    in.members_n = 0;"),
     "member-left-unseen": ("        if ((D.shown_was >> id & 1) && !(shown >> id & 1)) coop_downed_room_left(&D.room, (uint8_t)id);\n", ""),
     "member-joined-unseen": ("        if (!(D.shown_was >> id & 1) && (shown >> id & 1)) coop_downed_room_joined(&D.room);\n", ""),
     "member-shown-not-kept": ("    D.shown_was = shown;\n", ""),
-    "off-room-not-reset": ("    if (!enabled) coop_downed_room_reset(&D.room);", "    (void)0;"),
+    "off-room-not-reset": ("    if (!enabled) coop_downed_room_reset(&D.room), memset(&D.mv, 0, sizeof D.mv);", "    (void)0;"),
     "off-always-put-away": ("    if (!enabled && !D.active) {", "    if (!enabled) {"),
     "active-not-kept": ("    D.active = enabled, D.was_playing = playing;", "    D.was_playing = playing;"),
     "position-lost": ("        for (int i = 0; i < 3; i++) in.position[i] = rdf(c, actor + A_POS + 4u * (unsigned)i);\n", ""),

@@ -39,6 +39,14 @@ int main() {
     // the graphics family not first (an Intel-like layout with the second graphics family elsewhere): never another graphics family
     const QueueFamilyInfo gl[] = {{T, 1}, {G | T, 1}, {G | T, 1}};
     expect("a second graphics family is not taken", gl, 3, 1, UINT32_MAX, false);
-    if (!failures) std::printf("PASS: the presenter's queue is a second graphics queue, else a free compute queue, never a taken one\n");
+    // the presenter thread's default (RX_VK_PRESENT_THREAD unset): NVIDIA on Linux, AMD's Windows driver on a discrete card
+    const uint32_t radv_id = 3, amd_win = kDriverAmdProprietary, nv_id = 4, igpu = 1, dgpu = kDeviceDiscrete;
+    check(present_thread_default(kVendorNvidia, nv_id, dgpu, false), "NVIDIA on Linux: the presenter thread off");
+    check(!present_thread_default(kVendorNvidia, nv_id, dgpu, true), "NVIDIA on Windows: the presenter thread on");
+    check(present_thread_default(0x1002, amd_win, dgpu, true), "AMD's Windows driver on a discrete card: the presenter thread off");
+    check(!present_thread_default(0x1002, amd_win, igpu, true), "AMD's Windows driver on an integrated GPU: the presenter thread on");
+    check(!present_thread_default(0x1002, radv_id, dgpu, false), "RADV: the presenter thread on");
+    check(!present_thread_default(0x8086, 0, dgpu, true), "Intel on Windows: the presenter thread on");
+    if (!failures) std::printf("PASS: the presenter's queue is a second graphics queue, else a free compute queue, never a taken one; on by default with NVIDIA on Linux and AMD's Windows driver on a discrete card\n");
     return failures ? 1 : 0;
 }

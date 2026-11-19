@@ -13,6 +13,18 @@ struct QueueFamilyInfo {
 };
 constexpr uint32_t kQueueGraphics = 0x1, kQueueCompute = 0x2;   // (VK_QUEUE_GRAPHICS_BIT, VK_QUEUE_COMPUTE_BIT)
 
+/// The presenter thread's default, RX_VK_PRESENT_THREAD unset (vk_replay.cpp present_thread_on; create_device asks for its queue
+/// with it). On with NVIDIA on Linux, whose driver waits in vkQueuePresentKHR for the frame's copy (~4.5 ms on an RTX 3090), and
+/// with AMD's own Windows driver on a discrete card (the Test Farm on #1702, two RX 9070 XT: Castle Town Market +8% standing and
+/// +10% walking over the game's thread presenting, p99 lower everywhere). Off elsewhere, measured: NVIDIA on Windows (an RTX
+/// 3050 Ti and 3090: p99 up to +17%), RADV (an RX 7900 XTX: even; the Steam Deck: p99 up to +14%); Intel not yet
+constexpr uint32_t kVendorNvidia = 0x10DE, kDriverAmdProprietary = 1, kDeviceDiscrete = 2;   // (VK_DRIVER_ID_AMD_PROPRIETARY,
+                                                                                               // VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+inline bool present_thread_default(uint32_t vendor, uint32_t driver_id, uint32_t device_type, bool windows) {
+    if (vendor == kVendorNvidia) return !windows;
+    return windows && driver_id == kDriverAmdProprietary && device_type == kDeviceDiscrete;
+}
+
 /// A queue no other thread uses: a second queue of the replay's family (`graphics`, whose queue 0 is the replay's) where it has one,
 /// else a queue of a compute-only family that no other queue of the device takes (`compute_taken`: the family whose queue 0 the
 /// presents' own queue, RX_VK_PRESENT_QUEUE, takes; UINT32_MAX for none), its next index. False: no queue free, the presents stay on

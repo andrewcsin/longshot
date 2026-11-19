@@ -403,8 +403,9 @@ struct DevicePolicy {
     // The Steam Deck's own APU: its peak clock state while its power level is auto, which the site reads later (+8% to
     // +46% for about 4 W). RX_VK_GPU_CLOCK. Site (gpu_clock.h, vk_gpu_clock.cpp), step 2
     bool gpu_clock_peak = false;
-    // NVIDIA: a queue kept for the presenter thread, which is on by default with NVIDIA's driver on Linux (vk_replay.cpp
-    // present_thread_on). RX_VK_PRESENT_THREAD. Site (create_device), step 5
+    // NVIDIA: a queue kept for the presenter thread, which is on by default with NVIDIA's driver on Linux, and with AMD's
+    // Windows driver on a discrete card, whose queue create_device asks for too (presenter_queue.h present_thread_default).
+    // RX_VK_PRESENT_THREAD. Site (create_device), step 5
     bool presenter_queue = false;
     // Linux with NVIDIA's own driver and 20 GB of RAM or less: the pipeline cache's file may be left unread, where
     // NVIDIA's own cache is warm and programs load at create (pcache_load.h decides with those). RX_VK_PCACHE_LOAD. Site

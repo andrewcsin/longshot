@@ -531,8 +531,17 @@ bool create_device() {
     // device without either presents on the game's thread, as before
     const char* pt_env = getenv("RX_VK_PRESENT_THREAD");
     // (hookshot) NVIDIA Optimus: enable dedicated presentation thread/queue by default on NVIDIA dGPUs (0x10DE)
-    // to decouple swapchain presentation over PCIe from the replay render loop.
-    const bool presenter_wanted = pt_env ? (atoi(pt_env) != 0) : (dev.props.vendorID == 0x10DE);
+    // to decouple swapchain presentation over PCIe from the replay render loop. (longshot) And where the presenter thread is on
+    // by default (presenter_queue.h present_thread_default: AMD's Windows driver on a discrete card)
+#ifdef _WIN32
+    const bool pt_windows = true;
+#else
+    const bool pt_windows = false;
+#endif
+    const bool presenter_wanted = pt_env && *pt_env ? (atoi(pt_env) != 0)
+                                                    : dev.props.vendorID == kVendorNvidia ||
+                                                          present_thread_default(dev.props.vendorID, fadd_driver.driverID,
+                                                                                 dev.props.deviceType, pt_windows);
     uint32_t presenter_family = UINT32_MAX, presenter_index = 0;
     if (presenter_wanted) {   // (presenter_queue.h: never a queue another part of the renderer takes)
         std::vector<QueueFamilyInfo> qf(n);

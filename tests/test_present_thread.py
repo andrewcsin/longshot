@@ -1,5 +1,5 @@
-"""The presenter thread (RX_VK_PRESENT_THREAD=1; off by default) keeps the presents in order, one out at most, and off the
-swapchain's remaking.
+"""The presenter thread (RX_VK_PRESENT_THREAD; on by default with NVIDIA on Linux and AMD's Windows driver on a discrete
+card) keeps the presents in order, one out at most, and off the swapchain's remaking.
 
 present_out hands a present to the presenter thread only from present_image (it alone sets the copy's fence; frame generation's
 present_commit paces its presents itself) and with NVIDIA Reflex off (its markers belong to the game's thread). The presenter waits
@@ -100,9 +100,11 @@ def main():
     need(make[make.index("{") + 1:].lstrip().startswith("present_thread_drain();"),
          "create_swapchain does not wait for the presenter first")
     on = block(replay, "bool present_thread_on() {")
-    need('getenv("RX_VK_PRESENT_THREAD")' in on and "return e && atoi(e) != 0;" in on, "the switch is not RX_VK_PRESENT_THREAD, off by default")
-    need("const bool presenter_wanted = pt_env && atoi(pt_env) != 0;" in block(main_cpp, "bool create_device() {"),
-         "the presenter's queue is made while the presenter thread is off")
+    need('getenv("RX_VK_PRESENT_THREAD")' in on and "if (e && *e) return atoi(e) != 0;" in on and
+         "return present_thread_default(dev.props.vendorID, dev.driver.driverID, dev.props.deviceType, windows);" in on,
+         "the switch is not RX_VK_PRESENT_THREAD over present_thread_default")
+    need("present_thread_default(dev.props.vendorID, fadd_driver.driverID," in block(main_cpp, "bool create_device() {"),
+         "the presenter's queue is not made where the presenter thread is on by default")
     need("dev.presenter_queue && dev.presenter_supported" in on, "the presenter thread runs without a queue of its own that presents")
     dev_make = block(main_cpp, "bool create_device() {")
     swap = block(main_cpp, "bool create_swapchain(uint32_t width, uint32_t height) {")

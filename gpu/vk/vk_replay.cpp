@@ -62,6 +62,7 @@
 #include "readback_late.h"
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
+#include "presenter_queue.h"   // (longshot: present_thread_default, where the presenter thread is on unset)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -6360,16 +6361,17 @@ void presenter_loop() {
 bool present_thread_on() {
     // (on by default with NVIDIA's driver on Linux, where vkQueuePresentKHR waits on the CPU for the frame's copy: with jobs
     // replayed as they come (the frame gate off) the render thread then replays the next frame's first submits while the GPU
-    // still works, 3-5 % on an RTX 3090, docs/development/frame-pipeline.md; alone, with the gate, it gained nothing. Elsewhere off:
-    // not measured there)
+    // still works, 3-5 % on an RTX 3090, docs/development/frame-pipeline.md; alone, with the gate, it gained nothing. And with
+    // AMD's Windows driver on a discrete card. Where each was measured: presenter_queue.h present_thread_default)
     static const bool wanted = [] {
         const char* e = getenv("RX_VK_PRESENT_THREAD");
         if (e && *e) return atoi(e) != 0;
 #ifdef _WIN32
-        return false;
+        const bool windows = true;
 #else
-        return dev.props.vendorID == 0x10DE;
+        const bool windows = false;
 #endif
+        return present_thread_default(dev.props.vendorID, dev.driver.driverID, dev.props.deviceType, windows);
     }();
     // (a queue of its own that presents to this surface: vk_main.cpp; a new surface checks again)
     const bool on = wanted && dev.presenter_queue && dev.presenter_supported;

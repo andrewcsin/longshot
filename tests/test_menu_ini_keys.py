@@ -37,6 +37,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "coop_keys": "&opts.coop_keys",
     "coop_labels": "&opts.coop_labels",
     "coop_notices": "&opts.coop_notices",
+    "coop_preset": "&opts.coop_preset",   # (the Room rules page's Preset row: written as the row shows it, worked out from the rules at each start, never trusted: coop_presets.h)
     "coop_progress": "&opts.coop_progress",
     "coop_quest": "&opts.coop_quest",
     "coop_rupees": "&opts.coop_rupees",

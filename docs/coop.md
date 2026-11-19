@@ -514,7 +514,8 @@ relay does only for the member it names the maker: a game that made the room aga
 ordinary member, the relay has no maker for the room, and the tab says `the relay has no maker for this room, so it cannot
 remove players; make a new room` for a few seconds (the relay keeps the player in the room; the games no longer take what the
 player sends). **Room rules**, outside a room and for that game, opens a page with the rules of a room this game
-makes (`coop_progress` .. `coop_ammo`, see "What is shared") and **Co-op at start** (`coop`). Accept, the remedies and
+makes (`coop_progress` .. `coop_ammo`, see "What is shared") and **Co-op at start** (`coop`); its first row, **Preset**, sets the page from a
+named set of rules ([Room presets](#room-presets)). Accept, the remedies and
 Leave take a second press. `HOS_COOP_DEMO=1` runs the tab on a made-up room, for screenshots: no session starts and
 nothing is sent.
 
@@ -1768,6 +1769,54 @@ still carries its rules. A maker using such a build also preserves unknown entri
 Pre-format-5 builds do not exchange progress with this format; they must update. Defaults initialize the maker's
 settings only: an absent rule is not consent. Permission gates use `coop_feature_present`, never the fallback value
 from `coop_feature_rule`. Invalid or overflowing settings are refused, never truncated into a different signed rule set.
+
+#### Room presets
+
+The first row of the maker's Room rules page, **Preset**, fills the page in for the rooms this game makes from a named set of rules: **Co-op classic**,
+**Shared world**, **Down but not out**, **PvP: Quick duel** and **PvP: Native**. **Custom** is what the row says when the rows are none of them. A preset is the
+maker's convenience and nothing else: it is not a rule, it is not signed or sent, and the room list, the invite and the joiner's read-only preview are as
+before (the preview has no Preset row: it shows each signed number, and the joiner accepts those, not a name). The maker's game signs the same numbers it signs
+without one, through the same path (the options file, `read_rules` in `host/oot_coop.c`, the charter), and **no rule's default changes**: a room made without
+touching the row signs what it always did.
+
+Left and Right step through the five presets (they go round Custom, which is only shown). A pick sets the seven categories to the registry's defaults
+(everything shared, small keys in one pool, rupees and ammunition per player) and every labelled rule row to the value the preset names, or to the row's own
+default when it names none, in **one save**: a room the maker is in is asked to accept the new rules once, as for any change of the rules. It does not set
+**Co-op at start** (a setting of this game, not a rule of the room), the rules that have no row (the sword-practice kit's and the loadout keys: they stay as the options file has
+them), `coop_direct`, the name and the relay, and it does not overrule the environment: `HOS_COOP_PROGRESS` .. `HOS_COOP_AMMO` still win when the room is signed. Any row may
+be changed afterwards; the Preset row then says Custom, and says the name again if the rows come back to a preset. The row is what the rows add up to (`coop_presets::detect`),
+never a state of its own: the options file's `coop_preset` line (written as the row shows it, as `layout_preset` is) is not trusted, and the menu works the preset out from the
+rules at each start. The control bridge names the row `coop_preset`: 0 to 4 set a preset; 5 (Custom) cannot be set.
+
+| Preset (the row's text) | Rules it names (`id = value`); every other row at its default |
+|---|---|
+| **Co-op classic** | none |
+| **Shared world** | 48 = 3, 51 = 1, 52 = 1 |
+| **Down but not out** | 56 = 1, 58 = 45, 59 = 30, 61 = 1, 62 = 12, 99 = 67 |
+| **PvP: Quick duel** | 80 = 1, 16 = 1, 18 = 200, 19 = 1, 20 = 700, 21 = 0, 31 = 5, 34 = 3, 35 = 0, 36 = 0, 37 = 1, 38 = 0, 39 = 0, 97 = 1 |
+| **PvP: Native** | 80 = 1, 16 = 1, 18 = 100, 19 = 1, 20 = 700, 21 = 0, 31 = 10, 34 = 3, 35 = 0, 36 = 0, 37 = 1, 38 = 0, 39 = 0, 97 = 1 |
+
+What each one is, rule by rule (the table is in `gpu/vk/coop_presets.h`, and `tests/test_coop_presets.py` keeps it, this table and the engine in step):
+
+- **Shared world:** 48 `coop_world` = 3 is bit 1 (pots and crates) and bit 2 (enemies); 51 `coop_difficulty` and 52 `coop_damage` need bit 2. **No preset signs the boss bit (32):**
+  Queen Gohma's shared life has run in fixtures and in test games only, and a game stopped about half a second after her death scene in every such run
+  (see "A beaten boss" and the shared world's status). "Never signs a rule the build cannot honour" is read as honoured *and run*. Once a pair of games has run her
+  clean, Shared world becomes 48 = 35 (one number here, in the header and in the fixture's `UNPROVEN_WORLD_BITS`); until then the maker adds bit 32 by hand on the *Shared world* row.
+- **Down but not out:** 56 `coop_downed` and 61 `coop_downed_spectate` on (a bled-out player watches a friend and comes back); 58, 59 and 62 at the numbers the engine was built with
+  (45 seconds, a 3 second hold, 12 quarter hearts), named so that the preset keeps them if a default is ever changed; 99 `coop_presence_permissions` = 67 is the bodies of both ages (3)
+  and the place (64): a revive needs exact positions and the respawn the place (`coop_presence_permissions` already adds the place bit while 56 or 61 is on; the explicit bit makes the
+  page say it). No health, arrows or gear bits. The crawl is not implemented, as the status of Down but not out says.
+- **PvP: Quick duel** and **PvP: Native:** a PvP setup room (80 = 1, 16 = 1) with every labelled term `coop_duel_terms` requires (97, 19, 21, 34, 20, 35, 36, 37, 38, 39) and the two balance
+  numbers of the user's decision of 19 November: Quick duel 5 hearts (31) at 200 percent damage (18), so a hit takes a heart, Native 10 hearts at 100 percent. **The sword-practice kit's rules
+  (32 age, 83 catalog, 40 mask) have no row**, so no preset signs them: the maker writes them by hand (the table of [Temporary sword-practice kit](#temporary-sword-practice-kit)) before a duel can be held. The categories stay at their defaults:
+  a PvP setup room never opens the progress gate. **In this build the duel can be started only with the test switch (`HOS_COOP_PVP_NATIVE=1`)**, as the help under both presets says; that
+  sentence and the two help texts change together when the room itself enables the duel.
+
+The fixtures (`tests/test_coop_presets.py`, with 57 broken copies of the table, its logic, the menu's side and this table that each must fail) read the table against the real registry (every rule named is
+labelled, so it has a row, and in range), the presets as pages (pairwise different, Co-op classic the defaults), the rules each layer reads (the world's bits, the downed rules, the duel's
+terms with the kit's three rules written by hand), the room's own refusals, and a room signed with each preset through the real charter; and they run the menu's own functions: the
+Preset row is first on the page above Mode, a pick sets the whole page from a page that is off every value, Co-op at start stays, the arrows go round Custom, a change makes it Custom and
+changing it back gives the name again.
 
 ### Progress sync's switches and log lines
 

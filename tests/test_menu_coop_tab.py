@@ -87,7 +87,7 @@ static_assert(HOS_OPT_CHAT_FOCUS == 62 && HOS_KEY_WALK == 29 && HOS_KEY_CHAT == 
 @@TABS@@
 @@ROW@@
 @@TEXT@@
-static struct { int coop_progress = 1, compact_menu_key = 0, coop_labels = 1, coop_notices = 2, coop_direct = 0; } opts;
+static struct { int coop_progress = 1, compact_menu_key = 0, coop_labels = 1, coop_notices = 2, coop_direct = 0, coop_preset = 0; } opts;
 @@RULES@@
 Row rows[] = {
     {TAB_GAMEPLAY, "Restart", nullptr, 0, 0, 0, nullptr, nullptr},
@@ -1555,9 +1555,9 @@ def main():
         # ---- the Room rules page against the engine: the rows as the source has them ----
         header = (root / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
         order = re.findall(r'\{&opts\.(\w+), "(\w+)"\}', between(menu, "} coop_options[] = {", "};"))
-        for name in ("coop_labels", "coop_notices", "coop_direct"):
+        for name in ("coop_labels", "coop_notices", "coop_direct", "coop_preset"):
             assert (name, name) in order
-            order.remove((name, name))  # local display choices are not signed progress categories
+            order.remove((name, name))  # local display choices are not signed progress categories (the Preset is what the rows add up to: coop_presets.h)
         if len(order) != 8 or order[0] != ("coop", "coop"):
             raise SystemExit("FAIL: vk_menu.cpp: coop_options is not co-op at the start and the seven rules")
         table = []

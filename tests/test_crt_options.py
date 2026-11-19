@@ -152,6 +152,7 @@ const char* restart_names[mr::kMax];
 // CRT rows must not invoke host/device actions belonging to other rows.
 void apply_pad_layout(int) { CHECK(false); }
 int detect_pad_layout() { return opts.pad_layout; }   // (set_row asks it after a Layout preset, as main's own fixtures stand in)
+void coop_rules_set(Row&, int, int) { CHECK(false); }   // (the Room rules page's rows: set_row hands them over; no row of this fixture is one)
 bool can_mic() { return false; }
 void mic_chosen() { CHECK(false); }
 void samplers_changed() { CHECK(false); }

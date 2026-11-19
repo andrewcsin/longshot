@@ -73,6 +73,7 @@
 #include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
 #include "auto_settings.h"
 #include "menu_restart.h"
+#include "coop_presets.h"   // (the Room rules page's presets: the table and what a page adds up to)
 #include "threaded_rendering.h"   // (the Threaded rendering row's rule, and the one gate over its Auto)
 #include "vk_menu_i18n.h"
 #include "display_modes.h"   // (the Aspect ratio and Output resolution rows: the screen's sizes and their shapes)
@@ -176,6 +177,24 @@ const char* hn_rule_keys(int v, int variant) {
 }
 const char* tx_notices(int v) { return v == 0 ? "Off" : v == 1 ? "Joins only" : "Everything"; }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
+// (longshot) the Room rules page's Preset row (coop_presets.h; docs/coop.md, "Room presets"): the preset the rows add up to, or
+// Custom (shown only). The PvP presets say what this build does with a duel: it can be started only with the test switch
+const char* tx_coop_preset(int v) {
+    static const char* const t[] = {"Co-op classic", "Shared world", "Down but not out", "PvP: Quick duel", "PvP: Native", "Custom"};
+    return t[std::min(std::max(v, 0), 5)];
+}
+MODULE_HINTS(hn_coop_preset, 0,
+           "Co-op as it is without a preset: progress, items, songs and quest items shared, small keys in one pool, rupees and "
+           "ammunition per player. Nothing else is on.",
+           "Classic, plus pots, crates and enemies shared by everyone in an area; enemies have more life, and you take more "
+           "damage, for each extra player. Bosses are not shared by a preset yet.",
+           "Classic, plus Down but not out: at no hearts you are down, a friend who holds A beside you helps you up, and a "
+           "player nobody helps watches a friend and comes back. It lets players see each other's bodies and places.",
+           "A PvP setup room for a quick duel: 5 hearts, damage 200%, best of 3. In this build the duel can be started only "
+           "with the test switch (HOS_COOP_PVP_NATIVE=1). No progress is shared.",
+           "A PvP setup room at the game's own numbers: 10 hearts, damage 100%, best of 3. In this build the duel can be "
+           "started only with the test switch (HOS_COOP_PVP_NATIVE=1). No progress is shared.",
+           "The rows below as you set them. Pick a preset to set them all again.")
 /// HDR: on, when the swapchain stayed SDR, why (dev.hdr_sdr_why, vk_main.cpp create_swapchain). Variants: each reason
 const char* hn_hdr(int v, int variant) {
     static const char* const t[] = {
@@ -447,6 +466,10 @@ Row rows[] = {
     // (longshot) the Room rules page (TAB_RULES: the Co-op tab's Room rules row opens it): what a room this game makes
     // shares, longshot_options.ini's coop_progress .. coop_ammo, which host/oot_coop.c reads when the room's maker signs its
     // rules; and coop, which host/coop.c reads at the start. These settings use their named keys, not numeric option IDs.
+    {TAB_RULES, "Preset", &opts.coop_preset, 0, coop_presets::kCustom, 1, tx_coop_preset,
+     "Sets every rule below, except Co-op at start, for the rooms you make. Change any row afterwards and this reads Custom. "
+     "The preset itself is not sent: each player who joins reads the signed rules and accepts them.",
+     hn_coop_preset, false, true},
     {TAB_RULES, "Progress", &opts.coop_progress, 0, 1, 1, tx_rule_shared,
      "Story, world and dungeon flags: events, talks, chests, doors, switches, bosses, map and compass. Shared: what one "
      "player did is done for all.", nullptr, false, true},
@@ -1009,6 +1032,39 @@ bool is_motion_row(const Row& r) {
 bool is_fps_dev_row(const Row& r) {
     return row_opens(r) == TAB_FPS_DEV || (r.tab == TAB_GAMEPLAY && !r.value && !r.setting && !strcmp(r.name, "FPS counter details"));
 }
+/// (longshot) The Preset row chosen (coop_presets.h): the seven categories at the registry's defaults and every labelled rule row at
+/// the preset's value, or at its own default when the preset names none. Co-op at start and the rules with no row are not the
+/// preset's
+void apply_coop_preset(int preset) {
+    int* const category[coop_presets::kCategories] = {&opts.coop_progress, &opts.coop_items, &opts.coop_songs, &opts.coop_quest,
+                                                      &opts.coop_keys, &opts.coop_rupees, &opts.coop_ammo};
+    for (int i = 0; i < coop_presets::kCategories; i++) *category[i] = coop_presets::kCategoryDefault[i];
+    for (int i = 0; i < coop_feature_count; i++) {
+        CoopFeatureRow& f = coop_feature_rows[i];
+        f.value = std::min(std::max(coop_presets::value(preset, f.def.id, f.def.def), f.def.lo), f.def.hi);
+    }
+}
+/// The preset the Room rules page's rows add up to, or Custom
+int detect_coop_preset() {
+    const int category[coop_presets::kCategories] = {opts.coop_progress, opts.coop_items, opts.coop_songs, opts.coop_quest,
+                                                     opts.coop_keys, opts.coop_rupees, opts.coop_ammo};
+    coop_presets::RuleRow row[HOS_COOP_FEATURES];
+    for (int i = 0; i < coop_feature_count; i++) row[i] = {coop_feature_rows[i].def.id, coop_feature_rows[i].value, coop_feature_rows[i].def.def};
+    return coop_presets::detect(category, row, coop_feature_count);
+}
+/// A change of the Room rules page's rows (set_row hands them here): the Preset row fills in the others (its arrows go round Custom,
+/// which is only shown); any other row is set as every row is. Then the Preset is what the rows add up to: Custom once a change
+/// broke the preset, or when the preset could not be had whole
+void coop_rules_set(Row& r, int v, int dir) {
+    if (r.value == &opts.coop_preset) {
+        if (v >= coop_presets::kCount) v = dir > 0 ? 0 : coop_presets::kCount - 1;
+        if (v < 0) v = coop_presets::kCount - 1;
+        apply_coop_preset(v);
+    } else {
+        *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;
+    }
+    opts.coop_preset = detect_coop_preset();
+}
 
 // ---- (longshot) the Co-op tab: the room as host/coop_menu.c says it is (read at every frame while the menu is open:
 // coop_refresh), its rows known by their names (as is_motion_row), its three text fields ----
@@ -1301,8 +1357,11 @@ int tab_row_to_global(int t, int local_idx) {
     if (t == TAB_RULES) {
         for (int i = 0; i < coop_feature_count; i++) if (coop_feature_rows[i].def.id == 80) first = i;
         if (first >= 0) {
-            if (!local_idx) return (int)std::size(rows) + first;
-            local_idx--;
+            // (Preset, the page's first row, stands above Mode; the rows after them follow in the table's order)
+            int lead = 0;
+            for (int i : row_order(TAB_RULES)) { lead = rows[i].value == &opts.coop_preset; break; }
+            if (local_idx == lead) return (int)std::size(rows) + first;
+            if (local_idx > lead) local_idx--;
         }
     }
     int count = 0;
@@ -1424,7 +1483,7 @@ const struct { int* value; const char* key; } coop_options[] = {
     {&opts.coop, "coop"},           {&opts.coop_progress, "coop_progress"}, {&opts.coop_items, "coop_items"},
     {&opts.coop_songs, "coop_songs"}, {&opts.coop_quest, "coop_quest"},       {&opts.coop_keys, "coop_keys"},
     {&opts.coop_rupees, "coop_rupees"}, {&opts.coop_ammo, "coop_ammo"}, {&opts.coop_labels, "coop_labels"}, {&opts.coop_notices, "coop_notices"},
-    {&opts.coop_direct, "coop_direct"}};
+    {&opts.coop_direct, "coop_direct"}, {&opts.coop_preset, "coop_preset"}};
 /// A row's key in longshot_options.ini: a Room rules row's from coop_options, any other row's the one ini_key named
 const char* row_key(const Row& r, const char* named) {
     for (const auto& o : coop_options)
@@ -1689,6 +1748,11 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     // (#1633) a module's row: stepped by its own step_fn
     // (an arrow's step alone, the value one step from the row's: a value set as it is, or a jump, is kept as asked)
     if (r.setting && r.setting->step_fn && dir && v == *r.value + dir * r.step) v = r.setting->step_fn(*r.value, dir);
+    if (r.tab == TAB_RULES) {   // (the Room rules page's rows: the Preset row fills in the others, and follows them)
+        coop_rules_set(r, v, dir);
+        if (keep) save();
+        return;
+    }
     // (the scaling rows: only what can run here; the Render resolution row through the Upscaler's own steps)
     // (the Upscaler by engine; the Render resolution's Native is the engine's full-size form: upscaler_rows.h)
     if (r.value == &opts.dlss) v = ur::step_engine(upscaler(), dir, upscalers_available());
@@ -4691,6 +4755,7 @@ void menu_init() {
     if (opts.preset > 0 && !has_memory_budget) opts.budget = opts.preset;   // (a file from before memory_budget: its preset's)
     if (opts.preset == kAutoPreset && !has_memory_budget) opts.budget = 0;   // (Auto: its tier's, menu_auto_for_gpu)
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // (the Debug rows that apply in play: what was loaded)
+    opts.coop_preset = detect_coop_preset();   // (what the file's rows add up to: its coop_preset line is not trusted)
     fps_level_now.store(fps_stats::level_of(opts.show_fps), std::memory_order_relaxed);
     output_field_show();   // (longshot: Custom output size, the size of the player's own, as the file has it)
     if (host && host->coop_command) {   // (longshot: the Co-op tab's name and relay, for its next Make or Join: host/coop_menu.c)
@@ -5147,7 +5212,10 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
     if (i == menu_row_count()) return 0;
     Row& r = menu_row(i);
     if (row_fixed(r.value)) return bridge_fill(i, out), -1;
-    const int want = std::min(std::max(value, r.lo), r.value == &opts.pad_layout ? std::min(r.hi, 3) : r.hi);   // (4: Custom, shown only)
+    int top = r.hi;
+    if (r.value == &opts.pad_layout) top = std::min(top, 3);   // (4: Custom, shown only)
+    if (r.value == &opts.coop_preset) top = r.hi - 1;   // (the Preset's last, Custom, as well: it is what the rows are, not a choice)
+    const int want = std::min(std::max(value, r.lo), top);
     if (r.value == &opts.output_res && output_choice(want) == want &&
         dm::ratio_name(size_of(output_at(want))) != dm::ratio_name(size_of(output_at(opts.output_res)))) {
         // (a size of another shape: the Aspect ratio moves to it first, as a player would, which takes the Output resolution
@@ -5176,7 +5244,7 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
             return -2;
         }
         save();
-    } else if (want != *r.value) {
+    } else if (want != *r.value && !(r.value == &opts.coop_preset && value > top)) {
         // (Frame generation: the value as asked, dir 0, not an arrow's step from the value shown (set_row: DLSS FG's top))
         set_row(r, want, r.value == &opts.framegen ? 0 : want > *r.value ? 1 : -1);
     }

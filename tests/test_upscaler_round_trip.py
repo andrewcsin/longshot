@@ -191,6 +191,7 @@ void restart() {
 }
 void apply_pad_layout(int) {}
 int detect_pad_layout() { return opts.pad_layout; }
+void coop_rules_set(Row&, int, int) {}
 namespace mr { constexpr int kMax = 8; struct State { void note(const int*) {} }; }
 mr::State restart_state;
 void restart_values(int*) {}

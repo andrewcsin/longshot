@@ -91,6 +91,8 @@ struct ModRt {
     JSAtom atom_dispose;  /* Symbol.dispose, for a subscription's [Symbol.dispose] */
     /* the API's objects, by lsapi_namespaces index: a module's own namespace object is its default export */
     JSValue ns[LSAPI_NS_COUNT];
+    /* the modules the host ships as JavaScript, by specifier (ui_module.c): JS_UNDEFINED until the first is imported */
+    JSValue js_modules;
     /* the results of the functions cached per frame (lsapi_function.cache_frame): the frame they were made in */
     struct { int64_t frame; int valid; JSValue value; } cache[LSAPI_FN_COUNT];
     /* the subscriptions, in the order they were made */
@@ -164,6 +166,9 @@ char *modrt_api_normalize(JSContext *cx, const char *name);
 /* The host module of that specifier (a normalized one), its exports set from the frozen API object: NULL with the
    exception pending */
 JSModuleDef *modrt_api_module(JSContext *cx, ModRt *m, const char *name);
+/* (ui_module.c) The object of a module the host ships as JavaScript (lsapi_module.js: "longshot/ui", its jsx-runtime), its
+   source evaluated in the mod's context at the first of them imported: a new reference, or JS_EXCEPTION */
+JSValue modrt_js_module(ModRt *m, const char *name);
 /* A script's value in the value model (the conversion of every API call's arguments): 1, or 0 with the script's
    exception pending. A string's or a text's bytes are the context's until modrt_value_release */
 int modrt_value_from_js(ModRt *m, JSValueConst v, lsapi_value *out);

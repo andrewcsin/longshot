@@ -11,6 +11,9 @@ Generated (each names the schema's SHA-256 in its first lines, so a stale copy i
     docs/modding/reference.md                     the reference
     docs/modding/permissions.md                   the permission table
     docs/modding/scripting.md                     the blocks marked generated in the author's guide
+    host/modapi/ui_js.h                           a module the host ships as JavaScript (longshot/ui's reconciler,
+                                                  modapi/ui/runtime.js) as a C string; its sha256 is the source's
+    modapi/packages/mod-tools/lib/ui-runtime.js   the same source, for the fake game
 
 The format is described in docs/modding/api-schema.md#the-schema. Standard library only (tomllib: Python 3.11 or later).
 """
@@ -37,6 +40,16 @@ OUT_PERMISSIONS = "docs/modding/permissions.md"
 # A hand-written page with generated blocks: the text between <!-- generated:NAME --> and <!-- /generated:NAME -->
 # is replaced, the rest is left alone.
 GUIDE = "docs/modding/scripting.md"
+
+# Modules implemented in JavaScript the host ships (a [[module]]'s `js`): no schema namespace, their exports made by the
+# source when a mod first imports one. Each source is one function expression (modapi/ui/runtime.js says how it is
+# called); it is made into a C string for the host and copied for the fake game. A [[module]]'s `types` names the
+# hand-written declarations included in longshot.d.ts (one file may declare several modules).
+JS_SOURCES = {
+    "modapi/ui/runtime.js": {"c": "host/modapi/ui_js.h", "symbol": "modui_js_source",
+                             "lib": "modapi/packages/mod-tools/lib/ui-runtime.js"},
+}
+JS_TYPES = {"modapi/ui/longshot-ui.d.ts"}
 
 # The packages whose version follows the API's (spec 13: "@longshot/api": "~0.3" is a mod's "api": "0.3").
 PACKAGES = ["modapi/packages/api/package.json", "modapi/packages/mod-tools/package.json"]
@@ -248,8 +261,23 @@ def load():
             out.append(item)
         return out
 
-    s["modules"] = [{"name": m["name"], "doc": m["doc"], "reserved": bool(m.get("reserved", False))}
-                    for m in named("module", MODULE, extra_optional=["reserved"])]
+    s["modules"] = [{"name": m["name"], "doc": m["doc"], "reserved": bool(m.get("reserved", False)),
+                     "js": m.get("js"), "types": m.get("types")}
+                    for m in named("module", MODULE, extra_optional=["reserved", "js", "types"])]
+    for m in s["modules"]:
+        where = "api.toml [[module]] " + m["name"]
+        if (m["js"] is None) != (m["types"] is None):
+            fail(where, "a module the host ships as JavaScript has both `js` (its source) and `types` (its declarations)")
+        if m["js"] is not None:
+            if m["reserved"]:
+                fail(where, "a module is reserved or implemented (`js`), not both")
+            if m["js"] not in JS_SOURCES:
+                fail(where, "js '%s' is not one of generate.py's JS_SOURCES (%s)" % (m["js"], ", ".join(JS_SOURCES)))
+            if m["types"] not in JS_TYPES:
+                fail(where, "types '%s' is not one of generate.py's JS_TYPES" % m["types"])
+            for rel in (m["js"], m["types"]):
+                if not (ROOT / rel).is_file():
+                    fail(where, "%s is missing" % rel)
     if not s["modules"] or s["modules"][0]["name"] != ROOT_MODULE or s["modules"][0]["reserved"]:
         fail("api.toml", "the first [[module]] must be '%s'" % ROOT_MODULE)
     modules = {m["name"]: m for m in s["modules"]}
@@ -519,6 +547,8 @@ def load():
             fail(fname, "module '%s' is not one of api.toml's [[module]]" % module)
         if modules[module]["reserved"]:
             fail(fname, "module '%s' is reserved: drop reserved = true from it first" % module)
+        if modules[module]["js"]:
+            fail(fname, "module '%s' is JavaScript the host ships (`js`): it has no schema namespace" % module)
         if parent is not None and module != next(n["module"] for n in s["namespaces"] if n["name"] == parent):
             fail(fname, "a nested namespace is in its parent's module")
         check_since(fname, d["namespace"]["since"], version)
@@ -610,7 +640,7 @@ def load():
     # each module that is not reserved holds exactly one namespace at its top: the module's object
     for m in s["modules"]:
         tops = [n for n in s["namespaces"] if n["module"] == m["name"] and n["parent"] is None]
-        if m["reserved"]:
+        if m["reserved"] or m["js"]:
             m["ns"] = None
             continue
         if len(tops) != 1:
@@ -684,6 +714,8 @@ def load():
 def module_exports(s, m):
     """[(export name, kind, item)] of a module that is not reserved, in the order the outputs list them"""
     out = []
+    if m["js"]:   # (its exports are its source's: modapi/ui/longshot-ui.d.ts declares them)
+        return out
     if m["name"] == ROOT_MODULE:
         out += [(e["name"], "error", e) for e in s["errors"]]
     for n in s["namespaces"]:
@@ -1191,10 +1223,12 @@ def emit_header(s):
 
     w("/* ---- modules and namespaces: what a script imports ---- */\n\n")
     enum_block("lsapi_module_id", "LSAPI_MODULE_", [c_upper(m["name"]) for m in s["modules"]],
-               [("reserved: " if m["reserved"] else "") + m["name"] for m in s["modules"]])
+               [("reserved: " if m["reserved"] else "JavaScript the host ships: " if m["js"] else "") + m["name"]
+                for m in s["modules"]])
     w("typedef struct lsapi_module {\n    const char *name;  /* the specifier: \"longshot/game\" */\n"
       "    int ns;  /* its namespace (lsapi_namespaces), whose object is the module's default export; -1 reserved */\n"
       "    bool reserved;  /* a name kept for a later version: importing it is refused with that reason */\n"
+      "    bool js;  /* made by JavaScript the host ships (host/modapi/ui_js.h), evaluated at the first import; ns -1 */\n"
       "} lsapi_module;\n")
     w("extern const lsapi_module lsapi_modules[LSAPI_MODULE_COUNT];\n\n")
     nss = s["namespaces"]
@@ -1455,8 +1489,8 @@ def emit_header(s):
     w("};\n\n")
     w("const lsapi_module lsapi_modules[LSAPI_MODULE_COUNT] = {\n")
     for m in s["modules"]:
-        w("    { %s, %d, %s },\n" % (c_str(m["name"]), ns_index[m["ns"]] if m["ns"] else -1,
-                                     "true" if m["reserved"] else "false"))
+        w("    { %s, %d, %s, %s },\n" % (c_str(m["name"]), ns_index[m["ns"]] if m["ns"] else -1,
+                                         "true" if m["reserved"] else "false", "true" if m["js"] else "false"))
     w("};\n\n")
     w("const lsapi_namespace lsapi_namespaces[LSAPI_NS_COUNT] = {\n")
     for n in nss:
@@ -2048,7 +2082,7 @@ def emit_dts(s):
 
     # ---- the other modules ----
     for m in s["modules"][1:]:
-        if m["reserved"]:
+        if m["reserved"] or m["js"]:
             continue
         ns = next(n for n in s["namespaces"] if n["name"] == m["ns"])
         names = set()
@@ -2122,6 +2156,10 @@ def emit_dts(s):
         w("%sconst namespace: {\n%s%s};\n%sexport default namespace;\n"
           % (ind, "".join("%s  readonly %s: typeof %s;\n" % (ind, x, x) for x in own), ind, ind))
         w("}\n\n")
+    # ---- the modules the host ships as JavaScript: their hand-written declarations ----
+    for rel in sorted({m["types"] for m in s["modules"] if m["types"]}):
+        w("// ---- %s (hand-written, included by modapi/generate.py) ----\n\n" % rel)
+        w((ROOT / rel).read_text(encoding="utf-8").replace("\r\n", "\n").rstrip("\n") + "\n\n")
     # (no blank line before a closing brace)
     return re.sub(r"\n\n+( *\})", r"\n\1", "".join(o)).rstrip("\n") + "\n"
 
@@ -2133,7 +2171,8 @@ def emit_json(s):
         "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
         "schemaSha256": s["hash"],
         "version": s["version"],
-        "modules": [{"name": m["name"], "namespace": m["ns"], "reserved": m["reserved"]} for m in s["modules"]],
+        "modules": [{"name": m["name"], "namespace": m["ns"], "reserved": m["reserved"], "js": bool(m["js"])}
+                    for m in s["modules"]],
         "contexts": [c["name"] for c in s["contexts"]],
         "threads": [t["name"] for t in s["threads"]],
         "phases": [{"name": p["name"], "thread": p["thread"]} for p in s["phases"]],
@@ -2245,6 +2284,12 @@ def emit_reference(s):
       "- [Reserved modules](#reserved-modules)\n\n" % ("- [Values](#values)\n" if s["value"] else ""))
     for m in s["modules"]:
         if m["reserved"]:
+            continue
+        if m["js"]:
+            w("## %s\n\n" % m["name"])
+            w(" ".join(m["doc"].split()) + "\n\n")
+            w("JavaScript Longshot ships (`%s`), not schema functions: its exports, their props and the hooks' rules are "
+              "in\n[Mods' UI](ui.md), and their types in `%s`, included in `@longshot/api`.\n\n" % (m["js"], m["types"]))
             continue
         ns_list = [n for n in s["namespaces"] if n["module"] == m["name"]]
         top = ns_list[0]
@@ -2452,6 +2497,10 @@ def guide_blocks(s):
         nss = [n for n in s["namespaces"] if n["module"] == m["name"]]
         perms = sorted({x["permission"] for n in nss for x in n["functions"] + n["events"]})
         first = " ".join(m["doc"].split()).split(". ")[0].rstrip(".") + "."
+        if m["js"]:
+            mods.append("| `%s` | %s | [Mods' UI](ui.md) | (none yet) | [%s](reference.md#%s) |" % (
+                m["name"], first, m["name"], md_anchor(m["name"])))
+            continue
         mods.append("| `%s` | %s | %s | %s | [%s](reference.md#%s) |" % (
             m["name"], first, ", ".join("`%s`" % x for x, _, _ in module_exports(s, m)),
             ", ".join("`%s`" % p for p in perms), m["name"], md_anchor(m["name"])))
@@ -2503,7 +2552,48 @@ def outputs(s):
     if not guide.exists():
         raise SchemaError("%s is missing (the author's guide, with its generated blocks)" % GUIDE)
     out[GUIDE] = fill_blocks(GUIDE, guide.read_text(encoding="utf-8").replace("\r\n", "\n"), guide_blocks(s))
+    for rel in sorted({m["js"] for m in s["modules"] if m["js"]}):
+        out.update(emit_js(rel))
     return out
+
+
+def c_string_lines(text_):
+    """A text as C string literals, one a line: quotes, backslashes and question marks (trigraphs) escaped, any byte
+    outside printable ASCII as three octal digits."""
+    lines = []
+    for line in text_.split("\n"):
+        out = []
+        for b in (line + "\n").encode("utf-8"):
+            ch = chr(b)
+            if ch in "\\\"?":
+                out.append("\\" + ch)
+            elif ch == "\n":
+                out.append("\\n")
+            elif 32 <= b < 127:
+                out.append(ch)
+            else:
+                out.append("\\%03o" % b)
+        lines.append('    "%s"' % "".join(out))
+    return lines
+
+
+def emit_js(rel):
+    """A module's JavaScript, for the host (a C string) and for the fake game (a copy)"""
+    src = (ROOT / rel).read_bytes().replace(b"\r\n", b"\n").decode("utf-8").rstrip("\n") + "\n"
+    sha = hashlib.sha256(src.encode("utf-8")).hexdigest()
+    spec = JS_SOURCES[rel]
+    head = ("Generated by modapi/generate.py from %s (source sha256 %s).\n"
+            "Do not edit: change the source and run python -I modapi/generate.py (docs/modding/api-schema.md)." % (rel, sha))
+    c = ["/* " + head.replace("\n", "\n   ") + "",
+         "   The JavaScript the host evaluates in a mod's context at its first import of the modules it implements",
+         "   (host/modapi/ui_module.c): one function expression. */",
+         "#pragma once", "",
+         "static const char %s[] =" % spec["symbol"]]
+    c += c_string_lines(src.rstrip("\n"))
+    c[-1] += ";"
+    c += ["#define %s_SHA256 \"%s\"" % (spec["symbol"].upper(), sha), ""]
+    lib = "// " + head.replace("\n", "\n// ") + "\n" + src
+    return {spec["c"]: "\n".join(c), spec["lib"]: lib}
 
 
 def check_packages(s):

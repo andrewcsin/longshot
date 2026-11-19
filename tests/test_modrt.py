@@ -48,8 +48,8 @@ def build(cc, out):
                         "-I", str(QJS), str(ROOT / src), "-o", str(obj)], check=True)
         objs.append(str(obj))
     srcs = ["tests/modrt_test.c", "host/modapi/runtime.c", "host/modapi/bindings.c", "host/modapi/services.c",
-            "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/mod_archive.c", "host/mod_json.c",
-            "host/mod_manifest.c", "host/mod_resolve.c", "third_party/miniz/miniz.c"]
+            "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/modapi/ui_module.c",
+            "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "third_party/miniz/miniz.c"]
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
                    ["-lm", "-lpthread", "-ldl", "-o", str(exe)], check=True)
@@ -205,11 +205,31 @@ log.info(out.join(" "));
     c.true("imports: an unknown API module is named, with the ones there are",
            any(l.startswith("run failed") and "API 0.1 has no such module" in l and '"longshot/game"' in l
                for l in lines), "\n".join(lines))
-    for spec in ("longshot/ui", "longshot/ui/jsx-runtime", "longshot/worker"):
+    for spec in ("longshot/worker",):
         lines = run_direct(exe, tmp, "imp_" + spec.replace("/", "_"), 'import "%s";\n' % spec)
         c.true("imports: %s is reserved, and said so" % spec,
                any(l.startswith("run failed") and "reserved for a later API version" in l for l in lines),
                "\n".join(lines))
+    # longshot/ui and its jsx-runtime: JavaScript the host ships (host/modapi/ui_js.h), made at the first import, frozen
+    lines = run_direct(exe, tmp, "imp_ui",
+                       'import ui, { h, mount, Hud, Text, useState, List } from "longshot/ui";\n'
+                       'import { jsx, jsxs, Fragment } from "longshot/ui/jsx-runtime";\n'
+                       'log.info(typeof h, typeof mount, typeof jsx, jsxs === jsx, Fragment === ui.Fragment,\n'
+                       '  Object.isFrozen(ui), Object.isFrozen(h), ui.Hud === Hud);\n'
+                       'try { Text({}); } catch (e) { log.info("element call", e.name); }\n'
+                       'try { useState(0); } catch (e) { log.info("hook outside", e.message.includes("only while a component renders")); }\n'
+                       'const win = mount(h(Hud, null, h(Text, null, "hi")));\n'
+                       'log.info("mounted", win.isMounted, Object.isFrozen(win));\n', after=["frames 2", "faults"])
+    c.eq("imports: longshot/ui and its jsx-runtime are made, frozen, and mount", mod_lines(lines, "local/imp_ui"),
+         ["function function function true true true true true", "element call TypeError", "hook outside true",
+          "mounted true true"])
+    c.eq("imports: a mounted Hud costs no fault", [l for l in lines if l.startswith("faults")], ["faults local/imp_ui 0 0"])
+    lines = run_direct(exe, tmp, "imp_ui_bad",
+                       'import { h, mount, Hud } from "longshot/ui";\n'
+                       'function Broken() { throw new RangeError("no hearts"); }\n'
+                       'mount(h(Hud, null, h(Broken, null)));\n', after=["frames 1", "faults"])
+    c.true("ui: a component that throws is the mod's fault, naming it",
+           any("<Broken> threw while it rendered: RangeError: no hearts" in l for l in lines), "\n".join(lines))
     lines = run_direct(exe, tmp, "imp_noexport", 'import { nothing } from "longshot/game";\n')
     c.true("imports: an export the module does not have fails to link",
            any(l.startswith("run failed SyntaxError") and "nothing" in l for l in lines), "\n".join(lines))

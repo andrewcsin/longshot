@@ -1,47 +1,55 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "46056f4d3942a3258e107418413b7f94197b578a44ce8176ba5e9cb29fddc97a",
+ "schemaSha256": "791a46783642f2264857a4858391548a19570f4532f5ee3ebab0e3248d3d1e11",
  "version": "0.1",
  "modules": [
   {
    "name": "longshot",
    "namespace": "longshot",
-   "reserved": false
+   "reserved": false,
+   "js": false
   },
   {
    "name": "longshot/game",
    "namespace": "game",
-   "reserved": false
+   "reserved": false,
+   "js": false
   },
   {
    "name": "longshot/player",
    "namespace": "player",
-   "reserved": false
+   "reserved": false,
+   "js": false
   },
   {
    "name": "longshot/log",
    "namespace": "log",
-   "reserved": false
+   "reserved": false,
+   "js": false
   },
   {
    "name": "longshot/ui",
    "namespace": null,
-   "reserved": true
+   "reserved": false,
+   "js": true
   },
   {
    "name": "longshot/ui/jsx-runtime",
    "namespace": null,
-   "reserved": true
+   "reserved": false,
+   "js": true
   },
   {
    "name": "longshot/storage",
    "namespace": "storage",
-   "reserved": false
+   "reserved": false,
+   "js": false
   },
   {
    "name": "longshot/worker",
    "namespace": null,
-   "reserved": true
+   "reserved": true,
+   "js": false
   }
  ],
  "contexts": [

@@ -26,8 +26,12 @@ modapi/                                  the modding API, apart from the game's 
     bin/longshot-mod.js                  the command: build, test, check, pack
     lib/schema.json                      the fake game's copy of the schema (generated)
     lib/fake-game.js, prelude.js, services.js, values.js, storage.js, test-runner.js, env-types.js
+    lib/fake-ui.js                       the fake game's UI host: a mod's batches applied, read and pressed by tests
+    lib/ui-runtime.js                    longshot/ui's reconciler, for the fake game (generated from modapi/ui/runtime.js)
     lib/compile.js, ts-hooks.js          TypeScript: the compiler (the mod's typescript, else Node's type stripping)
     lib/build.js, check.js, pack.js      longshot-mod build, check and pack
+  ui/runtime.js                          longshot/ui and its jsx-runtime: the reconciler, in JavaScript (ui.md)
+  ui/longshot-ui.d.ts                    their types, by hand, included in longshot.d.ts
   examples/                              example mods with their tests (examples.md); heart-log is the guide's.
                                          TypeScript (src/, test/*.test.ts) but misbehaving, plain JavaScript on purpose
 host/modapi/longshot_api.h               the host's bindings (generated)
@@ -41,6 +45,7 @@ host/modapi/storage.c, storage.h        longshot/storage (the Store's services):
 host/modapi/writes.c                     the writes' lsapi_impl_*: the deny list, kinds and ranges, the queue made after
                                          update (modrt_writes_apply), the trace
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
+host/modapi/ui_module.c, ui_js.h         the modules the host ships as JavaScript, made at the first import (ui_js.h generated)
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
 docs/modding/                            the guide, and the reference and permission table (generated)
 tests/test_modapi_schema.py              generated files match the schema; the examples' tests in the fake game, and
@@ -78,6 +83,8 @@ schema and run the generator.
 | `docs/modding/reference.md` | The reference |
 | `docs/modding/permissions.md` | The permission table, with what needs each permission |
 | `docs/modding/scripting.md` | Only the blocks between `<!-- generated:NAME -->` and `<!-- /generated:NAME -->`: the namespace, permission, phase, event and feature tables. The prose around them is hand-written |
+| `host/modapi/ui_js.h` | `modapi/ui/runtime.js` as a C string (`modui_js_source`), naming the source's own SHA-256 (`MODUI_JS_SOURCE_SHA256`) |
+| `modapi/packages/mod-tools/lib/ui-runtime.js` | The same source, for the fake game, with a line naming where it comes from |
 
 The generator also checks that both packages' `version` is the API's `major.minor`.
 
@@ -92,8 +99,9 @@ version = "0.1"
 namespaces = ["longshot", "log", "game", "game.flags", "player"]
 
 [[module]]              # what a script imports: "longshot", "longshot/game", "longshot/player", "longshot/log";
-                        # reserved = true for a name kept for later ("longshot/ui", "longshot/ui/jsx-runtime",
-                        # "longshot/worker"): importing it is refused, saying so
+                        # js + types for one the host ships as JavaScript ("longshot/ui", "longshot/ui/jsx-runtime");
+                        # reserved = true for a name kept for later ("longshot/worker"): importing it is refused,
+                        # saying so
 [[context]]             # where script runs: "mod" (the mod's interpreter) and "worker"
 [[thread]]              # the game's threads events fire on: "main"
 [[phase]]               # serial points of the frame: "acquire", on the main thread (plan S1)
@@ -120,6 +128,30 @@ linking: the resolver keeps it off from its manifest's `api` (reason `api`).
 members are the module's exports, the same objects `import game from "longshot/game"` gives JavaScript.
 
 **Workers** (spec 7.4, not yet built) will import only `"longshot/worker"`, which is reserved until they exist.
+
+### Modules implemented in JavaScript
+
+Some of the API is better written in the language the mod runs than as schema functions: `longshot/ui`'s components,
+hooks and reconciler (spec 11.1: "JavaScript that ships with the API and runs inside the mod's own sandbox"). Such a
+module is a `[[module]]` with `js`, the source (one of `generate.py`'s `JS_SOURCES`), and `types`, its hand-written
+declarations (one of `JS_TYPES`); it holds no namespace of the schema. The generator makes the source a C string
+(`host/modapi/ui_js.h`) and a copy for the fake game (`lib/ui-runtime.js`), and includes the declarations in
+`longshot.d.ts`.
+
+The source is one function expression, `(native, api) => ({ [specifier]: moduleObject })`. The host evaluates it in the
+mod's context the first time the mod imports one of its modules (`host/modapi/ui_module.c`, from the module loader, under
+the entry's budget), so a mod that never imports it never pays for it, and calls it with:
+
+- `native`: the host's part, `modui_js_define`'s object (the UI's host side, [the channel](ui-channel.md)): `commit(ops)`
+  and `onEvents(fn)`; and, when the host has them, `requestFlush(fn)` (call `fn` once at the end of this frame's update
+  round; without it the reconciler commits from a promise job) and `settings` (`get(id)`, `set(id, value)`,
+  `onChange(fn)`; without it `useSetting` throws `NotAvailableError`);
+- `api`: `{ game, longshot }`, the mod's own frozen objects of those modules (events to subscribe to, error classes).
+
+It returns each module's object, frozen; `bindings.c` makes a C module of it as of a schema namespace (its own members
+named exports, the object the default). The fake game does the same in the mod's realm (`lib/prelude.js` makes the
+`native` object there, so the source never holds a Node object). `lsapi_modules` marks such a module `js` (its `ns` is
+-1); the prelude does not freeze it (it freezes itself). The guide for authors is [Mods' UI](ui.md).
 
 Each namespace is a file named after it (`game.flags.toml`), with functions, events and constants:
 
@@ -390,7 +422,7 @@ rules (docs/modding/packages.md). `longshot-mod types` writes the mod's `longsho
 | Spec section | Namespace (module) | Permission | Milestone | Notes for the schema |
 |---|---|---|---|---|
 | 7.6 | `dev` (`keep`), event `reload` | none | M4 piece 5 | Its own module (`longshot/dev`); `reload` an event value there |
-| 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`, reserved) | `ui.*` | M4 pieces 6 and 7 | UI trees are data; the TSX types go to `@longshot/api` as a second, hand-written file |
+| 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`: JavaScript, [Modules implemented in JavaScript](#modules-implemented-in-javascript)) | `ui.*` | M4 pieces 6 and 7 | The modules are here; the permissions `ui.hud`, `ui.window`, `ui.settings` arrive with a schema user (the host checks them at mount), and the settings registry (`native.settings`) with the settings service |
 | 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | **Done** (writes.md). Checked at the call, made after `update` (reads within a frame see its snapshot); `player.set` takes a record (`PlayerChanges`) |
 | 8.2 | `once()`/`next()` and filters (`intercept`) on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority) |
 | 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | Frozen tables applied in C on worker threads: a new kind beside function and event |

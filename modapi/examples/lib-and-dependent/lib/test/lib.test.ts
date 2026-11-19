@@ -1,5 +1,7 @@
 // Example Library's tests, run with `longshot-mod test` against the fake game. The helper is a plain function, so
 // the tests import it directly too: by its built name, ../src/format.js, which is src/format.ts until the build.
+// Calls from another mod are tested with the dependent beside it (game.addMod), and the library's event with a
+// stand-in that only listens (game.fakeMod).
 
 import type { Tests } from "@longshot/mod-tools";
 import { count } from "../src/format.js";
@@ -22,5 +24,19 @@ export default {
     assert.equal(count(1, "rupee", "rupees"), "1 rupee");
     assert.equal(count(-1, "rupee", "rupees"), "-1 rupee");
     assert.equal(count(20, "rupee", "rupees"), "20 rupees");
+  },
+
+  "counts for the mods that call it, and says so in its event": async (game, assert) => {
+    const dependent = game.addMod("../dependent");
+    const ear = game.fakeMod("local/ear").on("local/example-lib:counted", () => {});
+    game.enterMap("test-shop").setPlayer({ rupees: 20, maxRupees: 99 });
+    await game.frames(1);
+    game.setPlayer({ rupees: 25 });
+    await game.frames(1);
+    game.setPlayer({ rupees: 24 });
+    await game.frames(1);
+    assert.deepEqual(ear.heard.map((h) => h.data), [{ total: 1 }, { total: 2 }]);
+    assert.deepEqual(ear.heard.map((h) => h.from), ["local/example-lib", "local/example-lib"]);
+    assert.deepEqual(dependent.logs.map((l) => l.text), ["+5 rupees (25 / 99)", "-1 rupee (24 / 99)"]);
   },
 } satisfies Tests;

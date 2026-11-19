@@ -12,6 +12,8 @@ export interface LogLine {
   readonly level: "debug" | "info" | "warn" | "error";
   readonly text: string;
   readonly frame: number;
+  /** The number of the mod's worker that logged it (longshot/worker); absent for the mod's own lines. */
+  readonly worker?: number;
 }
 
 export interface Fault {
@@ -48,7 +50,103 @@ export interface Manifest {
   readonly permissions?: readonly string[];
   readonly requires?: readonly string[];
   readonly dependencies?: readonly string[];
+  /** The entry module's exports other mods may call (docs/modding/mods-together.md). */
+  readonly exports?: readonly string[];
+  /** The servers the mod talks to: "wss://host[:port]", "https://host[:port]" or "*" (docs/modding/net.md). */
+  readonly net?: readonly string[];
+  readonly claims?: readonly string[];
   readonly [field: string]: unknown;
+}
+
+// ---- mods together, the network (lib/together.js) ----
+
+/** A mod stood in by plain functions (`game.fakeMod`), for a test without the other mod's folder. */
+export interface FakeModStandIn {
+  readonly manifest: Manifest;
+  readonly running: boolean;
+  /** Every call another mod made to it. */
+  readonly calls: { readonly caller: string; readonly name: string; readonly args: Value[] }[];
+  /** Every event it heard (with `on`). */
+  readonly heard: { readonly name: string; readonly data: Value; readonly from: string }[];
+  /** Emits its event (heard as "<id>:<name>") at the next serial phase. */
+  emit(name: string, data: Value): this;
+  /** Hears a mod's event by its full name ("owner/name:event"). */
+  on(fullName: string, fn: (data: Value, from: string) => void): this;
+  /** Adds an entry to a registry; the function returned removes it. */
+  addEntry(registry: string, entry: Value): () => void;
+  /** Stops it: calls to it are refused (not-running), its entries go. */
+  stop(): this;
+}
+
+export interface FakeModSpec {
+  /** Its exports: each gets the arguments copied, `this.caller` the calling mod; what it returns is copied back. */
+  exports?: { [name: string]: (this: { caller: string }, ...args: any[]) => Value | void | Promise<Value | void> };
+  permissions?: string[];
+  claims?: string[];
+  version?: string;
+  net?: string[];
+}
+
+/** One message a mod sent to a fake server's socket. */
+export interface NetMessage {
+  readonly text: string | null;
+  readonly bytes: Uint8Array | null;
+}
+
+/** The server's side of one WebSocket a mod opened. */
+export interface FakeServerSocket {
+  readonly url: string;
+  /** The protocols the mod offered. */
+  readonly protocols: readonly string[];
+  /** The protocol chosen: set it in the connect handler. */
+  protocol: string;
+  readonly open: boolean;
+  /** Every message the mod sent on it. */
+  readonly messages: NetMessage[];
+  on(event: "message", fn: (message: NetMessage) => void): this;
+  /** The mod closed it, or stopped (1001). */
+  on(event: "close", fn: (code: number, reason: string) => void): this;
+  /** A message to the mod (text or binary), heard at the next serial phase. Over 1 MiB, the socket closes (1009). */
+  send(data: string | Uint8Array): this;
+  close(code?: number, reason?: string): this;
+}
+
+export interface FakeRequest {
+  readonly method: string;
+  readonly url: string;
+  /** The path, without the query. */
+  readonly path: string;
+  readonly query: string;
+  /** Names in lower case. */
+  readonly headers: { readonly [name: string]: string };
+  readonly body: Uint8Array | null;
+  readonly text: string | null;
+}
+
+export interface FakeResponse {
+  /** 200 when left out; 301, 302, 303, 307 or 308 with a `location` header redirects (checked against the grant). */
+  status?: number;
+  headers?: { [name: string]: string };
+  body?: string | Uint8Array | null;
+}
+
+/** A fake server at one origin. */
+export interface FakeServer {
+  readonly origin: string;
+  /** On the player's own network: only a mod with net.lan reaches it. */
+  readonly local: boolean;
+  readonly sockets: FakeServerSocket[];
+  readonly requests: FakeRequest[];
+  /** Each WebSocket a mod opens; returning false refuses the handshake. */
+  on(event: "connect", fn: (socket: FakeServerSocket) => boolean | void): this;
+  /** An HTTPS route (no route: 404). */
+  route(method: string, path: string, handler: (request: FakeRequest) => FakeResponse | Promise<FakeResponse>): this;
+}
+
+/** The fake network: the servers a test scripts. Nothing reaches the real network. */
+export interface FakeNet {
+  /** The server at an origin ("wss://echo.example.org"); { local: true } for one on the player's own network. */
+  server(origin: string, options?: { local?: boolean }): FakeServer;
 }
 /** A node of the mod's UI as the game's host holds it (read only). */
 export interface UiNode {
@@ -131,7 +229,8 @@ export interface FakeUi {
 export interface FakeGameOptions {
   modDir?: string;
   manifest?: Manifest;
-  grant?: Permission[];
+  /** The permissions granted (default: the manifest's, and "net:<origin>" for each origin of its "net"). */
+  grant?: (Permission | `net:${string}`)[];
   strict?: boolean;
   dt?: number;
   echo?: boolean;
@@ -218,8 +317,8 @@ export declare class FakeGame {
   allowHideHud(): this;
   /** Another mod holds a claim (null: no one). */
   claimHeldBy(claim: string, modId: string | null): this;
-  grant(...permissions: Permission[]): this;
-  revoke(...permissions: Permission[]): this;
+  grant(...permissions: (Permission | `net:${string}`)[]): this;
+  revoke(...permissions: (Permission | `net:${string}`)[]): this;
   removeFeature(...features: Feature[]): this;
   setState(partial: Partial<Omit<GameState, "frame">>): this;
   /** Link's fields (he is there from then on); null takes him away, as on the title screen. */
@@ -267,8 +366,23 @@ export declare class FakeGame {
   seedStorage(scope: StorageScope, data: { [key: string]: Value },
     options?: { dataVersion?: number; modVersion?: string; slot?: number }): this;
   storageSnapshot(): StorageSnapshot;
+  /**
+   * Runs another mod in this game, from its folder (relative to this mod's), before the first frame: mods run in load
+   * order, each after the mods it depends on, sharing the game (map, Link, flags). Returns that mod's own game: its
+   * logs, faults, grants and storage. Only the game the test made steps frames.
+   */
+  addMod(dir: string, options?: Omit<FakeGameOptions, "modDir">): FakeGame;
+  /** A mod stood in by plain functions (its exports, permissions, claims), before the first frame. */
+  fakeMod(id: string, spec?: FakeModSpec): FakeModStandIn;
+  /** A mod of this game by id (this one, an added one, a stand-in), or null. */
+  mod(id: string): FakeGame | FakeModStandIn | null;
+  /** The fake network (longshot/net): its servers. */
+  readonly net: FakeNet;
   start(): Promise<this>;
+  /** Steps every mod of the game: the events in load order, then the together step (calls, events, registries, the
+   *  network, workers), the UI's flush and the writes. */
   frames(count?: number, options?: { dt?: number }): Promise<this>;
+  /** Stops the mod; on the game the test made, every mod. */
   stop(): this;
 }
 

@@ -36,9 +36,13 @@ For script mod authors:
   and deals, how several mods' rules combine, and testing them.
 - [Actors](actors.md): the game's live actors (`longshot/actors`): a frozen list each frame, handles, and their
   spawned, removed and died events with filters.
-- [The example mods](examples.md): sixteen examples with their tests, six in TypeScript, from
-  [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that depends on it, a
-  TSX HUD, and test mods that break every rule.
+- [Mods working together](mods-together.md): a library's exports (`import ... from "mod:owner/name"`), mods' events,
+  registries several mods add to, and claims.
+- [The network](net.md): WebSockets and HTTPS to the servers a manifest declares and the player grants.
+- [Workers](workers.md): heavy work on a thread of its own, by messages.
+- [The example mods](examples.md): eighteen examples with their tests, eight in TypeScript, from
+  [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that calls it, a
+  WebSocket client, a worker, a TSX HUD, and test mods that break every rule.
 
 For people working on Longshot itself: [The API schema](api-schema.md) explains how the API is defined, what is
 generated from it, and where the next namespaces go. [The UI channel](ui-channel.md) is the channel between a mod's UI and the

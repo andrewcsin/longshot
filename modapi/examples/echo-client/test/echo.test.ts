@@ -1,0 +1,97 @@
+// Echo Client's tests, against the fake game and its fake network: game.net.server(origin) is a server the test
+// scripts (no real network is reached). The rules are the game's: only a declared and granted origin, wss: only for a
+// WebSocket, a server on the player's own network only with net.lan, and 1 MiB a message.
+
+import type { FakeGame, FakeServer, Tests } from "@longshot/mod-tools";
+
+const ORIGIN = "wss://echo.example.org";
+const texts = (game: FakeGame): string[] => game.logs.map((l) => l.text);
+
+// An echo server: it chooses the protocol the mod offers, and sends every message back
+function echo(game: FakeGame): FakeServer {
+  return game.net.server(ORIGIN).on("connect", (s) => {
+    s.protocol = "lines";
+    s.on("message", (m) => s.send(m.text ?? m.bytes!));
+  });
+}
+
+export default {
+  "connects at its first frame, and hears its line back in that frame": async (game, assert) => {
+    const server = echo(game);
+    game.enterMap("test-field");
+    await game.frames(1);
+    assert.deepEqual(texts(game), ["connected to wss://echo.example.org/lines", "echo: map test-field"]);
+    assert.equal(server.sockets.length, 1);
+    assert.deepEqual(server.sockets[0].protocols, ["lines"]);
+    assert.deepEqual(server.sockets[0].messages, [{ text: "map test-field", bytes: null }]);
+  },
+
+  "sends each map Link enters": async (game, assert) => {
+    echo(game);
+    game.enterMap("test-field");
+    await game.frames(1);
+    game.enterMap("test-village");
+    await game.frames(1);
+    game.toTitle();
+    await game.frames(1);
+    assert.deepEqual(texts(game).filter((t) => t.startsWith("echo:")), ["echo: map test-field", "echo: map test-village"]);
+  },
+
+  "without its permission it is refused, says so once and never retries": async (game, assert) => {
+    const server = echo(game);
+    game.revoke("net:wss://echo.example.org");
+    await game.frames(200);
+    assert.equal(game.logs.length, 1);
+    assert.equal(game.logs[0].level, "error");
+    assert.match(game.logs[0].text, /^not connecting: .*net:wss:\/\/echo\.example\.org/);
+    assert.equal(server.sockets.length, 0);
+  },
+
+  "closed by the server: says so, and connects again after a pause": async (game, assert) => {
+    const server = game.net.server(ORIGIN).on("connect", (s) => {
+      s.on("message", () => s.close(4000, "going away"));
+    });
+    game.enterMap("test-field");
+    await game.frames(1);
+    assert.deepEqual(texts(game), ["connected to wss://echo.example.org/lines", "closed (4000 going away): again in 60 frames"]);
+    await game.frames(60);
+    assert.equal(server.sockets.length, 1);
+    await game.frames(1);
+    assert.equal(server.sockets.length, 2);
+  },
+
+  "nothing answers: it tries again later, waiting longer each time": async (game, assert) => {
+    await game.frames(62);
+    const warns = game.logs.filter((l) => l.level === "warn").map((l) => l.text);
+    assert.equal(warns.length, 2);
+    assert.match(warns[0], /^could not connect \(.*nothing answers.*\): again in 60 frames$/);
+    assert.match(warns[1], /again in 120 frames$/);
+  },
+
+  "a server on the player's own network needs net.lan": async (game, assert) => {
+    game.net.server(ORIGIN, { local: true });
+    await game.frames(1);
+    assert.match(texts(game)[0], /^could not connect \(.*own network.*net\.lan\)/);
+  },
+
+  "a line over 1 MiB is a LimitError: not sent, and the socket stays open": async (game, assert) => {
+    const server = echo(game);
+    game.enterMap("x".repeat(1 << 20));
+    await game.frames(1);
+    game.enterMap("test-field");
+    await game.frames(1);
+    assert.match(texts(game)[1], /^not sent: .*1048576/);
+    assert.deepEqual(server.sockets[0].messages.map((m) => m.text), ["map test-field"]);
+    assert.equal(texts(game).at(-1), "echo: map test-field");
+  },
+
+  "when the mod stops, the server hears it go (1001)": async (game, assert) => {
+    const codes: number[] = [];
+    game.net.server(ORIGIN).on("connect", (s) => {
+      s.on("close", (code) => codes.push(code));
+    });
+    await game.frames(1);
+    game.stop();
+    assert.deepEqual(codes, [1001]);
+  },
+} satisfies Tests;

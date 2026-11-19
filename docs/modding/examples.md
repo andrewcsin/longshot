@@ -5,10 +5,10 @@ tests in the fake game and a README. They use only API 0.1 (the [reference](refe
 and flag names and placement ids in them are made up; item names are the game's own actor names, which the repository
 already holds ([items.md](../items.md)).
 
-Five are **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts`, tests in
+Seven are **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts`, tests in
 `test/*.test.ts`, the recommended `tsconfig.json`, a `package.json` with `typescript` (6.0.3) and the two `@longshot`
 packages as devDependencies, and `"entry": "dist/main.js"` in `mod.json` (heart-log, speedrun-timer, flag-tracker,
-rupee-alarm and lib-and-dependent's two mods). `dist/` is committed only where Longshot's own checks need a runnable file with no
+rupee-alarm, echo-client, worker-sum and lib-and-dependent's two mods). `dist/` is committed only where Longshot's own checks need a runnable file with no
 compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
 by `tests/test_mod_examples.py`); each built file's first line says it is built from `src/`. The others ignore `dist/`.
 save-tally, rupee-rain, item-tracker, check-gift, turbo-remap, photo-mode, damage-tuner and enemy-hud are plain
@@ -37,8 +37,10 @@ an example's `src/`, run `npm run build` in its folder and commit `dist/` with i
 | [flag-tracker](../../modapi/examples/flag-tracker) | `flags` read safely (`has` before `get`), reporting changes rather than every frame, and a fallback with `has()` where a build cannot read flags | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/flag-tracker` |
 | [item-tracker](../../modapi/examples/item-tracker) | `checked` and `granted` of `longshot/items`, two events for two things (a chest opened, and its item), the game's own names and reasons, `held()` asked once, and a fallback per event with `has()` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/item-tracker` |
 | [check-gift](../../modapi/examples/check-gift) | A multiworld client's core: `grant(item, { key })` with a key that makes a grant once only, its queue (given in play only, one a frame), `granted` naming the mod and the key, and a save loaded before the game saved giving the grant again | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/check-gift` |
-| [lib-and-dependent](../../modapi/examples/lib-and-dependent) | A library mod and a mod that depends on it with a version bound, and manifest variants the resolver refuses or reorders (too old, pinned, missing, off, optional, incompatible, a cycle and its fix with `~`). API 0.1 has no calls between mods, so the dependency is the manifests' alone | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib` and `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/dependent`; the resolver cases and the packages: `python -I tests/test_mod_manifest.py --cc gcc` and `python -I tests/test_mod_examples.py --cc gcc` |
+| [lib-and-dependent](../../modapi/examples/lib-and-dependent) | [Mods together](mods-together.md): a library with `"exports"` and an event, a mod that imports it (`import { count } from "mod:local/example-lib"`, a Promise answered at the serial phase) and hears the event, the library's published `dist/mod.d.ts`, `ModCallError` when the library has stopped; tests with `game.addMod` and `game.fakeMod`; and manifest variants the resolver refuses or reorders (too old, pinned, missing, off, optional, incompatible, a cycle and its fix with `~`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib` and `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/dependent`; the resolver cases and the packages: `python -I tests/test_mod_manifest.py --cc gcc` and `python -I tests/test_mod_examples.py --cc gcc` |
 | [rupee-alarm](../../modapi/examples/rupee-alarm) | [Declared settings](settings.md) of every type, read with `longshot/settings` and heard with `changed` (typed by `longshot-mod types`), an optional permission asked for with `permissions.request` and awaited, timers in real time (`time.every`) and game time (`game.after`), and `dev.keep` across a [hot reload](dev.md) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-alarm` |
+| [echo-client](../../modapi/examples/echo-client) | [The network](net.md): a server declared in `"net"` (the permission `net:wss://echo.example.org`), `connect()` and a `Socket`'s `message` and `closed`, waiting longer before each new try, a refused permission never retried, a `LimitError` for a line over 1 MiB; tests against the fake game's `game.net.server(origin)` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/echo-client` |
+| [worker-sum](../../modapi/examples/worker-sum) | [Workers](workers.md): `start()` of `longshot/worker`, messages both ways, a throw in the worker heard as `error`, the worker's log lines its mod's | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/worker-sum` |
 | [rupee-rain](../../modapi/examples/rupee-rain) | Changing the game with `state.write` ([Writes](writes.md)): `player.set({ rupees })` clamped to its range before the write, `flags.set` on a switch, waiting outside play (a write there returns false), a write landing after update, and `game.writes` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-rain` |
 | [damage-tuner](../../modapi/examples/damage-tuner) | [Data rules](rules.md): `damageTaken.add` and `damageDealt.add` with a scale, a cap and a `where` (`sourceKind`, `damage`), `Rule` handles removed and put back when a declared setting changes (`useSetting`, with its default on a build without mods' settings), rules reaching the game at the frame's end and going with the mod | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/damage-tuner` |
 | [enemy-hud](../../modapi/examples/enemy-hud) | [Actors](actors.md): `list()` read in `useGame` with an equality of its own, an actor's `key` as a list's key, `died` counted once, and a filtered event (`spawned.on(fn, { type })`), on a HUD | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/enemy-hud` |
@@ -56,14 +58,12 @@ Do not copy misbehaving or ui-cases.
 
 Writing the examples found these gaps; each arrives with a later namespace ([the API schema](api-schema.md#where-the-later-namespaces-go)):
 
-- **Calls between mods.** A library cannot be imported (`import "mod:owner/name"` is refused by the fake game, and the
-  `mods` namespace is M7), so lib-and-dependent's dependent keeps its own copy of the library's helper.
 - **A version range.** A dependency takes one operator (`>= 1.1.0`) and an id may not be listed twice, so an upper
   bound cannot be written beside a lower one.
 - **The spec's other permissions.** API 0.1 has `state.read`, `storage` (save-tally), `state.write` (rupee-rain,
   damage-tuner), `items.read` (item-tracker), `items.grant` (check-gift), `input.read`, `input.write` (turbo-remap),
-  `camera.write` (photo-mode), `actors.read` (enemy-hud) and the UI's; `actors.write` and the network arrive with
-  their modules.
+  `camera.write` (photo-mode), `actors.read` (enemy-hud), the UI's, and the network's `net:<origin>` (echo-client),
+  `net:*` and `net.lan`; `actors.write` arrives with its module.
 - **Labels over an actor in the world.** enemy-hud lists the enemies on the HUD; following an actor in the world waits
   for the world layer (the spec's 10.2).
 - **Pausing the game and hiding its HUD.** photo-mode asks for both where the build can; no build can yet

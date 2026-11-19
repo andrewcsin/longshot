@@ -10,6 +10,10 @@
 //
 // It also writes longshot-env.d.ts from mod.json's "requires" (lib/env-types.js, `longshot-mod types`), so the types
 // a build is checked with always know which features the mod requires.
+//
+// A library mod (mod.json's "exports") also gets dist/mod.d.ts, its published declarations: each export async, as a
+// call across mods is (lib/declarations.js). The portal publishes that file with the release (spec 9.8). It needs the
+// mod's own typescript (the type checker); without it the build says so and writes none. `--check` does not compare it.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -17,6 +21,7 @@ import vm from "node:vm";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { readManifest, schema } from "./fake-game.js";
 import { writeEnvTypes } from "./env-types.js";
+import { modDeclarations } from "./declarations.js";
 import { compilerFor, header, isTypeScript, isTypeScriptMod, listFiles, sourceOfBuilt } from "./compile.js";
 
 const builtName = (rel) => rel.replace(/\.ts$/, ".js").replace(/\.mts$/, ".mjs");
@@ -60,6 +65,8 @@ export function apiExports(specifier) {
   const m = schema.modules.find((x) => x.name === specifier);
   if (!m || m.reserved)
     return null;
+  if (m.js)
+    return jsModuleExports(m.source, specifier);
   const names = specifier === "longshot" ? schema.errors.map((e) => e.name) : [];
   for (const n of schema.namespaces) {
     if (n.name === m.namespace)
@@ -68,6 +75,32 @@ export function apiExports(specifier) {
       names.push(n.member);
   }
   return names;
+}
+
+// A module the host ships as JavaScript (longshot/ui, longshot/mods...): its exports are what its source makes, so the
+// source (the fake game's copy) is run once in a context of its own with a stand-in for the host's part, and its objects'
+// names read. Cached per source
+const jsExports = new Map();
+const JS_LIB = { "modapi/ui/runtime.js": "ui-runtime.js", "modapi/together/runtime.js": "together-runtime.js" };
+function jsModuleExports(source, specifier) {
+  if (!jsExports.has(source)) {
+    let made = null;
+    try {
+      const file = path.join(path.dirname(fileURLToPath(import.meta.url)), JS_LIB[source]);
+      const context = vm.createContext(Object.create(null));
+      const factory = new vm.Script(fs.readFileSync(file, "utf8"), { filename: file }).runInContext(context);
+      const stub = () => ({});
+      const native = new Proxy(Object.create(null), {
+        get: (t, k) => (k === "context" ? "mod" : k === "self" ? "local/build" : stub),
+      });
+      made = factory(native, { longshot: {}, game: {} });
+    } catch {
+      made = null;   // (not known here: the import's names are the game's to check)
+    }
+    jsExports.set(source, made);
+  }
+  const made = jsExports.get(source);
+  return made && made[specifier] ? Object.keys(made[specifier]) : null;
 }
 
 /** Links the built modules as the game would (the API's modules and relative imports), without running them. Throws
@@ -92,6 +125,10 @@ export async function linkCheck(modDir, files, entryRel) {
     const from = path.relative(distDir, fileURLToPath(referencing.identifier)).split(path.sep).join("/");
     if (specifier === "longshot" || specifier.startsWith("longshot/")) {
       const names = apiExports(specifier);
+      if (!names && schema.modules.some((x) => x.name === specifier && x.js)) {
+        crossMod = true;   // (a module the host ships as JavaScript whose names could not be read here: not checked)
+        return new vm.SyntheticModule([], () => {}, { context });
+      }
       if (!names)
         throw new Error(`dist/${from} imports "${specifier}": API ${schema.version} has no such module, or keeps it `
           + "for a later version");
@@ -149,9 +186,21 @@ export async function build({ modDir = ".", check = false, print = (l) => consol
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, text, "utf8");
   }
+  const decl = modDeclarations(modDir, manifest);
+  for (const p of decl.problems)
+    print(`not ok - ${p}`);
+  if (decl.problems.length) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    return 1;
+  }
+  if (decl.skipped)
+    print(`warning: ${decl.skipped}`);
+  if (decl.text)
+    fs.writeFileSync(path.join(tmp, "mod.d.ts"), decl.text, "utf8");
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.renameSync(tmp, distDir);
-  print(`${manifest.id}: built ${files.size} file${files.size === 1 ? "" : "s"} into dist/ with ${compiler}`);
+  print(`${manifest.id}: built ${files.size} file${files.size === 1 ? "" : "s"} into dist/ with ${compiler}`
+    + (decl.text ? ", and its declarations dist/mod.d.ts" : ""));
   return 0;
 }
 
@@ -187,7 +236,7 @@ function compareDist(modDir, compiler, files, print) {
     }
   }
   for (const rel of have.keys())
-    if (!files.has(rel))
+    if (!files.has(rel) && rel !== "mod.d.ts")   // (a library's declarations: written with the type checker, not compared)
       problems.push(`dist/${rel} is not made by the build (from no source)`);
   if (problems.length) {
     print(`not ok - dist/ is not what the build makes now (run longshot-mod build ${modDir}):\n  ${problems.join("\n  ")}`);

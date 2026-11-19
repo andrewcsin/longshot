@@ -1,0 +1,816 @@
+{
+ "about": "Shared test vectors for mod.json and the dependency resolver (docs/modding/manifest.md). host/mod_manifest.c and host/mod_resolve.c pass them (tests/test_mod_manifest.py); the launcher's C# resolver must pass the same file. A manifest case is valid, or refused naming the top-level field at fault (\"\" for the file itself). A resolve case lists the mods that load, in load order, as id@version, and every enabled mod that does not, in the list's order, with its reason code and the mod, feature, build or claim it names (null for none). longshot and api are this Longshot's release and API version; game_build null and features null are not checked.",
+ "cases": [
+  {
+   "name": "the least a manifest holds (a file-only mod)",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "the spec's example",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/heart-tracker",
+    "name": "Heart Tracker",
+    "version": "1.2.0",
+    "license": "MIT",
+    "api": "0.3",
+    "runtime": "js",
+    "entry": "main.js",
+    "game": {
+     "builds": [
+      "*"
+     ]
+    },
+    "permissions": [
+     "state.read",
+     "ui.hud",
+     "ui.settings",
+     "storage"
+    ],
+    "optionalPermissions": [
+     "net:wss://tracker.example.org"
+    ],
+    "dependencies": [
+     "mooki/item-names >= 2.0.0",
+     "? ana/minimap >= 1.1.0",
+     "! old/heart-hud"
+    ],
+    "requires": [
+     "player.life"
+    ],
+    "claims": [],
+    "multiplayer": "local",
+    "saves": "shared",
+    "settings": [],
+    "defaultLanguage": "USen"
+   }
+  },
+  {
+   "name": "unknown fields are ignored",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "homepage": "https://example.org",
+    "tags": [
+     "hud"
+    ]
+   }
+  },
+  {
+   "name": "a byte order mark before the object",
+   "valid": true,
+   "text": "﻿{\"id\": \"mooki/hd-grass\", \"name\": \"HD Grass\", \"version\": \"1.0.0\"}"
+  },
+  {
+   "name": "every dependency form",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "dependencies": [
+     "longshot >= 0.9.0",
+     "a/b",
+     "? a/c >= 1.1",
+     "(?) a/d",
+     "~ a/e = 2.0.0",
+     "! a/f",
+     "a/g<2",
+     "a/h <= 1.0.0",
+     "a/i > 0.1"
+    ]
+   }
+  },
+  {
+   "name": "a network origin with a port",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "permissions": [
+     "net:wss://tracker.example.org:443"
+    ]
+   }
+  },
+  {
+   "name": "replaces as one id",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "replaces": "old/hd-grass"
+   }
+  },
+  {
+   "name": "replaces as a list",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "replaces": [
+     "old/hd-grass",
+     "older/grass"
+    ]
+   }
+  },
+  {
+   "name": "items.grant with multiplayer all",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "permissions": [
+     "items.grant"
+    ],
+    "multiplayer": "all"
+   }
+  },
+  {
+   "name": "ids with . _ -",
+   "valid": true,
+   "manifest": {
+    "id": "mooki.dev/hd_grass-2",
+    "name": "HD Grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "game builds named",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "game": {
+     "builds": [
+      "e0f3ccfa",
+      "0123456789abcdef"
+     ]
+    }
+   }
+  },
+  {
+   "name": "a content mod declares the api it read",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "api": "0.3"
+   }
+  },
+  {
+   "name": "settings are objects",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "settings": [
+     {
+      "id": "size",
+      "type": "slider"
+     }
+    ]
+   }
+  },
+  {
+   "name": "not an object",
+   "valid": false,
+   "field": "",
+   "text": "[]"
+  },
+  {
+   "name": "not JSON: a trailing comma",
+   "valid": false,
+   "field": "",
+   "text": "{\"id\": \"a/b\", \"name\": \"x\", \"version\": \"1.0.0\",}"
+  },
+  {
+   "name": "a key twice",
+   "valid": false,
+   "field": "",
+   "text": "{\"id\": \"a/b\", \"name\": \"x\", \"version\": \"1.0.0\", \"name\": \"y\"}"
+  },
+  {
+   "name": "a lone surrogate",
+   "valid": false,
+   "field": "",
+   "text": "{\"id\": \"a/b\", \"name\": \"x\\ud800\", \"version\": \"1.0.0\"}"
+  },
+  {
+   "name": "\\u0000 in a string",
+   "valid": false,
+   "field": "",
+   "text": "{\"id\": \"a/b\", \"name\": \"x\\u0000\", \"version\": \"1.0.0\"}"
+  },
+  {
+   "name": "text after the object",
+   "valid": false,
+   "field": "",
+   "text": "{\"id\": \"mooki/hd-grass\", \"name\": \"HD Grass\", \"version\": \"1.0.0\"} {}"
+  },
+  {
+   "name": "no id",
+   "valid": false,
+   "field": "id",
+   "manifest": {
+    "name": "HD Grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "an id with capitals",
+   "valid": false,
+   "field": "id",
+   "manifest": {
+    "id": "Mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "an id without an owner",
+   "valid": false,
+   "field": "id",
+   "manifest": {
+    "id": "hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "an id with two slashes",
+   "valid": false,
+   "field": "id",
+   "manifest": {
+    "id": "a/b/c",
+    "name": "HD Grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "an id starting with a separator",
+   "valid": false,
+   "field": "id",
+   "manifest": {
+    "id": "a/-b",
+    "name": "HD Grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "an id with two separators together",
+   "valid": false,
+   "field": "id",
+   "manifest": {
+    "id": "a/b..c",
+    "name": "HD Grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "an id under longshot/",
+   "valid": false,
+   "field": "id",
+   "manifest": {
+    "id": "longshot/hud",
+    "name": "HD Grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "an id that is not a string",
+   "valid": false,
+   "field": "id",
+   "manifest": {
+    "id": 5,
+    "name": "HD Grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "no name",
+   "valid": false,
+   "field": "name",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "an empty name",
+   "valid": false,
+   "field": "name",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "a name with a control character",
+   "valid": false,
+   "field": "name",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD\tGrass",
+    "version": "1.0.0"
+   }
+  },
+  {
+   "name": "no version",
+   "valid": false,
+   "field": "version",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass"
+   }
+  },
+  {
+   "name": "a version of two parts",
+   "valid": false,
+   "field": "version",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.2"
+   }
+  },
+  {
+   "name": "a version with a leading zero",
+   "valid": false,
+   "field": "version",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "01.2.0"
+   }
+  },
+  {
+   "name": "a pre-release version",
+   "valid": false,
+   "field": "version",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.2.0-beta"
+   }
+  },
+  {
+   "name": "a version part past 65535",
+   "valid": false,
+   "field": "version",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.70000.0"
+   }
+  },
+  {
+   "name": "an unknown runtime",
+   "valid": false,
+   "field": "runtime",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "runtime": "lua",
+    "entry": "main.lua",
+    "api": "0.3"
+   }
+  },
+  {
+   "name": "a runtime without an entry",
+   "valid": false,
+   "field": "entry",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "runtime": "js",
+    "api": "0.3"
+   }
+  },
+  {
+   "name": "an entry without a runtime",
+   "valid": false,
+   "field": "entry",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "entry": "main.js"
+   }
+  },
+  {
+   "name": "an entry outside the mod",
+   "valid": false,
+   "field": "entry",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "runtime": "js",
+    "entry": "../main.js",
+    "api": "0.3"
+   }
+  },
+  {
+   "name": "an absolute entry",
+   "valid": false,
+   "field": "entry",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "runtime": "js",
+    "entry": "/main.js",
+    "api": "0.3"
+   }
+  },
+  {
+   "name": "a runtime without an api",
+   "valid": false,
+   "field": "api",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "runtime": "js",
+    "entry": "main.js"
+   }
+  },
+  {
+   "name": "an api of three parts",
+   "valid": false,
+   "field": "api",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "api": "0.3.1"
+   }
+  },
+  {
+   "name": "empty game builds",
+   "valid": false,
+   "field": "game",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "game": {
+     "builds": []
+    }
+   }
+  },
+  {
+   "name": "* with a build id",
+   "valid": false,
+   "field": "game",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "game": {
+     "builds": [
+      "*",
+      "e0f3ccfa"
+     ]
+    }
+   }
+  },
+  {
+   "name": "a build id that is not hex",
+   "valid": false,
+   "field": "game",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "game": {
+     "builds": [
+      "XYZ12345"
+     ]
+    }
+   }
+  },
+  {
+   "name": "an unknown permission",
+   "valid": false,
+   "field": "permissions",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "permissions": [
+     "teleport"
+    ]
+   }
+  },
+  {
+   "name": "a permission twice",
+   "valid": false,
+   "field": "permissions",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "permissions": [
+     "storage",
+     "storage"
+    ]
+   }
+  },
+  {
+   "name": "an ftp origin",
+   "valid": false,
+   "field": "permissions",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "permissions": [
+     "net:ftp://example.org"
+    ]
+   }
+  },
+  {
+   "name": "an origin with a path",
+   "valid": false,
+   "field": "permissions",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "permissions": [
+     "net:https://example.org/api"
+    ]
+   }
+  },
+  {
+   "name": "an optional permission that is required too",
+   "valid": false,
+   "field": "optionalPermissions",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "permissions": [
+     "storage"
+    ],
+    "optionalPermissions": [
+     "storage"
+    ]
+   }
+  },
+  {
+   "name": "dependencies not an array",
+   "valid": false,
+   "field": "dependencies",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "dependencies": "a/b"
+   }
+  },
+  {
+   "name": "a mod that depends on itself",
+   "valid": false,
+   "field": "dependencies",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "dependencies": [
+     "mooki/hd-grass"
+    ]
+   }
+  },
+  {
+   "name": "a mod named twice",
+   "valid": false,
+   "field": "dependencies",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "dependencies": [
+     "a/b",
+     "? a/b"
+    ]
+   }
+  },
+  {
+   "name": "an incompatible mod with a version",
+   "valid": false,
+   "field": "dependencies",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "dependencies": [
+     "! a/b >= 1.0.0"
+    ]
+   }
+  },
+  {
+   "name": "longshot with a prefix",
+   "valid": false,
+   "field": "dependencies",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "dependencies": [
+     "? longshot >= 1.0.0"
+    ]
+   }
+  },
+  {
+   "name": "== is not an operator",
+   "valid": false,
+   "field": "dependencies",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "dependencies": [
+     "a/b == 1.0.0"
+    ]
+   }
+  },
+  {
+   "name": "a version of four parts",
+   "valid": false,
+   "field": "dependencies",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "dependencies": [
+     "a/b >= 1.0.0.0"
+    ]
+   }
+  },
+  {
+   "name": "an operator without a version",
+   "valid": false,
+   "field": "dependencies",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "dependencies": [
+     "a/b >="
+    ]
+   }
+  },
+  {
+   "name": "a dependency that is no id",
+   "valid": false,
+   "field": "dependencies",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "dependencies": [
+     "minimap"
+    ]
+   }
+  },
+  {
+   "name": "an unknown multiplayer",
+   "valid": false,
+   "field": "multiplayer",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "multiplayer": "everyone"
+   }
+  },
+  {
+   "name": "state.write left local",
+   "valid": false,
+   "field": "multiplayer",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "permissions": [
+     "state.write"
+    ]
+   }
+  },
+  {
+   "name": "items.grant asked for later, local",
+   "valid": false,
+   "field": "multiplayer",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "optionalPermissions": [
+     "items.grant"
+    ],
+    "multiplayer": "local"
+   }
+  },
+  {
+   "name": "an unknown saves",
+   "valid": false,
+   "field": "saves",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "saves": "both"
+   }
+  },
+  {
+   "name": "a setting that is not an object",
+   "valid": false,
+   "field": "settings",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "settings": [
+     1
+    ]
+   }
+  },
+  {
+   "name": "a language code that is not one",
+   "valid": false,
+   "field": "defaultLanguage",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "defaultLanguage": "en"
+   }
+  },
+  {
+   "name": "a mod that replaces itself",
+   "valid": false,
+   "field": "replaces",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "replaces": "mooki/hd-grass"
+   }
+  },
+  {
+   "name": "a claim with a space",
+   "valid": false,
+   "field": "claims",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "claims": [
+     "the controller"
+    ]
+   }
+  },
+  {
+   "name": "a feature with capitals",
+   "valid": false,
+   "field": "requires",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "requires": [
+     "Player.life"
+    ]
+   }
+  },
+  {
+   "name": "a name that is not a string",
+   "valid": false,
+   "field": "name",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": 5,
+    "version": "1.0.0"
+   }
+  }
+ ]
+}

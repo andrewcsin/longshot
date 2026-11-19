@@ -453,8 +453,10 @@ MENU_MODULE(core) {
 const menu::Setting* module_settings[kModuleRowsMax];
 const char* module_text(int slot, int v) {
     const menu::Setting& s = *module_settings[slot];
-    static std::string said[kModuleRowsMax][4];   // (a few at once: a caller may hold the lo and the hi ends' texts)
-    static int next[kModuleRowsMax];
+    // (a few at once: a caller may hold the lo and the hi ends' texts. Each thread its own: the menu's drawing and the
+    // control bridge's thread, bridge_fill, both ask)
+    static thread_local std::string said[kModuleRowsMax][4];
+    static thread_local int next[kModuleRowsMax];
     if (!s.text && !s.choices.empty()) return s.choices[std::clamp(v - s.lo, 0, (int)s.choices.size() - 1)];
     if (!s.text && s.kind == menu::Kind::Toggle) return v ? "On" : "Off";
     std::string& out = said[slot][next[slot]++ & 3];
@@ -511,7 +513,7 @@ std::vector<Row>& row_table() {
                          st->kind == menu::Kind::Page ? "page (one the menu has no tab for)" : "line or custom");
                     continue;
                 }
-                if (slots == kModuleRowsMax) {
+                if (slots == kModuleRowsMax || (int)table.size() == kMaxRows) {   // (a heading takes a row, not a slot)
                     logf("menu: %s: more than %d rows from modules: left out", it.key ? it.key : "(no key)", kModuleRowsMax);
                     continue;
                 }

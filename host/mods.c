@@ -293,7 +293,8 @@ static int dir_exists(const char *path) {
 }
 
 /* a folder in an "exefs_patches" folder (any case) that holds .ips or .pchtxt files: Atmosphere's
-   atmosphere/exefs_patches/<name>/ (nx2/exefs_patches.py patch_set) */
+   atmosphere/exefs_patches/<name>/. A patch set too only without a romfs, exefs or cheats folder (find_mods): with one it is a
+   mod of the usual layout, its code in its exefs folder (nx2/exefs_patches.py patch_set, the same rule: the same code hashed) */
 static int patch_set(const char *dir) {
     const char *last = strrchr(dir, '\\'), *slash = strrchr(dir, '/');
     if (slash > last) last = slash;

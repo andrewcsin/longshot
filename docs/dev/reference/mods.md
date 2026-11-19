@@ -57,8 +57,9 @@ from a mod.
   the game and stay until it is built again.
 - **Depth.** A mod sits one to four levels below the root, e.g. `mods/<name>/romfs` or
   `mods/contents/<title id>/<name>/romfs`. The search does not go below a folder it took as a mod.
-- **Patch sets.** A folder inside one named `exefs_patches` (any case) that holds `.ips` or `.pchtxt` files is a mod
-  too, with its patch files right in it: Atmosphere's `atmosphere/exefs_patches/<name>/`, as in
+- **Patch sets.** A folder inside one named `exefs_patches` (any case) that holds `.ips` or `.pchtxt` files, and no
+  `romfs`, `exefs` or `cheats` folder (with one it is a mod of the usual layout above, its code in its `exefs`), is a
+  mod too, with its patch files right in it: Atmosphere's `atmosphere/exefs_patches/<name>/`, as in
   `mods/<pack>/atmosphere/exefs_patches/<name>/<build id>.ips`, the layout of a pack made for a Switch SD card. It is
   named by its path like any mod, so a pack's `atmosphere/contents/<title id>` (its `romfs`) and each of its patch sets
   are separate rows. The build (`nx2/exefs_patches.py`) and `host/mods.c` find it the same way.

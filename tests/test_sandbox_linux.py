@@ -1,20 +1,26 @@
-"""The process sandbox's decisions (host/sandbox_plan.h, applied by host/sandbox_linux.c; docs/dev/reference/sandbox.md), with no kernel call:
+"""The process sandbox (host/sandbox_plan.h's decisions, host/sandbox_linux.c applying them; docs/dev/reference/sandbox.md), with no
+kernel call:
 
-- HOS_SANDBOX's values (unset and 1 on, 0/off/false/no off, strict);
-- what each Landlock ABI number lets the game restrict (the rights handled, TCP, the scopes, TSYNC) and what it says stays
-  open on it (the session bus and X11 below ABI 9, abstract sockets below 6, device ioctls below 5);
-- the rules for made-up folders: the game folder read and run but not written (its cache/, logs/, bug-reports/, user/
-  written), the user folder written, nothing else of the home folder (not ~/.ssh, not ~/Documents, not the home itself), the
-  drivers' caches, the Wayland and PipeWire sockets but never the session bus or Discord's, every right masked to the ABI's;
-- the seccomp filter, run here by a BPF interpreter of this test's own on x86-64's and aarch64's call numbers: socket() with
-  AF_UNIX and AF_NETLINK allowed, AF_INET, AF_INET6, AF_PACKET and an unknown family refused with EACCES, io_uring_setup
-  and x32 calls and another architecture's calls refused with ENOSYS, every other call allowed;
-- in the source: the broker before the crash helper in main(), and the sandbox before SDL's first thread (hos_display_init);
-  HOS_SANDBOX's row in gpu/vk/switches.def.
+- HOS_SANDBOX's values (unset: only with a script mod; 1, 0, strict) and a mod.json's "runtime" read as JSON;
+- what each Landlock ABI number lets the game restrict (the rights handled, TCP, signals from 6, abstract sockets from 9,
+  TSYNC from 8) and what it says stays open: the session bus below 9, and on every ABI X11, PulseAudio, PipeWire;
+- the rules for made-up folders: devices by class (never /dev/uinput or a tty), the user folder listed with only the game's
+  folders in it written (never the launcher's launcher/), single files written in place, every right masked to the ABI;
+  a switch's folder never the root, the home or above it;
+- the seccomp filter, run here by a BPF interpreter of this test's own on x86-64's and aarch64's call numbers;
+- host/sandbox_linux.c itself, built with HOS_SANDBOX_TEST over a made-up game folder, home and launcher layout: the kernel's
+  calls are a stand-in that refuses what Landlock refuses (a folder's right on a file, a right the ruleset does not handle)
+  and records the rules. Checked: when it confines (a script mod on, off, forced), the files the game writes under the
+  launcher's --user and in an installed bin/ layout against the rules, what it must not write or read (launcher/,
+  longshot_env.txt, the executable, the stamp), TSYNC asked on ABI 8 and the fallback when refused, a refused socket rule
+  skipped alone, a restart's broker meaning no second layer, and the folders made before their rules;
+- in the source: the broker before the crash helper in main(), the sandbox before SDL's first thread, HOS_SANDBOX refused
+  from longshot_env.txt, its row in gpu/vk/switches.def.
 
     python -I -B tests/test_sandbox_linux.py [--cc gcc]
 """
 import argparse
+import os
 import struct
 import subprocess
 import sys
@@ -26,14 +32,15 @@ RUN_ALL_SKIP = {"windows": "the sandbox is Linux's (Landlock, seccomp); Windows'
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from srccut import between  # noqa: E402
+from srccut import between, block  # noqa: E402
 
-DRIVER = r"""
+PLAN_DRIVER = r"""
 #include "sandbox_plan.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-static void rules(int abi, int beside, int nvidia) {
+static void rules(int abi, int nvidia) {
     SbxInput in;
     memset(&in, 0, sizeof in);
     in.home = "/home/p";
@@ -42,23 +49,29 @@ static void rules(int abi, int beside, int nvidia) {
     in.xdg_config_home = "/home/p/.config";
     in.xdg_runtime_dir = "/run/user/1000";
     in.game_dir = "/home/p/Games/Longshot";
-    in.exe_dir = "/home/p/Games/Longshot";
-    in.user_dirs[0] = "/home/p/.local/share/longshot-user";
-    in.options_beside_game = beside;
+    in.exe_dir = "/home/p/Games/Longshot/bin";
+    in.user_dirs[0] = "/home/p/.local/share/longshot";
+    in.writable_files[0] = "/home/p/.local/share/longshot/longshot_options.ini";
+    in.writable_files[1] = "/home/p/Games/Longshot/language.txt";
     in.read_only[0] = "/home/p/Games/Longshot/romfs";
     in.read_only[1] = "relative/ignored";
     in.nvidia = nvidia;
+    in.dev_nodes[0] = "/dev/nvidia0";
+    in.dev_nodes[1] = "/dev/hidraw3";
+    in.dev_nodes[2] = "/dev/uinput";
+    in.dev_nodes[3] = "/dev/tty1";
     in.vk_paths = "/home/p/icd/a.json:/opt/vk";
     in.ld_preload = "/home/p/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so";
-    in.layer_lib_dirs[0] = "/home/p/.local/share/Steam/ubuntu12_64";
+    in.lib_dirs[0] = "/home/p/.local/share/Steam/ubuntu12_64";
     in.wayland_display = "wayland-1";
+    in.pulse_server = "unix:/run/pressure-vessel/pulse/native";
     static const char *names[] = {"bus", "wayland-0", "wayland-0.lock", "wayland-1", "pipewire-0", "pipewire-0-manager", "pulse",
                                   "discord-ipc-0", "gamescope-0", NULL};
     for (int i = 0; names[i]; i++) in.runtime_entries[i] = names[i];
-    static SbxRule out[200];
+    static SbxRule out[256];
     int dropped = -1;
     const SbxAbiPlan p = sbx_abi_plan(abi);
-    const int n = sbx_rules_build(&in, p.fs, out, 200, &dropped);
+    const int n = sbx_rules_build(&in, p.fs, out, 256, &dropped);
     printf("dropped %d\n", dropped);
     for (int i = 0; i < n; i++) printf("rule %llu %s\n", (unsigned long long)out[i].access, out[i].path);
 }
@@ -73,7 +86,7 @@ int main(int argc, char **argv) {
             for (int i = 0; sbx_abi_open(&p, i); i++) printf("open %d %s\n", abi, sbx_abi_open(&p, i));
         }
     } else if (!strcmp(argv[1], "rules")) {
-        rules(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
+        rules(atoi(argv[2]), atoi(argv[3]));
     } else if (!strcmp(argv[1], "bpf")) {
         SbxBpf prog[64];
         const unsigned arch = (unsigned)strtoul(argv[2], NULL, 0);
@@ -82,10 +95,123 @@ int main(int argc, char **argv) {
         for (int i = 0; i < n; i++) printf("insn %u %u %u %u\n", prog[i].code, prog[i].jt, prog[i].jf, prog[i].k);
         printf("small %d\n", sbx_seccomp_build(arch, prog, 4));
     } else if (!strcmp(argv[1], "mode")) {
-        static const char *vals[] = {"", "1", "0", "off", "OFF", "false", "no", "strict", "STRICT", "yes", "2",
+        static const char *vals[] = {"", "1", "0", "off", "OFF", "false", "no", "strict", "STRICT", "yes", "on", "2",
                                      "a-very-long-value-indeed", NULL};
         printf("mode null %d\n", sbx_mode_of(NULL));
         for (int i = 0; vals[i]; i++) printf("mode [%s] %d\n", vals[i], sbx_mode_of(vals[i]));
+        for (int m = 0; m < 4; m++)
+            for (int s = 0; s < 2; s++) printf("confine %d %d %d\n", m, s, sbx_should_confine(m, s));
+        static const char *manifests[] = {"{\"id\":\"a\",\"runtime\":\"js\",\"entry\":\"main.js\"}", "{\"id\":\"a\"}",
+                                          "{\"runtime\":\"\"}", "{\"\\u0072untime\":\"js\"}", "{\"runtime\":\"\",\"runtime\":\"js\"}",
+                                          "not json", "{\"runtime\":null}", "{\"x\":{\"runtime\":\"js\"}}", NULL};
+        for (int i = 0; manifests[i]; i++) printf("manifest %d %d\n", i, sbx_manifest_runs_code(manifests[i], strlen(manifests[i])));
+        static const char *dirs[] = {"/", "/home", "/home/p", "/home/p/", "/home/p/shots", "/usr", "/tmp", "/tmp/x", "/home/p/../x", "rel", NULL};
+        for (int i = 0; dirs[i]; i++) printf("narrow %s %d\n", dirs[i], sbx_folder_narrow(dirs[i], "/home/p"));
+    }
+    return 0;
+}
+"""
+
+# host/sandbox_linux.c over a stand-in kernel. The rules are recorded by the path their fd names, as the kernel takes them
+APPLY_DRIVER = r"""
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <windows.h>   /* (host/posix's: DWORD, GetModuleFileNameA) */
+
+int hos_sandbox_start(int argc, char **argv);
+const char *hos_sandbox_said(void);
+int hos_sandbox_confined(void);
+int hos_sandbox_network_closed(void);
+
+DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) {
+    (void)m;
+    return (DWORD)snprintf(out, cap, "%s", getenv("T_EXE"));
+}
+const char *hos_options_file(void) { return getenv("T_OPTIONS") ? getenv("T_OPTIONS") : ""; }
+void hos_log(const char *fmt, ...) { (void)fmt; }
+static int write_text(const char *path, const void *data, size_t size) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    const int ok = fwrite(data, 1, size, f) == size;
+    return fclose(f) == 0 && ok;
+}
+int hos_atomic_write(const char *path, const void *data, size_t size) { return write_text(path, data, size); }
+int hos_atomic_copy_file(const char *from, const char *to) {
+    FILE *f = fopen(from, "rb");
+    if (!f) return 0;
+    char buf[65536];
+    const size_t n = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    return write_text(to, buf, n);
+}
+void hos_language_txt_ensure(void) {
+    char path[4096];
+    snprintf(path, sizeof path, "%s/language.txt", getenv("T_GAME"));
+    if (access(path, F_OK)) write_text(path, "en-US\n", 6);
+}
+int hos_broker_launch(const char *game) { printf("broker %s\n", game); return 1; }
+int hos_broker_adopted(void) { return getenv("T_ADOPTED") != NULL; }
+int sbx_test_prctl(int op, unsigned long arg) { (void)op, (void)arg; return 0; }
+
+struct attr { uint64_t fs, net, scoped; };
+struct beneath { uint64_t access; int32_t fd; } __attribute__((packed));
+static uint64_t handled;
+#define FILE_RIGHTS ((1ull << 0) | (1ull << 1) | (1ull << 2) | (1ull << 14) | (1ull << 15) | (1ull << 16))
+long sbx_test_syscall(long nr, ...) {
+    va_list ap;
+    va_start(ap, nr);
+    long r = 0;
+    if (nr == 444) {
+        struct attr *a = va_arg(ap, struct attr *);
+        (void)va_arg(ap, size_t);
+        const unsigned flags = va_arg(ap, unsigned);
+        if (!a && flags == 1) r = atoi(getenv("T_ABI"));
+        else handled = a->fs, r = 900, printf("ruleset %llu %llu %llu\n", (unsigned long long)a->fs, (unsigned long long)a->net,
+                                              (unsigned long long)a->scoped);
+    } else if (nr == 445) {
+        (void)va_arg(ap, int);
+        (void)va_arg(ap, int);
+        struct beneath *b = va_arg(ap, struct beneath *);
+        struct stat st;
+        char link[64], path[4096];
+        snprintf(link, sizeof link, "/proc/self/fd/%d", b->fd);
+        const ssize_t k = readlink(link, path, sizeof path - 1);
+        path[k > 0 ? k : 0] = 0;
+        const int dir = fstat(b->fd, &st) == 0 && S_ISDIR(st.st_mode);
+        if ((!dir && (b->access & ~FILE_RIGHTS)) || (b->access & ~handled) || !b->access) r = -1, errno = EINVAL;
+        else if (getenv("T_REFUSE_RESOLVE_FILE") && !dir && (b->access & (1ull << 16))) r = -1, errno = EINVAL;
+        else printf("rule %llu %s\n", (unsigned long long)b->access, path);
+    } else if (nr == 446) {
+        (void)va_arg(ap, int);
+        const unsigned flags = va_arg(ap, unsigned);
+        printf("restrict %u\n", flags);
+        if (getenv("T_REFUSE_TSYNC") && (flags & 8)) r = -1, errno = EINVAL;
+    } else {   /* (seccomp) */
+        (void)va_arg(ap, unsigned);
+        const unsigned flags = va_arg(ap, unsigned);
+        printf("seccomp %u\n", flags);
+    }
+    va_end(ap);
+    return r;
+}
+int main(int argc, char **argv) {
+    const int r = hos_sandbox_start(argc, argv);
+    printf("result %d confined %d net %d\n", r, hos_sandbox_confined(), hos_sandbox_network_closed());
+    for (const char *s = hos_sandbox_said(); *s;) {
+        const char *e = strchr(s, '\n');
+        printf("said %.*s\n", e ? (int)(e - s) : (int)strlen(s), s);
+        if (!e) break;
+        s = e + 1;
     }
     return 0;
 }
@@ -97,10 +223,11 @@ X86_64, AARCH64, I386 = 0xC000003E, 0xC00000B7, 0x40000003
 SOCKET = {X86_64: 41, AARCH64: 198}
 ALLOW, ERRNO = 0x7FFF0000, 0x00050000
 EACCES, ENOSYS = 13, 38
+W = FS_WRITE_FILE
 
 
-def run(exe, *args):
-    return subprocess.run([str(exe), *map(str, args)], capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
+def run(exe, *args, env=None):
+    return subprocess.run([str(exe), *map(str, args)], capture_output=True, text=True, check=True, timeout=60, env=env).stdout.splitlines()
 
 
 def check(cond, why):
@@ -130,12 +257,32 @@ def bpf_run(prog, arch, nr, arg0=0):
             raise SystemExit("FAIL: an instruction this filter should not have: %#x" % code)
 
 
+def allowed(rules, path):
+    """The rights rules give path: a rule covers its path and, for a folder, what is under it"""
+    have = 0
+    for acc, p in rules:
+        if path == p or path.startswith(p.rstrip("/") + "/"):
+            have |= acc
+    return have
+
+
 def test_mode(exe):
-    out = dict(line.rsplit(" ", 1) for line in run(exe, "mode"))
-    want = {"mode null": "1", "mode []": "1", "mode [1]": "1", "mode [0]": "0", "mode [off]": "0", "mode [OFF]": "0",
-            "mode [false]": "0", "mode [no]": "0", "mode [strict]": "2", "mode [STRICT]": "2", "mode [yes]": "1", "mode [2]": "1",
-            "mode [a-very-long-value-indeed]": "1"}
-    check(out == want, "HOS_SANDBOX's values: %s" % out)
+    out = {}
+    for line in run(exe, "mode"):
+        key, value = line.rsplit(" ", 1)
+        out[key] = int(value)
+    AUTO, ON, OFF, STRICT = 3, 1, 0, 2
+    want = {"mode null": AUTO, "mode []": AUTO, "mode [1]": ON, "mode [0]": OFF, "mode [off]": OFF, "mode [OFF]": OFF,
+            "mode [false]": OFF, "mode [no]": OFF, "mode [strict]": STRICT, "mode [STRICT]": STRICT, "mode [yes]": ON,
+            "mode [on]": ON, "mode [2]": AUTO, "mode [a-very-long-value-indeed]": AUTO}
+    check(all(out[k] == v for k, v in want.items()), "HOS_SANDBOX's values: %s" % out)
+    for m, s, c in ((0, 0, 0), (0, 1, 0), (1, 0, 1), (1, 1, 1), (2, 0, 1), (2, 1, 1), (3, 0, 0), (3, 1, 1)):
+        check(out["confine %d %d" % (m, s)] == c, "when to confine: mode %d, script mod %d" % (m, s))
+    for i, c in enumerate((1, 0, 0, 1, 1, 1, 1, 0)):
+        check(out["manifest %d" % i] == c, "a mod.json's runtime, case %d" % i)
+    for d, ok in (("/", 0), ("/home", 0), ("/home/p", 0), ("/home/p/", 0), ("/home/p/shots", 1), ("/usr", 0), ("/tmp", 0),
+                  ("/tmp/x", 1), ("/home/p/../x", 0), ("rel", 0)):
+        check(out["narrow %s" % d] == ok, "a switch's folder %s" % d)
 
 
 def test_abi(exe):
@@ -157,81 +304,71 @@ def test_abi(exe):
         check(bool(fs & FS_TRUNCATE) == (abi >= 3), "TRUNCATE from ABI 3 (%d)" % abi)
         check((net == 3) == (abi >= 4) and (net == 0) == (abi < 4), "TCP bind and connect from ABI 4 (%d)" % abi)
         check(bool(fs & FS_IOCTL_DEV) == (abi >= 5), "IOCTL_DEV from ABI 5 (%d)" % abi)
-        check((scoped == 3) == (abi >= 6) and (scoped == 0) == (abi < 6), "abstract sockets and signals scoped from ABI 6 (%d)" % abi)
+        check(bool(scoped & 2) == (abi >= 6), "signals scoped from ABI 6 (%d)" % abi)
+        check(bool(scoped & 1) == (abi >= 9), "abstract sockets scoped from ABI 9 only: obs-vkcapture below it (%d)" % abi)
         check((flags == 8) == (abi >= 8) and (flags == 0) == (abi < 8), "TSYNC from ABI 8 (%d)" % abi)
         check(bool(fs & FS_RESOLVE_UNIX) == (abi >= 9), "RESOLVE_UNIX from ABI 9 (%d)" % abi)
+    for abi in range(0, 12):
         texts = " | ".join(opened.get(abi, []))
-        check(("session bus" in texts) == (abi < 9), "the session bus is said open below ABI 9 only (%d)" % abi)
-        check(("abstract UNIX" in texts) == (abi < 6), "abstract sockets said open below ABI 6 only (%d)" % abi)
+        check(("session bus" in texts) == (abi < 9), "the session bus said open below ABI 9 only (%d)" % abi)
         check(("ioctls" in texts) == (abi < 5), "device ioctls said open below ABI 5 only (%d)" % abi)
         check(("TCP" in texts) == (abi < 4), "inherited TCP said open below ABI 4 only (%d)" % abi)
-    check(not opened.get(9) and not opened.get(11), "nothing left open on ABI 9")
+        for always in ("XTEST", "PulseAudio", "PipeWire", "GPU"):
+            check(always in texts, "%s said open on every ABI (%d)" % (always, abi))
     check(any("Landlock is not in this kernel" in t for t in opened[0]), "no Landlock is said")
-    check(plans[7] == (7, plans[7][1], 3, 3, 0), "SteamOS 3.8's ABI 7: TCP and scopes, no TSYNC")
-
-
-def allowed(rules, path):
-    have = 0
-    for acc, p in rules:
-        if path == p or path.startswith(p.rstrip("/") + "/") or p == "/":
-            have |= acc
-    return have
 
 
 def test_rules(exe):
-    def rules_for(abi, beside=0, nvidia=0):
-        out = run(exe, "rules", abi, beside, nvidia)
+    def rules_for(abi, nvidia=0):
+        out = run(exe, "rules", abi, nvidia)
         check(out[0] == "dropped 0", "no rule dropped")
-        rules = []
-        for line in out[1:]:
-            _, acc, path = line.split(" ", 2)
-            rules.append((int(acc), path))
-        return rules
-    full = (1 << 17) - 1
+        return [(int(line.split(" ", 2)[1]), line.split(" ", 2)[2]) for line in out[1:]]
     r9 = rules_for(9)
     paths = [p for _, p in r9]
     check(len(paths) == len(set(paths)), "one rule a path (merged)")
-    check(all(p.startswith("/") for p in paths), "whole paths only (a relative one is left out)")
-    check("relative/ignored" not in paths, "a relative path is no rule")
-    W = FS_WRITE_FILE
-    game = "/home/p/Games/Longshot"
-    check(allowed(r9, game + "/image.bin") & FS_READ_FILE and allowed(r9, game + "/longshot") & FS_EXECUTE, "the game folder read and run")
-    check(not allowed(r9, game + "/image.bin") & W and not allowed(r9, game + "/romfs/x") & W, "the game folder not written")
-    for sub in ("cache", "logs", "bug-reports", "modcache", "user"):
-        check(allowed(r9, game + "/" + sub + "/f") & W and allowed(r9, game + "/" + sub + "/f") & FS_MAKE_REG, "the game folder's %s/ written" % sub)
-    check(allowed(r9, "/home/p/.local/share/longshot-user/save.dat") & W, "the user folder written")
-    check(allowed(r9, "/home/p/.local/share/longshot/nfc/tag.bin") & W, "Longshot's data folder written")
+    check(all(p.startswith("/") for p in paths) and "relative/ignored" not in paths, "whole paths only")
+    game, user = "/home/p/Games/Longshot", "/home/p/.local/share/longshot"
+    check(allowed(r9, game + "/image.bin") & FS_READ_FILE and allowed(r9, game + "/bin/longshot") & FS_EXECUTE, "the game folder read and run")
+    for path in ("image.bin", "longshot_env.txt", "longshot_version.txt", "bin/longshot", "romfs/x", "mods/m/mod.json", "new"):
+        check(not allowed(r9, game + "/" + path) & (W | FS_MAKE_REG), "the game folder's %s not written" % path)
+    for sub in ("cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"):
+        check(allowed(r9, game + "/" + sub + "/f") & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the game folder's %s/ written" % sub)
+    check(allowed(r9, game + "/language.txt") & W and not allowed(r9, game + "/language.txt") & FS_MAKE_REG, "language.txt written in place")
+    for sub in ("save/0/x", "temp/x", "cache/0/x", "nfc/x"):
+        check(allowed(r9, user + "/" + sub) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the user folder's %s written" % sub)
+    check(allowed(r9, user + "/longshot_options.ini") & W, "the settings written in place")
+    check(allowed(r9, user) & FS_READ_DIR and not allowed(r9, user + "/new.txt") & (W | FS_MAKE_REG), "the user folder listed, not written")
+    for path in ("launcher/settings.json", "launcher/builds.json", "launcher/toolchains/x", "launcher/work/x"):
+        check(not allowed(r9, user + "/" + path) & (W | FS_READ_FILE | FS_MAKE_REG), "the launcher's %s neither read nor written" % path)
     for secret in ("/home/p/.ssh/id_ed25519", "/home/p/Documents/a.txt", "/home/p/.bashrc", "/home/p/.config/discord/x",
                    "/home/p/.local/share/Steam/config/loginusers.vdf", "/home/p/.mozilla/x"):
         check(not allowed(r9, secret) & (FS_READ_FILE | W), "nothing of the home folder but what is named: %s" % secret)
-    check("/home/p" not in paths and "/home" not in paths and "/" not in paths, "neither the home nor the root as a rule")
-    check(allowed(r9, "/home/p/.cache/mesa_shader_cache_db/x") & W and allowed(r9, "/home/p/.cache/mesa_shader_cache/x") & W, "Mesa's cache written")
-    check(not allowed(r9, "/home/p/.cache/nvidia/x") & W, "NVIDIA's cache only on NVIDIA")
-    check(allowed(rules_for(9, nvidia=1), "/home/p/.cache/nvidia/GLCache/x") & W, "NVIDIA's cache on NVIDIA")
-    check(not allowed(r9, "/home/p/.cache/thumbnails/x") & FS_READ_FILE, "not the rest of ~/.cache")
-    check(allowed(r9, "/dev/dri/renderD128") & FS_IOCTL_DEV and allowed(r9, "/dev/hidraw3") & W, "devices, with their ioctls")
-    check(allowed(r9, "/dev/shm/x") & FS_MAKE_REG, "/dev/shm written")
-    check(allowed(r9, "/sys/class/drm") & FS_READ_FILE and not allowed(r9, "/sys/class/drm") & W, "/sys read only")
-    check(allowed(r9, "/usr/lib/libvulkan.so.1") & FS_EXECUTE and not allowed(r9, "/usr/lib/x") & W, "the system read and run, not written")
-    check(not allowed(r9, "/etc/passwd") & W, "/etc not written")
+    check("/home/p" not in paths and "/home" not in paths and "/" not in paths and user + "/launcher" not in paths, "no wide rule")
+    check(allowed(r9, "/home/p/.cache/mesa_shader_cache_db/x") & W and allowed(r9, "/home/p/.cache/AMD/VkCache/x") & W, "the drivers' caches")
+    check(not allowed(r9, "/home/p/.cache/nvidia/x") & W and allowed(rules_for(9, 1), "/home/p/.cache/nvidia/GLCache/x") & W, "NVIDIA's cache on NVIDIA only")
+    # devices by class
+    check(allowed(r9, "/dev/dri/renderD128") & FS_IOCTL_DEV and allowed(r9, "/dev/input/event3") & FS_IOCTL_DEV, "the GPU and evdev with ioctls")
+    check(allowed(r9, "/dev/nvidia0") & FS_IOCTL_DEV and allowed(r9, "/dev/hidraw3") & FS_IOCTL_DEV, "NVIDIA's node and hidraw with ioctls")
+    for dev in ("/dev/uinput", "/dev/tty1", "/dev/tty", "/dev/sda", "/dev/kvm", "/dev/hidraw9"):
+        check(not allowed(r9, dev) & (W | FS_IOCTL_DEV | FS_READ_FILE), "%s not opened" % dev)
+    check(allowed(r9, "/dev/null") & W and not allowed(r9, "/dev/null") & FS_IOCTL_DEV, "/dev/null written, no ioctl")
+    check(allowed(r9, "/dev") & FS_READ_DIR and not allowed(r9, "/dev/x") & FS_READ_FILE, "/dev listed only")
+    check(allowed(r9, "/usr/lib/libvulkan.so.1") & FS_EXECUTE and not allowed(r9, "/usr/lib/x") & W, "the system read and run")
     check(allowed(r9, "/home/p/.local/share/Steam/ubuntu12_64/steamoverlayvulkanlayer.so") & FS_READ_FILE, "a layer's library read")
-    check(allowed(r9, "/home/p/icd/a.json") & FS_READ_FILE, "a Vulkan file the environment names")
+    check(allowed(r9, "/home/p/.local/share/longshot/ngx/x.so") & FS_READ_FILE and not allowed(r9, user + "/ngx/x") & W, "DLSS's runtime read")
     rt = "/run/user/1000/"
     for sock in ("wayland-0", "wayland-1", "pipewire-0", "pulse/native", "gamescope-0"):
         check(allowed(r9, rt + sock) & FS_RESOLVE_UNIX, "the socket %s reachable on ABI 9" % sock)
-    for sock in ("bus", "discord-ipc-0", "pipewire-0-manager", "wayland-0.lock", "systemd/private"):
+    for sock in ("bus", "discord-ipc-0", "pipewire-0-manager", "wayland-0.lock", "systemd/private", "gnupg/S.gpg-agent"):
         check(not allowed(r9, rt + sock) & FS_RESOLVE_UNIX, "the socket %s not reachable" % sock)
-    check(allowed(r9, "/tmp/.X11-unix/X0") & FS_RESOLVE_UNIX, "X11's socket reachable")
-    check(not allowed(r9, "/tmp/x") & (FS_READ_FILE | W), "/tmp neither read nor written")
-    beside = rules_for(9, beside=1)
-    check(allowed(beside, game + "/longshot_options.ini") & W, "the settings beside the game: the game folder written (said in the log)")
-    r1 = rules_for(1)
+    for sock in ("/tmp/.X11-unix/X0", "/run/pressure-vessel/pulse/native", "/dev/log", "/run/nvidia-persistenced/socket"):
+        check(allowed(r9, sock) & FS_RESOLVE_UNIX, "%s reachable" % sock)
+    check(not allowed(r9, "/run/dbus/system_bus_socket") & FS_RESOLVE_UNIX, "the system bus not reachable")
+    check(not allowed(r9, "/tmp/x") & (FS_READ_FILE | W), "/tmp itself neither read nor written")
     abi1 = (1 << 13) - 1
-    check(all(acc & ~abi1 == 0 for acc, _ in r1), "ABI 1: no right it does not know")
+    check(all(acc & ~abi1 == 0 for acc, _ in rules_for(1)), "ABI 1: no right it does not know")
     check(not any(acc & FS_RESOLVE_UNIX for acc, _ in rules_for(8)), "no RESOLVE_UNIX before ABI 9")
     check(not any(acc & FS_IOCTL_DEV for acc, _ in rules_for(4)), "no IOCTL_DEV before ABI 5")
-    check(all(acc & ~full == 0 for acc, _ in r9), "no unknown right")
-    # (a socket-only rule vanishes on an ABI that cannot carry it, rather than becoming an empty rule)
     check(rt + "bus" not in [p for _, p in rules_for(7)] and rt + "wayland-0" not in [p for _, p in rules_for(7)], "no empty rule")
 
 
@@ -246,7 +383,6 @@ def test_bpf(exe):
         for family, want in ((1, ALLOW), (16, ALLOW), (2, ERRNO | EACCES), (10, ERRNO | EACCES), (17, ERRNO | EACCES),
                              (31, ERRNO | EACCES), (40, ERRNO | EACCES), (0, ERRNO | EACCES)):
             check(bpf_run(prog, arch, sock, family) == want, "socket(%d) on %#x" % (family, arch))
-        # (only the low 32 bits are the family the kernel takes: AF_INET with high bits set is still refused)
         check(bpf_run(prog, arch, sock, (1 << 32) | 2) == ERRNO | EACCES, "AF_INET with high bits set")
         check(bpf_run(prog, arch, 425) == ERRNO | ENOSYS, "io_uring_setup refused")
         for nr in (0, 1, 3, 42, 60, 202, 435):
@@ -256,6 +392,138 @@ def test_bpf(exe):
         if arch == X86_64:
             check(bpf_run(prog, arch, 0x40000000 | 41, 2) == ERRNO | ENOSYS, "x32's socket refused")
     check(run(exe, "bpf", I386)[0] == "n 0", "no filter for an architecture the game is not built for")
+
+
+def layout(tmp, script=True, enabled=True, manifest_runtime="js"):
+    """A launcher's layout: ~/.local/share/longshot (the launcher's launcher/ and the game's user folder), an installed game
+    folder with bin/longshot, a mod"""
+    home = tmp / "home"
+    user = home / ".local/share/longshot"
+    (user / "launcher/work").mkdir(parents=True, exist_ok=True)
+    (user / "launcher/settings.json").write_text("{}", encoding="utf-8")
+    (user / "longshot_options.ini").write_text("fps_cap=60\n", encoding="utf-8")
+    (home / ".cache").mkdir(parents=True, exist_ok=True)
+    (home / ".ssh").mkdir(exist_ok=True)
+    (home / ".ssh/id_ed25519").write_text("k", encoding="utf-8")
+    game = tmp / "game"
+    for sub in ("bin", "cache", "logs", "romfs", "mods/heart"):
+        (game / sub).mkdir(parents=True, exist_ok=True)
+    for f in ("image.bin", "bin/longshot", "longshot_env.txt", "longshot_version.txt"):
+        (game / f).write_text("x", encoding="utf-8")
+    mod = {"id": "a/heart", "name": "Heart"}
+    if script:
+        mod["runtime"] = manifest_runtime
+    import json
+    (game / "mods/heart/mod.json").write_text(json.dumps(mod), encoding="utf-8")
+    if not enabled:
+        (user / "mods.json").write_text(json.dumps({"mods": [{"id": "local/heart", "enabled": False}]}), encoding="utf-8")
+    run_dir = tmp / "run"
+    run_dir.mkdir(exist_ok=True)
+    (run_dir / "wayland-0").write_text("", encoding="utf-8")   # (a file standing in for the socket)
+    (run_dir / "bus").write_text("", encoding="utf-8")
+    return home, user, game, run_dir
+
+
+def apply(exe, tmp, abi=9, sandbox=None, extra=None, no_user=False, **kw):
+    home, user, game, run_dir = layout(tmp, **kw)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_", "RX_", "LONGSHOT_", "XDG_", "VK_", "LD_", "MESA_",
+                                                                       "__GL_", "Steam", "STEAM_", "WAYLAND", "PULSE", "PIPEWIRE"))}
+    env.update(HOME=str(home), XDG_RUNTIME_DIR=str(run_dir), WAYLAND_DISPLAY="wayland-0", T_EXE=str(game / "bin/longshot"),
+               T_GAME=str(game), T_OPTIONS=str(user / "longshot_options.ini"), T_ABI=str(abi))
+    if sandbox is not None:
+        env["HOS_SANDBOX"] = sandbox
+    env.update(extra or {})
+    out = run(exe, *(() if no_user else ("--user", str(user))), env=env)
+    rules, said, info = [], [], {"restrict": [], "seccomp": [], "broker": []}
+    for line in out:
+        word, _, rest = line.partition(" ")
+        if word == "rule":
+            acc, path = rest.split(" ", 1)
+            rules.append((int(acc), path))
+        elif word == "said":
+            said.append(rest)
+        elif word in info:
+            info[word].append(rest)
+        elif word == "result":
+            info["result"] = rest
+    return rules, said, info, (home, user, game, run_dir)
+
+
+def test_apply(cc, tmp_root):
+    exe = tmp_root / "apply"
+    src = tmp_root / "apply.c"
+    src.write_text(APPLY_DRIVER, encoding="utf-8")
+    subprocess.run([cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_SANDBOX_TEST", "-O1", "-Wall", "-I", str(ROOT / "host/posix"),
+                    "-I", str(ROOT / "host"), str(src), str(ROOT / "host/sandbox_linux.c"), str(ROOT / "host/mods_list.c"),
+                    "-o", str(exe)], check=True, timeout=120)
+    n = [0]
+
+    def fresh():
+        n[0] += 1
+        d = tmp_root / ("case%d" % n[0])
+        d.mkdir()
+        return d
+
+    # when it confines
+    rules, said, info, _ = apply(exe, fresh(), script=False)
+    check(not rules and not info["broker"] and info["result"] == "0 confined 0 net 0", "no script mod: not confined, no broker")
+    rules, said, info, _ = apply(exe, fresh(), enabled=False)
+    check(not rules and not info["broker"], "a script mod switched off in mods.json: not confined")
+    rules, said, info, _ = apply(exe, fresh(), sandbox="0")
+    check(not rules and not info["broker"], "HOS_SANDBOX=0: not confined")
+    rules, said, info, _ = apply(exe, fresh(), script=False, sandbox="1")
+    check(rules and info["broker"] and info["result"] == "0 confined 1 net 1", "HOS_SANDBOX=1 confines with no mod")
+    rules, said, info, _ = apply(exe, fresh(), manifest_runtime="")
+    check(not rules, "a mod.json with an empty runtime is content: not confined")
+
+    # the launcher's --user layout, installed (bin/longshot), a script mod on, ABI 9
+    rules, said, info, (home, user, game, run_dir) = apply(exe, fresh())
+    check(info["result"] == "0 confined 1 net 1", "a script mod on: confined (%s)" % info.get("result"))
+    check(info["broker"] == [str(game)], "the broker started with the game folder (bin/ layout: the folder above bin)")
+    check(info["restrict"] == ["8"] and info["seccomp"] == ["1"], "ABI 9: Landlock and seccomp both with TSYNC")
+    G, U = str(game), str(user)
+    writes = [U + "/save/0100000000010000/x", U + "/temp/x", U + "/cache/0/x", U + "/nfc/x", G + "/cache/longshot_vk_pipelines.bin",
+              G + "/logs/longshot_log.txt", G + "/bug-reports/pending/r.txt", G + "/modcache/rsizetable.zs",
+              G + "/perf_pending/1.json", G + "/perf_sent/1.json", str(home / ".cache/mesa_shader_cache/x")]
+    for path in writes:
+        check(allowed(rules, path) & (W | FS_MAKE_REG) == W | FS_MAKE_REG, "the game writes %s" % path)
+    for path in (U + "/longshot_options.ini", G + "/language.txt"):
+        check(allowed(rules, path) & W, "the game writes %s in place" % path)
+    check((game / "language.txt").exists(), "language.txt made before its rule")
+    for path in (U + "/launcher/settings.json", U + "/launcher/work/x", U + "/new.txt", G + "/longshot_env.txt",
+                 G + "/bin/longshot", G + "/longshot_version.txt", G + "/image.bin", G + "/new.txt", str(home / ".ssh/id_ed25519")):
+        check(not allowed(rules, path) & (W | FS_MAKE_REG), "the game does not write %s" % path)
+    check(not allowed(rules, U + "/launcher/settings.json") & FS_READ_FILE and not allowed(rules, str(home / ".ssh/id_ed25519")) & FS_READ_FILE,
+          "the launcher's files and the home's are not read")
+    check(allowed(rules, G + "/bin/longshot") & FS_EXECUTE, "the executable run")
+    check(allowed(rules, str(run_dir / "wayland-0")) & FS_RESOLVE_UNIX and not allowed(rules, str(run_dir / "bus")), "Wayland, not the bus")
+    for sub in ("save", "temp", "cache", "nfc"):
+        check((user / sub).is_dir(), "the user folder's %s/ made before its rule" % sub)
+    check(any("allowed" in s for s in said) and any(s.startswith("sandbox: stays open") for s in said), "the log says what was done")
+
+    # TSYNC from ABI 8, and the fallback when it is refused
+    rules, said, info, _ = apply(exe, fresh(), abi=8)
+    check(info["restrict"] == ["8"], "ABI 8: TSYNC asked")
+    rules, said, info, _ = apply(exe, fresh(), abi=7)
+    check(info["restrict"] == ["0"] and info["result"] == "0 confined 1 net 1", "ABI 7 (SteamOS 3.8): no TSYNC asked")
+    rules, said, info, _ = apply(exe, fresh(), abi=8, extra={"T_REFUSE_TSYNC": "1"})
+    check(info["restrict"] == ["8", "0"] and info["result"] == "0 confined 1 net 1", "TSYNC refused: this thread, still confined")
+    # a socket's rule refused alone: that socket skipped, the rest kept
+    rules, said, info, _ = apply(exe, fresh(), extra={"T_REFUSE_RESOLVE_FILE": "1"})
+    check(info["result"] == "0 confined 1 net 1" and rules and any("socket right" in s for s in said),
+          "a refused socket rule skipped alone, Landlock kept")
+    # no --user (started by itself, image.bin beside it): the settings in the game folder, written in place; the folder itself
+    # not written
+    case = fresh()
+    rules, said, info, (home, user, game, run_dir) = apply(exe, case, no_user=True, extra={"T_OPTIONS": str(case / "game/longshot_options.ini")})
+    check(allowed(rules, str(game / "longshot_options.ini")) & W and not allowed(rules, str(game / "new.txt")) & FS_MAKE_REG and
+          not allowed(rules, str(game / "longshot_env.txt")) & W, "without --user: the settings file alone in the game folder")
+    # a restart's broker: confined already, no second layer
+    rules, said, info, _ = apply(exe, fresh(), extra={"T_ADOPTED": "1"})
+    check(not rules and not info["restrict"] and info["result"] == "0 confined 1 net 1", "a restart: no second layer")
+    # no Landlock, strict
+    rules, said, info, _ = apply(exe, fresh(), abi=0, sandbox="strict")
+    check(info["result"].startswith("-1"), "HOS_SANDBOX=strict without Landlock refuses to start")
 
 
 def test_source():
@@ -270,11 +538,13 @@ def test_source():
           "the sandbox after longshot_env.txt and the settings file are chosen")
     banner = between(main, '    hos_log("run_id: %s", hos_report_run_id());', "    removed_switch_notes();")
     check("hos_sandbox_log();" in banner, "what the sandbox did, in the log's banner")
+    allowed_fn = block(main, "static int env_line_allowed(const char *name, const char *value) {")
+    check('!strcmp(name, "HOS_SANDBOX")' in allowed_fn, "HOS_SANDBOX is refused from longshot_env.txt")
     plan = (ROOT / "host/sandbox_linux.c").read_text(encoding="utf-8")
-    check(plan.index("hos_broker_launch(game)") < plan.index("apply_landlock(&plan, &in, threads)") < plan.index("apply_seccomp()"),
+    check(plan.index("hos_broker_launch(game)") < plan.index("apply_landlock(&plan, &in, threads)") < plan.index("apply_seccomp(threads)"),
           "the broker is started before the process is confined")
     table = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
-    check("SW(HOS_SANDBOX, kill, enum," in table, "HOS_SANDBOX has its row")
+    check("SW(HOS_SANDBOX, attempt, enum," in table, "HOS_SANDBOX has its row")
 
 
 def main():
@@ -282,16 +552,19 @@ def main():
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        src, exe = Path(tmp) / "driver.c", Path(tmp) / "driver"
-        src.write_text(DRIVER.replace("#include <stdio.h>", "#include <stdio.h>\n#include <stdlib.h>", 1), encoding="utf-8")
+        tmp = Path(tmp)
+        src, exe = tmp / "plan.c", tmp / "plan"
+        src.write_text(PLAN_DRIVER, encoding="utf-8")
         subprocess.run([args.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), str(src), "-o", str(exe)],
                        check=True, timeout=120)
         test_mode(exe)
         test_abi(exe)
         test_rules(exe)
         test_bpf(exe)
+        test_apply(args.cc, tmp)
     test_source()
-    print("PASS: HOS_SANDBOX's values, the Landlock plan per ABI, the rules for made-up folders, the seccomp filter, the order in main()")
+    print("PASS: HOS_SANDBOX and when it confines, the Landlock plan per ABI, the rules, the seccomp filter, sandbox_linux.c over "
+          "a stand-in kernel, the order in main()")
 
 
 if __name__ == "__main__":

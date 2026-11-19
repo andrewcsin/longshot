@@ -1,7 +1,7 @@
 /* (longshot) The process sandbox's decisions, as plain C with no system call (host/sandbox_linux.c applies them; docs/dev/reference/sandbox.md
-   says what they mean for a player): what a Landlock ABI lets the game restrict, the rules it is given for the folders it uses,
-   and the seccomp filter that takes the network from it. tests/test_sandbox_linux.py builds this header alone, with made-up
-   folders and every ABI number, and runs the filter it makes through an interpreter of its own.
+   says what they mean for a player): when the game confines itself, what a Landlock ABI lets it restrict, the rules it is given
+   for the folders and files it uses, and the seccomp filter that takes the network from it. tests/test_sandbox_linux.py builds
+   this header alone, with made-up folders and every ABI number, and runs the filter it makes through an interpreter of its own.
 
    The Landlock ABIs (the kernel's Documentation/userspace-api/landlock.rst):
      1 (5.13) files and folders            2 (5.19) REFER: a rename or link between folders
@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "json_keys.h"
 
 /* ---- Landlock's rights ---- */
 #define SBX_FS_EXECUTE (1ull << 0)
@@ -51,25 +52,43 @@
 #define SBX_RX (SBX_RO | SBX_FS_EXECUTE)
 #define SBX_RW (SBX_RO | SBX_FS_WRITE_FILE | SBX_FS_TRUNCATE | SBX_FS_MAKE_REG | SBX_FS_MAKE_DIR | SBX_FS_REMOVE_FILE | \
                 SBX_FS_REMOVE_DIR | SBX_FS_REFER)
+#define SBX_FILE_RW (SBX_FS_READ_FILE | SBX_FS_WRITE_FILE | SBX_FS_TRUNCATE)   /* (one file written in place: no new file beside it) */
 #define SBX_DEV (SBX_RO | SBX_FS_WRITE_FILE | SBX_FS_IOCTL_DEV)
 #define SBX_PROC (SBX_RO | SBX_FS_WRITE_FILE)
 #define SBX_SOCKDIR (SBX_RW | SBX_FS_MAKE_SOCK)
 #define SBX_RESOLVE (SBX_FS_RESOLVE_UNIX)
 
-/* ---- HOS_SANDBOX ---- */
-enum { SBX_MODE_OFF = 0, SBX_MODE_ON = 1, SBX_MODE_STRICT = 2 };
-/* unset or empty: on (confine where the kernel can); 0/off/false/no: off; strict: a start that cannot be confined stops.
-   Anything else is on, as the switches' rule reads a value (gpu/vk/compat/longshot_env.h) */
+/* ---- HOS_SANDBOX, and when the game confines itself ----
+   Decided for now, pending the owner (spec gate 16.5, "with no mods: no broker process"): unset, the game confines itself
+   (and starts the broker) only while a script mod is on, the code a portal hands out; a run with no script mod, modded with
+   files or not, runs as before. 1 forces it on, 0 off, strict on and refusing to start unconfined. Read from the real
+   environment only (host/hos_main.c's env_line_allowed refuses it from longshot_env.txt, which a confined run could write) */
+enum { SBX_MODE_OFF = 0, SBX_MODE_ON = 1, SBX_MODE_STRICT = 2, SBX_MODE_AUTO = 3 };
 static inline int sbx_mode_of(const char *v) {
-    if (!v || !*v) return SBX_MODE_ON;
+    if (!v || !*v) return SBX_MODE_AUTO;
     char low[16];
     size_t n = 0;
     for (; v[n] && n + 1 < sizeof low; n++) low[n] = (char)(v[n] >= 'A' && v[n] <= 'Z' ? v[n] + 32 : v[n]);
     low[n] = 0;
-    if (v[n]) return SBX_MODE_ON;   /* (longer than any word here) */
+    if (v[n]) return SBX_MODE_AUTO;   /* (longer than any word here: not one of them) */
     if (!strcmp(low, "0") || !strcmp(low, "off") || !strcmp(low, "false") || !strcmp(low, "no")) return SBX_MODE_OFF;
+    if (!strcmp(low, "1") || !strcmp(low, "on") || !strcmp(low, "true") || !strcmp(low, "yes")) return SBX_MODE_ON;
     if (!strcmp(low, "strict")) return SBX_MODE_STRICT;
-    return SBX_MODE_ON;
+    return SBX_MODE_AUTO;
+}
+static inline int sbx_should_confine(int mode, int script_mod_on) {
+    return mode == SBX_MODE_ON || mode == SBX_MODE_STRICT || (mode == SBX_MODE_AUTO && script_mod_on);
+}
+/* Whether a mod's mod.json says it runs code: a "runtime" key (any spelling of it, once) whose value is a string that is not
+   empty (spec 5.2: absent for a content-only mod). A mod.json that is not JSON counts as code: a mod the loader cannot read
+   is not trusted to be content only */
+static inline int sbx_manifest_runs_code(const char *text, size_t n) {
+    JsonKey keys[64];
+    int at = -1;
+    const int c = json_key_count(text, n, "runtime", keys, 64, &at);
+    if (c < 0) return 1;
+    if (c == 0) return 0;
+    return c > 1 || keys[at].kind != JSON_STRING || keys[at].text[0] != 0;
 }
 
 /* ---- what an ABI allows ---- */
@@ -77,10 +96,13 @@ typedef struct {
     int abi;                 /* (as the kernel said, 0: no Landlock; capped at SBX_ABI_KNOWN) */
     uint64_t fs;             /* the file rights handled (denied unless a rule allows them) */
     uint64_t net;            /* TCP: handled with no rule, so no TCP bind or connect at all */
-    uint64_t scoped;         /* abstract UNIX sockets and signals kept inside the sandbox */
+    uint64_t scoped;         /* signals (from ABI 6) and abstract UNIX sockets (from ABI 9) kept inside the sandbox */
     uint32_t restrict_flags; /* SBX_RESTRICT_TSYNC from ABI 8 */
 } SbxAbiPlan;
 
+/* Abstract sockets are scoped from ABI 9 only, though the kernel has the scope from 6: below 9 the session bus and every
+   pathname socket are open anyway, so the scope would close little and break obs-vkcapture (its abstract socket) and X11's
+   abstract address for nothing. From 9, with pathname sockets closed, it closes the abstract ones too */
 static inline SbxAbiPlan sbx_abi_plan(int abi) {
     SbxAbiPlan p;
     memset(&p, 0, sizeof p);
@@ -92,27 +114,35 @@ static inline SbxAbiPlan sbx_abi_plan(int abi) {
     if (abi >= 3) p.fs |= SBX_FS_TRUNCATE;
     if (abi >= 4) p.net = SBX_NET_BIND_TCP | SBX_NET_CONNECT_TCP;
     if (abi >= 5) p.fs |= SBX_FS_IOCTL_DEV;
-    if (abi >= 6) p.scoped = SBX_SCOPE_ABSTRACT_UNIX | SBX_SCOPE_SIGNAL;
+    if (abi >= 6) p.scoped |= SBX_SCOPE_SIGNAL;
     if (abi >= 8) p.restrict_flags |= SBX_RESTRICT_TSYNC;
-    if (abi >= 9) p.fs |= SBX_FS_RESOLVE_UNIX;
+    if (abi >= 9) p.fs |= SBX_FS_RESOLVE_UNIX, p.scoped |= SBX_SCOPE_ABSTRACT_UNIX;
     return p;
 }
 
-/* What stays open on this ABI, one item a call (i from 0; NULL past the last). The seccomp filter is there whatever the ABI,
-   so new sockets other than UNIX and netlink ones are refused on every kernel; these are what Landlock alone would close */
+/* What stays open on this ABI, one item a call (i from 0; NULL past the last): first what an older Landlock leaves, then
+   what no ABI closes. The seccomp filter is there whatever the ABI, so a new socket other than a UNIX or netlink one is
+   refused on every kernel */
 static inline const char *sbx_abi_open(const SbxAbiPlan *p, int i) {
-    const char *open[8];
+    const char *open[16];
     int n = 0;
     if (p->abi < 1) open[n++] = "files and folders: Landlock is not in this kernel (or is turned off), so the game can read and "
                                 "write whatever its user can";
-    if (p->abi >= 1 && p->abi < 2) open[n++] = "renames between folders the game may write are refused (no REFER before ABI 2)";
-    if (p->abi >= 1 && p->abi < 3) open[n++] = "truncating a file that can be opened for writing (no TRUNCATE before ABI 3)";
     if (p->abi < 4) open[n++] = "TCP through a socket the game was handed already open (no TCP rights before ABI 4)";
-    if (p->abi < 5) open[n++] = "ioctls on any device the game can open (no IOCTL_DEV before ABI 5)";
-    if (p->abi < 6) open[n++] = "abstract UNIX sockets (X11's, some D-Bus ones) and signals to the user's other processes (no "
-                                "scopes before ABI 6)";
-    if (p->abi < 9) open[n++] = "pathname UNIX sockets: the session bus, X11's socket and any other local service of the user's "
-                                "(no RESOLVE_UNIX before ABI 9): a way out through a service that runs unconfined";
+    if (p->abi < 5) open[n++] = "ioctls on the devices the game may open (no IOCTL_DEV before ABI 5)";
+    if (p->abi < 6) open[n++] = "signals to the user's other processes (no signal scope before ABI 6)";
+    if (p->abi < 9) open[n++] = "pathname UNIX sockets: the session bus, the system bus and any other local service of the user's "
+                                "(ssh-agent, gpg-agent, a container engine), and abstract ones (no RESOLVE_UNIX before ABI 9): a "
+                                "way out through a service that runs unconfined";
+    /* (open on every ABI: what the window and the sound need is a way into an unconfined server) */
+    open[n++] = "the X11 server, when the game draws through X11: XTEST can type and click into the user's other windows, "
+                "and another window's picture can be read";
+    open[n++] = "PulseAudio's socket: a client can ask the server (not confined) to load a module, and some modules write "
+                "files or listen on the network (PipeWire's pulse server refuses most)";
+    open[n++] = "PipeWire's socket: a client sees the user's other streams and can record them (the microphone, a screen "
+                "share)";
+    open[n++] = "the kernel itself through the GPU's driver, /dev's devices the game may use, and /proc (other processes' "
+                "command lines; their memory and environment are Landlock's to refuse)";
     return i >= 0 && i < n ? open[i] : NULL;
 }
 
@@ -197,25 +227,45 @@ static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) {
 /* ---- the rules ---- */
 #define SBX_PATH_MAX 4096
 #define SBX_LIST_MAX 32
+/* What the game writes in a user folder, each made before the rules (host/sandbox_linux.c): its saves (host/nn_fs.c save\,
+   temp, cache\<n>) and NFC tags' data (host/nn_nfp.c nfc\). The folder itself is listed but not written: the launcher keeps
+   its own files there (launcher/: settings.json, builds.json, toolchains/, work/); the game's files at its top (the settings,
+   mods.json) are rules of their own (SbxInput.writable_files). A new folder the game writes in the user folder goes here */
+static const char *const sbx_user_subdirs[] = {"save", "temp", "cache", "nfc"};
+#define SBX_USER_SUBDIRS ((int)(sizeof sbx_user_subdirs / sizeof *sbx_user_subdirs))
+/* What the game writes in its own folder, each made before the rules: the shader and pipeline caches and the button prompts
+   (cache/), the logs (logs/), the crash records (bug-reports/), the mods' merged files (modcache/), the performance
+   summaries (perf_pending/, perf_sent/: gpu/vk/perf_report.cpp) and an old build's saves (user/). The rest of the game
+   folder is read and run, never written: a run taken over could otherwise rewrite longshot_env.txt, the executable or
+   longshot_version.txt for the next run */
+static const char *const sbx_game_subdirs[] = {"cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"};
+#define SBX_GAME_SUBDIRS ((int)(sizeof sbx_game_subdirs / sizeof *sbx_game_subdirs))
+/* The files of /dev the game writes but never ioctls: no tty (TIOCSTI types into the terminal), never /dev/uinput (a
+   keyboard of its own) */
+static const char *const sbx_dev_files[] = {"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"};
+/* The device classes the game uses, with their ioctls: the GPU, controllers (evdev, joystick), sound, USB (SDL's hidapi on
+   libusb), DMA buffers. hidraw and NVIDIA's nodes are files directly in /dev: SbxInput.dev_nodes, those there at the start */
+static const char *const sbx_dev_dirs[] = {"/dev/dri", "/dev/input", "/dev/snd", "/dev/bus/usb", "/dev/dma_heap", "/dev/nvidia-caps"};
+
 /* The folders and files the game uses, as host/sandbox_linux.c finds them (a test makes them up). NULL or "": not there */
 typedef struct {
     const char *home, *xdg_cache_home, *xdg_data_home, *xdg_config_home, *xdg_runtime_dir;
     const char *game_dir;                     /* the game folder (hos_game_path_a's folder) */
     const char *exe_dir;                      /* the executable's own folder (game/bin in the installed layout) */
-    const char *user_dirs[4];                 /* the user folders the game may write: saves, settings, logs of its own */
-    const char *options_dir;                  /* HOS_OPTIONS_FILE's folder */
-    int options_beside_game;                  /* the settings file is the game folder's (no --user): the game folder is written */
-    const char *read_only[SBX_LIST_MAX];      /* --romfs, the image, HOS_ENV_FILE, HOS_MODS, RX_VK_DLSS_DIR, ... */
-    const char *writable[SBX_LIST_MAX];       /* LONGSHOT_NFC_DIR, ... */
+    const char *user_dirs[4];                 /* the user folders: their sbx_user_subdirs written, themselves listed */
+    const char *writable_files[SBX_LIST_MAX]; /* single files written in place: the settings, mods.json, language.txt */
+    const char *read_only[SBX_LIST_MAX];      /* --romfs, the image, HOS_ENV_FILE, HOS_MODS, the DLSS folder, Steam's, ... */
+    const char *writable[SBX_LIST_MAX];       /* folders written: LONGSHOT_NFC_DIR, a private /tmp, diagnostics' folders */
     const char *control_dir;                  /* HOS_CONTROL's socket's folder: the socket is made there, and shots */
     const char *mesa_cache_dir;               /* MESA_SHADER_CACHE_DIR (else MESA_GLSL_CACHE_DIR) */
     const char *nv_cache_dir;                 /* __GL_SHADER_DISK_CACHE_PATH */
     int nvidia;                               /* /dev/nvidiactl is there */
+    const char *dev_nodes[SBX_LIST_MAX];      /* /dev/nvidia*, /dev/hidraw*, /dev/udmabuf: devices with their ioctls */
     const char *vk_paths;                     /* the Vulkan loader's variables' lists, joined with ':' */
     const char *ld_library_path, *ld_preload; /* (LD_PRELOAD: ':' or ' ' between them) */
-    const char *layer_lib_dirs[SBX_LIST_MAX]; /* the folders of the Vulkan layers' library_path, from their JSON files */
+    const char *lib_dirs[SBX_LIST_MAX];       /* the folders of the Vulkan drivers' and layers' libraries, from their JSON files */
     const char *xauthority;
-    const char *wayland_display, *pipewire_remote;
+    const char *wayland_display, *pipewire_remote, *pulse_server;
     const char *runtime_entries[64];          /* the names in XDG_RUNTIME_DIR, for the sockets the game may reach */
 } SbxInput;
 
@@ -283,6 +333,25 @@ static inline void sbx_add_list(SbxRules *r, const char *list, const char *seps,
 }
 static inline int sbx_starts(const char *s, const char *prefix) { return !strncmp(s, prefix, strlen(prefix)); }
 
+/* Whether a folder may be given whole to a switch's value (RX_VK_DLSS_DIR, a diagnostic's output folder): never the root,
+   the home folder, a folder above it, nor a system folder */
+static inline int sbx_folder_narrow(const char *dir, const char *home) {
+    if (!dir || dir[0] != '/' || strstr(dir, "/../") || strstr(dir, "/./")) return 0;
+    size_t n = strlen(dir);
+    while (n > 1 && dir[n - 1] == '/') n--;
+    if (n <= 1) return 0;
+    if (home && *home) {
+        size_t h = strlen(home);
+        while (h > 1 && home[h - 1] == '/') h--;
+        if (n <= h && !strncmp(home, dir, n) && (n == h || home[n] == '/')) return 0;   /* (the home or above it) */
+    }
+    static const char *const system[] = {"/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run",
+                                         "/var", "/opt", "/home", "/root", "/tmp", "/media", "/mnt", "/srv"};
+    for (size_t i = 0; i < sizeof system / sizeof *system; i++)
+        if (strlen(system[i]) == n && !strncmp(dir, system[i], n)) return 0;
+    return 1;
+}
+
 /* The rules for in, masked to handled (an ABI's fs rights), into out (cap): their count. Nothing of the home folder is in
    them but what is named below; what is not in them is denied. The applier skips a path that is not there */
 static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule *out, int cap, int *dropped) {
@@ -296,62 +365,79 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
     sbx_add(&r, "/var/cache/fontconfig", SBX_RO, "the system's font cache");
     sbx_add(&r, "/sys", SBX_RO, "the devices' descriptions (GPUs, controllers)");
     sbx_add(&r, "/run/udev", SBX_RO, "udev's database of devices");
-    sbx_add(&r, "/proc", SBX_PROC, "the process's own files (its threads' names are written there)");
-    sbx_add(&r, "/dev", SBX_DEV, "devices: the GPU (/dev/dri, /dev/nvidia*), /dev/udmabuf, controllers (hidraw, evdev) as they are plugged in");
+    sbx_add(&r, "/proc", SBX_PROC, "/proc: read; written where the kernel lets the user (its threads' names)");
+    /* devices, by class */
+    sbx_add(&r, "/dev", SBX_FS_READ_DIR, "/dev listed (no device opened by this rule)");
+    for (size_t i = 0; i < sizeof sbx_dev_files / sizeof *sbx_dev_files; i++)
+        sbx_add(&r, sbx_dev_files[i], SBX_FS_READ_FILE | SBX_FS_WRITE_FILE, "a device file of no ioctl");
+    for (size_t i = 0; i < sizeof sbx_dev_dirs / sizeof *sbx_dev_dirs; i++)
+        sbx_add(&r, sbx_dev_dirs[i], SBX_DEV, "devices of a class the game uses, with their ioctls");
+    for (int i = 0; i < SBX_LIST_MAX; i++)
+        if (in->dev_nodes[i] && sbx_starts(in->dev_nodes[i], "/dev/") && !strstr(in->dev_nodes[i], "uinput") && !strstr(in->dev_nodes[i], "tty"))
+            sbx_add(&r, in->dev_nodes[i], SBX_DEV & SBX_FS_FILE_RIGHTS, "a device the game uses (NVIDIA's, hidraw, udmabuf)");
     sbx_add(&r, "/dev/shm", SBX_RW, "shared memory (the Steam overlay)");
     /* the game */
     sbx_add(&r, in->game_dir, SBX_RX, "the game folder, read only");
     sbx_add(&r, in->exe_dir, SBX_RX, "the executable's folder");
-    static const char *const game_rw[] = {"cache", "logs", "bug-reports", "modcache", "user", "ngx"};   /* (ngx: DLSS's own) */
-    for (size_t i = 0; i < sizeof game_rw / sizeof *game_rw; i++)
-        sbx_add_in(&r, in->game_dir, game_rw[i], SBX_RW, "the game folder's caches, logs, crash records and saves");
-    if (in->options_beside_game) sbx_add(&r, in->game_dir, SBX_RW, "the game folder: the settings file is there (no --user)");
-    for (int i = 0; i < 4; i++) sbx_add(&r, in->user_dirs[i], SBX_RW, "the user folder: saves, settings, mods' data");
-    sbx_add(&r, in->options_dir, SBX_RW, "HOS_OPTIONS_FILE's folder");
+    for (int i = 0; i < SBX_GAME_SUBDIRS; i++)
+        sbx_add_in(&r, in->game_dir, sbx_game_subdirs[i], SBX_RW, "the game folder's caches, logs, crash records and summaries");
+    for (int i = 0; i < 4; i++) {
+        if (!in->user_dirs[i] || !*in->user_dirs[i]) continue;
+        sbx_add(&r, in->user_dirs[i], SBX_FS_READ_DIR, "the user folder, listed (the launcher's launcher/ in it is not read)");
+        for (int k = 0; k < SBX_USER_SUBDIRS; k++) sbx_add_in(&r, in->user_dirs[i], sbx_user_subdirs[k], SBX_RW, "the saves and the game's data");
+    }
+    for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->writable_files[i], SBX_FILE_RW, "a file of the game's, written in place");
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->read_only[i], SBX_RX, "a file or folder the game was pointed at");
     for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->writable[i], SBX_RW, "a folder the game keeps its own data in");
     sbx_add(&r, in->control_dir, SBX_SOCKDIR | SBX_RESOLVE, "the control bridge's folder (HOS_CONTROL)");
-    sbx_add_in(&r, in->xdg_data_home, "longshot", SBX_RW, "Longshot's data folder (saves, NFC tags, DLSS)");
+    /* Longshot's data folder: its NFC tags written, DLSS's runtime read; not the folder itself, which is the launcher's too */
+    sbx_add_in(&r, in->xdg_data_home, "longshot/nfc", SBX_RW, "NFC tags");
+    sbx_add_in(&r, in->xdg_data_home, "longshot/ngx", SBX_RX, "DLSS's runtime");
     /* the drivers' shader caches */
+    char base[SBX_PATH_MAX] = "";
+    if (in->xdg_cache_home && *in->xdg_cache_home) snprintf(base, sizeof base, "%s", in->xdg_cache_home);
+    else if (in->home && *in->home) snprintf(base, sizeof base, "%s/.cache", in->home);
     if (in->mesa_cache_dir && *in->mesa_cache_dir) sbx_add(&r, in->mesa_cache_dir, SBX_RW, "Mesa's shader cache (MESA_SHADER_CACHE_DIR)");
     else {
-        char base[SBX_PATH_MAX] = "";
-        if (in->xdg_cache_home && *in->xdg_cache_home) snprintf(base, sizeof base, "%s", in->xdg_cache_home);
-        else if (in->home && *in->home) snprintf(base, sizeof base, "%s/.cache", in->home);
         static const char *const mesa[] = {"mesa_shader_cache", "mesa_shader_cache_sf", "mesa_shader_cache_db"};
         for (size_t i = 0; i < sizeof mesa / sizeof *mesa; i++) sbx_add_in(&r, base, mesa[i], SBX_RW, "Mesa's shader cache");
     }
+    sbx_add_in(&r, base, "AMD/VkCache", SBX_RW, "AMDVLK's shader cache");
     if (in->nv_cache_dir && *in->nv_cache_dir) sbx_add(&r, in->nv_cache_dir, SBX_RW, "NVIDIA's shader cache (__GL_SHADER_DISK_CACHE_PATH)");
     else if (in->nvidia) {
-        char base[SBX_PATH_MAX] = "";
-        if (in->xdg_cache_home && *in->xdg_cache_home) snprintf(base, sizeof base, "%s", in->xdg_cache_home);
-        else if (in->home && *in->home) snprintf(base, sizeof base, "%s/.cache", in->home);
         sbx_add_in(&r, base, "nvidia", SBX_RW, "NVIDIA's shader cache");
         sbx_add_in(&r, in->home, ".nv", SBX_RW, "NVIDIA's older shader cache");
     }
     /* the Vulkan loader's per-user files, and what the environment points it and the loader at */
     sbx_add_in(&r, in->xdg_data_home, "vulkan", SBX_RO, "the user's Vulkan layers and drivers");
     sbx_add_in(&r, in->xdg_config_home, "vulkan", SBX_RO, "the user's Vulkan layers and drivers");
-    sbx_add_in(&r, in->home, ".local/share/vulkan", SBX_RO, "the user's Vulkan layers and drivers");
-    sbx_add_in(&r, in->home, ".config/vulkan", SBX_RO, "the user's Vulkan layers and drivers");
+    sbx_add_in(&r, in->xdg_config_home, "MangoHud", SBX_RO, "MangoHud's settings");
+    sbx_add_in(&r, in->xdg_config_home, "vkBasalt", SBX_RO, "vkBasalt's settings");
     sbx_add_list(&r, in->vk_paths, ":", SBX_RX, "a Vulkan driver or layer the environment names");
-    for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->layer_lib_dirs[i], SBX_RX, "a Vulkan layer's library (the Steam overlay's, MangoHud's)");
+    for (int i = 0; i < SBX_LIST_MAX; i++) sbx_add(&r, in->lib_dirs[i], SBX_RX, "a Vulkan driver's or layer's library (Steam's overlay, MangoHud)");
     sbx_add_list(&r, in->ld_library_path, ":", SBX_RX, "LD_LIBRARY_PATH");
     sbx_add_list(&r, in->ld_preload, ": ", SBX_RX, "LD_PRELOAD");
     /* the desktop's per-user settings the window and the sound read */
     sbx_add(&r, in->xauthority, SBX_RO, "X11's cookie (XAUTHORITY)");
     sbx_add_in(&r, in->home, ".Xauthority", SBX_RO, "X11's cookie");
     sbx_add_in(&r, in->xdg_config_home, "pulse", SBX_RO, "PulseAudio's cookie");
-    sbx_add_in(&r, in->home, ".config/pulse", SBX_RO, "PulseAudio's cookie");
     sbx_add_in(&r, in->xdg_config_home, "pipewire", SBX_RO, "PipeWire's client settings");
     sbx_add_in(&r, in->home, ".asoundrc", SBX_RO, "ALSA's settings");
     sbx_add_in(&r, in->home, ".drirc", SBX_RO, "Mesa's settings");
-    /* the sockets the game may reach (only what RESOLVE_UNIX handles, ABI 9): the window's and the sound's, not the session bus,
-       not Discord's (the broker's) */
+    /* the sockets the game may reach (only what RESOLVE_UNIX handles, ABI 9): the window's, the sound's, the system log and
+       nvidia-persistenced; not the session bus, not Discord's (the broker's) */
     sbx_add(&r, "/tmp/.X11-unix", SBX_RESOLVE, "X11's socket");
+    sbx_add(&r, "/dev/log", SBX_RESOLVE, "the system log");
+    sbx_add(&r, "/run/nvidia-persistenced/socket", SBX_RESOLVE, "nvidia-persistenced");
+    if (in->wayland_display && in->wayland_display[0] == '/') sbx_add(&r, in->wayland_display, SBX_RESOLVE, "the Wayland socket");
+    if (in->pipewire_remote && in->pipewire_remote[0] == '/') sbx_add(&r, in->pipewire_remote, SBX_RESOLVE, "PipeWire's socket");
+    if (in->pulse_server && sbx_starts(in->pulse_server, "unix:/")) {   /* (pressure-vessel's unix:/run/pressure-vessel/pulse/native) */
+        char p[SBX_PATH_MAX];
+        snprintf(p, sizeof p, "%.*s", (int)strcspn(in->pulse_server + 5, " "), in->pulse_server + 5);
+        sbx_add(&r, p, SBX_RESOLVE, "PulseAudio's socket (PULSE_SERVER)");
+    }
     if (in->xdg_runtime_dir && *in->xdg_runtime_dir) {
-        if (in->wayland_display && in->wayland_display[0] == '/') sbx_add(&r, in->wayland_display, SBX_RESOLVE, "the Wayland socket");
-        else if (in->wayland_display && *in->wayland_display && !strchr(in->wayland_display, '/'))
+        if (in->wayland_display && *in->wayland_display && !strchr(in->wayland_display, '/'))
             sbx_add_in(&r, in->xdg_runtime_dir, in->wayland_display, SBX_RESOLVE, "the Wayland socket");
         const char *pw = in->pipewire_remote && *in->pipewire_remote && !strchr(in->pipewire_remote, '/') ? in->pipewire_remote : "pipewire-0";
         for (int i = 0; i < 64 && in->runtime_entries[i]; i++) {
@@ -366,7 +452,7 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
     return r.n;
 }
 
-/* Whether a rule list lets path be written (a test's question: the folders a rule covers are its path and below) */
+/* Whether a rule list lets path be accessed so (a test's question: the folders a rule covers are its path and below) */
 static inline int sbx_rules_allow(const SbxRule *rules, int n, const char *path, uint64_t access) {
     uint64_t have = 0;
     for (int i = 0; i < n; i++) {

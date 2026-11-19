@@ -515,6 +515,9 @@ static int env_line_allowed(const char *name, const char *value) {
     /* (longshot) nor HOS_CONTROL_PEER_SID: it lets one more account into the control bridge's pipe (host/control.c), so a
        shared file would let another user of this PC steer the game and read its memory. The environment still sets it */
     if (!strcmp(name, "HOS_CONTROL_PEER_SID")) return 0;
+    /* (longshot) nor HOS_SANDBOX, nor the broker's channel: a run the sandbox confined (host/sandbox_linux.c) must not be
+       able to turn the next run's sandbox off through a file; only the real environment does (docs/dev/reference/sandbox.md) */
+    if (!strcmp(name, "HOS_SANDBOX") || !strcmp(name, "LONGSHOT_BROKER_FD")) return 0;
     /* (longshot) nor the libraries SDL loads by name (SDL_VULKAN_LIBRARY, SDL_OPENGL_LIBRARY, SDL_VIDEO_GL_DRIVER,
        SDL_VIDEO_EGL_DRIVER...): a bare file name is looked for beside the game and in the current folder on Windows */
     if (!strncmp(name, "SDL_", 4) && (strstr(name, "_LIB") || strstr(name, "GL_DRIVER"))) return 0;

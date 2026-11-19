@@ -1,13 +1,20 @@
-/* (longshot, Linux) The process sandbox (docs/dev/reference/sandbox.md): the game confines itself at its start, for every player, modded or
-   not (spec 12.2): Landlock for files (read the game folder, write the user folder and the caches, nothing else of the home
-   folder), and a seccomp filter that leaves it no network socket (Landlock has TCP from ABI 4 and nothing for UDP). What it
-   needs the network or the desktop for goes through the broker (host/broker.c), started just before.
+/* (longshot, Linux) The process sandbox (docs/dev/reference/sandbox.md): the game confines itself at its start: Landlock for files (read the
+   game folder, write its own folders and files, nothing else of the home folder) and a seccomp filter that leaves it no network
+   socket (Landlock has TCP from ABI 4 and nothing for UDP). What it needs the network or the desktop for goes through the
+   broker (host/broker.c), started just before.
+
+   When (decided for now, pending the owner; spec gate 16.5): only while a script mod is on, unless HOS_SANDBOX says (1 always,
+   0 never, strict always and refusing to start unconfined). HOS_SANDBOX comes from the real environment only: hos_main.c's
+   env_line_allowed refuses it from longshot_env.txt.
 
    hos_sandbox_start runs in main() before SDL, the sound or Vulkan start a thread: Landlock and seccomp bind the calling
    thread and the threads it starts after, so a thread already running would stay outside. On ABI 8 Landlock's TSYNC (and
-   seccomp's own TSYNC on every kernel) covers every thread anyway. It never breaks a start: when Landlock is missing or a
-   rule cannot be added, the run goes on with what could be applied, and the log says so (HOS_SANDBOX=strict stops instead).
-   What it did is kept and logged once the log is open (hos_sandbox_log), as driver_env_choose's lines are. */
+   seccomp's own TSYNC on every kernel) covers every thread anyway. It never breaks a start: when Landlock is missing or a rule
+   cannot be added, the run goes on with what could be applied, and the log says so (HOS_SANDBOX=strict stops instead). What it
+   did is kept and logged once the log is open (hos_sandbox_log), as driver_env_choose's lines are.
+
+   tests/test_sandbox_linux.py builds this file with HOS_SANDBOX_TEST: the system calls go to the test's stand-ins, which
+   check the rules as the kernel would and record them. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -16,6 +23,15 @@
 #include "hos_paths.h"   /* (hos_game_path_a: the game folder as everything else finds it; windows.h from host/posix) */
 #include "sandbox_plan.h"
 #include "broker.h"
+#include "mods_list.h"
+#include "options_path.h"
+#ifndef HOS_SANDBOX_TEST
+#include "hos_atomic_file.h"
+#else   /* (the test's own: it has no Win32 layer) */
+#define HOS_AF_NEW ".hosnew"
+int hos_atomic_write(const char *path, const void *data, size_t size);
+int hos_atomic_copy_file(const char *from, const char *to);
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -53,11 +69,23 @@
 #define SBX_ARCH_NATIVE 0u
 #endif
 
+#ifdef HOS_SANDBOX_TEST   /* (tests/test_sandbox_linux.py: the kernel's calls are the test's) */
+long sbx_test_syscall(long nr, ...);
+int sbx_test_prctl(int op, unsigned long arg);
+#define SBX_SYSCALL sbx_test_syscall
+#define SBX_PRCTL(op, arg) sbx_test_prctl(op, arg)
+#else
+#define SBX_SYSCALL syscall
+#define SBX_PRCTL(op, arg) prctl(op, arg, 0, 0, 0)
+#endif
+
+void hos_language_txt_ensure(void);   /* (host/nn_applet.c) */
+
 struct ll_ruleset_attr { uint64_t handled_access_fs, handled_access_net, scoped; };
 struct ll_path_beneath { uint64_t allowed_access; int32_t parent_fd; } __attribute__((packed));
 struct sbx_fprog { unsigned short len; SbxBpf *filter; };
 
-static char said[24 << 10];
+static char said[32 << 10];
 static size_t said_n;
 static int confined, network_closed;
 
@@ -75,6 +103,9 @@ static void say(const char *fmt, ...) {
 
 int hos_sandbox_confined(void) { return confined; }
 int hos_sandbox_network_closed(void) { return network_closed; }
+#ifdef HOS_SANDBOX_TEST
+const char *hos_sandbox_said(void) { return said; }
+#endif
 
 void hos_sandbox_log(void) {
     void hos_log(const char *fmt, ...);
@@ -107,6 +138,7 @@ static int is_dir(const char *p) {
     struct stat st;
     return p && stat(p, &st) == 0 && S_ISDIR(st.st_mode);
 }
+static int exists(const char *p) { return p && access(p, F_OK) == 0; }
 /* p made whole against base (a folder; NULL: the working folder) */
 static const char *whole(const char *p, const char *base) {
     if (!p || !*p) return NULL;
@@ -134,11 +166,83 @@ static void make_dirs(const char *p) {   /* (mkdir -p: a rule needs its folder t
         *q = '/';
     }
 }
+static void add_to(const char **list, int cap, const char *p) {
+    if (!p) return;
+    for (int i = 0; i < cap; i++)
+        if (!list[i]) {
+            list[i] = p;
+            return;
+        }
+}
 
-/* The user folders, as hos_main.c's game_main and options_path.c choose them (without saves_dir's move, which runs later
-   inside the sandbox): --user (made whole against the game folder when the game was started with nothing and image.bin is
-   beside it, as options_path.c does); else, started with nothing, $XDG_DATA_HOME/longshot (or where the game folder's user/
-   link points) and the game folder's user/; else user/ in the working folder */
+/* ---- is a script mod on? (spec 5.2: a mod.json with a "runtime") ---- */
+static char *read_small(const char *path, size_t cap, size_t *len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char *t = (char *)malloc(cap + 1);
+    size_t n = t ? fread(t, 1, cap + 1, f) : 0;
+    fclose(f);
+    if (!t || n > cap) return free(t), NULL;
+    t[n] = 0;
+    if (len) *len = n;
+    return t;
+}
+/* the mods under dir (as host/mods.c finds them: folders not starting with '.', '-' or '_', at most 4 deep; a folder with a
+   mod.json is a mod), name its id's path: 1 when one that runs code is on in list */
+static int script_mod_in(const char *dir, const char *name, int depth, const ModsList *list) {
+    char manifest[PATH_MAX + 16];
+    snprintf(manifest, sizeof manifest, "%s/mod.json", dir);
+    size_t n = 0;
+    char *text = read_small(manifest, 1 << 20, &n);
+    if (text || exists(manifest)) {
+        const int code = !text || sbx_manifest_runs_code(text, n);
+        free(text);
+        if (!code) return 0;
+        char id[PATH_MAX + 8];
+        snprintf(id, sizeof id, "local/%s", name);
+        for (int i = 0; list && i < list->nmods; i++)
+            if (!strcmp(list->mods[i].id, id)) return list->mods[i].enabled;
+        return 1;   /* (not in the list: on, as host/mods.c has it) */
+    }
+    if (depth >= 4) return 0;
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int on = 0;
+    for (struct dirent *e; !on && (e = readdir(d));) {
+        if (e->d_name[0] == '.' || e->d_name[0] == '-' || e->d_name[0] == '_') continue;
+        char sub[PATH_MAX], sub_name[PATH_MAX];
+        if (snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name) >= (int)sizeof sub) continue;
+        snprintf(sub_name, sizeof sub_name, "%s%s%s", name, *name ? "/" : "", e->d_name);
+        if (is_dir(sub)) on = script_mod_in(sub, sub_name, depth + 1, list);
+    }
+    closedir(d);
+    return on;
+}
+/* mods.json's place, as host/mods.c state_file chooses it: beside the settings file, else the game folder's */
+static const char *mods_list_path(const char *game) {
+    const char *options = hos_options_file();
+    const char *dir = options && options[0] ? parent_of(options) : NULL;
+    return keep("%s/mods.json", dir ? dir : game);
+}
+static int script_mod_on(const char *game) {
+    const char *root = env("HOS_MODS") ? env("HOS_MODS") : keep("%s/mods", game);
+    if (!is_dir(root)) return 0;
+    ModsList list;
+    memset(&list, 0, sizeof list);
+    size_t n = 0;
+    char *text = read_small(mods_list_path(game), MODS_LIST_MAX, &n);
+    const char *why = NULL;
+    const int have = text && mods_list_parse(&list, text, n, &why);
+    free(text);
+    const int on = script_mod_in(root, "", 0, have ? &list : NULL);
+    if (have) mods_list_free(&list);
+    return on;
+}
+
+/* The user folders, as hos_main.c's game_main chooses them (without saves_dir's move, which runs later inside the sandbox):
+   --user (made whole against the game folder when the game was started with nothing and image.bin is beside it, as
+   options_path.c does); else, started with nothing, $XDG_DATA_HOME/longshot (or where the game folder's user/ link points)
+   and the game folder's user/; else user/ in the working folder */
 static void user_folders(int argc, char **argv, const char *game_dir, SbxInput *in) {
     const char *user = NULL, *image = NULL, *romfs = NULL;
     for (int i = 1; i < argc; i++) {
@@ -151,7 +255,7 @@ static void user_folders(int argc, char **argv, const char *game_dir, SbxInput *
     char probe[PATH_MAX + 16];
     snprintf(probe, sizeof probe, "%s/image.bin", game_dir);
     const int beside = !image && access(probe, F_OK) == 0;
-    int u = 0, ro = 0;
+    int u = 0;
     if (user) {
         in->user_dirs[u++] = whole(user, beside ? game_dir : NULL);
     } else if (beside) {
@@ -160,79 +264,156 @@ static void user_folders(int argc, char **argv, const char *game_dir, SbxInput *
         if (link && lstat(link, &st) == 0 && S_ISLNK(st.st_mode)) {
             char real[PATH_MAX];
             if (realpath(link, real)) in->user_dirs[u++] = keep("%s", real);
-        } else {
-            const char *data = in->xdg_data_home;
-            if (data) in->user_dirs[u++] = keep("%s/longshot", data);
+        } else if (in->xdg_data_home) {
+            in->user_dirs[u++] = keep("%s/longshot", in->xdg_data_home);
         }
     } else {
         in->user_dirs[u++] = whole("user", NULL);
     }
-    for (int i = 0; i < u; i++) make_dirs(in->user_dirs[i]);
-    const char *options = env("HOS_OPTIONS_FILE");
-    if (options) in->options_dir = parent_of(whole(options, NULL));
-    in->options_beside_game = !options && !user;
-    in->read_only[ro++] = whole(romfs ? romfs : (beside ? "romfs" : NULL), beside ? game_dir : NULL);
-    in->read_only[ro++] = whole(image, NULL);
-    in->read_only[ro++] = whole(env("HOS_ENV_FILE"), NULL);
-    in->read_only[ro++] = whole(env("HOS_MODS"), NULL);
-    in->read_only[ro++] = whole(env("RX_VK_DLSS_DIR"), NULL);
-    in->read_only[ro++] = whole(env("SDL_GAMECONTROLLERCONFIG_FILE"), NULL);
-    in->writable[0] = whole(env("LONGSHOT_NFC_DIR"), NULL);
-    in->control_dir = parent_of(whole(env("HOS_CONTROL"), NULL));
+    /* (each user folder and the game's folders in it made first: a rule names what is there) */
+    for (int i = 0; i < u; i++)
+        for (int k = 0; k < SBX_USER_SUBDIRS; k++) make_dirs(keep("%s/%s", in->user_dirs[i], sbx_user_subdirs[k]));
+    add_to(in->read_only, SBX_LIST_MAX, whole(romfs ? romfs : (beside ? "romfs" : NULL), beside ? game_dir : NULL));
+    add_to(in->read_only, SBX_LIST_MAX, whole(image, NULL));
 }
 
-/* the folders of the Vulkan layers' libraries named by absolute path in their JSON files (the Steam overlay's, MangoHud's,
-   OBS's): read, so the loader can load them */
-static void layer_dirs(SbxInput *in) {
-    const char *dirs[16];
-    int nd = 0;
-    static const char *const subs[] = {"implicit_layer.d", "explicit_layer.d"};
-    for (int s = 0; s < 2; s++) {
-        if (in->xdg_data_home) dirs[nd++] = keep("%s/vulkan/%s", in->xdg_data_home, subs[s]);
-        if (in->xdg_config_home) dirs[nd++] = keep("%s/vulkan/%s", in->xdg_config_home, subs[s]);
+/* A file the game writes at the top of a folder it may not write: made now when it is not there, as the game would make it
+   (from its old place, carry, when that has what to carry; else empty_text), so its rule has a file to name. The game then
+   writes it in place (host/hos_atomic_file.h does so where it cannot make the stand-in beside it) */
+static void prepare_file(const char *path, const char *carry, int (*worth)(const char *text, size_t n), const char *empty_text) {
+    if (!path || exists(path)) return;
+    size_t n = 0;
+    char *text = carry && strcmp(carry, path) ? read_small(carry, MODS_LIST_MAX, &n) : NULL;
+    const int take = text && worth(text, n);
+    free(text);
+    if (take && hos_atomic_copy_file(carry, path)) return;
+    hos_atomic_write(path, empty_text, strlen(empty_text));
+}
+/* (as host/options_path.c has_settings: a key=value line other than compile_shaders=, which stays the build's) */
+static int has_settings(const char *text, size_t n) {
+    (void)n;
+    for (const char *line = text; line && *line; line = strchr(line, '\n'), line = line ? line + 1 : NULL) {
+        const char *eq = strchr(line, '='), *end = strchr(line, '\n');
+        if (eq && eq != line && (!end || eq < end) && strncmp(line, "compile_shaders=", 16)) return 1;
     }
-    static const char *const vars[] = {"VK_LAYER_PATH", "VK_ADD_LAYER_PATH", "VK_IMPLICIT_LAYER_PATH", "VK_ADD_IMPLICIT_LAYER_PATH"};
-    for (size_t v = 0; v < sizeof vars / sizeof *vars && nd < 15; v++) {
-        const char *list = env(vars[v]);
-        for (; list && *list && nd < 15;) {
+    return 0;
+}
+/* (as host/mods.c carry_state: a file that is a list) */
+static int is_mods_list(const char *text, size_t n) {
+    ModsList list;
+    memset(&list, 0, sizeof list);
+    const char *why = NULL;
+    const int ok = mods_list_parse(&list, text, n, &why);
+    if (ok) mods_list_free(&list);
+    return ok;
+}
+/* a file and, when one was left, its stand-in, as files written in place */
+static void writable_file(SbxInput *in, const char *path) {
+    if (!path || !exists(path)) return;
+    add_to(in->writable_files, SBX_LIST_MAX, path);
+    const char *stand_in = keep("%s" HOS_AF_NEW, path);
+    if (exists(stand_in)) add_to(in->writable_files, SBX_LIST_MAX, stand_in);
+}
+
+/* The folders of the libraries named by Vulkan JSON files (drivers' and layers': Steam's overlay, MangoHud, OBS, and the
+   drivers VK_ICD_FILENAMES or VK_DRIVER_FILES name): read, so the loader can load them. An absolute library_path names its
+   folder; a relative one with a '/' is beside the JSON file; a bare name is the system's search */
+static void json_lib_dir(SbxInput *in, const char *json_path) {
+    size_t n = 0;
+    char *text = read_small(json_path, 64 << 10, &n);
+    if (!text) return;
+    const char *at = strstr(text, "\"library_path\"");
+    const char *q = at ? strchr(at + 14, ':') : NULL;
+    q = q ? strchr(q, '"') : NULL;
+    if (q) {
+        const size_t len = strcspn(q + 1, "\"");
+        char lib[PATH_MAX];
+        snprintf(lib, sizeof lib, "%.*s", (int)len, q + 1);
+        if (lib[0] == '/') add_to(in->lib_dirs, SBX_LIST_MAX, parent_of(keep("%s", lib)));
+        else if (strchr(lib, '/')) add_to(in->lib_dirs, SBX_LIST_MAX, parent_of(keep("%s/%s", parent_of(json_path), lib)));
+    }
+    free(text);
+}
+static void json_dir_libs(SbxInput *in, const char *dir) {
+    DIR *d = dir ? opendir(dir) : NULL;
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d));) {
+        const size_t len = strlen(e->d_name);
+        if (len > 5 && !strcmp(e->d_name + len - 5, ".json")) json_lib_dir(in, keep("%s/%s", dir, e->d_name));
+    }
+    closedir(d);
+}
+static void vulkan_libs(SbxInput *in) {
+    static const char *const subs[] = {"implicit_layer.d", "explicit_layer.d", "icd.d"};
+    for (int s = 0; s < 3; s++) {
+        if (in->xdg_data_home) json_dir_libs(in, keep("%s/vulkan/%s", in->xdg_data_home, subs[s]));
+        if (in->xdg_config_home) json_dir_libs(in, keep("%s/vulkan/%s", in->xdg_config_home, subs[s]));
+    }
+    static const char *const vars[] = {"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES", "VK_LAYER_PATH",
+                                       "VK_ADD_LAYER_PATH", "VK_IMPLICIT_LAYER_PATH", "VK_ADD_IMPLICIT_LAYER_PATH"};
+    for (size_t v = 0; v < sizeof vars / sizeof *vars; v++)
+        for (const char *list = env(vars[v]); list && *list;) {
             const size_t k = strcspn(list, ":");
-            if (k) dirs[nd++] = keep("%.*s", (int)k, list);
+            const char *one = k ? whole(keep("%.*s", (int)k, list), NULL) : NULL;
+            if (is_dir(one)) json_dir_libs(in, one);
+            else if (one) json_lib_dir(in, one), add_to(in->read_only, SBX_LIST_MAX, one);
             list += k + (list[k] != 0);
         }
-    }
-    int nl = 0;
-    for (int i = 0; i < nd && nl < SBX_LIST_MAX; i++) {
-        DIR *d = dirs[i] ? opendir(dirs[i]) : NULL;
-        if (!d) continue;
-        for (struct dirent *e; (e = readdir(d)) && nl < SBX_LIST_MAX;) {
-            const size_t len = strlen(e->d_name);
-            if (len < 6 || strcmp(e->d_name + len - 5, ".json")) continue;
-            char path[PATH_MAX], text[64 << 10];
-            snprintf(path, sizeof path, "%s/%s", dirs[i], e->d_name);
-            FILE *f = fopen(path, "rb");
-            if (!f) continue;
-            const size_t n = fread(text, 1, sizeof text - 1, f);
-            fclose(f);
-            text[n] = 0;
-            const char *at = strstr(text, "\"library_path\"");
-            const char *q = at ? strchr(at + 14, ':') : NULL;
-            q = q ? strchr(q, '"') : NULL;
-            if (!q || q[1] != '/') continue;
-            const size_t len2 = strcspn(q + 1, "\"");
-            char lib[PATH_MAX];
-            snprintf(lib, sizeof lib, "%.*s", (int)len2, q + 1);
-            const char *dir = parent_of(keep("%s", lib));
-            if (dir) in->layer_lib_dirs[nl++] = dir;
-        }
-        closedir(d);
-    }
     /* (and the folders of what LD_PRELOAD loads: the Steam overlay's gameoverlayrenderer.so reads beside itself) */
-    for (const char *list = in->ld_preload; list && *list && nl < SBX_LIST_MAX;) {
+    for (const char *list = in->ld_preload; list && *list;) {
         const size_t k = strcspn(list, ": ");
         const char *dir = k ? parent_of(keep("%.*s", (int)k, list)) : NULL;
-        if (dir && dir[0] == '/') in->layer_lib_dirs[nl++] = dir;
+        if (dir && dir[0] == '/') add_to(in->lib_dirs, SBX_LIST_MAX, dir);
         list += k + (list[k] != 0);
     }
+}
+
+/* Steam's client libraries and runtime, read, when the game was started by Steam; its shader pre-caching folder written */
+static void steam_dirs(SbxInput *in) {
+    if (!env("SteamAppId") && !env("STEAM_COMPAT_CLIENT_INSTALL_PATH") && !env("SteamEnv")) return;
+    char real[PATH_MAX];
+    const char *root = env("STEAM_COMPAT_CLIENT_INSTALL_PATH");
+    if (!root && in->home && realpath(keep("%s/.steam/steam", in->home), real)) root = keep("%s", real);
+    if (root) {
+        static const char *const subs[] = {"linux64", "linux32", "ubuntu12_64", "ubuntu12_32", "steamrt64", "ubuntu12_32/steam-runtime"};
+        for (size_t i = 0; i < sizeof subs / sizeof *subs; i++) add_to(in->read_only, SBX_LIST_MAX, keep("%s/%s", root, subs[i]));
+    }
+    const char *fossilize = env("STEAM_FOSSILIZE_DUMP_PATH");
+    if (fossilize && fossilize[0] == '/') {
+        const char *dir = is_dir(fossilize) ? fossilize : parent_of(fossilize);
+        if (sbx_folder_narrow(dir, in->home)) add_to(in->writable, SBX_LIST_MAX, dir);
+    }
+}
+
+/* The folders diagnostic switches write to, when the real environment sets them (longshot_env.txt cannot: host/hos_main.c
+   env_line_allowed): the folder a value names, or a file's folder, never the home, a folder above it or a system folder */
+static void diagnostic_dirs(SbxInput *in) {
+    static const char *const dirs[] = {"RX_VK_SHOTS", "HOS_PROFILE_DIR", "HOS_SHADER_DUMP", "RX_VK_DUMP", "RX_VK_HANG_DUMP"};
+    static const char *const files[] = {"RX_VK_FRAME_LOG", "RX_VK_FRAMELOG", "HOS_SAMPLE_FILE", "HOS_SAMPLE_ALL", "HOS_AUDIO_DUMP",
+                                        "HOS_CHAIN", "HOS_PRESENT_TRACE"};
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; i++) {
+        const char *v = whole(env(dirs[i]), NULL);
+        if (v) make_dirs(v);
+        if (sbx_folder_narrow(v, in->home)) add_to(in->writable, SBX_LIST_MAX, v);
+        else if (v) say("sandbox: %s=%s is not given: the home, the root or a system folder", dirs[i], v);
+    }
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
+        const char *v = whole(env(files[i]), NULL), *dir = parent_of(v);
+        if (sbx_folder_narrow(dir, in->home)) add_to(in->writable, SBX_LIST_MAX, dir);
+        else if (v) say("sandbox: %s=%s is not written: its folder is the home, the root or a system folder (a folder of its own works)", files[i], v);
+    }
+}
+
+/* RX_VK_DLSS_DIR: read only when it is a folder of DLSS's runtime (a libnvidia-ngx-dlss.so in it), never a wider one */
+static void dlss_dir(SbxInput *in) {
+    const char *dir = whole(env("RX_VK_DLSS_DIR"), NULL);
+    if (!dir) return;
+    DIR *d = sbx_folder_narrow(dir, in->home) ? opendir(dir) : NULL;
+    int found = 0;
+    for (struct dirent *e; d && (e = readdir(d));) found |= !strncmp(e->d_name, "libnvidia-ngx-dlss", 18);
+    if (d) closedir(d);
+    if (found) add_to(in->read_only, SBX_LIST_MAX, dir);
+    else say("sandbox: RX_VK_DLSS_DIR=%s is not read: no libnvidia-ngx-dlss.so in it, or a folder too wide to give", dir);
 }
 
 static void runtime_entries(SbxInput *in) {
@@ -249,6 +430,17 @@ static void runtime_entries(SbxInput *in) {
     }
     closedir(d);
 }
+/* the device files directly in /dev the game uses: NVIDIA's, hidraw (those there now; one plugged later is reached through
+   /dev/input's evdev instead), udmabuf */
+static void dev_nodes(SbxInput *in) {
+    DIR *d = opendir("/dev");
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d));)
+        if ((!strncmp(e->d_name, "nvidia", 6) && strcmp(e->d_name, "nvidia-caps")) || !strncmp(e->d_name, "hidraw", 6) ||
+            !strcmp(e->d_name, "udmabuf"))
+            add_to(in->dev_nodes, SBX_LIST_MAX, keep("/dev/%s", e->d_name));
+    closedir(d);
+}
 
 static int task_count(void) {
     DIR *d = opendir("/proc/self/task");
@@ -261,6 +453,7 @@ static int task_count(void) {
 static void rights_text(uint64_t a, char *out) {
     char *p = out;
     if (a & SBX_FS_READ_FILE) *p++ = 'r';
+    else if (a & SBX_FS_READ_DIR) *p++ = 'l';
     if (a & SBX_FS_WRITE_FILE) *p++ = 'w';
     if (a & SBX_FS_EXECUTE) *p++ = 'x';
     if (a & (SBX_FS_MAKE_REG | SBX_FS_MAKE_DIR)) *p++ = 'c';
@@ -270,9 +463,11 @@ static void rights_text(uint64_t a, char *out) {
     *p = 0;
 }
 
-/* Landlock: 1 applied, 0 not (said why) */
+/* Landlock: 1 applied, 0 not (said why). A rule refused for its socket right alone (RESOLVE_UNIX, which a kernel may not take
+   on a file) loses that right and is kept, or skipped when it had nothing else: one socket the game cannot reach is better
+   than no Landlock. Any other refused rule drops the whole Landlock part, as a partial set would deny what it should allow */
 static int apply_landlock(const SbxAbiPlan *plan, const SbxInput *in, int threads) {
-    static SbxRule rules[160];
+    static SbxRule rules[256];
     int dropped = 0;
     const int n = sbx_rules_build(in, plan->fs, rules, (int)(sizeof rules / sizeof *rules), &dropped);
     if (dropped) {
@@ -280,12 +475,12 @@ static int apply_landlock(const SbxAbiPlan *plan, const SbxInput *in, int thread
         return 0;
     }
     struct ll_ruleset_attr attr = {plan->fs, plan->net, plan->scoped};
-    const int rs = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof attr, 0u);
+    const int rs = (int)SBX_SYSCALL(SYS_landlock_create_ruleset, &attr, sizeof attr, 0u);
     if (rs < 0) {
         say("sandbox: Landlock refused the ruleset (%s): files and folders are not confined", strerror(errno));
         return 0;
     }
-    int added = 0, missing = 0;
+    int added = 0, missing = 0, skipped = 0;
     for (int i = 0; i < n; i++) {
         const int fd = open(rules[i].path, O_PATH | O_CLOEXEC);
         if (fd < 0) {
@@ -300,8 +495,20 @@ static int apply_landlock(const SbxAbiPlan *plan, const SbxInput *in, int thread
             continue;
         }
         struct ll_path_beneath pb = {access, fd};
-        const int r = (int)syscall(SYS_landlock_add_rule, rs, LL_RULE_PATH_BENEATH, &pb, 0u);
-        const int err = errno;
+        int r = (int)SBX_SYSCALL(SYS_landlock_add_rule, rs, LL_RULE_PATH_BENEATH, &pb, 0u);
+        int err = errno;
+        if (r && (access & SBX_FS_RESOLVE_UNIX)) {
+            pb.allowed_access = access & ~SBX_FS_RESOLVE_UNIX;
+            r = pb.allowed_access ? (int)SBX_SYSCALL(SYS_landlock_add_rule, rs, LL_RULE_PATH_BENEATH, &pb, 0u) : 0;
+            say("sandbox: the socket right for %s was refused (%s): that socket is not reachable%s", rules[i].path, strerror(err),
+                pb.allowed_access ? "" : "; the rule is skipped");
+            if (!r && !pb.allowed_access) {
+                skipped++;
+                close(fd);
+                continue;
+            }
+            access = pb.allowed_access, err = errno;
+        }
         close(fd);
         if (r) {
             say("sandbox: Landlock refused the rule for %s (%s): files and folders are not confined", rules[i].path, strerror(err));
@@ -313,28 +520,33 @@ static int apply_landlock(const SbxAbiPlan *plan, const SbxInput *in, int thread
         say("sandbox: allowed %-5s %s (%s)", text, rules[i].path, rules[i].why);
         added++;
     }
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) {
+    if (SBX_PRCTL(PR_SET_NO_NEW_PRIVS, 1)) {
         say("sandbox: no_new_privs refused (%s): not confined", strerror(errno));
         close(rs);
         return 0;
     }
-    int r = (int)syscall(SYS_landlock_restrict_self, rs, plan->restrict_flags);
-    if (r && plan->restrict_flags) r = (int)syscall(SYS_landlock_restrict_self, rs, 0u);   /* (TSYNC refused: this thread) */
+    int r = (int)SBX_SYSCALL(SYS_landlock_restrict_self, rs, plan->restrict_flags);
+    const int tsync = !r && plan->restrict_flags;
+    if (r && plan->restrict_flags) {   /* (TSYNC refused: this thread, and what it starts) */
+        say("sandbox: Landlock's TSYNC was refused (%s): this thread alone", strerror(errno));
+        r = (int)SBX_SYSCALL(SYS_landlock_restrict_self, rs, 0u);
+    }
     const int err = errno;
     close(rs);
     if (r) {
         say("sandbox: Landlock could not restrict the process (%s): files and folders are not confined", strerror(err));
         return 0;
     }
-    say("sandbox: files and folders confined by Landlock ABI %d: %d rules (%d paths not there)%s", plan->abi, added, missing,
-        plan->restrict_flags ? ", on every thread at once (TSYNC)" : "");
-    if (threads > 1 && !plan->restrict_flags)
+    say("sandbox: files and folders confined by Landlock ABI %d: %d rules (%d paths not there, %d skipped)%s", plan->abi, added,
+        missing, skipped, tsync ? ", on every thread at once (TSYNC)" : "");
+    if (threads > 1 && !tsync)
         say("sandbox: %d threads were already running and stay outside Landlock (no TSYNC before ABI 8)", threads - 1);
     return 1;
 }
 
-static int apply_seccomp(void) {
+static int apply_seccomp(int threads) {
 #if defined(TRACY_ENABLE)
+    (void)threads;
     say("sandbox: the network stays open: a LONGSHOT_TRACY build talks to the profiler over TCP");
     return 0;
 #else
@@ -343,22 +555,33 @@ static int apply_seccomp(void) {
 #ifdef SYS_seccomp
     if (n) {
         struct sbx_fprog f = {(unsigned short)n, prog};
-        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-        if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER_, SECCOMP_FILTER_FLAG_TSYNC_, &f) == 0) {
+        SBX_PRCTL(PR_SET_NO_NEW_PRIVS, 1);
+        long r = SBX_SYSCALL(SYS_seccomp, SECCOMP_SET_MODE_FILTER_, SECCOMP_FILTER_FLAG_TSYNC_, &f);
+        int every = 1;
+        if (r != 0) {
+            /* (TSYNC refused: a positive answer is a thread it could not sync, -1 the filter itself. With no other thread the
+               calling one is all there is) */
+            say("sandbox: seccomp's TSYNC was refused (%s): %s", r > 0 ? "a thread could not take it" : strerror(errno),
+                threads <= 1 ? "this thread alone, the only one" : "the threads already running stay outside");
+            r = SBX_SYSCALL(SYS_seccomp, SECCOMP_SET_MODE_FILTER_, 0u, &f);
+            every = 0;
+        }
+        if (r == 0) {
             char allowed[128] = "", refused[256] = "";
             for (int i = 0; i < SBX_FAMILIES; i++) {
                 char *to = sbx_families[i].allowed ? allowed : refused;
                 const size_t cap = sbx_families[i].allowed ? sizeof allowed : sizeof refused;
                 snprintf(to + strlen(to), cap - strlen(to), "%s%s", *to ? ", " : "", sbx_families[i].name);
             }
-            say("sandbox: the network closed (seccomp, every thread): sockets %s only; %s and every other family refused, and "
-                "io_uring", allowed, refused);
+            say("sandbox: the network closed (seccomp, %s): sockets %s only; %s and every other family refused, and io_uring",
+                every ? "every thread" : "this thread and those it starts", allowed, refused);
             return 1;
         }
         say("sandbox: the seccomp filter was refused (%s): the network stays open", strerror(errno));
         return 0;
     }
 #endif
+    (void)threads;
     say("sandbox: no seccomp filter for this architecture: the network stays open");
     return 0;
 #endif
@@ -368,10 +591,6 @@ static int apply_seccomp(void) {
 int hos_sandbox_start(int argc, char **argv) {
     const char *value = getenv("HOS_SANDBOX");
     const int mode = sbx_mode_of(value);
-    if (mode == SBX_MODE_OFF) {
-        say("sandbox: off (HOS_SANDBOX=%s): the game runs with everything its user can do", value);
-        return 0;
-    }
     char game[PATH_MAX], exe[PATH_MAX];
     DWORD g = hos_game_path_a(game, sizeof game);
     while (g && game[g - 1] != '/') g--;
@@ -382,7 +601,16 @@ int hos_sandbox_start(int argc, char **argv) {
     char *slash = strrchr(exe, '/');
     if (slash && slash != exe) *slash = 0;
 
-    const int abi_raw = (int)syscall(SYS_landlock_create_ruleset, NULL, 0, LL_CREATE_RULESET_VERSION);
+    if (mode == SBX_MODE_OFF) {
+        say("sandbox: off (HOS_SANDBOX=%s): the game runs with everything its user can do", value);
+        return 0;
+    }
+    const int scripts = mode == SBX_MODE_AUTO ? script_mod_on(game) : 0;
+    if (!sbx_should_confine(mode, scripts)) {
+        say("sandbox: not confined: no script mod is on (HOS_SANDBOX=1 confines every run; docs/dev/reference/sandbox.md)");
+        return 0;
+    }
+    const int abi_raw = (int)SBX_SYSCALL(SYS_landlock_create_ruleset, NULL, (size_t)0, LL_CREATE_RULESET_VERSION);
     const int abi_err = errno;   /* (ENOSYS: not built in; EOPNOTSUPP: built in, turned off at boot) */
     const SbxAbiPlan plan = sbx_abi_plan(abi_raw > 0 ? abi_raw : 0);
     const int threads = task_count();
@@ -391,8 +619,22 @@ int hos_sandbox_start(int argc, char **argv) {
                 abi_raw < 0 ? strerror(abi_err) : "ABI 0");
         return -1;
     }
-    /* the broker first: it must be outside the sandbox it serves */
+    say("sandbox: confining the game (%s)", mode == SBX_MODE_AUTO ? "a script mod is on" : mode == SBX_MODE_STRICT ? "HOS_SANDBOX=strict" : "HOS_SANDBOX=1");
+
+    /* the folders the broker and the rules name, made first (Landlock names what is there; the broker's roots too) */
+    for (int i = 0; i < SBX_GAME_SUBDIRS; i++)
+        if (strcmp(sbx_game_subdirs[i], "user") && strcmp(sbx_game_subdirs[i], "modcache")) make_dirs(keep("%s/%s", game, sbx_game_subdirs[i]));
+    if (is_dir(keep("%s/mods", game)) || env("HOS_MODS")) make_dirs(keep("%s/modcache", game));
+
+    /* the broker before the sandbox: it must be outside what it serves. A restart's (the broker handed down) means this
+       process is confined already: the domain and the filter came through execve, and applying them again would only stack
+       another layer (Landlock allows 16) */
     const int broker = hos_broker_launch(game);
+    if (broker && hos_broker_adopted()) {
+        confined = network_closed = 1;
+        say("sandbox: confined by the run before this restart (its broker goes on serving this one)");
+        return 0;
+    }
     say(broker ? "sandbox: the broker runs (Discord's socket, crash reports, links and folders opened go through it)"
                : "sandbox: the broker could not be started: no Discord status, crash reports or links from inside the sandbox");
 
@@ -406,10 +648,38 @@ int hos_sandbox_start(int argc, char **argv) {
     in.game_dir = game;
     in.exe_dir = exe[0] ? exe : NULL;
     user_folders(argc, argv, game, &in);
-    /* the game folder's folders it writes: made now, so their rules have a folder to name (cache/ and logs/ are already,
-       host/game_layout.c; bug-reports/ the crash record makes at every start; modcache/ only where there are mods) */
-    make_dirs(keep("%s/bug-reports", game));
-    if (is_dir(keep("%s/mods", game)) || env("HOS_MODS")) make_dirs(keep("%s/modcache", game));
+    if (in.xdg_data_home && is_dir(keep("%s/longshot", in.xdg_data_home))) make_dirs(keep("%s/longshot/nfc", in.xdg_data_home));
+
+    /* the files the game writes at the top of folders it may not write: the settings, mods.json, language.txt */
+    const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
+    const char *game_options = keep("%s/longshot_options.ini", game);
+    prepare_file(options, getenv("HOS_OPTIONS_FILE") ? NULL : game_options, has_settings, "");
+    writable_file(&in, options);
+    const char *mods_list = mods_list_path(game), *game_mods = keep("%s/mods.json", game);
+    if (is_dir(env("HOS_MODS") ? env("HOS_MODS") : keep("%s/mods", game)))
+        prepare_file(mods_list, getenv("HOS_OPTIONS_FILE") ? NULL : game_mods, is_mods_list, "{\n  \"mods\": []\n}\n");
+    writable_file(&in, mods_list);
+    hos_language_txt_ensure();
+    writable_file(&in, keep("%s/language.txt", game));
+    for (int i = 0; i < 4 && in.user_dirs[i]; i++) writable_file(&in, keep("%s/mouse_sens.txt", in.user_dirs[i]));
+
+    add_to(in.read_only, SBX_LIST_MAX, whole(env("HOS_ENV_FILE"), NULL));
+    add_to(in.read_only, SBX_LIST_MAX, whole(env("HOS_MODS"), NULL));
+    add_to(in.read_only, SBX_LIST_MAX, whole(env("SDL_GAMECONTROLLERCONFIG_FILE"), NULL));
+    add_to(in.writable, SBX_LIST_MAX, whole(env("LONGSHOT_NFC_DIR"), NULL));
+    in.control_dir = parent_of(whole(env("HOS_CONTROL"), NULL));
+    dlss_dir(&in);
+    diagnostic_dirs(&in);
+    /* a private /tmp of the game's own, as TMPDIR (set before any thread: setenv is not safe with others running) */
+    char tmp[64];
+    snprintf(tmp, sizeof tmp, "/tmp/longshot-%ld", (long)getuid());
+    if ((mkdir(tmp, 0700) == 0 || errno == EEXIST) && is_dir(tmp)) {
+        struct stat st;
+        if (lstat(tmp, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid()) {
+            add_to(in.writable, SBX_LIST_MAX, keep("%s", tmp));
+            setenv("TMPDIR", tmp, 1);
+        }
+    }
     in.mesa_cache_dir = env("MESA_SHADER_CACHE_DIR") ? env("MESA_SHADER_CACHE_DIR") : env("MESA_GLSL_CACHE_DIR");
     in.nv_cache_dir = env("__GL_SHADER_DISK_CACHE_PATH");
     in.nvidia = access("/dev/nvidiactl", F_OK) == 0;
@@ -421,6 +691,7 @@ int hos_sandbox_start(int argc, char **argv) {
     static char vk[8192];
     static const char *const vk_vars[] = {"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES", "VK_LAYER_PATH",
                                           "VK_ADD_LAYER_PATH", "VK_IMPLICIT_LAYER_PATH", "VK_ADD_IMPLICIT_LAYER_PATH"};
+    vk[0] = 0;
     for (size_t i = 0; i < sizeof vk_vars / sizeof *vk_vars; i++)
         if (env(vk_vars[i]) && strlen(vk) + strlen(env(vk_vars[i])) + 2 < sizeof vk)
             strcat(vk, *vk ? ":" : ""), strcat(vk, env(vk_vars[i]));
@@ -430,12 +701,15 @@ int hos_sandbox_start(int argc, char **argv) {
     in.xauthority = env("XAUTHORITY");
     in.wayland_display = env("WAYLAND_DISPLAY");
     in.pipewire_remote = env("PIPEWIRE_REMOTE");
-    layer_dirs(&in);
+    in.pulse_server = env("PULSE_SERVER");
+    vulkan_libs(&in);
+    steam_dirs(&in);
     runtime_entries(&in);
+    dev_nodes(&in);
 
     const int fs = plan.abi >= 1 ? apply_landlock(&plan, &in, threads) : 0;
     if (plan.abi < 1) say("sandbox: no Landlock in this kernel (%s): files and folders are not confined", abi_raw < 0 ? strerror(abi_err) : "ABI 0");
-    const int net = apply_seccomp();
+    const int net = apply_seccomp(threads);
     confined = fs, network_closed = net;
     if (mode == SBX_MODE_STRICT && (!fs || !net)) {
         fprintf(stderr, "%s", said);

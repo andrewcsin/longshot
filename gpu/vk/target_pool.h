@@ -31,26 +31,24 @@ inline bool idle_out(uint64_t now, uint64_t since, uint64_t idle) { return now -
 // ---- (longshot, RX_VK_TARGET_REUSE_MEMORY) a render target whose create info missed the pool takes a pooled image's memory ----
 
 /// RX_VK_TARGET_REUSE_MEMORY: 0 off (every target that misses the pool a new allocation of its size, as before), 1 a pooled
-/// image's memory taken by size (the default on every device: it costs nothing it does not save)
-inline int reuse_level(const char* env) {
-    if (!env || !*env) return 1;
-    return atoi(env) <= 0 ? 0 : 1;
+/// image's memory taken by size, 2 also the size classes below. Unset: 2 on an integrated GPU, the configuration measured there
+/// (a Steam Deck OLED, Minimum preset, Render 50%: every run of the camera turn above every control of its block); 1 on a discrete
+/// GPU, where the take costs nothing it does not save and the classes' memory is not measured. Level 1 with the integrated GPU's
+/// hold is less measured, not shown worse
+inline int reuse_level(const char* env, bool integrated) {
+    if (!env || !*env) return integrated ? 2 : 1;
+    const int v = atoi(env);
+    return v <= 0 ? 0 : v >= 2 ? 2 : 1;
 }
 
 enum class Fit : uint8_t { fits, own_memory, type, alignment, too_small, too_big };
 /// Whether a pooled render target's allocation can hold a new image whose create info missed the pool, or why not: a memory type
 /// the new image can use, an offset its alignment divides, at least its size and at most 1.5 times it (what is left over is held as
-/// long as the image is), and not memory of its own, which Vulkan binds to the
+/// long as the image is; or its own size class, which under 1 MB may be more), and not memory of its own, which Vulkan binds to the
 /// one image it was made for (VkMemoryDedicatedAllocateInfo). OoT's shadow maps are the case: a side new every frame (397, 439,
 /// 479 ...), so the pool's keys never match while one of nearly the same size waits in it.
 inline Fit verdict(uint64_t pooled_bytes, uint64_t pooled_offset, uint32_t pooled_memory_type, bool pooled_dedicated,
-                   uint64_t need_bytes, uint64_t need_alignment, uint32_t need_memory_type_bits) {
-    if (pooled_dedicated) return Fit::own_memory;
-    if (pooled_memory_type >= 32 || !(need_memory_type_bits >> pooled_memory_type & 1)) return Fit::type;
-    if (need_alignment > 1 && pooled_offset % need_alignment) return Fit::alignment;
-    if (!need_bytes || pooled_bytes < need_bytes) return Fit::too_small;
-    return pooled_bytes * 2 <= need_bytes * 3 ? Fit::fits : Fit::too_big;
-}
+                   uint64_t need_bytes, uint64_t need_alignment, uint32_t need_memory_type_bits);
 inline bool fits(uint64_t pooled_bytes, uint64_t pooled_offset, uint32_t pooled_memory_type, bool pooled_dedicated,
                  uint64_t need_bytes, uint64_t need_alignment, uint32_t need_memory_type_bits) {
     return need_bytes && verdict(pooled_bytes, pooled_offset, pooled_memory_type, pooled_dedicated, need_bytes, need_alignment,
@@ -104,6 +102,38 @@ inline constexpr uint64_t kIdlePresentsReuse = 64;
 inline uint64_t idle_presents(const char* env, int reuse_level, bool integrated) {
     if (env && *env) return (uint64_t)std::max(1, atoi(env));
     return reuse_level >= 1 && integrated ? kIdlePresentsReuse : kIdlePresents;
+}
+
+/// Size classes for the render targets' allocations (RX_VK_TARGET_REUSE_MEMORY=2): a target of the pooled kind is made on an
+/// allocation of its requirement rounded up to a class, from 64 KiB in steps of a quarter, each a multiple of the 64 KiB the class
+/// allocations are aligned to (so the class is all it takes in its block), the largest the block; its image takes what it needs of
+/// it. OoT's shadow maps change side by a few texels a frame, mostly growing as a character nears: the image let go of last frame
+/// was a few percent too small for this frame's. In a class, any image of it fits any pooled allocation of it. Where fewer than 8
+/// fit a block, a class holds no fewer to a block than the requirement rounded to 64 KiB would (a 1280 x 800 RGBA16F target: two
+/// to a 16 MB block, with or without). What it costs, over the requirement rounded to 64 KiB: at most a quarter, 6% on average over
+/// sizes spread evenly from 64 KiB to 16 MB, 8.7% over square D32 shadow maps of 384 to 1920; over the exact requirement 16.5% on
+/// average (the small ones' 64 KiB steps). Counted where the memory is: the budget (x.pad) and the pool's bytes take the class
+inline constexpr uint64_t kClassFloor = 64 << 10, kClassAlign = 64 << 10;
+/// The class of a requirement of `need` bytes in blocks of `block`: 0 for none (nothing, or over a block: memory of its own)
+inline uint64_t class_bytes(uint64_t need, uint64_t block) {
+    if (!need || need > block) return 0;
+    const auto up = [](uint64_t x) { return (x + kClassAlign - 1) / kClassAlign * kClassAlign; };
+    uint64_t c = kClassFloor;
+    while (c < need) c = up(c * 5 / 4);
+    const uint64_t per_block = block / up(need);
+    if (per_block < 8) c = std::min(c, block / per_block / kClassAlign * kClassAlign);
+    return std::min(c, block);
+}
+/// The pool's index of class allocations: by memory type and class
+inline uint64_t class_key(uint32_t memory_type, uint64_t class_bytes) { return class_bytes << 6 | (memory_type & 63); }
+
+inline Fit verdict(uint64_t pooled_bytes, uint64_t pooled_offset, uint32_t pooled_memory_type, bool pooled_dedicated,
+                   uint64_t need_bytes, uint64_t need_alignment, uint32_t need_memory_type_bits) {
+    if (pooled_dedicated) return Fit::own_memory;
+    if (pooled_memory_type >= 32 || !(need_memory_type_bits >> pooled_memory_type & 1)) return Fit::type;
+    if (need_alignment > 1 && pooled_offset % need_alignment) return Fit::alignment;
+    if (!need_bytes || pooled_bytes < need_bytes) return Fit::too_small;
+    return pooled_bytes * 2 <= need_bytes * 3 || pooled_bytes <= class_bytes(need_bytes, UINT64_MAX) ? Fit::fits : Fit::too_big;
 }
 
 }  // namespace mkwvk::target_pool

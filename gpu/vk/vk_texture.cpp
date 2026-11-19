@@ -311,11 +311,15 @@ struct Pooled {
     uint64_t alloc_bytes = 0, alloc_offset = 0;
     uint32_t memory_type = UINT32_MAX;
     bool dedicated = true;
+    bool classed = false;   // (an allocation of a size class: in by_class)
 };
 std::mutex pool_mu;
 // Global insertion order makes the oldest eligible victim available in constant time.
 std::list<Pooled> pool_by_age;
 std::unordered_map<uint64_t, std::deque<std::list<Pooled>::iterator>> target_pool;
+// (the pooled allocations of a size class, by memory type and class (target_pool::class_key), oldest first: pool_take_memory's
+// look-up, before its scan)
+std::unordered_map<uint64_t, std::deque<std::list<Pooled>::iterator>> by_class;
 uint64_t pool_bytes, pool_n, st_pool_reused, st_pool_made, st_pool_destroyed, st_pool_resized, st_pool_stolen;
 // (the keys whose image pool_take_memory gave to another shape, and when: a miss of one of them is counted (st_pool_stolen),
 // what the wait in target_pool::kSizeTakeIdle is meant to keep at 0. Forgotten when an image of the shape comes back or is taken
@@ -415,6 +419,14 @@ uint64_t pool_key_of(const VkImageCreateInfo& ci) {
     k = mix(k, (uint64_t)ci.usage << 8 | (uint64_t)ci.tiling);
     return k | 1;   // (0: not pooled)
 }
+/// An image leaving the pool leaves the class index
+void pool_unindex(std::list<Pooled>::iterator it) {
+    if (!it->classed) return;
+    auto c = by_class.find(target_pool::class_key(it->memory_type, it->alloc_bytes));
+    if (c == by_class.end()) return;
+    if (auto at = std::find(c->second.begin(), c->second.end(), it); at != c->second.end()) c->second.erase(at);
+    if (c->second.empty()) by_class.erase(c);
+}
 bool pool_take(uint64_t key, VkImage& image, VmaAllocation& allocation, std::unordered_map<uint64_t, VkImageView>& views) {
     std::lock_guard lk(pool_mu);
     auto it = target_pool.find(key);
@@ -423,6 +435,7 @@ bool pool_take(uint64_t key, VkImage& image, VmaAllocation& allocation, std::uno
         return false;
     }
     const auto node = it->second.back();
+    pool_unindex(node);
     Pooled& p = *node;
     taken_by_size.erase(key);   // (its shape found its own: a later miss of it is not one a take by size caused)
     image = p.image, allocation = p.allocation, views = std::move(p.views);
@@ -449,12 +462,17 @@ void pool_put(Dead& d) {
     const auto node = std::prev(pool_by_age.end());
     target_pool[d.pool_key].push_back(node);
     taken_by_size.erase(d.pool_key);   // (an image of its shape is back: a later miss of it is the pool's idle rule's, not a take's)
+    if (!fit.dedicated && fit.bytes == target_pool::class_bytes(fit.bytes, target_block_bytes())) {
+        node->classed = true;
+        by_class[target_pool::class_key(fit.memory_type, fit.bytes)].push_back(node);
+    }
     pool_bytes += d.bytes, pool_n++;
 }
-// (longshot) RX_VK_TARGET_REUSE_MEMORY: 0 off, 1 a pooled image's memory taken by size (the default)
-// (target_pool::reuse_level)
+// (longshot) RX_VK_TARGET_REUSE_MEMORY: 0 off, 1 a pooled image's memory taken by size, 2 also the size classes; unset, 2 on an
+// integrated GPU and 1 elsewhere (target_pool::reuse_level)
 int reuse_memory_level() {
-    static const int v = target_pool::reuse_level(getenv("RX_VK_TARGET_REUSE_MEMORY"));
+    static const int v =
+        target_pool::reuse_level(getenv("RX_VK_TARGET_REUSE_MEMORY"), dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
     return v;
 }
 bool reuse_memory_on() { return reuse_memory_level() >= 1; }
@@ -485,8 +503,20 @@ bool pool_take_memory(ImageNeed& need, VkImage& image, VmaAllocation& allocation
     }
     const uint32_t types = mr.memoryTypeBits & device_local_types();   // (in VRAM: not one a full VRAM put in system memory)
     auto best = pool_by_age.end();
+    // (first the oldest of its size class, of a memory type it can use: one look-up)
+    if (const uint64_t cls = target_pool::class_bytes(mr.size, target_block_bytes()))
+        for (uint32_t t = 0; t < 32 && best == pool_by_age.end(); t++) {
+            if (!(types >> t & 1)) continue;
+            auto c = by_class.find(target_pool::class_key(t, cls));
+            if (c == by_class.end()) continue;
+            const auto it = c->second.front();
+            if (target_pool::takeable_by_size(frame_no, it->since, target_pool::kSizeTakeIdle) &&
+                target_pool::fits(it->alloc_bytes, it->alloc_offset, it->memory_type, it->dedicated, mr.size, mr.alignment, types))
+                best = it;
+        }
+    const bool from_class = best != pool_by_age.end();
     target_pool::Tally seen;
-    for (auto it = pool_by_age.begin(); it != pool_by_age.end(); ++it) {
+    for (auto it = pool_by_age.begin(); !from_class && it != pool_by_age.end(); ++it) {
         const bool takeable = target_pool::takeable_by_size(frame_no, it->since, target_pool::kSizeTakeIdle);
         const target_pool::Fit f = takeable ? target_pool::verdict(it->alloc_bytes, it->alloc_offset, it->memory_type, it->dedicated,
                                                                    mr.size, mr.alignment, types)
@@ -494,7 +524,7 @@ bool pool_take_memory(ImageNeed& need, VkImage& image, VmaAllocation& allocation
         target_pool::add(seen, takeable, f, it->alloc_bytes);
         if (takeable && f == target_pool::Fit::fits && (best == pool_by_age.end() || it->alloc_bytes < best->alloc_bytes)) best = it;
     }
-    if (best == pool_by_age.end()) {
+    if (best == pool_by_age.end()) {   // (none: the scan saw them all)
         const Miss why = target_pool::miss_reason(seen);
         st_miss[(int)why]++;
         if (why == Miss::too_small) st_small_gap_pct += (mr.size - seen.largest_small) * 100 / mr.size;
@@ -516,6 +546,7 @@ bool pool_take_memory(ImageNeed& need, VkImage& image, VmaAllocation& allocation
     }
     image = made, allocation = best->allocation;
     taken_by_size[best->key] = frame_no;
+    pool_unindex(best);
     pool_bytes -= std::min(pool_bytes, best->bytes), pool_n--;
     pool_by_age.erase(best);
     st_pool_resized++;
@@ -537,6 +568,7 @@ size_t pool_trim() {
         Pooled& oldest = pool_by_age.front();
         if (pool_bytes <= cap && !target_pool::idle_out(frame_no, oldest.since, idle)) break;
         ++(pool_bytes > cap ? st_pool_trim_cap : st_pool_trim_idle);
+        pool_unindex(pool_by_age.begin());
         auto bucket = target_pool.find(oldest.key);
         bucket->second.pop_front();
         if (bucket->second.empty()) target_pool.erase(bucket);
@@ -2601,7 +2633,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
                                   : 0;
     x.pool_key = pool_key;
     x.create_flags = ci.flags;
-    ImageNeed need{&ci};   // (a render target's requirements, asked once: the take by size and create_image read them)
+    ImageNeed need{&ci};   // (a render target's requirements, asked once: the take by size and the size class read them)
     // (longshot, RX_VK_COMPACT) an image that is not a render target's: from the textures' own pool, the one compacted
     const bool in_textures = compact_on() && !x.sparse && !(as_target && !is_bc(x.format) && !is_astc(x.format));
     if (x.sparse) {
@@ -2659,6 +2691,10 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         // (made in the textures' pool; one refused there is made as any other, below)
     } else if (!(pool_key && (pool_take(pool_key, x.image, x.allocation, x.views) || pool_take_memory(need, x.image, x.allocation))) &&
                (st_pool_made += pool_key != 0, true) &&
+               // (longshot, RX_VK_TARGET_REUSE_MEMORY) one of the pooled kind on an allocation of its size class, so the next of
+               // a slightly different size takes it: not while the pool is pressed (halved or given back), where its room costs most)
+               !(pool_key && reuse_memory_level() >= 2 && pool_pressure == 0 &&
+                 create_image_in_class(need, x.image, x.allocation)) &&
                !create_image(ci, x.image, x.allocation, false, as_target && !is_bc(x.format) && !is_astc(x.format), false, &need) &&
                // (a compressed image refused: made again without its raw attachment usage, then without its raw storage
                // usage; its raw views are then not made)

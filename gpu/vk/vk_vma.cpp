@@ -365,6 +365,32 @@ uint32_t device_local_types() {
         if (dev.memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) mask |= 1u << i;
     return mask;
 }
+bool create_image_in_class(ImageNeed& need, VkImage& image, VmaAllocation& allocation) {
+    image = VK_NULL_HANDLE, allocation = nullptr;
+    const VmaPool pool = target_images_pool();
+    const VkMemoryRequirements* mr = need.get();
+    // (VMA allocates in the pool's memory type whatever the requirements say: one the image cannot use, made as before)
+    if (!pool || !mr || !(mr->memoryTypeBits >> target_image_pool_type & 1)) return false;
+    const uint64_t cls = target_pool::class_bytes(mr->size, target_block_bytes());
+    if (!cls) return false;
+    // (the class's size, and an alignment any image of it may ask: what the next image on this allocation will need)
+    VkMemoryRequirements cr = *mr;
+    cr.size = cls, cr.alignment = std::max<VkDeviceSize>(mr->alignment, target_pool::kClassAlign);
+    VmaAllocationCreateInfo ai{};
+    ai.pool = pool;
+    ai.pUserData = &target_blocks_tag;
+    // (a render target's, as create_image gives one: VMA takes the pool's own for a pool's block, this one stands where it does not)
+    ai.priority = memory_priority::image(memory_tiers(), true, false);
+    if (dev.memory_budget) ai.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+    if (vmaAllocateMemory(vma, &cr, &ai, &allocation, nullptr) != VK_SUCCESS) return allocation = nullptr, false;
+    if (vmaCreateAliasingImage(vma, allocation, need.ci, &image) != VK_SUCCESS) {
+        vmaFreeMemory(vma, allocation);
+        image = VK_NULL_HANDLE, allocation = nullptr;
+        return false;
+    }
+    image_bytes[allocation_in_vram(allocation) ? 0 : 1].fetch_add(allocation_size(allocation), std::memory_order_relaxed);
+    return true;
+}
 bool create_aliasing_image(const VkImageCreateInfo& ci, VmaAllocation allocation, VkImage& image) {
     image = VK_NULL_HANDLE;
     return vmaCreateAliasingImage(vma, allocation, &ci, &image) == VK_SUCCESS;

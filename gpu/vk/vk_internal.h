@@ -459,8 +459,8 @@ bool vma_init(PFN_vkGetInstanceProcAddr gipa);
 /// What an image of this create info needs (size, alignment, memory types), without making one; false where the driver
 /// cannot say (vkGetDeviceImageMemoryRequirements, Vulkan 1.3) or the image must have memory of its own
 bool image_requirements(const VkImageCreateInfo& ci, VkMemoryRequirements* mr);
-/// An image's requirements, asked of the driver once however often they are read (create: the take by size and create_image's
-/// check of the targets' pool's memory type)
+/// An image's requirements, asked of the driver once however often they are read (create: the take by size, the size class and
+/// create_image's check of the targets' pool's memory type)
 struct ImageNeed {
     const VkImageCreateInfo* ci;
     VkMemoryRequirements mr{};
@@ -515,6 +515,9 @@ bool allocation_fit_info(VmaAllocation allocation, uint64_t* bytes, uint64_t* of
 uint64_t target_block_bytes();
 /// The memory types in VRAM (DEVICE_LOCAL), as a mask
 uint32_t device_local_types();
+/// A render target's image of the pooled kind on an allocation of its size class (target_pool::class_bytes) in the targets'
+/// blocks, so a later image of the class fits it; false where it cannot be (no pool, over a block, refused: create_image then)
+bool create_image_in_class(ImageNeed& need, VkImage& image, VmaAllocation& allocation);
 /// A new image bound at the start of an allocation another image held (vmaCreateAliasingImage); that one must be past its last
 /// use. The allocation stays the caller's: destroy_image frees it with the new image
 bool create_aliasing_image(const VkImageCreateInfo& ci, VmaAllocation allocation, VkImage& image);

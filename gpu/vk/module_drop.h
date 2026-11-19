@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // (longshot) Whether the VkShaderModules of the programs the start-up precompile built are let go once it ends
-// (pipeline_cache_play, vk_draw.cpp), on Linux and on Windows alike (issues 223 and 1474). Their pipelines are made; a program
+// (pipeline_cache_play, vk_draw.cpp), one rule for Linux and Windows (issues 223 and 1474; on Windows only RX_VK_DROP_MODULES=1 lets
+// them go, decide's kWindowsOptIn). Their pipelines are made; a program
 // remakes its modules from longshot_programs.bin, on a worker, if play ever builds a new state for it. ~37,000 modules, 1.5-1.8 GB of
 // uncompressed SPIR-V in the driver's heap, on a start that kept every listed program ready (RX_VK_LOAD=start).
 //

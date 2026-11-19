@@ -11756,17 +11756,18 @@ int64_t draw_slotgen_saves() {   // (Descriptor reuse: of those, what the global
 void pipeline_cache_play() {
     play_cache_begin();
     programs_play_begin();   // (the census: what is made from here on is made in play)
-    // (longshot) The VkShaderModules of ready programs whose pipelines were built in precompile_run (RX_VK_LOAD=start, or an install the
-    // load's safety net took back to it: ~37,000 modules, ~1.5-1.8 GB of uncompressed SPIR-V in the driver's heap) have done their work
-    // once precompile_run finishes. They are let go where module_drop.h says so, on Linux and on Windows alike: with 20 GB of RAM or less
-    // (the Steam Deck's 16 GB shared memory, 16 GB PCs), when memory is already short (Linux: MemAvailable and SwapFree under their
-    // reserves; Windows: the commit headroom under RX_VK_COMMIT_RESERVE_MB's, as texture_frame's commit rule reads it, commit_now), or
-    // with RX_VK_DROP_MODULES=1. Any graphics program whose noted pipelines were built remakes its modules from longshot_programs.bin
-    // (program_cache_complete_graphics, the first thing in the job a new pipeline state queues for a worker) if play ever builds a new
-    // state variant; programs without a built graphics pipeline (not noted by program_cache_note_built) keep their vertex and fragment
-    // modules so in-play pipeline builds do not read the disk, and a compute program whose optimized build is still owed (Intel's quick
-    // compute builds, Windows) keeps its module for it. 32-64 GB PCs keep their modules by default, so new pipeline variants in play
-    // never touch the disk. RX_VK_KEEP_MODULES=1 (or RX_VK_DROP_MODULES=0) keeps all.
+    // (longshot) The VkShaderModules of ready programs whose pipelines were built in precompile_run (RX_VK_LOAD=start, or an install
+    // the load's safety net took back to it: ~37,000 modules, ~1.5-1.8 GB of uncompressed SPIR-V in the driver's heap) have done their
+    // work once precompile_run finishes. They are let go where module_drop.h says so, one rule for Linux and Windows: on Linux with 20
+    // GB of RAM or less (the Steam Deck's 16 GB shared memory, 16 GB PCs) or when memory is already short (MemAvailable and SwapFree
+    // under their reserves), and on either OS with RX_VK_DROP_MODULES=1, which on Windows is the only way (opt-in there until it is
+    // measured: its RAM and commit headroom, commit_now, are read but decide nothing yet). Any graphics program whose noted pipelines
+    // were built remakes its modules from longshot_programs.bin (program_cache_complete_graphics, the first thing in the job a new
+    // pipeline state queues for a worker) if play ever builds a new state variant; programs without a built graphics pipeline (not
+    // noted by program_cache_note_built) keep their vertex and fragment modules so in-play pipeline builds do not read the disk, and a
+    // compute program whose optimized build is still owed (Intel's quick compute builds, Windows) keeps its module for it. 32-64 GB PCs
+    // keep their modules by default, so new pipeline variants in play never touch the disk. RX_VK_KEEP_MODULES=1 (or
+    // RX_VK_DROP_MODULES=0) keeps all.
     // (glibc's malloc_trim hands the heap's free chunks back after the drop. Windows has no such call and none is made: what the driver
     // frees it frees on its own terms, and the last line below says what the process's private memory did)
     module_drop::Inputs in;

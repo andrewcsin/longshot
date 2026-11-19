@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +97,45 @@ def check_resolver(exe):
     return failures
 
 
+def check_large(exe, tmp):
+    """Many keys and long lists are read in about linear time (duplicates found by sorting, not each against every earlier
+    one), and more than 4096 values in one object or array are refused"""
+    base = {"id": "a/b", "name": "x", "version": "1.0.0"}
+    many = dict(base, **{"k%05d" % i: i for i in range(4090)})
+    dup_text = json.dumps(many)[:-1] + ', "k00000": 1}'
+    perms = dict(base, claims=["c%05d" % i for i in range(4096)])
+    perms_dup = dict(base, claims=["c%05d" % i for i in range(4095)] + ["c00000"])
+    cases = [
+        {"name": "4093 keys", "valid": True, "text": json.dumps(many)},
+        {"name": "4093 keys, one twice", "valid": False, "field": "", "text": dup_text},
+        {"name": "4097 keys", "valid": False, "field": "", "text": json.dumps(dict(many, **{"z%d" % i: 0 for i in range(4)}))},
+        {"name": "4096 claims", "valid": True, "manifest": perms},
+        {"name": "4096 claims, one twice", "valid": False, "field": "claims", "manifest": perms_dup},
+        {"name": "4097 claims", "valid": False, "field": "", "manifest": dict(base, claims=["c%05d" % i for i in range(4097)])},
+        {"name": "a 4097-value array in an unknown field", "valid": False, "field": "",
+         "manifest": dict(base, extra=list(range(4097)))},
+    ]
+    path = tmp / "large.json"
+    path.write_text(json.dumps({"cases": cases}), encoding="utf-8")
+    started = time.monotonic()
+    out = subprocess.run([str(exe), "manifest", str(path)], capture_output=True, check=True).stdout.decode("utf-8")
+    took = time.monotonic() - started
+    failures = []
+    got = {}
+    for line in out.splitlines():
+        m = re.match(r"case (\d+) (valid|invalid ([^\t]*)\t(.*))$", line)
+        got[int(m.group(1))] = (m.group(2) == "valid", m.group(3), m.group(4))
+    for i, c in enumerate(cases):
+        valid, field, why = got.get(i, (None, None, None))
+        if c["valid"] != bool(valid) or (not c["valid"] and field != c["field"]):
+            failures.append("large %r: got %s %r (%s)" % (c["name"], "valid" if valid else "invalid", field, why))
+    if "twice" not in (got.get(1) or (0, 0, ""))[2] or "more than 4096 values" not in (got.get(2) or (0, 0, ""))[2]:
+        failures.append("large: the reasons do not say what is wrong: %r" % out)
+    if took > 5:
+        failures.append("large: %.1f s for seven manifests of a few thousand keys (quadratic again?)" % took)
+    return failures
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
@@ -104,7 +144,7 @@ def main():
     if shutil.which(a.cc):
         with tempfile.TemporaryDirectory() as t:
             exe = build(a.cc, Path(t))
-            failures += check_manifests(exe) + check_resolver(exe)
+            failures += check_manifests(exe) + check_resolver(exe) + check_large(exe, Path(t))
     else:
         print("no %s: the vectors were checked, not run" % a.cc)
     for f in failures:

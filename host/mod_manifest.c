@@ -2,6 +2,7 @@
 #include "mod_manifest.h"
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -224,6 +225,23 @@ static int path_ok(const char *s) {
     }
 }
 
+static int by_text(const void *x, const void *y) { return strcmp(*(const char *const *)x, *(const char *const *)y); }
+static const char DUP_NOMEM[] = "";
+/* A string n records (size bytes apart, the string's pointer at offset in each) hold twice, found by sorting, or NULL;
+   DUP_NOMEM when out of memory. (Not each with every earlier one: lists can hold thousands) */
+static const char *duplicate(const void *records, int n, size_t size, size_t offset) {
+    if (n < 2) return NULL;
+    const char **all = (const char **)malloc((size_t)n * sizeof *all);
+    if (!all) return DUP_NOMEM;
+    for (int i = 0; i < n; i++) memcpy(&all[i], (const char *)records + (size_t)i * size + offset, sizeof all[i]);
+    qsort(all, (size_t)n, sizeof *all, by_text);
+    const char *twice = NULL;
+    for (int i = 1; i < n && !twice; i++)
+        if (!strcmp(all[i - 1], all[i])) twice = all[i];
+    free(all);
+    return twice;
+}
+
 /* An array of distinct strings, each taken by ok (NULL: any non-empty text): its copies in *out, *n */
 static int strings(Err *e, const char *field, const ModJson *v, int (*ok)(const char *), const char *what, char ***out, int *n) {
     if (v->type != MOD_JSON_ARRAY) return bad(e, field, "not an array");
@@ -232,10 +250,11 @@ static int strings(Err *e, const char *field, const ModJson *v, int (*ok)(const 
     for (const ModJson *s = v->child; s; s = s->next) {
         if (s->type != MOD_JSON_STRING) return bad(e, field, "an entry that is not a string");
         if (ok ? !ok(s->str) : !text_ok(s->str, 256)) return bad(e, field, "\"%.80s\" is not %s", s->str, what);
-        for (int i = 0; i < *n; i++)
-            if (!strcmp((*out)[i], s->str)) return bad(e, field, "\"%.80s\" twice", s->str);
         if (!((*out)[(*n)++] = dup(s->str))) return bad(e, field, "out of memory");
     }
+    const char *twice = duplicate((const char *const *)*out, *n, sizeof **out, 0);
+    if (twice == DUP_NOMEM) return bad(e, field, "out of memory");
+    if (twice) return bad(e, field, "\"%.80s\" twice", twice);
     return 1;
 }
 
@@ -345,9 +364,16 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
     if ((v = mod_json_get(root, "optionalPermissions")) &&
         !strings(e, "optionalPermissions", v, permission_known, "a permission", &m->optional_permissions, &m->noptional_permissions))
         return 0;
-    for (int i = 0; i < m->noptional_permissions; i++)
-        if (has(m->permissions, m->npermissions, m->optional_permissions[i]))
-            return bad(e, "optionalPermissions", "\"%.80s\" is in permissions too", m->optional_permissions[i]);
+    if (m->npermissions && m->noptional_permissions) {   /* (each list has no string twice: one twice in both is in both) */
+        char **both = (char **)malloc((size_t)(m->npermissions + m->noptional_permissions) * sizeof *both);
+        if (!both) return bad(e, "optionalPermissions", "out of memory");
+        memcpy(both, m->permissions, (size_t)m->npermissions * sizeof *both);
+        memcpy(both + m->npermissions, m->optional_permissions, (size_t)m->noptional_permissions * sizeof *both);
+        const char *twice = duplicate(both, m->npermissions + m->noptional_permissions, sizeof *both, 0);
+        free(both);
+        if (twice == DUP_NOMEM) return bad(e, "optionalPermissions", "out of memory");
+        if (twice) return bad(e, "optionalPermissions", "\"%.80s\" is in permissions too", twice);
+    }
 
     if ((v = mod_json_get(root, "dependencies"))) {
         if (v->type != MOD_JSON_ARRAY) return bad(e, "dependencies", "not an array");
@@ -358,9 +384,10 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
             ModDep *dep = &m->deps[m->ndeps++];
             if (!mod_dep_parse(d->str, dep, why, sizeof why)) return bad(e, "dependencies", "%s", why);
             if (!strcmp(dep->id, m->id)) return bad(e, "dependencies", "the mod names itself");
-            for (int i = 0; i < m->ndeps - 1; i++)
-                if (!strcmp(m->deps[i].id, dep->id)) return bad(e, "dependencies", "\"%.80s\" twice", dep->id);
         }
+        const char *twice = duplicate(m->deps, m->ndeps, sizeof *m->deps, offsetof(ModDep, id));
+        if (twice == DUP_NOMEM) return bad(e, "dependencies", "out of memory");
+        if (twice) return bad(e, "dependencies", "\"%.80s\" twice", twice);
     }
 
     if ((v = mod_json_get(root, "requires")) &&

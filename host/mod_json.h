@@ -2,14 +2,15 @@
 
    Main has no JSON reader to share: host/control.c's is private to the control bridge, takes lone surrogates and does not
    check UTF-8, and the one of mods.json (host/mods_list.c, on #134) is private to that file and reads only its shape. This
-   one reads any JSON text, by the same strict rules as mods_list.c, so the launcher's reader (System.Text.Json, strict) and
-   this one agree on what a manifest says:
+   one reads any JSON text strictly, so that every reader of a manifest (the launcher's too) takes the same thing from it.
+   Its grammar and UTF-8 rules are mods_list.c's; its duplicate keys are not: mods_list.c keeps a key twice and lets the
+   later one count, as its file is written by programs, while a manifest is written by hand and a key twice is refused:
 
      - RFC 8259: one value, objects, arrays, strings, numbers, true, false, null; nothing after it but white space;
      - UTF-8 throughout, a byte order mark before the value allowed; escapes decoded, surrogate pairs joined, a lone
        surrogate and \u0000 refused (strings are C strings);
-     - a key twice in one object refused (parsers disagree on which one counts);
-     - at most MOD_JSON_DEPTH arrays and objects inside each other, and MOD_JSON_MAX bytes.
+     - a key twice in one object refused (parsers disagree on which one counts), found by sorting the keys;
+     - at most MOD_JSON_DEPTH arrays and objects inside each other, MOD_JSON_MEMBERS values in one, and MOD_JSON_MAX bytes.
 
    Plain C, no globals: the launcher could call it too. */
 #pragma once
@@ -19,7 +20,7 @@
 extern "C" {
 #endif
 
-enum { MOD_JSON_DEPTH = 64, MOD_JSON_MAX = 1 << 20 };
+enum { MOD_JSON_DEPTH = 64, MOD_JSON_MEMBERS = 4096, MOD_JSON_MAX = 1 << 20 };
 
 typedef enum { MOD_JSON_NULL, MOD_JSON_FALSE, MOD_JSON_TRUE, MOD_JSON_NUMBER, MOD_JSON_STRING, MOD_JSON_ARRAY, MOD_JSON_OBJECT } ModJsonType;
 

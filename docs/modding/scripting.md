@@ -113,14 +113,28 @@ and `tsc` (or your editor) marks a wrong call red before anything runs. The file
 [`modapi/packages/api/longshot.d.ts`](../../modapi/packages/api/longshot.d.ts).
 
 > **Not published yet.** `@longshot/api` and `@longshot/mod-tools` are not on a package registry while the API is a
-> preview; `npm create longshot-mod` (the spec's project template) does not exist yet either. Until they are, point
-> your `package.json` at the folders of a Longshot checkout: `"@longshot/mod-tools": "file:../Longshot/modapi/packages/mod-tools"`.
+> preview, and nothing should fetch the `@longshot` scope from the public registry: nobody there owns it.
+> `npm create longshot-mod` (the spec's project template) does not exist yet either. Until they are published, point
+> your `package.json` at the folders of a Longshot checkout, **both** of them (the tools name the types as an optional
+> peer, which npm does not install for you):
+>
+> ```json
+> "devDependencies": {
+>   "@longshot/api": "file:../Longshot/modapi/packages/api",
+>   "@longshot/mod-tools": "file:../Longshot/modapi/packages/mod-tools"
+> }
+> ```
 
 ## Testing with the fake game
 
 `longshot-mod test` runs your mod's tests against the **fake game**: the same API with no game behind it. Your
-script runs exactly as the game would run it (its own realm, only `longshot`, built-ins frozen, no `eval`) while a
+script sees what it would see in the game (its own realm, only `longshot`, built-ins frozen, no `eval`) while a
 test scripts the game's state and steps its frames. No game, no dump, any PC.
+
+> **The fake game is not a sandbox.** It is built on Node's `node:vm`, which is not a security boundary: a hostile
+> script can break out of its realm and do anything Node can, and your tests themselves are ordinary Node code.
+> Run `longshot-mod test` on your own mods and mods you trust, as you would run any other program. The sandbox
+> described [below](#what-a-script-cannot-do) is the game's, not the fake game's.
 
 ```sh
 longshot-mod test              # in the mod's folder
@@ -342,7 +356,9 @@ mislead.
 
 ## What a script cannot do
 
-The script runs in a sandbox with nothing but the language and `longshot`:
+In the game, the script runs in a sandbox with nothing but the language and `longshot`. The fake game gives your
+script the same environment, so a mod that reaches for more fails in your tests too, but it does not enforce it
+against a mod that tries to escape (see [the warning above](#testing-with-the-fake-game)):
 
 - no files, no network, no `process`, no `require`, no timers of the browser's or Node's kind;
 - no `eval` or `new Function`, no `SharedArrayBuffer`, `Atomics` or `WebAssembly`;

@@ -4,11 +4,15 @@
 //
 // Needs node:vm's SourceTextModule: run under `node --experimental-vm-modules` (bin/longshot-mod.js does that).
 //
+// node:vm is NOT a security boundary. The realm gives a mod the game's language and API, so a mod that passes here
+// behaves the same in the game, but a hostile mod can still reach Node from it. Run the tests of mods you trust only.
+//
 // Nothing here comes from the game. Map and flag names in tests are whatever the test says.
 
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
 import { ApiError, events as eventPayloads, services } from "./services.js";
@@ -97,6 +101,10 @@ function inside(root, file) {
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+// How long the mod's entry or one round of listeners may run before it counts as a fault. Far above the game's
+// 5 ms a callback (spec 7.5): this catches a loop that never ends, not a slow frame.
+const RUN_LIMIT_MS = 2000;
 
 export class FakeGame {
   /**
@@ -246,15 +254,20 @@ export class FakeGame {
     if (this.started)
       return this;
     this.started = true;
-    const context = vm.createContext({}, {
-      name: `mod ${this.manifest.id}`,
-      codeGeneration: { strings: false, wasm: false },
-    });
+    // A context of its own, whose global is not an object of the host's realm (a contextified {} would let
+    // globalThis.constructor reach the host's Function). DONT_CONTEXTIFY where Node has it, a null-prototype
+    // object before that.
+    const contextOptions = { name: `mod ${this.manifest.id}`, codeGeneration: { strings: false, wasm: false } };
+    const context = vm.constants?.DONT_CONTEXTIFY
+      ? vm.createContext(vm.constants.DONT_CONTEXTIFY, contextOptions)
+      : vm.createContext(Object.create(null), contextOptions);
+    this._context = context;
+    this._dispatchName = `__longshot_dispatch_${randomUUID().replace(/-/g, "")}`;
     const wrapper = new vm.Script(
       `(function () { "use strict"; const checkValue = ${checkValue.toString()};\nreturn (\n${PRELUDE}\n); })()`,
       { filename: path.join(HERE, "prelude.js") });
     const prelude = wrapper.runInContext(context);
-    this._realm = prelude(JSON.stringify(schema), (op, a, b) => this._bridge(op, a, b));
+    this._realm = prelude(JSON.stringify(schema), (op, a, b) => this._bridge(op, a, b), this._dispatchName);
 
     if (typeof vm.SourceTextModule !== "function")
       throw new Error("the fake game needs node --experimental-vm-modules (longshot-mod test passes it)");
@@ -279,7 +292,7 @@ export class FakeGame {
     const entry = load(inside(this.modDir, path.join(this.modDir, this.manifest.entry)));
     try {
       await entry.link(linker);
-      await entry.evaluate();
+      await entry.evaluate({ timeout: RUN_LIMIT_MS });
     } catch (err) {
       throw this._hostError(err, "while loading the mod");
     }
@@ -303,11 +316,22 @@ export class FakeGame {
       for (const e of order) {
         if (this.stopped || !this._subscribers.get(e.path))
           continue;  // (an event builds no payload when nothing listens)
+        if ((e.permission !== "none" && !this.granted.has(e.permission)) || !this.hasFeature(e.feature))
+          continue;  // (revoked, or the build lacks it: nothing more is delivered)
         const payload = eventPayloads[e.path](this);
         const err = checkValue(schema, { kind: "record", name: e.payload }, payload, `${e.path}'s payload`);
         if (err)
           throw new Error(`fake game: ${err}`);
-        for (const fault of JSON.parse(this._realm.dispatch(e.path, JSON.stringify(payload))))
+        let faults;
+        try {
+          faults = JSON.parse(new vm.Script(
+            `globalThis[${JSON.stringify(this._dispatchName)}](${JSON.stringify(e.path)}, ${JSON.stringify(JSON.stringify(payload))})`,
+          ).runInContext(this._context, { timeout: RUN_LIMIT_MS }));
+        } catch (err) {
+          faults = [{ name: "Timeout", message: `${e.path}'s listeners ran over ${RUN_LIMIT_MS} ms (${err.message})`,
+            stack: "" }];
+        }
+        for (const fault of faults)
           this._fault(e.path, fault);
       }
       await tick();
@@ -331,6 +355,11 @@ export class FakeGame {
     try {
       if (op === "call")
         return JSON.stringify({ value: this._call(a, JSON.parse(b)) ?? null });
+      if (op === "enter") {
+        const f = FUNCTIONS.get(a);
+        this._enter(`longshot.${a}`, f.permission, f.feature, f.contexts);
+        return "null";
+      }
       if (op === "subscribe") {
         const e = EVENTS.get(a);
         this._enter(`longshot.${a.slice(0, a.lastIndexOf("."))}.on("${e.name}")`, e.permission, e.feature, ["mod"]);
@@ -349,7 +378,8 @@ export class FakeGame {
     } catch (err) {
       if (err instanceof ApiError)
         return JSON.stringify({ error: { name: err.name, message: err.message } });
-      return JSON.stringify({ error: { name: "Error", message: `fake game: ${err.stack}` } });
+      // (the fake's own checks of what it returns: in the game this is InternalError, a Longshot bug)
+      return JSON.stringify({ error: { name: "InternalError", message: `fake game: ${err.stack}` } });
     }
   }
 

@@ -3,9 +3,12 @@
 // takes the language cuts, and freezes the built-ins. lib/fake-game.js reads this file as text and wraps it, with
 // lib/values.js's checkValue, as `return (<this expression>)`: so it is one function expression, with no `;` after it.
 //
-// Everything a script touches is made here, in the mod's realm. The host is reached only through `bridge`, kept in a
-// closure, and only strings cross it: what comes back is parsed here, so a mod never holds an object of the host's.
-(function prelude(schemaText, bridge) {
+// Everything the API gives a script is made here, in the mod's realm, and only strings cross `bridge` (kept in a
+// closure): the API itself hands a mod no object of the host's. That is fidelity to the game, not a sandbox:
+// node:vm is not a security boundary, and the fake game runs a mod's code with the same rights as Node itself.
+//
+// `dispatchName` is the global (hidden, read-only) through which the fake game calls listeners with a time limit.
+(function prelude(schemaText, bridge, dispatchName) {
   "use strict";
   const schema = JSON.parse(schemaText);
   const g = globalThis;
@@ -64,6 +67,8 @@
     const name = "longshot." + f.path;
     const holder = {
       [f.name](...args) {
+        // The order of the C thunks: context, permission and feature first (the host), then the arguments.
+        ask("enter", f.path, "");
         if (args.length < fixed.length || (!variadic && args.length > fixed.length))
           throw makeError("BadArgument", name + " takes " + fixed.length + " argument(s), given " + args.length);
         const sent = [];
@@ -74,8 +79,14 @@
           sent.push(args[i]);
         }
         if (variadic)
-          for (let i = fixed.length; i < args.length; i++)
-            sent.push(variadic.type.kind === "value" ? display(args[i]) : args[i]);
+          for (let i = fixed.length; i < args.length; i++) {
+            const v = variadic.type.kind === "value" ? display(args[i]) : args[i];
+            const err = checkValue(schema, variadic.type.kind === "value" ? { kind: "string" } : variadic.type, v,
+              name + "'s " + variadic.name + "[" + (i - fixed.length) + "]");
+            if (err)
+              throw makeError("BadArgument", err);
+            sent.push(v);
+          }
         const value = ask("call", f.path, JSON.stringify(sent));
         return f.returns ? value : undefined;
       },
@@ -92,9 +103,11 @@
         if (!e)
           throw makeError("BadArgument", "longshot." + ns.name + " has no event " + display(event) + " (it has "
             + ns.events.map((x) => JSON.stringify(x.name)).join(", ") + ")");
-        if (typeof listener !== "function")
+        ask("subscribe", e.path, "");  // (permission and feature first, as in the C bindings)
+        if (typeof listener !== "function") {
+          ask("unsubscribe", e.path, "");
           throw makeError("BadArgument", "longshot." + ns.name + ".on(" + JSON.stringify(e.name) + ", ...) needs a function");
-        ask("subscribe", e.path, "");
+        }
         const entry = { listener, active: true };
         if (!listeners.has(e.path))
           listeners.set(e.path, []);
@@ -134,6 +147,24 @@
       obj.on = makeOn(ns);
   }
   Object.defineProperty(g, "longshot", { value: root, writable: false, enumerable: false, configurable: false });
+
+  // Calls the event's listeners, each with its own copy of the payload; returns the faults as JSON.
+  function dispatch(path, payloadText) {
+    const faults = [];
+    for (const entry of (listeners.get(path) || []).slice()) {
+      if (!entry.active)
+        continue;
+      try {
+        const r = entry.listener(JSON.parse(payloadText));
+        if (r !== null && typeof r === "object" && typeof r.then === "function")
+          r.then(undefined, (err) => bridge("fault", path, JSON.stringify(describe(err))));
+      } catch (err) {
+        faults.push(describe(err));
+      }
+    }
+    return JSON.stringify(faults);
+  }
+  Object.defineProperty(g, dispatchName, { value: dispatch, writable: false, enumerable: false, configurable: false });
 
   // Freeze the built-ins and the API, deeply (spec 12.3). globalThis itself stays open for the mod's own names.
   const seen = new Set();
@@ -175,22 +206,7 @@
   freeze(Object.getPrototypeOf(async function* () {}));
 
   return {
-    // Calls the event's listeners, each with its own copy of the payload; returns the faults as JSON.
-    dispatch(path, payloadText) {
-      const faults = [];
-      for (const entry of (listeners.get(path) || []).slice()) {
-        if (!entry.active)
-          continue;
-        try {
-          const r = entry.listener(JSON.parse(payloadText));
-          if (r !== null && typeof r === "object" && typeof r.then === "function")
-            r.then(undefined, (err) => bridge("fault", path, JSON.stringify(describe(err))));
-        } catch (err) {
-          faults.push(describe(err));
-        }
-      }
-      return JSON.stringify(faults);
-    },
+    dispatch,
     describe(err) {
       return JSON.stringify(describe(err));
     },

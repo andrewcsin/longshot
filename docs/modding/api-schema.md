@@ -25,7 +25,7 @@ modapi/                                  the modding API, apart from the game's 
   examples/heart-log/                    a complete mod with tests, the guide's example
 host/modapi/longshot_api.h               the host's bindings (generated)
 docs/modding/                            the guide, and the reference and permission table (generated)
-tests/test_modapi_schema.py              the game-free check that every generated file matches the schema
+tests/test_modapi_schema.py              generated files match the schema; the example's tests in the fake game
 ```
 
 Why these names:
@@ -117,7 +117,7 @@ value model's (the spec's 7.1):
 |---|---|---|---|
 | `bool` | | `bool` | `boolean` |
 | `int` | a whole number within ±2^53 (every language holds it exactly) | `int64_t` | `number` |
-| `number` | a double, not NaN | `double` | `number` |
+| `number` | a finite double: NaN and the infinities are refused, `-0` may read back as `0` | `double` | `number` |
 | `string` | UTF-8 text | `lsapi_str` (pointer, length) | `string` |
 | `bytes` | a byte buffer (no user yet) | `lsapi_bytes` | `Uint8Array` |
 | `value` | any value, for log's parts only | `lsapi_value` | `unknown` |
@@ -172,17 +172,24 @@ it:
 
 1. `lib/fake-game.js` reads `lib/schema.json`, and refuses to load when `lib/services.js` does not have exactly one
    fake per function and one payload per event: a function added to the schema without its fake fails at once.
-2. Each mod gets a fresh `node:vm` context with code generation from strings and WebAssembly off.
+   `generate.py --check` makes the same comparison by reading `services.js` as text, so it fails without Node too.
+2. Each mod gets a fresh `node:vm` context (`vm.constants.DONT_CONTEXTIFY`, so its global is its own realm's)
+   with code generation from strings and WebAssembly off.
    `lib/prelude.js` runs in it first and builds the `longshot` global from the schema, in the mod's own realm:
    argument checks (`lib/values.js`, the same function the host side uses), `on()` with its subscriptions, then the
    language cuts (`eval`, `SharedArrayBuffer`, `Atomics`, `WebAssembly` removed) and a deep freeze of the built-ins
-   and the API. Only strings cross between the realm and the fake game, so a script never holds a host object.
+   and the API. Only strings cross between the realm and the fake game, so the API never hands a script a host
+   object. **This is fidelity, not security:** `node:vm` is not a security boundary, a hostile mod can reach Node
+   from it, and the guide tells authors to run only the tests of mods they trust. The game's protection is the
+   QuickJS runtime and the process sandbox, not this.
 3. The mod's entry is loaded as ES modules (`vm.SourceTextModule`, hence `--experimental-vm-modules`, which the
    command adds itself). Only relative imports inside the mod's folder resolve, as in the game.
 4. A test scripts state (`enterMap`, `setPlayer`, `setFlag`, `grant`, `removeFeature`...) and calls
    `frames(n)`: each frame walks the schema's phases and fires their events in order, skipping events nobody
-   listens to, then lets the mod's promises settle. Every call checks context, permission and feature as the C
-   thunks do; every result and payload is checked against the schema.
+   listens to or that a revoked permission or a removed feature no longer delivers, then lets the mod's promises
+   settle. Every call checks context, permission and feature first and then the arguments, in the C thunks'
+   order; every result and payload is checked against the schema. The entry module and each round of listeners
+   have a time limit (2 s, to catch an endless loop, not the game's 5 ms budget).
 
 `longshot-mod test` finds `test/**/*.test.js`, gives each test a fresh fake game and `node:assert/strict`, and exits
 1 when one fails. The other commands of the spec (`dev`, `lint`, `pack`, `publish`) answer "not yet".

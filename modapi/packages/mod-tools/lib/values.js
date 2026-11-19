@@ -20,12 +20,14 @@ export function checkValue(schema, type, value, where) {
     case "int":
       return Number.isSafeInteger(value) ? null : where + " must be a whole number within ±2^53";
     case "number":
-      return typeof value === "number" && value === value ? null : where + " must be a number";
+      // (finite only, as in the C bindings: JSON would turn NaN and the infinities into null. -0 may come back as 0)
+      return Number.isFinite(value) ? null : where + " must be a finite number (not NaN or an infinity)";
     case "string":
       if (typeof value !== "string")
         return where + " must be a string";
-      return typeof value.isWellFormed !== "function" || value.isWellFormed() ? null
-        : where + " must be well-formed text (no lone surrogates)";
+      // (a lone surrogate has no UTF-8 form: the C bindings refuse it, so the fake does too)
+      return /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value)
+        ? where + " must be well-formed text (it has a lone surrogate)" : null;
     case "bytes":
       return Object.prototype.toString.call(value) === "[object Uint8Array]" ? null : where + " must be a Uint8Array";
     case "value":

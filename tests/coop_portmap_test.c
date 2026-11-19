@@ -27,6 +27,7 @@ int hos_oot_coop_kit_accept(const char *stamp, uint32_t token) { (void)stamp; (v
 int hos_oot_coop_kit_token(char *out, size_t cap) { (void)out; (void)cap; return 0; }
 int hos_oot_coop_players_mismatch(int member, uint64_t session) { (void)member; (void)session; return 0; }
 int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age_ms) { (void)id; (void)out; (void)age_ms; return 0; }
+int hos_oot_coop_downed_member(int id, uint8_t *state, uint32_t *left_s) { (void)id; *state = 0, *left_s = 0; return 0; }
 int hos_oot_coop_presence_accept(uint32_t token) { (void)token; return 0; }
 int hos_oot_coop_presentation(CoopRules *rules, uint32_t *members) { (void)rules; (void)members; return 0; }
 int hos_oot_coop_rules_changed(void) { return 0; }

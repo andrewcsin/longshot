@@ -171,6 +171,8 @@ enum { HOS_COOP_RULE_CATEGORIES = 7, HOS_COOP_FEATURES = 64 };
    proven), checking (a path is being looked for, or one that went quiet is being checked). host/coop_menu.c maps the path layer's
    states to these */
 enum { HOS_COOP_PATH_NONE, HOS_COOP_PATH_RELAY, HOS_COOP_PATH_DIRECT, HOS_COOP_PATH_CHECKING };
+/* (version 40) a member's state in down but not out (host/oot_coop_downed.c; the engine's numbers): 0 up, 1 down (the seconds of bleed-out left are in downed_left_s), 2 out, 3 watching */
+enum { HOS_COOP_DOWNED_UP, HOS_COOP_DOWNED_DOWN, HOS_COOP_DOWNED_OUT, HOS_COOP_DOWNED_WATCHING };
 typedef struct MkwVkCoopMember {
     int32_t id;   /* 1 to 8 */
     uint8_t self, maker, away, accepted;
@@ -179,6 +181,8 @@ typedef struct MkwVkCoopMember {
     uint16_t health_q, max_health_q; /* max=0 unknown/stale/private, never interpreted as zero health */
     uint8_t pos_incompatible; /* authenticated peer positions use another payload version */
     uint8_t path;             /* (version 40) HOS_COOP_PATH_* */
+    uint8_t downed;           /* (version 40) HOS_COOP_DOWNED_*: 0 when the member is up, the room does not play it, or nothing was heard */
+    uint16_t downed_left_s;   /* (version 40) while down, the seconds of bleed-out left */
 } MkwVkCoopMember;
 typedef struct MkwVkCoopView {
     uint32_t version;

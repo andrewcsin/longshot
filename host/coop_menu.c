@@ -44,6 +44,7 @@ int hos_oot_coop_remove_key(const char *fingerprint);
 int hos_oot_coop_contributors(CoopContributor *out, int max);
 int hos_oot_coop_rules_changed(void);
 int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age_ms);
+int hos_oot_coop_downed_member(int id, uint8_t *state, uint32_t *left_s);   /* (host/oot_coop_downed.c: what a member last said of itself; 0 when it is up or the layer is off) */
 int hos_oot_destination(int index, const char **child, const char **adult);
 int hos_oot_coop_warp_ask(int member, const char *key);
 void hos_oot_coop_warp_note(char *out, size_t cap);
@@ -256,6 +257,9 @@ void hos_coop_menu_view(MkwVkCoopView *out) {
         m->pos_incompatible = (uint8_t)hos_oot_coop_players_mismatch(m->id, v.member[i].session);
         m->maker = v.member[i].maker || (v.maker && v.member[i].id == v.maker);
         m->away = v.member[i].away != 0;
+        uint8_t downed = 0;
+        uint32_t left_s = 0;
+        if (hos_oot_coop_downed_member(m->id, &downed, &left_s)) m->downed = downed, m->downed_left_s = (uint16_t)(left_s > UINT16_MAX ? UINT16_MAX : left_s);
         copy_text(m->name, sizeof m->name, v.member[i].name);
     }
     if (v.state != COOP_JOINED && v.state != COOP_RECONNECTING) return;

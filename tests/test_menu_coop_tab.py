@@ -61,6 +61,7 @@ def need(text, pattern, what):
 MENU_FIXTURE = r'''#include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <string>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -508,6 +509,19 @@ static void check_direct() {
     tags(nullptr, nullptr, nullptr, nullptr);
     opts.coop_direct = 2;
     tags(nullptr, "checking", "direct", nullptr);
+    // The downed word (down but not out): from the host's view, for a friend and for yourself; down shows the seconds as m:ss, watching and out their words; up and a state this menu does not know show nothing
+    const auto down_tag = [&](int i) { return coop_downed_tag(coop_now.member[i]); };
+    room.member[0].downed = HOS_COOP_DOWNED_DOWN, room.member[0].downed_left_s = 125;
+    room.member[1].downed = HOS_COOP_DOWNED_DOWN, room.member[1].downed_left_s = 41;
+    room.member[2].downed = HOS_COOP_DOWNED_WATCHING, room.member[3].downed = HOS_COOP_DOWNED_OUT, room.version++;
+    coop_refresh(&changed);
+    CHECK(down_tag(0) == "down 2:05" && down_tag(1) == "down 0:41" && down_tag(2) == "watching" && down_tag(3) == "out");
+    room.member[1].downed = HOS_COOP_DOWNED_UP, room.member[1].downed_left_s = 9, room.member[2].downed = 4, room.version++;
+    coop_refresh(&changed);
+    CHECK(down_tag(1).empty() && down_tag(2).empty());
+    room.member[1].downed = HOS_COOP_DOWNED_DOWN, room.member[1].downed_left_s = 0, room.version++;
+    coop_refresh(&changed);
+    CHECK(down_tag(1) == "down 0:00");
 }
 // ---- Direct connections is the tab's last row, under an Advanced heading ----
 static void check_advanced() {
@@ -971,6 +985,7 @@ int hos_coop_menu_command(int cmd, const char *text, uint32_t number);
 static CoopSync *view_engine;
 #endif
 int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *age) { (void)id; (void)out; (void)age; return 0; }
+int hos_oot_coop_downed_member(int id, uint8_t *state, uint32_t *left_s) { (void)id; *state = 0, *left_s = 0; return 0; }
 int hos_oot_destination(int index, const char **child, const char **adult) { (void)index; (void)child; (void)adult; return 0; }
 static int incompatible_member;
 int hos_oot_coop_players_mismatch(int member, uint64_t session_id) { (void)session_id; return member == incompatible_member; }
@@ -1651,6 +1666,8 @@ def main():
     need(menu, r'\{&opts\.coop_direct, "coop_direct"\}', "vk_menu.cpp: coop_options does not name the row's key")
     need(coop_draw, r"row_fixed\(r\.value\)", "draw_coop_rows: a row held by the environment is shown with arrows")
     need(coop_draw, r"if \(const char\* path = coop_path_tag\(p\)\)", "draw_coop_rows: the member list does not show the path tag")
+    need(coop_draw, r"if \(const std::string down = coop_downed_tag\(p\); !down\.empty\(\)\) tags \+=", "draw_coop_rows: the member list does not show the downed word")
+    need(member_type, r"uint8_t path;[^\n]*\n\s*uint8_t downed;[^\n]*\n\s*uint16_t downed_left_s;", "vk_api.h: MkwVkCoopMember's downed state does not come last, after path")
     # ---- the version gate's notice: a feed line that carries its own words, after the others' kinds ----
     need(api, r"HOS_COOP_FEED_LOST, HOS_COOP_FEED_BACK, HOS_COOP_FEED_ITEM, HOS_COOP_FEED_VERSION \};", "vk_api.h: no HOS_COOP_FEED_VERSION after the others' kinds")
     need(block(menu, "void draw_chat(ui::Ctx& c) {"), r'line\.kind == HOS_COOP_FEED_VERSION\) snprintf\(text, sizeof text, "%s", line\.text\)',

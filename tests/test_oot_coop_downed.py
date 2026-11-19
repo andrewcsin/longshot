@@ -3,9 +3,9 @@ and the life cell and maximum it holds, a stand-in for the game's Life step that
 (host/coop_downed_room.c), the real engine (host/coop_downed.c), the real capability owner (host/coop_gameplay.h) and stand-ins for the session and the
 presence layer.
 
-What it shows: the layer registers the DOWNED writer (temporary, one payload size) and the handler of kind 23 only on the build whose Life component it
+What it shows: the layer registers the DOWNED writer (durable, one payload size) and the handler of kind 23 only on the build whose Life component it
 knows; it does nothing and reads nothing while co-op is off or no save is played; it is on only when the maker's signed rule 56 says 1, the room is
-accepted and the owner grants the temporary capability; its guard answers a loss on Link's own life cell and nothing else (a lethal one leaves a quarter
+accepted and the owner grants the durable capability (never the temporary one, which is Go to friend's and needs rule 64; never on a temporary copy); its guard answers a loss on Link's own life cell and nothing else (a lethal one leaves a quarter
 heart while a friend stands, a downed or just revived Link loses nothing, a heal and any other cell are not its); a member's message is taken only through
 that member's current ticket; it sends only to members the player accepted; a revive is written once, through the owner, only to the cell that is still
 Link's, and a busy owner is retried and an old write dropped; the pad is filtered by the state of the last frame and A is kept for the reviver; the maximum
@@ -192,7 +192,7 @@ static void reset(void) {
     assert(coop_feature_set(&offer.rules, COOP_RULE_DOWNED_SPECTATE, 1));
     offer.rules.epoch = 1;
     context.version = COOP_GAMEPLAY_VERSION, context.size = sizeof context;
-    context.capabilities = COOP_GAMEPLAY_TEMPORARY, context.terms = 7;
+    context.capabilities = COOP_GAMEPLAY_DURABLE, context.offer = 12, context.rules_epoch = 1, context.terms = 7;
     context.room_session = 101, context.save_generation = 1, context.area_generation = 1;
     context.accepted_session[2] = 202, context.accepted_session[3] = 303;
     publish();
@@ -240,14 +240,14 @@ static int sent_kind_to(int to, int from_index, int type) {
 static void ready(void) { reset(); start(); run(1000); }
 
 int main(void) {
-    /* the build: the writer is registered once, temporary, with one payload size, and the handler of kind 23 */
+    /* the build: the writer is registered once, durable, with one payload size, and the handler of kind 23 */
     reset();
     build_id = "00000000000000000000000000000000000000ff";
     start();
     assert(!D.on && !owner.writer[COOP_GAMEPLAY_DOWNED].write && !handler && says("not the build"));
     build_id = good_id;
     start();
-    assert(D.on && owner.writer[COOP_GAMEPLAY_DOWNED].write == downed_write && owner.writer[COOP_GAMEPLAY_DOWNED].capability == COOP_GAMEPLAY_TEMPORARY);
+    assert(D.on && owner.writer[COOP_GAMEPLAY_DOWNED].write == downed_write && owner.writer[COOP_GAMEPLAY_DOWNED].capability == COOP_GAMEPLAY_DURABLE);
     assert(owner.writer[COOP_GAMEPLAY_DOWNED].payload_size == sizeof(DownedWrite) && handler == on_downed && handler_kind == COOP_K_DOWNED && handler_kind == 23);
     for (int s = 0; s < COOP_GAMEPLAY_WRITERS; s++)
         assert(s == COOP_GAMEPLAY_DOWNED || !owner.writer[s].write);   /* no other slot is taken */
@@ -259,7 +259,7 @@ int main(void) {
     owner.writer[COOP_GAMEPLAY_DOWNED].write = NULL;                   /* the slot taken by another layer */
     memset(&D, 0, sizeof D);
     {
-        CoopGameplayWriter other = {COOP_GAMEPLAY_VERSION, sizeof other, COOP_GAMEPLAY_DOWNED, COOP_GAMEPLAY_TEMPORARY, 1, downed_write};
+        CoopGameplayWriter other = {COOP_GAMEPLAY_VERSION, sizeof other, COOP_GAMEPLAY_DOWNED, COOP_GAMEPLAY_DURABLE, 1, downed_write};
         assert(hos_oot_coop_gameplay_register(&other));
         handler = NULL;
         log_text[0] = 0;
@@ -291,7 +291,7 @@ int main(void) {
         if (value != 1) assert(!n_sent && !D.live && !guard_state && !D.cell && coop_downed_life_guard_get(coop_downed_room_guard(&D.room)) == COOP_DOWNED_GUARD_OFF);
         else assert(D.live && guard_state && D.cell == CELL);
     }
-    /* the room accepted, the owner's temporary capability, a number of our own in the room */
+    /* the room accepted, the owner's durable capability, a number of our own in the room */
     reset();
     start();
     offer.accepted = 0;
@@ -299,10 +299,10 @@ int main(void) {
     assert(!D.consent && !D.live);
     reset();
     start();
-    context.capabilities = COOP_GAMEPLAY_DURABLE | COOP_GAMEPLAY_PRESENTATION, context.offer = 12, context.rules_epoch = 1;
+    context.capabilities = COOP_GAMEPLAY_TEMPORARY | COOP_GAMEPLAY_PRESENTATION;   /* (Go to friend's capability, and bodies: not the durable one) */
     publish();
     run(2000);
-    assert(!D.consent && !D.live && !guard_state);                     /* the durable capability is not the temporary one */
+    assert(!D.consent && !D.live && !guard_state);                     /* the temporary capability is not the durable one */
     reset();
     start();
     view.state = COOP_OFF;
@@ -710,6 +710,43 @@ int main(void) {
         ch = loss(8, 0);
         assert(hos_oot_coop_downed_life(&ch, &a) && a == 1);           /* eight quarter hearts, a lethal loss: one is left */
     }
+    /* the Co-op tab's rows: what a member last said of itself, this game's own state, and nothing while the layer is off or the number is nobody's */
+    ready();
+    {
+        uint8_t st = 9;
+        uint32_t left = 9;
+        assert(!hos_oot_coop_downed_member(2, &st, &left) && st == 0 && left == 0);       /* up */
+        member_down(2, 450);
+        assert(hos_oot_coop_downed_member(2, &st, &left) && st == COOP_DOWNED_STATE_DOWNED && left == 45);
+        run(10500);
+        assert(hos_oot_coop_downed_member(2, &st, &left) && st == COOP_DOWNED_STATE_DOWNED && left == 35);   /* the count goes on, rounded up */
+        CoopDownedStatus s = {0, COOP_DOWNED_STATE_OUT, 0, 0, 0};
+        uint8_t b[8];
+        say(2, b, coop_downed_pack_status(b, sizeof b, &s));
+        assert(hos_oot_coop_downed_member(2, &st, &left) && st == COOP_DOWNED_STATE_OUT && left == 0);
+        s.state = COOP_DOWNED_STATE_SPECTATING;
+        say(2, b, coop_downed_pack_status(b, sizeof b, &s));
+        assert(hos_oot_coop_downed_member(2, &st, &left) && st == COOP_DOWNED_STATE_SPECTATING && left == 0);
+        lock_fail = 1;
+        assert(!hos_oot_coop_downed_member(2, &st, &left) && st == 0 && left == 0);       /* the layer's lock is busy: no answer, the row keeps what it showed */
+        lock_fail = 0;
+        assert(!hos_oot_coop_downed_member(0, &st, &left) && !hos_oot_coop_downed_member(COOP_MAX_MEMBERS + 1, &st, &left) && !hos_oot_coop_downed_member(5, &st, &left));
+        D.live = 0;
+        assert(!hos_oot_coop_downed_member(2, &st, &left));                                 /* the layer is off */
+        D.live = 1;
+    }
+    ready();
+    {
+        uint8_t st = 9;
+        uint32_t left = 9;
+        assert(!hos_oot_coop_downed_member(1, &st, &left));                                 /* this game, up */
+        game_hit(30);
+        run(1000);
+        assert(hos_oot_coop_downed_member(1, &st, &left) && st == COOP_DOWNED_STATE_DOWNED && left >= 8 && left <= 10);   /* the rule's 10 s, a second gone */
+        lock_fail = 1;
+        assert(hos_oot_coop_downed_member(1, &st, &left) && st == COOP_DOWNED_STATE_DOWNED);   /* its own state needs no lock */
+        lock_fail = 0;
+    }
     return 0;
 }
 '''
@@ -746,8 +783,8 @@ def hook_checks(root):
 
 MUTATIONS = {
     "build-unchecked": ("if (strcmp(hos_main_build_id, DOWNED_BUILD)) {", "if (0) {"),
-    "writer-is-durable": ("COOP_GAMEPLAY_TEMPORARY, sizeof(DownedWrite)", "COOP_GAMEPLAY_DURABLE, sizeof(DownedWrite)"),
-    "writer-wrong-slot": ("sizeof writer, COOP_GAMEPLAY_DOWNED, COOP_GAMEPLAY_TEMPORARY", "sizeof writer, COOP_GAMEPLAY_SPARE, COOP_GAMEPLAY_TEMPORARY"),
+    "writer-is-temporary": ("COOP_GAMEPLAY_DURABLE, sizeof(DownedWrite)", "COOP_GAMEPLAY_TEMPORARY, sizeof(DownedWrite)"),
+    "writer-wrong-slot": ("sizeof writer, COOP_GAMEPLAY_DOWNED, COOP_GAMEPLAY_DURABLE", "sizeof writer, COOP_GAMEPLAY_SPARE, COOP_GAMEPLAY_DURABLE"),
     "handler-wrong-kind": ("coop_on_message(COOP_K_DOWNED, on_downed, NULL);", "coop_on_message(COOP_K_CLOCK, on_downed, NULL);"),
     "start-twice-registers-twice": ("    if (__atomic_load_n(&D.on, __ATOMIC_ACQUIRE)) return;\n    if (strcmp", "    if (strcmp"),
     "taken-slot-ignored": ("    if (!hos_oot_coop_gameplay_register(&writer)) {", "    if (0) {"),
@@ -852,6 +889,17 @@ MUTATIONS = {
     "update-skipped-when-busy": ("    if (!TryAcquireSRWLockExclusive(&D.game_lock)) return;", "    (void)0;"),
     "update-while-not-played": ("    if (!hos_oot_coop_playing() && !D.was_playing) return;", "    (void)0;"),
     "update-when-not-started": ("    if (!__atomic_load_n(&D.on, __ATOMIC_ACQUIRE)) return;\n    /* co-op off", "    /* co-op off"),
+    "member-view-up-counted": ("    if (said == COOP_DOWNED_STATE_UP) return 0;", "    (void)0;"),
+    "member-view-left-not-rounded-up": ("*left_s = (uint32_t)((left_us + 999999) / 1000000);", "*left_s = (uint32_t)(left_us / 1000000);"),
+    "member-view-left-always": ("    if (said == COOP_DOWNED_STATE_DOWNED) *left_s =", "    *left_s ="),
+    "member-view-state-lost": ("    *state = said;\n    if (said == COOP_DOWNED_STATE_DOWNED)", "    *state = 0;\n    if (said == COOP_DOWNED_STATE_DOWNED)"),
+    "member-view-when-off": ("    if (!__atomic_load_n(&D.live, __ATOMIC_ACQUIRE) || id < 1 || id > COOP_MAX_MEMBERS) return 0;\n    uint64_t left_us", "    if (id < 1 || id > COOP_MAX_MEMBERS) return 0;\n    uint64_t left_us"),
+    "member-view-anybody": ("    if (!__atomic_load_n(&D.live, __ATOMIC_ACQUIRE) || id < 1 || id > COOP_MAX_MEMBERS) return 0;\n    uint64_t left_us", "    if (!__atomic_load_n(&D.live, __ATOMIC_ACQUIRE)) return 0;\n    uint64_t left_us"),
+    "member-view-waits-for-the-lock": ("        if (!TryAcquireSRWLockExclusive(&D.lock)) return 0;\n        coop_downed_room_view(", "        coop_downed_room_view("),
+    "member-view-self-from-the-roster": ("    if (id == D.self) {\n        said =", "    if (0) {\n        said ="),
+    "member-view-self-left-lost": ("        left_us = __atomic_load_n(&D.last_left_us, __ATOMIC_RELAXED);", "        left_us = 0;"),
+    "member-view-left-not-kept": ("    __atomic_store_n(&D.last_left_us, out.frame.left_us, __ATOMIC_RELAXED);\n", ""),
+    "member-view-state-time": ("coop_downed_room_view(&D.room, (uint8_t)id, coop_now_ms() * 1000, &v);", "coop_downed_room_view(&D.room, (uint8_t)id, 0, &v);"),
 }
 
 

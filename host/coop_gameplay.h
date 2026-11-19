@@ -6,8 +6,8 @@
 #include <string.h>
 
 // Version 5 (in-process only, no wire effect): ten writer slots. PROGRESS..KIT keep their numbers; SHOTS, EVENTS, DOWNED and one spare follow. A slot
-// holds one writer with one capability and one fixed payload size (docs/coop.md, "Adding a layer"): SHOTS and DOWNED are meant for the temporary
-// capability, EVENTS (played room events, which reach the save) and WORLD (a broken pot, a killed enemy) for the durable one.
+// holds one writer with one capability and one fixed payload size (docs/coop.md, "Adding a layer"): SHOTS is meant for the temporary capability (which a normal save has only
+// with rule 64), EVENTS (played room events, which reach the save), DOWNED (the life of a revive, which reaches the save) and WORLD (a broken pot, a killed enemy) for the durable one.
 enum { COOP_GAMEPLAY_VERSION = 5, COOP_GAMEPLAY_MEMBERS = 8, COOP_GAMEPLAY_WRITERS = 10 };
 enum { COOP_GAMEPLAY_PROGRESS, COOP_GAMEPLAY_BODIES, COOP_GAMEPLAY_WORLD, COOP_GAMEPLAY_CLOCK,
        COOP_GAMEPLAY_TRAVEL, COOP_GAMEPLAY_KIT, COOP_GAMEPLAY_SHOTS, COOP_GAMEPLAY_EVENTS, COOP_GAMEPLAY_DOWNED,

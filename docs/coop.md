@@ -556,6 +556,9 @@ The tab's list runs on from its last row to the players of the room (**In the ro
 when the last row is selected (Up from the first row wraps to it): the list scrolls to its foot as far as the selected row stays in
 view, so at the Large size the first players show and the mouse wheel scrolls on. A row chosen with the mouse never moves the list.
 The **Room rules** page has a title above its rows: `Room rules for rooms you make`, or, in a room, `Room rules, signed by the maker`.
+While the room plays down but not out ([Down but not out](#down-but-not-out-engine-only)), a player who is not up has a word in the brackets beside its name, yours
+included: `down 0:41` (the bleed-out time its own game last said, counting down), `watching` or `out`. The host gives the tab the state and the seconds
+(`MkwVkCoopMember.downed`, `downed_left_s`, from `hos_oot_coop_downed_member`); a player who is up has no word.
 
 The text fields take keyboard input or a paste. With a controller, Left and Right move the caret, the left shoulder
 removes a character, and Paste, Done and Cancel work as in Custom output size. Unlike that numeric field, the name,
@@ -3306,7 +3309,7 @@ Presence bits (rule 99) in use: 1, 2, 4, 8, 16, 64. Reserved: 32 colours, 128 so
 | 5 | KIT | temporary |
 | 6 | SHOTS | temporary |
 | 7 | EVENTS | durable (played room events reach the save) |
-| 8 | DOWNED | temporary |
+| 8 | DOWNED | durable (a revive's life reaches the save; the temporary capability is Go to friend's and needs rule 64) |
 | 9 | spare | |
 
 ### Credits for ported work
@@ -3374,7 +3377,7 @@ respawn) and `tests/test_coop_downed_room.py` breaks it 121 ways, each of which 
 does (`[[actor+0x270]+0x2b8]`, the life cell at `+0x1c10` and its quarter hearts at `+8`, the maximum's cell at `+0x1c18`, used only when it reads like
 quarter hearts), answers the Life policy for a loss on Link's own life cell (`policy_before` in `host/oot_coop_world.c` asks it first; the hits layer
 asks the policy while either the world or this layer wants it, `hos_oot_hits_guard_on`), writes the life of a revive, a respawn and the put-back through the
-DOWNED writer (slot 8, temporary; a busy owner is retried and a write older than 3 s dropped), takes kind 23 only behind the member's ticket, and
+DOWNED writer (slot 8, durable: only on a normal save the room accepted in full; a busy owner is retried and a write older than 3 s dropped), takes kind 23 only behind the member's ticket, and
 filters the pad in `npad_states` while keeping the player's own A for the reviver. It is on only while the maker's rule 56 is 1 and the room is
 accepted. The places of the others come from the presence layer (a member whose pose is not readable has no place and is not revived). Test
 switches: `HOS_COOP_TEST_DOWN=<n>` (a lethal hit at Link's n-th update, through the guard) and `HOS_COOP_TEST_HOLD=1` (A counted as held).
@@ -3415,7 +3418,7 @@ unknown and never holds a respawn back.
   `hos_oot_hits_before` (`host/oot_coop_hits.c`), whose life policy slot is unbound. A policy bound there can hold a lethal hit back,
   which is `coop_downed_life_guard_step` (the policy runs on guest worker threads, so it recognises our own Link by the Life
   component the frame recorded). It cannot take more than the game asked, and a revive needs a raise: a dispatcher on the one slot, and
-  either a heal path or a temporary DOWNED writer in `host/coop_gameplay.h` (slot 8 is reserved), behind rule 56
+  either a heal path or the DOWNED writer in `host/coop_gameplay.h` (slot 8, durable), behind rule 56
   (`coop_downed_lowering_ask` carries the ask and the write after 250 ms that the step did not take). Whoever binds the slot (PvP, the
   damage scale, boss holds) must compose with this one. The Life component's cells are rows of the function map.
 - **The crawl** (a function-entry patch asking the game's own crawl and skipping its other requests: the verb is to be established

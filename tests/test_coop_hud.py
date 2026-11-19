@@ -29,6 +29,7 @@ static int available=1, snapshot_calls;
 int hos_oot_coop_players_snapshot(int id, CoopPos *out, uint64_t *out_age) {
     snapshot_calls++; assert(id==2); *out=sample; *out_age=age; return available;
 }
+int hos_oot_coop_downed_member(int id, uint8_t *state, uint32_t *left_s) { (void)id; *state = 0, *left_s = 0; return 0; }
 int hos_oot_destination(int index,const char **child,const char **adult) {
     static const char *const c[]={"Forest_Child","Dungeon","OldCastle"};
     static const char *const a[]={"Forest_Adult","Dungeon","NewCastle"};

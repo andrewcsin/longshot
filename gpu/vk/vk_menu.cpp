@@ -1139,6 +1139,15 @@ const char* coop_path_tag(const MkwVkCoopMember& m) {
     static const char* const words[] = {nullptr, "relay", "direct", "checking"};
     return opts.coop_direct && !m.self && m.accepted && m.path >= HOS_COOP_PATH_RELAY && m.path <= HOS_COOP_PATH_CHECKING ? words[m.path] : nullptr;
 }
+/// The word beside a member (or yourself) who is not up in down but not out (host/oot_coop_downed.c through host/coop_menu.c): "down 0:41" while it lies and bleeds out (the
+/// seconds the member's own game last said, counting down), "watching" a friend, "out"; empty: up, the room does not play it, or nothing was heard
+std::string coop_downed_tag(const MkwVkCoopMember& m) {
+    char text[24] = "";
+    if (m.downed == HOS_COOP_DOWNED_DOWN) snprintf(text, sizeof text, "down %u:%02u", (unsigned)m.downed_left_s / 60u, (unsigned)m.downed_left_s % 60u);
+    else if (m.downed == HOS_COOP_DOWNED_WATCHING) snprintf(text, sizeof text, "watching");
+    else if (m.downed == HOS_COOP_DOWNED_OUT) snprintf(text, sizeof text, "out");
+    return text;
+}
 /// The Room rules page's title. The page has no tab of its own (the strip keeps Co-op lit), and it is two things: the signed rules of
 /// the room the player is in, read only, or the rules of the rooms this game makes
 const char* coop_rules_title() { return coop_rules_readonly ? "Room rules, signed by the maker" : "Room rules for rooms you make"; }
@@ -3128,6 +3137,7 @@ void draw_coop_rows(ui::Ctx& c, float cx0, float cx1, float top, float bottom, i
             if (p.maker) tags += (tags.empty() ? "" : ", ") + std::string("maker");
             if (p.away) tags += (tags.empty() ? "" : ", ") + std::string("away");
             if (const char* path = coop_path_tag(p)) tags += (tags.empty() ? "" : ", ") + std::string(path);
+            if (const std::string down = coop_downed_tag(p); !down.empty()) tags += (tags.empty() ? "" : ", ") + down;
             const std::string who = std::to_string(p.id) + "   " + p.name + (tags.empty() ? "" : "  (" + tags + ")");
             if (p.accepted && !p.self) {
                 const char* place = p.place > 0 && p.place <= kTeleports ? teleport_names[p.place - 1] :

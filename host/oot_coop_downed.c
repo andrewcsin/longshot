@@ -6,7 +6,8 @@
    cell at +0x1c18, used only when it reads like quarter hearts), Link's place (+0x31c of the actor, the place host/oot_coop_world.c reads), the map's
    name and whether an event plays (as host/oot_coop_clock.c reads them), and what the other players' presence says of each member (a map, a Link in it or
    loading, and where it stands: host/oot_coop_players.c). What it writes: Link's life cell, never beyond what the engine asked (a revive, a respawn, the
-   life put back at a quarter heart, the 0 that lets the game's own death run), through the gameplay owner's DOWNED writer (the temporary capability),
+   life put back at a quarter heart, the 0 that lets the game's own death run), through the gameplay owner's DOWNED writer (the durable capability: the life goes into the save, so
+   only on a normal save the room accepted in full, never on a temporary copy; the temporary capability is Go to friend's and needs rule 64),
    on Link's own update; and the pad the game reads (host/nn_hid.c npad_states), through one hook that is two loads while the layer is off.
 
    The guard. The one Life policy slot (host/oot_coop_hits.c) is the shared world's dispatcher (host/oot_coop_world.c); it asks hos_oot_coop_downed_life
@@ -64,6 +65,7 @@ static struct {
     uint64_t consent_at, deny_since, status_at, write_since, loading_since[COOP_MAX_MEMBERS + 1];
     uint32_t pending_life, shown_was;
     int pending, active, last_state, last_reviver;
+    uint64_t last_left_us;         /* the bleed-out time left, as this game's last frame said (atomic) */
     uint8_t last_target, last_holding;
     CoopDownedRules rules;         /* the signed rules, as the last consent read them */
 } D = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
@@ -131,7 +133,7 @@ static void log_state(const CoopDownedRoomOut *o, int32_t life) {
     }
 }
 
-/* The maker's signed rule 56 is 1, this player accepted the room (the DOWNED writer holds the temporary capability): read at most four times a second. A
+/* The maker's signed rule 56 is 1, this player accepted the room (the DOWNED writer holds the durable capability): read at most four times a second. A
    moment in which the owner is busy is not a revocation: the layer drops only after DENY_MS of refusals. */
 static void refresh_consent(uint64_t now) {
     if (D.consent_at && now - D.consent_at < CONSENT_MS) return;
@@ -281,6 +283,7 @@ static void update(Ctx *c, uint64_t actor) {
         hos_log("coop: downed: the life write was not taken for %d ms: dropped", WRITE_RETRY_MS);
         D.pending = 0;
     }
+    __atomic_store_n(&D.last_left_us, out.frame.left_us, __ATOMIC_RELAXED);
     log_state(&out, in.life);
     if (D.trace && enabled && playing && (!D.status_at || now - D.status_at >= STATUS_MS)) {
         hos_log("coop: downed: state %d, life %d, max %s, %zu members, pad mode %d, guard %d", (int)out.frame.state, (int)in.life,
@@ -322,6 +325,30 @@ void hos_oot_coop_downed_pad(uint64_t *buttons, int32_t stick[4]) {
     for (int i = 0; i < 4; i++) stick[i] = pad.stick[i];
 }
 
+/* For the Co-op tab's players rows (host/coop_menu.c), from the menu's thread, never waiting: what member `id` last said of itself, or this game's own state for its own number.
+   1 with *state (1 down, 2 out, 3 watching: the engine's numbers) and, while down, *left_s the seconds of bleed-out left (rounded up); 0 when the layer is off, the member is up or
+   nothing was heard, or the layer's lock is busy this moment (the row keeps what it showed). */
+int hos_oot_coop_downed_member(int id, uint8_t *state, uint32_t *left_s) {
+    *state = 0, *left_s = 0;
+    if (!__atomic_load_n(&D.live, __ATOMIC_ACQUIRE) || id < 1 || id > COOP_MAX_MEMBERS) return 0;
+    uint64_t left_us = 0;
+    uint8_t said = 0;
+    if (id == D.self) {
+        said = (uint8_t)__atomic_load_n(&D.last_state, __ATOMIC_RELAXED);
+        left_us = __atomic_load_n(&D.last_left_us, __ATOMIC_RELAXED);
+    } else {
+        CoopDownedView v;
+        if (!TryAcquireSRWLockExclusive(&D.lock)) return 0;
+        coop_downed_room_view(&D.room, (uint8_t)id, coop_now_ms() * 1000, &v);
+        ReleaseSRWLockExclusive(&D.lock);
+        said = v.state, left_us = v.left_us;
+    }
+    if (said == COOP_DOWNED_STATE_UP) return 0;   /* (the roster and the frame hold the engine's four states and no other) */
+    *state = said;
+    if (said == COOP_DOWNED_STATE_DOWNED) *left_s = (uint32_t)((left_us + 999999) / 1000000);
+    return 1;
+}
+
 static void on_downed(int from, const uint8_t *bytes, size_t n, void *user) {
     (void)user;
     CoopGameplayTicket ticket;
@@ -340,7 +367,7 @@ void hos_oot_coop_downed_start(void) {
         hos_log("coop: downed: down but not out is not available: this is not the build of the game (%.8s) whose Life component it knows", DOWNED_BUILD);
         return;
     }
-    const CoopGameplayWriter writer = {COOP_GAMEPLAY_VERSION, sizeof writer, COOP_GAMEPLAY_DOWNED, COOP_GAMEPLAY_TEMPORARY, sizeof(DownedWrite), downed_write};
+    const CoopGameplayWriter writer = {COOP_GAMEPLAY_VERSION, sizeof writer, COOP_GAMEPLAY_DOWNED, COOP_GAMEPLAY_DURABLE, sizeof(DownedWrite), downed_write};
     if (!hos_oot_coop_gameplay_register(&writer)) {
         hos_log("coop: downed: another writer already owns the downed slot; this adapter stays off");
         return;

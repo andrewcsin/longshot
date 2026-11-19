@@ -15,7 +15,7 @@ data is involved. Python's standard library only.
         those on the player's PC. --third-party-objects: the third-party code's objects (nx2/third_party_objects.py make, with
         llvm-mingw and tools.lock's cpm), as tools\\third_party_objects, which a player's build links instead
         of compiling them. --renhdrum: renhdrum.dll (scripts/renhdrum.py build), as tools\\third_party\\renhdrum\\renhdrum.dll,
-        which a player's build places beside the game (nx2/build.py) for a DualSense's fine haptics
+        which a player's build places beside the game (nx2/build.py) for the controllers RenHDrum plays (host/vibration.h)
     python -I scripts/builder_package.py zip <package folder> <version> --setup <setup exe> --out <zip>
         LongshotBuilder-<version>-windows-x64.zip: LongshotBuilder.exe (the setup), LongshotBuilder\\ (the package),
         tools.lock, VERSION and recomplauncher.json (RecompLauncher reads it at the top). Deterministic: the same files give

@@ -67,20 +67,12 @@ int hos_sdl_poll_event(HosSdlEvent *e);
 int hos_sdl_output_count(void);
 int hos_sdl_output_info(int index, char *id, int id_capacity, char *name, int name_capacity);
 int hos_sdl_output_resolve(const char *id);
+int hos_sdl_output_channels(int index);   /* (longshot) the index'th device's channels, after hos_sdl_output_count; 0 unknown */
 void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16,
                          void (*pull)(void *user, uint8_t *out, int len), void *user);
 void hos_sdl_audio_close(void *audio);   /* stops callbacks before freeing their state */
 int hos_sdl_audio_alive(void *audio);   /* bounded polling for a removed named endpoint/stopped SDL2 device */
 int hos_sdl_audio_channels(void);   /* selected/default output's channels; 2 when SDL cannot say */
-
-/* ---- (longshot) a pad's own audio endpoint: the DualSense's voice coils (host/haptic.c) ----
-   SDL3 only: SDL2 (the Linux AppImage) has no way to open a stream on a device of our choice or to ask whether it is
-   still there, so it reports no endpoints and every pad keeps the standard rumble. */
-int hos_sdl_audio_endpoints(uint32_t *ids, char (*names)[128], int *channels, int max);   /* the playback devices now */
-void *hos_sdl_audio_endpoint_open(uint32_t device, int freq, int channels, void (*pull)(void *user, float *out, int frames),
-                                  void *user);   /* an interleaved float stream on that device; NULL on failure */
-int hos_sdl_audio_endpoint_alive(void *stream);   /* 1 while the device is still there and playing */
-void hos_sdl_audio_endpoint_close(void *stream);   /* waits for the callback: call it with no lock held */
 
 /* ---- (longshot) microphones: SDL3's recording devices or SDL2's capture devices, for the game's input streams
    (host/nn_audio_in.c). The device's sound comes out converted to the format asked for (SDL resamples and mixes the
@@ -122,4 +114,12 @@ int hos_sdl_pad_sensor(void *pad, int type, float *data, int n);   /* 1 when rea
 int hos_sdl_knows_steam_pads(void);
 uint16_t hos_sdl_pad_vendor(void *pad);
 uint64_t hos_sdl_pad_steam_handle(void *pad);
-int hos_sdl_pad_wireless(void *pad);   /* (longshot) a pad's transport: 1 wireless, 0 wired, -1 when SDL cannot say */
+/* (longshot) vibration (host/pad_sdl.c, host/rumble_renhdrum.c): a pad's transport (1 wireless, 0 wired, -1 when SDL
+   cannot say); an Xbox pad's trigger motors (1 sent); a pad's device path ("" unknown) and a second handle on it */
+int hos_sdl_pad_wireless(void *pad);
+int hos_sdl_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, uint32_t ms);
+const char *hos_sdl_pad_path(void *pad);
+int hos_sdl_hid_can(void);
+void *hos_sdl_hid_open(const char *path);
+int hos_sdl_hid_write(void *hid, const void *data, int size);   /* the bytes written, -1 on failure */
+void hos_sdl_hid_close(void *hid);

@@ -23,9 +23,6 @@ static struct {
     void *GetDisplays, *GetNumVideoDisplays, *GetDisplayName, *GetCurrentVideoDriver, *GetWindowPosition, *GetWindowFlags, *SyncWindow;
     /* sound */
     void *OpenAudioDevice, *PauseAudioDevice, *OpenAudioDeviceStream, *ResumeAudioStreamDevice, *PutAudioStreamData;
-    /* (a pad's own audio endpoint: the DualSense's voice coils, host/haptic.c) */
-    void *GetAudioPlaybackDevices, *GetAudioDeviceName, *GetAudioDeviceFormat, *GetAudioStreamDevice,
-        *AudioStreamDevicePaused, *DestroyAudioStream;
     /* controllers */
     void *PadOpen, *PadClose, *PadConnected, *PadsUpdate, *PadButton, *PadAxis, *PadName, *PadRumble;
     void *PadType, *PadEffect;   /* (optional: HD rumble, host/pad_sdl.c) */
@@ -33,6 +30,9 @@ static struct {
     void *PadVendor, *PadSteamHandle, *SetHintPriority;   /* (Steam's stand-in pads: optional, host/steam_pads.h) */
     void *JoystickGUID, *PadMapping;   /* (optional connection diagnostics: no serial number or device path) */
     void *PadWireless;   /* (optional: a pad's transport, SDL_GetJoystickConnectionState) */
+    /* (optional, host/pad_sdl.c's vibration: an Xbox pad's trigger motors; a pad's HID device, written beside SDL for a
+       DualSense's Bluetooth haptics. Without them those pads keep their two motors) */
+    void *PadTriggers, *PadPath, *HidOpenPath, *HidWrite, *HidClose;
     void *GetGamepads, *GetGamepadID, *Free;   /* (SDL3) */
     void *NumJoysticks, *IsGameController, *DeviceInstanceID, *GetJoystick, *JoystickInstanceID;   /* (SDL2; GetJoystick also SDL3's diagnostics) */
 } f;
@@ -78,6 +78,12 @@ static int get_all(HMODULE m, int three) {
     /* (SDL2 2.0.12 and 2.0.16 on, SDL3 3.2 on: without them every pad keeps the motor rumble) */
     *(FARPROC *)&f.PadType = GetProcAddress(m, three ? "SDL_GetGamepadType" : "SDL_GameControllerGetType");
     *(FARPROC *)&f.PadEffect = GetProcAddress(m, three ? "SDL_SendGamepadEffect" : "SDL_GameControllerSendEffect");
+    /* (longshot, vibration: SDL2 2.0.14 / 2.0.18 / 2.24 on, every SDL3) */
+    *(FARPROC *)&f.PadTriggers = GetProcAddress(m, three ? "SDL_RumbleGamepadTriggers" : "SDL_GameControllerRumbleTriggers");
+    *(FARPROC *)&f.PadPath = GetProcAddress(m, three ? "SDL_GetGamepadPath" : "SDL_GameControllerPath");
+    *(FARPROC *)&f.HidOpenPath = GetProcAddress(m, "SDL_hid_open_path");
+    *(FARPROC *)&f.HidWrite = GetProcAddress(m, "SDL_hid_write");
+    *(FARPROC *)&f.HidClose = GetProcAddress(m, "SDL_hid_close");
     /* (motion sensors: SDL 2.0.14 on and every SDL3; without them the pads still play, with no gyro) */
     *(FARPROC *)&f.PadHasSensor = GetProcAddress(m, three ? "SDL_GamepadHasSensor" : "SDL_GameControllerHasSensor");
     *(FARPROC *)&f.PadSensorEnable = GetProcAddress(m, three ? "SDL_SetGamepadSensorEnabled" : "SDL_GameControllerSetSensorEnabled");
@@ -109,15 +115,7 @@ static int get_all(HMODULE m, int three) {
         GET(GetGamepads, "SDL_GetGamepads");
         GET(GetGamepadID, "SDL_GetGamepadID");
         GET(Free, "SDL_free");
-        /* (a pad's own audio endpoint, host/haptic.c: the DualSense's four channels. Optional: without them every pad
-           keeps the standard rumble) */
-        *(FARPROC *)&f.GetAudioPlaybackDevices = GetProcAddress(m, "SDL_GetAudioPlaybackDevices");
-        *(FARPROC *)&f.GetAudioDeviceName = GetProcAddress(m, "SDL_GetAudioDeviceName");
-        *(FARPROC *)&f.GetAudioDeviceFormat = GetProcAddress(m, "SDL_GetAudioDeviceFormat");
-        *(FARPROC *)&f.GetAudioStreamDevice = GetProcAddress(m, "SDL_GetAudioStreamDevice");
-        *(FARPROC *)&f.AudioStreamDevicePaused = GetProcAddress(m, "SDL_AudioStreamDevicePaused");
-        *(FARPROC *)&f.DestroyAudioStream = GetProcAddress(m, "SDL_DestroyAudioStream");
-        /* (a pad's transport: SDL3 3.2 on. Optional: a DualSense without it keeps the standard rumble) */
+        /* (a pad's transport: SDL3 3.2 on. Optional: SDL2 cannot say, and a DualSense is then placed by its sound card) */
         *(FARPROC *)&f.PadWireless = GetProcAddress(m, "SDL_GetJoystickConnectionState");
         *(FARPROC *)&f.LoadPNG = GetProcAddress(m, "SDL_LoadPNG");   /* (3.4 on: the icon, when there) */
         *(FARPROC *)&f.SetWindowIcon = GetProcAddress(m, "SDL_SetWindowIcon");
@@ -502,6 +500,7 @@ typedef struct PlaybackEndpoint {
     unsigned token;
     uint32_t physical;
     int present;
+    int channels;   /* (longshot: what the device plays, 0 when SDL cannot say; host/rumble_renhdrum.c looks for four) */
 } PlaybackEndpoint;
 static PlaybackEndpoint *playback_endpoints;
 static unsigned playback_next;
@@ -572,6 +571,16 @@ static int playback_refresh(void) {   /* playback_lock held; no stream opened */
             p->next = playback_endpoints, playback_endpoints = p;
         }
         p->physical = physical, p->present = 1;
+        p->channels = 0;
+        if (playback.Format) {
+            struct { int a, b, c, d, e, g, h, i; } spec;   /* (SDL3's {format, channels, freq}, SDL2's SDL_AudioSpec) */
+            int frames = 0;
+            memset(&spec, 0, sizeof spec);
+            if (version == 3 && ((_Bool (*)(uint32_t, void *, int *))playback.Format)(physical, &spec, &frames))
+                p->channels = spec.b;
+            else if (version == 2 && ((int (*)(int, int, void *))playback.Format)((int)physical, 0, &spec) == 0)
+                p->channels = ((const uint8_t *)&spec)[6];   /* (int freq, Uint16 format, Uint8 channels) */
+        }
         count++;
     }
     if (all) ((void (*)(void *))playback.Free)(all);
@@ -596,6 +605,14 @@ int hos_sdl_output_info(int index, char *id, int id_capacity, char *name, int na
     }
     ReleaseSRWLockShared(&playback_lock);
     return ok;
+}
+int hos_sdl_output_channels(int index) {
+    int channels = 0;
+    AcquireSRWLockShared(&playback_lock);
+    for (PlaybackEndpoint *p = playback_endpoints; p; p = p->next)
+        if (p->present && index-- == 0) { channels = p->channels; break; }
+    ReleaseSRWLockShared(&playback_lock);
+    return channels;
 }
 int hos_sdl_output_resolve(const char *id) {
     int token = -1;
@@ -1038,7 +1055,8 @@ uint16_t hos_sdl_pad_vendor(void *pad) { return f.PadVendor ? CALL(uint16_t (*)(
 uint64_t hos_sdl_pad_steam_handle(void *pad) {
     return f.PadSteamHandle ? CALL(uint64_t (*)(void *), PadSteamHandle)(pad) : 0;
 }
-/* (a pad's transport, host/haptic.c: a DualSense's haptics need a cable. -1 when the SDL cannot say) */
+/* (longshot, vibration: host/pad_sdl.c, host/rumble_renhdrum.c) a pad's transport: 1 wireless, 0 a cable, -1 when the
+   SDL cannot say */
 int hos_sdl_pad_wireless(void *pad) {
     if (!f.PadWireless || !f.GetJoystick || !pad) return -1;
     void *joystick = CALL(void *(*)(void *), GetJoystick)(pad);
@@ -1048,83 +1066,28 @@ int hos_sdl_pad_wireless(void *pad) {
     if (state < 1) return -1;
     return state == 2 ? 1 : 0;
 }
-
-/* ---- (longshot) a pad's own audio endpoint: the DualSense's voice coils (host/haptic.c) ----
-   A DualSense on a cable is a four-channel 48 kHz sound card as well as a pad; its third and fourth channels drive the
-   voice coils, which is how the game's HD Rumble values reach it. Only SDL3 can open a stream on a device of our choice
-   and tell whether it is still there, so on SDL2 (the Linux AppImage) there are no endpoints and every pad keeps the
-   standard rumble. */
-typedef struct {
-    void (*pull)(void *user, float *out, int frames);
-    void *user;
-} HapticPull;
-/* each open stream's HapticPull, freed when the stream is (its callback reads it until then). Opened and closed by
-   host/haptic.c under its g_life, one at a time */
-static struct { void *stream; HapticPull *pull; } haptic_pulls[4];
-static void haptic_pull3(void *p, void *stream, int want, int total) {   /* (SDL3: a stream asks for want more bytes) */
-    (void)total;
-    const HapticPull *s = (const HapticPull *)p;
-    float buf[1024];
-    int frames = want / (int)(4 * sizeof(float));   /* (four channels of float: whole frames only) */
-    for (; frames > 0; frames -= 256) {
-        const int n = frames < 256 ? frames : 256;
-        s->pull(s->user, buf, n);
-        CALL(_Bool (*)(void *, const void *, int), PutAudioStreamData)(stream, buf, n * 4 * (int)sizeof(float));
-    }
+/* an Xbox One or Series pad's trigger motors; 1 when sent */
+int hos_sdl_pad_rumble_triggers(void *pad, uint16_t left, uint16_t right, uint32_t ms) {
+    if (!f.PadTriggers) return 0;
+    if (version == 3) return CALL(_Bool (*)(void *, uint16_t, uint16_t, uint32_t), PadTriggers)(pad, left, right, ms);
+    return CALL(int (*)(void *, uint16_t, uint16_t, uint32_t), PadTriggers)(pad, left, right, ms) == 0;
 }
-int hos_sdl_audio_endpoints(uint32_t *ids, char (*names)[128], int *channels, int max) {
-    if (!hos_sdl_load() || version != 3) return 0;
-    if (!f.GetAudioPlaybackDevices || !f.GetAudioDeviceName || !f.GetAudioDeviceFormat) return 0;
-    if (!hos_sdl_init(HOS_SDL_AUDIO)) return 0;
-    int count = 0, n = 0;
-    uint32_t *got = CALL(uint32_t *(*)(int *), GetAudioPlaybackDevices)(&count);
-    for (int i = 0; got && i < count && n < max; i++) {
-        struct { uint32_t format; int channels, freq; } spec = {0, 0, 0};
-        int frames = 0;
-        if (!CALL(_Bool (*)(uint32_t, void *, int *), GetAudioDeviceFormat)(got[i], &spec, &frames)) continue;
-        const char *name = CALL(const char *(*)(uint32_t), GetAudioDeviceName)(got[i]);
-        ids[n] = got[i], channels[n] = spec.channels, names[n][0] = 0;
-        if (name) snprintf(names[n], 128, "%s", name);
-        n++;
-    }
-    if (got) CALL(void (*)(void *), Free)(got);
-    return n;
+/* a pad's device path ("" when the SDL cannot say), and a second handle on it, written beside SDL's own (a DualSense's
+   Bluetooth haptics, report 0x32). hos_sdl_hid_write: the bytes written, -1 on failure */
+const char *hos_sdl_pad_path(void *pad) {
+    const char *p = f.PadPath && pad ? CALL(const char *(*)(void *), PadPath)(pad) : NULL;
+    return p ? p : "";
 }
-void *hos_sdl_audio_endpoint_open(uint32_t device, int freq, int channels, void (*pull)(void *user, float *out, int frames),
-                                  void *user) {
-    if (!hos_sdl_load() || version != 3) return NULL;
-    if (!f.OpenAudioDeviceStream || !f.ResumeAudioStreamDevice || !f.PutAudioStreamData) return NULL;
-    if (!hos_sdl_init(HOS_SDL_AUDIO)) return NULL;
-    int slot = -1;   /* (where the stream's pull is kept until it is closed) */
-    for (int i = 0; i < 4 && slot < 0; i++)
-        if (!haptic_pulls[i].stream) slot = i;
-    if (slot < 0) return NULL;
-    HapticPull *p = (HapticPull *)calloc(1, sizeof *p);
-    if (!p) return NULL;
-    p->pull = pull, p->user = user;
-    const struct { uint32_t format; int channels, freq; } spec = {0x8120 /* F32LE */, channels, freq};
-    void *stream = CALL(void *(*)(uint32_t, const void *, void (*)(void *, void *, int, int), void *), OpenAudioDeviceStream)(
-        device, &spec, haptic_pull3, p);
-    if (!stream || !CALL(_Bool (*)(void *), ResumeAudioStreamDevice)(stream)) {
-        if (stream && f.DestroyAudioStream) CALL(void (*)(void *), DestroyAudioStream)(stream);
-        free(p);
-        return NULL;
-    }
-    haptic_pulls[slot].stream = stream, haptic_pulls[slot].pull = p;
-    return stream;
+int hos_sdl_hid_can(void) { return f.HidOpenPath && f.HidWrite && f.HidClose; }
+void *hos_sdl_hid_open(const char *path) {
+    if (!hos_sdl_hid_can() || !path || !*path) return NULL;
+    if (version == 3) return CALL(void *(*)(const char *), HidOpenPath)(path);
+    return CALL(void *(*)(const char *, int), HidOpenPath)(path, 0);   /* (SDL2's: not exclusive) */
 }
-int hos_sdl_audio_endpoint_alive(void *stream) {
-    if (!stream || !f.GetAudioStreamDevice || !f.AudioStreamDevicePaused) return 0;
-    return CALL(uint32_t (*)(void *), GetAudioStreamDevice)(stream) != 0 &&
-           !CALL(_Bool (*)(void *), AudioStreamDevicePaused)(stream);
+int hos_sdl_hid_write(void *hid, const void *data, int size) {
+    return hid && f.HidWrite ? CALL(int (*)(void *, const unsigned char *, size_t), HidWrite)(hid, data, (size_t)size) : -1;
 }
-void hos_sdl_audio_endpoint_close(void *stream) {
-    if (!stream || !f.DestroyAudioStream) return;
-    CALL(void (*)(void *), DestroyAudioStream)(stream);   /* (waits for the callback: call it with no lock held) */
-    for (int i = 0; i < 4; i++)
-        if (haptic_pulls[i].stream == stream) {
-            free(haptic_pulls[i].pull);   /* (the callback has returned for good: SDL_DestroyAudioStream waited for it) */
-            haptic_pulls[i].stream = NULL, haptic_pulls[i].pull = NULL;
-        }
+void hos_sdl_hid_close(void *hid) {
+    if (hid && f.HidClose) CALL(int (*)(void *), HidClose)(hid);
 }
 #undef CALL

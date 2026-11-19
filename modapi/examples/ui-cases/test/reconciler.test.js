@@ -47,6 +47,21 @@ export default {
     assert.equal(game.ui.text(), "Toggle child");
   },
 
+  "a flush cut short (no finally ran) leaves no dead UI: the next one resets the host and renders anew": async (game, assert) => {
+    await start(game, "hang");
+    assert.equal(game.ui.text(), "waiting Hang");
+    game.ui.press("Hang");
+    await assert.rejects(game.frames(1), /Timeout/);   // (cut in the middle of a render: nothing committed)
+    assert.equal(game.ui.text(), "waiting Hang");
+    game.ui.press("Hang");   // (the next request: the trees made again from their elements, the host reset)
+    await game.frames(1);
+    assert.equal(game.ui.lastBatch[0][0], "reset");
+    assert.equal(game.ui.text(), "waiting Hang");
+    game.ui.press("Hang");
+    await game.frames(1);
+    assert.equal(game.ui.text(), "came back Hang");
+  },
+
   "a component that throws is a fault naming it, and its mount goes": async (game, assert) => {
     await start(game, "throws");
     game.ui.press("Arm");

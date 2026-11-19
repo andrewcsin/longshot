@@ -50,6 +50,25 @@ function Throws() {
     h(Button, { onPress: () => setArmed(true) }, "Arm"));
 }
 
+// a render cut short (here a loop the game's time limit stops, once; an out-of-memory does the same): no catch and no
+// finally run, and the UI must not be dead after it
+let hangOnce = true;
+function Hanger() {
+  if (hangOnce) {
+    hangOnce = false;
+    for (;;) {
+      // (until the time limit: on purpose)
+    }
+  }
+  return h(Text, null, "came back");
+}
+
+function Hang() {
+  const [on, setOn] = useState(false);
+  return h(Window, { id: "hang" }, on ? h(Hanger, null) : h(Text, null, "waiting"),
+    h(Button, { onPress: () => setOn(true) }, "Hang"));
+}
+
 function Order() {
   const [flip, setFlip] = useState(false);
   if (flip)
@@ -118,7 +137,7 @@ function Tens() {
   return h(Window, { id: "tens" }, h(Text, null, "rupees " + rupees), h(Text, null, "renders " + renders.current));
 }
 
-const CASES = { keys: Keys, idle: Idle, effects: Effects, throws: Throws, order: Order, frame: Ticker, game: Rupees, purse: Purse, tens: Tens,
+const CASES = { keys: Keys, idle: Idle, effects: Effects, throws: Throws, order: Order, frame: Ticker, game: Rupees, purse: Purse, tens: Tens, hang: Hang,
   settings: Settings, slots: Slots, chat: Chat, refused: Refused };
 
 function Pick() {

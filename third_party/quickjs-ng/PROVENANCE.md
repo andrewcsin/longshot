@@ -1,0 +1,29 @@
+QuickJS-ng 0.18.0, from https://github.com/quickjs-ng/quickjs (tag v0.18.0, the tag's source archive
+quickjs-0.18.0.tar.gz, sha256 28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd), unmodified: the
+interpreter and what it includes, quickjs.c, quickjs.h, quickjs-atom.h, quickjs-opcode.h, quickjs-c-atomics.h,
+libregexp.c/.h, libregexp-opcode.h, libunicode.c/.h, libunicode-table.h, dtoa.c/.h, cutils.h, list.h and the three
+builtin-*.h files quickjs.c includes (Array.fromAsync and the Iterator.zip helpers, as the release ships them compiled),
+and LICENSE. MIT license (LICENSE).
+
+Not taken: quickjs-libc (the std and os modules: files, processes, timers), qjs and qjsc, the tests and the build files.
+The modding API spec (sections 7.2 and 12.3) gives a mod's script the language and `longshot` only.
+
+The script runtime of script mods (host/modapi/runtime.c, host/modapi/bindings.c; the Modding API Plan's M4 piece 3 and
+its spike S6). Built by nx2/build.py (QUICKJS_SOURCES, QUICKJS_FLAGS) into every game, and used only when a script mod is
+on: with none, no runtime is created. How it is held in (docs/modding/scripting.md#what-a-script-cannot-do):
+
+- one JSRuntime per mod, made with JS_NewRuntime2 and an allocator of Longshot's that charges one counter per mod (the
+  heap limit, workers included once there are workers); out of memory cannot be caught by the script from 0.18 on;
+- the context gets the base objects, Date, RegExp, JSON, Proxy, Map/Set, typed arrays, Promise and WeakRef; not
+  `performance`, `atob`/`btoa` or DOMException. The eval intrinsic stays (modules are compiled through it), and a prelude
+  takes `eval`, the Function constructors, `SharedArrayBuffer` and `Atomics` away and freezes the built-ins before the
+  mod's code runs;
+- an interrupt handler, polled by the interpreter every 10,000 ticks, stops a callback past its budget; native builtins,
+  the garbage collector and Longshot's own bindings are not polled, so an overrun there is counted when they return;
+- modules are read as source from the mod's own folder only; bytecode (JS_ReadObject) is never read from a mod.
+
+upstream: https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz
+upstream-sha256: 28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd
+upstream-root: quickjs-0.18.0
+
+tree-sha256: 3645cd9357f91885449e5893935a25762caad253baa1c20cf3b283abdff8d1eb

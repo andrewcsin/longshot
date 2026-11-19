@@ -148,6 +148,9 @@ static bool cheat_chooses(int) { return false; }
 static bool age_shown(int) { return false; }
 static const char* cheat_confirm(int) { return nullptr; }
 static bool is_share_row(const Row&) { return false; }
+static bool is_nfc_tap(const Row&) { return false; }      // (main's NFC tab's rows: no NFC rows are in this fixture)
+static bool is_nfc_remove(const Row&) { return false; }
+static bool is_nfc_scan(const Row&) { return false; }
 static bool has_prompt(const Row& selr, int action, const char* text) {
     const FieldRow* field = nullptr;
     const TextField* editing = nullptr;
@@ -1551,8 +1554,9 @@ def main():
     host_struct = between(api, "typedef struct MkwVkHost {", "} MkwVkHost;")
     members = [l.strip() for l in host_struct.splitlines() if l.strip().endswith(");") and "(*" in l]
     # (the settings path, main's four playback callbacks (interface 24, appended after it), main's microphone test (interface 25), main's performance summary (26), frame trace (27),
-    # out-of-memory (28), fullscreen monitor (29) and opt-in performance sample callbacks (30: the performance summary's pose, perf_tracking), then the combined co-op callbacks)
-    if members[-19:] != ["const char *(*options_path)(void);", "int (*audio_output_count)(void);",
+    # out-of-memory (28), fullscreen monitor (29) and opt-in performance sample callbacks (30: the performance summary's pose, perf_tracking), main's later callbacks (31..34:
+    # the Rumble test, the NFC tags and their scan, the A/B's frame side), then the combined co-op callbacks)
+    if members[-28:] != ["const char *(*options_path)(void);", "int (*audio_output_count)(void);",
                          "int (*audio_output_info)(int index, char *id, int id_capacity, char *name, int name_capacity);",
                          "void (*audio_output_select)(const char *id);", "int (*audio_output_state)(void);",
                          "int (*mic_test)(int enabled, int gain, int *levels);",
@@ -1563,23 +1567,32 @@ def main():
                          "int (*monitor_info)(int index, struct MkwVkMonitor *out);",
                          "void (*monitor_select)(const char *id);",
                          "void (*perf_tracking)(int enabled);",
+                         "void (*rumble_test)(void);",
+                         "int (*nfc_count)(void);",
+                         "const char *(*nfc_name)(int index);",
+                         "int (*nfc_tap)(int index);",
+                         "int (*nfc_state)(void);",
+                         "const char *(*nfc_dir)(void);",
+                         "int (*nfc_scan)(int start);",
+                         "const char *(*nfc_scan_name)(void);",
+                         "int (*ab_frame)(int64_t from_ns, int64_t to_ns);",
                          "void (*coop_view)(MkwVkCoopView *out);",
                          "int (*coop_command)(int cmd, const char *text, uint32_t number);",
                          "int (*coop_feature)(int index, MkwVkCoopFeature *out);",
                          "int (*coop_overlay)(MkwVkCoopOverlay *out, int labels);",
                          "int (*coop_feed)(MkwVkCoopFeed *out);",
                          "int (*coop_chat)(int command, const char *text, uint32_t number);"]:
-        raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow the playback callbacks, the microphone test and main's performance, out-of-memory, monitor and opt-in performance sample callbacks, which follow options_path, in host initializer order")
+        raise SystemExit("FAIL: vk_api.h: combined co-op callbacks must follow the playback callbacks, the microphone test and main's performance, out-of-memory, monitor, opt-in performance sample, Rumble test, NFC and A/B callbacks, which follow options_path, in host initializer order")
     if version != 40:
         raise SystemExit("FAIL: vk_api.h: the members' path tag and HOS_COOP_CMD_DIRECT are API 30, the version gate's notice kind API 31, the view's terms number API 32, "
                          "the mark's cutscene label (HOS_COOP_MARK_EVENT) API 33")
-    need(backend, r"host_take_text, hos_options_file,\s*hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,\s*hos_mic_test, hos_perf_info, host_main_thread_times, host_out_of_memory,\s*hos_monitor_count, hos_monitor_info, hos_monitor_select, hos_perf_tracking,\s*hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
+    need(backend, r"host_take_text, hos_options_file,\s*hos_audio_output_count, hos_audio_output_info, hos_audio_output_select, hos_audio_output_state,\s*hos_mic_test, hos_perf_info, host_main_thread_times, host_out_of_memory,\s*hos_monitor_count, hos_monitor_info, hos_monitor_select, hos_perf_tracking,\s*hos_sdl_rumble_test,\s*hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,\s*hos_ab_frame,[^\n]*\n\s*hos_coop_menu_view, hos_coop_menu_command, hos_coop_menu_feature,\s*hos_coop_overlay_snapshot,\s*hos_coop_feed, hos_coop_chat_command,\s*\};",
          "rx_backend.c: vk_host does not end with the combined co-op callbacks")
-    need(menu, r"TAB_DEBUG = 4,[^\n]*\n\s*TAB_COOP = 5,[^\n]*\n\s*TAB_COUNT = 6,", "vk_menu.cpp: the Co-op tab is not the strip's last")
-    need(menu, r'tab_titles\[TAB_COUNT\] = \{"Graphics", "Audio", "Gameplay", "Controls", "Debug", "Co-op"\}', "vk_menu.cpp: no Co-op title")
+    need(menu, r"TAB_NFC = 4,[^\n]*\n\s*TAB_DEBUG = 5,[^\n]*\n\s*TAB_COOP = 6,[^\n]*\n\s*TAB_COUNT = 7,", "vk_menu.cpp: the Co-op tab is not the strip's last")
+    need(menu, r'tab_titles\[TAB_COUNT\] = \{"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Debug", "Co-op"\}', "vk_menu.cpp: no Co-op title")
     slots = re.search(r"int scrolled_to\[TAB_RULES \+ 1\] = \{([^}]*)\}", menu).group(1)
-    if slots.count("-1") != 10:
-        raise SystemExit("FAIL: vk_menu.cpp: scrolled_to does not start every slot at -1 (TAB_RULES + 1 = 10 of them)")
+    if slots.count("-1") != 11:
+        raise SystemExit("FAIL: vk_menu.cpp: scrolled_to does not start every slot at -1 (TAB_RULES + 1 = 11 of them)")
     need(menu, r"TAB_FPS_DEV = TAB_MOTION \+ 1,[^\n]*\n\s*TAB_PAGE = TAB_FPS_DEV \+ 1,[^\n]*\n\s*TAB_RULES = TAB_PAGE \+ 1\b", "vk_menu.cpp: the Room rules page has no slot of its own")
     for call in ("key == row_key(r, ini_key(r))", 'fprintf(f, "%s=%d\\n", row_key(r, ini_key(r)), saved_value(r.value))'):
         if call not in block(menu, "void save() {"):

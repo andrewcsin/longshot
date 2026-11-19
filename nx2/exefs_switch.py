@@ -43,7 +43,15 @@ What is not switched, and built in as before (on: applied; off: left out):
   are switches, so no code of a mod that is off is in the game);
 - two switched mods whose hooks' ways back (exefs_patches.make_returns) depend on the other being there (entangled);
 - where more than CAP switches touch one function (a version for each of their states: 2 to the power of their number),
-  the ones lowest in the list are built in for good: the lift decides that, after the plan (analyse).
+  the ones last in the switches' order (plan: it follows what each mod writes, not the list) are built in for good,
+  each as its mod is at the build: the lift decides that, after the plan (analyse).
+
+The lift's key (exefs_patches.bytes_key) holds what the switched mods write, their numbers and, where two of them write
+one byte, their order; not whether a mod is on, nor the order of mods that do not meet. So a mod switched, mods reordered
+that do not overlap, or another profile with the same accepted code mods keep the translation (Modding API spec 5.4).
+Where a mod's state is in the translated code, a build translates again exactly then: a switch the lift built in for
+good (analyse) whose mod is now in the other state (rebuilt_for, nx2/make_game.py), and a mod that is no switch at all
+(not in the list above: its bytes are applied or not, which the key holds).
 
 LONGSHOT_PATCH_SWITCH is not in the lift's key by its name: what it changes is in the files' list, which is.
 """
@@ -107,6 +115,27 @@ def plan(main, files, sites, log=print, barred=None):
             for f in fs:
                 if f["switch"] is None:   # (a mod that is off and no switch: not in the game, as before)
                     f["kind"], f["note"], f["writes"] = "off", "", []
+    # (the switches are numbered by what they write, not by the list's place: by the first byte each writes, then by all it
+    # writes. a64_switch.c's tables are by number, and the lift's key (exefs_patches.bytes_key) holds the numbers, so two lists
+    # with the same mods in another order, or other mods on or off, number them alike and share one translation; mods that
+    # write the same bytes alike keep the list's order between them. Where more than CAP switches meet in one function, the
+    # last ones in this order are built in for good: analyse)
+    import hashlib
+    first, digest = {}, {}
+    for mod in switched:
+        h = hashlib.sha1(b"exefs-switch-mod\0", usedforsecurity=False)
+        first[mod] = min((o for f in mods[mod] if f["switch"] is not None for o, _ in f["writes"]), default=0)
+        for f in mods[mod]:
+            if f["switch"] is not None:
+                h.update(struct.pack("<I", len(f["writes"])))
+                for o, b in f["writes"]:
+                    h.update(struct.pack("<IB", o, b))
+        digest[mod] = h.digest()
+    number = {mod: n for n, mod in enumerate(sorted(switched, key=lambda m: (first[m], digest[m], switched.index(m))))}
+    for mod in switched:
+        for f in mods[mod]:
+            if f["switch"] is not None:
+                f["switch"] = number[mod]
     if switched:
         log("exefs: %d mod%s switched at a start, without a build: %s" % (len(switched), "" if len(switched) == 1 else "s",
                                                                          ", ".join(switched)))
@@ -198,17 +227,19 @@ class Sets:
         game = getattr(main, "exefs_game", {})
         self.base = main.base
         self.code_end = main.base + main.segments[1][0]
-        self.sets = []      # [{"mod", "on", "files": [(file, hash)]}], a switch each
-        self.state = []     # each switch: "switch", or built in for good: "on" (applied), "off" (left out)
-        index = {}
+        # (by the plan's numbers, which follow what each switch writes (plan), not the list's order: a64_switch.c's plan table
+        # is by these numbers, as exefs_patches.txt's "+switch<n>" are)
+        numbers = sorted({f["switch"] for f in files if f.get("switch") is not None})
+        index = {k: i for i, k in enumerate(numbers)}
+        self.sets = [{"mod": "", "on": False, "files": []} for _ in numbers]   # a switch each: {"mod", "on", "files": [(file, hash)]}
+        self.state = ["switch"] * len(numbers)   # each switch: "switch", or built in for good: "on" (applied), "off" (left out)
         for f in files:
             k = f.get("switch")
             if k is not None:
-                if k not in index:
-                    index[k] = len(self.sets)
-                    self.sets.append({"mod": f["mod"], "on": bool(f["on"]), "files": []})
-                    self.state.append("switch")
-                self.sets[index[k]]["files"].append((f["file"], f["hash"]))
+                s = self.sets[index[k]]
+                if not s["files"]:
+                    s["mod"], s["on"] = f["mod"], bool(f["on"])
+                s["files"].append((f["file"], f["hash"]))
         places = {main.base + o for f in files if f.get("switch") is not None for o, _ in f["writes"]}
         self.game = {a: game.get(a - main.base, 0) for a in places}
         self.at = collections.defaultdict(list)   # address -> [(switch or None: a mod built in as before, byte)], in order
@@ -424,7 +455,7 @@ def analyse(L, img, sets, log=print):
     """{entry: (its switches in order, [(state bits, the lifter view of that state or None when it is the function as
     written)])} for the functions whose code depends on a switch. Two things build switches in for good (as applied
     when their mod is on at the build, left out when it is off), after which the analysis starts again:
-    - more than CAP switches touch a function: the ones lowest in the list;
+    - more than CAP switches touch a function: the ones last in the switches' order (plan's numbers);
     - a version would stop where the function as written does not, at a call or a branch into code the lift has no
       function for (entries() gives the lift the calls of every state's own words; this is for what it cannot see):
       the function's switches. Such a mod then takes a build to switch, as before, and no state traps"""
@@ -622,6 +653,36 @@ LINE = re.compile(r"^\{ extern uint8_t %s\[\];.*\n" % FLAG, re.M)
 NOTE = "/* @line "   # (a64_switch.c: "/* @line f_<addr> <the line> */")
 BLOCK = re.compile(r"^#define (f_[0-9a-f]+) (f_[0-9a-f]+__s\d+)\n", re.M)
 INCLUDE = '#include "a64.h"\n'
+
+
+def baked(gen):
+    """{plan number: True (built in for good as applied) or False (left out)} for the switches the lift in gen built in for
+    good (a64_switch.c's hos_patch_plan); {} without the file or without any"""
+    try:
+        with open(os.path.join(gen, FILE), encoding="utf-8", newline="") as f:
+            text = f.read(1 << 20)   # (the tables come first, after the declarations and the lines)
+    except OSError:
+        return {}
+    count = re.search(r"^const uint32_t hos_patch_plan_count = (\d+);", text, re.M)
+    plan = re.search(r"^const uint8_t hos_patch_plan\[\] = \{([^}]*)\};", text, re.M)
+    if not count or not plan:
+        return {}
+    values = [int(x) for x in plan.group(1).split(",") if x.strip()][:int(count.group(1))]
+    return {k: v == BUILT_IN for k, v in enumerate(values) if v in (BUILT_IN, LEFT_OUT)}
+
+
+def rebuilt_for(gen, files):
+    """(nx2/make_game.py, before it keeps a translation) [(mod, built in as on)] for each switch the translation in gen built in
+    for good as its mod was then, and whose mod is in the other state now: that translation has the mod's state in its code,
+    so it is translated again. The lift's key holds no mod's state (which mods are on), so this is the one place a switched
+    mod's state needs another translation. files: collect's, the plan made (the numbers are the key's, so they match a kept
+    translation's)"""
+    out = []
+    for k, was in sorted(baked(gen).items()):
+        fs = [f for f in files if f.get("switch") == k]
+        if fs and bool(fs[0]["on"]) != was:
+            out.append((fs[0]["mod"], was))
+    return out
 
 
 def lines(gen):

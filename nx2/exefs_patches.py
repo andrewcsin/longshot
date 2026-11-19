@@ -939,15 +939,32 @@ def bytes_key(files):
     never equals another key's form"""
     import hashlib
     if any(f.get("switch") is not None for f in files):
-        # (with switches, nx2/exefs_switch.py: the lift also depends on which file wrote a byte, in which order, and which
-        # switch it is of. Whether a switched mod is on is in it too: the lift builds a switch in for good, as on or as
-        # off, where more than exefs_switch.CAP of them touch one function. Still no names)
-        h = hashlib.sha1(b"exefs-switch-1\0", usedforsecurity=False)
-        for f in files:
-            if f["kind"] in ("code", "data"):
-                h.update(struct.pack("<hBI", -1 if f.get("switch") is None else f["switch"], bool(f["on"]), len(f["writes"])))
-                for o, b in f["writes"]:
-                    h.update(struct.pack("<IB", o, b))
+        # (with switches, nx2/exefs_switch.py: the lift also depends on which switch wrote a byte, and on the order of the
+        # writers of a byte a switch writes. Not on whether a switched mod is on, nor on the list's order of mods that do not
+        # meet: the plan numbers the switches by what they write, so another list of the same mods (another profile, a mod
+        # switched, mods moved that do not overlap) keeps the translation (Modding API spec 5.4). A switch the lift builds in
+        # for good is built in as its mod is at that build: exefs_switch.rebuilt_for finds one switched since. Still no names)
+        import collections
+        h = hashlib.sha1(b"exefs-switch-2\0", usedforsecurity=False)
+        code = [f for f in files if f["kind"] in ("code", "data")]
+        for f in sorted((f for f in code if f.get("switch") is not None), key=lambda f: f["switch"]):   # (stable: a mod's files
+            h.update(struct.pack("<HI", f["switch"], len(f["writes"])))                                # in their order)
+            for o, b in f["writes"]:
+                h.update(struct.pack("<IB", o, b))
+        fixed = applied([f for f in code if f.get("switch") is None])   # (the mods that are no switch: built in as they are)
+        h.update(struct.pack("<I", len(fixed)))
+        for o, b in sorted(fixed.items()):
+            h.update(struct.pack("<IB", o, b))
+        writers = collections.defaultdict(list)
+        for f in code:
+            for o, b in f["writes"]:
+                writers[o].append((-1 if f.get("switch") is None else f["switch"], b))
+        for o in sorted(writers):   # (a byte several files write and a switch among them: their order, the list's)
+            w = writers[o]
+            if len(w) > 1 and any(k >= 0 for k, _ in w):
+                h.update(struct.pack("<IH", o, len(w)))
+                for k, b in w:
+                    h.update(struct.pack("<hB", k, b))
         return h.hexdigest()
     h = hashlib.sha1(b"exefs-bytes-1\0", usedforsecurity=False)
     for o, b in sorted(applied(files).items()):

@@ -139,6 +139,14 @@ class LiftKey(unittest.TestCase):
             self.assertNotEqual(key([A, B, off], "on"), key([A, B, off]))    # (=on: it stays out of it)
             self.assertEqual(key([A, B, off], "on"), unset)
             self.assertEqual(key([A, B, off], "0"), key([A, B], "0"))
+            # (Modding API spec 5.4, the review's suggestion: profiles with the same accepted code mods share one build. Whether a
+            # switched mod is on, and the list's order of mods that do not write one byte, are not in the key; the order of two
+            # that do is, the lower one's bytes being the ones built in)
+            self.assertEqual(key([A, B, dict(off, on=True)]), key([A, B, off]))
+            self.assertEqual(key([dict(A, on=False), B]), unset)
+            self.assertEqual(key([C, A, B]), key([A, B, C]))
+            self.assertEqual(key([A, C, B]), key([A, B, C]))
+            self.assertNotEqual(key([B, A]), unset)                          # (A and B both write 0x1900)
             # (the variable alone, the files' list the same: no change; make_game.LIFT_ENV_NOT_OUTPUT says why)
             files = copy.deepcopy([A, B])
             exefs_switch.plan(None, files, [], log=lambda *_: None)
@@ -148,6 +156,26 @@ class LiftKey(unittest.TestCase):
             self.assertIn(exefs_switch.ENV, make_game.LIFT_ENV_NOT_OUTPUT)
             self.assertTrue(make_game.lift_reads_env("A64_MARK_EACH"))       # (nx2/chunks.py, exefs_switch.py: hashed by its prefix)
             self.assertTrue(make_game.lift_reads_env(ep.ENV + "_SHA1"))
+
+    def test_rebuilt_for(self):
+        # (the one case a switched mod's state needs another translation: a switch the kept translation built in for good, as on
+        # or as left out, whose mod is in the other state now. nx2/make_game.py then lifts again)
+        import exefs_switch
+        with tempfile.TemporaryDirectory(prefix="exefs-key-") as tmp:
+            self.assertEqual(exefs_switch.rebuilt_for(tmp, []), [])        # (no a64_switch.c: nothing kept)
+            with open(os.path.join(tmp, exefs_switch.FILE), "w") as o:
+                o.write("const uint32_t hos_patch_plan_count = 3;\nconst uint8_t hos_patch_plan[] = {0, %d, %d};\n"
+                        % (exefs_switch.BUILT_IN, exefs_switch.LEFT_OUT))
+            self.assertEqual(exefs_switch.baked(tmp), {1: True, 2: False})
+            files = [dict(A, switch=0), dict(B, switch=1, on=True), dict(C, switch=2, on=False)]
+            self.assertEqual(exefs_switch.rebuilt_for(tmp, files), [])
+            files[0]["on"] = False   # (a live switch: no translation)
+            self.assertEqual(exefs_switch.rebuilt_for(tmp, files), [])
+            files[1]["on"], files[2]["on"] = False, True
+            self.assertEqual(exefs_switch.rebuilt_for(tmp, files), [("HUD", True), ("Other", False)])
+        text = (ROOT / "nx2/make_game.py").read_text(encoding="utf-8")
+        self.assertIn("rebuilt = exefs_switch.rebuilt_for(gen_dir, patch_files)", text)
+        self.assertLess(text.index("rebuilt = exefs_switch.rebuilt_for("), text.index("def translate():"))
 
     def test_make_game_uses_it(self):
         text = (ROOT / "nx2/make_game.py").read_text(encoding="utf-8")

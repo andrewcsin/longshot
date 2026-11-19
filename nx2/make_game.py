@@ -3242,6 +3242,17 @@ def main(a=None):
     # rebuild after a change to host/ alone skips the minutes of the lift)
     key = lift_key(exefs, work, env)
     gen_dir = os.path.join(work, "sa", "gen")
+    # (longshot) the lift's key holds no mod's state, so profiles and switched mods share a translation (nx2/exefs_switch.py). The
+    # one exception: a switch the kept translation built in for good (a third mod on one function, or a version that would stop
+    # at code that is no function) is in its code as its mod was then. Switched since, the game is translated again
+    import exefs_switch
+    rebuilt = exefs_switch.rebuilt_for(gen_dir, patch_files)
+    for mod, was in rebuilt:
+        print("exefs: %s: the translation has its code built in for good as %s, and it is %s now: the game is translated again"
+              % (mod, "on" if was else "off", "off" if was else "on"), flush=True)
+    if rebuilt:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(gen_dir, LIFT_KEY))
     # (a lifted file cut short, "g_module_b" where g_module_base was, stops the compile at every try. Before the compile
     # every one must end as a function does: one that does not is translated again, once; a second time says what to check)
     kept_lift = []   # (build.py's --kept-lift: the lift skipped, its objects by the kept list)
@@ -3281,7 +3292,9 @@ def main(a=None):
                 # boundaries and hot pieces too, so its key is taken again after it)
                 lifts = _lift_store.root()
                 share = lift_share_key(exefs, work, out, env) if lifts else None
-                if share and _lift_store.restore(lifts, share, work, bad=lambda: lifted_cut_short(gen_dir)):
+                # (a copy whose switches built in for good are in another state than the mods now: not taken, as above)
+                if share and _lift_store.restore(lifts, share, work, bad=lambda: lifted_cut_short(gen_dir) or
+                                                 exefs_switch.rebuilt_for(gen_dir, patch_files)):
                     print("the game was translated with these tools in another work folder: its translation is copied (%s)" %
                           os.path.join(lifts, share), flush=True)
                     key = lift_key(exefs, work, env)

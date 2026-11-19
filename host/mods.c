@@ -1097,10 +1097,12 @@ static void exefs_status(const char *game_dir) {
             char path[MAX_PATH], want[MAX_PATH + 64];
             snprintf(path, sizeof path, m->patch_set ? "%s/%s" : "%s/exefs/%s", m->path, fd.cFileName);
             for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
-            if (!strcmp(m->code, "unnamed")) {   /* (its names the list cannot hold: no line of it is this mod's, none is looked for) */
+            if (!code_hashed(m)) {   /* (its names the list cannot hold: no line of it is this mod's, none is looked for; or a code
+                                        file of it cannot be read or is over 64 MB: none is read again, the build left them out) */
                 m->exefs_files++, m->exefs_waiting++;
-                hos_log("mods: %s: ExeFS %s: not applied: its mod's name or a code file's name is not UTF-8 text or holds a tab or a "
-                        "line break", m->name, fd.cFileName);
+                hos_log("mods: %s: ExeFS %s: not applied, and not read: %s", m->name, fd.cFileName, !strcmp(m->code, "unnamed")
+                        ? "its mod's name or a code file's name is not UTF-8 text or holds a tab or a line break"
+                        : "a code file of its mod cannot be read or is over 64 MB");
                 continue;
             }
             int ok;

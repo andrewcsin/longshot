@@ -333,7 +333,7 @@ def main():
         ep.write_list(files, listing)
         text = open(listing, encoding="utf-8").read()
         need(("a-bridge\tSubSdk7\t%08x\tmodule\t\n" % ep.fnv32(BRIDGE)) in text and "d-off" not in text and
-             ("j-new\tsubsdk8\t%08x\tunaccepted\tnot accepted yet: the Mods tab asks first\n" % ep.fnv32(BRIDGE)) in text and
+             "j-new\tsubsdk8\t\tunaccepted\tnot accepted yet: the Mods tab asks first\n" in text and   # (not read: no FNV-1a)
              "c-hooker\tsubsdk9\t%08x\tunsupported\tit changes the game's code" % ep.fnv32(HOOKER) in text,
              "the modules' lines in exefs_patches.txt:\n" + text)
         # (the bounds of one build: a file over its size is not read, and the modules together; a code file over its size

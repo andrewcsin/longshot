@@ -28,6 +28,8 @@ list before and after. Checked:
   never code+switch<n>); "accepted" twice in an entry: the first counts on both sides, in either order, and one that is
   not a string (null too) matches nothing and is no migration; a folder in atmosphere/exefs_patches/ that also has a
   romfs, exefs or cheats folder is no patch set on either side, and the game's hash is the build's for each layout;
+  the files of a mod not accepted, or with a code file over 64 MB, are not read by the build (listed without their
+  FNV-1a, a module too) or at the game's start, and an accepted mod's are read once for a whole build;
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -374,7 +376,7 @@ def build_entry(built, tmp):
              "a mod not accepted, or changed since, is not left out: %r" % kinds(files))
         listing = g.top / "exefs_patches.txt"
         ep.write_list(files, str(listing))
-        need("d\tx.pchtxt\t%08x\tunaccepted\tnot accepted yet: the Mods tab asks first\n" % fnv32(b"@nsobid-00\n")
+        need("d\tx.pchtxt\t\tunaccepted\tnot accepted yet: the Mods tab asks first\n"   # (not read: no FNV-1a)
              in listing.read_text(encoding="utf-8"), "exefs_patches.txt does not say a mod was left out as not accepted")
         # (the migration: d's patch file applied by the last build, and no "accepted" in its entry; c has one: not taken)
         (g.dir / "exefs_patches.txt").write_text("# list\nd\tx.pchtxt\t%08x\tcode\t\n" % fnv32(b"@nsobid-00\n"), encoding="utf-8")
@@ -842,6 +844,71 @@ def patch_sets(built, tmp):
     print("ok: a patch set is one with no romfs, exefs or cheats folder, in the game and the build, and their hashes agree")
 
 
+class fake_build:
+    """exefs_patches.collect and exefs_modules.collect with no game code (as build_entry has them): every file read counts as
+    one that changes code; .opened holds the names of the files the build opens through nx2/exefs_patches.py (code_bytes,
+    which nx2/exefs_modules.py reads modules with too)"""
+
+    def __enter__(self):
+        import builtins
+        self.opened = []
+        fakes = {"kit": types.ModuleType("kit"), "nso2": types.ModuleType("nso2"), "nso": types.ModuleType("nso")}
+        fakes["nso"].Nso = lambda path: None
+        self.modules = {name: sys.modules.get(name) for name in fakes}
+        sys.modules.update(fakes)
+        self.kept = {name: getattr(ep, name) for name in ("Main", "classify_file", "port_sites", "parse_file", "make_returns")}
+        ep.Main, ep.classify_file = (lambda nso_main: None), (lambda main, name, raw: ("code", "", {}))
+        ep.port_sites, ep.parse_file = (lambda: []), (lambda main, name, raw: {})
+        ep.make_returns = lambda main, files, log=print: []
+        ep.open = lambda path, *a, **k: (self.opened.append(os.path.basename(str(path))), builtins.open(path, *a, **k))[1]
+        ep._read.clear()
+        return self
+
+    def __exit__(self, *exc):
+        for name, module in self.modules.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+        for name, value in self.kept.items():
+            setattr(ep, name, value)
+        del ep.open
+
+
+def unread_files(built, tmp):
+    """The files of a mod whose code is not accepted, or cannot be read (a code file over 64 MB), are not read: not by the
+    build (listed without their FNV-1a, a module too) nor at the game's start; an accepted mod's files are read once for a
+    whole build (its hash, the patch files' and the modules' collection), and those bytes are the ones built in"""
+    g = Game(built, tmp / "unread", [])
+    mods = g.dir / "mods"
+    for name, files in (("big", ("a.pchtxt", "b.ips")), ("good", ("g.pchtxt",)), ("new", ("c.pchtxt", "subsdk0"))):
+        (mods / name / "exefs").mkdir(parents=True)
+        for f in files:
+            (mods / name / "exefs" / f).write_bytes(b"@nsobid-00\n")
+    with open(mods / "big" / "exefs" / "b.ips", "r+b") as f:   # (over 64 MB, sparse where the disk can)
+        f.truncate((64 << 20) + 1)
+    (g.dir / "mods.json").write_text(json.dumps({"mods": [entry("big", True, accepted="fnv1a64:0000000000000000"),
+                                                          entry("good", True, accepted=code_hash(mods / "good" / "exefs"))]}),
+                                     encoding="utf-8")
+    import exefs_modules
+    with clean_env(), fake_build() as b:
+        files = ep.collect(str(g.top / "exefs"), str(g.dir), lambda *_: None)
+        modules = exefs_modules.collect(str(g.top / "exefs"), str(g.dir), None, lambda *_: None)
+        got = [(f["mod"], f["file"], f["kind"], f["hash"]) for f in files]
+        need(got == [("big", "a.pchtxt", "unaccepted", ""), ("big", "b.ips", "unaccepted", ""),
+                     ("good", "g.pchtxt", "code", "%08x" % fnv32(b"@nsobid-00\n")), ("new", "c.pchtxt", "unaccepted", "")],
+             "the build's patch files of mods not accepted, or unreadable: %r" % got)
+        need([(f["mod"], f["file"], f["kind"], f["hash"], f["sha1"]) for f in modules] == [("new", "subsdk0", "unaccepted", "", "")],
+             "the build's code module of a mod not accepted: %r" % modules)
+        need(b.opened.count("g.pchtxt") == 1 and not set(b.opened) & {"a.pchtxt", "b.ips", "c.pchtxt", "subsdk0"},
+             "the build reads files of mods not accepted, or an accepted one's more than once: %r" % b.opened)
+    start, end, log = g.run(ops=["code", 0, "note", 0])
+    need("code 0 1 This mod changes the game's code (2 patch files in its exefs folder), and one of those files cannot be read"
+         in log and "big: ExeFS a.pchtxt: not applied, and not read: a code file of its mod cannot be read or is over 64 MB" in log
+         and "big: ExeFS b.ips: not applied, and not read" in log, "the game's start with a code file over 64 MB:\n" + log)
+    print("ok: the files of a mod not accepted or unreadable are not read, by the build or the game; an accepted one's once")
+
+
 def unknown_kept(built, tmp):
     g = Game(built, tmp / "kept", ["a", "b", "new"])
     path = g.dir / "mods.json"
@@ -1281,6 +1348,7 @@ def main():
         migration_kinds(built, tmp)
         accepted_twice(built, tmp)
         patch_sets(built, tmp)
+        unread_files(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         migration(built, tmp)

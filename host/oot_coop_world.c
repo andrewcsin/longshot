@@ -321,6 +321,9 @@ static struct {
     TestHit test[TEST_HITS];     /* HOS_COOP_TEST_BOSS_HIT: the hits on her (a test switch), each at_s seconds after this game's copy of her is in the fight */
     unsigned test_n, test_death;
     int32_t test_before, test_after;   /* her cell as the writer found it before the game's Life step and left it after */
+    TestHit ltest[TEST_HITS];    /* HOS_COOP_TEST_LINK_HIT: the hits on Link (a test switch), each at_s seconds after rule 52's percentage first reads above 100 */
+    unsigned ltest_n, ltest_i;
+    uint64_t ltest_start_ms;     /* when the percentage first read above 100 (0: it does not now) */
 } W = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
 
 /* The damage the local Link takes at the shared world's difficulty (rule 52): the percentage the walk published (0 and 100: none) and the carry of the scaled hits. Atomics: the damage hook runs on
@@ -1430,6 +1433,59 @@ static void test_hits_parse(const char *s) {
     hos_log("coop: test: HOS_COOP_TEST_BOSS_HIT is on: %u hits through the game's own Life step on her Life component, each after this game's copy of her is in the fight (a test switch: aim, hit zones, her guard windows and the real hit amounts are not exercised)", n);
 }
 
+/* HOS_COOP_TEST_LINK_HIT=<quarters>@<seconds>,... (a TEST switch, H5 of the Gohma holds: what rule 52 does to the damage Link takes in her fight): hits on LINK's own Life component, made through the game's own
+   Life step as the boss hits are (the amount at +0x228 of the component, put back after the call), so that the damage hook (host/oot_damage.c) scales each with rule 52's percentage and carry as it does any hit
+   Link takes. Each hit is made that many seconds after the percentage first reads above 100 (the rule on, two players or more in the fight), and the seconds start again after the percentage was back at 100.
+   Protect hearts must be off (it keeps Link's life). Nothing else is touched. */
+static void link_hits_parse(const char *s) {
+    W.ltest_n = 0;
+    if (!s || !*s) return;
+    TestHit t[TEST_HITS];
+    unsigned n = 0;
+    for (const char *p = s; *p;) {
+        char *end;
+        const unsigned long quarters = strtoul(p, &end, 10);
+        if (end == p || *end != '@' || quarters < 1 || quarters > 40 || n >= TEST_HITS) { n = 0; break; }
+        p = end + 1;
+        const unsigned long at = strtoul(p, &end, 10);
+        if (end == p || at > 3600 || (*end && *end != ',')) { n = 0; break; }
+        t[n].points = (uint32_t)quarters, t[n].at_s = (uint32_t)at, n++;
+        p = *end ? end + 1 : end;
+    }
+    if (!n) {
+        hos_log("coop: test: HOS_COOP_TEST_LINK_HIT is \"quarters@seconds,...\" (1 to 40 quarter hearts, up to %u seconds after rule 52's percentage first reads above 100, at most %u hits); stopped at \"%s\"", 3600u, (unsigned)TEST_HITS, s);
+        return;
+    }
+    memcpy(W.ltest, t, n * sizeof *t), W.ltest_n = n;
+    hos_log("coop: test: HOS_COOP_TEST_LINK_HIT is on: %u hits through the game's own Life step on Link's Life component, each after rule 52's percentage first reads above 100 (a test switch: the damage hook scales each as any hit Link takes; Protect hearts must be off)", n);
+}
+
+static void link_test_hit(Ctx *c, uint64_t actor, uint64_t now) {
+    if (W.ltest_i >= W.ltest_n) return;
+    const uint32_t pct = __atomic_load_n(&DM.pct, __ATOMIC_RELAXED);
+    if (pct <= 100) {   /* (the damage is the game's own: nothing is made, and the seconds start again) */
+        W.ltest_start_ms = 0;
+        return;
+    }
+    if (!W.ltest_start_ms) W.ltest_start_ms = now ? now : 1;
+    const TestHit *h = &W.ltest[W.ltest_i];
+    if (now - W.ltest_start_ms < (uint64_t)h->at_s * 1000u) return;
+    const uint64_t parts = actor ? rd64(c, actor + A_PARTS) : 0, life = parts ? rd64(c, parts + PARTS_LIFE) : 0, cell = life ? rd64(c, life + LIFE_CELL) : 0;
+    if (!cell || !a64_lookup(LIFE_STEP_FN)) {
+        hos_log("coop: test: HOS_COOP_TEST_LINK_HIT: Link's Life component was not found (his actor %#llx): no hit is made", (unsigned long long)actor);
+        W.ltest_i = W.ltest_n;
+        return;
+    }
+    const uint32_t was = rd32(c, life + LIFE_HIT_AMOUNT), before = rd32(c, cell + CELL_VALUE);
+    recomp_store32(c, life + LIFE_HIT_AMOUNT, h->points);
+    const Call k = {.x = {life}};
+    game_call(c, LIFE_STEP_FN, &k);
+    recomp_store32(c, life + LIFE_HIT_AMOUNT, was);
+    const uint32_t after = rd32(c, cell + CELL_VALUE);
+    hos_log("coop: test: HOS_COOP_TEST_LINK_HIT: hit %u of %u (%u quarter hearts) at %u%%: Link's life %u -> %u (lost %u)", W.ltest_i + 1u, W.ltest_n, h->points, pct, before, after, before > after ? before - after : 0u);
+    W.ltest_i++;
+}
+
 static void boss_test_hit(Ctx *c, Enemy *e, unsigned *done, uint64_t now) {
     if (!e->ready_ms) e->ready_ms = now ? now : 1;
     if (e->test_i >= W.test_n || *done >= APPLY_PER_WALK) return;
@@ -1651,6 +1707,7 @@ void hos_oot_coop_world_update(Ctx *c, uint64_t actor) {
         }
         say(now);
     }
+    link_test_hit(c, actor, now);
     say_held();
     ReleaseSRWLockExclusive(&W.game_lock);
 }
@@ -1665,6 +1722,7 @@ void hos_oot_coop_world_start(void) {
     W.boss_ok = W.known && a64_lookup(DEATH_REQUEST_FN) != NULL;   /* (her death is the game's own routine's: without it she is not shared, and nothing else is affected) */
     test_hits_parse(getenv("HOS_COOP_TEST_BOSS_HIT"));   /* (a test switch: no hit unless it is set) */
     test_death_parse(getenv("HOS_COOP_TEST_BOSS_DEATH"));   /* (a test switch: the death is asked as before unless it is set) */
+    link_hits_parse(getenv("HOS_COOP_TEST_LINK_HIT"));   /* (a test switch: no hit on Link unless it is set) */
     if (W.known && !W.boss_ok && W.share)
         hos_log("coop: world: the shared boss is off: the game's death routine is not in the image (the breakables and the Babas are not affected)");
     if (!W.known) {

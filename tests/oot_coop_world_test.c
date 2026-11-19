@@ -442,7 +442,7 @@ static void fresh(void) {
     ticket_busy = member_ticket_busy = own_ticket_busy = 0, tries_busy = 0;
     snprintf(map_name, sizeof map_name, "TestField");
     outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, sent_total = 0, dispatch_refused = 0, dispatch_busy = 0, event_full = 0;
-    policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0, death_mode = 0, death_calls_n = 0, life_step_calls = 0, life_step_guarded = 0, life_step_kills = 0, life_step_guard_after = 0, W.test_n = 0, W.test_death = 0;
+    policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0, death_mode = 0, death_calls_n = 0, life_step_calls = 0, life_step_guarded = 0, life_step_kills = 0, life_step_guard_after = 0, W.test_n = 0, W.test_death = 0, W.ltest_n = 0, W.ltest_i = 0, W.ltest_start_ms = 0;
     if (ev_events) st(ev_events + 104, 0, 8);   /* no event plays */
     memset(body_have, 0, sizeof body_have);
     W.share = 1;
@@ -994,8 +994,14 @@ static void fake_life_step(Ctx *c) {
     life_step_calls++;
     if (!(life_step_guarded || (life_step_guard_after && life_step_calls > life_step_guard_after)) && amount) {
         const uint64_t actor = ld(life + 0x18, 8);
-        lift_hit(actor, amount);
-        if (life_step_kills && life_of(actor) <= 0) dying(actor);
+        if (actor == link_actor) {   /* Link's own component: the damage hook (host/oot_damage.c) scales the hit by rule 52's percentage, with the carry, and the life falls by what it returns (Protect hearts off) */
+            FakeActor *lf = fake_find(actor);
+            const uint32_t before = (uint32_t)ld(lf->cell + 8, 4), taken = hos_oot_coop_world_damage(amount);
+            st(lf->cell + 8, taken >= before ? 0 : before - taken, 4);
+        } else {
+            lift_hit(actor, amount);
+            if (life_step_kills && life_of(actor) <= 0) dying(actor);
+        }
     }
     clobber(c);
 }
@@ -1036,17 +1042,20 @@ static void gohma_test_hits_are_read_from_the_environment(void) {
     registered = 0;
     setenv("HOS_COOP_TEST_BOSS_HIT", "3@1,4@2", 1);
     setenv("HOS_COOP_TEST_BOSS_DEATH", "step", 1);
+    setenv("HOS_COOP_TEST_LINK_HIT", "4@1,8@2", 1);
     log_clear();
     hos_oot_coop_world_start();
     CHECK(W.on && W.test_n == 2 && W.test[0].points == 3 && W.test[1].at_s == 2 && logged("coop: test: HOS_COOP_TEST_BOSS_HIT is on: 2 hits"));
     CHECK(W.test_death == TEST_DEATH_STEP && logged("coop: test: HOS_COOP_TEST_BOSS_DEATH is on"));
+    CHECK(W.ltest_n == 2 && W.ltest[0].points == 4 && W.ltest[1].points == 8 && W.ltest[1].at_s == 2 && logged("coop: test: HOS_COOP_TEST_LINK_HIT is on: 2 hits"));
     unsetenv("HOS_COOP_TEST_BOSS_HIT");
     unsetenv("HOS_COOP_TEST_BOSS_DEATH");
+    unsetenv("HOS_COOP_TEST_LINK_HIT");
     __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
     gameplay = (CoopGameplay){0};
     registered = 0;
     hos_oot_coop_world_start();
-    CHECK(W.on && W.test_n == 0 && W.test_death == TEST_DEATH_ASK);             /* not set: no hit, the death asked as before */
+    CHECK(W.on && W.test_n == 0 && W.test_death == TEST_DEATH_ASK && W.ltest_n == 0);   /* not set: no hit, the death asked as before, no hit on Link */
     puts("PASS world game side: the test switch is read from HOS_COOP_TEST_BOSS_HIT when the world starts, and is off when it is not set");
 }
 
@@ -4520,6 +4529,91 @@ static void gohma_test_death_modes(void) {
     puts("PASS world game side: HOS_COOP_TEST_BOSS_DEATH asks her death as before (force 0), with force 1, or has her last life taken by the game's own Life step (no Death_Request from here, the lethal hit let through, tried every second and given up after 10 s when her guard stops it)");
 }
 
+/* HOS_COOP_TEST_LINK_HIT (a test switch, H5 of the Gohma holds): "quarters@seconds,..." (1 to 40 quarter hearts, at most 16 hits), each made that many seconds after rule 52's percentage first reads above 100, through
+   the game's own Life step on Link's own Life component (the hit amount at +0x228 of it, put back after the call), so that the damage hook scales it as any hit Link takes. Nothing else is touched. */
+static void link_test_hits_parse(void) {
+    const char *bad[] = {"", "4", "4@", "@4", "0@1", "41@1", "4@x", "4@1,,5@2", "4@1;5@2", "4@3601", "x", "4@1 5@2", "-4@1", "4@-1", "4@1,5"};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+        W.ltest_n = 7;
+        link_hits_parse(bad[i]);
+        CHECK(W.ltest_n == 0);
+    }
+    log_clear();
+    link_hits_parse("4@1,40@20,1@3600,");
+    CHECK(W.ltest_n == 3 && W.ltest[0].points == 4 && W.ltest[0].at_s == 1 && W.ltest[1].points == 40 && W.ltest[1].at_s == 20 && W.ltest[2].points == 1 && W.ltest[2].at_s == 3600);
+    CHECK(logged("coop: test: HOS_COOP_TEST_LINK_HIT is on: 3 hits through the game's own Life step on Link's Life component") && logged("rule 52"));
+    link_hits_parse(NULL);
+    CHECK(W.ltest_n == 0);
+    char many[128] = "";
+    for (unsigned i = 0; i < 17; i++) strcat(many, "1@1,");
+    link_hits_parse(many);
+    CHECK(W.ltest_n == 0);                                                       /* seventeen are too many: none is taken */
+    many[16 * 4] = 0;
+    link_hits_parse(many);
+    CHECK(W.ltest_n == 16);
+    log_clear();
+    link_hits_parse("0@1");
+    CHECK(logged("coop: test: HOS_COOP_TEST_LINK_HIT is \"quarters@seconds,...\"") && logged("stopped at \"0@1\""));
+    W.ltest_n = 0;
+    puts("PASS world game side: HOS_COOP_TEST_LINK_HIT takes \"quarters@seconds,...\" (1 to 40 quarter hearts, up to an hour, at most 16 hits) and nothing else, and says what it is");
+}
+
+static void link_test_hits_go_through_the_games_life_step(void) {
+    fresh();                                                                     /* rule 52 signed, two players, a Baba shared (the world runs): 120% */
+    enemies_on(1);
+    link_actor = add_actor("Player_Link", ~0ULL, 80, 0, 0, 0, 4);
+    peer_lists(0xDC01, 2);
+    baba_at(0xDC01, 2, 2, 3);
+    join_settle();
+    link_hits_parse("4@1,4@2,4@3,4@4,4@5,4@6");
+    FakeActor *l = fake_find(link_actor);
+    step(2000, &ctx);                                                            /* the rule is absent: the percentage is 100 and no hit is made, however long it waits */
+    CHECK(DM.pct == 100 && life_step_calls == 0 && W.ltest_i == 0 && life_of(link_actor) == 80);
+    damage_rule = 1;
+    step(400, &ctx);
+    CHECK(DM.pct == 120 && life_step_calls == 0);                                /* (the first hit waits its second from here) */
+    step(1000, &ctx);
+    CHECK(life_step_calls == 1 && life_step_seen[0] == 4 && life_of(link_actor) == 76 && ld(l->life + 0x228, 4) == 0);   /* 4 x 120% = 4.8: 4 now, the carry 80 */
+    CHECK(logged("coop: test: HOS_COOP_TEST_LINK_HIT: hit 1 of 6 (4 quarter hearts) at 120%: Link's life 80 -> 76 (lost 4)"));
+    step(5500, &ctx);
+    CHECK(life_step_calls == 6 && life_of(link_actor) == 52 && W.ltest_i == 6);   /* 4, 5, 5, 5, 5, 4: floor(24 x 1.2) = 28 */
+    CHECK(logged("hit 2 of 6 (4 quarter hearts) at 120%: Link's life 76 -> 71 (lost 5)") && logged("hit 6 of 6 (4 quarter hearts) at 120%: Link's life 56 -> 52 (lost 4)"));
+    step(8000, &ctx);
+    CHECK(life_step_calls == 6 && life_of(link_actor) == 52);                    /* the six are all */
+    /* the rule goes off in the middle: nothing is made while the percentage is 100, and the seconds are counted again from the next time it is above 100 */
+    fresh();
+    enemies_on(1);
+    link_actor = add_actor("Player_Link", ~0ULL, 80, 0, 0, 0, 4);
+    peer_lists(0xDC02, 2);
+    baba_at(0xDC02, 2, 2, 3);
+    join_settle();
+    damage_rule = 1;
+    link_hits_parse("8@1,8@2");
+    step(1500, &ctx);
+    CHECK(life_step_calls == 1 && W.ltest_i == 1);
+    damage_rule = 0;
+    step(3000, &ctx);
+    CHECK(DM.pct == 100 && life_step_calls == 1);                                /* nothing while the rule is off */
+    damage_rule = 1;
+    step(900, &ctx);
+    CHECK(life_step_calls == 1);                                                 /* (the seconds start again: the second hit is 2 s from the new start) */
+    step(2000, &ctx);
+    CHECK(life_step_calls == 2 && W.ltest_i == 2);
+    /* Link has no Life component (a game that is not in play yet): said once, nothing is made, nothing is retried */
+    fresh();
+    enemies_on(1);
+    new_link();
+    peer_lists(0xDC03, 2);
+    baba_at(0xDC03, 2, 2, 3);
+    join_settle();
+    damage_rule = 1;
+    link_hits_parse("4@1,4@2");
+    log_clear();
+    step(6000, &ctx);
+    CHECK(life_step_calls == 0 && logged_count("HOS_COOP_TEST_LINK_HIT: Link's Life component was not found") == 1);
+    puts("PASS world game side: HOS_COOP_TEST_LINK_HIT hits Link through the game's own Life step once rule 52's percentage is above 100 (the seconds counted from there, again after a pause), the damage hook scales each hit with its carry, nothing without the rule, and a missing Life component is said once");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -4648,6 +4742,8 @@ int main(int argc, char **argv) {
     gohma_test_hits_kill_her_by_the_totals();
     gohma_test_hits_meet_her_guard();
     gohma_test_death_modes();
+    link_test_hits_parse();
+    link_test_hits_go_through_the_games_life_step();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

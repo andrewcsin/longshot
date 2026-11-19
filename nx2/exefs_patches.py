@@ -665,12 +665,13 @@ def overlaps(main, files, written, log=print):
         f["writes"] = [[o, w[o]] for o in sorted(w)]
         if f["kind"] == "empty":
             f["kind"] = "code" if any(o < main.code_end for o in w) else "data"
-    out = []
+    out, said = [], {}
+    # (a file's clash notes go ahead of its other notes: the Mods tab's line is short, and the clash is what a player needs)
+    add = lambda f, text: said.setdefault(id(f), (f, []))[1].append(text)
     for (i, j), offs in sorted(taken.items()):
         hi, lo = files[i], files[j]
         name = lambda f, other: f["mod"] if f["mod"] != other["mod"] else f["file"]
         at = where(offs)
-        add = lambda f, text: f.__setitem__("note", "; ".join(([f["note"]] if f["note"] else []) + [text]))
         n, are = len(offs), "is" if len(offs) == 1 else "are"
         add(hi, "%d of its bytes %s taken by %s lower in the list (%s)" % (n, are, name(lo, hi), at))
         add(lo, "%d of its bytes %s written differently by %s higher in the list; this one's are used (%s)"
@@ -678,6 +679,8 @@ def overlaps(main, files, written, log=print):
         log("exefs: %s/exefs/%s and %s/exefs/%s write %d byte%s differently (%s): the lower one's are used, %s"
             % (hi["mod"], hi["file"], lo["mod"], lo["file"], n, "" if n == 1 else "s", at, lo["mod"]))
         out.append((i, j, offs))
+    for f, lines in said.values():
+        f["note"] = "; ".join(lines + ([f["note"]] if f["note"] else []))
     return out
 
 

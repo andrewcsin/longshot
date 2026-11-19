@@ -119,6 +119,7 @@ let ok = 0; for (let i = 0; i < 64; i++) ok = [ok];
 t("deep64", () => s.set("b", ok));
 t("big", () => s.set("b", "x".repeat(262143)));
 t("big ok", () => s.set("b", "x".repeat(262142)));
+t("big key", () => s.set("b", { ["k".repeat(300000)]: 1 }));
 t("long key", () => s.set("k".repeat(257), 1));
 t("empty key", () => s.set("", 1));
 t("null removes", () => (s.set("c", 1), s.set("c", null), s.get("c")));
@@ -152,6 +153,7 @@ def check_values(exe, tmp, c):
                        ("hole", "the value[1] is a hole"), ("lone", "lone surrogate"), ("lonekey", "lone surrogate"),
                        ("handle", "is a handle"), ("proxy", "is a Proxy"), ("bigint", "is a bigint"),
                        ("symbol", "is a symbol"), ("deep", "nested deeper than 64"), ("big", "more than 262144 bytes"),
+                       ("big key", "more than 262144 bytes"),
                        ("long key", "a key is 1 to 256 bytes"), ("empty key", "a key is 1 to 256 bytes"),
                        ("bad dataVersion", "the version is from 0")):
         v = got.get(name, "")

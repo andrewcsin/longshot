@@ -699,8 +699,12 @@ static void on_frame(void *user, uint64_t frame) {
 static void on_update(void *user, uint64_t frame) {
     (void)user;
     if (!modrt_nrunning || !game_phase_on_thread(GAME_PHASE_ACQUIRE)) return;
-    if (frame_payload.frame != (int64_t)(frame & (uint64_t)LSAPI_INT_MAX))   /* (frame's ran first this frame) */
+    if (frame_payload.frame != (int64_t)(frame & (uint64_t)LSAPI_INT_MAX)) {   /* (frame's ran first this frame) */
         frame_payload = (lsapi_frame){(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), 0.0};
+        /* (on_frame did not begin this round: the per-frame caches are keyed on modrt_frame_no, so it moves on here too,
+           or a cached state() of an earlier frame would be handed out again) */
+        modrt_frame_no = frame_payload.frame;
+    }
     lsapi_fire_game_update(&frame_payload);
     modrt_items_frame();    /* (items.checked and items.granted: their order is after update's, items.toml) */
     modui_update_end();     /* (each mod's UI batch, once, after its update listeners: longshot/ui's requestFlush) */

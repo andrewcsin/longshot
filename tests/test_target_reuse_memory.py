@@ -9,6 +9,8 @@ blocks), with vmaCreateAliasingImage, and the pooled image and its views are des
 pool a present or more is taken so (target_pool.h's takeable_by_size): one of a shape that comes back every frame stays for it.
 RX_VK_TARGET_REUSE_MEMORY=0 turns it off.
 
+On an integrated GPU, while the take by size is on, the pool holds its images 64 presents instead of 8 (idle_presents).
+
 Compiles target_pool.h's rules with a small fixture, and vk_texture.cpp's pool_take_memory and pool_take, cut out by their text,
 with stubs for Vulkan and VMA: what is taken and what is left, what is destroyed, the counts, and that the memory comes from the
 pool alone, never from the dead queue (whose images the GPU may still use: they reach the pool only once its work completed).
@@ -91,6 +93,19 @@ int main() {
         using mkwvk::target_pool::reuse_level;
         CHECK("unset: the take by size, on every device", reuse_level(nullptr) == 1 && reuse_level("") == 1);
         CHECK("0 off, 1 on", reuse_level("0") == 0 && reuse_level("-3") == 0 && reuse_level("1") == 1);
+    }
+    // the pool's hold: 64 presents while its images' memory can be taken by size on an integrated GPU (a Steam Deck's turn: 8 let
+    // 2,255-2,946 images go idle and 1,006-1,104 misses find the pool empty; 64 left 22-29), 8 with the take off (holding alone
+    // measured worse) and on a discrete GPU (where the pool would fill to its cap for a gain not measured there); RX_VK_POOL_IDLE
+    // as set either way
+    {
+        using mkwvk::target_pool::idle_presents;
+        CHECK("taking by size on an integrated GPU: 64 presents", idle_presents(nullptr, 1, true) == 64 &&
+              idle_presents(nullptr, 2, true) == 64 && mkwvk::target_pool::kIdlePresentsReuse == 64);
+        CHECK("on a discrete GPU: 8, as before", idle_presents(nullptr, 1, false) == 8 && idle_presents(nullptr, 2, false) == 8);
+        CHECK("the take off: 8, as before", idle_presents(nullptr, 0, true) == 8 && mkwvk::target_pool::kIdlePresents == 8);
+        CHECK("RX_VK_POOL_IDLE as set", idle_presents("120", 0, false) == 120 && idle_presents("16", 2, true) == 16);
+        CHECK("at least 1", idle_presents("0", 2, true) == 1 && idle_presents("-5", 0, false) == 1);
     }
     if (!fails) std::puts("PASS: a pooled render target's memory takes a new image of the same memory type, aligned, up to 1.5 times "
                           "its size, never dedicated memory, once it has waited a present");
@@ -281,6 +296,17 @@ int run() {
         CHECK("the other taken exactly: forgotten", pool_take(82, image, allocation, v2) && !taken_by_size.count(82));
         CHECK("a later miss not counted", !pool_take(82, image, allocation, v2) && st_pool_stolen == stolen && pool_n == 0);
     }
+    // (the hold: 64 presents on an integrated GPU with the take by size)
+    {
+        frame_no = 3000;
+        dead_one(6, 91, 4 * MB);
+        frame_no = 3000 + target_pool::kIdlePresentsReuse;
+        pool_trim();
+        CHECK("64 presents in the pool: kept", pool_n == 1);
+        frame_no++;
+        pool_trim();
+        CHECK("65: let go", pool_n == 0);
+    }
     if (!fails) std::puts("PASS: pool_take_memory takes the smallest fit that waited a present, from the pool alone, and counts "
                           "the misses it causes");
     return fails ? 1 : 0;
@@ -410,6 +436,15 @@ class ReuseMemoryTests(unittest.TestCase):
         self.assertIn("SW(RX_VK_TARGET_REUSE_MEMORY, tune, int,", switches(self))
         for part in ("`RX_VK_TARGET_REUSE_MEMORY=1`, the default",
                      "what stays on is the check that the targets' pool's memory type suits an image"):
+            self.assertIn(part, docs_row(self))
+
+    def test_the_pool_holds_its_images_64_presents_on_an_integrated_gpu_while_the_take_is_on(self):
+        trim = block(self.tex, "size_t pool_trim()")
+        self.assertIn('target_pool::idle_presents(getenv("RX_VK_POOL_IDLE"), reuse_memory_level(),', trim)
+        self.assertIn("dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU", trim)
+        self.assertIn("SW(RX_VK_POOL_IDLE, hw, int, \"64 presents on an integrated GPU while render targets' memory is taken by size",
+                      switches(self))
+        for part in ("64 presents", "integrated GPU"):
             self.assertIn(part, docs_row(self))
 
 

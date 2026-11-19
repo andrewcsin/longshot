@@ -185,9 +185,13 @@ export class FakeStorage {
 
   /** The game saves into a slot: the working data is committed to it, and it is the playthrough's slot now. */
   save(slot) {
-    // (data the running version may not read stays as it is: the game keeps the newer version's file)
+    // (data the running version may not read stays as it is, in the slot it was read from: the game keeps the newer
+    // version's file there; saved to another slot, that slot keeps none of this mod's data, as the game removes its
+    // file. Data this mod never touched is saved empty, which leaves no other playthrough's there either)
     if (this.work.modVersion === null || compareVersions(this.work.modVersion, this.modVersion) <= 0)
       this.slots.set(slot, this.work.clone());
+    else if (slot !== this.slot)
+      this.slots.delete(slot);
     this.slot = slot;
   }
 

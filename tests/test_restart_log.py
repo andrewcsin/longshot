@@ -92,6 +92,9 @@ void hos_relaunch_keep_env(void) __attribute__((weak));
 static void (*volatile keep_env)(void) = hos_relaunch_keep_env;
 
 #include "hos_relaunch.h"
+#include "oot_restart.h"
+/* (a restart in place adds its note to the new process's environment: none here, this check is about the log's and stderr's handover) */
+const char *hos_oot_restart_note(void) { return NULL; }
 @CUT@
 
 static void fail(const char *why) {

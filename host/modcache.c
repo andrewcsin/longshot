@@ -9,6 +9,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+int hos_zs_write(const char *path, const uint8_t *data, size_t n);   /* zs.c */
+
 /* ---- the cache's folder */
 #define HASHES_HEAD "longshot hashes 1"
 #define HASHES_KEEP 400000   /* (records kept that this start did not ask for: past this many, only this start's) */
@@ -17,6 +19,12 @@
 static char modcache_dir[MAX_PATH];
 
 void modcache_open(const char *dir) { snprintf(modcache_dir, sizeof modcache_dir, "%s", dir); }
+
+int modcache_path(const char *name, char *path, size_t cap, int make) {
+    if (!modcache_dir[0] || (size_t)snprintf(path, cap, "%s%s", modcache_dir, name) + 8 >= cap) return 0;
+    if (make) CreateDirectoryA(modcache_dir, NULL);
+    return 1;
+}
 
 uint64_t modcache_mix(uint64_t h, const void *data, size_t n) {
     const uint8_t *p = (const uint8_t *)data;
@@ -169,4 +177,172 @@ void modcache_save(void) {
         return;
     }
     known_new = 0;
+}
+
+/* ---- made files: files/<key>-<name> and its record <file>.txt */
+#define MADE_HEAD "longshot made file 1"
+#define MADE_NAME 80
+static char **used;
+static int nused, cap_used;
+
+static void mark_used(const char *file) {
+    for (int i = 0; i < nused; i++)
+        if (!strcmp(used[i], file)) return;
+    if (nused == cap_used) {
+        const int cap = cap_used ? cap_used * 2 : 32;
+        char **grown = (char **)realloc(used, sizeof *grown * (size_t)cap);
+        if (!grown) return;
+        used = grown, cap_used = cap;
+    }
+    const size_t n = strlen(file) + 1;
+    if ((used[nused] = (char *)malloc(n)) != NULL) memcpy(used[nused++], file, n);
+}
+
+/* files/<key>-<name> into path, the name cut to MADE_NAME bytes of letters, digits, '.', '-' and '_' (a RomFS name is
+   anybody's text): 0 when it does not fit; file gets the part after files/ */
+static int made_path(uint64_t key, const char *name, char *path, size_t cap, char *file, size_t file_cap) {
+    char safe[MADE_NAME + 1];
+    size_t k = 0;
+    for (const char *p = name; *p && k < MADE_NAME; p++) {
+        const char c = *p;
+        safe[k++] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'
+                        ? c : '_';
+    }
+    safe[k] = 0;
+    if ((size_t)snprintf(file, file_cap, "%016llx-%s", (unsigned long long)key, safe) >= file_cap) return 0;
+    return (size_t)snprintf(path, cap, "%sfiles/%s", modcache_dir, file) < cap - 16;   /* (room for ".txt.new") */
+}
+
+static int made_record_read(const char *record, uint64_t key, uint64_t *bytes, uint64_t *hash, char *note, size_t note_cap) {
+    FILE *f = fopen(record, "rb");
+    if (!f) return 0;
+    char text[MODCACHE_NOTE + 256];
+    const size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    unsigned long long k = 0, b = 0, h = 0;
+    int at = 0;
+    if (strncmp(text, MADE_HEAD "\n", sizeof MADE_HEAD) ||
+        sscanf(text + sizeof MADE_HEAD, "key %llx\nbytes %llu\nhash %llx\n%n", &k, &b, &h, &at) != 3 || !at || k != key)
+        return 0;
+    *bytes = b, *hash = h;
+    if (note && note_cap) {
+        const char *line = text + sizeof MADE_HEAD + at;
+        note[0] = 0;
+        if (!strncmp(line, "note ", 5)) snprintf(note, note_cap, "%.*s", (int)strcspn(line + 5, "\r\n"), line + 5);
+    }
+    return 1;
+}
+
+int modcache_made(uint64_t key, const char *name, char *path, size_t cap, char *note, size_t note_cap) {
+    char file[MADE_NAME + 24], record[MAX_PATH + 8];
+    uint64_t bytes = 0, hash = 0, has = 0, size = 0;
+    if (!modcache_dir[0] || !made_path(key, name, path, cap, file, sizeof file)) return 0;
+    snprintf(record, sizeof record, "%s.txt", path);
+    if (!made_record_read(record, key, &bytes, &hash, note, note_cap) || !modcache_hash_path(path, &has, &size) || has != hash ||
+        size != bytes)
+        return 0;
+    mark_used(file);
+    return 1;
+}
+
+int modcache_put(uint64_t key, const char *name, const uint8_t *data, size_t n, const char *note, char *path, size_t cap) {
+    char file[MADE_NAME + 24], record[MAX_PATH + 8], tmp[MAX_PATH + 16], dir[MAX_PATH];
+    if (!modcache_dir[0] || !made_path(key, name, path, cap, file, sizeof file)) return 0;
+    CreateDirectoryA(modcache_dir, NULL);
+    snprintf(dir, sizeof dir, "%sfiles", modcache_dir);
+    CreateDirectoryA(dir, NULL);
+    snprintf(record, sizeof record, "%s.txt", path);
+    remove(record);   /* (no record that says another file is here while it is written) */
+    const size_t len = strlen(name);
+    int ok;
+    if (len >= 3 && !_stricmp(name + len - 3, ".zs")) {
+        ok = hos_zs_write(path, data, n);
+    } else {
+        snprintf(tmp, sizeof tmp, "%s.new", path);
+        FILE *f = fopen(tmp, "wb");
+        ok = f && fwrite(data, 1, n, f) == n;
+        if (f && fclose(f)) ok = 0;
+        ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
+        if (!ok) remove(tmp);
+    }
+    uint64_t hash = 0, size = 0;
+    if (!ok || !modcache_hash_path(path, &hash, &size)) return 0;
+    snprintf(tmp, sizeof tmp, "%s.new", record);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+    fprintf(f, MADE_HEAD "\nkey %016llx\nbytes %llu\nhash %016llx\n", (unsigned long long)key, (unsigned long long)size,
+            (unsigned long long)hash);
+    if (note && note[0]) fprintf(f, "note %.*s\n", (int)strcspn(note, "\r\n") < MODCACHE_NOTE ? (int)strcspn(note, "\r\n") : MODCACHE_NOTE, note);
+    const int failed = ferror(f);
+    if (fclose(f) || failed || !MoveFileExA(tmp, record, MOVEFILE_REPLACE_EXISTING)) {
+        remove(tmp);
+        return 0;
+    }
+    mark_used(file);
+    return 1;
+}
+
+typedef struct { char name[MAX_PATH]; uint64_t size, mtime; } Stale;
+static int stale_older(const void *a, const void *b) {
+    const Stale *x = (const Stale *)a, *y = (const Stale *)b;
+    return x->mtime < y->mtime ? -1 : x->mtime > y->mtime;
+}
+
+void modcache_trim(uint64_t cap) {
+    char pat[MAX_PATH + 8], path[MAX_PATH * 2];
+    if (!modcache_dir[0]) return;
+    snprintf(pat, sizeof pat, "%sfiles/*", modcache_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    Stale *stale = NULL;
+    size_t nstale = 0, cap_stale = 0;
+    uint64_t total = 0;
+    do {
+        const char *nm = fd.cFileName;
+        const size_t len = strlen(nm);
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || nm[0] == '.') continue;
+        snprintf(path, sizeof path, "%sfiles/%s", modcache_dir, nm);
+        if (len > 4 && !strcmp(nm + len - 4, ".new")) {   /* (half written: a start that stopped) */
+            remove(path);
+            continue;
+        }
+        const uint64_t size = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+        total += size;
+        if (len > 4 && !strcmp(nm + len - 4, ".txt")) {   /* (a record: goes with its file; alone, now) */
+            char file[MAX_PATH * 2];
+            snprintf(file, sizeof file, "%.*s", (int)(len - 4), path);
+            if (GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES) remove(path), total -= size;
+            continue;
+        }
+        int in_use = 0;
+        for (int i = 0; i < nused && !in_use; i++) in_use = !strcmp(used[i], nm);
+        if (in_use || len >= MAX_PATH) continue;
+        if (nstale == cap_stale) {
+            const size_t c = cap_stale ? cap_stale * 2 : 64;
+            Stale *grown = (Stale *)realloc(stale, sizeof *grown * c);
+            if (!grown) continue;
+            stale = grown, cap_stale = c;
+        }
+        snprintf(stale[nstale].name, sizeof stale[nstale].name, "%s", nm);
+        stale[nstale].size = size;
+        stale[nstale].mtime = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        nstale++;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    if (nstale) qsort(stale, nstale, sizeof *stale, stale_older);
+    int removed = 0;
+    for (size_t i = 0; i < nstale && total > cap; i++) {
+        snprintf(path, sizeof path, "%sfiles/%s", modcache_dir, stale[i].name);
+        if (remove(path)) continue;
+        total -= stale[i].size, removed++;
+        char record[MAX_PATH * 2 + 8];
+        snprintf(record, sizeof record, "%s.txt", path);
+        uint64_t rs = 0, rt = 0;
+        if (modcache_stamp(record, &rs, &rt) && !remove(record)) total -= rs;
+    }
+    if (removed) hos_log("mods: modcache: %d made files no mod that is on uses now removed (the folder is kept under %llu MiB)", removed,
+                         (unsigned long long)(cap >> 20));
+    free(stale);
 }

@@ -14,6 +14,9 @@ void hos_control_start(const char *version);
 /* nn_hid.c, each read of the controller: the bridge's presses added to buttons and stick. 1 while one of them asked for
    the player's own devices to be left out (exclusive) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]);
+/* the game's main thread, once a frame between frames (the frame phase GAME_PHASE_ACQUIRE, host/game/phases.h; added by
+   hos_control_start when HOS_CONTROL_MEM is on): the queued guest memory reads and writes. Nothing to do otherwise */
+void hos_control_mem_phase(void *user, uint64_t frame);
 /* hos_thread.c, each log line: for the clients that subscribed to log lines */
 void hos_control_log(const char *line);
 extern volatile int hos_control_on;
@@ -50,8 +53,8 @@ typedef struct HosControlGame {
     int (*setting_set)(const char *key, int value, HosControlSetting *out);
     /* guest memory, when a level is on (host/control.c reads HOS_CONTROL_MEM). region: 0 when [addr, addr + size) is not
        wholly in mapped guest memory (hos_mem_region's class otherwise). read/write copy between guest memory and a host
-       buffer; write also marks the pages so the GPU mirror picks them up. Both are called on the game thread, at a
-       controller read */
+       buffer; write also marks the pages so the GPU mirror picks them up. Both are called on the game's main thread, between
+       frames (hos_control_mem_phase) */
     int (*mem_region)(uint64_t addr, uint64_t size);
     void (*mem_read)(uint64_t addr, void *dst, uint64_t size);
     void (*mem_write)(uint64_t addr, const void *src, uint64_t size);

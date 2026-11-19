@@ -145,6 +145,11 @@ CUTS_WANT = ("eval:undefined Function:TypeError ctor:TypeError async:TypeError g
 
 
 def check_prelude(exe, tmp, c):
+    # first: a mod starts at all (the prelude is a function the runtime calls; evaluated as a call of its own it failed
+    # every modrt_create with "the prelude failed: TypeError")
+    lines = run_direct(exe, tmp, "alive", 'log.info("alive");\n')
+    if mod_lines(lines, "local/alive") != ["alive"]:
+        raise SystemExit("FAIL: a mod does not start at all (the prelude?):\n" + "\n".join(lines))
     lines = run_direct(exe, tmp, "cuts", CUTS)
     c.eq("prelude: the cuts and the freeze, and import() refused", mod_lines(lines, "local/cuts"),
          [CUTS_WANT, "import():TypeError"])

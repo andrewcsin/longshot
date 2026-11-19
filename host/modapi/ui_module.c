@@ -3,7 +3,7 @@
    mod's own context the first time the mod imports one of them, so a mod with no UI never pays for it.
 
    The source is one function expression. It is called with the native part of the UI channel (modui_js_define, the UI's
-   host side: commit and onEvents) and the mod's own frozen objects of "longshot/game" (its frame and update events, which
+   host side: commit, onEvents and requestFlush) and the mod's own frozen objects of "longshot/game" (its frame and update events, which
    the hooks subscribe to only while they need them) and "longshot" (the error classes), and returns the modules' objects by
    specifier, frozen; bindings.c makes each a C module as it does the schema's. The fake game evaluates the same source
    (modapi/packages/mod-tools/lib/ui-runtime.js) the same way. docs/modding/ui.md is the guide. */

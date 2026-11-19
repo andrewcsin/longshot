@@ -69,7 +69,8 @@ At most 256 events wait for the next frame, all mods together; more are dropped 
 ### The host's entry points
 
 - `modui_commit_json(m, text, len, why, cap)` (`host/modapi/ui.h`): a batch as JSON text. The script's side is
-  `modui_js_define(m, obj)`, which puts two functions on an object of the mod's context:
+  `modui_js_define(m, obj)`, which puts three functions on an object of the mod's context (the native part of
+  `longshot/ui`, [Modules implemented in JavaScript](api-schema.md#modules-implemented-in-javascript)):
   - `commit(ops)`: ops an array (or its JSON text); `true` when applied, `false` when refused (a fault; the log says why).
     The array is turned into JSON text by the engine's own `JSON.stringify` and read by the host's strict reader
     (`host/mod_json.c`: UTF-8 checked, no key twice, 64 deep): one reader the host already trusts for untrusted text, one
@@ -77,11 +78,16 @@ At most 256 events wait for the next frame, all mods together; more are dropped 
     budget, not at arbitrary points of a walk in C.
   - `onEvents(fn)`: `fn([[nodeId, eventName, payload], ...])` once a frame with the frame's events, under the callback
     budget (a throw is a fault, as any callback's).
+  - `requestFlush(fn)`: `fn()` once, at the end of this frame's update round (`modui_update_end`, after the `update`
+    event's listeners and before the frame's writes are made and `modui_frame_end` builds the snapshot), under the
+    callback budget. Asked again before then, the newest `fn` is called, still once; asked while `fn` runs (an effect
+    that sets state), it is the next frame's. The reconciler commits one batch a frame this way; the fake game does the
+    same (`lib/prelude.js`).
 - `modrt_ui_set_event_sink(m, sink, user)`: the C callback that gets a mod's events, for a JS side written in C.
 
-**Not wired yet:** `longshot/ui` is the JS side's. It imports `commit` and `onEvents` as its native part
-(`modui_js_define`); they are not in the API's schema (`modapi/schema`) until the API's modules land, and the UI's
-permissions (`ui.hud`, `ui.window`, `ui.settings`, spec 12.4) are not checked until the schema has them.
+**Not wired yet:** the UI's permissions (`ui.hud`, `ui.window`, `ui.settings`, spec 12.4) are not checked until the
+schema has them, and the settings registry (`native.settings`, which `useSetting` needs) comes with the settings
+service: until then `useSetting` throws `NotAvailableError` in the game (the fake game has one).
 
 ## The caps
 
@@ -227,7 +233,7 @@ frame to the mod that owns the node (by its UI's serial: a mod gone meanwhile ge
 | Where | What |
 |---|---|
 | `host/modapi/runtime.c` `modrt_destroy` | the mod's UI given back first (`modui_mod_gone`) |
-| `host/modapi/loader.c` `on_frame`, `on_update` | the events delivered before the frame event; the snapshot built after the reap |
+| `host/modapi/loader.c` `on_frame`, `on_update` | the events delivered before the frame event; the mods' `requestFlush` functions after the update event's listeners (`modui_update_end`); the snapshot built after the reap |
 | `host/rx_backend.c` `vk_host` | `modui_host_snapshot`, `modui_host_post` (MkwVkHost's last two, version 38) |
 | `gpu/vk/vk_menu.cpp` `menu_tick` | `modui_tick()` first: the snapshot, a focused window's input |
 | `gpu/vk/vk_menu.cpp` `menu_record` | `modui_draw` under the menu; no ImGui frame for it when nothing is shown |
@@ -246,4 +252,4 @@ The checks: `tests/test_modui.py` (the host's side, built alone, and the wiring 
 - The HUD is not hidden yet when the game hides its own HUD: nothing tells the renderer so yet.
 - The settings page in the Mods tab, and its keys (above); `<SettingRow>` (spec 11.5) is the JS side's with the
   settings registry.
-- The UI's permissions and `longshot/ui` in the API's schema (above).
+- The UI's permissions, and the settings registry (above).

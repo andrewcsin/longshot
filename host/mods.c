@@ -1221,6 +1221,14 @@ static void mod_text(Mod *m);
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
     (void)image_path;
+    /* (the launcher's Safe start: no mod files and no cheats, and the list is not read or written. The ExeFS patches a build
+       took are compiled into the game: they stay until it is built again) */
+    const char *no_mods = getenv("HOS_NO_MODS");
+    if (no_mods && no_mods[0] && strcmp(no_mods, "0")) {
+        hos_log("mods: off for this start (HOS_NO_MODS): no mod files or cheats are loaded and the list is left as it is; "
+                "ExeFS patches already built into the game stay in it");
+        return;
+    }
     char game_dir[MAX_PATH];
     hos_game_path_a(game_dir, sizeof game_dir);
     char *slash = (char *)last_sep(game_dir);

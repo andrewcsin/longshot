@@ -100,7 +100,7 @@ The module's top level runs once, when the mod starts: that is where you subscri
 runs only inside event callbacks, at fixed points of the game's frame ([below](#when-your-code-runs-phases-and-threads)).
 
 A mod imports its own files by relative path, with the extension: `import { format } from "./format.js"`. Nothing
-else resolves: no `node:` modules, no bare npm names. npm libraries that are plain JavaScript can be bundled into the
+else resolves: no `node:` modules, no bare npm names, and no `import()`: a mod's modules are its static imports. npm libraries that are plain JavaScript can be bundled into the
 mod by a build step (esbuild); the bundled script may be at most 2 MB.
 
 ### Types for TypeScript and the editor
@@ -402,7 +402,8 @@ Insert menu's Mods tab under its id. Then:
    the manifest is not given.
 4. **A package is unpacked** once into the game folder's `modcache/packages/<sha256>`, with every check of
    [packages](packages.md); a folder mod is read where it is. A folder wins over a package of the same id.
-5. **At the first frame** the game makes the mod's interpreter on its main thread and runs the entry module; the log
+5. **From the first frame**, one mod a frame in load order, the game makes the mod's interpreter on its main thread and
+   runs the entry module; the log
    says `script runtime: started <id> <version>`, or why it did not start (the module threw, an import failed, it ran
    too long). From then on its callbacks run at the frame's serial point, mods in load order.
 
@@ -415,14 +416,16 @@ switch in the Mods tab, applies at the next start.
 | Limit | What happens past it |
 |---|---|
 | 64 MB of heap a mod | The allocation fails with an out-of-memory error the script cannot catch: the callback faults |
-| 5 ms a callback | Interrupted at the interpreter's next check (every 10,000 steps), uncatchable; a fault. Time spent inside a built-in (a large sort, a regular expression) or the API's own code is not checked while it runs: a callback that ran past 5 ms there is counted as a fault when it returns |
+| 5 ms a callback | Interrupted at the interpreter's next check (every 10,000 steps), uncatchable; a fault. Regular expressions are interrupted too. Most other built-ins and the API's own code are not checked while they run: a callback that ran past 5 ms inside one (a large sort, maths on a huge BigInt) is counted as a fault when it returns, and the frame it ran in is that much late. BigInts can be up to a million bits, and converting one that size to text takes seconds: keep them small |
+| 4,194,304 elements for `Array.prototype` methods | The engine's array methods do not check the clock while they walk a length, so a length above this (an array-like `{ length: 2 ** 53 - 1 }`, or `a.length = 2 ** 32 - 1`) throws `RangeError` before they start. A mutating method (`reverse`, `splice`, `sort`...) called on an object whose `length` is not a plain number of its own throws `TypeError` |
+| Promise jobs | Run after the callback that queued them, within its 5 ms; what is left when the time is up stays queued for the mod's next callback, and the call counts as a fault |
 | 2 ms of one mod's script in a frame | Warned about in the log, at most every 10 seconds |
 | 8 ms of one mod's script in a frame | A fault |
 | 4 ms of every mod's script together in a frame | Warned about in the log |
 | 3 faults in a minute | The mod is stopped for the session: its subscriptions end, its interpreter is freed, and the log and the Mods tab say why |
 | 1 s for the entry module, its imports included | The mod does not start |
 | 100 log lines a second | `LimitExceeded` is thrown |
-| 1,024 subscriptions at once | `LimitExceeded` is thrown |
+| 1,024 subscriptions at once | `LimitExceeded` is thrown (a slot freed by `off()` is used again) |
 
 A fault is a callback that threw, was interrupted, ran out of memory or left a rejected promise that nothing handled.
 One faulting callback does not stop the others, and does not stop the mod until the third in a minute.

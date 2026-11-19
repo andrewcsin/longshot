@@ -77,9 +77,46 @@ typedef struct {
 static Pending queue[MODRT_WRITES_A_FRAME];
 static int nqueue;
 
+static const lsapi_flag_range *range_of(lsapi_str flag);
+
+/* the running mod of that id, not stopped: NULL when its entry failed, it was stopped or it is gone */
+static const ModRt *runs(const char *id) {
+    for (int i = 0; i < modrt_nrunning; i++)
+        if (!strcmp(modrt_running[i]->id, id)) return modrt_running[i]->stopped ? NULL : modrt_running[i];
+    return NULL;
+}
+
+/* A write's range checked again when it is made: its bound (Link's heart containers for his life) may have changed since
+   the call, by a write of the same frame. 1 inside it, 0 not (or its bound cannot be read now) */
+static int still_in_range(const Pending *p) {
+    const lsapi_flag_range *r = range_of((lsapi_str){p->w.flag, strlen(p->w.flag)});
+    if (!r || !r->max_flag) return 1;
+    int64_t bound = 0;
+    const char *bound_kind = NULL;
+    if (modrt_game_flag_find(modrt_game_flag_hash(r->max_flag, strlen(r->max_flag)), &bound_kind, &bound) <= 0 || !bound_kind)
+        return 0;
+    return p->w.value >= r->min && p->w.value <= (bound < r->max ? bound : r->max);
+}
+
 void modrt_writes_apply(void) {
+    if (!modrt_nrunning) {   /* (never a write with no mod running: what was queued goes with them) */
+        nqueue = 0;
+        return;
+    }
     for (int i = 0; i < nqueue; i++) {
         Pending *p = &queue[i];
+        if (!runs(p->w.mod)) {   /* (its mod stopped, or its entry failed, after the call: nothing of it is made) */
+            p->w.status = LSAPI_E_WRITE_REFUSED;
+            record(&p->w, "its mod stopped before the write was made");
+            continue;
+        }
+        if (!still_in_range(p)) {
+            p->w.status = LSAPI_E_WRITE_REFUSED;
+            hos_log_at(MODRT_LOG_WARN, "mod runtime: %s: %s %s %lld not made: outside its range by the time it was made", p->w.mod,
+                       p->w.call, p->w.flag, (long long)p->w.value);
+            record(&p->w, "outside its range when it was made");
+            continue;
+        }
         if (!modrt_game_flag_write(p->hash, p->kind, p->w.value)) {
             p->w.status = LSAPI_E_WRITE_REFUSED;
             hos_log_at(MODRT_LOG_WARN, "mod runtime: %s: the game did not take the write of %s %s %lld (its flag moved, or "

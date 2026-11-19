@@ -209,23 +209,40 @@ int main(void) {
         CHECK(commit(a, "[[\"remove\",100]]"));   /* (the whole chain with it) */
         CHECK(commit(a, "[[\"create\",163,\"Text\",null],[\"remove\",163]]"));   /* (its ids free again) */
     }
-    {   /* nodes: a mod's 4096, not one more (live now: 1, 2, 3, 10) */
-        char *op = repeat("[\"create\",%d,\"Text\",null]", 1000, 4096 - 4);
+    {   /* nodes: a mod's MODUI_NODES, not one more (live now: 1, 2, 3, 10) */
+        char *op = repeat("[\"create\",%d,\"Text\",null]", 1000, MODUI_NODES - 4);
         CHECK(commit(a, op));
         free(op);
         CHECK(refused(a, "[[\"create\",9999,\"Text\",null]]"));
-        op = repeat("[\"remove\",%d]", 1000, 4096 - 4);
+        op = repeat("[\"remove\",%d]", 1000, MODUI_NODES - 4);
         CHECK(commit(a, op));
         free(op);
         CHECK(commit(a, "[[\"create\",9999,\"Text\",null]]"));
     }
-    {   /* ops: 4096 in a batch, not 4097 */
-        char *op = repeat("[\"text\",3,\"%d\"]", 0, 4097);
+    {   /* ops: MODUI_OPS in a batch, not one more */
+        char *op = repeat("[\"text\",3,\"%d\"]", 0, MODUI_OPS + 1);
         CHECK(refused(a, op));
         free(op);
-        op = repeat("[\"text\",3,\"%d\"]", 0, 4096);
+        op = repeat("[\"text\",3,\"%d\"]", 0, MODUI_OPS);
         CHECK(commit(a, op));
         free(op);
+    }
+    {   /* a full tree in one batch, as a resync sends it: a Hud and MODUI_NODES - 1 Texts, each made, given its text and
+           inserted, then the mount (3 ops a node and one: within MODUI_OPS) */
+        ModRt *e = mod("e");
+        const int n = MODUI_NODES - 1;
+        size_t cap = (size_t)n * 96 + 256, o = 0;
+        char *op = (char *)malloc(cap);
+        o += (size_t)snprintf(op + o, cap - o, "[[\"create\",1,\"Hud\",{}]");
+        for (int i = 0; i < n; i++)
+            o += (size_t)snprintf(op + o, cap - o, ",[\"create\",%d,\"Text\",null],[\"text\",%d,\"t%d\"],[\"insert\",1,%d,%d]",
+                                  2 + i, 2 + i, i, 2 + i, i);
+        o += (size_t)snprintf(op + o, cap - o, ",[\"mount\",1,\"hud\",{}]]");
+        CHECK(o < cap && 3 * n + 2 <= MODUI_OPS);
+        CHECK(commit(e, op));
+        free(op);
+        CHECK(refused(e, "[[\"create\",99999,\"Text\",null]]"));   /* (full) */
+        CHECK(commit(e, "[[\"reset\"]]"));
     }
     /* windows: 4 (main and three more), a fifth refused, an id twice refused */
     CHECK(commit(a, "[[\"create\",21,\"Window\",{}],[\"create\",22,\"Window\",{}],[\"create\",23,\"Window\",{\"id\":\"w3\"}],"

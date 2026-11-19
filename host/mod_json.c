@@ -12,6 +12,7 @@ typedef struct {
     char *why;
     size_t cap;
     int failed;
+    int members;   /* the most values in one array or object (MOD_JSON_MEMBERS, or the caller's: mod_json_parse_members) */
 } Scan;
 
 static ModJson *fail(Scan *s, const char *fmt, ...) {
@@ -181,7 +182,7 @@ static ModJson *container(Scan *s, int depth) {
         if (!item) return free(key), mod_json_free(v), NULL;
         item->key = key;
         *tail = item, tail = &item->next;
-        if (++v->count > MOD_JSON_MEMBERS) return mod_json_free(v), fail(s, "more than %d values in one %s", MOD_JSON_MEMBERS, object ? "object" : "array");
+        if (++v->count > s->members) return mod_json_free(v), fail(s, "more than %d values in one %s", s->members, object ? "object" : "array");
         space(s);
         if (s->p < s->end && *s->p == ',') {
             s->p++;
@@ -260,7 +261,12 @@ static ModJson *value(Scan *s, int depth) {
 }
 
 ModJson *mod_json_parse(const char *text, size_t len, char *why, size_t cap) {
-    Scan s = {(const unsigned char *)text, (const unsigned char *)text, (const unsigned char *)text + len, why, cap, 0};
+    return mod_json_parse_members(text, len, MOD_JSON_MEMBERS, why, cap);
+}
+
+ModJson *mod_json_parse_members(const char *text, size_t len, int members, char *why, size_t cap) {
+    Scan s = {(const unsigned char *)text, (const unsigned char *)text, (const unsigned char *)text + len, why, cap, 0,
+              members > 0 ? members : MOD_JSON_MEMBERS};
     if (len > MOD_JSON_MAX) return fail(&s, "a file larger than %d bytes", MOD_JSON_MAX);
     if (len >= 3 && !memcmp(text, "\xEF\xBB\xBF", 3)) s.p += 3;
     ModJson *root = value(&s, 0);

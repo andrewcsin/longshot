@@ -10,7 +10,8 @@
      - UTF-8 throughout, a byte order mark before the value allowed; escapes decoded, surrogate pairs joined, a lone
        surrogate and \u0000 refused (strings are C strings);
      - a key twice in one object refused (parsers disagree on which one counts), found by sorting the keys;
-     - at most MOD_JSON_DEPTH arrays and objects inside each other, MOD_JSON_MEMBERS values in one, and MOD_JSON_MAX bytes.
+     - at most MOD_JSON_DEPTH arrays and objects inside each other, MOD_JSON_MEMBERS values in one (or the caller's cap:
+       mod_json_parse_members), and MOD_JSON_MAX bytes.
 
    Plain C, no globals: the launcher could call it too. */
 #pragma once
@@ -37,6 +38,8 @@ typedef struct ModJson {
 
 /* The text's value: the root, or NULL with why */
 ModJson *mod_json_parse(const char *text, size_t len, char *why, size_t why_cap);
+/* The same with another cap of values in one array or object than MOD_JSON_MEMBERS (a mods' UI batch: MODUI_OPS) */
+ModJson *mod_json_parse_members(const char *text, size_t len, int members, char *why, size_t why_cap);
 void mod_json_free(ModJson *v);
 /* An object's value of key, or NULL */
 const ModJson *mod_json_get(const ModJson *obj, const char *key);

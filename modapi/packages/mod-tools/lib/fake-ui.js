@@ -19,7 +19,8 @@ const PARENTS = new Set([...CONTAINERS, ...SURFACES, "Button", "Badge"]);
 const union = (...sets) => new Set(sets.flatMap((s) => [...s]));
 
 // The caps (host/modapi/ui.h)
-export const CAPS = Object.freeze({ nodes: 4096, ops: 4096, textBytes: 4096, propsBytes: 8192, depth: 64, windows: 4,
+// (nodes: the spec's 12.6, 2,000 elements; ops: 4 a node and some, so a whole tree fits one batch)
+export const CAPS = Object.freeze({ nodes: 2000, ops: 4 * 2000 + 192, textBytes: 4096, propsBytes: 8192, depth: 64, windows: 4,
   hudRoots: 8, slotFills: 16, slots: 64, batchBytes: 1 << 20 });
 const OPTIONS_MAX = 64, OPTION_BYTES = 128;
 

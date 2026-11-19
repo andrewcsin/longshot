@@ -32,7 +32,8 @@ list before and after. Checked:
   FNV-1a, a module too) or at the game's start, and an accepted mod's are read once for a whole build;
 - a mod that is on and whose code the build did not take (not built yet, edited since) is held back whole: none of its
   RomFS files or cheats is loaded and the Mods tab says it waits for a build (Modding API spec 8.4); built in, it loads
-  whole; off with its code built in for good, its files go and the tab says its code stays until the next build;
+  whole; off with its code built in for good, its files go and the tab says its code stays until the next build; a mod
+  whose patch writes where Longshot hooks is refused whole by the build (files and modules) and held back whole;
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -1008,6 +1009,40 @@ def held_whole(built, tmp):
     print("ok: a mod whose code the build did not take is held back whole, files and cheats too, and says it waits for a build")
 
 
+def hooked_whole(built, tmp):
+    """Modding API spec 8.4: a mod whose patch writes where Longshot hooks is refused whole by the build (every file and module
+    of it "unsupported+hooked", exefs_patches.port_hooks; its modules by nx2/exefs_modules.py collect), and the game holds it
+    back whole: no RomFS file and no cheats, the tab says why, and no build would change that (hos_mod_build 0)"""
+    g = Game(built, tmp / "hooked", ["hooked"])
+    mod = g.dir / "mods" / "hooked"
+    (mod / "romfs" / "a.txt").write_text("a file")
+    (mod / "cheats").mkdir()
+    (mod / "exefs").mkdir()
+    (mod / "exefs" / "x.pchtxt").write_bytes(b"@nsobid-00\n")
+    (mod / "exefs" / "subsdk0").write_bytes(b"NSO0" + bytes(60))
+    (g.dir / "mods.json").write_text(json.dumps({"mods": [entry("hooked", True, accepted=code_hash(mod / "exefs"))]}),
+                                     encoding="utf-8")
+    note = "its x.pchtxt changes main+1234, where Longshot hooks the game's code for widescreen: the whole mod is left out"
+    import exefs_modules
+    with clean_env(), fake_build():
+        files = ep.collect(str(g.top / "exefs"), str(g.dir), lambda *_: None)
+        ep.hooked_mods["hooked"] = note   # (as port_hooks leaves it for a mod it refused: no game code here to refuse it)
+        modules = exefs_modules.collect(str(g.top / "exefs"), str(g.dir), None, lambda *_: None)
+        need([(m["file"], m["kind"], m["note"], m.get("hooked")) for m in modules] == [("subsdk0", "unsupported", note, True)]
+             and modules[0]["hash"], "the module of a mod refused for writing where Longshot hooks: %r" % modules)
+        for f in files:   # (the patch file, as port_hooks refuses it)
+            f["kind"], f["writes"], f["note"], f["hooked"] = "unsupported", [], note, True
+        ep.write_list(files + modules, str(g.dir / "exefs_patches.txt"), log=lambda *_: None)
+    text = (g.dir / "exefs_patches.txt").read_text(encoding="utf-8")
+    need(text.count("\tunsupported+hooked\t" + note + "\n") == 2, "exefs_patches.txt's lines of a refused mod:\n" + text)
+    start, end, log = g.run(ops=["romfs", "a.txt", "note", 0, "build", 0, "cheats", 0])
+    need(start == [("hooked", True)] and "romfs a.txt 0" in log and "cheats 0 0" in log and "build 0 0" in log and
+         "note Left out: " + note in log and "Waits for a build" not in log and
+         "left out by the build" not in next(line for line in log.splitlines() if line.startswith("note "))
+         and "hooked: left out whole: " + note in log, "a mod refused for writing where Longshot hooks is not held back whole:\n" + log)
+    print("ok: a mod whose patch writes where Longshot hooks is refused whole, modules too, and held back whole by the game")
+
+
 def unknown_kept(built, tmp):
     g = Game(built, tmp / "kept", ["a", "b", "new"])
     path = g.dir / "mods.json"
@@ -1450,6 +1485,7 @@ def main():
         patch_set_modules(built, tmp)
         unread_files(built, tmp)
         held_whole(built, tmp)
+        hooked_whole(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         migration(built, tmp)

@@ -928,9 +928,9 @@ def mods_in_order(game, user=None, mods=None, said=None):
 #
 # The lift adds Longshot's own C after a few of the game's instructions (widescreen, the field of view, the upscalers'
 # camera jitter), each found by its address and its instruction word: a word a mod's patch changed would leave the hook
-# out. Modding API spec 8.4: a patch must not break the engine, and it is the mod's fault, so the mod's file that writes
-# there is refused ("unsupported": none of its bytes are applied, its note and the build's log name the place and the
-# hook) and Longshot's hook stays. Longshot's other changes to the game's code (nx2/oot_patches.py) match the translated
+# out. Modding API spec 8.4: a patch must not break the engine, and it is the mod's fault, so that mod is refused whole
+# (every file and module of it "unsupported+hooked": none of its bytes are applied, the notes and the build's log name the
+# place, the hook and the file; the game holds the mod back whole) and Longshot's hook stays. Longshot's other changes to the game's code (nx2/oot_patches.py) match the translated
 # C's text and have no list of addresses: a patch there is not found here.
 
 def port_sites():
@@ -946,28 +946,35 @@ def port_sites():
 
 
 def port_hooks(main, files, log=print):
-    """Each file that applies and changes a place Longshot hooks (on this game version: its bytes are the ones the hook
-    looks for) is refused: "unsupported", no writes, its note naming the first such place and its hook (and counting the
-    others), a log line a place; Longshot's hooks stay. Before the switches' plan and the passes over the files together
-    (collect), so none of them sees the refused bytes. [(file, main offset, what)]"""
+    """Modding API spec 8.4: a mod with a file that applies and changes a place Longshot hooks (on this game version: its
+    bytes are the ones the hook looks for) is refused whole: every ExeFS file of it "unsupported", no writes, f["hooked"]
+    (exefs_patches.txt's kind "unsupported+hooked", by which the game holds the mod back whole, its RomFS files and cheats
+    too), each note naming the place, its hook and the file that writes it; its code modules likewise (hooked_mods, which
+    nx2/exefs_modules.py collect takes). Longshot's hooks stay. Before the switches' plan and the passes over the files
+    together (collect), so none of them sees the refused bytes. {mod: note}"""
     sites = [(o, b, what) for o, b, what in port_sites() if bytes(main.image[o:o + len(b)]) == b]
-    out = []
+    refused = {}
     for f in files:
-        if f["kind"] not in ("code", "data"):
+        if f["kind"] not in ("code", "data") or f["mod"] in refused:
             continue
         written = {o for o, _ in f["writes"]}
         hit = [(o, what) for o, b, what in sites if any(x in written for x in range(o, o + len(b)))]
         if not hit:
             continue
-        for o, what in hit:
-            log("exefs: %s/exefs/%s: it changes main+%X, where Longshot hooks the game's code for %s: the file is left out"
-                % (f["mod"], f["file"], o, what))
-            out.append((f, o, what))
         o, what = hit[0]
-        f["kind"], f["writes"] = "unsupported", []
-        f["note"] = "it changes main+%X, where Longshot hooks the game's code for %s%s: left out, Longshot's hook stays" % (
-            o, what, " (and %d more such place%s)" % (len(hit) - 1, "" if len(hit) == 2 else "s") if len(hit) > 1 else "")
-    return out
+        refused[f["mod"]] = ("its %s changes main+%X, where Longshot hooks the game's code for %s%s: the whole mod is left out, "
+                             "Longshot's hook stays" % (f["file"], o, what, " (and %d more such place%s)" % (
+                                 len(hit) - 1, "" if len(hit) == 2 else "s") if len(hit) > 1 else ""))
+        log("exefs: %s: %s" % (f["mod"], refused[f["mod"]]))
+    for f in files:
+        if f["mod"] in refused:
+            f["kind"], f["writes"], f["note"], f["hooked"] = "unsupported", [], refused[f["mod"]], True
+    hooked_mods.clear()
+    hooked_mods.update(refused)
+    return refused
+
+
+hooked_mods = {}   # (the mods port_hooks refused at the last collect: nx2/exefs_modules.py collect refuses their modules)
 
 
 def collect(exefs, game, log=print, user=None, mods=None):
@@ -979,6 +986,7 @@ def collect(exefs, game, log=print, user=None, mods=None):
     import nso
     said = []   # (which list, and why: said when a mod has patch files)
     _read.clear()   # (a build's reads start here: nx2/exefs_modules.py collect, after it, takes the same bytes)
+    hooked_mods.clear()
     mods, asks = mods_in_order(game, user, mods, said)
     files = [(name, path, on, f) for name, path, on in mods for f in patch_files(path)]
     for line in said if files else ():
@@ -1123,7 +1131,7 @@ def write_list(files, path, log=print):
     # the translated game is kept. Such a mod is listed when it is off too; a mod whose code is not accepted is listed too)
     # (+over<n> / +under<n>: a file of a mod built in for good that writes bytes switch n writes differently, lower in the
     # list than that switch's mod (its bytes win) or higher (overlaps; host/mods.c switch_order))
-    lines += ["%s\t%s\t%s\t%s%s%s\t%s" % (f["mod"], f["file"], f["hash"], f["kind"],
+    lines += ["%s\t%s\t%s\t%s%s%s%s\t%s" % (f["mod"], f["file"], f["hash"], f["kind"], "+hooked" if f.get("hooked") else "",
                                           "+switch%d" % f["switch"] if f.get("switch") is not None else "",
                                           "".join("+%s%d" % (side, n) for side, n in sorted(f.get("order", ()))),
                                           re.sub("[\t\r\n]", " ", f["note"]))

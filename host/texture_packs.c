@@ -6,8 +6,10 @@
    game's textures:
      textures/<name>.png                       the texture of that name, when only one file of the game has one so named
      textures/<file>/<name>.png                texture <name> of the game's <file>.bntx.zs (<file>: its RomFS path)
-   The names come from the player's own texture index (texture_index.txt in the game folder, made by the build from the
-   player's RomFS: nx2/texture_index.py), never from the pack: a pack holds its own images and nothing of the game's.
+   The names come from the player's own texture index (modcache/texture_index.txt in the game folder, made from the player's
+   RomFS: by this file at the first start with a pack, or by nx2/texture_index.py --list), never from the pack: a pack holds
+   its own images and nothing of the game's. Making it reads each .bntx.zs file's first few KB only (its header), once: the
+   index holds each folder's time, and is made again when one changed. No index is made without a pack.
 
    At the start, for each texture a pack replaces, the file the game is served for it (the game's, or a mod's: hos_mods_romfs)
    is decompressed, the texture's data found by its name, and its size, signature and full hash taken (gpu/vk/texture_pack.h's,
@@ -33,15 +35,17 @@ void hos_log(const char *fmt, ...);
 void hos_log_at(int level, const char *fmt, ...);
 enum { HOS_LOG_WARN = 1 };   /* (hos.h's HOS_LOG_WARN) */
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);   /* zs.c */
+uint8_t *hos_zs_read_prefix(const char *path, size_t want, size_t *n, uint64_t *total);
 int hos_mods_romfs(const char *rel, char *out, size_t cap);   /* mods.c */
 extern const char *hos_romfs_dir;   /* nn_fs.c */
 
 #define PERMISSION "gfx.textures"
-#define INDEX_NAME "texture_index.txt"
-#define INDEX_HEAD "# longshot texture index 1 "
+#define INDEX_NAME "texture_index.txt"   /* (in the mods' cache folder, modcache/) */
+#define INDEX_HEAD "# longshot texture index 2"
 #define CACHE_NAME "texture_hashes.txt"
 #define MAX_IMAGES 100000   /* (a pack's PNG files looked at, all packs together) */
 #define MAX_DEPTH 16
+#define MAX_DIRS 100000     /* (folders walked, the RomFS's or a pack's: a link loop or a huge tree stops there) */
 #define CHUNK (64ull << 20)  /* (astc_reuse::Hasher's pieces) */
 
 /* ---- the numbers: gpu/vk/astc_reuse.h's XXH64 and Hasher, gpu/vk/texture_pack.h's signature ---- */
@@ -99,28 +103,59 @@ uint64_t texture_pack_signature(const uint8_t *p, uint64_t n) {
     return h ? h : 1;
 }
 
-/* (as nx2/texture_index.py's brti_entries reads a Switch 2 BNTX) */
-int texture_pack_bntx_find(const uint8_t *b, size_t n, const char *name, uint64_t *offset, uint64_t *size, int *plain_2d) {
-    if (!b || n < 0x30 || memcmp(b, "BNTX", 4)) return 0;
+/* Each BRTI of a Switch 2 BNTX, as nx2/texture_index.py's brti_entries reads them: b[0, have) is the start of the file, total
+   its whole size. each() is called for every texture whose fields fit (kind: "2d" for one 2D layer, else "array", "3d",
+   "cube" or "other"); a nonzero return stops the walk. Returns 1, or -1 when a header field lies past `have` but within the
+   file (read more of it and ask again) */
+typedef int (*BrtiEach)(void *user, const char *name, size_t len, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels,
+                        const char *kind, uint64_t data, uint32_t size);
+static int bntx_each(const uint8_t *b, size_t have, uint64_t total, BrtiEach each, void *user) {
+    if (!b || have < 0x30 || memcmp(b, "BNTX", 4)) return have < 0x30 && total > have ? -1 : 1;
     const uint32_t count = rd32(b + 0x24);
     const uint64_t info = rd64(b + 0x28);
-    const size_t len = strlen(name);
+#define NEED(at, n) if ((at) > have || have - (at) < (n)) { if ((at) <= total && total - (at) >= (n)) return -1; continue; }
     for (uint32_t i = 0; i < count && i < 4096; i++) {
-        if (info > n || (n - info) / 8 <= i) break;
-        const uint64_t p = rd64(b + info + 8ull * i);
-        if (p > n || n - p < 0x78 || memcmp(b + p, "BRTI", 4)) continue;
+        const uint64_t ptr = info + 8ull * i;
+        if (ptr > total || total - ptr < 8) break;
+        NEED(ptr, 8)
+        const uint64_t p = rd64(b + ptr);
+        NEED(p, 0x78)
+        if (memcmp(b + p, "BRTI", 4)) continue;
         const uint64_t no = rd64(b + p + 0x60), mips = rd64(b + p + 0x70);
-        if (no > n - 2 || mips > n - 8) continue;
+        NEED(no, 2)
         const uint32_t nl = rd16(b + no);
-        if (nl != len || nl > n - no - 2 || memcmp(b + no + 2, name, len)) continue;
+        NEED(no + 2, nl)
+        NEED(mips, 8)
         const uint64_t data = rd64(b + mips);
         const uint32_t sz = rd32(b + p + 0x50);
-        if (!sz || data > n || sz > n - data) return 0;
-        *offset = data, *size = sz;
-        *plain_2d = b[p + 0x5C] == 1 && rd32(b + p + 0x2C) <= 1 && rd32(b + p + 0x30) <= 1;
-        return 1;
+        if (!sz || !nl || data > total || sz > total - data) continue;
+        const uint8_t view = b[p + 0x5C];
+        const uint32_t depth = rd32(b + p + 0x2C), layers = rd32(b + p + 0x30);
+        const char *kind = view == 1 && depth <= 1 && layers <= 1 ? "2d" : view == 4 || view == 5 ? "array" : view == 2 ? "3d"
+                         : view == 3 || view == 8 ? "cube" : "other";
+        if (each(user, (const char *)b + no + 2, nl, rd32(b + p + 0x1C), rd32(b + p + 0x24), rd32(b + p + 0x28),
+                 rd16(b + p + 0x16), kind, data, sz))
+            break;
     }
-    return 0;
+#undef NEED
+    return 1;
+}
+
+typedef struct { const char *name; uint64_t offset, size; int plain, found; } Find;
+static int find_one(void *user, const char *name, size_t len, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels,
+                    const char *kind, uint64_t data, uint32_t size) {
+    (void)fmt, (void)w, (void)h, (void)levels;
+    Find *f = (Find *)user;
+    if (len != strlen(f->name) || memcmp(name, f->name, len)) return 0;
+    f->offset = data, f->size = size, f->plain = !strcmp(kind, "2d"), f->found = 1;
+    return 1;
+}
+int texture_pack_bntx_find(const uint8_t *b, size_t n, const char *name, uint64_t *offset, uint64_t *size, int *plain_2d) {
+    Find f = {name, 0, 0, 0, 0};
+    bntx_each(b, n, n, find_one, &f);
+    if (!f.found) return 0;
+    *offset = f.offset, *size = f.size, *plain_2d = f.plain;
+    return 1;
 }
 
 /* ---- the index: every texture of the game, by name ---- */
@@ -130,6 +165,7 @@ static Ix *ix;
 static int nix;
 static char *ix_text;
 
+static void fwd(char *p);
 static int ci_cmp(const char *a, const char *b) {
     for (;; a++, b++) {
         const int x = tolower((unsigned char)*a), y = tolower((unsigned char)*b);
@@ -157,30 +193,178 @@ static char *read_all(const char *path, size_t limit, size_t *n) {
     return b;
 }
 
-/* game_dir's texture_index.txt read: 1, or 0 with the reason logged */
-static int read_index(const char *game_dir) {
-    char path[MAX_PATH];
-    snprintf(path, sizeof path, "%s" INDEX_NAME, game_dir);
-    size_t n = 0;
-    ix_text = read_all(path, 256u << 20, &n);
-    if (!ix_text) {
-        hos_log_at(HOS_LOG_WARN, "texture packs: no %s in the game folder: the game's build makes it from your game (build the "
-                   "game again with this Longshot); no texture is replaced", INDEX_NAME);
-        return 0;
+static long long mtime_of(const char *path) {
+#ifdef _WIN32
+    struct _stat64 st;
+    return _stat64(path, &st) ? -1 : (long long)st.st_mtime;
+#else
+    struct stat st;
+    return stat(path, &st) ? -1 : (long long)st.st_mtime;
+#endif
+}
+
+/* ---- making the index: the RomFS's .bntx.zs files, each file's header only ---- */
+
+typedef struct { char *rel; } RomFile;
+typedef struct {
+    RomFile *files;
+    int nfiles, cap_files, ndirs_walked;
+    char **dirs;   /* (the folders holding one, with the RomFS's own: their times say when the index is old) */
+    int ndirs, cap_dirs;
+} RomWalk;
+
+static void rom_walk(RomWalk *w, const char *host, const char *rel, int depth) {
+    if (depth > 32 || ++w->ndirs_walked > MAX_DIRS) return;
+    char pat[MAX_PATH];
+    if (snprintf(pat, sizeof pat, "%s/*", host) >= (int)sizeof pat) return;
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    int here = 0;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char sub_host[MAX_PATH], sub_rel[MAX_PATH];
+        if (snprintf(sub_host, sizeof sub_host, "%s/%s", host, fd.cFileName) >= (int)sizeof sub_host ||
+            snprintf(sub_rel, sizeof sub_rel, "%s%s%s", rel, *rel ? "/" : "", fd.cFileName) >= (int)sizeof sub_rel)
+            continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) rom_walk(w, sub_host, sub_rel, depth + 1);
+            continue;
+        }
+        const size_t l = strlen(sub_rel);
+        if (l < 9 || ci_cmp(sub_rel + l - 8, ".bntx.zs")) continue;
+        if (w->nfiles == w->cap_files) {
+            w->cap_files = w->cap_files ? w->cap_files * 2 : 4096;
+            RomFile *more = (RomFile *)realloc(w->files, sizeof *more * (size_t)w->cap_files);
+            if (!more) break;
+            w->files = more;
+        }
+        w->files[w->nfiles++] = (RomFile){_strdup(sub_rel)};
+        here = 1;
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+    if ((here || !depth) && w->ndirs < 100000) {
+        if (w->ndirs == w->cap_dirs) {
+            w->cap_dirs = w->cap_dirs ? w->cap_dirs * 2 : 64;
+            char **more = (char **)realloc(w->dirs, sizeof *more * (size_t)w->cap_dirs);
+            if (!more) return;
+            w->dirs = more;
+        }
+        w->dirs[w->ndirs++] = _strdup(rel);
     }
-    if (strncmp(ix_text, INDEX_HEAD, sizeof INDEX_HEAD - 1)) {
-        hos_log_at(HOS_LOG_WARN, "texture packs: %s is not one this Longshot reads (build the game again); no texture is replaced",
-                   INDEX_NAME);
-        return 0;
+}
+static int rel_order(const void *a, const void *b) { return strcmp(((const RomFile *)a)->rel, ((const RomFile *)b)->rel); }
+static int str_order(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+typedef struct { FILE *f; const char *rel; int n; } IndexOut;
+static int index_line(void *user, const char *name, size_t len, uint32_t fmt, uint32_t w, uint32_t h, uint32_t levels,
+                      const char *kind, uint64_t data, uint32_t size) {
+    IndexOut *o = (IndexOut *)user;
+    for (size_t i = 0; i < len; i++)   /* (a name a line cannot hold, or a path cannot: left out, as the index's writer does) */
+        if ((unsigned char)name[i] < ' ' || name[i] == '/' || name[i] == '\\') return 0;
+    fprintf(o->f, "%s\t%.*s\t%x\t%u\t%u\t%u\t%s\t%llu\t%u\n", o->rel, (int)len, name, fmt, w, h, levels, kind,
+            (unsigned long long)data, size);
+    o->n++;
+    return 0;
+}
+
+/* The index of the RomFS's textures written to path (nx2/texture_index.py writes the same): 1, or 0 */
+static int make_index(const char *romfs, const char *path) {
+    const long long t0 = (long long)GetTickCount64();
+    RomWalk w;
+    memset(&w, 0, sizeof w);
+    rom_walk(&w, romfs, "", 0);
+    if (w.ndirs_walked > MAX_DIRS) hos_log_at(HOS_LOG_WARN, "texture packs: the RomFS has over %d folders: the rest are not indexed", MAX_DIRS);
+    qsort(w.files, (size_t)w.nfiles, sizeof *w.files, rel_order);
+    qsort(w.dirs, (size_t)w.ndirs, sizeof *w.dirs, str_order);
+    char tmp[MAX_PATH];
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    FILE *f = fopen(tmp, "wb");
+    int ok = f != NULL;
+    IndexOut o = {f, NULL, 0};
+    if (f) {
+        fprintf(f, INDEX_HEAD "\n# made from this game folder's own RomFS by host/texture_packs.c: it stays on this PC, never share it\n");
+        for (int i = 0; i < w.ndirs; i++) {
+            char dir[MAX_PATH];
+            snprintf(dir, sizeof dir, "%s%s%s", romfs, *w.dirs[i] ? "/" : "", w.dirs[i]);
+            fprintf(f, "# dir\t%s\t%lld\n", w.dirs[i], mtime_of(dir));
+        }
+        fprintf(f, "# file\tname\tformat\twidth\theight\tlevels\tkind\toffset\tsize\n");
+    }
+    for (int i = 0; ok && i < w.nfiles; i++) {
+        char file[MAX_PATH];
+        snprintf(file, sizeof file, "%s/%s", romfs, w.files[i].rel);
+        o.rel = w.files[i].rel;
+        for (size_t want = 16384; want <= (64u << 20); want *= 4) {   /* (a header past the bytes read: more of it) */
+            size_t n = 0;
+            uint64_t total = 0;
+            uint8_t *b = hos_zs_read_prefix(file, want, &n, &total);
+            if (!b) break;
+            if (!total) total = n;   /* (a frame that does not say its size: what was read) */
+            const int r = n < want && n < total ? 1 : bntx_each(b, n, total, index_line, &o);
+            free(b);
+            if (r >= 0 || n < want) break;
+        }
+    }
+    if (f) ok &= fclose(f) == 0;
+    if (ok) {
+        remove(path);
+        ok = rename(tmp, path) == 0;
+    }
+    if (!ok) remove(tmp);
+    hos_log("texture packs: the texture index made from your game: %d textures in %d files, %.1f s%s", o.n, w.nfiles,
+            ((long long)GetTickCount64() - t0) / 1000.0, ok ? "" : " (it could not be written)");
+    for (int i = 0; i < w.nfiles; i++) free(w.files[i].rel);
+    for (int i = 0; i < w.ndirs; i++) free(w.dirs[i]);
+    free(w.files), free(w.dirs);
+    return ok;
+}
+
+/* The index read (cache_dir's texture_index.txt), made first when there is none or the RomFS's folders changed since: 1,
+   or 0 with the reason logged */
+static int read_index(const char *cache_dir) {
+    char path[MAX_PATH], dir[MAX_PATH];
+    snprintf(path, sizeof path, "%s" INDEX_NAME, cache_dir);
+    fwd(path);
+    const char *romfs = hos_romfs_dir ? hos_romfs_dir : ".";
+    for (int attempt = 0; attempt < 2; attempt++) {
+        free(ix_text), ix_text = NULL, nix = 0;
+        size_t n = 0;
+        ix_text = read_all(path, 256u << 20, &n);
+        int current = ix_text && !strncmp(ix_text, INDEX_HEAD "\n", sizeof INDEX_HEAD);
+        int dirs = 0;
+        for (char *line = ix_text; current && line && *line == '#';) {   /* (the folders' times: one changed, the index is old) */
+            char *next = strchr(line, '\n');
+            if (!strncmp(line, "# dir\t", 6)) {
+                char *tab = strchr(line + 6, '\t');
+                if (!tab || (next && tab > next)) break;
+                snprintf(dir, sizeof dir, "%s%s%.*s", romfs, tab > line + 6 ? "/" : "", (int)(tab - line - 6), line + 6);
+                current &= mtime_of(dir) == atoll(tab + 1), dirs++;
+            }
+            line = next ? next + 1 : NULL;
+        }
+        if (current && dirs) break;
+        if (attempt) {
+            hos_log_at(HOS_LOG_WARN, "texture packs: no texture index could be made from the game's RomFS (%s): no texture is "
+                       "replaced", romfs);
+            return 0;
+        }
+        snprintf(dir, sizeof dir, "%s", cache_dir);
+        const size_t dl = strlen(dir);
+        if (dl && (dir[dl - 1] == '/' || dir[dl - 1] == '\\')) dir[dl - 1] = 0;
+        CreateDirectoryA(dir, NULL);
+        hos_log("texture packs: %s: making the texture index from your game, once (each texture file's header)",
+                ix_text ? "the game's files changed" : "a texture pack is on for the first time");
+        if (!make_index(romfs, path)) return 0;
     }
     int cap = 0;
     for (char *line = ix_text; line && *line;) {
         char *next = strchr(line, '\n');
         if (next) *next++ = 0;
         if (*line != '#') {
-            char *col[10];
+            char *col[9];
             int k = 0;
-            for (char *c = line; k < 10; k++) {
+            for (char *c = line; k < 9; k++) {
                 col[k] = c;
                 c = strchr(c, '\t');
                 if (!c) {
@@ -189,7 +373,7 @@ static int read_index(const char *game_dir) {
                 }
                 *c++ = 0;
             }
-            if (k == 10 && *col[0] && *col[1]) {
+            if (k == 9 && *col[0] && *col[1]) {
                 if (nix == cap) {
                     cap = cap ? cap * 2 : 32768;
                     Ix *more = (Ix *)realloc(ix, sizeof *ix * (size_t)cap);
@@ -272,8 +456,9 @@ static void fwd(char *p) {
         if (*p == '\\') *p = '/';
 }
 
+static int pack_dirs;   /* (the packs' folders walked: MAX_DIRS) */
 static void walk(const char *dir, const char *rel, int depth, const char *mod, int *pngs, int *used, int *refused) {
-    if (depth > MAX_DEPTH) return;
+    if (depth > MAX_DEPTH || ++pack_dirs > MAX_DIRS) return;
     char pat[MAX_PATH];
     snprintf(pat, sizeof pat, "%s/*", dir);
     WIN32_FIND_DATAA fd;
@@ -283,8 +468,11 @@ static void walk(const char *dir, const char *rel, int depth, const char *mod, i
         if (fd.cFileName[0] == '.' || npngs >= MAX_IMAGES) continue;   /* (., .., and hidden files) */
         char host[MAX_PATH], sub[MAX_PATH];
         if (snprintf(host, sizeof host, "%s/%s", dir, fd.cFileName) >= (int)sizeof host ||
-            snprintf(sub, sizeof sub, "%s%s%s", rel, *rel ? "/" : "", fd.cFileName) >= (int)sizeof sub)
+            snprintf(sub, sizeof sub, "%s%s%s", rel, *rel ? "/" : "", fd.cFileName) >= (int)sizeof sub) {
+            if ((*refused)++ < 40)
+                hos_log_at(HOS_LOG_WARN, "texture packs: %s: textures/%s/%s is not used: its path is too long", mod, rel, fd.cFileName);
             continue;
+        }
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) walk(host, sub, depth + 1, mod, pngs, used, refused);
             continue;
@@ -357,11 +545,17 @@ static void read_known(const char *path) {
     free(text);
 }
 
+static int nknown_sorted;   /* (the ones read, sorted by path and name; those added after are not looked for again) */
+static int known_order(const void *a, const void *b) {
+    const Known *x = (const Known *)a, *y = (const Known *)b;
+    const int c = strcmp(x->path, y->path);
+    return c ? c : strcmp(x->name, y->name);
+}
 static Known *known_find(const char *path, const char *name, uint64_t fsize, long long mtime) {
-    for (int i = 0; i < nknown; i++)
-        if (known[i].fsize == fsize && known[i].mtime == mtime && !strcmp(known[i].name, name) && !strcmp(known[i].path, path))
-            return &known[i];
-    return NULL;
+    Known key = {0};
+    key.path = (char *)path, key.name = (char *)name;
+    Known *k = (Known *)bsearch(&key, known, (size_t)nknown_sorted, sizeof *known, known_order);
+    return k && k->fsize == fsize && k->mtime == mtime ? k : NULL;
 }
 
 static int by_file(const void *a, const void *b) {
@@ -386,7 +580,8 @@ void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const 
         snprintf(roots[npacks], MAX_PATH, "%s", tex);
         mods[npacks++] = ids[i];
     }
-    if (!npacks || !read_index(game_dir) || !(picks = (Pick *)calloc((size_t)nix, sizeof *picks))) {   /* (no pack: nothing read) */
+    (void)game_dir;
+    if (!npacks || !read_index(cache_dir) || !(picks = (Pick *)calloc((size_t)nix, sizeof *picks))) {   /* (no pack: nothing read) */
         free(roots);
         free(ix), ix = NULL, nix = 0;
         free(ix_text), ix_text = NULL;
@@ -412,6 +607,8 @@ void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const 
     fwd(cache);
     read_known(cache);
     const int nknown_read = nknown;
+    if (known) qsort(known, (size_t)nknown, sizeof *known, known_order);
+    nknown_sorted = nknown;
     uint8_t *b = NULL;
     size_t bn = 0;
     char b_path[MAX_PATH] = "";
@@ -480,7 +677,7 @@ void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const 
         if (!ok) remove(tmp);
     }
     for (int i = 0; i < nknown; i++) free(known[i].name), free(known[i].path);
-    free(known), known = NULL, nknown = cap_known = 0;
+    free(known), known = NULL, nknown = cap_known = nknown_sorted = 0;
     for (int k = 0; k < nix; k++) free(picks[k].png);
     free(picks), picks = NULL;
     free(ix), ix = NULL, nix = 0;

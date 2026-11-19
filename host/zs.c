@@ -2,7 +2,9 @@
    with none. The dictionaries are the members of Pack/ZsDic.pack.zs (a SARC archive in a zstd frame of its own, made
    without one), read from the RomFS once, the first time a frame asks for one (its dictionary id). host/mods.c reads the
    resource size tables with it (the game's and the mods'), the packs mods serve and the archives several mods have
-   (merge_archives); nothing else does, so a game without mods never loads them.
+   (merge_archives), and host/texture_packs.c the game's .bntx.zs files when a texture pack is on (hos_zs_read_prefix: their
+   headers, for the texture index; hos_zs_read: a replaced texture's data); nothing else does, so a game without mods never
+   loads them.
    zstd's decoder is third_party/zstd (BSD), built into the executable (nx2/build.py) as into the Vulkan back end.
    hos_zs_write writes a frame of raw blocks, as host/prompts.c does: the game's decoder takes a frame made without its
    dictionary. */
@@ -130,6 +132,45 @@ size_t hos_zs_head(const char *path, uint8_t *out, size_t want) {
     if (ctx) ZSTD_freeDCtx(ctx);
     free(z);
     return got;
+}
+
+/* (longshot) The first `want` bytes of a .zs file's content, decoded as a stream: only as much of the file is read as they
+   need (a texture file's header is in its first few KB). malloc'd, *n bytes (fewer when the content is shorter), *total the
+   content's size as the frame says (0 when it does not). NULL when the file is not a frame or cannot be read */
+uint8_t *hos_zs_read_prefix(const char *path, size_t want, size_t *n, uint64_t *total) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    enum { PIECE = 16384 };
+    uint8_t in[PIECE];
+    size_t got = fread(in, 1, PIECE, f);
+    const unsigned long long size = ZSTD_getFrameContentSize(in, got);
+    const unsigned id = ZSTD_getDictID_fromFrame(in, got);
+    const ZSTD_DDict *dict = id ? dict_of(id) : NULL;
+    uint8_t *out = size != ZSTD_CONTENTSIZE_ERROR && (!id || dict) ? (uint8_t *)malloc(want + 1) : NULL;
+    ZSTD_DCtx *ctx = out ? ZSTD_createDCtx() : NULL;
+    int ok = ctx && (!dict || !ZSTD_isError(ZSTD_DCtx_refDDict(ctx, dict)));
+    ZSTD_outBuffer o = {out, want, 0};
+    while (ok && got && o.pos < want) {
+        ZSTD_inBuffer i = {in, got, 0};
+        while (ok && i.pos < i.size && o.pos < want) {
+            const size_t r = ZSTD_decompressStream(ctx, &o, &i);
+            if (ZSTD_isError(r)) ok = 0;
+            else if (!r) {   /* (the frame ended) */
+                got = 0;
+                break;
+            }
+        }
+        if (ok && got && o.pos < want) got = fread(in, 1, PIECE, f);
+    }
+    fclose(f);
+    if (ctx) ZSTD_freeDCtx(ctx);
+    if (!ok) {
+        free(out);
+        return NULL;
+    }
+    *n = o.pos;
+    if (total) *total = size == ZSTD_CONTENTSIZE_UNKNOWN ? 0 : (uint64_t)size;
+    return out;
 }
 
 uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) {

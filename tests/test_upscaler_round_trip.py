@@ -15,7 +15,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_model_prelude, menu_model_member, menu_text  # noqa: E402
+from menu_model_fixture import menu_model_prelude, menu_model_member, menu_text, unbroken  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -408,7 +408,7 @@ def fixture(source):
         "AUTO_PRESET": header[auto_at:header.index(";", auto_at) + 1],
         "TABS": block(menu, menu.index("enum MenuTab {")) + ";",
         "ROW": block(menu, menu.index("struct Row {")) + ";",
-        "OVERRIDES": menu[menu.index("struct EnvOverride {"):menu.index("std::string ini_path() {")],
+        "OVERRIDES": unbroken(menu[menu.index("struct EnvOverride {"):menu.index("std::string ini_path() {")]),
         "LOAD": init[load_at:init.index("    first_start = !has_options;", load_at)],
         "SCALE": definition(menu, "int twelfths") + "\n" + definition(menu, "void game_size"),
         "TEXT": definition(menu, "const char* tx_resolution") + "\n" + definition(menu, "const char* hn_resolution"),

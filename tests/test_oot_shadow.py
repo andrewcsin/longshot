@@ -76,8 +76,9 @@ class InstallTests(unittest.TestCase):
         self.assertIn("const int tier = opts.budget > 0 ? opts.budget : auto_choice.tier;", fn)
         self.assertIn("return tier == 1 || tier == 2 ? 0 : tier >= 4 ? 2 : 1;", fn)
         self.assertLess(menu.index("} // namespace\n"), start, "menu_shadow_res is the header's, outside the file's own namespace")
-        start = menu.index("void apply_preset(int p) {")
-        preset = menu[start:menu.index("\n}\n", start)]
+        engine = (ROOT / "gpu/vk/menu/preset.cpp").read_text(encoding="utf-8")   # (the Quality preset module's, #1633)
+        start = engine.index("void apply_preset(int p) {")
+        preset = engine[start:engine.index("\n}\n", start)]
         self.assertIn("if (p > 0) opts.shadow_res = 0;", preset)
         self.assertNotIn("opts.shadow_res = 2;", preset)
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_model_prelude, menu_model_member, output_engine  # noqa: E402
+from menu_model_fixture import menu_model_prelude, menu_model_member, output_engine, unbroken  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -224,7 +224,7 @@ def fixture(source):
         "/* ROW */": row.group(0),
         "/* OUTPUTS */": output_engine(source, "dm::Size size_of(Out o)"),   # (the output module's, #1633)
         "/* INI_KEY */": definition(menu, "const char* ini_key"),
-        "/* SAVE */": menu[helpers_from:menu.index("std::string ini_path() {")] + save,
+        "/* SAVE */": unbroken(menu[helpers_from:menu.index("std::string ini_path() {")]) + save,
         "/* ENV */": env,
     }
     result = FIXTURE

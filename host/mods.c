@@ -118,6 +118,11 @@ typedef struct {
     int asks;                               /* its code is not accepted (as it is now): off, and the tab shows the warning */
     int code_changed;                       /* (asks) it was accepted, and its code has changed since */
     int accept_save;                        /* the hash goes into its entry at the next write (accepted in the tab, or taken once) */
+    /* (Modding API spec 8.4) on, with code the build did not take (new, edited, or accepted since the build): held back whole
+       until it is built in, its RomFS files and cheats too (a mod with its files and without its code is a broken mod).
+       hold_back sets it after exefs_status, before the files are indexed */
+    int held;
+    int switch_set;                         /* its switch's byte + 1 when exefs_status turned it on (0 none): off again if held */
 } Mod;
 static Mod *mods;
 static int nmods, cap_mods;
@@ -1152,7 +1157,7 @@ static void exefs_status(const char *game_dir) {
                     snprintf(switch_mod[sw], sizeof switch_mod[sw], "%s", m->name);
                     switch_owner[sw] = i;
                 }
-                if (m->enabled) switch_on[sw] = 1;
+                if (m->enabled) switch_on[sw] = 1, m->switch_set = sw + 1;
             } else {   /* (a file of it edited or gone since the build, or the mod left out: its code is not in the game as it is now) */
                 m->exefs_built -= have, m->exefs_waiting += have;
                 if (sw >= 0)
@@ -1209,6 +1214,23 @@ static void switch_order(void) {
                         "built again", later->name, first->name, (unsigned)switch_write_off[a], later->name);
             }
         i = j;
+    }
+}
+
+/* (Modding API spec 8.4) A mod that is on and whose code the build did not take (a patch file or a code module not in the
+   game as it is now: new, edited since the build, or accepted since) is held back whole until the game is built again: its
+   RomFS files, its size table and its cheats are not loaded, and its switched patches stay off, for a mod with its files and
+   without its code, or the reverse, is a broken mod. The Mods tab says it waits for a build (mod_text), and the restart texts
+   count it as needing one (hos_mod_build). A mod that is off is not loaded anyway; one whose code is in the game, switched
+   or built in for good, loads as it is (two switched mods in another order than at the build: switch_order) */
+static void hold_back(void) {
+    for (int i = 0; i < nmods; i++) {
+        Mod *m = &mods[i];
+        if (!m->enabled || !(m->exefs_waiting || m->module_waiting)) continue;
+        m->held = 1;
+        if (m->switch_set) switch_on[m->switch_set - 1] = 0;
+        hos_log("mods: %s: waits for a build: %d of its ExeFS files are not in the game as they are now, so none of it is loaded "
+                "(its RomFS files and cheats neither) until the game is built again", m->name, m->exefs_waiting + m->module_waiting);
     }
 }
 
@@ -1695,12 +1717,15 @@ void hos_mods_init(const char *image_path) {
     find_sizes();
     for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled;
     start_key = state_key();
+    exefs_status(game_dir);   /* (before the files: a mod whose code is not in the game is held back whole, hold_back) */
+    hold_back();
     for (int i = 0; i < nmods; i++) {
         Mod *m = &mods[i];
         if (!m->enabled) {
             hos_log("mods: %s: off (the Mods tab)", m->name);
             continue;
         }
+        if (m->held) continue;   /* (hold_back said why) */
         if (m->romfs) {
             char dir[MAX_PATH];
             snprintf(dir, sizeof dir, "%s\\romfs", m->path);
@@ -1710,7 +1735,6 @@ void hos_mods_init(const char *image_path) {
                 m->exefs ? ", ExeFS patches" : "", m->cheats ? ", cheats" : "");
     }
     merge_archives();   /* (before the size table: the archives made are what it sizes) */
-    exefs_status(game_dir);
     switch_order();   /* (after the switches are set: two that are on, in another order than the build's) */
     /* (the table served when no merged one is: the last enabled mod's own, host/prompts.c merging the prompts' entries into it.
        Without the game's RomFS to tell its name, the first table a mod has stands for it) */
@@ -1815,7 +1839,7 @@ static void mod_text(Mod *m) {
     char *d = m->detail;
     const size_t dn = sizeof m->detail;
 #define ADD(...) (k += (size_t)snprintf(d + k, k < dn ? dn - k : 0, __VA_ARGS__), k = k < dn ? k : dn - 1)
-    if (m->romfs && m->start_enabled) ADD("RomFS: %d file%s (%d replace%s the game's, %d added). ", m->files, m->files == 1 ? "" : "s",
+    if (m->romfs && m->start_enabled && !m->held) ADD("RomFS: %d file%s (%d replace%s the game's, %d added). ", m->files, m->files == 1 ? "" : "s",
                                          m->replaced, m->replaced == 1 ? "s" : "", m->added);
     else if (m->romfs) ADD("RomFS files. ");
     if (m->exefs_files) ADD("ExeFS: %d patch file%s%s. ", m->exefs_files, m->exefs_files == 1 ? "" : "s",
@@ -1841,6 +1865,11 @@ static void mod_text(Mod *m) {
     if (m->merged) ADD("%d of its archives %s served as one with other mods' copies. ", m->merged, m->merged == 1 ? "is" : "are");
     if (m->inner_lost) ADD("%d file%s inside them %s taken by a mod lower in the list. ", m->inner_lost, m->inner_lost == 1 ? "" : "s",
                            m->inner_lost == 1 ? "is" : "are");
+    if (m->held && m->enabled)   /* (hold_back: on at the start, its code not in the game; none of it loaded) */
+        ADD("Waits for a build: its code is not in the game yet, so none of this mod is used, its files and cheats neither, until "
+            "the game is built again (Longshot Builder). ");
+    else if (m->held)   /* (switched off since the start: nothing of it was loaded, nothing will be) */
+        ADD("Its code was not in the game yet, so none of it was used. ");
     if (m->exefs_waiting && !m->enabled)   /* (the build leaves out the patches of a mod that is off) */
         ADD("Its ExeFS patches are not applied while it is off. ");
     else if (m->exefs_waiting)
@@ -1851,8 +1880,8 @@ static void mod_text(Mod *m) {
             m->module_waiting == 1 ? "" : "s", m->module_waiting == 1 ? "is" : "are", m->module_waiting == 1 ? "it" : "them");
     if (m->module_off) ADD("Its code module%s %s not built in while it is off. ", m->module_off == 1 ? "" : "s", m->module_off == 1 ? "is" : "are");
     if ((m->exefs_built > m->exefs_switched || m->module_built) && !m->enabled)   /* (not the patches behind a switch: off with their mod) */
-        ADD("Its %s stay in the game until it is built again. ", !m->module_built ? "ExeFS patches" : m->exefs_built <= m->exefs_switched ? "code modules"
-                                                                                                    : "ExeFS patches and code modules");
+        ADD("Off: its files and cheats are not used, but its code (%s) stays in the game until the next build (Longshot Builder). ",
+            !m->module_built ? "ExeFS patches" : m->exefs_built <= m->exefs_switched ? "code modules" : "ExeFS patches and code modules");
     if (m->order_waits)
         ADD("It and %s write the same bytes, and their order changed since the game was built: the game keeps the build's order "
             "(%s's bytes) until it is built again (Longshot Builder). ", m->order_with, m->order_winner);
@@ -1978,7 +2007,7 @@ uint64_t hos_mods_changed(void) {
 
 /* cheats.c: the cheats folder of each mod that was on at the start, in the list's order, and the cheats' switches */
 int hos_mod_cheats_dir(int i, char *out, size_t cap, const char **name) {
-    if (i < 0 || i >= nmods || !mods[i].start_enabled || !mods[i].cheats) return 0;
+    if (i < 0 || i >= nmods || !mods[i].start_enabled || mods[i].held || !mods[i].cheats) return 0;   /* (held: hold_back) */
     snprintf(out, cap, "%s/cheats", mods[i].path);
     for (char *p = out; *p; p++) if (*p == '\\') *p = '/';
     *name = mods[i].name;

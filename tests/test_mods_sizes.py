@@ -117,7 +117,8 @@ int main(int argc, char **argv) {
         CHECK(strstr(note, "1 of its files are taken by a mod lower in the list"));
         CHECK(strstr(detail, "RomFS: 2 files (2 replace the game's, 0 added)"));
         CHECK(strstr(detail, "ExeFS: 2 patch files, some built into the game"));
-        CHECK(strstr(note, "1 ExeFS patch file is not in the game yet"));
+        CHECK(strstr(note, "1 ExeFS patch file is for another game version") && !strstr(note, "Waits for a build"));   /* (all of its
+                                                                    code as the build took it: its files served, Modding API spec 8.4) */
         CHECK(strstr(note, "ExeFS: 3 of its bytes are taken by 02-second lower in the list (main+19A0-19A2)."));   /* (a built file's note) */
         CHECK(hos_mod_info(1, &name, &detail, &note, &on) && !strcmp(name, "02-second") && !*note);
         CHECK(!hos_mod_info(3, &name, &detail, &note, &on));
@@ -234,11 +235,16 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         put(m / "02-second/romfs" / TABLE, raw_frame(restbl({"Other/C.byml": 9000, "Tex/B.bntx": 100})))
         put(m / "03-added/romfs/New/D.bgyml.zs", raw_frame(bytes(700)))
         put(m / "-off/romfs/Model/A.bfres.zs", raw_frame(bytes(99999)))       # (off by its name: never seen)
-        h = 0x811C9DC5
-        for b in b"@nsobid-00\n":
-            h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+        def fnv32(raw):
+            h = 0x811C9DC5
+            for b in raw:
+                h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+            return h
+        # (both of 01-first's files as the build took them, new.ips for another game version: its code is the game's as it is,
+        # so its files are served; a mod with a file the build has not taken is held back whole, tests/test_mods_list.py held)
         (game / "exefs_patches.txt").write_text("# list\n01-first\tbuilt.pchtxt\t%08x\tcode\t3 of its bytes are taken by 02-second "
-                                                "lower in the list (main+19A0-19A2)\n" % h, encoding="utf-8")
+                                                "lower in the list (main+19A0-19A2)\n01-first\tnew.ips\t%08x\tother\t\n"
+                                                % (fnv32(b"@nsobid-00\n"), fnv32(b"PATCHEOF")), encoding="utf-8")
         # (01-first changes the game's code: the player accepted it, as it is now; else it is off when found, host/mods.c
         # check_code. Its hash as host/mods.c code_hash makes it: FNV-1a 64 over each code file by name, as its name, a 0 byte,
         # its size in 8 bytes, its bytes)

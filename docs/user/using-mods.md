@@ -124,8 +124,9 @@ anything else), the mod is off again and the tab asks again. Mods without code a
 as accepted once, without asking, and the log says so: you were already running its code. A code mod that was on but
 not built yet, or whose files changed since that build, asks first.
 
-Until that build, the mod's files load and its code does not, so the mod can look half there (a menu page that does
-nothing). Once a build has taken a mod's patches in, switching the mod is as for any other: Off on the Mods tab and
+Until that build, none of the mod is used: not its code, and not its files or cheats either, for a mod with its files
+and without its code (or the reverse) is a broken mod. The Mods tab says it waits for a build. The same holds for a code
+mod whose files changed since the build. Once a build has taken a mod's patches in, switching the mod is as for any other: Off on the Mods tab and
 a restart gives the game's own code back, On and a restart the mod's, with no build. That holds for a mod that was
 off at the build too. The state your mods were in at the build runs a little faster than the others, so if you
 switch a code mod for good, the next build (for any reason) is a good moment; it does not translate the game again
@@ -139,8 +140,8 @@ next build. And when two code mods write the same bytes (most often the free spa
 lower in the list wins; if you swap them, the game keeps the old winner and both mods say they wait for a build.
 
 When you close the menu after switching mods, the restart question lists each one with On or Off. A code mod whose code
-the restart does not switch is listed as "(On, its code needs a build)" or "(Off, its code needs a build)": its other
-files follow the restart, its code the next build. A mod listed with only On or Off is switched whole by the restart. A
+the restart does not switch is listed as "(On, its code needs a build)" or "(Off, its code needs a build)": turned on,
+none of it is used until the next build; turned off, its files go at the restart and its code at the next build. A mod listed with only On or Off is switched whole by the restart. A
 mod whose warning you have not accepted stays off and is not listed until you accept it.
 
 A patch made for another version of the game is left out, and the tab says so.

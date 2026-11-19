@@ -1,0 +1,44 @@
+# Logging. The only namespace a worker has (spec 7.4).
+
+[namespace]
+name = "log"
+since = "0.1"
+doc = """The mod's log. Lines go to the game's log under the mod's id, to the Mods tab, and in dev mode back to \
+`longshot-mod dev`. Each part is shown as text (strings as they are, other values as the runtime prints them) and \
+the parts are joined with spaces. At most 100 lines a second per mod (spec 12.6)."""
+
+[[function]]
+name = "debug"
+since = "0.1"
+permission = "none"
+contexts = ["mod", "worker"]
+doc = "A line only shown with dev mode on."
+params = [{ name = "parts", type = "value", variadic = true, doc = "What to print." }]
+throws = ["LimitExceeded"]
+
+[[function]]
+name = "info"
+since = "0.1"
+permission = "none"
+contexts = ["mod", "worker"]
+doc = "An ordinary line."
+params = [{ name = "parts", type = "value", variadic = true, doc = "What to print." }]
+throws = ["LimitExceeded"]
+
+[[function]]
+name = "warn"
+since = "0.1"
+permission = "none"
+contexts = ["mod", "worker"]
+doc = "Something the player or the author should look at."
+params = [{ name = "parts", type = "value", variadic = true, doc = "What to print." }]
+throws = ["LimitExceeded"]
+
+[[function]]
+name = "error"
+since = "0.1"
+permission = "none"
+contexts = ["mod", "worker"]
+doc = "Something went wrong in the mod. It does not stop the mod: a thrown exception does that (spec 7.5)."
+params = [{ name = "parts", type = "value", variadic = true, doc = "What to print." }]
+throws = ["LimitExceeded"]

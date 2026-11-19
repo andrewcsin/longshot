@@ -1,0 +1,618 @@
+{
+ "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
+ "schemaSha256": "daed67cde0c961c142f889e5b3c00ca0ad1ad7b0800212aada2e0fa0ea1cc882",
+ "version": "0.1",
+ "contexts": [
+  "mod",
+  "worker"
+ ],
+ "threads": [
+  "main"
+ ],
+ "phases": [
+  {
+   "name": "acquire",
+   "thread": "main"
+  }
+ ],
+ "errors": [
+  "PermissionDenied",
+  "NotAvailable",
+  "WrongContext",
+  "BadArgument",
+  "UnknownName",
+  "LimitExceeded"
+ ],
+ "permissions": [
+  {
+   "name": "state.read",
+   "risk": "low",
+   "told": "Can see what happens in your game",
+   "since": "0.1"
+  }
+ ],
+ "features": [
+  {
+   "name": "game",
+   "kind": "namespace"
+  },
+  {
+   "name": "game.flags",
+   "kind": "namespace"
+  },
+  {
+   "name": "game.flags.exists",
+   "kind": "function"
+  },
+  {
+   "name": "game.flags.get",
+   "kind": "function"
+  },
+  {
+   "name": "game.frame",
+   "kind": "event"
+  },
+  {
+   "name": "game.state",
+   "kind": "function"
+  },
+  {
+   "name": "game.timeOfDay",
+   "kind": "field"
+  },
+  {
+   "name": "game.update",
+   "kind": "event"
+  },
+  {
+   "name": "game.version",
+   "kind": "function"
+  },
+  {
+   "name": "log",
+   "kind": "namespace"
+  },
+  {
+   "name": "log.debug",
+   "kind": "function"
+  },
+  {
+   "name": "log.error",
+   "kind": "function"
+  },
+  {
+   "name": "log.info",
+   "kind": "function"
+  },
+  {
+   "name": "log.warn",
+   "kind": "function"
+  },
+  {
+   "name": "player",
+   "kind": "namespace"
+  },
+  {
+   "name": "player.life",
+   "kind": "field"
+  },
+  {
+   "name": "player.pos",
+   "kind": "field"
+  },
+  {
+   "name": "player.rupees",
+   "kind": "field"
+  },
+  {
+   "name": "player.state",
+   "kind": "function"
+  },
+  {
+   "name": "player.vel",
+   "kind": "field"
+  }
+ ],
+ "enums": [
+  {
+   "name": "GameMode",
+   "values": [
+    "title",
+    "loading",
+    "play",
+    "paused",
+    "movie"
+   ]
+  },
+  {
+   "name": "Age",
+   "values": [
+    "child",
+    "adult"
+   ]
+  }
+ ],
+ "records": [
+  {
+   "name": "Vec3",
+   "fields": [
+    {
+     "name": "x",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "y",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "z",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "GameState",
+   "fields": [
+    {
+     "name": "mode",
+     "type": {
+      "kind": "enum",
+      "name": "GameMode"
+     },
+     "feature": null
+    },
+    {
+     "name": "map",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "age",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "enum",
+       "name": "Age"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "timeOfDay",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": "game.timeOfDay"
+    }
+   ]
+  },
+  {
+   "name": "GameVersion",
+   "fields": [
+    {
+     "name": "build",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "longshot",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "Player",
+   "fields": [
+    {
+     "name": "present",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "pos",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
+     },
+     "feature": "player.pos"
+    },
+    {
+     "name": "vel",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
+     },
+     "feature": "player.vel"
+    },
+    {
+     "name": "life",
+     "type": {
+      "kind": "int"
+     },
+     "feature": "player.life"
+    },
+    {
+     "name": "maxLife",
+     "type": {
+      "kind": "int"
+     },
+     "feature": "player.life"
+    },
+    {
+     "name": "rupees",
+     "type": {
+      "kind": "int"
+     },
+     "feature": "player.rupees"
+    },
+    {
+     "name": "wallet",
+     "type": {
+      "kind": "int"
+     },
+     "feature": "player.rupees"
+    }
+   ]
+  },
+  {
+   "name": "FrameEvent",
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "dt",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "UpdateEvent",
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  }
+ ],
+ "namespaces": [
+  {
+   "name": "longshot",
+   "constants": [
+    {
+     "name": "apiVersion",
+     "value": "0.1"
+    }
+   ],
+   "functions": [
+    {
+     "name": "has",
+     "path": "has",
+     "permission": "none",
+     "contexts": [
+      "mod",
+      "worker"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "feature",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "throws": [
+      "WrongContext",
+      "BadArgument"
+     ]
+    }
+   ],
+   "events": []
+  },
+  {
+   "name": "log",
+   "constants": [],
+   "functions": [
+    {
+     "name": "debug",
+     "path": "log.debug",
+     "permission": "none",
+     "contexts": [
+      "mod",
+      "worker"
+     ],
+     "feature": "log.debug",
+     "params": [
+      {
+       "name": "parts",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": true
+      }
+     ],
+     "returns": null,
+     "throws": [
+      "NotAvailable",
+      "WrongContext",
+      "BadArgument",
+      "LimitExceeded"
+     ]
+    },
+    {
+     "name": "info",
+     "path": "log.info",
+     "permission": "none",
+     "contexts": [
+      "mod",
+      "worker"
+     ],
+     "feature": "log.info",
+     "params": [
+      {
+       "name": "parts",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": true
+      }
+     ],
+     "returns": null,
+     "throws": [
+      "NotAvailable",
+      "WrongContext",
+      "BadArgument",
+      "LimitExceeded"
+     ]
+    },
+    {
+     "name": "warn",
+     "path": "log.warn",
+     "permission": "none",
+     "contexts": [
+      "mod",
+      "worker"
+     ],
+     "feature": "log.warn",
+     "params": [
+      {
+       "name": "parts",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": true
+      }
+     ],
+     "returns": null,
+     "throws": [
+      "NotAvailable",
+      "WrongContext",
+      "BadArgument",
+      "LimitExceeded"
+     ]
+    },
+    {
+     "name": "error",
+     "path": "log.error",
+     "permission": "none",
+     "contexts": [
+      "mod",
+      "worker"
+     ],
+     "feature": "log.error",
+     "params": [
+      {
+       "name": "parts",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": true
+      }
+     ],
+     "returns": null,
+     "throws": [
+      "NotAvailable",
+      "WrongContext",
+      "BadArgument",
+      "LimitExceeded"
+     ]
+    }
+   ],
+   "events": []
+  },
+  {
+   "name": "game",
+   "constants": [],
+   "functions": [
+    {
+     "name": "state",
+     "path": "game.state",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "game.state",
+     "params": [],
+     "returns": {
+      "kind": "record",
+      "name": "GameState"
+     },
+     "throws": [
+      "PermissionDenied",
+      "NotAvailable",
+      "WrongContext",
+      "BadArgument"
+     ]
+    },
+    {
+     "name": "version",
+     "path": "game.version",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "game.version",
+     "params": [],
+     "returns": {
+      "kind": "record",
+      "name": "GameVersion"
+     },
+     "throws": [
+      "NotAvailable",
+      "WrongContext",
+      "BadArgument"
+     ]
+    }
+   ],
+   "events": [
+    {
+     "name": "frame",
+     "path": "game.frame",
+     "permission": "state.read",
+     "phase": "acquire",
+     "order": 0,
+     "payload": "FrameEvent",
+     "feature": "game.frame"
+    },
+    {
+     "name": "update",
+     "path": "game.update",
+     "permission": "state.read",
+     "phase": "acquire",
+     "order": 1,
+     "payload": "UpdateEvent",
+     "feature": "game.update"
+    }
+   ]
+  },
+  {
+   "name": "game.flags",
+   "constants": [],
+   "functions": [
+    {
+     "name": "get",
+     "path": "game.flags.get",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "game.flags.get",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false
+      }
+     ],
+     "returns": {
+      "kind": "int"
+     },
+     "throws": [
+      "PermissionDenied",
+      "NotAvailable",
+      "WrongContext",
+      "BadArgument",
+      "UnknownName"
+     ]
+    },
+    {
+     "name": "exists",
+     "path": "game.flags.exists",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "game.flags.exists",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "throws": [
+      "PermissionDenied",
+      "NotAvailable",
+      "WrongContext",
+      "BadArgument"
+     ]
+    }
+   ],
+   "events": []
+  },
+  {
+   "name": "player",
+   "constants": [],
+   "functions": [
+    {
+     "name": "state",
+     "path": "player.state",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "player.state",
+     "params": [],
+     "returns": {
+      "kind": "record",
+      "name": "Player"
+     },
+     "throws": [
+      "PermissionDenied",
+      "NotAvailable",
+      "WrongContext",
+      "BadArgument"
+     ]
+    }
+   ],
+   "events": []
+  }
+ ]
+}

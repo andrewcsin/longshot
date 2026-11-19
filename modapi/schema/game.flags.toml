@@ -1,0 +1,26 @@
+# The game's flags, by name, read-only. Writes (`set`, state.write) come in M7.
+
+[namespace]
+name = "game.flags"
+since = "0.1"
+doc = """The game's flags, by name. The game's files do not name its flags, so Longshot ships a name list that the \
+community extends (spec 9.2); a name that is not in it is refused rather than guessed."""
+
+[[function]]
+name = "get"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = "A flag's value. A flag that is a switch reads 0 or 1."
+params = [{ name = "name", type = "string", doc = "The flag's name from the name list, such as `PlayerStatus.Life`." }]
+returns = { type = "int", doc = "Its value now." }
+throws = ["UnknownName"]
+
+[[function]]
+name = "exists"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = "Whether a flag of that name is in this build's name list."
+params = [{ name = "name", type = "string", doc = "The flag's name." }]
+returns = { type = "bool", doc = "True when `get` would find it." }

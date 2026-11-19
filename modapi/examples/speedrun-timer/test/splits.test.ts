@@ -72,13 +72,13 @@ export default {
     assert.deepEqual(texts(game), ["split 1: area-a 2.00 s"]);
   },
 
-  "cannot start without state.read": async (game, assert) => {
+  "cannot start without state.read (frame needs none, update does)": async (game, assert) => {
     game.revoke("state.read");
-    await assert.rejects(game.start(), /PermissionDenied/);
+    await assert.rejects(game.start(), /PermissionError: longshot\/game update\.on\(\)/);
   },
 
   "a build without the frame event refuses the subscription (so mod.json requires it)": async (game, assert) => {
     game.removeFeature("game.frame");
-    await assert.rejects(game.start(), /NotAvailable/);
+    await assert.rejects(game.start(), /NotAvailableError: longshot\/game frame\.on\(\): this game build has no "game\.frame"/);
   },
 } satisfies Tests;

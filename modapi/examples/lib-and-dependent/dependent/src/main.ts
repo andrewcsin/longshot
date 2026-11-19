@@ -5,20 +5,23 @@
 // other (the spec's `mods` namespace, M7). API 0.1 has no such calls and the fake game refuses "mod:" imports, so it
 // keeps its own copy for now.
 
-const { log, game, player } = longshot;
+import { update } from "longshot/game";
+import player from "longshot/player";
+import log from "longshot/log";
+import type { PlayerState } from "longshot";
 
 const count = (n: number, one: string, many: string): string => `${n} ${Math.abs(n) === 1 ? one : many}`;
 
-// The wallet's size is a feature of its own (player.wallet), which a build can lack while it has the rupees: shown when
-// this build has it, never as a 0 that reads like an empty wallet.
-const wallet = (p: longshot.Player): string => (longshot.has("player.wallet") ? ` / ${p.wallet}` : "");
+// The wallet's size is a feature of its own (player.state.maxRupees), which a build can lack while it has the rupees:
+// it reads null there, and the line leaves it out.
+const wallet = (p: PlayerState): string => (p.maxRupees !== null ? ` / ${p.maxRupees}` : "");
 
-/** The rupees at the last update, while Link is present. */
+/** The rupees at the last update, while Link is there. */
 let last: number | null = null;
 
-game.on("update", () => {
+update.on(() => {
   const p = player.state();
-  if (!p.present) {
+  if (!p) {
     last = null;
     return;
   }

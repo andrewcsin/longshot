@@ -48,8 +48,8 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
   `mods` namespace is M7), so lib-and-dependent's dependent keeps its own copy of the library's helper.
 - **A version range.** A dependency takes one operator (`>= 1.1.0`) and an id may not be listed twice, so an upper
   bound cannot be written beside a lower one.
-- **A second permission.** Besides `state.read` there is only `storage` (save-tally), so a `PermissionError` comes
-  from a mod without one of the two.
+- **The spec's other permissions.** API 0.1 has three, `state.read`, `storage` (save-tally) and `state.write`
+  (rupee-rain); actors, items, UI and the network arrive with their modules.
 - **A non-finite number argument.** The writes take whole numbers (`int`) only, so a mod cannot pass `NaN` or an
   infinity to a `number` parameter: misbehaving shows that check on the fake game's own `setPlayer` and `setState`.
 - **Hearts, the wallet and Link's position.** rupee-rain fills to 999 rather than the wallet's size (not read yet),

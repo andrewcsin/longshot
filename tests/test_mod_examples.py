@@ -60,7 +60,7 @@ def check_vectors():
 
 # What `longshot-mod pack` leaves out at the top of a mod's folder (LEFT_OUT in modapi/packages/mod-tools/lib/pack.js).
 LEFT_OUT = {"src", "test", "tests", "node_modules", "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
-            "pnpm-lock.yaml", "bun.lockb", "tsconfig.json"}
+            "pnpm-lock.yaml", "bun.lockb", "tsconfig.json", "longshot-env.d.ts"}
 
 
 def pack_entries(folder):

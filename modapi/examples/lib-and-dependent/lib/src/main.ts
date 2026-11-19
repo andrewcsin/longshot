@@ -6,8 +6,9 @@
 //
 // The import names the built file, ./format.js, which the build makes from ./format.ts.
 
+import log from "longshot/log";
 import { count } from "./format.js";
 
 export { count };
 
-longshot.log.info(`example-lib ready: ${count(1, "helper", "helpers")}`);
+log.info(`example-lib ready: ${count(1, "helper", "helpers")}`);

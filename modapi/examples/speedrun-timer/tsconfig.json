@@ -7,12 +7,13 @@
     "module": "NodeNext",               // ES modules, imports naming the built file with its extension
     "moduleDetection": "force",         // every file is a module, as the game loads it
     "moduleResolution": "NodeNext",
-    "types": ["@longshot/api"],         // the longshot global
+    "types": ["@longshot/api"],         // the API's modules: "longshot", "longshot/game"...
     "strict": true,
     "isolatedModules": true,            // each file compiles alone, as the build compiles it
     "verbatimModuleSyntax": true,       // a type-only import says so (import type), so nothing is left to guess
     "erasableSyntaxOnly": true,         // no enum, namespace or parameter property: Node's type stripping takes it too
     "noEmit": true
   },
-  "include": ["src", "test"]
+  // longshot-env.d.ts: written by longshot-mod build (and check, and types) from mod.json's "requires"
+  "include": ["src", "test", "longshot-env.d.ts"]
 }

@@ -5,13 +5,18 @@
 // Nothing is bundled, within the mod or across mods. dist/ belongs to the build: it is replaced each time.
 //
 // After compiling, the built modules are linked (not run) as the game would link them, so an import that names no
-// built file, or a name a module does not export (a type imported without `import type`), fails here, not in the game.
+// built file, an API module this version does not have, or a name a module does not export (a type imported without
+// `import type`), fails here, not in the game. The API's modules are linked by their export lists (lib/schema.json).
+//
+// It also writes longshot-env.d.ts from mod.json's "requires" (lib/env-types.js, `longshot-mod types`), so the types
+// a build is checked with always know which features the mod requires.
 
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { readManifest } from "./fake-game.js";
+import { readManifest, schema } from "./fake-game.js";
+import { writeEnvTypes } from "./env-types.js";
 import { compilerFor, header, isTypeScript, isTypeScriptMod, listFiles, sourceOfBuilt } from "./compile.js";
 
 const builtName = (rel) => rel.replace(/\.ts$/, ".js").replace(/\.mts$/, ".mjs");
@@ -49,7 +54,24 @@ export function compileMod(modDir) {
   return { compiler: compiler.name, warnings: [...warnings, ...compiler.warnings], files };
 }
 
-/** Links the built modules as the game would (relative imports only), without running them. Throws what fails. */
+/** A module's export names, as the game's bindings make them (one namespace's members, its nested namespaces, and for
+ *  "longshot" the error classes): null when the API has no such module, or it is reserved. */
+export function apiExports(specifier) {
+  const m = schema.modules.find((x) => x.name === specifier);
+  if (!m || m.reserved)
+    return null;
+  const names = specifier === "longshot" ? schema.errors.map((e) => e.name) : [];
+  for (const n of schema.namespaces) {
+    if (n.name === m.namespace)
+      names.push(...n.constants.map((c) => c.name), ...n.functions.map((f) => f.name), ...n.events.map((e) => e.name));
+    else if (n.parent === m.namespace)
+      names.push(n.member);
+  }
+  return names;
+}
+
+/** Links the built modules as the game would (the API's modules and relative imports), without running them. Throws
+ *  what fails. */
 export async function linkCheck(modDir, files, entryRel) {
   if (typeof vm.SourceTextModule !== "function")
     return false;   // (needs --experimental-vm-modules, which bin/longshot-mod.js passes)
@@ -68,13 +90,20 @@ export async function linkCheck(modDir, files, entryRel) {
   };
   const linker = async (specifier, referencing) => {
     const from = path.relative(distDir, fileURLToPath(referencing.identifier)).split(path.sep).join("/");
+    if (specifier === "longshot" || specifier.startsWith("longshot/")) {
+      const names = apiExports(specifier);
+      if (!names)
+        throw new Error(`dist/${from} imports "${specifier}": API ${schema.version} has no such module, or keeps it `
+          + "for a later version");
+      return new vm.SyntheticModule([...names, "default"], () => {}, { context, identifier: `longshot:${specifier}` });
+    }
     if (specifier.startsWith("mod:")) {
       crossMod = true;
       return new vm.SyntheticModule([], () => {}, { context });
     }
     if (!specifier.startsWith("./") && !specifier.startsWith("../"))
-      throw new Error(`dist/${from} imports "${specifier}": a mod imports its own files by relative path and other `
-        + "mods as \"mod:owner/name\"; nothing else resolves in the game (spec 7.2)");
+      throw new Error(`dist/${from} imports "${specifier}": a mod imports the API's modules ("longshot/game"), its own `
+        + "files by relative path and other mods as \"mod:owner/name\"; nothing else resolves in the game (spec 7.2)");
     if (/\.m?ts$/.test(specifier))
       throw new Error(`dist/${from} imports "${specifier}": name the built file (${builtName(specifier)}), which is `
         + "what the game finds");
@@ -103,6 +132,8 @@ export async function linkCheck(modDir, files, entryRel) {
 export async function build({ modDir = ".", check = false, print = (l) => console.log(l) } = {}) {
   modDir = path.resolve(modDir);
   const { manifest } = readManifest(modDir);
+  if (!check)
+    writeEnvTypes(modDir);   // (longshot-env.d.ts: what `requires` tells the types; --check writes nothing)
   const { compiler, warnings, files } = compileMod(modDir);
   for (const w of warnings)
     print(`warning: ${w}`);

@@ -311,10 +311,16 @@ def patch_hud_screen(source):
     if end < 0:
         return None
     end += 2
-    body = source[start:end].replace(MENU_TICK_HEAD, "static void hud_screen_update_game(Ctx *__restrict A64_NOESC c) {\n", 1)
-    wrapper = ("\n\n" + MENU_TICK_HEAD +
-               "    hos_oot_hud_screen(c, hud_screen_update_game);   /* visibility only; the update always runs */\n}\n")
-    return (source[:start] + body + wrapper + source[end:]).replace(
+    # (the wrapper keeps f_802f1380's place and head, the game's body follows it: nx2/guest_locals.py check_patched
+    # and nx2/split_hot.py take the lines from a function's head to the next head as that function's, so the body,
+    # with the menus' hook's mark, stays f_802f1380's (not the function's before it, which may have locals) and stays
+    # in its piece. The wrapper declares the body inside itself: a line just before f_802f1380's head went with the
+    # function before it, to another piece, and a static declaration in the file's head would change every piece)
+    body = source[start:end].replace(MENU_TICK_HEAD, "void hud_screen_update_game(Ctx *__restrict A64_NOESC c) {\n", 1)
+    wrapper = (MENU_TICK_HEAD +
+               "    void hud_screen_update_game(Ctx *__restrict A64_NOESC c);   /* (the game's body, below) */\n"
+               "    hos_oot_hud_screen(c, hud_screen_update_game);   /* visibility only; the update always runs */\n}\n\n")
+    return (source[:start] + wrapper + body + source[end:]).replace(
         '#include "a64.h"\n', '#include "a64.h"\nextern void hos_oot_hud_screen(Ctx *c, A64Fn update);\n', 1)
 
 

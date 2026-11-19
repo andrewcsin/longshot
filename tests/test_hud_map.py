@@ -24,6 +24,30 @@ def main():
     assert patched and hook(patched) == patched
     assert hook("unrelated") is None
     assert "patch_hud_screen(out) if protect_hearts else None" in (ROOT / "nx2/oot_patches.py").read_text()
+    # (as in a lifted file: a function with locals before f_802f1380, which the menus' hook and this one both patch.
+    # nx2/guest_locals.py check_patched takes the lines after a function's head as that function's: the game's body,
+    # with the menus' hook's mark, must stay f_802f1380's, not the function's before it, or the lift stops)
+    sys.path.insert(0, str(ROOT / "third_party" / "a64-kit" / "lift"))
+    import guest_locals
+    lifted = ('#include "a64.h"\n' "void f_802e4f40(Ctx *__restrict A64_NOESC c) {\n    uint64_t x19_ = c->x[19];\n}\n\n"
+              + oot_patches.MENU_TICK_HEAD + "    c->x[0] = 1;\n}\n\nvoid f_802f1400(Ctx *__restrict A64_NOESC c) {\n}\n")
+    lifted = hook(oot_patches.patch_menu_tick(lifted))
+    with tempfile.TemporaryDirectory(prefix="longshot-hud-map-gen-") as gen:
+        (Path(gen) / "code_000.c").write_text(lifted)
+        assert guest_locals.check_patched(gen) == 1, "only f_802f1380 carries the patches' mark"
+    # (as nx2/split_hot.py cuts code_hot.c, from head to head, with a function before f_802f1380: the piece that holds
+    # f_802f1380 is compiled alone below, so the wrapper must find the game's body and its declaration in that piece)
+    import split_hot
+    before = "void f_802e4f40(Ctx *__restrict A64_NOESC c) {\n    (void)c;\n}\n\n"
+    whole = hook(authored.replace(oot_patches.MENU_TICK_HEAD, before + oot_patches.MENU_TICK_HEAD, 1))
+    with tempfile.TemporaryDirectory(prefix="longshot-hud-map-hot-") as gen:
+        (Path(gen) / "code_hot.c").write_text(whole)
+        split_hot.split(gen, 2)
+        pieces = [p.read_text() for p in sorted(Path(gen).glob("code_hot_*.c"))]
+    mine = [p for p in pieces if oot_patches.MENU_TICK_HEAD in p]
+    assert len(mine) == 1 and "f_802e4f40" not in mine[0], "the test needs f_802f1380 in a piece of its own"
+    assert all("hud_screen_update_game" not in p for p in pieces if p is not mine[0]), "the other pieces stay as main's"
+    patched = mine[0]
     host = (ROOT / "host/oot_hud.c").read_text()
     host = "".join(line for line in host.splitlines(keepends=True) if not line.startswith("#include"))
     source = r'''

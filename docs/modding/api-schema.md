@@ -23,10 +23,13 @@ modapi/                                  the modding API, apart from the game's 
   generate.py                            the generator: python -I modapi/generate.py [--check]
   packages/api/                          @longshot/api: package.json + longshot.d.ts (generated)
   packages/mod-tools/                    @longshot/mod-tools: the longshot-mod command and the fake game
-    bin/longshot-mod.js                  the command
+    bin/longshot-mod.js                  the command: build, test, check, pack
     lib/schema.json                      the fake game's copy of the schema (generated)
     lib/fake-game.js, prelude.js, services.js, values.js, storage.js, test-runner.js, env-types.js
-  examples/                              example mods with their tests (examples.md); heart-log is the guide's
+    lib/compile.js, ts-hooks.js          TypeScript: the compiler (the mod's typescript, else Node's type stripping)
+    lib/build.js, check.js, pack.js      longshot-mod build, check and pack
+  examples/                              example mods with their tests (examples.md); heart-log is the guide's.
+                                         TypeScript (src/, test/*.test.ts) but misbehaving, plain JavaScript on purpose
 host/modapi/longshot_api.h               the host's bindings (generated)
 host/modapi/modrt.h                      the loader, as host/mods.c sees it
 host/modapi/runtime.c                    one QuickJS-ng runtime per mod: its heap, budgets and faults
@@ -40,7 +43,8 @@ host/modapi/writes.c                     the writes' lsapi_impl_*: the deny list
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
 docs/modding/                            the guide, and the reference and permission table (generated)
-tests/test_modapi_schema.py              generated files match the schema; the examples' tests in the fake game
+tests/test_modapi_schema.py              generated files match the schema; the examples' tests in the fake game, and
+                                         their committed dist/ against a fresh build
 tests/test_modrt.py, modrt_test.c        the runtime and the loader with a stub host; the example in the real runtime
 tests/test_modstore.py                   storage with the same stub host; save-tally in the real runtime
 ```
@@ -344,7 +348,12 @@ it:
    QuickJS runtime and the process sandbox, not this.
 3. The mod's entry is loaded as ES modules (`vm.SourceTextModule`, hence `--experimental-vm-modules`, which the
    command adds itself). Only the API's modules and relative imports inside the mod's folder resolve, as in the game;
-   a manifest whose `api` is not the fake game's is refused before the mod's code is read.
+   a manifest whose `api` is not the fake game's is refused before the mod's code is read. A TypeScript mod
+   (`src/**/*.ts`, `"entry": "dist/main.js"`) runs from its sources: `dist/main.js` is `src/main.ts`, an import of
+   `./format.js` from a source is `./format.ts` until the build, and each is compiled in memory by `lib/compile.js`
+   with the compiler `longshot-mod build` uses (the mod's own `typescript` package, file by file with
+   `transpileModule`; else Node's `module.stripTypeScriptTypes`, erasable syntax only; else exit 77 saying what to
+   install). Nothing is downloaded and mod-tools has no dependencies.
 4. A test scripts state (`enterMap`, `setPlayer`, `setFlag`, `grant`, `removeFeature`...) and calls
    `frames(n)`: each frame walks the schema's phases and fires their events in order, skipping events nobody
    listens to or that a revoked permission or a removed feature no longer delivers, then lets the mod's promises
@@ -352,9 +361,13 @@ it:
    order; every result and payload is checked against the schema. The entry module and each round of listeners
    have a time limit (2 s, to catch an endless loop, not the game's 5 ms budget).
 
-`longshot-mod test` finds `test/**/*.test.js`, gives each test a fresh fake game and `node:assert/strict`, and exits
-1 when one fails. `longshot-mod types` writes the mod's `longshot-env.d.ts` from its manifest's `requires`. The other
-commands of the spec (`dev`, `lint`, `pack`, `publish`) answer "not yet".
+`longshot-mod test` finds `test/**/*.test.ts` and `.test.js` (and `.mts`, `.mjs`), gives each test a fresh fake game
+and `node:assert/strict`, and exits 1 when one fails. TypeScript tests load through `lib/ts-hooks.js`, registered with
+`node:module`'s `register`, which compiles them (and the sources they import) on Node's hooks thread with the same
+compiler. `longshot-mod build` writes `dist/` from `src/` and links the result without running it, `check` runs
+`tsc --noEmit`, and `pack` builds and writes the `.lsmod` after checking its names against `host/mod_archive.c`'s
+rules (docs/modding/packages.md). `longshot-mod types` writes the mod's `longshot-env.d.ts` from its manifest's
+`requires`. The other commands of the spec (`dev`, `lint`, `publish`) answer "not yet".
 
 ## Adding to the API
 

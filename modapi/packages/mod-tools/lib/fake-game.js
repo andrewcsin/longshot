@@ -9,6 +9,10 @@
 // behaves the same in the game, but a hostile mod can still reach Node from it. Run the tests of mods you trust only.
 //
 // Nothing here comes from the game. Map and flag names in tests are whatever the test says.
+//
+// A TypeScript mod (src/**/*.ts, entry "dist/main.js") runs from its sources: the entry's source (src/main.ts) and
+// what it imports are compiled on the fly with the mod's compiler (lib/compile.js), in memory, so its tests need no
+// build and never run a stale dist/.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -16,6 +20,7 @@ import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
+import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, sourceOfBuilt } from "./compile.js";
 import { ApiError, WRITES, constants as constantValues, events as eventPayloads, services } from "./services.js";
 import { FakeStorage } from "./storage.js";
 
@@ -453,12 +458,17 @@ export class FakeGame {
       }
       return apiModules.get(specifier);
     };
+    const typescript = isTypeScriptMod(this.modDir);
     const load = (file) => {
-      if (!modules.has(file))
-        modules.set(file, new vm.SourceTextModule(fs.readFileSync(file, "utf8"), {
-          context,
-          identifier: pathToFileURL(file).href,
-        }));
+      if (!modules.has(file)) {
+        let source;
+        try {
+          source = isTypeScript(file) ? compileFile(file, this.modDir) : fs.readFileSync(file, "utf8");
+        } catch (err) {
+          throw this._hostError(err, "while compiling the mod");
+        }
+        modules.set(file, new vm.SourceTextModule(source, { context, identifier: pathToFileURL(file).href }));
+      }
       return modules.get(file);
     };
     const linker = async (specifier, referencing) => {
@@ -471,9 +481,21 @@ export class FakeGame {
           + `("longshot/game"), its own files by relative path ("./x.js"), and nothing else (spec 7.2). Bundle npm `
           + "packages first");
       const from = path.dirname(fileURLToPath(referencing.identifier));
-      return load(inside(this.modDir, path.join(from, specifier)));
+      if (/\.m?ts$/.test(specifier))
+        throw new Error(`import "${specifier}" in ${referencing.identifier}: name the built file (`
+          + `${specifier.replace(/ts$/, "js")}), which is what the game finds`);
+      const target = path.join(from, specifier);
+      return load(inside(this.modDir, typescript ? resolveSourceImport(target) ?? target : target));
     };
-    const entry = load(inside(this.modDir, path.join(this.modDir, this.manifest.entry)));
+    let entryFile = path.join(this.modDir, this.manifest.entry);
+    if (typescript) {
+      const source = sourceOfBuilt(this.modDir, entryFile);
+      if (!source)
+        throw new Error(`mod.json's "entry" is "${this.manifest.entry}", which no source in src/ builds: a TypeScript `
+          + "mod's entry is the built file, \"dist/main.js\" for src/main.ts");
+      entryFile = source;   // (its source, not a dist/ that may be stale)
+    }
+    const entry = load(inside(this.modDir, entryFile));
     try {
       await entry.link(linker);
       await entry.evaluate({ timeout: RUN_LIMIT_MS });

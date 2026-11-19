@@ -1,7 +1,8 @@
 // longshot-mod test: runs a mod's tests against the fake game.
 //
-// A test file is test/*.test.js (or .mjs, or under tests/), a plain ES module run by Node, not by the game. Its
-// default export maps each test's name to a function that gets a fresh FakeGame for the mod (not started yet) and
+// A test file is test/*.test.ts or test/*.test.js (or .mts/.mjs, or under tests/), an ES module run by Node, not by
+// the game. A TypeScript test, and the mod's TypeScript (src/), are compiled on the fly with the mod's compiler
+// (lib/compile.js, lib/ts-hooks.js), in memory: no build first. Its default export maps each test's name to a function that gets a fresh FakeGame for the mod (not started yet) and
 // node:assert/strict:
 //
 //     export default {
@@ -15,8 +16,12 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { register } from "node:module";
 import { pathToFileURL } from "node:url";
+import { compilerFor, isTypeScriptMod, NoCompilerError } from "./compile.js";
 import { FakeGame, readManifest, schema } from "./fake-game.js";
+
+let hooked = false;
 
 function findTests(modDir) {
   const out = [];
@@ -25,7 +30,7 @@ function findTests(modDir) {
       const p = path.join(dir, ent.name);
       if (ent.isDirectory() && ent.name !== "node_modules" && !ent.name.startsWith("."))
         walk(p);
-      else if (ent.isFile() && /\.test\.m?js$/.test(ent.name))
+      else if (ent.isFile() && /\.test\.m?[jt]s$/.test(ent.name))
         out.push(p);
     }
   };
@@ -37,7 +42,8 @@ function findTests(modDir) {
 
 /**
  * @param {{modDir?: string, filter?: string, echo?: boolean, print?: (line: string) => void}} options
- * @returns {Promise<number>} the exit code: 0 when every test passed
+ * @returns {Promise<number>} the exit code: 0 when every test passed, 77 when the mod is TypeScript and there is no
+ *   compiler (NoCompilerError says what to install)
  */
 export async function runTests({ modDir = ".", filter, echo = false, print = (l) => console.log(l) } = {}) {
   modDir = path.resolve(modDir);
@@ -47,8 +53,25 @@ export async function runTests({ modDir = ".", filter, echo = false, print = (l)
     print(`warning: ${w}`);
   const files = findTests(modDir);
   if (!files.length) {
-    print(`no tests: put *.test.js files in ${path.join(modDir, "test")}`);
+    print(`no tests: put *.test.ts (or *.test.js) files in ${path.join(modDir, "test")}`);
     return 1;
+  }
+  if (isTypeScriptMod(modDir) || files.some((f) => /\.m?ts$/.test(f))) {
+    try {
+      const compiler = compilerFor(modDir);
+      print(`TypeScript compiled on the fly with ${compiler.name}`);
+      for (const w of compiler.warnings)
+        print(`warning: ${w}`);
+    } catch (err) {
+      if (!(err instanceof NoCompilerError))
+        throw err;
+      print(`skipped: ${err.message}`);
+      return err.exitCode;
+    }
+    if (!hooked) {
+      register(new URL("./ts-hooks.js", import.meta.url));
+      hooked = true;
+    }
   }
   let passed = 0;
   let failed = 0;

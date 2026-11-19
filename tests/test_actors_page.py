@@ -3,7 +3,7 @@ area Link is in, by family, each switched off or on until the area loads again.
 
 A tool row of the Debug tab (Row::cheat 13, shown with the tools on, after Teleport in the tab's order) opens it, as Teleport
 and Inventory open theirs; back comes to the tab with the row still selected. The page reads the host's list while it is open
-(MkwVkHost actors_list, API version 38), keeps the chosen family by its name across a refresh, and turns a family off or on
+(MkwVkHost actors_list, API version 39), keeps the chosen family by its name across a refresh, and turns a family off or on
 through actors_set (Left Off, Right On, confirm flips; a family whose every actor is tied to an event, a door or a group ignores it).
 Reload area (the tab keys, or its button) asks the host to load the area again: the menu closes only when it was sent. Every
 call of the three callbacks is behind the version and pointer check, so an older host shows the page with "Not available in
@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MENU = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
 HEADER = (ROOT / "gpu" / "vk" / "vk_menu.h").read_text(encoding="utf-8")
 PAGE = (ROOT / "docs" / "user" / "graphics-and-controls.md").read_text(encoding="utf-8")
-GUARD = "host && host->version >= 38 && host->%s"
+GUARD = "host && host->version >= 39 && host->%s"
 CALLBACKS = ("actors_list", "actors_set", "actors_reload")
 
 

@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 38
+#define MKWVK_API_VERSION 39
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -24,7 +24,7 @@ typedef struct MkwVkMonitor {
     int flags;                /* HOS_MONITOR_* */
 } MkwVkMonitor;
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA, HOS_OPT_CHEAT_SPEED,
-       HOS_OPT_CHEAT_ACTORS };   /* (HOS_OPT_CHEAT_ACTORS, version 38: 1 while the Debug tools are on, so the host applies the Actors page's switches) */
+       HOS_OPT_CHEAT_ACTORS };   /* (HOS_OPT_CHEAT_ACTORS, version 39: 1 while the Debug tools are on, so the host applies the Actors page's switches) */
 /* (longshot) the Gameplay tab's Text size (host/oot_text_size.c): 0 the game's, 1 110%, 2 125%, 3 150%, 4 175% */
 enum { HOS_OPT_TEXT_SIZE = 10 };
 /* (longshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
@@ -152,7 +152,7 @@ typedef struct MkwVkSetting {
 
 /* (version 38, longshot) the flag and change types of the Progress editor's calls (progress_api.h) */
 
-/* (version 38, longshot) one row of the Debug tab's Actors page: a family of the area's placed actors (MkwVkHost actors_list).
+/* (version 39, longshot) one row of the Debug tab's Actors page: a family of the area's placed actors (MkwVkHost actors_list).
    name is the family's pattern ("Animal_Example_*": the first two words of the kinds' names and a *; a kind with fewer words
    alone); total are placed in the area, tied of them are linked to an event or a door, lead a behaviour group, or belong to one that
    names an event actor, and stay whatever the switch says, gone were left out when the area last loaded; state is 0 on, 1 off
@@ -354,7 +354,7 @@ typedef struct MkwVkHost {
     int (*progress_read)(const MkwVkFlag *flags, int n, int32_t *values);
     int (*progress_apply)(const MkwVkProgressOp *ops, int n);
     int (*progress_state)(int ticket);
-    /* (version 38, longshot) the Debug tab's Actors page (gpu/vk/vk_menu.cpp, host/oot_actors.c): the placed actors of the area
+    /* (version 39, longshot) the Debug tab's Actors page (gpu/vk/vk_menu.cpp, host/oot_actors.c): the placed actors of the area
        Link is in (the map's name into area, "" before a save is loaded), counted by family as its layouts load. actors_list
        fills at most max rows, the most placed first, and returns how many there are; *never gets the count of placed actors
        this tool never offers (doors, areas, anchors, geometry...). actors_set turns a family (a row's name) off (off 1) or back

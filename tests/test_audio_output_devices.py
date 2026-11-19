@@ -76,7 +76,7 @@ def check_host_callbacks(api, backend):
     assert fields[start:start + len(expected)] == list(expected), 'Append monitor callbacks after out-of-memory without shifting earlier callbacks'
     start = fields.index('progress_read')   # (version 38 follows the version 32 to 34 calls: rumble_test, the nfc_* ones and ab_frame)
     assert start > fields.index('ab_frame') and fields[start:start + len(progress)] == list(progress), 'Append the progress calls after the last earlier callback (ab_frame) without shifting earlier callbacks'
-    # (version 38: the Debug tab's Actors page appends its three callbacks after the progress calls, in this order)
+    # (version 39: the Debug tab's Actors page appends its three callbacks after the progress calls, in this order)
     first = fields.index('actors_list')
     assert first > fields.index('progress_state'), 'Append the Actors page callbacks after the progress calls without shifting them'
     assert fields[first:first + len(actors)] == list(actors), 'Keep the Actors page callbacks together, in order'

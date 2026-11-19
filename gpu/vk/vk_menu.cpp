@@ -759,8 +759,8 @@ bool actor_follow = true;   // (the scroll follows the choice; the wheel lets go
 int actor_wheel = 0;        // (the wheel's notches since the last drawing: it scrolls by them)
 bool actor_refused = false; // (Reload area: the game did not take it; the log says why)
 int64_t actor_next = 0;     // (when the list is read again)
-/// Whether this host has the list (API version 38): an older one shows the page with "Not available in this build."
-bool actors_available() { return host && host->version >= 38 && host->actors_list; }
+/// Whether this host has the list (API version 39): an older one shows the page with "Not available in this build."
+bool actors_available() { return host && host->version >= 39 && host->actors_list; }
 /// The choice: family i of the list (held to the rows there are); its name is kept for the next reading
 void actors_choose(int i) {
     actor_choice = std::clamp(i, 0, std::max(0, actor_shown - 1));
@@ -775,7 +775,7 @@ void actors_poll(bool force) {
     actor_next = now + 250000000LL;
     int total = 0;
     actor_area[0] = 0, actor_never = 0;
-    if (host && host->version >= 38 && host->actors_list)
+    if (host && host->version >= 39 && host->actors_list)
         total = host->actors_list(actor_rows, kActorRows, actor_area, sizeof actor_area, &actor_never);
     actor_total = std::max(0, total);
     actor_shown = std::min(actor_total, kActorRows);
@@ -791,12 +791,12 @@ bool actors_switch(int off) {
     if (actor_choice >= actor_shown) return false;
     const MkwVkActorRow& r = actor_rows[actor_choice];
     if ((r.total > 0 && r.tied >= r.total) || r.state == off) return false;
-    if (host && host->version >= 38 && host->actors_set) host->actors_set(r.name, off);
+    if (host && host->version >= 39 && host->actors_set) host->actors_set(r.name, off);
     actors_poll(true);
     return true;
 }
 /// Reload area: asks the game to load the area again, Link at its entrance. Whether it was sent (the log says why not)
-bool actors_reload_area() { return host && host->version >= 38 && host->actors_reload && host->actors_reload() != 0; }
+bool actors_reload_area() { return host && host->version >= 39 && host->actors_reload && host->actors_reload() != 0; }
 /// The page opens: the list read now, the scroll from the top, the choice kept by its name when that family is there
 void actors_open() {
     actor_refused = false, actor_follow = true, actor_scroll_px = actor_want_px = 0;

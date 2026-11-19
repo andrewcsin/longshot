@@ -80,8 +80,8 @@ on the network or with other programs:
   time played. Turn it off with **Gameplay → Discord status**.
 - **Performance statistics**, only if you tick **Send performance statistics** in the launcher (off by default): the
   game counts how its frames, hitches and movies went on each map, with Link's position rounded to 100 units, and the
-  launcher sends them to the team with your GPU, driver, CPU and OS, but no paths, user name or ID. Unticking it deletes
-  what hasn't been sent.
+  game sends them in five-minute batches to the team with your GPU, driver, CPU, OS and renderer, but no paths, user name or
+  ID. Unticking it deletes what hasn't been sent.
 - **Files outside the game folder:** the launcher's folder, the settings and the saves (above), and shortcuts if you ask
   for them. **Bug report** and **Save my pipeline list** write files for you to send yourself: nothing is sent for you.
 

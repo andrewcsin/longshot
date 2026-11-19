@@ -34,7 +34,7 @@ MENU_MODULE(gameplay) {
               .value = &opts.realtime,
               .lo = 0, .hi = 1,
               .text = [](int v) { return std::string(tx_speed(v)); },
-              .hint = hn_speed}, menu::before("@Bug report").order(300))
+              .hint = hn_speed}, menu::before("bug_report").order(300))
         .row({.key = "field_of_view",
               .label = "Field of view",
               .help = "How much of the world you see: 100% is the original view. Higher is wider, lower is closer. Changes apply at once "
@@ -44,7 +44,7 @@ MENU_MODULE(gameplay) {
               .lo = 50, .hi = 150,
               .step = 5,
               .preset_exempt = true,
-              .text = [](int v) { return std::string(tx_fov(v)); }}, menu::before("@Bug report").order(310))
+              .text = [](int v) { return std::string(tx_fov(v)); }}, menu::before("bug_report").order(310))
         .row({.key = "text_speed",
               .label = "Text speed",
               .help = "How fast the letters of dialogue and other messages appear.",
@@ -52,7 +52,7 @@ MENU_MODULE(gameplay) {
               .lo = 0, .hi = 3,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_text_speed(v)); },
-              .hint = hn_text_speed}, menu::before("@Bug report").order(320))
+              .hint = hn_text_speed}, menu::before("bug_report").order(320))
         .row({.key = "text_size",
               .label = "Text size",
               .help = "How large the text of dialogue, Navi and signs is drawn.",
@@ -60,7 +60,7 @@ MENU_MODULE(gameplay) {
               .lo = 0, .hi = 4,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_text_size(v)); },
-              .hint = hn_text_size}, menu::before("@Bug report").order(330))
+              .hint = hn_text_size}, menu::before("bug_report").order(330))
         .row({.key = "skip_title_screen",
               .label = "Skip title screen",
               .help = "Starts a launch with the most recent saved game: presses through the title screen and its file list. Does nothing "
@@ -69,7 +69,7 @@ MENU_MODULE(gameplay) {
               .value = &opts.skip_title,
               .lo = 0, .hi = 1,
               .restart = true,
-              .preset_exempt = true}, menu::before("@Bug report").order(340))
+              .preset_exempt = true}, menu::before("bug_report").order(340))
         .row({.key = "skip_opening",
               .label = "Skip opening",
               .help = "Skips the new-game opening (the story movie and Navi waking Link) and leaves later cutscenes, the Deku Tree "
@@ -77,7 +77,7 @@ MENU_MODULE(gameplay) {
               .kind = menu::Kind::Toggle,
               .value = &opts.skip_opening,
               .lo = 0, .hi = 1,
-              .preset_exempt = true}, menu::before("@Bug report").order(600));
+              .preset_exempt = true}, menu::before("bug_report").order(600));
 }
 
 } // namespace mkwvk

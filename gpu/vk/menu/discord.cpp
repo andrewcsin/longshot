@@ -13,7 +13,7 @@ MENU_MODULE(discord) {
               .kind = menu::Kind::Toggle,
               .value = &opts.discord,
               .lo = 0, .hi = 1,
-              .preset_exempt = true}, menu::before("@Bug report").order(500));
+              .preset_exempt = true}, menu::before("bug_report").order(500));
 }
 
 } // namespace mkwvk

@@ -49,7 +49,7 @@
 #include "../../host/hos_wide_size.h"   // (the widescreen picture's size, as host/hos_main.c works it out)
 #include "../../host/audio_output_devices.h"
 #include "monitor_choice.h"
-#include "menu/controller.h"   // (Test vibration's cell, and the host's report of what plays the controller: #1633)
+#include "menu/controller.h"   // (the host's report of what plays the controller, which Test vibration shows: #1633)
 #include "vk_fsr3.h"      // (the Upscaler row: whether AMD FSR 3.1 runs on this GPU)
 #include "vk_fsr3fi.h"    // (the Frame generation row: whether FSR 3.1 makes the frame)
 #include "vk_fsr4.h"
@@ -397,20 +397,13 @@ Row rows[] = {
      "For integrated graphics with 4 CPU threads or fewer (an i3 laptop's UHD Graphics): Render resolution 33% with the game's own "
      "upscaler, the plain window scale without sharpening, the handheld profile, smaller textures, Intel's shaders "
      "one at a time and quick compute builds. The handheld profile applies after a restart."},
-    // (longshot) the Gameplay tab's Bug report (vk_bug_report.h): A or Enter writes the report's folder; the help says what is in it
-    {TAB_GAMEPLAY, "Bug report", nullptr, 0, 0, 0, nullptr,
-     "Saves what an issue needs in a new folder, bug-reports in the game folder: report.txt with the issue form's answers (this "
-     "version, where you are, your graphics card and driver, CPU, RAM and system, the options and switches you changed), the logs "
-     "of this run and the last one, and a picture of the game. Your user name and home folder are taken out of them. No saves "
-     "or game files go in, and nothing is sent."},
-    // (Bug report stays the table's last: kBugReportRow. Restart and Quit after it: gpu/vk/menu/session.cpp)
+    // (the Gameplay tab's last rows: Bug report, gpu/vk/menu/bug_report.cpp; Restart and Quit, session.cpp)
 };
 } // namespace core
 constexpr int kCoreRows = sizeof core::rows / sizeof core::rows[0];
-constexpr int kBugReportRow = kCoreRows - 1;   // (the table's last row)
 
 // ---- (#1633) the rows as drawn: this file's and the modules', through the model (menu_model.h) ----
-// rows[i] is core::rows[i] for i < kCoreRows (the same index, so kBugReportRow and the rest stay what they were), then the rows
+// rows[i] is core::rows[i] for i < kCoreRows (the same index, so the table's indices stay what they were), then the rows
 // modules describe. Each tab's order is the model's (row_order); nothing else changes for this file's rows. Built the first
 // time anything asks, never while the DLL starts: a module in another file registers then, in an order nothing promises.
 // tests/test_menu_rows_model.py checks it.
@@ -1248,8 +1241,6 @@ void weak_laptop_apply() {
     logf("menu: Set up for a weak laptop: Render resolution %d%%, the game's own upscaler, plain scale, handheld profile (after a "
          "restart), Minimum's mip trimming", ur::percent(opts.resolution));
 }
-/// (longshot) the Test vibration row (gpu/vk/menu/controller.cpp's): its cell and help line say what plays the controller
-bool is_vibration_test_row(const Row& r) { return !r.value && r.tab == TAB_CONTROLS && !strcmp(r.name, "Test vibration"); }
 std::string game_folder() {
     char exe[MAX_PATH];
     const DWORD n = game_module_path(exe, MAX_PATH);
@@ -1961,7 +1952,6 @@ ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
 float banner_h(const ui::Ctx& c) { return std::max(58 * c.s, c.safe + 40 * c.s); }
 
 /// (the Bug report's line under its help once saved, below: measure_help makes room for the longest)
-std::string bug_report_saved_text(const std::string& folder);
 bool mic_help_row(const Row& r) {
     return r.tab == TAB_AUDIO && (!strcmp(r.name, "Test microphone") || !strcmp(r.name, "Microphone gain"));
 }
@@ -2001,9 +1991,12 @@ float measure_help(ui::Ctx& c, float width) {
         if (is_share_row(r))   // (Save my pipeline list's line after a save: the longest it can be, or the one shown when longer)
             hint = std::max(ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, kShareSaidLongest, width - 18 * c.s, false),
                             share_said.empty() ? 0.f : ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, share_said.c_str(), width - 18 * c.s, false));
-        if (&r == &rows[kBugReportRow])   // (the Bug report's line once saved, with the longest folder name it can have)
-            hint = ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, bug_report_saved_text("bug-reports/2026-12-31_23-59-59-99").c_str(),
-                            width - 18 * c.s, false);
+        // (#1633: a module's button's lines, every one it can say (hint(0, k)): the Bug report's once saved, NFC's scan)
+        for (int k = 0; !r.value && r.setting && r.setting->hint; k++) {
+            const char* t = r.setting->hint(0, k);
+            if (!t) break;
+            hint = std::max(hint, ui::para(c, c.f.body, 16 * c.s, ImVec2(), 0, t, width - 18 * c.s, false));
+        }
         if (r.help) {
             const bool mic = mic_help_row(r);
             const std::string explanation = mic ? mic_help_text(r.help) : r.help;
@@ -2485,6 +2478,7 @@ bool bug_report_picture(const char* path, uint64_t ticket) {
     return shot_ask_next(path, [](void* asked, int64_t, int ok) { bug_report::picture_written((uint64_t)(uintptr_t)asked, ok != 0); },
                          (void*)(uintptr_t)ticket) != 0;
 }
+} // namespace   // (#1633: asked by the modules too, menu_module.h's "what modules ask the renderer")
 /// A or Enter on the Bug report: the report gathered here (the menu's part) and written on a thread of its own
 void bug_report_save() {
     if (bug_report::state() == bug_report::kSaving) return;
@@ -2500,33 +2494,7 @@ void bug_report_save() {
     logf("menu: bug report asked for");
     bug_report::start(std::move(in));
 }
-/// The Bug report's value cell: what A or Enter does, or how the last report went
-const char* bug_report_cell() {
-    switch (bug_report::state()) {
-    case bug_report::kSaving: return "Saving...";
-    case bug_report::kSaved: return "Saved";
-    case bug_report::kFailed: return "Not saved";
-    default: return "Press to save";
-    }
-}
-/// Under its help once saved: where the report is and what to do with it (the game opens nothing: no browser or file manager is
-/// sure to be there, as on a Steam Deck in Game Mode)
-std::string bug_report_saved_text(const std::string& folder) {
-    return "Saved in the game folder as " + folder + ". To send it, open git.magicbean.dev/MagicBeanDev/Longshot/issues, choose New issue and "
-           "Game problem, copy report.txt's answers into the form and drag the folder's files into it: on Windows from File "
-           "Explorer, on Linux from a file manager (on a Steam Deck, in Desktop Mode).";
-}
-/// Under its help once pressed: how the report goes
-const char* bug_report_hint() {
-    static std::string text;
-    switch (bug_report::state()) {
-    case bug_report::kSaving: text = "Saving: the logs are copied and the picture taken."; break;
-    case bug_report::kSaved: text = bug_report_saved_text(bug_report::shown()); break;
-    case bug_report::kFailed: text = "Not saved: " + bug_report::shown() + "."; break;
-    default: return nullptr;
-    }
-    return text.c_str();
-}
+namespace {   // (#1633: the anonymous namespace again, after what the modules ask)
 
 const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Mods", "Debug"};
 inline const char* tab_title(int t) { return t >= 0 && t < TAB_COUNT ? tab_titles[t] : "Settings"; }
@@ -2552,8 +2520,6 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
             choice_cell(c, va, vb, r.setting->text(0), selected, false, false);
         else if (pending == &r) choice_cell(c, va, vb, "Press again to confirm", selected, false, false);
         else if (is_share_row(r)) choice_cell(c, va, vb, share_value.empty() ? "Save" : share_value, selected, false, false);   // (an action, not a page)
-        else if (&r == &rows[kBugReportRow]) choice_cell(c, va, vb, bug_report_cell(), selected, false, false);   // (how the last report went)
-        else if (is_vibration_test_row(r)) choice_cell(c, va, vb, vibration_cell(), selected, false, false);   // (longshot: what plays it)
         else {
             choice_cell(c, va, vb, "", selected, false, false);
             ui::triangle(c, ImVec2(vb.x - 15 * s, mid), 10 * s, 1, selected ? ui::kGoldInk : ui::kInk);
@@ -2804,8 +2770,6 @@ void draw_options(ui::Ctx& c) {
     // (#1633: a module's button's own line, as the NFC tab's: what its press did, or what its scan is doing)
     if (!selr.value && selr.setting && selr.setting->hint) hint = selr.setting->hint(0, -1);
     if (is_share_row(selr) && !share_said.empty()) hint = share_said.c_str();   // (what the last save did)
-    if (&selr == &rows[kBugReportRow]) hint = bug_report_hint();   // (the Bug report: where it was saved, or why not)
-    if (is_vibration_test_row(selr) && selr.hint) hint = selr.hint(0, -1);   // (longshot: what plays the controller now)
     const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
     static float help_tall = 0, help_tall_w = 0;
     static std::string help_said;   // (Save my pipeline list's line as measured: measured again when it changes)
@@ -2837,7 +2801,7 @@ void draw_options(ui::Ctx& c) {
             if (const char* says = cheat_confirm(selr.cheat)) prompt_list[prompts_n++] = {ui::kConfirm, says};
             prompt_list[prompts_n++] = {ui::kCompact, "Compact", compact_key_name};
         } else {
-            prompt_list[prompts_n++] = {ui::kConfirm, confirms ? (pending == &selr ? "Confirm" : selr.name) : selr.setting && selr.setting->verb ? selr.setting->verb : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : "Open"};
+            prompt_list[prompts_n++] = {ui::kConfirm, confirms ? (pending == &selr ? "Confirm" : selr.name) : selr.setting && selr.setting->verb ? selr.setting->verb : is_share_row(selr) ? "Save" : "Open"};
         }
         if (cur_tab == TAB_MOTION || cur_tab == TAB_FPS_DEV) prompt_list[prompts_n++] = {ui::kBack, "Back"};   // (Esc: to Controls, or Gameplay)
         else {
@@ -2957,7 +2921,7 @@ void draw_tune_bar(ui::Ctx& c) {
     if (r.cheat >= 0 && cheat_confirm(r.cheat)) {
         tune_prompts[1] = {ui::kConfirm, cheat_confirm(r.cheat)};
     } else if (!r.value && r.cheat < 0) {
-        tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : r.setting && r.setting->verb ? r.setting->verb : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : "Open"};
+        tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : r.setting && r.setting->verb ? r.setting->verb : is_share_row(r) ? "Save" : "Open"};
     }
     const float pw = ui::prompts(c, ImVec2(0, 0), tune_prompts, 4, false);
     const float px0 = bx0 + (bw - pw) * 0.5f;
@@ -5388,7 +5352,6 @@ void menu_tick() {
             else if (press[7] && is_fps_dev_row(r)) cur_tab = TAB_FPS_DEV, tab_selected[TAB_FPS_DEV] = 0, press[7] = false, changed = true;
             else if (press[7] && is_share_row(r)) share_pipeline_list(), press[7] = false, changed = true;
             else if (press[7] && is_laptop_row(r)) weak_laptop_apply(), press[7] = false, changed = true;
-            else if (press[7] && &r == &rows[kBugReportRow]) bug_report_save(), press[7] = false, changed = true;
             else if (press[7] && r.setting && r.setting->on_activate &&   // (#1633: a module's button, unless locked)
                      !(r.setting->locked && r.setting->locked()))
                 r.setting->on_activate(), press[7] = false, changed = true;

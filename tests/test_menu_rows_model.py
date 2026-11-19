@@ -4,7 +4,7 @@ block from kCoreRows to the end of the rows as drawn) compiled over a small tabl
 - With no module, each tab's order is the table's own, row for row (headings included, a tab's rows apart in the table
   included), and rows[i] is the table's row i: the menu draws as before.
 - With a module, its rows go where it asks (after and before a core row, a section and heading of its own), after the
-  table's rows in rows[] (so kBugReportRow and the rest keep their index), with their text, hint and key from the setting; a
+  table's rows in rows[] (so they keep their index), with their text, hint and key from the setting; a
   button with its on_activate and verb, a row that opens a page with row_opens; a kind the menu doesn't draw yet (a line)
   left out and logged.
 
@@ -116,7 +116,7 @@ int main() {
     for (int i = 0; i < kCoreRows; i++)
         CHECK(rows[i].name == core::rows[i].name && rows[i].value == core::rows[i].value && rows[i].text == core::rows[i].text &&
               !rows[i].setting);
-    CHECK(&rows[kBugReportRow] - &rows[0] == kCoreRows - 1 && !strcmp(rows[kBugReportRow].name, "Bug report"));
+    CHECK(!strcmp(rows[kCoreRows - 1].name, "Bug report"));   // (its own table's last row, at its index)
     CHECK(order(TAB_MOTION) == "Gyro aiming" && order(TAB_NFC).empty());
     CHECK(menu::diagnostics().empty());
     for (const auto& d : menu::diagnostics()) fprintf(stderr, "  diagnostic: %s\n", d.c_str());

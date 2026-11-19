@@ -111,7 +111,6 @@ int output_for_aspect(int) { return opts.output_res; }
 %(set_row)s
 void arrow(Row& r, bool right) { %(arrow)s }
 %(texts)s
-%(is_test)s
 int main() {
     Row mode = {TAB_CONTROLS, "Vibration", &opts.vibration, %(lo)s, %(hi)s, %(step)s, tx_vibration, nullptr, nullptr, false, true};
     CHECK(mode.lo == 0 && mode.hi == 2 && mode.step == 1);
@@ -134,7 +133,6 @@ int main() {
     CHECK(opts.preset == 3 && presets == 0 && saves > 0 && temporal_resets == 0);
     /* Test vibration: an action, no value saved; its cell and help say what plays the controller, for every report */
     Row test = {TAB_CONTROLS, "Test vibration", nullptr, 0, 0, 0, nullptr, nullptr, hn_vibration_test};
-    CHECK(is_vibration_test_row(test) && !is_vibration_test_row(mode));
     static const char* cells[] = {"No controller", "Off", "Motors", "HD rumble", "Fine haptics (cable)",
                                   "Fine haptics (Bluetooth)", "Four motors", "HD rumble (RenHDrum)", "Motors: no sound card",
                                   "Motors: no RenHDrum", "Motors (Bluetooth)"};
@@ -184,7 +182,6 @@ def fixture(menu, header):
         "set_row": definition(menu, "void set_row"),
         "arrow": "bool press[5] = {false, false, false, !right, right}; " + arrow.group(1),
         "texts": texts,
-        "is_test": one_line(menu, "bool is_vibration_test_row"),
         "lo": row.group(1), "hi": row.group(2), "step": row.group(3),
     }
 
@@ -202,6 +199,11 @@ def presses(menu):
     check("host->rumble_test()" in branch and "host->version >= 32" in branch,
           "Test vibration's Confirm does not ask the host's rumble_test")
     check('.verb = "Test"' in test, "Test vibration's Confirm is not labelled Test")
+    # (its cell and its help line: the module's text and hint, as every module's button draws them (row_value_cell,
+    # draw_options); the fixture runs both for every report)
+    check(".kind = menu::Kind::Action" in test and ".value" not in test, "Test vibration is not an action with no value")
+    check(".text = [](int) { return std::string(vibration_cell()); }" in test and ".hint = hn_vibration_test" in test,
+          "Test vibration's cell or help line does not say what plays the controller")
     check("host->rumble_test()" in definition(menu, "void menu_rumble_tick"),
           "a Vibration strength change no longer gives a short buzz")
 

@@ -99,8 +99,9 @@ MENU_MODULE(controller) {
               .label = "Test vibration",
               .help = "A short buzz on the controller used last. The value says what plays its vibration now.",
               .kind = menu::Kind::Action,
-              .hint = hn_vibration_test,
-              .on_activate = menu_rumble_test,
+              .text = [](int) { return std::string(vibration_cell()); },   // (its cell: what plays the controller now)
+              .hint = hn_vibration_test,   // (its help line: the same, in words; every one, for the help's height)
+              .on_activate = MENU_HOOK(menu_rumble_test),
               .verb = "Test"}, menu::before("@Controls").order(202));
 }
 

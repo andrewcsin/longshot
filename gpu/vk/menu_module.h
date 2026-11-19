@@ -34,6 +34,7 @@ void menu_row_top(const int* value, int hi);   // (the row of this value ends at
 int upscaler();   // (the upscaler that runs now, upscaler_rows.h's: what the Upscaler row shows)
 unsigned upscalers_available();   // (one bit per upscaler that runs here: upscaler_rows.h bit)
 void env_release(const int* value);   // (a row the environment held for the run, set by the menu: saved from now on)
+void bug_report_save();   // (the Bug report: gathered from the whole menu, written on a thread: vk_bug_report.h)
 void menu_restart_game();   // (the game started again: its window closes, host/hos_relaunch.c starts it; the menu saved first)
 void menu_quit_game();      // (the game's window closed, as the player would; the menu saved first)
 void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)

@@ -13,13 +13,13 @@ MENU_MODULE(session) {
               .help = "Starts the game again. Save your progress first. Press Enter or A twice to restart. Esc or B cancels.",
               .kind = menu::Kind::Action,
               .on_activate = MENU_HOOK(menu_restart_game),
-              .confirm = true}, menu::after("@Bug report").order(10))
+              .confirm = true}, menu::after("bug_report").order(10))
         .row({.key = "quit",
               .label = "Quit",
               .help = "Save your progress first. Press Enter or A twice to quit. Esc or B cancels.",
               .kind = menu::Kind::Action,
               .on_activate = MENU_HOOK(menu_quit_game),
-              .confirm = true}, menu::after("@Bug report").order(20));
+              .confirm = true}, menu::after("bug_report").order(20));
 }
 
 } // namespace mkwvk

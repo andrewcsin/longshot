@@ -36,7 +36,7 @@ MENU_MODULE(menu_settings) {
               .lo = 1, .hi = 3,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_menu_size(v)); },
-              .hint = hn_menu_size}, menu::before("@Bug report").order(200));
+              .hint = hn_menu_size}, menu::before("bug_report").order(200));
     menu::tab("controls")
         .row({.key = "menu_shortcut",
               .label = "Menu shortcut",

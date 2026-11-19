@@ -11,7 +11,7 @@
                         anything else: the standard rumble.
      Standard rumble    SDL's rumble, for every pad.
      DualSense haptics  the same as Auto, but a pad that is not a DualSense falls back to the standard rumble and says so.
-     Off                nothing at all: no haptics, no standard rumble.
+     Off                no fine haptics: every pad plays the standard rumble (the Rumble strength's Off stops that too).
 
    The menu's Rumble strength is the one strength: 0 (Off) stops every backend here, and the percent is one gain on the
    samples the DSP has made (endpoint_pull), never a scale on the values handed to it. A DualSense the haptics drive is
@@ -39,9 +39,10 @@ enum {
 };
 
 void hos_haptic_mode(int mode);        /* HOS_HAPTIC_*: the menu's row, read every poll (host/pad_sdl.c) */
-void hos_haptic_strength(int percent); /* the menu's Rumble strength, 0 (off) to 150: scales the values once */
+void hos_haptic_strength(int percent); /* the menu's Rumble strength, 0 (off) to 150: a gain on the DSP's samples */
 /* The Haptic strength row: 0 leaves the game's own amplitudes alone, a percent scales the haptics alone. */
 void hos_haptic_extra(int percent);
+/* every open pad: the haptics serve one of them, a DualSense on a cable first (a second pad does not take them away) */
 void hos_haptic_pad_added(void *pad, int vendor, const char *name, int wireless, int switch_hd);
 void hos_haptic_pad_removed(void *pad);
 void hos_haptic_push(int hand, const float value[4]); /* the game's amp_low, freq_low, amp_high, freq_high */

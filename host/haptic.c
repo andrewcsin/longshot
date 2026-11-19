@@ -11,7 +11,9 @@
      g_eng   the DSP and the last value each hand sent
      g_audio the stream and its device
      g_note  the detail line
-   The audio thread only ever takes g_eng, and never for longer than one fill. */
+   The audio thread only ever takes g_eng, and never for longer than one fill. The worker only ever tries g_life
+   (TryAcquireSRWLockExclusive), and tries again on its next tick: the pad thread holds g_life while it joins the worker
+   (a pad's departure, the game's end), so a worker waiting for it would hold that join up for its whole timeout. */
 #include "hos.h"
 #include "haptic.h"
 #include "hos_sdl.h"
@@ -23,7 +25,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #ifdef _WIN32
-#include "../third_party/renhdrum/renhdrum.h"
+#include "../third_party/renhdrum/include/renhdrum.h"
 #endif
 
 #define HAPTIC_FREQ_LOW 160.0f    /* the game's own when it sends none (its neutral value) */
@@ -49,13 +51,17 @@ static SRWLOCK g_host = SRWLOCK_INIT;
 static SRWLOCK g_eng = SRWLOCK_INIT;
 static SRWLOCK g_audio = SRWLOCK_INIT;
 static SRWLOCK g_note = SRWLOCK_INIT;
-static struct {
+typedef struct {
     void *pad;
     int vendor;
     int wireless;   /* 1 Bluetooth, 0 cable, -1 SDL cannot say */
     int switch_hd;  /* the pad's own HD Rumble (a Switch Pro or Joy-Con): host/pad_sdl.c sends it */
     char name[64];
-} g_pad;
+} HapticPad;
+#define HAPTIC_PADS 8
+static HapticPad g_pads[HAPTIC_PADS];   /* every open pad (g_host) */
+static HapticPad g_pad;   /* the one the haptics serve, chosen from g_pads by choose_pad (g_host): a second pad that
+                             arrives or leaves does not take the haptics away from a cabled DualSense */
 static char g_detail[192];
 static void *g_stream;
 static uint32_t g_device;
@@ -66,7 +72,7 @@ static int64_t g_at[2];      /* when each hand last sent a value (0 none) */
 static int g_muted[2] = {1, 1};
 static int64_t g_test_until;
 static HANDLE g_thread;
-static volatile LONG g_pushes, g_packets, g_fills, g_nonzero;
+static volatile LONG g_pushes, g_fills, g_nonzero;
 static volatile LONG g_peak;   /* the loudest sample the coils got, in thousandths */
 
 static void note(const char *fmt, ...) {
@@ -106,9 +112,24 @@ static float strength_gain(void) {
     if (gain > 3.0f) gain = 3.0f;
     return gain;
 }
-static int pad_is_dualsense(void) {
-    if (g_pad.vendor == 0x054C /* Sony */) return 1;
-    return strstr(g_pad.name, "DualSense") != NULL || strstr(g_pad.name, "DualSense Edge") != NULL;
+/* By SDL's name for it ("DualSense Wireless Controller", "DualSense Edge Wireless Controller"), not by Sony's vendor id:
+   a DualShock 4 is Sony's too, and its USB sound card is two channels, so it would wait for an endpoint for ever. */
+static int is_dualsense(const HapticPad *p) { return p->pad && strstr(p->name, "DualSense") != NULL; }
+static int pad_is_dualsense(void) { return is_dualsense(&g_pad); }
+/* which pad the haptics serve: a DualSense on a cable, else one on Bluetooth, else a Switch pad, else the first open */
+static int pad_rank(const HapticPad *p) {
+    if (!p->pad) return 0;
+    if (is_dualsense(p)) return p->wireless == 1 ? 3 : 4;
+    return p->switch_hd ? 2 : 1;
+}
+static void choose_pad(void) {   /* (g_host exclusive) */
+    int best = -1, rank = 0;
+    for (int i = 0; i < HAPTIC_PADS; i++) {
+        const int r = pad_rank(&g_pads[i]);
+        if (r > rank || (r == rank && r && g_pads[i].pad == g_pad.pad)) best = i, rank = r;   /* (an equal keeps the one served) */
+    }
+    if (best < 0) memset(&g_pad, 0, sizeof g_pad), g_pad.wireless = -1;
+    else g_pad = g_pads[best];
 }
 
 #ifdef _WIN32
@@ -220,14 +241,23 @@ static int find_endpoint(uint32_t *device) {
     char names[32][128];
     int channels[32];
     const int n = hos_sdl_audio_endpoints(ids, names, channels, 32);
-    int found = 0;
+    int found = 0, named_n = 0;
     for (int i = 0; i < n; i++) {
         const int named = strstr(names[i], "DualSense") || strstr(names[i], "Wireless Controller");
         if (!named) continue;
-        hos_log("haptic: audio endpoint \"%s\": %d channels", names[i], channels[i]);
+        named_n++;
         if (channels[i] >= 4 && !found) *device = ids[i], found = 1;
     }
-    if (!found) hos_log("haptic: %d playback devices, none of them a DualSense with four channels yet", n);
+    /* (said when what was found changes, not at every look: the worker looks every 2 s while it waits) */
+    static int said = -1;
+    const int now = n << 8 | named_n << 1 | found;
+    if (now != said) {
+        said = now;
+        for (int i = 0; i < n; i++)
+            if (strstr(names[i], "DualSense") || strstr(names[i], "Wireless Controller"))
+                hos_log("haptic: audio endpoint \"%s\": %d channels", names[i], channels[i]);
+        if (!found) hos_log("haptic: %d playback devices, none of them a DualSense with four channels yet", n);
+    }
     return found;
 }
 /* call with g_life held and no other lock */
@@ -244,8 +274,8 @@ static int open_endpoint(void) {
         hos_log("haptic: the DualSense audio endpoint would not open");
         return 0;
     }
-    /* The DSP runs at its full gain, always: the player's Rumble strength is applied once, in push(). Scaling it here as
-       well is what once made 40 % come out at about 16 %. */
+    /* The DSP runs at its full gain, always: the player's strengths are applied once, as a gain on its samples
+       (endpoint_pull). Scaling it here as well is what once made 40 % come out at about 16 %. */
     RenHdcDualSenseDsp *dsp = rh.dsp_create(100, false);
     if (!dsp) {
         hos_sdl_audio_endpoint_close(stream);
@@ -361,6 +391,7 @@ static void apply(void) {
 }
 
 /* ---- the worker: the watchdog, the endpoint's health and the test ---- */
+void hos_host_thread_register_self(const char *name);   /* (mkw_glue.c: the thread's name) */
 static DWORD WINAPI haptic_main(LPVOID unused) {
     (void)unused;
     hos_host_thread_register_self("haptics (DualSense)");
@@ -415,9 +446,9 @@ static DWORD WINAPI haptic_main(LPVOID unused) {
             ReleaseSRWLockShared(&g_host);
         }
         /* the endpoint: gone, or not there yet */
+        /* (g_life only tried: held, it is the pad thread's, which may be joining this worker; the next tick tries again) */
         if (status == HOS_HAPTIC_DS_USB) {
-            if (!endpoint_alive()) {
-                AcquireSRWLockExclusive(&g_life);
+            if (!endpoint_alive() && TryAcquireSRWLockExclusive(&g_life)) {
                 if ((int)g_status == HOS_HAPTIC_DS_USB && !endpoint_alive()) {
                     stop_haptics();
                     InterlockedExchange(&g_status, HOS_HAPTIC_WAITING);
@@ -427,9 +458,8 @@ static DWORD WINAPI haptic_main(LPVOID unused) {
                 }
                 ReleaseSRWLockExclusive(&g_life);
             }
-        } else if (status == HOS_HAPTIC_WAITING && now >= next_enum) {
+        } else if (status == HOS_HAPTIC_WAITING && now >= next_enum && TryAcquireSRWLockExclusive(&g_life)) {
             next_enum = now + HAPTIC_ENUM_NS;
-            AcquireSRWLockExclusive(&g_life);
             if ((int)g_status == HOS_HAPTIC_WAITING && open_endpoint()) InterlockedExchange(&g_status, HOS_HAPTIC_DS_USB);
             ReleaseSRWLockExclusive(&g_life);
         }
@@ -457,7 +487,8 @@ static void stop_worker(void) {
     ReleaseSRWLockExclusive(&g_host);
     if (!thread) return;
     InterlockedExchange(&g_stop, 1);
-    /* the worker may be inside hos_sdl_pad_rumble or the DSP fill: no lock of ours is held here, so this cannot deadlock */
+    /* Both callers hold g_life. The worker never waits for it (it only tries it), and the locks it does wait for (g_eng,
+       g_audio, g_host shared, g_note) are not held here, so it ends within a tick of seeing g_stop */
     WaitForSingleObject(thread, 2000);
     CloseHandle(thread);
 }
@@ -495,21 +526,37 @@ void hos_haptic_pad_added(void *pad, int vendor, const char *name, int wireless,
     if (!pad) return;
     AcquireSRWLockExclusive(&g_life);
     AcquireSRWLockExclusive(&g_host);
-    g_pad.pad = pad, g_pad.vendor = vendor, g_pad.wireless = wireless, g_pad.switch_hd = switch_hd;
-    snprintf(g_pad.name, sizeof g_pad.name, "%s", name ? name : "?");
+    int slot = -1;
+    for (int i = 0; i < HAPTIC_PADS && slot < 0; i++)
+        if (g_pads[i].pad == pad) slot = i;
+    for (int i = 0; i < HAPTIC_PADS && slot < 0; i++)
+        if (!g_pads[i].pad) slot = i;
+    if (slot >= 0) {
+        HapticPad *p = &g_pads[slot];
+        p->pad = pad, p->vendor = vendor, p->wireless = wireless, p->switch_hd = switch_hd;
+        snprintf(p->name, sizeof p->name, "%s", name ? name : "?");
+        choose_pad();
+    }
+    const int served = g_pad.pad == pad;
     ReleaseSRWLockExclusive(&g_host);
     apply();
     if ((int)g_status == HOS_HAPTIC_DS_USB || (int)g_status == HOS_HAPTIC_WAITING) start_worker();
     ReleaseSRWLockExclusive(&g_life);
-    hos_log("haptic: pad \"%s\": %s", name ? name : "?", g_detail);
+    char detail[sizeof g_detail];
+    detail_copy(detail, (int)sizeof detail);
+    hos_log("haptic: pad \"%s\": %s", name ? name : "?", served ? detail : "another pad is served (the haptics stay as they are)");
 }
 void hos_haptic_pad_removed(void *pad) {
     AcquireSRWLockExclusive(&g_life);
     AcquireSRWLockExclusive(&g_host);
-    const int mine = pad && g_pad.pad == pad;
-    if (mine) memset(&g_pad, 0, sizeof g_pad), g_pad.wireless = -1;
+    int known = 0;
+    for (int i = 0; i < HAPTIC_PADS; i++)
+        if (pad && g_pads[i].pad == pad) memset(&g_pads[i], 0, sizeof g_pads[i]), known = 1;
+    void *was = g_pad.pad;
+    if (known) choose_pad();
+    const int changed = known && g_pad.pad != was;
     ReleaseSRWLockExclusive(&g_host);
-    if (mine) apply();
+    if (changed) apply();
     if ((int)g_status != HOS_HAPTIC_DS_USB && (int)g_status != HOS_HAPTIC_WAITING) stop_worker();
     ReleaseSRWLockExclusive(&g_life);
 }
@@ -532,6 +579,8 @@ void hos_haptic_push(int hand, const float value[4]) {
     AcquireSRWLockExclusive(&g_eng);
 #ifdef _WIN32
     if (g_dsp) played = rh.dsp_set_half(g_dsp, hand == 1, al, fl, ah, fh) >= 0;
+#else
+    (void)fl, (void)fh;
 #endif
     if (played) g_at[hand] = now, g_muted[hand] = 0;
     ReleaseSRWLockExclusive(&g_eng);
@@ -569,6 +618,7 @@ void hos_haptic_shutdown(void) {
     stop_haptics();
     stop_worker();
     AcquireSRWLockExclusive(&g_host);
+    memset(g_pads, 0, sizeof g_pads);
     memset(&g_pad, 0, sizeof g_pad), g_pad.wireless = -1;
     ReleaseSRWLockExclusive(&g_host);
     InterlockedExchange(&g_status, HOS_HAPTIC_NO_PAD);

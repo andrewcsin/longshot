@@ -1058,6 +1058,9 @@ typedef struct {
     void (*pull)(void *user, float *out, int frames);
     void *user;
 } HapticPull;
+/* each open stream's HapticPull, freed when the stream is (its callback reads it until then). Opened and closed by
+   host/haptic.c under its g_life, one at a time */
+static struct { void *stream; HapticPull *pull; } haptic_pulls[4];
 static void haptic_pull3(void *p, void *stream, int want, int total) {   /* (SDL3: a stream asks for want more bytes) */
     (void)total;
     const HapticPull *s = (const HapticPull *)p;
@@ -1092,6 +1095,10 @@ void *hos_sdl_audio_endpoint_open(uint32_t device, int freq, int channels, void 
     if (!hos_sdl_load() || version != 3) return NULL;
     if (!f.OpenAudioDeviceStream || !f.ResumeAudioStreamDevice || !f.PutAudioStreamData) return NULL;
     if (!hos_sdl_init(HOS_SDL_AUDIO)) return NULL;
+    int slot = -1;   /* (where the stream's pull is kept until it is closed) */
+    for (int i = 0; i < 4 && slot < 0; i++)
+        if (!haptic_pulls[i].stream) slot = i;
+    if (slot < 0) return NULL;
     HapticPull *p = (HapticPull *)calloc(1, sizeof *p);
     if (!p) return NULL;
     p->pull = pull, p->user = user;
@@ -1103,6 +1110,7 @@ void *hos_sdl_audio_endpoint_open(uint32_t device, int freq, int channels, void 
         free(p);
         return NULL;
     }
+    haptic_pulls[slot].stream = stream, haptic_pulls[slot].pull = p;
     return stream;
 }
 int hos_sdl_audio_endpoint_alive(void *stream) {
@@ -1113,5 +1121,10 @@ int hos_sdl_audio_endpoint_alive(void *stream) {
 void hos_sdl_audio_endpoint_close(void *stream) {
     if (!stream || !f.DestroyAudioStream) return;
     CALL(void (*)(void *), DestroyAudioStream)(stream);   /* (waits for the callback: call it with no lock held) */
+    for (int i = 0; i < 4; i++)
+        if (haptic_pulls[i].stream == stream) {
+            free(haptic_pulls[i].pull);   /* (the callback has returned for good: SDL_DestroyAudioStream waited for it) */
+            haptic_pulls[i].stream = NULL, haptic_pulls[i].pull = NULL;
+        }
 }
 #undef CALL

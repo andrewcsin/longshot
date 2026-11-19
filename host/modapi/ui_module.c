@@ -17,7 +17,9 @@ JSValue modrt_js_module(ModRt *m, const char *name) {
         JSValue fn = JS_Eval(cx, modui_js_source, sizeof modui_js_source - 1, "<longshot/ui>",
                              JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT);
         if (JS_IsException(fn)) return fn;
-        JSValue native = JS_NewObject(cx), api = JS_NewObject(cx), r = JS_EXCEPTION;
+        /* (native with no prototype: what the reconciler asks of it, settings and requestFlush, is its own or nothing,
+           never a name a mod put on Object.prototype before its first import) */
+        JSValue native = JS_NewObjectProto(cx, JS_NULL), api = JS_NewObject(cx), r = JS_EXCEPTION;
         const int ok = JS_IsFunction(cx, fn) && !JS_IsException(native) && !JS_IsException(api) &&
                        modui_js_define(m, native) &&
                        JS_DefinePropertyValueStr(cx, api, "game",

@@ -255,7 +255,7 @@
   // this realm the first time the mod imports "longshot/ui" or its jsx-runtime, and called with this.
   const uiFns = { events: null, flush: null, setting: null };
   function uiModules(factory) {
-    const native = {
+    const native = Object.assign(Object.create(null), {   // (no prototype, as the host's: host/modapi/ui_module.c)
       commit(ops) {
         return ask("uiCommit", JSON.stringify(ops), "") === true;
       },
@@ -281,7 +281,7 @@
           uiFns.setting = fn;
         },
       },
-    };
+    });
     return factory(native, { game: modules["longshot/game"], longshot: modules.longshot });
   }
 

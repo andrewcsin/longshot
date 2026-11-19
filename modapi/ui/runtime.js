@@ -291,7 +291,32 @@
         throw new TypeErrorC("<Text> holds text only (strings and numbers): put other elements beside it, in a Row");
     };
     add(children);
-    return s;
+    return wellFormed(s);
+  }
+
+  /** s with every lone surrogate and NUL made U+FFFD: they have no place in the host's text (UTF-8, C strings), and a
+   *  Text that shows a replacement character is better than a batch refused and a fault for a typo in a string */
+  function wellFormed(s) {
+    let out = null;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      let bad = c === 0 || (c >= 0xDC00 && c <= 0xDFFF);
+      if (c >= 0xD800 && c <= 0xDBFF) {
+        const d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+        if (d >= 0xDC00 && d <= 0xDFFF) {   // (a pair: kept whole)
+          if (out !== null)
+            out += s[i] + s[i + 1];
+          i++;
+          continue;
+        }
+        bad = true;
+      }
+      if (bad && out === null)
+        out = s.slice(0, i);
+      if (out !== null)
+        out += bad ? "\uFFFD" : s[i];
+    }
+    return out === null ? s : out;
   }
 
   // ---- rendering ----
@@ -714,7 +739,7 @@
   /** [value, set] of one of the mod's declared settings (mod.json "settings", spec 11.5) */
   function useSetting(id) {
     const [hk, first] = hook("useSetting", "useSetting");
-    const s = native.settings;
+    const s = hasOwn.call(native, "settings") ? native.settings : undefined;   // (its own, never one inherited)
     if (!s)
       throw new L.NotAvailableError("useSetting: this build has no settings for mods yet (spec 11.5)", {});
     if (first) {
@@ -977,7 +1002,7 @@
     if (flushRequested)
       return;
     flushRequested = true;
-    if (typeof native.requestFlush === "function")
+    if (hasOwn.call(native, "requestFlush") && typeof native.requestFlush === "function")
       native.requestFlush(flush);
     else
       PromiseC.resolve().then(flush);

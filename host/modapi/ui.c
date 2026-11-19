@@ -21,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int name_ok(const char *s);
+
 /* ---- the elements and their props (spec 11.4) ---- */
 
 static const char *const type_names[MKWVK_UI_TYPE_COUNT] = {
@@ -275,7 +277,7 @@ static void mount_free(UiMount *mt) {
 
 static void slot_release(ModUi *u, int32_t i) {
     UiNode *n = &u->nodes[i];
-    if (n->slot) u->nslots--;
+    if (n->slot && !n->dead) u->nslots--;   /* (a removed one's slot left the count when it was removed: remove_node) */
     node_free_contents(n);
     n->id = 0;
     n->next = u->free_head;
@@ -465,6 +467,8 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
     case K_STR:
         if (v->type != MOD_JSON_STRING || strlen(v->str) > (size_t)d->hi || strlen(v->str) < (size_t)d->lo)
             return refuse(b, "%s's \"%s\" is text of %g to %g bytes", type_names[t], d->name, d->lo, d->hi);
+        if (d->str == S_ID && !name_ok(v->str))   /* (a window's id is its key, as mount's opts.id is: the same names) */
+            return refuse(b, "%s's \"id\" is 1 to 64 of a-z, A-Z, 0-9, '.', '_', ':' and '-'", type_names[t]);
         if (!set_str(p, d->str, v->str, strlen(v->str))) return refuse(b, "out of memory");
         break;
     case K_ENUM: {
@@ -718,6 +722,7 @@ static void rollback(Batch *b) {
         case U_REMOVE:
             mark_subtree(u, e->node, 0);
             u->live += e->count;
+            u->nslots += (int)e->len;   /* (its slots count again) */
             break;
         case U_MOUNT: {
             UiMount *mt = &u->mounts[e->mount];
@@ -883,6 +888,22 @@ static int unmount(Batch *b, int32_t i);
 
 static int remove_node(Batch *b, int32_t i);
 
+/* the slots i and the nodes below it declare (mark_subtree's walk) */
+static int slots_in_subtree(const ModUi *u, int32_t i) {
+    int n = 0;
+    for (int32_t c = i;;) {
+        n += u->nodes[c].slot != NULL;
+        if (u->nodes[c].first >= 0) {
+            c = u->nodes[c].first;
+            continue;
+        }
+        while (c != i && u->nodes[c].next < 0) c = u->nodes[c].parent;
+        if (c == i) break;
+        c = u->nodes[c].next;
+    }
+    return n;
+}
+
 static int op_remove(Batch *b, const ModJson *const *a, int n) {
     if (n != 2) return refuse(b, "[\"remove\", id]");
     const int32_t i = node_arg(b, a[1], "its id");
@@ -912,12 +933,15 @@ static int remove_node(Batch *b, int32_t i) {
     /* (the slots its subtree declares go when it is freed, once the batch is kept: until then they count, and their names
        are free for another node: op_slot looks at live nodes only) */
     const int count = mark_subtree(u, i, 1);
-    const Undo e = {U_REMOVE, i, -1, -1, NULL, 0, count, 0, {0}, 0};
+    /* (the slots it declares leave the count at once, so this batch may declare as many again; put back if it is refused) */
+    const uint32_t slots = (uint32_t)slots_in_subtree(u, i);
+    const Undo e = {U_REMOVE, i, -1, -1, NULL, slots, count, 0, {0}, 0};
     if (!journal(b, &e)) {
         mark_subtree(u, i, 0);
         return 0;
     }
     u->live -= count;
+    u->nslots -= (int)slots;
     return 1;
 }
 
@@ -925,14 +949,8 @@ static int journal_mount(Batch *b, int k, int32_t node) {
     UiMount *mt = &b->u->mounts[k];
     const Undo e = {U_MOUNT, node, -1, -1, NULL, 0, 0, k, *mt, b->u->nodes[node].mount};
     if (!journal(b, &e)) return 0;
-    /* (the journal holds the old strings now: the mount gets copies of its own when it keeps them) */
+    /* (the journal holds the old strings now; every caller then sets or clears the mount whole) */
     mt->key = mt->title = mt->owner = mt->slot = NULL;
-    if (e.was.key) mt->key = strdup(e.was.key);
-    if (e.was.title) mt->title = strdup(e.was.title);
-    if (e.was.owner) mt->owner = strdup(e.was.owner);
-    if (e.was.slot) mt->slot = strdup(e.was.slot);
-    if ((e.was.key && !mt->key) || (e.was.title && !mt->title) || (e.was.owner && !mt->owner) || (e.was.slot && !mt->slot))
-        return refuse(b, "out of memory");
     return 1;
 }
 
@@ -1632,11 +1650,16 @@ static void js_sink(ModRt *m, const ModUiEvent *evs, int n, void *user) {
             }
             break;
         }
-        if (JS_IsException(one) || JS_IsException(payload) ||
-            JS_DefinePropertyValueUint32(cx, one, 0, JS_NewInt64(cx, e->node), JS_PROP_C_W_E) < 0 ||
-            JS_DefinePropertyValueUint32(cx, one, 1, JS_NewString(cx, modui_event_name(e->kind)), JS_PROP_C_W_E) < 0 ||
-            JS_DefinePropertyValueUint32(cx, one, 2, payload, JS_PROP_C_W_E) < 0 ||
-            JS_DefinePropertyValueUint32(cx, list, (uint32_t)i, one, JS_PROP_C_W_E) < 0) {
+        /* (each Define takes its value, whether it succeeds or not: payload and one are freed by it once passed, and here
+           when a step before it failed) */
+        int ok = !JS_IsException(one) && !JS_IsException(payload) &&
+                 JS_DefinePropertyValueUint32(cx, one, 0, JS_NewInt64(cx, e->node), JS_PROP_C_W_E) >= 0 &&
+                 JS_DefinePropertyValueUint32(cx, one, 1, JS_NewString(cx, modui_event_name(e->kind)), JS_PROP_C_W_E) >= 0;
+        if (ok) ok = JS_DefinePropertyValueUint32(cx, one, 2, payload, JS_PROP_C_W_E) >= 0;
+        else JS_FreeValue(cx, payload);
+        if (ok) ok = JS_DefinePropertyValueUint32(cx, list, (uint32_t)i, one, JS_PROP_C_W_E) >= 0;
+        else JS_FreeValue(cx, one);
+        if (!ok) {
             JS_FreeValue(cx, list);
             list = JS_EXCEPTION;
         }

@@ -57,8 +57,10 @@ def source_checks():
     check(frame.index("if (!modrt_nrunning) return;") < frame.index("modui_frame_begin();"),
           "host/modapi/loader.c: the UI's events are looked at with no mod running")
     update = block(loader, "static void on_update(void *user, uint64_t frame) {")
-    check(0 <= update.index("modrt_reap(on_gone);") < update.index("modui_frame_end();"),
+    check(0 <= update.index("modrt_reap(on_gone);") < update.rindex("modui_frame_end();"),
           "host/modapi/loader.c: the snapshot is not built after the reap")
+    check(update.index("modui_frame_end();") < update.index("lsapi_fire_game_update(&frame_payload);"),
+          "host/modapi/loader.c: with no mod running, the snapshots given back are not freed")
     check(update.index("lsapi_fire_game_update(&frame_payload);") < update.index("modui_update_end();")
           < update.index("modrt_writes_apply();"),
           "host/modapi/loader.c: the mods' requestFlush functions are not called after the update event's listeners")

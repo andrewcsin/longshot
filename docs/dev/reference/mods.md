@@ -150,7 +150,10 @@ The build takes the patch files of every accepted mod with code, on or off, and 
 in every state of the mods that change it (`nx2/exefs_switch.py`); the game picks a version at its start
 (`host/mod_switch.c`), before any of the game's code runs. So switching such a mod on the Mods tab takes a restart,
 not a build. What follows is for a mod in `mods` when the game was built; one added, edited or accepted since waits
-for a build.
+for a build, and is held back whole until then (Modding API spec 8.4, `host/mods.c` `hold_back`): while it is on and a
+patch file or code module of it is not in the game as it is now, none of its RomFS files, size table or cheats is loaded
+and its switch stays off, and the Mods tab says it waits for a build. Switched off, a mod whose code is built in for good
+(below) has its files and cheats off at the restart, and the tab says its code stays until the next build.
 
 - **The state the game is built in runs fastest.** Each switched function is written, in its chunk or the hot file
   (at -O2, in the profile's order), in the state its mods are in at the build that translated the game. The other

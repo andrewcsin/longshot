@@ -80,6 +80,10 @@ HOS_H = ("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(c
          "static inline void *hos_guest_range(uint64_t a, uint64_t n) { (void)a; (void)n; return NULL; }\n"
          "int hos_regions(uint64_t (*out)[2], int cap);\nint64_t hos_now_ns(void);\n")
 
+# (host/mods.c mod_text: a mod that is on and whose code the build has not taken is held back whole, Modding API spec 8.4)
+WAITS = ("Waits for a build: its code is not in the game yet, so none of this mod is used, its files and cheats neither, "
+         "until the game is built again (Longshot Builder). ")
+
 
 def check(cond, what):
     if not cond:
@@ -220,15 +224,15 @@ def main():
         on, detail, note = mods["03-several"]
         check(detail.startswith("ExeFS: 1 code module (SUBSDK0). ExeFS: replaces the game's main (cannot be loaded).") and
               "Cheats: no file for this game version." in detail, "a module waiting and a replaced main: %r" % detail)
-        check(note.startswith("1 code module is not in the game yet: build the game again (Longshot Builder) to build it in. ") and
+        check(note.startswith(WAITS + "1 code module is not in the game yet: build the game again (Longshot Builder) to build it in. ") and
               "Its replacement of the game's own module cannot be loaded" in note and "does nothing here" not in note,
               "a module waiting and a replaced main, its note: %r" % note)
 
         for name in ("04-patch-only", "05-romfs-only"):
             on, detail, note = mods[name]
             check("module" not in detail and "module" not in note, "%s speaks of modules: %r %r" % (name, detail, note))
-        check(mods["04-patch-only"][2] == "1 ExeFS patch file is not in the game yet: build the game again (Longshot Builder) to "
-                                          "apply it.", "a patch only, its note: %r" % mods["04-patch-only"][2])
+        check(mods["04-patch-only"][2] == WAITS + "1 ExeFS patch file is not in the game yet: build the game again (Longshot Builder) "
+                                                  "to apply it.", "a patch only, its note: %r" % mods["04-patch-only"][2])
 
         on, detail, note = mods["06-switched-off"]
         check(not on and detail == "ExeFS: replaces the game's rtld (cannot be loaded)." and
@@ -237,7 +241,8 @@ def main():
 
         on, detail, note = mods["07-off-built"]
         check(not on and detail == "ExeFS: 1 code module (subsdk7), built into the game." and
-              note == "Its code modules stay in the game until it is built again.", "a built-in module switched off: %r %r" % (detail, note))
+              note == "Off: its files and cheats are not used, but its code (code modules) stays in the game until the next build "
+                      "(Longshot Builder).", "a built-in module switched off: %r %r" % (detail, note))
         on, detail, note = mods["08-off-waiting"]
         check(not on and detail == "ExeFS: 1 code module (subsdk7)." and note == "Its code module is not built in while it is off.",
               "a module switched off before a build: %r %r" % (detail, note))
@@ -246,7 +251,7 @@ def main():
               "accept its warning") and "not in the game yet" not in note and "nothing" not in note,
               "a module whose mod is not accepted: %r %r" % (detail, note))
         on, detail, note = mods["10-accepted-since"]
-        check(on and note == "1 code module is not in the game yet: build the game again (Longshot Builder) to build it in.",
+        check(on and note == WAITS + "1 code module is not in the game yet: build the game again (Longshot Builder) to build it in.",
               "a module the build left out as not accepted, accepted since: %r" % note)
 
         on, detail, note = mods["11-many"]

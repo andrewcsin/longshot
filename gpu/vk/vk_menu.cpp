@@ -3432,8 +3432,11 @@ void draw_ask(ui::Ctx& c) {
     lines.insert(lines.end(), t.mods.switched.begin(), t.mods.switched.end());
     if (mods && t.mods.moved) lines.push_back(i18n::tr("the mods' order"));
     const int shown = (int)std::min(lines.size(), (size_t)8);
-    const char* build = t.mods.build ? i18n::tr("A mod's code that needs a build goes in or out when the game is built again "
-                                                "(Longshot Builder). Everything else applies at the restart.")
+    // (Modding API spec 8.4: a mod turned on whose code is not in the game waits whole for the build, its files too; one turned
+    // off whose code is built in for good loses its files at the restart and its code at the build)
+    const char* build = t.mods.build ? i18n::tr("A mod that needs a build: turned on, none of it is used until the game is built "
+                                                "again (Longshot Builder); turned off, its files go at the restart and its code at "
+                                                "that build. Everything else applies at the restart.")
                                      : nullptr;
     const float th = ui::para(c, c.f.body, 19 * s, ImVec2(), 0, ask.c_str(), W - 56 * s, false), lh = 25 * s;
     // (a preview of an Output change asks only to keep it, with its countdown: the window as for one line and no list)

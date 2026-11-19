@@ -310,9 +310,12 @@ def main():
         on, detail, note = s.mods["02-b"]
         check(not on and detail == BUILT and not note, "B's lines: %r %r" % (detail, note))
         on, detail, note = s.mods["03-c"]
-        check(on and note.startswith("1 ExeFS patch file is not in the game yet"), "C's lines: %r %r" % (detail, note))
+        # (on, with a file the build did not take: held back whole until a build, Modding API spec 8.4)
+        check(on and note.startswith("Waits for a build: ") and "1 ExeFS patch file is not in the game yet" in note,
+              "C's lines: %r %r" % (detail, note))
         on, detail, note = s.mods["04-d"]
-        check(on and note.startswith("2 ExeFS patch files are not in the game yet"), "D's lines: %r %r" % (detail, note))
+        check(on and note.startswith("Waits for a build: ") and "2 ExeFS patch files are not in the game yet" in note,
+              "D's lines: %r %r" % (detail, note))
         check(s.logged("04-d: 1 of its 2 ExeFS patch files are as built: its patches are off until the game is built again"),
               "the log's line for a switch with an edited file:\n" + s.out)
         on, detail, note = s.mods["06-e"]
@@ -348,7 +351,8 @@ def main():
               "A's file saved again, before a build: %r %r" % (s.on, s.mods["01-a"]))
         write_state(game, STATE)   # (accepted again)
         s = Start(exe, game)
-        check(s.on == bytes_on({7}) and s.mods["01-a"][2].startswith("1 ExeFS patch file is not in the game yet"),
+        check(s.on == bytes_on({7}) and s.mods["01-a"][2].startswith("Waits for a build: ") and
+              "1 ExeFS patch file is not in the game yet" in s.mods["01-a"][2],
               "A's file saved again and accepted, before a build: %r %r" % (s.on, s.mods["01-a"]))
         files[0]["hash"] = "%08x" % ep.fnv32(raw["a"] + b" saved again")
         ep.write_list(files, str(game / "exefs_patches.txt"))

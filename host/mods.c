@@ -6,8 +6,9 @@
    (<mods>/contents/<title id>/<name>/romfs): any folder holding a romfs, exefs or cheats folder is a mod. Folders whose names
    start with '-' or '_' are left out (off).
    (hookshot) The order and the switches: the Insert menu's Mods tab, kept in mods.json beside the player's settings file (in
-   the user folder, else in the game folder: state_file; mods_list.h has the file's shape: "mods", an entry a mod with its
-   id "local/<name>" and "enabled", in the list's order, and "cheats" for the cheats' switches). A mod the file does not name
+   the user folder, else in the game folder; HOS_MODS_LIST=<path> names the file instead, the launcher's for an instance:
+   state_file; mods_list.h has the file's shape: "mods", an entry a mod with its id "local/<name>" and "enabled", in the
+   list's order, and "cheats" for the cheats' switches). A mod the file does not name
    goes after the named ones, by name, and is on: with no file the order is the folders' names. When two mods have the same
    file, the one lower in the list wins (with no file: the one whose name sorts last, as before). A change in the menu
    applies at the next start (what the game reads is indexed at the start). longshot_mods.txt in the game folder, the
@@ -364,12 +365,20 @@ static int write_file(const char *path, const char *text, size_t len) {
     return 0;
 }
 
-/* Where mods.json is: beside the player's settings file (host/options_path.c chose it: HOS_OPTIONS_FILE's folder, else the
-   user folder --user names, the launcher's, the same for every build it starts), and in the game folder when the settings
-   are there (a game started by itself) or nowhere. One rule for both files: an update into a new folder keeps the list */
+/* Where mods.json is: HOS_MODS_LIST=<path> when it is set (the launcher keeps one list per instance and names it at every
+   start: that file is read and written, nothing is carried into it and no note is left for the build, which the launcher
+   tells with make_game.py --mods); else beside the player's settings file (host/options_path.c chose it: HOS_OPTIONS_FILE's
+   folder, else the user folder --user names, the launcher's, the same for every build it starts), and in the game folder
+   when the settings are there (a game started by itself) or nowhere. One rule for both files: an update into a new folder
+   keeps the list */
+static int named_list(void) {
+    const char *named = getenv("HOS_MODS_LIST");
+    return named && named[0] && strlen(named) < sizeof state_path;
+}
 static void state_file(const char *game_dir) {
     const char *options = hos_options_file(), *sep = options[0] ? last_sep(options) : NULL;
-    const int n = sep ? snprintf(state_path, sizeof state_path, "%.*smods.json", (int)(sep + 1 - options), options) : -1;
+    const int n = named_list() ? snprintf(state_path, sizeof state_path, "%s", getenv("HOS_MODS_LIST"))
+                : sep ? snprintf(state_path, sizeof state_path, "%.*smods.json", (int)(sep + 1 - options), options) : -1;
     if (n < 0 || n >= (int)sizeof state_path) snprintf(state_path, sizeof state_path, "%smods.json", game_dir);
     snprintf(old_state_path, sizeof old_state_path, "%slongshot_mods.txt", game_dir);
     snprintf(state_note, sizeof state_note, "%smodcache/mods_json.txt", game_dir);
@@ -383,7 +392,7 @@ static void carry_state(const char *game_dir) {
     const char *own = getenv("HOS_OPTIONS_FILE"), *why = "";
     char beside[MAX_PATH];
     snprintf(beside, sizeof beside, "%smods.json", game_dir);
-    if ((own && own[0]) || same_path(beside, state_path) || path_exists(state_path) || !path_exists(beside)) return;
+    if ((own && own[0]) || named_list() || same_path(beside, state_path) || path_exists(state_path) || !path_exists(beside)) return;
     size_t len = 0;
     char *text = read_bytes(beside, MODS_LIST_MAX, &len, &why);
     ModsList carried;
@@ -419,7 +428,7 @@ static int mod_id(const char *name, char *out, size_t cap) {
    as it is, as it leaves the player's settings */
 static void note_state_file(const char *game_dir) {
     const char *own = getenv("HOS_OPTIONS_FILE");
-    if (own && own[0]) return;
+    if ((own && own[0]) || named_list()) return;   /* (a list the launcher names: it tells its builds, make_game.py --mods) */
     char beside[MAX_PATH], path[MAX_PATH + 2];
     snprintf(beside, sizeof beside, "%smods.json", game_dir);
     if (same_path(beside, state_path) || !mods_list_utf8(state_path)) {   /* (the note is UTF-8, as the game's paths are) */
@@ -501,7 +510,8 @@ static void read_state(void) {
     size_t len = 0;
     const char *why = "";
     char *text = there ? read_bytes(state_path, MODS_LIST_MAX, &len, &why) : NULL;
-    const char *own = getenv("HOS_OPTIONS_FILE");   /* (a run with a settings file of its own leaves the game folder's old list alone) */
+    /* (a run with a settings file of its own, or a list the launcher names, leaves the game folder's old list alone) */
+    const int own = (getenv("HOS_OPTIONS_FILE") && getenv("HOS_OPTIONS_FILE")[0]) || named_list();
     int old = 0;
     if (text && mods_list_parse(&list, text, len, &why)) {
         hos_log("mods: the list (the order and the switches) is %s", state_path);
@@ -510,7 +520,7 @@ static void read_state(void) {
         list_bad = 1;
         hos_log("mods: %s is not a list of mods (%s): every mod is on, in the order of the folders' names, until the Mods tab "
                 "changes something, which keeps this file as mods.json.bad and writes a new one", state_path, why);
-    } else if (!(own && own[0]) && (text = read_text(old_state_path)) != NULL) {   /* (the list of a build before mods.json, once) */
+    } else if (!own && (text = read_text(old_state_path)) != NULL) {   /* (the list of a build before mods.json, once) */
         read_old_state(text);
         old = 1;
     } else {

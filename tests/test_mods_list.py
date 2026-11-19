@@ -10,6 +10,9 @@ list before and after. Checked:
   --user, the folder of HOS_OPTIONS_FILE), and the build names the same file (given --user, the same environment, or neither:
   the game's note in the game folder says where it read its list, with or without mods, and is taken away when that is the
   game folder again); the build follows a note only to a whole path that is there, and says so;
+- HOS_MODS_LIST=<path> (the launcher's list for an instance): that file is read and written ahead of the settings file's
+  folder (HOS_OPTIONS_FILE's too); nothing is carried into it (not the game folder's list, not longshot_mods.txt, which is
+  left as it is) and no note is left for the build;
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -447,6 +450,40 @@ LAUNCHER = '''{ "profile": "randomizer",
 '''
 
 
+def named_list(built, tmp):
+    """HOS_MODS_LIST: the launcher names the list for an instance; nothing is carried into it and no note is left"""
+    g = Game(built, tmp / "named", ["a", "b", "c"])
+    user, inst, own = g.top / "user-folder", g.top / "instance", g.top / "own"
+    for d in (user, inst, own):
+        d.mkdir()
+    mine = [("a", False), ("c", True), ("b", True)]
+    start, end, log = g.run(ops=["edit", 0, 0, "edit", 2, 2])   # (by itself first: the game folder's list)
+    need(end == mine, "by itself: %r" % end)
+    beside = (g.dir / "mods.json").read_bytes()
+    old_text = "off b\n"
+    (g.dir / "longshot_mods.txt").write_text(old_text, encoding="utf-8")
+    named = inst / "mods.json"
+    by_name = [("a", True), ("b", True), ("c", True)]
+    start, end, log = g.run("--user", str(user), ops=["edit", 2, 0], HOS_MODS_LIST=str(named))
+    need(start == by_name and end == [("a", True), ("b", True), ("c", False)],
+         "HOS_MODS_LIST with no file yet: every mod on, by name (nothing carried): %r -> %r" % (start, end))
+    need(read(named) == {"mods": [entry("a", True), entry("b", True), entry("c", False)]}, "HOS_MODS_LIST: the file written")
+    need((g.dir / "mods.json").read_bytes() == beside and not (user / "mods.json").exists() and "copied" not in log and
+         (g.dir / "longshot_mods.txt").read_text(encoding="utf-8") == old_text and not (g.dir / "longshot_mods.txt.imported").exists(),
+         "HOS_MODS_LIST: another list was written, carried or imported:\n" + log)
+    need(not (g.dir / "modcache" / "mods_json.txt").exists(), "HOS_MODS_LIST: a note was left for the build")
+    need("the list (the order and the switches) is" not in log and "no list yet (%s)" % named in log, "the log of the first start:\n" + log)
+    # (the next start reads it; it counts before a settings file of the run's own, whose folder's list is left alone)
+    start, end, log = g.run("--user", str(user), HOS_MODS_LIST=str(named), HOS_OPTIONS_FILE=str(own / "own.ini"))
+    need(start == [("a", True), ("b", True), ("c", False)] and "the list (the order and the switches) is %s" % named in log,
+         "HOS_MODS_LIST, the next start: %r\n%s" % (start, log))
+    need(not (own / "mods.json").exists(), "HOS_MODS_LIST: HOS_OPTIONS_FILE's folder got a list")
+    # (without it again: the game folder's list, as it was)
+    start, end, log = g.run()
+    need(start == mine, "by itself after HOS_MODS_LIST: %r" % start)
+    print("ok: HOS_MODS_LIST names the list, ahead of the settings file's folder; nothing is carried into it and no note is left")
+
+
 def unknown_kept(built, tmp):
     g = Game(built, tmp / "kept", ["a", "b", "new"])
     path = g.dir / "mods.json"
@@ -878,6 +915,7 @@ def main():
         built, plain = build(cc, tmp)
         where_and_round_trip(built, tmp)
         no_mods(built, tmp)
+        named_list(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         migration(built, tmp)

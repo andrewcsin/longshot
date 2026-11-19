@@ -149,11 +149,12 @@ static const char *const PERMISSIONS[] = {
     "romfs.read", "save.flags", "net:*", "net.lan", "romfs.provide",
     "memory.read", "memory.write", "hooks.unsafe", "exefs"};
 
-/* net:<scheme>://<host>[:<port>] with scheme http, https, ws or wss, a lower-case host name, and nothing after it */
+/* net:<scheme>://<host>[:<port>] with scheme https or wss (the network is encrypted or not used: spec 9.4), a lower-case
+   host name, and nothing after it */
 static int net_origin(const char *s) {
-    static const char *const schemes[] = {"http://", "https://", "ws://", "wss://"};
+    static const char *const schemes[] = {"https://", "wss://"};
     const char *p = NULL;
-    for (int i = 0; i < 4 && !p; i++)
+    for (int i = 0; i < 2 && !p; i++)
         if (!strncmp(s, schemes[i], strlen(schemes[i]))) p = s + strlen(schemes[i]);
     if (!p) return 0;
     const char *host = p;
@@ -299,7 +300,7 @@ static int export_ok(const char *s) {
 /* An entry of "net": "*" (any server: the permission net:*), or an origin a mod may reach, wss: or https: only (spec 9.4) */
 static int net_decl_ok(const char *s) {
     if (!strcmp(s, "*")) return 1;
-    return (!strncmp(s, "wss://", 6) || !strncmp(s, "https://", 8)) && net_origin(s);
+    return net_origin(s);
 }
 
 static const char *str_of(Err *e, const ModJson *root, const char *field, int required, int *ok) {

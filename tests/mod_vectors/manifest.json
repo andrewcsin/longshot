@@ -2177,6 +2177,32 @@
      "https://api.example.org"
     ]
    }
+  },
+  {
+   "name": "a ws origin (unencrypted)",
+   "valid": false,
+   "field": "permissions",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "permissions": [
+     "net:ws://tracker.example.org"
+    ]
+   }
+  },
+  {
+   "name": "an http origin (unencrypted)",
+   "valid": false,
+   "field": "optionalPermissions",
+   "manifest": {
+    "id": "mooki/hd-grass",
+    "name": "HD Grass",
+    "version": "1.0.0",
+    "optionalPermissions": [
+     "net:http://tracker.example.org"
+    ]
+   }
   }
  ]
 }

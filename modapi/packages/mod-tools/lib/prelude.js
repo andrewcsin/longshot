@@ -101,8 +101,8 @@
       on(event, listener) {
         const e = ns.events.find((x) => x.name === event);
         if (!e)
-          throw makeError("BadArgument", "longshot." + ns.name + " has no event " + display(event) + " (it has "
-            + ns.events.map((x) => JSON.stringify(x.name)).join(", ") + ")");
+          throw makeError("BadArgument", "longshot." + ns.name + " has no event "
+            + (typeof event === "string" ? JSON.stringify(event) : display(event)) + " (it has " + ns.events.map((x) => JSON.stringify(x.name)).join(", ") + ")");
         ask("subscribe", e.path, "");  // (permission and feature first, as in the C bindings)
         if (typeof listener !== "function") {
           ask("unsubscribe", e.path, "");

@@ -80,11 +80,13 @@ struct Focusable {
     float t0, t1;     // (a Slider's track, pixels)
     bool auto_focus;
     std::string fkey;
+    Rect hit;         // (what of r shows: its clip; the mouse finds it there only, never where a Scroll hides it)
 };
 std::vector<Focusable> focusables;   // (the focused window's, in reading order)
 struct Scrollable {
     uint64_t key;
     Rect r;           // (pixels)
+    float most;       // (the furthest it scrolls, virtual px: what it holds past its view)
 };
 std::vector<Scrollable> scrollables;   // (the focused window's: the wheel's)
 Rect close_box;                        // (the focused window's close box, pixels)
@@ -141,6 +143,10 @@ void adopt() {
     window_order.erase(std::remove_if(window_order.begin(), window_order.end(), gone), window_order.end());
     for (auto it = window_opened.begin(); it != window_opened.end();) it = gone(it->first) ? window_opened.erase(it) : std::next(it);
     for (auto it = closing.begin(); it != closing.end();) it = gone(*it) ? closing.erase(it) : std::next(it);
+    // the renderer's state of nodes no longer in the snapshot: let go, so it never grows past the mods' nodes
+    for (auto it = scroll_px.begin(); it != scroll_px.end();) it = by_key.count(it->first) ? std::next(it) : scroll_px.erase(it);
+    for (auto it = tab_sel.begin(); it != tab_sel.end();) it = by_key.count(it->first) ? std::next(it) : tab_sel.erase(it);
+    for (auto it = layout_sent.begin(); it != layout_sent.end();) it = by_key.count(it->first) ? std::next(it) : layout_sent.erase(it);
     // the focused control gone: found again by its focusKey at the next drawing, else the first one
     if (focus_node && node_of(focus_node) < 0) focus_node = 0;
 }
@@ -288,8 +294,10 @@ void cell_text(const Draw& d, Rect v, const char* t, bool sel, bool disabled, bo
 
 void focusable(Draw& d, uint64_t key, int item, const MkwVkUiNode& n, Rect r, float t0 = 0, float t1 = 0) {
     if (!d.collect || (n.flags & MKWVK_UI_FLAG_DISABLED)) return;
+    const int index = (int)(&n - snap->nodes);   // (n is the snapshot's: its clip is the layout's)
+    const Rect hit = modui::intersect(r, px_rect(d, d.lay->out[(size_t)index].clip));
     focusables.push_back(Focusable{key, item, n.type, r, t0, t1, (n.flags & MKWVK_UI_FLAG_AUTOFOCUS) != 0,
-                                   n.focus_key ? n.focus_key : ""});
+                                   n.focus_key ? n.focus_key : "", hit});
 }
 bool is_focused(const Draw& d, uint64_t key, int item) { return d.focused_window && key == focus_node && item == focus_item; }
 
@@ -531,7 +539,7 @@ void draw_node(Draw& d, int node, ImU32 ink, bool bare) {
             dl->AddRectFilled(ImVec2(b.x - 4 * s, a.y), ImVec2(b.x, b.y), ui::rgba(0, 0, 0, 140), 2 * s);
             dl->AddRectFilled(ImVec2(b.x - 4 * s, y0), ImVec2(b.x, y1), ui::kAccent, 2 * s);
         }
-        if (d.collect) scrollables.push_back(Scrollable{key, r});
+        if (d.collect) scrollables.push_back(Scrollable{key, r, std::max(0.0f, L.content_h - L.box.h)});
         break;
     default:   // (Row, Column, Stack, Grid, Tab, and the surfaces' roots)
         if (n.flags & MKWVK_UI_FLAG_OUTLINE) ui::box(d.k, a, b);
@@ -755,7 +763,10 @@ void activate(const Focusable& f) {
 void focus_to(const Focusable& f) {
     set_focus(f.key, f.item, f.fkey);
     const int node = node_of(f.key);   // (a List's item chosen: its selection, as the menu's lists)
-    if (node >= 0 && snap->nodes[node].type == MKWVK_UI_LIST && f.item >= 0) change_number(f.key, f.item);
+    if (node >= 0 && snap->nodes[node].type == MKWVK_UI_LIST && f.item >= 0) {
+        const MkwVkUiNode& n = snap->nodes[node];   // (a CHANGE only when the selection moves: the mouse over it again is none)
+        if (!(n.flags & MKWVK_UI_FLAG_HAS_SELECTED) || n.selected != f.item) change_number(f.key, f.item);
+    }
 }
 
 void close_window(const std::string& wk) {
@@ -790,6 +801,16 @@ void modui_tick() {
     snap = s && s->version == MKWVK_UI_SNAPSHOT_VERSION ? s : nullptr;
     if (!snap) {
         if (captures.load(std::memory_order_relaxed) || editing) end_edit(false), captures.store(false), listening = false;
+        if (snap_serial) {   // (the mods' UI gone, after one: nothing of it kept, so the next snapshot is adopted afresh)
+            snap_serial = 0;
+            by_key.clear(), scroll_px.clear(), tab_sel.clear(), layout_sent.clear();
+            window_order.clear(), window_opened.clear(), closing.clear();
+            focus_win.clear(), focus_node = 0, focus_item = -1, focus_fkey.clear();
+        }
+        if (released) {   // (the mouse given back to the game, as when the last window lost the focus)
+            if (app_window()) PostMessageA(app_window(), WM_APP + 8, (WPARAM)0, 0);
+            released = false;
+        }
         return;
     }
     if (snap->serial != snap_serial) snap_serial = snap->serial, adopt();
@@ -814,10 +835,17 @@ void modui_tick() {
     const bool k_up = key(VK_UP), k_down = key(VK_DOWN), k_left = key(VK_LEFT), k_right = key(VK_RIGHT);
     bool k_enter = key(VK_RETURN), k_esc = key(VK_ESCAPE);
     const bool k_tab = key(VK_TAB);
-    if (edit_keys_until && (prof_now() < edit_keys_until || ((GetAsyncKeyState(VK_RETURN) | GetAsyncKeyState(VK_ESCAPE)) & 0x8000)))
+    // (the keyboard's state as the system has it: only while a window of the game's is the one in front, or a key held in
+    // another program would read as the game's)
+    HWND fg = GetForegroundWindow();   // (a window of this process in front: the menu's own test, vk_menu.cpp)
+    DWORD fg_pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &fg_pid);
+    const bool front = fg && fg_pid == GetCurrentProcessId();
+    auto held = [front](int vk) { return front && (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    if (edit_keys_until && (prof_now() < edit_keys_until || held(VK_RETURN) || held(VK_ESCAPE)))
         k_enter = k_esc = false;
     else edit_keys_until = 0;
-    const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool shift = held(VK_SHIFT);
     // the controller: its D-pad, and the buttons A and B are bound to (as the menu), the shoulders between windows
     static uint32_t pad_held = 0;
     const uint32_t raw = host->pad_raw ? host->pad_raw() : 0, press = raw & ~pad_held;
@@ -877,7 +905,7 @@ void modui_tick() {
             return;
         }
         for (const Focusable& f : focusables)
-            if (inside(f.r)) {
+            if (inside(f.hit)) {
                 if (moved || ptr.pressed) focus_to(f);
                 if (ptr.pressed & HOS_MOUSE_LEFT) {
                     const int node = node_of(f.key);
@@ -902,7 +930,8 @@ void modui_tick() {
         if (ptr.wheel)
             for (auto it = scrollables.rbegin(); it != scrollables.rend(); ++it)   // (the innermost under the cursor)
                 if (inside(it->r)) {
-                    scroll_px[it->key] = std::max(0.0f, (scroll_px.count(it->key) ? scroll_px[it->key] : 0) - (float)ptr.wheel * 3 * modui::kRowH / 2);
+                    scroll_px[it->key] = std::clamp((scroll_px.count(it->key) ? scroll_px[it->key] : 0) -
+                                                    (float)ptr.wheel * 3 * modui::kRowH / 2, 0.0f, it->most);
                     break;
                 }
     }
@@ -990,7 +1019,7 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         for (int r : roots) {
             float w = 0, h = 0;
             lay.measure(r, cell.w, -1, &w, &h);
-            sizes.push_back(Rect{0, 0, w, h});
+            sizes.push_back(Rect{0, 0, std::min(w, cell.w), h});   // (a root's own width never past its cell: the screen)
         }
         const std::vector<Rect> at = modui::hud_stack(region, cell, sizes, anchors, modui::kHudGap);
         for (size_t i = 0; i < roots.size(); i++) {
@@ -1048,7 +1077,7 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
         lay.place(sf->root, Rect{body.x, body.y - sc, w, std::max(ch, body_h)}, body);
         draw_node(wd, sf->root, ui::kInk, false);
         const Rect bp = px_rect(d, body);
-        if (focused) scrollables.insert(scrollables.begin(), Scrollable{rkey, bp});
+        if (focused) scrollables.insert(scrollables.begin(), Scrollable{rkey, bp, std::max(0.0f, ch - body_h)});
         if (ch > body_h + 0.5f) {
             const float y0 = bp.y + bp.h * sc / ch, y1 = bp.y + bp.h * std::min(1.0f, (sc + body_h) / ch);
             c.d->AddRectFilled(ImVec2(fb.x - 6 * s, bp.y), ImVec2(fb.x - 2 * s, bp.y + bp.h), ui::rgba(0, 0, 0, 140), 2 * s);
@@ -1085,7 +1114,10 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
             float delta = 0;
             if (fr.y < view.y) delta = fr.y - view.y;
             else if (fr.y + fr.h > view.y + view.h) delta = std::min(fr.y - view.y, fr.y + fr.h - view.y - view.h);
-            if (delta != 0) scroll_px[sk] = std::max(0.0f, (scroll_px.count(sk) ? scroll_px[sk] : 0) + delta / scr.scale);
+            const float most = sp >= 0 ? std::max(0.0f, lay.out[(size_t)sp].content_h - lay.out[(size_t)sp].box.h)
+                                       : std::max(0.0f, ch - body_h);
+            if (delta != 0)
+                scroll_px[sk] = std::clamp((scroll_px.count(sk) ? scroll_px[sk] : 0) + delta / scr.scale, 0.0f, most);
             // its help, in the menu's help box under the window (over it when there is no room)
             if (node >= 0 && snap->nodes[node].help && *snap->nodes[node].help) {
                 const char* help = snap->nodes[node].help;

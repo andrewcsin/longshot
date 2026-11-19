@@ -176,10 +176,19 @@ def main():
     # change, and a change told to the restart state as set_row tells a row's, so Later is asked again after another one)
     need("mr::mod_changes(mods_start, mods_now()," in menu,
          "the restart line and question do not name the mods a restart would switch (menu_restart.h mod_changes)")
-    need("mr::line_forms(t.rows," in menu and "counted_mods(mods)" in menu,
-         "the Restart needed line does not group the mods after the rows (one by name, more as a count: menu_restart.h line_forms)")
-    need("restart_pending() && !only_this ? restart_line(" in menu,
-         "the Mods tab shows the Restart needed line when only the selected mod's own switch waits for a restart")
+    line = block(menu, "std::string restart_line(")
+    need("mr::line_forms(t.rows," in line and "mr::mods_part(t.mods, counted_mods(mods)," in line,
+         "the Restart needed line does not group the mods after the rows (one by name, more as a count, the order after them: "
+         "menu_restart.h mods_part and line_forms)")
+    # (restart_texts asks the host for every mod: the line takes the caller's, so the Mods tab asks once a frame, not twice)
+    need("const RestartTexts& t" in line and "restart_texts()" not in line,
+         "restart_line makes its own restart_texts (mod_info for every mod again) where its caller has them")
+    need("waiting.all && !only_this ? restart_line(c, waiting," in menu,
+         "the Mods tab shows the Restart needed line when only the selected mod's own switch waits for a restart, or asks the "
+         "host for its texts twice a frame")
+    # (Russian and Polish ask for a third form for 5 and up, as the settings' count has; untranslated it falls back to " mods")
+    need('counted_text(n, " mod", " mods", " mods (many)")' in menu and "if (form == 2 && !strcmp(word, many))" in menu,
+         "the mods' count has not the settings' plural forms, or shows an untranslated many form as its key")
     ask = menu[menu.index("void draw_ask(ui::Ctx& c) {"):]
     ask = ask[:ask.index("\n}\n")]
     need("counted_settings(" in ask and "counted_mods(" in ask and "t.mods.switched" in ask and "ui::diamond(" in ask,

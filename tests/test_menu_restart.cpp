@@ -100,6 +100,28 @@ int main() {
     CHECK("rows and one mod: its name while it fits, the count before a row gives way",
           mr::line_forms({"Profile"}, "1 setting", "Music (Off)", "1 mod") ==
               (Texts{"Profile, Music (Off)", "Profile, 1 mod", "1 setting, Music (Off)", "1 setting, 1 mod"}));
+    // the mods' part of the line (mods_part): one mod's switch by name, more counted, the order after them when it changed too
+    auto part = [&](const Mods& now, const char* counted) {
+        const mr::ModsPart p = mr::mods_part(mr::mod_changes(start, now, "On", "Off"), counted, "the mods' order");
+        return Texts{p.named, p.counted};
+    };
+    CHECK("the mods as they started: no part", part(start, "0 mods") == (Texts{"", ""}));
+    CHECK("one mod: by name, then counted",
+          part({{"Textures", true}, {"Randomizer", false}, {"Music", false}}, "1 mod") == (Texts{"Music (Off)", "1 mod"}));
+    CHECK("two mods: counted only",
+          part({{"Textures", false}, {"Randomizer", true}, {"Music", true}}, "2 mods") == (Texts{"", "2 mods"}));
+    CHECK("the order alone: by name",
+          part({{"Randomizer", false}, {"Textures", true}, {"Music", true}}, "0 mods") == (Texts{"the mods' order", ""}));
+    CHECK("one mod and the order: not just \"1 mod\"",
+          part({{"Randomizer", false}, {"Textures", true}, {"Music", false}}, "1 mod") ==
+              (Texts{"Music (Off), the mods' order", "1 mod, the mods' order"}));
+    CHECK("two mods and the order", part({{"Music", false}, {"Textures", true}, {"Randomizer", true}}, "2 mods") ==
+                                        (Texts{"", "2 mods, the mods' order"}));
+    CHECK("one mod and the order, on the line: by name while it fits",
+          mr::line_forms({"Profile"}, "1 setting", "Music (Off), the mods' order", "1 mod, the mods' order") ==
+              (Texts{"Profile, Music (Off), the mods' order", "Profile, 1 mod, the mods' order",
+                     "1 setting, Music (Off), the mods' order", "1 setting, 1 mod, the mods' order"}));
+
     // the texts joined as the rows' names are
     const Texts three = {"Output resolution", "Music (Off)", "the mods' order"};
     CHECK("joined for the line", mr::list(three, 3) == "Output resolution, Music (Off), the mods' order");

@@ -864,13 +864,15 @@ bool restart_ask() {
 /// What a restart would apply, in the menu's language, for the restart line and question: the changed rows by name, the
 /// mods switched ("<name> (Off)") and whether their order changed (menu_restart.h mod_changes)
 struct RestartTexts {
+    unsigned all = 0;            // (restart_pending: a bit a slot; 0 nothing waits)
     std::vector<std::string> rows;
     mr::ModChanges mods;
     bool mods_unknown = false;   // (the mods changed, and what the game started with is not known: "the mods")
 };
+/// (once a frame where it is drawn: mods_now asks the host for every mod)
 RestartTexts restart_texts() {
-    const unsigned all = restart_pending();
     RestartTexts t;
+    const unsigned all = t.all = restart_pending();
     for (int i = 0; i < restart_state.n; i++) {
         if (!((all >> i) & 1)) continue;
         if (i != mods_slot) {
@@ -882,13 +884,17 @@ RestartTexts restart_texts() {
     }
     return t;
 }
-/// A count with its word in the menu's language: "1 setting", "3 settings" (Russian and Polish have a form for 5 and up,
-/// i18n::plural), "1 mod", "2 mods"
-std::string counted_settings(int n) {
+/// A count with its word in the menu's language, by i18n::plural's form: one, other, and many (the form Russian and Polish
+/// take for 5 and up, never asked in English). A many form with no translation yet is shown as other, never as its key
+std::string counted_text(int n, const char* one, const char* other, const char* many) {
     const int form = i18n::plural(n);
-    return std::to_string(n) + i18n::tr(form == 0 ? " setting" : form == 1 ? " settings" : " settings (many)");
+    const char* word = i18n::tr(form == 0 ? one : form == 1 ? other : many);
+    if (form == 2 && !strcmp(word, many)) word = i18n::tr(other);
+    return std::to_string(n) + word;
 }
-std::string counted_mods(int n) { return std::to_string(n) + i18n::tr(i18n::plural(n) == 0 ? " mod" : " mods"); }
+/// "1 setting", "3 settings"; "1 mod", "2 mods" (the Mods tab's texts have no translations yet: their many form falls back)
+std::string counted_settings(int n) { return counted_text(n, " setting", " settings", " settings (many)"); }
+std::string counted_mods(int n) { return counted_text(n, " mod", " mods", " mods (many)"); }
 /// Everything a restart would apply, a text each: the rows, the mods switched, the order (the question's list, the log)
 std::vector<std::string> restart_all(const RestartTexts& t) {
     std::vector<std::string> out = t.rows;
@@ -1882,18 +1888,17 @@ void text_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const TextField& f, bool sel, boo
     }
     if (sel) ui::glow(c, a, b);
 }
-/// "Restart needed: " and what waits for it, on one line of width: the rows changed by name (the last ones as "and N more",
-/// or all as "N settings", when they do not fit), then the mods as a group: one mod's switch or the order by name, more of
-/// them counted, "2 mods" (menu_restart.h line_forms: the first form that fits)
-std::string restart_line(ui::Ctx& c, float px, float width) {
-    const RestartTexts t = restart_texts();
+/// "Restart needed: " and what waits for it (t: restart_texts, the caller's of this frame), on one line of width: the rows
+/// changed by name (the last ones as "and N more", or all as "N settings", when they do not fit), then the mods as a group:
+/// one mod's switch or the order by name, more of them counted, "2 mods", the order after them when it changed too
+/// (menu_restart.h mods_part, line_forms: the first form that fits)
+std::string restart_line(ui::Ctx& c, const RestartTexts& t, float px, float width) {
     const int mods = (int)t.mods.switched.size();
-    const std::string named = t.mods_unknown ? i18n::tr(restart_names[mods_slot])
-                              : mods == 1 && !t.mods.moved ? t.mods.switched[0]
-                              : !mods && t.mods.moved ? i18n::tr("the mods' order") : "";
+    mr::ModsPart part = mr::mods_part(t.mods, counted_mods(mods), i18n::tr("the mods' order"));
+    if (t.mods_unknown) part.named = i18n::tr(restart_names[mods_slot]);
     std::string line;
-    for (const std::string& form : mr::line_forms(t.rows, t.rows.empty() ? "" : counted_settings((int)t.rows.size()), named,
-                                                  mods ? counted_mods(mods) : "", i18n::tr(" and "), i18n::tr(" more"))) {
+    for (const std::string& form : mr::line_forms(t.rows, t.rows.empty() ? "" : counted_settings((int)t.rows.size()), part.named,
+                                                  part.counted, i18n::tr(" and "), i18n::tr(" more"))) {
         line = i18n::tr("Restart needed: ") + form;
         if (ui::size_of(c.f.strong, px, line.c_str()).x <= width) break;
     }
@@ -2287,9 +2292,9 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     const bool switched_now = count && lines[mods_sel].kind == 'm' && mod_switched(name, on != 0), waits = switched_now;
     // (the Restart needed line is for what else waits: not shown while the selected mod's own switch, which its help says, is
     // all there is)
-    const RestartTexts waiting = restart_texts();
+    const RestartTexts waiting = restart_texts();   // (once a frame: it asks the host for every mod)
     const bool only_this = switched_now && waiting.rows.empty() && !waiting.mods.moved && waiting.mods.switched.size() == 1;
-    const std::string pending_line = restart_pending() && !only_this ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
+    const std::string pending_line = waiting.all && !only_this ? restart_line(c, waiting, 16 * s, hx1 - hx0 - 66 * s) : "";
     ui::Prompt prompt_list[5] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "On / Off"}, {ui::kConfirm, "Move"}, {ui::kTabs, "Tabs"},
                                  {ui::kBack, "Close"}};
     int prompts_n = 5;
@@ -2431,7 +2436,7 @@ void draw_options(ui::Ctx& c) {
     const char* hint = selr.value && selr.hint ? selr.hint(*selr.value, -1) : field && editing == field->field ? edit_why : nullptr;
     // (#1633: a module's button's own line, as the NFC tab's: what its press did, or what its scan is doing)
     if (!selr.value && selr.setting && selr.setting->hint) hint = selr.setting->hint(0, -1);
-    const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
+    const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, restart_texts(), 16 * s, hx1 - hx0 - 66 * s) : "";
     static float help_tall = 0, help_tall_w = 0;
     static std::string help_said;   // (Save my pipeline list's line as measured: measured again when it changes)
     if (help_tall_w != hx1 - hx0 || help_said != share_said)

@@ -105,6 +105,25 @@ inline std::string list(const std::vector<std::string>& items, size_t n, const c
     return s;
 }
 
+/// The mods' part of the "Restart needed" line, as line_forms takes it: named, the fuller form (one mod's switch by name, or
+/// the order alone), and counted (counted: "2 mods", made by the menu in its language). The order, when it changed with
+/// switches, comes after them in both ("Music (Off), the mods' order", "2 mods, the mods' order"): one mod and a new order
+/// is not just "1 mod". Empty texts when the mods did not change
+struct ModsPart {
+    std::string named, counted;
+};
+inline ModsPart mods_part(const ModChanges& ch, const std::string& counted, const std::string& order, const char* sep = ", ") {
+    ModsPart p;
+    if (ch.switched.empty()) {
+        if (ch.moved) p.named = order;
+        return p;
+    }
+    const std::string tail = ch.moved ? sep + order : "";
+    if (ch.switched.size() == 1) p.named = ch.switched[0] + tail;
+    p.counted = counted + tail;
+    return p;
+}
+
 /// The forms the "Restart needed" line can take, the fullest first: the menu shows the first that fits its width. The rows
 /// by name, then fewer of them by name and the rest counted ("A and 2 more"), then none by name (rows_counted, "3
 /// settings"); after the rows, the mods' part: mods_named when there is one (one mod's switch, or the order), then

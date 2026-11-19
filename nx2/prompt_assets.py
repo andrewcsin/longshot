@@ -955,6 +955,9 @@ HINTS = ("PaGuideKeyOcarinaInput_00", "PaGuideKeyOcarinaInput_01", "PaGuideKeyCa
 HINT_PANES = ["T_Icon_00", "T_Icon_01", "T_Icon_02", "T_Icon_03", "T_Icon_04", "T_Guide_00"]
 HINT_FITS = 720   # (the widest advance the game's spacing holds: its own shoulder icons; font units)
 HINT_SCALE = 0.1   # (layout units per font unit: the icons' panes draw the font at 100 per 1000 em)
+# the System page's labels (PaSystemController_00): every row's icon and text are one part a side, so a side's text moves
+# off its icon by the widest extra of the icons that side shows (host/prompts.c); slots 6 the left's text, 7 the right's
+LABELS = (("PaControllerKeyL_00", "T_GuideL_00", 6), ("PaControllerKeyR_00", "T_GuideR_00", 7))
 
 
 def layout_panes(lay):
@@ -994,6 +997,254 @@ def hint_panes(blarc):
                 if v[0] in xs and all(k == v[0] for k in v[::2]) and not any(v[1::2]):
                     out += [(a + at + 8 * k, xs[v[0]], v[0]) for k in range(n // 2)]
     return out or None
+
+
+def label_panes(blarc):
+    """the System page labels' texts in every copy: [(offset of an x, slot, x)] (LABELS), [] when not the layouts known"""
+    out = []
+    for name, pane, slot in LABELS:
+        for a, z in layout_copies(blarc, name):
+            panes = layout_panes(blarc[a:z])
+            if pane not in panes:
+                return []
+            out.append((a + panes[pane] + 0x1c, slot, struct.unpack_from("<f", blarc, a + panes[pane] + 0x1c)[0]))
+    return out
+
+
+# ---- the System page laid out at run time (host/prompt_guides.c, docs/system-guide-lines.md): prompts/guides.bin says where
+# the page's guide textures are in Common.bntx and where its rows' and strips' places are in Common.blarc; prompts/<face>/
+# guide.bin the face's parts in the guide's pixels
+GUIDE_PAGE = "PaSystemController_00"
+# each label row's pane (HOS_SW_* order), then A's and RS's second lines (Dash, Reset Camera)
+GUIDE_ROWS = ("N_BtnA_00", "N_BtnB_00", "N_BtnX_00", "N_BtnY_00", "N_LStick_00", "N_BtnRStick_00", "N_L_00", "N_R_00",
+              "N_ZL_00", "N_ZR_00", "N_Plus_00", "N_Minus_00", "N_CrossKeyLeft_00", "N_CrossKeyUp_00", "N_CrossKeyRight_00",
+              "N_CrossKeyDown_00", "N_BtnA_01", "N_BtnRStick_01")
+# the groups whose rows the game stacks (alignment panes: each SHOWN child by its height, 5 apart, centred on the pane's y): a
+# row hidden by the game's progress moves the others. A page laid out takes them out (guide_free): every row, and the
+# alignment panes, a child of GUIDE_BASE where the game stacks it with every row shown
+GUIDE_BASE = "N_Basic_00"
+GUIDE_GROUPS = ("N_ABXY_00", "N_CrossKey_00", "N_RStick_00")
+STACK_GAP = 5.0
+# the strips behind them, in host/prompt_guides.c pg_strips' order
+GUIDE_STRIPS = ("P_LineZL_01", "P_LineL_01", "P_LineMinus_01", "P_LineLStick_01", "P_LineCrossKey_01", "P_LineZR_01",
+                "P_LineR_01", "P_LinePlus_01", "P_LineABXY_01", "P_LineABXY_02", "P_LineRStick_01")
+# each label row's two texts in LayoutMsg/PlusMenu_00.msbt (its icon, its action), by label: a label moved to another row's
+# pane takes that row's labels pointed at its own strings (host/prompts.c). B's and X's actions are asked for by the game's
+# code by these labels of their own
+_MSG = "Pa_System_00-Pa_SystemController_00-Pa_Btn%s_00-T_%s%s_00"
+GUIDE_TEXTS = tuple((_MSG % (n, "Icon", lr), {"B": "EndUp", "X": "Jump"}.get(n, _MSG % (n, "Guide", lr)))
+                    for n, lr in (("A", "R"), ("B", "R"), ("X", "R"), ("Y", "R"), ("LStick", "L"), ("RStick", "R"), ("L", "L"),
+                                  ("R", "R"), ("ZL", "L"), ("ZR", "R"), ("Plus", "R"), ("Minus", "L"), ("Left", "L"),
+                                  ("Up", "L"), ("Right", "L"), ("Down", "L")))
+
+
+def page_panes(lay):
+    """the layout's panes: {name: (record offset, its parent's place: x, y)} (a record's +0x34: the index past its last child)"""
+    panes = sorted(layout_panes(lay).items(), key=lambda kv: kv[1])
+    ends = [struct.unpack_from("<I", lay, off + 0x34)[0] for _, off in panes]
+    out, stack = {}, []
+    for i, (name, off) in enumerate(panes):
+        while stack and i >= ends[stack[-1]]:
+            stack.pop()
+        at = [struct.unpack_from("<2f", lay, panes[j][1] + 0x1c) for j in stack]
+        out[name] = (off, sum(v[0] for v in at), sum(v[1] for v in at))
+        stack.append(i)
+    return out
+
+
+def pane_dictionary(lay):
+    """the layout's pane names as the game looks them up: [(the offset of its entry in the names' table, of its hash's, its
+    record's offset)], in the records' order (the header: names at +0x118, records +0x120, hashes +0x128, count +0x130; the
+    records' table is also the panes' tree, never changed)"""
+    names, recs, hashes = struct.unpack_from("<QQQ", lay, 0x118)
+    n = struct.unpack_from("<I", lay, 0x130)[0]
+    return [(names + 8 * k, hashes + 8 * k, struct.unpack_from("<Q", lay, recs + 8 * k)[0]) for k in range(n)]
+
+
+def stated_rows(lay):
+    """the panes some OnOff_* state shows (the game's progress): {record offset}. A state: u64 offset of its name, then three
+    lists (u64 offset, u32 count, u32 size): its entries (8), their curves (8), bytes (1); an entry: u64 offset of its pane's
+    code (the pane's index i: 7f, u16 (0xc00 | i >> 4 << 5 | i & 15) << 3 | 7, 02)"""
+    order = sorted(layout_panes(lay).values())
+    out = set()
+    for o in range(0, len(lay) - 0x38, 8):
+        q = struct.unpack_from("<Q", lay, o)[0]
+        if not 0 < q < len(lay) or not lay.startswith(b"OnOff_", q):
+            continue
+        l1, n1, s1, _, n2, s2, _, n3, s3 = struct.unpack_from("<QIIQIIQII", lay, o + 8)
+        if not (0 < n1 == n2 == n3 <= 8 and (s1, s2, s3) == (8, 8, 1)):
+            continue
+        for k in range(n1):
+            c = struct.unpack_from("<Q", lay, struct.unpack_from("<Q", lay, l1 + 8 * k)[0])[0]
+            if lay[c] == 0x7F and lay[c + 3] == 0x02:
+                v = struct.unpack_from("<H", lay, c + 1)[0] >> 3
+                i = (v >> 5 & 0xF) << 4 | (v & 0xF)
+                if v >> 9 == 6 and i < len(order):
+                    out.add(order[i])
+    return out
+
+
+def guide_free(lay):
+    """the page with GUIDE_GROUPS' rows out of them (a copy), or None when not the page known. Each group: its end right after
+    it; each of its alignment panes a child of GUIDE_BASE with nothing in it, each row after it a child of GUIDE_BASE where
+    the game stacks it with every row shown (its x: the group's and the alignment pane's on its own)"""
+    lay = bytearray(lay)
+    names = sorted(layout_panes(bytes(lay)).items(), key=lambda kv: kv[1])
+    idx = {n: i for i, (n, _) in enumerate(names)}
+    if any(n not in idx for n in GUIDE_GROUPS + (GUIDE_BASE,) + GUIDE_ROWS):
+        return None
+    offs = [o for _, o in names]
+    u32 = lambda i, f: struct.unpack_from("<I", lay, offs[i] + f)[0]
+    xy = lambda i: struct.unpack_from("<2f", lay, offs[i] + 0x1c)
+    base = idx[GUIDE_BASE]
+    for g in GUIDE_GROUPS:
+        gi = idx[g]
+        if u32(gi, 0x28) != base:
+            return None
+        gx, gy = xy(gi)
+        aligns = [i for i in range(gi + 1, u32(gi, 0x34)) if u32(i, 0x28) == gi]
+        struct.pack_into("<I", lay, offs[gi] + 0x34, gi + 1)
+        for ai in aligns:
+            ax, ay = xy(ai)
+            kids = [i for i in range(ai + 1, u32(ai, 0x34)) if u32(i, 0x28) == ai]
+            if any(names[k][0] not in GUIDE_ROWS for k in kids):
+                return None
+            hs = [struct.unpack_from("<f", lay, offs[k] + 0x30)[0] for k in kids]
+            top = ay + (sum(hs) + STACK_GAP * (len(hs) - 1)) / 2
+            for k, h in zip(kids, hs):
+                struct.pack_into("<I", lay, offs[k] + 0x28, base)
+                struct.pack_into("<2f", lay, offs[k] + 0x1c, gx + ax + xy(k)[0], gy + top - h / 2)
+                top -= h + STACK_GAP
+            struct.pack_into("<I", lay, offs[ai] + 0x34, ai + 1)
+            struct.pack_into("<I", lay, offs[ai] + 0x28, base)
+            struct.pack_into("<2f", lay, offs[ai] + 0x1c, gx + ax, gy + ay)
+    return bytes(lay)
+
+
+def guide_panes(blarc):
+    """the page's places, or None when it is not the one known: rows, strips, runs. A row (GUIDE_ROWS, out of its group:
+    guide_free): (its byte at +0x38 as the game has it: bit 0 shown in the file, else shown by the game's code, which finds
+    it by its name; 1 when a state shows it; its name's entry, u64 offset in its layout, and its hash, u64; its parent's y;
+    per copy the offsets of its y, of that byte, of its entry in the names' table and in the hashes', and the copy's start).
+    A strip: per copy the offsets of its y and of its height (its y: its rows', host/prompts.c GuideStrip). The runs: what guide_free changes"""
+    copies = layout_copies(blarc, GUIDE_PAGE)
+    rows = [[0, 0, 0, 0, 0.0, []] for _ in GUIDE_ROWS]
+    strips = [[] for _ in GUIDE_STRIPS]
+    runs = []
+    for a, z in copies:
+        lay = blarc[a:z]
+        free = guide_free(lay)
+        if free is None:
+            return None
+        panes = page_panes(free)
+        if any(n not in panes for n in GUIDE_STRIPS):
+            return None
+        names = {rec: (ne, he) for ne, he, rec in pane_dictionary(lay)}
+        stated = stated_rows(lay)
+        for i, n in enumerate(GUIDE_ROWS):
+            off = panes[n][0]
+            ne, he = names[off]
+            name, hashed = struct.unpack_from("<QQ", lay, ne)[0], struct.unpack_from("<Q", lay, he)[0]
+            if rows[i][5] and rows[i][2:4] != [name, hashed]:   # (the copies alike)
+                return None
+            rows[i][:5] = [free[off + 0x38], off in stated, name, hashed, panes[n][2]]
+            rows[i][5].append((a + off + 0x20, a + off + 0x38, a + ne, a + he, a))
+        for i, n in enumerate(GUIDE_STRIPS):
+            off = panes[n][0]
+            strips[i].append((a + off + 0x20, a + off + 0x30))
+        spans = []   # (the bytes guide_free changed, near ones one run)
+        for i in (i for i in range(len(lay)) if free[i] != lay[i]):
+            if spans and spans[-1][1] >= i - 8:
+                spans[-1][1] = i + 1
+            else:
+                spans.append([i, i + 1])
+        runs += [(a + s, free[s:e]) for s, e in spans]
+    return (rows, strips, runs) if copies else None
+
+
+def write_guides(path, tex, panes):
+    """prompts/guides.bin: "HPGD", u32 3; the five guide textures (u32 data offset in Common.bntx, u16 width, u16 height, u8
+    GOBs a block, 3 bytes); u32 rows, each: u8 its byte at +0x38 (bit 0: shown in the file), u8 1 when a state shows it, 2
+    bytes, u64 its name's offset in its layout, u64 its name's hash, f32 its parent's y, u32 copies, each u32 offsets of its y,
+    of that byte, of its name's entry and of its hash's, and of the copy; u32 strips, each: u32 copies,
+    their u32 offsets of its y and of its height; u32 runs (the rows out of their groups), each u32 offset, u32 length, its
+    bytes; then the rows' texts (GUIDE_TEXTS: u8 length, the label, for its icon then its action)"""
+    rows, strips, runs = panes
+    with open(path, "wb") as f:
+        f.write(b"HPGD" + struct.pack("<I", 3))
+        for name in HAND_GUIDES:
+            _, _, w, h, gobs, data = tex[name]
+            f.write(struct.pack("<IHHB3x", data, w, h, gobs))
+        f.write(struct.pack("<I", len(rows)))
+        for byte, stated, name, hashed, py, offs in rows:
+            f.write(struct.pack("<BB2xQQfI", byte, stated, name, hashed, py, len(offs)) + b"".join(struct.pack("<5I", *o) for o in offs))
+        f.write(struct.pack("<I", len(strips)))
+        for offs in strips:
+            f.write(struct.pack("<I", len(offs)) + b"".join(struct.pack("<II", y, h) for y, h in offs))
+        f.write(struct.pack("<I", len(runs)) + b"".join(struct.pack("<II", o, len(d)) + d for o, d in runs))
+        for icon, action in GUIDE_TEXTS:
+            for label in (icon, action):
+                f.write(struct.pack("<B", len(label)) + label.encode())
+
+
+# the pad inputs as the solver counts them (host/prompt_guides.h PG_PADS): PADS, then the back paddles
+GUIDE_PADS = PADS + ["rpaddle1", "lpaddle1", "rpaddle2", "lpaddle2"]
+
+
+def write_guide_face(path, face):
+    """prompts/<face>/guide.bin: "HPGF", u32 1; each pad input (GUIDE_PADS' order): f32 x, y, r, u8 on, u8 from (0 a round part,
+    1 a point a line comes to from above, 2 from below: a back paddle), 2 bytes, in the guide's pixels (guide_at); u32 boxes the
+    lines keep off (8 at most), each f32 x0, y0, x1, y1"""
+    where = parts(face)
+    keep = [v for p, v in where.items() if len(v) == 4][:8]
+    with open(path, "wb") as f:
+        f.write(b"HPGF" + struct.pack("<I", 1))
+        for pad in GUIDE_PADS:
+            v = where.get(pad)
+            if not v:
+                f.write(struct.pack("<3fBB2x", 0, 0, 0, 0, 0))
+                continue
+            x, y, r = guide_at(v)
+            f.write(struct.pack("<3fBB2x", x, y, r, 1, 2 if "paddle" in pad else 1 if v[2] == 0 else 0))
+        f.write(struct.pack("<I", len(keep)))
+        for x0, y0, x1, y1 in keep:
+            a, b = guide_at((x0, y0, 0)), guide_at((x1, y1, 0))
+            f.write(struct.pack("<4f", a[0], a[1], b[0], b[1]))
+
+
+# the keyboard face's System page: its labels alone, in two columns (no controller, no lines: a keyboard and a mouse are no
+# controller to point at). The picture, the guide textures and their shadows moved off the page, the rows and their strips in
+# towards the middle (each row's x at +0x1c of its record); prompts/keyboard/page.bin, runs over Common.blarc
+LABELS_ONLY = {
+    "off": ("Pa_Controller_00", "N_CapGuide_00", "N_CapGuideSh_00", "P_ReCapGuide_00", "P_Guide_00", "P_Guide_01"),
+    "x": {**{n: -340.0 for n in ("N_ZL_00", "N_L_00", "N_Minus_00", "N_LStick_00", "N_CrossKey_00")},
+          **{n: 340.0 for n in ("N_ZR_00", "N_R_00", "N_Plus_00", "N_ABXY_00", "N_RStick_00")},
+          **{n: -328.0 for n in ("P_LineZL_01", "P_LineL_01", "P_LineMinus_01", "P_LineLStick_01", "P_LineCrossKey_01")},
+          **{n: 328.0 for n in ("P_LineZR_01", "P_LineR_01", "P_LinePlus_01", "P_LineABXY_01", "P_LineABXY_02",
+                                "P_LineRStick_01")}},
+}
+
+
+def labels_only_runs(blarc):
+    """the runs that make the System page LABELS_ONLY, in every copy of the page; None when a pane is missing (another
+    version of the game: the page stays the game's)"""
+    out = []
+    copies = layout_copies(blarc, GUIDE_PAGE)
+    for a, z in copies:
+        panes = layout_panes(blarc[a:z])
+        if any(n not in panes for n in LABELS_ONLY["off"] + tuple(LABELS_ONLY["x"])):
+            return None
+        out += [(a + panes[n] + 0x1c, struct.pack("<f", 10000.0)) for n in LABELS_ONLY["off"]]   # (well off the page)
+        out += [(a + panes[n] + 0x1c, struct.pack("<f", x)) for n, x in LABELS_ONLY["x"].items()]
+    return out if copies else None
+
+
+def write_page(path, runs):
+    """prompts/<face>/page.bin: "HPGP", u32 count, each run u32 offset in Common.blarc, u32 length, its bytes"""
+    with open(path, "wb") as f:
+        f.write(b"HPGP" + struct.pack("<I", len(runs)))
+        for off, data in runs:
+            f.write(struct.pack("<II", off, len(data)) + data)
 
 
 def write_hint(path, widths, panes):
@@ -1377,7 +1628,12 @@ def generate(a):
             f.write(textures)
         tex = bntx_textures(textures)
     blarc = read_zs(a.romfs, LAYOUTS, dictionary)
+    guides = guide_panes(blarc)
+    if not guides or not textures:
+        print("prompts: the System page keeps the build's lines (its layout or textures are not the ones known)", file=sys.stderr)
     hint = hint_panes(blarc)
+    if hint is not None:
+        hint += label_panes(blarc)
     if not hint:
         print("prompts: the ocarina's hint keeps the game's spacing (its layout is not the one known)", file=sys.stderr)
     faces = a.faces.split(",")
@@ -1397,6 +1653,16 @@ def generate(a):
         os.makedirs(d, exist_ok=True)
         if hint:
             write_hint(os.path.join(d, "hint.bin"), widths[face], hint)
+        if face == "keyboard":
+            page = labels_only_runs(blarc)
+            if page:
+                write_page(os.path.join(d, "page.bin"), page)
+            else:
+                print("prompts: the keyboard's System page stays the game's (its panes are not the ones known)", file=sys.stderr)
+        elif guides and textures and parts(face):
+            write_guide_face(os.path.join(d, "guide.bin"), face)
+    if guides and textures:
+        write_guides(os.path.join(a.out, "guides.bin"), tex, guides)
     drawn = [face for face in faces if textures and face != "keyboard"]   # (the keyboard's: the Switch's textures, host/prompts.c)
     jobs = face_jobs(len(drawn)) if not a.dump else 1
     if jobs > 1:

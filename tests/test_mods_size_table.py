@@ -258,7 +258,7 @@ def routing_checks(cc, tmp, zstandard, host):
     posix = (ROOT / "host/posix/win32_posix.c").read_text(encoding="utf-8")
     src = tmp / "src"
     src.mkdir(parents=True)
-    for f in ("mods.c", "mods_list.c", "prompts.c", "texts.c", "zs.c"):   # (beside a hos.h of the test's: hos_log, and what the live prompts read: none
+    for f in ("mods.c", "mods_list.c", "prompts.c", "prompt_guides.c", "texts.c", "zs.c"):   # (beside a hos.h of the test's: hos_log, and what the live prompts read: none
                                                    # here; texts.c: mods.c asks it for a path no mod and no prompt has)
         (src / f).write_bytes((host / f).read_bytes())
     (src / "hos.h").write_text("#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(const char *f, ...);\n"
@@ -287,6 +287,11 @@ static DWORD last_error;
 ''' + "\n".join(pieces) + r'''
 void Sleep(DWORD ms) { usleep(ms * 1000); }
 DWORD GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap) { (void)m; return (DWORD)snprintf(out, cap, "%s", getenv("TEST_GAME_EXE")); }
+/* (the System page's guide is drawn on a thread: none here, nothing to draw) */
+HANDLE CreateThread(void *a, size_t s, DWORD (*f)(void *), void *p, DWORD fl, DWORD *id) {
+    (void)a; (void)s; (void)f; (void)p; (void)fl; (void)id; return NULL;
+}
+BOOL CloseHandle(HANDLE h) { (void)h; return TRUE; }
 ''', encoding="utf-8")
     (tmp / "main.c").write_text(r'''#include <stdarg.h>
 #include <stdint.h>
@@ -302,6 +307,7 @@ int hos_regions(uint64_t (*out)[2], int cap) { (void)out; (void)cap; return 0; }
 int64_t hos_now_ns(void) { return 0; }
 const char *hos_romfs_dir;   /* (no game RomFS here: mods.c merges no table of its own, the last mod's is the base) */
 int rx_option(int id, int otherwise) { (void)id; return otherwise; }
+int hos_posix_guest_memfd(void) { return -1; }
 const char *hos_options_file(void) {   /* (host/options_path.c: beside the game, as for a game started without --user) */
     static char p[4096];
     snprintf(p, sizeof p - 32, "%s", getenv("TEST_GAME_EXE"));
@@ -329,8 +335,8 @@ int main(int argc, char **argv) {
                     "-I", str(ROOT / "host"), "-I", str(ROOT / "host/posix"), "-I", str(ZSTD),
                     "-include", str(ROOT / "gpu/vk/compat/longshot_env.h"),   # (texts.c is a copy: its own path to it is gone)
                     str(src / "mods.c"),
-                    str(src / "mods_list.c"), str(src / "prompts.c"), str(src / "texts.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(tmp / "posix.c"), str(tmp / "main.c"),
-                    *(str(ZSTD / f) for f in ZSTD_SOURCES), "-o", str(exe)], check=True)
+                    str(src / "mods_list.c"), str(src / "prompts.c"), str(src / "prompt_guides.c"), str(src / "texts.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(tmp / "posix.c"), str(tmp / "main.c"),
+                    *(str(ZSTD / f) for f in ZSTD_SOURCES), "-o", str(exe), "-lm"], check=True)
 
     documented_example_checks(exe, tmp / "documented-example")
 

@@ -30,8 +30,13 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#ifndef _WIN32
+#include <sys/mman.h>   /* (mincore, lseek: the texts' search reads only the pages the game has touched) */
+#include <unistd.h>
+#endif
 #include "../gpu/vk/vk_api.h"   /* (HOS_SW_*, HOS_PAD_*, HOS_BIND_PAD) */
 #include "zstd.h"   /* (third_party/zstd: a mod's size table) */
+#include "prompt_guides.h"
 
 int hos_binding(int set, int button, int slot);   /* nn_hid.c */
 int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]);   /* pad_sdl.c */
@@ -472,7 +477,7 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     return h;
 }
 
-typedef struct { uint32_t off, len, idx; const uint8_t *data; } Run;   /* (idx: its place in textures.bin) */
+typedef struct { uint32_t off, len, idx; const uint8_t *data; uint32_t rel; } Run;   /* (idx: its place in textures.bin; rel: add_ptr_run) */
 static int run_cmp(const void *a, const void *b) {
     const Run *x = (const Run *)a, *y = (const Run *)b;
     return x->off != y->off ? (x->off < y->off ? -1 : 1) : (x->idx > y->idx) - (x->idx < y->idx);
@@ -484,10 +489,15 @@ static int run_order(const void *a, const void *b) {
 
 static void add_run(Run **runs, size_t *nruns, size_t *cap, uint32_t off, uint32_t len, const uint8_t *data) {
     if (*nruns == *cap) *runs = (Run *)realloc(*runs, (*cap *= 2) * sizeof **runs);
-    (*runs)[*nruns] = (Run){off, len, (uint32_t)*nruns, data};
+    (*runs)[*nruns] = (Run){off, len, (uint32_t)*nruns, data, 0};
     (*nruns)++;
 }
-
+/* a u64 offset from rel (a layout's start in Common.blarc) at off: as it is in the file, a pointer where the game keeps the
+   file (put_runs: base + rel + it) */
+static void add_ptr_run(Run **runs, size_t *nruns, size_t *cap, uint32_t off, uint32_t rel, const uint8_t *data) {
+    add_run(runs, nruns, cap, off, 8, data);
+    (*runs)[*nruns - 1].rel = rel;
+}
 /* cache/prompts/Common.bntx.zs: the game's textures (prompts/Common.bntx) with the blocks of prompts/<face>/textures.bin that this
    pad's controls choose (nx2/prompt_assets.py: "HPTX", u32 count; each: u8 Switch button (0xff: always), u8 pad input, u16,
    u32 runs; each run: u32 offset, u32 length, the bytes; a later entry over an earlier). Written again only when the face, the
@@ -557,7 +567,7 @@ static int write_patched(const char *game, const char *out, const char *keypath,
 
 /* the runs of a face's textures.bin (t, tn bytes) that the controls (bind: each Switch button's pad input) choose, in the
    file's order; *nruns of them */
-static Run *texture_runs(const uint8_t *t, long tn, const int *bind, size_t *nruns) {
+static Run *texture_runs(const uint8_t *t, long tn, const int *bind, size_t *nruns, size_t *cap) {
     const uint32_t count = rd32le(t + 4);
     size_t at = 8, cap_runs = 256;
     Run *runs = (Run *)malloc(cap_runs * sizeof *runs);
@@ -574,6 +584,7 @@ static Run *texture_runs(const uint8_t *t, long tn, const int *bind, size_t *nru
             at += 8 + len;
         }
     }
+    *cap = cap_runs;
     return runs;
 }
 
@@ -584,6 +595,540 @@ static const int *texture_bind(int face, const int *bind, int *own) {
     if (face != HOS_PROMPT_KEYBOARD) return bind;
     for (int b = 0; b < HOS_SW_N; b++) own[b] = switch_pad[b];
     return own;
+}
+
+/* ---- the System page laid out for the controls (host/prompt_guides.c, docs/system-guide-lines.md) ----
+   The solver gives each label its side and its y, the strips' places and the page's lines. Here they become:
+   - the lines: drawn into the game's five guide textures, each label's in its own row's (guide_tex: the one the game shows
+     with that row), as runs after textures.bin's (over them);
+   - the rows: out of the game's stacks (guides.bin's runs: the game stacks a stack's SHOWN rows, so one hidden by the game's
+     progress moved the others), each label put in a pane of its side (guide_assign) at its y, its texts moved there
+     (guide_texts: the message labels of that pane pointed at its strings); each pane shown or hidden with its label's own
+     row (its bit "shown" in the file, and the row's state, the game's OnOff_* animation for its progress, pointed at the
+     pane); the strips by their y and height; as runs over Common.blarc with the layouts';
+   From prompts/guides.bin (nx2/prompt_assets.py write_guides, "HPGD" 3) and prompts/<face>/guide.bin (the face's parts in
+   the guide's pixels, "HPGF"). Nothing with the Switch's picture and its own controls, or the keyboard's face (labels
+   only): the game's page. A page takes up to a second to lay out: the start's is made at once, a change's on a thread of
+   its own (guide_ready), and the last few are kept.
+   Known limit: a line shows with its texture, and only 4 of the 5 show with a row's progress (ZR, -, the d-pad, L and R):
+   a label hidden by progress alone on its line (Y, the d-pad's Up, Left, Down bound apart) leaves its line. */
+#define GUIDE_TEX 5
+#define GUIDE_KEPT 4
+#define GUIDE_PANES (HOS_SW_N + 2)   /* (the rows, then A's and RS's second lines) */
+#define GUIDE_SUB_A HOS_SW_N
+#define GUIDE_SUB_RS (HOS_SW_N + 1)
+#define GUIDE_STRIPS 11
+#define GUIDE_COPIES 8
+#define SUB_DROP 100.0f  /* (a second line under its row, as the solver has it) */
+/* the guide texture each pane's line is in, as the game has them: 00 from the start, 01 -, 02 ZR, 03 the d-pad, 04 L and R */
+static const uint8_t pane_tex[GUIDE_PANES] = {0, 0, 0, 0, 0, 0, 4, 4, 0, 2, 0, 1, 3, 3, 3, 3, 0, 0};
+/* a row: its byte at +0x38 (bit 0: shown in the file, else by the game's code, found by its name), whether a state shows it,
+   its name (u64 offset in its layout) and its name's hash, its parent's y; per copy the offsets of its y, of that byte, of
+   its entries in the names' and the hashes' tables, and the copy's start */
+typedef struct { uint8_t byte, stated; uint64_t name, hash; float py; uint32_t n, off[GUIDE_COPIES][5]; } GuideRow;
+/* a strip: per copy the offsets of its y and of its height. Its y is the solver's as it is: the game's file has a strip at
+   its rows' y (ZL's at 440, B X Y's at their stack's -160), whatever its parents' places */
+typedef struct { uint32_t n, off[GUIDE_COPIES][2]; } GuideStrip;
+static struct {
+    volatile LONG state;           /* 0 not read, 1 read, 2 none (a build without them) */
+    uint32_t off[GUIDE_TEX];
+    size_t size[GUIDE_TEX], most;
+    int w[GUIDE_TEX], h[GUIDE_TEX], gobs[GUIDE_TEX];
+    uint8_t *zeros;                /* (the largest's size: a texture cleared) */
+    uint64_t h_file;
+    GuideRow row[GUIDE_PANES];
+    GuideStrip strip[GUIDE_STRIPS];
+    uint8_t *runs;                 /* (the rows out of their stacks: u32 offset, u32 length, the bytes; nruns of them) */
+    uint32_t nruns;
+    char label[HOS_SW_N][2][96];   /* each row's message labels: its icon, its action */
+    int face_state[HOS_PROMPT_N];  /* 0 not read, 1 read, 2 none */
+    PgFace face[HOS_PROMPT_N];
+} gd;
+
+/* a page laid out: its textures (NULL: cleared), the label each pane shows, and the layout's values */
+typedef struct {
+    uint64_t key;
+    uint8_t *bc4[GUIDE_TEX];
+    int used, ok;                  /* (ok 0: kept as the game's page, e.g. a page the panes cannot take) */
+    int8_t shows[HOS_SW_N];        /* (pane -> the row whose label it shows) */
+    float value[GUIDE_PANES];      /* (each pane's y, by its parent) */
+    uint8_t hidden[GUIDE_PANES];   /* (a label not shown, a second line whose row went left: scaled to nothing) */
+    float strip_y[GUIDE_STRIPS], strip_h[GUIDE_STRIPS];
+} GuideKept;
+static SRWLOCK guide_lock = SRWLOCK_INIT;   /* (the pages kept: made on the worker, read by the start and the live writes) */
+static SRWLOCK guide_build = SRWLOCK_INIT;  /* (the files read and a page made one at a time: the start's two loading threads,
+                                               the worker, the live thread) */
+static GuideKept guide_kept[GUIDE_KEPT];
+static volatile LONG guide_working;
+static int guide_job_face, guide_job_bind[HOS_SW_N];
+
+static uint64_t guide_key(int face, const int *bind) {
+    return fnv(fnv(0xcbf29ce484222325ull, &face, sizeof face), bind, HOS_SW_N * sizeof *bind);
+}
+
+/* the Switch's picture with its own controls, or the keyboard face (its page has no lines): nothing to lay out */
+static int guide_game(int face, const int *bind) {
+    if (face == HOS_PROMPT_KEYBOARD) return 1;   /* (its page shows no controller and no lines: LABELS_ONLY) */
+    if (texture_face(face) != HOS_PROMPT_SWITCH) return 0;
+    for (int b = 0; b < HOS_SW_N; b++)
+        if (bind[b] != switch_pad[b]) return 0;
+    return 1;
+}
+
+/* prompts/guides.bin, read whole (0 when it is not the one known) */
+static int guide_parse(const uint8_t *g, long n) {
+    size_t at = 8;
+#define NEED(k) if ((size_t)n < at + (k)) return 0
+    NEED(12 * GUIDE_TEX);
+    for (int t = 0; t < GUIDE_TEX; t++, at += 12) {   /* (each: u32 offset, u16 width, u16 height, u8 GOBs, 3 bytes) */
+        gd.off[t] = rd32le(g + at);
+        gd.w[t] = g[at + 4] | g[at + 5] << 8, gd.h[t] = g[at + 6] | g[at + 7] << 8, gd.gobs[t] = g[at + 8];
+        if (gd.w[t] != PG_W || gd.h[t] != PG_H || !gd.gobs[t]) return 0;   /* (the solver draws at the game's size) */
+        gd.size[t] = pg_bc4_size(gd.w[t], gd.h[t], gd.gobs[t]);
+        if (gd.size[t] > gd.most) gd.most = gd.size[t];
+    }
+    NEED(4);
+    if (rd32le(g + at) != GUIDE_PANES) return 0;
+    at += 4;
+    for (int r = 0; r < GUIDE_PANES; r++) {   /* (each: u8 its byte, u8 stated, 2 bytes, u64 its name, its hash, f32 its parent's y, u32 copies) */
+        NEED(28);
+        GuideRow *w = &gd.row[r];
+        w->byte = g[at], w->stated = g[at + 1], memcpy(&w->name, g + at + 4, 8), memcpy(&w->hash, g + at + 12, 8);
+        memcpy(&w->py, g + at + 20, 4);
+        w->n = rd32le(g + at + 24);
+        at += 28;
+        if (w->n > GUIDE_COPIES) return 0;
+        NEED(20 * w->n);
+        for (uint32_t c = 0; c < w->n; c++, at += 20)
+            for (int k = 0; k < 5; k++) w->off[c][k] = rd32le(g + at + 4 * k);
+    }
+    NEED(4);
+    if (rd32le(g + at) != GUIDE_STRIPS) return 0;
+    at += 4;
+    for (int s = 0; s < GUIDE_STRIPS; s++) {
+        NEED(4);
+        GuideStrip *p = &gd.strip[s];
+        p->n = rd32le(g + at);
+        at += 4;
+        if (p->n > GUIDE_COPIES) return 0;
+        NEED(8 * p->n);
+        for (uint32_t c = 0; c < p->n; c++, at += 8) p->off[c][0] = rd32le(g + at), p->off[c][1] = rd32le(g + at + 4);
+    }
+    NEED(4);
+    const uint32_t nruns = rd32le(g + at);
+    at += 4;
+    const size_t runs_at = at;
+    for (uint32_t i = 0; i < nruns; i++) {   /* (each: u32 offset, u32 length, its bytes) */
+        NEED(8);
+        const uint32_t len = rd32le(g + at + 4);
+        NEED(8 + (size_t)len);
+        at += 8 + len;
+    }
+    free(gd.runs);
+    if (!(gd.runs = (uint8_t *)malloc(at - runs_at + 1))) return 0;
+    memcpy(gd.runs, g + runs_at, at - runs_at), gd.nruns = nruns;
+    for (int r = 0; r < HOS_SW_N; r++)
+        for (int k = 0; k < 2; k++) {
+            NEED(1);
+            const size_t len = g[at];
+            NEED(1 + len);
+            if (len >= sizeof gd.label[r][k]) return 0;
+            memcpy(gd.label[r][k], g + at + 1, len), gd.label[r][k][len] = 0;
+            at += 1 + len;
+        }
+#undef NEED
+    return 1;
+}
+
+/* prompts/guides.bin and the face's guide.bin, read once each (the start's thread, or the live one: never both at once) */
+static int guide_files(const char *dir, int face) {
+    char path[MAX_PATH];
+    if (gd.state == 0) {
+        long n = 0;
+        snprintf(path, sizeof path, "%sprompts/guides.bin", dir);
+        uint8_t *g = read_all(path, "HPGD", &n);
+        int ok = g && n >= 8 && rd32le(g + 4) == 3 && guide_parse(g, n);
+        if (ok) ok = (gd.zeros = (uint8_t *)calloc(1, gd.most)) != NULL;
+        if (ok) gd.h_file = fnv(0xcbf29ce484222325ull, g, (size_t)n);
+        free(g);
+        InterlockedExchange(&gd.state, ok ? 1 : 2);
+        if (!ok) hos_log("prompts: no prompts/guides.bin (or not the one known): the System page keeps the build's lines");
+    }
+    face = texture_face(face);
+    if (gd.state == 1 && gd.face_state[face] == 0) {
+        long n = 0;
+        snprintf(path, sizeof path, "%sprompts/%s/guide.bin", dir, faces[face]);
+        uint8_t *g = read_all(path, "HPGF", &n);
+        int ok = g && n >= 8 + 16 * PG_PADS + 4 && rd32le(g + 4) == 1;
+        PgFace *f = &gd.face[face];
+        memset(f, 0, sizeof *f);
+        for (int p = 0; ok && p < PG_PADS; p++) {
+            const uint8_t *e = g + 8 + 16 * p;
+            memcpy(&f->part[p].x, e, 4), memcpy(&f->part[p].y, e + 4, 4), memcpy(&f->part[p].r, e + 8, 4);
+            f->part[p].on = e[12], f->part[p].from = e[13];
+        }
+        if (ok) {
+            const uint8_t *k = g + 8 + 16 * PG_PADS;
+            const uint32_t nk = rd32le(k);
+            ok = nk <= PG_KEEP && (size_t)n >= (size_t)(k - g) + 4 + 16 * nk;
+            for (uint32_t i = 0; ok && i < nk; i++) memcpy(f->keep[i], k + 4 + 16 * i, 16);
+            f->nkeep = ok ? (int)nk : 0;
+        }
+        free(g);
+        gd.face_state[face] = ok ? 1 : 2;
+        if (!ok) hos_log("prompts: no prompts/%s/guide.bin (or not the one known): its System page keeps the build's lines", faces[face]);
+    }
+    return gd.state == 1 && gd.face_state[face] == 1;
+}
+
+/* whose name each pane takes (named: pane -> row) for these labels' panes: a label the game shows with its progress takes its
+   own along, swapped with the pane it went to's; the others keep the panes' (B's and X's always: guide_assign) */
+static void guide_names(const int8_t shows[HOS_SW_N], int8_t named[HOS_SW_N]) {
+    for (int p = 0; p < HOS_SW_N; p++) named[p] = (int8_t)p;
+    for (int p = 0; p < HOS_SW_N; p++) {
+        const int b = shows[p];
+        if (b == p || (gd.row[b].byte & 1)) continue;
+        for (int q = 0; q < HOS_SW_N; q++)
+            if (named[q] == b) {
+                named[q] = named[p], named[p] = (int8_t)b;
+                break;
+            }
+    }
+}
+
+/* which pane of its side each label goes in (shows: pane -> row). First in their own panes when on their side: A and RS (their
+   second lines under them) and the labels the game shows with its progress (their rows hidden in the file). Then those of
+   the progress in a pane no state shows (a state on would show it before its time: the panes take their labels' names,
+   guide_layout_runs, but a state names its pane by its place) when there is one, before the others take them, and never in
+   B's or X's (their actions' texts are written by the game's code into the panes of those names, so those keep theirs:
+   guide_names); the others in their own when free, else the free ones in order; a label not shown (no input bound) in one
+   left over, hidden (hide). 0 when a side's labels are more than its panes */
+static int guide_assign(const PgLayout *l, int8_t shows[HOS_SW_N], uint8_t hide[GUIDE_PANES]) {
+    int used[HOS_SW_N] = {0}, placed[HOS_SW_N] = {0};
+    for (int b = 0; b < HOS_SW_N; b++)
+        if (l->row_side[b] == pg_row_side[b] && (b == HOS_SW_A || b == HOS_SW_RS || !(gd.row[b].byte & 1)))
+            shows[b] = (int8_t)b, used[b] = placed[b] = 1;
+    for (int pass = 0; pass < 3; pass++)   /* (the labels shown with progress, the other ones shown, the ones not shown) */
+        for (int b = 0; b < HOS_SW_N; b++) {
+            const int gated = !(gd.row[b].byte & 1);
+            if (placed[b] || (pass == 2) != (l->row_side[b] < 0) || (pass == 0 && !gated)) continue;
+            int p = pass == 1 && !used[b] && l->row_side[b] == pg_row_side[b] ? b : -1;
+            for (int safe = pass == 0; safe >= 0 && p < 0; safe--)
+                for (int q = 0; q < HOS_SW_N && p < 0; q++)
+                    if (!used[q] && (pass == 2 || pg_row_side[q] == l->row_side[b]) && (!safe || !gd.row[q].stated || !(gd.row[q].byte & 1)) &&
+                        !(gated && (q == HOS_SW_B || q == HOS_SW_X)))
+                        p = q;
+            if (p < 0) {
+                hos_log("prompts: the System page's %s side: more labels than panes", l->row_side[b] ? "right" : "left");
+                return 0;
+            }
+            shows[p] = (int8_t)b, used[p] = placed[b] = 1, hide[p] = (uint8_t)(pass == 2);
+        }
+    return 1;
+}
+
+/* the page for this face and these controls, laid out, drawn and encoded (guide_kept: the oldest not in use goes) */
+static void guide_make(int face, const int *bind) {
+    PgLayout *l = (PgLayout *)malloc(sizeof *l);
+    uint8_t *img = (uint8_t *)malloc((size_t)PG_W * PG_H);
+    GuideKept k;
+    memset(&k, 0, sizeof k);
+    k.key = guide_key(face, bind);
+    const int64_t t0 = hos_now_ns();
+    int ok = l && img && pg_solve(&gd.face[texture_face(face)], bind, NULL, l);
+    for (int p = 0; p < HOS_SW_N; p++) k.shows[p] = (int8_t)p;
+    if (ok && !(ok = guide_assign(l, k.shows, k.hidden))) hos_log("prompts: the System page for the %s face: its labels do not fit the "
+                                                        "game's panes, the page stays the game's", faces[face]);
+    for (int t = 0; ok && t < GUIDE_TEX; t++) {   /* (each texture with the lines of its rows' labels, wherever they are) */
+        int rows = 0;
+        for (int b = 0; b < HOS_SW_N; b++)
+            if (pane_tex[b] == t) rows |= 1 << b;
+        pg_draw_rows(l, img, rows);
+        int any = 0;
+        for (size_t i = 0; i < (size_t)PG_W * PG_H && !any; i++) any = img[i] != 0;
+        if (any && (k.bc4[t] = (uint8_t *)malloc(gd.size[t])) != NULL) pg_bc4(img, gd.w[t], gd.h[t], gd.gobs[t], k.bc4[t]);
+    }
+    if (ok) {
+        for (int p = 0; p < GUIDE_PANES; p++) {
+            const int owner = p == GUIDE_SUB_A ? HOS_SW_A : p == GUIDE_SUB_RS ? HOS_SW_RS : -1;
+            if (owner < 0) {
+                k.value[p] = l->row_y[k.shows[p]] - gd.row[p].py;
+            } else {   /* (a second line: under its row when that row is in its own pane) */
+                k.value[p] = l->row_y[owner] - SUB_DROP - gd.row[p].py;
+                k.hidden[p] = k.shows[owner] != owner || l->row_side[owner] < 0;
+            }
+        }
+        for (int s = 0; s < GUIDE_STRIPS; s++)   /* (one not used: off the page) */
+            k.strip_y[s] = l->strip_h[s] > 0 ? l->strip_y[s] : 10000.0f, k.strip_h[s] = l->strip_h[s];
+        hos_log("prompts: the System page for the %s face laid out in %.0f ms (%d conflicts, %d jumps)", faces[face],
+                (hos_now_ns() - t0) / 1e6, l->conflicts, l->nhop);
+    }
+    k.ok = ok;
+    AcquireSRWLockExclusive(&guide_lock);
+    int slot = -1;
+    for (int i = 0; i < GUIDE_KEPT && slot < 0; i++)
+        if (!guide_kept[i].key) slot = i;
+    for (int i = 0; i < GUIDE_KEPT && slot < 0; i++)
+        if (!guide_kept[i].used) slot = i;   /* (in the order made: the first is the oldest kept) */
+    if (slot >= 0) {
+        for (int t = 0; t < GUIDE_TEX; t++) free(guide_kept[slot].bc4[t]);
+        for (int i = slot; i + 1 < GUIDE_KEPT; i++) guide_kept[i] = guide_kept[i + 1];   /* (the newest last) */
+        guide_kept[GUIDE_KEPT - 1] = k;
+    } else {
+        for (int t = 0; t < GUIDE_TEX; t++) free(k.bc4[t]);
+    }
+    ReleaseSRWLockExclusive(&guide_lock);
+    free(img), free(l);
+}
+
+static DWORD WINAPI guide_main(LPVOID arg) {
+    (void)arg;
+    AcquireSRWLockExclusive(&guide_build);
+    guide_make(guide_job_face, guide_job_bind);
+    ReleaseSRWLockExclusive(&guide_build);
+    InterlockedExchange(&guide_working, 0);
+    return 0;
+}
+
+/* the kept page for this face and these controls, marked in use (guide_done), or -1 */
+static int guide_find(uint64_t key) {
+    AcquireSRWLockExclusive(&guide_lock);
+    int at = -1;
+    for (int i = 0; i < GUIDE_KEPT && at < 0; i++)
+        if (guide_kept[i].key == key) at = i, guide_kept[i].used++;
+    ReleaseSRWLockExclusive(&guide_lock);
+    return at;
+}
+static void guide_done(int at) {
+    if (at < 0) return;
+    AcquireSRWLockExclusive(&guide_lock);
+    guide_kept[at].used--;
+    ReleaseSRWLockExclusive(&guide_lock);
+}
+
+/* (the live writes) whether the page for this face and these controls is there to write; if not, it is made on a thread of
+   its own (one at a time), and asked for again at the next look */
+static int guide_ready(const char *dir, int face, const int *bind) {
+    if (guide_game(face, bind)) return 1;
+    AcquireSRWLockExclusive(&guide_build);
+    const int files = guide_files(dir, face);
+    ReleaseSRWLockExclusive(&guide_build);
+    if (!files) return 1;
+    const int at = guide_find(guide_key(face, bind));
+    guide_done(at);
+    if (at >= 0) return 1;
+    if (InterlockedCompareExchange(&guide_working, 1, 0) == 0) {
+        guide_job_face = face;
+        memcpy(guide_job_bind, bind, sizeof guide_job_bind);
+        HANDLE t = CreateThread(NULL, 0, guide_main, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+        else guide_main(NULL);
+    }
+    return 0;
+}
+
+/* the page for this face and these controls, made now when not kept (the start), marked in use till guide_done; -1 the
+   game's page */
+static int guide_page(const char *dir, int face, const int *bind) {
+    if (guide_game(face, bind)) return -1;
+    AcquireSRWLockExclusive(&guide_build);
+    const uint64_t key = guide_key(face, bind);
+    int at = guide_files(dir, face) ? guide_find(key) : -2;
+    if (at == -1) {
+        guide_make(face, bind);
+        at = guide_find(key);
+    }
+    ReleaseSRWLockExclusive(&guide_build);
+    if (at < 0) return -1;
+    if (at >= 0 && !guide_kept[at].ok) guide_done(at), at = -1;
+    return at;
+}
+
+/* the runs of the page's five textures, after the others */
+static void guide_runs(const char *dir, int face, const int *bind, Run **runs, size_t *nruns, size_t *cap, int *at) {
+    if ((*at = guide_page(dir, face, bind)) < 0) return;
+    for (int t = 0; t < GUIDE_TEX; t++)
+        add_run(runs, nruns, cap, gd.off[t], (uint32_t)gd.size[t], guide_kept[*at].bc4[t] ? guide_kept[*at].bc4[t] : gd.zeros);
+}
+
+/* the page's runs over Common.blarc: its values into *store (freed with the layout), the runs pointing at them. The rows out
+   of their stacks first (guides.bin's runs, as they are: the values over them); each pane's y, and its byte at +0x38 with
+   bit 0 (shown in the file) its label's row's; the names and hashes as guide_names has them (the game's code shows a row
+   with its progress by its name); a pane hidden scaled to nothing (its state may show it); the strips' y and height */
+static void guide_layout_runs(const char *dir, int face, const int *bind, Run **runs, size_t *nruns, size_t *cap,
+                              uint8_t **store, uint64_t *h) {
+    const int at = guide_page(dir, face, bind);
+    if (at < 0) return;
+    const GuideKept *k = &guide_kept[at];
+    static const float zero[2] = {0, 0};
+    size_t n = 0;
+    for (int p = 0; p < GUIDE_PANES; p++) n += gd.row[p].n * 4;
+    for (int s = 0; s < GUIDE_STRIPS; s++) n += 2 * gd.strip[s].n;
+    uint8_t *v = (uint8_t *)malloc(8 * n);
+    if (!v) {
+        guide_done(at);
+        return;
+    }
+    for (uint32_t r = 0, o = 0; r < gd.nruns; r++) {
+        const uint32_t len = rd32le(gd.runs + o + 4);
+        add_run(runs, nruns, cap, rd32le(gd.runs + o), len, gd.runs + o + 8);
+        o += 8 + len;
+    }
+    size_t i = 0;
+    int8_t named[HOS_SW_N];
+    guide_names(k->shows, named);
+#define PUT(off, src, len) (memcpy(v + i, (src), (len)), add_run(runs, nruns, cap, (off), (len), v + i), i += 8)
+    for (int p = 0; p < GUIDE_PANES; p++) {
+        const GuideRow *w = &gd.row[p];
+        const int label = p < HOS_SW_N ? k->shows[p] : p;
+        const uint8_t byte = (uint8_t)((w->byte & ~1u) | (k->hidden[p] ? 0 : gd.row[label].byte & 1));
+        for (uint32_t c = 0; c < w->n; c++) {
+            PUT(w->off[c][0], &k->value[p], 4);
+            PUT(w->off[c][1], &byte, 1);
+            if (p < HOS_SW_N && named[p] != p) {
+                memcpy(v + i, &gd.row[named[p]].name, 8);
+                add_ptr_run(runs, nruns, cap, w->off[c][2], w->off[c][4], v + i);
+                i += 8;
+                PUT(w->off[c][3], &gd.row[named[p]].hash, 8);
+            }
+            if (k->hidden[p]) add_run(runs, nruns, cap, w->off[c][0] - 0x10, 8, (const uint8_t *)zero);   /* (its scale) */
+        }
+    }
+    for (int s = 0; s < GUIDE_STRIPS; s++)
+        for (uint32_t c = 0; c < gd.strip[s].n; c++) PUT(gd.strip[s].off[c][0], &k->strip_y[s], 4), PUT(gd.strip[s].off[c][1], &k->strip_h[s], 4);
+#undef PUT
+    *store = v;
+    *h = fnv(*h, v, i);
+    guide_done(at);
+}
+
+/* ---- the labels' texts: PlusMenu_00.msbt's labels of each pane pointed at the strings of the label it shows, in the game's
+   loaded copy (found once in its memory: each label's entry, its length, its name, its string's index). Live, with the
+   page; the game's own again with its own page */
+static struct {
+    volatile LONG state;          /* 0 not looked for, 1 looking, 2 found, 3 not found (looked for again later) */
+    int tries;
+    int64_t last;
+    uint64_t at[HOS_SW_N][2];     /* (each label's index, guest address) */
+    uint32_t own[HOS_SW_N][2];    /* (its index as the game has it) */
+    int8_t shows[HOS_SW_N];       /* (as written now) */
+} msg;
+
+/* whether the game has touched this guest page (4 KB, host pointer p): a page never touched is not read, for reading it
+   would give it memory (the guest's memory is a memfd window on Linux, committed pages on Windows) and the regions run to
+   gigabytes */
+static int msg_touched(const void *p) {
+#ifdef _WIN32
+    typedef struct { void *va; ULONG_PTR attr; } Wse;   /* (PSAPI_WORKING_SET_EX_INFORMATION: bit 0 of attr, valid) */
+    typedef BOOL(WINAPI * QueryFn)(HANDLE, PVOID, DWORD);
+    static QueryFn query;
+    static int looked;
+    if (!looked) query = (QueryFn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32QueryWorkingSetEx"), looked = 1;
+    Wse w = {(void *)p, 0};
+    return query && query(GetCurrentProcess(), &w, sizeof w) && (w.attr & 1);
+#else
+    unsigned char in = 0;
+    return mincore((void *)((uintptr_t)p & ~(uintptr_t)4095), 4096, &in) == 0 && (in & 1);
+#endif
+}
+
+/* the next span of [a, hi) the game has touched (a page-aligned): its start, hi when none; *end its end. Linux's memfd
+   window: the file's data, its pages in swap too (mincore calls those untouched); otherwise page by page */
+static uint64_t touched_span(uint64_t a, uint64_t hi, uint64_t *end) {
+#ifndef _WIN32
+    extern int hos_posix_guest_memfd(void);
+    const int fd = hos_posix_guest_memfd();
+    if (fd >= 0) {   /* (the window maps the file from 0: a guest address is its offset) */
+        const off_t d = lseek(fd, (off_t)a, SEEK_DATA);
+        if (d < 0 || (uint64_t)d >= hi) return *end = hi, hi;
+        const off_t h = lseek(fd, d, SEEK_HOLE);
+        *end = h < 0 || (uint64_t)h > hi ? hi : (uint64_t)h;
+        return (uint64_t)d;
+    }
+#endif
+    for (; a < hi; a += 4096) {
+        const void *q = hos_guest_range(a, 4096);
+        if (q && msg_touched(q)) break;
+    }
+    if (a >= hi) return *end = hi, hi;
+    uint64_t e = a + 4096;
+    while (e < hi && hos_guest_range(e, 4096) && msg_touched(hos_guest_range(e, 4096))) e += 4096;
+    *end = e < hi ? e : hi;
+    return a;
+}
+
+static uint64_t msg_entry(uint64_t lo, uint64_t hi, const char *label) {
+    uint8_t pat[100];
+    const size_t n = strlen(label) + 1;
+    pat[0] = (uint8_t)(n - 1);
+    memcpy(pat + 1, label, n - 1);
+    for (uint64_t a = lo & ~(uint64_t)4095, e; a < hi; a = e) {
+        a = touched_span(a, hi, &e);
+        if (a >= hi) break;
+        const uint64_t len = e - a;
+        const uint8_t *q = (const uint8_t *)hos_guest_range(a, len);
+        if (!q || len < n + 4) continue;
+        for (const uint8_t *p = q; (p = (const uint8_t *)memchr(p, pat[0], (size_t)(len - n - 4 - (p - q)) + 1)) != NULL; p++)
+            if (!memcmp(p, pat, n)) return a + (uint64_t)(p - q) + n;
+    }
+    return 0;
+}
+
+static DWORD WINAPI msg_main(LPVOID arg) {
+    (void)arg;
+    static uint64_t regions[4096][2];
+    int n = hos_regions(regions, 4096);
+    if (n > 4096) n = 4096;
+    uint64_t first = 0;
+    for (int i = 0; i < n && !first; i++) first = msg_entry(regions[i][0], regions[i][1], gd.label[0][0]);
+    int ok = first != 0;
+    for (int r = 0; ok && r < HOS_SW_N; r++)   /* (the others: the same table, near it) */
+        for (int k = 0; ok && k < 2; k++) {
+            const uint64_t lo = first > (256u << 10) ? first - (256u << 10) : 0;
+            const uint64_t at = r || k ? msg_entry(lo, first + (256u << 10), gd.label[r][k]) : first;
+            const uint32_t *q = at ? (const uint32_t *)hos_guest_range(at, 4) : NULL;
+            ok = q != NULL && *q < 4096;
+            if (ok) msg.at[r][k] = at, msg.own[r][k] = *q;
+        }
+    for (int p = 0; p < HOS_SW_N; p++) msg.shows[p] = (int8_t)p;
+    if (ok || ++msg.tries == 20)
+        hos_log(ok ? "prompts: the System page's texts at %#llx: its labels follow the page" :
+                     "prompts: the System page's texts not found: its labels stay where the game has them", (unsigned long long)first);
+    msg.last = hos_now_ns();
+    InterlockedExchange(&msg.state, ok ? 2 : 3);
+    return 0;
+}
+
+/* (the live tick) the texts as the page for this face and these controls has them */
+static void guide_texts(int face, const int *bind) {
+    if (gd.state != 1) return;
+    int8_t want[HOS_SW_N];
+    for (int p = 0; p < HOS_SW_N; p++) want[p] = (int8_t)p;
+    const int at = guide_game(face, bind) || gd.face_state[texture_face(face)] != 1 ? -1 : guide_find(guide_key(face, bind));
+    if (at >= 0 && guide_kept[at].ok) memcpy(want, guide_kept[at].shows, sizeof want);
+    guide_done(at);
+    const int moved = memcmp(want, msg.shows, sizeof want) != 0;
+    if (msg.state == 0 || (msg.state == 3 && moved && msg.tries < 20 && hos_now_ns() - msg.last > 5000000000LL)) {
+        InterlockedExchange(&msg.state, 1);
+        HANDLE t = CreateThread(NULL, 0, msg_main, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+        else InterlockedExchange(&msg.state, 3);
+        return;
+    }
+    if (msg.state != 2 || !moved) return;
+    for (int p = 0; p < HOS_SW_N; p++)   /* (still the game's table: each index as last written) */
+        for (int k = 0; k < 2; k++) {
+            const uint32_t *q = (const uint32_t *)hos_guest_range(msg.at[p][k], 4);
+            if (!q || *q != msg.own[msg.shows[p]][k]) {
+                hos_log("prompts: the System page's texts are no longer where they were: looked for again");
+                msg.tries = 0, msg.last = 0;
+                InterlockedExchange(&msg.state, 3);
+                return;
+            }
+        }
+    for (int p = 0; p < HOS_SW_N; p++)
+        for (int k = 0; k < 2; k++) *(uint32_t *)hos_guest_range(msg.at[p][k], 4) = msg.own[want[p]][k];
+    memcpy(msg.shows, want, sizeof want);
 }
 
 static void live_textures_start(const char *bntx, const Run *runs, size_t nruns);
@@ -601,8 +1146,11 @@ static int build_textures(char *out, size_t cap) {
     int bind[BINDS], own[HOS_SW_N];
     current_binds(bind);
     uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, &face, sizeof face), bind, BUTTON_BINDS * sizeof *bind), t, (size_t)tn);
-    size_t nruns;
-    Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), &nruns);
+    size_t nruns, cap_runs;
+    int page;
+    Run *runs = texture_runs(t, tn, texture_bind(face, bind, own), &nruns, &cap_runs);
+    guide_runs(dir, face, texture_bind(face, bind, own), &runs, &nruns, &cap_runs, &page);
+    h = fnv(h, &gd.h_file, sizeof gd.h_file);
     snprintf(path, sizeof path, "%sprompts/Common.bntx", dir);
     live_textures_start(path, runs, nruns);   /* (before write_patched sorts them: the ranges only) */
     char keypath[MAX_PATH], made[MAX_PATH];
@@ -614,6 +1162,7 @@ static int build_textures(char *out, size_t cap) {
     hos_log("prompts: %s textures, %zu runs for this pad's controls%s", faces[face], nruns,
             ok ? "" : ": could not be written");
     if (ok) part_served(PART_TEXTURES, face, bind);
+    guide_done(page);
     free(runs);
     free(t);
     return ok;
@@ -635,15 +1184,15 @@ typedef struct {
     char path[MAX_PATH];        /* the game's file the runs go over (prompts/Common.bntx, prompts/Common.blarc) */
     volatile uint64_t base;     /* the guest address of the file's offset 0 once seen, 0 before */
     uint64_t lo, hi;            /* the guest range runs may be written in */
-    uint32_t (*ranges)[2];      /* the runs written: (offset, length), the game's own bytes back first */
+    uint32_t (*ranges)[3];      /* the runs written: (offset, length, rel), the game's own bytes back first */
     size_t nranges;
     int guarded;                /* a run written only where the game's bytes are still the file's */
 } Live;
 
 static void keep_ranges(Live *l, const Run *runs, size_t nruns) {
     free(l->ranges);
-    l->ranges = (uint32_t (*)[2])malloc((nruns ? nruns : 1) * sizeof *l->ranges);
-    for (size_t r = 0; r < nruns; r++) l->ranges[r][0] = runs[r].off, l->ranges[r][1] = runs[r].len;
+    l->ranges = (uint32_t (*)[3])malloc((nruns ? nruns : 1) * sizeof *l->ranges);
+    for (size_t r = 0; r < nruns; r++) l->ranges[r][0] = runs[r].off, l->ranges[r][1] = runs[r].len, l->ranges[r][2] = runs[r].rel;
     l->nranges = nruns;
 }
 
@@ -662,6 +1211,15 @@ static size_t put_runs(Live *l, const Run *runs, size_t nruns, size_t *written, 
         const uint64_t off = l->ranges[r][0], len = l->ranges[r][1], a = base + off;
         uint8_t *q = a >= l->lo && a + len <= l->hi ? (uint8_t *)hos_guest_range(a, len) : NULL;
         if (!q) continue;
+        if (l->ranges[r][2]) {   /* (a pointer: the game's, from the file's offset) */
+            uint64_t v;
+            if (len != 8 || fseek(f, (long)off, SEEK_SET) || fread(&v, 1, 8, f) != 8) continue;
+            v += base + l->ranges[r][2];
+            memcpy(q, &v, 8);
+            HOS_WRITTEN(q, 8);
+            (*put_back)++;
+            continue;
+        }
         for (uint64_t k = 0; k < len;) {
             const size_t n = len - k < 131072 ? (size_t)(len - k) : 131072;
             if (fseek(f, (long)(off + k), SEEK_SET) || fread(chunk, 1, n, f) != n) break;
@@ -675,6 +1233,13 @@ static size_t put_runs(Live *l, const Run *runs, size_t nruns, size_t *written, 
         const uint64_t a = base + runs[r].off, len = runs[r].len;
         const uint8_t *q = a >= l->lo && a + len <= l->hi ? (const uint8_t *)hos_guest_range(a, len) : NULL;
         ok[r] = q != NULL;
+        if (ok[r] && l->guarded && runs[r].rel) {   /* (a pointer: as the game makes the file's) */
+            uint64_t v, m;
+            ok[r] = f && len == 8 && !fseek(f, (long)runs[r].off, SEEK_SET) && fread(&v, 1, 8, f) == 8;
+            memcpy(&m, q, 8);
+            ok[r] = ok[r] && m == v + base + runs[r].rel;
+            continue;
+        }
         for (uint64_t k = 0; ok[r] && l->guarded && k < len;) {
             const size_t n = len - k < 131072 ? (size_t)(len - k) : 131072;
             ok[r] = f && chunk && !fseek(f, (long)(runs[r].off + k), SEEK_SET) && fread(chunk, 1, n, f) == n &&
@@ -693,7 +1258,14 @@ static size_t put_runs(Live *l, const Run *runs, size_t nruns, size_t *written, 
             outside++;
             continue;
         }
-        memcpy(q, runs[r].data, runs[r].len);
+        if (runs[r].rel) {
+            uint64_t v;
+            memcpy(&v, runs[r].data, 8);
+            v += base + runs[r].rel;
+            memcpy(q, &v, 8);
+        } else {
+            memcpy(q, runs[r].data, runs[r].len);
+        }
         HOS_WRITTEN(q, runs[r].len);
         (*written)++;
     }
@@ -721,7 +1293,7 @@ static struct {
     uint64_t sample[SAMPLES];             /* file offsets of bytes no run of the start's writes */
     uint8_t want[SAMPLES][SAMPLE_LEN];
     uint8_t *bins[HOS_PROMPT_N];          /* each face's textures.bin, read when first chosen (the runs point into it) */
-    uint32_t (*served)[2];                /* the runs of the file as served (offset, length): a pool made again holds them */
+    uint32_t (*served)[3];                /* the runs of the file as served (offset, length, 0): a pool made again holds them */
     size_t nserved;
     long nbins[HOS_PROMPT_N];
 } tex;
@@ -773,7 +1345,7 @@ static void live_textures_start(const char *bntx, const Run *runs, size_t nruns)
     snprintf(tex.l.path, sizeof tex.l.path, "%s", bntx);
     keep_ranges(&tex.l, runs, nruns);
     free(tex.served);
-    tex.served = (uint32_t (*)[2])malloc((nruns ? nruns : 1) * sizeof *tex.served);
+    tex.served = (uint32_t (*)[3])malloc((nruns ? nruns : 1) * sizeof *tex.served);
     if (tex.served) memcpy(tex.served, tex.l.ranges, nruns * sizeof *tex.served);
     tex.nserved = tex.served ? nruns : 0;
 }
@@ -799,7 +1371,7 @@ void hos_prompts_pool(uint64_t mem, uint64_t size) {
         memcpy(part_bind[PART_TEXTURES], served_bind[PART_TEXTURES], sizeof part_bind[PART_TEXTURES]);
         if (tex.served) {   /* (the served runs: the bytes put back at that look) */
             free(tex.l.ranges);
-            tex.l.ranges = (uint32_t (*)[2])malloc((tex.nserved ? tex.nserved : 1) * sizeof *tex.l.ranges);
+            tex.l.ranges = (uint32_t (*)[3])malloc((tex.nserved ? tex.nserved : 1) * sizeof *tex.l.ranges);
             if (tex.l.ranges) memcpy(tex.l.ranges, tex.served, tex.nserved * sizeof *tex.served);
             tex.l.nranges = tex.l.ranges ? tex.nserved : 0;
         }
@@ -841,9 +1413,12 @@ static int live_textures(const char *dir, int face, const int *bind) {
     if (!texture_bin(dir, face)) return 0;
     size_t nruns, written, put_back;
     if (!__atomic_load_n(&tex.l.base, __ATOMIC_ACQUIRE)) return 0;   /* (finalized since: hos_prompts_pool_gone; tex_lock held) */
-    int own[HOS_SW_N];
-    Run *runs = texture_runs(tex.bins[texture_face(face)], tex.nbins[texture_face(face)], texture_bind(face, bind, own), &nruns);
+    int own[HOS_SW_N], page;
+    size_t cap;
+    Run *runs = texture_runs(tex.bins[texture_face(face)], tex.nbins[texture_face(face)], texture_bind(face, bind, own), &nruns, &cap);
+    guide_runs(dir, face, texture_bind(face, bind, own), &runs, &nruns, &cap, &page);
     const size_t outside = put_runs(&tex.l, runs, nruns, &written, &put_back);
+    guide_done(page);
     free(runs);
     hos_log("prompts: now %s textures: %zu runs written, %zu put back%s", faces[face], written, put_back,
             outside ? " (some outside the pool: at the next start)" : "");
@@ -861,7 +1436,8 @@ typedef struct {
     Run *runs;
     size_t n;
     uint64_t h;   /* (what chose them: the file's key) */
-    uint8_t *ring, *hint;
+    uint8_t *ring, *hint, *page, *guide;   /* (page: the face's own System page, prompts/<face>/page.bin; guide: the laid out
+                                              page's values, guide_layout_runs) */
     float *xs;
     int place[4], spread;
 } Layout;
@@ -871,6 +1447,8 @@ static void layout_free(Layout *o) {
     free(o->hint);
     free(o->runs);
     free(o->ring);
+    free(o->page);
+    free(o->guide);
 }
 
 static Layout lay_start;      /* the runs served (until find_layouts) */
@@ -883,7 +1461,12 @@ static uint64_t lay_n;         /* its length, 0 not served */
    (the game unpacks its resources then; without the textures, at once), 30 times at most; then the runs served that are still there are the ones a change
    puts the game's bytes back over (put_runs, guarded: never over a pointer the game made) */
 /* run r's bytes at q as write_patched left them: each one the run's, or a later run's (idx) over it */
-static int run_as_served(const Run *runs, size_t n, size_t r, const uint8_t *q) {
+static int run_as_served(const Run *runs, size_t n, size_t r, const uint8_t *q, uint64_t base) {
+    if (runs[r].rel) {   /* (a pointer: the game's) */
+        uint64_t v, m;
+        memcpy(&v, runs[r].data, 8), memcpy(&m, q, 8);
+        return m == v + base + runs[r].rel;
+    }
     for (uint32_t k = 0; k < runs[r].len; k++) {
         if (q[k] == runs[r].data[k]) continue;
         const uint64_t at = (uint64_t)runs[r].off + k;
@@ -916,7 +1499,7 @@ static void find_layouts(void) {
         for (size_t r = 0; r < lay_start.n; r++) {
             const Run *run = &lay_start.runs[r];
             const uint8_t *q = (const uint8_t *)hos_guest_range(lay.base + run->off, run->len);
-            if (q && run_as_served(lay_start.runs, lay_start.n, r, q)) memmove(lay.ranges[kept++], lay.ranges[r], sizeof *lay.ranges);
+            if (q && run_as_served(lay_start.runs, lay_start.n, r, q, lay.base)) memmove(lay.ranges[kept++], lay.ranges[r], sizeof *lay.ranges);
         }
         lay.nranges = kept;
     }
@@ -1206,14 +1789,19 @@ void hos_prompts_live(void) {
         const int found[PARTS] = {0, lay.base != 0, font.at != 0};   /* (the textures: looked at under tex_lock) */
         char dir[MAX_PATH];
         int start, ready = -1;
-        if (tex.l.base && (part_face[PART_TEXTURES] != face || memcmp(part_bind[PART_TEXTURES], bind, BUTTON_BINDS * sizeof *bind)) &&
-            (ready = setup(dir, sizeof dir, &start)))
-            texture_bin(dir, face);   /* (read before tex_lock) */
+        int page_ready = 1;   /* (the System page for these controls made: else its textures and layouts wait for it, guide_ready) */
+        const int tex_moved = tex.l.base && (part_face[PART_TEXTURES] != face || memcmp(part_bind[PART_TEXTURES], bind, BUTTON_BINDS * sizeof *bind));
+        const int lay_moved = found[PART_LAYOUTS] && (part_face[PART_LAYOUTS] != face || memcmp(part_bind[PART_LAYOUTS], bind, BUTTON_BINDS * sizeof *bind));
+        int own[HOS_SW_N];
+        if ((tex_moved || lay_moved) && (ready = setup(dir, sizeof dir, &start))) {
+            if (tex_moved) texture_bin(dir, face);   /* (read before tex_lock) */
+            page_ready = guide_ready(dir, face, texture_bind(face, bind, own));
+        }
         for (int p = 0; p < PARTS; p++) {
             if (p == PART_TEXTURES) AcquireSRWLockExclusive(&tex_lock);   /* (the pool kept, or let go, till its writes end) */
             const int here = p == PART_TEXTURES ? tex.l.base != 0 : found[p];
             const size_t follows = (p == PART_FONT ? BINDS : BUTTON_BINDS) * sizeof *bind;   /* (the movement keys: the font alone) */
-            if (here && (part_face[p] != face || memcmp(part_bind[p], bind, follows))) {
+            if (here && (part_face[p] != face || memcmp(part_bind[p], bind, follows)) && (p == PART_FONT || page_ready)) {
                 if (ready < 0) ready = setup(dir, sizeof dir, &start);
                 if (ready && p == PART_TEXTURES) live_textures(dir, face, bind);
                 if (ready && p == PART_LAYOUTS) live_layouts(dir, face, bind);
@@ -1223,6 +1811,7 @@ void hos_prompts_live(void) {
             }
             if (p == PART_TEXTURES) ReleaseSRWLockExclusive(&tex_lock);
         }
+        if (page_ready) guide_texts(face, texture_bind(face, bind, own));
     }
     InterlockedExchange(&busy, 0);
 }
@@ -1311,6 +1900,23 @@ static int build_layouts(char *out, size_t cap) {
     return ok;
 }
 
+#define LABEL_GAP 6.0f   /* (layout units: a wide icon's room from its label's text, past its extra width) */
+#define STICKS_N 15      /* (nx2/prompt_keys.py STICKS: hint.bin's keyboard widths, after the 256 keys, the sticks' own icons
+                            then the game's) */
+
+/* which icon a System page label shows, as hint.bin counts them: the pad input bound (the pad faces); on the keyboard
+   face the first key bound, or for Move and Rotate Camera the stick icon stick_shows gives (-1 none) */
+static int label_icon(int face, int b, const int *bind) {
+    if (face != HOS_PROMPT_KEYBOARD) return bind[b];
+    if (b == HOS_SW_LS || b == HOS_SW_RS) {
+        const unsigned c = stick_shows(b == HOS_SW_LS ? 6 : 13, bind + BUTTON_BINDS);   /* (all its ways: uldr) */
+        if (c >= STICK_KEYS && c < STICK_KEYS + STICKS_N) return 256 + (int)(c - STICK_KEYS);
+        if (c >= STICK_GAME && c < STICK_GAME + STICKS_N) return 256 + STICKS_N + (int)(c - STICK_GAME);
+        return c >= KEY_BASE && c < KEY_BASE + 256 ? (int)(c - KEY_BASE) : -1;
+    }
+    return bind[HOS_SW_N + b] > 0 ? bind[HOS_SW_N + b] : -1;
+}
+
 /* the runs over the game's Common.blarc for this face and these controls (o: freed with layout_free); 0 without the file */
 static int layout_runs(const char *dir, int face, const int *bind, Layout *o) {
     char path[MAX_PATH];
@@ -1344,6 +1950,26 @@ static int layout_runs(const char *dir, int face, const int *bind, Layout *o) {
         }
         o->h = fnv(o->h, t, (size_t)tn);
     }
+    /* the face's own System page (the keyboard's: its labels alone, in two columns, nx2/prompt_assets.py LABELS_ONLY), "HPGP":
+       runs over Common.blarc; another face has none */
+    long pn = 0;
+    snprintf(path, sizeof path, "%sprompts/%s/page.bin", dir, faces[face]);
+    const uint8_t *pg = o->page = read_all(path, "HPGP", &pn);
+    if (pg) {
+        const uint32_t count = rd32le(pg + 4);
+        size_t at = 8;
+        for (uint32_t e = 0; e < count && at + 8 <= (size_t)pn; e++) {
+            const uint32_t off = rd32le(pg + at), len = rd32le(pg + at + 4);
+            if (len > (size_t)pn - at - 8) break;
+            add_run(&o->runs, &o->n, &cap_runs, off, len, pg + at + 8);
+            at += 8 + len;
+        }
+        o->h = fnv(o->h, pg, (size_t)pn);
+    }
+    {   /* the System page laid out for these controls: its rows and strips */
+        int own[HOS_SW_N];
+        guide_layout_runs(dir, face, texture_bind(face, bind, own), &o->runs, &o->n, &cap_runs, &o->guide, &o->h);
+    }
     /* the hint's notes, in its order (Switch L R Y X A: up, down, left, right, A) */
     static const int notes[5] = {HOS_SW_L, HOS_SW_R, HOS_SW_Y, HOS_SW_X, HOS_SW_A};
     snprintf(path, sizeof path, "%sprompts/%s/hint.bin", dir, faces[face]);
@@ -1351,22 +1977,36 @@ static int layout_runs(const char *dir, int face, const int *bind, Layout *o) {
     if (hint) {
         const uint32_t npads = rd32le(hint + 4);
         const size_t panes_at = 8 + 4 * (size_t)npads;
-        float extra[5], shift[6] = {0};
+        float extra[5];
         for (int i = 0; i < 5; i++) {
             const int p = face == HOS_PROMPT_KEYBOARD ? bind[HOS_SW_N + notes[i]] : bind[notes[i]];   /* (keyboard: by key) */
             extra[i] = 0;
             if (p >= 0 && (uint32_t)p < npads && panes_at <= (size_t)hn) memcpy(&extra[i], hint + 8 + 4 * p, 4);
         }
+        float shift[8] = {0};
         for (int i = 3; i >= 0; i--) shift[i] = shift[i + 1] - extra[i];   /* (an icon is drawn from its pane's left) */
         shift[5] = shift[0];   /* (the text with the first icon) */
-        o->spread = shift[0] != 0;
+        /* the System page's labels: a side's text off its icon by the widest extra of the icons that side shows, and a
+           little more (the label's part is one a side, the icon centred in its box: its extra half each way) */
+        for (int b = 0; b < HOS_SW_N; b++) {
+            const int side = b == HOS_SW_UP || b == HOS_SW_DOWN ? -1 : b == HOS_SW_A || b == HOS_SW_B || b == HOS_SW_X ||
+                             b == HOS_SW_Y || b == HOS_SW_R || b == HOS_SW_ZR || b == HOS_SW_PLUS || b == HOS_SW_RS;
+            if (side < 0) continue;
+            const int p = label_icon(face, b, bind);
+            float e = 0;
+            if (p >= 0 && (uint32_t)p < npads && panes_at <= (size_t)hn) memcpy(&e, hint + 8 + 4 * p, 4);
+            if (e > 0) e += LABEL_GAP;
+            if (side == 0 && -e < shift[6]) shift[6] = -e;   /* (the left's text is left of its icon) */
+            else if (side == 1 && e > shift[7]) shift[7] = e;
+        }
+        o->spread = shift[0] != 0 || shift[6] != 0 || shift[7] != 0;
         const uint32_t count = panes_at + 4 <= (size_t)hn ? rd32le(hint + panes_at) : 0;
         if (o->spread && count <= ((size_t)hn - panes_at - 4) / 12) {
             o->xs = (float *)malloc((count ? count : 1) * sizeof *o->xs);
             for (uint32_t k = 0; k < count; k++) {
                 const uint8_t *e = hint + panes_at + 4 + 12 * k;
                 memcpy(&o->xs[k], e + 8, 4);
-                o->xs[k] += shift[e[4] < 6 ? e[4] : 5];
+                o->xs[k] += shift[e[4] < 8 ? e[4] : 5];
                 add_run(&o->runs, &o->n, &cap_runs, rd32le(e), 4, (const uint8_t *)&o->xs[k]);
             }
             o->h = fnv(fnv(o->h, shift, sizeof shift), hint, (size_t)hn);

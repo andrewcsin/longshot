@@ -76,7 +76,7 @@ def main():
         "    if (argc != 7) return 2;",
         "    static uint8_t data[%d];" % RUN_LEN,
         "    memset(data, argv[5][0], sizeof data);",
-        "    Run run = {%d, %d, 0, data};" % (RUN_AT, RUN_LEN),
+        "    Run run = {%d, %d, 0, data, 0};" % (RUN_AT, RUN_LEN),
         "    const long limit = atol(argv[6]);",
         "    if (limit > 0) {",
         "        signal(SIGXFSZ, SIG_IGN);",

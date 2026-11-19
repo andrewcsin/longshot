@@ -76,11 +76,11 @@ int main(int argc, char **argv) {
     snprintf(l.path, sizeof l.path, "%%s", argv[1]);
     l.base = AT, l.lo = AT, l.hi = AT + N;
     const uint8_t aa[16] = {0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA};
-    Run before[1] = {{100, 16, 0, aa}};
+    Run before[1] = {{100, 16, 0, aa, 0}};
     keep_ranges(&l, before, 1);
     /* the change: 0xBB at 200 (8), then 0xCC at 204 (8) over its end, and a run past the file's range */
     const uint8_t bb[8] = {0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB}, cc[8] = {0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
-    Run now[3] = {{200, 8, 0, bb}, {204, 8, 1, cc}, {N + 10, 8, 2, bb}};
+    Run now[3] = {{200, 8, 0, bb, 0}, {204, 8, 1, cc, 0}, {N + 10, 8, 2, bb, 0}};
     size_t written, put_back;
     const size_t outside = put_runs(&l, now, 3, &written, &put_back);
     CHECK(outside == 1 && written == 2 && put_back == 1);
@@ -93,20 +93,35 @@ int main(int argc, char **argv) {
     /* guarded: the game made a pointer at 300 (8 bytes); a run over it is left alone, one beside it written */
     l.guarded = 1;
     memset(window + AT + 300, 0x7f, 8);
-    Run guarded[2] = {{296, 8, 0, bb}, {400, 8, 1, cc}};
+    Run guarded[2] = {{296, 8, 0, bb, 0}, {400, 8, 1, cc, 0}};
     CHECK(put_runs(&l, guarded, 2, &written, &put_back) == 1 && written == 1 && put_back == 2);
     CHECK(!memcmp(window + AT + 200, game + 200, 12));   /* (the change before: the game's bytes back) */
     CHECK(window[AT + 296] == game[296] && window[AT + 300] == 0x7f && !memcmp(window + AT + 400, cc, 8));
     CHECK(l.nranges == 1 && l.ranges[0][0] == 400);
     /* the next change puts back only what was written: the game's pointer stays */
-    Run none[1] = {{N + 10, 8, 0, bb}};
+    Run none[1] = {{N + 10, 8, 0, bb, 0}};
     CHECK(put_runs(&l, none, 1, &written, &put_back) == 1 && put_back == 1 && window[AT + 300] == 0x7f &&
           !memcmp(window + AT + 400, game + 400, 8));
+    /* a pointer run (rel: its layout's start): the game made the file's offset at 504 a pointer (base + rel + it); the run
+       written as one too, guarded against that, and the game's pointer back at the next change */
+    uint64_t file_v, game_v, run_v = 0x1234, got;
+    memcpy(&file_v, game + 504, 8);
+    game_v = file_v + AT + 64;
+    memcpy(window + AT + 504, &game_v, 8);
+    Run ptr[1] = {{504, 8, 0, (const uint8_t *)&run_v, 64}};
+    CHECK(put_runs(&l, ptr, 1, &written, &put_back) == 0 && written == 1);
+    memcpy(&got, window + AT + 504, 8);
+    CHECK(got == AT + 64 + 0x1234 && l.nranges == 1 && l.ranges[0][2] == 64);
+    CHECK(put_runs(&l, none, 1, &written, &put_back) == 1 && put_back == 1);
+    memcpy(&got, window + AT + 504, 8);
+    CHECK(got == game_v);
+    memset(window + AT + 504, 0x55, 8);   /* (the game changed it since: a pointer run not written over it) */
+    CHECK(put_runs(&l, ptr, 1, &written, &put_back) == 1 && written == 0 && window[AT + 504] == 0x55);
     /* the memory let go (base 0, hos_prompts_pool_gone): nothing written, not even at a run's offset from 0 */
     uint8_t before_all[WINDOW / 16];
     memcpy(before_all, window, sizeof before_all);
     l.base = 0;
-    Run low[1] = {{0x1000, 8, 0, bb}};
+    Run low[1] = {{0x1000, 8, 0, bb, 0}};
     CHECK(put_runs(&l, low, 1, &written, &put_back) == 0 && written == 0 && put_back == 0);
     CHECK(!memcmp(before_all, window, sizeof before_all));
     puts("ok");
@@ -153,7 +168,7 @@ def main():
     a = p.parse_args()
     src = (ROOT / "host" / "prompts.c").read_text(encoding="utf-8")
     parts = {
-        "run": src[src.index("typedef struct { uint32_t off, len, idx; const uint8_t *data; } Run;"):].split("\n", 1)[0],
+        "run": src[src.index("typedef struct { uint32_t off, len, idx; const uint8_t *data; uint32_t rel; } Run;"):].split("\n", 1)[0],
         "live": span(src, "typedef struct {\n    char path[MAX_PATH];", "typedef struct {") .rsplit("}", 1)[0] + "} Live;",
         "keep": block(src, "static void keep_ranges("),
         "put": block(src, "static size_t put_runs("),
@@ -168,7 +183,7 @@ def main():
         pool_gone(a.cc, src, tmp)
     check(out.returncode == 0 and out.stdout.strip() == "ok", "exit %d: %s%s" % (out.returncode, out.stdout, out.stderr))
     print("ok: put_runs puts the game's bytes back, writes the runs in order, leaves one past the range; guarded, never over "
-          "bytes the game changed; the textures' pool finalized is not written, under its lock")
+          "bytes the game changed; a pointer run as the game's pointer, and back; the textures' pool finalized is not written, under its lock")
 
 
 if __name__ == "__main__":

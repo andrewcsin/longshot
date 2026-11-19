@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 36
+#define MKWVK_API_VERSION 37
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -331,7 +331,7 @@ typedef struct MkwVkHost {
     uint64_t (*mods_changed)(void);
     int (*cheat_info)(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
     void (*cheat_set)(int i, int on);
-    /* Version 36 (longshot): where Link is, for the Insert menu's Bug report (host/oot_place.c). The place the game's update read
+    /* Version 37 (longshot): where Link is, for the Insert menu's Bug report (host/oot_place.c). The place the game's update read
        last, as the log's place: line writes it ("KokiriForest_Child (child), 13:20, facing 90, camera 45 12, !pos -52.5 149.9 180.2":
        the map, the age, the game's clock, Link's facing, the camera's yaw and pitch, and last Link's position as the live input
        file's !pos command), cut to cap bytes with an end, and how many ms ago it was read (Link is read about twice a second while

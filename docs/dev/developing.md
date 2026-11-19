@@ -314,7 +314,7 @@ It goes to two places.
   stays as it was, written on a change only. A crash report or a log read later says where the game was with its last `place:`
   line (the crash window takes facts from every line of the log, not only the last ones it shows).
 - **The Bug report** (Gameplay tab). When its key is pressed the menu asks the host for the place read last (`MkwVkHost.place`,
-  appended after the Mods tab's `cheat_set`, API version 36): its line and how many ms ago it was read. `report.txt`'s "Where in
+  appended after the Mods tab's `cheat_set`, API version 37): its line and how many ms ago it was read. `report.txt`'s "Where in
   the game" gives it as its first line, which is also the link's `where` field, and says in the second where it comes from: read
   from the game (at most 10 s old), read from the game but `N s` before (the game's own pause menu and a loading screen do not
   update Link), or, when the host has read none (a start, or back at the title or the file select, where the place is forgotten),

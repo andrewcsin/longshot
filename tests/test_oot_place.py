@@ -21,7 +21,7 @@ a place in the game and nothing is taken from a dump. Checked:
   outside a day leave only that part out;
 - a thread reading the live place while another writes it never sees a torn line (x, y and z of one sample);
 - the wiring: Link's update reads and notes the place under its lock after the state tap, the host's table gives the renderer
-  hos_oot_place_line after the last callback main has (the A/B's frame side), and the renderer's API (36) has it in the same place.
+  hos_oot_place_line after the last callback main has (the A/B's frame side), and the renderer's API (37) has it in the same place.
 
 python -I -B tests/test_oot_place.py [--cc gcc]
 """
@@ -665,7 +665,7 @@ def wiring():
           "the host's table does not give hos_oot_place_line right after hos_cheat_set (the last callback main has)")
     check("int hos_oot_place_line(char *out, int cap, int64_t *age_ms);" in backend, "rx_backend.c does not declare hos_oot_place_line")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
-    check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 36, "the renderer's API is not version 36 or later")
+    check(int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) >= 37, "the renderer's API is not version 37 or later")
     host = between(api, "typedef struct MkwVkHost {", "} MkwVkHost;")
     check(re.search(r"void \(\*cheat_set\)\(int i, int on\);\s*(/\*.*?\*/\s*)?"
                     r"int \(\*place\)\(char \*out, int cap, int64_t \*age_ms\);", host, re.S) is not None,

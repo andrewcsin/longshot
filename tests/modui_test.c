@@ -404,6 +404,52 @@ int main(void) {
         CHECK(commit(f, "[[\"create\",904,\"Window\",{\"id\":\"w.1\"}],[\"mount\",904,\"window\"]]"));
     }
 
+    /* ---- a refused batch puts back what it did to nodes that were there: their text, their place, their mount ---- */
+    {
+        ModRt *g = mod("g");
+        ModRt *run4[4] = {a, b, c, g};
+        modrt_running = run4, modrt_nrunning = 4;
+        CHECK(commit(g, "[[\"create\",1,\"Hud\",{}],[\"create\",2,\"Column\",{}],[\"create\",3,\"Text\",null],"
+                        "[\"text\",3,\"kept\"],[\"insert\",1,2,0],[\"insert\",2,3,0],[\"create\",4,\"Row\",{}],"
+                        "[\"insert\",1,4,1],[\"mount\",1,\"hud\",{}],[\"create\",5,\"Window\",{\"id\":\"gw\"}]]"));
+        const MkwVkUiSnapshot *before = frame();
+        CHECK(before && by_id(before, "g", 3) && !strcmp(by_id(before, "g", 3)->text, "kept"));
+        /* text changed, the Text moved under the Row, the Hud unmounted and the Window mounted, then a refusal */
+        CHECK(refused(g, "[[\"text\",3,\"changed\"],[\"insert\",4,3,0],[\"unmount\",1],[\"mount\",5,\"window\"],"
+                         "[\"text\",99,\"x\"]]"));
+        CHECK(commit(g, "[[\"create\",6,\"Text\",null]]"));   /* (something to publish: the rest as it was) */
+        const MkwVkUiSnapshot *after = frame();
+        const MkwVkUiNode *t = after ? by_id(after, "g", 3) : NULL;
+        CHECK(t && !strcmp(t->text, "kept") && t->parent == index_of(after, by_id(after, "g", 2)));
+        int g_hud = 0, g_window = 0;
+        for (uint32_t i = 0; i < after->nsurfaces; i++) {
+            const char *owner = after->mods[after->surfaces[i].mod].id;
+            if (!strcmp(owner, "g")) g_hud += after->surfaces[i].kind == MKWVK_UI_SURFACE_HUD,
+                                     g_window += after->surfaces[i].kind == MKWVK_UI_SURFACE_WINDOW;
+        }
+        CHECK(g_hud == 1 && g_window == 0);
+        /* the slot fills' cap: MODUI_SLOT_FILLS roots in slots, not one more */
+        {
+            char *op = (char *)malloc(1 << 16);
+            size_t o = (size_t)snprintf(op, 1 << 16, "[");
+            for (int i = 0; i < MODUI_SLOT_FILLS; i++)
+                o += (size_t)snprintf(op + o, (1 << 16) - o, "%s[\"create\",%d,\"Text\",null],[\"mount\",%d,\"slot\","
+                                      "{\"mod\":\"a\",\"name\":\"panel\"}]", i ? "," : "", 100 + i, 100 + i);
+            snprintf(op + o, (1 << 16) - o, "]");
+            CHECK(commit(g, op));
+            free(op);
+            CHECK(refused(g, "[[\"create\",200,\"Text\",null],[\"mount\",200,\"slot\",{\"mod\":\"a\",\"name\":\"panel\"}]]"));
+        }
+        /* a stopped mod: refused with no fault, even a batch that would be applied */
+        g->stopped = 1;
+        const int f0 = faults;
+        CHECK(!commit(g, "[[\"create\",300,\"Text\",null]]") && faults == f0);
+        g->stopped = 0;
+        CHECK(commit(g, "[[\"reset\"]]"));
+        frame();
+        modrt_running = run, modrt_nrunning = 3;
+    }
+
     /* ---- reset: every node of the mod's gone in one op (the reconciler's resync), journaled like the others ---- */
     {
         ModRt *d = mod("d");

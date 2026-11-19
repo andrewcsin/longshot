@@ -1,0 +1,12 @@
+{
+  "name": "damage-tuner",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "longshot-mod test"
+  },
+  "devDependencies": {
+    "@longshot/api": "file:../../packages/api",
+    "@longshot/mod-tools": "file:../../packages/mod-tools"
+  }
+}

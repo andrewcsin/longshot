@@ -172,9 +172,12 @@ and its switch stays off, and the Mods tab says it waits for a build. Switched o
   that is no switch at all (below) is in the key by its bytes, so turning it on or off is a new translation too.
 - **Not switched, built in or left out whole as at the build** (its files' note says why: "switched only by a
   build: ..."): a mod with a code module (`exefs/subsdk*`: the module starts with the game whatever a switch says,
-  and is built in only while its mod is on); a mod that writes a place Longshot hooks (`nx2/oot_wide.py`,
-  `oot_fov.py`, `oot_jitter.py`) or one of the game's import stubs (PLT); two mods whose hooks' ways back depend on
-  each other; past 64 mods with code. `LONGSHOT_PATCH_SWITCH=0` at the build makes no switches; `=on` only for the
+  and is built in only while its mod is on); a mod that writes one of the game's import stubs (PLT); two mods whose
+  hooks' ways back depend on each other; past 64 mods with code.
+- **A patch file that writes a place Longshot hooks** (`nx2/oot_wide.py`, `oot_fov.py`, `oot_jitter.py`) is refused
+  (Modding API spec 8.4): left out, `unsupported`, its note naming the place and the hook, and Longshot's hook stays
+  (`exefs_patches.port_hooks`, before anything else looks at the mods' bytes). A place one of `nx2/oot_patches.py`'s
+  edits of the lifted C changes is not found this way. `LONGSHOT_PATCH_SWITCH=0` at the build makes no switches; `=on` only for the
   mods that are on, so no code of a mod that is off is in the game ([build switches](build.md#build-switches)).
 - **Two switched mods that write the same bytes**, both on and in another order than at the build: the game keeps
   the build's order (the later one's bytes, and the code made for it) and both mods' lines on the Mods tab and the log

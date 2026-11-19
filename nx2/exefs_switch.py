@@ -36,9 +36,13 @@ both ways, and the game picks one at its start (host/mod_switch.c):
   same order. Which file is of which switch is in exefs_patches.txt (write_list: "code+switch<n>"), written by every
   build, and a64_switch.c says what became of each number of the plan (its byte, built in for good, left out).
 
-What is not switched, and built in as before (on: applied; off: left out):
+What is not switched, and built in as before (on: applied; off: left out), its files' note saying why:
 - a mod that changes a place where Longshot itself hooks the game's code (exefs_patches.port_sites): the hook is found
   by its instruction, so it would be missing from the version without the mod;
+- a mod with a code module (exefs/subsdk*, nx2/exefs_modules.py: barred by exefs_patches.collect): the module is built
+  in only while its mod is on at the build, and starts with the game whatever a switch says;
+- a mod that writes one of the game's import stubs, or makes one (plt_stub): the lift takes a stub as a call of its
+  target, with no line of its own;
 - past MAX_SETS mods with code; and with LONGSHOT_PATCH_SWITCH=0 every mod (=on: only the mods that are on at the build
   are switches, so no code of a mod that is off is in the game);
 - two switched mods whose hooks' ways back (exefs_patches.make_returns) depend on the other being there (entangled);

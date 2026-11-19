@@ -81,8 +81,9 @@ from a mod.
   sets them only for a game that has them, and a folder without the line was built by tools from before them), then
   `make_game.py --user <folder>`, `HOS_OPTIONS_FILE`, or the note the game leaves in `modcache/mods_json.txt`.
 - **`accepted`** (in a mod's entry): the code the player accepted, for a mod that changes the game's code (its
-  `exefs` folder has patch files, `.ips` or `.pchtxt`, or code modules, `subsdk*`; any case). A mod with code is off
-  and asks first (the Mods tab's warning) unless this is the hash of its code as it is now; the game writes it when
+  `exefs` folder has patch files, `.ips` or `.pchtxt`, or code modules, `subsdk*`; any case; a patch set,
+  `atmosphere/exefs_patches/<name>/`, has its patch files in the folder itself, and those are its code). A mod with
+  code is off and asks first (the Mods tab's warning) unless this is the hash of its code as it is now; the game writes it when
   the player accepts, and the build takes a mod's code only when it matches (else the mod's files are `unaccepted` in
   `exefs_patches.txt`). The hash, `"fnv1a64:"` and 16 lower-case hex digits: FNV-1a 64 (offset basis
   `0xcbf29ce484222325`, prime `0x100000001b3`) over the mod's code files in the order of their names' bytes, each as
@@ -131,16 +132,39 @@ in `.text`, and the relocations of the kinds the build applies, inside the modul
 
 ## Switching a code mod without a build
 
-Switching a mod with patches needs a restart, not a build, when the mod was in the `mods` folder as the game was
-built, on or off: for each such mod the build translates the code its patches change both ways (`nx2/exefs_switch.py`),
-and the game takes each mod's version when it starts (its log says which mods' patches are on). A mod added after the
-build, or a patch file changed since, still waits for a build. Not switched this way, and built in or left out as the
-mod was at the build: a mod that changes a place where Longshot itself hooks the game's code, and, where more than two
-mods change one function, the ones lowest in the list. `LONGSHOT_PATCH_SWITCH=0` at the build makes no switches (every
-switch then takes a build), `LONGSHOT_PATCH_SWITCH=on` only for the mods that are on, so that no code of a mod that is
-off is in the game ([build switches](build.md#build-switches)). In `exefs_patches.txt`, a kind `code+switch<n>` or
-`data+switch<n>` is a file of a mod the game switches at a start, n its switch in the build's plan, and such a mod is
-listed when it is off too.
+The build takes the patch files of every accepted mod with code, on or off, and translates each function they change
+in every state of the mods that change it (`nx2/exefs_switch.py`); the game picks a version at its start
+(`host/mod_switch.c`), before any of the game's code runs. So switching such a mod on the Mods tab takes a restart,
+not a build. What follows is for a mod in `mods` when the game was built; one added, edited or accepted since waits
+for a build.
+
+- **The state the game is built in runs fastest.** Each switched function is written, in its chunk or the hot file
+  (at -O2, in the profile's order), in the state its mods are in at the build that translated the game. The other
+  states are in `a64_switch_1.c` to `a64_switch_3.c` (one version of a function a file, compiled with the chunks'
+  flags and cut into pieces when a function is a giant), and the function's first line goes there when the switches
+  are in another state. `a64_switch.c` has the tables: each switch's byte, and every byte a switch writes with the
+  game's own first, then each mod's in the build's list order (the host writes those of the mods that are on).
+- **Which mods share a translation.** The lift's key holds the bytes the accepted code mods write, the switches'
+  numbers (given by what each mod writes, not by its place in the list) and, where two mods write one byte, their
+  order. It does not hold which mods are on or the order of mods that do not meet, so another profile with the same
+  code mods, a mod switched, or two mods moved that do not overlap keep the translation (Modding API spec 5.4). A
+  build that keeps a translation keeps its state as the fast one: the state of the build that translated.
+- **When a mod's state does take a build.** Where more than two switched mods change one function, the ones last in
+  the switches' order are built in for good as they are at that build, and switching one of them waits for a build:
+  the next build translates again exactly when such a mod is in the other state (`exefs_switch.rebuilt_for`). A mod
+  that is no switch at all (below) is in the key by its bytes, so turning it on or off is a new translation too.
+- **Not switched, built in or left out whole as at the build** (its files' note says why: "switched only by a
+  build: ..."): a mod with a code module (`exefs/subsdk*`: the module starts with the game whatever a switch says,
+  and is built in only while its mod is on); a mod that writes a place Longshot hooks (`nx2/oot_wide.py`,
+  `oot_fov.py`, `oot_jitter.py`) or one of the game's import stubs (PLT); two mods whose hooks' ways back depend on
+  each other; past 64 mods with code. `LONGSHOT_PATCH_SWITCH=0` at the build makes no switches; `=on` only for the
+  mods that are on, so no code of a mod that is off is in the game ([build switches](build.md#build-switches)).
+- **Two switched mods that write the same bytes**, both on and in another order than at the build: the game keeps
+  the build's order (the later one's bytes, and the code made for it) and both mods' lines on the Mods tab and the log
+  say it waits for a build. In the build's order, or with one of them off, nothing is said.
+- `exefs_patches.txt` marks each switched file `code+switch<n>` (or `data`), `n` its switch's number, and lists a
+  switched mod that is off too. Longshot's own edits of the lifted C (`nx2/oot_patches.py`) are made in every version;
+  where one is found in a version and not in another (the mod changed the code it looks for), the build says which.
 
 ## Archives several mods have
 

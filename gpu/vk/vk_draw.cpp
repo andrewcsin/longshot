@@ -11791,21 +11791,27 @@ void pipeline_cache_play() {
     const module_drop::Decision decision = module_drop::decide(in);
     char why[256];
     module_drop::say(why, sizeof why, in, decision, short_of);
-    logf("vk: programs: shader modules %s after the precompile: %s", decision.drop ? "let go" : "kept", why);
+    // (the decision line comes after the drop and says what was done, not only what the rule said: at the default RX_VK_LOAD=create
+    // no precompile ran and nothing was built to let go, so "let go" there would read as a release that never took place)
+    uint64_t private_before = 0;
+    std::chrono::steady_clock::time_point t0;
+    size_t dropped_modules = 0;
     if (decision.drop) {
-        const uint64_t private_before = private_bytes_now();
-        const auto t0 = std::chrono::steady_clock::now();
-        const size_t dropped_modules = program_cache_drop_modules();
-        if (dropped_modules) {
-            logf("vk: programs: %zu shader modules let go after the precompile (RX_VK_KEEP_MODULES=1 keeps them)", dropped_modules);
+        private_before = private_bytes_now();
+        t0 = std::chrono::steady_clock::now();
+        dropped_modules = program_cache_drop_modules();
+    }
+    logf("vk: programs: shader modules %s after the precompile: %s",
+         !decision.drop ? "kept" : dropped_modules ? "let go" : "kept (none to let go)", why);
+    if (dropped_modules) {
+        logf("vk: programs: %zu shader modules let go after the precompile (RX_VK_KEEP_MODULES=1 keeps them)", dropped_modules);
 #if defined(__GLIBC__)
-            malloc_trim(0);
+        malloc_trim(0);
 #endif
-            logf("vk: programs: the release took %.1f ms, and the process's private memory went %llu -> %llu MB across it (glibc's "
-                 "malloc_trim included; Windows has none)",
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
-                 (unsigned long long)(private_before >> 20), (unsigned long long)(private_bytes_now() >> 20));
-        }
+        logf("vk: programs: the release took %.1f ms, and the process's private memory went %llu -> %llu MB across it (glibc's "
+             "malloc_trim included; Windows has none)",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+             (unsigned long long)(private_before >> 20), (unsigned long long)(private_bytes_now() >> 20));
     }
 }
 

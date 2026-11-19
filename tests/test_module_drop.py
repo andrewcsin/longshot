@@ -21,23 +21,17 @@ python -I -B tests/test_module_drop.py [--cxx g++]
 import argparse
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
-
-
-def block(text, marker):
-    start = text.index(marker)
-    end = text.index("{", start) + 1
-    depth = 1
-    while depth:
-        depth += (text[end] == "{") - (text[end] == "}")
-        end += 1
-    return text[start:end]
 
 
 def need(where, text, needles):
@@ -79,17 +73,21 @@ def check_source():
           'linux_pressure::commit_reserve(getenv("RX_VK_COMMIT_RESERVE_MB"))',
           "const module_drop::Decision decision = module_drop::decide(in);",
           "module_drop::say(",
-          'logf("vk: programs: shader modules %s after the precompile: %s", decision.drop ? "let go" : "kept", why);',
+          'logf("vk: programs: shader modules %s after the precompile: %s",',
+          '!decision.drop ? "kept" : dropped_modules ? "let go" : "kept (none to let go)", why);',
           "if (decision.drop) {",
-          "const size_t dropped_modules = program_cache_drop_modules();",
+          "dropped_modules = program_cache_drop_modules();",
           'logf("vk: programs: %zu shader modules let go after the precompile (RX_VK_KEEP_MODULES=1 keeps them)",',
           "private_bytes_now()",
           "#if defined(__GLIBC__)",
           "malloc_trim(0);"])
     forbid("vk_draw.cpp: pipeline_cache_play()", play,
-           ["#ifdef __linux__", "should_drop_modules", "prepare_left_workers()) {"])
+           ["#ifdef __linux__", "should_drop_modules", "prepare_left_workers()) {", 'decision.drop ? "let go" : "kept", why'])
     if play.index("module_drop::decide(in)") > play.index("program_cache_drop_modules()"):
         raise SystemExit("FAIL: vk_draw.cpp: pipeline_cache_play() drops before it has decided")
+    # (the decision line says what was done: it comes after the drop, so "let go" is not logged where nothing was built to let go)
+    if play.index('"vk: programs: shader modules %s after the precompile: %s"') < play.index("program_cache_drop_modules()"):
+        raise SystemExit("FAIL: vk_draw.cpp: pipeline_cache_play() logs the decision before it knows what was let go")
     # (glibc's malloc_trim stays glibc's: nothing like it is called on Windows)
     trim = play[play.index("malloc_trim(0);") - 80:play.index("malloc_trim(0);")]
     if "#if defined(__GLIBC__)" not in trim:

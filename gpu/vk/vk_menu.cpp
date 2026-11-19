@@ -785,7 +785,9 @@ namespace mr = menu_restart;
 mr::State restart_state;
 int mods_slot = -1;   // (hookshot: the Mods tab's slot in restart_state: its order and switches)
 bool can_mods();      // (the Mods tab, below: whether the host has mods' functions)
-std::vector<mr::Mod> mods_start;   // (the mods as the game started with them, for the restart texts: mods_keep_start)
+// (the mods as the game started with them, for the restart texts: written once by mods_keep_start, in restart_init, before any
+// frame is drawn or the control bridge sets a row; only read after that, as restart_state.start is)
+std::vector<mr::Mod> mods_start;
 bool mods_start_known = false;
 /// The mods as the Mods tab has them now, in the list's order
 std::vector<mr::Mod> mods_now() {
@@ -795,8 +797,11 @@ std::vector<mr::Mod> mods_now() {
     for (int i = 0; can_mods() && host->mod_info(i, &n, &d, &o, &e); i++) out.push_back({n, e != 0});
     return out;
 }
-/// Keeps the mods as the game started with them, the first time the host says nothing has changed (menu_tick asks before the
-/// Mods tab's keys, so before its first change): the restart line and question name what differs from them
+/// Keeps the mods as the game started with them: the restart line and question name what differs from them. Once, from
+/// restart_init (menu_init): host/hos_main.c ran hos_mods_init before hos_display_start, so the list is whole, and nothing has
+/// switched a mod yet (should the host say otherwise, the texts say "the mods"). Not from restart_values: it runs on the draw
+/// path (restart_pending, without menu_mu) and on the control bridge's thread (set_row), and two of them at once would both
+/// write mods_start and call mod_info, which rewrites the host's notes
 void mods_keep_start() {
     if (mods_start_known || !can_mods() || host->mods_changed()) return;
     mods_start = mods_now(), mods_start_known = true;
@@ -828,6 +833,7 @@ void restart_init() {
     }
     mods_slot = restart_state.add(0);   // (hookshot: the Mods tab's order and switches, 0 as the game started)
     if (mods_slot >= 0) restart_names[mods_slot] = "the mods";
+    mods_keep_start();   // (the mods' switches and order at the start, by name: before any draw or the bridge reads them)
 }
 int restart_slot_of(const Row& r) { return restart_slot[&r - &rows[0]]; }
 /// A row that takes a restart, changed from what the game started with (a row past menu_restart.h's kMax has no slot: never)
@@ -836,7 +842,6 @@ bool restart_changed(const Row& r) {
     return r.value && r.restart && slot >= 0 && row_restart_value(r) != restart_state.start[slot];
 }
 void restart_values(int* now) {
-    mods_keep_start();
     for (int i = 0; i < (int)std::size(rows); i++)
         if (restart_slot[i] >= 0) now[restart_slot[i]] = row_restart_value(rows[i]);
     if (mods_slot >= 0) {   // (the mods' order and switches: 0 while they are the start's, else a number for them)
@@ -5005,7 +5010,6 @@ void menu_tick() {
         if (cur_tab != TAB_MODS) mods_grab = mods_warn = -1;
         if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)
             if (pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: not on this tab)
-            mods_keep_start();   // (before the tab's keys: the mods as the game started, which the restart texts tell the changes from)
             mods_tick(press, changed);
             int now[mr::kMax];   // (a mod switched or moved, told to the restart state as set_row tells a row's change: after
             restart_values(now);   // Later, a mod switched again is asked about at the next close, as a row changed again is)

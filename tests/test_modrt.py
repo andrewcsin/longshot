@@ -48,8 +48,8 @@ def build(cc, out):
                         "-I", str(QJS), str(ROOT / src), "-o", str(obj)], check=True)
         objs.append(str(obj))
     srcs = ["tests/modrt_test.c", "host/modapi/runtime.c", "host/modapi/bindings.c", "host/modapi/services.c",
-            "host/modapi/loader.c", "host/modapi/writes.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
-            "third_party/miniz/miniz.c"]
+            "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/mod_archive.c", "host/mod_json.c",
+            "host/mod_manifest.c", "host/mod_resolve.c", "third_party/miniz/miniz.c"]
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
                    ["-lm", "-lpthread", "-ldl", "-o", str(exe)], check=True)

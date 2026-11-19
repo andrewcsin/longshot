@@ -20,6 +20,7 @@ ANCHOR = re.compile(r"(?://|#)\s*doc: (\S+?)(?:#([^\s)]+))?(?=[\s)]|$)")
 # or definition starts with, the anchor's target)
 RULES = "docs/dev/reference/architecture.md#rules-from-mkw"
 FG_RULES = "docs/dev/reference/architecture.md#frame-generations-presents"
+MODUI_RULES = "docs/dev/reference/architecture.md#mod-ui-in-the-renderer"
 REQUIRED = [
     ("gpu/vk/vk_replay.cpp", "/// A submit on the replay thread: replayed as far", RULES),
     ("gpu/vk/vk_memory.cpp", "// (and the game's pools up to RX_VK_CAPTURE_POOL_MB", RULES),
@@ -34,6 +35,8 @@ REQUIRED = [
     ("gpu/vk/vk_replay.cpp", "/// (longshot) The frame slots present_image uses while frame generation runs", FG_RULES),
     ("gpu/vk/vk_main.cpp", "// (longshot) A fixed frame generation multiplier's set is presented ahead", FG_RULES),
     ("gpu/vk/vk_imgui.cpp", "// (in a window, what a present's copy used is let go this many presents later", FG_RULES),
+    ("host/modapi/ui.c", "const MkwVkUiSnapshot *modui_host_snapshot(void) {", MODUI_RULES),
+    ("gpu/vk/vk_modui.cpp", "void modui_tick() {", MODUI_RULES),
 ]
 
 

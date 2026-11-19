@@ -118,6 +118,8 @@ struct ModRt {
     /* the fields of a service's own error (QuotaError's scope...), in lsapi_status_fields' order (modrt_error_fields) */
     char fields[2][128];
     int writes;           /* writes the game took from this mod (writes.c): the first is logged at info, the rest at debug */
+    /* its UI (host/modapi/ui.h): made at its first commit, given back with it; NULL none */
+    struct ModUi *ui;
 };
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */

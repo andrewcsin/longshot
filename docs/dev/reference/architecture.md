@@ -440,6 +440,34 @@ Each line below is enforced by a game-free check under `tests/` ([run the checks
 - **Mesh compute fallback pipelines** use a static vertex stride. Binding one invalidates dynamic strides, so the draw
   path drops both vertex-bind skip caches at that bind.
 
+## Mod UI in the renderer
+
+Script mods describe their UI as trees the host keeps (`host/modapi/ui.c`); the renderer lays them out and draws them
+(`gpu/vk/vk_modui.cpp`, `gpu/vk/modui_layout.cpp`). The channel, its caps and its elements are
+[modding/ui.md](../../modding/ui.md). These rules keep the two threads apart and the game untouched when no mod has a UI.
+`tests/test_modui.py` checks them in the source and runs the host's side; `tests/test_modui_layout.py` runs the layout.
+
+1. **The renderer reads one immutable snapshot, never a tree being edited.** The host builds a snapshot of every mounted
+   tree, composed across mods, at the end of the acquire phase on the game's main thread, into one block it never
+   changes, and publishes it with an atomic exchange (`modui_frame_end`). The renderer takes it once a present on the
+   thread that presents (`MkwVkHost.ui_snapshot`, `modui_tick`) and reads it until its next call; the call that returns a
+   newer one hands the older back on a lock-free stack, and the host frees it at its next build. No lock is shared
+   between the two (the events coming back take a short spin lock of their own, `modui_host_post`), and no pointer into a
+   snapshot is kept past the next call.
+2. **Nothing without a mod UI.** With no mod that has mounted anything there is no snapshot: `ui_snapshot` is one relaxed
+   load that returns NULL, `modui_tick` returns after it, `modui_shown` is a pointer check, and the menu's record makes no
+   ImGui frame for it (`menu_record`). Nothing in `host/modapi/ui.c` is allocated before a mod's first commit (gate 5,
+   [parity-gates.md](../../parity-gates.md)).
+3. **A focused mod window holds the game's input back as the menu does, and the menu stays on top.** Its keys are taken
+   from the window's queue before the menu reads them (`modui_tick` runs first in `menu_tick`), so Esc closes the window
+   instead of opening the menu; the game sees option 1 set (`MkwVkRenderer.option`) and the mouse is let go
+   (`WM_APP + 8`). F1, Insert and the controller's menu button still open the menu, which then has every input, and draws
+   over the mods' HUD and windows.
+4. **The renderer never changes a mod's value.** A press, a step of a Choice or a Slider, a Toggle flipped is an event
+   (`MkwVkHost.ui_post`) for the mod's next frame; the value shown is the mod's until it sends another. A text field's
+   text while it is typed into is the one exception (shown at once, sent as change events), and a window the player
+   closes is hidden by the host at once whatever the mod does.
+
 ## The Insert menu
 
 Every row of the Insert (F1) menu belongs to a feature module: one feature's rows in a file of `gpu/vk/menu/`, with the

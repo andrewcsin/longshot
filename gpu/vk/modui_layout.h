@@ -1,0 +1,116 @@
+// (longshot) Script mods' UI: the layout of a snapshot's trees (gpu/vk/modui_snapshot.h), apart from drawing (vk_modui.cpp) so
+// that the game-free tests lay out synthetic trees with a stand-in for the fonts (tests/test_modui_layout.py). A flexbox
+// subset (spec 11.4): gap, padding, grow, width, height, align, justify, wrap, in the 1920x1080 virtual space; what each
+// element is by default is the Insert menu's look (docs/modding/ui.md, "Layout").
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "modui_snapshot.h"
+
+namespace mkwvk::modui {
+
+struct Rect {
+    float x = 0, y = 0, w = 0, h = 0;
+};
+inline Rect intersect(const Rect& a, const Rect& b) {
+    const float x0 = a.x > b.x ? a.x : b.x, y0 = a.y > b.y ? a.y : b.y;
+    const float x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w, y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
+    return Rect{x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0};
+}
+
+// ---- the defaults: the Insert menu's sizes at 1080 lines (its points times 1.5), in virtual px ----
+constexpr float kTextBody = 27, kTextSmall = 21, kTextTitle = 32;   // (the menu's 18, 14 and 21 points)
+constexpr float kLine = 1.3f;            // (lines of wrapped text, em apart: vk_ui.h para)
+constexpr float kGap = 12;               // (Row, Column, Section, Tab, Grid, a window's and the settings page's column)
+constexpr float kListGap = 6;
+constexpr float kRowH = 60;              // (an input's row: the menu's 40 points)
+constexpr float kInputW = 540;           // (an input's width with no room given: the menu's column)
+constexpr float kButtonPadY = 10, kButtonPadX = 24, kButtonMinH = 56, kButtonMinW = 120;
+constexpr float kBadgePadY = 4, kBadgePadX = 12, kBadgeMinH = 32;
+constexpr float kWindowPad = 24, kTitleBar = 54, kWindowW = 720;
+constexpr float kSectionGap = 8;         // (under a Section's title)
+constexpr float kTabStrip = 52;
+constexpr float kProgressH = 12, kProgressW = 240;
+constexpr float kDividerT = 2, kDividerMargin = 6;
+constexpr float kPromptH = 40;
+constexpr float kScrollMinH = 60;        // (a Scroll or List a column shrinks to fit keeps this much)
+constexpr float kHudGap = 12;
+
+/// How the renderer's fonts measure text (the tests give a stand-in): w and h of text at px (virtual), wrapped at wrap (0: one
+/// line per explicit line), lines kLine em apart as drawn
+struct TextMeasure {
+    void* user = nullptr;
+    void (*size)(void* user, const char* text, size_t len, float px, bool bold, float wrap, float* w, float* h) = nullptr;
+};
+
+/// The renderer's own state that layout reads, by node index (null: all 0): a Scroll's (or List's) offset, an uncontrolled
+/// Tabs' selected tab
+struct Inputs {
+    const float* scroll = nullptr;
+    const int* tab = nullptr;
+};
+
+struct Laid {
+    Rect box;               // the node's place: virtual px, scrolled
+    Rect clip;              // what of it may show (its scrolling ancestors and its surface): w or h 0 none
+    float content_h = 0;    // Scroll, List: the height of what scrolls
+    int tab = 0;            // Tabs: the tab shown
+    bool hidden = true;     // not laid out: a Tab not shown, or inside one, or not reached
+};
+
+/// The text size of a Text (or an Icon's), in virtual px
+float text_px(const MkwVkUiSnapshot& s, int node);
+/// Whether an element's children run along x (Row, Button, Badge) or y (the rest that hold children)
+bool horizontal(int type);
+/// An element's padding (top, right, bottom, left) and its gap, its own or its default
+void padding_of(const MkwVkUiNode& n, float out[4]);
+float gap_of(const MkwVkUiNode& n);
+
+class Layout {
+public:
+    Layout(const MkwVkUiSnapshot& s, const TextMeasure& m, const Inputs& in);
+    /// The size node wants with at most max_w x max_h of room (a negative or infinite one: no limit)
+    void measure(int node, float max_w, float max_h, float* w, float* h);
+    /// node and its subtree placed in r (virtual px), shown within clip: into out
+    void place(int node, Rect r, Rect clip);
+    std::vector<Laid> out;   // (by node index)
+
+private:
+    struct Item {
+        int node;
+        float main, cross, grow;
+        bool fixed_cross;
+    };
+    void flex(int node, float inner_w, float inner_h, bool definite, std::vector<Item>& items, std::vector<int>& line_end,
+              std::vector<float>& line_cross);
+    void text_size(int node, float max_w, float* w, float* h);
+    const MkwVkUiSnapshot& s_;
+    TextMeasure m_;
+    Inputs in_;
+};
+
+/// The virtual screen for a window of w x h pixels: its scale (pixels per virtual px), and where the virtual space's (0, 0)
+/// is in pixels. On a screen wider than 16:9 the virtual space is wider than 1920 (its height 1080) and the HUD reaches the
+/// screen's edges, as host/hos_wide_ui.c places the game's HUD; middle (the HUD layout row's Middle 16:9) keeps it to the
+/// middle 1920x1080. On a narrower one it is taller than 1080 (its width 1920)
+struct Screen {
+    float scale = 1, ox = 0, oy = 0;
+    Rect v;   // (the virtual space shown: from 0, 0)
+};
+Screen screen_for(float w, float h, bool middle);
+
+/// A HUD region's cell of the screen v: the 3x3 grid of v inside margin
+Rect hud_cell(int region, Rect v, float margin);
+/// HUD roots of one region stacked in their cell in load order, never over each other: from the top (top row), the middle
+/// (middle row) or the bottom (bottom row); across by each one's anchor (MKWVK_UI_ALIGN_*: DEFAULT is the region's side).
+/// sizes: each root's measured size (w, h). Their rects, in order
+std::vector<Rect> hud_stack(int region, Rect cell, const std::vector<Rect>& sizes, const std::vector<int>& anchors, float gap);
+
+/// The focusable nearest from cur in a direction (0 up, 1 down, 2 left, 3 right) among rects, by the edge distance along
+/// it and the overlap across it: its index, or -1 when there is none that way
+int nav(const std::vector<Rect>& rects, int cur, int dir);
+
+}  // namespace mkwvk::modui

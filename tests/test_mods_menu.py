@@ -162,6 +162,16 @@ def main():
     need(ver >= 36 and "int (*mod_code)(int i, const char **warning);" in api and
          re.search(r"hos_cheat_set,\s*hos_mod_code,", backend) and "host->version >= 36 && host->mod_code" in menu,
          "MkwVkHost has no mod_code (API version 36), or the host or the menu does not use it")
+    # (version 37: whether a switched mod's code waits for a build; the restart line and question say "needs a build" for it,
+    # and the question what applies when)
+    need(ver >= 37 and "int (*mod_build)(int i);" in api and re.search(r"hos_mod_code,[^\n]*\s*hos_mod_build,", backend) and
+         "host->version >= 37 && host->mod_build && host->mod_build(i)" in menu,
+         "MkwVkHost has no mod_build (API version 37), or the host or the menu does not use it")
+    need("mod_needs_build(i)})" in block(menu, "std::vector<mr::Mod> mods_now() {") and
+         'i18n::tr("its code needs a build")' in block(menu, "RestartTexts restart_texts() {"),
+         "the restart texts do not say which switched mods' code waits for a build (menu_restart.h mod_changes' build)")
+    need("if (m.build)" in block(menu, "std::string counted_mods(const mr::ModChanges& m) {"),
+         "the Restart needed line's count of mods does not say how many need a build")
     need(re.search(r"hos_prompts_live_parts,\s*host_screen_size,\s*host_take_text,\s*hos_options_file,\s*hos_audio_output_count,\s*hos_audio_output_info,\s*hos_audio_output_select,\s*hos_audio_output_state,\s*hos_mic_test,\s*hos_perf_info,\s*host_main_thread_times,\s*host_out_of_memory,\s*hos_monitor_count,\s*hos_monitor_info,\s*hos_monitor_select,\s*hos_perf_tracking,\s*hos_sdl_rumble_test,\s*hos_nfc_count,\s*hos_nfc_name,\s*hos_nfc_tap,\s*hos_nfc_state,\s*hos_nfc_dir,\s*hos_nfc_scan,\s*hos_nfc_scan_name,\s*hos_ab_frame,[^\n]*\s*hos_mod_info,\s*hos_mod_edit,\s*hos_mods_changed,\s*hos_cheat_info,\s*hos_cheat_set", backend),
          "host/rx_backend.c does not give the back end the mods' functions, in MkwVkHost's order")
     titles = re.search(r"tab_titles\[TAB_COUNT\] = \{([^}]*)\}", menu).group(1)
@@ -177,7 +187,7 @@ def main():
     need("mr::mod_changes(mods_start, mods_now()," in menu,
          "the restart line and question do not name the mods a restart would switch (menu_restart.h mod_changes)")
     line = block(menu, "std::string restart_line(")
-    need("mr::line_forms(t.rows," in line and "mr::mods_part(t.mods, counted_mods(mods)," in line,
+    need("mr::line_forms(t.rows," in line and "mr::mods_part(t.mods, counted_mods(t.mods)," in line,
          "the Restart needed line does not group the mods after the rows (one by name, more as a count, the order after them: "
          "menu_restart.h mods_part and line_forms)")
     # (restart_texts asks the host for every mod: the line takes the caller's, so the Mods tab asks once a frame, not twice)
@@ -193,6 +203,8 @@ def main():
     ask = ask[:ask.index("\n}\n")]
     need("counted_settings(" in ask and "counted_mods(" in ask and "t.mods.switched" in ask and "ui::diamond(" in ask,
          "the restart question does not count the settings and the mods and list them under it")
+    need("t.mods.build ?" in ask and "build_h" in ask and "Everything else applies at the restart." in ask,
+         "the restart question does not say, when a mod's code waits for a build, what applies at the restart and what at a build")
     at = menu.find("if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)")
     keys = menu[at:menu.find("} else {", at)] if at >= 0 else ""
     order = [keys.find(s) for s in ("mods_tick(press, changed);", "restart_state.note(now);")]

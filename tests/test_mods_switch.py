@@ -18,7 +18,8 @@ of A's bytes and wins it. Checks:
   E's byte is set back to the game's; C's and D's switches stay off (the code in the game is not these files') and the
   Mods tab says their files wait for a build; B's lines say neither that its patches stay in the game nor that they
   wait; S2's one file is its own switch's, not counted for S1's (the review's finding 6); a byte outside the game's
-  memory is left and said;
+  memory is left and said; hos_mod_build (the Mods tab's "needs a build") for each mod as switched and switched the other
+  way: a switched mod's code needs none either way, C, D and E need one to be on with their code, X and G to be off without it;
 - A's file saved again with other bytes, then a build that keeps the translated game (the same table, a new list):
   A's switch is on (finding 1: with the names and hashes in the table it stayed off for good);
 - B switched on and A off (mods.json): the next start has B's bytes and the game's own where A wrote;
@@ -76,6 +77,8 @@ void hos_mods_init(const char *image_path);
 void hos_patch_switch_offer(void);
 void hos_patch_switch_apply(void);
 int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);
+void hos_mod_edit(int i, int op);
+int hos_mod_build(int i);
 extern const uint32_t hos_patch_count;
 extern uint8_t hos_patch_on[];
 static const struct { unsigned at; unsigned char byte; } image[] = {%(image)s};   /* (image.bin: every switch on) */
@@ -90,7 +93,14 @@ int main(void) {
         if (test_mem[a]) printf("mem %%x %%x\n", a, test_mem[a]);
     const char *name, *detail, *note;
     int on;
-    for (int i = 0; hos_mod_info(i, &name, &detail, &note, &on); i++) printf("mod %%s|%%d|%%s|%%s\n", name, on, detail, note);
+    for (int i = 0; hos_mod_info(i, &name, &detail, &note, &on); i++)
+        printf("mod %%s|%%d|%%s|%%s|%%d\n", name, on, detail, note, hos_mod_build(i));
+    if (getenv("TEST_FLIP"))   /* (each mod switched the other way, as the Mods tab would, and back: whether its code then waits) */
+        for (int i = 0; hos_mod_info(i, &name, &detail, &note, &on); i++) {
+            hos_mod_edit(i, !on);
+            printf("flip %%s|%%d\n", name, hos_mod_build(i));
+            hos_mod_edit(i, on);
+        }
     return 0;
 }
 '''
@@ -168,12 +178,18 @@ class FakeMain:
 class Start:
     """one start of the fixture: the switches, the memory, the mods' lines, the log"""
 
-    def __init__(self, exe, game):
+    def __init__(self, exe, game, flip=False):
         env = dict(os.environ, HOS_MODS=str(game / "mods"), TEST_ROMFS=str(game / "romfs"), TEST_GAME_EXE=str(exe))
+        if flip:   # (the fixture switches each mod and back, which writes mods.json: kept as it was for the next start)
+            env["TEST_FLIP"] = "1"
+            kept = (game / "mods.json").read_bytes()
         r = subprocess.run([str(exe)], env=env, cwd=game, capture_output=True, text=True, timeout=60)
+        if flip:
+            (game / "mods.json").write_bytes(kept)
         check(r.returncode == 0, "the fixture failed (exit %d)\n%s%s" % (r.returncode, r.stdout, r.stderr))
         self.out = r.stdout
         self.on, self.mem, self.mods = [], {}, {}
+        self.build, self.flip = {}, {}   # (hos_mod_build: as the mod is switched, and switched the other way)
         self.log = [line[5:] for line in self.out.splitlines() if line.startswith("log: ")]
         for line in self.out.splitlines():
             if line.startswith("on "):
@@ -181,8 +197,12 @@ class Start:
             elif line.startswith("mem "):
                 self.mem[int(line.split()[1], 16)] = int(line.split()[2], 16)
             elif line.startswith("mod "):
-                name, on, detail, note = line[4:].split("|")
+                name, on, detail, note, build = line[4:].split("|")
                 self.mods[name] = (on == "1", detail, note)
+                self.build[name] = build == "1"
+            elif line.startswith("flip "):
+                name, build = line[5:].split("|")
+                self.flip[name] = build == "1"
 
     def logged(self, text):
         return any(text in line for line in self.log)
@@ -279,7 +299,7 @@ def main():
             return [int(k in on) for k in sorted(live, key=live.get)]
 
         # ---- the first start: A and S2 on, B and S1 off, E left out; C's and D's files are not the ones the code was made from
-        s = Start(exe, game)
+        s = Start(exe, game, flip=True)
         check(s.on == bytes_on({0, 7}), "the switches at the first start: %r\n%s" % (s.on, s.out))
         check(s.mem == want({0, 7}) and s.mem[0x10] == 0xA1 and s.mem[0x11] == 0xA2 and s.mem[0x20] == 0xF1 and s.mem[0x30] == 0x91
               and s.mem[0x40] == 5 and s.mem[0x50] == 0xF2 and s.mem[0x60] == 7 and s.mem[0x900] == 9 and s.mem[0x70] == 10
@@ -309,6 +329,15 @@ def main():
               and s.logged("ExeFS patches: 2 of 6 switched mods on") and s.logged("02-b: ExeFS b.ips: built into the game, switched with its mod")
               and s.logged("(some lie outside the game's memory: left)"), "the log's lines for the switches:\n" + s.out)
         check(not s.logged("belong to mods that are off or gone"), "the log says code stays in the game:\n" + s.out)
+        # (hos_mod_build, the menu's "needs a build": a switched mod's code goes with a restart, either way; a mod whose files
+        # are not the build's (C, D) or that was left out (E) needs one to be on with its code; a mod built in for good (X, G)
+        # needs one to be off without it. Switched off, C and D need none: their code never went in)
+        builds = {"01-a": (False, False), "02-b": (False, False), "03-c": (True, False), "04-d": (True, False),
+                  "05-x": (False, True), "06-e": (False, True), "07-g": (False, True), "08-s1": (False, False),
+                  "09-s2": (False, False)}
+        check({n: (s.build[n], s.flip[n]) for n in builds} == builds,
+              "hos_mod_build (as switched, switched the other way): %r, not %r"
+              % ({n: (s.build.get(n), s.flip.get(n)) for n in builds}, builds))
 
         # ---- finding 1: A's file saved again (other bytes, the same writes), then a build that keeps the translated game:
         # the same table, the list written again with the file's new hash

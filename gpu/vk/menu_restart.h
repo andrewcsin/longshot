@@ -1,7 +1,7 @@
 /* The Insert menu's rows that take a restart (vk_menu.cpp: GPU device, Output resolution, Profile, Aspect ratio,
    Robust buffers), as plain code: which of them differ from what the game started with, whether closing the menu asks to
-   restart, and the rows' names as the menu lists them; and for the Mods tab, which mods a restart would switch, and the
-   forms the "Restart needed" line can take. No Vulkan, no menu: tests/test_menu_restart.cpp checks it. */
+   restart, and the rows' names as the menu lists them; and for the Mods tab, which mods a restart would switch (and which
+   of them have code that waits for a build), and the forms the "Restart needed" line can take. No Vulkan, no menu: tests/test_menu_restart.cpp checks it. */
 #pragma once
 
 #include <string>
@@ -69,26 +69,35 @@ inline std::string names(const char* const* names, int n, unsigned mask, const c
     return s;
 }
 
-/// (the Mods tab) A mod as the restart texts need it: its folder's name and whether it is on
+/// (the Mods tab) A mod as the restart texts need it: its folder's name, whether it is on, and whether, switched so, it has code
+/// a restart does not switch (the host's mod_build: code not built in yet, or built in for good; a restart applies the rest)
 struct Mod {
     std::string name;
     bool on;
+    bool build = false;
 };
 
 /// What a restart would change in the mods
 struct ModChanges {
     std::vector<std::string> switched;   // a text a mod whose switch is not the start's, in the list's order now
     bool moved = false;                  // the mods' order is not the start's
+    int build = 0;                       // of switched, those whose code waits for a build (Mod::build)
 };
 /// The mods as they are now against the mods as the game started: a mod whose switch differs as "<name> (<on>)" or
-/// "<name> (<off>)", and whether the order differs
-inline ModChanges mod_changes(const std::vector<Mod>& start, const std::vector<Mod>& now, const char* on, const char* off) {
+/// "<name> (<off>)", "<name> (<on>, <build>)" when its code waits for a build (now's Mod::build, a build given), and whether
+/// the order differs
+inline ModChanges mod_changes(const std::vector<Mod>& start, const std::vector<Mod>& now, const char* on, const char* off,
+                              const char* build = nullptr) {
     ModChanges out;
     out.moved = start.size() != now.size();
     for (size_t i = 0; i < now.size(); i++) {
         if (i < start.size() && start[i].name != now[i].name) out.moved = true;
-        for (const Mod& s : start)
-            if (s.name == now[i].name && s.on != now[i].on) out.switched.push_back(now[i].name + " (" + (now[i].on ? on : off) + ")");
+        for (const Mod& s : start) {
+            if (s.name != now[i].name || s.on == now[i].on) continue;
+            const bool waits = now[i].build && build;
+            out.switched.push_back(now[i].name + " (" + (now[i].on ? on : off) + (waits ? std::string(", ") + build : "") + ")");
+            out.build += waits;
+        }
     }
     return out;
 }

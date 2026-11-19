@@ -100,6 +100,21 @@ int main() {
     CHECK("rows and one mod: its name while it fits, the count before a row gives way",
           mr::line_forms({"Profile"}, "1 setting", "Music (Off)", "1 mod") ==
               (Texts{"Profile, Music (Off)", "Profile, 1 mod", "1 setting, Music (Off)", "1 setting, 1 mod"}));
+    // a code mod whose code a restart does not switch (the host's mod_build, now's): said after its On or Off, and counted
+    const Mods coded = {{"Textures", true}, {"Randomizer", true, true}, {"Music", false, true}};
+    ch = mr::mod_changes(start, coded, "On", "Off", "its code needs a build");
+    CHECK("a switched mod's code that waits for a build is said", ch.switched == (Texts{"Randomizer (On, its code needs a build)",
+                                                                                       "Music (Off, its code needs a build)"}) &&
+                                                                     ch.build == 2 && !ch.moved);
+    ch = mr::mod_changes(start, {{"Textures", true, true}, {"Randomizer", true}, {"Music", true, true}}, "On", "Off",
+                         "its code needs a build");
+    CHECK("a mod that waits for a build but is not switched is not listed; a switched one whose code switches with it is plain",
+          ch.switched == Texts{"Randomizer (On)"} && ch.build == 0);
+    ch = mr::mod_changes(start, coded, "On", "Off");
+    CHECK("no build word: as before", ch.switched == (Texts{"Randomizer (On)", "Music (Off)"}) && ch.build == 0);
+    CHECK("the start's build flag is not asked", mr::mod_changes({{"Textures", true, true}}, {{"Textures", false}}, "On", "Off",
+                                                                 "b").switched == Texts{"Textures (Off)"});
+
     // the mods' part of the line (mods_part): one mod's switch by name, more counted, the order after them when it changed too
     auto part = [&](const Mods& now, const char* counted) {
         const mr::ModsPart p = mr::mods_part(mr::mod_changes(start, now, "On", "Off"), counted, "the mods' order");

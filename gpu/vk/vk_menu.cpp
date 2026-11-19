@@ -789,12 +789,15 @@ bool can_mods();      // (the Mods tab, below: whether the host has mods' functi
 // frame is drawn or the control bridge sets a row; only read after that, as restart_state.start is)
 std::vector<mr::Mod> mods_start;
 bool mods_start_known = false;
+/// (a version 37 host) Whether mod i, as it is switched now, has code a restart does not switch: its ExeFS patches or code
+/// modules go in or out at the next build of the game, not at the restart. An older host: never said
+bool mod_needs_build(int i) { return host && host->version >= 37 && host->mod_build && host->mod_build(i); }
 /// The mods as the Mods tab has them now, in the list's order
 std::vector<mr::Mod> mods_now() {
     std::vector<mr::Mod> out;
     const char *n, *d, *o;
     int e;
-    for (int i = 0; can_mods() && host->mod_info(i, &n, &d, &o, &e); i++) out.push_back({n, e != 0});
+    for (int i = 0; can_mods() && host->mod_info(i, &n, &d, &o, &e); i++) out.push_back({n, e != 0, mod_needs_build(i)});
     return out;
 }
 /// Keeps the mods as the game started with them: the restart line and question name what differs from them. Once, from
@@ -862,7 +865,9 @@ bool restart_ask() {
     return app_window() && restart_state.ask(now);
 }
 /// What a restart would apply, in the menu's language, for the restart line and question: the changed rows by name, the
-/// mods switched ("<name> (Off)") and whether their order changed (menu_restart.h mod_changes)
+/// mods switched ("<name> (Off)"; "<name> (On, its code needs a build)" for a code mod whose patches or modules are not
+/// built in yet, or are built in for good: the restart applies its files, a build its code) and whether their order changed
+/// (menu_restart.h mod_changes). A mod whose warning waits is off and not switched: not here until it is accepted (On)
 struct RestartTexts {
     unsigned all = 0;            // (restart_pending: a bit a slot; 0 nothing waits)
     std::vector<std::string> rows;
@@ -879,7 +884,8 @@ RestartTexts restart_texts() {
             t.rows.push_back(i18n::tr(restart_names[i]));
             continue;
         }
-        if (mods_start_known) t.mods = mr::mod_changes(mods_start, mods_now(), i18n::tr("On"), i18n::tr("Off"));
+        if (mods_start_known)
+            t.mods = mr::mod_changes(mods_start, mods_now(), i18n::tr("On"), i18n::tr("Off"), i18n::tr("its code needs a build"));
         t.mods_unknown = t.mods.switched.empty() && !t.mods.moved;
     }
     return t;
@@ -895,6 +901,12 @@ std::string counted_text(int n, const char* one, const char* other, const char* 
 /// "1 setting", "3 settings"; "1 mod", "2 mods" (the Mods tab's texts have no translations yet: their many form falls back)
 std::string counted_settings(int n) { return counted_text(n, " setting", " settings", " settings (many)"); }
 std::string counted_mods(int n) { return counted_text(n, " mod", " mods", " mods (many)"); }
+/// The mods counted for the line, with those whose code waits for a build: "2 mods", "2 mods (1 needs a build)"
+std::string counted_mods(const mr::ModChanges& m) {
+    std::string s = counted_mods((int)m.switched.size());
+    if (m.build) s += " (" + counted_text(m.build, " needs a build", " need a build", " need a build (many)") + ")";
+    return s;
+}
 /// Everything a restart would apply, a text each: the rows, the mods switched, the order (the question's list, the log)
 std::vector<std::string> restart_all(const RestartTexts& t) {
     std::vector<std::string> out = t.rows;
@@ -1890,11 +1902,10 @@ void text_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const TextField& f, bool sel, boo
 }
 /// "Restart needed: " and what waits for it (t: restart_texts, the caller's of this frame), on one line of width: the rows
 /// changed by name (the last ones as "and N more", or all as "N settings", when they do not fit), then the mods as a group:
-/// one mod's switch or the order by name, more of them counted, "2 mods", the order after them when it changed too
-/// (menu_restart.h mods_part, line_forms: the first form that fits)
+/// one mod's switch or the order by name ("Randomizer (On, its code needs a build)"), more of them counted, "2 mods" or "2 mods
+/// (1 needs a build)", the order after them when it changed too (menu_restart.h mods_part, line_forms: the first form that fits)
 std::string restart_line(ui::Ctx& c, const RestartTexts& t, float px, float width) {
-    const int mods = (int)t.mods.switched.size();
-    mr::ModsPart part = mr::mods_part(t.mods, counted_mods(mods), i18n::tr("the mods' order"));
+    mr::ModsPart part = mr::mods_part(t.mods, counted_mods(t.mods), i18n::tr("the mods' order"));
     if (t.mods_unknown) part.named = i18n::tr(restart_names[mods_slot]);
     std::string line;
     for (const std::string& form : mr::line_forms(t.rows, t.rows.empty() ? "" : counted_settings((int)t.rows.size()), part.named,
@@ -3005,8 +3016,10 @@ void draw_debug_warning(ui::Ctx& c) {
 void draw_ask(ui::Ctx& c) {
     const float s = c.s, W = 560 * s;
     // (the question counts what a restart applies, "Restart to apply 1 setting and 2 mods?", and lists it under that, a line
-    // each: the rows changed, the mods switched with On or Off, the order when mods are listed. Eight lines at most, the last
-    // one then how many more. The window is as tall as its lines: as before for a question of one line and no list)
+    // each: the rows changed, the mods switched with On or Off (and "its code needs a build" for a code mod whose code the
+    // restart does not switch), the order when mods are listed. Eight lines at most, the last one then how many more; under
+    // them, when a mod's code waits for a build, what applies when. The window is as tall as its lines: as before for a
+    // question of one line and no list)
     const RestartTexts t = restart_texts();
     const int mods = (int)t.mods.switched.size();
     std::vector<std::string> what;
@@ -3019,8 +3032,12 @@ void draw_ask(ui::Ctx& c) {
     lines.insert(lines.end(), t.mods.switched.begin(), t.mods.switched.end());
     if (mods && t.mods.moved) lines.push_back(i18n::tr("the mods' order"));
     const int shown = (int)std::min(lines.size(), (size_t)8);
+    const char* build = t.mods.build ? i18n::tr("A mod's code that needs a build goes in or out when the game is built again "
+                                                "(Longshot Builder). Everything else applies at the restart.")
+                                     : nullptr;
     const float th = ui::para(c, c.f.body, 19 * s, ImVec2(), 0, ask.c_str(), W - 56 * s, false), lh = 25 * s;
-    const float list_h = shown ? 6 * s + shown * lh : 0, note_mid = std::max(124 * s, 64 * s + th + list_h + 14 * s);
+    const float build_h = build ? 6 * s + ui::para(c, c.f.body, 16 * s, ImVec2(), 0, build, W - 56 * s, false) : 0;
+    const float list_h = shown ? 6 * s + shown * lh : 0, note_mid = std::max(124 * s, 64 * s + th + list_h + build_h + 14 * s);
     const float H = note_mid + 108 * s;
     const ImVec2 p((c.w - W) * 0.5f, (c.h - H) * 0.5f), q = p + ImVec2(W, H);
     ui::shadow(c, p, q, 30 * s, 1.0f, 8 * s);
@@ -3039,6 +3056,7 @@ void draw_ask(ui::Ctx& c) {
         ui::text_mid(c, c.f.body, 17 * s, p.x + 54 * s, ly + lh * 0.5f, rest ? ui::kSoft : ui::kInk,
                      fit(c, c.f.body, 17 * s, W - 82 * s, text, false).c_str());
     }
+    if (build) ui::para(c, c.f.body, 16 * s, ImVec2(p.x + 28 * s, ly + 6 * s), ui::kSoft, build, W - 56 * s);
     ui::text_mid(c, c.f.body, 16 * s, p.x + 28 * s, p.y + note_mid, ui::kSoft, "Progress since your last save is lost.");
     const float bw = 210 * s, bh = 46 * s, gap = 24 * s, by = p.y + note_mid + 36 * s, x0 = (p.x + q.x) * 0.5f - bw - gap * 0.5f;
     const char* labels[2] = {"Later", "Restart Now"};

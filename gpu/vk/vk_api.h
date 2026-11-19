@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 36
+#define MKWVK_API_VERSION 37
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -348,6 +348,11 @@ typedef struct MkwVkHost {
        code or whose code is accepted. Such a mod is off and mod_edit's op 1 does not turn it on: op 4 accepts the warning,
        keeps the code's hash in mods.json and turns the mod on */
     int (*mod_code)(int i, const char **warning);
+    /* (version 37, longshot) whether mod i, as it is switched now, has code a restart does not switch (host/mods.c): 1 on, with
+       ExeFS patches or code modules not in the game yet (or in another order than at the build with a mod writing the same
+       bytes), or off, with code built in for good; 0 for a mod whose switch a restart applies whole (RomFS, cheats, the ExeFS
+       patches the build made a switch). The restart line and question say "needs a build" for it */
+    int (*mod_build)(int i);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

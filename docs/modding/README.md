@@ -8,6 +8,7 @@ Two kinds of mod, at two stages:
 | Kind | State | Read |
 |---|---|---|
 | **File mods**: folders whose `romfs` replaces or adds the game's files (textures, models, text, sounds) | Work today | [Using mods](../using-mods.md) (players), [the file contract](../mods.md) (authors) |
+| **Texture packs**: your own PNG images named for the game's textures, swapped in by the renderer at any resolution (no RomFS file changes) | Preview: read and replaced, not yet confirmed in a game run for every texture | [Texture packs](textures.md) |
 | **Script mods**: JavaScript or TypeScript that reads the game and reacts to it, through the `longshot` API and with the player's permission | Preview: the API, its types and a fake game to test against; the game runs them (not yet played with) | [The author's guide](scripting.md) |
 
 For script mod authors:

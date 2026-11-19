@@ -214,6 +214,9 @@ Game data stays on the PC (spec 12.5): `romfs.read` or `memory.read` cannot be h
 off the PC (`net`'s origins, `net:...`, `net.lan`, `session`); such a manifest is refused (field `permissions`). All the
 origins together (`net` and the `net:` permissions of both lists) are at most 64.
 
+`gfx.textures` with a `textures/` folder makes the mod a texture pack: [textures.md](textures.md) says how its images are
+named and used.
+
 **A folder with `mod.json` brings no code by the emulator path.** Its `exefs/` patches and `cheats/` are not applied,
 and the game build (`nx2/exefs_patches.py`) leaves the folder out with everything below it, whether the mod is on or
 off: a manifest mod changes the game's code only through the unsafe tier (`exefs`, `hooks.unsafe`), behind the player's

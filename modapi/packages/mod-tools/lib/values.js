@@ -105,6 +105,11 @@ export function checkValue(schema, type, value, where) {
       }
       return null;
     }
+    case "handle":
+      // (a handle as the fake game's services give it, {$handle, id, generation}: the prelude turns it into the opaque
+      //  object a script holds, and checks a script's handle arguments itself, so a script never makes one of these)
+      return value !== null && typeof value === "object" && value.$handle === type.name && Number.isSafeInteger(value.id)
+        && value.id > 0 && Number.isSafeInteger(value.generation) ? null : where + " must be a " + type.name + " handle";
     case "enum": {
       const e = schema.enums.find((x) => x.name === type.name);
       return e.values.includes(value) ? null : where + " must be one of " + e.values.map((v) => JSON.stringify(v)).join(", ");

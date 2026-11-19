@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `f26230ea57faa1de`).
+This guide describes API **0.1** (schema sha256 `8aedcae3be160d76`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -365,6 +365,8 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/time` | Real-time timers: `after` and `every`, in seconds of the clock on the wall, menus and loading included. | `after`, `every` | `none` | [longshot/time](reference.md#longshottime) |
 | `longshot/input` | The controller (spec 9.9): the mod's actions from its keybind settings, the pad as the game reads it, a filter on what the game reads, timed presses, rumble, and the mouse for a mod's own window. | `action`, `press`, `rumble`, `pad`, `pointer` | `input.read`, `input.write` | [longshot/input](reference.md#longshotinput) |
 | `longshot/camera` | The camera (spec 9.10): its view each frame, and a view a mod sets in its place under the claim `camera`. | `state`, `override` | `camera.write`, `state.read` | [longshot/camera](reference.md#longshotcamera) |
+| `longshot/rules` | Data rules (spec 8.2): values a mod sets ahead of time that the game applies in C on its own threads, never a script call on a hot path. | `remove`, `damageTaken`, `damageDealt` | `state.write` | [longshot/rules](reference.md#longshotrules) |
+| `longshot/actors` | The game's live actors (spec 9.3): a frozen list each frame, handles, and their spawned, removed and died events. | `list`, `info`, `alive`, `removed`, `spawned`, `died` | `actors.read` | [longshot/actors](reference.md#longshotactors) |
 
 Reserved for later versions (importing one is refused, naming why): `longshot/worker`.
 <!-- /generated:modules -->
@@ -506,6 +508,7 @@ Your manifest lists the permissions the mod needs (`permissions`) and those it m
 | `state.read` | Can see what happens in your game | low |
 | `storage` | Can keep its own data on this PC | low |
 | `state.write` | Can change your game and what gets saved | medium |
+| `actors.read` | Can see the characters and enemies around you | low |
 | `items.read` | Can see the items you find and the places you take them from | low |
 | `input.read` | Can see the buttons you press on your controller | low |
 | `input.write` | Can press buttons for you, and change what your controller does | medium |
@@ -553,7 +556,7 @@ mount(<Badge />);
   `true` when it is granted already and `false` when the player said no to it earlier in this session (the game asks
   once) or this Longshot does not have it. A name the manifest does not list is `ArgumentError`. A mod may have 4
   requests waiting at once, and all mods together 32 (`LimitError`).
-- `changed` fires (order 6) with `{ permission, granted }` when the player grants or takes back one while the mod runs,
+- `changed` fires (order 9) with `{ permission, granted }` when the player grants or takes back one while the mod runs,
   in the prompt or the Mods tab. A permission taken back stops what needed it from the next call: its events are no
   longer delivered and its calls throw `PermissionError`.
 
@@ -591,9 +594,12 @@ and these events, in the order they fire within a frame, *from the schema:*
 | `update.on(listener)` | `longshot/game` | at the `acquire` phase | main | 2 | `state.read` | [Frame](reference.md#frame-record) |
 | `checked.on(listener)` | `longshot/items` | at the `acquire` phase | main | 3 | `items.read` | [ItemCheckedEvent](reference.md#itemcheckedevent-record) |
 | `granted.on(listener)` | `longshot/items` | at the `acquire` phase | main | 4 | `items.read` | [ItemGrantedEvent](reference.md#itemgrantedevent-record) |
-| `changed.on(listener)` | `longshot/settings` | at the `acquire` phase | main | 5 | `none` | [SettingChanged](reference.md#settingchanged-record) |
-| `changed.on(listener)` | `longshot/permissions` | at the `acquire` phase | main | 6 | `none` | [PermissionChanged](reference.md#permissionchanged-record) |
-| `reloading.on(listener)` | `longshot/dev` | at the `acquire` phase | main | 10 | `none` | [Reloading](reference.md#reloading-record) |
+| `removed.on(listener)` | `longshot/actors` | at the `acquire` phase | main | 5 | `actors.read` | [ActorEvent](reference.md#actorevent-record) |
+| `spawned.on(listener)` | `longshot/actors` | at the `acquire` phase | main | 6 | `actors.read` | [ActorEvent](reference.md#actorevent-record) |
+| `died.on(listener)` | `longshot/actors` | at the `acquire` phase | main | 7 | `actors.read` | [ActorEvent](reference.md#actorevent-record) |
+| `changed.on(listener)` | `longshot/settings` | at the `acquire` phase | main | 8 | `none` | [SettingChanged](reference.md#settingchanged-record) |
+| `changed.on(listener)` | `longshot/permissions` | at the `acquire` phase | main | 9 | `none` | [PermissionChanged](reference.md#permissionchanged-record) |
+| `reloading.on(listener)` | `longshot/dev` | at the `acquire` phase | main | 13 | `none` | [Reloading](reference.md#reloading-record) |
 <!-- /generated:events -->
 
 What that means for you:
@@ -620,7 +626,7 @@ TypeScript catches a typo; at run time `has()` takes any text and says `false` f
 have, so a mod written for a newer API runs on an older game and asks rather than throws. *From the schema:*
 
 <!-- generated:features -->
-`camera`, `camera.override`, `camera.state`, `camera.state.fov`, `dev`, `dev.enabled`, `dev.keep`, `dev.reloading`, `game`, `game.after`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.pause`, `game.state`, `game.state.timeOfDay`, `game.update`, `input`, `input.action`, `input.pad`, `input.pad.intercept`, `input.pad.state`, `input.pointer`, `input.pointer.capture`, `input.press`, `input.rumble`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `permissions`, `permissions.changed`, `permissions.has`, `permissions.request`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `settings`, `settings.changed`, `settings.get`, `settings.set`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`, `time`, `time.after`, `time.every`
+`actors`, `actors.alive`, `actors.died`, `actors.info`, `actors.list`, `actors.removed`, `actors.spawned`, `camera`, `camera.override`, `camera.state`, `camera.state.fov`, `dev`, `dev.enabled`, `dev.keep`, `dev.reloading`, `game`, `game.after`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.pause`, `game.state`, `game.state.timeOfDay`, `game.update`, `input`, `input.action`, `input.pad`, `input.pad.intercept`, `input.pad.state`, `input.pointer`, `input.pointer.capture`, `input.press`, `input.rumble`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `permissions`, `permissions.changed`, `permissions.has`, `permissions.request`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `rules`, `rules.damageDealt`, `rules.damageDealt.add`, `rules.damageTaken`, `rules.damageTaken.add`, `rules.remove`, `settings`, `settings.changed`, `settings.get`, `settings.set`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`, `time`, `time.after`, `time.every`
 <!-- /generated:features -->
 
 ```js

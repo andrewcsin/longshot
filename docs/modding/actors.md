@@ -1,0 +1,74 @@
+# Actors
+
+The game's live actors (the spec's 9.3): Link, enemies, characters, objects with behaviour. `longshot/actors` gives a
+frozen list of them each frame, a handle per actor, and events when one appears, goes or dies. It needs the permission
+`actors.read` ("Can see the characters and enemies around you").
+
+```ts
+import { died, list, spawned } from "longshot/actors";
+import { update } from "longshot/game";
+import log from "longshot/log";
+
+update.on(() => {
+  for (const a of list({ type: "Enemy_Octorok" }))       // this frame's snapshots, frozen
+    if (a.life !== null && a.life <= 2) log.info(`${a.key} is nearly done`);
+});
+spawned.on((e) => log.info(`an Octorok: ${e.key}`), { type: "Enemy_Octorok" });   // a filtered event
+died.on((e) => log.info(`${e.type} defeated`));
+```
+
+The [enemy-hud](../../modapi/examples/enemy-hud) example lists the enemies around Link with their health on the HUD.
+
+## What an actor is here
+
+| `ActorInfo` field | |
+|---|---|
+| `actor` | the actor's handle (below) |
+| `key` | a text naming this actor, the same in each of its snapshots and events and never another's: to keep things by actor |
+| `type` | the game's own name for it: `Player` for Link, `Enemy_Octorok`, `Npc_Mido`; empty when it could not be read |
+| `position` | where it is, in metres, or null |
+| `life`, `maxLife` | its health and most health in quarter hearts, or null for an actor without health |
+| `frame` | the game frame of the snapshot |
+
+`list(filter?)` gives every live actor (or those of a `type`) in the order they appeared, at most 1,024. The list is
+made once a frame, at the frame's serial point after `update`: what it says is the actors as the game left them at the
+end of its last frame. A snapshot never changes; ask again in a later frame.
+
+## Handles
+
+An `Actor` is a handle: an object with no data of its own, only methods. `actor.info()` gives its snapshot this frame,
+or null once it is gone; `actor.alive()` says whether the game still has it. The module's `info(actor)` and
+`alive(actor)` are the same functions. A handle stays its actor's: once the actor is gone, it never reaches the actor
+that takes its place. Handles are not compared with `===` (two snapshots of one actor hold two handle objects): use
+`key` for that.
+
+## Events
+
+| Event | When |
+|---|---|
+| `removed` | an actor is gone: the game deleted it, or stopped updating it for three frames that updated others |
+| `spawned` | an actor appeared: the first frame the game updated it |
+| `died` | an actor's life went from above 0 to 0 (once, until it comes back above 0) |
+
+Each payload is `{ actor, key, type, frame }`, and each event takes a filter instead of options:
+`spawned.on(fn, { type: "Enemy_BigOcto" })` calls `fn` for that type only. They fire in that order, after the items'
+events. When a mod starts listening, the actors already there are not told again; `list()` has them.
+
+**How the game shows its actors** ([docs/actors.md](../actors.md)): Longshot sees each actor the game updates in a
+frame. An actor the game stops updating for a while (perhaps one frozen far from Link) is removed, and spawns again with
+a new key when it moves again. Whether the game freezes far actors, and how far, is still to be seen in a run.
+
+## Testing
+
+The fake game's actors are the ones a test places: `game.setActor(key, { type, life, maxLife, position })` (the key is
+the test's own name for it), `game.removeActor(key)`, and `game.damage({ target: key, hit })` to hit one. As in the
+game, a placed actor is spawned at the next frame's serial point, after `update`, so a HUD reading `list()` at `update`
+shows it a frame later.
+
+## Not yet
+
+- **Writes** (`actors.write`: spawning an actor, setting its life or moving it): no point where a mod's write to an
+  actor is safe was found yet ([docs/actors.md](../actors.md#life-writes-from-a-mod-why-not-yet)).
+- **Labels in the world** over an actor (`<World at={actor}>`, the spec's 10.2) come with the world layer.
+- **`damaged`** (each hit as an event): hits happen on the game's threads; a mod changes them with
+  [rules](rules.md), and sees their result in `life`.

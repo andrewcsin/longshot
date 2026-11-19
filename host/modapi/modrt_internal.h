@@ -82,6 +82,8 @@ typedef struct {
     int exclusive;        /* a filter's that took its claim (lsapi_filters[filter].claim): given back with off() */
     int has_handle;       /* an event of one handle (an Action's pressed): only that handle's fire reaches it */
     lsapi_handle handle;
+    void *match;          /* a filtered event's filter (its struct, lsapi_event_info.filter_size, strings copied after
+                             it: one malloc), NULL for none; freed with the slot (modrt_sub_clear) */
 } ModRtSub;
 #define MODRT_CALLBACK (-2)   /* (not -1: a filter's subscription has event -1) */
 
@@ -124,6 +126,7 @@ struct ModRt {
     JSRuntime *rt;
     JSContext *cx;
     JSClassID handle_class;
+    JSValue handle_proto[LSAPI_HANDLE_COUNT + 1];   /* each handle type's prototype: its methods (bindings.c) */
     JSValue display;      /* the prelude's display(): a value as log prints it */
     JSValue make_error;   /* the prelude's makeError(name, message, ...fields): an instance of the mod's own error class */
     JSAtom atom_dispose;  /* Symbol.dispose, for a subscription's [Symbol.dispose] */
@@ -219,6 +222,8 @@ extern int64_t modrt_frame_no;
 void modrt_reap(void (*on_gone)(const ModRt *m));
 
 /* ---- the adapter (bindings.c) ---- */
+/* A subscription's slot emptied: its listener and its filter given back (off(), and the runtime's end) */
+void modrt_sub_clear(ModRt *m, ModRtSub *s);
 
 /* The API's objects (one per namespace, from the generated tables), kept on the ModRt: the modules a script imports
    ("longshot", "longshot/game"...) are made from them when it first imports one. Nothing goes on the global */
@@ -464,6 +469,21 @@ void modrt_game_camera_watch(int on);
 int modrt_game_camera_read(double eye[3], double target[3], double *fov, int *has_fov);
 /* The view the game builds from now on: on, with eye, target and fov (degrees; 0: the game's); off restores the game's */
 void modrt_game_camera_override(int on, const double eye[3], const double target[3], double fov);
+
+/* ---- data rules (rules.c) ---- */
+
+/* After `update` (and the writes) at the acquire phase: when a mod added or removed a rule this frame, or a mod with rules
+   stopped, the running mods' rules are made into one table, in load order, and handed to the game (host/game/rules.h).
+   Nothing is published while no mod ever set a rule */
+void modrt_rules_frame(void);
+/* A runtime goes (runtime.c modrt_destroy): its rules with it, from the next table on */
+void modrt_rules_mod_gone(ModRt *m);
+
+/* ---- actors (actors.c) ---- */
+
+/* At the acquire phase, after items: the actor service watched while a running mod holds actors.read; its poll's
+   removed, spawned and died fired as actors.removed, actors.spawned and actors.died, and its list kept for list() */
+void modrt_actors_frame(void);
 
 /* ---- the loader (loader.c) ---- */
 

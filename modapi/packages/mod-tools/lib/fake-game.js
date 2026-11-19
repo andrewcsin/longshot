@@ -22,7 +22,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
 import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, sourceOfBuilt } from "./compile.js";
 import { FakeUi } from "./fake-ui.js";
-import { ApiError, WRITES, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
+import { ApiError, RULES_PER_MOD, WRITES, applyRules, checkRule, constants as constantValues, events as eventPayloads,
+  itemName, services } from "./services.js";
 import { FakeStorage } from "./storage.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
@@ -287,6 +288,18 @@ export class FakeGame {
     this._storage = new FakeStorage(this.manifest.version, options.storage);
     /** storage.save's data became current (a slot loaded, the title screen): fires `loaded` at that next frame */
     this._loaded = null;
+    // rules (host/modapi/rules.c): the mod's rules, and the table the game was last given (from the frame after a change)
+    this._rules = [];          // {id, generation, side, rule}
+    this._ruleUses = [];       // (each slot's generation)
+    this._rulesTable = [];     // {side, rule}: what applyRules applies
+    this._rulesDirty = false;
+    this.rulesPublished = 0;   // how many times the game was given a table
+    // actors (host/game/actors.c's poll): the actors a test placed, by its own key, and the list as the last poll made it
+    this._actorsPlaced = new Map();   // key -> {type, life, maxLife, position}
+    this._actorList = [];             // {key, id, generation, type, life, maxLife, position, dead}
+    this._actorUses = [];
+    this._actorEvents = { removed: [], spawned: [], died: [] };
+    this.actorsWatched = false;       // whether the game's actor service would be on (a mod holds actors.read)
   }
 
   // ---- what a test scripts ----
@@ -390,6 +403,66 @@ export class FakeGame {
       throw new Error(err);
     this._player = next;
     return this;
+  }
+
+  // ---- actors and rules (docs/modding/actors.md, rules.md) ----
+
+  /**
+   * Places an actor, or changes one: `key` is the test's own name for it (the game's actor). The next frame's poll
+   * sees it, as the game's does: spawned the first frame, died when its life goes from above 0 to 0.
+   * @param {string} key
+   * @param {{type?: string, life?: number|null, maxLife?: number|null, position?: {x, y, z}|null}} actor
+   */
+  setActor(key, actor = {}) {
+    const was = this._actorsPlaced.get(key) ?? { type: "", life: null, maxLife: null, position: { x: 0, y: 0, z: 0 } };
+    const next = { ...was, ...actor };
+    if (typeof next.type !== "string")
+      throw new Error("setActor: type is the actor's type name, a string");
+    for (const k of ["life", "maxLife"])
+      if (next[k] !== null && !(Number.isSafeInteger(next[k]) && next[k] >= 0))
+        throw new Error(`setActor: ${k} is a whole number of quarter hearts from 0, or null`);
+    this._actorsPlaced.set(key, next);
+    return this;
+  }
+
+  /** The actor is gone from the game: the next frame's poll reports it removed. */
+  removeActor(key) {
+    this._actorsPlaced.delete(key);
+    return this;
+  }
+
+  /**
+   * A hit, as the game deals it where it writes a life (host/game/rules.c): the rules the game was last given are
+   * applied (rules a mod added apply from the frame after), and the life written. `target` is "Player" for Link (his
+   * life, setPlayer's), or an actor's key. Returns the life written and the hit it was.
+   * @param {{target?: string, hit: number, sourceKind?: "player"|"other"|null}} h
+   */
+  damage({ target = "Player", hit, sourceKind = null }) {
+    if (!Number.isSafeInteger(hit) || hit < 0)
+      throw new Error("damage: hit is a whole number of quarter hearts from 0");
+    const player = target === "Player";
+    const placed = player ? null : this._actorsPlaced.get(target);
+    if (!player && !placed)
+      throw new Error(`damage: no actor ${JSON.stringify(target)} (setActor first)`);
+    if (player && !this._player)
+      throw new Error("damage: there is no Link (enterMap or setPlayer first)");
+    const old = player ? this._player.life : placed.life;
+    if (old === null)
+      throw new Error(`damage: ${target} has no life`);
+    const cap = player ? this._player.maxLife : placed.maxLife;
+    const next = Math.min(Math.max(old - hit, 0), cap ?? Infinity);
+    const life = applyRules(this._rulesTable, { player, type: player ? "Player" : placed.type, from: sourceKind, old,
+      next, hit, cap: cap ?? null });
+    if (player)
+      this._player = { ...this._player, life };
+    else
+      placed.life = life;
+    return { life, hit: old - life };
+  }
+
+  /** The rules the game applies now (those of the last frame's table), in the order they apply: {side, rule}. */
+  get rules() {
+    return structuredClone(this._rulesTable);
   }
 
   /** Puts Link in a map: mode "play", the map, his age, and Link there. */
@@ -748,10 +821,16 @@ export class FakeGame {
       this._itemsNow = this._itemsQueued;  // (what the game did since the last frame's serial point)
       this._itemsQueued = { checked: [], granted: [] };
       let timers = false;   // (the timers: after frame and storage.save.loaded, before update)
+      let polled = false;
       for (const e of order) {
         if (!timers && e.order >= 2 && !this.stopped) {
           timers = true;
           this._fireTimers();
+        }
+        // (the actors' poll after update and the items', before the actors' events: host/modapi/loader.c's order)
+        if (!polled && e.path.startsWith("actors.")) {
+          polled = true;
+          this._actorsPoll();
         }
         if (this.stopped || !this._subscribers.get(e.path))
           continue;  // (an event builds no payload when nothing listens)
@@ -791,9 +870,12 @@ export class FakeGame {
         this._uiFlush = false;
         this._realmCall("ui:flush", null, "longshot/ui flush");
       }
+      if (!polled)
+        this._actorsPoll();
       this._giveOne();
       await tick();
       this._applyWrites();   // (after every listener and its promise jobs, as the game makes them after update)
+      this._publishRules();  // (the rules added or removed this frame, to the game's table: from the next frame on)
       this._throwNewFaults();
     }
     return this;
@@ -815,6 +897,11 @@ export class FakeGame {
     this._timers = [];
     this._callbackCount = 0;
     this.stopped = true;
+    // (its rules go with it, and the game's actor service is off: from now on, as the game reaps a stopped mod)
+    this._rules = [];
+    this._rulesTable = [];
+    this.actorsWatched = false;
+    this._actorList = [];
     return this;
   }
 
@@ -1235,6 +1322,103 @@ export class FakeGame {
         out[f.name] = this._withoutMissing(f.type, out[f.name]);
     }
     return out;
+  }
+
+  // ---- rules (host/modapi/rules.c) ----
+
+  _ruleAdd(side, rule) {
+    const what = memberName(side === "taken" ? "rules.damageTaken.add" : "rules.damageDealt.add", "()");
+    checkRule(what, rule);
+    if (this._rules.length >= RULES_PER_MOD)
+      throw new ApiError("LimitError", `${what}: a mod may have ${RULES_PER_MOD} rules at once (remove one first)`);
+    let slot = 0;
+    while (this._rules.some((r) => r.id === slot + 1))
+      slot++;
+    this._ruleUses[slot] = (this._ruleUses[slot] ?? 0) + 1;
+    const r = { id: slot + 1, generation: this._ruleUses[slot], side, rule: structuredClone(rule) };
+    this._rules.push(r);
+    this._rulesDirty = true;
+    return { $handle: "Rule", id: r.id, generation: r.generation };
+  }
+
+  _ruleRemove(handle) {
+    const i = this._rules.findIndex((r) => r.id === handle.id && r.generation === handle.generation);
+    if (i < 0)
+      return false;
+    this._rules.splice(i, 1);
+    this._rulesDirty = true;
+    return true;
+  }
+
+  // (once a frame, after update and the writes, when something changed: the table in the order the rules were added)
+  _publishRules() {
+    if (!this._rulesDirty)
+      return;
+    this._rulesDirty = false;
+    this._rulesTable = this.stopped ? [] : this._rules.map((r) => ({ side: r.side, rule: structuredClone(r.rule) }));
+    this.rulesPublished++;
+  }
+
+  // ---- actors (host/modapi/actors.c over host/game/actors.c's poll) ----
+
+  _actorsPoll() {
+    this._actorEvents = { removed: [], spawned: [], died: [] };
+    const watch = this.granted.has("actors.read") && this.hasFeature("actors") && !this.stopped;
+    if (watch !== this.actorsWatched) {
+      this.actorsWatched = watch;
+      if (!watch)
+        this._actorList = [];   // (off: the list emptied; on again, every actor there spawns again)
+    }
+    if (!watch)
+      return;
+    const ev = (a) => ({ actor: { $handle: "Actor", id: a.id, generation: a.generation }, key: `${a.id}.${a.generation}`,
+      type: a.type, frame: this.frame });
+    for (const a of [...this._actorList])
+      if (!this._actorsPlaced.has(a.key)) {
+        this._actorList.splice(this._actorList.indexOf(a), 1);
+        this._actorEvents.removed.push(ev(a));
+      }
+    for (const [key, placed] of this._actorsPlaced) {
+      if (this._actorList.some((a) => a.key === key))
+        continue;
+      let slot = 0;
+      while (this._actorList.some((a) => a.id === slot + 1))
+        slot++;
+      this._actorUses[slot] = (this._actorUses[slot] ?? 0) + 1;
+      const a = { key, id: slot + 1, generation: this._actorUses[slot], ...structuredClone(placed) };
+      a.dead = a.life === 0;
+      this._actorList.push(a);
+      this._actorEvents.spawned.push(ev(a));
+    }
+    const life = this.hasFeature("actors.died");
+    for (const a of this._actorList) {
+      Object.assign(a, structuredClone(this._actorsPlaced.get(a.key)));
+      if (!life || a.life === null)
+        continue;
+      if (a.life > 0)
+        a.dead = false;
+      else if (!a.dead) {
+        a.dead = true;
+        this._actorEvents.died.push(ev(a));
+      }
+    }
+  }
+
+  _actorSnapshot(a) {
+    const life = this.hasFeature("actors.died");   // (no life component in the build: no life, as the game's)
+    return { actor: { $handle: "Actor", id: a.id, generation: a.generation }, key: `${a.id}.${a.generation}`, type: a.type,
+      position: a.position ? { ...a.position } : null, life: life ? a.life : null, maxLife: life ? a.maxLife : null,
+      frame: this.frame };
+  }
+
+  _actorInfos(filter) {
+    return this._actorList.filter((a) => filter.type === undefined || a.type === filter.type)
+      .map((a) => this._actorSnapshot(a));
+  }
+
+  _actorInfo(handle) {
+    const a = this._actorList.find((x) => x.id === handle.id && x.generation === handle.generation);
+    return a ? this._actorSnapshot(a) : null;
   }
 
   // items.grant(item, { count, key }) (host/modapi/items.c): queued, or known when a grant with the key was made before

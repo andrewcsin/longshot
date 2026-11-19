@@ -53,6 +53,7 @@ def build(cc, out):
             "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/modapi/ui_module.c",
             "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c",
+            "host/modapi/rules.c", "host/modapi/actors.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "third_party/miniz/miniz.c"]
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
@@ -1075,6 +1076,94 @@ def check_input(exe, tmp, c):
          "Running. Holds the claim input.pad. Refused the claim camera: local/ca holds it.")
 
 
+# ---- rules and actors: handles with methods, a list of records, records inside records, filtered events (M7) ----
+
+RULES_ACTORS = r"""
+import rules, { damageTaken, damageDealt, remove } from "longshot/rules";
+import actors, { spawned, removed, died, list, info, alive } from "longshot/actors";
+const out = [];
+const r1 = damageTaken.add({ scale: 0.5, min: 1 });
+const r2 = damageDealt.add({ scale: 2, where: { target: "Enemy_Octorok", sourceKind: "player", damage: { min: 1, max: 8 } } });
+const proto = Object.getPrototypeOf(r1);
+out.push("rule:" + typeof r1 + ":" + Object.getPrototypeOf(proto) + ":" + Object.isFrozen(proto) + ":" + Object.isFrozen(r1)
+  + ":" + typeof r1.remove + ":" + (r1[Symbol.dispose] === r1.remove) + ":" + Object.keys(r1).length
+  + ":" + (Object.getPrototypeOf(r2) === proto) + ":" + (rules.remove === remove));
+for (const bad of [{ scale: -1 }, { scale: 2000 }, { where: { target: "a b" } }, { where: { nope: 1 } }, { where: 5 },
+                   { where: { damage: { min: -1 } } }, { where: { damage: { least: 1 } } }])
+  try { damageTaken.add(bad); out.push("took"); } catch (e) { out.push(e.name); }
+try { remove({ id: 1, generation: 1 }); out.push("forged took"); } catch (e) { out.push("forged:" + e.name); }
+try { info(r1); out.push("kind took"); } catch (e) { out.push("kind:" + e.name); }
+const bare = r1.remove;
+try { bare(); out.push("bare took"); } catch (e) { out.push("bare:" + e.name); }
+out.push("removed:" + r1.remove() + ":" + remove(r1));
+const r3 = damageTaken.add({ add: 1 });
+r3[Symbol.dispose]();
+out.push("disposed:" + remove(r3));
+log.info(out.join(" "));
+spawned.on((e) => log.info("spawned " + e.type + " " + e.key + " " + alive(e.actor)));
+spawned.on((e) => log.info("octorok " + e.key), { type: "Enemy_Octorok" });
+removed.on((e) => log.info("removed " + e.type + " " + e.actor.alive() + " " + (info(e.actor) === null)));
+died.on((e) => log.info("died " + e.type));
+try { spawned.on(() => {}, { kind: "x" }); log.info("filter took"); } catch (e) { log.info("filter:" + e.name); }
+try { spawned.on(() => {}, { type: 5 }); log.info("filter took"); } catch (e) { log.info("filter type:" + e.name); }
+let n = 0;
+game.update.on(() => {
+  n++;
+  const l = list();
+  log.info("list " + n + " " + l.length + " " + Object.isFrozen(l) + " " + (l.length ? Object.isFrozen(l[0]) : "-") + " "
+    + l.map((a) => a.type + ":" + a.life + "/" + a.maxLife + ":" + a.actor.info().life + ":" + a.key).join(",")
+    + " " + list({ type: "Npc_Mido" }).length);
+});
+"""
+
+
+def fnv1a(name):
+    """The scripted game's flag hash (tests/modrt_test.c modrt_game_flag_hash), which rules.c names a type by there"""
+    h = 2166136261
+    for b in name.encode("utf-8"):
+        h = ((h ^ b) * 16777619) & 0xffffffff
+    return h
+
+
+def check_rules_actors(exe, tmp, c):
+    mid = "local/rules"
+    lines = run_direct(exe, tmp, "rules", RULES_ACTORS, grant=("state.read", "state.write", "actors.read"),
+                       before=["actor 0x100 Enemy_Octorok 8 8", "actor 0x200 Npc_Mido - -"],
+                       after=["published", "frames 1", "rules", "published", "actor 0x100 Enemy_Octorok 0 8", "frames 1",
+                              "actorgone 0x200", "frames 1", "published"])
+    said = mod_lines(lines, mid)
+    c.eq("rules: a Rule handle, its methods on a frozen prototype of its own, no data, its dispose its remove; checks",
+         said[0] if said else None,
+         "rule:object:null:true:true:function:true:0:true:true ArgumentError ArgumentError ArgumentError ArgumentError "
+         "ArgumentError ArgumentError ArgumentError forged:ArgumentError kind:ArgumentError bare:ArgumentError "
+         "removed:true:false disposed:false")
+    c.eq("actors: a filter with a field it lacks, or of the wrong type, is refused at on()",
+         [l for l in said if l.startswith("filter")], ["filter:ArgumentError", "filter type:ArgumentError"])
+    c.eq("rules: nothing reaches the game before the frame's end, then one table", [l for l in lines if l.startswith("published")],
+         ["published 0", "published 1", "published 1"])
+    rules = [l for l in lines if l.startswith("rule ") or l.startswith("rules ")]
+    c.eq("rules: the table holds the rules still there, in order, with their where",
+         rules, ["rules 1", "rule dealt 2 - - - %d player 1 8" % fnv1a("Enemy_Octorok")])
+    c.eq("actors: spawned (filtered by type), the list a frame's snapshots (frozen), died, removed (stale after)",
+         [l for l in said[1:] if not l.startswith("filter")],
+         ["list 1 0 true - 0",
+          "spawned Enemy_Octorok 1.1 true", "octorok 1.1", "spawned Npc_Mido 2.1 true",
+          "list 2 2 true true Enemy_Octorok:8/8:8:1.1,Npc_Mido:null/null:null:2.1 1",
+          "died Enemy_Octorok",
+          "list 3 2 true true Enemy_Octorok:0/8:0:1.1,Npc_Mido:null/null:null:2.1 1",
+          "removed Npc_Mido false true"])
+    c.true("actors: the service is watched while the mod holds actors.read", "actors watch 1" in lines, "\n".join(lines))
+
+    # no actors.read: on() refused, and the service never watched
+    lines = run_direct(exe, tmp / "noread", "rules2",
+                       'import { spawned } from "longshot/actors";\n'
+                       'try { spawned.on(() => {}); log.info("took"); } catch (e) { log.info(e.name); }\n',
+                       grant=("state.read",), after=["frames 2", "published"])
+    c.eq("actors: on() without actors.read", mod_lines(lines, "local/rules2"), ["PermissionError"])
+    c.true("actors: no mod with actors.read, nothing watched", "actors watch 1" not in lines, "\n".join(lines))
+    c.true("rules: no rule ever set, nothing published", "published 0" in lines, "\n".join(lines))
+
+
 def check_example(exe, tmp, c):
     mods = tmp / "mods"
     if not (EXAMPLE / "dist" / "main.js").is_file():
@@ -1232,8 +1321,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-modrt-") as t:
         tmp = Path(t)
         exe = build(a.cc, tmp)
-        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_input, check_example,
-                      check_timers, check_perms):
+        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
+                      check_input, check_example, check_timers, check_perms):
             sub = tmp / check.__name__
             sub.mkdir()
             try:
@@ -1244,7 +1333,8 @@ def main():
         print("FAIL:", f)
     if c.failures:
         return 1
-    print("the script runtime: the prelude, budgets, values, the loader, writes, input and camera, and the example mod pass")
+    print("the script runtime: the prelude, budgets, values, the loader, writes, rules and actors, input and camera, "
+          "and the example mod pass")
     return 0
 
 

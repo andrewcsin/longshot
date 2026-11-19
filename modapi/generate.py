@@ -58,7 +58,8 @@ ROOT_NS = "longshot"        # the namespace of the module "longshot"
 ROOT_MODULE = "longshot"
 SUBSCRIBE_OPTIONS = "SubscribeOptions"   # the options record every event's on() takes
 FILTER_OPTIONS = "FilterOptions"         # the options record every filter takes (its field `exclusive`)
-# The handle types of types.toml ([[handle]]), by name: parse_type knows them as types (filled by load())
+# types.toml's [[handle]] types, by name (load() fills it before any type expression is read): a game object or a mod's
+# resource a script holds by reference, never by value
 HANDLES = {}
 SCALARS = {"bool", "int", "number", "string", "bytes", "value", "feature"}
 # A function of the mod the host calls later (a timer's, dev.keep's init): a parameter only. The adapter keeps it and hands
@@ -72,9 +73,9 @@ ASYNC_RESULTS = {"bool", "int", "number", "string", "enum", "value"}
 LIST_ITEMS = {"bool": "bool", "int": "int", "number": "number", "string": "str"}
 RISKS = ["low", "medium", "high", "unsafe"]
 # The errors the bindings raise themselves (the base and these must exist)
-NEEDED_ERRORS = {"stale": "StaleHandleError", "claim": "ClaimError", "argument": "ArgumentError", "context": "ContextError", "permission": "PermissionError",
-                 "feature": "NotAvailableError", "unknown": "UnknownNameError", "limit": "LimitError",
-                 "host": "HostError"}
+NEEDED_ERRORS = {"stale": "StaleHandleError", "claim": "ClaimError", "argument": "ArgumentError",
+                 "context": "ContextError", "permission": "PermissionError", "feature": "NotAvailableError",
+                 "unknown": "UnknownNameError", "limit": "LimitError", "host": "HostError"}
 
 # Names a member may not have, so the same names work in JavaScript, Lua and C (the spec keeps Lua possible, 7.1),
 # and as C struct fields once made snake_case.
@@ -173,7 +174,7 @@ def parse_type(where, expr, records, enums, units):
         return {"kind": "unit", "name": expr, "of": {"kind": units[expr]["of"]}}
     if expr in HANDLES:
         return {"kind": "handle", "name": expr}
-    fail(where, "unknown type '%s' (a scalar: %s; list<T>; T?; or a unit, record or enum of types.toml)"
+    fail(where, "unknown type '%s' (a scalar: %s; list<T>; T?; or a unit, record, enum or handle of types.toml)"
          % (expr, ", ".join(sorted(SCALARS))))
 
 
@@ -348,10 +349,24 @@ def load():
     keys("types.toml", types, [], ["record", "enum", "unit", "interface", "handle"])
     records, enums, units = {}, {}, {}
     taken = set()
+    # handles first: records and functions name them (their methods and events are read with the namespaces, below)
     HANDLES.clear()
-    for i, h in enumerate(types.get("handle", [])):
-        if isinstance(h, dict) and isinstance(h.get("name"), str):
-            HANDLES[h["name"]] = h
+    s["handles"] = []
+    for i, item in enumerate(types.get("handle", [])):
+        where = "types.toml [[handle]] #%d" % (i + 1)
+        keys(where, item, ["name", "since", "doc"], ["release", "function", "event"])
+        name = text(where + ".name", item["name"])
+        if not TYPENAME.match(name) or name in taken:
+            fail(where, "'%s' is not a new UpperCamelCase type name" % name)
+        if name in RESERVED_TYPES or name in {e["name"] for e in s["errors"]}:
+            fail(where, "'%s' is taken (by the outputs, an error class or a JavaScript global)" % name)
+        taken.add(name)
+        check_since(where, item["since"], version)
+        h = {"name": name, "lower": name[0].lower() + name[1:], "since": item["since"],
+             "doc": text(where + ".doc", item["doc"]), "release": item.get("release"), "functions": [], "events": [],
+             "methods": [], "dispose": None, "raw": item}
+        HANDLES[name] = h
+        s["handles"].append(h)
     for kind, store in (("unit", units), ("enum", enums), ("record", records)):
         for i, item in enumerate(types.get(kind, [])):
             where = "types.toml [[%s]] #%d" % (kind, i + 1)
@@ -394,10 +409,13 @@ def load():
                 fail(where, "declared twice")
             seen.add(f["name"])
             t = parse_type(where, f["type"], records, enums, units)
-            if t["kind"] in ("value", "bytes", "list", "feature", CALLBACK, SUBSCRIPTION, "handle"):
+            if t["kind"] in ("value", "bytes", "list", "feature", CALLBACK, SUBSCRIPTION):
                 fail(where, "a record field cannot be %s yet" % type_text(t))
-            if options and base_type(t)["kind"] not in ("bool", "int", "number", "string", "enum"):
-                fail(where, "an options record's field is a scalar, an enum or a unit (it may be left out, never null)")
+            # (an options record's field may be another options record declared before it: `where` of a rule)
+            if options and base_type(t)["kind"] not in ("bool", "int", "number", "string", "enum") and not (
+                    t["kind"] == "record" and records.get(t["name"], {}).get("options")):
+                fail(where, "an options record's field is a scalar, an enum, a unit or an options record (it may be left "
+                     "out, never null)")
             field = {"name": f["name"], "type": t, "doc": text(where + ".doc", f["doc"]),
                      "since": f.get("since", r["since"]), "feature": f.get("feature")}
             check_since(where, field["since"], version)
@@ -417,7 +435,7 @@ def load():
             inner = record_of(f["type"])
             if inner and order.index(inner) >= order.index(r["name"]):
                 fail("record %s field %s" % (r["name"], f["name"]), "record %s must be declared earlier" % inner)
-            if inner and records[inner].get("options"):
+            if inner and records[inner].get("options") and not r["options"]:
                 fail("record %s field %s" % (r["name"], f["name"]), "an options record is only an argument")
 
     perms = {p["name"] for p in s["permissions"]}
@@ -429,7 +447,7 @@ def load():
         """A [[function]] table: its checks, its params, result and errors. ns is its namespace (None for an
         interface's: its path and feature are its binding's, made when a namespace implements it)."""
         keys(where, f, ["name", "since", "permission", "contexts", "doc"],
-             ["params", "returns", "throws", "cache", "unknown_name", "ts"])
+             ["params", "returns", "throws", "cache", "unknown_name", "ts", "method", "dispose"])
         # (ts: the TypeScript signature, when the generated one cannot say it: generics, as settings.get's typed ids.
         #  Only the types; the bindings, the fake game and the reference keep the schema's)
         ts_sig = f.get("ts")
@@ -454,7 +472,7 @@ def load():
                 fail(pw, "declared twice")
             pseen.add(p["name"])
             t = parse_type(pw, p["type"], records, enums, units)
-            if t["kind"] in ("list", "bytes", SUBSCRIPTION, "handle") or (t["kind"] == "optional"):
+            if t["kind"] in ("list", "bytes", SUBSCRIPTION) or (t["kind"] == "optional"):
                 fail(pw, "%s parameters are not supported by the bindings yet" % type_text(t))
             if "ts" in p and t["kind"] != CALLBACK:
                 fail(pw, "ts (a callback's TypeScript type) is for a callback parameter")
@@ -506,8 +524,10 @@ def load():
                      "and is not async")
             if is_async and base_type(rt)["kind"] not in ASYNC_RESULTS:
                 fail(where, "an async function's Promise settles with one of %s" % ", ".join(sorted(ASYNC_RESULTS)))
-            if rt["kind"] in ("bytes", "feature") or (rt["kind"] == "list" and rt["of"]["kind"] not in LIST_ITEMS):
-                fail(where, "%s returns are not supported by the bindings yet (a list result holds %s)"
+            listed = rt["kind"] == "list" and (rt["of"]["kind"] in LIST_ITEMS or (
+                rt["of"]["kind"] == "record" and not records[rt["of"]["name"]].get("options")))
+            if rt["kind"] in ("bytes", "feature") or (rt["kind"] == "list" and not listed):
+                fail(where, "%s returns are not supported by the bindings yet (a list result holds %s, or records)"
                      % (type_text(rt), ", ".join(sorted(LIST_ITEMS))))
             if rt["kind"] == "value" and s["value"] is None:
                 fail(where, "a 'value' result needs api.toml's [value] limits")
@@ -545,6 +565,16 @@ def load():
         implied = [NEEDED_ERRORS["argument"], NEEDED_ERRORS["context"]] \
             + ([NEEDED_ERRORS["permission"]] if f["permission"] != "none" else []) \
             + ([NEEDED_ERRORS["feature"]] if ns != ROOT_NS else [])
+        # a method: also a function of its first parameter's handle (actor.info() is actors.info(actor)); dispose: also
+        # that handle's [Symbol.dispose] (a Rule's remove), so `using` ends it
+        method = f.get("method", False)
+        dispose = f.get("dispose", False)
+        if not isinstance(method, bool) or not isinstance(dispose, bool):
+            fail(where, "method and dispose are true or false")
+        if method and (not params or params[0]["type"]["kind"] != "handle" or params[0]["variadic"] or ns is None):
+            fail(where, "a method's first parameter is the handle it is a method of (and an interface has no methods)")
+        if dispose and (not method or len(params) != 1):
+            fail(where, "dispose is for a method that takes only its handle")
         path = f["name"] if ns in (ROOT_NS, None) else ns + "." + f["name"]
         return {
             "name": f["name"], "path": path, "since": f["since"], "permission": f["permission"],
@@ -553,7 +583,8 @@ def load():
             "feature": None if ns in (ROOT_NS, None) else path, "cache": cache, "unknown_name": unknown,
             "interface": None, "binding": None, "ts": ts_sig, "async": is_async,
             "callback": callbacks[0] if callbacks else None,
-            "subscribes": bool(returns and returns["type"]["kind"] == SUBSCRIPTION), "handle": None}
+            "subscribes": bool(returns and returns["type"]["kind"] == SUBSCRIPTION), "handle": None,
+            "method": params[0]["type"]["name"] if method else None, "dispose": dispose}
 
     # interfaces (types.toml [[interface]]): functions defined once and bound by each namespace that `implements` one,
     # so its bindings are objects (Lua: tables) with the same members, each a plain function (no `this`, no `self`)
@@ -584,23 +615,17 @@ def load():
                                 "functions": fns, "bindings": []})
     interfaces = {x["name"]: x for x in s["interfaces"]}
 
-    # handles (types.toml [[handle]]): an object a call gives the mod, with its own methods and events, which the mod
-    # releases (its `release` method, also its [Symbol.dispose]); the host knows it as an lsapi_handle (id, generation)
+    # handles' own members (types.toml [[handle]], read with the types above): its [[handle.function]] methods and its
+    # [[handle.event]] events. One with `release` is the mod's resource, made by a call and ended by that method (also its
+    # [Symbol.dispose]): its other members throw StaleHandleError once it is released. The host knows each as an
+    # lsapi_handle (id, generation, type)
     perms_ok = {p["name"] for p in s["permissions"]}
-    s["handles"] = []
-    for i, h in enumerate(types.get("handle", [])):
+    for i, hd in enumerate(s["handles"]):
+        h = hd["raw"]
         where = "types.toml [[handle]] #%d" % (i + 1)
-        keys(where, h, ["name", "since", "doc", "release", "function"], ["event"])
-        name = text(where + ".name", h["name"])
-        if not TYPENAME.match(name) or name in taken:
-            fail(where, "'%s' is not a new UpperCamelCase type name" % name)
-        if name in RESERVED_TYPES or name in {e["name"] for e in s["errors"]}:
-            fail(where, "'%s' is taken (by the outputs, an error class or a JavaScript global)" % name)
-        taken.add(name)
-        check_since(where, h["since"], version)
-        lower = name[0].lower() + name[1:]
+        name, lower = hd["name"], hd["lower"]
         fns, fseen = [], set()
-        for j, f in enumerate(h["function"]):
+        for j, f in enumerate(h.get("function", [])):
             fw = "%s [[handle.function]] #%d" % (where, j + 1)
             if not isinstance(f, dict) or f.get("name") in fseen:
                 fail(fw, "declared twice, or not a table")
@@ -610,15 +635,18 @@ def load():
                 fail(fw, "a handle's method is not cached, and runs in the mod's context only")
             if fn["returns"] and fn["returns"]["type"]["kind"] == "handle":
                 fail(fw, "a handle's method does not make another handle yet")
+            if fn["method"]:
+                fail(fw, "a handle's own method is its method already (method = true is for a namespace's function)")
             throws = [e for e in fn["throws"] if e != NEEDED_ERRORS["feature"]]
-            if f["name"] != h["release"]:
+            if hd["release"] and f["name"] != hd["release"]:
                 throws.append(NEEDED_ERRORS["stale"])
             fn["throws"] = sorted(set(throws), key=lambda e: [x["name"] for x in s["thrown"]].index(e))
             fns.append(dict(fn, path=lower + "." + fn["name"], feature=None, handle=name))
-        rel = next((f for f in fns if f["name"] == h["release"]), None)
-        if rel is None or rel["params"] or rel["returns"] or rel["permission"] != "none":
-            fail(where, "release '%s' names one of its methods that takes nothing, returns nothing and needs no "
-                 "permission" % h["release"])
+        if hd["release"] is not None:
+            rel = next((f for f in fns if f["name"] == hd["release"]), None)
+            if rel is None or rel["params"] or rel["returns"] or rel["permission"] != "none":
+                fail(where, "release '%s' names one of its methods that takes nothing, returns nothing and needs no "
+                     "permission" % hd["release"])
         evs, eseen = [], set(fseen)
         for j, e in enumerate(h.get("event", [])):
             ew = "%s [[handle.event]] #%d" % (where, j + 1)
@@ -640,9 +668,9 @@ def load():
                         "permission": e["permission"], "phase": e["phase"],
                         "thread": next(p["thread"] for p in s["phases"] if p["name"] == e["phase"]),
                         "order": e["order"], "payload": e["payload"], "doc": text(ew, e["doc"]), "feature": None,
-                        "scope": "all", "handle": name})
-        s["handles"].append({"name": name, "lower": lower, "since": h["since"], "doc": text(where + ".doc", h["doc"]),
-                             "release": h["release"], "functions": fns, "events": evs})
+                        "scope": "all", "handle": name, "filter": None, "filter_fields": []})
+        hd["functions"], hd["events"] = fns, evs
+        del hd["raw"]
 
     # namespaces
     s["namespaces"] = []
@@ -724,13 +752,23 @@ def load():
             if f.get("name") in seen:
                 fail(where, "'%s' is already a member of %s" % (f.get("name"), ns))
             seen.add(f.get("name"))
-            out["functions"].append(parse_function(where, f, ns))
+            fn = parse_function(where, f, ns)
+            out["functions"].append(fn)
+            if fn["method"]:
+                h = HANDLES[fn["method"]]
+                if fn["name"] in [x["name"] for x in h["methods"]]:
+                    fail(where, "handle %s already has a method %s" % (h["name"], fn["name"]))
+                h["methods"].append(fn)
+                if fn["dispose"]:
+                    if h["dispose"]:
+                        fail(where, "handle %s's [Symbol.dispose] is already %s" % (h["name"], h["dispose"]))
+                    h["dispose"] = fn["path"]
 
         for i, e in enumerate(d.get("event", [])):
             where = "%s [[event]] #%d" % (fname, i + 1)
             # (scope "mod": fired for one mod at a time, its own (settings.changed: that mod's setting), with
             #  lsapi_fire_<event>(ctx, payload); "all", the default: for every mod that subscribed)
-            keys(where, e, ["name", "since", "permission", "phase", "order", "payload", "doc"], ["scope"])
+            keys(where, e, ["name", "since", "permission", "phase", "order", "payload", "doc"], ["scope", "filter"])
             if e.get("scope", "all") not in ("all", "mod"):
                 fail(where, "scope is \"all\" (every mod that subscribed) or \"mod\" (one mod's own)")
             member_name(where, e["name"])
@@ -750,12 +788,29 @@ def load():
                 fail(where, "order is a whole number from 0")
             if SUBSCRIBE_OPTIONS not in records or not records[SUBSCRIBE_OPTIONS].get("options"):
                 fail(where, "an event's on() takes the options record %s: declare it in types.toml" % SUBSCRIBE_OPTIONS)
+            # a filtered event: on(listener, filter?) takes an options record whose fields each name a field of the
+            # payload, of the same type; a listener gets only the payloads equal to every field it gave
+            filt = e.get("filter")
+            fmap = []
+            if filt is not None:
+                if filt not in records or not records[filt].get("options") or not records[filt]["fields"]:
+                    fail(where, "filter names an options record of types.toml with fields")
+                pfields = {x["name"]: x for x in records[e["payload"]]["fields"]}
+                for x in records[filt]["fields"]:
+                    xt = base_type(parse_type(where, x["type"], records, enums, units))
+                    pf = pfields.get(x["name"])
+                    pt = base_type(parse_type(where, pf["type"], records, enums, units)) if pf else None
+                    if xt["kind"] not in ("bool", "int", "string", "enum") or pt is None or pt != xt:
+                        fail(where, "filter %s's field %s is a bool, an int, a string or an enum that the payload %s has "
+                             "too, of the same type" % (filt, x["name"], e["payload"]))
+                    fmap.append(x["name"])
             path = ns + "." + e["name"]
             out["events"].append({"name": e["name"], "path": path, "since": e["since"],
                                   "permission": e["permission"], "phase": e["phase"],
                                   "thread": phases[e["phase"]]["thread"], "order": e["order"],
                                   "payload": e["payload"], "doc": text(where, e["doc"]), "feature": path,
-                                  "scope": e.get("scope", "all"), "handle": None})
+                                  "scope": e.get("scope", "all"), "handle": None,
+                                  "filter": filt, "filter_fields": fmap})
 
         # filters (spec 8.2): `name(filter, options?)` subscribes a function that changes a draft of a record at the
         # phase, chained in load order; an exclusive one takes the filter's claim and runs last
@@ -1001,7 +1056,7 @@ C_BUILTIN_TYPES = set("""str bytes handle value value_kind status context thread
     permission_info risk feature type_kind enum_desc field_desc record_desc scratch result ctx thunk function
     function_id event_id event_info constant const_thunk module namespace json bool_list int_list number_list
     str_list flag_kind flag_kind_info flag_range handle_type handle_type_info filter_id filter_info""".split())
-C_SCRATCH = {"b", "i", "n", "s"}
+C_SCRATCH = {"b", "i", "n", "s", "h"}
 
 
 def check_c_names(s):
@@ -1014,7 +1069,9 @@ def check_c_names(s):
             seen[c_name] = where
     types = [(c_ident(x["name"]), "type " + x["name"]) for x in s["enums"] + s["records"] + s["interfaces"]
              + s["handles"]] \
-        + [(c_ident(x["name"]) + "_binding", "interface %s's bindings" % x["name"]) for x in s["interfaces"]]
+        + [(c_ident(x["name"]) + "_binding", "interface %s's bindings" % x["name"]) for x in s["interfaces"]] \
+        + [(c_ident(x["name"]) + "_list", "list of %s" % x["name"]) for x in s["records"]]
+    unique([(c_upper(h["name"]), "handle " + h["name"]) for h in s["handles"]], "handles")
     for c_name, where in types:
         if c_name in C_BUILTIN_TYPES or c_name in C_SCRATCH:
             fail(where, "its C name lsapi_%s is taken by the bindings" % c_name)
@@ -1090,8 +1147,13 @@ def c_result_type(t):
     if t["kind"] == "value":
         return "lsapi_json"
     if t["kind"] == "list":
-        return "lsapi_%s_list" % LIST_ITEMS[t["of"]["kind"]]
+        return "lsapi_%s_list" % list_item_c(t["of"])
     return c_type(t)
+
+
+def list_item_c(t):
+    """What lsapi_<x>_list a list of t is: a scalar's (bool, int, number, str) or a record's (its C name)"""
+    return c_ident(t["name"]) if t["kind"] == "record" else LIST_ITEMS[t["kind"]]
 
 
 # The scanner of a structured value's JSON text (longshot_api.h's lsapi_json_scan), in the header's implementation
@@ -1341,17 +1403,18 @@ def emit_header(s):
     w("   lsapi_ctx; the adapter copies it into the script's own string at once. */\n")
     w("typedef struct lsapi_str { const char *ptr; size_t len; } lsapi_str;\n")
     w("typedef struct lsapi_bytes { const uint8_t *ptr; size_t len; } lsapi_bytes;\n")
-    w("/* A game object or a mod's resource: an id and a generation, never a pointer (spec 9.2). */\n")
-    w("typedef struct lsapi_handle { uint32_t id; uint32_t generation; } lsapi_handle;\n")
+    w("/* A game object or a mod's resource: an id and a generation, never a pointer (spec 9.2); type is its\n"
+      "   lsapi_handle_type, which the thunks check an argument's against and set on a result's. */\n")
+    w("typedef struct lsapi_handle { uint32_t id; uint32_t generation; uint32_t type; } lsapi_handle;\n")
     w("struct lsapi_record_desc;\n\n")
     w("/* How an adapter reads a record result field by field, or a list result's items, without knowing the function. */\n")
     w("typedef enum lsapi_type_kind {\n    LSAPI_T_BOOL,\n    LSAPI_T_INT,\n    LSAPI_T_NUMBER,\n    LSAPI_T_STRING,\n"
-      "    LSAPI_T_ENUM,\n    LSAPI_T_RECORD\n} lsapi_type_kind;\n\n")
+      "    LSAPI_T_ENUM,\n    LSAPI_T_RECORD,\n    LSAPI_T_HANDLE\n} lsapi_type_kind;\n\n")
     w("typedef enum lsapi_value_kind {\n    LSAPI_V_NULL,\n    LSAPI_V_BOOL,\n    LSAPI_V_INT,\n    LSAPI_V_NUMBER,\n"
       "    LSAPI_V_STRING,\n    LSAPI_V_BYTES,\n    LSAPI_V_HANDLE,\n    LSAPI_V_RECORD,\n"
       "    LSAPI_V_TEXT,  /* any other script value, given as the text the runtime prints for it (log's parts) */\n"
       "    LSAPI_V_JSON,  /* a structured value (a `value` parameter or result) as JSON text: lsapi_json */\n"
-      "    LSAPI_V_LIST,  /* a list result: count items of one scalar kind, a C array */\n"
+      "    LSAPI_V_LIST,  /* a list result: count items of one scalar kind, or records of one desc, a C array */\n"
       "    LSAPI_V_FIELDS,  /* a record argument (an options record's): its fields by name, which the thunk checks */\n"
       "    LSAPI_V_CALLBACK /* a function of the script's, kept by the adapter: its id (a callback parameter) */\n"
       "} lsapi_value_kind;\n\n")
@@ -1366,7 +1429,8 @@ def emit_header(s):
     w("typedef struct lsapi_value {\n    lsapi_value_kind kind;\n    union {\n        bool b;\n        int64_t i;\n"
       "        double n;\n        lsapi_str s;  /* LSAPI_V_STRING and LSAPI_V_TEXT */\n        lsapi_bytes bytes;\n"
       "        lsapi_handle handle;\n        struct { const struct lsapi_record_desc *desc; const void *data; } record;\n"
-      "        struct { lsapi_type_kind item; const void *items; size_t count; } list;  /* LSAPI_V_LIST */\n"
+      "        struct { lsapi_type_kind item; const void *items; size_t count; const struct lsapi_record_desc *desc; } list;"
+      "  /* LSAPI_V_LIST; desc for LSAPI_T_RECORD items */\n"
       "        struct { const lsapi_str *names; const struct lsapi_value *values; size_t count; } fields;  /* LSAPI_V_FIELDS */\n"
       "        uint32_t callback;  /* LSAPI_V_CALLBACK */\n"
       "    } as;\n} lsapi_value;\n\n")
@@ -1457,7 +1521,22 @@ def emit_header(s):
     w("/* The feature of that name, or LSAPI_FEATURE_NONE when there is none. */\n")
     w("lsapi_feature lsapi_feature_find(lsapi_str name);\n\n")
 
+    w("/* ---- handles (types.toml [[handle]]): each a kind of lsapi_handle (its type), an object of the script's whose\n"
+      "   members are its own methods (lsapi_functions rows whose ns is -1 and handle its type; a thunk takes the handle as\n"
+      "   its first argument, LSAPI_V_HANDLE) and events, and the namespace's functions that take it first (method). One\n"
+      "   with a `release` method is the mod's resource: release ends it (also its [Symbol.dispose]), and its other\n"
+      "   members then answer LSAPI_E_STALE_HANDLE. One without is a game object's: what the game no longer has answers\n"
+      "   null or false (docs/modding/api-schema.md#handles) ---- */\n\n")
+    enum_block("lsapi_handle_type", "LSAPI_HANDLE_", [c_upper(h["name"]) for h in s["handles"]],
+               [" ".join(h["doc"].split())[:100] for h in s["handles"]])
+    w("typedef struct lsapi_handle_type_info {\n    const char *name;  /* \"%s\" */\n"
+      "    int release;  /* lsapi_functions: the method that ends it; -1 for a game object's */\n} lsapi_handle_type_info;\n"
+      % (s["handles"][0]["name"] if s["handles"] else "Actor"))
+    w("extern const lsapi_handle_type_info lsapi_handle_types[LSAPI_HANDLE_COUNT + 1];\n\n")
     w("/* ---- types (modapi/schema/types.toml); a unit is its number type here ---- */\n\n")
+    listed_records = {f["returns"]["type"]["of"]["name"] for n in nss for f in n["functions"]
+                      if f["returns"] and f["returns"]["type"]["kind"] == "list"
+                      and f["returns"]["type"]["of"]["kind"] == "record"}
     for e in s["enums"]:
         w(c_comment(e["doc"] + " Since " + e["since"] + "."))
         enum_block("lsapi_" + c_ident(e["name"]), "LSAPI_%s_" % c_upper(e["name"]),
@@ -1488,7 +1567,13 @@ def emit_header(s):
             unit = " (%s)" % t["name"] if t["kind"] == "unit" else ""
             w("    %s %s;  /* %s%s */\n" % (c_type(t), c_ident(f["name"]),
                                          " ".join(f["doc"].split()).replace("*/", "* /"), unit))
-        w("} lsapi_%s;\n\n" % c_ident(r["name"]))
+        w("} lsapi_%s;\n" % c_ident(r["name"]))
+        if r["name"] in listed_records:
+            w("/* A list of %s, as a result: a C array the service owns, valid until the next call on the same ctx. */\n"
+              % r["name"])
+            w("typedef struct lsapi_%s_list { const lsapi_%s *ptr; size_t len; } lsapi_%s_list;\n"
+              % ((c_ident(r["name"]),) * 3))
+        w("\n")
     records = [r for r in s["records"] if not r["options"]]
 
     w("typedef struct lsapi_enum_desc { const char *name; const char *const *values; size_t count; } lsapi_enum_desc;\n")
@@ -1496,7 +1581,8 @@ def emit_header(s):
       "    const lsapi_enum_desc *enum_desc;  /* LSAPI_T_ENUM; the C field is that enum */\n"
       "    const struct lsapi_record_desc *record_desc;  /* LSAPI_T_RECORD */\n    size_t offset;\n"
       "    size_t has_offset;  /* an optional field's bool, or LSAPI_NO_HAS */\n"
-      "    lsapi_feature feature;  /* a build without it reads the field as null, never its zero */\n} lsapi_field_desc;\n")
+      "    lsapi_feature feature;  /* a build without it reads the field as null, never its zero */\n"
+      "    int handle_type;  /* LSAPI_T_HANDLE: its lsapi_handle_type; -1 otherwise */\n} lsapi_field_desc;\n")
     w("#define LSAPI_NO_HAS ((size_t)-1)\n")
     w("typedef struct lsapi_record_desc {\n    const char *name;\n    size_t size;\n"
       "    const lsapi_field_desc *fields;\n    size_t field_count;\n} lsapi_record_desc;\n\n")
@@ -1506,15 +1592,6 @@ def emit_header(s):
         w("extern const lsapi_record_desc lsapi_%s_desc;\n" % c_ident(r["name"]))
     w("\n")
 
-    w("/* ---- handles (types.toml [[handle]]): objects a call gives the mod, each an lsapi_handle to the host, with its own\n"
-      "   methods (lsapi_functions rows whose ns is -1 and handle its type) and events; `release` ends one, and is also its\n"
-      "   [Symbol.dispose]. A method's thunk takes the handle as its first argument (LSAPI_V_HANDLE). ---- */\n\n")
-    enum_block("lsapi_handle_type", "LSAPI_HANDLE_", [c_upper(h["name"]) for h in s["handles"]],
-               [" ".join(h["doc"].split())[:100] for h in s["handles"]])
-    w("typedef struct lsapi_handle_type_info {\n    const char *name;  /* \"CameraOverride\" */\n"
-      "    int release;  /* lsapi_functions: the method that ends it */\n} lsapi_handle_type_info;\n")
-    w("extern const lsapi_handle_type_info lsapi_handle_types[LSAPI_HANDLE_COUNT + 1];\n\n")
-
     # scratch: storage for every kind of result
     w("/* Room for any function's (or constant's) result; the adapter keeps one per call, and a record result points\n"
       "   into it. */\n")
@@ -1522,6 +1599,8 @@ def emit_header(s):
       "    lsapi_handle h;\n")
     for item in ("bool", "int", "number", "str"):
         w("    lsapi_%s_list %s_list;\n" % (item, item))
+    for name in sorted(listed_records):
+        w("    lsapi_%s_list %s_list;\n" % (c_ident(name), c_ident(name)))
     for e in s["enums"]:
         w("    lsapi_%s %s;\n" % (c_ident(e["name"]), c_ident(e["name"])))
     for r in records:
@@ -1642,6 +1721,8 @@ def emit_header(s):
       "    int handle;  /* a method of this lsapi_handle_type (its handle goes first, before the script's arguments; ns\n"
       "                    is -1); -1 for a namespace's function */\n"
       "    int result_handle;  /* the lsapi_handle_type its result is, or -1 */\n"
+      "    int method;  /* a method of this lsapi_handle_type's objects too (its handle the first argument); -1 none */\n"
+      "    bool dispose;  /* the method is also that handle's [Symbol.dispose] */\n"
       "} lsapi_function;\n")
     w("extern const lsapi_function lsapi_functions[LSAPI_FN_COUNT];\n\n")
     for f in fns:
@@ -1657,12 +1738,23 @@ def emit_header(s):
     for i, e in enumerate(evs):
         w("    LSAPI_EVENT_%s%s,\n" % (c_upper(e["path"]), " = 0" if i == 0 else ""))
     w("    LSAPI_EVENT_COUNT\n} lsapi_event_id;\n\n")
+    w("/* A filtered event's filter (its [[event]] filter): an options record a listener gives on() instead of the options,\n"
+      "   checked by parse into a struct of size bytes; each of its fields names a payload field of the same type, and a\n"
+      "   listener is called only with the payloads equal to every field it gave. */\n")
+    w("typedef bool (*lsapi_filter_parse)(const lsapi_value *v, void *out, const char **why);\n")
+    w("typedef struct lsapi_filter_field {\n    const char *name;\n"
+      "    lsapi_type_kind kind;  /* LSAPI_T_BOOL, _INT, _STRING or _ENUM (an int in C) */\n"
+      "    size_t has_offset, offset;  /* in the filter's struct */\n    size_t payload_offset;  /* in the payload's */\n"
+      "} lsapi_filter_field;\n")
     w("typedef struct lsapi_event_info {\n    const char *path;  /* \"game.frame\" */\n    int ns;  /* lsapi_namespaces */\n"
       "    const char *name;\n    lsapi_phase phase;\n    uint16_t order;  /* within the phase */\n"
       "    lsapi_thread thread;\n    lsapi_permission permission;  /* checked when a mod subscribes */\n"
       "    lsapi_feature feature;\n    const lsapi_record_desc *payload;\n    uint16_t since_major, since_minor;\n"
       "    bool to_mod;  /* scope \"mod\": fired for one mod at a time (lsapi_host_fire_to) */\n"
       "    int handle;  /* an event of each handle of this lsapi_handle_type (ns -1), or -1 */\n"
+      "    const char *filter;  /* the filter record's name, or NULL: on() takes SubscribeOptions */\n"
+      "    lsapi_filter_parse parse_filter;\n    size_t filter_size;\n"
+      "    const lsapi_filter_field *filter_fields;\n    size_t filter_count;\n"
       "} lsapi_event_info;\n")
     w("extern const lsapi_event_info lsapi_events[LSAPI_EVENT_COUNT];\n\n")
     w("/* What the game services call at the phase; typed, so a payload cannot be the wrong record. */\n")
@@ -1817,7 +1909,7 @@ def emit_header(s):
         w("const lsapi_enum_desc lsapi_%s_desc = { %s, lsapi_%s_names, LSAPI_%s_COUNT };\n\n"
           % (ci, c_str(e["name"]), ci, c_upper(e["name"])))
     kinds = {"bool": "LSAPI_T_BOOL", "int": "LSAPI_T_INT", "number": "LSAPI_T_NUMBER", "string": "LSAPI_T_STRING",
-             "enum": "LSAPI_T_ENUM", "record": "LSAPI_T_RECORD"}
+             "enum": "LSAPI_T_ENUM", "record": "LSAPI_T_RECORD", "handle": "LSAPI_T_HANDLE"}
     for r in records:
         ci = c_ident(r["name"])
         w("static const lsapi_field_desc lsapi_%s_fields[] = {\n" % ci)
@@ -1831,8 +1923,9 @@ def emit_header(s):
             ed = "&lsapi_%s_desc" % c_ident(t["name"]) if t["kind"] == "enum" else "NULL"
             rd = "&lsapi_%s_desc" % c_ident(t["name"]) if t["kind"] == "record" else "NULL"
             feat = "LSAPI_FEATURE_" + c_upper(f["feature"]) if f["feature"] else "LSAPI_FEATURE_NONE"
-            w("    { %s, %s, %s, %s, offsetof(lsapi_%s, %s), %s, %s },\n" % (
-                c_str(f["name"]), kinds[t["kind"]], ed, rd, ci, c_ident(f["name"]), has, feat))
+            ht = "LSAPI_HANDLE_" + c_upper(t["name"]) if t["kind"] == "handle" else "-1"
+            w("    { %s, %s, %s, %s, offsetof(lsapi_%s, %s), %s, %s, %s },\n" % (
+                c_str(f["name"]), kinds[t["kind"]], ed, rd, ci, c_ident(f["name"]), has, feat, ht))
         w("};\n")
         w("const lsapi_record_desc lsapi_%s_desc = { %s, sizeof(lsapi_%s), lsapi_%s_fields, %d };\n\n"
           % (ci, c_str(r["name"]), ci, ci, len(r["fields"])))
@@ -1869,6 +1962,10 @@ def emit_header(s):
     w("static inline bool lsapi_arg_string(const lsapi_value *v, lsapi_str *out)\n{\n"
       "    if (v->kind != LSAPI_V_STRING || (v->as.s.len && !v->as.s.ptr) || !lsapi_utf8_ok(v->as.s))\n"
       "        return false;\n    *out = v->as.s;\n    return true;\n}\n\n")
+    w("/* A handle of one type (a handle of another type, or a forged one, is refused). */\n")
+    w("static inline bool lsapi_arg_handle(const lsapi_value *v, uint32_t type, lsapi_handle *out)\n{\n"
+      "    if (v->kind != LSAPI_V_HANDLE || v->as.handle.type != type || !v->as.handle.id)\n        return false;\n"
+      "    *out = v->as.handle;\n    return true;\n}\n\n")
     w("static inline bool lsapi_arg_bool(const lsapi_value *v, bool *out)\n{\n"
       "    if (v->kind != LSAPI_V_BOOL)\n        return false;\n    *out = v->as.b;\n    return true;\n}\n\n")
     w("static inline bool lsapi_arg_number(const lsapi_value *v, double *out)\n{\n"
@@ -1941,7 +2038,9 @@ def emit_header(s):
         if k == "handle":
             return "%s.id != 0" % ref
         if k == "list":
-            return "lsapi_valid_%s_list(&%s)" % (LIST_ITEMS[t["of"]["kind"]], ref)
+            return "lsapi_valid_%s_list(&%s)" % (list_item_c(t["of"]), ref)
+        if k == "handle":
+            return "%s.id != 0" % ref
         raise AssertionError(k)
 
     for r in records:
@@ -1962,9 +2061,23 @@ def emit_header(s):
             w("    return " + "\n        && ".join(checks) + ";\n}\n\n")
         else:
             w("    (void)r;\n    return true;\n}\n\n")
+        if r["name"] in listed_records:
+            w("static inline bool lsapi_valid_%s_list(const lsapi_%s_list *l)\n{\n    if (l->len && !l->ptr)\n"
+              "        return false;\n    for (size_t i = 0; i < l->len; i++)\n        if (!lsapi_valid_%s(&l->ptr[i]))\n"
+              "            return false;\n    return true;\n}\n\n" % (ci, ci, ci))
 
-    # a record argument's fields, by name: each one known, given once, of its type (why says which, for the message)
-    arg_records = sorted({p["record"] for f in fns for p in f["params"] if p["record"]})
+    # a record argument's fields, by name: each one known, given once, of its type (why says which, for the message).
+    # The options records an argument or an event's filter names, and those inside them, inner first (declaration order)
+    wanted = {p["record"] for f in fns for p in f["params"] if p["record"]} \
+        | {e["filter"] for n in nss for e in n["events"] if e["filter"]}
+    by_name = {r["name"]: r for r in s["records"]}
+    todo = list(wanted)
+    while todo:
+        for f in by_name[todo.pop()]["fields"]:
+            if f["type"]["kind"] == "record" and f["type"]["name"] not in wanted:
+                wanted.add(f["type"]["name"])
+                todo.append(f["type"]["name"])
+    arg_records = [r["name"] for r in s["records"] if r["name"] in wanted]
     if arg_records:
         w("static inline bool lsapi_str_is(lsapi_str s, const char *c)\n{\n    size_t i = 0;\n"
           "    while (i < s.len && c[i] && c[i] == s.ptr[i])\n        i++;\n    return i == s.len && !c[i];\n}\n\n")
@@ -1986,6 +2099,8 @@ def emit_header(s):
             w("    %s->has_%s = false;\n" % ("h" if plain else "out", fc))
             if zero:
                 w("    out->%s = %s;\n" % (fc, zero))
+            elif t["kind"] == "record":   # (an options record inside: its fields all absent)
+                w("    memset(&out->%s, 0, sizeof out->%s);\n" % (fc, fc))
             else:   # (a string)
                 w("    out->%s.ptr = NULL;\n    out->%s.len = 0;\n" % (fc, fc))
         w("    if (v->kind != LSAPI_V_FIELDS || (v->as.fields.count && (!v->as.fields.names || !v->as.fields.values))) {\n"
@@ -1997,6 +2112,13 @@ def emit_header(s):
             t = base_type(f["type"])
             w("        if (lsapi_str_is(n, %s)) {\n" % c_str(f["name"]))
             hv = "h" if plain else "out"
+            if t["kind"] == "record":   # (its own fields checked by its own function, which says what is wrong)
+                w("            if (%s->has_%s) {\n                *why = %s;\n                return false;\n            }\n"
+                  % (hv, fc, c_str("has a field %s twice" % f["name"])))
+                w("            if (!lsapi_arg_rec_%s(f, &out->%s, why))\n                return false;\n"
+                  % (c_ident(t["name"]), fc))
+                w("            %s->has_%s = true;\n            continue;\n        }\n" % (hv, fc))
+                continue
             if t["kind"] == "enum":
                 w("            int e;\n            if (%s->has_%s || !lsapi_arg_enum(f, &lsapi_%s_desc, &e)) {\n"
                   % (hv, fc, c_ident(t["name"])))
@@ -2039,15 +2161,19 @@ def emit_header(s):
         if k == "handle":
             return "res->value.kind = LSAPI_V_HANDLE;\n        res->value.as.handle = %s;" % var
         if k == "list":
+            desc = "&lsapi_%s_desc" % c_ident(t["of"]["name"]) if t["of"]["kind"] == "record" else "NULL"
             return ("res->value.kind = LSAPI_V_LIST;\n        res->value.as.list.item = %s;\n"
-                    "        res->value.as.list.items = %s.ptr;\n        res->value.as.list.count = %s.len;"
-                    % (kinds[t["of"]["kind"]], var, var))
+                    "        res->value.as.list.items = %s.ptr;\n        res->value.as.list.count = %s.len;\n"
+                    "        res->value.as.list.desc = %s;" % (kinds[t["of"]["kind"]], var, var, desc))
+        if k == "handle":
+            return ("res->value.kind = LSAPI_V_HANDLE;\n        res->value.as.handle = %s;\n"
+                    "        res->value.as.handle.type = LSAPI_HANDLE_%s;" % (var, c_upper(t["name"])))
         raise AssertionError(k)
 
     def scratch_field(t):
         t = base_type(t)
         return {"bool": "b", "int": "i", "number": "n", "string": "s", "value": "s", "handle": "h"}.get(t["kind"]) \
-            or ("%s_list" % LIST_ITEMS[t["of"]["kind"]] if t["kind"] == "list" else None) or c_ident(t["name"])
+            or ("%s_list" % list_item_c(t["of"]) if t["kind"] == "list" else None) or c_ident(t["name"])
 
     for n, f in pairs:
         if True:
@@ -2096,6 +2222,13 @@ def emit_header(s):
                     w("    lsapi_json %s;\n" % a)
                     w("    if (!lsapi_arg_json(&args[%d], &%s)) {\n" % (i, a))
                     w("        res->arg = %d;\n        return %s;\n    }\n" % (i, E_ARG))
+                    call.append(a)
+                    continue
+                if k == "handle":
+                    w("    lsapi_handle %s;\n" % a)
+                    w("    if (!lsapi_arg_handle(&args[%d], LSAPI_HANDLE_%s, &%s)) {\n" % (i, c_upper(t["name"]), a))
+                    w("        res->arg = %d;\n        res->why = %s;\n        return %s;\n    }\n"
+                      % (i, c_str("is not a %s (a handle the API gave)" % t["name"]), E_ARG))
                     call.append(a)
                     continue
                 if k == "enum":
@@ -2175,28 +2308,48 @@ def emit_header(s):
             json_args = sum(1 << i for i, p in enumerate(f["params"]) if p["structured"])
             record_args = sum(1 << i for i, p in enumerate(f["params"]) if p["record"])
             rt = f["returns"]["type"] if f["returns"] else None
-            w("    { %s, %d, %s, %s, %s, %s, %s, %s, %s, lsapi_call_%s, %#xu, %#xu, %d, %s, %s, %d, %d },\n" % (
+            w("    { %s, %d, %s, %s, %s, %s, %s, %s, %s, lsapi_call_%s, %#xu, %#xu, %d, %s, %s, %d, %d, %s, %s },\n" % (
                 c_str(f["path"]), ns_index[n["name"]] if n else -1, c_str(f["name"]), c_perm(f["permission"]), contexts,
                 feat, ma, mi, "true" if f["cache"] == "frame" else "false", c_ident(f["path"]), json_args, record_args,
                 f["callback"] if f["callback"] is not None else -1, "true" if f["subscribes"] else "false",
                 "true" if f["async"] else "false",
                 hindex[f["handle"]] if f["handle"] else -1,
-                hindex[rt["name"]] if rt and rt["kind"] == "handle" else -1))
+                hindex[rt["name"]] if rt and rt["kind"] == "handle" else -1,
+                "LSAPI_HANDLE_" + c_upper(f["method"]) if f.get("method") else "-1",
+                "true" if f.get("dispose") else "false"))
     w("};\n\n")
+    for e in evs:   # (each filtered event's filter: its parse, and its fields beside the payload's)
+        if not e["filter"]:
+            continue
+        fi, pi = c_ident(e["filter"]), c_ident(e["payload"])
+        ft = {x["name"]: base_type(x["type"]) for x in by_name[e["filter"]]["fields"]}
+        w("static bool lsapi_filter_parse_%s(const lsapi_value *v, void *out, const char **why)\n{\n"
+          "    return lsapi_arg_rec_%s(v, (lsapi_%s *)out, why);\n}\n" % (c_ident(e["path"]), fi, fi))
+        w("static const lsapi_filter_field lsapi_filter_fields_%s[] = {\n" % c_ident(e["path"]))
+        for name in e["filter_fields"]:
+            w("    { %s, %s, offsetof(lsapi_%s, has_%s), offsetof(lsapi_%s, %s), offsetof(lsapi_%s, %s) },\n" % (
+                c_str(name), kinds[ft[name]["kind"]], fi, c_ident(name), fi, c_ident(name), pi, c_ident(name)))
+        w("};\n\n")
     w("const lsapi_event_info lsapi_events[LSAPI_EVENT_COUNT] = {\n")
     hindex = {h["name"]: i for i, h in enumerate(s["handles"])}
     for e in evs:
         ma, mi = e["since"].split(".")
-        w("    { %s, %d, %s, LSAPI_PHASE_%s, %d, LSAPI_THREAD_%s, %s, LSAPI_FEATURE_%s, &lsapi_%s_desc, %s, %s, %s, %d },\n" % (
+        if e.get("filter"):
+            filt = "%s, lsapi_filter_parse_%s, sizeof(lsapi_%s), lsapi_filter_fields_%s, %d" % (
+                c_str(e["filter"]), c_ident(e["path"]), c_ident(e["filter"]), c_ident(e["path"]), len(e["filter_fields"]))
+        else:
+            filt = "NULL, NULL, 0, NULL, 0"
+        w("    { %s, %d, %s, LSAPI_PHASE_%s, %d, LSAPI_THREAD_%s, %s, LSAPI_FEATURE_%s, &lsapi_%s_desc, %s, %s, %s, %d, %s },\n" % (
             c_str(e["path"]), -1 if e["handle"] else ns_index[e["path"].rsplit(".", 1)[0]], c_str(e["name"]),
             c_upper(e["phase"]), e["order"], c_upper(e["thread"]), c_perm(e["permission"]),
             c_upper(e["feature"]) if e["feature"] else "NONE", c_ident(e["payload"]), ma, mi,
             "true" if e["scope"] == "mod" else "false",
-            hindex[e["handle"]] if e["handle"] else -1))
+            hindex[e["handle"]] if e["handle"] else -1, filt))
     w("};\n\n")
     w("const lsapi_handle_type_info lsapi_handle_types[LSAPI_HANDLE_COUNT + 1] = {\n")
     for h in s["handles"]:
-        w("    { %s, LSAPI_FN_%s },\n" % (c_str(h["name"]), c_upper(h["lower"] + "." + h["release"])))
+        w("    { %s, %s },\n" % (c_str(h["name"]), "LSAPI_FN_" + c_upper(h["lower"] + "." + h["release"]) if h["release"]
+                               else "-1"))
     w("    { NULL, -1 }\n};\n\n")
     w("const lsapi_filter_info lsapi_filters[LSAPI_FILTER_COUNT + 1] = {\n")
     for x in fls:
@@ -2235,7 +2388,7 @@ def emit_header(s):
     w("#endif  /* LSAPI_IMPLEMENTATION */\n\n")
     w("#ifdef __cplusplus\n}\n#endif\n\n#endif  /* LONGSHOT_MODAPI_LONGSHOT_API_H */\n")
     out = "".join(o)
-    if "strlen(" in out:
+    if "strlen(" in out or "memset(" in out:
         out = out.replace("#include <stdint.h>\n", "#include <stdint.h>\n#include <string.h>\n", 1)
     return out
 
@@ -2336,6 +2489,9 @@ def emit_dts(s):
             extra.append("@throws {%s}" % e)
         return extra
 
+    def ev_type(e):
+        return "FilteredEvent<%s, %s>" % (e["payload"], e["filter"]) if e["filter"] else "Event<%s>" % e["payload"]
+
     def ev_extra(e):
         return ["Fires at the `%s` phase on the %s thread, #%d in its order. Subscribe with `%s.on(listener)`."
                 % (e["phase"], e["thread"], e["order"], e["name"]),
@@ -2409,6 +2565,19 @@ def emit_dts(s):
               "{@link StaleHandleError}. Stopping a mod releases all of its own."], ind))
     w(ind + "export interface Handle {\n" + ind + "  release(): void;\n" + ind + "  [Symbol.dispose](): void;\n"
       + ind + "}\n\n")
+    w(ts_doc(["An event whose `on()` takes a filter: the listener is called only with the payloads whose fields equal",
+              "every field the filter gives (`spawned.on(fn, { type: \"Enemy_Octorok\" })`). Without one, with all."], ind))
+    w(ind + "export interface FilteredEvent<T, F> {\n")
+    w(ts_doc(["Calls `listener` each time the event fires with a payload the filter takes, from the next time on.", "",
+              "@param listener Called with the event's payload.",
+              "@param filter The payload's fields to match; left out, every payload.",
+              "@throws {PermissionError} {NotAvailableError} {ArgumentError} {LimitError}"], ind + "  "))
+    w(ind + "  on(listener: (e: T) => void, filter?: F): Subscription;\n")
+    w(ind + "}\n\n")
+    # handles: opaque objects whose only members are their methods
+    if s["handles"]:
+        w(ts_doc(["What tells one kind of handle from another in the types (it is not a property at run time)."], ind))
+        w(ind + "const handleKind: unique symbol;\n\n")
     # error classes
     for e in s["errors"]:
         w(ts_doc(wrap(e["doc"]), ind))
@@ -2438,14 +2607,29 @@ def emit_dts(s):
             w("%s  %s;\n" % (ind, fn_sig(f)))
         w(ind + "}\n\n")
     # units, enums, records
+    # handles: opaque objects whose only members are their methods and events (a mod's resource also has Handle's)
     for h in s["handles"]:
-        w(ts_doc(wrap(h["doc"]) + ["", "@since %s" % h["since"]], ind))
-        w(ind + "export interface %s extends Handle {\n" % h["name"])
+        what = (["", "A handle of the game's: an object with no data of its own, only these members (a method of its "
+                 "module is the same as that function with the handle first). It is not data: it cannot be stored or "
+                 "sent as a `value`."] if not h["release"] else [])
+        w(ts_doc(wrap(h["doc"]) + what + ["", "@since %s" % h["since"]], ind))
+        w(ind + "export interface %s%s {\n" % (h["name"], " extends Handle" if h["release"] else ""))
+        w(ind + "  readonly [handleKind]: %s;\n" % json.dumps(h["name"]))
         for f in h["functions"]:
             if f["name"] == h["release"]:
                 continue
             w(ts_doc(doc_lines(f, fn_extra(f)), ind + "  "))
             w("%s  %s;\n" % (ind, fn_sig(f)))
+        for f in h["methods"]:
+            g = dict(f, params=f["params"][1:])
+            w(ts_doc(doc_lines(f, ["The same as `%s(%s, ...)` of `%s`." % (f["path"], f["params"][0]["name"],
+                                                                         f["path"].rsplit(".", 1)[0])]
+                               + fn_extra(g)), ind + "  "))
+            w("%s  %s;\n" % (ind, fn_sig(g)))
+        if h["dispose"]:
+            w(ts_doc(["The same as `%s()`: `using` ends it at the end of its block." % h["dispose"].rsplit(".", 1)[-1]],
+                     ind + "  "))
+            w(ind + "  [Symbol.dispose](): void;\n")
         for e in h["events"]:
             w(ts_doc(doc_lines(e, ["Fires at the `%s` phase on the %s thread, #%d in its order." % (
                 e["phase"], e["thread"], e["order"])]), ind + "  "))
@@ -2501,7 +2685,7 @@ def emit_dts(s):
                 if f["returns"]:
                     ts_type_names(f["returns"]["type"], names)
             for e in n["events"]:
-                names.update(("Event", e["payload"]))
+                names.update(("FilteredEvent", e["payload"], e["filter"]) if e["filter"] else ("Event", e["payload"]))
             for x in n["filters"]:
                 names.update(("Draft", "Subscription", FILTER_OPTIONS, x["draft"]))
             for c in n["constants"]:
@@ -2525,7 +2709,7 @@ def emit_dts(s):
                 w("%sexport function %s;\n\n" % (indent, fn_sig(f)))
             for e in n["events"]:
                 w(ts_doc(doc_lines(e, ev_extra(e)), indent))
-                w("%sexport const %s: Event<%s>;\n\n" % (indent, e["name"], e["payload"]))
+                w("%sexport const %s: %s;\n\n" % (indent, e["name"], ev_type(e)))
             for x in n["filters"]:
                 fixed = " | ".join(json.dumps(r) for r in x["readonly"]) or "never"
                 w(ts_doc(doc_lines(x, ["A filter: `filter` is called with a draft of {@link %s} at the `%s` phase, #%d in "
@@ -2554,7 +2738,7 @@ def emit_dts(s):
                 w("%s  %s;\n" % (indent, fn_sig(f)))
             for e in n["events"]:
                 w(ts_doc(doc_lines(e, ev_extra(e)), indent + "  "))
-                w("%s  readonly %s: Event<%s>;\n" % (indent, e["name"], e["payload"]))
+                w("%s  readonly %s: %s;\n" % (indent, e["name"], ev_type(e)))
             w("%s};\n\n" % indent)
 
         members(ns, ind)
@@ -2621,7 +2805,9 @@ def emit_json(s):
                      "functions": [json_fn(f) for f in h["functions"]],
                      "events": [{"name": e["name"], "path": e["path"], "permission": e["permission"],
                                  "phase": e["phase"], "order": e["order"], "payload": e["payload"]}
-                                for e in h["events"]]} for h in s["handles"]],
+                                for e in h["events"]],
+                     "methods": [{"name": f["name"], "path": f["path"]} for f in h["methods"]],
+                     "dispose": h["dispose"]} for h in s["handles"]],
         "records": [{"name": r["name"], "options": r["options"],
                      "fields": [{"name": f["name"], "type": f["type"], "feature": f["feature"]} for f in r["fields"]]}
                     for r in s["records"]],
@@ -2638,8 +2824,8 @@ def emit_json(s):
                          "order": x["order"], "draft": x["draft"], "readonly": x["readonly"], "claim": x["claim"],
                          "feature": x["feature"]} for x in n["filters"]],
             "events": [{"name": e["name"], "path": e["path"], "permission": e["permission"], "phase": e["phase"],
-                        "order": e["order"], "payload": e["payload"], "feature": e["feature"], "scope": e["scope"]}
-                       for e in n["events"]],
+                        "order": e["order"], "payload": e["payload"], "feature": e["feature"], "scope": e["scope"],
+                        "filter": e["filter"]} for e in n["events"]],
         } for n in s["namespaces"]],
         # (the write rules, as host/modapi/writes.c applies them: lib/services.js applies these)
         "writes": {
@@ -2784,10 +2970,17 @@ def emit_reference(s):
                 w("| | |\n|---|---|\n" + "".join("| %s | %s |\n" % r for r in rows) + "\n")
             for e in n["events"]:
                 w("### %s\n\n" % local_name(n, e["name"]))
-                w("```\n%s.on(listener: (e: %s) => void, options?: %s) -> Subscription\n```\n\n"
-                  % (local_name(n, e["name"]), e["payload"], SUBSCRIBE_OPTIONS))
-                w("An [event](#event)%s. " % (", fired for each mod on its own" if e["scope"] == "mod" else "")
-                  + " ".join(e["doc"].split()) + "\n\n")
+                if e["filter"]:
+                    w("```\n%s.on(listener: (e: %s) => void, filter?: %s) -> Subscription\n```\n\n"
+                      % (local_name(n, e["name"]), e["payload"], e["filter"]))
+                    w("A [filtered event](#filteredevent)%s: the listener gets only the payloads equal to each field of its "
+                      "%s. " % (", fired for each mod on its own" if e["scope"] == "mod" else "",
+                                md_type_link({"kind": "record", "name": e["filter"]})) + " ".join(e["doc"].split()) + "\n\n")
+                else:
+                    w("```\n%s.on(listener: (e: %s) => void, options?: %s) -> Subscription\n```\n\n"
+                      % (local_name(n, e["name"]), e["payload"], SUBSCRIBE_OPTIONS))
+                    w("An [event](#event)%s. " % (", fired for each mod on its own" if e["scope"] == "mod" else "")
+                      + " ".join(e["doc"].split()) + "\n\n")
                 rows = [("Phase", "[`%s`](#phases), the %s thread, #%d in its order" % (e["phase"], e["thread"], e["order"])),
                         ("Permission", "`%s`" % e["permission"]), ("Feature", "`%s`" % e["feature"]),
                         ("Payload", md_type_link({"kind": "record", "name": e["payload"]})), ("Since", e["since"]),
@@ -2843,6 +3036,9 @@ def emit_reference(s):
       "from the next time on, and returns a [Subscription](#subscription). Listeners run in the mods' load order, then in\n"
       "the order they subscribed, each with its own copy of the payload. `options` is a [%s](#%s).\n\n"
       % (SUBSCRIBE_OPTIONS, md_anchor(SUBSCRIBE_OPTIONS + " (record)")))
+    w("### FilteredEvent\n\nAn event whose `on(listener, filter?)` takes a filter record in place of the options: the "
+      "listener is\ncalled only with the payloads whose fields equal every field the filter gives (a field left out "
+      "matches any\nvalue). The filter is checked at `on()`, as an options record is.\n\n")
     w("### Subscription\n\nWhat `on()` returns, and a function that takes a callback (a timer): `off()` ends the\n"
       "subscription, and so does leaving a `using` block (its `[Symbol.dispose]` is the same function). Ending it twice does\n"
       "nothing; stopping a mod ends all of its own.\n\n")
@@ -2863,9 +3059,21 @@ def emit_reference(s):
       % (FILTER_OPTIONS, md_anchor(FILTER_OPTIONS + " (record)")))
     for h in s["handles"]:
         w("### %s (handle)\n\n" % h["name"])
-        w("A handle: an object a call gives the mod, live until `%s()` (also its `[Symbol.dispose]`, so `using` works) or "
-          "the mod's stop. A released handle's other members throw `StaleHandleError`. %s Since %s.\n\n"
-          % (h["release"], " ".join(h["doc"].split()), h["since"]))
+        if h["release"]:
+            w("A handle: an object a call gives the mod, live until `%s()` (also its `[Symbol.dispose]`, so `using` works) or "
+              "the mod's stop. A released handle's other members throw `StaleHandleError`. %s Since %s.\n\n"
+              % (h["release"], " ".join(h["doc"].split()), h["since"]))
+        else:
+            w("A handle: an object a script holds, with no data of its own (it cannot be stored, compared by value or sent "
+              "as a `value`), whose methods are its module's functions with the handle first. %s Since %s.\n\n"
+              % (" ".join(h["doc"].split()), h["since"]))
+        if h["methods"]:
+            w("| Method | Same as |\n|---|---|\n")
+            for f in h["methods"]:
+                w("| `%s(%s)` | `%s()` |\n" % (f["name"], ", ".join(p["name"] for p in f["params"][1:]), f["path"]))
+            if h["dispose"]:
+                w("| `[Symbol.dispose]()` | `%s()`: `using` ends it |\n" % h["dispose"])
+            w("\n")
         for f in h["functions"]:
             params = ", ".join("%s: %s" % (p["name"], type_text(p["type"])) for p in f["params"])
             w("#### %s.%s()\n\n```\n%s(%s) -> %s\n```\n\n" % (h["name"], f["name"], f["name"], params,

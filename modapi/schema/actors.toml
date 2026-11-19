@@ -1,0 +1,74 @@
+# The module "longshot/actors": the game's live actors (spec 9.3), over the actor service (host/game/actors.h;
+# host/modapi/actors.c). What the game gives and how sure each part is: docs/actors.md. Writes (actors.write: spawning,
+# life, position) come later: no point where a mod's write to an actor is safe was found yet.
+
+[namespace]
+name = "actors"
+since = "0.1"
+doc = """The game's live actors: Link, enemies, characters. A frozen list each frame, a handle per actor, and events \
+when one appears, goes or dies. Seen at the frame's serial point: an actor's own update runs on the game's threads, so \
+what this says is how the actor was at the end of the game's last frame."""
+
+[[function]]
+name = "list"
+since = "0.1"
+permission = "actors.read"
+contexts = ["mod"]
+doc = """The live actors now, in the order they appeared: each a frozen snapshot of this frame. The list is made once a \
+frame, so calling it twice in a frame gives the same values."""
+params = [{ name = "filter", type = "ActorFilter", optional = true, doc = "Which actors; left out, all of them." }]
+returns = { type = "list<ActorInfo>", doc = "The actors that match, at most 1,024." }
+
+[[function]]
+name = "info"
+since = "0.1"
+permission = "actors.read"
+contexts = ["mod"]
+method = true
+doc = "The actor as it is this frame, or null once it is gone."
+params = [{ name = "actor", type = "Actor", doc = "The actor, from the list or an event." }]
+returns = { type = "ActorInfo?", doc = "Its snapshot this frame; null when the game no longer has it." }
+
+[[function]]
+name = "alive"
+since = "0.1"
+permission = "actors.read"
+contexts = ["mod"]
+method = true
+doc = "Whether the game still has the actor: false from its `removed` on, for good."
+params = [{ name = "actor", type = "Actor", doc = "The actor." }]
+returns = { type = "bool", doc = "True while it is in the list." }
+
+[[event]]
+name = "removed"
+since = "0.1"
+permission = "actors.read"
+phase = "acquire"
+order = 5
+payload = "ActorEvent"
+filter = "ActorFilter"
+doc = """An actor is gone: the game deleted it, or stopped updating it for three frames in a row that updated others \
+(an actor frozen out of range is removed, and appears again with a new handle when it moves again: docs/actors.md). \
+Before `spawned` in a frame."""
+
+[[event]]
+name = "spawned"
+since = "0.1"
+permission = "actors.read"
+phase = "acquire"
+order = 6
+payload = "ActorEvent"
+filter = "ActorFilter"
+doc = """An actor appeared: the first frame the game updated it. When a mod starts listening, the actors already there \
+are not told again; `list()` has them."""
+
+[[event]]
+name = "died"
+since = "0.1"
+permission = "actors.read"
+phase = "acquire"
+order = 7
+payload = "ActorEvent"
+filter = "ActorFilter"
+doc = """An actor's life went from above 0 to 0 since the last frame (an enemy defeated; Link falling too). Once an \
+actor, until its life comes back above 0. An actor without health never dies here."""

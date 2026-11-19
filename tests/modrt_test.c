@@ -27,6 +27,17 @@
      reap                         stopped mods destroyed
      stopall                      every mod stopped and destroyed: "freed <bytes left on its heap>" each (0 when nothing leaked)
 
+   Rules and actors (host/modapi/rules.c and actors.c, over this file's scripted game in place of host/game/rules.c and
+   actors.c, whose own checks are tests/test_game_rules.py and test_game_actors.py):
+
+     actor <address> <type> <life|-> <max|->   the scripted game has this actor (added, or its values changed); the next
+                                  frame's poll sees it
+     actorgone <address>          it has it no more
+     nolife                       this build has no life component (actors.died absent)
+     rules                        the table the game was last given: "rules <n>", then "rule <side> <scale|-> <add|->
+                                  <min|-> <max|-> <target hash|-> <source|-> <damage min|-> <damage max|->" each
+     published                    how many times the game was given a table: "published <n>"
+
    Storage (host/modapi/storage.c, tests/test_modstore.py):
 
      user <dir>                   the user folder: <dir>/save/<USER_ID> is the game's save folder, <dir>/modstore the mods'
@@ -63,7 +74,10 @@
 #include "modapi/modrt_internal.h"
 #include "modapi/storage.h"
 #include "modapi/ui.h"
+#include "game/actors.h"
+#include "game/flags.h"
 #include "game/phases.h"
+#include "game/rules.h"
 
 /* ---- the host's ---- */
 
@@ -259,6 +273,94 @@ void modrt_game_camera_override(int on, const double eye[3], const double target
     else printf("CAMERA off\n");
 }
 
+/* (rules: host/game/rules.c's place. The table the game was given, kept to be printed) */
+static GameLifeRule rules_given[1024];
+static int nrules_given, rules_published, life_component = 1;
+unsigned game_rules_features(void) { return 1; }
+int game_rules_life_set(const GameLifeRule *rules, int n) {
+    nrules_given = n > 1024 ? 1024 : n;
+    if (n > 0) memcpy(rules_given, rules, sizeof *rules * (size_t)nrules_given);
+    rules_published++;
+    return 1;
+}
+/* (the game's flag hash, which rules.c names an actor type by: the writes' FNV-1a here, as for the flags) */
+uint32_t game_flag_hash(const char *name, size_t n) { return modrt_game_flag_hash(name, n); }
+
+/* (actors: host/game/actors.c's place. The scripted actors, and the list the last poll made of them, with the same
+   rules: a new address is spawned, a missing one removed, a life gone to 0 died; handles are slot and generation) */
+static struct { uint64_t address; char type[GAME_ACTOR_TYPE]; int life, max; } scripted[64];
+static int nscripted, actors_on;
+static GameActor alist[64];
+static int nalist;
+static uint32_t agen[GAME_ACTORS_MAX];
+static int adead[64];
+unsigned game_actors_features(void) { return GAME_ACTORS_LIST | (life_component ? GAME_ACTORS_LIFE : 0); }
+void game_actors_watch(int on) {
+    actors_on = on;
+    if (!on) nalist = 0;
+    printf("actors watch %d\n", on);
+}
+int game_actors_watching(void) { return actors_on; }
+static void scripted_into(GameActor *a, int k) {
+    snprintf(a->type, sizeof a->type, "%s", scripted[k].type);
+    a->have = GAME_ACTOR_POS;
+    a->pos[0] = 1.5f, a->pos[1] = 2.0f, a->pos[2] = -3.0f;
+    if (scripted[k].life >= 0 && life_component) a->have |= GAME_ACTOR_HAS_LIFE, a->life = scripted[k].life;
+    if (scripted[k].max >= 0 && life_component) a->have |= GAME_ACTOR_HAS_MAX_LIFE, a->max_life = scripted[k].max;
+}
+void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
+    for (int i = 0; i < nalist;) {   /* (the removed) */
+        int k = 0;
+        while (k < nscripted && scripted[k].address != alist[i].address) k++;
+        if (k < nscripted) {
+            i++;
+            continue;
+        }
+        const GameActor gone_one = alist[i];
+        memmove(&alist[i], &alist[i + 1], sizeof *alist * (size_t)(nalist - i - 1));
+        memmove(&adead[i], &adead[i + 1], sizeof *adead * (size_t)(nalist - i - 1));
+        nalist--;
+        if (sink->removed) sink->removed(user, &gone_one);
+    }
+    for (int k = 0; k < nscripted; k++) {   /* (the spawned) */
+        int i = 0;
+        while (i < nalist && alist[i].address != scripted[k].address) i++;
+        if (i < nalist || nalist == 64) continue;
+        GameActor *a = &alist[nalist];
+        memset(a, 0, sizeof *a);
+        /* (a slot no actor in the list has: the lowest) */
+        uint32_t slot = 1;
+        for (int again = 1; again;) {
+            again = 0;
+            for (int j = 0; j < nalist; j++)
+                if (alist[j].id == slot) slot++, again = 1;
+        }
+        a->id = slot, a->generation = ++agen[slot - 1], a->address = scripted[k].address, a->first_frame = frame;
+        scripted_into(a, k);
+        adead[nalist] = (a->have & GAME_ACTOR_HAS_LIFE) && a->life == 0;
+        nalist++;
+        if (sink->spawned) sink->spawned(user, a);
+    }
+    for (int i = 0; i < nalist; i++) {   /* (each one's values now, and the died) */
+        int k = 0;
+        while (k < nscripted && scripted[k].address != alist[i].address) k++;
+        scripted_into(&alist[i], k);
+        if (!(alist[i].have & GAME_ACTOR_HAS_LIFE)) continue;
+        if (alist[i].life > 0) adead[i] = 0;
+        else if (!adead[i]) {
+            adead[i] = 1;
+            if (sink->died) sink->died(user, &alist[i]);
+        }
+    }
+}
+int game_actors_count(void) { return nalist; }
+const GameActor *game_actors_at(int i) { return i >= 0 && i < nalist ? &alist[i] : NULL; }
+const GameActor *game_actors_find(uint32_t id, uint32_t generation) {
+    for (int i = 0; i < nalist; i++)
+        if (alist[i].id == id && alist[i].generation == generation) return &alist[i];
+    return NULL;
+}
+
 /* the writes' game half (host/modapi/writes.c holds the rules): flags by an FNV-1a hash of their names */
 uint32_t modrt_game_flag_hash(const char *name, size_t len) {
     uint32_t h = 2166136261u;
@@ -342,11 +444,13 @@ static void step(void) {
     modstore_fire_loaded();
     modrt_timers_frame(fe.dt);
     lsapi_fire_game_update(&fe);
+    modrt_actors_frame();
     modrt_settings_fire();
     modrt_perms_fire();
     if (modrt_nrunning) modrt_input_frame();   /* (as host/modapi/loader.c on_update: none with no mod running) */
     modui_update_end();
     modrt_writes_apply();
+    modrt_rules_frame();
     modrt_frame_end();
     modrt_reap(gone);
     modrt_input_settle();
@@ -530,6 +634,45 @@ int main(void) {
                 modrt_destroy(m);
             }
             modrt_nrunning = 0;
+        } else if (!strcmp(c, "actor") && argc == 5) {
+            const uint64_t address = strtoull(argv[1], NULL, 0);
+            int k = 0;
+            while (k < nscripted && scripted[k].address != address) k++;
+            if (k == nscripted && nscripted < 64) nscripted++;
+            if (k < nscripted) {
+                scripted[k].address = address;
+                snprintf(scripted[k].type, sizeof scripted[k].type, "%s", argv[2]);
+                scripted[k].life = strcmp(argv[3], "-") ? atoi(argv[3]) : -1;
+                scripted[k].max = strcmp(argv[4], "-") ? atoi(argv[4]) : -1;
+            }
+        } else if (!strcmp(c, "actorgone") && argc == 2) {
+            const uint64_t address = strtoull(argv[1], NULL, 0);
+            for (int k = 0; k < nscripted; k++)
+                if (scripted[k].address == address) {
+                    memmove(&scripted[k], &scripted[k + 1], sizeof *scripted * (size_t)(nscripted - k - 1));
+                    nscripted--;
+                    break;
+                }
+        } else if (!strcmp(c, "nolife")) {
+            life_component = 0;
+        } else if (!strcmp(c, "rules")) {
+            printf("rules %d\n", nrules_given);
+            for (int i = 0; i < nrules_given; i++) {
+                const GameLifeRule *r = &rules_given[i];
+                char f[9][32];
+                snprintf(f[0], 32, r->has_scale ? "%g" : "-", r->scale);
+                snprintf(f[1], 32, r->has_add ? "%d" : "-", (int)r->add);
+                snprintf(f[2], 32, r->has_min ? "%d" : "-", (int)r->min);
+                snprintf(f[3], 32, r->has_max ? "%d" : "-", (int)r->max);
+                snprintf(f[4], 32, r->has_target ? "%u" : "-", (unsigned)r->target_hash);
+                snprintf(f[5], 32, "%s", !r->has_source_kind ? "-" : r->source_kind == GAME_RULE_FROM_PLAYER ? "player" : "other");
+                snprintf(f[6], 32, r->has_damage_min ? "%d" : "-", (int)r->damage_min);
+                snprintf(f[7], 32, r->has_damage_max ? "%d" : "-", (int)r->damage_max);
+                printf("rule %s %s %s %s %s %s %s %s %s\n", r->side == GAME_RULE_TAKEN ? "taken" : "dealt", f[0], f[1],
+                       f[2], f[3], f[4], f[5], f[6], f[7]);
+            }
+        } else if (!strcmp(c, "published")) {
+            printf("published %d\n", rules_published);
         } else {
             printf("unknown command %s\n", c);
         }

@@ -4,7 +4,7 @@
 
      input.action(setting)       a keybind setting of the mod's manifest (input.read: it reads a key): its key (the
                                  setting's value) or its controller chord ("pad") held. Evaluated once a frame, after
-                                 update (modrt_input_frame), where its pressed and released fire (orders 7 and 8, after
+                                 update (modrt_input_frame), where its pressed and released fire (orders 10 and 11, after
                                  settings.changed and permissions.changed). `consume` keeps the chord's buttons from the
                                  game while the chord holds it, from the next read on (input.write).
      input.pad.state()           the player's controller at the game's last read, before any mod (frozen per frame by the
@@ -18,7 +18,7 @@
      input.rumble(...)           the player's controller rumbles (over the game's own, which resumes), 10 a second a mod;
                                  a stopped mod's rumble ends.
      input.pointer.capture()     the mouse's movement, taken from the game's mouse look while the mod has an open window or
-                                 holds the camera (the look leaves it then: game_pointer_hold), given as `moved` (order 9).
+                                 holds the camera (the look leaves it then: game_pointer_hold), given as `moved` (order 12).
 
    Everything here runs on the game's main thread at the acquire phase. With no mod holding an input permission and none of
    these in use, modrt_input_frame and modrt_input_settle look at the running mods' grants and return, and the game's read

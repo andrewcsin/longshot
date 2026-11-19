@@ -217,7 +217,87 @@ export const services = {
   "cameraOverride.setFov": (game, id, fov) => game.camera._setFov(id, fov),
   "cameraOverride.release": (game, id) => game.camera._release(id),
   "gamePause.release": (game, id) => game._unpause(id),
+
+  // rules (host/modapi/rules.c): checked as the host checks them, given to the game's table after update
+  "rules.remove": (game, rule) => game._ruleRemove(rule),
+  "rules.damageTaken.add": (game, rule) => game._ruleAdd("taken", rule),
+  "rules.damageDealt.add": (game, rule) => game._ruleAdd("dealt", rule),
+
+  // actors (host/modapi/actors.c over the actors a test placed: game.setActor)
+  "actors.list": (game, filter = {}) => game._actorInfos(filter),
+  "actors.info": (game, actor) => game._actorInfo(actor),
+  "actors.alive": (game, actor) => game._actorInfo(actor) !== null,
 };
+
+/** The rules' limits, and the check of one rule, as host/modapi/rules.c makes them (the same messages). */
+export const RULE_LIMIT = 1000;
+export const RULES_PER_MOD = 64;
+const TYPE_NAME = /^[A-Za-z0-9_]{1,63}$/;
+export function checkRule(what, rule) {
+  const bad = (message) => {
+    throw new ApiError("ArgumentError", `${what}: ${message}`);
+  };
+  if (rule.scale !== undefined && !(rule.scale >= 0 && rule.scale <= RULE_LIMIT))
+    bad(`a rule's scale is 0 to ${RULE_LIMIT}, not ${rule.scale}`);
+  if (rule.add !== undefined && (rule.add < -RULE_LIMIT || rule.add > RULE_LIMIT))
+    bad(`a rule's add is -${RULE_LIMIT} to ${RULE_LIMIT}, not ${rule.add}`);
+  for (const k of ["min", "max"])
+    if (rule[k] !== undefined && (rule[k] < 0 || rule[k] > RULE_LIMIT))
+      bad(`a rule's ${k} is 0 to ${RULE_LIMIT}, not ${rule[k]}`);
+  const where = rule.where ?? {};
+  if (where.target !== undefined && !TYPE_NAME.test(where.target))
+    bad("a rule's where.target is an actor's type, a word of up to 63 letters, digits and _ (as `Enemy_Octorok`)");
+  const d = where.damage ?? {};
+  if ((d.min !== undefined && (d.min < 0 || d.min > 2147483647)) || (d.max !== undefined && (d.max < 0 || d.max > 2147483647)))
+    bad("a rule's where.damage is a range of hits from 0, in quarter hearts");
+}
+
+/**
+ * The rules' arithmetic for one hit, as host/game/rules.c game_rules_life_apply makes it: the life to write.
+ * @param {object[]} table  the rules in the order they apply: {side, rule}
+ * @param {{player: boolean, type: string, from: string|null, old: number, next: number, hit: number, cap: number|null}} h
+ */
+export function applyRules(table, h) {
+  if (h.next >= h.old)
+    return h.next;   // (not a lowering: a heal, or the same life)
+  const side = h.player ? "taken" : "dealt";
+  let any = false, scaled = h.hit, add = 0, lo = null, hi = null;
+  for (const { side: s, rule } of table) {
+    const w = rule.where ?? {};
+    if (s !== side)
+      continue;
+    if (w.target !== undefined && (!h.type || w.target !== h.type))
+      continue;
+    if (w.sourceKind !== undefined && (h.from === null || w.sourceKind !== h.from))
+      continue;
+    if (w.damage?.min !== undefined && h.hit < w.damage.min)
+      continue;
+    if (w.damage?.max !== undefined && h.hit > w.damage.max)
+      continue;
+    any = true;
+    if (rule.scale !== undefined)
+      scaled *= rule.scale;
+    if (rule.add !== undefined)
+      add += rule.add;
+    if (rule.min !== undefined && (lo === null || rule.min > lo))
+      lo = rule.min;
+    if (rule.max !== undefined && (hi === null || rule.max < hi))
+      hi = rule.max;
+  }
+  if (!any)
+    return h.next;
+  let q = Math.floor(Math.min(Math.max(scaled, 0), 2 ** 40) + 0.5) + add;
+  if (lo !== null && q < lo)
+    q = lo;
+  if (hi !== null && q > hi)
+    q = hi;
+  if (q < 0)
+    q = 0;
+  let life = Math.max(h.old - q, 0);
+  if (h.cap !== null && life > h.cap)
+    life = h.cap;
+  return life;
+}
 
 const ITEM_NAME = /^[A-Za-z0-9_]{1,63}$/;
 
@@ -249,6 +329,10 @@ export const events = {
   "permissions.changed": (game) => game._permChanges.splice(0),
   "dev.reloading": () => undefined,
   "items.granted": (game) => game._itemsNow.granted,
+  // (the frame's poll of the actors a test placed, as host/game/actors.c reports it: game._actorsPoll)
+  "actors.removed": (game) => game._actorEvents.removed,
+  "actors.spawned": (game) => game._actorEvents.spawned,
+  "actors.died": (game) => game._actorEvents.died,
 };
 
 export const constants = {

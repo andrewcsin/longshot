@@ -51,8 +51,10 @@
 
 #include "game/flags.h"
 #include "game/game.h"
+#include "game/actors.h"
 #include "game/items.h"
 #include "game/player.h"
+#include "game/rules.h"
 #include "game/state.h"
 
 bool modrt_game_has(lsapi_feature f) {
@@ -85,6 +87,21 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_ITEMS_GRANT:
     case LSAPI_FEATURE_ITEMS_PENDING: return (items & GAME_ITEMS_GIVE) != 0;
     case LSAPI_FEATURE_ITEMS_HELD: return (items & GAME_ITEMS_HELD) != 0;
+    /* data rules (host/modapi/rules.c over host/game/rules.h): the damage path their sites are at */
+    case LSAPI_FEATURE_RULES:
+    case LSAPI_FEATURE_RULES_REMOVE:
+    case LSAPI_FEATURE_RULES_DAMAGE_TAKEN:
+    case LSAPI_FEATURE_RULES_DAMAGE_TAKEN_ADD:
+    case LSAPI_FEATURE_RULES_DAMAGE_DEALT:
+    case LSAPI_FEATURE_RULES_DAMAGE_DEALT_ADD: return game_rules_features() != 0;
+    /* actors (host/modapi/actors.c over host/game/actors.h): the list needs GameActor's method, died the life component */
+    case LSAPI_FEATURE_ACTORS:
+    case LSAPI_FEATURE_ACTORS_LIST:
+    case LSAPI_FEATURE_ACTORS_INFO:
+    case LSAPI_FEATURE_ACTORS_ALIVE:
+    case LSAPI_FEATURE_ACTORS_SPAWNED:
+    case LSAPI_FEATURE_ACTORS_REMOVED: return (game_actors_features() & GAME_ACTORS_LIST) != 0;
+    case LSAPI_FEATURE_ACTORS_DIED: return (game_actors_features() & GAME_ACTORS_LIFE) != 0;
     default: return modrt_input_game_has(f);   /* (input, camera and pause: services_input.c) */
     }
 }

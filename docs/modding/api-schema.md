@@ -303,7 +303,8 @@ value model's (the spec's 7.1):
 | `value` | as log's variadic parts: anything, shown as text. Anywhere else, a structured value: JSON's data within `api.toml`'s `[value]` limits (depth, bytes), crossing as checked JSON text (`LSAPI_V_JSON`) | `lsapi_value` (parts); `lsapi_json` | `unknown` (parts); `Value` |
 | `feature` | a feature's name (has()'s parameter): any text at run time, `LSAPI_FEATURE_NONE` for a name this version does not have (has() says false); the types name the closed list | `lsapi_feature` | `Feature` |
 | a `[[unit]]` | an `int` or `number` with a meaning (`QuarterHearts`, `Seconds`, `Hours`), named in the types | its number type | `type QuarterHearts = number` |
-| `list<T>` | as a result only, of `bool`, `int`, `number` or `string` (`storage.*.keys`) | `lsapi_<t>_list` (pointer, count; `LSAPI_V_LIST`) | `readonly T[]` |
+| `list<T>` | as a result only, of `bool`, `int`, `number` or `string` (`storage.*.keys`), or of a record (`actors.list`: snapshots, frozen each and all) | `lsapi_<t>_list` (pointer, count; `LSAPI_V_LIST`, with the record's `desc`) | `readonly T[]` |
+| a `[[handle]]` | a game object or a mod's resource held by reference (`Actor`, `Rule`): a parameter, a result (`T?` too) or a field of a record that is not an options record | `lsapi_handle` (id, generation, and its `lsapi_handle_type`, which the thunks check and set) | an interface with only its methods |
 | `T?` | T or nothing | `bool has_x` beside the field | `T \| null` |
 | `Name` | an enum or record | `lsapi_<name>` | `Name` |
 
@@ -312,6 +313,29 @@ A record field may name a **feature**, the path of the function returning its re
 TypeScript type is `Opt<"player.state.life", QuarterHearts>`, which a mod's `longshot-env.d.ts` (`longshot-mod types`,
 from its manifest's `requires`) narrows to the plain type. Records may contain records declared before them. An
 `options = true` record is an argument's options: all its fields may be left out, and it may have none yet.
+
+### Handles, records inside records, and filtered events
+
+Three parts of the grammar arrived with `rules` and `actors` (M7):
+
+- **Handles.** A `[[handle]]` in types.toml (`name`, `since`, `doc`) is a type a script holds by reference: in C an
+  `lsapi_handle` (an id, a generation and its `lsapi_handle_type`), in the script an object with no data and no
+  prototype but its type's, whose members are its **methods**. A function with `method = true` takes the handle first
+  and is also a method of it (`actors.info(actor)` is `actor.info()`); one with `dispose = true` (a method that takes
+  only its handle) is also the handle's `[Symbol.dispose]` (`rules.remove(rule)` is `rule.remove()`, and `using`
+  ends a rule). The thunk refuses a handle of another type, a plain object that looks like one, and anything else; a
+  result's type is set by the thunk, a record field's by its descriptor (`lsapi_field_desc.handle_type`), so a service
+  only fills id and generation. The bindings make one frozen prototype a type (`ModRt.handle_proto`); the fake game's
+  prelude does the same, keeping each handle's id where the script cannot reach it.
+- **Records inside options records.** An options record's field may be another options record declared before it (a
+  rule's `where`, and its `damage`): the C struct holds it with its `has_`, the thunk's `lsapi_arg_rec_<record>` checks
+  it with the inner record's own, and the adapter hands a plain object inside a record over as `LSAPI_V_FIELDS` too,
+  at most 4 deep.
+- **Filtered events.** An `[[event]]` with `filter = "<OptionsRecord>"` takes that record in `on(listener, filter?)` in
+  place of `SubscribeOptions`. Each of its fields must be a field of the payload of the same type (bool, int, string or
+  enum); a listener is called only with the payloads equal to every field it gave. The filter is checked at `on()` as
+  an argument is (`lsapi_event_info.parse_filter`), kept with the subscription (its strings copied), and compared at
+  each fire from the generated `lsapi_filter_field` table, before the payload is made into a script object.
 
 ### Interfaces
 
@@ -558,10 +582,10 @@ rules (docs/modding/packages.md). `longshot-mod types` writes the mod's `longsho
 | 7.6 | `dev` (`keep`), event `reload` | none | M4 piece 5 | Its own module (`longshot/dev`); `reload` an event value there |
 | 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`: JavaScript, [Modules implemented in JavaScript](#modules-implemented-in-javascript)) | `ui.*` | M4 pieces 6 and 7 | The modules are here; the permissions `ui.hud`, `ui.window`, `ui.settings` arrive with a schema user (the host checks them at mount), and the settings registry (`native.settings`) with the settings service |
 | 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | **Done** (writes.md). Checked at the call, made after `update` (reads within a frame see its snapshot); `player.set` takes a record (`PlayerChanges`) |
-| 8.2 | `once()`/`next()` and filters (`intercept`) on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority) |
-| 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | Frozen tables applied in C on worker threads: a new kind beside function and event |
+| 8.2 | `once()`/`next()` and intercepting filters on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority). Events filtered by value (`filter`) are in |
+| 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | **In** for damage ([rules.md](rules.md), [docs/actors.md](../actors.md)): a rule is an options record argument (records inside it), the host makes one table per site and the game applies it in C (an inline table rule, [hooks.md](../hooks.md#inline-data-rules)); `rewards` and `actorLife` later |
 | 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/items.md](../items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers `queued`/`known`: a Promise result (`async = true`) waits for the bindings to have one; `items.rewards` is a data rule (below) |
-| 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | First handle type: `handle<Actor>` in the type grammar, `StaleHandle` error |
+| 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | **In** for reading ([actors.md](actors.md)): the first handles (`Actor`, and `Rule`), a list of records, filtered events. A handle that is gone answers null and false rather than throwing a `StaleHandle`; `actors.write` (spawn, life, position) waits for a safe write point |
 | 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | The filter needs no site (plan S1) |
 | 9.10 | `camera` | `state.read`, `camera.write` | M7 piece 6 | Spec 12.4's `camera.control`, named for what it changes as `state.write` is |
 | 9.4 | `net` | `net:<origin>` | M7 piece 7 | A parameterised permission: the permission grammar grows an origin |

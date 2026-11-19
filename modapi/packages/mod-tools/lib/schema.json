@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "f26230ea57faa1de35ccd6c3f9cba8e92d656432330fa49739036468e2b69418",
+ "schemaSha256": "8aedcae3be160d76d859439eda9b11e1d5204f349b9b746389a6b92b635d6785",
  "version": "0.1",
  "modules": [
   {
@@ -84,6 +84,18 @@
   {
    "name": "longshot/camera",
    "namespace": "camera",
+   "reserved": false,
+   "js": false
+  },
+  {
+   "name": "longshot/rules",
+   "namespace": "rules",
+   "reserved": false,
+   "js": false
+  },
+  {
+   "name": "longshot/actors",
+   "namespace": "actors",
    "reserved": false,
    "js": false
   },
@@ -219,6 +231,13 @@
    "host": null
   },
   {
+   "name": "actors.read",
+   "risk": "low",
+   "told": "Can see the characters and enemies around you",
+   "since": "0.1",
+   "host": null
+  },
+  {
    "name": "items.read",
    "risk": "low",
    "told": "Can see the items you find and the places you take them from",
@@ -276,6 +295,34 @@
   }
  ],
  "features": [
+  {
+   "name": "actors",
+   "kind": "namespace"
+  },
+  {
+   "name": "actors.alive",
+   "kind": "function"
+  },
+  {
+   "name": "actors.died",
+   "kind": "event"
+  },
+  {
+   "name": "actors.info",
+   "kind": "function"
+  },
+  {
+   "name": "actors.list",
+   "kind": "function"
+  },
+  {
+   "name": "actors.removed",
+   "kind": "event"
+  },
+  {
+   "name": "actors.spawned",
+   "kind": "event"
+  },
   {
    "name": "camera",
    "kind": "namespace"
@@ -483,6 +530,30 @@
   {
    "name": "player.state.velocity",
    "kind": "field"
+  },
+  {
+   "name": "rules",
+   "kind": "namespace"
+  },
+  {
+   "name": "rules.damageDealt",
+   "kind": "namespace"
+  },
+  {
+   "name": "rules.damageDealt.add",
+   "kind": "function"
+  },
+  {
+   "name": "rules.damageTaken",
+   "kind": "namespace"
+  },
+  {
+   "name": "rules.damageTaken.add",
+   "kind": "function"
+  },
+  {
+   "name": "rules.remove",
+   "kind": "function"
   },
   {
    "name": "settings",
@@ -711,6 +782,13 @@
    ]
   },
   {
+   "name": "DamageSourceKind",
+   "values": [
+    "player",
+    "other"
+   ]
+  },
+  {
    "name": "PadButton",
    "values": [
     "a",
@@ -750,9 +828,49 @@
     "storage.profile",
     "storage.save"
    ]
+  },
+  {
+   "name": "DamageRules",
+   "functions": [
+    "add"
+   ],
+   "bindings": [
+    "rules.damageTaken",
+    "rules.damageDealt"
+   ]
   }
  ],
  "handles": [
+  {
+   "name": "Actor",
+   "release": null,
+   "functions": [],
+   "events": [],
+   "methods": [
+    {
+     "name": "info",
+     "path": "actors.info"
+    },
+    {
+     "name": "alive",
+     "path": "actors.alive"
+    }
+   ],
+   "dispose": null
+  },
+  {
+   "name": "Rule",
+   "release": null,
+   "functions": [],
+   "events": [],
+   "methods": [
+    {
+     "name": "remove",
+     "path": "rules.remove"
+    }
+   ],
+   "dispose": "rules.remove"
+  },
   {
    "name": "Action",
    "release": "release",
@@ -811,7 +929,7 @@
      "path": "action.pressed",
      "permission": "none",
      "phase": "acquire",
-     "order": 7,
+     "order": 10,
      "payload": "ActionEvent"
     },
     {
@@ -819,10 +937,12 @@
      "path": "action.released",
      "permission": "none",
      "phase": "acquire",
-     "order": 8,
+     "order": 11,
      "payload": "ActionEvent"
     }
-   ]
+   ],
+   "methods": [],
+   "dispose": null
   },
   {
    "name": "PointerCapture",
@@ -857,10 +977,12 @@
      "path": "pointerCapture.moved",
      "permission": "none",
      "phase": "acquire",
-     "order": 9,
+     "order": 12,
      "payload": "PointerMoved"
     }
-   ]
+   ],
+   "methods": [],
+   "dispose": null
   },
   {
    "name": "CameraOverride",
@@ -1000,7 +1122,9 @@
      "handle": "CameraOverride"
     }
    ],
-   "events": []
+   "events": [],
+   "methods": [],
+   "dispose": null
   },
   {
    "name": "GamePause",
@@ -1029,7 +1153,9 @@
      "handle": "GamePause"
     }
    ],
-   "events": []
+   "events": [],
+   "methods": [],
+   "dispose": null
   }
  ],
  "records": [
@@ -1429,6 +1555,239 @@
       "of": {
        "kind": "string"
       }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "DamageRange",
+   "options": true,
+   "fields": [
+    {
+     "name": "min",
+     "type": {
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "max",
+     "type": {
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "DamageWhere",
+   "options": true,
+   "fields": [
+    {
+     "name": "target",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "sourceKind",
+     "type": {
+      "kind": "enum",
+      "name": "DamageSourceKind"
+     },
+     "feature": null
+    },
+    {
+     "name": "damage",
+     "type": {
+      "kind": "record",
+      "name": "DamageRange"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "DamageRule",
+   "options": true,
+   "fields": [
+    {
+     "name": "scale",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "add",
+     "type": {
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "min",
+     "type": {
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "max",
+     "type": {
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "where",
+     "type": {
+      "kind": "record",
+      "name": "DamageWhere"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorFilter",
+   "options": true,
+   "fields": [
+    {
+     "name": "type",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorInfo",
+   "options": false,
+   "fields": [
+    {
+     "name": "actor",
+     "type": {
+      "kind": "handle",
+      "name": "Actor"
+     },
+     "feature": null
+    },
+    {
+     "name": "key",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "type",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "position",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "Vec3"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "life",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "unit",
+       "name": "QuarterHearts",
+       "of": {
+        "kind": "int"
+       }
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "maxLife",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "unit",
+       "name": "QuarterHearts",
+       "of": {
+        "kind": "int"
+       }
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorEvent",
+   "options": false,
+   "fields": [
+    {
+     "name": "actor",
+     "type": {
+      "kind": "handle",
+      "name": "Actor"
+     },
+     "feature": null
+    },
+    {
+     "name": "key",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "type",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
      },
      "feature": null
     }
@@ -2127,7 +2486,8 @@
      "order": 0,
      "payload": "Frame",
      "feature": "game.frame",
-     "scope": "all"
+     "scope": "all",
+     "filter": null
     },
     {
      "name": "update",
@@ -2137,7 +2497,8 @@
      "order": 2,
      "payload": "Frame",
      "feature": "game.update",
-     "scope": "all"
+     "scope": "all",
+     "filter": null
     }
    ]
   },
@@ -3284,7 +3645,8 @@
      "order": 1,
      "payload": "SaveLoaded",
      "feature": "storage.save.loaded",
-     "scope": "all"
+     "scope": "all",
+     "filter": null
     }
    ]
   },
@@ -3431,7 +3793,8 @@
      "order": 3,
      "payload": "ItemCheckedEvent",
      "feature": "items.checked",
-     "scope": "all"
+     "scope": "all",
+     "filter": null
     },
     {
      "name": "granted",
@@ -3441,7 +3804,8 @@
      "order": 4,
      "payload": "ItemGrantedEvent",
      "feature": "items.granted",
-     "scope": "all"
+     "scope": "all",
+     "filter": null
     }
    ]
   },
@@ -3551,10 +3915,11 @@
      "path": "settings.changed",
      "permission": "none",
      "phase": "acquire",
-     "order": 5,
+     "order": 8,
      "payload": "SettingChanged",
      "feature": "settings.changed",
-     "scope": "mod"
+     "scope": "mod",
+     "filter": null
     }
    ]
   },
@@ -3647,10 +4012,11 @@
      "path": "permissions.changed",
      "permission": "none",
      "phase": "acquire",
-     "order": 6,
+     "order": 9,
      "payload": "PermissionChanged",
      "feature": "permissions.changed",
-     "scope": "mod"
+     "scope": "mod",
+     "filter": null
     }
    ]
   },
@@ -3742,10 +4108,11 @@
      "path": "dev.reloading",
      "permission": "none",
      "phase": "acquire",
-     "order": 10,
+     "order": 13,
      "payload": "Reloading",
      "feature": "dev.reloading",
-     "scope": "mod"
+     "scope": "mod",
+     "filter": null
     }
    ]
   },
@@ -4187,6 +4554,328 @@
    ],
    "filters": [],
    "events": []
+  },
+  {
+   "name": "rules",
+   "module": "longshot/rules",
+   "parent": null,
+   "member": "rules",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "remove",
+     "path": "rules.remove",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "rules.remove",
+     "params": [
+      {
+       "name": "rule",
+       "type": {
+        "kind": "handle",
+        "name": "Rule"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "rules.damageTaken",
+   "module": "longshot/rules",
+   "parent": "rules",
+   "member": "damageTaken",
+   "implements": "DamageRules",
+   "constants": [],
+   "functions": [
+    {
+     "name": "add",
+     "path": "rules.damageTaken.add",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "rules.damageTaken.add",
+     "params": [
+      {
+       "name": "rule",
+       "type": {
+        "kind": "record",
+        "name": "DamageRule"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "DamageRule",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Rule"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": "DamageRules",
+     "handle": null
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "rules.damageDealt",
+   "module": "longshot/rules",
+   "parent": "rules",
+   "member": "damageDealt",
+   "implements": "DamageRules",
+   "constants": [],
+   "functions": [
+    {
+     "name": "add",
+     "path": "rules.damageDealt.add",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "rules.damageDealt.add",
+     "params": [
+      {
+       "name": "rule",
+       "type": {
+        "kind": "record",
+        "name": "DamageRule"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "DamageRule",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Rule"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": "DamageRules",
+     "handle": null
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "actors",
+   "module": "longshot/actors",
+   "parent": null,
+   "member": "actors",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "list",
+     "path": "actors.list",
+     "permission": "actors.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.list",
+     "params": [
+      {
+       "name": "filter",
+       "type": {
+        "kind": "record",
+        "name": "ActorFilter"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "ActorFilter",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "list",
+      "of": {
+       "kind": "record",
+       "name": "ActorInfo"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null
+    },
+    {
+     "name": "info",
+     "path": "actors.info",
+     "permission": "actors.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.info",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "ActorInfo"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null
+    },
+    {
+     "name": "alive",
+     "path": "actors.alive",
+     "permission": "actors.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.alive",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null
+    }
+   ],
+   "filters": [],
+   "events": [
+    {
+     "name": "removed",
+     "path": "actors.removed",
+     "permission": "actors.read",
+     "phase": "acquire",
+     "order": 5,
+     "payload": "ActorEvent",
+     "feature": "actors.removed",
+     "scope": "all",
+     "filter": "ActorFilter"
+    },
+    {
+     "name": "spawned",
+     "path": "actors.spawned",
+     "permission": "actors.read",
+     "phase": "acquire",
+     "order": 6,
+     "payload": "ActorEvent",
+     "feature": "actors.spawned",
+     "scope": "all",
+     "filter": "ActorFilter"
+    },
+    {
+     "name": "died",
+     "path": "actors.died",
+     "permission": "actors.read",
+     "phase": "acquire",
+     "order": 7,
+     "payload": "ActorEvent",
+     "feature": "actors.died",
+     "scope": "all",
+     "filter": "ActorFilter"
+    }
+   ]
   }
  ],
  "writes": {

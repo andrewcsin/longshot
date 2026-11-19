@@ -3330,7 +3330,7 @@ GPL version 3 licence and whose other files are marked GPL-3.0-or-later, and are
 
 ## Down but not out (engine only)
 
-**What it is for players, in plain words (the revive and the wait work in a game; the respawn, the crawl and the camera not yet).** At no hearts you are not dead if a friend is still standing: you are
+**What it is for players, in plain words (the revive, the respawn beside a friend and the spectator camera now run in pairs of games; the crawl is not implemented).** At no hearts you are not dead if a friend is still standing: you are
 **down**. You crawl slowly, nothing hurts you, and a clock counts your bleed-out time (45 seconds by default). A friend who stands
 beside you and **holds A for 3 seconds** helps you up with 3 hearts, and nothing can hurt you for 2 more seconds. If nobody comes in
 time, **and the room allows watching**, you stop crawling and **watch a friend who is still standing** (A: the next friend). Once no

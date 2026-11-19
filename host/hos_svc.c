@@ -334,7 +334,9 @@ void hos_kernel_dump(void) {
    A mod's code module (nx2/exefs_modules.py) finds the game's main by them: it asks for the region of its own address and
    walks down region by region to the executable one that starts with main's header. The SDK's own readers (nn::ro's module
    header search, nn::diag's backtrace) get a module's start at its .text region's start the same way. 1 when addr is in a
-   region. HOS_QUERY_MEMORY_OLD=1: the whole image as one executable region, as before. */
+   region. An address of the image in no region (a gap between modules, or after the last) is free, from the end of the
+   region before it to the start of the one after it, within the image, as the kernel answers for unmapped space (query_memory).
+   HOS_QUERY_MEMORY_OLD=1, or no table: the whole image as one executable region, as before. */
 extern const uint64_t hos_image_end;
 extern const int hos_region_count;
 extern const uint64_t hos_region_addr[], hos_region_size[];
@@ -362,7 +364,16 @@ static void query_memory(uint64_t out, uint64_t addr) {
     hos_output_boot_region(&output, &output_size);
     if (addr >= stack && addr < stack + stack_size) { base = stack; size = stack_size; state = 0x0B; perm = 3; }   /* Stack */
     else if (addr >= hos_image_base && addr < hos_image_end) {
-        if (whole || !image_region(addr, &base, &size, &state, &perm)) { base = hos_image_base; size = hos_image_end - base; state = 0x03; perm = 5; }   /* Code */
+        if (whole || !hos_region_count) { base = hos_image_base; size = hos_image_end - base; state = 0x03; perm = 5; }   /* Code */
+        else if (!image_region(addr, &base, &size, &state, &perm)) {   /* Free: a gap between the image's regions */
+            uint64_t lo = hos_image_base, hi = hos_image_end;
+            for (int i = 0; i < hos_region_count; i++) {
+                const uint64_t a = hos_region_addr[i], e = a + hos_region_size[i];
+                if (e <= addr && e > lo) lo = e;
+                if (a > addr && a < hi) hi = a;
+            }
+            base = lo, size = hi - lo, state = 0, perm = 0;
+        }
     }
     else if (addr >= HOS_HEAP_BASE && addr < HOS_HEAP_BASE + hos_heap_size) { base = HOS_HEAP_BASE; size = hos_heap_size; state = 0x05; perm = 3; }   /* Normal */
     else if (addr >= HOS_SYSTEM_BASE && addr < HOS_SYSTEM_END) { base = HOS_SYSTEM_BASE; size = HOS_SYSTEM_END - HOS_SYSTEM_BASE; state = 0x05; perm = 3; }

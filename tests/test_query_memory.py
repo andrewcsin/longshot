@@ -10,7 +10,9 @@ The fixture runs the real code cut from the source (image_region, query_memory) 
 (a loader, a "main" and a mod's module after it) and a table as the lift writes it:
 - every address of the image gets its own module's segment: start, size, state and permission;
 - the walk a module does (from its own address down, at most 96 regions) ends at main's .text;
-- an address of the image no region holds, and every address with HOS_QUERY_MEMORY_OLD=1, gets the whole image as before;
+- an address of the image no region holds (a gap: here after the last module) is free, from the end of the region before
+  it to the next region or the image's end, not the whole image as executable code;
+- every address with HOS_QUERY_MEMORY_OLD=1 gets the whole image as before;
 - the stack, the heap, the system region and free memory answer as before.
 Broken variants (one region for everything, .data reported as code, a region one byte short) must fail.
 
@@ -127,7 +129,8 @@ int main(int argc, char **argv) {
         ask(MAIN + 0x1ffff, MAIN + 0x18000, 0x8000, 4, 3);
         ask(MOD + 0x20, MOD, 0x1000, 3, 5);
         ask(MOD + 0x2fff, MOD + 0x2000, 0x1000, 4, 3);
-        ask(MOD + 0x3000, BASE, 0x27000, 3, 5);   /* (in the image, in no region: the whole image, as before) */
+        ask(MOD + 0x3000, MOD + 0x3000, 0x1000, 0, 0);   /* (in the image, in no region: free, the gap to the image's end) */
+        ask(MOD + 0x3fff, MOD + 0x3000, 0x1000, 0, 0);
         CHECK(find_main(MOD + 0x20, 0x10000, word) == MAIN);
         CHECK(find_main(MOD + 0x20, 0x10001, word) == 0);    /* (no executable region that long) */
         CHECK(find_main(MOD + 0x20, 0x10000, word + 4) == 0);   /* (another game version's header) */
@@ -187,8 +190,11 @@ def main():
         check(r.returncode != 0 and "FAIL" in r.stderr, "the per-module answer passes as the whole image too: the checks prove nothing")
         r = subprocess.run([str(exe), "0"], env=dict(env, HOS_QUERY_MEMORY_OLD="1"), capture_output=True, text=True)
         check(r.returncode != 0 and "FAIL" in r.stderr, "the whole image passes as the per-module answer too")
-        broken(tmp, "one-region", "@QUERY@", "whole || !image_region(addr, &base, &size, &state, &perm)", "1",
+        broken(tmp, "one-region", "@QUERY@", "whole || !hos_region_count", "1",
                "one region for the whole image passes: a module's walk to main is not checked")
+        broken(tmp, "gap-as-code", "@QUERY@", "base = lo, size = hi - lo, state = 0, perm = 0;",
+               "base = hos_image_base, size = hos_image_end - hos_image_base, state = 3, perm = 5;",
+               "a gap in the image answered as the whole image's code passes")
         broken(tmp, "data-as-code", "@REGION@", "hos_region_perm[i] == 3 ? 0x04 : 0x03", "0x03",
                ".data reported as static code passes")
         broken(tmp, "short", "@REGION@", "addr - hos_region_addr[i] >= hos_region_size[i]", "addr - hos_region_addr[i] >= hos_region_size[i] - 1",

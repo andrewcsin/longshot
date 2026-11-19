@@ -90,7 +90,9 @@ from a mod.
   `0xcbf29ce484222325`, prime `0x100000001b3`) over the mod's code files in the order of their names' bytes, each as
   its name's UTF-8 bytes, a 0 byte, its size as 8 bytes little-endian, and its bytes (`host/mods.c` `code_hash`,
   `nx2/exefs_patches.py` `code_hash`). A code file over 64 MB is not read, and its mod is never accepted (the warning
-  says a file cannot be read). Nor is a mod whose folder's name, or a code file's name, is not UTF-8 text or holds a
+  says a file cannot be read); then no file of its code is read again, by the game or the build. The build does not
+  read the code files of a mod it does not take either (`unaccepted`, listed without their FNV-1a), and reads an
+  accepted mod's once, the bytes its hash is made of being the bytes it builds in (`code_bytes`). Nor is a mod whose folder's name, or a code file's name, is not UTF-8 text or holds a
   tab, a carriage return or a line feed (possible on Linux): `mods.json` could not keep its acceptance, or
   `exefs_patches.txt` its lines (the warning says so; `listable` on both sides). An entry with `accepted` twice: the
   first counts, in the game and in the build; one that is not a string (`null` too) matches no hash and is no
@@ -130,7 +132,7 @@ Accepting keeps the hash of the mod's code (`accepted`, above); a new version of
 asks again. So for an author: every release of a code mod is asked about once by each player, and a file the mod
 changes that is not code (its `romfs`, a readme in `exefs`) does not ask again.
 
-A code module of a mod that is not accepted is not even read as a module by the build (`unaccepted`). One that is
+A code module of a mod that is not accepted is not read at all by the build (`unaccepted`). One that is
 accepted is read by the build (`nx2/exefs_modules.py`) within bounds, so that a broken or hostile file is left out
 with a note in `exefs_patches.txt` instead of making the build allocate gigabytes, run for ever or stop: the file at
 most 64 MB, the memory its header asks for at most 64 MB, all the modules one build reads at most 128 MB together

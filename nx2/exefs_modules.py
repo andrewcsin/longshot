@@ -7,7 +7,7 @@ before the game's own. Longshot translates code ahead of time, so the module is 
 calls its start routine after the game's modules' (host/hos_main.c, from gen/hos_image.c). A new module, a changed one or
 a mod switched on or off applies at the next build, as an ExeFS patch does. As for the patch files, a module goes in only
 when its mod's code is the one the player accepted on the Mods tab (mods.json's "accepted": exefs_patches.mods_in_order);
-otherwise it is "unaccepted" in exefs_patches.txt, with why, and its file is not parsed at all.
+otherwise it is "unaccepted" in exefs_patches.txt, with why, and its file is not read at all.
 
 What this takes is the module that only adds code and reaches the game through what the build already has: a pointer the
 mod's patch file reads (nx2/exefs_patches.py), the game's functions called by address, the system calls the host has. It
@@ -321,12 +321,17 @@ def collect(exefs, game, work=None, log=print, user=None, mods=None):
     out, taken, parsed = [], {}, 0   # (taken: the bytes of each module built in, by its copy's name; parsed: header sizes)
     for name, path, on, f, replaced in found:
         src = os.path.join(path, "exefs", f)
+        # (read only what is built in or checked: the module of a mod that is on and accepted. A mod not accepted, or whose
+        # code cannot be read, is listed without the file's FNV-1a and never read; the bytes read are those its mod's hash was
+        # made of, exefs_patches.code_bytes, bounded as it is)
+        read = not replaced and name not in asks and on
         try:
             size = os.path.getsize(src)
-            with open(src, "rb") as fh:
-                raw = fh.read(MAX_FILE + 1) if size <= MAX_FILE else None   # (a larger file is not read: no code module is)
         except OSError:
-            size, raw = -1, None
+            size = -1
+        raw = exefs_patches.code_bytes(src) if read and 0 <= size <= MAX_FILE else None   # (a larger file: no code module is)
+        if read and raw is None and size <= MAX_FILE:
+            size = -1   # (it cannot be read)
         if replaced:
             kind, note = ("unsupported", "it replaces the game's %s module: not possible in a translated game" % f.lower()) if on else ("off", "")
         elif name in asks:

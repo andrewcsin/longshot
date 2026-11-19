@@ -360,6 +360,28 @@ def code_files(mod_path):
 
 
 CODE_FILE_MAX = 64 << 20   # (host/mods.c CODE_FILE_MAX: a code file larger than this is not read, and its mod never accepted)
+_read = {}   # (code_bytes: (path, size, mtime) -> the bytes read; emptied when a build's collection starts, collect)
+
+
+def code_bytes(path):
+    """A code file's bytes, read once for a build: those its mod's hash was made of (code_hash) are those the build parses and
+    builds in (collect, nx2/exefs_modules.py collect), while the file's size and time are the same. None when it cannot be
+    read or is larger than CODE_FILE_MAX, which is not read at all"""
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+        if st.st_size > CODE_FILE_MAX:
+            return None
+        if key in _read:
+            return _read[key]
+        with open(path, "rb") as f:
+            raw = f.read(CODE_FILE_MAX + 1)
+    except OSError:
+        return None
+    if len(raw) > CODE_FILE_MAX:   # (it grew while it was read)
+        return None
+    _read[key] = raw
+    return raw
 
 
 def code_hash(mod_path):
@@ -375,15 +397,8 @@ def code_hash(mod_path):
         return "unnamed"
     h = 0xcbf29ce484222325
     for n in names:
-        try:
-            path = os.path.join(patch_dir(mod_path), n)   # (a patch set's files are in it)
-            if os.path.getsize(path) > CODE_FILE_MAX:
-                return "unreadable"
-            with open(path, "rb") as f:
-                raw = f.read(CODE_FILE_MAX + 1)
-        except OSError:
-            return "unreadable"
-        if len(raw) > CODE_FILE_MAX:   # (it grew while it was read)
+        raw = code_bytes(os.path.join(patch_dir(mod_path), n))   # (a patch set's files are in it)
+        if raw is None:
             return "unreadable"
         for b in n.encode("utf-8", "surrogateescape") + b"\0" + len(raw).to_bytes(8, "little") + raw:
             h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
@@ -419,8 +434,10 @@ def taken_before(game, name, mod_path):
         if len(parts) >= 4 and not line.startswith("#"):
             built.setdefault((parts[0], parts[1], parts[2]), parts[3])
     for n in files:
-        with open(os.path.join(patch_dir(mod_path), n), "rb") as f:
-            h = "%08x" % fnv32(f.read())
+        raw = code_bytes(os.path.join(patch_dir(mod_path), n))   # (bounded: one over CODE_FILE_MAX is not read, and not taken)
+        if raw is None:
+            return False
+        h = "%08x" % fnv32(raw)
         if built.get((name, n, h)) not in ("code", "data", "empty"):
             return False
     return True
@@ -869,19 +886,25 @@ def mods_in_order(game, user=None, mods=None, said=None):
             if code_files(path):
                 asks[name] = UNNAMED
             continue
-        h, acc = code_hash(path), accepted.get("local/" + name)
-        if h is None or (h.startswith("fnv1a64:") and acc == h):
+        names = code_files(path)
+        if not names:
             continue
-        if h == "unnamed":
+        if not all(listable(n) for n in names):   # (code_hash's "unnamed": nothing is read)
             asks[name] = UNNAMED
             continue
-        if h.startswith("fnv1a64:") and acc is None and not bad and taken_before(game, name, path):
-            said.append("exefs: %s: its code is in the game already (the last build applied these patch files, before mods "
-                        "asked first): taken as accepted; the game keeps it in mods.json at its next start" % name)
+        acc = accepted.get("local/" + name)
+        if acc is None:   # (never accepted: its files are read only for the migration, from a list of a build before)
+            if not bad and taken_before(game, name, path) and code_hash(path).startswith("fnv1a64:"):
+                said.append("exefs: %s: its code is in the game already (the last build applied these patch files, before "
+                            "mods asked first): taken as accepted; the game keeps it in mods.json at its next start" % name)
+            else:
+                asks[name] = "not accepted yet: the Mods tab asks first"
+            continue
+        h = code_hash(path)   # (read once, bounded: code_bytes; collect builds in the same bytes)
+        if h.startswith("fnv1a64:") and acc == h:
             continue
         asks[name] = ("a code file cannot be read, or is over %d MB" % (CODE_FILE_MAX >> 20) if not h.startswith("fnv1a64:") else
-                      "not accepted yet: its code changed since it was accepted, and the Mods tab asks again" if acc is not None
-                      else "not accepted yet: the Mods tab asks first")
+                      "not accepted yet: its code changed since it was accepted, and the Mods tab asks again")
     return mods, asks
 
 
@@ -931,6 +954,7 @@ def collect(exefs, game, log=print, user=None, mods=None):
     import nso2  # noqa: F401  (DT_RELR)
     import nso
     said = []   # (which list, and why: said when a mod has patch files)
+    _read.clear()   # (a build's reads start here: nx2/exefs_modules.py collect, after it, takes the same bytes)
     mods, asks = mods_in_order(game, user, mods, said)
     files = [(name, path, on, f) for name, path, on in mods for f in patch_files(path)]
     for line in said if files else ():
@@ -941,13 +965,18 @@ def collect(exefs, game, log=print, user=None, mods=None):
     import exefs_switch
     out, raws, written = [], [], []
     for name, path, on, f in files:
-        with open(os.path.join(patch_dir(path), f), "rb") as src:
-            raw = src.read()
         # (a mod that is off too: its patches are built in behind its switch, or left out as before: exefs_switch.plan; a mod
-        # whose code was not accepted is left out, on or off: phase B's rule, so it is never built in nor switched)
-        kind, note, writes = (("unaccepted", asks[name], {}) if name in asks else classify_file(main, f, raw))
-        out.append({"mod": name, "file": f, "hash": "%08x" % fnv32(raw), "kind": kind, "note": note, "on": on, "switch": None,
-                    "writes": [[o, writes[o]] for o in sorted(writes)]})
+        # whose code was not accepted is left out, on or off: phase B's rule, so it is never built in nor switched. Its files
+        # are not read at all (listed without their FNV-1a); an accepted mod's are the bytes its hash was made of, bounded)
+        raw = None if name in asks else code_bytes(os.path.join(patch_dir(path), f))
+        if name in asks:
+            kind, note, writes = "unaccepted", asks[name], {}
+        elif raw is None:   # (gone or grown past CODE_FILE_MAX since its mod's hash was made)
+            kind, note, writes = "unsupported", "it cannot be read now, or is over %d MB" % (CODE_FILE_MAX >> 20), {}
+        else:
+            kind, note, writes = classify_file(main, f, raw)
+        out.append({"mod": name, "file": f, "hash": "%08x" % fnv32(raw) if raw is not None else "", "kind": kind, "note": note,
+                    "on": on, "switch": None, "writes": [[o, writes[o]] for o in sorted(writes)]})
         raws.append(raw)
     sites = [(o, len(b)) for o, b, _ in port_sites() if bytes(main.image[o:o + len(b)]) == b]
     parsed = [parse_file(main, f["file"], raw) if f["kind"] in ("code", "data", "empty") else None for f, raw in zip(out, raws)]

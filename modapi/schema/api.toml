@@ -21,7 +21,9 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
 # namespace object (frozen), so `import log from "longshot/log"` and `import { info } from "longshot/log"` both work.
 # Its export list is fixed for an API version: a feature a game build lacks keeps its export, which throws
 # NotAvailableError when called. A reserved module is a name kept for a later version: importing it is refused with
-# that reason, and nothing else under "longshot" resolves. Lua (after 1.0) maps "longshot/game" to
+# that reason, and nothing else under "longshot" resolves. A module with `js` is JavaScript Longshot ships (its source,
+# made into host/modapi/ui_js.h and the fake game's copy) with hand-written `types`, and no schema namespace: its exports
+# are what the source makes, the first time a mod imports it. Lua (after 1.0) maps "longshot/game" to
 # require("longshot.game"), the same table.
 
 [[module]]
@@ -42,13 +44,16 @@ doc = "The mod's log."
 
 [[module]]
 name = "longshot/ui"
-reserved = true
-doc = "Custom UI (spec 11): components, surfaces and settings. Reserved: not in this API version."
+js = "modapi/ui/runtime.js"
+types = "modapi/ui/longshot-ui.d.ts"
+doc = """Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, windows, the settings page and \
+other mods' slots. Longshot's own reconciler, in JavaScript, run in the mod's own runtime."""
 
 [[module]]
 name = "longshot/ui/jsx-runtime"
-reserved = true
-doc = "The JSX runtime TSX compiles to (`jsxImportSource: \"longshot/ui\"`, spec 11.2). Reserved: not in this API version."
+js = "modapi/ui/runtime.js"
+types = "modapi/ui/longshot-ui.d.ts"
+doc = "The JSX runtime TSX compiles to (`jsxImportSource: \"longshot/ui\"`, spec 11.2): jsx, jsxs and Fragment."
 
 [[module]]
 name = "longshot/storage"

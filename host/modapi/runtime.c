@@ -255,6 +255,7 @@ ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t h
     m->make_error = JS_UNDEFINED;
     for (int i = 0; i < LSAPI_NS_COUNT; i++) m->ns[i] = JS_UNDEFINED;
     for (int i = 0; i < LSAPI_FN_COUNT; i++) m->cache[i].value = JS_UNDEFINED;
+    m->js_modules = JS_UNDEFINED;
     m->rt = JS_NewRuntime2(&heap_functions, &m->heap);
     if (!m->rt) {
         say(why, why_cap, "its runtime could not be made (out of memory)");
@@ -372,6 +373,7 @@ void modrt_destroy(ModRt *m) {
         JS_FreeValue(m->cx, m->display);
         JS_FreeValue(m->cx, m->make_error);
         for (int i = 0; i < LSAPI_NS_COUNT; i++) JS_FreeValue(m->cx, m->ns[i]);
+        JS_FreeValue(m->cx, m->js_modules);
         for (int i = 0; i < LSAPI_FN_COUNT; i++) JS_FreeValue(m->cx, m->cache[i].value);
         if (m->atom_dispose != JS_ATOM_NULL) JS_FreeAtom(m->cx, m->atom_dispose);
         JS_FreeContext(m->cx);

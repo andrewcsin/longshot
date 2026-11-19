@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `46056f4d3942a325`).
+This guide describes API **0.1** (schema sha256 `791a46783642f226`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -352,9 +352,11 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `frame`, `update`, `flags` | `none`, `state.read`, `state.write` | [longshot/game](reference.md#longshotgame) |
 | `longshot/player` | Link. | `state`, `set` | `state.read`, `state.write` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
+| `longshot/ui` | Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, windows, the settings page and other mods' slots. | [Mods' UI](ui.md) | (none yet) | [longshot/ui](reference.md#longshotui) |
+| `longshot/ui/jsx-runtime` | The JSX runtime TSX compiles to (`jsxImportSource: "longshot/ui"`, spec 11.2): jsx, jsxs and Fragment. | [Mods' UI](ui.md) | (none yet) | [longshot/ui/jsx-runtime](reference.md#longshotuijsx-runtime) |
 | `longshot/storage` | The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`. | `global`, `profile`, `save` | `storage` | [longshot/storage](reference.md#longshotstorage) |
 
-Reserved for later versions (importing one is refused, naming why): `longshot/ui`, `longshot/ui/jsx-runtime`, `longshot/worker`.
+Reserved for later versions (importing one is refused, naming why): `longshot/worker`.
 <!-- /generated:modules -->
 
 Every function is listed with its arguments, result, permission and errors in the [reference](reference.md).
@@ -671,9 +673,9 @@ One faulting callback does not stop the others, and does not stop the mod until 
 ## Coming later
 
 The [spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec) describes the whole API; each
-module arrives when the game service under it exists. In rough order: settings and `longshot/ui` (HUD, windows, a
-settings page) in the rest of milestone M4 (`longshot/storage` is here: [storage](storage.md)); data rules, items,
-actors, content, input, the camera and the network in M7 (writing flags and Link's values is here: [writes](writes.md));
-multiplayer in M9; graphics in M10. Workers, when they come, import only `longshot/worker`. Later and additive: `once()`
-and filters on events. How the API is put together, for people working on Longshot itself, is in [The API
-schema](api-schema.md).
+module arrives when the game service under it exists. `longshot/ui` (HUD, windows, a settings page, slots) is here:
+[Mods' UI](ui.md). In rough order: the settings service in the rest of milestone M4 (`longshot/storage` is here:
+[storage](storage.md)); data rules, items, actors, content, input, the camera and the network in M7 (writing flags and
+Link's values is here: [writes](writes.md)); multiplayer in M9; graphics in M10. Workers, when they come, import only
+`longshot/worker`. Later and additive: `once()` and filters on events. How the API is put together, for people working
+on Longshot itself, is in [The API schema](api-schema.md).

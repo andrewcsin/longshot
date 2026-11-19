@@ -951,13 +951,19 @@ JSModuleDef *modrt_api_module(JSContext *cx, ModRt *m, const char *name) {
     int mi = -1;
     for (int i = 0; i < LSAPI_MODULE_COUNT && mi < 0; i++)
         if (!strcmp(lsapi_modules[i].name, name) && !lsapi_modules[i].reserved) mi = i;
-    if (mi < 0 || lsapi_modules[mi].ns < 0) {   /* (the normalizer let it through: it cannot be) */
+    if (mi < 0 || (lsapi_modules[mi].ns < 0 && !lsapi_modules[mi].js)) {   /* (the normalizer let it through: it cannot be) */
         JS_ThrowReferenceError(cx, "import \"%s\": no such module", name);
         return NULL;
     }
-    JSValueConst obj = m->ns[lsapi_modules[mi].ns];
+    /* a module the host ships as JavaScript: its object made by its source, at the first import (ui_module.c) */
+    JSValue js = lsapi_modules[mi].js ? modrt_js_module(m, name) : JS_UNDEFINED;
+    if (JS_IsException(js)) return NULL;
+    JSValueConst obj = lsapi_modules[mi].js ? js : m->ns[lsapi_modules[mi].ns];
     JSModuleDef *def = JS_NewCModule(cx, name, api_module_init);
-    if (!def) return NULL;
+    if (!def) {
+        JS_FreeValue(cx, js);
+        return NULL;
+    }
     /* the exports, named before the mod's modules link against them: fixed for the API version (every member is there
        on every build), so an import names what the types name */
     JSPropertyEnum *tab = NULL;
@@ -970,6 +976,7 @@ JSModuleDef *modrt_api_module(JSContext *cx, ModRt *m, const char *name) {
     }
     if (tab) JS_FreePropertyEnum(cx, tab, n);
     ok = ok && JS_AddModuleExport(cx, def, "default") >= 0 && JS_SetModulePrivateValue(cx, def, JS_DupValue(cx, obj)) >= 0;
+    JS_FreeValue(cx, js);
     return ok ? def : NULL;
 }
 
@@ -1181,7 +1188,7 @@ int modrt_prelude(ModRt *m, char *why, size_t why_cap) {
     uint32_t n = 0;
     int ok = k < sizeof spec && !JS_IsException(fn) && !JS_IsException(mods);
     for (int i = 0; ok && i < LSAPI_MODULE_COUNT; i++)
-        if (!lsapi_modules[i].reserved)
+        if (!lsapi_modules[i].reserved && !lsapi_modules[i].js)   /* (the JavaScript ones freeze themselves) */
             ok = JS_SetPropertyUint32(cx, mods, n++, JS_DupValue(cx, m->ns[lsapi_modules[i].ns])) >= 0;
     if (ok) {
         JSValue args[3] = {JS_GetGlobalObject(cx), mods, JS_NewString(cx, spec)};

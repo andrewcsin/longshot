@@ -1,0 +1,369 @@
+// The types of "longshot/ui" and "longshot/ui/jsx-runtime", written by hand: the modules are JavaScript Longshot ships
+// (modapi/ui/runtime.js), not schema functions. modapi/generate.py includes this file in @longshot/api's longshot.d.ts.
+// The elements are components (there are no tag names: JSX.IntrinsicElements is empty), each with its props; the props
+// are the host's (docs/modding/ui-channel.md), and the guide is docs/modding/ui.md.
+
+declare module "longshot/ui" {
+  import type { Event, Frame } from "longshot";
+
+  /** A key: what tells siblings apart across renders (`key={item.id}`). */
+  export type Key = string | number;
+
+  /** What `h()` and JSX make: a component and its props. Plain data; a component turns it into what is shown. */
+  export interface UiElement<P = any> {
+    readonly type: Component<P>;
+    readonly props: P;
+    readonly key: Key | null;
+  }
+
+  /** What a component returns and what children are: elements, text, nothing, or lists of them. */
+  export type UiNode = UiElement | string | number | boolean | null | undefined | readonly UiNode[];
+
+  /** A function component: props in, what to show out. It runs again when its state, a useGame selection or its
+   *  props change. */
+  export type Component<P = {}> = (props: P) => UiNode;
+
+  /** Children of a Text: text only. */
+  export type TextNode = string | number | boolean | null | undefined | readonly TextNode[];
+
+  // ---- style: tokens, not CSS (spec 11.4) ----
+
+  /** The menu's colours ("ink" is the text's own), or "#rrggbb". */
+  export type Color = "accent" | "muted" | "danger" | "ink" | `#${string}`;
+  /** A text's size: the menu's tokens, or 8 to 96 virtual px. */
+  export type TextSize = "small" | "body" | "large" | "title" | number;
+  export type Weight = "regular" | "bold";
+  /** The children across a container's axis. */
+  export type Align = "start" | "center" | "end" | "stretch";
+  /** The children along a container's axis. */
+  export type Justify = "start" | "center" | "end" | "between" | "around";
+  /** 0 to 512: all sides, [vertical, horizontal], or [top, right, bottom, left]. */
+  export type Padding = number | readonly [number, number] | readonly [number, number, number, number];
+  export interface Size {
+    readonly width: number;
+    readonly height: number;
+  }
+
+  /** What every element takes: its size (virtual px of a 1920x1080 screen) and its share of the free room. */
+  export interface LayoutProps {
+    width?: number;
+    height?: number;
+    /** true, or 0 to 64: its share of the free room along its parent's axis. */
+    grow?: boolean | number;
+    /** Its laid-out size, when it changes. */
+    onLayout?: (size: Size) => void;
+  }
+
+  /** A container's own layout. */
+  export interface BoxProps {
+    /** 0 to 512 between children. */
+    gap?: number;
+    padding?: Padding;
+    align?: Align;
+  }
+
+  export interface ChildrenProps {
+    children?: UiNode;
+  }
+
+  /** What every input takes: focus is the game's (controller, keyboard, mouse), a mod only hints. */
+  export interface InputProps {
+    disabled?: boolean;
+    /** Shown in the menu's help box while it has the focus (1 KiB). */
+    help?: string;
+    focusKey?: string;
+    autoFocus?: boolean;
+    onFocus?: () => void;
+    onBlur?: () => void;
+  }
+
+  // ---- elements: layout ----
+
+  export interface RowProps extends LayoutProps, BoxProps, ChildrenProps {
+    justify?: Justify;
+    wrap?: boolean;
+    outline?: boolean;
+  }
+  /** Children across. */
+  export function Row(props: RowProps): UiNode;
+  /** Children down. */
+  export function Column(props: RowProps): UiNode;
+  export interface StackProps extends LayoutProps, BoxProps, ChildrenProps {
+    justify?: Justify;
+    outline?: boolean;
+  }
+  /** Children over each other. */
+  export function Stack(props: StackProps): UiNode;
+  export interface GridProps extends LayoutProps, BoxProps, ChildrenProps {
+    /** 1 to 32 (default 2). */
+    columns?: number;
+    outline?: boolean;
+  }
+  /** Cells of equal width. */
+  export function Grid(props: GridProps): UiNode;
+  /** A column that scrolls (the wheel; the focus kept in view). */
+  export function Scroll(props: StackProps): UiNode;
+  export interface SpacerProps extends LayoutProps {
+    /** Its length along the axis, 0 to 4096; with none it grows. */
+    size?: number;
+  }
+  export function Spacer(props: SpacerProps): UiNode;
+  export function Divider(props: LayoutProps & { color?: Color }): UiNode;
+  export interface TabsProps extends LayoutProps, BoxProps {
+    /** The tab shown. Leave it out and Tabs keeps it itself. */
+    selected?: number;
+    onChange?: (index: number) => void;
+    /** Tab elements only. */
+    children?: UiNode;
+  }
+  export function Tabs(props: TabsProps): UiNode;
+  export interface TabProps extends LayoutProps, BoxProps, ChildrenProps {
+    title?: string;
+    justify?: Justify;
+  }
+  /** One tab of Tabs: a column. */
+  export function Tab(props: TabProps): UiNode;
+  export interface SectionProps extends LayoutProps, BoxProps, ChildrenProps {
+    title?: string;
+    color?: Color;
+    justify?: Justify;
+    outline?: boolean;
+  }
+  /** A titled column. */
+  export function Section(props: SectionProps): UiNode;
+
+  // ---- elements: content ----
+
+  export interface TextProps extends LayoutProps {
+    color?: Color;
+    size?: TextSize;
+    weight?: Weight;
+    outline?: boolean;
+    /** Default true. */
+    wrap?: boolean;
+    /** Plain text: strings and numbers (4 KiB). */
+    children?: TextNode;
+  }
+  export function Text(props: TextProps): UiNode;
+  /** A PNG of the mod's own folder (not drawn yet: its place is kept). */
+  export function Image(props: LayoutProps & { src: string }): UiNode;
+  /** An icon by name (not drawn yet: its place is kept). */
+  export function Icon(props: LayoutProps & { name: string; color?: Color; size?: TextSize }): UiNode;
+  export interface BadgeProps extends LayoutProps, ChildrenProps {
+    color?: Color;
+    padding?: Padding;
+    outline?: boolean;
+  }
+  /** A pill with its label (its children). */
+  export function Badge(props: BadgeProps): UiNode;
+  /** A track and its fill: value of max (default 1). */
+  export function Progress(props: LayoutProps & { value: number; max?: number; color?: Color }): UiNode;
+  export interface ButtonPromptProps extends LayoutProps {
+    action: "confirm" | "back" | "updown" | "leftright" | "tabs" | "key";
+    /** For action "key": the key's name, such as "F6". */
+    keyName?: string;
+  }
+  /** The glyph of an action on the player's own controller, or a key cap. */
+  export function ButtonPrompt(props: ButtonPromptProps): UiNode;
+  /** Free drawing (spec 11.2): its place only, for now; onDraw is not called yet. */
+  export function Canvas(props: LayoutProps & { onDraw?: (draw: never) => void }): UiNode;
+
+  // ---- elements: input (controlled: the value shown is the mod's, onChange says what the player wants) ----
+
+  export interface ButtonProps extends LayoutProps, InputProps, ChildrenProps {
+    padding?: Padding;
+    onPress?: () => void;
+  }
+  export function Button(props: ButtonProps): UiNode;
+  export interface ToggleProps extends LayoutProps, InputProps {
+    label?: string;
+    value: boolean;
+    onChange?: (value: boolean) => void;
+  }
+  export function Toggle(props: ToggleProps): UiNode;
+  export interface ChoiceProps extends LayoutProps, InputProps {
+    label?: string;
+    /** At most 64 texts. */
+    options: readonly string[];
+    /** The option's index. */
+    value: number;
+    onChange?: (index: number) => void;
+  }
+  export function Choice(props: ChoiceProps): UiNode;
+  export interface SliderProps extends LayoutProps, InputProps {
+    label?: string;
+    value: number;
+    min?: number;
+    max?: number;
+    step?: number;
+    unit?: string;
+    onChange?: (value: number) => void;
+  }
+  export function Slider(props: SliderProps): UiNode;
+  export interface TextInputProps extends LayoutProps, InputProps {
+    label?: string;
+    value: string;
+    placeholder?: string;
+    maxLength?: number;
+    /** The text as typed. */
+    onChange?: (text: string) => void;
+    /** Enter, or the controller's confirm. */
+    onSubmit?: (text: string) => void;
+  }
+  export function TextInput(props: TextInputProps): UiNode;
+  export interface KeybindProps extends LayoutProps, InputProps {
+    label?: string;
+    /** A key's name: "F6", "A", "Num1". */
+    value: string;
+    onChange?: (key: string) => void;
+  }
+  export function Keybind(props: KeybindProps): UiNode;
+  export interface ListProps<T> extends LayoutProps, BoxProps, InputProps {
+    items: readonly T[];
+    /** Each item's key (default its index): give one, so an item keeps its state when the list changes. */
+    keyOf?: (item: T, index: number) => Key;
+    /** An item's row. Each is a component of its own, so it may use hooks. */
+    render: (item: T, index: number) => UiNode;
+    /** The item selected. */
+    selected?: number;
+    /** An item chosen (confirm, a click). */
+    onPress?: (item: T, index: number) => void;
+    /** The selection moved. */
+    onChange?: (index: number, item: T) => void;
+  }
+  /** A list that scrolls, each item focusable; the game draws only the items that show. */
+  export function List<T>(props: ListProps<T>): UiNode;
+
+  // ---- surfaces: the root of a mount ----
+
+  export type HudRegion = "top-left" | "top" | "top-right" | "left" | "center" | "right" | "bottom-left" | "bottom"
+    | "bottom-right";
+  export interface HudProps extends BoxProps, ChildrenProps {
+    /** Its cell of the screen's 3x3 grid (default top-left). */
+    region?: HudRegion;
+    /** Its place across the region. */
+    anchor?: "start" | "center" | "end";
+    /** From the screen's edges (default 32). */
+    margin?: number;
+    justify?: Justify;
+    outline?: boolean;
+    onLayout?: (size: Size) => void;
+  }
+  /** The HUD (permission ui.hud): over the game, under the Insert menu; never takes input. */
+  export function Hud(props: HudProps): UiNode;
+  export interface WindowProps extends BoxProps, ChildrenProps {
+    /** Unique among the mod's windows: 1 to 64 of a-z, A-Z, 0-9, '.', '_', ':', '-'. */
+    id: string;
+    /** In the title bar the game draws, beside the mod's name. */
+    title?: string;
+    width?: number;
+    height?: number;
+    justify?: Justify;
+    /** The player closed it (it is hidden already; the handle's open() shows it again). */
+    onClose?: () => void;
+    onLayout?: (size: Size) => void;
+  }
+  /** A floating window (permission ui.window): input while it has the focus. */
+  export function Window(props: WindowProps): UiNode;
+  /** The mod's page in the Mods tab (permission ui.settings). */
+  export function SettingsPage(props: BoxProps & ChildrenProps & { justify?: Justify }): UiNode;
+  /** Panels in the world (spec 10.2): not there yet, it throws NotAvailableError. */
+  export function World(props: ChildrenProps): never;
+
+  export interface SlotProps extends LayoutProps, BoxProps, ChildrenProps {
+    /** Its name, unique in the mod: what other mods fill (1 to 64 of a-z, A-Z, 0-9, '.', '_', ':', '-'). */
+    name: string;
+    /** The element it is (default Column). */
+    as?: "Row" | "Column" | "Stack" | "Grid" | "Scroll" | "Section" | "Button" | "Badge";
+    justify?: Justify;
+    outline?: boolean;
+    title?: string;
+    color?: Color;
+  }
+  /** An extension point other mods (and this one) fill with mount(element, { surface: "slot", mod, name }): its own
+   *  children first, then theirs, in load order. */
+  export function Slot(props: SlotProps): UiNode;
+
+  // ---- making elements, mounting them ----
+
+  /** An element, for plain JavaScript (TSX compiles to jsx() instead): h(Button, { onPress }, "OK"). */
+  export function h<P extends object>(type: Component<P>, props?: (Omit<P, "children"> & { key?: Key }) | null,
+    ...children: UiNode[]): UiElement<P>;
+  /** Children without an element of their own: <>...</>. */
+  export function Fragment(props: { children?: UiNode }): UiNode;
+
+  export interface MountOptions {
+    /** The surface; by default the root's own (Hud, Window, SettingsPage). "slot" fills another mod's slot. */
+    surface?: "hud" | "window" | "settings" | "slot";
+    /** A slot's owner: its mod id. */
+    mod?: string;
+    /** A slot's name. */
+    name?: string;
+    /** A window: open at once (default closed: open() shows it). */
+    open?: boolean;
+    /** A window: whether it takes the focus when it opens (default true). */
+    focus?: boolean;
+  }
+
+  /** A mounted tree. Unmounting runs its effects' cleanups and ends its subscriptions. */
+  export interface Mounted {
+    /** Shows another element in its place (its components keep their state where they match). */
+    update(element: UiElement): void;
+    /** A window: shown (again, after the player closed it). */
+    open(): void;
+    /** A window: hidden; its tree and state are kept. */
+    close(): void;
+    readonly isOpen: boolean;
+    readonly isMounted: boolean;
+    unmount(): void;
+    [Symbol.dispose](): void;
+  }
+
+  /**
+   * Shows element on a surface: its root's (a Hud, a Window or a SettingsPage), or another mod's slot. What it shows
+   * is sent at the end of the frame's update; the game draws it from the next frame.
+   */
+  export function mount(element: UiElement, options?: MountOptions): Mounted;
+
+  // ---- hooks: only while a component renders, in the same order every time ----
+
+  export function useState<S>(initial: S | (() => S)): [S, (next: S | ((previous: S) => S)) => void];
+  export function useReducer<S, A>(reducer: (state: S, action: A) => S, initial: S): [S, (action: A) => void];
+  export function useReducer<S, A, I>(reducer: (state: S, action: A) => S, initial: I, init: (initial: I) => S):
+    [S, (action: A) => void];
+  export function useRef<T>(initial: T): { current: T };
+  export function useMemo<T>(fn: () => T, deps: readonly unknown[]): T;
+  /** After the frame's batch is committed; its cleanup before it runs again and when the component goes. */
+  export function useEffect(fn: () => void | (() => void), deps?: readonly unknown[]): void;
+  /**
+   * selector()'s value, read again at each `update` (it needs the permission the calls in it need, state.read for
+   * player.state()); the component renders again only when the value changes (by value, or shallowly for an object
+   * or an array).
+   */
+  export function useGame<T>(selector: () => T): T;
+  /** A declared setting of the mod's (mod.json "settings") and its setter; renders again when it changes. */
+  export function useSetting<T = boolean | number | string>(id: string): [T, (value: T) => void];
+  /** event.on(fn) for the component's life (fn may change between renders without subscribing again). */
+  export function useEvent<T>(event: Event<T>, fn: (payload: T) => void): void;
+  /** fn every game frame, for animation: the one hook that costs every frame. */
+  export function useFrame(fn: (frame: Frame) => void): void;
+}
+
+declare module "longshot/ui/jsx-runtime" {
+  import type { Component, Key, UiElement } from "longshot/ui";
+  export { Fragment } from "longshot/ui";
+  export function jsx(type: Component<any>, props: object, key?: Key): UiElement;
+  export function jsxs(type: Component<any>, props: object, key?: Key): UiElement;
+  export namespace JSX {
+    type Element = UiElement;
+    /** Elements are components: there are no tag names. */
+    type ElementType = Component<any>;
+    interface ElementChildrenAttribute {
+      children: {};
+    }
+    interface IntrinsicAttributes {
+      key?: Key;
+    }
+    interface IntrinsicElements {}
+  }
+}

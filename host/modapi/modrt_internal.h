@@ -1,0 +1,167 @@
+/* The script runtime's own interface, between runtime.c, bindings.c, services.c and loader.c (host/modapi/modrt.h is the
+   part host/mods.c sees). Not for the rest of the host: everything here runs on the game's main thread, at the acquire
+   phase, except the loader's start-up half (host/mods.c's thread, before the game's frames).
+
+   The limits are the Modding API spec's 7.5 and 12.6, as S6 (the Modding API Plan) found QuickJS-ng can hold them:
+
+     heap         64 MB a mod, counted by an allocator of ours over every allocation of the mod's runtime (and of its
+                  workers, when there are workers: they will charge the same counter). Past it the allocation fails
+                  and the script gets an out-of-memory error it cannot catch (QuickJS-ng 0.18): the callback faults.
+     callback     5 ms. The interpreter asks the interrupt handler every 10,000 ticks, so a callback is stopped at the
+                  first check after 5 ms; time in native code (a builtin, the garbage collector, the API's own C) is
+                  not checked, and a callback that ran past 5 ms there is counted as a fault when it returns.
+     mod a frame  2 ms of one mod's script in a game frame is warned about (in the log, at most every 10 s), 8 ms faults.
+     all a frame  4 ms of every mod's script together in a frame is warned about. (Spec 7.5 defers what can wait to the next
+                  frame: API 0.1's events are frame and update, whose point is this frame, so nothing is deferred yet.)
+     faults       3 in a minute (real time) stop the mod for the session; the log and the Mods tab name it.
+     entry        the entry module, its imports included, may run for 1 s before the mod counts as not started.
+     log          100 lines a second a mod; more throw LimitExceeded.
+     stack        1 MB of the main thread's stack (64 MB host stacks: host/hos_thread.c), re-anchored at every entry. */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "quickjs.h"
+#include "longshot_api.h"
+
+#define MODRT_HEAP_LIMIT ((size_t)64 << 20)
+#define MODRT_CALLBACK_NS 5000000LL
+#define MODRT_MOD_FRAME_WARN_NS 2000000LL
+#define MODRT_MOD_FRAME_FAULT_NS 8000000LL
+#define MODRT_ALL_FRAME_WARN_NS 4000000LL
+#define MODRT_WARN_EVERY_NS 10000000000LL
+#define MODRT_FAULTS 3
+#define MODRT_FAULT_WINDOW_NS 60000000000LL
+#define MODRT_ENTRY_NS 1000000000LL
+#define MODRT_LOG_LINES 100
+#define MODRT_STACK ((size_t)1 << 20)
+#define MODRT_SUBSCRIPTIONS 1024   /* a mod's live subscriptions, all events together */
+#define MODRT_MODULE_MAX ((size_t)8 << 20)   /* bytes of one module's source */
+#define MODRT_MANIFEST_MAX ((size_t)1 << 20)   /* mod.json (MOD_JSON_MAX) */
+#define MODRT_ARGS 64   /* arguments of one API call (log's parts) */
+
+/* ---- the host's, declared here so the runtime's files need nothing else of host/ (and its tests stub just these) ---- */
+enum { MODRT_LOG_ERROR, MODRT_LOG_WARN, MODRT_LOG_INFO, MODRT_LOG_DEBUG };   /* hos.h's HOS_LOG_* */
+void hos_log_at(int level, const char *fmt, ...);
+int64_t hos_now_ns(void);
+const char *hos_version(void);          /* host/hos_main.c: "<release> (source <fingerprint>)" */
+extern const char hos_main_build_id[];  /* gen/hos_image.c: the game's main build id, hex */
+
+/* ---- one mod's runtime (runtime.c) ---- */
+
+typedef struct ModRt ModRt;
+
+/* The API's view of a runtime: generated thunks get this (longshot_api.h's opaque lsapi_ctx) */
+struct lsapi_ctx {
+    ModRt *mod;
+    lsapi_context where;
+};
+
+/* The heap a mod's runtime and its workers share: one counter, charged by every allocation */
+typedef struct {
+    size_t used, limit;   /* (__atomic: workers will charge it from their threads) */
+    int refused;          /* an allocation was refused since the last look */
+} ModRtHeap;
+
+typedef struct {
+    int event;            /* lsapi_event_id */
+    uint32_t id;          /* the subscription's number, for off() */
+    JSValue fn;           /* JS_UNDEFINED once off */
+} ModRtSub;
+
+struct ModRt {
+    char *id;             /* the manifest's id */
+    char *root;           /* the mod's folder: modules are read from it only */
+    lsapi_ctx api;
+    uint32_t granted;     /* 1u << lsapi_permission, for each permission the player granted and the manifest declares */
+    ModRtHeap heap;
+    JSRuntime *rt;
+    JSContext *cx;
+    JSClassID handle_class;
+    JSValue display;      /* the prelude's display(): a value as log prints it */
+    /* the subscriptions, in the order they were made */
+    ModRtSub *subs;
+    int nsubs, capsubs, livesubs;
+    uint32_t next_sub;
+    /* the running callback */
+    int64_t deadline;     /* the interrupt's, 0 when nothing runs */
+    int64_t budget_ns;    /* the running call's budget, for its message */
+    int interrupted, depth;
+    /* promises rejected with nothing to handle them, since the callback began */
+    JSValue *rejected;    /* pairs: the promise, the reason */
+    int nrejected, caprejected;
+    /* faults: the times of the last MODRT_FAULTS */
+    int64_t fault_at[MODRT_FAULTS];
+    int nfaults, faults_total;
+    int stopped;          /* stopped for the session: subscriptions are no longer called; destroyed at the phase's end */
+    char stop_why[256];
+    /* time */
+    int64_t frame_ns, warned_at, last_frame_ns;
+    int64_t log_window;
+    int log_lines;
+    /* what a service says with its error (modrt_message) */
+    char message[256];
+};
+
+/* A runtime for the mod: its context with the language cuts, `longshot`, and the frozen built-ins. NULL with why */
+ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t heap_limit, char *why, size_t why_cap);
+/* The entry module (a path inside the mod's folder) run within MODRT_ENTRY_NS: 1, or 0 with why */
+int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap);
+/* Everything the mod made, its subscriptions with it, and the runtime itself, given back */
+void modrt_destroy(ModRt *m);
+
+/* A callback of the mod's run under budget_ns, then the jobs it queued (promise reactions). A throw, an interrupt, an
+   allocation refused, a promise rejected with nothing to handle it or a run past the budget is a fault, counted (at most one
+   a call). 1 when it returned without one */
+int modrt_call(ModRt *m, JSValueConst fn, int argc, JSValueConst *argv, const char *where, int64_t budget_ns);
+/* A fault: logged and counted; the mod is stopped at MODRT_FAULTS in a minute */
+void modrt_fault(ModRt *m, const char *where, const char *what);
+/* Stops the mod for the session (once; logged). It is destroyed by modrt_reap, outside its own callbacks */
+void modrt_stop(ModRt *m, const char *why);
+/* The exception as one line of text (its name, message and where), into out */
+void modrt_describe(ModRt *m, JSValueConst exc, char *out, size_t cap);
+
+/* The running mods, in load order: lsapi_host_fire calls them in this order */
+extern ModRt **modrt_running;
+extern int modrt_nrunning;
+int modrt_run_add(ModRt *m);
+/* Each frame: begun at the frame phase, ended after update (the budgets of a frame) */
+void modrt_frame_begin(void);
+void modrt_frame_end(void);
+/* The stopped mods destroyed; on_gone(id, why) told of each. Never from inside a mod's callback */
+void modrt_reap(void (*on_gone)(const ModRt *m));
+
+/* ---- the adapter (bindings.c) ---- */
+
+/* `longshot` on the context's global, from the generated tables */
+int modrt_bind(ModRt *m);
+/* A script's value in the value model (the conversion of every API call's arguments): 1, or 0 with the script's
+   exception pending. A string's or a text's bytes are the context's until modrt_value_release */
+int modrt_value_from_js(ModRt *m, JSValueConst v, lsapi_value *out);
+void modrt_value_release(ModRt *m, lsapi_value *v);
+/* A value of the value model as the script's (results and payloads): a new value, or JS_EXCEPTION */
+JSValue modrt_value_to_js(ModRt *m, const lsapi_value *v);
+/* The prelude (the language cuts, the freeze), run before any of the mod's code: 1, or 0 with why */
+int modrt_prelude(ModRt *m, char *why, size_t why_cap);
+/* What a service's error says, for the exception's message (set by an lsapi_impl_* before it returns its status) */
+void modrt_message(lsapi_ctx *ctx, const char *fmt, ...);
+/* 1 when s is well-formed UTF-8, by the API's own rule (longshot_api.h's lsapi_utf8_ok) */
+int modrt_utf8(const char *s, size_t n);
+
+/* ---- the services (services.c) ---- */
+
+/* Whether this game has the feature itself (its service exists), before its namespaces are looked at:
+   lsapi_host_feature asks this for the feature and each namespace above it */
+bool modrt_service_has(lsapi_feature f);
+/* The same for the features of the services that read the game (services_game.c: M3's) */
+bool modrt_game_has(lsapi_feature f);
+/* The Longshot release, as a version for the resolver ("v0.9.0-3-g1234567 (source ...)" is 0.9.0); 0 when the build's
+   release is not a version (a build from an untagged checkout: "unknown") */
+int modrt_release(uint32_t *major, uint32_t *minor, uint32_t *patch);
+
+/* ---- the loader (loader.c) ---- */
+
+/* A file of the mod's folder, read whole: rel is '/'-separated, inside root, and no part of it may be a link. NUL-terminated
+   (malloc'd); NULL with why */
+char *modrt_read_file(const char *root, const char *rel, size_t max, size_t *len, char *why, size_t why_cap);

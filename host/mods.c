@@ -304,6 +304,12 @@ static int coop_assets_complete(void) {
             if (matches != 1) return 0;
         }
         lower_slash(key);
+        if (is_sizes(key)) {   /* (a size table is not an entry of the table: it is kept to be merged, shipped, mod -1 for this folder's) */
+            int have = 0;
+            for (int s = 0; s < nshipped && !have; s++) have = shipped[s].mod < 0 && !strcmp(shipped[s].key, key);
+            if (!have) return 0;
+            continue;
+        }
         const Entry *e = find(key);
         if (!e || e->is_dir || !e->size) return 0;
     }

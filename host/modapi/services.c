@@ -1,0 +1,183 @@
+/* The services of API 0.1 the host gives itself (host/modapi/longshot_api.h's lsapi_impl_*), and which features this game
+   has (longshot.has(), a manifest's "requires"): longshot.has, the log (with its limit of 100 lines a second, spec 12.6),
+   game.version, and the frame and update events (fired at the acquire phase by host/modapi/loader.c).
+
+   The services that read the game (game.state, game.flags.*, player.*) are host/modapi/services_game.c's: they wait for
+   the game services of milestone M3, and that file is the one M3 fills in (the game-free tests put a scripted game in its
+   place: tests/modrt_test.c). */
+#include "modrt_internal.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- which features exist ---- */
+
+bool modrt_service_has(lsapi_feature f) {
+    switch (f) {
+    case LSAPI_FEATURE_NONE:
+    case LSAPI_FEATURE_LOG:
+    case LSAPI_FEATURE_LOG_DEBUG:
+    case LSAPI_FEATURE_LOG_INFO:
+    case LSAPI_FEATURE_LOG_WARN:
+    case LSAPI_FEATURE_LOG_ERROR:
+    case LSAPI_FEATURE_GAME:
+    case LSAPI_FEATURE_GAME_VERSION:
+    case LSAPI_FEATURE_GAME_FRAME:    /* (the acquire phase: host/game/phases.h) */
+    case LSAPI_FEATURE_GAME_UPDATE:
+        return true;
+    default:
+        return modrt_game_has(f);
+    }
+}
+
+int modrt_release(uint32_t *major, uint32_t *minor, uint32_t *patch) {
+    const char *v = hos_version();
+    unsigned long a, b, c;
+    char *end;
+    if (!v) return 0;
+    if (*v == 'v') v++;
+    if (!isdigit((unsigned char)*v)) return 0;
+    a = strtoul(v, &end, 10);
+    if (*end != '.' || !isdigit((unsigned char)end[1])) return 0;
+    b = strtoul(end + 1, &end, 10);
+    if (*end != '.' || !isdigit((unsigned char)end[1])) return 0;
+    c = strtoul(end + 1, &end, 10);
+    if (a > 65535 || b > 65535 || c > 65535) return 0;
+    *major = (uint32_t)a, *minor = (uint32_t)b, *patch = (uint32_t)c;
+    return 1;
+}
+
+/* ---- longshot ---- */
+
+lsapi_status lsapi_impl_has(lsapi_ctx *ctx, lsapi_str feature, bool *out) {
+    (void)ctx;
+    const lsapi_feature f = lsapi_feature_find(feature);
+    *out = f != LSAPI_FEATURE_NONE && lsapi_host_feature(f);
+    return LSAPI_OK;
+}
+
+/* ---- log ---- */
+
+/* A number as JavaScript's String(n) writes it: the shortest digits that read back as the same number, in plain notation
+   from 1e-6 to below 1e21 and in exponent notation outside it ("0.1", "1e+21", "1.5e-7"); -0 is "0" */
+static void js_number(double d, char *out, size_t cap) {
+    if (isnan(d)) {
+        snprintf(out, cap, "NaN");
+        return;
+    }
+    if (isinf(d)) {
+        snprintf(out, cap, d < 0 ? "-Infinity" : "Infinity");
+        return;
+    }
+    if (d == 0) {
+        snprintf(out, cap, "0");
+        return;
+    }
+    char e[40];
+    int p = 1;
+    for (; p <= 17; p++) {
+        snprintf(e, sizeof e, "%.*e", p - 1, d);
+        if (strtod(e, NULL) == d) break;
+    }
+    /* e: [-]d[.ddd]e[+-]xx: its digits and its exponent */
+    const int neg = e[0] == '-';
+    char digits[24];
+    int k = 0;
+    const char *q = e + neg;
+    for (; *q && *q != 'e'; q++)
+        if (*q != '.') digits[k++] = *q;
+    while (k > 1 && digits[k - 1] == '0') k--;
+    digits[k] = 0;
+    const int n = atoi(q + 1) + 1;   /* (the decimal point's place after the first digit, as ECMA-262's Number::toString) */
+    size_t o = 0;
+#define PUT(...) (o += (size_t)snprintf(out + o, o < cap ? cap - o : 0, __VA_ARGS__), o = o < cap ? o : cap - 1)
+    if (neg) PUT("-");
+    if (k <= n && n <= 21) {
+        PUT("%s", digits);
+        for (int i = 0; i < n - k; i++) PUT("0");
+    } else if (0 < n && n <= 21) {
+        PUT("%.*s.%s", n, digits, digits + n);
+    } else if (-6 < n && n <= 0) {
+        PUT("0.");
+        for (int i = 0; i < -n; i++) PUT("0");
+        PUT("%s", digits);
+    } else {
+        PUT("%c", digits[0]);
+        if (k > 1) PUT(".%s", digits + 1);
+        PUT("e%c%d", n - 1 < 0 ? '-' : '+', abs(n - 1));
+    }
+#undef PUT
+}
+
+enum { LINE_MAX_BYTES = 4096 };
+
+static lsapi_status log_line(lsapi_ctx *ctx, int level, const char *what, const lsapi_value *parts, size_t n) {
+    ModRt *m = ctx->mod;
+    const int64_t now = hos_now_ns();
+    if (now - m->log_window >= 1000000000LL || now < m->log_window) m->log_window = now, m->log_lines = 0;
+    if (++m->log_lines > MODRT_LOG_LINES) {
+        modrt_message(ctx, "more than %d log lines in a second (spec 12.6)", MODRT_LOG_LINES);
+        return LSAPI_E_LIMIT_EXCEEDED;
+    }
+    if (level == MODRT_LOG_DEBUG) return LSAPI_OK;   /* (shown with dev mode on: there is no dev mode yet) */
+    char line[LINE_MAX_BYTES];
+    size_t o = 0;
+    for (size_t i = 0; i < n && o < sizeof line - 1; i++) {
+        char num[40];
+        const char *s = num;
+        size_t len = 0;
+        switch (parts[i].kind) {
+        case LSAPI_V_STRING:
+        case LSAPI_V_TEXT: s = parts[i].as.s.ptr ? parts[i].as.s.ptr : "", len = parts[i].as.s.len; break;
+        case LSAPI_V_INT: snprintf(num, sizeof num, "%lld", (long long)parts[i].as.i); break;
+        case LSAPI_V_NUMBER: js_number(parts[i].as.n, num, sizeof num); break;
+        case LSAPI_V_BOOL: s = parts[i].as.b ? "true" : "false"; break;
+        case LSAPI_V_NULL: s = "null"; break;
+        default: s = "[handle]"; break;
+        }
+        if (s == num || parts[i].kind == LSAPI_V_BOOL || parts[i].kind == LSAPI_V_NULL || parts[i].kind == LSAPI_V_HANDLE)
+            len = strlen(s);
+        if (i) line[o++] = ' ';
+        for (size_t k = 0; k < len && o < sizeof line - 1; k++)
+            line[o++] = (unsigned char)s[k] < 0x20 || s[k] == 0x7f ? ' ' : s[k];   /* (one line: no line of the mod's may pass as the host's) */
+    }
+    /* (cut at a character's start, not inside one) */
+    while (o && o == sizeof line - 1 && ((unsigned char)line[o - 1] & 0xC0) == 0x80) o--;
+    if (o && o == sizeof line - 1 && (unsigned char)line[o - 1] >= 0xC0) o--;
+    line[o] = 0;
+    hos_log_at(level, "mod runtime: %s: %s%s%s", m->id, what, *what ? ": " : "", line);
+    return LSAPI_OK;
+}
+
+lsapi_status lsapi_impl_log_debug(lsapi_ctx *ctx, const lsapi_value *parts, size_t n) {
+    return log_line(ctx, MODRT_LOG_DEBUG, "", parts, n);
+}
+lsapi_status lsapi_impl_log_info(lsapi_ctx *ctx, const lsapi_value *parts, size_t n) {
+    return log_line(ctx, MODRT_LOG_INFO, "", parts, n);
+}
+lsapi_status lsapi_impl_log_warn(lsapi_ctx *ctx, const lsapi_value *parts, size_t n) {
+    return log_line(ctx, MODRT_LOG_WARN, "", parts, n);
+}
+lsapi_status lsapi_impl_log_error(lsapi_ctx *ctx, const lsapi_value *parts, size_t n) {
+    return log_line(ctx, MODRT_LOG_ERROR, "", parts, n);
+}
+
+/* ---- game ---- */
+
+lsapi_status lsapi_impl_game_version(lsapi_ctx *ctx, lsapi_game_version *out) {
+    (void)ctx;
+    /* (the strings stay valid until the next call: the runtime copies them into the script's at once) */
+    static char build[80], release[96];
+    size_t n = 0;
+    for (const char *p = hos_main_build_id; *p && n < sizeof build - 1; p++) build[n++] = (char)tolower((unsigned char)*p);
+    build[n] = 0;
+    const char *v = hos_version();
+    const char *cut = v ? strstr(v, " (") : NULL;   /* "<release> (source <fingerprint>)": the release */
+    snprintf(release, sizeof release, "%.*s", cut ? (int)(cut - v) : (int)(v ? strlen(v) : 0), v ? v : "");
+    out->build = (lsapi_str){build, n};
+    out->longshot = (lsapi_str){release, strlen(release)};
+    return LSAPI_OK;
+}

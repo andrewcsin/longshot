@@ -1,0 +1,509 @@
+/* One QuickJS-ng runtime per script mod (Modding API spec 7.3), with the budgets and faults of 7.5: what the limits are, and
+   how QuickJS-ng holds each, is host/modapi/modrt_internal.h. Every runtime lives on the game's main thread and is entered
+   only at the acquire phase, one callback at a time (spec 7.4); JS_UpdateStackTop anchors its stack check at each entry,
+   so the thread it was made on does not matter. */
+#include "modrt_internal.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+ModRt **modrt_running;
+int modrt_nrunning;
+static int cap_running;
+
+/* ---- the heap: every allocation of the runtime, charged to the mod's one counter ---- */
+
+typedef struct {
+    size_t size;
+    size_t pad;   /* (16 bytes: what malloc aligns to stays aligned) */
+} Head;
+
+static int charge(ModRtHeap *h, size_t n) {
+    const size_t now = __atomic_add_fetch(&h->used, n, __ATOMIC_RELAXED);
+    if (now >= n && now <= h->limit) return 1;
+    __atomic_sub_fetch(&h->used, n, __ATOMIC_RELAXED);
+    __atomic_store_n(&h->refused, 1, __ATOMIC_RELAXED);
+    return 0;
+}
+static void uncharge(ModRtHeap *h, size_t n) { __atomic_sub_fetch(&h->used, n, __ATOMIC_RELAXED); }
+
+static void *heap_malloc(void *opaque, size_t size) {
+    ModRtHeap *h = (ModRtHeap *)opaque;
+    if (size > (size_t)-1 - sizeof(Head) || !charge(h, size)) return NULL;
+    Head *b = (Head *)malloc(sizeof(Head) + size);
+    if (!b) {
+        uncharge(h, size);
+        return NULL;
+    }
+    b->size = size;
+    return b + 1;
+}
+static void *heap_calloc(void *opaque, size_t count, size_t size) {
+    ModRtHeap *h = (ModRtHeap *)opaque;
+    if (size && count > ((size_t)-1 - sizeof(Head)) / size) return NULL;
+    const size_t n = count * size;
+    if (!charge(h, n)) return NULL;
+    Head *b = (Head *)calloc(1, sizeof(Head) + n);
+    if (!b) {
+        uncharge(h, n);
+        return NULL;
+    }
+    b->size = n;
+    return b + 1;
+}
+static void heap_free(void *opaque, void *ptr) {
+    if (!ptr) return;
+    Head *b = (Head *)ptr - 1;
+    uncharge((ModRtHeap *)opaque, b->size);
+    free(b);
+}
+static void *heap_realloc(void *opaque, void *ptr, size_t size) {
+    ModRtHeap *h = (ModRtHeap *)opaque;
+    if (!ptr) return heap_malloc(opaque, size);
+    if (!size) {
+        heap_free(opaque, ptr);
+        return NULL;
+    }
+    Head *b = (Head *)ptr - 1;
+    const size_t old = b->size;
+    if (size > (size_t)-1 - sizeof(Head) || (size > old && !charge(h, size - old))) return NULL;
+    Head *n = (Head *)realloc(b, sizeof(Head) + size);
+    if (!n) {
+        if (size > old) uncharge(h, size - old);
+        return NULL;
+    }
+    if (size < old) uncharge(h, old - size);
+    n->size = size;
+    return n + 1;
+}
+static size_t heap_usable(const void *ptr) { return ptr ? ((const Head *)ptr - 1)->size : 0; }
+
+static const JSMallocFunctions heap_functions = {heap_calloc, heap_malloc, heap_free, heap_realloc, heap_usable};
+
+/* ---- the clock: the interrupt handler and the promise tracker ---- */
+
+static int on_interrupt(JSContext *cx, void *opaque) {
+    (void)cx;
+    ModRt *m = (ModRt *)opaque;
+    if (m->deadline && hos_now_ns() > m->deadline) {
+        m->interrupted = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static void on_rejection(JSContext *cx, JSValueConst promise, JSValueConst reason, bool handled, void *opaque) {
+    ModRt *m = (ModRt *)opaque;
+    if (handled) {   /* (a handler came after all: not a fault) */
+        for (int i = 0; i < m->nrejected; i += 2)
+            if (JS_IsStrictEqual(cx, m->rejected[i], promise)) {
+                JS_FreeValue(cx, m->rejected[i]);
+                JS_FreeValue(cx, m->rejected[i + 1]);
+                memmove(&m->rejected[i], &m->rejected[i + 2], sizeof *m->rejected * (size_t)(m->nrejected - i - 2));
+                m->nrejected -= 2;
+                return;
+            }
+        return;
+    }
+    if (m->nrejected + 2 > m->caprejected) {
+        const int cap = m->caprejected ? m->caprejected * 2 : 8;
+        JSValue *grown = (JSValue *)realloc(m->rejected, sizeof *grown * (size_t)cap);
+        if (!grown) return;   /* (not tracked: at worst a rejection goes uncounted) */
+        m->rejected = grown, m->caprejected = cap;
+    }
+    m->rejected[m->nrejected++] = JS_DupValue(cx, promise);
+    m->rejected[m->nrejected++] = JS_DupValue(cx, reason);
+}
+
+static void drop_rejections(ModRt *m) {
+    for (int i = 0; i < m->nrejected; i++) JS_FreeValue(m->cx, m->rejected[i]);
+    m->nrejected = 0;
+}
+
+/* ---- modules: only the mod's own files, by relative path, as source (spec 7.2) ---- */
+
+static char *module_normalize(JSContext *cx, const char *base, const char *name, void *opaque) {
+    (void)opaque;
+    if (!strncmp(name, "mod:", 4)) {
+        JS_ThrowReferenceError(cx, "import \"%s\": another mod's exports cannot be imported yet (API %s has no mods "
+                               "namespace)", name, LSAPI_VERSION);
+        return NULL;
+    }
+    if (strncmp(name, "./", 2) && strncmp(name, "../", 3)) {
+        JS_ThrowReferenceError(cx, "import \"%s\" in %s: a mod imports its own files by relative path (\"./x.js\") and "
+                               "nothing else resolves (spec 7.2). Bundle npm packages into the mod first", name, base);
+        return NULL;
+    }
+    const size_t bl = strlen(base), nl = strlen(name);
+    char *path = (char *)js_malloc(cx, bl + nl + 2);
+    if (!path) return NULL;
+    /* the base's folder ("/" at least: module names start with one), then the name's parts on it */
+    size_t n = bl;
+    while (n && base[n - 1] != '/') n--;
+    memcpy(path, base, n);
+    if (!n) path[n++] = '/';
+    path[n] = 0;
+    for (const char *p = name; *p;) {
+        const char *e = strchr(p, '/');
+        const size_t k = e ? (size_t)(e - p) : strlen(p);
+        if (k == 2 && !memcmp(p, "..", 2)) {
+            if (n <= 1) {
+                js_free(cx, path);
+                JS_ThrowReferenceError(cx, "import \"%s\" in %s: outside the mod's folder", name, base);
+                return NULL;
+            }
+            n--;   /* (past the folder's own '/', back to the one before it) */
+            while (n && path[n - 1] != '/') n--;
+        } else if (k && !(k == 1 && *p == '.')) {
+            memcpy(path + n, p, k);
+            n += k;
+            if (e) path[n++] = '/';
+        }
+        p += k + (e ? 1 : 0);
+    }
+    path[n] = 0;
+    if (n <= 1 || path[n - 1] == '/') {
+        js_free(cx, path);
+        JS_ThrowReferenceError(cx, "import \"%s\" in %s: names a folder, not a file", name, base);
+        return NULL;
+    }
+    return path;
+}
+
+/* A module of the mod's folder, compiled from its source (its imports read and compiled with it): the module's value, or
+   JS_EXCEPTION. Never bytecode: the text must be UTF-8 and is parsed as JavaScript */
+static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
+    char why[256];
+    size_t len = 0;
+    const size_t nl = strlen(name);
+    if (nl < 4 || (strcmp(name + nl - 3, ".js") && (nl < 5 || strcmp(name + nl - 4, ".mjs"))))
+        return JS_ThrowReferenceError(cx, "import \"%s\": a module is a .js or .mjs file", name + 1);
+    char *src = modrt_read_file(m->root, name + 1, MODRT_MODULE_MAX, &len, why, sizeof why);
+    if (!src) return JS_ThrowReferenceError(cx, "%s: %s", name + 1, why);
+    if (!modrt_utf8(src, len) || memchr(src, 0, len)) {
+        free(src);
+        return JS_ThrowSyntaxError(cx, "%s: not UTF-8 text (a module is JavaScript source; compiled bytecode is never "
+                                   "loaded)", name + 1);
+    }
+    JSValue v = JS_Eval(cx, src, len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    free(src);
+    return v;
+}
+
+static JSModuleDef *module_load(JSContext *cx, const char *name, void *opaque) {
+    JSValue v = compile_module(cx, (ModRt *)opaque, name);
+    if (JS_IsException(v)) return NULL;
+    JSModuleDef *def = (JSModuleDef *)JS_VALUE_GET_PTR(v);
+    JS_FreeValue(cx, v);   /* (the context keeps the module) */
+    return def;
+}
+
+/* ---- a runtime ---- */
+
+static int say(char *why, size_t cap, const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(why, cap, fmt, a);
+    va_end(a);
+    return 0;
+}
+
+ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t heap_limit, char *why, size_t why_cap) {
+    if (why_cap) why[0] = 0;
+    ModRt *m = (ModRt *)calloc(1, sizeof *m);
+    if (!m || !(m->id = strdup(id)) || !(m->root = strdup(root))) {
+        if (m) free(m->id), free(m->root);
+        free(m);
+        say(why, why_cap, "out of memory");
+        return NULL;
+    }
+    m->api.mod = m;
+    m->api.where = LSAPI_CONTEXT_MOD;
+    m->granted = granted;
+    m->heap.limit = heap_limit ? heap_limit : MODRT_HEAP_LIMIT;
+    m->display = JS_UNDEFINED;
+    m->rt = JS_NewRuntime2(&heap_functions, &m->heap);
+    if (!m->rt) {
+        say(why, why_cap, "its runtime could not be made (out of memory)");
+        modrt_destroy(m);
+        return NULL;
+    }
+    JS_SetRuntimeOpaque(m->rt, m);
+    JS_SetMaxStackSize(m->rt, MODRT_STACK);
+    JS_UpdateStackTop(m->rt);
+    JS_SetInterruptHandler(m->rt, on_interrupt, m);
+    JS_SetHostPromiseRejectionTracker(m->rt, on_rejection, m);
+    JS_SetModuleLoaderFunc(m->rt, module_normalize, module_load, m);
+    JS_SetCanBlock(m->rt, false);
+    /* The intrinsics of JS_NewContext but `performance`, atob/btoa and DOMException: the language and nothing of a host.
+       Eval stays as an intrinsic, since modules are compiled through it; the prelude takes eval and the Function
+       constructors away from the script */
+    m->cx = JS_NewContextRaw(m->rt);
+    if (!m->cx || JS_AddIntrinsicBaseObjects(m->cx) || JS_AddIntrinsicDate(m->cx) || JS_AddIntrinsicEval(m->cx) ||
+        JS_AddIntrinsicRegExp(m->cx) || JS_AddIntrinsicJSON(m->cx) || JS_AddIntrinsicProxy(m->cx) ||
+        JS_AddIntrinsicMapSet(m->cx) || JS_AddIntrinsicTypedArrays(m->cx) || JS_AddIntrinsicPromise(m->cx) ||
+        JS_AddIntrinsicWeakRef(m->cx)) {
+        say(why, why_cap, "its context could not be made (out of memory)");
+        modrt_destroy(m);
+        return NULL;
+    }
+    JS_SetContextOpaque(m->cx, m);
+    m->deadline = hos_now_ns() + MODRT_ENTRY_NS;   /* (the prelude runs under the entry's budget too) */
+    const int ok = modrt_bind(m) && modrt_prelude(m, why, why_cap);
+    m->deadline = 0;
+    if (!ok) {
+        if (!why[0]) say(why, why_cap, "the API could not be set up in its context");
+        modrt_destroy(m);
+        return NULL;
+    }
+    return m;
+}
+
+/* The jobs queued (promise reactions, module evaluation), until none is left or the call is out of time. 0 with what when
+   one threw */
+static int run_jobs(ModRt *m, char *what, size_t cap) {
+    for (;;) {
+        JSContext *jc = NULL;
+        const int r = JS_ExecutePendingJob(m->rt, &jc);
+        if (r > 0) continue;
+        if (!r) return 1;
+        JSValue exc = JS_GetException(jc ? jc : m->cx);
+        modrt_describe(m, exc, what, cap);
+        JS_FreeValue(m->cx, exc);
+        return 0;
+    }
+}
+
+int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap) {
+    JS_UpdateStackTop(m->rt);
+    const int64_t t0 = hos_now_ns();
+    m->deadline = t0 + MODRT_ENTRY_NS;
+    m->budget_ns = MODRT_ENTRY_NS;
+    m->interrupted = 0;
+    m->depth++;
+    /* "/<entry>": the entry's module name, every import resolved against it inside the mod's folder */
+    char name[1024];
+    int ok = 1;
+    if (snprintf(name, sizeof name, "/%s", entry) >= (int)sizeof name) ok = say(why, why_cap, "the entry's path is too long");
+    JSValue promise = JS_UNDEFINED;
+    if (ok) {
+        JSValue mod = compile_module(m->cx, m, name);
+        promise = JS_IsException(mod) ? JS_EXCEPTION : JS_EvalFunction(m->cx, mod);
+        if (JS_IsException(promise)) {
+            JSValue exc = JS_GetException(m->cx);
+            modrt_describe(m, exc, why, why_cap);
+            JS_FreeValue(m->cx, exc);
+            promise = JS_UNDEFINED;
+            ok = 0;
+        }
+    }
+    if (ok) ok = run_jobs(m, why, why_cap);
+    if (ok && JS_IsPromise(promise) && JS_PromiseState(m->cx, promise) == JS_PROMISE_REJECTED) {
+        JSValue r = JS_PromiseResult(m->cx, promise);
+        modrt_describe(m, r, why, why_cap);
+        JS_FreeValue(m->cx, r);
+        ok = 0;
+    }
+    JS_FreeValue(m->cx, promise);
+    m->depth--;
+    const int64_t took = hos_now_ns() - t0;
+    m->deadline = 0;
+    if (ok && took > MODRT_ENTRY_NS) ok = say(why, why_cap, "its entry module ran %.0f ms, over the %lld ms it may",
+                                             (double)took / 1e6, MODRT_ENTRY_NS / 1000000);
+    if (ok && m->nrejected) {
+        char r[200];
+        modrt_describe(m, m->rejected[1], r, sizeof r);
+        ok = say(why, why_cap, "a promise was rejected and nothing handled it: %s", r);
+    }
+    drop_rejections(m);
+    if (__atomic_exchange_n(&m->heap.refused, 0, __ATOMIC_RELAXED) && !ok)
+        say(why, why_cap, "out of memory: its heap is at the %zu MB a mod may use", m->heap.limit >> 20);
+    return ok;
+}
+
+void modrt_destroy(ModRt *m) {
+    if (!m) return;
+    if (m->cx) {
+        for (int i = 0; i < m->nsubs; i++) JS_FreeValue(m->cx, m->subs[i].fn);
+        drop_rejections(m);
+        JS_FreeValue(m->cx, m->display);
+        JS_FreeContext(m->cx);
+    }
+    if (m->rt) {
+        JS_RunGC(m->rt);
+        JS_FreeRuntime(m->rt);
+    }
+    free(m->subs);
+    free(m->rejected);
+    free(m->id);
+    free(m->root);
+    free(m);
+}
+
+/* ---- calls, faults and stops ---- */
+
+void modrt_describe(ModRt *m, JSValueConst exc, char *out, size_t cap) {
+    if (!cap) return;
+    out[0] = 0;
+    if (m->interrupted) {
+        snprintf(out, cap, "interrupted: it ran past the %.0f ms it may", (double)m->budget_ns / 1e6);
+        return;
+    }
+    if (__atomic_load_n(&m->heap.refused, __ATOMIC_RELAXED)) {
+        snprintf(out, cap, "out of memory: its heap is at the %zu MB a mod may use", m->heap.limit >> 20);
+        return;
+    }
+    /* Reading the exception can run the mod's code (getters, toString): under a short deadline of its own */
+    const int64_t saved = m->deadline;
+    m->deadline = hos_now_ns() + 1000000;
+    if (JS_IsError(exc)) {
+        JSValue name = JS_GetPropertyStr(m->cx, exc, "name"), msg = JS_GetPropertyStr(m->cx, exc, "message"),
+                stack = JS_GetPropertyStr(m->cx, exc, "stack");
+        const char *n = JS_IsString(name) ? JS_ToCString(m->cx, name) : NULL;
+        const char *s = JS_IsString(msg) ? JS_ToCString(m->cx, msg) : NULL;
+        const char *st = JS_IsString(stack) ? JS_ToCString(m->cx, stack) : NULL;
+        /* the stack's first frame: "    at f (/main.js:3:9)" */
+        const char *at = st ? strstr(st, "at ") : NULL;
+        size_t at_len = at ? strcspn(at, "\n") : 0;
+        snprintf(out, cap, "%s: %s%s%.*s%s", n ? n : "Error", s ? s : "", at ? " (" : "", (int)at_len, at ? at : "",
+                 at ? ")" : "");
+        JS_FreeCString(m->cx, n), JS_FreeCString(m->cx, s), JS_FreeCString(m->cx, st);
+        JS_FreeValue(m->cx, name), JS_FreeValue(m->cx, msg), JS_FreeValue(m->cx, stack);
+    } else if (JS_IsFunction(m->cx, m->display)) {
+        JSValue t = JS_Call(m->cx, m->display, JS_UNDEFINED, 1, &exc);
+        const char *s = JS_IsString(t) ? JS_ToCString(m->cx, t) : NULL;
+        snprintf(out, cap, "a thrown value: %s", s ? s : "(it could not be shown)");
+        JS_FreeCString(m->cx, s);
+        JS_FreeValue(m->cx, t);
+    }
+    if (JS_HasException(m->cx)) JS_FreeValue(m->cx, JS_GetException(m->cx));
+    if (!out[0]) snprintf(out, cap, "an exception that could not be shown");
+    m->deadline = saved;
+    m->interrupted = 0;   /* (the description's own deadline: the call was not interrupted, or the line above said so) */
+}
+
+int modrt_call(ModRt *m, JSValueConst fn, int argc, JSValueConst *argv, const char *where, int64_t budget_ns) {
+    if (m->stopped) return 0;
+    JS_UpdateStackTop(m->rt);
+    const int64_t t0 = hos_now_ns();
+    const int64_t saved = m->deadline;
+    const int64_t saved_budget = m->budget_ns;
+    m->deadline = t0 + budget_ns;
+    m->budget_ns = budget_ns;
+    m->interrupted = 0;
+    m->depth++;
+    char what[320] = "";
+    int ok = 1;
+    JSValue r = JS_Call(m->cx, fn, JS_UNDEFINED, argc, argv);
+    if (JS_IsException(r)) {
+        JSValue exc = JS_GetException(m->cx);
+        modrt_describe(m, exc, what, sizeof what);
+        JS_FreeValue(m->cx, exc);
+        ok = 0;
+    } else {
+        JS_FreeValue(m->cx, r);
+    }
+    if (ok && !m->interrupted) ok = run_jobs(m, what, sizeof what);
+    if (ok && m->nrejected) {
+        char reason[240];
+        modrt_describe(m, m->rejected[1], reason, sizeof reason);
+        snprintf(what, sizeof what, "a promise was rejected and nothing handled it: %s", reason);
+        ok = 0;
+    }
+    drop_rejections(m);
+    const int64_t took = hos_now_ns() - t0;
+    m->depth--;
+    m->deadline = saved;
+    m->budget_ns = saved_budget;
+    m->frame_ns += took;
+    if (ok && took > budget_ns) {   /* (in native code, where the interrupt is not asked: counted when it returns) */
+        snprintf(what, sizeof what, "it ran %.1f ms, over the %.0f ms a callback may", (double)took / 1e6, (double)budget_ns / 1e6);
+        ok = 0;
+    }
+    __atomic_store_n(&m->heap.refused, 0, __ATOMIC_RELAXED);
+    m->interrupted = 0;
+    if (!ok) modrt_fault(m, where, what);
+    return ok;
+}
+
+void modrt_fault(ModRt *m, const char *where, const char *what) {
+    const int64_t now = hos_now_ns();
+    m->faults_total++;
+    memmove(&m->fault_at[1], &m->fault_at[0], sizeof m->fault_at[0] * (MODRT_FAULTS - 1));
+    m->fault_at[0] = now;
+    if (m->nfaults < MODRT_FAULTS) m->nfaults++;
+    hos_log_at(MODRT_LOG_WARN, "script runtime: %s: fault in %s: %s", m->id, where, what);
+    if (m->nfaults == MODRT_FAULTS && now - m->fault_at[MODRT_FAULTS - 1] < MODRT_FAULT_WINDOW_NS) {
+        char why[sizeof m->stop_why];
+        snprintf(why, sizeof why, "stopped after %d faults in a minute; the last, in %s: %s", MODRT_FAULTS, where, what);
+        modrt_stop(m, why);
+    }
+}
+
+void modrt_stop(ModRt *m, const char *why) {
+    if (m->stopped) return;
+    snprintf(m->stop_why, sizeof m->stop_why, "%s", why);
+    __atomic_store_n(&m->stopped, 1, __ATOMIC_RELEASE);
+    hos_log_at(MODRT_LOG_WARN, "script runtime: %s %s", m->id, why);
+}
+
+/* ---- the running mods and the frame's budgets ---- */
+
+int modrt_run_add(ModRt *m) {
+    if (modrt_nrunning == cap_running) {
+        const int cap = cap_running ? cap_running * 2 : 8;
+        ModRt **grown = (ModRt **)realloc(modrt_running, sizeof *grown * (size_t)cap);
+        if (!grown) return 0;
+        modrt_running = grown, cap_running = cap;
+    }
+    modrt_running[modrt_nrunning++] = m;
+    return 1;
+}
+
+void modrt_frame_begin(void) {
+    for (int i = 0; i < modrt_nrunning; i++) modrt_running[i]->frame_ns = 0;
+}
+
+void modrt_frame_end(void) {
+    static int64_t all_warned;
+    int64_t all = 0;
+    const int64_t now = hos_now_ns();
+    for (int i = 0; i < modrt_nrunning; i++) {
+        ModRt *m = modrt_running[i];
+        all += m->frame_ns;
+        m->last_frame_ns = m->frame_ns;
+        if (m->stopped) continue;
+        if (m->frame_ns > MODRT_MOD_FRAME_FAULT_NS) {
+            char what[96];
+            snprintf(what, sizeof what, "its script ran %.1f ms in one frame, over %lld ms", (double)m->frame_ns / 1e6,
+                     MODRT_MOD_FRAME_FAULT_NS / 1000000);
+            modrt_fault(m, "the frame", what);
+        } else if (m->frame_ns > MODRT_MOD_FRAME_WARN_NS && now - m->warned_at > MODRT_WARN_EVERY_NS) {
+            m->warned_at = now;
+            hos_log_at(MODRT_LOG_WARN, "script runtime: %s: its script ran %.1f ms in one frame (more than %lld ms is "
+                       "warned about, more than %lld ms is a fault)", m->id, (double)m->frame_ns / 1e6,
+                       MODRT_MOD_FRAME_WARN_NS / 1000000, MODRT_MOD_FRAME_FAULT_NS / 1000000);
+        }
+    }
+    if (all > MODRT_ALL_FRAME_WARN_NS && now - all_warned > MODRT_WARN_EVERY_NS) {
+        all_warned = now;
+        hos_log_at(MODRT_LOG_WARN, "script runtime: the mods' scripts ran %.1f ms together in one frame (more than %lld ms "
+                   "is warned about)", (double)all / 1e6, MODRT_ALL_FRAME_WARN_NS / 1000000);
+    }
+}
+
+void modrt_reap(void (*on_gone)(const ModRt *m)) {
+    int k = 0;
+    for (int i = 0; i < modrt_nrunning; i++) {
+        ModRt *m = modrt_running[i];
+        if (!m->stopped || m->depth) {
+            modrt_running[k++] = m;
+            continue;
+        }
+        if (on_gone) on_gone(m);
+        modrt_destroy(m);
+    }
+    modrt_nrunning = k;
+}

@@ -278,11 +278,13 @@ static int fs_writing(void) {
            hos_now_ns() - __atomic_load_n(&last_write_ns, __ATOMIC_RELAXED) < 1000000000LL;
 }
 void hos_fs_wait_writes(void) {
-    modstore_flush(3000000000LL);   /* (the script mods' data: host/modapi/storage.c; nothing when no mod started) */
     const int64_t t0 = hos_now_ns();
     int waited = 0;
     while (fs_writing() && hos_now_ns() - t0 < 3000000000LL) waited = 1, hos_sleep_ns(10000000);
     if (waited) hos_log("stop: the game was writing a file: waited %.0f ms for it", (double)(hos_now_ns() - t0) / 1e6);
+    /* then the script mods' data (host/modapi/storage.c; nothing when no mod started): after the game's own save is
+       written, so the save moment it notes (a slot written: storage.save committed to it) is acted on in this flush */
+    modstore_flush(3000000000LL);
 }
 
 /* (a missing entry is different from a failed lookup: never publish a deletion after an access error) */

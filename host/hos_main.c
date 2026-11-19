@@ -22,6 +22,7 @@
 #include "game/player.h"  /* (Link's update seen: game_player_seen) */
 #include "game/state.h"   /* (GAME_PLAYER_PRESENT_NS) */
 #include "game/items.h"   /* (the Inventory page's pouch calls; the save requests told to the item service) */
+#include "game/camera.h"  /* (a script mod's camera.override, at the free camera's place: oot_mod_view) */
 #include "game_layout.h"
 #include "options_path.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
@@ -1696,6 +1697,23 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
 }
 
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
+/* The view matrix at out (the view's +8: a row-major 3x4 of floats, world to view) of an eye turned by yaw and pitch (yaw 0
+   toward +z, pi/2 toward +x; pitch positive looking up), as the game lays it out: right, up and back rows */
+static void oot_write_view(Ctx *c, uint64_t out, const double eye[3], double yaw, double pitch) {
+    const double sy = sin(yaw), cy = cos(yaw), sp = sin(pitch), cp = cos(pitch);
+    const double axes[3][3] = {{cy, 0, -sy}, {-sp * sy, cp, -sp * cy}, {cp * sy, sp, cp * cy}};
+    for (int row = 0; row < 3; row++) {
+        const double *axis = axes[row];
+        const float values[4] = {(float)axis[0], (float)axis[1], (float)axis[2],
+            (float)-(axis[0] * eye[0] + axis[1] * eye[1] + axis[2] * eye[2])};
+        for (int col = 0; col < 4; col++) {
+            uint32_t bits;
+            memcpy(&bits, &values[col], sizeof bits);
+            recomp_store32(c, out + (row * 4 + col) * 4, bits);
+        }
+    }
+}
+
 static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
     int rx_option(int id, int otherwise);
     static uint64_t active_view;
@@ -1742,16 +1760,22 @@ static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
         for (int i = 0; i < 3; i++)
             eye[i] += step * (right * axes[0][i] - forward * axes[2][i]);
     }
-    for (int row = 0; row < 3; row++) {
-        const double *axis = axes[row];
-        const float values[4] = {(float)axis[0], (float)axis[1], (float)axis[2],
-            (float)-(axis[0] * eye[0] + axis[1] * eye[1] + axis[2] * eye[2])};
-        for (int col = 0; col < 4; col++) {
-            uint32_t bits;
-            memcpy(&bits, &values[col], sizeof bits);
-            recomp_store32(c, out + (row * 4 + col) * 4, bits);
-        }
-    }
+    oot_write_view(c, out, eye, yaw, pitch);
+}
+
+/* A script mod's camera.override (host/game/camera.h, docs/camera.md): the game's eye and target recorded for
+   camera.state(), and the override's view written in place of the game's matrix. 1 when it wrote one */
+static int oot_mod_view(Ctx *c, uint64_t view) {
+    if (!game_camera_active()) return 0;
+    double eye[3], target[3], oe[3], ot[3];
+    memcpy(eye, A64_PTR(view + 96), sizeof eye);
+    memcpy(target, A64_PTR(view + 120), sizeof target);
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(eye[i]) || !isfinite(target[i])) return 0;
+    if (!game_camera_view_hook(eye, target, oe, ot)) return 0;
+    const double x = oe[0] - ot[0], y = oe[1] - ot[1], z = oe[2] - ot[2];
+    oot_write_view(c, view + 8, oe, atan2(x, z), atan2(y, hypot(x, z)));
+    return 1;
 }
 #endif
 
@@ -1765,6 +1789,11 @@ void hos_oot_free_view(Ctx *c, uint64_t view) {
 
     static SRWLOCK lock = SRWLOCK_INIT;
     AcquireSRWLockExclusive(&lock);
+    if (oot_mod_view(c, view)) {   /* (a mod's view wins over the free camera: the free camera starts again after it) */
+        oot_build_free_view(c, 0, view + 8);
+        ReleaseSRWLockExclusive(&lock);
+        return;
+    }
     const int enabled = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
     oot_build_free_view(c, enabled ? view : 0, view + 8);
     ReleaseSRWLockExclusive(&lock);

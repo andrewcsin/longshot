@@ -40,6 +40,7 @@
 #include "../gpu/vk/vk_api.h"   /* (the controls' names: HOS_SW_*, HOS_PAD_*) */
 #include "hos_motion.h"
 #include "hold_toggle.h"
+#include "game/pad.h"   /* (script mods' input: game_pad_hook) */
 #include "hos_atomic_file.h"   /* (the sensitivity is written whole or not at all) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
@@ -277,6 +278,11 @@ static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
 /* A bound key is down: Enter held with Alt is no button (Alt+Enter is fullscreen, host/display.c and
    host/posix/display_sdl.c). tests/test_alt_enter.py */
 static int kmap_down(int vk, int (*down)(int)) { return down(vk) && !(vk == VK_RETURN && down(VK_MENU)); }
+
+static int game_in_front(void);
+/* A key as the game's own bindings see it (never while the Insert menu or a mod's window has the keyboard, never while the
+   game is in the background): a script mod's action's key (host/modapi/services_input.c) */
+int hos_hid_key(int vk) { return vk > 0 && vk < 256 && game_in_front() && key(vk); }
 
 static int game_in_front(void) {
     DWORD pid = 0;
@@ -1271,6 +1277,9 @@ static void npad_states(Ctx *c) {
     if (connected) buttons = hos_title_input(buttons);
     uint64_t hos_frame_step_buttons(uint64_t buttons);   /* nn_vi.c: the frame step of the wheel and quick menus */
     if (connected) buttons = hos_frame_step_buttons(buttons);
+    /* (script mods' input, host/game/pad.h: the player's read recorded, then the mods' filters, consumed buttons and presses;
+       with no mod using input, one relaxed load) */
+    game_pad_hook(connected, &buttons, stick);
     buttons |= stick_buttons(stick);
     int64_t s = ++sampling;
     for (int i = 0; i < count; i++) {

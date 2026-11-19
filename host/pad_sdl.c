@@ -79,6 +79,15 @@ static volatile LONG rumble_low, rumble_high;   /* 0..65535, set by the vibratio
    does, and that the controller rumbles at all) until when, hos_now_ns */
 static int64_t rumble_test_until;
 void hos_sdl_rumble_test(void) { __atomic_store_n(&rumble_test_until, hos_now_ns() + 400000000LL, __ATOMIC_RELAXED); }
+/* (a script mod's input.rumble, host/modapi/services_input.c) a rumble at a level (0..65535, before the player's Vibration
+   strength) until when: over the game's own, which comes back after it */
+static int64_t rumble_mod_until;
+static volatile LONG rumble_mod_level;
+void hos_sdl_rumble_mod(double strength, int ms) {
+    const double s = strength < 0 ? 0 : strength > 1 ? 1 : strength;
+    __atomic_store_n(&rumble_mod_level, (LONG)(s * 65535.0), __ATOMIC_RELAXED);
+    __atomic_store_n(&rumble_mod_until, hos_now_ns() + (int64_t)(ms < 0 ? 0 : ms) * 1000000LL, __ATOMIC_RELAXED);
+}
 /* the game's own vibration values per side (0 left, 1 right: {amp_low, freq_low, amp_high, freq_high}), for the pads
    that play HD rumble; silence until the game sends one */
 static SRWLOCK hd_lock = SRWLOCK_INIT;
@@ -511,7 +520,10 @@ static void pads_poll(void) {
         const int testing = now < __atomic_load_n(&rumble_test_until, __ATOMIC_RELAXED);
         /* (RenHDrum's backends: the test, a side gone quiet, the strength, and the Controls page's DualSense HD Haptics) */
         rh_tick(now, testing, strength, rx_option(HOS_OPT_DS_HD_HAPTICS, 1) != 0);
-        rumble_strength(testing ? 0xC000 : (uint16_t)rumble_low, testing ? 0xC000 : (uint16_t)rumble_high, strength, motors);
+        const int modding = !testing && now < __atomic_load_n(&rumble_mod_until, __ATOMIC_RELAXED);
+        const uint16_t mod_level = (uint16_t)__atomic_load_n(&rumble_mod_level, __ATOMIC_RELAXED);
+        rumble_strength(testing ? 0xC000 : modding ? mod_level : (uint16_t)rumble_low,
+                        testing ? 0xC000 : modding ? mod_level : (uint16_t)rumble_high, strength, motors);
         const uint16_t lo = motors[0], hi = motors[1];
         uint8_t side[3][4];   /* (the HD rumble pads': each side's bytes, then both merged for a single Joy-Con) */
         {

@@ -160,6 +160,7 @@ int main(int argc, char **argv) {
     grant_with("Item_Bomb", -1, "", LSAPI_E_ARGUMENT);   /* (a key given empty: leave it out for none) */
     CHECK(strstr(mod_a.message, "leave it out"));
 
+    frame();   /* (the file is written once a frame, at its end: no running mod here, so nothing else happens) */
     read_journal();
     CHECK(strstr(file, "\ns 1 a/one Item_Bomb old%20key\n") && strstr(file, "\nq 3 a/one Item_DekuNut -\n"));
     CHECK(strstr(file, "\nq 1 b/two Item_Bomb k1\n") && strstr(file, "\nq 2 a/one Item_Bomb k1\n"));
@@ -223,6 +224,28 @@ int main(int argc, char **argv) {
     frame();
     CHECK(pending() == 0 && strstr(said, "would not take 1 Item_Nope from a/one"));
     give_answer = 1;
+
+    /* a full pouch: the game ran it and took nothing; the grant waits, said once, and is not tried every frame */
+    CHECK(grant("Item_Arrow_Fire", 3, "", LSAPI_OK) == LSAPI_GRANT_STATE_QUEUED);
+    give_answer = GAME_ITEMS_FULL;
+    said[0] = 0;
+    int before_full = gives;
+    frame();
+    CHECK(gives == before_full + 1 && pending() == 1 && strstr(said, "no room for 3 Item_Arrow_Fire"));
+    frame();
+    CHECK(gives == before_full + 1);   /* (not again at once) */
+    give_answer = 1;
+    for (int i = 0; i < 300; i++) frame();
+    CHECK(gives == before_full + 2 && pending() == 0);   /* (tried again later, and taken) */
+    /* a grant with no key given, the save asked for, then its add reported: it still names its mod */
+    const uint32_t its_tag = gave_tag;
+    tell_save = 1;
+    frame();
+    memset(&tell, 0, sizeof tell);
+    snprintf(tell.item, sizeof tell.item, "Item_Arrow_Fire");
+    tell.count = 3, tell.reason = GAME_ITEM_SCRIPT, tell.tag = its_tag, tell_grant = 1;
+    frame();
+    CHECK(ngranted && ghas_mod && !strcmp(gmod, "a/one") && !ghas_key);
 
     /* without items.grant nothing is given, and the queue keeps it */
     CHECK(grant("Item_Bomb", 1, "", LSAPI_OK) == LSAPI_GRANT_STATE_QUEUED);

@@ -29,7 +29,14 @@
 
 #define GRANTS_MAX 65536
 #define KEY_MAX 200
-#define JOURNAL_MAX ((size_t)16 << 20)
+/* (the file's most: GRANTS_MAX lines of the longest (a 600-character key, a 127-byte id, a 63-byte item) fit, so it is
+   always read whole; past it the rest is not read, and the log says so loudly: keys are never forgotten quietly) */
+#define JOURNAL_MAX ((size_t)GRANTS_MAX * 820)
+/* the grants with a key a mod keeps (each kept for ever, so its key stays known): past it a grant with a key is
+   LimitError, said in the log, rather than the file growing without end */
+#define KEYED_PER_MOD 16384
+/* frames a grant waits after the game took nothing of it (a full pouch) before it is tried again */
+#define FULL_RETRY_FRAMES 300
 #define JOURNAL_NAME "longshot_mod_items.txt"
 
 enum { G_QUEUED, G_GIVEN, G_SAVED };
@@ -40,6 +47,8 @@ typedef struct {
     char item[GAME_ITEM_NAME];
     int count, state;
     uint32_t tag;    /* this session's number for the add the game reports back (0: not given this session) */
+    int64_t retry;   /* the frame (frames_seen) from which it is tried again (a full pouch took nothing of it); 0 now */
+    int told_full;   /* (a full pouch said once in the log for it) */
 } Grant;
 
 static Grant *grants;
@@ -149,6 +158,8 @@ int modrt_items_parse_line(const char *line) {
     return grant_add(mod, item, count, key, state) != NULL;
 }
 
+static int journal_frozen;   /* (the file was too big to read whole: never written over this session) */
+
 static void journal_load(void) {
     if (journal_read) return;
     journal_read = 1;
@@ -168,6 +179,11 @@ static void journal_load(void) {
         if (!line[0] || line[0] == '#') continue;
         if (modrt_items_parse_line(line)) n++;
         else bad++;
+    }
+    if (total >= JOURNAL_MAX && !feof(f)) {   /* (never written over: what was not read would be lost with it) */
+        journal_frozen = 1;
+        hos_log_at(MODRT_LOG_ERROR, "items: %s is larger than %zu bytes: the rest of it is not read, and it is not written "
+                   "this session (its grants and keys stay as they are in it)", JOURNAL_NAME, JOURNAL_MAX);
     }
     fclose(f);
     hos_log_at(bad ? MODRT_LOG_WARN : MODRT_LOG_INFO, "items: %d grant(s) of the mods read from %s%s", n, JOURNAL_NAME,
@@ -190,9 +206,12 @@ char *modrt_items_format(size_t *len) {
     return out;
 }
 
-static void journal_save(void) {
+static int journal_dirty;   /* (a change not written yet: written once at the frame's end, modrt_items_frame) */
+
+static void journal_write(void) {
+    journal_dirty = 0;
     const char *path = journal_path();
-    if (!path[0]) return;
+    if (!path[0] || journal_frozen) return;
     size_t len = 0;
     char *text = modrt_items_format(&len);
     static int told;
@@ -237,11 +256,23 @@ lsapi_status lsapi_impl_items_grant(lsapi_ctx *ctx, lsapi_str item, const lsapi_
         *out = LSAPI_GRANT_STATE_KNOWN;
         return LSAPI_OK;
     }
+    if (k[0]) {   /* (a key is kept for ever: a mod's keys are capped, and said, rather than the file growing without end) */
+        int keyed = 0;
+        for (int i = 0; i < ngrants; i++) keyed += grants[i].key[0] && !strcmp(grants[i].mod, ctx->mod->id);
+        if (keyed >= KEYED_PER_MOD) {
+            static int told;
+            if (!told++)
+                hos_log_at(MODRT_LOG_WARN, "items: %s has %d grants with a key, the most a mod keeps: more are refused",
+                           ctx->mod->id, KEYED_PER_MOD);
+            modrt_message(ctx, "the mod has %d grants with a key, the most it may keep", KEYED_PER_MOD);
+            return LSAPI_E_LIMIT;
+        }
+    }
     if (!grant_add(ctx->mod->id, name, (int)count, k, G_QUEUED)) {
         modrt_message(ctx, "the grants' queue is full (%d) or out of memory", GRANTS_MAX);
         return LSAPI_E_LIMIT;
     }
-    journal_save();
+    journal_dirty = 1;
     *out = LSAPI_GRANT_STATE_QUEUED;
     return LSAPI_OK;
 }
@@ -282,6 +313,12 @@ static void on_checked(void *user, const GameItemCheck *e) {
     lsapi_fire_items_checked(&ev);
 }
 
+/* the given grants with no key a save dropped, by their tag: the add the game made may be reported after the save was
+   asked for, and still names its mod (on_granted). A ring: the newest RECENT */
+#define RECENT 64
+static struct { uint32_t tag; char mod[128]; } recent[RECENT];
+static int recent_next;
+
 static void on_granted(void *user, const GameItemGrant *e) {
     (void)user;
     const size_t n = strnlen(e->item, sizeof e->item);
@@ -297,6 +334,8 @@ static void on_granted(void *user, const GameItemGrant *e) {
             if (grants[i].key[0]) ev.has_key = true, ev.key = (lsapi_str){grants[i].key, strlen(grants[i].key)};
             break;
         }
+    for (int i = 0; e->tag && !ev.has_mod && i < RECENT; i++)   /* (one a save dropped before its add was reported) */
+        if (recent[i].tag == e->tag) ev.has_mod = true, ev.mod = (lsapi_str){recent[i].mod, strlen(recent[i].mod)};
     lsapi_fire_items_granted(&ev);
 }
 
@@ -308,7 +347,7 @@ static void on_reloaded(void *user) {
     if (back) {
         hos_log_at(MODRT_LOG_INFO, "items: a save was loaded: %d grant(s) of the mods given since the last save will be "
                    "given again", back);
-        journal_save();
+        journal_dirty = 1;
     }
 }
 
@@ -318,10 +357,18 @@ static void on_saved(void *user) {
     for (int i = ngrants - 1; i >= 0; i--) {
         if (grants[i].state != G_GIVEN) continue;
         changed = 1;
-        if (grants[i].key[0]) grants[i].state = G_SAVED;
-        else grant_remove(i);
+        if (grants[i].key[0]) {
+            grants[i].state = G_SAVED;
+        } else {
+            if (grants[i].tag) {
+                recent[recent_next].tag = grants[i].tag;
+                snprintf(recent[recent_next].mod, sizeof recent[recent_next].mod, "%s", grants[i].mod);
+                recent_next = (recent_next + 1) % RECENT;
+            }
+            grant_remove(i);
+        }
     }
-    if (changed) journal_save();
+    if (changed) journal_dirty = 1;
 }
 
 static const GameItemsSink sink = {on_checked, on_granted, on_reloaded, on_saved};
@@ -333,16 +380,25 @@ static int grant_runs(const char *mod) {
     return 0;
 }
 
+static int64_t frames_seen;   /* (modrt_items_frame's calls: the clock of a full pouch's retry) */
+
 static void give_one(void) {
     int i = 0;
     for (; i < ngrants; i++)
-        if (grants[i].state == G_QUEUED && grant_runs(grants[i].mod)) break;
+        if (grants[i].state == G_QUEUED && grants[i].retry <= frames_seen && grant_runs(grants[i].mod)) break;
     if (i == ngrants || !game_items_ready()) return;
     Grant *g = &grants[i];
     if (!next_tag) next_tag = 1;   /* (never 0: 0 is the game's own adds) */
     g->tag = next_tag++;
     const int r = game_items_give(g->item, g->count, g->tag);
     if (r == 0) return;   /* (not now: the next frame tries again) */
+    if (r == GAME_ITEMS_FULL) {   /* (the game ran it and took nothing: no room. It waits, and is tried again later) */
+        g->retry = frames_seen + FULL_RETRY_FRAMES, g->tag = 0;
+        if (!g->told_full++)
+            hos_log_at(MODRT_LOG_INFO, "items: no room for %d %s from %s: the grant waits and is tried again", g->count,
+                       g->item, g->mod);
+        return;
+    }
     if (r > 0) {
         g->state = G_GIVEN;
     } else {
@@ -350,10 +406,11 @@ static void give_one(void) {
                    g->mod);
         grant_remove(i);
     }
-    journal_save();
+    journal_dirty = 1;
 }
 
 void modrt_items_frame(void) {
+    frames_seen++;
     int read = 0, grant = 0;
     for (int k = 0; k < modrt_nrunning; k++) {
         read |= holds(modrt_running[k], LSAPI_PERM_ITEMS_READ);
@@ -361,8 +418,11 @@ void modrt_items_frame(void) {
     }
     const int watch = (read || grant) && game_items_features();
     if (watch != game_items_watching()) game_items_watch(watch);
-    if (!watch) return;
-    if (grant) journal_load();
-    game_items_poll(&sink, NULL);
-    if (grant && (game_items_features() & GAME_ITEMS_GIVE)) give_one();
+    if (watch) {
+        if (grant) journal_load();
+        game_items_poll(&sink, NULL);
+        if (grant && (game_items_features() & GAME_ITEMS_GIVE)) give_one();
+    }
+    /* (the grants' file once a frame at most, when anything changed: one write, not one a grant) */
+    if (journal_dirty) journal_write();
 }

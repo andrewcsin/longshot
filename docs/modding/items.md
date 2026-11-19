@@ -87,7 +87,10 @@ granted.on((e) => {
 
 - `pending()` says how many of your grants wait.
 - A name the game does not have is dropped when its turn comes, with a line in the log. A pouch with no room takes
-  nothing, as for the game's own gifts, and no `granted` fires for it.
+  nothing: the grant then waits in the queue and is tried again some seconds later (the log says so once), and
+  `granted` fires when it is taken.
+- A mod keeps at most 16,384 grants with a key (each key is kept for ever, to stay known); past it a grant with a key
+  is `LimitError`, and the log says so.
 
 **Not yet:** `grant` returns its state (`"queued"` or `"known"`), not a Promise that resolves when the item arrives
 (the spec's form): the API's bindings have no asynchronous call yet. Listen to `granted` for your key instead. The queue

@@ -84,7 +84,9 @@ int game_items_ready(void);
    event action OneShotAddOrRemovePouchContent with the reason Script (as the Debug tab's Inventory page has always added
    one), a song (Item_Melody_*) by its IsGet flag. The add is reported to the next poll's sink with this tag (0 for none):
    1 the game took it, 0 not now (the pouch or the flags are not ready: try at a later frame), -1 refused (no such item,
-   or this build cannot) */
+   or this build cannot), GAME_ITEMS_FULL: the action ran and nothing was added (the pouch has no room for it: seen only
+   while the service watches, its add site on) */
+#define GAME_ITEMS_FULL 2
 int game_items_give(const char *name, int count, uint32_t tag);
 
 /* How many of the item Link holds now: a pouch content's count, 1 or 0 for a song; -1 when not known (no save loaded,

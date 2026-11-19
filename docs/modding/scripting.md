@@ -182,14 +182,16 @@ like everything you publish, carry nothing taken from the game's files.
 | `game.grant(...)`, `game.revoke(...)` | Permissions. A test starts with the manifest's |
 | `game.removeFeature(...)` | Makes this build lack features, to test your fallback |
 | `game.logs` | Every line the mod logged: `{ level, text, frame }` |
-| `game.faults`, `game.frame`, `game.time` | Callbacks that threw; frames and fake seconds so far |
-| `new FakeGame({ strict: false })` | Count faults as the game does, stopping the mod after 3 in a minute, instead of failing the test at the first |
+| `game.faults`, `game.frame`, `game.time` | Callbacks that threw or ran out of time; frames and fake seconds so far |
+| `new FakeGame({ strict: false })` | Count faults as the game does, stopping the mod after 3 in a minute, instead of failing the test at the first. `longshot-mod test` hands each test a strict game; make a lenient one for the same mod with `new game.constructor({ modDir: game.modDir, manifest: game.manifest, strict: false })` (or import `FakeGame` from `@longshot/mod-tools`) |
 
 By default a callback that throws fails the test, with the mod's own stack. The fake game checks every value against
 the schema both ways: an argument of the wrong type throws `BadArgument` in your script, as in the game, and a
 `setPlayer({ life: "full" })` in a test fails at once.
 
-What it does not do yet: time limits (the game will interrupt a callback after 5 ms), workers, other mods,
+Time limits: a round of listeners that runs over 2 s is cut off and counts as a fault named `Timeout` (and an entry
+module that runs that long fails `start()`). That catches a loop that never ends; the game's own budget, 5 ms a
+callback, is not enforced here. What it does not do yet: workers, other mods (an `import "mod:..."` is refused),
 settings and UI.
 
 ## The dev loop

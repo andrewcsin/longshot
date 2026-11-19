@@ -1,0 +1,112 @@
+// UI cases: a test mod for longshot/ui's reconciler, never to be published. Each case is a small tree, chosen by the
+// setting "case" (a test sets it before the mod starts), that its tests in test/ drive through the fake game: keys,
+// effects, a component that throws, hooks out of order, useFrame, useGame, settings, slots, a refused batch.
+// Plain JavaScript with h(): no build step.
+
+import { Badge, Button, Column, List, Row, SettingsPage, Slot, Text, TextInput, Toggle, Window, h, mount, useEffect,
+  useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";
+import player from "longshot/player";
+import log from "longshot/log";
+
+// keys: each Counter keeps its count when the list is reversed (moved, not made again)
+function Counter({ name }) {
+  const [n, setN] = useState(0);
+  return h(Row, null, h(Text, null, name + " " + n), h(Button, { onPress: () => setN(n + 1) }, "+" + name));
+}
+
+function Keys() {
+  const [names, setNames] = useState(["a", "b", "c"]);
+  return h(Window, { id: "keys", title: "Keys" },
+    h(Column, null, names.map((name) => h(Counter, { key: name, name }))),
+    h(Button, { onPress: () => setNames(names.slice().reverse()) }, "Reverse"),
+    h(Button, { onPress: () => setNames(names.slice(1)) }, "Drop first"));
+}
+
+function Idle() {
+  return h(Window, { id: "idle" }, h(Text, null, "still"));
+}
+
+function Child() {
+  useEffect(() => {
+    log.info("child mounted");
+    return () => log.info("child gone");
+  }, []);
+  return h(Text, null, "child");
+}
+
+function Effects() {
+  const [show, setShow] = useState(true);
+  return h(Window, { id: "effects" }, show ? h(Child, null) : null,
+    h(Button, { onPress: () => setShow(!show) }, "Toggle child"));
+}
+
+function Bomb() {
+  throw new RangeError("boom");
+}
+
+function Throws() {
+  const [armed, setArmed] = useState(false);
+  return h(Window, { id: "throws" }, armed ? h(Bomb, null) : h(Text, null, "safe"),
+    h(Button, { onPress: () => setArmed(true) }, "Arm"));
+}
+
+function Order() {
+  const [flip, setFlip] = useState(false);
+  if (flip)
+    useRef(0);   // (wrong on purpose: a hook in an if)
+  useState(1);
+  return h(Window, { id: "order" }, h(Button, { onPress: () => setFlip(true) }, "Flip"));
+}
+
+function Ticker() {
+  const [n, setN] = useState(0);
+  useFrame(() => setN((x) => x + 1));
+  return h(Window, { id: "frame" }, h(Text, null, "ticks " + n));
+}
+
+function Rupees() {
+  const renders = useRef(0);
+  renders.current++;
+  const rupees = useGame(() => player.state()?.rupees ?? null);
+  return h(Window, { id: "game" }, h(Text, null, "rupees " + rupees), h(Text, null, "renders " + renders.current));
+}
+
+function Settings() {
+  const [loud, setLoud] = useSetting("loud");
+  return h(SettingsPage, null, h(Toggle, { label: "Loud", value: loud, onChange: setLoud }));
+}
+
+function Slots() {
+  useEffect(() => {
+    const fill = mount(h(Badge, null, "filled"), { surface: "slot", mod: "local/ui-cases", name: "extra" });
+    return () => fill.unmount();
+  }, []);
+  return h(Window, { id: "slots" }, h(Text, null, "host"), h(Slot, { name: "extra", as: "Row" }, h(Text, null, "own")));
+}
+
+function Chat() {
+  const [draft, setDraft] = useState("");
+  const [sent, setSent] = useState([]);
+  return h(Window, { id: "chat" },
+    h(TextInput, { value: draft, placeholder: "Message", onChange: setDraft,
+      onSubmit: (text) => { setSent([...sent, text]); setDraft(""); } }),
+    h(List, { items: sent, keyOf: (s, i) => i, render: (s) => h(Text, null, s),
+      onPress: (s, i) => log.info("picked " + i + " " + s) }));
+}
+
+function Refused() {
+  const [bad, setBad] = useState(false);
+  return h(Window, { id: "refused" }, h(Text, bad ? { size: "huge" } : null, "x"),
+    h(Button, { onPress: () => setBad(true) }, "Break"));
+}
+
+const CASES = { keys: Keys, idle: Idle, effects: Effects, throws: Throws, order: Order, frame: Ticker, game: Rupees,
+  settings: Settings, slots: Slots, chat: Chat, refused: Refused };
+
+function Pick() {
+  const [name] = useSetting("case");
+  const Case = CASES[name];
+  return Case ? h(Case, null) : null;
+}
+
+export const handle = mount(h(Pick, null), { open: true });

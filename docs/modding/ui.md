@@ -1,0 +1,261 @@
+# Mods' UI
+
+A script mod draws its own UI with **components written in TSX** (or plain JavaScript), a closed set of elements, and
+four places to show them: the **HUD**, **windows**, the mod's **settings page** in the Mods tab, and **slots** other mods
+(or the mod itself) declare. It is the Modding API spec's section 11. This page is for mod authors; how the UI gets to
+the screen (the ops, the host's rules and caps, the renderer) is [the channel, for contributors](ui-channel.md).
+
+> **Status:** the modules `longshot/ui` and `longshot/ui/jsx-runtime`, their reconciler, and the fake game's UI are
+> here. In the game the host keeps each mod's tree and the renderer draws it in the Insert menu's style
+> ([the channel](ui-channel.md)). `Image`, `Icon` and `Canvas` keep their place but draw nothing yet, `World` is not
+> there, and the UI's permissions (`ui.hud`, `ui.window`, `ui.settings`) are not asked for yet.
+
+It is **not React**, though it is shaped like it on purpose: function components, the hooks you know, keys. There is
+no DOM, no CSS, no class components, no context, no portals, no suspense, and no third-party React library works.
+
+## A first HUD
+
+`mod.json` (the HUD reads Link, so it needs `state.read`):
+
+```json
+{ "id": "you/link-hud", "name": "Link HUD", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "main.js",
+  "permissions": ["state.read"], "requires": ["player.state.life", "player.state.maxLife", "player.state.rupees"] }
+```
+
+`tsconfig.json` makes TSX compile to `longshot/ui`'s JSX runtime:
+
+```json
+{ "compilerOptions": { "target": "es2023", "module": "esnext", "moduleResolution": "bundler", "strict": true,
+    "jsx": "react-jsx", "jsxImportSource": "longshot/ui", "rootDir": "src", "outDir": "." } }
+```
+
+`src/main.tsx`:
+
+```tsx
+import { Badge, Hud, Row, Text, mount, useGame } from "longshot/ui";
+import player from "longshot/player";
+
+function LinkHud() {
+  // read at each `update`; the component renders again only when the value changes
+  const link = useGame(() => {
+    const p = player.state();
+    return p ? { life: p.life, rupees: p.rupees } : null;
+  });
+  return (
+    <Hud region="top-left">
+      {link && (
+        <Row gap={12}>
+          <Text color={link.life <= 4 ? "danger" : "ink"}>{link.life / 4} hearts</Text>
+          <Badge color="accent">{link.rupees} rupees</Badge>
+        </Row>
+      )}
+    </Hud>
+  );
+}
+
+mount(<LinkHud />);
+```
+
+`tsc` writes `main.js`, which is what the game runs. The whole example, with a window, a list and its tests, is
+[link-hud](../../modapi/examples/link-hud).
+
+**Without a compiler**, `h(type, props, ...children)` makes the same elements (TSX compiles to exactly this shape):
+
+```js
+import { h, Hud, Text, mount } from "longshot/ui";
+mount(h(Hud, null, h(Text, { color: "muted" }, "No compiler needed")));
+```
+
+## Components and elements
+
+A component is a function from props to what to show: elements, strings, numbers, `null` (nothing), or arrays of them.
+Elements are components too, imported by name; there are no tag names (`<div>` does not exist, and the types say so).
+
+| Kind | Elements |
+|---|---|
+| Layout | `Row`, `Column`, `Stack`, `Grid`, `Scroll`, `Spacer`, `Divider`, `Tabs` / `Tab`, `Section` |
+| Content | `Text`, `Badge`, `Progress`, `ButtonPrompt`, `Image`, `Icon`, `Canvas` (the last three: their place only, for now) |
+| Input | `Button`, `Toggle`, `Choice`, `Slider`, `TextInput`, `Keybind`, `List` |
+| Surfaces (a mount's root) | `Hud`, `Window`, `SettingsPage`, `World` (not there yet: it throws) |
+| Extension points | `Slot` |
+
+Each element's props are typed in `@longshot/api` (`longshot.d.ts`, module `"longshot/ui"`); an unknown prop is a type
+error, and in the game the host refuses it (below, Errors). The ones to know:
+
+- **Every element**: `width`, `height` (virtual px), `grow` (`true` or 0 to 64: its share of the free room), `onLayout`
+  (its laid-out size).
+- **Containers** (`Row`, `Column`, `Stack`, `Grid`, `Scroll`, `Section`, `Tab`, `List`, the surfaces): `gap`,
+  `padding`, `align`, and most `justify`; `Row` and `Column` `wrap`; `Grid` `columns`; `Section` and `Tab` `title`.
+- **Text** holds text only: strings and numbers (`<Text>{n} rupees</Text>`), at most 4 KiB. Put other elements beside
+  it, in a `Row`. A string anywhere else (`<Button>OK</Button>`, `<Badge>3</Badge>`) is a `Text` of its own.
+- **Inputs are controlled**: the value shown is the mod's (`value`), and `onChange` says what the player wants; the mod
+  sets it, and the game shows it from the next frame. `Toggle` (`value: boolean`), `Choice` (`options`, `value`: the
+  index), `Slider` (`value`, `min`, `max`, `step`, `unit`), `TextInput` (`value`, `placeholder`, `maxLength`,
+  `onSubmit`; the text being typed shows at once), `Keybind` (`value`: a key's name such as `"F6"`). Each takes
+  `label`, `disabled`, `help` (shown in the menu's help box), `focusKey`, `autoFocus`, `onFocus`, `onBlur`.
+- **Button**: `onPress`, its label as children.
+- **List**: `items`, `keyOf(item, index)`, `render(item, index)`, `selected`, `onPress(item, index)` (an item
+  chosen), `onChange(index, item)` (the selection moved). The game scrolls it and draws only the items that show; each
+  item is a component of its own, so `render` may use hooks.
+- **Tabs**: `Tab` children with a `title`; `selected` and `onChange(index)`, or leave `selected` out and Tabs keeps the
+  tab itself.
+- **ButtonPrompt**: `action` (`"confirm"`, `"back"`, `"updown"`, `"leftright"`, `"tabs"`, `"key"`) shows the player's own
+  controller's glyph; with `"key"`, `keyName` is the key (JSX keeps `key` for itself).
+
+**Keys.** Children are matched to the last render's by `key` (`<Row key={p.id}>`), or by their place when they have
+none. Give a key to anything in a list that can be reordered, added to or removed from: a keyed child keeps its state
+and its nodes when it moves (the game moves it, nothing is made again). Keys are unique among siblings.
+
+## Surfaces: mount()
+
+```ts
+mount(element, options?): Mounted
+```
+
+shows a tree. Its surface is its root's: a `Hud`, a `Window` or a `SettingsPage` (a component that returns one counts).
+What it shows is sent at the end of the frame's `update`, so it is on the screen from the next frame.
+
+| Surface | Root | Notes |
+|---|---|---|
+| HUD | `<Hud region anchor margin>` | over the game, under the Insert menu, in a cell of the screen's 3x3 grid (`region`: `"top-left"` ... `"bottom-right"`); never takes input; 8 roots a mod |
+| Window | `<Window id title width height onClose>` | floating, with a title bar the game draws (with the mod's name) and a close box; input while it has the focus; 4 a mod, each `id` unique |
+| Settings page | `<SettingsPage>` | inside the mod's page of the Mods tab, under the frame the game draws; one a mod |
+| Slot | any element but a surface | `mount(el, { surface: "slot", mod: "owner/mod", name: "its-slot" })` (below) |
+
+The handle: `update(element)` shows another element in the same place (components keep their state where they match),
+`unmount()` takes it away (effects cleaned up, subscriptions ended), and `[Symbol.dispose]` is `unmount`, so
+`using hud = mount(...)` ends with its block. A **window starts closed**: `open()` shows it, `close()` hides it (its tree
+and state are kept), `isOpen` says which, and `mount(el, { open: true })` opens it at once. When the player closes a
+window (its close box, Esc, the controller's back) it is hidden at once, `isOpen` turns false, and its `onClose` is
+called; `open()` shows it again. `focus: false` keeps a window from taking the focus when it opens.
+
+Mount from the top of the module, a handler or an effect; not while a component renders.
+
+## Slots: mods' UI together
+
+A mod declares an extension point with `<Slot name="...">` (a `Column` unless `as` says `"Row"`, `"Stack"`, `"Grid"`,
+`"Scroll"`, `"Section"`, `"Button"` or `"Badge"`). Any mod fills it:
+
+```tsx
+// in "mooki/coop-room"
+<Window id="room" title="Room"><Slot name="player-extras" as="Row"><Text>Players</Text></Slot></Window>
+
+// in another mod
+mount(<Badge color="accent">Voice on</Badge>, { surface: "slot", mod: "mooki/coop-room", name: "player-extras" });
+```
+
+The slot shows its own children first, then the fillers' roots, the mods in load order. A filler's tree stays its own:
+its handlers are called in its own runtime, and the owner never sees them. A slot no running mod declares shows nothing
+(the root waits for it); a mod that stops takes its roots out of every slot. A mod declares at most 64 slots and fills
+at most 16.
+
+## Hooks
+
+Hooks are called only while a component renders, at its top, **in the same order every render**: never in an `if`, a
+loop, a callback or after an early `return`. A different order is a fault that says which hook moved.
+
+| Hook | Does |
+|---|---|
+| `useState(initial)` | `[value, set]`; `set(v)` or `set(prev => next)`; a value that is the same (`Object.is`) changes nothing |
+| `useReducer(reducer, initial, init?)` | `[state, dispatch]` |
+| `useRef(initial)` | `{ current }`, the same object every render |
+| `useMemo(fn, deps)` | `fn()` again only when a dep changed |
+| `useEffect(fn, deps?)` | `fn` after the frame's batch is committed; the function it returns is its cleanup, run before it runs again and when the component goes. No deps: after every render; `[]`: once |
+| `useGame(selector)` | `selector()` now, and again at each `update`; the component renders again only when the value changed (by `Object.is`, or shallowly for an object or an array, so `{ life, rupees }` is fine). The selector's calls need their permissions (`state.read`) |
+| `useSetting(id)` | `[value, set]` of one of the mod's declared settings (`mod.json` `"settings"`, spec 11.5); renders again when the player changes it |
+| `useEvent(event, fn)` | `event.on(fn)` for the component's life, for any event of the API (`update` of `"longshot/game"`); `fn` may change between renders without subscribing again |
+| `useFrame(fn)` | `fn(frame)` every game frame (`{ frame, dt }`), for animation: the one hook that costs every frame |
+
+A component renders again when its state changes, when a `useGame` value or a `useSetting` it reads changes, or when
+its parent renders it with different props (compared shallowly: a component given the same props is skipped).
+
+## Style and layout
+
+Style is **tokens, not CSS**, and an unstyled mod already looks like the Insert menu:
+
+- `color`: `"accent"`, `"muted"`, `"danger"`, `"ink"` (the text's own) or `"#rrggbb"` (`Text`, `Badge`, `Progress`,
+  `Divider`, `Icon`, `Section`);
+- `size` (`Text`, `Icon`): `"small"`, `"body"`, `"large"`, `"title"` or 8 to 96; `weight`: `"regular"` or `"bold"`;
+  `outline` (`Text`, `Badge`, the containers): a fine border, or a text outline over the game.
+
+**Layout is a flexbox subset**: `Row` lays its children across, `Column` (and most containers) down, `Stack` over each
+other, `Grid` in equal cells. `gap` and `padding` (a number, `[vertical, horizontal]` or `[top, right, bottom, left]`,
+0 to 512), `align` (across: `"start"`, `"center"`, `"end"`, `"stretch"`), `justify` (along: and `"between"`,
+`"around"`), `grow`, `width`, `height`, `wrap`. Sizes are virtual px of a 1920x1080 screen, scaled to the picture and
+ultrawide-aware. **Focus and controller navigation are automatic**: the game builds the order from the layout; a mod
+can hint (`focusKey`, `autoFocus`) but not break it.
+
+## Performance
+
+- **An idle tree costs nothing a frame.** Nothing runs and nothing is sent until state changes. The reconciler listens
+  to `update` only while a `useGame` is mounted (and then runs just the selectors), and to `frame` only while a
+  `useFrame` is.
+- **One batch a frame at most.** State set anywhere in a frame (handlers, listeners, effects of the last frame) is
+  rendered together at the end of the frame's `update`, and only what changed is sent: a changed text is one op.
+- Keep `useGame` selectors cheap and return what you show, not the whole record: `useGame(() => player.state()?.rupees)`
+  renders again only when the rupees change.
+- `useFrame` renders every frame if it sets state: use it for animation only, and unmount what is not shown.
+- Give lists keys. A `List` is drawn virtualised, but every item is a component the reconciler keeps: thousands are fine,
+  tens of thousands are not (a mod has at most 4,096 nodes).
+
+## Errors
+
+- A component that throws while it renders, an effect, a handler or a `useFrame` function that throws, is a **fault of
+  the mod**, logged with the component's name and where it was (`longshot/ui: <Bomb> threw while it rendered:
+  RangeError: boom (in App > Bomb)`). A component that throws while it renders takes its mount down (the other mounts
+  stay); three faults in a minute stop the mod, as for any callback.
+- What the game's host refuses (a prop an element does not take, a value out of range, a cap passed) refuses the whole
+  frame's batch: nothing of it is shown, the log says which op and why, and it is a fault. The reconciler then sends its
+  trees again from the start the next frame.
+- Hooks out of order, a hook called outside a component, two siblings with one key, and an element called as a function
+  (`Text({})`) throw at once with what to do instead.
+
+## Limits
+
+Per mod: 4,096 nodes (a string's `Text` counts), 4 windows, 8 HUD roots, one settings page, 64 slots declared and 16
+filled, a tree 64 deep, 4 KiB of text a node, 8 KiB of props a node, 4,096 ops and 1 MiB a batch. Text is plain text:
+no markup, no links.
+
+## Testing in the fake game
+
+`longshot-mod test` runs a mod's UI as the game would: its batches are applied with the game's host's rules (a batch the
+game would refuse is refused here too, as a fault), and `game.ui` reads the tree and acts as the player. Actions are
+events the mod gets at its next frame, so step a frame after one; the UI itself shows from the end of the first frame.
+
+```js
+export default {
+  "the window lists rupee changes": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12, rupees: 5 });
+    await game.frames(1);
+    assert.equal(game.ui.text(game.ui.hud()[0]), "3 / 3 hearts 5 rupees");
+    game.ui.press("Clear");             // a Button by its label
+    await game.frames(1);
+  },
+};
+```
+
+| `game.ui.` | Does |
+|---|---|
+| `text(node?)` | the text under a node, or on the whole screen, joined by spaces |
+| `find(query)`, `findAll(query)`, `query(query)` | nodes shown: a string matches a `Text`'s text or a `Button`'s or `Badge`'s label, a RegExp tests it, `{ type, text, label, title, id, placeholder, props }` matches fields; `find` wants exactly one and prints the screen when not |
+| `hud()`, `window(id)`, `windows()`, `settingsPage()`, `fills()`, `mounts()` | the surfaces |
+| `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size)` | the player's actions; each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
+| `close(windowId)` | the player closes a window |
+| `commits`, `lastBatch`, `refused` | the batches applied, the last one, and why each refused one was refused |
+| `toString()` | the screen as indented text, for messages |
+
+`game.setSetting(id, value)` changes a declared setting as the player does (before `start()` too: a test picks a
+setting the mod reads at its first render), and `game.setting(id)` reads one. The examples
+[link-hud](../../modapi/examples/link-hud) and [ui-cases](../../modapi/examples/ui-cases) (the reconciler's own cases:
+keys, effects, faults, slots, settings) show each helper.
+
+## How it works
+
+`longshot/ui` is JavaScript Longshot ships (`modapi/ui/runtime.js`), run inside the mod's own runtime the first time
+the mod imports it, so a bug in it harms only that mod and it adds no trusted native code. It keeps a tree of fibers
+(one per element), runs the components that changed, compares their output with the last render's (by key, or place),
+and turns the difference into the channel's ops: `create`, `set` (only the props that changed), `text`, `insert` (the
+fewest moves), `remove`, `mount`, `unmount`, `slot`. Handlers never leave the mod: a node gets `"onPress": true`, and
+the game's events (`[nodeId, "press", payload]`) come back at the next frame to the function the reconciler holds.
+The fake game evaluates the same source. Contributors: [the channel](ui-channel.md) and
+[the API schema](api-schema.md#modules-implemented-in-javascript).

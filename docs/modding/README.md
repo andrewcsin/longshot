@@ -21,9 +21,11 @@ For script mod authors:
   mod list, with the save slot), its quotas, when save data is committed, `save.loaded`, and migrating it.
 - [Writes](writes.md): changing the game with `state.write`: what a mod may write, the flags it may not, and what
   a write means for a save.
-- [The example mods](examples.md): seven examples with their tests, four in TypeScript, from
-  [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that depends on it, and
-  a test mod that breaks every rule.
+- [Mods' UI](ui.md): components in TSX, the elements, hooks, the HUD, windows, the settings page and slots, style,
+  performance, and testing a UI in the fake game.
+- [The example mods](examples.md): nine examples with their tests, five in TypeScript, from
+  [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that depends on it, a
+  TSX HUD, and test mods that break every rule.
 
 For people working on Longshot itself: [The API schema](api-schema.md) explains how the API is defined, what is
 generated from it, and where the next namespaces go. [The UI channel](ui-channel.md) is the channel between a mod's UI and the

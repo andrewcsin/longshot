@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "jsxImportSource": "longshot/ui",
+    "strict": true,
+    "rootDir": "src",
+    "outDir": ".",
+    "types": [],
+    "skipLibCheck": false
+  },
+  "files": ["src/main.tsx", "longshot-env.d.ts", "../../packages/api/longshot.d.ts"]
+}

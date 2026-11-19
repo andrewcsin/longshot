@@ -14,9 +14,10 @@
    applies at the next start (what the game reads is indexed at the start). longshot_mods.txt in the game folder, the
    file of builds before mods.json, is read once when there is no mods.json yet and then put aside (read_state); the
    game folder's mods.json is copied into the user folder once, as the settings are (carry_state).
-   Every mod file is indexed once at the start (no disk lookups per open); nn_fs.c asks hos_mods_romfs for each rom:
-   path and lists a folder's mod-only entries with the game's own (hos_mods_dir_extras). HOS_FS_OVERLAY (nn_fs.c) is
-   looked at after this, so a test overlay wins over mods.
+   Every mod file is indexed once at the start (no disk lookups per open) as a layer of the RomFS (host/romfs_layers.h: the
+   game's own RomFS is layer 0, each mod that is on a layer above it in the list's order, the last layer's copy of a path
+   served); nn_fs.c asks hos_romfs_resolve for each rom: path and lists a folder's mod-only entries with the game's own
+   (hos_romfs_dir_extras). HOS_FS_OVERLAY (nn_fs.c) is looked at after this, so a test overlay wins over mods.
    (hookshot) The resource size table (restbl.h): when the mods serve files, the game's table (the button prompts' font entry
    raised in it, host/prompts.c) is served with every enabled mod's own table merged in (an entry larger than the game's wins)
    and the entry of every file a mod serves raised to what its size needs: two mods that each grow files load together. Written to
@@ -46,6 +47,7 @@
 #include "mods_list.h"
 #include "options_path.h"
 #include "restbl.h"
+#include "romfs_layers.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,11 +62,6 @@ uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit);
 size_t hos_zs_head(const char *path, uint8_t *out, size_t want);
 extern const char *hos_romfs_dir;   /* nn_fs.c */
 
-typedef struct { char *key; char *host; char *rel; uint64_t size; int is_dir, logged, mod; char *merged; } Entry;   /* key: romfs path, lower
-   case, '/'; merged: the archive made of several mods' copies, served in host's place (merge_archives) */
-static Entry *table;
-static size_t table_cap, table_n;
-
 static uint64_t hash_str(const char *s) {
     uint64_t h = 0xcbf29ce484222325ull;
     for (; *s; s++) h = (h ^ (uint8_t)*s) * 0x100000001b3ull;
@@ -77,14 +74,6 @@ static const char *last_sep(const char *s) {   /* (a host path: '\' on Windows, 
     const char *b = strrchr(s, '\\'), *f = strrchr(s, '/');
     return b > f ? b : f;
 }
-static Entry *find(const char *key) {
-    if (!table_cap) return NULL;
-    for (size_t i = hash_str(key) & (table_cap - 1);; i = (i + 1) & (table_cap - 1)) {
-        if (!table[i].key) return NULL;
-        if (!strcmp(table[i].key, key)) return &table[i];
-    }
-}
-
 /* ---- the mods: the folders under root, in the list's order (a mod: a folder holding romfs, exefs or cheats, or a patch
    set: atmosphere/exefs_patches/<name>/ with its patch files right in it) */
 typedef struct {
@@ -144,53 +133,11 @@ static char root_dir[MAX_PATH], state_path[MAX_PATH], cache_dir[MAX_PATH];
    close and asked to restart (found on Hookshot, their pull request 3007) */
 static uint64_t start_key = MODS_KEY_NONE;
 
-/* (longshot) the files of the mods above the one that serves a path, in the list's order: merge_archives */
-typedef struct { const char *key; char *host; int mod, seq; } Under;
-static Under *under;
-static int nunder, cap_under;
-
-static void put(const char *key, const char *host, const char *rel, uint64_t size, int is_dir, int mod) {
-    if ((table_n + 1) * 2 > table_cap) {   /* (grow: rehash) */
-        Entry *old = table;
-        const size_t old_cap = table_cap;
-        table_cap = table_cap ? table_cap * 2 : 1024;
-        table = (Entry *)calloc(table_cap, sizeof *table);
-        table_n = 0;
-        for (size_t i = 0; i < old_cap; i++)
-            if (old[i].key) {
-                size_t j = hash_str(old[i].key) & (table_cap - 1);
-                while (table[j].key) j = (j + 1) & (table_cap - 1);
-                table[j] = old[i];
-                table_n++;
-            }
-        free(old);
-    }
-    size_t i = hash_str(key) & (table_cap - 1);
-    while (table[i].key && strcmp(table[i].key, key)) i = (i + 1) & (table_cap - 1);
-    if (!table[i].key) {
-        table[i].key = _strdup(key), table_n++;
-    } else {
-        if (!is_dir && !table[i].is_dir && table[i].mod >= 0 && table[i].mod != mod) {
-            mods[table[i].mod].overridden++;
-            if (nunder == cap_under) {
-                const int cap = cap_under ? cap_under * 2 : 64;
-                Under *grown = (Under *)realloc(under, sizeof *under * (size_t)cap);
-                if (grown) under = grown, cap_under = cap;
-            }
-            if (nunder < cap_under) {   /* (no memory for it: not merged, the lower mod's whole file is served, as before) */
-                under[nunder] = (Under){table[i].key, table[i].host, table[i].mod, nunder};   /* (its path: kept for the merge) */
-                nunder++;
-                table[i].host = NULL;
-            }
-        }
-        free(table[i].host);
-        free(table[i].rel);
-    }
-    table[i].host = _strdup(host);
-    table[i].rel = _strdup(rel);
-    table[i].size = size;
-    table[i].is_dir = is_dir;
-    table[i].mod = mod;
+/* a file or folder of mod `mod`'s romfs folder, as a layer of the RomFS (romfs_layers.h): a mod's file that takes the place of
+   a mod's above it in the list counts as taken from that one (the Mods tab says so) */
+static void put(const char *key, const char *host, const char *rel, uint64_t size, uint64_t mtime, int is_dir, int mod) {
+    const int taken = romfs_add(key, host, rel, size, mtime, is_dir, mod);
+    if (taken >= 0 && taken != mod) mods[taken].overridden++;
 }
 
 /* (hookshot) the size tables the mods carry: those for this game version (the game's own name) are merged into it, those for
@@ -289,7 +236,8 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
             for (char *p = shipped[nshipped - 1].host; *p; p++) if (*p == '\\') *p = '/';   /* (read with fopen: hos_zs_read) */
             continue;   /* (not one of its files: the merged table is served in the game's) */
         }
-        put(key, host, sub_rel, ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow, is_dir, mod);
+        put(key, host, sub_rel, ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow,
+            ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime, is_dir, mod);
         if (is_dir) {
             files += index_romfs(host, sub_rel, depth + 1, mod);
         } else {
@@ -1484,14 +1432,16 @@ static int file_hash(const char *path, long long want_bytes, long long *bytes, u
 
 typedef struct { int merged, cached, kept, unreadable; } MergeCount;
 
-/* the archive at e, which the mods of u[0..nu) have too (those above e's mod, in the list's order): one archive of all the
-   copies in modcache/archives, served for it (e->merged). Left as it is (e's mod's whole file) when the game has no such
+/* the archive at e, which several mods have (its layers' copies, romfs_layers.h: those above the one served, in the list's
+   order, then the served one): one archive of all the copies in modcache/archives, served for it (romfs_made). Left as it is (e's mod's whole file) when the game has no such
    archive, a copy cannot be read, nothing of the mods above would be in it, the archive would be over ARCHIVE_MAX or larger
    than the copies it is made of together, or it cannot be written.
    An archive made before is served again only when its record is of the same copies AND the file has the size and the hash
    the record gives: what is served is always an archive this code wrote whole, of ARCHIVE_MAX at most, so the size table's
    step can read it back (pack_members) */
-static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
+static void merge_one(RomfsPath *e, MergeCount *count) {
+    const RomfsCopy *u = e->copies;   /* (the copies of the mods above the one served) */
+    const int nu = e->ncopies - 1, top = u[nu].layer;
     char game[MAX_PATH], path[MAX_PATH], record[MAX_PATH + 8];
     uint8_t magic[4];
     if (!ends_ci(e->rel, ".zs") || !game_file_cased(e->rel, game, sizeof game) || hos_zs_head(game, magic, 4) != 4 ||
@@ -1519,9 +1469,9 @@ static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
     uint64_t key = hash_bytes(hash_bytes(0xcbf29ce484222325ull, MERGE_RECORD, sizeof MERGE_RECORD), e->key, strlen(e->key) + 1);
     for (int i = 0; i <= nc; i++) {   /* (what the archive is made of: each copy's bytes, in the list's order, then the game's) */
         char host[MAX_PATH];
-        snprintf(host, sizeof host, "%s", i < nu ? u[i].host : i == nu ? e->host : game);
+        snprintf(host, sizeof host, "%s", i < nc ? u[i].host : game);
         for (char *p = host; *p; p++) if (*p == '\\') *p = '/';
-        if (i < nc) who[i] = i < nu ? u[i].mod : e->mod;
+        if (i < nc) who[i] = u[i].layer;
         if (!(z[i] = file_bytes(host, &zn[i]))) {
             bad = i;
             break;
@@ -1552,7 +1502,7 @@ static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
         if (r == RESTBL_UNREADABLE && bad == -2) bad = which < 0 ? nc : which;
         if (r == RESTBL_TOO_LARGE)
             hos_log("mods: %s: one archive of the mods' copies would be too large (over %u MiB, or larger than the copies "
-                    "together) or hold too many files: %s's whole file is served", e->rel, ARCHIVE_MAX >> 20, mods[e->mod].name);
+                    "together) or hold too many files: %s's whole file is served", e->rel, ARCHIVE_MAX >> 20, mods[top].name);
         if (r == RESTBL_MERGED || r == RESTBL_NOTHING) {
             char dir[MAX_PATH];
             CreateDirectoryA(cache_dir, NULL);
@@ -1562,7 +1512,7 @@ static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
                archive than the one beside it) */
             made = r == RESTBL_MERGED && hos_zs_write(path, out, out_n) && file_hash(path, -1, &has_bytes, &has_hash);
             if (r == RESTBL_MERGED && !made) {
-                hos_log("mods: cannot write %s: %s's whole file is served", path, mods[e->mod].name);
+                hos_log("mods: cannot write %s: %s's whole file is served", path, mods[top].name);
             } else {
                 if (!made) clashes->n = 0, clashes->count = 0, has_bytes = 0, has_hash = 0;
                 record_write(record, key, has_bytes, has_hash, members, copies, nc, clashes);   /* (not written: made again next time) */
@@ -1574,7 +1524,7 @@ static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
         hos_log("mods: %s: %s's copy %s: the copies are not made one, %s's whole file is served", e->rel,
                 bad == nc ? "the game" : mods[who[bad]].name,
                 undecoded ? "cannot be decompressed (its frame gives no size, names a dictionary the game does not have, or holds too much)"
-                          : "cannot be read as an archive", mods[e->mod].name);
+                          : "cannot be read as an archive", mods[top].name);
     } else if (made) {
         char list[512];
         size_t k = 0;
@@ -1585,7 +1535,7 @@ static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
             k += (size_t)snprintf(list + k, sizeof list - k, "%s%d of %s", i ? ", " : "", copies[i].used, m->name);
             k = k < sizeof list ? k : sizeof list - 1;
         }
-        e->merged = _strdup(path);
+        romfs_made(e, path);
         count->merged++, count->cached += cached;
         hos_log("mods: %s: %d mods' copies served as one archive, each file inside it from the mod that changed it (%s); %d files "
                 "in it%s, %s", e->rel, nc, list, members, copies[nu].dropped ? ", some of the game's left out as the lowest mod has it" : "",
@@ -1606,26 +1556,33 @@ done:
     free(z), free(plain), free(zn), free(who), free(copies), free(clashes), free(out);
 }
 
-static int under_cmp(const void *a, const void *b) {
-    const Under *x = (const Under *)a, *y = (const Under *)b;
-    const int c = x->key == y->key ? 0 : strcmp(x->key, y->key);   /* (one path's copies share its key string) */
-    return c ? c : x->seq - y->seq;
+static int path_cmp(const void *a, const void *b) {
+    return strcmp((*(RomfsPath *const *)a)->key, (*(RomfsPath *const *)b)->key);
 }
 
-/* every path several mods have (under: the copies of the mods above the one that serves it) */
+/* every file several mods have (its layers' copies), in the paths' order */
 static void merge_archives(void) {
-    if (!nunder) return;
+    RomfsPath **several = NULL;
+    size_t n = 0, cap = 0;
+    for (size_t i = 0; i < romfs_slots(); i++) {
+        RomfsPath *p = romfs_slot(i);
+        if (!p || p->is_dir || p->ncopies < 2) continue;
+        if (n == cap) {
+            RomfsPath **grown = (RomfsPath **)realloc(several, sizeof *grown * (cap = cap ? cap * 2 : 64));
+            if (!grown) break;   /* (no memory for more: those left are served as the lowest mod's whole file, as before) */
+            several = grown;
+        }
+        several[n++] = p;
+    }
+    if (!n) {
+        free(several);
+        return;
+    }
     const int64_t t0 = hos_now_ns();
     MergeCount count = {0};
-    qsort(under, (size_t)nunder, sizeof *under, under_cmp);   /* (a path's copies together, in the list's order; the paths in theirs) */
-    for (int i = 0, j; i < nunder; i = j) {
-        for (j = i + 1; j < nunder && under[j].key == under[i].key; j++) {}
-        Entry *e = find(under[i].key);
-        if (e && !e->is_dir && e->mod >= 0) merge_one(e, under + i, j - i, &count);
-    }
-    for (int i = 0; i < nunder; i++) free(under[i].host);
-    free(under);
-    under = NULL, nunder = cap_under = 0;
+    qsort(several, n, sizeof *several, path_cmp);
+    for (size_t i = 0; i < n; i++) merge_one(several[i], &count);
+    free(several);
     if (count.merged || count.kept || count.unreadable)
         hos_log("mods: archives several mods have: %d served as one archive of the mods' copies (%d as made before), %d as the "
                 "lowest mod's own file (%d of them: a copy cannot be read), %.0f ms", count.merged, count.cached,
@@ -1646,7 +1603,7 @@ static void pack_note(const char *key, uint32_t was, uint32_t now, void *ctx) {
    raised, -1 when it cannot be read as a pack (a frame without the game's dictionary, not a SARC archive), with *why which
    copy failed. A game's copy that is there but cannot be read is a failure too, not a pack the game lacks: that would
    estimate every member */
-static int pack_members(const Entry *e, const char *host, const Restbl *base, Restbl *out, int *lines, const char **why) {
+static int pack_members(const RomfsPath *e, const char *host, const Restbl *base, Restbl *out, int *lines, const char **why) {
     size_t n = 0, orig_n = 0;
     uint8_t *mod = hos_zs_read(host, &n, PACK_MAX), *orig = NULL;
     char game[MAX_PATH];
@@ -1659,7 +1616,7 @@ static int pack_members(const Entry *e, const char *host, const Restbl *base, Re
         *why = "the game's copy cannot be decompressed";
         return -1;
     }
-    PackNote pn = {e->rel, e->merged ? "merged" : e->mod >= 0 ? mods[e->mod].name : "", lines};
+    PackNote pn = {e->rel, e->made ? "merged" : romfs_top(e) ? mods[romfs_top(e)->layer].name : "", lines};
     const int r = restbl_pack_raise(out, base, mod, n, orig, orig_n, pack_note, &pn);   /* (orig NULL: each an estimate) */
     if (r < 0) *why = orig ? "the mod's or the game's copy is not a SARC archive" : "the mod's copy is not a SARC archive";
     free(mod);
@@ -1670,7 +1627,7 @@ static int pack_members(const Entry *e, const char *host, const Restbl *base, Re
 static int fit_sizes(void) {
     if (!sizes_rel[0]) return 0;
     int any = nshipped > 0;
-    for (size_t i = 0; i < table_cap && !any; i++) any = table[i].key && !table[i].is_dir;
+    for (size_t i = 0; i < romfs_slots() && !any; i++) any = romfs_slot(i) && !romfs_slot(i)->is_dir;
     if (!any) return 0;
     const int64_t t0 = hos_now_ns();
     char path[MAX_PATH];
@@ -1714,23 +1671,24 @@ static int fit_sizes(void) {
         if (!shipped[s].other && mods[shipped[s].mod].enabled) {
             merged += restbl_merge(out, base, t);
         } else if (mods[shipped[s].mod].enabled) {   /* (another version's: the entries of its own mod's files) */
-            for (size_t i = 0; i < table_cap; i++) {
+            for (size_t i = 0; i < romfs_slots(); i++) {
+                const RomfsPath *p = romfs_slot(i);
                 char key[MAX_PATH];
                 uint32_t size;
-                if (table[i].key && !table[i].is_dir && table[i].mod == shipped[s].mod &&
-                    restbl_get(t, restbl_key(table[i].rel, key, sizeof key), &size))
+                if (p && !p->is_dir && romfs_top(p) && romfs_top(p)->layer == shipped[s].mod &&
+                    restbl_get(t, restbl_key(p->rel, key, sizeof key), &size))
                     merged += restbl_raise(out, key, size);
             }
         }
         restbl_free(t);
     }
     const int64_t t_tables = hos_now_ns();   /* (the parts of the time, for the log: the tables read and merged; the files; the packs) */
-    for (size_t i = 0; i < table_cap; i++) {   /* (each file a mod serves: the entry its size needs) */
-        const Entry *e = &table[i];
-        if (!e->key || e->is_dir) continue;
+    for (size_t i = 0; i < romfs_slots(); i++) {   /* (each file a mod serves: the entry its size needs) */
+        const RomfsPath *e = romfs_slot(i);
+        if (!e || e->is_dir || (!romfs_top(e) && !e->made)) continue;
         char key[MAX_PATH], game[MAX_PATH], host[MAX_PATH];
         restbl_key(e->rel, key, sizeof key);
-        snprintf(host, sizeof host, "%s", e->merged ? e->merged : e->host);   /* (what is served: several mods' copies as one archive) */
+        snprintf(host, sizeof host, "%s", e->made ? e->made : romfs_top(e)->host);   /* (what is served: a file made of the copies) */
         for (char *p = host; *p; p++) if (*p == '\\') *p = '/';
         const int zs = ends_ci(e->rel, ".zs");
         if (ends_ci(e->rel, ".pack.zs")) {   /* (a pack: its members' entries, then its own below) */
@@ -1740,11 +1698,11 @@ static int fit_sizes(void) {
             pack_ns += hos_now_ns() - p0;
             if (r < 0 && bad_packs++ < 4)
                 hos_log("mods: %s (%s) cannot be read as a pack (%s): its members keep the game's entries", e->rel,
-                        e->merged ? "merged" : e->mod >= 0 ? mods[e->mod].name : "", why);
+                        e->made ? "merged" : mods[romfs_top(e)->layer].name, why);
             members += r > 0 ? r : 0;
             packs += r > 0;
         }
-        const uint64_t now = zs ? hos_zs_content_size(host) : e->size;
+        const uint64_t now = zs ? hos_zs_content_size(host) : e->made ? (uint64_t)file_size(host) : romfs_top(e)->size;
         uint32_t entry, want;
         if (game_file(e->rel, game, sizeof game)) {
             if (!restbl_get(base, key, &entry)) {   /* (the mod's path in another case than the game's, or no entry at all) */
@@ -1871,91 +1829,12 @@ void hos_mods_init(const char *image_path) {
     }
     for (int s = 0; s < nshipped; s++)
         if (!shipped[s].other && mods[shipped[s].mod].enabled) snprintf(sizes_fallback, sizeof sizes_fallback, "%s", shipped[s].host);
-    if (fit_sizes()) {
-        /* (served in the game's table's place: hos_mods_romfs) */
-    }
+    /* (served in the game's table's place, whatever the layers have: the table made from the final files, else the last mod's
+       own with the prompts' entries merged in) */
+    if (fit_sizes()) romfs_serve(sizes_key, sizes_served, 1);
+    else if (sizes_fallback[0]) romfs_serve(sizes_key, sizes_fallback, 0);
     for (int i = 0; i < nmods; i++) mod_text(&mods[i]);
-    hos_log("mods: %d mods from %s: %zu RomFS entries", nmods, root_dir, table_n);
-}
-
-/* nn_fs.c: the mod file for a RomFS path ("UI/x.zs", no mount, no leading slash), or 0 */
-int hos_mods_romfs(const char *rel, char *out, size_t cap) {
-    char key[MAX_PATH];
-    snprintf(key, sizeof key, "%s", rel);
-    lower_slash(key);
-    int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap);   /* prompts.c: the button prompts */
-    int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap);   /* texts.c: the texts' PC wording */
-    if (sizes_served[0] && !strcmp(key, sizes_key)) {   /* (the merged size table: the prompts' entries are in it) */
-        snprintf(out, cap, "%s", sizes_served);
-        static volatile LONG told;
-        if (InterlockedIncrement(&told) == 1) hos_log("mods: %s <- %s (merged)", rel, sizes_served);
-        return 1;
-    }
-    if (sizes_fallback[0] && !strcmp(key, sizes_key)) {   /* (no merge: the last mod's own table, the prompts' merged in) */
-        const int merged = hos_prompts_romfs(key, sizes_fallback, out, cap);
-        if (!merged) snprintf(out, cap, "%s", sizes_fallback);
-        static volatile LONG told_fallback;
-        if (InterlockedIncrement(&told_fallback) == 1)
-            hos_log("mods: %s <- %s%s", rel, sizes_fallback, merged ? " (with the button prompts' sizes merged in)" : "");
-        return 1;
-    }
-    Entry *e = table_n ? find(key) : NULL;
-    if (!e || e->is_dir) return hos_prompts_romfs(key, NULL, out, cap) || hos_texts_romfs(key, NULL, out, cap);
-    const char *host = e->merged ? e->merged : e->host;   /* (several mods' copies as one archive: merge_archives) */
-    const int merged = hos_prompts_romfs(key, host, out, cap);   /* (the size table: the prompts' entries merged in) */
-    if (!merged) snprintf(out, cap, "%s", host);
-    static volatile LONG logged;
-    if (!e->logged && InterlockedIncrement(&logged) <= 200)
-        hos_log("mods: %s <- %s%s", rel, host, merged ? " (with the button prompts' sizes merged in)"
-                : e->merged ? " (several mods' copies as one archive)" : "");
-    e->logged = 1;
-    return 1;
-}
-
-/* prompts.c: the mod file for this exact RomFS path, before the prompts' replacements. The size table: none when the
-   merged one is served (it keeps the prompts' entries), else the last mod's own (sizes_fallback) */
-int hos_mods_file(const char *rel, char *out, size_t cap) {
-    char key[MAX_PATH];
-    snprintf(key, sizeof key, "%s", rel);
-    lower_slash(key);
-    if (sizes_key[0] && !strcmp(key, sizes_key)) {
-        if (sizes_served[0] || !sizes_fallback[0]) return 0;
-        snprintf(out, cap, "%s", sizes_fallback);
-        return 1;
-    }
-    const Entry *e = table_n ? find(key) : NULL;
-    if (!e || e->is_dir) return 0;
-    snprintf(out, cap, "%s", e->merged ? e->merged : e->host);
-    return 1;
-}
-
-/* nn_fs.c, listing a RomFS folder: fn(arg, name, is_dir, size) for each mod entry directly in it that the game's own
-   folder (base_dir, a host path; may not exist) does not have. Returns how many. */
-int hos_mods_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t),
-                        void *arg) {
-    if (!table_n) return 0;
-    char prefix[MAX_PATH];
-    snprintf(prefix, sizeof prefix, "%s", rel);
-    lower_slash(prefix);
-    size_t pn = strlen(prefix);
-    while (pn && prefix[pn - 1] == '/') prefix[--pn] = 0;
-    int n = 0;
-    for (size_t i = 0; i < table_cap; i++) {
-        const Entry *e = &table[i];
-        if (!e->key) continue;
-        const char *k = e->key;
-        if (pn && (strncmp(k, prefix, pn) || k[pn] != '/')) continue;
-        const char *name = pn ? k + pn + 1 : k;
-        if (!*name || strchr(name, '/')) continue;   /* (deeper) */
-        const char *real = last_sep(e->host);   /* (the name as the mod spells it) */
-        real = real ? real + 1 : e->host;
-        char base[MAX_PATH];
-        snprintf(base, sizeof base, "%s\\%s", base_dir, real);
-        if (GetFileAttributesA(base) != INVALID_FILE_ATTRIBUTES) continue;
-        fn(arg, real, e->is_dir, e->size);
-        n++;
-    }
-    return n;
+    hos_log("mods: %d mods from %s: %zu RomFS entries", nmods, root_dir, romfs_count());
 }
 
 /* ---- the Mods tab (gpu/vk/vk_menu.cpp through host/rx_backend.c) and cheats.c */
@@ -2077,8 +1956,7 @@ void hos_mod_edit(int i, int op) {
         if (j < 0 || j >= nmods) return;
         const Mod t = mods[i];
         mods[i] = mods[j], mods[j] = t;
-        for (size_t e = 0; e < table_cap; e++)   /* (the index's mod numbers follow: the size table and cheats name them) */
-            if (table[e].key) table[e].mod = table[e].mod == i ? j : table[e].mod == j ? i : table[e].mod;
+        romfs_swap(i, j);   /* (the layers' mod numbers follow: the size table and cheats name them) */
         for (int s = 0; s < nshipped; s++) shipped[s].mod = shipped[s].mod == i ? j : shipped[s].mod == j ? i : shipped[s].mod;
         hos_log("mods: %s moved %s (at the next start)", mods[j].name, op == 2 ? "up" : "down");
     }

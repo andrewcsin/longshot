@@ -28,6 +28,8 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+import mods_build  # noqa: E402  (what a build of host/mods.c links beside it)
 ZSTD = ROOT / "third_party/zstd/lib"
 ZSTD_FILES = ("common/debug.c", "common/entropy_common.c", "common/error_private.c", "common/fse_decompress.c", "common/xxhash.c",
               "common/zstd_common.c", "decompress/huf_decompress.c", "decompress/zstd_ddict.c", "decompress/zstd_decompress.c",
@@ -80,7 +82,7 @@ int main(int argc, char **argv) {
     char out[1024];
     const char *table = "System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs";
     if (!strcmp(mode, "none")) {
-        CHECK(!hos_mods_romfs(table, out, sizeof out) && !hos_mods_romfs("Model/A.bfres.zs", out, sizeof out));
+        CHECK(!hos_romfs_resolve(table, out, sizeof out) && !hos_romfs_resolve("Model/A.bfres.zs", out, sizeof out));
         char cache[1100];
         snprintf(cache, sizeof cache, "%s/modcache", argv[1]);
         CHECK(GetFileAttributesA(cache) == INVALID_FILE_ATTRIBUTES);
@@ -97,7 +99,7 @@ int main(int argc, char **argv) {
         printf("PASS: a console pack's exefs_patches/<name> folder is a mod, its patch files built in\n");
         return 0;
     }
-    CHECK(hos_mods_romfs(table, out, sizeof out) && strstr(out, "modcache/rsizetable.zs"));
+    CHECK(hos_romfs_resolve(table, out, sizeof out) && strstr(out, "modcache/rsizetable.zs"));
     size_t n = 0;
     uint8_t *raw = hos_zs_read(out, &n, 64u << 20);
     Restbl *t = raw ? restbl_parse(raw, n) : NULL;
@@ -105,10 +107,10 @@ int main(int argc, char **argv) {
     const char *name, *detail, *note;
     int on;
     if (!strcmp(mode, "first")) {
-        CHECK(hos_mods_romfs("Model/A.bfres.zs", out, sizeof out) && strstr(out, "02-second"));   /* (the lower mod's) */
-        CHECK(hos_mods_romfs("Tex/B.bntx.zs", out, sizeof out) && strstr(out, "01-first"));
-        CHECK(hos_mods_romfs("New/D.bgyml.zs", out, sizeof out) && strstr(out, "03-added"));
-        CHECK(!hos_mods_romfs("Other/C.byml.zs", out, sizeof out));                              /* (the game's) */
+        CHECK(hos_romfs_resolve("Model/A.bfres.zs", out, sizeof out) && strstr(out, "02-second"));   /* (the lower mod's) */
+        CHECK(hos_romfs_resolve("Tex/B.bntx.zs", out, sizeof out) && strstr(out, "01-first"));
+        CHECK(hos_romfs_resolve("New/D.bgyml.zs", out, sizeof out) && strstr(out, "03-added"));
+        CHECK(!hos_romfs_resolve("Other/C.byml.zs", out, sizeof out));                              /* (the game's) */
         CHECK(entry_of(t, "Model/A.bfres") >= 5000 + 300 && entry_of(t, "Model/A.bfres") >= 1300 * 5);   /* (5000 bytes now) */
         CHECK(entry_of(t, "Tex/B.bntx") >= 600 * 4);                                             /* (500 -> 2000) */
         CHECK(entry_of(t, "Other/C.byml") == 9000);                                              /* (02-second's own table) */
@@ -137,8 +139,8 @@ int main(int argc, char **argv) {
         CHECK(hos_mod_info(1, &name, &detail, &note, &on) && !strcmp(name, "03-added") && on);
         CHECK(hos_mod_info(2, &name, &detail, &note, &on) && !strcmp(name, "02-second") && on);
         CHECK(hos_mods_cheat_switch("cheat_0badf00d", 0) == 1 && hos_mods_cheat_switch("cheat_other", 0) == 0);
-        CHECK(!hos_mods_romfs("Tex/B.bntx.zs", out, sizeof out));                               /* (01-first is off) */
-        CHECK(hos_mods_romfs("Model/A.bfres.zs", out, sizeof out) && strstr(out, "02-second"));
+        CHECK(!hos_romfs_resolve("Tex/B.bntx.zs", out, sizeof out));                               /* (01-first is off) */
+        CHECK(hos_romfs_resolve("Model/A.bfres.zs", out, sizeof out) && strstr(out, "02-second"));
         CHECK(entry_of(t, "Model/A.bfres") >= 5000 && entry_of(t, "Tex/B.bntx") == 600);
         printf("PASS: the order and switches of mods.json at the next start\n");
     }
@@ -173,7 +175,8 @@ def main():
         block(posix, "BOOL FindNextFileA(HANDLE h, WIN32_FIND_DATAA *fd) {"),
         block(posix, "BOOL FindClose(HANDLE h) {"),
         zs[zs.index("typedef struct { unsigned id; ZSTD_DDict *dict; } Dict;"):],
-        mods[mods.index("typedef struct { char *key; char *host; char *rel;"):],
+        mods_build.pasted(ROOT / "host"),   # (the RomFS layers, host/romfs_layers.c, and what else mods.c links beside it)
+        mods[mods.index("static uint64_t hash_str(const char *s) {"):],
     ]
     fixture = r'''#define _GNU_SOURCE
 #include <windows.h>
@@ -213,7 +216,8 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         exe = tmp / "fixture"
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"), "-I", str(ZSTD),
                         "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-unused-function",
-                        str(src), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c")] + [str(ZSTD / f) for f in ZSTD_FILES] +
+                        str(src), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c"), *mods_build.pure(ROOT / "host")] +
+                       [str(ZSTD / f) for f in ZSTD_FILES] +
                        ["-o", str(exe)],
                        check=True)
 

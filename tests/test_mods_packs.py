@@ -33,6 +33,8 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+import mods_build  # noqa: E402  (what a build of host/mods.c links beside it)
 ZSTD = ROOT / "third_party/zstd/lib"
 ZSTD_SOURCES = ["common/debug.c", "common/entropy_common.c", "common/error_private.c", "common/fse_decompress.c",
                 "common/xxhash.c", "common/zstd_common.c", "decompress/huf_decompress.c", "decompress/zstd_ddict.c",
@@ -260,13 +262,13 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
 const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
 const char *hos_romfs_dir;
 void hos_mods_init(const char *image_path);
-int hos_mods_romfs(const char *rel, char *out, size_t cap);
+int hos_romfs_resolve(const char *rel, char *out, size_t cap);
 int main(int argc, char **argv) {
     hos_romfs_dir = getenv("TEST_ROMFS");
     hos_mods_init(NULL);
     for (int i = 1; i < argc; i++) {
         char out[4096] = "";
-        const int r = hos_mods_romfs(argv[i], out, sizeof out);
+        const int r = hos_romfs_resolve(argv[i], out, sizeof out);
         printf("open %s: %s\n", argv[i], r ? out : "(the game's)");
     }
     return 0;
@@ -285,7 +287,8 @@ def build_mods(cc, tmp, exe):
         (src / f).write_bytes((ROOT / "host" / f).read_bytes())
     (src / "hos.h").write_text(HOS_H, encoding="utf-8")
     (tmp / "main.c").write_text(MODS_MAIN, encoding="utf-8")
-    sources = [str(src / "mods.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c"), str(tmp / "main.c")]
+    sources = [str(src / "mods.c"), str(src / "zs.c"), *mods_build.copy_host(ROOT / "host", src), *mods_build.pure(ROOT / "host"), str(ROOT / "host/restbl.c"),
+               str(ROOT / "host/mods_list.c"), str(tmp / "main.c")]
     flags = ["-std=gnu11", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-comment",
              "-I", str(ROOT / "host"), "-I", str(ZSTD)]
     if not WINDOWS:

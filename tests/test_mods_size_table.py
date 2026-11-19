@@ -33,6 +33,8 @@ from pathlib import Path, PurePosixPath
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+import mods_build  # noqa: E402  (what a build of host/mods.c links beside it)
 TABLE = "System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs"
 OTHER = "System/Resource/ResourceSizeTable.Product.110.Nin_Ounce_NVN2.rsizetable.zs"
 FONT = "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs"
@@ -319,14 +321,14 @@ const char *hos_options_file(void) {   /* (host/options_path.c: beside the game,
     return p;
 }
 void hos_mods_init(const char *image_path);
-int hos_mods_romfs(const char *rel, char *out, size_t cap);
+int hos_romfs_resolve(const char *rel, char *out, size_t cap);
 const char *hos_romfs_dir;
 int main(int argc, char **argv) {
     hos_romfs_dir = getenv("TEST_ROMFS");
     hos_mods_init(NULL);
     for (int i = 1; i < argc; i++) {
         char out[4096] = "";
-        const int r = hos_mods_romfs(argv[i], out, sizeof out);
+        const int r = hos_romfs_resolve(argv[i], out, sizeof out);
         printf("open %s: %s\n", argv[i], r ? out : "(the game's)");
     }
     return 0;
@@ -336,7 +338,7 @@ int main(int argc, char **argv) {
     subprocess.run([cc, "-std=gnu11", "-D_GNU_SOURCE", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0",
                     "-I", str(ROOT / "host"), "-I", str(ROOT / "host/posix"), "-I", str(ZSTD),
                     "-include", str(ROOT / "gpu/vk/compat/longshot_env.h"),   # (texts.c is a copy: its own path to it is gone)
-                    str(src / "mods.c"),
+                    str(src / "mods.c"), *mods_build.copy_host(host, src), *mods_build.pure(host),
                     str(src / "mods_list.c"), str(src / "prompts.c"), str(src / "texts.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(tmp / "posix.c"), str(tmp / "main.c"),
                     *(str(ZSTD / f) for f in ZSTD_SOURCES), "-o", str(exe)], check=True)
     return exe

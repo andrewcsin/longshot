@@ -1135,6 +1135,9 @@ static BOOL find_next(HFind *f, WIN32_FIND_DATAA *fd) {
         if (stat(full, &st) == 0) {
             fd->dwFileAttributes = S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
             fd->nFileSizeLow = (DWORD)st.st_size, fd->nFileSizeHigh = (DWORD)((uint64_t)st.st_size >> 32);
+            /* (longshot) the last write as Windows gives it, 100 ns ticks since 1601 (host/romfs_layers.h's copies) */
+            const uint64_t t = ((uint64_t)st.st_mtim.tv_sec + 11644473600ull) * 10000000ull + (uint64_t)st.st_mtim.tv_nsec / 100;
+            fd->ftLastWriteTime.dwLowDateTime = (DWORD)t, fd->ftLastWriteTime.dwHighDateTime = (DWORD)(t >> 32);
         } else {
             fd->dwFileAttributes = e->d_type == DT_DIR ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
         }

@@ -35,7 +35,10 @@ from a mod.
 ## Discovery and order
 
 - **Root.** `mods` beside the game executable, or `HOS_MODS=<folder>`. Either names the folder that holds mods, not one
-  mod's `romfs`.
+  mod's `romfs`. `HOS_MODS` is read from the environment only, not from `longshot_env.txt`.
+- **No mods.** `HOS_NO_MODS=1` starts the game without mods (the launcher's Safe start): no mod files and no cheats are
+  loaded and the list is not read or written; the log says so in one line. ExeFS patches a build took are compiled into
+  the game and stay until it is built again.
 - **Depth.** A mod sits one to four levels below the root, e.g. `mods/<name>/romfs` or
   `mods/contents/<title id>/<name>/romfs`. The search does not go below a folder it took as a mod.
 - **Off.** A folder whose name starts with `-` or `_` is skipped with everything below it (logged as off); one starting
@@ -43,13 +46,16 @@ from a mod.
 - **Order.** The order is `mods.json`'s: the Mods tab's, the last to supply a path wins. A mod the file does not name is
   on and goes after the named ones, by its path below the root, ignoring case. With no `mods.json` the order is the
   paths', so numbering mods (`01-...`, `02-...`) at one level still sets it.
-- **The list.** `mods.json` sits beside `longshot_options.ini` (the user folder, else the game folder):
+- **The list.** `mods.json` is the file `HOS_MODS_LIST=<path>` names, when it is set (the launcher keeps one list per
+  instance and names it at every start; nothing is carried into it and the game leaves no note for the build); else it
+  sits beside `longshot_options.ini` (the user folder, else the game folder):
   `{ "mods": [ { "id": "local/<path under mods>", "enabled": true }, ... ], "cheats": { "<key>": true } }`. The game
   writes only what the tab changed, onto the file as it is then; keys it doesn't know and entries of mods that aren't
   there are kept. A file that isn't a list leaves every mod on for that start and is kept as `mods.json.bad` once the
   player changes something; files of 1 MB or more are refused. A game folder's `longshot_mods.txt` is read once and
-  renamed `longshot_mods.txt.imported`. The build reads the same list by the same rules (`make_game.py --user
-  <folder>`, `HOS_OPTIONS_FILE`, or the note the game leaves in `modcache/mods_json.txt`).
+  renamed `longshot_mods.txt.imported`. The build reads the same list by the same rules: `make_game.py --mods <path to
+  mods.json>` (the file the launcher names to the game with `HOS_MODS_LIST`) ahead of every other rule, then
+  `make_game.py --user <folder>`, `HOS_OPTIONS_FILE`, or the note the game leaves in `modcache/mods_json.txt`.
 - **Lookup.** Paths are matched with `/` and lower case. Two files in one mod that differ only by case: which wins is
   not defined.
 - **Links.** Inside a mod, links to folders (including a linked `romfs`) are not followed; links to files are. Finding

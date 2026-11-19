@@ -191,6 +191,16 @@ heading).
 On a cabled DualSense whose vibration plays its voice coils (`host/rumble_renhdrum.c`), the speaker's two channels ride on
 the vibration's stream (`hos_pad_speaker_fill`); otherwise the speaker opens its own, the voice coils' channels silent.
 
+### Mods
+
+The [mods](mods.md) a run loads. From the environment only: `longshot_env.txt` takes none of them.
+
+| Switch | What it does |
+|---|---|
+| `HOS_MODS=<folder>` | The folder the mods are loaded from, in place of the game folder's `mods` (`host/mods.c`) |
+| `HOS_MODS_LIST=<path>` | The `mods.json` the game reads and writes the mods' order and switches in, ahead of the settings file's folder: the launcher's list for an instance. Nothing is carried into it, no note is left for the build (give the build the same file: `make_game.py --mods <path>`) |
+| `HOS_NO_MODS=1` | A start without mods, the launcher's Safe start: no mod files and no cheats, the list neither read nor written, one log line saying so. ExeFS patches a build took stay in the game until it is built again |
+
 ### GPU debugging
 
 | Switch | What it does |

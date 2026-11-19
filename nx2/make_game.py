@@ -3200,9 +3200,12 @@ def main(a=None):
     patch_files = exefs_patches.collect(exefs, out, user=getattr(a, "user", None),   # (mods.json: exefs_patches.list_file)
                                         mods=getattr(a, "mods", None))
     patches_json = os.path.join(work, "exefs_patches.json")
-    if any(f["kind"] in ("code", "data") for f in patch_files):
+    applied = [f for f in patch_files if f["kind"] in ("code", "data")]
+    if applied:
+        # (only the files applied: the key follows the bytes put into the game, not the mods that are off, left out or not
+        # accepted, nor mods.json, where the player's acceptance is kept)
         with open(patches_json, "w", encoding="utf-8") as f:
-            json.dump(patch_files, f)
+            json.dump(applied, f)
         env[exefs_patches.ENV] = patches_json
         with open(patches_json, "rb") as f:
             env[exefs_patches.ENV + "_SHA1"] = hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()

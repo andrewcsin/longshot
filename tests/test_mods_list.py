@@ -44,6 +44,8 @@ list before and after. Checked:
   kept, the Mods tab's note says so, and the next change writes both; a file that cannot be opened is not moved aside;
 - the build's own entry (exefs_patches.collect, which nx2/make_game.py calls with its --user and --mods) lists the mods'
   patch files in that order, with those switches, and says which list it read; given --mods, that file ahead of the rest;
+  it takes a mod's code only as the player accepted it (its code_hash is the game's), leaves out one not accepted or
+  changed since ("unaccepted", in exefs_patches.txt with why), and takes once one whose patch files the last build applied;
 - host/mods_list.c and exefs_patches.parse_list take and refuse the same texts, with the same mods and switches: authored
   texts for each rule, and a few hundred texts made from valid ones by changing bytes; what the game writes is a list
   again, and writing that changes nothing.
@@ -346,6 +348,32 @@ def build_entry(built, tmp):
             got = [(f["mod"], f["on"]) for f in ep.collect(str(g.top / "exefs"), str(g.dir), said.append, user=str(user),
                                                            mods=str(mods_file))]
             need(got == want, "the build's patch files, given --mods %s: %r" % (mods_file.name, got))
+        # (the code the player accepted, and only that: the user folder's list holds the hashes the game kept at Accept)
+        for name in "abc":
+            need(ep.code_hash(str(g.dir / "mods" / name)) == code_hash(g.dir / "mods" / name / "exefs"),
+                 "nx2/exefs_patches.py code_hash is not the game's for %s" % name)
+        kinds = lambda files: [(f["mod"], f["kind"], f["note"]) for f in files]   # noqa: E731
+        got = kinds(ep.collect(str(g.top / "exefs"), str(g.dir), said.append, user=str(user)))
+        need(got == [("c", "code", ""), ("a", "off", ""), ("b", "code", "")], "accepted mods are taken: %r" % got)
+        (g.dir / "mods" / "d" / "exefs").mkdir(parents=True)   # (found after: not accepted)
+        (g.dir / "mods" / "d" / "exefs" / "x.pchtxt").write_text("@nsobid-00\n")
+        (g.dir / "mods" / "c" / "exefs" / "x.pchtxt").write_text("@nsobid-00\n@flag offset_shift 0x100\n")   # (changed)
+        files = ep.collect(str(g.top / "exefs"), str(g.dir), said.append, user=str(user))
+        need(kinds(files) == [("c", "unaccepted", "not accepted yet: its code changed since it was accepted, and the Mods tab asks "
+                                                  "again"),
+                              ("a", "off", ""), ("b", "code", ""), ("d", "unaccepted", "not accepted yet: the Mods tab asks first")]
+             and not any(f["writes"] for f in files if f["kind"] == "unaccepted"),
+             "a mod not accepted, or changed since, is not left out: %r" % kinds(files))
+        listing = g.top / "exefs_patches.txt"
+        ep.write_list(files, str(listing))
+        need("d\tx.pchtxt\t%08x\tunaccepted\tnot accepted yet: the Mods tab asks first\n" % fnv32(b"@nsobid-00\n")
+             in listing.read_text(encoding="utf-8"), "exefs_patches.txt does not say a mod was left out as not accepted")
+        # (the migration: d's patch file applied by the last build, and no "accepted" in its entry; c has one: not taken)
+        (g.dir / "exefs_patches.txt").write_text("# list\nd\tx.pchtxt\t%08x\tcode\t\n" % fnv32(b"@nsobid-00\n"), encoding="utf-8")
+        got = kinds(ep.collect(str(g.top / "exefs"), str(g.dir), said.append, user=str(user)))
+        need(got[0][1] == "unaccepted" and got[3] == ("d", "code", "") and any("taken as accepted" in line for line in said),
+             "the build's migration: %r" % got)
+        (g.dir / "exefs_patches.txt").unlink()
     finally:
         for name, module in kept[0].items():
             if module is None:
@@ -364,6 +392,9 @@ def build_entry(built, tmp):
          "nx2/make_game.py does not take --user or does not give it to the patches' collection")
     need('p.add_argument("--mods"' in make and 'mods=getattr(a, "mods", None))' in make,
          "nx2/make_game.py does not take --mods or does not give it to the patches' collection")
+    need('applied = [f for f in patch_files if f["kind"] in ("code", "data")]' in make and "json.dump(applied, f)" in make,
+         "nx2/make_game.py's patches JSON (its hash is in the lift key) holds more than the files applied: a mod that is off, "
+         "left out or not accepted would change the key")
     print("ok: the build's collection of patch files follows the same list, told the user folder (make_game.py --user) or not")
 
 

@@ -163,7 +163,14 @@ def _strict(value, depth=1):
 
 
 def parse_list(raw):
-    """[(id, on)] of mods.json's bytes, in the list's order; ValueError saying why when it is not a list (host/mods_list.c
+    """[(id, on)] of mods.json's bytes, in the list's order; ValueError saying why when it is not a list (parse_entries)"""
+    return [(ident, on) for ident, on, _ in parse_entries(raw)]
+
+
+def parse_entries(raw):
+    """[(id, on, accepted)] of mods.json's bytes, in the list's order: accepted the entry's "accepted" (the hash of the code the
+    player accepted: code_hash), None when it has none, "" when it is not a string; ValueError saying why when it is not a
+    list (host/mods_list.c
     mods_list_parse: one JSON object in UTF-8, "mods" an array of objects with one "id", a string, and at most one "enabled",
     true or false; "cheats" an object; each of the two at most once)"""
     if len(raw) >= LIST_MAX:
@@ -196,7 +203,8 @@ def parse_list(raw):
         on = fields.get("enabled", True)
         if keys.count("enabled") > 1 or (on is not True and on is not False):
             raise ValueError('a mod\'s "enabled" is not true or false, once')
-        out.append((fields["id"], on))
+        accepted = fields.get("accepted")
+        out.append((fields["id"], on, accepted if accepted is None or type(accepted) is str else ""))
     return out
 
 
@@ -223,43 +231,54 @@ def name_key(name):
 
 def read_list(path):
     """[(id, on)] of the mods.json at path; OSError or ValueError when it cannot be read or is not a list"""
+    return [(ident, on) for ident, on, _ in read_entries(path)]
+
+
+def read_entries(path):
+    """[(id, on, accepted)] of the mods.json at path (parse_entries); OSError or ValueError as read_list"""
     with open(path, "rb") as f:
-        return parse_list(f.read(LIST_MAX))   # (no more is read: a file of that size is refused)
+        return parse_entries(f.read(LIST_MAX))   # (no more is read: a file of that size is refused)
 
 
-def ordered(mods, state_path, old_path=None, log=None, beside=None):
+def ordered(mods, state_path, old_path=None, log=None, beside=None, accepted=None):
     """[(name, path, on)] in the list's order: those mods.json (state_path) names, in its order and with its switches, then
     the rest by name, on (host/mods.c read_state). A mod's id there is "local/" and its name, byte for byte. A file that is
     not a list names nothing, as in the game. With no mods.json there: the game folder's (beside), which the game copies
     into the user folder at its next start (host/mods.c carry_state), when that is a list; else the list of a build before
-    mods.json (old_path, longshot_mods.txt). Which was read goes to log. Nothing is written or renamed"""
+    mods.json (old_path, longshot_mods.txt). Which was read goes to log. Nothing is written or renamed. accepted, a dict when
+    given, takes each named id's "accepted" (parse_entries: None for none), and "" -> True when state_path is not a list
+    (as host/mods.c list_bad: nothing of it counts, no acceptance is taken once)"""
     log = log or (lambda line: None)
     mods = sorted(mods, key=lambda m: name_key(m[0]))
     named, source = [], None
     if os.path.exists(state_path):
         source = state_path
         try:
-            named = read_list(state_path)
+            named = read_entries(state_path)
         except (OSError, ValueError) as e:
             log("exefs: %s is not a list of mods (%s): every mod is on, in the order of the folders' names, as in the game"
                 % (state_path, e))
+            if accepted is not None:
+                accepted[""] = True
     else:
         if beside and os.path.exists(beside):
             try:
-                named, source = read_list(beside), beside
+                named, source = read_entries(beside), beside
             except (OSError, ValueError) as e:
                 log("exefs: %s is not a list of mods (%s): not read, as the game does not copy it to %s" % (beside, e, state_path))
         if source is None and old_path and os.path.exists(old_path):
             try:
                 with open(old_path, encoding="utf-8", errors="replace") as f:
-                    named, source = old_list(f.read()), old_path
+                    named, source = [e + (None,) for e in old_list(f.read())], old_path
             except OSError:
                 pass
     log("exefs: the mods' order and switches: %s" % (source or "no list (every mod on, by name)"))
     out, placed = [], set()
     by_id = {"local/" + name: (name, path) for name, path in mods}
-    for ident, on in named:
-        if ident in by_id and ident not in placed:   # (an id twice: its first entry counts)
+    for ident, on, acc in named:
+        if accepted is not None and ident not in accepted:   # (an id twice: its first entry counts)
+            accepted[ident] = acc
+        if ident in by_id and ident not in placed:
             out.append(by_id[ident] + (on,))
             placed.add(ident)
     out += [(n, p, True) for n, p in mods if "local/" + n not in placed]
@@ -274,6 +293,66 @@ def patch_files(mod_path):
     except OSError:
         return []
     return [n for n in names if n.lower().endswith((".ips", ".pchtxt")) and os.path.isfile(os.path.join(d, n))]
+
+
+# ---- a mod's code, and the player's acceptance of it (host/mods.c code_hash, check_code)
+
+def code_files(mod_path):
+    """The code files of a mod's exefs folder: its patch files (.ips, .pchtxt) and code modules (subsdk*), any case, in the
+    order of their names' bytes"""
+    d = os.path.join(mod_path, "exefs")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    names = [n for n in names if (n.lower().endswith((".ips", ".pchtxt")) or n.lower().startswith("subsdk"))
+             and os.path.isfile(os.path.join(d, n))]
+    return sorted(names, key=lambda n: n.encode("utf-8", "surrogateescape"))
+
+
+def code_hash(mod_path):
+    """The hash of a mod's code, as mods.json's "accepted" keeps it: FNV-1a (64-bit) over each code file (code_files) as its
+    name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes: "fnv1a64:<16 hex>"; None for a mod without code,
+    "unreadable" when a code file cannot be read (never accepted). It says only that the code is the one the player accepted:
+    whoever can change a mod's files can change mods.json too"""
+    names = code_files(mod_path)
+    if not names:
+        return None
+    h = 0xcbf29ce484222325
+    for n in names:
+        try:
+            with open(os.path.join(mod_path, "exefs", n), "rb") as f:
+                raw = f.read()
+        except OSError:
+            return "unreadable"
+        for b in n.encode("utf-8", "surrogateescape") + b"\0" + len(raw).to_bytes(8, "little") + raw:
+            h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return "fnv1a64:%016x" % h
+
+
+def taken_before(game, name, mod_path):
+    """The migration from the builds before mods asked first (host/mods.c built_before): every patch file of the mod, as it is
+    now, is one the last build applied (the game folder's exefs_patches.txt: code, data, or nothing to apply in this version),
+    and it has no code module. Only for a mod whose entry has no "accepted" key"""
+    files = code_files(mod_path)
+    if not files or any(not n.lower().endswith((".ips", ".pchtxt")) for n in files):
+        return False
+    try:
+        with open(os.path.join(game, "exefs_patches.txt"), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return False
+    built = {}
+    for line in lines:
+        parts = line.split("\t")
+        if len(parts) >= 4 and not line.startswith("#"):
+            built.setdefault((parts[0], parts[1], parts[2]), parts[3])
+    for n in files:
+        with open(os.path.join(mod_path, "exefs", n), "rb") as f:
+            h = "%08x" % fnv32(f.read())
+        if built.get((name, n, h)) not in ("code", "data", "empty"):
+            return False
+    return True
 
 
 # ---- the formats: {offset in main's image: byte}
@@ -704,7 +783,22 @@ def collect(exefs, game, log=print, user=None, mods=None):
         old = beside = None
     elif os.path.normcase(os.path.abspath(beside)) == os.path.normcase(os.path.abspath(listed)):
         beside = None   # (the list is the game folder's)
-    mods = ordered(find_mods(root), listed, old, said.append, beside)
+    accepted = {}
+    mods = ordered(find_mods(root), listed, old, said.append, beside, accepted)
+    bad = accepted.pop("", False)
+    # (a mod's code is taken only as the player accepted it, on or off: else its files are left out, "unaccepted")
+    asks = {}
+    for name, path, on in mods:
+        h, acc = code_hash(path), accepted.get("local/" + name)
+        if h is None or (h.startswith("fnv1a64:") and acc == h):
+            continue
+        if h.startswith("fnv1a64:") and acc is None and not bad and taken_before(game, name, path):
+            said.append("exefs: %s: its code is in the game already (the last build applied these patch files, before mods "
+                        "asked first): taken as accepted; the game keeps it in mods.json at its next start" % name)
+            continue
+        asks[name] = ("a code file cannot be read" if not h.startswith("fnv1a64:") else
+                      "not accepted yet: its code changed since it was accepted, and the Mods tab asks again" if acc is not None
+                      else "not accepted yet: the Mods tab asks first")
     files = [(name, path, on, f) for name, path, on in mods for f in patch_files(path)]
     for line in said if files else ():
         log(line)
@@ -714,7 +808,8 @@ def collect(exefs, game, log=print, user=None, mods=None):
     out, written = [], []
     for name, path, on, f in files:
         raw = open(os.path.join(path, "exefs", f), "rb").read()
-        kind, note, writes = classify_file(main, f, raw) if on else ("off", "", {})
+        kind, note, writes = (("unaccepted", asks[name], {}) if name in asks else
+                              classify_file(main, f, raw) if on else ("off", "", {}))
         out.append({"mod": name, "file": f, "hash": "%08x" % fnv32(raw), "kind": kind, "note": note, "on": on,
                     "writes": [[o, writes[o]] for o in sorted(writes)]})
         written.append(parse_file(main, f, raw) if kind in ("code", "data", "empty") else None)
@@ -728,10 +823,11 @@ def collect(exefs, game, log=print, user=None, mods=None):
 
 
 def write_list(files, path):
-    """exefs_patches.txt in the game folder: what the build applied, a line a file (host/mods.c exefs_status)"""
+    """exefs_patches.txt in the game folder: what the build applied, a line a file (host/mods.c exefs_status); a mod's files
+    that were left out as its code was not accepted too ("unaccepted", the note says why)"""
     lines = ["# The mods' ExeFS patch files this game was built with (nx2/exefs_patches.py): mod, file, FNV-1a of its bytes, kind, note"]
     lines += ["%s\t%s\t%s\t%s\t%s" % (f["mod"], f["file"], f["hash"], f["kind"], f["note"].replace("\t", " "))
-              for f in files if f["on"]]
+              for f in files if f["on"] or f["kind"] == "unaccepted"]
     with open(path, "w", encoding="utf-8", newline="\n") as o:
         o.write("\n".join(lines) + "\n")
 

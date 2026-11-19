@@ -86,6 +86,9 @@ VkImageView texture_view_of(uint32_t handle, int, ViewUse::Value, int format, Te
 bool last_dyn_valid = true, last_desc_valid = true, last_vb_valid = true;
 int last_pipeline = 7;
 struct { bool on = true; } vertex_set, last_ib;
+// (main's one reset of the bound draw state, `bound().reset()`, replaced the five lines that cleared these: the stand-in clears the same ones)
+struct Bound { void reset() { last_dyn_valid = last_desc_valid = last_vb_valid = false; last_pipeline = VK_NULL_HANDLE; vertex_set.on = last_ib.on = false; } };
+Bound& bound() { static Bound b; return b; }
 @@GATE@@
 int main() {
     Program p{42,{{{true,{{1,1,1}},{{1,2,1}}}}}};

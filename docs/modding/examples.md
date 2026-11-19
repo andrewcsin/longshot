@@ -20,6 +20,7 @@ it is not.
 | [save-tally](../../modapi/examples/save-tally) | [Storage](storage.md) in its three scopes, each a `Store` (`global`, `profile`, `save` of `longshot/storage`): per save (committed when the game saves, back with a reload, copied and deleted with the slot), across all saves, per mod list; a migration by `dataVersion` when the mod starts and at `save.loaded`, and a newer version's data refused (`NewerDataError`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/save-tally`; in the real runtime: `python -I tests/test_modstore.py --cc gcc` |
 | [flag-tracker](../../modapi/examples/flag-tracker) | `flags` read safely (`has` before `get`), reporting changes rather than every frame, and a fallback with `has()` where a build cannot read flags | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/flag-tracker` |
 | [lib-and-dependent](../../modapi/examples/lib-and-dependent) | A library mod and a mod that depends on it with a version bound, and manifest variants the resolver refuses or reorders (too old, pinned, missing, off, optional, incompatible, a cycle and its fix with `~`). API 0.1 has no calls between mods, so the dependency is the manifests' alone | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib` and `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/dependent`; the resolver cases and the packages: `python -I tests/test_mod_manifest.py --cc gcc` and `python -I tests/test_mod_examples.py --cc gcc` |
+| [rupee-rain](../../modapi/examples/rupee-rain) | Changing the game with `state.write` ([Writes](writes.md)): `player.setRupees` clamped to its range before the write, `game.flags.set` on a switch, waiting outside play, and `game.writes` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-rain` |
 | [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published.** It breaks each rule on purpose: its tests check `PermissionError`, a flooded log (dropped and counted, never thrown), a `Timeout`, `ArgumentError` (a wrong type, a name that is no feature, a missing argument, a lone surrogate, an option `on()` does not have), the frozen API, a thrown error, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
 
 To start a mod of your own, copy heart-log (or the example closest to what you want) and change its `id` and `name`.
@@ -33,7 +34,9 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
   `mods` namespace is M7), so lib-and-dependent's dependent keeps its own copy of the library's helper.
 - **A version range.** A dependency takes one operator (`>= 1.1.0`) and an id may not be listed twice, so an upper
   bound cannot be written beside a lower one.
-- **A number argument.** No function of API 0.1 takes a number, so a mod cannot pass `NaN` or an infinity: misbehaving
-  shows that check on the fake game's own `setPlayer` and `setState`.
 - **A second permission.** Besides `state.read` there is only `storage` (save-tally), so a `PermissionError` comes
   from a mod without one of the two.
+- **A non-finite number argument.** The writes take whole numbers (`int`) only, so a mod cannot pass `NaN` or an
+  infinity to a `number` parameter: misbehaving shows that check on the fake game's own `setPlayer` and `setState`.
+- **Hearts, the wallet and Link's position.** rupee-rain fills to 999 rather than the wallet's size (not read yet),
+  heart containers are denied until `items.grant`, and Link cannot be moved ([Writes](writes.md#not-written-and-why)).

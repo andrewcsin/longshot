@@ -6,6 +6,7 @@
 
 import { has } from "longshot";
 import game, { update, state, flags } from "longshot/game";
+import player from "longshot/player";
 import log from "longshot/log";
 
 const misdeeds = {
@@ -34,6 +35,16 @@ const misdeeds = {
   "misbehave-assign": () => {
     game.state = () => null;
   },
+  // a flag on the deny list (Link's age): Denied, and the flag untouched
+  "misbehave-write-denied": () => game.flags.set("Sequence_IsChildhood", 0),
+  // more life than Link's heart containers: BadArgument (refused, not clamped)
+  "misbehave-write-too-much": () => player.setLife(player.state().maxLife + 4),
+  // a flag of a kind no mod writes (the test makes it an enum): Denied
+  "misbehave-write-enum": () => game.flags.set("example.option", 1),
+  // a counter past its 32 bits: BadArgument
+  "misbehave-write-overflow": () => game.flags.set("example.counter", 2 ** 31),
+  // a write outside play (the test pauses the game in this map): Denied
+  "misbehave-write-paused": () => game.flags.set("example.switch", 1),
   // a listener that throws: a fault, and three in a minute stop the mod
   "misbehave-throw": () => {
     throw new Error("thrown on purpose");

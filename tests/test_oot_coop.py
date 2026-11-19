@@ -407,6 +407,15 @@ MUTATIONS = {
                                             "G.gameplay.context.room_session :\n                             !member ? G.gameplay.context.room_session : 0;\n    const int ok = coop_gameplay_ticket(&G.gameplay, slot, member, session, ticket);\n    ReleaseSRWLockExclusive(&G.lock);\n    return ok;\n}\n\nint hos_oot_coop_gameplay_dispatch"),
 }
 
+# each breaks one rule of the Great Fairy fountains' visits (eight flags each game keeps to itself): one of the eight back in the room in turn, a hash that is not its
+# name's, a hash twice, and the classification that stops asking the list at all
+for _name in FAIRY_NAMES:
+    MUTATIONS["fairy-shared-" + _name.lower().replace("_", "-")] = ("    0x%08x,   /* %s */\n" % (murmur3(_name), _name), "")
+_last = "0x%08x,   /* %s */" % (murmur3(FAIRY_NAMES[-1]), FAIRY_NAMES[-1])
+MUTATIONS["fairy-hash-one-bit-off"] = (_last, "0x%08x,   /* %s */" % (murmur3(FAIRY_NAMES[-1]) ^ 1, FAIRY_NAMES[-1]))
+MUTATIONS["fairy-hash-listed-twice"] = (_last, _last + "\n    " + _last)
+MUTATIONS["unshared-list-not-asked"] = ("COOP_FLAG_IN(unshared_flags, h) || boss_own(h)) return k;", "boss_own(h)) return k;")
+
 
 def run_fixture(a, host, coop, temp, name, tries, argv=()):
     """The pieces of coop (host/oot_coop.c's text), compiled with the fixture by the first of tries that compiles, and run: (the flags it compiled with,

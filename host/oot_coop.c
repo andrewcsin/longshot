@@ -37,9 +37,9 @@
      heart reward flags (their pickups are mostly per-object flags this layer does not write, so a shared count would
      pay a piece twice); the flags a boss fight itself sets (where one player stands in it, the door, the arena's lighting, the
      intro's and the warp's played events: shared, they would shut the boss door on a player outside it; six of them in unshared_flags,
-     the rest in boss_sets) and 60 more flags that are one player's own (saved Bools a game sets and clears again as its player moves,
+     the rest in boss_sets) and 68 more flags that are one player's own (saved Bools a game sets and clears again as its player moves,
      fights and fails: the places a room's areas set, the Water Temple's Dark Link room, the records of a failed try, a refill's
-     respawn, Malon's and the Kokiri guards' that the game's own logic sets and clears; unshared_flags); life, the magic in the meter,
+     respawn, Malon's and the Kokiri guards' that the game's own logic sets and clears, a Great Fairy fountain's visits; unshared_flags); life, the magic in the meter,
      bottle contents, equipment worn, the time of day, Link's place and his age.
    - a beaten boss: the one place where a set of flags is shared as a set (boss_sets below; docs/coop.md, "A beaten boss"). The
      flags the game's own end of a boss fight sets are the boss's end set: its proof (the saved Bools of the death flow) is
@@ -181,7 +181,9 @@ static const uint32_t heart_reward_flags[] = {0x6b8fc751, 0x1d1793e9, 0xb5127e75
    0 in the game's list, so classify would share every one and no mark of the game tells them apart: they are listed, by the hash
    of the name the game uses (docs/coop.md names the groups and credits the project whose findings they are, and tests/oot_coop_test.c
    hashes every name again). What a graph sets both ways for the room (switches, fires, air walls, lifts) is the room's state and
-   stays shared. The list is part of the table, so of the schema: a game with another list does not merge with this one. */
+   stays shared. The eight flags of a Great Fairy fountain's visits are listed after them: not a flag set and cleared again, but the
+   record of a visit that only the player who made it has made. The list is part of the table, so of the schema: a game with another
+   list does not merge with this one. */
 static const uint32_t unshared_flags[] = {
     /* where one player stands in a boss fight (6) */
     0xe44433dc, 0x88b1b922, 0xf0adbc2e, 0x3822d87a, 0x8046b089, 0x0d94327f,
@@ -256,6 +258,17 @@ static const uint32_t unshared_flags[] = {
     0xc6724c2e,   /* KokiriForest_Npc_Kokiri_Blocker */
     0xa1eb22e6,   /* LostWood_Npc_Kokiri_Blocker */
     0xf0fde374,   /* KokiriForest_Npc_Kokiri_007_Child_Blocker */
+    /* a Great Fairy fountain's visits (8), each one player's own record of the visits he made (the other co-op's issue 244 keeps them with
+       each game): the first meeting, the flag named for no magic at Din's Fire demo, the five meetings, the completion message. Shared,
+       a game would take the record of a visit it never made. Co-op version 8 (r25) carries the change: no build of it had been released */
+    0x508b472d,   /* GreatFairy_MeetFirst */
+    0xccb86260,   /* GreatFairy_HasNoMPOnDinDemo */
+    0x9cfe9836,   /* Meet_GreatFairy_01 */
+    0xf8106300,   /* Meet_GreatFairy_02 */
+    0x3ff29ed3,   /* Meet_GreatFairy_03 */
+    0x732acbf1,   /* Meet_GreatFairy_04 */
+    0xbe878637,   /* Meet_GreatFairy_05 */
+    0x2fe03182,   /* Meet_GreatFairy_CompleteMessage */
 };
 
 /* A boss that was beaten is one set for the room (docs/coop.md, "A beaten boss"). What the game's own end of a boss fight sets (read from the player's

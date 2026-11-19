@@ -967,10 +967,10 @@ void coop_feature_init() {
                  d.id == 80 ? tx_room_mode : d.id == 66 ? tx_signed_category : d.lo == 0 && d.hi == 1 ? tx_onoff : tx_feature, f.help, nullptr, false, true};   // (66: Story scenes, Per player or Shared)
     }
 }
-int menu_row_count() { return (int)rows.size() + coop_feature_count + coop_terms_count; }
+int menu_row_count() { return (int)std::size(rows) + coop_feature_count + coop_terms_count; }
 Row& menu_row(int i) {
-    return i < (int)rows.size() ? rows[i] : i < (int)rows.size() + coop_feature_count ? coop_feature_rows[i - (int)rows.size()].row :
-           coop_terms[i - (int)rows.size() - coop_feature_count].row;
+    const int n = (int)std::size(rows);
+    return i < n ? rows[i] : i < n + coop_feature_count ? coop_feature_rows[i - n].row : coop_terms[i - n - coop_feature_count].row;
 }
 const char* coop_feature_row_key(const Row& r) {
     if (r.tab == TAB_RULES)
@@ -1268,8 +1268,9 @@ int ask_sel = 0;   // (the restart question's choice: 0 Later, 1 Restart now)
 /// so a row hidden after the selected one leaves the selection where it is, and menu_tick brings back one past the end
 /// (the Co-op tab's: coop_refresh)
 bool row_shown(int i) {
-    if (i >= (int)rows.size() + coop_feature_count) return i < menu_row_count();
-    if (i >= (int)rows.size()) return !coop_rules_readonly;
+    const int n = (int)std::size(rows);
+    if (i >= n + coop_feature_count) return i < menu_row_count();
+    if (i >= n) return !coop_rules_readonly;
     if (rows[i].tab == TAB_RULES && coop_rules_readonly) return false;
     const int* v = rows[i].value;
     return ((rows[i].cheat < 0 && v != &opts.damage_taken) || cheats_on()) &&
@@ -1291,15 +1292,15 @@ int tab_row_to_global(int t, int local_idx) {
         for (int i = 0; i < coop_terms_count; i++)
             if (!strcmp(coop_terms[i].key, "coop_room_mode")) first = i;
         if (first >= 0) {
-            if (!local_idx) return (int)rows.size() + coop_feature_count + first;
+            if (!local_idx) return (int)std::size(rows) + coop_feature_count + first;
             if (--local_idx >= first) local_idx++;
         }
-        return local_idx >= 0 && local_idx < coop_terms_count ? (int)rows.size() + coop_feature_count + local_idx : 0;
+        return local_idx >= 0 && local_idx < coop_terms_count ? (int)std::size(rows) + coop_feature_count + local_idx : 0;
     }
     if (t == TAB_RULES) {
         for (int i = 0; i < coop_feature_count; i++) if (coop_feature_rows[i].def.id == 80) first = i;
         if (first >= 0) {
-            if (!local_idx) return (int)rows.size() + first;
+            if (!local_idx) return (int)std::size(rows) + first;
             local_idx--;
         }
     }
@@ -1313,7 +1314,7 @@ int tab_row_to_global(int t, int local_idx) {
     if (t == TAB_RULES && local_idx >= count) {
         int feature = local_idx - count;
         if (first >= 0 && feature >= first) feature++;
-        if (feature < coop_feature_count) return (int)rows.size() + feature;
+        if (feature < coop_feature_count) return (int)std::size(rows) + feature;
     }
     return 0;
 }
@@ -2058,12 +2059,12 @@ void coop_refresh(bool* changed) {
     } else if (at >= 0) {
         tab_selected[TAB_COOP] = at;
     } else {
-        const int kind = was >= 0 && was < (int)rows.size() ? coop_kind(rows[was]) : -1;
+        const int kind = was >= 0 && was < (int)std::size(rows) ? coop_kind(rows[was]) : -1;
         tab_selected[TAB_COOP] = std::min(2, shown - 1);
         coop_back_from = tab_row_to_global(TAB_COOP, tab_selected[TAB_COOP]);
         coop_back_to = kind == kCoopMake || kind == kCoopJoin ? was : -1;
     }
-    if (pending && coop_kind(*pending) >= 0 && !row_shown((int)(pending - rows.begin()))) pending = nullptr;   // (Accept: taken, or gone)
+    if (pending && coop_kind(*pending) >= 0 && !row_shown((int)(pending - &rows[0]))) pending = nullptr;   // (Accept: taken, or gone)
 }
 
 // ---- (longshot) the Controls page: what presses each of the Switch's buttons, a gamepad input and up to two keys ----

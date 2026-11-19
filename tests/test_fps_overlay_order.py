@@ -1,5 +1,5 @@
-"""The overlays (start-up, menu, FPS, co-op names and chat) share one Dear ImGui frame and recording.
-Start-up stays under the menu, the counter over both, and independently enabled names/chat show only in play.
+"""The overlays (start-up, menu, FPS, co-op names, the downed HUD and chat) share one Dear ImGui frame and recording.
+Start-up stays under the menu, the counter over both, and independently enabled names/downed HUD/chat show only in play (the downed HUD right after the names, under the menu).
 Nothing draws while none shows (except one glyph bake after a resize), and no "0 FPS" shows over start-up.
 
 python -I -B tests/test_fps_overlay_order.py [--cxx g++] [--source path/to/vk_menu.cpp]
@@ -39,7 +39,7 @@ struct { bool show_fps = false; int coop_labels = 1; } opts;
 std::atomic<bool> open_now{false}, startup_on{false};
 std::string calls;
 bool can_draw = true;
-bool names_ready = false, chat_visible = false;
+bool names_ready = false, chat_visible = false, down_ready = false;
 int labels_seen = -1;
 bool coop_overlay_read(MkwVkCoopOverlay& overlay, int labels) {
     labels_seen = labels;
@@ -47,6 +47,7 @@ bool coop_overlay_read(MkwVkCoopOverlay& overlay, int labels) {
     return overlay.nmarks != 0;
 }
 bool chat_drawn() { return chat_visible; }
+bool coop_downed_hud_read(MkwVkCoopDownedHud& hud) { hud.kind = HOS_COOP_HUD_DOWN; return down_ready; }
 float ease_step = 0;
 int64_t prof_now() { return 1000; }
 namespace ui {
@@ -70,6 +71,7 @@ void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
 void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
 void coop_overlay_draw(ui::Ctx&, const MkwVkCoopOverlay& overlay) { CHECK(overlay.nmarks == 1); calls += "n"; }
+void coop_downed_hud_draw(ui::Ctx&, const MkwVkCoopDownedHud& hud) { CHECK(hud.kind == HOS_COOP_HUD_DOWN); calls += "D"; }
 void draw_chat(ui::Ctx&) { calls += "c"; }
 ''' + fn + r'''
 int main() {
@@ -96,16 +98,18 @@ int main() {
         want += "dr";   // (the recorder boundary right before the recording)
         CHECK(calls == want);
     }
-    // Names and chat are independent overlays, including when neither FPS nor the menu is on.
+    // Names, the downed HUD and chat are independent overlays, including when neither FPS nor the menu is on.
     for (bool startup : {false, true}) for (bool menu : {false, true}) for (bool fps : {false, true})
-        for (bool names : {false, true}) for (bool chat : {false, true}) for (int labels : {0, 1, 2})
+        for (bool names : {false, true}) for (bool chat : {false, true}) for (bool down : {false, true}) for (int labels : {0, 1, 2})
             for (bool can : {false, true}) {
                 startup_on = startup, open_now = menu, opts.show_fps = fps, opts.coop_labels = labels;
-                names_ready = names, chat_visible = chat, can_draw = can;
+                names_ready = names, chat_visible = chat, down_ready = down, can_draw = can;
                 const bool show_names = !startup && !menu && names && labels;
+                const bool show_down = !startup && !menu && down;
                 const bool show_chat = !startup && !menu && chat;
                 std::string drawn;
                 if (show_names) drawn += "n";
+                if (show_down) drawn += "D";
                 if (menu) drawn += "m";
                 if (fps && !startup) drawn += menu ? "F" : "f";
                 if (show_chat) drawn += "c";

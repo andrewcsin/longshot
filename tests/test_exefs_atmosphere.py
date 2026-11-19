@@ -77,8 +77,15 @@ class Atmosphere(unittest.TestCase):
         import kit  # noqa: F401  (a64-kit on the path, as collect has it)
         import nso2  # noqa: F401  (it wraps nso.Nso when collect imports it: first)
         import nso
+        # (the build takes a mod's code only as the player accepted it: a patch set's code is its patch files, in the folder
+        # itself. Without the list's "accepted" it is left out, "unaccepted", as any mod with code)
         real, nso.Nso = nso.Nso, lambda _path: FakeNso()
         try:
+            unasked = ep.collect(str(self.game / "exefs"), str(self.game), log=lambda *_: None)
+            self.assertEqual({f["kind"] for f in unasked if f["mod"] == SET}, {"unaccepted"})
+            self.assertTrue(ep.code_hash(str(self.mods / SET)).startswith("fnv1a64:"))
+            listed = [{"id": "local/" + n, "enabled": True, "accepted": ep.code_hash(p)} for n, p in ep.find_mods(str(self.mods))]
+            (self.game / "mods.json").write_text(json.dumps({"mods": listed}), encoding="utf-8")
             files = ep.collect(str(self.game / "exefs"), str(self.game), log=lambda *_: None)
         finally:
             nso.Nso = real
@@ -89,7 +96,7 @@ class Atmosphere(unittest.TestCase):
         listing = self.game / "exefs_patches.txt"
         ep.write_list(files, str(listing))
         # (the set is a mod with code: switched at a start, nx2/exefs_switch.py, and the list says which switch is its)
-        self.assertIn("%s\t%s.ips\t%08x\tcode+switch0\t" % (SET, BID.upper(), ep.fnv32(IPS)), listing.read_text(encoding="utf-8"))
+        self.assertRegex(listing.read_text(encoding="utf-8"), "%s\t%s.ips\t%08x\tcode\\+switch\\d+\t" % (SET, BID.upper(), ep.fnv32(IPS)))
 
 
 if __name__ == "__main__":

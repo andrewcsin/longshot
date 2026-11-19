@@ -171,19 +171,23 @@ def ips(words, data=(), reverse=False):
     return b"IPS32" + b"".join(reversed(records) if reverse else records) + b"EEOF"
 
 
-def game_folder(tmp, name, mods, state=""):
-    """a game folder with these mods ({folder: patch file's bytes}) and this order ("on <name>" / "off <name>" lines),
-    written as its mods.json"""
+def game_folder(tmp, name, mods, state="", module=()):
+    """a game folder with these mods ({folder: patch file's bytes}) and this order ("on <name>" / "off <name>" lines; none:
+    every mod on, by name), written as its mods.json with each mod's code accepted (the Mods tab's warning: the build takes a
+    mod's code only so, on or off). module: mods that also ship a code module (exefs/subsdk0)"""
     game = os.path.join(tmp, name)
     for mod, data in mods.items():
         d = os.path.join(game, "mods", mod, "exefs")
         os.makedirs(d)
         with open(os.path.join(d, BID.upper() + ".ips"), "wb") as f:
             f.write(data)
-    if state:
-        lines = [line.split(" ", 1) for line in state.splitlines()]
-        with open(os.path.join(game, "mods.json"), "w", encoding="utf-8") as f:
-            json.dump({"mods": [{"id": "local/" + name, "enabled": how == "on"} for how, name in lines]}, f)
+        if mod in module:
+            with open(os.path.join(d, "subsdk0"), "wb") as f:
+                f.write(b"NSO0 made up")
+    lines = [line.split(" ", 1) for line in (state or "".join("on %s\n" % m for m in sorted(mods))).splitlines()]
+    with open(os.path.join(game, "mods.json"), "w", encoding="utf-8") as f:
+        json.dump({"mods": [{"id": "local/" + name, "enabled": how == "on",
+                             "accepted": ep.code_hash(os.path.join(game, "mods", name))} for how, name in lines]}, f)
     return game
 
 
@@ -691,6 +695,20 @@ def main():
              and "switched only by a build: it has a code module" in files[1]["note"] and files[3]["kind"] == "unaccepted"
              and files[3]["note"] == "not accepted yet" and any("plt: its switch takes a build" in x for x in lines),
              "a mod at an import stub, one with a module, one not accepted: %r %r" % (files, lines))
+        # (through collect: a mod with a code module beside its patch file is no switch, on or off; not accepted, no switch at all)
+        both, said = collect(game_folder(tmp, "module", {"01-a": a_ips, "02-b": b_ips}, "off 01-a\non 02-b\n", module=("01-a",)))
+        need([(f["mod"], f["switch"], f["kind"]) for f in both] == [("01-a", None, "off"), ("02-b", 0, "code")]
+             and any("01-a: its switch takes a build (it has a code module (exefs/subsdk0)" in x for x in said),
+             "a mod with a code module: %r %r" % (both, said))
+        game = game_folder(tmp, "unaccepted", {"01-a": a_ips, "02-b": b_ips}, "on 01-a\noff 02-b\n")
+        with open(os.path.join(game, "mods.json"), encoding="utf-8") as f:
+            listed = json.load(f)
+        del listed["mods"][1]["accepted"]
+        with open(os.path.join(game, "mods.json"), "w", encoding="utf-8") as f:
+            json.dump(listed, f)
+        both, _ = collect(game)
+        need([(f["mod"], f["switch"], f["kind"]) for f in both] == [("01-a", 0, "code"), ("02-b", None, "unaccepted")]
+             and not both[1]["writes"], "phase B's rule: a mod not accepted is switched or built in: %r" % both)
         files = [entry("made", "code", True, [(0x990 + o, b) for o, b in enumerate(struct.pack("<4I", 0x90000010, 0xF9400211,
                                                                                                 0x91000210, 0xD61F0220))])]
         need(sw.plan(main, files, [], log=lines.append) == [] and files[0]["switch"] is None,

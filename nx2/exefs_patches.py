@@ -319,7 +319,10 @@ def patch_files(mod_path):
 
 def code_files(mod_path):
     """The code files of a mod's exefs folder: its patch files (.ips, .pchtxt) and code modules (subsdk*), any case, in the
-    order of their names' bytes"""
+    order of their names' bytes; of a patch set (atmosphere/exefs_patches/<name>/), its patch files, which are in the folder
+    itself (it has no modules): without them its code was taken unasked, as a mod without code"""
+    if patch_set(mod_path):
+        return sorted(patch_files(mod_path), key=lambda n: n.encode("utf-8", "surrogateescape"))
     d = os.path.join(mod_path, "exefs")
     try:
         names = os.listdir(d)
@@ -344,7 +347,7 @@ def code_hash(mod_path):
     h = 0xcbf29ce484222325
     for n in names:
         try:
-            path = os.path.join(mod_path, "exefs", n)
+            path = os.path.join(patch_dir(mod_path), n)   # (a patch set's files are in it)
             if os.path.getsize(path) > CODE_FILE_MAX:
                 return "unreadable"
             with open(path, "rb") as f:
@@ -376,7 +379,7 @@ def taken_before(game, name, mod_path):
         if len(parts) >= 4 and not line.startswith("#"):
             built.setdefault((parts[0], parts[1], parts[2]), parts[3])
     for n in files:
-        with open(os.path.join(mod_path, "exefs", n), "rb") as f:
+        with open(os.path.join(patch_dir(mod_path), n), "rb") as f:
             h = "%08x" % fnv32(f.read())
         if built.get((name, n, h)) not in ("code", "data", "empty"):
             return False

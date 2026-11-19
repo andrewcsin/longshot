@@ -380,6 +380,30 @@ int main(void) {
     CHECK(!commit(a, "[[\"text\",3,\"x\"]]") && faults == before);
     a->stopped = 0;
 
+    /* ---- the slots' cap: a removed slot leaves the count in its batch, and comes back when the batch is refused ---- */
+    {
+        ModRt *f = mod("f");
+        char *op = (char *)malloc(1 << 16);
+        size_t o = (size_t)snprintf(op, 1 << 16, "[");
+        for (int i = 0; i < MODUI_SLOTS; i++)
+            o += (size_t)snprintf(op + o, (1 << 16) - o, "%s[\"create\",%d,\"Row\",{}],[\"slot\",%d,\"s%d\"]", i ? "," : "",
+                                  1 + i, 1 + i, i);
+        snprintf(op + o, (1 << 16) - o, "]");
+        CHECK(commit(f, op));
+        free(op);
+        CHECK(refused(f, "[[\"create\",900,\"Row\",{}],[\"slot\",900,\"more\"]]"));   /* (the cap) */
+        /* removed and declared again in one batch: within the cap */
+        CHECK(commit(f, "[[\"remove\",1],[\"create\",901,\"Row\",{}],[\"slot\",901,\"again\"]]"));
+        /* a remove in a refused batch: the slot counts again after it */
+        CHECK(refused(f, "[[\"remove\",2],[\"text\",2,\"x\"]]"));
+        CHECK(refused(f, "[[\"create\",902,\"Row\",{}],[\"slot\",902,\"more\"]]"));
+        CHECK(commit(f, "[[\"reset\"]]"));
+        CHECK(commit(f, "[[\"create\",903,\"Row\",{}],[\"slot\",903,\"s0\"]]"));   /* (none counted after a reset) */
+        /* a Window's id is a name, as mount's opts.id is */
+        CHECK(refused(f, "[[\"create\",904,\"Window\",{\"id\":\"two words\"}]]"));
+        CHECK(commit(f, "[[\"create\",904,\"Window\",{\"id\":\"w.1\"}],[\"mount\",904,\"window\"]]"));
+    }
+
     /* ---- reset: every node of the mod's gone in one op (the reconciler's resync), journaled like the others ---- */
     {
         ModRt *d = mod("d");

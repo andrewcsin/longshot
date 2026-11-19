@@ -698,7 +698,11 @@ static void on_frame(void *user, uint64_t frame) {
 
 static void on_update(void *user, uint64_t frame) {
     (void)user;
-    if (!modrt_nrunning || !game_phase_on_thread(GAME_PHASE_ACQUIRE)) return;
+    if (!game_phase_on_thread(GAME_PHASE_ACQUIRE)) return;
+    if (!modrt_nrunning) {   /* (the snapshots the renderer gave back after the last mod went: freed, one load when none) */
+        modui_frame_end();
+        return;
+    }
     if (frame_payload.frame != (int64_t)(frame & (uint64_t)LSAPI_INT_MAX)) {   /* (frame's ran first this frame) */
         frame_payload = (lsapi_frame){(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), 0.0};
         /* (on_frame did not begin this round: the per-frame caches are keyed on modrt_frame_no, so it moves on here too,

@@ -115,6 +115,8 @@ function checkProp(type, name, v) {
     case "str":
       refuseIf(typeof v !== "string" || bytes(v) > hi || bytes(v) < lo,
         `${type}'s "${name}" is text of ${lo} to ${hi} bytes`);
+      refuseIf(name === "id" && !NAME.test(v),   // (a window's id is its key: the names mount's opts.id takes)
+        `${type}'s "id" is 1 to 64 of a-z, A-Z, 0-9, '.', '_', ':' and '-'`);
       break;
     case "enum":
       refuseIf(!hi.includes(v), `${type}'s "${name}" is one of ${hi.map((x) => JSON.stringify(x)).join(", ")}`);

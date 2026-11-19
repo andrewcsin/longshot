@@ -251,6 +251,12 @@ log.info(out.join(" "));
          mod_lines(lines, "local/ui_flush"),
          ["update 1", "render 0", "update 2", "render 1", "update 3", "render 2", "update 4"])
     c.eq("ui: requestFlush costs no fault", [l for l in lines if l.startswith("faults")], ["faults local/ui_flush 0 0"])
+    # a Text's lone surrogates and NULs are U+FFFD, not a refused batch (a fault)
+    lines = run_direct(exe, tmp, "ui_text", 'import { h, mount, Hud, Text } from "longshot/ui";\n'
+                       'mount(h(Hud, null, h(Text, null, "a\\uD800b\\u0000c\\uDC00 \\uD83D\\uDE00")));\n',
+                       after=["frames 2", "faults"])
+    c.eq("ui: a Text's lone surrogate or NUL is a replacement character, no fault",
+         [l for l in lines if l.startswith("faults")], ["faults local/ui_text 0 0"])
     lines = run_direct(exe, tmp, "imp_noexport", 'import { nothing } from "longshot/game";\n')
     c.true("imports: an export the module does not have fails to link",
            any(l.startswith("run failed SyntaxError") and "nothing" in l for l in lines), "\n".join(lines))

@@ -265,7 +265,7 @@ typedef struct { uint64_t actor, hash; uint32_t number; int mode; uint32_t value
 enum { WRITE_LIFE, WRITE_DELETE, WRITE_LOWER, WRITE_DIE, WRITE_DEATH, WRITE_TEST_HIT };
 /* TEST_HIT: HOS_COOP_TEST_BOSS_HIT's hit on a boss: the game's own Life step is called on her Life component with the hit amount (value points) at +0x228 of it, and the amount is put back. */
 typedef struct { uint32_t points, at_s; } TestHit;
-enum { TEST_HITS = 16, TEST_TRIES = 5, TEST_GAP_MS = 1000 };
+enum { TEST_HITS = 16, TEST_TRIES = 5, TEST_GAP_MS = 1000, TEST_STEP_POINTS = 21 };   /* TEST_STEP_POINTS: the hit that takes her last life is the largest a hit can be (in a game a hit of 1 on her last cell left it at 1) */
 enum { TEST_DEATH_ASK, TEST_DEATH_FORCE, TEST_DEATH_STEP };   /* HOS_COOP_TEST_BOSS_DEATH: the death as the adapter asks it (default), the same with force 1, or her last life taken by the game's own Life step */
 
 /* What the layer is told each refresh. STOPS: nothing (a room that says nothing), and the layer forgets what it kept. WAITS: the room says holding: nothing runs, is sent, taken or
@@ -1357,13 +1357,14 @@ static void boss_ask_death(Ctx *c, Enemy *e, int room, unsigned *done, uint64_t 
     if ((e->asked_ms && now - e->asked_ms < DEATH_RETRY_MS) || *done >= APPLY_PER_WALK) return;
     if (W.test_death == TEST_DEATH_STEP) {   /* HOS_COOP_TEST_BOSS_DEATH=step (a test switch): her last life is taken by the game's own Life step, which starts her death itself; the policy lets that one hit through */
         pol_publish(e->actor, 0, POL_BOSS_ASLEEP, 0, 0);
-        WorldWrite t = {e->actor, e->hash, e->number, WRITE_TEST_HIT, e->life > 0 ? (uint32_t)e->life : 1u};
+        const int32_t last = e->life > 0 ? e->life : 1;
+        WorldWrite t = {e->actor, e->hash, e->number, WRITE_TEST_HIT, TEST_STEP_POINTS};
         const int r = hos_oot_coop_gameplay_dispatch(&W.ticket, &t, sizeof t, c);
         if (r > 0) {
             if (!e->written) e->written = 1, e->wrote_ms = now, e->by_room = room != 0;
             e->asked_ms = now, e->asks++, (*done)++, W.n.b_asked++;
             hos_log("coop: test: HOS_COOP_TEST_BOSS_DEATH: boss %016llx: %s: her last life (%d) is taken by the game's own Life step: her cell %d -> %d", (unsigned long long)e->hash,
-                    room ? "the room killed her" : "all her life is counted", (int)t.value, (int)W.test_before, (int)W.test_after);
+                    room ? "the room killed her" : "all her life is counted", (int)last, (int)W.test_before, (int)W.test_after);
         } else if (r == 0 && !e->refused) {
             e->refused = 1, W.n.e_refused++;
         }

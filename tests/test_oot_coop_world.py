@@ -636,6 +636,9 @@ MUTATIONS = {
     "testdeath-step-asks-too": ("        return;\n    }\n    WorldWrite w = {e->actor, e->hash, e->number, WRITE_DEATH, 0};", "    }\n    WorldWrite w = {e->actor, e->hash, e->number, WRITE_DEATH, 0};"),
     "testdeath-step-every-walk": ("            e->asked_ms = now, e->asks++, (*done)++, W.n.b_asked++;\n            hos_log(\"coop: test: HOS_COOP_TEST_BOSS_DEATH", "            e->asks++, (*done)++, W.n.b_asked++;\n            hos_log(\"coop: test: HOS_COOP_TEST_BOSS_DEATH"),
     "testdeath-step-line-spelled": ("is taken by the game's own Life step: her cell %d -> %d", "is taken by the Life step: her cell %d -> %d"),
+    "testdeath-step-small-hit": ("WRITE_TEST_HIT, TEST_STEP_POINTS};", "WRITE_TEST_HIT, 1u};"),
+    "testdeath-step-cell-as-hit": ("WRITE_TEST_HIT, TEST_STEP_POINTS};", "WRITE_TEST_HIT, (uint32_t)last};"),
+    "testdeath-step-line-last-life": ("(int)last, (int)W.test_before", "(int)W.test_after, (int)W.test_before"),
 }
 
 # each reason is spelled as the trace says it: a changed word is a changed line

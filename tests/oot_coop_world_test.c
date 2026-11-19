@@ -4490,7 +4490,7 @@ static void gohma_test_death_modes(void) {
     join_settle();
     gohma_wakes(g);
     step(3000, &ctx);
-    CHECK(death_calls_n == 0 && life_step_calls == 2 && life_step_seen[0] == 21 && life_step_seen[1] == 1 && life_of(g) == 0 && death_started(g));
+    CHECK(death_calls_n == 0 && life_step_calls == 2 && life_step_seen[0] == 21 && life_step_seen[1] == 21 && life_of(g) == 0 && death_started(g));   /* (her last life's hit is the largest a hit can be: the game may take part of a small one away) */
     CHECK(logged("coop: test: HOS_COOP_TEST_BOSS_DEATH: boss 000000000000db51: all her life is counted: her last life (1) is taken by the game's own Life step: her cell 1 -> 0") && !logged("Death_Request asked"));
     CHECK(logged_count("a hit of ") == 1);                                       /* the 21-point hit counted; her last life's hit is not a counted hit */
     step(5000, &ctx);

@@ -8,9 +8,9 @@ How Longshot's modding API is defined and what is made from it. For contributors
 fake game with `longshot-mod test`.
 
 > **Status:** the schema, the generator and the fake game (pieces 1 and 2), and in the game the QuickJS-ng runtime and
-> the loader of script mods (pieces 3 to 5: `host/modapi/`, below). `game.flags` reads M3's flags service; the game
-> services behind `game.state` and `player` are M3's to come: until they land, `host/modapi/services_game.c` reports
-> those features absent.
+> the loader of script mods (pieces 3 to 5: `host/modapi/`, below). `game.flags`, `game.state` and `player` read M3's
+> game services (`host/game/flags.h`, `state.h`, `player.h`); `host/modapi/services_game.c` maps the schema's fields onto
+> theirs, and the fields no service reads yet (`timeOfDay`, `vel`, `wallet`) have their features absent.
 
 ## Layout
 

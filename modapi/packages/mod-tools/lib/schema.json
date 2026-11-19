@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "44b02a44ea9719375bc85e7016c907386cc6a5997ca2a371138943cc0fe10505",
+ "schemaSha256": "b53012a04161b3c1df035aff6a01310c0721988a7ad2c9ce503146857db332b7",
  "version": "0.1",
  "contexts": [
   "mod",
@@ -111,6 +111,10 @@
   },
   {
    "name": "player.vel",
+   "kind": "field"
+  },
+  {
+   "name": "player.wallet",
    "kind": "field"
   }
  ],
@@ -275,7 +279,7 @@
      "type": {
       "kind": "int"
      },
-     "feature": "player.rupees"
+     "feature": "player.wallet"
     }
    ]
   },

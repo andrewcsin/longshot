@@ -9,6 +9,10 @@ const { log, game, player } = longshot;
 
 const count = (n, one, many) => `${n} ${Math.abs(n) === 1 ? one : many}`;
 
+// The wallet's size is a feature of its own (player.wallet), which a build can lack while it has the rupees: shown when
+// this build has it, never as a 0 that reads like an empty wallet.
+const wallet = (p) => (longshot.has("player.wallet") ? ` / ${p.wallet}` : "");
+
 /** @type {number | null} the rupees at the last update, while Link is present */
 let last = null;
 
@@ -20,7 +24,7 @@ game.on("update", () => {
   }
   if (last !== null && p.rupees !== last) {
     const change = p.rupees - last;
-    log.info(`${change > 0 ? "+" : ""}${count(change, "rupee", "rupees")} (${p.rupees} / ${p.wallet})`);
+    log.info(`${change > 0 ? "+" : ""}${count(change, "rupee", "rupees")} (${p.rupees}${wallet(p)})`);
   }
   last = p.rupees;
 });

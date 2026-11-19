@@ -505,8 +505,7 @@ void hos_oot_coop_downed_start(void) {
     }
     D.trace = env_on("HOS_COOP_TRACE");
     D.test_hold = env_on("HOS_COOP_TEST_HOLD");
-    const char *down = getenv("HOS_COOP_TEST_DOWN");
-    D.test_down_at = down ? atoi(down) : 0;
+    D.test_down_at = env_int("HOS_COOP_TEST_DOWN", 0);   /* (a number: the Link update of the lethal hit; main's check wants env_int for a number) */
     if (D.test_down_at > 0) hos_log("coop: test: HOS_COOP_TEST_DOWN is on: a lethal hit at Link's update %d", D.test_down_at);
     if (D.test_hold) hos_log("coop: test: HOS_COOP_TEST_HOLD is on: this game holds A");
     coop_downed_room_reset(&D.room);

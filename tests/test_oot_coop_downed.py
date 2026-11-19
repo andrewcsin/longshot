@@ -1032,7 +1032,7 @@ MUTATIONS = {
     "max-not-multiple": ("&& m <= MAX_PLAUSIBLE_MAX && m % 4 == 0)", "&& m <= MAX_PLAUSIBLE_MAX)"),
     "max-never-used": ("out->has_max = 1, out->max = m;", "out->has_max = 0, out->max = 0;"),
     "max-too-small": ("if (m >= MAX_PLAUSIBLE_MIN && m", "if (m >= 1 && m"),
-    "test-down-never": ("D.test_down_at = down ? atoi(down) : 0;", "D.test_down_at = 0;"),
+    "test-down-never": ('D.test_down_at = env_int("HOS_COOP_TEST_DOWN", 0);', "D.test_down_at = 0;"),
     "test-down-without-guard": ("const int32_t take = coop_downed_life_guard_step(coop_downed_room_guard(&D.room), ll->life, ll->life);", "const int32_t take = ll->life;"),
     "test-down-every-time": ("D.test_down_at = 0, test_down(c, &ll)", "test_down(c, &ll)"),
     "test-down-early": ("++D.test_down_updates >= D.test_down_at", "++D.test_down_updates >= 1"),

@@ -124,8 +124,16 @@ not built yet, or whose files changed since that build, asks first.
 Until that build, the mod's files load and its code does not, so the mod can look half there (a menu page that does
 nothing). Once a build has taken a mod's patches in, switching the mod is as for any other: Off on the Mods tab and
 a restart gives the game's own code back, On and a restart the mod's, with no build. That holds for a mod that was
-off at the build too. Build again after adding or removing a mod with patches, or after changing its files; the tab
-says when a mod waits for one. Mods without an `exefs` folder never need a build.
+off at the build too. The state your mods were in at the build runs a little faster than the others, so if you
+switch a code mod for good, the next build (for any reason) is a good moment; it does not translate the game again
+for it. Build again after adding or removing a mod with patches, or after changing its files; the tab says when a
+mod waits for one. Mods without an `exefs` folder never need a build.
+
+Some code mods are switched only by a build, and the tab says so in the mod's line ("switched only by a build"):
+a mod with a code module (`exefs/subsdk*`), a mod that changes a place Longshot itself hooks, and, where three or
+more mods change one function of the game, the extra ones. Off on the tab then leaves its code in the game until the
+next build. And when two code mods write the same bytes (most often the free space after the game's code), the one
+lower in the list wins; if you swap them, the game keeps the old winner and both mods say they wait for a build.
 
 A patch made for another version of the game is left out, and the tab says so.
 

@@ -3,7 +3,8 @@ writes (the Modding API Plan's gate 1: the hook compiler with a site table prese
 for one that changes a few functions on purpose (a text patch turned into a hook site), the list of the functions that changed.
 
     python -I scripts/lift_parity.py lift [--out DIR] [--exefs DIR] [--checkout DIR]
-        A checkout's translation (this one, or --checkout's), written as nx2/make_game.py writes it: nx2/lift.py with make_game's environment
+        A checkout's translation (this one, or --checkout's), written as nx2/make_game.py writes it, with the Python and tools
+        scripts/dev_build.py builds with: nx2/lift.py with make_game's environment
         (RX_RELEASE=1, A64_HOT_CHUNK=1, the hot list make_game would give it: hot_list_for), then nx2/split_hot.py's pieces.
         Through the PC's job queue, as a build. DIR: <LONGSHOT_DEV_HOME>/lifts/<commit>, "-dirty" after it when the checkout
         has changes; the game's ExeFS: --exefs, else LONGSHOT_DEV_EXEFS (dev_build.py's). Takes ~3 minutes on 24 threads.
@@ -40,10 +41,23 @@ def checkout_name(src):
     return name + ("-dirty" if git(src, "status", "--porcelain", "--untracked-files=no") else "")
 
 
-def lift_env(out, exefs, src):
-    """nx2/make_game.py's environment for the lift (translate), in out"""
+def build_environment():
+    """(python, environment) of the PC's builds: scripts/dev_build.py's (the Builder's Python and compilers on Windows: what a
+    base or a pack lifts with), else this Python and the environment as it is"""
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    try:
+        import dev_build
+        py, env = dev_build.environment(quiet=True)
+        return py, env
+    except (Exception, SystemExit) as e:   # (dev_build stops with SystemExit when it cannot set the build up)
+        print("lift_parity: dev_build.py gave no build environment (%s): this Python, the environment as it is" % e)
+        return sys.executable, dict(os.environ)
+
+
+def lift_env(out, exefs, src, base=None):
+    """nx2/make_game.py's environment for the lift (translate), in out, over base (the build's environment)"""
     import make_game
-    env = dict(os.environ)
+    env = dict(os.environ if base is None else base)
     env.update({"OOT_WORK": out, "OOT_EXEFS": exefs, "RX_RELEASE": "1", "A64_HOT_CHUNK": "1"})
     hot = make_game.hot_list_for(out, os.environ, root=src)
     if hot is not None:
@@ -77,12 +91,14 @@ def lift(args):
         return subprocess.call([sys.executable, "-I", os.path.join(ROOT, "scripts", "job_queue.py"), "run", "lift-parity-" + name,
                                 "--mode", "build", "--"] + cmd)
     os.makedirs(out, exist_ok=True)
-    env = lift_env(out, exefs, src)
+    python, base = build_environment()
+    env = lift_env(out, exefs, src, base)
     with open(os.path.join(out, SETTINGS), "w", encoding="utf-8", newline="\n") as f:
         f.write("commit %s\n" % name)
+        f.write("python=%s\n" % python)
         for k in sorted(k for k in env if LIFT_VARS.match(k) and k != "OOT_WORK"):
             f.write("%s=%s\n" % (k, setting(env[k])))
-    py = [sys.executable, "-I"]
+    py = [python, "-I"]
     status = subprocess.call(py + ["nx2/lift.py", "--standalone", "--write", "--exefs", exefs, "--work", out], cwd=src, env=env)
     gen = os.path.join(out, "sa", "gen")
     if status == 0 and os.path.isfile(os.path.join(gen, "code_hot.c")):

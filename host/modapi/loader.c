@@ -70,7 +70,12 @@ static int part_ok(const char *p, size_t n) {
         while (i < dn && toupper((unsigned char)p[i]) == devices[d][i]) i++;
         if (i == dn) return 0;
     }
-    if (stem == 4 && (same_ci(p, "COM", 3) || same_ci(p, "LPT", 3)) && isdigit((unsigned char)p[3])) return 0;
+    /* COM0-9 and LPT0-9, and with a superscript 1, 2 or 3 (U+00B9, U+00B2, U+00B3), which Windows takes as devices too */
+    if ((same_ci(p, "COM", 3) || same_ci(p, "LPT", 3)) &&
+        ((stem == 4 && isdigit((unsigned char)p[3])) ||
+         (stem == 5 && (unsigned char)p[3] == 0xC2 && ((unsigned char)p[4] == 0xB9 || (unsigned char)p[4] == 0xB2 ||
+                                                     (unsigned char)p[4] == 0xB3))))
+        return 0;
     return 1;
 }
 
@@ -164,7 +169,8 @@ char *modrt_read_file(const char *root, const char *rel, size_t max, size_t *len
     for (char *p = path; ok;) {
         char *slash = strchr(p, '/');
         if (slash) *slash = 0;
-        const int next = openat(dir, p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (slash ? O_DIRECTORY : 0));
+        /* (O_NONBLOCK: a FIFO named like a module must not hold the open; it is refused as not a file below) */
+        const int next = openat(dir, p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (slash ? O_DIRECTORY : O_NONBLOCK));
         if (next < 0) ok = say(why, why_cap, "%s: %s", rel, errno == ELOOP ? "a link (a mod's files are read from its own "
                                                                               "folder only)" : "no such file in the mod's folder");
         close(dir);
@@ -495,8 +501,10 @@ void modrt_resolve(const char *cache_dir) {
         for (int j = 0; j < nfound && !shadowed; j++) {
             const Found *g = &found[j];
             if (j == i || !g->ok || strcmp(g->id, f->id)) continue;
-            shadowed = (f->package && !g->package) ||
-                       (f->package == g->package && j < i && !mod_version_cmp(f->man.version, g->man.version));
+            /* (two folders of one id: the first, whatever their versions, so the folder host/mods.c serves files from is
+               the one whose script runs; two packages of one id and version: the first) */
+            shadowed = (f->package && !g->package) || (!f->package && !g->package && j < i) ||
+                       (f->package && g->package && j < i && !mod_version_cmp(f->man.version, g->man.version));
         }
         if (shadowed) hos_log_at(MODRT_LOG_INFO, "mods: %s: %s is left out (%s)", f->id, f->rel,
                                  f->package ? "a folder of the same id wins over a package" : "found twice; the first counts");
@@ -584,6 +592,12 @@ void modrt_resolve(const char *cache_dir) {
     free(installed), free(list), free(features);
 }
 
+int modrt_broken(const char *id) {
+    for (int i = 0; i < nfound; i++)
+        if (!strcmp(found[i].id, id)) return !found[i].ok;
+    return 0;
+}
+
 int modrt_loads(const char *id) {
     const Row *r = row_of(id);
     if (!r || !r->chosen) return 0;
@@ -593,7 +607,9 @@ int modrt_loads(const char *id) {
 
 /* ---- running: the acquire phase ---- */
 
-static void start_pending(void) {
+/* The next mod that waits to start, started: one a frame, in load order, so the game's first frames do not carry every
+   mod's entry module at once. 1 when one was looked at */
+static int start_pending(void) {
     for (int i = 0; i < nrows; i++) {
         Row *r = &rows[i];
         if (__atomic_load_n(&r->state, __ATOMIC_ACQUIRE) != ROW_PENDING) continue;
@@ -613,7 +629,7 @@ static void start_pending(void) {
         if (!m) {
             set_state(r, ROW_FAILED, "%s", why);
             hos_log_at(MODRT_LOG_WARN, "script runtime: %s did not start: %s", r->id, why);
-            continue;
+            return 1;
         }
         r->rt = m;
         set_state(r, ROW_RUNNING, NULL);
@@ -621,7 +637,9 @@ static void start_pending(void) {
                    "subscriptions)", r->id, man->version.major, man->version.minor, man->version.patch,
                    (double)(hos_now_ns() - t0) / 1e6, __atomic_load_n(&m->heap.used, __ATOMIC_RELAXED) >> 10,
                    m->heap.limit >> 20, m->livesubs);
+        return 1;
     }
+    return 0;
 }
 
 static void on_gone(const ModRt *m) {
@@ -634,17 +652,14 @@ static void on_gone(const ModRt *m) {
 
 static void on_frame(void *user, uint64_t frame) {
     (void)user;
-    static int started, told;
+    static int started, told;   /* started: every mod that waited has been started (or failed to) */
     static int64_t last;
     if (!game_phase_on_thread(GAME_PHASE_ACQUIRE)) {   /* (the contract says it is: a script never runs elsewhere) */
         if (!told++) hos_log_at(MODRT_LOG_ERROR, "script runtime: the acquire phase ran off the game's main thread: no "
                                 "script runs there");
         return;
     }
-    if (!started) {
-        started = 1;
-        start_pending();
-    }
+    if (!started) started = !start_pending();
     if (!modrt_nrunning) return;
     modrt_frame_begin();
     const int64_t now = hos_now_ns();

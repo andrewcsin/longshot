@@ -111,13 +111,14 @@ void hos_oot_coop_clock_update(Ctx *c, uint64_t actor);
 /* The shared world, the game side (host/oot_coop_world.c; docs/coop.md "The shared world"). _start: once, from co-op's start, whether co-op is on or not:
    registers the world writer (durable) and the message kinds on the supported build. _update: each update of Link, on the guest thread; until co-op is on,
    the room's coop_world rule says breakables are shared, this game has not opted out and a save is played it reads two values and returns. _tick: each
-   present that read the game's flags, on the presenting thread, with the gate's answer (open: the game is being played): a closed gate (a menu, a pause, a
-   cutscene, a loading screen, an area change) only makes the world wait and keep what it knew, until the gate has been closed for a minute at a stretch, and
-   then it stops and forgets; an open tick cancels that count. _end: a hard stop, each present with no save loaded or on a temporary copy: the world stops and
-   forgets at once. */
+   present that read the game's flags, on the presenting thread, with the gate's answer (open: the game is being played) and why it is closed (a COOP_OWNER_ST_* word of
+   the owner engine, 0 for none known; nothing reads it yet, the present passes 0):
+   a closed gate (a menu, a pause, a cutscene, a loading screen, an area change) only makes the world wait and keep what it knew, until the gate has been closed for a
+   minute at a stretch, and then it stops and forgets; an open tick cancels that count. _end: a hard stop, each present with no save loaded or on a temporary copy: the
+   world stops and forgets at once. */
 void hos_oot_coop_world_start(void);
 void hos_oot_coop_world_update(Ctx *c, uint64_t actor);
-void hos_oot_coop_world_tick(int open);
+void hos_oot_coop_world_tick(int open, unsigned why);
 void hos_oot_coop_world_end(void);
 /* The damage the local Link takes at the shared world's difficulty (rule 52 coop_damage; host/oot_damage.c calls it from the Life step of his own component, on a guest worker): a hit of `hit`
    life points scaled by the percentage the world published (+20% for each member of the fight beyond the first, at most 200%, a boss fight's 240%), with a carry so that over a fight the points

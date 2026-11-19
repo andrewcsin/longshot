@@ -431,7 +431,7 @@ static void fresh(void) {
     if (ev_events) st(ev_events + 104, 0, 8);   /* no event plays */
     memset(body_have, 0, sizeof body_have);
     W.share = 1;
-    hos_oot_coop_world_tick(1);   /* (an open tick: no closed gate is being timed from an earlier case) */
+    hos_oot_coop_world_tick(1, 0);   /* (an open tick: no closed gate is being timed from an earlier case) */
     peer_start("TestField");
     log_clear();
 }
@@ -789,9 +789,9 @@ static void stops_when_not_played(void) {
     join_settle();
     CHECK(W.world.running && item_of(0x3A01));
     log_clear();
-    hos_oot_coop_world_tick(1);                                                  /* playing: nothing */
+    hos_oot_coop_world_tick(1, 0);                                               /* playing: nothing */
     CHECK(W.world.running);
-    hos_oot_coop_world_tick(0);                                                  /* the gate closes (a menu, a pause, a load): the layer waits, the items are dropped */
+    hos_oot_coop_world_tick(0, 0);                                               /* the gate closes (a menu, a pause, a load): the layer waits, the items are dropped */
     CHECK(!W.world.running && W.world.kept && !item_of(0x3A01) && !W.ticketed);
     hos_oot_coop_world_end();                                                    /* no save is loaded, a temporary copy: forgotten at once, also what was waiting */
     CHECK(!W.world.running && !W.world.kept && !item_of(0x3A01) && !W.ticketed);
@@ -1579,7 +1579,7 @@ static void sharing_ends(void) {
     const uint64_t b2 = baba_at(0xE102, 2, 2, 3);
     join_settle();
     CHECK(policy_on_state == 1 && pol_hold(b2));
-    hos_oot_coop_world_tick(0);                                                  /* the game is not played: the layer stops and forgets */
+    hos_oot_coop_world_tick(0, 0);                                               /* the game is not played: the layer stops and forgets */
     CHECK(policy_on_state == 0 && !pol_hold(b2) && !enemy_of(0xE102));
     fresh();
     enemies_on(1);
@@ -2269,13 +2269,13 @@ static void closed_for(unsigned ms) {
     playing = 0;
     for (unsigned t = 0; t < ms; t += 8) {
         step(8, &ctx);
-        hos_oot_coop_world_tick(0);
+        hos_oot_coop_world_tick(0, 0);
     }
 }
 /* The gate opens again: the present says so, and Link's next update brings the room back. */
 static void reopened(void) {
     playing = 1;
-    hos_oot_coop_world_tick(1);
+    hos_oot_coop_world_tick(1, 0);
 }
 /* A member arrives: every game accepts the room again (this one waits meanwhile), and the newcomer is a game of its own that asks. */
 static void newcomer_arrives(void) {
@@ -2341,17 +2341,17 @@ static void a_closed_gate_while_the_room_waits(void) {
 static void a_gate_closed_for_a_minute_forgets(void) {
     alone_breaks_one(0x7C21, 0x7C22);
     playing = 0;
-    hos_oot_coop_world_tick(0);                                                  /* the first closed tick starts the timer */
+    hos_oot_coop_world_tick(0, 0);                                               /* the first closed tick starts the timer */
     const uint64_t since = now_ms;
     CHECK(W.world.kept && breaks_held() == 1);
     now_ms = since + 59999;
-    hos_oot_coop_world_tick(0);
+    hos_oot_coop_world_tick(0, 0);
     CHECK(W.world.kept && !W.world.running && breaks_held() == 1 && !logged("shared world stops"));   /* a millisecond short of a minute: still waiting */
     now_ms = since + 60000;
-    hos_oot_coop_world_tick(0);
+    hos_oot_coop_world_tick(0, 0);
     CHECK(!W.world.kept && !W.world.running && breaks_held() == 0);              /* a minute: stopped and forgotten, as it was before */
     CHECK(line_has("the game was not played for 60 s: the shared world stops and forgets", "breaks held 1"));
-    hos_oot_coop_world_tick(0);
+    hos_oot_coop_world_tick(0, 0);
     CHECK(logged_count("shared world stops") == 1);                              /* said once */
     log_clear();
     reopened();
@@ -2524,11 +2524,11 @@ static void a_closed_gate_drops_the_babas(void) {
     join_settle();
     CHECK(policy_on_state == 1 && pol_hold(b2));
     playing = 0;
-    hos_oot_coop_world_tick(0);
+    hos_oot_coop_world_tick(0, 0);
     const uint64_t since = now_ms;
     CHECK(policy_on_state == 0 && !pol_hold(b2) && !enemy_of(0xBA02) && W.world.kept);
     now_ms = since + 60000;
-    hos_oot_coop_world_tick(0);
+    hos_oot_coop_world_tick(0, 0);
     CHECK(policy_on_state == 0 && !pol_hold(b2) && !enemy_of(0xBA02) && !W.world.kept && !W.world.running);
     reopened();
     step(600, &ctx);
@@ -2915,9 +2915,9 @@ static void breaks_held_changes_are_said(void) {
     step(300, &ctx);
     CHECK(W.world.kept && breaks_held() == 1);
     W.session = 999;
-    hos_oot_coop_world_tick(0);
+    hos_oot_coop_world_tick(0, 0);
     CHECK(!W.world.kept && breaks_held() == 0 && logged_count("coop: world: breaks held 1 -> 0") == 1);
-    hos_oot_coop_world_tick(1);
+    hos_oot_coop_world_tick(1, 0);
     fresh();                                                                     /* only with the trace on */
     W.trace = 0;
     const uint64_t c = pot_at(0x8F11, 1);
@@ -3429,7 +3429,7 @@ static void gohma_ready_is_latched_for_the_visit(void) {
     CHECK(gohma_view(0xD631, &v) && v.ready);
     hos_oot_coop_world_end();
     playing = 1;
-    hos_oot_coop_world_tick(1);
+    hos_oot_coop_world_tick(1, 0);
     step(3000, &ctx);
     CHECK(gohma_view(0xD631, &v) && !v.ready && logged("never seen asleep"));
     gohma_room(32, 0);                                                           /* another map and back: a new visit (the copy there is not the one that was seen) */
@@ -3840,7 +3840,7 @@ static void gohma_gone_is_not_dead(void) {
         else hos_oot_coop_world_end();                                           /* a quit: no save is loaded */
         step(5000, &ctx);
         if (how == 1) reopened();
-        else if (how == 3) playing = 1, hos_oot_coop_world_tick(1);
+        else if (how == 3) playing = 1, hos_oot_coop_world_tick(1, 0);
         step(3000, &ctx);
         CHECK(W.n.kill_calls == 0 && W.n.kills == 0 && W.world.stats.kills_sent == 0 && coop_ledger_killed(&W.world.ledger, idof(h)) == 0 && death_calls_n == 0 && deletes == 0);
         CHECK(!coop_world_room_killed(&peer, idof(h)) && !coop_ledger_killed(&peer.ledger, idof(h)));
@@ -4134,7 +4134,7 @@ static void damage_is_scaled_by_the_members_of_the_fight(void) {
     CHECK(DM.pct == 120);
     hos_oot_coop_world_end();                                                    /* a hard stop */
     CHECK(DM.pct == 100 && hos_oot_coop_world_damage(9) == 9);
-    playing = 1, hos_oot_coop_world_tick(1);
+    playing = 1, hos_oot_coop_world_tick(1, 0);
     member2_accepted = 0;                                                        /* alone in the area again: the same damage */
     step(3000, &ctx);
     CHECK(coop_world_players(&W.world) == 1 && DM.pct == 100 && hos_oot_coop_world_damage(4) == 4);

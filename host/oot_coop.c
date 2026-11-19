@@ -3330,7 +3330,7 @@ void hos_oot_coop_present(Ctx *c) {
         hos_coop_chat_scene(open && rd_ok(events, 112) && !recomp_load64(c, events + 104));
     }
     hos_oot_coop_players_tick(G.loaded, open);   /* the other players' layer: this game's map and state outside play */
-    hos_oot_coop_world_tick(open);
+    hos_oot_coop_world_tick(open, 0);
     hos_oot_coop_warp_present(c);   /* pending travel only; no native effect from the present */
     if (__atomic_load_n(&hos_oot_hits_active, __ATOMIC_RELAXED)) {
         char area[COOP_POS_TEXT + 1] = {0};

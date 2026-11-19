@@ -3160,7 +3160,7 @@ two-game proof of its round exists; **design** means this text is the contract t
   cancels the timer and Link's next update brings the room back at once (a refresh and a walk), so a gate that flickers for a frame costs one of each; the
   area changes it spans are fine, the layer keeps each area's breaks. A gate closed for a whole minute stops the world and forgets everything, as it always
   did, and so do the two hard stops, at once: no save loaded (the game's flags are gone) and a temporary copy (`hos_oot_coop_world_end`, called from the
-  present at those two places; a closed gate of a save that is played calls `hos_oot_coop_world_tick(open)` and only waits). With the trace on, the log says
+  present at those two places; a closed gate of a save that is played calls `hos_oot_coop_world_tick(open, why)` and only waits). With the trace on, the log says
   once `the game is not being played: the shared world waits, for up to 60 s (breaks held N)` and, when it stops, `the game was not played for 60 s: the
   shared world stops and forgets (breaks held N)` or (a hard stop) `the game is not being played: the shared world stops (breaks held N)`.
   **A game that waits says "paused".** The wait drops the owner engine, which is the part that says what a game is doing, so for the whole wait the other games would take

@@ -1635,11 +1635,13 @@ static void world_forgets(uint64_t now, int timed) {
     say_held();
 }
 
-/* The present's tick, on the presenting thread, with the gate's answer: open is 1 while the game is being played. A closed gate is a menu, a pause, a cutscene, a
+/* The present's tick, on the presenting thread, with the gate's answer: open is 1 while the game is being played, and why a closed gate is closed (a COOP_OWNER_ST_*
+   word, 0 when none is known; nothing reads it yet). A closed gate is a menu, a pause, a cutscene, a
    loading screen or an area change, which a real player does all the time: the world only WAITS (world_waits) and forgets nothing, until the gate has been closed for
    CLOSED_FORGET_MS at a stretch, and then it stops and forgets (world_forgets). The first closed tick starts the timer and an open tick cancels it. Never waits for
    Link's update: a tick that finds it running does nothing, and the next one (a frame later) tries again. */
-void hos_oot_coop_world_tick(int open) {
+void hos_oot_coop_world_tick(int open, unsigned why) {
+    (void)why;
     if (!__atomic_load_n(&W.on, __ATOMIC_ACQUIRE)) return;
     if (open) {
         W.closed_ms = 0;

@@ -1,0 +1,14 @@
+{
+  "name": "link-hud",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && longshot-mod test"
+  },
+  "devDependencies": {
+    "@longshot/api": "file:../../packages/api",
+    "@longshot/mod-tools": "file:../../packages/mod-tools",
+    "typescript": "~6.0.3"
+  }
+}

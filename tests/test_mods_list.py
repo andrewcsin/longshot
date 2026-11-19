@@ -24,7 +24,8 @@ list before and after. Checked:
   line feed (a name that forges another mod's line), and its first line is LIST_HEADER's; the migration, in the game and in
   the build, reads only a list without that line (a build's from before), so this branch's lists never take a mod's code
   unasked; a mod whose name, or a code file's, holds a tab or a line break or is not UTF-8 (Linux) is never accepted, on
-  both sides, and its warning says why;
+  both sides, and its warning says why; the migration's kinds are one rule on both sides (code, data or empty exactly,
+  never code+switch<n>);
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -747,6 +748,39 @@ def forged_lines(built, tmp):
           "mod whose names the lists cannot hold is never accepted, in the game and in the build")
 
 
+def migration_kinds(built, tmp):
+    """The migration's one rule, in the game (built_before) and in the build (taken_before): a line's kind exactly code, data or
+    empty, then a tab or the line's end (a carriage return before the line feed too); not code+switch<n> or any other word
+    that starts like one; the first line for a file counts; a line starting with '#' is a comment"""
+    raw = b"@nsobid-00\n"
+    h = fnv32(raw)
+    cases = [("code\t\n", True), ("data\t\n", True), ("empty\t\n", True), ("code\n", True), ("code\r\n", True), ("code", True),
+             ("code+switch0\t\n", False), ("codex\t\n", False), ("data+switch3\t\n", False), ("emptyish\t\n", False),
+             ("module\t\n", False), ("unaccepted\t\n", False), ("other\t\n", False), ("code\rx\t\n", False),
+             ("unaccepted\t\n{line}code\t\n", False), ("code\t\n{line}unaccepted\t\n", True)]
+    with clean_env():
+        for i, (tail, taken) in enumerate(cases):
+            g = Game(built, tmp / ("kinds-%d" % i), ["old"])
+            mod = g.dir / "mods" / "old"
+            (mod / "exefs").mkdir()
+            (mod / "exefs" / "x.pchtxt").write_bytes(raw)
+            line = "old\tx.pchtxt\t%08x\t" % h
+            (g.dir / "exefs_patches.txt").write_bytes(("# list\n" + line + tail.replace("{line}", line)).encode("utf-8"))
+            build = ep.taken_before(str(g.dir), "old", str(mod))
+            start, end, log = g.run()
+            need(build == taken and start == [("old", taken)] and ("taken as accepted" in log) == taken,
+                 "the migration from a line %r: the build %s, the game %r (want %s)\n%s" % (tail, build, start, taken, log))
+        g = Game(built, tmp / "kinds-hash", ["#hash"])   # (a mod named like a comment: never taken, on either side)
+        mod = g.dir / "mods" / "#hash"
+        (mod / "exefs").mkdir()
+        (mod / "exefs" / "x.pchtxt").write_bytes(raw)
+        (g.dir / "exefs_patches.txt").write_text("# list\n#hash\tx.pchtxt\t%08x\tcode\t\n" % h, encoding="utf-8")
+        start, end, log = g.run()
+        need(not ep.taken_before(str(g.dir), "#hash", str(mod)) and start == [("#hash", False)] and "taken as accepted" not in log,
+             "a mod whose name starts with # is taken from a comment line: %r\n%s" % (start, log))
+    print("ok: the migration's kinds are one rule in the game and the build: code, data or empty exactly")
+
+
 def unknown_kept(built, tmp):
     g = Game(built, tmp / "kept", ["a", "b", "new"])
     path = g.dir / "mods.json"
@@ -1183,6 +1217,7 @@ def main():
         code_mods(built, tmp)
         code_migration(built, tmp)
         forged_lines(built, tmp)
+        migration_kinds(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         migration(built, tmp)

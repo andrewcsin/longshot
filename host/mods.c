@@ -654,9 +654,16 @@ static const char *built_line(const char *built, const char *want) {
    game (exefs_patches.txt: code, data, or nothing to apply in this version), so the player had it on and runs its code
    already. Only for an entry without "accepted", and only from a list a build before wrote: one that does not start with
    LIST_HEADER (a list of these builds is never a way to take a mod's code unasked, whatever names it holds);
-   nx2/exefs_patches.py taken_before is the same rule for the build */
+   nx2/exefs_patches.py taken_before is the same rule for the build. A line's kind is exactly code, data or empty (what a
+   build before wrote; never this branch's "code+switch<n>", which no list the migration reads has), then a tab or the line's
+   end; a line that starts with '#' is a comment, so a mod whose name does, is never taken */
+static int old_kind(const char *kind) {
+    const size_t n = !strncmp(kind, "code", 4) || !strncmp(kind, "data", 4) ? 4 : !strncmp(kind, "empty", 5) ? 5 : 0;
+    return n && (kind[n] == '\t' || kind[n] == '\n' || !kind[n] || (kind[n] == '\r' && (kind[n + 1] == '\n' || !kind[n + 1])));
+}
 static int built_before(const Mod *m, const char *built) {
-    if (!built || !strncmp(built, LIST_HEADER, strlen(LIST_HEADER)) || !m->code_patches || m->code_modules || !listable(m->name))
+    if (!built || !strncmp(built, LIST_HEADER, strlen(LIST_HEADER)) || !m->code_patches || m->code_modules || !listable(m->name)
+        || m->name[0] == '#')
         return 0;
     char pat[MAX_PATH];
     snprintf(pat, sizeof pat, m->patch_set ? "%s\\*" : "%s\\exefs\\*", m->path);
@@ -675,7 +682,7 @@ static int built_before(const Mod *m, const char *built) {
         const char *line = ok ? built_line(built, want) : NULL;
         const char *kind = line ? line + strlen(want) : "";
         seen++;
-        if (!line || !(!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4) || !strncmp(kind, "empty", 5))) all = 0;
+        if (!line || !old_kind(kind)) all = 0;
     } while (all && FindNextFileA(f, &fd));
     FindClose(f);
     return all && seen == m->code_patches;

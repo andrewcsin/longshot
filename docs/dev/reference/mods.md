@@ -94,8 +94,9 @@ from a mod.
   `exefs_patches.txt` its lines (the warning says so; `listable` on both sides). It tells a change, not an attack:
   whoever can change a mod's files can change this file too. A launcher that shows the same warning writes the same
   field; a launcher that does not leaves it alone, and the game asks. **Migration:** an entry with no `accepted` whose
-  every patch file, as it is now, the game folder's last build applied (`exefs_patches.txt`: `code`, `data` or
-  `empty`, the same FNV-1a 32 of its bytes), and which has no code module, is taken as accepted once: the game writes
+  every patch file, as it is now, the game folder's last build applied (`exefs_patches.txt`: its first line for the
+  file has the kind `code`, `data` or `empty` exactly, as a build before wrote them, and the same FNV-1a 32 of its
+  bytes; a line starting with `#` is a comment), and which has no code module, is taken as accepted once: the game writes
   the hash at that start and logs it; the build takes it the same way until then. Only from a list a build from before
   this rule wrote: the builds that ask start `exefs_patches.txt` with `# exefs_patches.txt 2:` (`LIST_HEADER`), and
   neither side migrates from such a list. A mod that is on but was never built, or whose files changed since, asks.

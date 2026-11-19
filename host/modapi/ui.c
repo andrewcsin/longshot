@@ -1123,7 +1123,7 @@ int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t 
         return fault(m, why);
     }
     char jwhy[200];
-    ModJson *root = mod_json_parse(text, len, jwhy, sizeof jwhy);
+    ModJson *root = mod_json_parse_members(text, len, MODUI_OPS, jwhy, sizeof jwhy);
     if (!root) {
         snprintf(why, why_cap, "the batch is not JSON the host takes: %s", jwhy);
         return fault(m, why);
@@ -1133,7 +1133,7 @@ int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t 
         snprintf(why, why_cap, "a batch is an array of ops");
         return fault(m, why);
     }
-    if (root->count > MODUI_OPS) {   /* (mod_json refuses more first: the same cap) */
+    if (root->count > MODUI_OPS) {   /* (mod_json refuses more first: the same cap, MODUI_OPS values in one array) */
         mod_json_free(root);
         snprintf(why, why_cap, "a batch has at most %d ops", MODUI_OPS);
         return fault(m, why);

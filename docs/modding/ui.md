@@ -196,7 +196,7 @@ can hint (`focusKey`, `autoFocus`) but not break it.
   renders again only when the rupees change.
 - `useFrame` renders every frame if it sets state: use it for animation only, and unmount what is not shown.
 - Give lists keys. A `List` is drawn virtualised, but every item is a component the reconciler keeps: thousands are fine,
-  tens of thousands are not (a mod has at most 4,096 nodes).
+  tens of thousands are not (a mod has at most 2,000 nodes).
 
 ## Errors
 
@@ -212,8 +212,8 @@ can hint (`focusKey`, `autoFocus`) but not break it.
 
 ## Limits
 
-Per mod: 4,096 nodes (a string's `Text` counts), 4 windows, 8 HUD roots, one settings page, 64 slots declared and 16
-filled, a tree 64 deep, 4 KiB of text a node, 8 KiB of props a node, 4,096 ops and 1 MiB a batch. Text is plain text:
+Per mod: 2,000 nodes (a string's `Text` counts), 4 windows, 8 HUD roots, one settings page, 64 slots declared and 16
+filled, a tree 64 deep, 4 KiB of text a node, 8 KiB of props a node, 8,192 ops and 1 MiB a batch. Text is plain text:
 no markup, no links.
 
 ## Testing in the fake game

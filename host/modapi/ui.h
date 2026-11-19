@@ -30,8 +30,10 @@ extern "C" {
 #endif
 
 /* The caps of the channel (the UI contract; values to be tuned). A batch over one is refused whole */
-#define MODUI_NODES 4096          /* nodes a mod has at once */
-#define MODUI_OPS 4096            /* ops in one batch (the batch's JSON array holds at most this: host/mod_json.h) */
+#define MODUI_NODES 2000          /* nodes a mod has at once: the spec's 12.6, 2,000 elements (a string's Text counts) */
+/* ops in one batch: a full tree sent at once (a resync) is some 3 a node (create, text, insert) and a mount a root, so 4
+   a node; mod_json_parse_members takes this many values in one array of the batch */
+#define MODUI_OPS (4 * MODUI_NODES + 192)
 #define MODUI_TEXT_BYTES 4096     /* a Text's text, a TextInput's value */
 #define MODUI_PROPS_BYTES 8192    /* one node's props, as counted by ui.c (props_bytes) */
 #define MODUI_DEPTH 64            /* a tree's depth, root included; also the composed depth across slots */

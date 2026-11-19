@@ -97,8 +97,8 @@ Checked by the host before anything is kept; a batch over one is refused whole (
 
 | Cap | Value |
 |---|---|
-| nodes a mod has | 4,096 |
-| ops in a batch | 4,096 |
+| nodes a mod has | 2,000 |
+| ops in a batch | 8,192 (4 a node and some: a whole tree, made, given its text, inserted and mounted, fits one batch) |
 | a batch's JSON text | 1 MiB |
 | a Text's text, a TextInput's value | 4 KiB |
 | one node's props | 8 KiB (their strings' bytes and 16 for each prop given) |
@@ -109,8 +109,9 @@ Checked by the host before anything is kept; a batch over one is refused whole (
 | roots a mod has in slots | 16 |
 | slots a mod declares | 64 |
 
-The spec's 12.6 says 2,000 elements a mod; the contract the JS side is written against says 4,096 nodes (nodes count
-the Text nodes of strings too), and the host holds the contract's.
+The nodes are the spec's 12.6, 2,000 elements a mod (the Text nodes of strings count). A whole tree still has to fit
+the batch's 1 MiB of JSON: 2,000 nodes with long texts may not, and that batch is refused (the reconciler does not split
+one yet).
 
 ## The elements and their props
 

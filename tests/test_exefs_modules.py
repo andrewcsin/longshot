@@ -7,7 +7,8 @@
   a name with a tab or a line break in it is one line in the note;
 - a module the image builder cannot place is unsupported, not a stopped build: a header that asks for gigabytes (not
   even loaded), two headers that disagree about its size, a relocation of a kind the builder does not apply, a
-  relocation that points outside the module (into the next mod's);
+  relocation that points outside the module (into the next mod's), a .text that is not whole words, segments out of
+  order or overlapping, a start routine (DT_INIT) outside the module's code;
 - a constant counts as an address only when the code adds it to a register: a number it merely builds does not;
 - collect(): host/mods.c's order and switches, a mod that is off, two mods with the same file name both taken, a file
   that is no module, the copies in <work>/exefs_modules and the lines exefs_patches.txt gets; a module of a mod whose
@@ -62,16 +63,20 @@ def added(reg, value):
     return const(reg, value) + [0x8B000000 | (reg << 16) | (16 << 5) | 16]
 
 
-def nso(code, symbols=(), init=0x20, relocs=(), bss_end=0x1200):
+def nso(code, symbols=(), init=0x20, relocs=(), bss_end=None, rodata=0x1000, data_at=0x2000, text_size=0x1000, dyn=()):
     """A made-up NSO file, nothing compressed: .text at 0 (a ret, MOD0's offset, then `code` from +0x20), .rodata at
     0x1000 (MOD0, the symbol table and its strings, the relocations at +0x800), .data at 0x2000 (the dynamic section),
-    0x100 bytes of .bss. symbols: (name, defined, weak); relocs: (offset, type number, addend); bss_end: MOD0's"""
-    text = bytearray(0x1000)
-    struct.pack_into("<II", text, 0, RET, 0x1000)
+    0x100 bytes of .bss. symbols: (name, defined, weak); relocs: (offset, type number, addend); bss_end: MOD0's (from
+    MOD0; by default the .data's end); rodata, data_at: where those two are in memory; text_size: .text's size;
+    dyn: (tag, value) of the dynamic section, in place of its own of that tag, or added"""
+    text = bytearray(text_size)
+    struct.pack_into("<II", text, 0, RET, rodata)
     struct.pack_into("<%dI" % len(code), text, 0x20, *code)
     ro = bytearray(0x1000)
     ro[0:4] = b"MOD0"
-    struct.pack_into("<6i", ro, 4, 0x1000, 0x1100, bss_end, 0, 0, 0x1100)   # (.dynamic, .bss, no unwind table, module object)
+    bss_end = data_at + 0x200 - rodata if bss_end is None else bss_end
+    struct.pack_into("<6i", ro, 4, data_at - rodata, data_at + 0x100 - rodata, bss_end, 0, 0, data_at + 0x100 - rodata)
+    # (.dynamic, .bss, no unwind table, module object)
     symtab, strs = 0x40, b"\0"
     table = bytearray(24)   # (the null symbol)
     for name, defined, weak in symbols:
@@ -83,14 +88,15 @@ def nso(code, symbols=(), init=0x20, relocs=(), bss_end=0x1200):
     data = bytearray(0x200)
     for i, (offset, kind, addend) in enumerate(relocs):
         struct.pack_into("<QQq", ro, 0x800 + 24 * i, offset, kind, addend)
-    dyn = [(12, init), (6, 0x1000 + symtab), (5, 0x1000 + strtab), (10, len(strs)), (11, 24)]
-    dyn += [(7, 0x1800), (8, 24 * len(relocs)), (9, 24)] if relocs else []
-    dyn += [(0, 0)]
-    struct.pack_into("<%dq" % (2 * len(dyn)), data, 0, *[v for pair in dyn for v in pair])
+    own = [(12, init), (6, rodata + symtab), (5, rodata + strtab), (10, len(strs)), (11, 24)]
+    own += [(7, rodata + 0x800), (8, 24 * len(relocs)), (9, 24)] if relocs else []
+    given = dict(dyn)
+    own = [(t, given.pop(t, v)) for t, v in own] + list(given.items()) + [(0, 0)]
+    struct.pack_into("<%dQ" % (2 * len(own)), data, 0, *[v & (2 ** 64 - 1) for pair in own for v in pair])
     head = bytearray(0x100)
     head[0:4] = b"NSO0"
     off = 0x100
-    for i, (mem, blob) in enumerate(((0, text), (0x1000, ro), (0x2000, data))):
+    for i, (mem, blob) in enumerate(((0, text), (rodata, ro), (data_at, data))):
         struct.pack_into("<III", head, 0x10 + 0x10 * i, off, mem, len(blob))
         struct.pack_into("<I", head, 0x60 + 4 * i, len(blob))
         off += len(blob)
@@ -118,6 +124,11 @@ UNKNOWN_RELOC = nso([RET], relocs=[(0x2100, 999, 0)])
 FAR_RELOC = nso([RET], relocs=[(0x7000000, RELATIVE, 0)])                 # (outside the module, outside the image)
 NEXT_RELOC = nso([RET], relocs=[(0x3020, RELATIVE, 0)])                   # (in the module after it)
 LONG_BSS = nso([RET], bss_end=0x5000)                                     # (MOD0 says more .bss than the file's header)
+ODD_TEXT = nso([RET], text_size=0xFFE)                                    # (nx_image._entries unpacks .text as whole words)
+DATA_FIRST = nso([RET], rodata=0x2000, data_at=0x1000)                    # (standalone.regions wants .text, .rodata, .data)
+OVERLAP = nso([RET], data_at=0x1800)                                      # (.data over the end of .rodata)
+INIT_OUT = nso([RET], init=0x1800)                                        # (its start routine in its .rodata)
+INIT_ODD = nso([RET], init=0x22)                                          # (its start routine not at an instruction)
 
 
 def huge(data):
@@ -172,7 +183,12 @@ def main():
                           (UNKNOWN_RELOC, "it has a relocation of a kind the build does not apply (999)"),
                           (FAR_RELOC, "a relocation of it points outside the module (at +0x7000000 of 0x3000 bytes)"),
                           (NEXT_RELOC, "a relocation of it points outside the module (at +0x3020 of 0x3000 bytes)"),
-                          (LONG_BSS, "its two headers disagree about its size (0x6000 bytes loaded, 0x3000 in the file's header)")):
+                          (LONG_BSS, "its two headers disagree about its size (0x6000 bytes loaded, 0x3000 in the file's header)"),
+                          (ODD_TEXT, "its code is not whole instructions (.text at +0x0, 0xffe bytes)"),
+                          (DATA_FIRST, "its segments are out of order or overlap (.text +0x0, .rodata +0x2000, .data +0x1000)"),
+                          (OVERLAP, "its segments are out of order or overlap (.text +0x0, .rodata +0x1000, .data +0x1800)"),
+                          (INIT_OUT, "its start routine (DT_INIT, +0x1800) is not in its code"),
+                          (INIT_ODD, "its start routine (DT_INIT, +0x22) is not in its code")):
             got = em.classify(loaded(data), have, known)
             need(got == ("unsupported", why), "a module the image builder cannot place: %r, expected %r" % (got, why))
         need(em.header_refusal(huge(BRIDGE)) == "its header asks for 4096 MB of memory: no code module is that large" and

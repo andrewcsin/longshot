@@ -1475,6 +1475,34 @@ static void copy_kills_by_totals(void) {
     puts("PASS world game side: a copy whose own hits reach the life with the sum is held at 1 until then, dies its own way and tells a kill the owner accepts");
 }
 
+static void a_hit_before_the_owners_percentage_says_so(void) {
+    /* the other game owns the Baba and its life has not started: this game's first hit counts at this game's own count (140%, two players) and its line says it is provisional; the owner's life starts with
+       that total and its seed brings the owner's percentage (the same one), after which a hit's line says nothing of it */
+    fresh();
+    enemies_on(1);
+    new_link();
+    W.trace = 1;
+    peer_lists(0xCE11, 4);
+    step(2500, &ctx);
+    const uint64_t baba = baba_at(0xCE11, 4, 4, 3);
+    step(1000, &ctx);
+    CoopWorldEnemyView v, pv;
+    CHECK(view_of(&W.world, 0xCE11, &v) && v.owner == 2 && !v.mine && !v.started && v.pct == 140 && v.provisional);
+    CHECK(lift_hit(baba, 2) == 2);                                               /* (4 to 2: not lethal, as the game wanted it) */
+    step(300, &ctx);
+    CHECK(W.n.hits == 1 && view_of(&W.world, 0xCE11, &v) && v.total == 142 && v.remaining == 258 && v.started);
+    CHECK(logged("coop: world: enemy 000000000000ce11: a hit of 2 points counts 142 units at 140% (2 players in the area): 258 of 400 units left (provisional: this game does not own it and the owner's percentage has not reached it)"));
+    step(500, &ctx);
+    CHECK(coop_world_enemy_view(&peer, idof(0xCE11), &pv) && pv.mine && pv.started && pv.pct == 140);   /* the owner's life started with this game's total */
+    CHECK(view_of(&W.world, 0xCE11, &v) && v.started && !v.provisional && v.pct == 140 && W.world.stats.seeds_taken == 1);
+    CHECK(W.world.stats.hits_provisional == 1 && W.world.stats.pct_replaced == 0);
+    lift_hit(baba, 1);
+    step(300, &ctx);
+    CHECK(W.n.hits == 2 && logged("a hit of 1 points counts 71 units at 140% (2 players in the area): 187 of 400 units left") && !logged("187 of 400 units left (provisional"));
+    W.trace = 0;
+    puts("PASS world game side: a hit counted before the owner's percentage reached this game says so in its line (the owner's seed ends it), and the next hit's line does not");
+}
+
 static void handed_to_the_other_game(void) {
     /* this game owns the Baba; the other game's Link chases it, asks and is handed it: the answer is the layer's, the line is the owner's change */
     fresh();
@@ -3440,6 +3468,8 @@ static void gohma_hits_are_scaled_by_her_percentage(void) {
     CHECK(W.n.hits == 12 && W.n.lowered == 0 && life_of(g) == 15);               /* (the policy kept the cell: the walk never had to lower it) */
     CHECK(coop_world_enemy_view(&peer, idof(0xD701), &pv) && pv.total == 600 && pv.remaining == 1500);
     CHECK(logged("coop: world: boss 000000000000d701: a hit of 1 points counts 50 units at 200% (2 listers): 2050 of 2100 units left"));
+    CHECK(logged("a hit of 1 points counts 50 units at 200% (2 listers): 2050 of 2100 units left (provisional: this game does not own it and the owner's percentage has not reached it)"));   /* the first: her owner's life had not started */
+    CHECK(!logged("2000 of 2100 units left (provisional"));                      /* the second: the owner's percentage had come */
     set_life(g, 1);                                                              /* her cell is 1: a lethal hit is held there (it is not her death) */
     CHECK(lift_hit(g, 1) == 1 && life_of(g) == 1 && LP.held == 1);
     step(300, &ctx);
@@ -4230,6 +4260,7 @@ int main(int argc, char **argv) {
     hand_over();
     handed_to_the_other_game();
     copy_kills_by_totals();
+    a_hit_before_the_owners_percentage_says_so();
     respawn();
     registry_census();
     census_tables();

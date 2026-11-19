@@ -1803,6 +1803,7 @@ static void boss_fight_in_two_and_three_games(void) {
     load_boss(1, 5, LIFE21), load_boss(2, 5, LIFE21);
     step(4000);
     assert(view_of(1, 5).listers == 2 && view_of(2, 5).listers == 2 && view_of(1, 5).pct == 200 && view_of(2, 5).pct == 200);
+    assert(!view_of(1, 5).provisional && view_of(2, 5).provisional);                                  /* (the copy's own count stands in until the owner's life has a percentage to tell) */
     unsigned hits = 0;
     while (view_of(1, 5).remaining) {
         hit(1 + hits % 2, 5, 1), hits++;
@@ -1874,6 +1875,7 @@ static void seed_baba_late_lister(void) {
     v = view_of(2, 0);
     assert(v.started && v.pct == 100 && v.total == 300 && v.remaining == 100 && v.owner == 1);
     assert(seeds_sent(1) == 1 && world[2]->stats.seeds_taken == 1 && seeds_sent(2) == 0);
+    assert(!v.provisional && world[2]->stats.pct_replaced == 1);   /* (its own count was 140%: the owner's 100% replaced it, and that is counted) */
     step(20000);
     assert(seeds_sent(1) == 1);                              /* once */
     assert(hit(2, 0, 1) == 0);                               /* B's hit counts 100 units, not 71: the Baba is dead */
@@ -1955,6 +1957,7 @@ static void seed_boss_late_lister(void) {
     assert(sn && push_to(2, 1, 1, sb, sn));
     step(50);
     assert(view_of(2, 5).pct == 800 && view_of(2, 5).carry == 0);
+    assert(world[2]->stats.pct_replaced == 0);                     /* (a percentage that was the owner's already is not a provisional one: nothing is counted) */
     puts("PASS world seed: a boss's late lister, unready, takes the owner's totals and 100%; its hit once ready counts 100 units, not the 50 of its own count");
 }
 
@@ -3031,17 +3034,19 @@ static void stalled_game_hits_first(unsigned who, int boss) {
     const uint32_t units = 10000 / pct;                                                      /* a hit of 1 point at that percentage (the layer rounds down; a boss's carry is 0 at 100 and 200) */
     assert(a.started && b.started && b.pct == pct);                                           /* one percentage for the life: the owner's */
     assert(pct == counted);                                                                  /* ... which counts the stalled game: it went quiet 6.5 s ago, it did not go away (within 15 s) */
+    assert(!a.provisional && !b.provisional);                                                /* (the owner's percentage has reached the game that struck before it did) */
     assert(own_total(g, 0) == units && total_of(1, 0) == units && total_of(2, 0) == units);   /* every hit of the life, the first one included, counted at that percentage */
+    assert(world[g]->stats.hits_provisional == 1 && world[owner]->stats.hits_provisional == 0 && world[g]->stats.pct_replaced == 0);
     hit(g, 0, 1), hit(owner, 0, 1);                                                          /* from then on a hit counts the same whoever strikes */
     step(600);
     assert(own_total(g, 0) == 2 * units && own_total(owner, 0) == units);
     assert(total_of(1, 0) == 3 * units && total_of(2, 0) == 3 * units && view_of(1, 0).remaining == cap - 3 * units && view_of(2, 0).remaining == view_of(1, 0).remaining);
     hit(owner, 1, 1);                                                                       /* another life: the owner starts it, the stalled game, told, counts the same from its first hit */
     step(600);
-    assert(view_of(1, 1).pct == pct && view_of(2, 1).pct == pct);
+    assert(view_of(1, 1).pct == pct && view_of(2, 1).pct == pct && !view_of(1, 1).provisional && !view_of(2, 1).provisional);
     hit(g, 1, 1);
     step(600);
-    assert(own_total(g, 1) == units && own_total(owner, 1) == units);
+    assert(own_total(g, 1) == units && own_total(owner, 1) == units && world[g]->stats.hits_provisional == 1);
 }
 
 static void one_percentage_for_a_life_after_a_stall(void) {
@@ -3050,13 +3055,107 @@ static void one_percentage_for_a_life_after_a_stall(void) {
     puts("PASS world enemies: a game that stalls for 6.5 s and strikes first (the owner, or not) does not make the games disagree: one percentage per life, the owner's count (140%, a boss's 200%) counting the stalled game, every hit of the life at it");
 }
 
+/* A game that does not own an enemy has not been told the owner's percentage when it hits first: its own count stands in (provisional), and when the owner's reaches it the two agree
+   (the same members, counted for as long as the grace) or the difference is counted. */
+static void a_provisional_percentage_that_the_owner_replaces_is_counted(void) {
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    refresh_rooms();
+    frozen[3] = 1;                                                                           /* a third member that says nothing to A ... */
+    step(16);
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    assert(owner_of(2, 0) == 0 && !view_of(2, 0).provisional && !view_of(1, 0).provisional);   /* (nobody owns it yet: there is no owner's percentage to wait for) */
+    step(4000);
+    CoopOwnerPresent p;
+    uint8_t pb[64];
+    memset(&p, 0, sizeof p);
+    p.seq = 1, p.area = AREA_X;
+    const size_t pn = coop_owner_present_pack(pb, sizeof pb, &p);
+    assert(pn && push_to(2, 3, 0, pb, pn));                                                  /* ... and one list to B, which has heard it */
+    step(250);
+    assert(coop_world_players(world[1]) == 2 && coop_world_players(world[2]) == 3 && owner_of(2, 0) == 1);
+    assert(hit(2, 0, 1) == 400 - 55 && view_of(2, 0).pct == 180 && view_of(2, 0).provisional);   /* B counts three players: 180% for now */
+    step(3000);
+    assert(view_of(1, 0).pct == 140 && view_of(2, 0).pct == 140 && !view_of(2, 0).provisional);   /* the owner counts two: the life is at 140% */
+    assert(world[2]->stats.hits_provisional == 1 && world[2]->stats.pct_replaced == 1 && world[1]->stats.pct_replaced == 0 && own_total(2, 0) == 55);   /* the hit before keeps its units */
+    assert(hit(2, 0, 1) == 345 - 71 && own_total(2, 0) == 55 + 71 && world[2]->stats.hits_provisional == 1);   /* from the owner's percentage on, B counts what the owner does */
+    puts("PASS world enemies: a game that is not the owner counts its first hit at its own count, provisionally; the owner's percentage replaces it, a different one is counted and the hit keeps its units");
+}
+
+static void a_provisional_life_stops_being_provisional_when_its_game_becomes_the_owner(void) {
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    refresh_rooms();
+    step(16);
+    load(1, 0, LIFE4), load(2, 0, LIFE4), load(3, 0, LIFE4);
+    step(4000);
+    assert(owner_of(2, 0) == 1 && owner_of(3, 0) == 1 && coop_world_players(world[2]) == 3);
+    assert(hit(2, 0, 1) == 400 - 55 && view_of(2, 0).started && view_of(2, 0).pct == 180);   /* B does not own it: the percentage is its own count's (A, B and C) ... */
+    assert(view_of(2, 0).provisional && world[2]->stats.hits_provisional == 1);              /* ... until the owner's reaches it */
+    leave(1);                                                                                /* the owner leaves before it has heard of the hit: nobody told B its percentage */
+    step(3000);
+    assert(owner_of(2, 0) == 2 && owner_of(3, 0) == 2 && coop_world_players(world[2]) == 2);
+    CoopWorldEnemyView v = view_of(2, 0);
+    assert(v.started && v.mine && v.pct == 180 && !v.provisional);                           /* it owns the enemy now: the percentage is the life's, and the hit counted keeps its units */
+    assert(hit(2, 0, 1) == 345 - 55 && own_total(2, 0) == 110 && world[2]->stats.hits_provisional == 1 && world[2]->stats.pct_replaced == 0);
+    step(600);
+    v = view_of(3, 0);
+    assert(v.started && v.pct == 180 && !v.provisional && v.total == 110);                  /* C, told by the owner, counts what it counts */
+    puts("PASS world enemies: a provisional life is the life's percentage once its game becomes the owner (the owner left), and the game that is told it by the new owner takes it");
+}
+
+/* B's life is provisional (it counts three players, A two) when its ledger learns that the life ended without a death (white box: the abandon is put into it). The first percentage of the next life
+   is A's seed, and the provisional percentage of the life that ended is not the one it replaces. */
+static void the_provisional_percentage_of_a_life_that_ended_is_not_replaced(void) {
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    present[3] = 1;
+    set_room(3, 1, COOP_WORLD_ENEMIES, AREA_X);
+    refresh_rooms();
+    frozen[3] = 1;
+    step(16);
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    step(4000);
+    CoopOwnerPresent p;
+    uint8_t pb[64], sb[400];
+    memset(&p, 0, sizeof p);
+    p.seq = 1, p.area = AREA_X;
+    const size_t pn = coop_owner_present_pack(pb, sizeof pb, &p);
+    assert(pn && push_to(2, 3, 0, pb, pn));
+    step(250);
+    assert(hit(2, 0, 1) == 400 - 55 && view_of(2, 0).provisional && view_of(2, 0).pct == 180);
+    assert(coop_ledger_abandon(&world[2]->ledger, foe(0), clock_ms) == 1);                  /* (before A's seed reaches it) */
+    step(8);
+    assert(view_of(2, 0).gen == 2 && !view_of(2, 0).started);
+    const size_t sn = seed_msg_of(sb, sizeof sb, AREA_X, 0, 2, 140, SESSION[1], 71);        /* the owner's seed for the next life */
+    assert(sn && push_to(2, 1, 1, sb, sn));
+    step(50);
+    assert(view_of(2, 0).started && view_of(2, 0).pct == 140 && !view_of(2, 0).provisional && view_of(2, 0).total == 71);
+    assert(world[2]->stats.pct_replaced == 0 && world[2]->stats.hits_provisional == 1);
+    puts("PASS world enemies: the provisional percentage of a life that ended without a death is not counted as replaced by the seed of the next life");
+}
+
+static void nothing_is_provisional_without_rule_51(void) {
+    join_lossless(COOP_WORLD_ENEMIES, COOP_WORLD_ENEMIES, AREA_X, AREA_X);                   /* every percentage is 100: there is nothing to wait for */
+    step(16);
+    load(1, 0, LIFE4), load(2, 0, LIFE4);
+    step(4000);
+    assert(owner_of(2, 0) == 1 && !view_of(2, 0).provisional && view_of(2, 0).pct == 100);
+    assert(hit(2, 0, 1) == 300 && !view_of(2, 0).provisional && view_of(2, 0).pct == 100 && world[2]->stats.hits_provisional == 0);
+    puts("PASS world enemies: with rule 51 off nothing is provisional: every percentage is 100");
+}
+
 /* ---- the count has a grace: a member that goes quiet (a game that stalls, lists that do not come) counts for COOP_WORLD_COUNT_GRACE_MS (15 s) after its last list, unless it left the room, changed
    area or says it is loading, paused, dead or downed. A list lasts 6 s for the election (who may own): the grace is for the count of a life's percentage only. */
 
 static void the_count_has_a_grace(void) {
     enum { QUIET_MS = 8000 };
     CoopWorldEnemyView v;
-    assert(COOP_OWNER_LIST_TTL_MS == 6000);
+    assert(COOP_WORLD_COUNT_GRACE_MS == 15000 && COOP_OWNER_LIST_TTL_MS == 6000);
     /* a member that goes quiet: the players of the area (a Baba's percentage) and the members that list a boss hold it for 15 s after its last list, not for 6 */
     solo_start(4, COOP_DIFFICULTY_AUTO, COOP_WORLD_ENEMIES);
     load(1, 0, LIFE4);
@@ -3231,6 +3330,10 @@ int main(void) {
     leaving_owner_is_replaced_at_once_after_a_pause();
     a_world_that_runs_again_knows_nothing_it_should_not();
     one_percentage_for_a_life_after_a_stall();
+    a_provisional_percentage_that_the_owner_replaces_is_counted();
+    a_provisional_life_stops_being_provisional_when_its_game_becomes_the_owner();
+    the_provisional_percentage_of_a_life_that_ended_is_not_replaced();
+    nothing_is_provisional_without_rule_51();
     the_count_has_a_grace();
     puts("PASS: the shared world's layer");
     return 0;

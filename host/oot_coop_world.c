@@ -1277,12 +1277,13 @@ static void drain_hits(uint64_t now) {
         if (!counted) { W.n.hits_lost++; continue; }
         e->hit_ms = now;
         W.n.hits++;
+        const char *const prov = have && v.provisional ? " (provisional: this game does not own it and the owner's percentage has not reached it)" : "";
         if (W.trace && have && e->boss)
-            hos_log("coop: world: boss %016llx: a hit of %u points counts %u units at %u%% (%u listers): %u of %u units left", (unsigned long long)e->hash, h.points,
-                    had && v0.remaining >= left ? v0.remaining - left : 0, v.pct, v.listers, left, v.base);
+            hos_log("coop: world: boss %016llx: a hit of %u points counts %u units at %u%% (%u listers): %u of %u units left%s", (unsigned long long)e->hash, h.points,
+                    had && v0.remaining >= left ? v0.remaining - left : 0, v.pct, v.listers, left, v.base, prov);
         else if (W.trace && have)
-            hos_log("coop: world: enemy %016llx: a hit of %u points counts %u units at %u%% (%u players in the area): %u of %u units left", (unsigned long long)e->hash,
-                    h.points, coop_world_scaled_damage(h.points, v.pct), v.pct, players, left, v.base);
+            hos_log("coop: world: enemy %016llx: a hit of %u points counts %u units at %u%% (%u players in the area): %u of %u units left%s", (unsigned long long)e->hash,
+                    h.points, coop_world_scaled_damage(h.points, v.pct), v.pct, players, left, v.base, prov);
     }
     W.n.hits_lost += __atomic_exchange_n(&LP.lost, 0, __ATOMIC_RELAXED);
 }

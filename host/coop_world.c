@@ -666,29 +666,40 @@ unsigned coop_world_damage_rule(const CoopRules *rules) {
     return 0;
 }
 
-/* The percentage a life that started now would have: an enemy's by the players in the area, a boss's by the members that count for it (the fit ones and the silent ones within the grace,
-   this game included, ready or not). */
+/* The percentage a life that the OWNER started now would have: an enemy's by the players in the area, a boss's by the members that count for it (the fit ones and the silent ones
+   within the grace, this game included, ready or not). */
 static unsigned default_pct(const CoopWorld *w, const CoopWorldEnemy *e) {
     return e->boss ? coop_world_boss_pct(w->room.difficulty, popcount(coop_owner_counted(&w->owner, e->id, COOP_WORLD_COUNT_GRACE_MS)))
                    : coop_world_life_pct(w->room.difficulty, coop_world_players(w));
 }
 
-/* A life starts: its percentage is fixed for as long as it lasts, whoever joins or leaves meanwhile, and this game's carry starts at 0. */
+/* Another member owns the enemy this game lists, and the rule scales lives: the percentage of its life is that member's, and this game has not been told it yet. */
+static int owner_is_another(const CoopWorld *w, const CoopWorldEnemy *e) {
+    const int owner = coop_owner_owner(&w->owner, e->id, NULL);
+    return w->room.difficulty == COOP_DIFFICULTY_AUTO && owner && owner != w->room.self;
+}
+
+/* A life starts here (this game's own first hit, the first total another player sends, or an enemy the others hit before this game listed it). A life has ONE percentage, the
+   OWNER's: it is fixed as the owner's life starts, by the owner's count, and told to every game that lists the enemy (a SEED, a hand-over's state), whoever joins or leaves meanwhile. A
+   game that does not own the enemy has not been told it when its life starts, so it starts the life at its own count (pct_now, else the count now) and marks it provisional until the owner's
+   percentage replaces it (adopt_pct counts the replacements that differ). The owner counts the same members for as long as COOP_WORLD_COUNT_GRACE_MS says, so the two agree unless the
+   games see other members for longer than that. This game's carry starts at 0. */
 static void start_life(CoopWorld *w, CoopWorldEnemy *e, unsigned pct_now) {
     const unsigned max = e->boss ? COOP_WORLD_BOSS_PCT_MAX : COOP_WORLD_LIFE_PCT_MAX;
     unsigned pct = pct_now ? pct_now : default_pct(w, e);
     if (pct < 100) pct = 100;
     if (pct > max) pct = max;
-    e->started = 1, e->pct = pct, e->carry = 0;
+    e->started = 1, e->pct = pct, e->carry = 0, e->provisional = (uint8_t)owner_is_another(w, e);
 }
 
 /* The owner's percentage is this game's for the life it names (a SEED, a hand-over's state): only the life this game has, and a percentage the class allows. The life
-   starts here if it had not; another percentage than this game's own restarts its carry. */
+   starts here if it had not; another percentage than this game's own restarts its carry; a provisional percentage of a life that had started is the owner's from now on (and
+   a different one is counted: the flag of a life that ended is not read, a life that starts again sets it). */
 static void adopt_pct(CoopWorld *w, CoopWorldEnemy *e, uint32_t gen, unsigned pct) {
-    (void)w;
     if (gen != e->gen || !pct_ok(e, pct)) return;
+    if (e->started && e->provisional && e->pct != pct) w->stats.pct_replaced++;
     if (!e->started || e->pct != pct) e->carry = 0;
-    e->started = 1, e->pct = pct;
+    e->started = 1, e->pct = pct, e->provisional = 0;
 }
 
 static uint32_t remaining_of(const CoopWorld *w, const CoopWorldEnemy *e) {
@@ -769,6 +780,7 @@ int coop_world_enemy_view(const CoopWorld *w, CoopObjectId id, CoopWorldEnemyVie
     if (!e || e->gone || !out) return 0;
     const int owner = coop_owner_owner(&w->owner, id, NULL), killed = enemy_killed(w, e);
     out->owner = owner, out->mine = owner == w->room.self, out->boss = e->boss, out->ready = e->ready, out->started = e->started, out->killed = killed, out->gen = e->gen;
+    out->provisional = e->started ? e->provisional : owner_is_another(w, e);
     out->pct = e->started ? e->pct : default_pct(w, e);
     out->listers = popcount(coop_owner_listers(&w->owner, id)), out->carry = e->started ? e->carry : 0;
     out->total = killed ? 0 : coop_ledger_total(&w->ledger, id);
@@ -781,6 +793,7 @@ uint32_t coop_world_enemy_hit(CoopWorld *w, CoopObjectId id, uint32_t damage, un
     CoopWorldEnemy *e = damage && enemies_on(w) ? enemy_find(w, id) : NULL;
     if (!e || e->gone || enemy_killed(w, e)) return 0;
     if (!e->started) start_life(w, e, pct_now);
+    if (e->provisional) w->stats.hits_provisional++;
     uint32_t units, carry = e->carry;
     if (e->boss) units = coop_world_scaled_damage_carry(damage, e->pct, carry, &carry), e->carry = (uint16_t)carry;   /* (a boss: this game's own hits count exactly what the percentage says) */
     else units = coop_world_scaled_damage(damage, e->pct);
@@ -835,7 +848,7 @@ static void answer_asks(CoopWorld *w, uint64_t now) {
 }
 
 /* A life this game lists that ended without a death (this game's own abandon or another game's RESET) starts over here: the next generation and no life yet (its
-   first total, own or remote, or a SEED, starts it with its own percentage). The game side's readiness is a fact of the actor and stays. */
+   first total, own or remote, or a SEED, starts it with its percentage). The game side's readiness is a fact of the actor and stays. */
 static void restart_life(CoopWorldEnemy *e, uint32_t gen) {
     e->gen = gen, e->started = 0;
 }
@@ -848,13 +861,15 @@ static int orphaned(const CoopWorld *w, const CoopWorldEnemy *e) {
 }
 
 /* Once a frame, after the engines: a life the room ended leaves the election (the engine is told once), a life that ended without a death starts over, a life
-   another game began (its first total arrived) starts here at the count this game sees now, and a boss that has been orphaned for COOP_WORLD_ABANDON_MS is
-   abandoned: its life ends here and everyone is told (a RESET), so that a game that comes back to a Gohma of full life does not meet the totals of a fight
-   nobody is in. */
+   another game began (its first total arrived) starts here at the count this game sees now (provisional, if another game owns it, until that game's percentage arrives), a
+   provisional life of an enemy this game owns now (the owner left or was replaced) is no longer provisional: its percentage is the life's, and a boss that has been
+   orphaned for COOP_WORLD_ABANDON_MS is abandoned: its life ends here and everyone is told (a RESET), so that a game that comes back to a Gohma of full life does not meet
+   the totals of a fight nobody is in. */
 static void enemies_frame(CoopWorld *w, uint64_t now) {
     for (unsigned i = 0; i < COOP_WORLD_ENEMIES_MAX; i++) {
         CoopWorldEnemy *e = &w->enemy[i];
         if (!e->used) continue;
+        if (e->provisional && !e->gone && coop_owner_owner(&w->owner, e->id, NULL) == w->room.self) e->provisional = 0;
         if (enemy_killed(w, e)) {
             if (!e->forgot) coop_owner_forget(&w->owner, e->id), e->forgot = 1;
         } else if (coop_ledger_gen(&w->ledger, e->id) > e->gen) {

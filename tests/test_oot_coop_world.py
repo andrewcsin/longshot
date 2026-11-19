@@ -550,6 +550,12 @@ MUTATIONS = {
     "gohma-line-waits": ("her death waits: an event plays", "her death waits"),
     "gohma-line-given-up": ("given up (she is never deleted)", "given up"),
     "gohma-line-hit": ("a hit of %u points counts %u units at %u%% (%u listers)", "a hit of %u points counts %u units at %u%% (%u players)"),
+    # a hit counted before the owner's percentage reached this game says so
+    "provisional-hit-not-said": ("const char *const prov = have && v.provisional ?", "const char *const prov = have && 0 ?"),
+    "provisional-said-for-every-hit": ("const char *const prov = have && v.provisional ?", "const char *const prov = have ?"),
+    "provisional-words": ("(provisional: this game does not own it and the owner's percentage has not reached it)", "(provisional)"),
+    "provisional-not-said-of-a-boss": ("had && v0.remaining >= left ? v0.remaining - left : 0, v.pct, v.listers, left, v.base, prov);", "had && v0.remaining >= left ? v0.remaining - left : 0, v.pct, v.listers, left, v.base, \"\");"),
+    "provisional-not-said-of-a-baba": ("h.points, coop_world_scaled_damage(h.points, v.pct), v.pct, players, left, v.base, prov);", "h.points, coop_world_scaled_damage(h.points, v.pct), v.pct, players, left, v.base, \"\");"),
     # the damage the local Link takes (rule 52)
     "damage-rule-not-read": ("W.damage_rule = (int)coop_world_damage_rule(&offer.rules);", "W.damage_rule = 0;"),
     "damage-rule-always-on": ("W.damage_rule = (int)coop_world_damage_rule(&offer.rules);", "W.damage_rule = 1;"),

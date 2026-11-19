@@ -412,6 +412,9 @@ static int host_ab_value(const char *name, int normal) { return hos_ab_value(nam
    (SDL's text input stopped: no input method's window over the game) */
 void hos_display_paste(void);   /* display.c, posix/display_sdl.c: the clipboard's first line put in, on the window's thread */
 enum { TEXT_QUEUE = 256 };
+/* Private queue tag, stripped before take_text returns. Clipboard delivery is
+   asynchronous: a controller's explicit paste must survive Keyboard Auto/Off. */
+#define TEXT_PASTED 0x80000000u
 static SRWLOCK text_lock = SRWLOCK_INIT;
 static uint32_t text_queue[TEXT_QUEUE];
 static unsigned text_first, text_n;
@@ -426,6 +429,9 @@ void hos_text_put(uint32_t c) {
     if (text_n < TEXT_QUEUE) text_queue[(text_first + text_n++) % TEXT_QUEUE] = c;
     ReleaseSRWLockExclusive(&text_lock);
 }
+/* Clipboard characters keep their source until dequeue; keyboard paste shortcuts
+   check the policy before asking for the clipboard, controller paste does not. */
+void hos_text_paste(uint32_t c) { hos_text_put(c | TEXT_PASTED); }
 /* UTF-8 typed (SDL's text input) or pasted (first_line: up to its first line break), a character at a time; a broken
    sequence is left out */
 void hos_text_put_utf8(const char *s, int first_line) {
@@ -437,7 +443,7 @@ void hos_text_put_utf8(const char *s, int first_line) {
         while (more > 0 && got < more && ((unsigned char)*s & 0xc0) == 0x80) c = c << 6 | ((unsigned char)*s++ & 0x3fu), got++;
         if (more < 0 || got < more) continue;
         if (first_line && (c == '\n' || c == '\r')) break;
-        hos_text_put(c);
+        if (first_line) hos_text_paste(c); else hos_text_put(c);
     }
 }
 static int host_take_text(int focus, uint32_t *out, int max) {
@@ -446,7 +452,18 @@ static int host_take_text(int focus, uint32_t *out, int max) {
     int n = 0;
     AcquireSRWLockExclusive(&text_lock);
     if (focus == HOS_TEXT_OFF) text_n = 0;
-    for (; n < max && text_n; n++, text_n--, text_first = (text_first + 1) % TEXT_QUEUE) out[n] = text_queue[text_first];
+    if (!hos_keyboard_counts(0)) {
+        /* Drain every suppressed event, even behind a paste larger than max:
+           re-enabling the keyboard must never replay an old Enter or Escape. */
+        unsigned kept = 0;
+        for (unsigned i = 0; i < text_n; ++i) {
+            const uint32_t c = text_queue[(text_first + i) % TEXT_QUEUE];
+            if (c & TEXT_PASTED) text_queue[(text_first + kept++) % TEXT_QUEUE] = c;
+        }
+        text_n = kept;
+    }
+    for (; n < max && text_n; n++, text_n--, text_first = (text_first + 1) % TEXT_QUEUE)
+        out[n] = text_queue[text_first] & ~TEXT_PASTED;
     ReleaseSRWLockExclusive(&text_lock);
     return n;
 }

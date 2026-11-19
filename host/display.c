@@ -387,6 +387,7 @@ static void menu_press(HWND w, LPARAM lp, LONG bit) {   /* (a click while the me
 }
 /* (longshot) the clipboard's first line into the Insert menu's text field that has the keyboard (Ctrl+V, Shift+Insert, or the
    menu's own Paste: WM_APP + 12), as typed: its characters as code points, a pair of UTF-16 halves as one */
+void hos_text_paste(uint32_t c);   /* rx_backend.c: clipboard provenance survives Keyboard Auto/Off */
 static void paste_clipboard(HWND w) {
     if (!hos_text_focus() || !OpenClipboard(w)) return;
     HANDLE data = GetClipboardData(CF_UNICODETEXT);
@@ -394,7 +395,7 @@ static void paste_clipboard(HWND w) {
     for (size_t i = 0; t && t[i] && t[i] != '\r' && t[i] != '\n'; i++) {
         uint32_t c = t[i];
         if (c >= 0xD800 && c < 0xDC00 && t[i + 1] >= 0xDC00 && t[i + 1] < 0xE000) c = 0x10000 + ((c - 0xD800) << 10) + (t[++i] - 0xDC00);
-        hos_text_put(c);
+        hos_text_paste(c);
     }
     if (t) GlobalUnlock(data);
     CloseClipboard();
@@ -513,8 +514,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             if (!mod) set_fullscreen(w, !fullscreen);
         }
         if (hos_text_focus()) {   /* (a text field of the Insert menu has the keyboard: its editing keys, repeats too, and paste) */
+            int hos_keyboard_counts(int key);
             if ((wp == 'V' && GetKeyState(VK_CONTROL) < 0) || (wp == VK_INSERT && GetKeyState(VK_SHIFT) < 0)) {
-                if (!(lp & (1 << 30))) paste_clipboard(w);
+                if (!(lp & (1 << 30)) && hos_keyboard_counts((int)wp)) paste_clipboard(w);
             }
             else if (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_HOME || wp == VK_END || wp == VK_BACK || wp == VK_DELETE ||
                      wp == VK_RETURN || wp == VK_ESCAPE)

@@ -132,10 +132,11 @@ static void paste_clipboard(void) {   /* (the clipboard's first line, as typed) 
     hos_sdl_free(t);
 }
 static void text_key(const HosSdlEvent *e) {
+    int hos_keyboard_counts(int key);
     static const struct { int scancode, vk; } keys[] = {{80, VK_LEFT}, {79, VK_RIGHT}, {74, VK_HOME}, {77, VK_END}, {42, VK_BACK},
                                                        {76, VK_DELETE}, {40, VK_RETURN}, {88, VK_RETURN}, {41, VK_ESCAPE}};
     if ((e->key == 'v' && (e->mod & 0xC0)) || (e->scancode == 73 && (e->mod & 3))) {   /* (Ctrl+V, Shift+Insert) */
-        if (!e->repeat) paste_clipboard();
+        if (!e->repeat && hos_keyboard_counts(0)) paste_clipboard();
         return;
     }
     for (size_t i = 0; i < sizeof keys / sizeof keys[0] && !(e->mod & 0x300); i++)   /* (not with Alt: Alt+Enter is fullscreen) */

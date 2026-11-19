@@ -1,0 +1,32 @@
+{
+  "name": "@longshot/mod-tools",
+  "version": "0.1.0",
+  "description": "The longshot-mod command: runs a mod's tests against the fake game, with no game and no dump. Later: dev, lint, pack, publish.",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "bin": {
+    "longshot-mod": "bin/longshot-mod.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    }
+  },
+  "files": [
+    "bin",
+    "lib"
+  ],
+  "dependencies": {
+    "@longshot/api": "~0.1.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://git.magicbean.dev/MagicBeanDev/Longshot.git",
+    "directory": "modapi/packages/mod-tools"
+  }
+}

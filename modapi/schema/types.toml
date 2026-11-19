@@ -1,0 +1,87 @@
+# Types shared by the namespaces (docs/modding/api-schema.md#types). A type is one of the value model's: bool, int (a whole
+# number within +-2^53, so every language holds it exactly), number (a double), string (UTF-8), bytes, value (any of
+# these, for log), list<T>, a record or an enum below, and T? for "T or nothing". Units are the game's, written down.
+
+[[enum]]
+name = "GameMode"
+since = "0.1"
+doc = "What the game is doing at the frame's serial point."
+values = [
+  { name = "title", doc = "The title screen and the file select. There is no Link." },
+  { name = "loading", doc = "A map is loading." },
+  { name = "play", doc = "Link is in a map and the game runs." },
+  { name = "paused", doc = "The pause menu is open; the map is loaded but time stands still." },
+  { name = "movie", doc = "A cutscene or a movie has control." },
+]
+
+[[enum]]
+name = "Age"
+since = "0.1"
+doc = "Link's age."
+values = [
+  { name = "child", doc = "Young Link." },
+  { name = "adult", doc = "Adult Link." },
+]
+
+[[record]]
+name = "Vec3"
+since = "0.1"
+doc = "A position or a velocity in the game's world, along the game's own axes, in metres (or metres a second)."
+fields = [
+  { name = "x", type = "number", doc = "Along the world's x axis." },
+  { name = "y", type = "number", doc = "Along the world's y axis." },
+  { name = "z", type = "number", doc = "Along the world's z axis." },
+]
+
+[[record]]
+name = "GameState"
+since = "0.1"
+doc = "The game's state as a whole: a copy made when it was asked for."
+fields = [
+  { name = "mode", type = "GameMode", doc = "What the game is doing." },
+  { name = "map", type = "string?", doc = "The current map's name from Longshot's name list; nothing on the title screen." },
+  { name = "age", type = "Age?", doc = "Link's age; nothing on the title screen." },
+  { name = "timeOfDay", type = "number?", doc = "The time of day in the game, in hours from 0 up to 24; nothing on the title screen.", feature = "game.timeOfDay" },
+]
+
+[[record]]
+name = "GameVersion"
+since = "0.1"
+doc = "Which game build and which Longshot are running, so one mod can support several."
+fields = [
+  { name = "build", type = "string", doc = "The game build's id, as lower-case hex: the id the site table and emulator mods' folders use." },
+  { name = "longshot", type = "string", doc = "The Longshot release, such as `0.9.0`." },
+]
+
+[[record]]
+name = "Player"
+since = "0.1"
+doc = """Link, as a copy made when it was asked for. When `present` is false (the title screen, loading) the other \
+fields are 0. A field whose feature this build lacks (`longshot.has()`) reads 0 too: name the feature in the \
+manifest's `requires` to keep the mod off such a build instead."""
+fields = [
+  { name = "present", type = "bool", doc = "Whether Link exists in a map right now." },
+  { name = "pos", type = "Vec3", doc = "Where Link stands, in metres.", feature = "player.pos" },
+  { name = "vel", type = "Vec3", doc = "Link's velocity, in metres a second.", feature = "player.vel" },
+  { name = "life", type = "int", doc = "Link's health, in quarter hearts.", feature = "player.life" },
+  { name = "maxLife", type = "int", doc = "Link's heart containers, in quarter hearts.", feature = "player.life" },
+  { name = "rupees", type = "int", doc = "The rupees Link carries.", feature = "player.rupees" },
+  { name = "wallet", type = "int", doc = "How many rupees the wallet holds.", feature = "player.rupees" },
+]
+
+[[record]]
+name = "FrameEvent"
+since = "0.1"
+doc = "What `frame` carries."
+fields = [
+  { name = "frame", type = "int", doc = "Game frames since the game started; frames the renderer generates do not count." },
+  { name = "dt", type = "number", doc = "Seconds of real time since the previous game frame." },
+]
+
+[[record]]
+name = "UpdateEvent"
+since = "0.1"
+doc = "What `update` carries."
+fields = [
+  { name = "frame", type = "int", doc = "The same count as `frame`'s, for the same game frame." },
+]

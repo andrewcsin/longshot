@@ -1,0 +1,72 @@
+# The Longshot modding API's schema, its root file. Everything a mod's script can call, hear or be refused is declared
+# in this folder, and modapi/generate.py makes the host's C bindings, longshot.d.ts, the reference, the permission
+# table and the fake game's copy of the schema from it (docs/modding/api-schema.md). Edit here, then run
+#
+#     python -I modapi/generate.py
+#
+# and commit the schema and what it generated together. The format is described in docs/modding/api-schema.md#the-schema.
+# Nothing here comes from the game: names and meanings are written by hand, and there are no addresses.
+
+[api]
+# major.minor. While the major is 0, a minor may break (Modding API Spec 14.1); every since below is 0.x.
+version = "0.1"
+# The namespaces, in the order the outputs list them. Each is the file <name>.toml beside this one; "longshot" is
+# the global itself.
+namespaces = ["longshot", "log", "game", "game.flags", "player"]
+
+# ---- where script runs ----
+
+[[context]]
+name = "mod"
+doc = "The mod's own interpreter, run only in the serial phases of the frame."
+
+[[context]]
+name = "worker"
+doc = "A worker the mod started: it computes and answers, and has no game API except `log` (spec 7.4)."
+
+[[thread]]
+name = "main"
+doc = "The game's main thread."
+
+[[phase]]
+name = "acquire"
+thread = "main"
+doc = """The main thread's window acquire, reached once per game frame in play, menus, pause, loading and movies \
+(Modding API Plan, S1). Frames the renderer generates do not reach it. The game's background threads (actor \
+creation and deletion, loading, placement) keep running through it, so each service says what is consistent here."""
+
+# ---- what a call can be refused with ----
+
+[[error]]
+name = "PermissionDenied"
+doc = "The mod does not hold the permission the call needs. The message names the permission."
+
+[[error]]
+name = "NotAvailable"
+doc = "The feature does not exist in this game build (`longshot.has()` says false). The message names the feature."
+
+[[error]]
+name = "WrongContext"
+doc = "The call is not allowed where it was made, for example a game call from a worker."
+
+[[error]]
+name = "BadArgument"
+doc = "An argument has the wrong type, is out of range, or is missing. The message names the argument."
+
+[[error]]
+name = "UnknownName"
+doc = "A name (a flag, a map, an item) is not in the name list of this game build."
+
+[[error]]
+name = "LimitExceeded"
+doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 100 log lines a second."
+
+# ---- permissions ----
+# Only the permissions something in the schema needs. The rest of the spec's table (12.4) arrives with the namespaces
+# that use them. "none" is not a permission: it is what a member that needs no grant says.
+
+[[permission]]
+name = "state.read"
+risk = "low"
+told = "Can see what happens in your game"
+since = "0.1"

@@ -1,0 +1,38 @@
+# Example mods
+
+Five example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
+tests in the fake game (`test/*.test.js`) and a README. They use only API 0.1 (the [reference](reference.md)), and hold
+no game data: map and flag names in them are made up.
+
+Run an example's tests from the root of a Longshot checkout, with Node 22 or later (no game, no dump, no install):
+
+```sh
+node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/<folder>
+```
+
+`tests/test_modapi_schema.py` runs every example's tests this way when Node is there, and skips them, saying so, when
+it is not.
+
+| Example | What it shows | Its tests |
+|---|---|---|
+| [heart-log](../../modapi/examples/heart-log) | The smallest useful mod, the one [the guide](scripting.md) walks through: one permission, one required feature, an `update` listener reading `player.state()` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log` |
+| [speedrun-timer](../../modapi/examples/speedrun-timer) | Both events of a frame, each for its job (`frame` counts time, `update` reads `game.state()`), map changes and modes, and `requires` for the features it cannot do without | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/speedrun-timer` |
+| [flag-tracker](../../modapi/examples/flag-tracker) | `game.flags` read safely (`exists` before `get`), reporting changes rather than every frame, and a fallback with `longshot.has()` where a build cannot read flags | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/flag-tracker` |
+| [lib-and-dependent](../../modapi/examples/lib-and-dependent) | A library mod and a mod that depends on it with a version bound, and manifest variants the resolver refuses or reorders (too old, pinned, missing, off, optional, incompatible, a cycle and its fix with `~`). API 0.1 has no calls between mods, so the dependency is the manifests' alone | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib` and `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/dependent`; the resolver cases and the packages: `python -I tests/test_mod_manifest.py --cc gcc` and `python -I tests/test_mod_examples.py --cc gcc` |
+| [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published.** It breaks each rule on purpose: its tests check `PermissionDenied`, `LimitExceeded`, a `Timeout`, `BadArgument` (a wrong type, a missing argument, a lone surrogate, an unknown event), a thrown error, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
+
+To start a mod of your own, copy heart-log (or the example closest to what you want) and change its `id` and `name`.
+Do not copy misbehaving.
+
+## What API 0.1 does not have yet
+
+Writing the examples found these gaps; each arrives with a later namespace ([the API schema](api-schema.md#where-the-later-namespaces-go)):
+
+- **Calls between mods.** A library cannot be imported (`import "mod:owner/name"` is refused by the fake game, and the
+  `mods` namespace is M7), so lib-and-dependent's dependent keeps its own copy of the library's helper.
+- **A version range.** A dependency takes one operator (`>= 1.1.0`) and an id may not be listed twice, so an upper
+  bound cannot be written beside a lower one.
+- **A number argument.** No function of API 0.1 takes a number, so a mod cannot pass `NaN` or an infinity: misbehaving
+  shows that check on the fake game's own `setPlayer` and `setState`.
+- **A second permission.** With `state.read` the only one, a `PermissionDenied` can only come from a mod without it,
+  at load.

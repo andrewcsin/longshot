@@ -41,7 +41,7 @@ heart-log/
 ```
 
 The repository has this mod complete in [`modapi/examples/heart-log`](../../modapi/examples/heart-log): copy it to
-start.
+start. [The other examples](examples.md) show timers, flags, dependencies and what each fault looks like.
 
 ### The manifest
 

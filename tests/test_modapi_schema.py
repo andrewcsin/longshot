@@ -2,8 +2,9 @@
 the fake game's schema.json, the reference, the permission table and the guide's generated blocks are what
 `python -I modapi/generate.py` makes from modapi/schema/*.toml now, and the header compiles as C and as C++, with and
 without LSAPI_IMPLEMENTATION, with no warning (docs/modding/api-schema.md). The generator's check also compares
-the fake game's services.js with the schema, as text. With Node 22 or later on the PATH, the example mod's tests run in
-the fake game (`longshot-mod test modapi/examples/heart-log`); without it that part is skipped and says so.
+the fake game's services.js with the schema, as text. With Node 22 or later on the PATH, every example mod's tests run in
+the fake game (`longshot-mod test` in each folder of modapi/examples with a mod.json, docs/modding/examples.md); without
+it that part is skipped and says so.
 
 python -I -B tests/test_modapi_schema.py [--cxx COMPILER]
 """
@@ -61,10 +62,16 @@ def check_compiles(cxx):
     print("PASS: host/modapi/longshot_api.h compiles as C11 and C++17, with and without LSAPI_IMPLEMENTATION")
 
 
-def check_example():
+def example_mods():
+    """Every example mod's folder: those under modapi/examples with a mod.json (lib-and-dependent holds two)"""
+    examples = ROOT / "modapi" / "examples"
+    return sorted(f.parent for f in examples.rglob("mod.json") if "node_modules" not in f.relative_to(examples).parts)
+
+
+def check_examples():
     node = shutil.which("node")
     if not node:
-        print("SKIP: no node on the PATH: the example's tests in the fake game did not run")
+        print("SKIP: no node on the PATH: the examples' tests in the fake game did not run")
         return
     r = subprocess.run([node, "--version"], capture_output=True, text=True)
     try:
@@ -72,15 +79,22 @@ def check_example():
     except ValueError:
         major = 0
     if major < 22:
-        print("SKIP: node %s is older than 22: the example's tests in the fake game did not run" % r.stdout.strip())
+        print("SKIP: node %s is older than 22: the examples' tests in the fake game did not run" % r.stdout.strip())
         return
-    cmd = [node, str(ROOT / "modapi" / "packages" / "mod-tools" / "bin" / "longshot-mod.js"), "test",
-           str(ROOT / "modapi" / "examples" / "heart-log")]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=300)
-    if r.returncode != 0:
-        raise SystemExit("FAIL: the example mod's tests in the fake game:\n" + r.stdout + r.stderr)
-    print(r.stdout.strip())
-    print("PASS: the example mod's tests pass in the fake game")
+    mods = example_mods()
+    if not any(m.name == "heart-log" for m in mods):
+        raise SystemExit("FAIL: no modapi/examples/heart-log/mod.json: the examples were not found")
+    failed = []
+    for mod in mods:
+        cmd = [node, str(ROOT / "modapi" / "packages" / "mod-tools" / "bin" / "longshot-mod.js"), "test", str(mod)]
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=300)
+        if r.returncode != 0:
+            failed.append("%s:\n%s%s" % (mod.relative_to(ROOT).as_posix(), r.stdout, r.stderr))
+        else:
+            print(r.stdout.strip())
+    if failed:
+        raise SystemExit("FAIL: example mods' tests in the fake game:\n" + "\n".join(failed))
+    print("PASS: the tests of %d example mods pass in the fake game" % len(mods))
 
 
 def main():
@@ -88,7 +102,7 @@ def main():
     ap.add_argument("--cxx", help="a C++ compiler driver (g++, clang++) to compile the header with")
     args = ap.parse_args()
     check_generated()
-    check_example()
+    check_examples()
     if args.cxx:
         check_compiles(args.cxx)
 

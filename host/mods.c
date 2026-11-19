@@ -130,10 +130,16 @@ static void put(const char *key, const char *host, const char *rel, uint64_t siz
     } else {
         if (!is_dir && !table[i].is_dir && table[i].mod >= 0 && table[i].mod != mod) {
             mods[table[i].mod].overridden++;
-            if (nunder == cap_under) under = (Under *)realloc(under, sizeof *under * (size_t)(cap_under = cap_under ? cap_under * 2 : 64));
-            under[nunder] = (Under){table[i].key, table[i].host, table[i].mod, nunder};   /* (its path: kept for the merge) */
-            nunder++;
-            table[i].host = NULL;
+            if (nunder == cap_under) {
+                const int cap = cap_under ? cap_under * 2 : 64;
+                Under *grown = (Under *)realloc(under, sizeof *under * (size_t)cap);
+                if (grown) under = grown, cap_under = cap;
+            }
+            if (nunder < cap_under) {   /* (no memory for it: not merged, the lower mod's whole file is served, as before) */
+                under[nunder] = (Under){table[i].key, table[i].host, table[i].mod, nunder};   /* (its path: kept for the merge) */
+                nunder++;
+                table[i].host = NULL;
+            }
         }
         free(table[i].host);
         free(table[i].rel);
@@ -169,11 +175,11 @@ static int game_file(const char *rel, char *out, size_t cap) {
 }
 
 /* a RomFS path in the game's own case: the size table's keys are CRC32s of the game's paths, and a mod may ship ui/... where
-   the game has UI/... (Windows finds the game's file either way). Each part's name as the game's folder has it; the path as it
-   is where the game has no such file, and where the file system tells the cases apart itself */
+   the game has UI/... (Windows finds the game's file either way; elsewhere game_file does not: game_file_cased). Each part's
+   name as the game's folder has it (FindFirstFileA ignores case on Windows, and host/posix's does too); the path as it is where
+   the game has no such file */
 static void game_case(const char *rel, char *out, size_t cap) {
     snprintf(out, cap, "%s", rel);
-#ifdef _WIN32
     if (!hos_romfs_dir) return;
     char dir[MAX_PATH], pat[MAX_PATH];
     snprintf(dir, sizeof dir, "%s", hos_romfs_dir);
@@ -194,7 +200,15 @@ static void game_case(const char *rel, char *out, size_t cap) {
         if (!sep) break;
         at = end + 1;
     }
-#endif
+}
+
+/* game_file for a mod's path in any case: a mod may ship pack/actor/x.pack.zs where the game has Pack/Actor/X.pack.zs, which
+   Windows finds as it is and a case-sensitive file system (Linux) only in the game's own case */
+static int game_file_cased(const char *rel, char *out, size_t cap) {
+    if (game_file(rel, out, cap)) return 1;
+    char cased[MAX_PATH];
+    game_case(rel, cased, sizeof cased);
+    return strcmp(cased, rel) && game_file(cased, out, cap);
 }
 
 /* a mod's romfs folder, recursively: rel is the path inside the RomFS so far ("" at its root) */
@@ -876,11 +890,14 @@ typedef struct { int merged, cached, kept, unreadable; } MergeCount;
 static void merge_one(Entry *e, const Under *u, int nu, MergeCount *count) {
     char game[MAX_PATH], path[MAX_PATH], record[MAX_PATH + 8];
     uint8_t magic[4];
-    if (!ends_ci(e->rel, ".zs") || !game_file(e->rel, game, sizeof game) || hos_zs_head(game, magic, 4) != 4 || memcmp(magic, "SARC", 4))
+    if (!ends_ci(e->rel, ".zs") || !game_file_cased(e->rel, game, sizeof game) || hos_zs_head(game, magic, 4) != 4 ||
+        memcmp(magic, "SARC", 4))
         return;   /* (not an archive of the game's: a file two mods have, as before) */
     const int nc = nu + 1;   /* (the copies: u's, then e's own; the game's is number nc) */
     const char *name = strrchr(e->rel, '/') ? strrchr(e->rel, '/') + 1 : e->rel;
-    if (snprintf(path, sizeof path, "%sarchives/%016llx-%s", cache_dir, (unsigned long long)hash_str(e->key), name) >= (int)sizeof path)
+    /* (with room for ".txt.new": hos_zs_write writes through <path>.new in MAX_PATH, and a cut name would be path itself) */
+    if (snprintf(path, sizeof path, "%sarchives/%016llx-%s", cache_dir, (unsigned long long)hash_str(e->key), name) >=
+        (int)sizeof path - 8)
         return;
     snprintf(record, sizeof record, "%s.txt", path);
     uint8_t **z = (uint8_t **)calloc((size_t)nc + 1, sizeof *z);   /* (the copies as they are on disk) */
@@ -1033,7 +1050,7 @@ static int pack_members(const Entry *e, const char *host, const Restbl *base, Re
         *why = "the mod's copy cannot be decompressed";
         return -1;
     }
-    if (game_file(e->rel, game, sizeof game) && !(orig = hos_zs_read(game, &orig_n, PACK_MAX))) {
+    if (game_file_cased(e->rel, game, sizeof game) && !(orig = hos_zs_read(game, &orig_n, PACK_MAX))) {
         free(mod);
         *why = "the game's copy cannot be decompressed";
         return -1;

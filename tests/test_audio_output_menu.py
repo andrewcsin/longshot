@@ -21,6 +21,18 @@ RUN_ALL_ARGS = ["--cxx", "g++"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
+HINT_HELPERS = r"""
+/// A row's hints from a table, the value lo first (nullptr: none for that value)
+const char* hint_in(const char* const* t, int n, int lo, int v, int variant) {
+    return variant <= 0 && v - lo >= 0 && v - lo < n ? t[v - lo] : nullptr;
+}
+#define MENU_HINTS(fn, lo, ...)                                                                                              \
+    const char* fn(int v, int variant) {                                                                                     \
+        static const char* const t[] = {__VA_ARGS__};                                                                        \
+        return hint_in(t, (int)(sizeof t / sizeof t[0]), lo, v, variant);                                                    \
+    }
+"""
+
 FIXTURE = r"""
 #include <algorithm>
 #include <cassert>
@@ -143,8 +155,8 @@ def main():
     assert hints, "no MODULE_HINTS(hn_audio_output, ...)"
     restart = re.search(r'^int speaker_restart_value\(int v\) \{.*\}\n', module, re.M)
     assert restart, "gpu/vk/menu/audio.cpp: no speaker_restart_value"
-    # (the module's hints by vk_menu.cpp's MENU_HINTS, the same table)
-    menu_part = between(menu, "/// A row's hints from a table", "const char* tx_onoff(") + \
+    # (the module's hints by a MENU_HINTS of the fixture's own, the same table as menu_module.h's MODULE_HINTS)
+    menu_part = HINT_HELPERS + \
         hints.group(0).replace("MODULE_HINTS(", "MENU_HINTS(") + restart.group(0) + \
         between(module, "const char* tx_audio_output(int v) {", "void refresh_outputs() {") + \
         between(menu, "const char* ini_key(const Row& r) {", "// (longshot) the controls, kept by the host")

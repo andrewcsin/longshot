@@ -64,6 +64,7 @@
 #include "menu/preset.h"   // (the Quality preset module's, still used here: Auto at the start, its tuning, set_row)
 #include "menu/output.h"   // (the output module's, still used here: the options file, the bug report, the pipeline share)
 #include "menu/upscaler.h"   // (the upscaler module's, still used here: the pipeline share's line, the bug report)
+#include "menu/bindings.h"   // (the Controls page's module, still used here: the grid, the options file, menu_tick)
 #include "menu/nfc.h"   // (the NFC module's, still used here: its tags listed when the menu opens, a scan followed)
 #include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
 #include "auto_settings.h"
@@ -135,15 +136,6 @@ struct Row {
     const menu::Setting* setting = nullptr;   // (#1633: a row a module describes (menu_model.h): its hooks; nullptr for this
                                               // file's own rows)
 };
-/// A row's hints from a table, the value lo first (nullptr: none for that value)
-const char* hint_in(const char* const* t, int n, int lo, int v, int variant) {
-    return variant <= 0 && v - lo >= 0 && v - lo < n ? t[v - lo] : nullptr;
-}
-#define MENU_HINTS(fn, lo, ...)                                                                                              \
-    const char* fn(int v, int variant) {                                                                                     \
-        static const char* const t[] = {__VA_ARGS__};                                                                        \
-        return hint_in(t, (int)(sizeof t / sizeof t[0]), lo, v, variant);                                                    \
-    }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
 /// HDR: on, when the swapchain stayed SDR, why (dev.hdr_sdr_why, vk_main.cpp create_swapchain). Variants: each reason
 const char* hn_hdr(int v, int variant) {
@@ -225,12 +217,6 @@ const char* tx_damage_taken(int v) {
     return names[v >= 0 && v < 4 ? v : 1];
 }
 // (longshot) Walk mode: how the Walk key (the Controls page) makes Link walk with the movement keys (host/nn_hid.c walk_held)
-const char* tx_prompts(int v) {
-    static const char* t[HOS_PROMPT_N + 1] = {"Auto", "Switch", "Xbox", "PlayStation 4", "PlayStation 5", "Steam Deck",
-                                              "Keyboard"};
-    return t[std::min(std::max(v, 0), (int)HOS_PROMPT_N)];
-}
-const char* tx_pad_layout(int v);
 // (longshot) Menu size: how large the overlays are drawn (vk_ui.h unit), Medium unless the player chooses Small or Large. It
 // was Auto by default, Large in fullscreen at 1080 lines and up while a controller opened the menu: the menu changed size with
 // the input that opened it, and the version in its banner no longer fitted. An options file's menu_size=0 (that Auto): Medium
@@ -259,17 +245,6 @@ const char* vsync_env() {
     if (env_on("RX_VK_IMMEDIATE")) return "RX_VK_IMMEDIATE";
     return nullptr;
 }
-MENU_HINTS(hn_pad_layout, 0, "The Switch's order: A on the right, B at the bottom, X at the top, Y on the left.",
-           "A at the bottom (action and talk), B on the right, X on the left, Y at the top.",
-           "A at the bottom, B on the right; X and Y as on the Switch.",
-           "For a Switch 2 Pro Controller, or any Switch pad: every button its own (the sticks, shoulders, triggers, + and -, the "
-           "D-pad too, whatever was bound before), and the Switch's button icons.",
-           "Bindings of your own, from the Controls page.")
-MENU_HINTS(hn_prompts, 0,
-           "Those of the first controller, from its name (SDL's). With none, the keyboard's (the Switch's with XInput "
-           "alone).",
-           "The Switch's buttons.", "An Xbox controller's.", "A PlayStation 4 controller's.", "A PlayStation 5 controller's.",
-           "A Steam Deck's.", "The keys and mouse buttons your controls put each action on.")
 
 // ---- (longshot) text fields: rows whose value is typed (MkwVkHost.take_text: WM_CHAR on Windows, SDL's text input on Linux;
 // RX_VK_MENU_SCRIPT's TYPE). A field holds printable ASCII alone, as the menu's glyphs are baked for it (vk_imgui.cpp
@@ -370,12 +345,7 @@ Row rows[] = {
     // (with Mouse camera on Native the game's own camera inversion, which turns the right stick around, never reaches
     // the mouse: this row is how its left and right are swapped, in both modes. No line about which way the camera
     // then turns: As the stick turns it as the game turns it for the right stick, which need not be Native's way)
-    // (longshot) the Controls page's own rows, above its grid (TAB_PAGE: no tab shows them)
-    {TAB_PAGE, "Layout preset", &opts.pad_layout, 0, 4, 1, tx_pad_layout,
-     "Which face button is which. Binding one yourself on the Controls page makes it Custom.", hn_pad_layout, false, true},
-    {TAB_PAGE, "Button prompts", &opts.prompts, 0, HOS_PROMPT_N, 1, tx_prompts,
-     "The button icons the game shows, in its texts and menus: those of this controller, for the buttons your controls "
-     "put each action on.", hn_prompts, true, true},
+    // (the Controls page's own rows, above its grid: gpu/vk/menu/bindings.cpp's, Layout preset and Button prompts)
     {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (longshot: opens its page)
      "The layout preset, the button prompts, and which gamepad button and which keys press each of the Switch's "
      "buttons."},
@@ -1003,8 +973,6 @@ const char* ini_key(const Row& r) {
         const char* label;
         const char* key;
     } keys[] = {
-        {"Layout preset", "layout_preset"},
-        {"Button prompts", "button_prompts"},
         {"Debug tools", "debug_tools"},
         {"Autosave:", "autosave:"},
         {"Damage taken", "damage_taken"},
@@ -1038,66 +1006,6 @@ const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", 
                                            "left", "up", "right", "down", "move_up", "move_down", "move_left",
                                            "move_right", "cam_up", "cam_down", "cam_left", "cam_right",
                                            "note_l", "note_r", "note_a", "note_y", "note_x", "walk"};
-bool can_bind() { return host && host->binding && host->bind && host->pad_raw; }
-const char* tx_pad_layout(int v) {
-    static const char* t[] = {"Nintendo (Def)", "Xbox / PC", "Swap Face", "Switch 2 Pro", "Custom"};
-    return t[std::min(std::max(v, 0), 4)];
-}
-// (the Switch's buttons on a Switch pad's own: host/nn_hid.c pad_default, in HOS_SW_*'s order)
-constexpr int kPadOwn[HOS_SW_N] = {HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK,
-                                   HOS_PAD_LSHOULDER, HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START,
-                                   HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP, HOS_PAD_RIGHT, HOS_PAD_DOWN};
-void apply_pad_layout(int layout) {
-    if (!can_bind() || layout < 0 || layout > 3) return;
-    if (layout == 3) { // Switch 2 Pro (and any Switch pad): every button the pad's own, and the Switch's button icons
-        // (again while a button is not its own: see below)
-        for (int pass = 0; pass < HOS_SW_N; pass++) {
-            bool done = true;
-            for (int i = 0; i < HOS_SW_N; i++)
-                if (host->binding(HOS_BIND_PAD, i, 0) != kPadOwn[i]) {
-                    host->bind(HOS_BIND_PAD, i, 0, kPadOwn[i]);
-                    done = false;
-                }
-            if (done) break;
-        }
-        opts.prompts = 1;   // (Switch: the Button prompts row)
-        return;
-    }
-    static const int face[4] = {HOS_SW_A, HOS_SW_B, HOS_SW_X, HOS_SW_Y};
-    static const int want[3][4] = {
-        {HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST},   // Nintendo (Default: Bottom=B, Right=A, Top=X, Left=Y)
-        {HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH},   // Xbox / PC Standard (Bottom=A, Right=B, Left=X, Top=Y)
-        {HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_NORTH, HOS_PAD_WEST},   // Swap Face Buttons (Bottom=A, Right=B, Top=X, Left=Y)
-    };
-    // (again while a face button is not the preset's: the host leaves an empty Input 1 as it is when the input asked for is
-    // another button's only one (hos_bind), and that button may take its own new input later in the same pass)
-    for (int pass = 0; pass < 4; pass++) {
-        bool done = true;
-        for (int i = 0; i < 4; i++)
-            if (host->binding(HOS_BIND_PAD, face[i], 0) != want[layout][i]) {
-                host->bind(HOS_BIND_PAD, face[i], 0, want[layout][i]);
-                done = false;
-            }
-        if (done) break;
-    }
-}
-int detect_pad_layout() {
-    if (!can_bind()) return opts.pad_layout;
-    const int a = host->binding(HOS_BIND_PAD, HOS_SW_A, 0);
-    const int b = host->binding(HOS_BIND_PAD, HOS_SW_B, 0);
-    const int x = host->binding(HOS_BIND_PAD, HOS_SW_X, 0);
-    const int y = host->binding(HOS_BIND_PAD, HOS_SW_Y, 0);
-    if (a == HOS_PAD_EAST && b == HOS_PAD_SOUTH && x == HOS_PAD_NORTH && y == HOS_PAD_WEST) {
-        // (the Switch 2 Pro preset: every button the pad's own, with the Switch's icons; else the face buttons' Nintendo,
-        // which is also what the row keeps when it says Nintendo over those same inputs)
-        bool own = opts.prompts == 1 && opts.pad_layout != 0;
-        for (int i = 0; i < HOS_SW_N && own; i++) own = host->binding(HOS_BIND_PAD, i, 0) == kPadOwn[i];
-        return own ? 3 : 0;
-    }
-    if (a == HOS_PAD_SOUTH && b == HOS_PAD_EAST && x == HOS_PAD_WEST && y == HOS_PAD_NORTH) return 1;
-    if (a == HOS_PAD_SOUTH && b == HOS_PAD_EAST && x == HOS_PAD_NORTH && y == HOS_PAD_WEST) return 2;
-    return 4;
-}
 void save() {
     // (one writer at a time: the present's thread, the game's (menu_option_set) and the control bridge's, menu_setting_set)
     static std::mutex save_mu;
@@ -1738,13 +1646,7 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     // (longshot) Frame generation by where DLSS FG cannot run: FSR 3.1 FG (0; a 2 is the same) and Built-in FG (1)
     if (r.value == &opts.framegen_by && !framegen_by_dlss_offered()) v = (v % 2 + 2) % 2;
     if (stops_at_ends(r)) v = std::min(std::max(v, r.lo), r.hi);   // (a scale: it stops at its ends)
-    if (r.value == &opts.pad_layout) {
-        if (v > 3) v = dir > 0 ? 0 : 3;   // (4, Custom, is shown only)
-        if (v < 0) v = 3;
-        *r.value = v;
-        apply_pad_layout(*r.value);
-        *r.value = detect_pad_layout();   // (Custom when the preset could not be had whole)
-    } else if (r.value == &opts.preset) {
+    if (r.value == &opts.preset) {
         *r.value = v > r.hi ? r.lo : v < r.lo ? r.hi : v;
         apply_preset(*r.value);
     } else {

@@ -893,6 +893,37 @@ class fake_build:
         del ep.open
 
 
+def patch_set_modules(built, tmp):
+    """A subsdk, main, rtld or sdk file in a patch set's folder is no code module, in the game (exefs_status) as in the build
+    (nx2/exefs_modules.py module_files reads exefs folders only) and in the hash (code_hash: a patch set's patch files)"""
+    g = Game(built, tmp / "set-modules", [])
+    folder = g.dir / "mods" / "pack" / "atmosphere" / "exefs_patches" / "set"
+    folder.mkdir(parents=True)
+    (folder / "w.ips").write_bytes(b"PATCH" + b"EOF")
+    for name in ("subsdk0", "main", "sdk"):
+        (folder / name).write_bytes(b"NSO0" + bytes(60))
+    import exefs_modules
+    with clean_env():
+        need(ep.code_hash(str(folder)) == code_hash_of(folder, ["w.ips"]) and exefs_modules.module_files(str(folder)) == ([], []),
+             "the build takes a patch set's subsdk or main as code")
+        start, end, log = g.run(ops=["edit", 0, 4, "note", 0])
+        need(end == [("pack/atmosphere/exefs_patches/set", True)] and read(g.dir / "mods.json")["mods"][0]["accepted"] ==
+             ep.code_hash(str(folder)), "the game's hash of a patch set with a subsdk file is not the build's:\n" + log)
+        need("a code module" not in log and "replaces the game's own module" not in log and "cannot be loaded" not in log,
+             "the game reads a patch set's subsdk or main as a module:\n" + log)
+    print("ok: a subsdk, main or sdk file in a patch set is no module, in the game and the build")
+
+
+def code_hash_of(folder, names):
+    """code_hash over these files of folder only"""
+    h = 0xcbf29ce484222325
+    for n in sorted(names, key=lambda n: n.encode("utf-8")):
+        raw = (Path(folder) / n).read_bytes()
+        for b in n.encode("utf-8") + b"\0" + len(raw).to_bytes(8, "little") + raw:
+            h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return "fnv1a64:%016x" % h
+
+
 def unread_files(built, tmp):
     """The files of a mod whose code is not accepted, or cannot be read (a code file over 64 MB), are not read: not by the
     build (listed without their FNV-1a, a module too) nor at the game's start; an accepted mod's files are read once for a
@@ -1406,6 +1437,7 @@ def main():
         migration_kinds(built, tmp)
         accepted_twice(built, tmp)
         patch_sets(built, tmp)
+        patch_set_modules(built, tmp)
         unread_files(built, tmp)
         held_whole(built, tmp)
         unknown_kept(built, tmp)

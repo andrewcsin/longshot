@@ -264,6 +264,19 @@ served as it is, and the game's own button icons are used.
 
 `host/texts.c` rewords one of the game's texts for PC; a mod with its own copy of that file wins.
 
+## What the build stamps for the launcher
+
+A game folder's `longshot_version.txt` (one `key=value` a line, written by `nx2/make_game.py`) tells the launcher about
+the build without starting it. For mods, two lines side by side:
+
+- `mods_api=<major>.<minor>`: the script mods' API version this game runs (`LSAPI_VERSION` of
+  `host/modapi/longshot_api.h`, generated from `modapi/schema/api.toml`), as in `mods_api=0.1`. The launcher leaves out
+  of Browse and of an install a mod whose manifest's `api` is another, which this game would turn off (`api`,
+  [the resolver's reason](../../modding/manifest.md#why-a-mod-is-off-the-reason-codes)). A folder built without the
+  header has no such line: the launcher then decides nothing from it.
+- `mods_switches=<names>`: the mods' switches this folder's game reads, comma-separated (`HOS_MODS_LIST,HOS_NO_MODS`,
+  `MODS_SWITCHES` in `nx2/make_game.py`; [the list](#discovery-and-order)).
+
 ## Log lines
 
 `mods: <n> mods from <root>: <n> RomFS entries`, `mods: <mod>: <n> RomFS files (<n> replace the game's, <n> added)`

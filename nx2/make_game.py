@@ -3025,6 +3025,21 @@ def end_stale_games(folders):
             k32.CloseHandle(h)
     return sorted(visible)
 
+
+def mods_api_version(root=None):
+    """The script mods' API version the game is built with, "major.minor" (host/modapi/longshot_api.h's LSAPI_VERSION,
+    generated from modapi/schema/api.toml), or None when the header is not there"""
+    path = os.path.join(root or ROOT, "host", "modapi", "longshot_api.h")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r'#define LSAPI_VERSION "(\d+\.\d+)"\s*$', line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        return None
+    return None
+
 def main(a=None):
     if a is None:
         a = parse_args()
@@ -3554,6 +3569,12 @@ def main(a=None):
             f.write("source=%s\n" % _version.fingerprint(ROOT))
             if os.environ.get("LONGSHOT_BUILDER_EXE"):
                 f.write("builder=%s\n" % os.environ["LONGSHOT_BUILDER_EXE"])
+            # (beside mods_switches=: the script API this game runs, major.minor: the launcher skips a mod written for another,
+            # which the game would turn off (docs/dev/reference/mods.md). From the generated header the game is built with, so
+            # it is the API compiled in)
+            api = mods_api_version()
+            if api:
+                f.write("mods_api=%s\n" % api)
             f.write("mods_switches=%s\n" % ",".join(MODS_SWITCHES))   # (what the launcher may set for this folder's game)
             # (where the crash window's Report automatically posts the report, and the issue its Sent page may link to: the game
             # sends it itself, with the system's curl (host/hos_crash_dialog.c). Either left out of nx2/addresses.ini: no Send)

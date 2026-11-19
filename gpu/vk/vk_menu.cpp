@@ -396,7 +396,9 @@ const char* const kTabIds[TAB_PAGE + 1] = {"graphics", "audio",  "gameplay",    
 const char* const kTabLabels[TAB_PAGE + 1] = {"Graphics", "Audio", "Gameplay", "Controls",            "NFC",
                                               "Mods",     "Debug", "Motion",   "FPS counter details", "Controls"};
 int page_tab(const char* id);   // (a page's MenuTab by its id: below)
-constexpr int kModuleRowsMax = 64;   // (rows modules describe, headings included; past it a row is left out, and logged)
+// (rows modules describe, headings included; past it a row is left out, and logged. Every row is a module's: 110 of them
+// when the last moved, so room to grow; tests/test_menu_module_slots.py keeps the menu within it)
+constexpr int kModuleRowsMax = 256;
 constexpr int kMaxRows = kCoreRows + kModuleRowsMax;
 std::unordered_map<std::string, int>& core_headings() {   // (a heading row's section id: its index)
     static std::unordered_map<std::string, int> m;

@@ -1837,7 +1837,10 @@
        "*"
       ]
      },
-     "permissions": []
+     "permissions": [],
+     "exports": [
+      "count"
+     ]
     }
    ],
    "list": [
@@ -1966,7 +1969,10 @@
        "*"
       ]
      },
-     "permissions": []
+     "permissions": [],
+     "exports": [
+      "count"
+     ]
     },
     {
      "id": "local/example-lib",
@@ -2104,7 +2110,10 @@
        "*"
       ]
      },
-     "permissions": []
+     "permissions": [],
+     "exports": [
+      "count"
+     ]
     }
    ],
    "list": [
@@ -2211,7 +2220,10 @@
        "*"
       ]
      },
-     "permissions": []
+     "permissions": [],
+     "exports": [
+      "count"
+     ]
     }
    ],
    "list": [
@@ -2340,7 +2352,10 @@
        "*"
       ]
      },
-     "permissions": []
+     "permissions": [],
+     "exports": [
+      "count"
+     ]
     },
     {
      "id": "local/example-rival",

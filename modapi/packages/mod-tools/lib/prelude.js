@@ -582,9 +582,153 @@
       permissions: modules["longshot/permissions"] });
   }
 
+
+  // ---- longshot/mods, longshot/net and longshot/worker's native part, as host/modapi/together.c makes it: made in this
+  // realm, so lib/together-runtime.js (generated from modapi/together/runtime.js) gets no host object. Values cross to
+  // the fake game as JSON text, after the checks the host's adapter makes (values.js's checkValue); a promise the host
+  // settles later is kept here by its number until the fake game settles it ("together:settle"). Bytes cross as lists of
+  // numbers, in the net calls' own fields only.
+  const tg = { deliver: null, pending: new Map(), caller: null, exports: null, info: null };
+  const VALUE = { kind: "value" };
+  const WORKER_LIMITS = { value: { depth: (schema.value || {}).depth || 64, bytes: 1048576 } };
+  function togetherInfo() {
+    if (!tg.info)
+      tg.info = ask("togetherInfo", "", "");
+    return tg.info;
+  }
+  function pending(op, a, b) {
+    const id = ask(op, a, b);
+    return new Promise((resolve, reject) => tg.pending.set(id, { resolve, reject }));
+  }
+  const bytesOf = (data) => (typeof data === "string" ? { text: data } : { bytes: Array.from(data) });
+  // A call to another mod's export: never throws, rejects (ModCallError, reason "value" for an argument that cannot cross)
+  function modsCall(id, name, args) {
+    try {
+      for (let i = 0; i < args.length; i++) {
+        const err = checkValue(schema, VALUE, args[i], name + "()'s argument " + (i + 1));
+        if (err)
+          throw makeError("ModCallError", "a call to " + id + " " + name + "(): " + err, { mod: id, reason: "value" });
+      }
+      return pending("modsCall", JSON.stringify({ id, name }), JSON.stringify(args));
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+  // (a worker's message past its size is LimitError, a limit of workers; any other refusal is ArgumentError, as the
+  //  host's adapter refuses a value)
+  function checked(v, where, limits) {
+    const err = checkValue(limits || schema, VALUE, v, where);
+    if (err)
+      throw makeError(limits && / bytes as JSON, more than /.test(err) ? "LimitError" : "ArgumentError", err);
+    return JSON.stringify(v);
+  }
+  function togetherModules(factory) {
+    const info = togetherInfo();
+    const native = Object.assign(Object.create(null), {
+      context: info.context,
+      self: info.self,
+      onDeliver(fn) {
+        tg.deliver = fn;
+      },
+      running: (id) => ask("modsRunning", id, ""),
+      caller: () => tg.caller,
+      callerHas: (permission) => (tg.caller === null ? false : ask("modsCallerHas", tg.caller, permission)),
+      checkPermission: (permission) => ask("modsCheckPermission", permission, ""),
+      load: (id) => pending("modsLoad", id, ""),
+      call: modsCall,
+      listen: (full, on) => ask("modsListen", full, on ? "1" : ""),
+      emit: (name, data) => ask("modsEmit", name, checked(data, "event \"" + name + "\" emit()'s data")),
+      regAdd: (name, entry) => ask("regAdd", name, checked(entry, "registry \"" + name + "\" add()'s entry")),
+      regRemove: (name, id) => ask("regRemove", name, String(id)),
+      regList: (name) => ask("regList", name, ""),
+      regWatch: (name, on) => ask("regWatch", name, on ? "1" : ""),
+      claimant: (claim) => ask("claimant", claim, ""),
+      claims: () => ask("claims", "", ""),
+      netConnect: (url, protocols) => pending("netConnect", url, JSON.stringify(protocols)),
+      netFetch: (url, method, headers, body, timeout) => pending("netFetch", url,
+        JSON.stringify({ method, headers, body: body === null ? null : bytesOf(body), timeout })),
+      netSend: (id, data) => ask("netSend", String(id), JSON.stringify(bytesOf(data))),
+      netClose: (id, code, reason) => ask("netClose", String(id), JSON.stringify({ code, reason })),
+      netLimits: () => ask("netLimits", "", ""),
+      workerStart: (path) => ask("workerStart", path, ""),
+      workerPost: (id, value) => ask("workerPost", String(id), checked(value, "worker post()'s value", WORKER_LIMITS)),
+      workerStop: (id) => ask("workerStop", String(id), ""),
+      parentPost: (value) => ask("parentPost", "", checked(value, "parent.post()'s value", WORKER_LIMITS)),
+      workerLimits: () => ask("workerLimits", "", ""),
+    });
+    return factory(native, { longshot: modules.longshot });
+  }
+  // The functions of an import "mod:<id>": each an async function calling it through the host, made in this realm
+  function modImports(id, namesText) {
+    const o = Object.create(null);
+    for (const name of JSON.parse(namesText))
+      o[name] = { [name]: (...args) => modsCall(id, name, args) }[name];
+    return Object.freeze(o);
+  }
+  // The fake game serves a call into this mod's exports: the export's synchronous part runs with caller() set; its
+  // result (or what it threw) is told back through "modsReturn" once it is known
+  function serve(p) {
+    const back = (r) => bridge("modsReturn", String(p.callId), JSON.stringify(r));
+    const fn = tg.exports !== null && Object.prototype.hasOwnProperty.call(tg.exports, p.name) ? tg.exports[p.name]
+      : undefined;
+    if (typeof fn !== "function") {
+      back({ ok: false, reason: "no-export", message: p.name + " is not a function the entry module exports" });
+      return;
+    }
+    const args = JSON.parse(p.args);
+    let r;
+    tg.caller = p.caller;
+    try {
+      r = fn(...args);
+    } catch (e) {
+      tg.caller = null;
+      back({ ok: false, reason: "threw", message: display(e) });
+      return;
+    }
+    tg.caller = null;
+    Promise.resolve(r).then((v) => {
+      const value = v === undefined ? null : v;
+      const err = checkValue(schema, VALUE, value, p.name + "()'s result");
+      back(err ? { ok: false, reason: "value", message: err } : { ok: true, value: JSON.stringify(value) });
+    }, (e) => back({ ok: false, reason: "threw", message: display(e) }));
+  }
+  function togetherDispatch(path, payloadText) {
+    const p = JSON.parse(payloadText);
+    if (path === "together:settle") {
+      const h = tg.pending.get(p.id);
+      if (!h)
+        return "[]";
+      tg.pending.delete(p.id);
+      if (p.ok) {
+        let v = p.value;
+        if (p.kind === "fetch")
+          v = { ...v, body: new Uint8Array(v.body) };
+        h.resolve(v);
+      } else {
+        h.reject(makeError(p.error.name, p.error.message, p.error.fields));
+      }
+      return "[]";
+    }
+    if (path === "together:serve") {
+      serve(p);
+      return "[]";
+    }
+    // together:deliver: [kind, a, b, c, d]
+    if (p[0] === "net-message" && p[3] !== null)
+      p[3] = new Uint8Array(p[3]);
+    try {
+      if (tg.deliver)
+        tg.deliver(p[0], p[1], p[2], p[3], p[4]);
+      return "[]";
+    } catch (err) {
+      return JSON.stringify([describe(err)]);
+    }
+  }
+
   // Calls the event's listeners, each with its own copy of the payload; returns the faults as JSON. The paths "ui:events"
   // and "ui:flush" call longshot/ui's functions instead (the fake game's host side); "callback:fire" a callback ({ id,
-  // once }: a timer's), "promise:settle" settles one of the API's Promises ({ id, value } or { id, error }).
+  // once }: a timer's), "promise:settle" settles one of the API's Promises ({ id, value } or { id, error }); "together:*"
+  // are the host side of lib/together-runtime.js and of calls into this mod's exports.
   // A filter's chain (path "filter:<path>", payload {draft, readonly, record}): each filter in subscribe order, then the
   // exclusive ones, each on what the one before left; a throw or a field of the wrong type skips that one (a fault).
   // Returns {faults, draft, cancelled}
@@ -648,6 +792,8 @@
     }
     if (path.startsWith("filter:"))
       return runFilters(path.slice(7), JSON.parse(payloadText));
+    if (path.startsWith("together:"))
+      return togetherDispatch(path, payloadText);
     if (path === "ui:events" || path === "ui:flush") {
       const fn = path === "ui:events" ? uiFns.events : uiFns.flush;
       if (path === "ui:flush")
@@ -707,6 +853,12 @@
     dispatch,
     uiModules,
     callNow,
+    togetherModules,
+    modImports,
+    // (the entry module's namespace: the exports another mod's call reaches)
+    setExports(ns) {
+      tg.exports = ns;
+    },
     describe(err) {
       return JSON.stringify(describe(err));
     },
@@ -732,6 +884,9 @@
           entry.active = false;
       filters.clear();
       uiFns.events = uiFns.flush = null;
+      tg.deliver = null;
+      tg.pending.clear();
+      tg.exports = null;
     },
   };
 })

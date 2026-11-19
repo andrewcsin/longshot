@@ -13,6 +13,10 @@
 // A TypeScript mod (src/**/*.ts, entry "dist/main.js") runs from its sources: the entry's source (src/main.ts) and
 // what it imports are compiled on the fly with the mod's compiler (lib/compile.js), in memory, so its tests need no
 // build and never run a stale dist/.
+//
+// Several mods (spec 9.8): the game a test made runs its mod, the mods the test adds (addMod) and stand-ins written as
+// plain functions (fakeMod), in load order, sharing one game: one map, one Link, one set of flags. Each runs in a realm of
+// its own; calls, events, registries, the network and workers between them are lib/together.js's.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -27,6 +31,7 @@ import { ApiError, RULES_PER_MOD, WRITES, applyRules, checkRule, constants as co
 import { FakeStorage } from "./storage.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
+import { FakeModStandIn, Together, dependencies, isOriginPermission, loadOrder, manifestProblems, netPermissions } from "./together.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -35,6 +40,13 @@ export const schema = JSON.parse(fs.readFileSync(path.join(HERE, "schema.json"),
 const PRELUDE = fs.readFileSync(path.join(HERE, "prelude.js"), "utf8").trim();
 // longshot/ui's reconciler: the game's own source (modapi/ui/runtime.js), copied here by modapi/generate.py
 const UI_RUNTIME = path.join(HERE, "ui-runtime.js");
+// longshot/mods, longshot/net and longshot/worker: the game's own source (modapi/together/runtime.js), copied here
+const TOGETHER_RUNTIME = path.join(HERE, "together-runtime.js");
+// What a worker imports of the API (spec 7.4): no game API
+const WORKER_MODULES = new Set(["longshot", "longshot/log", "longshot/worker"]);
+// The fields of the game all its mods share: the world. A mod addMod made reads and writes the first game's
+const SHARED = ["frame", "time", "lastDt", "removed", "_state", "_player", "_flags", "_flagKinds", "_held", "_itemsNow",
+  "_itemsQueued", "_version", "_t", "_gameTime", "claims", "_actorsPlaced"];
 
 const FUNCTIONS = new Map([...schema.namespaces.flatMap((n) => n.functions.map((f) => [f.path, f])),
   ...schema.handles.flatMap((h) => h.functions.map((f) => [f.path, f]))]);
@@ -136,7 +148,7 @@ export function readManifest(modDir) {
     problems.push(`"permissions" must be a list of strings`);
   else
     for (const p of perms)
-      if (!PERMISSIONS.has(p))
+      if (!FakeGame.isPermission(p))
         warnings.push(`permission "${p}" is not in API ${schema.version}; the fake game grants nothing for it`);
   for (const f of manifest.requires ?? [])
     if (!FEATURES.has(f))
@@ -145,6 +157,7 @@ export function readManifest(modDir) {
   const settings = readSettings(manifest.settings);
   if (settings.problem)
     problems.push(settings.problem);
+  problems.push(...manifestProblems(manifest));
   if (problems.length)
     throw new Error(`${file}:\n  ${problems.join("\n  ")}`);
   return { manifest, warnings };
@@ -195,6 +208,8 @@ export class FakeGame {
    * @param {boolean} [options.dev]      dev mode (HOS_MODS_DEV=1): what dev.enabled() says (default false)
    */
   constructor(options = {}) {
+    /** (a mod addMod added: the game it runs in, whose world it shares) */
+    this._world = options._world ?? null;
     this.modDir = path.resolve(options.modDir ?? ".");
     if (options.manifest) {
       this.manifest = options.manifest;
@@ -205,7 +220,8 @@ export class FakeGame {
       this.warnings = warnings;
     }
     this.granted = new Set();
-    this.grant(...(options.grant ?? (this.manifest.permissions ?? []).filter((p) => PERMISSIONS.has(p))));
+    this.grant(...(options.grant ?? [...(this.manifest.permissions ?? []), ...netPermissions(this.manifest)]
+      .filter((p) => FakeGame.isPermission(p))));
     this.strict = options.strict ?? true;
     this.dt = options.dt ?? 1 / 60;
     this.echo = options.echo ?? false;
@@ -300,6 +316,80 @@ export class FakeGame {
     this._actorUses = [];
     this._actorEvents = { removed: [], spawned: [], died: [] };
     this.actorsWatched = false;       // whether the game's actor service would be on (a mod holds actors.read)
+
+    // mods together, the network and workers (lib/together.js): this mod's side
+    this._listening = new Set();
+    this._watching = new Set();
+    this._workers = new Map();
+    this._workerSeq = 0;
+    this._promiseSeq = 0;
+    this._netRate = { second: -1, bytes: 0 };
+    this._fetching = 0;
+    this._ownStarted = false;
+    if (this._world) {   // (the world's fields are the first game's)
+      for (const k of SHARED) {
+        delete this[k];
+        Object.defineProperty(this, k, { get: () => this._world[k], set: (v) => { this._world[k] = v; },
+          enumerable: false, configurable: true });
+      }
+    } else {
+      this._t = new Together(this, schema);
+      this._t.makeWorker = (mod, record) => new FakeWorker(mod, record);
+    }
+  }
+
+  /** Whether a name is a permission a mod can hold here: one of the API's, or "net:<origin>" for one origin. */
+  static isPermission(p) {
+    return (PERMISSIONS.has(p) && p !== "net:<origin>") || isOriginPermission(p);
+  }
+
+  // ---- other mods (spec 9.8) ----
+
+  /**
+   * Runs another mod in this game, from its folder (relative to this mod's): a library this mod imports, a mod that
+   * hears its events. Before the first frame. Mods run in load order: each after the mods it depends on. Returns that
+   * mod's game, whose logs, faults, grants and storage are its own; the game itself (map, Link, flags) is this one's.
+   */
+  addMod(dir, options = {}) {
+    if (this._world)
+      throw new Error("addMod: add mods to the game the test made");
+    if (this.started)
+      throw new Error("addMod: before the first frame (start), as the game starts its mods");
+    const mod = new FakeGame({ ...options, modDir: path.resolve(this.modDir, dir), _world: this, strict: options.strict
+      ?? this.strict, echo: options.echo ?? this.echo });
+    if (this._t.byId(mod.manifest.id))
+      throw new Error(`addMod: ${mod.manifest.id} runs here already`);
+    this._t.mods.push(mod);
+    return mod;
+  }
+
+  /**
+   * A mod stood in by plain functions, for a test without its folder: `exports` (each called with the arguments copied,
+   * `this.caller` the calling mod; what it returns or resolves to is copied back), `permissions`, `claims`. Returns it:
+   * emit(name, data), on(fullName, fn), addEntry(registry, entry), stop(), and the calls it got.
+   */
+  fakeMod(id, spec = {}) {
+    if (this._world)
+      throw new Error("fakeMod: add mods to the game the test made");
+    if (this.started)
+      throw new Error("fakeMod: before the first frame (start)");
+    if (!ID.test(id))
+      throw new Error(`fakeMod: "${id}" is not a mod's id (owner/name)`);
+    if (this._t.byId(id))
+      throw new Error(`fakeMod: ${id} runs here already`);
+    const mod = new FakeModStandIn(this._t, id, spec);
+    this._t.mods.push(mod);
+    return mod;
+  }
+
+  /** The fake network (lib/together.js): game.net.server(origin) is a server a test scripts. */
+  get net() {
+    return this._t.net;
+  }
+
+  /** A mod of this game by its id: this one, one addMod added, or a stand-in; null when none. */
+  mod(id) {
+    return this._t.byId(id);
   }
 
   // ---- what a test scripts ----
@@ -308,8 +398,9 @@ export class FakeGame {
    *  permissions.changed tells it at the next frame. */
   grant(...permissions) {
     for (const p of permissions) {
-      if (!PERMISSIONS.has(p))
-        throw new Error(`grant: "${p}" is not a permission of API ${schema.version}`);
+      if (!FakeGame.isPermission(p))
+        throw new Error(`grant: "${p}" is not a permission of API ${schema.version} (one origin's is "net:<origin>", `
+          + "such as net:wss://echo.example.org)");
       if (this.started && !this.granted.has(p))
         this._permChanges.push({ permission: p, granted: true });
       this.granted.add(p);
@@ -476,11 +567,18 @@ export class FakeGame {
     const was = this._state.mode === "title";
     this._state = { mode: "title", map: null, age: null, timeOfDay: null };
     this._player = null;
-    this._storage.title();
-    this._settingsStore.title();
-    if (!was)
-      this._dataLoaded(null);
+    for (const m of this._gameMods()) {
+      m._storage.title();
+      m._settingsStore.title();
+      if (!was)
+        m._dataLoaded(null);
+    }
     return this;
+  }
+
+  // This game's mods with a realm (not the stand-ins): this one and the ones addMod added
+  _gameMods() {
+    return this._world ? [this] : this._t.mods.filter((m) => m instanceof FakeGame);
   }
 
   // ---- the save slots and storage (docs/modding/storage.md) ----
@@ -500,19 +598,23 @@ export class FakeGame {
    */
   saveGame(slot = this._storage.slot ?? 0) {
     checkSlot("saveGame", slot);
-    this._storage.save(slot);
-    this._settingsStore.save(slot);
-    this._grantsSaved();
+    for (const m of this._gameMods()) {
+      m._storage.save(slot);
+      m._settingsStore.save(slot);
+      m._grantsSaved();
+    }
     return this;
   }
 
   /** The game loads a slot from the file select: storage.save holds that slot's committed data. */
   loadSlot(slot) {
     checkSlot("loadSlot", slot);
-    this._storage.load(slot);
-    this._settingsStore.load(slot);
-    this._dataLoaded(slot);
-    this._grantsReloaded();
+    for (const m of this._gameMods()) {
+      m._storage.load(slot);
+      m._settingsStore.load(slot);
+      m._dataLoaded(slot);
+      m._grantsReloaded();
+    }
     return this;
   }
 
@@ -520,10 +622,13 @@ export class FakeGame {
   reload() {
     if (this._storage.slot === null)
       throw new Error("reload: no slot is loaded (loadSlot or saveGame first)");
-    this._settingsStore.load(this._storage.slot);
-    this._storage.load(this._storage.slot);
-    this._dataLoaded(this._storage.slot);
-    this._grantsReloaded();
+    const slot = this._storage.slot;
+    for (const m of this._gameMods()) {
+      m._settingsStore.load(slot);
+      m._storage.load(slot);
+      m._dataLoaded(slot);
+      m._grantsReloaded();
+    }
     return this;
   }
 
@@ -531,16 +636,20 @@ export class FakeGame {
   copySlot(from, to) {
     checkSlot("copySlot", from);
     checkSlot("copySlot", to);
-    this._storage.copySlot(from, to);
-    this._settingsStore.copySlot(from, to);
+    for (const m of this._gameMods()) {
+      m._storage.copySlot(from, to);
+      m._settingsStore.copySlot(from, to);
+    }
     return this;
   }
 
   /** A slot deleted: its mod data goes with it. */
   deleteSlot(slot) {
     checkSlot("deleteSlot", slot);
-    this._storage.deleteSlot(slot);
-    this._settingsStore.deleteSlot(slot);
+    for (const m of this._gameMods()) {
+      m._storage.deleteSlot(slot);
+      m._settingsStore.deleteSlot(slot);
+    }
     return this;
   }
 
@@ -701,26 +810,36 @@ export class FakeGame {
 
   // ---- running the mod ----
 
-  /** Loads the mod: its realm, the prelude, then its entry module. Done by the first frames() when not called. */
+  /**
+   * Loads the mods: each in load order gets its realm, the prelude, then its entry module. Done by the first frames()
+   * when not called.
+   */
   async start() {
+    if (this._world)
+      return this._world.start().then(() => this);
     if (this.started)
       return this;
     this.started = true;
-    // A context of its own, whose global is not an object of the host's realm (a contextified {} would let
-    // globalThis.constructor reach the host's Function). DONT_CONTEXTIFY where Node has it, a null-prototype
-    // object before that.
-    const contextOptions = { name: `mod ${this.manifest.id}`, codeGeneration: { strings: false, wasm: false } };
-    const context = vm.constants?.DONT_CONTEXTIFY
-      ? vm.createContext(vm.constants.DONT_CONTEXTIFY, contextOptions)
-      : vm.createContext(Object.create(null), contextOptions);
-    this._context = context;
-    this._dispatchName = `__longshot_dispatch_${randomUUID().replace(/-/g, "")}`;
-    const wrapper = new vm.Script(
-      `(function () { "use strict"; const checkValue = ${checkValue.toString()};\nreturn (\n${PRELUDE}\n); })()`,
-      { filename: path.join(HERE, "prelude.js") });
-    const prelude = wrapper.runInContext(context);
-    this._realm = prelude(JSON.stringify(schema), (op, a, b) => this._bridge(op, a, b), this._dispatchName);
+    this._t.order = loadOrder(this._t.mods);
+    for (const m of this._t.order) {
+      if (m instanceof FakeGame)
+        await m._startOwn();
+      else
+        m.started = true;
+    }
+    return this;
+  }
 
+  // This mod's realm and entry module
+  async _startOwn() {
+    if (this._ownStarted)
+      return this;
+    this._ownStarted = true;
+    this.started = true;
+    const { context, dispatchName, realm } = makeRealm(`mod ${this.manifest.id}`, (op, a, b) => this._bridge(op, a, b));
+    this._context = context;
+    this._dispatchName = dispatchName;
+    this._realm = realm;
     if (typeof vm.SourceTextModule !== "function")
       throw new Error("the fake game needs node --experimental-vm-modules (longshot-mod test passes it)");
     const modules = new Map();
@@ -734,7 +853,7 @@ export class FakeGame {
       if (m.reserved)
         throw new Error(`import "${specifier}": reserved for a later API version; API ${schema.version} does not have it`);
       if (!apiModules.has(specifier)) {
-        const obj = m.js ? this._jsModules()[specifier] : this._realm.modules[specifier];
+        const obj = m.js ? this._jsModules(specifier)[specifier] : this._realm.modules[specifier];
         const names = Object.keys(obj);
         apiModules.set(specifier, new vm.SyntheticModule([...names, "default"], function init() {
           for (const name of names)
@@ -761,7 +880,7 @@ export class FakeGame {
       if (specifier === "longshot" || specifier.startsWith("longshot/"))
         return apiModule(specifier);
       if (specifier.startsWith("mod:"))
-        throw new Error(`import "${specifier}": other mods are not in the fake game yet`);
+        return this._modImport(specifier, context);
       if (!specifier.startsWith("./") && !specifier.startsWith("../"))
         throw new Error(`import "${specifier}" in ${referencing.identifier}: a mod imports the API's modules `
           + `("longshot/game"), its own files by relative path ("./x.js"), and nothing else (spec 7.2). Bundle npm `
@@ -784,7 +903,14 @@ export class FakeGame {
     const entry = load(inside(this.modDir, entryFile));
     try {
       await entry.link(linker);
-      await entry.evaluate({ timeout: RUN_LIMIT_MS });
+      this._realm.setExports(entry.namespace);   // (before it runs: a call to it waits for the next step anyway)
+      // (an entry module that awaits at its top level, another mod's answer above all, finishes later: at a serial
+      //  phase, as in the game. Its own code before the await has run; a later rejection is a fault)
+      let finished = false;
+      const evaluation = entry.evaluate({ timeout: RUN_LIMIT_MS }).then(() => { finished = true; });
+      await Promise.race([evaluation, tick()]);
+      if (!finished)
+        evaluation.catch((err) => this._fault("the entry module", JSON.parse(this._realm.describe(err))));
     } catch (err) {
       throw this._hostError(err, "while loading the mod");
     }
@@ -793,12 +919,37 @@ export class FakeGame {
     return this;
   }
 
+  // import ... from "mod:owner/name": a dependency's exports (its mod.json's "exports"), each an async function that
+  // calls it through the host. Only a required or "~" dependency: an optional one may not be there, so it is load()ed
+  _modImport(specifier, context) {
+    const id = specifier.slice(4);
+    const dep = dependencies(this.manifest).find((d) => d.id === id);
+    if (!dep || dep.kind === "incompatible")
+      throw new Error(`import "${specifier}": ${id} is not one of this mod's dependencies (a mod imports only the mods its `
+        + "mod.json names in \"dependencies\")");
+    if (dep.kind === "optional" || dep.kind === "hidden")
+      throw new Error(`import "${specifier}": ${id} is an optional dependency, which may not be running: get its exports `
+        + `with load("${id}") from "longshot/mods" (null when it is not there)`);
+    const target = this._t.byId(id);
+    if (!target)
+      throw new Error(`import "${specifier}": ${id} is not in this fake game, and the game's resolver keeps a mod off `
+        + `without its dependency: add it with game.addMod(folder) or game.fakeMod("${id}", { exports })`);
+    const names = [...(target.manifest.exports ?? [])];
+    const obj = this._realm.modImports(id, JSON.stringify(names));
+    return new vm.SyntheticModule(names, function init() {
+      for (const name of names)
+        this.setExport(name, obj[name]);
+    }, { context, identifier: specifier });
+  }
+
   /**
    * Steps game frames. Each fires the phases' events in their order (for API 0.1: `frame`, `storage.save.loaded` when
    * a slot's data became current, then `update`, at the main thread's window acquire), lets the mod's promises settle,
    * then makes the frame's writes (game.flags.set, player.set), as the game makes them after update.
    */
   async frames(count = 1, { dt } = {}) {
+    if (this._world)
+      throw new Error("frames(): step the game the test made (it steps every mod addMod added)");
     await this.start();
     const order = schema.phases.flatMap((phase) => [...EVENTS.values()]
       .filter((e) => e.phase === phase.name).sort((a, b) => a.order - b.order));
@@ -808,81 +959,121 @@ export class FakeGame {
       this.time += this.lastDt;
       if (this._state.mode === "play" && this.lastDt > 0 && this.lastDt < 10)
         this._gameTime += this.lastDt;   // (game time: in play, as host/modapi/timers.c counts it)
-      this._logTick();
-      // (the player's answers to permission requests (host/modapi/perms.c modrt_perms_frame), the UI's events of the last
-      // frame, and the API's Promises settled since, their continuations run: before the frame event, as in the game)
-      this._applyAnswers();
-      const uiEvents = this.ui._take();
-      if (uiEvents.length)
-        this._realmCall("ui:events", uiEvents, "longshot/ui events");
-      for (const s of this._settled.splice(0))
-        this._realmCall("promise:settle", s, "a Promise's continuation");
+      const mods = this._t.order.filter((m) => m instanceof FakeGame && !m.stopped);
+      for (const m of mods)
+        m._frameStart();
       await tick();
       this._itemsNow = this._itemsQueued;  // (what the game did since the last frame's serial point)
       this._itemsQueued = { checked: [], granted: [] };
-      let timers = false;   // (the timers: after frame and storage.save.loaded, before update)
+      // (each event to every mod, in load order, before the next event: as lsapi_host_fire calls them. The timers after
+      // frame and storage.save.loaded, before update; the actors' poll after update and the items', before the actors'
+      // events: host/modapi/loader.c's order)
+      let timers = false;
       let polled = false;
       for (const e of order) {
-        if (!timers && e.order >= 2 && !this.stopped) {
+        if (!timers && e.order >= 2) {
           timers = true;
-          this._fireTimers();
+          for (const m of mods)
+            if (!m.stopped)
+              m._fireTimers();
         }
-        // (the actors' poll after update and the items', before the actors' events: host/modapi/loader.c's order)
         if (!polled && e.path.startsWith("actors.")) {
           polled = true;
-          this._actorsPoll();
+          for (const m of mods)
+            m._actorsPoll();
         }
-        if (this.stopped || !this._subscribers.get(e.path))
-          continue;  // (an event builds no payload when nothing listens)
-        if ((e.permission !== "none" && !this.granted.has(e.permission)) || !this.hasFeature(e.feature))
-          continue;  // (revoked, or the build lacks it: nothing more is delivered)
-        const made = eventPayloads[e.path](this);
-        if (made === undefined)
-          continue;  // (it did not happen in this frame: storage.save.loaded)
-        for (const payload of Array.isArray(made) ? made : [made]) {  // (items' events: one each, in turn)
-          if (this.stopped)
-            break;
-          const err = checkValue(schema, { kind: "record", name: e.payload }, payload, `${e.path}'s payload`);
-          if (err)
-            throw new Error(`fake game: ${err}`);
-          let faults;
-          try {
-            faults = JSON.parse(new vm.Script(
-              `globalThis[${JSON.stringify(this._dispatchName)}](${JSON.stringify(e.path)}, ${JSON.stringify(JSON.stringify(payload))})`,
-            ).runInContext(this._context, { timeout: RUN_LIMIT_MS }));
-          } catch (err) {
-            faults = [{ name: "Timeout", message: `${e.path}'s listeners ran over ${RUN_LIMIT_MS} ms (${err.message})`,
-              stack: "" }];
-          }
-          for (const fault of faults)
-            this._fault(e.path, fault);
-        }
+        for (const m of mods)
+          m._fire(e);
       }
-      if (!timers && !this.stopped)
-        this._fireTimers();
-      this._settingChanges.clear();   // (no listener this frame: the changes are not kept for a later one, as in the game)
-      this._permChanges = [];
-      // (the actions', the pointer's events and the pad's filters: after update and the items' events, host/modapi/input.c)
-      if (!this.stopped)
-        this.input._frame();
-      // (the reconciler's batch: once, at the end of the update round, when it asked for one)
-      if (this._uiFlush && !this.stopped) {
-        this._uiFlush = false;
-        this._realmCall("ui:flush", null, "longshot/ui flush");
+      for (const m of mods) {
+        if (!timers && !m.stopped)
+          m._fireTimers();
+        if (!polled)
+          m._actorsPoll();
+        m._settingChanges.clear();   // (no listener this frame: the changes are not kept for a later one, as in the game)
+        m._permChanges = [];
+        // (the actions', the pointer's events and the pad's filters: after the settings' and permissions' events,
+        // host/modapi/input.c)
+        if (!m.stopped)
+          m.input._frame();
       }
-      if (!polled)
-        this._actorsPoll();
-      this._giveOne();
+      for (const m of mods)
+        m._giveOne();
       await tick();
-      this._applyWrites();   // (after every listener and its promise jobs, as the game makes them after update)
-      this._publishRules();  // (the rules added or removed this frame, to the game's table: from the next frame on)
-      this._throwNewFaults();
+      await this._t.step();   // (calls, events, registries, the network and workers: after input, as in the game)
+      // (the reconciler's batch: once, at the end of the update round, when it asked for one)
+      for (const m of mods)
+        if (m._uiFlush && !m.stopped) {
+          m._uiFlush = false;
+          m._realmCall("ui:flush", null, "longshot/ui flush");
+        }
+      await tick();
+      for (const m of mods)
+        m._applyWrites();   // (after every listener and its promise jobs, as the game makes them after update)
+      for (const m of mods)
+        m._publishRules();  // (the rules added or removed this frame, to the game's table: from the next frame on)
+      for (const m of mods)
+        m._throwNewFaults();
     }
     return this;
   }
 
-  /** Stops the mod: every subscription it made ends (spec 7.6), its timers and callbacks too. */
+  // The frame's start for this mod: its log's second, the player's answers to permission requests (host/modapi/perms.c
+  // modrt_perms_frame), the UI's events of the last frame, and the API's Promises settled since, their continuations run
+  // (before the frame event, as in the game)
+  _frameStart() {
+    this._logTick();
+    this._applyAnswers();
+    const uiEvents = this.ui._take();
+    if (uiEvents.length)
+      this._realmCall("ui:events", uiEvents, "longshot/ui events");
+    for (const s of this._settled.splice(0))
+      this._realmCall("promise:settle", s, "a Promise's continuation");
+  }
+
+  // One of the schema's events to this mod's listeners
+  _fire(e) {
+    if (this.stopped || !this._subscribers.get(e.path))
+      return;  // (an event builds no payload when nothing listens)
+    if ((e.permission !== "none" && !this.granted.has(e.permission)) || !this.hasFeature(e.feature))
+      return;  // (revoked, or the build lacks it: nothing more is delivered)
+    const made = eventPayloads[e.path](this);
+    if (made === undefined)
+      return;  // (it did not happen in this frame: storage.save.loaded)
+    for (const payload of Array.isArray(made) ? made : [made]) {  // (items' events: one each, in turn)
+      if (this.stopped)
+        break;
+      const err = checkValue(schema, { kind: "record", name: e.payload }, payload, `${e.path}'s payload`);
+      if (err)
+        throw new Error(`fake game: ${err}`);
+      let faults;
+      try {
+        faults = JSON.parse(new vm.Script(
+          `globalThis[${JSON.stringify(this._dispatchName)}](${JSON.stringify(e.path)}, ${JSON.stringify(JSON.stringify(payload))})`,
+        ).runInContext(this._context, { timeout: RUN_LIMIT_MS }));
+      } catch (err) {
+        faults = [{ name: "Timeout", message: `${e.path}'s listeners ran over ${RUN_LIMIT_MS} ms (${err.message})`,
+          stack: "" }];
+      }
+      for (const fault of faults)
+        this._fault(e.path, fault);
+    }
+  }
+
+  /**
+   * Stops the mod: every subscription it made ends (spec 7.6), its timers and callbacks too, calls to it are refused, its
+   * registry entries, sockets and workers go. On the game the test made, every mod stops (the end of a test).
+   */
   stop() {
+    if (!this._world)
+      for (const m of this._t.mods)
+        if (m !== this)
+          m.stop();
+    return this._stopMod();
+  }
+
+  // This mod alone stopped (its faults, or a test)
+  _stopMod() {
     this.input._gone();
     this.camera._gone();
     for (const [claim, holder] of Object.entries(this.claims))
@@ -896,7 +1087,10 @@ export class FakeGame {
     this._subscribers.clear();
     this._timers = [];
     this._callbackCount = 0;
-    this.stopped = true;
+    if (!this.stopped) {
+      this.stopped = true;
+      this._t.gone(this);
+    }
     // (its rules go with it, and the game's actor service is off: from now on, as the game reaps a stopped mod)
     this._rules = [];
     this._rulesTable = [];
@@ -944,10 +1138,38 @@ export class FakeGame {
     return this;
   }
 
+  // ---- the host's side of lib/together-runtime.js ----
+
+  // A promise the realm keeps (by this number) until _settle
+  _promise() {
+    return ++this._promiseSeq;
+  }
+
+  _settle(id, ok, valueOrError, kind) {
+    if (this.stopped)
+      return;
+    this._realmCall("together:settle", ok ? { id, ok, value: valueOrError, kind } : { id, ok, error: valueOrError },
+      "a promise of longshot/mods, net or worker");
+  }
+
+  // Something for the runtime's onDeliver: [kind, a, b, c, d]
+  _deliver(args, where) {
+    if (!this.stopped)
+      this._realmCall("together:deliver", args, where);
+  }
+
   // ---- inside ----
 
   // longshot/ui and its jsx-runtime: the reconciler evaluated in the mod's realm, once, as the game does at the first import
-  _jsModules() {
+  _jsModules(specifier) {
+    if (MODULES.get(specifier).source === "modapi/together/runtime.js") {
+      if (!this._togetherModules) {
+        const factory = new vm.Script(fs.readFileSync(TOGETHER_RUNTIME, "utf8"), { filename: TOGETHER_RUNTIME })
+          .runInContext(this._context);
+        this._togetherModules = this._realm.togetherModules(factory);
+      }
+      return this._togetherModules;
+    }
     if (!this._uiModules) {
       const factory = new vm.Script(fs.readFileSync(UI_RUNTIME, "utf8"), { filename: UI_RUNTIME })
         .runInContext(this._context);
@@ -1196,7 +1418,9 @@ export class FakeGame {
         this._fault(a, JSON.parse(b));
         return "null";
       }
-      throw new Error(`unknown bridge operation ${op}`);
+      if (this.stopped && op !== "modsReturn")
+        throw new ApiError("ContextError", `${op}: the mod is stopped`);
+      return JSON.stringify({ value: this._t.bridge(this, op, a, b) ?? null });
     } catch (err) {
       if (err instanceof ApiError)
         return JSON.stringify({ error: { name: err.name, message: err.message, fields: err.fields } });
@@ -1477,17 +1701,18 @@ export class FakeGame {
   }
 
   // Never throws: past 100 lines a second they are dropped and counted (spec 12.6), as in the game.
-  _log(level, parts) {
+  _log(level, parts, worker) {
     this._logTick();
     if (++this._logWindow.lines > LOG_LINES) {
       this._logWindow.dropped++;
       return;
     }
-    this._pushLog(level, parts.join(" "));
+    this._pushLog(level, parts.join(" "), worker);
   }
 
-  _pushLog(level, text) {
-    const line = { level, text, frame: this.frame };
+  // (worker: the number of the worker that logged it; its lines count against its mod's 100 a second)
+  _pushLog(level, text, worker) {
+    const line = worker === undefined ? { level, text, frame: this.frame } : { level, text, frame: this.frame, worker };
     this.logs.push(line);
     if (this.echo)
       console.log(`  [${this.manifest.id} ${level}] ${line.text}`);
@@ -1500,7 +1725,7 @@ export class FakeGame {
     const recent = this.faults.filter((f) => this.time - f.time < 60);
     if (recent.length >= 3) {
       this.logs.push({ level: "error", text: `stopped after ${recent.length} faults in a minute`, frame: this.frame });
-      this.stop();
+      this._stopMod();
     }
   }
 
@@ -1529,5 +1754,178 @@ export class FakeGame {
     out.stack = `${out.message}\n${d.stack}`;
     out.apiName = d.name;
     return out;
+  }
+}
+
+/**
+ * A realm for a mod's or a worker's script: a context of its own, whose global is not an object of the host's realm (a
+ * contextified {} would let globalThis.constructor reach the host's Function; DONT_CONTEXTIFY where Node has it, a
+ * null-prototype object before that), with the prelude run in it.
+ */
+function makeRealm(name, bridge) {
+  const contextOptions = { name, codeGeneration: { strings: false, wasm: false } };
+  const context = vm.constants?.DONT_CONTEXTIFY
+    ? vm.createContext(vm.constants.DONT_CONTEXTIFY, contextOptions)
+    : vm.createContext(Object.create(null), contextOptions);
+  const dispatchName = `__longshot_dispatch_${randomUUID().replace(/-/g, "")}`;
+  const wrapper = new vm.Script(
+    `(function () { "use strict"; const checkValue = ${checkValue.toString()};\nreturn (\n${PRELUDE}\n); })()`,
+    { filename: path.join(HERE, "prelude.js") });
+  const prelude = wrapper.runInContext(context);
+  const realm = prelude(JSON.stringify(schema), bridge, dispatchName);
+  return { context, dispatchName, realm };
+}
+
+/**
+ * A worker's host (spec 7.4): its own realm with the same prelude, context "worker", where only "longshot",
+ * "longshot/log" and "longshot/worker" resolve (and its mod's own files): has() and log work, a game call throws
+ * ContextError. Its turns run synchronously between the frame's rounds (lib/together.js), not on a thread: the fake game
+ * keeps a test the same every run.
+ */
+class FakeWorker {
+  constructor(owner, record) {
+    this.owner = owner;
+    this.record = record;
+    this.isWorker = true;
+    this.manifest = owner.manifest;
+    this.modDir = owner.modDir;
+    this.granted = new Set();   // (a worker holds no permission: its calls need none)
+    this._faults = [];
+    this._realm = null;
+  }
+
+  get frame() { return this.owner.frame; }
+  get _version() { return this.owner._version; }
+  hasFeature(name) { return this.owner.hasFeature(name); }
+  _log(level, parts) { this.owner._log(level, parts, this.record.id); }
+
+  async start() {
+    const { context, dispatchName, realm } = makeRealm(`worker ${this.record.id} of ${this.manifest.id}`,
+      (op, a, b) => this._bridge(op, a, b));
+    this._context = context;
+    this._dispatchName = dispatchName;
+    this._realm = realm;
+    const typescript = isTypeScriptMod(this.modDir);
+    const modules = new Map();
+    let together = null;
+    const load = (file) => {
+      if (!modules.has(file)) {
+        const source = isTypeScript(file) ? compileFile(file, this.modDir) : fs.readFileSync(file, "utf8");
+        modules.set(file, new vm.SourceTextModule(source, { context, identifier: pathToFileURL(file).href }));
+      }
+      return modules.get(file);
+    };
+    const linker = async (specifier, referencing) => {
+      if (specifier === "longshot" || specifier.startsWith("longshot/")) {
+        if (!WORKER_MODULES.has(specifier))
+          throw new Error(`import "${specifier}" in a worker: a worker imports only "longshot", "longshot/log" and `
+            + "\"longshot/worker\" (it has no game API; spec 7.4)");
+        let obj = realm.modules[specifier];
+        if (specifier === "longshot/worker") {
+          if (!together) {
+            const factory = new vm.Script(fs.readFileSync(TOGETHER_RUNTIME, "utf8"), { filename: TOGETHER_RUNTIME })
+              .runInContext(context);
+            together = realm.togetherModules(factory);
+          }
+          obj = together[specifier];
+        }
+        const names = Object.keys(obj);
+        return new vm.SyntheticModule([...names, "default"], function init() {
+          for (const name of names)
+            this.setExport(name, obj[name]);
+          this.setExport("default", obj);
+        }, { context, identifier: `longshot:${specifier}` });
+      }
+      if (!specifier.startsWith("./") && !specifier.startsWith("../"))
+        throw new Error(`import "${specifier}" in a worker: a worker imports the API's three modules and its mod's own files`);
+      const target = path.join(path.dirname(fileURLToPath(referencing.identifier)), specifier);
+      return load(inside(this.modDir, typescript ? resolveSourceImport(target) ?? target : target));
+    };
+    let file = path.join(this.modDir, this.record.path);
+    if (typescript) {
+      const source = sourceOfBuilt(this.modDir, file);
+      if (source)
+        file = source;
+    }
+    const entry = load(inside(this.modDir, file));
+    try {
+      await entry.link(linker);
+      await entry.evaluate({ timeout: RUN_LIMIT_MS });
+    } catch (err) {
+      let d;
+      try {
+        d = err instanceof Error ? { name: err.name, message: err.message } : JSON.parse(realm.describe(err));
+      } catch {
+        d = { name: "Error", message: String(err) };
+      }
+      throw new Error(`${d.name}: ${d.message}`);
+    }
+    await tick();
+  }
+
+  /** One delivery into the worker's realm: the faults it made. */
+  deliver(args) {
+    let faults;
+    try {
+      faults = JSON.parse(new vm.Script(
+        `globalThis[${JSON.stringify(this._dispatchName)}]("together:deliver", ${JSON.stringify(JSON.stringify(args))})`,
+      ).runInContext(this._context, { timeout: RUN_LIMIT_MS }));
+    } catch (err) {
+      faults = [{ name: "Timeout", message: `a message's handling ran over ${RUN_LIMIT_MS} ms (${err.message})`, stack: "" }];
+    }
+    return faults;
+  }
+
+  /** Faults of its promises (a listener that returned a rejected promise), since the last look. */
+  takeFaults() {
+    return this._faults.splice(0);
+  }
+
+  // parent.post(): to its mod, at the next round
+  _post(text) {
+    if (this.record.outbox.length >= 64)
+      throw new ApiError("LimitError", "longshot/worker parent.post(): 64 messages wait for the mod already");
+    this.record.outbox.push(text);
+    return null;
+  }
+
+  dispose() {
+    if (this._realm)
+      this._realm.dispose();
+    this._realm = null;
+  }
+
+  _bridge(op, a, b) {
+    try {
+      let value = null;
+      if (op === "enter" || op === "call") {
+        const f = FUNCTIONS.get(a);
+        const what = memberName(a, "()");
+        if (!f.contexts.includes("worker"))
+          throw new ApiError("ContextError", `${what} cannot be called from a worker (a worker has no game API; spec 7.4)`);
+        if (f.permission !== "none")
+          throw new ApiError("PermissionError", `${what} needs "${f.permission}", which a worker never holds`,
+            { permission: f.permission });
+        if (f.feature && !this.hasFeature(f.feature))
+          throw new ApiError("NotAvailableError", `${what}: this game build has no "${f.feature}"`, { feature: f.feature });
+        if (op === "call")
+          value = services[a](this, ...JSON.parse(b)) ?? null;
+      } else if (op === "enterEvent") {
+        throw new ApiError("ContextError", `${memberName(a, ".on()")} cannot be called from a worker (it has no game events)`);
+      } else if (op === "frame") {
+        value = this.frame;
+      } else if (op === "constant") {
+        value = constantValues[a](this);
+      } else if (op === "fault") {
+        this._faults.push(JSON.parse(b));
+      } else {
+        value = this.owner._t.bridge(this, op, a, b);
+      }
+      return JSON.stringify({ value: value ?? null });
+    } catch (err) {
+      if (err instanceof ApiError)
+        return JSON.stringify({ error: { name: err.name, message: err.message, fields: err.fields } });
+      return JSON.stringify({ error: { name: "HostError", message: `fake game: ${err.stack}` } });
+    }
   }
 }

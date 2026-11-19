@@ -4,15 +4,26 @@ Two mods, and the manifests around them that the resolver has to refuse or reord
 
 | Folder | Mod | What it is |
 |---|---|---|
-| [`lib/`](lib) | `local/example-lib` 1.2.0 | A small library: one helper, `count`, in [`src/format.ts`](lib/src/format.ts), exported by its entry. Needs no permission |
-| [`dependent/`](dependent) | `local/example-dependent` 1.0.0 | Logs the rupees Link gains and spends. Depends on `"local/example-lib >= 1.1.0"` |
+| [`lib/`](lib) | `local/example-lib` 1.2.0 | A small library: one export, `count` (`"exports": ["count"]`), and an event, `counted`. Needs no permission |
+| [`dependent/`](dependent) | `local/example-dependent` 1.0.0 | Logs the rupees Link gains and spends, with the library's `count`. Depends on `"local/example-lib >= 1.1.0"` |
 | [`variants/`](variants) | (not mods) | The same manifests changed, for the resolver's cases below |
 
 What it shows:
 
-- **A dependency, at the manifest level.** API 0.1 has no calls between mods (the spec's `mods` namespace comes in M7),
-  and the fake game refuses `import "mod:..."`: so the dependent keeps its own copy of `count`, and the dependency only
-  decides, before anything runs, whether the dependent loads and that it loads after the library.
+- **A library and its caller** ([Mods together](../../../docs/modding/mods-together.md)). The library's `mod.json` lists
+  its `exports`; the dependent imports one with `import { count } from "mod:local/example-lib"`. The call goes through
+  the host, copies its arguments and its answer, and is asynchronous for the caller: `count(...)` returns a Promise,
+  answered at the frame's serial phase, so the dependent logs its line when the answer comes. A call the library does
+  not answer (it stopped) rejects with `ModCallError`, which the dependent logs as a warning. Only a required (or `~`)
+  dependency is imported; an optional one would be `load()`ed.
+- **A shared event.** The library emits `counted` (`event("counted")` of `longshot/mods`) each time it counts for
+  another mod, with the total; the dependent hears it as `"local/example-lib:counted"` and says so every tenth count.
+  `caller()` tells the library a call is another mod's.
+- **Published declarations.** `longshot-mod build` writes the library's `dist/mod.d.ts`, which declares
+  `"mod:local/example-lib"` with each export returning a Promise; the dependent's `tsconfig.json` includes it, so its
+  `count` is typed. The portal publishes that file with the release.
+- **The dependency decides what loads.** Before anything runs, it decides whether the dependent loads and that it
+  loads after the library.
 - **A version bound.** A dependency takes one operator: `>= 1.1.0` is a lower bound. There is no upper bound in the same
   entry, and an id may not be listed twice, so "1.1 up to but not 2.0" cannot be written yet.
 - **What the resolver does with them**, as cases of `tests/mod_vectors/resolve.json` named
@@ -38,10 +49,17 @@ What it shows:
   takes them (and its manifest reader their `mod.json`), and refuses a copy with a `..` name or a name twice. It also
   checks that the resolve cases use exactly these files.
 
-The tests in the fake game: the library says it is ready, needs no permission, and `count` picks the word; the dependent
-runs alone (the fake game does not resolve dependencies), logs each gain and spend once, starts again after the title
-screen, shows why it `requires` `player.state.rupees` (without it the rupees read null), and leaves the wallet out of
-its line on a build without `player.state.maxRupees` (a feature of its own, which the game does not read yet).
+The tests in the fake game: the library says it is ready, needs no permission, `count` picks the word, and with the
+dependent beside it (`game.addMod("../dependent")`) it counts each call and a listening stand-in (`game.fakeMod`)
+hears `counted` with the totals. The dependent runs with the library beside it (`game.addMod("../lib")`; the fake game
+loads it first, as the resolver does, but checks no version), logs each gain and spend once in the frame of the change,
+says so at the tenth count, calls a stand-in for the library with the copied arguments, logs the refusal when the
+library has stopped, starts again after the title screen, shows why it `requires` `player.state.rupees` (without it the
+rupees read null), and leaves the wallet out of its line on a build without `player.state.maxRupees`.
+
+The variant [`dependent-optional`](variants/dependent-optional.json) is for the resolver only: with an optional
+dependency the dependent's `import "mod:local/example-lib"` would be refused, as an optional dependency may not be
+running; such a mod calls `load("local/example-lib")` instead, which gives null without it.
 
 Both mods are TypeScript (`src/`, `test/*.test.ts`, `tsconfig.json`, `typescript` in their devDependencies). Their
 `dist/` is committed, built from `src/` (each file's first line says so), because the package check packs it with no

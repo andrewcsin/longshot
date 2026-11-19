@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { readManifest } from "./fake-game.js";
 import { writeEnvTypes } from "./env-types.js";
 import { isTypeScriptMod, sourceOfBuilt } from "./compile.js";
+import { modDeclarations } from "./declarations.js";
 
 function findTsc(modDir) {
   try {
@@ -53,6 +54,14 @@ export function check({ modDir = ".", print = (l) => console.log(l) } = {}) {
     print("not ok - no tsconfig.json: tsc does not know what to check (docs/modding/scripting.md has one to copy)");
     return 1;
   }
+  // a library's "exports": functions its entry exports (with the type checker, as the build's declarations are made)
+  const decl = modDeclarations(modDir, manifest);
+  for (const p of decl.problems)
+    print(`not ok - ${p}`);
+  if (decl.problems.length)
+    failed = true;
+  else if (decl.text)
+    print(`ok - mod.json's "exports": ${manifest.exports.join(", ")}, each a function the entry exports`);
   writeEnvTypes(modDir);   // (longshot-env.d.ts from "requires", which the types are checked with)
   const r = spawnSync(process.execPath, [tsc, "--noEmit", "-p", modDir], { stdio: "inherit" });
   if (r.status !== 0) {

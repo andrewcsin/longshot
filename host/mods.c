@@ -104,6 +104,8 @@ typedef struct {
     /* its code modules (exefs/subsdk0..9: exefs_module 1), by the build's list as its patch files: built in, not in the game yet,
        left out by the build (module_note: the first one's why), not built in while the mod is off */
     int module_files, module_built, module_waiting, module_left, module_off;
+    int exefs_old, module_old;              /* its files edited since the build that took them for good: the version built in stays
+                                               in the game until it is built again (old_line) */
     char module_note[160];
     char module_names[96];                  /* their file names, ", " between, as many as fit (module_listed of them) */
     int module_listed;
@@ -1028,6 +1030,27 @@ static const char *list_line(const char *built, const char *want) {
     return line;
 }
 
+/* A line of the list for this mod's file whatever its hash, of a kind the game has built in for good: a patch file applied
+   with no switch (or one the lift built in for good), or a code module. NULL none, else its kind: the file was edited since the
+   build, which put the version it read into the game, where it stays until the game is built again */
+static const char *old_line(const char *built, const char *mod, const char *file, int module) {
+    char want[MAX_PATH + 64];
+    snprintf(want, sizeof want, "%s\t%s\t", mod, file);
+    const size_t n = strlen(want);
+    for (const char *at = built ? strstr(built, want) : NULL; at; at = strstr(at + 1, want)) {
+        if (at != built && at[-1] != '\n') continue;
+        const char *h = at + n;
+        int k = 0;
+        while (k < 8 && isxdigit((unsigned char)h[k])) k++;
+        if (k != 8 || h[8] != '\t') continue;
+        const char *kind = h + 9;
+        if (module ? !strncmp(kind, "module", 6)
+                   : (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4)) && plan_switch(line_plan(kind)) == -1)
+            return kind;
+    }
+    return NULL;
+}
+
 static int mod_named(const char *name, size_t len) {
     for (int i = 0; i < nmods; i++)
         if (strlen(mods[i].name) == len && !strncmp(mods[i].name, name, len)) return 1;
@@ -1101,6 +1124,11 @@ static void exefs_status(const char *game_dir) {
                     m->module_left++;
                     kind_note(kind, m->module_note, sizeof m->module_note);
                     said = "left out by the build: it cannot be built in";
+                } else if (built && code_hashed(m) && old_line(built, m->name, fd.cFileName, 1)) {   /* (edited since the build) */
+                    m->module_old++;
+                    if (m->enabled && !m->asks) m->module_waiting++;
+                    else stale++;
+                    said = "edited since the build: the version built in before stays in the game until it is built again";
                 } else if (m->asks) {
                     said = "not built in: its mod's warning is not accepted";
                 } else if (!m->enabled) {
@@ -1142,6 +1170,14 @@ static void exefs_status(const char *game_dir) {
             }
             const int p = line ? line_plan(kind) : -1, sw = plan_switch(p);
             if (sw != -1 && (plan < 0 || plan == p)) plan = p, have++;
+            const int old = !line && built && old_line(built, m->name, fd.cFileName, 0) != NULL;
+            if (old) {   /* (edited since the build that applied it for good: that version runs until the game is built again) */
+                m->exefs_waiting++, m->exefs_old++;
+                if (!m->enabled) stale++;
+                hos_log("mods: %s: ExeFS %s: edited since the build: the version built in before stays in the game until it is built "
+                        "again", m->name, fd.cFileName);
+                continue;
+            }
             if (!line) {
                 m->exefs_waiting++;
             } else if (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4)) {
@@ -1912,7 +1948,7 @@ static void mod_text(Mod *m) {
             "the game is built again (Longshot Builder). ");
     else if (m->held)   /* (switched off since the start: nothing of it was loaded, nothing will be) */
         ADD("Its code was not in the game yet, so none of it was used. ");
-    if (m->exefs_waiting && !m->enabled)   /* (the build leaves out the patches of a mod that is off) */
+    if (m->exefs_waiting > m->exefs_old && !m->enabled)   /* (the build leaves out the patches of a mod that is off) */
         ADD("Its ExeFS patches are not applied while it is off. ");
     else if (m->exefs_waiting)
         ADD("%d ExeFS patch file%s %s not in the game yet: build the game again (Longshot Builder) to apply %s. ", m->exefs_waiting,
@@ -1921,9 +1957,13 @@ static void mod_text(Mod *m) {
         ADD("%d code module%s %s not in the game yet: build the game again (Longshot Builder) to build %s in. ", m->module_waiting,
             m->module_waiting == 1 ? "" : "s", m->module_waiting == 1 ? "is" : "are", m->module_waiting == 1 ? "it" : "them");
     if (m->module_off) ADD("Its code module%s %s not built in while it is off. ", m->module_off == 1 ? "" : "s", m->module_off == 1 ? "is" : "are");
-    if ((m->exefs_built > m->exefs_switched || m->module_built) && !m->enabled)   /* (not the patches behind a switch: off with their mod) */
+    if (m->exefs_old + m->module_old)   /* (edited since the build: the old version runs) */
+        ADD("%d of its ExeFS files changed since the build: the version built in then stays in the game until it is built "
+            "again. ", m->exefs_old + m->module_old);
+    const int patches_in = m->exefs_built > m->exefs_switched || m->exefs_old, modules_in = m->module_built || m->module_old;
+    if ((patches_in || modules_in) && !m->enabled)   /* (not the patches behind a switch: off with their mod) */
         ADD("Off: its files and cheats are not used, but its code (%s) stays in the game until the next build (Longshot Builder). ",
-            !m->module_built ? "ExeFS patches" : m->exefs_built <= m->exefs_switched ? "code modules" : "ExeFS patches and code modules");
+            !modules_in ? "ExeFS patches" : !patches_in ? "code modules" : "ExeFS patches and code modules");
     if (m->order_waits)
         ADD("It and %s write the same bytes, and their order changed since the game was built: the game keeps the build's order "
             "(%s's bytes) until it is built again (Longshot Builder). ", m->order_with, m->order_winner);
@@ -2038,7 +2078,7 @@ int hos_mod_build(int i) {
     if (i < 0 || i >= nmods) return 0;
     const Mod *m = &mods[i];
     if (m->enabled) return m->exefs_waiting > 0 || m->module_files > m->module_built + m->module_left || m->order_waits;
-    return m->exefs_built > m->exefs_switched || m->module_built > 0;
+    return m->exefs_built > m->exefs_switched || m->module_built > 0 || m->exefs_old > 0 || m->module_old > 0;
 }
 
 /* 0 while the order and the switches are the start's, else a number for them (the menu's restart question) */

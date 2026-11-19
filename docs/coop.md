@@ -1675,11 +1675,11 @@ of one shop's keeper): each is named by its own flow, and nothing says its flow 
   that nothing else reads are each player's own ([Hints, tutorials and first talks](#hints-tutorials-and-first-talks)); a dungeon's Navi help, a sign read, the Navi hints of a boss fight
   and the like are saved Bools of no such struct, named in the flow that sets and asks them, so they are shared like any flag (the other co-op leaves the Navi ones out as one player's
   own). One player's reading of a sign then marks it read for the other.
-- **A set can meet the game's drain.** Progress sets run on the presenting thread, the game's drain of the pending sets on a
-  worker of the frame's module phase, and nothing orders them. A set that lands between a setter taking a ring slot and
 - **A skipped scene's results that the room does not carry are not delivered.** A game that took a scene's played flag from the room (Shared, or a flag other data names) never runs
   the scene, and gets only the carried flags, counts and items the scene set ([A game that skipped a scene](#story-scenes)); a plain counter, a quest's step, a count that is each
   player's own or a flag each game keeps to itself that the scene would have set is not there, and nothing sets it later.
+- **A set can meet the game's drain.** Progress sets run on the presenting thread, the game's drain of the pending sets on a
+  worker of the frame's module phase, and nothing orders them. A set that lands between a setter taking a ring slot and
   finishing (about twenty instructions) ends the game, one that lands just before the drain's exchange is lost. Making the
   sets from Link's update (as the body, kit and travel writers do) would close it.
 

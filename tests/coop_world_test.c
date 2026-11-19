@@ -1736,9 +1736,15 @@ static void boss_who_is_counted(void) {
     v = view_of(1, BOSS66);
     assert(!v.started && v.listers == 3 && v.pct == 300);                                          /* this game, member 2 and member 7 */
     assert(coop_world_players(world[1]) == 5);                                                     /* (the area counts this game and members 2, 3, 4 and 7: not what a boss counts) */
-    solo_run(6000);                                                                                /* member 7's listing lapses with its last list (6 s) */
+    solo_run(6000);                                                                                /* member 7's listing lapses with its last list (6 s): it is no lister (the election's question) ... */
     v = view_of(1, BOSS66);
-    assert(v.listers == 2 && v.pct == 200);
+    assert(v.listers == 2 && v.pct == 300 && coop_world_players(world[1]) == 5);                   /* ... but it went silent, not away: it still counts for the percentage, boss and area */
+    solo_run(6500);
+    v = view_of(1, BOSS66);
+    assert(v.listers == 2 && v.pct == 300 && coop_world_players(world[1]) == 5);                   /* 13.5 s after its last list */
+    solo_run(2000);                                                                                /* 15.5 s: the grace is over */
+    v = view_of(1, BOSS66);
+    assert(v.listers == 2 && v.pct == 200 && coop_world_players(world[1]) == 4);
     room[1].status = COOP_OWNER_ST_PAUSED;                                                         /* this game paused: it is no lister itself */
     solo_run(500);
     assert(view_of(1, BOSS66).listers == 1 && view_of(1, BOSS66).pct == 100);
@@ -2986,6 +2992,177 @@ static void a_world_that_runs_again_knows_nothing_it_should_not(void) {
     puts("PASS world enemies: only a wait gives back where the members were: another session or a stop starts knowing nobody");
 }
 
+/* ---- one percentage for a life, the owner's. The four-player rehearsal h-baba-r2: after a stall each game counted the others by its own sight of them (1 player, 4, 3), fixed its own
+   percentage for the life (100%, 220%, 180%) and counted its hits with it, so three hits killed a Baba of 200 units that 220% would have needed five for. */
+
+static void delay_datagrams(int from, int to, unsigned ms) {   /* what `from` has sent `to` that is still on the way arrives `ms` later (a list that is slow or lost: nothing orders two messages) */
+    for (unsigned i = 0; i < net_n; i++)
+        if (net[i].from == from && net[i].to == to && !net[i].event) net[i].due += ms;
+}
+
+/* Two games share a life (a Baba of 4 points, or a boss of 21), rule 51 on, and game `who` stalls for 6.5 s: longer than a list lasts (6 s), so the other game last heard it that long ago.
+   It runs again and strikes first, and its list reaches the other 0.4 s after its first total. Game 1 is the owner; a stall of more than 5 s costs it the enemy (the other takes it at epoch 2). */
+static void stalled_game_hits_first(unsigned who, int boss) {
+    const unsigned bits = boss ? BOSSES : COOP_WORLD_ENEMIES, counted = boss ? 200 : 140;   /* (what the owner counts: both players, the one that stalled included) */
+    const uint32_t base = boss ? LIFE21 : LIFE4, cap = base * COOP_WORLD_LIFE_UNIT;
+    const int g = (int)who, other = 3 - g, owner = who == 1 ? 2 : 1;   /* (the owner after the stall) */
+    join_lossless(bits, bits, AREA_X, AREA_X);
+    difficulty = COOP_DIFFICULTY_AUTO;
+    refresh_rooms();
+    step(16);
+    for (unsigned k = 0; k < 2; k++) {
+        if (boss) load_boss(1, k, base), load_boss(2, k, base);
+        else load(1, k, base), load(2, k, base);
+    }
+    step(4000);
+    assert(owner_of(1, 0) == 1 && owner_of(2, 0) == 1 && coop_world_players(world[1]) == 2 && coop_world_players(world[2]) == 2);
+    frozen[g] = 1;
+    step(6500);
+    frozen[g] = 0;
+    coop_world_room(world[g], &room[g], clock_ms), coop_world_frame(world[g], clock_ms);   /* its first frame: what was said while it stalled is taken, its own list goes out (nothing is delivered yet) ... */
+    for (unsigned k = 0; k < 2; k++) coop_world_enemy_list(world[g], foe(k), base, boss ? COOP_OBJ_BOSS : 0, clock_ms);   /* ... and its walk lists what it has */
+    delay_datagrams(g, other, 400);
+    assert(owner_of(1, 0) == owner && owner_of(2, 0) == owner);
+    hit(g, 0, 1);                                                                           /* it strikes first */
+    step(3000);
+    assert(owner_of(1, 0) == owner && owner_of(2, 0) == owner);
+    const CoopWorldEnemyView a = view_of(1, 0), b = view_of(2, 0);
+    const unsigned pct = a.pct;
+    const uint32_t units = 10000 / pct;                                                      /* a hit of 1 point at that percentage (the layer rounds down; a boss's carry is 0 at 100 and 200) */
+    assert(a.started && b.started && b.pct == pct);                                           /* one percentage for the life: the owner's */
+    assert(pct == counted);                                                                  /* ... which counts the stalled game: it went quiet 6.5 s ago, it did not go away (within 15 s) */
+    assert(own_total(g, 0) == units && total_of(1, 0) == units && total_of(2, 0) == units);   /* every hit of the life, the first one included, counted at that percentage */
+    hit(g, 0, 1), hit(owner, 0, 1);                                                          /* from then on a hit counts the same whoever strikes */
+    step(600);
+    assert(own_total(g, 0) == 2 * units && own_total(owner, 0) == units);
+    assert(total_of(1, 0) == 3 * units && total_of(2, 0) == 3 * units && view_of(1, 0).remaining == cap - 3 * units && view_of(2, 0).remaining == view_of(1, 0).remaining);
+    hit(owner, 1, 1);                                                                       /* another life: the owner starts it, the stalled game, told, counts the same from its first hit */
+    step(600);
+    assert(view_of(1, 1).pct == pct && view_of(2, 1).pct == pct);
+    hit(g, 1, 1);
+    step(600);
+    assert(own_total(g, 1) == units && own_total(owner, 1) == units);
+}
+
+static void one_percentage_for_a_life_after_a_stall(void) {
+    for (unsigned who = 1; who <= 2; who++)
+        for (int boss = 0; boss < 2; boss++) stalled_game_hits_first(who, boss);
+    puts("PASS world enemies: a game that stalls for 6.5 s and strikes first (the owner, or not) does not make the games disagree: one percentage per life, the owner's count (140%, a boss's 200%) counting the stalled game, every hit of the life at it");
+}
+
+/* ---- the count has a grace: a member that goes quiet (a game that stalls, lists that do not come) counts for COOP_WORLD_COUNT_GRACE_MS (15 s) after its last list, unless it left the room, changed
+   area or says it is loading, paused, dead or downed. A list lasts 6 s for the election (who may own): the grace is for the count of a life's percentage only. */
+
+static void the_count_has_a_grace(void) {
+    enum { QUIET_MS = 8000 };
+    CoopWorldEnemyView v;
+    assert(COOP_OWNER_LIST_TTL_MS == 6000);
+    /* a member that goes quiet: the players of the area (a Baba's percentage) and the members that list a boss hold it for 15 s after its last list, not for 6 */
+    solo_start(4, COOP_DIFFICULTY_AUTO, COOP_WORLD_ENEMIES);
+    load(1, 0, LIFE4);
+    for (unsigned m = 2; m <= 4; m++) solo_peer[m].mode = SOLO_IN_AREA;
+    solo_run(1000);
+    assert(coop_world_players(world[1]) == 4 && view_of(1, 0).pct == 220 && !view_of(1, 0).started);
+    solo_peer[2].mode = SOLO_SILENT;
+    solo_run(COOP_OWNER_LIST_TTL_MS + 500);
+    assert(coop_world_players(world[1]) == 4 && view_of(1, 0).pct == 220);
+    solo_run(7500);                                                                          /* 14 s or more since its last list */
+    assert(coop_world_players(world[1]) == 4 && view_of(1, 0).pct == 220);
+    assert(hit(1, 0, 1) == 400 - 45 && view_of(1, 0).pct == 220);                            /* a life that starts now takes the count with the grace */
+    solo_run(1500);                                                                          /* over 15 s: it is out of the count (a life that started keeps its percentage) */
+    assert(coop_world_players(world[1]) == 3 && view_of(1, 0).pct == 220);
+    solo_start(4, COOP_DIFFICULTY_AUTO, COOP_WORLD_ENEMIES);
+    load(1, 0, LIFE4);
+    for (unsigned m = 2; m <= 4; m++) solo_peer[m].mode = SOLO_IN_AREA;
+    solo_run(1000);
+    solo_peer[2].mode = SOLO_SILENT;
+    solo_run(COOP_OWNER_LIST_TTL_MS + 500 + 7500 + 1500);
+    assert(coop_world_players(world[1]) == 3 && view_of(1, 0).pct == 180);
+    /* ... not a member that left the room (consent taken back) */
+    solo_start(4, COOP_DIFFICULTY_AUTO, COOP_WORLD_ENEMIES);
+    load(1, 0, LIFE4);
+    for (unsigned m = 2; m <= 4; m++) solo_peer[m].mode = SOLO_IN_AREA;
+    solo_run(1000);
+    solo_peer[3].mode = SOLO_SILENT;
+    solo_run(QUIET_MS);
+    assert(coop_world_players(world[1]) == 4 && view_of(1, 0).pct == 220);
+    room[1].accepted &= ~(1u << 3);
+    solo_run(250);
+    assert(coop_world_players(world[1]) == 3 && view_of(1, 0).pct == 180);
+    /* ... not one whose next list names another area */
+    solo_start(4, COOP_DIFFICULTY_AUTO, COOP_WORLD_ENEMIES);
+    load(1, 0, LIFE4);
+    for (unsigned m = 2; m <= 4; m++) solo_peer[m].mode = SOLO_IN_AREA;
+    solo_run(1000);
+    solo_peer[3].mode = SOLO_SILENT;
+    solo_run(QUIET_MS);
+    assert(coop_world_players(world[1]) == 4);
+    solo_peer[3].mode = SOLO_IN_AREA, solo_peer[3].area = AREA_Y;
+    solo_run(250);
+    assert(coop_world_players(world[1]) == 3 && view_of(1, 0).pct == 180);
+    /* ... not one that says it is not fit */
+    solo_start(4, COOP_DIFFICULTY_AUTO, COOP_WORLD_ENEMIES);
+    load(1, 0, LIFE4);
+    for (unsigned m = 2; m <= 4; m++) solo_peer[m].mode = SOLO_IN_AREA;
+    solo_run(1000);
+    solo_peer[3].mode = SOLO_SILENT;
+    solo_run(QUIET_MS);
+    solo_peer[3].mode = SOLO_IN_AREA, solo_peer[3].status = COOP_OWNER_ST_PAUSED;
+    solo_run(250);
+    assert(coop_world_players(world[1]) == 3 && view_of(1, 0).pct == 180);
+    solo_peer[3].status = 0;
+    solo_run(250);
+    assert(coop_world_players(world[1]) == 4);                                               /* and counts again when it says it is fit */
+    /* a boss: the quiet lister is no lister (the election's question, 6 s) and counts for the percentage (15 s) */
+    solo_start(3, COOP_DIFFICULTY_AUTO, BOSSES);
+    load_boss(1, BOSS66, LIFE21);
+    solo_list(2, COOP_OBJ_BOSS), solo_list(3, COOP_OBJ_BOSS | COOP_OBJ_UNREADY);
+    solo_run(1000);
+    v = view_of(1, BOSS66);
+    assert(v.listers == 3 && v.pct == 300);
+    solo_peer[3].mode = SOLO_SILENT;
+    solo_run(QUIET_MS);
+    v = view_of(1, BOSS66);
+    assert(v.listers == 2 && v.pct == 300);
+    assert(hit(1, BOSS66, 1) == 2100 - 33 && view_of(1, BOSS66).pct == 300);                 /* the life takes the count with the grace */
+    solo_run(QUIET_MS);
+    assert(view_of(1, BOSS66).listers == 2 && view_of(1, BOSS66).pct == 300);                /* (a life that started keeps it) */
+    solo_start(3, COOP_DIFFICULTY_AUTO, BOSSES);
+    load_boss(1, BOSS66, LIFE21);
+    solo_list(2, COOP_OBJ_BOSS), solo_list(3, COOP_OBJ_BOSS | COOP_OBJ_UNREADY);
+    solo_run(1000);
+    solo_peer[3].mode = SOLO_SILENT;
+    solo_run(QUIET_MS + QUIET_MS);
+    assert(view_of(1, BOSS66).listers == 2 && view_of(1, BOSS66).pct == 200);                /* 16 s: out of the count */
+    /* a boss's lister that left the room, or changed area, or says it is not fit, stops counting at once */
+    for (unsigned how = 0; how < 3; how++) {
+        solo_start(3, COOP_DIFFICULTY_AUTO, BOSSES);
+        load_boss(1, BOSS66, LIFE21);
+        solo_list(2, COOP_OBJ_BOSS), solo_list(3, COOP_OBJ_BOSS);
+        solo_run(1000);
+        solo_peer[3].mode = SOLO_SILENT;
+        solo_run(QUIET_MS);
+        assert(view_of(1, BOSS66).pct == 300);
+        if (how == 0) room[1].accepted &= ~(1u << 3);
+        else if (how == 1) solo_list(3, COOP_OBJ_BOSS), solo_peer[3].area = AREA_Y;
+        else solo_list(3, COOP_OBJ_BOSS), solo_peer[3].status = COOP_OWNER_ST_DEAD;
+        solo_run(250);
+        assert(view_of(1, BOSS66).pct == 200);
+    }
+    /* a member whose lists go on without the boss is not quiet: it counts for the 6 s of a list, no longer */
+    solo_start(3, COOP_DIFFICULTY_AUTO, BOSSES);
+    load_boss(1, BOSS66, LIFE21);
+    solo_list(2, COOP_OBJ_BOSS), solo_list(3, COOP_OBJ_BOSS);
+    solo_run(1000);
+    assert(view_of(1, BOSS66).pct == 300);
+    solo_peer[3].mode = SOLO_IN_AREA;
+    solo_run(COOP_OWNER_LIST_TTL_MS - 500);
+    assert(view_of(1, BOSS66).pct == 300);
+    solo_run(1000);
+    assert(view_of(1, BOSS66).pct == 200 && view_of(1, BOSS66).listers == 2);
+    puts("PASS world enemies: a member that goes quiet still counts in a life's percentage for 15 s (a Baba's players, a boss's listers); one that left, changed area or says it is not fit does not, nor one whose lists go on without the boss");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);   /* (the lines that passed survive an assertion that aborts) */
     rule();
@@ -3053,6 +3230,8 @@ int main(void) {
     owner_gone_for_good_is_replaced();
     leaving_owner_is_replaced_at_once_after_a_pause();
     a_world_that_runs_again_knows_nothing_it_should_not();
+    one_percentage_for_a_life_after_a_stall();
+    the_count_has_a_grace();
     puts("PASS: the shared world's layer");
     return 0;
 }

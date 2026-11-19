@@ -34,6 +34,7 @@ like a thrown error: three in a minute stop the mod.
 | `["text", id, string]` | a Text's text |
 | `["insert", parentId, id, beforeId \| 0]` | the node made (or moved to be) a child of parent, before `beforeId` (0: last) |
 | `["remove", id]` | the node and its subtree gone (unmounted first if mounted) |
+| `["reset"]` | every node of the mod's gone, as `remove` of each root: the reconciler starts a resync with it (after a refused batch, or a flush an interrupt or out-of-memory cut short, whose commit it may never have seen answered) |
 | `["mount", id, surface, opts]` | a root on a surface: `"hud"`, `"window"`, `"settings"` or `"slot"` (below) |
 | `["unmount", id]` | off its surface (the node stays: the reconciler removes it) |
 | `["slot", id, name \| null]` | the node is an extension point other mods may fill, by name (null: no longer) |

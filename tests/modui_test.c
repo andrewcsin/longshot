@@ -363,6 +363,20 @@ int main(void) {
     CHECK(!commit(a, "[[\"text\",3,\"x\"]]") && faults == before);
     a->stopped = 0;
 
+    /* ---- reset: every node of the mod's gone in one op (the reconciler's resync), journaled like the others ---- */
+    {
+        ModRt *d = mod("d");
+        CHECK(commit(d, "[[\"create\",1,\"Hud\",{}],[\"create\",2,\"Text\",null],[\"insert\",1,2,0],"
+                        "[\"create\",3,\"Row\",{}],[\"mount\",1,\"hud\",{}]]"));
+        CHECK(refused(d, "[[\"reset\"],[\"text\",2,\"x\"]]"));     /* (removed by this batch) */
+        CHECK(commit(d, "[[\"text\",2,\"still\"]]"));                 /* (the refused reset changed nothing) */
+        CHECK(refused(d, "[[\"reset\",1]]"));
+        CHECK(commit(d, "[[\"reset\"]]"));
+        CHECK(refused(d, "[[\"text\",2,\"x\"]]") && refused(d, "[[\"remove\",3]]"));
+        CHECK(commit(d, "[[\"create\",1,\"Hud\",{}],[\"mount\",1,\"hud\",{}]]"));   /* (its ids free again) */
+        CHECK(commit(d, "[[\"reset\"],[\"create\",9,\"Hud\",{}],[\"mount\",9,\"hud\",{}]]"));
+    }
+
     printf("PASS: mods' UI, the host: batches, caps and refusals (%d faults), slots, the HUD, events, the snapshot's handoff\n",
            faults);
     return 0;

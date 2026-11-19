@@ -881,11 +881,29 @@ static int op_insert(Batch *b, const ModJson *const *a, int n) {
 
 static int unmount(Batch *b, int32_t i);
 
+static int remove_node(Batch *b, int32_t i);
+
 static int op_remove(Batch *b, const ModJson *const *a, int n) {
-    ModUi *u = b->u;
     if (n != 2) return refuse(b, "[\"remove\", id]");
     const int32_t i = node_arg(b, a[1], "its id");
     if (i < 0) return 0;
+    return remove_node(b, i);
+}
+
+/* ["reset"]: every node of the mod's removed, its mounts with them, as "remove" of each root would (journaled: a batch
+   refused after it changes nothing). The reconciler starts a resync with it, so it never has to know which roots the host
+   kept from a batch whose answer it did not see (its flush cut short after the commit: modapi/ui/runtime.js) */
+static int op_reset(Batch *b, const ModJson *const *a, int n) {
+    (void)a;
+    if (n != 1) return refuse(b, "[\"reset\"]");
+    ModUi *u = b->u;
+    for (int32_t i = 0; i < u->nnodes; i++)
+        if (u->nodes[i].id && !u->nodes[i].dead && u->nodes[i].parent < 0 && !remove_node(b, i)) return 0;
+    return 1;
+}
+
+static int remove_node(Batch *b, int32_t i) {
+    ModUi *u = b->u;
     UiNode *nd = &u->nodes[i];
     if (nd->mount >= 0 && !unmount(b, i)) return 0;
     const Undo link = {U_LINK, i, nd->parent, nd->parent >= 0 ? nd->next : -1, NULL, 0, 0, 0, {0}, 0};
@@ -1088,7 +1106,7 @@ static const struct {
     const char *name;
     int (*fn)(Batch *, const ModJson *const *, int);
 } ops[] = {{"create", op_create}, {"set", op_set},         {"text", op_text},   {"insert", op_insert},
-           {"remove", op_remove}, {"mount", op_mount},     {"unmount", op_unmount}, {"slot", op_slot}};
+           {"remove", op_remove}, {"reset", op_reset}, {"mount", op_mount},     {"unmount", op_unmount}, {"slot", op_slot}};
 
 static int fault(ModRt *m, const char *why) {
     modrt_fault(m, "longshot/ui commit", why);
@@ -1146,7 +1164,7 @@ int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t 
         while (k < sizeof ops / sizeof *ops && strcmp(ops[k].name, a[0]->str)) k++;
         if (k == sizeof ops / sizeof *ops) {
             b.opname = NULL;
-            ok = refuse(&b, "\"%.20s\" is no op: create, set, text, insert, remove, mount, unmount, slot", a[0]->str);
+            ok = refuse(&b, "\"%.20s\" is no op: create, set, text, insert, remove, reset, mount, unmount, slot", a[0]->str);
             break;
         }
         ok = ops[k].fn(&b, a, n);

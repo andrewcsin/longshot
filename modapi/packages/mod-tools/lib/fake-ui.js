@@ -235,7 +235,7 @@ export class FakeUi {
         refuseIf(op.length > 4, "too many parts");
         name = op[0];
         const fn = this["_op_" + name];
-        refuseIf(typeof fn !== "function", `"${name}" is no op: create, set, text, insert, remove, mount, unmount, slot`);
+        refuseIf(typeof fn !== "function", `"${name}" is no op: create, set, text, insert, remove, reset, mount, unmount, slot`);
         fn.call(this, op);
       }
       index = -1;
@@ -372,7 +372,15 @@ export class FakeUi {
     mark(n);
   }
 
-  _unmountNode(n) {
+  // ["reset"]: every node of the mod's removed, as "remove" of each root (host/modapi/ui.c op_reset)
+  _op_reset(a) {
+    refuseIf(a.length !== 1, `["reset"]`);
+    for (const n of [...this._nodes.values()])
+      if (n.parent === null && !this._dead.has(n.id))
+        this._op_remove(["remove", n.id]);
+  }
+
+    _unmountNode(n) {
     this._mounts = this._mounts.filter((m) => m.node !== n.id);
   }
 

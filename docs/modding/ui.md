@@ -255,7 +255,7 @@ keys, effects, faults, slots, settings) show each helper.
 the mod imports it, so a bug in it harms only that mod and it adds no trusted native code. It keeps a tree of fibers
 (one per element), runs the components that changed, compares their output with the last render's (by key, or place),
 and turns the difference into the channel's ops: `create`, `set` (only the props that changed), `text`, `insert` (the
-fewest moves), `remove`, `mount`, `unmount`, `slot`. Handlers never leave the mod: a node gets `"onPress": true`, and
+fewest moves), `remove`, `reset`, `mount`, `unmount`, `slot`. Handlers never leave the mod: a node gets `"onPress": true`, and
 the game's events (`[nodeId, "press", payload]`) come back at the next frame to the function the reconciler holds.
 The fake game evaluates the same source. Contributors: [the channel](ui-channel.md) and
 [the API schema](api-schema.md#modules-implemented-in-javascript).

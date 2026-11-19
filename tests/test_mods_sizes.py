@@ -230,6 +230,17 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
             h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
         (game / "exefs_patches.txt").write_text("# list\n01-first\tbuilt.pchtxt\t%08x\tcode\t3 of its bytes are taken by 02-second "
                                                 "lower in the list (main+19A0-19A2)\n" % h, encoding="utf-8")
+        # (01-first changes the game's code: the player accepted it, as it is now; else it is off when found, host/mods.c
+        # check_code. Its hash as host/mods.c code_hash makes it: FNV-1a 64 over each code file by name, as its name, a 0 byte,
+        # its size in 8 bytes, its bytes)
+        accepted = 0xcbf29ce484222325
+        for name in ("built.pchtxt", "new.ips"):
+            raw = (m / "01-first/exefs" / name).read_bytes()
+            for b in name.encode() + b"\0" + len(raw).to_bytes(8, "little") + raw:
+                accepted = ((accepted ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+        accepted = "fnv1a64:%016x" % accepted
+        (game / "mods.json").write_text(json.dumps({"mods": [{"id": "local/01-first", "enabled": True, "accepted": accepted}]}),
+                                        encoding="utf-8")
 
         def run(mode, root):
             r = subprocess.run([str(exe), str(root), mode], capture_output=True, text=True, timeout=60)
@@ -240,7 +251,7 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
 
         run("first", game)
         state = json.loads((game / "mods.json").read_text(encoding="utf-8"))
-        if state != {"mods": [{"id": "local/01-first", "enabled": False}, {"id": "local/03-added", "enabled": True},
+        if state != {"mods": [{"id": "local/01-first", "enabled": False, "accepted": accepted}, {"id": "local/03-added", "enabled": True},
                               {"id": "local/02-second", "enabled": True}], "cheats": {"cheat_0badf00d": True}}:
             raise SystemExit("test_mods_sizes: mods.json is %r" % state)
         run("next", game)

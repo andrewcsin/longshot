@@ -15,6 +15,11 @@ list before and after. Checked:
   left as it is) and no note is left for the build;
 - HOS_NO_MODS=1 (the launcher's Safe start): no mod is loaded, the log says so in one line, the list is not read or
   written and nothing is counted as changed; =0 is as unset;
+- a mod with code (ExeFS patch files, code modules exefs/subsdk*) is off when found and asks first: the Mods tab's warning
+  (hos_mod_code), On refused, Accept (op 4) turns it on and keeps its code's hash in its entry ("accepted"); a changed code
+  file asks again, a changed file that is not code does not; a mod without code is on when found; the migration from the
+  builds before: a mod whose patch files the last build applied (exefs_patches.txt) and whose entry has no "accepted" is
+  taken once, the hash kept;
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -95,6 +100,7 @@ int hos_mod_info(int i, const char **name, const char **detail, const char **not
 void hos_mod_edit(int i, int op);
 uint64_t hos_mods_changed(void);
 int hos_mods_cheat_switch(const char *key, int otherwise);
+int hos_mod_code(int i, const char **warning);
 void hos_mods_cheat_set(const char *key, int on);
 
 #ifdef _WIN32
@@ -187,6 +193,11 @@ int main(int argc, char **argv) {
             fwrite(buf, 1, fread(buf, 1, sizeof buf, from), to);
             fclose(from), fclose(to);
             i += 2;
+        } else if (!strcmp(argv[i], "code") && i + 1 < argc) {   /* (whether a mod's code waits for acceptance: the warning) */
+            const char *warning = "";
+            const int asks = hos_mod_code(atoi(argv[i + 1]), &warning);
+            printf("code %s %d %s\n", argv[i + 1], asks, warning);
+            i += 1;
         } else if (!strcmp(argv[i], "note") && i + 1 < argc) {   /* (the Mods tab's second line of a mod) */
             const char *name, *detail, *note = "";
             int on;
@@ -299,7 +310,8 @@ def build_entry(built, tmp):
         (g.dir / "mods" / name / "exefs" / "x.pchtxt").write_text("@nsobid-00\n")
     user = g.top / "user-folder"
     user.mkdir()
-    g.run("--user", str(user), ops=["edit", 2, 2, "edit", 1, 2, "edit", 1, 0])   # (c first; a off)
+    g.run("--user", str(user), ops=["edit", 0, 4, "edit", 1, 4, "edit", 2, 4,   # (their code accepted: off when found)
+                                    "edit", 2, 2, "edit", 1, 2, "edit", 1, 0])   # (c first; a off)
     fakes = {"kit": types.ModuleType("kit"), "nso2": types.ModuleType("nso2"), "nso": types.ModuleType("nso")}
     fakes["nso"].Nso = lambda path: None   # (no game code here: every file counts as one that changes code)
     kept = {name: sys.modules.get(name) for name in fakes}, ep.Main, ep.classify_file, os.environ.pop("HOS_OPTIONS_FILE", None)
@@ -526,6 +538,95 @@ def safe_start(built, tmp):
     start, end, log = g.run(HOS_NO_MODS="0", HOS_MODS_LIST=str(named))
     need(start == [("a", False), ("b", True)] and "HOS_NO_MODS" not in log, "HOS_NO_MODS=0: %r\n%s" % (start, log))
     print("ok: HOS_NO_MODS starts with no mods and leaves the list as it is")
+
+
+def fnv32(raw):
+    h = 0x811C9DC5
+    for b in raw:
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def code_hash(folder):
+    """A mod's code as mods.json's "accepted" keeps it, worked out here on its own (host/mods.c code_hash, nx2/exefs_patches.py
+    code_hash): FNV-1a 64 over each .ips, .pchtxt and subsdk* file of the exefs folder by its name's bytes, each as its name, a
+    0 byte, its size (8 bytes, little-endian) and its bytes"""
+    h = 0xcbf29ce484222325
+    names = sorted((n for n in os.listdir(folder) if n.lower().endswith((".ips", ".pchtxt")) or n.lower().startswith("subsdk")),
+                   key=lambda n: n.encode("utf-8"))
+    for n in names:
+        raw = (Path(folder) / n).read_bytes()
+        for b in n.encode("utf-8") + b"\0" + len(raw).to_bytes(8, "little") + raw:
+            h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return "fnv1a64:%016x" % h
+
+
+def code_mods(built, tmp):
+    """A mod with code is off when found and asks first; accepted, its hash is kept and a change asks again"""
+    g = Game(built, tmp / "code", ["files", "patch"])
+    exefs = g.dir / "mods" / "patch" / "exefs"
+    exefs.mkdir()
+    (exefs / "a.pchtxt").write_text("@nsobid-00\n")
+    (exefs / "subsdk9").write_bytes(b"a code module")
+    (exefs / "readme.txt").write_text("not code")
+    start, end, log = g.run(ops=["code", 1, "code", 0, "note", 1])
+    need(start == end == [("files", True), ("patch", False)], "a mod with code is not off when found: %r" % start)
+    need("code 1 1 This mod changes the game's code (1 patch file and 1 code module in its exefs folder)" in log and
+         "code 0 0" in log and "patch: off: it changes the game's code" in log and "Off until you accept its warning" in log,
+         "the warning, the log or the note of a mod that asks:\n" + log)
+    need(not (g.dir / "mods.json").exists(), "a mod that asks wrote the list")
+    start, end, log = g.run(ops=["edit", 1, 1])
+    need(end == [("files", True), ("patch", False)] and "not switched on" in log and not (g.dir / "mods.json").exists(),
+         "On turned a mod that asks on:\n" + log)
+    want = code_hash(exefs)
+    start, end, log = g.run(ops=["edit", 1, 4, "code", 1])
+    need(end == [("files", True), ("patch", True)] and "code 1 0" in log and "changed 1" in log, "Accept:\n" + log)
+    need(read(g.dir / "mods.json") == {"mods": [entry("files", True), entry("patch", True, accepted=want)]},
+         "Accept does not keep the code's hash: %s" % (g.dir / "mods.json").read_text(encoding="utf-8"))
+    start, end, log = g.run(ops=["code", 1])
+    need(start == [("files", True), ("patch", True)] and "code 1 0" in log, "accepted, the next start: %r\n%s" % (start, log))
+    (exefs / "readme.txt").write_text("changed, still not code")
+    start, end, log = g.run()
+    need(start == [("files", True), ("patch", True)], "a file that is not code asked again: %r" % start)
+    # (its code changes: off, asked again; the file is left as it is until Accept)
+    (exefs / "a.pchtxt").write_text("@nsobid-00\n@flag offset_shift 0x100\n")
+    was = (g.dir / "mods.json").read_bytes()
+    start, end, log = g.run(ops=["code", 1, "note", 1])
+    need(start == [("files", True), ("patch", False)] and "code 1 1 Its code has changed since you accepted it." in log and
+         "has changed since it was accepted" in log and (g.dir / "mods.json").read_bytes() == was,
+         "a changed patch file does not ask again:\n" + log)
+    g.run(ops=["edit", 1, 4])
+    need(read(g.dir / "mods.json")["mods"][1] == entry("patch", True, accepted=code_hash(exefs)), "accepted again")
+    print("ok: a mod with code is off when found, asks first, keeps its accepted hash, and asks again when its code changes")
+
+
+def code_migration(built, tmp):
+    """The builds before the warning: a mod whose patch files the last build applied is taken once, its hash kept"""
+    for case in ("listed", "no-list", "changed", "accepted-other"):
+        g = Game(built, tmp / ("migrate-" + case), ["old"])
+        exefs = g.dir / "mods" / "old" / "exefs"
+        exefs.mkdir()
+        raw = b"@nsobid-00\n"
+        (exefs / "x.pchtxt").write_bytes(raw)
+        (g.dir / "exefs_patches.txt").write_text("# list\nold\tx.pchtxt\t%08x\tcode\t\n" % fnv32(raw), encoding="utf-8")
+        if case != "no-list":
+            more = {"accepted": "fnv1a64:0000000000000000"} if case == "accepted-other" else {}
+            (g.dir / "mods.json").write_text(json.dumps({"mods": [entry("old", True, **more)]}), encoding="utf-8")
+        if case == "changed":   # (changed since the build: not what the game runs, asked)
+            (exefs / "x.pchtxt").write_bytes(raw + b"@flag offset_shift 0x100\n")
+        before = (g.dir / "mods.json").read_bytes() if (g.dir / "mods.json").exists() else None
+        start, end, log = g.run()
+        if case in ("listed", "no-list"):
+            need(start == [("old", True)] and "taken as accepted" in log and
+                 read(g.dir / "mods.json") == {"mods": [entry("old", True, accepted=code_hash(exefs))]},
+                 "migration (%s): %r\n%s" % (case, start, log))
+            start, end, log = g.run()
+            need(start == [("old", True)] and "taken as accepted" not in log, "migration (%s) is not once:\n%s" % (case, log))
+        else:
+            need(start == [("old", False)] and "taken as accepted" not in log and
+                 (g.dir / "mods.json").read_bytes() == before, "no migration (%s): %r\n%s" % (case, start, log))
+    print("ok: the migration: a mod the last build applied is taken once, its hash kept; a changed one or one accepted "
+          "otherwise asks")
 
 
 def unknown_kept(built, tmp):
@@ -961,6 +1062,8 @@ def main():
         no_mods(built, tmp)
         named_list(built, tmp)
         safe_start(built, tmp)
+        code_mods(built, tmp)
+        code_migration(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         migration(built, tmp)

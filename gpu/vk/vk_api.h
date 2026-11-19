@@ -411,6 +411,11 @@ typedef struct MkwVkHost {
     int (*rebind_control)(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
     /* Version 44: whether the row's bindings match its current reset defaults. */
     int (*binding_is_default)(int button);
+    /* (version 43, longshot) a mod's code and the player's acceptance of it (host/mods.c): mod_code returns 1 while mod i has
+       code (ExeFS patches, code modules) not accepted as it is now, with the warning to show in *warning; 0 for a mod without
+       code or whose code is accepted. Such a mod is off and mod_edit's op 1 does not turn it on: op 4 accepts the warning,
+       keeps the code's hash in mods.json and turns the mod on */
+    int (*mod_code)(int i, const char **warning);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

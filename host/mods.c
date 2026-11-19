@@ -93,6 +93,13 @@ typedef struct {
     char exefs_said[320];                   /* the note of a patch file built in: e.g. bytes another mod's file takes */
     int cheat_count;                        /* cheats.c: the cheats of its file */
     char detail[320], note[320];            /* the Mods tab's lines (mod_text) */
+    /* its code (code_hash): ExeFS patch files and code modules. A mod with code is off until the player accepts its warning
+       (the Mods tab), and again when its code changes: accepted, the hash is kept in its entry in mods.json ("accepted") */
+    char code[32];                          /* "fnv1a64:<16 hex>", "" for a mod without code */
+    int code_patches, code_modules;         /* what its code is: patch files, code modules (exefs/subsdk*) */
+    int asks;                               /* its code is not accepted (as it is now): off, and the tab shows the warning */
+    int code_changed;                       /* (asks) it was accepted, and its code has changed since */
+    int accept_save;                        /* the hash goes into its entry at the next write (accepted in the tab, or taken once) */
 } Mod;
 static Mod *mods;
 static int nmods, cap_mods;
@@ -317,6 +324,7 @@ static int nsynced;
 static int list_bad, unsaved;           /* mods.json is not a list; the last change could not be written: the Mods tab says so (mod_text) */
 static char old_state_path[MAX_PATH];   /* longshot_mods.txt in the game folder: the list of builds before mods.json */
 static char state_note[MAX_PATH];       /* modcache/mods_json.txt: where the list is, for the build (note_state_file) */
+static char built_path[MAX_PATH];       /* exefs_patches.txt in the game folder: what the last build applied (exefs_status) */
 
 /* A file under limit bytes, a NUL after it, *len its length. NULL with *why: it cannot be opened or held (which may pass), or
    is too large (which does not) */
@@ -382,6 +390,7 @@ static void state_file(const char *game_dir) {
     if (n < 0 || n >= (int)sizeof state_path) snprintf(state_path, sizeof state_path, "%smods.json", game_dir);
     snprintf(old_state_path, sizeof old_state_path, "%slongshot_mods.txt", game_dir);
     snprintf(state_note, sizeof state_note, "%smodcache/mods_json.txt", game_dir);
+    snprintf(built_path, sizeof built_path, "%sexefs_patches.txt", game_dir);
 }
 
 /* The game folder's list into the user folder, once: a player who started the game by itself and starts it through the
@@ -503,6 +512,142 @@ static void list_note(Mod *m) {
 
 static int write_state(void);
 
+/* ---- a mod's code, and the player's acceptance of it */
+static uint32_t fnv32_file(const char *path, int *ok);
+static int ends_ci(const char *s, const char *tail);
+static int is_patch_file(const char *name) { return ends_ci(name, ".ips") || ends_ci(name, ".pchtxt"); }
+static int is_code_module(const char *name) { return !_strnicmp(name, "subsdk", 6); }
+static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+/* The hash of a mod's code, as mods.json's "accepted" keeps it and nx2/exefs_patches.py code_hash makes it: FNV-1a (64-bit)
+   over each code file of its exefs folder (a patch file, .ips or .pchtxt; a code module, subsdk*: any case), in the order of
+   their names' bytes, each as its name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes. "fnv1a64:" and 16
+   lower-case hex digits into m->code; "" with no code file. Not a defence against a mod made to collide: one that can change
+   the mod's files can change mods.json too. It says only that the code is the one the player accepted */
+static void code_hash(Mod *m) {
+    m->code[0] = 0, m->code_patches = m->code_modules = 0;
+    if (!m->exefs) return;
+    char pat[MAX_PATH], path[MAX_PATH];
+    snprintf(pat, sizeof pat, "%s\\exefs\\*", m->path);
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    char **names = NULL;
+    int n = 0;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !(is_patch_file(fd.cFileName) || is_code_module(fd.cFileName))) continue;
+        char **grown = (char **)realloc(names, sizeof *names * (size_t)(n + 1));
+        if (!grown) break;
+        names = grown;
+        if ((names[n] = _strdup(fd.cFileName)) != NULL) n++;
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+    qsort(names, (size_t)n, sizeof *names, name_cmp);
+    uint64_t h = 0xcbf29ce484222325ull;
+    int ok = n > 0;
+    for (int i = 0; i < n; i++) {
+        is_patch_file(names[i]) ? m->code_patches++ : m->code_modules++;
+        snprintf(path, sizeof path, "%s/exefs/%s", m->path, names[i]);
+        for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+        FILE *in = fopen(path, "rb");
+        long long size = -1;
+        if (in && !_fseeki64(in, 0, SEEK_END)) size = _ftelli64(in), _fseeki64(in, 0, SEEK_SET);
+        if (size < 0) {   /* (a file that cannot be read: no hash, so nothing accepted matches it) */
+            if (in) fclose(in);
+            ok = 0;
+            break;
+        }
+        for (const char *c = names[i];; c++) {   /* (its name and the 0 after it) */
+            h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
+            if (!*c) break;
+        }
+        for (int b = 0; b < 8; b++) h = (h ^ (uint8_t)((unsigned long long)size >> (8 * b))) * 0x100000001b3ull;
+        uint8_t buf[1 << 16];
+        size_t got;
+        long long seen = 0;
+        while ((got = fread(buf, 1, sizeof buf, in)) > 0) {
+            for (size_t k = 0; k < got; k++) h = (h ^ buf[k]) * 0x100000001b3ull;
+            seen += (long long)got;
+        }
+        fclose(in);
+        if (seen != size) {   /* (it changed while it was read) */
+            ok = 0;
+            break;
+        }
+    }
+    for (int i = 0; i < n; i++) free(names[i]);
+    free(names);
+    if (ok) snprintf(m->code, sizeof m->code, "fnv1a64:%016llx", (unsigned long long)h);
+    else if (n) snprintf(m->code, sizeof m->code, "unreadable");
+}
+
+/* The line of exefs_patches.txt for one patch file: "<mod>\t<file>\t<fnv32>\t", at a line's start; NULL none */
+static const char *built_line(const char *built, const char *want) {
+    const char *line = built ? strstr(built, want) : NULL;
+    while (line && line != built && line[-1] != '\n') line = strstr(line + 1, want);
+    return line;
+}
+/* The migration from the builds before the warning: a mod whose every patch file (as it is now) the last build put into the
+   game (exefs_patches.txt: code, data, or nothing to apply in this version), so the player had it on and runs its code
+   already. Only for an entry without "accepted"; nx2/exefs_patches.py taken_before is the same rule for the build */
+static int built_before(const Mod *m, const char *built) {
+    if (!built || !m->code_patches || m->code_modules) return 0;
+    char pat[MAX_PATH];
+    snprintf(pat, sizeof pat, "%s\\exefs\\*", m->path);
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    int all = 1, seen = 0;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_patch_file(fd.cFileName)) continue;
+        char path[MAX_PATH], want[MAX_PATH + 64];
+        snprintf(path, sizeof path, "%s/exefs/%s", m->path, fd.cFileName);
+        for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+        int ok;
+        const uint32_t h = fnv32_file(path, &ok);
+        snprintf(want, sizeof want, "%s\t%s\t%08x\t", m->name, fd.cFileName, h);
+        const char *line = ok ? built_line(built, want) : NULL;
+        const char *kind = line ? line + strlen(want) : "";
+        seen++;
+        if (!line || !(!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4) || !strncmp(kind, "empty", 5))) all = 0;
+    } while (all && FindNextFileA(f, &fd));
+    FindClose(f);
+    return all && seen == m->code_patches;
+}
+
+/* Each mod's code against what the list says the player accepted (read_state, after the list's switches): a mod with code
+   whose entry's "accepted" is not its hash is off and asks (the Mods tab's warning), whatever its switch says; the switch
+   in the file is left as it is. 1 when a hash was taken once (built_before) and is to be written */
+static int check_code(char (*ids)[MAX_PATH + 8]) {
+    char *built = read_text(built_path);
+    int taken = 0;
+    for (int i = 0; i < nmods; i++) {
+        Mod *m = &mods[i];
+        code_hash(m);
+        if (!m->code[0]) continue;
+        int entry = -1;
+        for (int e = 0; ids && ids[i][0] && e < list.nmods && entry < 0; e++)
+            if (!strcmp(list.mods[e].id, ids[i])) entry = e;
+        char accepted[64] = "";
+        const int has = entry >= 0 ? mods_list_mod_string(&list.mods[entry], "accepted", accepted, sizeof accepted) : -1;
+        const int hashed = !strncmp(m->code, "fnv1a64:", 8);   /* (else a code file could not be read: never accepted) */
+        if (hashed && has == 1 && !strcmp(accepted, m->code)) continue;
+        if (hashed && has < 0 && !list_bad && built_before(m, built)) {
+            m->accept_save = 1, taken++;
+            hos_log("mods: %s: its code is in the game already (the last build applied these patch files, before mods asked "
+                    "first): taken as accepted, and kept in mods.json", m->name);
+            continue;
+        }
+        m->asks = 1, m->code_changed = has >= 0;
+        hos_log("mods: %s: off: it changes the game's code (%d patch file%s, %d code module%s) and %s: the Mods tab asks first",
+                m->name, m->code_patches, m->code_patches == 1 ? "" : "s", m->code_modules, m->code_modules == 1 ? "" : "s",
+                has >= 0 ? "its code has changed since it was accepted" : "it has not been accepted");
+        m->enabled = 0;
+    }
+    free(built);
+    return taken;
+}
+
 /* the list in the file's order (the named first, the rest by name, on), the switches as it says */
 static void read_state(void) {
     qsort(mods, (size_t)nmods, sizeof *mods, mod_cmp);
@@ -546,8 +691,10 @@ static void read_state(void) {
             mods[placed++] = m;
             break;
         }
+    const int taken = check_code(ids);   /* (before sync_tab: a mod that asks is off without that being this run's change) */
     free(ids);
     sync_tab();
+    if (taken && !old) write_state();   /* (the hashes taken once, kept: the old file's import below writes them too) */
     if (old && write_state()) {   /* (read once: the old file is put aside, so nothing brings its list back) */
         char aside[MAX_PATH + 16];
         snprintf(aside, sizeof aside, "%s.imported", old_state_path);
@@ -563,6 +710,8 @@ static void read_state(void) {
 static ModsListMod written_entry(int i, int entry, const char *id) {
     ModsListMod m = entry >= 0 ? list.mods[entry] : (ModsListMod){_strdup(id), 1, NULL, 0};
     if (entry < 0 || tab_switched(&mods[i])) m.enabled = mods[i].enabled;
+    if (mods[i].accept_save && !mods_list_mod_set_string(&m, "accepted", mods[i].code))   /* (the code the player accepted) */
+        hos_log("mods: %s: out of memory: its acceptance is kept and written at the next change", mods[i].name);
     return m;
 }
 
@@ -652,6 +801,7 @@ static int write_state(void) {
     const int ok = text && write_file(state_path, text, len);
     free(text);
     if (ok) {
+        for (int i = 0; i < nmods; i++) mods[i].accept_save = 0;
         sync_tab();
         list_bad = unsaved = 0;
         return 1;
@@ -730,6 +880,8 @@ static void exefs_status(const char *game_dir) {
                 m->exefs_built++;
                 if (!m->enabled) stale++;
                 kind_note(kind, m->exefs_said, sizeof m->exefs_said);
+            } else if (!strncmp(kind, "unaccepted", 10)) {   /* (the build left it out: its code was not accepted then) */
+                m->exefs_waiting++;
             } else if (!strncmp(kind, "other", 5)) {
                 m->exefs_other++;
             } else if (!strncmp(kind, "empty", 5)) {
@@ -740,6 +892,7 @@ static void exefs_status(const char *game_dir) {
             }
             hos_log("mods: %s: ExeFS %s: %s", m->name, fd.cFileName, !line ? m->enabled ? "not in the game yet: it is applied when the game is built again" : "not applied: its mod is off"
                     : !strncmp(kind, "code", 4) || !strncmp(kind, "data", 4) ? "built into the game"
+                    : !strncmp(kind, "unaccepted", 10) ? "left out by the build: it was not accepted then"
                     : !strncmp(kind, "other", 5) ? "for another game version: not used"
                     : !strncmp(kind, "empty", 5) ? "changes nothing in this version" : "cannot be applied");
         } while (FindNextFileA(f, &fd));
@@ -1380,6 +1533,9 @@ static void mod_text(Mod *m) {
     if (k && d[k - 1] == ' ') d[--k] = 0;
     if (!k) ADD("Nothing Longshot uses.");
     k = 0, d = m->note;
+    if (m->asks)
+        ADD("%s Off until you accept its warning: turn it on to read it. ", m->code_changed ? "Its code has changed since you accepted it."
+                                                                                        : "It changes the game's code.");
     if (m->overridden) ADD("%d of its files are taken by a mod lower in the list. ", m->overridden);
     if (m->merged) ADD("%d of its archives %s served as one with other mods' copies. ", m->merged, m->merged == 1 ? "is" : "are");
     if (m->inner_lost) ADD("%d file%s inside them %s taken by a mod lower in the list. ", m->inner_lost, m->inner_lost == 1 ? "" : "s",
@@ -1411,11 +1567,21 @@ int hos_mod_info(int i, const char **name, const char **detail, const char **not
     return 1;
 }
 
-/* the menu's change of mod i: op 0 off, 1 on, 2 up a place, 3 down a place; kept in mods.json at once, applied at the next
-   start */
+/* the menu's change of mod i: op 0 off, 1 on, 2 up a place, 3 down a place, 4 accept its code's warning and on; kept in
+   mods.json at once, applied at the next start. A mod that asks (its code not accepted) is not turned on by 1: only by 4,
+   which keeps its code's hash in its entry ("accepted") */
 void hos_mod_edit(int i, int op) {
     if (i < 0 || i >= nmods) return;
-    if (op == 0 || op == 1) {
+    if (op == 1 && mods[i].asks) {
+        hos_log("mods: %s: not switched on: its code's warning is not accepted", mods[i].name);
+        return;
+    }
+    if (op == 4) {
+        if (!mods[i].asks || strncmp(mods[i].code, "fnv1a64:", 8)) return;   /* (a code file that cannot be read: nothing to keep) */
+        mods[i].asks = 0, mods[i].accept_save = 1, mods[i].enabled = 1;
+        hos_log("mods: %s: its code's warning accepted (%s): on at the next start, and in the game after its next build", mods[i].name,
+                mods[i].code);
+    } else if (op == 0 || op == 1) {
         if (mods[i].enabled == op) return;
         mods[i].enabled = op;
         hos_log("mods: %s switched %s (at the next start)", mods[i].name, op ? "on" : "off");
@@ -1430,6 +1596,37 @@ void hos_mod_edit(int i, int op) {
         hos_log("mods: %s moved %s (at the next start)", mods[j].name, op == 2 ? "up" : "down");
     }
     write_state();
+}
+
+/* the Mods tab's warning for mod i's code (spec 5.5): 1 with it in *warning while the mod asks (its code not accepted as it is
+   now), 0 for a mod without code or whose code is accepted */
+int hos_mod_code(int i, const char **warning) {
+    static char text[1024];
+    *warning = "";
+    if (i < 0 || i >= nmods || !mods[i].asks) return 0;
+    const Mod *m = &mods[i];
+    char what[160];
+    if (m->code_patches && m->code_modules)
+        snprintf(what, sizeof what, "%d patch file%s and %d code module%s", m->code_patches, m->code_patches == 1 ? "" : "s",
+                 m->code_modules, m->code_modules == 1 ? "" : "s");
+    else if (m->code_modules)
+        snprintf(what, sizeof what, "%d code module%s", m->code_modules, m->code_modules == 1 ? "" : "s");
+    else
+        snprintf(what, sizeof what, "%d patch file%s", m->code_patches, m->code_patches == 1 ? "" : "s");
+    if (strncmp(m->code, "fnv1a64:", 8)) {
+        snprintf(text, sizeof text, "This mod changes the game's code (%s in its exefs folder), and one of those files cannot be "
+                 "read now, so it cannot be accepted. Check the files, then start the game again.", what);
+        *warning = text;
+        return 1;
+    }
+    snprintf(text, sizeof text,
+             "%sThis mod changes the game's code (%s in its exefs folder). Longshot cannot check or limit what the changed code "
+             "does: it runs with everything the game can do. It can crash the game or damage a save. Turn it on only if you "
+             "trust where it came from. Accept turns it on; its code goes into the game at the next build, which takes a few "
+             "minutes. You are asked again if its code changes.",
+             m->code_changed ? "Its code has changed since you accepted it. " : "", what);
+    *warning = text;
+    return 1;
 }
 
 /* 0 while the order and the switches are the start's, else a number for them (the menu's restart question) */

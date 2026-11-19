@@ -355,6 +355,45 @@ void mods_list_free(ModsList *list) {
     memset(list, 0, sizeof *list);
 }
 
+int mods_list_mod_string(const ModsListMod *m, const char *key, char *out, size_t cap) {
+    for (int i = 0; i < m->nextra; i++) {
+        if (strcmp(m->extra[i].key, key)) continue;
+        const char *raw = m->extra[i].value;
+        if (raw[0] != '"') return 0;
+        Scan s = {raw, raw + strlen(raw), NULL, 0};
+        char *text = (char *)malloc(strlen(raw) + 1);   /* (a string is never longer than its text) */
+        if (!text || !string(&s, text)) {
+            free(text);
+            return 0;
+        }
+        snprintf(out, cap, "%s", text);
+        free(text);
+        return 1;
+    }
+    return -1;
+}
+static void put_string_into(char **out, const char *s);
+int mods_list_mod_set_string(ModsListMod *m, const char *key, const char *value) {
+    char *raw = NULL;
+    put_string_into(&raw, value);
+    if (!raw) return 0;
+    for (int i = 0; i < m->nextra; i++)
+        if (!strcmp(m->extra[i].key, key)) {
+            free(m->extra[i].value);
+            m->extra[i].value = raw;
+            return 1;
+        }
+    char *own = copy(key, strlen(key));
+    ModsListExtra *grown = own ? (ModsListExtra *)realloc(m->extra, sizeof *grown * (size_t)(m->nextra + 1)) : NULL;
+    if (!grown) {
+        free(own), free(raw);
+        return 0;
+    }
+    m->extra = grown;
+    grown[m->nextra++] = (ModsListExtra){own, raw};
+    return 1;
+}
+
 static ModsListCheat *cheat_of(const ModsList *list, const char *key) {   /* key's cheat: the last one with it, or NULL */
     for (int i = list->ncheats; i-- > 0;)
         if (!strcmp(list->cheats[i].key, key)) return &list->cheats[i];
@@ -401,6 +440,12 @@ static void put_string(Text *t, const char *s) {   /* a JSON string of UTF-8 tex
         else put(t, (const char *)q, 1);
     }
     put(t, "\"", 1);
+}
+static void put_string_into(char **out, const char *s) {   /* (a JSON string of UTF-8 text, malloc'd; NULL out of memory) */
+    Text t = {NULL, 0, 0, 0};
+    put_string(&t, s);
+    if (t.failed) free(t.p), t.p = NULL;
+    *out = t.p;
 }
 static void put_extra(Text *t, const ModsListExtra *e) {
     put_string(t, e->key);

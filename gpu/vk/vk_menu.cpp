@@ -2444,6 +2444,12 @@ std::vector<ModLine> mod_lines() {
 bool mod_line_chosen(const ModLine& l) { return l.kind == 'm' || l.kind == 'c'; }
 int mods_sel = 0;     // (the selected line: a mod or a cheat)
 int mods_grab = -1;   // (the mod picked up to move: its place; -1 none)
+int mods_warn = -1;   // (the mod whose code's warning is open: its place; -1 none. Enter accepts it, Esc or Left closes it)
+/// Whether mod i's code waits for the player's acceptance (a version 36 host), with the warning to show
+bool mod_asks(int i, const char** warning) {
+    *warning = "";
+    return host && host->version >= 36 && host->mod_code && host->mod_code(i, warning);
+}
 /// The line after (dir 1) or before (dir -1) sel that can be chosen; sel itself at the ends
 int mods_step(const std::vector<ModLine>& lines, int sel, int dir) {
     for (int i = sel + dir; i >= 0 && i < (int)lines.size(); i += dir)
@@ -2457,6 +2463,12 @@ void mods_tick(const bool* press, bool& changed) {
     mods_sel = std::clamp(mods_sel, 0, (int)lines.size() - 1);
     if (!mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, 1);
     const ModLine l = lines[mods_sel];
+    if (mods_warn >= 0) {   // (a mod's code warning open: Enter accepts it and turns the mod on; anything else closes it)
+        const char* w;
+        if (press[7] && mod_asks(mods_warn, &w)) host->mod_edit(mods_warn, 4), mods_warn = -1, changed = true;
+        else if (press[7] || press[1] || press[2] || press[3] || press[5]) mods_warn = -1, changed = true;
+        return;
+    }
     if (mods_grab >= 0) {   // (a mod picked up: Up and Down move it a place, Enter or Esc put it down)
         if (press[1] && mods_grab > 0) host->mod_edit(mods_grab, 2), mods_grab--, mods_sel = mods_grab, changed = true;
         if (press[2] && mods_grab + 1 < (int)std::count_if(lines.begin(), lines.end(), [](const ModLine& x) { return x.kind == 'm'; }))
@@ -2470,7 +2482,9 @@ void mods_tick(const bool* press, bool& changed) {
     const char *n, *d, *o;
     int on = 0, kind = 0;
     if (l.kind == 'm' && host->mod_info(l.index, &n, &d, &o, &on)) {
-        if (press[3] || press[4]) host->mod_edit(l.index, press[4] ? 1 : 0), changed = true;
+        const char* w;
+        if (press[4] && !on && mod_asks(l.index, &w)) mods_warn = l.index, changed = true;   // (On: its warning first)
+        else if (press[3] || press[4]) host->mod_edit(l.index, press[4] ? 1 : 0), changed = true;
         if (press[7]) mods_grab = l.index, changed = true;
     } else if (l.kind == 'c' && host->cheat_info(l.index, &n, &d, &o, &kind, &on) && kind == MKWVK_CHEAT_DATA) {
         if (press[3] || press[4] || press[7]) host->cheat_set(l.index, press[7] ? !on : press[4] ? 1 : 0), changed = true;
@@ -2487,7 +2501,11 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     const char *name = "", *detail = "", *note = "", *mod = "";
     int on = 0, kind = 0;
     std::string help, hint;
-    if (count && lines[mods_sel].kind == 'm' && host->mod_info(lines[mods_sel].index, &name, &detail, &note, &on)) {
+    const char* warning = "";
+    if (mods_warn >= 0 && host->mod_info(mods_warn, &name, &detail, &note, &on) && mod_asks(mods_warn, &warning)) {
+        help = warning;   // (the code's warning, in the game's own help box: Accept or not)
+        hint = "Enter accepts it and turns the mod on. Esc or Left leaves it off.";
+    } else if (count && lines[mods_sel].kind == 'm' && host->mod_info(lines[mods_sel].index, &name, &detail, &note, &on)) {
         help = detail;
         hint = *note ? std::string(note) + " " : "";
         hint += mods_grab >= 0 ? "Up or Down moves it; Enter puts it down."
@@ -2502,7 +2520,8 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
     ui::Prompt prompt_list[5] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "On / Off"}, {ui::kConfirm, "Move"}, {ui::kTabs, "Tabs"},
                                  {ui::kBack, "Close"}};
     int prompts_n = 5;
-    if (mods_grab >= 0) prompt_list[0] = {ui::kUpDown, "Move"}, prompt_list[1] = {ui::kConfirm, "Put down"}, prompts_n = 2;
+    if (mods_warn >= 0) prompt_list[0] = {ui::kConfirm, "Accept"}, prompt_list[1] = {ui::kBack, "Not now"}, prompts_n = 2;
+    else if (mods_grab >= 0) prompt_list[0] = {ui::kUpDown, "Move"}, prompt_list[1] = {ui::kConfirm, "Put down"}, prompts_n = 2;
     else if (count && lines[mods_sel].kind == 'c') {
         prompt_list[2] = prompt_list[3], prompt_list[3] = prompt_list[4], prompts_n = 4;
         if (kind != MKWVK_CHEAT_DATA) prompt_list[1] = prompt_list[2], prompt_list[2] = prompt_list[3], prompts_n = 3;
@@ -5495,7 +5514,8 @@ void menu_tick() {
                 else if (hit.part == menu_hit::kTabNext) tab_right = true;
                 else if (hit.part == menu_hit::kTab && hit.index != cur_tab) cur_tab = hit.index, changed = true;
                 else if (hit.part == menu_hit::kRow && cur_tab == TAB_MODS) {
-                    if (hit.side) press[hit.side < 0 ? 3 : 4] = true;   // (a switch's halves: Off and On)
+                    if (hit.side > 0 && mods_warn >= 0 && hit.index == mods_warn) press[7] = true;   // (On again, its warning open:
+                    else if (hit.side) press[hit.side < 0 ? 3 : 4] = true;                          //  Accept; the halves: Off, On)
                 } else if (hit.part == menu_hit::kSlider) {
                     Row& d = rows[tab_row_to_global(cur_tab, hit.index)];
                     drag_row = hit.index;
@@ -5530,7 +5550,8 @@ void menu_tick() {
         if (press[5] && cur_tab == TAB_RECORDINGS) cur_tab = TAB_DEBUG, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_SPEAKER) cur_tab = TAB_AUDIO, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_SIM_TURF) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;   // (back)
-        if (press[5] && cur_tab == TAB_MODS && mods_grab >= 0) mods_grab = -1, press[5] = false, changed = true;   // (puts the mod down)
+        if (press[5] && cur_tab == TAB_MODS && (mods_grab >= 0 || mods_warn >= 0))   // (puts the mod down, or closes its warning)
+            mods_grab = mods_warn = -1, press[5] = false, changed = true;
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
         else if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
         else if (press[5] && cur_tab == TAB_FPS_DEV) cur_tab = TAB_GAMEPLAY, press[5] = false, changed = true;   // (back)
@@ -5551,7 +5572,7 @@ void menu_tick() {
             changed = true;
         }
         if (!tab_shown(cur_tab)) cur_tab = TAB_GRAPHICS;   // (the Mods tab, its mods gone: never, as the list is the start's)
-        if (cur_tab != TAB_MODS) mods_grab = -1;
+        if (cur_tab != TAB_MODS) mods_grab = mods_warn = -1;
         if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)
             if (pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: not on this tab)
             mods_tick(press, changed);

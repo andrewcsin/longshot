@@ -100,6 +100,8 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `optionalPermissions` | array of strings | no | `[]` | What it may ask for while running. None may also be in `permissions` |
 | `dependencies` | array of strings | no | `[]` | Other mods and the Longshot release ([Dependencies](#dependencies)) |
 | `requires` | array of strings | no | `[]` | API features the mod cannot run without (`"player.state.life"`, the names `has()` takes: [the reference](reference.md#features)): parts joined by `.`, each a lower-case letter followed by letters, digits and `_` (`maxLife`). A game without one keeps the mod off and says which; `longshot-mod types` turns them into the mod's TypeScript types |
+| `exports` | array of strings | no | `[]` | The names of the entry module's functions other mods may call (`import { f } from "mod:<id>"`, [mods together](mods-together.md)): JavaScript names (letters, digits, `_`, `$`, not starting with a digit), not `default`, at most 256. Only with `runtime` |
+| `net` | array of strings | no | `[]` | The servers the mod may reach ([the network](net.md)): `"wss://host[:port]"`, `"https://host[:port]"` (lower case, no path), or `"*"` for any. Each is also the permission `net:<origin>` (`net:*`), required unless `optionalPermissions` lists it. At most 64. Only with `runtime` |
 | `claims` | array of strings | no | `[]` | Things only one mod may own at a time (`"camera"`, `"input.pad"`, `"items.rewards"`): lower case letters, digits and `_ . : / -`, up to 128 bytes. Two enabled mods with one claim are both kept off. At run time the call that needs a claim takes it (`camera.override`, an exclusive `input.pad.intercept`): one the mod did not declare is taken while no other running mod holds or declares it, else `ClaimError` names the holder ([Camera](camera.md), [Input](input.md)) |
 | `multiplayer` | string | no | `"local"` | Who in a room needs the mod: `"local"` (each player's choice), `"all"` (everyone, the same version), `"host"` (only the host). A mod with `state.write` or `items.grant`, in either permission list, cannot be `"local"` |
 | `saves` | string | no | `"shared"` | `"shared"` or `"separate"`: whether the mod's saves are the game's own slots or a set of their own |
@@ -201,7 +203,7 @@ Permission names are the API's, listed with what the player is told in the permi
 | `ui.<name>` (`ui.hud`, `ui.settings`, ...), `gfx.world`, `gfx.textures`, `audio`, `storage`, `content.patch` | draw, play sounds, keep its own data, change game data in checked ways |
 | `session` | messages with players in your room |
 | `state.write`, `actors.write`, `items.grant`, `input.write`, `camera.write`, `gfx.shader` | change the game |
-| `net:<scheme>://<host>[:<port>]` | talk to one server. Scheme `http`, `https`, `ws` or `wss`; a lower-case host; no path |
+| `net:<scheme>://<host>[:<port>]` | talk to one server. Written for each origin of `net` (or listed here directly, which declares it too). The scheme the network reaches is `wss` or `https`; `http` and `ws` are taken here and never reached. A lower-case host; no path |
 | `romfs.read`, `save.flags` | read the game's files / change the save's format |
 | `net:*`, `net.lan`, `romfs.provide` | any server / your home network / game files made at run time |
 | `memory.read`, `memory.write`, `hooks.unsafe`, `exefs` | full access to the running game: **unsafe** |

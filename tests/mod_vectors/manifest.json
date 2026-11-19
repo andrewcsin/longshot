@@ -2001,6 +2001,182 @@
     "name": 5,
     "version": "1.0.0"
    }
+  },
+  {
+   "name": "a library's exports",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/item-names",
+    "name": "Item Names",
+    "version": "2.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "exports": [
+     "displayName",
+     "count",
+     "$raw",
+     "_x1"
+    ]
+   }
+  },
+  {
+   "name": "an export named default",
+   "valid": false,
+   "field": "exports",
+   "manifest": {
+    "id": "mooki/item-names",
+    "name": "Item Names",
+    "version": "2.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "exports": [
+     "default"
+    ]
+   }
+  },
+  {
+   "name": "an export that is not a JavaScript name",
+   "valid": false,
+   "field": "exports",
+   "manifest": {
+    "id": "mooki/item-names",
+    "name": "Item Names",
+    "version": "2.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "exports": [
+     "display-name"
+    ]
+   }
+  },
+  {
+   "name": "an export twice",
+   "valid": false,
+   "field": "exports",
+   "manifest": {
+    "id": "mooki/item-names",
+    "name": "Item Names",
+    "version": "2.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "exports": [
+     "count",
+     "count"
+    ]
+   }
+  },
+  {
+   "name": "exports without a runtime",
+   "valid": false,
+   "field": "exports",
+   "manifest": {
+    "id": "mooki/item-names",
+    "name": "Item Names",
+    "version": "2.0.0",
+    "exports": [
+     "count"
+    ]
+   }
+  },
+  {
+   "name": "net origins, one of them optional",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/ap-client",
+    "name": "Item Names",
+    "version": "2.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "net": [
+     "wss://ap.example.org:38281",
+     "https://api.example.org"
+    ],
+    "optionalPermissions": [
+     "net:https://api.example.org"
+    ]
+   }
+  },
+  {
+   "name": "net any server",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/ap-client",
+    "name": "Item Names",
+    "version": "2.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "net": [
+     "*"
+    ]
+   }
+  },
+  {
+   "name": "a net origin over ws:",
+   "valid": false,
+   "field": "net",
+   "manifest": {
+    "id": "mooki/ap-client",
+    "name": "Item Names",
+    "version": "2.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "net": [
+     "ws://ap.example.org"
+    ]
+   }
+  },
+  {
+   "name": "a net origin with a path",
+   "valid": false,
+   "field": "net",
+   "manifest": {
+    "id": "mooki/ap-client",
+    "name": "Item Names",
+    "version": "2.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "net": [
+     "https://api.example.org/v1"
+    ]
+   }
+  },
+  {
+   "name": "a net origin twice",
+   "valid": false,
+   "field": "net",
+   "manifest": {
+    "id": "mooki/ap-client",
+    "name": "Item Names",
+    "version": "2.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "entry": "main.js",
+    "net": [
+     "https://api.example.org",
+     "https://api.example.org"
+    ]
+   }
+  },
+  {
+   "name": "net without a runtime",
+   "valid": false,
+   "field": "net",
+   "manifest": {
+    "id": "mooki/ap-client",
+    "name": "AP",
+    "version": "1.0.0",
+    "net": [
+     "https://api.example.org"
+    ]
+   }
   }
  ]
 }

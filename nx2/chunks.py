@@ -445,9 +445,9 @@ def write(L, gen_dir, img_dir, rechunk=False, counters=(), jobs=None, took=None,
         if got is None or got[0] != e:
             raise SystemExit("chunks: write() asked for f_%08x, the emit made %s" % (e, "f_%08x" % got[0] if got else "nothing"))
         switch = getattr(L, "switch", None)
-        if switch and e in switch.funcs:   # (a function a mod's switch changes: its other versions are declared with what it
-            import exefs_switch            # calls; its line goes in after the C's edits, edit_c)
-            return got[1], set(got[2]) | exefs_switch.versions(switch, e)
+        if switch and e in switch.funcs:   # (a function a mod's switch changes: written in the mods' state at the build, its
+            import exefs_switch            # other versions declared with what it calls; its line goes in after the C's
+            return exefs_switch.written(switch, e, got[1], got[2])   # edits, edit_c)
         return got[1], got[2]
     L.emit_function = emit_function
     try:
@@ -786,13 +786,14 @@ def edit_c(gen, stats, supported, whole=True, took=None, jobs=None):
         lines, sizes = exefs_switch.edit(gen, supported, stepped)
         if lines:
             print("\n".join(lines))
-        # (an output-size place a switched mod's patch changes: the function as written, with every switch on, has not got
-        # it, the version with that mod off has. Before the switch a mod that was off was not in the build at all, and the
-        # build went through: so it does now, and says what the mod will do when it is switched on)
+        # (an output-size place a switched mod's patch changes: the function as written, in the mods' state at the build, has
+        # not got it, a version for another state has (the mod off, or on where it was off at the build). Before the switch a
+        # mod that was off was not in the build at all, and the build went through: so it does now, and says what the mod
+        # does in the state the function is written in)
         only = [i for i, (a, b) in enumerate(zip(found, sizes)) if not a and b]
         if only:
             found = [1 if i in only else n for i, n in enumerate(found)]
-            print("oot_patches: WARNING: the output size places %s are only in a function's version with a mod switched off: "
-                  "with that mod on the Output resolution is not followed there" % only)
+            print("oot_patches: WARNING: the output size places %s are only in a function's version with a mod switched off "
+                  "or on: in the mods' state at the build the Output resolution is not followed there" % only)
     oot_patches.check_output_size(found, required=supported and whole)
     took("output size and page-mark groups")

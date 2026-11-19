@@ -352,9 +352,9 @@ def build_and_run(cc, tmp, name, L, switch):
     texts, _ = translate(keys)
     out, decls = [], set()
     for e in sorted(L.funcs):
-        text, refs = L.emit_function(e, texts)
+        text, refs = sw.written(switch, e, *L.emit_function(e, texts))   # (as nx2/chunks.py write: the build's state as written)
         out.append(text)
-        decls |= set(refs) | (sw.versions(switch, e) if switch and e in switch.funcs else set())
+        decls |= set(refs)
     sw.write(switch, d)
     code = sw.add_lines('#include "a64.h"\n' + "".join("void %s(Ctx *A64_NOESC);\n" % n for n in sorted(decls)) + "".join(out),
                         sw.lines(d))
@@ -494,7 +494,7 @@ def main():
         # ---- A alone, on at the build
         files, L, img, s, log, got, d = case(a.cc, tmp, "a-on", {"01-a": a_ips})
         need([f["switch"] for f in files] == [0] and files[0]["on"] and files[0]["kind"] == "code", "A's file: %r" % files)
-        need(s.funcs == {BASE + F: ([0], [(0, fn(F, 0))]), BASE + N: ([0], [(0, fn(N, 0))])},
+        need(s.funcs == {BASE + F: ([0], [(0, fn(F, 0))], 1), BASE + N: ([0], [(0, fn(N, 0))], 1)} and not s.swap,
              "A alone: the functions with versions: %r" % s.funcs)
         need(BASE + CAVE + 16 in L.funcs[BASE + F][0], "the cave is not part of F as written")
         need(got[1:5] == ["G 0 0: 111 0 0 0", "K 0 0: 18 0 0 0", "M 0 0: 8 0 0 0", "N 0 0: 500 0 0 0"] and
@@ -515,10 +515,24 @@ def main():
         key_on = ep.bytes_key(files)
 
         # ---- A alone, off at the build: built in all the same, the same code
-        files_off, _, _, s_off, _, got_off, d_off = case(a.cc, tmp, "a-off", {"01-a": a_ips}, "off 01-a\n")
+        files_off, L_off, _, s_off, _, got_off, d_off = case(a.cc, tmp, "a-off", {"01-a": a_ips}, "off 01-a\n")
         need(files_off[0]["switch"] == 0 and not files_off[0]["on"] and files_off[0]["kind"] == "code"
              and files_off[0]["writes"] == files[0]["writes"], "A off at the build is not built in: %r" % files_off)
-        need(got_off == got and open(os.path.join(d_off, "code.c")).read() == code, "A off at the build: other code than A on")
+        # (review point 1: the function as written is the state the mods are in at the build, here A off: the chunks and the
+        # hot file hold the game's own F and N, and the lift's text with A on is the version in a64_switch.c)
+        code_off = open(os.path.join(d_off, "code.c")).read()
+        need(got_off == got, "A off at the build: another program than A on")
+        need(s_off.funcs == {BASE + F: ([0], [(1, fn(F, 1))], 0), BASE + N: ([0], [(1, fn(N, 1))], 0)} and set(s_off.swap) == {BASE + F, BASE + N},
+             "A off at the build: the functions are not written with A off: %r" % s_off.funcs)
+        line_off = "{ extern uint8_t hos_patch_on[]; const unsigned _s = hos_patch_on[0]; if (_s != 0u) { if (_s == 1u) { TAILCALL(f_%08x__s1); } } }" % (BASE + F)
+        text_off = open(os.path.join(d_off, sw.FILE), encoding="utf-8").read()
+        need(code_off.count(head + line_off) == 1 and "f_%08x__s0" % (BASE + F) not in code_off + text_off
+             and "#define f_%08x f_%08x__s1\nvoid f_%08x(" % (BASE + F, BASE + F, BASE + F) in text_off
+             and code_off.count(head) == 1 and text_off.count("void f_%08x(" % (BASE + CAVE)) == 0,
+             "A off at the build: F as written is not the game's own, or A's F is not the version __s1:\n%s" % code_off[:600])
+        need(s_off.texts[fn(F, 1)].count("#define f_%08x" % (BASE + F)) == 1, "the lift's own F (A on) is not one version")
+        through, _, _ = through_the_lift(a.cc, tmp, "a-off-chunks", L_off, s_off)
+        need(through == got, "A off at the build, written by nx2/chunks.py write and edit_c: another program")
         need(ep.bytes_key(files_off) != key_on, "the lift's key does not hold a switched mod's state")
         listed = os.path.join(tmp, "list.txt")
         ep.write_list(files_off, listed)
@@ -543,8 +557,8 @@ def main():
         # ---- A and B: F has two switches
         files, L, img, s, log, got, d = case(a.cc, tmp, "a-b", {"01-a": a_ips, "02-b": b_ips})
         need([f["switch"] for f in files] == [0, 1], "A and B: the switches: %r" % files)
-        need(s.funcs == {BASE + F: ([0, 1], [(0, fn(F, 0)), (1, fn(F, 1)), (2, fn(F, 2))]), BASE + M: ([1], [(0, fn(M, 0))]),
-                         BASE + N: ([0], [(0, fn(N, 0))])}, "A and B: the functions with versions: %r" % s.funcs)
+        need(s.funcs == {BASE + F: ([0, 1], [(0, fn(F, 0)), (1, fn(F, 1)), (2, fn(F, 2))], 3), BASE + M: ([1], [(0, fn(M, 0))], 1),
+                         BASE + N: ([0], [(0, fn(N, 0))], 1)}, "A and B: the functions with versions: %r" % s.funcs)
         need(got[0] == "switches 2" and len(got) == 1 + 4 * PER, "A and B: four states: %r" % got)
         need(s.stats["versions"] == 5 and any("2 mods" in x and "3 functions have 5 more versions" in x for x in log),
              "A and B: the lift's line: %r" % log)

@@ -133,10 +133,14 @@ static void grant_remove(int i) {
 
 /* One line of the journal into the queue: 1, or 0 when it is not one this file writes (skipped, and said) */
 int modrt_items_parse_line(const char *line) {
-    char st[4], mod[128], item[GAME_ITEM_NAME + 1], key_esc[3 * KEY_MAX + 2], key[KEY_MAX + 1];
+    /* (key_esc: the longest escaped key, 3 * KEY_MAX, and one more so a longer one is seen, not cut to fit; %603s writes
+       at most 604 bytes with its NUL) */
+    char st[4], mod[128], item[GAME_ITEM_NAME + 1], key_esc[3 * KEY_MAX + 4], key[KEY_MAX + 1];
+    _Static_assert(3 * KEY_MAX + 4 == 604, "the escaped key's width in the sscanf below");
     int count = 0;
-    if (sscanf(line, "%3s %d %127s %64s %602s", st, &count, mod, item, key_esc) != 5 || st[1] || count < 1 ||
-        count > 999 || !game_item_name_ok(item, strlen(item)) || !key_unescape(key_esc, key, sizeof key))
+    if (sscanf(line, "%3s %d %127s %64s %603s", st, &count, mod, item, key_esc) != 5 || st[1] || count < 1 ||
+        count > 999 || strlen(key_esc) > 3 * KEY_MAX || !game_item_name_ok(item, strlen(item)) ||
+        !key_unescape(key_esc, key, sizeof key))
         return 0;
     const char *at = strchr(state_char, st[0]);
     if (!at || !st[0]) return 0;

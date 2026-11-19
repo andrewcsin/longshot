@@ -255,6 +255,14 @@ int main(int argc, char **argv) {
     CHECK(modrt_items_parse_line("s 2 c/three Item_Bomb a%2Fb") && !modrt_items_parse_line("x 2 c/three Item_Bomb -"));
     CHECK(!modrt_items_parse_line("q 0 c/three Item_Bomb -") && !modrt_items_parse_line("q 2 c/three Item_Bomb %zz"));
     CHECK(!modrt_items_parse_line("q 2 c/three Item-Bomb -") && !modrt_items_parse_line("q 2"));
+    /* the longest key, every byte escaped (600 characters), reads back; one byte more (603) is no grant, never cut to fit */
+    {
+        static char longest[700], over[700];
+        int k = snprintf(longest, sizeof longest, "s 1 c/three Item_Bomb "), o = snprintf(over, sizeof over, "s 1 c/three Item_Bomb ");
+        for (int i = 0; i < 200; i++) k += snprintf(longest + k, sizeof longest - (size_t)k, "%%41");
+        for (int i = 0; i < 201; i++) o += snprintf(over + o, sizeof over - (size_t)o, "%%41");
+        CHECK(modrt_items_parse_line(longest) && !modrt_items_parse_line(over));
+    }
     puts("modapi items: ok");
     return 0;
 }

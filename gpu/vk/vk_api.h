@@ -97,6 +97,11 @@ enum { HOS_OPT_VIBRATION_STATUS = 64 };
    screen fitted to its width, as the menus). HOS_WIDE_UI, when set, stands over it. The existing option callback: no new
    member. 62 to 70, 80, 88 and 90 are taken by open pull requests.) */
 enum { HOS_OPT_HUD_LAYOUT = 71 };
+/* (HOS_OPT_GROUND_DETAIL, 76: Graphics' Ground detail distance, host/oot_scatter.c reads it each frame by its number: how
+   far the pebbles and small flowers on the ground are drawn, percent of the game's 35 m, 100 to 400, its Auto
+   resolved (gpu/vk/vk_menu.cpp menu_ground_detail). The existing option callback: no new member. 72 to 75 are taken
+   by open pull requests.) */
+enum { HOS_OPT_GROUND_DETAIL = 76 };
 
 /* (longshot) the controls' names (host/nn_hid.c, host/pad_sdl.c, the pad_ and key_ lines of longshot_options.ini):
    the Switch's buttons in nn::hid's bit order, and a gamepad's inputs by position (the bottom face button first:

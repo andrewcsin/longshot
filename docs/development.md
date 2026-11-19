@@ -1623,7 +1623,7 @@ and clock inputs; actual Windows/Linux capture and menu rendering still require 
 | Key | Values |
 |---|---|
 | `quality_preset` | 0 Custom, 1 Minimum (4GB), 2 Low (6GB), 3 Balanced (8GB), 4 High (12GB), 5 Ultra (16GB+) |
-| `memory_budget` | No menu row: the preset the settings came from (1 Minimum to 5 Ultra), kept when another row turns the preset to Custom; 0 none. It is the memory tier (`menu_memory_tier`) that Minimum's smaller ASTC mips (`low_vram_texture_mips`) and the Shadow resolution's Auto go by; with 0 and a preset, the preset's; with 0 on Custom, Auto (this PC)'s tier for this PC, Minimum on every integrated GPU and on cards of 4.5 GB or less |
+| `memory_budget` | No menu row: the preset the settings came from (1 Minimum to 5 Ultra), kept when another row turns the preset to Custom; 0 none. It is the memory tier (`menu_memory_tier`) that Minimum's smaller ASTC mips (`low_vram_texture_mips`) and the Auto of Shadow resolution and Ground detail distance go by; with 0 and a preset, the preset's; with 0 on Custom, Auto (this PC)'s tier for this PC, Minimum on every integrated GPU and on cards of 4.5 GB or less |
 | `gpu_device` | 0 Auto, n the n-th card with Vulkan 1.3 as the row lists them |
 | `frame_generation` | 0 Off, 2 to 8 the multiplier |
 | `resolution` | 0 Auto, 1 100%, 2 75%, 3 67%, 4 50% |
@@ -1639,6 +1639,7 @@ and clock inputs; actual Windows/Linux capture and menu rendering still require 
 | `mouse_sensitivity` | hundredths: 100 is 1.00 |
 | `field_of_view` | 50 to 150 percent of the current vertical gameplay FOV; 100 is the original. Applies immediately, before projection and culling. The resulting vertical angle stays within 5 to 140 degrees |
 | `shadow_resolution` | the sun's shadow maps: 0 Auto (the default: by the memory tier, `memory_budget` or else Auto (this PC)'s, the game's 1600 on Minimum and Low, 2200 on Balanced, 3072 from High up; `menu_shadow_res`), 1 Game's (1600 pixels a side), 2 High (2200), 3 Highest (3072). Read each frame (`host/oot_shadow.c`), so a change applies at once. A Quality preset sets it back to 0 |
+| `ground_detail_distance` | how far the pebbles and small flowers on the ground are drawn, percent of the game's fade (about 35 m): 0 Auto (the default: by the memory tier, as `shadow_resolution`'s, 100% on Minimum and Low, 200% on Balanced and High, 400% on Ultra; `menu_ground_detail`), 1 the game's (100%) to 7 (400%), in steps of 50%. Read at each pass through the foliage setup (`host/oot_scatter.c`, option 76, hooked by `nx2/oot_scatter.py`), so a change applies at once. A Quality preset sets it back to 0 |
 | `robust_buffers` | 0 Auto (on), 1 Off, 2 On |
 | `transition_autosave` | 1 On (default), 0 Off. The Autosave row works independently of Debug tools. Off suppresses the verified map-transition save requests. |
 | `damage_taken` | 0 Half, 1 Normal (default), 2 Double, 3 Quadruple; Debug tools Off uses Normal without changing the saved choice. Half rounds the full hit up to a quarter heart, even on lethal hits; Heart protection wins |

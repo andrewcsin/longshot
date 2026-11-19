@@ -53,6 +53,10 @@ struct Options {
     int shadow_res = 0;   // (longshot) Shadow resolution, the sun's cascades: 0 Auto (the size for the card's memory,
                           // menu_shadow_res), 1 the game's (1600), 2 2200, 3 3072 (host/oot_shadow.c: HOS_OPT_SHADOW_RES, 56).
                           // The Quality presets set it back to Auto (apply_preset)
+    int ground_detail = 0;   // (longshot) Ground detail distance, how far the pebbles and small flowers are drawn:
+                             // 0 Auto (by the card's memory, menu_ground_detail), 1 the game's (35 m), 2 to 7 150% to
+                             // 400% of it (host/oot_scatter.c: HOS_OPT_GROUND_DETAIL, 76). The Quality presets set it
+                             // back to Auto (apply_preset)
     int realtime = 1;     // game time follows the clock (host/nn_vi.c); 0: per frame (slower frames, slower game)
     int handheld = 0;     // the game's handheld profile: ~4 fps, softer; read once, at the start (host/nn_applet.c)
     int ultrawide = 1;    // the Aspect ratio row. Saved as ultrawide=, read once, at the start (host/hos_main.c): 1 the monitor's own
@@ -176,6 +180,7 @@ int menu_transition_autosave();
 /// tier for this PC; 0 before the card is known
 int menu_memory_tier();
 int menu_shadow_res();   // (Shadow resolution, HOS_OPT_SHADOW_RES: the size drawn, Auto resolved)
+int menu_ground_detail();   // (Ground detail distance, HOS_OPT_GROUND_DETAIL: percent of the game's, Auto resolved)
 int menu_damage_taken();   // (Damage taken, HOS_OPT_DAMAGE_TAKEN: 1, Normal, while the tools are off)
 int menu_take_cheat_action();
 int menu_vibration_status_option();   // (longshot) what plays the controller used last (HOS_OPT_VIBRATION_STATUS)

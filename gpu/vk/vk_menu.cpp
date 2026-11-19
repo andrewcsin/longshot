@@ -883,6 +883,13 @@ MENU_HINTS(hn_shadow_res, 0,
            "1600 pixels a side, the console's. About 31 MB of video memory.",
            "2200 pixels a side. About 58 MB of video memory.",
            "3072 pixels a side, the game's own highest. About 113 MB of video memory.")
+/// Ground detail distance: how far the pebbles and small flowers on the ground are drawn (host/oot_scatter.c). Auto,
+/// the default, takes the distance for the card's memory (menu_ground_detail); 1 to 7 are 100% (the game's) to 400%
+const char* tx_ground_detail(int v) { return v <= 0 ? "Auto" : tx_fov(50 + 50 * std::min(v, 7)); }
+MENU_HINTS(hn_ground_detail, 0,
+           "Chosen from the graphics card's memory: the game's distance on 4 and 6 GB, twice as far on 8 and 12 GB, "
+           "four times as far on 16 GB or more.",
+           "The game's own distance, about 35 m: they pop in a few steps ahead as you walk.")
 const char* tx_prompts(int v) {
     static const char* t[HOS_PROMPT_N + 1] = {"Auto", "Switch", "Xbox", "PlayStation 4", "PlayStation 5", "Steam Deck",
                                               "Keyboard"};
@@ -1135,6 +1142,7 @@ void apply_preset(int p) {
         for (const int* v : {&opts.resolution, &opts.upscale, &opts.sharpness, &opts.pace, &opts.realtime, &opts.handheld})
             env_release(v);
     if (p > 0) opts.shadow_res = 0;   // (Shadow resolution back to Auto: the size for this preset's memory, menu_shadow_res)
+    if (p > 0) opts.ground_detail = 0;   // (Ground detail distance back to Auto: menu_ground_detail)
     switch (p) {
     case 1: // Minimum (4GB VRAM / iGPU)
         opts.resolution = 4; opts.upscale = 2; opts.sharpness = 30;
@@ -1632,8 +1640,8 @@ Row rows[] = {
     // Quality preset first, as it sets rows in every section. (Reflex, Anti-Lag 2, the Upscaler and the DLSS model only where
     // they run here; HDR's paper white and peak brightness only with HDR on: row_shown)
     {TAB_GRAPHICS, "Quality preset", &opts.preset, 0, 6, 1, tx_preset,
-     "Sets the scaling rows and Shadow resolution for a GPU with that much memory. The Upscaler and Frame "
-     "generation stay yours.",
+     "Sets the scaling rows, Shadow resolution and Ground detail distance for a GPU with that much memory. The "
+     "Upscaler and Frame generation stay yours.",
      hn_preset},
     // (the picture's way, top to bottom: the output's size, what fills it from the 3D, the 3D's size, its sharpening; then
     // the frames, and the window it is shown in)
@@ -1730,6 +1738,10 @@ Row rows[] = {
      "The size of the sun's shadow maps: higher keeps the shadows of thin things near you, such as chains, fences and "
      "leaves, smooth instead of stair-stepped, for more video memory and a little GPU time. Applies at once.",
      hn_shadow_res},
+    {TAB_GRAPHICS, "Ground detail distance", &opts.ground_detail, 0, 7, 1, tx_ground_detail,
+     "How far the pebbles and small flowers on the ground are drawn, and their shadows: the game stops them about 35 m "
+     "away, where they pop in as you walk. Higher draws them farther, for a little GPU time. Applies at once.",
+     hn_ground_detail},
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
@@ -5956,6 +5968,15 @@ int menu_shadow_res() {
     if (opts.shadow_res > 0) return std::min(opts.shadow_res, 3) - 1;
     const int tier = opts.budget > 0 ? opts.budget : auto_choice.tier;
     return tier == 1 || tier == 2 ? 0 : tier >= 4 ? 2 : 1;   // (an unknown tier: 2200, the middle)
+}
+/// How far the host draws the pebbles and small flowers on the ground (HOS_OPT_GROUND_DETAIL: percent of the game's
+/// 35 m): the row's, or for Auto the one for the card's memory tier as Shadow resolution's: the game's on Minimum and
+/// Low (4 and 6 GB, the cards with the least GPU time to spare), twice as far on Balanced and High (8 and 12 GB), four
+/// times on Ultra (16 GB and up). On an RTX 4090 at 1440p: 200% within the runs' spread, 400% 0.07 ms of GPU a frame
+int menu_ground_detail() {
+    if (opts.ground_detail > 0) return 50 + 50 * std::min(opts.ground_detail, 7);
+    const int tier = opts.budget > 0 ? opts.budget : auto_choice.tier;
+    return tier == 1 || tier == 2 ? 100 : tier >= 5 ? 400 : 200;   // (an unknown tier: 200%, the middle)
 }
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
 int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }   // (Normal while the tools are off; the choice is kept)

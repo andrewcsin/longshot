@@ -474,6 +474,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | HDR tone mapper | Vanilla (the game's curve), PsychoV35 (RenoDX's; with HDR set to Native). Compatible DLSS/DLAA, FSR 4/native AA and shared-chain FSR 3.1 upscaling run automatically; `RX_VK_PSYCHOV35_DLSS=0` disables that compatibility route. Off and the spatial/FXAA TAAU replacement support PsychoV35 directly. FSR 3.1 FG remains separately opt-in and 2x only; legacy own-input FSR upscaling remains unsupported | Vanilla |
 | | Anisotropic filtering | Game's, 2x, 4x, 8x, 16x | 16x |
 | | Shadow resolution | Auto (for the card's memory), Game's (1600), High (2200), Highest (3072): the sun's shadow maps, applies at once | Auto |
+| | Ground detail distance | Auto (for the card's memory), 100% (original) to 400% in steps of 50: how far the pebbles and small flowers on the ground are drawn, applies at once | Auto |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 | | Mute in background | Off, On | Off |
@@ -536,7 +537,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Developer: Intel shader compiles | Auto, Side by side, One at a time (after a restart; Intel graphics on Windows only) | Auto |
 
 - **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed, Profile and
-  Shadow resolution (back to Auto) for a card with that much memory; how much video memory the textures use comes from the card itself.
+  Shadow resolution and Ground detail distance (both back to Auto) for a card with that much memory; how much video memory the textures use comes from the card itself.
   It leaves the Upscaler and Frame generation as you chose them: with DLSS, FSR 3.1 or FSR 4, the preset's resolution
   becomes their nearest mode. Changing most other rows yourself sets it back to Custom.
 - **Auto (this PC)**, which a first start begins on, chooses for the PC it runs on: the memory tier from the card's
@@ -684,6 +685,13 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   default, picks by the card's memory, the Quality preset's tier or else the one Auto (this PC) chose: the game's size on
   Minimum and Low (4 and 6 GB), High on Balanced (8 GB), Highest from High (12 GB) up. Choosing a preset puts the row back
   on Auto. It applies at once and is saved as `shadow_resolution`.
+- **Ground detail distance** sets how far the pebbles and small white flowers scattered on the ground are drawn, with
+  their shadows. The game stops drawing them about 35 m from the camera (a little farther with a narrower Field of
+  view), so they pop in a few steps ahead as Link walks: the distance is the game's own, from its data, not a Longshot
+  limit. 200% draws them twice as far, 400% four times; the fade at the edge keeps its shape. Grass is drawn by other
+  passes and is not changed. Auto, the default, goes by the card's memory as Shadow resolution's does: the game's 100% on
+  Minimum and Low (4 and 6 GB), 200% on Balanced and High (8 and 12 GB), 400% on Ultra (16 GB and up). Choosing a preset
+  puts the row back on Auto. It applies at once and is saved as `ground_detail_distance`.
 - **Upscaler Off** (`dlss=6` in `longshot_options.ini`) is for slow GPUs and for measuring: no DLSS, no FSR, and not the
   game's own network either, which otherwise runs on every frame (at the game's usual 3/4 share it scales the 3D up and
   smooths its edges; at 100% a pass of the same kind still smooths them). In its place the 3D is stretched to the output

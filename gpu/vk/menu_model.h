@@ -38,6 +38,7 @@ struct Setting {
     bool restart = false;               // a change waits for a restart
     bool preset_exempt = false;         // the Quality preset leaves it alone
     bool stops_at_ends = false;         // a Choice held at its ends, as a Slider, instead of wrapping
+    bool wraps = false;                 // a Slider that goes round past its ends, as a Choice (Sharpness, as it always has)
     const char* opens = nullptr;        // a Page row: the page it opens
     std::function<bool()> shown = {};   // hidden while it gives false
     std::function<const char*()> locked = {};   // why it can't change now (a text id), or nullptr

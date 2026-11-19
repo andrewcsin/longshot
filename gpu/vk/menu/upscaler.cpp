@@ -295,6 +295,7 @@ MENU_MODULE(upscaler) {
               .kind = menu::Kind::Slider,
               .value = &opts.sharpness,
               .lo = 0, .hi = 100, .step = 10,
+              .wraps = true,   // (100% goes round to 0%, as it always has: tests/test_menu_slider_ends.py)
               .text = menu_text::percent,
               .hint = MENU_HOOK(hn_sharpness)}, menu::after("handheld_profile").order(50));
 }

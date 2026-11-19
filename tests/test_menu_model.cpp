@@ -51,6 +51,7 @@ static void show_diagnostics() {
 // ---- a small menu: the core's two tabs, and modules adding to them ----
 
 static int vsync = 1, quality = 2, volume = 50, fps = 60, mono = 0, hidden_on = 0, locked_on = 0, extra = 0;
+static int round_v = 0;   // (a Slider that wraps)
 static int changes = 0, last_change = -1, actions = 0;
 static bool show_x = true;
 
@@ -176,6 +177,9 @@ static void presenting() {
                      .input = [](Input in) { return in == Input::Activate; },
                      .fallback = {.key = "grid", .label = "In the Insert menu only"}});
         menu::page("sub", "Sub page").row(choice("deep", &extra));
+        menu::page("round", "Round page")   // (a Slider that wraps: a page of its own, the others' items as checked)
+            .row({.key = "round", .label = "Round", .kind = Kind::Slider, .value = &round_v, .lo = 0, .hi = 100, .step = 10,
+                  .wraps = true});
     };
     menu::build({{"core", core}, {"views", +views}});
     show_diagnostics();
@@ -228,6 +232,11 @@ static void presenting() {
     extra = 2;
     o = menu::input_key("p", "ends", Input::Right);
     CHECK(o.taken && !o.changed && extra == 2);
+    round_v = 100;   // (a Slider that wraps goes round, as a Choice)
+    o = menu::input_key("round", "round", Input::Right);
+    CHECK(o.changed && round_v == 0);
+    o = menu::input_key("round", "round", Input::Left);
+    CHECK(o.changed && round_v == 100);
     mono = 5;
     o = menu::input_key("p", "odd", Input::Right);
     CHECK(o.changed && mono == 7 && menu::snapshot("p")[7].hint == "High");

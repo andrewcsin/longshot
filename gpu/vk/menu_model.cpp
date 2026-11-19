@@ -454,12 +454,13 @@ int item_index(const char* key) {
     return -1;
 }
 
-/// The value one step in dir from v: step_fn's, or v + dir * step held at the ends (a Slider, stops_at_ends) or wrapping
+/// The value one step in dir from v: step_fn's, or v + dir * step held at the ends (a Slider unless it wraps,
+/// stops_at_ends) or wrapping
 int stepped(const Setting& s, int v, int dir) {
     if (s.step_fn) return s.step_fn(v, dir);
     const int step = s.kind == Kind::Toggle ? 1 : std::max(1, s.step);
     const int next = v + dir * step;
-    if (s.kind == Kind::Slider || s.stops_at_ends) return std::clamp(next, s.lo, s.hi);
+    if ((s.kind == Kind::Slider && !s.wraps) || s.stops_at_ends) return std::clamp(next, s.lo, s.hi);
     if (next > s.hi) return s.lo;
     if (next < s.lo) return s.hi;
     return next;

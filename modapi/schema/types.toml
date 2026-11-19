@@ -1,5 +1,5 @@
 # Types shared by the namespaces (docs/modding/api-schema.md#types). A type is one of the value model's: bool, int (a whole
-# number within +-2^53, so every language holds it exactly), number (a double), string (UTF-8), bytes, value (any of
+# number within +-2^53, so every language holds it exactly), number (a finite double: never NaN or an infinity; -0 may read back as 0), string (UTF-8), bytes, value (any of
 # these, for log), list<T>, a record or an enum below, and T? for "T or nothing". Units are the game's, written down.
 
 [[enum]]

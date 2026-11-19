@@ -58,6 +58,11 @@ name = "UnknownName"
 doc = "A name (a flag, a map, an item) is not in the name list of this game build."
 
 [[error]]
+name = "InternalError"
+doc = """Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, \
+worth reporting; any call can throw it."""
+
+[[error]]
 name = "LimitExceeded"
 doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 100 log lines a second."
 

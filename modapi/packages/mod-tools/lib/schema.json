@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "daed67cde0c961c142f889e5b3c00ca0ad1ad7b0800212aada2e0fa0ea1cc882",
+ "schemaSha256": "44b02a44ea9719375bc85e7016c907386cc6a5997ca2a371138943cc0fe10505",
  "version": "0.1",
  "contexts": [
   "mod",
@@ -21,6 +21,7 @@
   "WrongContext",
   "BadArgument",
   "UnknownName",
+  "InternalError",
   "LimitExceeded"
  ],
  "permissions": [

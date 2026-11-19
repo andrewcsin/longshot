@@ -54,9 +54,24 @@ RESERVED = set("""
     protected public arguments eval undefined
     auto char double extern float goto inline int long register restrict short signed sizeof struct typedef union
     unsigned volatile bool
+    alignas alignof and_eq asm bitand bitor char8_t char16_t char32_t co_await co_return co_yield compl concept
+    const_cast consteval constexpr constinit decltype dynamic_cast explicit friend mutable namespace noexcept not_eq
+    nullptr operator or_eq reinterpret_cast requires static_assert static_cast template thread_local typeid typename
+    using virtual wchar_t xor xor_eq
+    constructor prototype toJSON toString valueOf hasOwnProperty isPrototypeOf propertyIsEnumerable toLocaleString
+    then
     on off
 """.split())
-# (on and off are kept for the event subscription every namespace with events has)
+# (on and off are kept for the event subscription every namespace with events has; constructor and the other
+#  Object.prototype names, and then, would shadow or confuse what every JavaScript object already has)
+
+# Type names the outputs already use, or that would shadow a JavaScript global inside `declare namespace longshot`
+RESERVED_TYPES = set("""
+    Feature Permission ErrorName Subscription
+    Object Function Array String Number Boolean Symbol BigInt Error Promise Map Set WeakMap WeakSet WeakRef RegExp
+    Date JSON Math Reflect Proxy ArrayBuffer DataView Uint8Array Int8Array Uint16Array Int16Array Uint32Array
+    Int32Array Float32Array Float64Array Iterator Record Partial Readonly
+""".split())
 
 MEMBER = re.compile(r"[a-z][A-Za-z0-9]*\Z")
 TYPENAME = re.compile(r"[A-Z][A-Za-z0-9]*\Z")
@@ -211,6 +226,9 @@ def load():
         if ph["thread"] not in {t["name"] for t in s["threads"]}:
             fail("phase " + ph["name"], "unknown thread '%s'" % ph["thread"])
     s["errors"] = named("error", ERRNAME)
+    for needed in ("PermissionDenied", "NotAvailable", "WrongContext", "BadArgument", "InternalError"):
+        if needed not in {e["name"] for e in s["errors"]}:
+            fail("api.toml", "the bindings need the error %s" % needed)
     s["permissions"] = named("permission", PERMNAME, ["risk", "told", "since"], doc=False)
     for p in s["permissions"]:
         if p["risk"] not in RISKS:
@@ -230,6 +248,8 @@ def load():
             name = text(where + ".name", item["name"])
             if not TYPENAME.match(name) or name in records or name in enums:
                 fail(where, "'%s' is not a new UpperCamelCase type name" % name)
+            if name in RESERVED_TYPES:
+                fail(where, "'%s' is taken (by the outputs or a JavaScript global)" % name)
             check_since(where, item["since"], version)
             text(where + ".doc", item["doc"])
             store[name] = item
@@ -420,6 +440,8 @@ def load():
         features[name] = "field"
     s["features"] = [{"name": k, "kind": v} for k, v in sorted(features.items())]
 
+    check_c_names(s)
+
     used = {f["permission"] for n in s["namespaces"] for f in n["functions"] + n["events"]}
     for p in s["permissions"]:
         if p["name"] not in used:
@@ -428,6 +450,43 @@ def load():
 
 
 # ---- C ----
+
+C_BUILTIN_TYPES = set("""str bytes handle value value_kind status context thread phase phase_info permission
+    permission_info risk feature type_kind enum_desc field_desc record_desc scratch result ctx thunk function
+    function_id event_id event_info constant""".split())
+C_SCRATCH = {"b", "i", "n", "s"}
+
+
+def check_c_names(s):
+    """Two schema names that become one C name (fooBar and foo_bar, a type named like a built-in) are refused."""
+    def unique(items, what):
+        seen = {}
+        for c_name, where in items:
+            if c_name in seen:
+                fail(where, "its C name '%s' clashes with %s" % (c_name, seen[c_name]))
+            seen[c_name] = where
+    types = [(c_ident(x["name"]), "type " + x["name"]) for x in s["enums"] + s["records"]]
+    for c_name, where in types:
+        if c_name in C_BUILTIN_TYPES or c_name in C_SCRATCH:
+            fail(where, "its C name lsapi_%s is taken by the bindings" % c_name)
+    unique(types, "types")
+    unique([(c_ident(f["path"]), "function " + f["path"]) for n in s["namespaces"] for f in n["functions"]],
+           "functions")
+    unique([(c_upper(e["path"]), "event " + e["path"]) for n in s["namespaces"] for e in n["events"]], "events")
+    unique([(c_upper(f["name"]), "feature " + f["name"]) for f in s["features"]], "features")
+    unique([(c_upper(p["name"]), "permission " + p["name"]) for p in s["permissions"]], "permissions")
+    unique([(c_upper(e["name"]), "error " + e["name"]) for e in s["errors"]], "errors")
+    for e in s["enums"]:
+        unique([(c_upper(v["name"]), "enum %s value %s" % (e["name"], v["name"])) for v in e["values"]], e["name"])
+    for r in s["records"]:
+        members = []
+        for f in r["fields"]:
+            members.append((c_ident(f["name"]), "record %s field %s" % (r["name"], f["name"])))
+            if f["type"]["kind"] == "optional":
+                members.append(("has_" + c_ident(f["name"]), "record %s field %s's has_" % (r["name"], f["name"])))
+        unique(members, r["name"])
+    unique([(c_upper(c_ns(n["name"])) + c_upper(c["name"]), "constant " + c["name"])
+            for n in s["namespaces"] for c in n["constants"]], "constants")
 
 def c_ns(ns):
     return "" if ns == ROOT_NS else ns.replace(".", "_") + "_"
@@ -442,7 +501,9 @@ def c_upper(name):
 
 
 def c_str(s):
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    out = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") \
+        .replace("\t", "\\t").replace("??", "?\\?")
+    return '"' + "".join(c if ord(c) >= 0x20 else "\\%03o" % ord(c) for c in out) + '"'
 
 
 def c_comment(doc, indent=""):
@@ -485,7 +546,7 @@ def emit_header(s):
     w("   One file in the runtime defines LSAPI_IMPLEMENTATION before including this, for the tables and thunks; every\n")
     w("   other file gets their declarations. The host provides lsapi_host_* and every lsapi_impl_*. */\n")
     w("#ifndef LONGSHOT_MODAPI_LONGSHOT_API_H\n#define LONGSHOT_MODAPI_LONGSHOT_API_H\n\n")
-    w("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n")
+    w("#include <math.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n")
     w("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
     w("#define LSAPI_VERSION %s\n#define LSAPI_VERSION_MAJOR %s\n#define LSAPI_VERSION_MINOR %s\n"
       % (c_str(version), major, minor))
@@ -780,7 +841,8 @@ def emit_header(s):
     w("static inline bool lsapi_arg_number(const lsapi_value *v, double *out)\n{\n"
       "    if (v->kind == LSAPI_V_INT && v->as.i >= -LSAPI_INT_MAX && v->as.i <= LSAPI_INT_MAX) {\n"
       "        *out = (double)v->as.i;\n        return true;\n    }\n"
-      "    if (v->kind != LSAPI_V_NUMBER || v->as.n != v->as.n)  /* NaN is refused */\n        return false;\n"
+      "    if (v->kind != LSAPI_V_NUMBER || !isfinite(v->as.n))  /* NaN and the infinities are refused */\n"
+      "        return false;\n"
       "    *out = v->as.n;\n    return true;\n}\n\n")
     w("static inline bool lsapi_arg_int(const lsapi_value *v, int64_t *out)\n{\n"
       "    if (v->kind == LSAPI_V_INT) {\n        if (v->as.i < -LSAPI_INT_MAX || v->as.i > LSAPI_INT_MAX)\n"
@@ -800,6 +862,48 @@ def emit_header(s):
       "    case LSAPI_V_NUMBER:\n    case LSAPI_V_INT:\n    case LSAPI_V_BOOL:\n    case LSAPI_V_NULL:\n"
       "    case LSAPI_V_HANDLE:\n        return true;\n    default:\n        return false;  /* records and bytes are given as text */\n"
       "    }\n}\n\n")
+
+    w("/* A service's status, and what it returned, are checked too: a host bug is InternalError, never a bad value\n"
+      "   handed to a script. */\n")
+    w("static inline lsapi_status lsapi_done(lsapi_status st)\n{\n"
+      "    return (unsigned)st < (unsigned)LSAPI_STATUS_COUNT ? st : LSAPI_E_INTERNAL_ERROR;\n}\n\n")
+    w("static inline bool lsapi_int_ok(int64_t i)\n{\n    return i >= -LSAPI_INT_MAX && i <= LSAPI_INT_MAX;\n}\n\n")
+    w("static inline bool lsapi_str_ok(lsapi_str s)\n{\n    return (!s.len || s.ptr) && lsapi_utf8_ok(s);\n}\n\n")
+
+    def valid_expr(t, ref):
+        k = t["kind"]
+        if k == "bool":
+            return None
+        if k == "int":
+            return "lsapi_int_ok(%s)" % ref
+        if k == "number":
+            return "isfinite(%s)" % ref
+        if k == "string":
+            return "lsapi_str_ok(%s)" % ref
+        if k == "enum":
+            return "(unsigned)%s < (unsigned)LSAPI_%s_COUNT" % (ref, c_upper(t["name"]))
+        if k == "record":
+            return "lsapi_valid_%s(&%s)" % (c_ident(t["name"]), ref)
+        raise AssertionError(k)
+
+    for r in s["records"]:
+        ci = c_ident(r["name"])
+        checks = []
+        for f in r["fields"]:
+            ft = f["type"]
+            if ft["kind"] == "optional":
+                e = valid_expr(ft["of"], "r->" + c_ident(f["name"]))
+                if e:
+                    checks.append("(!r->has_%s || %s)" % (c_ident(f["name"]), e))
+            else:
+                e = valid_expr(ft, "r->" + c_ident(f["name"]))
+                if e:
+                    checks.append(e)
+        w("static inline bool lsapi_valid_%s(const lsapi_%s *r)\n{\n" % (ci, ci))
+        if checks:
+            w("    return " + "\n        && ".join(checks) + ";\n}\n\n")
+        else:
+            w("    (void)r;\n    return true;\n}\n\n")
 
     def ret_stmt(t, var):
         k = t["kind"]
@@ -869,7 +973,11 @@ def emit_header(s):
                     w("    bool present = false;\n")
                     call.append("&present")
                 call.append("&" + var)
-                w("    st = lsapi_impl_%s(%s);\n" % (ci, ", ".join(call)))
+                w("    st = lsapi_done(lsapi_impl_%s(%s));\n" % (ci, ", ".join(call)))
+                check = valid_expr(inner, var)
+                if check:
+                    w("    if (st == LSAPI_OK%s && !(%s))\n        st = LSAPI_E_INTERNAL_ERROR;\n"
+                      % (" && present" if optional else "", check))
                 if optional:
                     w("    if (st == LSAPI_OK && present) {\n        %s\n    }\n" % ret_stmt(inner, var))
                 else:
@@ -877,7 +985,7 @@ def emit_header(s):
                 w("    return st;\n}\n\n")
             else:
                 w("    (void)scratch;\n")
-                w("    return lsapi_impl_%s(%s);\n}\n\n" % (ci, ", ".join(call)))
+                w("    return lsapi_done(lsapi_impl_%s(%s));\n}\n\n" % (ci, ", ".join(call)))
 
     w("const lsapi_function lsapi_functions[LSAPI_FN_COUNT] = {\n")
     for n in s["namespaces"]:
@@ -926,7 +1034,7 @@ def ts_type(t):
 def ts_doc(lines, indent):
     out = [indent + "/**"]
     for line in lines:
-        out.append((indent + " * " + line).rstrip())
+        out.append((indent + " * " + line.replace("*/", "*\\/")).rstrip())
     out.append(indent + " */")
     return "\n".join(out) + "\n"
 
@@ -1111,7 +1219,8 @@ def emit_reference(s):
       "values.\n\n")
     w("Every function also throws `WrongContext` when called where it may not be, and `BadArgument` for a wrong\n"
       "argument; one with a permission throws `PermissionDenied`, and one below the global `NotAvailable` on a build\n"
-      "without its feature.\n\n")
+      "without its feature. Any call can throw `InternalError`, which is a bug in Longshot. A `number` is always finite:\n"
+      "NaN and the infinities are refused as arguments and never returned (and `-0` may come back as `0`).\n\n")
     w("## Contents\n\n")
     for n in s["namespaces"]:
         w("- [%s](#%s)\n" % (n["name"], md_anchor(n["name"])))
@@ -1262,6 +1371,30 @@ def check_packages(s):
     return bad
 
 
+SERVICES = "modapi/packages/mod-tools/lib/services.js"
+
+
+def check_fakes(s):
+    """Every function has its fake in the fake game, and every event its payload, and nothing else (read as text)."""
+    path = ROOT / SERVICES
+    if not path.exists():
+        return ["%s is missing" % SERVICES]
+    src = path.read_text(encoding="utf-8")
+    bad = []
+    for table, want in (("services", [f["path"] for n in s["namespaces"] for f in n["functions"]]),
+                        ("events", [e["path"] for n in s["namespaces"] for e in n["events"]])):
+        m = re.search(r"^export const %s = \{\n(.*?)^\};" % table, src, re.S | re.M)
+        if not m:
+            bad.append("%s: no 'export const %s = {' ... '};' block" % (SERVICES, table))
+            continue
+        have = re.findall(r'^  "([^"]+)":', m.group(1), re.M)
+        for p in sorted(set(want) - set(have)):
+            bad.append("%s: %s has no fake in '%s' (a schema function or event needs its fake)" % (SERVICES, p, table))
+        for p in sorted(set(have) - set(want)):
+            bad.append("%s: '%s' fakes %s, which the schema does not have" % (SERVICES, table, p))
+    return bad
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--check", action="store_true", help="write nothing; exit 1 when a generated file is stale")
@@ -1271,7 +1404,7 @@ def main(argv=None):
     except SchemaError as e:
         print("modapi schema: %s" % e, file=sys.stderr)
         return 2
-    stale = check_packages(s)
+    stale = check_packages(s) + check_fakes(s)
     try:
         made = outputs(s)
     except SchemaError as e:

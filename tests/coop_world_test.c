@@ -2677,8 +2677,8 @@ static void a_status_is_told_while_it_waits(void) {
     assert(world[1]->running && world[2]->owner.m[1].status == 0 && coop_world_players(world[2]) == 2 && seq_of(1) > seq0 + 2);
     assert(coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 0);                    /* running again: nothing said by the layer */
     /* a world that was stopped (no room) has nobody to tell */
-    a_waits(300);                                                                                /* a second wait says its status again: nothing is remembered from the first */
-    assert(coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 1);
+    a_waits(300);                                                                                /* a second wait says the status the first one said last again: nothing is remembered from it */
+    assert(coop_world_status(world[1], COOP_OWNER_ST_DEAD, clock_ms) == 1);
     room[1].holding = 0, room[1].bits = 0, room[1].self = 0;
     step(100);
     assert(!world[1]->running && !world[1]->kept && coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 0);

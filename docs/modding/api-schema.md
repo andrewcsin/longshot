@@ -12,6 +12,8 @@ fake game with `longshot-mod test`.
 > game services (`host/game/flags.h`, `state.h`, `player.h`); `host/modapi/services_game.c` maps the schema's fields onto
 > theirs, and the fields no service reads yet (`timeOfDay`, `velocity`, `maxRupees`) have their features absent.
 > `longshot/storage` is the host's own (`host/modapi/storage.c`): three namespaces binding one interface, `Store`.
+> Writes (M7 piece 1: `game.flags.set`, `player.setLife`, `player.setRupees`, behind `state.write`) are
+> `host/modapi/writes.c`'s, with their rules in the schema ([below](#the-write-rules); [writes.md](writes.md)).
 
 ## Layout
 
@@ -33,6 +35,7 @@ host/modapi/bindings.c                   the adapter: the API's objects and modu
 host/modapi/services.c, services_game.c  the lsapi_impl_*: the host's own, and the game's (M3's)
 host/modapi/storage.c, storage.h        longshot/storage (the Store's services): files under the user folder, a writer thread, save
                                          following the game's save slots (host/nn_fs.c, hos_main.c tell it; storage.md)
+host/modapi/writes.c                     the writes' lsapi_impl_*: the deny list, kinds and ranges, the trace
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
 docs/modding/                            the guide, and the reference and permission table (generated)
@@ -157,6 +160,41 @@ An event is a value: the export `update` is an object whose `on(listener, option
 (an `options = true` record in types.toml), so what it gains later is a field, not an argument. A `[[constant]]` is a
 string (its `value` here; `"{api.version}"` is replaced) or a record, whose value the host gives once a runtime
 (`version`).
+
+### The write rules
+
+`game.flags.toml` alone may also hold the rules every write keeps (spec 9.3), so that the game, the fake game and the
+reference are made from one copy ([writes.md](writes.md) explains them for authors):
+
+```toml
+[[writable]]                       # a kind of flag a mod may write, and its values
+kind = "bool"                      # "bool" or "int" (host/game/flags.h's containers)
+since = "0.1"
+min = 0
+max = 1
+doc = "..."
+
+[[deny]]                           # a flag no mod writes, by the game's name (the host compares hashes)
+flag = "Sequence_IsChildhood"
+since = "0.1"
+doc = "Why: what Longshot drives with it, or what the game cannot recover from."
+
+[[range]]                          # a flag bounded more than its kind
+flag = "PlayerStatus.Life"
+field = "life"                     # optional: the Player field it is, which player.setLife writes
+since = "0.1"
+min = 0
+max = 2147483647
+maxFlag = "PlayerStatus.MaxLife"   # optional, with maxField: a flag bounding it from above, read at the write
+maxField = "maxLife"
+doc = "..."
+```
+
+They become `lsapi_flag_kinds`, `lsapi_flag_deny` and `lsapi_flag_ranges` in `longshot_api.h` (each list ending in an
+empty entry), `writes` in the fake game's `schema.json`, and the reference's Writes. The generator checks that values
+fit 32 bits, that no flag is denied twice or both denied and ranged, that `field` and `maxField` are int fields of
+`Player`, and that each `player.set<Field>` function (one int, no result) has a range with that field, and each range's
+field its function.
 
 ### Types
 
@@ -333,7 +371,7 @@ commands of the spec (`dev`, `lint`, `pack`, `publish`) answer "not yet".
 |---|---|---|---|---|
 | 7.6 | `dev` (`keep`), event `reload` | none | M4 piece 5 | Its own module (`longshot/dev`); `reload` an event value there |
 | 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`, reserved) | `ui.*` | M4 pieces 6 and 7 | UI trees are data; the TSX types go to `@longshot/api` as a second, hand-written file |
-| 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | Writes are queued for `update`; say so with a new key on the function; `set` takes a record (an options-like partial) |
+| 9.3 | `game.flags.set`, `player.set...` | `state.write` | M7 piece 1 | **Done** (writes.md). Scripts only run at the acquire phase, so a write is made at the call, not queued: no new key was needed |
 | 8.2 | `once()`/`next()` and filters (`intercept`) on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority) |
 | 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | Frozen tables applied in C on worker threads: a new kind beside function and event |
 | 9.1 | `items` | `items.read`, `items.grant` | M7 piece 3 | `grant` returns a Promise: add `async = true` and a Promise result |

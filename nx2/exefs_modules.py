@@ -5,7 +5,9 @@ maps it with the game's, the game's dynamic linker relocates it, binds its impor
 before the game's own. Longshot translates code ahead of time, so the module is taken when the game is built: the lift
 (nx2/image.py) loads it with the game's modules, relocates and binds it as it does theirs, and translates it; the game
 calls its start routine after the game's modules' (host/hos_main.c, from gen/hos_image.c). A new module, a changed one or
-a mod switched on or off applies at the next build, as an ExeFS patch does.
+a mod switched on or off applies at the next build, as an ExeFS patch does. As for the patch files, a module goes in only
+when its mod's code is the one the player accepted on the Mods tab (mods.json's "accepted": exefs_patches.mods_in_order);
+otherwise it is "unaccepted" in exefs_patches.txt, with why, and its file is not parsed at all.
 
 What this takes is the module that only adds code and reaches the game through what the build already has: a pointer the
 mod's patch file reads (nx2/exefs_patches.py), the game's functions called by address, the system calls the host has. It
@@ -169,23 +171,18 @@ def classify(module, have_svcs, defined):
     return "module", ""
 
 
-def collect(exefs, game, work=None, log=print, user=None):
+def collect(exefs, game, work=None, log=print, user=None, mods=None):
     """The module files of the mods, each classified: [{mod, file, hash, sha1, kind, note, on, copy}] in the list's order.
     work: the supported ones are copied to <work>/exefs_modules/<copy> (the lift reads them there: a moved game folder
-    then changes nothing the lift sees). user: as exefs_patches.collect has it; the list is the one that reads (mods.json,
-    exefs_patches.list_file), so modules and patch files follow one list"""
+    then changes nothing the lift sees). user, mods: as exefs_patches.collect has them; the mods, their order, switches
+    and acceptance are exefs_patches.mods_in_order's, so modules and patch files follow one list and one rule. A module
+    of a mod whose code the player has not accepted (or has changed since) is "unaccepted", whatever its switch, and its
+    file is not even read as a module"""
     import kit  # noqa: F401  (a64-kit on the path)
     import nso2  # noqa: F401  (DT_RELR)
     import nso
-    root = exefs_patches.mods_root(game)
     said = []   # (which list, and why: as exefs_patches.collect says it, when a mod has module files)
-    listed = exefs_patches.list_file(game, user, None, said.append)
-    old, beside = os.path.join(game, exefs_patches.OLD_LIST_NAME), os.path.join(game, exefs_patches.LIST_NAME)
-    if os.environ.get("HOS_OPTIONS_FILE"):   # (a settings file of the run's own: the game folder's lists are the player's, not read)
-        old = beside = None
-    elif os.path.normcase(os.path.abspath(beside)) == os.path.normcase(os.path.abspath(listed)):
-        beside = None   # (the list is the game folder's)
-    mods = exefs_patches.ordered(exefs_patches.find_mods(root), listed, old, said.append, beside)
+    mods, asks = exefs_patches.mods_in_order(game, user, mods, said)
     found = [(name, path, on, f, f.lower() in REPLACED) for name, path, on in mods for part in module_files(path) for f in part]
     if not found:
         return []
@@ -205,7 +202,9 @@ def collect(exefs, game, work=None, log=print, user=None):
     for name, path, on, f, replaced in found:
         src = os.path.join(path, "exefs", f)
         raw = open(src, "rb").read()
-        if not on:
+        if name in asks and not replaced:
+            kind, note = "unaccepted", asks[name]
+        elif not on:
             kind, note = "off", ""
         elif replaced:
             kind, note = "unsupported", "it replaces the game's %s module: not possible in a translated game" % f.lower()
@@ -282,9 +281,10 @@ def main_cli():
     p.add_argument("--exefs", required=True)
     p.add_argument("--game", required=True, help="the game folder (its mods folder; mods.json when the game is started by itself)")
     p.add_argument("--user", help="the user folder the game is started with (the launcher's --user): where mods.json is")
+    p.add_argument("--mods", help="the mods.json to read the order, the switches and the acceptance from (ahead of --user)")
     p.add_argument("--work", help="where the supported modules are copied and exefs_modules.json is written")
     a = p.parse_args()
-    files = collect(a.exefs, a.game, a.work, user=a.user)
+    files = collect(a.exefs, a.game, a.work, user=a.user, mods=a.mods)
     if a.work:
         with open(os.path.join(a.work, "exefs_modules.json"), "w", encoding="utf-8") as o:   # (as nx2/make_game.py writes it)
             json.dump([f for f in files if f["kind"] == "module"], o)

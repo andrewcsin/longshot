@@ -29,7 +29,8 @@ from a mod.
   linker's tables makes the whole file unsupported; bytes into a relocated word are left out and counted in the file's
   line. Where two files write the same byte, the later one in the list wins.
 - **Code modules** (`exefs/subsdk0` to `subsdk9`, a mod's own compiled code) are built in the same way, at the next
-  build: `nx2/exefs_modules.py` takes them by the same list, `nx2/image.py` loads them after the game's own modules (so
+  build, and only once their mod's warning is accepted (a module of a mod not accepted yet is not even read):
+  `nx2/exefs_modules.py` takes them by the same list, `nx2/image.py` loads them after the game's own modules (so
   no address of the game moves), and they are translated with the game and started before it. This works for a module
   that only adds code and reaches the game through a patch file's stubs, the game's functions and the system calls
   Longshot has. A module that installs its hooks by writing into the game's code while it runs (exlaunch and similar

@@ -134,7 +134,8 @@ switched there, at once. Cheats that change the game's code are not supported an
 ## What doesn't work
 
 - **Some code modules.** A mod whose `exefs` folder holds a `subsdk` file brings its own program code. Such a
-  module is built into the game as a code patch is: build the game again after adding the mod. One kind is left
+  module is built into the game as a code patch is: accept the mod's warning on the Mods tab, then build the game
+  again. One kind is left
   out, and `exefs_patches.txt` in the game folder says so: a module that rewrites the game's code while it runs
   (many hook frameworks do), or one that needs something of the console Longshot does not have.
 - **Installers.** Nothing downloads or unpacks mods for you: you put them in the `mods` folder, and the Mods tab

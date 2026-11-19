@@ -766,15 +766,14 @@ def overlaps(main, files, written, log=print):
     return out
 
 
-def collect(exefs, game, log=print, user=None, mods=None):
-    """The patch files of the mods, each classified: [{mod, file, hash, kind, note, on, writes}] in the list's order (user: the
-    user folder the game is started with, when the build is told; mods: the mods.json itself, make_game.py --mods: list_file)"""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import kit  # noqa: F401  (a64-kit on the path)
-    import nso2  # noqa: F401  (DT_RELR)
-    import nso
+def mods_in_order(game, user=None, mods=None, said=None):
+    """The mods as the build takes them, one rule for the patch files and the code modules (nx2/exefs_modules.py):
+    ([(name, path, on)] in the list's order, {name: why its code is left out}). The list is list_file's (user, mods: as
+    collect has them), read by ordered; a mod whose code (code_hash: its patch files and code modules) is not the one its
+    entry's "accepted" keeps is in the dict whatever its switch, but for the migration (taken_before), as in the game.
+    Which list was read, and why, is appended to said: the callers say it when a mod has the files they take"""
+    said = [] if said is None else said
     root = mods_root(game)
-    said = []   # (which list, and why: said when a mod has patch files)
     listed = list_file(game, user, None, said.append, mods)
     old, beside = os.path.join(game, OLD_LIST_NAME), os.path.join(game, LIST_NAME)
     # (a settings file of the run's own, or the list given: the game folder's lists are not read, as the game started with
@@ -799,6 +798,18 @@ def collect(exefs, game, log=print, user=None, mods=None):
         asks[name] = ("a code file cannot be read" if not h.startswith("fnv1a64:") else
                       "not accepted yet: its code changed since it was accepted, and the Mods tab asks again" if acc is not None
                       else "not accepted yet: the Mods tab asks first")
+    return mods, asks
+
+
+def collect(exefs, game, log=print, user=None, mods=None):
+    """The patch files of the mods, each classified: [{mod, file, hash, kind, note, on, writes}] in the list's order (user: the
+    user folder the game is started with, when the build is told; mods: the mods.json itself, make_game.py --mods: list_file)"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import kit  # noqa: F401  (a64-kit on the path)
+    import nso2  # noqa: F401  (DT_RELR)
+    import nso
+    said = []   # (which list, and why: said when a mod has patch files)
+    mods, asks = mods_in_order(game, user, mods, said)
     files = [(name, path, on, f) for name, path, on in mods for f in patch_files(path)]
     for line in said if files else ():
         log(line)

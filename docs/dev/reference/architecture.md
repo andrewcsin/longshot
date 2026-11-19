@@ -502,11 +502,13 @@ How a texture pack's image takes a game texture's place (the Modding API spec's 
 `tests/test_texture_pack.py`); `gpu/vk/vk_texture.cpp`'s `pack_*` functions and `host/texture_packs.c` follow them.
 
 1. **A texture is known by its bytes, never by its address.** The renderer's texture is a GPU address and a descriptor, and
-   the game moves its textures (`host/oot_tex_compact.h`), so nothing else names it. The build writes a local index of every
-   BRTI in the player's own `**/*.bntx.zs` (`nx2/texture_index.py`: file, name, format, size, data offset, signature), and the
-   host takes, for each texture a pack replaces, its data's size, signature and full hash from the file the game is served
-   (`host/texture_packs.c`, cached in `modcache/texture_hashes.txt`). The index is made from the game: it stays in the game
-   folder, like the prompts and texts.
+   the game moves its textures (`host/oot_tex_compact.h`), so nothing else names it. A local index lists every BRTI of the
+   player's own `**/*.bntx.zs` (file, name, format, size, data offset), made from each file's header alone (its first 16 KB,
+   more for an archive of many textures) and only when a pack is on: `host/texture_packs.c` makes it at the first start with
+   one, and again when a RomFS folder's time changed; `nx2/texture_index.py --list` makes the same file for a pack's author.
+   The game's build makes none, so a player's build is not longer for it. For each texture a pack replaces, the host takes its
+   data's size, signature and full hash from the file the game is served (cached in `modcache/texture_hashes.txt`). The
+   index is made from the game: it stays in `modcache/`.
 2. **Two stages, and the second only on a candidate.** At a texture's first whole upload, for each replaced size equal to the
    storage's or up to `kSlack` (256 KB) below it, the shape-free `texture_ahead::signature` (eight runs of 64 bytes, read where
    they are); only when one matches, the full XXH64 over that size as `astc_reuse::Hasher` makes it. An ASTC texture's
@@ -514,25 +516,34 @@ How a texture pack's image takes a game texture's place (the Modding API spec's 
    are hashed only while a pack is on.
 3. **The override is a separate image, for sampling only.** The game's image is uploaded as always; the pack's image (any
    size, its own full chain of levels made by blits, RGBA8 viewed as UNORM or sRGB as the game's view is) is used by
-   `texture_view(..., ViewUse::Sample)` for a view of the whole texture (every level from the first, one 2D layer) in an
-   8-bit normalized format. Copies, render passes, storage views and views of some levels keep the game's image, so the
-   game's content is never lost and nothing the game reads back changes. A shader's texel fetch through a sampled view
-   cannot be told from a sample there: it reads the pack's image at the game's coordinates (a limit; textures loaded from
-   `.bntx` files are sampled).
-4. **The override goes when the texture stops being the file's.** `texture_written` (the GPU rendered, copied or stored into
-   it) and an upload after the first (the CPU wrote its storage) take it away; the draws' resolved views go stale with it
-   (`destroy_gen`), as when a texture goes, and a newly decoded image makes them stale too, so the next lookup takes it.
-5. **The game's thread never waits for a pack.** Images are decoded by the host on the renderer's decode thread (a PNG, size
-   capped: `host/png_decode.c`); until one is ready its textures sample their own image. One image serves every texture with
-   those bytes; the ones no texture uses are kept up to `kPackKeep` (512 MB) and then let go oldest first. They are not in
-   the texture cache's budget.
-6. **No pack, nothing runs.** `pack_on()` asks the host once (`MkwVkHost` version 38); with no replacement nothing is hashed
-   beyond what the ASTC reuse does, and the host reads neither the index nor a game file.
-7. **Unverified (S5): the uploaded storage is the BRTI's data byte for byte**, including the padding of its levels. The
-   check is one game run, twice: `RX_VK_LOG_TEX_HASH=1` in one area (each first whole upload's L.size, full hash and
-   signature), then `python -I nx2/texture_index.py --check-log <log 1> <log 2> --index <game folder> --romfs <romfs>`. It
-   reports how many uploads the index knows by signature, how many of those have the file's full hash, and how many hashes
-   the two runs share. `kSlack` covers a storage longer than the data; a storage shorter than it is never a candidate.
+   `texture_view(..., ViewUse::Sample)` for a view of the whole texture (every level from the first, one 2D layer) in a
+   normalized format of up to 10 bits a channel (the 8-bit ones, the 5-6-5, 5-5-5-1, 4-4-4-4 and 10-10-10-2 packings, BC1 to
+   BC5 and BC7, ASTC). Its swizzle is the game's from the descriptor and the view, before what the game's own image needs for
+   its storage (the 5-5-5 formats' R and B swap): the pack's image is plain RGBA. A channel the game's format lacks reads as
+   it would there (G and B zero, A one: an R8 or BC4 texture's replacement gives red alone). Copies, render passes, storage
+   views and views of some levels keep the game's image, so the game's content is never lost and nothing the game reads back
+   changes. A shader's texel fetch through a sampled view cannot be told from a sample there: it reads the pack's image at
+   the game's coordinates (a limit; textures loaded from `.bntx` files are sampled).
+4. **The override follows the texture's bytes.** `texture_written` (the GPU rendered, copied or stored into it) takes it
+   away. An upload after the first (the CPU wrote the storage, a page it shares was written, a parallel segment uploads it
+   again, the game made a texture again in storage it used before) looks the texture up again: the override stays with the
+   same bytes, goes with others, and comes with another replaced texture's. When it comes or goes the draws' resolved views go
+   stale by `texture_pack_generation`, which only `texture_view_of`'s cache checks: not `destroy_gen`, which the upscalers read
+   as a texture gone. A view still resolved to an image let go would sample freed memory.
+5. **The game's thread never waits for a pack, and a pack's images are in the budget.** Images are decoded by the host on the
+   renderer's `lsmod-texdec` thread (a PNG, size capped: `host/png_decode.c`); until one is ready its textures sample their
+   own image. At most `kPackFrameBytes` (64 MB) of them go to the GPU a frame, the rest the next. One image serves every
+   texture with those bytes; while held its bytes count in the texture cache's (`total_bytes`), and the ones no texture uses
+   are kept up to `kPackKeep` (512 MB), then let go oldest first, once the GPU is done with them. In a parallel replay an
+   image is sampled only by the segment whose uploads filled it and later ones.
+6. **No pack, nothing runs.** `pack_on()` asks the host once (`MkwVkHost` version 40); with no replacement nothing is hashed
+   beyond what the ASTC reuse does, no thread is made, and the host reads neither the index nor a game file.
+7. **Unverified (S5): the uploaded storage is the BRTI's data byte for byte**, including the padding of its levels
+   (`host/nvn_layout.c`'s L.size equals the BRTI's image size for the five textures checked by hand). The check is one game
+   run, twice: `RX_VK_LOG_TEX_HASH=1` in one area (each first whole upload's L.size, full hash and signature; with a pack on,
+   also over the replaced sizes the slack reaches), then `python -I nx2/texture_index.py --check-log <log 1> <log 2> --index
+   <game folder> --romfs <romfs>`. It reports how many uploads the files' data knows by signature (how many through the
+   slack), how many of those have the file's full hash, and how many hashes the two runs share.
 
 ## The Insert menu
 

@@ -134,6 +134,9 @@ bool texture_touch_quick(Texture* tex, bool for_sampling);
 uint32_t texture_epoch();
 /// Changes whenever a texture is destroyed (pointers to textures kept elsewhere go stale)
 uint64_t texture_destroy_generation();
+/// (longshot) Changes whenever a texture pack's override comes or goes, or its image becomes ready: the views texture_view_of
+/// resolved go stale (vk_texture.cpp; texture_pack.h)
+uint64_t texture_pack_generation();
 /// (longshot) Whether t, listed at gpu, is still that texture with that image: not destroyed since (t is only compared until
 /// it is found, so a freed one is never read). Replay thread
 bool texture_alive(uint64_t gpu, const Texture* t, VkImage image);

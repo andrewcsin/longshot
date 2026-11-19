@@ -63,7 +63,8 @@ ZSTD = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "zstd", "lib
 ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "oot_heart_containers.c")   # (the host files that use it: a mod's size table; the game's
 # stream decode; the mods' packs; the boss heart containers' ids, read from the map files for the Discord status)
 MINIZ = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "miniz"))
-MINIZ_HOST = ("mod_archive.c",)   # (the host files that use it: a mod's package or plain .zip, read and unpacked)
+MINIZ_HOST = ("mod_archive.c", "png_decode.c")   # (the host files that use it: a mod's package or plain .zip, read and unpacked;
+# a texture pack's PNG images, inflated: host/png_decode.c)
 # (miniz's zip reader and inflate only: no writing, no deflate, no zlib API, no stdio, no file times. =: miniz.h defines
 # MINIZ_NO_ARCHIVE_WRITING_APIS itself under MINIZ_NO_DEFLATE_APIS, empty, and an empty one here is the same definition)
 MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",

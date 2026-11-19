@@ -355,7 +355,7 @@ typedef struct MkwVkHost {
        bytes), or off, with code built in for good; 0 for a mod whose switch a restart applies whole (RomFS, cheats, the ExeFS
        patches the build made a switch). The restart line and question say "needs a build" for it */
     int (*mod_build)(int i);
-    /* (version 38, longshot) script mods' UI (host/modapi/ui.h, gpu/vk/modui_snapshot.h; docs/modding/ui.md). ui_snapshot: the
+    /* (version 38, longshot) script mods' UI (host/modapi/ui.h, gpu/vk/modui_snapshot.h; docs/modding/ui-channel.md). ui_snapshot: the
        newest snapshot of every mod's mounted trees, NULL while no mod has mounted anything; the renderer reads it on the thread
        that presents until its next call, which may give back a newer one (the older is then the host's again: no pointer into
        it is kept). One relaxed load while nothing changed. ui_post: an event for the mod that owns a node (a press, a change,

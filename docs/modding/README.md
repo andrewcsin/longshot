@@ -26,7 +26,7 @@ For script mod authors:
   a test mod that breaks every rule.
 
 For people working on Longshot itself: [The API schema](api-schema.md) explains how the API is defined, what is
-generated from it, and where the next namespaces go. [Mods' UI](ui.md) is the channel between a mod's UI and the
+generated from it, and where the next namespaces go. [The UI channel](ui-channel.md) is the channel between a mod's UI and the
 renderer: the ops, the events, the caps, the elements and their props, and how mods fill each other's slots. [The hook sites](../hooks.md) are how the engine (and, later, a
 mod) hooks a place in the game's code: the site tables per game build, the forms, inline data rules, and how to add a
 site. The design is the wiki's

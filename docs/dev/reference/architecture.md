@@ -444,7 +444,7 @@ Each line below is enforced by a game-free check under `tests/` ([run the checks
 
 Script mods describe their UI as trees the host keeps (`host/modapi/ui.c`); the renderer lays them out and draws them
 (`gpu/vk/vk_modui.cpp`, `gpu/vk/modui_layout.cpp`). The channel, its caps and its elements are
-[modding/ui.md](../../modding/ui.md). These rules keep the two threads apart and the game untouched when no mod has a UI.
+[modding/ui-channel.md](../../modding/ui-channel.md). These rules keep the two threads apart and the game untouched when no mod has a UI.
 `tests/test_modui.py` checks them in the source and runs the host's side; `tests/test_modui_layout.py` runs the layout.
 
 1. **The renderer reads one immutable snapshot, never a tree being edited.** The host builds a snapshot of every mounted

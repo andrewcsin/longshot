@@ -1,5 +1,5 @@
 /* Script mods' UI, the host's side: what it does and when is host/modapi/ui.h; the channel's rules for contributors are
-   docs/modding/ui.md, and the design the Modding API spec's section 11.
+   docs/modding/ui-channel.md, and the design the Modding API spec's section 11.
 
    Each mod's tree lives in an arena of its own (ModUi): a pool of nodes, each node's props and text in blocks of its own, an
    index from the mod's node ids to the pool, and its mounts, all given back together when the mod goes (modui_mod_gone). A
@@ -415,7 +415,7 @@ static void clear_prop(UiProps *p, int k) {
 static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJson *v) {
     int k = 0;
     while (k < P_COUNT && strcmp(props_table[k].name, name)) k++;
-    if (k == P_COUNT) return refuse(b, "%s has no prop \"%.40s\" (docs/modding/ui.md lists each element's)", type_names[t], name);
+    if (k == P_COUNT) return refuse(b, "%s has no prop \"%.40s\" (docs/modding/ui-channel.md lists each element's)", type_names[t], name);
     const Prop *d = &props_table[k];
     if (!(d->elems & (1u << t))) return refuse(b, "%s takes no \"%s\"", type_names[t], d->name);
     if (v->type == MOD_JSON_NULL) {
@@ -791,7 +791,7 @@ static int op_create(Batch *b, const ModJson *const *a, int n) {
     if (a[2]->type != MOD_JSON_STRING) return refuse(b, "its type is an element's name");
     int t = 1;
     while (t < MKWVK_UI_TYPE_COUNT && strcmp(type_names[t], a[2]->str)) t++;
-    if (t == MKWVK_UI_TYPE_COUNT) return refuse(b, "\"%.40s\" is not an element (docs/modding/ui.md lists them)", a[2]->str);
+    if (t == MKWVK_UI_TYPE_COUNT) return refuse(b, "\"%.40s\" is not an element (docs/modding/ui-channel.md lists them)", a[2]->str);
     if (t == MKWVK_UI_WORLD) return refuse(b, "World is not there yet (the world layer, spec 10.2, is a later piece)");
     if (u->live >= MODUI_NODES) return refuse(b, "a mod may have %d nodes", MODUI_NODES);
     UiProps *p = props_from(b, t, NULL, a[3]);
@@ -990,7 +990,7 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
             else if (surface == SURF_SLOT && !strcmp(k, "name") && v->type == MOD_JSON_STRING && name_ok(v->str))
                 strs[3] = v->str;
             else
-                return refuse(b, "\"%s\"'s opts take no \"%.40s\" of that value (docs/modding/ui.md, Surfaces)", sname, k);
+                return refuse(b, "\"%s\"'s opts take no \"%.40s\" of that value (docs/modding/ui-channel.md, Surfaces)", sname, k);
         }
     if (surface == SURF_WINDOW && !strs[0]) {   /* (the Window element's id, else none) */
         if (nd->props && nd->props->s[S_ID]) strs[0] = nd->props->s[S_ID];

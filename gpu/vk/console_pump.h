@@ -13,7 +13,7 @@
 
 namespace mkwvk::console_pump {
 
-/// The host's calls (the console_* members of MkwVkHost, gpu/vk/vk_api.h version 35)
+/// The host's calls (the console_* members of MkwVkHost, gpu/vk/vk_api.h version 41)
 struct Host {
     int (*run)(const char* line, int debug_tools, int* ticket, char* text, int cap) = nullptr;
     int (*result)(int ticket, char* text, int cap) = nullptr;

@@ -329,7 +329,7 @@ static const MkwVkHost vk_host = {
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
     hos_mod_info, hos_mod_edit, hos_mods_changed, hos_cheat_info, hos_cheat_set,
-    host_console_run, host_console_result, host_console_name, host_console_feed, host_console_room,   /* (version 35, longshot: the Debug tools console) */
+    host_console_run, host_console_result, host_console_name, host_console_feed, host_console_room,   /* (version 41, longshot: the Debug tools console) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

@@ -143,7 +143,7 @@ def main():
 
     # ---- the host's calls ----
     ver = int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1))
-    need(ver >= 35, "vk_api.h: MKWVK_API_VERSION is below 35, the console's calls")
+    need(ver >= 41, "vk_api.h: MKWVK_API_VERSION is below 41, the console's calls")
     decl = code(body(api, "typedef struct MkwVkHost {"))
     fields = [re.search(r"\(\*(\w+)\)", d).group(1) for d in decl.split(";") if "(*" in d]
     need(fields[-5:] == ["console_run", "console_result", "console_name", "console_feed", "console_room"] and fields[-6] == "cheat_set", "vk_api.h: the console's calls are not the last five members of MkwVkHost, after the Mods tab's cheat_set")
@@ -151,7 +151,7 @@ def main():
     table = [v.strip() for v in table[:table.index("};")].split("{", 1)[1].split(",") if v.strip()]
     need(table[-5:] == ["host_console_run", "host_console_result", "host_console_name", "host_console_feed", "host_console_room"] and len(table) == len(fields) + 1, "host/rx_backend.c: the console's calls are not bound, by position, at the end of the table")
     need("hos_console_run(CON_DOOR_UI, 0, debug_tools, line, &reply, ticket)" in backend, "host/rx_backend.c: the console's line does not run as the console door")
-    need("h->version >= 35" in con, "vk_console.cpp: the host's console calls are used without checking the API version")
+    need("h->version >= 41" in con, "vk_console.cpp: the host's console calls are used without checking the API version")
 
     # ---- the font and the build ----
     need('("longshot_font_mono", MONO, "LibertinusMono-Regular.ttf")' in read("nx2/ui_fonts.py") and 'MONO = os.path.join(ROOT, "third_party", "libertinus-mono")' in read("nx2/ui_fonts.py"),

@@ -86,7 +86,7 @@ enum { kVkBack = 0x08, kVkReturn = 0x0D, kVkEscape = 0x1B, kVkEnd = 0x23, kVkHom
 
 cp::Host host_table(const MkwVkHost* h) {
     cp::Host t;
-    if (h && h->version >= 35) t.run = h->console_run, t.result = h->console_result, t.name = h->console_name, t.feed = h->console_feed, t.room = h->console_room;
+    if (h && h->version >= 41) t.run = h->console_run, t.result = h->console_result, t.name = h->console_name, t.feed = h->console_feed, t.room = h->console_room;
     return t;
 }
 

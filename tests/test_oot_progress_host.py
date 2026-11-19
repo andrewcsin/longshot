@@ -1100,7 +1100,7 @@ def wiring(source, backend, api, host):
     need("static const OotProgressHooks oot_progress_game = {oot_pouch_change, oot_travel};" in source,
          "the update is not given oot_pouch_change and oot_travel")
     need('env_on("HOS_OOT_TRACE_PROGRESS")' in host, "no HOS_OOT_TRACE_PROGRESS switch read with env_on")
-    # (host/rx_backend.c fills MkwVkHost by position: the three calls come after the version 33 calls (rumble_test and the nfc_* ones), which follow the performance sample's perf_tracking, and after the version 34 call ab_frame)
+    # (host/rx_backend.c fills MkwVkHost by position: the three calls come after the version 33 calls (rumble_test and the nfc_* ones), which follow the performance sample's perf_tracking, and after the version 34 call ab_frame; other versions' calls may sit between ab_frame and them)
     decls = [d.strip() for d in code(between(api, "typedef struct MkwVkHost {", "} MkwVkHost;")).split("{", 1)[1].split(";")]
     fields = [re.search(r"\(\*(\w+)\)", d).group(1) if "(*" in d else d.split()[-1] for d in decls if d]
     table = [v.strip() for v in code(between(backend, "static const MkwVkHost vk_host = {", "};")).split("{", 1)[1].split(",")]

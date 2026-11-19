@@ -1,4 +1,4 @@
-/* (version 34, longshot) What the Debug tools' Progress editor and the host say to each other: the types of MkwVkHost's
+/* (version 38, longshot) What the Debug tools' Progress editor and the host say to each other: the types of MkwVkHost's
    progress_read and progress_apply (gpu/vk/vk_api.h). Plain C with no other include, so the host's and the editor's tests can
    take it alone (vk_api.h pulls in the NVN headers). */
 #pragma once

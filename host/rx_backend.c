@@ -243,7 +243,7 @@ static void host_slept_ns(int64_t out[2]) {
     out[1] = hos_slept_ns[1] + __atomic_load_n(&hos_acquire_slept_ns, __ATOMIC_RELAXED);
 }
 
-/* (longshot, API version 34) the Debug tools' Progress editor (host/oot_progress.c): the flags read from the menu's thread, the
+/* (longshot, API version 38) the Debug tools' Progress editor (host/oot_progress.c): the flags read from the menu's thread, the
    changes queued for Link's updates */
 static int host_progress_read(const MkwVkFlag *flags, int n, int32_t *values) { return hos_oot_progress_read(flags, n, values); }
 static int host_progress_apply(const MkwVkProgressOp *ops, int n) { return hos_oot_progress_apply(ops, n); }

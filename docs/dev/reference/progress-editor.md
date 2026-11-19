@@ -60,7 +60,7 @@ each update, in order (`host/oot_progress.c`). A batch is never carried over a s
 `HOS_OOT_TRACE_PROGRESS=1` logs one line for each change the host applies (the flag's hash, not a name, since the game's
 names are not in the host) and a line for each batch that stops. Off by default.
 
-The page uses three `MkwVkHost` calls added in `MKWVK_API_VERSION` 34: `progress_read` (live values of a list of flags, from
+The page uses three `MkwVkHost` calls added in `MKWVK_API_VERSION` 38: `progress_read` (live values of a list of flags, from
 any thread), `progress_apply` (queue a batch of changes) and `progress_state` (a batch's answer). The types are in
 `gpu/vk/progress_api.h`, the game side in `host/oot_progress.c`, the catalogue and the edits in
 `gpu/vk/progress_catalog.h` and `gpu/vk/progress_editor.h`, the page's keys in `gpu/vk/progress_page.h`, its drawing in

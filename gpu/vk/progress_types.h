@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "progress_api.h"   // (MkwVkFlag, MkwVkProgressOp: the host's calls, API version 34)
+#include "progress_api.h"   // (MkwVkFlag, MkwVkProgressOp: the host's calls, API version 38)
 
 namespace mkwvk::progress {
 

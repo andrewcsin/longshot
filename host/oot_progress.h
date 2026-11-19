@@ -1,5 +1,5 @@
 /* (longshot) The Debug tools' Progress editor, the game side (host/oot_progress.c). The three calls are MkwVkHost's progress_read,
-   progress_apply and progress_state (gpu/vk/vk_api.h, version 34; host/rx_backend.c gives them to the renderer): they run on
+   progress_apply and progress_state (gpu/vk/vk_api.h, version 38; host/rx_backend.c gives them to the renderer): they run on
    the menu's thread. hos_oot_progress_update is Link's update's (host/hos_main.c oot_update_player_cheats). */
 #pragma once
 #include "hos.h"

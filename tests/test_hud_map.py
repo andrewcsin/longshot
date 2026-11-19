@@ -50,7 +50,8 @@ static void recomp_store32(Ctx *c, uint64_t a, uint32_t v) { (void)c; writes++; 
 static void put64(uint64_t a,uint64_t v) { memcpy(ptr(a,8),&v,8); }
 static void put32(uint64_t a,uint32_t v) { memcpy(ptr(a,4),&v,4); }
 static void putf(uint64_t a,float f) { memcpy(ptr(a,4),&f,4); }
-int rx_option(int id,int otherwise) { assert(id==HOS_OPT_HUD_MODE && otherwise==1); return mode; }
+static int options;
+int rx_option(int id,int otherwise) { assert(id==HOS_OPT_HUD_MODE && otherwise==1); options++; return mode; }
 static int engaged_lines, other_lines;
 void hos_log(const char *fmt, ...) {
     char line[256]; va_list a; va_start(a, fmt); vsnprintf(line, sizeof line, fmt, a); va_end(a);
@@ -87,7 +88,10 @@ static void run(int hidden) {
     Ctx c={0}; c.x[0]=0x1000; c.x[1]=path;
     unsigned char before[sizeof memory]; memcpy(before,memory,sizeof memory);
     expect_hidden=hidden; rendered=reads=writes=0;
+    hos_oot_hud_start(); // (rx_start: the start's mode, once)
+    const int asked=options;
     f_802f1380(&c);
+    assert(options==asked); // (the update hook reads only hos_oot_hud_hide, never the option)
     assert(rendered==1 && c.x[0]==0x1234);
     assert(!memcmp(before,memory,sizeof memory)); // no retained projection, layout or saved-state change
     assert(hidden ? writes==8 : writes==0);

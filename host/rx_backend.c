@@ -417,6 +417,8 @@ int rx_start(void *hwnd) {
     if (r) hos_log("report: renderer Vulkan");
     if (r && r->start(hwnd)) {
         vk = r;
+        void hos_oot_hud_start(void);
+        hos_oot_hud_start();   /* (HUD mode, a restart's row: read once, now that rx_option answers; host/oot_hud.c) */
         hos_log("rx: renderer: Vulkan (%s)", dll);
         flush_early();
         return 1;

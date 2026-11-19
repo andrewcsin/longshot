@@ -7,8 +7,13 @@
 
 int rx_option(int id, int otherwise);
 
-int hos_oot_hud_hidden(void) {
-    return rx_option(HOS_OPT_HUD_MODE, 1) == 0;
+/* 1 when this run is Hidden. HUD mode takes a restart, so host/rx_backend.c rx_start sets it once, when the renderer is
+   chosen (rx_option answers from then on). Before that, and without the Vulkan back end, it stays 0: Normal. The hooks
+   (nx2/oot_wide.py HUD_HIDE, hos_oot_hud_screen) read only this, so Normal costs one load. */
+volatile int hos_oot_hud_hide;
+
+void hos_oot_hud_start(void) {
+    hos_oot_hud_hide = rx_option(HOS_OPT_HUD_MODE, 1) == 0;
 }
 
 static int hud_name(Ctx *c, uint64_t at, const char *name) {
@@ -45,7 +50,7 @@ static uint64_t minimap_canvas(Ctx *c, uint64_t screen) {
    canvas+72 (checked in the running supported build); the second has flipped Y. Collapse their X/Y coefficients
    only for this call, then restore them bit for bit. No retained pointers, cached visibility or saved-state writes. */
 void hos_oot_hud_screen(Ctx *c, A64Fn update) {
-    if (!hos_oot_hud_hidden()) { update(c); return; }   /* Normal: no guest reads or writes */
+    if (!hos_oot_hud_hide) { update(c); return; }   /* Normal: no guest reads or writes */
     const uint64_t canvas = minimap_canvas(c, c->x[0]);
     if (!canvas) { update(c); return; }
     static const unsigned indices[] = {0, 5, 16, 21};

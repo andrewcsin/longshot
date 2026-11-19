@@ -75,16 +75,23 @@ int main(int argc, char** argv) {
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(cpp), "-o", str(exe)], check=True)
         for boot in (0, 1):
             subprocess.run([str(exe), str(boot)], check=True)
-    hidden = host.read_text().split("int hos_oot_hud_hidden(void) {", 1)[1].split("\n}", 1)[0]
-    hidden = "int hos_oot_hud_hidden(void) {" + hidden + "\n}\n"
+    # (the start's value, published once as a host global: rx_start reads the option, the hooks read only the global)
+    text = host.read_text()
+    assert "volatile int hos_oot_hud_hide;" in text
+    hidden = "volatile int hos_oot_hud_hide;\n" + "void hos_oot_hud_start(void) {" + \
+        text.split("void hos_oot_hud_start(void) {", 1)[1].split("\n}", 1)[0] + "\n}\n"
+    backend = (ROOT / "host/rx_backend.c").read_text()
+    start = backend[backend.index("int rx_start(void *hwnd) {"):].split("\n}", 1)[0]
+    assert start.index("vk = r;") < start.index("hos_oot_hud_start();"), "HUD mode is read once rx_option answers"
+    assert "rx_option" not in oot_wide.HUD_HIDE and "hos_oot_hud_hidden" not in oot_wide.HUD_HIDE
     source = r'''
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "gpu/vk/vk_api.h"
-static int mode = 1, reads;
-int rx_option(int id, int otherwise) { assert(id == HOS_OPT_HUD_MODE && otherwise == 1); return mode; }
+static int mode = 1, reads, options;
+int rx_option(int id, int otherwise) { assert(id == HOS_OPT_HUD_MODE && otherwise == 1); options++; return mode; }
 typedef struct { uint64_t x[32]; unsigned char vreg[32][16]; } Ctx;
 static uint64_t vtable;
 static uint64_t recomp_load64(Ctx *c, uint64_t p) {
@@ -93,7 +100,9 @@ static uint64_t recomp_load64(Ctx *c, uint64_t p) {
 volatile float hos_wide_squeeze, hos_ui_qx, hos_ui_qy;
 volatile uint32_t hos_wide_keep_mask = 0xf;
 HIDDEN
-static void hud(Ctx *c) { HOOK }
+static void hud(Ctx *c) { const int before = options; HOOK assert(options == before); }   /* (the hook never asks the option) */
+static void hud_main(Ctx *c) { MAIN }   /* (main's hook, without HUD mode) */
+static void start(int m) { mode = m; hos_oot_hud_start(); }   /* (a new start: rx_start reads the row's start value) */
 static void canvas(Ctx *c) {
     memset(c, 0, sizeof *c); c->x[0] = 0x1000;
     const float x[] = {2.0f / 3840.0f, 0, 0, 0};
@@ -112,8 +121,11 @@ int main(void) {
         for (unsigned i = 0; i < sizeof gameplay / sizeof *gameplay; i++) {
             vtable = gameplay[i];
             Ctx normal, hidden, restored;
-            canvas(&normal); mode = 1; hud(&normal);
-            canvas(&hidden); mode = 0; hud(&hidden);
+            /* (Normal: main's own reads and result at every shape, nothing more) */
+            Ctx upstream; canvas(&upstream); reads = 0; hud_main(&upstream); const int main_reads = reads;
+            reads = 0; canvas(&normal); start(1); hud(&normal); assert(reads == main_reads);
+            assert(!memcmp(&normal, &upstream, sizeof normal));
+            canvas(&hidden); start(0); hud(&hidden);
             float x[4], y[4]; memcpy(x, hidden.vreg[1], 16); memcpy(y, hidden.vreg[4], 16);
             for (int k = 0; k < 4; k++) assert(x[k] == 0 && y[k] == 0);
             /* Construction changes only the temporary rows. Retaining this canvas does not poll the option again. */
@@ -123,28 +135,28 @@ int main(void) {
             memcpy(hidden.vreg[1], normal.vreg[1], 16); memcpy(hidden.vreg[4], normal.vreg[4], 16);
             assert(!memcmp(&hidden, &normal, sizeof normal));
             /* A new start constructs a fresh Normal canvas, not a live restoration. */
-            canvas(&restored); mode = 1; hud(&restored);
+            canvas(&restored); start(1); hud(&restored);
             assert(!memcmp(&normal, &restored, sizeof normal));
             for (int invalid = -1; invalid <= 2; invalid += 3) {
-                canvas(&restored); mode = invalid; hud(&restored);
+                canvas(&restored); start(invalid); hud(&restored);
                 assert(!memcmp(&normal, &restored, sizeof normal));
             }
         }
         for (unsigned i = 0; i < sizeof kept / sizeof *kept; i++) {
             Ctx normal, hidden; vtable = kept[i];
-            canvas(&normal); mode = 1; hud(&normal);
-            canvas(&hidden); mode = 0; hud(&hidden);
+            canvas(&normal); start(1); hud(&normal);
+            canvas(&hidden); start(0); hud(&hidden);
             assert(!memcmp(&normal, &hidden, sizeof normal));
         }
     }
     /* No extra guest read in Normal at 16:9; unrecognized projections are left alone even in Hidden. */
-    Ctx before, after; hos_wide_squeeze = 0; mode = 1; reads = 0;
+    Ctx before, after; hos_wide_squeeze = 0; start(1); reads = 0;
     canvas(&before); after = before; hud(&after); assert(!memcmp(&before, &after, sizeof before) && !reads);
-    mode = 0; vtable = gameplay[0]; memset(before.vreg[1], 0, 16); after = before; hud(&after);
+    start(0); vtable = gameplay[0]; memset(before.vreg[1], 0, 16); after = before; hud(&after);
     assert(!memcmp(&before, &after, sizeof before));
     puts("PASS: restart-tracked Hidden/Normal, canvas construction, invalid modes, gameplay allowlist, kept/unknown UI and every shape");
 }
-'''.replace("HOOK", oot_wide.HUD).replace("HIDDEN", hidden)
+'''.replace("HOOK", oot_wide.HUD).replace("MAIN", oot_wide.HUD[len(oot_wide.HUD_HIDE):]).replace("HIDDEN", hidden)
     with tempfile.TemporaryDirectory(prefix="longshot-hud-mode-") as temp:
         c, exe = Path(temp) / "mode.c", Path(temp) / "mode"
         c.write_text(source)

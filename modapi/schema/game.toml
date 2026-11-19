@@ -51,3 +51,11 @@ payload = "Frame"
 doc = """Once per game frame, after `frame`, at the point where the game's state is read consistently. Read state \
 here, and change it here (`state.write`): every write a mod makes in a frame is made after the `update` listeners, so \
 reads within the frame see its state and writes take effect by the next frame."""
+
+[[function]]
+name = "pause"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Holds the game still (a photo mode's pause): the world, Link and the game's clock stop, while the mod's script, its UI and the camera override keep running. The game runs again when every mod's pause is released, or the mod stops."""
+returns = { type = "GamePause", doc = "The pause, live until it is released or the mod stops." }

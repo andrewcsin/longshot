@@ -4,7 +4,7 @@
 // are the host's (docs/modding/ui-channel.md), and the guide is docs/modding/ui.md.
 
 declare module "longshot/ui" {
-  import type { Event, Frame, SettingId, SettingValue } from "longshot";
+  import type { Event, Frame, Handle, SettingId, SettingValue } from "longshot";
 
   /** A key: what tells siblings apart across renders (`key={item.id}`). */
   export type Key = string | number;
@@ -324,6 +324,15 @@ declare module "longshot/ui" {
    * is sent at the end of the frame's update; the game draws it from the next frame.
    */
   export function mount(element: UiElement, options?: MountOptions): Mounted;
+
+  /**
+   * Hides the game's own HUD (hearts, buttons, map) until the handle is released (`release()`, a `using` block's end, the
+   * mod's stop): a photo mode's. Needs `camera.write`.
+   *
+   * @throws {NotAvailableError} on a game build that cannot hide its HUD for a mod (every build of API 0.1: docs/camera.md)
+   * @throws {PermissionError} without camera.write
+   */
+  export function hideGameHud(): Handle;
 
   // ---- hooks: only while a component renders, in the same order every time ----
 

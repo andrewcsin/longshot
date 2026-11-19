@@ -1319,6 +1319,29 @@
   }
   internal(Canvas, "Canvas");
 
+  /** Hides the game's own HUD (hearts, buttons, map) while the handle lives: a photo mode's (camera.write). The host gives
+   *  `native.hideGameHud()` (a function that shows it again) where the game's HUD can be hidden; without it, this build
+   *  cannot, and the call says so */
+  function hideGameHud() {
+    const hide = hasOwn.call(native, "hideGameHud") ? native.hideGameHud : undefined;   // (its own, never one inherited)
+    if (typeof hide !== "function")
+      throw new L.NotAvailableError("hideGameHud: this game build cannot hide its HUD for a mod yet",
+        { feature: "ui.hideGameHud" });
+    let show = hide();   // (throws PermissionError without camera.write: the host's check)
+    const handle = {
+      release() {
+        if (show) {
+          const s = show;
+          show = null;
+          s();
+        }
+      },
+    };
+    if (DISPOSE)
+      define(handle, DISPOSE, { value: handle.release, enumerable: false });
+    return freezeOne(handle);
+  }
+
   function World() {
     throw new L.NotAvailableError("World is not there yet: the world layer (spec 10.2) is a later piece", {});
   }
@@ -1335,6 +1358,7 @@
     Button: E.Button, Toggle: E.Toggle, Choice: E.Choice, Slider: E.Slider, TextInput: E.TextInput,
     Keybind: E.Keybind, List,
     Hud: E.Hud, Window: E.Window, SettingsPage: E.SettingsPage, World, Slot,
+    hideGameHud,
   };
   const jsxRuntime = { jsx, jsxs: jsx, jsxDEV: jsx, Fragment };
 

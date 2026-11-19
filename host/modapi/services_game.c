@@ -85,7 +85,7 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_ITEMS_GRANT:
     case LSAPI_FEATURE_ITEMS_PENDING: return (items & GAME_ITEMS_GIVE) != 0;
     case LSAPI_FEATURE_ITEMS_HELD: return (items & GAME_ITEMS_HELD) != 0;
-    default: return false;
+    default: return modrt_input_game_has(f);   /* (input, camera and pause: services_input.c) */
     }
 }
 

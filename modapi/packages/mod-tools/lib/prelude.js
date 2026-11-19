@@ -197,12 +197,13 @@
   // What names a member in a message: "longshot/game flags.get()", as the C bindings name it
   const what = (ns, name, suffix) => ns.module + " " + (ns.parent ? ns.member + "." : "") + name + suffix;
 
-  function makeFunction(f, ns) {
+  // A function of a namespace (self undefined), or a handle's method (self its id, which the fake gets first). name is
+  // what messages call it: "longshot/game flags.get()", "CameraOverride.setPosition()"
+  function makeFunction(f, name, self) {
     const fixed = f.params.filter((p) => !p.variadic);
     const variadic = f.params.find((p) => p.variadic);
     const optional = fixed.length > 0 && fixed[fixed.length - 1].optional === true;
     const required = optional ? fixed.length - 1 : fixed.length;
-    const name = what(ns, f.name, "()");
     let cached = null;   // { frame, value }: a function cached per frame (f.cache === "frame")
     const holder = {
       [f.name](...args) {
@@ -244,6 +245,8 @@
         const cb = f.callback !== null && f.callback < args.length ? callbackAdd(args[f.callback]) : 0;
         if (cb)
           sent[f.callback] = cb;
+        if (self !== undefined)   // (a handle's method: its handle first, ahead of the script's arguments)
+          sent.unshift(self);
         let value;
         try {
           value = ask("call", f.path, JSON.stringify(sent));
@@ -264,6 +267,8 @@
         }
         if (!f.returns)
           return undefined;
+        if (f.returns.kind === "handle")
+          return makeHandle(f.returns.name, value);
         if (f.cache === "frame") {
           freezeRecord(value);
           cached = { frame: ask("frame", "", ""), value };
@@ -274,7 +279,126 @@
     return holder[f.name];
   }
 
-  const listeners = new Map();  // event path -> [{ listener, active }]
+  const listeners = new Map();  // event path (a handle's: "action.pressed#<id>") -> [{ listener, active }]
+  const filters = new Map();    // filter path -> [{ fn, active, exclusive }]
+
+  function subscribeOn(key, listener) {
+    const entry = { listener, active: true };
+    if (!listeners.has(key))
+      listeners.set(key, []);
+    listeners.get(key).push(entry);
+    return entry;
+  }
+
+  function checkNoOptions(name, listener, options, count) {
+    if (typeof listener !== "function")
+      throw makeError("ArgumentError", name + " needs a function as its first argument");
+    if (count > 2)
+      throw makeError("ArgumentError", name + " takes a listener and its options, given " + count + " arguments");
+    if (options !== undefined) {
+      if (options === null || typeof options !== "object")
+        throw makeError("ArgumentError", name + ": its options are an object (SubscribeOptions)");
+      const keys = Object.keys(options);
+      if (keys.length)
+        throw makeError("ArgumentError", name + ": its options have no field " + JSON.stringify(keys[0])
+          + " in API " + schema.version);
+    }
+  }
+
+  // A handle's object (types.toml [[handle]]): its methods, its events, and [Symbol.dispose] its release, frozen
+  function makeHandle(typeName, id) {
+    const h = schema.handles.find((x) => x.name === typeName);
+    const obj = {};
+    for (const f of h.functions)
+      obj[f.name] = makeFunction(f, typeName + "." + f.name + "()", id);
+    for (const e of h.events) {
+      const name = typeName + "." + e.name + ".on()";
+      obj[e.name] = Object.freeze({
+        on(listener, options) {
+          ask("enterHandleEvent", e.path, "");
+          checkNoOptions(name, listener, options, arguments.length);
+          ask("subscribe", e.path, "");
+          const key = e.path + "#" + id;
+          const entry = subscribeOn(key, listener);
+          const off = { off() {
+            if (!entry.active)
+              return;
+            entry.active = false;
+            const list = listeners.get(key);
+            list.splice(list.indexOf(entry), 1);
+            ask("unsubscribe", e.path, "");
+          } }.off;
+          return Object.freeze({ off, [Symbol.dispose]: off });
+        },
+      });
+    }
+    Object.defineProperty(obj, Symbol.dispose, { value: obj[h.release], enumerable: false });
+    return Object.freeze(obj);
+  }
+
+  // A filter's subscribe (spec 8.2): name(filter, options?), options' exclusive taking the filter's claim
+  function makeFilter(x, ns) {
+    const name = what(ns, x.name, "()");
+    return { [x.name](fn, options) {
+      ask("enterFilter", x.path, "");
+      if (typeof fn !== "function")
+        throw makeError("ArgumentError", name + " needs a function as its first argument");
+      if (arguments.length > 2)
+        throw makeError("ArgumentError", name + " takes a filter and its options, given " + arguments.length
+          + " arguments");
+      let exclusive = false;
+      if (options !== undefined) {
+        if (options === null || typeof options !== "object" || Array.isArray(options))
+          throw makeError("ArgumentError", name + ": its options are an object (FilterOptions)");
+        for (const k of Object.keys(options)) {
+          if (k !== "exclusive")
+            throw makeError("ArgumentError", name + ": its options have no field " + JSON.stringify(k) + " in API "
+              + schema.version);
+          if (options[k] !== undefined && typeof options[k] !== "boolean")
+            throw makeError("ArgumentError", name + ": its options' exclusive is a boolean");
+          exclusive = options[k] === true;
+        }
+      }
+      if (exclusive && !x.claim)
+        throw makeError("ArgumentError", name + ": no filter here may be exclusive");
+      if (exclusive)
+        ask("claim", x.claim, name);
+      ask("subscribe", x.path, "");
+      const entry = { fn, active: true, exclusive };
+      if (!filters.has(x.path))
+        filters.set(x.path, []);
+      filters.get(x.path).push(entry);
+      const off = { off() {
+        if (!entry.active)
+          return;
+        entry.active = false;
+        const list = filters.get(x.path);
+        list.splice(list.indexOf(entry), 1);
+        ask("unsubscribe", x.path, "");
+        if (entry.exclusive)
+          ask("unclaim", x.claim, "");
+      } }.off;
+      return Object.freeze({ off, [Symbol.dispose]: off });
+    } }[x.name];
+  }
+
+  // A draft of a record (spec 8.2): plain objects, sealed, the fixed fields not writable, with cancel()
+  function makeDraft(value, readonly, state) {
+    const seal = (o) => {
+      for (const k of Object.keys(o))
+        if (o[k] !== null && typeof o[k] === "object")
+          seal(o[k]);
+      return Object.seal(o);
+    };
+    const d = JSON.parse(JSON.stringify(value));
+    for (const k of Object.keys(d))
+      if (d[k] !== null && typeof d[k] === "object" && !readonly.includes(k))
+        seal(d[k]);
+    for (const k of readonly)
+      Object.defineProperty(d, k, { value: d[k], writable: false, enumerable: true, configurable: false });
+    Object.defineProperty(d, "cancel", { value: () => { state.cancelled = true; }, enumerable: false });
+    return Object.seal(d);
+  }
 
   function makeEvent(e, ns) {
     const name = what(ns, e.name, ".on()");
@@ -322,9 +446,11 @@
     for (const c of ns.constants)
       obj[c.name] = c.value !== null ? c.value : freezeRecord(ask("constant", c.path, ""));
     for (const f of ns.functions)
-      obj[f.name] = makeFunction(f, ns);
+      obj[f.name] = makeFunction(f, what(ns, f.name, "()"));
     for (const e of ns.events)
       obj[e.name] = makeEvent(e, ns);
+    for (const x of ns.filters)
+      obj[x.name] = makeFilter(x, ns);
   }
   const modules = Object.create(null);
   for (const m of schema.modules)
@@ -362,6 +488,18 @@
         },
       })),
     });
+    // (the game's HUD hidden: only where the fake game is told the game can, as the host gives it only where it can)
+    if (ask("hudHidable", "", "") === true)
+      native.hideGameHud = function hideGameHud() {
+        ask("hideHud", "", "");
+        let shown = false;
+        return () => {
+          if (!shown) {
+            shown = true;
+            ask("showHud", "", "");
+          }
+        };
+      };
     return factory(native, { game: modules["longshot/game"], longshot: modules.longshot,
       permissions: modules["longshot/permissions"] });
   }
@@ -369,6 +507,38 @@
   // Calls the event's listeners, each with its own copy of the payload; returns the faults as JSON. The paths "ui:events"
   // and "ui:flush" call longshot/ui's functions instead (the fake game's host side); "callback:fire" a callback ({ id,
   // once }: a timer's), "promise:settle" settles one of the API's Promises ({ id, value } or { id, error }).
+  // A filter's chain (path "filter:<path>", payload {draft, readonly, record}): each filter in subscribe order, then the
+  // exclusive ones, each on what the one before left; a throw or a field of the wrong type skips that one (a fault).
+  // Returns {faults, draft, cancelled}
+  function runFilters(path, payload) {
+    const faults = [];
+    let draft = payload.draft;
+    const list = (filters.get(path) || []).slice();
+    for (const pass of [false, true])
+      for (const entry of list) {
+        if (!entry.active || entry.exclusive !== pass)
+          continue;
+        const state = { cancelled: false };
+        const d = makeDraft(draft, payload.readonly, state);
+        try {
+          entry.fn(d);
+        } catch (err) {
+          faults.push(describe(err));
+          continue;
+        }
+        if (state.cancelled)
+          return JSON.stringify({ faults, draft: null, cancelled: true });
+        const plain = JSON.parse(JSON.stringify(d));
+        const err = checkValue(schema, { kind: "record", name: payload.record }, plain, "its draft");
+        if (err) {
+          faults.push({ name: "Fault", message: err + " (a value of another type, or not finite)", stack: "" });
+          continue;
+        }
+        draft = plain;
+      }
+    return JSON.stringify({ faults, draft, cancelled: false });
+  }
+
   function dispatch(path, payloadText) {
     if (path === "callback:fire") {
       const p = JSON.parse(payloadText);
@@ -398,6 +568,8 @@
         waiting.resolve(p.value);
       return "[]";
     }
+    if (path.startsWith("filter:"))
+      return runFilters(path.slice(7), JSON.parse(payloadText));
     if (path === "ui:events" || path === "ui:flush") {
       const fn = path === "ui:events" ? uiFns.events : uiFns.flush;
       if (path === "ui:flush")
@@ -473,6 +645,10 @@
       callbacks.clear();
       promises.clear();
       keptHere.clear();
+      for (const list of filters.values())
+        for (const entry of list)
+          entry.active = false;
+      filters.clear();
       uiFns.events = uiFns.flush = null;
     },
   };

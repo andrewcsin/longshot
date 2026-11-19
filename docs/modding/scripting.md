@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `e82dafb2ecab85ab`).
+This guide describes API **0.1** (schema sha256 `76b520e05f9694c7`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -351,8 +351,8 @@ The API is a few modules, each imported by name. *From the schema:*
 <!-- generated:modules -->
 | Module | What it is | Exports | Permission | Reference |
 |---|---|---|---|---|
-| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `QuotaError`, `NewerDataError`, `WriteRefusedError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
-| `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `after`, `frame`, `update`, `flags` | `none`, `state.read`, `state.write` | [longshot/game](reference.md#longshotgame) |
+| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `QuotaError`, `NewerDataError`, `WriteRefusedError`, `StaleHandleError`, `ClaimError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
+| `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `after`, `pause`, `frame`, `update`, `flags` | `camera.write`, `none`, `state.read`, `state.write` | [longshot/game](reference.md#longshotgame) |
 | `longshot/player` | Link. | `state`, `set` | `state.read`, `state.write` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
 | `longshot/ui` | Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, windows, the settings page and other mods' slots. | [Mods' UI](ui.md) | (none yet) | [longshot/ui](reference.md#longshotui) |
@@ -363,6 +363,8 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/permissions` | The permissions the player granted the mod, and asking for an optional one at run time (spec 12.4). | `has`, `request`, `changed` | `none` | [longshot/permissions](reference.md#longshotpermissions) |
 | `longshot/dev` | Helpers for making a mod: values that survive a hot reload, and `reloading` (spec 7.6). | `keep`, `enabled`, `reloading` | `none` | [longshot/dev](reference.md#longshotdev) |
 | `longshot/time` | Real-time timers: `after` and `every`, in seconds of the clock on the wall, menus and loading included. | `after`, `every` | `none` | [longshot/time](reference.md#longshottime) |
+| `longshot/input` | The controller (spec 9.9): the mod's actions from its keybind settings, the pad as the game reads it, a filter on what the game reads, timed presses, rumble, and the mouse for a mod's own window. | `action`, `press`, `rumble`, `pad`, `pointer` | `input.read`, `input.write`, `none` | [longshot/input](reference.md#longshotinput) |
+| `longshot/camera` | The camera (spec 9.10): its view each frame, and a view a mod sets in its place under the claim `camera`. | `state`, `override` | `camera.write`, `state.read` | [longshot/camera](reference.md#longshotcamera) |
 
 Reserved for later versions (importing one is refused, naming why): `longshot/worker`.
 <!-- /generated:modules -->
@@ -505,6 +507,9 @@ Your manifest lists the permissions the mod needs (`permissions`) and those it m
 | `storage` | Can keep its own data on this PC | low |
 | `state.write` | Can change your game and what gets saved | medium |
 | `items.read` | Can see the items you find and the places you take them from | low |
+| `input.read` | Can see the buttons you press on your controller | low |
+| `input.write` | Can press buttons for you, and change what your controller does | medium |
+| `camera.write` | Can move the camera, pause the game and hide its HUD | low |
 | `items.grant` | Can give you items, and keeps a list of what it gave | medium |
 | `ui.hud` | Can draw on your screen over the game | low |
 | `ui.window` | Can open its own windows | low |
@@ -588,7 +593,7 @@ and these events, in the order they fire within a frame, *from the schema:*
 | `granted.on(listener)` | `longshot/items` | at the `acquire` phase | main | 4 | `items.read` | [ItemGrantedEvent](reference.md#itemgrantedevent-record) |
 | `changed.on(listener)` | `longshot/settings` | at the `acquire` phase | main | 5 | `none` | [SettingChanged](reference.md#settingchanged-record) |
 | `changed.on(listener)` | `longshot/permissions` | at the `acquire` phase | main | 6 | `none` | [PermissionChanged](reference.md#permissionchanged-record) |
-| `reloading.on(listener)` | `longshot/dev` | at the `acquire` phase | main | 7 | `none` | [Reloading](reference.md#reloading-record) |
+| `reloading.on(listener)` | `longshot/dev` | at the `acquire` phase | main | 10 | `none` | [Reloading](reference.md#reloading-record) |
 <!-- /generated:events -->
 
 What that means for you:
@@ -615,7 +620,7 @@ TypeScript catches a typo; at run time `has()` takes any text and says `false` f
 have, so a mod written for a newer API runs on an older game and asks rather than throws. *From the schema:*
 
 <!-- generated:features -->
-`dev`, `dev.enabled`, `dev.keep`, `dev.reloading`, `game`, `game.after`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `permissions`, `permissions.changed`, `permissions.has`, `permissions.request`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `settings`, `settings.changed`, `settings.get`, `settings.set`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`, `time`, `time.after`, `time.every`
+`camera`, `camera.override`, `camera.state`, `camera.state.fov`, `dev`, `dev.enabled`, `dev.keep`, `dev.reloading`, `game`, `game.after`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.pause`, `game.state`, `game.state.timeOfDay`, `game.update`, `input`, `input.action`, `input.pad`, `input.pad.intercept`, `input.pad.state`, `input.pointer`, `input.pointer.capture`, `input.press`, `input.rumble`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `permissions`, `permissions.changed`, `permissions.has`, `permissions.request`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `settings`, `settings.changed`, `settings.get`, `settings.set`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`, `time`, `time.after`, `time.every`
 <!-- /generated:features -->
 
 ```js
@@ -665,6 +670,8 @@ The API's errors are classes of the module `longshot`, so a mod tells them apart
 | `QuotaError` | A `Store`'s `set` would pass its scope's quota of bytes or of keys: refused, with nothing changed (spec 9.5, 12.6). The message says how much. | `scope` |
 | `NewerDataError` | The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions. | `scope`, `version` |
 | `WriteRefusedError` | Longshot refuses this change to the game, whenever it is asked: the flag is on the deny list, or it is of a kind no mod writes (the reference's Writes). A write refused only for now (the game not in play) is not an error: the call returns false. The message says why. | `flag`, `reason` |
+| `StaleHandleError` | The handle is no longer live: it was released (its `release()`, or the end of its `using` block), or the mod stopped (spec 9.2). Releasing it again is no error; anything else it is asked is. |  |
+| `ClaimError` | Another mod holds the exclusive claim this call needs (spec 9.8: `camera`, `input.pad`), or names it in its manifest's `claims`. Nothing was taken. A claim is held from the call that takes it until its handle is released or the mod stops. | `claim`, `holder` |
 | `LimitError` | A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once. |  |
 | `HostError` | Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, worth reporting; any call can throw it. (Not the interpreter's own InternalError, which is what running out of memory or time looks like, and which a mod cannot catch.) |  |
 <!-- /generated:errors -->

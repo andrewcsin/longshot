@@ -52,6 +52,7 @@ def build(cc, out):
     srcs = ["tests/modrt_test.c", "host/modapi/runtime.c", "host/modapi/bindings.c", "host/modapi/services.c",
             "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/modapi/ui_module.c",
             "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
+            "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c",
             "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c", "third_party/miniz/miniz.c"]
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
@@ -819,6 +820,174 @@ def check_writes(exe, tmp, c):
 
 # ---- the example mod, as its fake-game tests run it ----
 
+# ---- input, camera and claims (host/modapi/input.c, camera.c, claims.c; spec 9.8 to 9.10, plan M7 piece 6) ----
+
+INPUT_IMPORT = ('import { StaleHandleError, ClaimError } from "longshot";\n'
+                'import { action, pad, press, rumble, pointer } from "longshot/input";\n'
+                'import camera from "longshot/camera";\n')
+
+# pad.state frozen per frame; a filter's draft (sealed, frame fixed, nested records drafts); a second filter's bad value
+# skipped (a fault); a cancel; press and rumble; handles' shape
+INPUT_MAIN = r"""
+game.update.on((f) => {
+  const s = pad.state();
+  log.info("state " + f.frame + " " + s.connected + " " + s.buttons.a + " " + s.left.x + " same " + (s === pad.state())
+           + " frozen " + Object.isFrozen(s.buttons));
+  if (f.frame === 2) {
+    press("a", { seconds: 0.25 });
+    rumble();
+    rumble({ strength: 1, seconds: 2 });
+    for (const bad of [() => press("a", { seconds: 0 }), () => rumble({ strength: 2 }), () => press("q")])
+      try { bad(); } catch (e) { log.info("refused " + e.name); }
+  }
+});
+pad.intercept((d) => {
+  log.info("draft " + d.frame + " sealed " + Object.isSealed(d) + " " + Object.isSealed(d.left));
+  try { d.frame = 9; } catch (e) { log.info("frame fixed " + e.name); }
+  try { d.extra = 1; } catch (e) { log.info("no field added " + e.name); }
+  d.buttons.zl = d.buttons.a;
+  d.left.x = 2;
+  if (d.buttons.b) d.cancel();
+});
+pad.intercept((d) => { d.left.y = "up"; });
+"""
+
+CAMERA_MAIN = r"""
+let o = null;
+game.update.on((f) => {
+  const s = camera.state();
+  log.info("camera " + f.frame + " " + (s ? s.position.z + " " + s.target.z + " " + s.fov + " " + s.overridden : "none"));
+  if (f.frame === 2) {
+    o = camera.override({ fov: 70 });
+    log.info("frozen " + Object.isFrozen(o) + " dispose " + (o[Symbol.dispose] === o.release));
+    o.setPosition({ x: 1, y: 2, z: 3 });
+    o.setTarget({ x: 1, y: 2, z: 0 });
+    for (const bad of [() => o.setFov(200), () => o.setTarget({ x: 1, y: 2, z: 3 }), () => o.setPosition({ x: 1, y: 2 }),
+                       () => camera.override()])
+      try { bad(); } catch (e) { log.info("refused " + e.name); }
+  }
+  if (f.frame === 3) {
+    o.release();
+    o.release();
+    try { o.setFov(60); } catch (e) { log.info("released " + (e instanceof StaleHandleError)); }
+  }
+});
+"""
+
+CLAIM_A = 'game.update.on((f) => { if (f.frame === 2) { camera.override(); log.info("a has it"); } });\n'
+CLAIM_B = r"""
+game.update.on((f) => {
+  if (f.frame !== 3) return;
+  try { camera.override(); } catch (e) { log.info("b: " + e.name + " " + e.claim + " " + e.holder); }
+  pad.intercept(() => {}, { exclusive: true });
+  log.info("b holds input.pad");
+});
+"""
+CLAIM_C = r"""
+game.update.on((f) => {
+  if (f.frame !== 4) return;
+  try { pad.intercept(() => {}, { exclusive: true }); } catch (e) { log.info("c: " + e.name + " " + e.holder); }
+  try { pad.intercept(() => {}, { exclusive: 1 }); } catch (e) { log.info("c: " + e.name); }
+});
+"""
+
+ACTION_MAIN = r"""
+import { action } from "longshot/input";
+import { update } from "longshot/game";
+import log from "longshot/log";
+const go = action("go");
+go.pressed.on((e) => log.info("pressed " + e.frame + " " + go.held()));
+go.released.on((e) => log.info("released " + e.frame + " " + go.held()));
+for (const [what, f] of [["unknown", () => action("nope")], ["not a keybind", () => action("size")],
+                         ["consume", () => action("go", { consume: true })]])
+  try { f(); } catch (e) { log.info(what + " " + e.name + (e.permission ? " " + e.permission : "") + (e.list ? " " + e.list : "")); }
+"""
+
+
+def check_input(exe, tmp, c):
+    grant = ("state.read", "input.read", "input.write", "camera.write")
+    mid = "local/input"
+    lines = run_direct(exe, tmp, "input", INPUT_IMPORT + INPUT_MAIN, grant=grant,
+                       before=["pad 1 0.5 0 0 0"], after=["frames 2", "pad 3 0 0 0 0", "frames 1"])
+    said = mod_lines(lines, mid)
+    c.true("input: pad.state is the player's, frozen and the same within a frame",
+           "state 1 true true 0.5 same true frozen true" in said, "\n".join(said))
+    c.true("input: a filter's draft is sealed, its nested records too", "draft 1 sealed true true" in said, "\n".join(said))
+    c.true("input: a draft's frame is fixed, and no field is added",
+           "frame fixed TypeError" in said and "no field added TypeError" in said, "\n".join(said))
+    pads = [l for l in lines if l.startswith("PAD publish")]
+    c.eq("input: what the game reads is the first filter's draft (the second's bad value skipped, stick clamped later)",
+         pads[0] if pads else None, "PAD publish 1 0x41 2.00 0.00 0.00 0.00 consume 0")
+    c.true("input: a filter that gives a draft a value of another type is a fault",
+           any("its draft's left.y was given a value of another type" in l for l in lines), "\n".join(lines))
+    c.eq("input: a cancelled draft gives the game nothing", pads[-1] if pads else None,
+         "PAD publish 1 0 0.00 0.00 0.00 0.00 consume 0")
+    c.true("input: the pad is watched once a mod reads it", "PAD watch 1" in lines, "\n".join(lines))
+    c.true("input: press and rumble reach the game", "PRESS a 250" in lines and "RUMBLE 0.50 200" in lines and
+           "RUMBLE 1.00 2000" in lines, "\n".join(lines))
+    c.eq("input: out-of-range presses and rumbles, and a name no button has, are ArgumentError",
+         [l for l in said if l.startswith("refused ")], ["refused ArgumentError"] * 3)
+
+    mid = "local/cam"
+    lines = run_direct(exe, tmp, "cam", INPUT_IMPORT + CAMERA_MAIN, grant=grant,
+                       before=["camera 0 2 5 0 2 0 50"], after=["frames 4"])
+    said = mod_lines(lines, mid)
+    c.true("camera: state() is the game's view", "camera 1 5 0 50 false" in said, "\n".join(said))
+    c.true("camera: a handle is frozen, its dispose its release", "frozen true dispose true" in said, "\n".join(said))
+    c.eq("camera: the override is published from the game's view, then each change",
+         [l for l in lines if l.startswith("CAMERA")][:3],
+         ["CAMERA on 0.00 2.00 5.00 -> 0.00 2.00 0.00 fov 70.0", "CAMERA on 1.00 2.00 3.00 -> 0.00 2.00 0.00 fov 70.0",
+          "CAMERA on 1.00 2.00 3.00 -> 1.00 2.00 0.00 fov 70.0"])
+    c.eq("camera: a bad fov, a target on the eye, a Vec3 short of a field are ArgumentError; a second override a ContextError",
+         [l for l in said if l.startswith("refused ")],
+         ["refused ArgumentError", "refused ArgumentError", "refused ArgumentError", "refused ContextError"])
+    c.true("camera: state() says overridden, with the override's fov", "camera 3 5 0 70 true" in said, "\n".join(said))
+    c.true("camera: release gives the view back, once; a released handle is stale",
+           [l for l in lines if l.startswith("CAMERA")][-1:] == ["CAMERA off"] and "released true" in said,
+           "\n".join(lines))
+    c.true("claims: taking and giving back camera is logged", any("takes the claim camera" in l for l in lines) and
+           any("gives back the claim camera" in l for l in lines), "\n".join(lines))
+
+    # three mods: a holds camera, b is refused it (naming a) and takes input.pad, c is refused input.pad
+    roots = {n: write_mod(tmp / ("claim-" + n), INPUT_IMPORT + body) for n, body in
+             (("a", CLAIM_A), ("b", CLAIM_B), ("c", CLAIM_C))}
+    lines = drive(exe, ["grant " + " ".join(grant), "camera 0 2 5 0 2 0 50"] +
+                  ["run local/%s %s main.js" % (n, roots[n]) for n in "abc"] + ["frames 4"])
+    c.true("claims: a second mod's override is ClaimError naming the claim and its holder",
+           "b: ClaimError camera local/a" in mod_lines(lines, "local/b"), "\n".join(lines))
+    c.true("claims: an exclusive filter takes input.pad", "b holds input.pad" in mod_lines(lines, "local/b"),
+           "\n".join(lines))
+    c.eq("claims: a second exclusive filter is ClaimError; exclusive is a boolean", mod_lines(lines, "local/c"),
+         ["c: ClaimError local/b", "c: ArgumentError"])
+
+    # through the loader: an action from a keybind setting (its key, its chord), and the Mods tab naming the claims
+    mods, cache = tmp / "mods", tmp / "game" / "modcache"
+    (tmp / "game").mkdir()
+    settings = [{"id": "go", "type": "keybind", "label": "Go", "default": "F6", "pad": "l+r"},
+                {"id": "size", "type": "slider", "label": "Size", "min": 1, "max": 2, "default": 1}]
+    write_mod(mods / "local" / "act", ACTION_MAIN, {"id": "local/act", "permissions": ["input.read"], "settings": settings},
+              imports=False)
+    write_mod(mods / "local" / "ca", INPUT_IMPORT + CLAIM_A, {"id": "local/ca", "permissions": ["camera.write"]})
+    write_mod(mods / "local" / "cb", INPUT_IMPORT + CLAIM_B,
+              {"id": "local/cb", "permissions": ["camera.write", "input.write"]})
+    lines = drive(exe, ["found %s local/act 0" % (mods / "local" / "act"), "listed local/act 1 - [\"input.read\"]",
+                        "found %s local/ca 0" % (mods / "local" / "ca"), "listed local/ca 1 - [\"camera.write\"]",
+                        "found %s local/cb 0" % (mods / "local" / "cb"),
+                        "listed local/cb 1 - [\"camera.write\",\"input.write\"]",
+                        "camera 0 2 5 0 2 0 50", "resolve %s" % cache, "start", "frames 3", "keys F6", "frames 1",
+                        "keys", "frames 1", "pad 30 0 0 0 0", "frames 1", "pad 10 0 0 0 0", "frames 1",
+                        "tab local/ca", "tab local/cb"])
+    said = mod_lines(lines, "local/act")
+    c.eq("actions: a setting no manifest has, one not a keybind, consume without input.write",
+         said[:3], ["unknown UnknownNameError settings", "not a keybind ArgumentError", "consume PermissionError input.write"])
+    c.eq("actions: held by its key, then by its chord (both buttons), released when either goes", said[3:],
+         ["pressed 4 true", "released 5 false", "pressed 6 true", "released 7 false"])
+    tabs = [l.split("\t", 1)[1] for l in lines if l.startswith("tab ")]   # (local/ca's, then local/cb's)
+    c.eq("claims: the Mods tab names what a mod holds", tabs[0] if tabs else None, "Running. Holds the claim camera.")
+    c.eq("claims: the Mods tab names the claim a mod was refused and its holder", tabs[1] if len(tabs) > 1 else None,
+         "Running. Holds the claim input.pad. Refused the claim camera: local/ca holds it.")
+
+
 def check_example(exe, tmp, c):
     mods = tmp / "mods"
     if not (EXAMPLE / "dist" / "main.js").is_file():
@@ -976,7 +1145,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-modrt-") as t:
         tmp = Path(t)
         exe = build(a.cc, tmp)
-        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_example, check_timers, check_perms):
+        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_input, check_example,
+                      check_timers, check_perms):
             sub = tmp / check.__name__
             sub.mkdir()
             try:
@@ -987,7 +1157,7 @@ def main():
         print("FAIL:", f)
     if c.failures:
         return 1
-    print("the script runtime: the prelude, budgets, values, the loader, writes and the example mod pass")
+    print("the script runtime: the prelude, budgets, values, the loader, writes, input and camera, and the example mod pass")
     return 0
 
 

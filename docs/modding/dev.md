@@ -21,7 +21,7 @@ source file; the folder that holds the entry, `src/` for `"entry": "src/main.js"
 change, and a later walk finds them the same again (a build still writing changes them each walk) with 0.3 s gone, at
 the end of a frame:
 
-1. `dev.reloading` fires (order 7, after `update` and the settings' and permissions' events), with
+1. `dev.reloading` fires (order 10, after `update`, the settings' and permissions' events and the input's), with
    `{ reason: "files" }`, or `"request"` for Shift+F8;
 2. the values the mod keeps with `dev.keep` are taken (as JSON);
 3. the mod stops as when it is turned off: every subscription and timer ends, its UI is unmounted, its Promises stay

@@ -651,6 +651,12 @@ static JSValue throw_status(ModRt *m, const char *what, lsapi_status st, const l
     const char *said = m->message[0] ? m->message : NULL;
     switch (st) {
     case LSAPI_E_PERMISSION: {
+        if (res->permission == LSAPI_PERM_NONE && said && m->fields[0][0]) {   /* (a service's own: an option needs it) */
+            JSValue f = JS_NewString(m->cx, m->fields[0]);
+            JSValue r = throw_error(m, st, 1, &f, "%s: %s", what, said);
+            JS_FreeValue(m->cx, f);
+            return r;
+        }
         const char *name = lsapi_permissions[(unsigned)res->permission < LSAPI_PERM_COUNT ? res->permission : 0].name;
         JSValue f = JS_NewString(m->cx, name);
         JSValue r = throw_error(m, st, 1, &f, "%s needs the permission \"%s\": the mod's mod.json must ask for it in "
@@ -702,6 +708,10 @@ static JSValue throw_status(ModRt *m, const char *what, lsapi_status st, const l
 
 /* What names a member in a message: "longshot/game flags.get()" */
 static void member_what(char *out, size_t cap, int ns, const char *name, const char *suffix) {
+    if (ns < 0) {   /* (a handle's member: what_handle names it) */
+        snprintf(out, cap, "%s%s", name, suffix);
+        return;
+    }
     const lsapi_namespace *n = &lsapi_namespaces[ns];
     snprintf(out, cap, "%s %s%s%s%s", lsapi_modules[n->module].name, n->parent >= 0 ? n->member : "",
              n->parent >= 0 ? "." : "", name, suffix);
@@ -714,17 +724,26 @@ static int sub_slot(ModRt *m, int event, JSValueConst fn, uint32_t *id_out, cons
 static void slot_free(ModRt *m, uint32_t id);
 static JSValue subscription(ModRt *m, uint32_t id, int slot);
 static void promise_drop(ModRt *m, uint64_t id);
+static JSValue handle_object(ModRt *m, int type, lsapi_handle h);
 
-static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
-    (void)this_val;
-    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+/* One call of the API's function `magic`: a namespace's (self NULL), or a handle's method (self its handle, which the thunk
+   takes first, ahead of the script's arguments) */
+static JSValue api_call_core(ModRt *m, int magic, const lsapi_handle *self, int argc, JSValueConst *argv) {
+    JSContext *cx = m->cx;
     const lsapi_function *f = &lsapi_functions[magic];
+    const int off = self ? 1 : 0;
     /* a result cached for this frame: what the call would give again (its checks hold for the whole frame: grants and
        features do not change while a mod runs) */
     if (f->cache_frame && !argc && m->cache[magic].valid && m->cache[magic].frame == modrt_frame_no)
         return JS_DupValue(cx, m->cache[magic].value);
     char what[96];
-    member_what(what, sizeof what, f->ns, f->name, "()");
+    if (f->handle >= 0) {
+        char name[80];
+        snprintf(name, sizeof name, "%s.%s", lsapi_handle_types[f->handle].name, f->name);
+        member_what(what, sizeof what, -1, name, "()");
+    } else {
+        member_what(what, sizeof what, f->ns, f->name, "()");
+    }
     m->message[0] = 0, m->fields[0][0] = 0, m->fields[1][0] = 0;
     if (argc > MODRT_ARGS) {
         lsapi_result res;
@@ -736,8 +755,15 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     /* a trailing options record given as undefined is left out (grant(item, undefined) is grant(item)): the thunk says
        whether that one may be (a parameter with optional = true), as for a call that did not pass it */
     if (argc > 0 && argc <= 32 && (f->record_args >> (argc - 1) & 1u) && JS_IsUndefined(argv[argc - 1])) argc--;
-    lsapi_value vals[MODRT_ARGS];
-    Held held[MODRT_ARGS];
+    /* (vals[0] is a method's handle; the script's argument i is vals[off + i]: the thunk counts the script's, so res.arg
+       names the script's argument) */
+    lsapi_value vals[MODRT_ARGS + 1];
+    Held held[MODRT_ARGS + 1];
+    if (self) {
+        memset(&vals[0], 0, sizeof vals[0]);
+        vals[0].kind = LSAPI_V_HANDLE, vals[0].as.handle = *self;
+        held[0].cstr = NULL, held[0].bytes = NULL, held[0].rec = NULL;
+    }
     /* a structured argument the adapter refused: which, and why (its message, when the thunk refuses that argument) */
     int refused = -1;
     char refused_why[200] = "";
@@ -747,27 +773,27 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     int cb_slot = -1;
     for (int i = 0; i < argc; i++) {
         if (i == f->callback_arg) {
-            memset(&vals[i], 0, sizeof vals[i]);
-            memset(&held[i], 0, sizeof held[i]);
+            memset(&vals[off + i], 0, sizeof vals[off + i]);
+            memset(&held[off + i], 0, sizeof held[off + i]);
             if (!JS_IsFunction(cx, argv[i])) {   /* (LSAPI_V_NULL: the thunk refuses it, with this) */
                 if (refused < 0) refused = i, snprintf(refused_why, sizeof refused_why, "is not a function");
                 continue;
             }
             cb_slot = sub_slot(m, MODRT_CALLBACK, argv[i], &cb, what);
             if (cb_slot < 0) {
-                release(cx, held, i);
+                release(cx, held, off + i);
                 return JS_EXCEPTION;
             }
-            vals[i].kind = LSAPI_V_CALLBACK;
-            vals[i].as.callback = cb;
+            vals[off + i].kind = LSAPI_V_CALLBACK;
+            vals[off + i].as.callback = cb;
             continue;
         }
         const int structured = i < 32 && (f->json_args >> i & 1u), record = i < 32 && (f->record_args >> i & 1u);
         char why[200] = "";
-        if (structured ? !to_json(m, argv[i], &vals[i], &held[i], why, sizeof why)
-            : record ? !to_fields(m, argv[i], &vals[i], &held[i], why, sizeof why)
-                     : !to_value(m, argv[i], &vals[i], &held[i])) {
-            release(cx, held, i + 1);   /* (this one's too: each converter set its Held first) */
+        if (structured ? !to_json(m, argv[i], &vals[off + i], &held[off + i], why, sizeof why)
+            : record ? !to_fields(m, argv[i], &vals[off + i], &held[off + i], why, sizeof why)
+                     : !to_value(m, argv[i], &vals[off + i], &held[off + i])) {
+            release(cx, held, off + i + 1);   /* (this one's too: each converter set its Held first) */
             if (cb) slot_free(m, cb);
             return JS_EXCEPTION;
         }
@@ -783,20 +809,21 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     const uint64_t outer_promise_id = m->call_promise_id;
     m->call_callback = cb;
     m->call_promise = JS_UNDEFINED, m->call_promise_id = 0;
-    lsapi_status st = f->call(&m->api, vals, (size_t)argc, &res, &scratch);
+    lsapi_status st = f->call(&m->api, vals, (size_t)(argc + off), &res, &scratch);
     if (st == LSAPI_E_ARGUMENT && res.arg == refused && !m->message[0]) modrt_message(&m->api, "%s", refused_why);
     /* Bytes and handles are offered to a `value` parameter (log's parts) as their text, which is what such a parameter
        takes (longshot_api.h's lsapi_arg_value): the thunk checked every argument before it called the service, so asking
        again is safe */
     for (int tries = 0; st == LSAPI_E_ARGUMENT && tries < argc && res.arg >= 0 && res.arg < argc &&
-                        (vals[res.arg].kind == LSAPI_V_BYTES || vals[res.arg].kind == LSAPI_V_HANDLE); tries++) {
+                        (vals[off + res.arg].kind == LSAPI_V_BYTES || vals[off + res.arg].kind == LSAPI_V_HANDLE);
+         tries++) {
         const int k = res.arg;
-        if (!as_text(m, argv[k], &vals[k], &held[k])) {
-            release(cx, held, argc);
+        if (!as_text(m, argv[k], &vals[off + k], &held[off + k])) {
+            release(cx, held, argc + off);
             return JS_EXCEPTION;
         }
         m->message[0] = 0, m->fields[0][0] = 0, m->fields[1][0] = 0;
-        st = f->call(&m->api, vals, (size_t)argc, &res, &scratch);
+        st = f->call(&m->api, vals, (size_t)(argc + off), &res, &scratch);
     }
     m->call_callback = outer_cb;
     JSValue promise = m->call_promise;
@@ -809,12 +836,14 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     else if (f->async) out = throw_error(m, LSAPI_E_HOST, 0, NULL, "%s: no Promise was made for it (a bug in Longshot)", what);
     else if (f->subscribes) out = cb_slot >= 0 ? subscription(m, cb, cb_slot)
                                                 : throw_error(m, LSAPI_E_HOST, 0, NULL, "%s: no callback (a bug in Longshot)", what);
+    else if (res.value.kind == LSAPI_V_HANDLE && f->result_handle >= 0)
+        out = handle_object(m, f->result_handle, res.value.as.handle);
     else out = from_value(m, &res.value, f->cache_frame);
     if (promise_id && (st != LSAPI_OK || JS_IsException(out))) promise_drop(m, promise_id);   /* (never handed out) */
     JS_FreeValue(cx, promise);
     if (cb && (!f->subscribes || st != LSAPI_OK || JS_IsException(out))) slot_free(m, cb);   /* (let go: the call is over) */
     if (magic == LSAPI_FN_DEV_KEEP && !JS_IsException(out)) out = modrt_dev_kept(m, out);
-    release(cx, held, argc);
+    release(cx, held, argc + off);
     if (f->cache_frame && !JS_IsException(out)) {
         JS_FreeValue(cx, m->cache[magic].value);
         m->cache[magic].value = JS_DupValue(cx, out);
@@ -824,16 +853,80 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     return out;
 }
 
+static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
+    (void)this_val;
+    return api_call_core((ModRt *)JS_GetContextOpaque(cx), magic, NULL, argc, argv);
+}
+
+/* ---- handles: objects a call gives the mod (types.toml [[handle]]), each its lsapi_handle and its own members ---- */
+
+/* A handle's method: data is [the function's index, the handle's id, its generation] */
+static JSValue api_method(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
+                          JSValueConst *data) {
+    (void)this_val, (void)magic;
+    int32_t fn = 0, id = 0, gen = 0;
+    JS_ToInt32(cx, &fn, data[0]);
+    JS_ToInt32(cx, &id, data[1]);
+    JS_ToInt32(cx, &gen, data[2]);
+    const lsapi_handle h = {(uint32_t)id, (uint32_t)gen};
+    return api_call_core((ModRt *)JS_GetContextOpaque(cx), fn, &h, argc, argv);
+}
+
+static JSValue api_on_handle(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
+                             JSValueConst *data);
+
+/* The object of a handle a call returned: of the handle class (so it crosses back as LSAPI_V_HANDLE), its methods, its events
+   (each an object with on()), and [Symbol.dispose] the same function as its release; frozen */
+static JSValue handle_object(ModRt *m, int type, lsapi_handle h) {
+    JSContext *cx = m->cx;
+    JSValue obj = JS_NewObjectClass(cx, (int)m->handle_class);
+    if (JS_IsException(obj)) return obj;
+    lsapi_handle *copy = (lsapi_handle *)js_malloc(cx, sizeof *copy);
+    if (!copy) {
+        JS_FreeValue(cx, obj);
+        return JS_EXCEPTION;
+    }
+    *copy = h;
+    JS_SetOpaque(obj, copy);
+    int ok = 1;
+    for (int i = 0; ok && i < LSAPI_FN_COUNT; i++) {
+        if (lsapi_functions[i].handle != type) continue;
+        JSValue data[3] = {JS_NewInt32(cx, i), JS_NewInt32(cx, (int32_t)h.id), JS_NewInt32(cx, (int32_t)h.generation)};
+        JSValue fn = JS_NewCFunctionData(cx, api_method, 0, 0, 3, data);
+        ok = !JS_IsException(fn) &&
+             JS_DefinePropertyValueStr(cx, obj, lsapi_functions[i].name, JS_DupValue(cx, fn), JS_PROP_ENUMERABLE) >= 0 &&
+             (i != lsapi_handle_types[type].release ||
+              JS_DefinePropertyValue(cx, obj, m->atom_dispose, JS_DupValue(cx, fn), 0) >= 0);
+        JS_FreeValue(cx, fn);
+    }
+    for (int i = 0; ok && i < LSAPI_EVENT_COUNT; i++) {
+        if (lsapi_events[i].handle != type) continue;
+        JSValue ev = JS_NewObject(cx);
+        JSValue data[3] = {JS_NewInt32(cx, i), JS_NewInt32(cx, (int32_t)h.id), JS_NewInt32(cx, (int32_t)h.generation)};
+        JSValue on = JS_IsException(ev) ? JS_EXCEPTION : JS_NewCFunctionData(cx, api_on_handle, 1, 0, 3, data);
+        ok = !JS_IsException(on) && JS_DefinePropertyValueStr(cx, ev, "on", on, JS_PROP_ENUMERABLE) >= 0 &&
+             JS_FreezeObject(cx, ev) >= 0 &&
+             JS_DefinePropertyValueStr(cx, obj, lsapi_events[i].name, JS_DupValue(cx, ev), JS_PROP_ENUMERABLE) >= 0;
+        JS_FreeValue(cx, ev);
+    }
+    if (!ok || JS_FreezeObject(cx, obj) < 0) {
+        JS_FreeValue(cx, obj);
+        return JS_EXCEPTION;
+    }
+    return obj;
+}
+
 /* ---- events: each an object whose on(listener, options) subscribes; a subscription's off() ---- */
 
 /* Each round of lsapi_host_fire has a number; a subscription made during a round waits for the next one (its slot may be
    one the round has not reached yet) */
 static uint64_t fire_round;
 
-/* A slot of the mod's subscriptions for fn (an event's listener, or a callback: event MODRT_CALLBACK), its id in *id: the
+/* A slot of the mod's subscriptions for sub (an event's listener, a handle's, a filter's, or a callback: event
+   MODRT_CALLBACK; sub's fn is duplicated here, its id and round set), its id in *id: the
    slot's index, or -1 with the script's exception pending (LimitError past MODRT_SUBSCRIPTIONS, out of memory). A free slot
    (one taken off) first, else a new one: the slots stored are bounded, not only the live ones */
-static int sub_slot(ModRt *m, int event, JSValueConst fn, uint32_t *id_out, const char *what) {
+static int sub_take(ModRt *m, ModRtSub sub, uint32_t *id_out, const char *what) {
     JSContext *cx = m->cx;
     int slot = 0;
     while (slot < m->nsubs && !JS_IsUndefined(m->subs[slot].fn)) slot++;
@@ -860,11 +953,20 @@ static int sub_slot(ModRt *m, int event, JSValueConst fn, uint32_t *id_out, cons
         for (int i = 0; i < m->nsubs && !taken; i++) taken = !JS_IsUndefined(m->subs[i].fn) && m->subs[i].id == id;
         if (!taken) break;
     }
-    m->subs[slot] = (ModRtSub){event, id, JS_DupValue(cx, fn), fire_round};
+    sub.id = id, sub.round = fire_round, sub.fn = JS_DupValue(cx, sub.fn);
+    m->subs[slot] = sub;
     if (slot == m->nsubs) m->nsubs++;
     m->livesubs++;
     *id_out = id;
     return slot;
+}
+
+/* A callback's or a plain event's slot (sub_take): no filter, no handle */
+static int sub_slot(ModRt *m, int event, JSValueConst fn, uint32_t *id_out, const char *what) {
+    ModRtSub sub;
+    memset(&sub, 0, sizeof sub);
+    sub.event = event, sub.filter = -1, sub.fn = fn;
+    return sub_take(m, sub, id_out, what);
 }
 
 /* The slot of a live callback, or -1 */
@@ -928,7 +1030,8 @@ lsapi_status lsapi_host_callback_call(lsapi_ctx *ctx, lsapi_callback cb, lsapi_s
     return LSAPI_OK;
 }
 
-/* off(), and [Symbol.dispose], of one subscription: the same function. Taking it off twice does nothing */
+/* off(), and [Symbol.dispose], of one subscription: the same function. Taking it off twice does nothing. A filter's
+   exclusive subscription gives its claim back */
 static JSValue api_off(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValueConst *data) {
     (void)this_val, (void)argc, (void)argv, (void)magic;
     ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
@@ -940,6 +1043,9 @@ static JSValue api_off(JSContext *cx, JSValueConst this_val, int argc, JSValueCo
         JS_FreeValue(cx, m->subs[slot].fn);
         m->subs[slot].fn = JS_UNDEFINED;
         m->livesubs--;
+        if (m->subs[slot].exclusive && m->subs[slot].filter >= 0)
+            modrt_claim_release(m, lsapi_filters[m->subs[slot].filter].claim);
+        m->subs[slot].exclusive = 0;
     }
     return JS_UNDEFINED;
 }
@@ -960,6 +1066,62 @@ static JSValue subscription(ModRt *m, uint32_t id, int slot) {
     return sub;
 }
 
+/* The checks every subscribe makes, in the thunks' order: where it runs, the permission and the feature. 1, or 0 with the
+   error thrown */
+static int sub_enter(ModRt *m, const char *what, lsapi_permission permission, lsapi_feature feature, int argc,
+                     JSValueConst *argv) {
+    lsapi_result res;
+    memset(&res, 0, sizeof res);
+    res.arg = -1, res.name_arg = -1;
+    m->message[0] = 0, m->fields[0][0] = 0, m->fields[1][0] = 0;
+    if (m->api.where != LSAPI_CONTEXT_MOD) return throw_status(m, what, LSAPI_E_CONTEXT, &res, argc, argv), 0;
+    if (!lsapi_host_granted(&m->api, permission)) {
+        res.permission = permission;
+        return throw_status(m, what, LSAPI_E_PERMISSION, &res, argc, argv), 0;
+    }
+    if (!lsapi_host_feature(feature)) {
+        res.feature = feature;
+        return throw_status(m, what, LSAPI_E_NOT_AVAILABLE, &res, argc, argv), 0;
+    }
+    return 1;
+}
+
+/* An event's options (SubscribeOptions): none yet, so an object with no field of its own, or nothing. 1, or 0 thrown */
+static int no_options(ModRt *m, const char *what, int argc, JSValueConst *argv) {
+    JSContext *cx = m->cx;
+    if (argc < 1 || !JS_IsFunction(cx, argv[0]))
+        return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s needs a function as its first argument", what), 0;
+    if (argc > 2)
+        return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s takes a listener and its options, given %d arguments", what,
+                           argc), 0;
+    if (argc == 2 && !JS_IsUndefined(argv[1])) {
+        if (!JS_IsObject(argv[1]) || JS_IsFunction(cx, argv[1]))
+            return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: its options are an object (SubscribeOptions)", what), 0;
+        JSPropertyEnum *tab = NULL;
+        uint32_t n = 0;
+        if (JS_GetOwnPropertyNames(cx, &tab, &n, argv[1], JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return 0;
+        const char *first = n ? JS_AtomToCString(cx, tab[0].atom) : NULL;
+        JS_FreePropertyEnum(cx, tab, n);
+        if (n) {
+            throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: its options have no field \"%s\" in API %s", what,
+                        first ? first : "?", LSAPI_VERSION);
+            JS_FreeCString(cx, first);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* A subscription made (sub_take) and its object with off() and [Symbol.dispose] */
+static JSValue subscribe(ModRt *m, const char *what, ModRtSub sub) {
+    uint32_t id;
+    const int slot = sub_take(m, sub, &id, what);
+    if (slot < 0) return JS_EXCEPTION;
+    JSValue obj = subscription(m, id, slot);
+    if (JS_IsException(obj)) slot_free(m, id);
+    return obj;
+}
+
 /* An event's on(listener, options): magic is the event's index in lsapi_events */
 static JSValue api_on(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
     (void)this_val;
@@ -967,51 +1129,105 @@ static JSValue api_on(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
     const lsapi_event_info *ev = &lsapi_events[magic];
     char what[128];
     member_what(what, sizeof what, ev->ns, ev->name, ".on()");
-    /* the order of the thunks: where it runs, the permission and the feature, then the arguments */
-    lsapi_result res;
-    memset(&res, 0, sizeof res);
-    res.arg = -1, res.name_arg = -1;
-    m->message[0] = 0, m->fields[0][0] = 0, m->fields[1][0] = 0;
-    if (m->api.where != LSAPI_CONTEXT_MOD) return throw_status(m, what, LSAPI_E_CONTEXT, &res, argc, argv);
-    if (!lsapi_host_granted(&m->api, ev->permission)) {
-        res.permission = ev->permission;
-        return throw_status(m, what, LSAPI_E_PERMISSION, &res, argc, argv);
-    }
-    if (!lsapi_host_feature(ev->feature)) {
-        res.feature = ev->feature;
-        return throw_status(m, what, LSAPI_E_NOT_AVAILABLE, &res, argc, argv);
-    }
+    if (!sub_enter(m, what, ev->permission, ev->feature, argc, argv) || !no_options(m, what, argc, argv))
+        return JS_EXCEPTION;
+    ModRtSub sub;
+    memset(&sub, 0, sizeof sub);
+    sub.event = magic, sub.filter = -1, sub.fn = argv[0];
+    return subscribe(m, what, sub);
+}
+
+/* A handle's event's on(listener, options): data is [the event's index, the handle's id, its generation]. Only that
+   handle's fire reaches it (lsapi_host_fire_handle); a released handle's events never fire again */
+static JSValue api_on_handle(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
+                             JSValueConst *data) {
+    (void)this_val, (void)magic;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    int32_t event = 0, id = 0, gen = 0;
+    JS_ToInt32(cx, &event, data[0]);
+    JS_ToInt32(cx, &id, data[1]);
+    JS_ToInt32(cx, &gen, data[2]);
+    const lsapi_event_info *ev = &lsapi_events[event];
+    char what[128];
+    snprintf(what, sizeof what, "%s.%s.on()", ev->handle >= 0 ? lsapi_handle_types[ev->handle].name : "?", ev->name);
+    if (!sub_enter(m, what, ev->permission, ev->feature, argc, argv) || !no_options(m, what, argc, argv))
+        return JS_EXCEPTION;
+    ModRtSub sub;
+    memset(&sub, 0, sizeof sub);
+    sub.event = event, sub.filter = -1, sub.fn = argv[0], sub.has_handle = 1;
+    sub.handle = (lsapi_handle){(uint32_t)id, (uint32_t)gen};
+    return subscribe(m, what, sub);
+}
+
+/* A filter's subscribe, `name(filter, options?)`: magic is the filter's index in lsapi_filters. options is FilterOptions:
+   `exclusive` (a boolean) takes the filter's claim, refused with ClaimError when another mod holds or declares it */
+static JSValue api_filter(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
+    (void)this_val;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    const lsapi_filter_info *fi = &lsapi_filters[magic];
+    char what[128];
+    member_what(what, sizeof what, fi->ns, fi->name, "()");
+    if (!sub_enter(m, what, fi->permission, fi->feature, argc, argv)) return JS_EXCEPTION;
     if (argc < 1 || !JS_IsFunction(cx, argv[0]))
         return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s needs a function as its first argument", what);
-    if (argc > 2) return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s takes a listener and its options, given %d arguments",
-                                     what, argc);
-    /* the options (SubscribeOptions): none yet, so an object with no field of its own, or nothing */
+    if (argc > 2)
+        return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s takes a filter and its options, given %d arguments", what,
+                           argc);
+    int exclusive = 0;
     if (argc == 2 && !JS_IsUndefined(argv[1])) {
-        if (!JS_IsObject(argv[1]) || JS_IsFunction(cx, argv[1]))
-            return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: its options are an object (SubscribeOptions)", what);
+        if (!JS_IsObject(argv[1]) || JS_IsFunction(cx, argv[1]) || JS_IsArray(argv[1]))
+            return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: its options are an object (FilterOptions)", what);
         JSPropertyEnum *tab = NULL;
         uint32_t n = 0;
         if (JS_GetOwnPropertyNames(cx, &tab, &n, argv[1], JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return JS_EXCEPTION;
-        const char *first = n ? JS_AtomToCString(cx, tab[0].atom) : NULL;
+        int bad = 0;
+        for (uint32_t i = 0; i < n && !bad; i++) {
+            const char *key = JS_AtomToCString(cx, tab[i].atom);
+            JSValue v = key ? JS_GetProperty(cx, argv[1], tab[i].atom) : JS_EXCEPTION;
+            if (JS_IsException(v)) bad = 2;
+            else if (strcmp(key, "exclusive")) bad = 1;
+            else if (JS_IsBool(v)) exclusive = JS_ToBool(cx, v) > 0;
+            else if (!JS_IsUndefined(v)) bad = 3;
+            if (bad == 1) throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: its options have no field \"%s\" in API %s", what,
+                                      key, LSAPI_VERSION);
+            if (bad == 3) throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: its options' exclusive is a boolean", what);
+            JS_FreeValue(cx, v);
+            JS_FreeCString(cx, key);
+        }
         JS_FreePropertyEnum(cx, tab, n);
-        if (n) {
-            JSValue r = throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: its options have no field \"%s\" in API %s", what,
-                                    first ? first : "?", LSAPI_VERSION);
-            JS_FreeCString(cx, first);
+        if (bad) return JS_EXCEPTION;
+    }
+    if (exclusive && !fi->claim)
+        return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: no filter here may be exclusive", what);
+    if (exclusive) {
+        char holder[160];
+        if (!modrt_claim_take(m, fi->claim, holder, sizeof holder)) {
+            JSValue f[2] = {JS_NewString(cx, fi->claim), JS_NewString(cx, holder)};
+            JSValue r = throw_error(m, LSAPI_E_CLAIM, 2, f, "%s: the claim \"%s\" is %s's: another mod's filter takes the "
+                                    "controller", what, fi->claim, holder);
+            JS_FreeValue(cx, f[0]);
+            JS_FreeValue(cx, f[1]);
             return r;
         }
     }
-    uint32_t id;
-    const int slot = sub_slot(m, magic, argv[0], &id, what);
-    if (slot < 0) return JS_EXCEPTION;
-    JSValue sub = subscription(m, id, slot);
-    if (JS_IsException(sub)) slot_free(m, id);
-    return sub;
+    ModRtSub sub;
+    memset(&sub, 0, sizeof sub);
+    sub.event = -1, sub.filter = magic, sub.fn = argv[0], sub.exclusive = exclusive;
+    JSValue r = subscribe(m, what, sub);
+    if (JS_IsException(r) && exclusive) modrt_claim_release(m, fi->claim);
+    return r;
 }
 
-/* Each subscriber of the event, mod by mod in load order, each mod's in the order it subscribed, one callback at a time
-   with its own copy of the payload and its own budget. A listener added during the round waits for the next one; one
-   taken off is not called. Called by the game services at the event's phase (lsapi_fire_*), on the game's main thread */
+int modrt_filter_subscribed(int filter) {
+    int n = 0;
+    for (int k = 0; k < modrt_nrunning; k++) {
+        const ModRt *m = modrt_running[k];
+        if (m->stopped) continue;
+        for (int i = 0; i < m->nsubs; i++) n += m->subs[i].filter == filter && !JS_IsUndefined(m->subs[i].fn);
+    }
+    return n;
+}
+
 /* The event's payload checked (a host bug is never delivered): 1 when it may go out */
 static int payload_ok(const lsapi_event_info *ev, const void *payload) {
     static int told;
@@ -1021,14 +1237,17 @@ static int payload_ok(const lsapi_event_info *ev, const void *payload) {
     return 0;
 }
 
-/* One mod's subscribers of the event, in the order it subscribed, each with its own copy of the payload */
-static void fire_mod(ModRt *m, int event, const void *payload, uint64_t round, const char *where) {
+/* One mod's subscribers of the event (of the one handle, when h is given), in the order it subscribed, each with its own
+   copy of the payload and its own budget */
+static void fire_mod(ModRt *m, int event, const lsapi_handle *h, const void *payload, uint64_t round, const char *where) {
     const lsapi_event_info *ev = &lsapi_events[event];
     if (m->stopped || !lsapi_host_granted(&m->api, ev->permission)) return;
     const int n = m->nsubs;
     for (int i = 0; i < n && !m->stopped; i++) {
-        if (m->subs[i].event != event || JS_IsUndefined(m->subs[i].fn) || m->subs[i].round == round) continue;
-        JSValue fn = JS_DupValue(m->cx, m->subs[i].fn);
+        const ModRtSub *s = &m->subs[i];
+        if (s->event != event || JS_IsUndefined(s->fn) || s->round == round) continue;
+        if (h && (!s->has_handle || s->handle.id != h->id || s->handle.generation != h->generation)) continue;
+        JSValue fn = JS_DupValue(m->cx, s->fn);   /* (s may move: a listener can subscribe) */
         JS_UpdateStackTop(m->rt);
         JSValue arg = record_to_js(m, ev->payload, payload, 0);
         if (JS_IsException(arg)) {
@@ -1042,24 +1261,38 @@ static void fire_mod(ModRt *m, int event, const void *payload, uint64_t round, c
     }
 }
 
-void lsapi_host_fire(int event, const void *payload) {
+/* The listener's name in a fault: "Action.pressed listener", or the namespace's event's */
+static void listener_where(char *where, size_t cap, const lsapi_event_info *ev) {
+    if (ev->handle >= 0) snprintf(where, cap, "%s.%s listener", lsapi_handle_types[ev->handle].name, ev->name);
+    else member_what(where, cap, ev->ns, ev->name, " listener");
+}
+
+/* Each subscriber of the event (of the one handle, when h is given), mod by mod in load order, each mod's in the order it
+   subscribed, one callback at a time with its own copy of the payload and its own budget. A listener added during the round
+   waits for the next one; one taken off is not called. Called by the game services at the event's phase (lsapi_fire_*), on
+   the game's main thread */
+static void fire(int event, const lsapi_handle *h, const void *payload) {
     if (event < 0 || event >= LSAPI_EVENT_COUNT) return;
     const lsapi_event_info *ev = &lsapi_events[event];
-    if (!lsapi_host_feature(ev->feature) || !payload_ok(ev, payload)) return;
+    if (!lsapi_host_feature(ev->feature) || (ev->handle >= 0) != (h != NULL) || !payload_ok(ev, payload)) return;
     char where[96];
-    member_what(where, sizeof where, ev->ns, ev->name, " listener");
+    listener_where(where, sizeof where, ev);
     const uint64_t round = ++fire_round;
-    for (int k = 0; k < modrt_nrunning; k++) fire_mod(modrt_running[k], event, payload, round, where);
+    for (int k = 0; k < modrt_nrunning; k++) fire_mod(modrt_running[k], event, h, payload, round, where);
 }
+
+void lsapi_host_fire(int event, const void *payload) { fire(event, NULL, payload); }
+
+void lsapi_host_fire_handle(int event, lsapi_handle handle, const void *payload) { fire(event, &handle, payload); }
 
 /* An event of scope "mod": one mod's own subscribers (settings.changed, permissions.changed, dev.reloading) */
 void lsapi_host_fire_to(lsapi_ctx *ctx, int event, const void *payload) {
     if (!ctx || event < 0 || event >= LSAPI_EVENT_COUNT) return;
     const lsapi_event_info *ev = &lsapi_events[event];
-    if (!lsapi_host_feature(ev->feature) || !payload_ok(ev, payload)) return;
+    if (!lsapi_host_feature(ev->feature) || ev->handle >= 0 || !payload_ok(ev, payload)) return;
     char where[96];
-    member_what(where, sizeof where, ev->ns, ev->name, " listener");
-    fire_mod(ctx->mod, event, payload, ++fire_round, where);
+    listener_where(where, sizeof where, ev);
+    fire_mod(ctx->mod, event, NULL, payload, ++fire_round, where);
 }
 
 ModRt *modrt_running_find(const char *id) {
@@ -1216,6 +1449,162 @@ void modrt_promises_settle(void) {
     }
 }
 
+/* ---- filters (spec 8.2): a draft of a record handed to each filter in turn, and read back ---- */
+
+/* draft.cancel(): the running filter's draft gives the game nothing, and no later filter runs */
+static JSValue api_cancel(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val, (void)argc, (void)argv;
+    ((ModRt *)JS_GetContextOpaque(cx))->filter_cancel = 1;
+    return JS_UNDEFINED;
+}
+
+/* The draft's objects sealed (no field added or removed; nested records too), its fixed fields not writable */
+static int seal_draft(ModRt *m, const lsapi_record_desc *desc, JSValueConst obj, uint32_t readonly) {
+    for (size_t i = 0; i < desc->field_count; i++) {
+        const lsapi_field_desc *f = &desc->fields[i];
+        if (i < 32 && (readonly >> i & 1u)) {
+            JSValue v = JS_GetPropertyStr(m->cx, obj, f->name);
+            if (JS_IsException(v) || JS_DefinePropertyValueStr(m->cx, obj, f->name, v, JS_PROP_ENUMERABLE) < 0) return 0;
+            continue;
+        }
+        if (f->kind == LSAPI_T_RECORD) {
+            JSValue v = JS_GetPropertyStr(m->cx, obj, f->name);
+            const int ok = !JS_IsObject(v) || seal_draft(m, f->record_desc, v, 0);
+            JS_FreeValue(m->cx, v);
+            if (!ok) return 0;
+        }
+    }
+    return JS_SealObject(m->cx, obj) >= 0;
+}
+
+/* What a filter left in its draft, read back into data (a copy of the record it was given): each field of its type, or why
+   not (path names it: "left.x"). 1 when it holds */
+static int draft_from_js(ModRt *m, const lsapi_record_desc *desc, JSValueConst obj, char *data, uint32_t readonly,
+                         const char *path, char *why, size_t why_cap) {
+    JSContext *cx = m->cx;
+    for (size_t i = 0; i < desc->field_count; i++) {
+        const lsapi_field_desc *f = &desc->fields[i];
+        if (i < 32 && (readonly >> i & 1u)) continue;
+        char at[96];
+        snprintf(at, sizeof at, "%s%s%s", path, path[0] ? "." : "", f->name);
+        JSValue v = JS_GetPropertyStr(cx, obj, f->name);
+        if (JS_IsException(v)) {
+            JS_FreeValue(cx, JS_GetException(cx));
+            snprintf(why, why_cap, "its draft's %s could not be read", at);
+            return 0;
+        }
+        char *p = data + f->offset;
+        int ok = 1;
+        if (f->has_offset != LSAPI_NO_HAS && JS_IsNull(v)) {
+            *(bool *)(data + f->has_offset) = false;
+        } else {
+            if (f->has_offset != LSAPI_NO_HAS) *(bool *)(data + f->has_offset) = true;
+            double d = 0;
+            switch (f->kind) {
+            case LSAPI_T_BOOL:
+                ok = JS_IsBool(v);
+                if (ok) *(bool *)p = JS_ToBool(cx, v) > 0;
+                break;
+            case LSAPI_T_NUMBER:
+                ok = JS_IsNumber(v) && !JS_ToFloat64(cx, &d, v) && isfinite(d);
+                if (ok) *(double *)p = d;
+                break;
+            case LSAPI_T_INT:
+                ok = JS_IsNumber(v) && !JS_ToFloat64(cx, &d, v) && d == (double)(int64_t)d &&
+                     d >= -(double)LSAPI_INT_MAX && d <= (double)LSAPI_INT_MAX;
+                if (ok) *(int64_t *)p = (int64_t)d;
+                break;
+            case LSAPI_T_ENUM: {
+                ok = 0;
+                const char *s = JS_IsString(v) ? JS_ToCString(cx, v) : NULL;
+                for (size_t k = 0; s && k < f->enum_desc->count && !ok; k++)
+                    if (!strcmp(s, f->enum_desc->values[k])) *(int *)p = (int)k, ok = 1;
+                JS_FreeCString(cx, s);
+                break;
+            }
+            case LSAPI_T_RECORD:
+                if (!JS_IsObject(v)) {
+                    ok = 0;
+                    break;
+                }
+                if (!draft_from_js(m, f->record_desc, v, p, 0, at, why, why_cap)) {
+                    JS_FreeValue(cx, v);
+                    return 0;
+                }
+                break;
+            case LSAPI_T_STRING:   /* (no draft has a string: its bytes would have to outlive the call) */
+            default: ok = 0; break;
+            }
+        }
+        JS_FreeValue(cx, v);
+        if (!ok) {
+            snprintf(why, why_cap, "its draft's %s was given a value of another type (or not finite)", at);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* One filter run on the draft: 1 to go on, 0 when it cancelled */
+static int run_filter(ModRt *m, const lsapi_filter_info *fi, JSValueConst fn, void *draft, const char *where) {
+    JSContext *cx = m->cx;
+    JS_UpdateStackTop(m->rt);
+    JSValue obj = record_to_js(m, fi->draft, draft, 0);
+    JSValue cancel = JS_IsException(obj) ? JS_EXCEPTION : JS_NewCFunction(cx, api_cancel, "cancel", 0);
+    if (JS_IsException(cancel) || JS_DefinePropertyValueStr(cx, obj, "cancel", cancel, 0) < 0 ||
+        !seal_draft(m, fi->draft, obj, fi->readonly)) {
+        JS_FreeValue(cx, JS_GetException(cx));
+        JS_FreeValue(cx, obj);
+        modrt_fault(m, where, "its draft could not be made: out of memory");
+        return 1;
+    }
+    m->filter_cancel = 0;
+    const int ok = modrt_call(m, fn, 1, &obj, where, MODRT_CALLBACK_NS);
+    int go_on = 1;
+    if (ok && m->filter_cancel) {
+        go_on = 0;
+    } else if (ok) {
+        char *copy = (char *)malloc(fi->draft->size), why[200];
+        if (!copy) {
+            modrt_fault(m, where, "its draft could not be read back: out of memory");
+        } else {
+            memcpy(copy, draft, fi->draft->size);
+            if (draft_from_js(m, fi->draft, obj, copy, fi->readonly, "", why, sizeof why)) memcpy(draft, copy, fi->draft->size);
+            else modrt_fault(m, where, why);   /* (the draft as the filter before it left it) */
+            free(copy);
+        }
+    }
+    m->filter_cancel = 0;
+    JS_FreeValue(cx, obj);
+    return go_on;
+}
+
+/* Each mod's filters in load order, each mod's in the order it subscribed, then the exclusive one (the claim's holder's):
+   each sees what the one before left. False when one cancelled */
+bool lsapi_host_filter(int filter, void *draft) {
+    if (filter < 0 || filter >= LSAPI_FILTER_COUNT || !draft) return true;
+    const lsapi_filter_info *fi = &lsapi_filters[filter];
+    if (!lsapi_host_feature(fi->feature)) return true;
+    char where[96];
+    member_what(where, sizeof where, fi->ns, fi->name, " filter");
+    const uint64_t round = ++fire_round;
+    for (int pass = 0; pass < 2; pass++)
+        for (int k = 0; k < modrt_nrunning; k++) {
+            ModRt *m = modrt_running[k];
+            if (m->stopped || !lsapi_host_granted(&m->api, fi->permission)) continue;
+            const int n = m->nsubs;
+            for (int i = 0; i < n && !m->stopped; i++) {
+                const ModRtSub *s = &m->subs[i];
+                if (s->filter != filter || JS_IsUndefined(s->fn) || s->round == round || s->exclusive != pass) continue;
+                JSValue fn = JS_DupValue(m->cx, s->fn);
+                const int go_on = run_filter(m, fi, fn, draft, where);
+                JS_FreeValue(m->cx, fn);
+                if (!go_on) return false;
+            }
+        }
+    return true;
+}
+
 /* ---- the API's objects, and the modules made of them ---- */
 
 /* A value on an API object: enumerable (it is an export), not writable, not configurable (the prelude freezes it all) */
@@ -1265,10 +1654,16 @@ int modrt_bind(ModRt *m) {
     }
     for (int i = 0; ok && i < LSAPI_FN_COUNT; i++) {
         const lsapi_function *f = &lsapi_functions[i];
+        if (f->ns < 0) continue;   /* (a handle's method: on each handle's object, handle_object) */
         ok = put(cx, m->ns[f->ns], f->name, JS_NewCFunctionMagic(cx, api_call, f->name, 0, JS_CFUNC_generic_magic, i));
+    }
+    for (int i = 0; ok && i < LSAPI_FILTER_COUNT; i++) {
+        const lsapi_filter_info *fi = &lsapi_filters[i];
+        ok = put(cx, m->ns[fi->ns], fi->name, JS_NewCFunctionMagic(cx, api_filter, fi->name, 1, JS_CFUNC_generic_magic, i));
     }
     for (int i = 0; ok && i < LSAPI_EVENT_COUNT; i++) {
         const lsapi_event_info *ev = &lsapi_events[i];
+        if (ev->ns < 0) continue;   /* (a handle's event: on each handle's object) */
         JSValue obj = JS_NewObject(cx);
         ok = !JS_IsException(obj) &&
              put(cx, obj, "on", JS_NewCFunctionMagic(cx, api_on, "on", 1, JS_CFUNC_generic_magic, i)) &&

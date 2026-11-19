@@ -2148,7 +2148,7 @@ def lift_reads_env(name):
 
 
 LIFT_SCRIPTS = ("lift.py", "split_hot.py")   # (in nx2/: the two steps of the lift)
-LIFT_DATA = (".c", ".h", ".cpp", ".hpp", ".txt", ".json")
+LIFT_DATA = (".c", ".h", ".cpp", ".hpp", ".txt", ".json", ".toml")   # (.toml: the hook sites, nx2/sites/)
 
 
 def lift_sources():

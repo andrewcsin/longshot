@@ -39,6 +39,7 @@ import walk   # (longshot) the kit's walk, with one shared entry per plain op's 
 import discover   # (longshot) the discovery's walks in new processes where there is no fork
 import lift_fixes
 import entry_hooks
+import hooks   # (longshot) the hook sites of the game, nx2/sites/<build id>.toml
 import suyu_rt_fixes
 import chunks
 import standalone
@@ -60,6 +61,7 @@ dead_flags.install()
 walk.install()
 lift_fixes.install()
 entry_hooks.install()   # (host/*.c's ENTRY_HOOK_SYM hooks at the entry of their SDK functions: add() below)
+hooks.install_emit()   # (the entry sites' head lines; the sites themselves: hooks.install below)
 suyu_rt_fixes.install()
 
 
@@ -194,6 +196,7 @@ def main():
         oot_shadow.install(L, img, next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), ""))
         import oot_jitter   # (the temporal upscalers' camera jitter, DLSS's and FSR 3.1's: none unless one runs, host/rx_backend.c)
         oot_jitter.install(L, img)
+        hooks.install(L, img, next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), ""))
     discover.discover(L, img_dir, chunks.file_jobs(), max_insns=a.max_func)
     if a64_lift.local_regs() or a64_lift.local_flags():   # (C spliced after an instruction reads and writes the context)
         print("locals: %d functions with spliced code kept in the context" % local_regs.keep_spliced(L))

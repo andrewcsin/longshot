@@ -34,7 +34,7 @@ class HelperBuildFlagsTests(unittest.TestCase):
         self.work = Path(temporary.name)
         self.gen = self.work / "gen"
         self.gen.mkdir()
-        for name in ("code_000.c", "code_hot_0.c", "a64_table.c", "a64_hooks.c", "a64_suyu.c"):
+        for name in ("code_000.c", "code_hot_0.c", "a64_table.c", "a64_hooks.c", "a64_suyu.c", "a64_sites.c"):
             (self.gen / name).write_text("/* authored planning fixture, not lifted game code */\n", encoding="utf-8")
         image = self.work / "image"
         image.mkdir()
@@ -92,12 +92,12 @@ class HelperBuildFlagsTests(unittest.TestCase):
             split = build.split_giants_flags()
             light = list(build.LIGHT_FLAGS) if light_passes and hasattr(build, "LIGHT_FLAGS") else []
         self.assertEqual(set(jobs), {"code_000.c", "code_hot_0.c", "a64_table.c", "a64_hooks.c",
-                                     "a64_suyu.c", "a64_rt.c", "eden_shim.c", "mkw_info.c"})
+                                     "a64_suyu.c", "a64_sites.c", "a64_rt.c", "eden_shim.c", "mkw_info.c"})
         for flag in ("-fno-strict-aliasing", "-ffp-contract=off", "-DA64_POLLING", "-DA64_WRITE_TRACK",
                      "-mcx16", "-rotation-max-header-size=0", "-capture-tracking-max-uses-to-explore=5000"):
             self.assertIn(flag, base)
         self.assertEqual(jobs["code_000.c"][3], base + split + light)
-        for name in ("a64_table.c", "a64_hooks.c", "eden_shim.c", "mkw_info.c"):
+        for name in ("a64_table.c", "a64_hooks.c", "a64_sites.c", "eden_shim.c", "mkw_info.c"):
             self.assertEqual(jobs[name][3], base, name)
         self.split = split
         return jobs, keys, base

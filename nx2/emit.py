@@ -43,7 +43,7 @@ KIT_TREE = "6164061ea8dc7896da53490df9ebc5e43b50faa50c1da61cdf9fc5e207773f7d"   
 
 TEXTS_ORDER = ("plain",)                     # (nx2/guest_locals.py)
 START_ORDER = ("entry_label",)               # (nx2/lift_fixes.py)
-HEAD_ORDER = ("entry_call", "entry_goto")    # (nx2/entry_hooks.py, nx2/lift_fixes.py)
+HEAD_ORDER = ("entry_call", "site_entry", "entry_goto")    # (nx2/entry_hooks.py, nx2/hooks.py, nx2/lift_fixes.py)
 TEXT_ORDER = ("polls",)                      # (nx2/poll.py)
 _ORDERS = {"texts": TEXTS_ORDER, "start": START_ORDER, "head": HEAD_ORDER, "text": TEXT_ORDER}
 _hooks = {point: {} for point in _ORDERS}
@@ -272,6 +272,11 @@ def emit_function(self, e, texts):
             out.append("recomp_barrier();")
         elif kind == "ic":
             out.append("/* ic ivau: no self-modifying code */")
+        # (C spliced after an instruction that is not an op, Lifter.after: a conditional branch, a call or an SVC runs it  # (emit)
+        # where the instruction falls through to the next; the kit splices only after ops. nx2/hooks.py's "after" sites)  # (emit)
+        if kind != "op" and falls and pc in self.after:  # (emit)
+            out.append(self.after[pc])  # (emit)
+            self.stats["after_patches"] = self.stats.get("after_patches", 0) + 1  # (emit)
         if joins:  # (emit)
             run.extend((pc, t) for t in out[mark:])  # (emit)
             del out[mark:]  # (emit)

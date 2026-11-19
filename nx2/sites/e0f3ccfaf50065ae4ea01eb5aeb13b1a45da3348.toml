@@ -1,0 +1,5 @@
+# The hook sites of Ocarina of Time 1.1.1 (its main module's build id is this file's name). The format, and what a site
+# compiles to: nx2/hooks.py. A site that does not match exactly once stops the lift.
+#
+# None yet: the engine's features move here from nx2/oot_patches.py's text patches one at a time (the Modding API Plan,
+# milestone M2), each converted feature deleting its text patch in the same change.

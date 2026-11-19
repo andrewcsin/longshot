@@ -1,12 +1,14 @@
 // longshot-mod check: the mod's manifest as the fake game reads it, its entry, and its types: `tsc --noEmit` with the
 // mod's own typescript and tsconfig.json (spec 13: type checking is plain tsc). A TypeScript mod without typescript
-// cannot be type-checked, which is a failure; a plain JavaScript mod without it is checked without types.
+// cannot be type-checked, which is a failure; a plain JavaScript mod without it is checked without types. Before tsc,
+// it writes longshot-env.d.ts from mod.json's "requires" (lib/env-types.js), as `longshot-mod types` does.
 
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { readManifest } from "./fake-game.js";
+import { writeEnvTypes } from "./env-types.js";
 import { isTypeScriptMod, sourceOfBuilt } from "./compile.js";
 
 function findTsc(modDir) {
@@ -51,6 +53,7 @@ export function check({ modDir = ".", print = (l) => console.log(l) } = {}) {
     print("not ok - no tsconfig.json: tsc does not know what to check (docs/modding/scripting.md has one to copy)");
     return 1;
   }
+  writeEnvTypes(modDir);   // (longshot-env.d.ts from "requires", which the types are checked with)
   const r = spawnSync(process.execPath, [tsc, "--noEmit", "-p", modDir], { stdio: "inherit" });
   if (r.status !== 0) {
     print("not ok - tsc --noEmit found errors (above)");

@@ -2,3 +2,5 @@
 dist/
 node_modules/
 *.lsmod
+# Written by longshot-mod build (and check) from mod.json's "requires".
+longshot-env.d.ts

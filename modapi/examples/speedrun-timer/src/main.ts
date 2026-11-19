@@ -3,7 +3,8 @@
 //
 // Time counts only in play: not on the title screen, while loading, paused or in a movie.
 
-const { log, game } = longshot;
+import { frame, update, state } from "longshot/game";
+import log from "longshot/log";
 
 interface Split {
   area: string;
@@ -42,13 +43,13 @@ function endRun(): void {
 }
 
 // `frame` comes first in a frame and carries the real time since the last one: count it here...
-game.on("frame", (e) => {
+frame.on((e) => {
   pending += e.dt;
 });
 
 // ...and give it to an area in `update`, where the game's state is read consistently.
-game.on("update", () => {
-  const s = game.state();
+update.on(() => {
+  const s = state();
   const dt = pending;
   pending = 0;
   if (s.map !== area) {     // a new area, or the title screen (map is null there)

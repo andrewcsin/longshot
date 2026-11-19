@@ -31,8 +31,9 @@ share.
 
 **With `longshot-mod pack`** (from `@longshot/mod-tools`, [the author's guide](scripting.md#the-dev-loop)), in the mod's
 folder: it builds a TypeScript mod first, packs `mod.json`, the built `dist/` and the mod's other files (not `src/`,
-tests, `node_modules/`, dot files or the npm and TypeScript project files), checks every name against the rules below
-before writing anything, and writes `<owner>.<name>_<version>.lsmod`. By hand, or from another tool, as follows.
+tests, `node_modules/`, dot files or the npm and TypeScript project files, `longshot-env.d.ts` among them), checks
+every name against the rules below before writing anything, and writes `<owner>.<name>_<version>.lsmod`. By hand, or
+from another tool, as follows.
 
 **`mod.json` must be at the root of the archive**, not inside a folder. Zip the *contents* of your mod's folder, not
 the folder itself.

@@ -2,3 +2,5 @@
 # tests/test_mod_examples.py run or pack it without a compiler (longshot-mod build --check compares it with src/).
 node_modules/
 *.lsmod
+# Written by longshot-mod build (and check) from mod.json's "requires".
+longshot-env.d.ts

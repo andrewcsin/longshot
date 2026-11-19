@@ -138,7 +138,7 @@ from the same schema as the game's own bindings, it cannot disagree with them. `
 {
   "compilerOptions": {
     "target": "ES2023",                 // the language QuickJS-ng runs in the game (spec 7.2)
-    "lib": ["ES2023", "ESNext.Disposable"], // the language alone (and `using`): no DOM, no Node, as in the game
+    "lib": ["ES2023"],                  // the language alone: no DOM, no Node, as in the game (the API's types add `using`)
     "module": "NodeNext",               // ES modules, imports naming the built file with its extension
     "moduleDetection": "force",         // every file is a module, as the game loads it
     "moduleResolution": "NodeNext",
@@ -149,6 +149,7 @@ from the same schema as the game's own bindings, it cannot disagree with them. `
     "erasableSyntaxOnly": true,         // no enum, namespace or parameter property: Node's type stripping takes it too
     "noEmit": true                      // tsc checks; longshot-mod build writes dist/
   },
+  // longshot-env.d.ts: written by longshot-mod build (and check, and types) from mod.json's "requires"
   "include": ["src", "test", "longshot-env.d.ts"]
 }
 ```
@@ -177,11 +178,13 @@ from the same schema as the game's own bindings, it cannot disagree with them. `
 Then `npm install`, and your editor marks a wrong call red as you type.
 
 A field a game build can lack is typed `Opt<Feature, T>`: `T | null`, unless your manifest `requires` that feature.
-`longshot-mod types` writes `longshot-env.d.ts` beside `mod.json` from its `requires`, and with it in your project
-`player.state()!.life` is a `number` rather than `number | null`. Run it again when `requires` changes:
+`longshot-mod build` (and `check`, and `types` alone) writes `longshot-env.d.ts` beside `mod.json` from its
+`requires`, and with it in your project `player.state()!.life` is a `number` rather than `number | null`. It is
+written again at every build, so it follows `requires`; leave it out of version control (the examples' `.gitignore`
+does), as you would `dist/`:
 
 ```ts
-// longshot-env.d.ts, written by longshot-mod types
+// longshot-env.d.ts, written by longshot-mod build from mod.json's "requires"
 export {};
 declare module "longshot" {
   interface RequiredFeatures {
@@ -220,7 +223,9 @@ The compiler is, in this order:
 3. Neither: the command stops with exit code 77 and says what to install.
 
 Type checking is not the build's job: `longshot-mod check` runs `tsc --noEmit` with your `tsconfig.json` (and checks
-`mod.json` and its entry). It needs the mod's `typescript`.
+`mod.json` and its entry), after writing `longshot-env.d.ts`. It needs the mod's `typescript`. The build's link step
+knows the API's modules by their exports: an import of a name `"longshot/game"` does not export, or of a module this
+API version does not have, fails there.
 
 ### Plain JavaScript
 
@@ -246,7 +251,7 @@ script sees what it would see in the game (its own realm, only the `longshot` mo
 ```sh
 longshot-mod test              # in the mod's folder (npm test)
 longshot-mod test --filter hearts --echo
-longshot-mod types             # writes longshot-env.d.ts from mod.json's requires
+longshot-mod types             # writes longshot-env.d.ts from mod.json's requires (build and check do too)
 ```
 
 Without an install, from a Longshot checkout: `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log`.
@@ -292,7 +297,7 @@ like everything you publish, carry nothing taken from the game's files.
 | `game.setState({...})` | Any of [GameState](reference.md#gamestate-record)'s fields but `frame` |
 | `game.setPlayer({...})` | Any of [PlayerState](reference.md#playerstate-record)'s fields but `frame`; `position` and `velocity` may be partial. `setPlayer(null)` takes Link away |
 | `game.setFlag(name, value, { kind })` | A flag, which exists from then on (`flags.get` refuses names never set). `kind` is the game's kind of flag, which decides whether a mod may write it: `"bool"` (a switch), `"int"` (a counter, the default), or `"enum"`, `"uint"`, `"float"`, `"text"` ([Writes](writes.md)) |
-| `game.flag(name)` | A flag as the game holds it now, after the mod's writes. Link's `PlayerStatus.Life`, `.MaxLife` and `.CurrentRupee` are his `setPlayer` values while he is present |
+| `game.flag(name)` | A flag as the game holds it now, after the mod's writes. Link's `PlayerStatus.Life`, `.MaxLife` and `.CurrentRupee` are his `setPlayer` values while he is there (`player.state()` not null) |
 | `game.writes` | Every write the mod tried: `{ frame, call, flag, before, value, result }`, `result` `"ok"` or the error's name |
 | `game.setVersion({ longshot, gameBuild })` | What `version` says (before `start()`: it is the same for the whole session) |
 | `game.grant(...)`, `game.revoke(...)` | Permissions. A test starts with the manifest's |

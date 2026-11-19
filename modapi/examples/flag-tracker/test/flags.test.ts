@@ -81,6 +81,6 @@ export default {
 
   "cannot start without state.read": async (game, assert) => {
     game.revoke("state.read");
-    await assert.rejects(game.start(), /PermissionDenied: .*state\.read/);
+    await assert.rejects(game.start(), /PermissionError: .*state\.read/);
   },
 } satisfies Tests;

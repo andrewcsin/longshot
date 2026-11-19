@@ -20,6 +20,13 @@ struct MkwVkUiSnapshot;   /* (version 42: script mods' UI, gpu/vk/modui_snapshot
 struct MkwVkUiEvent;
 
 enum { OUTPUT_TRIAL_EXPIRED, OUTPUT_TRIAL_PREPARING, OUTPUT_TRIAL_READY, OUTPUT_TRIAL_ACTIVE, OUTPUT_TRIAL_SHOWN };
+/* (version 42, longshot) one texture a pack replaces (host/texture_packs.c, MkwVkHost's texture_replacement): the full hash,
+   shape-free signature and size of the texture's data in the game's file (gpu/vk/texture_pack.h), and for the log the
+   texture ("<file>:<name>") and the mod */
+typedef struct MkwVkTextureReplacement {
+    uint64_t hash, signature, size;
+    const char *name, *mod;
+} MkwVkTextureReplacement;
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 /* (version 42) what an input recording does now (MkwVkHost.input_status; host/input_movie.h's HosInputMovieStatus) */
 typedef struct MkwVkInputStatus {
@@ -450,6 +457,13 @@ typedef struct MkwVkHost {
     void (*mod_prompt_answer)(uint32_t serial, int allow);
     int (*mod_dev)(int k, struct MkwVkModDev *out);
     void (*mod_reload)(int k);
+    /* (version 40, longshot) texture packs (host/texture_packs.c; docs/design.md#14-texture-packs-replace-at-upload): replacement
+       i of the packs that are on, 0 past the end (0 for i = 0: no pack, and the renderer adds nothing for them). The pack's
+       image of replacement i decoded to RGBA8, *w x *h, no side over max_side (malloc'd; NULL when it cannot be read, and the
+       host's log says why), given back with texture_replacement_free. Any thread */
+    int (*texture_replacement)(int i, struct MkwVkTextureReplacement *out);
+    void *(*texture_replacement_image)(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
+    void (*texture_replacement_free)(void *pixels);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

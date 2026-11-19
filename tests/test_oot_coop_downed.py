@@ -531,6 +531,7 @@ int main(void) {
     start();
     run(1000);
     snap[2].have = 0;
+    run(2000);                                                           /* (a place read a moment ago is kept for 1.5 s) */
     member_down(2, 450);
     {
         const int from = n_sent;
@@ -547,11 +548,40 @@ int main(void) {
         run(1000);
         if (mode == 0) snap[2].age = 6000;
         else snap[2].pose.flags = 0;
+        run(2000);
         member_down(2, 450);
         const int from = n_sent;
         run(1000);
         assert(sent_kind_to(2, from, COOP_DOWNED_MSG_REVIVE) == 0);
     }
+    /* a snapshot that fails for a moment (the presence layer's lock is tried, never waited for) does not let go of a hold: the place is kept for 1.5 s, then gone */
+    reset();
+    setenv("HOS_COOP_TEST_HOLD", "1", 1);
+    start();
+    run(1000);
+    member_down(2, 450);
+    run(500);
+    assert(D.last_holding);
+    snap[2].have = 0;
+    {
+        const int from = n_sent;
+        run(1000);
+        assert(sent_kind_to(2, from, COOP_DOWNED_MSG_REVIVE) >= 3 && D.last_holding);
+        run(1500);
+        assert(!D.last_holding);
+    }
+    /* a friend loading into another map is no place, whatever was read a moment ago */
+    reset();
+    setenv("HOS_COOP_TEST_HOLD", "1", 1);
+    start();
+    run(1000);
+    member_down(2, 450);
+    run(500);
+    assert(D.last_holding);
+    pl[2].flags = COOP_POS_LOADED;
+    snap[2].have = 0;
+    run(500);
+    assert(!D.last_holding);
 
     /* who gets what: statuses go to every member shown, never to ourselves, a revive to the target only */
     reset();
@@ -876,9 +906,18 @@ MUTATIONS = {
     "member-loading-start-lost": ("            if (!D.loading_since[id]) D.loading_since[id] = now;\n", "            D.loading_since[id] = now;\n"),
     "member-loading-never-ends": ("        } else {\n            D.loading_since[id] = 0;\n        }\n        CoopPos pose;", "        }\n        CoopPos pose;"),
     "member-unshown-counted": ("        if (id == D.self || !(shown >> id & 1)) {", "        if (id == D.self) {"),
-    "member-no-position": ("            m->has_position = 1;\n", ""),
+    "member-no-position": ("            m->has_position = 1;\n            memcpy(m->position, pose.pos, sizeof m->position);", "            memcpy(m->position, pose.pos, sizeof m->position);"),
+    "member-held-no-position": ("            m->has_position = 1;\n            memcpy(m->position, D.held[id].position, sizeof m->position);", "            memcpy(m->position, D.held[id].position, sizeof m->position);"),
     "member-position-lost": ("            memcpy(m->position, pose.pos, sizeof m->position);\n", ""),
-    "member-scene-lost": ("            memcpy(m->scene, pose.area, sizeof m->scene);\n        } else if (heard) {", "        } else if (heard) {"),
+    "member-scene-lost": ("            memcpy(m->scene, pose.area, sizeof m->scene);\n            D.held[id].at = now;", "            D.held[id].at = now;"),
+    "member-place-not-held": ("} else if (m->in_game && D.held[id].at && now - D.held[id].at < POSE_HOLD_MS) {", "} else if (0) {"),
+    "member-place-held-forever": ("} else if (m->in_game && D.held[id].at && now - D.held[id].at < POSE_HOLD_MS) {", "} else if (m->in_game && D.held[id].at) {"),
+    "member-place-held-unseen": ("} else if (m->in_game && D.held[id].at && now - D.held[id].at < POSE_HOLD_MS) {", "} else if (D.held[id].at && now - D.held[id].at < POSE_HOLD_MS) {"),
+    "member-place-not-remembered": ("            D.held[id].at = now;\n", ""),
+    "member-held-position-lost": ("            memcpy(m->position, D.held[id].position, sizeof m->position);\n", ""),
+    "member-held-scene-lost": ("            memcpy(m->scene, D.held[id].scene, sizeof m->scene);\n", ""),
+    "member-held-position-not-kept": ("            memcpy(D.held[id].position, pose.pos, sizeof D.held[id].position);\n", ""),
+    "member-held-scene-not-kept": ("            memcpy(D.held[id].scene, pose.area, sizeof D.held[id].scene);\n", ""),
     "member-stale-pose": ("hos_oot_coop_players_snapshot(id, &pose, &age) && age < FRESH_MS &&", "hos_oot_coop_players_snapshot(id, &pose, &age) &&"),
     "member-pose-not-in-world": ("(pose.flags & COOP_POS_IN_WORLD) && pose.area[0]) {", "pose.area[0]) {"),
     "member-count-lost": ("    in.members_n = enabled ? members_of(now, members) : 0;", "    in.members_n = 0;"),

@@ -47,7 +47,7 @@ int hos_oot_current_map(char *out, size_t cap);   /* (hos_main.c: Sequence_Curre
 
 enum {
     A_PARTS = 0x270, A_POS = 0x31c, PARTS_LIFE = 0x2b8, LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, LIFE_MAX_CELL = 0x1c18, CELL_VALUE = 8,
-    CONSENT_MS = 250, DENY_MS = 1000, FRESH_MS = 5000, WRITE_RETRY_MS = 3000, STATUS_MS = 10000,
+    CONSENT_MS = 250, DENY_MS = 1000, FRESH_MS = 5000, WRITE_RETRY_MS = 3000, STATUS_MS = 10000, POSE_HOLD_MS = 1500,
     MAX_PLAUSIBLE_MIN = 12, MAX_PLAUSIBLE_MAX = 80   /* a maximum in quarter hearts: three hearts to twenty */
 };
 
@@ -64,6 +64,7 @@ static struct {
     int consent, self, was_playing, guard_on, guard_bound, trace, test_hold, test_down_at, test_down_updates;
     uint64_t consent_at, deny_since, status_at, write_since, loading_since[COOP_MAX_MEMBERS + 1];
     uint32_t pending_life, shown_was;
+    struct { uint64_t at; float position[3]; char scene[COOP_POS_TEXT + 1]; } held[COOP_MAX_MEMBERS + 1];   /* each member's last place read, for a moment */
     int pending, active, last_state, last_reviver;
     uint64_t last_left_us;         /* the bleed-out time left, as this game's last frame said (atomic) */
     uint8_t last_target, last_holding;
@@ -200,6 +201,14 @@ static size_t members_of(uint64_t now, CoopDownedMember *out) {
             m->has_position = 1;
             memcpy(m->position, pose.pos, sizeof m->position);
             memcpy(m->scene, pose.area, sizeof m->scene);
+            D.held[id].at = now;
+            memcpy(D.held[id].position, pose.pos, sizeof D.held[id].position);
+            memcpy(D.held[id].scene, pose.area, sizeof D.held[id].scene);
+        } else if (m->in_game && D.held[id].at && now - D.held[id].at < POSE_HOLD_MS) {
+            /* (the presence layer's snapshot is tried, never waited for: a busy lock must not make a friend who lies beside us vanish for a frame, which lets go of the hold) */
+            m->has_position = 1;
+            memcpy(m->position, D.held[id].position, sizeof m->position);
+            memcpy(m->scene, D.held[id].scene, sizeof m->scene);
         } else if (heard) {
             memcpy(m->scene, area, sizeof m->scene);
         }

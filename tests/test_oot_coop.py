@@ -91,7 +91,7 @@ PIECES = [
     "enum {\n    C_BOOL", "#define S_POUCH", "#define M_STOCK", "#define S_FIRST_GET", "#define S_DUNGEON", "#define M_SMALL_KEYS",
     "#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY",
     "#define S_CAPACITY", "#define S_TREASURE_BOX", "#define S_HINT_BALLOON", "#define S_GUIDE_NEW", "#define S_GUIDE_END", "#define S_FIRST_TALK", "#define S_SPECIAL_TALK", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_LIFT_GRADE", "#define F_EQUIP_OCARINA", "#define F_OCARINA_FAIRY",
-    "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define F_CURRENT_MAP", "#define BOSS_ASK", "#define GUARD_ASK", "#define CAP_RUPEES", "#define SCENE_UNSEEN", "enum { SCENE_STORY",
+    "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define F_LIFE", "#define F_CURRENT_MAP", "#define BOSS_ASK", "#define GUARD_ASK", "#define CAP_RUPEES", "#define SCENE_UNSEEN", "enum { SCENE_STORY",
     "static const uint32_t transition_flags[]", "static const uint32_t song_flags[]", "static const uint32_t heart_reward_flags[]",
     "static const uint32_t unshared_flags[]", "enum { BOSS_N", "typedef struct { uint32_t hash; uint8_t end; } BossFlag;", "typedef struct {\n    const char *name, *scene;",
     "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "enum { GUARD_N", "typedef struct { uint32_t hash; uint8_t scene; } GuardFlag;",
@@ -126,7 +126,7 @@ PIECES = [
     "enum { SAVE_SLOTS", "static struct {\n    SRWLOCK lock;\n    uint64_t lineage;", "static int slot_of(", "static void files_title(", "static void files_note(", "static int files_commit(",
     "int hos_oot_coop_hud_due(", "int hos_oot_coop_gameplay_ticket(", "int hos_oot_coop_gameplay_ticket_try(",
     "static void unbind(", "static void say_counts(", "static void bind_tables(", "static int player_in_world(",
-    "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "void hos_oot_coop_save_written(", "static int gate(", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
+    "static volatile int title_starts;", "void hos_oot_coop_rom_open(", "void hos_oot_coop_save_written(", "static int gate(", "static unsigned closed_reason(", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
     "static void gameplay_context_locked(", "static int start(", "static void copy_present(", "void hos_oot_coop_present(",
 ]
 
@@ -144,6 +144,8 @@ OPTIONAL_PIECES = {"#define S_HINT_BALLOON", "#define S_GUIDE_NEW", "#define S_G
 # (a dungeon's guard flags, held while this game is inside the dungeon that owns them: a source before it lacks them)
 OPTIONAL_PIECES |= {"#define GUARD_ASK", "enum { GUARD_N", "typedef struct { uint32_t hash; uint8_t scene; } GuardFlag;", "static const char *const guard_scenes[GUARD_SCENES]",
                     "static const GuardFlag guard_flags[GUARD_N]", "static void guard_clear(", "static int guard_of(", "static int guard_hold(", "static int guard_apply("}
+# (why a closed gate is closed, told to the shared world by the present: a source before it lacks the Int it reads and the reading)
+OPTIONAL_PIECES |= {"#define F_LIFE", "static unsigned closed_reason("}
 # (the HUD's refresh of a dungeon's map, compass and boss key: a source before it lacks them)
 OPTIONAL_PIECES |= {"#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY", "static void pick_hud(", "static void add_nested_hud(", "enum { HUD_REFRESH_MS",
                     "static void hud_note(", "int hos_oot_coop_hud_due("}
@@ -422,8 +424,6 @@ MUTATIONS["fairy-hash-one-bit-off"] = (_last, "0x%08x,   /* %s */" % (murmur3(FA
 MUTATIONS["fairy-hash-listed-twice"] = (_last, _last + "\n    " + _last)
 MUTATIONS["unshared-list-not-asked"] = ("COOP_FLAG_IN(unshared_flags, h) || boss_own(h)) return k;", "boss_own(h)) return k;")
 
-
-def run_fixture(a, host, coop, temp, name, tries, argv=()):
 # each breaks one rule of a dungeon's guard flags (held while this game is inside their dungeon, set once it is outside): every row of the list in turn (its hash one bit off, its
 # dungeon another), the list's size and the dungeons' names, and the hold, the release and their wiring. Rows are read from the fixture's own list (tests/oot_coop_guard_checks.h).
 GUARD_SCENES = ("FireTemple", "ForestTemple", "GerudoTrainingGround", "InsideGanonCastle", "InsideJabuJabuBelly", "InsideTheDekuTree", "SpiritTemple", "WaterTemple")
@@ -511,6 +511,8 @@ MUTATIONS.update({
     "guard-bind-keeps-the-held": ("    guard_clear();   /* nor the guard flags it gave a dungeon's rooms */\n", ""),
 })
 
+
+def run_fixture(a, host, coop, temp, name, tries, argv=()):
     """The pieces of coop (host/oot_coop.c's text), compiled with the fixture by the first of tries that compiles, and run: (the flags it compiled with,
     the finished process); None and the compiler's process when none compiles."""
     pieces = temp / (name + "_pieces.c")
@@ -658,13 +660,29 @@ def guard_wiring(coop, docs):
     return problems
 
 
+def reason_wiring(coop, docs):
+    """What the reason of a closed gate needs outside the cut-out pieces (the list of what is missing; empty when it all is there): the present gives the shared world the
+    reason when the gate is closed and none when it is open, in the one call it makes, and docs/coop.md says what a loading game and a dead one tell the room."""
+    problems = []
+    present = piece(coop, "void hos_oot_coop_present(") if coop.count("void hos_oot_coop_present(") == 1 else ""
+    if "    hos_oot_coop_world_tick(open, open ? 0 : closed_reason(c, mgr));" not in present or coop.count("hos_oot_coop_world_tick(") != 1:
+        problems.append("the present does not give the shared world the reason of a closed gate, and none for an open one (hos_oot_coop_world_tick(open, open ? 0 : closed_reason(c, mgr)), the one call)")
+    section = ""
+    if "**A game that waits says" in docs:
+        section = docs[docs.index("**A game that waits says"):]
+        section = section[: section.index("\n- **")]
+    for words in ("loading", "dead", "10 s", "at once", "paused", "downed"):
+        if words not in section:
+            problems.append("docs/coop.md's paragraph 'A game that waits says' does not say %r" % words)
+    return problems
+
 def run_mutation(a, host, coop, docs, temp, name):
     """One broken copy of host/oot_coop.c (MUTATIONS[name]): (name, whether it was caught, the first line of what caught it)."""
     old, new = MUTATIONS[name]
     if coop.count(old) != 1:
         raise SystemExit("mutation anchor missing or ambiguous: %s (%d): %s" % (name, coop.count(old), old[:70]))
     broken = coop.replace(old, new, 1)
-    if boss_wiring(broken, docs) or hint_wiring(broken) or chest_wiring(broken) or guard_wiring(broken, docs):
+    if boss_wiring(broken, docs) or hint_wiring(broken) or chest_wiring(broken) or guard_wiring(broken, docs) or reason_wiring(broken, docs):
         return name, True, "the wiring check fails"
     # (a broken copy compiles without -Werror and without the sanitizers, and may leave a variable unused: only the real source is held to them)
     extra, r = run_fixture(a, host, broken, temp, name, [["-Wno-error"]])
@@ -707,6 +725,7 @@ def main():
     boss_problems += hint_wiring(coop)
     boss_problems += chest_wiring(coop)
     boss_problems += guard_wiring(coop, docs)
+    boss_problems += reason_wiring(coop, docs)
     boss_problems += fairy_wiring(coop, docs)
     for problem in boss_problems:   # (reported, and the fixture still runs: a failing-before run shows the behaviour's checks too)
         print("FAIL: %s" % problem)

@@ -4210,6 +4210,91 @@ static void a_closed_gate_says_paused_after_six_seconds(void) {
     puts("PASS world game side: a gate closed for 6 s says paused to the room once (the owner engine cannot: the layer waits), an open tick starts the six seconds again, and the game that runs again is fit");
 }
 
+/* A gate closed for a reason the present knows (K1, the rest of it): a save loading says "loading" at once, Link's life at 0 says "dead" after 10 s of it at a stretch, any
+   other closed gate says "paused" after 6 s as before. The reason is the present's second argument; an open gate has none. */
+static void closed_because(unsigned why, unsigned ms) {
+    playing = 0;
+    for (unsigned t = 0; t < ms; t += 8) {
+        step(8, &ctx);
+        hos_oot_coop_world_tick(0, why);
+    }
+}
+static void a_closed_gate_says_why(void) {
+    fresh();
+    W.trace = 1;
+    pot_at(0x9B01, 1);
+    join_settle();
+    CHECK(W.world.running && peer.owner.m[1].status == 0 && W.world.status_said == 0);
+
+    /* loading: at once, once, and it stays while the load lasts */
+    closed_because(COOP_OWNER_ST_LOADING, 100);
+    CHECK(W.world.kept && peer.owner.m[1].status == COOP_OWNER_ST_LOADING && W.world.status_said == COOP_OWNER_ST_LOADING);
+    CHECK(logged_count("its status, loading, is told to the room") == 1 && !logged("its status, paused"));
+    closed_because(COOP_OWNER_ST_LOADING, 8000);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_LOADING && logged_count("its status, loading, is told to the room") == 1 && !logged("its status, paused"));
+    closed_because(0, 1500);                                                     /* the load is over, the gate is still closed (a menu): 9.6 s closed, so it is paused now */
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_PAUSED && logged_count("its status, paused, is told to the room") == 1);
+    reopened();
+    step(600, &ctx);
+    CHECK(W.world.running && peer.owner.m[1].status == 0);                       /* it runs again: its own list says it is fit */
+
+    /* dead: nothing for 6 s, paused from 6 s, dead from 10 s of Link's life at 0, once */
+    closed_because(COOP_OWNER_ST_DEAD, 5900);
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == 0 && !logged("its status, dead"));
+    closed_because(COOP_OWNER_ST_DEAD, 300);
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_PAUSED && logged_count("its status, paused, is told to the room") == 2 && !logged("its status, dead"));
+    closed_because(COOP_OWNER_ST_DEAD, 3500);                                    /* 9.8 s of it: not yet */
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_PAUSED && !logged("its status, dead"));
+    closed_because(COOP_OWNER_ST_DEAD, 600);
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_DEAD && W.world.status_said == COOP_OWNER_ST_DEAD && logged_count("its status, dead, is told to the room") == 1);
+    closed_because(COOP_OWNER_ST_DEAD, 20000);
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_DEAD && logged_count("its status, dead, is told to the room") == 1);   /* said once */
+    closed_because(COOP_OWNER_ST_LOADING, 200);                                  /* Continue: the save loads again; loading counts before dead */
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_LOADING && logged_count("its status, loading, is told to the room") == 2);
+    reopened();
+    step(600, &ctx);
+    CHECK(W.world.running && peer.owner.m[1].status == 0);
+
+    /* a dead stretch that is broken off starts again: 9 s, a moment of another reason, 9 s is paused, not dead; 10.5 s in a row is dead */
+    closed_because(COOP_OWNER_ST_DEAD, 9000);
+    closed_because(0, 100);
+    closed_because(COOP_OWNER_ST_DEAD, 9000);
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_PAUSED && logged_count("its status, dead, is told to the room") == 1);
+    closed_because(COOP_OWNER_ST_DEAD, 1500);
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_DEAD && logged_count("its status, dead, is told to the room") == 2);
+    reopened();
+    step(600, &ctx);
+    CHECK(W.world.running && peer.owner.m[1].status == 0);
+
+    /* an open gate has no reason: a Link at 0 while the game runs says nothing, and an open tick ends the dead count */
+    playing = 1;
+    for (unsigned t = 0; t < 12000; t += 8) step(8, &ctx), hos_oot_coop_world_tick(1, COOP_OWNER_ST_DEAD);
+    CHECK(W.world.running && peer.owner.m[1].status == 0 && logged_count("its status, dead, is told to the room") == 2);
+    closed_because(COOP_OWNER_ST_DEAD, 9000);
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_PAUSED && logged_count("its status, dead, is told to the room") == 2);   /* the open ticks did not count */
+    reopened();
+    step(600, &ctx);
+
+    /* the bits that are not these two (downed: the downed engine's, not set here) say nothing of their own: a closed gate is paused after 6 s */
+    closed_because(COOP_OWNER_ST_DOWNED, 6300);
+    step(100, &ctx);
+    CHECK(peer.owner.m[1].status == COOP_OWNER_ST_PAUSED && !logged("its status, downed"));
+    reopened();
+    step(600, &ctx);
+    W.trace = 0;
+    puts("PASS world game side: a gate closed for a save that loads says loading at once, for a Link at 0 life says dead after 10 s at a stretch (paused from 6 s), for anything else paused after 6 s; loading counts before dead, an open gate has no reason, the downed status is not set here");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -4331,6 +4416,7 @@ int main(int argc, char **argv) {
     damage_in_a_boss_fight_counts_her_lifes_members();
     a_closed_gate_ends_the_busy_count();
     a_closed_gate_says_paused_after_six_seconds();
+    a_closed_gate_says_why();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

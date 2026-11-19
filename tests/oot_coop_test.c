@@ -18,6 +18,7 @@
 #include "oot_coop_kit.h"
 #include "coop_chat.h"
 #include "coop_scenes.h"
+#include "coop_owner.h"
 #include "../gpu/vk/compat/longshot_env.h"   /* (env_on, env_value_off: the switches' rule, as host/oot_coop.c has it) */
 
 static int failures;
@@ -35,6 +36,7 @@ static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
 
 static struct { uint64_t base, size; uint8_t *mem; } regions[2] = {{0x84c00000ull, 0x400000, NULL}, {0x10000000ull, 16u << 20, NULL}};
 static unsigned stray;   /* reads outside both regions (none expected but the null pointer's page) */
+static unsigned null_reads;   /* reads below the guest window's 4 KB (the null pointer's page: a read there is a fault on some hosts); a check reads the difference */
 static unsigned guest_reads;
 static uint8_t *host_ptr(uint64_t a, uint64_t n) {
     for (int i = 0; i < 2; i++)
@@ -49,6 +51,7 @@ static uint64_t ld(uint64_t a, unsigned n) {
     const uint8_t *p = host_ptr(a, n);
     if (p) memcpy(&v, p, n);
     else if (a >= 0x1000) stray++;
+    else null_reads++;
     return v;
 }
 static uint64_t recomp_load8(Ctx *c, uint64_t a) { (void)c; return ld(a, 1); }
@@ -2060,6 +2063,9 @@ static void check_scenes(Ctx *c) {
 /* what a game that skipped a scene gets from the room and what it does not (tests/oot_coop_skip_checks.h) */
 #include "oot_coop_skip_checks.h"
 
+/* why a closed gate is closed, as the present tells the shared world (tests/oot_coop_reason_checks.h) */
+#include "oot_coop_reason_checks.h"
+
 /* The ticket calls under the gameplay lock (host/oot_coop.c): the plain one reads a lock that is busy this moment as no ticket (0), which is right for a caller that asks
    once a frame and wants the ticket; the _try one says -1 for it (no answer: nothing was asked, nothing is known, and it is no revocation), and 1 or 0 only when it asked.
    The shared world's decision reads the second: the seventh hold (h7) showed a world that waited and ran again about every 15 s because a busy lock was taken for a
@@ -3071,6 +3077,7 @@ int main(int argc, char **argv) {
     check_accept_log(COOP_ROOM_PVP_SETUP);
     check_hud_refresh(&c);
     check_chests(&c);
+    check_gate_reason(&c);
     if (failures) {
         fprintf(stderr, "%d checks failed; the log:\n%s", failures, logbuf);
         return 1;

@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
 import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, sourceOfBuilt } from "./compile.js";
 import { FakeUi } from "./fake-ui.js";
-import { ApiError, WRITES, constants as constantValues, events as eventPayloads, services } from "./services.js";
+import { ApiError, WRITES, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage } from "./storage.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -212,6 +212,12 @@ export class FakeGame {
     this.writes = [];
     /** The writes taken in this frame, made after its update listeners (_applyWrites), as the game makes them */
     this._pendingWrites = [];
+    // items (docs/items.md): what Link holds, the events waiting for the next frame, and the mod's grants
+    this._held = new Map();
+    this._itemsQueued = { checked: [], granted: [] };
+    this._itemsNow = { checked: [], granted: [] };
+    /** The mod's grants, as the game's queue keeps them: {item, count, key, state: "queued"|"given"|"saved"}. */
+    this._grants = [];
     this._subscribers = new Map();
     this._logWindow = { second: -1, lines: 0, dropped: 0 };
     this._faultsReported = 0;
@@ -328,6 +334,7 @@ export class FakeGame {
   saveGame(slot = this._storage.slot ?? 0) {
     checkSlot("saveGame", slot);
     this._storage.save(slot);
+    this._grantsSaved();
     return this;
   }
 
@@ -336,6 +343,7 @@ export class FakeGame {
     checkSlot("loadSlot", slot);
     this._storage.load(slot);
     this._dataLoaded(slot);
+    this._grantsReloaded();
     return this;
   }
 
@@ -345,6 +353,7 @@ export class FakeGame {
       throw new Error("reload: no slot is loaded (loadSlot or saveGame first)");
     this._storage.load(this._storage.slot);
     this._dataLoaded(this._storage.slot);
+    this._grantsReloaded();
     return this;
   }
 
@@ -437,6 +446,36 @@ export class FakeGame {
   /** A flag's value as the game holds it now (after the mod's writes), or undefined when there is no such flag. */
   flag(name) {
     return this._flagExists(name) ? this._flagValue(name) : undefined;
+  }
+
+  // ---- items: what the game does, scripted (each reported to the mod at the next frame, as the game's are) ----
+
+  /**
+   * Link checks a place: a chest opened, a heart taken. `id` is its placement id, 16 hex digits; the map is the current
+   * one unless given. `resets`: the game sets it back by itself later (a pot, an enemy).
+   */
+  checkPlace(id, { map = this._state.map ?? "", resets = false } = {}) {
+    if (typeof id !== "string" || !/^[0-9a-f]{16}$/.test(id))
+      throw new Error("checkPlace(id): the placement id as 16 lower-case hex digits");
+    this._itemsQueued.checked.push({ location: `${map}/${id}`, map, id, resets: Boolean(resets) });
+    return this;
+  }
+
+  /** An item reaches Link's inventory by the game's doing: a chest's, a drop, a shop (reason "buy")... */
+  takeItem(item, count = 1, reason = "pickUp") {
+    itemName(item);
+    if (!Number.isSafeInteger(count) || count < 1)
+      throw new Error("takeItem(item, count): count is a whole number of 1 or more");
+    this._held.set(item, (this._held.get(item) ?? 0) + count);
+    this._itemsQueued.granted.push({ item, count, reason, mod: null, key: null });
+    return this;
+  }
+
+  /** How many of an item Link holds, set without any event (a save's inventory). */
+  setHeld(item, count) {
+    itemName(item);
+    this._held.set(item, count);
+    return this;
   }
 
   /** The Longshot release and the game build `version` reports: {longshot, gameBuild}. Before start(): it is fixed
@@ -578,34 +617,41 @@ export class FakeGame {
       const uiEvents = this.ui._take();
       if (uiEvents.length)
         this._realmCall("ui:events", uiEvents, "longshot/ui events");
+      this._itemsNow = this._itemsQueued;  // (what the game did since the last frame's serial point)
+      this._itemsQueued = { checked: [], granted: [] };
       for (const e of order) {
         if (this.stopped || !this._subscribers.get(e.path))
           continue;  // (an event builds no payload when nothing listens)
         if ((e.permission !== "none" && !this.granted.has(e.permission)) || !this.hasFeature(e.feature))
           continue;  // (revoked, or the build lacks it: nothing more is delivered)
-        const payload = eventPayloads[e.path](this);
-        if (payload === undefined)
+        const made = eventPayloads[e.path](this);
+        if (made === undefined)
           continue;  // (it did not happen in this frame: storage.save.loaded)
-        const err = checkValue(schema, { kind: "record", name: e.payload }, payload, `${e.path}'s payload`);
-        if (err)
-          throw new Error(`fake game: ${err}`);
-        let faults;
-        try {
-          faults = JSON.parse(new vm.Script(
-            `globalThis[${JSON.stringify(this._dispatchName)}](${JSON.stringify(e.path)}, ${JSON.stringify(JSON.stringify(payload))})`,
-          ).runInContext(this._context, { timeout: RUN_LIMIT_MS }));
-        } catch (err) {
-          faults = [{ name: "Timeout", message: `${e.path}'s listeners ran over ${RUN_LIMIT_MS} ms (${err.message})`,
-            stack: "" }];
+        for (const payload of Array.isArray(made) ? made : [made]) {  // (items' events: one each, in turn)
+          if (this.stopped)
+            break;
+          const err = checkValue(schema, { kind: "record", name: e.payload }, payload, `${e.path}'s payload`);
+          if (err)
+            throw new Error(`fake game: ${err}`);
+          let faults;
+          try {
+            faults = JSON.parse(new vm.Script(
+              `globalThis[${JSON.stringify(this._dispatchName)}](${JSON.stringify(e.path)}, ${JSON.stringify(JSON.stringify(payload))})`,
+            ).runInContext(this._context, { timeout: RUN_LIMIT_MS }));
+          } catch (err) {
+            faults = [{ name: "Timeout", message: `${e.path}'s listeners ran over ${RUN_LIMIT_MS} ms (${err.message})`,
+              stack: "" }];
+          }
+          for (const fault of faults)
+            this._fault(e.path, fault);
         }
-        for (const fault of faults)
-          this._fault(e.path, fault);
       }
       // (the reconciler's batch: once, at the end of the update round, when it asked for one)
       if (this._uiFlush && !this.stopped) {
         this._uiFlush = false;
         this._realmCall("ui:flush", null, "longshot/ui flush");
       }
+      this._giveOne();
       await tick();
       this._applyWrites();   // (after every listener and its promise jobs, as the game makes them after update)
       this._throwNewFaults();
@@ -789,6 +835,50 @@ export class FakeGame {
         out[f.name] = this._withoutMissing(f.type, out[f.name]);
     }
     return out;
+  }
+
+  // items.grant (host/modapi/items.c): queued, or known when a grant with the key was made before
+  _grantItem(item, count, key) {
+    itemName(item);
+    if (count < 1 || count > 999)
+      throw new ApiError("ArgumentError", `count: 1 to 999, not ${count}`);
+    if (new TextEncoder().encode(key).length > 200 || key.includes("\0"))
+      throw new ApiError("ArgumentError", "key: at most 200 bytes, without a NUL");
+    if (key !== "" && this._grants.some((g) => g.key === key))
+      return "known";
+    this._grants.push({ item, count, key: key === "" ? null : key, state: "queued" });
+    return "queued";
+  }
+
+  // The game saved (saveGame): the grants given so far are in the save; one with a key is kept, so its key stays known
+  _grantsSaved() {
+    this._grants = this._grants.filter((g) => g.state !== "given" || g.key !== null);
+    for (const g of this._grants)
+      if (g.state === "given")
+        g.state = "saved";
+  }
+
+  // A save was loaded (loadSlot, reload): the grants given since the last save are not in it, so they wait again
+  _grantsReloaded() {
+    for (const g of this._grants)
+      if (g.state === "given") {
+        g.state = "queued";
+        this._held.set(g.item, Math.max(0, (this._held.get(g.item) ?? 0) - g.count));
+      }
+  }
+
+  // One queued grant given a frame, after the frame's events, while Link is in play and the mod holds items.grant; the
+  // add is reported at the next frame, as the game's own adds are
+  _giveOne() {
+    if (this.stopped || this._state.mode !== "play" || !this.granted.has("items.grant") || !this.hasFeature("items.grant"))
+      return;
+    const g = this._grants.find((x) => x.state === "queued");
+    if (!g)
+      return;
+    g.state = "given";
+    this._held.set(g.item, (this._held.get(g.item) ?? 0) + g.count);
+    this._itemsQueued.granted.push({ item: g.item, count: g.count, reason: g.item.startsWith("Item_Melody_") ? "learned"
+      : "script", mod: this.manifest.id, key: g.key });
   }
 
   // The log's second (of fake time): when it has passed, the lines dropped in it are told, once.

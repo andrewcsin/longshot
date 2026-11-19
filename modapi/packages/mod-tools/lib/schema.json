@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "791a46783642f2264857a4858391548a19570f4532f5ee3ebab0e3248d3d1e11",
+ "schemaSha256": "c881ad0f13c30a970c66795072b178cff1267aa4fa2d7687f1745819c6f25ef5",
  "version": "0.1",
  "modules": [
   {
@@ -42,6 +42,12 @@
   {
    "name": "longshot/storage",
    "namespace": "storage",
+   "reserved": false,
+   "js": false
+  },
+  {
+   "name": "longshot/items",
+   "namespace": "items",
    "reserved": false,
    "js": false
   },
@@ -159,6 +165,18 @@
    "risk": "medium",
    "told": "Can change your game and what gets saved",
    "since": "0.1"
+  },
+  {
+   "name": "items.read",
+   "risk": "low",
+   "told": "Can see the items you find and the places you take them from",
+   "since": "0.1"
+  },
+  {
+   "name": "items.grant",
+   "risk": "medium",
+   "told": "Can give you items, and keeps a list of what it gave",
+   "since": "0.1"
   }
  ],
  "features": [
@@ -197,6 +215,30 @@
   {
    "name": "game.update",
    "kind": "event"
+  },
+  {
+   "name": "items",
+   "kind": "namespace"
+  },
+  {
+   "name": "items.checked",
+   "kind": "event"
+  },
+  {
+   "name": "items.grant",
+   "kind": "function"
+  },
+  {
+   "name": "items.granted",
+   "kind": "event"
+  },
+  {
+   "name": "items.held",
+   "kind": "function"
+  },
+  {
+   "name": "items.pending",
+   "kind": "function"
   },
   {
    "name": "log",
@@ -405,6 +447,32 @@
    "values": [
     "child",
     "adult"
+   ]
+  },
+  {
+   "name": "ItemReason",
+   "values": [
+    "pickUp",
+    "use",
+    "put",
+    "broken",
+    "sell",
+    "buy",
+    "borrow",
+    "event",
+    "seq",
+    "script",
+    "enemyMuseum",
+    "enemyMuseumRestore",
+    "learned",
+    "unknown"
+   ]
+  },
+  {
+   "name": "GrantState",
+   "values": [
+    "queued",
+    "known"
    ]
   }
  ],
@@ -672,6 +740,88 @@
    "name": "SubscribeOptions",
    "options": true,
    "fields": []
+  },
+  {
+   "name": "ItemCheckedEvent",
+   "options": false,
+   "fields": [
+    {
+     "name": "location",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "map",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "id",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "resets",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ItemGrantedEvent",
+   "options": false,
+   "fields": [
+    {
+     "name": "item",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "count",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "reason",
+     "type": {
+      "kind": "enum",
+      "name": "ItemReason"
+     },
+     "feature": null
+    },
+    {
+     "name": "mod",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "key",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "feature": null
+    }
+   ]
   }
  ],
  "namespaces": [
@@ -1905,6 +2055,153 @@
      "order": 1,
      "payload": "SaveLoaded",
      "feature": "storage.save.loaded"
+    }
+   ]
+  },
+  {
+   "name": "items",
+   "module": "longshot/items",
+   "parent": null,
+   "member": "items",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "grant",
+     "path": "items.grant",
+     "permission": "items.grant",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "items.grant",
+     "params": [
+      {
+       "name": "item",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null
+      },
+      {
+       "name": "count",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null
+      },
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null
+      }
+     ],
+     "returns": {
+      "kind": "enum",
+      "name": "GrantState"
+     },
+     "cache": null,
+     "unknownName": {
+      "list": "items",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError",
+      "LimitError"
+     ],
+     "interface": null
+    },
+    {
+     "name": "pending",
+     "path": "items.pending",
+     "permission": "items.grant",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "items.pending",
+     "params": [],
+     "returns": {
+      "kind": "int"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null
+    },
+    {
+     "name": "held",
+     "path": "items.held",
+     "permission": "items.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "items.held",
+     "params": [
+      {
+       "name": "item",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "cache": null,
+     "unknownName": {
+      "list": "items",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError"
+     ],
+     "interface": null
+    }
+   ],
+   "events": [
+    {
+     "name": "checked",
+     "path": "items.checked",
+     "permission": "items.read",
+     "phase": "acquire",
+     "order": 3,
+     "payload": "ItemCheckedEvent",
+     "feature": "items.checked"
+    },
+    {
+     "name": "granted",
+     "path": "items.granted",
+     "permission": "items.read",
+     "phase": "acquire",
+     "order": 4,
+     "payload": "ItemGrantedEvent",
+     "feature": "items.granted"
     }
    ]
   }

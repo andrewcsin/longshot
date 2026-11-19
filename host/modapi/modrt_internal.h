@@ -233,6 +233,16 @@ void modrt_writes_apply(void);
 /* The i-th newest write (0 the last): 1, or 0 when fewer were made */
 int modrt_write_trace(int i, ModRtWrite *out);
 
+/* ---- items (items.c) ---- */
+
+/* After `update` at the acquire phase: the item service watched while a running mod holds items.read or items.grant, its
+   checks and adds fired as items.checked and items.granted, then one queued grant given when the game can take it */
+void modrt_items_frame(void);
+/* The grants' file (longshot_mod_items.txt): one line read into the queue (1, or 0 when it is not a line the file holds), and
+   the queue as the file's text (malloc'd, *len its length; NULL when out of memory). For items.c and its test */
+int modrt_items_parse_line(const char *line);
+char *modrt_items_format(size_t *len);
+
 /* ---- the loader (loader.c) ---- */
 
 /* A file of the mod's folder, read whole: rel is '/'-separated, inside root, and no part of it may be a link. NUL-terminated

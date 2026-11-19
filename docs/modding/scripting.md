@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `791a46783642f226`).
+This guide describes API **0.1** (schema sha256 `c881ad0f13c30a97`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -300,6 +300,7 @@ like everything you publish, carry nothing taken from the game's files.
 | `game.flag(name)` | A flag as the game holds it now, after the mod's writes. Link's `PlayerStatus.Life`, `.MaxLife` and `.CurrentRupee` are his `setPlayer` values while he is there (`player.state()` not null) |
 | `game.writes` | Every write the mod tried: `{ frame, call, flag, before, value, result }`, `result` `"ok"` or the error's name |
 | `game.setVersion({ longshot, gameBuild })` | What `version` says (before `start()`: it is the same for the whole session) |
+| `game.checkPlace(id, { map, resets })`, `game.takeItem(item, count, reason)`, `game.setHeld(item, count)` | Items: a place checked, an item taken, what Link holds; `saveGame` and `loadSlot` (below) keep and give back the mod's grants as the game's saves do ([the items guide](items.md#in-the-fake-game)) |
 | `game.grant(...)`, `game.revoke(...)` | Permissions. A test starts with the manifest's |
 | `game.removeFeature(...)` | Makes this build lack features, to test your fallback |
 | `game.saveGame(slot)`, `loadSlot(slot)`, `reload()`, `copySlot(a, b)`, `deleteSlot(slot)` | The game's save moments, for `storage.save` ([storage](storage.md#testing-it)) |
@@ -355,6 +356,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/ui` | Custom UI (spec 11): components, hooks, the elements and mount() for the HUD, windows, the settings page and other mods' slots. | [Mods' UI](ui.md) | (none yet) | [longshot/ui](reference.md#longshotui) |
 | `longshot/ui/jsx-runtime` | The JSX runtime TSX compiles to (`jsxImportSource: "longshot/ui"`, spec 11.2): jsx, jsxs and Fragment. | [Mods' UI](ui.md) | (none yet) | [longshot/ui/jsx-runtime](reference.md#longshotuijsx-runtime) |
 | `longshot/storage` | The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`. | `global`, `profile`, `save` | `storage` | [longshot/storage](reference.md#longshotstorage) |
+| `longshot/items` | Items (spec 9.1): the places Link checks, the items that reach his inventory, and items a mod gives. | `grant`, `pending`, `held`, `checked`, `granted` | `items.grant`, `items.read` | [longshot/items](reference.md#longshotitems) |
 
 Reserved for later versions (importing one is refused, naming why): `longshot/worker`.
 <!-- /generated:modules -->
@@ -496,6 +498,8 @@ revoked in the Mods tab, and an update that asks for more is asked about again. 
 | `state.read` | Can see what happens in your game | low |
 | `storage` | Can keep its own data on this PC | low |
 | `state.write` | Can change your game and what gets saved | medium |
+| `items.read` | Can see the items you find and the places you take them from | low |
+| `items.grant` | Can give you items, and keeps a list of what it gave | medium |
 <!-- /generated:permissions -->
 
 The [permission table](permissions.md) lists which members need each one. Logging, `has`, `version` and the `frame`
@@ -524,12 +528,15 @@ and these events, in the order they fire within a frame, *from the schema:*
 | `frame.on(listener)` | `longshot/game` | at the `acquire` phase | main | 0 | `none` | [Frame](reference.md#frame-record) |
 | `save.loaded.on(listener)` | `longshot/storage` | at the `acquire` phase | main | 1 | `storage` | [SaveLoaded](reference.md#saveloaded-record) |
 | `update.on(listener)` | `longshot/game` | at the `acquire` phase | main | 2 | `state.read` | [Frame](reference.md#frame-record) |
+| `checked.on(listener)` | `longshot/items` | at the `acquire` phase | main | 3 | `items.read` | [ItemCheckedEvent](reference.md#itemcheckedevent-record) |
+| `granted.on(listener)` | `longshot/items` | at the `acquire` phase | main | 4 | `items.read` | [ItemGrantedEvent](reference.md#itemgrantedevent-record) |
 <!-- /generated:events -->
 
 What that means for you:
 
-- **Both events fire once per game frame**, in play, in menus, while paused, while loading and during movies. Check
-  `state().mode` when you only care about play.
+- **`frame` and `update` fire once per game frame**, in play, in menus, while paused, while loading and during movies.
+  Check `state().mode` when you only care about play. `items`' events fire after them, once for each check or item
+  since the last frame (the game makes those on its own threads), and not at all in a frame without one.
 - **`frame` comes first, then `update`.** Use `frame` for things that only count time (timers, your own animation)
   and `update` to read the game's state. Both carry the same `{ frame, dt }`.
 - **Frames the renderer generates do not count.** With frame generation or a high frame rate on, you still get one
@@ -548,7 +555,7 @@ manifest's `requires` keeps the mod off a build that lacks one. The list is clos
 and throws `ArgumentError` for any other, so a typo is caught rather than read as "missing". *From the schema:*
 
 <!-- generated:features -->
-`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`
+`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `items`, `items.checked`, `items.grant`, `items.granted`, `items.held`, `items.pending`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`
 <!-- /generated:features -->
 
 ```js
@@ -675,7 +682,8 @@ One faulting callback does not stop the others, and does not stop the mod until 
 The [spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec) describes the whole API; each
 module arrives when the game service under it exists. `longshot/ui` (HUD, windows, a settings page, slots) is here:
 [Mods' UI](ui.md). In rough order: the settings service in the rest of milestone M4 (`longshot/storage` is here:
-[storage](storage.md)); data rules, items, actors, content, input, the camera and the network in M7 (writing flags and
+[storage](storage.md)); data rules, the rest of items (the reward table, the whole
+inventory: [the items guide](items.md) has what is here), actors, content, input, the camera and the network in M7 (writing flags and
 Link's values is here: [writes](writes.md)); multiplayer in M9; graphics in M10. Workers, when they come, import only
 `longshot/worker`. Later and additive: `once()` and filters on events. How the API is put together, for people working
 on Longshot itself, is in [The API schema](api-schema.md).

@@ -167,14 +167,35 @@ export const services = {
   "storage.save.dataVersion": (game) => game._storage.dataVersion("save"),
   "storage.save.setDataVersion": (game, version) => game._storage.setDataVersion("save", version),
   "storage.save.slot": (game) => game._storage.slot,
+
+  "items.grant": (game, item, count, key) => game._grantItem(item, count, key),
+  "items.pending": (game) => game._grants.filter((g) => g.state === "queued").length,
+  "items.held": (game, item) => {
+    itemName(item);
+    return game._state.mode === "title" ? null : (game._held.get(item) ?? 0);
+  },
 };
 
+const ITEM_NAME = /^[A-Za-z0-9_]{1,63}$/;
+
+/** Throws UnknownNameError for a string that is not an item's name as the game names its actors (as the host does). */
+export function itemName(item) {
+  if (!ITEM_NAME.test(item))
+    throw new ApiError("UnknownNameError", `${JSON.stringify(item)} is not an item's name (the game's actor names: `
+      + "letters, digits and _, as Item_Bomb)", { list: "items", value: item });
+  return item;
+}
+
+// An event's payload, or a list of payloads for an event that can fire several times in a frame (each delivered in
+// turn, as the game does; an empty list delivers nothing).
 export const events = {
   "game.frame": (game) => ({ frame: game.frame, dt: game.lastDt }),
   "game.update": (game) => ({ frame: game.frame, dt: game.lastDt }),
   // (undefined: it did not happen in this frame, so it does not fire)
   "storage.save.loaded": (game) => (game._loaded && game._loaded.frame === game.frame
     ? { slot: game._loaded.slot } : undefined),
+  "items.checked": (game) => game._itemsNow.checked,
+  "items.granted": (game) => game._itemsNow.granted,
 };
 
 export const constants = {

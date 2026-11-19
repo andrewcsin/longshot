@@ -44,6 +44,7 @@ host/modapi/storage.c, storage.h        longshot/storage (the Store's services):
                                          following the game's save slots (host/nn_fs.c, hos_main.c tell it; storage.md)
 host/modapi/writes.c                     the writes' lsapi_impl_*: the deny list, kinds and ranges, the queue made after
                                          update (modrt_writes_apply), the trace
+host/modapi/items.c                      items: their events, the mods' grants and their queue (docs/items.md)
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 host/modapi/ui_module.c, ui_js.h         the modules the host ships as JavaScript, made at the first import (ui_js.h generated)
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
@@ -427,7 +428,7 @@ rules (docs/modding/packages.md). `longshot-mod types` writes the mod's `longsho
 | 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | **Done** (writes.md). Checked at the call, made after `update` (reads within a frame see its snapshot); `player.set` takes a record (`PlayerChanges`) |
 | 8.2 | `once()`/`next()` and filters (`intercept`) on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority) |
 | 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | Frozen tables applied in C on worker threads: a new kind beside function and event |
-| 9.1 | `items` | `items.read`, `items.grant` | M7 piece 3 | `grant` returns a Promise: add `async = true` and a Promise result |
+| 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/items.md](../items.md)); the rest M7 piece 3 | `grant` answers `queued`/`known` and takes `(item, count, key)`: a Promise result (`async = true`) and an options record wait for the bindings to have them; `items.rewards` is a data rule (below) |
 | 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | First handle type: `handle<Actor>` in the type grammar, `StaleHandle` error |
 | 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | The filter needs no site (plan S1) |
 | 9.10 | `camera` | `state.read`, `camera.control` | M7 piece 6 | |

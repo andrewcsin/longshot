@@ -137,6 +137,64 @@ the start, so what it gains later is a new field, not a new argument; a field th
 ArgumentError."""
 fields = []
 
+# ---- items (docs/items.md has where each comes from in the game) ----
+
+[[enum]]
+name = "ItemReason"
+since = "0.1"
+doc = """Why an item reached the inventory: the game's own reasons, which it gives every change of the pouch (its \
+`ChangeReason` names in brackets), and `learned` for a song. A reason the game adds later reads `unknown`."""
+values = [
+  { name = "pickUp", doc = "Link took it: an item on the ground, a drop, a chest's item, a gift handed over (PickUp)." },
+  { name = "use", doc = "Using an item (Use)." },
+  { name = "put", doc = "Putting an item back, such as an equipment change (Put)." },
+  { name = "broken", doc = "An item broke (Break)." },
+  { name = "sell", doc = "Selling (Sell)." },
+  { name = "buy", doc = "Buying in a shop (Buy)." },
+  { name = "borrow", doc = "Borrowing, such as a mask from the Happy Mask Shop (Borrow)." },
+  { name = "event", doc = "A cutscene or a conversation's event gave it (Event)." },
+  { name = "seq", doc = "The game's sequence gave it, outside an event (Seq)." },
+  { name = "script", doc = "An event's script gave it; a mod's `items.grant` uses this one too (Script)." },
+  { name = "enemyMuseum", doc = "An exchange at the enemy museum (EnemyMuseum)." },
+  { name = "enemyMuseumRestore", doc = "Items the enemy museum gives back (EnemyMuseumRestore)." },
+  { name = "learned", doc = "A song was learned: the game keeps songs as flags, not in the pouch." },
+  { name = "unknown", doc = "A reason this API does not know yet." },
+]
+
+[[enum]]
+name = "GrantState"
+since = "0.1"
+doc = "What `items.grant` did with a grant."
+values = [
+  { name = "queued", doc = "It waits in the mod's queue and is given at the next point where the game can take an item." },
+  { name = "known", doc = "A grant with this key was made before (queued or given): nothing more is done." },
+]
+
+[[record]]
+name = "ItemCheckedEvent"
+since = "0.1"
+doc = """What `items.checked` carries: a place in the game whose taken-or-opened state the save keeps (a chest, a piece \
+of heart, a heart container, a collectible) went from not done to done. A checked place and an item reaching the \
+inventory are different events: in a multiworld a check may give nothing here."""
+fields = [
+  { name = "location", type = "string", doc = "The place's name: `map/id`, the map's name and the placement id, as `KokiriForest/00a1b2c3d4e5f607`." },
+  { name = "map", type = "string", doc = "The map Link was in, by the game's own name (as `game.state().map`); empty when it could not be read." },
+  { name = "id", type = "string", doc = "The game's placement id of the thing in the map's file, 16 lower-case hex digits." },
+  { name = "resets", type = "bool", doc = "The game sets it back by itself later (a pot, an enemy, grass): such a place is not a lasting check." },
+]
+
+[[record]]
+name = "ItemGrantedEvent"
+since = "0.1"
+doc = "What `items.granted` carries: an item reached Link's inventory."
+fields = [
+  { name = "item", type = "string", doc = "The item by the game's own name of its actor, such as `Item_Bomb` or `Item_Melody_SariaSong`." },
+  { name = "count", type = "int", doc = "How many were added." },
+  { name = "reason", type = "ItemReason", doc = "Why, as the game gave it." },
+  { name = "mod", type = "string?", doc = "The mod whose `items.grant` this was; nothing when the game gave it." },
+  { name = "key", type = "string?", doc = "The key that mod gave the grant, when it gave one." },
+]
+
 # ---- interfaces ----
 # Functions written once and bound by each namespace that says `implements = "<Name>"`: each binding is an object
 # (in Lua, a table) with the same members, every one a plain function that needs no `this` (no `self` in Lua), and

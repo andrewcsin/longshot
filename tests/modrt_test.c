@@ -153,6 +153,26 @@ lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, bool *present, lsapi_player
     out->frame = modrt_frame_no;
     return LSAPI_OK;
 }
+/* (items: host/modapi/items.c's place. Its queue and the item service have their own checks, tests/test_game_items.py; here
+   the namespace only has to exist: a grant is queued and never given, nothing is held, no item event fires) */
+static int64_t items_queued;
+lsapi_status lsapi_impl_items_grant(lsapi_ctx *ctx, lsapi_str item, int64_t count, lsapi_str key, lsapi_grant_state *out) {
+    (void)ctx, (void)item, (void)count, (void)key;
+    items_queued++;
+    *out = LSAPI_GRANT_STATE_QUEUED;
+    return LSAPI_OK;
+}
+lsapi_status lsapi_impl_items_pending(lsapi_ctx *ctx, int64_t *out) {
+    (void)ctx;
+    *out = items_queued;
+    return LSAPI_OK;
+}
+lsapi_status lsapi_impl_items_held(lsapi_ctx *ctx, lsapi_str item, bool *present, int64_t *out) {
+    (void)ctx, (void)item;
+    *present = false, *out = 0;
+    return LSAPI_OK;
+}
+void modrt_items_frame(void) {}
 
 /* the writes' game half (host/modapi/writes.c holds the rules): flags by an FNV-1a hash of their names */
 uint32_t modrt_game_flag_hash(const char *name, size_t len) {

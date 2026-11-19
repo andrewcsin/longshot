@@ -14,7 +14,7 @@ version = "0.1"
 # in a module (below): its own `module` key, or by default the module of its top-level name ("longshot" is the module
 # "longshot", "game" and "game.flags" are "longshot/game"). A nested namespace is a member of its parent's object.
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
-              "storage.save"]
+              "storage.save", "items"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -58,6 +58,10 @@ doc = "The JSX runtime TSX compiles to (`jsxImportSource: \"longshot/ui\"`, spec
 [[module]]
 name = "longshot/storage"
 doc = "The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`."
+
+[[module]]
+name = "longshot/items"
+doc = "Items (spec 9.1): the places Link checks, the items that reach his inventory, and items a mod gives."
 
 [[module]]
 name = "longshot/worker"
@@ -196,3 +200,15 @@ told = "Can change your game and what gets saved"
 since = "0.1"
 # (spec 12.4.) What it allows: game.flags.set and player's set functions, inside the deny list and the ranges of
 # game.flags.toml. docs/modding/writes.md says what a write means for a save.
+
+[[permission]]
+name = "items.read"
+risk = "low"
+told = "Can see the items you find and the places you take them from"
+since = "0.1"
+
+[[permission]]
+name = "items.grant"
+risk = "medium"
+told = "Can give you items, and keeps a list of what it gave"
+since = "0.1"

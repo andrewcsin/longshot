@@ -5,7 +5,7 @@
 // It names the API's types by importing them from the module "longshot", which the mod's tsconfig.json brings in with
 // "types": ["@longshot/api"]. (No `/// <reference types>` here: npm links a file: dependency, and from this file's
 // real folder @longshot/api would not be found.)
-import type { Age, ErrorName, Feature, GameState, Permission, PlayerState, Value, Vec3, Version } from "longshot";
+import type { Age, ErrorName, Feature, GameState, ItemReason, Permission, PlayerState, Value, Vec3, Version } from "longshot";
 
 export interface LogLine {
   readonly level: "debug" | "info" | "warn" | "error";
@@ -176,6 +176,11 @@ export declare class FakeGame {
   /** One of the mod's declared settings (mod.json "settings") changed as by the player; useSetting sees it next frame. */
   setSetting(id: string, value: boolean | number | string): this;
   setting(id: string): boolean | number | string | null;
+  /** Items (docs/items.md): each is reported to the mod at the next frame, as the game's own are. A save
+   *  (saveGame) keeps the grants given so far; a load (loadSlot, reload) gives back those given since. */
+  checkPlace(id: string, options?: { map?: string; resets?: boolean }): this;
+  takeItem(item: string, count?: number, reason?: ItemReason): this;
+  setHeld(item: string, count: number): this;
   /** Before start(): what `version` says for the session. */
   setVersion(partial: Partial<Omit<Version, "api">>): this;
   hasFeature(name: string): boolean;

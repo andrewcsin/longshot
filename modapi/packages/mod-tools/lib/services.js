@@ -9,6 +9,10 @@
 //
 // An event's payload is built only when something listens; undefined means it did not happen in this frame.
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 export class ApiError extends Error {
   /**
    * An error a script sees as the API's class of that name (one of the schema's errors), with its fields.
@@ -23,6 +27,56 @@ export class ApiError extends Error {
   }
 }
 
+// The write rules (game.flags.toml's [[writable]], [[deny]] and [[range]], schema.json's "writes"): the tables
+// host/modapi/writes.c applies, in the same order, so a write refused in the game is refused here with the same error.
+export const WRITES = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "schema.json"),
+  "utf8")).writes;
+
+/**
+ * One write, as host/modapi/writes.c makes it: the deny list, play only, the flag's existence, its kind, its value.
+ * Every attempt is kept in game.writes (the twin of the game's dev-mode trace), a refused one with its error's name.
+ * @param {string} call     "game.flags.set", "player.setLife"...
+ * @param {boolean} player  a set function of player: a missing flag is NotAvailable there, not UnknownName
+ */
+export function writeFlag(game, call, name, value, player = false) {
+  const record = { frame: game.frame, call, flag: name, before: null, value, result: "ok" };
+  game.writes.push(record);
+  const refuse = (error, message) => {
+    record.result = error;
+    throw new ApiError(error, `longshot.${call}: ${message}`);
+  };
+  if (WRITES.deny.includes(name))
+    refuse("Denied", `${JSON.stringify(name)} is on the deny list (${name}): no mod writes it (docs/modding/writes.md)`);
+  if (game._state.mode !== "play")
+    refuse("Denied", "writes are taken only in play (Link in a map, nothing loading, no event or movie), and the game "
+      + `is in ${game._state.mode}`);
+  if (!game._flagExists(name))
+    refuse(player ? "NotAvailable" : "UnknownName", `no flag named ${JSON.stringify(name)} in this build`);
+  const kind = game._flagKind(name);
+  const rule = WRITES.writable.find((k) => k.kind === kind);
+  if (!rule)
+    refuse("Denied", `${JSON.stringify(name)} is a flag of a kind no mod writes (${kind}; only a switch or a counter)`);
+  record.before = game._flagValue(name);
+  if (value < rule.min || value > rule.max)
+    refuse("BadArgument", `${value} is outside the values of its kind, ${kind}: ${rule.min} to ${rule.max}`);
+  const range = WRITES.ranges.find((r) => r.flag === name);
+  if (range) {
+    let max = range.max;
+    if (range.maxFlag) {
+      if (!game._flagExists(range.maxFlag))
+        refuse("Denied", `${JSON.stringify(name)}'s bound ${JSON.stringify(range.maxFlag)} cannot be read now`);
+      max = Math.min(max, game._flagValue(range.maxFlag));
+    }
+    if (value < range.min || value > max)
+      refuse("BadArgument", `${value} is outside ${JSON.stringify(name)}'s range, ${range.min} to ${max}`
+        + (range.maxFlag ? ` (${range.maxFlag} now)` : ""));
+  }
+  game._writeFlag(name, value);
+}
+
+/** The flag player.set<Field> writes: the range whose field it is (the generator checks there is one). */
+const playerFlag = (field) => WRITES.ranges.find((r) => r.field === field).flag;
+
 export const services = {
   "has": (game, feature) => game.hasFeature(feature),
 
@@ -34,14 +88,17 @@ export const services = {
   "game.state": (game) => ({ ...structuredClone(game._state), frame: game.frame }),
 
   "game.flags.get": (game, name) => {
-    if (!game._flags.has(name))
+    if (!game._flagExists(name))
       throw new ApiError("UnknownNameError", `no flag named ${JSON.stringify(name)} in this build's name list `
         + "(in the fake game, a flag exists once a test sets it with game.setFlag)", { list: "flags", value: name });
-    return game._flags.get(name);
+    return game._flagValue(name);
   },
-  "game.flags.has": (game, name) => game._flags.has(name),
+  "game.flags.has": (game, name) => game._flagExists(name),
+  "game.flags.set": (game, name, value) => writeFlag(game, "game.flags.set", name, value),
 
   "player.state": (game) => (game._player ? { ...structuredClone(game._player), frame: game.frame } : null),
+  "player.setLife": (game, life) => writeFlag(game, "player.setLife", playerFlag("life"), life, true),
+  "player.setRupees": (game, rupees) => writeFlag(game, "player.setRupees", playerFlag("rupees"), rupees, true),
 
   "storage.global.get": (game, key) => game._storage.get("global", key),
   "storage.global.has": (game, key) => game._storage.has("global", key),

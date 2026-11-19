@@ -13,6 +13,7 @@ the real runtime, through the loader, with the scenarios of its own tests agains
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -45,7 +46,7 @@ def build(cc, out):
                         "-I", str(QJS), str(ROOT / src), "-o", str(obj)], check=True)
         objs.append(str(obj))
     srcs = ["tests/modrt_test.c", "host/modapi/runtime.c", "host/modapi/bindings.c", "host/modapi/services.c",
-            "host/modapi/loader.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
+            "host/modapi/loader.c", "host/modapi/writes.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
             "third_party/miniz/miniz.c"]
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
@@ -543,6 +544,149 @@ def check_loader(exe, tmp, c):
     c.true("loader: a package that changed is not started", "the package changed" in out, out)
 
 
+# ---- writes: game.flags.set and player's set functions (host/modapi/writes.c; spec 9.3, plan M7 piece 1) ----
+
+WRITES_MAIN = r"""
+const { game, player, log } = longshot;
+const tries = [
+  ["deny age", () => game.flags.set("Sequence_IsChildhood", 0)],
+  ["deny hearts", () => game.flags.set("PlayerStatus.MaxLife", 80)],
+  ["unknown", () => game.flags.set("example.none", 1)],
+  ["enum", () => game.flags.set("example.option", 1)],
+  ["float", () => game.flags.set("example.speed", 1)],
+  ["bool 2", () => game.flags.set("example.switch", 2)],
+  ["bool -1", () => game.flags.set("example.switch", -1)],
+  ["bool 1", () => game.flags.set("example.switch", 1)],
+  ["int over", () => game.flags.set("example.counter", 2147483648)],
+  ["int under", () => game.flags.set("example.counter", -2147483649)],
+  ["int -5", () => game.flags.set("example.counter", -5)],
+  ["int text", () => game.flags.set("example.counter", "5")],
+  ["life over", () => player.setLife(13)],
+  ["life neg", () => player.setLife(-1)],
+  ["life 12", () => player.setLife(12)],
+  ["life by name 13", () => game.flags.set("PlayerStatus.Life", 13)],
+  ["rupees 1000", () => player.setRupees(1000)],
+  ["rupees -1", () => player.setRupees(-1)],
+  ["rupees 999", () => player.setRupees(999)],
+];
+let done = false;
+game.on("update", () => {
+  if (done) return;
+  done = true;
+  for (const [what, f] of tries) {
+    try { f(); log.info(what + ": ok"); } catch (e) { log.info(what + ": " + e.name + ": " + e.message); }
+  }
+  for (const name of ["example.switch", "example.counter", "PlayerStatus.Life", "PlayerStatus.CurrentRupee"])
+    log.info("now " + name + " " + game.flags.get(name));
+});
+"""
+WRITES_FLAGS = ["flag Sequence_IsChildhood 1 bool", "flag PlayerStatus.MaxLife 12", "flag example.option 0 enum",
+                "flag example.speed 0 float", "flag example.switch 0 bool", "flag example.counter 7",
+                "flag PlayerStatus.Life 4", "flag PlayerStatus.CurrentRupee 10"]
+WRITES_WANT = {
+    "deny age": "Denied", "deny hearts": "Denied", "unknown": "UnknownName", "enum": "Denied", "float": "Denied",
+    "bool 2": "BadArgument", "bool -1": "BadArgument", "bool 1": "ok", "int over": "BadArgument",
+    "int under": "BadArgument", "int -5": "ok", "int text": "BadArgument", "life over": "BadArgument",
+    "life neg": "BadArgument", "life 12": "ok", "life by name 13": "BadArgument", "rupees 1000": "BadArgument",
+    "rupees -1": "BadArgument", "rupees 999": "ok",
+}
+
+
+def murmur3(name):
+    """MurmurHash3 x86 32, seed 0: the game's flag hash (host/game/flags.c game_flag_hash)"""
+    b, h, m = name.encode("utf-8"), 0, 0xffffffff
+    mix = lambda k: (((((k * 0xcc9e2d51) & m) << 15 | ((k * 0xcc9e2d51) & m) >> 17) & m) * 0x1b873593) & m
+    n4 = len(b) // 4 * 4
+    for i in range(0, n4, 4):
+        h ^= mix(int.from_bytes(b[i:i + 4], "little"))
+        h = (((h << 13 | h >> 19) & m) * 5 + 0xe6546b64) & m
+    if len(b) & 3:
+        h ^= mix(int.from_bytes(b[n4:], "little"))
+    h ^= len(b)
+    h ^= h >> 16
+    h = (h * 0x85ebca6b) & m
+    h ^= h >> 13
+    h = (h * 0xc2b2ae35) & m
+    return h ^ (h >> 16)
+
+
+def check_write_names(c):
+    """The deny list and the ranges name the flags the host knows by hash: each name hashes to the constant the host's
+    source has for it, so a misspelt entry (which would deny nothing) fails here"""
+    writes = json.loads((ROOT / "modapi/packages/mod-tools/lib/schema.json").read_text(encoding="utf-8"))["writes"]
+    src = "".join((ROOT / f).read_text(encoding="utf-8") for f in
+                  ("host/game/state.h", "host/game/player.h", "host/hos_main.c", "host/oot_voice.c"))
+    c.eq("writes: murmur3 matches the host's own example", hex(murmur3("PlayerStatus.Life")), "0x31ab5580")
+    names = writes["deny"] + [r["flag"] for r in writes["ranges"]] + [r["maxFlag"] for r in writes["ranges"] if r["maxFlag"]]
+    for name in names:
+        h = "%08x" % murmur3(name)
+        c.true("writes: %s is a flag the host knows (0x%s)" % (name, h), re.search(r"0x%su\b" % h, src, re.I) is not None)
+
+
+def check_writes(exe, tmp, c):
+    check_write_names(c)
+    mid = "local/writes"
+    lines = run_direct(exe, tmp, "writes", WRITES_MAIN, grant=("state.read", "state.write"),
+                       before=["state play test-field child 12"] + WRITES_FLAGS, after=["frames 2", "trace"])
+    said = {}
+    for l in mod_lines(lines, mid):
+        what, _, rest = l.partition(": ")
+        if what in WRITES_WANT:
+            said[what] = rest.split(":", 1)[0]
+    c.eq("writes: each write taken or refused with its error", said, WRITES_WANT)
+    now = [l for l in mod_lines(lines, mid) if l.startswith("now ")]
+    c.eq("writes: the values the game holds after", now, ["now example.switch 1", "now example.counter -5",
+                                                          "now PlayerStatus.Life 12", "now PlayerStatus.CurrentRupee 999"])
+    trace = [l.split(" ")[1:] for l in lines if l.startswith("trace ") and l != "trace end"]
+    # (every attempt but "int text", which the generated thunk refuses for its type before writes.c is called)
+    c.eq("writes: the trace keeps every attempt that reached writes.c", len(trace), len(WRITES_WANT) - 1)
+    c.eq("writes: the trace's newest", trace[0] if trace else None,
+         [mid, "player.setRupees", "PlayerStatus.CurrentRupee", "10", "999", "ok"])
+    c.eq("writes: the trace's oldest", trace[-1] if trace else None,
+         [mid, "game.flags.set", "Sequence_IsChildhood", "0", "0", "Denied"])
+    c.true("writes: the mod's first write is at info, once", sum("changed the game" in l for l in lines) == 1 and
+           any(l.startswith("LOG %d " % 2) and "changed the game" in l for l in lines), "\n".join(lines))
+    denied = [l for l in mod_lines(lines, mid) if l.startswith("deny age: ")]
+    c.true("writes: Denied names the deny list", bool(denied) and "deny list" in denied[0], "\n".join(denied))
+
+    # outside play: refused (the title, a load), the flag untouched
+    for mode in ("title", "loading", "paused", "movie"):
+        lines = run_direct(exe, tmp / mode, "writes", WRITES_MAIN, grant=("state.read", "state.write"),
+                           before=["state %s" % mode] + WRITES_FLAGS, after=["frames 1"])
+        got = dict(l.partition(": ")[::2] for l in mod_lines(lines, mid) if l.partition(": ")[0] in ("bool 1", "life 12"))
+        c.true("writes: refused in %s" % mode, all(v.startswith("Denied") for v in got.values()) and len(got) == 2,
+               "\n".join(lines))
+        c.true("writes: nothing changed in %s" % mode, "now example.switch 0" in mod_lines(lines, mid), "\n".join(lines))
+
+    # without state.write: PermissionDenied, before anything is looked at, and nothing is traced
+    lines = run_direct(exe, tmp / "noperm", "writes", WRITES_MAIN, grant=("state.read",),
+                       before=["state play test-field child 12"] + WRITES_FLAGS, after=["frames 1", "trace"])
+    errs = {l.partition(": ")[0]: l.partition(": ")[2].split(":", 1)[0] for l in mod_lines(lines, mid)
+            if l.partition(": ")[0] in WRITES_WANT}
+    c.true("writes: every write needs state.write", set(errs.values()) == {"PermissionDenied"} and len(errs) == len(WRITES_WANT),
+           "\n".join(lines))
+    c.eq("writes: a write refused for its permission is not traced", [l for l in lines if l.startswith("trace ")], ["trace end"])
+
+    # the game does not take it (a flag moved, a missing setter): Denied, and traced
+    lines = run_direct(exe, tmp / "refused", "writes", WRITES_MAIN, grant=("state.read", "state.write"),
+                       before=["state play test-field child 12", "takes 0"] + WRITES_FLAGS, after=["frames 1"])
+    got = [l for l in mod_lines(lines, mid) if l.startswith("bool 1: ")]
+    c.true("writes: a write the game does not take is Denied", bool(got) and got[0].startswith("bool 1: Denied"), "\n".join(lines))
+
+    # a build without the feature: NotAvailable from the thunk, before writes.c
+    lines = run_direct(exe, tmp / "nofeature", "writes", WRITES_MAIN, grant=("state.read", "state.write"),
+                       before=["state play test-field child 12", "remove player.setLife"] + WRITES_FLAGS, after=["frames 1"])
+    got = [l for l in mod_lines(lines, mid) if l.startswith("life 12: ")]
+    c.true("writes: player.setLife absent is NotAvailable", bool(got) and got[0].startswith("life 12: NotAvailable"),
+           "\n".join(lines))
+    # the flag Link's field is missing in this build: NotAvailable, not UnknownName
+    lines = run_direct(exe, tmp / "noflag", "writes", WRITES_MAIN, grant=("state.read", "state.write"),
+                       before=["state play test-field child 12", "flag example.switch 0 bool"], after=["frames 1"])
+    got = [l for l in mod_lines(lines, mid) if l.startswith("rupees 999: ")]
+    c.true("writes: player.setRupees without its flag is NotAvailable", bool(got) and got[0].startswith("rupees 999: NotAvailable"),
+           "\n".join(lines))
+
+
 # ---- the example mod, as its fake-game tests run it ----
 
 def check_example(exe, tmp, c):
@@ -585,7 +729,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-modrt-") as t:
         tmp = Path(t)
         exe = build(a.cc, tmp)
-        for check in (check_prelude, check_budgets, check_values, check_loader, check_example):
+        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_example):
             sub = tmp / check.__name__
             sub.mkdir()
             try:
@@ -596,7 +740,7 @@ def main():
         print("FAIL:", f)
     if c.failures:
         return 1
-    print("the script runtime: the prelude, budgets, values, the loader and the example mod pass")
+    print("the script runtime: the prelude, budgets, values, the loader, writes and the example mod pass")
     return 0
 
 

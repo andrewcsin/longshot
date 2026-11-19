@@ -117,6 +117,7 @@ struct ModRt {
     char message[256];
     /* the fields of a service's own error (QuotaError's scope...), in lsapi_status_fields' order (modrt_error_fields) */
     char fields[2][128];
+    int writes;           /* writes the game took from this mod (writes.c): the first is logged at info, the rest at debug */
 };
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
@@ -190,6 +191,35 @@ bool modrt_game_has(lsapi_feature f);
 /* The Longshot release, as a version for the resolver ("v0.9.0-3-g1234567 (source ...)" is 0.9.0); 0 when the build's
    release is not a version (a build from an untagged checkout: "unknown") */
 int modrt_release(uint32_t *major, uint32_t *minor, uint32_t *patch);
+
+/* ---- writes (writes.c): game.flags.set and player's set functions ----
+
+   writes.c holds the rules (the deny list, the kinds and the ranges: longshot_api.h's lsapi_flag_*, from
+   modapi/schema/game.flags.toml) and the trace; the game's half below is services_game.c's (M3's flags service) or, in
+   the game-free tests, tests/modrt_test.c's scripted game. Called on the game's main thread at the acquire phase only. */
+
+/* The hash a flag is named by (host/game/flags.h game_flag_hash): the deny list is compared by it, not by spelling */
+uint32_t modrt_game_flag_hash(const char *name, size_t len);
+/* The flag of that hash: 1 with its kind ("bool", "int", or another kind's name: "enum", "uint", "float", "text") and,
+   for a bool or an int, its value now; 0 when the game has none; -1 when the game's flags are not made yet */
+int modrt_game_flag_find(uint32_t hash, const char **kind, int64_t *value);
+/* Writes a value writes.c checked to a "bool" or "int" flag: 1 when the game took it, 0 when not */
+int modrt_game_flag_write(uint32_t hash, const char *kind, int64_t value);
+
+/* One write a mod tried, kept for dev mode (the spec's `longshot-mod dev` shows them; until it exists, the log's debug
+   level has each, and the tests read them) */
+typedef struct {
+    int64_t at_ns;        /* hos_now_ns() */
+    char mod[64];         /* the mod's id */
+    char call[24];        /* "game.flags.set", "player.setLife"... */
+    char flag[64];        /* the flag's name (cut to fit) */
+    int64_t before;       /* its value before (0 when the write was refused before it was read) */
+    int64_t value;        /* the value asked for */
+    lsapi_status status;  /* LSAPI_OK: the game took it */
+} ModRtWrite;
+#define MODRT_WRITE_TRACE 64   /* writes kept, the newest first */
+/* The i-th newest write (0 the last): 1, or 0 when fewer were made */
+int modrt_write_trace(int i, ModRtWrite *out);
 
 /* ---- the loader (loader.c) ---- */
 

@@ -498,7 +498,7 @@ def load():
             fail("api.toml", "namespace '%s' has no file %s" % (ns, fname))
         files_used.add(fname)
         d = raw[fname]
-        keys(fname, d, ["namespace"], ["function", "event", "constant"])
+        keys(fname, d, ["namespace"], ["function", "event", "constant"] + (list(WRITE_TABLES) if ns == WRITES_NS else []))
         keys(fname + " [namespace]", d["namespace"], ["name", "since", "doc"], ["module", "implements"])
         if d["namespace"]["name"] != ns:
             fail(fname, "[namespace] name must be '%s'" % ns)
@@ -642,6 +642,8 @@ def load():
         features[name] = "field"
     s["features"] = [{"name": k, "kind": v} for k, v in sorted(features.items())]
 
+    s["writes"] = load_writes(raw.get(WRITES_NS + ".toml", {}) if WRITES_NS in ns_names else {}, s, version)
+
     check_c_names(s)
 
     used = {f["permission"] for n in s["namespaces"] for f in n["functions"] + n["events"]}
@@ -689,12 +691,100 @@ def module_exports(s, m):
     return out
 
 
+# ---- the write rules (game.flags.toml's [[writable]], [[deny]] and [[range]]) ----
+
+# The namespace whose file holds them, and the tables. Their one copy: the host's C, the fake game and the reference
+# are made from them, so a flag refused in the game is refused in the fake game and listed in the docs.
+WRITES_NS = "game.flags"
+WRITE_TABLES = ("writable", "deny", "range")
+# The flag kinds a write can name (host/game/flags.h's Bool and Int containers), and the most any range can span: a
+# 32-bit signed value, which is what both containers hold
+FLAG_KINDS = ("bool", "int")
+INT32 = (-(1 << 31), (1 << 31) - 1)
+# The record whose fields a range names (`field`, `maxField`), and the namespace whose set<Field> functions write them
+WRITES_RECORD = "PlayerState"
+WRITES_SETTERS = "player"
+
+
+def load_writes(d, s, version):
+    """The write rules, checked: kinds known and unique, a deny list of distinct flags, ranges inside their 32 bits,
+    on flags not denied, naming Player's int fields, and one player.set<Field> per range with a field (and back)."""
+    out = {"writable": [], "deny": [], "ranges": []}
+
+    def whole(where, v):
+        if not isinstance(v, int) or isinstance(v, bool) or not INT32[0] <= v <= INT32[1]:
+            fail(where, "expected a whole number within 32 bits (%d to %d)" % INT32)
+        return v
+
+    kinds = set()
+    for i, w in enumerate(d.get("writable", [])):
+        where = "%s.toml [[writable]] #%d" % (WRITES_NS, i + 1)
+        keys(where, w, ["kind", "since", "min", "max", "doc"])
+        if w["kind"] not in FLAG_KINDS or w["kind"] in kinds:
+            fail(where, "kind must be one of %s, each once" % ", ".join(FLAG_KINDS))
+        kinds.add(w["kind"])
+        check_since(where, w["since"], version)
+        lo, hi = whole(where + ".min", w["min"]), whole(where + ".max", w["max"])
+        if lo > hi:
+            fail(where, "min is above max")
+        out["writable"].append({"kind": w["kind"], "since": w["since"], "min": lo, "max": hi,
+                                "doc": text(where + ".doc", w["doc"])})
+    denied = set()
+    for i, e in enumerate(d.get("deny", [])):
+        where = "%s.toml [[deny]] #%d" % (WRITES_NS, i + 1)
+        keys(where, e, ["flag", "since", "doc"])
+        flag = text(where + ".flag", e["flag"])
+        if flag in denied or not flag.isascii() or any(c.isspace() for c in flag):
+            fail(where, "'%s' is listed twice, or is not one ASCII word" % flag)
+        denied.add(flag)
+        check_since(where, e["since"], version)
+        out["deny"].append({"flag": flag, "since": e["since"], "doc": text(where + ".doc", e["doc"])})
+    record = next((r for r in s["records"] if r["name"] == WRITES_RECORD), None)
+    int_fields = {f["name"] for f in record["fields"] if base_type(f["type"])["kind"] == "int"} if record else set()
+    seen = set()
+    for i, r in enumerate(d.get("range", [])):
+        where = "%s.toml [[range]] #%d" % (WRITES_NS, i + 1)
+        keys(where, r, ["flag", "since", "min", "max", "doc"], ["field", "maxFlag", "maxField"])
+        flag = text(where + ".flag", r["flag"])
+        if flag in seen or flag in denied:
+            fail(where, "'%s' has a range twice, or is denied (a denied flag needs no range)" % flag)
+        seen.add(flag)
+        check_since(where, r["since"], version)
+        lo, hi = whole(where + ".min", r["min"]), whole(where + ".max", r["max"])
+        if lo > hi:
+            fail(where, "min is above max")
+        if ("maxFlag" in r) != ("maxField" in r):
+            fail(where, "maxFlag and maxField go together (the flag, and the %s field it is)" % WRITES_RECORD)
+        for k in ("field", "maxField"):
+            if k in r and r[k] not in int_fields:
+                fail(where, "%s '%s' is not an int field of %s" % (k, r[k], WRITES_RECORD))
+        out["ranges"].append({"flag": flag, "field": r.get("field"), "since": r["since"], "min": lo, "max": hi,
+                              "maxFlag": r.get("maxFlag"), "maxField": r.get("maxField"),
+                              "doc": text(where + ".doc", r["doc"])})
+    # player.set<Field> writes the range whose field is <field>: one each way
+    fields = {r["field"] for r in out["ranges"] if r["field"]}
+    setters = set()
+    for n in s["namespaces"]:
+        if n["name"] != WRITES_SETTERS:
+            continue
+        for f in n["functions"]:
+            if re.fullmatch(r"set[A-Z][A-Za-z0-9]*", f["name"]):
+                field = f["name"][3].lower() + f["name"][4:]
+                if field not in fields:
+                    fail("%s.%s" % (n["name"], f["name"]), "no [[range]] of %s.toml has field = \"%s\"" % (WRITES_NS, field))
+                if [p["type"]["kind"] for p in f["params"]] != ["int"] or f["returns"]:
+                    fail("%s.%s" % (n["name"], f["name"]), "a set function takes one int and returns nothing")
+                setters.add(field)
+    for field in sorted(fields - setters):
+        fail("%s.toml [[range]] field %s" % (WRITES_NS, field), "no %s.set%s%s writes it"
+             % (WRITES_SETTERS, field[0].upper(), field[1:]))
+    return out
 # ---- C ----
 
 C_BUILTIN_TYPES = set("""str bytes handle value value_kind status context thread phase phase_info permission
     permission_info risk feature type_kind enum_desc field_desc record_desc scratch result ctx thunk function
     function_id event_id event_info constant const_thunk module namespace json bool_list int_list number_list
-    str_list""".split())
+    str_list flag_kind flag_kind_info flag_range""".split())
 C_SCRATCH = {"b", "i", "n", "s"}
 
 
@@ -1307,6 +1397,26 @@ def emit_header(s):
     w("#define LSAPI_CONSTANT_COUNT %d\n" % len(consts))
     w("extern const lsapi_constant lsapi_constants[LSAPI_CONSTANT_COUNT];\n\n")
 
+    wr = s["writes"]
+    w("/* ---- writes: the rules every flag write keeps (%s.toml's [[writable]], [[deny]] and [[range]]) ----\n"
+      "   The host applies them (host/modapi/writes.c), as the fake game does from the same tables. Each list ends with\n"
+      "   an empty entry, so a list with nothing in it still compiles. */\n\n" % WRITES_NS)
+    enum_block("lsapi_flag_kind", "LSAPI_FLAG_KIND_", [c_upper(k["kind"]) for k in wr["writable"]],
+               [k["doc"] for k in wr["writable"]])
+    w("/* A kind of flag a mod may write, and the values it takes. */\n")
+    w("typedef struct lsapi_flag_kind_info { const char *kind; int64_t min, max; } lsapi_flag_kind_info;\n")
+    w("extern const lsapi_flag_kind_info lsapi_flag_kinds[LSAPI_FLAG_KIND_COUNT + 1];\n\n")
+    w("/* The flags no mod writes, by the game's name (the host compares their hashes). */\n")
+    w("#define LSAPI_FLAG_DENY_COUNT %d\n" % len(wr["deny"]))
+    w("extern const char *const lsapi_flag_deny[LSAPI_FLAG_DENY_COUNT + 1];\n\n")
+    w("/* A flag whose values are bounded more than its kind: min to max, and at most max_flag's value now when there\n"
+      "   is one. field (and max_field): the Player field the flag is, which player.set<Field> writes. */\n")
+    w("typedef struct lsapi_flag_range {\n    const char *flag;\n    const char *field;  /* NULL: none */\n"
+      "    int64_t min, max;\n    const char *max_flag;  /* NULL: none */\n    const char *max_field;\n"
+      "} lsapi_flag_range;\n")
+    w("#define LSAPI_FLAG_RANGE_COUNT %d\n" % len(wr["ranges"]))
+    w("extern const lsapi_flag_range lsapi_flag_ranges[LSAPI_FLAG_RANGE_COUNT + 1];\n\n")
+
     # ---- the implementation ----
     w("#ifdef LSAPI_IMPLEMENTATION\n\n")
     for it in s["interfaces"]:
@@ -1651,6 +1761,23 @@ def emit_header(s):
         else:
             w("    { %d, %s, NULL, lsapi_const_%s },\n" % (ns_index[n["name"]], c_str(c["name"]), c_ident(c["path"])))
     w("};\n\n")
+
+    def c_int(v):
+        return "%dLL" % v if v >= 0 else "(-%dLL)" % -v
+    w("const lsapi_flag_kind_info lsapi_flag_kinds[LSAPI_FLAG_KIND_COUNT + 1] = {\n")
+    for k in wr["writable"]:
+        w("    { %s, %s, %s },\n" % (c_str(k["kind"]), c_int(k["min"]), c_int(k["max"])))
+    w("    { NULL, 0, 0 }\n};\n\n")
+    w("const char *const lsapi_flag_deny[LSAPI_FLAG_DENY_COUNT + 1] = {\n")
+    for e in wr["deny"]:
+        w("    %s,\n" % c_str(e["flag"]))
+    w("    NULL\n};\n\n")
+    w("const lsapi_flag_range lsapi_flag_ranges[LSAPI_FLAG_RANGE_COUNT + 1] = {\n")
+    for r in wr["ranges"]:
+        opt = lambda v: c_str(v) if v else "NULL"
+        w("    { %s, %s, %s, %s, %s, %s },\n" % (c_str(r["flag"]), opt(r["field"]), c_int(r["min"]), c_int(r["max"]),
+                                                opt(r["maxFlag"]), opt(r["maxField"])))
+    w("    { NULL, NULL, 0, 0, NULL, NULL }\n};\n\n")
     w("#endif  /* LSAPI_IMPLEMENTATION */\n\n")
     w("#ifdef __cplusplus\n}\n#endif\n\n#endif  /* LONGSHOT_MODAPI_LONGSHOT_API_H */\n")
     out = "".join(o)
@@ -1971,6 +2098,13 @@ def emit_json(s):
             "events": [{"name": e["name"], "path": e["path"], "permission": e["permission"], "phase": e["phase"],
                         "order": e["order"], "payload": e["payload"], "feature": e["feature"]} for e in n["events"]],
         } for n in s["namespaces"]],
+        # (the write rules, as host/modapi/writes.c applies them: lib/services.js applies these)
+        "writes": {
+            "writable": [{"kind": k["kind"], "min": k["min"], "max": k["max"]} for k in s["writes"]["writable"]],
+            "deny": [e["flag"] for e in s["writes"]["deny"]],
+            "ranges": [{"flag": r["flag"], "field": r["field"], "min": r["min"], "max": r["max"],
+                        "maxFlag": r["maxFlag"], "maxField": r["maxField"]} for r in s["writes"]["ranges"]],
+        },
     }
     return json.dumps(data, indent=1, ensure_ascii=False) + "\n"
 
@@ -2035,7 +2169,7 @@ def emit_reference(s):
     for m in s["modules"]:
         if not m["reserved"]:
             w("- [%s](#%s)\n" % (m["name"], md_anchor(m["name"])))
-    w("- [Types](#types)\n%s- [Errors](#errors)\n- [Phases](#phases)\n- [Features](#features)\n"
+    w("- [Writes](#writes)\n- [Types](#types)\n%s- [Errors](#errors)\n- [Phases](#phases)\n- [Features](#features)\n"
       "- [Reserved modules](#reserved-modules)\n\n" % ("- [Values](#values)\n" if s["value"] else ""))
     for m in s["modules"]:
         if m["reserved"]:
@@ -2100,6 +2234,28 @@ def emit_reference(s):
                                                                         else []) + ["NotAvailableError", "ArgumentError",
                                                                                     "LimitError"]))]
                 w("| | |\n|---|---|\n" + "".join("| %s | %s |\n" % r for r in rows) + "\n")
+    wr = s["writes"]
+    writers = ["`longshot.%s`" % f["path"] for n in s["namespaces"] for f in n["functions"]
+               if f["path"] == WRITES_NS + ".set" or (n["name"] == WRITES_SETTERS and f["name"].startswith("set"))]
+    w("## Writes\n\nThe rules every write keeps (%s), checked in this order: a flag on the deny list is refused\n"
+      "(`Denied`); so is any write outside play (`Denied`); a name this build lacks is `UnknownName` (a set function\n"
+      "of `player`: `NotAvailable`); a flag of a kind not listed below is refused (`Denied`); and a value outside its\n"
+      "kind's values or its range is refused (`BadArgument`), never clamped. [Writes](writes.md) explains them and\n"
+      "what a write means for a save.\n\n" % ", ".join(writers))
+    w("### Kinds a mod may write\n\n| Kind | Values | Since | How |\n|---|---|---|---|\n")
+    for k in wr["writable"]:
+        w("| `%s` | %d to %d | %s | %s |\n" % (k["kind"], k["min"], k["max"], k["since"], " ".join(k["doc"].split())))
+    w("\n### Flags no mod writes\n\n| Flag | Since | Why |\n|---|---|---|\n")
+    for e in wr["deny"]:
+        w("| `%s` | %s | %s |\n" % (e["flag"], e["since"], " ".join(e["doc"].split())))
+    w("\n### Ranges\n\n| Flag | Player field | Values | Since | Why |\n|---|---|---|---|---|\n")
+    for r in wr["ranges"]:
+        bound = "%d to %d" % (r["min"], r["max"])
+        if r["maxFlag"]:
+            bound = "%d to `%s` (`%s`) now, at most %d" % (r["min"], r["maxFlag"], r["maxField"], r["max"])
+        w("| `%s` | %s | %s | %s | %s |\n" % (r["flag"], "`%s`" % r["field"] if r["field"] else "", bound, r["since"],
+                                             " ".join(r["doc"].split())))
+    w("\n")
     w("## Types\n\nExported by the module `longshot` as TypeScript types.\n\n")
     w("### Event\n\nAn event's object: `on(listener, options?)` calls `listener` with the payload each time the event fires,\n"
       "from the next time on, and returns a [Subscription](#subscription). Listeners run in the mods' load order, then in\n"

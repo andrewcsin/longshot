@@ -2,7 +2,8 @@
 
    The one reader of them: the Debug tab's tools and the map line (host/hos_main.c), the control bridge's samples and
    their changes scan (host/oot_state_tap.c), the boss heart containers (host/oot_heart_containers.c) and the Voice
-   Language option (host/oot_voice.c) all come here. Before, hos_main.c called the game's own getters (f_8022d9c0 for a
+   Language option (host/oot_voice.c) all come here, and so do script mods' writes (host/modapi/writes.c: Int flags here,
+   switches through the game's setter in flag_set.c). Before, hos_main.c called the game's own getters (f_8022d9c0 for a
    Bool, f_80cd0ea0 for a String64) from Link's update, with a second copy of the layout for its writes, and
    oot_voice.c walked the Enum container a third way: f_8022d9c0 reads the Bool entries as this does (+24 entries, +16
    their count, +32 the table, +44 its size, the value at +22), and the String64 getter hands back the entry's text pointer
@@ -110,6 +111,16 @@ int game_flag_set_bool(uint64_t mgr, uint32_t hash, int value) {
     if (!p) return 0;
     *p = value ? 1 : 0;
     HOS_WRITTEN(p, 1);
+    return 1;
+}
+
+int game_flag_set_int(uint64_t mgr, uint32_t hash, int32_t value) {
+    const uint64_t e = game_flag_entry(mgr, GAME_FLAG_INT, hash);
+    uint8_t *const p = e ? (uint8_t *)hos_guest_range(e + game_flag_layout[GAME_FLAG_INT].value, 4) : NULL;
+    if (!p) return 0;
+    if ((uintptr_t)p & 3) memcpy(p, &value, 4);
+    else __atomic_store_n((uint32_t *)p, (uint32_t)value, __ATOMIC_RELAXED);   /* (one store: a reader sees old or new) */
+    HOS_WRITTEN(p, 4);
     return 1;
 }
 

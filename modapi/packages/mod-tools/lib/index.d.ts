@@ -19,6 +19,20 @@ export interface Fault {
   readonly stack: string;
 }
 
+/** One write the mod tried (game.flags.set, player.setLife...): the fake game's twin of the game's dev-mode trace. */
+export interface WriteRecord {
+  readonly frame: number;
+  readonly call: string;
+  readonly flag: string;
+  /** The flag's value before, or null when the write was refused before it was read. */
+  readonly before: number | null;
+  readonly value: number;
+  /** "ok", or the name of the error the mod got. */
+  readonly result: "ok" | longshot.ErrorName;
+}
+
+export type FlagKind = "bool" | "int" | "enum" | "uint" | "float" | "text";
+
 export interface FakeGameOptions {
   modDir?: string;
   manifest?: object;
@@ -48,6 +62,7 @@ export declare class FakeGame {
   readonly time: number;
   readonly logs: LogLine[];
   readonly faults: Fault[];
+  readonly writes: WriteRecord[];
   readonly started: boolean;
   readonly stopped: boolean;
   grant(...permissions: Permission[]): this;
@@ -59,7 +74,9 @@ export declare class FakeGame {
     & { position?: Partial<Vec3>; velocity?: Partial<Vec3> })): this;
   enterMap(map: string, options?: { age?: Age; timeOfDay?: number }): this;
   toTitle(): this;
-  setFlag(name: string, value: number): this;
+  setFlag(name: string, value: number, options?: { kind?: FlagKind }): this;
+  /** A flag's value now (after the mod's writes), or undefined when the fake game has no such flag. */
+  flag(name: string): number | undefined;
   /** Before start(): what `version` says for the session. */
   setVersion(partial: Partial<Omit<Version, "api">>): this;
   hasFeature(name: string): boolean;

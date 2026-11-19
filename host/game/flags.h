@@ -40,6 +40,14 @@ int game_flag_float(uint64_t mgr, uint32_t hash, float *f);
 int game_flag_text(uint64_t mgr, uint32_t hash, char *buf, size_t size);
 /* a Bool flag's live byte written (the game's own setter also queues the save's copy: this does not): 0 when none */
 int game_flag_set_bool(uint64_t mgr, uint32_t hash, int value);
+/* a Bool flag set through the game's own Bool setter (mgr, value, hash), which queues the change for the live value and the
+   save's copy and applies it at the game's next update (host/game/flag_set.c; host/hos_main.c's teleport calls it for the
+   minimap flag). Called from a guest thread only (game_call's rule: the acquire phase's main thread is one): 0 when the
+   build has no such function, mgr is 0, or the call was refused */
+#define GAME_FLAG_SETTER_BOOL 0x806a2b20ULL
+int game_flag_set_bool_queued(uint64_t mgr, uint32_t hash, int value);
+/* an Int flag's live value written in place (32 bits; the host knows no setter of the game's for Int flags): 0 when none */
+int game_flag_set_int(uint64_t mgr, uint32_t hash, int32_t value);
 /* a Bool64bitKey flag (named by an actor's 64-bit placement id, at GameDataMgr + 0xc58: the count at +0, the entries at +8,
    16 bytes each, the id at +0 and the value at +12): 1 set, 0 not, -1 not known. *at keeps where id was found, so a read
    after the first is one entry, not a search (-1: not found yet) */

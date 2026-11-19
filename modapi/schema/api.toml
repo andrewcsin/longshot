@@ -158,6 +158,12 @@ handle, a Proxy) are each refused with ArgumentError naming where in the value i
 copy: changing it changes nothing stored. `-0` comes back as `0`, and an object's keys come back in JavaScript's own \
 order (whole-number keys first)."""
 
+[[error]]
+name = "WriteRefusedError"
+doc = """Longshot refuses to make this change to the game: the flag is on the deny list (the reference's Writes), \
+it is of a kind no mod writes, or the game is not where a write is safe (only in play: Link in a map, nothing \
+loading, no event or movie playing). The message says which."""
+
 # ---- permissions ----
 # Only the permissions something in the schema needs. The rest of the spec's table (12.4) arrives with the namespaces
 # that use them. "none" is not a permission: it is what a member that needs no grant says.
@@ -173,3 +179,11 @@ name = "storage"
 risk = "low"
 told = "Can keep its own data on this PC"
 since = "0.1"
+
+[[permission]]
+name = "state.write"
+risk = "medium"
+told = "Can change your game and what gets saved"
+since = "0.1"
+# (spec 12.4.) What it allows: game.flags.set and player's set functions, inside the deny list and the ranges of
+# game.flags.toml. docs/modding/writes.md says what a write means for a save.

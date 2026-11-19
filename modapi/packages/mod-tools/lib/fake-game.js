@@ -16,7 +16,7 @@ import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
-import { ApiError, constants as constantValues, events as eventPayloads, services } from "./services.js";
+import { ApiError, WRITES, constants as constantValues, events as eventPayloads, services } from "./services.js";
 import { FakeStorage } from "./storage.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -33,6 +33,11 @@ const FEATURES = new Set(schema.features.map((f) => f.name));
 const MODULES = new Map(schema.modules.map((m) => [m.name, m]));
 const PERMISSIONS = new Set(schema.permissions.map((p) => p.name));
 const RECORDS = new Map(schema.records.map((r) => [r.name, r]));
+// The flags that are Link's fields (the write ranges' field and maxField): in the fake game they read and write
+// setPlayer's values while no test set them with setFlag, as the game's player.state() reads those flags
+const PLAYER_FLAGS = new Map(WRITES.ranges.flatMap((r) => [[r.flag, r.field], [r.maxFlag, r.maxField]])
+  .filter(([flag, field]) => flag && field));
+const FLAG_KINDS = ["bool", "int", "enum", "uint", "float", "text"];
 
 // The fake must implement the schema exactly: a function or event added there and not here fails loudly.
 (function matchSchema() {
@@ -194,6 +199,9 @@ export class FakeGame {
     /** Link, or null when there is none (the title screen, loading): what player.state() gives */
     this._player = null;
     this._flags = new Map();
+    this._flagKinds = new Map();
+    /** Every write the mod tried: {frame, call, flag, before, value, result} (result "ok" or the error's name). */
+    this.writes = [];
     this._subscribers = new Map();
     this._logWindow = { second: -1, lines: 0, dropped: 0 };
     this._faultsReported = 0;
@@ -353,12 +361,24 @@ export class FakeGame {
     return this._storage.snapshot();
   }
 
-  /** Sets a flag; a flag exists in the fake game's name list once set. */
-  setFlag(name, value) {
+  /**
+   * Sets a flag; a flag exists in the fake game's name list once set. kind: the game's container it is in, which
+   * decides whether a mod may write it (lib/schema.json's writes): "bool" (a switch), "int" (a counter, the default),
+   * or "enum", "uint", "float", "text", which no mod writes.
+   */
+  setFlag(name, value, { kind = "int" } = {}) {
     if (typeof name !== "string" || !Number.isSafeInteger(value))
       throw new Error("setFlag(name, value): a name and a whole number (a switch is 0 or 1)");
+    if (!FLAG_KINDS.includes(kind))
+      throw new Error(`setFlag: kind must be one of ${FLAG_KINDS.join(", ")}`);
     this._flags.set(name, value);
+    this._flagKinds.set(name, kind);
     return this;
+  }
+
+  /** A flag's value as the game holds it now (after the mod's writes), or undefined when there is no such flag. */
+  flag(name) {
+    return this._flagExists(name) ? this._flagValue(name) : undefined;
   }
 
   /** The Longshot release and the game build `version` reports: {longshot, gameBuild}. Before start(): it is fixed
@@ -515,6 +535,27 @@ export class FakeGame {
   }
 
   // ---- inside ----
+
+  // A flag exists once set, and Link's flags (PLAYER_FLAGS) while he is present, as the game's are in a map
+  _flagExists(name) {
+    return this._flags.has(name) || (PLAYER_FLAGS.has(name) && this._player.present);
+  }
+
+  _flagValue(name) {
+    return this._flags.has(name) ? this._flags.get(name) : this._player[PLAYER_FLAGS.get(name)];
+  }
+
+  _flagKind(name) {
+    return this._flagKinds.get(name) ?? "int";
+  }
+
+  // (a write that passed writeFlag's checks: the flag, and Link's field when it is one)
+  _writeFlag(name, value) {
+    if (this._flags.has(name))
+      this._flags.set(name, value);
+    if (PLAYER_FLAGS.has(name))
+      this._player = { ...this._player, [PLAYER_FLAGS.get(name)]: value };
+  }
 
   _bridge(op, a, b) {
     try {

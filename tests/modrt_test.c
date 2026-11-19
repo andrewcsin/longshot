@@ -1,5 +1,5 @@
-/* The script runtime (host/modapi/runtime.c, bindings.c, services.c, loader.c) with a stub host and a scripted game in
-   place of host/modapi/services_game.c, for tests/test_modrt.py. No game: the host's few functions, the frame phases
+/* The script runtime (host/modapi/runtime.c, bindings.c, services.c, loader.c, writes.c) with a stub host and a scripted
+   game in place of host/modapi/services_game.c, for tests/test_modrt.py. No game: the host's few functions, the frame phases
    (host/game/phases.h) and the game's state are this file's, driven by commands on stdin, one a line:
 
      grant <perm>...              the grants of the next `run` (default: none)
@@ -14,7 +14,11 @@
      frames <n>                   n game frames: the acquire phase's callbacks in their order (or, after `run`, the events)
      state <mode> [map age time]  game.state (map "-" for none)
      player <present> <life> <maxLife> <rupees> <x> <y> <z>   (present 0: player.state() is null)
-     flag <name> <value>          game.flags (names "sleep:<ms>" sleep in native code, for the budgets)
+     flag <name> <value> [kind]   game.flags (names "sleep:<ms>" sleep in native code, for the budgets); kind: the
+                                  game's container, bool, int (the default), enum, uint, float or text
+     takes <0|1>                  whether the game takes the writes writes.c lets through (default 1)
+     trace                        the writes kept (host/modapi/writes.c), newest first: "trace <mod> <call> <flag>
+                                  <before> <value> <status>" each, then "trace end"
      remove <feature>             this build lacks the feature
      advance <seconds>            the clock moves on (fault windows)
      heapused                     "heapused <bytes>" of every running mod
@@ -100,8 +104,9 @@ static lsapi_game_state state;
 static char map[64];
 static lsapi_player_state player;
 static bool player_present;
-static struct { char name[64]; int64_t value; } flags[64];
+static struct { char name[64]; int64_t value; char kind[8]; } flags[64];
 static int nflags;
+static int takes = 1;
 static char removed[16][48];
 static int nremoved;
 
@@ -145,6 +150,31 @@ lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, bool *present, lsapi_player
     *out = player;
     out->frame = modrt_frame_no;
     return LSAPI_OK;
+}
+
+/* the writes' game half (host/modapi/writes.c holds the rules): flags by an FNV-1a hash of their names */
+uint32_t modrt_game_flag_hash(const char *name, size_t len) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; i++) h = (h ^ (unsigned char)name[i]) * 16777619u;
+    return h;
+}
+static int flag_by_hash(uint32_t hash) {
+    for (int i = 0; i < nflags; i++)
+        if (modrt_game_flag_hash(flags[i].name, strlen(flags[i].name)) == hash) return i;
+    return -1;
+}
+int modrt_game_flag_find(uint32_t hash, const char **kind, int64_t *value) {
+    const int i = flag_by_hash(hash);
+    if (i < 0) return 0;
+    *kind = flags[i].kind;
+    *value = flags[i].value;
+    return 1;
+}
+int modrt_game_flag_write(uint32_t hash, const char *kind, int64_t value) {
+    const int i = flag_by_hash(hash);
+    if (i < 0 || !takes || strcmp(kind, flags[i].kind)) return 0;
+    flags[i].value = value;
+    return 1;
 }
 
 /* ---- test natives on a directly run mod's global ---- */
@@ -269,9 +299,18 @@ int main(void) {
             player_present = atoi(argv[1]) != 0;
             player.life = atoll(argv[2]), player.max_life = atoll(argv[3]), player.rupees = atoll(argv[4]);
             player.position = (lsapi_vec3){atof(argv[5]), atof(argv[6]), atof(argv[7])};
-        } else if (!strcmp(c, "flag") && argc == 3 && nflags < 64) {
+        } else if (!strcmp(c, "flag") && (argc == 3 || argc == 4) && nflags < 64) {
             snprintf(flags[nflags].name, sizeof flags[nflags].name, "%s", argv[1]);
+            snprintf(flags[nflags].kind, sizeof flags[nflags].kind, "%s", argc == 4 ? argv[3] : "int");
             flags[nflags++].value = atoll(argv[2]);
+        } else if (!strcmp(c, "takes") && argc == 2) {
+            takes = atoi(argv[1]);
+        } else if (!strcmp(c, "trace")) {
+            ModRtWrite w;
+            for (int i = 0; modrt_write_trace(i, &w); i++)
+                printf("trace %s %s %s %lld %lld %s\n", w.mod, w.call, w.flag, (long long)w.before, (long long)w.value,
+                       w.status == LSAPI_OK ? "ok" : lsapi_status_names[w.status]);
+            printf("trace end\n");
         } else if (!strcmp(c, "remove") && argc == 2 && nremoved < 16) {
             snprintf(removed[nremoved++], sizeof removed[0], "%s", argv[1]);
         } else if (!strcmp(c, "advance") && argc == 2) {

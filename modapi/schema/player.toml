@@ -1,4 +1,6 @@
-# The module "longshot/player": Link, read-only. `set` (state.write) comes in M7.
+# The module "longshot/player": Link: read (state.read), and his life and rupees written (state.write). A set function
+# writes the flag its field is (game.flags.toml's [[range]] names it) with the same checks as game.flags.set. His position
+# is not written: the host moves Link only by a map change through the game's event (the Debug tab's teleport).
 
 [namespace]
 name = "player"
@@ -14,3 +16,25 @@ cache = "frame"
 doc = """Link as he is now, or null when there is no Link: on the title screen, the file select and while a map \
 loads. The record is frozen, and the same object for every call within one game frame (its `frame` says which)."""
 returns = { type = "PlayerState?", doc = "Link in this frame, or null." }
+
+[[function]]
+name = "setLife"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Sets Link's health, in quarter hearts, from 0 to his heart containers (`maxLife`), in play only. The same \
+write as `game.flags.set` of his life flag, with its range: a value outside is refused, not clamped. Whether 0 \
+makes him fall at once or at the next hit is the game's."""
+params = [{ name = "life", type = "int", doc = "Quarter hearts, 0 to `player.state().maxLife`." }]
+throws = ["WriteRefusedError"]
+
+[[function]]
+name = "setRupees"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Sets the rupees Link carries, from 0 to 999 (his wallet's size once the host reads it: `player.wallet`), in \
+play only. The same write as `game.flags.set` of his rupee flag, with its range: a value outside is refused, not \
+clamped."""
+params = [{ name = "rupees", type = "int", doc = "The new count, 0 to 999." }]
+throws = ["WriteRefusedError"]

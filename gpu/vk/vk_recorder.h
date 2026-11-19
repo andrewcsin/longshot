@@ -174,6 +174,12 @@ inline size_t g_publish_bytes = 1024;
 /// change it
 constexpr uint64_t kSpinDefault = 5000000;
 inline uint64_t g_spin_ns = kSpinDefault;
+/// (THREAD) whether this CPU takes kSpinDefault's long spin, asked with RX_VK_RECORDER_SPIN_US unset (vk_replay.cpp
+/// recorder_long_spin, set before anything runs: an Intel CPU); false: the adaptive spin. Not every CPU gains: on a Ryzen 9
+/// 7900X with an RTX 3090 (Linux, 19 Nov 2026, two runs each), where each core sets its own clock, the 5 ms spin lost 6-11% in
+/// Hyrule Field (90.2 -> 80.3 fps standing) and 3-5% in the Market, with a higher p99: a core kept spinning takes the power the
+/// game's cores boost with, or shares a physical core with one of them. Null (the checks): the long spin
+inline bool (*g_spin_long)() = nullptr;
 constexpr uint64_t kSpinLo = 20000, kSpinHi = 200000;
 inline bool g_stats_log = true;   // (RX_VK_RECORDER_STATS=0: no stats line every 10 s)
 /// (THREAD) RX_VK_RECORDER_OWN=1: a recording slot's own command pool resets and begins, and its descriptor pool's reset, at the
@@ -222,6 +228,7 @@ inline int mode_init() {
             if (atoi(mb) > 0) g_ring_bytes = size_t(std::min(atoi(mb), 1024)) << 20;
         if (const char* s = getenv("RX_VK_RECORDER_STATS")) g_stats_log = atoi(s) != 0;
         if (const char* s = getenv("RX_VK_RECORDER_SPIN_US")) g_spin_ns = (uint64_t)std::max(0, atoi(s)) * 1000;   // (0: adaptive)
+        else if (g_spin_long && !g_spin_long()) g_spin_ns = 0;   // (not an Intel CPU: adaptive, g_spin_long above)
         g_own = env_on("RX_VK_RECORDER_OWN");
         const char* idle = getenv("RX_VK_RECORDER_IDLE");
         g_idle_wait = idle && !strcmp(idle, "wait");

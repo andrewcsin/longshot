@@ -62,6 +62,7 @@
 #include "readback_late.h"
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
+#include "vk_bug_report.h"   // (longshot: cpu_name, for the recorder's idle spin)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -6815,6 +6816,12 @@ bool async_on() {
 // recorder thread's half (menu_recorder_thread: On, or Auto from 6 cores), not the render thread's: on 4 cores Auto has the
 // render thread alone, as the recorder thread beside it was the slowest there, 18 Nov)
 [[maybe_unused]] const bool rec_setting_hooked = (rec::g_setting_thread = menu_recorder_thread, true);
+// (the recorder's idle spin: 5 ms on an Intel CPU, whose cores the short sleeps of the adaptive spin let its clock control
+// slow; adaptive elsewhere, where the long spin cost fps on a Ryzen: vk_recorder.h g_spin_long. From cpuid's brand string)
+static bool recorder_long_spin() {
+    return bug_report::cpu_name().find("Intel") != std::string::npos;
+}
+[[maybe_unused]] const bool rec_spin_hooked = (rec::g_spin_long = recorder_long_spin, true);
 
 void readback_fell_back(int what) {
     (what == 0 ? bh_st.rb_fallback : what == 1 ? bh_st.tex_page_only : what == 2 ? bh_st.tex_exact : bh_st.rb_exact)++;

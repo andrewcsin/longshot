@@ -203,7 +203,7 @@ Permission names are the API's, listed with what the player is told in the permi
 | `ui.<name>` (`ui.hud`, `ui.settings`, ...), `gfx.world`, `gfx.textures`, `audio`, `storage`, `content.patch` | draw, play sounds, keep its own data, change game data in checked ways |
 | `session` | messages with players in your room |
 | `state.write`, `actors.write`, `items.grant`, `input.write`, `camera.write`, `gfx.shader` | change the game |
-| `net:<scheme>://<host>[:<port>]` | talk to one server. Written for each origin of `net` (or listed here directly, which declares it too). The scheme the network reaches is `wss` or `https`; `http` and `ws` are taken here and never reached. A lower-case host; no path |
+| `net:<scheme>://<host>[:<port>]` | talk to one server. Written for each origin of `net` (or listed here directly, which declares it too). Scheme `wss` or `https` only: `ws:` and `http:` are refused. A lower-case host; no path |
 | `romfs.read`, `save.flags` | read the game's files / change the save's format |
 | `net:*`, `net.lan`, `romfs.provide` | any server / your home network / game files made at run time |
 | `memory.read`, `memory.write`, `hooks.unsafe`, `exefs` | full access to the running game: **unsafe** |

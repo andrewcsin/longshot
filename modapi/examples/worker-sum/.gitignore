@@ -1,0 +1,7 @@
+# node_modules from npm install, dist/ from longshot-mod build and packages from longshot-mod pack: none is committed
+# (this example's tests run its sources in the fake game).
+node_modules/
+dist/
+*.lsmod
+# Written by longshot-mod build (and check) from mod.json's "requires".
+longshot-env.d.ts

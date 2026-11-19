@@ -64,12 +64,24 @@ export function originOf(url) {
   return { scheme, origin: `${scheme}://${host}${port}`, rest: m[4] ?? "/" };
 }
 
+/**
+ * An origin as a manifest writes it ("wss://host[:port]", "https://host[:port]": a lower-case host, a port of 1 to 65535
+ * with no leading zero, no path), as host/mod_manifest.c's net_origin takes it: its normalized origin (the default port,
+ * 443, dropped, as host/broker_net.c bnet_origin_of and the host's grants compare it), or null. An explicit ":443" is
+ * taken and is the same origin as none.
+ */
+export function originDecl(s) {
+  const m = typeof s === "string" ? /^(wss|https):\/\/([a-z0-9.-]{1,253})(?::([1-9][0-9]{0,4}))?$/.exec(s) : null;
+  if (!m || m[2].startsWith(".") || m[2].startsWith("-") || m[2].endsWith(".") || m[2].endsWith("-") || m[2].includes(".."))
+    return null;
+  if (m[3] !== undefined && Number(m[3]) > 65535)
+    return null;
+  return `${m[1]}://${m[2]}${m[3] === undefined || Number(m[3]) === 443 ? "" : ":" + Number(m[3])}`;
+}
+
 /** Whether a string is a permission to one origin, "net:wss://host[:port]" or "net:https://host[:port]". */
 export function isOriginPermission(p) {
-  if (typeof p !== "string" || !p.startsWith("net:"))
-    return false;
-  const o = originOf(p.slice(4));
-  return o !== null && o.origin === p.slice(4);
+  return typeof p === "string" && p.startsWith("net:") && originDecl(p.slice(4)) !== null;
 }
 
 /**
@@ -101,7 +113,7 @@ export function manifestProblems(manifest) {
   }
   if (manifest.net !== undefined) {
     const n = manifest.net;
-    if (!Array.isArray(n) || n.some((o) => typeof o !== "string" || (o !== "*" && originOf(o)?.origin !== o)))
+    if (!Array.isArray(n) || n.some((o) => typeof o !== "string" || (o !== "*" && originDecl(o) === null)))
       problems.push(`"net" must be a list of origins, "wss://host[:port]" or "https://host[:port]" in lower case with no `
         + `path, or "*" (any server)`);
     else if (new Set(n).size !== n.length)
@@ -298,10 +310,11 @@ class FakeNet {
   /** The fake server at an origin ("wss://echo.example.org", "https://api.example.org"); { local: true } for one on the
    *  player's own network, which only net.lan reaches. Made at its first call. */
   server(origin, { local = false } = {}) {
-    const o = originOf(origin);
-    if (!o || o.origin !== origin)
+    const decl = originDecl(origin);   // (":443" is the default port: the same server as none)
+    if (decl === null)
       throw new Error(`net.server: "${origin}" is not an origin ("wss://host[:port]" or "https://host[:port]", lower case, `
         + "no path)");
+    origin = decl;
     if (!this.servers.has(origin))
       this.servers.set(origin, new FakeServer(this, origin, local));
     const s = this.servers.get(origin);
@@ -309,8 +322,14 @@ class FakeNet {
     return s;
   }
 
+  // (a grant as the manifest wrote it, "net:wss://x.org:443", compared normalized, as host/modapi/loader.c keeps it)
   _granted(mod, origin) {
-    return mod.granted.has("net:*") || mod.granted.has("net:" + origin);
+    if (mod.granted.has("net:*"))
+      return true;
+    for (const p of mod.granted)
+      if (isOriginPermission(p) && originDecl(p.slice(4)) === origin)
+        return true;
+    return false;
   }
 
   _inFlight(mod) {

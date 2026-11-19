@@ -16,7 +16,9 @@ behind it is described for contributors in [broker-net.md](../broker-net.md). Th
 ```
 
 - `net` lists the origins the mod may reach: `wss://host[:port]` for WebSockets and `https://host[:port]` for requests.
-  No path, no `ws:` or `http:` (the network is encrypted or not used). The host is written in lower case.
+  No path, no `ws:` or `http:` (the network is encrypted or not used). The host is written in lower case. A port is
+  1 to 65535; `:443` is the default port, so `wss://x.org:443` and `wss://x.org` are one origin (each is granted as the
+  manifest writes it).
 - Each origin is a permission, `net:<origin>`, that the player grants: the Mods tab says "Can talk to ap.example.org".
   It is required, unless the manifest lists it in `optionalPermissions` too (then the mod starts without it, and its
   requests there are refused until it is granted).

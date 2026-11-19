@@ -18,6 +18,8 @@ exefs_patches.txt, no game data: Windows' own file calls on Windows, host/posix'
 - a mod switched off: its built-in module stays in the game until it is built again, counted in the log's "stay in it until
   it is built again" with the module line of a mod that is gone; one not built in is "not built in while it is off";
 - a mod whose code is not accepted: the warning's note, no module state of its own, and the log says why;
+- a code module or a patch file built in for good and edited since: the old version stays in the game until a build (on:
+  the mod waits whole; off: its code stays), never "not built in", and hos_mod_build is true either way;
 - ten modules and the three game modules in one mod: every name in the detail line; on Linux, four more in another case,
   said as "and 4 more" (the names that do not fit are counted, not dropped);
 - one log line per module, naming the mod and the file.
@@ -65,12 +67,14 @@ const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no 
 const char *hos_romfs_dir;
 void hos_mods_init(const char *image_path);
 int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled);
+int hos_mod_build(int i);
 int main(void) {
     hos_romfs_dir = getenv("TEST_ROMFS");
     hos_mods_init(NULL);
     const char *name, *detail, *note;
     int on;
-    for (int i = 0; hos_mod_info(i, &name, &detail, &note, &on); i++) printf("mod %s|%d|%s|%s\n", name, on, detail, note);
+    for (int i = 0; hos_mod_info(i, &name, &detail, &note, &on); i++)
+        printf("mod %s|%d|%s|%s|%d\n", name, on, detail, note, hos_mod_build(i));
     return 0;
 }
 '''
@@ -175,6 +179,9 @@ def main():
         put(m / "08-off-waiting/exefs/subsdk7", module)
         put(m / "09-not-accepted/exefs/subsdk7", module)
         put(m / "10-accepted-since/exefs/subsdk7", module)
+        put(m / "12-edited-on/exefs/subsdk7", module + b"edited")    # (built in as `module`, edited since: on, and off)
+        put(m / "13-edited-off/exefs/subsdk7", module + b"edited")
+        put(m / "14-patch-edited-off/exefs/p.ips", patch + b"edited")   # (a patch file applied for good, edited since)
         for i in range(10):
             put(m / "11-many/exefs" / ("subsdk%d" % i), module)
         for name in ("main", "sdk", "rtld") + (() if WINDOWS else ("SUBSDK0", "SUBSDK1", "SUBSDK2", "SUBSDK3")):
@@ -189,6 +196,8 @@ def main():
             line("02-left-out", "0123456789ABCDEF.ips", patch, "code") + line("02-left-out", "subsdk9", module + b"\1", "unsupported", why) +
             line("07-off-built", "subsdk7", module, "module") + line("10-accepted-since", "subsdk7", module, "unaccepted",
                                                                      "not accepted yet: the Mods tab asks first") +
+            line("12-edited-on", "subsdk7", module, "module") + line("13-edited-off", "subsdk7", module, "module") +
+            line("14-patch-edited-off", "p.ips", patch, "code") +
             line("99-gone", "subsdk7", module, "module"), encoding="utf-8")
 
         def entry(name, on=True, accept=True):
@@ -196,20 +205,39 @@ def main():
             return dict({"id": "local/" + name, "enabled": on}, **({"accepted": h} if accept and h else {}))
         listed = [entry("01-built"), entry("02-left-out"), entry("03-several"), entry("04-patch-only"), entry("05-romfs-only"),
                   entry("06-switched-off", False), entry("07-off-built", False), entry("08-off-waiting", False),
-                  entry("09-not-accepted", accept=False), entry("10-accepted-since"), entry("11-many")]
+                  entry("09-not-accepted", accept=False), entry("10-accepted-since"), entry("11-many"), entry("12-edited-on"),
+                  entry("13-edited-off", False), entry("14-patch-edited-off", False)]
         (game / "mods.json").write_text(json.dumps({"mods": listed}), encoding="utf-8")
         env = dict(os.environ, HOS_MODS=str(m), TEST_ROMFS=str(game / "romfs"), TEST_GAME_EXE=str(exe))
         r = subprocess.run([str(exe)], env=env, cwd=game, capture_output=True, text=True, timeout=60)
         check(r.returncode == 0, "the fixture failed (exit %d)\n%s%s" % (r.returncode, r.stdout, r.stderr))
         out = r.stdout
-        mods = {}
+        mods, builds = {}, {}
         for text in out.splitlines():
             if text.startswith("mod "):
-                name, on, detail, note = text[4:].split("|")
+                name, on, detail, note, needs = text[4:].split("|")
                 mods[name] = (on == "1", detail, note)
+                builds[name] = needs == "1"
         check(set(mods) == {"01-built", "02-left-out", "03-several", "04-patch-only", "05-romfs-only", "06-switched-off",
-                            "07-off-built", "08-off-waiting", "09-not-accepted", "10-accepted-since", "11-many"},
+                            "07-off-built", "08-off-waiting", "09-not-accepted", "10-accepted-since", "11-many", "12-edited-on",
+                            "13-edited-off", "14-patch-edited-off"},
               "the mods listed: %s\n%s" % (sorted(mods), out))
+
+        # (a module or patch file built in for good and edited since: the version the build took runs until the next build.
+        # On: the mod waits whole for the build; off: its code stays. Never "not built in" while the old version runs)
+        changed = "1 of its ExeFS files changed since the build: the version built in then stays in the game until it is built again."
+        on, detail, note = mods["12-edited-on"]
+        check(on and note.startswith(WAITS) and changed in note and "not built in" not in note and builds["12-edited-on"],
+              "an edited built-in module, on: %r %r" % (note, builds["12-edited-on"]))
+        on, detail, note = mods["13-edited-off"]
+        check(not on and changed in note and "its code (code modules) stays in the game until the next build" in note and
+              "not built in" not in note and builds["13-edited-off"], "an edited built-in module, off: %r %r" % (note, builds))
+        on, detail, note = mods["14-patch-edited-off"]
+        check(not on and changed in note and "its code (ExeFS patches) stays in the game until the next build" in note and
+              "not applied while it is off" not in note and builds["14-patch-edited-off"],
+              "an edited patch file applied for good, off: %r %r" % (note, builds))
+        check("log: mods: 14-patch-edited-off: ExeFS p.ips: edited since the build: the version built in before stays" in out and
+              "log: mods: 13-edited-off: ExeFS subsdk7: a code module: edited since the build" in out, "the edited files' log:\n" + out)
 
         on, detail, note = mods["01-built"]
         check(on and detail == "ExeFS: 1 code module (subsdk9), built into the game." and note == "",
@@ -277,7 +305,7 @@ def main():
             start = "log: mods: %s: ExeFS %s: %s" % (mod, f, ("a code module: " + said) if said else "replaces the game's own module")
             check(any(text.startswith(start) for text in logged), "no log line %r in:\n%s" % (start, "\n".join(logged)))
         check(sum(text.startswith("log: mods: 11-many: ") for text in logged) == (13 if WINDOWS else 17), "a log line a module of 11-many")
-        check("log: mods: 2 ExeFS files (patch files and code modules) built into the game belong to mods that are off or gone" in out,
+        check("log: mods: 4 ExeFS files (patch files and code modules) built into the game belong to mods that are off or gone" in out,
               "the built-in modules of a mod switched off and of a gone mod are not counted as staying until a build:\n" + out)
         check("-off-by-name: ExeFS" not in out, "a mod off by its name was looked into")
     print("PASS: code modules on the Mods tab and in the log by the build's list: built in, left out with why, waiting, off, "

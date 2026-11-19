@@ -5770,7 +5770,7 @@ std::atomic<uint32_t> present_kind{0};   // (vk_framegen.cpp: 1 while a made fra
 // the swapchain had no image free, twice a frame with frame interpolation.
 std::mutex present_image_mu;
 static bool present_out(uint32_t index, std::unique_lock<std::mutex>& qk);   // (present_image's end, below)
-static bool acquire_ahead_wanted();   // (RX_VK_ACQUIRE_AHEAD, after present_image)
+static bool acquire_ahead_wanted();   // (acquire ahead: AMD's Windows driver, RX_VK_ACQUIRE_AHEAD; after present_image)
 static void acquire_ahead();
 thread_local PendingPresent* present_defer_into = nullptr;
 static VkFence present_copy_done = VK_NULL_HANDLE;   // (present_image's copy, while it presents: the presenter thread may take it)
@@ -5807,24 +5807,38 @@ struct HeldImage {
     bool held = false;
     uint32_t index = 0;
     uint64_t generation = 0;   // (dev.swapchain_generation it was acquired from)
-    // (RX_VK_ACQUIRE_AHEAD=1: acquired right after the present before, acquire_ahead, not at a present that found it busy. Its
+    // (acquire ahead: acquired right after the present before, acquire_ahead, not at a present that found it busy. Its
     // present waits for it up to kImageFreeNs, as for an image acquired then; only then is it held as above)
     bool ahead = false;
 };
 static HeldImage held_image;
-/// RX_VK_ACQUIRE_AHEAD's value, read once (0, off, no, false or unset: off) and logged at the first present
-static bool acquire_ahead_set() {
+/// Whether the next image is asked for right after each present: device_policy.h's acquire_ahead (AMD's own driver on
+/// Windows), with RX_VK_ACQUIRE_AHEAD over it (0 off, anything else on; read once by device_policy_env). Which way it went
+/// is logged at the first present
+static bool acquire_ahead_on() {
     static const bool on = [] {
-        const bool v = env_on("RX_VK_ACQUIRE_AHEAD");
-        logf("vk: acquire ahead: %s", v ? "on: the next image asked for right after each present (RX_VK_ACQUIRE_AHEAD=1; "
-                                          "measured so far on AMD's Windows driver in a window)"
-                                        : "off (RX_VK_ACQUIRE_AHEAD=1: on)");
+        const bool v = dev.policy.acquire_ahead;
+        if (dev.policy.set(Sw::acquire_ahead))
+            logf("vk: acquire ahead: %s, set by RX_VK_ACQUIRE_AHEAD",
+                 v ? "on: the next image asked for right after each present" : "off: each image asked for at its present (#1458's order)");
+        else if (v)
+            logf("vk: acquire ahead: on by default with AMD's Windows driver: the next image asked for right after each present "
+                 "(RX_VK_ACQUIRE_AHEAD=0: off)");
+        else
+            logf("vk: acquire ahead: off by default with this driver: each image asked for at its present, #1458's order "
+                 "(RX_VK_ACQUIRE_AHEAD=1: on)");
         return v;
     }();
     return on;
 }
-// (RX_VK_ACQUIRE_AHEAD=1 only: what the presents waited for the window's image, the acquire and its fence, said every 600
-// presents; and what became of the images asked for a present ahead. present_image_mu)
+/// The image-wait counter below: only with RX_VK_ACQUIRE_AHEAD set to on, for A/B runs (a player's log gets no line every
+/// 600 presents, and the default costs nothing)
+static bool acquire_ahead_counted() {
+    static const bool v = acquire_ahead_on() && dev.policy.set(Sw::acquire_ahead);
+    return v;
+}
+// (RX_VK_ACQUIRE_AHEAD set to on only: what the presents waited for the window's image, the acquire and its fence, said every
+// 600 presents; and what became of the images asked for a present ahead. present_image_mu)
 struct ImageWaits {
     int64_t ns = 0;
     uint32_t presents = 0, ahead = 0, ahead_free = 0, ahead_waited = 0, ahead_dropped = 0, ahead_not_given = 0;
@@ -5969,7 +5983,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     if (!was_held && !acquire_fence_ready()) return;   // (no fence to acquire with: the frame is not shown)
     if (was_held) index = held_image.index;   // (acquired at an earlier present, not free then: no other acquire meanwhile)
     VkResult res = VK_SUCCESS;
-    const bool image_count = acquire_ahead_set();   // (image_waits: with the switch only, so that off costs nothing)
+    const bool image_count = acquire_ahead_counted();   // (image_waits: RX_VK_ACQUIRE_AHEAD set only, the default costs nothing)
     const int64_t image_t0 = image_count ? fps_clock() : 0;
     if (!was_held) res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, VK_NULL_HANDLE, acquire_fence, &index);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
@@ -6169,28 +6183,29 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     const uint64_t generation = dev.swapchain_generation;
     const bool shown = present_out(index, qk);
     present_copy_done = VK_NULL_HANDLE;
-    // (RX_VK_ACQUIRE_AHEAD=1: the next present's image asked for now, with the queue's lock let go, so that its fence has the
-    // next frame to be signaled in. Only after a game frame's present that was made, on the swapchain it was copied for)
+    // (acquire ahead: the next present's image asked for now, with the queue's lock let go, so that its fence has the next
+    // frame to be signaled in. Only after a game frame's present that was made, on the swapchain it was copied for)
     if (acquire_ahead_wanted() && shown && src && generation == dev.swapchain_generation) {
         if (qk.owns_lock()) qk.unlock();
         acquire_ahead();
     }
 }
 
-// (longshot) RX_VK_ACQUIRE_AHEAD=1 (off by default; 0 or unset: each image asked for at its own present, #1458's order). Since
-// #1376 the window's image is waited for on the CPU, at its present, on every GPU: in its fence (image_free) where the driver
-// hands the image back from vkAcquireNextImageKHR at once (AMD's on Windows), in the acquire itself where it waits there
-// (NVIDIA's, Mesa's). Asked for right after the present before, the image has the next frame's work to come back in, whichever
-// part holds the wait. Measured so far on AMD's Windows driver only: in a window the system gave the image back at its next
-// composition and the render thread waited 2.8-3.2 ms a frame for it (RX 9070 XT, driver 26.11.1, a 1280x720 window on a
-// 144 Hz desktop; full screen 0). The rules, the same on every GPU and system:
+// (longshot) Acquire ahead: on by default with AMD's own driver on Windows (device_policy.h acquire_ahead), off with every
+// other driver (each image asked for at its own present, #1458's order); RX_VK_ACQUIRE_AHEAD=0 turns it off, =1 on with any
+// driver for A/B runs. Since #1376 the window's image is waited for on the CPU, at its present, on every GPU: in its fence
+// (image_free) where the driver hands the image back from vkAcquireNextImageKHR at once (AMD's on Windows), in the acquire
+// itself where it waits there (NVIDIA's, Mesa's). Asked for right after the present before, the image has the next frame's
+// work to come back in, whichever part holds the wait. Measured on AMD's Windows driver: in a window the system gave the
+// image back at its next composition and the render thread waited 2.8-3.2 ms a frame for it (RX 9070 XT, driver 26.11.1, a
+// 1280x720 window on a 144 Hz desktop; full screen 0). The rules, the same on every GPU and system where it is on:
 // - Never waited for here: a timeout of 0, so a driver that waits in the acquire never holds the render thread after the
 //   present. None given at once (VK_NOT_READY, VK_TIMEOUT), or out of date, or the surface lost: nothing is out, and the next
-//   present acquires as without the switch (and meets the same result there, as before; on Linux its 100 ms timeout still
+//   present acquires as when it is off (and meets the same result there, as before; on Linux its 100 ms timeout still
 //   tells a window that is not shown).
 // - At most one image asked for ahead, none while one is held, and only with an unsignaled fence that is not in use
 //   (acquire_fence_ready). Right after frame generation is turned off its last presents ahead may still hold images of
-//   their own; the image asked for ahead is then one more out, as the next present's own acquire would be without the switch.
+//   their own; the image asked for ahead is then one more out, as the next present's own acquire would be when it is off.
 // - The swapchain is one thread's at a time: present_image_mu is held (frame generation's presents and its latency log take
 //   it too), and the presenter thread is off. The queue's lock is not held: the replay's submits go on meanwhile.
 // - Its present waits for it up to kImageFreeNs as for an image acquired then, and only then holds it (#1376's path). A
@@ -6198,13 +6213,13 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
 // - Not while frame generation runs (its presents ahead hold images of their own), with the presenter thread on, or under
 //   FIFO (V-Sync On, or a driver's only mode: the acquire is what paces there): each image asked for at its present, as before.
 static bool acquire_ahead_wanted() {
-    if (!acquire_ahead_set()) return false;
+    if (!acquire_ahead_on()) return false;
     const int why = framegen_on() ? 1 : present_thread_on() ? 2
                     : dev.swap_mode != VK_PRESENT_MODE_IMMEDIATE_KHR && dev.swap_mode != VK_PRESENT_MODE_MAILBOX_KHR ? 3 : 0;
     static int told = -1;
     if (why != told) {
         told = why;
-        static const char* const whys[] = {"", "frame generation runs", "the presenter thread is on (RX_VK_PRESENT_THREAD=1)",
+        static const char* const whys[] = {"", "frame generation runs", "the presenter thread is on",
                                            "the swapchain is FIFO (V-Sync On, or the window's only mode)"};
         if (why) logf("vk: acquire ahead: not now, %s: each image asked for at its present", whys[why]);
         else logf("vk: acquire ahead: each next image asked for right after the present");

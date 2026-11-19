@@ -83,6 +83,7 @@ Before this rule each site parsed its own switch, in seven ways. What changed wi
 | `RX_VK_STAGING_KEEP_MB` | empty, a word | 0 (no arena kept) | the PC's default |
 | `RX_VK_STAGING_KEEP_MB` | a negative number | a huge size (every arena kept) | ignored |
 | the three sizes and the workers | digits followed by anything (`64MB`) | the digits | ignored |
+| `RX_VK_ACQUIRE_AHEAD` (an attempt, off on every PC, until it became AMD's Windows driver's default) | empty | off | the PC's default |
 
 `0` and `1` mean what they did on every one of them, and `RX_VK_NO_INVARIANT` reads every value as it did.
 

@@ -189,6 +189,11 @@ inline unsigned program_workers_in_play(unsigned cpus, unsigned usable) {
 /// the driver allows under 8 GB, each frame's own allowance
 inline bool squeeze_damped(uint64_t allowed) { return allowed < vram_compact::GLOBAL_MIN_GRAPHICS_REQ; }
 
+/// Whether the window's next image is asked for right after each present (vk_replay.cpp acquire_ahead_wanted): AMD's own
+/// driver on Windows, which hands the image back from vkAcquireNextImageKHR at once and leaves the wait to the acquire's
+/// fence. Every other driver keeps #1458's order (each image asked for at its present) until it is measured there
+inline bool acquire_ahead_default(VkDriverId driver, bool windows) { return windows && driver == VK_DRIVER_ID_AMD_PROPRIETARY; }
+
 /// A number switch's value: decimal digits only (no sign, no space, nothing after), from lo to hi. false for anything
 /// else, which device_policy_env ignores and says so: atoi read "off" as 0 and a negative size as a huge one
 inline bool parse_number(const char* text, uint64_t lo, uint64_t hi, uint64_t& out) {
@@ -228,7 +233,7 @@ inline bool parse_decimal(const char* text, double hi, double& out) {
 /// The fields a switch can set (device_policy_env), for DevicePolicy::set and the log's mark
 enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
-    occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers,
+    occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
     fetch_bounds, nan_bits, gather_offset,   // (device_policy_fixes_env's three)
     count
 };
@@ -406,6 +411,13 @@ struct DevicePolicy {
     // NVIDIA: a queue kept for the presenter thread, which is itself off. The study of these rules doubts it: nothing
     // uses the queue. RX_VK_PRESENT_THREAD. Site (create_device), step 5
     bool presenter_queue = false;
+    // AMD's own driver on Windows: the window's next image asked for right after each present (policy_rule::
+    // acquire_ahead_default). That driver hands the image back from vkAcquireNextImageKHR at once and the wait is in the
+    // acquire's fence, which a window's composition signals about 3 ms later: the render thread waited 2.8-3.2 ms a frame
+    // for it at each present, and asked for a present ahead it waited for none (RX 9070 XT, 26.11.1, a 1280x720 window on a
+    // 144 Hz desktop, uncapped: 64.6 -> 70.0 fps). RX_VK_ACQUIRE_AHEAD: 0 off, anything else on (any driver, for A/B runs).
+    // Read (vk_replay.cpp acquire_ahead_on)
+    bool acquire_ahead = false;
     // Linux with NVIDIA's own driver and 20 GB of RAM or less: the pipeline cache's file may be left unread, where
     // NVIDIA's own cache is warm and programs load at create (pcache_load.h decides with those). RX_VK_PCACHE_LOAD. Site
     // (vk_draw.cpp pcache_load_off), step 4
@@ -557,6 +569,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.fsr4_tune = f.amd();
     p.gpu_clock_peak = f.amd() && f.deck_apu();
     p.presenter_queue = f.nvidia();
+    p.acquire_ahead = acquire_ahead_default(f.driver_id, f.windows);
     p.pcache_small_pc = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && (f.ram >> 20) && (f.ram >> 20) <= 20480;
 
     // sizes
@@ -649,6 +662,7 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
     flag(Sw::pcache_fetch_lock, "RX_VK_PCACHE_FETCH_LOCK", p.pcache_fetch_lock);
     flag(Sw::split_before_draw, "RX_VK_SPLIT_BEFORE_DRAW", p.split_before_draw);
     flag(Sw::occ_copy, "RX_VK_OCC_COPY", p.occ_copy);
+    flag(Sw::acquire_ahead, "RX_VK_ACQUIRE_AHEAD", p.acquire_ahead);
     {   // (off only: the tuning rewrites AMD's shaders for AMD's GPUs, and a value that says on leaves the default)
         const char* e = nullptr;
         if (word("RX_VK_FSR4_TUNE", e) == 0) p.fsr4_tune = false, mark(Sw::fsr4_tune, "RX_VK_FSR4_TUNE", e);
@@ -774,6 +788,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("fsr4_tune", p.fsr4_tune, p.set(Sw::fsr4_tune));
         l.flag("gpu_clock_peak", p.gpu_clock_peak);
         l.flag("presenter_queue", p.presenter_queue);
+        l.flag("acquire_ahead", p.acquire_ahead, p.set(Sw::acquire_ahead), "26.11.1");
         l.flag("pcache_small_pc", p.pcache_small_pc);
         line(l.text);
     }

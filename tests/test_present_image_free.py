@@ -76,15 +76,19 @@ struct VkSubmitInfo2 { int sType; const void* pNext = nullptr; int flags = 0; ui
     const VkCommandBufferSubmitInfo* pCommandBufferInfos = nullptr; uint32_t signalSemaphoreInfoCount = 0;
     const VkSemaphoreSubmitInfo* pSignalSemaphoreInfos = nullptr; };
 struct Extent { uint32_t width = 1920, height = 1080; };
+enum class Sw { acquire_ahead };
+struct Policy {   // (device_policy.h's acquire_ahead off, as with every driver but AMD's on Windows: #1458's order)
+    bool acquire_ahead = false;
+    bool set(Sw) const { return false; }
+};
 struct Device { int device = 1; VkSwapchainKHR swapchain = 1; uint64_t swapchain_generation = 0; Extent swap_extent;
-    std::vector<VkSemaphore> swap_rendered{901, 902, 903, 904}; std::mutex present_mu; } dev;
+    std::vector<VkSemaphore> swap_rendered{901, 902, 903, 904}; std::mutex present_mu; Policy policy; } dev;
 struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; VkSemaphore acquired = 14; };
 namespace fps_stats { enum { kGpuWait, kPace }; }
 namespace gpu_wait_stats { struct Exclude { Exclude() {} }; }   // (vk_work.h: a wait left out of the GPU wait counts)
 void fps_wait(int, int64_t) {}
 int64_t fps_clock() { return 0; }
 template<class... T> void logf(const char*, T...) {}
-bool env_on(const char*) { return false; }   // (RX_VK_ACQUIRE_AHEAD unset: #1458's order, which this test checks)
 void present_thread_drain() {}
 bool invalidate_lost_surface(VkResult) { return true; }
 bool create_swapchain(uint32_t, uint32_t) { return true; }

@@ -1,4 +1,4 @@
-"""RX_VK_ACQUIRE_AHEAD=1: the window's next image is asked for right after a present, and #1376's hang stays impossible.
+"""Acquire ahead: the window's next image is asked for right after a present, and #1376's hang stays impossible.
 
 Since #1458 the swapchain's image is waited for on the CPU at its present (present_image: the acquire's fence, image_free).
 AMD's driver on Windows hands the image back from vkAcquireNextImageKHR at once and leaves the wait to the fence; in a window
@@ -10,12 +10,21 @@ the present to the function's end) are cut out of gpu/vk/vk_replay.cpp, with the
 held image, the image-wait counter) and the ahead acquire after it, and compiled against a model of a presentation engine:
 an acquire hands an image back at once and its fence is signaled a while later (AMD's driver on Windows), or never while
 the window is hidden; or, NVIDIA-like, the wait is in the acquire and a timeout of 0 gives none. Each platform's side of the
-source's _WIN32 lines is compiled on its own. The fixture runs with RX_VK_ACQUIRE_AHEAD unset, =0 and =1. Checked:
+source's _WIN32 lines is compiled on its own.
 
-- unset and =0: one acquire in each present, before its copy, waited for there (#1458's order);
-- =1: the acquire for present k+1 made after present k's vkQueuePresentKHR, with the queue's lock let go and a timeout of 0;
-  never two images out; present k+1 does not wait when the fence was signaled meanwhile; the counter line says so
-  (and unset or =0 logs none: the switch costs nothing while off);
+It is on by default with AMD's own driver on Windows and off with every other driver (device_policy.h's acquire_ahead,
+whose rule tests/test_device_policy.py checks on its made-up PCs), and RX_VK_ACQUIRE_AHEAD=0 or =1 is read over that
+default (device_policy_env). The fixture runs each platform side six ways: the default off (another driver) and on (AMD's
+Windows driver), each with the switch unset, =0 and =1, and dev.policy as device_policy_env leaves it. Checked:
+
+- off (another driver's default, or =0): one acquire in each present, before its copy, waited for there (#1458's order);
+- on (AMD's Windows driver's default, or =1): the acquire for present k+1 made after present k's vkQueuePresentKHR, with
+  the queue's lock let go and a timeout of 0; never two images out; present k+1 does not wait when the fence was signaled
+  meanwhile;
+- the first present's line says which way it went: on or off by the driver's default (and the switch that turns it the
+  other way), or set by RX_VK_ACQUIRE_AHEAD; once;
+- the image-wait counter only with the switch set to on: every 600 presents a line saying the images were asked for ahead
+  and found free; by default (on or off) and with =0 none (the default costs nothing, and a player's log gets no line);
 - =1, the image still not free at its present: waited for up to kImageFreeNs, shown, no frame dropped;
 - =1, #1458's own case (the window hidden): no copy waits on the GPU for the image, no copy into an image not given back,
   no other acquire while it is held, and the frames are shown again once it is given back;
@@ -30,8 +39,10 @@ source's _WIN32 lines is compiled on its own. The fixture runs with RX_VK_ACQUIR
 Broken variants that must fail: the ahead acquire before the present is queued; the wait at the present removed (a late
 image dropped); the drop at a new swapchain removed; the FIFO gate removed; the ahead acquire with a timeout; the frame
 generation gate removed; the presenter thread's gate removed; an out-of-date answer to the ahead acquire taken as an image;
-the present's wait for a hidden window's image not bounded at 250 ms; the switch's value ignored (run unset); the
-image-wait counter run with the switch off (run unset).
+the present's wait for a hidden window's image not bounded at 250 ms; the policy ignored, on with every driver (run with
+another driver's default); the policy ignored, off with AMD's Windows driver (run with its default); the image-wait counter
+with the switch off (another driver's default); the counter by AMD's default too, not only with =1; the first present's line
+not saying the default went on by the driver.
 
 No GPU.
 
@@ -84,9 +95,14 @@ struct QueueLock {   // (dev.present_mu: the replay's submits take it; held or n
     void unlock() { held = false; }
     bool try_lock() { return held ? false : (held = true); }
 };
+enum class Sw { acquire_ahead };
+struct Policy {   // (device_policy.h's acquire_ahead: the PC's default, RX_VK_ACQUIRE_AHEAD over it; main sets it)
+    bool acquire_ahead = false, by_switch = false;
+    bool set(Sw) const { return by_switch; }
+};
 struct Device { int device = 1; VkSwapchainKHR swapchain = 1; uint64_t swapchain_generation = 0; Extent swap_extent;
     std::vector<VkSemaphore> swap_rendered{901, 902, 903, 904}; QueueLock present_mu;
-    VkPresentModeKHR swap_mode = VK_PRESENT_MODE_IMMEDIATE_KHR; } dev;
+    VkPresentModeKHR swap_mode = VK_PRESENT_MODE_IMMEDIATE_KHR; Policy policy; } dev;
 struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; };
 namespace fps_stats { enum { kGpuWait, kPace }; }
 namespace gpu_wait_stats { struct Exclude { Exclude() {} }; }
@@ -99,10 +115,6 @@ template<class... T> void logf(const char* f, T... a) {
     if constexpr (sizeof...(T) == 0) std::snprintf(b, sizeof b, "%s", f);
     else std::snprintf(b, sizeof b, f, a...);
     logs.push_back(b);
-}
-bool env_on(const char* name) {   // (gpu/vk/compat/longshot_env.h's rule, for the values the check sets)
-    const char* v = std::getenv(name);
-    return v && *v && std::strcmp(v, "0") != 0;
 }
 void present_thread_drain() {}
 bool invalidate_lost_surface(VkResult) { return true; }
@@ -248,7 +260,13 @@ const std::string* last_log(const char* start) {
 }
 
 int main() {
-    const bool on = env_on("RX_VK_ACQUIRE_AHEAD");
+    {   // (the mode: the driver's default, then the switch over it by device_policy_env's rule, for the values the check sets)
+        const char* d = std::getenv("MODEL_DEFAULT_ON");
+        dev.policy.acquire_ahead = d && std::strcmp(d, "1") == 0;
+        if (const char* e = std::getenv("RX_VK_ACQUIRE_AHEAD"); e && *e)
+            dev.policy.acquire_ahead = std::strcmp(e, "0") != 0, dev.policy.by_switch = true;
+    }
+    const bool on = dev.policy.acquire_ahead, counted = on && dev.policy.by_switch;
     @@INIT@@
     // 1. the window seen, the image back 3 ms after its acquire, frames of 10 ms: 600 presents
     int64_t waited = 0, waited_later = 0;
@@ -270,12 +288,26 @@ int main() {
     {
         const std::string* l = last_log("vk: the window's image (600 presents): waited for ");
         double ms = -1;
-        if (!on && l) problem("switch off: a counter line for the window's image (the switch must cost nothing while off)");
-        else if (on && (!l || std::sscanf(l->c_str(), "vk: the window's image (600 presents): waited for %lf", &ms) != 1))
-            problem("switch on: no counter line for the window's image after 600 presents");
-        else if (on && (ms > 0.01 || l->find("asked for a present ahead") == std::string::npos ||
-                        l->find(" 0 waited for there") == std::string::npos))
-            problem("switch on: the counter line does not say the images were asked for ahead and found free");
+        if (!counted && l)
+            problem("a counter line for the window's image without RX_VK_ACQUIRE_AHEAD set to on (a player's log gets none)");
+        else if (counted && (!l || std::sscanf(l->c_str(), "vk: the window's image (600 presents): waited for %lf", &ms) != 1))
+            problem("RX_VK_ACQUIRE_AHEAD=1: no counter line for the window's image after 600 presents");
+        else if (counted && (ms > 0.01 || l->find("asked for a present ahead") == std::string::npos ||
+                             l->find(" 0 waited for there") == std::string::npos))
+            problem("RX_VK_ACQUIRE_AHEAD=1: the counter line does not say the images were asked for ahead and found free");
+    }
+    {   // (the first present's line: which way it went, and why; once)
+        int said = 0;
+        const std::string* first = nullptr;
+        for (const std::string& l : logs)
+            if ((l.rfind("vk: acquire ahead: on", 0) == 0 || l.rfind("vk: acquire ahead: off", 0) == 0) && !said++) first = &l;
+        const char* want = dev.policy.by_switch ? (on ? "vk: acquire ahead: on: " : "vk: acquire ahead: off: ")
+                           : on ? "vk: acquire ahead: on by default with AMD's Windows driver"
+                                : "vk: acquire ahead: off by default with this driver";
+        if (said != 1) problem("the first present's line on which way acquire ahead went is not said once");
+        else if (first->rfind(want, 0) != 0) problem("the first present's line does not say which way it went, and why");
+        else if (dev.policy.by_switch && first->find("set by RX_VK_ACQUIRE_AHEAD") == std::string::npos)
+            problem("the first present's line does not say RX_VK_ACQUIRE_AHEAD set it");
     }
     // 2. the image back 20 ms after its acquire, frames of 10 ms, the presents on a queue of their own: none dropped
     delay_ns = 20 * kMs, present_unlocks = true;
@@ -386,8 +418,9 @@ int main() {
         if (submits != s2 + 2) problem("no copies after the out-of-date swapchain was made again");
     }
     if (problems) return 1;
-    std::printf("PASS (%s, %s): %s; late, hidden and given back, swapchain made again, gates, NVIDIA-like, device lost, out of date\n",
-                PLATFORM, MODE, on ? "the next image asked for after each present and found free" : "#1458's order kept");
+    std::printf("PASS (%s, %s): %s%s; late, hidden and given back, swapchain made again, gates, NVIDIA-like, device lost, out of "
+                "date\n", PLATFORM, MODE, on ? "the next image asked for after each present and found free" : "#1458's order kept",
+                counted ? ", the counter line" : "");
     return 0;
 }
 '''
@@ -420,14 +453,26 @@ BROKEN = [
     ("the present's wait for a hidden window's image not bounded at 250 ms (30 s)",
      "constexpr uint64_t kImageFreeNs = 250000000ull;",
      "constexpr uint64_t kImageFreeNs = 30000000000ull;"),
-    ("the switch's value ignored (run unset)",
-     'const bool v = env_on("RX_VK_ACQUIRE_AHEAD");\n        logf(',
-     'const bool v = true;\n        logf(',
-     (None,)),
-    ("the image-wait counter run with the switch off (run unset)",
-     "const bool image_count = acquire_ahead_set();",
+    ("the policy ignored: on with every driver (another driver's default, unset)",
+     "        const bool v = dev.policy.acquire_ahead;",
+     "        const bool v = true;",
+     ((False, None),)),
+    ("the policy ignored: off with AMD's Windows driver (its default, unset)",
+     "        const bool v = dev.policy.acquire_ahead;",
+     "        const bool v = false;",
+     ((True, None),)),
+    ("the image-wait counter with the switch off (another driver's default, unset)",
+     "const bool image_count = acquire_ahead_counted();",
      "const bool image_count = true;",
-     (None,)),
+     ((False, None),)),
+    ("the image-wait counter by AMD's default too, not only with =1 (its default, unset)",
+     "acquire_ahead_on() && dev.policy.set(Sw::acquire_ahead);",
+     "acquire_ahead_on();",
+     ((True, None),)),
+    ("the first present's line not saying the default went on by the driver (AMD's default, unset)",
+     '"vk: acquire ahead: on by default with AMD\'s Windows driver: the next image asked for right after each present "',
+     '"vk: acquire ahead: on: the next image asked for right after each present "',
+     ((True, None),)),
 ]
 
 
@@ -449,18 +494,24 @@ def fixture(replay, windows, mode):
             + FIXTURE_HEAD + platform_side(helpers, windows) + platform_side(ahead, windows) + body)
 
 
+# (the driver's default: off, another driver's; on, AMD's own on Windows), and RX_VK_ACQUIRE_AHEAD over it (None: unset)
+MODES = [(False, None), (False, "0"), (False, "1"), (True, None), (True, "0"), (True, "1")]
+
+
 def build_and_run(cxx, replay, windows, temp, name, modes, quiet=False):
-    """Compiles the fixture and runs it under each RX_VK_ACQUIRE_AHEAD value of modes: whether every run passed"""
+    """Compiles the fixture and runs it in each of modes (the driver's default, RX_VK_ACQUIRE_AHEAD): whether every run passed"""
     cpp, exe = Path(temp) / (name + ".cpp"), Path(temp) / (name + ".exe")
     ok = True
-    for value in modes:
-        src = fixture(replay, windows, "RX_VK_ACQUIRE_AHEAD=" + (value if value is not None else "unset"))
+    for default_on, value in modes:
+        src = fixture(replay, windows, "default %s, RX_VK_ACQUIRE_AHEAD=%s" % ("on" if default_on else "off",
+                                                                            value if value is not None else "unset"))
         cpp.write_text(src, encoding="utf-8")
         subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
                         "-Wno-unused-parameter", "-Wno-unused-function", "-Wno-missing-field-initializers", str(cpp), "-o",
                         str(exe)], check=True)
         env = dict(os.environ)
         env.pop("RX_VK_ACQUIRE_AHEAD", None)
+        env["MODEL_DEFAULT_ON"] = "1" if default_on else "0"
         if value is not None:
             env["RX_VK_ACQUIRE_AHEAD"] = value
         r = subprocess.run([str(exe)], env=env, timeout=30, capture_output=quiet, text=True)
@@ -477,13 +528,14 @@ def main():
     failed = False
     with tempfile.TemporaryDirectory(prefix="present-acquire-ahead-") as temp:
         for windows in (True, False):
-            failed |= not build_and_run(a.cxx, replay, windows, temp, "Windows" if windows else "Linux", (None, "0", "1"))
+            failed |= not build_and_run(a.cxx, replay, windows, temp, "Windows" if windows else "Linux", MODES)
         for what, old, new, *modes in BROKEN:
             if replay.count(old) != 1:
                 print("FAIL: the broken variant '%s' finds its place %d times, not once (the source changed?)" % (what, replay.count(old)))
                 failed = True
                 continue
-            if build_and_run(a.cxx, replay.replace(old, new), True, temp, "broken", modes[0] if modes else ("1",), quiet=True):
+            if build_and_run(a.cxx, replay.replace(old, new), True, temp, "broken", modes[0] if modes else ((False, "1"),),
+                             quiet=True):
                 print("FAIL: the broken variant '%s' passes: the check does not see it" % what)
                 failed = True
             else:

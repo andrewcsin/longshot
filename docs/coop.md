@@ -3394,7 +3394,7 @@ while it is open, and the respawn's quiet seconds wait the same way. A friend wh
 seconds (so his pause does not wipe the room, and does not let the other player die in the meantime). The forced-down test switch counts its updates only while a friend stands, so a friend's open menu delays
 it by about the time it stays open. None of this is a bug of the layer; it is what the rules of the engine say and a player may notice it.
 
-**The HUD (drawn in the window's own pass; written, not yet looked at in a pair of games).** While a player is down, a box at the foot of the picture says "You are down 0:41"; while a friend helps him up it also says
+**The HUD (drawn in the window's own pass; looked at in three windowed pairs of games: a downed player, his helper's ring filling while the clock stands, a watching player, and the reviver's prompt).** While a player is down, a box at the foot of the picture says "You are down 0:41"; while a friend helps him up it also says
 "<name> is helping you up" and a ring fills as far as the help has come. A watching player sees "Watching <name>". A player who is up and stands beside a downed friend sees "Hold A to revive <name>" and the ring of that
 help, drawn only while the help is his own (a ring that is another friend's help is not shown as his). The words are English, as the Co-op tab's status words are; names are drawn as they are, never translated and never
 as a format. Nothing is drawn while rule 56 is not signed with 1, and then the renderer pays one atomic read a frame. The numbers come from Link's own update (`host/oot_coop_downed_hud.[ch]`, fed by

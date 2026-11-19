@@ -169,6 +169,12 @@ mutation("standing-is-ourselves", (C, "valid_player(t->number) && t->number != i
                                   "valid_player(t->number) && t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;"))
 mutation("standing-is-no-member", (C, "valid_player(t->number) && t->number != in->self && t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;",
                                   "t->number != in->self && t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;"))
+mutation("loading-cap-never", (C, "if (t->loading && !t->in_game && t->loading_us > COOP_DOWNED_LOADING_CAP_US) continue;", "if (0) continue;"))
+mutation("loading-cap-at-once", (C, "if (t->loading && !t->in_game && t->loading_us > COOP_DOWNED_LOADING_CAP_US) continue;", "if (t->loading && !t->in_game) continue;"))
+mutation("loading-cap-boundary", (C, "t->loading_us > COOP_DOWNED_LOADING_CAP_US) continue;", "t->loading_us >= COOP_DOWNED_LOADING_CAP_US) continue;"))
+mutation("loading-cap-too-short", (H, "COOP_DOWNED_LOADING_CAP_US = 120000000,", "COOP_DOWNED_LOADING_CAP_US = 60000000,"))
+mutation("loading-cap-too-long", (H, "COOP_DOWNED_LOADING_CAP_US = 120000000,", "COOP_DOWNED_LOADING_CAP_US = 180000000,"))
+mutation("loading-cap-drops-one-in-a-map", (C, "if (t->loading && !t->in_game && t->loading_us > COOP_DOWNED_LOADING_CAP_US) continue;", "if (t->loading && t->loading_us > COOP_DOWNED_LOADING_CAP_US) continue;"))
 mutation("loading-is-not-standing", (C, "&& (t->in_game || t->loading)) someone_up = 1;", "&& t->in_game) someone_up = 1;"))
 mutation("only-loading-is-standing", (C, "&& (t->in_game || t->loading)) someone_up = 1;", "&& t->loading) someone_up = 1;"))
 mutation("standing-needs-both", (C, "&& (t->in_game || t->loading)) someone_up = 1;", "&& (t->in_game && t->loading)) someone_up = 1;"))

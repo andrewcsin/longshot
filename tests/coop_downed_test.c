@@ -3769,13 +3769,52 @@ static void random_worlds(void) {
            total.hostile_msgs);
 }
 
+/* a teammate loading for more than two minutes is stuck, not passing a door, and stops counting as standing (a cap of ours, not measured) */
+static void loading_cap(void) {
+    current_case = "loading-cap";
+    const uint64_t cap = 120 * S;
+    CHECK(COOP_DOWNED_LOADING_CAP_US == cap);
+    for (int past = 0; past < 3; past++) {
+        Game g;
+        game_init(&g);
+        g.rules = rules_on(240, ABSENT, ABSENT);
+        g.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+        g.team[0].in_game = 0, g.team[0].loading = 1;
+        g.team[0].loading_us = past == 0 ? cap - 1 : past == 1 ? cap : cap + 1;   /* just under, exactly, just over */
+        g_down(&g);
+        const int stands = past < 2;
+        CoopDownedOutput o = g_run(&g, 3 * S + FRAME);
+        CHECK((o.state == DOWNED) == stands);
+        CHECK(g_saw(&g, COOP_DOWNED_EVENT_WIPED) == !stands);
+    }
+    /* the guard follows the same word: a stuck loader is nobody to revive us */
+    Game h;
+    game_init(&h);
+    h.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    h.team[0].in_game = 0, h.team[0].loading = 1, h.team[0].loading_us = cap + 1;
+    CHECK(g_step(&h, 0).guard == OFF);
+    h.team[0].loading_us = cap;
+    CHECK(g_step(&h, 0).guard == LAST);
+    /* one in a map is standing whatever its loading count says */
+    h.team[0].in_game = 1;
+    h.team[0].loading_us = 5 * cap;
+    CHECK(g_step(&h, 0).guard == LAST);
+    /* a spectator is not kept waiting by a stuck loader: nobody standing for three seconds is out */
+    Game k;
+    game_init(&k);
+    k.team[0] = mate_at(2, 30, 0, 0, UP, "spot00");
+    k.team[0].in_game = 0, k.team[0].loading = 1, k.team[0].loading_us = 200 * S;
+    g_spectate(&k);
+    CHECK(coop_downed_now(&k.m) == ST_OUT && g_saw(&k, COOP_DOWNED_EVENT_WIPED));
+}
+
 int main(int argc, char **argv) {
     static const struct { const char *name; void (*fn)(void); } cases[] = {
         {"guard-kills", guard_kills}, {"guard-off-shielded", guard_off_shielded}, {"life-guard", life_guard}, {"guarded-write", guarded_write},
         {"threads", threads}, {"up-guard", up_guard}, {"goes-down", goes_down}, {"life-put-back", life_put_back}, {"bled-out", bled_out},
         {"out-again", out_again}, {"revive-ring", revive_ring}, {"revive-by", revive_by}, {"let-go", let_go}, {"hold-live", hold_live},
         {"who-revives", who_revives}, {"two-revivers", two_revivers}, {"wipe", wipe}, {"connection-drop", connection_drop}, {"rules-off", rules_off},
-        {"game-kills", game_kills}, {"loading-stands", loading_stands}, {"last-standing", last_standing}, {"spectate-rule", spectate_rule},
+        {"game-kills", game_kills}, {"loading-stands", loading_stands}, {"loading-cap", loading_cap}, {"last-standing", last_standing}, {"spectate-rule", spectate_rule},
         {"spectate-bleed-out", spectate_bleed_out}, {"spectate-watch", spectate_watch}, {"spectate-view", spectate_view},
         {"spectate-respawn", spectate_respawn}, {"spectate-quiet", spectate_quiet}, {"spectate-moves", spectate_moves}, {"spectate-ends", spectate_ends},
         {"spectate-status", spectate_status}, {"spectate-pad", spectate_pad}, {"threat-messages", threat_messages}, {"threat-near", threat_near},

@@ -3293,7 +3293,9 @@ unknown and never holds a respawn back.
   `button` and the machine's `button`). The bits are the Switch's (A 0, plus 10, minus 11, the stick directions 16 to 23).
 - **Presence.** `in_game` is a Link in a map (the position message's in-the-world flag); `loading` is a Link that exists and is
   between maps (a door, a loading zone, a travel, a pause: a save in play and the Link not in the world), which counts as standing for
-  the wipe and the last stand for as long as the teammate stays connected, with no time limit, and neither revives nor is watched; a
+  the wipe and the last stand while the teammate stays connected and has been loading for no more than 120 s (`loading_us`, counted by
+  the caller; `COOP_DOWNED_LOADING_CAP_US`, **a cap of ours, to be measured**: a loader stuck for longer is not passing a door and stops
+  counting), and neither revives nor is watched; a
   teammate on the title screen is neither, and does not count. "No event has control" (`able` of the reviver) is the event holder's
   word (`host/oot_coop_players.c`).
 - **The camera, the warp and the enemies.** The hooks struct (`CoopDownedGame`): `move_beside` (the Go to friend travel, which needs

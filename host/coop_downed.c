@@ -301,6 +301,7 @@ void coop_downed_frame(CoopDownedMachine *m, const CoopDownedInput *in, CoopDown
     int someone_up = 0;
     for (size_t i = 0; in->connected && i < team_n; i++) {
         const CoopDownedTeammate *t = &in->team[i];
+        if (t->loading && !t->in_game && t->loading_us > COOP_DOWNED_LOADING_CAP_US) continue;   // stuck, not passing a door: not standing
         if (valid_player(t->number) && t->number != in->self && t->state == COOP_DOWNED_STATE_UP && (t->in_game || t->loading)) someone_up = 1;
     }
     int32_t revive_life = in->has_max_life && in->max_life > 0 && in->max_life < rules.revive_life ? in->max_life : rules.revive_life;

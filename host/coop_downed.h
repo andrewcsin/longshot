@@ -207,6 +207,9 @@ enum {
     // a reload) or the life stays 0 this long, so a fairy in a bottle that reads 0 while it revives him never ends the others' game.
     // Their number, "to be measured" there (a fallback only: the game over screen is the sign); here too: not measured.
     COOP_DOWNED_DYING_US = 8000000,
+    // A teammate who has been loading longer than this stops counting as standing: stuck, not passing a door. Not measured here
+    // (the other project has no cap; the number is ours, to be measured).
+    COOP_DOWNED_LOADING_CAP_US = 120000000,
     // Spectating: back up once no enemy has been near the players standing around the one watched for this long. It counts from the
     // first frame of spectating, so spectating lasts at least this long.
     COOP_DOWNED_QUIET_US = 3000000,
@@ -229,6 +232,7 @@ typedef struct {
     // connected and still standing for the wipe and the last stand, though not in a map. The title screen and no Link are neither
     // this nor in_game. It revives and is watched only while in_game.
     int loading;
+    uint64_t loading_us;           // while loading: how long it has been loading, as the caller counts it (0 when it is not)
     char scene[COOP_DOWNED_SCENE];
     int has_position;
     float position[3];             // at the feet, as our game shows them

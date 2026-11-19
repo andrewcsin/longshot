@@ -1793,6 +1793,728 @@
    ],
    "order": [],
    "off": []
+  },
+  {
+   "name": "example lib-and-dependent: the library loads first, whatever the list's order",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "local/example-lib >= 1.1.0"
+     ]
+    },
+    {
+     "id": "local/example-lib",
+     "name": "Example Library",
+     "version": "1.2.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": []
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    },
+    {
+     "id": "local/example-lib",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "local/example-lib@1.2.0",
+    "local/example-dependent@1.0.0"
+   ],
+   "off": []
+  },
+  {
+   "name": "example lib-and-dependent: a library older than the range is refused",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "local/example-lib >= 1.1.0"
+     ]
+    },
+    {
+     "id": "local/example-lib",
+     "name": "Example Library",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": []
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    },
+    {
+     "id": "local/example-lib",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "local/example-lib@1.0.0"
+   ],
+   "off": [
+    {
+     "id": "local/example-dependent",
+     "reason": "dependency-version",
+     "other": "local/example-lib"
+    }
+   ]
+  },
+  {
+   "name": "example lib-and-dependent: the list pins the library below the range",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "local/example-lib >= 1.1.0"
+     ]
+    },
+    {
+     "id": "local/example-lib",
+     "name": "Example Library",
+     "version": "1.2.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": []
+    },
+    {
+     "id": "local/example-lib",
+     "name": "Example Library",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": []
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    },
+    {
+     "id": "local/example-lib",
+     "enabled": true,
+     "version": "1.0.0"
+    }
+   ],
+   "order": [
+    "local/example-lib@1.0.0"
+   ],
+   "off": [
+    {
+     "id": "local/example-dependent",
+     "reason": "dependency-version",
+     "other": "local/example-lib"
+    }
+   ]
+  },
+  {
+   "name": "example lib-and-dependent: the library not installed",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "local/example-lib >= 1.1.0"
+     ]
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    },
+    {
+     "id": "local/example-lib",
+     "enabled": true
+    }
+   ],
+   "order": [],
+   "off": [
+    {
+     "id": "local/example-dependent",
+     "reason": "dependency-missing",
+     "other": "local/example-lib"
+    },
+    {
+     "id": "local/example-lib",
+     "reason": "not-installed",
+     "other": null
+    }
+   ]
+  },
+  {
+   "name": "example lib-and-dependent: the library installed and off",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "local/example-lib >= 1.1.0"
+     ]
+    },
+    {
+     "id": "local/example-lib",
+     "name": "Example Library",
+     "version": "1.2.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": []
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    },
+    {
+     "id": "local/example-lib",
+     "enabled": false
+    }
+   ],
+   "order": [],
+   "off": [
+    {
+     "id": "local/example-dependent",
+     "reason": "dependency-disabled",
+     "other": "local/example-lib"
+    }
+   ]
+  },
+  {
+   "name": "example lib-and-dependent: an optional dependency missing is no reason",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.1.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "? local/example-lib >= 1.1.0"
+     ]
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "local/example-dependent@1.1.0"
+   ],
+   "off": []
+  },
+  {
+   "name": "example lib-and-dependent: an optional dependency that is there loads first",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.1.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "? local/example-lib >= 1.1.0"
+     ]
+    },
+    {
+     "id": "local/example-lib",
+     "name": "Example Library",
+     "version": "1.2.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": []
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    },
+    {
+     "id": "local/example-lib",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "local/example-lib@1.2.0",
+    "local/example-dependent@1.1.0"
+   ],
+   "off": []
+  },
+  {
+   "name": "example lib-and-dependent: an optional dependency at a version it does not take",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.1.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "? local/example-lib >= 1.1.0"
+     ]
+    },
+    {
+     "id": "local/example-lib",
+     "name": "Example Library",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": []
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    },
+    {
+     "id": "local/example-lib",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "local/example-lib@1.0.0"
+   ],
+   "off": [
+    {
+     "id": "local/example-dependent",
+     "reason": "dependency-version",
+     "other": "local/example-lib"
+    }
+   ]
+  },
+  {
+   "name": "example lib-and-dependent: an incompatible pair: the mod that names the other stays off",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "local/example-lib >= 1.1.0"
+     ]
+    },
+    {
+     "id": "local/example-lib",
+     "name": "Example Library",
+     "version": "1.2.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": []
+    },
+    {
+     "id": "local/example-rival",
+     "name": "Example Rival",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "dependencies": [
+      "! local/example-lib"
+     ]
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-rival",
+     "enabled": true
+    },
+    {
+     "id": "local/example-lib",
+     "enabled": true
+    },
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "local/example-lib@1.2.0",
+    "local/example-dependent@1.0.0"
+   ],
+   "off": [
+    {
+     "id": "local/example-rival",
+     "reason": "incompatible",
+     "other": "local/example-lib"
+    }
+   ]
+  },
+  {
+   "name": "example lib-and-dependent: a cycle: both off",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "local/example-lib >= 1.1.0"
+     ]
+    },
+    {
+     "id": "local/example-lib",
+     "name": "Example Library",
+     "version": "1.3.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [],
+     "dependencies": [
+      "local/example-dependent"
+     ]
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-lib",
+     "enabled": true
+    },
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    }
+   ],
+   "order": [],
+   "off": [
+    {
+     "id": "local/example-lib",
+     "reason": "cycle",
+     "other": "local/example-dependent"
+    },
+    {
+     "id": "local/example-dependent",
+     "reason": "cycle",
+     "other": "local/example-lib"
+    }
+   ]
+  },
+  {
+   "name": "example lib-and-dependent: a cycle broken with ~",
+   "longshot": "0.9.0",
+   "api": "0.1",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "local/example-dependent",
+     "name": "Example Dependent",
+     "version": "1.0.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [
+      "state.read"
+     ],
+     "requires": [
+      "player.rupees"
+     ],
+     "dependencies": [
+      "local/example-lib >= 1.1.0"
+     ]
+    },
+    {
+     "id": "local/example-lib",
+     "name": "Example Library",
+     "version": "1.3.0",
+     "license": "GPL-3.0-or-later",
+     "api": "0.1",
+     "runtime": "js",
+     "entry": "main.js",
+     "game": {
+      "builds": [
+       "*"
+      ]
+     },
+     "permissions": [],
+     "dependencies": [
+      "~ local/example-dependent"
+     ]
+    }
+   ],
+   "list": [
+    {
+     "id": "local/example-dependent",
+     "enabled": true
+    },
+    {
+     "id": "local/example-lib",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "local/example-lib@1.3.0",
+    "local/example-dependent@1.0.0"
+   ],
+   "off": []
   }
  ]
 }

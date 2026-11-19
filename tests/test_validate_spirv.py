@@ -50,6 +50,23 @@ def main():
     assert found == [(6, 0x20, good), (7, 0x20, bad)], found
     assert vs.reflect(good) == ((64, 1, 1), 80000), vs.reflect(good)
 
+    # (a stage in the shader store, gpu/vk/spirv_pack.h: the record has its word count with STORE_WORDS and its place)
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "spirv.pack"), "wb") as f:
+            f.write(struct.pack("<4I", 0x4B50534C, 1, 7, 0))
+            f.write(struct.pack("<3Q", 1, 2, len(bad) // 4) + bad)
+        place = 16 + 24
+        stored = struct.pack("<I", vs.FALLBACK | 2) + struct.pack("<Q", 0) + struct.pack("<3I", 64, 1, 1) + bytes(24)
+        stored += struct.pack("<Q", 2)
+        stored += struct.pack("<iI", 6, 0x20) + struct.pack("<Q", len(good) // 4) + good + struct.pack("<Q", 0) + bytes(40)
+        stored += struct.pack("<iI", 7, 0x20) + struct.pack("<Qq", len(bad) // 4 | vs.STORE_WORDS, place) + struct.pack("<Q", 0) + bytes(40)
+        store = vs.Store(tmp)
+        found = vs.stages(stored, store)
+        assert found == [(6, 0x20, good), (7, 0x20, bad)], found
+        assert vs.stages(stored) == [(6, 0x20, good)]   # (no store: its own stage alone)
+        assert vs.stages(stored.replace(struct.pack("<q", place), struct.pack("<q", place + 4)), store) == [(6, 0x20, good)]
+        store.f.close()
+
     with tempfile.TemporaryDirectory() as tmp:
         cache = os.path.join(tmp, "longshot_programs.bin")
         with open(cache, "wb") as f:

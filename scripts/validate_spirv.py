@@ -9,6 +9,9 @@ python -I scripts/validate_spirv.py "D:\\Games\\Longshot\\cache\\longshot_progra
 python -I scripts/validate_spirv.py <file> --all                                        (every program)
 python -I scripts/validate_spirv.py <file> --key a5da9f84b72d1471                       (the programs whose key starts so)
 
+A stage whose SPIR-V is in the shader store (gpu/vk/spirv_pack.h) is read from it: --store names its folder, else the
+player's (LONGSHOT_SHADER_STORE, then %LOCALAPPDATA%\\Longshot\\shaders or ~/.cache/longshot/shaders).
+
 The exit status is 1 when a stage failed, 0 when none did.
 """
 import argparse
@@ -27,13 +30,16 @@ SPV_MAGIC = b"\x03\x02\x23\x07"
 TARGET_ENV = "vulkan1.3"   # (the Vulkan Longshot asks for)
 MAX_SHARED = 65536         # (maxComputeSharedMemorySize: RDNA1's)
 MAX_INVOCATIONS = 1024     # (maxComputeWorkGroupInvocations: RDNA1's)
+STORE_WORDS = 1 << 63      # (a stage's word count with this bit: its SPIR-V is in the shader store, at the i64 after it)
+MOST_WORDS = 1 << 24       # (gpu/vk/spirv_pack.h kMostWords)
+NEEDLE = b"\x00\x00\x00\x80"   # (the top four bytes of a word count with STORE_WORDS: no stage has 2^32 words)
 STAGES = {0x1: "vertex", 0x2: "tesscontrol", 0x4: "tesseval", 0x8: "geometry", 0x10: "fragment", 0x20: "compute",
           0x40: "task", 0x80: "mesh"}
 
 
 def records(path, want):
     """(key, kind, bytes) of each record want(key, kind) takes, in file order. The layout is disk_init's: a 16-byte head
-    (magic, 0, stamp), then records of a u64 key, a u64 size and that many bytes, which start with the u32 kind. A record
+    (magic, the shader store's id or 0, stamp), then records of a u64 key, a u64 size and that many bytes, which start with the u32 kind. A record
     cut short ends the walk, as it does there"""
     with open(path, "rb") as f:
         head = f.read(16)
@@ -58,11 +64,63 @@ def records(path, want):
             f.seek(at + size)
 
 
-def stages(data):
+def store_dir():
+    """The player's shader store folder, as gpu/vk/spirv_pack.h default_dir finds it ("" for none)"""
+    s = os.environ.get("LONGSHOT_SHADER_STORE")
+    if s:
+        return "" if s == "0" else s
+    if os.name == "nt":
+        return os.path.join(os.environ["LOCALAPPDATA"], "Longshot", "shaders") if os.environ.get("LOCALAPPDATA") else ""
+    x = os.environ.get("XDG_CACHE_HOME", "")
+    return os.path.join(x if x.startswith("/") else os.path.expanduser("~/.cache"), "longshot", "shaders")
+
+
+class Store:
+    """The shader store's spirv.pack, read by place: a blob is a 24-byte head (two u64 hashes, the u64 word count), then
+    the words; a record names the words' offset"""
+
+    def __init__(self, folder):
+        path = os.path.join(folder, "spirv.pack") if folder else ""
+        self.f = open(path, "rb") if path and os.path.isfile(path) else None
+
+    def read(self, at, words):
+        if not self.f or at < 40:
+            return None
+        self.f.seek(at - 8)
+        head = self.f.read(8)
+        if len(head) < 8 or struct.unpack("<Q", head)[0] != words:
+            return None
+        data = self.f.read(4 * words)
+        return data if len(data) == 4 * words else None
+
+
+def stages(data, store=None):
     """(nvn stage, vk stage, SPIR-V bytes) of each stage of a record. program_cache_save writes a stage as int nvn_stage,
     VkShaderStageFlagBits vk_stage, then the SPIR-V as a list (a u64 word count, the words): each is found by its magic
     word and kept when the three fields before it agree, so the record's other fields (the answers, Shader::Info) need no
-    layout of their own here"""
+    layout of their own here. A stage in the shader store has, after the two, its word count with STORE_WORDS and the
+    words' place in the store (an i64): found by that count's top byte, its words read from store"""
+    out = [(i, nvn, vk, spirv) for i, nvn, vk, spirv in in_record(data)]
+    spans = [(i, i + len(spirv)) for i, _, _, spirv in out]   # (a record's own SPIR-V: not read for references)
+    i = data.find(NEEDLE)
+    while store and i != -1:
+        at = i - 4   # (the count's first byte)
+        if at >= 8 and at + 16 <= len(data) and not any(lo <= at < hi for lo, hi in spans):
+            nvn, vk = struct.unpack_from("<iI", data, at - 8)
+            n, place = struct.unpack_from("<Qq", data, at)
+            words = n & ~STORE_WORDS
+            if n & STORE_WORDS and 0 <= nvn <= 7 and vk in STAGES and 5 <= words < MOST_WORDS and place > 0:
+                spirv = store.read(place, words)
+                if spirv and spirv[:4] == SPV_MAGIC:
+                    out.append((at, nvn, vk, spirv))
+                    i = data.find(NEEDLE, at + 16)
+                    continue
+        i = data.find(NEEDLE, i + 1)
+    return [(nvn, vk, spirv) for _, nvn, vk, spirv in sorted(out, key=lambda e: e[0])]
+
+
+def in_record(data):
+    """(place, nvn stage, vk stage, SPIR-V bytes) of each stage whose SPIR-V the record holds"""
     out = []
     i = data.find(SPV_MAGIC)
     while i != -1:
@@ -70,7 +128,7 @@ def stages(data):
             nvn, vk = struct.unpack_from("<iI", data, i - 16)
             n = struct.unpack_from("<Q", data, i - 8)[0]
             if 0 <= nvn <= 7 and vk in STAGES and 5 <= n and i + 4 * n <= len(data):
-                out.append((nvn, vk, data[i:i + 4 * n]))
+                out.append((i, nvn, vk, data[i:i + 4 * n]))
                 i = data.find(SPV_MAGIC, i + 4 * n)
                 continue
         i = data.find(SPV_MAGIC, i + 1)
@@ -170,6 +228,7 @@ def main(argv=None):
     p.add_argument("--key", action="append", default=[], help="a program key (hex) or its start; may be given again")
     p.add_argument("--out", help="where failing stages are written (default: spirv_failures beside the cache)")
     p.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    p.add_argument("--store", default=None, help="the shader store's folder (default: the player's)")
     a = p.parse_args(argv)
     val, dis = find_tool("spirv-val"), find_tool("spirv-dis")
     if not val:
@@ -197,9 +256,10 @@ def main(argv=None):
                 groups[first_error(text) if kind == "spirv-val" else re.sub(r"\d+", "N", text)].append(
                     "%016x %s" % (job[0], STAGES[job[2]]))
 
+        store = Store(store_dir() if a.store is None else a.store)
         for key, kind, data in records(a.cache, want):
             programs += 1
-            for nvn, vk, spirv in stages(data):
+            for nvn, vk, spirv in stages(data, store):
                 job = (key, nvn, vk, spirv)
                 future = pool.submit(check, job, val)
                 future.job = job

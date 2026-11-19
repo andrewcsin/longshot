@@ -62,6 +62,9 @@ import re
 import struct
 
 FILE = "a64_switch.c"   # (in the gen folder; not code_*.c: its functions are second versions, counted nowhere)
+# (a64_switch_<n>.c beside it: the n-th other version of each switched function, one version of a function a file, so the
+# versions of a giant compile side by side, each cut into pieces as a chunk's (nx2/build.py SWITCH_FILES, split_giants))
+VERSION_FILE = re.compile(r"a64_switch_(\d+)\.c")
 FLAG = "hos_patch_on"
 CAP = 2                 # (switches a function: 4 versions)
 MAX_SETS = 64
@@ -721,43 +724,55 @@ def add_lines(text, found):
     return "".join(out)
 
 
+def files(gen):
+    """The paths of a64_switch.c and the a64_switch_<n>.c beside it, in that order; [] without a64_switch.c"""
+    try:
+        names = os.listdir(gen)
+    except OSError:
+        return []
+    if FILE not in names:
+        return []
+    more = sorted((n for n in names if VERSION_FILE.fullmatch(n)), key=lambda n: int(VERSION_FILE.fullmatch(n).group(1)))
+    return [os.path.join(gen, n) for n in [FILE] + more]
+
+
 def edit(gen, supported, stepped):
     """(nx2/chunks.py edit_c) Longshot's edits and the page marks in the other versions, each version by itself: the edits
     find the first function with a head and want their places once, and a function with two switches has three other
     versions under one head. Counted nowhere: edit_c's counts are of the game's functions as written, once each.
-    stepped: the step divides' hook stayed in (oot_patches.report's rule, both or neither). Returns (the lines to
-    print, each output-size place's count over the versions)"""
+    stepped: the step divides' hook stayed in (oot_patches.report's rule, both or neither). Returns (the lines to print,
+    each output-size place's count over the versions)"""
     import a64_lift
     import oot_patches
     import whole_write
-    path = os.path.join(gen, FILE)
-    with open(path, encoding="utf-8", newline="") as f:
-        text = f.read()
-    starts = [m.start() for m in BLOCK.finditer(text)]
     said, sizes = [], [0] * len(oot_patches.OUT_EDITS)
-    if not starts:
-        return said, sizes
-    parts = [text[:starts[0]]]
-    for a, b in zip(starts, starts[1:] + [len(text)]):
-        name = BLOCK.match(text, a).group(2)
-        out, counts, rows = oot_patches.patch_file(INCLUDE + text[a:b], name, supported)
-        if counts["step sites"] and not stepped:
-            out = oot_patches.unpatch_frame_seconds(out)
-        out, here, more = oot_patches.output_size_file(out, name)
-        sizes = [x + y for x, y in zip(sizes, here)]
-        if not os.environ.get("A64_MARK_EACH"):
-            out = a64_lift.mark_groups(out, collections.Counter())
-        # (an edit declares what it calls right after the include: those lines go below the version's #define, so they
-        # are the version's own, and a lift edited a second time finds them there and declares nothing twice)
-        first = text[a:text.index("\n", a) + 1]
-        at = out.find(first, len(INCLUDE))
-        if not out.startswith(INCLUDE) or at < 0:
-            raise SystemExit("exefs_switch: %s's text lost its first lines in the edits" % name)
-        parts.append(first + out[len(INCLUDE):at] + out[at + len(first):])
-        said += rows + more
-    new = "".join(parts)
-    if new != text:
-        whole_write.write_whole(path, new, newline="")
+    for path in files(gen):
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        starts = [m.start() for m in BLOCK.finditer(text)]
+        if not starts:
+            continue
+        parts = [text[:starts[0]]]
+        for a, b in zip(starts, starts[1:] + [len(text)]):
+            name = BLOCK.match(text, a).group(2)
+            out, counts, rows = oot_patches.patch_file(INCLUDE + text[a:b], name, supported)
+            if counts["step sites"] and not stepped:
+                out = oot_patches.unpatch_frame_seconds(out)
+            out, here, more = oot_patches.output_size_file(out, name)
+            sizes = [x + y for x, y in zip(sizes, here)]
+            if not os.environ.get("A64_MARK_EACH"):
+                out = a64_lift.mark_groups(out, collections.Counter())
+            # (an edit declares what it calls right after the include: those lines go below the version's #define, so they
+            # are the version's own, and a lift edited a second time finds them there and declares nothing twice)
+            first = text[a:text.index("\n", a) + 1]
+            at = out.find(first, len(INCLUDE))
+            if not out.startswith(INCLUDE) or at < 0:
+                raise SystemExit("exefs_switch: %s's text lost its first lines in the edits" % name)
+            parts.append(first + out[len(INCLUDE):at] + out[at + len(first):])
+            said += rows + more
+        new = "".join(parts)
+        if new != text:
+            whole_write.write_whole(path, new, newline="")
     return said, sizes
 
 
@@ -805,17 +820,32 @@ def tables(sw):
 
 
 def write(sw, gen):
-    """(nx2/lift.py, after the C is written and before it is edited) a64_switch.c: the tables, and the versions made by
-    install(). Written by every lift, with no switches too (the host reads the count)"""
+    """(nx2/lift.py, after the C is written and before it is edited) a64_switch.c: the tables and the lines; and
+    a64_switch_<n>.c: the n-th other version of each function (install, written()), so no file holds two versions of one
+    function (a giant's versions are compiled side by side, each cut into pieces: nx2/build.py). Written by every lift, with
+    no switches too (the host reads the count); a64_switch_<n>.c an earlier lift left and this one does not write go"""
     text = "".join(sw.texts.values()) if sw else ""
     names = (set(sw.refs) | set(sw.texts) | {"f_%08x" % e for e in sw.funcs}) if sw else set()
     head = INCLUDE
     if "recomp_sj_setjmp(" in text:
         head += "__attribute__((returns_twice)) int recomp_sj_setjmp(void **slot);\n"
     head += "".join("void %s(Ctx *A64_NOESC);\n" % n for n in sorted(names))
+    notes = ""
     if sw:   # (each switched function's line, for nx2/chunks.py edit_c: lines)
-        head += "".join("%sf_%08x %s */\n" % (NOTE, e, line(sw, e).rstrip("\n")) for e in sorted(sw.funcs))
+        notes = "".join("%sf_%08x %s */\n" % (NOTE, e, line(sw, e).rstrip("\n")) for e in sorted(sw.funcs))
+    slots, count = collections.defaultdict(list), collections.Counter()
+    for name, version in (sw.texts.items() if sw else ()):
+        fn = name.split("__s")[0]
+        count[fn] += 1
+        slots[count[fn]].append(version)
     path = os.path.join(gen, FILE)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(head + tables(sw) + text)
+        f.write(head + notes + tables(sw))
+    for n in sorted(slots):
+        with open(os.path.join(gen, "a64_switch_%d.c" % n), "w", encoding="utf-8", newline="\n") as f:
+            f.write(head + "".join(slots[n]))
+    for old in os.listdir(gen):
+        m = VERSION_FILE.fullmatch(old)
+        if m and int(m.group(1)) not in slots:
+            os.remove(os.path.join(gen, old))
     return path

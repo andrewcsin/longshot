@@ -997,7 +997,7 @@ def mem_need(src):
     name = os.path.basename(src)
     if name.startswith("code_hot"):
         return COMPILER_MB
-    if name.startswith("code_"):
+    if name.startswith("code_") or SWITCH_FILES.fullmatch(name):   # (a64_switch*.c: lifted functions too, a giant's versions)
         with open(src, "rb") as f:
             text = f.read()
         return int(400 + 50 * len(text) / (1 << 20) + 250 * largest_function(text) / (1 << 20))
@@ -1294,15 +1294,23 @@ def a64_rt_flags(fl):
     return [("-O2" if rt_o2 else "-" + OPT) if f == "-" + OPT else f for f in fl], rt_o2
 
 
+# (nx2/exefs_switch.py: a64_switch.c, the switches' tables and lines, and a64_switch_<n>.c, the n-th other version of each
+# function the mods' switches change: one version of a function a file, so a giant's versions compile side by side)
+SWITCH_FILES = re.compile(r"a64_switch(?:_\d+)?\.c")
+
+
 def source_flags(src, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl=None):
     """A source's flags: the hot pieces' hot_fl; the shared A64 helpers' a64_rt_fl; a lifted chunk's split_fl at -O2 when
-    LONGSHOT_CHUNK_OPT selects it (no light flags), else light or not (lifted_flags); fl for the rest"""
+    LONGSHOT_CHUNK_OPT selects it (no light flags), else light or not (lifted_flags); fl for the rest. a64_switch.c is lifted
+    functions like a chunk, and so are a64_switch_<n>.c (each the n-th other version of the functions a mod changes, a giant's
+    among them): the chunks' flags, so their giants are cut into pieces for the compile (split_giants) and their light passes
+    follow their largest function, and mem_need counts them as chunks"""
     name = os.path.basename(src)
     if name.startswith("code_hot"):
         return hot_fl
     if name in ("a64_rt.c", "a64_suyu.c"):
         return a64_rt_fl if a64_rt_fl is not None else a64_rt_flags(fl)[0]
-    if name.startswith("code_") and os.path.dirname(src) == gen:
+    if (name.startswith("code_") or SWITCH_FILES.fullmatch(name)) and os.path.dirname(src) == gen:
         return chunk_flags(src, split_fl) or lifted_flags(src, split_fl, deps, bar_kb)
     return fl
 
@@ -1799,8 +1807,11 @@ def main():
         print("build: LONGSHOT_CHUNK_OPT: %d lifted chunks at -%s: %s" % (len(CHUNK_OPT_O2), chunk_level(), " ".join(sorted(CHUNK_OPT_O2))), flush=True)
     srcs = [os.path.join(gen, c) for c in chunks]
     host_srcs = []
-    # (a64_switch.c, nx2/exefs_switch.py: the mods' switches' tables and the other versions of the code they change)
-    srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c", "a64_switch.c")] + \
+    # (a64_switch.c and a64_switch_<n>.c, nx2/exefs_switch.py: the mods' switches' tables and the other versions of the code
+    # they change, as many files as a function has versions)
+    switch_srcs = ["a64_switch.c"] + sorted((f for f in os.listdir(gen) if SWITCH_FILES.fullmatch(f) and f != "a64_switch.c"),
+                                            key=lambda f: int(f[len("a64_switch_"):-2]))
+    srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c")] + [os.path.join(gen, f) for f in switch_srcs] + \
             [os.path.join(rt64, "a64_rt.c")]
     if a.standalone:
         srcs += [os.path.join(gen, f) for f in ("a64_stubs.c", "hos_image.c", "nvn2_exports.c")]

@@ -102,13 +102,16 @@ def _absolute(path):
     return (path[:1] in ("/", "\\") or path[1:2] == ":") if os.name == "nt" else path[:1] == "/"
 
 
-def list_file(game, user=None, environ=None, log=None):
-    """Where mods.json is, by the game's rule (host/mods.c state_file: beside the player's settings file, which
+def list_file(game, user=None, environ=None, log=None, mods=None):
+    """Where mods.json is: the file the build is given (mods: make_game.py --mods, the list the launcher names to the game
+    with HOS_MODS_LIST), else by the game's rule (host/mods.c state_file: beside the player's settings file, which
     host/options_path.c chooses): the folder of $HOS_OPTIONS_FILE; else the user folder the game is started with (--user: the
     launcher's, a relative one whole against the game folder); else, the build not being told one, where the game itself
     last read the list (its note in the game folder, which the game writes when that is not the game folder); else the game
     folder. A note is followed only when it holds a whole path to a file that is there: what it says, and why it is not
     followed, goes to log"""
+    if mods:
+        return os.path.abspath(mods)
     environ = os.environ if environ is None else environ
     own = environ.get("HOS_OPTIONS_FILE")
     if own:
@@ -684,17 +687,20 @@ def overlaps(main, files, written, log=print):
     return out
 
 
-def collect(exefs, game, log=print, user=None):
+def collect(exefs, game, log=print, user=None, mods=None):
     """The patch files of the mods, each classified: [{mod, file, hash, kind, note, on, writes}] in the list's order (user: the
-    user folder the game is started with, when the build is told: list_file)"""
+    user folder the game is started with, when the build is told; mods: the mods.json itself, make_game.py --mods: list_file)"""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import kit  # noqa: F401  (a64-kit on the path)
     import nso2  # noqa: F401  (DT_RELR)
     import nso
     root = mods_root(game)
     said = []   # (which list, and why: said when a mod has patch files)
-    listed, old, beside = list_file(game, user, None, said.append), os.path.join(game, OLD_LIST_NAME), os.path.join(game, LIST_NAME)
-    if os.environ.get("HOS_OPTIONS_FILE"):   # (a settings file of the run's own: the game folder's lists are the player's, not read)
+    listed = list_file(game, user, None, said.append, mods)
+    old, beside = os.path.join(game, OLD_LIST_NAME), os.path.join(game, LIST_NAME)
+    # (a settings file of the run's own, or the list given: the game folder's lists are not read, as the game started with
+    # HOS_MODS_LIST carries nothing into it)
+    if os.environ.get("HOS_OPTIONS_FILE") or mods:
         old = beside = None
     elif os.path.normcase(os.path.abspath(beside)) == os.path.normcase(os.path.abspath(listed)):
         beside = None   # (the list is the game folder's)
@@ -767,10 +773,11 @@ def main_cli():
     p.add_argument("--exefs", required=True)
     p.add_argument("--game", required=True, help="the game folder (its mods folder; mods.json when the game is started by itself)")
     p.add_argument("--user", help="the user folder the game is started with (the launcher's --user): where mods.json is")
+    p.add_argument("--mods", help="the mods.json to read the order and the switches from (ahead of --user)")
     p.add_argument("--out", help="the JSON the lift applies")
     p.add_argument("--list", help="exefs_patches.txt")
     a = p.parse_args()
-    files = collect(a.exefs, a.game, user=a.user)
+    files = collect(a.exefs, a.game, user=a.user, mods=a.mods)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as o:
             json.dump(files, o)

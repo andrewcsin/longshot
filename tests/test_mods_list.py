@@ -37,8 +37,8 @@ list before and after. Checked:
   named ones in the game and in the build;
 - (Windows) another program has mods.json open: the write is tried again for a moment; when it still fails the change is
   kept, the Mods tab's note says so, and the next change writes both; a file that cannot be opened is not moved aside;
-- the build's own entry (exefs_patches.collect, which nx2/make_game.py calls with its --user) lists the mods' patch files in
-  that order, with those switches, and says which list it read;
+- the build's own entry (exefs_patches.collect, which nx2/make_game.py calls with its --user and --mods) lists the mods'
+  patch files in that order, with those switches, and says which list it read; given --mods, that file ahead of the rest;
 - host/mods_list.c and exefs_patches.parse_list take and refuse the same texts, with the same mods and switches: authored
   texts for each rule, and a few hundred texts made from valid ones by changing bytes; what the game writes is a list
   again, and writing that changes nothing.
@@ -280,12 +280,13 @@ class Game:
                 lists[word[0]].append((bytes.fromhex(word[2]).decode(self.names, "replace"), word[1] == "on"))
         return lists["start"], lists["end"], out
 
-    def build_order(self, user=None, log=None, **env):
+    def build_order(self, user=None, log=None, mods=None, **env):
         """What a build of this game folder reads: [(name, on)] of nx2/exefs_patches.py, and the file it names (the calls
-        exefs_patches.collect makes: build_entry checks collect itself)"""
-        path = ep.list_file(str(self.dir), user, env, log)
-        beside = None if env.get("HOS_OPTIONS_FILE") or same_file(path, self.dir / "mods.json") else str(self.dir / "mods.json")
-        old = None if env.get("HOS_OPTIONS_FILE") else str(self.dir / ep.OLD_LIST_NAME)
+        exefs_patches.collect makes: build_entry checks collect itself). mods: make_game.py --mods"""
+        path = ep.list_file(str(self.dir), user, env, log, mods)
+        given = env.get("HOS_OPTIONS_FILE") or mods
+        beside = None if given or same_file(path, self.dir / "mods.json") else str(self.dir / "mods.json")
+        old = None if given else str(self.dir / ep.OLD_LIST_NAME)
         mods = ep.ordered(ep.find_mods(str(self.dir / "mods")), path, old, log, beside)
         return [(name, on) for name, _, on in mods], Path(path)
 
@@ -326,6 +327,14 @@ def build_entry(built, tmp):
         got = [(f["mod"], f["on"]) for f in ep.collect(str(g.top / "exefs"), str(g.dir), said.append, user=str(fresh))]
         need(got == [("b", False), ("c", True), ("a", True)] and not (fresh / "mods.json").exists(),
              "the build's patch files, the user folder without a list: %r" % got)
+        # (given the list, make_game.py --mods: that file, ahead of --user; one not there yet is no list, not the game folder's)
+        given = g.top / "instance.json"
+        given.write_text(json.dumps({"mods": [entry("a", True), entry("c", False)]}), encoding="utf-8")
+        for mods_file, want in ((given, [("a", True), ("c", False), ("b", True)]),
+                                (g.top / "none.json", [("a", True), ("b", True), ("c", True)])):
+            got = [(f["mod"], f["on"]) for f in ep.collect(str(g.top / "exefs"), str(g.dir), said.append, user=str(user),
+                                                           mods=str(mods_file))]
+            need(got == want, "the build's patch files, given --mods %s: %r" % (mods_file.name, got))
     finally:
         for name, module in kept[0].items():
             if module is None:
@@ -340,8 +349,10 @@ def build_entry(built, tmp):
         if kept[3] is not None:
             os.environ["HOS_OPTIONS_FILE"] = kept[3]
     make = (ROOT / "nx2" / "make_game.py").read_text(encoding="utf-8")
-    need('p.add_argument("--user"' in make and 'exefs_patches.collect(exefs, out, user=getattr(a, "user", None))' in make,
+    need('p.add_argument("--user"' in make and 'exefs_patches.collect(exefs, out, user=getattr(a, "user", None),' in make,
          "nx2/make_game.py does not take --user or does not give it to the patches' collection")
+    need('p.add_argument("--mods"' in make and 'mods=getattr(a, "mods", None))' in make,
+         "nx2/make_game.py does not take --mods or does not give it to the patches' collection")
     print("ok: the build's collection of patch files follows the same list, told the user folder (make_game.py --user) or not")
 
 
@@ -476,6 +487,14 @@ def named_list(built, tmp):
          "HOS_MODS_LIST: another list was written, carried or imported:\n" + log)
     need(not (g.dir / "modcache" / "mods_json.txt").exists(), "HOS_MODS_LIST: a note was left for the build")
     need("the list (the order and the switches) is" not in log and "no list yet (%s)" % named in log, "the log of the first start:\n" + log)
+    # (the build given the same file, make_game.py --mods: it counts before --user and HOS_OPTIONS_FILE, and the game folder's
+    # lists are not read in its place)
+    for told in ({}, {"user": str(user)}, {"HOS_OPTIONS_FILE": str(own / "own.ini")}):
+        order, path = g.build_order(mods=str(named), **told)
+        need(order == end and same_file(path, named), "the build given --mods (%r) reads %r from %s" % (told, order, path))
+    gone = inst / "gone.json"
+    order, path = g.build_order(mods=str(gone))
+    need(order == by_name and same_file(path, gone), "the build given a --mods file that is not there yet: %r" % order)
     # (the next start reads it; it counts before a settings file of the run's own, whose folder's list is left alone)
     start, end, log = g.run("--user", str(user), HOS_MODS_LIST=str(named), HOS_OPTIONS_FILE=str(own / "own.ini"))
     need(start == [("a", True), ("b", True), ("c", False)] and "the list (the order and the switches) is %s" % named in log,

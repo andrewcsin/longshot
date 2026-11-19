@@ -23,6 +23,11 @@
 
 typedef struct Restbl Restbl;
 
+/* The version of the rules below that size a file (restbl_estimate, restbl_grow, restbl_pack_raise and the type factors):
+   a size table made from the final files is kept by it (host/mods.c fit_sizes), so another rule makes the table again.
+   Bumped with any change to them: tests/test_mods_packs.py holds the rules' text's hash for each number */
+#define RESTBL_RULES 1
+
 /* The table of a decompressed RESTBL (copied); NULL when it is not one */
 Restbl *restbl_parse(const uint8_t *data, size_t n);
 void restbl_free(Restbl *t);
@@ -99,7 +104,8 @@ int restbl_sarc_merge(const uint8_t *base, size_t base_n, RestblCopy *copies, in
    members its typed patches change). base is a decompressed SARC archive; each put names a member and gives its new bytes:
    a member the archive has once is replaced (keeping its hash, flags and alignment), one it lacks is added (its name hashed
    by the archive's key, aligned as the archive's largest of members with the same extension), one it holds several times is
-   left as it is (which one is meant is not known), as is a new name that is not printable ASCII with '/' between its parts.
+   left as it is (which one is meant is not known), as is a new name that is not printable ASCII with '/' between its parts
+   or whose hash another member's name has.
    Each put's status says which. Returns RESTBL_MERGED with the archive (malloc'd), RESTBL_NOTHING when no put changes it,
    RESTBL_UNREADABLE when base is not an archive this can take, RESTBL_TOO_LARGE when the result would be over limit or
    larger than base and the puts together, or cannot be a SARC archive */

@@ -19,6 +19,7 @@ carries a member of that path. On made-up archives (no game data), checks:
 python -I -B tests/test_mods_members.py [--cc gcc]
 """
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -134,10 +135,13 @@ def alone_checks(cc, tmp):
           "a name twice, a name not printable ASCII, a '..' part, replace only: %s" % r)
     got = [(name, data) for name, data, _, _ in arch.read_sarc(r["out"], "the archive with a name twice")]
     check(sorted(got) == sorted([(D + "Two.bin", b"1"), (D + "Two.bin", b"2"), (D + "A.bgyml", b"A")]), "the name twice: %s" % got)
+    # (two names of one hash by the archive's key: the new one is left out, the game finds a member by its hash first)
+    r = run(arch.sarc({"C/mbrjvfm.bin": b"m"}), ("r", "C/oxlncph.bin", b"x"))
+    check(r["result"] == 0 and r["status"] == {"C/oxlncph.bin": 0}, "a new name with another's hash: %s" % r)
     for what, bad in (("not an archive", b"SARX" + bytes(60)), ("cut short", arc[:-30])):
         r = run(bad, ("r", D + "A.bgyml", b"A"))
         check(r["result"] == -1 and r["out"] is None, "%s: %s" % (what, r))
-    print("ok: restbl_sarc_put: replaced, added, the same, a name twice, bad names, replace only, unreadable archives")
+    print("ok: restbl_sarc_put: replaced, added, the same, a name twice, bad names, a hash taken, replace only, unreadable archives")
 
 
 # ---- host/mods.c over folders
@@ -205,6 +209,8 @@ def mods_checks(built, tmp):
     served2, notes2, out2 = start(exe, g, *opens)
     check(served2 == served and notes2 == notes, "a second start serves something else:\n" + out2)
     check("looked into" not in out2 and "(0 made now, 2 as made before)" in out2, "a second start looks again:\n" + out2)
+    check([p for p in (g / "modcache/files").iterdir() if p.name.endswith("Made_Up_W.pack.zs.none")],
+          "W, where nothing was put in, has no record that nothing needs making (it is read again at every start)")
     check({p.name: p.stat().st_mtime_ns for p in (g / "modcache").rglob("*") if p.is_file()} == stamps,
           "a second start wrote modcache again")
     # 02-low switched off: 01-up's Shared goes in; the files made for 02-low stay (under the cap) and are not used
@@ -216,6 +222,39 @@ def mods_checks(built, tmp):
     check("taken by 03-whole's whole copy of the archive" in notes3["01-up"], "02-low off: 01-up's note: " + notes3["01-up"])
     check(Path(served[A]).exists(), "a made file of the start before went while under the cap")
     print("ok: host/mods.c: a second start makes nothing and looks into no pack; another switch makes them again")
+
+
+def merged_check(built, tmp):
+    """a member file against the archive made of several mods' copies: the copy that changed the member decides, not the lowest
+    copy; and a whole copy that leaves the member as the game has it does not win over a member file above it. A patch of the
+    member applies on top of the member file"""
+    import test_mod_patch as tp
+    g = tmp / "merged"
+    X, Y = "Pack/Actor/Made_Up_X.pack.zs", "Pack/Actor/Made_Up_Y.pack.zs"
+    M, N = "Component/Test/M.game__component__Test.bgyml", "Other/N.bin"
+    game_m = tp.byml({"Power": tp.I(1), "Name": "game"})
+    arch.put(g / "romfs" / X, arch.raw_frame(arch.sarc({M: game_m, N: b"n" * 30})))
+    arch.put(g / "romfs" / Y, arch.raw_frame(arch.sarc({M: game_m, N: b"n" * 30})))
+    m = g / "mods"
+    arch.put(m / "00-a/romfs" / X, arch.raw_frame(arch.sarc({M: tp.byml({"Power": tp.I(2), "Name": "a"}), N: b"n" * 30})))
+    arch.put(m / "01-b/romfs" / X / M, tp.byml({"Power": tp.I(3), "Name": "b"}))
+    arch.put(m / "01-b/romfs" / Y / M, tp.byml({"Power": tp.I(3), "Name": "b"}))
+    arch.put(m / "02-c/romfs" / X, arch.raw_frame(arch.sarc({M: game_m, N: b"c" * 30})))
+    arch.put(m / "02-c/romfs" / Y, arch.raw_frame(arch.sarc({M: game_m, N: b"c" * 30})))
+    arch.put(m / "03-d/patches/m.json", json.dumps({"target": M, "ops": [{"op": "set", "path": "Name", "value": "d"}]}).encode())
+    (m / "03-d/romfs").mkdir(parents=True)
+    shutil.copy2(built, g / built.name)
+    served, notes, out = start(g / built.name, g, X, Y)
+    for rel in (X, Y):
+        where = served[rel].replace("\\", "/")
+        check("/modcache/files/" in where, "%s: not made with the member put in: %s\n%s" % (rel, where, out))
+        got = {n: d for n, d, _, _ in arch.read_sarc(arch.unframe(Path(served[rel]).read_bytes(), rel), rel)}
+        check(tp.read_byml(got[M]) == {"Power": tp.I(3), "Name": "d"} and got[N] == b"c" * 30,
+              "%s: 01-b's member with 03-d's patch, 02-c's other member: %r" % (rel, tp.read_byml(got[M])))
+    check("whole copy" not in out and "taken" not in notes["01-b"],
+          "a copy that left the member as the game has it, or a copy above the member file, took it:\n" + out)
+    print("ok: host/mods.c: the copy that changed a member decides against a member file, not the lowest copy; a patch of the "
+          "member applies on the member file")
 
 
 def no_members_check(built, tmp):
@@ -244,6 +283,7 @@ def main():
         built = tmp / "fixture" / ("longshot.exe" if WINDOWS else "longshot")
         arch.build_mods(a.cc, tmp / "fixture", built)
         mods_checks(built, tmp)
+        merged_check(built, tmp)
         no_members_check(built, tmp)
     print("PASS: pack members by their path")
 

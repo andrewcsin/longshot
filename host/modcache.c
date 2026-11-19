@@ -8,6 +8,9 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);   /* zs.c */
 
@@ -99,6 +102,18 @@ static void known_load(void) {
 }
 
 int modcache_stamp(const char *host, uint64_t *size, uint64_t *mtime) {
+#ifndef _WIN32
+    /* (the exact path: host/posix's FindFirstFileA folds case, so a file whose name differs by case alone could give its
+       stamp, and it reads the whole folder for one file) */
+    char path[MAX_PATH];
+    if ((size_t)snprintf(path, sizeof path, "%s", host) >= sizeof path) return 0;
+    for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+    struct stat st;
+    if (stat(path, &st) || !S_ISREG(st.st_mode)) return 0;
+    *size = (uint64_t)st.st_size;
+    *mtime = ((uint64_t)st.st_mtim.tv_sec + 11644473600ull) * 10000000ull + (uint64_t)st.st_mtim.tv_nsec / 100;   /* (as Windows) */
+    return 1;
+#else
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(host, &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
@@ -110,6 +125,7 @@ int modcache_stamp(const char *host, uint64_t *size, uint64_t *mtime) {
     *size = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
     *mtime = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
     return 1;
+#endif
 }
 
 /* the file read whole into the hash: 1 with it, *bytes what was read */

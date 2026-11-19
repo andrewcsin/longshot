@@ -649,6 +649,10 @@ int restbl_sarc_put(const uint8_t *base, size_t base_n, RestblPut *puts, int npu
                 if (!strcmp(ext_of(b.v[k].name), ext_of(q->name)) && b.v[k].align > align) align = b.v[k].align;
             uint32_t h = 0;
             for (const char *p = q->name; *p; p++) h = h * b.key + (uint8_t)*p;
+            int clash = 0;   /* (another name of the same hash: the game finds a member by its hash first, so it is left out) */
+            for (size_t k = 0; k < b.n && !clash; k++) clash = b.v[k].hash == h;
+            for (size_t k = 0; k < nadded && !clash; k++) clash = added[k].hash == h;
+            if (clash) continue;
             added[nadded] = (Node){q->name, q->data, (uint32_t)q->size, h, 1, align, (uint32_t)(b.n + nadded)};
             nadded++;
             q->status = RESTBL_PUT_ADDED, changed++;

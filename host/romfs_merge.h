@@ -19,8 +19,17 @@
    zstd frame of raw blocks, which the game reads without the pack dictionary. Made in modcache/files/ by the content of
    what it is made of (modcache.h), so a start with the same files reads none of them.
 
-   With no member file in any mod nothing is read: the game's packs are only looked into (once, the result kept in
-   modcache/members.txt) when a member is to go into every pack that carries it. */
+   Typed patches (mod_patch.h). A mod's patches/<any path>.json, beside its romfs folder, changes keys of one BYML file:
+   a file of the RomFS (what the layers serve, or the game's own), or else a member of the packs, changed in every pack that
+   carries it. The patches of one file are applied in the layers' order, each mod's in its files' paths' order, onto the
+   file the layers serve (or the member file a mod puts in); a mod lower in the list that serves the whole file (or the
+   member, or the whole pack changing it) wins over the patches of mods above it. Two mods that set one key to different
+   values are a conflict, named in the log and on the Mods tab ("both A and B set Octorok's Life: B's is used"): read from
+   the ops alone, so a start that makes nothing says it too. The patched file is written with the host's own BYML writer
+   and made in modcache/files/ like the packs.
+
+   With no member file and no patch file in any mod nothing is read: the game's packs are only looked into (once, the
+   result kept in modcache/members.txt) when a member or a member's patch is to go into every pack that carries it. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -29,6 +38,8 @@
    archive, '/' between parts, as the mod spells it) of the archive at archive_rel (its RomFS path; archive_key: in lower case) */
 void romfs_member(const char *archive_key, const char *archive_rel, const char *member, const char *host, uint64_t size,
                   uint64_t mtime, int layer);
+/* the index walk: layer `layer`'s patch file `host` (file: its path in the mod's folder, "patches/x.json", for the log) */
+void romfs_patch(const char *file, const char *host, uint64_t size, uint64_t mtime, int layer);
 
 /* what each layer's parts came to, for the Mods tab and the log */
 typedef struct {
@@ -38,6 +49,14 @@ typedef struct {
     int taken;          /* its members a mod lower in the list put into the same pack (or serves changed whole) */
     int unused;         /* its members no pack takes: the archive is nowhere, or a new member's name cannot go into one */
     char note[200];     /* the first of those, in words */
+    int patch_files;    /* its patch files (patches/<path>.json) */
+    int patch_bad;      /* those that are not patch files (patch_note says why) */
+    int patched;        /* those applied (some of their ops at least) */
+    int patch_failed;   /* those with ops that do not apply, or whose target is in no file */
+    int patch_taken;    /* those whose target a mod lower in the list serves whole */
+    int patch_lost;     /* those with a key a mod lower in the list sets otherwise */
+    char patch_note[200];
+    char conflict[200]; /* the first conflict it is in: "Both A and B set X's Y: B's is used" */
 } RomfsMergeCount;
 
 /* The step: every archive with members to go into it made (or found made before) in modcache/files/ and served in its

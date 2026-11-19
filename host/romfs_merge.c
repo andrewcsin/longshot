@@ -1,6 +1,9 @@
 /* (longshot) The merged-file step: romfs_merge.h has the rules. Longshot's own (Modding API spec 6.1, "archives: an override
-   of a member path, applied to every pack that carries the member; packs rebuilt locally"). */
+   of a member path, applied to every pack that carries the member; packs rebuilt locally", and "parameter files: patch
+   operations on keys, folded over the base in load order"). */
 #include "hos.h"
+#include "byml.h"
+#include "mod_patch.h"
 #include "modcache.h"
 #include "restbl.h"
 #include "romfs_layers.h"
@@ -16,7 +19,7 @@ uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit);   /* zs.c */
 /* ---- the parts the mods ship */
 #define PART_MAX (256u << 20)          /* (an archive read, or a member file: the game's largest pack is 24 MiB) */
 #define CARRIERS_RECORD "longshot pack members 1"
-#define PUT_RECORD "longshot pack put 1"
+#define PUT_RECORD "longshot pack put 2"
 #define CLASH_LINES 16
 
 typedef struct {
@@ -214,29 +217,71 @@ static Carrier *carriers(const char *romfs_dir, const GamePacks *packs, const ch
     return out ? out : (Carrier *)calloc(1, sizeof *out);
 }
 
-/* ---- the archives members go into */
+
+/* ---- typed patches (mod_patch.h): a mod's patches/<any path>.json */
+typedef struct {
+    char *file, *host;       /* (its path under the mod's folder, for the log; on this PC) */
+    uint64_t size, mtime, hash;
+    int layer, hashed, ok;   /* (ok: read as a patch file) */
+    ModPatch patch;
+    char *target_key;        /* (the target in lower case: a file of the layers or the game's) */
+    int loose;               /* (its target is a file of the RomFS, not a member of the packs) */
+    int applied, partly, lost, taken, nowhere;
+} Patch;
+static Patch *patches;
+static int npatches, cap_patches;
+
+void romfs_patch(const char *file, const char *host, uint64_t size, uint64_t mtime, int layer) {
+    RomfsMergeCount *k = count_of(layer);
+    if (!k) return;
+    k->patch_files++;
+    if (npatches == cap_patches) {
+        const int cap = cap_patches ? cap_patches * 2 : 16;
+        Patch *grown = (Patch *)realloc(patches, sizeof *grown * (size_t)cap);
+        if (!grown) return;
+        patches = grown, cap_patches = cap;
+    }
+    Patch *pt = &patches[npatches];
+    memset(pt, 0, sizeof *pt);
+    if (!(pt->file = copy_str(file)) || !(pt->host = copy_str(host))) return;
+    for (char *q = pt->host; *q; q++) if (*q == '\\') *q = '/';
+    pt->size = size, pt->mtime = mtime, pt->layer = layer;
+    npatches++;
+}
+
+static void patch_hash(Patch *pt) {
+    if (!pt->hashed) pt->hashed = modcache_hash(pt->host, pt->size, pt->mtime, &pt->hash) ? 1 : -1;
+}
+
+/* ---- the archives members and patches go into */
 typedef struct {
     const char *key, *rel;   /* (the archive's RomFS path in lower case, and as spelled) */
-    Member *m;
+    Member *m;               /* a member file, or */
+    Patch *pt;               /* a patch of a member */
     int carried;             /* (it goes in as a pack of the game's carries the member: replaced, never added) */
 } App;
+
+static const char *app_name(const App *a) { return a->m ? a->m->member : a->pt->patch.target; }
+static int app_layer(const App *a) { return a->m ? a->m->layer : a->pt->layer; }
 
 static int app_cmp(const void *a, const void *b) {
     const App *x = (const App *)a, *y = (const App *)b;
     int c = strcmp(x->key, y->key);
-    if (!c) c = strcmp(x->m->member, y->m->member);
-    if (!c) c = (x->m->layer > y->m->layer) - (x->m->layer < y->m->layer);
+    if (!c) c = strcmp(app_name(x), app_name(y));
+    if (!c) c = (x->m == NULL) - (y->m == NULL);   /* (a name's member files, then its patches) */
+    if (!c) c = (app_layer(x) > app_layer(y)) - (app_layer(x) < app_layer(y));
+    if (!c && x->pt) c = strcmp(x->pt->file, y->pt->file);
     if (!c) c = (x->carried < y->carried) - (x->carried > y->carried);   /* (its own archive's last: the one kept) */
     return c;
 }
 
-static uint8_t *read_whole(const char *path, size_t *n) {
+static uint8_t *read_whole(const char *path, size_t *n, size_t limit) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     const long long size = _ftelli64(f);
     fseek(f, 0, SEEK_SET);
-    uint8_t *b = size >= 0 && size <= (long long)PART_MAX ? (uint8_t *)malloc((size_t)size + 1) : NULL;
+    uint8_t *b = size >= 0 && size <= (long long)limit ? (uint8_t *)malloc((size_t)size + 1) : NULL;
     if (b && fread(b, 1, (size_t)size, f) != (size_t)size) free(b), b = NULL;
     fclose(f);
     if (b) *n = (size_t)size;
@@ -257,16 +302,75 @@ static int member_in(const uint8_t *p, size_t n, const char *name, const uint8_t
     return 1;
 }
 
-typedef struct { int made, cached, packs, clashes; } PutCount;
+typedef struct { int made, cached, files, clashes, failures; } PutCount;
 
-/* the archive key/rel with the picks pick[0..n) (one a member, the last layer's) put in: made or found made, served */
-static void put_one(const char *key, const char *rel, App *pick, int n, int (*game_file)(const char *, char *, size_t),
-                    PutCount *pc) {
+/* the op of a patch that does not apply, in the log (the first FAIL_LINES of them) */
+#define FAIL_LINES 16
+typedef struct { Patch **pats; const char *rel; PutCount *pc; } FailCtx;
+static void op_failed(int use, int op, const char *why, void *ctx) {
+    FailCtx *f = (FailCtx *)ctx;
+    const Patch *pt = f->pats[use];
+    if (f->pc->failures++ < FAIL_LINES)
+        hos_log("mods: %s (%s): op %d (%s %s) does not apply to %s: %s", pt->file, name_of(pt->layer), op + 1,
+                pt->patch.ops[op].op == MOD_PATCH_SET ? "set" : pt->patch.ops[op].op == MOD_PATCH_ADD ? "add" : "remove",
+                pt->patch.ops[op].path, f->rel, why);
+}
+
+/* bytes (a BYML document) with the patches pats[0..n) applied in their order: the document written again (malloc'd),
+   NULL when nothing of them applied or it cannot be read; res[i] each patch's: 'a' all its ops, 'p' some, 'f' none */
+static uint8_t *patched(const uint8_t *bytes, size_t len, Patch **pats, int n, const char *rel, PutCount *pc, char *res,
+                        size_t *out_n) {
+    Byml doc;
+    const char *why = NULL;
+    memset(res, 'f', (size_t)n);
+    if (!byml_read(bytes, len, &doc, &why)) {
+        if (pc->failures++ < FAIL_LINES) hos_log("mods: %s cannot be read as BYML (%s): its patches do not apply", rel, why);
+        return NULL;
+    }
+    ModPatchUse *uses = (ModPatchUse *)calloc((size_t)n + 1, sizeof *uses);
+    uint8_t *out = NULL;
+    int total = 0;
+    if (uses) {
+        for (int i = 0; i < n; i++) uses[i] = (ModPatchUse){&pats[i]->patch, pats[i]->layer};
+        for (int i = 0; i < n; i++) {   /* (each patch on its own, in order, so each one's result is known) */
+            Patch *one[1] = {pats[i]};
+            FailCtx f1 = {one, rel, pc};
+            const int done = mod_patch_apply(&doc, &uses[i], 1, op_failed, &f1);
+            res[i] = done == pats[i]->patch.nops ? 'a' : done ? 'p' : 'f';
+            total += done;
+        }
+        if (total) out = byml_write(&doc, out_n);
+        if (total && !out && pc->failures++ < FAIL_LINES) hos_log("mods: %s with its patches would be too large: they do not apply", rel);
+        if (!out) memset(res, 'f', (size_t)n);
+    }
+    free(uses);
+    byml_free(&doc);
+    return out;
+}
+
+/* what one patch came to ('a', 'p', 'f', 'w': a lower mod's whole file), in its counts */
+static void patch_result(Patch *pt, char r, const char *rel, const char *whole_by) {
+    if (r == 'a' || r == 'p') pt->applied = 1;
+    if (r == 'p' || r == 'f') {
+        pt->partly = 1;
+        count_note(pt->layer, "%s: some of its ops do not apply to %s%s", pt->file, rel, "");
+    }
+    if (r == 'w') {
+        pt->taken = 1;
+        count_note(pt->layer, "%s: %s's whole file of %s is used (lower in the list)", pt->file, whole_by, rel);
+    }
+}
+
+/* the archive key/rel with the member files pick[0..n) (one a member, the last layer's) and the patches of its members
+   pats[0..np) (in each member's layers' order) put in: made or found made, served */
+static void put_one(const char *key, const char *rel, App *pick, int n, App *pats, int np,
+                    int (*game_file)(const char *, char *, size_t), PutCount *pc) {
     RomfsPath *p = romfs_find(key);
     const RomfsCopy *top = p ? romfs_top(p) : NULL;
     char base_host[MAX_PATH], game[MAX_PATH], path[MAX_PATH], note[MODCACHE_NOTE];
     int whole = -1;   /* (the layer that serves the archive whole, -1 the game's own) */
     const int has_game = game_file(rel, game, sizeof game);
+    if (n + np >= MODCACHE_NOTE) return;
     if (p && p->made) {
         snprintf(base_host, sizeof base_host, "%s", p->made);
         for (int i = 0; i < p->ncopies; i++) whole = p->copies[i].layer > whole ? p->copies[i].layer : whole;
@@ -285,74 +389,129 @@ static void put_one(const char *key, const char *rel, App *pick, int n, int (*ga
     }
     for (char *q = base_host; *q; q++) if (*q == '\\') *q = '/';
     for (char *q = game; *q; q++) if (*q == '\\') *q = '/';
-    /* (the key: what is made of what, by content; the member files' hashes are kept by their size and last write) */
+    /* (the key: what is made of what, by content; the member and patch files' hashes are kept by their size and last write) */
     uint64_t h = 0, sz = 0, k = modcache_mix(MODCACHE_HASH0, PUT_RECORD, sizeof PUT_RECORD);
     k = modcache_mix(k, key, strlen(key) + 1);
     if (!modcache_hash_path(base_host, &h, &sz)) {
-        hos_log("mods: pack members: %s cannot be read: its members from the mods are not put in", rel);
+        hos_log("mods: pack members: %s cannot be read: its members and patches from the mods are not put in", rel);
         return;
     }
     k = modcache_mix64(modcache_mix64(k, h), (uint64_t)(int64_t)whole);
-    int below = 0;   /* (a pick from a layer above the one that serves the archive whole: the game's copy tells who changed it) */
+    int below = 0;   /* (a part from a layer above the one that serves the archive whole: the game's copy tells who changed it) */
     for (int i = 0; i < n; i++) below |= pick[i].m->layer < whole;
+    for (int i = 0; i < np; i++) below |= pats[i].pt->layer < whole;
     k = modcache_mix64(k, below && has_game && modcache_hash_path(game, &h, &sz) ? h : 0);
     for (int i = 0; i < n; i++) {
         Member *m = pick[i].m;
-        if (!m->hashed && !modcache_hash(m->host, m->size, m->mtime, &m->hash)) m->hashed = -1;
-        else if (!m->hashed) m->hashed = 1;
+        if (!m->hashed) m->hashed = modcache_hash(m->host, m->size, m->mtime, &m->hash) ? 1 : -1;
         k = modcache_mix(k, m->member, strlen(m->member) + 1);
         k = modcache_mix64(modcache_mix64(modcache_mix64(k, m->hashed > 0 ? m->hash : 0), (uint64_t)m->layer), (uint64_t)pick[i].carried);
     }
+    for (int i = 0; i < np; i++) {
+        Patch *pt = pats[i].pt;
+        patch_hash(pt);
+        k = modcache_mix(k, pt->patch.target, strlen(pt->patch.target) + 1);
+        k = modcache_mix64(modcache_mix64(k, pt->hashed > 0 ? pt->hash : 0), (uint64_t)pt->layer);
+    }
     const char *leaf = strrchr(rel, '/') ? strrchr(rel, '/') + 1 : rel;
     note[0] = 0;
-    int cached = modcache_made(k, leaf, path, sizeof path, note, sizeof note) && (int)strlen(note) == n;
-    if (!cached) {   /* (made now: the archive, the game's copy where it tells, the member files) */
+    const int cached = modcache_made(k, leaf, path, sizeof path, note, sizeof note) && (int)strlen(note) == n + np;
+    if (!cached) {   /* (made now: the archive, the game's copy where it tells, the member files, the patches) */
         size_t bn = 0, gn = 0, out_n = 0;
         uint8_t *base = hos_zs_read(base_host, &bn, PART_MAX), *orig = NULL, *out = NULL;
         if (base && below && has_game) orig = hos_zs_read(game, &gn, PART_MAX);
-        uint8_t **bytes = (uint8_t **)calloc((size_t)n + 1, sizeof *bytes);
-        RestblPut *puts = (RestblPut *)calloc((size_t)n + 1, sizeof *puts);
-        int nputs = 0, r = RESTBL_UNREADABLE;
+        uint8_t **bytes = (uint8_t **)calloc((size_t)(n + np) + 1, sizeof *bytes);   /* (what is put: a file's, or patched) */
+        RestblPut *puts = (RestblPut *)calloc((size_t)(n + np) + 1, sizeof *puts);
+        Patch **group = (Patch **)calloc((size_t)np + 1, sizeof *group);
         int *at = (int *)calloc((size_t)n + 1, sizeof *at);   /* (each pick's put, -1 none) */
-        if (base && bytes && puts && at) {
-            for (int i = 0; i < n; i++) {
-                Member *m = pick[i].m;
+        int nputs = 0, r = RESTBL_UNREADABLE;
+        memset(note, 'n', (size_t)(n + np));
+        note[n + np] = 0;
+        if (base && bytes && puts && group && at) {
+            for (int i = 0; i < n; i++) at[i] = -1;
+            /* each member name, in order: its file (pick), then its patches */
+            int pi = 0, qi = 0;
+            while (pi < n || qi < np) {
+                const char *name = pi < n && (qi >= np || strcmp(pick[pi].m->member, pats[qi].pt->patch.target) <= 0)
+                                       ? pick[pi].m->member : pats[qi].pt->patch.target;
+                const int has_pick = pi < n && !strcmp(pick[pi].m->member, name);
+                int q_end = qi;
+                while (q_end < np && !strcmp(pats[q_end].pt->patch.target, name)) q_end++;
                 const uint8_t *was = NULL, *game_was = NULL;
                 size_t was_n = 0, game_n = 0;
-                at[i] = -1;
-                note[i] = 'n';
-                /* (a layer below this member's serves the archive whole and changed the member there: last layer wins) */
-                if (m->layer < whole && member_in(base, bn, m->member, &was, &was_n) &&
-                    !(orig && member_in(orig, gn, m->member, &game_was, &game_n) && game_n == was_n && !memcmp(was, game_was, was_n))) {
-                    note[i] = 'w';
-                    continue;
+                const int in_base = member_in(base, bn, name, &was, &was_n);
+                /* (the archive's own copy differs from the game's: the layer that serves it whole changed the member) */
+                const int changed = whole >= 0 && in_base &&
+                                    !(orig && member_in(orig, gn, name, &game_was, &game_n) && game_n == was_n && !memcmp(was, game_was, was_n));
+                const uint8_t *src = in_base ? was : NULL;
+                size_t src_n = in_base ? was_n : 0;
+                int src_layer = changed ? whole : -1, carried = 1;
+                uint8_t *file = NULL;
+                if (has_pick) {
+                    Member *m = pick[pi].m;
+                    if (m->layer < whole && changed) {
+                        note[pi] = 'w';
+                    } else if (m->hashed > 0 && (file = read_whole(m->host, &src_n, PART_MAX)) != NULL) {
+                        src = file, src_layer = m->layer, carried = pick[pi].carried;
+                        note[pi] = 's';   /* (put below: 'r' once it is in) */
+                    }
                 }
-                size_t len = 0;
-                if (m->hashed < 0 || !(bytes[i] = read_whole(m->host, &len))) continue;
-                at[i] = nputs;
-                puts[nputs++] = (RestblPut){m->member, bytes[i], len, pick[i].carried, 0};
+                int ng = 0;
+                for (int q = qi; q < q_end; q++) {
+                    Patch *pt = pats[q].pt;
+                    if (pt->layer < src_layer) note[n + q] = 'w';   /* (a lower mod's whole member, or whole pack, wins) */
+                    else group[ng++] = pt;
+                }
+                uint8_t *made = NULL;
+                size_t made_n = 0;
+                char res[MODCACHE_NOTE];
+                if (ng && !src) {
+                    for (int q = qi; q < q_end; q++)
+                        if (note[n + q] != 'w') note[n + q] = 'f';
+                } else if (ng && tail_ci(name, ".zs")) {   /* (a compressed member: the BYML inside it is not read here) */
+                    for (int q = qi; q < q_end; q++)
+                        if (note[n + q] != 'w') note[n + q] = 'f';
+                    if (pc->failures++ < FAIL_LINES) hos_log("mods: %s in %s is compressed: patches of it do not apply", name, rel);
+                } else if (ng && (made = patched(src, src_n, group, ng, name, pc, res, &made_n)) != NULL) {
+                    for (int q = qi, g = 0; q < q_end; q++)
+                        if (note[n + q] != 'w') note[n + q] = res[g++];
+                } else if (ng) {
+                    for (int q = qi, g = 0; q < q_end; q++)
+                        if (note[n + q] != 'w') note[n + q] = res[g++];
+                }
+                if (made) {
+                    free(file);
+                    file = made, src = made, src_n = made_n;
+                }
+                if (file) {   /* (a member file, patched or not, or the archive's member patched) */
+                    bytes[nputs] = file;
+                    if (has_pick) at[pi] = nputs;
+                    puts[nputs++] = (RestblPut){name, src, src_n, carried, 0};
+                }
+                if (has_pick) pi++;
+                qi = q_end;
             }
-            note[n] = 0;
             r = nputs ? restbl_sarc_put(base, bn, puts, nputs, PART_MAX, &out, &out_n) : RESTBL_NOTHING;
             for (int i = 0; i < n; i++)
                 if (at[i] >= 0) {
                     const int st = puts[at[i]].status;
                     note[i] = st == RESTBL_PUT_REPLACED || st == RESTBL_PUT_ADDED ? 'r' : st == RESTBL_PUT_SAME ? 's' : 'n';
+                } else if (note[i] == 's') {
+                    note[i] = 'n';
                 }
         }
         if (r == RESTBL_UNREADABLE)
-            hos_log("mods: pack members: %s cannot be read as an archive (%s): its members from the mods are not put in", rel,
-                    p && p->made ? "made of several mods' copies" : whole >= 0 ? name_of(whole) : "the game's");
+            hos_log("mods: pack members: %s cannot be read as an archive (%s): its members and patches from the mods are not put "
+                    "in", rel, p && p->made ? "made of several mods' copies" : whole >= 0 ? name_of(whole) : "the game's");
         else if (r == RESTBL_TOO_LARGE)
             hos_log("mods: pack members: %s with its members from the mods would be too large: they are not put in", rel);
         const int ok = r == RESTBL_MERGED && modcache_put(k, leaf, out, out_n, note, path, sizeof path);
         if (r == RESTBL_MERGED && !ok) hos_log("mods: pack members: cannot write %s's made copy: its members are not put in", rel);
-        if (r != RESTBL_MERGED || !ok) {
-            for (int i = 0; i < n; i++) note[i] = note[i] == 'w' || note[i] == 's' ? note[i] : 'n';
-            if (r != RESTBL_NOTHING) memset(note, 'n', (size_t)n);
-        }
-        for (int i = 0; i < n; i++) free(bytes ? bytes[i] : NULL);
-        free(bytes), free(puts), free(at), free(base), free(orig), free(out);
+        if (r != RESTBL_MERGED || !ok)   /* (nothing made: what needed no change, or a lower whole copy, stands; the rest did not go in) */
+            for (int i = 0; i < n + np; i++)
+                if (!(note[i] == 'w' || (r == RESTBL_NOTHING && (note[i] == 's' || i >= n)))) note[i] = 'n';
+        for (int i = 0; i < n + np; i++) free(bytes ? bytes[i] : NULL);
+        free(bytes), free(puts), free(group), free(at), free(base), free(orig), free(out);
         if (!ok) path[0] = 0;
         pc->made += ok;
     } else {
@@ -361,9 +520,9 @@ static void put_one(const char *key, const char *rel, App *pick, int n, int (*ga
     if (path[0]) {
         RomfsPath *served = p ? p : romfs_path(key, rel);
         if (served) romfs_made(served, path);
-        pc->packs++;
+        pc->files++;
     }
-    for (int i = 0; i < n; i++) {   /* (what each pick came to: the record's note on a start that made nothing) */
+    for (int i = 0; i < n; i++) {   /* (what each member file came to: the record's note on a start that made nothing) */
         Member *m = pick[i].m;
         RomfsMergeCount *c = count_of(m->layer);
         if (note[i] == 'r' && path[0]) {
@@ -384,20 +543,164 @@ static void put_one(const char *key, const char *rel, App *pick, int n, int (*ga
             count_note(m->layer, "Its member %s cannot go into %s (its name, or the archive's)%s", m->member, rel, "");
         }
     }
+    for (int i = 0; i < np; i++) {
+        const char r = note[n + i];
+        patch_result(pats[i].pt, r == 'n' ? 'f' : r, rel, whole >= 0 ? name_of(whole) : "a mod");
+    }
+}
+
+/* the loose file key/rel (a file of the layers or the game's) with the patches pats[0..n) (in the layers' order) applied:
+   made or found made, served */
+#define PATCH_RECORD "longshot patched file 1"
+static void put_loose(const char *key, const char *rel, Patch **pats, int n, int (*game_file)(const char *, char *, size_t),
+                      PutCount *pc) {
+    RomfsPath *p = romfs_find(key);
+    const RomfsCopy *top = p ? romfs_top(p) : NULL;
+    char base_host[MAX_PATH], path[MAX_PATH], note[MODCACHE_NOTE];
+    int whole = -1;
+    if (n >= MODCACHE_NOTE) return;
+    if (p && p->made) {
+        snprintf(base_host, sizeof base_host, "%s", p->made);
+        for (int i = 0; i < p->ncopies; i++) whole = p->copies[i].layer > whole ? p->copies[i].layer : whole;
+    } else if (top && !p->is_dir) {
+        snprintf(base_host, sizeof base_host, "%s", top->host);
+        whole = top->layer;
+    } else if (!game_file(rel, base_host, sizeof base_host)) {
+        for (int i = 0; i < n; i++) pats[i]->nowhere = 1;
+        return;
+    }
+    for (char *q = base_host; *q; q++) if (*q == '\\') *q = '/';
+    uint64_t h = 0, sz = 0, k = modcache_mix(MODCACHE_HASH0, PATCH_RECORD, sizeof PATCH_RECORD);
+    k = modcache_mix(k, key, strlen(key) + 1);
+    if (!modcache_hash_path(base_host, &h, &sz)) {
+        hos_log("mods: %s cannot be read: its patches do not apply", rel);
+        for (int i = 0; i < n; i++) patch_result(pats[i], 'f', rel, "");
+        return;
+    }
+    k = modcache_mix64(modcache_mix64(k, h), (uint64_t)(int64_t)whole);
+    for (int i = 0; i < n; i++) {
+        patch_hash(pats[i]);
+        k = modcache_mix64(modcache_mix64(k, pats[i]->hashed > 0 ? pats[i]->hash : 0), (uint64_t)pats[i]->layer);
+    }
+    const char *leaf = strrchr(rel, '/') ? strrchr(rel, '/') + 1 : rel;
+    note[0] = 0;
+    const int cached = modcache_made(k, leaf, path, sizeof path, note, sizeof note) && (int)strlen(note) == n;
+    if (!cached) {
+        memset(note, 'f', (size_t)n);
+        note[n] = 0;
+        Patch **group = (Patch **)calloc((size_t)n + 1, sizeof *group);
+        int ng = 0, ok = 0;
+        for (int i = 0; group && i < n; i++) {   /* (a mod lower in the list serves the whole file: its patches above it give way) */
+            if (pats[i]->layer < whole) note[i] = 'w';
+            else group[ng++] = pats[i];
+        }
+        size_t bn = 0, out_n = 0;
+        uint8_t *base = !ng ? NULL : tail_ci(rel, ".zs") ? hos_zs_read(base_host, &bn, PART_MAX) : read_whole(base_host, &bn, PART_MAX);
+        uint8_t *out = NULL;
+        char res[MODCACHE_NOTE];
+        if (ng && !base && pc->failures++ < FAIL_LINES) hos_log("mods: %s cannot be read: its patches do not apply", rel);
+        if (base && (out = patched(base, bn, group, ng, rel, pc, res, &out_n)) != NULL) {
+            for (int i = 0, g = 0; i < n; i++)
+                if (note[i] != 'w') note[i] = res[g++];
+            ok = modcache_put(k, leaf, out, out_n, note, path, sizeof path);
+            if (!ok) hos_log("mods: cannot write the patched %s: its patches do not apply", rel);
+        } else if (base) {
+            for (int i = 0, g = 0; i < n; i++)
+                if (note[i] != 'w') note[i] = res[g++];
+        }
+        if (!ok)
+            for (int i = 0; i < n; i++) note[i] = note[i] == 'w' ? 'w' : 'f';
+        free(base), free(out), free(group);
+        if (!ok) path[0] = 0;
+        pc->made += ok;
+    } else {
+        pc->cached++;
+    }
+    if (path[0]) {
+        RomfsPath *served = p ? p : romfs_path(key, rel);
+        if (served) romfs_made(served, path);
+        pc->files++;
+    }
+    for (int i = 0; i < n; i++) patch_result(pats[i], note[i], rel, whole >= 0 ? name_of(whole) : "a mod");
+}
+
+/* ---- conflicts among the patches of one target, from their ops alone */
+typedef struct { Patch **pats; const char *target; int *lines; } ConflictCtx;
+static void conflict_said(const char *path, int loser, int winner, void *ctx) {
+    ConflictCtx *c = (ConflictCtx *)ctx;
+    Patch *lo = c->pats[loser], *win = c->pats[winner];
+    char who[96];
+    mod_patch_short(c->target, who, sizeof who);
+    if ((*c->lines)++ < CLASH_LINES)
+        hos_log("mods: both %s and %s set %s's %s: %s's is used (lower in the list; %s, %s)", name_of(lo->layer), name_of(win->layer),
+                who, path, name_of(win->layer), lo->file, win->file);
+    if (!lo->lost) {
+        RomfsMergeCount *k = count_of(lo->layer);
+        if (k) k->patch_lost++;
+    }
+    lo->lost = 1;
+    RomfsMergeCount *k = count_of(lo->layer);
+    if (k && !k->conflict[0])
+        snprintf(k->conflict, sizeof k->conflict, "Both %s and %s set %s's %s: %s's is used", name_of(lo->layer), name_of(win->layer),
+                 who, path, name_of(win->layer));
+    k = count_of(win->layer);
+    if (k && !k->conflict[0])
+        snprintf(k->conflict, sizeof k->conflict, "Both %s and %s set %s's %s: %s's is used", name_of(lo->layer), name_of(win->layer),
+                 who, path, name_of(win->layer));
+}
+
+static int patch_cmp(const void *a, const void *b) {   /* (by target, then the layers' order, then the file's path) */
+    const Patch *x = *(Patch *const *)a, *y = *(Patch *const *)b;
+    int c = x->loose != y->loose ? x->loose - y->loose : strcmp(x->loose ? x->target_key : x->patch.target, y->loose ? y->target_key : y->patch.target);
+    if (!c) c = (x->layer > y->layer) - (x->layer < y->layer);
+    if (!c) c = strcmp(x->file, y->file);
+    return c;
+}
+
+/* every patch file read; a loose target told from a member's (a file the layers serve or the game has) */
+static void read_patches(int (*game_file)(const char *, char *, size_t), int *bad_lines) {
+    for (int i = 0; i < npatches; i++) {
+        Patch *pt = &patches[i];
+        size_t len = 0;
+        char why[256] = "";
+        char *text = (char *)read_whole(pt->host, &len, MOD_PATCH_MAX);
+        if (!text) snprintf(why, sizeof why, "it cannot be read, or is over %d bytes", MOD_PATCH_MAX);
+        else pt->ok = mod_patch_parse(text, len, &pt->patch, why, sizeof why);
+        free(text);
+        if (!pt->ok) {
+            if ((*bad_lines)++ < CLASH_LINES) hos_log("mods: %s (%s) is not a patch file: %s", pt->file, name_of(pt->layer), why);
+            RomfsMergeCount *k = count_of(pt->layer);
+            if (k) {
+                k->patch_bad++;
+                if (!k->patch_note[0]) snprintf(k->patch_note, sizeof k->patch_note, "%s: %s", pt->file, why);
+            }
+            continue;
+        }
+        char key[MAX_PATH], game[MAX_PATH];
+        romfs_key(pt->patch.target, key, sizeof key);
+        pt->target_key = copy_str(key);
+        const RomfsPath *p = romfs_find(key);
+        pt->loose = (p && !p->is_dir && (romfs_top(p) || p->made)) || game_file(pt->patch.target, game, sizeof game);
+    }
 }
 
 void romfs_merge(const char *romfs_dir, const char *const *names, int nlayers, int (*game_file)(const char *rel, char *out, size_t cap)) {
     layer_names = names, nlayer_names = nlayers;
-    if (!nparts) return;
+    if (!nparts && !npatches) return;
     const int64_t t0 = hos_now_ns();
+    int bad_lines = 0;
+    read_patches(game_file, &bad_lines);
     char root[MAX_PATH];
     snprintf(root, sizeof root, "%s/", romfs_dir ? romfs_dir : ".");
     for (char *q = root; *q; q++) if (*q == '\\') *q = '/';
-    /* the member paths, each once, and the game's packs that carry them */
-    const char **wanted = (const char **)malloc(sizeof *wanted * (size_t)nparts);
+    /* the member paths (of member files and of patches whose target is a member), each once, and the game's packs that
+       carry them */
+    const char **wanted = (const char **)malloc(sizeof *wanted * (size_t)(nparts + npatches + 1));
     int nwanted = 0;
     for (int i = 0; wanted && i < nparts; i++) wanted[nwanted++] = parts[i].member;
-    if (wanted) qsort(wanted, (size_t)nwanted, sizeof *wanted, str_cmp);
+    for (int i = 0; wanted && i < npatches; i++)
+        if (patches[i].ok && !patches[i].loose) wanted[nwanted++] = patches[i].patch.target;
+    if (wanted && nwanted) qsort(wanted, (size_t)nwanted, sizeof *wanted, str_cmp);
     int u = 0;
     for (int i = 0; i < nwanted; i++)
         if (!u || strcmp(wanted[u - 1], wanted[i])) wanted[u++] = wanted[i];
@@ -405,24 +708,56 @@ void romfs_merge(const char *romfs_dir, const char *const *names, int nlayers, i
     GamePacks packs = {0};
     char pack_dir[MAX_PATH];
     snprintf(pack_dir, sizeof pack_dir, "%sPack", root);
-    if (romfs_dir) walk_packs(pack_dir, "Pack", 0, &packs);
+    if (romfs_dir && nwanted) walk_packs(pack_dir, "Pack", 0, &packs);
     if (packs.n) qsort(packs.v, (size_t)packs.n, sizeof *packs.v, pack_cmp);
     int nc = 0;
-    Carrier *carry = wanted && packs.n ? carriers(root, &packs, wanted, nwanted, &nc) : NULL;
-    /* every archive a member goes into: its own, and each pack of the game's that carries it */
+    Carrier *carry = wanted && nwanted && packs.n ? carriers(root, &packs, wanted, nwanted, &nc) : NULL;
+    /* the patches' conflicts, target by target, from their ops alone (so a start that makes nothing says them too) */
+    Patch **sorted = (Patch **)malloc(sizeof *sorted * (size_t)(npatches + 1));
+    int nsorted = 0;
+    for (int i = 0; sorted && i < npatches; i++)
+        if (patches[i].ok) sorted[nsorted++] = &patches[i];
+    if (nsorted) qsort(sorted, (size_t)nsorted, sizeof *sorted, patch_cmp);
+    PutCount pc = {0};
+    int conflict_lines = 0, conflicts = 0;
+    for (int i = 0, j; sorted && i < nsorted; i = j) {
+        for (j = i + 1; j < nsorted && sorted[j]->loose == sorted[i]->loose &&
+                        !strcmp(sorted[j]->loose ? sorted[j]->target_key : sorted[j]->patch.target,
+                                sorted[i]->loose ? sorted[i]->target_key : sorted[i]->patch.target); j++) {}
+        if (j - i < 2) continue;
+        ModPatchUse *uses = (ModPatchUse *)malloc(sizeof *uses * (size_t)(j - i));
+        if (!uses) continue;
+        for (int k = i; k < j; k++) uses[k - i] = (ModPatchUse){&sorted[k]->patch, sorted[k]->layer};
+        ConflictCtx cc = {sorted + i, sorted[i]->patch.target, &conflict_lines};
+        conflicts += mod_patch_conflicts(uses, j - i, conflict_said, &cc);
+        free(uses);
+    }
+    if (conflict_lines > CLASH_LINES) hos_log("mods: and %d more keys several mods set", conflict_lines - CLASH_LINES);
+    /* the loose files the patches change */
+    for (int i = 0, j; sorted && i < nsorted; i = j) {
+        for (j = i + 1; j < nsorted && sorted[j]->loose == sorted[i]->loose &&
+                        !strcmp(sorted[j]->loose ? sorted[j]->target_key : sorted[j]->patch.target,
+                                sorted[i]->loose ? sorted[i]->target_key : sorted[i]->patch.target); j++) {}
+        if (sorted[i]->loose) put_loose(sorted[i]->target_key, sorted[i]->patch.target, sorted + i, j - i, game_file, &pc);
+    }
+    /* every archive a member or a member's patch goes into: a member file's own archive, and each pack of the game's that
+       carries the member */
     App *apps = NULL;
     int napps = 0, cap_apps = 0;
     char **keys = (char **)calloc((size_t)packs.n + 1, sizeof *keys);   /* (the game's packs' paths in lower case) */
     for (int i = 0; keys && i < packs.n; i++)
         if ((keys[i] = copy_str(packs.v[i].rel)) != NULL)
             for (char *q = keys[i]; *q; q++) *q = (char)(*q >= 'A' && *q <= 'Z' ? *q + 32 : *q);
-    for (int i = 0; i < nparts; i++) {
-        Member *m = &parts[i];
-        const char **w = (const char **)bsearch(&m->member, wanted, (size_t)nwanted, sizeof *wanted, str_cmp);
-        const int name = w ? (int)(w - wanted) : -1;
-        int more = 1;
-        for (int c = -1; c < nc; c++) {
-            if (c >= 0 && (carry[c].name != name || !keys || !keys[carry[c].pack] || !strcmp(keys[carry[c].pack], m->archive_key)))
+    for (int i = 0; i < nparts + npatches; i++) {
+        Member *m = i < nparts ? &parts[i] : NULL;
+        Patch *pt = i < nparts ? NULL : &patches[i - nparts];
+        if (pt && (!pt->ok || pt->loose)) continue;
+        const char *name = m ? m->member : pt->patch.target;
+        const char **w = wanted ? (const char **)bsearch(&name, wanted, (size_t)nwanted, sizeof *wanted, str_cmp) : NULL;
+        const int which = w ? (int)(w - wanted) : -1;
+        int more = 1, went = 0;
+        for (int c = m ? -1 : 0; c < nc; c++) {
+            if (c >= 0 && (carry[c].name != which || !keys || !keys[carry[c].pack] || (m && !strcmp(keys[carry[c].pack], m->archive_key))))
                 continue;
             if (napps == cap_apps) {
                 const int cap = cap_apps ? cap_apps * 2 : 64;
@@ -433,20 +768,29 @@ void romfs_merge(const char *romfs_dir, const char *const *names, int nlayers, i
                 }
                 apps = grown, cap_apps = cap;
             }
-            apps[napps++] = c < 0 ? (App){m->archive_key, m->archive_rel, m, 0}
-                                  : (App){keys[carry[c].pack], packs.v[carry[c].pack].rel, m, 1};
+            apps[napps++] = c < 0 ? (App){m->archive_key, m->archive_rel, m, NULL, 0}
+                                  : (App){keys[carry[c].pack], packs.v[carry[c].pack].rel, m, pt, 1};
+            went++;
+        }
+        if (pt && !went) {
+            pt->nowhere = 1;
+            count_note(pt->layer, "%s: its target %s is no file of the game's or the mods', and in no pack%s", pt->file, pt->patch.target, "");
         }
         if (!more) break;
     }
     if (napps) qsort(apps, (size_t)napps, sizeof *apps, app_cmp);
-    /* each archive: of each member path the last layer's (the lower ones taken), then put in */
-    PutCount pc = {0};
-    App *pick = (App *)malloc(sizeof *pick * (size_t)(napps + 1));
-    for (int i = 0, j; pick && i < napps; i = j) {
+    /* each archive: of each member path the last layer's file (the lower ones taken), its patches, then put in */
+    App *pick = (App *)malloc(sizeof *pick * (size_t)(napps + 1)), *pats = (App *)malloc(sizeof *pats * (size_t)(napps + 1));
+    for (int i = 0, j; pick && pats && i < napps; i = j) {
         for (j = i + 1; j < napps && !strcmp(apps[j].key, apps[i].key); j++) {}
-        int n = 0;
+        int n = 0, np = 0;
         for (int a = i, b; a < j; a = b) {
-            for (b = a + 1; b < j && !strcmp(apps[b].m->member, apps[a].m->member); b++) {}
+            for (b = a + 1; b < j && apps[b].m && apps[a].m && !strcmp(apps[b].m->member, apps[a].m->member); b++) {}
+            if (!apps[a].m) {   /* (a patch: each of them, in their order) */
+                pats[np++] = apps[a];
+                b = a + 1;
+                continue;
+            }
             App *win = &apps[b - 1];   /* (the last layer's; of one layer, its own archive's file) */
             for (int l = a; l < b - 1; l++) {
                 Member *lost = apps[l].m;
@@ -459,7 +803,7 @@ void romfs_merge(const char *romfs_dir, const char *const *names, int nlayers, i
             }
             pick[n++] = *win;
         }
-        put_one(apps[i].key, apps[i].rel, pick, n, game_file, &pc);
+        put_one(apps[i].key, apps[i].rel, pick, n, pats, np, game_file, &pc);
     }
     if (pc.clashes > CLASH_LINES) hos_log("mods: pack members: and %d more members several mods put in", pc.clashes - CLASH_LINES);
     int used = 0, lost = 0, nowhere = 0;
@@ -474,9 +818,30 @@ void romfs_merge(const char *romfs_dir, const char *const *names, int nlayers, i
             if (!m->nowhere) count_note(m->layer, "Its member %s of %s goes into no archive%s", m->member, m->archive_rel, "");
         }
     }
-    hos_log("mods: pack members: %d member files went into %d archives (%d made now, %d as made before); %d taken by a mod lower "
-            "in the list, %d went nowhere; %.0f ms", used, pc.packs, pc.made, pc.cached, lost, nowhere, (hos_now_ns() - t0) / 1e6);
+    int applied = 0, partly = 0, taken = 0, nowhere_patches = 0;
+    for (int i = 0; i < npatches; i++) {
+        Patch *pt = &patches[i];
+        RomfsMergeCount *c = count_of(pt->layer);
+        if (!c || !pt->ok) continue;
+        if (pt->applied) c->patched++, applied++;
+        if (pt->partly) c->patch_failed++, partly++;
+        if (pt->taken) c->patch_taken++, taken++;
+        if (pt->nowhere && !pt->applied) {
+            c->patch_failed++, nowhere_patches++;
+            if (!c->patch_note[0]) snprintf(c->patch_note, sizeof c->patch_note, "%s: its target %s is in no file", pt->file, pt->patch.target);
+        }
+        if (pt->partly && !c->patch_note[0]) snprintf(c->patch_note, sizeof c->patch_note, "%s: some of its ops do not apply", pt->file);
+    }
+    if (nparts)
+        hos_log("mods: pack members: %d member files went into archives; %d taken by a mod lower in the list, %d went nowhere",
+                used, lost, nowhere);
+    if (npatches)
+        hos_log("mods: typed patches: %d patch files, %d applied (%d with ops that do not apply), %d not read, %d whose target a "
+                "mod lower in the list serves whole, %d with no target; %d keys several mods set",
+                npatches, applied, partly, bad_lines, taken, nowhere_patches, conflicts);
+    hos_log("mods: merged files: %d served from modcache/files (%d made now, %d as made before), %.0f ms", pc.files, pc.made,
+            pc.cached, (hos_now_ns() - t0) / 1e6);
     for (int i = 0; keys && i < packs.n; i++) free(keys[i]);
     for (int i = 0; i < packs.n; i++) free(packs.v[i].rel);
-    free(keys), free(packs.v), free(carry), free(apps), free(pick), free(wanted);
+    free(keys), free(packs.v), free(carry), free(apps), free(pick), free(pats), free(wanted), free(sorted);
 }

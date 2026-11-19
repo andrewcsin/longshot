@@ -36,6 +36,8 @@
    (longshot) A folder of a mod's romfs named as an archive (romfs/<archive>.zs/<member path>) puts members into archives by
    their path, and into every pack of the game's that carries them (index_members, host/romfs_merge.h): made in
    modcache/files after the archives above and before the size table, which sizes what they made.
+   (longshot) A mod's patches/<path>.json files beside its romfs are typed patches of keys of a BYML file (index_patches,
+   host/mod_patch.h), applied in the same step.
    (hookshot) ExeFS patches are applied when the game is built (nx2/exefs_patches.py: the code is compiled ahead of time from
    the patched instructions, their data writes are in image.bin). The build lists what it applied in exefs_patches.txt in the
    game folder; a patch file the list does not have with the same contents waits for the next build, and the menu says so.
@@ -90,6 +92,8 @@ typedef struct {
     int files, replaced, added, overridden; /* its RomFS files; those the game has, those it has not; those a mod below takes */
     int merged, inner_lost;                 /* its archives served as one with other mods' copies; the files in them a mod below takes */
     int members;                            /* (longshot) its member files: romfs/<archive>.zs/<member> (romfs_merge.h) */
+    int patch_files;                        /* (longshot) its typed patch files: patches/<path>.json (mod_patch.h), beside romfs */
+    RomfsMergeCount parts;                  /* (longshot) what its member files and patches came to (romfs_merge.h), at the start */
     int exefs_files, exefs_built, exefs_waiting, exefs_other, exefs_bad;   /* its ExeFS patch files, by their state */
     int exefs_switched;                     /* those of exefs_built the game switches at a start (mod_switch.c) */
     int order_waits;                        /* (longshot) how many mods it and a switched mod write the same bytes with, in
@@ -293,6 +297,35 @@ static int index_romfs(const char *host_dir, const char *rel, int depth, int mod
     } while (FindNextFileA(f, &fd));
     FindClose(f);
     return files;
+}
+
+/* (longshot) a mod's patches folder (<mod>/patches, beside its romfs), recursively: its typed patch files (*.json,
+   host/mod_patch.h), read in the merged-file step (romfs_merge.h). rel is the path in the mod's folder so far */
+static int index_patches(const char *host_dir, const char *rel, int depth, int mod) {
+    if (depth > 16) return 0;
+    char pat[MAX_PATH];
+    snprintf(pat, sizeof pat, "%s\\*", host_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    int n = 0;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char host[MAX_PATH], sub[MAX_PATH];
+        if ((size_t)snprintf(host, sizeof host, "%s\\%s", host_dir, fd.cFileName) >= sizeof host ||
+            (size_t)snprintf(sub, sizeof sub, "%s/%s", rel, fd.cFileName) >= sizeof sub)
+            continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) n += index_patches(host, sub, depth + 1, mod);
+            continue;
+        }
+        if (!ends_ci(fd.cFileName, ".json")) continue;
+        romfs_patch(sub, host, ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow,
+                    ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime, mod);
+        n++;
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+    return n;
 }
 
 static int dir_exists(const char *path) {
@@ -1938,8 +1971,13 @@ void hos_mods_init(const char *image_path) {
             snprintf(dir, sizeof dir, "%s\\romfs", m->path);
             m->files = index_romfs(dir, "", 0, i);
         }
-        hos_log("mods: %s: %d RomFS files (%d replace the game's, %d added)%s%s", m->name, m->files, m->replaced, m->added,
-                m->exefs ? ", ExeFS patches" : "", m->cheats ? ", cheats" : "");
+        {   /* (longshot) its typed patches, beside its romfs (a mod is still a folder with romfs, exefs or cheats) */
+            char dir[MAX_PATH];
+            snprintf(dir, sizeof dir, "%s\\patches", m->path);
+            if (dir_exists(dir)) m->patch_files = index_patches(dir, "patches", 0, i);
+        }
+        hos_log("mods: %s: %d RomFS files (%d replace the game's, %d added)%s%s%s", m->name, m->files, m->replaced, m->added,
+                m->exefs ? ", ExeFS patches" : "", m->cheats ? ", cheats" : "", m->patch_files ? ", typed patches" : "");
     }
     merge_archives();   /* (before the size table: the archives made are what it sizes) */
     {   /* (longshot) the members the mods put into archives by their path, into the archives the layers serve (romfs_merge.h) */
@@ -1947,6 +1985,7 @@ void hos_mods_init(const char *image_path) {
         for (int i = 0; names && i < nmods; i++) names[i] = mods[i].name;
         if (names) romfs_merge(hos_romfs_dir, names, nmods, game_file_cased);
         free(names);
+        for (int i = 0; i < nmods; i++) mods[i].parts = *romfs_merge_count(i);   /* (kept with the mod: the tab moves it) */
     }
     switch_order();   /* (after the switches are set: two that are on, in another order than the build's) */
     /* (the table served when no merged one is: the last enabled mod's own, host/prompts.c merging the prompts' entries into it.
@@ -1977,9 +2016,11 @@ static void mod_text(Mod *m) {
 #define ADD(...) (k += (size_t)snprintf(d + k, k < dn ? dn - k : 0, __VA_ARGS__), k = k < dn ? k : dn - 1)
     if (m->romfs && m->start_enabled && !m->held) ADD("RomFS: %d file%s (%d replace%s the game's, %d added). ", m->files, m->files == 1 ? "" : "s",
                                          m->replaced, m->replaced == 1 ? "s" : "", m->added);
-    const RomfsMergeCount *mc = romfs_merge_count((int)(m - mods));
+    const RomfsMergeCount *mc = &m->parts;
     if (m->members && m->start_enabled && !m->held)
         ADD("Pack members: %d file%s, put into %d pack%s. ", m->members, m->members == 1 ? "" : "s", mc->packs, mc->packs == 1 ? "" : "s");
+    if (m->patch_files && m->start_enabled && !m->held)
+        ADD("Typed patches: %d file%s, %d applied. ", m->patch_files, m->patch_files == 1 ? "" : "s", mc->patched);
     else if (m->romfs) ADD("RomFS files. ");
     if (m->exefs_files) ADD("ExeFS: %d patch file%s%s. ", m->exefs_files, m->exefs_files == 1 ? "" : "s",
                             m->exefs_built ? (m->exefs_built == m->exefs_files ? ", built into the game" : ", some built into the game") : "");
@@ -2008,6 +2049,14 @@ static void mod_text(Mod *m) {
                        mc->taken == 1 ? "is" : "are");
     if (mc->unused) ADD("%d of its pack member%s %s not used. ", mc->unused, mc->unused == 1 ? "" : "s", mc->unused == 1 ? "is" : "are");
     if ((mc->taken || mc->unused) && mc->note[0]) ADD("%s. ", mc->note);
+    if (mc->conflict[0]) ADD("%s. ", mc->conflict);   /* (a key two mods set: named for both) */
+    if (mc->patch_lost && mc->patch_lost > (mc->conflict[0] != 0))
+        ADD("%d of its patch files set keys a mod lower in the list sets otherwise. ", mc->patch_lost);
+    if (mc->patch_taken)
+        ADD("%d of its patch file%s change%s a file a mod lower in the list serves whole: not applied. ", mc->patch_taken,
+            mc->patch_taken == 1 ? "" : "s", mc->patch_taken == 1 ? "s" : "");
+    if (mc->patch_bad || mc->patch_failed)
+        ADD("%d of its patch files do not apply whole: %s. ", mc->patch_bad + mc->patch_failed, mc->patch_note[0] ? mc->patch_note : "see the log");
     if (m->held && m->enabled && m->hooked && !(m->exefs_waiting || m->module_waiting))   /* (refused by the build: spec 8.4) */
         ADD("Left out: %s, so none of this mod is used, its files and cheats neither. ",
             m->hooked_note[0] ? m->hooked_note : "it writes where Longshot hooks the game's code");

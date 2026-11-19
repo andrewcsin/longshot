@@ -115,6 +115,9 @@ void hos_oot_coop_clock_update(Ctx *c, uint64_t actor);
 void hos_oot_coop_downed_start(void);
 void hos_oot_coop_downed_update(Ctx *c, uint64_t actor);
 void hos_oot_coop_downed_pad(uint64_t *buttons, int32_t stick[4]);
+/* The spectator camera (host/hos_main.c hos_oot_free_view, on a worker thread of the game): 1 with the eye and the target of the gameplay view while this player watches a friend whose place is
+   fresh in this map (down but not out, rules 56 and 61), else 0 and the game's own camera. */
+int hos_oot_coop_downed_camera(double eye[3], double target[3]);
 /* The state of a member for the Co-op tab's rows (or this game's own for its own number): 1 with *state (1 down, 2 out, 3 watching) and, while down, *left_s the seconds of
    bleed-out left; 0 when the layer is off, the member is up, nothing was heard or the layer's lock is busy. From any thread, never waiting. */
 int hos_oot_coop_downed_member(int id, uint8_t *state, uint32_t *left_s);

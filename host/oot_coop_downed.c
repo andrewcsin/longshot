@@ -50,6 +50,7 @@ enum {
     A_PARTS = 0x270, A_POS = 0x31c, PARTS_LIFE = 0x2b8, LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, LIFE_MAX_CELL = 0x1c18, CELL_VALUE = 8,
     CONSENT_MS = 250, DENY_MS = 1000, FRESH_MS = 5000, WRITE_RETRY_MS = 3000, STATUS_MS = 10000, POSE_HOLD_MS = 1500,
     MOVE_TRY_MS = 3000, MOVE_KEEP_MS = 250, MOVE_FAIL_MS = 2000, MOVE_NEAR_SQ = 4,   /* the respawn's move: the owner may be busy this long; Link is read this long after the placement, and given up on after this; near is within 2 m */
+    CAM_FRESH_MS = 250,   /* the spectator camera is the game's own again when no frame has set it for this long */
     MAX_PLAUSIBLE_MIN = 12, MAX_PLAUSIBLE_MAX = 80   /* a maximum in quarter hearts: three hearts to twenty */
 };
 
@@ -70,11 +71,14 @@ static struct {
     uint32_t pending_life, shown_was;
     HeldPlace held[COOP_MAX_MEMBERS + 1];   /* each member's last place read, for a moment */
     struct { int phase, answer; uint8_t member; float target[3]; uint64_t since; } mv;   /* the respawn's move beside a member (move_start) */
+    SRWLOCK cam_lock;              /* the spectator camera: set on Link's update, read by the view hook, maybe on another worker thread of the game */
+    struct { int on; uint8_t member; uint64_t at; double eye[3], target[3]; } cam;
+    uint8_t cam_logged;            /* the member the camera was last said to follow (0 none) */
     int pending, active, last_state, last_reviver;
     uint64_t last_left_us;         /* the bleed-out time left, as this game's last frame said (atomic) */
     uint8_t last_target, last_holding;
     CoopDownedRules rules;         /* the signed rules, as the last consent read them */
-} D = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
+} D = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT, .cam_lock = SRWLOCK_INIT};
 
 static int rd_ok(uint64_t a, uint64_t n) { return a >= 0x100000 && hos_guest_range(a, n) != NULL; }
 static uint64_t rd64(Ctx *c, uint64_t a) { return rd_ok(a, 8) ? recomp_load64(c, a) : 0; }
@@ -300,6 +304,41 @@ static void move_step(Ctx *c, uint64_t actor, const CoopDownedRoomIn *in, uint64
     }
 }
 
+/* The spectator camera (down but not out): while this player watches a friend who is in this map with a place read in the last 1.5 s, the gameplay view is a third-person look at
+   that friend: the target his chest (1 m up), the eye 4 m behind him along his heading and 2 m up (host/hos_main.c hos_oot_free_view makes the matrix: host/oot_spectator_view.h). Nothing
+   else turns it on: not watching, a friend in another map or with no fresh place, and the camera is the game's own. */
+static void camera_set(const CoopDownedRoomOut *out, uint64_t now) {
+    const uint8_t who = out->camera_here ? out->camera_watching : 0;   /* (the engine says 0 or a member number, 1 to COOP_MAX_MEMBERS, and `here` only for one in this map with a place; held[0] is never read) */
+    const HeldPlace *h = &D.held[who];
+    const int on = who && isfinite(h->yaw);   /* (a member who is watched and here has a place read in the last 1.5 s: members_of says so, the engine's `here` repeats it) */
+    double eye[3] = {0, 0, 0}, target[3] = {0, 0, 0};
+    if (on) {
+        for (int i = 0; i < 3; i++) target[i] = h->position[i];
+        target[1] += 1.0;
+        eye[0] = target[0] - 4.0 * cos(h->yaw), eye[1] = target[1] + 2.0, eye[2] = target[2] + 4.0 * sin(h->yaw);
+    }
+    AcquireSRWLockExclusive(&D.cam_lock);
+    D.cam.on = on, D.cam.member = on ? who : 0, D.cam.at = now;
+    memcpy(D.cam.eye, eye, sizeof eye), memcpy(D.cam.target, target, sizeof target);
+    ReleaseSRWLockExclusive(&D.cam_lock);
+    if (D.cam.member != D.cam_logged) {
+        if (D.cam.member) hos_log("coop: downed: the camera follows member %u", D.cam.member);
+        else hos_log("coop: downed: the camera is back on this player's Link");
+        D.cam_logged = D.cam.member;
+    }
+}
+
+/* The gameplay view's matrix (host/hos_main.c hos_oot_free_view, on a worker thread of the game): 1 with the eye and the target while this player watches a friend whose place is fresh
+   (the frame that set them is not older than CAM_FRESH_MS), else 0 and the game's own camera. */
+int hos_oot_coop_downed_camera(double eye[3], double target[3]) {
+    if (!__atomic_load_n(&D.live, __ATOMIC_ACQUIRE)) return 0;
+    AcquireSRWLockExclusive(&D.cam_lock);
+    const int ok = D.cam.on && coop_now_ms() - D.cam.at < CAM_FRESH_MS;
+    if (ok) memcpy(eye, D.cam.eye, sizeof D.cam.eye), memcpy(target, D.cam.target, sizeof D.cam.target);
+    ReleaseSRWLockExclusive(&D.cam_lock);
+    return ok;
+}
+
 static void update(Ctx *c, uint64_t actor) {
     const uint64_t now = coop_now_ms();
     const int playing = hos_oot_coop_playing();
@@ -355,6 +394,7 @@ static void update(Ctx *c, uint64_t actor) {
     for (size_t i = 0; i < out.n_send; i++) send_to_members(&out.send[i]);
     if (out.move_beside) move_start(&in, out.move_beside, now);
     move_step(c, actor, &in, now);
+    camera_set(&out, now);
 
     if (out.has_write_life) D.pending = 1, D.pending_life = (uint32_t)out.write_life, D.write_since = now;
     if (D.pending && has) {

@@ -24,6 +24,7 @@
 #include "../gpu/vk/vk_api.h"
 #include "../gpu/vk/oot_cheat_items.h"
 #include "oot_coop_warp.h"
+#include "oot_spectator_view.h"   /* (down but not out's camera while a player watches a friend: hos_oot_free_view) */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2000,7 +2001,18 @@ void hos_oot_free_view(Ctx *c, uint64_t view) {
     static SRWLOCK lock = SRWLOCK_INIT;
     AcquireSRWLockExclusive(&lock);
     const int enabled = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
-    oot_build_free_view(c, enabled ? view : 0, view + 8);
+    int hos_oot_coop_downed_camera(double eye[3], double target[3]);   /* (oot_coop_downed.c: 1 while this player watches a friend whose place is fresh) */
+    double eye[3], target[3];
+    float matrix[12];
+    if (!enabled && hos_oot_coop_downed_camera(eye, target) && oot_spectator_matrix(eye, target, matrix)) {   /* (the debug free camera, when on, is the player's own choice and wins) */
+        for (int i = 0; i < 12; i++) {
+            uint32_t bits;
+            memcpy(&bits, &matrix[i], sizeof bits);
+            recomp_store32(c, view + 8 + (uint64_t)i * 4, bits);
+        }
+    } else {
+        oot_build_free_view(c, enabled ? view : 0, view + 8);
+    }
     ReleaseSRWLockExclusive(&lock);
 #else
     (void)c;

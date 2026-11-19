@@ -904,6 +904,55 @@ int main(void) {
         put(ACTOR + 0x270, PARTS, 8);
         assert(hos_oot_coop_gameplay_dispatch(&t, &w, sizeof w, (void *)&g) == 1 && place_calls == 1 && place_pos[2] == 3.0f);
     }
+
+    /* the spectator camera: while this player watches a friend whose place is fresh in this map, the gameplay view looks at him from behind (the eye 4 m behind along his heading, 2 m up; the
+       target his chest); otherwise, and before and after, the game's own camera */
+    for (int scenario = 0; scenario < 4; scenario++) {   /* 0 follows, the clock jumps, the layer is off, then the respawn ends it; 1 the friend's place goes; 2 the friend is in another map; 3 his heading is no number */
+        double eye[3], target[3];
+        ready();
+        snap[2].pose.yaw = scenario == 3 ? NAN : 0.5f, snap[2].pose.pos[1] = 0.0f, snap[2].pose.pos[2] = 0.0f;
+        if (scenario == 2) {
+            snprintf(pl[2].area, sizeof pl[2].area, "Cave");
+            snprintf(snap[2].pose.area, sizeof snap[2].pose.area, "Cave");
+        }
+        assert(!hos_oot_coop_downed_camera(eye, target));                  /* up: the game's own */
+        game_hit(30);
+        run(300);
+        assert(!hos_oot_coop_downed_camera(eye, target));                  /* down, not yet watching */
+        for (int i = 0; i < 400 && coop_downed_now(&D.room.machine) != COOP_DOWNED_STATE_SPECTATING; i++) run(100);
+        assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_SPECTATING);
+        run(100);
+        if (scenario >= 2) {
+            assert(!hos_oot_coop_downed_camera(eye, target) && !says("the camera follows"));
+            continue;
+        }
+        assert(hos_oot_coop_downed_camera(eye, target) && says("the camera follows member 2"));
+        assert(fabs(target[0] - 101.0) < 1e-3 && fabs(target[1] - 1.0) < 1e-3 && fabs(target[2]) < 1e-3);
+        assert(fabs(eye[0] - (101.0 - 4.0 * cos(0.5))) < 1e-3 && fabs(eye[1] - 3.0) < 1e-3 && fabs(eye[2] - 4.0 * sin(0.5)) < 1e-3);
+        if (scenario == 0) {
+            now_ms += 300;                                                 /* no frame for 300 ms: the game's own, until a frame sets it again */
+            assert(!hos_oot_coop_downed_camera(eye, target));
+            run(100);
+            assert(hos_oot_coop_downed_camera(eye, target));
+            D.live = 0;
+            assert(!hos_oot_coop_downed_camera(eye, target));              /* the layer is off */
+            D.live = 1;
+            assert(!says("back on this player's Link"));
+            for (int i = 0; i < 300 && coop_downed_now(&D.room.machine) != COOP_DOWNED_STATE_UP; i++) run(100);
+            run(100);
+            assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_UP && !hos_oot_coop_downed_camera(eye, target) && says("back on this player's Link"));
+            int follows = 0, back = 0;                                     /* each said once, not every frame */
+            for (const char *p = log_text; (p = strstr(p, "the camera follows member 2")); p++) follows++;
+            for (const char *p = log_text; (p = strstr(p, "the camera is back on this player's Link")); p++) back++;
+            assert(follows == 1 && back == 1);
+        } else {
+            snap[2].have = 0;                                              /* his place stops coming: it is kept 1.5 s, then the game's own camera */
+            run(1000);
+            assert(hos_oot_coop_downed_camera(eye, target) && !says("back on this player's Link"));
+            run(700);
+            assert(coop_downed_now(&D.room.machine) == COOP_DOWNED_STATE_SPECTATING && !hos_oot_coop_downed_camera(eye, target) && says("back on this player's Link"));
+        }
+    }
     return 0;
 }
 '''
@@ -936,6 +985,11 @@ def hook_checks(root):
     assert "if (hos_oot_coop_downed_life(ch, &answer)) return answer;" in policy, "the Life policy does not ask the downed guard"
     assert policy.index("hos_oot_coop_downed_life(ch, &answer)") < policy.index("pol_get(ch->owner, &s)"), "the Life policy asks the downed guard after the world's table"
     assert hits.count("policy_asked()") == 2 and "static int policy_asked(void)" in hits and "H.guard_on" in hits, "the hits layer does not ask the policy for either reason"
+    view = native[native.index("void hos_oot_free_view("):]
+    view = view[:view.index("\n}\n")]
+    assert "if (!enabled && hos_oot_coop_downed_camera(eye, target) && oot_spectator_matrix(eye, target, matrix)) {" in view, "the gameplay view hook does not ask the downed camera (unless the free camera is on)"
+    assert "oot_build_free_view(c, enabled ? view : 0, view + 8);" in view and view.index("hos_oot_coop_downed_camera") < view.index("oot_build_free_view"), "the free camera is not the fallback of the gameplay view hook"
+    assert "recomp_store32(c, view + 8 + (uint64_t)i * 4, bits);" in view, "the spectator matrix is not stored in the gameplay view"
 
 
 MUTATIONS = {
@@ -1079,6 +1133,25 @@ MUTATIONS = {
     "place-unsafe-ok": ("!local.loading && local.safe && hos_oot_coop_warp_place", "!local.loading && hos_oot_coop_warp_place"),
     "place-loading-ok": ("!local.event && !local.loading && local.safe", "!local.event && local.safe"),
     "place-event-ok": ("&& !local.event && !local.loading", "&& !local.loading"),
+    "camera-not-set": ("    camera_set(&out, now);\n", ""),
+    "camera-here-ignored": ("out->camera_here ? out->camera_watching : 0", "out->camera_watching"),
+    "camera-nobody-ok": ("who && isfinite(h->yaw);", "isfinite(h->yaw);"),
+    "camera-yaw-unchecked": ("who && isfinite(h->yaw);", "who;"),
+    "camera-target-not-copied": ("target[i] = h->position[i];", "target[i] = 0;"),
+    "camera-chest-lost": ("        target[1] += 1.0;\n", ""),
+    "camera-eye-height-lost": ("eye[1] = target[1] + 2.0", "eye[1] = target[1]"),
+    "camera-eye-back-lost": ("eye[0] = target[0] - 4.0 * cos(h->yaw)", "eye[0] = target[0]"),
+    "camera-eye-back-sign": ("target[0] - 4.0 * cos(h->yaw)", "target[0] + 4.0 * cos(h->yaw)"),
+    "camera-eye-z-lost": ("eye[2] = target[2] + 4.0 * sin(h->yaw)", "eye[2] = target[2]"),
+    "camera-eye-z-sign": ("target[2] + 4.0 * sin(h->yaw)", "target[2] - 4.0 * sin(h->yaw)"),
+    "camera-eye-distance": ("4.0 * cos(h->yaw)", "2.0 * cos(h->yaw)"),
+    "camera-never-fresh": ("D.cam.on && coop_now_ms() - D.cam.at < CAM_FRESH_MS;", "D.cam.on;"),
+    "camera-live-ignored": ("int hos_oot_coop_downed_camera(double eye[3], double target[3]) {\n    if (!__atomic_load_n(&D.live, __ATOMIC_ACQUIRE)) return 0;\n", "int hos_oot_coop_downed_camera(double eye[3], double target[3]) {\n"),
+    "camera-eye-not-given": ("memcpy(eye, D.cam.eye, sizeof D.cam.eye), ", ""),
+    "camera-target-not-given": ("memcpy(target, D.cam.target, sizeof D.cam.target);\n    ReleaseSRWLockExclusive(&D.cam_lock);\n    return ok;", "(void)target;\n    ReleaseSRWLockExclusive(&D.cam_lock);\n    return ok;"),
+    "camera-member-lost": ("D.cam.member = on ? who : 0, D.cam.at = now;", "D.cam.member = 0, D.cam.at = now;"),
+    "camera-time-not-kept": ("D.cam.member = on ? who : 0, D.cam.at = now;", "D.cam.member = on ? who : 0;"),
+    "camera-said-every-frame": ("        D.cam_logged = D.cam.member;\n", ""),
     "member-count-lost": ("    in.members_n = enabled ? members_of(now, members) : 0;", "    in.members_n = 0;"),
     "member-left-unseen": ("        if ((D.shown_was >> id & 1) && !(shown >> id & 1)) coop_downed_room_left(&D.room, (uint8_t)id);\n", ""),
     "member-joined-unseen": ("        if (!(D.shown_was >> id & 1) && (shown >> id & 1)) coop_downed_room_joined(&D.room);\n", ""),

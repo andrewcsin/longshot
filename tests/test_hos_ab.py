@@ -25,7 +25,7 @@ The wiring's safety under flips, with the existing check of that switch run whil
 tests/test_collect_wide.py's 400 rounds of random marks and ranges (every walk's pages, their order and the marks left those
 of a plain walk, the 256-mark step and the 32-mark one taking turns).
 The places of the calls (hos_ab_start before the game's threads, hos_ab_present in rx_nvn_present, hos_ab_end in
-hos_close_finish, hos_ab_frame last in vk_host) and the list of wired switches are read from the source.
+hos_close_finish, hos_ab_frame the last of main's members in vk_host, the co-op callbacks after it) and the list of wired switches are read from the source.
 
 scripts/perf.py ab (scripts/profiling/ab.py) on made-up traces: known means per side (16 and 18 ms), the warm-up's and the transitions' frames (50 and
 100 ms) left out, a last period cut short left out and one more for the same side at both ends, two files together, and a
@@ -363,16 +363,19 @@ def wiring_checks():
         fail("host/rx_backend.c: rx_nvn_present does not count the frame (hos_ab_present) before the renderer presents")
     table = re.sub(r"/\*.*?\*/", "", block(backend, "static const MkwVkHost vk_host = {"), flags=re.S)
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    # (the Mods tab's functions, version 35, come after it)
-    if "hos_ab_frame" not in names or names[names.index("hos_ab_frame") + 1:] != [
-            "hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set"]:
+    # (the Mods tab's functions, version 35, come right after hos_ab_frame; only the co-op callbacks of the co-op line (hos_coop_*) may follow them)
+    mods_fns = ["hos_mod_info", "hos_mod_edit", "hos_mods_changed", "hos_cheat_info", "hos_cheat_set"]
+    after = names[names.index("hos_ab_frame") + 1:] if "hos_ab_frame" in names else None
+    if after is None or after[:5] != mods_fns or any(not n.startswith("hos_coop_") for n in after[5:]):
         fail("host/rx_backend.c: vk_host does not have hos_ab_frame (MkwVkHost.ab_frame, version 34) right before the "
-             "Mods tab's functions")
+             "Mods tab's functions, and then only the co-op callbacks")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 34 or \
-            not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
-                          r"    int \(\*mod_info\)\(", api, re.S):
-        fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions")
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 34 or not re.search(
+            r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 35: .*?\*/\n"
+            r"    int \(\*mod_info\)\(.*?void \(\*cheat_set\)\(int i, int on\);"
+            r"(?:\s*/\*.*?\*/|\s*(?:void|int) \(\*coop_\w+\)\([^;]*\);)*\s*\} MkwVkHost;", api, re.S):
+        fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and then only the "
+             "co-op members")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     if "host->version >= 34 && host->ab_frame ? host->ab_frame(l_at, at) : -1" not in replay:
         fail("gpu/vk/vk_replay.cpp: the frame trace does not ask the host for ab_side (only from a version 34 host)")

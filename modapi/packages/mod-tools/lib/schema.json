@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "68c2e0a136bacdad1442b5989b54c6582c6c278fd8df080cfa441b6685168c8f",
+ "schemaSha256": "c3345955780e9b274ce1380c9a9ea68bee28c4da8e3fbd0e869eff4cb30032e7",
  "version": "0.1",
  "modules": [
   {
@@ -119,6 +119,11 @@
    "name": "HostError",
    "base": false,
    "fields": []
+  },
+  {
+   "name": "WriteRefusedError",
+   "base": false,
+   "fields": []
   }
  ],
  "value": {
@@ -137,6 +142,12 @@
    "risk": "low",
    "told": "Can keep its own data on this PC",
    "since": "0.1"
+  },
+  {
+   "name": "state.write",
+   "risk": "medium",
+   "told": "Can change your game and what gets saved",
+   "since": "0.1"
   }
  ],
  "features": [
@@ -154,6 +165,10 @@
   },
   {
    "name": "game.flags.has",
+   "kind": "function"
+  },
+  {
+   "name": "game.flags.set",
    "kind": "function"
   },
   {
@@ -195,6 +210,14 @@
   {
    "name": "player",
    "kind": "namespace"
+  },
+  {
+   "name": "player.setLife",
+   "kind": "function"
+  },
+  {
+   "name": "player.setRupees",
+   "kind": "function"
   },
   {
    "name": "player.state",
@@ -925,6 +948,48 @@
       "NotAvailableError"
      ],
      "interface": null
+    },
+    {
+     "name": "set",
+     "path": "game.flags.set",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "game.flags.set",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      },
+      {
+       "name": "value",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": {
+      "list": "flags",
+      "param": 0
+     },
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError",
+      "WriteRefusedError"
+     ],
+     "interface": null
     }
    ],
    "events": []
@@ -960,6 +1025,66 @@
       "ContextError",
       "PermissionError",
       "NotAvailableError"
+     ],
+     "interface": null
+    },
+    {
+     "name": "setLife",
+     "path": "player.setLife",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "player.setLife",
+     "params": [
+      {
+       "name": "life",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "WriteRefusedError"
+     ],
+     "interface": null
+    },
+    {
+     "name": "setRupees",
+     "path": "player.setRupees",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "player.setRupees",
+     "params": [
+      {
+       "name": "rupees",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "WriteRefusedError"
      ],
      "interface": null
     }
@@ -1749,5 +1874,44 @@
     }
    ]
   }
- ]
+ ],
+ "writes": {
+  "writable": [
+   {
+    "kind": "bool",
+    "min": 0,
+    "max": 1
+   },
+   {
+    "kind": "int",
+    "min": -2147483648,
+    "max": 2147483647
+   }
+  ],
+  "deny": [
+   "Sequence_IsChildhood",
+   "Sequence_IsLoadingBanc",
+   "MapIconDeactivateByAreaActor",
+   "PlayerStatus.MaxLife",
+   "OptionData.VoiceLanguage"
+  ],
+  "ranges": [
+   {
+    "flag": "PlayerStatus.Life",
+    "field": "life",
+    "min": 0,
+    "max": 2147483647,
+    "maxFlag": "PlayerStatus.MaxLife",
+    "maxField": "maxLife"
+   },
+   {
+    "flag": "PlayerStatus.CurrentRupee",
+    "field": "rupees",
+    "min": 0,
+    "max": 999,
+    "maxFlag": null,
+    "maxField": null
+   }
+  ]
+ }
 }

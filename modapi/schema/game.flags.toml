@@ -1,4 +1,12 @@
-# The game's flags, by name, read-only. Writes (`set`, state.write) come in M7.
+# The game's flags, by name: read (state.read), and written (state.write) inside the deny list and the ranges below.
+#
+# The [[writable]], [[deny]] and [[range]] tables are the one copy of the write rules (spec 9.3: "Writes check type and
+# range, and a short deny list covers flags a mod must not write blind"). The generator puts them into the host's C
+# (host/modapi/longshot_api.h: lsapi_flag_kinds, lsapi_flag_deny, lsapi_flag_ranges, which host/modapi/writes.c
+# applies), into the fake game's schema.json (which lib/services.js applies the same way) and into the reference, so
+# the game, the fake game and the docs cannot say different things. docs/modding/writes.md explains them for authors.
+# The names are the game's own flag names, as the host's source already gives them; no addresses, no values from the
+# game's files.
 
 [namespace]
 name = "game.flags"
@@ -26,3 +34,107 @@ contexts = ["mod"]
 doc = "Whether a flag of that name is in this build's name list."
 params = [{ name = "name", type = "string", doc = "The flag's name." }]
 returns = { type = "bool", doc = "True when `get` would find it." }
+
+[[function]]
+name = "set"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Changes a flag, at once, in the game's own data: what the game saves next includes it. Only a switch or a \
+counter can be written (the Writes tables of the reference), never a flag on the deny list, and only in play \
+(`game.state().mode` is `play`). A flag with a range (Link's life, his rupees) is checked against it; anything \
+outside is refused, not clamped. A switch is written through the game's own setter, which the game applies at its \
+next update: `get` may read the old value until then."""
+params = [
+  { name = "name", type = "string", doc = "The flag's name, as `get` takes it." },
+  { name = "value", type = "int", doc = "The new value: 0 or 1 for a switch, a 32-bit whole number for a counter, within the flag's range when it has one." },
+]
+throws = ["UnknownNameError", "WriteRefusedError"]
+unknown_name = { list = "flags", param = "name" }
+
+# ---- the kinds a mod may write, and their values ----
+# The game keeps a flag in one typed container (host/game/flags.h). Only these two are written; an Enum, UInt, Float
+# or text flag is refused with Denied (their meanings are not known well enough to range-check them).
+
+[[writable]]
+kind = "bool"
+since = "0.1"
+min = 0
+max = 1
+doc = """A switch. Written through the game's own Bool setter (host/game/flag_set.c), which also queues the save's \
+copy, as the Debug tab's teleport writes the minimap flag."""
+
+[[writable]]
+kind = "int"
+since = "0.1"
+min = -2147483648
+max = 2147483647
+doc = """A counter, 32 bits and signed in the game. Written in place (host/game/flags.c game_flag_set_int), as the \
+host knows no setter of the game's for Int flags: the game sees the new value at once. Whether the save's copy takes \
+it then or at the game's own next change of the flag is not yet checked in the game (a switch written in place is \
+not saved, host/hos_main.c oot_teleport says, which is why switches go through the setter)."""
+
+# ---- the deny list: flags no mod writes ----
+# Each is a flag Longshot itself drives or relies on, or one whose change the game cannot recover from. The host
+# compares the flag's hash, not the spelling, so a name that hashes the same is refused too.
+
+[[deny]]
+flag = "Sequence_IsChildhood"
+since = "0.1"
+doc = """Link's age. The game sets it when the Master Sword moves him through time, together with a map change that \
+loads the other age's Link and map; written alone it leaves the wrong Link in the map and a save that loads him \
+there. The Debug tab's Age row writes it only with that map change (host/hos_main.c oot_toggle_age), and \
+`game.state().age` reads it."""
+
+[[deny]]
+flag = "Sequence_IsLoadingBanc"
+since = "0.1"
+doc = """Whether a map is loading. The game's loader owns it; the teleport and `game.state().mode` read it to stay \
+out of a load. Setting it would stop both, clearing it would let them act in the middle of one."""
+
+[[deny]]
+flag = "MapIconDeactivateByAreaActor"
+since = "0.1"
+doc = """A saved switch that hides the minimap while Link is in certain areas. Set outside those areas it hides the \
+minimap in the save for good (Hookshot issues 2217 and 2588); the Debug tab's teleport clears it through the game's \
+setter when it leaves such an area (host/hos_main.c oot_teleport)."""
+
+[[deny]]
+flag = "PlayerStatus.MaxLife"
+since = "0.1"
+doc = """Link's heart containers. A heart is progress the game gives with a Heart Container or the fourth Piece of \
+Heart, with the pieces held beside it: written alone, the hearts and the pieces disagree for the rest of the save, \
+and the pieces-found count (host/oot_heart_containers.c) goes wrong. Giving hearts waits for `items.grant` \
+(plan M7, piece 3)."""
+
+[[deny]]
+flag = "OptionData.VoiceLanguage"
+since = "0.1"
+doc = """The Voice Language option. Longshot follows it to load the matching voices (host/oot_voice.c); a change \
+from a mod would swap the voices under the player's choice. (An option flag, not a switch or a counter: refused for \
+its kind too.)"""
+
+# ---- ranges: flags whose values are bounded more than their kind ----
+# field: the Player field the same value is (player.state() reads it, player's set function writes it).
+# maxFlag, maxField: a flag (and its Player field) that bounds the value from above, read at the write.
+
+[[range]]
+flag = "PlayerStatus.Life"
+field = "life"
+since = "0.1"
+min = 0
+max = 2147483647
+maxFlag = "PlayerStatus.MaxLife"
+maxField = "maxLife"
+doc = """Link's health in quarter hearts, from 0 to his heart containers (`maxLife`). More would show hearts he does \
+not have and be saved; less than 0 is not a health."""
+
+[[range]]
+flag = "PlayerStatus.CurrentRupee"
+field = "rupees"
+since = "0.1"
+min = 0
+max = 999
+doc = """The rupees Link carries, from 0 to 999. The cap should be his wallet's size, but the host does not read the \
+wallet yet (`player.wallet` is absent), so the bound is 999, a three-digit count, until it does. A count above the \
+wallet the player has is the game's to handle; whether it clamps it is not yet checked in the game."""

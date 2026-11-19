@@ -35,12 +35,23 @@
    While Link is not present (the title screen, loading) player.state() is null: the service reads life and rupees from
    the flags in menus too, which are left out here for that. A feature that is absent makes has() say false and a
    manifest that requires it stays off with the reason "feature". The tests (tests/modrt_test.c) put a scripted game in
-   this file's place. */
+   this file's place.
+
+   Writes (game.flags.set, player.setLife, player.setRupees) are host/modapi/writes.c's: it holds the rules and calls the
+   game's half here (modrt_game_flag_*), which finds a flag as game.flags.get does and writes it through the flags
+   service: a switch through the game's own Bool setter (game_flag_set_bool_queued, host/game/flag_set.c), a counter in
+   place (game_flag_set_int). Their features:
+
+     game.flags.set             the game's Bool setter in this build (game_has): without it a switch could only be
+                                written in place, which the save does not keep (host/hos_main.c oot_teleport)
+     player.setLife             player.life's (Link's life and heart containers are read)
+     player.setRupees           player.rupees' */
 #include "modrt_internal.h"
 
 #include <string.h>
 
 #include "game/flags.h"
+#include "game/game.h"
 #include "game/player.h"
 #include "game/state.h"
 
@@ -61,6 +72,9 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_PLAYER_STATE_MAX_LIFE: return (player & GAME_PLAYER_MAX_LIFE) != 0;
     case LSAPI_FEATURE_PLAYER_STATE_RUPEES: return (player & GAME_PLAYER_RUPEES) != 0;
     case LSAPI_FEATURE_PLAYER_STATE_MAX_RUPEES: return (player & GAME_PLAYER_WALLET) != 0;
+    case LSAPI_FEATURE_GAME_FLAGS_SET: return game_has(GAME_FLAG_SETTER_BOOL) != 0;
+    case LSAPI_FEATURE_PLAYER_SET_LIFE: return (player & (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE)) == (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE);
+    case LSAPI_FEATURE_PLAYER_SET_RUPEES: return (player & GAME_PLAYER_RUPEES) != 0;
     default: return false;
     }
 }
@@ -137,4 +151,31 @@ lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, bool *present, lsapi_player
     if (p.have & GAME_PLAYER_RUPEES) out->rupees = p.rupees;
     if (p.have & GAME_PLAYER_WALLET) out->max_rupees = p.wallet;
     return LSAPI_OK;
+}
+
+/* ---- writes: the game's half (modrt_internal.h; the rules are writes.c's) ---- */
+
+uint32_t modrt_game_flag_hash(const char *name, size_t len) { return game_flag_hash(name, len); }
+
+int modrt_game_flag_find(uint32_t hash, const char **kind, int64_t *value) {
+    const uint64_t mgr = game_flags_mgr();
+    *kind = NULL, *value = 0;
+    if (!mgr) return -1;
+    int b;
+    if (game_flag_bool(mgr, hash, &b)) return *kind = "bool", *value = b, 1;
+    if (game_flag_number(mgr, GAME_FLAG_INT, hash, value)) return *kind = "int", 1;
+    /* (the kinds no mod writes, named for the refusal's message) */
+    static const struct { int kind; const char *name; } others[] = {
+        {GAME_FLAG_ENUM, "enum"}, {GAME_FLAG_UINT, "uint"}, {GAME_FLAG_FLOAT, "float"}, {GAME_FLAG_TEXT, "text"}};
+    for (size_t k = 0; k < sizeof others / sizeof *others; k++)
+        if (game_flag_entry(mgr, others[k].kind, hash)) return *kind = others[k].name, 1;
+    return 0;
+}
+
+int modrt_game_flag_write(uint32_t hash, const char *kind, int64_t value) {
+    const uint64_t mgr = game_flags_mgr();
+    if (!mgr) return 0;
+    if (!strcmp(kind, "bool")) return game_flag_set_bool_queued(mgr, hash, value != 0);
+    if (!strcmp(kind, "int") && value >= INT32_MIN && value <= INT32_MAX) return game_flag_set_int(mgr, hash, (int32_t)value);
+    return 0;
 }

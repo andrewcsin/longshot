@@ -539,6 +539,8 @@ static JSValue throw_status(ModRt *m, const char *what, lsapi_status st, const l
     }
     case LSAPI_E_LIMIT:
         return throw_error(m, st, 0, NULL, "%s: %s", what, said ? said : "a limit of the sandbox was hit (spec 12.6)");
+    case LSAPI_E_WRITE_REFUSED:   /* (a write Longshot refuses: host/modapi/writes.c says why) */
+        return throw_error(m, st, 0, NULL, "%s: %s", what, said ? said : "Longshot refuses this change to the game");
     default:
         /* (an error of a service's own, such as QuotaError: its name, what the service said, and the fields it set) */
         if (st > LSAPI_OK && st < LSAPI_STATUS_COUNT && st != LSAPI_E_HOST && said) {

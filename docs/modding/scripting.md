@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `68c2e0a136bacdad`).
+This guide describes API **0.1** (schema sha256 `c3345955780e9b27`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -208,7 +208,9 @@ like everything you publish, carry nothing taken from the game's files.
 | `game.toTitle()` | Back to the title screen: no map, no Link, no playthrough in `storage.save` |
 | `game.setState({...})` | Any of [GameState](reference.md#gamestate-record)'s fields but `frame` |
 | `game.setPlayer({...})` | Any of [PlayerState](reference.md#playerstate-record)'s fields but `frame`; `position` and `velocity` may be partial. `setPlayer(null)` takes Link away |
-| `game.setFlag(name, value)` | A flag, which exists from then on (`flags.get` refuses names never set) |
+| `game.setFlag(name, value, { kind })` | A flag, which exists from then on (`flags.get` refuses names never set). `kind` is the game's kind of flag, which decides whether a mod may write it: `"bool"` (a switch), `"int"` (a counter, the default), or `"enum"`, `"uint"`, `"float"`, `"text"` ([Writes](writes.md)) |
+| `game.flag(name)` | A flag as the game holds it now, after the mod's writes. Link's `PlayerStatus.Life`, `.MaxLife` and `.CurrentRupee` are his `setPlayer` values while he is present |
+| `game.writes` | Every write the mod tried: `{ frame, call, flag, before, value, result }`, `result` `"ok"` or the error's name |
 | `game.setVersion({ longshot, gameBuild })` | What `version` says (before `start()`: it is the same for the whole session) |
 | `game.grant(...)`, `game.revoke(...)` | Permissions. A test starts with the manifest's |
 | `game.removeFeature(...)` | Makes this build lack features, to test your fallback |
@@ -242,9 +244,9 @@ The API is a few modules, each imported by name. *From the schema:*
 <!-- generated:modules -->
 | Module | What it is | Exports | Permission | Reference |
 |---|---|---|---|---|
-| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `QuotaError`, `NewerDataError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
-| `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `frame`, `update`, `flags` | `none`, `state.read` | [longshot/game](reference.md#longshotgame) |
-| `longshot/player` | Link. | `state` | `state.read` | [longshot/player](reference.md#longshotplayer) |
+| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `QuotaError`, `NewerDataError`, `LimitError`, `HostError`, `WriteRefusedError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
+| `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `frame`, `update`, `flags` | `none`, `state.read`, `state.write` | [longshot/game](reference.md#longshotgame) |
+| `longshot/player` | Link. | `state`, `setLife`, `setRupees` | `state.read`, `state.write` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
 | `longshot/storage` | The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`. | `global`, `profile`, `save` | `storage` | [longshot/storage](reference.md#longshotstorage) |
 
@@ -323,6 +325,20 @@ if (flags.has("PlayerStatus.Life"))
 `get` throws `UnknownNameError` (its `list` is `"flags"`, its `value` the name) for a name the build's list does not
 have; `has` asks first. A switch reads 0 or 1.
 
+### Changing the game
+
+With the permission `state.write` as well, a mod can set a flag and Link's life and rupees, in play only and within
+each flag's range ([Writes](writes.md) has the rules, the flags no mod writes, and what a write means for a save):
+
+```js
+const { game, player } = longshot;
+game.on("update", () => {
+  if (game.state().mode !== "play") return;          // a write outside play throws Denied
+  const p = player.state();
+  if (p.life < p.maxLife) player.setLife(p.maxLife);  // 0 to maxLife: outside it, BadArgument (never clamped)
+});
+```
+
 ### Stopping a subscription
 
 ```js
@@ -367,11 +383,12 @@ revoked in the Mods tab, and an update that asks for more is asked about again. 
 |---|---|---|
 | `state.read` | Can see what happens in your game | low |
 | `storage` | Can keep its own data on this PC | low |
+| `state.write` | Can change your game and what gets saved | medium |
 <!-- /generated:permissions -->
 
 The [permission table](permissions.md) lists which members need each one. Logging, `has`, `version` and the `frame`
-event need none. The spec's other permissions (writing state, actors, items, UI, the network...) arrive with the
-modules that use them.
+event need none. The spec's other permissions (actors, items, UI, the network...) arrive with the modules that use
+them. What `state.write` allows, and refuses, is in [Writes](writes.md).
 
 ## When your code runs: phases and threads
 
@@ -419,7 +436,7 @@ manifest's `requires` keeps the mod off a build that lacks one. The list is clos
 and throws `ArgumentError` for any other, so a typo is caught rather than read as "missing". *From the schema:*
 
 <!-- generated:features -->
-`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`
+`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.setLife`, `player.setRupees`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`
 <!-- /generated:features -->
 
 ```js
@@ -470,6 +487,7 @@ The API's errors are classes of the module `longshot`, so a mod tells them apart
 | `NewerDataError` | The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions. | `scope`, `version` |
 | `LimitError` | A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once. |  |
 | `HostError` | Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, worth reporting; any call can throw it. (Not the interpreter's own InternalError, which is what running out of memory or time looks like, and which a mod cannot catch.) |  |
+| `WriteRefusedError` | Longshot refuses to make this change to the game: the flag is on the deny list (the reference's Writes), it is of a kind no mod writes, or the game is not where a write is safe (only in play: Link in a map, nothing loading, no event or movie playing). The message says which. |  |
 <!-- /generated:errors -->
 
 ```js
@@ -543,7 +561,8 @@ One faulting callback does not stop the others, and does not stop the mod until 
 
 The [spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec) describes the whole API; each
 module arrives when the game service under it exists. In rough order: settings and `longshot/ui` (HUD, windows, a
-settings page) in the rest of milestone M4 (`longshot/storage` is here: [storage](storage.md)); writing flags and Link's values, data rules, items,
-actors, content, input, the camera and the network in M7; multiplayer in M9; graphics in M10. Workers, when they
-come, import only `longshot/worker`. Later and additive: `once()` and filters on events. How the API is put together,
-for people working on Longshot itself, is in [The API schema](api-schema.md).
+settings page) in the rest of milestone M4 (`longshot/storage` is here: [storage](storage.md)); data rules, items,
+actors, content, input, the camera and the network in M7 (writing flags and Link's values is here: [writes](writes.md));
+multiplayer in M9; graphics in M10. Workers, when they come, import only `longshot/worker`. Later and additive: `once()`
+and filters on events. How the API is put together, for people working on Longshot itself, is in [The API
+schema](api-schema.md).

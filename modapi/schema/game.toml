@@ -33,4 +33,5 @@ phase = "acquire"
 order = 2
 payload = "Frame"
 doc = """Once per game frame, after `frame`, at the point where the game's state is read consistently. Read state \
-here; writes made elsewhere are queued for it (when writes exist)."""
+here, and change it here (`state.write`): a script's writes are made at the call, and all of a script's code runs \
+in this phase."""

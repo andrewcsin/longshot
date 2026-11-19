@@ -159,11 +159,12 @@ def check_docs():
     # version 8, r25, is the shared world's SEED (ledger message type 21): the owner of an enemy tells a game that lists it every player's total of the life and the
     # life's percentage, which no message carried (a DAMAGE message takes a total from its own player alone); a hand-over's state is the same bytes. An r24 game reads
     # neither, so the two refuse each other in words. One number, one row, for the whole of the boss round's layer changes (a later message of the round, the abandoned
-    # life's RESET, is in the same row)
+    # life's RESET, is in the same row), and the table's third change: the eight Great Fairy flags a game keeps to itself (`unshared_flags` grows, so the schema
+    # moves), folded into this number because no build of it has been released
     row8 = re.search(r"^\|\s*8\s*\|\s*r25\s*\|(.*)\|\s*$", section, re.M)
     if number < 8 or len(rows) != 9 or rows[8][1] != "r25" or not row8:
         raise SystemExit("FAIL: docs/coop.md: version 8 must be r25, the shared world's SEED in one row (got %r)" % rows)
-    for text in ("SEED", "percentage", "type 21", "DAMAGE", "hand-over", "r24", "refuse each other", "RESET", "kind 4"):
+    for text in ("SEED", "percentage", "type 21", "DAMAGE", "hand-over", "r24", "refuse each other", "RESET", "kind 4", "Great Fairy", "`unshared_flags`", "schema"):
         if text not in row8.group(1):
             raise SystemExit("FAIL: docs/coop.md: the row of version 8 (r25) does not say %r" % text)
     # the words, as the game says them (tests/coop_proto_test.c pins the game's side of the same strings)

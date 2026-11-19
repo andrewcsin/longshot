@@ -6,9 +6,9 @@ flag database in a fake guest memory (a getter and setters stand in for the game
   songs, quest items, key, rupee and ammunition counters; temporary, other-file, option and per-player flags left out;
   a table slot found by probing; a damaged entry index or a container outside the guest skipped, not read;
 - the schema follows the classification (a flag classified otherwise is another schema);
-- what one player's game owns is not shared (55 flags beside the boss six and the age: the places a room graph sets true and false as
+- what one player's game owns is not shared (68 flags beside the boss six and the age: the places a room graph sets true and false as
   Link comes and goes, the Water Temple's Dark Link room and other sides, the records of a failed try, the unnamed room Bools that are one
-  player's refills): every one of them, made up as the real entry (a saved Bool, reset by a new game, file 0, default 0), is left out
+  player's refills, the flags the game's own logic sets and clears, and the eight Great Fairy fountain visits): every one of them, made up as the real entry (a saved Bool, reset by a new game, file 0, default 0), is left out
   while the same entry with another hash is progress; each hash is the hash of its name, is once in the list, and the list holds nothing
   else; one that is also a member of a shared struct is not shared by that path; the schema is another than the table that shared them
   (games of this head and of the one before do not merge); and no other source of the program names a listed hash (a flag that
@@ -263,6 +263,52 @@ def left_out_flags_are_named_nowhere_else(root, host, coop):
             if h in text:
                 return "%s names %s, a flag left out of the room: either it is read as shared there, or it must come off the list" % (path.name, h)
     return None
+
+
+def murmur3(text):
+    """The game's hash of a flag's name (murmur3, seed 0), as tests/oot_coop_test.c computes it."""
+    b, h, mask = text.encode(), 0, 0xFFFFFFFF
+    for i in range(0, len(b) - len(b) % 4, 4):
+        k = int.from_bytes(b[i:i + 4], "little") * 0xCC9E2D51 & mask
+        k = (k << 15 | k >> 17) & mask
+        h ^= k * 0x1B873593 & mask
+        h = ((h << 13 | h >> 19) & mask) * 5 + 0xE6546B64 & mask
+    if len(b) % 4:
+        k = int.from_bytes(b[len(b) - len(b) % 4:], "little") * 0xCC9E2D51 & mask
+        k = (k << 15 | k >> 17) & mask
+        h ^= k * 0x1B873593 & mask
+    h ^= len(b)
+    h ^= h >> 16
+    h = h * 0x85EBCA6B & mask
+    h ^= h >> 13
+    h = h * 0xC2B2AE35 & mask
+    return h ^ h >> 16
+
+
+FAIRY_NAMES = ("GreatFairy_MeetFirst", "GreatFairy_HasNoMPOnDinDemo", "Meet_GreatFairy_01", "Meet_GreatFairy_02", "Meet_GreatFairy_03", "Meet_GreatFairy_04",
+               "Meet_GreatFairy_05", "Meet_GreatFairy_CompleteMessage")
+
+
+def fairy_wiring(coop, docs):
+    """What the Great Fairy fountains' eight visit flags need outside the fixture's own table (the list of what is missing; empty when it all is there): every name
+    written beside a hash of unshared_flags is that hash's name, the eight visit flags are in the list under their names, and docs/coop.md's section 'What is shared'
+    says a fountain's visits stay each game's own."""
+    problems = []
+    listed = piece(coop, "static const uint32_t unshared_flags[]") if coop.count("static const uint32_t unshared_flags[]") == 1 else ""
+    named = {m.group(2): int(m.group(1), 16) for m in re.finditer(r"(0x[0-9a-fA-F]{8}),\s*/\*\s*([A-Za-z0-9_.]+)\s*\*/", listed)}
+    for name, value in sorted(named.items()):
+        if murmur3(name) != value:
+            problems.append("unshared_flags writes %s beside 0x%08x, which is not that name's hash" % (name, value))
+    for name in FAIRY_NAMES:
+        if named.get(name) != murmur3(name):
+            problems.append("unshared_flags does not list the Great Fairy fountain flag %s with its hash 0x%08x" % (name, murmur3(name)))
+    section = docs[docs.index("\n### What is shared\n") + 1:] if "\n### What is shared\n" in docs else ""
+    ends = [section.index(heading, 5) for heading in ("\n### ", "\n## ") if heading in section[5:]]
+    section = section[: min(ends)] if ends else section
+    for words in ("Great Fairy", "each game's own"):
+        if words not in section:
+            problems.append("docs/coop.md's section 'What is shared' does not say %r of the Great Fairy fountains' visits" % words)
+    return problems
 
 
 # broken copies of host/oot_coop.c (anchor text, its replacement): the fixture or the wiring check must fail every one (python -I -B tests/test_oot_coop.py --mutations).
@@ -522,6 +568,7 @@ def main():
     boss_problems = boss_wiring(coop, (a.source_root.resolve() / "docs" / "coop.md").read_text(encoding="utf-8"))
     boss_problems += hint_wiring(coop)
     boss_problems += chest_wiring(coop)
+    boss_problems += fairy_wiring(coop, docs)
     for problem in boss_problems:   # (reported, and the fixture still runs: a failing-before run shows the behaviour's checks too)
         print("FAIL: %s" % problem)
     if boss_problems:

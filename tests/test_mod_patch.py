@@ -29,6 +29,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
@@ -77,7 +78,7 @@ def BIN(v): return T("binary", v)         # noqa: E302,E704
 CODES = {"int": 0xD1, "uint": 0xD3, "float": 0xD2, "int64": 0xD4, "uint64": 0xD5, "double": 0xD6, "binary": 0xA1}
 
 
-def byml(root, be=False, version=7, share=None):
+def byml(root, be=False, version=7, share=None, unsorted=False):
     """a BYML document of root (dict, list, Hash32, Hash64): keys and strings sorted, containers after the tables. share:
     a container written once and referred to from every place it appears (the game's tools share equal containers)"""
     E = ">" if be else "<"
@@ -166,7 +167,7 @@ def byml(root, be=False, version=7, share=None):
                 out[at + 4 + w * len(items) + i] = t
             return res
         if isinstance(v, dict):
-            items = sorted(v.items(), key=lambda kv: kv[0].encode())
+            items = sorted(v.items(), key=lambda kv: kv[0].encode(), reverse=unsorted)
             out.extend(b"\xc1" + u24(len(items)) + bytes(8 * len(items)))
             res = (0xC1, at)
             written[id(v)] = res
@@ -423,11 +424,23 @@ def byml_checks(h):
         nxt = at + 16 if level < 29 else 0
         fan += b"\xc0" + (2).to_bytes(3, "little") + (b"\xc0\xc0\0\0" if nxt else b"\xd1\xd1\0\0") + struct.pack("<II", nxt, nxt)
     bad["too many nodes"] = bytes(fan)
+    # one long string referred to many times: each a copy, past the bytes' limit (64 MiB)
+    bad["a string referred to past the bytes' limit"] = byml(["x" * 100000] * 700)
+    # a dictionary with a key twice (its second entry's key index set to the first's)
+    two = bytearray(byml({"a": I(1), "b": I(2)}))
+    root, = struct.unpack_from("<I", two, 12)
+    two[root + 12:root + 15] = two[root + 4:root + 7]
+    bad["a dictionary with a key twice"] = bytes(two)
     for what, data in bad.items():
         r = h.run(data)
         check("refused" in r, "%s: read as a document: %s" % (what, r))
-    print("ok: host/byml.c: every type read and written again, both byte orders, a shared container; %d malformed documents "
-          "refused" % len(bad))
+    # a dictionary out of its keys' order, a large one in reverse: read, and written sorted (the test's reader checks it)
+    big = {"k%06d" % i: I(i) for i in range(20000)}
+    t0 = time.time()
+    r = h.run(byml(big, unsorted=True))
+    check("refused" not in r and r["doc"] == big and time.time() - t0 < 30, "a dictionary in reverse: %s" % r.get("refused"))
+    print("ok: host/byml.c: every type read and written again, both byte orders, a shared container, a dictionary out of order "
+          "sorted; %d malformed documents refused" % len(bad))
 
 
 def parse_checks(h):
@@ -455,10 +468,16 @@ def parse_checks(h):
         "a leading 0": ('{"target": "a", "ops": [{"op": "set", "path": "x", "value": 012}]}', "leading 0"),
         "the second op": ('{"target": "a", "ops": [{"op": "remove", "path": "x"}, {"op": "set", "path": "y"}]}', "op 2:"),
     }
+    for target in ("../x.bgyml", "/abs.bgyml", "a\\\\b.bgyml", "C:/x.bgyml", "a//b.bgyml", "a/./b.bgyml", "a/b/", "a/../../b.bgyml"):
+        bad["the target " + target] = ('{"target": %s, "ops": [{"op": "remove", "path": "x"}]}' % json.dumps(target), "not a path inside the RomFS")
     for what, (text, why) in bad.items():
         got = h.parse(text)
         check(got.startswith("refused") and why in got, "%s: %s (expected %r in the reason)" % (what, got, why))
-    print("ok: host/mod_patch.c: a good patch file read; %d that are not refused with where and why" % len(bad))
+    # a large patch file that is one: 10,000 ops in just under 1 MiB (each string sized to itself, not to the rest of the file)
+    ops = [{"op": "set", "path": "K%05d" % i, "value": "v" * 60} for i in range(10000)]
+    text = json.dumps({"target": "A/B.bgyml", "ops": ops}, separators=(",", ":"))
+    check(len(text) < (1 << 20) and h.parse(text) == "parsed 10000", "a large patch file: %s" % h.parse(text)[:200])
+    print("ok: host/mod_patch.c: a good patch file and a large one read; %d that are not refused with where and why" % len(bad))
 
 
 def op(o, path, value=None, **more):
@@ -544,7 +563,7 @@ def mods_checks(built, tmp):
     got = read_byml(Path(served[LOOSE]).read_bytes())
     check(got == dict(base, Life=I(30), Speed=F(1.5), Drops=[{"Name": "Rupee"}, {"Name": "Bomb"}]),
           "two mods' keys of one file both applied, the lower one's Life: %r" % got)
-    check("log: mods: both 01-life and 03-life-too set Octorok's Life: 03-life-too's is used (lower in the list" in out,
+    check("log: mods: Both 01-life and 03-life-too set Octorok's Life: 03-life-too's is used (patches/octorok.json" in out,
           "the conflict is not named in the log:\n" + out)
     for mod in ("01-life", "03-life-too"):
         check("Both 01-life and 03-life-too set Octorok's Life: 03-life-too's is used" in notes[mod], "%s's line: %s" % (mod, notes[mod]))
@@ -566,7 +585,12 @@ def mods_checks(built, tmp):
     served3, notes3, out3, _ = arch.start_in(exe, g, *opens)
     check(arch.same_path(served3[LOOSE], m / "06-whole/romfs" / LOOSE), "the whole file lower in the list: %s" % served3[LOOSE])
     check("serves whole" in notes3["01-life"], "01-life's line with a whole file lower: " + notes3["01-life"])
-    print("ok: host/mods.c: a second start makes nothing; a whole file lower in the list wins over the patches above it")
+    check("Both 01-life and 03-life-too set Octorok's Life: 06-whole's whole file is used" in notes3["01-life"],
+          "the conflict names the file actually used: " + notes3["01-life"])
+    check([p for p in (g / "modcache/files").iterdir() if p.name.endswith(".none")],
+          "a file whose patches give way to a whole file has no record that nothing needs making")
+    print("ok: host/mods.c: a second start makes nothing; a whole file lower in the list wins over the patches above it, named "
+          "in the conflict")
 
 
 def main():

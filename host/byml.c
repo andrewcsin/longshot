@@ -146,6 +146,7 @@ typedef struct {
     size_t n;
     int be;
     long nodes;
+    uint64_t bytes;         /* (the strings, keys and binaries copied so far: BYML_BYTES at most) */
     const char *why;
     const char **keys, **strs;
     uint32_t *key_lens, *str_lens;
@@ -197,6 +198,51 @@ static int read_table(Reader *r, uint32_t off, const char ***out, uint32_t **len
 
 static BymlNode *read_value(Reader *r, uint8_t type, uint32_t word, int depth);
 
+/* len more bytes copied out of the document: 0 past BYML_BYTES (a string referred to many times is a copy each time) */
+static int spend(Reader *r, size_t len) {
+    if ((r->bytes += len + 1) > BYML_BYTES) return r->why = "too many bytes of strings, keys and binaries", 0;
+    return 1;
+}
+
+/* a dictionary's or hash map's children sorted by key (the game looks keys up by halves): the order kept by its file when
+   sorted already; a key twice is refused. Insertion sort while the input is sorted, qsort else */
+static const BymlNode *sorting;
+static int by_key(const void *a, const void *b) {
+    const int x = *(const int *)a, y = *(const int *)b;
+    if (sorting->type == BYML_DICT) return strcmp(sorting->keys[x], sorting->keys[y]);
+    return sorting->hashes[x] < sorting->hashes[y] ? -1 : sorting->hashes[x] > sorting->hashes[y];
+}
+static int sort_children(Reader *r, BymlNode *c) {
+    int sorted = 1;
+    for (int i = 1; i < c->n && sorted; i++)
+        sorted = c->type == BYML_DICT ? strcmp(c->keys[i - 1], c->keys[i]) < 0 : c->hashes[i - 1] < c->hashes[i];
+    if (sorted) return 1;
+    int *o = (int *)malloc(sizeof *o * (size_t)c->n);
+    BymlNode **items = (BymlNode **)malloc(sizeof *items * (size_t)c->n);
+    char **keys = c->keys ? (char **)malloc(sizeof *keys * (size_t)c->n) : NULL;
+    uint64_t *hashes = c->hashes ? (uint64_t *)malloc(sizeof *hashes * (size_t)c->n) : NULL;
+    if (!o || !items || (c->keys && !keys) || (c->hashes && !hashes)) {
+        free(o), free(items), free(keys), free(hashes);
+        return r->why = "out of memory", 0;
+    }
+    for (int i = 0; i < c->n; i++) o[i] = i;
+    sorting = c;
+    qsort(o, (size_t)c->n, sizeof *o, by_key);
+    int dup = 0;
+    for (int i = 0; i < c->n; i++) {
+        items[i] = c->items[o[i]];
+        if (keys) keys[i] = c->keys[o[i]];
+        if (hashes) hashes[i] = c->hashes[o[i]];
+        if (i && !dup) dup = keys ? !strcmp(keys[i - 1], keys[i]) : hashes[i - 1] == hashes[i];
+    }
+    memcpy(c->items, items, sizeof *items * (size_t)c->n);
+    if (keys) memcpy(c->keys, keys, sizeof *keys * (size_t)c->n);
+    if (hashes) memcpy(c->hashes, hashes, sizeof *hashes * (size_t)c->n);
+    free(o), free(items), free(keys), free(hashes);
+    if (dup) return r->why = "a dictionary or hash map with a key twice", 0;
+    return 1;
+}
+
 static BymlNode *read_container(Reader *r, uint8_t type, uint32_t off, int depth) {
     if (depth > BYML_DEPTH) return r->why = "containers too deep inside each other", NULL;
     if (!fits(r, off, 4) || r->p[off] != type) return r->why = "a container is not where its offset says", NULL;
@@ -242,14 +288,15 @@ static BymlNode *read_container(Reader *r, uint8_t type, uint32_t off, int depth
             if (!r->why) r->why = "out of memory";
             goto fail;
         }
-        if (type == BYML_DICT && !(node->keys[node->n] = dup_bytes(r->keys[key], r->key_lens[key]))) {
+        if (type == BYML_DICT && (!spend(r, r->key_lens[key]) || !(node->keys[node->n] = dup_bytes(r->keys[key], r->key_lens[key])))) {
             byml_node_free(child);
-            r->why = "out of memory";
+            if (!r->why) r->why = "out of memory";
             goto fail;
         }
         if (node->hashes) node->hashes[node->n] = hash;
         node->items[node->n++] = child;
     }
+    if (type != BYML_ARRAY && !sort_children(r, node)) goto fail;
     return node;
 fail:
     byml_node_free(node);
@@ -268,6 +315,7 @@ static BymlNode *read_value(Reader *r, uint8_t type, uint32_t word, int depth) {
             goto fail;
         }
         node->len = r->str_lens[word];
+        if (!spend(r, node->len)) goto fail;
         if (!(node->str = dup_bytes(r->strs[word], node->len))) goto oom;
         break;
     case BYML_BINARY: {
@@ -276,6 +324,7 @@ static BymlNode *read_value(Reader *r, uint8_t type, uint32_t word, int depth) {
             goto fail;
         }
         node->len = rd32(r, word);
+        if (!spend(r, node->len)) goto fail;
         if (!(node->str = dup_bytes((const char *)r->p + word + 4, node->len))) goto oom;
         break;
     }
@@ -305,7 +354,7 @@ fail:
 
 int byml_read(const uint8_t *data, size_t n, Byml *b, const char **why) {
     memset(b, 0, sizeof *b);
-    Reader r = {data, n, 0, 0, NULL, NULL, NULL, NULL, NULL, 0, 0};
+    Reader r = {data, n, 0, 0, 0, NULL, NULL, NULL, NULL, NULL, 0, 0};
     *why = NULL;
     if (n < 16 || !((data[0] == 'B' && data[1] == 'Y') || (data[0] == 'Y' && data[1] == 'B'))) return *why = "not a BYML document", 0;
     r.be = data[0] == 'B';

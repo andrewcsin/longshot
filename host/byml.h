@@ -13,7 +13,9 @@
    A container the document refers to several times (the game's tools share equal containers) is read as a copy each time:
    the tree has no sharing, and so the writer shares nothing (the file can grow; the size table follows its size). Limits:
    BYML_DEPTH containers inside each other and BYML_NODES nodes in all, so a small file whose containers refer to each other
-   many times over cannot make a large tree. Not read: binary nodes with an alignment (0xA2) and any type not named here. */
+   many times over cannot make a large tree; BYML_BYTES bytes of strings, keys and binaries copied in all, so one long string
+   referred to many times cannot either. A dictionary or hash map out of its keys' order is read sorted (the writer keeps
+   them so); one with a key twice is refused. Not read: binary nodes with an alignment (0xA2) and any type not named here. */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -23,7 +25,7 @@ enum {
     BYML_BOOL = 0xD0, BYML_INT = 0xD1, BYML_FLOAT = 0xD2, BYML_UINT = 0xD3, BYML_INT64 = 0xD4, BYML_UINT64 = 0xD5,
     BYML_DOUBLE = 0xD6, BYML_NULL = 0xFF,
 };
-enum { BYML_DEPTH = 64, BYML_NODES = 1 << 20, BYML_MAX = 64u << 20 };
+enum { BYML_DEPTH = 64, BYML_NODES = 1 << 20, BYML_MAX = 64u << 20, BYML_BYTES = 64u << 20 };
 
 typedef struct BymlNode BymlNode;
 struct BymlNode {

@@ -10,10 +10,10 @@ own (tests/test_mods_sizes.py), with the headers HEADERS before them.
     import mods_build
 """
 HOST = ("romfs_layers.c", "modcache.c", "romfs_merge.c")
-PURE = ()
+PURE = ("byml.c", "mod_patch.c")
 CUT = {"romfs_layers.c": "/* ---- the layers", "modcache.c": "/* ---- the cache's folder",
        "romfs_merge.c": "/* ---- the parts the mods ship"}
-HEADERS = ("romfs_layers.h", "modcache.h", "romfs_merge.h", "restbl.h")
+HEADERS = ("romfs_layers.h", "modcache.h", "romfs_merge.h", "restbl.h", "byml.h", "mod_patch.h")
 
 
 def copy_host(host, src):

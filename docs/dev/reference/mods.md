@@ -18,7 +18,8 @@ counts as a mod, which file wins, and what the loader does not do.
 ## What a mod is
 
 A folder holding a `romfs`, `exefs` or `cheats` folder. Files under `romfs` replace or add to the game's RomFS; the
-game still has to understand them. There is no manifest, format check or file-type allowlist, and no host code runs
+game still has to understand them. A `patches` folder beside `romfs` holds typed patches
+([below](#archives-several-mods-have)). There is no manifest, format check or file-type allowlist, and no host code runs
 from a mod.
 
 - **ExeFS patches** (`exefs/*.ips`, IPS32, `exefs/*.pchtxt`) are applied when the game is built, since its code is
@@ -223,6 +224,12 @@ and into every pack of the game's that carries a member of that path (`host/romf
 packs are made in `modcache/files/`, by content, and served in the game's packs' place.
 [Files in a mod](../../modding/files.md#pack-members-by-their-path) has the rules; `tests/test_mods_members.py` checks
 them on made-up packs.
+
+A mod's `patches/<path>.json` files are typed patches (`host/mod_patch.c`, `host/byml.c`): keys of one BYML file set,
+added or removed, applied in the list's order onto the file the layers serve (or a member in every pack that carries
+it), with two mods setting one key to different values named as a conflict.
+[Files in a mod](../../modding/files.md#typed-patches-changing-keys-not-whole-files) has the format;
+`tests/test_mod_patch.py` checks it.
 
 ## Resource size table
 

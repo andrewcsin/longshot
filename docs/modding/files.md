@@ -60,10 +60,64 @@ Longshot writes each changed pack on your PC, in `modcache/files/`, and serves i
 start after a change looks into the game's packs once to find which carry the members (a few seconds), and keeps what it
 found in `modcache/members.txt`. A start with the same files makes nothing again.
 
+## Typed patches: changing keys, not whole files
+
+Most balance and behaviour changes are a few values in a parameter file (`.bgyml`, `.byml`). Shipping the whole file
+means shipping the game's file, and two mods that change different values of it fight over the whole file. A typed patch
+names only the keys it changes, and Longshot applies it to your own copy of the file at the start.
+
+Put patch files in a `patches` folder beside your mod's `romfs` folder, at any path, ending in `.json`:
+
+```
+mods/
+  03-tougher-octorok/
+    romfs/                                    (a mod is a folder with romfs, exefs or cheats: it may be empty)
+    patches/Component/EnemyParam/Octorok.json
+```
+
+```json
+{
+  "target": "Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml",
+  "description": "Octoroks take three hits",
+  "ops": [
+    { "op": "set", "path": "Life", "value": 12 },
+    { "op": "set", "path": "Speed", "value": 1.5, "type": "float" },
+    { "op": "add", "path": "Drops/-", "value": { "Name": "Rupee", "Count": 1 } },
+    { "op": "remove", "path": "Unused" }
+  ]
+}
+```
+
+- `target` is the file's path. When it is a file of the RomFS (the game's own, or one a mod serves) that file is
+  patched; otherwise it is a path inside the packs, and the member is patched in **every pack that carries it**, as a
+  member file is.
+- `ops` are applied in order. `path` names a value from the file's root, its parts between `/`: a key, an array's
+  index, or a hash map's key as a number (`0x1A2B3C4D` or decimal). Inside a part, write `~1` for a `/` and `~0` for a
+  `~`.
+  - `set` changes the value at `path`. A number keeps the type the value has (an int stays an int, a float a float)
+    and must fit it; `type` names another (`bool`, `int`, `uint`, `float`, `int64`, `uint64`, `double`, `string`,
+    `null`).
+  - `add` puts a new value in: a new key of a dictionary or hash map, or into an array before the index (`-`: at its
+    end). Without `type`, a whole number is an int, another number a float, an object a dictionary, an array an array.
+  - `remove` takes the value at `path` out.
+- Any other key is an error, except `description` and keys starting with `$`.
+- An op that does not apply (its path is not in the file, its value does not fit) is left out, the others are applied,
+  and the log and the Mods tab say so. A file that is not a patch file is named, with the line and what is wrong.
+
+**Order and conflicts.** The patches of one file are applied in the order of the mods in the list, the mod lowest in the
+list last, so its value wins. Two mods that change different keys of one file both apply. Two that set the same key to
+different values are a **conflict**: the log and both mods' lines on the Mods tab name it ("Both 01-life and
+03-life-too set Octorok's Life: 03-life-too's is used"); move a mod in the list to choose. Two mods adding to the end of
+one array are not a conflict: both are added. A mod lower in the list that ships the whole file (or the whole member,
+or the whole pack with its own change of the member) wins over the patches of mods above it, as layers do.
+
+The patched file is written on your PC by Longshot's own writer and kept in `modcache/files/`; the game's parser only
+ever sees a well-formed file. Nothing of the game's file is in your mod: share the patch file freely.
+
 ## The merged-file cache
 
-Everything Longshot makes from the game's files and the mods' (merged archives, packs with members put in, the size
-table) stays on your PC, in the game folder's `modcache/`. It is never shipped. Each made file is named by the content of
+Everything Longshot makes from the game's files and the mods' (merged archives, packs with members put in, patched
+files, the size table) stays on your PC, in the game folder's `modcache/`. It is never shipped. Each made file is named by the content of
 what it was made of, so switching back to a set of mods you used before finds its files made already. Files no mod that
 is on uses are removed, oldest first, once `modcache/files/` holds more than about 1 GiB. Deleting `modcache/` is always
 safe: the next start makes what it needs again.

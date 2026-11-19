@@ -70,7 +70,7 @@ what does not yet. Open problems are collected in tracking issues, linked below.
 
 Windows without installing: [portable zip](https://longshot.magicbean.dev/download/launcher/windows-portable) · Not sure?
 [longshot.magicbean.dev/download](https://longshot.magicbean.dev/download) picks for your computer. These links give the
-newest launcher (stable, or until there is one, the release candidate); for each channel's own, see
+newest launcher (stable, or until there is one, the nightly); for each channel's own, see
 [release channels](#release-channels).
 
 **Download the launcher, not the builder.** The files on [Longshot's releases](https://git.magicbean.dev/MagicBeanDev/Longshot/releases)
@@ -227,19 +227,18 @@ Before updating, copy your saves somewhere safe: the `user` folder in the game f
 | `longshot_options.ini`: the menu's choices and your controls | `image.bin` and the shader list |
 | `longshot_env.txt` | `language.txt`, written again with the game's language |
 | | `texts`: the texts reworded for a PC, made again |
-| `mods` | |
+| `mods`, and `mods.json` (the mods' order and switches), wherever it is | `exefs_patches.txt`, written again with the ExeFS patches the build applied |
 
 Without the launcher: from a clone, `git pull`, then `python -I nx2/make_game.py --update <game folder>`; a builder
 does the same with `--cli --update <game folder>`.
 
 ### Release channels
 
-The launcher builds from one of three channels:
+The launcher builds from one of two channels:
 
 | Channel | What it is | The launcher |
 |---|---|---|
 | **Stable** | The released version. Choose this to play. | [Windows](https://longshot.magicbean.dev/download/launcher/stable/windows) · [portable](https://longshot.magicbean.dev/download/launcher/stable/windows-portable) · [Linux](https://longshot.magicbean.dev/download/launcher/stable/linux) |
-| **Release candidate** | The next version, before it is released. | [Windows](https://longshot.magicbean.dev/download/launcher/rc/windows) · [portable](https://longshot.magicbean.dev/download/launcher/rc/windows-portable) · [Linux](https://longshot.magicbean.dev/download/launcher/rc/linux) |
 | **Nightly** | Built from `main` after every change; the newest five stay on the releases page. Untested: it may break your saves or settings, so copy them first. | [Windows](https://longshot.magicbean.dev/download/launcher/nightly/windows) · [portable](https://longshot.magicbean.dev/download/launcher/nightly/windows-portable) · [Linux](https://longshot.magicbean.dev/download/launcher/nightly/linux) |
 
 A nightly launcher builds Longshot's nightlies by default; any launcher can build from any channel. To go back, build a
@@ -263,6 +262,7 @@ The build reads your game and never changes it.
 | The launcher, each version's builder and its tools (`toolchains`), the build files (`work`) | `%LOCALAPPDATA%\LongshotLauncher` (the installed program in `%LOCALAPPDATA%\Programs\LongshotLauncher`; the portable one's data in `LongshotLauncher-data` beside it) | `~/.local/share/longshot/launcher` (the portable AppImage's in `<AppImage>.home` beside it) |
 | A builder without the launcher (`--cli`) and its tools | `%LOCALAPPDATA%\LongshotBuilder` | `~/.local/share/longshot/builder` and `~/.cache/longshot-builder` |
 | The in-game menu's choices and your controls | `longshot_options.ini` in `%APPDATA%\Longshot` when the launcher starts the game, the same for every version (a portable launcher's in `LongshotLauncher-data\user`); in the game folder when you start the game yourself | `longshot_options.ini` in the game folder |
+| Which [mods](#mods) are on, and their order | `mods.json` beside `longshot_options.ini` | `mods.json` in the game folder |
 | The shader and pipeline caches, and the logs | `cache` and `logs` in the game folder | `cache` and `logs` in the game folder |
 
 - **Caches and logs:** the game keeps its shader and pipeline caches in the game folder's `cache` folder (several GB, made
@@ -451,6 +451,7 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Profile | Docked, Handheld (after a restart) | Docked; a quality preset sets it |
 | | Upscaler | Game's own, NVIDIA DLSS (only in builds with NVIDIA's DLSS SDK, below, on NVIDIA RTX GPUs), AMD FSR 3.1 (every build, on GPUs it runs on, below), AMD FSR 4 (only in builds with FSR 4, below, on GPUs AMD's files cover), Off (no upscaling), Intel XeSS (Windows, with Intel's `libxess.dll` beside the game, below). NVIDIA DLAA, AMD FSR 4 Native AA and Intel XeSS Native AA are DLSS's, FSR 4's and XeSS's Native, chosen on the Render resolution row | Game's own; Auto (this PC) chooses DLSS or FSR 4 where they run, never XeSS |
 | | DLSS model | Transformer (K) (CNN (E) in its place on cards with less than 7 GB of video memory), Transformer 2 (M), Transformer 2 (L), NVIDIA default (shown where DLSS runs; used by DLSS and DLAA) | Transformer (K); CNN (E) under 7 GB |
+| | DLAA before the bloom | Off, On: where NVIDIA DLAA smooths the picture, after the game's bloom and tone map or before them (shown with NVIDIA DLSS; changeable with Render resolution Native (DLAA) only; changes at once; `RX_VK_DLSS_PRE_BLOOM` over it for one run) | Off |
 | | Render resolution | Auto (the game's own dynamic resolution), 100%, 75%, 67%, 50% (each with its size). With DLSS or FSR 4: Auto, Native (DLAA or FSR 4 Native AA: the 3D at full size), 92%, 83%, 75%, Quality (67%), Balanced (58%), Performance (50%), Ultra Performance (33%). With Intel XeSS the same stops, named by the XeSS mode each runs under: Native (XeSS Native AA), Ultra Quality Plus (92%, 83%), 75%, Ultra Quality (67%), Balanced (58%, 50%), Ultra Performance (33%). With FSR 3.1: Auto, 100% (its native AA), then the same as DLSS from 92%. With Off: Auto, 100%, 75%, 67%, 50%, 33% | Auto; a quality preset sets it |
 | | Sharpness | 0 to 100%, in steps of 10 | 0%; a quality preset sets it |
 | | Frame generation | Off, Auto (it shows who makes its frames: FSR 3.1 FG or Built-in FG), 2x to 8x; with DLSS FG up to what NVIDIA's runtime makes on the GPU (6x on an RTX 50, 2x on an RTX 40) | Off |
@@ -506,7 +507,9 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 | | Invert camera Y | Off, On | Off |
 | | Camera speed | 50% to 400%, in steps of 25 | 100% |
 | | Stick dead zone | Default (24%), 5%, 10%, 15%, 20%, 30% | Default (24%) |
-| | Rumble strength | Off, 25% to 150%, in steps of 25 | 100% |
+| | Vibration | Auto, Basic, Off | Auto |
+| | Vibration strength | 25% to 200%, in steps of 25 | 100% |
+| | Test vibration | an action: Confirm buzzes the controller used last; the value says what plays it | Motors |
 | | Layout preset | Nintendo (Def), Xbox / PC, Swap Face, Switch 2 Pro; Custom once you bind a button yourself (on the Controls page) | Nintendo (Def) |
 | | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
 | | Motion | Opens the Motion page: Motion controls (Off, On; On), Motion sensitivity X (10% to 600%) and Y (10% to 300%, in steps of 10; 100%), Invert motion X and Y (Off, On; Off), Motion deadzone (Low, Standard, High; Standard) | |
@@ -584,6 +587,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   re-record a song after updating if its recorded rhythm was lost.
   Epona jumps fences above 60 as she does at 60 (she had galloped through them, more often the higher the cap).
   The Shadow Temple's barge carries Link and the enemies on it above 60 as at 60 (above 100 FPS they slid to its back).
+  Link pulls himself up a ledge above 60 as at 60 (above 60 he rose less, from about 120 FPS short of the lip: he slid back on it,
+  and letting go of forward dropped him to the hang).
   After you play a song, its notes show one at a time with its melody above 60, as at 60.
   **Uncapped** renders as fast as the PC can (the game still keeps real time). A display that waits for its refresh still
   holds the frames to its refresh rate: V-Sync on, or the driver's FIFO mode. `HOS_FPS_MAX=30` or `HOS_FPS_MAX=<61-1000>` sets a cap for one
@@ -832,8 +837,8 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
 - **Send performance statistics** (a tick on the launcher's page, off by default): the game counts how its frames,
   hitches and movies went on each map, with one-second samples of Link's X/Y/Z position and camera yaw/pitch. The
   launcher sends five-minute batches to the team at its next start, with the GPU, driver, CPU, OS and renderer but no
-  paths, user name or ID. The relay rounds positions into 100-unit cells and angles into 45-degree yaw and 30-degree
-  pitch bins. It costs a few nanoseconds a frame; unticking it deletes
+  paths, user name or ID. The game sends positions rounded to the nearest 100 units, and angles as the middle of their
+  45-degree yaw and 30-degree pitch bin, never the exact place. It costs a few nanoseconds a frame; unticking it deletes
   what hasn't been sent. What is in a summary: [performance statistics](docs/performance-statistics.md).
 - **Controller in background:** On keeps the controller working while another window has the focus. The keyboard and
   mouse still need the game's window.
@@ -850,8 +855,14 @@ HDR, Detail, and GPU and memory (last: the rows to change when something is wron
   game's own camera speed option still picks the speed this multiplies.
 - **Stick dead zone:** how far a stick moves from center in any direction before it counts. Default is about 24%. Use
   a lower value for a precise stick or a higher one for a stick that drifts. The game also applies its own dead zone.
-- **Rumble strength** scales the controller's rumble: 100% is the game's own, Off turns it off. The game's HD rumble
-  goes to a controller's heavy and light motors by its frequency.
+- **Vibration** picks how the controllers vibrate. Auto, the default, plays the best each one can: a DualSense on a USB
+  cable its voice coils (the game's fine vibration, both bands as they are), a Switch Pro Controller or Joy-Con its own
+  HD rumble, every other controller its two motors. Basic plays the two motors on every controller. Off stops it all.
+- **Vibration strength** scales it, every controller's: 100% is what the game asks for, from 25% to 200%. A change gives
+  a short buzz at the new strength. The game's bands go to a controller's heavy and light motors by their frequency.
+- **Test vibration** buzzes the controller used last for half a second, and its value says what plays that controller now
+  (Motors, HD rumble, Fine haptics (cable), ...); its help line says why, for example a DualSense whose sound card was not
+  found, or RenHDrum missing.
 - **Motion controls** (Controls tab, Motion page): the controller's gyroscope aims where the game uses motion, as on the Switch. It works with
   Switch Pro controllers and pads in Switch mode, DualSense and DualShock 4 (through SDL). Its row
   says whether the connected pad has a gyroscope; Off leaves the game seeing a pad lying still. **Motion sensitivity X/Y**
@@ -893,7 +904,7 @@ play on a controller or the keyboard, until the mouse moves.
 **Rumble:** a Nintendo Switch Pro Controller or Joy-Con plays the game's HD rumble as the Switch does, each side and
 both frequency bands as the game asks, with SDL3 (the Windows game brings it; on Linux the system's SDL3, where it has
 one). Other controllers, Switch 2 controllers, a pair of Joy-Cons used as one controller, and SDL2's own library get
-the game's rumble on their two motors. The menu's Rumble strength scales it too. `HOS_HD_RUMBLE=0` sends the Switch
+the game's rumble on their two motors. The menu's Vibration strength scales it too. `HOS_HD_RUMBLE=0` sends the Switch
 controllers the motor rumble too. On Linux, SDL talks to the Switch controller itself through its hidraw device, which
 needs read and write access for your user; Steam's udev rules (the `steam-devices` package on most distributions) give
 it. Without them the kernel's hid-nintendo driver runs the controller, and it gets the motor rumble. HD rumble goes to
@@ -919,6 +930,19 @@ have the controller: close Steam (it takes it for Steam Input) and any bridge su
 says another program has it. A controller that stops taking rumble (it happens; the log says so) plays its own buzz and
 click instead until it is unplugged and plugged in again. Not over Bluetooth, where the controller speaks a pairing of
 Nintendo's own. `HOS_SWITCH2=0` leaves the controller alone.
+
+**DualSense haptics (RenHDrum):** a DualSense on a USB cable is also a four-channel 48 kHz sound card, and its third and
+fourth channels drive its voice coils. With RenHDrum beside the game (`renhdrum.dll`, `renhdrum.so` on Linux), Longshot
+sends them the game's own vibration values as they are (both bands, both sides, no flattening to two motors), so the pad
+plays the game's fine vibration instead of a rough imitation of it; Vibration's Auto does it, and Vibration strength
+scales it. On Linux, the sound card is opened through the system's SDL as on Windows. Without RenHDrum, or with no sound
+card found, nothing breaks: the pad gets its motors, and Test vibration says why. RenHDrum is MIT OR Apache-2.0
+(`third_party/renhdrum/NOTICE`), built from its source in `third_party/renhdrum/`: the Longshot Builder carries it and puts
+it beside the game, and a build from a checkout gets it with `python -I scripts/renhdrum.py build`.
+
+RenHDrum can also play a DualSense over Bluetooth (its voice coils, through HID report 0x32), an Xbox One or Series
+controller's four motors (the triggers' too) and a Switch controller's HD rumble. Those are being tested: set
+`HOS_RUMBLE_BACKEND=renhdrum` to try them, and tell us how they feel (`motors` and `hd` pick the others for every pad).
 
 To change which gamepad button or key presses a Switch button, or which keys move, walk and turn the camera, open the
 Controls tab's Controls page. Choose a row and a column (Gamepad or Keyboard), press <kbd>Enter</kbd> (or the bottom
@@ -965,35 +989,52 @@ The file saves enabled flags, not held state; a restart starts with no button la
 ## Mods
 
 Put mods in a `mods` folder in the game folder, beside `longshot.exe` (or point `HOS_MODS` at another folder), in the
-layout emulators use: `mods/<name>/romfs/...` holds files that replace or add to the game's own. Deeper layouts such as
-`mods/contents/<title id>/<name>/romfs` work too. A folder whose name starts with `-` or `_` is off. When two mods
-have the same file, the one whose whole path relative to `mods` sorts last (ignoring case) wins. Use `01-...`, `02-...`
-at the same level to set the order. Stop the game before changing mods, then restart.
+layout emulators use: `mods/<name>/romfs/...` holds files that replace or add to the game's own, `mods/<name>/exefs/`
+patches to the game's code (`.ips`, IPS32, `.pchtxt`), and `mods/<name>/cheats/E0F3CCFAF50065AE.txt` Atmosphere cheats.
+Deeper layouts such as `mods/contents/<title id>/<name>/romfs` work too. A folder whose name starts with `-` or `_` is off.
+
+The Insert menu's **Mods** tab (shown when there are mods) lists them in their order, each On or Off: Left and Right
+switch the selected one, Enter picks it up and Up and Down move it. When two mods have the same file, the one lower in
+the list wins; out of the box the list is in the order of the mods' paths under `mods` (ignoring case), so `01-...`,
+`02-...` still set it. The order and
+the switches are kept in `mods.json` and apply at the next start (closing the menu offers the restart). `mods.json` is
+beside `longshot_options.ini` ([Where the files go](#where-the-files-go)): in the game folder when you start the game
+yourself, in `%APPDATA%\Longshot` when the launcher starts it, so an update or another version keeps your list (a
+list you made starting the game yourself is copied there the first time, as your settings are). A game folder's
+`longshot_mods.txt` from an earlier build is read into it once and renamed `longshot_mods.txt.imported`. The log
+(`longshot_log.txt`) names the list's file, each mod and the files read from it.
 
 One of the game's texts names the console: the hint for playing the ocarina by microphone says to use its built-in one.
 The build rewords it for a PC ("your microphone") in your own text files, in each of the game's languages, into the game
 folder's `texts` folder, and the game reads those instead. A mod's own text file wins, and `HOS_TEXTS=0` in
 `longshot_env.txt` shows the game's own.
 
-Only RomFS mods are loaded. `exefs` patches (`.pchtxt`, `.ips`) are left out: Longshot compiles the game's code ahead
-of time, so patching its instructions would need a rebuild. The log (`longshot_log.txt`) names each mod and the files
-read from it.
-
-A mod file larger than the game's own does not load unless the resource size table allows for it:
-`System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs` gives each file the memory the game sets
-aside for it (by the CRC32 of its path without `.zs`; for a texture, its decompressed size + 280). Past that, the game
-goes on without the mod's file, or a loading screen waits for good. A mod that makes files bigger (HD
-textures, longer parameter files) ships the table with its entries grown. Since only one mod's table is used, mods that
-each grow files need one table with all their entries, in the mod that sorts last. Longshot merges the button prompts'
-entries into that table (each file gets the larger of the two), so your controller's icons stay in texts; the log says
-`(with the button prompts' sizes merged in)` after the table's line. A table it cannot read that way (not the game's
-format, or a zstd frame that does not give its size) is used as it is, with the Switch's icons.
+A mod file larger than the game's own needs a larger entry in the resource size table
+(`System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs`, which gives each file the memory the game
+sets aside for it). Longshot makes that table at each start with mods: the game's, with every mod's own table merged in
+(the larger entry wins) and the entry of every file a mod serves raised to fit its size, so mods that each grow files
+(HD textures, longer parameter files) load together, without one table holding all their entries. The button prompts'
+entries are kept in it too, so your controller's icons stay in texts. It is written to `modcache/rsizetable.zs` in the
+game folder. If it cannot be made, the last mod's own table is used with the button prompts' entries merged into it, as
+before.
 If a mod includes tables for several game versions, the prompts use the table name from the game's own RomFS,
 not the first table found in the mod. Other versions' tables do not change the prompts' font or its size entries.
 
-Players: the [mods guide](docs/using-mods.md) covers installing, turning off and checking mods. For authors: the
-[existing file contract and game-free example](docs/mods.md) cover discovery, conflicting files,
-disabling and what this loader does not provide. The example contains only invented text, not a seed or game data.
+**ExeFS patches** change the game's code, which Longshot compiles ahead of time: they are applied when the game is
+built, so a new patch, a changed one or a mod with patches switched on or off takes effect after the next build (build
+the same folder again in Longshot Builder, or `nx2/make_game.py --update <folder>`). The Mods tab says when a mod's
+patches wait for a build. A patch file is for this game when its name (IPS) or its `@nsobid` line (pchtxt) is the code's
+build id, `E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348`; others are left out. The build takes the mods' order and switches from the same `mods.json` as the game (the one the
+game last started with; `make_game.py --user <folder>` names the user folder's). `exefs_patches.txt` in the game folder lists
+what the build applied. Bytes a patch writes into a word that the game's loader relocates (a pointer in its data) are
+left out, and the file's line there says how many.
+
+**Cheats** of the mods that are on are listed under them on the Mods tab and switched there, at once. Cheats that change
+memory run as Atmosphere runs them, every frame (opcodes 0 to A and C0 to C3); a cheat that writes the game's code is
+listed as not supported (make it an ExeFS patch instead). `{Master}` codes are always on.
+
+Players: the [mods guide](docs/using-mods.md) covers installing, turning off and checking mods. For authors: the [file contract and game-free example](docs/mods.md) cover discovery, the order out of the box,
+conflicting files, disabling and what this loader does not provide. The example contains only invented text, not a seed or game data.
 
 ## Build from source
 

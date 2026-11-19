@@ -97,8 +97,9 @@ enum MenuTab {
     TAB_GAMEPLAY = 2,
     TAB_CONTROLS = 3,
     TAB_NFC = 4,     // (longshot: the player's NFC tags, held to the game's reader: host/nn_nfp.c)
-    TAB_DEBUG = 5,   // (the OoT debug tools of #785, a tab of their own)
-    TAB_COUNT = 6,
+    TAB_MODS = 5,    // (the mods folder's mods and their cheats, shown when there are mods: draw_mods)
+    TAB_DEBUG = 6,   // (the OoT debug tools of #785, a tab of their own)
+    TAB_COUNT = 7,
     TAB_MOTION = TAB_COUNT,   // (longshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
                               // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)
     TAB_FPS_DEV = TAB_MOTION + 1,   // (longshot: not a tab either, the FPS counter's Dev lines page, from the Gameplay tab)
@@ -368,6 +369,27 @@ const char* hn_dlss_model(int v, int variant) {
     if (variant == 2) return env;
     if (variant == 0 && ur::cnn_for_vram(v, device_vram_bytes())) return cnn;
     return variant == 0 ? t[std::clamp(v, 0, ur::kModels - 1)] : nullptr;
+}
+/// (longshot) The DLAA before the bloom row (opts.dlss_pre_bloom; vk_temporal.cpp pre_bloom_wanted): RX_VK_DLSS_PRE_BLOOM set
+/// for this run wins over it
+bool pre_bloom_env() {
+    static const char* const e = getenv("RX_VK_DLSS_PRE_BLOOM");
+    return e && *e;
+}
+/// Its line: the value chosen; variant 1: DLSS at a Render resolution below Native (the row waits for DLAA); variant 2: set
+/// for this run by RX_VK_DLSS_PRE_BLOOM
+const char* hn_dlss_pre_bloom(int v, int variant) {
+    static const char* const t[] = {
+        "Off: DLAA smooths the finished picture, after the game's bloom and tone map.",
+        "On: DLAA smooths the 3D before the game's bloom and tone map, so the glow is made from a smooth picture.",
+    };
+    static const char* const not_dlaa = "DLAA only: set the Render resolution to Native. DLSS's other modes draw the 3D smaller "
+                                        "than the picture, which this cannot go back into.";
+    static const char* const env = "Set for this run by RX_VK_DLSS_PRE_BLOOM.";
+    if (variant < 0) variant = pre_bloom_env() ? 2 : upscaler() != ur::DLAA ? 1 : 0;
+    if (variant == 1) return not_dlaa;
+    if (variant == 2) return env;
+    return variant == 0 ? t[std::clamp(v, 0, 1)] : nullptr;
 }
 /// The Game language row (opts.game_lang): language.txt's language, written once the row is left (game_lang_tick); the game
 /// reads it at its start
@@ -785,6 +807,7 @@ bool row_fixed(const int* value) {
     return (value == &opts.dlss && ur::upscaler_fixed(upscalers_available())) ||
            (value == &opts.resolution && ur::render_fixed(upscaler())) || (value == &opts.upscale && !filter_needed()) ||
            (value == &opts.dlss_model && ur::model_fixed(upscaler(), dlss_preset_env() != nullptr)) ||
+           (value == &opts.dlss_pre_bloom && ur::pre_bloom_fixed(upscaler(), pre_bloom_env())) ||
            (value == &opts.framegen_by && framegen_by_fixed()) ||   // (its line says why)
            (value == &opts.astc_rgba8 && getenv("RX_VK_ASTC_RGBA8")) ||   // (set for the run: vk_texture.cpp reads it first)
            (value == &opts.present_queue && getenv("RX_VK_PRESENT_QUEUE") && *getenv("RX_VK_PRESENT_QUEUE")) ||   // (create_device's, first)
@@ -1018,7 +1041,43 @@ const char* hn_mic(int v, int variant) {
     if (variant > 1) return nullptr;
     return missing ? "Not plugged in: Default stands in until it is back." : "This microphone, by its name. A change applies at once.";
 }
-const char* tx_rumble(int v) { return v ? tx_percent(v) : "Off"; }
+// (longshot) Vibration (host/vibration.h): what plays each controller, and how strongly. Auto plays the best a controller
+// can do, Basic its motors, Off nothing; the strength is one percent of what the game asks for, every backend's. The host
+// writes back what plays the controller used last (HOS_OPT_VIBRATION_STATUS: its kind times 16, plus what it says), which
+// Test vibration's cell and help show.
+const char* tx_vibration(int v) {
+    static const char* t[] = {"Auto", "Basic", "Off"};
+    return (unsigned)v < 3 ? t[v] : t[0];
+}
+std::atomic<int> vibration_status_cache{0};   // (no controller until the host reports)
+int vibration_says() { return vibration_status_cache.load(std::memory_order_relaxed) % 16; }
+const char* vibration_cell() {
+    static const char* t[] = {"No controller", "Off", "Motors", "HD rumble", "Fine haptics (cable)",
+                              "Fine haptics (Bluetooth)", "Four motors", "HD rumble (RenHDrum)", "Motors: no sound card",
+                              "Motors: no RenHDrum", "Motors (Bluetooth)"};
+    const int s = vibration_says();
+    return (unsigned)s < sizeof t / sizeof t[0] ? t[s] : t[2];
+}
+const char* vibration_why(int s) {
+    static const char* t[] = {
+        "No controller is connected.", "Vibration is Off.", "Its two motors play the game's vibration.",
+        "Its own HD rumble plays the game's vibration as it is.",
+        "Its voice coils play the game's fine vibration, through its USB cable.",
+        "Its voice coils play the game's fine vibration over Bluetooth. Still being tested.",
+        "All four of its motors play, the triggers' too. Still being tested.",
+        "RenHDrum makes its HD rumble. Still being tested.",
+        "Its fine haptics play through the sound card it has on a USB cable, which was not found: its motors play "
+        "meanwhile.",
+        "Its fine haptics need RenHDrum beside the game (renhdrum.dll, or renhdrum.so on Linux), which is not there: its "
+        "motors play.",
+        "Over Bluetooth its motors play; on a USB cable, its voice coils play the game's fine vibration."};
+    return (unsigned)s < sizeof t / sizeof t[0] ? t[s] : nullptr;
+}
+// (under Test vibration's help: what plays the controller now; every one, for the help's height)
+const char* hn_vibration_test(int v, int variant) {
+    (void)v;
+    return vibration_why(variant < 0 ? vibration_says() : variant);
+}
 // (longshot) Menu size: how large the overlays are drawn (vk_ui.h unit), Medium unless the player chooses Small or Large. It
 // was Auto by default, Large in fullscreen at 1080 lines and up while a controller opened the menu: the menu changed size with
 // the input that opened it, and the version in its banner no longer fitted. An options file's menu_size=0 (that Auto): Medium
@@ -1597,6 +1656,9 @@ Row rows[] = {
      hn_upscaler},
     {TAB_GRAPHICS, "DLSS model", &opts.dlss_model, 0, ur::kModels - 1, 1, tx_dlss_model,
      "Which of NVIDIA's DLSS networks draws the picture.", hn_dlss_model, false, true},
+    {TAB_GRAPHICS, "DLAA before the bloom", &opts.dlss_pre_bloom, 0, 1, 1, tx_onoff,
+     "Where NVIDIA DLAA smooths the picture: after the game's bloom and tone map, or before them. Changes at once.",
+     hn_dlss_pre_bloom, false, true},
     {TAB_GRAPHICS, "Render resolution", &opts.resolution, 0, ur::kValues - 1, 1, tx_resolution,
      "The share of the output the 3D is drawn at; the Upscaler fills in the rest.", hn_resolution},
     {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx_percent,
@@ -1777,8 +1839,15 @@ Row rows[] = {
      "How far a stick moves from center in any direction before the game sees it. "
      "Lower for a precise stick, higher for one that drifts. "
      "The game's own dead zone still follows.", nullptr, false, true},
-    {TAB_CONTROLS, "Rumble strength", &opts.rumble, 0, 150, 25, tx_rumble,
-     "How strongly the controller rumbles, in percent of the game's rumble. Off turns it off.", nullptr, false, true},
+    {TAB_CONTROLS, "Vibration", &opts.vibration, 0, 2, 1, tx_vibration,
+     "How the controller vibrates. Auto plays the best it can: a DualSense on a USB cable its voice coils, a Switch "
+     "controller its own HD rumble, every other controller its motors. Basic plays the motors on every controller. Off "
+     "stops it.", nullptr, false, true},
+    {TAB_CONTROLS, "Vibration strength", &opts.rumble, 25, 200, 25, tx_percent,
+     "How strongly the controller vibrates, in percent of what the game asks for. A change gives a short buzz at the new "
+     "strength.", nullptr, false, true},
+    {TAB_CONTROLS, "Test vibration", nullptr, 0, 0, 0, nullptr,
+     "A short buzz on the controller used last. The value says what plays its vibration now.", hn_vibration_test},
     {TAB_MOTION, "Motion controls", &opts.gyro, 0, 1, 1, tx_gyro,
      "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch. Works with Switch Pro "
      "controllers and pads in Switch mode, DualSense and DualShock 4. Shown beside it: whether the connected pad has one.", hn_gyro,
@@ -2163,6 +2232,8 @@ bool is_fps_dev_row(const Row& r) { return r.tab == TAB_GAMEPLAY && !r.value && 
 // ---- the rows that take a restart: their values at the start (menu_init, the GPU's at menu_set_gpu_count) ----
 namespace mr = menu_restart;
 mr::State restart_state;
+int mods_slot = -1;   // (hookshot: the Mods tab's slot in restart_state: its order and switches)
+bool can_mods();      // (the Mods tab, below: whether the host has mods' functions)
 int restart_slot[kRows];             // (a row's slot in restart_state, -1 none)
 const char* restart_names[mr::kMax];
 /// (longshot) A row's value as a restart compares it: the Output resolution's size itself, so another size of the player's own
@@ -2182,6 +2253,8 @@ void restart_init() {
         restart_slot[i] = rows[i].restart && rows[i].value ? restart_state.add(row_restart_value(rows[i])) : -1;
         if (restart_slot[i] >= 0) restart_names[restart_slot[i]] = rows[i].name;
     }
+    mods_slot = restart_state.add(0);   // (hookshot: the Mods tab's order and switches, 0 as the game started)
+    if (mods_slot >= 0) restart_names[mods_slot] = "the mods";
 }
 int restart_slot_of(const Row& r) { return restart_slot[&r - rows]; }
 /// A row that takes a restart, changed from what the game started with (a row past menu_restart.h's kMax has no slot: never)
@@ -2192,6 +2265,10 @@ bool restart_changed(const Row& r) {
 void restart_values(int* now) {
     for (int i = 0; i < kRows; i++)
         if (restart_slot[i] >= 0) now[restart_slot[i]] = row_restart_value(rows[i]);
+    if (mods_slot >= 0) {   // (the mods' order and switches: 0 while they are the start's, else a number for them)
+        const uint64_t k = can_mods() ? host->mods_changed() : 0;
+        now[mods_slot] = (int)(k ^ k >> 32) | (k ? 1 : 0);
+    }
 }
 /// The rows whose value is not the one the game runs with (a bit a slot)
 unsigned restart_pending() {
@@ -2239,6 +2316,7 @@ bool row_shown(int i) {
            (!is_laptop_row(rows[i]) || laptop_row()) &&
            (v != &opts.dlss || ur::upscaler_shown(upscalers_available())) &&
            (v != &opts.dlss_model || ur::model_shown(dlss_why() == DLSS_OK)) &&
+           (v != &opts.dlss_pre_bloom || ur::pre_bloom_shown(dlss_why() == DLSS_OK, upscaler())) &&
            ((v != &opts.hdr_white && v != &opts.hdr_peak && v != &opts.hdr_contrast) || opts.hdr != 0) &&
            (v != &opts.hdr_tonemap || opts.hdr == 2) &&
            // (longshot) who makes the frames only with Frame generation on; the CRT raster only with a CRT filter
@@ -2278,8 +2356,9 @@ bool mouse_read = false;   // (the menu has read the mouse since it opened)
 bool is_slider(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
 bool stops_at_ends(const Row& r) { return !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide || r.value == &opts.mouse_sens || r.value == &opts.rumble || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.volume || r.value == &opts.camera_speed || r.value == &opts.fov; }
-/// (the ini's Rumble strength on the menu's steps: 0 to 150, the nearest 25)
-int rumble_step(int v) { return (std::min(std::max(v, 0), 150) + 12) / 25 * 25; }
+/// (the ini's Vibration strength, rumble_strength=, on the menu's steps: 25 to 200, the nearest 25. 0 was Off before the
+/// Vibration row, which menu_init turns into Vibration Off)
+int rumble_step(int v) { return (std::min(std::max(v, 25), 200) + 12) / 25 * 25; }
 // (longshot) A run's environment over a saved row (RX_VK_PACE=1, HOS_OUTPUT_RES=...): for that run only. save() writes the
 // player's own value while the row still holds the environment's; once the player changes the row, theirs is kept. (These
 // were copied into the row and the next save wrote them into longshot_options.ini, so a test run's switch stayed for good)
@@ -2333,8 +2412,12 @@ const char* ini_key(const Row& r) {
     if (r.value == &opts.fps_cap) return "frame_rate_cap";   // (host/nn_vi.c reads it at the start, then HOS_OPT_FPS_CAP)
     if (r.value == &opts.upscale) return "upscaling";
     if (r.value == &opts.dlss) return "dlss";   // (as opts.dlss and RX_VK_DLSS)
+    if (r.value == &opts.dlss_pre_bloom) return "dlss_pre_bloom";   // (as RX_VK_DLSS_PRE_BLOOM)
     if (r.value == &opts.handheld) return "handheld_profile";   // (the Profile row; host/nn_applet.c reads it at the start)
     if (r.value == &opts.ultrawide) return "ultrawide";   // (the Aspect ratio row; host/hos_main.c reads it at the start)
+    // (longshot) Vibration (host/vibration.h), and its strength under the key it had as Rumble strength
+    if (r.value == &opts.vibration) return "vibration";
+    if (r.value == &opts.rumble) return "rumble_strength";
     static char k[48];
     size_t n = 0;
     for (const char* p = r.name; *p && n + 1 < sizeof k; p++) k[n++] = *p == ' ' ? '_' : (char)tolower(*p);
@@ -2763,6 +2846,8 @@ void weak_laptop_apply() {
     logf("menu: Set up for a weak laptop: Render resolution %d%%, the game's own upscaler, plain scale, handheld profile (after a "
          "restart), Minimum's mip trimming", ur::percent(opts.resolution));
 }
+/// (longshot) the Test vibration row: an action, not a page (the host's rumble_test, as a strength change gives)
+bool is_vibration_test_row(const Row& r) { return !r.value && r.tab == TAB_CONTROLS && !strcmp(r.name, "Test vibration"); }
 std::string game_folder() {
     char exe[MAX_PATH];
     const DWORD n = game_module_path(exe, MAX_PATH);
@@ -3472,7 +3557,7 @@ float scroll_at[TAB_FPS_DEV + 2];   // (the first row shown, eased toward the se
                                    // the Controls page: kControlsSlot)
 constexpr int kControlsSlot = TAB_FPS_DEV + 1;
 int wheel_rows[TAB_FPS_DEV + 2];   // (the mouse wheel's notches since the last drawing, a slot each: scroll_rows scrolls by them)
-int scrolled_to[TAB_FPS_DEV + 2] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};   // (the selection scroll_rows last brought into view)
+int scrolled_to[TAB_FPS_DEV + 2] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // (the selection scroll_rows last brought into view)
 float scroll_want[TAB_FPS_DEV + 2];   // (where scroll_at is going: the wheel moves it, a new selection too)
 float ease_step = 0;     // (this drawing's share of the way: the time since the last one)
 
@@ -4054,7 +4139,7 @@ const char* bug_report_hint() {
     return text.c_str();
 }
 
-const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Debug"};
+const char* const tab_titles[TAB_COUNT] = {"Graphics", "Audio", "Gameplay", "Controls", "NFC", "Mods", "Debug"};
 inline const char* tab_title(int t) { return t >= 0 && t < TAB_COUNT ? tab_titles[t] : "Settings"; }
 inline bool cheat_is_toggle(int c) { return c == 0 || c == 1 || c == 7; }
 
@@ -4078,6 +4163,7 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
         else if (pending == &r) choice_cell(c, va, vb, "Press again to confirm", selected, false, false);
         else if (is_share_row(r)) choice_cell(c, va, vb, share_value.empty() ? "Save" : share_value, selected, false, false);   // (an action, not a page)
         else if (&r == &rows[kBugReportRow]) choice_cell(c, va, vb, bug_report_cell(), selected, false, false);   // (how the last report went)
+        else if (is_vibration_test_row(r)) choice_cell(c, va, vb, vibration_cell(), selected, false, false);   // (longshot: what plays it)
         else {
             choice_cell(c, va, vb, "", selected, false, false);
             ui::triangle(c, ImVec2(vb.x - 15 * s, mid), 10 * s, 1, selected ? ui::kGoldInk : ui::kInk);
@@ -4100,13 +4186,155 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
     }
 }
 
+// ---- the Mods tab: the mods of the mods folder (host/mods.c), in their order, each on or off, and the cheats of those
+// that were on at the start (host/cheats.c). Shown only when there are mods. Left and Right (or a click on a half) switch the
+// selected one; Enter picks a mod up, Up and Down move it, Enter or Esc puts it down. The order and the mods' switches apply at the
+// next start (the restart question names them); a cheat's switch at once.
+bool can_mods() {
+    return host && host->version >= 35 && host->mod_info && host->mod_edit && host->mods_changed && host->cheat_info && host->cheat_set;
+}
+bool mods_present() {
+    const char *n, *d, *o;
+    int e;
+    return can_mods() && host->mod_info(0, &n, &d, &o, &e);
+}
+bool tab_shown(int t) { return t != TAB_MODS || mods_present(); }
+struct ModLine {
+    char kind;   // 'm' a mod (index: its place), 'h' the heading over a mod's cheats, 's' a cheat file's own heading, 'c' a cheat
+    int index;   // (the cheat's, for 'h', 's' and 'c')
+};
+std::vector<ModLine> mod_lines() {
+    std::vector<ModLine> out;
+    if (!can_mods()) return out;
+    const char *n, *d, *o, *mod, *last = nullptr;
+    int e, kind, on;
+    for (int i = 0; host->mod_info(i, &n, &d, &o, &e); i++) out.push_back({'m', i});
+    for (int j = 0; host->cheat_info(j, &n, &mod, &o, &kind, &on); j++) {
+        if (!last || strcmp(last, mod)) out.push_back({'h', j}), last = mod;
+        out.push_back({kind == MKWVK_CHEAT_HEADING ? 's' : 'c', j});
+    }
+    return out;
+}
+bool mod_line_chosen(const ModLine& l) { return l.kind == 'm' || l.kind == 'c'; }
+int mods_sel = 0;     // (the selected line: a mod or a cheat)
+int mods_grab = -1;   // (the mod picked up to move: its place; -1 none)
+/// The line after (dir 1) or before (dir -1) sel that can be chosen; sel itself at the ends
+int mods_step(const std::vector<ModLine>& lines, int sel, int dir) {
+    for (int i = sel + dir; i >= 0 && i < (int)lines.size(); i += dir)
+        if (mod_line_chosen(lines[i])) return i;
+    return sel;
+}
+/// The Mods tab's keys (menu_tick): the selection, the switches and the order
+void mods_tick(const bool* press, bool& changed) {
+    const std::vector<ModLine> lines = mod_lines();
+    if (lines.empty()) return;
+    mods_sel = std::clamp(mods_sel, 0, (int)lines.size() - 1);
+    if (!mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, 1);
+    const ModLine l = lines[mods_sel];
+    if (mods_grab >= 0) {   // (a mod picked up: Up and Down move it a place, Enter or Esc put it down)
+        if (press[1] && mods_grab > 0) host->mod_edit(mods_grab, 2), mods_grab--, mods_sel = mods_grab, changed = true;
+        if (press[2] && mods_grab + 1 < (int)std::count_if(lines.begin(), lines.end(), [](const ModLine& x) { return x.kind == 'm'; }))
+            host->mod_edit(mods_grab, 3), mods_grab++, mods_sel = mods_grab, changed = true;
+        if (press[7] || press[5]) mods_grab = -1, changed = true;
+        return;
+    }
+    if (press[1]) mods_sel = mods_step(lines, mods_sel, -1), changed = true;
+    if (press[2]) mods_sel = mods_step(lines, mods_sel, 1), changed = true;
+    if (press[1] || press[2]) return;
+    const char *n, *d, *o;
+    int on = 0, kind = 0;
+    if (l.kind == 'm' && host->mod_info(l.index, &n, &d, &o, &on)) {
+        if (press[3] || press[4]) host->mod_edit(l.index, press[4] ? 1 : 0), changed = true;
+        if (press[7]) mods_grab = l.index, changed = true;
+    } else if (l.kind == 'c' && host->cheat_info(l.index, &n, &d, &o, &kind, &on) && kind == MKWVK_CHEAT_DATA) {
+        if (press[3] || press[4] || press[7]) host->cheat_set(l.index, press[7] ? !on : press[4] ? 1 : 0), changed = true;
+    }
+}
+/// The Mods tab's rows and help, under the tab strip (draw_options)
+void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narrow, float hh) {
+    const float s = c.s;
+    const std::vector<ModLine> lines = mod_lines();
+    const int count = (int)lines.size();
+    mods_sel = count ? std::clamp(mods_sel, 0, count - 1) : 0;
+    if (count && !mod_line_chosen(lines[mods_sel])) mods_sel = mods_step(lines, mods_sel, 1);
+    // (the help: the selected mod's two lines, or the cheat's mod and state)
+    const char *name = "", *detail = "", *note = "", *mod = "";
+    int on = 0, kind = 0;
+    std::string help, hint;
+    if (count && lines[mods_sel].kind == 'm' && host->mod_info(lines[mods_sel].index, &name, &detail, &note, &on)) {
+        help = detail;
+        hint = *note ? std::string(note) + " " : "";
+        hint += mods_grab >= 0 ? "Up or Down moves it; Enter puts it down."
+                               : "A mod lower in the list wins a file two mods have. Its switch and its place apply at the next start.";
+    } else if (count && host->cheat_info(lines[mods_sel].index, &name, &mod, &note, &kind, &on)) {
+        help = std::string("A cheat of ") + mod + ".";
+        hint = kind == MKWVK_CHEAT_DATA ? "On and Off apply at once."
+             : kind == MKWVK_CHEAT_MASTER ? "Its file's master code: always on while its mod is."
+                                          : std::string("Not supported: ") + note + ".";
+    }
+    const std::string pending_line = restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
+    ui::Prompt prompt_list[5] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "On / Off"}, {ui::kConfirm, "Move"}, {ui::kTabs, "Tabs"},
+                                 {ui::kBack, "Close"}};
+    int prompts_n = 5;
+    if (mods_grab >= 0) prompt_list[0] = {ui::kUpDown, "Move"}, prompt_list[1] = {ui::kConfirm, "Put down"}, prompts_n = 2;
+    else if (count && lines[mods_sel].kind == 'c') {
+        prompt_list[2] = prompt_list[3], prompt_list[3] = prompt_list[4], prompts_n = 4;
+        if (kind != MKWVK_CHEAT_DATA) prompt_list[1] = prompt_list[2], prompt_list[2] = prompt_list[3], prompts_n = 3;
+    }
+    const float bar_top = ui::prompt_bar_top(c);
+    float bottom = std::min(c.h - c.safe, bar_top) - 10 * s;
+    const char* gold = pending_line.empty() ? nullptr : pending_line.c_str();
+    if (narrow) {
+        const float help_h = (bottom - hh) * 0.4f;
+        bottom = std::min(bar_top, c.h - c.safe) - help_h - 16 * s;
+        help_box(c, hx0, hx1, bottom + 8 * s, name, help.c_str(), hint.empty() ? nullptr : hint.c_str(), gold, 0, false, bottom + 8 * s,
+                 bar_top - 10 * s);
+    } else {
+        help_box(c, hx0, hx1, std::max(hh + 26 * s, c.h * 0.30f), name, help.c_str(), hint.empty() ? nullptr : hint.c_str(), gold, 0,
+                 false, hh + 18 * s, bar_top - 12 * s);
+    }
+    const float rh = 40 * s, pitch = 48 * s, top = hh + 24 * s, rx0 = cx0 + 44 * s, rx1 = cx1 - 44 * s, split = rx0 + (rx1 - rx0) * 0.62f;
+    int shown = 0;
+    const float first = scroll_rows(TAB_MODS, count, mods_sel, top, bottom, pitch, &shown);
+    scroll_bar(c, cx0 + 20 * s, top, top + shown * pitch - (pitch - rh), count, shown, first);
+    marquee_max = 0;
+    c.d->PushClipRect(ImVec2(cx0, top - 8 * s), ImVec2(cx1, bottom + 8 * s));
+    for (int i = 0; i < count; i++) {
+        const float y = top + (i - first) * pitch;
+        if (y + rh < top - 8 * s || y > bottom + 8 * s) continue;
+        const ModLine& l = lines[i];
+        const char *n = "", *d = "", *o = "", *m = "";
+        int e = 0, k = 0;
+        if (l.kind == 'm') host->mod_info(l.index, &n, &d, &o, &e);
+        else host->cheat_info(l.index, &n, &m, &o, &k, &e);
+        if (l.kind == 'h' || l.kind == 's') {   // (a heading: gold for a mod's cheats, quieter for its file's own)
+            const std::string title = l.kind == 'h' ? std::string("Cheats: ") + m : std::string(n);
+            const float ty = y + rh * 0.62f, px = (l.kind == 'h' ? 19 : 17) * s;
+            const std::string t = fit(c, c.f.heading, px, rx1 - rx0 - 40 * s, title, false);
+            const float tw = ui::size_of(c.f.heading, px, t.c_str()).x;
+            ui::text_mid(c, c.f.heading, px, rx0 + 2 * s, ty, l.kind == 'h' ? ui::kGoldHi : ui::kSoft, t.c_str());
+            if (l.kind == 'h') c.d->AddLine(ImVec2(rx0 + tw + 16 * s, ty), ImVec2(rx1, ty), ui::alpha(ui::kEdge, 0.9f), std::max(1.0f, s));
+            continue;
+        }
+        const bool selected = i == mods_sel;
+        name_cell(c, ImVec2(rx0, y), ImVec2(split, y + rh), n, selected);
+        const ImVec2 va(split, y), vb(rx1, y + rh);
+        if (l.kind == 'm' && mods_grab == l.index) choice_cell(c, va, vb, "Moving", selected, l.index > 0, true);
+        else if (l.kind == 'm' || k == MKWVK_CHEAT_DATA) halves_cell(c, va, vb, "Off", "On", e != 0, selected, false);
+        else choice_cell(c, va, vb, k == MKWVK_CHEAT_MASTER ? "Always on" : "Not supported", selected, false, false, true);
+        hits.add(rx0, std::max(y, top - 8 * s), rx1, std::min(y + rh, bottom + 8 * s), menu_hit::kRow, i, va.x, vb.x);
+    }
+    c.d->PopClipRect();
+    ui::prompt_bar(c, prompt_list, prompts_n);
+}
+
 void draw_options(ui::Ctx& c) {
     const float s = c.s, hh = banner_h(c);
     ui::banner(c, hh);
     // the tabs in the banner: dark ink on the tan, the shown one light on a dark inset; the tab keys at their ends (a click there
     // is the previous or the next tab)
     float tw[TAB_COUNT], total = 0;
-    for (int i = 0; i < TAB_COUNT; i++) tw[i] = ui::size_of(c.f.heading, 23 * s, tab_titles[i]).x + 56 * s, total += tw[i];
+    for (int i = 0; i < TAB_COUNT; i++) tw[i] = tab_shown(i) ? ui::size_of(c.f.heading, 23 * s, tab_titles[i]).x + 56 * s : 0, total += tw[i];
     float x = (c.w - total) * 0.5f;
     const float ty = hh * 0.5f + s;
     const char* const keys[2] = {c.pad ? "L" : "Q", c.pad ? "R" : "E"};
@@ -4119,6 +4347,7 @@ void draw_options(ui::Ctx& c) {
     }
     for (int i = 0; i < TAB_COUNT; i++) {
         // (the Motion page: under Controls; the FPS counter details: under Gameplay)
+        if (!tab_shown(i)) continue;   // (the Mods tab without mods)
         const bool shown = i == (cur_tab == TAB_MOTION ? TAB_CONTROLS : cur_tab == TAB_FPS_DEV ? TAB_GAMEPLAY : cur_tab);
         if (shown || i == hover_tab) {
             c.d->AddRectFilled(ImVec2(x, 0), ImVec2(x + tw[i], hh - 3 * s), shown ? ui::kTabInset : ui::alpha(ui::kTabInset, 0.35f));
@@ -4173,6 +4402,10 @@ void draw_options(ui::Ctx& c) {
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
+    if (cur_tab == TAB_MODS) {   // (the Mods tab: its own rows, from the host)
+        draw_mods(c, cx0, cx1, hx0, hx1, narrow, hh);
+        return;
+    }
     const int count = tab_row_count(cur_tab), sel = tab_selected[cur_tab];
     const Row& selr = rows[tab_row_to_global(cur_tab, sel)];
     const bool mic_help = mic_help_row(selr);
@@ -4182,6 +4415,7 @@ void draw_options(ui::Ctx& c) {
     if (is_nfc_scan(selr)) hint = nfc_scan_says(-1);
     if (is_share_row(selr) && !share_said.empty()) hint = share_said.c_str();   // (what the last save did)
     if (&selr == &rows[kBugReportRow]) hint = bug_report_hint();   // (the Bug report: where it was saved, or why not)
+    if (is_vibration_test_row(selr) && selr.hint) hint = selr.hint(0, -1);   // (longshot: what plays the controller now)
     const std::string pending_line = (cur_tab == TAB_GRAPHICS || cur_tab == TAB_DEBUG) && restart_pending() ? restart_line(c, 16 * s, hx1 - hx0 - 66 * s) : "";
     static float help_tall = 0, help_tall_w = 0;
     static std::string help_said;   // (Save my pipeline list's line as measured: measured again when it changes)
@@ -4213,7 +4447,7 @@ void draw_options(ui::Ctx& c) {
             if (const char* says = cheat_confirm(selr.cheat)) prompt_list[prompts_n++] = {ui::kConfirm, says};
             prompt_list[prompts_n++] = {ui::kCompact, "Compact", compact_key_name};
         } else {
-            prompt_list[prompts_n++] = {ui::kConfirm, is_nfc_tap(selr) ? "Tap" : is_nfc_remove(selr) ? "Remove" : is_nfc_scan(selr) ? "Scan" : confirms ? (pending == &selr ? "Confirm" : selr.name) : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : "Open"};
+            prompt_list[prompts_n++] = {ui::kConfirm, is_nfc_tap(selr) ? "Tap" : is_nfc_remove(selr) ? "Remove" : is_nfc_scan(selr) ? "Scan" : confirms ? (pending == &selr ? "Confirm" : selr.name) : &selr == &rows[kBugReportRow] || is_share_row(selr) ? "Save" : is_vibration_test_row(selr) ? "Test" : "Open"};
         }
         if (cur_tab == TAB_MOTION || cur_tab == TAB_FPS_DEV) prompt_list[prompts_n++] = {ui::kBack, "Back"};   // (Esc: to Controls, or Gameplay)
         else {
@@ -4269,6 +4503,12 @@ void draw_options(ui::Ctx& c) {
 /// The tuning bar: a compact TV-style picture settings bar docked at the bottom of the screen,
 /// leaving 90% of the game scene visible so visual settings can be judged live.
 void draw_tune_bar(ui::Ctx& c) {
+    if (cur_tab == TAB_MODS) {   // (the Mods tab has no rows of the bar's kind, its lines are the host's: its full page, the
+                                 // game behind dimmed as under the full menu, which draw_menu leaves out for the bar)
+        c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(8, 5, 2, ui::kDimAlpha));
+        draw_options(c);
+        return;
+    }
     const float s = c.s;
     const int count = tab_row_count(cur_tab);
     int& sel = tab_selected[cur_tab];
@@ -4327,7 +4567,7 @@ void draw_tune_bar(ui::Ctx& c) {
     if (r.cheat >= 0 && cheat_confirm(r.cheat)) {
         tune_prompts[1] = {ui::kConfirm, cheat_confirm(r.cheat)};
     } else if (!r.value && r.cheat < 0) {
-        tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : "Open"};
+        tune_prompts[1] = {ui::kConfirm, confirms ? (pending == &r ? "Confirm" : r.name) : &r == &rows[kBugReportRow] || is_share_row(r) ? "Save" : is_vibration_test_row(r) ? "Test" : "Open"};
     }
     const float pw = ui::prompts(c, ImVec2(0, 0), tune_prompts, 4, false);
     const float px0 = bx0 + (bw - pw) * 0.5f;
@@ -5432,6 +5672,7 @@ void menu_init() {
     if (FILE* f = fopen(ini_path().c_str(), "r")) {
         char line[4096]; // Endpoint IDs are opaque and must not be cut into multiple settings.
         bool has_resolution = false;
+        bool has_vibration = false;   // (longshot: an options file from before the Vibration row has no vibration= line)
         bool v2 = false;
         int version = 0;
         int old_dynres = -1;   // (the row before Resolution: 0, the full scale, is its 100%; 1 is Auto)
@@ -5460,6 +5701,7 @@ void menu_init() {
                         opts.hold_toggle = atoi(eq + 1) == 1 ? opts.hold_toggle | bit : opts.hold_toggle & ~bit;
                     }
             has_resolution |= !strcmp(line, "resolution");
+            has_vibration |= !strcmp(line, "vibration");   // (longshot)
             has_output |= !strcmp(line, "output_res");
             v2 |= !strcmp(line, "options_version");
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
@@ -5496,6 +5738,9 @@ void menu_init() {
         }
         if (!has_resolution && old_dynres >= 0) opts.resolution = old_dynres ? 0 : 1;
         if (menu_auto) opts.menu_size = 2;
+        // (longshot) Rumble strength's Off, from before the Vibration row: Vibration Off, at the strength it had by default
+        if (!has_vibration && opts.rumble <= 0) opts.vibration = 2, opts.rumble = 100;
+        opts.vibration = std::min(std::max(opts.vibration, 0), 2);
         opts.rumble = rumble_step(opts.rumble);   // (a hand-edited 60: 50, on the arrows' steps)
         // (Game speed is Real time by default now: Per frame played at half speed at 30 fps, the "slow motion" players
         // reported. An options file from before kept the old default whether chosen or not: Real time for it too)
@@ -5521,7 +5766,7 @@ void menu_init() {
     first_start = !has_options;
     sync_transition_autosave();
     const char* handheld_env = getenv("HOS_HANDHELD");   // (host/nn_applet.c handheld(): the environment over the file's)
-    if (!has_output && !(handheld_env ? atoi(handheld_env) != 0 : opts.handheld != 0)) {
+    if (!has_output && !(handheld_env ? !env_value_off(handheld_env) : opts.handheld != 0)) {
         // (none chosen, a new install: the size host/nn_applet.c took at boot, the game's 2560x1440 or the main screen's where
         // it has fewer pixels (a Steam Deck's 1280x800), hos_output_default. Saved from now on, so the two never part.
         // HOS_OUTPUT_RES, below, is over it, as over a chosen one)
@@ -5546,6 +5791,7 @@ void menu_init() {
     // (the environment over the saved rows, for this run only: env_override, save)
     if (const char* e = getenv("RX_VK_FRAMEGEN_MULT")) env_override(&opts.framegen, std::min(std::max(atoi(e), 2), 8));
     if (const char* e = getenv("RX_VK_PACE")) env_override(&opts.pace, !env_value_off(e));
+    if (const char* e = getenv("RX_VK_DLSS_PRE_BLOOM"); e && *e) env_override(&opts.dlss_pre_bloom, !env_value_off(e));
     if (const char* e = getenv("RX_VK_UPSCALE"))
         for (Row& r : rows)
             if (r.value == &opts.upscale) env_override(r.value, std::min(std::max(atoi(e), r.lo), r.hi));
@@ -5714,6 +5960,8 @@ int menu_shadow_res() {
 int menu_transition_autosave() { return transition_autosave_enabled.load(std::memory_order_relaxed); }
 int menu_damage_taken() { return cheats_on() ? opts.damage_taken : 1; }   // (Normal while the tools are off; the choice is kept)
 int menu_take_cheat_action() { return cheat_action.exchange(0, std::memory_order_relaxed); }
+// (longshot) what plays the controller used last, as the host wrote it back (menu_option_set)
+int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
 void menu_note_present_sizes(uint32_t picture_w, uint32_t picture_h, uint32_t window_w, uint32_t window_h) {
     const auto c = [](uint32_t v) { return (uint64_t)std::min(v, 0xffffu); };
@@ -5843,6 +6091,10 @@ void menu_option_set(int id, int value) {
         }
         return;
     }
+    if (id == HOS_OPT_VIBRATION_STATUS) {   // (longshot: what plays the controller used last, host/pad_sdl.c)
+        vibration_status_cache.store(value, std::memory_order_relaxed);
+        return;
+    }
     if (id != 7) return;
     std::lock_guard lk(menu_mu);   // (the counts above are atomics: the game's thread waits for no menu frame for them)
     opts.mouse_sens = std::min(std::max(value, 10), 500);   // (the keys work while the menu is closed: it shows it when opened)
@@ -5855,8 +6107,8 @@ void menu_option_set(int id, int value) {
 // its own thread: menu_mu keeps them apart from menu_tick (the present's thread) and from menu_option_set (the game's)
 bool bridge_row(int i) { return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && row_shown(i); }
 void bridge_fill(int i, MkwVkSetting* out) {
-    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "debug", "motion", "gameplay",
-                                       "controls"};
+    static const char* const tabs[] = {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "motion",
+                                       "gameplay", "controls"};
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_PAGE + 1, "a name for each MenuTab");
     const Row& r = rows[i];
     *out = MkwVkSetting{};
@@ -6614,7 +6866,7 @@ void menu_tick() {
             const int ht = hit.part == menu_hit::kTab ? hit.index : hit.part == menu_hit::kTabPrev ? TAB_COUNT
                          : hit.part == menu_hit::kTabNext ? TAB_COUNT + 1 : -1;
             if (ht != hover_tab) hover_tab = ht, changed = true;
-            int& sel = tab_selected[cur_tab];
+            int& sel = cur_tab == TAB_MODS ? mods_sel : tab_selected[cur_tab];   // (the Mods tab: its line, draw_mods)
             const bool on_row = hit.part == menu_hit::kRow || hit.part == menu_hit::kSlider;
             if (drag_row >= 0) {   // (a slider held: it follows the cursor's x until let go)
                 Row& d = rows[tab_row_to_global(cur_tab, drag_row)];
@@ -6636,7 +6888,9 @@ void menu_tick() {
                 if (hit.part == menu_hit::kTabPrev) tab_left = true;
                 else if (hit.part == menu_hit::kTabNext) tab_right = true;
                 else if (hit.part == menu_hit::kTab && hit.index != cur_tab) cur_tab = hit.index, changed = true;
-                else if (hit.part == menu_hit::kSlider) {
+                else if (hit.part == menu_hit::kRow && cur_tab == TAB_MODS) {
+                    if (hit.side) press[hit.side < 0 ? 3 : 4] = true;   // (a switch's halves: Off and On)
+                } else if (hit.part == menu_hit::kSlider) {
                     Row& d = rows[tab_row_to_global(cur_tab, hit.index)];
                     drag_row = hit.index;
                     const int v = menu_hit::slider_value(hit.permille, d.lo, d.hi, d.step);
@@ -6667,6 +6921,7 @@ void menu_tick() {
         if (tune_toggle && listening == 0) tune_mode = !tune_mode, changed = true;
         if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
         if (press[5] && cur_tab == TAB_FPS_DEV) cur_tab = TAB_GAMEPLAY, press[5] = false, changed = true;   // (back)
+        if (press[5] && cur_tab == TAB_MODS && mods_grab >= 0) mods_grab = -1, press[5] = false, changed = true;   // (puts the mod down)
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
         else if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;   // (back)
         else if (press[5] && cur_tab == TAB_FPS_DEV) cur_tab = TAB_GAMEPLAY, press[5] = false, changed = true;   // (back)
@@ -6675,77 +6930,91 @@ void menu_tick() {
         // (the tabs: LB and RB, Q and E, or Tab; from the Motion page, as from Controls)
         if ((tab_left || tab_right) && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS;
         if ((tab_left || tab_right) && cur_tab == TAB_FPS_DEV) cur_tab = TAB_GAMEPLAY;
-        if (tab_left) cur_tab = (cur_tab + TAB_COUNT - 1) % TAB_COUNT, changed = true;
-        else if (tab_right) cur_tab = (cur_tab + 1) % TAB_COUNT, changed = true;
-        const int tab_count = tab_row_count(cur_tab);
-        int& selected = tab_selected[cur_tab];
-        if (selected >= tab_count) selected = tab_count - 1;   // (a row gone since: the debug tools turned off, HDR turned off: row_shown)
-        auto heading_at = [&](int k) { return rows[tab_row_to_global(cur_tab, k)].heading; };   // (stepped over)
-        if (heading_at(selected)) selected = (selected + 1) % tab_count;
-        if (cur_tab == TAB_DEBUG && (press[1] || press[2])) {   // (the Debug tab: in its layout's order, debug_rows)
-            selected = debug_step(selected, press[2] ? 1 : -1);
+        if (tab_left || tab_right) {   // (the tabs shown: the Mods tab only with mods)
+            do cur_tab = (cur_tab + (tab_left ? TAB_COUNT - 1 : 1)) % TAB_COUNT;
+            while (!tab_shown(cur_tab));
             changed = true;
-        } else {
-            if (press[1]) {
-                do selected = (selected + tab_count - 1) % tab_count;
-                while (heading_at(selected));
-                changed = true;
-            }
-            if (press[2]) {
-                do selected = (selected + 1) % tab_count;
-                while (heading_at(selected));
-                changed = true;
-            }
         }
-        Row& r = rows[tab_row_to_global(cur_tab, selected)];
-        const bool confirm_selected = &r == &rows[kQuitRow] || &r == &rows[kRestartRow];
-        if (pending && (pending != &r || !mine)) pending = nullptr, changed = true;
-        if (press[7] && confirm_selected) {
-            if (mine && !press[5]) {
-                if (pending != &r) {
-                    pending = &r, changed = true;
-                } else {   // (as Restart now: saved first, as the window's own close does not force the pipeline cache)
-                    save();
-                    pipeline_cache_save(true);
-                    pending = nullptr;
-                    if (&r == &rows[kRestartRow]) {   // (the restart question's Restart now: the window closes, then the game starts again)
-                        logf("menu: restart");
-                        open_now = false, changed = true;
-                        if (const HWND window = app_window()) PostMessageA(window, WM_APP + 9, 0, 0);
-                    } else if (const HWND window = app_window()) {
-                        PostMessageA(window, WM_CLOSE, 0, 0);
-                    }
+        if (!tab_shown(cur_tab)) cur_tab = TAB_GRAPHICS;   // (the Mods tab, its mods gone: never, as the list is the start's)
+        if (cur_tab != TAB_MODS) mods_grab = -1;
+        if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)
+            if (pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: not on this tab)
+            mods_tick(press, changed);
+        } else {
+            const int tab_count = tab_row_count(cur_tab);
+            int& selected = tab_selected[cur_tab];
+            if (selected >= tab_count) selected = tab_count - 1;   // (a row gone since: the debug tools turned off, HDR turned off: row_shown)
+            auto heading_at = [&](int k) { return rows[tab_row_to_global(cur_tab, k)].heading; };   // (stepped over)
+            if (heading_at(selected)) selected = (selected + 1) % tab_count;
+            if (cur_tab == TAB_DEBUG && (press[1] || press[2])) {   // (the Debug tab: in its layout's order, debug_rows)
+                selected = debug_step(selected, press[2] ? 1 : -1);
+                changed = true;
+            } else {
+                if (press[1]) {
+                    do selected = (selected + tab_count - 1) % tab_count;
+                    while (heading_at(selected));
+                    changed = true;
+                }
+                if (press[2]) {
+                    do selected = (selected + 1) % tab_count;
+                    while (heading_at(selected));
+                    changed = true;
                 }
             }
-        } else if (r.cheat >= 0) cheat_press(r.cheat, press, changed);   // (a debug tool: on the Debug tab itself)
-        else if (press[7] && !strcmp(r.name, "Test microphone")) {
-            if (opts.mic != 0 && host && host->mic_test) mic_testing = !mic_testing;
-            press[7] = false, changed = true;
-        }
-        else if (press[7] && is_motion_row(r)) cur_tab = TAB_MOTION, tab_selected[TAB_MOTION] = 0, press[7] = false, changed = true;
-        else if (press[7] && is_fps_dev_row(r)) cur_tab = TAB_FPS_DEV, tab_selected[TAB_FPS_DEV] = 0, press[7] = false, changed = true;
-        else if (press[7] && (is_nfc_tap(r) || is_nfc_remove(r))) nfc_press(is_nfc_tap(r)), press[7] = false, changed = true;
-        else if (press[7] && is_nfc_scan(r)) {
-            if (host && host->nfc_scan) host->nfc_scan(1);
-            press[7] = false, changed = true;
-        }
-        else if (press[7] && is_share_row(r)) share_pipeline_list(), press[7] = false, changed = true;
-        else if (press[7] && is_laptop_row(r)) weak_laptop_apply(), press[7] = false, changed = true;
-        else if (press[7] && &r == &rows[kBugReportRow]) bug_report_save(), press[7] = false, changed = true;
-        else if (const FieldRow* f = press[7] ? field_row(r) : nullptr) edit_start(*f->field, f->apply), changed = true;   // (longshot)
-        else if (press[7] && !r.value && can_bind()) page = 1, csel = 0, ccol = menu_hit::kCtlPrimary, changed = true;
-        {   // (a scan ends by itself: its line drawn again, and the tag it saved in the row's list)
-            static int scan_was = 0;
-            const int scan = host && host->nfc_scan ? host->nfc_scan(0) : 0;
-            if (scan != scan_was) {
-                if (scan == 2) refresh_nfc();
-                scan_was = scan, changed = true;
+            Row& r = rows[tab_row_to_global(cur_tab, selected)];
+            const bool confirm_selected = &r == &rows[kQuitRow] || &r == &rows[kRestartRow];
+            if (pending && (pending != &r || !mine)) pending = nullptr, changed = true;
+            if (press[7] && confirm_selected) {
+                if (mine && !press[5]) {
+                    if (pending != &r) {
+                        pending = &r, changed = true;
+                    } else {   // (as Restart now: saved first, as the window's own close does not force the pipeline cache)
+                        save();
+                        pipeline_cache_save(true);
+                        pending = nullptr;
+                        if (&r == &rows[kRestartRow]) {   // (the restart question's Restart now: the window closes, then the game starts again)
+                            logf("menu: restart");
+                            open_now = false, changed = true;
+                            if (const HWND window = app_window()) PostMessageA(window, WM_APP + 9, 0, 0);
+                        } else if (const HWND window = app_window()) {
+                            PostMessageA(window, WM_CLOSE, 0, 0);
+                        }
+                    }
+                }
+            } else if (r.cheat >= 0) cheat_press(r.cheat, press, changed);   // (a debug tool: on the Debug tab itself)
+            else if (press[7] && !strcmp(r.name, "Test microphone")) {
+                if (opts.mic != 0 && host && host->mic_test) mic_testing = !mic_testing;
+                press[7] = false, changed = true;
             }
-        }
-        if ((press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
-            if (press[7]) press[4] = true;
-            set_row(r, *r.value + (press[4] ? r.step : -r.step), press[4] ? 1 : -1);
-            changed = true;
+            else if (press[7] && is_motion_row(r)) cur_tab = TAB_MOTION, tab_selected[TAB_MOTION] = 0, press[7] = false, changed = true;
+            else if (press[7] && is_fps_dev_row(r)) cur_tab = TAB_FPS_DEV, tab_selected[TAB_FPS_DEV] = 0, press[7] = false, changed = true;
+            else if (press[7] && (is_nfc_tap(r) || is_nfc_remove(r))) nfc_press(is_nfc_tap(r)), press[7] = false, changed = true;
+            else if (press[7] && is_nfc_scan(r)) {
+                if (host && host->nfc_scan) host->nfc_scan(1);
+                press[7] = false, changed = true;
+            }
+            else if (press[7] && is_share_row(r)) share_pipeline_list(), press[7] = false, changed = true;
+            else if (press[7] && is_laptop_row(r)) weak_laptop_apply(), press[7] = false, changed = true;
+            else if (press[7] && &r == &rows[kBugReportRow]) bug_report_save(), press[7] = false, changed = true;
+            else if (const FieldRow* f = press[7] ? field_row(r) : nullptr) edit_start(*f->field, f->apply), changed = true;   // (longshot)
+            else if (press[7] && is_vibration_test_row(r)) {   // (longshot: Test vibration, before the page branch below)
+                if (host && host->version >= 32 && host->rumble_test) host->rumble_test();
+                press[7] = false, changed = true;
+            }
+            else if (press[7] && !r.value && can_bind()) page = 1, csel = 0, ccol = menu_hit::kCtlPrimary, changed = true;
+            {   // (a scan ends by itself: its line drawn again, and the tag it saved in the row's list)
+                static int scan_was = 0;
+                const int scan = host && host->nfc_scan ? host->nfc_scan(0) : 0;
+                if (scan != scan_was) {
+                    if (scan == 2) refresh_nfc();
+                    scan_was = scan, changed = true;
+                }
+            }
+            if ((press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
+                if (press[7]) press[4] = true;
+                set_row(r, *r.value + (press[4] ? r.step : -r.step), press[4] ? 1 : -1);
+                changed = true;
+            }
         }
         const int64_t now = prof_now();
         if (changed) {   // (a new row or value: its name from the start, after a rest)
@@ -6793,8 +7062,8 @@ void menu_tick() {
     }
 }
 
-/// (longshot) Once a present: the Rumble strength row changed with the menu open, and the new strength is felt at once, a
-/// short rumble, which also shows that the controller rumbles (Off is silent). Whatever changed it: the keys, the mouse
+/// (longshot) Once a present: the Vibration strength row changed with the menu open, and the new strength is felt at once,
+/// a short buzz, which also shows that the controller vibrates. Whatever changed it: the keys, the mouse
 void menu_rumble_tick() {
     static int was = -1;
     if (was >= 0 && opts.rumble != was && menu_is_open() && host && host->version >= 32 && host->rumble_test) host->rumble_test();

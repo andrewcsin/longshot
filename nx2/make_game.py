@@ -67,7 +67,7 @@ import log_redact as _log_redact
 LINUX, CROSS = not _toolchain.windows(), _toolchain.windows() and os.name != "nt"
 # (SDL2.dll is sdl2-compat: it loads SDL3.dll from beside the exe. Left out of bin\ since v2.0.0, it said "Failed loading SDL3
 # library" three times and no controller worked: Discord #bug-reporting, 11-08)
-BESIDE = ["longshot", "longshot_vk.so", "libSDL2-2.0.so.0"] if LINUX else ["longshot.exe", "longshot_vk.dll", "SDL2.dll", "SDL3.dll"]
+BESIDE = ["longshot", "longshot_vk.so", "libSDL2-2.0.so.0", "renhdrum.so"] if LINUX else ["longshot.exe", "longshot_vk.dll", "SDL2.dll", "SDL3.dll", "renhdrum.dll"]
 LANGUAGES = [("en-US", "English (US)"), ("en-GB", "English (UK)"), ("fr", "French (France)"), ("fr-CA", "French (Canada)"), ("de", "German"),
              ("it", "Italian"), ("es", "Spanish (Spain)"), ("es-419", "Spanish (Latin America)"), ("pt-BR", "Portuguese (Brazil)"), ("nl", "Dutch"),
              ("pl", "Polish"), ("ru", "Russian"), ("ja", "Japanese"), ("ko", "Korean"), ("zh-Hans", "Chinese (Simplified)"),
@@ -1845,8 +1845,8 @@ def hot_list_for(work, environ, root=ROOT):
     """The hot list the lift is given (A64_HOT_FUNCS): <work>/hot_funcs.txt; "" for none, every lifted function in the -O1
     chunks; or None, which leaves the lift the shell's A64_HOT_FUNCS. In this order:
       - LONGSHOT_HOT_LIST=0: none (an A/B against the list, or a quicker build: no hot pieces at -O2);
-      - the checkout's own work/hot_funcs.txt (a developer's list, which main copies to <work> before this): that one;
-      - a list A64_HOT_FUNCS names in the shell: None (the lift reads it, and the key hashes its contents);
+      - explicit A64_HOT_FUNCS in the shell: None (the child inherits it, including "" to disable the list);
+      - the checkout's own work/hot_funcs.txt (a developer's list): staged at <work>/hot_funcs.txt;
       - else the committed assets/profiles/hot_funcs.txt, copied to <work>/hot_funcs.txt when it differs (in the AppImage and
         the Windows builder's tools folder too: both carry assets/profiles/), or read where it is when <work> is the
         checkout's own work folder (a copy there would count as the checkout's own list from then on). A tree without one
@@ -1863,7 +1863,7 @@ def hot_list_for(work, environ, root=ROOT):
             return
         if os.path.exists(own) and os.path.samefile(own, dst):
             return
-        if shell and os.path.exists(shell) and os.path.samefile(shell, dst):
+        if shell and os.path.isfile(os.path.join(root, shell)) and os.path.samefile(os.path.join(root, shell), dst):
             return
         os.remove(dst)
         if say:
@@ -1873,11 +1873,13 @@ def hot_list_for(work, environ, root=ROOT):
     if environ.get("LONGSHOT_HOT_LIST", "").strip() == "0":
         drop_stale(say=False)   # (asked for: whatever list the work folder holds is not this build's)
         return ""
-    if os.path.isfile(own):
-        return dst
-    if shell:
+    if "A64_HOT_FUNCS" in environ:
         drop_stale()
         return None
+    if os.path.isfile(own):
+        if not os.path.isfile(dst) or not filecmp.cmp(own, dst, shallow=False):
+            copy_writable(own, dst)
+        return dst
     shipped = os.path.join(root, HOT_LIST_SHIPPED)
     if not os.path.isfile(shipped):
         drop_stale()
@@ -1910,8 +1912,9 @@ def hot_list_line(hot, environ, root=ROOT):
 
 def game_name(out, work, nup=None):
     """The game's own name and icon (nx2/game_title.py): read from the .nup when there is one and kept in the folder, then, on
-    Windows, made into the exe's icon and the name Windows shows for it (work/longshot_game.res, linked by nx2/build.py). A
-    folder built from an unpacked dump has neither: the game stays "Longshot". Nothing here stops a build"""
+    Windows, the name made into what Windows shows for the exe (work/longshot_game.res, linked by nx2/build.py beside
+    Longshot's own icon, which every exe has). A folder built from an unpacked dump has neither: the game stays "Longshot".
+    Nothing here stops a build"""
     if nup:
         try:
             got = game_title.from_nup(nup)
@@ -2111,18 +2114,21 @@ LIFT_KEY = ".lift_key"   # (in <work>/sa/gen: what the lifted C there was made f
 # (the compile's own switches, read by nx2/build.py alone: the hot pieces' level and their profile. They are not the lift's, so a
 # development build at RX_HOT_OPT=O1 keeps the lifted C instead of translating the game again; tests/test_lift_cache.py checks
 # that nothing else the key covers reads them. The renderer's profile too, after ProjectReLink: a renderer profile made, changed or
-# taken away does not translate the game again)
-COMPILE_ONLY_ENV = ("RX_HOT_OPT", "RX_PGO", "RX_VK_PGO", "RX_VK_PGO_FILE")
+# taken away does not translate the game again. Shared A64 helpers' optimisation level is compile-only as well)
+COMPILE_ONLY_ENV = ("RX_HOT_OPT", "RX_PGO", "RX_VK_PGO", "RX_VK_PGO_FILE", "RX_A64_RT_O2")
 # (the dev-loop proposal's A2) what of the environment the key hashes: the variables whose values change the lifted C. The key
 # took every A64_, OOT_ and RX_ variable, so an RX_VK_ switch left set in the shell, or RX_RELEASE, which the lift does not read,
 # translated the game again, and so did a work folder or a game folder somewhere else: OOT_WORK, OOT_EXEFS, OOT_ROMFS, OOT_DUMP and
-# A64_HOT_FUNCS are paths, and what the lift reads through them (the exefs files, the hot list, the chunks, the hot pieces) is
-# hashed by its contents: the hot list A64_HOT_FUNCS names too when it is not <work>/hot_funcs.txt (a developer's own, set in the
-# shell), or its path when there is no such file (HumanBean on #22). SUYU_RECOMP_ is the emitter's own (third_party/a64-kit/lift/suyu/arm64_to_c.h), and was not in the key.
+# A64_HOT_FUNCS are paths, and what the lift reads through them (the exefs files, the selected hot list, the chunks, the hot pieces) is
+# hashed by its contents: the hot list A64_HOT_FUNCS names in env or the shell (resolved from ROOT when relative), or its path when
+# there is no such file (HumanBean on #22), while an explicit empty A64_HOT_FUNCS disables hot-function selection and hashes neither.
+# SUYU_RECOMP_ is the emitter's own (third_party/a64-kit/lift/suyu/arm64_to_c.h), and was not in the key.
 # tests/test_lift_cache.py checks that every variable the lift's sources read is one of these, a path, or in LIFT_ENV_NOT_OUTPUT
 LIFT_ENV_PREFIXES = ("A64_", "SUYU_RECOMP_")
-LIFT_ENV_NAMES = ("RX_TARGET",)   # (toolchain.py: the target the emitter and its tables are made for)
-LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS")
+# (OOT_EXEFS_PATCHES_SHA1: the mods' ExeFS patches, nx2/exefs_patches.py: the lift writes them into main before it translates it,
+# so their list's hash is in the key; the list itself is a file in the work folder, named by OOT_EXEFS_PATCHES)
+LIFT_ENV_NAMES = ("RX_TARGET", "OOT_EXEFS_PATCHES_SHA1")   # (RX_TARGET, toolchain.py: the target the emitter and its tables are made for)
+LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES")
 LIFT_ENV_NOT_OUTPUT = {   # (read by the lift's sources, and no change to what it writes)
     "LONGSHOT_LIFT_JOBS": "how many processes", "LONGSHOT_LIFT_NO_FORK": "how they are started", "RX_JOBS": "how many processes",
     "EMSDK": "where the compiler is", "LONGSHOT_MINGW": "where the compiler is",
@@ -2130,6 +2136,8 @@ LIFT_ENV_NOT_OUTPUT = {   # (read by the lift's sources, and no change to what i
     "RX_VK_NO_F16": "nx2/bake_ds's own run",
     "HOS_NO_FASTFP": "the game's runtime (FASTFP_HEADER in nx2/fastfp.py, read by the lifted C at play)",
     "HOS_FMA_FAST": "the game's runtime (nx2/fma_soft.h, read by the generated C at play)",
+    "HOS_MODS": "where make_game.py finds the mods (exefs_patches.collect); the lift reads the patches' list, whose hash is in the key",
+    "HOS_OPTIONS_FILE": "where make_game.py finds mods.json (exefs_patches.list_file); the lift reads the patches' list, whose hash is in the key",
 }
 
 
@@ -2200,7 +2208,6 @@ def lift_key(exefs, work, env, planning=True, paths=None):
     files += [(ROOT, f) for f in lift_sources()]
     # (hot_pieces.txt: split_hot's pieces of the last lift, which the next split keeps. The pieces' C follows it, so two work folders
     # with other histories may lift the same game into other pieces: their keys differ too)
-    files += [(work, os.path.join(work, "hot_funcs.txt"))]
     if planning:
         files += [(work, os.path.join(work, "image", "chunks.txt")), (work, os.path.join(work, "image", "hot_pieces.txt"))]
     for base, f in files:
@@ -2208,18 +2215,14 @@ def lift_key(exefs, work, env, planning=True, paths=None):
             h.update(os.path.relpath(f, base).replace(os.sep, "/").encode() + bytes(1))
             with open(f, "rb") as src:
                 h.update(hashlib.sha1(src.read(), usedforsecurity=False).digest())
-    # (the hot list the lift reads: the build's, <work>/hot_funcs.txt, hashed above, else one A64_HOT_FUNCS names in the shell
-    # or the build's env (the committed list read in place when --work is the checkout's own work folder: hot_list_for);
-    # run() gives the lift the build's env over the shell's. Its path is not in the key (LIFT_PATH_ENV), so that list's contents
-    # are, or its path when it is not there)
-    hot = env.get("A64_HOT_FUNCS") or os.environ.get("A64_HOT_FUNCS")
-    if env.get("A64_HOT_FUNCS") == "":
-        # (LONGSHOT_HOT_LIST=0, hot_list_for: the build's env gives the lift no list, over the shell's, though the checkout's own
-        # work/hot_funcs.txt may be there and hashed above (--work in the checkout's work folder): not the key of a lift with it)
-        h.update(b"A64_HOT_FUNCS none" + bytes(1))
-    elif hot and os.path.abspath(hot) != os.path.abspath(os.path.join(work, "hot_funcs.txt")):
-        if os.path.isfile(hot):
-            with open(hot, "rb") as src:
+    # (the hot list the lift reads: env's A64_HOT_FUNCS over the shell's, as run() gives them, including an explicit empty
+    # value to turn the list off; relative paths are opened in ROOT, the child's cwd. Its path is not in LIFT_PATH_ENV's
+    # env hash, so the selected file's contents are hashed, or its path when no such file is there)
+    hot = env.get("A64_HOT_FUNCS", os.environ.get("A64_HOT_FUNCS"))
+    if hot:
+        hot_path = os.path.join(ROOT, hot)
+        if os.path.isfile(hot_path):
+            with open(hot_path, "rb") as src:
                 h.update(b"A64_HOT_FUNCS" + bytes(1) + hashlib.sha1(src.read(), usedforsecurity=False).digest())
         else:
             h.update(b"A64_HOT_FUNCS path" + bytes(1) + (paths(hot) if paths else hot).encode())
@@ -2629,6 +2632,10 @@ def parse_args():
     p.add_argument("--romfs-from", default=os.environ.get("LONGSHOT_ROMFS_FROM") or None, metavar="FOLDER",
                    help="with --nup: another game folder unpacked from the same .nup, whose game files this build hard-links instead of "
                         "reading the .nup again (LONGSHOT_ROMFS_FROM: a launcher sets it; a builder that does not know it unpacks)")
+    p.add_argument("--user", metavar="FOLDER",
+                   help="the user folder the game is started with (the launcher's, the game's own --user): mods.json there says "
+                        "which mods' ExeFS patches go in and in which order. Not given: where the game last read its list "
+                        "(the game folder's modcache/mods_json.txt), else mods.json in the game folder")
     p.add_argument("--no-prepare-shaders", action="store_true",
                    help="leave the shaders' preparation to the game's first start (the builder's \"Prepare shaders now\" unticked)")
     p.add_argument("--compile-shaders", choices=tuple(COMPILE_LEVELS),
@@ -3007,7 +3014,7 @@ def main(a=None):
 
     # (made once on the development PC: lists of addresses and counts, no game code)
     # (longshot_vk.profdata: the renderer's own profile, counts over Longshot's own code)
-    for name in ("hot_funcs.txt", "hot_order.txt", "longshot_pieces.prof", VK_PROFILE, "longshot.res"):
+    for name in ("hot_order.txt", "longshot_pieces.prof", VK_PROFILE, "longshot.res"):
         src = os.path.join(ROOT, "work", name)
         dst = os.path.join(work, name)
         # (copied only when it differs: a compiler still ending from a cancelled build keeps the profile mapped, WinError 1224)
@@ -3018,7 +3025,6 @@ def main(a=None):
     if os.path.exists(src):
         copy_writable(src, os.path.join(work, "image", "chunks.txt"))
     env = {"OOT_WORK": work, "OOT_EXEFS": exefs, "OOT_ROMFS": romfs, "OOT_DUMP": out, "RX_RELEASE": "1", "A64_HOT_CHUNK": "1"}
-    # (the hot list: a developer's own work/hot_funcs.txt, else the committed assets/profiles/ one; LONGSHOT_HOT_LIST=0 none)
     hot = hot_list_for(work, os.environ)
     if hot is not None:
         env["A64_HOT_FUNCS"] = hot
@@ -3028,6 +3034,25 @@ def main(a=None):
     vk_profile = vk_profile_for(work, os.environ)
     if vk_profile:
         env["RX_VK_PGO"] = vk_profile
+
+    # (hookshot) the mods' ExeFS patches (nx2/exefs_patches.py): the lift writes them into main before it translates it, so they
+    # are part of its key; none (no mods, or none with ExeFS patches for this version): the lift and its key as without mods
+    import exefs_patches
+    patch_files = exefs_patches.collect(exefs, out, user=getattr(a, "user", None))   # (mods.json: exefs_patches.list_file)
+    patches_json = os.path.join(work, "exefs_patches.json")
+    if any(f["kind"] in ("code", "data") for f in patch_files):
+        with open(patches_json, "w", encoding="utf-8") as f:
+            json.dump(patch_files, f)
+        env[exefs_patches.ENV] = patches_json
+        with open(patches_json, "rb") as f:
+            env[exefs_patches.ENV + "_SHA1"] = hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()
+    elif os.path.exists(patches_json):
+        os.remove(patches_json)
+    built_list = os.path.join(work, "exefs_patches.txt")   # (put in the game folder once the build is in: below)
+    if patch_files:
+        exefs_patches.write_list(patch_files, built_list)
+    elif os.path.exists(built_list):
+        os.remove(built_list)
 
     say("stage", "lift", "Translating the game to PC code")
     # (the same game, tools and settings as the lift before: its C is what this lift would write, and nothing recompiles from it. A
@@ -3267,6 +3292,12 @@ def main(a=None):
             except OSError:
                 pass
     place_ngx_runtime(out)
+    # (hookshot) which of the mods' ExeFS patch files this game was built with (host/mods.c: the Mods tab says which wait for a build)
+    patch_list = os.path.join(out, "exefs_patches.txt")
+    if os.path.exists(os.path.join(work, "exefs_patches.txt")):
+        shutil.copyfile(os.path.join(work, "exefs_patches.txt"), patch_list)
+    elif os.path.exists(patch_list):
+        os.remove(patch_list)
     if fsr_wanted(a, out) and getattr(a, "fetch_fsr_runtime", False):
         place_fsr_runtime(out)
     if getattr(a, "fetch_xess_runtime", False):

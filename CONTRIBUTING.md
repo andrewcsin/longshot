@@ -145,7 +145,7 @@ Where a step below needs files from the Builder, use the Windows builder of the 
    | From `tools` | To | Variable |
    |---|---|---|
    | `cpm` | anywhere | `RX_CPM` points at it (Vulkan headers and FFmpeg; without it the standalone build stops, unless system headers or `LONGSHOT_*_HEADERS` are set) |
-   | `third_party` | `third_party\` | its `.dll`, `.exe`, `.lib` and `.sha1` files, to the same places: `a64emit`, `lld-link`, `zbic` and SDL2 |
+   | `third_party` | `third_party\` | its `.dll`, `.exe`, `.lib` and `.sha1` files, to the same places: `a64emit`, `lld-link`, `zbic`, SDL2 and `renhdrum` (RenHDrum, some controllers' vibration, which the Builder's release builds; `python -I scripts/renhdrum.py build` makes it from `third_party/renhdrum` too) |
    | `work` | `work\` | hot-function list, link order, profile and icon (without them the game builds but runs slower) |
 
 4. Run everything with `python -I` from the repository root.
@@ -548,7 +548,7 @@ since the last stable call for:
 | `feat` | the next minor: `v3.3.0` |
 | `fix`, `perf`, or any other type | the next patch: `v3.2.2` |
 
-Each is first a release candidate (`v3.3.0-rc.1`). git-cliff turns the titles into the release notes: Features, Fixes,
+A stable is tagged on a tested nightly's commit. git-cliff turns the titles into the release notes: Features, Fixes,
 Performance, and so on (`ci` and `chore` are left out). The details are in [docs/versioning.md](docs/versioning.md) and
 [docs/releases.md](docs/releases.md).
 

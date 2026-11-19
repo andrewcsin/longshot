@@ -1,4 +1,4 @@
-"""host/hos_zstd.c's reader of the game's .zs files (hos_zs_reader_open, hos_zs_read): the whole-file decode with the dictionary a
+"""host/hos_zstd.c's reader of the game's .zs files (hos_zs_reader_open, hos_zs_reader_read): the whole-file decode with the dictionary a
 frame's header names, which host/oot_coop.c hands to co-op's list of story scenes (host/coop_scenes.h) as the RomFS reader's decoder.
 
 The game keeps its dictionaries in one pack (Pack/ZsDic.pack.zs: a SARC of dictionaries, itself a plain zstd frame); every other .zs
@@ -203,7 +203,7 @@ int main(int argc, char **argv) {
         uint8_t *in = slurp(argv[at++], &in_n), *want = NULL, *out = NULL;
         const char *want_path = argv[at++];
         size_t out_n = 123;
-        const int ok = hos_zs_read(r, in, in_n, &out, &out_n);
+        const int ok = hos_zs_reader_read(r, in, in_n, &out, &out_n);
         if (strcmp(want_path, "-")) {
             want = slurp(want_path, &want_n);
             CHECK(ok == 1 && out_n == want_n && out && !memcmp(out, want, want_n));
@@ -218,11 +218,11 @@ int main(int argc, char **argv) {
         size_t in_n;
         uint8_t *in = slurp(argv[2 + 1], &in_n), *a = NULL, *b = NULL;
         size_t an, bn;
-        CHECK(hos_zs_read(r, in, in_n, &a, &an) == 1 && hos_zs_read(r, in, in_n, &b, &bn) == 1 && an == bn && !memcmp(a, b, an));
+        CHECK(hos_zs_reader_read(r, in, in_n, &a, &an) == 1 && hos_zs_reader_read(r, in, in_n, &b, &bn) == 1 && an == bn && !memcmp(a, b, an));
         free(a), free(b), free(in);
     }
-    CHECK(hos_zs_read(NULL, (const uint8_t *)"x", 1, &(uint8_t *){NULL}, &(size_t){0}) == 0);
-    CHECK(hos_zs_read(r, NULL, 10, &(uint8_t *){NULL}, &(size_t){0}) == 0);
+    CHECK(hos_zs_reader_read(NULL, (const uint8_t *)"x", 1, &(uint8_t *){NULL}, &(size_t){0}) == 0);
+    CHECK(hos_zs_reader_read(r, NULL, 10, &(uint8_t *){NULL}, &(size_t){0}) == 0);
     hos_zs_reader_close(r);
     hos_zs_reader_close(NULL);
     free(pack);
@@ -242,7 +242,7 @@ int main(int argc, char **argv) {
         size_t n;
         uint8_t *in = slurp(argv[at++], &n), *out = NULL;
         size_t out_n = 0;
-        CHECK(hos_zs_read(none, in, n, &out, &out_n) == 1 && out_n > 0);
+        CHECK(hos_zs_reader_read(none, in, n, &out, &out_n) == 1 && out_n > 0);
         free(out), free(in);
     }
     hos_zs_reader_close(none);

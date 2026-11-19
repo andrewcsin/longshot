@@ -99,7 +99,7 @@ int hos_romfs_list(const char *rel, int (*each)(void *ctx, const char *name, int
 int hos_romfs_read(const char *rel, uint8_t **data, size_t *size);
 typedef struct HosZsReader HosZsReader;
 HosZsReader *hos_zs_reader_open(const uint8_t *pack, size_t n);
-int hos_zs_read(HosZsReader *r, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n);
+int hos_zs_reader_read(HosZsReader *r, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n);
 void hos_zs_reader_close(HosZsReader *r);
 
 #define GAMEDATA_SLOT 0x84c9e180ULL   /* GameDataMgr's holder (host/hos_main.c OOT_GAMEDATA_SLOT), dereferenced twice */
@@ -2502,7 +2502,7 @@ static int scenes_read(void *user, const char *rel, uint8_t **data, size_t *size
 }
 static int scenes_unzs(void *user, const char *rel, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
     (void)rel;
-    return ((SceneFs *)user)->reader && hos_zs_read(((SceneFs *)user)->reader, in, n, out, out_n);
+    return ((SceneFs *)user)->reader && hos_zs_reader_read(((SceneFs *)user)->reader, in, n, out, out_n);
 }
 
 /* The cache file, whole (at most 4 MiB), NULL when there is none. */

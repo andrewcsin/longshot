@@ -248,7 +248,7 @@ def wiring(fs, nvn, coop, main):
     work = piece(coop, "static void scenes_work(")
     for call in ("coop_scenes_key(", "coop_scenes_unpack(", "coop_scenes_make(", "coop_scenes_pack(", "write_private("):
         assert call in work, "the thread's work uses " + call
-    for call in ("hos_romfs_list", "hos_romfs_read", "hos_zs_reader_open", "hos_zs_read"):
+    for call in ("hos_romfs_list", "hos_romfs_read", "hos_zs_reader_open", "hos_zs_reader_read"):
         assert call in coop, "oot_coop.c reads the game's files through " + call
     assert "coop-scene-flags.bin" in coop and "hos_user_dir" in work, "the cache is a file of the user folder"
     assert "scenes_ready()" in piece(coop, "static void bind_tables("), "the bind waits for the list"

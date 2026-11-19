@@ -425,7 +425,7 @@ int hos_zstd_frames(Ctx *c) {
    The game keeps its dictionaries in one pack (Pack/ZsDic.pack.zs): a zstd frame made without a dictionary, of a SARC archive whose files
    are the dictionaries. Every other .zs file is one or more frames made with the dictionary its first frame's header names (its ID),
    or with none. hos_zs_reader_open makes a libzstd DDict of each dictionary the pack holds that has an ID (a file in it that is no
-   dictionary has none and is left out), at most ZS_READER_DICTS of them. hos_zs_read answers 1 with *out malloc'd (the caller frees
+   dictionary has none and is left out), at most ZS_READER_DICTS of them. hos_zs_reader_read answers 1 with *out malloc'd (the caller frees
    it) and the content's size, or 0 and nothing: a frame that is cut or damaged, made with a dictionary the pack does not hold, or
    claiming more content than ZS_READER_MAX. One reader is used by one thread at a time. */
 #define ZS_READER_DICTS 32
@@ -512,7 +512,7 @@ HosZsReader *hos_zs_reader_open(const uint8_t *pack, size_t n) {
     return r;
 }
 
-int hos_zs_read(HosZsReader *r, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
+int hos_zs_reader_read(HosZsReader *r, const uint8_t *in, size_t n, uint8_t **out, size_t *out_n) {
     if (!r || !in || !n || !out || !out_n) return 0;
     const unsigned id = ZSTD_getDictID_fromFrame(in, n);
     const ZSTD_DDict *d = NULL;

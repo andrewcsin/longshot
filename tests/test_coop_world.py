@@ -232,8 +232,8 @@ MUTATIONS = {
     "boss-pct-nobody-scaled": [("coop_world.c", "if (difficulty != COOP_DIFFICULTY_AUTO || listers <= 1) return 100;", "if (difficulty != COOP_DIFFICULTY_AUTO) return 100;")],
     "boss-pct-step-from-zero": [("coop_world.c", "(uint64_t)COOP_WORLD_BOSS_PCT_PER_PLAYER * (listers - 1u);", "(uint64_t)COOP_WORLD_BOSS_PCT_PER_PLAYER * listers;")],
     "boss-pct-step-is-the-enemy-step": [("coop_world.c", "(uint64_t)COOP_WORLD_BOSS_PCT_PER_PLAYER * (listers - 1u);", "(uint64_t)COOP_WORLD_LIFE_PER_PLAYER_PCT * (listers - 1u);")],
-    "boss-pct-by-the-players-in-the-area": [("coop_world.c", "coop_world_boss_pct(w->room.difficulty, popcount(coop_owner_listers(&w->owner, e->id)))", "coop_world_boss_pct(w->room.difficulty, coop_world_players(w))")],
-    "boss-pct-without-this-game": [("coop_world.c", "popcount(coop_owner_listers(&w->owner, e->id))", "popcount(coop_owner_listers(&w->owner, e->id) & ~(1u << w->room.self))")],
+    "boss-pct-by-the-players-in-the-area": [("coop_world.c", "coop_world_boss_pct(w->room.difficulty, popcount(coop_owner_counted(&w->owner, e->id, COOP_WORLD_COUNT_GRACE_MS)))", "coop_world_boss_pct(w->room.difficulty, coop_world_players(w))")],
+    "boss-pct-without-this-game": [("coop_world.c", "popcount(coop_owner_counted(&w->owner, e->id, COOP_WORLD_COUNT_GRACE_MS))", "popcount(coop_owner_counted(&w->owner, e->id, COOP_WORLD_COUNT_GRACE_MS) & ~(1u << w->room.self))")],
     "boss-pct-ignores-the-rule": [("coop_world.c", "coop_world_boss_pct(w->room.difficulty, popcount(", "coop_world_boss_pct(COOP_DIFFICULTY_AUTO, popcount(")],
     "boss-hit-without-the-carry": [("coop_world.c", "    if (e->boss) units = coop_world_scaled_damage_carry(", "    if (0) units = coop_world_scaled_damage_carry(")],
     "enemy-hit-with-the-carry": [("coop_world.c", "    if (e->boss) units = coop_world_scaled_damage_carry(", "    if (1) units = coop_world_scaled_damage_carry(")],
@@ -407,6 +407,18 @@ MUTATIONS = {
     "wait-forgets-where-members-were": [("coop_world.c", "        w->recalls = 1;\n", "")],
     "recall-not-given-back": [("coop_world.c", "    if (w->recalls) {   /* the engine made again after a wait:", "    if (0) {   /* the engine made again after a wait:")],
     "recall-for-another-occupant": [("coop_world.c", "coop_owner_recall(&w->owner, m, w->recall[m].session, w->recall[m].area,", "coop_owner_recall(&w->owner, m, r->session[m], w->recall[m].area,")],
+    # ---- the count has a grace: a member that went quiet counts for COOP_WORLD_COUNT_GRACE_MS after its last list (a stalled game), unless it left, changed area or is not fit
+    "players-grace-is-the-list-lifetime": [("coop_world.c", "w->owner.now - x->seq_at <= COOP_WORLD_COUNT_GRACE_MS) n++;", "w->owner.now - x->seq_at <= COOP_OWNER_LIST_TTL_MS) n++;")],
+    "grace-only-10-s": [("coop_world.h", "COOP_WORLD_COUNT_GRACE_MS = 15000 };", "COOP_WORLD_COUNT_GRACE_MS = 10000 };")],
+    "grace-30-s": [("coop_world.h", "COOP_WORLD_COUNT_GRACE_MS = 15000 };", "COOP_WORLD_COUNT_GRACE_MS = 30000 };")],
+    "players-ignore-the-status": [("coop_world.c", "x->area == w->room.area && !x->status && w->owner.now - x->seq_at <=", "x->area == w->room.area && w->owner.now - x->seq_at <=")],
+    "players-ignore-the-area": [("coop_world.c", "x->accepted && x->area == w->room.area && !x->status", "x->accepted && !x->status")],
+    "boss-pct-counts-only-the-listers": [("coop_world.c", "popcount(coop_owner_counted(&w->owner, e->id, COOP_WORLD_COUNT_GRACE_MS))", "popcount(coop_owner_listers(&w->owner, e->id))")],
+    "boss-pct-grace-is-the-list-lifetime": [("coop_world.c", "popcount(coop_owner_counted(&w->owner, e->id, COOP_WORLD_COUNT_GRACE_MS))", "popcount(coop_owner_counted(&w->owner, e->id, COOP_OWNER_LIST_TTL_MS))")],
+    "counted-without-the-silence": [("coop_owner.c", "at && o->now - x->seq_at >= COOP_OWNER_LIST_TTL_MS && o->now - at < grace_ms) mask", "at && o->now - at < grace_ms) mask")],
+    "counted-grace-ignored": [("coop_owner.c", "at && o->now - x->seq_at >= COOP_OWNER_LIST_TTL_MS && o->now - at < grace_ms) mask", "at && o->now - x->seq_at >= COOP_OWNER_LIST_TTL_MS) mask")],
+    "counted-grace-is-the-list-lifetime": [("coop_owner.c", "o->now - at < grace_ms) mask", "o->now - at < COOP_OWNER_LIST_TTL_MS) mask")],
+    "counted-forgets-the-fit-members": [("coop_owner.c", "uint32_t mask = listers_mask(o, id, 1);", "uint32_t mask = 0;")],
 }
 
 

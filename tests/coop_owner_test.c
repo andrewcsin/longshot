@@ -1480,6 +1480,88 @@ static void test_listers(void) {
     puts("PASS owner: the members that list an object are the fit ones that are heard within a listing's lifetime, this game and an unready copy included, each object its own");
 }
 
+// ---- the members that COUNT in a fight (a boss's life percentage): a member that went silent keeps counting for a grace; one that is away, or says it is not fit, does not
+
+enum { COUNT_GRACE_MS = 15000 };
+static uint32_t counted_of(int peer, uint64_t key) { return coop_owner_counted(&P[peer].e, idk(key), COUNT_GRACE_MS); }
+
+static void test_counted(void) {
+    const uint32_t all = 1u << 1 | 1u << 2 | 1u << 3, without2 = 1u << 1 | 1u << 3;
+    world(4);
+    assert(counted_of(1, 1) == 0 && coop_owner_counted(&P[1].e, oid(0), COUNT_GRACE_MS) == 0);      // an object nobody lists, an id that is no id
+    list(1, 1, COOP_OBJ_BOSS), list(2, 1, COOP_OBJ_BOSS | COOP_OBJ_UNREADY), list(3, 1, COOP_OBJ_BOSS);
+    run(400);
+    for (int i = 1; i <= 4; i++) assert(counted_of(i, 1) == all && listers_of(i, 1) == all);          // everyone heard: the same set (an unready copy counts)
+    // game 2 stalls: after a list's lifetime it is no lister (the election's question), but it went silent and has not gone: it counts until the grace is over
+    const uint64_t last = rec(1, 1)->listed_ms[2];
+    P[2].frozen = 1;
+    run_to(last + COOP_OWNER_LIST_TTL_MS + 500);
+    assert(listers_of(1, 1) == without2 && counted_of(1, 1) == all);
+    assert(coop_owner_counted(&P[1].e, idk(1), 1000) == without2);                                     // a grace shorter than a list's lifetime adds nobody
+    run_to(last + COUNT_GRACE_MS - 100);
+    assert(listers_of(1, 1) == without2 && counted_of(1, 1) == all);
+    run_to(last + COUNT_GRACE_MS + 100);
+    assert(counted_of(1, 1) == without2 && counted_of(3, 1) == without2);
+    P[2].frozen = 0;                                                                                  // it runs again: heard again, counted and a lister
+    run(400);
+    assert(counted_of(1, 1) == all && listers_of(1, 1) == all);
+    // a silent member that comes back saying it is not fit stops counting at once, and counts again when it says it is fit
+    P[2].frozen = 1;
+    run(8000);
+    assert(counted_of(1, 1) == all);
+    coop_owner_self(&P[2].e, AREA, COOP_OWNER_ST_PAUSED, T);
+    P[2].frozen = 0;
+    run(300);
+    assert(counted_of(1, 1) == without2);
+    coop_owner_self(&P[2].e, AREA, 0, T);
+    run(300);
+    assert(counted_of(1, 1) == all);
+    // ... and one that said it is not fit and then went silent does not count: its last word stands
+    coop_owner_self(&P[2].e, AREA, COOP_OWNER_ST_PAUSED, T);
+    run(400);
+    P[2].frozen = 1;
+    run(8000);
+    assert(counted_of(1, 1) == without2);
+    coop_owner_self(&P[2].e, AREA, 0, T);
+    P[2].frozen = 0;
+    run(400);
+    assert(counted_of(1, 1) == all);
+    // ... or in another area (its list names it: the listings of the area it left are gone), or that left the room
+    P[2].frozen = 1;
+    run(8000);
+    assert(counted_of(1, 1) == all);
+    coop_owner_self(&P[2].e, AREA2, 0, T);
+    P[2].frozen = 0;
+    run(300);
+    assert(counted_of(1, 1) == without2);
+    coop_owner_self(&P[2].e, AREA, 0, T);
+    run(400);
+    assert(counted_of(1, 1) == all);
+    P[2].frozen = 1;
+    run(8000);
+    assert(counted_of(1, 1) == all);
+    roster_for(1, 1u << 3 | 1u << 4);                                                                 // consent taken back: nothing of it is kept
+    assert(counted_of(1, 1) == without2 && listers_of(1, 1) == without2);
+    roster_for(1, 1u << 2 | 1u << 3 | 1u << 4);
+    assert(counted_of(1, 1) == without2);                                                             // (and it is no one again until it is heard)
+    P[2].frozen = 0;
+    run(400);
+    assert(counted_of(1, 1) == all);
+    // a member whose lists go on without the object is not silent: its listing lapses with a list's lifetime after its last list that named it, no later (member 3 owns
+    // the object and would say so by a release, so it is the unready copy of member 2 that stops naming it)
+    const uint64_t named = rec(1, 1)->listed_ms[2];
+    unlist(2, 1);
+    run_to(named + COOP_OWNER_LIST_TTL_MS - 500);
+    assert(counted_of(1, 1) == all);
+    run_to(named + COOP_OWNER_LIST_TTL_MS + 500);
+    assert(counted_of(1, 1) == without2 && listers_of(1, 1) == without2);
+    // this game's own listing is its own: no grace, it lasts as long as its walk lists it and COOP_OWNER_SELF_TTL_MS after
+    P[1].lists &= ~(1ull << 1);
+    run(COOP_OWNER_SELF_TTL_MS + 500);
+    assert(counted_of(1, 1) == 1u << 3);                                                              // (the others still hear its lists name the object for a while: the list says what its engine still holds)
+    puts("PASS owner: the members that count in a fight are the listers and the members that went silent, until the grace is over; one that left, changed area or says it is not fit, and one whose lists go on without the object, does not");
+}
+
 // ---- random worlds
 
 static unsigned shadow_epoch[MAXP + 1][KEYS];
@@ -1642,6 +1724,7 @@ int main(void) {
     test_epoch_never_wraps();
     test_area_lead();
     test_listers();
+    test_counted();
     test_random();
     return 0;
 }

@@ -224,6 +224,12 @@ unsigned coop_owner_owned(const CoopOwner *o, CoopObjectId *ids, uint32_t *epoch
 uint32_t coop_owner_listers(const CoopOwner *o, CoopObjectId id);
 /* The same without the copies that list it UNREADY: the members that could own it now (fit and ready). */
 uint32_t coop_owner_ready_listers(const CoopOwner *o, CoopObjectId id);
+/* The members that COUNT in the fight for the object (a boss's life percentage, the damage Link takes in her fight): the listers above, and a member that went SILENT (no list of
+   any kind taken from it for COOP_OWNER_LIST_TTL_MS: a game that stalled, or a link that dropped lists) until `grace_ms` after its last listing of the object, while it is still
+   accepted, in this game's area and with no status. A member that left the room, changed area or says it is loading, paused, dead or downed stops counting at once, and one whose
+   lists go on without the object is not silent: its listing lapses with COOP_OWNER_LIST_TTL_MS. This is for counting only: the election and every other question above use the
+   TTL alone, because who may own an object is a question of who is there now. */
+uint32_t coop_owner_counted(const CoopOwner *o, CoopObjectId id, uint64_t grace_ms);
 /* The ready members that are DOWNED (unfit while they bleed out, not dead, not gone): a boss that only unready copies list is not abandoned while one is there. */
 uint32_t coop_owner_downed_listers(const CoopOwner *o, CoopObjectId id);
 /* The member in `area` that leads it: the lowest session, then the lowest member, among accepted members that are in that area and fit

@@ -103,6 +103,13 @@ MUTATIONS = {
     "recall-of-another-session": ("coop_owner.c", "if (!x->accepted || !session || x->session != session ||", "if (!x->accepted || !session ||"),
     "recall-over-what-was-heard": ("coop_owner.c", "x->area || x->seq || !area || !seq_at) return;", "!area || !seq_at) return;"),
     "recall-of-an-old-record": ("coop_owner.c", "    if (now - seq_at >= COOP_OWNER_LIST_TTL_MS) return;", ""),
+    # the members that count in a fight (coop_owner_counted): the listers, and a member that went silent until the grace is over
+    "counted-without-the-silence": ("coop_owner.c", "at && o->now - x->seq_at >= COOP_OWNER_LIST_TTL_MS && o->now - at < grace_ms) mask", "at && o->now - at < grace_ms) mask"),
+    "counted-grace-ignored": ("coop_owner.c", "at && o->now - x->seq_at >= COOP_OWNER_LIST_TTL_MS && o->now - at < grace_ms) mask", "at && o->now - x->seq_at >= COOP_OWNER_LIST_TTL_MS) mask"),
+    "counted-grace-is-the-list-lifetime": ("coop_owner.c", "o->now - at < grace_ms) mask", "o->now - at < COOP_OWNER_LIST_TTL_MS) mask"),
+    "counted-ignores-the-status": ("coop_owner.c", "x->area == b->area && !x->status && at &&", "x->area == b->area && at &&"),
+    "counted-keeps-this-game-after-its-listing-lapsed": ("coop_owner.c", "if (m != o->self && accepted(o, m) && x->area == b->area && !x->status && at &&", "if (accepted(o, m) && x->area == b->area && !x->status && at &&"),
+    "counted-forgets-the-fit-members": ("coop_owner.c", "uint32_t mask = listers_mask(o, id, 1);", "uint32_t mask = 0;"),
 }
 
 

@@ -813,6 +813,25 @@ static uint32_t listers_mask(const CoopOwner *o, CoopObjectId id, int with_unrea
 uint32_t coop_owner_listers(const CoopOwner *o, CoopObjectId id) { return listers_mask(o, id, 1); }
 uint32_t coop_owner_ready_listers(const CoopOwner *o, CoopObjectId id) { return listers_mask(o, id, 0); }
 
+/* the members that COUNT for the object's fight: the fit ones, and a member that went silent (no list of any kind taken from it for COOP_OWNER_LIST_TTL_MS) keeps counting until
+   `grace_ms` after its last listing of the object, if it is still accepted, in the area and with no status. A member whose lists go on without the object is not silent: its listing
+   lapses with the TTL as it always did. The election does not use this: who may own is decided by the TTL alone. */
+uint32_t coop_owner_counted(const CoopOwner *o, CoopObjectId id, uint64_t grace_ms) {
+    const uint64_t area = self_area(o);
+    uint32_t mask = listers_mask(o, id, 1);
+    for (unsigned i = 0; area && i < COOP_OWNER_OBJECTS; i++) {
+        const Obj *b = &o->o[i];
+        if (!b->used || b->area != area || b->id.key != id.key || b->id.session != id.session) continue;
+        for (int m = 1; m <= COOP_OWNER_MEMBERS; m++) {
+            const Mem *x = &o->m[m];
+            const uint64_t at = b->listed_ms[m];
+            if (m != o->self && accepted(o, m) && x->area == b->area && !x->status && at && o->now - x->seq_at >= COOP_OWNER_LIST_TTL_MS && o->now - at < grace_ms) mask |= 1u << m;
+        }
+        break;
+    }
+    return mask;
+}
+
 /* the members that list it READY and are downed: unfit while they bleed out (they own nothing) but not gone, a game that is got up lists it again; dead ones are not */
 uint32_t coop_owner_downed_listers(const CoopOwner *o, CoopObjectId id) {
     const uint64_t area = self_area(o);

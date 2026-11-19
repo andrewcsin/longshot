@@ -73,6 +73,9 @@ enum { COOP_DIFFICULTY_OFF = 0, COOP_DIFFICULTY_AUTO = 1 };
 enum { COOP_WORLD_WAIT_MS = 3000, COOP_WORLD_BATCH_MS = 250,   /* (twenty batches in a row lost, 5 s of them, to make a live owner silent for COOP_OWNER_SILENT_MS: at one in five lost, one chance in about 10^14) */
        COOP_WORLD_ABANDON_MS = 20000,   /* a boss this game lists unready, with a life that has totals, that no ready member lists for this long: its fight is over without a death */
        COOP_WORLD_STATUS_MS = 1000 };   /* a game that waits says a changed status (coop_world_status) once a second at most */
+/* A member that goes silent (a stalled game, lists that did not come) still COUNTS in a life's or a fight's percentage this long after its last list, unless it left, changed area or says it is
+   loading, paused, dead or downed (coop_world_players, coop_owner_counted). Who may OWN an enemy is still a question of the 6 s of COOP_OWNER_LIST_TTL_MS: the grace is for counting only. */
+enum { COOP_WORLD_COUNT_GRACE_MS = 15000 };
 
 /* The owner's batch (a datagram of kind 11, type 8 beside the engines' 1..7 and 16..20): every enemy the sender owns, named at least every
    COOP_WORLD_BATCH_MS, with its epoch and what the sender says of it. The owner engine takes an owner that is not heard for COOP_OWNER_SILENT_MS (5 s)
@@ -210,15 +213,16 @@ void coop_world_applied(CoopWorld *w);
 
 /* ---- enemies and bosses (this game's own area; the room must share COOP_WORLD_ENEMIES for an ordinary enemy, COOP_WORLD_BOSSES for a boss: either bit runs the machinery below for its own class) */
 /* The percentage of an enemy's life a hit counts against: 100 with the difficulty off or one player, else 100 + COOP_WORLD_LIFE_PER_PLAYER_PCT for each
-   player beyond the first (the count is coop_world_players), at most COOP_WORLD_LIFE_PCT_MAX. */
+   player beyond the first (the count is coop_world_players, which holds a member for COOP_WORLD_COUNT_GRACE_MS after its last list), at most COOP_WORLD_LIFE_PCT_MAX. */
 unsigned coop_world_life_pct(unsigned difficulty, unsigned players);
 /* A hit of `damage` game life points counted against an enemy whose life is pct percent of its own: damage * 100 * 100 / pct layer units, at least 1
    (0 for no damage; a pct of 0 is taken as 100; saturates at 2^32 - 1). */
 uint32_t coop_world_scaled_damage(uint32_t damage, unsigned pct);
 /* The percentage of a boss's life a hit counts against: 100 with the difficulty off or one member, else 100 + COOP_WORLD_BOSS_PCT_PER_PLAYER for each member
    beyond the first, at most COOP_WORLD_BOSS_PCT_MAX (eight members; a ninth cannot be in a room, and any count above 8 is the same 800). `listers` is the number of
-   fit members that LIST the boss when its life starts (coop_owner_listers, this game included, ready or not), not the players in the area: the arena is not a
-   map of its own, so every player in the dungeon is in the boss's area. 0 and 1 are 100. */
+   members that LIST the boss when its life starts as the game counts them (coop_owner_counted: the fit ones, this game included, ready or not, and a member that went
+   silent for up to COOP_WORLD_COUNT_GRACE_MS), not the players in the area: the arena is not a map of its own, so every player in the dungeon is in the boss's area.
+   0 and 1 are 100. */
 unsigned coop_world_boss_pct(unsigned difficulty, unsigned listers);
 /* A hit of `damage` game life points counted against a life whose percentage is pct, with a carry: (damage * 10,000 + carry) / pct layer units, and the remainder
    goes to *carry_out (below pct; the caller keeps it per player and life and gives it back with the next hit). Over a fight the units a player's hits count are then
@@ -231,8 +235,8 @@ unsigned coop_world_difficulty(const CoopRules *rules);
 /* ---- the damage the local Link takes (rule 52 coop_damage; the game side applies it at its own damage hook, see host/oot_coop_world.c) */
 enum { COOP_WORLD_DAMAGE_PER_PLAYER_PCT = 20, COOP_WORLD_DAMAGE_PCT_MAX = 200, COOP_WORLD_BOSS_DAMAGE_PCT_MAX = 240 };
 /* The percentage of a hit the local Link takes: 100 with the rule off or one member, else 100 + COOP_WORLD_DAMAGE_PER_PLAYER_PCT for each member beyond the first, at most
-   COOP_WORLD_DAMAGE_PCT_MAX (a boss's: COOP_WORLD_BOSS_DAMAGE_PCT_MAX). `members` is the count of the fight: for a boss the members that list it, the same n as its life's percentage
-   (coop_world_boss_pct), else the players in the area (coop_world_players). 0 and 1 are 100. */
+   COOP_WORLD_DAMAGE_PCT_MAX (a boss's: COOP_WORLD_BOSS_DAMAGE_PCT_MAX). `members` is the count of the fight: for a boss the members her life was fixed for (the same n as its life's
+   percentage: coop_world_boss_pct), else the players in the area (coop_world_players). 0 and 1 are 100. */
 unsigned coop_world_damage_pct(unsigned rule_on, unsigned members, int boss);
 /* A hit of `damage` points (Link's life is in quarter hearts) taken at pct percent, with a carry: (damage * pct + carry) / 100, the remainder (below 100) to *carry_out, which the caller keeps
    and gives back with the next hit: over a fight the points taken are exactly floor(points * pct / 100), so a 1-point hit at 120% costs 1, 1, 1, 1 and then 2. 0 for no damage (carry unchanged);
@@ -300,5 +304,5 @@ int coop_world_enemy_hint(CoopWorld *w, CoopObjectId id, float mine_m, float own
 /* ---- questions for the game side and for logs */
 int coop_world_on(const CoopWorld *w, unsigned bit);            /* 1 when the room shares this kind of thing now (engines run, game in an area) */
 uint32_t coop_world_in_area(const CoopWorld *w);                /* bit per accepted member (not this game) known to be in this game's area */
-unsigned coop_world_players(const CoopWorld *w);                /* accepted members in this game's area, fit, this game included: the difficulty's count */
+unsigned coop_world_players(const CoopWorld *w);                /* accepted members in this game's area with no status (not loading, paused, dead or downed), this game included, each counted until COOP_WORLD_COUNT_GRACE_MS after its last list: the difficulty's count */
 #endif

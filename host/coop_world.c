@@ -298,7 +298,8 @@ unsigned coop_world_players(const CoopWorld *w) {
     unsigned n = w->room.status ? 0 : 1;
     for (int m = 1; m <= COOP_OWNER_MEMBERS; m++) {
         const CoopOwnerMember *x = &w->owner.m[m];
-        if (m != w->room.self && x->accepted && x->area == w->room.area && !x->status && w->owner.now - x->seq_at <= COOP_OWNER_LIST_TTL_MS) n++;
+        /* (a member that went quiet still counts for COOP_WORLD_COUNT_GRACE_MS: a stalled game must not make the count of the others fall; one that left, changed area or says it is not fit does not) */
+        if (m != w->room.self && x->accepted && x->area == w->room.area && !x->status && w->owner.now - x->seq_at <= COOP_WORLD_COUNT_GRACE_MS) n++;
     }
     return n;
 }
@@ -665,9 +666,10 @@ unsigned coop_world_damage_rule(const CoopRules *rules) {
     return 0;
 }
 
-/* The percentage a life that started now would have: an enemy's by the players in the area, a boss's by the members that list it (fit, this game included, ready or not). */
+/* The percentage a life that started now would have: an enemy's by the players in the area, a boss's by the members that count for it (the fit ones and the silent ones within the grace,
+   this game included, ready or not). */
 static unsigned default_pct(const CoopWorld *w, const CoopWorldEnemy *e) {
-    return e->boss ? coop_world_boss_pct(w->room.difficulty, popcount(coop_owner_listers(&w->owner, e->id)))
+    return e->boss ? coop_world_boss_pct(w->room.difficulty, popcount(coop_owner_counted(&w->owner, e->id, COOP_WORLD_COUNT_GRACE_MS)))
                    : coop_world_life_pct(w->room.difficulty, coop_world_players(w));
 }
 

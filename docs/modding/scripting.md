@@ -2,7 +2,7 @@
 
 > **Preview, API 0.x: runs in the game, not yet played.** The game loads script mods now: each in its own QuickJS-ng
 > interpreter, with the budgets below, its `frame` and `update` events at the frame's serial point, and the log. But
-> the game's own services under `game.state()`, `player` and part of `game.flags` are still being built
+> the game's own services under `game.state()` and `player` are still being built
 > ([Modding API Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan), milestone M3), so in
 > the game those features are absent for now (`longshot.has()` says false and a mod that `requires` one stays off);
 > the permission prompt is not drawn yet ([granting by hand](#running-it-in-the-game) until it is); and nothing here

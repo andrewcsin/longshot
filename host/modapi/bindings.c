@@ -1176,7 +1176,7 @@ static const char prelude_src[] =
     "  freeze(display);\n"
     "  freeze(makeError);\n"
     "  return [display, makeError];\n"
-    "})(globalThis)\n";
+    "})\n";   /* (a bare function expression: modrt_prelude calls it with the global, the modules and the errors) */
 
 int modrt_prelude(ModRt *m, char *why, size_t why_cap) {
     JSContext *cx = m->cx;

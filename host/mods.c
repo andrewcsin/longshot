@@ -518,11 +518,14 @@ static int ends_ci(const char *s, const char *tail);
 static int is_patch_file(const char *name) { return ends_ci(name, ".ips") || ends_ci(name, ".pchtxt"); }
 static int is_code_module(const char *name) { return !_strnicmp(name, "subsdk", 6); }
 static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+/* a code file larger than this is not hashed, so its mod is never accepted (nx2/exefs_patches.py CODE_FILE_MAX: the build does
+   not read it either); a code module is a few hundred KB */
+#define CODE_FILE_MAX (64ll << 20)
 
 /* The hash of a mod's code, as mods.json's "accepted" keeps it and nx2/exefs_patches.py code_hash makes it: FNV-1a (64-bit)
    over each code file of its exefs folder (a patch file, .ips or .pchtxt; a code module, subsdk*: any case), in the order of
    their names' bytes, each as its name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes. "fnv1a64:" and 16
-   lower-case hex digits into m->code; "" with no code file. Not a defence against a mod made to collide: one that can change
+   lower-case hex digits into m->code; "" with no code file; "unreadable" when one cannot be read or is over CODE_FILE_MAX. Not a defence against a mod made to collide: one that can change
    the mod's files can change mods.json too. It says only that the code is the one the player accepted */
 static void code_hash(Mod *m) {
     m->code[0] = 0, m->code_patches = m->code_modules = 0;
@@ -552,7 +555,7 @@ static void code_hash(Mod *m) {
         FILE *in = fopen(path, "rb");
         long long size = -1;
         if (in && !_fseeki64(in, 0, SEEK_END)) size = _ftelli64(in), _fseeki64(in, 0, SEEK_SET);
-        if (size < 0) {   /* (a file that cannot be read: no hash, so nothing accepted matches it) */
+        if (size < 0 || size > CODE_FILE_MAX) {   /* (a file that cannot be read, or too large: no hash, so nothing accepted matches it) */
             if (in) fclose(in);
             ok = 0;
             break;
@@ -1615,7 +1618,7 @@ int hos_mod_code(int i, const char **warning) {
         snprintf(what, sizeof what, "%d patch file%s", m->code_patches, m->code_patches == 1 ? "" : "s");
     if (strncmp(m->code, "fnv1a64:", 8)) {
         snprintf(text, sizeof text, "This mod changes the game's code (%s in its exefs folder), and one of those files cannot be "
-                 "read now, so it cannot be accepted. Check the files, then start the game again.", what);
+                 "read now, or is over 64 MB, so it cannot be accepted. Check the files, then start the game again.", what);
         *warning = text;
         return 1;
     }

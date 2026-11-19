@@ -310,20 +310,28 @@ def code_files(mod_path):
     return sorted(names, key=lambda n: n.encode("utf-8", "surrogateescape"))
 
 
+CODE_FILE_MAX = 64 << 20   # (host/mods.c CODE_FILE_MAX: a code file larger than this is not read, and its mod never accepted)
+
+
 def code_hash(mod_path):
     """The hash of a mod's code, as mods.json's "accepted" keeps it: FNV-1a (64-bit) over each code file (code_files) as its
     name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes: "fnv1a64:<16 hex>"; None for a mod without code,
-    "unreadable" when a code file cannot be read (never accepted). It says only that the code is the one the player accepted:
-    whoever can change a mod's files can change mods.json too"""
+    "unreadable" when a code file cannot be read or is larger than CODE_FILE_MAX (never accepted; such a file is not read).
+    It says only that the code is the one the player accepted: whoever can change a mod's files can change mods.json too"""
     names = code_files(mod_path)
     if not names:
         return None
     h = 0xcbf29ce484222325
     for n in names:
         try:
-            with open(os.path.join(mod_path, "exefs", n), "rb") as f:
-                raw = f.read()
+            path = os.path.join(mod_path, "exefs", n)
+            if os.path.getsize(path) > CODE_FILE_MAX:
+                return "unreadable"
+            with open(path, "rb") as f:
+                raw = f.read(CODE_FILE_MAX + 1)
         except OSError:
+            return "unreadable"
+        if len(raw) > CODE_FILE_MAX:   # (it grew while it was read)
             return "unreadable"
         for b in n.encode("utf-8", "surrogateescape") + b"\0" + len(raw).to_bytes(8, "little") + raw:
             h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
@@ -795,7 +803,7 @@ def mods_in_order(game, user=None, mods=None, said=None):
             said.append("exefs: %s: its code is in the game already (the last build applied these patch files, before mods "
                         "asked first): taken as accepted; the game keeps it in mods.json at its next start" % name)
             continue
-        asks[name] = ("a code file cannot be read" if not h.startswith("fnv1a64:") else
+        asks[name] = ("a code file cannot be read, or is over %d MB" % (CODE_FILE_MAX >> 20) if not h.startswith("fnv1a64:") else
                       "not accepted yet: its code changed since it was accepted, and the Mods tab asks again" if acc is not None
                       else "not accepted yet: the Mods tab asks first")
     return mods, asks

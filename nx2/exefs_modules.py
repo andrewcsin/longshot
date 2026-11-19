@@ -47,6 +47,7 @@ import re
 import shutil
 import struct
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -62,6 +63,20 @@ CODE_WRITERS = {0x4B: "CreateCodeMemory", 0x4C: "ControlCodeMemory", 0x73: "SetP
                 0x74: "MapProcessMemory", 0x77: "MapProcessCodeMemory"}
 RELOCATIONS = ("RELATIVE", "ABS64", "GLOB_DAT", "JUMP_SLOT")   # (the kinds hos/nx_image.py _relocate applies)
 MAX_IMAGE = 64 << 20   # (a module's size in memory; the game's own largest but main is 17 MB, a mod's module a few hundred KB)
+# (what the loader takes from a module's own bytes, bounded before it allocates or loops by it: image_refusal. Each is far
+# above what a mod's module has: one of a few hundred KB has some 30 dynamic entries, a few thousand symbols and relocations)
+MAX_FILE = exefs_patches.CODE_FILE_MAX   # (a module file's size: one larger is not read; its mod's code is never accepted)
+MAX_TOTAL = 128 << 20   # (all the modules one build parses, by their headers' sizes: the rest are left out, in the list's order)
+MAX_DYNAMIC = 512       # (entries of the dynamic section)
+MAX_SYMBOLS = 1 << 16   # (symbol table entries)
+MAX_NAME = 1 << 14      # (bytes of one symbol's name, its 0 included)
+MAX_RELOCS = 1 << 18    # (relocations: RELA, JMPREL and DT_RELR's, unpacked; and DT_RELR's own words)
+MAX_INIT_ARRAY = 1 << 12   # (DT_INIT_ARRAY's entries)
+MAX_UNWIND = 1 << 18    # (.eh_frame_hdr's table)
+
+
+class Refused(ValueError):
+    """A module the loader is not given: image_refusal's why"""
 
 
 def _line(text):
@@ -69,17 +84,110 @@ def _line(text):
     return " ".join(str(text).replace("\t", " ").split())
 
 
-def header_refusal(raw):
-    """Why a file with these bytes is not read at all, or "": an NSO header that asks for more memory than a code module
-    has (the loader would allocate what the header says, before anything else is looked at)"""
+def header_size(raw):
+    """The memory an NSO header asks for: its segments' end and its .bss, in pages; 0 for a file that is no NSO"""
     if raw[:4] != b"NSO0" or len(raw) < 0x40:
-        return ""   # (the loader says what it is not)
+        return 0
     end = 0
     for i in range(3):
         _, mem, size = struct.unpack_from("<III", raw, 0x10 + 0x10 * i)
         end = max(end, mem + size)
-    end += struct.unpack_from("<I", raw, 0x3C)[0]
+    return (end + struct.unpack_from("<I", raw, 0x3C)[0] + 0xFFF) & ~0xFFF
+
+
+def header_refusal(raw):
+    """Why a file with these bytes is not read at all, or "": an NSO header that asks for more memory than a code module
+    has (the loader would allocate what the header says, before anything else is looked at)"""
+    end = header_size(raw)
     return "its header asks for %d MB of memory: no code module is that large" % (end >> 20) if end > MAX_IMAGE else ""
+
+
+def image_refusal(image, slot):
+    """Why the loader is not to read a module's MOD0 header and dynamic section, or "". image: its segments as loaded
+    (header_refusal bounds them); slot: its size by the file's header. nso.Nso's _mod0 (and nso2's DT_RELR) takes sizes
+    and counts from the module's own bytes and allocates or loops by them before malformed() sees anything: MOD0's .bss
+    end grows the image, the dynamic section is read up to its end mark, DT_SYMENT, DT_SYMTAB and DT_STRTAB make the
+    symbols' count (each name read up to its 0), the relocation tables, DT_RELR's bitmaps, DT_INIT_ARRAY and the
+    unwind table their own. Each is checked here against the image and the MAX_ bounds above"""
+    n = len(image)
+
+    def word(fmt, off):
+        return struct.unpack_from(fmt, image, off) if 0 <= off <= n - struct.calcsize(fmt) else None
+    at = word("<I", 4)
+    m = at[0] if at else n
+    head = word("<6i", m + 4) if image[m:m + 4] == b"MOD0" else None
+    if head is None:
+        return "not a code module this build reads (no MOD0 header)"
+    dyn, _, bss_end, eh_start, eh_end, _ = head
+    if m + bss_end > slot:   # (the loader would grow the image to it: up to 2 GB)
+        return "its two headers disagree about its size (%#x bytes loaded, %#x in the file's header)" % (max(n, m + bss_end), slot)
+    tags, off = {}, m + dyn
+    for _ in range(MAX_DYNAMIC):
+        entry = word("<qQ", off)
+        if entry is None:
+            return "its dynamic section runs past its end"
+        off += 16
+        if entry[0] == 0:
+            break
+        tags.setdefault(entry[0], entry[1])   # (the first of a tag counts, as for the loader)
+    else:
+        return "its dynamic section has more than %d entries" % MAX_DYNAMIC
+    symtab, strtab, syment = tags.get(6, 0), tags.get(5, 0), tags.get(11, 0) or 24
+    if strtab > symtab:
+        if syment != 24:
+            return "its symbol table's entries are %d bytes, not 24" % syment
+        count = (strtab - symtab) // 24
+        if count > MAX_SYMBOLS:
+            return "its symbol table has %d entries, more than %d" % (count, MAX_SYMBOLS)
+        if symtab + 24 * count > n:
+            return "its symbol table runs past its end"
+        for i in range(count):
+            name = strtab + struct.unpack_from("<I", image, symtab + 24 * i)[0]
+            if name >= n or image.find(b"\0", name, name + MAX_NAME) < 0:
+                return "a symbol's name runs past its end, or is longer than %d bytes" % (MAX_NAME - 1)
+    total = 0
+    for start_tag, size_tag in ((7, 8), (23, 2)):   # (DT_RELA and DT_RELASZ, DT_JMPREL and DT_PLTRELSZ)
+        start, size = tags.get(start_tag, 0), tags.get(size_tag, 0)
+        if size and start + size > n:
+            return "its relocation table runs past its end"
+        total += (size + 23) // 24
+    start, size = tags.get(36, 0), tags.get(35, 0)   # (DT_RELR, DT_RELRSZ)
+    if start and size:
+        if start + size > n or size // 8 > MAX_RELOCS:
+            return "its packed relocations run past its end, or are more than %d words" % MAX_RELOCS
+        for (e,) in struct.iter_unpack("<Q", image[start:start + size - size % 8]):
+            total += bin(e >> 1).count("1") if e & 1 else 1
+    if total > MAX_RELOCS:
+        return "it has %d relocations, more than %d" % (total, MAX_RELOCS)
+    start, size = tags.get(25, 0), tags.get(27, 0)   # (DT_INIT_ARRAY, DT_INIT_ARRAYSZ)
+    if size // 8 > MAX_INIT_ARRAY or (size >= 8 and start + size > n):
+        return "its array of start routines runs past its end, or has more than %d entries" % MAX_INIT_ARRAY
+    s, e = m + eh_start, m + eh_end
+    if e > s:
+        if s < 0 or s + 12 > n:
+            return "its unwind table is outside it"
+        ver, ptr_enc, cnt_enc, tbl_enc = image[s:s + 4]
+        if ver == 1 and tbl_enc == 0x3B and cnt_enc == 0x03 and ptr_enc & 0x0F in (0x0B, 0x03):   # (the table nso reads)
+            count = struct.unpack_from("<I", image, s + 8)[0]
+            if count > MAX_UNWIND or s + 12 + 8 * count > n:
+                return "its unwind table has %d entries: more than %d, or past its end" % (count, MAX_UNWIND)
+    return ""
+
+
+def parse(path):
+    """nso.Nso(path), with image_refusal checked before it reads the MOD0 header and the dynamic section: Refused says why
+    not. The header's sizes are header_refusal's to check first"""
+    import kit  # noqa: F401  (a64-kit on the path)
+    import nso2  # noqa: F401  (DT_RELR: nso.Nso._mod0 is nso2's)
+    import nso
+
+    class Checked(nso.Nso):
+        def _mod0(self):
+            why = image_refusal(self.image, (len(self.image) + self.bss_size + 0xFFF) & ~0xFFF)
+            if why:
+                raise Refused(why)
+            super()._mod0()
+    return Checked(path)
 
 
 def slot_size(module):
@@ -210,39 +318,60 @@ def collect(exefs, game, work=None, log=print, user=None, mods=None):
             names.append(got | {n[4:] for n in standalone.implemented()})
         return sym in names[0]
 
-    out = []
+    out, taken, parsed = [], {}, 0   # (taken: the bytes of each module built in, by its copy's name; parsed: header sizes)
     for name, path, on, f, replaced in found:
         src = os.path.join(path, "exefs", f)
-        raw = open(src, "rb").read()
-        if name in asks and not replaced:
+        try:
+            size = os.path.getsize(src)
+            with open(src, "rb") as fh:
+                raw = fh.read(MAX_FILE + 1) if size <= MAX_FILE else None   # (a larger file is not read: no code module is)
+        except OSError:
+            size, raw = -1, None
+        if replaced:
+            kind, note = ("unsupported", "it replaces the game's %s module: not possible in a translated game" % f.lower()) if on else ("off", "")
+        elif name in asks:
             kind, note = "unaccepted", asks[name]
         elif not on:
             kind, note = "off", ""
-        elif replaced:
-            kind, note = "unsupported", "it replaces the game's %s module: not possible in a translated game" % f.lower()
+        elif raw is None or len(raw) > MAX_FILE:
+            kind, note = "unsupported", ("the file cannot be read" if size < 0 else
+                                         "the file is over %d MB: no code module is that large" % (MAX_FILE >> 20))
         elif header_refusal(raw):
             kind, note = "unsupported", header_refusal(raw)
+        elif parsed + header_size(raw) > MAX_TOTAL:
+            kind, note = "unsupported", ("the mods' code modules above it in the list and it pass %d MB together: it is left "
+                                         "out" % (MAX_TOTAL >> 20))
         else:
-            try:
-                kind, note = classify(nso.Nso(src), have, defined)
-            except Exception as e:   # (a file from anywhere: whatever its bytes do to the loader, it is left out, not the build stopped)
-                kind, note = "unsupported", "not a code module this build reads (%s)" % (
-                    _line(str(e).replace(src, f))[:80] or type(e).__name__)
-        entry = {"mod": name, "file": f, "hash": "%08x" % exefs_patches.fnv32(raw), "kind": kind, "note": note, "on": on,
-                 "sha1": hashlib.sha1(raw, usedforsecurity=False).hexdigest(), "copy": ""}
+            parsed += header_size(raw)
+            with tempfile.TemporaryDirectory(prefix="exefs-module-", dir=work if work and os.path.isdir(work) else None) as t:
+                # (the bytes read: hashed, copied and parsed, not the file again)
+                one = os.path.join(t, f.lower())
+                with open(one, "wb") as o:
+                    o.write(raw)
+                try:
+                    kind, note = classify(parse(one), have, defined)
+                except Refused as e:
+                    kind, note = "unsupported", str(e)
+                except Exception as e:   # (a file from anywhere: whatever its bytes do to the loader, it is left out, not the build stopped)
+                    kind, note = "unsupported", "not a code module this build reads (%s)" % (
+                        _line(str(e).replace(one, f))[:80] or type(e).__name__)
+        raw = raw if raw is not None and len(raw) <= MAX_FILE else None
+        entry = {"mod": name, "file": f, "hash": "%08x" % exefs_patches.fnv32(raw) if raw is not None else "", "kind": kind,
+                 "note": note, "on": on, "sha1": hashlib.sha1(raw, usedforsecurity=False).hexdigest() if raw is not None else "",
+                 "copy": ""}
         if kind == "module":
-            entry["copy"] = "%d.%s" % (sum(e["kind"] == "module" for e in out) + 1, f.lower())
+            entry["copy"] = "%d.%s" % (len(taken) + 1, f.lower())
+            taken[entry["copy"]] = raw
         out.append(entry)
-        log("exefs: %-11s %s/exefs/%s%s" % (kind, name, f, (" (%s)" % note) if note else (" (%d bytes)" % len(raw))))
+        log("exefs: %-11s %s/exefs/%s%s" % (kind, name, f, (" (%s)" % note) if note else (" (%d bytes)" % size)))
     if work:
         d = os.path.join(work, "exefs_modules")
         shutil.rmtree(d, ignore_errors=True)
-        if any(e["copy"] for e in out):
+        if taken:
             os.makedirs(d)
-            for name, path, on, f, replaced in found:
-                e = next(e for e in out if e["mod"] == name and e["file"] == f)
-                if e["copy"]:
-                    shutil.copyfile(os.path.join(path, "exefs", f), os.path.join(d, e["copy"]))
+            for copy, raw in taken.items():   # (the bytes read and checked above, not the file again)
+                with open(os.path.join(d, copy), "wb") as o:
+                    o.write(raw)
     return out
 
 
@@ -252,7 +381,6 @@ def load(path=None, log=print):
     path = path or os.environ.get(ENV)
     if not path:
         return []
-    import nso
     out = []
     for e in json.load(open(path, encoding="utf-8")):
         if e["kind"] != "module":
@@ -261,7 +389,7 @@ def load(path=None, log=print):
         with open(src, "rb") as f:
             if hashlib.sha1(f.read(), usedforsecurity=False).hexdigest() != e["sha1"]:
                 raise SystemExit("exefs: %s/exefs/%s is not the file the build listed" % (e["mod"], e["file"]))
-        m = nso.Nso(src)
+        m = parse(src)   # (bounded as collect parsed it; the same bytes, by the hash above)
         m.name = "mod" + e["copy"]
         m.mod = e["mod"]
         out.append(m)

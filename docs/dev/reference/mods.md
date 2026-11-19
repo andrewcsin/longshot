@@ -77,7 +77,8 @@ from a mod.
   `exefs_patches.txt`). The hash, `"fnv1a64:"` and 16 lower-case hex digits: FNV-1a 64 (offset basis
   `0xcbf29ce484222325`, prime `0x100000001b3`) over the mod's code files in the order of their names' bytes, each as
   its name's UTF-8 bytes, a 0 byte, its size as 8 bytes little-endian, and its bytes (`host/mods.c` `code_hash`,
-  `nx2/exefs_patches.py` `code_hash`). It tells a change, not an attack: whoever can change a mod's files can change this
+  `nx2/exefs_patches.py` `code_hash`). A code file over 64 MB is not read, and its mod is never accepted (the warning
+  says a file cannot be read). It tells a change, not an attack: whoever can change a mod's files can change this
   file too. A launcher that shows the same warning writes the same field; a launcher that does not leaves it alone, and
   the game asks. **Migration:** an entry with no `accepted` whose every patch file, as it is now, the game folder's last
   build applied (`exefs_patches.txt`: `code`, `data` or `empty`, the same FNV-1a 32 of its bytes), and which has no code
@@ -103,6 +104,18 @@ game or damage a save, to turn it on only if they trust where it came from, and 
 Accepting keeps the hash of the mod's code (`accepted`, above); a new version of the mod, or any change to a code file,
 asks again. So for an author: every release of a code mod is asked about once by each player, and a file the mod
 changes that is not code (its `romfs`, a readme in `exefs`) does not ask again.
+
+A code module of a mod that is not accepted is not even read as a module by the build (`unaccepted`). One that is
+accepted is read by the build (`nx2/exefs_modules.py`) within bounds, so that a broken or hostile file is left out
+with a note in `exefs_patches.txt` instead of making the build allocate gigabytes, run for ever or stop: the file at
+most 64 MB, the memory its header asks for at most 64 MB, all the modules one build reads at most 128 MB together
+(the later ones in the list are left out), and of what the loader takes from the module's own bytes (`image_refusal`):
+MOD0's `.bss` end within the size the header gives, at most 512 dynamic entries, 24-byte symbols and at most 65,536
+of them with names of under 16 KB, at most 262,144 relocations (`DT_RELA`, `DT_JMPREL` and `DT_RELR`'s unpacked),
+4,096 start routines in `DT_INIT_ARRAY` and 262,144 entries in the unwind table, each table inside the module. A
+module of a few hundred KB has some 30 dynamic entries and a few thousand symbols and relocations. Then `.text` at a
+4-byte boundary and of whole instructions, `.text`, `.rodata` and `.data` in that order without overlapping, `DT_INIT`
+in `.text`, and the relocations of the kinds the build applies, inside the module.
 
 ## Archives several mods have
 

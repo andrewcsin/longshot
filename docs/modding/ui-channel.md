@@ -171,6 +171,11 @@ The defaults are the Insert menu's at 1080 lines: text 27 px (small 21, large 32
 12 px between children, a window 720 px wide with 24 px of padding and a 54 px title bar. An unstyled mod looks like part
 of the menu.
 
+The layout runs on the thread that presents, under its lock, so its cost is bounded: each (node, room) is measured once
+(`modui::MeasureMemo`; a Row too wide asks its children again at a narrower room, which without it cost 2^depth calls),
+and the measures are kept across presents while the snapshot, the text's scale and the tabs shown are the same. A
+present with nothing changed only places the tree, one walk.
+
 ### Sizes: the 1920x1080 virtual space
 
 Every size is in virtual px of a 1920x1080 screen, scaled to the window by its shorter side (`screen_for`): on a 16:9

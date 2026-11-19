@@ -264,8 +264,44 @@ int main() {
         CHECK(nav(r, 3, 2) == 2 && nav(r, 3, 0) == 1);
         CHECK(nav(r, -1, 1) == 0 && nav({}, 0, 1) == -1);
     }
+    {   /* cost: 24 nested Rows, each too wide for its room (a long text beside the next Row), are measured once a (node,
+           room), nodes times depth at most: without the memo each level measured its children again narrower, some 2^24 calls; and a second layout
+           with the same memo (the next present) measures nothing again */
+        Tree t;
+        int parent = -1;
+        std::vector<int> rows;
+        for (int i = 0; i < 24; i++) {
+            const int row = t.add(MKWVK_UI_ROW, parent);
+            t.text("a text far too long for the room it is given here", row);
+            rows.push_back(row), parent = row;
+        }
+        t.snap();
+        MeasureMemo memo;
+        memo.reset(t.n.size(), 1);
+        Layout l(t.s, tm, Inputs{}, &memo);
+        l.place(rows[0], Rect{0, 0, 300, 2000}, all);
+        CHECK(memo.calls <= t.n.size() * t.n.size());   /* (nodes times depth at most: 2^24 without the memo) */
+        const size_t first = memo.calls;
+        Layout again(t.s, tm, Inputs{}, &memo);
+        again.place(rows[0], Rect{0, 0, 300, 2000}, all);
+        CHECK(memo.calls == first);
+        CHECK(!again.out[(size_t)rows[23]].hidden);
+    }
+    {   /* Tabs: a selection past the last tab measures the tab place() shows (the last), not nothing */
+        Tree t;
+        const int tabs = t.add(MKWVK_UI_TABS, -1);
+        const int t0 = t.add(MKWVK_UI_TAB, tabs), t1 = t.add(MKWVK_UI_TAB, tabs);
+        t.text("ab", t0);
+        t.text("abcdefghij", t1);
+        const int sel[3] = {9, 0, 0};
+        Layout l(t.snap(), tm, Inputs{nullptr, sel});
+        float w = 0, h = 0;
+        l.measure(tabs, -1, -1, &w, &h);
+        l.place(tabs, Rect{0, 0, w, h}, all);
+        CHECK(l.out[(size_t)tabs].tab == 1 && h > kTabStrip);
+    }
     printf("PASS: the mods' UI layout: columns, rows, grow, justify, shrink, align, wrap, text, scroll, grid, tabs, sizes, "
-           "the HUD's regions, the virtual screen, navigation\n");
+           "the HUD's regions, the virtual screen, navigation, its cost on deep trees\n");
     return 0;
 }
 '''

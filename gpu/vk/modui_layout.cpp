@@ -74,8 +74,10 @@ float gap_of(const MkwVkUiNode& n) {
     }
 }
 
-Layout::Layout(const MkwVkUiSnapshot& s, const TextMeasure& m, const Inputs& in) : s_(s), m_(m), in_(in) {
+Layout::Layout(const MkwVkUiSnapshot& s, const TextMeasure& m, const Inputs& in, MeasureMemo* memo)
+    : memo_(memo ? memo : &own_), s_(s), m_(m), in_(in) {
     out.assign(s.nnodes, Laid{});
+    if (!memo_->valid || memo_->by_node.size() != s.nnodes) memo_->reset(s.nnodes, memo_->key);
 }
 
 static void measure_text(const TextMeasure& m, const char* t, size_t n, float px, bool bold, float wrap, float* w, float* h) {
@@ -163,6 +165,28 @@ void Layout::flex(int node, float iw, float ih, bool definite, std::vector<Item>
 }
 
 void Layout::measure(int node, float max_w, float max_h, float* w, float* h) {
+    if (unlimited(max_w)) max_w = kInf;   // (one key for every "no limit")
+    if (unlimited(max_h)) max_h = kInf;
+    std::vector<MeasureMemo::Entry>& seen = memo_->by_node[(size_t)node];
+    for (const MeasureMemo::Entry& e : seen)
+        if (e.max_w == max_w && e.max_h == max_h) {
+            *w = e.w, *h = e.h;
+            return;
+        }
+    memo_->calls++;
+    measure_node(node, max_w, max_h, w, h);
+    const MeasureMemo::Entry e{max_w, max_h, *w, *h};
+    std::vector<MeasureMemo::Entry>& again = memo_->by_node[(size_t)node];   // (measure_node's children only touch theirs)
+    if (again.size() < MeasureMemo::kPerNode) {
+        again.push_back(e);
+    } else {
+        uint8_t& at = memo_->next[(size_t)node];
+        again[at] = e;
+        at = (uint8_t)((at + 1) % MeasureMemo::kPerNode);
+    }
+}
+
+void Layout::measure_node(int node, float max_w, float max_h, float* w, float* h) {
     const MkwVkUiNode& n = s_.nodes[node];
     const bool fw = (n.flags & MKWVK_UI_FLAG_HAS_WIDTH) != 0, fh = (n.flags & MKWVK_UI_FLAG_HAS_HEIGHT) != 0;
     if (fw) max_w = n.width;
@@ -231,8 +255,10 @@ void Layout::measure(int node, float max_w, float max_h, float* w, float* h) {
             measure_text(m_, t, strlen(t), kTextBody, true, 0, &a, &b);
             cw += a + 48;
         }
-        const int sel = in_.tab ? in_.tab[node] : 0;
-        const int shown = child_at(s_, node, (n.flags & MKWVK_UI_FLAG_HAS_SELECTED) ? n.selected : sel);
+        const int count = count_children(s_, node);   // (the tab place() shows: the same clamp)
+        int sel = (n.flags & MKWVK_UI_FLAG_HAS_SELECTED) ? n.selected : in_.tab ? in_.tab[node] : 0;
+        sel = count ? std::clamp(sel, 0, count - 1) : 0;
+        const int shown = child_at(s_, node, sel);
         float a = 0, b = 0;
         if (shown >= 0) measure(shown, iw, unlimited(ih) ? kInf : ih - kTabStrip - gap, &a, &b);
         cw = std::max(cw, a), ch = kTabStrip + gap + b;

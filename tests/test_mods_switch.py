@@ -196,6 +196,10 @@ def write_state(game, text):
     """mods.json in the game folder (the list host/mods.c reads, with no settings file: host/mods_list.c) from "on <name>" /
     "off <name>" lines, in their order"""
     mods = [{"id": "local/" + name, "enabled": how == "on"} for how, name in (line.split(" ", 1) for line in text.splitlines())]
+    for entry in mods:   # (each mod's code as it is now accepted: the Mods tab's warning, which host/mods.c checks first)
+        code = ep.code_hash(str(game / "mods" / entry["id"][len("local/"):]))
+        if code:
+            entry["accepted"] = code
     (game / "mods.json").write_text(json.dumps({"mods": mods}), encoding="utf-8")
 
 
@@ -310,8 +314,13 @@ def main():
         # the same table, the list written again with the file's new hash
         put(m / "01-a/exefs/a.ips", raw["a"] + b" saved again")
         s = Start(exe, game)
-        check(s.on == bytes_on({7}) and s.mods["01-a"][2].startswith("1 ExeFS patch file is not in the game yet"),
+        # (its code changed since it was accepted: off, and the Mods tab asks again; phase B's rule, before the switch's)
+        check(s.on == bytes_on({7}) and not s.mods["01-a"][0] and "Its code has changed since you accepted it" in s.mods["01-a"][2],
               "A's file saved again, before a build: %r %r" % (s.on, s.mods["01-a"]))
+        write_state(game, STATE)   # (accepted again)
+        s = Start(exe, game)
+        check(s.on == bytes_on({7}) and s.mods["01-a"][2].startswith("1 ExeFS patch file is not in the game yet"),
+              "A's file saved again and accepted, before a build: %r %r" % (s.on, s.mods["01-a"]))
         files[0]["hash"] = "%08x" % ep.fnv32(raw["a"] + b" saved again")
         ep.write_list(files, str(game / "exefs_patches.txt"))
         s = Start(exe, game)
@@ -343,12 +352,12 @@ def main():
 
         # ---- both on (B is lower in the build's list: its byte at 0x11); A's folder renamed
         (m / "01-a").rename(m / "10-renamed")
-        write_state(game, STATE.replace("on 01-a\n", "").replace("off 02-b", "on 02-b"))
+        write_state(game, STATE.replace("on 01-a\n", "").replace("off 02-b", "on 02-b") + "on 10-renamed\n")
         s = Start(exe, game)
         check(s.on == bytes_on({0, 1, 7}) and s.mem == want({0, 1, 7}) and s.mem[0x11] == 0xB1 and s.mem[0x10] == 0xA1,
               "A renamed, and B: %r %r, not %r" % (s.on, s.mem, want({0, 1, 7})))
         check(s.logged("10-renamed: its ExeFS patches are on at this start"), "the log's name for a renamed mod:\n" + s.out)
-        # (renamed, A is not named in the list and comes after it now, below B: the order of the two changed since the build)
+        # (renamed, A is last in the list now, below B: the order of the two changed since the build)
         check("It and 02-b write the same bytes" in s.mods["10-renamed"][2] and "It and 10-renamed write" in s.mods["02-b"][2],
               "A renamed below B: the changed order is not said: %r %r" % (s.mods["10-renamed"], s.mods["02-b"]))
 

@@ -575,14 +575,16 @@ static void code_hash(Mod *m) {
     m->code[0] = 0, m->code_patches = m->code_modules = 0;
     if (!m->exefs) return;
     char pat[MAX_PATH], path[MAX_PATH];
-    snprintf(pat, sizeof pat, "%s\\exefs\\*", m->path);
+    /* (a patch set, atmosphere/exefs_patches/<name>/: its patch files are in the folder itself, and it has no modules) */
+    snprintf(pat, sizeof pat, m->patch_set ? "%s\\*" : "%s\\exefs\\*", m->path);
     WIN32_FIND_DATAA fd;
     HANDLE f = FindFirstFileA(pat, &fd);
     if (f == INVALID_HANDLE_VALUE) return;
     char **names = NULL;
     int n = 0;
     do {
-        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !(is_patch_file(fd.cFileName) || is_code_module(fd.cFileName))) continue;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            !(is_patch_file(fd.cFileName) || (!m->patch_set && is_code_module(fd.cFileName)))) continue;
         char **grown = (char **)realloc(names, sizeof *names * (size_t)(n + 1));
         if (!grown) break;
         names = grown;
@@ -594,7 +596,7 @@ static void code_hash(Mod *m) {
     int ok = n > 0;
     for (int i = 0; i < n; i++) {
         is_patch_file(names[i]) ? m->code_patches++ : m->code_modules++;
-        snprintf(path, sizeof path, "%s/exefs/%s", m->path, names[i]);
+        snprintf(path, sizeof path, m->patch_set ? "%s/%s" : "%s/exefs/%s", m->path, names[i]);
         for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
         FILE *in = fopen(path, "rb");
         long long size = -1;
@@ -640,7 +642,7 @@ static const char *built_line(const char *built, const char *want) {
 static int built_before(const Mod *m, const char *built) {
     if (!built || !m->code_patches || m->code_modules) return 0;
     char pat[MAX_PATH];
-    snprintf(pat, sizeof pat, "%s\\exefs\\*", m->path);
+    snprintf(pat, sizeof pat, m->patch_set ? "%s\\*" : "%s\\exefs\\*", m->path);
     WIN32_FIND_DATAA fd;
     HANDLE f = FindFirstFileA(pat, &fd);
     if (f == INVALID_HANDLE_VALUE) return 0;
@@ -648,7 +650,7 @@ static int built_before(const Mod *m, const char *built) {
     do {
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !is_patch_file(fd.cFileName)) continue;
         char path[MAX_PATH], want[MAX_PATH + 64];
-        snprintf(path, sizeof path, "%s/exefs/%s", m->path, fd.cFileName);
+        snprintf(path, sizeof path, m->patch_set ? "%s/%s" : "%s/exefs/%s", m->path, fd.cFileName);
         for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
         int ok;
         const uint32_t h = fnv32_file(path, &ok);

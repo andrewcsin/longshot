@@ -15,7 +15,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_model_prelude, menu_model_member  # noqa: E402
+from menu_model_fixture import menu_model_prelude, menu_model_member, menu_text  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -396,7 +396,8 @@ int main(int argc, char** argv) {
 
 
 def fixture(source):
-    menu = (source / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    # (vk_menu.cpp and its modules, their rows as table lines, #1633: the upscaler rows are gpu/vk/menu/upscaler.cpp's)
+    menu = menu_text(source) if (source / "gpu/vk/menu").is_dir() else (source / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     header = (source / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
     init = definition(menu, "void menu_init")
     load_at = init.index('    if (FILE* f = fopen(ini_path().c_str(), "r")) {')

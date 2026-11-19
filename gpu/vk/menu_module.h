@@ -10,6 +10,7 @@
 #include "vk_menu.h"
 
 #include <algorithm>   // (what a module's texts and hints commonly use)
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -30,6 +31,9 @@ const char* menu_dlss_why_text(int why);   // (why NVIDIA DLSS does not run here
 bool crt_native_pq();   // (the game presents Native HDR (PQ): the CRT filters are bypassed)
 const char* motion_gyro_text(int v);   // (the Motion controls row: On or Off, and whether the controller has a gyroscope)
 void menu_row_top(const int* value, int hi);   // (the row of this value ends at hi now: a list counted again)
+int upscaler();   // (the upscaler that runs now, upscaler_rows.h's: what the Upscaler row shows)
+unsigned upscalers_available();   // (one bit per upscaler that runs here: upscaler_rows.h bit)
+void game_size(float scale, uint32_t& w, uint32_t& h);   // (the 3D's size at that share of the output, in its twelfths)
 void menu_redraw();   // (the menu drawn again at its next frame: a list it shows changed)
 bool menu_on_tab(const char* tab);   // (the menu is open on this tab (its id), not on a page of it)
 void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)

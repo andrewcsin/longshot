@@ -27,6 +27,8 @@ def main():
 
     host = (ROOT / "host/nn_applet.c").read_text(encoding="utf-8")
     menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    upscaler = (ROOT / "gpu" / "vk" / "menu" / "upscaler.cpp").read_text(encoding="utf-8")   # (tx_resolution: the module's)
+    BREAK = "} // namespace   // (#1633: asked by the modules too, menu_module.h's \"what modules ask the renderer\")\nvoid game_size("
     fixture = r'''
 #define _CRT_SECURE_NO_WARNINGS
 #include <algorithm>
@@ -67,7 +69,9 @@ namespace ur = upscaler_rows;
 // (the screen's display modes: none, so the sizes offered before them)
 std::vector<display_modes::Size> screen_modes() { return {}; }
 ''' + host[host.index("int hos_ini_option(const char *key, int otherwise);"):host.index("HLE(_ZN2nn2oe16GetOperationModeEv)")] + menu[
-        menu.index("struct Out {"):menu.index("/// The Render resolution: the value chosen")] + menu[
+        menu.index("struct Out {"):menu.index(BREAK)] + menu[   # (#1633: game_size out of the anonymous namespace)
+        menu.index("void game_size(float scale"):menu.index("namespace {\n/// A row with nothing else to choose here:")] + \
+        upscaler[upscaler.index("const char* tx_resolution(int v) {"):upscaler.index("\n}\n", upscaler.index("const char* tx_resolution(int v) {")) + 3] + menu[
         menu.index("const char* tx_output_res("):menu.index("const char* tx_damage_taken(")] + r'''
 int main(int argc, char **argv) {
     assert(argc == 7);

@@ -66,6 +66,7 @@ def fixture(source):
     custom_names = ", ".join('"%s: "' % names[member] for member in preset_rows)
     call = "changed_rows_text(pc)" if modern else "changed_rows_text()"
     source_parts = [definition(menu, signature) for signature in (
+        "void game_size", "const char* tx_resolution",   # (#1633: game_size out of vk_menu.cpp's anonymous namespace, tx_resolution the upscaler module's)
         "const char* tx_upscaler", "const char* dlss_preset_env", "const char* tx_dlss_model",
         "const char* tx_output_res", "const char* tx_ultrawide", "const char* tx_preset",
         "const char* tx_gpu", "const char* tx_mic")]
@@ -115,7 +116,7 @@ bool mic_missing = false; int mic_listed = 1; std::string mic_want;
 bool can_mic() { return true; }
 void utf8_whole(char*) {} // the missing-device path is not used; names must be suppressed first
 void logf(const char*, ...) {}
-''' + menu[menu.index("struct Out {"):menu.index("/// The Render resolution: the value chosen")] + "\n" + "\n".join(source_parts) + "\n" + tabs + "\n" + row + r'''
+''' + menu[menu.index("struct Out {"):menu.index("} // namespace   // (#1633: asked by the modules too, menu_module.h's \"what modules ask the renderer\")\nvoid game_size(")] + "\n" + "\n".join(source_parts) + "\n" + tabs + "\n" + row + r'''
 const char* tx_number(int value) { static char text[24]; std::snprintf(text, sizeof text, "%d", value); return text; }
 Row rows[] = {
 ''' + rows + r'''

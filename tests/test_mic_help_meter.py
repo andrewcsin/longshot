@@ -36,7 +36,7 @@ def main():
     on_tab = block(menu, 'bool menu_on_tab(')
     assert '!menu_on_tab("audio")' in lifetime and 'cur_tab' in on_tab and 'page == 0' in on_tab
     assert 'tab_selected' not in lifetime and 'tab_selected' not in on_tab
-    help_constant = between(menu, 'constexpr const char* kMicLevelHelp', '\nconst char* tx_percent(')
+    help_constant = between(menu, 'constexpr const char* kMicLevelHelp', '\n/// The host\'s screen:')
     fixture = r'''
 #include <algorithm>
 #include <cassert>

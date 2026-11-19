@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import built_menu  # noqa: E402
+from menu_model_fixture import built_menu, module_rows  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "g++"]
 
@@ -60,12 +60,15 @@ def main():
 
     # the values row_shown can hide, and a module's row with a shown() of its own: a section needs a row that is neither
     hidable = set(re.findall(r"&opts\.\w+", function(menu, "bool row_shown(int i) {")))
-    if "&opts.dlss" not in hidable or not any(shown for *_, shown in rows):   # (#1633: Reflex is a module's shown())
+    # (#1633: a module's row with a shown() in its source: one asking the renderer is a MENU_HOOK, absent from the layout-only
+    # build the rows above come from: the Upscaler's, Reflex's)
+    module_shown = {row["label"].strip('"') for row in module_rows() if "shown" in row and "label" in row}
+    if ("&opts.dlss" not in hidable and "Upscaler" not in module_shown) or not (module_shown or any(shown for *_, shown in rows)):
         raise SystemExit("FAIL: row_shown, or a module's shown(), no longer reads as expected (the Upscaler, HDR's levels)")
 
     tabs = {}
     for tab, name, value, heading, shown in rows:
-        tabs.setdefault(tab, []).append((name, "(shown)" if shown else value, heading))
+        tabs.setdefault(tab, []).append((name, "(shown)" if shown or name in module_shown else value, heading))
     hidable.add("(shown)")
     for tab, entries in tabs.items():
         for i, (name, value, heading) in enumerate(entries):

@@ -9,6 +9,7 @@
 
 extern const unsigned a64_site_count;
 extern const char *const a64_site_names[];
+extern const unsigned char a64_site_entry[];
 extern volatile unsigned char hos_sites[];
 
 enum { SITES_MAX = 512, SITE_HANDLERS = 8 };
@@ -29,7 +30,7 @@ int hos_site_attach(const char *name, hos_site_fn fn, void *user) {
     if (id < 0 || !fn) return -1;
     for (int k = 0; k < SITE_HANDLERS; k++) {
         if (!handlers[id][k].fn) {
-            handlers[id][k].fn = fn, handlers[id][k].user = user;
+            handlers[id][k].user = user, handlers[id][k].fn = fn;   /* (user first: a call reads fn, then user) */
             hos_sites[id] = 1;
             return id;
         }
@@ -37,9 +38,12 @@ int hos_site_attach(const char *name, hos_site_fn fn, void *user) {
     return -1;
 }
 
-int hos_site_call(Ctx *c, unsigned id) {
+/* Every handler of an "after" site runs (their results are not looked at); at an "entry" site they run until one says
+   it did the function's work */
+int hos_site_call(Ctx *A64_NOESC c, unsigned id) {
     if (id >= a64_site_count || id >= SITES_MAX) return 0;
+    const int entry = a64_site_entry[id];
     for (int k = 0; k < SITE_HANDLERS && handlers[id][k].fn; k++)
-        if (handlers[id][k].fn(c, handlers[id][k].user)) return 1;
+        if (handlers[id][k].fn(c, handlers[id][k].user) && entry) return 1;
     return 0;
 }

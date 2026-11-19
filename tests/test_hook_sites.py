@@ -122,6 +122,21 @@ def check_resolve():
                 fail("a bad site stopped, but not for %r: %s" % (expect, e))
             continue
         fail("a bad site resolved (expected: %s)" % expect)
+    for w, never in ((0x14000001, True), (0xD61F0000, True), (0xD65F03C0, True), (0xD65F0FFF, True), (0xD4200000, True),
+                     (0x94000001, False), (0xD63F0000, False), (0xD63F0800, False), (0xD73F0800, False), (0xD73F0C00, False),
+                     (0x54000000, False)):   # (B, BR, RET, RETAB, BRK; BL, BLR, BLRAAZ, BLRAA, BLRAB, B.EQ)
+        if hooks.never_falls(w) != never:
+            fail("never_falls(%#010x) is %s: an after site there %s" % (w, not never, "never runs" if never else "does run"))
+    if resolve_one(["79400000/ffc00000", "34000009/ff00001f"]) != BASE + 4:   # (no exact word: every aligned place tried)
+        fail("a signature of masked words alone did not resolve")
+    try:
+        hooks.write(tempfile.gettempdir(), [hooks.Site(i, "s%d" % i, "after", [], 0, "main", None, None, "")
+                                            for i in range(hooks.SITES_MAX + 1)])
+    except SystemExit as e:
+        if "more than host/hook_sites.c holds" not in str(e):
+            fail("too many sites stopped the lift for another reason: %s" % e)
+    else:
+        fail("more sites than host/hook_sites.c holds were written: the rest would be dropped without a word")
     # (a match two bytes off a word boundary is not a match: the words shifted by 2 bytes, at an aligned base)
     if hooks.matches(code_bytes(CODE, b"\0\0"), BASE, [(0x79400269, 0xffffffff)]):
         fail("an unaligned match was taken")
@@ -313,6 +328,10 @@ def check_emitted():
             fail("local=%s: a context mark was left in the written C:\n%s" % (local, "\n".join(lines)))
         if L.stats.get("hook_site 0") != 1 or L.stats.get("hook_site 1") != 1:
             fail("local=%s: the sites written were not counted once each: %r" % (local, dict(L.stats)))
+        head = next(ln for ln in lines if "hos_sites[1]" in ln)
+        if "hos_site_call(Ctx *A64_NOESC c, unsigned id)" not in lines[after] or "Ctx *A64_NOESC c" not in head:
+            fail("local=%s: a site declares hos_site_call without A64_NOESC: the call captures the context in the whole "
+                 "function, its dormant path too (a64-kit's a64.h)" % local)
         dormant, _, taken = lines[after].partition("__builtin_expect(hos_sites[0], 0))")
         if not taken or "c->" in dormant or "x0_" in dormant:
             fail("local=%s: a dormant after site touches registers, not only its byte: %s" % (local, lines[after]))
@@ -428,7 +447,7 @@ def check_run(cc):
     import subprocess
     text, _ = emit_function(True, ("after",))
     name = "f_%08x" % E
-    text = text.replace(name, "f_test").replace("extern int hos_site_call(Ctx *c, unsigned id); ", "")
+    text = text.replace(name, "f_test").replace("extern int hos_site_call(Ctx *A64_NOESC c, unsigned id); ", "")
     with tempfile.TemporaryDirectory(prefix="hook-sites-run-") as d:
         src, exe = os.path.join(d, "run.c"), os.path.join(d, "run.exe")
         with open(src, "w", encoding="utf-8") as f:
@@ -474,8 +493,8 @@ int main(void) {
     CHECK(hos_site_find("gamma") == 2 && hos_site_find("delta") == -1);
     CHECK(hos_site_attach("delta", first, 0) == -1);   /* a site this lift lacks: nothing attached */
     CHECK(hos_site_call(&c, 0) == 0 && n == 0);   /* a site with no handler: nothing runs */
-    CHECK(hos_site_attach("alpha", first, (void *)0) == 0 && hos_site_attach("alpha", second, 0) == 0 && hos_sites[0] == 1);
-    CHECK(hos_site_call(&c, 0) == 0 && n == 2 && order[0] == 1 && order[1] == 2);   /* in the order attached */
+    CHECK(hos_site_attach("alpha", first, (void *)1) == 0 && hos_site_attach("alpha", second, 0) == 0 && hos_sites[0] == 1);
+    CHECK(hos_site_call(&c, 0) == 0 && n == 2 && order[0] == 1 && order[1] == 2);   /* an after site: all, in order */
     n = 0;
     CHECK(hos_site_attach("gamma", first, (void *)1) == 2 && hos_site_attach("gamma", second, 0) == 2);
     CHECK(hos_site_call(&c, 2) == 1 && n == 1);   /* the first that says the function is done stops the rest */
@@ -504,7 +523,8 @@ def check_host(cc):
         # (copied beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
         for name in ("hook_sites.h", "hook_sites.c"):
             shutil_copy(os.path.join(host, name), d)
-        made = [hooks.Site(i, n, "after", [], 0, "main", None, None, "") for i, n in enumerate(("alpha", "beta", "gamma"))]
+        made = [hooks.Site(i, n, w, [], 0, "main", None, None, "")
+                for i, (n, w) in enumerate((("alpha", "after"), ("beta", "after"), ("gamma", "entry")))]
         sites_c = hooks.write(d, made)
         subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", os.path.join(d, "fixture.c"),
                         os.path.join(d, "hook_sites.c"), sites_c, "-o", exe], check=True)

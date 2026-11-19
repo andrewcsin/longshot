@@ -519,11 +519,13 @@ void software_multiplies(const char* why) {
     logf("vk: matrix multiplies in software (%s)", why);
     choose_software_form();
 }
-/// (longshot, mma_layout.h global_table_loop) Intel's Mesa driver only for now (Mesa inlines DontInline; Windows not tried); env is
-/// RX_VK_GM_LOOP, 0 or 1 over the default. A table indexed by the loop's counter needs dynamic indexing of storage buffer arrays
-/// (tests/test_global_table_loop.py)
-bool table_loop_wanted(VkDriverId driver, bool dynamic_indexing, const char* env) {
-    return (env ? !env_value_off(env) : driver == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) && dynamic_indexing;
+/// (longshot, mma_layout.h global_table_loop) Intel's Mesa driver and AMD RDNA 4 (RX 9 / GFX12) on AMD's proprietary driver
+/// when dynamic indexing of storage buffer arrays is supported; env is RX_VK_GM_LOOP, 0 or 1 over the default.
+/// A table indexed by the loop's counter needs dynamic indexing of storage buffer arrays (tests/test_global_table_loop.py)
+bool table_loop_wanted(VkDriverId driver, bool dynamic_indexing, bool rdna4, const char* env) {
+    const bool def = driver == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA ||
+                     (rdna4 && driver == VK_DRIVER_ID_AMD_PROPRIETARY);
+    return (env ? !env_value_off(env) : def) && dynamic_indexing;
 }
 } // namespace
 
@@ -539,8 +541,9 @@ void coopmat_init() {
     // (device_policy.h position_invariant: every vendor but NVIDIA, unless RX_VK_NO_INVARIANT is on)
     Shader::Backend::SPIRV::position_invariant = dev.policy.position_invariant;
     if (Shader::Backend::SPIRV::position_invariant) logf("vk: positions invariant (not an NVIDIA card)");
-    Shader::Backend::SPIRV::global_table_loop = table_loop_wanted(dev.driver_id, dev.features.shaderStorageBufferArrayDynamicIndexing,
-                                                                  std::getenv("RX_VK_GM_LOOP"));
+    Shader::Backend::SPIRV::global_table_loop = table_loop_wanted(
+        dev.driver_id, dev.features.shaderStorageBufferArrayDynamicIndexing,
+        is_rdna4(dev.props.vendorID, dev.props.deviceName), std::getenv("RX_VK_GM_LOOP"));
     if (Shader::Backend::SPIRV::global_table_loop) logf("vk: storage buffer tables searched in loops (RX_VK_GM_LOOP=0: written out)");
     // (longshot) the translation's vendor fixes (device_policy.h fetch_bounds, nan_bits): out-of-bounds texel fetches answer 0,
     // NaN tests on bits

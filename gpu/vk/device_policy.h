@@ -86,6 +86,7 @@ struct DeviceFacts {
     bool radv_gcn() const { return radv() && !storage_io16; }
     bool deck_apu() const { return gpu_clock::deck_apu(device_name); }
     bool handheld() const { return (steam_deck_env && integrated()) || deck_apu(); }   // (auto_profile's hw.handheld)
+    bool rdna4() const { return amd() && device_name && (std::strstr(device_name, "RX 9") || std::strstr(device_name, "GFX12")); }
 };
 
 // The rules that are a number or a yes from one or two facts, each as its site has it. device_policy() calls them with
@@ -276,8 +277,8 @@ struct DevicePolicy {
     // GPU, driver or version, so which of Intel's two compilers it is wants a run. RX_VK_EQ_BIAS=<units>, 0 off. Read
     // (vk_draw.cpp dynamic_state)
     float equal_depth_bias = 0;
-    // AMD but RADV: task and mesh programs built without the driver's optimizer, which hung the GPU (RX 6600, issues 461
-    // and 484); on RADV they reset it built without (issue 1000). RX_VK_MESH_OPT. Site (vk_draw.cpp), step 4
+    // AMD but RADV and RDNA 4: task and mesh programs built without the driver's optimizer, which hung the GPU (RX 6600,
+    // issues 461 and 484); on RADV they reset it built without (issue 1000). RX_VK_MESH_OPT. Site (vk_draw.cpp), step 4
     bool mesh_no_optimizer = false;
     // AMD with the task + mesh fallback (Navi 21-23 on Windows): a graphics build the compiler rejected is tried again
     // without its optimizer. No switch. Site (vk_draw.cpp), step 4
@@ -382,8 +383,8 @@ struct DevicePolicy {
     // RADV: the software matrix multiplies' unrolled forms are tried (measured on the Steam Deck); a test shader on the
     // device then says which is used. RX_VK_MMA_UNROLL. Site (vk_coopmat.cpp), step 7
     bool mma_unroll_try = false;
-    // Mesa's Intel driver, with dynamic indexing of storage buffer arrays: the tables searched in loops, as Mesa inlines
-    // the written-out form (Windows not tried). RX_VK_GM_LOOP. Site (vk_coopmat.cpp table_loop_wanted), step 7
+    // Mesa's Intel driver and AMD RDNA 4 on AMD's Windows driver, with dynamic indexing of storage buffer arrays: the tables
+    // searched in loops. RX_VK_GM_LOOP. Site (vk_coopmat.cpp table_loop_wanted), step 7
     bool global_table_loop = false;
     // Intel's Windows driver on a discrete card: occlusion counts copied to host memory, not read from the pool (an Arc
     // B580, 34.8 -> 45.8 fps in the market; seen on driver 101.9154). Off with the parallel replay, at the site.
@@ -506,7 +507,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.frag_shuffle_fallback = f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY;
     p.position_invariant = !f.nvidia();
     p.equal_depth_bias = f.intel() ? 64.0f : 0.0f;
-    p.mesh_no_optimizer = f.amd() && !f.radv();
+    p.mesh_no_optimizer = f.amd() && !f.radv() && !f.rdna4();
     // (corrected: the driver the deadlock is in, RADV, and not "AMD off Windows", which also took AMDVLK. To go back:
     // !f.windows && f.amd(), here and in create_device)
     p.mesh_mode = f.radv() ? 2 : 0;
@@ -548,7 +549,9 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     // (corrected: GCN by the one definition, radv_gcn. To go back: f.radv() && !(f.sg32_stages == 0 && f.subgroup_size > 32))
     p.batch_submits = f.radv() && !f.radv_gcn();
     p.mma_unroll_try = f.radv();
-    p.global_table_loop = f.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA && f.storage_buffer_array_dynamic_indexing;
+    p.global_table_loop = (f.driver_id == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA ||
+                           (f.rdna4() && f.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY)) &&
+                          f.storage_buffer_array_dynamic_indexing;
     p.occ_copy = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS && f.discrete();
     p.fsr4_tune = f.amd();
     p.gpu_clock_peak = f.amd() && f.deck_apu();
@@ -580,7 +583,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     }
     p.auto_render_third = integrated && f.cpus_all > 0 && f.cpus_all <= 4;
     p.rtx = f.nvidia() && std::strstr(f.device_name, "RTX");
-    p.rdna4 = f.amd() && (std::strstr(f.device_name, "RX 9") || std::strstr(f.device_name, "GFX12"));
+    p.rdna4 = f.rdna4();
     p.workers = workers(f.cpus_all);
     p.capture_helpers = capture_helpers(f.cpus_all);
     p.texture_threads = texture_threads(f.cpus_all);

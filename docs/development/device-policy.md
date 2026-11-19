@@ -141,8 +141,8 @@ These look keyed on the wrong fact, and each needs a run on hardware to settle:
   driver gets them too. Their reports are from Intel's Windows driver, but none names the compiler or the cause.
 - **Invariant positions, out-of-bounds fetches, the Deku Tree web's loads** ask for "not NVIDIA" or "NVIDIA", so NVK
   counts as NVIDIA's compiler. Needs a run on NVK.
-- **Unoptimized task and mesh programs** (`mesh_no_optimizer`) are on for AMDVLK and for AMD's Windows driver on RDNA 3
-  and 4, where nothing was measured.
+- **Unoptimized task and mesh programs** (`mesh_no_optimizer`) are on for AMDVLK and for AMD's Windows driver on RDNA 3,
+  where nothing was measured (RDNA 4 builds them with the optimizer).
 - **The uniform updates at each part's end and the snapshot** are by Intel where the reason is "no mirrors".
 - **The small cards' sizes**: the mirrors' third of the card up to 6.5 GB (a 4 GB card gets 1365 MB where
   `mirror_budget.h` argues for 256), the thresholds around 8 GB that compare differently (`<` and `<=`), and a GPU that is

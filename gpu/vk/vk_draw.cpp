@@ -2948,7 +2948,11 @@ VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at
         // save loads at the Great Deku Tree (Steam Deck OLED, RX 6800 XT; issue 1000). Built with it, that reset is gone; other
         // RADV hangs remain (issue 1000).
         static const bool amd = dev.props.vendorID == 0x1002 && dev.driver_id != VK_DRIVER_ID_MESA_RADV;
-        static const bool mesh_opt = env_on("RX_VK_MESH_OPT");
+        static const bool mesh_opt = [] {
+            if (const char* e = std::getenv("RX_VK_MESH_OPT"); e && *e) return !env_value_off(e);
+            return dev.props.vendorID == 0x1002 &&
+                   (std::strstr(dev.props.deviceName, "RX 9") || std::strstr(dev.props.deviceName, "GFX12"));
+        }();
         if (amd && !mesh_opt) {
             bool mesh = false;
             for (const Stage& st : p.stages) mesh |= (st.vk_stage & (VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT)) != 0;

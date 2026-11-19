@@ -1,4 +1,4 @@
-// (longshot) Script mods' UI in the renderer: what it does is vk_modui.h; the channel docs/modding/ui.md; the rules it keeps
+// (longshot) Script mods' UI in the renderer: what it does is vk_modui.h; the channel docs/modding/ui-channel.md; the rules it keeps
 // docs/dev/reference/architecture.md, Mod UI in the renderer.
 //
 // Each present, modui_tick takes the host's newest snapshot (MkwVkHost.ui_snapshot: a pointer, the host's until the next call)

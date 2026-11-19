@@ -1,4 +1,4 @@
-/* Script mods' UI, the host's side (Modding API spec 11, the channel of docs/modding/ui.md): each mod's retained tree, the
+/* Script mods' UI, the host's side (Modding API spec 11, the channel of docs/modding/ui-channel.md): each mod's retained tree, the
    batches of ops its reconciler commits, the surfaces they are mounted on, the slots other mods fill, the snapshot the
    renderer draws, and the events the renderer gives back.
 
@@ -45,7 +45,7 @@ extern "C" {
 typedef struct ModRt ModRt;
 typedef struct ModUi ModUi;
 
-/* A batch of ops, as JSON text: [["create", id, type, props], ...] (docs/modding/ui.md). 1 when it was applied; 0 when it was
+/* A batch of ops, as JSON text: [["create", id, type, props], ...] (docs/modding/ui-channel.md). 1 when it was applied; 0 when it was
    refused (nothing changed; why says what, and the mod has a fault for it), or when the mod is stopped */
 int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t why_cap);
 

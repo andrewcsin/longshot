@@ -5774,7 +5774,7 @@ thread_local PendingPresent* present_defer_into = nullptr;
 static VkFence present_copy_done = VK_NULL_HANDLE;   // (present_image's copy, while it presents: the presenter thread may take it)
 namespace {
 bool present_thread_on();
-void present_hand_off(uint32_t index, VkFence done);
+void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id);
 void present_finish(VkResult res, bool on_presenter);
 std::atomic<bool> presenter_surface_lost{false};   // (the presenter thread's present: VK_ERROR_SURFACE_LOST_KHR, for present_image)
 }  // namespace
@@ -6141,10 +6141,13 @@ static bool present_out(uint32_t index, std::unique_lock<std::mutex>& qk) {
     VkResult res;
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.pNext = reflex_present_id(nullptr);   // (NVIDIA Reflex: the frame's present id, and its present's markers)
-    if (present_copy_done && !pi.pNext && present_thread_on()) {   // (RX_VK_PRESENT_THREAD: below)
+    if (present_copy_done && present_thread_on()) {   // (RX_VK_PRESENT_THREAD: below)
+        // (NVIDIA Reflex: its present id goes with the present, which the presenter makes with it and marks the end of)
+        const uint64_t reflex_id = pi.pNext ? static_cast<const VkPresentIdKHR*>(pi.pNext)->pPresentIds[0] : 0;
+        if (reflex_id) reflex_present_handed_off();
         antilag_present();   // (AMD Anti-Lag 2: the frame's present stage)
         qk.unlock();
-        present_hand_off(index, present_copy_done);
+        present_hand_off(index, present_copy_done, reflex_id);
         return true;   // (taken as shown: only present_commit's presents, never handed over, read it)
     }
     if (present_thread_on()) {   // (one handed over before, made first: the presents in order; the queue's lock let go meanwhile)
@@ -6217,8 +6220,8 @@ void present_finish(VkResult res, bool on_presenter) {
 }
 }  // namespace
 
-// (longshot) The presenter thread (RX_VK_PRESENT_THREAD=1; off by default: alone it gains nothing, the game's frame wait holds
-// the game for the same GPU work, docs/development/frame-pipeline.md). With NVIDIA's driver on Wayland, vkQueuePresentKHR waits
+// (longshot) The presenter thread (RX_VK_PRESENT_THREAD; on by default with NVIDIA's driver on Linux, present_thread_on: with the
+// frame gate it gained nothing, the game's frame wait holding the game for the same GPU work, docs/development/frame-pipeline.md). With NVIDIA's driver on Wayland, vkQueuePresentKHR waits
 // on the CPU until the frame's copy into the window's image is done on the GPU, after all of the frame's work: 2.4 ms a frame of the
 // game's presentation thread on an RTX 3090 in Kokiri Forest (HOS_CHAIN), on the frame's critical path, since the game's main thread
 // waits for that thread's present to return before it starts the next frame's commands. present_image hands the present to a thread
@@ -6229,8 +6232,8 @@ void present_finish(VkResult res, bool on_presenter) {
 //   present gave: the game is never further ahead than before.
 // - The presents in order; a swapchain is made again or dropped only with the presenter idle (present_thread_drain, before the
 //   queue's lock).
-// - Only the presents made right after their copy (present_image; not frame interpolation's, made by present_commit), and NVIDIA
-//   Reflex off (its markers are the game thread's). A device without a second queue that can present keeps them on the game's thread.
+// - Only the presents made right after their copy (present_image; not frame interpolation's, made by present_commit), . With NVIDIA
+//   Reflex its present id goes with the present: the presenter presents with it and marks the present's end. A device without a second queue that can present keeps them on the game's thread.
 // - No wait without end: the copy's fence and the present wait in steps, a device lost ends them, and a drain gives up after 5 s.
 namespace {
 struct Presenter {
@@ -6240,6 +6243,7 @@ struct Presenter {
     uint32_t index = 0;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFence done = VK_NULL_HANDLE;   // (the copy's fence)
+    uint64_t reflex_id = 0;          // (NVIDIA Reflex's present id for it, 0 none: present_out)
     int64_t copy_done_at = 0;        // (fps_clock() when the presenter's wait for it ended: the FPS counter's Breakdown)
     bool started = false;
 };
@@ -6277,6 +6281,7 @@ void presenter_loop() {
         const uint32_t index = presenter.index;
         const VkSwapchainKHR sc = presenter.swapchain;
         const VkFence done = presenter.done;
+        const uint64_t reflex_id = presenter.reflex_id;
         lk.unlock();
         const auto t0 = std::chrono::steady_clock::now();
         const bool copied = !done || presenter_wait_copy(done);
@@ -6293,12 +6298,15 @@ void presenter_loop() {
             // (under FIFO the present is waited for until shown: the next frame is not handed over before, as the game's own
             // present held it at the swapchain before. Mailbox and immediate: as before, the present's return)
             const bool wait_shown = wait_for_present && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR;
-            const uint64_t id = ++next_id;
+            // (NVIDIA Reflex's id when it gave one that goes up from the last: its markers name it; else the next of our own)
+            const bool reflex = reflex_id > next_id;
+            const uint64_t id = reflex ? reflex_id : next_id + 1;
+            next_id = id;
             VkPresentIdKHR pid{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
             pid.swapchainCount = 1;
             pid.pPresentIds = &id;
             VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-            pi.pNext = dev.present_wait ? &pid : nullptr;   // (ids on every present of the swapchain, so they go up)
+            pi.pNext = dev.present_wait || reflex ? &pid : nullptr;   // (ids on every present of the swapchain, so they go up)
             pi.waitSemaphoreCount = 1;
             pi.pWaitSemaphores = &dev.swap_rendered[index];
             pi.swapchainCount = 1;
@@ -6308,6 +6316,7 @@ void presenter_loop() {
                 std::lock_guard pq(dev.presenter_queue_mu);
                 res = vkQueuePresentKHR(dev.presenter_queue, &pi);
             }
+            if (reflex) reflex_present_end(id);
             if (res == VK_ERROR_DEVICE_LOST) device_lost();
             if (wait_shown && (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)) {
                 const auto ts = std::chrono::steady_clock::now();
@@ -6349,16 +6358,25 @@ void presenter_loop() {
     }
 }
 bool present_thread_on() {
-    static const bool wanted = [] {   // (off by default: no gain alone, docs/development/frame-pipeline.md)
+    // (on by default with NVIDIA's driver on Linux, where vkQueuePresentKHR waits on the CPU for the frame's copy: with jobs
+    // replayed as they come (the frame gate off) the render thread then replays the next frame's first submits while the GPU
+    // still works, 3-5 % on an RTX 3090, docs/development/frame-pipeline.md; alone, with the gate, it gained nothing. Elsewhere off:
+    // not measured there)
+    static const bool wanted = [] {
         const char* e = getenv("RX_VK_PRESENT_THREAD");
-        return e && atoi(e) != 0;
+        if (e && *e) return atoi(e) != 0;
+#ifdef _WIN32
+        return false;
+#else
+        return dev.props.vendorID == 0x10DE;
+#endif
     }();
     // (a queue of its own that presents to this surface: vk_main.cpp; a new surface checks again)
     const bool on = wanted && dev.presenter_queue && dev.presenter_supported;
     static int told = -1;
     if (told != (int)on) {
         told = on;
-        logf("vk: presenter thread: %s", on ? "each present made on a thread and queue of its own once its copy is done (RX_VK_PRESENT_THREAD=1)"
+        logf("vk: presenter thread: %s", on ? "each present made on a thread and queue of its own once its copy is done (RX_VK_PRESENT_THREAD=0: off)"
                                             : wanted ? "no queue of its own that presents to the window: presents on the game's thread"
                                                      : "off (RX_VK_PRESENT_THREAD=1: on)");
     }
@@ -6384,7 +6402,7 @@ bool presenter_wait_idle(std::unique_lock<std::mutex>& lk, int limit_ms = 0) {
     return true;
 }
 /// The present of image index, whose copy signals done, to the presenter thread (started at the first), once the one before is made
-void present_hand_off(uint32_t index, VkFence done) {
+void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("present_hand_off");
 #endif
@@ -6395,6 +6413,7 @@ void present_hand_off(uint32_t index, VkFence done) {
     }
     presenter_wait_idle(lk);   // (the frame before's present made: one out at most; the presenter's own waits are bounded)
     presenter.index = index, presenter.swapchain = dev.swapchain, presenter.done = done, presenter.busy = true;
+    presenter.reflex_id = reflex_id;
     presenter.copy_done_at = 0;
     presenter.cv.notify_all();
 }

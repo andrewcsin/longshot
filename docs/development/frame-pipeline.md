@@ -41,7 +41,7 @@ and whatever the GPU idles between parts.
   still handed over before the signal, 0 with both: the comment above `gate_upto`).
 - **One present ahead** (`RX_VK_PRESENTS_AHEAD`, 1): present k+1 is not accepted while present k is not replayed.
 - **The present's wait** is the driver's: NVIDIA's on Linux returns from `vkQueuePresentKHR` when the frame's GPU work is
-  done; elsewhere the call returns at once. The presenter thread (`RX_VK_PRESENT_THREAD=1`, off) takes it off the render
+  done; elsewhere the call returns at once. The presenter thread (`RX_VK_PRESENT_THREAD`, on by default with NVIDIA's driver on Linux) takes it off the render
   thread: a thread and a queue of its own, one present out at most, and the next frame's acquire waits for it, so the
   swapchain is one thread's at a time.
 

@@ -417,13 +417,29 @@ int modrt_value_json(ModRt *m, JSValueConst v, char **text, size_t *len, char *w
 }
 
 /* A record argument as LSAPI_V_FIELDS: a plain object's own enumerable string keys, a field holding undefined left out
-   (as TypeScript's optional fields are). Anything that is not such an object goes as any argument does, and the thunk
-   refuses it. Refused here (LSAPI_V_NULL, with why): more than MODRT_RECORD_FIELDS fields. 0 with the script's exception
-   pending */
+   (as TypeScript's optional fields are), a field that is itself such an object (an options record inside one: a rule's
+   `where`) as LSAPI_V_FIELDS too, at most MODRT_RECORD_DEPTH deep. Anything that is not such an object goes as any
+   argument does, and the thunk refuses it. Refused here (LSAPI_V_NULL, with why): more than MODRT_RECORD_FIELDS fields,
+   or records deeper than that. 0 with the script's exception pending */
+#define MODRT_RECORD_DEPTH 4
+static int fields_at(ModRt *m, JSValueConst v, lsapi_value *out, Held *held, char *why, size_t why_cap, int depth);
+static int is_fields(ModRt *m, JSValueConst v) {
+    return JS_IsObject(v) && !JS_IsArray(v) && !JS_IsFunction(m->cx, v) && !JS_GetOpaque(v, m->handle_class) &&
+           JS_GetTypedArrayType(v) < 0;
+}
 static int to_fields(ModRt *m, JSValueConst v, lsapi_value *out, Held *held, char *why, size_t why_cap) {
-    if (!JS_IsObject(v) || JS_IsArray(v) || JS_IsFunction(m->cx, v) || JS_GetOpaque(v, m->handle_class) ||
-        JS_GetTypedArrayType(v) >= 0)
+    return fields_at(m, v, out, held, why, why_cap, 0);
+}
+static int fields_at(ModRt *m, JSValueConst v, lsapi_value *out, Held *held, char *why, size_t why_cap, int depth) {
+    if (!is_fields(m, v))
         return to_value(m, v, out, held);
+    if (depth >= MODRT_RECORD_DEPTH) {
+        memset(out, 0, sizeof *out);
+        held->cstr = NULL, held->bytes = NULL, held->rec = NULL;
+        snprintf(why, why_cap, "has records inside records more than %d deep", MODRT_RECORD_DEPTH);
+        out->kind = LSAPI_V_NULL;
+        return 1;
+    }
     memset(out, 0, sizeof *out);
     held->cstr = NULL, held->bytes = NULL, held->rec = NULL;
     RecArg *r = (RecArg *)calloc(1, sizeof *r);
@@ -457,13 +473,18 @@ static int to_fields(ModRt *m, JSValueConst v, lsapi_value *out, Held *held, cha
         }
         r->keys[r->n] = k;
         r->names[r->n] = (lsapi_str){k, klen};
-        const int converted = to_value(m, e, &r->vals[r->n], &r->held[r->n]);
+        const int converted = is_fields(m, e) ? fields_at(m, e, &r->vals[r->n], &r->held[r->n], why, why_cap, depth + 1)
+                                              : to_value(m, e, &r->vals[r->n], &r->held[r->n]);
         JS_FreeValue(m->cx, e);
         r->n++;   /* (counted either way: release frees what it holds) */
         if (!converted) ok = 0;
     }
     JS_FreePropertyEnum(m->cx, tab, count);
     if (!ok) return 0;
+    if (!over && why[0]) {   /* (a record inside was refused: this one is, with its reason) */
+        out->kind = LSAPI_V_NULL;
+        return 1;
+    }
     if (over) {
         snprintf(why, why_cap, "has more than %d fields", MODRT_RECORD_FIELDS);
         out->kind = LSAPI_V_NULL;
@@ -476,19 +497,9 @@ static int to_fields(ModRt *m, JSValueConst v, lsapi_value *out, Held *held, cha
 
 /* ---- values: API to script ---- */
 
-static JSValue new_handle(ModRt *m, lsapi_handle h) {
-    JSValue obj = JS_NewObjectClass(m->cx, (int)m->handle_class);
-    if (JS_IsException(obj)) return obj;
-    lsapi_handle *copy = (lsapi_handle *)js_malloc(m->cx, sizeof *copy);
-    if (!copy) {
-        JS_FreeValue(m->cx, obj);
-        return JS_EXCEPTION;
-    }
-    *copy = h;
-    JS_SetOpaque(obj, copy);
-    JS_PreventExtensions(m->cx, obj);
-    return obj;
-}
+/* A handle as the script's: handle_object (below), by its type */
+static JSValue handle_object(ModRt *m, int type, lsapi_handle h);
+static JSValue new_handle(ModRt *m, lsapi_handle h) { return handle_object(m, (int)h.type, h); }
 
 static void handle_finalizer(JSRuntime *rt, JSValueConst obj) {
     ModRt *m = (ModRt *)JS_GetRuntimeOpaque(rt);
@@ -517,6 +528,11 @@ static JSValue field_to_js(ModRt *m, const lsapi_field_desc *f, const char *data
         return JS_NewString(m->cx, f->enum_desc->values[v]);
     }
     case LSAPI_T_RECORD: return record_to_js(m, f->record_desc, p, frozen);
+    case LSAPI_T_HANDLE: {
+        lsapi_handle h = *(const lsapi_handle *)p;
+        h.type = (uint32_t)f->handle_type;   /* (the field's type, whatever the service left there) */
+        return new_handle(m, h);
+    }
     }
     return JS_UNDEFINED;
 }
@@ -574,12 +590,21 @@ static JSValue from_value(ModRt *m, const lsapi_value *v, int frozen) {
                 e = JS_NewStringLen(m->cx, s->ptr ? s->ptr : "", s->len);
                 break;
             }
-            default: break;   /* (the generator makes lists of these four only) */
+            case LSAPI_T_RECORD:   /* (a list of records is snapshots: each frozen, and the list too, below) */
+                e = v->as.list.desc ? record_to_js(m, v->as.list.desc,
+                                                   (const char *)v->as.list.items + i * v->as.list.desc->size, 1)
+                                    : JS_UNDEFINED;
+                break;
+            default: break;   /* (the generator makes lists of these and of records only) */
             }
             if (JS_IsException(e) || JS_DefinePropertyValueUint32(m->cx, arr, (uint32_t)i, e, JS_PROP_C_W_E) < 0) {
                 JS_FreeValue(m->cx, arr);
                 arr = JS_EXCEPTION;
             }
+        }
+        if (v->as.list.item == LSAPI_T_RECORD && !JS_IsException(arr) && JS_FreezeObject(m->cx, arr) < 0) {
+            JS_FreeValue(m->cx, arr);
+            arr = JS_EXCEPTION;
         }
         return arr;
     }
@@ -610,6 +635,9 @@ static int record_ok(const lsapi_record_desc *desc, const void *data) {
             break;
         case LSAPI_T_RECORD:
             if (!record_ok(f->record_desc, p)) return 0;
+            break;
+        case LSAPI_T_HANDLE:
+            if (!((const lsapi_handle *)p)->id) return 0;
             break;
         }
     }
@@ -836,8 +864,7 @@ static JSValue api_call_core(ModRt *m, int magic, const lsapi_handle *self, int 
             if (!sub->has_handle || JS_IsUndefined(sub->fn) || sub->event < 0 || lsapi_events[sub->event].handle != f->handle ||
                 sub->handle.id != self->id || sub->handle.generation != self->generation)
                 continue;
-            JS_FreeValue(cx, sub->fn);   /* (a listener running now holds its own reference: fire) */
-            sub->fn = JS_UNDEFINED;
+            modrt_sub_clear(m, sub);   /* (a listener running now holds its own reference: fire) */
             m->livesubs--;
         }
     JSValue out;
@@ -869,6 +896,18 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     return api_call_core((ModRt *)JS_GetContextOpaque(cx), magic, NULL, argc, argv);
 }
 
+/* A namespace function's method on its handle's prototype (lsapi_function.method): the function with the handle first.
+   On anything that is not a handle of its type (a method taken off its object and called alone, or on another kind of
+   handle) it is the function called with that as its first argument, which the thunk refuses as it refuses any argument */
+static JSValue api_proto_method(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    if (argc >= MODRT_ARGS) return api_call_core(m, magic, NULL, argc, argv);   /* (refused there: too many arguments) */
+    JSValueConst args[MODRT_ARGS];
+    args[0] = this_val;
+    for (int i = 0; i < argc; i++) args[i + 1] = argv[i];
+    return api_call_core(m, magic, NULL, argc + 1, args);
+}
+
 /* ---- handles: objects a call gives the mod (types.toml [[handle]]), each its lsapi_handle and its own members ---- */
 
 /* A handle's method: data is [the function's index, the handle's id, its generation] */
@@ -879,18 +918,23 @@ static JSValue api_method(JSContext *cx, JSValueConst this_val, int argc, JSValu
     JS_ToInt32(cx, &fn, data[0]);
     JS_ToInt32(cx, &id, data[1]);
     JS_ToInt32(cx, &gen, data[2]);
-    const lsapi_handle h = {(uint32_t)id, (uint32_t)gen};
+    const lsapi_handle h = {(uint32_t)id, (uint32_t)gen, (uint32_t)lsapi_functions[fn].handle};
     return api_call_core((ModRt *)JS_GetContextOpaque(cx), fn, &h, argc, argv);
 }
 
 static JSValue api_on_handle(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic,
                              JSValueConst *data);
 
-/* The object of a handle a call returned: of the handle class (so it crosses back as LSAPI_V_HANDLE), its methods, its events
-   (each an object with on()), and [Symbol.dispose] the same function as its release; frozen */
+/* The object of a handle: of the handle class (so it crosses back as LSAPI_V_HANDLE, its id, generation and type kept
+   inside where no script reaches them), with its type's prototype (the namespace's methods that take it first, frozen),
+   its own methods, its events (each an object with on()), and [Symbol.dispose] the same function as its release; frozen */
 static JSValue handle_object(ModRt *m, int type, lsapi_handle h) {
     JSContext *cx = m->cx;
-    JSValue obj = JS_NewObjectClass(cx, (int)m->handle_class);
+    if (type < 0 || type >= LSAPI_HANDLE_COUNT)
+        return throw_error(m, LSAPI_E_HOST, 0, NULL, "a handle of no type (a bug in Longshot)");
+    h.type = (uint32_t)type;
+    JSValue obj = !JS_IsUndefined(m->handle_proto[type]) ? JS_NewObjectProtoClass(cx, m->handle_proto[type], m->handle_class)
+                                                         : JS_NewObjectClass(cx, (int)m->handle_class);
     if (JS_IsException(obj)) return obj;
     lsapi_handle *copy = (lsapi_handle *)js_malloc(cx, sizeof *copy);
     if (!copy) {
@@ -991,8 +1035,7 @@ static int callback_slot(const ModRt *m, uint32_t cb) {
 static void slot_free(ModRt *m, uint32_t id) {
     for (int i = 0; i < m->nsubs; i++)
         if (m->subs[i].id == id && !JS_IsUndefined(m->subs[i].fn)) {
-            JS_FreeValue(m->cx, m->subs[i].fn);
-            m->subs[i].fn = JS_UNDEFINED;
+            modrt_sub_clear(m, &m->subs[i]);
             m->livesubs--;
             return;
         }
@@ -1041,6 +1084,14 @@ lsapi_status lsapi_host_callback_call(lsapi_ctx *ctx, lsapi_callback cb, lsapi_s
     return LSAPI_OK;
 }
 
+/* A slot's function and event filter let go (its other fields kept: a filter's claim is given back by its caller) */
+void modrt_sub_clear(ModRt *m, ModRtSub *s) {
+    if (m->cx) JS_FreeValue(m->cx, s->fn);
+    s->fn = JS_UNDEFINED;
+    free(s->match);
+    s->match = NULL;
+}
+
 /* off(), and [Symbol.dispose], of one subscription: the same function. Taking it off twice does nothing. A filter's
    exclusive subscription gives its claim back */
 static JSValue api_off(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValueConst *data) {
@@ -1051,8 +1102,7 @@ static JSValue api_off(JSContext *cx, JSValueConst this_val, int argc, JSValueCo
     JS_ToInt32(cx, &slot, data[1]);
     if (slot >= 0 && slot < m->nsubs && m->subs[slot].id == (uint32_t)id && !JS_IsUndefined(m->subs[slot].fn)) {
         /* (a listener running now holds its own reference: lsapi_host_fire) */
-        JS_FreeValue(cx, m->subs[slot].fn);
-        m->subs[slot].fn = JS_UNDEFINED;
+        modrt_sub_clear(m, &m->subs[slot]);
         m->livesubs--;
         if (m->subs[slot].exclusive && m->subs[slot].filter >= 0)
             modrt_claim_release(m, lsapi_filters[m->subs[slot].filter].claim);
@@ -1123,14 +1173,101 @@ static int no_options(ModRt *m, const char *what, int argc, JSValueConst *argv) 
     return 1;
 }
 
-/* A subscription made (sub_take) and its object with off() and [Symbol.dispose] */
+/* A subscription made (sub_take) and its object with off() and [Symbol.dispose]. sub's event filter (match) is the
+   slot's from here, or freed when there is none */
 static JSValue subscribe(ModRt *m, const char *what, ModRtSub sub) {
     uint32_t id;
     const int slot = sub_take(m, sub, &id, what);
-    if (slot < 0) return JS_EXCEPTION;
+    if (slot < 0) {
+        free(sub.match);
+        return JS_EXCEPTION;
+    }
     JSValue obj = subscription(m, id, slot);
     if (JS_IsException(obj)) slot_free(m, id);
     return obj;
+}
+
+/* A filtered event's filter (lsapi_event_info.filter), from on()'s second argument: checked by the event's parse, then
+   kept as one block: the filter's struct, its strings copied after it (the struct's lsapi_str pointing there). NULL with
+   the script's exception pending, or with *refused set (its message in m->message) when the filter is not one */
+static void *make_filter(ModRt *m, const lsapi_event_info *ev, JSValueConst v, int *refused) {
+    *refused = 0;
+    lsapi_value val;
+    Held held;
+    char why[200] = "";
+    if (!to_fields(m, v, &val, &held, why, sizeof why)) {
+        release(m->cx, &held, 1);
+        return NULL;
+    }
+    void *parsed = calloc(1, ev->filter_size ? ev->filter_size : 1);
+    const char *bad = NULL;
+    if (!parsed) {
+        release(m->cx, &held, 1);
+        JS_ThrowOutOfMemory(m->cx);
+        return NULL;
+    }
+    if (why[0] || !ev->parse_filter(&val, parsed, &bad)) {
+        modrt_message(&m->api, "its filter (%s) %s", ev->filter, why[0] ? why : bad ? bad : "is not one");
+        free(parsed);
+        release(m->cx, &held, 1);
+        *refused = 1;
+        return NULL;
+    }
+    size_t extra = 0;
+    for (size_t i = 0; i < ev->filter_count; i++) {
+        const lsapi_filter_field *f = &ev->filter_fields[i];
+        if (f->kind == LSAPI_T_STRING && *(const bool *)((const char *)parsed + f->has_offset))
+            extra += ((const lsapi_str *)((const char *)parsed + f->offset))->len + 1;
+    }
+    char *block = (char *)malloc(ev->filter_size + extra);
+    if (!block) {
+        free(parsed);
+        release(m->cx, &held, 1);
+        JS_ThrowOutOfMemory(m->cx);
+        return NULL;
+    }
+    memcpy(block, parsed, ev->filter_size);
+    char *text = block + ev->filter_size;
+    for (size_t i = 0; i < ev->filter_count; i++) {
+        const lsapi_filter_field *f = &ev->filter_fields[i];
+        if (f->kind != LSAPI_T_STRING || !*(const bool *)(block + f->has_offset)) continue;
+        lsapi_str *s = (lsapi_str *)(block + f->offset);
+        if (s->len) memcpy(text, s->ptr, s->len);
+        text[s->len] = 0;
+        s->ptr = text;
+        text += s->len + 1;
+    }
+    free(parsed);
+    release(m->cx, &held, 1);
+    return block;
+}
+
+/* Whether a payload is one the filter takes: each field the filter gave equals the payload's (NULL: every payload) */
+static int filter_takes(const lsapi_event_info *ev, const void *filter, const void *payload) {
+    if (!filter) return 1;
+    for (size_t i = 0; i < ev->filter_count; i++) {
+        const lsapi_filter_field *f = &ev->filter_fields[i];
+        const char *a = (const char *)filter + f->offset, *b = (const char *)payload + f->payload_offset;
+        if (!*(const bool *)((const char *)filter + f->has_offset)) continue;
+        switch (f->kind) {
+        case LSAPI_T_BOOL:
+            if (*(const bool *)a != *(const bool *)b) return 0;
+            break;
+        case LSAPI_T_INT:
+            if (*(const int64_t *)a != *(const int64_t *)b) return 0;
+            break;
+        case LSAPI_T_ENUM:
+            if (*(const int *)a != *(const int *)b) return 0;
+            break;
+        case LSAPI_T_STRING: {
+            const lsapi_str *x = (const lsapi_str *)a, *y = (const lsapi_str *)b;
+            if (x->len != y->len || (x->len && memcmp(x->ptr, y->ptr, x->len))) return 0;
+            break;
+        }
+        default: return 0;
+        }
+    }
+    return 1;
 }
 
 /* An event's on(listener, options): magic is the event's index in lsapi_events */
@@ -1140,11 +1277,22 @@ static JSValue api_on(JSContext *cx, JSValueConst this_val, int argc, JSValueCon
     const lsapi_event_info *ev = &lsapi_events[magic];
     char what[128];
     member_what(what, sizeof what, ev->ns, ev->name, ".on()");
-    if (!sub_enter(m, what, ev->permission, ev->feature, argc, argv) || !no_options(m, what, argc, argv))
+    if (!sub_enter(m, what, ev->permission, ev->feature, argc, argv)) return JS_EXCEPTION;
+    /* a filtered event's filter (its record, checked as an argument is), or the options (SubscribeOptions) */
+    void *match = NULL;
+    if (ev->filter && argc == 2 && !JS_IsUndefined(argv[1])) {
+        if (!JS_IsFunction(cx, argv[0]))
+            return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s needs a function as its first argument", what);
+        int refused = 0;
+        match = make_filter(m, ev, argv[1], &refused);
+        if (!match && refused) return throw_error(m, LSAPI_E_ARGUMENT, 0, NULL, "%s: %s", what, m->message);
+        if (!match) return JS_EXCEPTION;
+    } else if (!no_options(m, what, argc, argv)) {
         return JS_EXCEPTION;
+    }
     ModRtSub sub;
     memset(&sub, 0, sizeof sub);
-    sub.event = magic, sub.filter = -1, sub.fn = argv[0];
+    sub.event = magic, sub.filter = -1, sub.fn = argv[0], sub.match = match;
     return subscribe(m, what, sub);
 }
 
@@ -1258,6 +1406,7 @@ static void fire_mod(ModRt *m, int event, const lsapi_handle *h, const void *pay
         const ModRtSub *s = &m->subs[i];
         if (s->event != event || JS_IsUndefined(s->fn) || s->round == round) continue;
         if (h && (!s->has_handle || s->handle.id != h->id || s->handle.generation != h->generation)) continue;
+        if (!filter_takes(ev, s->match, payload)) continue;
         JSValue fn = JS_DupValue(m->cx, s->fn);   /* (s may move: a listener can subscribe) */
         JS_UpdateStackTop(m->rt);
         JSValue arg = record_to_js(m, ev->payload, payload, 0);
@@ -1662,6 +1811,12 @@ int modrt_bind(ModRt *m) {
     if (JS_IsException(proto)) return 0;
     JS_FreezeObject(cx, proto);
     JS_SetClassProto(cx, m->handle_class, proto);
+    /* each handle type's prototype: no prototype of its own (as the class's), its methods, its [Symbol.dispose]; frozen
+       by the prelude with the API (it reaches them through the namespace objects' handles only, so freeze them here) */
+    for (int t = 0; t < LSAPI_HANDLE_COUNT; t++) {
+        m->handle_proto[t] = JS_NewObjectProto(cx, JS_NULL);
+        if (JS_IsException(m->handle_proto[t])) return 0;
+    }
     /* Symbol.dispose, read before any of the mod's code runs */
     JSValue global = JS_GetGlobalObject(cx), sym = JS_GetPropertyStr(cx, global, "Symbol");
     JSValue dispose = JS_GetPropertyStr(cx, sym, "dispose");
@@ -1696,11 +1851,19 @@ int modrt_bind(ModRt *m) {
         const lsapi_function *f = &lsapi_functions[i];
         if (f->ns < 0) continue;   /* (a handle's method: on each handle's object, handle_object) */
         ok = put(cx, m->ns[f->ns], f->name, JS_NewCFunctionMagic(cx, api_call, f->name, 0, JS_CFUNC_generic_magic, i));
+        if (ok && f->method >= 0 && f->method < LSAPI_HANDLE_COUNT) {
+            JSValue fn = JS_NewCFunctionMagic(cx, api_proto_method, f->name, 0, JS_CFUNC_generic_magic, i);
+            ok = put(cx, m->handle_proto[f->method], f->name, JS_DupValue(cx, fn));
+            if (ok && f->dispose)
+                ok = JS_DefinePropertyValue(cx, m->handle_proto[f->method], m->atom_dispose, JS_DupValue(cx, fn), 0) >= 0;
+            JS_FreeValue(cx, fn);
+        }
     }
     for (int i = 0; ok && i < LSAPI_FILTER_COUNT; i++) {
         const lsapi_filter_info *fi = &lsapi_filters[i];
         ok = put(cx, m->ns[fi->ns], fi->name, JS_NewCFunctionMagic(cx, api_filter, fi->name, 1, JS_CFUNC_generic_magic, i));
     }
+    for (int t = 0; ok && t < LSAPI_HANDLE_COUNT; t++) ok = JS_FreezeObject(cx, m->handle_proto[t]) >= 0;
     for (int i = 0; ok && i < LSAPI_EVENT_COUNT; i++) {
         const lsapi_event_info *ev = &lsapi_events[i];
         if (ev->ns < 0) continue;   /* (a handle's event: on each handle's object) */

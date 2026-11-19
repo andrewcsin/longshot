@@ -197,6 +197,29 @@
   // What names a member in a message: "longshot/game flags.get()", as the C bindings name it
   const what = (ns, name, suffix) => ns.module + " " + (ns.parent ? ns.member + "." : "") + name + suffix;
 
+  // Handles (types.toml [[handle]]): objects with no data of their own and no prototype but their type's, whose only
+  // members are their methods (as host/modapi/bindings.c makes them). What a handle is, {$handle, id, generation} as the
+  // fake game's services give it, stays here where the script cannot reach it; a handle argument must be one of these.
+  const handleWire = new WeakMap();
+  const handleProtos = Object.create(null);
+  for (const h of schema.handles || [])
+    handleProtos[h.name] = Object.create(null);
+  function makeWireHandle(w) {
+    return makeHandle(w.$handle, w.id, { $handle: w.$handle, id: w.id, generation: w.generation });
+  }
+  // (a result or a payload from the fake game: its handles made objects, everywhere inside it)
+  function fromWire(v) {
+    if (Array.isArray(v))
+      return v.map(fromWire);
+    if (v !== null && typeof v === "object") {
+      if (typeof v.$handle === "string" && v.$handle in handleProtos)
+        return makeWireHandle(v);
+      for (const k of Object.keys(v))
+        v[k] = fromWire(v[k]);
+    }
+    return v;
+  }
+
   // A function of a namespace (self undefined), or a handle's method (self its id, which the fake gets first). name is
   // what messages call it: "longshot/game flags.get()", "CameraOverride.setPosition()"
   function makeFunction(f, name, self) {
@@ -225,6 +248,14 @@
             sent.push(null);
             continue;
           }
+          if (fixed[i].type.kind === "handle") {   // (one the API gave, of its type: never a look-alike object)
+            const w = (args[i] !== null && typeof args[i] === "object") ? handleWire.get(args[i]) : undefined;
+            if (!w || w.$handle !== fixed[i].type.name)
+              throw makeError("ArgumentError", name + ": argument " + (i + 1) + " is not a " + fixed[i].type.name
+                + " (a handle the API gave)");
+            sent.push(w);
+            continue;
+          }
           const err = checkValue(schema, fixed[i].type, args[i], name + "'s " + fixed[i].name);
           if (err)
             throw makeError("ArgumentError", err);
@@ -249,7 +280,7 @@
           sent.unshift(self);
         let value;
         try {
-          value = ask("call", f.path, JSON.stringify(sent));
+          value = fromWire(ask("call", f.path, JSON.stringify(sent)));
         } catch (err) {
           if (cb)
             callbackRelease(cb);
@@ -269,6 +300,8 @@
           return undefined;
         if (f.returns.kind === "handle")
           return makeHandle(f.returns.name, value);
+        if (f.returns.kind === "list" && f.returns.of.kind === "record")
+          return freezeRecord(value);   // (a list of records is snapshots: frozen, each and all, as in the game)
         if (f.cache === "frame") {
           freezeRecord(value);
           cached = { frame: ask("frame", "", ""), value };
@@ -305,10 +338,13 @@
     }
   }
 
-  // A handle's object (types.toml [[handle]]): its methods, its events, and [Symbol.dispose] its release, frozen
-  function makeHandle(typeName, id) {
+  // A handle's object (types.toml [[handle]]): of its type's prototype (the namespace's methods that take it first), its
+  // own methods and events (self, the id, goes to the fake first), and [Symbol.dispose] its release, frozen. wire is what
+  // crosses back when it is an argument ({ $handle, id, generation }: the actors' and rules' services give it so)
+  function makeHandle(typeName, id, wire) {
     const h = schema.handles.find((x) => x.name === typeName);
-    const obj = {};
+    const obj = Object.create(handleProtos[typeName] || null);
+    handleWire.set(obj, wire || { $handle: typeName, id });
     for (const f of h.functions)
       obj[f.name] = makeFunction(f, typeName + "." + f.name + "()", id);
     for (const e of h.events) {
@@ -332,6 +368,8 @@
         },
       });
     }
+    if (!h.release)   // (a game object's: no release, its methods say when it is gone)
+      return Object.freeze(obj);
     // (released, its events' subscriptions go with it, as the host drops them: they would never fire again)
     const release = obj[h.release];
     obj[h.release] = { [h.release]() {
@@ -425,7 +463,17 @@
         if (arguments.length > 2)
           throw makeError("ArgumentError", name + " takes a listener and its options, given " + arguments.length
             + " arguments");
-        if (options !== undefined) {
+        // a filtered event's filter: its record, checked as an argument is, kept as the fields it gave
+        let filter = null;
+        if (e.filter && options !== undefined) {
+          const err = checkValue(schema, { kind: "record", name: e.filter }, options, name + "'s filter");
+          if (err)
+            throw makeError("ArgumentError", err);
+          filter = {};
+          for (const k of Object.keys(options))
+            if (options[k] !== undefined)
+              filter[k] = options[k];
+        } else if (options !== undefined) {
           if (options === null || typeof options !== "object")
             throw makeError("ArgumentError", name + ": its options are an object (SubscribeOptions)");
           const keys = Object.keys(options);
@@ -434,7 +482,7 @@
               + " in API " + schema.version);
         }
         ask("subscribe", e.path, "");
-        const entry = { listener, active: true };
+        const entry = { listener, active: true, filter };
         if (!listeners.has(e.path))
           listeners.set(e.path, []);
         listeners.get(e.path).push(entry);
@@ -474,6 +522,21 @@
   for (const name of Object.keys(classes))
     Object.defineProperty(modules.longshot, name, { value: classes[name], writable: false, enumerable: true,
       configurable: false });
+  // each handle's methods: its module's functions with the handle first, and its [Symbol.dispose]
+  for (const ns of schema.namespaces)
+    for (const f of ns.functions) {
+      if (!f.method)
+        continue;
+      const fn = objects[ns.name][f.name];
+      const method = { [f.name](...args) {
+        return fn(this, ...args);
+      } }[f.name];
+      Object.defineProperty(handleProtos[f.method], f.name, { value: method, enumerable: true });
+      if (f.dispose)
+        Object.defineProperty(handleProtos[f.method], Symbol.dispose, { value: method });
+    }
+  for (const name of Object.keys(handleProtos))
+    freeze(handleProtos[name]);
 
   // ---- longshot/ui's native part, as host/modapi/ui.c modui_js_define makes it (commit, onEvents), with the two the
   // reconciler asks the host for (requestFlush, and settings: longshot/settings' own, as host/modapi/ui_module.c gives it):
@@ -598,11 +661,15 @@
       }
     }
     const faults = [];
+    const raw = JSON.parse(payloadText);
     for (const entry of (listeners.get(path) || []).slice()) {
       if (!entry.active)
         continue;
+      // (a filtered event: only the payloads equal to every field the listener's filter gave)
+      if (entry.filter && Object.keys(entry.filter).some((k) => raw[k] !== entry.filter[k]))
+        continue;
       try {
-        const r = entry.listener(JSON.parse(payloadText));
+        const r = entry.listener(fromWire(JSON.parse(payloadText)));
         if (r !== null && typeof r === "object" && typeof r.then === "function")
           r.then(undefined, (err) => bridge("fault", path, JSON.stringify(describe(err))));
       } catch (err) {

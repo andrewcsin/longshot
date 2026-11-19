@@ -778,6 +778,8 @@ static void on_update(void *user, uint64_t frame) {
     if (!modrt_nrunning) {   /* (the snapshots the renderer gave back after the last mod went: freed, one load when none) */
         modui_frame_end();
         modrt_input_settle();   /* (nothing of a mod's input left: the game's own read and mouse; a few loads when none) */
+        modrt_actors_frame();   /* (the last mod gone: the actors' site off, and its rules out of the game: a load each) */
+        modrt_rules_frame();
         return;
     }
     if (frame_payload.frame != (int64_t)(frame & (uint64_t)LSAPI_INT_MAX)) {   /* (frame's ran first this frame) */
@@ -788,12 +790,14 @@ static void on_update(void *user, uint64_t frame) {
     }
     lsapi_fire_game_update(&frame_payload);
     modrt_items_frame();    /* (items.checked and items.granted: their order is after update's, items.toml) */
-    modrt_settings_fire();  /* (settings.changed, order 5: host/modapi/settings.c) */
-    modrt_perms_fire();     /* (permissions.changed, order 6: host/modapi/perms.c) */
-    modrt_input_frame();    /* (the actions' and the pointer's events, orders 7 to 9, then the pad's filters: input.c) */
+    modrt_actors_frame();   /* (actors.removed, spawned and died, orders 5 to 7: after the items'; host/modapi/actors.c) */
+    modrt_settings_fire();  /* (settings.changed, order 8: host/modapi/settings.c) */
+    modrt_perms_fire();     /* (permissions.changed, order 9: host/modapi/perms.c) */
+    modrt_input_frame();    /* (the actions' and the pointer's events, orders 10 to 12, then the pad's filters: input.c) */
     modui_update_end();     /* (each mod's UI batch, once, after its update listeners: longshot/ui's requestFlush) */
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
-    modrt_dev_frame();      /* (dev.reloading, order 10, and the reloads: stopped here, reaped below, started next frame) */
+    modrt_rules_frame();    /* (the rules added or removed this frame, to the game's table: host/modapi/rules.c) */
+    modrt_dev_frame();      /* (dev.reloading, order 13, and the reloads: stopped here, reaped below, started next frame) */
     modrt_frame_end();
     publish_stats();
     modrt_reap(on_gone);

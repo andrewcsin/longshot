@@ -251,6 +251,109 @@ fields = [
   { name = "key", type = "string?", doc = "The key that mod gave the grant, when it gave one." },
 ]
 
+# ---- handles: a game object or a mod's resource the script holds by reference (an id and a generation in the host,
+# never an address). A handle's methods are its module's functions that take it first (method = true there) ----
+
+[[handle]]
+name = "Actor"
+since = "0.1"
+doc = """One of the game's live actors: Link, an enemy, a character, an object with behaviour. It stays the same \
+actor for as long as the game keeps it; once the actor is gone (`actors.removed`), its methods say so (`info()` is \
+null, `alive()` false), and a handle never reaches another actor that takes its place."""
+
+[[handle]]
+name = "Rule"
+since = "0.1"
+doc = """A data rule a mod set (`rules.damageTaken.add(...)`): it applies until it is removed, with `remove()`, at the \
+end of a `using` block, or when the mod stops."""
+
+# ---- rules (docs/modding/rules.md): data, never functions, applied in C on the game's threads ----
+
+[[enum]]
+name = "DamageSourceKind"
+since = "0.1"
+doc = "Who dealt a hit, as far as the game says: Link, or anything else (an enemy, a trap, a fall)."
+values = [
+  { name = "player", doc = "Link dealt it: his sword, an arrow, a bomb he threw." },
+  { name = "other", doc = "Anything else." },
+]
+
+[[record]]
+name = "DamageRange"
+since = "0.1"
+options = true
+doc = "A range of hits, in quarter hearts, both ends included; an end left out is open."
+fields = [
+  { name = "min", type = "QuarterHearts", doc = "The smallest hit it holds, 0 or more." },
+  { name = "max", type = "QuarterHearts", doc = "The largest hit it holds, 0 or more." },
+]
+
+[[record]]
+name = "DamageWhere"
+since = "0.1"
+options = true
+doc = """Which hits a rule applies to: every field given must hold (a field left out holds for every hit). The hit is \
+the game's own, before any rule changed it."""
+fields = [
+  { name = "target", type = "string", doc = "The hit actor's type, by the game's own name (an actor's `type`, such as `Enemy_Octorok`). Link is `Player`." },
+  { name = "sourceKind", type = "DamageSourceKind", doc = "Who dealt it. (Unconfirmed in the game: docs/actors.md.)" },
+  { name = "damage", type = "DamageRange", doc = "How big the hit is." },
+]
+
+[[record]]
+name = "DamageRule"
+since = "0.1"
+options = true
+doc = """A damage rule: data the game applies to each hit it matches, on the game's own threads, with no script \
+running then. The rules that match a hit combine in a fixed way (docs/modding/rules.md): every `scale` multiplies the \
+hit, in the mods' load order, and the result is rounded to a quarter heart; then every `add` is added; then the hit is \
+held to at least the largest `min` and at most the smallest `max`, and never below 0. A rule never heals: a hit \
+becomes at most a hit of 0."""
+fields = [
+  { name = "scale", type = "number", doc = "Multiplies the hit: 0 to 1000 (0.5 halves it, 2 doubles it)." },
+  { name = "add", type = "QuarterHearts", doc = "Added to the hit after every scale, -1000 to 1000 (negative takes off)." },
+  { name = "min", type = "QuarterHearts", doc = "The hit is at least this, 0 to 1000." },
+  { name = "max", type = "QuarterHearts", doc = "The hit is at most this, 0 to 1000." },
+  { name = "where", type = "DamageWhere", doc = "Which hits it applies to; left out, every hit of its side." },
+]
+
+# ---- actors (docs/modding/actors.md; what the game gives and how sure it is: docs/actors.md) ----
+
+[[record]]
+name = "ActorFilter"
+since = "0.1"
+options = true
+doc = "Which actors: every field given must equal the actor's; a field left out matches every actor."
+fields = [
+  { name = "type", type = "string", doc = "The actor's type, by the game's own name, such as `Enemy_Octorok`." },
+]
+
+[[record]]
+name = "ActorInfo"
+since = "0.1"
+doc = """One actor as it was at this frame's serial point: a snapshot, frozen. Reading it again later gives the same \
+values; ask `info()` or `actors.list()` in a later frame for new ones."""
+fields = [
+  { name = "actor", type = "Actor", doc = "The actor, to ask again later (`info()`, `alive()`)." },
+  { name = "key", type = "string", doc = "A text naming this actor, the same in each of its snapshots and events and never another actor's: to keep things by actor (a Map's key, a list's key). A handle itself is not compared." },
+  { name = "type", type = "string", doc = "Its type, by the game's own name (`Player` for Link, `Enemy_Octorok`); empty when it could not be read." },
+  { name = "position", type = "Vec3?", doc = "Where it is, in metres; null when it could not be read." },
+  { name = "life", type = "QuarterHearts?", doc = "Its health; null for an actor that has none, or when it could not be read." },
+  { name = "maxLife", type = "QuarterHearts?", doc = "Its most health; null as for life." },
+  { name = "frame", type = "int", doc = "The game frame this snapshot is of." },
+]
+
+[[record]]
+name = "ActorEvent"
+since = "0.1"
+doc = "What `actors.spawned`, `actors.removed` and `actors.died` carry."
+fields = [
+  { name = "actor", type = "Actor", doc = "The actor. After `removed`, its methods say it is gone." },
+  { name = "key", type = "string", doc = "The actor's key, as its snapshots (`ActorInfo.key`) have it." },
+  { name = "type", type = "string", doc = "Its type, by the game's own name; empty when it could not be read." },
+  { name = "frame", type = "int", doc = "The game frame it was seen at." },
+]
+
 # ---- interfaces ----
 # Functions written once and bound by each namespace that says `implements = "<Name>"`: each binding is an object
 # (in Lua, a table) with the same members, every one a plain function that needs no `this` (no `self` in Lua), and
@@ -537,7 +640,7 @@ name = "pressed"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 7
+order = 10
 payload = "ActionEvent"
 doc = "The action went down this frame (its key or its buttons, whichever came first)."
 
@@ -546,7 +649,7 @@ name = "released"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 8
+order = 11
 payload = "ActionEvent"
 doc = "The action went up this frame."
 
@@ -569,7 +672,7 @@ name = "moved"
 since = "0.1"
 permission = "none"
 phase = "acquire"
-order = 9
+order = 12
 payload = "PointerMoved"
 doc = "The mouse moved since the last frame, while the capture applies (not while the Insert menu is open)."
 
@@ -624,3 +727,21 @@ since = "0.1"
 permission = "none"
 contexts = ["mod"]
 doc = "Lets the game run again (when no other mod holds it still). A second release does nothing."
+
+[[interface]]
+name = "DamageRules"
+since = "0.1"
+doc = """A side of the damage rules: the hits Link takes (`rules.damageTaken`) or those every other actor takes \
+(`rules.damageDealt`). Rules are data (docs/modding/rules.md): set ahead of time, applied by the game to each hit on its \
+own threads; a rule never calls the mod."""
+
+[[interface.function]]
+name = "add"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Adds a rule on this side. It applies from the next frame (the rules are handed to the game at the frame's serial \
+point, after `update`) until it is removed or the mod stops. A mod has at most 64 rules at once."""
+params = [{ name = "rule", type = "DamageRule", doc = "The rule: what it does to a hit, and which hits." }]
+returns = { type = "Rule", doc = "The rule, to remove later (`remove()`, or `using`)." }
+throws = ["LimitError"]

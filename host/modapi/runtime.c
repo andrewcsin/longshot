@@ -255,6 +255,7 @@ ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t h
     m->make_error = JS_UNDEFINED;
     for (int i = 0; i < LSAPI_NS_COUNT; i++) m->ns[i] = JS_UNDEFINED;
     for (int i = 0; i < LSAPI_FN_COUNT; i++) m->cache[i].value = JS_UNDEFINED;
+    for (int i = 0; i <= LSAPI_HANDLE_COUNT; i++) m->handle_proto[i] = JS_UNDEFINED;
     m->js_modules = JS_UNDEFINED;
     m->call_promise = JS_UNDEFINED;
     m->rt = JS_NewRuntime2(&heap_functions, &m->heap);
@@ -367,13 +368,15 @@ int modrt_run_entry(ModRt *m, const char *entry, char *why, size_t why_cap) {
 
 void modrt_free_values(ModRt *m) {
     if (!m->cx) return;
-    for (int i = 0; i < m->nsubs; i++) JS_FreeValue(m->cx, m->subs[i].fn), m->subs[i].fn = JS_UNDEFINED;
+    for (int i = 0; i < m->nsubs; i++) modrt_sub_clear(m, &m->subs[i]);
     m->nsubs = 0, m->livesubs = 0;
     drop_rejections(m);
     JS_FreeValue(m->cx, m->display);
     JS_FreeValue(m->cx, m->make_error);
     m->display = m->make_error = JS_UNDEFINED;
     for (int i = 0; i < LSAPI_NS_COUNT; i++) JS_FreeValue(m->cx, m->ns[i]), m->ns[i] = JS_UNDEFINED;
+    for (int i = 0; i <= LSAPI_HANDLE_COUNT; i++)
+        JS_FreeValue(m->cx, m->handle_proto[i]), m->handle_proto[i] = JS_UNDEFINED;
     JS_FreeValue(m->cx, m->js_modules);
     m->js_modules = JS_UNDEFINED;
     for (int i = 0; i < LSAPI_FN_COUNT; i++) JS_FreeValue(m->cx, m->cache[i].value), m->cache[i].value = JS_UNDEFINED;
@@ -395,6 +398,7 @@ void modrt_destroy(ModRt *m) {
     modrt_input_gone(m);   /* (its actions, filters' claims and pointer capture: input.c) */
     modrt_camera_gone(m);  /* (its camera override and pause: the game's view back at once; camera.c) */
     modrt_claims_gone(m);
+    modrt_rules_mod_gone(m);   /* (its data rules: out of the game's table at the next frame, rules.c) */
     if (m->cx) {
         modrt_free_values(m);
         JS_FreeContext(m->cx);

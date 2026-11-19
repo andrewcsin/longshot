@@ -21,6 +21,7 @@
 #include "game/flags.h"   /* (the game's flags: Link's age, the map, the songs, the Discord status's numbers) */
 #include "game/player.h"  /* (Link's update seen: game_player_seen) */
 #include "game/state.h"   /* (GAME_PLAYER_PRESENT_NS) */
+#include "game/items.h"   /* (the Inventory page's pouch calls; the save requests told to the item service) */
 #include "game_layout.h"
 #include "options_path.h"
 #include "hos_wide_size.h"   /* (the widescreen picture's size, shared with the Insert menu) */
@@ -666,6 +667,7 @@ int hos_oot_trace_save(Ctx *c) {
     /* the game's save moment for the script mods' storage.save: its data as it is now goes with this save, committed when
        the game has written the slot (host/modapi/storage.c; nothing when no script mod started) */
     modstore_note(MODSTORE_REQUEST, -1);
+    game_items_note_save();   /* (the item service's grants given before it are in this save: host/game/items.h) */
     return 0;
 }
 
@@ -708,44 +710,12 @@ void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {
 }
 
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
-/* OneShotAddOrRemovePouchContent (f_828d4a70) for one pouch content by actor name: delta > 0 adds, < 0 removes.
-   Returns the event status (top bits of the result word), or -1 when the pouch is not ready. */
-static int oot_pouch_change(Ctx *c, const char *name, int delta) {
-    const uint64_t pouch_singleton = recomp_load64(c, 0x84c9e0d0ULL);
-    const uint64_t state_singleton = recomp_load64(c, 0x84c9e2a8ULL);
-    const uint64_t actor_db = recomp_load64(c, 0x84eb6888ULL);
-    const uint64_t actor_info = recomp_load64(c, 0x84e8c060ULL);
-    if (!game_has(0x828d4a70ULL) || !pouch_singleton || !recomp_load64(c, pouch_singleton) ||
-        !state_singleton || !recomp_load64(c, state_singleton) || !actor_db || !actor_info || !delta ||
-        strlen(name) >= 0x60) return -1;
+/* One pouch content by actor name, through the item service (host/game/items.h, which holds the game's addresses): delta > 0
+   adds, < 0 removes, with OneShotAddOrRemovePouchContent. Returns the event status, or -1 when the pouch is not ready. */
+static int oot_pouch_change(Ctx *c, const char *name, int delta) { return game_items_pouch_change(c, name, delta); }
 
-    // OneShotAddOrRemovePouchContent reads the event parameters through pointers.
-    const uint64_t event = (c->x[31] - 0xe0) & ~0xfULL;
-    memset(A64_PTR(event), 0, 0xe0);
-    memcpy(A64_PTR(event + 0x80), name, strlen(name) + 1);
-    recomp_store64_sp(c, event + 0x20, event + 0x60);
-    recomp_store64_sp(c, event + 0x30, event + 0x70);
-    recomp_store64_sp(c, event + 0x38, event + 0x68);
-    recomp_store64_sp(c, event + 0x48, event + 0x74);
-    recomp_store64_sp(c, event + 0x50, event + 0x74);
-    recomp_store64_sp(c, event + 0x60, event + 0x80);
-    recomp_store64_sp(c, event + 0x68, 0x83f0a6d8ULL); // Script
-    recomp_store32_sp(c, event + 0x70, (uint32_t)delta);
-    if (!game_call(c, 0x828d4a70ULL, event, 1, (const uint64_t[]){event}, NULL)) return -1;
-    return (int)(recomp_load32(c, event + 0x18) >> 30);
-}
-
-/* QueryGetPouchContentNumByActorName (f_82a3c260): f_805b63e0(pouch manager, &name, 0, 0) counts one content. */
-static int oot_pouch_count(Ctx *c, const char *name) {
-    const uint64_t manager = recomp_load64(c, 0x84e98e28ULL);
-    if (!manager || !game_has(0x805b63e0ULL) || strlen(name) >= 0x60) return -1;
-    const uint64_t frame = (c->x[31] - 0x80) & ~0xfULL;
-    memcpy(A64_PTR(frame + 0x10), name, strlen(name) + 1);
-    recomp_store64_sp(c, frame, frame + 0x10);
-    uint64_t n;
-    if (!game_call(c, 0x805b63e0ULL, frame, 4, (const uint64_t[]){manager, frame, 0, 0}, &n)) return -1;
-    return (int)(int32_t)n;
-}
+/* How many of one pouch content Link holds (the pouch manager's count, through the item service); -1 when not known. */
+static int oot_pouch_count(Ctx *c, const char *name) { return game_items_pouch_count(c, name); }
 
 static void oot_edit_pouch(Ctx *c, int action) {
     static const char *const items[] = {

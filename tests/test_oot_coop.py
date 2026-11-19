@@ -91,10 +91,12 @@ PIECES = [
     "enum {\n    C_BOOL", "#define S_POUCH", "#define M_STOCK", "#define S_FIRST_GET", "#define S_DUNGEON", "#define M_SMALL_KEYS",
     "#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY",
     "#define S_CAPACITY", "#define S_TREASURE_BOX", "#define S_HINT_BALLOON", "#define S_GUIDE_NEW", "#define S_GUIDE_END", "#define S_FIRST_TALK", "#define S_SPECIAL_TALK", "#define F_RUPEES", "#define F_MAGIC_SIZE", "#define F_LIFT_GRADE", "#define F_EQUIP_OCARINA", "#define F_OCARINA_FAIRY",
-    "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define F_CURRENT_MAP", "#define BOSS_ASK", "#define CAP_RUPEES", "#define SCENE_UNSEEN", "enum { SCENE_STORY",
+    "#define F_OCARINA_TIME", "#define F_PLAY_CLOCK", "#define F_LOADING", "#define F_CURRENT_MAP", "#define BOSS_ASK", "#define GUARD_ASK", "#define CAP_RUPEES", "#define SCENE_UNSEEN", "enum { SCENE_STORY",
     "static const uint32_t transition_flags[]", "static const uint32_t song_flags[]", "static const uint32_t heart_reward_flags[]",
     "static const uint32_t unshared_flags[]", "enum { BOSS_N", "typedef struct { uint32_t hash; uint8_t end; } BossFlag;", "typedef struct {\n    const char *name, *scene;",
-    "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "static const uint32_t code_read_scenes[]", "static const CoopSceneKind seen_kinds[]", "static const uint32_t code_read_hints[]", "static const uint32_t lift_values[]", "static const uint32_t lift_items[]",
+    "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "enum { GUARD_N", "typedef struct { uint32_t hash; uint8_t scene; } GuardFlag;",
+    "static const char *const guard_scenes[GUARD_SCENES]", "static const GuardFlag guard_flags[GUARD_N]",
+    "static const uint32_t code_read_scenes[]", "static const CoopSceneKind seen_kinds[]", "static const uint32_t code_read_hints[]", "static const uint32_t lift_values[]", "static const uint32_t lift_items[]",
     "static const uint32_t quest_counts[]", "static const uint32_t own_counts[]", "static const struct { uint32_t count, cap_member; } ammo[]",
     "static int in_list(", "#define COOP_FLAG_IN(", "typedef struct {\n    uint32_t hash;", "typedef struct { uint32_t *h; unsigned cap; } HSet;",
     "static void hset_add(", "static int hset_has(", "typedef struct { HSet first_get", "typedef struct { uint32_t hash; int32_t value; uint32_t frame;",
@@ -112,7 +114,8 @@ PIECES = [
     "static const char *const ocarina_names[2]", "enum { OCARINA_WAIT", "static int item_held(", "static int ocarina_known(", "static void ocarina_wish(", "static void ocarina_drop(",
     "static int mend_ocarina(", "enum { METER_WAIT",
     "static const char *const meter_items[2]", "static int events_idle(", "enum { EVENT_HOLD_MS", "static void events_forget(", "static int events_hold(",
-    "static void boss_clear(", "static int boss_hold(", "static int boss_apply(", "static void meter_clear(", "static void meter_note(", "static int mend_meter(",
+    "static void boss_clear(", "static int boss_hold(", "static int boss_apply(", "static void guard_clear(", "static int guard_of(", "static int guard_hold(", "static int guard_apply(",
+    "static void meter_clear(", "static void meter_note(", "static int mend_meter(",
     "static uint64_t link_equipment(", "static int mend_equip(",
     "static int check_table(", "static uint32_t limit_fn(",
     "static const char *kit_consent_why(",
@@ -138,6 +141,9 @@ OPTIONAL_PIECES = {"#define S_HINT_BALLOON", "#define S_GUIDE_NEW", "#define S_G
                    "#define F_CURRENT_MAP", "#define BOSS_ASK", "enum { BOSS_N", "typedef struct { uint32_t hash; uint8_t end; } BossFlag;", "typedef struct {\n    const char *name, *scene;",
                    "static const BossSet boss_sets[BOSS_N]", "static int boss_own(", "static int boss_proof_of(", "static int ring_room_n(", "static void boss_clear(", "static int boss_hold(",
                    "static int boss_apply("}
+# (a dungeon's guard flags, held while this game is inside the dungeon that owns them: a source before it lacks them)
+OPTIONAL_PIECES |= {"#define GUARD_ASK", "enum { GUARD_N", "typedef struct { uint32_t hash; uint8_t scene; } GuardFlag;", "static const char *const guard_scenes[GUARD_SCENES]",
+                    "static const GuardFlag guard_flags[GUARD_N]", "static void guard_clear(", "static int guard_of(", "static int guard_hold(", "static int guard_apply("}
 # (the HUD's refresh of a dungeon's map, compass and boss key: a source before it lacks them)
 OPTIONAL_PIECES |= {"#define M_GET_MAP", "#define M_GET_COMPASS", "#define M_GET_BOSS_KEY", "static void pick_hud(", "static void add_nested_hud(", "enum { HUD_REFRESH_MS",
                     "static void hud_note(", "int hos_oot_coop_hud_due("}
@@ -529,13 +535,49 @@ def chest_wiring(coop):
     return problems
 
 
+def guard_wiring(coop, docs):
+    """What a dungeon's guard flags need outside the cut-out pieces (the list of what is missing; empty when it all is there): the progress writer holds a guard flag back
+    when the game has not got it and answers the ask for the held ones; the present asks for them through the progress ticket, once a frame and only while one is held;
+    every bind forgets them; they are held and set by the map's name and by the game's own setter; and docs/coop.md says what a guard flag is, where it is held, where
+    it is set and what the hold does not do."""
+    problems = []
+
+    def part(marker):
+        return piece(coop, marker) if coop.count(marker) == 1 else ""
+
+    def need(ok, text):
+        if not ok:
+            problems.append(text)
+
+    need("static const GuardFlag guard_flags[GUARD_N]" in coop, "host/oot_coop.c has no guard flags (guard_flags)")
+    apply_text = part("static void apply(")
+    need("    if (allowed && G.guard_held) {" in apply_text and "const CoopApply ask = {.cat = COOP_CAT_N, .hash = GUARD_ASK};\n        coop_gameplay_dispatch(&G.gameplay, &ticket, &ask, sizeof ask, &game);\n    }" in apply_text,
+         "apply() does not ask for the held guard flags through the progress ticket (GUARD_ASK, once a frame, only with the ticket and while G.guard_held)")
+    need("guard_clear();" in part("static void bind_tables("), "a bind does not forget the guard flags the room gave (guard_clear in bind_tables)")
+    write_text = part("static int progress_write(")
+    need("guard_hold(" in write_text and "GUARD_ASK" in write_text and write_text.find("apply_value(") < write_text.find("guard_hold("),
+         "progress_write does not hold a guard flag back (after the check that the game lacks it) and answer the ask")
+    need("string_text(" in part("static int guard_hold(") and "string_text(" in part("static int guard_apply("),
+         "the guard flags are not held and set by the map's name (string_text in guard_hold and guard_apply)")
+    need("set_flag(" in part("static int guard_apply(") and "set_flag(" not in part("static int guard_hold("),
+         "the held flags are not set by the game's own setter, in guard_apply alone")
+    section = ""
+    if "\n### A dungeon's guard flags\n" in docs:
+        section = docs[docs.index("\n### A dungeon's guard flags\n") + 1:]
+        ends = [section.index(heading, 5) for heading in ("\n### ", "\n## ") if heading in section[5:]]
+        section = section[: min(ends)] if ends else section
+    for words in ("43", "inside", "outside", "held", "at once", "list's order", "not carried", "each game's own"):
+        need(words in section, "docs/coop.md's section 'A dungeon's guard flags' does not say %r" % words)
+    return problems
+
+
 def run_mutation(a, host, coop, docs, temp, name):
     """One broken copy of host/oot_coop.c (MUTATIONS[name]): (name, whether it was caught, the first line of what caught it)."""
     old, new = MUTATIONS[name]
     if coop.count(old) != 1:
         raise SystemExit("mutation anchor missing or ambiguous: %s (%d): %s" % (name, coop.count(old), old[:70]))
     broken = coop.replace(old, new, 1)
-    if boss_wiring(broken, docs) or hint_wiring(broken) or chest_wiring(broken):
+    if boss_wiring(broken, docs) or hint_wiring(broken) or chest_wiring(broken) or guard_wiring(broken, docs):
         return name, True, "the wiring check fails"
     # (a broken copy compiles without -Werror and without the sanitizers, and may leave a variable unused: only the real source is held to them)
     extra, r = run_fixture(a, host, broken, temp, name, [["-Wno-error"]])
@@ -577,6 +619,7 @@ def main():
     boss_problems = boss_wiring(coop, (a.source_root.resolve() / "docs" / "coop.md").read_text(encoding="utf-8"))
     boss_problems += hint_wiring(coop)
     boss_problems += chest_wiring(coop)
+    boss_problems += guard_wiring(coop, docs)
     boss_problems += fairy_wiring(coop, docs)
     for problem in boss_problems:   # (reported, and the fixture still runs: a failing-before run shows the behaviour's checks too)
         print("FAIL: %s" % problem)

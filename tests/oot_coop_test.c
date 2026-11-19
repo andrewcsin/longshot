@@ -1680,6 +1680,9 @@ static void check_chests(Ctx *c) {
 /* a beaten boss: one set for each of the eight bosses (tests/oot_coop_boss_checks.h) */
 #include "oot_coop_boss_checks.h"
 
+/* a dungeon's 43 guard flags: held while this game is inside the dungeon that owns them (tests/oot_coop_guard_checks.h) */
+#include "oot_coop_guard_checks.h"
+
 /* ---- story scenes (host/coop_scenes.h): the played flags a game keeps its own unless the room shares them */
 static int cmp_u32(const void *a, const void *b) { const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
 static void set_scenes(const uint32_t *hashes, size_t n) {
@@ -3054,6 +3057,7 @@ int main(int argc, char **argv) {
 
     check_boss_sets(&c);
     check_boss_proof_is_not_a_scene();
+    check_guard_flags(&c);
     check_consent_publication();
     check_consent_keep_publication();
     check_consent_relax_publication();

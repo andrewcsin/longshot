@@ -324,7 +324,8 @@ def collect(exefs, game, work=None, log=print, user=None, mods=None):
         # (read only what is built in or checked: the module of a mod that is on and accepted. A mod not accepted, or whose
         # code cannot be read, is listed without the file's FNV-1a and never read; the bytes read are those its mod's hash was
         # made of, exefs_patches.code_bytes, bounded as it is)
-        read = not replaced and name not in asks and on
+        hooked = exefs_patches.hooked_mods.get(name)   # (its patch writes where Longshot hooks: the whole mod is refused)
+        read = not replaced and name not in asks and on   # (a refused one too: its line has its FNV-1a, as the game finds it)
         try:
             size = os.path.getsize(src)
         except OSError:
@@ -336,6 +337,8 @@ def collect(exefs, game, work=None, log=print, user=None, mods=None):
             kind, note = ("unsupported", "it replaces the game's %s module: not possible in a translated game" % f.lower()) if on else ("off", "")
         elif name in asks:
             kind, note = "unaccepted", asks[name]
+        elif hooked:
+            kind, note = "unsupported", hooked
         elif not on:
             kind, note = "off", ""
         elif raw is None or len(raw) > MAX_FILE:
@@ -364,6 +367,8 @@ def collect(exefs, game, work=None, log=print, user=None, mods=None):
         entry = {"mod": name, "file": f, "hash": "%08x" % exefs_patches.fnv32(raw) if raw is not None else "", "kind": kind,
                  "note": note, "on": on, "sha1": hashlib.sha1(raw, usedforsecurity=False).hexdigest() if raw is not None else "",
                  "copy": ""}
+        if hooked and not replaced:
+            entry["hooked"] = True   # (exefs_patches.txt: "unsupported+hooked", the game holds the mod back whole)
         if kind == "module":
             entry["copy"] = "%d.%s" % (len(taken) + 1, f.lower())
             taken[entry["copy"]] = raw

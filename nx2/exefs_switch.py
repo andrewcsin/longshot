@@ -38,8 +38,8 @@ both ways, and the game picks one at its start (host/mod_switch.c):
 
 What is not switched, and built in as before (on: applied; off: left out), its files' note saying why:
 - a mod that changes a place where Longshot itself hooks the game's code (exefs_patches.port_sites): the hook is found
-  by its instruction, so it would be missing from the version without the mod. exefs_patches.collect refuses such a file
-  before the plan (port_hooks: Modding API spec 8.4), so this holds only for a caller of plan that has not;
+  by its instruction, so it would be missing from the version without the mod. exefs_patches.collect refuses such a mod
+  whole before the plan (port_hooks: Modding API spec 8.4), so this holds only for a caller of plan that has not;
 - a mod with a code module (exefs/subsdk*, nx2/exefs_modules.py: barred by exefs_patches.collect): the module is built
   in only while its mod is on at the build, and starts with the game whatever a switch says;
 - a mod that writes one of the game's import stubs, or makes one (plt_stub): the lift takes a stub as a call of its

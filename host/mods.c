@@ -124,6 +124,9 @@ typedef struct {
        until it is built in, its RomFS files and cheats too (a mod with its files and without its code is a broken mod).
        hold_back sets it after exefs_status, before the files are indexed */
     int held;
+    int hooked;                             /* a patch of it writes where Longshot hooks the game's code: the build refused the whole
+                                               mod ("unsupported+hooked", spec 8.4), and it is held back whole (hold_back) */
+    char hooked_note[200];                  /* the build's note: the place, its hook and the file that writes it */
     int switch_set;                         /* its switch's byte + 1 when exefs_status turned it on (0 none): off again if held */
     /* (longshot) built in for good, files of it that write bytes a switch writes differently: the switch's plan number, and
        whether this mod was lower in the build's list (its bytes win) or higher (exefs_patches.txt "+over<n>", "+under<n>":
@@ -949,6 +952,11 @@ static int line_plan(const char *kind) {
     const char *end = kind + strcspn(kind, "\t\r\n"), *at = strstr(kind, "+switch");
     return at && at < end ? atoi(at + 7) : -1;
 }
+/* a list line's kind "unsupported+hooked": the build refused the whole mod, a patch of it writing where Longshot hooks */
+static int kind_hooked(const char *kind) {
+    const char *end = kind + strcspn(kind, "\t\r\n"), *at = strstr(kind, "+hooked");
+    return at && at < end;
+}
 /* a built-in file's line: the switches it meets, "+over<n>" or "+under<n>" in its kind, onto m->meets (switch_order) */
 static void line_meets(const char *kind, Mod *m) {
     const char *end = kind + strcspn(kind, "\t\r\n");
@@ -1133,6 +1141,7 @@ static void exefs_status(const char *game_dir) {
                 } else if (line && !strncmp(kind, "unsupported", 11)) {
                     m->module_left++;
                     kind_note(kind, m->module_note, sizeof m->module_note);
+                    if (kind_hooked(kind)) m->hooked = 1, kind_note(kind, m->hooked_note, sizeof m->hooked_note);
                     said = "left out by the build: it cannot be built in";
                 } else if (built && code_hashed(m) && old_line(built, m->name, fd.cFileName, 1)) {   /* (edited since the build) */
                     m->module_old++;
@@ -1204,6 +1213,7 @@ static void exefs_status(const char *game_dir) {
             } else {
                 m->exefs_bad++;
                 kind_note(kind, m->exefs_note, sizeof m->exefs_note);
+                if (kind_hooked(kind)) m->hooked = 1, kind_note(kind, m->hooked_note, sizeof m->hooked_note);
             }
             hos_log("mods: %s: ExeFS %s: %s", m->name, fd.cFileName, sw >= 0 ? "built into the game, switched with its mod"
                     : sw == -2 ? "left out of the game: its mod was off when the game was built"
@@ -1314,10 +1324,12 @@ static void switch_order(void) {
 static void hold_back(void) {
     for (int i = 0; i < nmods; i++) {
         Mod *m = &mods[i];
-        if (!m->enabled || !(m->exefs_waiting || m->module_waiting)) continue;
+        if (!m->enabled || !(m->exefs_waiting || m->module_waiting || m->hooked)) continue;
         m->held = 1;
         if (m->switch_set) switch_on[m->switch_set - 1] = 0;
-        hos_log("mods: %s: waits for a build: %d of its ExeFS files are not in the game as they are now, so none of it is loaded "
+        if (m->hooked && !(m->exefs_waiting || m->module_waiting))
+            hos_log("mods: %s: left out whole: %s (its RomFS files and cheats are not loaded either)", m->name, m->hooked_note);
+        else hos_log("mods: %s: waits for a build: %d of its ExeFS files are not in the game as they are now, so none of it is loaded "
                 "(its RomFS files and cheats neither) until the game is built again", m->name, m->exefs_waiting + m->module_waiting);
     }
 }
@@ -1953,7 +1965,10 @@ static void mod_text(Mod *m) {
     if (m->merged) ADD("%d of its archives %s served as one with other mods' copies. ", m->merged, m->merged == 1 ? "is" : "are");
     if (m->inner_lost) ADD("%d file%s inside them %s taken by a mod lower in the list. ", m->inner_lost, m->inner_lost == 1 ? "" : "s",
                            m->inner_lost == 1 ? "is" : "are");
-    if (m->held && m->enabled)   /* (hold_back: on at the start, its code not in the game; none of it loaded) */
+    if (m->held && m->enabled && m->hooked && !(m->exefs_waiting || m->module_waiting))   /* (refused by the build: spec 8.4) */
+        ADD("Left out: %s, so none of this mod is used, its files and cheats neither. ",
+            m->hooked_note[0] ? m->hooked_note : "it writes where Longshot hooks the game's code");
+    else if (m->held && m->enabled)   /* (hold_back: on at the start, its code not in the game; none of it loaded) */
         ADD("Waits for a build: its code is not in the game yet, so none of this mod is used, its files and cheats neither, until "
             "the game is built again (Longshot Builder). ");
     else if (m->held)   /* (switched off since the start: nothing of it was loaded, nothing will be) */
@@ -1978,15 +1993,15 @@ static void mod_text(Mod *m) {
         ADD("It and %s write the same bytes, and their order changed since the game was built: the game keeps the build's order "
             "(%s's bytes) until it is built again (Longshot Builder). ", m->order_with, m->order_winner);
     if (m->exefs_other) ADD("%d ExeFS patch file%s for another game version. ", m->exefs_other, m->exefs_other == 1 ? " is" : "s are");
-    if (m->exefs_bad) ADD("ExeFS: %s. ", m->exefs_note[0] ? m->exefs_note : "a patch file cannot be applied");
+    if (m->exefs_bad && !m->hooked) ADD("ExeFS: %s. ", m->exefs_note[0] ? m->exefs_note : "a patch file cannot be applied");
     if (m->exefs_said[0]) ADD("ExeFS: %s. ", m->exefs_said);
-    if (m->module_left)
+    if (m->module_left && !m->hooked)
         ADD("%d code module%s left out by the build: %s. ", m->module_left, m->module_left == 1 ? " is" : "s are",
             m->module_note[0] ? m->module_note : "it cannot be built in");
     if (m->game_modules)
         ADD("Its replacement of the game's own %s cannot be loaded: Longshot compiles the game's code ahead of time. ",
             m->game_modules == 1 ? "module" : "modules");
-    if (m->module_left || m->game_modules) {   /* (code the mod's patch files call into stays missing: they find nothing to call) */
+    if ((m->module_left && !m->hooked) || m->game_modules) {   /* (code the mod's patch files call into stays missing: they find nothing to call) */
         const int left = m->module_left + m->game_modules;
         if (m->exefs_files) ADD("Its patch files may do nothing without %s. ", left == 1 ? "it" : "them");
         else if (!m->romfs && !m->cheats && !m->module_built && !m->module_waiting && !m->module_off && !m->asks)

@@ -8,7 +8,9 @@ The zip reader and inflate only, built with MINIZ_NO_ARCHIVE_WRITING_APIS, MINIZ
 MINIZ_NO_STDIO and MINIZ_NO_TIME (nx2/build.py MINIZ_FLAGS). Used by host/mod_archive.c to read a mod's package (`.lsmod`)
 or an emulator mod's plain `.zip` (the Modding API spec, section 5.5) through a read callback of its own. Every check on
 what an archive may hold (names, duplicates, overlapping entries, methods, sizes, ratios, nested archives) is
-host/mod_archive.c's, not miniz's: miniz only finds the entries and inflates them.
+host/mod_archive.c's, not miniz's: miniz only finds the entries and inflates them. host/png_decode.c inflates a texture
+pack's PNG images with its tinfl (texture packs, docs/modding/textures.md): the chunks, their CRCs and every size are that
+file's checks.
 
 `.gitattributes` is ours, not upstream's: the release's LICENSE has CRLF line endings, and the repository's
 `* text=auto eol=lf` would otherwise check it out with LF on some systems and change its bytes.

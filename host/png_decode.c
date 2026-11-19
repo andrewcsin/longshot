@@ -90,6 +90,9 @@ uint8_t *png_decode_rgba(const uint8_t *data, size_t n, uint32_t max_side, uint3
                            (type == 3 && (depth == 1 || depth == 2 || depth == 4 || depth == 8)) ||
                            ((type == 2 || type == 4 || type == 6) && (depth == 8 || depth == 16));
             if (!ok) return fail(why, cap, "colour type %d with %d bits is not a PNG's", type, depth);
+            if (depth == 16 && (w > PNG_DECODE_MAX_SIDE_16 || h > PNG_DECODE_MAX_SIDE_16))   /* (its rows twice an 8-bit one's) */
+                return fail(why, cap, "%ux%u pixels at 16 bits a channel: at most %u on a side; save it with 8 bits a channel",
+                            w, h, PNG_DECODE_MAX_SIDE_16);
         } else if (!memcmp(ty, "PLTE", 4)) {
             if (seen_idat || npalette || len % 3 || !len || len / 3 > 256) {
                 free(idat);

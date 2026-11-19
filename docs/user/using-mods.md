@@ -1,7 +1,7 @@
 # Mods
 
 Longshot loads mods that replace or add the game's files: textures, models, texts, sounds and other data. Mods that
-change the game's code with patch files work too, once the game has been built again with them
+change the game's code with patch files work too, once you accept their warning and the game has been built again with them
 ([below](#mods-that-change-the-games-code)). This page covers installing mods, turning them off, their order and
 checking that they loaded.
 
@@ -101,11 +101,25 @@ Some mods have an `exefs` folder with patch files (`.ips`, `.pchtxt`): a new men
 rate patch. Longshot builds the game's code ahead of time, so such a patch is not read at a start. It goes in when
 the game is built:
 
-1. Put the mod in `mods` as any other.
-2. **Build the game again** into the same folder with Longshot Builder. The build reads your mods and their order,
-   and builds the patches of the mods that are on into the game.
-3. Start the game. The Mods tab says for each mod whether its patches are built into the game or still wait for a
+1. Put the mod in `mods` as any other. **It is off when the game finds it** (its files too), because of what such a
+   mod can do: see the warning below.
+2. On the Mods tab, turn it on. The tab shows its warning instead; **Enter accepts** it and turns the mod on, Esc
+   leaves it off.
+3. **Build the game again** into the same folder with Longshot Builder. The build reads your mods and their order,
+   and builds the patches of the mods that are on, and that you accepted, into the game.
+4. Start the game. The Mods tab says for each mod whether its patches are built into the game or still wait for a
    build.
+
+**The warning, and why.** A patch to the game's code, or a code module (`exefs/subsdk*`), is not checked or limited by
+Longshot in any way: once built in, it runs with everything the game can do. It can crash the game or damage a save,
+and a mod from somewhere you don't trust could do worse. So Longshot asks before it builds a mod's code in: the
+warning says what the mod has (how many patch files and code modules), and accepting it is your choice. Longshot
+remembers what you accepted by the contents of the mod's code files: if they change (a new version of the mod, or
+anything else), the mod is off again and the tab asks again. Mods without code are on when found, as always.
+
+**From an earlier version of Longshot:** a code mod whose patches your last build already put into the game is taken
+as accepted once, without asking, and the log says so: you were already running its code. A code mod that was on but
+not built yet, or whose files changed since that build, asks first.
 
 Until that build, the mod's files load and its code does not, so the mod can look half there (a menu page that does
 nothing). The same is true the other way round: switch such a mod off and its files stop loading at the next start,

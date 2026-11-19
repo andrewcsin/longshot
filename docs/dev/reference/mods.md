@@ -56,6 +56,19 @@ from a mod.
   renamed `longshot_mods.txt.imported`. The build reads the same list by the same rules: `make_game.py --mods <path to
   mods.json>` (the file the launcher names to the game with `HOS_MODS_LIST`) ahead of every other rule, then
   `make_game.py --user <folder>`, `HOS_OPTIONS_FILE`, or the note the game leaves in `modcache/mods_json.txt`.
+- **`accepted`** (in a mod's entry): the code the player accepted, for a mod that changes the game's code (its
+  `exefs` folder has patch files, `.ips` or `.pchtxt`, or code modules, `subsdk*`; any case). A mod with code is off
+  and asks first (the Mods tab's warning) unless this is the hash of its code as it is now; the game writes it when
+  the player accepts, and the build takes a mod's code only when it matches (else the mod's files are `unaccepted` in
+  `exefs_patches.txt`). The hash, `"fnv1a64:"` and 16 lower-case hex digits: FNV-1a 64 (offset basis
+  `0xcbf29ce484222325`, prime `0x100000001b3`) over the mod's code files in the order of their names' bytes, each as
+  its name's UTF-8 bytes, a 0 byte, its size as 8 bytes little-endian, and its bytes (`host/mods.c` `code_hash`,
+  `nx2/exefs_patches.py` `code_hash`). It tells a change, not an attack: whoever can change a mod's files can change this
+  file too. A launcher that shows the same warning writes the same field; a launcher that does not leaves it alone, and
+  the game asks. **Migration:** an entry with no `accepted` whose every patch file, as it is now, the game folder's last
+  build applied (`exefs_patches.txt`: `code`, `data` or `empty`, the same FNV-1a 32 of its bytes), and which has no code
+  module, is taken as accepted once: the game writes the hash at that start and logs it; the build takes it the same
+  way until then. A mod that is on but was never built, or whose files changed since, asks.
 - **Lookup.** Paths are matched with `/` and lower case. Two files in one mod that differ only by case: which wins is
   not defined.
 - **Links.** Inside a mod, links to folders (including a linked `romfs`) are not followed; links to files are. Finding
@@ -65,6 +78,17 @@ from a mod.
 
 A path no mod supplies falls back to the game's file; a folder cannot replace a file. `HOS_FS_OVERLAY` (a test switch)
 is looked at after mods and wins over them.
+
+## Mods that change the game's code: the warning
+
+A mod's `exefs` patches and code modules are built into the game's code, where nothing checks or limits them: they run
+with everything the game can do, so they can crash it, damage a save, or do worse if the mod came from somewhere
+untrustworthy. Such a mod is off when found, and the Mods tab shows the player a warning before it is turned on: what
+the mod has (its patch files and code modules), that Longshot cannot check what the code does, that it can crash the
+game or damage a save, to turn it on only if they trust where it came from, and that it goes in at the next build.
+Accepting keeps the hash of the mod's code (`accepted`, above); a new version of the mod, or any change to a code file,
+asks again. So for an author: every release of a code mod is asked about once by each player, and a file the mod
+changes that is not code (its `romfs`, a readme in `exefs`) does not ask again.
 
 ## Archives several mods have
 

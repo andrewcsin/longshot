@@ -202,6 +202,8 @@ export class FakeGame {
     this._flagKinds = new Map();
     /** Every write the mod tried: {frame, call, flag, before, value, result} (result "ok" or the error's name). */
     this.writes = [];
+    /** The writes taken in this frame, made after its update listeners (_applyWrites), as the game makes them */
+    this._pendingWrites = [];
     this._subscribers = new Map();
     this._logWindow = { second: -1, lines: 0, dropped: 0 };
     this._faultsReported = 0;
@@ -484,8 +486,9 @@ export class FakeGame {
   }
 
   /**
-   * Steps game frames. Each fires the phases' events in their order (for API 0.1: `frame`, then `update`, at the
-   * main thread's window acquire), then lets the mod's promises settle.
+   * Steps game frames. Each fires the phases' events in their order (for API 0.1: `frame`, `storage.save.loaded` when
+   * a slot's data became current, then `update`, at the main thread's window acquire), lets the mod's promises settle,
+   * then makes the frame's writes (game.flags.set, player.set), as the game makes them after update.
    */
   async frames(count = 1, { dt } = {}) {
     await this.start();
@@ -520,6 +523,7 @@ export class FakeGame {
           this._fault(e.path, fault);
       }
       await tick();
+      this._applyWrites();   // (after every listener and its promise jobs, as the game makes them after update)
       this._throwNewFaults();
     }
     return this;
@@ -536,9 +540,9 @@ export class FakeGame {
 
   // ---- inside ----
 
-  // A flag exists once set, and Link's flags (PLAYER_FLAGS) while he is present, as the game's are in a map
+  // A flag exists once set, and Link's flags (PLAYER_FLAGS) while he is there, as the game's are in a map
   _flagExists(name) {
-    return this._flags.has(name) || (PLAYER_FLAGS.has(name) && this._player.present);
+    return this._flags.has(name) || (PLAYER_FLAGS.has(name) && this._player !== null);
   }
 
   _flagValue(name) {
@@ -549,11 +553,19 @@ export class FakeGame {
     return this._flagKinds.get(name) ?? "int";
   }
 
-  // (a write that passed writeFlag's checks: the flag, and Link's field when it is one)
+  // The frame's taken writes, in the order they were asked for (a later one of the same flag wins)
+  _applyWrites() {
+    const writes = this._pendingWrites;
+    this._pendingWrites = [];
+    for (const w of writes)
+      this._writeFlag(w.name, w.value);
+  }
+
+  // (a write that passed the checks: the flag, and Link's field when it is one)
   _writeFlag(name, value) {
     if (this._flags.has(name))
       this._flags.set(name, value);
-    if (PLAYER_FLAGS.has(name))
+    if (PLAYER_FLAGS.has(name) && this._player !== null)
       this._player = { ...this._player, [PLAYER_FLAGS.get(name)]: value };
   }
 

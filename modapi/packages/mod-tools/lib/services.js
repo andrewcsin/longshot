@@ -28,54 +28,97 @@ export class ApiError extends Error {
 }
 
 // The write rules (game.flags.toml's [[writable]], [[deny]] and [[range]], schema.json's "writes"): the tables
-// host/modapi/writes.c applies, in the same order, so a write refused in the game is refused here with the same error.
+// host/modapi/writes.c applies, in the same order, so a write refused in the game is refused here with the same error,
+// and taken writes are made at the same moment: after the frame's update listeners (game._applyWrites).
 export const WRITES = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "schema.json"),
   "utf8")).writes;
 
 /**
- * One write, as host/modapi/writes.c makes it: the deny list, play only, the flag's existence, its kind, its value.
- * Every attempt is kept in game.writes (the twin of the game's dev-mode trace), a refused one with its error's name.
- * @param {string} call     "game.flags.set", "player.setLife"...
- * @param {boolean} player  a set function of player: a missing flag is NotAvailable there, not UnknownName
+ * The checks of one write, as host/modapi/writes.c makes them at the call, in the same order: the deny list
+ * (WriteRefusedError, reason "deny"), play only (not now: returns "later"), the flag's existence (UnknownNameError; for
+ * player.set, "later"), its kind (WriteRefusedError, reason "kind"), its kind's values and its range (ArgumentError).
+ * Returns the pending write, "later", or throws. Every attempt is kept in game.writes (the twin of the game's dev-mode
+ * trace), with result "ok" (made after update), "later", or the error's name.
+ * @param {string} call     "game.flags.set" or "player.set"
+ * @param {boolean} player  player.set: a missing flag is "not now" there, not UnknownNameError
  */
-export function writeFlag(game, call, name, value, player = false) {
+// (how the game's messages name the two calls: host/modapi/bindings.c member_what)
+const WHAT = { "game.flags.set": "longshot/game flags.set()", "player.set": "longshot/player set()" };
+
+function checkWrite(game, call, name, value, player) {
   const record = { frame: game.frame, call, flag: name, before: null, value, result: "ok" };
   game.writes.push(record);
-  const refuse = (error, message) => {
+  const refuse = (error, message, fields) => {
     record.result = error;
-    throw new ApiError(error, `longshot.${call}: ${message}`);
+    throw new ApiError(error, `${WHAT[call]}: ${message}`, fields);
   };
   if (WRITES.deny.includes(name))
-    refuse("Denied", `${JSON.stringify(name)} is on the deny list (${name}): no mod writes it (docs/modding/writes.md)`);
-  if (game._state.mode !== "play")
-    refuse("Denied", "writes are taken only in play (Link in a map, nothing loading, no event or movie), and the game "
-      + `is in ${game._state.mode}`);
-  if (!game._flagExists(name))
-    refuse(player ? "NotAvailable" : "UnknownName", `no flag named ${JSON.stringify(name)} in this build`);
+    refuse("WriteRefusedError", `${JSON.stringify(name)} is on the deny list (${name}): no mod writes it `
+      + "(docs/modding/writes.md)", { flag: name, reason: "deny" });
+  if (game._state.mode !== "play") {
+    record.result = "later";
+    return "later";
+  }
+  if (!game._flagExists(name)) {
+    if (player) {
+      record.result = "later";
+      return "later";
+    }
+    refuse("UnknownNameError", `no flag named ${JSON.stringify(name)} in this game build`, { list: "flags", value: name });
+  }
   const kind = game._flagKind(name);
   const rule = WRITES.writable.find((k) => k.kind === kind);
   if (!rule)
-    refuse("Denied", `${JSON.stringify(name)} is a flag of a kind no mod writes (${kind}; only a switch or a counter)`);
+    refuse("WriteRefusedError", `${JSON.stringify(name)} is a flag of a kind no mod writes (${kind}; only a switch or a `
+      + "counter)", { flag: name, reason: "kind" });
   record.before = game._flagValue(name);
   if (value < rule.min || value > rule.max)
-    refuse("BadArgument", `${value} is outside the values of its kind, ${kind}: ${rule.min} to ${rule.max}`);
+    refuse("ArgumentError", `${value} is outside the values of ${name}'s kind, ${kind}: ${rule.min} to ${rule.max}`);
   const range = WRITES.ranges.find((r) => r.flag === name);
   if (range) {
     let max = range.max;
     if (range.maxFlag) {
-      if (!game._flagExists(range.maxFlag))
-        refuse("Denied", `${JSON.stringify(name)}'s bound ${JSON.stringify(range.maxFlag)} cannot be read now`);
+      if (!game._flagExists(range.maxFlag)) {
+        record.result = "later";
+        return "later";
+      }
       max = Math.min(max, game._flagValue(range.maxFlag));
     }
     if (value < range.min || value > max)
-      refuse("BadArgument", `${value} is outside ${JSON.stringify(name)}'s range, ${range.min} to ${max}`
+      refuse("ArgumentError", `${value} is outside ${JSON.stringify(name)}'s range, ${range.min} to ${max}`
         + (range.maxFlag ? ` (${range.maxFlag} now)` : ""));
   }
-  game._writeFlag(name, value);
+  return { name, value, record };
 }
 
-/** The flag player.set<Field> writes: the range whose field it is (the generator checks there is one). */
+/** game.flags.set: checked now, made after this frame's update (game._applyWrites); false when not in play. */
+function setFlag(game, name, value) {
+  const w = checkWrite(game, "game.flags.set", name, value, false);
+  if (w === "later")
+    return false;
+  game._pendingWrites.push(w);
+  return true;
+}
+
+/** The flag a field of player.set writes: the range whose field it is (the generator checks there is one). */
 const playerFlag = (field) => WRITES.ranges.find((r) => r.field === field).flag;
+
+/** player.set: every field checked first, then all queued or none; false when not in play. */
+function setPlayer(game, changes) {
+  const fields = Object.keys(changes).filter((k) => changes[k] !== undefined);
+  if (!fields.length)
+    throw new ApiError("ArgumentError", `${WHAT["player.set"]}: player.set was given no field to change (PlayerChanges: `
+      + "life, rupees)");
+  const writes = [];
+  for (const field of fields) {
+    const w = checkWrite(game, "player.set", playerFlag(field), changes[field], true);
+    if (w === "later")
+      return false;
+    writes.push(w);
+  }
+  game._pendingWrites.push(...writes);
+  return true;
+}
 
 export const services = {
   "has": (game, feature) => game.hasFeature(feature),
@@ -94,11 +137,10 @@ export const services = {
     return game._flagValue(name);
   },
   "game.flags.has": (game, name) => game._flagExists(name),
-  "game.flags.set": (game, name, value) => writeFlag(game, "game.flags.set", name, value),
+  "game.flags.set": (game, name, value) => setFlag(game, name, value),
 
   "player.state": (game) => (game._player ? { ...structuredClone(game._player), frame: game.frame } : null),
-  "player.setLife": (game, life) => writeFlag(game, "player.setLife", playerFlag("life"), life, true),
-  "player.setRupees": (game, rupees) => writeFlag(game, "player.setRupees", playerFlag("rupees"), rupees, true),
+  "player.set": (game, changes) => setPlayer(game, changes),
 
   "storage.global.get": (game, key) => game._storage.get("global", key),
   "storage.global.has": (game, key) => game._storage.has("global", key),

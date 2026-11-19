@@ -110,6 +110,17 @@ fields = [
 ]
 
 [[record]]
+name = "PlayerChanges"
+since = "0.1"
+options = true
+doc = """What `player.set` changes: each field given is written, each left out is not. Never null: leave a field out \
+instead. A field this version does not have is an ArgumentError."""
+fields = [
+  { name = "life", type = "QuarterHearts", doc = "Link's health, 0 to his heart containers (`maxLife`)." },
+  { name = "rupees", type = "int", doc = "The rupees he carries, 0 to 999 (his wallet's size once the host reads it)." },
+]
+
+[[record]]
 name = "SaveLoaded"
 since = "0.1"
 doc = "What `storage.save.loaded` carries: which slot's data is current now."

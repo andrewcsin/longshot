@@ -192,7 +192,7 @@ bool modrt_game_has(lsapi_feature f);
    release is not a version (a build from an untagged checkout: "unknown") */
 int modrt_release(uint32_t *major, uint32_t *minor, uint32_t *patch);
 
-/* ---- writes (writes.c): game.flags.set and player's set functions ----
+/* ---- writes (writes.c): game.flags.set and player.set, checked at the call and made after update ----
 
    writes.c holds the rules (the deny list, the kinds and the ranges: longshot_api.h's lsapi_flag_*, from
    modapi/schema/game.flags.toml) and the trace; the game's half below is services_game.c's (M3's flags service) or, in
@@ -211,13 +211,18 @@ int modrt_game_flag_write(uint32_t hash, const char *kind, int64_t value);
 typedef struct {
     int64_t at_ns;        /* hos_now_ns() */
     char mod[64];         /* the mod's id */
-    char call[24];        /* "game.flags.set", "player.setLife"... */
+    char call[24];        /* "game.flags.set" or "player.set" */
     char flag[64];        /* the flag's name (cut to fit) */
     int64_t before;       /* its value before (0 when the write was refused before it was read) */
     int64_t value;        /* the value asked for */
-    lsapi_status status;  /* LSAPI_OK: the game took it */
+    lsapi_status status;  /* LSAPI_OK: the game took it (after update); MODRT_WRITE_LATER: not now; else the error */
 } ModRtWrite;
 #define MODRT_WRITE_TRACE 64   /* writes kept, the newest first */
+/* A write's status in the trace when it was not made for now (the game not in play): the call returned false */
+#define MODRT_WRITE_LATER ((lsapi_status)(LSAPI_STATUS_COUNT + 1))
+#define MODRT_WRITES_A_FRAME 256   /* writes queued in one frame, all mods together; past it a call is LimitError */
+/* The frame's queued writes made, in the order they were asked for: after update, at the acquire phase (the loader) */
+void modrt_writes_apply(void);
 /* The i-th newest write (0 the last): 1, or 0 when fewer were made */
 int modrt_write_trace(int i, ModRtWrite *out);
 

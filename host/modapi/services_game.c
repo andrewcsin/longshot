@@ -37,15 +37,14 @@
    manifest that requires it stays off with the reason "feature". The tests (tests/modrt_test.c) put a scripted game in
    this file's place.
 
-   Writes (game.flags.set, player.setLife, player.setRupees) are host/modapi/writes.c's: it holds the rules and calls the
-   game's half here (modrt_game_flag_*), which finds a flag as game.flags.get does and writes it through the flags
-   service: a switch through the game's own Bool setter (game_flag_set_bool_queued, host/game/flag_set.c), a counter in
-   place (game_flag_set_int). Their features:
+   Writes (game.flags.set, player.set) are host/modapi/writes.c's: it holds the rules, queues what passes and makes the
+   writes after update, calling the game's half here (modrt_game_flag_*), which finds a flag as game.flags.get does and
+   writes it through the flags service: a switch through the game's own Bool setter (game_flag_set_bool_queued,
+   host/game/flag_set.c), a counter in place (game_flag_set_int). Their features:
 
      game.flags.set             the game's Bool setter in this build (game_has): without it a switch could only be
                                 written in place, which the save does not keep (host/hos_main.c oot_teleport)
-     player.setLife             player.life's (Link's life and heart containers are read)
-     player.setRupees           player.rupees' */
+     player.set                 Link's life, heart containers and rupees read (the fields it writes, and life's bound) */
 #include "modrt_internal.h"
 
 #include <string.h>
@@ -73,8 +72,9 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_PLAYER_STATE_RUPEES: return (player & GAME_PLAYER_RUPEES) != 0;
     case LSAPI_FEATURE_PLAYER_STATE_MAX_RUPEES: return (player & GAME_PLAYER_WALLET) != 0;
     case LSAPI_FEATURE_GAME_FLAGS_SET: return game_has(GAME_FLAG_SETTER_BOOL) != 0;
-    case LSAPI_FEATURE_PLAYER_SET_LIFE: return (player & (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE)) == (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE);
-    case LSAPI_FEATURE_PLAYER_SET_RUPEES: return (player & GAME_PLAYER_RUPEES) != 0;
+    case LSAPI_FEATURE_PLAYER_SET:
+        return (player & (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES)) ==
+               (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES);
     default: return false;
     }
 }

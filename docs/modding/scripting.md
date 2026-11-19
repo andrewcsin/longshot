@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `c3345955780e9b27`).
+This guide describes API **0.1** (schema sha256 `46056f4d3942a325`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -244,9 +244,9 @@ The API is a few modules, each imported by name. *From the schema:*
 <!-- generated:modules -->
 | Module | What it is | Exports | Permission | Reference |
 |---|---|---|---|---|
-| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `QuotaError`, `NewerDataError`, `LimitError`, `HostError`, `WriteRefusedError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
+| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `QuotaError`, `NewerDataError`, `WriteRefusedError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
 | `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `frame`, `update`, `flags` | `none`, `state.read`, `state.write` | [longshot/game](reference.md#longshotgame) |
-| `longshot/player` | Link. | `state`, `setLife`, `setRupees` | `state.read`, `state.write` | [longshot/player](reference.md#longshotplayer) |
+| `longshot/player` | Link. | `state`, `set` | `state.read`, `state.write` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
 | `longshot/storage` | The mod's own data (spec 9.5, 9.6): `global`, `profile` and `save`, each a `Store`. | `global`, `profile`, `save` | `storage` | [longshot/storage](reference.md#longshotstorage) |
 
@@ -331,13 +331,19 @@ With the permission `state.write` as well, a mod can set a flag and Link's life 
 each flag's range ([Writes](writes.md) has the rules, the flags no mod writes, and what a write means for a save):
 
 ```js
-const { game, player } = longshot;
-game.on("update", () => {
-  if (game.state().mode !== "play") return;          // a write outside play throws Denied
+import { update } from "longshot/game";
+import player from "longshot/player";
+
+update.on(() => {
   const p = player.state();
-  if (p.life < p.maxLife) player.setLife(p.maxLife);  // 0 to maxLife: outside it, BadArgument (never clamped)
+  if (!p || p.life === null || p.maxLife === null) return;
+  if (p.life < p.maxLife) player.set({ life: p.maxLife });   // 0 to maxLife: outside it, ArgumentError (never clamped)
 });
 ```
+
+`player.set` and `flags.set` return `false` and write nothing outside play (a "not now", not an error). A write that is
+taken is made after every mod's `update` listeners: reads within a frame see that frame's state, and the write takes
+effect by the next frame.
 
 ### Stopping a subscription
 
@@ -436,7 +442,7 @@ manifest's `requires` keeps the mod off a build that lacks one. The list is clos
 and throws `ArgumentError` for any other, so a typo is caught rather than read as "missing". *From the schema:*
 
 <!-- generated:features -->
-`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.setLife`, `player.setRupees`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`
+`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.flags.set`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.set`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.dataVersion`, `storage.global.get`, `storage.global.has`, `storage.global.keys`, `storage.global.remove`, `storage.global.set`, `storage.global.setDataVersion`, `storage.global.usedBytes`, `storage.profile`, `storage.profile.dataVersion`, `storage.profile.get`, `storage.profile.has`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.set`, `storage.profile.setDataVersion`, `storage.profile.usedBytes`, `storage.save`, `storage.save.dataVersion`, `storage.save.get`, `storage.save.has`, `storage.save.keys`, `storage.save.loaded`, `storage.save.remove`, `storage.save.set`, `storage.save.setDataVersion`, `storage.save.slot`, `storage.save.usedBytes`
 <!-- /generated:features -->
 
 ```js
@@ -485,9 +491,9 @@ The API's errors are classes of the module `longshot`, so a mod tells them apart
 | `UnknownNameError` | A name (a flag, a map, an item) is not in this game build's name list. | `list`, `value` |
 | `QuotaError` | A `Store`'s `set` would pass its scope's quota of bytes or of keys: refused, with nothing changed (spec 9.5, 12.6). The message says how much. | `scope` |
 | `NewerDataError` | The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions. | `scope`, `version` |
+| `WriteRefusedError` | Longshot refuses this change to the game, whenever it is asked: the flag is on the deny list, or it is of a kind no mod writes (the reference's Writes). A write refused only for now (the game not in play) is not an error: the call returns false. The message says why. | `flag`, `reason` |
 | `LimitError` | A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once. |  |
 | `HostError` | Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, worth reporting; any call can throw it. (Not the interpreter's own InternalError, which is what running out of memory or time looks like, and which a mod cannot catch.) |  |
-| `WriteRefusedError` | Longshot refuses to make this change to the game: the flag is on the deny list (the reference's Writes), it is of a kind no mod writes, or the game is not where a write is safe (only in play: Link in a map, nothing loading, no event or movie playing). The message says which. |  |
 <!-- /generated:errors -->
 
 ```js

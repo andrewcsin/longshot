@@ -544,52 +544,68 @@ def check_loader(exe, tmp, c):
     c.true("loader: a package that changed is not started", "the package changed" in out, out)
 
 
-# ---- writes: game.flags.set and player's set functions (host/modapi/writes.c; spec 9.3, plan M7 piece 1) ----
+# ---- writes: flags.set and player.set (host/modapi/writes.c; spec 9.3, plan M7 piece 1) ----
+# Checked at the call, made after the frame's update listeners: the frame that writes reads its own snapshot, the next
+# frame the new values. Outside play a write returns false and writes nothing.
 
 WRITES_MAIN = r"""
-const { game, player, log } = longshot;
+const { flags } = game;
 const tries = [
-  ["deny age", () => game.flags.set("Sequence_IsChildhood", 0)],
-  ["deny hearts", () => game.flags.set("PlayerStatus.MaxLife", 80)],
-  ["unknown", () => game.flags.set("example.none", 1)],
-  ["enum", () => game.flags.set("example.option", 1)],
-  ["float", () => game.flags.set("example.speed", 1)],
-  ["bool 2", () => game.flags.set("example.switch", 2)],
-  ["bool -1", () => game.flags.set("example.switch", -1)],
-  ["bool 1", () => game.flags.set("example.switch", 1)],
-  ["int over", () => game.flags.set("example.counter", 2147483648)],
-  ["int under", () => game.flags.set("example.counter", -2147483649)],
-  ["int -5", () => game.flags.set("example.counter", -5)],
-  ["int text", () => game.flags.set("example.counter", "5")],
-  ["life over", () => player.setLife(13)],
-  ["life neg", () => player.setLife(-1)],
-  ["life 12", () => player.setLife(12)],
-  ["life by name 13", () => game.flags.set("PlayerStatus.Life", 13)],
-  ["rupees 1000", () => player.setRupees(1000)],
-  ["rupees -1", () => player.setRupees(-1)],
-  ["rupees 999", () => player.setRupees(999)],
+  ["deny age", () => flags.set("Sequence_IsChildhood", 0)],
+  ["deny hearts", () => flags.set("PlayerStatus.MaxLife", 80)],
+  ["unknown", () => flags.set("example.none", 1)],
+  ["enum", () => flags.set("example.option", 1)],
+  ["float", () => flags.set("example.speed", 1)],
+  ["bool 2", () => flags.set("example.switch", 2)],
+  ["bool -1", () => flags.set("example.switch", -1)],
+  ["bool 1", () => flags.set("example.switch", 1)],
+  ["int over", () => flags.set("example.counter", 2147483648)],
+  ["int under", () => flags.set("example.counter", -2147483649)],
+  ["int -5", () => flags.set("example.counter", -5)],
+  ["int text", () => flags.set("example.counter", "5")],
+  ["life over", () => player.set({ life: 13 })],
+  ["life neg", () => player.set({ life: -1 })],
+  ["rupees over beside a good life", () => player.set({ life: 8, rupees: 1000 })],
+  ["life by name 13", () => flags.set("PlayerStatus.Life", 13)],
+  ["no field", () => player.set({})],
+  ["unknown field", () => player.set({ mana: 1 })],
+  ["field null", () => player.set({ life: null })],
+  ["not a record", () => player.set(12)],
+  ["life and rupees", () => player.set({ life: 12, rupees: 999, nothing: undefined })],
 ];
-let done = false;
-game.on("update", () => {
-  if (done) return;
-  done = true;
-  for (const [what, f] of tries) {
-    try { f(); log.info(what + ": ok"); } catch (e) { log.info(what + ": " + e.name + ": " + e.message); }
+const names = ["example.switch", "example.counter", "PlayerStatus.Life", "PlayerStatus.CurrentRupee"];
+let n = 0;
+game.update.on(() => {
+  n++;
+  if (n === 1) {
+    for (const [what, f] of tries) {
+      try { log.info(what + ": " + f()); }
+      catch (e) { log.info(what + ": " + e.name + ": " + e.message + (e instanceof WriteRefusedError ? " [" + e.flag + " " + e.reason + "]" : "")); }
+    }
+    for (const name of names)
+      log.info("same frame " + name + " " + flags.get(name));
+  } else if (n === 2) {
+    for (const name of names)
+      log.info("now " + name + " " + flags.get(name));
   }
-  for (const name of ["example.switch", "example.counter", "PlayerStatus.Life", "PlayerStatus.CurrentRupee"])
-    log.info("now " + name + " " + game.flags.get(name));
 });
 """
+WRITES_IMPORT = 'import { WriteRefusedError } from "longshot";\n'
 WRITES_FLAGS = ["flag Sequence_IsChildhood 1 bool", "flag PlayerStatus.MaxLife 12", "flag example.option 0 enum",
                 "flag example.speed 0 float", "flag example.switch 0 bool", "flag example.counter 7",
                 "flag PlayerStatus.Life 4", "flag PlayerStatus.CurrentRupee 10"]
 WRITES_WANT = {
-    "deny age": "Denied", "deny hearts": "Denied", "unknown": "UnknownName", "enum": "Denied", "float": "Denied",
-    "bool 2": "BadArgument", "bool -1": "BadArgument", "bool 1": "ok", "int over": "BadArgument",
-    "int under": "BadArgument", "int -5": "ok", "int text": "BadArgument", "life over": "BadArgument",
-    "life neg": "BadArgument", "life 12": "ok", "life by name 13": "BadArgument", "rupees 1000": "BadArgument",
-    "rupees -1": "BadArgument", "rupees 999": "ok",
+    "deny age": "WriteRefusedError", "deny hearts": "WriteRefusedError", "unknown": "UnknownNameError",
+    "enum": "WriteRefusedError", "float": "WriteRefusedError", "bool 2": "ArgumentError", "bool -1": "ArgumentError",
+    "bool 1": "true", "int over": "ArgumentError", "int under": "ArgumentError", "int -5": "true",
+    "int text": "ArgumentError", "life over": "ArgumentError", "life neg": "ArgumentError",
+    "rupees over beside a good life": "ArgumentError", "life by name 13": "ArgumentError", "no field": "ArgumentError",
+    "unknown field": "ArgumentError", "field null": "ArgumentError", "not a record": "ArgumentError",
+    "life and rupees": "true",
 }
+# (the attempts that reach writes.c's checks and are traced: not those the generated thunk refuses for their type or
+#  their record's fields, nor player.set with no field; of "rupees over beside a good life", only the field refused)
+WRITES_TRACED = 17
 
 
 def murmur3(name):
@@ -626,65 +642,77 @@ def check_write_names(c):
 def check_writes(exe, tmp, c):
     check_write_names(c)
     mid = "local/writes"
-    lines = run_direct(exe, tmp, "writes", WRITES_MAIN, grant=("state.read", "state.write"),
+    main = WRITES_IMPORT + WRITES_MAIN
+    lines = run_direct(exe, tmp, "writes", main, grant=("state.read", "state.write"),
                        before=["state play test-field child 12"] + WRITES_FLAGS, after=["frames 2", "trace"])
     said = {}
     for l in mod_lines(lines, mid):
         what, _, rest = l.partition(": ")
         if what in WRITES_WANT:
             said[what] = rest.split(":", 1)[0]
-    c.eq("writes: each write taken or refused with its error", said, WRITES_WANT)
-    now = [l for l in mod_lines(lines, mid) if l.startswith("now ")]
-    c.eq("writes: the values the game holds after", now, ["now example.switch 1", "now example.counter -5",
-                                                          "now PlayerStatus.Life 12", "now PlayerStatus.CurrentRupee 999"])
+    c.eq("writes: each write taken (true) or refused with its error", said, WRITES_WANT)
+    got = {l.partition(": ")[0]: l for l in mod_lines(lines, mid)}
+    c.true("writes: WriteRefusedError names the flag and the reason, deny",
+           got.get("deny age", "").endswith(" [Sequence_IsChildhood deny]") and "deny list" in got.get("deny age", ""),
+           got.get("deny age"))
+    c.true("writes: WriteRefusedError's reason kind", got.get("enum", "").endswith(" [example.option kind]"), got.get("enum"))
+    c.eq("writes: the frame that wrote reads its own snapshot", [l for l in mod_lines(lines, mid) if l.startswith("same frame ")],
+         ["same frame example.switch 0", "same frame example.counter 7", "same frame PlayerStatus.Life 4",
+          "same frame PlayerStatus.CurrentRupee 10"])
+    c.eq("writes: made after update, read the next frame (player.set: all or nothing)",
+         [l for l in mod_lines(lines, mid) if l.startswith("now ")],
+         ["now example.switch 1", "now example.counter -5", "now PlayerStatus.Life 12", "now PlayerStatus.CurrentRupee 999"])
     trace = [l.split(" ")[1:] for l in lines if l.startswith("trace ") and l != "trace end"]
-    # (every attempt but "int text", which the generated thunk refuses for its type before writes.c is called)
-    c.eq("writes: the trace keeps every attempt that reached writes.c", len(trace), len(WRITES_WANT) - 1)
-    c.eq("writes: the trace's newest", trace[0] if trace else None,
-         [mid, "player.setRupees", "PlayerStatus.CurrentRupee", "10", "999", "ok"])
+    c.eq("writes: the trace keeps every attempt that reached writes.c", len(trace), WRITES_TRACED)
+    c.eq("writes: the trace's newest is the last write made", trace[0] if trace else None,
+         [mid, "player.set", "PlayerStatus.CurrentRupee", "10", "999", "ok"])
     c.eq("writes: the trace's oldest", trace[-1] if trace else None,
-         [mid, "game.flags.set", "Sequence_IsChildhood", "0", "0", "Denied"])
+         [mid, "game.flags.set", "Sequence_IsChildhood", "0", "0", "WriteRefusedError"])
     c.true("writes: the mod's first write is at info, once", sum("changed the game" in l for l in lines) == 1 and
            any(l.startswith("LOG %d " % 2) and "changed the game" in l for l in lines), "\n".join(lines))
-    denied = [l for l in mod_lines(lines, mid) if l.startswith("deny age: ")]
-    c.true("writes: Denied names the deny list", bool(denied) and "deny list" in denied[0], "\n".join(denied))
 
-    # outside play: refused (the title, a load), the flag untouched
+    # outside play: false, nothing written (the title, a load, the pause menu, a cutscene)
     for mode in ("title", "loading", "paused", "movie"):
-        lines = run_direct(exe, tmp / mode, "writes", WRITES_MAIN, grant=("state.read", "state.write"),
-                           before=["state %s" % mode] + WRITES_FLAGS, after=["frames 1"])
-        got = dict(l.partition(": ")[::2] for l in mod_lines(lines, mid) if l.partition(": ")[0] in ("bool 1", "life 12"))
-        c.true("writes: refused in %s" % mode, all(v.startswith("Denied") for v in got.values()) and len(got) == 2,
+        lines = run_direct(exe, tmp / mode, "writes", main, grant=("state.read", "state.write"),
+                           before=["state %s" % mode] + WRITES_FLAGS, after=["frames 2", "trace"])
+        got = dict(l.partition(": ")[::2] for l in mod_lines(lines, mid)
+                   if l.partition(": ")[0] in ("bool 1", "int -5", "life and rupees"))
+        c.eq("writes: false in %s" % mode, got, {"bool 1": "false", "int -5": "false", "life and rupees": "false"})
+        c.true("writes: nothing changed in %s" % mode, "now example.switch 0" in mod_lines(lines, mid) and
+               "now PlayerStatus.CurrentRupee 10" in mod_lines(lines, mid), "\n".join(lines))
+        c.true("writes: traced as later in %s" % mode, any(l.startswith("trace ") and l.endswith(" later") for l in lines),
                "\n".join(lines))
-        c.true("writes: nothing changed in %s" % mode, "now example.switch 0" in mod_lines(lines, mid), "\n".join(lines))
 
-    # without state.write: PermissionDenied, before anything is looked at, and nothing is traced
-    lines = run_direct(exe, tmp / "noperm", "writes", WRITES_MAIN, grant=("state.read",),
+    # without state.write: PermissionError, before anything is looked at, and nothing is traced
+    lines = run_direct(exe, tmp / "noperm", "writes", main, grant=("state.read",),
                        before=["state play test-field child 12"] + WRITES_FLAGS, after=["frames 1", "trace"])
     errs = {l.partition(": ")[0]: l.partition(": ")[2].split(":", 1)[0] for l in mod_lines(lines, mid)
             if l.partition(": ")[0] in WRITES_WANT}
-    c.true("writes: every write needs state.write", set(errs.values()) == {"PermissionDenied"} and len(errs) == len(WRITES_WANT),
+    c.true("writes: every write needs state.write", set(errs.values()) == {"PermissionError"} and len(errs) == len(WRITES_WANT),
            "\n".join(lines))
     c.eq("writes: a write refused for its permission is not traced", [l for l in lines if l.startswith("trace ")], ["trace end"])
 
-    # the game does not take it (a flag moved, a missing setter): Denied, and traced
-    lines = run_direct(exe, tmp / "refused", "writes", WRITES_MAIN, grant=("state.read", "state.write"),
-                       before=["state play test-field child 12", "takes 0"] + WRITES_FLAGS, after=["frames 1"])
-    got = [l for l in mod_lines(lines, mid) if l.startswith("bool 1: ")]
-    c.true("writes: a write the game does not take is Denied", bool(got) and got[0].startswith("bool 1: Denied"), "\n".join(lines))
+    # the game does not take it when it is made (a flag moved, a missing setter): the call said true, the log warns,
+    # the trace says so, and the flag is as it was
+    lines = run_direct(exe, tmp / "refused", "writes", main, grant=("state.read", "state.write"),
+                       before=["state play test-field child 12", "takes 0"] + WRITES_FLAGS, after=["frames 2", "trace"])
+    c.true("writes: a write the game does not take is warned about", any("the game did not take the write" in l
+                                                                        for l in lines), "\n".join(lines))
+    c.true("writes: and the flag is as it was", "now example.switch 0" in mod_lines(lines, mid), "\n".join(lines))
+    c.true("writes: and traced", any(l.startswith("trace ") and " example.switch " in l and l.endswith(" WriteRefusedError")
+                                     for l in lines), "\n".join(lines))
 
-    # a build without the feature: NotAvailable from the thunk, before writes.c
-    lines = run_direct(exe, tmp / "nofeature", "writes", WRITES_MAIN, grant=("state.read", "state.write"),
-                       before=["state play test-field child 12", "remove player.setLife"] + WRITES_FLAGS, after=["frames 1"])
-    got = [l for l in mod_lines(lines, mid) if l.startswith("life 12: ")]
-    c.true("writes: player.setLife absent is NotAvailable", bool(got) and got[0].startswith("life 12: NotAvailable"),
+    # a build without the feature: NotAvailableError from the thunk, before writes.c
+    lines = run_direct(exe, tmp / "nofeature", "writes", main, grant=("state.read", "state.write"),
+                       before=["state play test-field child 12", "remove player.set"] + WRITES_FLAGS, after=["frames 1"])
+    got = [l for l in mod_lines(lines, mid) if l.startswith("life and rupees: ")]
+    c.true("writes: player.set absent is NotAvailableError", bool(got) and got[0].startswith("life and rupees: NotAvailableError"),
            "\n".join(lines))
-    # the flag Link's field is missing in this build: NotAvailable, not UnknownName
-    lines = run_direct(exe, tmp / "noflag", "writes", WRITES_MAIN, grant=("state.read", "state.write"),
+    # the flags Link's fields are, missing now: false (not now), not UnknownNameError
+    lines = run_direct(exe, tmp / "noflag", "writes", main, grant=("state.read", "state.write"),
                        before=["state play test-field child 12", "flag example.switch 0 bool"], after=["frames 1"])
-    got = [l for l in mod_lines(lines, mid) if l.startswith("rupees 999: ")]
-    c.true("writes: player.setRupees without its flag is NotAvailable", bool(got) and got[0].startswith("rupees 999: NotAvailable"),
-           "\n".join(lines))
+    got = [l for l in mod_lines(lines, mid) if l.startswith("life and rupees: ")]
+    c.eq("writes: player.set without its flags is false", got, ["life and rupees: false"])
 
 
 # ---- the example mod, as its fake-game tests run it ----

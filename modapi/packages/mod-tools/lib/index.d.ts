@@ -19,16 +19,17 @@ export interface Fault {
   readonly stack: string;
 }
 
-/** One write the mod tried (game.flags.set, player.setLife...): the fake game's twin of the game's dev-mode trace. */
+/** One write the mod tried (game.flags.set, player.set): the fake game's twin of the game's dev-mode trace. */
 export interface WriteRecord {
   readonly frame: number;
-  readonly call: string;
+  readonly call: "game.flags.set" | "player.set";
   readonly flag: string;
   /** The flag's value before, or null when the write was refused before it was read. */
   readonly before: number | null;
   readonly value: number;
-  /** "ok", or the name of the error the mod got. */
-  readonly result: "ok" | longshot.ErrorName;
+  /** "ok" (taken: made after that frame's update), "later" (not in play: the call returned false), or the name of the
+   *  error the mod got. */
+  readonly result: "ok" | "later" | ErrorName;
 }
 
 export type FlagKind = "bool" | "int" | "enum" | "uint" | "float" | "text";

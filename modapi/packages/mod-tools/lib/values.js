@@ -113,12 +113,14 @@ export function checkValue(schema, type, value, where) {
       for (const f of r.fields) {
         if (f.feature && value[f.name] === null)
           continue;  // (a field whose feature the build lacks reads null)
+        if (r.options && value[f.name] === undefined)
+          continue;  // (an options record's field may be left out: player.set's changes)
         const err = checkValue(schema, f.type, value[f.name], where + "." + f.name);
         if (err)
           return err;
       }
       for (const k of Object.keys(value))
-        if (!r.fields.some((f) => f.name === k))
+        if (!r.fields.some((f) => f.name === k) && !(r.options && value[k] === undefined))
           return where + " has no field " + JSON.stringify(k) + " (" + r.name + ")";
       return null;
     }

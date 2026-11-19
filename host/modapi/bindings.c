@@ -61,12 +61,32 @@ bool lsapi_host_feature(lsapi_feature feature) {
 typedef struct {
     const char *cstr;   /* a C string of the context's, freed after the call */
     uint8_t *bytes;     /* a copy of a Uint8Array's bytes (malloc'd), freed after the call */
+    struct RecArg *rec; /* a record argument's fields (malloc'd), freed after the call */
 } Held;
+
+/* A record argument (an options record's: player.set's changes) as LSAPI_V_FIELDS: its fields by name, each converted as
+   an argument is. The thunk checks them (longshot_api.h's lsapi_arg_rec_*): each known, given once, of its type */
+#define MODRT_RECORD_FIELDS 16
+typedef struct RecArg {
+    lsapi_str names[MODRT_RECORD_FIELDS];
+    const char *keys[MODRT_RECORD_FIELDS];   /* (the names' C strings, the context's) */
+    lsapi_value vals[MODRT_RECORD_FIELDS];
+    Held held[MODRT_RECORD_FIELDS];
+    int n;
+} RecArg;
 
 static void release(JSContext *cx, Held *held, int n) {
     for (int i = 0; i < n; i++) {
         if (held[i].cstr) JS_FreeCString(cx, held[i].cstr), held[i].cstr = NULL;
         free(held[i].bytes), held[i].bytes = NULL;
+        RecArg *r = held[i].rec;
+        if (r) {
+            for (int k = 0; k < r->n; k++)
+                if (r->keys[k]) JS_FreeCString(cx, r->keys[k]);
+            release(cx, r->held, r->n);
+            free(r);
+            held[i].rec = NULL;
+        }
     }
 }
 
@@ -85,13 +105,13 @@ static int as_text(ModRt *m, JSValueConst v, lsapi_value *out, Held *held) {
     return 1;
 }
 
-/* One argument in the value model. Strings are UTF-8 (a lone surrogate comes out as bytes the thunks refuse: BadArgument),
+/* One argument in the value model. Strings are UTF-8 (a lone surrogate comes out as bytes the thunks refuse: ArgumentError),
    a number the engine holds as a whole int32 is an int and any other a number, a Uint8Array is bytes, a handle object a
    handle; anything else (undefined, objects, functions, symbols, BigInts) is its text, which only a `value` parameter
    takes. 0 with the script's exception pending */
 static int to_value(ModRt *m, JSValueConst v, lsapi_value *out, Held *held) {
     memset(out, 0, sizeof *out);
-    held->cstr = NULL, held->bytes = NULL;
+    held->cstr = NULL, held->bytes = NULL, held->rec = NULL;
     if (JS_IsString(v)) {
         size_t len = 0;
         const char *s = JS_ToCStringLen(m->cx, &len, v);
@@ -306,7 +326,7 @@ static int json_value(ModRt *m, JSValueConst v, Json *j, JSValueConst plain, con
    why. 0 with the script's exception pending */
 static int to_json(ModRt *m, JSValueConst v, lsapi_value *out, Held *held, char *why, size_t why_cap) {
     memset(out, 0, sizeof *out);
-    held->cstr = NULL, held->bytes = NULL;
+    held->cstr = NULL, held->bytes = NULL, held->rec = NULL;
     JSValue probe = JS_NewObject(m->cx);   /* (the realm's Object.prototype, which a mod cannot replace: it is frozen) */
     if (JS_IsException(probe)) return 0;
     JSValue plain = JS_GetPrototype(m->cx, probe);
@@ -328,6 +348,64 @@ static int to_json(ModRt *m, JSValueConst v, lsapi_value *out, Held *held, char 
     held->bytes = (uint8_t *)j.buf;
     out->kind = LSAPI_V_JSON;
     out->as.s.ptr = j.buf, out->as.s.len = j.len;
+    return 1;
+}
+
+/* A record argument as LSAPI_V_FIELDS: a plain object's own enumerable string keys, a field holding undefined left out
+   (as TypeScript's optional fields are). Anything that is not such an object goes as any argument does, and the thunk
+   refuses it. Refused here (LSAPI_V_NULL, with why): more than MODRT_RECORD_FIELDS fields. 0 with the script's exception
+   pending */
+static int to_fields(ModRt *m, JSValueConst v, lsapi_value *out, Held *held, char *why, size_t why_cap) {
+    if (!JS_IsObject(v) || JS_IsArray(v) || JS_IsFunction(m->cx, v) || JS_GetOpaque(v, m->handle_class) ||
+        JS_GetTypedArrayType(v) >= 0)
+        return to_value(m, v, out, held);
+    memset(out, 0, sizeof *out);
+    held->cstr = NULL, held->bytes = NULL, held->rec = NULL;
+    RecArg *r = (RecArg *)calloc(1, sizeof *r);
+    if (!r) {
+        JS_ThrowOutOfMemory(m->cx);
+        return 0;
+    }
+    held->rec = r;
+    JSPropertyEnum *tab = NULL;
+    uint32_t count = 0;
+    if (JS_GetOwnPropertyNames(m->cx, &tab, &count, v, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return 0;
+    int ok = 1, over = 0;
+    for (uint32_t i = 0; ok && !over && i < count; i++) {
+        JSValue e = JS_GetProperty(m->cx, v, tab[i].atom);   /* (a getter is the mod's own code, in its budget) */
+        if (JS_IsException(e)) {
+            ok = 0;
+            break;
+        }
+        if (JS_IsUndefined(e)) continue;   /* (left out) */
+        if (r->n == MODRT_RECORD_FIELDS) {
+            JS_FreeValue(m->cx, e);
+            over = 1;
+            break;
+        }
+        size_t klen = 0;
+        const char *k = JS_AtomToCStringLen(m->cx, &klen, tab[i].atom);
+        if (!k) {
+            JS_FreeValue(m->cx, e);
+            ok = 0;
+            break;
+        }
+        r->keys[r->n] = k;
+        r->names[r->n] = (lsapi_str){k, klen};
+        const int converted = to_value(m, e, &r->vals[r->n], &r->held[r->n]);
+        JS_FreeValue(m->cx, e);
+        r->n++;   /* (counted either way: release frees what it holds) */
+        if (!converted) ok = 0;
+    }
+    JS_FreePropertyEnum(m->cx, tab, count);
+    if (!ok) return 0;
+    if (over) {
+        snprintf(why, why_cap, "has more than %d fields", MODRT_RECORD_FIELDS);
+        out->kind = LSAPI_V_NULL;
+        return 1;
+    }
+    out->kind = LSAPI_V_FIELDS;
+    out->as.fields.names = r->names, out->as.fields.values = r->vals, out->as.fields.count = (size_t)r->n;
     return 1;
 }
 
@@ -416,6 +494,7 @@ static JSValue from_value(ModRt *m, const lsapi_value *v, int frozen) {
         js_free(m->cx, text);
         return r;
     }
+    case LSAPI_V_FIELDS: return JS_UNDEFINED;   /* (an argument's kind only: no result is one) */
     case LSAPI_V_LIST: {
         JSValue arr = JS_NewArray(m->cx);
         for (size_t i = 0; !JS_IsException(arr) && i < v->as.list.count; i++) {
@@ -539,8 +618,6 @@ static JSValue throw_status(ModRt *m, const char *what, lsapi_status st, const l
     }
     case LSAPI_E_LIMIT:
         return throw_error(m, st, 0, NULL, "%s: %s", what, said ? said : "a limit of the sandbox was hit (spec 12.6)");
-    case LSAPI_E_WRITE_REFUSED:   /* (a write Longshot refuses: host/modapi/writes.c says why) */
-        return throw_error(m, st, 0, NULL, "%s: %s", what, said ? said : "Longshot refuses this change to the game");
     default:
         /* (an error of a service's own, such as QuotaError: its name, what the service said, and the fields it set) */
         if (st > LSAPI_OK && st < LSAPI_STATUS_COUNT && st != LSAPI_E_HOST && said) {
@@ -590,10 +667,12 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     int refused = -1;
     char refused_why[200] = "";
     for (int i = 0; i < argc; i++) {
-        const int structured = i < 32 && (f->json_args >> i & 1u);
+        const int structured = i < 32 && (f->json_args >> i & 1u), record = i < 32 && (f->record_args >> i & 1u);
         char why[200] = "";
-        if (structured ? !to_json(m, argv[i], &vals[i], &held[i], why, sizeof why) : !to_value(m, argv[i], &vals[i], &held[i])) {
-            release(cx, held, i);
+        if (structured ? !to_json(m, argv[i], &vals[i], &held[i], why, sizeof why)
+            : record ? !to_fields(m, argv[i], &vals[i], &held[i], why, sizeof why)
+                     : !to_value(m, argv[i], &vals[i], &held[i])) {
+            release(cx, held, i + 1);   /* (this one's too: each converter set its Held first) */
             return JS_EXCEPTION;
         }
         if (why[0] && refused < 0) refused = i, snprintf(refused_why, sizeof refused_why, "%s", why);

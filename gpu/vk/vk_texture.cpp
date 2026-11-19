@@ -1103,6 +1103,11 @@ VkImageView astc_level_view(Texture* tex, uint32_t level, uint32_t layer) {
 /// every layer's chain: Eden's AssembleInto does the same)
 /// (longshot) why the last upload_astc_gpu on this thread failed, for the log of a BC3 image left to be tried again
 thread_local const char* astc_fail = nullptr;
+/// (longshot) A texture the upload budget never puts off (upload_defer): a terrain material, a layer array or over 1024 x
+/// 1024 both ways, which must be there in the frame that first draws it (the ground flickered when one waited a frame)
+bool upload_never_put_off(const Texture& tex) {
+    return tex.layers > 1 || (tex.width > 1024 && tex.height > 1024);
+}
 
 /// Decoded texels per GPU ASTC upload submission (RX_VK_ASTC_CHUNK_MPX, in millions of texels; 16 by default, 0: no split)
 uint64_t astc_chunk_texels() {
@@ -1165,6 +1170,14 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
     VkCommandBuffer cmd = upload_cmd();
     const uint64_t limit = dev.props.limits.maxStorageBufferRange;
     const uint64_t chunk_texels = astc_chunk_texels();
+    // (RX_VK_PASS_TIMING=1: the GPU's decode, and its re-encode, one span a texture, named by whether the upload budget could
+    // put the texture off. An area's entry decodes dozens in one frame, which the GPU time line doesn't show, #1720)
+    static const char* const kSpans[2][2] = {
+        {"astc decode (the upload budget can put it off)", "astc decode (never put off: a layer array, or over 1024x1024)"},
+        {"astc decode + BC re-encode (the upload budget can put it off)",
+         "astc decode + BC re-encode (never put off: a layer array, or over 1024x1024)"}};
+    GprofSpan span(cmd, kSpans[tex.bc ? 1 : 0][upload_never_put_off(tex) ? 1 : 0]);
+    span.bytes = staged;
     if (tex.bc) {
         if (!bc_scratch_layout(cmd, tex.bc_resized)) {
             astc_fail = "no memory for the BC3 scratch";
@@ -2851,8 +2864,7 @@ namespace {
 bool upload_defer(const Texture& tex) {
     // Terrain materials (layer arrays > 1 or very large surfaces) must always upload synchronously
     // to prevent ground flickering. Only defer smaller single-layer NPC/character/prop textures.
-    const bool is_terrain = (tex.layers > 1) || (tex.width > 1024 && tex.height > 1024);
-    if (is_terrain) return false;
+    if (upload_never_put_off(tex)) return false;
 
     // Limit NPC/prop ASTC upload stalls to 12 ms per frame to protect 60 fps frame pacing (16.6 ms target)
     static const int64_t budget_ns = (int64_t)(getenv("RX_VK_UPLOAD_BUDGET_MS") ? atof(getenv("RX_VK_UPLOAD_BUDGET_MS")) : 12.0) * 1000000;

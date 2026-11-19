@@ -257,7 +257,8 @@ def main():
                  entry("03-c", "c.pchtxt", "c", True, 2, [(0x40, 0xC1)]),
                  entry("04-d", "d1.ips", "d1", True, 3, [(0x60, 0xD1)]),
                  entry("04-d", "d2.ips", "d2", True, 3, [(0x61, 0xD2)]),
-                 entry("05-x", "x.ips", "x", True, None, [(0x20, 0xF1), (0x50, 0xF2)]),
+                 dict(entry("05-x", "x.ips", "x", True, None, [(0x20, 0xF1), (0x50, 0xF2)]),
+                      order=[["over", 0]]),   # (as exefs_patches.overlaps marks it: lower than A's switch, where both write)
                  entry("06-e", "e.ips", "e", False, 4, [(0x70, 0xE1)]),
                  entry("07-g", "g.ips", "g", True, 5, [(0x30, 0x91)]),
                  entry("08-s1", "more.ips", "more", False, 6, [(0x90, 0x61)]),
@@ -382,6 +383,19 @@ def main():
         s = Start(exe, game)
         check(s.mem == want({0, 1, 7}) and not s.mods["01-a"][2] and not s.mods["02-b"][2] and not s.logged("write the same bytes"),
               "A and B in the build's order: %r %r" % (s.mods["01-a"], s.mods["02-b"]))
+
+        # ---- a switched mod and one built in for good that write the same byte, swapped: X (no switch, lower than A at the build:
+        # its byte at 0x20, its line "code+over0") above A now. The game keeps the build's order, and both say it waits
+        write_state(game, "on 05-x\n" + STATE.replace("on 05-x\n", ""))
+        s = Start(exe, game)
+        check(s.mem[0x20] == 0xF1 and "It and 01-a write the same bytes, and their order changed since the game was built" in
+              s.mods["05-x"][2] and "(05-x's bytes)" in s.mods["05-x"][2] and "It and 05-x write the same bytes" in s.mods["01-a"][2]
+              and s.build["01-a"] and s.build["05-x"] and s.logged("05-x (built into the game) and 01-a (switched) write the same"),
+              "X above A: not said, or hos_mod_build not true: %r %r %r\n%s" % (s.mods["05-x"], s.mods["01-a"], s.build, s.out))
+        write_state(game, STATE)   # (the build's order: nothing to say)
+        s = Start(exe, game)
+        check(not s.mods["05-x"][2] and not s.build["05-x"] and not s.logged("(built into the game) and"),
+              "X below A, as at the build: %r %r" % (s.mods["05-x"], s.build))
 
         # ---- both on (B is lower in the build's list: its byte at 0x11); A's folder renamed
         (m / "01-a").rename(m / "10-renamed")

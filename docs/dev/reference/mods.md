@@ -181,9 +181,11 @@ and its switch stays off, and the Mods tab says it waits for a build. Switched o
   mods that are on, so no code of a mod that is off is in the game ([build switches](build.md#build-switches)).
 - **Two switched mods that write the same bytes**, both on and in another order than at the build: the game keeps
   the build's order (the later one's bytes, and the code made for it) and both mods' lines on the Mods tab and the log
-  say it waits for a build. In the build's order, or with one of them off, nothing is said.
+  say it waits for a build. In the build's order, or with one of them off, nothing is said. The same for a switched mod
+  and a mod built in for good that write the same bytes differently, both on and swapped.
 - `exefs_patches.txt` marks each switched file `code+switch<n>` (or `data`), `n` its switch's number, and lists a
-  switched mod that is off too. Longshot's own edits of the lifted C (`nx2/oot_patches.py`) are made in every version;
+  switched mod that is off too. A file of a mod built in for good that writes bytes switch `n` writes differently is
+  marked `+over<n>` (it was lower in the list, its bytes win) or `+under<n>` (higher). Longshot's own edits of the lifted C (`nx2/oot_patches.py`) are made in every version;
   where one is found in a version and not in another (the mod changed the code it looks for), the build says which.
 
 ## Archives several mods have

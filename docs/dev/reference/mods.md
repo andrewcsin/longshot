@@ -91,7 +91,9 @@ from a mod.
   `nx2/exefs_patches.py` `code_hash`). A code file over 64 MB is not read, and its mod is never accepted (the warning
   says a file cannot be read). Nor is a mod whose folder's name, or a code file's name, is not UTF-8 text or holds a
   tab, a carriage return or a line feed (possible on Linux): `mods.json` could not keep its acceptance, or
-  `exefs_patches.txt` its lines (the warning says so; `listable` on both sides). It tells a change, not an attack:
+  `exefs_patches.txt` its lines (the warning says so; `listable` on both sides). An entry with `accepted` twice: the
+  first counts, in the game and in the build; one that is not a string (`null` too) matches no hash and is no
+  migration. It tells a change, not an attack:
   whoever can change a mod's files can change this file too. A launcher that shows the same warning writes the same
   field; a launcher that does not leaves it alone, and the game asks. **Migration:** an entry with no `accepted` whose
   every patch file, as it is now, the game folder's last build applied (`exefs_patches.txt`: its first line for the

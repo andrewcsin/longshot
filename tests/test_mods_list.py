@@ -25,7 +25,8 @@ list before and after. Checked:
   the build, reads only a list without that line (a build's from before), so this branch's lists never take a mod's code
   unasked; a mod whose name, or a code file's, holds a tab or a line break or is not UTF-8 (Linux) is never accepted, on
   both sides, and its warning says why; the migration's kinds are one rule on both sides (code, data or empty exactly,
-  never code+switch<n>);
+  never code+switch<n>); "accepted" twice in an entry: the first counts on both sides, in either order, and one that is
+  not a string (null too) matches nothing and is no migration;
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -780,6 +781,35 @@ def migration_kinds(built, tmp):
     print("ok: the migration's kinds are one rule in the game and the build: code, data or empty exactly")
 
 
+def accepted_twice(built, tmp):
+    """"accepted" twice in a mod's entry: the first counts, in the game (mods_list_mod_string) and in the build (parse_entries),
+    in either order; one that is not a string (null too) matches no hash and is no migration, on both sides"""
+    raw = b"@nsobid-00\n"
+    with clean_env():
+        for i, (values, old_list, taken) in enumerate((
+                (("{right}", "{wrong}"), False, True), (("{wrong}", "{right}"), False, False),
+                (("{right}", None), False, True), ((None, "{right}"), False, False),
+                ((None,), True, False), ((7,), True, False))):
+            g = Game(built, tmp / ("twice-%d" % i), ["twice"])
+            exefs = g.dir / "mods" / "twice" / "exefs"
+            exefs.mkdir()
+            (exefs / "x.pchtxt").write_bytes(raw)
+            right, wrong = code_hash(exefs), "fnv1a64:0000000000000000"
+            if old_list:   # (the last build applied it: an entry whose "accepted" is there but no string is still no migration)
+                (g.dir / "exefs_patches.txt").write_text("# list\ntwice\tx.pchtxt\t%08x\tcode\t\n" % fnv32(raw), encoding="utf-8")
+            keys = "".join(', "accepted": %s' % json.dumps(v.format(right=right, wrong=wrong) if isinstance(v, str) else v)
+                           for v in values)
+            (g.dir / "mods.json").write_text('{"mods": [{"id": "local/twice", "enabled": true%s}]}' % keys, encoding="utf-8")
+            first = values[0].format(right=right, wrong=wrong) if isinstance(values[0], str) else ""
+            need(ep.read_entries(str(g.dir / "mods.json")) == [("local/twice", True, first)],
+                 "the build's reader takes another \"accepted\" than the first: %r" % ep.read_entries(str(g.dir / "mods.json")))
+            build = "twice" not in ep.mods_in_order(str(g.dir))[1]
+            start, end, log = g.run()
+            need(build == taken and start == [("twice", taken)] and "taken as accepted" not in log,
+                 "\"accepted\" %r: the build takes it %s, the game %r (want %s)\n%s" % (keys, build, start, taken, log))
+    print("ok: \"accepted\" twice: the first counts in the game and the build; one that is not a string matches nothing")
+
+
 def unknown_kept(built, tmp):
     g = Game(built, tmp / "kept", ["a", "b", "new"])
     path = g.dir / "mods.json"
@@ -1217,6 +1247,7 @@ def main():
         code_migration(built, tmp)
         forged_lines(built, tmp)
         migration_kinds(built, tmp)
+        accepted_twice(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         migration(built, tmp)

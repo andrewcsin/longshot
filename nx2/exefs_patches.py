@@ -238,8 +238,10 @@ def parse_entries(raw):
         on = fields.get("enabled", True)
         if keys.count("enabled") > 1 or (on is not True and on is not False):
             raise ValueError('a mod\'s "enabled" is not true or false, once')
-        accepted = fields.get("accepted")
-        out.append((fields["id"], on, accepted if accepted is None or type(accepted) is str else ""))
+        # ("accepted" twice: the first one counts, as host/mods_list.c mods_list_mod_string finds it; there and not a string,
+        # JSON's null too: "", which matches no hash and is no migration)
+        given = [v for k, v in entry if k == "accepted"]
+        out.append((fields["id"], on, None if not given else given[0] if type(given[0]) is str else ""))
     return out
 
 

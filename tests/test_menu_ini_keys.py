@@ -5,7 +5,9 @@ A key was made from the row's label, so renaming a row moved its setting to a ne
 control bridge script asking for the old name got nothing). Now ini_key looks the label up in its table. This check fails when
 a saved row has no entry (a row added, or renamed without its entry following), when an entry names a label no row has, when two
 rows share a key, when one of FROZEN's keys is gone or changed, when a key is new (add it to FROZEN on purpose), and when one of
-ini_key's own cases by value gives another key than the table. A row a module describes (gpu/vk/menu/*.cpp, #1633) gives
+ini_key's own cases by value gives another key than the table. FROZEN holds each key with the value its row saves: a key
+that moves to another row (two rows' keys swapped) fails too, and so does an ini_key that stops giving a module row's own
+key first. A row a module describes (gpu/vk/menu/*.cpp, #1633) gives
 its key itself, .key: those count with the table's. No game, no compiler.
 
     python -I -B tests/test_menu_ini_keys.py
@@ -17,107 +19,107 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 # (the keys of 2026-11-18, main c507b98c, as players' files hold them: odd ones included, "autosave:" and "amd_anti-lag_2")
-FROZEN = {
-    "amd_anti-lag_2",
-    "anisotropic_filtering",
-    "astc_as_rgba8",
-    "audio_output",
-    "autosave:",
-    "button_prompts",
-    "camera_speed",
-    "compact_menu_key",
-    "controller_in_background",
-    "controller_menu_button",
-    "cpu_and_gpu_lines",
-    "crt_filter",
-    "crt_lines",
-    "damage_taken",
-    "debug_tools",
-    "descriptor_reuse",
-    "disable_camera_centering",
-    "discord_status",
-    "dispatches_line",
-    "dlss",
-    "dlss_model",
-    "dlss_pre_bloom",
-    "draws_line",
-    "draws_skipped_line",
-    "field_of_view",
-    "fps_counter",
-    "fps_counter_position",
-    "fps_counter_size",
-    "frame_generation",
-    "frame_generation_by",
-    "frame_pacing",
-    "frame_rate_cap",
-    "fullscreen",
-    "fullscreen_monitor",
-    "game_language",
-    "game_speed",
-    "gpu_device",
-    "gpu_slot_waits_line",
-    "handheld_profile",
-    "hdr",
-    "hdr_contrast",
-    "hdr_paper_white",
-    "hdr_peak_brightness",
-    "hdr_tone_mapper",
-    "hud_layout",
-    "intel_quick_compute_builds",
-    "intel_shader_compiles",
-    "invert_camera_x",
-    "invert_camera_y",
-    "invert_motion_x",
-    "invert_motion_y",
-    "invert_mouse_horizontal",
-    "invert_mouse_vertical",
-    "layout_preset",
-    "menu_language",
-    "menu_shortcut",
-    "menu_size",
-    "microphone",
-    "microphone_gain",
-    "motion_controls",
-    "motion_deadzone",
-    "motion_sensitivity_x",
-    "motion_sensitivity_y",
-    "mouse_camera",
-    "mouse_sensitivity",
-    "mute_in_background",
-    "nfc_tag",
-    "nvidia_reflex",
-    "output_device",
-    "output_res",
-    "pipelines_built_line",
-    "present_queue",
-    "quality_preset",
-    "queue_submits_line",
-    "render_passes_line",
-    "resolution",
-    "robust_buffers",
-    "rumble_strength",
-    "sampler_cache",
-    "shadow_resolution",
-    "sharpness",
-    "skip_opening",
-    "skip_title_screen",
-    "stick_dead_zone",
-    "text_size",
-    "text_speed",
-    "texture_uploads_line",
-    "textures_line",
-    "threaded_rendering",
-    "ultrawide",
-    "ultrawide_menus",
-    "upscaling",
-    "version_and_hardware_at_every_level",
-    "vibration",   # (#405: the Vibration row)
-    "volume",
-    "vram_line",
-    "vsync",
-    "walk_mode",
-    "walk_speed",
-    "write-backs_line",
+FROZEN = {   # (a key: the value its row saves, as players' files hold them)
+    "amd_anti-lag_2": "&opts.antilag",
+    "anisotropic_filtering": "&opts.anisotropy",
+    "astc_as_rgba8": "&opts.astc_rgba8",
+    "audio_output": "&opts.audio_output",
+    "autosave:": "&opts.transition_autosave",
+    "button_prompts": "&opts.prompts",
+    "camera_speed": "&opts.camera_speed",
+    "compact_menu_key": "&opts.compact_menu_key",
+    "controller_in_background": "&opts.pad_background",
+    "controller_menu_button": "&opts.pad_menu",
+    "cpu_and_gpu_lines": "&opts.fps_dev_show[11]",
+    "crt_filter": "&opts.crt_filter",
+    "crt_lines": "&opts.crt_lines",
+    "damage_taken": "&opts.damage_taken",
+    "debug_tools": "&opts.debug_tools",
+    "descriptor_reuse": "&opts.descriptor_reuse",
+    "disable_camera_centering": "&opts.disable_camera_centering",
+    "discord_status": "&opts.discord",
+    "dispatches_line": "&opts.fps_dev_show[3]",
+    "dlss": "&opts.dlss",
+    "dlss_model": "&opts.dlss_model",
+    "dlss_pre_bloom": "&opts.dlss_pre_bloom",
+    "draws_line": "&opts.fps_dev_show[2]",
+    "draws_skipped_line": "&opts.fps_dev_show[5]",
+    "field_of_view": "&opts.fov",
+    "fps_counter": "&opts.show_fps",
+    "fps_counter_position": "&opts.fps_corner",
+    "fps_counter_size": "&opts.fps_size",
+    "frame_generation": "&opts.framegen",
+    "frame_generation_by": "&opts.framegen_by",
+    "frame_pacing": "&opts.pace",
+    "frame_rate_cap": "&opts.fps_cap",
+    "fullscreen": "&opts.fullscreen",
+    "fullscreen_monitor": "&monitor_pick",
+    "game_language": "&opts.game_lang",
+    "game_speed": "&opts.realtime",
+    "gpu_device": "&opts.gpu_device",
+    "gpu_slot_waits_line": "&opts.fps_dev_show[8]",
+    "handheld_profile": "&opts.handheld",
+    "hdr": "&opts.hdr",
+    "hdr_contrast": "&opts.hdr_contrast",
+    "hdr_paper_white": "&opts.hdr_white",
+    "hdr_peak_brightness": "&opts.hdr_peak",
+    "hdr_tone_mapper": "&opts.hdr_tonemap",
+    "hud_layout": "&opts.hud_layout",
+    "intel_quick_compute_builds": "&opts.intel_quick",
+    "intel_shader_compiles": "&opts.intel_compiles",
+    "invert_camera_x": "&opts.invert_cam_x",
+    "invert_camera_y": "&opts.invert_cam_y",
+    "invert_motion_x": "&opts.gyro_inv_x",
+    "invert_motion_y": "&opts.gyro_inv_y",
+    "invert_mouse_horizontal": "&opts.mouse_invert_x",
+    "invert_mouse_vertical": "&opts.mouse_invert",
+    "layout_preset": "&opts.pad_layout",
+    "menu_language": "&opts.menu_lang",
+    "menu_shortcut": "&opts.menu_shortcut",
+    "menu_size": "&opts.menu_size",
+    "microphone": "&opts.mic",
+    "microphone_gain": "&opts.microphone_gain",
+    "motion_controls": "&opts.gyro",
+    "motion_deadzone": "&opts.gyro_deadzone",
+    "motion_sensitivity_x": "&opts.gyro_sens_x",
+    "motion_sensitivity_y": "&opts.gyro_sens_y",
+    "mouse_camera": "&opts.mouse_native",
+    "mouse_sensitivity": "&opts.mouse_sens",
+    "mute_in_background": "&opts.mute_background",
+    "nfc_tag": "&nfc_choice",
+    "nvidia_reflex": "&opts.reflex",
+    "output_device": "&output_pick",
+    "output_res": "&opts.output_res",
+    "pipelines_built_line": "&opts.fps_dev_show[7]",
+    "present_queue": "&opts.present_queue",
+    "quality_preset": "&opts.preset",
+    "queue_submits_line": "&opts.fps_dev_show[9]",
+    "render_passes_line": "&opts.fps_dev_show[4]",
+    "resolution": "&opts.resolution",
+    "robust_buffers": "&opts.robust",
+    "rumble_strength": "&opts.rumble",
+    "sampler_cache": "&opts.sampler_cache",
+    "shadow_resolution": "&opts.shadow_res",
+    "sharpness": "&opts.sharpness",
+    "skip_opening": "&opts.skip_opening",
+    "skip_title_screen": "&opts.skip_title",
+    "stick_dead_zone": "&opts.stick_dead_zone",
+    "text_size": "&opts.text_size",
+    "text_speed": "&opts.text_speed",
+    "texture_uploads_line": "&opts.fps_dev_show[6]",
+    "textures_line": "&opts.fps_dev_show[1]",
+    "threaded_rendering": "&opts.threaded_rendering",
+    "ultrawide": "&opts.ultrawide",
+    "ultrawide_menus": "&opts.wide_menus",
+    "upscaling": "&opts.upscale",
+    "version_and_hardware_at_every_level": "&opts.fps_version_always",
+    "vibration": "&opts.vibration",
+    "volume": "&opts.volume",
+    "vram_line": "&opts.fps_dev_show[0]",
+    "vsync": "&opts.vsync",
+    "walk_mode": "&opts.walk_mode",
+    "walk_speed": "&opts.walk_speed",
+    "write-backs_line": "&opts.fps_dev_show[10]",
 }
 
 
@@ -126,13 +128,16 @@ def fail(message):
     sys.exit(1)
 
 
+def module_saved():
+    """[(key, value expression)] of the saved rows modules describe: each row with a .key and a .value"""
+    sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
+    from menu_model_fixture import module_rows
+    return [(r["key"].strip('"'), r["value"]) for r in module_rows(ROOT) if "key" in r and "value" in r]
+
+
 def module_keys():
-    """The keys of the saved rows modules describe: each .key = "..." whose row has a .value"""
-    out = []
-    for path in sorted((ROOT / "gpu" / "vk" / "menu").glob("*.cpp")):
-        parts = path.read_text(encoding="utf-8").split('.key = "')[1:]
-        out += [part[:part.index('"')] for part in parts if ".value = " in part.split('.key = "')[0]]
-    return out
+    """The keys of the saved rows modules describe"""
+    return [key for key, _ in module_saved()]
 
 
 def main():
@@ -160,12 +165,23 @@ def main():
     doubled = sorted({key for key in keys if keys.count(key) > 1})
     if doubled:
         fail("two rows share a key: %s" % doubled)
-    gone = sorted(FROZEN - set(keys))
+    gone = sorted(set(FROZEN) - set(keys))
     if gone:
         fail("keys players' files hold are gone or changed (their values would be lost): %s" % gone)
-    new = sorted(set(keys) - FROZEN)
+    new = sorted(set(keys) - set(FROZEN))
     if new:
         fail("new keys: add them to FROZEN in this file, on purpose: %s" % new)
+    # (#1774's review: a key stays with its row's value, so a swap of two rows' keys moves no player's setting; ini_key
+    # gives a module row's own key before anything made from its label; its cases by value agree with the modules)
+    for key, value in module_saved():
+        if FROZEN.get(key, value) != value:
+            fail("%s: its row saves %s, where players' files hold %s under it" % (key, value, FROZEN[key]))
+    body = fn[fn.index("{") + 1:].lstrip()
+    if not body.startswith("if (r.setting && r.setting->key) return r.setting->key;"):
+        fail("ini_key: a module row's own key is not what it gives first (a renamed row would move its setting)")
+    for key, value in module_saved():
+        if value in by_value and by_value[value] != key:
+            fail("%s: ini_key gives %s by its value, its module %s" % (value, by_value[value], key))
     table_of = dict(entries)
     for label, value in saved:
         if value in by_value and label in table_of and table_of[label] != by_value[value]:

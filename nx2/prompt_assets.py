@@ -927,15 +927,15 @@ def write_guide(path, entries):
 # replaces their individual leader lines. `members` are pad inputs in `parts()`, `sws` the Switch buttons whose bindings
 # the browser watches, and `blank` the other label rows whose lines the box replaces (texture, row).
 GUIDE_DYNAMIC_GROUPS = (
-    dict(name="dpad", members=("left", "up", "right", "down"), sws=("left", "up", "right", "down"), tx=3, bar=0, row=1016,
-         blank=()),
-    dict(name="face", members=("east", "south", "north", "west"), sws=("a", "b", "x", "y"), tx=0, bar=1, row=713,
-         blank=()),
+    dict(name="dpad", members=("left", "up", "right", "down"), sws=("left", "up", "right", "down"), slot_sw="left",
+         tx=3, bar=0, row=1016, blank=()),
+    dict(name="face", members=("east", "south", "north", "west"), sws=("a", "b", "x", "y"), slot_sw="a",
+         tx=0, bar=1, row=713, blank=()),
     # the shoulder pairs use a box round the two label rows, with one line from it to each control
     dict(name="shoulder-l", members=("lshoulder", "ltrigger"), sws=("l", "zl"), tx=4, bar=0, row=446, blank=(),
-         label=True, rows={"lshoulder": 446, "ltrigger": 333}, line_tx={"lshoulder": 4, "ltrigger": 0}),
+         slot_sw="l", label=True, rows={"lshoulder": 446, "ltrigger": 333}, line_tx={"lshoulder": 4, "ltrigger": 0}),
     dict(name="shoulder-r", members=("rshoulder", "rtrigger"), sws=("r", "zr"), tx=4, bar=1, row=446, blank=(),
-         label=True, rows={"rshoulder": 446, "rtrigger": 333}, line_tx={"rshoulder": 4, "rtrigger": 2}),
+         slot_sw="r", label=True, rows={"rshoulder": 446, "rtrigger": 333}, line_tx={"rshoulder": 4, "rtrigger": 2}),
 )
 
 
@@ -970,6 +970,18 @@ def group_entries(b, tex, face, page="system"):
     for im in game:
         for x in BARS:
             ImageDraw.Draw(avoid).rectangle((x - 1, 250, x + 1, 1400), fill=255)
+    slot_lines = {}   # (the exact guide.bin lines, routed in the same order as guide_page_lines)
+    for _tx, bar, row, sw, grp in GUIDE_PAGES["system"]:
+        lines = {}
+        for pad in PADS:
+            if pad not in where:
+                continue
+            if grp and pad in GUIDE_GROUPS[grp]:
+                lines[pad] = guide_frame(size, bar, row, where, GUIDE_GROUPS[grp], avoid)
+            else:
+                lines[pad] = guide_line(size, bar, row, where, pad, avoid)
+            avoid = ImageChops.lighter(avoid, lines[pad])
+        slot_lines[sw] = lines
     entries = []
     for gi, group in enumerate(GUIDE_DYNAMIC_GROUPS):
         members, tx = group["members"], group["tx"]
@@ -990,33 +1002,34 @@ def group_entries(b, tex, face, page="system"):
                     db.rectangle((6, y0, BARS[0] + 2, y1), outline=255, width=6)
                 else:
                     db.rectangle((BARS[1] - 2, y0, size[0] - 4, y1), outline=255, width=6)
-                rs = list(runs(tex[GUIDES[group["tx"]]], ImageChops.lighter(avoid, box), mask=box))
+                # one box round the pair of controls, and ONE line from the label bracket to that box
+                cx, cy, e = guide_box_at(where, pads)
+                cbox = Image.new("L", size, 0)
+                cd = ImageDraw.Draw(cbox)
+                a = (e + (2 ** 0.5 - 1) * 0.36 * e) / 2 ** 0.5
+                n = int(2 * a * 4)
+                cd.rounded_rectangle((round(cx - n), round(cy - n), round(cx + n), round(cy + n)), radius=int(n * 0.36),
+                                     outline=255, width=8)
+                mid = group["row"]   # the game's own row for this group's line
+                way = guide_route(size, group["bar"], mid, where, pads[0], avoid, (cx, cy, e - 3)) or \
+                    [(BARS[0] if group["bar"] == 0 else BARS[1], mid + 3), (cx, cy)]
+                line = guide_draw(size, way, False)
+                t = tex[GUIDES[group["tx"]]]
+                rs = list(runs(t, ImageChops.lighter(avoid, cbox), mask=cbox))
+                rs += runs(t, ImageChops.lighter(avoid, line), mask=line)
                 for pad in pads:
-                    line = guide_line(size, group["bar"], group["rows"][pad], where, pad, avoid)
-                    t = tex[GUIDES[group["line_tx"][pad]]]
-                    rs += runs(t, ImageChops.lighter(avoid, line), mask=line)
-                    blank = Image.new("L", size, 0)
-                    ImageDraw.Draw(blank).rectangle(
-                        (BARS[0] + 2 if group["bar"] == 0 else BARS[1] - 200, group["rows"][pad] - 18,
-                         BARS[0] + 200 if group["bar"] == 0 else BARS[1] - 2, group["rows"][pad] + 18), fill=255)
-                    rs += runs(t, Image.new("L", size, 0), mask=blank)
+                    pt = tex[GUIDES[group["line_tx"][pad]]]
+                    rs += runs(pt, Image.new("L", size, 0), mask=slot_lines[group["slot_sw"]][pad])
                 entries.append((gi, mask, rs))
                 avoid = ImageChops.lighter(avoid, box)
                 continue
             box = guide_box(size, group["bar"], group["row"], where, pads, avoid)
             if not box.getbbox():
                 continue
-            # the exact individual routes (as far as the build knows them) and, to be sure no stub or bend survives,
-            # the whole row band between the bars and a generous disc round each member part
+            # blank exactly the lines that this box replaces. A member rebound outside the group keeps its own line.
             blank = Image.new("L", size, 0)
             for pad in pads:
-                blank = ImageChops.lighter(blank, guide_line(size, group["bar"], group["row"], where, pad, avoid))
-            db = ImageDraw.Draw(blank)
-            for pad in pads:
-                x, y, r = guide_at(where[pad])
-                db.ellipse((x - r - 24, y - r - 24, x + r + 24, y + r + 24), fill=255)
-            x0, x1 = BARS[0] + 2, BARS[1] - 2
-            db.rectangle((x0, group["row"] - 18, x1, group["row"] + 18), fill=255)
+                blank = ImageChops.lighter(blank, slot_lines[group["slot_sw"]][pad])
             rs = list(runs(tex[GUIDES[tx]], Image.new("L", size, 0), mask=blank))
             rs += runs(tex[GUIDES[tx]], ImageChops.lighter(avoid, box), mask=box)
             for btx, brow in group["blank"]:

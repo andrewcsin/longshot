@@ -105,13 +105,14 @@ constexpr uint64_t kMB = 1ull << 20, kGB = 1ull << 30;
 
 /// RX_VK_NATIVE_FADD unset: the drivers the GPU's own float add was run on (vk_main.cpp native_fadd_wanted has the runs).
 /// NVIDIA's driver; Intel's Windows driver on Meteor Lake and Arrow Lake (0x7Dxx) from 101.9175, Battlemage (0xE2xx) from
-/// 101.9154 and Panther Lake (0xB0xx) from 101.9150
+/// 101.9154, Panther Lake (0xB0xx) from 101.9150 and Lunar Lake (0x64xx) from 101.8991
 inline bool native_fadd_listed(VkDriverId driver, uint32_t device, uint32_t version) {
     if (driver == VK_DRIVER_ID_NVIDIA_PROPRIETARY) return true;
     if (driver != VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS) return false;
     return ((device & 0xFF00u) == 0x7D00u && version >= (101u << 14 | 9175u)) ||
            ((device & 0xFF00u) == 0xE200u && version >= (101u << 14 | 9154u)) ||
-           ((device & 0xFF00u) == 0xB000u && version >= (101u << 14 | 9150u));
+           ((device & 0xFF00u) == 0xB000u && version >= (101u << 14 | 9150u)) ||
+           ((device & 0xFF00u) == 0x6400u && version >= (101u << 14 | 8991u));
 }
 
 /// The mirrors' budget (vk_memory.cpp mirror_budget): a third of the card, at most 1700 MB, on a card of 6.5 GB or less,
@@ -375,7 +376,7 @@ struct DevicePolicy {
     bool split_ub_flush = true;
     // The GPU's own float add on storage buffers, where the card has it and a run has shown it right
     // (policy_rule::native_fadd_listed, the one list: NVIDIA's driver; Intel's Windows driver from 101.9175 on Meteor Lake
-    // and Arrow Lake, 101.9154 on Battlemage, 101.9150 on Panther Lake); elsewhere the compare-exchange loop.
+    // and Arrow Lake, 101.9154 on Battlemage, 101.9150 on Panther Lake, 101.8991 on Lunar Lake); elsewhere the compare-exchange loop.
     // RX_VK_NATIVE_FADD, read at the site. Site (create_device, which asks the list itself), step 5
     bool native_float_add = false;
     // A subgroup can have more than 32 lanes: the long warp path for the stages the GPU does not pin to 32 (the site's

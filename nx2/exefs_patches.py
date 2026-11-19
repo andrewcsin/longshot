@@ -451,15 +451,18 @@ def same_build(name, build_id):
     return bool(re.fullmatch(r"[0-9a-f]{1,64}", name)) and name.ljust(64, "0") == build_id.lower().ljust(64, "0")
 
 
-def parse_ips(data):
-    """IPS (PATCH ... EOF, 3-byte offsets) or IPS32 (IPS32 ... EEOF, 4-byte offsets); ValueError when it is neither"""
+def parse_ips(data, limit=None):
+    """IPS (PATCH ... EOF, 3-byte offsets) or IPS32 (IPS32 ... EEOF, 4-byte offsets); ValueError when it is neither. limit:
+    main's image's: a run (an RLE record, up to 65535 bytes from 3 of the file) that writes past it, or records that write
+    more bytes together than it has, stop the parse (ValueError) before they are expanded, so a small file cannot make the
+    build fill gigabytes; such a file is unsupported as one that writes outside main is"""
     if data[:5] == b"PATCH":
         width, end, at = 3, b"EOF", 5
     elif data[:5] == b"IPS32":
         width, end, at = 4, b"EEOF", 5
     else:
         raise ValueError("not an IPS or IPS32 file")
-    writes = {}
+    writes, total = {}, 0
     while True:
         if data[at:at + len(end)] == end and at + len(end) >= len(data) - 3:
             return writes
@@ -473,8 +476,13 @@ def parse_ips(data):
             at += size
         else:   # (a run: 2-byte length, 1 byte)
             run = int.from_bytes(data[at:at + 2], "big")
+            if limit is not None and off - NSO_HEADER + run > limit:
+                raise ValueError("it writes outside the game's code module at main+%X" % max(off - NSO_HEADER, limit))
             body = data[at + 2:at + 3] * run
             at += 3
+        total += len(body)
+        if limit is not None and total > limit:
+            raise ValueError("it writes more bytes than the game's code module has")
         if len(body) != (size or len(body)):
             raise ValueError("the IPS file is cut short")
         for i, b in enumerate(body):
@@ -594,7 +602,7 @@ def parse_file(main, path, raw):
     if path.lower().endswith(".ips"):
         if not same_build(os.path.splitext(os.path.basename(path))[0], main.build_id):
             return None
-        return parse_ips(raw)
+        return parse_ips(raw, main.size)
     bid, writes = parse_pchtxt(raw.decode("utf-8-sig", errors="replace"))
     if bid is None or not same_build(bid, main.build_id):
         return None

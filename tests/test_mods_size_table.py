@@ -36,6 +36,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 import mods_build  # noqa: E402  (what a build of host/mods.c links beside it)
+from modrt_stub import MODRT_STUBS  # noqa: E402  (host/modapi/'s functions mods.c calls)
 TABLE = "System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs"
 OTHER = "System/Resource/ResourceSizeTable.Product.110.Nin_Ounce_NVN2.rsizetable.zs"
 FONT = "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs"
@@ -343,13 +344,14 @@ int main(int argc, char **argv) {
     return 0;
 }
 ''', encoding="utf-8")
+    (tmp / "modrt_stub.c").write_text(MODRT_STUBS, encoding="utf-8")   # (host/modapi/'s functions mods.c calls)
     exe = tmp / "fixture"
     subprocess.run([cc, "-std=gnu11", "-D_GNU_SOURCE", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0",
                     "-I", str(ROOT / "host"), "-I", str(ROOT / "host/posix"), "-I", str(ZSTD),
                     "-include", str(ROOT / "gpu/vk/compat/longshot_env.h"),   # (texts.c is a copy: its own path to it is gone)
                     str(src / "mods.c"), *mods_build.copy_host(host, src), *mods_build.pure(host),
                     str(src / "mods_list.c"), str(src / "prompts.c"), str(src / "texts.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"), str(tmp / "posix.c"), str(tmp / "main.c"),
-                    *(str(ZSTD / f) for f in ZSTD_SOURCES), "-o", str(exe)], check=True)
+                    str(tmp / "modrt_stub.c"), *(str(ZSTD / f) for f in ZSTD_SOURCES), "-o", str(exe)], check=True)
 
     documented_example_checks(exe, tmp / "documented-example")
 

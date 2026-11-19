@@ -10,7 +10,11 @@ or an emulator mod's plain `.zip` (the Modding API spec, section 5.5) through a 
 what an archive may hold (names, duplicates, overlapping entries, methods, sizes, ratios, nested archives) is
 host/mod_archive.c's, not miniz's: miniz only finds the entries and inflates them.
 
+`.gitattributes` is ours, not upstream's: the release's LICENSE has CRLF line endings, and the repository's
+`* text=auto eol=lf` would otherwise check it out with LF on some systems and change its bytes.
+
 upstream: https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip
 upstream-sha256: f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a
+local: .gitattributes
 
-tree-sha256: b924717ad3b028e0763ca0288cbd8d8fd728e736b53d52c40e955f88222155dc
+tree-sha256: 358455fdee4c0e78d7c6d5e39d7f79677883d6a69837354c702b104b9f0d604b

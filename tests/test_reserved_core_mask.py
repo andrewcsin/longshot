@@ -268,6 +268,28 @@ int main() {
     RESERVED(lon, 0xFFFF, 0xC000);
     RESERVED(lon, 0x0FFF, 0x0C00);   // (#522's fallback, as before)
 
+    // (checker) no mask, a mask that cannot be read (0: Windows, a process with threads in several groups; Linux, a process
+    // on CPUs >= 64 only) and a failing call: exactly the core the base kept, on every path
+    i7_12700k();
+    RESERVED(won, 0, 0xC000);
+    M.proc_ok = false; RESERVED(won, 0xFFFFF, 0xC000); M.proc_ok = true;
+    i7_12700k(); M.ex_fails = true;
+    RESERVED(won, 0, 0xC000);
+    M.proc_ok = false; RESERVED(won, 0xFFFFF, 0xC000); M.proc_ok = true;
+    RESERVED(won, 0x0FFFF, 0xC000);  // (the performance cores alone: one kind left, the legacy last-core rule)
+    eight_smt(); M.ex_fails = true;
+    RESERVED(won, 0, 0xC000);
+    M.proc_ok = false; RESERVED(won, 0xFFFF, 0xC000); M.proc_ok = true;
+    r9_7950x3d(); M.reserve = "1";
+    RESERVED(won, 0, 0xC0000000);
+    M.proc_ok = false; RESERVED(won, 0xFFFFFFFF, 0xC0000000); M.proc_ok = true;
+    M.reserve = nullptr;
+    RESERVED(won, 0, 0);             // (the cache split: none, as before)
+    ultra_265kf();
+    RESERVED(lon, 0, 0x80);
+    eight_smt();
+    RESERVED(lon, 0, 0xC000);
+
     // the replay thread's placement: the log says where it really runs
     {   // a reserved core outside the process's mask (HOS_RESERVE_CORE_MASK, or the old choice): refused, and said so
         eight_smt(); M.proc = 0x0FFF; M.thread = 0x0FFF;
@@ -374,6 +396,14 @@ def main():
             "Windows' last_fastest_core not passing the mask (the first of the two calls is Windows')":
                 fixture(mutate(hos, 'return pick_reserved_core(masks, classes, n, process_cpus());',
                                'return pick_reserved_core(masks, classes, n, ~0ull);', 'mask not passed'), replay),
+            "Linux's last_fastest_core not passing the mask (the second of the two calls)":
+                fixture(mutate(hos, 'return pick_reserved_core(masks, classes, n, process_cpus());\n}\n#endif\nuint64_t',
+                               'return pick_reserved_core(masks, classes, n, ~0ull);\n}\n#endif\nuint64_t',
+                               'Linux mask not passed'), replay),
+            "the legacy path without the process's mask":
+                fixture(mutate(hos, '            if (mask & ~allowed) continue;\n', '', 'no mask in the legacy path'), replay),
+            "an unreadable process mask taken as no processor (the no-mask choice must be the base's)":
+                fixture(mutate(hos, '|| !proc) return ~0ull;', '|| !proc) return 0;', 'unreadable mask as none'), replay),
             "the replay thread's pin not checked":
                 fixture(hos, mutate(replay, 'if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)use)) {',
                                     'if ((SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)use), false)) {',

@@ -1,11 +1,14 @@
-// Heart Log's tests, run with `longshot-mod test` against the fake game. Map names are made up: tests hold no game data.
+// Heart Log's tests, run with `longshot-mod test` against the fake game (it compiles them, and src/, on the fly). Map
+// names are made up: tests hold no game data.
 
-const hearts = (game) => game.logs.filter((l) => l.text.startsWith("hearts:")).map((l) => l.text);
+import type { FakeGame, Tests } from "@longshot/mod-tools";
+
+const hearts = (game: FakeGame): string[] => game.logs.filter((l) => l.text.startsWith("hearts:")).map((l) => l.text);
 
 export default {
-  "loads quietly": async (game, assert) => {
+  "says hello when it loads": async (game, assert) => {
     await game.start();
-    assert.deepEqual(game.logs, []);
+    assert.match(game.logs[0].text, /^heart-log on API \d+\.\d+/);
   },
 
   "says nothing about hearts on the title screen": async (game, assert) => {
@@ -33,6 +36,6 @@ export default {
 
   "cannot subscribe without state.read": async (game, assert) => {
     game.revoke("state.read");
-    await assert.rejects(game.start(), /PermissionError: longshot\/game update\.on\(\) needs the permission "state\.read"/);
+    await assert.rejects(game.start(), /PermissionDenied/);
   },
-};
+} satisfies Tests;

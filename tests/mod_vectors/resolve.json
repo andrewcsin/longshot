@@ -1808,7 +1808,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -1831,7 +1831,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -1870,7 +1870,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -1893,7 +1893,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -1937,7 +1937,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -1960,7 +1960,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -1975,7 +1975,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2020,7 +2020,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2075,7 +2075,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2098,7 +2098,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2140,7 +2140,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2182,7 +2182,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2205,7 +2205,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2244,7 +2244,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2267,7 +2267,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2311,7 +2311,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2334,7 +2334,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2392,7 +2392,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2415,7 +2415,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2465,7 +2465,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"
@@ -2488,7 +2488,7 @@
      "license": "GPL-3.0-or-later",
      "api": "0.1",
      "runtime": "js",
-     "entry": "main.js",
+     "entry": "dist/main.js",
      "game": {
       "builds": [
        "*"

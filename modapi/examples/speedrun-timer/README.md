@@ -13,15 +13,26 @@ What it shows:
 - `requires` in `mod.json` for the features the mod cannot work without, so a game build that lacks one keeps it off
   rather than letting `frame.on()` throw `NotAvailableError`.
 
-Its tests ([test/splits.test.js](test/splits.test.js)) drive area changes, pauses, loading and movies with
+Its tests ([test/splits.test.ts](test/splits.test.ts)) drive area changes, pauses, loading and movies with
 `enterMap`, `setState` and `toTitle`, step frames with a chosen frame time, and check each split, the run's summary, a
 second run starting from split 1, that 1/60 s frames add up, and the refusals without `state.read` or without the
 `frame` event.
 
-Run them from the root of a Longshot checkout (Node 22 or later):
+It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
+[recommended tsconfig.json](../../../docs/modding/scripting.md#typescript-settings), and `typescript` in
+`package.json`'s devDependencies. `dist/` is not committed: the tests compile `src/` themselves, and `npm run build` makes it.
+
+In this folder, after `npm install`:
+
+```sh
+npm test            # longshot-mod test: the tests in the fake game, compiling src/ and test/ on the fly
+npm run check       # longshot-mod check: mod.json, and the types with tsc --noEmit
+npm run build       # longshot-mod build: src/ to dist/, the JavaScript the game loads
+npm run pack        # longshot-mod pack: build, then local.speedrun-timer_0.1.0.lsmod
+```
+
+Or from the root of a Longshot checkout with no install, on Node 22.13 or later (which compiles TypeScript itself):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/speedrun-timer
 ```
-
-or, in this folder after `npm install`, `npm test`.

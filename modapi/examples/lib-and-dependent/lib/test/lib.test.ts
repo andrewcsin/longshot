@@ -1,7 +1,8 @@
-// Example Library's tests, run with `longshot-mod test` against the fake game. The helper is plain JavaScript, so
-// the tests import it directly too.
+// Example Library's tests, run with `longshot-mod test` against the fake game. The helper is a plain function, so
+// the tests import it directly too: by its built name, ../src/format.js, which is src/format.ts until the build.
 
-import { count } from "../format.js";
+import type { Tests } from "@longshot/mod-tools";
+import { count } from "../src/format.js";
 
 export default {
   "says it is ready when it loads": async (game, assert) => {
@@ -22,4 +23,4 @@ export default {
     assert.equal(count(-1, "rupee", "rupees"), "-1 rupee");
     assert.equal(count(20, "rupee", "rupees"), "20 rupees");
   },
-};
+} satisfies Tests;

@@ -1,12 +1,14 @@
 // Flag Tracker's tests, run with `longshot-mod test` against the fake game. The flag names are the mod's own made-up
 // ones; in the fake game a flag exists once a test sets it (game.setFlag).
 
+import type { FakeGame, Tests } from "@longshot/mod-tools";
+
 const FIRST = "example.first-goal";
 const SECOND = "example.second-goal";
 const THIRD = "example.third-goal";
 
-const lines = (game, level) => game.logs.filter((l) => l.level === level).map((l) => l.text);
-const allZero = (game) => game.setFlag(FIRST, 0).setFlag(SECOND, 0).setFlag(THIRD, 0);
+const lines = (game: FakeGame, level: string): string[] => game.logs.filter((l) => l.level === level).map((l) => l.text);
+const allZero = (game: FakeGame): FakeGame => game.setFlag(FIRST, 0).setFlag(SECOND, 0).setFlag(THIRD, 0);
 
 export default {
   "reports the progress at the first frame": async (game, assert) => {
@@ -79,6 +81,6 @@ export default {
 
   "cannot start without state.read": async (game, assert) => {
     game.revoke("state.read");
-    await assert.rejects(game.start(), /PermissionError: .*state\.read/);
+    await assert.rejects(game.start(), /PermissionDenied: .*state\.read/);
   },
-};
+} satisfies Tests;

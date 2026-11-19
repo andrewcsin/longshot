@@ -1,0 +1,4 @@
+# Built by longshot-mod build from src/ (the tests compile src/ themselves): not committed.
+dist/
+node_modules/
+*.lsmod

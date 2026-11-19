@@ -4,7 +4,12 @@ the fake game's schema.json, the reference, the permission table and the guide's
 without LSAPI_IMPLEMENTATION, with no warning (docs/modding/api-schema.md). The generator's check also compares
 the fake game's services.js with the schema, as text. With Node 22 or later on the PATH, every example mod's tests run in
 the fake game (`longshot-mod test` in each folder of modapi/examples with a mod.json, docs/modding/examples.md); without
-it that part is skipped and says so.
+it that part is skipped and says so. The examples are TypeScript (but misbehaving): `longshot-mod test` compiles them on
+the fly with the example's own typescript (after `npm install` in its folder) or Node's type stripping (Node 22.13 or
+later), and an example it cannot compile is skipped, saying so (exit 77). An example with a committed dist/ (heart-log,
+which tests/test_modrt.py runs in the real runtime, and lib-and-dependent's two, which tests/test_mod_examples.py packs)
+must match a fresh build of its src/ (`longshot-mod build --check`), compared byte for byte when the compiler that made it
+is the one here.
 
 python -I -B tests/test_modapi_schema.py [--cxx COMPILER]
 """
@@ -85,16 +90,27 @@ def check_examples():
     if not any(m.name == "heart-log" for m in mods):
         raise SystemExit("FAIL: no modapi/examples/heart-log/mod.json: the examples were not found")
     failed = []
+    skipped = []
+    tool = str(ROOT / "modapi" / "packages" / "mod-tools" / "bin" / "longshot-mod.js")
     for mod in mods:
-        cmd = [node, str(ROOT / "modapi" / "packages" / "mod-tools" / "bin" / "longshot-mod.js"), "test", str(mod)]
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=300)
-        if r.returncode != 0:
-            failed.append("%s:\n%s%s" % (mod.relative_to(ROOT).as_posix(), r.stdout, r.stderr))
-        else:
-            print(r.stdout.strip())
+        rel = mod.relative_to(ROOT).as_posix()
+        steps = [["test", str(mod)]]
+        if (mod / "dist").is_dir() and (mod / "src").is_dir():
+            steps.append(["build", "--check", str(mod)])
+        for step in steps:
+            r = subprocess.run([node, tool] + step, capture_output=True, text=True, encoding="utf-8", timeout=300)
+            if r.returncode == 77:   # (TypeScript, and no compiler here: it says what to install)
+                skipped.append("%s (%s): %s" % (rel, step[0], (r.stdout + r.stderr).strip().splitlines()[-1]))
+            elif r.returncode != 0:
+                failed.append("%s (longshot-mod %s):\n%s%s" % (rel, " ".join(step[:-1]), r.stdout, r.stderr))
+            else:
+                print(r.stdout.strip())
+    for s in skipped:
+        print("SKIP:", s)
     if failed:
-        raise SystemExit("FAIL: example mods' tests in the fake game:\n" + "\n".join(failed))
-    print("PASS: the tests of %d example mods pass in the fake game" % len(mods))
+        raise SystemExit("FAIL: example mods in the fake game:\n" + "\n".join(failed))
+    print("PASS: the example mods pass in the fake game (%d mods%s)"
+          % (len(mods), ", %d steps skipped for want of a TypeScript compiler" % len(skipped) if skipped else ""))
 
 
 def main():

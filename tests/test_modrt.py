@@ -6,7 +6,9 @@ host/modapi/services_game.c), driven line by line.
 The API is reached by import only ("longshot", "longshot/game"...: host modules made from the frozen API objects; no
 global), so every script here imports what it uses (API_IMPORTS). The example mod modapi/examples/heart-log runs here in
 the real runtime, through the loader, with the scenarios of its own tests against the fake game
-(modapi/examples/heart-log/test/hearts.test.js): the same mod passes the same checks in both.
+(modapi/examples/heart-log/test/hearts.test.ts): the same mod passes the same checks in both. It is written in
+TypeScript; the game runs its committed build, dist/main.js (no compiler here: tests/test_modapi_schema.py checks dist/
+against a fresh build of src/ where one can be made).
 
     python -I tests/test_modrt.py [--cc gcc]
 """
@@ -719,7 +721,10 @@ def check_writes(exe, tmp, c):
 
 def check_example(exe, tmp, c):
     mods = tmp / "mods"
-    shutil.copytree(EXAMPLE, mods / "local" / "heart-log", ignore=shutil.ignore_patterns("node_modules", "test"))
+    if not (EXAMPLE / "dist" / "main.js").is_file():
+        c.failures.append("heart-log: no dist/main.js: it is committed, built from src/main.ts (longshot-mod build)")
+        return
+    shutil.copytree(EXAMPLE, mods / "local" / "heart-log", ignore=shutil.ignore_patterns("node_modules", "test", "src"))
     mid = "local/heart-log"
     base = ["found %s local/heart-log 0" % (mods / "local" / "heart-log"), "listed %s 1 - [\"state.read\"]" % mid,
             "resolve %s" % (tmp / "modcache"), "start"]
@@ -740,7 +745,7 @@ def check_example(exe, tmp, c):
                         "resolve %s" % (tmp / "modcache"), "start"])
     c.true("heart-log: cannot start without state.read", any("waits for the player to grant: state.read" in l for l in lines),
            "\n".join(lines))
-    lines = drive(exe, ["grant", "run %s %s main.js" % (mid, mods / "local" / "heart-log")])
+    lines = drive(exe, ["grant", "run %s %s dist/main.js" % (mid, mods / "local" / "heart-log")])
     c.true("heart-log: cannot subscribe without state.read",
            any(l.startswith("run failed PermissionError: longshot/game update.on() needs the permission \"state.read\"")
                for l in lines), "\n".join(lines))

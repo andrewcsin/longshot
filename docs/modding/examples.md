@@ -1,29 +1,43 @@
 # Example mods
 
-Six example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
-tests in the fake game (`test/*.test.js`) and a README. They use only API 0.1 (the [reference](reference.md)), and hold
-no game data: map and flag names in them are made up.
+Seven example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
+tests in the fake game and a README. They use only API 0.1 (the [reference](reference.md)), and hold no game data: map
+and flag names in them are made up.
 
-Run an example's tests from the root of a Longshot checkout, with Node 22 or later (no game, no dump, no install):
+Four are **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts`, tests in
+`test/*.test.ts`, the recommended `tsconfig.json`, a `package.json` with `typescript` (6.0.3) and the two `@longshot`
+packages as devDependencies, and `"entry": "dist/main.js"` in `mod.json` (heart-log, speedrun-timer, flag-tracker and
+lib-and-dependent's two mods). `dist/` is committed only where Longshot's own checks need a runnable file with no
+compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
+by `tests/test_mod_examples.py`); each built file's first line says it is built from `src/`. The others ignore `dist/`.
+save-tally and rupee-rain are plain JavaScript (each a mod with no build), and **misbehaving stays plain JavaScript on
+purpose**: it passes the API wrong types, which TypeScript would mark.
+
+Run an example's tests in its folder after `npm install` (`npm test`, and `npm run check` for the types), or from the
+root of a Longshot checkout with no install, on Node 22.13 or later (which compiles TypeScript itself; the JavaScript
+mods need only Node 22):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/<folder>
 ```
 
 `tests/test_modapi_schema.py` runs every example's tests this way when Node is there, and skips them, saying so, when
-it is not.
+it is not, or when an example is TypeScript and there is no compiler (exit 77). For an example with a committed
+`dist/` it also runs `longshot-mod build --check`: `dist/` must be what the build makes from `src/`. After changing such
+an example's `src/`, run `npm run build` in its folder and commit `dist/` with it.
 
 | Example | What it shows | Its tests |
 |---|---|---|
-| [heart-log](../../modapi/examples/heart-log) | The smallest useful mod, the one [the guide](scripting.md) walks through: imports of the API's modules, one permission, the two features it requires, an `update` listener reading `player.state()` (null when there is no Link) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log` |
+| [heart-log](../../modapi/examples/heart-log) | The smallest useful mod, the one [the guide](scripting.md) walks through: imports of the API's modules, one permission, the two features it requires, an `update` listener reading `player.state()` (null when there is no Link), and the TypeScript layout (`src/` built to `dist/`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log` |
 | [speedrun-timer](../../modapi/examples/speedrun-timer) | Both events of a frame, each for its job (`frame` counts time, `update` reads `state()`), map changes and modes, and `requires` for the features it cannot do without | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/speedrun-timer` |
 | [save-tally](../../modapi/examples/save-tally) | [Storage](storage.md) in its three scopes, each a `Store` (`global`, `profile`, `save` of `longshot/storage`): per save (committed when the game saves, back with a reload, copied and deleted with the slot), across all saves, per mod list; a migration by `dataVersion` when the mod starts and at `save.loaded`, and a newer version's data refused (`NewerDataError`) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/save-tally`; in the real runtime: `python -I tests/test_modstore.py --cc gcc` |
 | [flag-tracker](../../modapi/examples/flag-tracker) | `flags` read safely (`has` before `get`), reporting changes rather than every frame, and a fallback with `has()` where a build cannot read flags | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/flag-tracker` |
 | [lib-and-dependent](../../modapi/examples/lib-and-dependent) | A library mod and a mod that depends on it with a version bound, and manifest variants the resolver refuses or reorders (too old, pinned, missing, off, optional, incompatible, a cycle and its fix with `~`). API 0.1 has no calls between mods, so the dependency is the manifests' alone | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib` and `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/dependent`; the resolver cases and the packages: `python -I tests/test_mod_manifest.py --cc gcc` and `python -I tests/test_mod_examples.py --cc gcc` |
 | [rupee-rain](../../modapi/examples/rupee-rain) | Changing the game with `state.write` ([Writes](writes.md)): `player.set({ rupees })` clamped to its range before the write, `flags.set` on a switch, waiting outside play (a write there returns false), a write landing after update, and `game.writes` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-rain` |
-| [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published.** It breaks each rule on purpose: its tests check `PermissionError`, a flooded log (dropped and counted, never thrown), a `Timeout`, `ArgumentError` (a wrong type, a name that is no feature, a missing argument, a lone surrogate, an option `on()` does not have), the frozen API, refused writes (`WriteRefusedError`, an out-of-range `ArgumentError`, `false` outside play), a thrown error, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
+| [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published**, in plain JavaScript on purpose. It breaks each rule on purpose: its tests check `PermissionError`, a flooded log (dropped and counted, never thrown), a `Timeout`, `ArgumentError` (a wrong type, a name that is no feature, a missing argument, a lone surrogate, an option `on()` does not have), the frozen API, refused writes (`WriteRefusedError`, an out-of-range `ArgumentError`, `false` outside play), a thrown error, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
 
-To start a mod of your own, copy heart-log (or the example closest to what you want) and change its `id` and `name`.
+To start a mod of your own, copy heart-log (or the example closest to what you want), change its `id` and `name`, and
+point its `package.json`'s `file:` paths at your Longshot checkout.
 Do not copy misbehaving.
 
 ## What API 0.1 does not have yet

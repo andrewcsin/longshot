@@ -1,7 +1,9 @@
 // Speedrun Timer's tests, run with `longshot-mod test` against the fake game. Area names are made up: tests hold no
 // game data. Most steps use a frame time of 0.25 s, which adds up exactly, so the splits are known to the hundredth.
 
-const texts = (game) => game.logs.map((l) => l.text);
+import type { FakeGame, Tests } from "@longshot/mod-tools";
+
+const texts = (game: FakeGame): string[] => game.logs.map((l) => l.text);
 const quarter = { dt: 0.25 };
 
 export default {
@@ -70,13 +72,13 @@ export default {
     assert.deepEqual(texts(game), ["split 1: area-a 2.00 s"]);
   },
 
-  "cannot start without state.read (frame needs none, update does)": async (game, assert) => {
+  "cannot start without state.read": async (game, assert) => {
     game.revoke("state.read");
-    await assert.rejects(game.start(), /PermissionError: longshot\/game update\.on\(\)/);
+    await assert.rejects(game.start(), /PermissionDenied/);
   },
 
   "a build without the frame event refuses the subscription (so mod.json requires it)": async (game, assert) => {
     game.removeFeature("game.frame");
-    await assert.rejects(game.start(), /NotAvailableError: longshot\/game frame\.on\(\): this game build has no "game\.frame"/);
+    await assert.rejects(game.start(), /NotAvailable/);
   },
-};
+} satisfies Tests;

@@ -34,10 +34,13 @@ from a mod.
   no address of the game moves), and they are translated with the game and started before it. This works for a module
   that only adds code and reaches the game through a patch file's stubs, the game's functions and the system calls
   Longshot has. A module that installs its hooks by writing into the game's code while it runs (exlaunch and similar
-  frameworks), one that needs a system call Longshot lacks, and a replaced `main`, `sdk` or `rtld` are left out;
-  `exefs_patches.txt` has a line for each patch file and each module, taken or left out with the reason. It is not a
-  native-module ABI: this loader does not load them. A mod's whole `main` (or `sdk`, `rtld`) is never loaded, since
-  Longshot compiles the game's own code ahead of time; the Mods tab and the log say so for that mod. Two mods may ship a module under the same file name. Such a module
+  frameworks), one that needs a system call Longshot lacks, and a broken or oversized file are left out; `exefs_patches.txt` has a
+  line for each patch file and each module, taken or left out with the reason. The Mods tab and the log report each
+  module from it as they report a patch file: built in, left out with the build's reason, waiting for a build, or not
+  built in while its mod is off or not accepted; a module built in stays in the game until the next build, also when
+  its mod is switched off. It is not a
+  native-module ABI: this loader does not load them. The game's own `main`, `rtld` or `sdk` replaced whole is never loaded,
+  since Longshot compiles the game's own code ahead of time, and the tab says so by the file's name. Two mods may ship a module under the same file name. Such a module
   finds the game's `main` by `svcQueryMemory`'s regions, which answer module by module as the kernel does
   (`HOS_QUERY_MEMORY_OLD=1`, for A/B, answers for the whole image as one region, and the module does not find the game).
 - **Cheats** (`cheats/<build id>.txt`, the first 8 bytes of the code's build id in hex, any case) are listed on the Mods

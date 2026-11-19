@@ -34,8 +34,10 @@
    (hookshot) ExeFS patches are applied when the game is built (nx2/exefs_patches.py: the code is compiled ahead of time from
    the patched instructions, their data writes are in image.bin). The build lists what it applied in exefs_patches.txt in the
    game folder; a patch file the list does not have with the same contents waits for the next build, and the menu says so.
-   A code module in exefs (subsdk0..9, or the game's own main, rtld or sdk replaced whole) is not loaded: the game's code is
-   compiled ahead of time and nothing runs a module's. The log and the Mods tab say so (exefs_module).
+   A code module in exefs (subsdk0..9) is built in by the same build (nx2/exefs_modules.py), which lists it in exefs_patches.txt
+   too: built in ("module"), left out with why ("unsupported", "unaccepted"); the log and the Mods tab say which, or that it
+   waits for a build, from that line, as for a patch file. The game's own main, rtld or sdk replaced whole cannot be loaded:
+   the game's code is compiled ahead of time, and the build never takes one (exefs_module, exefs_status).
    From Skybound's loader (NotRexed/SkyboundTotk a64-kit/hos/mods.c, MIT): its RomFS part. The list, its order and switches and
    the size table's merge after valentderah/totk-pc-recomp runtime/mods.c and romfs.c (MIT, Copyright (c) 2026 Valiantsin
    Dzerakh; the notice is in restbl.h). */
@@ -93,8 +95,14 @@ typedef struct {
     int exefs_files, exefs_built, exefs_waiting, exefs_other, exefs_bad;   /* its ExeFS patch files, by their state */
     char exefs_note[160];
     char exefs_said[320];                   /* the note of a patch file built in: e.g. bytes another mod's file takes */
-    int exefs_modules;                      /* its code modules (exefs_module): not loaded */
-    char exefs_module_names[96];            /* their file names, ", " between */
+    /* its code modules (exefs/subsdk0..9: exefs_module 1), by the build's list as its patch files: built in, not in the game yet,
+       left out by the build (module_note: the first one's why), not built in while the mod is off */
+    int module_files, module_built, module_waiting, module_left, module_off;
+    char module_note[160];
+    char module_names[96];                  /* their file names, ", " between, as many as fit (module_listed of them) */
+    int module_listed;
+    int game_modules, game_listed;          /* the game's own main, rtld or sdk replaced whole (exefs_module 2): never loaded */
+    char game_names[32];
     int cheat_count;                        /* cheats.c: the cheats of its file */
     char detail[320], note[320];            /* the Mods tab's lines (mod_text) */
     /* its code (code_hash): ExeFS patch files and code modules. A mod with code is off until the player accepts its warning
@@ -852,15 +860,24 @@ static int ends_ci(const char *s, const char *tail) {
     return n >= t && !_stricmp(s + n - t, tail);
 }
 
-/* a code module's file name in an ExeFS folder, as the console's loader takes them: rtld, main, subsdk0 to subsdk9, sdk (no
-   extension; main.npdm, the program's description, is not code) */
+/* a code module's file name in an ExeFS folder, as the console's loader takes them, any case and no extension (main.npdm, the
+   program's description, is not code): 1 for subsdk0 to subsdk9, a mod's own (nx2/exefs_modules.py NAMES: the build takes
+   such a module or says why not), 2 for rtld, main or sdk, the game's own replaced whole (REPLACED: never loaded); 0 none */
 static int exefs_module(const char *name) {
-    if (!_stricmp(name, "rtld") || !_stricmp(name, "main") || !_stricmp(name, "sdk")) return 1;
+    if (!_stricmp(name, "rtld") || !_stricmp(name, "main") || !_stricmp(name, "sdk")) return 2;
     return strlen(name) == 7 && !_strnicmp(name, "subsdk", 6) && name[6] >= '0' && name[6] <= '9';
 }
+/* name onto a ", "-separated list as long as it fits; *listed counts those in it (the tab says "and N more" for the rest) */
+static void add_name(char *list, size_t size, int *listed, const char *name) {
+    const size_t k = strlen(list);
+    if (k + strlen(name) + 3 > size) return;
+    snprintf(list + k, size - k, "%s%s", k ? ", " : "", name);
+    (*listed)++;
+}
 
-/* each ExeFS patch file of each mod against the build's list: applied (code, data), another game version's, unusable, or
-   waiting for the next build; and the files the build applied that are no longer there as they were */
+/* each ExeFS patch file and code module of each mod against the build's list: applied or built in (code, data, module), another
+   game version's, unusable or left out, or waiting for the next build; the game's own modules replaced, by name; and the files
+   the build applied or built in that are no longer there as they were */
 static void exefs_status(const char *game_dir) {
     char list_path[MAX_PATH];
     snprintf(list_path, sizeof list_path, "%sexefs_patches.txt", game_dir);
@@ -875,13 +892,48 @@ static void exefs_status(const char *game_dir) {
         HANDLE f = FindFirstFileA(pat, &fd);
         if (f == INVALID_HANDLE_VALUE) continue;
         do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && exefs_module(fd.cFileName)) {   /* (a code module: said, not loaded) */
-                const size_t k = strlen(m->exefs_module_names);
-                if (k + strlen(fd.cFileName) + 3 < sizeof m->exefs_module_names)
-                    snprintf(m->exefs_module_names + k, sizeof m->exefs_module_names - k, "%s%s", k ? ", " : "", fd.cFileName);
-                m->exefs_modules++;
-                hos_log("mods: %s: ExeFS %s: a code module: not loaded (Longshot compiles the game's code ahead of time and runs no "
-                        "module's; ExeFS patch files are applied when the game is built)", m->name, fd.cFileName);
+            const int module = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 0 : exefs_module(fd.cFileName);
+            if (module == 2) {   /* (the game's own module replaced: never loaded, by its name alone) */
+                m->game_modules++;
+                add_name(m->game_names, sizeof m->game_names, &m->game_listed, fd.cFileName);
+                hos_log("mods: %s: ExeFS %s: replaces the game's own module: it cannot be loaded (Longshot compiles the game's code "
+                        "ahead of time)", m->name, fd.cFileName);
+                continue;
+            }
+            if (module == 1) {   /* (a mod's code module: by the build's line, as a patch file) */
+                char path[MAX_PATH], want[MAX_PATH + 64];
+                snprintf(path, sizeof path, "%s/exefs/%s", m->path, fd.cFileName);
+                for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+                m->module_files++;
+                add_name(m->module_names, sizeof m->module_names, &m->module_listed, fd.cFileName);
+                int ok = 0;
+                /* (a code file that could not be hashed, or is too large, is not read again: the mod asks, and the build left it out) */
+                const uint32_t h = strcmp(m->code, "unreadable") ? fnv32_file(path, &ok) : 0;
+                snprintf(want, sizeof want, "%s\t%s\t%08x\t", m->name, fd.cFileName, h);
+                const char *line = ok ? built_line(built, want) : NULL;
+                const char *kind = line ? line + strlen(want) : "";
+                const char *said;
+                if (line && !strncmp(kind, "module", 6)) {
+                    m->module_built++;
+                    if (!m->enabled) stale++;
+                    said = m->enabled ? "built into the game" : "built into the game: it stays there while its mod is off, until the "
+                                                                "game is built again";
+                } else if (line && !strncmp(kind, "unsupported", 11)) {
+                    m->module_left++;
+                    kind_note(kind, m->module_note, sizeof m->module_note);
+                    said = "left out by the build: it cannot be built in";
+                } else if (m->asks) {
+                    said = "not built in: its mod's warning is not accepted";
+                } else if (!m->enabled) {
+                    m->module_off++;
+                    said = "not built in: its mod is off";
+                } else {   /* (no line, or "unaccepted" when the build ran: accepted since) */
+                    m->module_waiting++;
+                    said = "not in the game yet: it is built in when the game is built again";
+                }
+                char why[160] = "";
+                if (line) kind_note(kind, why, sizeof why);
+                hos_log("mods: %s: ExeFS %s: a code module: %s%s%s", m->name, fd.cFileName, said, why[0] ? ": " : "", why);
                 continue;
             }
             if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !(ends_ci(fd.cFileName, ".ips") || ends_ci(fd.cFileName, ".pchtxt")))
@@ -932,13 +984,13 @@ static void exefs_status(const char *game_dir) {
                 int found = 0;
                 for (int i = 0; i < nmods && !found; i++)
                     found = strlen(mods[i].name) == (size_t)(tab - line) && !strncmp(mods[i].name, line, (size_t)(tab - line));
-                if (!found && kind && (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4))) stale++;
+                if (!found && kind && (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4) || !strncmp(kind, "module", 6))) stale++;
             }
             line = end ? end + 1 : line + len;
         }
         if (stale)
-            hos_log("mods: %d ExeFS patch files built into the game belong to mods that are off or gone: they stay in it until it is "
-                    "built again", stale);
+            hos_log("mods: %d ExeFS files (patch files and code modules) built into the game belong to mods that are off or gone: "
+                    "they stay in it until it is built again", stale);
     }
     free(built);
 }
@@ -1550,8 +1602,15 @@ static void mod_text(Mod *m) {
     else if (m->romfs) ADD("RomFS files. ");
     if (m->exefs_files) ADD("ExeFS: %d patch file%s%s. ", m->exefs_files, m->exefs_files == 1 ? "" : "s",
                             m->exefs_built ? (m->exefs_built == m->exefs_files ? ", built into the game" : ", some built into the game") : "");
-    else if (m->exefs && !m->exefs_modules) ADD("ExeFS: no patch files (.ips, .pchtxt). ");
-    if (m->exefs_modules) ADD("ExeFS: %s (%s). ", m->exefs_modules == 1 ? "a code module" : "code modules", m->exefs_module_names);
+    else if (m->exefs && !m->module_files && !m->game_modules) ADD("ExeFS: no patch files (.ips, .pchtxt). ");
+    char more[32] = "";
+    if (m->module_files > m->module_listed) snprintf(more, sizeof more, " and %d more", m->module_files - m->module_listed);
+    if (m->module_files)
+        ADD("ExeFS: %d code module%s (%s%s)%s. ", m->module_files, m->module_files == 1 ? "" : "s", m->module_names, more,
+            m->module_built ? (m->module_built == m->module_files ? ", built into the game" : ", some built into the game") : "");
+    more[0] = 0;
+    if (m->game_modules > m->game_listed) snprintf(more, sizeof more, " and %d more", m->game_modules - m->game_listed);
+    if (m->game_modules) ADD("ExeFS: replaces the game's %s%s (cannot be loaded). ", m->game_names, more);
     if (m->cheat_count) ADD("Cheats: %d. ", m->cheat_count);
     else if (m->cheats) ADD("Cheats: no file for this game version. ");
     if (k && d[k - 1] == ' ') d[--k] = 0;
@@ -1569,16 +1628,27 @@ static void mod_text(Mod *m) {
     else if (m->exefs_waiting)
         ADD("%d ExeFS patch file%s %s not in the game yet: build the game again (Longshot Builder) to apply %s. ", m->exefs_waiting,
             m->exefs_waiting == 1 ? "" : "s", m->exefs_waiting == 1 ? "is" : "are", m->exefs_waiting == 1 ? "it" : "them");
-    if (m->exefs_built && !m->enabled)
-        ADD("Its ExeFS patches stay in the game until it is built again. ");
+    if (m->module_waiting)
+        ADD("%d code module%s %s not in the game yet: build the game again (Longshot Builder) to build %s in. ", m->module_waiting,
+            m->module_waiting == 1 ? "" : "s", m->module_waiting == 1 ? "is" : "are", m->module_waiting == 1 ? "it" : "them");
+    if (m->module_off) ADD("Its code module%s %s not built in while it is off. ", m->module_off == 1 ? "" : "s", m->module_off == 1 ? "is" : "are");
+    if ((m->exefs_built || m->module_built) && !m->enabled)
+        ADD("Its %s stay in the game until it is built again. ", !m->module_built ? "ExeFS patches" : !m->exefs_built ? "code modules"
+                                                                                                    : "ExeFS patches and code modules");
     if (m->exefs_other) ADD("%d ExeFS patch file%s for another game version. ", m->exefs_other, m->exefs_other == 1 ? " is" : "s are");
     if (m->exefs_bad) ADD("ExeFS: %s. ", m->exefs_note[0] ? m->exefs_note : "a patch file cannot be applied");
     if (m->exefs_said[0]) ADD("ExeFS: %s. ", m->exefs_said);
-    if (m->exefs_modules) {   /* (a module the mod's patch files call into stays missing: they find nothing to call) */
-        ADD("Its code module%s (%s) %s not loaded: Longshot cannot run code modules, only ExeFS patch files. ",
-            m->exefs_modules == 1 ? "" : "s", m->exefs_module_names, m->exefs_modules == 1 ? "is" : "are");
-        if (m->exefs_files) ADD("Its patch files may do nothing without %s. ", m->exefs_modules == 1 ? "it" : "them");
-        else if (!m->romfs && !m->cheats) ADD("This mod does nothing here. ");
+    if (m->module_left)
+        ADD("%d code module%s left out by the build: %s. ", m->module_left, m->module_left == 1 ? " is" : "s are",
+            m->module_note[0] ? m->module_note : "it cannot be built in");
+    if (m->game_modules)
+        ADD("Its replacement of the game's own %s cannot be loaded: Longshot compiles the game's code ahead of time. ",
+            m->game_modules == 1 ? "module" : "modules");
+    if (m->module_left || m->game_modules) {   /* (code the mod's patch files call into stays missing: they find nothing to call) */
+        const int left = m->module_left + m->game_modules;
+        if (m->exefs_files) ADD("Its patch files may do nothing without %s. ", left == 1 ? "it" : "them");
+        else if (!m->romfs && !m->cheats && !m->module_built && !m->module_waiting && !m->module_off && !m->asks)
+            ADD("This mod does nothing here. ");
     }
     if (k && d[k - 1] == ' ') d[--k] = 0;
 #undef ADD

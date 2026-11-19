@@ -49,7 +49,7 @@ static struct {
     uint64_t kit_session, kit_generation;
     unsigned applied[COOP_CAT_N], applied_total;
     unsigned ring_waits, mend_lift, mend_ocarina, ocarina_seen, boss_wait;
-    uint64_t ring_said, mgr;
+    uint64_t ring_said, mgr, guard_held;
     int mend_lift_rank, meter_want, ocarina_wish;
     OotCoopKitRun kit;
 } G;
@@ -117,6 +117,10 @@ static int set_flag(Ctx *ctx, uint64_t mgr, int integer, uint32_t hash, int32_t 
 static int bosses;
 __attribute__((unused)) static int boss_hold(uint32_t hash) { (void)hash; return 0; }   /* (unused until the code that calls them is here) */
 __attribute__((unused)) static int boss_apply(Ctx *ctx, uint64_t mgr) { (void)ctx; assert(locked && mgr == 1234); bosses++; return 1; }
+/* the guard hold (host/oot_coop.c: guard_hold holds a flag of the dungeon this game is inside, guard_apply sets the held ones once it is outside): the same two stubs */
+static int guards;
+__attribute__((unused)) static int guard_hold(Ctx *ctx, uint64_t mgr, uint32_t hash) { (void)ctx; (void)mgr; (void)hash; return 0; }
+__attribute__((unused)) static int guard_apply(Ctx *ctx, uint64_t mgr) { (void)ctx; assert(locked && mgr == 1234); guards++; return 1; }
 @@PRODUCTION@@
 int main(void) {
     Ctx ctx = {0};
@@ -213,6 +217,16 @@ int main(void) {
     G.gate = 1; temporary = 1; apply(&ctx, 1234); assert(bosses == base_bosses + 2 && !locked);   // never on a temporary copy
     temporary = 0; current.accepted = 0; apply(&ctx, 1234); assert(bosses == base_bosses + 2 && !locked);   // acceptance withdrawn
     current.accepted = 1; G.boss_wait = 0;
+    // a guard flag the room gave this game while it was inside its dungeon is set once the game is outside it (host/oot_coop.c's guard hold): the ask is made through
+    // the same writer's ticket, once a frame while a flag is held, and on the same conditions as the bosses' (the stubs count it; the real one is tested in tests/oot_coop_test.c)
+    const int base_guards = guards;
+    G.guard_held = 0; apply(&ctx, 1234); assert(guards == base_guards && !locked);   // nothing held: no request
+    G.guard_held = 1; apply(&ctx, 1234); assert(guards == base_guards + 1 && !locked);   // a flag is held: asked through the ticket
+    apply(&ctx, 1234); assert(guards == base_guards + 2 && !locked);   // and again at each frame while it is held
+    G.gate = 0; apply(&ctx, 1234); assert(guards == base_guards + 2 && !locked);   // no ticket (the game is not being played)
+    G.gate = 1; temporary = 1; apply(&ctx, 1234); assert(guards == base_guards + 2 && !locked);   // never on a temporary copy
+    temporary = 0; current.accepted = 0; apply(&ctx, 1234); assert(guards == base_guards + 2 && !locked);   // acceptance withdrawn
+    current.accepted = 1; G.guard_held = 0;
     // the room's meter size waits for Link's update (another thread than the present): the game's own pickup is asked through the same writer's
     // ticket, the progress one, and only while it is held: not before a size is wanted, not with sync off, not on a temporary copy, not after consent
     // was revoked, not for a save that is not bound
@@ -276,6 +290,8 @@ MUTATIONS = {
                                 "if (!__atomic_load_n(&hos_oot_coop_ocarina_wanted, __ATOMIC_ACQUIRE) ||"),
     "hook-ignores-the-wish": ("if (!__atomic_load_n(&G.on, __ATOMIC_ACQUIRE) || !__atomic_load_n(&hos_oot_coop_ocarina_wanted, __ATOMIC_ACQUIRE) ||",
                               "if (!__atomic_load_n(&G.on, __ATOMIC_ACQUIRE) ||"),
+    "apply-never-asks-the-guard": ("if (allowed && G.guard_held) {", "if (0 && allowed && G.guard_held) {"),
+    "apply-asks-the-guard-with-nothing-held": ("if (allowed && G.guard_held) {", "if (allowed) {"),
     "hook-reads-the-meters-flag": ("!__atomic_load_n(&hos_oot_coop_ocarina_wanted, __ATOMIC_ACQUIRE) ||", "!__atomic_load_n(&hos_oot_coop_meter_wanted, __ATOMIC_ACQUIRE) ||"),
     "hook-ignores-the-bound-save": ("    if (G.bound && G.mgr && !coop_profile_active() &&\n        coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {\n        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};",
                                     "    if (!coop_profile_active() &&\n        coop_gameplay_ticket(&G.gameplay, COOP_GAMEPLAY_PROGRESS, 0, view.session, &ticket)) {\n        ProgressWrite game = {.ctx = c, .mgr = G.mgr, .actor = actor};"),
@@ -306,7 +322,7 @@ def main():
     spec.loader.exec_module(module)
     source = (args.source_root / "host/oot_coop.c").read_text()
     # (the writer, the meter's and the ocarina's hooks and what they need of the engine, cut out of the source by their text)
-    markers = ["#define F_MAGIC_SIZE", "#define F_EQUIP_OCARINA", "#define BOSS_ASK", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
+    markers = ["#define F_MAGIC_SIZE", "#define F_EQUIP_OCARINA", "#define BOSS_ASK", "#define GUARD_ASK", "typedef struct { Ctx *ctx; uint64_t mgr", "static int progress_write(",
                "static int presentation_locked(", "static int kit_consent_locked(", "static const char *kit_consent_why(", "static void gameplay_revoke_locked(",
                "static void gameplay_context_locked(", "static void apply(", "void hos_oot_coop_meter_update(", "void hos_oot_coop_ocarina_update("]
     with tempfile.TemporaryDirectory(prefix="coop-progress-owner-") as name:

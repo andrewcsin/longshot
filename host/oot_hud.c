@@ -16,34 +16,17 @@ void hos_oot_hud_start(void) {
     hos_oot_hud_hide = rx_option(HOS_OPT_HUD_MODE, 1) == 0;
 }
 
-static int hud_name(Ctx *c, uint64_t at, const char *name) {
-    if (!at) return 0;
-    for (unsigned i = 0; name[i]; i++)
-        if (recomp_load8(c, at + i) != (unsigned char)name[i]) return 0;
-    return recomp_load8(c, at + strlen(name)) == 0;
-}
-
-/* MapMenu_00 is both the minimap and the full map. #95 identifies the latter by N_MapIcon_00's origin at x=0.
-   Its pane-array/name offsets come from that patch; screen+40 -> +128 is the layout path used by oot_menu.c.
-   Checked in Market: the minimap's origin is (1490,-644); the full map's x stays 0 through its vertical slide.
+/* MapMenu_00's screen (UIMapMenuScreen, vtable 0x84c08300) is both the minimap and the pause menu's map. The game's
+   SeqOneShotOpenMapMenu writes which form it opens at +0x2350 (IsMiniMap: 1 the minimap, 0 the pause menu's map; #711
+   reads the same byte) before it asks the screen to open. Read at each update of the screen in the running supported
+   build: 1 through play; 0 from the pause menu map's first update, through its opening slide (N_MapIcon_00's x runs
+   from 80 to 0 then, so the icon pane's place would call it the minimap); 1 again from the minimap's reopening.
    Do not skip the screen update: it also advances the transition from minimap to full map. */
+#define MAP_SCREEN_VTABLE 0x84c08300ULL
+#define MAP_IS_MINI 0x2350
 static uint64_t minimap_canvas(Ctx *c, uint64_t screen) {
-    if (!screen || recomp_load64(c, screen) != 0x84c08300ULL) return 0;
-    const uint64_t wrapper = recomp_load64(c, screen + 40);
-    const uint64_t layout = wrapper ? recomp_load64(c, wrapper + 128) : 0;
-    const uint64_t res = layout ? recomp_load64(c, layout + 0xf8) : 0;
-    if (!res || !hud_name(c, recomp_load64(c, res + 0x18), "MapMenu_00")) return 0;
-    const uint32_t count = recomp_load32(c, layout + 0x13c) & 0xffff;
-    const uint64_t names = recomp_load64(c, res + 0x20), panes = recomp_load64(c, layout + 0x100);
-    if (!names || !panes || !count || count > 1024) return 0;
-    for (uint32_t i = 0; i < count; i++) {
-        if (!hud_name(c, recomp_load64(c, names + 8ull * i), "N_MapIcon_00")) continue;
-        const uint32_t bits = recomp_load32(c, panes + 0xb0ull * i + 0x4c);
-        float x;
-        memcpy(&x, &bits, sizeof x);
-        return isfinite(x) && x > 1.0f ? screen + 0x1b8 + 8 : 0;
-    }
-    return 0;
+    if (!screen || recomp_load64(c, screen) != MAP_SCREEN_VTABLE) return 0;
+    return recomp_load8(c, screen + MAP_IS_MINI) == 1 ? screen + 0x1b8 + 8 : 0;
 }
 
 /* f_802f1380 emits this screen's UI while updating it. The two stored projection matrices begin at canvas+8 and

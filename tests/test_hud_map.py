@@ -48,7 +48,6 @@ static uint32_t recomp_load32(Ctx *c, uint64_t a) { (void)c; uint32_t v; reads++
 static uint8_t recomp_load8(Ctx *c, uint64_t a) { (void)c; reads++; return *(uint8_t *)ptr(a,1); }
 static void recomp_store32(Ctx *c, uint64_t a, uint32_t v) { (void)c; writes++; memcpy(ptr(a,4),&v,4); }
 static void put64(uint64_t a,uint64_t v) { memcpy(ptr(a,8),&v,8); }
-static void put32(uint64_t a,uint32_t v) { memcpy(ptr(a,4),&v,4); }
 static void putf(uint64_t a,float f) { memcpy(ptr(a,4),&f,4); }
 static int options;
 int rx_option(int id,int otherwise) { assert(id==HOS_OPT_HUD_MODE && otherwise==1); options++; return mode; }
@@ -69,20 +68,14 @@ static void render(Ctx *c) {
     c->x[0]=0x1234; // the wrapper preserves the update's register results, not its entry registers
 }
 PATCHED
-static void setup(float x,float scale) {
+static void setup(int mini,float scale) {
     memset(memory,0,sizeof memory);
     put64(0x1000,0x84c08300ULL);
-    put64(0x1000+40,0x2000); put64(0x2000+128,0x3000);
-    put64(0x3000+0xf8,0x4000); put64(0x4000+0x18,0x5000);
-    strcpy(ptr(0x5000,11),"MapMenu_00");
-    put64(0x4000+0x20,0x6000); put64(0x3000+0x100,0x7000);
-    put32(0x3000+0x13c,0xffff0002u); // the pane count is the low half
-    put64(0x6000,0x5100); strcpy(ptr(0x5100,6),"Other");
-    put64(0x6008,0x5200); strcpy(ptr(0x5200,13),"N_MapIcon_00");
-    putf(0x7000+0xb0+0x4c,x); putf(0x7000+0xb0+0x50,-644);
+    *(uint8_t *)ptr(0x1000+0x2350,1)=(uint8_t)mini; // IsMiniMap, as SeqOneShotOpenMapMenu writes it
     putf(canvas,2.0f/3840*scale); putf(canvas+20,(2.0f/2160)*scale);
     putf(canvas+64,2.0f/3840*scale); putf(canvas+84,(-2.0f/2160)*scale);
 }
+static void form(int mini) { *(uint8_t *)ptr(0x1000+0x2350,1)=(uint8_t)mini; }
 static void run(int hidden) {
     for (int path=0;path<3;path++) {
     Ctx c={0}; c.x[0]=0x1000; c.x[1]=path;
@@ -100,22 +93,19 @@ static void run(int hidden) {
 int main(void) {
     for(int shape=0;shape<2;shape++) {
         float scale=shape ? (2448.0f/1848)/(16.0f/9) : 1;
-        setup(1490,scale); mode=1; run(0); assert(!reads);
+        setup(1,scale); mode=1; run(0); assert(!reads);
         assert(engaged_lines==(shape ? 1 : 0)); // (Normal says nothing)
         mode=0; run(1);
         assert(engaged_lines==1); // (Hidden on a gameplay canvas: said once, however often it hides it)
-        putf(0x7000+0xb0+0x4c,0); run(0); // full map, including its vertical slide
-        putf(0x7000+0xb0+0x4c,1490); run(1); // back to gameplay, same canvas
-        putf(0x7000+0xb0+0x4c,NAN); run(0);
-        setup(1490,scale); put64(0x1000,0xdeadbeef); run(0);
-        setup(1490,scale); put64(0x1000+40,0); run(0);
-        setup(1490,scale); put32(0x3000+0x13c,0); run(0);
-        setup(1490,scale); strcpy(ptr(0x5200,13),"Unknown"); run(0);
-        setup(1490,scale); putf(canvas+84,0.1f); run(0); // unknown projection stays visible
+        form(0); run(0); // the pause menu's map, from its first update through its opening slide
+        form(1); run(1); // back to gameplay, same canvas
+        form(2); run(0); // a value the game does not write: not the minimap
+        setup(1,scale); put64(0x1000,0xdeadbeef); run(0); // another screen
+        setup(1,scale); putf(canvas+84,0.1f); run(0); // unknown projection stays visible
     }
     assert(engaged_lines==1 && !other_lines);
-    puts("PASS: minimap/full-map transitions, scoped projection restoration, unknown layouts, zero Normal reads, and "
-         "Hidden's one log line");
+    puts("PASS: the IsMiniMap byte's minimap and full map, scoped projection restoration, other screens and values, zero "
+         "Normal reads, and Hidden's one log line");
 }
 '''.replace("HOST", host).replace("PATCHED", patched.replace('#include "a64.h"\n', ""))
     with tempfile.TemporaryDirectory(prefix="longshot-hud-map-") as temp:

@@ -2650,14 +2650,21 @@ void hos_control_start(const char *version) {
     const char *path = getenv("HOS_CONTROL");
     if (!path || !*path) return;
     game.version = version;
+    /* (guest memory between frames, on the main thread: added before the bridge's thread starts, so no request can come
+       before the phase that serves it, and only when a level is on; it does nothing while the bridge is off. A full table
+       leaves the bridge without guest memory: its requests answer unavailable) */
+    int phase = 0;
+    if (hos_control_mem_level(getenv("HOS_CONTROL_MEM")) > 0 &&
+        !(phase = game_phase_add(GAME_PHASE_ACQUIRE, 10, hos_control_mem_phase, NULL))) {
+        hos_log("control: guest memory off: the frame phase's table is full");
+        game.mem_region = NULL;
+    }
     if (hos_control_serve(path, &game)) {
-        /* (guest memory between frames, on the main thread: nothing added unless a level is on) */
-        if (G.mem_level && !game_phase_add(GAME_PHASE_ACQUIRE, 10, hos_control_mem_phase, NULL)) {
-            hos_log("control: guest memory off: the frame phase's table is full");
-            G.mem_level = 0;
-        }
         hos_log("control: listening on %s (HOS_CONTROL: this user only, no TCP; guest memory %s; docs/dev/reference/control-bridge.md)", path,
-                G.mem_level == 2 ? "read and write" : G.mem_level == 1 ? "read only" : "off");
-    } else hos_log("control: off (HOS_CONTROL=%s could not be served)", path);
+                !game.mem_region ? "off" : G.mem_level == 2 ? "read and write" : G.mem_level == 1 ? "read only" : "off");
+    } else {
+        if (phase) game_phase_remove(phase);
+        hos_log("control: off (HOS_CONTROL=%s could not be served)", path);
+    }
 }
 #endif

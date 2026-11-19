@@ -533,7 +533,9 @@ def main():
         need(s_off.texts[fn(F, 1)].count("#define f_%08x" % (BASE + F)) == 1, "the lift's own F (A on) is not one version")
         through, _, _ = through_the_lift(a.cc, tmp, "a-off-chunks", L_off, s_off)
         need(through == got, "A off at the build, written by nx2/chunks.py write and edit_c: another program")
-        need(ep.bytes_key(files_off) != key_on, "the lift's key does not hold a switched mod's state")
+        # (review suggestion and spec 5.4: profiles with the same code mods share one build. A switched mod's state is not in
+        # the lift's key: the same key, and a kept translation runs A off from its version in a64_switch.c)
+        need(ep.bytes_key(files_off) == key_on, "the lift's key holds a switched mod's state: a switch and a build translate again")
         listed = os.path.join(tmp, "list.txt")
         ep.write_list(files_off, listed)
         need(open(listed).read().splitlines()[1:] == ["01-a\t%s.ips\t%s\tcode+switch0\t" % (BID.upper(), files_off[0]["hash"])],
@@ -556,9 +558,10 @@ def main():
 
         # ---- A and B: F has two switches
         files, L, img, s, log, got, d = case(a.cc, tmp, "a-b", {"01-a": a_ips, "02-b": b_ips})
-        need([f["switch"] for f in files] == [0, 1], "A and B: the switches: %r" % files)
-        need(s.funcs == {BASE + F: ([0, 1], [(0, fn(F, 0)), (1, fn(F, 1)), (2, fn(F, 2))], 3), BASE + M: ([1], [(0, fn(M, 0))], 1),
-                         BASE + N: ([0], [(0, fn(N, 0))], 1)}, "A and B: the functions with versions: %r" % s.funcs)
+        # (the switches are numbered by the first byte each writes, not by the list: B (F) is 0, A (F+4) is 1)
+        need([f["switch"] for f in files] == [1, 0], "A and B: the switches: %r" % files)
+        need(s.funcs == {BASE + F: ([0, 1], [(0, fn(F, 0)), (1, fn(F, 1)), (2, fn(F, 2))], 3), BASE + M: ([0], [(0, fn(M, 0))], 1),
+                         BASE + N: ([1], [(0, fn(N, 0))], 1)}, "A and B: the functions with versions: %r" % s.funcs)
         need(got[0] == "switches 2" and len(got) == 1 + 4 * PER, "A and B: four states: %r" % got)
         need(s.stats["versions"] == 5 and any("2 mods" in x and "3 functions have 5 more versions" in x for x in log),
              "A and B: the lift's line: %r" % log)
@@ -639,7 +642,7 @@ def main():
         main, lines = ep.Main(FakeMain()), []
         made = lambda: [dict(f, writes=[list(w) for w in f["writes"]]) for f in collect(game)[0]]
         files = made()
-        need([(f["switch"], f["kind"], f["on"]) for f in files] == [(0, "code", True), (1, "code", False)], "the plan: %r" % files)
+        need([(f["switch"], f["kind"], f["on"]) for f in files] == [(1, "code", True), (0, "code", False)], "the plan: %r" % files)
         files = made()
         planned = sw.plan(main, files, [(M + 4, 4)], log=lines.append)
         need(planned == ["01-a"] and [(f["switch"], f["kind"], f["writes"] != []) for f in files] == [(0, "code", True), (None, "off", False)]

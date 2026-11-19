@@ -1739,6 +1739,7 @@ std::string pipe_notes_path() { return cache_path("longshot_pipelines.bin"); }
 /// (its stamp, note count and compute coverage). RX_VK_LOAD=create loads pipelines from the caches alone, and only once this says they are there.
 /// What adds notes without building them (state_list_prepare) removes it; a note play adds was built by play, into its cache
 std::string precompile_built_path() { return pipe_notes_path() + ".built"; }
+std::string precompile_delta_path() { return pipe_notes_path() + ".delta"; }
 void precompile_built_write(size_t notes, uint64_t compute_coverage) {
     // (not by a --prepare-shaders run: on NVIDIA the pipeline cache that process writes does not answer the play process
     // ("kept 0 of 32"), so the first play after a preparation found none of the noted pipelines in a cache and compiled them
@@ -1749,6 +1750,39 @@ void precompile_built_write(size_t notes, uint64_t compute_coverage) {
         fwrite(rec, sizeof rec, 1, f);
         fclose(f);
     }
+}
+bool precompile_delta_append(const std::vector<uint64_t>& keys) {
+    if (keys.empty()) return true;
+    const std::string path = precompile_delta_path();
+    const uint64_t stamp = program_cache_stamp();
+    bool same = false;
+    if (FILE* f = fopen(path.c_str(), "rb")) {
+        uint64_t head = 0;
+        same = fread(&head, sizeof head, 1, f) == 1 && head == stamp;
+        fclose(f);
+    }
+    FILE* f = fopen(path.c_str(), same ? "ab" : "wb");
+    if (!f) return false;
+    bool ok = true;
+    if (!same) ok = fwrite(&stamp, sizeof stamp, 1, f) == 1;
+    if (ok) ok = fwrite(keys.data(), sizeof(uint64_t), keys.size(), f) == keys.size();
+    if (fflush(f) != 0) ok = false;
+    fclose(f);
+    if (!ok) remove(path.c_str());
+    return ok;
+}
+std::unordered_set<uint64_t> precompile_delta_read() {
+    std::unordered_set<uint64_t> keys;
+    const std::string path = precompile_delta_path();
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return keys;
+    uint64_t stamp = 0;
+    if (fread(&stamp, sizeof stamp, 1, f) == 1 && stamp == program_cache_stamp()) {
+        uint64_t k = 0;
+        while (fread(&k, sizeof k, 1, f) == 1) keys.insert(k);
+    }
+    fclose(f);
+    return keys;
 }
 /// The notes of this build (longshot_pipelines.bin), each pipeline once
 /// (longshot) Targets a pipeline can be made with: at most 8 colour targets, a sample count Vulkan has, a topology it has.
@@ -1863,6 +1897,7 @@ bool pipeline_note(uint64_t key, const Program& p, const NvnState& s, const Targ
     if (off) return false;
     if (color_types) state_record(p, s, at, topo, color_types);
     auto rec = std::make_unique<PipeNote>();
+    std::memset(rec.get(), 0, sizeof(PipeNote));
     rec->key = key, rec->prog = p.key, rec->variant = p.variant, rec->topo = (uint32_t)topo, rec->n = (uint32_t)at.n;
     rec->samples = (uint32_t)at.samples, rec->depth_format = (uint32_t)at.depth_format, rec->has_depth = at.depth != nullptr;
     for (int i = 0; i < 8; i++) rec->color_format[i] = (uint32_t)at.color_format[i];
@@ -2416,6 +2451,7 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
     for (size_t i = 0; i < variant_of.size(); i++)
         if (made_plain[i]) plain_of.emplace(want[rec_program[variant_of[i]]].key, made_plain[i]);
     size_t noted_n = 0, no_variant = 0, noted_mesh = 0, noted_fallback = 0, noted_plain = 0, added = 0;
+    std::vector<uint64_t> added_keys;
     auto s = std::make_unique<NvnState>();
     for (size_t i = 0; i < recs.size(); i++) {
         const StateRec& r = recs[i];
@@ -2443,7 +2479,11 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
         for (int k = 0; k < 8; k++) at.color_format[k] = (VkFormat)r.color_format[k];
         if (!p->layout) ensure_layout(const_cast<Program&>(*p));
         const VkPrimitiveTopology topo = pipeline_topology(*p, (VkPrimitiveTopology)r.topo);   // (the draw's: the fallback's own)
-        added += pipeline_note(pipeline_key(*p, *s, at, topo), *p, *s, at, topo);
+        const uint64_t pk = pipeline_key(*p, *s, at, topo);
+        if (pipeline_note(pk, *p, *s, at, topo)) {
+            added++;
+            added_keys.push_back(pk);
+        }
         noted_n++;
         noted_mesh += p->mesh, noted_fallback += p->fallback;
     }
@@ -2459,8 +2499,13 @@ void state_list_prepare(void (*progress)(size_t done, size_t total), bool open_s
     // after the preparation had already built them in its own process. A list that notes nothing new leaves the marker, and the
     // start loads at create
     if (added) {
-        remove(precompile_built_path().c_str());
-        logf("vk: state list: %zu pipelines not noted before: the next start builds them into the pipeline cache", added);
+        if (precompile_covers_notes() && precompile_delta_append(added_keys)) {
+            logf("vk: state list: %zu pipelines not noted before: queued as delta for the next start", added);
+        } else {
+            remove(precompile_built_path().c_str());
+            remove(precompile_delta_path().c_str());
+            logf("vk: state list: %zu pipelines not noted before: the next start builds them into the pipeline cache", added);
+        }
     }
     if (open_seed && !env_on("RX_VK_SEED_CHECK")) seed_close();
 }
@@ -10446,6 +10491,72 @@ bool notes_lost_by_driver() {
     return lost;
 }
 
+/// (longshot) Warm only newly added state-list notes (longshot_pipelines.bin.delta) into pcache when .built already covers prior notes.
+void precompile_warm_delta(const std::unordered_set<uint64_t>& delta_keys, void (*progress)(size_t done, size_t total)) {
+    if (delta_keys.empty()) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    pcache_init();
+    const std::vector<NoteRef> all_refs = pipe_notes_refs();
+    std::vector<NoteRef> refs;
+    refs.reserve(delta_keys.size());
+    for (const NoteRef& r : all_refs)
+        if (delta_keys.count(r.key)) refs.push_back(r);
+    if (refs.empty()) {
+        if (!env_on("LONGSHOT_PREPARE_ONLY")) remove(precompile_delta_path().c_str());
+        return;
+    }
+    std::vector<uint64_t> progs;
+    std::unordered_map<uint64_t, std::vector<const NoteRef*>> by_prog;
+    for (const NoteRef& r : refs) {
+        auto& list = by_prog[r.prog];
+        if (list.empty()) progs.push_back(r.prog);
+        list.push_back(&r);
+    }
+    const size_t total = refs.size();
+    std::atomic<size_t> done{0}, built{0}, failed{0}, no_program{0};
+    const std::string notes_path = pipe_notes_path();
+    auto log_at = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const unsigned threads = std::min(usable_cpus(), 16u);
+    warm_bounded::run(progs.size(), threads, [&](size_t i) {
+        static thread_local bool off = (ub_thread_off(), true);
+        static thread_local FILE* in = fopen(notes_path.c_str(), "rb");
+        static thread_local std::unique_ptr<PipeNote> note = std::make_unique<PipeNote>();
+        (void)off;
+        const auto& list = by_prog.at(progs[i]);
+        size_t found = 0;
+        program_cache_borrow(progs[i], [&](Program& p) {
+            ensure_layout(p);
+            for (const NoteRef* r : list) {
+                if (r->variant != p.variant || prepare_stopped() || !pipe_note_at(in, r->at, note.get())) continue;
+                found++;
+                const VkPipeline made = build_graphics(p, note->s, note_targets(*note), (VkPrimitiveTopology)note->topo);
+                if (made) vkDestroyPipeline(dev.device, made, nullptr);
+                (made ? built : failed)++;
+            }
+        });
+        no_program += list.size() - std::min(found, list.size());
+        done += list.size();
+    }, [] { return prepare_stopped(); }, [&](size_t) {
+        if (progress) progress(done.load(), total);
+        prepare_progress_log("delta pipelines", done.load(), total, t0, log_at);
+    });
+    const bool all = done == total;
+    static const bool prepare_only = env_on("LONGSHOT_PREPARE_ONLY");
+    if (all && !prepare_stopped()) {
+        prepare_saving_now.store(true, std::memory_order_relaxed);
+        pipeline_cache_save(true);
+        prepare_saving_now.store(false, std::memory_order_relaxed);
+        logf("vk: precompile delta: the pipeline cache %s", precompile_save::said(pcache_save_outcome).c_str());
+        if (warm_bounded::leaves_marker(prepare_only, all, prepare_stopped())) {
+            precompile_built_write(all_refs.size(), compute_warm_plan().coverage());
+            remove(precompile_delta_path().c_str());
+        }
+    }
+    logf("vk: precompile delta: %zu of %zu added pipelines built into the pipeline cache (%zu failed, %zu missing program) in %.1f s",
+         built.load(), total, failed.load(), no_program.load(),
+         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+}
+
 void precompile_run(void (*progress)(size_t done, size_t total)) {
     // (the texture pipelines first, into the start's pipeline cache: not compiled inside a frame of play, vk_texture.cpp)
     { ParLock lk; pcache_init(); }
@@ -10457,16 +10568,27 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         // (the pipeline cache's files dropped at this start, pcache_drop_stale, or its file refused as another driver's,
         // pcache_init: what the marker says is in them is gone. The file read first, so the marker is judged on what it holds)
         pcache_init();
-        if (pcache_drop_stale() || pcache_file_rejected) remove(precompile_built_path().c_str());
-        // (and where the driver's own cache lost what the marker says was built: notes_lost_by_driver)
-        if (precompile_covers_notes() && !env_on("LONGSHOT_PREPARE_ONLY") && notes_lost_by_driver())
+        if (pcache_drop_stale() || pcache_file_rejected) {
             remove(precompile_built_path().c_str());
+            remove(precompile_delta_path().c_str());
+        }
+        // (and where the driver's own cache lost what the marker says was built: notes_lost_by_driver)
+        if (precompile_covers_notes() && !env_on("LONGSHOT_PREPARE_ONLY") && notes_lost_by_driver()) {
+            remove(precompile_built_path().c_str());
+            remove(precompile_delta_path().c_str());
+        }
         // (a first start's two passes on the bar as one count: start_steps. The second's steps counted before the warm, which only
         // borrows the programs; a --prepare-shaders run has no second pass, and its warm ends the bar)
         const bool warms = !precompile_covers_notes();
         const bool then = warms && !env_on("LONGSHOT_PREPARE_ONLY");
         start_steps::begin(progress, then, then ? program_cache_fallback_steps() : 0);
-        if (warms) precompile_warm(progress ? start_steps::warm : nullptr);
+        if (warms) {
+            remove(precompile_delta_path().c_str());
+            precompile_warm(progress ? start_steps::warm : nullptr);
+        } else {
+            const std::unordered_set<uint64_t> delta = precompile_delta_read();
+            if (!delta.empty()) precompile_warm_delta(delta, progress ? start_steps::warm : nullptr);
+        }
         if (precompile_covers_notes()) {
             precompile_at_create(progress ? start_steps::create : nullptr);
             return start_steps::end();

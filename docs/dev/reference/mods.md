@@ -5,6 +5,9 @@ Atmosphere cheats. The player page is [using mods](../../user/using-mods.md). Th
 counts as a mod, which file wins, and what the loader does not do.
 Script mods are a preview: their API, types and a fake game to test against are in
 [docs/modding](../../modding/README.md); the game does not run scripts yet.
+The Modding API's package format, which this loader does not read yet, is written up for mod authors in
+[modding/manifest.md](../../modding/manifest.md) (`mod.json`, versions, dependencies) and
+[modding/packages.md](../../modding/packages.md) (`.lsmod` and `.zip` archives, and why one is refused).
 
 | Code | What it does |
 |---|---|

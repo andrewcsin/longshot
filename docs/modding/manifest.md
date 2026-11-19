@@ -1,0 +1,328 @@
+# `mod.json`: the manifest, versions and dependencies
+
+Every Longshot mod that is more than an emulator mod has a `mod.json` at its root. It says who the mod is, which version
+it is, what it needs and what it asks for. Longshot and the launcher read it **before anything of the mod runs**, and
+decide from it alone whether the mod can load and in which order. Nothing in it is executed.
+
+This page is for mod authors. It covers every field, the version and dependency rules, and how Longshot decides what
+loads, with worked examples. How to pack a mod into a `.lsmod` file, and every reason an archive can be refused, is in
+[packages.md](packages.md).
+
+> **Where this stands.** The reader and the resolver described here are in Longshot's source (`host/mod_manifest.c`,
+> `host/mod_resolve.c`). The game does not load script mods yet: the loader that calls them is the next step of the
+> Modding API. The rules on this page are the ones that loader and the launcher will apply.
+
+- [Three examples](#three-examples)
+- [Every field](#every-field)
+- [Ids](#ids)
+- [Versions](#versions)
+- [Dependencies](#dependencies)
+- [Permissions](#permissions)
+- [When a manifest is refused](#when-a-manifest-is-refused)
+- [How the resolver decides](#how-the-resolver-decides)
+- [Worked examples](#worked-examples)
+- [Why a mod is off: the reason codes](#why-a-mod-is-off-the-reason-codes)
+- [For the launcher: one set of rules, two implementations](#for-the-launcher-one-set-of-rules-two-implementations)
+
+## Three examples
+
+**A file-only mod** (replacement textures, no code). Three fields are all it needs:
+
+```json
+{
+  "id": "mooki/hd-grass",
+  "name": "HD Grass",
+  "version": "1.0.0",
+  "license": "CC-BY-4.0"
+}
+```
+
+**A script mod** that draws on the HUD and keeps a little data:
+
+```json
+{
+  "id": "mooki/heart-tracker",
+  "name": "Heart Tracker",
+  "version": "1.2.0",
+  "license": "MIT",
+  "api": "0.3",
+  "runtime": "js",
+  "entry": "main.js",
+  "permissions": ["state.read", "ui.hud", "ui.settings", "storage"],
+  "optionalPermissions": ["net:wss://tracker.example.org"],
+  "requires": ["player.life"],
+  "defaultLanguage": "USen"
+}
+```
+
+**A mod with dependencies**: it needs a library, works better with a minimap when there is one, cannot run beside an
+old HUD mod, and needs Longshot 0.9 or newer:
+
+```json
+{
+  "id": "ana/item-randomizer",
+  "name": "Item Randomizer",
+  "version": "0.4.1",
+  "license": "GPL-3.0-or-later",
+  "api": "0.3",
+  "runtime": "js",
+  "entry": "dist/main.js",
+  "permissions": ["state.read", "items.read", "items.grant", "ui.hud"],
+  "dependencies": [
+    "longshot >= 0.9.0",
+    "mooki/item-names >= 2.0.0",
+    "? ana/minimap >= 1.1.0",
+    "! old/heart-hud"
+  ],
+  "claims": ["items.rewards"],
+  "multiplayer": "all",
+  "saves": "separate"
+}
+```
+
+## Every field
+
+`mod.json` is one JSON object in UTF-8 (a byte order mark before it is fine). **Fields Longshot does not know are
+ignored**, so a tool can keep its own data in the file. Everything else is checked as below.
+
+| Field | Type | Required | Default | What it is |
+|---|---|---|---|---|
+| `id` | string | yes | | The mod's id, `owner/name` ([Ids](#ids)) |
+| `name` | string | yes | | The name players see: 1 to 128 bytes, no control characters |
+| `version` | string | yes | | This release's version, `major.minor.patch` ([Versions](#versions)) |
+| `license` | string | no | none | The licence, ideally an SPDX id (`MIT`, `GPL-3.0-or-later`). 1 to 128 bytes. The portal requires it |
+| `api` | string | with `runtime` or `sites` | none | The Modding API version the mod was written for, `major.minor` (`"0.3"`) |
+| `runtime` | string | no | none: a content-only mod | `"js"` is the only runtime. Leave it out for a mod that runs no code |
+| `entry` | string | with `runtime` | | The script that starts the mod, a path inside the mod (`"main.js"`, `"dist/main.js"`) |
+| `game` | object | no | `{"builds": ["*"]}` | `builds`: `["*"]` for every game build (the stable API), or a list of game build ids (8 to 64 lower-case hex digits) for an unsafe mod tied to them. `"*"` cannot be mixed with ids |
+| `permissions` | array of strings | no | `[]` | What the mod must be granted to be enabled ([Permissions](#permissions)) |
+| `optionalPermissions` | array of strings | no | `[]` | What it may ask for while running. None may also be in `permissions` |
+| `dependencies` | array of strings | no | `[]` | Other mods and the Longshot release ([Dependencies](#dependencies)) |
+| `requires` | array of strings | no | `[]` | API features the mod cannot run without (`"player.life"`): lower case letters, digits, `.` and `_`, starting with a letter. A game without one keeps the mod off and says which |
+| `claims` | array of strings | no | `[]` | Things only one mod may own at a time (`"input.controller"`, `"items.rewards"`): lower case letters, digits and `_ . : / -`, up to 128 bytes. Two enabled mods with one claim are both kept off |
+| `multiplayer` | string | no | `"local"` | Who in a room needs the mod: `"local"` (each player's choice), `"all"` (everyone, the same version), `"host"` (only the host). A mod with `state.write` or `items.grant`, in either permission list, cannot be `"local"` |
+| `saves` | string | no | `"shared"` | `"shared"` or `"separate"`: whether the mod's saves are the game's own slots or a set of their own |
+| `settings` | array of objects | no | `[]` | Declared settings. Each must be an object; their own fields are described with the settings page |
+| `defaultLanguage` | string | no | none | Which of the mod's languages fills in the others, a code like `"USen"` (two capitals, two lower-case letters) |
+| `sites` | array | no | none | Unsafe build-time hooks. Their contents are checked by the hook reader |
+| `replaces` | string or array of strings | no | none | Ids this mod used to have (after a rename or a transfer), so settings and saves carry over. Not its own id |
+
+Every list (`permissions`, `optionalPermissions`, `requires`, `claims`, `replaces`, `game.builds`) is refused if it holds
+the same string twice. `entry` is a relative path with `/` between folders: no leading `/`, no `\`, no `:`, no empty,
+`.` or `..` part, no control characters.
+
+## Ids
+
+An id is `owner/name`: `mooki/heart-tracker`. The owner is your account on the mod portal; a fork is `you/minimap`.
+A mod you never publish can use any owner, by convention `local/`.
+
+- Each half is 1 to 64 characters of `a-z`, `0-9`, `.`, `_` and `-`.
+- Each half starts and ends with a letter or a digit, and no two of `.` `_` `-` stand together.
+- Lower case only: `Mooki/HUD` is refused, so two mods can never differ only by case.
+- `longshot/...` is reserved for Longshot's own content and is refused in a mod.
+
+| Id | |
+|---|---|
+| `mooki/heart-tracker` | fine |
+| `mooki.dev/hd_grass-2` | fine |
+| `heart-tracker` | refused: no owner |
+| `Mooki/heart-tracker` | refused: capitals |
+| `a/-b`, `a/b..c`, `a/b/c` | refused |
+| `longshot/hud` | refused: reserved |
+
+## Versions
+
+A mod's `version` is exactly three whole numbers, `major.minor.patch`, each from 0 to 65535, with no leading zeros:
+`1.2.0`, `0.10.3`. Not `1.2`, `01.2.0` or `1.2.0-beta`: there are no pre-release tags; a test build is a lower number
+or a separate id.
+
+Versions compare number by number: `1.10.0` is newer than `1.9.0`, and `2.0.0` is newer than `1.99.99`.
+
+In a dependency the version may be shortened, and the missing parts are 0: `>= 2` means `>= 2.0.0`, `< 1.5` means
+`< 1.5.0`.
+
+**The API version** (`api`) is `major.minor`. Which API versions a Longshot runs:
+
+- While the API is **0.x**, any minor may break things, so a mod runs only on **the same minor**: a mod for `0.3` runs
+  on Longshot's API 0.3, not on 0.2 or 0.4.
+- From **1.0**, minors only add: a mod runs on the **same major and the same or a newer minor**. A mod for `1.3` runs
+  on 1.3 and 1.9, not on 1.2 or 2.0.
+- A mod without `api` (content only) runs on every API version.
+
+## Dependencies
+
+Each entry of `dependencies` is one string, in Factorio's notation:
+
+```
+[prefix] <id> [<operator> <version>]
+```
+
+| Prefix | Meaning |
+|---|---|
+| (none) | **Required.** The mod loads after it, and does not load without it |
+| `?` | **Optional.** When it loads, the mod loads after it, and it must be at a version the mod takes. When it is not there or off, the mod loads anyway |
+| `(?)` | **Hidden optional.** The same as `?`; the launcher does not show it to players |
+| `!` | **Incompatible.** When that mod loads, this one does not. Takes no version |
+| `~` | **Required, without ordering.** Needed like a plain dependency, but it does not decide which of the two loads first. Use it to break a cycle between two mods that need each other |
+
+Operators: `<`, `<=`, `=`, `>=`, `>`. Without an operator any version will do. Spaces around the prefix and the
+operator are optional: `? ana/minimap >= 1.1.0` and `?ana/minimap>=1.1` are the same.
+
+`longshot` (without an owner) names the Longshot release: `longshot >= 0.9.0`. It takes no prefix.
+
+Refused, with the field `dependencies`: an id that is not `owner/name`; the mod's own id; the same id twice;
+a version on `!`; a prefix on `longshot`; `==` or any other operator; an operator without a version; a version of four
+parts.
+
+**Load order** is dependencies first; mods that do not depend on each other keep **the order of your mod list**
+(`mods.json`, the list the launcher and the game's Mods tab show). A mod lower in that list wins a file two mods both
+replace.
+
+## Permissions
+
+Permission names are the API's, listed with what the player is told in the permission prompt:
+
+| Permission | |
+|---|---|
+| `state.read`, `actors.read`, `items.read`, `input.read`, `content.read` | read what happens in the game |
+| `ui.<name>` (`ui.hud`, `ui.settings`, ...), `gfx.world`, `gfx.textures`, `audio`, `storage`, `content.patch` | draw, play sounds, keep its own data, change game data in checked ways |
+| `session` | messages with players in your room |
+| `state.write`, `actors.write`, `items.grant`, `input.write`, `camera.control`, `gfx.shader` | change the game |
+| `net:<scheme>://<host>[:<port>]` | talk to one server. Scheme `http`, `https`, `ws` or `wss`; a lower-case host; no path |
+| `romfs.read`, `save.flags` | read the game's files / change the save's format |
+| `net:*`, `net.lan`, `romfs.provide` | any server / your home network / game files made at run time |
+| `memory.read`, `memory.write`, `hooks.unsafe`, `exefs` | full access to the running game: **unsafe** |
+
+An unknown permission refuses the manifest: a mod never silently runs without something it asked for.
+
+## When a manifest is refused
+
+A refused manifest keeps the mod off, and the reason names the field: `<field>: <what is wrong>`, for example
+
+```
+version: "1.2" is not major.minor.patch
+dependencies: "! old/heart-hud >= 1.0.0": an incompatible mod takes no version
+multiplayer: a mod with items.grant cannot be "local" (say "all" or "host")
+permissions: "teleport" is not a permission
+```
+
+When the file is not valid JSON, the reason gives the place: `the key "name" twice in one object at line 4, column 9`.
+The JSON rules are strict, so that every reader of your file sees the same thing:
+
+- standard JSON only: no comments, no trailing commas, no single quotes;
+- **no key twice** in one object (readers disagree on which one counts, so neither is taken);
+- UTF-8, with escapes that make whole characters (no lone `\ud800`) and no `\u0000`;
+- at most 1 MiB, nested at most 64 deep.
+
+`tests/mod_vectors/manifest.json` in Longshot's source lists more than sixty manifests and what is said of each.
+
+## How the resolver decides
+
+Before the game starts (and in the launcher, before it downloads anything), the resolver takes:
+
+- **the installed mods**: every manifest found in the `mods` folder, possibly several versions of one mod;
+- **the mod list**, `mods.json`: which mods are on, in which order, and optionally a pinned version for each;
+- **this Longshot**: its release, its API version, the game's build id and the API features it has.
+
+It answers with the mods that load, in load order, and every enabled mod that does not, with a
+[reason code](#why-a-mod-is-off-the-reason-codes) and the mod, feature, build or claim the reason is about.
+
+Each step decides for every mod at once, against the set of mods as it was when the step began. So the answer never
+depends on the order the resolver happens to look at mods in, and the launcher's resolver gives the same answer.
+
+1. **Pick each enabled mod's version.** Only the first entry of an id in the list counts. A pinned version
+   (`"version": "1.0.0"` in the list) must be installed exactly (`version-not-installed`); otherwise the newest installed
+   version is taken. No installed version at all: `not-installed`. A mod that is installed but off in the list, or
+   not in the list, never loads and is not reported.
+2. **Check each mod against this Longshot, alone.** `api` not runnable here (see [Versions](#versions)): `api`.
+   A `longshot` dependency this release does not meet: `longshot`. `game.builds` without this game's build:
+   `game-build`. A `requires` feature this game lacks: `feature`.
+3. **Dependencies, in rounds.** In each round, every loading mod is checked against the mods loading at the start of
+   the round, and all that fail go off together; rounds repeat until one takes no mod off. A mod fails when:
+   - a required (or `~`) dependency is not installed: `dependency-missing`;
+   - it is installed but off or not in the list: `dependency-disabled`;
+   - it is on but does not load itself: `dependency-failed`;
+   - it loads at a version the dependency does not take: `dependency-version`;
+   - an optional (`?`, `(?)`) dependency loads at a version it does not take: `dependency-version`. (An optional one
+     that is missing or off is fine.)
+4. **Conflicts, once.** Among the mods still loading, all at once: a mod with `! other` where `other` loads goes off
+   (`incompatible`; only the mod that declares it, or both when each names the other). Every mod sharing a claim with
+   another loading mod goes off (`claim`; all of them, since there is no rule for which should win). Then step 3
+   again, for what depended on them. A mod that went off here is not reconsidered.
+5. **Cycles.** Ordering dependencies are the required, `?` and `(?)` ones between loading mods (not `~`, not `!`). Every
+   mod in a cycle of them goes off (`cycle`, naming the next mod of the cycle it depends on), then step 3 again; until
+   there is no cycle.
+6. **Order.** Repeatedly, the first mod in the list whose ordering dependencies have all been placed is placed next.
+
+## Worked examples
+
+All of these are cases in `tests/mod_vectors/resolve.json`. Versions are `1.0.0` unless written.
+
+**Dependencies first, then the list.** Installed: `a/lib 2.0.0`, `a/hud` (needs `a/lib >= 2.0.0`), `b/other`. List:
+`a/hud`, `b/other`, `a/lib`, all on. Load order: `b/other`, `a/lib`, `a/hud`. `a/hud` is first in the list but has to wait
+for `a/lib`; `b/other` goes first because nothing holds it back and it comes before `a/lib` in the list.
+
+**A dependency that is off.** Installed: `a/lib 2.0.0`, `a/hud`. List: `a/lib` off, `a/hud` on. `a/hud` is off:
+`dependency-disabled`, `a/lib`. The resolver does not turn `a/lib` on for you; the launcher offers to.
+
+**The wrong version.** Installed `a/lib 1.5.0`; `a/hud` needs `a/lib >= 2.0.0`. `a/lib` loads; `a/hud` is off,
+`dependency-version`, `a/lib`. The same happens when the list pins `a/lib` to `1.0.0` while `2.0.0` is installed too:
+a pin is respected, and what does not fit it is off.
+
+**A chain.** `c/top` needs `a/hud`, which needs `a/lib`, which is not installed. Round 1: `a/hud` is off,
+`dependency-missing`, `a/lib`. Round 2: `c/top` is off, `dependency-failed`, `a/hud`.
+
+**Optional.** `x/opt` has `? a/lib >= 2.0.0`. With no `a/lib`, or with `a/lib` off, `x/opt` loads. With `a/lib 2.0.0`
+on, `x/opt` loads after it. With `a/lib 1.0.0` on, `x/opt` is off, `dependency-version`, `a/lib`: an optional
+dependency that is there has to be one the mod can work with.
+
+**Incompatible.** `x/a` has `! x/b`. Both on: `x/a` is off, `incompatible`, `x/b`; `x/b` loads. If `x/b` is off, or off
+for its own reason (a missing dependency), `x/a` loads: only mods that would really load conflict.
+
+**Claims.** `x/a` and `x/b` both claim `input.controller`: both are off, `claim`, each naming the other. Turn one off.
+
+**A cycle.** `x/a` needs `x/b` and `x/b` needs `x/a`: both are off, `cycle`, and a `x/c` that needs `x/a` is off with
+`dependency-failed`. If they really need each other, one of them writes `~ x/a` instead: then both load, `x/b` first
+(`x/a` needs it in order; `x/b`'s `~` does not order).
+
+**API versions.** On Longshot's API 0.3: mods for `0.2` and `0.4` are off (`api`), mods for `0.3` and content-only mods
+load. On API 1.3: `1.1` and `1.3` load; `1.4`, `0.9` and `2.0` are off.
+
+**Pinned versions.** Installed `a/lib 1.0.0`, `1.2.0`, `1.10.0`. Not pinned: `1.10.0` loads (versions compare as
+numbers). Pinned to `1.0.0`: `1.0.0` loads. Pinned to `3.0.0`: off, `version-not-installed`.
+
+## Why a mod is off: the reason codes
+
+| Code | Means | Names |
+|---|---|---|
+| `not-installed` | No mod with this id is installed | |
+| `version-not-installed` | The list pins a version that is not installed | |
+| `api` | Written for an API version this Longshot does not run | |
+| `longshot` | Needs another Longshot release (`longshot >= ...`) | `longshot` |
+| `game-build` | `game.builds` does not include this game's build | the build |
+| `feature` | `requires` an API feature this game lacks | the feature |
+| `dependency-missing` | A required mod is not installed | that mod |
+| `dependency-disabled` | A required mod is installed and off, or not in the list | that mod |
+| `dependency-failed` | A required mod is on and does not load itself | that mod |
+| `dependency-version` | A required or optional mod loads at a version this mod does not take | that mod |
+| `incompatible` | It names a loading mod incompatible (`!`) | that mod |
+| `claim` | Another loading mod claims something it claims | that mod |
+| `cycle` | Its dependencies order it after itself | the next mod in the cycle |
+
+## For the launcher: one set of rules, two implementations
+
+The launcher (C#) resolves too, to decide what to download. It does **not** call Longshot's C code; it implements the
+steps above itself, and both implementations must pass the same files:
+
+- `tests/mod_vectors/manifest.json`: manifests, each valid or refused at a named field;
+- `tests/mod_vectors/resolve.json`: installed mods, a list and a Longshot, with the load order and every reason.
+
+Why shared vectors and not one shared library: the launcher ships no native library of its own (its only native calls
+are the operating system's), and one would mean building and signing a C library for each platform it runs on, in a
+pipeline with no C compiler. The resolver is a few hundred lines over small data, with no system calls, so writing it
+twice is cheap, and the vectors pin every rule both must agree on: the steps, the reason codes and the order. The
+launcher also does more than the game (it picks versions to fetch from the portal), so its resolver is a superset run
+over the same steps. The archive reader is the opposite case: it guards the file system, so it is one C implementation
+with a plain C interface (`host/mod_archive.h`) the launcher can call as it is.
+
+A change to a rule is a change to this page, to the vectors, and to both implementations, together.

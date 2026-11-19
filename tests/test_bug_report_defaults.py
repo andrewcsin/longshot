@@ -7,11 +7,14 @@ import argparse
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from menu_model_fixture import menu_text  # noqa: E402
 
 
 def definition(text, name):
@@ -29,7 +32,8 @@ def definition(text, name):
 
 
 def fixture(source):
-    menu = (source / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    # (vk_menu.cpp and its modules' rows as table lines, #1633: tx_gpu is gpu/vk/menu/gpu.cpp's)
+    menu = menu_text(source) if (source / "gpu/vk/menu").is_dir() else (source / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     header = (source / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
     options = re.search(r"struct Options \{.*?\n\};", header, re.S).group()
     row = re.search(r"struct Row \{.*?\n\};", menu, re.S).group()

@@ -775,15 +775,6 @@ const char* tx_prompts(int v) {
                                               "Keyboard"};
     return t[std::min(std::max(v, 0), (int)HOS_PROMPT_N)];
 }
-const char* tx_gpu(int v) {
-    static char buf[300];
-    const int idx = v - 1;
-    if (v <= 0) snprintf(buf, sizeof buf, "Auto");
-    else if (idx < (int)gpu_device_names.size()) snprintf(buf, sizeof buf, "%d: %s", idx, gpu_device_names[idx].c_str());
-    else snprintf(buf, sizeof buf, "%d: Device %d", idx, idx);
-    // (the whole name shows: the selected row slides through it, see marquee_pos)
-    return buf;
-}
 const char* tx_pad_layout(int v);
 std::vector<monitor_choice::Choice> fullscreen_monitors;
 int monitor_pick = 0;
@@ -1026,7 +1017,6 @@ MENU_HINTS(hn_preset, 0, "Each row as you set it. Changing most rows yourself co
            "Resolution 100% (with DLSS its nearest mode), Lanczos, Sharpness 50%.",
            "Chosen for this PC from its graphics card, video memory and screen, and chosen again when they change. The log's "
            "\"Auto (this PC)\" line says why.")
-MENU_HINTS(hn_gpu, 0, "The best dedicated GPU.")
 MENU_HINTS(hn_pace, 0,
            "As soon as it is ready. Frame generation's fixed multipliers show each frame at its own time.",
            "At an even interval: less stutter, at up to one frame of delay. Frame generation's fixed multipliers show each "
@@ -1307,12 +1297,8 @@ Row rows[] = {
     {TAB_GRAPHICS, "Fullscreen monitor", &monitor_pick, 0, 0, 1, tx_fullscreen_monitor,
      "Choose the screen used by Fullscreen, F11 and Alt+Enter. Auto uses the window's current monitor.", hn_fullscreen_monitor, false, true},
     // (the HDR section: gpu/vk/menu/hdr.cpp, after Screen)
-    // (the rows to change when something is wrong, or on a card short of memory: last)
-    {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
-    {TAB_GRAPHICS, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
-     "Which graphics card the game runs on. Applies after a restart.", hn_gpu, true, true},
-    // (no Mesh shaders row: changing it translated every shader again at the next start, for nothing a player gains. A launch
-    // switch now, RX_VK_MESH_SHADERS: gpu/vk/mesh_mode.h)
+    // (the GPU and memory section: gpu/vk/menu/gpu.cpp, last. No Mesh shaders row: changing it translated every shader
+    // again at the next start, for nothing a player gains. A launch switch now, RX_VK_MESH_SHADERS: gpu/vk/mesh_mode.h)
 
     // Audio
     {TAB_AUDIO, "Output device", &output_pick, 0, 0, 1, tx_output_device,
@@ -1472,10 +1458,8 @@ std::unordered_map<std::string, int>& core_headings() {   // (a heading row's se
     static std::unordered_map<std::string, int> m;
     return m;
 }
-/// The core's sections, by their heading: the ids modules place theirs by (menu_module.h names them)
-const char* const kCoreSections[][2] = {{"Resolution and upscaling", "resolution"}, {"Frame generation and latency", "framegen"},
-                                        {"Screen", "screen"},         {"Detail", "detail"},
-                                        {"GPU and memory", "gpu"},    {"Developer", "developer"}};
+/// The core's sections, by their heading: ids modules place theirs by, as by a module's (menu_module.h names them)
+const char* const kCoreSections[][2] = {{"Resolution and upscaling", "resolution"}, {"Screen", "screen"}, {"Developer", "developer"}};
 /// A core row's key in the model: its ini key for a row with a value, a heading's section id, "@" and its name for the rest
 const char* core_key(const Row& r) {
     if (r.heading)
@@ -2065,7 +2049,6 @@ const char* ini_key(const Row& r) {
         {"Render resolution", "resolution"},
         {"Sharpness", "sharpness"},
         {"Fullscreen monitor", "fullscreen_monitor"},
-        {"GPU device", "gpu_device"},
         {"Output device", "output_device"},
         {"Speaker layout", "audio_output"},
         {"Microphone", "microphone"},

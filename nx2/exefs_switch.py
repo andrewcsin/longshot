@@ -193,28 +193,52 @@ def entangled(main, files):
     alone and is all the patches' own. A mod that is off is in that image now, so its bytes could decide whether a mod
     that is on gets its RET, and the other way round: the game would then run a mod's hook as it was made for another
     state. Such mods are no switches: built in or left out as they are at the build, where the step sees exactly what
-    the game has. files: collect's after plan and overlaps (not changed here)"""
+    the game has. Compared with the whole list: each switched mod out (the others there), and each switched mod alone
+    (every other switched mod out), and every switched mod out; and in each, every file that applies, the files of mods
+    that are no switch too (built in for good, their RET decided with a switched mod's bytes there that may be off). A
+    mod that is no switch and changes is not named (it is no switch already): the switched mods whose absence changed it
+    are. files: collect's after plan and overlaps (not changed here)"""
     import exefs_patches
     quiet = lambda *_: None
     mods = []
     for f in files:
         if f.get("switch") is not None and f["mod"] not in mods:
             mods.append(f["mod"])
-    if len(mods) < 2:
+    if not mods:
         return {}
 
-    def made(without=None):
-        part = copy.deepcopy([f for f in files if f["mod"] != without])
+    def made(without=()):
+        part = copy.deepcopy([f for f in files if f["mod"] not in without])
         exefs_patches.make_returns(main, part, log=quiet)
-        return {(f["mod"], f["file"]): f["writes"] for f in part if f.get("switch") is not None}
+        return {(f["mod"], f["file"]): f["writes"] for f in part if f["kind"] in ("code", "data")}
     full = made()
     out = {}
-    for other in mods:
-        alone = made(other)
-        for (mod, _file), writes in alone.items():
-            if writes != full[(mod, _file)]:
+    seen = set()   # (the files' mods that changed in a comparison before the last)
+
+    def changed(without):
+        got = [mod for (mod, name), writes in made(without).items() if writes != full[(mod, name)]]
+        seen.update(got)
+        return got
+    for other in mods:   # (one switched mod out, the others there)
+        for mod in changed({other}):
+            if mod in mods:
                 out.setdefault(mod, "its hook goes back another way when %s is in the game" % other)
-                out.setdefault(other, "the hook of %s goes back another way when it is in the game" % mod)
+            out.setdefault(other, "the hook of %s goes back another way when it is in the game" % mod)
+    if len(mods) > 1:
+        for mod in mods:   # (it alone on: every other switched mod out)
+            rest = [m for m in mods if m != mod]
+            for m in changed(set(rest)):
+                if m == mod:   # (it is built in for good then; the plan again tells whether the others still meet it)
+                    out.setdefault(mod, "its hook goes back another way when the other switched mods are out of the game")
+                elif m not in mods:   # (a mod built in for good: whichever of them it was, they are its)
+                    for other in rest:
+                        out.setdefault(other, "the hook of %s goes back another way when it is in the game" % m)
+        before = set(seen)
+        for m in changed(set(mods)):   # (every switched mod out: a mod built in for good that no single one explains)
+            if m in before:
+                continue
+            for other in mods:
+                out.setdefault(other, "the hook of %s goes back another way when it is in the game" % m)
     return out
 
 

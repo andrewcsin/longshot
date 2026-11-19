@@ -30,6 +30,10 @@ int hos_prompts_merge_sizes(const char *mod, const char *ours, char *out, size_t
     (void)mod; (void)ours; (void)out; (void)cap; (void)raised; (void)why; (void)why_cap;
     return 0;
 }
+int64_t hos_now_ns(void) { return 0; }   /* (mods.c times its size table merge) */
+uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) { (void)path; (void)n; (void)limit; return NULL; }   /* (host/zs.c: no size table here) */
+uint64_t hos_zs_content_size(const char *path) { (void)path; return 0; }
+int hos_zs_write(const char *path, const uint8_t *data, size_t n) { (void)path; (void)data; (void)n; return 0; }
 
 static CoopMods got;
 static volatile int have;

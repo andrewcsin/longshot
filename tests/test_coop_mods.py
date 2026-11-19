@@ -63,7 +63,7 @@ def compile_fixture(cc, folder, coop_mods=None):
     src = folder / "src"
     src.mkdir()
     shutil.copy(ROOT / "host" / "mods.c", src / "mods.c")
-    (src / "hos.h").write_text('#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(const char *, ...);\n', encoding="utf-8")
+    (src / "hos.h").write_text('#pragma once\n#include <stddef.h>\n#include <stdint.h>\nvoid hos_log(const char *, ...);\nint64_t hos_now_ns(void);\n', encoding="utf-8")
     (src / "hos_paths.h").write_text(
         '#pragma once\n#include <windows.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
         'static inline DWORD hos_game_path_a(char *out, DWORD cap) {\n    return (DWORD)snprintf(out, cap, "%s", getenv("TEST_GAME_EXE"));\n}\n', encoding="utf-8")
@@ -83,7 +83,12 @@ def compile_fixture(cc, folder, coop_mods=None):
             raise SystemExit("FAIL: monocypher does not compile\n" + r.stdout + r.stderr)
         flags = [cc, "-std=gnu11", "-D_GNU_SOURCE", "-D_CRT_SECURE_NO_WARNINGS", "-O1", "-g", "-Wall", "-Wextra", "-Wno-unused-function", "-I", str(src), "-I", str(ROOT / "host")] + extra
         objects, failed = [], None
-        for name, path, strict in (("mods", src / "mods.c", False), ("filesystem", src / "filesystem.c", False), ("coop_mods", coop_mods or ROOT / "host/coop_mods.c", True),
+        (src / "more.c").write_text('#include <windows.h>\n#ifndef _WIN32\nvoid Sleep(DWORD ms) { (void)ms; }\n'
+                                    'BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) { (void)from; (void)to; (void)flags; return 0; }\n'
+                                    'BOOL CreateDirectoryA(LPCSTR path, void *attr) { (void)path; (void)attr; return 0; }\n'
+                                    'const char *hos_options_file(void) { return "/nonexistent/longshot_options.ini"; }\n#endif\n', encoding="utf-8")   # (main\'s mods.c writes mods.json and the merged size table: none of it here)
+        for name, path, strict in (("mods", src / "mods.c", False), ("mods_list", ROOT / "host/mods_list.c", False), ("restbl", ROOT / "host/restbl.c", False),
+                                   ("more", src / "more.c", False), ("filesystem", src / "filesystem.c", False), ("coop_mods", coop_mods or ROOT / "host/coop_mods.c", True),
                                    ("coop_net", ROOT / "host/coop_net.c", False), ("coop_proto", ROOT / "host/coop_proto.c", True), ("fixture", ROOT / "tests/coop_mods_test.c", True)):
             obj = folder / (name + ".o")
             r = run(flags + (["-Werror"] if strict else []) + ["-c", str(path), "-o", str(obj)])   # (mods.c is the game's, built there with its warnings off: only ours must be clean)

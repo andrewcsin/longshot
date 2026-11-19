@@ -9,6 +9,12 @@
   even loaded), two headers that disagree about its size, a relocation of a kind the builder does not apply, a
   relocation that points outside the module (into the next mod's), a .text that is not whole words, segments out of
   order or overlapping, a start routine (DT_INIT) outside the module's code;
+- the parse is bounded before the loader trusts the module's own sizes (image_refusal, parse): MOD0's .bss end past the
+  header's size (the image would grow to 2 GB), a symbol entry size of 1 or more symbols than the bound or past the
+  module (millions of entries), a dynamic section without its end, relocation tables past the module or more
+  relocations than the bound (DT_RELR's bitmaps unpacked), a start routines' array or an unwind table too long; a
+  module file over the bound is not read, and once the modules of one build pass their total the rest are left out;
+  a code file over the bound has no hash (never accepted);
 - a constant counts as an address only when the code adds it to a register: a number it merely builds does not;
 - collect(): host/mods.c's order and switches, a mod that is off, two mods with the same file name both taken, a file
   that is no module, the copies in <work>/exefs_modules and the lines exefs_patches.txt gets; a module of a mod whose
@@ -131,6 +137,24 @@ INIT_OUT = nso([RET], init=0x1800)                                        # (its
 INIT_ODD = nso([RET], init=0x22)                                          # (its start routine not at an instruction)
 
 
+def patched(data, at, blob):
+    """the file with blob at its byte offset at (.text is at 0x100 in the file, .rodata at 0x1100: MOD0 there)"""
+    return data[:at] + blob + data[at + len(blob):]
+
+
+ROFILE = 0x1100   # (where nso()'s .rodata is in its file, with a .text of 0x1000)
+BIG_BSS_END = nso([RET], bss_end=0x7FFF0000)                              # (MOD0: grow the image to 2 GB)
+SYMENT_1 = nso([RET], dyn=[(11, 1)])                                      # (each byte a symbol: millions of entries)
+MANY_SYMBOLS = nso([RET], dyn=[(5, 0x1040 + 24 * 70000)])                 # (DT_STRTAB far after DT_SYMTAB)
+SYMBOLS_PAST = nso([RET], dyn=[(5, 0x1040 + 24 * 1000)])
+RELA_PAST = nso([RET], dyn=[(7, 0x1800), (8, 0x100000)])
+RELR_PAST = nso([RET], dyn=[(36, 0x1800), (35, 0x100000)])
+RELR_MANY = patched(nso([RET], dyn=[(36, 0x1800), (35, 64 * 8)]), ROFILE + 0x800, b"\xff" * (64 * 8))   # (64 bitmaps: 4032)
+INITS_LONG = nso([RET], dyn=[(25, 0x1800), (27, 8 * 5000)])
+UNWIND_LONG = patched(patched(nso([RET]), ROFILE + 0x10, struct.pack("<ii", 0x900, 0x910)), ROFILE + 0x900,
+                      bytes([1, 0x1B, 0x03, 0x3B]) + struct.pack("<iI", 0, 0x100000))   # (.eh_frame_hdr: a million entries)
+
+
 def huge(data):
     """the file with a .bss of 4 GB in its header"""
     head = bytearray(data[:0x100])
@@ -191,6 +215,35 @@ def main():
                           (INIT_ODD, "its start routine (DT_INIT, +0x22) is not in its code")):
             got = em.classify(loaded(data), have, known)
             need(got == ("unsupported", why), "a module the image builder cannot place: %r, expected %r" % (got, why))
+        # ---- the parse, bounded before the loader trusts the module's own sizes
+        def refused(data):
+            path = os.path.join(tmp, "one", "subsdk7")
+            write(path, data)
+            try:
+                return "parsed: %s" % (em.classify(em.parse(path), have, known),)
+            except em.Refused as e:
+                return str(e)
+        need(refused(BRIDGE) == "parsed: ('module', '')" and refused(RELOCATED) == "parsed: ('module', '')",
+             "parse refuses a module the loader reads: %r" % refused(BRIDGE))
+        kept = em.MAX_DYNAMIC, em.MAX_RELOCS
+        try:
+            em.MAX_RELOCS = 1000
+            for data, why in ((BIG_BSS_END, "its two headers disagree about its size (0x7fff1000 bytes loaded, 0x3000 in the file's header)"),
+                              (SYMENT_1, "its symbol table's entries are 1 bytes, not 24"),
+                              (MANY_SYMBOLS, "its symbol table has 70000 entries, more than 65536"),
+                              (SYMBOLS_PAST, "its symbol table runs past its end"),
+                              (RELA_PAST, "its relocation table runs past its end"),
+                              (RELR_PAST, "its packed relocations run past its end, or are more than 1000 words"),
+                              (RELR_MANY, "it has 4032 relocations, more than 1000"),
+                              (INITS_LONG, "its array of start routines runs past its end, or has more than 4096 entries"),
+                              (UNWIND_LONG, "its unwind table has 1048576 entries: more than 262144, or past its end"),
+                              (LONG_BSS, "its two headers disagree about its size (0x6000 bytes loaded, 0x3000 in the file's header)")):
+                got = refused(data)
+                need(got == why, "a module whose own sizes are not bounded: %r, expected %r" % (got, why))
+            em.MAX_DYNAMIC = 4
+            need(refused(BRIDGE) == "its dynamic section has more than 4 entries", "a dynamic section without its end in the bound")
+        finally:
+            em.MAX_DYNAMIC, em.MAX_RELOCS = kept
         need(em.header_refusal(huge(BRIDGE)) == "its header asks for 4096 MB of memory: no code module is that large" and
              em.header_refusal(BRIDGE) == "" and em.header_refusal(b"not a module at all") == "", "a header that asks for gigabytes")
 
@@ -283,6 +336,25 @@ def main():
              ("j-new\tsubsdk8\t%08x\tunaccepted\tnot accepted yet: the Mods tab asks first\n" % ep.fnv32(BRIDGE)) in text and
              "c-hooker\tsubsdk9\t%08x\tunsupported\tit changes the game's code" % ep.fnv32(HOOKER) in text,
              "the modules' lines in exefs_patches.txt:\n" + text)
+        # (the bounds of one build: a file over its size is not read, and the modules together; a code file over its size
+        # has no hash, so its mod is never accepted)
+        kept = em.MAX_FILE, em.MAX_TOTAL, ep.CODE_FILE_MAX
+        try:
+            em.MAX_TOTAL = 0x3000   # (one made-up module's header size)
+            got = [(f["mod"], f["kind"], f["note"]) for f in em.collect(exefs, game, None, log=lambda *_: None)][:3]
+            need(got[0][:2] == ("b-bridge", "module") and got[2][:2] == ("a-bridge", "unsupported") and
+                 "together: it is left out" in got[2][2], "the modules of one build are not bounded together: %r" % got)
+            em.MAX_TOTAL, em.MAX_FILE = kept[1], 0x1000
+            got = em.collect(exefs, game, None, log=lambda *_: None)[0]
+            need(got["kind"] == "unsupported" and got["note"].startswith("the file is over") and got["hash"] == got["sha1"] == "",
+                 "a module file over the bound is read: %r" % got)
+            ep.CODE_FILE_MAX = 0x1000
+            need(ep.code_hash(os.path.join(mods, "a-bridge")) == "unreadable", "a code file over the bound is hashed")
+            need(em.collect(exefs, game, None, log=lambda *_: None)[0]["note"] == "a code file cannot be read, or is over 0 MB",
+                 "a mod with a code file over the bound is not left out as never accepted")
+        finally:
+            em.MAX_FILE, em.MAX_TOTAL, ep.CODE_FILE_MAX = kept
+
         # (no supported module left: the folder of copies goes)
         os.remove(os.path.join(mods, "a-bridge/exefs/SubSdk7"))
         os.remove(os.path.join(mods, "b-bridge/exefs/subsdk7"))

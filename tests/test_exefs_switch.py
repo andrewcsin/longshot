@@ -505,7 +505,7 @@ def main():
         text = open(os.path.join(d, sw.FILE), encoding="utf-8").read()
         need("#define f_%08x f_%08x__s0\nvoid f_%08x(Ctx *__restrict A64_NOESC c) {" % (BASE + F, BASE + F, BASE + F) in text
              and "#undef f_%08x\n" % (BASE + F) in text, "the other version is not under its function's own head")
-        need("const uint32_t hos_patch_count = 1;" in text and "0x%xu" % (BASE + DATA) in text, "a64_switch.c's tables: %s" % text[:600])
+        need("const uint32_t hos_patch_count = 1;" in text and "0x%xu" % DATA in text and "hos_patch_base = 0x%xull;" % BASE in text, "a64_switch.c's tables: %s" % text[:600])
         code = open(os.path.join(d, "code.c"), encoding="utf-8").read()
         line = "{ extern uint8_t hos_patch_on[]; const unsigned _s = hos_patch_on[0]; if (_s != 1u) { if (_s == 0u) { TAILCALL(f_%08x__s0); } } }" % (BASE + F)
         head = "void f_%08x(Ctx *__restrict A64_NOESC c) {\n" % (BASE + F)
@@ -587,7 +587,7 @@ def main():
              "J's jump lost its table when C was left out: %r %r" % (L.jt.get(BASE + J + 8), got[5]))
         tables = sw.tables(s)
         # (C's one byte that differs from the game's, in F's third instruction: set back to the game's at every start)
-        need("0x%xu" % (BASE + F + 9) in tables and "hos_patch_plan[] = {0, 1, %d}" % sw.LEFT_OUT in tables,
+        need("0x%xu" % (F + 9) in tables and "hos_patch_plan[] = {0, 1, %d}" % sw.LEFT_OUT in tables,
              "a mod left out: its places are not set back, or the plan does not say it: %s" % tables[:400])
 
         # ---- finding 2: Longshot's own edits of the lifted C (nx2/oot_patches.py, as the supported build's lift runs them) on

@@ -796,7 +796,9 @@ def tables(sw):
            "const uint32_t hos_patch_plan_count = %d;\n" % len(plan),
            _array("uint8_t", "hos_patch_plan", plan, "%d"),
            "const uint32_t hos_patch_write_count = %d;\n" % len(writes),
-           _array("uint32_t", "hos_patch_write_addr", [w[0] for w in writes], "0x%xu"),
+           # (each place as an offset from main's guest address, which may lie above 4 GB: the image is far smaller)
+           "const uint64_t hos_patch_base = 0x%xull;\n" % (sets.base if sets else 0),
+           _array("uint32_t", "hos_patch_write_off", [w[0] - sets.base for w in writes], "0x%xu"),
            _array("uint8_t", "hos_patch_write_byte", [w[1] for w in writes], "%d"),
            _array("uint8_t", "hos_patch_write_set", [w[2] for w in writes], "%d")]
     return "".join(out)

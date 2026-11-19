@@ -326,6 +326,21 @@ def main():
               and s.mem[0x30] == 0x91 and s.mem[0x900] == 0xB3, "B on and A off: %r %r, not %r" % (s.on, s.mem, want({1, 7})))
         check(not s.mods["01-a"][2] and not s.mods["02-b"][2], "B on and A off: the notes: %r %r" % (s.mods["01-a"], s.mods["02-b"]))
 
+        # ---- review point 3 (spec 5.4): A and B both on, B above A in the list now, where the build had A above B. They both
+        # write 0x11: the game keeps the build's order (B's byte, B's code in the versions), and both say it waits for a build
+        write_state(game, "on 02-b\non 01-a\n" + "".join(line + "\n" for line in STATE.splitlines()[2:]))
+        s = Start(exe, game)
+        check(s.on == bytes_on({0, 1, 7}) and s.mem == want({0, 1, 7}) and s.mem[0x11] == 0xB1,
+              "A and B swapped: %r %r, not %r" % (s.on, s.mem, want({0, 1, 7})))
+        check("It and 02-b write the same bytes, and their order changed since the game was built" in s.mods["01-a"][2]
+              and "(02-b's bytes)" in s.mods["01-a"][2] and "It and 01-a write the same bytes" in s.mods["02-b"][2]
+              and "(02-b's bytes)" in s.mods["02-b"][2] and s.logged("02-b and 01-a write the same bytes"),
+              "A and B swapped: not said: %r %r\n%s" % (s.mods["01-a"], s.mods["02-b"], s.out))
+        write_state(game, STATE.replace("off 02-b", "on 02-b"))   # (the build's order again: nothing to say)
+        s = Start(exe, game)
+        check(s.mem == want({0, 1, 7}) and not s.mods["01-a"][2] and not s.mods["02-b"][2] and not s.logged("write the same bytes"),
+              "A and B in the build's order: %r %r" % (s.mods["01-a"], s.mods["02-b"]))
+
         # ---- both on (B is lower in the build's list: its byte at 0x11); A's folder renamed
         (m / "01-a").rename(m / "10-renamed")
         write_state(game, STATE.replace("on 01-a\n", "").replace("off 02-b", "on 02-b"))
@@ -333,6 +348,9 @@ def main():
         check(s.on == bytes_on({0, 1, 7}) and s.mem == want({0, 1, 7}) and s.mem[0x11] == 0xB1 and s.mem[0x10] == 0xA1,
               "A renamed, and B: %r %r, not %r" % (s.on, s.mem, want({0, 1, 7})))
         check(s.logged("10-renamed: its ExeFS patches are on at this start"), "the log's name for a renamed mod:\n" + s.out)
+        # (renamed, A is not named in the list and comes after it now, below B: the order of the two changed since the build)
+        check("It and 02-b write the same bytes" in s.mods["10-renamed"][2] and "It and 10-renamed write" in s.mods["02-b"][2],
+              "A renamed below B: the changed order is not said: %r %r" % (s.mods["10-renamed"], s.mods["02-b"]))
 
         # ---- finding 7: S2's folder deleted: its switch off, its byte the game's, and nothing "stays in the game"
         shutil.rmtree(m / "09-s2")

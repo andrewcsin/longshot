@@ -26,17 +26,22 @@
 extern const uint32_t hos_patch_count, hos_patch_plan_count, hos_patch_write_count;
 extern uint8_t hos_patch_on[];
 extern const uint8_t hos_patch_plan[];
-extern const uint32_t hos_patch_write_addr[];
+extern const uint64_t hos_patch_base;          /* (main's guest address: the places are offsets from it, which fit 32 bits) */
+extern const uint32_t hos_patch_write_off[];
 extern const uint8_t hos_patch_write_byte[], hos_patch_write_set[];
 
-void hos_mods_switches(int sets, int plans, const uint8_t *plan);   /* mods.c */
+void hos_mods_switches(int sets, int plans, const uint8_t *plan, uint32_t writes, const uint32_t *write_off,
+                       const uint8_t *write_set);   /* mods.c */
 int hos_mods_switch_on(int set);
 const char *hos_mods_switch_mod(int set);
 
 enum { SET_GAME = 0xFF, SET_ALWAYS = 0xFE };   /* (hos_patch_write_set, as nx2/exefs_switch.py writes it) */
 
 void hos_patch_switch_offer(void) {
-    if (hos_patch_plan_count) hos_mods_switches((int)hos_patch_count, (int)hos_patch_plan_count, hos_patch_plan);
+    /* (the bytes too: each place's writers are in the build's list order, which mods.c compares with the list's now) */
+    if (hos_patch_plan_count)
+        hos_mods_switches((int)hos_patch_count, (int)hos_patch_plan_count, hos_patch_plan, hos_patch_write_count, hos_patch_write_off,
+                          hos_patch_write_set);
 }
 
 void hos_patch_switch_apply(void) {
@@ -56,7 +61,7 @@ void hos_patch_switch_apply(void) {
     for (uint32_t i = 0; i < hos_patch_write_count; i++) {
         const uint8_t s = hos_patch_write_set[i];
         if (s != SET_GAME && s != SET_ALWAYS && !(s < hos_patch_count && hos_patch_on[s])) continue;
-        uint8_t *p = (uint8_t *)hos_guest_range(hos_patch_write_addr[i], 1);
+        uint8_t *p = (uint8_t *)hos_guest_range(hos_patch_base + hos_patch_write_off[i], 1);
         if (!p) {
             outside++;
             continue;

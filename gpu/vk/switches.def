@@ -533,6 +533,7 @@ SW(RX_VK_OCC_QUERIES, kill, int, "on (1) where the device can reset queries from
 SW(RX_VK_PACE, player, bool, "the Frame pacing row", "Turns frame pacing on or off for one run, over the Frame pacing row.")
 SW(RX_VK_PARALLEL, attempt, int, "0: off, the replay records on one thread", "Number of threads (2-8) that record a command buffer's segments in parallel; 0 or 1 is off.")
 SW(RX_VK_PARALLEL_SEG, tune, int, "160 draws and dispatches (minimum 32)", "Size of the segments a parallel replay splits a submission into.")
+SW(RX_VK_PAR_FIRST, tune, int, "40: a big command buffer's first parallel segment is 40% of an even one, so the GPU starts on it sooner", "<percent> sets that share; 100 makes the segments even, as before.")
 SW(RX_VK_PASS_BARRIER, attempt, enum, "every draw pass starts with a full barrier", "=game makes a draw pass right after another, with no game barrier between, wait in its fragment stages only.")
 SW(RX_VK_PASS_TIMING, diag, int, "off: no GPU timestamps", "Times each pass on the GPU with timestamps and logs it every 600 presents; the value is the detail level.")
 SW(RX_VK_PASS_TRACE, diag, bool, "off", "Records the passes and dispatches of the last frames and logs them around a flash or dark frame.")

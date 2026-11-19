@@ -2354,10 +2354,18 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
     static int64_t timed;
     dry_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_dry0).count();
     const int nseg = (int)std::clamp<int64_t>(total / per, 1, kMaxBatch);
+    // (longshot) RX_VK_PAR_FIRST=<percent>: the first segment that share of an even one, the rest even after it. The segments
+    // start together and the GPU gets nothing of the buffer until the first is recorded: on an RX 6750 XT (RADV, Ryzen 5 5600X,
+    // 3 workers) the GPU sat idle 20-40% of the frame in Kakariko and the Market waiting for recorded work, the game's GPU
+    // fence wait. A shorter first one goes to the GPU while the workers record the rest. 40 by default (median fps over
+    // Kakariko's stand, camera and walk and a Market route, 2 runs each: even 49.6, 25: 51.6, 40: 53.3, 50: 52.4, 65: 51.4);
+    // 100: even, as before
+    static const int first_pct = getenv("RX_VK_PAR_FIRST") ? std::clamp(atoi(getenv("RX_VK_PAR_FIRST")), 1, 100) : 40;
+    const int64_t first_want = nseg > 1 && first_pct < 100 ? std::max<int64_t>(64, total * first_pct / (100 * nseg)) : 0;
     std::vector<Segment> seg;
     seg.push_back({h, nullptr, &start, ub0, 0});
     for (int k = 1; k < nseg; k++) {
-        const int64_t want = total * k / nseg;
+        const int64_t want = first_want ? first_want + (total - first_want) * (k - 1) / (nseg - 1) : total * k / nseg;
         const ParPoint* at = nullptr;
         for (const ParPoint& q : par_points)
             if (q.work >= want) { at = &q; break; }

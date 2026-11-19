@@ -4,7 +4,9 @@
                                                  or "refused <why>"
      mod_archive_test unpack <archive> <cache>   "unpacked <folder>", or "refused <why>"
      mod_archive_test read <archive> <name>      the entry's bytes on stdout, or "refused <why>"
-     mod_archive_test memory <archive>           as open, with the archive read into memory first */
+     mod_archive_test memory <archive>           as open, with the archive read into memory first
+     mod_archive_test limits <entries> <total> <entry> <name> <archive>
+                                                 as open, with those limits (the rest the defaults) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +23,20 @@ static int listing(ModArchive *a) {
 int main(int argc, char **argv) {
     char why[MOD_ARCHIVE_WHY];
     if (argc < 3) return 2;
+    if (!strcmp(argv[1], "limits")) {
+        if (argc < 7) return 2;
+        ModArchiveLimits l;
+        mod_archive_limits_default(&l);
+        l.max_entries = (uint32_t)strtoul(argv[2], NULL, 10);
+        l.max_total = strtoull(argv[3], NULL, 10);
+        l.max_entry = strtoull(argv[4], NULL, 10);
+        l.max_name = (uint32_t)strtoul(argv[5], NULL, 10);
+        ModArchive *a = mod_archive_open(argv[6], &l, why, sizeof why);
+        if (!a) return printf("refused %s\n", why), 0;
+        listing(a);
+        mod_archive_close(a);
+        return 0;
+    }
     if (!strcmp(argv[1], "memory")) {
         FILE *f = fopen(argv[2], "rb");
         if (!f) return 2;

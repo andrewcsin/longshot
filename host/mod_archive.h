@@ -4,7 +4,9 @@
 
    An archive is checked whole when it is opened, before anything is unpacked, and refused with the reason when:
 
-     - it is not a zip, it spans several disks, or it holds more entries than the limit;
+     - it is not a zip, it spans several disks, it has two end of central directory records whose comments both end the
+       file, miniz's central directory is not the one the end record this file checked names, or it holds more entries
+       than the limit;
      - an entry is encrypted, a patch, or compressed with a method other than stored (0) or deflate (8); a stored entry's
        two sizes differ;
      - a name is not UTF-8: bit 11 of its flags says UTF-8, or Info-ZIP's Unicode Path extra field (0x7075, with the CRC
@@ -12,14 +14,18 @@
      - a name is absolute (/...), has a drive letter or any ':', a backslash, a part that is empty, "." or "..", a NUL or
        control character (below 0x20, 0x7F), a character Windows refuses in a name (< > " | ? *), a part that ends with a dot
        or a space, a part that is a Windows device name (CON, PRN, AUX, NUL, COM0-9, LPT0-9, CONIN$, CONOUT$, with any
-       extension), a combining mark or a conjoining Hangul jamo (so a name cannot be one written in another normal form),
+       extension), a part like a Windows 8.3 short name (a stem ending in '~' and digits, PROGRA~1), a combining mark or a conjoining Hangul jamo (so a name cannot be one written in another normal form),
        or is longer than the limit (255 bytes a part);
      - an entry is a link or any other special file (a Unix mode that is not a file or a folder, a Windows reparse point),
        or claims to be a folder without ending in '/', or is a folder with data;
      - two names are the same when case is folded (ASCII, Latin-1, Latin Extended-A, Greek, Cyrillic and full-width
-       Latin letters), or a file's name is another entry's folder;
-     - an entry's local header does not match its central one (name bytes, method), its data overlaps the next entry's
-       (sorted by local header offset) or runs into the central directory;
+       Latin letters), or a file's name is another entry's folder. This folding is narrower than NTFS's upcase table
+       and APFS's: two names in another script that differ only by case pass here and are one file there. That fails
+       safe: the second file's exclusive creation finds the first one and the whole unpack is refused, so nothing is
+       overwritten; it only refuses later than a check here would;
+     - an entry's local header does not match its central one (name bytes, method), it claims more compressed bytes than
+       the archive has (a Zip64 size can say anything up to 2^64-1, and miniz does not hold it to the file), its data
+       overlaps the next entry's (sorted by local header offset) or runs into the central directory;
      - an entry, or all of them together, unpacks to more than the limits, or an entry larger than ratio_floor unpacks to
        more than max_ratio times its compressed size;
      - an entry is an archive itself, by its name (.zip, .lsmod, .7z, .rar, .tar and its compressed forms, .jar) or, when

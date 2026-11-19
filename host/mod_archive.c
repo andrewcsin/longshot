@@ -56,6 +56,7 @@ struct ModArchive {
     Entry *entries;
     int count;
     int manifest;         /* mod.json's index, or -1 */
+    uint64_t cd_ofs, cd_size, cd_count;   /* the central directory, as the end record this file checked says */
 };
 
 static int say(char *why, size_t cap, const char *fmt, ...) {
@@ -211,6 +212,20 @@ static int device_name(const char *part, size_t n) {
     return 0;
 }
 
+/* A part whose stem (before its last dot) ends with '~' and digits: what Windows makes a long name's 8.3 short name
+   (PROGRA~1). On a volume with short names, such an entry can be another entry's file under its second name */
+static int short_name(const char *part, size_t n) {
+    size_t stem = n;
+    for (size_t i = n; i > 0; i--)
+        if (part[i - 1] == '.') {
+            stem = i - 1;
+            break;
+        }
+    size_t d = stem;
+    while (d > 0 && part[d - 1] >= '0' && part[d - 1] <= '9') d--;
+    return d < stem && d > 0 && part[d - 1] == '~';
+}
+
 static int ends_with_nocase(const char *s, size_t n, const char *tail) {
     const size_t t = strlen(tail);
     if (n < t) return 0;
@@ -254,6 +269,7 @@ static int check_path(const char *name, size_t len, const ModArchiveLimits *lim,
         if (part[plen - 1] == '.' || part[plen - 1] == ' ')
             return say(why, cap, "a part that ends with a dot or a space in %.*s", (int)n, name);
         if (device_name(part, plen)) return say(why, cap, "a Windows device name in %.*s", (int)n, name);
+        if (short_name(part, plen)) return say(why, cap, "a part like a Windows short name (~1) in %.*s", (int)n, name);
         for (size_t i = 0; i < plen;) {
             uint32_t v;
             const int l = utf8_at((const unsigned char *)part + i, plen - i, &v);
@@ -296,18 +312,38 @@ static int end_record(ModArchive *a, const unsigned char *tail, uint64_t span, c
         const unsigned char *e = tail + at;
         if (le32(e) != 0x06054b50) continue;
         if ((uint64_t)at + 22 + le16(e + 20) != span) continue;   /* (its comment must end the file) */
+        /* (another record before it whose comment ends the file too, inside this one's comment or before it: two readers
+           could take two different archives from one file) */
+        for (int64_t other = at - 1; other >= 0; other--)
+            if (le32(tail + other) == 0x06054b50 && (uint64_t)other + 22 + le16(tail + other + 20) == span)
+                return say(why, cap, "two end of central directory records");
+        a->cd_count = le16(e + 10), a->cd_size = le32(e + 12), a->cd_ofs = le32(e + 16);
+        /* where the central directory must end: right before this record (or before Zip64's record and locator). miniz
+           takes any bytes between as an archive put after other data and moves every offset it reads by them, which
+           would unpack other bytes than the ones checked here */
+        uint64_t cd_end = a->length - span + (uint64_t)at;
         const unsigned disk = le16(e + 4), cdisk = le16(e + 6), here = le16(e + 8), total = le16(e + 10);
-        if (disk == 0xFFFF || cdisk == 0xFFFF || here == 0xFFFF || total == 0xFFFF) {
-            if (at < 20 || le32(e - 20) != 0x07064b50) return say(why, cap, "a Zip64 archive without its locator");
+        /* Zip64: its own record has the real numbers. Taken whenever its locator is there, as miniz takes it */
+        const int locator = at >= 20 && le32(e - 20) == 0x07064b50;
+        if (locator || disk == 0xFFFF || cdisk == 0xFFFF || here == 0xFFFF || total == 0xFFFF || le32(e + 12) == 0xFFFFFFFFu ||
+            le32(e + 16) == 0xFFFFFFFFu) {
+            if (!locator) return say(why, cap, "a Zip64 archive without its locator");
             if (le32(e - 16) != 0 || le32(e - 4) != 1) return say(why, cap, "an archive on several disks");
             unsigned char z[56];
             if (!read_exact(a, le64(e - 12), z, sizeof z) || le32(z) != 0x06064b50)
                 return say(why, cap, "a Zip64 archive without its end record");
+            if (le64(e - 12) + 56 != cd_end - 20) return say(why, cap, "something between the central directory and its end record");
+            cd_end = le64(e - 12);
             if (le32(z + 16) != 0 || le32(z + 20) != 0 || le64(z + 24) != le64(z + 32))
                 return say(why, cap, "an archive on several disks");
+            a->cd_count = le64(z + 32), a->cd_size = le64(z + 40), a->cd_ofs = le64(z + 48);
+            if (a->cd_ofs > cd_end || a->cd_size != cd_end - a->cd_ofs)
+                return say(why, cap, "something between the central directory and its end record");
             return 1;
         }
         if (disk != 0 || cdisk != 0 || here != total) return say(why, cap, "an archive on several disks");
+        if (a->cd_ofs > cd_end || a->cd_size != cd_end - a->cd_ofs)
+            return say(why, cap, "something between the central directory and its end record");
         return 1;
     }
     return say(why, cap, "not a zip archive (no end of central directory)");
@@ -386,10 +422,16 @@ static int check_entry(ModArchive *a, mz_uint i, Entry *e, uint64_t cdir, char *
             ok = say(why, cap, "%s: its local header names another file", name);
         else if (le16(l + 8) != method) ok = say(why, cap, "%s: its local header has another method", name);
         free(lname);
+        /* (no sum can wrap: a Zip64 size or offset can be anything up to 2^64-1, and miniz does not hold it to the file) */
         e->local = st.m_local_header_ofs;
-        e->end = st.m_local_header_ofs + 30 + lnlen + lelen + st.m_comp_size;
-        if (ok && (e->end < st.m_local_header_ofs || e->end > cdir))
-            ok = say(why, cap, "%s: its data runs into the central directory", name);
+        if (ok && (st.m_comp_size > a->length || st.m_uncomp_size > (uint64_t)1 << 62))
+            ok = say(why, cap, "%s: claims more data than the archive holds", name);
+        else if (ok) {
+            const uint64_t data = st.m_local_header_ofs + 30 + lnlen + lelen;   /* (the offset is below cdir: no wrap) */
+            if (st.m_local_header_ofs >= cdir || data > cdir || st.m_comp_size > cdir - data)
+                ok = say(why, cap, "%s: its data runs into the central directory", name);
+            else e->end = data + st.m_comp_size;
+        }
     }
     free(raw);
     if (!ok) {
@@ -440,6 +482,11 @@ static int check_all(ModArchive *a, char *why, size_t cap) {
     if (!mz_zip_reader_init(&a->zip, a->length, MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY))
         return say(why, cap, "not a zip archive miniz can read (%s)", mz_zip_get_error_string(mz_zip_get_last_error(&a->zip)));
     const mz_uint n = mz_zip_reader_get_num_files(&a->zip);
+    /* miniz finds the end record by its signature alone, nearest the end: a fake one in a comment can show it another
+       central directory than the record one_disk checked. Both must be the same one */
+    if (a->zip.m_central_directory_file_ofs != a->cd_ofs || mz_zip_get_central_dir_size(&a->zip) != a->cd_size || n != a->cd_count ||
+        mz_zip_get_archive_file_start_offset(&a->zip) != 0)
+        return say(why, cap, "the central directory is not where the end record says");
     if (n > a->limits.max_entries) return say(why, cap, "more than %u entries", (unsigned)a->limits.max_entries);
     const uint64_t cdir = a->zip.m_central_directory_file_ofs;
     a->entries = (Entry *)calloc(n ? n : 1, sizeof *a->entries);
@@ -922,9 +969,14 @@ static int unpack_entry(ModArchive *a, const Entry *e, int root, char *why, size
 int mod_archive_unpack(ModArchive *a, const char *cache, char *out, size_t out_cap, char *why, size_t cap) {
     char hex[65];
     if (!mod_archive_sha256(a, hex)) return say(why, cap, "the archive could not be read");
+    if (!cache || !*cache) return say(why, cap, "no cache folder given");
+    /* the cache's path without the separators it ends with, but a root keeps its own ("/", "C:\\") */
     size_t cl = strlen(cache);
     while (cl > 1 && (cache[cl - 1] == '/' || cache[cl - 1] == '\\')) cl--;
-    if ((size_t)snprintf(out, out_cap, "%.*s/%s", (int)cl, cache, hex) >= out_cap) return say(why, cap, "the cache's path is too long");
+    if (cl == 2 && cache[1] == ':' && strlen(cache) > 2) cl = 3;
+    const int root = cache[cl - 1] == '/' || cache[cl - 1] == '\\';
+    if ((size_t)snprintf(out, out_cap, "%.*s%s%s", (int)cl, cache, root ? "" : "/", hex) >= out_cap)
+        return say(why, cap, "the cache's path is too long");
     char tmp_name[96];
 #ifdef _WIN32
     static volatile LONG counter;   /* (with the process: a name no other unpack is using; CreateDirectory decides) */
@@ -949,7 +1001,7 @@ int mod_archive_unpack(ModArchive *a, const char *cache, char *out, size_t out_c
                  (unsigned)InterlockedIncrement(&counter));
         wcscpy(wtmp, wcache);
         wchar_t *t = wtmp + wcslen(wtmp);
-        *t++ = L'\\';
+        if (t[-1] != L'\\') *t++ = L'\\';   /* (a drive's root ends with one already; a long path takes no doubled one) */
         for (const char *c = tmp_name; *c; c++) *t++ = (wchar_t)(unsigned char)*c;   /* (ASCII) */
         *t = 0;
         if (CreateDirectoryW(wtmp, NULL)) made_tmp = 1;
@@ -961,8 +1013,17 @@ int mod_archive_unpack(ModArchive *a, const char *cache, char *out, size_t out_c
     }
     int ok = 1;
     for (int i = 0; ok && i < a->count; i++) ok = unpack_entry(a, &a->entries[i], wtmp, why, cap);
-    if (ok && !MoveFileExW(wtmp, wfinal, MOVEFILE_WRITE_THROUGH)) {
-        if (!is_real_folder(wfinal)) ok = say(why, cap, "the unpacked folder could not be put in place (error %lu)", GetLastError());
+    int moved = 0;
+    DWORD err = 0;
+    /* (a scanner or an indexer can hold a file of the fresh folder for a moment: denied or shared, tried again) */
+    for (int tries = 0; ok && !moved && tries < 6; tries++) {
+        if (tries) Sleep(50u << tries);
+        moved = MoveFileExW(wtmp, wfinal, MOVEFILE_WRITE_THROUGH);
+        err = moved ? 0 : GetLastError();
+        if (!moved && ((err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION) || is_real_folder(wfinal))) break;
+    }
+    if (ok && !moved) {
+        if (!is_real_folder(wfinal)) ok = say(why, cap, "the unpacked folder could not be put in place (error %lu)", err);
         remove_tree(wtmp);   /* (another unpack of the same package put its folder there first) */
     } else if (!ok) remove_tree(wtmp);
     free(wcache), free(wfinal), free(wtmp);

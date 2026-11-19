@@ -220,6 +220,12 @@ another version's archive counts each member that version differs in as that mod
 used alone. The merged archive is a few percent larger than the copies (padding: each member keeps the alignment its
 own archive gave it) and is kept uncompressed.
 
+A mod's folder named as an archive (`romfs/<archive>.zs/<member path>`) puts that member into the archive by its path,
+and into every pack of the game's that carries a member of that path (`host/romfs_merge.c`, `restbl_sarc_put`); the
+packs are made in `modcache/files/`, by content, and served in the game's packs' place.
+[Files in a mod](../../modding/files.md#pack-members-by-their-path) has the rules; `tests/test_mods_members.py` checks
+them on made-up packs.
+
 ## Resource size table
 
 The game sets aside a fixed size per file in its `System/Resource/ResourceSizeTable.*.rsizetable.zs`

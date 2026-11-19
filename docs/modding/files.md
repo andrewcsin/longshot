@@ -28,6 +28,46 @@ edit a mod's files, then start it again.
 
 With no mod on, nothing is indexed and nothing is written: every file is the game's own.
 
+## Pack members by their path
+
+Many of the game's files live inside archives: an actor pack (`Pack/Actor/<Actor>.pack.zs`) holds the actor's parameter
+files, and the same parameter file is often in many packs (one drop table is in about three hundred). Replacing the
+whole pack to change one file inside it means shipping the game's other files, and two mods that change different files
+of one pack would fight over the whole pack.
+
+Ship the one file instead, in a folder named as the archive, at its path inside the archive:
+
+```
+mods/
+  03-tougher-octorok/romfs/Pack/Actor/Enemy_Octorok.pack.zs/Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml
+```
+
+- The folder `romfs/<archive's path>/` is a folder whose name ends in `.zs`, named as the archive's file is in the RomFS.
+  Use the archive's exact spelling for the member's path: names inside an archive are matched exactly, case included.
+- The member goes into **every pack of the game's that carries a member of that path**, not only the one its folder
+  names: the game loads a file by its path once, from whichever pack it reads first, so every copy has to agree.
+- A member the named archive does not have is added to that archive alone. Its name must be printable ASCII with `/`
+  between its parts. Other packs only have members they already carry replaced.
+- The archive the member goes into is the one the layers serve: the game's own, a mod's whole copy of it, or the one
+  archive made of several mods' copies. Each member keeps the alignment its archive gave it.
+- Two mods that put the same member into one pack: the mod lower in the list wins it, in every pack. The log names
+  both, and the Mods tab says the other's member is taken.
+- A mod lower in the list that serves the whole pack and changes that member in it wins over a member file of a mod
+  above it (last layer wins). A whole copy that leaves the member as the game has it does not.
+- A member file whose archive no mod and not the game has goes nowhere; the Mods tab says so.
+
+Longshot writes each changed pack on your PC, in `modcache/files/`, and serves it in the game's pack's place. The first
+start after a change looks into the game's packs once to find which carry the members (a few seconds), and keeps what it
+found in `modcache/members.txt`. A start with the same files makes nothing again.
+
+## The merged-file cache
+
+Everything Longshot makes from the game's files and the mods' (merged archives, packs with members put in, the size
+table) stays on your PC, in the game folder's `modcache/`. It is never shipped. Each made file is named by the content of
+what it was made of, so switching back to a set of mods you used before finds its files made already. Files no mod that
+is on uses are removed, oldest first, once `modcache/files/` holds more than about 1 GiB. Deleting `modcache/` is always
+safe: the next start makes what it needs again.
+
 ## The resource size table
 
 The game sizes the memory it loads a file into from its entry in the resource size table

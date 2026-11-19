@@ -94,3 +94,21 @@ typedef struct {
 typedef void RestblClash(const char *member, int loser, int winner, void *ctx);
 int restbl_sarc_merge(const uint8_t *base, size_t base_n, RestblCopy *copies, int ncopies, size_t limit, uint8_t **out,
                       size_t *out_n, int *members, int *bad, RestblClash *clash, void *ctx);
+
+/* (longshot) Members put into an archive by their path (host/romfs_merge.c: a mod's romfs/<archive>/<member> files and the
+   members its typed patches change). base is a decompressed SARC archive; each put names a member and gives its new bytes:
+   a member the archive has once is replaced (keeping its hash, flags and alignment), one it lacks is added (its name hashed
+   by the archive's key, aligned as the archive's largest of members with the same extension), one it holds several times is
+   left as it is (which one is meant is not known), as is a new name that is not printable ASCII with '/' between its parts.
+   Each put's status says which. Returns RESTBL_MERGED with the archive (malloc'd), RESTBL_NOTHING when no put changes it,
+   RESTBL_UNREADABLE when base is not an archive this can take, RESTBL_TOO_LARGE when the result would be over limit or
+   larger than base and the puts together, or cannot be a SARC archive */
+enum { RESTBL_PUT_NOT = 0, RESTBL_PUT_REPLACED = 1, RESTBL_PUT_ADDED = 2, RESTBL_PUT_SAME = 3 };
+typedef struct {
+    const char *name;        /* in: the member's path inside the archive */
+    const uint8_t *data;     /* in: its bytes */
+    size_t size;
+    int only_replace;        /* in: a member the archive lacks is not added (status RESTBL_PUT_NOT) */
+    int status;              /* out: RESTBL_PUT_* */
+} RestblPut;
+int restbl_sarc_put(const uint8_t *base, size_t base_n, RestblPut *puts, int nputs, size_t limit, uint8_t **out, size_t *out_n);

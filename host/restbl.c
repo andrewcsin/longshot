@@ -455,6 +455,59 @@ static int group_same(Group x, Group y) {
     return 1;
 }
 
+/* the archive of the nodes outv[0..nout) (each with its name, bytes, hash, flags and alignment), sorted here by hash: the
+   header, the nodes and the names, then each member where its alignment puts it. 1 with it (malloc'd) in *out, 0 when it
+   would be over cap bytes, cannot be a SARC archive (over 65,535 members or 4 GiB) or memory ran out */
+static int arc_write(const Node **outv, size_t nout, uint32_t key, uint32_t version, uint64_t cap, uint8_t **out, size_t *out_n) {
+    if (nout > 0xffff) return 0;
+    qsort(outv, nout, sizeof *outv, node_by_hash);
+    uint32_t *off = (uint32_t *)malloc((nout + 1) * sizeof *off);
+    if (!off) return 0;
+    uint64_t names_len = 0, pos = 0;
+    uint32_t align_max = SARC_ALIGN_MIN;
+    for (size_t i = 0; i < nout; i++) {
+        const uint32_t a = outv[i]->align;
+        names_len += (strlen(outv[i]->name) + 4) & ~(size_t)3;
+        pos = (pos + a - 1) & ~(uint64_t)(a - 1);
+        if (pos > 0xffffffffu) {
+            free(off);
+            return 0;
+        }
+        off[i] = (uint32_t)pos;
+        pos += outv[i]->size;
+        if (a > align_max) align_max = a;
+    }
+    const uint64_t names_at = 0x14 + 0x0c + (uint64_t)nout * 16 + 8;
+    const uint64_t data = (names_at + names_len + align_max - 1) & ~(uint64_t)(align_max - 1), total = data + pos;
+    uint8_t *buf = names_len / 4 > 0xffffff || total > 0xffffffffu || total > cap ? NULL : (uint8_t *)calloc(1, (size_t)total);
+    if (!buf) {
+        free(off);
+        return 0;
+    }
+    memcpy(buf, "SARC", 4);
+    wr16(buf + 4, 0x14), wr16(buf + 6, 0xfeff), wr32(buf + 8, (uint32_t)total), wr32(buf + 12, (uint32_t)data);
+    wr16(buf + 16, version);
+    memcpy(buf + 0x14, "SFAT", 4);
+    wr16(buf + 0x18, 0x0c), wr16(buf + 0x1a, (uint32_t)nout), wr32(buf + 0x1c, key);
+    uint8_t *const sfnt = buf + 0x20 + nout * 16;
+    memcpy(sfnt, "SFNT", 4);
+    wr16(sfnt + 4, 8);
+    size_t name_at = 0;
+    for (size_t i = 0; i < nout; i++) {
+        const Node *nd = outv[i];
+        uint8_t *e = buf + 0x20 + i * 16;
+        const size_t len = strlen(nd->name);
+        wr32(e, nd->hash), wr32(e + 4, nd->flags << 24 | (uint32_t)(name_at / 4));
+        wr32(e + 8, off[i]), wr32(e + 12, off[i] + nd->size);
+        memcpy(sfnt + 8 + name_at, nd->name, len);
+        name_at += (len + 4) & ~(size_t)3;
+        memcpy(buf + data + off[i], nd->data, nd->size);
+    }
+    free(off);
+    *out = buf, *out_n = (size_t)total;
+    return 1;
+}
+
 int restbl_sarc_merge(const uint8_t *base, size_t base_n, RestblCopy *copies, int ncopies, size_t limit, uint8_t **out,
                       size_t *out_n, int *members, int *bad, RestblClash *clash, void *ctx) {
     Arc b, *c = NULL;
@@ -462,8 +515,6 @@ int restbl_sarc_merge(const uint8_t *base, size_t base_n, RestblCopy *copies, in
     uint64_t inputs = base_n;   /* (the bytes read: the result is never larger) */
     size_t *at = NULL, nout = 0, bat = 0, cap = 0;
     const Node **outv = NULL;
-    uint32_t *off = NULL;
-    uint8_t *buf = NULL;
     int result = RESTBL_TOO_LARGE, given = 0, count = 0;
     *out = NULL, *out_n = 0, *members = 0, *bad = -1;
     for (int i = 0; i < ncopies; i++) copies[i].used = copies[i].lost = copies[i].dropped = 0, inputs += copies[i].n;
@@ -521,47 +572,8 @@ int restbl_sarc_merge(const uint8_t *base, size_t base_n, RestblCopy *copies, in
         result = RESTBL_NOTHING;
         goto done;
     }
-    if (nout > 0xffff) goto done;
-    qsort(outv, nout, sizeof *outv, node_by_hash);
-    /* the header, the nodes and the names, then each member where its alignment puts it */
-    off = (uint32_t *)malloc(nout * sizeof *off);
-    if (!off) goto done;
-    uint64_t names_len = 0, pos = 0;
-    uint32_t align_max = SARC_ALIGN_MIN;
-    for (size_t i = 0; i < nout; i++) {
-        const uint32_t a = outv[i]->align;
-        names_len += (strlen(outv[i]->name) + 4) & ~(size_t)3;
-        pos = (pos + a - 1) & ~(uint64_t)(a - 1);
-        if (pos > 0xffffffffu) goto done;
-        off[i] = (uint32_t)pos;
-        pos += outv[i]->size;
-        if (a > align_max) align_max = a;
-    }
-    const uint64_t names_at = 0x14 + 0x0c + (uint64_t)nout * 16 + 8;
-    const uint64_t data = (names_at + names_len + align_max - 1) & ~(uint64_t)(align_max - 1), total = data + pos;
-    if (names_len / 4 > 0xffffff || total > 0xffffffffu || total > limit || total > inputs) goto done;
-    buf = (uint8_t *)calloc(1, (size_t)total);
-    if (!buf) goto done;
-    memcpy(buf, "SARC", 4);
-    wr16(buf + 4, 0x14), wr16(buf + 6, 0xfeff), wr32(buf + 8, (uint32_t)total), wr32(buf + 12, (uint32_t)data);
-    wr16(buf + 16, b.version);
-    memcpy(buf + 0x14, "SFAT", 4);
-    wr16(buf + 0x18, 0x0c), wr16(buf + 0x1a, (uint32_t)nout), wr32(buf + 0x1c, b.key);
-    uint8_t *const sfnt = buf + 0x20 + nout * 16;
-    memcpy(sfnt, "SFNT", 4);
-    wr16(sfnt + 4, 8);
-    size_t name_at = 0;
-    for (size_t i = 0; i < nout; i++) {
-        const Node *nd = outv[i];
-        uint8_t *e = buf + 0x20 + i * 16;
-        const size_t len = strlen(nd->name);
-        wr32(e, nd->hash), wr32(e + 4, nd->flags << 24 | (uint32_t)(name_at / 4));
-        wr32(e + 8, off[i]), wr32(e + 12, off[i] + nd->size);
-        memcpy(sfnt + 8 + name_at, nd->name, len);
-        name_at += (len + 4) & ~(size_t)3;
-        memcpy(buf + data + off[i], nd->data, nd->size);
-    }
-    *out = buf, *out_n = (size_t)total, *members = count;
+    if (!arc_write(outv, nout, b.key, b.version, limit < inputs ? limit : inputs, out, out_n)) goto done;
+    *members = count;
     result = RESTBL_MERGED;
 done:
     free(b.v);
@@ -570,6 +582,89 @@ done:
     free(at);
     free(gs);
     free(outv);
-    free(off);
+    return result;
+}
+
+/* ---- (longshot) members put into an archive by their path (restbl.h restbl_sarc_put) */
+
+/* a name a new member may have: printable ASCII (its hash is the same by every tool's rule), '/' between parts, no empty,
+   "." or ".." part, at most 255 bytes */
+static int name_ok(const char *s) {
+    const size_t n = strlen(s);
+    if (!n || n > 255 || s[0] == '/' || s[n - 1] == '/') return 0;
+    for (const char *p = s; *p; p++) {
+        if ((uint8_t)*p < 0x21 || (uint8_t)*p > 0x7e || *p == '\\') return 0;
+        if (*p == '/' && p[1] == '/') return 0;
+        if ((p == s || p[-1] == '/') && p[0] == '.' && (p[1] == '/' || !p[1] || (p[1] == '.' && (p[2] == '/' || !p[2])))) return 0;
+    }
+    return 1;
+}
+
+/* the extension of a name: what follows its last part's first '.' ("a/b.game__x.bgyml" -> "game__x.bgyml"), "" none */
+static const char *ext_of(const char *name) {
+    const char *leaf = strrchr(name, '/') ? strrchr(name, '/') + 1 : name, *dot = strrchr(leaf, '.');
+    return dot ? dot : "";
+}
+
+int restbl_sarc_put(const uint8_t *base, size_t base_n, RestblPut *puts, int nputs, size_t limit, uint8_t **out, size_t *out_n) {
+    Arc b;
+    Node *added = NULL;
+    const Node **outv = NULL;
+    uint64_t inputs = base_n;
+    int result = RESTBL_TOO_LARGE, changed = 0;
+    *out = NULL, *out_n = 0;
+    for (int i = 0; i < nputs; i++) puts[i].status = RESTBL_PUT_NOT, inputs += puts[i].size;
+    if (!arc_read(base, base_n, &b)) return RESTBL_UNREADABLE;
+    added = (Node *)calloc((size_t)nputs + 1, sizeof *added);
+    outv = (const Node **)malloc((b.n + (size_t)nputs + 1) * sizeof *outv);
+    if (!added || !outv) goto done;
+    size_t nadded = 0;
+    for (int i = 0; i < nputs; i++) {
+        RestblPut *q = &puts[i];
+        if (q->size > 0xffffffffu) continue;
+        size_t lo = 0, hi = b.n;   /* (the first node of the name, by name: arc_read sorted them) */
+        while (lo < hi) {
+            const size_t m = lo + (hi - lo) / 2;
+            if (strcmp(b.v[m].name, q->name) < 0) lo = m + 1;
+            else hi = m;
+        }
+        if (lo < b.n && !strcmp(b.v[lo].name, q->name)) {
+            const Group g = group_at(&b, lo);
+            if (g.n != 1) continue;   /* (a name the archive holds several times: which one is meant is not known) */
+            Node *nd = &b.v[lo];
+            if (nd->size == q->size && !memcmp(nd->data, q->data, q->size)) {
+                q->status = RESTBL_PUT_SAME;
+                continue;
+            }
+            nd->data = q->data, nd->size = (uint32_t)q->size;   /* (its hash, flags and alignment kept) */
+            q->status = RESTBL_PUT_REPLACED, changed++;
+        } else {
+            if (q->only_replace || !name_ok(q->name)) continue;
+            int dup = 0;   /* (the same new name twice: the first) */
+            for (size_t k = 0; k < nadded && !dup; k++) dup = !strcmp(added[k].name, q->name);
+            if (dup) continue;
+            /* (its alignment: the largest of the archive's members of the same extension, else the least) */
+            uint32_t align = SARC_ALIGN_MIN;
+            for (size_t k = 0; k < b.n; k++)
+                if (!strcmp(ext_of(b.v[k].name), ext_of(q->name)) && b.v[k].align > align) align = b.v[k].align;
+            uint32_t h = 0;
+            for (const char *p = q->name; *p; p++) h = h * b.key + (uint8_t)*p;
+            added[nadded] = (Node){q->name, q->data, (uint32_t)q->size, h, 1, align, (uint32_t)(b.n + nadded)};
+            nadded++;
+            q->status = RESTBL_PUT_ADDED, changed++;
+        }
+    }
+    if (!changed) {
+        result = RESTBL_NOTHING;
+        goto done;
+    }
+    size_t nout = 0;
+    for (size_t i = 0; i < b.n; i++) outv[nout++] = &b.v[i];
+    for (size_t i = 0; i < nadded; i++) outv[nout++] = &added[i];
+    if (arc_write(outv, nout, b.key, b.version, limit < inputs ? limit : inputs, out, out_n)) result = RESTBL_MERGED;
+done:
+    free(b.v);
+    free(added);
+    free(outv);
     return result;
 }

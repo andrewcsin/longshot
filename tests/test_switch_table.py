@@ -128,13 +128,18 @@ int main() {
     need(lines.size() == 1 && lines[0] == "vk: switches set (1): " + first + "=<a path> (" + kind + ")", "a path is not said");
     lines = run({w.c_str()}, &strangers);
     need(lines.size() == 1 && lines[0] == "vk: switches set (1): " + first + "=<a path> (" + kind + ")", "a Windows path is not said");
-    {   // (co-op never logs its room's secret nor an address: host/coop.c's settings lines, docs/coop.md's invite codes; the list says those switches are set and no more)
-        const char* const names[] = {"HOS_COOP_ROOM", "HOS_COOP_SERVER", "HOS_COOP_STUN", "HOS_COOP_STUN_PUBLIC"};
-        const char* const values[] = {"K7XG2M-RTB9DH-W4PZ5N", "relay.example.org:24680", "stun.example.org:3478", "stun.a.example.org,stun.b.example.org:3479"};
+    {   // (co-op never logs its room's secret, a name nor an address: host/coop.c's settings lines, docs/coop.md's invite codes; the list says
+        // those switches are set and no more: the room, the relay, the STUN servers, the player's name, an invite code, a restart's ticket)
+        const char* const names[] = {"HOS_COOP_ROOM", "HOS_COOP_SERVER", "HOS_COOP_STUN", "HOS_COOP_STUN_PUBLIC", "HOS_COOP_NAME",
+                                     "HOS_COOP_INVITE", "HOS_COOP_PROFILE_TICKET", "HOS_COOP_PORTMAP_TEST_GATEWAY", "HOS_COOP_PORTMAP_TEST_UPNP"};
+        const char* const values[] = {"K7XG2M-RTB9DH-W4PZ5N", "relay.example.org:24680", "stun.example.org:3478", "stun.a.example.org,stun.b.example.org:3479",
+                                      "Zelda-Nick", "H7K3WM-BCDFGH-234567-4477@relay.example.org:24680", "0123456789abcdef", "127.0.0.1:45678",
+                                      "127.0.0.1:1900"};
+        const int count = (int)(sizeof names / sizeof names[0]);
         std::vector<std::string> pairs;
         std::string want;
-        for (int i = 0; i < 4; i++) {
-            need(find(names[i]) != nullptr, "a switch that holds the room's secret or an address has its row");
+        for (int i = 0; i < count; i++) {
+            need(find(names[i]) != nullptr, "a switch that holds the room's secret, a name or an address has its row");
             if (!find(names[i])) continue;
             pairs.push_back(std::string(names[i]) + "=" + values[i]);
             want += (i ? ", " : "") + std::string(names[i]) + "=<private> (" + kind_name(find(names[i])->kind) + ")";
@@ -142,9 +147,15 @@ int main() {
         std::vector<const char*> env;
         for (const std::string& p : pairs) env.push_back(p.c_str());
         lines = run(env, &strangers);
-        need(lines.size() == 1 && lines[0] == "vk: switches set (4): " + want, "the room's secret and the addresses co-op never logs are said as set, without their value");
+        need(lines.size() == 1 && lines[0] == "vk: switches set (" + std::to_string(count) + "): " + want,
+             "the room's secret, the names and the addresses co-op never logs are said as set, without their value");
         for (const std::string& l : lines)
             for (const char* v : values) need(l.find(v) == std::string::npos, "a private value is in the log");
+        // (the other co-op switches hold no name, key or address: their value is said, which a triage reads)
+        lines = run({"HOS_COOP=1", "HOS_COOP_HOST=1", "HOS_COOP_PORT=24680", "HOS_COOP_RELAY_STUN=0"}, &strangers);
+        need(lines.size() == 1 && lines[0].find("HOS_COOP=1 (") != std::string::npos && lines[0].find("HOS_COOP_PORT=24680 (") != std::string::npos &&
+             lines[0].find("HOS_COOP_RELAY_STUN=0 (") != std::string::npos && lines[0].find("<private>") == std::string::npos,
+             "a co-op switch with no name or address in it keeps its value");
     }
     if (gone[0].name) {
         const std::string g = std::string(gone[0].name) + "=1";

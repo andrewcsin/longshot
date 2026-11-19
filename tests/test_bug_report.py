@@ -80,7 +80,8 @@ int main(int argc, char** argv) {
               "PATH=/usr/bin", "MANGOHUD=1", "HOS_ENV_FILE=C:\\x\\env.txt", "SECRET_TOKEN=abc", "=C:=C:\\x",
               "RX_VK_SHOT_EVERY=60", "RX_VK_X_MODE=off", "HOS_OUTPUT_RES=3840x2160", "RX_VK_NEG=-1", "RX_VK_SCALE=1.5",
               "HOS_COOP_ROOM=93127", "RX_API_KEY=58213", "HOS_COOP_SERVER=47731", "HOS_COOP_USER=1", "HOS_COOP_PASSWORD=hunter2", "HOS_COOP_INVITE=1",
-              "HOS_RELAY=192.168.1.5", "HOS_RELAY_HOST=relay.example.org:47732", "RX_VK_LONG=1234567890123"};
+              "HOS_RELAY=192.168.1.5", "HOS_RELAY_HOST=relay.example.org:47732", "RX_VK_LONG=1234567890123", "HOS_COOP_NAME=12345",
+              "HOS_COOP_STUN=3478", "HOS_COOP_STUN_PUBLIC=3479", "HOS_COOP_RELAY_STUN=0"};
     if (mode == "many")   // (a long longshot_env.txt: more switches than a link takes)
         for (int i = 0; i < 80; i++) in.env.push_back("RX_TEST_SWITCH_" + std::to_string(i) + "=" + std::string(20, 'v'));
     if (mode == "context" || mode == "context-count") {
@@ -323,10 +324,12 @@ def main():
                      "RX_VK_X_MODE=off", "HOS_OUTPUT_RES=3840x2160", "RX_VK_NEG=-1", "RX_VK_SCALE=1.5"):
             check(want in lines, "the settings do not read " + want)
         for left_out in ("RX_VK_SHOTS", "HOS_ENV_FILE", "RX_VK_MENU_SCRIPT", "HOS_COOP_ROOM", "RX_API_KEY", "HOS_COOP_SERVER",
-                         "HOS_COOP_USER", "HOS_COOP_PASSWORD", "HOS_COOP_INVITE", "HOS_RELAY", "HOS_RELAY_HOST", "RX_VK_LONG"):
+                         "HOS_COOP_USER", "HOS_COOP_PASSWORD", "HOS_COOP_INVITE", "HOS_RELAY", "HOS_RELAY_HOST", "RX_VK_LONG",
+                         "HOS_COOP_NAME", "HOS_COOP_STUN", "HOS_COOP_STUN_PUBLIC"):
             check(left_out + "=(value left out)" in lines, "the settings do not leave out the value of " + left_out)
+        check("HOS_COOP_RELAY_STUN=0" in lines, "the settings leave out a co-op switch that holds no name, key or address")
         for unwanted in ("PATH=", "SECRET_TOKEN", "=C:", "93127", "58213", "47731", "hunter2", "192.168", "relay.example", "47732",
-                         "1234567890123", "1:INS"):
+                         "1234567890123", "1:INS", "12345", "3478", "3479"):
             check(unwanted not in report, "report.txt holds " + unwanted)
         logs = answer("longshot_log.txt")
         check("longshot v2.0.14" in logs and "CRASH: exception 0xc0000005" in logs, "the logs' section: " + logs)

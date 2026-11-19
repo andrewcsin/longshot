@@ -896,7 +896,10 @@ def logic_checks(exe, menu, tmp, form):
     shown = {("-", "1"): 1, ("-", "-1"): 1, ("-", "1.5"): 1, ("-", "1920x1080"): 1, ("-", "on"): 1, ("-", "OFF"): 1,
              ("-", ""): 1, ("-", "123456789012"): 1, ("-", "1234567890123"): 0, ("-", "-1x2"): 0, ("-", "Private Mic"): 0,
              ("-", "/home/x"): 0, ("-", "1.5.3"): 0, ("-", "0x10"): 1, ("RX_VK_PACE", "1"): 1, ("HOS_SECRET_TOKEN", "1"): 0,
-             ("HOS_DISCORD_KEY", "on"): 0, ("HOS_CONTROL", "/tmp/sock"): 0, ("LONGSHOT_USER_DIR", "1"): 0}
+             ("HOS_DISCORD_KEY", "on"): 0, ("HOS_CONTROL", "/tmp/sock"): 0, ("LONGSHOT_USER_DIR", "1"): 0,
+             # (a nickname, a relay or a STUN server can be digits only; co-op switches that hold none of them keep their value)
+             ("HOS_COOP_NAME", "12345"): 0, ("HOS_COOP_STUN", "3478"): 0, ("HOS_COOP_STUN_PUBLIC", "3479"): 0, ("HOS_COOP_INVITE", "1"): 0,
+             ("HOS_COOP_RELAY_STUN", "0"): 1, ("HOS_COOP_PORT", "24680"): 1}
     for (name, value), want in shown.items():
         assert int(run(exe, "shown", name, value)) == want, (name, value)
     print("PASS: a setting's value only when it is a number, a size or on/off; never for a secret's name")
@@ -941,7 +944,7 @@ def behaviour(cc, tmp):
     home = tmp / "home" / "private-user"
     home.mkdir(parents=True)
     base = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_", "RX_", "LONGSHOT_"))}
-    base.update(HOME=str(home), USER="private-user", HOS_SECRET_TOKEN="abc-secret", RX_VK_PACE="1")
+    base.update(HOME=str(home), USER="private-user", HOS_SECRET_TOKEN="abc-secret", RX_VK_PACE="1", HOS_COOP_NAME="90817263")
     count = [0]
 
     def game(mode, *lines, ends=1, buttons="", extra=None, folder=None, wait=True):
@@ -1179,10 +1182,10 @@ esac
                     "### CPU, RAM and operating system", "### Changes from the defaults", "### Crash record",
                     "### The end of longshot_log.txt", "### Not in this report", "vtest-1", "NVIDIA GeForce RTX 3090, NVIDIA 580.95.05",
                     "Longshot crash record 1", "run_id: ", "ultrawide=1", "output_res=1920x1080",
-                    "microphone_device=(value left out)", "RX_VK_PACE=1", "HOS_SECRET_TOKEN=(value left out)",
+                    "microphone_device=(value left out)", "RX_VK_PACE=1", "HOS_SECRET_TOKEN=(value left out)", "HOS_COOP_NAME=(value left out)",
                     "~/Longshot report/cache/longshot_vk_pipelines.bin", "while you were playing"):
         assert section in clip, section
-    for secret in ("SAVEDATA", "GAMEBYTES", "KEYSECRET", "private-user", str(home), "Private Mic", "abc-secret", "key_a"):
+    for secret in ("SAVEDATA", "GAMEBYTES", "KEYSECRET", "private-user", str(home), "Private Mic", "abc-secret", "key_a", "90817263"):
         assert secret not in clip, secret
     assert not [s for s in coop_private if s in clip], [s for s in coop_private if s in clip]
     assert [ln for ln in clip.splitlines() if "coop" in ln] == [coop_note] and "vk: pipeline cache" in clip, \

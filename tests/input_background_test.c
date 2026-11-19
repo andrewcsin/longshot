@@ -60,6 +60,7 @@ volatile int hos_nvn_sync_log_on;
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) { (void)stick; *buttons |= bridge_buttons; return bridge_active; }
 static void *at(uint64_t address) { CHECK(address <= 512 - 8); return memory + address; }
 #define GP(a) at(a)
+static void *hos_guest_range(uint64_t a, uint64_t n) { return a <= 512 && n <= 512 - a ? memory + a : NULL; }
 #define G32(a) (*(uint32_t *)at(a))
 #define G64(a) (*(uint64_t *)at(a))
 #define ARG(n) (c->x[n])
@@ -142,6 +143,8 @@ static void packet(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx) {
     npad_states(&context);
     CHECK(context.x[0] == 2);
     expected_sampling++;
+    const int32_t sticks[4] = {lx, ly, rx, 0};
+    buttons |= stick_buttons(sticks);   /* (the sticks' direction bits 16-23: tests/test_stick_buttons.py checks them) */
     for (int i = 0; i < 2; i++) {
         const uint64_t address = 64 + (uint64_t)i * STATE_SIZE;
         CHECK(G64(address) == (uint64_t)(expected_sampling - i));

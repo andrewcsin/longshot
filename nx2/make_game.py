@@ -1910,8 +1910,9 @@ def hot_list_line(hot, environ, root=ROOT):
 
 def game_name(out, work, nup=None):
     """The game's own name and icon (nx2/game_title.py): read from the .nup when there is one and kept in the folder, then, on
-    Windows, made into the exe's icon and the name Windows shows for it (work/longshot_game.res, linked by nx2/build.py). A
-    folder built from an unpacked dump has neither: the game stays "Longshot". Nothing here stops a build"""
+    Windows, the name made into what Windows shows for the exe (work/longshot_game.res, linked by nx2/build.py beside
+    Longshot's own icon, which every exe has). A folder built from an unpacked dump has neither: the game stays "Longshot".
+    Nothing here stops a build"""
     if nup:
         try:
             got = game_title.from_nup(nup)
@@ -3335,6 +3336,10 @@ def main(a=None):
             reports, issue = _addresses.address("crash_reports"), _addresses.address("crash_issue")
             if reports.startswith("https://") and issue.startswith("https://"):
                 f.write("crash_reports=%s\ncrash_issue=%s\n" % (reports, issue))
+            # (the game sends its own perf summaries to this address; the launcher only configures it, as for crash reports)
+            perf = _addresses.address("perf_reports")
+            if perf.startswith("https://"):
+                f.write("perf_reports=%s\n" % perf)
     PHASES.part("pipeline lists, icon and stamps")
     # (the game's code as read: written again by every build, so not left behind in the work folder. The translated code (sa\gen)
     # and the compiled objects stay: the next build skips the lift when nothing it reads changed (#428) and compiles only what

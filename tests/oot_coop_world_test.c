@@ -330,6 +330,16 @@ void hos_oot_hits_policy_on(int on) {
     policy_on_state = on && bound_policy != NULL;
     if (policy_on_state) policy_on_ever = 1;
 }
+/* down but not out's guard (host/oot_coop_downed.c): the policy asks it first; the stand-in answers for the cell the fixture names */
+static uint64_t downed_cell;
+static uint32_t downed_answer;
+static unsigned downed_asked;
+int hos_oot_coop_downed_life(const OotCoopLifeChange *ch, uint32_t *answer) {
+    downed_asked++;
+    if (!downed_cell || ch->cell != downed_cell) return 0;
+    *answer = downed_answer;
+    return 1;
+}
 /* the players layer: where each other member's body is, as its snapshot says */
 static CoopPos body_pose[COOP_MAX_MEMBERS + 1];
 static int body_have[COOP_MAX_MEMBERS + 1];
@@ -1096,6 +1106,14 @@ static void policy_rules(void) {
     CHECK(p->before(&ch, p->user) == 0);                                         /* Link's own life component, and any other, is not in the table */
     ch.owner = 0x1234;
     CHECK(p->before(&ch, p->user) == 0 && LP.held == 3);
+    /* down but not out's guard is asked first: a loss on the cell it names is its answer, whatever the table says; any other cell is the table's */
+    downed_cell = 0xD0D0, downed_answer = 9;
+    ch.before = 8, ch.requested = 0, ch.cell = 0xD0D0, ch.owner = baba;
+    downed_asked = 0;
+    CHECK(p->before(&ch, p->user) == 9 && downed_asked == 1);
+    ch.cell = f->cell;
+    CHECK(p->before(&ch, p->user) == 1 && downed_asked == 2);                   /* the listed Baba's own hold, as before */
+    downed_cell = 0;
     /* the committed hook queues a loss on a listed enemy and nothing else */
     ch = (OotCoopLifeChange){1, f->life, baba, f->cell, 2, 0, 1, -2, 0};
     p->committed(&ch, p->user);

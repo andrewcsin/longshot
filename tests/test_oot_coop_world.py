@@ -228,6 +228,10 @@ MUTATIONS = {
     "waiting-keeps-the-baba-list": ("    if (!shared_e && !shared_boss && W.enemies_live) enemies_clear();", "    if (!shared_e && !shared_boss && W.enemies_live && !W.world.kept) enemies_clear();"),
     "waiting-keeps-the-policy-table": ("    if (!shared_e && !shared_boss && W.enemies_live) enemies_clear();", "    if (!shared_e && !shared_boss && W.enemies_live) { memset(W.enemy, 0, sizeof W.enemy); W.enemies_live = 0; }"),
     "policy-never-off": ("    hos_oot_hits_policy_on(want);", "    hos_oot_hits_policy_on(1);"),
+    "downed-guard-not-asked": ("    if (hos_oot_coop_downed_life(ch, &answer)) return answer;\n", ""),
+    "downed-guard-answer-ignored": ("    if (hos_oot_coop_downed_life(ch, &answer)) return answer;", "    if (hos_oot_coop_downed_life(ch, &answer)) return ch->requested;"),
+    "downed-guard-asked-last": ("    if (hos_oot_coop_downed_life(ch, &answer)) return answer;\n    if ((int32_t)ch->before < 1 || !pol_get(ch->owner, &s) || !s.hold) return ch->requested;",
+                                "    if ((int32_t)ch->before < 1 || !pol_get(ch->owner, &s) || !s.hold) return hos_oot_coop_downed_life(ch, &answer) ? answer : ch->requested;"),
     "bind-result-ignored": ("W.enemies_ok = hos_oot_hits_bind(&life_policy);", "W.enemies_ok = (hos_oot_hits_bind(&life_policy), 1);"),
     "bind-skipped": ("W.enemies_ok = hos_oot_hits_bind(&life_policy);", "W.enemies_ok = 1;"),
     # listing

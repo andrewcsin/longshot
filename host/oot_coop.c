@@ -3258,6 +3258,9 @@ static int start(void) {
        maker's signed rule 57 says 1 and the room is accepted in full */
     hos_oot_coop_clock_start();
     hos_oot_coop_world_start();   /* host/oot_coop_world.c: the shared world's breakables (the room's rule 48 decides; the writer is durable) */
+    /* host/oot_coop_downed.c: down but not out; it registers its writer (temporary) and the handler of kind 23 here and does nothing until the maker's
+       signed rule 56 says 1 and the room is accepted */
+    hos_oot_coop_downed_start();
     if (want) sync_on();
     return __atomic_load_n(&G.state, __ATOMIC_ACQUIRE);
 }

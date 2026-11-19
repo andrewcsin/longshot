@@ -1920,6 +1920,8 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     hos_oot_coop_pvp_update(c, actor, components);
     void hos_oot_coop_clock_update(Ctx *c, uint64_t actor);   /* (oot_coop_clock.c: co-op's shared day and night; off: two reads) */
     hos_oot_coop_clock_update(c, actor);   /* the shared day and night: same game-thread serialization as debug travel */
+    void hos_oot_coop_downed_update(Ctx *c, uint64_t actor);   /* (oot_coop_downed.c: down but not out; off: two reads) */
+    hos_oot_coop_downed_update(c, actor);   /* the player's life, the revive and the guard: same game-thread serialization as debug travel */
     ReleaseSRWLockExclusive(&cheats_lock);
 #else
     (void)c;

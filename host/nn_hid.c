@@ -1234,6 +1234,8 @@ static void npad_states(Ctx *c) {
         memset(stick, 0, sizeof stick);
         hos_oc_note_bits = 0;
     }
+    void hos_oot_coop_downed_pad(uint64_t *buttons, int32_t stick[4]);   /* (longshot, host/oot_coop_downed.c: A is kept for the reviver, the pad filtered by the player's state; off: one load) */
+    if (connected) hos_oot_coop_downed_pad(&buttons, stick);
     buttons |= stick_buttons(stick);
     int64_t s = ++sampling;
     for (int i = 0; i < count; i++) {

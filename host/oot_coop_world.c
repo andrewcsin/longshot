@@ -439,13 +439,16 @@ static uint32_t boss_cell(const OotCoopLifeChange *ch, const PolSlot *s) {
     return (uint32_t)cell;
 }
 
-/* The policy, called from the Life step of EVERY Life component (Link's included) on a guest worker: a request that would end a listed, living Baba's or boss's life is held at 1 (the
+/* The policy, called from the Life step of EVERY Life component (Link's included) on a guest worker: a loss on Link's own life cell is down but not out's guard to answer
+   (host/oot_coop_downed.c, asked first); a request that would end a listed, living Baba's or boss's life is held at 1 (the
    hos_oot_hits_before filter lets a value between the request and the life through); a loss on a boss whose copy is in the fight is answered with her cell as the room has it (boss_cell); anything
    else is returned as requested. */
 static uint32_t policy_before(const OotCoopLifeChange *ch, void *user) {
     (void)user;
     __atomic_fetch_add(&LP.asked, 1, __ATOMIC_RELAXED);
     PolSlot s;
+    uint32_t answer;
+    if (hos_oot_coop_downed_life(ch, &answer)) return answer;
     if ((int32_t)ch->before < 1 || !pol_get(ch->owner, &s) || !s.hold) return ch->requested;
     if (s.kind == POL_BOSS_READY && (int32_t)ch->requested < (int32_t)ch->before) return boss_cell(ch, &s);
     if ((int32_t)ch->requested > 0) return ch->requested;

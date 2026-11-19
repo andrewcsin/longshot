@@ -182,14 +182,14 @@ static struct {
     CoopRules rules;
     uint64_t sessions[COOP_MAX_MEMBERS + 1], area, epoch, budget_at;
     char map[COOP_POS_TEXT + 1];
-    int started, known, trace, share, policy_on, playing, pvp;
+    int started, known, trace, share, policy_on, guard_on, playing, pvp;
     unsigned tokens, accepted;
     uint64_t received, dropped;
     HitPending pending[HIT_PENDING];
 } H = {.lock = SRWLOCK_INIT};
 
 static void hit_active_locked(void) {
-    __atomic_store_n(&hos_oot_hits_active, H.known && (H.trace || H.share || H.policy_on), __ATOMIC_RELEASE);
+    __atomic_store_n(&hos_oot_hits_active, H.known && (H.trace || H.share || H.policy_on || H.guard_on), __ATOMIC_RELEASE);
     __atomic_store_n(&hit_trace_on, H.known && H.trace, __ATOMIC_RELEASE);
     __atomic_store_n(&hos_oot_attack_observe, H.known && (H.trace || H.pvp), __ATOMIC_RELEASE);
 }
@@ -206,6 +206,18 @@ void hos_oot_hits_policy_on(int on) {
     hit_active_locked();
     ReleaseSRWLockExclusive(&H.lock);
 }
+
+/* Down but not out's own reason to ask the policy (host/oot_coop_downed.c: Link's own Life cell is the guard's to answer), apart from the shared world's: the policy is asked while
+   either wants it. 1 when the policy slot is bound (a guard with no policy to ask cannot hold a lethal hit back), else 0. */
+int hos_oot_hits_guard_on(int on) {
+    AcquireSRWLockExclusive(&H.lock);
+    const int bound = __atomic_load_n(&hit_policy, __ATOMIC_ACQUIRE) != NULL;
+    __atomic_store_n(&H.guard_on, on && bound, __ATOMIC_RELAXED);
+    hit_active_locked();
+    ReleaseSRWLockExclusive(&H.lock);
+    return bound;
+}
+static int policy_asked(void) { return __atomic_load_n(&H.policy_on, __ATOMIC_RELAXED) || __atomic_load_n(&H.guard_on, __ATOMIC_RELAXED); }
 
 uint64_t hos_oot_hits_begin(void) {
     if (!__atomic_load_n(&hos_oot_hits_active, __ATOMIC_ACQUIRE)) return 0;
@@ -237,7 +249,7 @@ uint32_t hos_oot_hits_before(Ctx *c, uint64_t token, unsigned path) {
     const uint32_t desired = (uint32_t)c->x[12];
     const OotCoopLifePolicy *policy = __atomic_load_n(&hit_policy, __ATOMIC_ACQUIRE);
     OotCoopLifeChange change;
-    if (!policy || !__atomic_load_n(&H.policy_on, __ATOMIC_RELAXED) ||
+    if (!policy || !policy_asked() ||
         !hit_change(c, token, path, (uint32_t)c->x[11], desired, &change)) return desired;
     const uint32_t filtered = policy->before(&change, policy->user);
     /* A policy cannot undo Protect hearts, increase a requested loss, or invent healing. */
@@ -299,7 +311,7 @@ void hos_oot_hits_committed(Ctx *c, uint64_t token, unsigned path, uint32_t requ
     if ((uint32_t)c->x[11] != (uint32_t)c->x[10] ||
         !hit_change(c, token, path, (uint32_t)c->x[10], requested, &change)) return;
     const OotCoopLifePolicy *policy = __atomic_load_n(&hit_policy, __ATOMIC_ACQUIRE);
-    if (policy && __atomic_load_n(&H.policy_on, __ATOMIC_RELAXED)) policy->committed(&change, policy->user);
+    if (policy && policy_asked()) policy->committed(&change, policy->user);
     const int player = hos_oot_is_player(c, change.component);
     const uint32_t owner = (uint32_t)recomp_load32(c, change.owner + HIT_ACTOR_NUMBER);
     const uint64_t now = coop_now_ms();

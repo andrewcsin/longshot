@@ -108,6 +108,13 @@ int hos_oot_coop_players_mismatch(int member, uint64_t session);
    played, returns before any guest read. The clock is set only through the gameplay owner's ticket for the leading member. */
 void hos_oot_coop_clock_start(void);
 void hos_oot_coop_clock_update(Ctx *c, uint64_t actor);
+/* Co-op's down but not out, the game side (host/oot_coop_downed.c; docs/coop.md, "Down but not out"). _start: once, from co-op's start, whether co-op is on or not:
+   registers the DOWNED writer (temporary) and the handler of kind 23 on the supported build. _update: each update of Link (host/hos_main.c hos_oot_lift_player,
+   under the debug tools' lock); co-op off, or no save being played, returns before any guest read. _pad: from host/nn_hid.c's npad_states, after the chat-focus
+   filter: the player's A is kept and the pad filtered by the layer's last frame; layer off: one load. */
+void hos_oot_coop_downed_start(void);
+void hos_oot_coop_downed_update(Ctx *c, uint64_t actor);
+void hos_oot_coop_downed_pad(uint64_t *buttons, int32_t stick[4]);
 /* The shared world, the game side (host/oot_coop_world.c; docs/coop.md "The shared world"). _start: once, from co-op's start, whether co-op is on or not:
    registers the world writer (durable) and the message kinds on the supported build. _update: each update of Link, on the guest thread; until co-op is on,
    the room's coop_world rule says breakables are shared, this game has not opted out and a save is played it reads two values and returns. _tick: each

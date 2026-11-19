@@ -86,6 +86,10 @@ typedef struct {
 } OotCoopLifePolicy;
 int hos_oot_hits_bind(const OotCoopLifePolicy *policy);
 void hos_oot_hits_policy_on(int on);
+/* Down but not out (host/oot_coop_downed.c): its own reason to ask the policy, apart from the shared world's (1 when the policy slot is bound), and its answer
+   to a loss on Link's own life cell, which the policy's dispatcher asks first: 1 and *answer set when the guard answers, 0 when the request is not its. */
+int hos_oot_hits_guard_on(int on);
+int hos_oot_coop_downed_life(const OotCoopLifeChange *change, uint32_t *answer);
 
 /* Local trace v2 storage bounds, independent of setup detail, room locks and network queues:
    from empty, 1024 loss/request records and 16384 setup/renewal activation headers can be outstanding.

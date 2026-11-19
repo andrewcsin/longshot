@@ -84,6 +84,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves t
 import mods_build  # noqa: E402  (what a build of host/mods.c links beside it)
 sys.path.insert(0, str(ROOT / "nx2"))
 import exefs_patches as ep  # noqa: E402
+from modrt_stub import MODRT_STUBS  # noqa: E402  (tests/modrt_stub.py: host/modapi/'s functions mods.c calls)
 import win_manifest  # noqa: E402
 
 WINDOWS = sys.platform == "win32"
@@ -273,13 +274,14 @@ def build(cc, tmp):
     (src / "mods.c").write_bytes((ROOT / "host" / "mods.c").read_bytes())
     (src / "hos.h").write_text(HOS_H)
     (tmp / "main.c").write_text(MAIN)
+    (tmp / "modrt_stub.c").write_text(MODRT_STUBS)   # (host/modapi/'s functions mods.c calls: tests/modrt_stub.py)
     host = ROOT / "host"
     inc = ["-std=gnu11"] + ([] if WINDOWS else ["-D_GNU_SOURCE", "-I", str(host / "posix")]) + ["-I", str(host)]
     objs = []
     layers = [(Path(f).stem, Path(f), False) for f in mods_build.copy_host(host, src) + mods_build.pure(host)]
     for name, c, strict in [("mods_list", host / "mods_list.c", True), ("mods", src / "mods.c", False),
                             ("options_path", host / "options_path.c", True), ("restbl", host / "restbl.c", False),
-                            ("main", tmp / "main.c", True)] + layers:
+                            ("main", tmp / "main.c", True), ("modrt_stub", tmp / "modrt_stub.c", True)] + layers:
         obj = tmp / (name + ".o")
         subprocess.run([cc, *inc, *(["-Wall", "-Wextra", "-Werror"] if strict else ["-w"]), "-c", str(c), "-o", str(obj)], check=True)
         objs.append(str(obj))

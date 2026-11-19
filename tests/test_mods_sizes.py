@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 import mods_build  # noqa: E402  (what a build of host/mods.c links beside it)
+from modrt_stub import MODRT_STUBS  # noqa: E402  (host/modapi/'s functions mods.c calls)
 ZSTD = ROOT / "third_party/zstd/lib"
 ZSTD_FILES = ("common/debug.c", "common/entropy_common.c", "common/error_private.c", "common/fse_decompress.c", "common/xxhash.c",
               "common/zstd_common.c", "decompress/huf_decompress.c", "decompress/zstd_ddict.c", "decompress/zstd_decompress.c",
@@ -208,7 +209,7 @@ static DWORD hos_game_path_a(char *buf, DWORD size) { return (DWORD)snprintf(buf
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }
 uint32_t hos_prompts_font_entry(uint32_t entry) { (void)entry; return 0; }   /* (prompts.c: no prompts' font) */
 int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (void)key; (void)mod; (void)out; (void)cap; return 0; }   /* (host/texts.c: no texts of the build's here) */
-''' + "\n".join(pieces) + FIXTURE_MAIN
+''' + MODRT_STUBS + "\n".join(pieces) + FIXTURE_MAIN
     with tempfile.TemporaryDirectory(prefix="mods-sizes-") as tmp:
         tmp = Path(tmp)
         src = tmp / "fixture.c"

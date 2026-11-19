@@ -1393,6 +1393,8 @@ const char* tx_hud_mode(int v) {
     static const char* names[] = {"Hidden", "Normal"};
     return names[std::clamp(v, 0, 1)];
 }
+MENU_HINTS(hn_hud_mode, 0, "In play: no hearts, magic, item buttons, action prompts, button guide or minimap.",
+           "The HUD as the game draws it.")
 const char* tx_wide_menus(int v) {
     static const char* t[] = {"Full width", "Centred, blurred sides", "Centred, black bars"};
     return t[std::min(std::max(v, 0), 2)];
@@ -1673,7 +1675,7 @@ Row rows[] = {
      "HUD in play. At 16:9 both are the same. Changes at once.", hn_hud_layout, false, true},
     {TAB_GRAPHICS, "HUD mode", &opts.hud_mode, 0, 1, 1, tx_hud_mode,
      "Hidden removes the gameplay HUD, including health, prompts and the minimap. Dialogue, item messages and menus "
-     "stay visible. Applies on the next start; choose Normal and restart to restore it.", nullptr, true, true},
+     "stay visible. Applies on the next start; choose Normal and restart to restore it.", hn_hud_mode, true, true},
     {TAB_GRAPHICS, "HDR", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_GRAPHICS, "HDR", &opts.hdr, 0, 2, 1, tx_hdr,
      "HDR10 out on an HDR display (Windows: Use HDR on in the display settings). Expanded: the game's SDR picture, its white at "

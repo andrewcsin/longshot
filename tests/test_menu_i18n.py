@@ -88,6 +88,23 @@ class MenuI18nTests(unittest.TestCase):
                     self.assertIn(text, translated)
                     self.assertNotEqual(translated[text], text)
 
+    def test_hud_mode_texts_are_translated(self):
+        # (the Graphics tab's HUD mode row: its name, Hidden, its help and both hints; Normal is shared with other rows)
+        texts = ("HUD mode", "Hidden",
+                 "Hidden removes the gameplay HUD, including health, prompts and the minimap. Dialogue, item messages and "
+                 "menus stay visible. Applies on the next start; choose Normal and restart to restore it.",
+                 "In play: no hearts, magic, item buttons, action prompts, button guide or minimap.",
+                 "The HUD as the game draws it.")
+        for text in texts:
+            self.assertIn(text, self.menu)
+        self.assertEqual(len(self.tables), 13)
+        for table, pairs in self.tables.items():
+            translated = dict(pairs)
+            for text in texts:
+                with self.subTest(table=table, text=text):
+                    self.assertIn(text, translated)
+                    self.assertNotEqual(translated[text], text)
+
     def test_output_device_texts_are_translated(self):
         texts = (
             "Output device", "Where the game plays sound. Changes apply without restarting the game.",

@@ -30,7 +30,7 @@ def main():
     assert "if (id == HOS_OPT_HUD_MODE) return menu_hud_mode();" in replay
     assert menu.index("int menu_hud_mode() {") > menu.index("} // namespace\n"), "the renderer callback must have public mkwvk linkage"
     row = re.search(r'\{TAB_GRAPHICS, "HUD mode".*?\},', menu, re.S).group(0)
-    assert re.search(r", nullptr, true, true\},$", row), "HUD mode must use the existing restart tracking"
+    assert re.search(r", hn_hud_mode, true, true\},$", row), "HUD mode must use the existing restart tracking"
     assert "next start" in row
     # (HOS_HUD_MODE, one run's mode, is read before restart_init: it is then the value this start applies; the start's
     # value is logged after it)

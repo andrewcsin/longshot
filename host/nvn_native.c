@@ -775,7 +775,18 @@ NV(nvnTextureInitialize) {
     memcpy(o->layout, b->layout, 8);
     nvn_tex_layout(&o->d, &o->L);
     o->gpu = b->pool ? POOL(b->pool)->gpu + (uint64_t)b->off : 0;
-    if (b->pkg_data) {   /* packaged data: copied into the storage (a CPU write the dirty tracking sees) */
+    /* (longshot, RX_VK_TEX_MOVE) packaged data that is the storage itself: the game's heap compaction makes a moved texture again
+       over its copy so (f_807981f0: SetPackagedTextureData(builder, the new storage)). The bytes are there already: copying them
+       onto themselves cost a memcpy of the whole texture on the game's thread and marked every page written for the memory sync */
+    static int same_skip = -1;
+    if (same_skip < 0) same_skip = getenv("RX_VK_TEX_MOVE") && atoi(getenv("RX_VK_TEX_MOVE")) > 0;
+    if (b->pkg_data && same_skip && o->gpu && o->gpu < VBASE && b->pkg_data == o->gpu) {
+        static volatile LONG told;
+        const LONG n = InterlockedIncrement(&told);
+        if (n == 1 || n % 2000 == 0)
+            hos_log("nvn: packaged texture data that is its own storage (%#llx, %llu KB): not copied onto itself (%ld so far; "
+                    "RX_VK_TEX_MOVE)", (unsigned long long)o->gpu, (unsigned long long)(o->L.size >> 10), (long)n);
+    } else if (b->pkg_data) {   /* packaged data: copied into the storage (a CPU write the dirty tracking sees) */
         if (!o->gpu || !nvn_gpu_write(o->gpu, gw(b->pkg_data, o->L.size), o->L.size)) die("packaged texture data without storage");
     }
     o->serial = new_serial();

@@ -64,6 +64,7 @@
 #include "bc_levels.h"
 #include "astc_bc_policy.h"
 #include "astc_reuse.h"
+#include "tex_move.h"
 #include "drawn_writeback.h"
 #include "vram_compact.h"
 #include "commit_room.h"
@@ -2853,19 +2854,9 @@ unsigned view_layer(const nvn_view* v) {
     return v && v->set_layers ? v->min_layer : 0;
 }
 
-Texture* texture_get(const nvn_tex* t, bool for_sampling) {
-    PROF_HOT(PROF_TEXGET);
-    if (!t || !t->gpu || t->d.target == NVN_TEXTURE_TARGET_BUFFER) return nullptr;
-    const VkFormatInfo fi = vk_format(t->d.format);
-    if (fi.format == VK_FORMAT_UNDEFINED) {
-        static int seen[256];
-        if (t->d.format >= 0 && t->d.format < 256 && seen[t->d.format]++ < 2)
-            logf("vk: NVN format %#x has no Vulkan format: its textures are left out", t->d.format);
-        return nullptr;
-    }
-    int bw = 1, bh = 1;
-    const int bpb = nvn_block_size(t->d.format, &bw, &bh);
-    if (bpb <= 0) return nullptr;
+namespace {
+/// The cache's key of an NVN texture whose format has an image (fi, bpb: texture_get's)
+Key key_for(const nvn_tex* t, const VkFormatInfo& fi, int bpb) {
     Key k{};
     k.gpu = t->gpu;
     k.target = (uint32_t)t->d.target;
@@ -2881,9 +2872,208 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     k.layout = nvn_tex_is_linear(&t->d) ? 0x80000000u | (t->d.stride ? t->d.stride : host->tex_linear_stride(&t->d))
                                         : t->L.tileH | t->L.tileD << 4;
     k.cls = format_class(fi.format, t->d.format, bpb, fi.astc);
-    Texture* tex;
+    return k;
+}
+
+// ---- (longshot) A texture the game's heap compaction moved keeps its image: tex_move.h says what is checked where.
+// RX_VK_TEX_MOVE=1: on; 2: on, and the game's thread compares the whole storage (not samples), counting where the samples would
+// have been wrong; unset or 0: off, every move made and filled again as before ----
+int move_mode() {
+    static const int v = getenv("RX_VK_TEX_MOVE") ? atoi(getenv("RX_VK_TEX_MOVE")) : 0;
+    return v;
+}
+std::mutex move_mu;
+tex_move::Hints move_hints;              // (move_mu)
+std::atomic<bool> move_any{false};       // (a hint was ever added: nothing to look up before)
+struct MoveCounts {
+    std::atomic<int64_t> pairs{0}, late{0}, noted{0}, not_same{0}, bytes_differ{0}, unreadable{0}, verify_missed{0};
+    std::atomic<int64_t> confirmed{0}, chained{0}, wrong_slot{0}, no_image{0};
+    std::atomic<int64_t> taken{0}, taken_bytes{0}, not_confirmed{0}, gone{0}, changed{0}, not_plain{0}, written{0};
+} mv;
+thread_local const nvn_tex* mv_fin_at = nullptr;   // (the game's thread: the object it last finalized, that texture, and when)
+thread_local nvn_tex mv_fin;
+thread_local int64_t mv_fin_ns = 0;
+int64_t move_now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+/// texture_get's miss: the texture the game made over the copy of one it moved takes that one's image, re-keyed to its new
+/// storage, when every check holds (tex_move::judge); null: made as before
+Texture* move_take(const Key& k, const nvn_tex* t) {
+    if (!move_any.load(std::memory_order_relaxed)) return nullptr;
+    tex_move::Hint h;
+    {
+        std::lock_guard lk(move_mu);
+        const tex_move::Hint* p = move_hints.find(t->serial);
+        if (!p) return nullptr;
+        h = *p;
+        move_hints.erase(t->serial);   // (asked once: made as before otherwise)
+    }
+    Key from = k;
+    from.gpu = h.src_gpu;
+    auto it = h.state == 1 ? textures.find(from) : textures.end();
+    Texture* src = it != textures.end() ? it->second.get() : nullptr;
+    tex_move::Source s;
+    if (src)
+        s.found = true, s.id = src->id, s.upload_gen = src->upload_gen, s.uploaded = src->uploaded,
+        s.gpu_written = src->gpu_written, s.sparse = src->sparse, s.retrying = src->retry_frame != 0;
+    static thread_local Ranges written;
+    const tex_move::Verdict v = tex_move::judge(&h, s, [&] {
+        return texture_dirty(*src, src->upload_gen, written) || wrote_regions::any(src->gpu, src->gpu + src->guest_size) ||
+               wrote_regions::any(t->gpu, t->gpu + src->guest_size);
+    });
+    switch (v) {
+    case tex_move::Verdict::take: break;
+    case tex_move::Verdict::no_hint: return nullptr;
+    case tex_move::Verdict::not_confirmed: mv.not_confirmed++; return nullptr;
+    case tex_move::Verdict::gone: mv.gone++; return nullptr;
+    case tex_move::Verdict::changed: mv.changed++; return nullptr;
+    case tex_move::Verdict::not_plain: mv.not_plain++; return nullptr;
+    case tex_move::Verdict::written: mv.written++; return nullptr;
+    }
+    const uint64_t was = src->gpu;
+    auto node = textures.extract(it);
+    node.key() = k;
+    for (auto [a, b] = by_gpu.equal_range(was); a != b; ++a)
+        if (a->second == src) {
+            by_gpu.erase(a);
+            break;
+        }
+    {
+        std::lock_guard lk(gpu_wrote_mu);
+        gpu_wrote.forget(src->id, was, was + src->guest_size);
+    }
+    reuse_drop(*src);   // (live again: no longer a finalized one to copy from)
+    src->gpu = t->gpu, src->guest = host->gpu_guest(t->gpu);
+    // (its contents are its new storage's as of now: the game's copy into it was written before this draw's submit, and is in the
+    // page generations; what the CPU writes there later is uploaded as for any texture)
+    src->upload_gen = memory_generation();
+    src->checked_epoch = 0;
+    textures.insert(std::move(node));
+    by_gpu.emplace(src->gpu, src);
+    {
+        std::lock_guard lk(gpu_wrote_mu);
+        gpu_wrote.watch(src->id, src->gpu, src->gpu + src->guest_size);
+    }
+    if (src->guest_size < (2ull << 30)) memory_note_texture_upload(src->gpu, src->guest_size);   // (as an upload's: texture_touch)
+    watch_tex(src, "moved by the game: its image kept");
+    const int64_t n = ++mv.taken;
+    mv.taken_bytes += (int64_t)src->guest_size;
+    if (n <= 8 || n % 2000 == 0)
+        logf("vk: texture #%u %ux%u x%u levels %u NVN %#x moved by the game %#llx -> %#llx: its image kept, not made again (%lld so far)",
+             src->id, src->width, src->height, src->layers, src->levels, src->nvn_format, (unsigned long long)was,
+             (unsigned long long)src->gpu, (long long)n);
+    return src;
+}
+} // namespace
+
+void texture_move_finalized(const nvn_tex* t) {
+    if (!move_mode() || !t) return;
+    mv_fin_at = t, mv_fin = *t, mv_fin_ns = move_now_ns();
+}
+void texture_move_initialized(const nvn_tex* t) {
+    const nvn_tex* fin = mv_fin_at;
+    mv_fin_at = nullptr;
+    if (!move_mode() || !t || fin != t) return;   // (not the object this thread finalized last, right before)
+    // (back to back: the game's re-make calls one after the other under its lock. A drop's Finalize and a later load into the
+    // same object are not a move)
+    if (move_now_ns() - mv_fin_ns > 2000000) return void(mv.late++);
+    mv.pairs++;
+    if (!tex_move::same_texture(mv_fin, *t)) return void(mv.not_same++);
+    const uint64_t n = t->L.size;
+    uint64_t a = 0, b = 0;
+    const uint8_t* p = host->gpu_ptr(mv_fin.gpu, &a);
+    const uint8_t* q = host->gpu_ptr(t->gpu, &b);
+    if (!p || !q || a < n || b < n) return void(mv.unreadable++);
+    bool same = tex_move::samples_match(p, q, n);
+    if (move_mode() >= 2) {   // (the whole storage: whether the samples would have let a different one through)
+        const bool all = std::memcmp(p, q, (size_t)n) == 0;
+        if (same && !all && mv.verify_missed++ < 20)
+            logf("vk: RX_VK_TEX_MOVE=2: %ux%u NVN %#x %#llx -> %#llx: the samples matched, the whole storage (%llu KB) did not",
+                 t->d.width, t->d.height, t->d.format, (unsigned long long)mv_fin.gpu, (unsigned long long)t->gpu,
+                 (unsigned long long)(n >> 10));
+        same = all;
+    }
+    if (!same) return void(mv.bytes_differ++);
+    {
+        std::lock_guard lk(move_mu);
+        move_hints.add(t->serial, mv_fin.gpu, mv_fin.serial);
+    }
+    move_any.store(true, std::memory_order_relaxed);
+    mv.noted++;
+}
+bool texture_move_wanted(uint64_t serial) {
+    if (!move_any.load(std::memory_order_relaxed)) return false;
+    std::lock_guard lk(move_mu);
+    const tex_move::Hint* h = move_hints.find(serial);
+    return h && !h->state;
+}
+void texture_move_registered(uint64_t prev_serial, const nvn_tex* now) {
+    if (!now) return;
+    uint64_t from_gpu;
+    {
+        std::lock_guard lk(move_mu);
+        const tex_move::Hint* h = move_hints.find(now->serial);
+        if (!h || h->state) return;
+        from_gpu = h->from_gpu;
+    }
+    tex_move::Image img;
+    const VkFormatInfo fi = vk_format(now->d.format);
+    int bw = 1, bh = 1;
+    const int bpb = nvn_block_size(now->d.format, &bw, &bh);
+    if (fi.format != VK_FORMAT_UNDEFINED && bpb > 0 && now->d.target != NVN_TEXTURE_TARGET_BUFFER) {
+        nvn_tex old = *now;
+        old.gpu = from_gpu;
+        auto it = textures.find(key_for(&old, fi, bpb));
+        if (it != textures.end()) img.found = true, img.id = it->second->id, img.gen = it->second->upload_gen;
+    }
+    std::lock_guard lk(move_mu);
+    switch (tex_move::confirm(move_hints, now->serial, prev_serial, img)) {
+    case tex_move::Confirm::none: break;
+    case tex_move::Confirm::confirmed: mv.confirmed++; break;
+    case tex_move::Confirm::chained: mv.chained++; break;
+    case tex_move::Confirm::wrong_slot: mv.wrong_slot++; break;
+    case tex_move::Confirm::no_image: mv.no_image++; break;
+    }
+}
+namespace {
+/// (texture_frame, every 600 presents when anything changed) what the moves came to
+void move_log() {
+    if (!move_mode()) return;
+    static int64_t last = -1;
+    const int64_t sum = mv.pairs + mv.taken + mv.gone + mv.no_image;
+    if (sum == last) return;
+    last = sum;
+    std::lock_guard lk(move_mu);
+    logf("vk: textures the game moved (RX_VK_TEX_MOVE=%d): %lld made again over another storage (%lld more not back to back), %lld "
+         "noted (refused: %lld another description, %lld other bytes, %lld unreadable); at the registration %lld confirmed, %lld through the move before, %lld "
+         "another slot, %lld no image; at the first draw %lld kept their image (%lld MB), made again as before: %lld not confirmed, "
+         "%lld image gone, %lld uploaded since, %lld drawn into or not plain, %lld written since; %zu waiting%s",
+         move_mode(), (long long)mv.pairs, (long long)mv.late, (long long)mv.noted, (long long)mv.not_same, (long long)mv.bytes_differ,
+         (long long)mv.unreadable, (long long)mv.confirmed, (long long)mv.chained, (long long)mv.wrong_slot,
+         (long long)mv.no_image, (long long)mv.taken, (long long)(mv.taken_bytes >> 20), (long long)mv.not_confirmed,
+         (long long)mv.gone, (long long)mv.changed, (long long)mv.not_plain, (long long)mv.written, move_hints.size(),
+         mv.verify_missed ? "; THE SAMPLES MISSED A DIFFERENCE (RX_VK_TEX_MOVE=2)" : "");
+}
+} // namespace
+
+Texture* texture_get(const nvn_tex* t, bool for_sampling) {
+    PROF_HOT(PROF_TEXGET);
+    if (!t || !t->gpu || t->d.target == NVN_TEXTURE_TARGET_BUFFER) return nullptr;
+    const VkFormatInfo fi = vk_format(t->d.format);
+    if (fi.format == VK_FORMAT_UNDEFINED) {
+        static int seen[256];
+        if (t->d.format >= 0 && t->d.format < 256 && seen[t->d.format]++ < 2)
+            logf("vk: NVN format %#x has no Vulkan format: its textures are left out", t->d.format);
+        return nullptr;
+    }
+    int bw = 1, bh = 1;
+    const int bpb = nvn_block_size(t->d.format, &bw, &bh);
+    if (bpb <= 0) return nullptr;
+    const Key k = key_for(t, fi, bpb);
+    Texture* tex = nullptr;
     auto it = textures.find(k);
-    if (it == textures.end()) {
+    if (it == textures.end() && !(tex = move_take(k, t))) {   // (move_take: one the game's heap compaction moved keeps its image)
         tex = create(k, t, fi.format, fi.astc, bw, bh, bpb, !for_sampling);
         if (!tex) return nullptr;
         static const int64_t log_from = getenv("RX_VK_LOG_MADE") ? atoll(getenv("RX_VK_LOG_MADE")) : -1;
@@ -2896,7 +3086,7 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
                  tex->id, (unsigned long long)tex->gpu, t->d.width, t->d.height, t->d.depth, tex->layers, t->d.levels,
                  t->d.format, t->d.target, t->L.tileH, for_sampling ? "sampled" : "rendered", others);
         }
-    } else {
+    } else if (!tex) {
         tex = it->second.get();
     }
     return texture_touch(tex, for_sampling);
@@ -3068,6 +3258,7 @@ void texture_ahead_run() {
             if (!known) ahead_n.not_drawn_before++;
         }
         if (!known) continue;
+        if (texture_move_wanted(t.serial)) continue;   // (RX_VK_TEX_MOVE: a move not yet registered: its first draw takes the image)
         // (as a draw's first use of it would: made, and uploaded from the game's memory, into this recording's uploads)
         const uint64_t bytes0 = total_bytes;
         if (texture_get(&t, true)) {
@@ -5077,6 +5268,7 @@ void texture_frame(uint64_t completed) {
     frame_no++;
     drawn_writeback_frame();
     reuse_retire_frame();
+    if (frame_no % 600 == 0) move_log();
     {   // (staging arenas the GPU is done with, beyond 256 MB of them, and any over 64 MB: freed. A scene change stages
         // hundreds of MB to over a GB (the course maps, the terrain's ASTC arrays), and that host memory was kept)
         // (longshot: 128 where the driver allows 6.5 GB or less, device_policy.h staging_keep. On one with resizable BAR the arenas are VRAM: VMA puts a host-visible buffer the GPU

@@ -193,6 +193,14 @@ void texture_complete_writes(uint64_t completed);
 /// Ages the cache by one present; images nothing used for a while go, after the work that last read them
 void texture_frame(uint64_t completed_value);
 void texture_released(const nvn_tex* t);
+/// (longshot, RX_VK_TEX_MOVE: tex_move.h) A texture the game's heap compaction moved keeps its image. The game's thread: the
+/// texture it finalizes, and the one it then initializes (the same object made again over a copy of its storage: a move noted)
+void texture_move_finalized(const nvn_tex* t);
+void texture_move_initialized(const nvn_tex* t);
+/// (the replay, in order) whether registering this texture may confirm a move, and that registration made: `prev_serial` is what
+/// its slot held before (0: nothing). The replay's lock held
+bool texture_move_wanted(uint64_t serial);
+void texture_move_registered(uint64_t prev_serial, const nvn_tex* now);
 /// (diagnostics: what guest memory holds of a texture's storage now, level by level, logged)
 void texture_log_guest(const Texture* t);
 /// (diagnostics, the replay's lock held) the textures the GPU wrote in [gpu, gpu + size), appended to out

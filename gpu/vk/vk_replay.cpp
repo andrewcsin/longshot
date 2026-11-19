@@ -3137,6 +3137,7 @@ bool tex_pages_any(uint64_t gpu, uint64_t size) {
 void texture_created_of(const nvn_tex* t) {
     tex_pages_add(t, +1);
     texture_ahead_made(t);   // (longshot, RX_VK_TEX_AHEAD: it may be made and uploaded before its first draw)
+    texture_move_initialized(t);   // (RX_VK_TEX_MOVE: the object this thread just finalized, made again over a copy: a move)
 }
 uint64_t fence();
 // ---- (longshot, diagnostics) RX_VK_LOG_RB_WRITERS=1 (with RX_VK_LOG_READBACK_WAITS=1 for a line a wait) ----
@@ -6714,7 +6715,21 @@ void replay_thread_main() {
             drain(1);
             do_program_released(&j.prog);
             break;
-        case JOB_REGISTER_TEXTURE: register_texture_copy(j.id, j.tex, j.has_view ? &j.view : nullptr); break;
+        case JOB_REGISTER_TEXTURE: {
+            // (RX_VK_TEX_MOVE: a texture the game moved, registered at its slot again: the move confirmed, with the image it
+            // takes noted, here in the replay's order. What the slot held before is read first)
+            nvn_tex prev{};
+            nvn_view prev_view;
+            bool prev_has_view = false;
+            const bool moved = texture_move_wanted(j.tex.serial);
+            const bool had = moved && texture_of(j.id, &prev, &prev_view, &prev_has_view);
+            register_texture_copy(j.id, j.tex, j.has_view ? &j.view : nullptr);
+            if (moved) {
+                std::lock_guard lk(replay_mu);
+                texture_move_registered(had ? prev.serial : 0, &j.tex);
+            }
+            break;
+        }
         case JOB_REGISTER_SAMPLER: register_sampler_copy(j.id, j.samp); break;
         case JOB_EVENT_SIGNAL:   // (the CPU set an event: the stopped ones may go on)
             {
@@ -7007,6 +7022,7 @@ void texture_released_of(const nvn_tex* t) {
     if (!t) return;
     tex_pages_add(t, -1);
     texture_ahead_gone(t);
+    texture_move_finalized(t);   // (RX_VK_TEX_MOVE: the game's thread, as it finalizes)
     if (!async_on()) {
         // (after the stopped work that may use it, when it goes on. The lock is held_mu, only while queues are
         // stopped: sync_order_mu, taken on every release, would make the thread finalizing textures (OptimizeChangeBank) wait

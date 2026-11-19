@@ -1,10 +1,13 @@
 # Scripting mods: the author's guide
 
-> **Preview, API 0.x: not yet running in the game.** What this page describes exists as a schema, its types and a
-> fake game you can test against. The game itself does not load scripts yet: the interpreter, the mod loader and the
-> permission prompt are the next pieces of work (the [Modding API Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan),
-> milestone M4). While the API is 0.x, a new minor version may change or remove anything here. Mods that replace the
-> game's files already work today: see [Using mods](../using-mods.md).
+> **Preview, API 0.x: runs in the game, not yet played.** The game loads script mods now: each in its own QuickJS-ng
+> interpreter, with the budgets below, its `frame` and `update` events at the frame's serial point, and the log. But
+> the game's own services under `game.state()`, `player` and part of `game.flags` are still being built
+> ([Modding API Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan), milestone M3), so in
+> the game those features are absent for now (`longshot.has()` says false and a mod that `requires` one stays off);
+> the permission prompt is not drawn yet ([granting by hand](#running-it-in-the-game) until it is); and nothing here
+> has been played with real mods yet. While the API is 0.x, a new minor version may change or remove anything here.
+> Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
 This guide describes API **0.1** (schema sha256 `44b02a44ea971937`).
@@ -16,7 +19,8 @@ and the [permission table](permissions.md), so they always say what the API real
 [Testing with the fake game](#testing-with-the-fake-game) · [The dev loop](#the-dev-loop) ·
 [The API](#the-api) · [Worked examples](#worked-examples) · [Permissions](#permissions) ·
 [When your code runs](#when-your-code-runs-phases-and-threads) · [Supporting several game builds](#supporting-several-game-builds) ·
-[What a script cannot do](#what-a-script-cannot-do) · [Errors](#errors) · [Coming later](#coming-later)
+[What a script cannot do](#what-a-script-cannot-do) · [Errors](#errors) · [Running it in the game](#running-it-in-the-game) ·
+[Coming later](#coming-later)
 
 ## What a script mod is
 
@@ -191,8 +195,8 @@ the schema both ways: an argument of the wrong type throws `BadArgument` in your
 
 Time limits: a round of listeners that runs over 2 s is cut off and counts as a fault named `Timeout` (and an entry
 module that runs that long fails `start()`). That catches a loop that never ends; the game's own budget, 5 ms a
-callback, is not enforced here. What it does not do yet: workers, other mods (an `import "mod:..."` is refused),
-settings and UI.
+callback, is not enforced here (the game's is: see [Running it in the game](#running-it-in-the-game)). What it does
+not do yet: workers, other mods (an `import "mod:..."` is refused), settings and UI.
 
 ## The dev loop
 
@@ -368,12 +372,60 @@ against a mod that tries to escape (see [the warning above](#testing-with-the-fa
   `name = "MyError";` as a class field (or use `Object.defineProperty`) rather than `this.name = ...` in the
   constructor;
 - one interpreter per mod: two mods never share an object;
-- budgets (planned: 5 ms a callback, 64 MB of heap); a mod that faults 3 times in a minute is stopped and named.
+- budgets: 5 ms a callback, 64 MB of heap, 100 log lines a second; a mod that faults 3 times in a minute is stopped
+  for the session and named ([the limits](#the-limits)).
 
 ## Errors
 
 Every error the API throws is an `Error` whose `name` says what happened, so `catch (e) { if (e.name ===
 "UnknownName") ... }` works. The full list, with when each is thrown, is in the [reference](reference.md#errors).
+
+## Running it in the game
+
+Put the mod's folder in the game's `mods` folder (as `mods/<owner>/<name>/`, or anywhere a mod may be), or its package
+(a `.lsmod`, or a `.zip` with `mod.json` at its root). The game finds it at its next start and gives it a row in the
+Insert menu's Mods tab under its id. Then:
+
+1. **It is off until you turn it on.** A mod found for the first time stays off until the player has seen what it asks
+   for. Turn it on in the Mods tab (or in `mods.json`); like every mod switch, it applies at the next start.
+2. **Its dependencies are resolved** as [the manifest guide](manifest.md#how-the-resolver-decides) says: a mod that
+   does not load is named in the log (`mods: <id>: not loaded: ...`) and in its Mods tab row, with the reason code.
+3. **Its permissions must be granted.** The game will ask for them in its own window; that window is not built yet, so
+   until it is, a grant is written by hand in `mods.json`, in the mod's entry:
+
+   ```json
+   { "mods": [ { "id": "local/heart-log", "enabled": true, "granted": ["state.read"] } ] }
+   ```
+
+   A mod whose `permissions` are not all granted does not start, and the log and its Mods tab row say which are
+   missing. `optionalPermissions` are granted the same way, or not at all. A permission named in `granted` but not in
+   the manifest is not given.
+4. **A package is unpacked** once into the game folder's `modcache/packages/<sha256>`, with every check of
+   [packages](packages.md); a folder mod is read where it is. A folder wins over a package of the same id.
+5. **At the first frame** the game makes the mod's interpreter on its main thread and runs the entry module; the log
+   says `script runtime: started <id> <version>`, or why it did not start (the module threw, an import failed, it ran
+   too long). From then on its callbacks run at the frame's serial point, mods in load order.
+
+Lines your mod logs go to the game's log as `mod runtime: <id>: <text>` (one line each: control characters become
+spaces). `log.debug` lines are not shown until dev mode exists. There is no hot reload yet: a change to a mod, or a
+switch in the Mods tab, applies at the next start.
+
+### The limits
+
+| Limit | What happens past it |
+|---|---|
+| 64 MB of heap a mod | The allocation fails with an out-of-memory error the script cannot catch: the callback faults |
+| 5 ms a callback | Interrupted at the interpreter's next check (every 10,000 steps), uncatchable; a fault. Time spent inside a built-in (a large sort, a regular expression) or the API's own code is not checked while it runs: a callback that ran past 5 ms there is counted as a fault when it returns |
+| 2 ms of one mod's script in a frame | Warned about in the log, at most every 10 seconds |
+| 8 ms of one mod's script in a frame | A fault |
+| 4 ms of every mod's script together in a frame | Warned about in the log |
+| 3 faults in a minute | The mod is stopped for the session: its subscriptions end, its interpreter is freed, and the log and the Mods tab say why |
+| 1 s for the entry module, its imports included | The mod does not start |
+| 100 log lines a second | `LimitExceeded` is thrown |
+| 1,024 subscriptions at once | `LimitExceeded` is thrown |
+
+A fault is a callback that threw, was interrupted, ran out of memory or left a rejected promise that nothing handled.
+One faulting callback does not stop the others, and does not stop the mod until the third in a minute.
 
 ## Coming later
 

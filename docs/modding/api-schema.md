@@ -7,9 +7,9 @@ How Longshot's modding API is defined and what is made from it. For contributors
 [Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan): the schema with its generator, and the
 fake game with `longshot-mod test`.
 
-> **Status:** nothing here runs in the game. There is no interpreter (QuickJS-ng, piece 3), no mod loader (piece 4)
-> and no game service behind `game`, `player` or `game.flags` yet (M3). The C header declares what those will
-> implement.
+> **Status:** the schema, the generator and the fake game (pieces 1 and 2), and in the game the QuickJS-ng runtime and
+> the loader of script mods (pieces 3 to 5: `host/modapi/`, below). The game services behind `game.state`, `player` and
+> `game.flags` are milestone M3's: until they land, `host/modapi/services_game.c` reports those features absent.
 
 ## Layout
 
@@ -24,8 +24,15 @@ modapi/                                  the modding API, apart from the game's 
     lib/fake-game.js, prelude.js, services.js, values.js, test-runner.js
   examples/                              example mods with their tests (examples.md); heart-log is the guide's
 host/modapi/longshot_api.h               the host's bindings (generated)
+host/modapi/modrt.h                      the loader, as host/mods.c sees it
+host/modapi/runtime.c                    one QuickJS-ng runtime per mod: its heap, budgets and faults
+host/modapi/bindings.c                   the adapter: `longshot`, the value model, lsapi_host_*, events, the prelude
+host/modapi/services.c, services_game.c  the lsapi_impl_*: the host's own, and the game's (M3's)
+host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
+third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
 docs/modding/                            the guide, and the reference and permission table (generated)
 tests/test_modapi_schema.py              generated files match the schema; the examples' tests in the fake game
+tests/test_modrt.py, modrt_test.c        the runtime and the loader with a stub host; the example in the real runtime
 ```
 
 Why these names:
@@ -35,8 +42,9 @@ Why these names:
   `host/` the runtime, and both stay close to their upstreams; a new subsystem in new files keeps Hookshot ports easy.
 - **`modapi/packages/<name>/`**, one folder per npm package, named after the package (`@longshot/api` is `api`), so
   each can be published from its own folder. They are `"private": true` until the API is ready to publish.
-- **`host/modapi/`** is where the runtime adapter (QuickJS, piece 3) and the loader (piece 4) will live, beside the
-  header they include. The game services themselves go to `host/game/` (M3), as the spec says.
+- **`host/modapi/`** holds the runtime adapter (QuickJS, piece 3) and the loader (piece 4), beside the header they
+  include: one subsystem in new files. host/mods.c calls the loader for the folders and packages with `mod.json` it
+  finds, and nothing else of the host calls it. The game services themselves go to `host/game/` (M3), as the spec says.
 - **`docs/modding/`** gathers every page for mod authors; the existing [mods.md](../mods.md) and
   [using-mods.md](../using-mods.md) stay where other pages link to them.
 - Not `gen/`: the repository ignores `gen/` (it is the lifter's output).
@@ -200,8 +208,10 @@ it:
    parent), or add members to an existing file. New permissions go to `api.toml` with their first user.
 2. `python -I modapi/generate.py`.
 3. Add the fakes to `modapi/packages/mod-tools/lib/services.js` (and fake state with its setter in `fake-game.js`).
-4. Write the host's `lsapi_impl_*` once the game service exists (M3); until then the declarations stay unimplemented
-   and nothing links them.
+4. Write the host's `lsapi_impl_*`: in `host/modapi/services.c` when the host has it itself, in
+   `host/modapi/services_game.c` (with its feature turned on in `modrt_game_has`) when it reads the game through an M3
+   service. Until the service exists, the function returns `NotAvailable` and its feature stays absent. Add its scripted
+   twin to `tests/modrt_test.c`.
 5. Bump `[api] version` (and both packages' `version`) when the release that carries the change is cut; while the
    API is 0.x, a minor may break.
 

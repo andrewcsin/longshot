@@ -2,6 +2,9 @@
 
 Hidden says once a run, in the log, that it reached a gameplay canvas: the line a test plan checks for Hidden engaged."""
 import argparse
+import collections
+import contextlib
+import io
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +27,12 @@ def main():
     assert patched and hook(patched) == patched
     assert hook("unrelated") is None
     assert "patch_hud_screen(out) if protect_hearts else None" in (ROOT / "nx2/oot_patches.py").read_text()
+    # (the build warns when the hook's place is missing, as for the menus' hook: else Hidden quietly keeps the minimap)
+    for found, warns in ((0, True), (1, False)):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            oot_patches.report([Path("code_000.c")], [collections.Counter({"HUD map hook": found})], protect_hearts=True)
+        assert ("WARNING: the HUD map hook was found 0 times" in out.getvalue()) == warns, out.getvalue()
     # (as in a lifted file: a function with locals before f_802f1380, which the menus' hook and this one both patch.
     # nx2/guest_locals.py check_patched takes the lines after a function's head as that function's: the game's body,
     # with the menus' hook's mark, must stay f_802f1380's, not the function's before it, or the lift stops)

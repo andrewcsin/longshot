@@ -18,8 +18,10 @@ may ship the same file name: the names only say that the file is a module.
 
 A module is unsupported, and left out with a note, when
 - it is not an NSO this loader reads, or one the image builder cannot place: a size in its header no code module has, its
-  two headers disagreeing about its size, a relocation of a kind hos/nx_image.py does not apply or one that points outside
-  the module (a mod's file is from anywhere: what would stop the lift is found here, and the mod left out);
+  two headers disagreeing about its size, code that is not whole instructions, segments out of order or overlapping, a
+  start routine (DT_INIT) outside its code, a relocation of a kind hos/nx_image.py does not apply or one that points
+  outside the module (a mod's file is from anywhere: what would stop the lift or the game at every start is found here,
+  and the mod left out);
 - it holds a system call that maps the game's code a second time or makes code memory (MapProcessMemory, MapProcessCodeMemory,
   SetProcessMemoryPermission, CreateCodeMemory, ControlCodeMemory): such a module installs its hooks by writing instructions
   into the game while it runs (exlaunch and the like), and translated code has no instructions to write into;
@@ -88,12 +90,22 @@ def slot_size(module):
 
 def malformed(module):
     """Why the image builder cannot place a loaded module, or "": what would stop the lift (hos/nx_image.py raises on an
-    unknown relocation), write into another module, or make the image longer than its slot"""
+    unknown relocation, and its _entries reads .text as whole words), stop the build's region table (nx2/standalone.py
+    regions wants .text, .rodata, .data in that order), write into another module, make the image longer than its slot,
+    or have the game call a start routine that is not in the module's code"""
     size = slot_size(module)
     if size > MAX_IMAGE:
         return "its header asks for %d MB of memory: no code module is that large" % (size >> 20)
+    (text, text_size, _), (ro, ro_size, _), (data, _, _) = module.segments
+    if text % 4 or text_size % 4:
+        return "its code is not whole instructions (.text at +%#x, %#x bytes)" % (text, text_size)
+    if not (text + text_size <= ro and ro + ro_size <= data):   # (before the size: slot_size takes .data as the last)
+        return "its segments are out of order or overlap (.text +%#x, .rodata +%#x, .data +%#x)" % (text, ro, data)
     if len(module.image) > size:
         return "its two headers disagree about its size (%#x bytes loaded, %#x in the file's header)" % (len(module.image), size)
+    init = module.dynamic.get("INIT", [None])[0]
+    if init is not None and not (text <= init < text + text_size and not init % 4):
+        return "its start routine (DT_INIT, +%#x) is not in its code" % init
     odd = sorted({str(r["type"]) for r in module.relocs if r["type"] not in RELOCATIONS})
     if odd:
         return "it has a relocation of a kind the build does not apply (%s)" % _line(odd[0])[:40]

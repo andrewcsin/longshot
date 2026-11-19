@@ -53,7 +53,8 @@ mods/
 - Two mods that put the same member into one pack: the mod lower in the list wins it, in every pack. The log names
   both, and the Mods tab says the other's member is taken.
 - A mod lower in the list that serves the whole pack and changes that member in it wins over a member file of a mod
-  above it (last layer wins). A whole copy that leaves the member as the game has it does not.
+  above it (last layer wins). A whole copy that leaves the member as the game has it does not. Where several mods' copies
+  of the pack are made one, the copy that changed the member decides, not the lowest copy.
 - A member file whose archive no mod and not the game has goes nowhere; the Mods tab says so.
 
 Longshot writes each changed pack on your PC, in `modcache/files/`, and serves it in the game's pack's place. The first
@@ -88,7 +89,8 @@ mods/
 }
 ```
 
-- `target` is the file's path. When it is a file of the RomFS (the game's own, or one a mod serves) that file is
+- `target` is the file's path inside the RomFS, `/` between its parts (no leading `/`, no `.` or `..` part, no `\` or
+  `:`). When it is a file of the RomFS (the game's own, or one a mod serves) that file is
   patched; otherwise it is a path inside the packs, and the member is patched in **every pack that carries it**, as a
   member file is.
 - `ops` are applied in order. `path` names a value from the file's root, its parts between `/`: a key, an array's
@@ -107,7 +109,8 @@ mods/
 **Order and conflicts.** The patches of one file are applied in the order of the mods in the list, the mod lowest in the
 list last, so its value wins. Two mods that change different keys of one file both apply. Two that set the same key to
 different values are a **conflict**: the log and both mods' lines on the Mods tab name it ("Both 01-life and
-03-life-too set Octorok's Life: 03-life-too's is used"); move a mod in the list to choose. Two mods adding to the end of
+03-life-too set Octorok's Life: 03-life-too's is used"), with the value used in the end (when the lower mod's op does
+not apply, the other's; when a mod lower still serves the whole file, that file's); move a mod in the list to choose. Two mods adding to the end of
 one array are not a conflict: both are added. A mod lower in the list that ships the whole file (or the whole member,
 or the whole pack with its own change of the member) wins over the patches of mods above it, as layers do.
 

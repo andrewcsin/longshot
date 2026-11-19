@@ -147,6 +147,28 @@ def estimate_bgyml(size):
     return (e + 4095) & ~4095
 
 
+# ---- the rules' version: a size table made from the final files is kept by host/restbl.h RESTBL_RULES (host/mods.c
+# fit_sizes), so a change to the rules that size a file must bump it, or a table made by the old rules is served. Each
+# number's rules, by their text's SHA-256: a change to them fails here until RESTBL_RULES is bumped and its hash added
+RULES = {1: "a223d9929af912b3615d877eb2bfa6629de755be59f3b2902171eb018098dcc7"}
+
+
+def rules_check():
+    import hashlib
+    import re
+    from srccut import block
+    text = (ROOT / "host/restbl.c").read_text(encoding="utf-8")
+    parts = [block(text, m) for m in ("static unsigned type_factor(", "uint32_t restbl_estimate(", "uint32_t restbl_grow(",
+                                      "int restbl_pack_raise(", "static uint64_t frame_content_size(")]
+    parts += [line for line in text.splitlines() if line.startswith(("#define RESTBL_BYML_GROWTH", "#define RESTBL_BYML_SLACK"))]
+    digest = hashlib.sha256("\n".join(parts).encode()).hexdigest()
+    rules = re.search(r"^#define RESTBL_RULES (\d+)$", (ROOT / "host/restbl.h").read_text(encoding="utf-8"), re.M)
+    check(rules is not None and int(rules.group(1)) == max(RULES), "host/restbl.h RESTBL_RULES is not the last of RULES here")
+    check(RULES[max(RULES)] == digest, "host/restbl.c's sizing rules changed (%s): bump RESTBL_RULES in host/restbl.h and add "
+          "{%d: \"%s\"} to RULES here, so tables made by the old rules are made again" % (digest, max(RULES) + 1, digest))
+    print("ok: the sizing rules are RESTBL_RULES %d's" % max(RULES))
+
+
 # ---- restbl_pack_raise alone
 ALONE_MAIN = r'''#include <stdio.h>
 #include <stdlib.h>
@@ -406,6 +428,7 @@ def main():
     a = p.parse_args()
     with tempfile.TemporaryDirectory(prefix="mods-packs-") as tmp:
         tmp = Path(tmp)
+        rules_check()
         alone_checks(a.cc, tmp)
         if sys.platform == "darwin":
             print("SKIP: host/mods.c's file calls are Windows' or host/posix's (Linux)")

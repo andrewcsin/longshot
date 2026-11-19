@@ -1700,14 +1700,16 @@ static int pack_members(const RomfsPath *e, const char *host, const Restbl *base
    own table, and each file the layers serve (its path, the mod it is from and its bytes' hash: modcache.h). A start whose
    files are the same serves the table made before and reads
    nothing (the hashes are kept by the files' size and last write); one file changed, added, taken away, or another order
-   that serves another copy, and it is made again. The first start after new files reads each served file's header and each
-   pack (seconds). */
+   that serves another copy, and it is made again. A mod's file is in the key by its path, size and last write (nothing of
+   it is read for the key); the first start after new files reads each served file's header and each pack (seconds). The
+   code's own rules are in the key too (restbl.h RESTBL_RULES). */
 #define SIZES_RECORD "longshot size table 1"
 typedef struct { int tables, merged, raised, estimated, members, packs; } SizesCount;
 
 /* the key of what the table would be made of; 0 when a file of it cannot be read (it is made, and not kept) */
 static int sizes_content(const char *game_table, const char *game_font, const char *prompts_font, uint64_t *key) {
     uint64_t k = modcache_mix(MODCACHE_HASH0, SIZES_RECORD, sizeof SIZES_RECORD), h = 0, n = 0, set = 0;
+    k = modcache_mix64(k, RESTBL_RULES);   /* (the estimates' and growth's code: another version sizes the same files otherwise) */
     if (!modcache_hash_path(game_table, &h, &n)) return 0;
     k = modcache_mix64(k, h);
     /* (the font's entry is raised by the prompts' font's size over the game's: hos_prompts_font_entry) */
@@ -1723,7 +1725,13 @@ static int sizes_content(const char *game_table, const char *game_font, const ch
         const RomfsPath *p = romfs_slot(i);
         const RomfsCopy *top = p ? romfs_top(p) : NULL;
         if (!p || p->is_dir || (!top && !p->made)) continue;
-        if (p->made ? !modcache_hash_path(p->made, &h, &n) : !modcache_hash(top->host, top->size, top->mtime, &h)) return 0;
+        /* (a mod's file by its path, size and last write, as the walk gave them: nothing is read for the key, the table's step
+           reads only what it sizes; a made file by its content, which its writing hashed) */
+        if (p->made ? !modcache_hash_path(p->made, &h, &n)
+                    : top->mtime ? (h = modcache_mix64(modcache_mix(modcache_mix64(MODCACHE_HASH0, top->size), top->host, strlen(top->host)),
+                                                       top->mtime), 0)
+                                 : !modcache_hash(top->host, top->size, top->mtime, &h))
+            return 0;
         const char *from = p->made ? "" : mods[top->layer].name;
         uint64_t e = modcache_mix(MODCACHE_HASH0, p->key, strlen(p->key) + 1);
         e = modcache_mix(e, p->rel, strlen(p->rel) + 1);

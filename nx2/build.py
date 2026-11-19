@@ -62,6 +62,12 @@ OPUS = os.path.join(kit.HERE, "..", "third_party", "opus")
 ZSTD = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "zstd", "lib"))
 ZSTD_HOST = ("prompts.c", "hos_zstd.c", "zs.c", "oot_heart_containers.c")   # (the host files that use it: a mod's size table; the game's
 # stream decode; the mods' packs; the boss heart containers' ids, read from the map files for the Discord status)
+MINIZ = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "miniz"))
+MINIZ_HOST = ("mod_archive.c",)   # (the host files that use it: a mod's package or plain .zip, read and unpacked)
+# (miniz's zip reader and inflate only: no writing, no deflate, no zlib API, no stdio, no file times. =: miniz.h defines
+# MINIZ_NO_ARCHIVE_WRITING_APIS itself under MINIZ_NO_DEFLATE_APIS, empty, and an empty one here is the same definition)
+MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
+               "-DMINIZ_NO_TIME"]
 OBJ_CACHE = os.path.join(kit.WORK, "objcache")
 # (LONGSHOT_OBJ_STORE: one store of objects for every work folder, nx2/object_store.py. Its folder for this work folder's compiler
 # and headers, or None)
@@ -1888,7 +1894,7 @@ def main():
     host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
         ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK + \
         (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
-    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD)
+    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD, MINIZ)
     host_blob = deps + tree_headers(HOST) + tree_headers(GPU, skip=("eden", "sirit", "third_party"))
     host_extras = ffmpeg_version_key()
     dav1d = dav1d_windows() if host_srcs else None
@@ -1897,9 +1903,11 @@ def main():
         host_extras += open(os.path.join(dav1d, "include", "dav1d", "version.h"), "rb").read()
         print("AV1 movies: dav1d (%s)" % dav1d, flush=True)
     zstd_api = b"".join(open(os.path.join(ZSTD, f), "rb").read() for f in sorted(os.listdir(ZSTD)) if f.endswith(".h"))   # (ZSTD_HOST's)
+    miniz_api = open(os.path.join(MINIZ, "miniz.h"), "rb").read()   # (MINIZ_HOST's)
     for s in host_srcs:
         obj = os.path.join(obj_dir, "host_" + os.path.basename(s)[:-2] + ".o")
-        extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"")
+        extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"") + \
+            (miniz_api if os.path.basename(s) in MINIZ_HOST else b"")
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)
         jobs.append((cc, s, obj,
                      host_fl + ["-MD", "-I" + os.path.join(OPUS, "include")] +
@@ -1907,6 +1915,7 @@ def main():
                      (FFMPEG_LX[0] if LINUX and FFMPEG_LX else []) +
                      ([stamp_def] if os.path.basename(s) == "version.c" else []) +
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
+                     (["-I" + MINIZ] + MINIZ_FLAGS if os.path.basename(s) in MINIZ_HOST else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))
     # (LONGSHOT_TRACY) the lifted game code's own zones: nx2/tracy_funcs.py. The listed functions' wrappers are a file of
@@ -1975,6 +1984,11 @@ def main():
         jobs += zstd_jobs(cc, target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything", "-DZSTD_DISABLE_ASM",
                                                             "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0"], obj_dir, "zstd_",
                           tp_deps)
+    # miniz's zip reader and inflate (third_party/miniz, plain C): host/mod_archive.c reads a mod's package or plain .zip
+    if host_srcs:
+        jobs.append((cc, os.path.join(MINIZ, "miniz.c"), os.path.join(obj_dir, "miniz_miniz.o"),
+                     target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + MINIZ_FLAGS,
+                     open(os.path.join(MINIZ, "miniz.h"), "rb").read() + tp_deps))
     # the Vulkan back end, a DLL of its own (the only renderer): CPM cache, LONGSHOT_*_HEADERS, or system includes
     vk_jobs = []
     vk_headers, spirv_headers, vma_headers = vulkan_headers()

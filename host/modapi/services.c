@@ -3,9 +3,11 @@
    lines a second a mod's lines are dropped and counted, spec 12.6), and the frame and update events (fired at the acquire
    phase by host/modapi/loader.c).
 
-   The services that read the game (game.state, game.flags.*, player.state) are host/modapi/services_game.c's, over the
-   game services of milestone M3 (host/game/); the game-free tests put a scripted game in its place (tests/modrt_test.c). */
+   storage.* is host/modapi/storage.c's. The services that read the game (game.state, game.flags.*, player.state) are
+   host/modapi/services_game.c's, over the game services of milestone M3 (host/game/); the game-free tests put a scripted
+   game in its place (tests/modrt_test.c). */
 #include "modrt_internal.h"
+#include "storage.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -28,7 +30,7 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_GAME_UPDATE:
         return true;
     default:
-        return modrt_game_has(f);
+        return modstore_has(f) || modrt_game_has(f);   /* (storage is the host's own: host/modapi/storage.c) */
     }
 }
 

@@ -22,7 +22,7 @@ modapi/                                  the modding API, apart from the game's 
   packages/mod-tools/                    @longshot/mod-tools: the longshot-mod command and the fake game
     bin/longshot-mod.js                  the command
     lib/schema.json                      the fake game's copy of the schema (generated)
-    lib/fake-game.js, prelude.js, services.js, values.js, test-runner.js, env-types.js
+    lib/fake-game.js, prelude.js, services.js, values.js, storage.js, test-runner.js, env-types.js
   examples/                              example mods with their tests (examples.md); heart-log is the guide's
 host/modapi/longshot_api.h               the host's bindings (generated)
 host/modapi/modrt.h                      the loader, as host/mods.c sees it
@@ -30,11 +30,14 @@ host/modapi/runtime.c                    one QuickJS-ng runtime per mod: its hea
 host/modapi/bindings.c                   the adapter: the API's objects and modules, the value model, lsapi_host_*, events,
                                          the error classes, the prelude
 host/modapi/services.c, services_game.c  the lsapi_impl_*: the host's own, and the game's (M3's)
+host/modapi/storage.c, storage.h        the storage namespace: files under the user folder, a writer thread, storage.save
+                                         following the game's save slots (host/nn_fs.c, hos_main.c tell it; storage.md)
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
 docs/modding/                            the guide, and the reference and permission table (generated)
 tests/test_modapi_schema.py              generated files match the schema; the examples' tests in the fake game
 tests/test_modrt.py, modrt_test.c        the runtime and the loader with a stub host; the example in the real runtime
+tests/test_modstore.py                   storage with the same stub host; save-tally in the real runtime
 ```
 
 Why these names:
@@ -166,10 +169,10 @@ value model's (the spec's 7.1):
 | `number` | a finite double: NaN and the infinities are refused, `-0` may read back as `0` | `double` | `number` |
 | `string` | UTF-8 text | `lsapi_str` (pointer, length) | `string` |
 | `bytes` | a byte buffer (no user yet) | `lsapi_bytes` | `Uint8Array` |
-| `value` | any value, for log's parts only | `lsapi_value` | `unknown` |
+| `value` | as log's variadic parts: anything, shown as text. Anywhere else, a structured value: JSON's data within `api.toml`'s `[value]` limits (depth, bytes), crossing as checked JSON text (`LSAPI_V_JSON`) | `lsapi_value` (parts); `lsapi_json` | `unknown` (parts); `Value` |
 | `feature` | a feature's name, of the closed list (has()'s parameter): any other is an `ArgumentError` | `lsapi_feature` | `Feature` |
 | a `[[unit]]` | an `int` or `number` with a meaning (`QuarterHearts`, `Seconds`, `Hours`), named in the types | its number type | `type QuarterHearts = number` |
-| `list<T>` | (no user yet) | | `readonly T[]` |
+| `list<T>` | as a result only, of `bool`, `int`, `number` or `string` (`storage.*.keys`) | `lsapi_<t>_list` (pointer, count; `LSAPI_V_LIST`) | `readonly T[]` |
 | `T?` | T or nothing | `bool has_x` beside the field | `T \| null` |
 | `Name` | an enum or record | `lsapi_<name>` | `Name` |
 
@@ -187,9 +190,14 @@ from its manifest's `requires`) narrows to the plain type. Records may contain r
 - Every item has `since`, and every `since` is 0.x and not newer than the API's version.
 - Unknown keys are errors, so a typo does not silently drop a field.
 - A permission must be used by something; it arrives with its first user. So must a unit.
-- Parameters are scalars, enums or a trailing variadic; records, lists, bytes and optionals as parameters and
-  `list`/`bytes`/`value` as results are refused until the bindings grow them (the first user extends
-  `generate.py`'s argument helpers).
+- Parameters are scalars, enums, structured `value`s or a trailing variadic `value`; records, lists, bytes and
+  optionals as parameters, and `bytes` or a list of anything but `bool`, `int`, `number` and `string` as a result, are
+  refused until the bindings grow them (the first user extends `generate.py`'s argument helpers).
+- A structured `value` (a parameter that is not variadic, or a result) needs `api.toml`'s `[value]` table: `depth`,
+  `bytes` and its `doc`. The adapter turns the script's value into JSON text, refusing what JSON cannot hold as it is
+  (host/modapi/bindings.c `to_json`); the thunk checks the text again (`lsapi_json_scan`: well-formed, UTF-8, finite
+  numbers, the depth and the size); a result is handed back as a fresh copy. `lsapi_function.json_args` says which
+  arguments are structured. The fake game's `values.js` makes the same refusals.
 - Every function also throws `ArgumentError` and `ContextError`; one with a permission `PermissionError`; one outside
   the module `longshot` `NotAvailableError`. These are added for you. One that throws `UnknownNameError` says which
   list and which argument (`unknown_name`).
@@ -282,7 +290,6 @@ commands of the spec (`dev`, `lint`, `pack`, `publish`) answer "not yet".
 | Spec section | Namespace (module) | Permission | Milestone | Notes for the schema |
 |---|---|---|---|---|
 | 7.6 | `dev` (`keep`), event `reload` | none | M4 piece 5 | Its own module (`longshot/dev`); `reload` an event value there |
-| 9.5 | `storage` (`longshot/storage`, reserved) | `storage` | M4 / M6 | Needs `value`-typed (structured) parameters and results: extend the thunks and `lsapi_value` with records and lists |
 | 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`, reserved) | `ui.*` | M4 pieces 6 and 7 | UI trees are data; the TSX types go to `@longshot/api` as a second, hand-written file |
 | 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | Writes are queued for `update`; say so with a new key on the function; `set` takes a record (an options-like partial) |
 | 8.2 | `once()`/`next()` and filters (`intercept`) on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority) |

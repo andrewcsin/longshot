@@ -11,6 +11,7 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "modapi/storage.h"   /* (the script mods' storage.save follows the game's save slots) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -240,6 +241,7 @@ typedef struct {
     HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char path[HOS_FS_PATH];
     ExtraEntry *extras; int nextras, extra_pos;
     Save *save; char relative[HOS_FS_PATH]; int written;
+    int wrote;   /* (longshot) written to: its close is a write that ended (the mods' storage.save, below) */
 } Handle;
 static Handle *handles[4096];
 static SRWLOCK handle_lock = SRWLOCK_INIT;
@@ -276,6 +278,7 @@ static int fs_writing(void) {
            hos_now_ns() - __atomic_load_n(&last_write_ns, __ATOMIC_RELAXED) < 1000000000LL;
 }
 void hos_fs_wait_writes(void) {
+    modstore_flush(3000000000LL);   /* (the script mods' data: host/modapi/storage.c; nothing when no mod started) */
     const int64_t t0 = hos_now_ns();
     int waited = 0;
     while (fs_writing() && hos_now_ns() - t0 < 3000000000LL) waited = 1, hos_sleep_ns(10000000);
@@ -1001,6 +1004,25 @@ static int save_mount(const char *name, const char *uid) {
     return mounted;
 }
 
+/* (longshot) The save slot a guest path of the game's save mount names, or -1 (host/modapi/storage.h modstore_slot_of): file 1
+   for a slot's progress.sav, 0 for its folder. Only asked once a script mod started (modstore_watching), so the game's own
+   file calls cost one load more without mods */
+static int save_slot(const char *guest, int file) {
+    const char *colon = strchr(guest, ':');
+    if (!colon || !modstore_watching()) return -1;
+    int save = 0;
+    AcquireSRWLockShared(&mount_lock);
+    for (int i = 0; i < nmounts && !save; i++)
+        save = strlen(mounts[i].name) == (size_t)(colon - guest) && !strncmp(mounts[i].name, guest, (size_t)(colon - guest)) &&
+               (mounts[i].save || (save_root[0] && !strcmp(mounts[i].root, save_root)));   /* (staged or not) */
+    ReleaseSRWLockShared(&mount_lock);
+    return save ? modstore_slot_of(colon + 1, file) : -1;
+}
+static void slot_note(const char *guest, int file, int what) {
+    const int slot = save_slot(guest, file);
+    if (slot >= 0) modstore_note(what, slot);
+}
+
 /* nn::fs::IsSaveDataExisting(ApplicationId, account::Uid const&) -> bool */
 HLE(_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE) {
     char root[HOS_FS_PATH];
@@ -1197,6 +1219,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     G64(ARG(0)) = new_handle(fh);
     if (save) { ReleaseSRWLockExclusive(&save_lock); if (away) hos_vcore_back(); }
     if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s)", g);
+    if (!want_write) slot_note(g, 1, MODSTORE_READ);   /* (a slot's progress.sav read: the game loads that slot) */
     RET(0);
 }
 
@@ -1332,6 +1355,7 @@ static void fs_write_file(Ctx *c, Handle *fh) {
         wrote_now();
         ok = WriteFile(fh->h, GP(ARG(2)), (DWORD)ARG(3), &put, &ov) && put == ARG(3);
         wrote_now();
+        fh->wrote = 1;
     }
     if (fh->save && !ok) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
     const int success = fh->save ? ok : put == ARG(3);
@@ -1346,6 +1370,7 @@ static void fs_set_file_size(Ctx *c, Handle *fh) {
     wrote_now();
     const int ok = SetFilePointerEx(fh->h, sz, NULL, FILE_BEGIN) && SetEndOfFile(fh->h);
     fh->written = 1;
+    fh->wrote = 1;
     if (fh->save && !ok) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
     if (fh->writable && fs_trace()) hos_log("fs: resize %s to %llu", fh->path, (unsigned long long)ARG(1));
     RET(ok ? 0 : 0x2EE202);
@@ -1371,6 +1396,7 @@ static void fs_close_file(Ctx *c, Handle *fh) {
         }
     }
     if (fh->writable && fs_trace()) hos_log("fs: close %s, written %d, result %d", fh->path, fh->written, closed);
+    if (fh->wrote) slot_note(fh->path, 1, MODSTORE_WRITTEN);   /* (a slot's progress.sav written whole: the game saved) */
     free_handle(ARG(0));
     free(fh);
 }
@@ -1426,6 +1452,7 @@ static void fs_create_file(Ctx *c, const char *path, Save *save, const char *rel
         RET(0x2EE202); return;
     }
     save_changed(save, save ? relative : path, 'F', "create file");
+    slot_note(gstr(ARG(0)), 1, MODSTORE_CREATED);
     RET(0);
 }
 HLE(_ZN2nn2fs10CreateFileEPKcl) { save_path_call(c, fs_create_file); }
@@ -1438,6 +1465,7 @@ static void fs_delete_file(Ctx *c, const char *path, Save *save, const char *rel
     if (!DeleteFileA(path)) { save_free_notes(&deleted); RET(R_PATH_NOT_FOUND); return; }
     if (save) save_keep_deleted(save, deleted);
     save_changed(save, save ? relative : path, 'T', "delete file");
+    slot_note(gstr(ARG(0)), 1, MODSTORE_DELETED);
     RET(0);
 }
 HLE(_ZN2nn2fs10DeleteFileEPKc) { save_path_call(c, fs_delete_file); }
@@ -1445,7 +1473,7 @@ static void fs_create_directory(Ctx *c, const char *path, Save *save, const char
     if (save) { if (!save_parents(save, relative)) { RET(0x2EE202); return; } }
     else make_dirs(path);
     int made = CreateDirectoryA(path, NULL);
-    if (made) save_changed(save, save ? relative : path, 'D', "create directory");
+    if (made) save_changed(save, save ? relative : path, 'D', "create directory"), slot_note(gstr(ARG(0)), 0, MODSTORE_CREATED);
     RET(made ? 0 : GetLastError() == ERROR_ALREADY_EXISTS ? R_PATH_EXISTS : R_PATH_NOT_FOUND);
 }
 HLE(_ZN2nn2fs15CreateDirectoryEPKc) { save_path_call(c, fs_create_directory); }
@@ -1478,7 +1506,7 @@ static void fs_delete_directory_recursively(Ctx *c, const char *path, Save *save
         int ok = save_remove(path);
         /* (a failed recursive removal may already have removed children) */
         save_keep_deleted(save, deleted);
-        if (ok) save_changed(save, relative, 'T', "delete tree");
+        if (ok) save_changed(save, relative, 'T', "delete tree"), slot_note(gstr(ARG(0)), 0, MODSTORE_DELETED);
         RET(ok ? 0 : R_PATH_NOT_FOUND); return;
     }
     /* (longshot) the folder named itself a link: the link goes, never what it points to (as for the links inside) */
@@ -1489,6 +1517,7 @@ static void fs_delete_directory_recursively(Ctx *c, const char *path, Save *save
         return;
     }
     delete_tree(path);
+    slot_note(gstr(ARG(0)), 0, MODSTORE_DELETED);
     RET(0);
 }
 HLE(_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc) { save_path_call(c, fs_delete_directory_recursively); }
@@ -1504,6 +1533,7 @@ static void fs_rename_file(Ctx *c, const char *a, const char *b, Save *sa, Save 
         if (sa) save_keep_deleted(sa, deleted);
         save_changed(sa, sa ? ra : a, 'T', "rename source");
         save_changed(sb, sb ? rb : b, (at & FILE_ATTRIBUTE_DIRECTORY) ? 'T' : 'F', "rename target");
+        slot_note(gstr(ARG(1)), 1, MODSTORE_WRITTEN);   /* (a save written beside it and moved over it) */
     } else save_free_notes(&deleted);
     RET(ok ? 0 : R_PATH_NOT_FOUND);
 }

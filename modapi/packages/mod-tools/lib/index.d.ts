@@ -26,7 +26,18 @@ export interface FakeGameOptions {
   strict?: boolean;
   dt?: number;
   echo?: boolean;
+  /** The mod's stored data as an earlier game left it (`storageSnapshot()`): a restart. */
+  storage?: StorageSnapshot;
 }
+
+/** What the disk holds for the mod: its global and profile data, and each slot's committed data. */
+export interface StorageSnapshot {
+  readonly global: object;
+  readonly profile: object;
+  readonly slots: { readonly [slot: string]: object };
+}
+
+export type StorageScope = "global" | "profile" | "save";
 
 export declare class FakeGame {
   constructor(options?: FakeGameOptions);
@@ -52,6 +63,19 @@ export declare class FakeGame {
   /** Before start(): what `version` says for the session. */
   setVersion(partial: Partial<Omit<Version, "api">>): this;
   hasFeature(name: string): boolean;
+  /** The game saves into a slot (default: the playthrough's own, else 0): storage.save's data is committed to it. */
+  saveGame(slot?: number): this;
+  /** The game loads a slot: storage.save holds that slot's committed data. */
+  loadSlot(slot: number): this;
+  /** The game goes back to the last save: storage.save's changes since are dropped. */
+  reload(): this;
+  copySlot(from: number, to: number): this;
+  deleteSlot(slot: number): this;
+  /** The stored data as plain values; for "save" with a slot, that slot's committed data (null when none). */
+  storedData(scope: StorageScope, slot?: number): { [key: string]: longshot.Value } | null;
+  seedStorage(scope: StorageScope, data: { [key: string]: longshot.Value },
+    options?: { schema?: number; modVersion?: string; slot?: number }): this;
+  storageSnapshot(): StorageSnapshot;
   start(): Promise<this>;
   frames(count?: number, options?: { dt?: number }): Promise<this>;
   stop(): this;

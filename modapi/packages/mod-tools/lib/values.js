@@ -30,8 +30,61 @@ export function checkValue(schema, type, value, where) {
         ? where + " must be well-formed text (it has a lone surrogate)" : null;
     case "bytes":
       return Object.prototype.toString.call(value) === "[object Uint8Array]" ? null : where + " must be a Uint8Array";
-    case "value":
-      return null;
+    case "value": {
+      // A structured value (api.toml [value]): JSON's data, refused rather than changed, within the limits. (Log's
+      // parts are a variadic `value` the prelude turns into text first, so they never reach here.) The C adapter
+      // (host/modapi/bindings.c to_json) makes the same refusals with the same messages; a Proxy it refuses too,
+      // which a script cannot tell from here.
+      const limits = schema.value || { depth: 64, bytes: 262144 };
+      const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+      const at = (path, k) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) ? path + "." + k : path + "[" + JSON.stringify(k) + "]";
+      const walk = (v, path, depth) => {
+        if (v === null || typeof v === "boolean")
+          return null;
+        if (typeof v === "number")
+          return Number.isFinite(v) ? null : path + " is " + String(v) + ": a value's numbers are finite";
+        if (typeof v === "string")
+          return lone.test(v) ? path + " is a string with a lone surrogate (it has no UTF-8 form)" : null;
+        if (v === undefined)
+          return path + " is undefined: leave it out, or use null";
+        if (typeof v !== "object")
+          return path + " is a " + typeof v + ": a value is data (null, booleans, numbers, strings, lists, objects)";
+        if (depth >= limits.depth)
+          return path + " is nested deeper than " + limits.depth + " lists and objects";
+        if (Array.isArray(v)) {
+          for (let i = 0; i < v.length; i++) {
+            if (!(i in v))
+              return path + "[" + i + "] is a hole: use null";
+            const err = walk(v[i], path + "[" + i + "]", depth + 1);
+            if (err)
+              return err;
+          }
+          return null;
+        }
+        const proto = Object.getPrototypeOf(v);
+        if (proto !== Object.prototype && proto !== null)
+          return path + " is not a plain object (" + Object.prototype.toString.call(v).slice(8, -1)
+            + "): a value's objects are plain ones, {...}";
+        for (const k of Object.keys(v)) {
+          if (lone.test(k))
+            return at(path, k) + "'s key has a lone surrogate (it has no UTF-8 form)";
+          const err = walk(v[k], at(path, k), depth + 1);
+          if (err)
+            return err;
+        }
+        return null;
+      };
+      const err = walk(value, where, 0);
+      if (err)
+        return err;
+      let bytes = 0;
+      const text = JSON.stringify(value);
+      for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c >= 0xD800 && c <= 0xDBFF ? (i++, 4) : 3;
+      }
+      return bytes > limits.bytes ? where + " is " + bytes + " bytes as JSON, more than " + limits.bytes : null;
+    }
     case "unit":
       return checkValue(schema, type.of, value, where);
     case "feature":

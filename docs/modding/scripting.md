@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `04b9dce166cbcaf5`).
+This guide describes API **0.1** (schema sha256 `c9fe6c5fd53fff9d`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -205,13 +205,15 @@ like everything you publish, carry nothing taken from the game's files.
 | `await game.start()` | Loads the mod: runs its entry module. `frames()` does it when you have not |
 | `await game.frames(n, { dt })` | Steps `n` game frames (default 1), each firing the frame's events in order, then lets the mod's promises settle. `dt`: seconds a frame (default 1/60) |
 | `game.enterMap(map, { age, timeOfDay })` | Puts Link in a map: mode `play`, and Link there (`player.state()` is no longer null) |
-| `game.toTitle()` | Back to the title screen: no map, no Link |
+| `game.toTitle()` | Back to the title screen: no map, no Link, no playthrough in `storage.save` |
 | `game.setState({...})` | Any of [GameState](reference.md#gamestate-record)'s fields but `frame` |
 | `game.setPlayer({...})` | Any of [PlayerState](reference.md#playerstate-record)'s fields but `frame`; `position` and `velocity` may be partial. `setPlayer(null)` takes Link away |
 | `game.setFlag(name, value)` | A flag, which exists from then on (`flags.get` refuses names never set) |
 | `game.setVersion({ longshot, gameBuild })` | What `version` says (before `start()`: it is the same for the whole session) |
 | `game.grant(...)`, `game.revoke(...)` | Permissions. A test starts with the manifest's |
 | `game.removeFeature(...)` | Makes this build lack features, to test your fallback |
+| `game.saveGame(slot)`, `loadSlot(slot)`, `reload()`, `copySlot(a, b)`, `deleteSlot(slot)` | The game's save moments, for `storage.save` ([storage](storage.md#testing-it)) |
+| `game.storedData(scope, slot)`, `game.seedStorage(...)`, `game.storageSnapshot()` | What a mod stored; data as an earlier version left it; the disk, for a restart (`new FakeGame({ storage })`) |
 | `game.logs` | Every line the mod logged: `{ level, text, frame }` (and the game's own line when lines were dropped) |
 | `game.faults`, `game.frame`, `game.time` | Callbacks that threw or ran out of time; frames and fake seconds so far |
 | `new FakeGame({ strict: false })` | Count faults as the game does, stopping the mod after 3 in a minute, instead of failing the test at the first. `longshot-mod test` hands each test a strict game; make a lenient one for the same mod with `new game.constructor({ modDir: game.modDir, manifest: game.manifest, strict: false })` (or import `FakeGame` from `@longshot/mod-tools`) |
@@ -240,12 +242,13 @@ The API is a few modules, each imported by name. *From the schema:*
 <!-- generated:modules -->
 | Module | What it is | Exports | Permission | Reference |
 |---|---|---|---|---|
-| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
+| `longshot` | The API itself: its version, `has()`, the error classes and the types the other modules share. | `LongshotError`, `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `UnknownNameError`, `NewerDataError`, `LimitError`, `HostError`, `version`, `has` | `none` | [longshot](reference.md#longshot) |
 | `longshot/game` | The game as a whole: its state, its flags, and the events of its frame. | `state`, `frame`, `update`, `flags` | `none`, `state.read` | [longshot/game](reference.md#longshotgame) |
 | `longshot/player` | Link. | `state` | `state.read` | [longshot/player](reference.md#longshotplayer) |
 | `longshot/log` | The mod's log. | `debug`, `info`, `warn`, `error` | `none` | [longshot/log](reference.md#longshotlog) |
+| `longshot/storage` | The mod's own data (spec 9.5). | `global`, `profile`, `save` | `storage` | [longshot/storage](reference.md#longshotstorage) |
 
-Reserved for later versions (importing one is refused, naming why): `longshot/ui`, `longshot/ui/jsx-runtime`, `longshot/storage`, `longshot/worker`.
+Reserved for later versions (importing one is refused, naming why): `longshot/ui`, `longshot/ui/jsx-runtime`, `longshot/worker`.
 <!-- /generated:modules -->
 
 Every function is listed with its arguments, result, permission and errors in the [reference](reference.md).
@@ -267,6 +270,9 @@ Some conventions hold everywhere:
 - **Room to grow.** A function that will gain options takes a trailing options record now (an event's `on(listener,
   options)`), so later options are new fields, not new arguments.
 - **Nothing blocks.** Every call answers at once; anything that will have to wait (none yet) will return a Promise.
+  Storage too: reads come from memory and writes reach the disk in the background ([storage](storage.md)).
+- **Data is JSON's.** A [`value`](reference.md#values) (what `storage` keeps) is null, booleans, finite numbers,
+  strings, lists and plain objects; anything else is refused with `BadArgument`, never quietly changed.
 
 ## Worked examples
 
@@ -359,6 +365,7 @@ revoked in the Mods tab, and an update that asks for more is asked about again. 
 | Permission | The player is told | Risk |
 |---|---|---|
 | `state.read` | Can see what happens in your game | low |
+| `storage` | Can keep its own data on this PC | low |
 <!-- /generated:permissions -->
 
 The [permission table](permissions.md) lists which members need each one. Logging, `has`, `version` and the `frame`
@@ -410,7 +417,7 @@ manifest's `requires` keeps the mod off a build that lacks one. The list is clos
 and throws `ArgumentError` for any other, so a typo is caught rather than read as "missing". *From the schema:*
 
 <!-- generated:features -->
-`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`
+`game`, `game.flags`, `game.flags.get`, `game.flags.has`, `game.frame`, `game.state`, `game.state.timeOfDay`, `game.update`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.state`, `player.state.life`, `player.state.maxLife`, `player.state.maxRupees`, `player.state.position`, `player.state.rupees`, `player.state.velocity`, `storage`, `storage.global`, `storage.global.get`, `storage.global.keys`, `storage.global.remove`, `storage.global.schema`, `storage.global.set`, `storage.global.setSchema`, `storage.global.used`, `storage.profile`, `storage.profile.get`, `storage.profile.keys`, `storage.profile.remove`, `storage.profile.schema`, `storage.profile.set`, `storage.profile.setSchema`, `storage.profile.used`, `storage.save`, `storage.save.get`, `storage.save.keys`, `storage.save.remove`, `storage.save.schema`, `storage.save.set`, `storage.save.setSchema`, `storage.save.slot`, `storage.save.used`
 <!-- /generated:features -->
 
 ```js
@@ -457,6 +464,7 @@ The API's errors are classes of the module `longshot`, so a mod tells them apart
 | `PermissionError` | The mod does not hold the permission the call needs. The message names the permission. | `permission` |
 | `NotAvailableError` | The feature does not exist in this game build (`has()` says false). The message names the feature. | `feature` |
 | `UnknownNameError` | A name (a flag, a map, an item) is not in this game build's name list. | `list`, `value` |
+| `NewerDataError` | The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions. |  |
 | `LimitError` | A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once. |  |
 | `HostError` | Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, worth reporting; any call can throw it. (Not the interpreter's own InternalError, which is what running out of memory or time looks like, and which a mod cannot catch.) |  |
 <!-- /generated:errors -->

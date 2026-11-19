@@ -1,0 +1,241 @@
+// The fake game's storage (the `storage` namespace, Modding API spec 9.5 and 9.6): the reference for what
+// host/modapi/storage.c does in the game, with no disk. lib/services.js's storage fakes call it, and lib/fake-game.js
+// gives a test the moments the game makes: a save, a load, a reload, a slot copied or deleted, the title screen.
+//
+// Each scope keeps its values as JSON text, as the game does, so sizes count the same: each key's UTF-8 bytes and its
+// value's JSON text, added up. docs/modding/storage.md is the guide; the limits below are storage.c's.
+
+import { ApiError } from "./services.js";
+
+/** The limits, as host/modapi/storage.c has them (MODSTORE_*). tests/test_modstore.py holds the two together. */
+export const STORAGE_LIMITS = Object.freeze({
+  keyBytes: 256,
+  keys: 8192,
+  global: 16 * 1024 * 1024,
+  profile: 4 * 1024 * 1024,
+  save: 4 * 1024 * 1024,
+});
+
+const SCHEMA_MAX = 2147483647;
+
+/** UTF-8 bytes of a well-formed string. */
+export function utf8Bytes(s) {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80)
+      n += 1;
+    else if (c < 0x800)
+      n += 2;
+    else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) {
+      n += 4;
+      i++;
+    } else
+      n += 3;
+  }
+  return n;
+}
+
+/** "1.2.3" against "1.10.0": -1, 0 or 1, by numbers; a version that is not one sorts first. */
+function compareVersions(a, b) {
+  const pa = String(a).split(/[.+-]/).slice(0, 3).map((x) => Number.parseInt(x, 10) || 0);
+  const pb = String(b).split(/[.+-]/).slice(0, 3).map((x) => Number.parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++)
+    if ((pa[i] ?? 0) !== (pb[i] ?? 0))
+      return (pa[i] ?? 0) < (pb[i] ?? 0) ? -1 : 1;
+  return 0;
+}
+
+/** One scope's data: keys to JSON text, the schema number, the mod version that last wrote it. */
+class Scope {
+  constructor(name, data = new Map(), schema = 0, modVersion = null) {
+    this.name = name;
+    this.data = data;
+    this.schema = schema;
+    this.modVersion = modVersion;
+  }
+
+  clone() {
+    return new Scope(this.name, new Map(this.data), this.schema, this.modVersion);
+  }
+
+  used() {
+    let n = 0;
+    for (const [k, v] of this.data)
+      n += utf8Bytes(k) + utf8Bytes(v);
+    return n;
+  }
+
+  toJSON() {
+    return { schema: this.schema, modVersion: this.modVersion, data: Object.fromEntries(this.data) };
+  }
+
+  static from(name, o) {
+    if (!o)
+      return new Scope(name);
+    return new Scope(name, new Map(Object.entries(o.data ?? {})), o.schema ?? 0, o.modVersion ?? null);
+  }
+}
+
+export class FakeStorage {
+  /**
+   * @param {string} modVersion  the running mod's version (its manifest's)
+   * @param {object} [snapshot]  what storageSnapshot() returned: the disk as a previous run left it
+   */
+  constructor(modVersion, snapshot) {
+    this.modVersion = String(modVersion ?? "0.0.0");
+    this.global = Scope.from("global", snapshot?.global);
+    this.profile = Scope.from("profile", snapshot?.profile);
+    /** @type {Map<number, Scope>} the slots' committed data, as on the disk */
+    this.slots = new Map(Object.entries(snapshot?.slots ?? {}).map(([n, o]) => [Number(n), Scope.from("save", o)]));
+    /** the working data of the playthrough: what storage.save reads and changes */
+    this.work = new Scope("save");
+    /** @type {number | null} */
+    this.slot = null;
+  }
+
+  // ---- what the API's fakes call ----
+
+  scope(name) {
+    return name === "save" ? this.work : this[name];
+  }
+
+  enter(name) {
+    const s = this.scope(name);
+    if (s.modVersion !== null && compareVersions(s.modVersion, this.modVersion) > 0)
+      throw new ApiError("NewerData", `storage.${name}: its data was written by version ${s.modVersion} of this mod, `
+        + `newer than the ${this.modVersion} running: it is kept as it is and not read (update the mod)`);
+    return s;
+  }
+
+  static checkKey(name, key) {
+    const n = utf8Bytes(key);
+    if (n < 1 || n > STORAGE_LIMITS.keyBytes)
+      throw new ApiError("BadArgument", `storage.${name}: a key is 1 to ${STORAGE_LIMITS.keyBytes} bytes of text `
+        + `(this one is ${n})`);
+  }
+
+  get(name, key) {
+    const s = this.enter(name);
+    FakeStorage.checkKey(name, key);
+    const text = s.data.get(key);
+    return text === undefined ? null : JSON.parse(text);
+  }
+
+  set(name, key, value) {
+    const s = this.enter(name);
+    FakeStorage.checkKey(name, key);
+    if (value === null)
+      return this.remove(name, key);
+    const text = JSON.stringify(value);
+    const old = s.data.get(key);
+    if (old === undefined && s.data.size >= STORAGE_LIMITS.keys)
+      throw new ApiError("LimitExceeded", `storage.${name}: a scope holds at most ${STORAGE_LIMITS.keys} keys`);
+    const after = s.used() - (old === undefined ? 0 : utf8Bytes(key) + utf8Bytes(old)) + utf8Bytes(key) + utf8Bytes(text);
+    if (after > STORAGE_LIMITS[name] && after > s.used())
+      throw new ApiError("LimitExceeded", `storage.${name}: ${after} bytes would pass its quota of `
+        + `${STORAGE_LIMITS[name]} (spec 12.6); nothing was changed`);
+    s.data.set(key, text);
+    s.modVersion = this.modVersion;
+  }
+
+  remove(name, key) {
+    const s = this.enter(name);
+    FakeStorage.checkKey(name, key);
+    if (s.data.delete(key))
+      s.modVersion = this.modVersion;
+  }
+
+  keys(name) {
+    // (byte order of the UTF-8 text, as the game sorts them: by code point, which is the same order)
+    return [...this.enter(name).data.keys()].sort((a, b) => {
+      const x = [...a], y = [...b];
+      for (let i = 0; i < Math.min(x.length, y.length); i++)
+        if (x[i] !== y[i])
+          return x[i].codePointAt(0) - y[i].codePointAt(0);
+      return x.length - y.length;
+    });
+  }
+
+  used(name) {
+    return this.enter(name).used();
+  }
+
+  schema(name) {
+    return this.enter(name).schema;
+  }
+
+  setSchema(name, schema) {
+    const s = this.enter(name);
+    if (schema < 0 || schema > SCHEMA_MAX)
+      throw new ApiError("BadArgument", `storage.${name}.setSchema: the schema is from 0 to ${SCHEMA_MAX}`);
+    s.schema = schema;
+    s.modVersion = this.modVersion;
+  }
+
+  // ---- the game's moments (lib/fake-game.js's test helpers) ----
+
+  /** The game saves into a slot: the working data is committed to it, and it is the playthrough's slot now. */
+  save(slot) {
+    // (data the running version may not read stays as it is: the game keeps the newer version's file)
+    if (this.work.modVersion === null || compareVersions(this.work.modVersion, this.modVersion) <= 0)
+      this.slots.set(slot, this.work.clone());
+    this.slot = slot;
+  }
+
+  /** The game reads a slot's save: the playthrough's data is that slot's, as committed; changes since are dropped. */
+  load(slot) {
+    this.work = (this.slots.get(slot) ?? new Scope("save")).clone();
+    this.slot = slot;
+  }
+
+  /** The title screen: no playthrough, no data. */
+  title() {
+    this.work = new Scope("save");
+    this.slot = null;
+  }
+
+  copySlot(from, to) {
+    if (this.slots.has(from))
+      this.slots.set(to, this.slots.get(from).clone());
+    else
+      this.slots.delete(to);
+  }
+
+  deleteSlot(slot) {
+    this.slots.delete(slot);
+    if (this.slot === slot)
+      this.slot = null;
+  }
+
+  // ---- seeing and seeding it ----
+
+  /** The data as plain values: a scope's, a slot's committed one (save with a slot), or the playthrough's (save). */
+  read(name, slot) {
+    const s = name === "save" ? (slot === undefined ? this.work : this.slots.get(slot)) : this[name];
+    if (!s)
+      return null;
+    return Object.fromEntries([...s.data].map(([k, v]) => [k, JSON.parse(v)]));
+  }
+
+  /** Puts data in a scope as if a run of the mod had left it (for a migration's test): a slot's for save. */
+  seed(name, data, { schema = 0, modVersion = this.modVersion, slot } = {}) {
+    const s = new Scope(name, new Map(Object.entries(data).map(([k, v]) => [k, JSON.stringify(v)])), schema, modVersion);
+    if (name === "save") {
+      if (slot === undefined)
+        throw new Error("seedStorage(\"save\", ...): name the slot ({ slot: 0 }); loadSlot(0) then reads it");
+      this.slots.set(slot, s);
+    } else if (name === "global" || name === "profile") {
+      this[name] = s;
+    } else {
+      throw new Error(`seedStorage: no scope ${JSON.stringify(name)} (global, profile, save)`);
+    }
+  }
+
+  /** What would be on the disk: the global and profile data and every slot's committed data, not the playthrough's. */
+  snapshot() {
+    return JSON.parse(JSON.stringify({
+      global: this.global, profile: this.profile, slots: Object.fromEntries(this.slots),
+    }));
+  }
+}

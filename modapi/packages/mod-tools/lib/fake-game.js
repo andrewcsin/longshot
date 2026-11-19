@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
 import { ApiError, constants as constantValues, events as eventPayloads, services } from "./services.js";
+import { FakeStorage } from "./storage.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -138,6 +139,11 @@ function inside(root, file) {
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+function checkSlot(what, slot) {
+  if (!Number.isSafeInteger(slot) || slot < 0 || slot > 99)
+    throw new Error(`${what}: a slot is a number from 0 to 99, the game's slot_00 to slot_99`);
+}
+
 // How long the mod's entry or one round of listeners may run before it counts as a fault. Far above the game's
 // 5 ms a callback (spec 7.5): this catches a loop that never ends, not a slow frame.
 const RUN_LIMIT_MS = 2000;
@@ -152,6 +158,7 @@ export class FakeGame {
    *                                     way the game does and stop the mod after 3 in a minute (spec 7.5)
    * @param {number} [options.dt]        seconds per game frame (default 1/60)
    * @param {boolean} [options.echo]     also print the mod's log lines
+   * @param {object} [options.storage]  the mod's stored data as an earlier game left it (storageSnapshot()): a restart
    */
   constructor(options = {}) {
     this.modDir = path.resolve(options.modDir ?? ".");
@@ -190,6 +197,7 @@ export class FakeGame {
     this._subscribers = new Map();
     this._logWindow = { second: -1, lines: 0, dropped: 0 };
     this._faultsReported = 0;
+    this._storage = new FakeStorage(this.manifest.version, options.storage);
   }
 
   // ---- what a test scripts ----
@@ -260,11 +268,77 @@ export class FakeGame {
     return this.setPlayer({});
   }
 
-  /** Back to the title screen: no map, no Link. */
+  /** Back to the title screen: no map, no Link, and no playthrough's data in storage.save. */
   toTitle() {
     this._state = { mode: "title", map: null, age: null, timeOfDay: null };
     this._player = null;
+    this._storage.title();
     return this;
+  }
+
+  // ---- the save slots and storage (docs/modding/storage.md) ----
+
+  /**
+   * The game saves into a slot (default: the playthrough's own, else 0): storage.save's data as it is now is
+   * committed to it, as the game commits it with its own save.
+   */
+  saveGame(slot = this._storage.slot ?? 0) {
+    checkSlot("saveGame", slot);
+    this._storage.save(slot);
+    return this;
+  }
+
+  /** The game loads a slot from the file select: storage.save holds that slot's committed data. */
+  loadSlot(slot) {
+    checkSlot("loadSlot", slot);
+    this._storage.load(slot);
+    return this;
+  }
+
+  /** The game goes back to the last save (it reads the slot's save again): changes since then are dropped. */
+  reload() {
+    if (this._storage.slot === null)
+      throw new Error("reload: no slot is loaded (loadSlot or saveGame first)");
+    this._storage.load(this._storage.slot);
+    return this;
+  }
+
+  /** A slot copied, as the launcher or the game's file select does: its mod data goes with it. */
+  copySlot(from, to) {
+    checkSlot("copySlot", from);
+    checkSlot("copySlot", to);
+    this._storage.copySlot(from, to);
+    return this;
+  }
+
+  /** A slot deleted: its mod data goes with it. */
+  deleteSlot(slot) {
+    checkSlot("deleteSlot", slot);
+    this._storage.deleteSlot(slot);
+    return this;
+  }
+
+  /**
+   * The mod's stored data as plain values: "global", "profile", or "save" (the playthrough's, uncommitted changes
+   * included; with a slot, that slot's committed data, or null when it has none).
+   */
+  storedData(scope, slot) {
+    return this._storage.read(scope, slot);
+  }
+
+  /**
+   * Puts data in storage as an earlier run left it, for a migration's test: { schema, modVersion } say which shape
+   * and which version of the mod wrote it (a newer modVersion than the manifest's is refused: NewerData), and
+   * { slot } which slot's for "save".
+   */
+  seedStorage(scope, data, options = {}) {
+    this._storage.seed(scope, data, options);
+    return this;
+  }
+
+  /** What the disk holds (global, profile, every slot's committed data): a later game's `storage` option. */
+  storageSnapshot() {
+    return this._storage.snapshot();
   }
 
   /** Sets a flag; a flag exists in the fake game's name list once set. */

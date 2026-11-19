@@ -45,6 +45,8 @@ ROOT_NS = "longshot"        # the namespace of the module "longshot"
 ROOT_MODULE = "longshot"
 SUBSCRIBE_OPTIONS = "SubscribeOptions"   # the options record every event's on() takes
 SCALARS = {"bool", "int", "number", "string", "bytes", "value", "feature"}
+# What a list result may hold, with its C list type (lsapi_<x>_list) and the scratch field it lands in
+LIST_ITEMS = {"bool": "bool", "int": "int", "number": "number", "string": "str"}
 RISKS = ["low", "medium", "high", "unsafe"]
 # The errors the bindings raise themselves (the base and these must exist)
 NEEDED_ERRORS = {"argument": "ArgumentError", "context": "ContextError", "permission": "PermissionError",
@@ -73,7 +75,7 @@ RESERVED = set("""
 
 # Type names the outputs already use, or that would shadow a JavaScript global in the declarations
 RESERVED_TYPES = set("""
-    Feature Permission ErrorName Subscription Event Opt RequiredFeatures Module
+    Feature Permission ErrorName Subscription Event Opt RequiredFeatures Module Value
     Object Function Array String Number Boolean Symbol BigInt Error Promise Map Set WeakMap WeakSet WeakRef RegExp
     Date JSON Math Reflect Proxy ArrayBuffer DataView Uint8Array Int8Array Uint16Array Int16Array Uint32Array
     Int32Array Float32Array Float64Array Iterator Record Partial Readonly ErrorOptions InternalError TypeError
@@ -217,7 +219,7 @@ def load():
         raise SchemaError("modapi/schema needs api.toml and types.toml")
 
     api = raw["api.toml"]
-    keys("api.toml", api, ["api"], ["module", "context", "thread", "phase", "error", "permission"])
+    keys("api.toml", api, ["api"], ["module", "context", "thread", "phase", "error", "permission", "value"])
     keys("api.toml [api]", api["api"], ["version", "namespaces"])
     version = text("api.version", api["api"]["version"])
     if not VERSION.match(version) or not version.startswith("0."):
@@ -286,6 +288,15 @@ def load():
         check_since("permission " + p["name"], p["since"], version)
     if not s["contexts"] or not s["phases"]:
         fail("api.toml", "needs at least one context and one phase")
+    # the limits of a structured value (a `value` parameter or result that is not log's parts)
+    s["value"] = None
+    if "value" in api:
+        v = api["value"]
+        keys("api.toml [value]", v, ["depth", "bytes", "doc"])
+        for k, lo, hi in (("depth", 1, 255), ("bytes", 64, 1 << 24)):
+            if not isinstance(v[k], int) or isinstance(v[k], bool) or not lo <= v[k] <= hi:
+                fail("api.toml [value]", "%s must be a whole number from %d to %d" % (k, lo, hi))
+        s["value"] = {"depth": v["depth"], "bytes": v["bytes"], "doc": text("api.toml [value].doc", v["doc"])}
 
     # types
     types = raw["types.toml"]
@@ -448,18 +459,25 @@ def load():
                 variadic = bool(p.get("variadic", False))
                 if variadic and j != len(f["params"]) - 1:
                     fail(pw, "only the last parameter can be variadic")
-                if t["kind"] == "value" and not variadic:
-                    fail(pw, "a 'value' parameter must be variadic (it is for log's parts)")
-                if t["kind"] == "feature" and variadic:
-                    fail(pw, "a 'feature' parameter is not variadic")
-                params.append({"name": p["name"], "type": t, "doc": text(pw, p["doc"]), "variadic": variadic})
+                if variadic and t["kind"] != "value":
+                    fail(pw, "only a 'value' parameter can be variadic (log's parts)")
+                # a `value` that is not variadic is a structured value: data, crossing as JSON text (api.toml [value])
+                structured = t["kind"] == "value" and not variadic
+                if structured and s["value"] is None:
+                    fail(pw, "a structured 'value' parameter needs api.toml's [value] limits")
+                params.append({"name": p["name"], "type": t, "doc": text(pw, p["doc"]), "variadic": variadic,
+                               "structured": structured})
             returns = None
             if "returns" in f:
                 keys(where + " returns", f["returns"], ["type", "doc"])
                 returns = {"type": parse_type(where + " returns", f["returns"]["type"], records, enums, units),
                            "doc": text(where + " returns", f["returns"]["doc"])}
-                if returns["type"]["kind"] in ("value", "list", "bytes", "feature"):
-                    fail(where, "%s returns are not supported by the bindings yet" % type_text(returns["type"]))
+                rt = returns["type"]
+                if rt["kind"] in ("bytes", "feature") or (rt["kind"] == "list" and rt["of"]["kind"] not in LIST_ITEMS):
+                    fail(where, "%s returns are not supported by the bindings yet (a list result holds %s)"
+                         % (type_text(rt), ", ".join(sorted(LIST_ITEMS))))
+                if rt["kind"] == "value" and s["value"] is None:
+                    fail(where, "a 'value' result needs api.toml's [value] limits")
                 rec = record_of(returns["type"])
                 if rec and records[rec].get("options"):
                     fail(where, "an options record is only an argument")
@@ -620,7 +638,8 @@ def module_exports(s, m):
 
 C_BUILTIN_TYPES = set("""str bytes handle value value_kind status context thread phase phase_info permission
     permission_info risk feature type_kind enum_desc field_desc record_desc scratch result ctx thunk function
-    function_id event_id event_info constant const_thunk module namespace""".split())
+    function_id event_id event_info constant const_thunk module namespace json bool_list int_list number_list
+    str_list""".split())
 C_SCRATCH = {"b", "i", "n", "s"}
 
 
@@ -698,6 +717,235 @@ def c_perm(p):
     return "LSAPI_PERM_" + (c_upper(p) if p != "none" else "NONE")
 
 
+def c_result_type(t):
+    """The C type a service writes a result of type t into"""
+    if t["kind"] == "value":
+        return "lsapi_json"
+    if t["kind"] == "list":
+        return "lsapi_%s_list" % LIST_ITEMS[t["of"]["kind"]]
+    return c_type(t)
+
+
+# The scanner of a structured value's JSON text (longshot_api.h's lsapi_json_scan), in the header's implementation
+C_JSON = r"""/* ---- structured values: their JSON text, checked (LSAPI_VALUE_DEPTH, LSAPI_VALUE_BYTES) ---- */
+
+static inline size_t lsapi_json_ws(const char *p, size_t n, size_t i)
+{
+    while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\n' || p[i] == '\r'))
+        i++;
+    return i;
+}
+
+/* A string at p (its opening quote), with both quotes: its bytes, or 0 */
+static inline size_t lsapi_json_string(const char *p, size_t n)
+{
+    size_t i = 1;
+    bool high = false;  /* an escaped high surrogate waits for its low one */
+    while (i < n) {
+        unsigned char c = (unsigned char)p[i];
+        if (c == '"')
+            return high ? 0 : i + 1;
+        if (c < 0x20)
+            return 0;
+        if (c == '\\') {
+            if (i + 1 >= n)
+                return 0;
+            c = (unsigned char)p[i + 1];
+            if (c == 'u') {
+                unsigned u = 0;
+                if (i + 6 > n)
+                    return 0;
+                for (size_t k = 2; k < 6; k++) {
+                    const unsigned char h = (unsigned char)p[i + k];
+                    const unsigned d = h >= '0' && h <= '9' ? h - 0x30u : h >= 'a' && h <= 'f' ? h - 0x57u
+                                     : h >= 'A' && h <= 'F' ? h - 0x37u : 16u;
+                    if (d > 15)
+                        return 0;
+                    u = u * 16 + d;
+                }
+                if (u >= 0xDC00 && u <= 0xDFFF) {
+                    if (!high)
+                        return 0;
+                    high = false;
+                } else {
+                    if (high)
+                        return 0;
+                    high = u >= 0xD800 && u <= 0xDBFF;
+                }
+                i += 6;
+                continue;
+            }
+            if (high || !(c == '"' || c == '\\' || c == '/' || c == 'b' || c == 'f' || c == 'n' || c == 'r' || c == 't'))
+                return 0;
+            i += 2;
+            continue;
+        }
+        if (high)
+            return 0;
+        const size_t m = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        if (!m || i + m > n)
+            return 0;
+        const lsapi_str one = {p + i, m};
+        if (!lsapi_utf8_ok(one))
+            return 0;
+        i += m;
+    }
+    return 0;
+}
+
+/* A number at p: its bytes, or 0 when it is not JSON's grammar or is beyond a double's range (an infinity) */
+static inline size_t lsapi_json_number(const char *p, size_t n)
+{
+    static const char most[] = "17976931348623157";  /* the largest double's digits, x 10^308 */
+    char digits[20];
+    size_t i = 0, nd = 0, sig_int = 0, lead_zeros = 0;
+    long e = 0;
+    bool any = false, neg_e = false;
+    if (i < n && p[i] == '-')
+        i++;
+    if (i >= n || p[i] < '0' || p[i] > '9')
+        return 0;
+    if (p[i] == '0') {
+        i++;
+    } else {
+        for (; i < n && p[i] >= '0' && p[i] <= '9'; i++, sig_int++)
+            if (nd < sizeof digits)
+                digits[nd++] = p[i];
+        any = true;
+    }
+    if (i < n && p[i] == '.') {
+        i++;
+        if (i >= n || p[i] < '0' || p[i] > '9')
+            return 0;
+        for (; i < n && p[i] >= '0' && p[i] <= '9'; i++) {
+            if (!any && p[i] == '0') {
+                lead_zeros++;
+                continue;
+            }
+            any = true;
+            if (nd < sizeof digits)
+                digits[nd++] = p[i];
+        }
+    }
+    if (i < n && (p[i] == 'e' || p[i] == 'E')) {
+        i++;
+        if (i < n && (p[i] == '+' || p[i] == '-'))
+            neg_e = p[i++] == '-';
+        if (i >= n || p[i] < '0' || p[i] > '9')
+            return 0;
+        for (; i < n && p[i] >= '0' && p[i] <= '9'; i++)
+            if (e < 100000)
+                e = e * 10 + (p[i] - '0');
+    }
+    if (!any)
+        return i;  /* (a zero) */
+    /* the power of ten of the first significant digit */
+    const long e10 = (sig_int ? (long)sig_int - 1 : -(long)lead_zeros - 1) + (neg_e ? -e : e);
+    if (e10 < 308)
+        return i;
+    if (e10 > 308)
+        return 0;
+    for (size_t k = 0; k < nd || k < sizeof most - 1; k++) {
+        const char a = k < nd ? digits[k] : '0', b = k < sizeof most - 1 ? most[k] : '0';
+        if (a != b)
+            return a < b ? i : 0;
+    }
+    return i;
+}
+
+size_t lsapi_json_scan(const char *p, size_t n, unsigned max_depth)
+{
+    unsigned char open[255];  /* '[' or '{', each level open */
+    unsigned depth = 0;
+    size_t i = 0, k = 0;
+    unsigned char c = 0;
+    if (max_depth > sizeof open)
+        max_depth = sizeof open;
+    for (;;) {
+        /* a value at i */
+        if (i >= n)
+            return 0;
+        c = (unsigned char)p[i];
+        if (c == '{' || c == '[') {
+            if (depth >= max_depth)
+                return 0;
+            open[depth++] = c;
+            i = lsapi_json_ws(p, n, i + 1);
+            if (i < n && (unsigned char)p[i] == (c == '{' ? '}' : ']')) {
+                depth--;
+                i++;
+            } else if (c == '{') {
+                goto key;
+            } else {
+                continue;
+            }
+        } else if (c == '"') {
+            if (!(k = lsapi_json_string(p + i, n - i)))
+                return 0;
+            i += k;
+        } else if (c == '-' || (c >= '0' && c <= '9')) {
+            if (!(k = lsapi_json_number(p + i, n - i)))
+                return 0;
+            i += k;
+        } else {
+            static const char *const words[3] = {"true", "false", "null"};
+            size_t w = 0;
+            for (; w < 3; w++) {
+                for (k = 0; words[w][k] && i + k < n && p[i + k] == words[w][k]; k++) {}
+                if (!words[w][k])
+                    break;
+            }
+            if (w == 3)
+                return 0;
+            i += k;
+        }
+        /* after a value: the end, the next member, or the container's end */
+        for (;;) {
+            if (!depth)
+                return i;
+            i = lsapi_json_ws(p, n, i);
+            if (i >= n)
+                return 0;
+            c = (unsigned char)p[i];
+            if (c == (open[depth - 1] == '{' ? '}' : ']')) {
+                depth--;
+                i++;
+                continue;
+            }
+            if (c != ',')
+                return 0;
+            i = lsapi_json_ws(p, n, i + 1);
+            if (open[depth - 1] == '{')
+                goto key;
+            break;
+        }
+        continue;
+    key:
+        if (i >= n || p[i] != '"' || !(k = lsapi_json_string(p + i, n - i)))
+            return 0;
+        i = lsapi_json_ws(p, n, i + k);
+        if (i >= n || p[i] != ':')
+            return 0;
+        i = lsapi_json_ws(p, n, i + 1);
+    }
+}
+
+static inline bool lsapi_json_ok(lsapi_json s)
+{
+    return s.len && s.ptr && s.len <= LSAPI_VALUE_BYTES && lsapi_json_scan(s.ptr, s.len, LSAPI_VALUE_DEPTH) == s.len;
+}
+
+static inline bool lsapi_arg_json(const lsapi_value *v, lsapi_json *out)
+{
+    if (v->kind != LSAPI_V_JSON || !lsapi_json_ok(v->as.s))
+        return false;
+    *out = v->as.s;
+    return true;
+}
+
+"""
+
+
 def emit_header(s):
     o = []
     w = o.append
@@ -728,9 +976,14 @@ def emit_header(s):
     w("/* A game object or a mod's resource: an id and a generation, never a pointer (spec 9.2). */\n")
     w("typedef struct lsapi_handle { uint32_t id; uint32_t generation; } lsapi_handle;\n")
     w("struct lsapi_record_desc;\n\n")
+    w("/* How an adapter reads a record result field by field, or a list result's items, without knowing the function. */\n")
+    w("typedef enum lsapi_type_kind {\n    LSAPI_T_BOOL,\n    LSAPI_T_INT,\n    LSAPI_T_NUMBER,\n    LSAPI_T_STRING,\n"
+      "    LSAPI_T_ENUM,\n    LSAPI_T_RECORD\n} lsapi_type_kind;\n\n")
     w("typedef enum lsapi_value_kind {\n    LSAPI_V_NULL,\n    LSAPI_V_BOOL,\n    LSAPI_V_INT,\n    LSAPI_V_NUMBER,\n"
       "    LSAPI_V_STRING,\n    LSAPI_V_BYTES,\n    LSAPI_V_HANDLE,\n    LSAPI_V_RECORD,\n"
-      "    LSAPI_V_TEXT  /* any other script value, given as the text the runtime prints for it (log's parts) */\n"
+      "    LSAPI_V_TEXT,  /* any other script value, given as the text the runtime prints for it (log's parts) */\n"
+      "    LSAPI_V_JSON,  /* a structured value (a `value` parameter or result) as JSON text: lsapi_json */\n"
+      "    LSAPI_V_LIST   /* a list result: count items of one scalar kind, a C array */\n"
       "} lsapi_value_kind;\n\n")
     w("/* One value crossing between a script and the host. The adapter makes these from its arguments (LSAPI_V_INT\n")
     w("   only for a value its language knows is whole; a whole LSAPI_V_NUMBER is accepted for an int too), and turns\n")
@@ -738,9 +991,23 @@ def emit_header(s):
     w("typedef struct lsapi_value {\n    lsapi_value_kind kind;\n    union {\n        bool b;\n        int64_t i;\n"
       "        double n;\n        lsapi_str s;  /* LSAPI_V_STRING and LSAPI_V_TEXT */\n        lsapi_bytes bytes;\n"
       "        lsapi_handle handle;\n        struct { const struct lsapi_record_desc *desc; const void *data; } record;\n"
+      "        struct { lsapi_type_kind item; const void *items; size_t count; } list;  /* LSAPI_V_LIST */\n"
       "    } as;\n} lsapi_value;\n\n")
     w("/* The largest whole number every language holds exactly (an int's range). */\n")
     w("#define LSAPI_INT_MAX 9007199254740991LL\n\n")
+    w("/* A list result's items: a C array the service owns, valid until the next call on the same lsapi_ctx. */\n")
+    for item, c in (("bool", "bool"), ("int", "int64_t"), ("number", "double"), ("str", "lsapi_str")):
+        w("typedef struct lsapi_%s_list { const %s *ptr; size_t len; } lsapi_%s_list;\n" % (item, c, item))
+    w("\n")
+    if s["value"]:
+        w(c_comment("A structured value: %s" % s["value"]["doc"]))
+        w("typedef lsapi_str lsapi_json;\n")
+        w("#define LSAPI_VALUE_DEPTH %d  /* arrays and objects inside each other, at most */\n" % s["value"]["depth"])
+        w("#define LSAPI_VALUE_BYTES %d  /* its JSON text, at most */\n" % s["value"]["bytes"])
+        w("/* The bytes of the one well-formed JSON value at p (RFC 8259; no white space before it, none after it counted), or\n"
+          "   0: strings UTF-8 with no lone surrogate (escaped or not), numbers finite as doubles, arrays and objects at most\n"
+          "   max_depth (up to 255) inside each other. The bindings' check of a structured value, and a reader's of stored ones. */\n")
+        w("size_t lsapi_json_scan(const char *p, size_t n, unsigned max_depth);\n\n")
 
     def enum_block(tname, prefix, names, docs=None, count=True):
         w("typedef enum %s {\n" % tname)
@@ -833,9 +1100,6 @@ def emit_header(s):
         w("} lsapi_%s;\n\n" % c_ident(r["name"]))
     records = [r for r in s["records"] if not r["options"]]
 
-    w("/* How an adapter reads a record result, field by field, without knowing the record. */\n")
-    w("typedef enum lsapi_type_kind {\n    LSAPI_T_BOOL,\n    LSAPI_T_INT,\n    LSAPI_T_NUMBER,\n    LSAPI_T_STRING,\n"
-      "    LSAPI_T_ENUM,\n    LSAPI_T_RECORD\n} lsapi_type_kind;\n")
     w("typedef struct lsapi_enum_desc { const char *name; const char *const *values; size_t count; } lsapi_enum_desc;\n")
     w("typedef struct lsapi_field_desc {\n    const char *name;\n    lsapi_type_kind kind;\n"
       "    const lsapi_enum_desc *enum_desc;  /* LSAPI_T_ENUM; the C field is that enum */\n"
@@ -854,7 +1118,9 @@ def emit_header(s):
     # scratch: storage for every kind of result
     w("/* Room for any function's (or constant's) result; the adapter keeps one per call, and a record result points\n"
       "   into it. */\n")
-    w("typedef union lsapi_scratch {\n    bool b;\n    int64_t i;\n    double n;\n    lsapi_str s;\n")
+    w("typedef union lsapi_scratch {\n    bool b;\n    int64_t i;\n    double n;\n    lsapi_str s;  /* a string, or a JSON value's text */\n")
+    for item in ("bool", "int", "number", "str"):
+        w("    lsapi_%s_list %s_list;\n" % (item, item))
     for e in s["enums"]:
         w("    lsapi_%s %s;\n" % (c_ident(e["name"]), c_ident(e["name"])))
     for r in records:
@@ -899,6 +1165,8 @@ def emit_header(s):
                 if p["variadic"]:
                     args.append("const %s *%s, size_t %s_count" % (c_type(p["type"]), c_ident(p["name"]),
                                                                     c_ident(p["name"])))
+                elif p["structured"]:
+                    args.append("lsapi_json %s" % c_ident(p["name"]))
                 else:
                     args.append("%s %s" % (c_type(p["type"]), c_ident(p["name"])))
             if f["returns"]:
@@ -906,7 +1174,7 @@ def emit_header(s):
                 if t["kind"] == "optional":
                     args.append("bool *present")
                     t = t["of"]
-                args.append("%s *out" % c_type(t))
+                args.append("%s *out" % c_result_type(t))
             w("lsapi_status lsapi_impl_%s(%s);\n" % (c_ident(f["path"]), ", ".join(args)))
     w("\n")
     w("typedef lsapi_status (*lsapi_thunk)(lsapi_ctx *ctx, const lsapi_value *args, size_t argc, lsapi_result *res,\n"
@@ -916,7 +1184,9 @@ def emit_header(s):
       "    lsapi_permission permission;\n    unsigned contexts;  /* LSAPI_IN(...) bits */\n"
       "    lsapi_feature feature;\n    uint16_t since_major, since_minor;\n"
       "    bool cache_frame;  /* the result is frozen and the same within a game frame (the adapter keeps it) */\n"
-      "    lsapi_thunk call;\n} lsapi_function;\n")
+      "    lsapi_thunk call;\n"
+      "    uint32_t json_args;  /* bit i: fixed argument i is a structured value, which the adapter gives as LSAPI_V_JSON */\n"
+      "} lsapi_function;\n")
     w("extern const lsapi_function lsapi_functions[LSAPI_FN_COUNT];\n\n")
     for f in fns:
         w("lsapi_status lsapi_call_%s(lsapi_ctx *ctx, const lsapi_value *args, size_t argc, lsapi_result *res,\n"
@@ -1098,12 +1368,21 @@ def emit_header(s):
       "    case LSAPI_V_HANDLE:\n        return true;\n    default:\n        return false;  /* records and bytes are given as text */\n"
       "    }\n}\n\n")
 
+    if s["value"]:
+        w(C_JSON)
     w("/* A service's status, and what it returned, are checked too: a host bug is HostError, never a bad value\n"
       "   handed to a script. */\n")
     w("static inline lsapi_status lsapi_done(lsapi_status st)\n{\n"
       "    return (unsigned)st < (unsigned)LSAPI_STATUS_COUNT ? st : %s;\n}\n\n" % E_HOST)
     w("static inline bool lsapi_int_ok(int64_t i)\n{\n    return i >= -LSAPI_INT_MAX && i <= LSAPI_INT_MAX;\n}\n\n")
     w("static inline bool lsapi_str_ok(lsapi_str s)\n{\n    return (!s.len || s.ptr) && lsapi_utf8_ok(s);\n}\n\n")
+    for item, check in (("bool", None), ("int", "lsapi_int_ok(l->ptr[i])"), ("number", "isfinite(l->ptr[i])"),
+                        ("str", "lsapi_str_ok(l->ptr[i])")):
+        w("static inline bool lsapi_valid_%s_list(const lsapi_%s_list *l)\n{\n    if (l->len && !l->ptr)\n"
+          "        return false;\n" % (item, item))
+        if check:
+            w("    for (size_t i = 0; i < l->len; i++)\n        if (!%s)\n            return false;\n" % check)
+        w("    return true;\n}\n\n")
 
     def valid_expr(t, ref):
         t = base_type(t)
@@ -1120,6 +1399,10 @@ def emit_header(s):
             return "(unsigned)%s < (unsigned)LSAPI_%s_COUNT" % (ref, c_upper(t["name"]))
         if k == "record":
             return "lsapi_valid_%s(&%s)" % (c_ident(t["name"]), ref)
+        if k == "value":
+            return "lsapi_json_ok(%s)" % ref
+        if k == "list":
+            return "lsapi_valid_%s_list(&%s)" % (LIST_ITEMS[t["of"]["kind"]], ref)
         raise AssertionError(k)
 
     for r in records:
@@ -1158,11 +1441,18 @@ def emit_header(s):
         if k == "record":
             return ("res->value.kind = LSAPI_V_RECORD;\n        res->value.as.record.desc = &lsapi_%s_desc;\n"
                     "        res->value.as.record.data = &%s;" % (c_ident(t["name"]), var))
+        if k == "value":
+            return "res->value.kind = LSAPI_V_JSON;\n        res->value.as.s = %s;" % var
+        if k == "list":
+            return ("res->value.kind = LSAPI_V_LIST;\n        res->value.as.list.item = %s;\n"
+                    "        res->value.as.list.items = %s.ptr;\n        res->value.as.list.count = %s.len;"
+                    % (kinds[t["of"]["kind"]], var, var))
         raise AssertionError(k)
 
     def scratch_field(t):
         t = base_type(t)
-        return {"bool": "b", "int": "i", "number": "n", "string": "s"}.get(t["kind"]) or c_ident(t["name"])
+        return {"bool": "b", "int": "i", "number": "n", "string": "s", "value": "s"}.get(t["kind"]) \
+            or ("%s_list" % LIST_ITEMS[t["of"]["kind"]] if t["kind"] == "list" else None) or c_ident(t["name"])
 
     for n in nss:
         for f in n["functions"]:
@@ -1187,6 +1477,12 @@ def emit_header(s):
                 t = base_type(p["type"])
                 a = "a%d" % i
                 k = t["kind"]
+                if p["structured"]:
+                    w("    lsapi_json %s;\n" % a)
+                    w("    if (!lsapi_arg_json(&args[%d], &%s)) {\n" % (i, a))
+                    w("        res->arg = %d;\n        return %s;\n    }\n" % (i, E_ARG))
+                    call.append(a)
+                    continue
                 if k == "enum":
                     w("    int %s_index;\n" % a)
                     w("    if (!lsapi_arg_enum(&args[%d], &lsapi_%s_desc, &%s_index)) {\n" % (i, c_ident(t["name"]), a))
@@ -1254,9 +1550,10 @@ def emit_header(s):
             ma, mi = f["since"].split(".")
             contexts = " | ".join("LSAPI_IN(LSAPI_CONTEXT_%s)" % c_upper(c) for c in f["contexts"])
             feat = "LSAPI_FEATURE_" + c_upper(f["feature"]) if f["feature"] else "LSAPI_FEATURE_NONE"
-            w("    { %s, %d, %s, %s, %s, %s, %s, %s, %s, lsapi_call_%s },\n" % (
+            json_args = sum(1 << i for i, p in enumerate(f["params"]) if p["structured"])
+            w("    { %s, %d, %s, %s, %s, %s, %s, %s, %s, lsapi_call_%s, %#xu },\n" % (
                 c_str(f["path"]), ns_index[n["name"]], c_str(f["name"]), c_perm(f["permission"]), contexts, feat, ma, mi,
-                "true" if f["cache"] == "frame" else "false", c_ident(f["path"])))
+                "true" if f["cache"] == "frame" else "false", c_ident(f["path"]), json_args))
     w("};\n\n")
     w("const lsapi_event_info lsapi_events[LSAPI_EVENT_COUNT] = {\n")
     for e in evs:
@@ -1291,7 +1588,7 @@ def ts_type(t, feature=None):
         inner = "readonly (%s)[]" % inner if " " in inner else "readonly %s[]" % inner
     else:
         inner = {"bool": "boolean", "int": "number", "number": "number", "string": "string", "bytes": "Uint8Array",
-                 "value": "unknown", "feature": "Feature"}.get(k) or t["name"]
+                 "value": "Value", "feature": "Feature"}.get(k) or t["name"]
     return 'Opt<"%s", %s>' % (feature, inner) if feature else inner
 
 
@@ -1347,7 +1644,8 @@ def emit_dts(s):
         return wrap(item["doc"]) + [""] + extra + ["@since %s" % item["since"]]
 
     def fn_sig(f):
-        params = ", ".join(("...%s: %s[]" % (p["name"], ts_type(p["type"]))) if p["variadic"]
+        params = ", ".join(("...%s: %s[]" % (p["name"], "unknown" if p["type"]["kind"] == "value"
+                                               else ts_type(p["type"]))) if p["variadic"]
                            else "%s: %s" % (p["name"], ts_type(p["type"])) for p in f["params"])
         ret = ts_type(f["returns"]["type"]) if f["returns"] else "void"
         return "%s(%s): %s" % (f["name"], params, ret)
@@ -1395,6 +1693,12 @@ def emit_dts(s):
     w(ind + "export type Permission = %s;\n\n" % " | ".join(json.dumps(p["name"]) for p in s["permissions"]))
     w(ts_doc(["The `name` of an error the API throws: one of its classes below (never the base)."], ind))
     w(ind + "export type ErrorName = %s;\n\n" % " | ".join(json.dumps(e["name"]) for e in s["thrown"]))
+    if s["value"]:
+        w(ts_doc(wrap("A structured value: " + s["value"]["doc"]) + ["", "Limits: at most %d arrays and objects inside "
+                 "each other, and %d bytes as JSON text." % (s["value"]["depth"], s["value"]["bytes"]),
+                 "Give it a `type` alias rather than an `interface` for your own shapes: TypeScript lets a type alias, not "
+                 "an interface, stand for an object of string keys."], ind))
+        w(ind + "export type Value = null | boolean | number | string | readonly Value[] | { readonly [key: string]: Value };\n\n")
     w(ts_doc(["What an event's `on()` returns. `off()` ends it, and so does leaving a `using` block (the same",
               "function as `[Symbol.dispose]`); calling it twice does nothing. Stopping a mod ends them all (spec 7.6)."],
              ind))
@@ -1516,6 +1820,7 @@ def emit_json(s):
         "phases": [{"name": p["name"], "thread": p["thread"]} for p in s["phases"]],
         "errors": [{"name": e["name"], "base": e["base"], "fields": [f["name"] for f in e["fields"]]}
                    for e in s["errors"]],
+        "value": {"depth": s["value"]["depth"], "bytes": s["value"]["bytes"]} if s["value"] else None,
         "permissions": [{"name": p["name"], "risk": p["risk"], "told": p["told"], "since": p["since"]}
                         for p in s["permissions"]],
         "features": s["features"],
@@ -1533,8 +1838,8 @@ def emit_json(s):
                           for c in n["constants"]],
             "functions": [{"name": f["name"], "path": f["path"], "permission": f["permission"],
                            "contexts": f["contexts"], "feature": f["feature"],
-                           "params": [{"name": p["name"], "type": p["type"], "variadic": p["variadic"]}
-                                      for p in f["params"]],
+                           "params": [{"name": p["name"], "type": p["type"], "variadic": p["variadic"],
+                                       "structured": p["structured"]} for p in f["params"]],
                            "returns": f["returns"]["type"] if f["returns"] else None,
                            "cache": f["cache"],
                            "unknownName": ({"list": f["unknown_name"]["list"], "param": f["unknown_name"]["index"]}
@@ -1582,6 +1887,8 @@ def md_type_link(t):
         return "[%s](#%s)" % (t["name"], md_anchor("%s (%s)" % (t["name"], k)))
     if k == "feature":
         return "[`feature`](#features)"
+    if k == "value":
+        return "[`value`](#values)"
     return "`%s`" % k
 
 
@@ -1605,8 +1912,8 @@ def emit_reference(s):
     for m in s["modules"]:
         if not m["reserved"]:
             w("- [%s](#%s)\n" % (m["name"], md_anchor(m["name"])))
-    w("- [Types](#types)\n- [Errors](#errors)\n- [Phases](#phases)\n- [Features](#features)\n"
-      "- [Reserved modules](#reserved-modules)\n\n")
+    w("- [Types](#types)\n%s- [Errors](#errors)\n- [Phases](#phases)\n- [Features](#features)\n"
+      "- [Reserved modules](#reserved-modules)\n\n" % ("- [Values](#values)\n" if s["value"] else ""))
     for m in s["modules"]:
         if m["reserved"]:
             continue
@@ -1641,7 +1948,8 @@ def emit_reference(s):
                     rows.append(("Feature", "`%s`" % f["feature"]))
                 for p in f["params"]:
                     rows.append(("`%s%s`" % ("..." if p["variadic"] else "", p["name"]),
-                                 "%s: %s" % (md_type_link(p["type"]), " ".join(p["doc"].split()))))
+                                 "%s: %s" % ("`value`" if p["variadic"] else md_type_link(p["type"]),
+                                             " ".join(p["doc"].split()))))
                 if f["returns"]:
                     rows.append(("Returns", "%s: %s" % (md_type_link(f["returns"]["type"]),
                                                         " ".join(f["returns"]["doc"].split()))))
@@ -1688,6 +1996,11 @@ def emit_reference(s):
             w("| `%s` | %s | %s | %s |\n" % (f["name"], md_type_link(f["type"]), " ".join(f["doc"].split()),
                                            "`%s` (null without it)" % f["feature"] if f["feature"] else ""))
         w("\n")
+    if s["value"]:
+        w("## Values\n\nA `value` parameter or result (other than log's parts, which take anything and print it) is "
+          "structured data. %s\n\n| Limit | |\n|---|---|\n| Depth | at most %d arrays and objects inside each other |\n"
+          "| Size | at most %d bytes as JSON text (UTF-8) |\n\n" % (" ".join(s["value"]["doc"].split()),
+                                                                 s["value"]["depth"], s["value"]["bytes"]))
     w("## Errors\n\nClasses of the module `longshot`, each made in the mod's own interpreter, so `instanceof` works within a\n"
       "mod; an error's `name` is its class's. Every one extends `%s`, which extends `Error`.\n\n" % s["error_base"])
     w("| Error | When | Fields |\n|---|---|---|\n")

@@ -23,6 +23,14 @@ static uint64_t recomp_load64(Ctx *c, uint64_t address) {
 }
 
 static int env_on(const char *name) { (void)name; return 0; }
+
+/* (host/modapi/storage.h: a request that goes on is the script mods' storage.save moment) */
+enum { MODSTORE_REQUEST = 0 };
+static int requests;
+static void modstore_note(int what, int slot) {
+    assert(what == MODSTORE_REQUEST && slot == -1);
+    requests++;
+}
 #define hos_log(...) ((void)0)
 
 int rx_option(int option, int fallback) {
@@ -39,8 +47,10 @@ static void check(uint64_t caller, uint64_t site, unsigned reason, unsigned mode
     c.x[2] = mode;
     c.x[30] = caller;
     parent = site;
+    requests = 0;
     assert(hos_oot_trace_save(&c) == blocked);
     assert(c.x[0] == (blocked ? 0 : 123));
+    assert(requests == !blocked);   /* a suppressed request is no save moment */
 }
 
 int main(void) {

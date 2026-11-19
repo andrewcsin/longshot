@@ -22,6 +22,15 @@
      reap                         stopped mods destroyed
      stopall                      every mod stopped and destroyed: "freed <bytes left on its heap>" each (0 when nothing leaked)
 
+   Storage (host/modapi/storage.c, tests/test_modstore.py):
+
+     user <dir>                   the user folder: <dir>/save/<USER_ID> is the game's save folder, <dir>/modstore the mods'
+     attach <id> <version>        modstore_attach, as the loader does before a mod's entry runs ("1.2.3")
+     note <what> <slot>           the game's save moment: request, read, written, created or deleted (slot -1 for request)
+     flush                        modstore_flush: everything handed to the writer, and waited for (5 s)
+
+   In a directly run mod each frame calls modstore_frame first, as the loader's acquire phase does.
+
    Logs come out as "LOG <level> <text>". */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -34,6 +43,7 @@
 
 #include "modapi/modrt.h"
 #include "modapi/modrt_internal.h"
+#include "modapi/storage.h"
 #include "game/phases.h"
 
 /* ---- the host's ---- */
@@ -55,6 +65,14 @@ void hos_log_at(int level, const char *fmt, ...) {
 }
 const char *hos_version(void) { return "v0.9.0-3-gabcdef1 (source 12345678)"; }
 const char hos_main_build_id[] = "00112233445566778899AABBCCDDEEFF";
+
+/* (host/nn_fs.c's: the user folder, and the save folder the game mounted) */
+const char *hos_user_dir = "user";
+static char user_dir[1024] = "user";
+int hos_fs_save_root(char *out, size_t cap) {
+    snprintf(out, cap, "%s/save/5a3c9e1f0b7d24680000000000000001", user_dir);
+    return 1;
+}
 
 /* ---- the frame phases ---- */
 
@@ -177,6 +195,7 @@ static void step(void) {
         game_phase_run(GAME_PHASE_ACQUIRE, frame_no);
         return;
     }
+    modstore_frame();
     modrt_frame_begin((int64_t)frame_no);
     const lsapi_frame fe = {(int64_t)frame_no, 1.0 / 60};
     lsapi_fire_game_frame(&fe);
@@ -260,6 +279,20 @@ int main(void) {
         } else if (!strcmp(c, "faults")) {
             for (int i = 0; i < modrt_nrunning; i++)
                 printf("faults %s %d %d\n", modrt_running[i]->id, modrt_running[i]->faults_total, modrt_running[i]->stopped);
+        } else if (!strcmp(c, "user") && argc == 2) {
+            snprintf(user_dir, sizeof user_dir, "%s", argv[1]);
+            hos_user_dir = user_dir;
+        } else if (!strcmp(c, "attach") && argc == 3) {
+            unsigned a = 0, b = 0, v = 0;
+            sscanf(argv[2], "%u.%u.%u", &a, &b, &v);
+            modstore_attach(argv[1], a, b, v);
+        } else if (!strcmp(c, "note") && argc == 3) {
+            static const char *const whats[] = {"request", "read", "written", "created", "deleted"};
+            for (int i = 0; i < 5; i++)
+                if (!strcmp(argv[1], whats[i])) modstore_note(i, atoi(argv[2]));
+        } else if (!strcmp(c, "flush")) {
+            modstore_flush(5000000000LL);
+            printf("flushed\n");
         } else if (!strcmp(c, "reap")) {
             modrt_reap(gone);
         } else if (!strcmp(c, "stopall")) {

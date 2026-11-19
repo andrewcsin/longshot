@@ -143,6 +143,189 @@ static int to_value(ModRt *m, JSValueConst v, lsapi_value *out, Held *held) {
     return as_text(m, v, out, held);
 }
 
+/* ---- structured values: script to JSON text ---- */
+
+/* A structured value (a `value` parameter that is not log's parts: api.toml [value], docs/modding/reference.md#values) as
+   the JSON text the generated thunks check (lsapi_arg_json) and the services keep. Nothing is changed on the way: what JSON
+   cannot hold as it is (undefined, functions, symbols, BigInts, NaN and the infinities, lone surrogates, holes, objects
+   that are not plain, handles, proxies) is refused with where it is, as the fake game's values.js refuses it. Getters run
+   (the mod's own code, in its callback's budget); the depth and the size are bounded as the text is made. */
+typedef struct {
+    char *buf;
+    size_t len, cap;
+    char why[200];
+} Json;
+
+static int json_put(Json *j, const char *s, size_t n) {
+    if (j->len + n > (size_t)LSAPI_VALUE_BYTES) {
+        snprintf(j->why, sizeof j->why, "the value is more than %d bytes as JSON", LSAPI_VALUE_BYTES);
+        return 0;
+    }
+    if (j->len + n > j->cap) {
+        size_t cap = j->cap ? j->cap * 2 : 256;
+        while (cap < j->len + n) cap *= 2;
+        char *grown = (char *)realloc(j->buf, cap);
+        if (!grown) {
+            snprintf(j->why, sizeof j->why, "out of memory");
+            return 0;
+        }
+        j->buf = grown, j->cap = cap;
+    }
+    memcpy(j->buf + j->len, s, n);
+    j->len += n;
+    return 1;
+}
+
+/* A JSON string of UTF-8 text: 1, or 0 (the text is not well-formed: a lone surrogate) */
+static int json_string(Json *j, const char *s, size_t n) {
+    if (!modrt_utf8(s, n)) return 0;
+    if (!json_put(j, "\"", 1)) return -1;
+    size_t run = 0;
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c >= 0x20 && c != '"' && c != '\\') continue;
+        char esc[8];
+        const char *e = c == '"' ? "\\\"" : c == '\\' ? "\\\\" : c == '\n' ? "\\n" : c == '\r' ? "\\r" : c == '\t' ? "\\t"
+                      : c == '\b' ? "\\b" : c == '\f' ? "\\f" : NULL;
+        if (!e) snprintf(esc, sizeof esc, "\\u%04x", c), e = esc;
+        if (!json_put(j, s + run, i - run) || !json_put(j, e, strlen(e))) return -1;
+        run = i + 1;
+    }
+    return json_put(j, s + run, n - run) && json_put(j, "\"", 1) ? 1 : -1;
+}
+
+/* path: where in the value v is ("value.a[2]"), for the message */
+static void json_at(char *out, size_t cap, const char *path, const char *key, size_t klen, int64_t index) {
+    if (!key) {
+        snprintf(out, cap, "%s[%lld]", path, (long long)index);
+        return;
+    }
+    int ident = klen > 0 && klen < 64 && !(key[0] >= '0' && key[0] <= '9');
+    for (size_t i = 0; i < klen && ident; i++)
+        ident = (key[i] >= 'a' && key[i] <= 'z') || (key[i] >= 'A' && key[i] <= 'Z') || (key[i] >= '0' && key[i] <= '9') ||
+                key[i] == '_' || key[i] == '$';
+    if (ident) snprintf(out, cap, "%s.%.*s", path, (int)klen, key);
+    else snprintf(out, cap, "%s[\"%.*s%s\"]", path, (int)(klen > 40 ? 40 : klen), key, klen > 40 ? "..." : "");
+}
+
+/* 1 done; 0 refused (j->why says why); -1 the script's exception is pending */
+static int json_value(ModRt *m, JSValueConst v, Json *j, JSValueConst plain, const char *path, unsigned depth) {
+    JSContext *cx = m->cx;
+#define REFUSE(...) return snprintf(j->why, sizeof j->why, __VA_ARGS__), 0
+    if (JS_IsNull(v)) return json_put(j, "null", 4);
+    if (JS_IsBool(v)) return JS_ToBool(cx, v) > 0 ? json_put(j, "true", 4) : json_put(j, "false", 5);
+    if (JS_IsNumber(v)) {
+        double d = 0;
+        if (JS_ToFloat64(cx, &d, v)) return -1;
+        if (!isfinite(d)) REFUSE("%s is %s: a value's numbers are finite", path, isnan(d) ? "NaN" : d < 0 ? "-Infinity" : "Infinity");
+        size_t len = 0;
+        const char *t = JS_ToCStringLen(cx, &len, v);   /* (JavaScript's own String(n), as JSON.stringify writes it: -0 is "0") */
+        if (!t) return -1;
+        const int ok = json_put(j, t, len);
+        JS_FreeCString(cx, t);
+        return ok;
+    }
+    if (JS_IsString(v)) {
+        size_t len = 0;
+        const char *t = JS_ToCStringLen(cx, &len, v);
+        if (!t) return -1;
+        const int r = json_string(j, t, len);
+        JS_FreeCString(cx, t);
+        if (r == 0) REFUSE("%s is a string with a lone surrogate (it has no UTF-8 form)", path);
+        return r > 0;
+    }
+    if (JS_IsUndefined(v)) REFUSE("%s is undefined: leave it out, or use null", path);
+    if (!JS_IsObject(v))
+        REFUSE("%s is a %s: a value is data (null, booleans, numbers, strings, lists, objects)", path,
+               JS_IsSymbol(v) ? "symbol" : JS_IsBigInt(v) ? "bigint" : "value of another kind");
+    if (JS_IsFunction(cx, v)) REFUSE("%s is a function: a value is data (null, booleans, numbers, strings, lists, objects)", path);
+    if (JS_GetOpaque(v, m->handle_class)) REFUSE("%s is a handle: a handle is not data and cannot be kept", path);
+    if (JS_IsProxy(v)) REFUSE("%s is a Proxy: a value's objects are plain ones, {...}", path);
+    if (depth >= (unsigned)LSAPI_VALUE_DEPTH) REFUSE("%s is nested deeper than %d lists and objects", path, LSAPI_VALUE_DEPTH);
+    char at[256];
+    if (JS_IsArray(v)) {
+        int64_t n = 0;
+        if (JS_GetLength(cx, v, &n) < 0) return -1;
+        if (!json_put(j, "[", 1)) return 0;
+        for (int64_t i = 0; i < n; i++) {
+            json_at(at, sizeof at, path, NULL, 0, i);
+            const JSAtom a = JS_NewAtomUInt32(cx, (uint32_t)i);   /* (an array's length is below 2^32) */
+            if (a == JS_ATOM_NULL) return -1;
+            const int has = JS_HasProperty(cx, v, a);
+            JSValue e = has > 0 ? JS_GetProperty(cx, v, a) : JS_UNDEFINED;
+            JS_FreeAtom(cx, a);
+            if (has < 0 || JS_IsException(e)) return -1;
+            if (!has) REFUSE("%s is a hole: use null", at);
+            const int r = (i ? json_put(j, ",", 1) : 1) > 0 ? json_value(m, e, j, plain, at, depth + 1) : 0;
+            JS_FreeValue(cx, e);
+            if (r <= 0) return r;
+        }
+        return json_put(j, "]", 1);
+    }
+    JSValue proto = JS_GetPrototype(cx, v);
+    if (JS_IsException(proto)) return -1;
+    const int is_plain = JS_IsNull(proto) || JS_VALUE_GET_PTR(proto) == JS_VALUE_GET_PTR(plain);
+    JS_FreeValue(cx, proto);
+    if (!is_plain) REFUSE("%s is not a plain object (a class's instance, a Map, a Date...): a value's objects are plain ones, {...}", path);
+    JSPropertyEnum *tab = NULL;
+    uint32_t count = 0;
+    if (JS_GetOwnPropertyNames(cx, &tab, &count, v, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0) return -1;
+    int r = json_put(j, "{", 1);
+    for (uint32_t i = 0; r > 0 && i < count; i++) {
+        size_t klen = 0;
+        const char *k = JS_AtomToCStringLen(cx, &klen, tab[i].atom);
+        if (!k) {
+            r = -1;
+            break;
+        }
+        json_at(at, sizeof at, path, k, klen, 0);
+        r = i ? json_put(j, ",", 1) : 1;
+        if (r > 0) {
+            r = json_string(j, k, klen);
+            if (!r) snprintf(j->why, sizeof j->why, "%s's key has a lone surrogate (it has no UTF-8 form)", at);
+        }
+        JS_FreeCString(cx, k);
+        if (r > 0) r = json_put(j, ":", 1);
+        if (r > 0) {
+            JSValue e = JS_GetProperty(cx, v, tab[i].atom);
+            r = JS_IsException(e) ? -1 : json_value(m, e, j, plain, at, depth + 1);
+            JS_FreeValue(cx, e);
+        }
+    }
+    JS_FreePropertyEnum(cx, tab, count);
+    return r > 0 ? json_put(j, "}", 1) : r;
+#undef REFUSE
+}
+
+/* A structured argument as LSAPI_V_JSON (its text in held->bytes); refused: LSAPI_V_NULL, which lsapi_arg_json refuses, and
+   why. 0 with the script's exception pending */
+static int to_json(ModRt *m, JSValueConst v, lsapi_value *out, Held *held, char *why, size_t why_cap) {
+    memset(out, 0, sizeof *out);
+    held->cstr = NULL, held->bytes = NULL;
+    JSValue probe = JS_NewObject(m->cx);   /* (the realm's Object.prototype, which a mod cannot replace: it is frozen) */
+    if (JS_IsException(probe)) return 0;
+    JSValue plain = JS_GetPrototype(m->cx, probe);
+    JS_FreeValue(m->cx, probe);
+    if (JS_IsException(plain)) return 0;
+    Json j = {NULL, 0, 0, ""};
+    const int r = json_value(m, v, &j, plain, "the value", 0);
+    JS_FreeValue(m->cx, plain);
+    if (r < 0) {
+        free(j.buf);
+        return 0;
+    }
+    if (!r) {
+        free(j.buf);
+        snprintf(why, why_cap, "%s", j.why);
+        out->kind = LSAPI_V_NULL;
+        return 1;
+    }
+    held->bytes = (uint8_t *)j.buf;
+    out->kind = LSAPI_V_JSON;
+    out->as.s.ptr = j.buf, out->as.s.len = j.len;
+    return 1;
+}
+
 /* ---- values: API to script ---- */
 
 static JSValue new_handle(ModRt *m, lsapi_handle h) {
@@ -219,6 +402,37 @@ static JSValue from_value(ModRt *m, const lsapi_value *v, int frozen) {
     case LSAPI_V_BYTES: return JS_NewUint8ArrayCopy(m->cx, v->as.bytes.ptr, v->as.bytes.len);
     case LSAPI_V_HANDLE: return new_handle(m, v->as.handle);
     case LSAPI_V_RECORD: return record_to_js(m, v->as.record.desc, v->as.record.data, frozen);
+    case LSAPI_V_JSON: {   /* (a fresh copy, as JSON.parse makes it; the text was checked by the thunk) */
+        char *text = (char *)js_malloc(m->cx, v->as.s.len + 1);   /* (JS_ParseJSON reads up to a NUL) */
+        if (!text) return JS_EXCEPTION;
+        memcpy(text, v->as.s.ptr, v->as.s.len);
+        text[v->as.s.len] = 0;
+        JSValue r = JS_ParseJSON(m->cx, text, v->as.s.len, "<value>");
+        js_free(m->cx, text);
+        return r;
+    }
+    case LSAPI_V_LIST: {
+        JSValue arr = JS_NewArray(m->cx);
+        for (size_t i = 0; !JS_IsException(arr) && i < v->as.list.count; i++) {
+            JSValue e = JS_UNDEFINED;
+            switch (v->as.list.item) {
+            case LSAPI_T_BOOL: e = JS_NewBool(m->cx, ((const bool *)v->as.list.items)[i]); break;
+            case LSAPI_T_INT: e = JS_NewInt64(m->cx, ((const int64_t *)v->as.list.items)[i]); break;
+            case LSAPI_T_NUMBER: e = JS_NewFloat64(m->cx, ((const double *)v->as.list.items)[i]); break;
+            case LSAPI_T_STRING: {
+                const lsapi_str *s = &((const lsapi_str *)v->as.list.items)[i];
+                e = JS_NewStringLen(m->cx, s->ptr ? s->ptr : "", s->len);
+                break;
+            }
+            default: break;   /* (the generator makes lists of these four only) */
+            }
+            if (JS_IsException(e) || JS_DefinePropertyValueUint32(m->cx, arr, (uint32_t)i, e, JS_PROP_C_W_E) < 0) {
+                JS_FreeValue(m->cx, arr);
+                arr = JS_EXCEPTION;
+            }
+        }
+        return arr;
+    }
     }
     return JS_UNDEFINED;
 }
@@ -321,6 +535,9 @@ static JSValue throw_status(ModRt *m, const char *what, lsapi_status st, const l
     case LSAPI_E_LIMIT:
         return throw_error(m, st, 0, NULL, "%s: %s", what, said ? said : "a limit of the sandbox was hit (spec 12.6)");
     default:
+        /* (an error of a service's own, such as NewerDataError: its name, and what the service said) */
+        if (st > LSAPI_OK && st < LSAPI_STATUS_COUNT && st != LSAPI_E_HOST && said)
+            return throw_error(m, st, 0, NULL, "%s: %s", what, said);
         return throw_error(m, LSAPI_E_HOST, 0, NULL, "%s: Longshot broke its own promise%s%s (a bug in Longshot, worth "
                            "reporting)", what, said ? ": " : "", said ? said : "");
     }
@@ -355,16 +572,24 @@ static JSValue api_call(JSContext *cx, JSValueConst this_val, int argc, JSValueC
     }
     lsapi_value vals[MODRT_ARGS];
     Held held[MODRT_ARGS];
-    for (int i = 0; i < argc; i++)
-        if (!to_value(m, argv[i], &vals[i], &held[i])) {
+    /* a structured argument the adapter refused: which, and why (its message, when the thunk refuses that argument) */
+    int refused = -1;
+    char refused_why[200] = "";
+    for (int i = 0; i < argc; i++) {
+        const int structured = i < 32 && (f->json_args >> i & 1u);
+        char why[200] = "";
+        if (structured ? !to_json(m, argv[i], &vals[i], &held[i], why, sizeof why) : !to_value(m, argv[i], &vals[i], &held[i])) {
             release(cx, held, i);
             return JS_EXCEPTION;
         }
+        if (why[0] && refused < 0) refused = i, snprintf(refused_why, sizeof refused_why, "%s", why);
+    }
     lsapi_result res;
     lsapi_scratch scratch;
     memset(&res, 0, sizeof res);
     res.arg = -1, res.name_arg = -1;
     lsapi_status st = f->call(&m->api, vals, (size_t)argc, &res, &scratch);
+    if (st == LSAPI_E_BAD_ARGUMENT && res.arg == refused && !m->message[0]) modrt_message(&m->api, "%s", refused_why);
     /* Bytes and handles are offered to a `value` parameter (log's parts) as their text, which is what such a parameter
        takes (longshot_api.h's lsapi_arg_value): the thunk checked every argument before it called the service, so asking
        again is safe */

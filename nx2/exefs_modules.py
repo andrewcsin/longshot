@@ -380,6 +380,18 @@ def collect(exefs, game, work=None, log=print, user=None, mods=None):
     return out
 
 
+def modules_key(entries):
+    """$OOT_EXEFS_MODULES_SHA1, the lift's key for the modules built in: each one's bytes (its SHA-1) in their order, with
+    the name the lift gives it (its copy: its place and its slot, subsdk<n>, which the image's regions are named by), and
+    nothing else of the list: not its mod's name, its file's as written, its note or its FNV-1a. So a renamed mod folder or
+    another note keeps the translation, as for the patch files (exefs_patches.bytes_key)"""
+    h = hashlib.sha1(b"exefs-modules-2\0", usedforsecurity=False)
+    for e in entries:
+        if e["kind"] == "module":
+            h.update(("%s\0%s\0" % (e["copy"], e["sha1"])).encode("utf-8"))
+    return h.hexdigest()
+
+
 def load(path=None, log=print):
     """nx2/image.py, after the game's modules: the modules the JSON at path (or $OOT_EXEFS_MODULES) names, as nso.Nso,
     in its order; each has .mod (its mod's name) and a name of its own ("mod1.subsdk7": two mods may ship one file name)"""

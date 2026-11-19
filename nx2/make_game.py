@@ -2146,8 +2146,9 @@ COMPILE_ONLY_ENV = ("RX_HOT_OPT", "RX_PGO", "RX_VK_PGO", "RX_VK_PGO_FILE", "RX_A
 LIFT_ENV_PREFIXES = ("A64_", "SUYU_RECOMP_")
 # (OOT_EXEFS_PATCHES_SHA1: the mods' ExeFS patches, nx2/exefs_patches.py: the lift writes them into main before it translates it,
 # so their list's hash is in the key; the list itself is a file in the work folder, named by OOT_EXEFS_PATCHES.
-# OOT_EXEFS_MODULES_SHA1 likewise: the mods' code modules, nx2/exefs_modules.py, which the lift loads after the game's own; their
-# JSON names each module with its file's sha1, and the JSON itself is a file in the work folder, named by OOT_EXEFS_MODULES)
+# OOT_EXEFS_MODULES_SHA1 likewise: the mods' code modules, nx2/exefs_modules.py, which the lift loads after the game's own; the
+# key is their bytes and order (exefs_modules.modules_key: no mod's name or note), and the JSON is a file in the work folder,
+# named by OOT_EXEFS_MODULES)
 LIFT_ENV_NAMES = ("RX_TARGET", "OOT_EXEFS_PATCHES_SHA1", "OOT_EXEFS_MODULES_SHA1")   # (RX_TARGET, toolchain.py: the target the emitter and its tables are made for)
 LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES", "OOT_EXEFS_MODULES")
 LIFT_ENV_NOT_OUTPUT = {   # (read by the lift's sources, and no change to what it writes)
@@ -3220,8 +3221,7 @@ def main(a=None):
         with open(modules_json, "w", encoding="utf-8") as f:   # (those built in only: another file's change is no new lift)
             json.dump([m for m in module_files if m["kind"] == "module"], f)
         env[exefs_modules.ENV] = modules_json
-        with open(modules_json, "rb") as f:
-            env[exefs_modules.ENV + "_SHA1"] = hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()
+        env[exefs_modules.ENV + "_SHA1"] = exefs_modules.modules_key(module_files)   # (their bytes and order, no names)
     elif os.path.exists(modules_json):
         os.remove(modules_json)
     patch_files = patch_files + module_files

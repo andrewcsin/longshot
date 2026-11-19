@@ -851,6 +851,14 @@ def overlaps(main, files, written, log=print):
         log("exefs: %s/exefs/%s and %s/exefs/%s write %d byte%s differently (%s): the lower one's are used, %s"
             % (hi["mod"], hi["file"], lo["mod"], lo["file"], n, "" if n == 1 else "s", at, lo["mod"]))
         out.append((i, j, offs))
+        # (a switched mod's file and one of a mod built in for good: the game writes their bytes in this order whichever
+        # comes first in its list then, so the built-in file's line says which switch it meets and on which side: "over"
+        # (it is lower, its bytes win) or "under" (the switch's win while it is on). host/mods.c switch_order tells a list
+        # that has them the other way round, and that it waits for a build)
+        if (hi.get("switch") is None) != (lo.get("switch") is None) and hi["mod"] != lo["mod"]:
+            fixed, other, side = (lo, hi, "over") if lo.get("switch") is None else (hi, lo, "under")
+            if fixed["kind"] in ("code", "data") and [side, other["switch"]] not in fixed.setdefault("order", []):
+                fixed["order"].append([side, other["switch"]])
     for f, lines in said.values():
         f["note"] = "; ".join(lines + ([f["note"]] if f["note"] else []))
     return out
@@ -1105,9 +1113,12 @@ def write_list(files, path, log=print):
     # (kind+switch<n>: the file's mod is switched at a start, nx2/exefs_switch.py, n its number in the plan: host/mods.c
     # takes which file is of which switch from here, so a file saved again or renamed is known at the next build though
     # the translated game is kept. Such a mod is listed when it is off too; a mod whose code is not accepted is listed too)
-    lines += ["%s\t%s\t%s\t%s%s\t%s" % (f["mod"], f["file"], f["hash"], f["kind"],
-                                        "+switch%d" % f["switch"] if f.get("switch") is not None else "",
-                                        re.sub("[\t\r\n]", " ", f["note"]))
+    # (+over<n> / +under<n>: a file of a mod built in for good that writes bytes switch n writes differently, lower in the
+    # list than that switch's mod (its bytes win) or higher (overlaps; host/mods.c switch_order))
+    lines += ["%s\t%s\t%s\t%s%s%s\t%s" % (f["mod"], f["file"], f["hash"], f["kind"],
+                                          "+switch%d" % f["switch"] if f.get("switch") is not None else "",
+                                          "".join("+%s%d" % (side, n) for side, n in sorted(f.get("order", ()))),
+                                          re.sub("[\t\r\n]", " ", f["note"]))
               for f in files if f["on"] or f["kind"] == "unaccepted" or f.get("switch") is not None]
     with open(path, "w", encoding="utf-8", newline="\n") as o:
         o.write("\n".join(lines) + "\n")

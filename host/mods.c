@@ -123,6 +123,11 @@ typedef struct {
        hold_back sets it after exefs_status, before the files are indexed */
     int held;
     int switch_set;                         /* its switch's byte + 1 when exefs_status turned it on (0 none): off again if held */
+    /* (longshot) built in for good, files of it that write bytes a switch writes differently: the switch's plan number, and
+       whether this mod was lower in the build's list (its bytes win) or higher (exefs_patches.txt "+over<n>", "+under<n>":
+       switch_order) */
+    struct { int plan, over; } meets[8];
+    int nmeets;
 } Mod;
 static Mod *mods;
 static int nmods, cap_mods;
@@ -934,6 +939,19 @@ static int line_plan(const char *kind) {
     const char *end = kind + strcspn(kind, "\t\r\n"), *at = strstr(kind, "+switch");
     return at && at < end ? atoi(at + 7) : -1;
 }
+/* a built-in file's line: the switches it meets, "+over<n>" or "+under<n>" in its kind, onto m->meets (switch_order) */
+static void line_meets(const char *kind, Mod *m) {
+    const char *end = kind + strcspn(kind, "\t\r\n");
+    for (const char *at = kind; (at = strchr(at, '+')) != NULL && at < end; at++) {
+        const int over = !strncmp(at, "+over", 5), under = !strncmp(at, "+under", 6);
+        if (!over && !under) continue;
+        const int plan = atoi(at + (over ? 5 : 6));
+        int known = 0;
+        for (int k = 0; k < m->nmeets; k++) known |= m->meets[k].plan == plan && m->meets[k].over == over;
+        if (!known && m->nmeets < (int)(sizeof m->meets / sizeof m->meets[0]))
+            m->meets[m->nmeets].plan = plan, m->meets[m->nmeets].over = over, m->nmeets++;
+    }
+}
 /* what the game made of a plan number: its switch's byte (0 on), -1 no switch (none, or built in for good), -2 left out */
 static int plan_switch(int plan) {
     if (plan < 0 || plan >= switch_plans) return -1;
@@ -1129,6 +1147,7 @@ static void exefs_status(const char *game_dir) {
             } else if (!strncmp(kind, "code", 4) || !strncmp(kind, "data", 4)) {
                 m->exefs_built++;
                 if (!m->enabled && sw == -1) stale++;
+                if (sw == -1) line_meets(kind, m);
                 kind_note(kind, m->exefs_said, sizeof m->exefs_said);
             } else if (!strncmp(kind, "unaccepted", 10)) {   /* (the build left it out: its code was not accepted then) */
                 m->exefs_waiting++;
@@ -1214,6 +1233,29 @@ static void switch_order(void) {
                         "built again", later->name, first->name, (unsigned)switch_write_off[a], later->name);
             }
         i = j;
+    }
+    /* (a switched mod that is on and a mod built in for good that write the same bytes differently: the game writes them in the
+       build's order too, the built-in one's where it was lower in the build's list, the switch's where it was higher. Both on
+       and the other way round in the list now: the same "waits for a build". The built-in mod's code is in the game also when
+       it is off; then the restart texts say it needs a build already) */
+    for (int i = 0; i < nmods; i++) {
+        Mod *b = &mods[i];
+        for (int k = 0; k < b->nmeets && b->enabled; k++) {
+            const int sw = plan_switch(b->meets[k].plan);
+            if (sw < 0 || sw >= switch_sets || !switch_on[sw] || switch_owner[sw] < 0 || switch_owner[sw] == i) continue;
+            const int s = switch_owner[sw];
+            if (b->meets[k].over ? i > s : i < s) continue;   /* (in the build's order still) */
+            Mod *other = &mods[s], *winner = b->meets[k].over ? b : other;
+            if (!strcmp(b->order_with, other->name)) continue;   /* (said for this pair already) */
+            b->order_waits = other->order_waits = 1;
+            snprintf(b->order_with, sizeof b->order_with, "%s", other->name);
+            snprintf(other->order_with, sizeof other->order_with, "%s", b->name);
+            snprintf(b->order_winner, sizeof b->order_winner, "%s", winner->name);
+            snprintf(other->order_winner, sizeof other->order_winner, "%s", winner->name);
+            hos_log("mods: %s (built into the game) and %s (switched) write the same bytes of the game's code or data, and the list "
+                    "has them in another order than when the game was built: the game keeps the build's order (%s's bytes) until "
+                    "it is built again", b->name, other->name, winner->name);
+        }
     }
 }
 

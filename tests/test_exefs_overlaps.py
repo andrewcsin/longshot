@@ -125,6 +125,28 @@ class Overlaps(unittest.TestCase):
         files, found, _ = run(entry("A", {o: 1 for o in range(0x1900, 0x1a00)}), entry("B", b))
         self.assertEqual(files[0]["note"], "7 of its bytes are taken by B lower in the list (main+1900-1907)")
 
+    def test_a_switch_and_a_mod_built_in_for_good(self):
+        """the built-in file's line says which switch it meets and on which side (host/mods.c switch_order): over when it
+        is lower in the list (its bytes win), under when it is higher; two switches or two built-in files: nothing"""
+        for first, second, side in (("S", "N", "over"), ("N", "S", "under")):
+            a, b = entry(first, {0x1900: 1}), entry(second, {0x1900: 2})
+            for e, _ in (a, b):
+                e["switch"] = 4 if e["mod"] == "S" else None
+            files, found, _ = run(a, b)
+            fixed = next(f for f in files if f["mod"] == "N")
+            self.assertEqual((fixed["order"], "order" in next(f for f in files if f["mod"] == "S")), ([[side, 4]], False))
+            with tempfile.TemporaryDirectory(prefix="exefs-overlaps-") as tmp:
+                ep.write_list(files, os.path.join(tmp, "list.txt"), log=lambda *_: None)
+                text = open(os.path.join(tmp, "list.txt"), encoding="utf-8").read()
+            self.assertIn("N\t%s.ips\t0\tcode+%s4\t" % (BID.upper(), side), text)
+            self.assertIn("S\t%s.ips\t0\tcode+switch4\t" % BID.upper(), text)
+        a, b = entry("A", {0x1900: 1}), entry("B", {0x1900: 2})
+        a[0]["switch"], b[0]["switch"] = 1, 2
+        files, _, _ = run(a, b)
+        self.assertFalse(any("order" in f for f in files))
+        files, _, _ = run(entry("A", {0x1900: 1}), entry("B", {0x1900: 2}))
+        self.assertFalse(any("order" in f for f in files))
+
     def test_two_files_of_one_mod(self):
         files, _, _ = run(entry("M", {0x1900: 1}, name="a.pchtxt"), entry("M", {0x1900: 2}, name="b.pchtxt"))
         self.assertEqual(files[0]["note"], "1 of its bytes is taken by b.pchtxt lower in the list (main+1900)")

@@ -212,7 +212,7 @@ SW(HOS_SAMPLE, diag, string, "off", "Samples the named thread's instruction poin
 SW(HOS_SAMPLE_ALL, diag, string, "off (HOS_PROFILE=1 sets it to the profile folder's all.txt)", "Writes every game and renderer thread's stack every 2 ms to the path, while <path>.go exists.")
 SW(HOS_SAMPLE_FILE, diag, string, "unset: HOS_SAMPLE logs its most frequent places only", "Writes every HOS_SAMPLE sample's whole stack to the given file.")
 SW(HOS_SAMPLE_PACKED, diag, bool, "off: plain sample lines", "The sampler writes each distinct stack once (packed format, read by scripts/profiling/samples.py).")
-SW(HOS_SANDBOX, kill, enum, "on: Linux confines the game (Landlock, no network sockets) where the kernel can, and starts the broker", "=0 runs the game unconfined, for debugging; =strict refuses to start when it cannot be confined whole (docs/dev/reference/sandbox.md).")
+SW(HOS_SANDBOX, attempt, enum, "Linux: confined (Landlock, no network sockets) and the broker started only while a script mod is on; otherwise neither (spec gate 16.5)", "=1 confines every run, =0 never, =strict refuses to start when it cannot be confined whole; read from the real environment only, never longshot_env.txt (docs/dev/reference/sandbox.md).")
 SW(HOS_SCAN_DT, diag, string, "off", "Writes every guest float between ~0.015 and ~0.04 with its address to <prefix> files, four times.")
 SW(HOS_SDL_VERSION, kill, enum, "SDL3 when present, else SDL2", "=2 loads SDL2 even when SDL3 is there.")
 SW(HOS_SHADER_DUMP, diag, string, "no dump", "Writes each shader stage's code and control section into the named folder, as <code address>.code and .ctl.")

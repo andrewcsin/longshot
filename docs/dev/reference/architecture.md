@@ -617,8 +617,9 @@ renderer asks `gfx_recipe` (MkwVkHost version 41).
 
 ## The process sandbox
 
-The game confines itself on Linux for every player (spec 12.2; what and why: [the sandbox](sandbox.md)). These rules keep
-it confined without stopping a start. `tests/test_sandbox_linux.py` and `tests/test_broker_frame.py` hold them.
+The game confines itself on Linux while a script mod is on, or always with `HOS_SANDBOX=1` (spec 12.2; what and why:
+[the sandbox](sandbox.md)). These rules keep it confined without stopping a start. `tests/test_sandbox_linux.py` and
+`tests/test_broker_frame.py` hold them.
 
 1. **Confine before the first thread** (`host/hos_main.c` main, `host/sandbox_linux.c` `hos_sandbox_start`). Landlock and
    seccomp bind the calling thread and what it starts later; a thread already running stays outside. So the sandbox comes
@@ -627,16 +628,22 @@ it confined without stopping a start. `tests/test_sandbox_linux.py` and `tests/t
    them. Anything moved ahead of it that starts a thread (the control bridge, Tracy) is outside on older kernels.
 2. **The broker starts before the sandbox, and only it holds the network** (`hos_broker_launch` before `apply_landlock`).
    A process the confined game starts is confined too; a broker started later would have no network. A restart hands its
-   channel down (`LONGSHOT_BROKER_FD`) rather than start another from inside.
+   channel down (`LONGSHOT_BROKER_FD`) rather than start another from inside, and is not confined a second time (the
+   domain and the filter came through `execve`).
 3. **The broker trusts its own reading, never a client's.** The crash report's address and the links it opens come from
    the game folder's `longshot_version.txt`, read by the broker before the game was confined, and from Longshot's own
-   pages; a request names neither. A frame that breaks the framing loses its channel.
-4. **A folder the game writes must be there before its rule.** Landlock's rules name what exists when they are made: the
-   user folder, `bug-reports/`, `modcache/` and the drivers' caches are made first (`make_dirs`), as the game would make
-   them later anyway.
-5. **A failure confines less, never stops the start** (`HOS_SANDBOX=strict` aside). A rule Landlock refuses drops the whole
-   Landlock part (a partial ruleset would deny what the missing rule should have allowed); a refused seccomp filter leaves
-   the network open; both are logged. What stays open on the kernel's ABI is logged too.
+   pages; a request names neither. A Discord frame is checked as JSON, never by its bytes. A frame that breaks the framing
+   loses its channel.
+4. **What the game writes must be there before its rule.** Landlock's rules name what exists when they are made: the user
+   folder's `save/`, `temp/`, `cache/` and `nfc/`, the game folder's own folders, `language.txt`, the settings and
+   `mods.json` are made first, as the game would make them later anyway.
+5. **Nothing a confined run writes may loosen the next run.** The game folder is read only but for its listed folders and
+   files; `HOS_SANDBOX` comes from the real environment only, never `longshot_env.txt`; the launcher's own folder in the
+   user folder is neither read nor written.
+6. **A failure confines less, never stops the start** (`HOS_SANDBOX=strict` aside). A socket's right a kernel refuses on a
+   file skips that socket alone; any other refused rule drops the whole Landlock part (a partial ruleset would deny what
+   the missing rule should have allowed); a refused seccomp filter leaves the network open; all are logged. What stays open
+   on the kernel's ABI is logged too.
 
 ## The Insert menu
 

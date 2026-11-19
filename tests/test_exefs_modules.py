@@ -10,7 +10,9 @@
   relocation that points outside the module (into the next mod's);
 - a constant counts as an address only when the code adds it to a register: a number it merely builds does not;
 - collect(): host/mods.c's order and switches, a mod that is off, two mods with the same file name both taken, a file
-  that is no module, the copies in <work>/exefs_modules and the lines exefs_patches.txt gets;
+  that is no module, the copies in <work>/exefs_modules and the lines exefs_patches.txt gets; a module of a mod whose
+  code the player has not accepted (a new mod, or one whose code changed since) is "unaccepted" with why, on or off,
+  and not parsed; the list and the acceptance are exefs_patches.collect's (one helper, make_game.py --mods too);
 - load(): the modules by the JSON, each with a name of its own; a copy that is not the listed file stops the lift;
 - a real EdenImage over a made-up main and sdk: the modules come after sdk, no address of the game moves, the image
   grows by them, their start routines are entries, and main + a constant a module builds is an entry when it is a code
@@ -192,11 +194,23 @@ def main():
         write(os.path.join(mods, "h-huge/exefs/subsdk5"), huge(BRIDGE))
         write(os.path.join(mods, "i-reloc/exefs/subsdk6"), ODD_RELOC)
         write(os.path.join(mods, "_skipped/exefs/subsdk4"), BRIDGE)
+        write(os.path.join(mods, "j-new/exefs/subsdk8"), BRIDGE)          # (not in the list: not accepted yet)
+        write(os.path.join(mods, "k-changed/exefs/subsdk8"), BRIDGE)      # (accepted, then its code changed)
         need(em.module_files(os.path.join(mods, "a-bridge")) == (["SubSdk7"], []) and
              em.module_files(os.path.join(mods, "e-main")) == ([], ["main"]) and em.module_files(os.path.join(mods, "nope")) == ([], []),
              "a mod's module files are not subsdk0..9, with the replaced game modules apart")
-        with open(os.path.join(game, "longshot_mods.txt"), "w") as f:
-            f.write("on b-bridge\noff d-off\n")
+        def accepted(name, on=True):
+            """the mod's entry with its code accepted as it is (a mod without code: none to accept)"""
+            h = ep.code_hash(os.path.join(mods, name))
+            return dict({"id": "local/" + name, "enabled": on}, **({"accepted": h} if h else {}))
+        listed = [accepted("b-bridge"), accepted("d-off", False)] + [accepted(n) for n in (
+            "a-bridge", "c-hooker", "e-main", "f-junk", "g-lost", "h-huge", "i-reloc")]
+        listed.append({"id": "local/k-changed", "enabled": True, "accepted": "fnv1a64:0123456789abcdef"})
+
+        def put_list():
+            with open(os.path.join(game, "mods.json"), "w") as f:
+                json.dump({"mods": listed}, f)
+        put_list()
         logged = []
         files = em.collect(exefs, game, work, log=logged.append)
         got = [(f["mod"], f["file"], f["kind"], f["copy"]) for f in files]
@@ -204,15 +218,18 @@ def main():
                      ("a-bridge", "SubSdk7", "module", "2.subsdk7"), ("c-hooker", "subsdk9", "unsupported", ""),
                      ("e-main", "main", "unsupported", ""), ("f-junk", "subsdk2", "unsupported", ""),
                      ("g-lost", "subsdk3", "unsupported", ""), ("h-huge", "subsdk5", "unsupported", ""),
-                     ("i-reloc", "subsdk6", "unsupported", "")], "collect: %r" % got)
+                     ("i-reloc", "subsdk6", "unsupported", ""), ("k-changed", "subsdk8", "unaccepted", ""),
+                     ("j-new", "subsdk8", "unaccepted", "")], "collect: %r" % got)
+        need(files[9]["note"] == "not accepted yet: its code changed since it was accepted, and the Mods tab asks again" and
+             files[10]["note"] == "not accepted yet: the Mods tab asks first", "the unaccepted modules' notes: %r" % [f["note"] for f in files[9:]])
         need("4096 MB" in files[7]["note"] and "TLSDESC" in files[8]["note"], "the notes of the two the image builder cannot place: %r"
              % [f["note"] for f in files[7:]])
         need("replaces the game's main" in files[4]["note"] and "not a code module" in files[5]["note"] and
              "\t" not in files[5]["note"] and "nowhere_to_be_found" in files[6]["note"], "the notes: %r" % [f["note"] for f in files])
         need(sorted(os.listdir(os.path.join(work, "exefs_modules"))) == ["1.subsdk7", "2.subsdk7"] and
              open(os.path.join(work, "exefs_modules", "2.subsdk7"), "rb").read() == BRIDGE, "the copies the lift reads")
-        need(files[0]["hash"] == "%08x" % ep.fnv32(BRIDGE + b"\0") and len(logged) == 10, "the hash is not host/mods.c's FNV-1a")
-        need(logged[0].startswith("exefs: the mods' order and switches: ") and "longshot_mods.txt" in logged[0],
+        need(files[0]["hash"] == "%08x" % ep.fnv32(BRIDGE + b"\0") and len(logged) == 12, "the hash is not host/mods.c's FNV-1a")
+        need(logged[0].startswith("exefs: the mods' order and switches: ") and "mods.json" in logged[0],
              "which list the modules were read by is not said: %r" % logged[:1])
         # (modules and patch files follow ONE list: the same arguments to exefs_patches.ordered, whatever the folders hold)
         real, calls = ep.ordered, []
@@ -223,26 +240,31 @@ def main():
         user_dir = os.path.join(tmp, "user")
         os.makedirs(user_dir)
         with open(os.path.join(user_dir, "mods.json"), "w") as f:
-            json.dump({"mods": [{"id": "local/c-hooker", "enabled": False}, {"id": "local/a-bridge", "enabled": True}]}, f)
-        with open(os.path.join(game, "mods.json"), "w") as f:
-            json.dump({"mods": [{"id": "local/b-bridge", "enabled": False}]}, f)
+            json.dump({"mods": [accepted("c-hooker", False), accepted("a-bridge")]}, f)
+        given = os.path.join(tmp, "given.json")   # (make_game.py --mods)
+        with open(given, "w") as f:
+            json.dump({"mods": [{"id": "local/a-bridge", "enabled": True}, accepted("b-bridge")]}, f)
         ep.ordered = spy
         try:
-            for user in (None, user_dir):
+            for user, given_list in ((None, None), (user_dir, None), (user_dir, given)):
                 calls.clear()
-                ep.collect(exefs, game, log=lambda *_: None, user=user)
-                em.collect(exefs, game, None, log=lambda *_: None, user=user)
-                need(len(calls) == 2 and calls[0] == calls[1], "modules and patch files read different lists (user %r): %r" % (user, calls))
+                ep.collect(exefs, game, log=lambda *_: None, user=user, mods=given_list)
+                em.collect(exefs, game, None, log=lambda *_: None, user=user, mods=given_list)
+                need(len(calls) == 2 and calls[0] == calls[1], "modules and patch files read different lists (user %r, --mods %r): %r"
+                     % (user, given_list, calls))
         finally:
             ep.ordered = real
         got = [(f["mod"], f["kind"]) for f in em.collect(exefs, game, None, log=lambda *_: None, user=user_dir)][:2]
         need(got == [("c-hooker", "off"), ("a-bridge", "module")], "the user folder's mods.json is not the modules' list: %r" % got)
-        for f in (os.path.join(user_dir, "mods.json"), os.path.join(game, "mods.json")):
-            os.remove(f)
+        got = [(f["mod"], f["kind"]) for f in em.collect(exefs, game, None, log=lambda *_: None, user=user_dir, mods=given)][:2]
+        need(got == [("a-bridge", "unaccepted"), ("b-bridge", "module")], "make_game.py --mods is not the modules' list: %r" % got)
+        os.remove(os.path.join(user_dir, "mods.json"))
+        put_list()
         listing = os.path.join(tmp, "exefs_patches.txt")
         ep.write_list(files, listing)
         text = open(listing, encoding="utf-8").read()
         need(("a-bridge\tSubSdk7\t%08x\tmodule\t\n" % ep.fnv32(BRIDGE)) in text and "d-off" not in text and
+             ("j-new\tsubsdk8\t%08x\tunaccepted\tnot accepted yet: the Mods tab asks first\n" % ep.fnv32(BRIDGE)) in text and
              "c-hooker\tsubsdk9\t%08x\tunsupported\tit changes the game's code" % ep.fnv32(HOOKER) in text,
              "the modules' lines in exefs_patches.txt:\n" + text)
         # (no supported module left: the folder of copies goes)

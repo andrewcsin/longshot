@@ -393,6 +393,9 @@ def build_entry(built, tmp):
          "nx2/make_game.py does not take --user or does not give it to the patches' collection")
     need('p.add_argument("--mods"' in make and 'mods=getattr(a, "mods", None))' in make,
          "nx2/make_game.py does not take --mods or does not give it to the patches' collection")
+    modules = make[make.index("exefs_modules.collect(exefs, out, work"):][:300]
+    need('user=getattr(a, "user", None)' in modules and 'mods=getattr(a, "mods", None)' in modules,
+         "nx2/make_game.py does not give --user and --mods to the code modules' collection (their list and acceptance)")
     # (longshot_version.txt's mods_switches=: exactly the mods' switches the game reads that a launcher sets, each read)
     stamp = make[make.index('with open(os.path.join(out, "longshot_version.txt")'):]
     switches = re.search(r'^MODS_SWITCHES = \(([^)]*)\)', make, re.M)

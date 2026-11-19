@@ -3220,7 +3220,8 @@ def main(a=None):
     # (longshot) the mods' code modules (nx2/exefs_modules.py): the lift loads them after the game's own, so they are part of its
     # key the same way; they are listed with the patch files (a line a file, kind "module")
     import exefs_modules
-    module_files = exefs_modules.collect(exefs, out, work, user=getattr(a, "user", None))   # (the list collect read above)
+    module_files = exefs_modules.collect(exefs, out, work, user=getattr(a, "user", None),   # (the list and the acceptance
+                                         mods=getattr(a, "mods", None))                     # collect read above)
     modules_json = os.path.join(work, "exefs_modules.json")
     if any(f["kind"] == "module" for f in module_files):
         with open(modules_json, "w", encoding="utf-8") as f:   # (those built in only: another file's change is no new lift)

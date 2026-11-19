@@ -60,7 +60,8 @@ typedef int SRWLOCK;
 static int lock_fail;
 static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
-static int TryAcquireSRWLockExclusive(SRWLOCK *l) { (void)l; return !lock_fail; }
+static int try_calls;
+static int TryAcquireSRWLockExclusive(SRWLOCK *l) { (void)l; try_calls++; return !lock_fail; }
 
 /* ---- synthetic guest memory: Link's actor, its parts, the Life component, the life cell's value object and the maximum's */
 enum { ACTOR = 0x90000000, PARTS = 0x90010000, LIFE = 0x90020000, VALUE = 0x90030000, TOP = 0x90040000, CELL = VALUE + 8 };
@@ -167,6 +168,7 @@ static void reset(void) {
     memset(sent, 0, sizeof sent); memset(log_text, 0, sizeof log_text); memset(pl, 0, sizeof pl); memset(snap, 0, sizeof snap);
     n_sent = 0; handler = NULL; handler_kind = 0;
     readable = 1; build_id = good_id;
+    try_calls = 0;
     owner_busy = dispatch_busy = ticket_fails = lock_fail = dispatches = warp_event = offers_read = tickets_asked = 0;
     guard_bound = 1, guard_state = guard_calls = 0;
     reads = stores = 0;
@@ -271,7 +273,7 @@ int main(void) {
     playing = 0;
     reads = 0;
     run(2000);
-    assert(!reads && !offers_read && !n_sent && !stores && !guard_calls);
+    assert(!reads && !offers_read && !n_sent && !stores && !guard_calls && !try_calls);   /* (not even the update's lock is tried) */
     D.on = 0;                                                          /* the layer never started */
     playing = 1;
     run(2000);
@@ -672,6 +674,7 @@ int main(void) {
     put(LIFE + 0x18, ACTOR + 8, 8);
     run(1000);
     assert(!D.cell && D.consent && coop_downed_life_guard_get(coop_downed_room_guard(&D.room)) == COOP_DOWNED_GUARD_OFF);
+    assert(n_sent == 0);                                               /* no Link to read: not even a threat is told */
     reset();
     start();
     readable = 0;

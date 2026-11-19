@@ -230,13 +230,26 @@ static void put_n(Buf *b, const char *s, size_t n) {
     b->s[b->n] = 0;
 }
 static void put(Buf *b, const char *s) { put_n(b, s, strlen(s)); }
+/* (a text of any length: the report's options field is a JSON string of up to 4000 characters and more once escaped, and a line cut at
+   the buffer's end left it unterminated, so the relay refused the report) */
 static void putf(Buf *b, const char *fmt, ...) {
     char line[2048];
-    va_list ap;
+    va_list ap, again;
     va_start(ap, fmt);
+    va_copy(again, ap);
     const int n = vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
-    if (n > 0) put_n(b, line, (size_t)n < sizeof line ? (size_t)n : sizeof line - 1);
+    if (n > 0 && (size_t)n < sizeof line) {
+        put_n(b, line, (size_t)n);
+    } else if (n > 0) {   /* (longer than the buffer: made again in one of its own size, never cut) */
+        char *whole = (char *)malloc((size_t)n + 1);
+        if (whole) {
+            vsnprintf(whole, (size_t)n + 1, fmt, again);
+            put_n(b, whole, (size_t)n);
+            free(whole);
+        }
+    }
+    va_end(again);
 }
 
 /* ---- who is to be left out: the home folder and the user's name (the Insert menu's Bug report's fill_here) ---- */

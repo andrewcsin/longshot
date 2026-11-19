@@ -1646,6 +1646,18 @@ void prepare_with_screen() {
     prep_running.store(false);
     logf("vk: start-up: the shaders took %.1f s", std::chrono::duration<double>(clock::now() - t0).count());
 }
+// (save profiles) The save file the game starts with (host/oot_files.c: its account opens it): the last one played, which the
+// title menu's Choose Profile sets (vk_menu.cpp). HOS_FILE=1 to 3: that one
+void file_select_with_screen() {
+    if (!host || host->version < 35 || !host->file_chosen) return;
+    if (const char* e = getenv("HOS_FILE"); e && atoi(e) >= 1 && atoi(e) <= 3) {
+        host->file_chosen(atoi(e));
+        return;
+    }
+    const int file = file_select_last(host->user_dir ? host->user_dir() : "user");
+    logf("files: starting as File %d, the last one played", file);
+    host->file_chosen(file);
+}
 bool started_up() {
     if (const char* e = getenv("RX_VK_START_DELAY")) Sleep((DWORD)atoi(e) * 1000);   // (diagnosis: a long start, as the first one is)
     if (!replay_start()) return false;
@@ -1908,6 +1920,7 @@ int start(void* hwnd) {
         logf("vk: renderer startup failed after window and swapchain initialization");
         return 0;
     }
+    file_select_with_screen();   // (save profiles: which save file, before the game's first frame)
     pipeline_cache_play();   // (play begins: what is made from now on goes into the play files)
     return 1;
 }

@@ -273,6 +273,12 @@ The build reads your game and never changes it.
   A `user` folder from an earlier Linux build is moved to `~/.local/share/longshot` once. To carry on with a save from
   Hookshot, an emulator (Lichii, Eglantine, Orchid, ...) or NX2navi, or to take yours there, see the
   [saves guide](docs/saves.md).
+- **Save profiles:** **Choose Profile**, the title menu's line under Options, gives up to three people their own
+  saves, as the N64's three files did: each profile has its own autosaves, manual saves and in-game options. Pick a
+  profile there (name a new one on the letter grid, or **Copy** or **Erase** one); choosing another restarts the game
+  as it. Profile 1 is the saves you already had (`save\5a3c9e1f0b7d24680000000000000001` in the saves folder); Profile N
+  is `...000N` beside it, and `save\files.ini` keeps the names and the profile played last. **Erase** moves a
+  profile's saves to `erased-files` in the saves folder instead of deleting them.
 - **Build files:** the translated code and compiled objects (about 4 GB) are deleted once the game is ready; none are
   needed to play. To keep them, so that an update compiles only what changed, set `LONGSHOT_KEEP_BUILD_FILES=1` for the
   build; **Free up space** in the launcher's settings deletes them later. Their folder can be moved there before a build

@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 34
+#define MKWVK_API_VERSION 36
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -313,6 +313,28 @@ typedef struct MkwVkHost {
        its warm-up), 0 the switch's normal value, 1 the A/B's, 2 or 3 those sides in a transition (a flip inside the frame,
        or less than 0.3 s before its end), which scripts/ab_summary.py leaves out */
     int (*ab_frame)(int64_t from_ns, int64_t to_ns);
+    /* (version 35, save profiles) the save files' file select (gpu/vk/vk_menu.cpp), shown at the start before the game's first
+       frame: the user folder (the saves are in its save folder, files.ini their names), the controllers read now (1 << HOS_PAD_*:
+       the game reads none yet), and the file chosen, 1 to 3: the game's account opens it (host/oot_files.c) */
+    const char *(*user_dir)(void);
+    uint32_t (*pad_poll)(void);
+    void (*file_chosen)(int file);
+    /* (version 35, save profiles) the title menu's "Choose Profile" row (host/oot_menu.c, host/oot_files.c): 1 while it shows;
+       out {x, y (its middle, in the layout's 3840 x 2160 units from the screen's middle, y up), 1 when it has the focus, the
+       lines' spacing (the same units)}. profile_list_asked: 1 once when A was pressed on it (the overlay opens the profile
+       list); profile_list_closed: the list closed, 0 with nothing chosen, else the file chosen. current_file: 1 to 3 */
+    int (*title_row)(float out[4]);
+    int (*profile_list_asked)(void);
+    void (*profile_list_closed)(int file);
+    int (*current_file)(void);
+    /* (version 35, save profiles) the Switch buttons the game read last (1 << HOS_SW_*-like bits: A 0, B 1, X 2, Y 3, Plus 10,
+       the D-pad 12 to 15 left up right down, the left stick 16 to 19 the same way), whatever gave them (the controllers, the
+       keys bound to them, a test's presses): the profile list's input while it is over the title */
+    uint64_t (*profile_buttons)(void);
+    /* (version 36, save profiles) the mouse over the profile list while it is open (the game's menus' mouse, given to it by
+       host/oot_menu.c): 1 the cursor shown over the window, 2 hidden (the pad in use), 0 none; xywh the cursor in the
+       window's pixels and the window's size; pressed the buttons pressed since the last call (HOS_MOUSE_*) */
+    int (*profile_pointer)(int xywh[4], uint32_t *pressed);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

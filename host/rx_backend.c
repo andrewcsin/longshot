@@ -287,6 +287,17 @@ static int host_take_text(int focus, uint32_t *out, int max) {
     return n;
 }
 
+/* (save profiles) the file select's: the user folder, the controllers read now, the file chosen (host/oot_files.c) */
+const char *hos_files_user_dir(void);
+uint32_t hos_pad_poll(void);
+void hos_file_chosen(int file);
+int hos_title_row(float out[4]);
+int hos_profile_list_asked(void);
+void hos_profile_list_closed(int file);
+int hos_current_file(void);
+uint64_t hos_profile_buttons(void);
+int hos_profile_pointer(int xywh[4], uint32_t *pressed);
+
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,
     nvn_gpu_write, host_collect, host_free_pages, host_mark_written, hos_ticks, hos_now_ns, nvn_tex_layout,
@@ -302,6 +313,9 @@ static const MkwVkHost vk_host = {
     hos_sdl_rumble_test,
     hos_nfc_count, hos_nfc_name, hos_nfc_tap, hos_nfc_state, hos_nfc_dir, hos_nfc_scan, hos_nfc_scan_name,
     hos_ab_frame,   /* (version 34, longshot: the frame trace's ab_side, host/hos_ab.c) */
+    hos_files_user_dir, hos_pad_poll, hos_file_chosen,   /* (version 35, save profiles: the file select, host/oot_files.c) */
+    hos_title_row, hos_profile_list_asked, hos_profile_list_closed, hos_current_file, hos_profile_buttons,
+    hos_profile_pointer,   /* (version 36, save profiles: the mouse over the profile list) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

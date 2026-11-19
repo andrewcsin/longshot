@@ -6828,11 +6828,27 @@ void menu_rumble_tick() {
     if (was >= 0 && opts.rumble != was && menu_is_open() && host && host->version >= 32 && host->rumble_test) host->rumble_test();
     was = opts.rumble;
 }
+// (save profiles) the file select, below: whether it shows, and its drawing
+namespace {
+namespace files {
+extern std::atomic<bool> on;
+void draw(ui::Ctx& c);
+} // namespace files
+bool files_shown() { return files::on.load(std::memory_order_acquire); }
+void files_draw(ui::Ctx& c) { files::draw(c); }
+void profiles_tick();
+bool title_row(float row[4]);
+void draw_title_row(ui::Ctx& c, const float row[4]);
+} // namespace
 void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
+    profiles_tick();   // (save profiles: the title's Choose Profile list)
     const bool start = startup_on.load(std::memory_order_acquire);
-    const bool fps = opts.show_fps && !start;   // (no game frames yet: not "0 FPS" over the start-up screen)
+    const bool chooser = files_shown();   // (save profiles: the profile list)
+    float row[4];
+    const bool row_on = !start && !chooser && title_row(row);   // (save profiles: the title's Choose Profile row)
+    const bool fps = opts.show_fps && !start && !chooser;   // (no game frames yet: not "0 FPS" over the start-up screen)
     const bool open = open_now.load(std::memory_order_relaxed);
-    if (!start && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!start && !chooser && !row_on && !fps && !open) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -6855,6 +6871,8 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     ui::Ctx c = ui_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
     if (start) draw_startup(c);   // (under the menu)
+    if (row_on) draw_title_row(c, row);
+    if (chooser) files_draw(c);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
@@ -6864,13 +6882,675 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
 void menu_record_image(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h) {
     const bool open = open_now.load(std::memory_order_relaxed);
     const bool fps = opts.show_fps && !startup_on.load(std::memory_order_acquire);
-    if (!open && !fps) return;
+    const bool chooser = files_shown();   // (save profiles: as menu_record)
+    float row[4];
+    const bool row_on = !chooser && title_row(row);
+    if (!open && !fps && !chooser && !row_on) return;
     if (!ui::begin(w, h)) return;
     ui::Ctx c = ui_ctx(w, h);
+    if (row_on) draw_title_row(c, row);
+    if (chooser) files_draw(c);
     if (open) draw_menu(c);
     if (fps) draw_fps(c, open);
     ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
     ui::record_to(cmd, image, view, w, h);
 }
+
+// ---- (save profiles) the file select -----------------------------------------------------------------------------------------
+// Save files as on the N64: "Please select a file.", File 1, File 2 and File 3, each a player with saves of their own, and Copy
+// and Erase. host/oot_files.c makes File N the game's user N, its saves in <user>\save\5a3c9e1f0b7d2468000000000000000N (File 1:
+// the one user earlier builds had). Shown at the renderer's start (vk_main.cpp file_select_with_screen), before the game's first
+// frame; the game waits for the choice. A new file, or one with saves but no name yet, asks for a name first, on a grid of
+// letters as the N64's (the keyboard types too). Erase moves the file's folder to <user>\erased-files, never deletes it. The
+// names and the last file played: <user>\save\files.ini.
+extern std::atomic<uint64_t> files_picture_rect;   // (below: the game's picture in the window, vk_replay.cpp)
+namespace {
+namespace files {
+
+constexpr int kFiles = 3, kNameMax = 10;
+enum Mode { M_MAIN, M_NAME, M_COPY_FROM, M_COPY_TO, M_ERASE_PICK, M_ERASE_CONFIRM, M_FADE };
+struct File {
+    std::string name;
+    bool saves = false;   // (its folder holds files: the game has saved there)
+    time_t saved = 0;     // (its newest file's time)
+};
+const char* const kGrid[5] = {"ABCDEFGHIJKLM", "NOPQRSTUVWXYZ", "abcdefghijklm", "nopqrstuvwxyz", "0123456789-. "};
+constexpr int kGridRows = 5, kGridCols = 13;
+
+std::mutex mu;   // (the painter's thread changes it; the present it calls draws it, the same thread: kept for safety)
+std::atomic<bool> on{false};
+std::string user;
+File file[kFiles];
+int last = 1;
+Mode mode = M_MAIN;
+int cursor = 0;   // (main: 0 to 2 the files, 3 Copy, 4 Erase; Copy's and Erase's picks: the files; Erase's question: 0 Yes, 1 No)
+int from = -1, target = -1;   // (Copy's source; the file being named or erased)
+std::string name_edit;
+int grid_r = 0, grid_c = 0;   // (grid_r kGridRows: the row of Back and End, grid_c 0 or 1)
+std::string note;
+int64_t note_until = 0;
+int chosen = 0;
+float fade = 0;
+int64_t fade_t0 = 0;
+int hos_file_now = 0;   // (the file the game runs: "Playing now")
+bool runtime = false;   // (the profile list over the title menu: no fade, B on the list closes it)
+int64_t opened_ns = 0;
+// (the mouse: the lines the last draw put on screen, in its pixels. kind 0 a line of the list (cursor a), 1 a letter of the
+// grid (row a, column b), 2 the grid's Back or End (b))
+struct Box { float x0, y0, x1, y1; int kind, a, b; };
+std::vector<Box> boxes;
+float drawn_w = 0, drawn_h = 0;
+
+int64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+std::string folder(int n) {   // (File n, 1 to 3)
+    char uid[40];
+    snprintf(uid, sizeof uid, "5a3c9e1f0b7d2468%016llx", (unsigned long long)n);
+    return user + "\\save\\" + uid;
+}
+std::string ini_path() { return user + "\\save\\files.ini"; }
+
+/// The newest file's time under dir, and whether there is any file
+void newest(const std::string& dir, time_t* t, bool* any, int depth = 0) {
+    if (depth > 6) return;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            newest(dir + "\\" + fd.cFileName, t, any, depth + 1);
+            continue;
+        }
+        *any = true;
+        ULARGE_INTEGER u;
+        u.LowPart = fd.ftLastWriteTime.dwLowDateTime, u.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+        const time_t secs = (time_t)((u.QuadPart - 116444736000000000ULL) / 10000000ULL);
+        if (secs > *t) *t = secs;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+bool copy_tree(const std::string& src, const std::string& dst, int depth = 0) {
+    if (depth > 6) return false;
+    CreateDirectoryA(dst.c_str(), nullptr);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((src + "\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return true;
+    bool ok = true;
+    do {
+        if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+        const std::string a = src + "\\" + fd.cFileName, b = dst + "\\" + fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ok = copy_tree(a, b, depth + 1) && ok;
+        else ok = CopyFileA(a.c_str(), b.c_str(), FALSE) && ok;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return ok;
+}
+
+void load() {
+    for (int i = 0; i < kFiles; i++) file[i] = File{};
+    last = 1;
+    if (FILE* f = fopen(ini_path().c_str(), "r")) {
+        char line[256];
+        while (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            int n = 0;
+            if (sscanf(line, "file%d=", &n) == 1 && n >= 1 && n <= kFiles) {
+                const char* v = strchr(line, '=') + 1;
+                std::string name;
+                for (const char* q = v; *q && (int)name.size() < kNameMax; q++)
+                    if (*q >= 0x20 && *q < 0x7f) name += *q;
+                file[n - 1].name = name;
+            } else if (!strncmp(line, "last=", 5) && atoi(line + 5) >= 1 && atoi(line + 5) <= kFiles) {
+                last = atoi(line + 5);
+            }
+        }
+        fclose(f);
+    }
+    for (int i = 0; i < kFiles; i++) newest(folder(i + 1), &file[i].saved, &file[i].saves);
+}
+void save_ini() {
+    CreateDirectoryA((user + "\\save").c_str(), nullptr);
+    const std::string path = ini_path(), tmp = path + ".tmp";
+    FILE* out = fopen(tmp.c_str(), "w");
+    if (!out) {
+        logf("files: %s could not be written", tmp.c_str());
+        return;
+    }
+    fprintf(out, "# Longshot's save profiles (the title menu's Choose Profile): each one's name, and the last one played\n");
+    for (int i = 0; i < kFiles; i++) fprintf(out, "file%d=%s\n", i + 1, file[i].name.c_str());
+    fprintf(out, "last=%d\n", last);
+    fclose(out);
+    if (!MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        logf("files: files.ini could not be replaced (error %lu)", (unsigned long)GetLastError());
+}
+bool used(int i) { return file[i].saves || !file[i].name.empty(); }
+void say(const std::string& text) { note = text, note_until = now_ns() + 3000000000LL; }
+
+void choose(int i) {
+    last = i + 1;
+    save_ini();
+    chosen = i + 1;
+    mode = M_FADE, fade_t0 = now_ns(), fade = runtime ? 1.0f : 0.0f;
+    logf("files: File %d (%s) chosen, %s", i + 1, file[i].name.c_str(), file[i].saves ? "with saves" : "new");
+}
+void start_name(int i) {
+    target = i, mode = M_NAME, name_edit = file[i].name, grid_r = 0, grid_c = 0;
+}
+void name_done() {
+    std::string n = name_edit;
+    while (!n.empty() && n.back() == ' ') n.pop_back();
+    while (!n.empty() && n.front() == ' ') n.erase(n.begin());
+    if (n.empty()) return say("Please enter a name.");
+    file[target].name = n;
+    save_ini();
+    choose(target);
+}
+void erase(int i) {
+    const std::string dir = folder(i + 1);
+    if (GetFileAttributesA(dir.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        const std::string keep = user + "\\erased-files";
+        CreateDirectoryA(keep.c_str(), nullptr);
+        char stamp[32];
+        const time_t t = time(nullptr);
+        tm lt{};
+        localtime_s(&lt, &t);
+        strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &lt);
+        char to[64];
+        snprintf(to, sizeof to, "\\File%d-%s-", i + 1, stamp);
+        const std::string dest = keep + to + (file[i].name.empty() ? std::string("noname") : file[i].name);
+        if (!MoveFileExA(dir.c_str(), dest.c_str(), 0)) {
+            logf("files: File %d could not be moved to %s (error %lu)", i + 1, dest.c_str(), (unsigned long)GetLastError());
+            return say("The file could not be erased.");
+        }
+        logf("files: File %d erased: its saves kept in %s", i + 1, dest.c_str());
+    }
+    file[i] = File{};
+    save_ini();
+    say("The file was erased.");
+}
+void copy(int a, int b) {
+    if (file[a].saves && !copy_tree(folder(a + 1), folder(b + 1))) {
+        logf("files: File %d could not be copied whole to File %d", a + 1, b + 1);
+        return say("The file could not be copied.");
+    }
+    file[b].name = file[a].name;
+    file[b].saves = file[a].saves, file[b].saved = file[a].saved;
+    save_ini();
+    logf("files: File %d copied to File %d", a + 1, b + 1);
+    say("The file was copied.");
+}
+
+// ---- input: the controllers (host->pad_poll) and the keyboard, while the window is in front ----
+struct In {
+    bool up = false, down = false, left = false, right = false, ok = false, back = false, start = false;
+    std::vector<uint32_t> typed;   // (M_NAME: characters, and HOS_TEXT_KEY | an editing key)
+};
+In read_input() {
+    In in;
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    const bool mine = pid == GetCurrentProcessId();
+    // (the keys: a press queued by the window (host->take_key_press) or one seen down now that was up)
+    static bool held[256];
+    auto key = [&](int k) {
+        const bool down = mine && (GetAsyncKeyState(k) & 0x8000) != 0;
+        const bool queued = host && host->take_key_press && host->take_key_press(k);
+        const bool press = mine && (queued || (down && !held[k]));
+        held[k] = down;
+        return press;
+    };
+    const bool naming = mode == M_NAME;
+    in.up = key(VK_UP), in.down = key(VK_DOWN), in.left = key(VK_LEFT), in.right = key(VK_RIGHT);
+    if (!naming) {
+        in.up |= key('W'), in.down |= key('S'), in.left |= key('A'), in.right |= key('D');
+        in.ok = key(VK_RETURN) | key(VK_SPACE), in.back = key(VK_ESCAPE) | key(VK_BACK);
+        if (host && host->binding) {   // (the keys the game's A and B are on: the Controls page's)
+            for (int slot = 0; slot < 2; slot++) {
+                const int a = host->binding(HOS_BIND_KEY, HOS_SW_A, slot), b = host->binding(HOS_BIND_KEY, HOS_SW_B, slot);
+                if (a > 0 && a < 256 && a != VK_UP && a != VK_DOWN) in.ok |= key(a);
+                if (b > 0 && b < 256 && b != VK_UP && b != VK_DOWN) in.back |= key(b);
+            }
+        }
+    }
+    if (host && host->take_text) {
+        uint32_t buf[64];
+        const int n = host->take_text(naming && mine ? HOS_TEXT_ON : HOS_TEXT_OFF, buf, 64);
+        if (naming)
+            for (int i = 0; i < n; i++) in.typed.push_back(buf[i]);
+    }
+    // (the controllers, by position; A and B where the game's are bound, as the Insert menu takes them)
+    int confirm = HOS_PAD_EAST, back = HOS_PAD_SOUTH;
+    if (host && host->binding) menu_keys::confirm_back(host->binding(HOS_BIND_PAD, HOS_SW_A, 0), host->binding(HOS_BIND_PAD, HOS_SW_B, 0), &confirm, &back);
+    pad_confirm = confirm, pad_back = back;   // (the prompts' dots)
+    static uint32_t pad_held = 0;
+    static int64_t since[4], next[4];
+    const uint32_t raw = mine && host && host->version >= 35 && host->pad_poll ? host->pad_poll() : 0, press = raw & ~pad_held;
+    pad_held = raw;
+    if (press) pad_last = true;
+    if (in.up || in.down || in.left || in.right || in.ok || in.back || !in.typed.empty()) pad_last = false;
+    const int dirs[4] = {HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
+    bool* out[4] = {&in.up, &in.down, &in.left, &in.right};
+    const int64_t t = now_ns();
+    for (int i = 0; i < 4; i++) {   // (held: repeats after 0.35 s, 10 a second)
+        const bool down = raw >> dirs[i] & 1;
+        if (!down) { since[i] = 0; continue; }
+        if (press >> dirs[i] & 1) { *out[i] = true, since[i] = t, next[i] = t + 350000000LL; continue; }
+        if (since[i] && t >= next[i]) *out[i] = true, next[i] = t + 100000000LL;
+    }
+    in.ok |= (press >> confirm & 1) != 0;
+    in.back |= (press >> back & 1) != 0;
+    in.start = (press >> HOS_PAD_START & 1) != 0;
+    if (runtime && host && host->profile_buttons) {   // (over the title: the buttons as the game reads them, its bindings too)
+        static uint64_t sw_held = 0;
+        static int64_t sw_since[4], sw_next[4];
+        const uint64_t sw = host->profile_buttons(), sw_press = sw & ~sw_held;
+        sw_held = sw;
+        const uint64_t dir[4] = {1ull << 13 | 1ull << 17, 1ull << 15 | 1ull << 19, 1ull << 12 | 1ull << 16, 1ull << 14 | 1ull << 18};
+        for (int i = 0; i < 4; i++) {
+            if (!(sw & dir[i])) { sw_since[i] = 0; continue; }
+            if (sw_press & dir[i]) { *out[i] = true, sw_since[i] = t, sw_next[i] = t + 350000000LL; continue; }
+            if (sw_since[i] && t >= sw_next[i]) *out[i] = true, sw_next[i] = t + 100000000LL;
+        }
+        in.ok |= (sw_press & 1) != 0, in.back |= (sw_press & 2) != 0, in.start |= (sw_press >> 10 & 1) != 0;
+        if (sw_press) pad_last = true;
+    }
+    if (runtime && host && host->version >= 36 && host->profile_pointer) {   // (the mouse: as the game's menus take it)
+        int p[4];
+        uint32_t pressed = 0;
+        static int lx = -1, ly = -1;
+        const int got = host->profile_pointer(p, &pressed);
+        if (got == 1 && p[2] > 0 && p[3] > 0 && drawn_w > 0) {   // (the cursor shown: a pad in use hides it, and it points at nothing)
+            const float x = (float)p[0] * drawn_w / (float)p[2], y = (float)p[1] * drawn_h / (float)p[3];
+            const bool moved = p[0] != lx || p[1] != ly;
+            lx = p[0], ly = p[1];
+            const Box* at = nullptr;
+            for (const Box& b : boxes)
+                if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1) { at = &b; break; }
+            if (at && (moved || (pressed & HOS_MOUSE_LEFT))) {   // (hover chooses the line as it moves; the keys keep theirs)
+                if (at->kind == 0) cursor = at->a;
+                else grid_r = at->kind == 1 ? at->a : kGridRows, grid_c = at->b;
+                pad_last = false;
+            }
+            if (at && (pressed & HOS_MOUSE_LEFT)) in.ok = true;   // (a click: that line, as A)
+            if (pressed & HOS_MOUSE_RIGHT) in.back = true;        // (the right button: B)
+        }
+    }
+    return in;
+}
+
+void step_main(const In& in) {
+    if (runtime && in.back) {   // (the list over the title: B closes it, nothing chosen)
+        chosen = -1, mode = M_FADE, fade = 1;
+        return;
+    }
+    if (in.up) cursor = (cursor + 4) % 5;
+    if (in.down) cursor = (cursor + 1) % 5;
+    if (!in.ok) return;
+    if (cursor < kFiles) {
+        if (file[cursor].name.empty()) return start_name(cursor);   // (a new file, or saves from before with no name yet)
+        return choose(cursor);
+    }
+    if (cursor == 3) {
+        if (!used(0) && !used(1) && !used(2)) return say("There is no file to copy.");
+        mode = M_COPY_FROM, cursor = used(last - 1) ? last - 1 : used(0) ? 0 : used(1) ? 1 : 2;
+        return;
+    }
+    if (!used(0) && !used(1) && !used(2)) return say("There is no file to erase.");
+    mode = M_ERASE_PICK, cursor = used(last - 1) ? last - 1 : used(0) ? 0 : used(1) ? 1 : 2;
+}
+void step_pick(const In& in) {
+    if (in.up) cursor = (cursor + kFiles - 1) % kFiles;
+    if (in.down) cursor = (cursor + 1) % kFiles;
+    if (in.back) {
+        cursor = mode == M_COPY_TO ? from : mode == M_ERASE_PICK ? 4 : 3;
+        mode = mode == M_COPY_TO ? M_COPY_FROM : M_MAIN;
+        return;
+    }
+    if (!in.ok) return;
+    if (mode == M_COPY_FROM) {
+        if (!used(cursor)) return say("That file is empty.");
+        from = cursor, mode = M_COPY_TO;
+        for (int i = 0; i < kFiles; i++)
+            if (!used(i)) { cursor = i; break; }
+        return;
+    }
+    if (mode == M_COPY_TO) {
+        if (cursor == from) return say("Choose another file to copy to.");
+        if (used(cursor)) return say("That file is in use. Erase it first.");
+        copy(from, cursor);
+        mode = M_MAIN, cursor = 3;
+        return;
+    }
+    if (!used(cursor)) return say("That file is empty.");
+    target = cursor, mode = M_ERASE_CONFIRM, cursor = 1;   // (No first)
+}
+void step_confirm(const In& in) {
+    if (in.up || in.down || in.left || in.right) cursor ^= 1;
+    if (in.back) { mode = M_ERASE_PICK, cursor = target; return; }
+    if (!in.ok) return;
+    if (cursor == 0) erase(target);
+    mode = M_MAIN, cursor = 4;
+}
+void type(uint32_t ch) {
+    if (ch >= 0x20 && ch < 0x7f && (int)name_edit.size() < kNameMax) name_edit += (char)ch;
+}
+void step_name(const In& in) {
+    for (uint32_t k : in.typed) {
+        if (k & HOS_TEXT_KEY) {
+            const int vk = (int)(k & 0xffff);
+            if (vk == VK_BACK && !name_edit.empty()) name_edit.pop_back();
+            else if (vk == VK_RETURN) return name_done();
+            else if (vk == VK_ESCAPE) { mode = M_MAIN, cursor = target; return; }
+            continue;
+        }
+        type(k);
+    }
+    if (in.up) grid_r = (grid_r + kGridRows) % (kGridRows + 1);
+    if (in.down) grid_r = (grid_r + 1) % (kGridRows + 1);
+    const int cols = grid_r == kGridRows ? 2 : kGridCols;
+    if (grid_r == kGridRows && grid_c > 1) grid_c = 1;
+    if (in.left) grid_c = (grid_c + cols - 1) % cols;
+    if (in.right) grid_c = (grid_c + 1) % cols;
+    if (in.start) return name_done();
+    if (in.back) {
+        if (!name_edit.empty()) name_edit.pop_back();
+        else { mode = M_MAIN, cursor = target; }
+        return;
+    }
+    if (!in.ok) return;
+    if (grid_r < kGridRows) return type((unsigned char)kGrid[grid_r][std::min(grid_c, kGridCols - 1)]);
+    if (grid_c == 0) {   // (Back: one letter out)
+        if (!name_edit.empty()) name_edit.pop_back();
+        return;
+    }
+    name_done();   // (End)
+}
+
+// ---- the drawing: as the game's own title menu draws its lines (its font, white lines, the chosen one on a dark bar with
+// gold marks at its ends and its letters a pale blue) ----
+constexpr ImU32 kLine = ui::rgba(246, 244, 240), kLineDim = ui::rgba(200, 196, 188), kChosen = ui::rgba(222, 228, 255),
+                kOrnament = ui::rgba(198, 168, 104), kShade = ui::rgba(0, 0, 0, 150), kCaption = ui::rgba(214, 204, 184);
+
+/// A line's letters with the soft shadow the title's have
+void line_text(ui::Ctx& c, ImFont* f, float px, float cx, float cy, ImU32 col, const char* t, bool chosen_line) {
+    const ImVec2 sz = ui::size_of(f, px, t);
+    const ImVec2 p(cx - sz.x * 0.5f, ui::mid_top(f, px, cy));
+    if (chosen_line)
+        for (int k = 0; k < 8; k++) {   // (the chosen line's blue glow)
+            const float a = k * 0.785f, r = px * 0.09f;
+            ui::text(c, f, px, p + ImVec2(std::cos(a) * r, std::sin(a) * r), ui::rgba(110, 140, 255, 34), t);
+        }
+    else
+        ui::text(c, f, px, p + ImVec2(0, px * 0.06f), kShade, t);
+    ui::text(c, f, px, p, col, t);
+}
+/// The chosen line's bar: dark in the middle, gone at its ends, and a gold mark at each end
+void chosen_bar(ui::Ctx& c, float cx, float cy, float half_w, float h) {
+    const float y0 = cy - h * 0.5f, y1 = cy + h * 0.5f, edge = h * 1.6f;
+    const ImU32 dark = ui::rgba(12, 10, 8, 205), clear = ui::rgba(12, 10, 8, 0);
+    c.d->AddRectFilledMultiColor(ImVec2(cx - half_w - edge, y0), ImVec2(cx - half_w, y1), clear, dark, dark, clear);
+    c.d->AddRectFilled(ImVec2(cx - half_w, y0), ImVec2(cx + half_w, y1), dark);
+    c.d->AddRectFilledMultiColor(ImVec2(cx + half_w, y0), ImVec2(cx + half_w + edge, y1), dark, clear, clear, dark);
+    const ImU32 line = ui::rgba(198, 168, 104, 70);
+    c.d->AddRectFilledMultiColor(ImVec2(cx - half_w - edge, y0), ImVec2(cx, y0 + 1), ui::rgba(198, 168, 104, 0), line, line, ui::rgba(198, 168, 104, 0));
+    c.d->AddRectFilledMultiColor(ImVec2(cx, y0), ImVec2(cx + half_w + edge, y0 + 1), line, ui::rgba(198, 168, 104, 0), ui::rgba(198, 168, 104, 0), line);
+    c.d->AddRectFilledMultiColor(ImVec2(cx - half_w - edge, y1 - 1), ImVec2(cx, y1), ui::rgba(198, 168, 104, 0), line, line, ui::rgba(198, 168, 104, 0));
+    c.d->AddRectFilledMultiColor(ImVec2(cx, y1 - 1), ImVec2(cx + half_w + edge, y1), line, ui::rgba(198, 168, 104, 0), ui::rgba(198, 168, 104, 0), line);
+    const float pulse = 0.75f + 0.25f * std::sin((float)(now_ns() % 1600000000LL) / 1.6e9f * 6.2832f);
+    for (int side = -1; side <= 1; side += 2) {   // (a diamond and a small curl, as the game's marks)
+        const float mx = cx + side * (half_w + h * 0.35f), r = h * 0.16f;
+        const ImU32 gold = ui::rgba(198, 168, 104, (int)(255 * pulse));
+        c.d->AddQuadFilled(ImVec2(mx, cy - r), ImVec2(mx + r, cy), ImVec2(mx, cy + r), ImVec2(mx - r, cy), gold);
+        const float ox = mx + side * r * 1.4f;
+        c.d->AddBezierCubic(ImVec2(ox, cy), ImVec2(ox + side * r, cy - r * 1.3f), ImVec2(ox + side * r * 2.2f, cy - r * 0.2f),
+                            ImVec2(ox + side * r * 1.6f, cy + r * 0.6f), gold, std::max(1.0f, h * 0.045f));
+    }
+}
+/// One menu line as the title's: chosen, on its bar
+void menu_line(ui::Ctx& c, float px, float cx, float cy, const char* t, bool chosen_line, bool dim = false) {
+    if (chosen_line) chosen_bar(c, cx, cy, ui::size_of(c.f.body, px, t).x * 0.5f + px * 0.9f, px * 1.75f);
+    line_text(c, c.f.body, px, cx, cy, chosen_line ? kChosen : dim ? kLineDim : kLine, t, chosen_line);
+}
+std::string when_text(time_t t) {
+    if (!t) return "";
+    tm lt{};
+    localtime_s(&lt, &t);
+    char buf[64];
+    strftime(buf, sizeof buf, "Last saved %b %d, %I:%M %p", &lt);
+    return buf;
+}
+
+void draw(ui::Ctx& c) {
+    std::lock_guard lk(mu);
+    const float w = c.w, h = c.h;
+    boxes.clear(), drawn_w = w, drawn_h = h;
+    auto box = [&](float bx, float by, float hw, float hh, int kind, int a, int b = 0) {
+        boxes.push_back({bx - hw, by - hh, bx + hw, by + hh, kind, a, b});
+    };
+    float px0 = 0, py0 = 0, pw = w, ph = h;   // (the game's picture in the window: the list goes over it, as the title's own lines)
+    if (const uint64_t pr = files_picture_rect.load(std::memory_order_relaxed); pr && (uint16_t)(pr >> 48))
+        px0 = (float)(uint16_t)pr, py0 = (float)(uint16_t)(pr >> 16), pw = (float)(uint16_t)(pr >> 32), ph = (float)(uint16_t)(pr >> 48);
+    const float cx = px0 + pw * 0.5f, u = ph / 1080.0f;   // (u: a 1080p pixel of the picture)
+    const float open = std::min(1.0f, (float)((now_ns() - opened_ns) / 2.5e8));
+    c.d->AddRectFilled(ImVec2(0, 0), ImVec2(w, h), ui::rgba(0, 0, 0, (int)(225 * open)));
+    for (int i = 18; i >= 1; i--)   // (a darker edge)
+        c.d->AddRect(ImVec2(-i * 12 * u, -i * 12 * u), ImVec2(w + i * 12 * u, h + i * 12 * u), ui::rgba(0, 0, 0, (int)(10 * open)), 0, 0, 40 * u);
+    const float px = 30 * u, title_px = 46 * u, gap = 64 * u;
+    const char* title = mode == M_NAME ? "Enter a Name"
+                      : mode == M_COPY_FROM ? "Copy Which Profile?"
+                      : mode == M_COPY_TO ? "Copy to Which Profile?"
+                      : mode == M_ERASE_PICK ? "Erase Which Profile?"
+                      : mode == M_ERASE_CONFIRM ? "Erase This Profile?"
+                      : "Choose Profile";
+    const float ty = py0 + ph * 0.18f;
+    line_text(c, c.f.heading, title_px, cx, ty, ui::rgba(240, 226, 190), title, false);
+    ui::flourish(c, cx - 260 * u, cx + 260 * u, ty + 44 * u, kOrnament);
+
+    if (mode == M_NAME) {
+        char label[40];
+        snprintf(label, sizeof label, "Profile %d", target + 1);
+        line_text(c, c.f.body, 22 * u, cx, ty + 92 * u, kCaption, label, false);
+        const float ny = ty + 150 * u;
+        const std::string shown = name_edit;
+        const float nw = std::max(ui::size_of(c.f.body, 40 * u, shown.c_str()).x, 160 * u);
+        line_text(c, c.f.body, 40 * u, cx, ny, kLine, shown.c_str(), false);
+        c.d->AddLine(ImVec2(cx - nw * 0.5f - 20 * u, ny + 30 * u), ImVec2(cx + nw * 0.5f + 20 * u, ny + 30 * u), kOrnament, 2 * u);
+        if ((now_ns() / 450000000LL) % 2 == 0 && (int)shown.size() < kNameMax) {
+            const float ex = cx + ui::size_of(c.f.body, 40 * u, shown.c_str()).x * 0.5f + 4 * u;
+            c.d->AddRectFilled(ImVec2(ex, ny - 20 * u), ImVec2(ex + 3 * u, ny + 20 * u), kLine);
+        }
+        const float cw = 58 * u, ch = 60 * u, gx = cx - cw * kGridCols * 0.5f, gy = ny + 80 * u;
+        for (int r = 0; r < kGridRows; r++)
+            for (int col = 0; col < kGridCols; col++) {
+                const float mx = gx + (col + 0.5f) * cw, my = gy + (r + 0.5f) * ch;
+                const bool sel = grid_r == r && grid_c == col;
+                box(mx, my, cw * 0.5f, ch * 0.5f, 1, r, col);
+                char g[2] = {kGrid[r][col], 0};
+                const char* t = g[0] == ' ' ? "Space" : g;
+                if (sel) {   // (a letter's own small mark: the line's bar is too wide for one letter)
+                    const float hw = (g[0] == ' ' ? 30 : 20) * u, hh = ch * 0.42f;
+                    c.d->AddRectFilled(ImVec2(mx - hw, my - hh), ImVec2(mx + hw, my + hh), ui::rgba(12, 10, 8, 210), 6 * u);
+                    c.d->AddRect(ImVec2(mx - hw, my - hh), ImVec2(mx + hw, my + hh), ui::rgba(198, 168, 104, 200), 6 * u, 0, 1.5f * u);
+                }
+                line_text(c, c.f.body, (g[0] == ' ' ? 18 : 30) * u, mx, my, sel ? kChosen : kLine, t, sel);
+            }
+        const float by = gy + kGridRows * ch + 50 * u;
+        box(cx - 130 * u, by, 110 * u, 32 * u, 2, 0, 0), box(cx + 130 * u, by, 110 * u, 32 * u, 2, 0, 1);
+        menu_line(c, px, cx - 130 * u, by, "Back", grid_r == kGridRows && grid_c == 0);
+        menu_line(c, px, cx + 130 * u, by, "End", grid_r == kGridRows && grid_c == 1);
+    } else {
+        float y = ty + 130 * u;
+        const bool pick = mode == M_COPY_FROM || mode == M_COPY_TO || mode == M_ERASE_PICK;
+        for (int i = 0; i < kFiles; i++, y += gap * 1.45f) {
+            const bool sel = (mode == M_MAIN || pick) && cursor == i;
+            const bool marked = (mode == M_COPY_TO && from == i) || (mode == M_ERASE_CONFIRM && target == i);
+            const std::string& nm = file[i].name;
+            char line[64];
+            if (!nm.empty()) snprintf(line, sizeof line, "%s", nm.c_str());
+            else if (file[i].saves) snprintf(line, sizeof line, "Profile %d (no name yet)", i + 1);
+            else snprintf(line, sizeof line, "Profile %d: New", i + 1);
+            if (mode == M_MAIN || pick) box(cx, y + 14 * u, 420 * u, 46 * u, 0, i);   // (the line and its caption)
+            menu_line(c, px, cx, y, line, sel || marked, !used(i));
+            std::string sub = file[i].saves ? when_text(file[i].saved) : nm.empty() ? "" : "No saves yet";
+            if (i + 1 == hos_file_now) sub += sub.empty() ? "Playing now" : "   \xC2\xB7   Playing now";
+            if (!sub.empty()) line_text(c, c.f.body, 17 * u, cx, y + 34 * u, kCaption, sub.c_str(), false);
+        }
+        y += 10 * u;
+        if (mode == M_ERASE_CONFIRM) {
+            char q[96];
+            snprintf(q, sizeof q, "Erase %s? Its saves are kept in erased-files.", file[target].name.empty() ? "this profile" : file[target].name.c_str());
+            line_text(c, c.f.body, 22 * u, cx, y, kCaption, q, false);
+            box(cx - 110 * u, y + gap, 90 * u, 30 * u, 0, 0), box(cx + 110 * u, y + gap, 90 * u, 30 * u, 0, 1);
+            menu_line(c, px, cx - 110 * u, y + gap, "Yes", cursor == 0);
+            menu_line(c, px, cx + 110 * u, y + gap, "No", cursor == 1);
+        } else {
+            if (mode == M_MAIN) box(cx, y, 200 * u, 30 * u, 0, 3), box(cx, y + gap, 200 * u, 30 * u, 0, 4);
+            menu_line(c, px, cx, y, "Copy", mode == M_MAIN && cursor == 3);
+            menu_line(c, px, cx, y + gap, "Erase", mode == M_MAIN && cursor == 4);
+        }
+    }
+    if (!note.empty() && now_ns() < note_until) line_text(c, c.f.body, 22 * u, cx, py0 + ph * 0.9f, ui::rgba(240, 226, 190), note.c_str(), false);
+    ui::Prompt pr[3];
+    int n = 0;
+    if (mode == M_NAME) {
+        pr[n++] = {ui::kConfirm, "Enter"};
+        pr[n++] = {ui::kBack, "Delete"};
+        pr[n++] = {ui::kKey, "Done", c.pad ? "Start" : "Enter"};
+    } else {
+        pr[n++] = {ui::kConfirm, "Select"};
+        pr[n++] = {ui::kBack, "Back"};
+    }
+    const float pwid = ui::prompts(c, ImVec2(0, 0), pr, n, false);
+    ui::prompts(c, ImVec2(cx - pwid * 0.5f, py0 + ph - 70 * u), pr, n, true);
+}
+
+} // namespace files
+} // namespace
+
+void file_select_begin(const char* user_dir) {
+    std::lock_guard lk(files::mu);
+    files::user = user_dir && *user_dir ? user_dir : "user";
+    files::load();
+    files::mode = files::M_MAIN, files::cursor = files::last - 1, files::chosen = 0, files::fade = 0, files::runtime = false;
+    logf("files: the file select (%s): File 1 %s, File 2 %s, File 3 %s; last played File %d", files::user.c_str(),
+         files::used(0) ? "used" : "new", files::used(1) ? "used" : "new", files::used(2) ? "used" : "new", files::last);
+    files::on.store(true, std::memory_order_release);
+}
+int file_select_tick() {
+    std::lock_guard lk(files::mu);
+    if (files::mode == files::M_FADE) {
+        files::fade = (float)((files::now_ns() - files::fade_t0) / 4e8);
+        return files::fade >= 1 ? files::chosen : 0;
+    }
+    if (menu_is_open()) return 0;   // (the Insert menu has the keys)
+    const files::In in = files::read_input();
+    switch (files::mode) {
+    case files::M_MAIN: files::step_main(in); break;
+    case files::M_NAME: files::step_name(in); break;
+    case files::M_ERASE_CONFIRM: files::step_confirm(in); break;
+    default: files::step_pick(in); break;
+    }
+    return 0;
+}
+void file_select_end() {
+    files::on.store(false, std::memory_order_release);
+    if (host && host->take_text) {
+        uint32_t buf[8];
+        host->take_text(HOS_TEXT_OFF, buf, 8);
+    }
+}
+
+/// (save profiles) The file the game starts with: files.ini's last= (the title menu's Choose Profile sets it), File 1 when none
+int file_select_last(const char* user_dir) {
+    std::lock_guard lk(files::mu);
+    files::user = user_dir && *user_dir ? user_dir : "user";
+    files::load();
+    return files::last;
+}
+
+std::atomic<uint64_t> files_picture_rect{0};   // (vk_replay.cpp: x, y, w, h of the game's picture, 16 bits each)
+
+// ---- (save profiles) the title menu's "Choose Profile": the row (placed by host/oot_menu.c) and the profile list it opens ----
+namespace {
+/// Once a present: the list opened by A on the row (host->profile_list_asked), its input, and its end: another profile chosen
+/// is the game started again as it (the Insert menu's Restart now: the settings and the pipelines kept, the window closed as
+/// the player would, host/hos_relaunch.c), the same one or B is back to the title
+void profiles_tick() {
+    if (!host || host->version < 35 || !host->profile_list_asked) return;
+    if (!files::on.load(std::memory_order_acquire)) {
+        if (!host->profile_list_asked()) return;
+        {
+            std::lock_guard lk(files::mu);
+            files::user = host->user_dir ? host->user_dir() : "user";
+            files::load();
+            files::runtime = true;
+            files::hos_file_now = host->current_file ? host->current_file() : files::last;
+            files::mode = files::M_MAIN, files::chosen = 0, files::fade = 0, files::note.clear();
+            files::cursor = files::hos_file_now >= 1 && files::hos_file_now <= files::kFiles ? files::hos_file_now - 1 : 0;
+            files::opened_ns = files::now_ns();
+            (void)files::read_input();   // (the A that opened the list is held: not a press in it)
+        }
+        files::on.store(true, std::memory_order_release);
+        logf("files: the profile list over the title (playing File %d)", files::hos_file_now);
+        return;
+    }
+    if (!files::runtime) return;
+    const int got = file_select_tick();
+    if (!got) return;
+    file_select_end();
+    files::runtime = false;
+    const int playing = host->current_file ? host->current_file() : 0;
+    if (got > 0 && got != playing) {
+        host->profile_list_closed(got);
+        logf("files: File %d chosen on the title: the game starts again as it", got);
+        save();
+        pipeline_cache_save(true);
+        PostMessageA(app_window(), WM_APP + 9, 0, 0);
+    } else {
+        host->profile_list_closed(0);
+    }
+}
+bool title_row(float row[4]) {
+    return host && host->version >= 35 && host->title_row && host->title_row(row) && !files::on.load(std::memory_order_acquire);
+}
+/// The row as the title's own lines, where host/oot_menu.c put it: the layout's 3840 x 2160 units over the window, its middle at
+/// the window's (as the game's mouse takes them). It comes a moment after the menu's own lines, as they come in; the player's
+/// name small at the bottom left
+void draw_title_row(ui::Ctx& c, const float row[4]) {
+    static int64_t since = 0, last = 0;
+    const int64_t t = files::now_ns();
+    if (!last || t - last > 300000000LL) since = t;
+    last = t;
+    if (t - since < 350000000LL) return;
+    // (the game's picture in the window: vk_replay.cpp present_image, its bars aside; the layout's 3840 x 2160 units fit its
+    // height, centred, as the game's own menu lines are on a wide picture)
+    const uint64_t pr = files_picture_rect.load(std::memory_order_relaxed);
+    float px0 = 0, py0 = 0, pw = c.w, ph = c.h;
+    if (pr) px0 = (float)(uint16_t)pr, py0 = (float)(uint16_t)(pr >> 16), pw = (float)(uint16_t)(pr >> 32), ph = (float)(uint16_t)(pr >> 48);
+    const float scale = 2160.0f / ph;
+    const float x = px0 + pw * 0.5f + row[0] / scale, y = py0 + ph * 0.5f - row[1] / scale, spacing = row[3] / scale;
+    (void)spacing;
+    // (the words alone: the game draws the line's own highlight bar, its fourth button being one of its buttons now)
+    const float px = 2160.0f / scale / 1080.0f * 31.0f;
+    // (the game draws no highlight on this one: its bar and marks drawn here, as the game's on its own lines)
+    if (row[2] > 0.5f) files::chosen_bar(c, x, y, ui::size_of(c.f.body, px, "Choose Profile").x * 0.5f + px * 0.9f, px * 1.75f);
+    files::line_text(c, c.f.body, px, x, y, row[2] > 0.5f ? files::kChosen : files::kLine, "Choose Profile", row[2] > 0.5f);
+    const int now_file = 0;
+    if (now_file >= 1 && now_file <= files::kFiles) {
+        std::string who;
+        {
+            std::lock_guard lk(files::mu);
+            who = files::file[now_file - 1].name;
+        }
+        char line[64];
+        if (!who.empty()) snprintf(line, sizeof line, "Profile: %s", who.c_str());
+        else snprintf(line, sizeof line, "Profile %d", now_file);
+        const float u = ph / 1080.0f;   // (at the picture's top right, clear of the FPS counter)
+        files::line_text(c, c.f.body, 22 * u, px0 + pw - 40 * u - ui::size_of(c.f.body, 22 * u, line).x * 0.5f, py0 + 40 * u,
+                         files::kCaption, line, false);
+    }
+}
+} // namespace
 
 } // namespace mkwvk

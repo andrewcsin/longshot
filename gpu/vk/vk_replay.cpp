@@ -5986,6 +5986,11 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     image_barrier(f.cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     const PresentAspect aspect{src && host && host->aspect_ratio ? host->aspect_ratio() : 0.0f};
     const PresentRect rect = present_rect(sw, sh, crop, dev.swap_extent.width, dev.swap_extent.height, aspect);
+    if (src) {   // (save profiles: where the game's picture goes in the window, for the title's Choose Profile row: vk_menu.cpp)
+        extern std::atomic<uint64_t> files_picture_rect;
+        files_picture_rect.store((uint64_t)(uint16_t)rect.x | (uint64_t)(uint16_t)rect.y << 16 | (uint64_t)(uint16_t)rect.w << 32 |
+                                 (uint64_t)(uint16_t)rect.h << 48, std::memory_order_relaxed);
+    }
     [[maybe_unused]] uint32_t trace_route = 0; // direct; 1 scaled, 2 clear, 3 HDR conversion
     const bool has_bars = rect.x || rect.y || rect.w != dev.swap_extent.width || rect.h != dev.swap_extent.height;
     if (has_bars) {

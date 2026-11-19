@@ -234,19 +234,31 @@ HLE(_ZN2nn2oe22PopNotificationMessageEv) { for (;;) hos_sleep_ns(1000000000LL); 
 
 /* ---- nn::account: one user ------------------------------------------------------------------------------------ */
 static const uint64_t user_uid[2] = {0x0000000000000001ULL, 0x5a3c9e1f0b7d2468ULL};
+/* Save profiles (host/oot_files.c, the title menu's Choose Profile): profile N is its own user, uid {N, 0x5a3c9e1f0b7d2468},
+   so profile 1 is the one user there always was and its saves stay where they were. The first call waits until a profile
+   is chosen (hos_file_wait) */
+int hos_file_wait(void);
+static void profile_uid(uint64_t out[2]) {
+    out[0] = user_uid[0] + (uint64_t)(hos_file_wait() - 1);
+    out[1] = user_uid[1];
+}
 HLE(_ZN2nn7account10InitializeEv) {}
 /* TryOpenPreselectedUser(UserHandle*) -> bool. A handle is three words; ours carries the uid. */
 HLE(_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE) {
-    G64(ARG(0)) = user_uid[0];
-    G64(ARG(0) + 8) = user_uid[1];
+    uint64_t uid[2];
+    profile_uid(uid);
+    G64(ARG(0)) = uid[0];
+    G64(ARG(0) + 8) = uid[1];
     G64(ARG(0) + 16) = 1;
     RET(1);
 }
 HLE(_ZN2nn7account9CloseUserERKNS0_10UserHandleE) {}
 /* GetUserId(Uid*, UserHandle const&) -> Result */
 HLE(_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE) {
-    G64(ARG(0)) = user_uid[0];
-    G64(ARG(0) + 8) = user_uid[1];
+    uint64_t uid[2];
+    profile_uid(uid);
+    G64(ARG(0)) = uid[0];
+    G64(ARG(0) + 8) = uid[1];
     RET(0);
 }
 /* GetNickname(Nickname*, Uid const&) -> Result: Nickname is char[33] */
@@ -256,7 +268,9 @@ HLE(_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE) {
     RET(0);
 }
 HLE(_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE) {
-    *(uint8_t *)GP(ARG(0)) = G64(ARG(1)) == user_uid[0] && G64(ARG(1) + 8) == user_uid[1];
+    uint64_t uid[2];
+    profile_uid(uid);
+    *(uint8_t *)GP(ARG(0)) = G64(ARG(1)) == uid[0] && G64(ARG(1) + 8) == uid[1];
     RET(0);
 }
 
@@ -405,9 +419,11 @@ HLE(_ZN2nn5prepo12AsyncContextD1Ev) {}
 /* ListAllUsers(int* count, Uid* out, int max) -> Result */
 HLE(_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi) {
     const int n = (int)ARG(2) > 0 ? 1 : 0;
+    uint64_t uid[2];   /* (the chosen profile's user alone) */
+    profile_uid(uid);
     if (n && ARG(1)) {
-        G64(ARG(1)) = user_uid[0];
-        G64(ARG(1) + 8) = user_uid[1];
+        G64(ARG(1)) = uid[0];
+        G64(ARG(1) + 8) = uid[1];
     }
     if (ARG(0)) G32(ARG(0)) = (uint32_t)n;
     RET(0);

@@ -369,6 +369,10 @@ static void item_choice_tick(void) {
     if (trace) hos_log("menu: wheel %d: the item choice turned %s", wheel, wheel < 0 ? "right" : "left");
 }
 
+/* (save profiles: host/oot_files.c, the profile list over the title: the mouse its while it is open) */
+#define TITLE_SCREEN_VTABLE 0x84c106e8ULL
+int hos_profile_list_is_open(void);
+void hos_profile_pointer_put(int got, int x, int y, int w, int h, uint32_t pressed);
 static void mouse_tick_locked(Ctx *c, uint64_t screen) {
     /* a left press on a panel page, its click at the release (below) */
     static int ldown, ldrag, lx0, ly0, llx, lly;
@@ -381,6 +385,11 @@ static void mouse_tick_locked(Ctx *c, uint64_t screen) {
     int px, py, w, h, wheel;
     uint32_t pressed;
     const int got = hos_mouse_game_pointer(&px, &py, &w, &h, &pressed, &wheel);
+    if (peek64(screen) == TITLE_SCREEN_VTABLE && hos_profile_list_is_open()) {   /* (save profiles: the profile list's) */
+        hos_profile_pointer_put(got, px, py, w, h, pressed);
+        ldown = ldrag = 0, asked = 0;
+        return;
+    }
     if (!got) {   /* (outside the window or under the Insert menu: a release there is not seen, so no click on return) */
         ldown = ldrag = 0;
         return;
@@ -764,6 +773,64 @@ static Seen *screen_seen(uint64_t screen, int64_t now) {
     return free_one;
 }
 
+/* ---- (save profiles) the title menu's "Choose Profile" (host/oot_files.c) ----
+   UITitleScreen (vtable 0x84c106e8, the supported build): its buttons at +0x2d0 (+0x2c8 how many: the layout's Pa_Button_00 to
+   _03; New Game, Continue, Options and one never shown), its focused one at +0x2e0 (set by its focus handler, f_83426f40). The
+   row goes one line under the lowest shown button, as far below it as the lines above are apart. Down on that button moves the
+   focus to the hidden one (the game's highlight goes); there Up or B move it back, and A opens the profile list. Only while
+   the title is in front: no other screen with a focused button came after it (TITLE_SCREEN_VTABLE: above) */
+uint64_t hos_profile_buttons(void);
+void hos_profile_own(int level);
+void hos_profile_list_ask(void);
+int hos_profile_list_is_open(void);
+void hos_title_row_set(float x, float y, float spacing, int focused);
+/* The fourth button shown as the game shows its own. The UI library hides a pane whose own visible bit is clear (its wrapper,
+   *(pane + 0x1a0): flags +0xa8 bit 0; its visibility update f_8154c890 shows the pane only with bits 0 and 1 set and its alpha
+   over 0.001), and the layout keeps Pa_Button_03's clear (the title's menu-in animation clears it again while it plays). Each
+   title update with the bit clear: the bit set, the wrapper's visibility change asked (+0 bit 5) and the library's own update
+   run on it now (f_8154c890: the change marked on the pane and its parent, the lower pane shown), as the library does for a
+   pane it shows. The row alignment (A_BtnAlign_00) then lays out four lines, the game draws the fourth (its highlight bar;
+   the words are the overlay's) and its own navigation reaches it. A there opens the profile list (the game is not given it) */
+static void title_show_fourth(Ctx *c, uint64_t screen, uint64_t btn3) {
+    static uint64_t logged_for;
+    const uint64_t pane = btn3 ? peek64(btn3 + 0x20) : 0, wrap = pane ? peek64(pane + 0x1a0) : 0;
+    uint32_t flags = 0, head = 0;
+    if (!wrap || !peek(wrap + 0xa8, &flags, 4) || !peek(wrap, &head, 4) || (flags & 1)) return;
+    void *pf = hos_guest_range(wrap + 0xa8, 4), *ph = hos_guest_range(wrap, 4);
+    if (!pf || !ph) return;
+    flags |= 1, head |= 0x20;
+    memcpy(pf, &flags, 4), memcpy(ph, &head, 4);
+    guest_call(c, 0x8154c890ULL, wrap, 0, NULL, NULL);
+    if (logged_for != screen) {
+        logged_for = screen;
+        hos_log("files: the title's fourth button shown (Choose Profile), screen %#llx, pane %#llx", (unsigned long long)screen,
+                (unsigned long long)wrap);
+    }
+}
+static void title_row_tick(Ctx *c, uint64_t screen, int in_front) {
+    int32_t n = 0;
+    peek(screen + 0x2c8, &n, 4);
+    const uint64_t list = peek64(screen + 0x2d0);
+    static uint64_t prev;
+    const uint64_t now_b = hos_profile_buttons(), pressed = now_b & ~prev;
+    prev = now_b;
+    if (n < 4 || !list) return;
+    const uint64_t btn3 = peek64(list + 24);
+    title_show_fourth(c, screen, btn3);
+    Rect r;
+    if (!btn3 || !button_rect(btn3, &r) || !in_front) {   /* (not laid out yet, or a dialog over the menu) */
+        if (!hos_profile_list_is_open()) hos_profile_own(0);
+        return;
+    }
+    const int ours = peek64(screen + 0x2e0) == btn3;
+    if (!hos_profile_list_is_open()) {
+        if (ours && (pressed & 1)) hos_profile_list_ask();
+        hos_profile_own(ours);
+    }
+    float spacing = 120;
+    hos_title_row_set((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, spacing, ours);
+}
+
 void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     if (!screen) return;
     if (trace < 0) trace = env_on("HOS_MENU_TRACE");
@@ -816,6 +883,7 @@ void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     const int gone = !front && none_since && now - none_since > 50000000;
     none_since = front ? 0 : none_since ? none_since : now;
     ReleaseSRWLockExclusive(&seen_lock);
+    if (me->vt == TITLE_SCREEN_VTABLE) title_row_tick(c, screen, !front || mine);   /* (save profiles: Choose Profile) */
     if (gone) hos_mouse_game_menu_gone();
     if (mine) mouse_tick(c, screen);
     if (screen == pause_screen_now()) InterlockedIncrement(&ticks);

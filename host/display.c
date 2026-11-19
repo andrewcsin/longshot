@@ -670,6 +670,10 @@ static DWORD WINAPI display_main(void *p) {
     pointer_update(hwnd, 0, 0);
     renderer = rx_start(hwnd);
     if (!renderer) hos_log("display: no renderer: the window stays black");
+    {   /* (save profiles) no file select showed in the renderer's start: the last file played (host/oot_files.c) */
+        void hos_file_default(void);
+        hos_file_default();
+    }
     SetEvent(renderer_up);
     SetTimer(hwnd, 1, 250, NULL);
     MSG m;
@@ -691,6 +695,10 @@ void hos_renderer_wait(void) {
 void hos_display_start(void) {
     if (env_on("HOS_HEADLESS")) {   /* no window: the renderer still draws, offscreen (screenshots, frame dumps) */
         rx_start(NULL);
+        {   /* (save profiles) no window, no file select: the last file played (host/oot_files.c) */
+            void hos_file_default(void);
+            hos_file_default();
+        }
         /* The renderer's startup may attach/free a console, which resets Windows' console handlers.
            Install the stop route afterwards; it needs neither a rendered frame nor the game's input loop. */
         int hos_windows_stop_start(void);

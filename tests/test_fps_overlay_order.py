@@ -53,6 +53,13 @@ bool prebake_needed(uint32_t, uint32_t) { return resized; }
 void draw_startup(ui::Ctx&) { calls += "s"; }
 void draw_menu(ui::Ctx&) { calls += "m"; }
 void draw_fps(ui::Ctx&, bool under_banner) { calls += under_banner ? "F" : "f"; }
+// (save profiles: the title's Choose Profile row "w" and its profile list "l"; profiles_tick "t" runs first, every call)
+bool chooser_on = false, row_shows = false;
+void profiles_tick() { calls += "t"; }
+bool files_shown() { return chooser_on; }
+bool title_row(float row[4]) { row[0] = row[1] = row[2] = row[3] = 0; return row_shows; }
+void draw_title_row(ui::Ctx&, const float*) { calls += "w"; }
+void files_draw(ui::Ctx&) { calls += "l"; }
 ''' + fn + r'''
 int main() {
     for (bool startup : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) for (bool can : {true, false}) {
@@ -63,21 +70,36 @@ int main() {
         calls.clear();
         menu_record(1, 2, 640, 360);
         if (!startup && !fps && !menu) {   // (nothing shows: no ImGui frame at all, only the reaping; after a resize, one bake)
-            CHECK(calls == "i");
+            CHECK(calls == "ti");
             calls.clear(), resized = true;
             menu_record(1, 2, 640, 360);
-            CHECK(calls == (can ? "bpdr" : "bi"));
+            CHECK(calls == (can ? "tbpdr" : "tbi"));
             resized = false;
             continue;
         }
-        if (!can) { CHECK(calls == "b"); continue; }                           // (no ImGui here: nothing recorded)
-        std::string want = "bp";
+        if (!can) { CHECK(calls == "tb"); continue; }                           // (no ImGui here: nothing recorded)
+        std::string want = "tbp";
         if (startup) want += "s";
         if (menu) want += "m";
         if (fps && !startup) want += menu ? "F" : "f";
         want += "dr";   // (the recorder boundary right before the recording)
         CHECK(calls == want);
     }
+    // (the profile list over the title: under the menu, no counter; the row only with neither the start-up screen nor the list)
+    for (bool startup : {false, true}) for (bool chooser : {false, true}) for (bool fps : {false, true}) for (bool menu : {false, true}) {
+        opts.show_fps = fps, open_now = menu, startup_on = startup, can_draw = true, chooser_on = chooser, row_shows = true;
+        calls.clear();
+        menu_record(1, 2, 640, 360);
+        std::string want = "tbp";
+        if (startup) want += "s";
+        if (!startup && !chooser) want += "w";
+        if (chooser) want += "l";
+        if (menu) want += "m";
+        if (fps && !startup && !chooser) want += menu ? "F" : "f";
+        want += "dr";
+        CHECK(calls == want);
+    }
+    chooser_on = row_shows = false;
     std::printf("PASS: one ImGui frame and recording for whatever shows, in order, nothing while nothing shows\n");
 }
 '''

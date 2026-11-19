@@ -72,6 +72,7 @@ int rx_option(int id, int otherwise) {
 }
 int64_t hos_now_ns(void) { return now_ns; }
 void hos_prompts_live(void) {}   /* (host/prompts.c: the button prompts follow the controls) */
+uint64_t hos_profile_input(uint64_t buttons, int32_t stick[4]) { (void)stick; return buttons; }   /* (host/oot_files.c: the title's Choose Profile, not open) */
 volatile int hos_prompts_row = -1;   /* (host/prompts.c: "!prompts" in the live input) */
 void hos_bind(int set, int button, int slot, int code) { (void)set, (void)button, (void)slot, (void)code; }   /* ("!bind") */
 void hos_log(const char *format, ...) {

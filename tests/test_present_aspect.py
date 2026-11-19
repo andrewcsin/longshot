@@ -41,6 +41,7 @@ struct VkClearColorValue { float r, g, b, a; };
 struct VkImageSubresourceRange { int aspect, mip, levels, layer, layers; };
 struct { struct { uint32_t width, height; } swap_extent; bool hdr = false; } dev;
 std::atomic<bool> present_native_pq{false};
+std::atomic<uint64_t> files_picture_rect{0};   // (vk_menu.cpp: the picture's place, for the profile list)
 struct { int hdr_contrast = 100; } opts;
 struct Host { float (*aspect_ratio)(); };
 Host* host;

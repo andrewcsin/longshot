@@ -194,5 +194,12 @@ struct StartupView;
 void startup_screen(const StartupView* view);
 /// The start-up screen's fade to black as it ends: 0 none, 1 black (vk_main.cpp prepare_with_screen)
 void startup_fade_to(float f);
+/// (save profiles) the save files' file select at the start (vk_menu.cpp): begin with the user folder, then each frame
+/// file_select_tick (the input; the file chosen, 1 to 3, once it has faded out, else 0) and a present, then end
+void file_select_begin(const char* user_dir);
+int file_select_tick();
+void file_select_end();
+/// (save profiles) the file to start with: files.ini's last= (the title menu's Choose Profile sets it)
+int file_select_last(const char* user_dir);
 
 } // namespace mkwvk

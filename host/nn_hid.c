@@ -827,6 +827,20 @@ static void pads_read(uint64_t *buttons, int32_t stick[4]) {
     stick_max(stick, s);
 }
 
+/* (save profiles) the controllers read now, for the file select (gpu/vk/vk_menu.cpp): it shows before the game reads them, so
+   hos_pad_raw has nothing yet. By position (1 << HOS_PAD_*), the left stick pushed far as the D-pad */
+uint32_t hos_pad_poll(void) {
+    uint64_t b = 0;
+    int32_t st[4] = {0};
+    pads_read(&b, st);
+    uint32_t raw = (uint32_t)pad_raw_now;
+    if (st[1] > 20000) raw |= 1u << HOS_PAD_UP;
+    if (st[1] < -20000) raw |= 1u << HOS_PAD_DOWN;
+    if (st[0] < -20000) raw |= 1u << HOS_PAD_LEFT;
+    if (st[0] > 20000) raw |= 1u << HOS_PAD_RIGHT;
+    return raw;
+}
+
 /* Whether the controllers count while another window is in front: HOS_INPUT_BACKGROUND=1 or 0 decides when it is set,
    otherwise the Insert menu's "Controller in background" row */
 static int pads_in_background(const char *env, int menu) {
@@ -1222,6 +1236,8 @@ static void npad_states(Ctx *c) {
     }
     uint64_t hos_title_input(uint64_t buttons);   /* totk_title.c: the title menu's credits entries */
     if (connected) buttons = hos_title_input(buttons);
+    uint64_t hos_profile_input(uint64_t buttons, int32_t stick[4]);   /* (save profiles) host/oot_files.c: Choose Profile's */
+    if (connected) buttons = hos_profile_input(buttons, stick);
     uint64_t hos_frame_step_buttons(uint64_t buttons);   /* nn_vi.c: the frame step of the wheel and quick menus */
     if (connected) buttons = hos_frame_step_buttons(buttons);
     buttons |= stick_buttons(stick);

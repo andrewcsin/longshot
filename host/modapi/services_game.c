@@ -51,11 +51,12 @@
 
 #include "game/flags.h"
 #include "game/game.h"
+#include "game/items.h"
 #include "game/player.h"
 #include "game/state.h"
 
 bool modrt_game_has(lsapi_feature f) {
-    const unsigned state = game_state_features(), player = game_player_features();
+    const unsigned state = game_state_features(), player = game_player_features(), items = game_items_features();
     switch (f) {
     case LSAPI_FEATURE_GAME_FLAGS:
     case LSAPI_FEATURE_GAME_FLAGS_GET:
@@ -75,6 +76,14 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_PLAYER_SET:
         return (player & (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES)) ==
                (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES);
+    /* items (host/modapi/items.c over host/game/items.h): checks need the game's flags, granted the pouch's add (its sites),
+       grant and pending the event action that gives, held the pouch's count */
+    case LSAPI_FEATURE_ITEMS: return items != 0;
+    case LSAPI_FEATURE_ITEMS_CHECKED: return (items & GAME_ITEMS_CHECKED) != 0;
+    case LSAPI_FEATURE_ITEMS_GRANTED: return (items & GAME_ITEMS_GRANTED) != 0;
+    case LSAPI_FEATURE_ITEMS_GRANT:
+    case LSAPI_FEATURE_ITEMS_PENDING: return (items & GAME_ITEMS_GIVE) != 0;
+    case LSAPI_FEATURE_ITEMS_HELD: return (items & GAME_ITEMS_HELD) != 0;
     default: return false;
     }
 }

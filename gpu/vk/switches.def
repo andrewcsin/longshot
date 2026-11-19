@@ -607,7 +607,7 @@ SW(RX_VK_RECORDER_OWN, attempt, bool, "off", "A recording slot resets its own co
 SW(RX_VK_RECORDER_PIN, attempt, string, "the recorder thread is not pinned", "Pins the recorder thread to a core: next, sibling (the replay thread's core) or a hex CPU mask.")
 SW(RX_VK_RECORDER_POISON, diag, bool, "off", "Poisons the recorder's packet arena after each drain, to catch packets used after they ran.")
 SW(RX_VK_RECORDER_RING_MB, tune, int, "8 MB", "Size of the recorder thread's packet ring in MB (at most 1024).")
-SW(RX_VK_RECORDER_SPIN_US, tune, int, "adaptive, between 20 and 200 us", "Fixes how long the recorder thread spins with nothing to run before it sleeps, in microseconds.")
+SW(RX_VK_RECORDER_SPIN_US, tune, int, "5000 us", "Fixes how long the recorder thread spins with nothing to run before it sleeps, in microseconds (0: adaptive, between 20 and 200 us).")
 SW(RX_VK_RECORDER_STATS, diag, bool, "on: a stats line every 10 s while the recorder thread runs", "=0 turns off the recorder thread's stats log line every 10 seconds.")
 SW(RX_VK_RECORD_FLOATS, diag, int, "0: not logged", "Logs this many words (up to 128) of the fragment stage's first uniform buffer as floats for each recorded draw.")
 SW(RX_VK_REFLEX, player, enum, "the menu's NVIDIA Reflex row", "Sets NVIDIA Reflex for one run (0 off, 1 on, 2 boost), over the menu row; - does not even enable its extensions.")

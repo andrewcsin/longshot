@@ -161,11 +161,19 @@ inline size_t g_ring_bytes = size_t(8) << 20, g_ring_room = size_t(80) << 10;
 /// Everything is published before any wait, so a boundary still waits for every packet before it. Tests change it
 inline size_t g_publish_bytes = 1024;
 /// (THREAD) how long the recorder spins with nothing to run before it sleeps. Spinning keeps it awake through the replay's short gaps
-/// (no wake-up call on the replay thread, no wake-up delay at its next wait); sleeping gives the core back. 0 (the default):
-/// adaptive, between 20 and 200 us: back to 200 when a sleep ended within 200 us (a gap the spin would have covered: the replay paid
-/// a wake-up for it), halved when a sleep lasted longer (a long gap: the spin was wasted). RX_VK_RECORDER_SPIN_US=<us>: fixed.
-/// Read when the recorder starts: tests change it
-inline uint64_t g_spin_ns = 0;
+/// (no wake-up call on the replay thread, no wake-up delay at its next wait); sleeping gives the core back. The default,
+/// kSpinDefault (5 ms), spans the gaps between a frame's recordings, so the recorder sleeps about once a frame, in the frame
+/// wait. Short sleeps cost far more than the core: on an i7-9700K (RADV, Linux's powersave governor; 19 Nov 2026, two runs
+/// each) the adaptive spin's many short sleeps let the CPU's own clock control lower every core's clock to 1.1-3.1 GHz,
+/// against 4.4-4.6 with this spin, and the game's threads took 2.5 times their CPU time a frame: Kokiri Forest 20.7 fps
+/// standing still and 24.0 turning (395 frames over 50 ms), against 48.4 and 42.1 (18); Castle Town's market turning 27.4
+/// (228) against 40.3 (22); Hyrule Field turning 40.8 against 48.1. 1 ms was too short there (29.9 fps turning in Kokiri
+/// Forest), 20 ms no better than 5. RX_VK_RECORDER_SPIN_US=<us>: fixed at that. 0 (g_spin_ns 0): adaptive, the old default,
+/// between 20 and 200 us: back to 200 when a sleep ended within 200 us (a gap the spin would have covered: the replay paid a
+/// wake-up for it), halved when a sleep lasted longer (a long gap: the spin was wasted). Read when the recorder starts: tests
+/// change it
+constexpr uint64_t kSpinDefault = 5000000;
+inline uint64_t g_spin_ns = kSpinDefault;
 constexpr uint64_t kSpinLo = 20000, kSpinHi = 200000;
 inline bool g_stats_log = true;   // (RX_VK_RECORDER_STATS=0: no stats line every 10 s)
 /// (THREAD) RX_VK_RECORDER_OWN=1: a recording slot's own command pool resets and begins, and its descriptor pool's reset, at the
@@ -213,7 +221,7 @@ inline int mode_init() {
         if (const char* mb = getenv("RX_VK_RECORDER_RING_MB"))
             if (atoi(mb) > 0) g_ring_bytes = size_t(std::min(atoi(mb), 1024)) << 20;
         if (const char* s = getenv("RX_VK_RECORDER_STATS")) g_stats_log = atoi(s) != 0;
-        if (const char* s = getenv("RX_VK_RECORDER_SPIN_US")) g_spin_ns = (uint64_t)std::max(1, atoi(s)) * 1000;
+        if (const char* s = getenv("RX_VK_RECORDER_SPIN_US")) g_spin_ns = (uint64_t)std::max(0, atoi(s)) * 1000;   // (0: adaptive)
         g_own = env_on("RX_VK_RECORDER_OWN");
         const char* idle = getenv("RX_VK_RECORDER_IDLE");
         g_idle_wait = idle && !strcmp(idle, "wait");

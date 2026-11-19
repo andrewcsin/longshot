@@ -3231,13 +3231,14 @@ it), and may turn the watching off: then a bled-out player is out and the game's
 
 **The rules (not registered yet: no rule, message kind, hook, menu line or translation exists).** Rule 56 `coop_downed` is the mode
 (0 or absent: off; only 1 is on); 58 and 59 are the bleed-out seconds (10 to 240) and the revive hold in tenths of a second (5 to
-100); the hearts of a revive (1 to 80 quarter hearts) have no number yet (62 is the next free). **Rule 61 `coop_downed_spectate`**
+100); the hearts of a revive (1 to 80 quarter hearts) have **rule 62 reserved** (not taken here). **Rule 61 `coop_downed_spectate`**
 is new in this work: 0 or absent: a bled-out player is out; 1: he watches and comes back; it counts only while 56 is on, and any
 value but 1 is off. 61 was the next free number in `reports/coop-next.md` and in the reserved-numbers table of the co-op document
-on the line that carries the shared world (56, 58 to 60, 57 and 48 to 55 were taken or reserved there). Recommended default:
-**56 off** (a room consents to a change in what dying means), and **61 on once 56 is on** (the maker's page starts it ticked; a
-charter that does not carry it is off, like every signed rule); a one-number change in the registry row if the house rule "every
-new rule defaults to 0" is preferred.
+on the line that carries the shared world (56, 58 to 60, 57 and 48 to 55 were taken or reserved there; 62 is reserved for the hearts
+of a revive, and that table and `reports/coop-next.md` get the rows 61 and 62 when the rules are registered). **Default: 0 for both
+56 and 61** (the house rule: every new rule defaults to 0 and an absent rule is off, so a room that signs nothing keeps the game's own
+death). Turning 61 on by default once 56 is on is a later, one-number change in the registry row, to be made only after a game run
+has proved the spectating and the respawn.
 
 **What exists.** `host/coop_downed.[ch]` is the rules of a downed player, translated from daurosk's `coop_dbno` (see **Credits and
 ports**) and tested with no game and no socket. `tests/coop_downed_test.c` runs the rules one by one, then the hostile numbers a member

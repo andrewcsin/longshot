@@ -18,6 +18,7 @@
 #endif
 #include "vram_compact.h"
 #include "memory_priority.h"
+#include "target_pool.h"
 #include "vk_work.h"   // (last: RX_VK_RECORDER=defer drains before the destructions and the invalidate below)
 
 namespace mkwvk {
@@ -248,6 +249,9 @@ bool image_compact_pass_end(uint64_t* freed_bytes, uint32_t* freed_blocks) {
 // scratch ones. vk_texture.cpp takes the ones it knows off it, and the rest is the budget line's "other images". Counted apart
 // by where the memory is, [0] a device-local heap and [1] system memory: the last resort below puts an image there when VRAM is full
 static std::atomic<uint64_t> image_bytes[2]{};
+// (longshot) the user data of the allocations made in the render targets' blocks: allocation_fit_info tells them by it. VMA never
+// makes memory of their own there (their pool's block size is set), so another target may be bound to one (pool_take_memory)
+char target_blocks_tag;
 /// Whether an image may be in the targets' blocks: their memory type among those it can use, which VMA does not check for a pool
 /// (not known: as before, yes). From the requirements create asked for already, where it did (need)
 bool target_pool_takes(const VkImageCreateInfo& ci, ImageNeed* need) {
@@ -277,6 +281,7 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
         VmaAllocationCreateInfo pai = ai;
         pai.pool = pool;
         pai.usage = VMA_MEMORY_USAGE_UNKNOWN;
+        if (pool == target_image_pool) pai.pUserData = &target_blocks_tag;
         if ((pool != target_image_pool || target_pool_takes(ci, need)) && vmaCreateImage(vma, &ci, &pai, &image, &allocation,
                                                                                      nullptr) == VK_SUCCESS)
             return made();
@@ -331,6 +336,14 @@ static void buffer_count(VmaAllocation allocation, bool made) {
     else n.fetch_sub(allocation_size(allocation), std::memory_order_relaxed);
 }
 uint64_t buffers_made_bytes(bool in_vram) { return buffer_bytes[in_vram ? 0 : 1].load(std::memory_order_relaxed); }
+bool allocation_fit_info(VmaAllocation allocation, uint64_t* bytes, uint64_t* offset, uint32_t* memory_type, bool* dedicated) {
+    if (!allocation) return false;
+    VmaAllocationInfo info{};
+    vmaGetAllocationInfo(vma, allocation, &info);
+    *bytes = info.size, *offset = info.offset, *memory_type = info.memoryType;
+    *dedicated = info.pUserData != &target_blocks_tag;   // (not known to be a share of the targets' blocks: taken as its own)
+    return true;
+}
 bool image_requirements(const VkImageCreateInfo& ci, VkMemoryRequirements* mr) {
     if (!vkGetDeviceImageMemoryRequirements) return false;
     VkDeviceImageMemoryRequirements in{VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS};
@@ -340,6 +353,21 @@ bool image_requirements(const VkImageCreateInfo& ci, VkMemoryRequirements* mr) {
     vkGetDeviceImageMemoryRequirements(dev.device, &in, &out);
     *mr = out.memoryRequirements;
     return mr->size != 0 && !own.requiresDedicatedAllocation;   // (an image that must have memory of its own: never on another's)
+}
+uint64_t target_block_bytes() {
+    static const uint64_t v =
+        device_local_heap_bytes() <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ ? std::min<uint64_t>(kImageBlock, 16ull << 20) : kImageBlock;
+    return v;
+}
+uint32_t device_local_types() {
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < dev.memory.memoryTypeCount && i < 32; i++)
+        if (dev.memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) mask |= 1u << i;
+    return mask;
+}
+bool create_aliasing_image(const VkImageCreateInfo& ci, VmaAllocation allocation, VkImage& image) {
+    image = VK_NULL_HANDLE;
+    return vmaCreateAliasingImage(vma, allocation, &ci, &image) == VK_SUCCESS;
 }
 bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer,
                    VmaAllocation& allocation, void** mapped, bool dedicated) {

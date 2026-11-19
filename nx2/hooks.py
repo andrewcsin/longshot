@@ -264,8 +264,8 @@ def main():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import kit  # noqa: F401  (a64-kit on the path)
     import nso
-    import nx_image
-    img = nx_image.NxImage(sys.argv[1])
+    import image
+    img = image.EdenImage(sys.argv[1])   # (the lift's own layout, nx2/lift.py --layout eden: main at 0x80020000)
     build = next((m.build_id for m in nso.load_exefs(sys.argv[1]) if m.name == "main"), "")
     try:
         sites = load(build)

@@ -3,6 +3,8 @@
 Longshot loads mods in the layout emulators use, so mods made for them work as they are: RomFS files, ExeFS patches and
 Atmosphere cheats. The player page is [using mods](../../user/using-mods.md). This page is the loader's contract: what
 counts as a mod, which file wins, and what the loader does not do.
+Script mods are a preview: their API, types and a fake game to test against are in
+[docs/modding](../../modding/README.md); the game does not run scripts yet.
 
 | Code | What it does |
 |---|---|

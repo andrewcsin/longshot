@@ -68,6 +68,13 @@ MINIZ_HOST = ("mod_archive.c",)   # (the host files that use it: a mod's package
 # MINIZ_NO_ARCHIVE_WRITING_APIS itself under MINIZ_NO_DEFLATE_APIS, empty, and an empty one here is the same definition)
 MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
                "-DMINIZ_NO_TIME"]
+# (QuickJS-ng 0.18.0, third_party/quickjs-ng: the script runtime of script mods, host/modapi/. Its four sources, with the
+# definitions upstream's CMakeLists.txt gives them; Windows adds WIN32_LEAN_AND_MEAN and _WIN32_WINNT=0x0601 there too.
+# Always compiled: with no script mod on, nothing of it runs (docs/parity-gates.md, gate 5))
+QUICKJS = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "quickjs-ng"))
+QUICKJS_SOURCES = ("quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c")
+QUICKJS_FLAGS = ["-D_GNU_SOURCE", "-DQUICKJS_NG_BUILD", "-funsigned-char"]
+MODAPI = os.path.join(HOST, "modapi")   # (the runtime adapter and the loader of script mods: host/modapi/*.c, with QuickJS's headers)
 OBJ_CACHE = os.path.join(kit.WORK, "objcache")
 # (LONGSHOT_OBJ_STORE: one store of objects for every work folder, nx2/object_store.py. Its folder for this work folder's compiler
 # and headers, or None)
@@ -1808,6 +1815,7 @@ def main():
         host_srcs += sorted(os.path.join(HOST, "game", f) for f in os.listdir(os.path.join(HOST, "game")) if f.endswith(".c"))
         if LINUX:   # (the window on SDL2, the Win32 calls on POSIX, no Media Foundation)
             host_srcs += [os.path.join(POSIX, f) for f in ("win32_posix.c", "display_sdl.c", "linux_stubs.c", "prof.c")]
+        host_srcs += sorted(os.path.join(MODAPI, f) for f in os.listdir(MODAPI) if f.endswith(".c"))
     else:
         srcs += [os.path.join(NX2_RT, "eden_shim.c"), write_info(out)]
     if kit.env_on("RX_VK_ONLY"):   # (no lift needed: the back end alone)
@@ -1896,7 +1904,7 @@ def main():
     host_fl = target() + CPU + (["-I" + POSIX, "-D_GNU_SOURCE"] if LINUX else []) + \
         ["-I" + HOST, "-I" + rt64, "-I" + gen, "-Wno-everything", "-O2", "-g0", "-mcx16", "-DA64_POLLING"] + WRITE_TRACK + \
         (TRACY_FLAGS + ["-DTRACY_EXPORTS"] if TRACY else [])
-    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD, MINIZ)
+    host_roots = (HOST, gen, rt64, GPU, os.path.join(OPUS, "include"), ZSTD, MINIZ, QUICKJS)
     host_blob = deps + tree_headers(HOST) + tree_headers(GPU, skip=("eden", "sirit", "third_party"))
     host_extras = ffmpeg_version_key()
     dav1d = dav1d_windows() if host_srcs else None
@@ -1906,11 +1914,14 @@ def main():
         print("AV1 movies: dav1d (%s)" % dav1d, flush=True)
     zstd_api = b"".join(open(os.path.join(ZSTD, f), "rb").read() for f in sorted(os.listdir(ZSTD)) if f.endswith(".h"))   # (ZSTD_HOST's)
     miniz_api = open(os.path.join(MINIZ, "miniz.h"), "rb").read()   # (MINIZ_HOST's)
+    quickjs_api = open(os.path.join(QUICKJS, "quickjs.h"), "rb").read()   # (host/modapi's)
     for s in host_srcs:
-        obj = os.path.join(obj_dir, ("host_game_" if os.path.dirname(s) == os.path.join(HOST, "game") else "host_") +
+        in_modapi = os.path.dirname(s) == MODAPI
+        in_game = os.path.dirname(s) == os.path.join(HOST, "game")
+        obj = os.path.join(obj_dir, "host_" + ("modapi_" if in_modapi else "game_" if in_game else "") +
                            os.path.basename(s)[:-2] + ".o")
         extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"") + \
-            (miniz_api if os.path.basename(s) in MINIZ_HOST else b"")
+            (miniz_api if os.path.basename(s) in MINIZ_HOST else b"") + (quickjs_api if in_modapi else b"")
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)
         jobs.append((cc, s, obj,
                      host_fl + ["-MD", "-I" + os.path.join(OPUS, "include")] +
@@ -1919,6 +1930,7 @@ def main():
                      ([stamp_def] if os.path.basename(s) == "version.c" else []) +
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
                      (["-I" + MINIZ] + MINIZ_FLAGS if os.path.basename(s) in MINIZ_HOST else []) +
+                     (["-I" + QUICKJS] if in_modapi else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))
     # (LONGSHOT_TRACY) the lifted game code's own zones: nx2/tracy_funcs.py. The listed functions' wrappers are a file of
@@ -1992,6 +2004,14 @@ def main():
         jobs.append((cc, os.path.join(MINIZ, "miniz.c"), os.path.join(obj_dir, "miniz_miniz.o"),
                      target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + MINIZ_FLAGS,
                      open(os.path.join(MINIZ, "miniz.h"), "rb").read() + tp_deps))
+    # QuickJS-ng (third_party/quickjs-ng, plain C): the script runtime of script mods (host/modapi/runtime.c)
+    if host_srcs:
+        qflags = target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + QUICKJS_FLAGS + \
+            ([] if LINUX else ["-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0601"])
+        qdeps = b"".join(open(os.path.join(QUICKJS, f), "rb").read() for f in sorted(os.listdir(QUICKJS)) if f.endswith(".h"))
+        for name in QUICKJS_SOURCES:
+            jobs.append((cc, os.path.join(QUICKJS, name), os.path.join(obj_dir, "quickjs_" + name[:-2] + ".o"), qflags,
+                         qdeps + tp_deps))
     # the Vulkan back end, a DLL of its own (the only renderer): CPM cache, LONGSHOT_*_HEADERS, or system includes
     vk_jobs = []
     vk_headers, spirv_headers, vma_headers = vulkan_headers()

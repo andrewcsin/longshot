@@ -1,0 +1,16 @@
+miniz 3.1.2, from https://github.com/richgel999/miniz (release 3.1.2, miniz-3.1.2.zip, sha256
+f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a), unmodified: the release's amalgamated miniz.c
+(sha256 e2c1aeb66eef9191d8c3feb164db2def2335a61d039bf04ed849f6b042433b30) and miniz.h
+(b53b62ed122e559b8f679e3cb787a0b0035fe87a58f909da0e44931678f4e85f), and LICENSE
+(0115478d567121238cf6cc1c0c361926cf07a49d9e4c9e66da97fac6a01646b3). MIT license (LICENSE).
+
+The zip reader and inflate only, built with MINIZ_NO_ARCHIVE_WRITING_APIS, MINIZ_NO_DEFLATE_APIS, MINIZ_NO_ZLIB_APIS,
+MINIZ_NO_STDIO and MINIZ_NO_TIME (nx2/build.py MINIZ_FLAGS). Used by host/mod_archive.c to read a mod's package (`.lsmod`)
+or an emulator mod's plain `.zip` (the Modding API spec, section 5.5) through a read callback of its own. Every check on
+what an archive may hold (names, duplicates, overlapping entries, methods, sizes, ratios, nested archives) is
+host/mod_archive.c's, not miniz's: miniz only finds the entries and inflates them.
+
+upstream: https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip
+upstream-sha256: f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a
+
+tree-sha256: b924717ad3b028e0763ca0288cbd8d8fd728e736b53d52c40e955f88222155dc

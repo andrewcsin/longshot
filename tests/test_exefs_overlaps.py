@@ -141,8 +141,9 @@ class Collect(unittest.TestCase):
                 text = "@nsobid-%s\n@enabled\n" % BID + "".join("%08X %02X\n" % (o + ep.NSO_HEADER, byte) for o in rng)
                 with open(os.path.join(tmp, "mods", mod, "exefs", "p.pchtxt"), "w") as o:
                     o.write(text)
-            with open(os.path.join(tmp, "mods.json"), "w") as o:    # (the character mod lower: it wins)
-                json.dump({"mods": [{"id": "local/HUD", "enabled": True}, {"id": "local/Characters", "enabled": True}]}, o)
+            with open(os.path.join(tmp, "mods.json"), "w") as o:    # (the character mod lower: it wins; both accepted)
+                json.dump({"mods": [{"id": "local/" + m, "enabled": True, "accepted": ep.code_hash(os.path.join(tmp, "mods", m))}
+                                    for m in ("HUD", "Characters")]}, o)
             real, nso.Nso = nso.Nso, lambda _path: FakeNso()
             try:
                 lines = []

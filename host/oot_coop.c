@@ -85,6 +85,7 @@
 #include "oot_coop_warp.h"
 #include "coop_chat.h"
 #include "coop_scenes.h"
+#include "coop_owner.h"   /* (COOP_OWNER_ST_*: the words of the owner engine for what a game is doing) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -158,6 +159,7 @@ enum { SCENE_STORY = 1, SCENE_HINT = 2 };   /* what makes a progress flag this p
    current area: every area change reset it and was mistaken for loading another save. */
 #define F_PLAY_CLOCK 0xe573f564u
 #define F_LOADING 0xf5deef0au    /* Bool: a save is being loaded */
+#define F_LIFE 0x31ab5580u       /* Int: PlayerStatus.Life, Link's life in quarter hearts (the game rewrites it from the player object's own word within a frame) */
 #define F_CURRENT_MAP 0x1d6189dau /* String64: Sequence_CurrentBanc, the map Link is in */
 #define BOSS_ASK 0xb05500a5u     /* the hash of the request apply() makes for the bosses' end sets (category COOP_CAT_N, as F_MAGIC_SIZE marks the meter's) */
 #define GUARD_ASK 0xb05500a6u    /* the hash of the request apply() makes for the guard flags a game holds (category COOP_CAT_N, as BOSS_ASK) */
@@ -2819,6 +2821,16 @@ static int gate(Ctx *c, uint64_t mgr) {
     return open;
 }
 
+/* Why the gate is closed, in the owner engine's own words (COOP_OWNER_ST_*, the one hos_oot_coop_world_tick takes): a save is loading (the game's own flag), or Link's life
+   reads 0 in a save that was loaded (a dead Link's, through the death and the Game Over screens; the title screen's table is not one), else 0: a menu, a pause, a cutscene, a
+   scene change or a clock that stands. Loading counts before dead: a Game Over's Continue loads the save again. */
+static unsigned closed_reason(Ctx *c, uint64_t mgr) {
+    const uint64_t loading = entry_of(c, mgr, C_BOOL, BOOL_SIZE, F_LOADING);
+    if (loading && recomp_load8(c, loading + B_CURRENT)) return COOP_OWNER_ST_LOADING;
+    const uint64_t life = G.loaded ? entry_of(c, mgr, C_INT, INT_SIZE, F_LIFE) : 0;
+    return life && !recomp_load32(c, life + I_CURRENT) ? COOP_OWNER_ST_DEAD : 0;
+}
+
 static void run_test_aid(Ctx *c, uint64_t mgr) {
     for (int i = 0; i < G.ntest; i++) {
         TestSet *t = &G.test[i];
@@ -3330,7 +3342,7 @@ void hos_oot_coop_present(Ctx *c) {
         hos_coop_chat_scene(open && rd_ok(events, 112) && !recomp_load64(c, events + 104));
     }
     hos_oot_coop_players_tick(G.loaded, open);   /* the other players' layer: this game's map and state outside play */
-    hos_oot_coop_world_tick(open, 0);
+    hos_oot_coop_world_tick(open, open ? 0 : closed_reason(c, mgr));
     hos_oot_coop_warp_present(c);   /* pending travel only; no native effect from the present */
     if (__atomic_load_n(&hos_oot_hits_active, __ATOMIC_RELAXED)) {
         char area[COOP_POS_TEXT + 1] = {0};

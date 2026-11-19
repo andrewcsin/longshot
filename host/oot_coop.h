@@ -111,8 +111,8 @@ void hos_oot_coop_clock_update(Ctx *c, uint64_t actor);
 /* The shared world, the game side (host/oot_coop_world.c; docs/coop.md "The shared world"). _start: once, from co-op's start, whether co-op is on or not:
    registers the world writer (durable) and the message kinds on the supported build. _update: each update of Link, on the guest thread; until co-op is on,
    the room's coop_world rule says breakables are shared, this game has not opted out and a save is played it reads two values and returns. _tick: each
-   present that read the game's flags, on the presenting thread, with the gate's answer (open: the game is being played) and why it is closed (a COOP_OWNER_ST_* word of
-   the owner engine, 0 for none known; nothing reads it yet, the present passes 0):
+   present that read the game's flags, on the presenting thread, with the gate's answer (open: the game is being played) and why it is closed (the owner engine's own words:
+   COOP_OWNER_ST_LOADING a save is loading, COOP_OWNER_ST_DEAD Link's life reads 0 in a loaded save; 0 for a menu, a pause, a cutscene or a scene change, and for an open gate):
    a closed gate (a menu, a pause, a cutscene, a loading screen, an area change) only makes the world wait and keep what it knew, until the gate has been closed for a
    minute at a stretch, and then it stops and forgets; an open tick cancels that count. _end: a hard stop, each present with no save loaded or on a temporary copy: the
    world stops and forgets at once. */

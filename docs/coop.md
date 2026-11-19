@@ -2905,7 +2905,7 @@ owner batch, type 8) and ride kinds 11 and 12 above.
   what a hand-over history explains (1,024) or wrap; a made object's maker holds it at epoch 1.
 - An object nobody owns goes to the lowest accepted session (then the lowest member) among the members in the same area that list it
   and are fit (not loading, paused for 6 s, dead for 10 s or downed: the sender's own game counts the time and says so in PRESENT, so
-  POS needs no status field for ownership; the game side sends no status at all, the adapter never sets `CoopWorldRoom.status`, so a frozen, held or paused owner is not unfit by a status: it is silent, and the silence rule below covers it). The next in that order waits 400 ms longer, a first listing waits 600 ms for the others'
+  POS needs no status field for ownership; the game side says a status only while its gate is closed (the world waits: loading at once, dead after 10 s of a Link at 0 life, paused after 6 s; see "A game that waits says"), the adapter sets `CoopWorldRoom.status` never, so a frozen, held or running owner is not unfit by a status: it is silent, and the silence rule below covers it). The next in that order waits 400 ms longer, a first listing waits 600 ms for the others'
   lists and for the answer (OWNERS) that tells a newcomer who already owns what.
 - Ownership is sticky. It ends when the owner leaves, changes area, is no longer accepted, becomes unfit, unloads the object (RELEASE) or
   is silent for `COOP_OWNER_SILENT_MS` (5 s: a game that freezes, holds or waits for 3 s is not gone, see "An owner whose game freezes" below; its batch names every object it owns at least once a second); the next lister claims epoch+1 at once (after the
@@ -3163,13 +3163,18 @@ two-game proof of its round exists; **design** means this text is the contract t
   present at those two places; a closed gate of a save that is played calls `hos_oot_coop_world_tick(open, why)` and only waits). With the trace on, the log says
   once `the game is not being played: the shared world waits, for up to 60 s (breaks held N)` and, when it stops, `the game was not played for 60 s: the
   shared world stops and forgets (breaks held N)` or (a hard stop) `the game is not being played: the shared world stops (breaks held N)`.
-  **A game that waits says "paused".** The wait drops the owner engine, which is the part that says what a game is doing, so for the whole wait the other games would take
-  this one for fit and ready, and a fight (a boss it owns, a boss only it lists ready) would be left to it. When the gate has been closed for 6 s at a stretch (a menu,
-  a pause, a long load, a cutscene) the layer therefore sends one small message, the same one the engine repeats every two seconds when it runs, with no listings and
-  one thing in it: the status "paused", and the number of its lists goes on from it. It says it once for each wait, a second apart from any other status at the
-  earliest, and an open tick starts the six seconds again; a closed gate of less than 6 s says nothing. A game that runs again says it is fit with its first list, as
-  it did before. The trace says `the game has not been played for 6 s: its status, paused, is told to the room` once. Loading, dead and downed are not said by the game
-  side yet (the layer carries them: the game side has no fact for them). Nothing is added to the wire.
+  **A game that waits says what it is doing: loading, dead or paused.** The wait drops the owner engine, which is the part that says what a game is doing, so for the whole wait the other games would take
+  this one for fit and ready, and a fight (a boss it owns, a boss only it lists ready) would be left to it. The layer therefore sends one small message, the same one the engine
+  repeats every two seconds when it runs, with no listings and one thing in it: a status, and the number of its lists goes on from it. Which status depends on why the gate is closed,
+  which the present tells it (`hos_oot_coop_world_tick(open, why)`): a **save that is loading** (the game's own flag) says **loading** at once; **Link's life at 0** in a loaded save (the Int the
+  game keeps of it) says **dead** once it has read so for 10 s at a stretch (the owner engine's own number), after the paused of the sixth second on the way there; anything else (a menu, a
+  pause, a cutscene, a scene change, a clock that stands) says **paused** after 6 s. Loading counts before dead (a Game Over's Continue loads the save again). A status is said once for each
+  wait, a second apart from any other at the earliest, and an open tick starts every count again; a closed gate of less than 6 s that is not a load says nothing, and a gate that is open
+  says nothing at all, a dead Link included (the death plays; the room is told when the clock stands at the Game Over screen). A game that runs again says it is fit with its first list, as
+  it did before. The trace says `the game is loading a save: its status, loading, is told to the room`, `Link's life has read 0 for 10 s: its status, dead, is told to the room` and, as
+  before, `the game has not been played for 6 s: its status, paused, is told to the room`, once each. A downed Link's status is the down-but-not-out engine's and is not said here. Nothing is added to the wire.
+  **Not run in a game:** that the Int reads 0 at the Game Over screen (the table's copy of Link's life is rewritten from the player object's own word within a frame), and that a peer then hands
+  the owner's enemies over at once.
 - **A world that waits and runs again keeps its list counter (the Baba hold 2).** In the second Baba hold B's first hit on the shared Baba counted `100 units at 100% (1 players in
   the area)` while A's counted `71 units at 140% (2 players in the area)`: B, whose world had run for 17 s, believed A was not in the area, so its life of the Baba started at
   100% and the two games disagreed on the scale of the same life. A's log shows its world waiting twice before that hit: `the shared world waits: no durable ticket` about 80 s before it, and

@@ -4255,7 +4255,7 @@ static void a_closed_gate_says_why(void) {
     closed_because(COOP_OWNER_ST_DEAD, 20000);
     step(100, &ctx);
     CHECK(peer.owner.m[1].status == COOP_OWNER_ST_DEAD && logged_count("its status, dead, is told to the room") == 1);   /* said once */
-    closed_because(COOP_OWNER_ST_LOADING, 200);                                  /* Continue: the save loads again; loading counts before dead */
+    closed_because(COOP_OWNER_ST_LOADING | COOP_OWNER_ST_DEAD, 200);            /* Continue: the save loads again with the old life still 0; loading counts before dead */
     step(100, &ctx);
     CHECK(peer.owner.m[1].status == COOP_OWNER_ST_LOADING && logged_count("its status, loading, is told to the room") == 2);
     reopened();
@@ -4286,7 +4286,7 @@ static void a_closed_gate_says_why(void) {
     step(600, &ctx);
 
     /* the bits that are not these two (downed: the downed engine's, not set here) say nothing of their own: a closed gate is paused after 6 s */
-    closed_because(COOP_OWNER_ST_DOWNED, 6300);
+    closed_because(COOP_OWNER_ST_DOWNED, 10500);                                 /* (10.5 s of it: not a dead count either) */
     step(100, &ctx);
     CHECK(peer.owner.m[1].status == COOP_OWNER_ST_PAUSED && !logged("its status, downed"));
     reopened();

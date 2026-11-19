@@ -175,7 +175,8 @@ enum {
 enum { WALK_MS = 100, WALK_FAST_MS = 33, FAST_HOLD_MS = 500, BREAK_HOLD_MS = 700, APPLY_DELETE_MS = 1500, FORGET_MS = 5000, REFRESH_MS = 100, CENSUS_MS = 10000,
        UNLIST_MS = 500, FIGHT_MS = 3000,
        CLOSED_FORGET_MS = 60000,   /* a gate closed for this long at a stretch (a menu, a pause, a cutscene, a load) stops the world and makes it forget */
-       PAUSED_SAY_MS = 6000 };     /* a gate closed for this long at a stretch: this game says "paused" to the room (the owner engine's header: the sender's own game counts the paused 6 s), so a member's fight is not left to a game that is not there */
+       PAUSED_SAY_MS = 6000,       /* a gate closed for this long at a stretch: this game says "paused" to the room (the owner engine's header: the sender's own game counts the paused 6 s), so a member's fight is not left to a game that is not there */
+       DEAD_SAY_MS = 10000 };      /* Link's life read 0 for this long at a stretch of a closed gate: this game says "dead" (the same header: the dead 10 s); a save that loads says "loading" at once */
 enum { TICKET_BUSY_MS = 3000 };   /* refreshes in a row that found the gameplay lock busy for this long: the lock is taken for a ticket this game does not get (the trace says "3 s") */
 #define BREAK_NEAR_M 3.0f
 #define BREAK_NEAR_MOVED_M 8.0f
@@ -284,7 +285,7 @@ static struct {
     SRWLOCK game_lock;           /* Link's update: one guest worker at a time */
     CoopWorld world;
     uint64_t refresh_ms, walk_ms, said_ms, area_token, fast_until;   /* fast_until: the walks come every WALK_FAST_MS until then */
-    uint64_t closed_ms;          /* when the present first saw the gate closed in this stretch, 0 when it is open (the present's thread only: tick and end) */
+    uint64_t closed_ms, dead_ms; /* when the present first saw the gate closed in this stretch, and when it first read Link's life at 0 in it; 0 when it is open or when it was not (the present's thread only: tick and end) */
     int self;                    /* this game's member id and session as the last refresh read them: what a closed gate makes the layer wait with */
     uint64_t session;
     WorldState said_state;       /* the state the trace last said, WORLD_UNSAID when nothing was said yet or the gate made it say again */
@@ -1597,21 +1598,29 @@ static void drop_listing(void) {
 
 /* A closed gate, for less than CLOSED_FORGET_MS so far: the layer WAITS, as it does while the room is accepted again (CoopWorldRoom.holding): nothing runs, is sent, taken
    or written, and the breaks it knows and the list of those this game broke itself stay for the same member id and session (W.self, W.session: before the first
-   refresh there are none, and the layer is empty anyway). Link's next update refreshes and brings the room back. game_lock is held. */
-static void world_waits(uint64_t now) {
+   refresh there are none, and the layer is empty anyway). Link's next update refreshes and brings the room back. A closed gate cannot run the owner engine that would say what
+   this game is doing, so the wait says it: the status "loading" at once while the present's reason is a save that loads, else "dead" once Link's life has read 0 for DEAD_SAY_MS
+   at a stretch, else "paused" once the gate has been closed for PAUSED_SAY_MS (the layer says a status once, a second after another at the earliest). game_lock is held. */
+static void world_waits(uint64_t now, unsigned why) {
     CoopWorldRoom room;
     memset(&room, 0, sizeof room);
     if (W.self >= 1) room.self = W.self, room.session[W.self] = W.session, room.holding = 1;
     AcquireSRWLockExclusive(&W.lock);
     const int was = W.world.running;
     coop_world_room(&W.world, &room, now);
-    const int said = now - W.closed_ms >= PAUSED_SAY_MS ? coop_world_status(&W.world, COOP_OWNER_ST_PAUSED, now) : 0;   /* (a closed gate cannot run the owner engine that would say it) */
+    const unsigned status = why & COOP_OWNER_ST_LOADING ? COOP_OWNER_ST_LOADING : W.dead_ms && now - W.dead_ms >= DEAD_SAY_MS ? COOP_OWNER_ST_DEAD :
+                            now - W.closed_ms >= PAUSED_SAY_MS ? COOP_OWNER_ST_PAUSED : 0;
+    const int said = status ? coop_world_status(&W.world, status, now) : 0;
     const unsigned held = coop_ledger_count(&W.world.ledger, COOP_LEDGER_BREAK);
     ReleaseSRWLockExclusive(&W.lock);
     drop_listing();
     if (was) W.said_state = WORLD_UNSAID;   /* (the trace said the world waits: when Link's next update brings it back, that is said too) */
     if (was && W.trace) hos_log("coop: world: the game is not being played: the shared world waits, for up to %u s (breaks held %u)", CLOSED_FORGET_MS / 1000u, held);
-    if (said && W.trace) hos_log("coop: world: the game has not been played for %u s: its status, paused, is told to the room", PAUSED_SAY_MS / 1000u);
+    if (said && W.trace) {
+        if (status == COOP_OWNER_ST_LOADING) hos_log("coop: world: the game is loading a save: its status, loading, is told to the room");
+        else if (status == COOP_OWNER_ST_DEAD) hos_log("coop: world: Link's life has read 0 for %u s: its status, dead, is told to the room", DEAD_SAY_MS / 1000u);
+        else hos_log("coop: world: the game has not been played for %u s: its status, paused, is told to the room", PAUSED_SAY_MS / 1000u);
+    }
     say_held();
 }
 
@@ -1635,23 +1644,26 @@ static void world_forgets(uint64_t now, int timed) {
     say_held();
 }
 
-/* The present's tick, on the presenting thread, with the gate's answer: open is 1 while the game is being played, and why a closed gate is closed (a COOP_OWNER_ST_*
-   word, 0 when none is known; nothing reads it yet). A closed gate is a menu, a pause, a cutscene, a
+/* The present's tick, on the presenting thread, with the gate's answer: open is 1 while the game is being played, and why a closed gate is closed (the owner engine's own words,
+   COOP_OWNER_ST_LOADING when a save is loading, COOP_OWNER_ST_DEAD when Link's life reads 0, 0 for a menu, a pause, a cutscene or a scene change; an open gate has none and a
+   bit that is neither says nothing of its own). A closed gate is a menu, a pause, a cutscene, a
    loading screen or an area change, which a real player does all the time: the world only WAITS (world_waits) and forgets nothing, until the gate has been closed for
-   CLOSED_FORGET_MS at a stretch, and then it stops and forgets (world_forgets). The first closed tick starts the timer and an open tick cancels it. Never waits for
+   CLOSED_FORGET_MS at a stretch, and then it stops and forgets (world_forgets). The first closed tick starts the timer and an open tick cancels it, and so it does for the
+   dead count, which starts with the first tick of a Link at 0 life in a stretch and ends with any tick of another reason. Never waits for
    Link's update: a tick that finds it running does nothing, and the next one (a frame later) tries again. */
 void hos_oot_coop_world_tick(int open, unsigned why) {
-    (void)why;
     if (!__atomic_load_n(&W.on, __ATOMIC_ACQUIRE)) return;
     if (open) {
-        W.closed_ms = 0;
+        W.closed_ms = W.dead_ms = 0;
         return;
     }
     const uint64_t now = coop_now_ms();
     if (!W.closed_ms) W.closed_ms = now;
+    if (!(why & COOP_OWNER_ST_DEAD)) W.dead_ms = 0;
+    else if (!W.dead_ms) W.dead_ms = now;
     if (!TryAcquireSRWLockExclusive(&W.game_lock)) return;
     if (now - W.closed_ms >= CLOSED_FORGET_MS) world_forgets(now, 1);
-    else world_waits(now);
+    else world_waits(now, why);
     ReleaseSRWLockExclusive(&W.game_lock);
 }
 

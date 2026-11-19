@@ -511,6 +511,27 @@ MUTATIONS.update({
     "guard-bind-keeps-the-held": ("    guard_clear();   /* nor the guard flags it gave a dungeon's rooms */\n", ""),
 })
 
+# each breaks one rule of why a closed gate is closed (the present tells the shared world a loading game, a dead Link or nothing)
+_reason_head = "    const uint64_t loading = entry_of(c, mgr, C_BOOL, BOOL_SIZE, F_LOADING);\n"
+MUTATIONS.update({
+    "reason-loading-unguarded": ("    if (loading && recomp_load8(c, loading + B_CURRENT)) return COOP_OWNER_ST_LOADING;", "    if (recomp_load8(c, loading + B_CURRENT)) return COOP_OWNER_ST_LOADING;"),
+    "reason-loading-not-read": ("    if (loading && recomp_load8(c, loading + B_CURRENT)) return COOP_OWNER_ST_LOADING;", "    if (0 && loading && recomp_load8(c, loading + B_CURRENT)) return COOP_OWNER_ST_LOADING;"),
+    "reason-loading-is-dead": ("recomp_load8(c, loading + B_CURRENT)) return COOP_OWNER_ST_LOADING;", "recomp_load8(c, loading + B_CURRENT)) return COOP_OWNER_ST_DEAD;"),
+    "reason-loading-read-inverted": ("    if (loading && recomp_load8(c, loading + B_CURRENT)) return", "    if (loading && !recomp_load8(c, loading + B_CURRENT)) return"),
+    "reason-dead-in-no-loaded-save": ("    const uint64_t life = G.loaded ? entry_of(c, mgr, C_INT, INT_SIZE, F_LIFE) : 0;", "    const uint64_t life = entry_of(c, mgr, C_INT, INT_SIZE, F_LIFE);"),
+    "reason-dead-only-in-no-loaded-save": ("    const uint64_t life = G.loaded ? entry_of(c, mgr, C_INT, INT_SIZE, F_LIFE) : 0;", "    const uint64_t life = !G.loaded ? entry_of(c, mgr, C_INT, INT_SIZE, F_LIFE) : 0;"),
+    "reason-life-unguarded": ("    return life && !recomp_load32(c, life + I_CURRENT) ? COOP_OWNER_ST_DEAD : 0;", "    return !recomp_load32(c, life + I_CURRENT) ? COOP_OWNER_ST_DEAD : 0;"),
+    "reason-life-read-inverted": ("    return life && !recomp_load32(c, life + I_CURRENT) ? COOP_OWNER_ST_DEAD : 0;", "    return life && recomp_load32(c, life + I_CURRENT) ? COOP_OWNER_ST_DEAD : 0;"),
+    "reason-alive-is-paused": ("    return life && !recomp_load32(c, life + I_CURRENT) ? COOP_OWNER_ST_DEAD : 0;", "    return life && !recomp_load32(c, life + I_CURRENT) ? COOP_OWNER_ST_DEAD : COOP_OWNER_ST_PAUSED;"),
+    "reason-dead-is-loading": ("    return life && !recomp_load32(c, life + I_CURRENT) ? COOP_OWNER_ST_DEAD : 0;", "    return life && !recomp_load32(c, life + I_CURRENT) ? COOP_OWNER_ST_LOADING : 0;"),
+    "reason-dead-before-loading": (_reason_head + "    if (loading && recomp_load8(c, loading + B_CURRENT)) return COOP_OWNER_ST_LOADING;\n    const uint64_t life = G.loaded ? entry_of(c, mgr, C_INT, INT_SIZE, F_LIFE) : 0;\n    return life && !recomp_load32(c, life + I_CURRENT) ? COOP_OWNER_ST_DEAD : 0;",
+                                   _reason_head + "    const uint64_t life = G.loaded ? entry_of(c, mgr, C_INT, INT_SIZE, F_LIFE) : 0;\n    if (life && !recomp_load32(c, life + I_CURRENT)) return COOP_OWNER_ST_DEAD;\n    if (loading && recomp_load8(c, loading + B_CURRENT)) return COOP_OWNER_ST_LOADING;\n    return 0;"),
+    "reason-reads-the-wrong-int": ("entry_of(c, mgr, C_INT, INT_SIZE, F_LIFE)", "entry_of(c, mgr, C_INT, INT_SIZE, F_RUPEES)"),
+    "reason-reason-for-an-open-gate": ("    hos_oot_coop_world_tick(open, open ? 0 : closed_reason(c, mgr));", "    hos_oot_coop_world_tick(open, closed_reason(c, mgr));"),
+    "reason-none-for-a-closed-gate": ("    hos_oot_coop_world_tick(open, open ? 0 : closed_reason(c, mgr));", "    hos_oot_coop_world_tick(open, 0);"),
+    "reason-swapped-for-an-open-gate": ("    hos_oot_coop_world_tick(open, open ? 0 : closed_reason(c, mgr));", "    hos_oot_coop_world_tick(open, open ? closed_reason(c, mgr) : 0);"),
+})
+
 
 def run_fixture(a, host, coop, temp, name, tries, argv=()):
     """The pieces of coop (host/oot_coop.c's text), compiled with the fixture by the first of tries that compiles, and run: (the flags it compiled with,

@@ -2,9 +2,8 @@
    has (longshot.has(), a manifest's "requires"): longshot.has, the log (with its limit of 100 lines a second, spec 12.6),
    game.version, and the frame and update events (fired at the acquire phase by host/modapi/loader.c).
 
-   The services that read the game (game.state, game.flags.*, player.*) are host/modapi/services_game.c's: they wait for
-   the game services of milestone M3, and that file is the one M3 fills in (the game-free tests put a scripted game in its
-   place: tests/modrt_test.c). */
+   The services that read the game (game.state, game.flags.*, player.*) are host/modapi/services_game.c's, over the game
+   services of milestone M3 (host/game/); the game-free tests put a scripted game in its place (tests/modrt_test.c). */
 #include "modrt_internal.h"
 
 #include <ctype.h>

@@ -66,7 +66,7 @@ fields = [
   { name = "life", type = "int", doc = "Link's health, in quarter hearts.", feature = "player.life" },
   { name = "maxLife", type = "int", doc = "Link's heart containers, in quarter hearts.", feature = "player.life" },
   { name = "rupees", type = "int", doc = "The rupees Link carries.", feature = "player.rupees" },
-  { name = "wallet", type = "int", doc = "How many rupees the wallet holds.", feature = "player.rupees" },
+  { name = "wallet", type = "int", doc = "How many rupees the wallet holds.", feature = "player.wallet" },
 ]
 
 [[record]]

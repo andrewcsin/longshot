@@ -1,16 +1,17 @@
 # Scripting mods: the author's guide
 
 > **Preview, API 0.x: runs in the game, not yet played.** The game loads script mods now: each in its own QuickJS-ng
-> interpreter, with the budgets below, its `frame` and `update` events at the frame's serial point, and the log. But
-> the game's own services under `game.state()` and `player` are still being built
-> ([Modding API Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan), milestone M3), so in
-> the game those features are absent for now (`longshot.has()` says false and a mod that `requires` one stays off);
-> the permission prompt is not drawn yet ([granting by hand](#running-it-in-the-game) until it is); and nothing here
-> has been played with real mods yet. While the API is 0.x, a new minor version may change or remove anything here.
+> interpreter, with the budgets below, its `frame` and `update` events at the frame's serial point, and the log.
+> `game.state()`, `game.flags` and `player.state()` read the game's own services
+> ([Modding API Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan), milestone M3), but not
+> every field yet: `game.timeOfDay`, `player.vel` and `player.wallet` are absent in the game for now (`longshot.has()`
+> says false, a mod that `requires` one stays off, the field reads 0 or `null`), and `map` is the game's own name of
+> the map until Longshot's name list exists. The permission prompt is not drawn yet
+> ([granting by hand](#running-it-in-the-game) until it is); and nothing here has been played with real mods yet. While the API is 0.x, a new minor version may change or remove anything here.
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `44b02a44ea971937`).
+This guide describes API **0.1** (schema sha256 `b53012a04161b3c1`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -346,7 +347,7 @@ mapped for it. Such parts are **features**. `longshot.has(name)` says whether on
 `requires` keeps the mod off a build that lacks one. Unknown names are simply false. *From the schema:*
 
 <!-- generated:features -->
-`game`, `game.flags`, `game.flags.exists`, `game.flags.get`, `game.frame`, `game.state`, `game.timeOfDay`, `game.update`, `game.version`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.life`, `player.pos`, `player.rupees`, `player.state`, `player.vel`
+`game`, `game.flags`, `game.flags.exists`, `game.flags.get`, `game.frame`, `game.state`, `game.timeOfDay`, `game.update`, `game.version`, `log`, `log.debug`, `log.error`, `log.info`, `log.warn`, `player`, `player.life`, `player.pos`, `player.rupees`, `player.state`, `player.vel`, `player.wallet`
 <!-- /generated:features -->
 
 ```js

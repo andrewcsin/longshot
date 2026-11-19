@@ -33,6 +33,15 @@ export default {
     assert.deepEqual(texts(game), []);
   },
 
+  "without player.wallet the line leaves the wallet out, rather than showing a 0": async (game, assert) => {
+    game.removeFeature("player.wallet");
+    game.enterMap("test-shop").setPlayer({ rupees: 20, wallet: 99 });
+    await game.frames(2);
+    game.setPlayer({ rupees: 25 });
+    await game.frames(1);
+    assert.deepEqual(texts(game), ["+5 rupees (25)"]);
+  },
+
   "without player.rupees the rupees read 0, which is why mod.json requires it": async (game, assert) => {
     game.removeFeature("player.rupees");
     game.enterMap("test-shop").setPlayer({ rupees: 20, wallet: 99 });

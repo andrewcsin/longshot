@@ -36,7 +36,8 @@ What it shows:
 
 The tests in the fake game: the library says it is ready, needs no permission, and `count` picks the word; the dependent
 runs alone (the fake game does not resolve dependencies), logs each gain and spend once, starts again after the title
-screen, and shows why it `requires` `player.rupees` (without it the rupees read 0).
+screen, shows why it `requires` `player.rupees` (without it the rupees read 0), and leaves the wallet out of its line
+on a build without `player.wallet` (a feature of its own, which the game does not read yet).
 
 Run them from the root of a Longshot checkout (Node 22 or later), one mod at a time:
 

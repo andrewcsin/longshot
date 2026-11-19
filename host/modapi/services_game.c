@@ -1,6 +1,8 @@
 /* The services of API 0.1 that read the game: game.state, game.flags.* and player.* (host/modapi/longshot_api.h's
    lsapi_impl_*), each through a game service of milestone M3 (the Modding API Plan): reading the game's memory belongs to
-   host/game/, where no other host file is to hold a guest address for game state, not to the script runtime.
+   host/game/, where no other host file is to hold a guest address for game state, not to the script runtime. All of them
+   are called on the game's main thread at the acquire phase (the runtime's frame and update), where the services are
+   made to be read (host/game/state.h and player.h say what may be mid-update there).
 
    game.flags reads M3's flags service (host/game/flags.h, the one reader of GameDataMgr): a flag is named by the game's
    own name ("PlayerStatus.Life"), hashed as the game hashes it, and is a flag when a Bool (0 or 1), Int, Enum or UInt
@@ -8,33 +10,80 @@
    has is a flag here, and Float and String64 flags are not ones game.flags reads.) Every read is bounded, so the acquire
    phase may read it; the values are as the game left them.
 
-   The others wait for services that do not exist yet. Until they land, their features are absent here: longshot.has()
-   says false, a call throws NotAvailable naming the feature (the generated thunk checks the feature before it calls
-   these), and a mod that "requires" one stays off with the reason "feature".
+   game.state reads host/game/state.h (game_state_read), player.state host/game/player.h (game_player_read). A schema
+   field's feature (modapi/schema/types.toml) is on when the service says this build provides the service's field
+   (game_state_features, game_player_features); a field read as absent this time (not in the service's `have`) is the
+   schema's nothing (a T? field) or 0:
 
-   What each waits for:
-     game.state, game.timeOfDay   a game-state service: the mode (title, loading, play, paused, movie), the map's name from
-                                  the name list, Link's age and the time of day, read where they are consistent at the
-                                  acquire phase. (host/oot_state_tap.c reads some of these on Link's update for the control
-                                  bridge, not at the phase; M3 piece 3 moves it onto the services.)
-     player.*                     the player service (M3 piece 4): Link's position, velocity, life, rupees and wallet.
+     schema (types.toml)        service                            feature
+     GameState.mode             GameState.mode (GAME_STATE_MODE)   game.state (title until the game's flags exist)
+     GameState.map              .map (GAME_STATE_MAP)              (game.state) the game's own name of the map
+                                                                   (Sequence_CurrentBanc): Longshot's name list, which
+                                                                   the schema's doc names, does not exist yet
+     GameState.age              .child (GAME_STATE_AGE)            (game.state)
+     GameState.timeOfDay        none (GAME_STATE_TIME_OF_DAY)      game.timeOfDay: absent, the host reads no clock
+     Player.present             .present (GAME_PLAYER_PRESENT)     player.state
+     Player.pos                 .pos (GAME_PLAYER_POS)             player.pos
+     Player.vel                 none (GAME_PLAYER_VEL)             player.vel: absent, the host knows no velocity
+     Player.life, maxLife       .life, .max_life                   player.life (both service fields)
+     Player.rupees              .rupees                            player.rupees
+     Player.wallet              none (GAME_PLAYER_WALLET)          player.wallet: absent, the host reads no wallet size
 
-   When one lands, its features turn on in modrt_game_has and its function calls it; the tests (tests/modrt_test.c) already
-   put a scripted game in this file's place, so the runtime's side is done. */
+   Player's doc says its other fields are 0 while `present` is false; the service reads life and rupees from the flags in
+   menus too, which are left out here for that. A feature that is absent makes longshot.has() say false, a manifest that
+   requires it stays off with the reason "feature", and its field reads 0 (bindings.c field_to_js). The tests
+   (tests/modrt_test.c) put a scripted game in this file's place. */
 #include "modrt_internal.h"
 
 #include <string.h>
 
 #include "game/flags.h"
+#include "game/player.h"
+#include "game/state.h"
 
 bool modrt_game_has(lsapi_feature f) {
-    return f == LSAPI_FEATURE_GAME_FLAGS || f == LSAPI_FEATURE_GAME_FLAGS_GET || f == LSAPI_FEATURE_GAME_FLAGS_EXISTS;
+    const unsigned state = game_state_features(), player = game_player_features();
+    switch (f) {
+    case LSAPI_FEATURE_GAME_FLAGS:
+    case LSAPI_FEATURE_GAME_FLAGS_GET:
+    case LSAPI_FEATURE_GAME_FLAGS_EXISTS:
+        return true;
+    case LSAPI_FEATURE_GAME_STATE: return (state & GAME_STATE_MODE) != 0;
+    case LSAPI_FEATURE_GAME_TIME_OF_DAY: return (state & GAME_STATE_TIME_OF_DAY) != 0;
+    case LSAPI_FEATURE_PLAYER:
+    case LSAPI_FEATURE_PLAYER_STATE: return (player & GAME_PLAYER_PRESENT) != 0;
+    case LSAPI_FEATURE_PLAYER_POS: return (player & GAME_PLAYER_POS) != 0;
+    case LSAPI_FEATURE_PLAYER_VEL: return (player & GAME_PLAYER_VEL) != 0;
+    case LSAPI_FEATURE_PLAYER_LIFE: return (player & (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE)) == (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE);
+    case LSAPI_FEATURE_PLAYER_RUPEES: return (player & GAME_PLAYER_RUPEES) != 0;
+    case LSAPI_FEATURE_PLAYER_WALLET: return (player & GAME_PLAYER_WALLET) != 0;
+    default: return false;
+    }
 }
 
 lsapi_status lsapi_impl_game_state(lsapi_ctx *ctx, lsapi_game_state *out) {
+    (void)ctx;
+    /* (the map's text stays valid until the next call: the runtime copies it into the script's at once, on this thread) */
+    static char map[sizeof ((GameState *)0)->map];
+    GameState s;
     memset(out, 0, sizeof *out);
-    modrt_message(ctx, "the game's state has no service yet (M3)");
-    return LSAPI_E_NOT_AVAILABLE;
+    game_state_read(&s);
+    switch (s.have & GAME_STATE_MODE ? s.mode : GAME_MODE_TITLE) {
+    case GAME_MODE_LOADING: out->mode = LSAPI_GAME_MODE_LOADING; break;
+    case GAME_MODE_PLAY: out->mode = LSAPI_GAME_MODE_PLAY; break;
+    case GAME_MODE_PAUSED: out->mode = LSAPI_GAME_MODE_PAUSED; break;
+    case GAME_MODE_MOVIE: out->mode = LSAPI_GAME_MODE_MOVIE; break;
+    default: out->mode = LSAPI_GAME_MODE_TITLE; break;
+    }
+    const size_t n = strnlen(s.map, sizeof s.map);
+    if (s.have & GAME_STATE_MAP && n && modrt_utf8(s.map, n)) {   /* (the game's names are ASCII; anything else: nothing) */
+        memcpy(map, s.map, n);
+        out->has_map = true, out->map = (lsapi_str){map, n};
+    }
+    if (s.have & GAME_STATE_AGE) out->has_age = true, out->age = s.child ? LSAPI_AGE_CHILD : LSAPI_AGE_ADULT;
+    if (s.have & GAME_STATE_TIME_OF_DAY && s.hours >= 0 && s.hours < 24)
+        out->has_time_of_day = true, out->time_of_day = s.hours;
+    return LSAPI_OK;
 }
 
 /* A number flag of that name: 1 with its value, 0 none, -1 the game's flags are not made yet (the first frames) */
@@ -70,7 +119,16 @@ lsapi_status lsapi_impl_game_flags_exists(lsapi_ctx *ctx, lsapi_str name, bool *
 }
 
 lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, lsapi_player *out) {
+    (void)ctx;
+    GamePlayer p;
     memset(out, 0, sizeof *out);
-    modrt_message(ctx, "Link has no service yet (M3)");
-    return LSAPI_E_NOT_AVAILABLE;
+    if (!game_player_read(&p) || !(p.have & GAME_PLAYER_PRESENT)) return LSAPI_OK;   /* (not present: every field 0) */
+    out->present = true;
+    if (p.have & GAME_PLAYER_POS) out->pos = (lsapi_vec3){p.pos[0], p.pos[1], p.pos[2]};
+    if (p.have & GAME_PLAYER_VEL) out->vel = (lsapi_vec3){p.vel[0], p.vel[1], p.vel[2]};
+    if (p.have & GAME_PLAYER_LIFE) out->life = p.life;
+    if (p.have & GAME_PLAYER_MAX_LIFE) out->max_life = p.max_life;
+    if (p.have & GAME_PLAYER_RUPEES) out->rupees = p.rupees;
+    if (p.have & GAME_PLAYER_WALLET) out->wallet = p.wallet;
+    return LSAPI_OK;
 }

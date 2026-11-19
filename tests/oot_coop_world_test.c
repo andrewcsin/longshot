@@ -4503,6 +4503,11 @@ static void gohma_test_death_modes(void) {
     CHECK(logged("coop: test: HOS_COOP_TEST_BOSS_DEATH: boss 000000000000db51: all her life is counted: her last life (1) is taken by the game's own Life step: her cell 1 -> 0") && !logged("Death_Request asked"));
     CHECK(logged_count("a hit of ") == 1);                                       /* the 21-point hit counted; her last life's hit is not a counted hit */
     CHECK(logged_count("the Life policy at her last life: before 1, requested 0, her slot found (hold 0, kind 1)") == 1 && logged_count("the Life policy at her last life") == 1);   /* (HOS_COOP_TEST_BOSS_DEATH=step: what the policy was asked at the one step that takes her last life: not at the 21-point hit before it) */
+    {   /* the trace is off again once the step is over: a change the policy is asked about afterwards says nothing (the writer clears it itself; the block below sets and clears it by hand) */
+        OotCoopLifeChange ch = {1, 0, 0xBADBADull, 0, 5, 3, 3, -2, 0};
+        const uint32_t answer = bound_policy->before(&ch, bound_policy->user);
+        CHECK(answer == 3 && logged_count("the Life policy at her last life") == 1);
+    }
     {   /* the trace for an actor the policy has no slot for: said as not found, with 0 and 0 (the policy answers the request as asked) */
         OotCoopLifeChange ch = {1, 0, 0xBADBADull, 0, 5, 3, 3, -2, 0};
         __atomic_store_n(&step_trace, 1, __ATOMIC_RELAXED);

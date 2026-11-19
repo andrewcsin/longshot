@@ -23,7 +23,9 @@
      stopall                      every mod stopped and destroyed: "freed <bytes left on its heap>" each (0 when nothing leaked)
 
    Logs come out as "LOG <level> <text>". */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

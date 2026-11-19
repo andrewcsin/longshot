@@ -272,10 +272,14 @@ def source_checks():
     init = main_c.index("coop_init();   /* only after the native profile choice is settled */")
     if not call < init or 'hos_log("coop: HOS_COOP_INVITE: %s", invite_note);' not in main_c:
         raise SystemExit("FAIL: hos_main.c does not read HOS_COOP_INVITE before coop_init and log only its note")
+    # (gpu/vk/switches.h names the variable once, in the list of switches whose value the start-up line says as <private>: that is the reason it is there, not a use of the code)
     users = sorted(p.name for p in list(HOST.glob("*.c")) + list(HOST.glob("*.h")) + list((ROOT / "gpu").rglob("*.cpp")) + list((ROOT / "gpu").rglob("*.h"))
                    if re.search(r"coop_invite|HOS_COOP_INVITE", p.read_text(encoding="utf-8", errors="replace")))
-    if users != ["coop_invite.c", "coop_invite.h", "hos_main.c", "vk_bug_report.cpp", "vk_bug_report.h"]:
+    if users != ["coop_invite.c", "coop_invite.h", "hos_main.c", "switches.h", "vk_bug_report.cpp", "vk_bug_report.h"]:
         raise SystemExit("FAIL: files that name the invite code's functions or variable: %s" % users)
+    private = (ROOT / "gpu" / "vk" / "switches.h").read_text(encoding="utf-8")
+    if not re.search(r'"HOS_COOP_INVITE",\s*"HOS_COOP_PROFILE_TICKET"', private) or private.count("HOS_COOP_INVITE") != 1:
+        raise SystemExit("FAIL: gpu/vk/switches.h names the invite code's variable other than in its list of private switches")
     for name in ("coop.md", "development.md"):
         if "HOS_COOP_INVITE" not in (ROOT / "docs" / name).read_text(encoding="utf-8"):
             raise SystemExit("FAIL: docs/%s does not document HOS_COOP_INVITE" % name)

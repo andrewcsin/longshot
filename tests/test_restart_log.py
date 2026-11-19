@@ -66,6 +66,8 @@ void hos_log(const char *fmt, ...) {
     va_end(ap);
 }
 void hos_log_flush(void) {}
+/* (this line's: the one-use ticket a restart onto a temporary save copy hands to the new process, host/coop_profile.c; none here) */
+const char *coop_profile_restart_token(void) { return ""; }
 
 /* (the exec: what fd 2 is at that moment; then a failure, so the restart goes on to its last line) */
 static int execs, exec_err_regular;

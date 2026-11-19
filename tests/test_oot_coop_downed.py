@@ -762,6 +762,7 @@ int main(void) {
         s.state = COOP_DOWNED_STATE_SPECTATING;
         say(2, b, coop_downed_pack_status(b, sizeof b, &s));
         assert(hos_oot_coop_downed_member(2, &st, &left) && st == COOP_DOWNED_STATE_SPECTATING && left == 0);
+        assert(!hos_oot_coop_downed_member(256 + 2, &st, &left) && st == 0 && left == 0);   /* (a number out of range is no member, not member 2 by a wrapped cast) */
         lock_fail = 1;
         assert(!hos_oot_coop_downed_member(2, &st, &left) && st == 0 && left == 0);       /* the layer's lock is busy: no answer, the row keeps what it showed */
         lock_fail = 0;
@@ -781,6 +782,9 @@ int main(void) {
         lock_fail = 1;
         assert(hos_oot_coop_downed_member(1, &st, &left) && st == COOP_DOWNED_STATE_DOWNED);   /* its own state needs no lock */
         lock_fail = 0;
+        D.last_state = COOP_DOWNED_STATE_SPECTATING;                                          /* (white box: a left time that outlived the down is not shown) */
+        D.last_left_us = 5000000;
+        assert(hos_oot_coop_downed_member(1, &st, &left) && st == COOP_DOWNED_STATE_SPECTATING && left == 0);
     }
     return 0;
 }

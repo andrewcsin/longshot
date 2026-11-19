@@ -456,9 +456,24 @@ bool has_stencil(VkFormat f);
 
 // device memory (vk_vma.cpp, Vulkan Memory Allocator)
 bool vma_init(PFN_vkGetInstanceProcAddr gipa);
-/// (textures: from the textures' own pool, the one image_compact_* moves allocations in: vk_texture.cpp's compaction)
+/// What an image of this create info needs (size, alignment, memory types), without making one; false where the driver
+/// cannot say (vkGetDeviceImageMemoryRequirements, Vulkan 1.3) or the image must have memory of its own
+bool image_requirements(const VkImageCreateInfo& ci, VkMemoryRequirements* mr);
+/// An image's requirements, asked of the driver once however often they are read (create: create_image's check of the targets'
+/// pool's memory type)
+struct ImageNeed {
+    const VkImageCreateInfo* ci;
+    VkMemoryRequirements mr{};
+    int8_t asked = -1;
+    const VkMemoryRequirements* get() {
+        if (asked < 0) asked = image_requirements(*ci, &mr) ? 1 : 0;
+        return asked > 0 ? &mr : nullptr;
+    }
+};
+/// (textures: from the textures' own pool, the one image_compact_* moves allocations in: vk_texture.cpp's compaction; need: the
+/// image's requirements where the caller asked already, read for the targets' pool's memory type)
 bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& allocation, bool dedicated = false, bool target = false,
-                  bool textures = false);
+                  bool textures = false, ImageNeed* need = nullptr);
 // (longshot) the textures' pool compacted: VMA's defragmentation, a pass at a time (vk_texture.cpp's compact_step)
 struct ImageMove {
     VmaAllocation src;   // (the allocation to move: it stays the texture's, and points at the new place once the pass ends)

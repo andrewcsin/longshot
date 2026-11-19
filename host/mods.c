@@ -45,11 +45,17 @@
    too: built in ("module"), left out with why ("unsupported", "unaccepted"); the log and the Mods tab say which, or that it
    waits for a build, from that line, as for a patch file. The game's own main, rtld or sdk replaced whole cannot be loaded:
    the game's code is compiled ahead of time, and the build never takes one (exefs_module, exefs_status).
+   (longshot) Manifest mods (the Modding API spec's 5.5): a folder holding mod.json, or a package (.lsmod, or a .zip with
+   mod.json at its root), anywhere a mod may be. Each is one row under its manifest's id, off when mods.json does not name it
+   yet (the player has not seen what it asks for); the loader of host/modapi/ reads the manifests, resolves their
+   dependencies, and starts the scripts (host/modapi/modrt.h). A manifest mod's romfs folder is served as an emulator mod's
+   when the resolver loads it. With none, the loader is never called.
    From Skybound's loader (NotRexed/SkyboundTotk a64-kit/hos/mods.c, MIT): its RomFS part. The list, its order and switches and
    the size table's merge after valentderah/totk-pc-recomp runtime/mods.c and romfs.c (MIT, Copyright (c) 2026 Valiantsin
    Dzerakh; the notice is in restbl.h). */
 #include "hos.h"
 #include "hos_paths.h"
+#include "modapi/modrt.h"
 #include "mods_list.h"
 #include "options_path.h"
 #include "modcache.h"
@@ -134,6 +140,8 @@ typedef struct {
        switch_order) */
     struct { int plan, over; } meets[8];
     int nmeets;
+    const char *id;                         /* (longshot) a manifest mod's id, the loader's (modrt_found); NULL: an emulator mod */
+    int package;                            /* (longshot) a manifest mod that is a .lsmod or .zip file */
 } Mod;
 static Mod *mods;
 static int nmods, cap_mods;
@@ -359,23 +367,40 @@ static int patch_set(const char *dir) {
     return found;
 }
 
+static Mod *new_mod(void) {
+    if (nmods == cap_mods) mods = (Mod *)realloc(mods, sizeof *mods * (size_t)(cap_mods = cap_mods ? cap_mods * 2 : 16));
+    Mod *m = &mods[nmods++];
+    memset(m, 0, sizeof *m);
+    return m;
+}
+
+/* (longshot) a file a manifest mod can be: a .lsmod, or a .zip (the loader says whether it holds mod.json) */
+static int package_name(const char *name) {
+    const size_t n = strlen(name);
+    return (n > 6 && !_stricmp(name + n - 6, ".lsmod")) || (n > 4 && !_stricmp(name + n - 4, ".zip"));
+}
+
 static void find_mods(const char *dir, const char *name, int depth) {
     char probe[MAX_PATH];
+    /* (longshot) a folder with mod.json: a manifest mod, under its manifest's id, off until mods.json names it */
+    snprintf(probe, sizeof probe, "%s\\mod.json", dir);
+    const DWORD manifest_at = depth > 0 ? GetFileAttributesA(probe) : INVALID_FILE_ATTRIBUTES;
+    const char *manifest_id = manifest_at != INVALID_FILE_ATTRIBUTES && !(manifest_at & FILE_ATTRIBUTE_DIRECTORY)
+                                  ? modrt_found(dir, name, 0) : NULL;
     snprintf(probe, sizeof probe, "%s\\romfs", dir);
     const int has_romfs = dir_exists(probe);
     snprintf(probe, sizeof probe, "%s\\exefs", dir);
     const int has_exefs = dir_exists(probe);
     snprintf(probe, sizeof probe, "%s\\cheats", dir);
     const int has_cheats = dir_exists(probe);
-    const int is_set = depth > 0 && !has_romfs && !has_exefs && !has_cheats && patch_set(dir);
-    if ((has_romfs || has_exefs || has_cheats || is_set) && depth > 0) {
-        if (nmods == cap_mods) mods = (Mod *)realloc(mods, sizeof *mods * (size_t)(cap_mods = cap_mods ? cap_mods * 2 : 16));
-        Mod *m = &mods[nmods++];
-        memset(m, 0, sizeof *m);
+    const int is_set = depth > 0 && !has_romfs && !has_exefs && !has_cheats && !manifest_id && patch_set(dir);
+    if ((has_romfs || has_exefs || has_cheats || is_set || manifest_id) && depth > 0) {
+        Mod *m = new_mod();
         snprintf(m->path, MAX_PATH, "%s", dir);
-        snprintf(m->name, MAX_PATH, "%s", name);
+        snprintf(m->name, MAX_PATH, "%s", manifest_id ? manifest_id : name);
         m->romfs = has_romfs, m->exefs = has_exefs || is_set, m->cheats = has_cheats, m->patch_set = is_set;
-        m->enabled = 1;
+        m->id = manifest_id;
+        m->enabled = !manifest_id;
         return;
     }
     if (depth >= 4) return;
@@ -385,7 +410,9 @@ static void find_mods(const char *dir, const char *name, int depth) {
     HANDLE f = FindFirstFileA(pat, &fd);
     if (f == INVALID_HANDLE_VALUE) return;
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+        if (fd.cFileName[0] == '.') continue;
+        const int is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (!is_dir && !package_name(fd.cFileName)) continue;
         if (fd.cFileName[0] == '-' || fd.cFileName[0] == '_') {
             hos_log("mods: %s\\%s is off (its name starts with %c)", dir, fd.cFileName, fd.cFileName[0]);
             continue;
@@ -393,9 +420,33 @@ static void find_mods(const char *dir, const char *name, int depth) {
         char sub[MAX_PATH], sub_name[MAX_PATH];
         snprintf(sub, sizeof sub, "%s\\%s", dir, fd.cFileName);
         snprintf(sub_name, sizeof sub_name, "%s%s%s", name, *name ? "/" : "", fd.cFileName);
-        find_mods(sub, sub_name, depth + 1);
+        if (is_dir) {
+            find_mods(sub, sub_name, depth + 1);
+            continue;
+        }
+        /* (longshot) a package: a manifest mod when the loader finds mod.json at its root */
+        const char *id = modrt_found(sub, sub_name, 1);
+        if (!id) continue;
+        Mod *m = new_mod();
+        snprintf(m->path, MAX_PATH, "%s", sub);
+        snprintf(m->name, MAX_PATH, "%s", id);
+        m->id = id, m->package = 1;
     } while (FindNextFileA(f, &fd));
     FindClose(f);
+}
+
+/* (longshot) one row per manifest id: a folder wins over a package of its id (its files are the ones served), else the first
+   found stands for it. The loader keeps every version found for the resolver */
+static void merge_ids(void) {
+    int k = 0;
+    for (int i = 0; i < nmods; i++) {
+        int dup = -1;
+        for (int j = 0; j < k && dup < 0 && mods[i].id; j++)
+            if (mods[j].id && !strcmp(mods[j].id, mods[i].id)) dup = j;
+        if (dup < 0) mods[k++] = mods[i];
+        else if (mods[dup].package && !mods[i].package) mods[dup] = mods[i];
+    }
+    nmods = k;
 }
 static int mod_cmp(const void *a, const void *b) { return _stricmp(((const Mod *)a)->name, ((const Mod *)b)->name); }
 
@@ -516,6 +567,11 @@ static int mod_id(const char *name, char *out, size_t cap) {
     if (mods_list_utf8(name) && snprintf(out, cap, "local/%s", name) < (int)cap) return 1;
     out[0] = 0;
     return 0;
+}
+/* (longshot) a row's id: a manifest mod's own (checked by its reader: "owner/name"), else local/ and its folder */
+static int row_id(const Mod *m, char *out, size_t cap) {
+    if (m->id && snprintf(out, cap, "%s", m->id) < (int)cap) return 1;
+    return mod_id(m->name, out, cap);
 }
 
 /* The build (nx2/exefs_patches.py list_file) is given the game folder only, so a list that is not there is named there:
@@ -815,7 +871,7 @@ static void read_state(void) {
     free(text);
     char (*ids)[MAX_PATH + 8] = malloc(sizeof *ids * (size_t)(nmods + 1));
     for (int i = 0; ids && i < nmods; i++)
-        if (!mod_id(mods[i].name, ids[i], sizeof ids[i]))
+        if (!row_id(&mods[i], ids[i], sizeof ids[i]))
             hos_log("mods: %s: mods.json cannot name this folder (its name is not UTF-8 text), so the mod is on, after the named "
                     "ones, at every start", mods[i].name);
     int placed = 0;
@@ -907,7 +963,7 @@ static int write_state(void) {
     for (int e = 0; e < old; e++) owner[e] = -1;
     for (int i = 0; i < nmods; i++) {
         entry[i] = -1;
-        if (!mod_id(mods[i].name, ids[i], sizeof ids[i])) continue;
+        if (!row_id(&mods[i], ids[i], sizeof ids[i])) continue;
         for (int e = 0; e < old && entry[i] < 0; e++)
             if (owner[e] < 0 && !strcmp(list.mods[e].id, ids[i])) entry[i] = e, owner[e] = i;
     }
@@ -1926,6 +1982,27 @@ static void find_sizes(void) {
 
 static void mod_text(Mod *m);
 
+/* (longshot) the manifest mods, in the list's order, with their entries' pinned version and grants, to the loader, which
+   decides what loads and what starts (host/modapi/modrt.h). Nothing when there are none */
+static void resolve_manifests(void) {
+    int any = 0;
+    for (int i = 0; i < nmods; i++) {
+        if (!mods[i].id) continue;
+        const char *version = NULL, *granted = NULL;
+        for (int e = 0; e < list.nmods; e++) {
+            if (strcmp(list.mods[e].id, mods[i].id)) continue;
+            for (int x = 0; x < list.mods[e].nextra; x++) {
+                if (!strcmp(list.mods[e].extra[x].key, "version")) version = list.mods[e].extra[x].value;
+                if (!strcmp(list.mods[e].extra[x].key, "granted")) granted = list.mods[e].extra[x].value;
+            }
+            break;   /* (an id twice: its first entry counts) */
+        }
+        modrt_listed(mods[i].id, mods[i].enabled, version, granted);
+        any = 1;
+    }
+    if (any) modrt_resolve(cache_dir);
+}
+
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
     (void)image_path;
@@ -1951,11 +2028,14 @@ void hos_mods_init(const char *image_path) {
     note_state_file(game_dir);   /* (with or without mods: the build reads it) */
     if (GetFileAttributesA(root_dir) == INVALID_FILE_ATTRIBUTES) return;
     find_mods(root_dir, "", 0);
+    merge_ids();
     if (!nmods) {
-        hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats)", root_dir);
+        hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats, a folder with mod.json, or a "
+                ".lsmod package)", root_dir);
         return;
     }
     read_state();
+    resolve_manifests();
     find_sizes();
     for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled;
     start_key = state_key();
@@ -1968,6 +2048,7 @@ void hos_mods_init(const char *image_path) {
             continue;
         }
         if (m->held) continue;   /* (hold_back said why) */
+        if (m->id && (!modrt_loads(m->id) || !m->romfs)) continue;   /* (the loader logged what it does with it) */
         if (m->romfs) {
             char dir[MAX_PATH];
             snprintf(dir, sizeof dir, "%s\\romfs", m->path);
@@ -2006,12 +2087,21 @@ void hos_mods_init(const char *image_path) {
     modcache_save();   /* (the files hashed at this start, by their size and last write: the next start reads none of them again) */
     for (int i = 0; i < nmods; i++) mod_text(&mods[i]);
     hos_log("mods: %d mods from %s: %zu RomFS entries", nmods, root_dir, romfs_count());
+    modrt_start();   /* (the scripts of the manifest mods that start, at the next acquire phase; nothing with none) */
 }
 
 /* ---- the Mods tab (gpu/vk/vk_menu.cpp through host/rx_backend.c) and cheats.c */
 
 /* the tab's two lines of a mod: what it has, and what of it is not used (and why) */
 static void mod_text(Mod *m) {
+    if (m->id) {   /* (longshot) a manifest mod: the loader's lines (what it is, and what keeps it off or what it does) */
+        modrt_tab(m->id, m->detail, sizeof m->detail, m->note, sizeof m->note);
+        if (m->romfs && m->start_enabled && modrt_loads(m->id)) {
+            const size_t n = strlen(m->detail);
+            snprintf(m->detail + n, sizeof m->detail - n, " RomFS: %d file%s.", m->files, m->files == 1 ? "" : "s");
+        }
+        return;
+    }
     size_t k = 0;
     char *d = m->detail;
     size_t dn = sizeof m->detail;

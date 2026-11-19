@@ -1,0 +1,719 @@
+/* The loader of manifest mods: what it decides, in which order, is host/modapi/modrt.h. host/mods.c calls it while it
+   walks the mods folder (modrt_found), after it read mods.json (modrt_listed, modrt_resolve) and at the end of its start
+   (modrt_start); the runtimes are made at the first acquire phase after that, on the game's main thread. */
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#include "modrt.h"
+#include "modrt_internal.h"
+#include "game/phases.h"
+#include "mod_archive.h"
+#include "mod_json.h"
+#include "mod_manifest.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
+
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+
+/* ---- reading a mod's files: inside its folder only, never through a link ---- */
+
+static int say(char *why, size_t cap, const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(why, cap, fmt, a);
+    va_end(a);
+    return 0;
+}
+
+/* a and b the same over n bytes, ASCII case aside */
+static int same_ci(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return 0;
+    return 1;
+}
+
+/* A part of a path inside a mod: what every system can hold as a name, and nothing that leaves the folder or names a
+   device (the rules of host/mod_archive.h's names, the ones a relative import can break) */
+static int part_ok(const char *p, size_t n) {
+    static const char *const devices[] = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"};
+    if (!n || (n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) return 0;
+    if (p[n - 1] == '.' || p[n - 1] == ' ') return 0;
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)p[i];
+        if (c < 0x20 || c == 0x7f || strchr("<>:\"|?*\\", c)) return 0;
+    }
+    size_t stem = 0;
+    while (stem < n && p[stem] != '.') stem++;
+    for (size_t d = 0; d < sizeof devices / sizeof *devices; d++) {
+        const size_t dn = strlen(devices[d]);
+        if (stem != dn) continue;
+        size_t i = 0;
+        while (i < dn && toupper((unsigned char)p[i]) == devices[d][i]) i++;
+        if (i == dn) return 0;
+    }
+    if (stem == 4 && (same_ci(p, "COM", 3) || same_ci(p, "LPT", 3)) && isdigit((unsigned char)p[3])) return 0;
+    return 1;
+}
+
+char *modrt_read_file(const char *root, const char *rel, size_t max, size_t *len, char *why, size_t why_cap) {
+    if (!*rel) {
+        say(why, why_cap, "no file named");
+        return NULL;
+    }
+    for (const char *p = rel; *p;) {
+        const char *e = strchr(p, '/');
+        const size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (!part_ok(p, n)) {
+            say(why, why_cap, "\"%s\" is not a name a mod's file may have", rel);
+            return NULL;
+        }
+        p += n + (e ? 1 : 0);
+        if (e && !*p) {
+            say(why, why_cap, "\"%s\" names a folder", rel);
+            return NULL;
+        }
+    }
+    char *buf = NULL;
+    size_t size = 0;
+#ifdef _WIN32
+    const size_t rl = strlen(root), fl = strlen(rel);
+    char *full = (char *)malloc(rl + fl + 2);
+    if (!full) {
+        say(why, why_cap, "out of memory");
+        return NULL;
+    }
+    memcpy(full, root, rl);
+    size_t at = rl;
+    if (at && full[at - 1] != '\\' && full[at - 1] != '/') full[at++] = '\\';
+    const size_t base = at;
+    for (const char *p = rel; *p; p++) full[at++] = *p == '/' ? '\\' : *p;
+    full[at] = 0;
+    const int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, full, -1, NULL, 0);
+    wchar_t *w = wn > 0 ? (wchar_t *)malloc(sizeof *w * (size_t)wn) : NULL;
+    if (!w || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, full, -1, w, wn)) {
+        free(full), free(w);
+        say(why, why_cap, "%s: the path is not UTF-8 text", rel);
+        return NULL;
+    }
+    /* every folder on the way below root, then the file itself: none may be a link (a reparse point) */
+    const int wbase = MultiByteToWideChar(CP_UTF8, 0, full, (int)base, NULL, 0);
+    int ok = 1;
+    for (int i = wbase; ok && w[i]; i++) {
+        if (w[i] != L'\\') continue;
+        w[i] = 0;
+        const DWORD at_dir = GetFileAttributesW(w);
+        if (at_dir == INVALID_FILE_ATTRIBUTES || !(at_dir & FILE_ATTRIBUTE_DIRECTORY) || (at_dir & FILE_ATTRIBUTE_REPARSE_POINT))
+            ok = say(why, why_cap, "%s: not found inside the mod's folder (or a link)", rel);
+        w[i] = L'\\';
+    }
+    HANDLE h = ok ? CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL)
+                  : INVALID_HANDLE_VALUE;
+    if (ok && h == INVALID_HANDLE_VALUE) ok = say(why, why_cap, "%s: no such file in the mod's folder", rel);
+    BY_HANDLE_FILE_INFORMATION info;
+    if (ok && (!GetFileInformationByHandle(h, &info) ||
+               (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))))
+        ok = say(why, why_cap, "%s: not a file (a folder or a link)", rel);
+    if (ok) {
+        const uint64_t sz = (uint64_t)info.nFileSizeHigh << 32 | info.nFileSizeLow;
+        if (sz > max) ok = say(why, why_cap, "%s is larger than the %zu bytes a mod's file may be here", rel, max);
+        else if (!(buf = (char *)malloc((size_t)sz + 1))) ok = say(why, why_cap, "out of memory");
+        else {
+            DWORD got = 0;
+            while (ok && size < sz) {
+                const DWORD want = (DWORD)(sz - size > (1u << 30) ? (1u << 30) : sz - size);
+                if (!ReadFile(h, buf + size, want, &got, NULL) || !got) ok = say(why, why_cap, "%s cannot be read", rel);
+                size += got;
+            }
+        }
+    }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    free(full), free(w);
+    if (!ok) {
+        free(buf);
+        return NULL;
+    }
+#else
+    int dir = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0) {
+        say(why, why_cap, "the mod's folder cannot be opened (%s)", strerror(errno));
+        return NULL;
+    }
+    char *path = strdup(rel);
+    int fd = -1, ok = path != NULL;
+    if (!ok) say(why, why_cap, "out of memory");
+    for (char *p = path; ok;) {
+        char *slash = strchr(p, '/');
+        if (slash) *slash = 0;
+        const int next = openat(dir, p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (slash ? O_DIRECTORY : 0));
+        if (next < 0) ok = say(why, why_cap, "%s: %s", rel, errno == ELOOP ? "a link (a mod's files are read from its own "
+                                                                              "folder only)" : "no such file in the mod's folder");
+        close(dir);
+        dir = -1;
+        if (!ok) break;
+        if (!slash) {
+            fd = next;
+            break;
+        }
+        dir = next;
+        p = slash + 1;
+    }
+    if (dir >= 0) close(dir);
+    free(path);
+    struct stat st;
+    if (ok && (fstat(fd, &st) || !S_ISREG(st.st_mode))) ok = say(why, why_cap, "%s: not a file", rel);
+    if (ok && (uint64_t)st.st_size > max) ok = say(why, why_cap, "%s is larger than the %zu bytes a mod's file may be here", rel, max);
+    if (ok && !(buf = (char *)malloc((size_t)st.st_size + 1))) ok = say(why, why_cap, "out of memory");
+    while (ok && size < (size_t)st.st_size) {
+        const ssize_t got = read(fd, buf + size, (size_t)st.st_size - size);
+        if (got <= 0) ok = say(why, why_cap, "%s cannot be read", rel);
+        else size += (size_t)got;
+    }
+    if (fd >= 0) close(fd);
+    if (!ok) {
+        free(buf);
+        return NULL;
+    }
+#endif
+    buf[size] = 0;
+    *len = size;
+    return buf;
+}
+
+static int make_dir(const char *path) {
+#ifdef _WIN32
+    const int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    wchar_t *w = wn > 0 ? (wchar_t *)malloc(sizeof *w * (size_t)wn) : NULL;
+    int ok = w && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, wn);
+    if (ok && !CreateDirectoryW(w, NULL)) {
+        const DWORD at = GetFileAttributesW(w);
+        ok = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY) && !(at & FILE_ATTRIBUTE_REPARSE_POINT);
+    }
+    free(w);
+    return ok;
+#else
+    if (!mkdir(path, 0755)) return 1;
+    struct stat st;
+    return errno == EEXIST && !lstat(path, &st) && S_ISDIR(st.st_mode);
+#endif
+}
+
+/* ---- what was found, and the rows of the list ---- */
+
+typedef struct {
+    char *id, *path, *rel;
+    int package;
+    int ok;                 /* the manifest was read */
+    ModManifest man;
+    char *text;             /* mod.json's bytes, as read (a package's are compared at its unpack) */
+    size_t text_len;
+    char why[256];          /* why it was not read */
+} Found;
+
+enum { ROW_OFF, ROW_BROKEN, ROW_NOT_LOADED, ROW_CONTENT, ROW_WAITS, ROW_CANNOT, ROW_PENDING, ROW_RUNNING, ROW_FAILED, ROW_STOPPED };
+
+typedef struct {
+    char *id;
+    int enabled, listed;
+    char *version;          /* the pin */
+    uint32_t granted;       /* the permissions mods.json grants it (bits of lsapi_permission) */
+    const Found *chosen;    /* the version the resolver chose */
+    int reason;             /* (ROW_NOT_LOADED) ModOffReason */
+    char other[128];
+    int state;              /* ROW_*: written by the main thread, read by the Mods tab's (__atomic) */
+    char root[1024];        /* the folder the runtime reads (a package's unpacked folder) */
+    uint32_t start_grants;
+    char why[320];          /* what the state says: written before the state */
+    ModRt *rt;
+} Row;
+
+static Found *found;
+static int nfound;
+static Row *rows;
+static int nrows;
+static char cache_root[1024];
+static int npending, phase_frame, phase_update;
+
+static char *dupstr(const char *s) {
+    if (!s) return NULL;
+    const size_t n = strlen(s) + 1;
+    char *d = (char *)malloc(n);
+    if (d) memcpy(d, s, n);
+    return d;
+}
+
+static Row *row_of(const char *id) {
+    for (int i = 0; i < nrows; i++)
+        if (!strcmp(rows[i].id, id)) return &rows[i];
+    return NULL;
+}
+
+static void set_state(Row *r, int state, const char *fmt, ...) {
+    if (fmt) {
+        va_list a;
+        va_start(a, fmt);
+        vsnprintf(r->why, sizeof r->why, fmt, a);
+        va_end(a);
+    } else {
+        r->why[0] = 0;
+    }
+    __atomic_store_n(&r->state, state, __ATOMIC_RELEASE);
+}
+
+const char *modrt_found(const char *path, const char *rel, int package) {
+    Found f;
+    memset(&f, 0, sizeof f);
+    f.package = package;
+    f.path = dupstr(path);
+    f.rel = dupstr(rel);
+    if (!f.path || !f.rel) goto out_of_memory;
+#ifndef _WIN32
+    for (char *p = f.path; *p; p++)   /* (host/mods.c joins with '\\' on POSIX too: host/posix translates its own calls) */
+        if (*p == '\\') *p = '/';
+#endif
+    const size_t rl = strlen(rel);
+    const int is_zip = package && rl >= 4 && same_ci(rel + rl - 4, ".zip", 4);
+    if (package) {
+        char why[MOD_ARCHIVE_WHY];
+        ModArchive *a = mod_archive_open(f.path, NULL, why, sizeof why);
+        if (!a) {
+            if (is_zip) {   /* (not the loader's to judge: emulator mods' plain .zip are #134's) */
+                free(f.path), free(f.rel);
+                return NULL;
+            }
+            snprintf(f.why, sizeof f.why, "the package cannot be read: %s", why);
+        } else if (!mod_archive_has_manifest(a)) {
+            mod_archive_close(a);
+            if (is_zip) {
+                free(f.path), free(f.rel);
+                return NULL;
+            }
+            snprintf(f.why, sizeof f.why, "the package has no mod.json at its root");
+        } else {
+            void *data = NULL;
+            size_t size = 0;
+            if (mod_archive_read(a, mod_archive_find(a, "mod.json"), MODRT_MANIFEST_MAX, &data, &size, why, sizeof why))
+                f.text = (char *)data, f.text_len = size;
+            else snprintf(f.why, sizeof f.why, "its mod.json cannot be read: %s", why);
+            mod_archive_close(a);
+        }
+    } else {
+        char why[256];
+        f.text = modrt_read_file(f.path, "mod.json", MODRT_MANIFEST_MAX, &f.text_len, why, sizeof why);
+        if (!f.text) snprintf(f.why, sizeof f.why, "%s", why);
+    }
+    if (f.text) {
+        char why[256];
+        const char *field = "";
+        f.ok = mod_manifest_parse(&f.man, f.text, f.text_len, 0, why, sizeof why, &field);
+        if (!f.ok) {
+            mod_manifest_free(&f.man);
+            snprintf(f.why, sizeof f.why, "mod.json%s%s: %s", *field ? ", " : "", field, why);
+        }
+    }
+    if (f.ok) f.id = dupstr(f.man.id);
+    else {
+        char id[600];
+        snprintf(id, sizeof id, "local/%s", rel);
+        f.id = dupstr(id);
+        hos_log_at(MODRT_LOG_WARN, "mods: %s: not a mod that can load: %s", rel, f.why);
+    }
+    if (!f.id) goto out_of_memory;
+    Found *grown = (Found *)realloc(found, sizeof *grown * (size_t)(nfound + 1));
+    if (!grown) goto out_of_memory;
+    found = grown;
+    found[nfound++] = f;
+    return f.id;
+out_of_memory:
+    if (f.ok) mod_manifest_free(&f.man);
+    free(f.path), free(f.rel), free(f.text), free(f.id);
+    return NULL;
+}
+
+void modrt_listed(const char *id, int enabled, const char *version_json, const char *granted_json) {
+    Row *r = row_of(id);
+    if (!r) {
+        Row *grown = (Row *)realloc(rows, sizeof *grown * (size_t)(nrows + 1));
+        if (!grown) return;
+        rows = grown;
+        r = &rows[nrows++];
+        memset(r, 0, sizeof *r);
+        if (!(r->id = dupstr(id))) {
+            nrows--;
+            return;
+        }
+    }
+    r->listed = 1;
+    r->enabled = enabled;
+    char why[128];
+    if (version_json) {
+        ModJson *v = mod_json_parse(version_json, strlen(version_json), why, sizeof why);
+        if (v && v->type == MOD_JSON_STRING) free(r->version), r->version = dupstr(v->str);
+        mod_json_free(v);
+    }
+    if (granted_json) {
+        ModJson *g = mod_json_parse(granted_json, strlen(granted_json), why, sizeof why);
+        if (g && g->type == MOD_JSON_ARRAY)
+            for (const ModJson *e = g->child; e; e = e->next)
+                for (int p = 1; e->type == MOD_JSON_STRING && p < LSAPI_PERM_COUNT; p++)
+                    if (!strcmp(e->str, lsapi_permissions[p].name)) r->granted |= 1u << p;
+        mod_json_free(g);
+    }
+}
+
+/* ---- deciding ---- */
+
+static const char *off_text(int reason) {
+    switch (reason) {
+    case MOD_OFF_NOT_INSTALLED: return "it is not installed";
+    case MOD_OFF_VERSION_NOT_INSTALLED: return "the version mods.json pins is not installed";
+    case MOD_OFF_API: return "it was written for an API version this Longshot does not run";
+    case MOD_OFF_LONGSHOT: return "it needs another Longshot release";
+    case MOD_OFF_GAME_BUILD: return "it is not for this game's build";
+    case MOD_OFF_FEATURE: return "it requires an API feature this game lacks";
+    case MOD_OFF_DEPENDENCY_MISSING: return "a mod it needs is not installed";
+    case MOD_OFF_DEPENDENCY_DISABLED: return "a mod it needs is off";
+    case MOD_OFF_DEPENDENCY_FAILED: return "a mod it needs does not load";
+    case MOD_OFF_DEPENDENCY_VERSION: return "a mod it names loads at a version it does not take";
+    case MOD_OFF_INCOMPATIBLE: return "it is incompatible with a mod that loads";
+    case MOD_OFF_CLAIM: return "another mod that loads claims what it claims";
+    case MOD_OFF_CYCLE: return "its dependencies order it after itself";
+    }
+    return "?";
+}
+
+static int permission_of(const char *name) {
+    for (int p = 1; p < LSAPI_PERM_COUNT; p++)
+        if (!strcmp(name, lsapi_permissions[p].name)) return p;
+    return 0;
+}
+
+/* Whether a mod with a script can start: its runtime is ours, and every permission it requires is one this Longshot has
+   and the player granted (spec 12.4). The grants it gets: those of its permissions and optional permissions granted */
+static int can_start(Row *r) {
+    const ModManifest *m = &r->chosen->man;
+    if (strcmp(m->runtime, "js")) {
+        set_state(r, ROW_CANNOT, "its runtime \"%s\" is not one this Longshot runs (\"js\")", m->runtime);
+        return 0;
+    }
+    if (!m->entry || !*m->entry) {
+        set_state(r, ROW_CANNOT, "mod.json names no \"entry\" module");
+        return 0;
+    }
+    char unknown[160] = "", missing[160] = "", listed[200] = "";
+    size_t u = 0, k = 0, l = 0;
+    uint32_t grants = 0;
+#define ADD(buf, at, ...) (at += (size_t)snprintf(buf + at, at < sizeof buf ? sizeof buf - at : 0, __VA_ARGS__), \
+                           at = at < sizeof buf ? at : sizeof buf - 1)
+    for (int i = 0; i < m->npermissions; i++) {
+        const int p = permission_of(m->permissions[i]);
+        if (!p) ADD(unknown, u, "%s%s", u ? ", " : "", m->permissions[i]);
+        else if (!(r->granted >> p & 1u)) ADD(missing, k, "%s%s", k ? ", " : "", m->permissions[i]);
+        else grants |= 1u << p;
+        if (p) ADD(listed, l, "%s\"%s\"", l ? ", " : "", m->permissions[i]);
+    }
+#undef ADD
+    for (int i = 0; i < m->noptional_permissions; i++) {
+        const int p = permission_of(m->optional_permissions[i]);
+        if (p && (r->granted >> p & 1u)) grants |= 1u << p;
+    }
+    if (u) {
+        set_state(r, ROW_CANNOT, "it needs permissions this Longshot does not have (API %s): %s", LSAPI_VERSION, unknown);
+        return 0;
+    }
+    if (k) {
+        set_state(r, ROW_WAITS, "it waits for the player to grant: %s. Until the game asks for them itself (a later version), "
+                  "they are granted in mods.json, in the mod's entry: \"granted\": [%s]", missing, listed);
+        return 0;
+    }
+    r->start_grants = grants;
+    return 1;
+}
+
+/* A package's files into <cache>/packages/<sha256>, checked again against the mod.json it was found with */
+static int unpack(Row *r, char *why, size_t cap) {
+    char dir[1100], hold[MOD_ARCHIVE_WHY];
+    const size_t cl = strlen(cache_root);
+    const int sep = cl && (cache_root[cl - 1] == '/' || cache_root[cl - 1] == '\\');
+    snprintf(dir, sizeof dir, "%.*s", (int)(sep ? cl - 1 : cl), cache_root);
+    if (!make_dir(dir)) return say(why, cap, "the cache folder %s cannot be made", dir);
+    snprintf(dir + strlen(dir), sizeof dir - strlen(dir), "/packages");
+    if (!make_dir(dir)) return say(why, cap, "the cache folder %s cannot be made", dir);
+    static int swept;
+    if (!swept++) mod_archive_sweep(dir, 600);   /* (what a run that stopped mid-unpack left; not one another run may be making now) */
+    ModArchive *a = mod_archive_open(r->chosen->path, NULL, hold, sizeof hold);
+    if (!a) return say(why, cap, "the package cannot be read: %s", hold);
+    void *data = NULL;
+    size_t size = 0;
+    int ok = mod_archive_read(a, mod_archive_find(a, "mod.json"), MODRT_MANIFEST_MAX, &data, &size, hold, sizeof hold);
+    if (!ok) say(why, cap, "its mod.json cannot be read: %s", hold);
+    else if (size != r->chosen->text_len || memcmp(data, r->chosen->text, size))
+        ok = say(why, cap, "the package changed while the game started (its mod.json is not the one read before)");
+    free(data);
+    if (ok && !mod_archive_unpack(a, dir, r->root, sizeof r->root, hold, sizeof hold)) ok = say(why, cap, "it cannot be unpacked: %s", hold);
+    mod_archive_close(a);
+    return ok;
+}
+
+void modrt_resolve(const char *cache_dir) {
+    if (!nfound) return;
+    snprintf(cache_root, sizeof cache_root, "%s", cache_dir ? cache_dir : "");
+    /* every manifest there, once: a folder wins over packages of its id (spec 5.5), and of two of one id and version the
+       first found */
+    const ModManifest **installed = (const ModManifest **)calloc((size_t)nfound + 1, sizeof *installed);
+    ModListEntry *list = (ModListEntry *)calloc((size_t)nrows + 1, sizeof *list);
+    const char **features = (const char **)calloc(LSAPI_FEATURE_COUNT, sizeof *features);
+    if (!installed || !list || !features) {
+        free(installed), free(list), free(features);
+        hos_log_at(MODRT_LOG_ERROR, "mods: out of memory: no manifest mod loads");
+        return;
+    }
+    int ninstalled = 0, nlist = 0, nfeatures = 0;
+    for (int i = 0; i < nfound; i++) {
+        const Found *f = &found[i];
+        if (!f->ok) continue;
+        int shadowed = 0;
+        for (int j = 0; j < nfound && !shadowed; j++) {
+            const Found *g = &found[j];
+            if (j == i || !g->ok || strcmp(g->id, f->id)) continue;
+            shadowed = (f->package && !g->package) ||
+                       (f->package == g->package && j < i && !mod_version_cmp(f->man.version, g->man.version));
+        }
+        if (shadowed) hos_log_at(MODRT_LOG_INFO, "mods: %s: %s is left out (%s)", f->id, f->rel,
+                                 f->package ? "a folder of the same id wins over a package" : "found twice; the first counts");
+        else installed[ninstalled++] = &f->man;
+    }
+    for (int i = 0; i < nrows; i++) {
+        Row *r = &rows[i];
+        const Found *any = NULL;
+        for (int k = 0; k < nfound && !any; k++)
+            if (!strcmp(found[k].id, r->id)) any = &found[k];
+        if (any && !any->ok) {   /* (its mod.json could not be read: never resolved, whatever the switch) */
+            set_state(r, ROW_BROKEN, "%s", any->why);
+            continue;
+        }
+        if (!r->enabled) {
+            set_state(r, ROW_OFF, NULL);
+            continue;
+        }
+        list[nlist++] = (ModListEntry){r->id, 1, r->version};
+    }
+    for (int f = 1; f < LSAPI_FEATURE_COUNT; f++)
+        if (lsapi_host_feature((lsapi_feature)f)) features[nfeatures++] = lsapi_feature_names[f];
+    char build[80];
+    size_t bn = 0;
+    for (const char *p = hos_main_build_id; *p && bn < sizeof build - 1; p++) build[bn++] = (char)tolower((unsigned char)*p);
+    build[bn] = 0;
+    ModResolveInput in;
+    memset(&in, 0, sizeof in);
+    in.installed = installed, in.ninstalled = ninstalled;
+    in.list = list, in.nlist = nlist;
+    if (!modrt_release(&in.longshot.major, &in.longshot.minor, &in.longshot.patch))
+        hos_log_at(MODRT_LOG_INFO, "mods: this Longshot's release (%s) is not a version: a mod that names a longshot version "
+                   "it needs does not load", hos_version());
+    in.api_major = LSAPI_VERSION_MAJOR, in.api_minor = LSAPI_VERSION_MINOR;
+    in.game_build = bn ? build : NULL;
+    in.features = features, in.nfeatures = nfeatures;
+    ModResolveResult out;
+    memset(&out, 0, sizeof out);
+    if (nlist && !mod_resolve(&in, &out)) {
+        hos_log_at(MODRT_LOG_ERROR, "mods: out of memory: no manifest mod loads");
+        nlist = 0;
+    }
+    for (int k = 0; k < out.noff; k++) {
+        Row *r = row_of(out.off[k].id);
+        if (!r) continue;
+        r->reason = out.off[k].reason;
+        snprintf(r->other, sizeof r->other, "%s", out.off[k].other ? out.off[k].other : "");
+        set_state(r, ROW_NOT_LOADED, "%s (%s%s%s)", off_text(r->reason), mod_off_code(r->reason), r->other[0] ? ": " : "",
+                  r->other);
+        hos_log_at(MODRT_LOG_WARN, "mods: %s: not loaded: %s", r->id, r->why);
+    }
+    for (int k = 0; k < out.norder; k++) {
+        Row *r = row_of(out.order[k]->id);
+        if (!r) continue;
+        for (int i = 0; i < nfound && !r->chosen; i++)
+            if (&found[i].man == out.order[k]) r->chosen = &found[i];
+        const ModManifest *m = out.order[k];
+        if (!m->runtime) {
+            set_state(r, ROW_CONTENT, NULL);
+            hos_log_at(MODRT_LOG_INFO, "mods: %s %u.%u.%u: loads (no script)", r->id, m->version.major, m->version.minor,
+                       m->version.patch);
+            continue;
+        }
+        if (!can_start(r)) {
+            hos_log_at(MODRT_LOG_WARN, "mods: %s %u.%u.%u: not started: %s", r->id, m->version.major, m->version.minor,
+                       m->version.patch, r->why);
+            continue;
+        }
+        char why[300];
+        int ready = 1;
+        if (r->chosen->package) ready = unpack(r, why, sizeof why);
+        else if (snprintf(r->root, sizeof r->root, "%s", r->chosen->path) >= (int)sizeof r->root)
+            ready = say(why, sizeof why, "its folder's path is too long");
+        if (!ready) {
+            set_state(r, ROW_CANNOT, "%s", why);
+            hos_log_at(MODRT_LOG_WARN, "mods: %s: not started: %s", r->id, why);
+            continue;
+        }
+        set_state(r, ROW_PENDING, NULL);
+        npending++;
+        hos_log_at(MODRT_LOG_INFO, "mods: %s %u.%u.%u: its script starts at the first frame (%s, in %s)", r->id,
+                   m->version.major, m->version.minor, m->version.patch, m->entry, r->root);
+    }
+    mod_resolve_free(&out);
+    free(installed), free(list), free(features);
+}
+
+int modrt_loads(const char *id) {
+    const Row *r = row_of(id);
+    if (!r || !r->chosen) return 0;
+    const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+    return s != ROW_OFF && s != ROW_BROKEN && s != ROW_NOT_LOADED;
+}
+
+/* ---- running: the acquire phase ---- */
+
+static void start_pending(void) {
+    for (int i = 0; i < nrows; i++) {
+        Row *r = &rows[i];
+        if (__atomic_load_n(&r->state, __ATOMIC_ACQUIRE) != ROW_PENDING) continue;
+        const ModManifest *man = &r->chosen->man;
+        char why[320];
+        const int64_t t0 = hos_now_ns();
+        ModRt *m = modrt_create(r->id, r->root, r->start_grants, MODRT_HEAP_LIMIT, why, sizeof why);
+        if (m && !modrt_run_entry(m, man->entry, why, sizeof why)) {
+            modrt_destroy(m);
+            m = NULL;
+        }
+        if (m && (m->stopped || !modrt_run_add(m))) {
+            snprintf(why, sizeof why, "%s", m->stopped ? m->stop_why : "out of memory");
+            modrt_destroy(m);
+            m = NULL;
+        }
+        if (!m) {
+            set_state(r, ROW_FAILED, "%s", why);
+            hos_log_at(MODRT_LOG_WARN, "script runtime: %s did not start: %s", r->id, why);
+            continue;
+        }
+        r->rt = m;
+        set_state(r, ROW_RUNNING, NULL);
+        hos_log_at(MODRT_LOG_INFO, "script runtime: started %s %u.%u.%u (%.1f ms, %zu KB of its %zu MB heap, %d "
+                   "subscriptions)", r->id, man->version.major, man->version.minor, man->version.patch,
+                   (double)(hos_now_ns() - t0) / 1e6, __atomic_load_n(&m->heap.used, __ATOMIC_RELAXED) >> 10,
+                   m->heap.limit >> 20, m->livesubs);
+    }
+}
+
+static void on_gone(const ModRt *m) {
+    for (int i = 0; i < nrows; i++)
+        if (rows[i].rt == m) {
+            rows[i].rt = NULL;
+            set_state(&rows[i], ROW_STOPPED, "%s", m->stop_why);
+        }
+}
+
+static void on_frame(void *user, uint64_t frame) {
+    (void)user;
+    static int started, told;
+    static int64_t last;
+    if (!game_phase_on_thread(GAME_PHASE_ACQUIRE)) {   /* (the contract says it is: a script never runs elsewhere) */
+        if (!told++) hos_log_at(MODRT_LOG_ERROR, "script runtime: the acquire phase ran off the game's main thread: no "
+                                "script runs there");
+        return;
+    }
+    if (!started) {
+        started = 1;
+        start_pending();
+    }
+    if (!modrt_nrunning) return;
+    modrt_frame_begin();
+    const int64_t now = hos_now_ns();
+    const lsapi_frame_event e = {(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), last ? (double)(now - last) / 1e9 : 0.0};
+    last = now;
+    lsapi_fire_game_frame(&e);
+}
+
+static void on_update(void *user, uint64_t frame) {
+    (void)user;
+    if (!modrt_nrunning || !game_phase_on_thread(GAME_PHASE_ACQUIRE)) return;
+    const lsapi_update_event e = {(int64_t)(frame & (uint64_t)LSAPI_INT_MAX)};
+    lsapi_fire_game_update(&e);
+    modrt_frame_end();
+    modrt_reap(on_gone);
+}
+
+void modrt_start(void) {
+    if (!npending || phase_frame) return;
+    /* (orders 100 and 110: the script runtime's, after the engine's own 0 to 99; host/game/phases.h) */
+    phase_frame = game_phase_add(GAME_PHASE_ACQUIRE, 100, on_frame, NULL);
+    phase_update = phase_frame ? game_phase_add(GAME_PHASE_ACQUIRE, 110, on_update, NULL) : 0;
+    if (phase_frame && phase_update) return;
+    if (phase_frame) game_phase_remove(phase_frame);
+    phase_frame = 0;
+    for (int i = 0; i < nrows; i++)
+        if (rows[i].state == ROW_PENDING) set_state(&rows[i], ROW_FAILED, "the frame's phase table is full");
+    hos_log_at(MODRT_LOG_ERROR, "script runtime: the acquire phase's table is full: no script mod starts");
+}
+
+/* ---- the Mods tab ---- */
+
+void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size_t note_cap) {
+    const Row *r = row_of(id);
+    const Found *f = r && r->chosen ? r->chosen : NULL;
+    for (int i = 0; i < nfound && !f; i++)
+        if (!strcmp(found[i].id, id)) f = &found[i];
+    if (detail_cap) detail[0] = 0;
+    if (note_cap) note[0] = 0;
+    if (!f) return;
+    size_t k = 0;
+#define ADD(buf, cap, ...) (k += (size_t)snprintf(buf + k, k < cap ? cap - k : 0, __VA_ARGS__), k = k < cap ? k : cap - 1)
+    if (!f->ok) {
+        ADD(detail, detail_cap, "%s: mod.json cannot be read.", f->package ? "A package" : "A folder");
+    } else {
+        const ModManifest *m = &f->man;
+        ADD(detail, detail_cap, "%s %u.%u.%u%s. ", m->name ? m->name : m->id, m->version.major, m->version.minor,
+            m->version.patch, f->package ? " (package)" : "");
+        if (m->runtime) ADD(detail, detail_cap, "Script: %s. ", m->entry ? m->entry : "?");
+        else ADD(detail, detail_cap, "No script. ");
+        if (m->npermissions) {
+            ADD(detail, detail_cap, "Permissions:");
+            for (int i = 0; i < m->npermissions; i++) ADD(detail, detail_cap, "%s %s", i ? "," : "", m->permissions[i]);
+            ADD(detail, detail_cap, ".");
+        }
+        if (k && detail[k - 1] == ' ') detail[--k] = 0;
+    }
+    k = 0;
+    const int s = r ? __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) : ROW_OFF;
+    switch (s) {
+    case ROW_BROKEN: ADD(note, note_cap, "Not loaded: %s.", r->why); break;
+    case ROW_NOT_LOADED: ADD(note, note_cap, "Not loaded: %s.", r->why); break;
+    case ROW_WAITS: ADD(note, note_cap, "Not started: %s.", r->why); break;
+    case ROW_CANNOT: ADD(note, note_cap, "Not started: %s.", r->why); break;
+    case ROW_PENDING: ADD(note, note_cap, "Starts at the first frame."); break;
+    case ROW_RUNNING: ADD(note, note_cap, "Running."); break;
+    case ROW_FAILED: ADD(note, note_cap, "Did not start: %s.", r->why); break;
+    case ROW_STOPPED: ADD(note, note_cap, "Stopped for this session: %s.", r->why); break;
+    default: break;
+    }
+#undef ADD
+}

@@ -11,7 +11,8 @@ there at the build is switched on or off at a start, without a build: the patche
 and the code a mod changes is translated both ways (nx2/exefs_switch.py, which also says what is not switched).
 
 The mods are those host/mods.c finds: <mods>/<name>/exefs/*.ips and *.pchtxt, <mods> the game folder's "mods" folder (or
-HOS_MODS), a mod any folder up to four deep holding romfs, exefs or cheats, or a patch set as console packs lay it out:
+HOS_MODS), a mod any folder up to four deep holding romfs, exefs or cheats (but not mod.json: a manifest mod's patches
+are never applied this way), or a patch set as console packs lay it out:
 a folder in an "exefs_patches" folder that holds patch files (atmosphere/exefs_patches/<name>/*.ips, its files right in
 it), folders starting with '-' or '_' left out, the
 order and switches of mods.json (the Mods tab's: list_file), the rest after the named ones by name and on. Where two files
@@ -104,10 +105,14 @@ def patch_set(path):
 
 def find_mods(root):
     """[(name, path)] of the mod folders under root: a folder holding romfs, exefs or cheats, or a patch set (patch_set), up to
-    four deep; '-' and '_' left out (host/mods.c find_mods)"""
+    four deep; '-' and '_' left out (host/mods.c find_mods). A folder holding mod.json is a manifest mod and is left out
+    with what is below it: its code is the unsafe tier's, behind a grant of its own, never the emulator path's (host/mods.c
+    applies none of its patches or cheats either; docs/modding/manifest.md)"""
     out = []
 
     def walk(d, name, depth):
+        if depth > 0 and os.path.isfile(os.path.join(d, "mod.json")):
+            return
         if depth > 0 and (any(os.path.isdir(os.path.join(d, p)) for p in ("romfs", "exefs", "cheats")) or patch_set(d)):
             out.append((name, d))
             return

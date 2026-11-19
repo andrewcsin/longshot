@@ -943,8 +943,9 @@ instead of a rough imitation of it. The menu's Haptic feedback row picks it, Aut
 scales it; the Rumble strength still applies. Over Bluetooth the pad exposes no such sound card, and its own HID haptics
 reports are a path this build does not implement yet, so a wireless DualSense keeps the standard rumble and the Haptic
 status row says so. Without `renhdrum.dll`, or with no endpoint found, nothing breaks: the pad
-gets the standard rumble. `renhdrum.dll` is RenHDrum's (MIT OR Apache-2.0, `third_party/renhdrum/NOTICE`); the build
-copies it beside the game when it is in `third_party/renhdrum/`, and the game runs without it.
+gets the standard rumble. `renhdrum.dll` is RenHDrum's (MIT OR Apache-2.0, `third_party/renhdrum/NOTICE`), built from
+its source in `third_party/renhdrum/`: the Longshot Builder carries it and puts it beside the game, and a build from a
+checkout gets it with `python -I scripts/renhdrum.py build` (the game runs without it).
 
 To change which gamepad button or key presses a Switch button, or which keys move, walk and turn the camera, open the
 Controls tab's Controls page. Choose a row and a column (Gamepad or Keyboard), press <kbd>Enter</kbd> (or the bottom

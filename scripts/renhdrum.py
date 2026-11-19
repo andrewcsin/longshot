@@ -1,56 +1,60 @@
-"""The pinned renhdrum.dll: verify the one in third_party/renhdrum, or make one that can be verified.
+"""renhdrum.dll, the DualSense haptics' back end (host/haptic.c), built from the RenHDrum source in third_party/renhdrum.
 
-    python -I scripts/renhdrum.py verify
-    python -I scripts/renhdrum.py build --src <a RenHDrum checkout at v0.4.0>
-    python -I scripts/renhdrum.py fetch <a url or a path to a renhdrum.dll>
+    python -I scripts/renhdrum.py build [--llvm-mingw <folder>] [--cache <folder>] [--out <dll>]
+    python -I scripts/renhdrum.py check <dll>
 
-Why a script and not a note in the README: the DLL is not committed (the repository's .gitignore excludes `*.dll`, as it
-does SDL2.dll), so a clean checkout has no way to tell a good copy from a wrong one. `verify` says which one is there;
-`build` makes it from the pinned source with the flags that keep the C runtime static (so a player needs no VC++
-Runtime); `fetch` takes a copy from anywhere and refuses it unless its bytes are the pinned ones.
+`build` compiles third_party/renhdrum (RenHDrum v0.4.0, MIT OR Apache-2.0, no crate dependencies) for
+x86_64-pc-windows-gnullvm with a pinned Rust (RUST below: each part's SHA-256 checked, kept in --cache) and llvm-mingw as
+its linker, the same llvm-mingw the game is built with (--llvm-mingw, else LONGSHOT_MINGW). The C runtime is the UCRT
+the game itself uses, so a player needs nothing installed. Its output (--out, default third_party/renhdrum/renhdrum.dll,
+which .gitignore leaves out) is checked as `check` checks it. Linux or Windows, x86-64.
 
-The pin is `third_party/renhdrum/renhdrum.dll.sha256` (tracked, so it travels with the sources): the size and the SHA-256
-of the DLL this repository was tested with, and the version the ABI check in host/haptic.c expects.
+The Builder's release makes it in CI (.forgejo/workflows/build-windows.yml) and puts it in the package
+(scripts/builder_package.py --renhdrum), so a player's build places it beside the game (nx2/build.py, nx2/make_game.py)
+with no Rust on their PC. A build without it plays the standard rumble and says so.
+
+`check` reads the DLL's PE headers only (nothing in it is loaded or run): x86-64, the six exports host/haptic.c binds,
+and no import outside Windows' own libraries (a C++ or unwinder runtime, a VC++ Runtime, would need installing).
 """
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
+import tarfile
+import tempfile
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HERE = os.path.join(ROOT, "third_party", "renhdrum")
-DLL = os.path.join(HERE, "renhdrum.dll")
-PIN = os.path.join(HERE, "renhdrum.dll.sha256")
-VERSION = 0x000400
-# (the DLL's own imports, as the static CRT leaves them: anything else means the VC++ Runtime is needed, which a player
-# may not have. host/haptic.c loads it with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32, so a
-# missing runtime would only cost the haptics -- but a release should not lean on that)
-ALLOWED_IMPORTS = {
-    "kernel32.dll", "ntdll.dll",
-    "api-ms-win-core-synch-l1-2-0.dll",
-    "api-ms-win-core-synch-l1-1-0.dll",
-    "api-ms-win-core-sysinfo-l1-1-0.dll",
-    "api-ms-win-core-libraryloader-l1-2-0.dll",
-    "api-ms-win-core-errorhandling-l1-1-0.dll",
-    "api-ms-win-core-handle-l1-1-0.dll",
-    "api-ms-win-core-memory-l1-1-0.dll",
-    "api-ms-win-core-file-l1-1-0.dll",
-    "api-ms-win-core-synch-l1-2-1.dll",
-    "api-ms-win-core-profile-l1-1-0.dll",
-    "api-ms-win-core-string-l1-1-0.dll",
-    "api-ms-win-core-interlocked-l1-1-0.dll",
-    "api-ms-win-core-debug-l1-1-0.dll",
-    "api-ms-win-core-rtlsupport-l1-1-0.dll",
-    "api-ms-win-core-processenvironment-l1-1-0.dll",
-    "api-ms-win-core-localization-l1-2-0.dll",
+SRC = os.path.join(ROOT, "third_party", "renhdrum")
+DLL = os.path.join(SRC, "renhdrum.dll")
+TARGET = "x86_64-pc-windows-gnullvm"
+RUST_VERSION = "1.99.1"
+DIST = "https://static.rust-lang.org/dist/"
+# (the parts of a Rust that cross-compiles a crate with no dependencies: rustc and cargo for this system, and the target's
+# standard library. No build script or proc macro is involved, so the host's own standard library is not needed)
+RUST = {
+    "linux": [
+        ("rustc-%s-x86_64-unknown-linux-gnu" % RUST_VERSION, "2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f"),
+        ("cargo-%s-x86_64-unknown-linux-gnu" % RUST_VERSION, "53f3521949404d595efb06a55c12c5658d4ed1c75566f33d3d514eaebe70bd8a"),
+    ],
+    "windows": [
+        ("rustc-%s-x86_64-pc-windows-gnullvm" % RUST_VERSION, "00eb55f0c1fd330a0f7b82d288b32648b867bd523e55039d69c5914804dd7ad5"),
+        ("cargo-%s-x86_64-pc-windows-gnullvm" % RUST_VERSION, "44753601667a1b201c9e2e4233d8311e2e7d3321273d6041a07e3d4e7966025b"),
+    ],
 }
+RUST_STD = ("rust-std-%s-%s" % (RUST_VERSION, TARGET), "8ddc26705e13c46530c898524b0d2657b7d416a25e8d9ffe369a97b23a619bf6")
+EXPORTS = ("renhdrum_version", "renhdrum_dualsense_dsp_create", "renhdrum_dualsense_dsp_destroy",
+           "renhdrum_dualsense_dsp_set_half_target", "renhdrum_dualsense_dsp_fill_f32", "renhdrum_set_nx2_mode")
+# (Windows' own: present on every Windows 10 and 11, as they are for longshot.exe, which llvm-mingw links to the UCRT too)
+SYSTEM_IMPORT = re.compile(r"^(kernel32|ntdll|advapi32|bcrypt|bcryptprimitives|userenv|ws2_32|ucrtbase|"
+                           r"api-ms-win-[a-z0-9-]+)\.dll$")
 
 
 def shown(path):
-    """A path as a message shows it: relative to the repository, or absolute when it is on another drive"""
     try:
         return os.path.relpath(path, ROOT)
     except ValueError:
@@ -58,7 +62,7 @@ def shown(path):
 
 
 def fail(message):
-    print("renhdrum: " + message)
+    print("renhdrum: " + message, file=sys.stderr)
     raise SystemExit(1)
 
 
@@ -70,225 +74,222 @@ def sha256_of(path):
     return h.hexdigest()
 
 
-def read_pin():
-    """(sha256, size) as the pin file says: `<sha256>  <size>  renhdrum.dll`, a comment allowed with #"""
-    if not os.path.isfile(PIN):
-        fail("no %s: the pin that says which renhdrum.dll this repository was tested with"
-             % shown(PIN))
-    with open(PIN, encoding="utf-8") as f:
-        lines = f.read().splitlines()
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split()
-        if len(parts) < 2:
-            fail("%s: %r is not `<sha256>  <size>  renhdrum.dll`" % (shown(PIN), line))
-        try:
-            size = int(parts[1].replace(",", ""))
-        except ValueError:
-            fail("%s: %r is not a size" % (shown(PIN), parts[1]))
-        return parts[0].lower(), size
-    fail("%s has no pin in it" % shown(PIN))
+# ---- the PE's own headers: no tool, and nothing loaded ----
 
-
-# ---- what the file is, without a PE tool ----
-
-def pe_imports_and_exports(path):
-    """(the DLL names it imports, the names it exports, the machine word of its header), from the PE itself"""
-    with open(path, "rb") as f:
-        data = f.read()
-    if len(data) < 0x40 or data[:2] != b"MZ":
-        fail("%s is not a Windows executable" % shown(path))
-    pe = struct.unpack_from("<I", data, 0x3C)[0]
-    if data[pe:pe + 4] != b"PE\0\0":
-        fail("%s has no PE header" % shown(path))
-    machine, sections, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, pe + 4)
-    opt = pe + 24
-    magic = struct.unpack_from("<H", data, opt)[0]
-    if magic == 0x20B:      # PE32+
-        dirs = opt + 112
-    elif magic == 0x10B:    # PE32
-        dirs = opt + 96
-    else:
-        fail("%s: optional header magic %#x is neither PE32 nor PE32+" % (shown(path), magic))
-
-    def rva_to_offset(rva):
-        table = opt + opt_size
-        for i in range(sections):
-            name, vsize, vaddr, rawsize, rawptr = struct.unpack_from("<8sIIII", data, table + i * 40)
-            if vaddr <= rva < vaddr + max(vsize, rawsize):
-                return rawptr + (rva - vaddr)
-        fail("%s: %#x is in no section" % (shown(path), rva))
-
-    def names_at(dir_rva):
-        """The names of an export directory: its AddressOfNames array is a pointer of its own, not a field beside it"""
-        dir_off = rva_to_offset(dir_rva)
-        count = struct.unpack_from("<I", data, dir_off + 24)[0]
-        array = struct.unpack_from("<I", data, dir_off + 32)[0]
-        out = []
-        if not array:
-            return out
-        base = rva_to_offset(array)
-        for i in range(min(count, 4096)):
-            name_rva = struct.unpack_from("<I", data, base + i * 4)[0]
-            if not name_rva:
-                continue
-            start = rva_to_offset(name_rva)
-            end = data.index(b"\0", start)
-            out.append(data[start:end].decode("ascii", "replace"))
-        return out
-
-    imports = []
+def pe_info(data):
+    """(machine, imported DLL names in lower case, exported names) of a PE image's bytes; SystemExit when it is not one"""
     try:
-        imp_rva = struct.unpack_from("<I", data, dirs + 8)[0]
-        if imp_rva:
-            off = rva_to_offset(imp_rva)
-            while True:
-                entry = data[off:off + 20]
-                if len(entry) < 20 or entry == b"\0" * 20:
-                    break
-                name_rva = struct.unpack_from("<I", entry, 12)[0]
-                if name_rva:
-                    start = rva_to_offset(name_rva)
-                    imports.append(data[start:data.index(b"\0", start)].decode("ascii", "replace"))
+        if data[:2] != b"MZ":
+            raise ValueError("no MZ header")
+        pe = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[pe:pe + 4] != b"PE\0\0":
+            raise ValueError("no PE header")
+        machine, sections, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, pe + 4)
+        opt = pe + 24
+        magic = struct.unpack_from("<H", data, opt)[0]
+        if magic not in (0x10B, 0x20B):
+            raise ValueError("optional header magic %#x" % magic)
+        dirs = opt + (112 if magic == 0x20B else 96)
+        table = opt + opt_size
+
+        def at(rva):
+            for i in range(sections):
+                _, vsize, vaddr, rawsize, rawptr = struct.unpack_from("<8sIIII", data, table + i * 40)
+                if vaddr <= rva < vaddr + max(vsize, rawsize):
+                    return rawptr + (rva - vaddr)
+            raise ValueError("%#x is in no section" % rva)
+
+        def name(rva):
+            start = at(rva)
+            return data[start:data.index(b"\0", start)].decode("ascii", "replace")
+
+        imports = []
+        rva = struct.unpack_from("<I", data, dirs + 8)[0]
+        if rva:
+            off = at(rva)
+            while len(data[off:off + 20]) == 20 and data[off:off + 20] != b"\0" * 20:
+                n = struct.unpack_from("<I", data, off + 12)[0]
+                if n:
+                    imports.append(name(n).lower())
                 off += 20
         exports = []
-        exp_rva = struct.unpack_from("<I", data, dirs)[0]
-        if exp_rva:
-            exports = names_at(exp_rva)
+        rva = struct.unpack_from("<I", data, dirs)[0]
+        if rva:
+            d = at(rva)
+            count, names = struct.unpack_from("<I", data, d + 24)[0], struct.unpack_from("<I", data, d + 32)[0]
+            if names:
+                base = at(names)
+                exports = [name(struct.unpack_from("<I", data, base + 4 * i)[0]) for i in range(min(count, 4096))]
+        return machine, imports, exports
     except (struct.error, ValueError) as e:
-        # (a truncated or damaged file: the pin already says so, and this must not end the run with a traceback)
-        print("  the PE headers stop short (%s): the file is damaged or not a DLL" % e)
-        return [i.lower() for i in imports], [], machine
-    return [i.lower() for i in imports], exports, machine
+        fail("not a usable PE image (%s)" % e)
 
 
-def describe(path):
-    """Check one file against the pin and against what host/haptic.c needs; return True when it is usable"""
-    if not os.path.isfile(path):
-        fail("%s is not there" % shown(path))
-    size = os.path.getsize(path)
-    digest = sha256_of(path)
-    want_sha, want_size = read_pin()
-    pinned = digest == want_sha and size == want_size
-    print("%s: %d bytes, sha256 %s" % (shown(path), size, digest))
-    print("the pin: %d bytes, sha256 %s%s" % (want_size, want_sha, "  (this file is it)" if pinned else ""))
-    imports, exports, machine = pe_imports_and_exports(path)
+def problems(data):
+    """What makes a DLL unusable by host/haptic.c on a player's PC: [] when nothing does"""
+    machine, imports, exports = pe_info(data)
+    out = []
     if machine != 0x8664:
-        print("  machine %#x: not x86-64" % machine)
+        out.append("machine %#x, not x86-64" % machine)
+    out += ["no export %s (host/haptic.c binds it)" % n for n in EXPORTS if n not in exports]
+    out += ["imports %s, which is not part of Windows: a player would need it installed" % i
+            for i in imports if not SYSTEM_IMPORT.match(i)]
+    return out
+
+
+def cmd_check(a):
+    if not os.path.isfile(a.dll):
+        fail("%s is not there (python -I scripts/renhdrum.py build makes it)" % shown(a.dll))
+    with open(a.dll, "rb") as f:
+        data = f.read()
+    _, imports, _ = pe_info(data)
+    print("%s: %d bytes, sha256 %s" % (shown(a.dll), len(data), hashlib.sha256(data).hexdigest()))
     print("  imports: %s" % (", ".join(sorted(imports)) or "(none)"))
-    wanted = ("renhdrum_version", "renhdrum_dualsense_dsp_create", "renhdrum_dualsense_dsp_destroy",
-              "renhdrum_dualsense_dsp_set_half_target", "renhdrum_dualsense_dsp_fill_f32",
-              "renhdrum_set_nx2_mode")
-    if exports:
-        print("  exports: %d names, the six host/haptic.c binds: %s"
-              % (len(exports), ", ".join(n for n in wanted if n in exports) or "(none)"))
-    else:
-        print("  exports: (none)")
-    ok = True
-    for name in wanted:
-        if name not in exports:
-            print("  no export %s: host/haptic.c cannot use this DLL" % name)
-            ok = False
-    extra = [i for i in imports if i not in ALLOWED_IMPORTS]
-    if extra:
-        print("  imports outside the static runtime: %s" % ", ".join(extra))
-        print("  (the DLL needs the VC++ Runtime then; build it with RUSTFLAGS=-C target-feature=+crt-static)")
-        ok = False
-    if not pinned:
-        print("  the bytes are not the pinned ones: the shipped build is the one that was measured")
-        ok = False
-    if ok:
-        print("  usable: the pinned bytes, the six exports host/haptic.c binds, a static runtime")
-    return ok, exports
+    bad = problems(data)
+    for p in bad:
+        print("  " + p)
+    print("  usable" if not bad else "  not usable")
+    return 1 if bad else 0
 
 
-def check_version(path, exports):
-    """The version the DLL reports, through its own export (so the ABI host/haptic.c checks is the one measured)"""
-    if "renhdrum_version" not in exports:
-        return None
-    import ctypes
-    try:
-        lib = ctypes.CDLL(path)
-        lib.renhdrum_version.restype = ctypes.c_uint32
-        return lib.renhdrum_version()
-    except (OSError, AttributeError) as e:
-        print("  cannot load it here: %s" % e)
-        return None
+# ---- the build ----
+
+def host():
+    import platform
+    if platform.machine().lower() not in ("x86_64", "amd64"):
+        fail("Rust is pinned for x86-64 Linux and Windows only, not %s" % platform.machine())
+    return "windows" if os.name == "nt" else "linux"
 
 
-def cmd_verify(a):
-    if not os.path.isfile(DLL):
-        print("renhdrum: %s is not there." % shown(DLL))
-        print("  The game runs without it (standard rumble only, `Haptic backend unavailable` in the menu).")
-        print("  To have the fine haptics: python -I scripts/renhdrum.py build --src <a RenHDrum checkout at v0.4.0>")
-        print("  or python -I scripts/renhdrum.py fetch <a url or a path to a renhdrum.dll>")
-        return 1
-    ok, exports = describe(DLL)
-    version = check_version(os.path.abspath(DLL), exports)
-    if version is not None:
-        print("  renhdrum_version() = %#08x%s" % (version, "" if version == VERSION else
-                                                  "  (host/haptic.c wants %#08x)" % VERSION))
-        ok = ok and version in (VERSION, VERSION | 1)
-    return 0 if ok else 1
+def fetch(name, want, cache):
+    """<cache>/<name>.tar.xz, downloaded when missing or not the pinned bytes; SystemExit when the download is not them"""
+    path = os.path.join(cache, name + ".tar.xz")
+    if os.path.isfile(path) and sha256_of(path) == want:
+        return path
+    os.makedirs(cache, exist_ok=True)
+    tmp = path + ".part"
+    print("renhdrum: downloading %s.tar.xz" % name, flush=True)
+    req = urllib.request.Request(DIST + name + ".tar.xz", headers={"User-Agent": "longshot-renhdrum"})
+    with urllib.request.urlopen(req, timeout=300) as r, open(tmp, "wb") as f:
+        shutil.copyfileobj(r, f)
+    got = sha256_of(tmp)
+    if got != want:
+        os.remove(tmp)
+        fail("%s.tar.xz is not the pinned one (sha256 %s, want %s)" % (name, got, want))
+    os.replace(tmp, path)
+    return path
+
+
+def unpack_component(archive, name, prefix):
+    """A Rust dist part's files into prefix: each component folder inside it (rustc/, cargo/, rust-std-<target>/) holds a
+    tree laid out as the installed one (bin/, lib/), which install.sh would copy; merged here without running it"""
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(prefix)) as tmp:
+        with tarfile.open(archive) as t:
+            if hasattr(tarfile, "data_filter"):
+                t.extractall(tmp, filter="data")
+            else:
+                t.extractall(tmp)
+        top = os.path.join(tmp, name)
+        with open(os.path.join(top, "components"), encoding="utf-8") as f:
+            components = f.read().split()
+        for c in components:
+            src = os.path.join(top, c)
+            for dirpath, _, files in os.walk(src):
+                rel = os.path.relpath(dirpath, src)
+                for fn in files:
+                    if rel == "." and fn == "manifest.in":
+                        continue
+                    dst = os.path.join(prefix, rel, fn)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.copy2(os.path.join(dirpath, fn), dst)
+
+
+def toolchain(cache):
+    """The pinned Rust, unpacked once under cache (a folder named by the parts' hashes): its bin/ folder"""
+    parts = RUST[host()] + [RUST_STD]
+    key = hashlib.sha256("".join(h for _, h in parts).encode()).hexdigest()[:16]
+    prefix = os.path.join(cache, "rust-%s-%s" % (RUST_VERSION, key))
+    done = os.path.join(prefix, ".complete")
+    if not os.path.isfile(done):
+        shutil.rmtree(prefix, ignore_errors=True)
+        os.makedirs(prefix)
+        for name, want in parts:
+            unpack_component(fetch(name, want, cache), name, prefix)
+        with open(done, "w") as f:
+            f.write("\n".join(n for n, _ in parts) + "\n")
+    return os.path.join(prefix, "bin")
 
 
 def cmd_build(a):
-    src = os.path.abspath(a.src)
-    if not os.path.isfile(os.path.join(src, "Cargo.toml")):
-        fail("%s has no Cargo.toml: that is not a RenHDrum checkout" % src)
-    env = dict(os.environ)
-    env["RUSTFLAGS"] = "-C target-feature=+crt-static"
-    print("renhdrum: cargo build --release in %s (RUSTFLAGS=-C target-feature=+crt-static)" % src)
-    r = subprocess.run(["cargo", "build", "--release"], cwd=src, env=env)
-    if r.returncode:
-        fail("cargo build failed (%d)" % r.returncode)
-    built = os.path.join(src, "target", "release", "renhdrum.dll")
-    if not os.path.isfile(built):
-        fail("no target/release/renhdrum.dll in %s" % src)
-    os.makedirs(HERE, exist_ok=True)
-    shutil.copyfile(built, DLL)
-    print("renhdrum: copied %s to %s" % (built, shown(DLL)))
-    return cmd_verify(a)
-
-
-def cmd_fetch(a):
-    os.makedirs(HERE, exist_ok=True)
-    if a.source.startswith(("http://", "https://")):
-        import urllib.request
-        tmp = DLL + ".download"
-        print("renhdrum: downloading %s" % a.source)
-        with urllib.request.urlopen(a.source, timeout=120) as r, open(tmp, "wb") as f:
-            shutil.copyfileobj(r, f)
-        os.replace(tmp, DLL)
-    else:
-        src = os.path.abspath(a.source)
-        if not os.path.isfile(src):
-            fail("%s is not a file" % src)
-        shutil.copyfile(src, DLL)
-        print("renhdrum: copied %s to %s" % (src, shown(DLL)))
-    return cmd_verify(a)
+    mingw = a.llvm_mingw or os.environ.get("LONGSHOT_MINGW", "")
+    exe = ".exe" if os.name == "nt" else ""
+    linker = os.path.join(mingw, "bin", "x86_64-w64-mingw32-clang" + exe)
+    if not mingw or not os.path.isfile(linker):
+        fail("no llvm-mingw: pass --llvm-mingw <folder> or set LONGSHOT_MINGW (%s is not there)" % (linker or "its clang"))
+    cache = os.path.abspath(a.cache or os.path.join(ROOT, "build", "renhdrum-rust"))
+    bin_dir = toolchain(cache)
+    out = os.path.abspath(a.out or DLL)
+    # (the tracked source only, copied out of the tree: target/ and the cargo home are not written into third_party/. One
+    # fixed folder, emptied first, so two builds of the same source are the same bytes)
+    work = os.path.join(cache, "work")
+    shutil.rmtree(work, ignore_errors=True)
+    try:
+        crate = os.path.join(work, "renhdrum")
+        os.makedirs(crate)
+        for f in ("Cargo.toml", "Cargo.lock"):
+            shutil.copy2(os.path.join(SRC, f), crate)
+        shutil.copytree(os.path.join(SRC, "src"), os.path.join(crate, "src"))
+        env = dict(os.environ)
+        env.update({
+            "PATH": bin_dir + os.pathsep + env.get("PATH", ""),
+            "RUSTC": os.path.join(bin_dir, "rustc" + exe),
+            "CARGO_HOME": os.path.join(work, "cargo-home"),
+            "CARGO_TARGET_DIR": os.path.join(work, "target"),
+            "CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER": linker,
+            # (crt-static: llvm-mingw's unwinder linked in, not libunwind.dll, which a player does not have; the C runtime
+            # stays Windows' own UCRT. No time stamp in the PE header, and no path of this machine in the DLL)
+            "RUSTFLAGS": "-C target-feature=+crt-static -C link-arg=-Wl,--no-insert-timestamp "
+                         "--remap-path-prefix=%s=renhdrum" % crate,
+        })
+        for k in ("RUSTUP_TOOLCHAIN", "CARGO_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS"):
+            env.pop(k, None)
+        cmd = [os.path.join(bin_dir, "cargo" + exe), "build", "--release", "--locked", "--offline", "--lib",
+               "--target", TARGET]
+        print("renhdrum: %s (Rust %s, linker %s)" % (" ".join(cmd[1:]), RUST_VERSION, linker), flush=True)
+        if subprocess.run(cmd, cwd=crate, env=env).returncode:
+            fail("cargo build failed")
+        built = os.path.join(work, "target", TARGET, "release", "renhdrum.dll")
+        if not os.path.isfile(built):
+            fail("cargo made no %s" % built)
+        with open(built, "rb") as f:
+            data = f.read()
+        bad = problems(data)
+        if bad:
+            fail("the DLL built is not usable: " + "; ".join(bad))
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        shutil.copyfile(built, out)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print("renhdrum: %s, %d bytes, sha256 %s" % (shown(out), len(data), hashlib.sha256(data).hexdigest()))
+    return 0
 
 
 def main(argv=None):
-    # (a Windows console can be in a legacy code page: a name out of a binary should never end the run with a
-    # UnicodeEncodeError)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="replace")
         except (AttributeError, ValueError):
             pass
-    p = argparse.ArgumentParser(description="The pinned renhdrum.dll: verify it, build it, or take a copy of it.")
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     s = p.add_subparsers(dest="what", required=True)
-    v = s.add_parser("verify", help="check third_party/renhdrum/renhdrum.dll against the pin and host/haptic.c's needs")
-    v.set_defaults(fn=cmd_verify)
-    b = s.add_parser("build", help="build it from a RenHDrum checkout with the static runtime")
-    b.add_argument("--src", required=True)
+    b = s.add_parser("build", help="build renhdrum.dll from third_party/renhdrum with the pinned Rust")
+    b.add_argument("--llvm-mingw", help="llvm-mingw's folder (default: LONGSHOT_MINGW)")
+    b.add_argument("--cache", help="where the pinned Rust is kept (default: build/renhdrum-rust)")
+    b.add_argument("--out", help="the DLL's path (default: third_party/renhdrum/renhdrum.dll)")
     b.set_defaults(fn=cmd_build)
-    f = s.add_parser("fetch", help="take a copy from a url or a path, and verify it")
-    f.add_argument("source")
-    f.set_defaults(fn=cmd_fetch)
+    c = s.add_parser("check", help="check a renhdrum.dll's headers: x86-64, the six exports, Windows' own imports only")
+    c.add_argument("dll")
+    c.set_defaults(fn=cmd_check)
     a = p.parse_args(argv)
     return a.fn(a)
 

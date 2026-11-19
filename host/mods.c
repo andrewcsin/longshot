@@ -1093,7 +1093,9 @@ static void exefs_status(const char *game_dir) {
         const char *owner = m->name;   /* (the name the list has it under) */
         size_t owner_len = strlen(m->name);
         do {
-            const int module = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 0 : exefs_module(fd.cFileName);
+            /* (a patch set's folder is no exefs folder: a subsdk, main, rtld or sdk file there is no module, as its code is its
+               patch files alone: code_hash, nx2/exefs_modules.py module_files) */
+            const int module = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || m->patch_set ? 0 : exefs_module(fd.cFileName);
             if (module == 2) {   /* (the game's own module replaced: never loaded, by its name alone) */
                 m->game_modules++;
                 add_name(m->game_names, sizeof m->game_names, &m->game_listed, fd.cFileName);

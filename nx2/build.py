@@ -48,6 +48,7 @@ import lifted_c
 import rtgen
 import logo_rgba
 import object_store
+import reshade_fx
 import ui_fonts
 import toolchain
 import third_party_objects
@@ -2108,6 +2109,8 @@ def main():
                             (fsr_flags if os.path.basename(src) == "vk_fsr4.cpp" else []) +
                             (xess_flags if os.path.basename(src) == "vk_xess.cpp" else []),
                             vk_lib_deps + tp_deps if lib else renderer_deps(vdeps, vdeps_roots, obj) + extras))
+        vk_jobs.extend(reshade_fx.build_jobs(cxx, kit.ROOT, gen_dir, obj_dir, vflags + vk_pgo_flags, tp_vflags,
+                                             vdeps, windows=not LINUX))
         # (longshot) the program cache's zstd compression (RX_VK_PROGRAM_CACHE_ZSTD): third_party/zbic's single-file
         # zstd, built as C into the same DLL. Its headers are the object's dependencies.
         zstd_src = os.path.join(kit.ROOT, "third_party", "zbic", "zstd.c")

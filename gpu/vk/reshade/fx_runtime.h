@@ -1,0 +1,28 @@
+#pragma once
+
+#include "vk_internal.h"
+
+#include <atomic>
+#include <string>
+#include <vector>
+
+namespace mkwvk {
+
+struct Texture;
+
+namespace reshade {
+
+// Tested only at the gameplay scene boundary. No state is allocated with Off.
+extern std::atomic<bool> enabled;
+extern std::atomic<bool> needs_tick;
+
+void select(int preset);
+void select_user(std::string name);
+std::vector<std::string> user_presets();
+std::string user_selection();
+std::string status();
+void tick();
+bool record(VkCommandBuffer cmd, Texture* picture, uint32_t level);
+
+}  // namespace reshade
+}  // namespace mkwvk

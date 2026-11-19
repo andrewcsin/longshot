@@ -52,6 +52,11 @@ void modrt_resolve(const char *cache_dir);
 /* 1 when the resolver loads this mod (with a script or without one: its files are served as an emulator mod's are) */
 int modrt_loads(const char *id);
 
+/* (longshot) The folder a loading mod's files are read from (UTF-8; a package unpacked now if it was not), when its manifest
+   lists `permission` and, for a mod with a script, it was granted what it needs: 1, else 0. host/texture_packs.c asks it for
+   "gfx.textures" */
+int modrt_content_root(const char *id, const char *permission, char *out, size_t cap);
+
 /* After host/mods.c's start: the runtimes of the mods that start are made at the next acquire phase. Nothing when none
    starts */
 void modrt_start(void);

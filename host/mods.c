@@ -52,6 +52,8 @@
    yet (the player has not seen what it asks for); the loader of host/modapi/ reads the manifests, resolves their
    dependencies, and starts the scripts (host/modapi/modrt.h). A manifest mod's romfs folder is served as an emulator mod's
    when the resolver loads it. With none, the loader is never called.
+   (longshot) A manifest mod with "gfx.textures" and a textures/ folder is a texture pack: host/texture_packs.c reads which of
+   the game's textures it replaces once the files are indexed here, and the renderer replaces them at upload.
    From Skybound's loader (NotRexed/SkyboundTotk a64-kit/hos/mods.c, MIT): its RomFS part. The list, its order and switches and
    the size table's merge after valentderah/totk-pc-recomp runtime/mods.c and romfs.c (MIT, Copyright (c) 2026 Valiantsin
    Dzerakh; the notice is in restbl.h). */
@@ -64,6 +66,7 @@
 #include "restbl.h"
 #include "romfs_layers.h"
 #include "romfs_merge.h"
+#include "texture_packs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2128,6 +2131,15 @@ void hos_mods_init(const char *image_path) {
        own with the prompts' entries merged in) */
     if (fit_sizes(game_dir)) romfs_serve(sizes_key, sizes_served, 1);
     else if (sizes_fallback[0]) romfs_serve(sizes_key, sizes_fallback, 0);
+    {   /* (longshot) texture packs: the manifest mods that load, in the list's order, once their files are indexed (the file a
+           replaced texture's numbers are taken from is the one the game is served). With none, nothing is read */
+        const char **ids = (const char **)malloc(sizeof *ids * (size_t)nmods);
+        int n = 0;
+        for (int i = 0; ids && i < nmods; i++)
+            if (mods[i].id && mods[i].enabled && modrt_loads(mods[i].id)) ids[n++] = mods[i].id;
+        if (n) hos_texture_packs_start(game_dir, cache_dir, ids, n);
+        free(ids);
+    }
     modcache_trim(MODCACHE_FILES_MAX);   /* (the made files no mod that is on uses now, oldest first, while there are too many) */
     modcache_save();   /* (the files hashed at this start, by their size and last write: the next start reads none of them again) */
     for (int i = 0; i < nmods; i++) mod_text(&mods[i]);

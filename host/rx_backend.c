@@ -471,6 +471,10 @@ int modrt_prompt(MkwVkModPrompt *out);
 void modrt_prompt_answer(uint32_t serial, int allow);
 int modrt_dev(int k, MkwVkModDev *out);
 void modrt_reload(int k);
+/* (longshot, version 40) the texture packs' replacements: host/texture_packs.c */
+int hos_texture_replacement(int i, MkwVkTextureReplacement *out);
+void *hos_texture_replacement_image(int i, uint32_t max_side, uint32_t *w, uint32_t *h);
+void hos_texture_replacement_free(void *pixels);
 
 static const MkwVkHost vk_host = {
     MKWVK_API_VERSION, host_log, hos_guest_base, hos_guest_size, hos_gpu_ptr, nvn_gpu_guest, nvn_gpu_read,
@@ -494,6 +498,7 @@ static const MkwVkHost vk_host = {
     modui_host_snapshot, modui_host_post,   /* (version 38: script mods' UI, host/modapi/ui.h) */
     hos_mod_page, hos_mod_setting, hos_mod_setting_set, hos_mod_permission, hos_mod_permission_set,   /* (version 39: host/mods.c) */
     modrt_prompt, modrt_prompt_answer, modrt_dev, modrt_reload,   /* (version 39: host/modapi/modrt.h) */
+    hos_texture_replacement, hos_texture_replacement_image, hos_texture_replacement_free,   /* (version 40: texture packs) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

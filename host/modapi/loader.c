@@ -723,6 +723,35 @@ int modrt_loads(const char *id) {
     return s != ROW_OFF && s != ROW_BROKEN && s != ROW_NOT_LOADED;
 }
 
+/* (longshot) The folder a loading mod's own files are read from, for what the host itself takes from a mod (a texture pack's
+   images: host/texture_packs.c), when its manifest lists `permission`. A package that runs no script is unpacked now, the first
+   time this is asked (as one with a script was by modrt_resolve). A mod with a script must have its grants: one that waits for
+   them, or could not start, gives nothing */
+int modrt_content_root(const char *id, const char *permission, char *out, size_t cap) {
+    Row *r = row_of(id);
+    if (!r || !r->chosen || !modrt_loads(id) || !out || !cap) return 0;
+    const ModManifest *m = &r->chosen->man;
+    int listed = 0;
+    for (int i = 0; i < m->npermissions && !listed; i++) listed = !strcmp(m->permissions[i], permission);
+    if (!listed) return 0;
+    const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+    if (s != ROW_CONTENT && s != ROW_PENDING && s != ROW_RUNNING) return 0;
+    if (!r->root[0]) {
+        char why[300];
+        if (r->chosen->package) {
+            if (!unpack(r, why, sizeof why)) {
+                r->root[0] = 0;
+                hos_log_at(MODRT_LOG_WARN, "mods: %s: its files cannot be used: %s", id, why);
+                return 0;
+            }
+        } else if (snprintf(r->root, sizeof r->root, "%s", r->chosen->path) >= (int)sizeof r->root) {
+            r->root[0] = 0;
+            return 0;
+        }
+    }
+    return snprintf(out, cap, "%s", r->root) < (int)cap;
+}
+
 /* ---- running: the acquire phase ---- */
 
 /* The next mod that waits to start, started: one a frame, in load order, so the game's first frames do not carry every

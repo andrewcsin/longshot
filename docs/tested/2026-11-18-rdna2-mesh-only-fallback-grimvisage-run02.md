@@ -1,0 +1,3 @@
+| Date | Build | OS / desktop | GPU / driver | CPU / RAM | Settings | Where | Result |
+|---|---|---|---|---|---|---|---|
+| 2026-11-18 | v3.0.0 (source 87cb36aa), tag 09cbdd97, from the launcher | Windows 11, build 26300 | RX 6800 XT 16 GB, AMD 26.10.1 | Ryzen 5 5600X, 16 GB | 2048x1152 output, FSR 4, Quality preset 0, default mesh settings (Automatic: mesh-only and task + mesh on the compute fallback), no `RX_` switches, no overlays; warm program cache (precompile 4.5 s) | Kokiri Forest, standing still facing Saria on her stump, about 10 min | run02: no device lost, no GPU hang, foliage drawn, clean exit; fps median 59.1 (low 44.0), GPU time median 10.9 ms a frame, VRAM up to 9,411 of 15,569 MB allowed (last 107 samples) |

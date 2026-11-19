@@ -2947,11 +2947,12 @@ two-game proof of its round exists; **design** means this text is the contract t
   describe that game) change nothing, and it is read from the actor, never from a flag that progress sync could bring. It ends with the actor leaving (a boss
   that comes back is a new actor), the area, the room's bit or the world stopping; a wait (a member arrives or leaves) does not end it.
   **Life scaled by the members that list her.** With rule 51 on, a boss's life is `100 + 100 (n - 1)` percent for the `n` members that **list** her when her life
-  starts, at most 800% (eight members); with rule 51 off it is 100% however many are there, one shared life all the same. `n` counts the fit members
-  (accepted, in the area, not loading, paused, dead or downed, heard within the listing's lifetime) that list her, this game included, ready or not
-  (`coop_owner_listers`), and **not** the players in the area as an enemy's does: the arena is a room of the dungeon's map and not a map of its own, so every
-  player anywhere in the Deku Tree is in her area. It is fixed at the life's first total, this game's own hit or the first total another game sends, and never
-  changed by a member that joins or leaves afterwards. Her life in the layer's unit
+  starts, at most 800% (eight members); with rule 51 off it is 100% however many are there, one shared life all the same. `n` counts the members that count for
+  her: the fit ones (accepted, in the area, not loading, paused, dead or downed, heard within the listing's lifetime) that list her, this game included, ready or not, and a
+  member that went quiet (no list of any kind for the 6 s a list lasts) until 15 s after its last listing of her (`coop_owner_counted`, `COOP_WORLD_COUNT_GRACE_MS`); one that
+  left, changed area or says it is not fit stops counting at once. It does **not** count the players in the area as an enemy's does: the arena is a room of the dungeon's map and
+  not a map of its own, so every player anywhere in the Deku Tree is in her area. It is the **owner's** count, fixed at the life's first total, this game's own hit or the first total
+  another game sends, and never changed by a member that joins or leaves afterwards; the other games take it from the owner's seed (see the difficulty rule below). Her life in the layer's unit
   (a hundredth of a life point) is 21 x 100 = 2,100 whatever `n` is, and a hit of `d` points counts `d x 10,000 / pct` of it. **The carry:** each hit's units
   are rounded down and the layer keeps the remainder per player and per life, added to that player's next hit, so that over a fight a player's hits count
   exactly `floor(points x 10,000 / pct)`. Without it the floor of each 1-point hit takes up to 4.8% too much life off at six to eight members:
@@ -2974,7 +2975,8 @@ two-game proof of its round exists; **design** means this text is the contract t
   restarts). A copy seeds nobody; a game that becomes the owner tells each lister once; a member that stops listing the enemy is told again when it lists it again; a
   seed the session had no room for is sent when it has. **Limits:** a seed that reaches a game while its world waits (the room's acceptance) is lost, and the
   owner does not repeat it for a member that went on listing (the totals of players still in the room are told again to whoever enters the area, the departed player's
-  total and the percentage are not); the life's count `n` of a boss that two games started at once (each by its own first hit) can differ until the owner's seed.
+  total and the percentage are not). A game that is not the owner and strikes before the owner's percentage has reached it counts that hit at the percentage of its own count (provisional,
+  see the difficulty rule below), which is the owner's unless the two games counted other members for longer than the grace.
   **A boss nobody that is ready is in any more (abandon, RESET).** A fight can lose every ready player while an unready game still lists the boss (the others left,
   or the room closed with her half dead, and a player who walked in is still at the door): her life would keep the totals of a fight nobody is in, and a game that came
   back would meet a Gohma that is partly dead for no one. A game that lists a boss **unready itself**, whose life has started, when no fit member lists her ready
@@ -3106,7 +3108,7 @@ two-game proof of its round exists; **design** means this text is the contract t
   about 1.7 s before it `the game is not being played: the shared world waits, for up to 60 s`, followed at once by `the shared world runs`. Every wait drops the owner engine and every run makes it again, and the engine's **list counter** (the number in each PRESENT, `p.seq = ++o->seq`)
   started at 1 again. A peer takes a list only above the last one it took from that member's session, unless `COOP_OWNER_QUIET_MS` (6 s) passed since the last it took, so for up to
   6 s it ignored every list of the restarted game (`replays`) and kept that member's last area, status and listings: a status "paused" said just before the wait stayed, and
-  `coop_world_players` (which counts a member only with no status and a list taken within `COOP_OWNER_LIST_TTL_MS`) left it out of the count; owner claims, silent-owner timeouts and
+  `coop_world_players` (which counted a member only with no status and a list taken within `COOP_OWNER_LIST_TTL_MS`; it now holds a quiet member for 15 s, see the difficulty rule below) left it out of the count; owner claims, silent-owner timeouts and
   the Life percentage read the same stale record. The counter of a running engine is now **kept** (`note_seq`, with the member id and session it belongs to) whenever the engine is
   dropped, a wait or a stop, and `start` hands it back (`coop_owner_resume`, which only raises the counter) when the same member id runs again in the same non-zero session: the first
   list after the resume is above everything the peer took, so it is taken at once, even when the wait crossed the 2 s repeat of the lists, was repeated, or ended a stop. Another
@@ -3172,11 +3174,26 @@ two-game proof of its round exists; **design** means this text is the contract t
   game scales its own hits by the percentage it fixed (units above: a hit of 2 at 140% counts 142 of 200, a hit of 1 at 400% counts 25). The numbers are
   the other project's starting point, described and not copied, and are **not measured here**: two players do not both stand in reach of the same enemy
   all the time, so +40% is a guess meant to keep a fight both join shorter than alone and one only one fights longer, not a slog.
+  **A fight has one percentage, its owner's, and a player who goes quiet for a few seconds still counts for it.** Every game must count a hit the same, or the room has no
+  fight: if each game counted the players by its own sight of them, a game that stalled for 6 seconds would count one player where another counts four (a list lasts 6 seconds,
+  so a quiet game drops out of the others' view), and the games would fix 100%, 180% and 220% for the same enemy and kill it in three hits that five would have taken. So
+  (1) the **owner** of the enemy counts the players when its life starts, at the first hit of anyone, and tells that percentage to every game that lists the enemy (the SEED
+  above): a game that is not the owner takes the owner's percentage for the life from then on, and its carry starts again; (2) a game that is not the owner and strikes
+  before the owner's percentage has reached it (the owner's life starts with that first total, and its seed follows within a fraction of a second) counts that hit
+  at the percentage of its own count, which is the owner's whenever the two count the same members, **marked provisional** (`hits_provisional`, and a trace line
+  `(provisional: this game does not own it and the owner's percentage has not reached it)`); when the owner's percentage arrives it replaces the provisional one, a different one
+  is counted (`pct_replaced`), and the hits already counted keep their units (a total never goes down). A game that becomes the owner of a provisional life (the owner left)
+  keeps its percentage: it is the life's now; (3) a member that **goes quiet** (a stalled game, lists that did not come) still counts, in the players of an area and in the
+  members that list a boss, until **15 seconds** after its last list (`COOP_WORLD_COUNT_GRACE_MS`), unless it left the room, changed area or says it is loading, paused,
+  dead or downed: those stop counting at once. The 6 seconds of a list stay what they were for the election (`COOP_OWNER_LIST_TTL_MS`: who may own an enemy is a question of who is
+  there now, and a game not heard for 6 seconds is not elected); the 15 are for counting only. No message and no field changed (the SEED already carried the percentage), so
+  builds of version 8 from before and after this change connect and play, but the earlier one counts a quiet member for 6 seconds: **do not pair them in a run that measures this**.
+  Not measured in a game: a run has to show no provisional hit that differs (`pct_replaced` 0), at most a few provisional hits for a life, and the same percentage in every game's trace.
 - **The damage Link takes by the number of members** (rule 52 `coop_damage`, **built** in the layer and the game side, fixtures only; signed, 0 off and
   the default, 1 on; absent, negative or any other value is off; it needs rule 48 with enemies or bosses on, as the percentage above does): each game
   multiplies the damage its own Link takes by 100% plus 20% for each member beyond the first, at most 200% (two players 120%, three 140%, six or more
-  200%), and in the fight of a shared boss 240% at most (the members that list her, so eight members). The count is the members that list the boss
-  while her life is started and a copy of hers is in the fight, and the players in the area otherwise. The scaling comes after the player's own Damage
+  200%), and in the fight of a shared boss 240% at most (the members that list her, so eight members). The count is the `n` her life was fixed for (the owner's
+  count of the members that list her, a quiet one counted for 15 s) while her life is started and a copy of hers is in the fight, and the players in the area otherwise (a quiet one counted for 15 s too). The scaling comes after the player's own Damage
   taken option and is not applied to healing or to Protect hearts. The part of a hit the percentage cuts off is carried to the next hit, so over a
   fight the damage taken is exactly the points times the percentage: at 120% five hits of one quarter heart cost 1, 1, 1, 1 and 2. A closed gate, the
   rule off or nothing shared leaves a game's damage its own at once. The game cannot tell which enemy hurt Link, so in a boss's fight every hit counts at
@@ -3192,7 +3209,7 @@ Every new rule defaults to 0 and **absent means off**. Numbers in use today are 
 | 48 | `coop_world` | **built:** bit 1 breakables (a pot, a crate), bit 2 enemies (the layer, and the game side for the Deku Baba: one life, one owner, one kill; both run in two games), bit 32 bosses (the layer and the game side for Queen Gohma: one shared life, one owner, one kill, her death the game's own routine's; fixtures only, no game has run it; a fight no ready game is in for 20 s ends without a death). Reserved: 4 drops, 8 enemy shots, 16 made objects. Local opt-out: `coop_world_share=0` or `HOS_COOP_WORLD_SHARE=0` |
 | 49 | `coop_dungeon` | bit 1 held played events, 2 live events, 4 platforms |
 | 50 | `coop_boss` | bit 0 intros together, bit 1 move me into a fight |
-| 51 | `coop_difficulty` | **built:** 1 gives a shared enemy (the Deku Baba) +40% life for each extra player in its area (at most 400%) and a boss (Queen Gohma, layer and adapter, fixtures only) +100% for each extra member that lists it (at most 800%), fixed when its life starts; 0 and absent are off |
+| 51 | `coop_difficulty` | **built:** 1 gives a shared enemy (the Deku Baba) +40% life for each extra player in its area (at most 400%) and a boss (Queen Gohma, layer and adapter, fixtures only) +100% for each extra member that lists it (at most 800%), fixed when its life starts and the owner's for every game (a member that went quiet still counts for 15 s); 0 and absent are off |
 | 52 | `coop_damage` | **built (fixtures only):** 1 makes the damage each Link takes +20% for each extra member (at most 200%, a boss's fight 240%), with the cut-off part carried to the next hit; 0 and absent are off |
 | 56 | `coop_downed` | the down-but-not-out player (58 bleed seconds, 59 revive hold in tenths) |
 | 60 | `coop_voice` | proximity voice |

@@ -1508,6 +1508,38 @@ flags, not part of a death setting: they are shared one by one as before.
 are out of it), and the games merge only with the same schema: a build before it and one after it exchange nothing, and say nothing to their players
 (a digest or a section of another schema is dropped; only the [co-op version](#co-op-version) gate says who has to update).
 
+### A dungeon's guard flags
+
+**The problem, in plain words.** In a dungeon a room's own switch, eye or cleared mark makes the room do something (lowers a ladder, lifts a platform, opens a shutter, drops
+a chest) through a small actor of the room that asks for the event. The room's own logic removes that actor, or shuts a gate on its trigger, once a saved flag of the room says
+"this was done". 43 such flags, in eight dungeons (the Deku Tree, Jabu-Jabu's Belly, the Forest, Fire, Water and Spirit Temples, Gerudo Training Ground and Ganon's Castle),
+are shared like any progress flag. A game that was inside the dungeon when one of them arrived from another player lost the actor its own switch needed: its eye started
+nothing and the ladder it should have lowered stayed up. Another co-op's players met exactly this in the Deku Tree's slingshot room (their issue 129).
+
+**What the game does now.** A game that is inside the dungeon that owns such a flag (the map's name, `Sequence_CurrentBanc`, is the dungeon's) does not set what the room gives it
+for that flag: it keeps the value held, and sets it, by the game's own setter, in the list's order and once, as soon as it is outside the dungeon (any other map; another
+dungeon is outside too). A game that does not know where it is holds it too. A value that arrives while the game is outside is set at once, as it always was, so the dungeon's
+rooms find it set the next time they are built. A flag the game shows already (its own switch was first) is not set over, and what is held goes with the room, the save and a
+bind (the room hands its values out again after a load). The hold is on what a game takes from the room: what it tells the room of its own flags is as before. The log says,
+once for each stay, `the room gave this game a flag of <dungeon> that the rooms there read as they are built: it is held until this game is outside it`, and, when they are set,
+`this game is in <map>: the N guard flags the room gave it inside their dungeon are set now`; with `HOS_COOP_TRACE=1` there is a line for each flag held. No new rule, no
+message and no change of the schema or of the co-op version: what a game does with a value it is given is its own.
+
+**What it does not do (limits).** The flags are held, not made. The room's own change (the ladder that falls, the platform that lifts) is **not carried** to a game that is
+already in the room when another player pressed the switch: that game sees the room as it was, its own switch works and plays its own event, and the played event of the same
+room stays each game's own ([Story scenes](#story-scenes)). The other co-op sets the switch's own output so that the room's actor runs the event in the other game; that path
+is not built here (it is unproven even in his project, and off there unless asked for). It also holds the flag only while that path runs and only for the events it drives
+(13 of the 43 by one reading of his tables); here all 43 are held, because nothing drives an event. Three consequences, none of them run in a game: a flag of these that the room also reads as a room's
+state (a water level that drops, a cleared mark that opens a shutter) reaches a game inside the dungeon when it leaves, not live; a game that was outside when the flag
+arrived finds it set when it enters, and what the room does with a flag set and its own event not played is not known; the map's name is read each frame while a flag is held,
+and a game whose map name lags the scene by a few frames could set one into a room that has just been built.
+
+**Tests.** `tests/oot_coop_guard_checks.h` (run by `tests/test_oot_coop.py`): the list (each name's hash, its dungeon, each shared progress and in no other list); each of
+the 43 set at once outside every dungeon and inside another one, held inside its own, set when the game is outside; the flags of one dungeon held together and set together
+in the list's order; a game that does not know where it is; a flag the game shows already; a flag a table made again lacks; a flag that starts true; a ring with no room; another
+room, save or bind; two real engines; a flag the game raises itself is told as before. `--mutations` breaks the list, the hold and the release in many places and requires the
+fixture or the wiring check (`guard_wiring`: the ask in `apply`, the bind, the writer, this section) to fail each.
+
 ### Story scenes
 
 The game plays everything story-related as events: a cutscene, a conversation, a chest's opening. For each event it plays it sets a
@@ -1622,6 +1654,8 @@ of one shop's keeper): each is named by its own flow, and nothing says its flow 
   co-op's players met a softlock this way (their issue 129). The rule leaves the played flags of every other event each player's
   own (the default), so only the flags that other data of the game reads are exposed to it. Not yet looked at: whether the
   game's code, as opposed to its data, reads a played flag by its hash: a flag read only there is each player's own too.
+  The 43 guard flags of a dungeon's rooms ([A dungeon's guard flags](#a-dungeons-guard-flags)) are held while a game is inside their dungeon, which keeps the room's own switch alive
+  there; the played events themselves are not.
 - **Flat markers that a flow sets and asks by their full name stay shared.** The hints Navi gives, the action guide's tutorial hints, the first talks and the special lines of a person
   that nothing else reads are each player's own ([Hints, tutorials and first talks](#hints-tutorials-and-first-talks)); a dungeon's Navi help, a sign read, the Navi hints of a boss fight
   and the like are saved Bools of no such struct, named in the flow that sets and asks them, so they are shared like any flag (the other co-op leaves the Navi ones out as one player's
@@ -2823,6 +2857,18 @@ from, whether those files are marked, and what was done with it.
   notice of their own: his project is licensed under the GNU General Public License version 3 (its `LICENSE` file) and many of its other files are marked
   `SPDX-License-Identifier: GPL-3.0-or-later`; the findings are used with his permission. Nothing of his code and none of his generated lists is taken: ours are
   read from the player's own game files, the proof is ours, and the room carries it through the progress engine, not through a message of its own.
+
+- **A dungeon's guard flags** (`guard_flags`, `guard_hold` and `guard_apply` in `host/oot_coop.c`, with a comment beside each hash; [A dungeon's guard flags](#a-dungeons-guard-flags)):
+  that a shared room flag can delete the actor of the room's own event (or shut a gate on its trigger) in a game that has not played the event yet, that a game must therefore hold
+  such a flag while it is in the room's dungeon, and which 43 flags these are, come from daurosk's oot-remake-multiplayer: his `lichii/hook/coop_eye_switch.cpp` (its list of
+  "guard flags", made by `tools/puppet_pack/eye_switches.py` from his own copy of the game's data) and `lichii/hook/coop_dungeon.cpp` (the held flag of the Deku Tree's slingshot
+  room), both marked `SPDX-License-Identifier: GPL-3.0-or-later` at v0.11.4 (commit `00ed8297`), and the message of his commit `1c092dc3`. Nothing of his code is taken: the names are
+  the game's, each hash is the game's own MurmurHash3 of its name (the test hashes every name again), each flag was checked in the player's own flag list to be a saved Bool of the kind
+  progress sync shares (43 of 43: reset by a new game, file 0, default false; the list gives the dungeon's map for 39 of them, and the four Jabu-Jabu flags that have no map there are
+  placed by their names), and the hold, the release, the tests and this text are ours. His own hold is narrower (the flags whose event his switch path drives, while that path runs;
+  it is off by default). His project is licensed under the GNU General Public License version 3 (its `LICENSE` file) and many of its files are marked
+  `SPDX-License-Identifier: GPL-3.0-or-later`; the list of names is a table made from the game's data, used here as a finding and with his permission, and nothing here claims
+  "or later" for anything that is not marked.
 
 ## The shared world: owners and ledgers
 

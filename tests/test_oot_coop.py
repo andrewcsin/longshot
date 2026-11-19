@@ -424,6 +424,93 @@ MUTATIONS["unshared-list-not-asked"] = ("COOP_FLAG_IN(unshared_flags, h) || boss
 
 
 def run_fixture(a, host, coop, temp, name, tries, argv=()):
+# each breaks one rule of a dungeon's guard flags (held while this game is inside their dungeon, set once it is outside): every row of the list in turn (its hash one bit off, its
+# dungeon another), the list's size and the dungeons' names, and the hold, the release and their wiring. Rows are read from the fixture's own list (tests/oot_coop_guard_checks.h).
+GUARD_SCENES = ("FireTemple", "ForestTemple", "GerudoTrainingGround", "InsideGanonCastle", "InsideJabuJabuBelly", "InsideTheDekuTree", "SpiritTemple", "WaterTemple")
+_guard_text = (ROOT / "tests" / "oot_coop_guard_checks.h").read_text(encoding="utf-8")
+GUARD_ROWS = re.findall(r'\{"([A-Za-z0-9_]+)", "([A-Za-z0-9_]+)"\},', _guard_text[_guard_text.index("guard_t[] = {"):_guard_text.index("#define GT_N")])
+_guard_scenes = re.search(r"guard_scenes\[GUARD_SCENES\] = (\{[^}]*\};)", (ROOT / "host" / "oot_coop.c").read_text(encoding="utf-8"))
+
+
+def _guard_row(name, scene, hash_xor=0, scene_add=0):
+    return "    {0x%08x, %d},   /* %s */\n" % (murmur3(name) ^ hash_xor, (GUARD_SCENES.index(scene) + scene_add) % 8, name)
+
+
+if _guard_scenes:
+    for _name, _scene in GUARD_ROWS:
+        _key = _name.lower().replace("_", "-")
+        MUTATIONS["guard-hash-one-bit-off-" + _key] = (_guard_row(_name, _scene), _guard_row(_name, _scene, hash_xor=1))
+        MUTATIONS["guard-in-another-dungeon-" + _key] = (_guard_row(_name, _scene), _guard_row(_name, _scene, scene_add=1))
+    MUTATIONS["guard-first-row-missing"] = (_guard_row(*GUARD_ROWS[0]), "")
+    MUTATIONS["guard-last-row-missing"] = (_guard_row(*GUARD_ROWS[-1]), "")
+    for _i, _name in enumerate(GUARD_SCENES):
+        _names = list(GUARD_SCENES)
+        _names[_i] += "X"
+        MUTATIONS["guard-dungeon-misnamed-" + _name.lower()] = (_guard_scenes.group(1), "{" + ", ".join('"%s"' % n for n in _names) + "};")
+_guard_if = "if (G.guard_session != G.gameplay.context.room_session || G.guard_save != G.save_generation) guard_clear();"
+MUTATIONS.update({
+    "guard-ask-is-the-boss-ask": ("#define GUARD_ASK 0xb05500a6u", "#define GUARD_ASK 0xb05500a5u"),
+    "guard-list-one-short": ("enum { GUARD_N = 43, GUARD_SCENES = 8 };", "enum { GUARD_N = 42, GUARD_SCENES = 8 };"),
+    "guard-list-one-long": ("enum { GUARD_N = 43, GUARD_SCENES = 8 };", "enum { GUARD_N = 44, GUARD_SCENES = 8 };"),
+    "guard-dungeons-one-short": ("enum { GUARD_N = 43, GUARD_SCENES = 8 };", "enum { GUARD_N = 43, GUARD_SCENES = 7 };"),
+    "guard-clear-keeps-the-held": ("    G.guard_held = 0, G.guard_said = 0;\n}", "    G.guard_said = 0;\n}"),
+    "guard-clear-keeps-the-said": ("    G.guard_held = 0, G.guard_said = 0;\n}", "    G.guard_held = 0;\n}"),
+    "guard-of-skips-the-first": ("    for (unsigned i = 0; i < GUARD_N; i++)\n        if (guard_flags[i].hash == hash) return (int)i;", "    for (unsigned i = 1; i < GUARD_N; i++)\n        if (guard_flags[i].hash == hash) return (int)i;"),
+    "guard-of-skips-the-last": ("    for (unsigned i = 0; i < GUARD_N; i++)\n        if (guard_flags[i].hash == hash) return (int)i;", "    for (unsigned i = 0; i + 1 < GUARD_N; i++)\n        if (guard_flags[i].hash == hash) return (int)i;"),
+    "guard-of-none-is-the-first": ("        if (guard_flags[i].hash == hash) return (int)i;\n    return -1;", "        if (guard_flags[i].hash == hash) return (int)i;\n    return 0;"),
+    "guard-other-flags-held": ("    if (i < 0) return 0;\n    const char *scene = guard_scenes", "    if (i < 0) return 1;\n    const char *scene = guard_scenes"),
+    "guard-first-dungeon-for-all": ("    const char *scene = guard_scenes[guard_flags[i].scene];\n    char map[64];", "    const char *scene = guard_scenes[0];\n    char map[64];"),
+    "guard-held-in-no-known-map": ("if (string_text(c, mgr, F_CURRENT_MAP, map) && strcmp(map, scene)) return 0;", "if (string_text(c, mgr, F_CURRENT_MAP, map)) return 0;"),
+    "guard-held-outside-its-dungeon": ("if (string_text(c, mgr, F_CURRENT_MAP, map) && strcmp(map, scene)) return 0;", "if (string_text(c, mgr, F_CURRENT_MAP, map) && !strcmp(map, scene)) return 0;"),
+    "guard-unknown-map-not-held": ("if (string_text(c, mgr, F_CURRENT_MAP, map) && strcmp(map, scene)) return 0;", "if (!string_text(c, mgr, F_CURRENT_MAP, map) || strcmp(map, scene)) return 0;"),
+    "guard-hold-room-change-kept": ("    " + _guard_if + "   /* another room or save: what was held is not this one's */\n", ""),
+    "guard-hold-room-or-save-needs-both": ("    " + _guard_if + "   /* another room or save", "    " + _guard_if.replace("||", "&&") + "   /* another room or save"),
+    "guard-hold-session-not-noted": ("    G.guard_session = G.gameplay.context.room_session, G.guard_save = G.save_generation;\n    G.guard_held |=", "    G.guard_save = G.save_generation;\n    G.guard_held |="),
+    "guard-hold-save-not-noted": ("    G.guard_session = G.gameplay.context.room_session, G.guard_save = G.save_generation;\n    G.guard_held |=", "    G.guard_session = G.gameplay.context.room_session;\n    G.guard_held |="),
+    "guard-held-overwritten": ("    G.guard_held |= 1ull << i;", "    G.guard_held = 1ull << i;"),
+    "guard-held-bit-wrong": ("    G.guard_held |= 1ull << i;", "    G.guard_held |= 1ull;"),
+    "guard-said-every-flag": ("    if (!(G.guard_said >> guard_flags[i].scene & 1)) {", "    if (1) {"),
+    "guard-said-never": ("    if (!(G.guard_said >> guard_flags[i].scene & 1)) {", "    if (0) {"),
+    "guard-said-not-noted": ("        G.guard_said |= 1u << guard_flags[i].scene;\n        hos_log(", "        hos_log("),
+    "guard-hold-answers-not-held": ("    }\n    return 1;\n}\n\n/* The ask the present makes", "    }\n    return 0;\n}\n\n/* The ask the present makes"),
+    "guard-ask-room-change-kept": ("    " + _guard_if + "   /* the room or the save it came from is gone */\n", ""),
+    "guard-ask-room-or-save-needs-both": ("    " + _guard_if + "   /* the room or the save it came from is gone */", "    " + _guard_if.replace("||", "&&") + "   /* the room or the save it came from is gone */"),
+    "guard-ask-known-map-waits": ("    if (!string_text(c, mgr, F_CURRENT_MAP, map)) return 0;\n    unsigned wrote = 0;", "    if (string_text(c, mgr, F_CURRENT_MAP, map)) return 0;\n    unsigned wrote = 0;"),
+    "guard-ask-unknown-map-reads-as-outside": ("    if (!string_text(c, mgr, F_CURRENT_MAP, map)) return 0;\n    unsigned wrote = 0;", "    if (!string_text(c, mgr, F_CURRENT_MAP, map)) map[0] = 0;\n    unsigned wrote = 0;"),
+    "guard-ask-misses-the-last": ("    for (unsigned i = 0; i < GUARD_N; i++) {\n        if (!(G.guard_held", "    for (unsigned i = 0; i + 1 < GUARD_N; i++) {\n        if (!(G.guard_held"),
+    "guard-ask-sets-what-is-not-held": ("        if (!(G.guard_held >> i & 1) || !strcmp(map, guard_scenes[guard_flags[i].scene])) continue;", "        if (!strcmp(map, guard_scenes[guard_flags[i].scene])) continue;"),
+    "guard-ask-sets-inside-the-dungeon": ("        if (!(G.guard_held >> i & 1) || !strcmp(map, guard_scenes[guard_flags[i].scene])) continue;", "        if (!(G.guard_held >> i & 1)) continue;"),
+    "guard-ask-sets-only-inside-the-dungeon": ("        if (!(G.guard_held >> i & 1) || !strcmp(map, guard_scenes[guard_flags[i].scene])) continue;", "        if (!(G.guard_held >> i & 1) || strcmp(map, guard_scenes[guard_flags[i].scene])) continue;"),
+    "guard-ask-wrong-flag": ("        const GFlag *f = flag_by_hash(guard_flags[i].hash);", "        const GFlag *f = flag_by_hash(guard_flags[0].hash);"),
+    "guard-ask-no-table-check": ("        if (f && raw_of(c, f) != !f->inv) {", "        if (raw_of(c, f) != !f->inv) {"),
+    "guard-ask-sets-over-the-game": ("        if (f && raw_of(c, f) != !f->inv) {", "        if (f && raw_of(c, f) == !f->inv) {"),
+    "guard-ask-compares-with-one": ("        if (f && raw_of(c, f) != !f->inv) {", "        if (f && raw_of(c, f) != 1) {"),
+    "guard-ask-sets-one": ("set_flag(c, mgr, 0, f->hash, !f->inv)", "set_flag(c, mgr, 0, f->hash, 1)"),
+    "guard-ask-sets-an-int": ("set_flag(c, mgr, 0, f->hash, !f->inv)", "set_flag(c, mgr, 1, f->hash, !f->inv)"),
+    "guard-ask-sets-the-first-flag": ("set_flag(c, mgr, 0, f->hash, !f->inv)", "set_flag(c, mgr, 0, guard_flags[0].hash, !f->inv)"),
+    "guard-ask-ring-full-ignored": ("            if (!set_flag(c, mgr, 0, f->hash, !f->inv)) break;", "            (void)set_flag(c, mgr, 0, f->hash, !f->inv);"),
+    "guard-ask-ring-full-goes-on": ("!f->inv)) break;   /* the game's queue has no room for it: the next frame */", "!f->inv)) continue;   /* the game's queue has no room for it: the next frame */"),
+    "guard-ask-set-not-counted": ("            wrote++;\n        }\n        G.guard_held", "        }\n        G.guard_held"),
+    "guard-ask-keeps-the-held": ("        G.guard_held &= ~(1ull << i), G.guard_said &= ~(1u << guard_flags[i].scene);", "        G.guard_said &= ~(1u << guard_flags[i].scene);"),
+    "guard-ask-keeps-the-said": ("        G.guard_held &= ~(1ull << i), G.guard_said &= ~(1u << guard_flags[i].scene);", "        G.guard_held &= ~(1ull << i);"),
+    "guard-ask-held-bit-wrong": ("        G.guard_held &= ~(1ull << i), G.guard_said", "        G.guard_held &= ~1ull, G.guard_said"),
+    "guard-ask-progress-not-counted": ("    G.applied[COOP_CAT_PROGRESS] += wrote, G.applied_total += wrote;\n    if (wrote) hos_log(", "    G.applied_total += wrote;\n    if (wrote) hos_log("),
+    "guard-ask-total-not-counted": ("    G.applied[COOP_CAT_PROGRESS] += wrote, G.applied_total += wrote;\n    if (wrote) hos_log(", "    G.applied[COOP_CAT_PROGRESS] += wrote;\n    if (wrote) hos_log("),
+    "guard-ask-says-nothing-set": ("    if (wrote) hos_log(\"coop: sync: this game is in", "    if (1) hos_log(\"coop: sync: this game is in"),
+    "guard-ask-plural-wrong": ("wrote == 1 ? \"\" : \"s\", wrote == 1 ? \"is\" : \"are\");", "wrote == 1 ? \"s\" : \"\", wrote == 1 ? \"is\" : \"are\");"),
+    "guard-ask-verb-wrong": ("wrote == 1 ? \"\" : \"s\", wrote == 1 ? \"is\" : \"are\");", "wrote == 1 ? \"\" : \"s\", wrote == 1 ? \"are\" : \"is\");"),
+    "guard-ask-always-answers-set": ("    return wrote != 0;\n}", "    return 1;\n}"),
+    "guard-ask-never-answers-set": ("    return wrote != 0;\n}", "    return 0;\n}"),
+    "guard-write-ask-unanswered": ("a->hash == GUARD_ASK ? guard_apply(w->ctx, w->mgr) : ", ""),
+    "guard-write-not-held": ("    if (guard_hold(w->ctx, w->mgr, f->hash)) {", "    if (0 && guard_hold(w->ctx, w->mgr, f->hash)) {"),
+    "guard-write-trace-missing": ("        if (TRACE_ON) hos_log(\"coop: sync: held %s %08x for the dungeon this game is inside\", coop_cat_name(f->cat), f->hash);\n", ""),
+    "guard-write-held-answers-set": ("for the dungeon this game is inside\", coop_cat_name(f->cat), f->hash);\n        return 0;", "for the dungeon this game is inside\", coop_cat_name(f->cat), f->hash);\n        return 1;"),
+    "guard-apply-ask-without-the-ticket": ("    if (allowed && G.guard_held) {", "    if (G.guard_held) {"),
+    "guard-apply-ask-whatever-is-held": ("    if (allowed && G.guard_held) {", "    if (allowed) {"),
+    "guard-apply-ask-is-the-boss-ask": ("const CoopApply ask = {.cat = COOP_CAT_N, .hash = GUARD_ASK};", "const CoopApply ask = {.cat = COOP_CAT_N, .hash = BOSS_ASK};"),
+    "guard-bind-keeps-the-held": ("    guard_clear();   /* nor the guard flags it gave a dungeon's rooms */\n", ""),
+})
+
     """The pieces of coop (host/oot_coop.c's text), compiled with the fixture by the first of tries that compiles, and run: (the flags it compiled with,
     the finished process); None and the compiler's process when none compiles."""
     pieces = temp / (name + "_pieces.c")

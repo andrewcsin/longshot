@@ -46,6 +46,8 @@
      carried by the room like any progress, but a game takes it as a whole (progress_write holds each proof flag back) and the
      whole end set and the quest's step are written together, in one frame, once, only while this game is outside the boss's
      dungeon and no event plays (boss_apply, asked by apply through the progress ticket).
+   - a dungeon's guard flags: forty-three saved Bools of eight dungeons that a room's own logic reads to delete the actor that starts the room's event (guard_flags). They are
+     shared like any progress, but a game holds one the room gives it while it is inside the dungeon that owns it, and sets it once it is outside (guard_hold, guard_apply).
 
    Threads: the game's presenting thread reads and applies (hos_oot_coop_present), never waiting on the co-op thread (a
    frame in which the engine is busy reads nothing); Link's update gives the magic meter the room has (hos_oot_coop_meter_update, under the same ticket) and
@@ -158,6 +160,7 @@ enum { SCENE_STORY = 1, SCENE_HINT = 2 };   /* what makes a progress flag this p
 #define F_LOADING 0xf5deef0au    /* Bool: a save is being loaded */
 #define F_CURRENT_MAP 0x1d6189dau /* String64: Sequence_CurrentBanc, the map Link is in */
 #define BOSS_ASK 0xb05500a5u     /* the hash of the request apply() makes for the bosses' end sets (category COOP_CAT_N, as F_MAGIC_SIZE marks the meter's) */
+#define GUARD_ASK 0xb05500a6u    /* the hash of the request apply() makes for the guard flags a game holds (category COOP_CAT_N, as BOSS_ASK) */
 #define CAP_RUPEES 0x3b58ca14u   /* the capacity member of the wallet */
 
 /* Scene changes in progress (Bool, not saved): nothing is read or written while one is set. */
@@ -432,6 +435,66 @@ static int boss_proof_of(uint32_t h, unsigned *bit) {
             if (boss_sets[b].proof[i].hash == h) return *bit = i, (int)b;
     return -1;
 }
+
+/* A dungeon's guard flags. In a dungeon a room's own switch, eye or cleared mark starts the room's event through an actor of the room that asks for it, and the room's logic
+   deletes that actor (or shuts an AND gate on its trigger) once a saved Bool of the room says the event is done: these forty-three Bools, of eight dungeons, are such flags.
+   They are shared like any progress, and a game that was inside the dungeon when another player's flag arrived lost the actor its own switch needed: the room's own change was
+   not made and its eye started nothing (the other co-op's issue 129, where the ladder of the Deku Tree's slingshot room stayed up). So a game holds one the room gives it
+   while it is inside the dungeon that owns it (the map's name, Sequence_CurrentBanc, is the dungeon's: guard_scenes) and sets it, by the game's own setter, once it is outside
+   (guard_apply, asked by apply through the progress ticket as the bosses' end sets are); one that arrives while the game is in another map is set at once, as it always was.
+   The list is the other co-op's finding (docs/coop.md, "Findings used, no code taken"): its tools name these flags from the game's own room logic. Each is a saved Bool, reset
+   by a new game, file 0, default 0 in the player's own flag list (read there), and tests/oot_coop_guard_checks.h hashes each name again. The list is not part of the schema:
+   what a game does with a value it is given is its own, and the flags are carried as before. docs/coop.md, "A dungeon's guard flags". */
+enum { GUARD_N = 43, GUARD_SCENES = 8 };
+typedef struct { uint32_t hash; uint8_t scene; } GuardFlag;   /* scene: the place in guard_scenes of the dungeon that owns the flag */
+static const char *const guard_scenes[GUARD_SCENES] = {"FireTemple", "ForestTemple", "GerudoTrainingGround", "InsideGanonCastle", "InsideJabuJabuBelly", "InsideTheDekuTree",
+                                                       "SpiritTemple", "WaterTemple"};
+static const GuardFlag guard_flags[GUARD_N] = {
+    {0xfde7f2be, 0},   /* FireTemple_FireStair_First_WasOn */
+    {0x44e03b0d, 0},   /* FireTemple_FireStair_Second_WasOn */
+    {0x52c99edc, 0},   /* FireTemple_Room14_HammmerStair_Complete */
+    {0x1e0ce831, 1},   /* ForestTemple_Room02_GoldEyeSwitch_On */
+    {0xeb6e7c9e, 1},   /* ForestTemple_Room07_Cleard */
+    {0x2662855d, 1},   /* ForestTemple_Room08_EyeSwitch_Clear */
+    {0x36ff4d30, 1},   /* ForestTemple_Room15_Cleard */
+    {0x34525d96, 2},   /* GerudoTrainingGround_Dungeon_Room00_EyeSwitch */
+    {0x9961be86, 2},   /* GerudoTrainingGround_Dungeon_Room03_StepSwitch */
+    {0xc290227a, 2},   /* GerudoTrainingGround_Dungeon_Room04_StoneStatue */
+    {0xbaf13261, 2},   /* GerudoTrainingGround_Dungeon_Room05_StepSwitch */
+    {0x77a2b4c5, 2},   /* GerudoTrainingGround_Dungeon_Room06_Fire */
+    {0x108dfa5a, 2},   /* GerudoTrainingGround_Room10_EyeSwitchTBox */
+    {0x87af57b7, 3},   /* InsideGanonCastle_Dungeon_Room03_StepSwitch */
+    {0x79c94a4f, 3},   /* InsideGanonCastle_Dungeon_Room06_HmmerSwitch */
+    {0x2bd3636f, 3},   /* InsideGanonCastle_Dungeon_Room08_HummerSwitch */
+    {0x7126a506, 3},   /* InsideGanonCastle_Dungeon_Room08_StepSwitch */
+    {0xd02ce38b, 3},   /* InsideGanonCastle_Dungeon_Room17_HitSwitch_Bombchu */
+    {0x7e05d77e, 3},   /* InsideGanonCastle_Dungeon_Room17_SolarSwitch */
+    {0x3efe21f5, 3},   /* InsideGanonCastle_Dungeon_Room17_SolarSwitch_Fake01 */
+    {0x97d55535, 3},   /* InsideGanonCastle_Dungeon_Room17_SolarSwitch_Fake02 */
+    {0xec68ae57, 3},   /* InsideGanonCastle_Dungeon_Room17_SolarSwitch_Fake03 */
+    {0x73b398db, 4},   /* InsideJabuJabuBelly_Gimmick_Onswitch_first */
+    {0x6c3100bf, 4},   /* InsideJabuJabuBelly_Room01_LiftMoveDown_GimmickClear */
+    {0xf44b79ed, 4},   /* InsideJabuJabuBelly_Room14_PlayedSwitchEvent_Lower */
+    {0xf036b3a1, 4},   /* InsideJabuJabuBelly_Room14_PlayedSwitchEvent_Upper */
+    {0x77279a83, 5},   /* InsideTheDekuTree_RoomC_Cleared */
+    {0x6fb4f455, 5},   /* InsideTheDekuTree_RoomD_StepSwitch_On_01 */
+    {0xc90d4ed1, 5},   /* InsideTheDekuTree_RoomF_Cleared */
+    {0x8d2b85ef, 5},   /* InsideTheDekuTree_RoomG_WaterLevel */
+    {0x90629ec0, 4},   /* Insidejabujabu_Gimmick_Room7Event */
+    {0x2d748eb5, 4},   /* Insidejabujabu_Room0_Cleared */
+    {0xeddaa0bd, 4},   /* Insidejabujabu_Room14_Cleared */
+    {0x695a1137, 4},   /* Insidejabujabu_Room5_Cleared */
+    {0xf2a61eb8, 6},   /* SpiritTemple_Room03_BoardNet_On */
+    {0x392e5cd9, 6},   /* SpiritTemple_Room07_TBox_On */
+    {0x834c77fa, 6},   /* SpiritTemple_Room10_Unlocked */
+    {0xbfc10905, 6},   /* SpiritTemple_Room19_LightSwitch_On_01 */
+    {0xefdf00a1, 6},   /* SpiritTemple_Room19_LightSwitch_On_04 */
+    {0xbc8d4ca2, 6},   /* SpiritTemple_Room30_Floor_On */
+    {0x79d251c2, 6},   /* SpiritTemple_Room32_TBox_On */
+    {0x236cee78, 7},   /* WaterTemple_Room02_00 */
+    {0xd6ed78c9, 7},   /* WaterTemple_Waterlevelrise_Room06 */
+};
+
 /* Story-scene flags (host/coop_scenes.h) that the game's own CODE reads, named there by their hashes, which no file of the game's data holds
    (the list the data's names make cannot see them): the day clock's stepping, the opening, an actor's start state, a table of story progress,
    the pause map's markers, a record of progress, Navi's hints. Something depends on each, as on the flags the data names, so they stay shared
@@ -562,6 +625,9 @@ static struct {
     uint32_t boss_have[BOSS_N];       /* each boss's proof flags the room gave this game and it holds back (a bit each; boss_hold) */
     unsigned boss_wait, boss_said, boss_skipped;   /* the bosses with proof held and no end set given yet; the bosses whose wait was said (a bit each); end sets skipped as a whole since the start */
     uint64_t boss_session, boss_save, boss_gen;    /* the room's session and the save generation what is held came in: another room or save forgets it; the scene count (area_generation) when the last flag came */
+    uint64_t guard_held;              /* the guard flags the room gave this game while it was inside their dungeon, and it holds back (a bit each of guard_flags; guard_hold) */
+    uint64_t guard_session, guard_save;   /* the room's session and the save generation what is held came in: another room or save forgets it */
+    unsigned guard_said;              /* the dungeons whose hold was said (a bit each of guard_scenes) */
     uint32_t schema;        /* of the table: games merge only with the same */
     int probed;
 
@@ -1308,6 +1374,61 @@ static int boss_apply(Ctx *c, uint64_t mgr) {
         given = 1;
     }
     return given;
+}
+
+/* ---- a dungeon's guard flags: held while this game is inside their dungeon (guard_flags above; docs/coop.md, "A dungeon's guard flags") */
+
+/* What the room gave of the guard flags is forgotten (a save is played anew: the room hands its values out again). */
+static void guard_clear(void) {
+    G.guard_held = 0, G.guard_said = 0;
+}
+
+/* The place of a flag in guard_flags, -1 when it is none of them. */
+static int guard_of(uint32_t hash) {
+    for (unsigned i = 0; i < GUARD_N; i++)
+        if (guard_flags[i].hash == hash) return (int)i;
+    return -1;
+}
+
+/* A value the room gave this game, that the game does not show yet: a guard flag is held, not written, while this game is inside the dungeon that owns it or does not know
+   where it is (it may be in it). 1 when it was held; 0 for any other flag, and for a guard flag while the game is in another map. What is held belongs to the room and the
+   save it came in. Called by progress_write, with G.lock held. */
+static int guard_hold(Ctx *c, uint64_t mgr, uint32_t hash) {
+    const int i = guard_of(hash);
+    if (i < 0) return 0;
+    const char *scene = guard_scenes[guard_flags[i].scene];
+    char map[64];
+    if (string_text(c, mgr, F_CURRENT_MAP, map) && strcmp(map, scene)) return 0;   /* another map: nothing of the dungeon is built here, so the flag is set at once */
+    if (G.guard_session != G.gameplay.context.room_session || G.guard_save != G.save_generation) guard_clear();   /* another room or save: what was held is not this one's */
+    G.guard_session = G.gameplay.context.room_session, G.guard_save = G.save_generation;
+    G.guard_held |= 1ull << i;
+    if (!(G.guard_said >> guard_flags[i].scene & 1)) {
+        G.guard_said |= 1u << guard_flags[i].scene;
+        hos_log("coop: sync: the room gave this game a flag of %s that the rooms there read as they are built: it is held until this game is outside it", scene);
+    }
+    return 1;
+}
+
+/* The ask the present makes through the progress ticket at each frame while a guard flag is held (G.guard_held): the held flags of the dungeons this game is not inside are set,
+   in the list's order, by the game's own setter, once each. One the game shows already is dropped without a set (its own switch was first), so is one this game's table lacks,
+   and a ring with no room for the next one waits for the next frame; while this game does not know where it is nothing is set. 1 when a flag was set. */
+static int guard_apply(Ctx *c, uint64_t mgr) {
+    if (G.guard_session != G.gameplay.context.room_session || G.guard_save != G.save_generation) guard_clear();   /* the room or the save it came from is gone */
+    char map[64];
+    if (!string_text(c, mgr, F_CURRENT_MAP, map)) return 0;
+    unsigned wrote = 0;
+    for (unsigned i = 0; i < GUARD_N; i++) {
+        if (!(G.guard_held >> i & 1) || !strcmp(map, guard_scenes[guard_flags[i].scene])) continue;
+        const GFlag *f = flag_by_hash(guard_flags[i].hash);
+        if (f && raw_of(c, f) != !f->inv) {
+            if (!set_flag(c, mgr, 0, f->hash, !f->inv)) break;   /* the game's queue has no room for it: the next frame */
+            wrote++;
+        }
+        G.guard_held &= ~(1ull << i), G.guard_said &= ~(1u << guard_flags[i].scene);
+    }
+    G.applied[COOP_CAT_PROGRESS] += wrote, G.applied_total += wrote;
+    if (wrote) hos_log("coop: sync: this game is in %s: the %u guard flag%s the room gave it inside their dungeon %s set now", map, wrote, wrote == 1 ? "" : "s", wrote == 1 ? "is" : "are");
+    return wrote != 0;
 }
 
 static void meter_clear(void) {
@@ -2591,6 +2712,7 @@ static void bind_tables(Ctx *c, uint64_t mgr) {
     meter_clear();   /* a size the room gave another save is not given to this one */
     ocarina_drop();  /* nor is the game's equipment asked for the ocarina the room gave another save */
     boss_clear();    /* nor what it gave of a boss's end set */
+    guard_clear();   /* nor the guard flags it gave a dungeon's rooms */
     publish_members();   /* another save must be accepted before its members count again; the same one keeps them */
     for (int i = 0; i < G.nflags; i++) {
         GFlag *f = &G.flags[i];
@@ -2734,7 +2856,7 @@ static int progress_write(void *game, const void *payload) {
     const CoopApply *a = payload;
     if (a->cat == COOP_CAT_N)
         return a->hash == F_MAGIC_SIZE ? mend_meter(w->ctx, w->mgr) : a->hash == F_EQUIP_OCARINA ? mend_equip(w->ctx, w->mgr, w->actor) :
-               a->hash == BOSS_ASK ? boss_apply(w->ctx, w->mgr) : mend_lift(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
+               a->hash == BOSS_ASK ? boss_apply(w->ctx, w->mgr) : a->hash == GUARD_ASK ? guard_apply(w->ctx, w->mgr) : mend_lift(w->ctx, w->mgr) + mend_ocarina(w->ctx, w->mgr);
     GFlag *f = flag_by_hash(a->hash);
     int32_t value = 0;
     if (f && a->pool && int_pending(w->ctx, w->mgr, f->hash)) {
@@ -2744,6 +2866,10 @@ static int progress_write(void *game, const void *payload) {
     if (!apply_value(f, a, f ? raw_of(w->ctx, f) : 0, &value)) return 0;
     if (boss_hold(f->hash)) {   /* a boss's proof flag: held until the whole proof is here, never written alone (boss_apply) */
         if (TRACE_ON) hos_log("coop: sync: held %s %08x for its boss's end set", coop_cat_name(f->cat), f->hash);
+        return 0;
+    }
+    if (guard_hold(w->ctx, w->mgr, f->hash)) {   /* a guard flag of the dungeon this game is inside: held until it is outside (guard_apply) */
+        if (TRACE_ON) hos_log("coop: sync: held %s %08x for the dungeon this game is inside", coop_cat_name(f->cat), f->hash);
         return 0;
     }
     if (f->hash == F_MAGIC_SIZE) {   /* not set: a set of the size leaves the bar empty and blocks the Magic Meter's pickup; the game's own pickup gives it */
@@ -2835,6 +2961,10 @@ static void apply(Ctx *c, uint64_t mgr) {
     }
     if (allowed && G.boss_wait) {   /* a boss was beaten in the room: its end set is given whole once this game is outside its dungeon and no event plays */
         const CoopApply ask = {.cat = COOP_CAT_N, .hash = BOSS_ASK};
+        coop_gameplay_dispatch(&G.gameplay, &ticket, &ask, sizeof ask, &game);
+    }
+    if (allowed && G.guard_held) {   /* the room gave this game flags of the dungeon it was inside: they are set once it is outside */
+        const CoopApply ask = {.cat = COOP_CAT_N, .hash = GUARD_ASK};
         coop_gameplay_dispatch(&G.gameplay, &ticket, &ask, sizeof ask, &game);
     }
     ReleaseSRWLockExclusive(&G.lock);

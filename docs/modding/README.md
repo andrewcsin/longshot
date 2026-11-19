@@ -16,8 +16,8 @@ For script mod authors:
   permissions, and when your code runs.
 - [The reference](reference.md): every namespace, function, event and type. Generated from the API's schema.
 - [Permissions](permissions.md): what each permission tells the player, and what needs it. Generated too.
-- [Storage](storage.md): a mod's own data in three scopes (with the mod, with the mod list, with the save slot),
-  its quotas, when save data is committed, and migrating it.
+- [Storage](storage.md): a mod's own data (`longshot/storage`) in three scopes, each a `Store` (with the mod, with the
+  mod list, with the save slot), its quotas, when save data is committed, `save.loaded`, and migrating it.
 - [The example mods](examples.md): six mods with their tests, from [`heart-log`](../../modapi/examples/heart-log),
   a complete small mod, to a library with a mod that depends on it, and a test mod that breaks every rule.
 

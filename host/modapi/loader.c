@@ -673,6 +673,7 @@ static void on_frame(void *user, uint64_t frame) {
     last = now;
     modrt_frame_begin(frame_payload.frame);
     lsapi_fire_game_frame(&frame_payload);
+    modstore_fire_loaded();   /* (storage.save.loaded, order 1: after frame, before update; host/modapi/storage.c) */
 }
 
 static void on_update(void *user, uint64_t frame) {

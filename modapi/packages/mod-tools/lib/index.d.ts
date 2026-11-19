@@ -2,7 +2,7 @@
 // The API a mod's script calls is in @longshot/api's longshot.d.ts, generated from the schema; this file is the test
 // harness around it and is written by hand (lib/fake-game.js).
 /// <reference types="@longshot/api" />
-import type { Age, ErrorName, Feature, GameState, Permission, PlayerState, Vec3, Version } from "longshot";
+import type { Age, ErrorName, Feature, GameState, Permission, PlayerState, Value, Vec3, Version } from "longshot";
 
 export interface LogLine {
   readonly level: "debug" | "info" | "warn" | "error";
@@ -72,9 +72,9 @@ export declare class FakeGame {
   copySlot(from: number, to: number): this;
   deleteSlot(slot: number): this;
   /** The stored data as plain values; for "save" with a slot, that slot's committed data (null when none). */
-  storedData(scope: StorageScope, slot?: number): { [key: string]: longshot.Value } | null;
-  seedStorage(scope: StorageScope, data: { [key: string]: longshot.Value },
-    options?: { schema?: number; modVersion?: string; slot?: number }): this;
+  storedData(scope: StorageScope, slot?: number): { [key: string]: Value } | null;
+  seedStorage(scope: StorageScope, data: { [key: string]: Value },
+    options?: { dataVersion?: number; modVersion?: string; slot?: number }): this;
   storageSnapshot(): StorageSnapshot;
   start(): Promise<this>;
   frames(count?: number, options?: { dt?: number }): Promise<this>;

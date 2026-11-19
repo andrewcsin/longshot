@@ -1,4 +1,4 @@
-// The fake game's storage (the `storage` namespace, Modding API spec 9.5 and 9.6): the reference for what
+// The fake game's storage (the module "longshot/storage", Modding API spec 9.5 and 9.6: three scopes, each a Store): the reference for what
 // host/modapi/storage.c does in the game, with no disk. lib/services.js's storage fakes call it, and lib/fake-game.js
 // gives a test the moments the game makes: a save, a load, a reload, a slot copied or deleted, the title screen.
 //
@@ -16,7 +16,7 @@ export const STORAGE_LIMITS = Object.freeze({
   save: 4 * 1024 * 1024,
 });
 
-const SCHEMA_MAX = 2147483647;
+const DATA_VERSION_MAX = 2147483647;
 
 /** UTF-8 bytes of a well-formed string. */
 export function utf8Bytes(s) {
@@ -46,17 +46,17 @@ function compareVersions(a, b) {
   return 0;
 }
 
-/** One scope's data: keys to JSON text, the schema number, the mod version that last wrote it. */
+/** One scope's data: keys to JSON text, the data's version number, the mod version that last wrote it. */
 class Scope {
-  constructor(name, data = new Map(), schema = 0, modVersion = null) {
+  constructor(name, data = new Map(), dataVersion = 0, modVersion = null) {
     this.name = name;
     this.data = data;
-    this.schema = schema;
+    this.dataVersion = dataVersion;
     this.modVersion = modVersion;
   }
 
   clone() {
-    return new Scope(this.name, new Map(this.data), this.schema, this.modVersion);
+    return new Scope(this.name, new Map(this.data), this.dataVersion, this.modVersion);
   }
 
   used() {
@@ -67,13 +67,13 @@ class Scope {
   }
 
   toJSON() {
-    return { schema: this.schema, modVersion: this.modVersion, data: Object.fromEntries(this.data) };
+    return { dataVersion: this.dataVersion, modVersion: this.modVersion, data: Object.fromEntries(this.data) };
   }
 
   static from(name, o) {
     if (!o)
       return new Scope(name);
-    return new Scope(name, new Map(Object.entries(o.data ?? {})), o.schema ?? 0, o.modVersion ?? null);
+    return new Scope(name, new Map(Object.entries(o.data ?? {})), o.dataVersion ?? 0, o.modVersion ?? null);
   }
 }
 
@@ -103,15 +103,16 @@ export class FakeStorage {
   enter(name) {
     const s = this.scope(name);
     if (s.modVersion !== null && compareVersions(s.modVersion, this.modVersion) > 0)
-      throw new ApiError("NewerData", `storage.${name}: its data was written by version ${s.modVersion} of this mod, `
-        + `newer than the ${this.modVersion} running: it is kept as it is and not read (update the mod)`);
+      throw new ApiError("NewerDataError", `storage.${name}: its data was written by version ${s.modVersion} of this `
+        + `mod, newer than the ${this.modVersion} running: it is kept as it is and not read (update the mod)`,
+        { scope: name, version: String(s.modVersion) });
     return s;
   }
 
   static checkKey(name, key) {
     const n = utf8Bytes(key);
     if (n < 1 || n > STORAGE_LIMITS.keyBytes)
-      throw new ApiError("BadArgument", `storage.${name}: a key is 1 to ${STORAGE_LIMITS.keyBytes} bytes of text `
+      throw new ApiError("ArgumentError", `storage.${name}: a key is 1 to ${STORAGE_LIMITS.keyBytes} bytes of text `
         + `(this one is ${n})`);
   }
 
@@ -122,6 +123,12 @@ export class FakeStorage {
     return text === undefined ? null : JSON.parse(text);
   }
 
+  has(name, key) {
+    const s = this.enter(name);
+    FakeStorage.checkKey(name, key);
+    return s.data.has(key);
+  }
+
   set(name, key, value) {
     const s = this.enter(name);
     FakeStorage.checkKey(name, key);
@@ -130,11 +137,12 @@ export class FakeStorage {
     const text = JSON.stringify(value);
     const old = s.data.get(key);
     if (old === undefined && s.data.size >= STORAGE_LIMITS.keys)
-      throw new ApiError("LimitExceeded", `storage.${name}: a scope holds at most ${STORAGE_LIMITS.keys} keys`);
+      throw new ApiError("QuotaError", `storage.${name}: a scope holds at most ${STORAGE_LIMITS.keys} keys; nothing was `
+        + "changed", { scope: name });
     const after = s.used() - (old === undefined ? 0 : utf8Bytes(key) + utf8Bytes(old)) + utf8Bytes(key) + utf8Bytes(text);
     if (after > STORAGE_LIMITS[name] && after > s.used())
-      throw new ApiError("LimitExceeded", `storage.${name}: ${after} bytes would pass its quota of `
-        + `${STORAGE_LIMITS[name]} (spec 12.6); nothing was changed`);
+      throw new ApiError("QuotaError", `storage.${name}: ${after} bytes would pass its quota of `
+        + `${STORAGE_LIMITS[name]} (spec 12.6); nothing was changed`, { scope: name });
     s.data.set(key, text);
     s.modVersion = this.modVersion;
   }
@@ -157,19 +165,19 @@ export class FakeStorage {
     });
   }
 
-  used(name) {
+  usedBytes(name) {
     return this.enter(name).used();
   }
 
-  schema(name) {
-    return this.enter(name).schema;
+  dataVersion(name) {
+    return this.enter(name).dataVersion;
   }
 
-  setSchema(name, schema) {
+  setDataVersion(name, version) {
     const s = this.enter(name);
-    if (schema < 0 || schema > SCHEMA_MAX)
-      throw new ApiError("BadArgument", `storage.${name}.setSchema: the schema is from 0 to ${SCHEMA_MAX}`);
-    s.schema = schema;
+    if (version < 0 || version > DATA_VERSION_MAX)
+      throw new ApiError("ArgumentError", `storage.${name}.setDataVersion: the version is from 0 to ${DATA_VERSION_MAX}`);
+    s.dataVersion = version;
     s.modVersion = this.modVersion;
   }
 
@@ -219,8 +227,9 @@ export class FakeStorage {
   }
 
   /** Puts data in a scope as if a run of the mod had left it (for a migration's test): a slot's for save. */
-  seed(name, data, { schema = 0, modVersion = this.modVersion, slot } = {}) {
-    const s = new Scope(name, new Map(Object.entries(data).map(([k, v]) => [k, JSON.stringify(v)])), schema, modVersion);
+  seed(name, data, { dataVersion = 0, modVersion = this.modVersion, slot } = {}) {
+    const s = new Scope(name, new Map(Object.entries(data).map(([k, v]) => [k, JSON.stringify(v)])), dataVersion,
+      modVersion);
     if (name === "save") {
       if (slot === undefined)
         throw new Error("seedStorage(\"save\", ...): name the slot ({ slot: 0 }); loadSlot(0) then reads it");

@@ -198,6 +198,8 @@ export class FakeGame {
     this._logWindow = { second: -1, lines: 0, dropped: 0 };
     this._faultsReported = 0;
     this._storage = new FakeStorage(this.manifest.version, options.storage);
+    /** storage.save's data became current (a slot loaded, the title screen): fires `loaded` at that next frame */
+    this._loaded = null;
   }
 
   // ---- what a test scripts ----
@@ -270,13 +272,21 @@ export class FakeGame {
 
   /** Back to the title screen: no map, no Link, and no playthrough's data in storage.save. */
   toTitle() {
+    const was = this._state.mode === "title";
     this._state = { mode: "title", map: null, age: null, timeOfDay: null };
     this._player = null;
     this._storage.title();
+    if (!was)
+      this._dataLoaded(null);
     return this;
   }
 
   // ---- the save slots and storage (docs/modding/storage.md) ----
+
+  /** storage.save's data is a slot's now (or none): `storage.save.loaded` fires at the next frame, as in the game. */
+  _dataLoaded(slot) {
+    this._loaded = { frame: this.frame + 1, slot };
+  }
 
   /**
    * The game saves into a slot (default: the playthrough's own, else 0): storage.save's data as it is now is
@@ -292,6 +302,7 @@ export class FakeGame {
   loadSlot(slot) {
     checkSlot("loadSlot", slot);
     this._storage.load(slot);
+    this._dataLoaded(slot);
     return this;
   }
 
@@ -300,6 +311,7 @@ export class FakeGame {
     if (this._storage.slot === null)
       throw new Error("reload: no slot is loaded (loadSlot or saveGame first)");
     this._storage.load(this._storage.slot);
+    this._dataLoaded(this._storage.slot);
     return this;
   }
 
@@ -327,8 +339,8 @@ export class FakeGame {
   }
 
   /**
-   * Puts data in storage as an earlier run left it, for a migration's test: { schema, modVersion } say which shape
-   * and which version of the mod wrote it (a newer modVersion than the manifest's is refused: NewerData), and
+   * Puts data in storage as an earlier run left it, for a migration's test: { dataVersion, modVersion } say which
+   * shape and which version of the mod wrote it (a newer modVersion than the manifest's is refused: NewerDataError), and
    * { slot } which slot's for "save".
    */
   seedStorage(scope, data, options = {}) {
@@ -470,6 +482,8 @@ export class FakeGame {
         if ((e.permission !== "none" && !this.granted.has(e.permission)) || !this.hasFeature(e.feature))
           continue;  // (revoked, or the build lacks it: nothing more is delivered)
         const payload = eventPayloads[e.path](this);
+        if (payload === undefined)
+          continue;  // (it did not happen in this frame: storage.save.loaded)
         const err = checkValue(schema, { kind: "record", name: e.payload }, payload, `${e.path}'s payload`);
         if (err)
           throw new Error(`fake game: ${err}`);

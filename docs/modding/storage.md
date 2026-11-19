@@ -1,16 +1,18 @@
 # Storage: keeping a mod's data
 
-> **Preview, API 0.x: written and tested without the game, not yet confirmed in it.** How `storage.save` follows the
+> **Preview, API 0.x: written and tested without the game, not yet confirmed in it.** How `save` follows the
 > game's save slots rests on what the game does with its save files ([what a game run must
 > confirm](#what-a-game-run-must-confirm)). While the API is 0.x, a new minor version may change anything here.
 
-A script mod keeps its own data through `longshot.storage`: a key-value store with string keys and structured values,
-in three scopes. There are no paths: a mod reaches only its own data, and nothing it stores ever lands in the game's own
-save files, which stay as the unmodded game writes them. It needs the `storage` permission ("Can keep its own data on
-this PC", low risk). The members are listed in [the reference](reference.md#storage); this page says how they behave.
+A script mod keeps its own data through the module `"longshot/storage"`: a key-value store with string keys and
+structured values, in three scopes, `global`, `profile` and `save`. Each scope is a **`Store`**: the same eight
+functions, written once. There are no paths: a mod reaches only its own data, and nothing it stores ever lands in the
+game's own save files, which stay as the unmodded game writes them. It needs the `storage` permission ("Can keep its
+own data on this PC", low risk). The members are listed in [the reference](reference.md#longshotstorage) and the
+`Store` once in [its own entry](reference.md#store-interface); this page says how they behave.
 
 **Contents:** [The three scopes](#the-three-scopes) · [Values and keys](#values-and-keys) · [Quotas](#quotas) ·
-[storage.save and the game's saves](#storagesave-and-the-games-saves) · [Migrating your data](#migrating-your-data) ·
+[save and the game's saves](#save-and-the-games-saves) · [Migrating your data](#migrating-your-data) ·
 [Testing it](#testing-it) · [On the disk](#on-the-disk) · [For the launcher](#for-the-launcher) ·
 [What a game run must confirm](#what-a-game-run-must-confirm)
 
@@ -18,45 +20,56 @@ this PC", low risk). The members are listed in [the reference](reference.md#stor
 
 | Scope | Lives | For | Quota |
 |---|---|---|---|
-| `storage.global` | With the mod, for all play on this PC | Caches, records, totals across every save | 16 MB |
-| `storage.profile` | With the mod list the game was started with | Settings-like state for one set of mods | 4 MB |
-| `storage.save` | With the save slot | Anything that is part of a playthrough | 4 MB a slot |
+| `global` | With the mod, for all play on this PC | Caches, records, totals across every save | 16 MB |
+| `profile` | With the mod list the game was started with | Settings-like state for one set of mods | 4 MB |
+| `save` | With the save slot | Anything that is part of a playthrough | 4 MB a slot |
 
-Each has the same members: `get(key)`, `set(key, value)`, `remove(key)`, `keys()`, `used()`, `schema()` and
-`setSchema(n)`; `storage.save` also has `slot()`, the slot its data belongs to.
+Each is a `Store`: `get(key)`, `has(key)`, `set(key, value)`, `remove(key)`, `keys()`, `usedBytes()`, `dataVersion()`
+and `setDataVersion(n)`. `save` also has `slot()`, the slot its data belongs to, and the event `loaded`, which fires when
+a slot's data becomes current ([below](#save-and-the-games-saves)).
 
 ```js
-const { storage } = longshot;
+import { global, profile, save } from "longshot/storage";   // or: import storage from "longshot/storage"
 
-const seen = storage.save.get("seen") ?? {};          // null when the key has none
+const seen = save.get("seen") ?? {};                  // null when the key has none
 seen[mapName] = true;
-storage.save.set("seen", seen);                       // a copy is kept
+save.set("seen", seen);                               // a copy is kept
 
-storage.global.set("bestTime", Math.min(time, storage.global.get("bestTime") ?? Infinity));
-storage.profile.get("showTimer") ?? true;
-storage.global.remove("oldCache");
-storage.save.keys();                                  // ["seen"], in byte order
+global.set("bestTime", Math.min(time, global.get("bestTime") ?? Infinity));
+profile.get("showTimer") ?? true;
+if (global.has("oldCache")) global.remove("oldCache");
+save.keys();                                          // ["seen"], in byte order
 ```
+
+In TypeScript a value is `Value` (`import type { Value, Store } from "longshot"`); `get` returns a `Value`, so give it
+your shape with a check or an `as`. The functions are plain: `const { get } = save` works, and a function written
+against a `Store` takes any of the three.
+
+**The name `global`.** Lua 5.5 makes `global` a keyword for its global declarations. The scope keeps the name: the Lua
+adapter (after 1.0) is built with Lua's `LUA_COMPAT_GLOBAL`, under which `global` is a keyword only where a declaration
+starts, so `storage.global.get(k)` reads the same in Lua as in JavaScript (failing that, Lua would write
+`storage["global"]`). Each scope is a table there, its functions called with `.`, no `self`.
 
 A **profile** is, until the launcher has profiles, the mod list the launcher started the game with (`HOS_MODS_LIST`,
 one per launcher instance); a game started without one shares the profile "default". When profiles come, each is a
 list of its own, and the data stays where it is.
 
-Every call answers at once: reads come from memory, and writes go to the disk in the background. `storage.global` and
-`storage.profile` are written about a second after their last change, and when the game closes; `storage.save` is
-written when the game saves (below).
+Every call answers at once: reads come from memory, and writes go to the disk in the background. `global` and `profile`
+are written about a second after their last change, and when the game closes; `save` is written when the game saves
+(below).
 
 ## Values and keys
 
 A value is JSON's data: `null`, a boolean, a finite number, a string, a list of values, or a plain object of string
 keys and values ([the reference's Values](reference.md#values)). What JSON cannot hold as it is, is refused with
-`BadArgument` naming where it is, never quietly changed or dropped: `undefined` (also as an object's property: leave
+`ArgumentError` naming where it is, never quietly changed or dropped: `undefined` (also as an object's property: leave
 it out, or use `null`), functions, symbols, BigInts, `NaN` and the infinities, strings with a lone surrogate, arrays
 with holes, and objects that are not plain (`Map`, `Set`, `Date`, class instances, typed arrays, handles, proxies).
 Store a `Map` as `Object.fromEntries(map)` or `[...map]`, a `Date` as `date.getTime()`.
 
 - `get` returns a **fresh copy** each time: changing it changes nothing stored until you `set` it again.
-- `set(key, null)` removes the key, as `remove(key)` does; `get` of a key with no value is `null`.
+- `set(key, null)` removes the key, as `remove(key)` does; `get` of a key with no value is `null`, and `has(key)` is
+  false.
 - `-0` comes back as `0`, and an object's keys come back in JavaScript's own order (whole-number keys first).
 - A key is 1 to 256 bytes of UTF-8 text. A value is at most 262,144 bytes as JSON text, and at most 64 lists and
   objects deep.
@@ -68,71 +81,82 @@ small, and split big data over several keys.
 
 | | Limit | Past it |
 |---|---|---|
-| `storage.global` | 16,777,216 bytes a mod | `LimitExceeded`, and nothing changes |
-| `storage.profile` | 4,194,304 bytes a mod and list | the same |
-| `storage.save` | 4,194,304 bytes a mod and slot | the same |
+| `global` | 16,777,216 bytes a mod | `QuotaError` (its `scope` says which), and nothing changes |
+| `profile` | 4,194,304 bytes a mod and list | the same |
+| `save` | 4,194,304 bytes a mod and slot | the same |
 | Keys in one scope | 8,192 | the same |
-| One value | 262,144 bytes as JSON | `BadArgument` |
+| One value | 262,144 bytes as JSON | `ArgumentError` |
 
-A scope's size is each key's bytes and its value's JSON text, added up; `used()` says it. A change that does not make a
+A scope's size is each key's bytes and its value's JSON text, added up; `usedBytes()` says it. A change that does not make a
 scope bigger is always allowed, so a scope found over its quota (written by a version with a bigger one) can still be
 cleaned up.
 
-## storage.save and the game's saves
+## save and the game's saves
 
-`storage.save` holds the data of the playthrough that is running. The game's save is the truth, and the mod's data
+`save` holds the data of the playthrough that is running. The game's save is the truth, and the mod's data
 follows it:
 
-- **Changes are kept in memory** until the game saves. Nothing of `storage.save` is on the disk before that.
+- **Changes are kept in memory** until the game saves. Nothing of `save` is on the disk before that.
 - **When the game asks to save**, the data is taken as it is at that frame; **when the game has written its save
   file**, that data is committed to the same slot. A crash between the two leaves the slot's last committed data,
   as the game's own save would be.
-- **When the game loads a slot** (the file select), `storage.save` holds that slot's committed data, and `slot()`
-  says which.
+- **When the game loads a slot** (the file select), `save` holds that slot's committed data, `slot()` says which,
+  and `save.loaded` fires.
 - **When the game goes back to its save** (reading the slot's save file again, as loading it does), changes since the
-  last save are dropped with the game's: a tracker never gets ahead of the save.
-- **On the title screen** there is no playthrough: `storage.save` is empty and `slot()` is `null`, and a new game
-  starts empty. (The game does not say yet when it is on the title screen: until the `game.state` service lands,
+  last save are dropped with the game's: a tracker never gets ahead of the save. `save.loaded` fires.
+- **On the title screen** there is no playthrough: `save` is empty, `slot()` is `null`, `save.loaded` fires with
+  `slot: null`, and a new game starts empty. (The game does not say yet when it is on the title screen: until the `game.state` service lands,
   see [below](#what-a-game-run-must-confirm).)
 - **A new game** has no slot until its first save: `slot()` is `null`, and the data is kept until then.
 - **A slot deleted** takes its mod data along, and **a slot copied** by the launcher too ([For the
   launcher](#for-the-launcher)). A copy the game makes by reading one slot and saving it as another carries the data
   as a load and a save do.
 
-So data that must survive belongs in `storage.save` only if it should also go back with the game; a count that must
-never go back (how many times anything happened on this PC) belongs in `storage.global`.
+So data that must survive belongs in `save` only if it should also go back with the game; a count that must never go
+back (how many times anything happened on this PC) belongs in `global`.
 
-The game can load a slot at any frame. Read `storage.save` when you need it rather than keeping a copy in a variable:
-`get` of a small value is cheap. A mod that keeps one should compare `storage.save.slot()` and `schema()` before
-trusting it.
+**`save.loaded`** (an event, needing `storage`) fires whenever `save`'s data becomes another slot's or none: a slot
+loaded or read again, a new game started in a slot while another was loaded, the title screen. Its payload is
+`{ slot: number | null }`. It fires at the acquire phase of that frame, after `frame` and before `update`, so a listener
+can migrate or re-read the data and that frame's `update` already sees the result. It does not fire for a save: saving
+keeps the data as it is. The data is current from the start of that frame: a read in `frame` sees it too.
+
+```js
+import { save } from "longshot/storage";
+let cache = save.get("seen") ?? {};
+save.loaded.on(() => { cache = save.get("seen") ?? {}; });   // another slot: drop what was kept
+```
 
 ## Migrating your data
 
-Each scope carries a **schema number**, yours: 0 until you set one. When your data changes shape between versions,
-give the new shape a new number and migrate data that has an older one:
+Each scope carries a **data version**, a number of yours: 0 until you set one. When your data changes shape between
+versions, give the new shape a new number and migrate data that has an older one:
 
 ```js
-const SCHEMA = 2;
+const DATA_VERSION = 2;
 function migrateSave() {
-  const from = storage.save.schema();
-  if (from === SCHEMA) return;
+  const from = save.dataVersion();
+  if (from === DATA_VERSION) return;
   if (from === 1) {                               // 0.1.0 kept a list of names; 0.2.0 keeps { name: frame }
-    const done = storage.save.get("done") ?? [];
-    storage.save.set("firstDone", Object.fromEntries(done.map((n) => [n, 0])));
-    storage.save.remove("done");
+    const done = save.get("done") ?? [];
+    save.set("firstDone", Object.fromEntries(done.map((n) => [n, 0])));
+    save.remove("done");
   }
-  storage.save.setSchema(SCHEMA);
+  save.setDataVersion(DATA_VERSION);
 }
+migrateSave();                  // a slot may be loaded when the mod starts
+save.loaded.on(migrateSave);    // and another one after every load
 ```
 
-`storage.global` and `storage.profile` can be migrated once, when the entry module runs. `storage.save` is a different
-slot's data after every load, so check it where you use it (the [save-tally example](../../modapi/examples/save-tally)
-does it at every `update`; `schema()` is cheap).
+`global` and `profile` can be migrated once, when the entry module runs. `save` is a different slot's data after every
+load: migrate it when the mod starts and at `save.loaded`, as the [save-tally example](../../modapi/examples/save-tally)
+does. A function that migrates one `Store` can take any of the three.
 
 Data written by a **newer version of your mod** than the one running (a player went back a version) is never handed to
-the older one: every call on that scope throws `NewerData`, naming both versions, and the file is kept exactly as it is,
-for the newer version to find again. The same holds for data from a newer Longshot. Catch it if your mod can work
-without that scope.
+the older one: every call on that scope throws `NewerDataError`, whose `scope` and `version` say which scope and which
+version wrote it (its message names both versions), and the file is kept exactly as it is, for the newer version to find
+again. The same holds for data from a newer Longshot (its `version` is the mod version in the file, or `unknown`).
+Catch it if your mod can work without that scope.
 
 ## Testing it
 
@@ -140,13 +164,13 @@ The fake game keeps storage the way the game does, and a test drives the game's 
 
 | Call | What it does |
 |---|---|
-| `game.saveGame(slot)` | The game saves into the slot (default: the playthrough's own, else 0): `storage.save` is committed to it |
-| `game.loadSlot(slot)` | The game loads the slot: `storage.save` holds its committed data |
-| `game.reload()` | The game goes back to its last save: changes since are dropped |
+| `game.saveGame(slot)` | The game saves into the slot (default: the playthrough's own, else 0): `save` is committed to it |
+| `game.loadSlot(slot)` | The game loads the slot: `save` holds its committed data, and `save.loaded` fires at the next frame |
+| `game.reload()` | The game goes back to its last save: changes since are dropped (`save.loaded` fires) |
 | `game.copySlot(from, to)`, `game.deleteSlot(slot)` | As the launcher or the file select does it |
-| `game.toTitle()` | The title screen: no playthrough |
+| `game.toTitle()` | The title screen: no playthrough (`save.loaded` fires with `slot: null`, when it was not there already) |
 | `game.storedData(scope, slot)` | What is stored, as plain values: `"global"`, `"profile"`, `"save"` (the playthrough's), or `"save"` and a slot (that slot's committed data) |
-| `game.seedStorage(scope, data, { schema, modVersion, slot })` | Data as an earlier (or later) version of the mod left it |
+| `game.seedStorage(scope, data, { dataVersion, modVersion, slot })` | Data as an earlier (or later) version of the mod left it |
 | `new FakeGame({ modDir: game.modDir, manifest: game.manifest, storage: game.storageSnapshot() })` | A restart: the same disk, a new run |
 
 [save-tally's tests](../../modapi/examples/save-tally/test/tally.test.js) use each of them.
@@ -157,9 +181,9 @@ Under the user folder, beside the game's `save` folder and never inside it:
 
 ```
 <user folder>/modstore/
-  global/<owner>~<name>.json                         storage.global
-  profile/<list>/<owner>~<name>.json                 storage.profile; <list> is "default" or "list-<16 hex digits>"
-  save/<user id>/slot_NN/<owner>~<name>.json         storage.save of save slot NN
+  global/<owner>~<name>.json                         global
+  profile/<list>/<owner>~<name>.json                 profile; <list> is "default" or "list-<16 hex digits>"
+  save/<user id>/slot_NN/<owner>~<name>.json         save, of save slot NN
 ```
 
 The user folder is the one the game keeps its saves in (`~/.local/share/longshot` on Linux, `%APPDATA%\Longshot`
@@ -167,12 +191,12 @@ with the launcher on Windows: [where Longshot keeps saves](../saves.md#where-lon
 one mod's scope, as JSON:
 
 ```json
-{"format":1,"mod":"local/save-tally","modVersion":"0.2.0","scope":"save","slot":0,"schema":2,"data":{
+{"format":1,"mod":"local/save-tally","modVersion":"0.2.0","scope":"save","slot":0,"dataVersion":2,"data":{
 "firstDone":{"example.first-goal":1}
 }}
 ```
 
-`format` is Longshot's (1); `modVersion` the version of the mod that wrote it; `schema` the mod's own number; `data`
+`format` is Longshot's (1); `modVersion` the version of the mod that wrote it; `dataVersion` the mod's own number; `data`
 the keys, in byte order, one a line. A profile's file also names its list (`"profile"`). A file is written whole or
 not at all (written beside itself as `.hosnew`, flushed, then moved over the old one). One that cannot be read as such
 a file is kept aside as `<file>.bad` and the scope starts empty, with a warning in the game's log.
@@ -205,7 +229,7 @@ Written and tested without the game. These rest on the game's own save code and 
   `slot_NN/progress.sav`: an open for reading is a load, a write that ends (or a rename onto it) a save, a slot folder
   or `progress.sav` made anew while another slot is loaded a new game, and a deletion a deletion. If the file select
   reads every slot's `progress.sav` to show it (rather than `caption.sav`), or the game loads a slot it read earlier
-  without reading it again, `slot()` would name the wrong slot.
+  without reading it again, `slot()` would name the wrong slot, and `save.loaded` would fire for a slot that was only shown.
 - **Going back after a game over.** The data goes back exactly when the game reads its save file again. If the game
   restores from a copy in memory instead, the mod's data would not go back with it.
 - **Copies in the game.** If the game copies a slot by making the other slot's files anew while one is loaded, the

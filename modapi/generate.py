@@ -72,6 +72,8 @@ RESERVED = set("""
 """.split())
 # (on and off are an event's and a subscription's; constructor and the other Object.prototype names, and then, would
 #  shadow or confuse what every JavaScript object already has; default is a module's default export)
+# (global is not here although Lua 5.5 reserves it: storage.global keeps the name, and the Lua adapter is to be built
+#  with LUA_COMPAT_GLOBAL, where it is a keyword only at the start of a declaration; modapi/schema/storage.global.toml)
 
 # Type names the outputs already use, or that would shadow a JavaScript global in the declarations
 RESERVED_TYPES = set("""
@@ -300,7 +302,7 @@ def load():
 
     # types
     types = raw["types.toml"]
-    keys("types.toml", types, [], ["record", "enum", "unit"])
+    keys("types.toml", types, [], ["record", "enum", "unit", "interface"])
     records, enums, units = {}, {}, {}
     taken = set()
     for kind, store in (("unit", units), ("enum", enums), ("record", records)):
@@ -374,6 +376,119 @@ def load():
     errs = {e["name"] for e in s["thrown"]}
     phases = {p["name"]: p for p in s["phases"]}
 
+    def parse_function(where, f, ns):
+        """A [[function]] table: its checks, its params, result and errors. ns is its namespace (None for an
+        interface's: its path and feature are its binding's, made when a namespace implements it)."""
+        keys(where, f, ["name", "since", "permission", "contexts", "doc"],
+             ["params", "returns", "throws", "cache", "unknown_name"])
+        member_name(where, f["name"])
+        check_since(where, f["since"], version)
+        if f["permission"] != "none" and f["permission"] not in perms:
+            fail(where, "unknown permission '%s' (declare it in api.toml, or 'none')" % f["permission"])
+        if not f["contexts"] or set(f["contexts"]) - ctxs:
+            fail(where, "contexts must name some of %s" % ", ".join(sorted(ctxs)))
+        if ns not in (ROOT_NS, "log") and f["contexts"] != ["mod"]:   # (an interface's too: its bindings are game data)
+            fail(where, "only longshot and log are callable from a worker (spec 7.4)")
+        params, pseen = [], set()
+        for j, p in enumerate(f.get("params", [])):
+            pw = "%s param %s" % (where, p.get("name"))
+            keys(pw, p, ["name", "type", "doc"], ["variadic"])
+            member_name(pw, p["name"])
+            if p["name"] in pseen:
+                fail(pw, "declared twice")
+            pseen.add(p["name"])
+            t = parse_type(pw, p["type"], records, enums, units)
+            if t["kind"] in ("record", "list", "bytes") or (t["kind"] == "optional"):
+                fail(pw, "%s parameters are not supported by the bindings yet" % type_text(t))
+            variadic = bool(p.get("variadic", False))
+            if variadic and j != len(f["params"]) - 1:
+                fail(pw, "only the last parameter can be variadic")
+            if variadic and t["kind"] != "value":
+                fail(pw, "only a 'value' parameter can be variadic (log's parts)")
+            # a `value` that is not variadic is a structured value: data, crossing as JSON text (api.toml [value])
+            structured = t["kind"] == "value" and not variadic
+            if structured and s["value"] is None:
+                fail(pw, "a structured 'value' parameter needs api.toml's [value] limits")
+            params.append({"name": p["name"], "type": t, "doc": text(pw, p["doc"]), "variadic": variadic,
+                           "structured": structured})
+        returns = None
+        if "returns" in f:
+            keys(where + " returns", f["returns"], ["type", "doc"])
+            returns = {"type": parse_type(where + " returns", f["returns"]["type"], records, enums, units),
+                       "doc": text(where + " returns", f["returns"]["doc"])}
+            rt = returns["type"]
+            if rt["kind"] in ("bytes", "feature") or (rt["kind"] == "list" and rt["of"]["kind"] not in LIST_ITEMS):
+                fail(where, "%s returns are not supported by the bindings yet (a list result holds %s)"
+                     % (type_text(rt), ", ".join(sorted(LIST_ITEMS))))
+            if rt["kind"] == "value" and s["value"] is None:
+                fail(where, "a 'value' result needs api.toml's [value] limits")
+            rec = record_of(returns["type"])
+            if rec and records[rec].get("options"):
+                fail(where, "an options record is only an argument")
+        cache = f.get("cache")
+        if cache is not None:
+            if cache != "frame":
+                fail(where, "cache is \"frame\" (the same frozen result within a game frame) or absent")
+            if params or not returns or not record_of(returns["type"]):
+                fail(where, "a function cached per frame takes nothing and returns a record (or nothing)")
+            if "frame" not in {x["name"] for x in records[record_of(returns["type"])]["fields"]}:
+                fail(where, "a record cached per frame carries its `frame`")
+        throws = f.get("throws", [])
+        for e in throws:
+            if e not in errs:
+                fail(where, "throws unknown error '%s'" % e)
+        unknown = f.get("unknown_name")
+        if (unknown is not None) != (NEEDED_ERRORS["unknown"] in throws):
+            fail(where, "a function that throws %s says which list and which argument (unknown_name), and only it"
+                 % NEEDED_ERRORS["unknown"])
+        if unknown is not None:
+            keys(where + " unknown_name", unknown, ["list", "param"])
+            text(where + " unknown_name.list", unknown["list"])
+            idx = [k for k, p in enumerate(params) if p["name"] == unknown["param"] and not p["variadic"]
+                   and p["type"]["kind"] == "string"]
+            if not idx:
+                fail(where, "unknown_name.param names none of its string parameters")
+            unknown = {"list": unknown["list"], "param": unknown["param"], "index": idx[0]}
+        implied = [NEEDED_ERRORS["argument"], NEEDED_ERRORS["context"]] \
+            + ([NEEDED_ERRORS["permission"]] if f["permission"] != "none" else []) \
+            + ([NEEDED_ERRORS["feature"]] if ns != ROOT_NS else [])
+        path = f["name"] if ns in (ROOT_NS, None) else ns + "." + f["name"]
+        return {
+            "name": f["name"], "path": path, "since": f["since"], "permission": f["permission"],
+            "contexts": f["contexts"], "doc": text(where, f["doc"]), "params": params, "returns": returns,
+            "throws": sorted(set(throws) | set(implied), key=lambda e: [x["name"] for x in s["thrown"]].index(e)),
+            "feature": None if ns in (ROOT_NS, None) else path, "cache": cache, "unknown_name": unknown,
+            "interface": None, "binding": None}
+
+    # interfaces (types.toml [[interface]]): functions defined once and bound by each namespace that `implements` one,
+    # so its bindings are objects (Lua: tables) with the same members, each a plain function (no `this`, no `self`)
+    s["interfaces"] = []
+    for i, it in enumerate(types.get("interface", [])):
+        where = "types.toml [[interface]] #%d" % (i + 1)
+        keys(where, it, ["name", "since", "doc", "function"])
+        name = text(where + ".name", it["name"])
+        if not TYPENAME.match(name) or name in taken:
+            fail(where, "'%s' is not a new UpperCamelCase type name" % name)
+        if name in RESERVED_TYPES or name in {e["name"] for e in s["errors"]}:
+            fail(where, "'%s' is taken (by the outputs, an error class or a JavaScript global)" % name)
+        taken.add(name)
+        check_since(where, it["since"], version)
+        fns, fseen = [], set()
+        for j, f in enumerate(it["function"]):
+            fw = "%s [[interface.function]] #%d" % (where, j + 1)
+            if not isinstance(f, dict) or f.get("name") in fseen:
+                fail(fw, "declared twice, or not a table")
+            fseen.add(f["name"])
+            fn = parse_function(fw, f, None)
+            if fn["cache"]:
+                fail(fw, "an interface's function is not cached per frame")
+            fns.append(fn)
+        if not fns:
+            fail(where, "an interface has functions")
+        s["interfaces"].append({"name": name, "since": it["since"], "doc": text(where + ".doc", it["doc"]),
+                                "functions": fns, "bindings": []})
+    interfaces = {x["name"]: x for x in s["interfaces"]}
+
     # namespaces
     s["namespaces"] = []
     files_used = {"api.toml", "types.toml"}
@@ -384,7 +499,7 @@ def load():
         files_used.add(fname)
         d = raw[fname]
         keys(fname, d, ["namespace"], ["function", "event", "constant"])
-        keys(fname + " [namespace]", d["namespace"], ["name", "since", "doc"], ["module"])
+        keys(fname + " [namespace]", d["namespace"], ["name", "since", "doc"], ["module", "implements"])
         if d["namespace"]["name"] != ns:
             fail(fname, "[namespace] name must be '%s'" % ns)
         for part in ns.split("."):
@@ -402,10 +517,25 @@ def load():
         check_since(fname, d["namespace"]["since"], version)
         out = {"name": ns, "module": module, "parent": parent, "member": ns.split(".")[-1],
                "since": d["namespace"]["since"], "doc": text(fname + ".doc", d["namespace"]["doc"]),
-               "functions": [], "events": [], "constants": []}
+               "functions": [], "events": [], "constants": [], "implements": d["namespace"].get("implements")}
         seen = set(n.split(".")[-1] for n in ns_names if "." in n and n.rsplit(".", 1)[0] == ns)
         if ns == ROOT_NS:
             seen |= {e["name"] for e in s["errors"]}
+        # an interface's functions first, bound to this namespace: each its own path and feature ("storage.global.get"),
+        # one service for every binding (lsapi_impl_<interface>_<name>, told which binding)
+        if out["implements"] is not None:
+            iface = interfaces.get(out["implements"])
+            if iface is None:
+                fail(fname, "implements '%s', which is no [[interface]] of types.toml" % out["implements"])
+            if ns == ROOT_NS:
+                fail(fname, "the module longshot's namespace implements nothing")
+            for f in iface["functions"]:
+                if f["name"] in seen:
+                    fail(fname, "'%s' of %s is already a member of %s" % (f["name"], iface["name"], ns))
+                seen.add(f["name"])
+                out["functions"].append(dict(f, path=ns + "." + f["name"], feature=ns + "." + f["name"],
+                                             interface=iface["name"], binding=len(iface["bindings"])))
+            iface["bindings"].append(ns)
 
         for i, c in enumerate(d.get("constant", [])):
             where = "%s [[constant]] #%d" % (fname, i + 1)
@@ -432,88 +562,10 @@ def load():
 
         for i, f in enumerate(d.get("function", [])):
             where = "%s [[function]] #%d" % (fname, i + 1)
-            keys(where, f, ["name", "since", "permission", "contexts", "doc"],
-                 ["params", "returns", "throws", "cache", "unknown_name"])
-            member_name(where, f["name"])
-            if f["name"] in seen:
-                fail(where, "'%s' is already a member of %s" % (f["name"], ns))
-            seen.add(f["name"])
-            check_since(where, f["since"], version)
-            if f["permission"] != "none" and f["permission"] not in perms:
-                fail(where, "unknown permission '%s' (declare it in api.toml, or 'none')" % f["permission"])
-            if not f["contexts"] or set(f["contexts"]) - ctxs:
-                fail(where, "contexts must name some of %s" % ", ".join(sorted(ctxs)))
-            if ns not in (ROOT_NS, "log") and f["contexts"] != ["mod"]:
-                fail(where, "only longshot and log are callable from a worker (spec 7.4)")
-            params, pseen = [], set()
-            for j, p in enumerate(f.get("params", [])):
-                pw = "%s param %s" % (where, p.get("name"))
-                keys(pw, p, ["name", "type", "doc"], ["variadic"])
-                member_name(pw, p["name"])
-                if p["name"] in pseen:
-                    fail(pw, "declared twice")
-                pseen.add(p["name"])
-                t = parse_type(pw, p["type"], records, enums, units)
-                if t["kind"] in ("record", "list", "bytes") or (t["kind"] == "optional"):
-                    fail(pw, "%s parameters are not supported by the bindings yet" % type_text(t))
-                variadic = bool(p.get("variadic", False))
-                if variadic and j != len(f["params"]) - 1:
-                    fail(pw, "only the last parameter can be variadic")
-                if variadic and t["kind"] != "value":
-                    fail(pw, "only a 'value' parameter can be variadic (log's parts)")
-                # a `value` that is not variadic is a structured value: data, crossing as JSON text (api.toml [value])
-                structured = t["kind"] == "value" and not variadic
-                if structured and s["value"] is None:
-                    fail(pw, "a structured 'value' parameter needs api.toml's [value] limits")
-                params.append({"name": p["name"], "type": t, "doc": text(pw, p["doc"]), "variadic": variadic,
-                               "structured": structured})
-            returns = None
-            if "returns" in f:
-                keys(where + " returns", f["returns"], ["type", "doc"])
-                returns = {"type": parse_type(where + " returns", f["returns"]["type"], records, enums, units),
-                           "doc": text(where + " returns", f["returns"]["doc"])}
-                rt = returns["type"]
-                if rt["kind"] in ("bytes", "feature") or (rt["kind"] == "list" and rt["of"]["kind"] not in LIST_ITEMS):
-                    fail(where, "%s returns are not supported by the bindings yet (a list result holds %s)"
-                         % (type_text(rt), ", ".join(sorted(LIST_ITEMS))))
-                if rt["kind"] == "value" and s["value"] is None:
-                    fail(where, "a 'value' result needs api.toml's [value] limits")
-                rec = record_of(returns["type"])
-                if rec and records[rec].get("options"):
-                    fail(where, "an options record is only an argument")
-            cache = f.get("cache")
-            if cache is not None:
-                if cache != "frame":
-                    fail(where, "cache is \"frame\" (the same frozen result within a game frame) or absent")
-                if params or not returns or not record_of(returns["type"]):
-                    fail(where, "a function cached per frame takes nothing and returns a record (or nothing)")
-                if "frame" not in {x["name"] for x in records[record_of(returns["type"])]["fields"]}:
-                    fail(where, "a record cached per frame carries its `frame`")
-            throws = f.get("throws", [])
-            for e in throws:
-                if e not in errs:
-                    fail(where, "throws unknown error '%s'" % e)
-            unknown = f.get("unknown_name")
-            if (unknown is not None) != (NEEDED_ERRORS["unknown"] in throws):
-                fail(where, "a function that throws %s says which list and which argument (unknown_name), and only it"
-                     % NEEDED_ERRORS["unknown"])
-            if unknown is not None:
-                keys(where + " unknown_name", unknown, ["list", "param"])
-                text(where + " unknown_name.list", unknown["list"])
-                idx = [k for k, p in enumerate(params) if p["name"] == unknown["param"] and not p["variadic"]
-                       and p["type"]["kind"] == "string"]
-                if not idx:
-                    fail(where, "unknown_name.param names none of its string parameters")
-                unknown = {"list": unknown["list"], "param": unknown["param"], "index": idx[0]}
-            implied = [NEEDED_ERRORS["argument"], NEEDED_ERRORS["context"]] \
-                + ([NEEDED_ERRORS["permission"]] if f["permission"] != "none" else []) \
-                + ([NEEDED_ERRORS["feature"]] if ns != ROOT_NS else [])
-            path = f["name"] if ns == ROOT_NS else ns + "." + f["name"]
-            out["functions"].append({
-                "name": f["name"], "path": path, "since": f["since"], "permission": f["permission"],
-                "contexts": f["contexts"], "doc": text(where, f["doc"]), "params": params, "returns": returns,
-                "throws": sorted(set(throws) | set(implied), key=lambda e: [x["name"] for x in s["thrown"]].index(e)),
-                "feature": None if ns == ROOT_NS else path, "cache": cache, "unknown_name": unknown})
+            if f.get("name") in seen:
+                fail(where, "'%s' is already a member of %s" % (f.get("name"), ns))
+            seen.add(f.get("name"))
+            out["functions"].append(parse_function(where, f, ns))
 
         for i, e in enumerate(d.get("event", [])):
             where = "%s [[event]] #%d" % (fname, i + 1)
@@ -541,6 +593,9 @@ def load():
                                   "thread": phases[e["phase"]]["thread"], "order": e["order"],
                                   "payload": e["payload"], "doc": text(where, e["doc"]), "feature": path})
         s["namespaces"].append(out)
+    for it in s["interfaces"]:
+        if not it["bindings"]:
+            fail("interface " + it["name"], "no namespace implements it; declare it with its first user")
     unused = set(raw) - files_used
     if unused:
         fail("modapi/schema", "file(s) not in api.toml's namespaces: %s" % ", ".join(sorted(unused)))
@@ -651,13 +706,15 @@ def check_c_names(s):
             if c_name in seen:
                 fail(where, "its C name '%s' clashes with %s" % (c_name, seen[c_name]))
             seen[c_name] = where
-    types = [(c_ident(x["name"]), "type " + x["name"]) for x in s["enums"] + s["records"]]
+    types = [(c_ident(x["name"]), "type " + x["name"]) for x in s["enums"] + s["records"] + s["interfaces"]] \
+        + [(c_ident(x["name"]) + "_binding", "interface %s's bindings" % x["name"]) for x in s["interfaces"]]
     for c_name, where in types:
         if c_name in C_BUILTIN_TYPES or c_name in C_SCRATCH:
             fail(where, "its C name lsapi_%s is taken by the bindings" % c_name)
     unique(types, "types")
-    unique([(c_ident(f["path"]), "function " + f["path"]) for n in s["namespaces"] for f in n["functions"]],
-           "functions")
+    unique([(c_ident(f["path"]), "function " + f["path"]) for n in s["namespaces"] for f in n["functions"]]
+           + [(c_ident(it["name"]) + "_" + c_ident(f["name"]), "interface function %s.%s" % (it["name"], f["name"]))
+              for it in s["interfaces"] for f in it["functions"]], "functions")
     unique([(c_upper(e["path"]), "event " + e["path"]) for n in s["namespaces"] for e in n["events"]], "events")
     unique([(c_upper(f["name"]), "feature " + f["name"]) for f in s["features"]], "features")
     unique([(c_upper(p["name"]), "permission " + p["name"]) for p in s["permissions"]], "permissions")
@@ -1156,26 +1213,44 @@ def emit_header(s):
     for i, f in enumerate(fns):
         w("    LSAPI_FN_%s%s,\n" % (c_upper(f["path"]), " = 0" if i == 0 else ""))
     w("    LSAPI_FN_COUNT\n} lsapi_function_id;\n\n")
+    def impl_args(f, first):
+        args = ["lsapi_ctx *ctx"] + first
+        for p in f["params"]:
+            if p["variadic"]:
+                args.append("const %s *%s, size_t %s_count" % (c_type(p["type"]), c_ident(p["name"]),
+                                                                c_ident(p["name"])))
+            elif p["structured"]:
+                args.append("lsapi_json %s" % c_ident(p["name"]))
+            else:
+                args.append("%s %s" % (c_type(p["type"]), c_ident(p["name"])))
+        if f["returns"]:
+            t = f["returns"]["type"]
+            if t["kind"] == "optional":
+                args.append("bool *present")
+                t = t["of"]
+            args.append("%s *out" % c_result_type(t))
+        return ", ".join(args)
+
     for n in nss:
         for f in n["functions"]:
+            if f["interface"]:
+                continue
             w(c_comment("%s %s: %s Permission: %s. Since %s." % (n["module"], f["path"], " ".join(f["doc"].split()),
                                                                  f["permission"], f["since"])))
-            args = ["lsapi_ctx *ctx"]
-            for p in f["params"]:
-                if p["variadic"]:
-                    args.append("const %s *%s, size_t %s_count" % (c_type(p["type"]), c_ident(p["name"]),
-                                                                    c_ident(p["name"])))
-                elif p["structured"]:
-                    args.append("lsapi_json %s" % c_ident(p["name"]))
-                else:
-                    args.append("%s %s" % (c_type(p["type"]), c_ident(p["name"])))
-            if f["returns"]:
-                t = f["returns"]["type"]
-                if t["kind"] == "optional":
-                    args.append("bool *present")
-                    t = t["of"]
-                args.append("%s *out" % c_result_type(t))
-            w("lsapi_status lsapi_impl_%s(%s);\n" % (c_ident(f["path"]), ", ".join(args)))
+            w("lsapi_status lsapi_impl_%s(%s);\n" % (c_ident(f["path"]), impl_args(f, [])))
+    for it in s["interfaces"]:
+        ii, iu = c_ident(it["name"]), c_upper(it["name"])
+        w("\n" + c_comment("The interface %s: %s Its functions are written once, for every namespace that binds it (%s), "
+                          "and told which binding was called. Since %s." % (it["name"], " ".join(it["doc"].split()),
+                                                                           ", ".join(it["bindings"]), it["since"])))
+        enum_block("lsapi_%s_binding" % ii, "LSAPI_%s_" % iu, [c_upper(b) for b in it["bindings"]], it["bindings"])
+        w("/* Each binding's namespace (\"%s\"), by lsapi_%s_binding. */\n" % (it["bindings"][0], ii))
+        w("extern const char *const lsapi_%s_bindings[LSAPI_%s_COUNT];\n" % (ii, iu))
+        for f in it["functions"]:
+            w(c_comment("%s.%s: %s Permission: %s." % (it["name"], f["name"], " ".join(f["doc"].split()),
+                                                      f["permission"])))
+            w("lsapi_status lsapi_impl_%s_%s(%s);\n" % (ii, c_ident(f["name"]),
+                                                     impl_args(f, ["lsapi_%s_binding binding" % ii])))
     w("\n")
     w("typedef lsapi_status (*lsapi_thunk)(lsapi_ctx *ctx, const lsapi_value *args, size_t argc, lsapi_result *res,\n"
       "                                    lsapi_scratch *scratch);\n")
@@ -1234,6 +1309,9 @@ def emit_header(s):
 
     # ---- the implementation ----
     w("#ifdef LSAPI_IMPLEMENTATION\n\n")
+    for it in s["interfaces"]:
+        w("const char *const lsapi_%s_bindings[LSAPI_%s_COUNT] = { %s };\n\n"
+          % (c_ident(it["name"]), c_upper(it["name"]), ", ".join(c_str(b) for b in it["bindings"])))
     w("const char *const lsapi_status_names[LSAPI_STATUS_COUNT] = {\n    \"\",\n")
     for e in s["thrown"]:
         w("    %s,\n" % c_str(e["name"]))
@@ -1472,7 +1550,11 @@ def emit_header(s):
             elif not variadic:
                 w("    if (argc != %d) {\n        res->arg = argc < %d ? (int)argc : %d;\n"
                   "        return %s;\n    }\n" % (len(fixed), len(fixed), len(fixed), E_ARG))
+            impl = ci
             call = ["ctx"]
+            if f["interface"]:
+                impl = c_ident(f["interface"]) + "_" + c_ident(f["name"])
+                call.append("LSAPI_%s_%s" % (c_upper(f["interface"]), c_upper(n["name"])))
             for i, p in enumerate(fixed):
                 t = base_type(p["type"])
                 a = "a%d" % i
@@ -1515,7 +1597,7 @@ def emit_header(s):
                     w("    bool present = false;\n")
                     call.append("&present")
                 call.append("&" + var)
-                w("    st = lsapi_done(lsapi_impl_%s(%s));\n" % (ci, ", ".join(call)))
+                w("    st = lsapi_done(lsapi_impl_%s(%s));\n" % (impl, ", ".join(call)))
                 w(after)
                 check = valid_expr(inner, var)
                 if check:
@@ -1529,9 +1611,9 @@ def emit_header(s):
             else:
                 w("    (void)scratch;\n")
                 if after:
-                    w("    st = lsapi_done(lsapi_impl_%s(%s));\n%s    return st;\n}\n\n" % (ci, ", ".join(call), after))
+                    w("    st = lsapi_done(lsapi_impl_%s(%s));\n%s    return st;\n}\n\n" % (impl, ", ".join(call), after))
                 else:
-                    w("    return lsapi_done(lsapi_impl_%s(%s));\n}\n\n" % (ci, ", ".join(call)))
+                    w("    return lsapi_done(lsapi_impl_%s(%s));\n}\n\n" % (impl, ", ".join(call)))
 
     for n, c in consts:
         if c["value"] is not None:
@@ -1729,6 +1811,18 @@ def emit_dts(s):
                                   "Feature" if f["name"] == "feature" else "string") for f in e["fields"]))
         w("%sexport class %s extends %s {\n%s  readonly name: %s;\n%s%s  constructor(message?: string, options?: %s);\n%s}\n\n"
           % (ind, e["name"], s["error_base"], ind, json.dumps(e["name"]), fields, ind, opts, ind))
+    # interfaces: written once, each binding a const of its type in its module
+    for it in s["interfaces"]:
+        w(ts_doc(wrap(it["doc"]) + ["", "Bound as %s: each is an object with these functions (no `this`: they may be "
+                                    "taken off it)." % ", ".join("`%s`" % b for b in it["bindings"]),
+                                    "", "@since %s" % it["since"]], ind))
+        w(ind + "export interface %s {\n" % it["name"])
+        for f in it["functions"]:
+            extra = [x for x in fn_extra(f)] + ["@feature `<binding>.%s` (`%s.%s`...)" % (f["name"], it["bindings"][0],
+                                                                                       f["name"])]
+            w(ts_doc(doc_lines(f, extra), ind + "  "))
+            w("%s  %s;\n" % (ind, fn_sig(f)))
+        w(ind + "}\n\n")
     # units, enums, records
     for u in s["units"]:
         w(ts_doc(wrap(u["doc"]) + ["", "@since %s" % u["since"]], ind))
@@ -1761,7 +1855,11 @@ def emit_dts(s):
         names = set()
 
         def collect(n):
+            if n["implements"]:
+                names.add(n["implements"])
             for f in n["functions"]:
+                if f["interface"]:
+                    continue
                 for p in f["params"]:
                     ts_type_names(p["type"], names)
                 if f["returns"]:
@@ -1790,9 +1888,31 @@ def emit_dts(s):
             for e in n["events"]:
                 w(ts_doc(doc_lines(e, ev_extra(e)), indent))
                 w("%sexport const %s: Event<%s>;\n\n" % (indent, e["name"], e["payload"]))
+        def bound(n, indent):
+            """A namespace that implements an interface: a const of that type, with its own members beside"""
+            own = [f for f in n["functions"] if not f["interface"]]
+            if not own and not n["events"] and not n["constants"]:
+                w("%sexport const %s: %s;\n\n" % (indent, n["member"], n["implements"]))
+                return
+            w("%sexport const %s: %s & {\n" % (indent, n["member"], n["implements"]))
+            for c in n["constants"]:
+                w(ts_doc(doc_lines(c, []), indent + "  "))
+                w("%s  readonly %s: %s;\n" % (indent, c["name"], json.dumps(c["value"]) if c["value"] is not None
+                                               else "Readonly<%s>" % ts_type(c["type"])))
+            for f in own:
+                w(ts_doc(doc_lines(f, fn_extra(f)), indent + "  "))
+                w("%s  %s;\n" % (indent, fn_sig(f)))
+            for e in n["events"]:
+                w(ts_doc(doc_lines(e, ev_extra(e)), indent + "  "))
+                w("%s  readonly %s: Event<%s>;\n" % (indent, e["name"], e["payload"]))
+            w("%s};\n\n" % indent)
+
         members(ns, ind)
         for c in children:
             w(ts_doc(wrap(c["doc"]) + ["", "@feature %s" % c["name"], "@since %s" % c["since"]], ind))
+            if c["implements"]:
+                bound(c, ind)
+                continue
             w("%sexport namespace %s {\n" % (ind, c["member"]))
             members(c, ind + "  ")
             w("%s}\n\n" % ind)
@@ -1826,6 +1946,8 @@ def emit_json(s):
         "features": s["features"],
         "units": [{"name": u["name"], "of": u["of"]} for u in s["units"]],
         "enums": [{"name": e["name"], "values": [v["name"] for v in e["values"]]} for e in s["enums"]],
+        "interfaces": [{"name": it["name"], "functions": [f["name"] for f in it["functions"]],
+                        "bindings": it["bindings"]} for it in s["interfaces"]],
         "records": [{"name": r["name"], "options": r["options"],
                      "fields": [{"name": f["name"], "type": f["type"], "feature": f["feature"]} for f in r["fields"]]}
                     for r in s["records"]],
@@ -1834,6 +1956,7 @@ def emit_json(s):
             "module": n["module"],
             "parent": n["parent"],
             "member": n["member"],
+            "implements": n["implements"],
             "constants": [{"name": c["name"], "path": c["path"], "type": c["type"], "value": c["value"]}
                           for c in n["constants"]],
             "functions": [{"name": f["name"], "path": f["path"], "permission": f["permission"],
@@ -1844,7 +1967,7 @@ def emit_json(s):
                            "cache": f["cache"],
                            "unknownName": ({"list": f["unknown_name"]["list"], "param": f["unknown_name"]["index"]}
                                            if f["unknown_name"] else None),
-                           "throws": f["throws"]} for f in n["functions"]],
+                           "throws": f["throws"], "interface": f["interface"]} for f in n["functions"]],
             "events": [{"name": e["name"], "path": e["path"], "permission": e["permission"], "phase": e["phase"],
                         "order": e["order"], "payload": e["payload"], "feature": e["feature"]} for e in n["events"]],
         } for n in s["namespaces"]],
@@ -1930,6 +2053,12 @@ def emit_reference(s):
                 w("### %s\n\n" % n["member"])
                 w("A namespace: `%s` and its members. %s Since %s. Feature `%s`.\n\n"
                   % (n["member"], " ".join(n["doc"].split()), n["since"], n["name"]))
+                if n["implements"]:
+                    it = next(x for x in s["interfaces"] if x["name"] == n["implements"])
+                    w("A [%s](#%s): %s, each with its own feature (`%s.%s`...).\n\n"
+                      % (it["name"], md_anchor(it["name"] + " (interface)"),
+                         ", ".join("`%s.%s()`" % (n["member"], f["name"]) for f in it["functions"]),
+                         n["name"], it["functions"][0]["name"]))
             for c in n["constants"]:
                 w("### %s\n\n" % local_name(n, c["name"]))
                 if c["value"] is not None:
@@ -1939,6 +2068,8 @@ def emit_reference(s):
                     w("A constant %s, frozen. %s Since %s.\n\n" % (md_type_link(c["type"]), " ".join(c["doc"].split()),
                                                                    c["since"]))
             for f in n["functions"]:
+                if f["interface"]:
+                    continue
                 w("### %s()\n\n" % local_name(n, f["name"]))
                 w("```\n%s\n```\n\n" % md_sig(n, f))
                 w(" ".join(f["doc"].split()) + "\n\n")
@@ -1976,6 +2107,27 @@ def emit_reference(s):
       % (SUBSCRIBE_OPTIONS, md_anchor(SUBSCRIBE_OPTIONS + " (record)")))
     w("### Subscription\n\nWhat `on()` returns: `off()` ends the subscription, and so does leaving a `using` block (its\n"
       "`[Symbol.dispose]` is the same function). Ending it twice does nothing; stopping a mod ends all of its own.\n\n")
+    for it in s["interfaces"]:
+        w("### %s (interface)\n\n" % it["name"])
+        w("An interface: functions written once and bound by %s, each binding an object with the same members (in Lua, "
+          "a table: `%s.%s(...)`, no `self`). %s Since %s.\n\n"
+          % (", ".join("`%s`" % b for b in it["bindings"]), it["bindings"][0], it["functions"][0]["name"],
+             " ".join(it["doc"].split()), it["since"]))
+        for f in it["functions"]:
+            params = ", ".join("%s: %s" % (p["name"], type_text(p["type"])) for p in f["params"])
+            w("#### %s.%s()\n\n```\n%s(%s) -> %s\n```\n\n" % (it["name"], f["name"], f["name"], params,
+                                                               type_text(f["returns"]["type"]) if f["returns"] else "void"))
+            w(" ".join(f["doc"].split()) + "\n\n")
+            rows = [("Permission", "`%s`" % f["permission"]),
+                    ("Context", ", ".join("`%s`" % c for c in f["contexts"])), ("Since", f["since"]),
+                    ("Feature", ", ".join("`%s.%s`" % (b, f["name"]) for b in it["bindings"]))]
+            for p in f["params"]:
+                rows.append(("`%s`" % p["name"], "%s: %s" % (md_type_link(p["type"]), " ".join(p["doc"].split()))))
+            if f["returns"]:
+                rows.append(("Returns", "%s: %s" % (md_type_link(f["returns"]["type"]),
+                                                    " ".join(f["returns"]["doc"].split()))))
+            rows.append(("Throws", ", ".join("`%s`" % e for e in f["throws"])))
+            w("| | |\n|---|---|\n" + "".join("| %s | %s |\n" % r for r in rows) + "\n")
     for u in s["units"]:
         w("### %s (unit)\n\n" % u["name"])
         w("A unit: %s `%s`. %s Since %s.\n\n" % ("an" if u["of"] == "int" else "a", u["of"], " ".join(u["doc"].split()),
@@ -2040,11 +2192,17 @@ def emit_permissions(s):
         return "`%s%s` (`%s`)" % (local_name(n, member), suffix, n["module"])
     for p in s["permissions"]:
         users = [where(n, f["name"], "()") for n in s["namespaces"] for f in n["functions"]
-                 if f["permission"] == p["name"]]
+                 if f["permission"] == p["name"] and not f["interface"]]
+        users += ["[`%s`](reference.md#%s)'s functions (%s)" % (
+            it["name"], md_anchor(it["name"] + " (interface)"),
+            ", ".join("`%s` (`%s`)" % (n["member"], n["module"]) for b in it["bindings"]
+                      for n in s["namespaces"] if n["name"] == b))
+            for it in s["interfaces"] if any(f["permission"] == p["name"] for f in it["functions"])]
         users += [where(n, e["name"], ".on()") for n in s["namespaces"] for e in n["events"]
                   if e["permission"] == p["name"]]
         w("| `%s` | %s | %s | %s | %s |\n" % (p["name"], p["told"], p["risk"], p["since"], ", ".join(users)))
-    none = [where(n, f["name"], "()") for n in s["namespaces"] for f in n["functions"] if f["permission"] == "none"]
+    none = [where(n, f["name"], "()") for n in s["namespaces"] for f in n["functions"]
+            if f["permission"] == "none" and not f["interface"]]
     none += [where(n, e["name"], ".on()") for n in s["namespaces"] for e in n["events"] if e["permission"] == "none"]
     w("\nNeeding no permission: %s.\n" % ", ".join(none))
     return "".join(o)

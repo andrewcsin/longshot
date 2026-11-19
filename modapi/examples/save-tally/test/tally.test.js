@@ -1,5 +1,5 @@
 // Save Tally's tests against the fake game: its storage through the game's save moments (saveGame, loadSlot,
-// reload, copySlot, deleteSlot, toTitle) and a restart (a new FakeGame given storageSnapshot()). The flag names are
+// reload, copySlot, deleteSlot, toTitle; save.loaded fires for the loads) and a restart (a new FakeGame given storageSnapshot()). The flag names are
 // made up; in the fake game a flag exists once a test sets it.
 
 import { FakeGame } from "../../../packages/mod-tools/lib/index.js";
@@ -59,6 +59,17 @@ export default {
     assert.deepEqual(game.storedData("save"), {});
   },
 
+  "save.loaded fires before update, once a slot's data is current": async (game, assert) => {
+    game.seedStorage("save", { done: [FIRST] }, { dataVersion: 1, modVersion: "0.1.0", slot: 2 });
+    allZero(game).enterMap("test-room");
+    await game.frames(1);
+    game.setFlag(FIRST, 1).loadSlot(2);              // the slot's playthrough had done it, in 0.1.0's shape
+    await game.frames(1);
+    // (migrated by the loaded listener before update, so update found FIRST in firstDone and counted nothing again)
+    assert.deepEqual(game.storedData("save"), { firstDone: { [FIRST]: 0 } });
+    assert.deepEqual(game.storedData("global"), {});
+  },
+
   "the global count and the profile's setting survive a restart": async (game, assert) => {
     game.seedStorage("profile", { announce: false });
     allZero(game).setFlag(FIRST, 1).enterMap("test-room");
@@ -76,7 +87,7 @@ export default {
   },
 
   "a save from version 0.1.0 is migrated": async (game, assert) => {
-    game.seedStorage("save", { done: [SECOND] }, { schema: 1, modVersion: "0.1.0", slot: 0 });
+    game.seedStorage("save", { done: [SECOND] }, { dataVersion: 1, modVersion: "0.1.0", slot: 0 });
     allZero(game).setFlag(SECOND, 1).enterMap("test-room").loadSlot(0);
     await game.frames(1);
     assert.deepEqual(game.storedData("save"), { firstDone: { [SECOND]: 0 } });
@@ -84,9 +95,9 @@ export default {
   },
 
   "a save from a newer version of the mod is left alone": async (game, assert) => {
-    game.seedStorage("save", { firstDone: {} }, { schema: 3, modVersion: "9.0.0", slot: 0 });
+    game.seedStorage("save", { firstDone: {} }, { dataVersion: 3, modVersion: "9.0.0", slot: 0 });
     allZero(game).enterMap("test-room").loadSlot(0);
-    await assert.rejects(game.frames(1), /NewerData: .*9\.0\.0/);
+    await assert.rejects(game.frames(1), /NewerDataError: .*9\.0\.0/);
     game.saveGame(0);
     assert.deepEqual(game.storedData("save", 0), { firstDone: {} }, "the newer data is never written over");
   },
@@ -94,7 +105,7 @@ export default {
   "storage is refused without its permission": async (game, assert) => {
     game.revoke("storage");
     allZero(game).setFlag(FIRST, 1).enterMap("test-room");
-    await assert.rejects(game.frames(1), /PermissionDenied: .*storage/);
+    await assert.rejects(game.frames(1), /PermissionError[^]*storage/);
   },
 };
 

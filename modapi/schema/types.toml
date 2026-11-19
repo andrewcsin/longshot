@@ -110,6 +110,14 @@ fields = [
 ]
 
 [[record]]
+name = "SaveLoaded"
+since = "0.1"
+doc = "What `storage.save.loaded` carries: which slot's data is current now."
+fields = [
+  { name = "slot", type = "int?", doc = "The slot's number, from 0, or null: a new game not saved yet, or the title screen." },
+]
+
+[[record]]
 name = "SubscribeOptions"
 since = "0.1"
 options = true
@@ -117,3 +125,96 @@ doc = """The options of an event's `on()`: none yet. A function that will grow t
 the start, so what it gains later is a new field, not a new argument; a field this version does not have is an \
 ArgumentError."""
 fields = []
+
+# ---- interfaces ----
+# Functions written once and bound by each namespace that says `implements = "<Name>"`: each binding is an object
+# (in Lua, a table) with the same members, every one a plain function that needs no `this` (no `self` in Lua), and
+# each has its own path and feature ("storage.global.get"). The host writes one service a function, told which
+# binding was called (lsapi_impl_store_get(ctx, binding, ...)); TypeScript gets one interface.
+
+[[interface]]
+name = "Store"
+since = "0.1"
+doc = """A key-value store of the mod's own data: string keys, [structured values](#values). Every change is kept at \
+once (a later `get` sees it) and goes to the disk as its scope says. The data carries a version number of the mod's \
+own for its shape (`dataVersion`), to migrate from."""
+
+[[interface.function]]
+name = "get"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "A key's value, as a fresh copy (changing it changes nothing stored)."
+params = [{ name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." }]
+returns = { type = "value", doc = "Its value, or `null` when the key has none." }
+throws = ["NewerDataError"]
+
+[[interface.function]]
+name = "has"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "Whether a key has a value."
+params = [{ name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." }]
+returns = { type = "bool", doc = "True when `get` would not give `null`." }
+throws = ["NewerDataError"]
+
+[[interface.function]]
+name = "set"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = """Gives a key a value (a copy of it). Setting `null` removes the key. Refused with QuotaError, nothing changed, \
+when the scope's quota of bytes or of keys would be passed."""
+params = [
+  { name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." },
+  { name = "value", type = "value", doc = "The value to keep." },
+]
+throws = ["QuotaError", "NewerDataError"]
+
+[[interface.function]]
+name = "remove"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "Removes a key and its value. A key that has none is no error."
+params = [{ name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." }]
+throws = ["NewerDataError"]
+
+[[interface.function]]
+name = "keys"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "Every key that has a value, in byte order of their UTF-8 text."
+returns = { type = "list<string>", doc = "The keys, a fresh list." }
+throws = ["NewerDataError"]
+
+[[interface.function]]
+name = "usedBytes"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = """How much of the scope's quota the data takes: each key's bytes and its value's JSON text, added up (the quota \
+is the scope's: 16 MB for `global`, 4 MB for `profile` and `save`)."""
+returns = { type = "int", doc = "Bytes." }
+throws = ["NewerDataError"]
+
+[[interface.function]]
+name = "dataVersion"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = """The data's version number, stored with it: the mod's own number for the shape of its data, 0 until the mod \
+sets one. A mod whose data changes shape compares it with its current one and migrates (see the storage guide)."""
+returns = { type = "int", doc = "The number, from 0." }
+throws = ["NewerDataError"]
+
+[[interface.function]]
+name = "setDataVersion"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "Sets the data's version number, once the mod has migrated its data to that shape."
+params = [{ name = "version", type = "int", doc = "The number, from 0 to 2^31 - 1." }]
+throws = ["NewerDataError"]

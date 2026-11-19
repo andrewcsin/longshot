@@ -124,6 +124,48 @@ def into_central():
     return body + cd + end_record(1, len(cd), len(body))
 
 
+def zip64_huge():
+    """a.txt's central header says, in a Zip64 extra field, that it holds 2^64-1 compressed bytes: the end of its data
+    wraps around past zero unless the sum is checked"""
+    body = local_header(b"a.txt", b"hello")
+    extra = struct.pack("<HHQQ", 0x0001, 16, 5, 0xFFFFFFFFFFFFFFFF)   # (uncompressed, then compressed)
+    cd = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014b50, 45, 45, 0, 0, 0, 0, zlib.crc32(b"hello"), 0xFFFFFFFF, 0xFFFFFFFF,
+                     5, len(extra), 0, 0, 0, 0, 0) + b"a.txt" + extra
+    return body + cd + end_record(1, len(cd), len(body))
+
+
+def two_end_records():
+    """the end record's comment is a second end record, whose own (empty) comment also ends the file"""
+    blob = bytearray(make([("a.txt", b"x")]))
+    eocd = blob.rindex(b"PK\x05\x06")
+    fake = bytes(blob[eocd:eocd + 22])
+    struct.pack_into("<H", blob, eocd + 20, 22)
+    return bytes(blob) + fake
+
+
+def fake_end_record():
+    """the end record's comment holds a fake one (not at the comment's end, so not a second real one) whose central
+    directory runs on through the real end record: miniz, which takes the last signature, would read that one"""
+    blob = bytearray(make([("a.txt", b"x"), ("b.txt", b"y")]))
+    heads, start = central(blob)
+    eocd = blob.rindex(b"PK\x05\x06")
+    fake = end_record(2, len(blob) - start, start)   # (its directory runs up to it, through the real record: no gap)
+    tail = fake + b"xxxxx"
+    struct.pack_into("<H", blob, eocd + 20, len(tail))
+    return bytes(blob) + tail
+
+
+def gap_before_end():
+    """four bytes between the central directory and its end record: miniz would move every offset by them"""
+    blob = make([("a.txt", b"x")])
+    eocd = blob.rindex(b"PK\x05\x06")
+    return blob[:eocd] + b"JUNK" + blob[eocd:]
+
+
+def many_entries(n):
+    return make([{"name": "f%d" % i, "data": b"", "method": zipfile.ZIP_STORED} for i in range(n)])
+
+
 def multi_disk():
     blob = bytearray(make([("a.txt", b"x")]))
     eocd = blob.rindex(b"PK\x05\x06")
@@ -149,6 +191,7 @@ ACCEPTED = {
     "a stored entry": [{"name": "a.png", "data": b"\x89PNG....", "method": zipfile.ZIP_STORED}],
     "zeros, small enough to be held to no ratio": [("zeros.bin", b"\0" * (1 << 20))],
     "a zstd stream (the game's .zs files are allowed)": [("romfs/a.zs", b"\x28\xb5\x2f\xfd" + b"\0" * 300)],
+    "a ~ that is no short name": [("a~b.txt", b"x"), ("~1x/y.txt", b"y"), ("x~.txt", b"z")],
 }
 
 REFUSED = [
@@ -190,6 +233,14 @@ REFUSED = [
     ("archive by name", [("romfs/inner.zip", b"not really")], "an archive inside the archive: romfs/inner.zip"),
     ("archive by name, .lsmod", [("x.LSMOD", b"not really")], "an archive inside the archive: x.LSMOD"),
     ("archive by name, .tar.gz", [("x.tar.gz", b"not really")], "an archive inside the archive: x.tar.gz"),
+    ("a short name", [("PROGRA~1/x.txt", b"x")], "a part like a Windows short name (~1) in PROGRA~1/x.txt"),
+    ("a short name with an extension", [("readme~12.txt", b"x")], "a part like a Windows short name (~1) in readme~12.txt"),
+    ("a Unicode Path field with the wrong CRC", [
+        {"name": b"caf\x82.txt", "data": b"x", "extra": unicode_path_extra(b"cafe.txt", "café.txt")}],
+     "a name that is not UTF-8"),
+    ("a name past 1024 bytes", [("/".join(["d" * 200] * 5) + "/xxxxxxxxxxxxxxxxxxxxxxxxxxx", b"x")],
+     "a name longer than 1024 bytes"),
+    ("a part past 255 bytes", [("d/" + "x" * 256, b"x")], "a part longer than 255 bytes in"),
 ]
 
 
@@ -204,6 +255,11 @@ def check_refusals(exe, tmp):
         ("into the central directory", into_central(), "a.txt: its data runs into the central directory"),
         ("several disks", multi_disk(), "an archive on several disks"),
         ("not a zip", b"just some text", "not a zip archive (no end of central directory)"),
+        ("a Zip64 size of 2^64-1", zip64_huge(), "a.txt: claims more data than the archive holds"),
+        ("two end records", two_end_records(), "two end of central directory records"),
+        ("a fake end record in the comment", fake_end_record(), "the central directory is not where the end record says"),
+        ("more than 50000 entries", many_entries(50001), "more than 50000 entries"),
+        ("bytes before the end record", gap_before_end(), "something between the central directory and its end record"),
     ]
     for name, blob, want in archives:
         path = tmp / "case.zip"
@@ -212,6 +268,28 @@ def check_refusals(exe, tmp):
             out = subprocess.run([str(exe), mode, str(path)], capture_output=True, check=True).stdout.decode("utf-8", "replace")
             if not out.startswith("refused ") or want not in out:
                 failures.append("%s (%s): want refused with %r, got %r" % (name, mode, want, out.strip()))
+    return failures
+
+
+def check_limits(exe, tmp):
+    """The caps, at small limits given to the reader (the defaults are 50000 entries, 16 GiB, 4 GiB a file, 1024 bytes)"""
+    failures = []
+    path = tmp / "limits.zip"
+    path.write_bytes(make([("a.bin", b"12345678"), ("b.bin", b"12345678"), ("c/d.bin", b"")]))
+    for limits, want in ((("2", "100", "100", "100"), "more than 2 entries"),
+                         (("3", "10", "100", "100"), "unpacks to more than the limit for a mod"),
+                         (("3", "100", "5", "100"), "a.bin: unpacks to more than the limit for one file"),
+                         (("3", "100", "100", "6"), "a name longer than 6 bytes"),
+                         (("3", "16", "8", "7"), None)):
+        out = subprocess.run([str(exe), "limits", *limits, str(path)], capture_output=True, check=True).stdout.decode("utf-8")
+        if want is None and not out.startswith("ok 3 "):
+            failures.append("limits %s: want ok, got %r" % (limits, out.strip()))
+        elif want is not None and (not out.startswith("refused ") or want not in out):
+            failures.append("limits %s: want refused with %r, got %r" % (limits, want, out.strip()))
+    path.write_bytes(many_entries(50000))
+    out = subprocess.run([str(exe), "open", str(path)], capture_output=True, check=True).stdout.decode("utf-8")
+    if not out.startswith("ok 50000 "):
+        failures.append("50000 entries are allowed: %r" % out.splitlines()[0])
     return failures
 
 
@@ -291,12 +369,12 @@ def main():
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         exe = build(a.cc, tmp)
-        failures = check_refusals(exe, tmp) + check_accepted(exe, tmp) + check_unpack(exe, tmp)
+        failures = check_refusals(exe, tmp) + check_limits(exe, tmp) + check_accepted(exe, tmp) + check_unpack(exe, tmp)
     for f in failures:
         print("FAIL:", f)
     if failures:
         return 1
-    print("mod archives: %d refused as they should be, %d taken, unpacked by hash" % (len(REFUSED) + 5, len(ACCEPTED)))
+    print("mod archives: %d refused as they should be, %d taken, the limits held, unpacked by hash" % (len(REFUSED) + 10, len(ACCEPTED)))
     return 0
 
 

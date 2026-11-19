@@ -96,13 +96,18 @@ message naming the first problem found. Nothing is ever half-unpacked.
   - no part that ends with a dot or a space (`notes.`, `folder `);
   - no part that is a Windows device name, with or without an extension: `CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`,
     `LPT0` to `LPT9`, `CONIN$`, `CONOUT$` (`aux.txt` is refused too);
+  - no part that looks like a Windows short (8.3) name, a stem ending in `~` and digits: `PROGRA~1`, `readme~2.txt`.
+    On a Windows drive with short names, such a file can be another file of your mod under its second name. `a~b.txt`
+    and `x~.txt` are fine;
   - no combining marks, zero-width or direction characters, or conjoining Hangul jamo. Write accented letters
     precomposed (`é`, U+00E9), not as `e` + U+0301: the two look the same and would be two different files on Linux
     and one on macOS;
   - at most 1024 bytes in all, 255 bytes for one part.
 - **No two entries with the same name once case is ignored** (`Readme.txt` and `README.TXT`), since Windows and macOS
   would make them one file. Letters are compared without case for ASCII, Latin-1, Latin Extended-A, Greek, Cyrillic and
-  full-width Latin; other scripts are compared exactly.
+  full-width Latin; other scripts are compared exactly here. Windows and macOS fold more letters than that, so two
+  names in another script that differ only by case may still be one file there: the unpack then finds the first one
+  already made and refuses the archive (`<name> could not be made`), without overwriting anything.
 - **No file with the name of a folder** another entry is in (a file `textures` and a file `textures/grass.png`).
 - **Files and folders only**: no symbolic links, hard links, devices, pipes or Windows reparse points. A folder entry
   ends with `/` and holds no data.
@@ -116,7 +121,10 @@ message naming the first problem found. Nothing is ever half-unpacked.
 **The archive's structure** (what an ordinary tool always gets right, checked because a crafted archive can get it
 wrong on purpose)
 
+- One end of central directory record whose comment ends the file, with the central directory right before it, and
+  the same central directory for every reader.
 - Each entry's local header names the same file, with the same method, as the central directory.
+- No entry claims more data than the file holds (a Zip64 size can claim up to 2^64 bytes).
 - No two entries' data overlap, and none runs into the central directory.
 
 ### Compression methods
@@ -146,6 +154,9 @@ A refused archive is reported with one of these messages. `<name>` is the entry'
 | `not a zip archive (no end of central directory)` | It is not a zip, or it is cut short (a download that did not finish) |
 | `not a zip archive miniz can read (...)` | The zip is damaged; the part in brackets says how. A stored entry whose two sizes differ ends here too |
 | `a Zip64 archive without its locator` / `a Zip64 archive without its end record` | The zip is damaged |
+| `two end of central directory records` | The archive's comment holds a second end record: remove the comment, or repack |
+| `something between the central directory and its end record` | Data was added to the archive after it was made (some installers and "self-extracting" tools do): repack |
+| `the central directory is not where the end record says` | The archive's comment holds a fake end record: remove the comment, or repack |
 | `an archive on several disks` | Make one archive, not a split one |
 | `more than 50000 entries` | Too many files: a mod this large should be several mods |
 | `unpacks to more than the limit for a mod` | More than 16 GiB unpacked |
@@ -162,10 +173,12 @@ A refused archive is reported with one of these messages. `<name>` is the entry'
 | `a ':' (a drive or a stream) in <name>` | Rename the file: `:` is not allowed in names on Windows |
 | `a character Windows refuses in <name>` | Rename the file: no `< > " \| ? *` |
 | `a part that ends with a dot or a space in <name>` | Rename the file or folder |
+| `a part like a Windows short name (~1) in <name>` | Rename it: no `~` followed only by digits before the extension |
 | `a Windows device name in <name>` | Rename it: `con`, `aux`, `nul`, `com1`, `lpt1` and the like cannot be files on Windows |
 | `a combining mark or an invisible character in <name>` | Write accented letters precomposed (NFC), and remove zero-width characters |
 | `<name>: its local header is damaged`, `<name>: its local header names another file`, `<name>: its local header has another method` | The zip is damaged or crafted |
 | `<name>: its data runs into the central directory` | The zip is damaged or crafted |
+| `<name>: claims more data than the archive holds` | The zip is damaged or crafted |
 | `<a> and <b> overlap` | Two entries share bytes: the zip is crafted |
 | `<name>: on another disk` | Make one archive, not a split one |
 | `<name>: encrypted or a patch` | Pack without a password |
@@ -183,7 +196,8 @@ A refused archive is reported with one of these messages. `<name>` is the entry'
 | `an archive inside the archive: <name>` | Unpack that archive into your mod's folder, then pack once |
 | `<name> could not be unpacked (...)` | The data does not inflate, or its checksum does not match: the zip is damaged |
 
-Unpacking can also stop for reasons on the player's PC, not in the archive: `the cache folder is not there`,
+Unpacking can also stop for reasons on the player's PC, not in the archive: `no cache folder given`,
+`the cache folder is not there`,
 `no fresh folder could be made in the cache`, `<name> could not be made (...)`, `the folder for <name> could not be made`,
 `<name> could not be written (...)`, `the unpacked folder could not be put in place (...)`. They mean a full or
 read-only disk, or a cache folder something else has changed; nothing is left half-unpacked.

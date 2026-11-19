@@ -1682,6 +1682,7 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts:   # (the supported build's: these places are its functions)
         done["menu focus hook"] = 0
         done["menu tick hook"] = 0
+        done["HUD map hook"] = 0   # (missing, HUD mode Hidden keeps the minimap)
         done["text draw hook"] = 0
         done["glyph hook"] = 0
         done["text layout hook"] = 0

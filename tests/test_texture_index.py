@@ -72,6 +72,16 @@ def plain_read(path):
         return f.read()
 
 
+READS = []
+
+
+def prefix_read(path, want):
+    """build()'s read: the first `want` bytes and the whole size (the tests' files are not compressed); each read noted"""
+    data = plain_read(path)
+    READS.append((os.path.basename(path), want))
+    return data[:want], len(data)
+
+
 GAME = {
     "Tex/Grass_A_Alb.bntx.zs": [("Grass_A_Alb", data(4096, 1), "2d", 0x2D06, 64, 64, 1)],
     "Tex/Rock_B_Nrm.bntx.zs": [("Rock_B_Nrm", data(177152, 2), "2d", 0x1E01, 512, 512, 10)],
@@ -113,6 +123,15 @@ def main():
     cut = texture_index.brti_entries(b[:off + 100])
     if [e[0] for e in cut] != ["Btn_A"]:
         fail("a texture whose data runs past the end is left out, the others kept: %r" % [e[0] for e in cut])
+    # (the header alone, with the file's size: the data need not be read)
+    head = texture_index.brti_entries(b[:0x600], total=len(b))
+    if [(e[0], e[7]) for e in head] != [(e[0], e[7]) for e in got]:
+        fail("the textures from a file's header and its size: %r" % head)
+    try:
+        texture_index.brti_entries(b[:0x50], total=len(b))
+        fail("a header cut short within the file asks for more")
+    except texture_index.NeedMore:
+        pass
     bad = bytearray(b)
     struct.pack_into("<Q", bad, 0x40, len(bad) + 8)   # (the first BRTI's place past the end)
     if [e[0] for e in texture_index.brti_entries(bytes(bad))] != ["Shared_Name", "Arr"]:
@@ -123,7 +142,7 @@ def main():
         fail("a huge count reads only what is there")
     lines = texture_index.index_lines("UI/Layout/Common.bntx.zs", b)
     cols = lines[0].rstrip("\n").split("\t")
-    if len(cols) != 10 or int(cols[9], 16) != texture_index.signature(1024, GAME["UI/Layout/Common.bntx.zs"][0][1]):
+    if cols != ["UI/Layout/Common.bntx.zs", "Btn_A", "b01", "16", "16", "1", "2d", str(got[0][6]), "1024"]:
         fail("an index line: %r" % lines[0])
 
     with tempfile.TemporaryDirectory(prefix="texture-index-") as tmp:
@@ -134,23 +153,37 @@ def main():
         (rom / "Tex" / "notes.txt").write_text("not a texture")
         (rom / "Tex" / "Broken.bntx.zs").write_bytes(b"BNTX" + bytes(10))
         # ---- the index, and made again only when the RomFS changed ----
-        n = texture_index.build(str(rom), str(game), read=plain_read)
+        n = texture_index.build(str(rom), str(game), read=prefix_read)
         if n != 7:
             fail("7 textures indexed, not %r" % n)
-        if texture_index.build(str(rom), str(game), read=plain_read) is not None:
+        if any(want != 16384 for _, want in READS):
+            fail("each file's first 16 KB is all that is read: %r" % READS)
+        if texture_index.build(str(rom), str(game), read=prefix_read) is not None:
             fail("the same RomFS: the index is kept")
-        first = (game / "texture_index.txt").read_text(encoding="utf-8").splitlines()[0]
-        if not first.startswith("# longshot texture index 1 "):
-            fail("the first line: " + first)
-        os.utime(rom / "UI/Other.bntx.zs", ns=(1, 1))
-        if texture_index.build(str(rom), str(game), read=plain_read) != 7:
-            fail("a file changed: the index is made again")
+        lines = (game / "modcache" / "texture_index.txt").read_text(encoding="utf-8").splitlines()
+        if lines[0] != "# longshot texture index 2" or "# dir\t\t%d" % int(os.stat(rom).st_mtime) not in lines or \
+                not any(l.startswith("# dir\tUI/Layout\t") for l in lines) or not any(l.startswith("# dir\tTex\t") for l in lines):
+            fail("the first line and the folders' times: %r" % lines[:9])
+        os.utime(rom / "UI" / "Layout", (1000000, 1000000))
+        if texture_index.build(str(rom), str(game), read=prefix_read) != 7:
+            fail("a folder changed: the index is made again")
+        # (an archive whose header is longer than 16 KB: more of it is read)
+        many = [("T%03d" % i, data(64, 100 + i), "2d", 0x0B01, 4, 4, 1) for i in range(400)]
+        (rom / "UI" / "Many.bntx.zs").write_bytes(bntx(many))
+        os.utime(rom / "UI", (2000000, 2000000))
+        READS.clear()
+        if texture_index.build(str(rom), str(game), read=prefix_read) != 407:
+            fail("an archive of 400 textures indexed whole")
+        if ("Many.bntx.zs", 65536) not in READS:
+            fail("its longer header read in a second, larger read: %r" % [r for r in READS if r[0] == "Many.bntx.zs"])
+        (rom / "UI" / "Many.bntx.zs").unlink()
+        os.utime(rom / "UI", (3000000, 3000000))
+        texture_index.build(str(rom), str(game), read=prefix_read)
         entries = texture_index.read_index(str(game))
         rock = [e for e in entries if e.name == "Rock_B_Nrm"][0]
         if (rock.file, rock.size, rock.levels, rock.kind) != ("Tex/Rock_B_Nrm.bntx.zs", 177152, 10, "2d"):
             fail("an entry read back")
-        if rock.signature != texture_index.signature(177152, GAME["Tex/Rock_B_Nrm.bntx.zs"][0][1]):
-            fail("an entry's signature is its data's")
+        rock_sig = texture_index.signature(177152, GAME["Tex/Rock_B_Nrm.bntx.zs"][0][1])
         # ---- the names an author is shown ----
         out = io.StringIO()
         shown = texture_index.list_names(str(game), out=out)
@@ -169,19 +202,27 @@ def main():
         # ---- S5's check ----
         rock_hash = texture_index.full_hash(GAME["Tex/Rock_B_Nrm.bntx.zs"][0][1])
         grass = GAME["Tex/Grass_A_Alb.bntx.zs"][0][1]
-        line = "vk: texture hash #%d gpu 0x%x NVN 0x%x %dx%d levels %d%s size %d xxh64 %016x sig %016x\n"
+        line = "vk: texture hash #%d gpu 0x%x NVN 0x%x %dx%d levels %d%s size %d%s xxh64 %016x sig %016x\n"
         log1, log2 = tmp / "a.txt", tmp / "b.txt"
-        log1.write_text(line % (1, 0x10000, 0x2d, 512, 512, 10, " ASTC", 177152, rock_hash, rock.signature) +
-                        line % (2, 0x20000, 0x2d, 64, 64, 1, " ASTC", 4096, 0x1234567, texture_index.signature(4096, grass)) +
-                        line % (3, 0x30000, 0x25, 8, 8, 1, "", 256, 0x77, 0x88) + "other lines\n")
-        log2.write_text(line % (9, 0x90000, 0x2d, 512, 512, 10, " ASTC", 177152, rock_hash, rock.signature))
+        log1.write_text(line % (1, 0x10000, 0x2d, 512, 512, 10, " ASTC", 177152, "", rock_hash, rock_sig) +
+                        line % (2, 0x20000, 0x2d, 64, 64, 1, " ASTC", 4096, "", 0x1234567, texture_index.signature(4096, grass)) +
+                        line % (3, 0x30000, 0x25, 8, 8, 1, "", 256, "", 0x77, 0x88) + "other lines\n")
+        log2.write_text(line % (9, 0x90000, 0x2d, 512, 512, 10, " ASTC", 177152, "", rock_hash, rock_sig))
         out = io.StringIO()
         known, same, differ = texture_index.check_logs([str(log1), str(log2)], str(game), str(rom), out=out,
                                                        read=lambda rel: plain_read(rom / rel))
-        if (known, same, differ) != (2, 1, 1):
+        if (known, same, differ) != (2, 1, 1) or "(0 of them over a size the slack reached)" not in out.getvalue():
             fail("S5's check: %r\n%s" % ((known, same, differ), out.getvalue()))
         if "both runs: 1 hashes in common" not in out.getvalue() or "different: Tex/Grass_A_Alb.bntx.zs" not in out.getvalue():
             fail("S5's check's report:\n" + out.getvalue())
+        # (the slack's line, the storage longer than the file's data: known and the same)
+        log3 = tmp / "c.txt"
+        log3.write_text(line % (4, 0x40000, 0x25, 64, 64, 1, "", 4096, " of 69632", texture_index.full_hash(grass),
+                                texture_index.signature(4096, grass)))
+        out = io.StringIO()
+        if texture_index.check_logs([str(log3)], str(game), str(rom), out=out, read=lambda rel: plain_read(rom / rel)) != (1, 1, 0) \
+                or "(1 of them over a size the slack reached)" not in out.getvalue():
+            fail("S5's check of the slack: %s" % out.getvalue())
     print("texture index: ok")
 
 

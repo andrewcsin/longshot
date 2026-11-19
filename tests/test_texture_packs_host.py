@@ -3,7 +3,8 @@ the player's own index (nx2/texture_index.py's, made here from synthetic BNTX fi
 
 host/texture_packs.c is built with host/png_decode.c, miniz and the POSIX stand-ins, and stand-ins for the loader (which mods
 are packs and where their files are), zs.c (the files here are plain BNTX) and mods.c (no mod serves a game file). Checked:
-the short name and the long file/name form; a name two files have, a name the game has not and an array texture refused,
+the index made at the first start with a pack from each file's header alone, the same as nx2/texture_index.py makes, and
+made again only when a RomFS folder changed; the short name and the long file/name form; a name two files have, a name the game has not and an array texture refused,
 each with its reason; a later pack winning a texture; a mod without gfx.textures, or without a textures folder, being no
 pack; the size, signature and full hash given for a texture being nx2/texture_index.py's for its data; a pack's PNG decoded
 and a broken one refused; a second start taking the numbers from modcache/texture_hashes.txt; and with no pack, nothing read
@@ -54,6 +55,21 @@ uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) {   /* (the test
     fclose(f);
     if (b) *n = (size_t)size;
     printf("read: %s\n", path);
+    return b;
+}
+uint8_t *hos_zs_read_prefix(const char *path, size_t want, size_t *n, uint64_t *total) {   /* (the index's reads) */
+    size_t all = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    all = (size_t)ftell(f);
+    fseek(f, 0, SEEK_SET);
+    const size_t k = all < want ? all : want;
+    uint8_t *b = malloc(k + 1);
+    if (fread(b, 1, k, f) != k) return NULL;
+    fclose(f);
+    *n = k, *total = all;
+    printf("prefix: %s %zu\n", path, want);
     return b;
 }
 int hos_mods_romfs(const char *rel, char *out, size_t cap) { (void)rel, (void)out, (void)cap; return 0; }
@@ -132,7 +148,6 @@ def main():
         rom, game, cache = tmp / "romfs", tmp / "game", tmp / "game" / "modcache"
         game.mkdir()
         ti.romfs(rom, ti.GAME)
-        texture_index.build(str(rom), str(game), read=ti.plain_read)
         red = png(2, 2, bytes([255, 0, 0, 255]) * 4)
         blue = png(4, 1, bytes([0, 0, 255, 128]) * 4)
         hd = tmp / "mods" / "hd"
@@ -156,6 +171,18 @@ def main():
             return r.stdout
 
         out = start("a/hd=%s" % hd, "b/nopermission", "c/later=%s" % later, "d/nofolder=%s" % (tmp / "mods" / "nofolder"))
+        # ---- the index: made at this first start, from each file's first 16 KB, as nx2/texture_index.py makes it ----
+        if "making the texture index from your game, once" not in out or \
+                "the texture index made from your game: 7 textures in 5 files" not in out:
+            fail("the first start with a pack makes the index", out)
+        if [l for l in out.splitlines() if l.startswith("prefix: ") and not l.endswith(" 16384")]:
+            fail("the index reads each file's header only", out)
+        other = tmp / "python-game"
+        texture_index.build(str(rom), str(other), read=lambda p, want: (ti.plain_read(p)[:want], len(ti.plain_read(p))))
+        ours = (cache / "texture_index.txt").read_text(encoding="utf-8").splitlines()
+        theirs = (other / "modcache" / "texture_index.txt").read_text(encoding="utf-8").splitlines()
+        if ours[:1] + ours[2:] != theirs[:1] + theirs[2:]:
+            fail("the host's index and nx2/texture_index.py's differ:\n%s\n--\n%s" % ("\n".join(ours), "\n".join(theirs)))
         got = {}
         for line in out.splitlines():
             if line.startswith("replacement: "):
@@ -186,20 +213,25 @@ def main():
         if not (cache / "texture_hashes.txt").exists():
             fail("the numbers are kept for the next start")
         out2 = start("a/hd=%s" % hd, "c/later=%s" % later)
-        if "4 textures replaced (4 known from the last start)" not in out2 or "read: " in out2:
+        if "4 textures replaced (4 known from the last start)" not in out2 or "read: " in out2 or "prefix: " in out2:
             fail("a second start takes them from modcache/texture_hashes.txt, reading no game file", out2)
         os.utime(rom / "Tex" / "Grass_A_Alb.bntx.zs", ns=(5, 5 * 10 ** 9))
         out3 = start("a/hd=%s" % hd, "c/later=%s" % later)
         if "(3 known from the last start)" not in out3 or out3.count("read: ") != 1:
             fail("a changed file is read again, and only it", out3)
+        if "making the texture index" in out3:
+            fail("a file's own time changing does not make the index again (its folder's did not)", out3)
+        os.utime(rom / "Tex", (4000000, 4000000))
+        out6 = start("a/hd=%s" % hd)
+        if "the game's files changed: making the texture index" not in out6:
+            fail("a RomFS folder's time changed: the index is made again", out6)
         # ---- no pack: nothing read, not even the index ----
-        (game / "texture_index.txt").unlink()
+        (cache / "texture_index.txt").unlink()
         out4 = start("b/nopermission")
         if out4.strip():
             fail("with no pack nothing is done or said", out4)
-        out5 = start("a/hd=%s" % hd)
-        if "no texture_index.txt in the game folder" not in out5 or "replacement:" in out5:
-            fail("a pack without the index: said, nothing replaced", out5)
+        if (cache / "texture_index.txt").exists():
+            fail("with no pack no index is made")
     print("texture packs (host): ok")
 
 

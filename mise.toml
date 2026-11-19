@@ -67,7 +67,7 @@ python3 -I nx2/make_game.py "$@"
 """
 
 [tasks.texture-names]
-description = "List the game's textures a texture pack can replace, from a built game folder's own index (mise run texture-names <game folder> [--match <text>])"
+description = "List the game's textures a texture pack can replace, from a game folder's own RomFS (mise run texture-names <game folder> [--match <text>]; the index is made the first time)"
 shell = "bash -c"
 run = 'python3 -I nx2/texture_index.py --list "$@"'
 

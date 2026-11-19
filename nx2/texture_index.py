@@ -1,49 +1,46 @@
-"""(longshot) The texture index: which of the game's textures is which, made from the player's own RomFS at build time, so a
-texture pack can name the game's textures and the renderer can know them when they are uploaded (the Modding API spec's 6.3,
+"""(longshot) The texture index: which of the game's textures is which, made from the player's own RomFS, so a texture pack can
+name the game's textures and the renderer can know them when they are uploaded (the Modding API spec's 6.3,
 docs/modding/textures.md, docs/dev/reference/architecture.md#texture-packs-replace-at-upload).
 
-    python -I nx2/texture_index.py --romfs <romfs> --out <game folder>            (make_game.py runs it)
-    python -I nx2/texture_index.py --list <game folder> [--match <text>]          (a pack's author: the names to use)
+    python -I nx2/texture_index.py --list <game folder> [--romfs <romfs>] [--match <text>]   (a pack's author: the names)
+    python -I nx2/texture_index.py --romfs <romfs> --out <game folder>                       (only the index)
     python -I nx2/texture_index.py --check-log <log> [<log>] --index <game folder> --romfs <romfs>   (spike S5's check)
 
 A texture in the renderer has no name and no stable place: it is a GPU address and a descriptor, and the game moves its
 textures (host/oot_tex_compact.h). What it does have is its bytes. Each texture of the game is a BRTI in a .bntx.zs file
-(21,658 files, nearly all one texture each, under Tex/), and its data is the texture's storage as the game uploads it. So the
-index lists, for every BRTI of every **/*.bntx.zs, the file, the texture's name, its BNTX format, size and level count, where its
-data starts in the decompressed file, how many bytes it is (the BRTI's image size), and a signature of those bytes: the
-renderer's cheap one (gpu/vk/texture_ahead.h signature, with the shape left out: 0, 0, 0, 0, 0, size), eight runs of 64
-bytes spread over the data. The renderer takes a texture pack's textures by that signature first and checks a candidate with
-the full XXH64 the ASTC upload already computes (gpu/vk/astc_reuse.h Hasher, 64 MB chunks, each seeded with h ^ n), which
-host/texture_packs.c computes for the textures a pack replaces only, from the file the game is served. This file computes no
-XXH64 for the whole game: in Python it would add minutes to every build (about 20 GB of texture data), and the build has no
-XXH64 module; xxh64() and full_hash() below are the reference the checks and --check-log use.
+(21,658 files, nearly all one texture each, under Tex/), and its data is the texture's storage as the game uploads it. The
+index lists, for every BRTI of every **/*.bntx.zs, the file, the texture's name, its BNTX format, size and level count, its
+kind, where its data starts in the decompressed file and how many bytes it is (the BRTI's image size). Each file's header
+alone is read (its first 16 KB decompressed, more for an archive of many textures): the game's build does not make the index.
+host/texture_packs.c makes the same file at the first start with a texture pack on (and again when a RomFS folder's time
+changed), and --list makes it when there is none. host/texture_packs.c then takes, for the textures a pack replaces only,
+their data's signature and full XXH64 (gpu/vk/texture_pack.h) from the file the game is served. xxh64(), full_hash() and
+signature() here are the same numbers, for the checks and --check-log.
 
 UNVERIFIED (spike S5's key assumption): that a BRTI's data, image-size bytes from its data offset, is exactly the storage the
 game uploads, L.size bytes from the texture's GPU address (host/nvn_layout.c), tail and level padding included. host/
 nvn_layout.c's level sizes add up to the BRTI's image size for the files looked at by hand, but no game run has compared
-them. --check-log settles it: run the game twice with RX_VK_LOG_TEX_HASH=1 in one area, and give it both logs.
+the bytes. --check-log settles it: run the game twice with RX_VK_LOG_TEX_HASH=1 in one area, and give it both logs.
 
-The index is made from the game: it stays in the game folder (texture_index.txt), is never committed, sent or put in a
-report, and the next build makes it again when the RomFS changed (its first line's stamp)."""
+The index is made from the game: it stays in the game folder (modcache/texture_index.txt), is never committed, sent or put
+in a report."""
 import argparse
 import concurrent.futures
 import fnmatch
-import hashlib
 import os
 import re
 import struct
 import sys
 import threading
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:   # (python -I leaves the script folder off)
     sys.path.insert(0, HERE)
 
 INDEX = "texture_index.txt"
-FORMAT = 1   # (the file's format: host/texture_packs.c reads this number in the first line and takes no other)
-HEADER = "# longshot texture index %d %s\n"
+FORMAT = 2   # (the file's format: host/texture_packs.c takes no other)
+HEADER = "# longshot texture index %d\n" % FORMAT
 NOTE = "# made from this game folder's own RomFS by nx2/texture_index.py: it stays on this PC, never share it\n"
-COLUMNS = "# file\tname\tformat\twidth\theight\tlevels\tkind\toffset\tsize\tsignature\n"
+COLUMNS = "# file\tname\tformat\twidth\theight\tlevels\tkind\toffset\tsize\n"
 M = (1 << 64) - 1
 CHUNK = 64 << 20   # (astc_reuse::Hasher's pieces, as reuse_upload adds them: vk_texture.cpp)
 
@@ -127,41 +124,58 @@ def signature(size, data):
 
 # ---- the BNTX files ----
 
-def brti_entries(b):
-    """[(name, format, width, height, levels, kind, data offset, size)] of a Switch 2 BNTX's textures (as nx2/prompt_assets.py's
-    bntx_textures reads them, with the image size at BRTI + 0x50). kind: "2d" for one 2D layer, else "array", "3d", "cube" or
-    "other" (only "2d" can be replaced). Entries whose fields do not fit the file are left out; a file that is not a BNTX: []"""
+def brti_entries(b, total=None):
+    """[(name, format, width, height, levels, kind, data offset, size)] of a Switch 2 BNTX's textures. b: the file's first
+    bytes, total: its whole size (None: b is the whole file). kind: "2d" for one 2D layer, else "array", "3d", "cube" or
+    "other" (only "2d" can be replaced). Entries whose fields do not fit the file are left out; a file that is not a BNTX: [].
+    Raises NeedMore when a header field lies past b but within the file (host/texture_packs.c's bntx_each reads alike)"""
     n = len(b)
-    if n < 0x30 or b[:4] != b"BNTX":
+    total = n if total is None else total
+    if n < 0x30:
+        if total > n:
+            raise NeedMore()
+        return []
+    if b[:4] != b"BNTX":
         return []
     count, = struct.unpack_from("<I", b, 0x24)
     info, = struct.unpack_from("<Q", b, 0x28)
+
+    def need(at, k):   # (True: there; False: past the file; NeedMore: past what was read)
+        if at <= n and n - at >= k:
+            return True
+        if at <= total and total - at >= k:
+            raise NeedMore()
+        return False
     out = []
     for i in range(min(count, 4096)):
-        if info + 8 * i + 8 > n:
+        ptr = info + 8 * i
+        if ptr > total or total - ptr < 8:
             break
-        p, = struct.unpack_from("<Q", b, info + 8 * i)
-        if p + 0x78 > n or b[p:p + 4] != b"BRTI":
+        if not need(ptr, 8):
+            continue
+        p, = struct.unpack_from("<Q", b, ptr)
+        if not need(p, 0x78) or b[p:p + 4] != b"BRTI":
+            continue
+        no, = struct.unpack_from("<Q", b, p + 0x60)
+        mips, = struct.unpack_from("<Q", b, p + 0x70)
+        if not need(no, 2):
+            continue
+        nl, = struct.unpack_from("<H", b, no)
+        if not need(no + 2, nl) or not need(mips, 8):
             continue
         levels, = struct.unpack_from("<H", b, p + 0x16)
         fmt, = struct.unpack_from("<I", b, p + 0x1C)
         w, h, depth, layers = struct.unpack_from("<IIII", b, p + 0x24)
         size, = struct.unpack_from("<I", b, p + 0x50)
         view = b[p + 0x5C]
-        no, mips = struct.unpack_from("<Q", b, p + 0x60)[0], struct.unpack_from("<Q", b, p + 0x70)[0]
-        if no + 2 > n or mips + 8 > n:
-            continue
-        nl, = struct.unpack_from("<H", b, no)
-        if no + 2 + nl > n:
+        data, = struct.unpack_from("<Q", b, mips)
+        if not size or not nl or data > total or size > total - data:
             continue
         try:
             name = bytes(b[no + 2:no + 2 + nl]).decode("utf-8")
         except UnicodeDecodeError:
             continue
-        if not name or any(c < " " or c in "/\\" for c in name):
-            continue
-        data, = struct.unpack_from("<Q", b, mips)
-        if not size or data + size > n:
+        if any(c < " " or c in "/\\" for c in name):
             continue
         kind = "2d" if view == 1 and depth <= 1 and layers <= 1 else \
             "array" if view in (4, 5) else "3d" if view == 2 else "cube" if view in (3, 8) else "other"
@@ -169,86 +183,113 @@ def brti_entries(b):
     return out
 
 
-def index_lines(rel, b):
-    """The index's lines for one decompressed .bntx.zs file (rel: its RomFS path, '/' between folders)"""
-    lines = []
-    for name, fmt, w, h, levels, kind, data, size in brti_entries(b):
-        sig = signature(size, memoryview(b)[data:data + size])
-        lines.append("%s\t%s\t%x\t%d\t%d\t%d\t%s\t%d\t%d\t%016x\n" % (rel, name, fmt, w, h, levels, kind, data, size, sig))
-    return lines
+class NeedMore(Exception):
+    """A header field lies past the bytes read"""
+
+
+def index_lines(rel, b, total=None):
+    """The index's lines for one .bntx.zs file (rel: its RomFS path, '/' between folders; b: its first bytes, total its size)"""
+    return ["%s\t%s\t%x\t%d\t%d\t%d\t%s\t%d\t%d\n" % (rel, name, fmt, w, h, levels, kind, data, size)
+            for name, fmt, w, h, levels, kind, data, size in brti_entries(b, total)]
 
 
 def bntx_files(romfs):
-    """Every **/*.bntx.zs under the RomFS: [(rel, path, size, mtime_ns)], sorted by rel"""
-    found = []
-    for top, dirs, files in os.walk(romfs):
-        dirs.sort()
+    """Every **/*.bntx.zs under the RomFS, sorted by rel, and the folders holding one with the RomFS's own (rel "")"""
+    found, dirs = [], {""}
+    for top, subdirs, files in os.walk(romfs):
+        subdirs.sort()
         for f in files:
             if f.lower().endswith(".bntx.zs"):
-                path = os.path.join(top, f)
-                st = os.stat(path)
-                rel = os.path.relpath(path, romfs).replace(os.sep, "/")
-                found.append((rel, path, st.st_size, st.st_mtime_ns))
-    found.sort()
-    return found
+                rel = os.path.relpath(os.path.join(top, f), romfs).replace(os.sep, "/")
+                found.append(rel)
+                dirs.add(rel.rsplit("/", 1)[0] if "/" in rel else "")
+    return sorted(found), sorted(dirs)
 
 
-def stamp_of(files):
-    """What the index is made from: the files' names, sizes and times, and this script's format"""
-    h = hashlib.sha256(b"texture index %d\n" % FORMAT)
-    for rel, _, size, mtime in files:
-        h.update(("%s\t%d\t%d\n" % (rel, size, mtime)).encode("utf-8"))
-    return h.hexdigest()[:32]
+def mtime_of(path):
+    try:
+        return int(os.stat(path).st_mtime)
+    except OSError:
+        return -1
 
 
-def index_stamp(path):
+def index_path(folder):
+    return os.path.join(folder, "modcache", INDEX)
+
+
+def index_current(romfs, path):
+    """Whether the index at path is this format's and no folder it names changed since (host/texture_packs.c's rule)"""
     try:
         with open(path, encoding="utf-8") as f:
-            m = re.match(r"# longshot texture index (\d+) ([0-9a-f]+)$", f.readline().rstrip("\n"))
-        return m and int(m[1]) == FORMAT and m[2]
-    except OSError:
-        return None
+            if f.readline() != HEADER:
+                return False
+            dirs = 0
+            for line in f:
+                if not line.startswith("#"):
+                    break
+                if line.startswith("# dir\t"):
+                    _, rel, mtime = line.rstrip("\n").split("\t")
+                    if mtime_of(os.path.join(romfs, rel) if rel else romfs) != int(mtime):
+                        return False
+                    dirs += 1
+            return dirs > 0
+    except (OSError, ValueError):
+        return False
+
+
+def zs_prefix_reader(romfs):
+    """read(path, want) -> (the first `want` bytes of a .zs file's content, its whole size), with the game's dictionary"""
+    import prompt_assets
+    import zstandard
+    dictionary = zstandard.ZstdCompressionDict(prompt_assets.zs_dictionary(romfs))
+    local = threading.local()
+
+    def read(path, want):
+        if not hasattr(local, "d"):   # (a decompressor is not shared between threads)
+            local.d = zstandard.ZstdDecompressor(dict_data=dictionary)
+        with open(path, "rb") as f:
+            total = zstandard.frame_content_size(f.read(18))
+            f.seek(0)
+            with local.d.stream_reader(f) as r:
+                data = r.read(want)
+        return data, total if total > 0 else len(data)
+    return read
 
 
 def build(romfs, out, incremental=True, jobs=None, read=None):
-    """Writes <out>/texture_index.txt; returns the number of textures (None: left as it was, made from the same files).
-    read(path): a file's decompressed bytes (the game's zs dictionary; tests give their own)"""
-    files = bntx_files(romfs)
-    stamp = stamp_of(files)
-    path = os.path.join(out, INDEX)
-    if incremental and index_stamp(path) == stamp:
+    """Writes <out>/modcache/texture_index.txt; returns the number of textures (None: it was current). read(path, want):
+    (a file's first `want` decompressed bytes, its whole size): the game's zs dictionary unless a test gives its own"""
+    path = index_path(out)
+    if incremental and index_current(romfs, path):
         return None
-    if read is None:
-        import prompt_assets
-        dictionary = prompt_assets.zs_dictionary(romfs)
-        local = threading.local()
+    files, dirs = bntx_files(romfs)
+    read = read or zs_prefix_reader(romfs)
 
-        def read(p):
-            import zstandard
-            if not hasattr(local, "d"):   # (a decompressor is not shared between threads)
-                local.d = zstandard.ZstdDecompressor(dict_data=zstandard.ZstdCompressionDict(dictionary))
-            with open(p, "rb") as f:
-                data = f.read()
-            if zstandard.frame_content_size(data) > 0:
-                return local.d.decompress(data)
-            return local.d.stream_reader(data).read()
-
-    def one(entry):
-        rel, p = entry[0], entry[1]
+    def one(rel):
+        want = 16384
         try:
-            return index_lines(rel, read(p))
+            while True:   # (an archive of many textures has a longer header: more of it)
+                b, total = read(os.path.join(romfs, rel), want)
+                try:
+                    return index_lines(rel, b, total)
+                except NeedMore:
+                    if len(b) < want or want >= 64 << 20:
+                        return []
+                    want *= 4
         except Exception as e:   # (one unreadable file is left out, and said; the others are indexed)
             print("texture index: %s left out: %s" % (rel, e), file=sys.stderr, flush=True)
             return []
 
-    # (threads: zstandard lets go of the GIL while it decompresses, which is most of the time)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs or min(16, os.cpu_count() or 4)) as pool:
         parts = list(pool.map(one, files))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".new"
     n = 0
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(HEADER % (FORMAT, stamp))
+        f.write(HEADER)
         f.write(NOTE)
+        for rel in dirs:
+            f.write("# dir\t%s\t%d\n" % (rel, mtime_of(os.path.join(romfs, rel) if rel else romfs)))
         f.write(COLUMNS)
         for lines in parts:
             f.writelines(lines)
@@ -260,12 +301,12 @@ def build(romfs, out, incremental=True, jobs=None, read=None):
 # ---- reading it back ----
 
 class Entry:
-    __slots__ = ("file", "name", "format", "width", "height", "levels", "kind", "offset", "size", "signature")
+    __slots__ = ("file", "name", "format", "width", "height", "levels", "kind", "offset", "size")
 
     def __init__(self, cols):
         self.file, self.name = cols[0], cols[1]
         self.format, self.width, self.height, self.levels = int(cols[2], 16), int(cols[3]), int(cols[4]), int(cols[5])
-        self.kind, self.offset, self.size, self.signature = cols[6], int(cols[7]), int(cols[8]), int(cols[9], 16)
+        self.kind, self.offset, self.size = cols[6], int(cols[7]), int(cols[8])
 
     def path_form(self):
         """textures/<the file's RomFS path without .bntx.zs>/<name>.png: always one texture"""
@@ -273,17 +314,16 @@ class Entry:
 
 
 def read_index(folder):
-    path = folder if folder.endswith(INDEX) else os.path.join(folder, INDEX)
+    path = folder if folder.endswith(INDEX) else index_path(folder)
     entries = []
     with open(path, encoding="utf-8") as f:
-        first = f.readline()
-        if not re.match(r"# longshot texture index %d " % FORMAT, first):
-            raise SystemExit("%s: not a texture index this Longshot reads (build the game again)" % path)
+        if f.readline() != HEADER:
+            raise SystemExit("%s: not a texture index this Longshot reads (make it again: --list with --romfs)" % path)
         for line in f:
             if line.startswith("#") or not line.strip():
                 continue
             cols = line.rstrip("\n").split("\t")
-            if len(cols) == 10:
+            if len(cols) == 9:
                 entries.append(Entry(cols))
     return entries
 
@@ -311,19 +351,18 @@ def list_names(folder, match=None, every=False, out=sys.stdout):
 
 # ---- spike S5's check ----
 
-LOG_LINE = re.compile(r"vk: texture hash #\d+ gpu (0x[0-9a-f]+|0) NVN (0x[0-9a-f]+|0) (\d+)x(\d+) levels (\d+)( ASTC)? size (\d+) "
-                      r"xxh64 ([0-9a-f]{16}) sig ([0-9a-f]{16})")
+LOG_LINE = re.compile(r"vk: texture hash #\d+ gpu (0x[0-9a-f]+|0) NVN (0x[0-9a-f]+|0) (\d+)x(\d+) levels (\d+)( ASTC)? size (\d+)"
+                      r"(?: of (\d+))? xxh64 ([0-9a-f]{16}) sig ([0-9a-f]{16})")
+SLACK = 256 << 10   # (gpu/vk/texture_pack.h kSlack)
 
 
 def check_logs(logs, folder, romfs, out=sys.stdout, read=None):
-    """RX_VK_LOG_TEX_HASH's lines (gpu/vk/vk_texture.cpp: one per first whole upload, its L.size, full hash and signature) against
-    the index: how many uploads the index knows by signature, and whether the full hash of the file's data equals the
-    upload's (S5's assumption). With two logs of one area, also how many hashes both runs have (stable between runs).
+    """RX_VK_LOG_TEX_HASH's lines (gpu/vk/vk_texture.cpp: one per first whole upload, its L.size, full hash and signature;
+    with a pack on, also over each replaced size up to kSlack below it, "size <n> of <L.size>") against the files: each index
+    texture of a logged size has its data's signature taken, and a logged upload with that size and signature is known; its
+    full hash must then be the file's (S5's assumption). With two logs of one area, also how many hashes both runs have.
     Returns (known by signature, same hash, different hash)"""
     entries = read_index(folder)
-    by_sig = {}
-    for e in entries:
-        by_sig.setdefault((e.size, e.signature), []).append(e)
     if read is None:
         import prompt_assets
         dictionary = prompt_assets.zs_dictionary(romfs)
@@ -337,36 +376,40 @@ def check_logs(logs, folder, romfs, out=sys.stdout, read=None):
             for line in f:
                 m = LOG_LINE.search(line)
                 if m:
-                    seen[(int(m[7]), int(m[9], 16))] = (int(m[8], 16), bool(m[6]), int(m[2], 16))
+                    seen[(int(m[7]), int(m[10], 16))] = (int(m[9], 16), bool(m[6]), int(m[2], 16), m[8] is not None)
         runs.append(seen)
-    known = same = differ = 0
-    files = {}
-    for (size, sig), (h, astc, nvn) in sorted(runs[0].items()):
-        cands = by_sig.get((size, sig))
-        if not cands:
+    sizes = {size for size, _ in runs[0]}
+    by_sig = {}
+    data = {}
+    for e in sorted((e for e in entries if e.size in sizes), key=lambda e: e.file):
+        if e.file not in data:
+            data.clear()   # (one file kept at a time: some are hundreds of MB)
+            data[e.file] = read(e.file)
+        d = memoryview(data[e.file])[e.offset:e.offset + e.size]
+        by_sig[(e.size, signature(e.size, d))] = (e, full_hash(d))
+    known = same = differ = slack = 0
+    for (size, sig), (h, astc, nvn, within) in sorted(runs[0].items()):
+        if (size, sig) not in by_sig:
             continue
         known += 1
-        e = cands[0]
-        if e.file not in files:
-            files.clear()   # (one file kept at a time: some are hundreds of MB)
-            files[e.file] = read(e.file)
-        b = files[e.file]
-        mine = full_hash(memoryview(b)[e.offset:e.offset + e.size])
+        e, mine = by_sig[(size, sig)]
+        slack += within
         if mine == h:
             same += 1
         else:
             differ += 1
-            out.write("different: %s %s (NVN %#x%s, %d bytes): upload %016x, file %016x\n" % (e.file, e.name, nvn,
-                                                                                         " ASTC" if astc else "", size, h, mine))
-    out.write("%d uploads logged, %d known by signature, %d with the file's hash, %d with another\n" % (
-        len(runs[0]), known, same, differ))
-    sizes = {e.size for e in entries}
-    near = sum(1 for (size, _) in runs[0] if size not in sizes and any(size - s <= (256 << 10) and s < size for s in sizes))
+            out.write("different: %s %s (NVN %#x%s, %d bytes%s): upload %016x, file %016x\n" % (
+                e.file, e.name, nvn, " ASTC" if astc else "", size, " of a longer storage" if within else "", h, mine))
+    whole = {k for k, v in runs[0].items() if not v[3]}
+    out.write("%d uploads logged, %d known by signature (%d of them over a size the slack reached), %d with the file's hash, "
+              "%d with another\n" % (len(whole), known, slack, same, differ))
+    index_sizes = {e.size for e in entries}
+    near = sum(1 for (size, _) in whole if size not in index_sizes and any(0 < size - s <= SLACK for s in index_sizes))
     out.write("%d uploads have a size no index entry has (%d of them up to 256 KB past one: padding?)\n" % (
-        sum(1 for (size, _) in runs[0] if size not in sizes), near))
+        sum(1 for (size, _) in whole if size not in index_sizes), near))
     if len(runs) > 1:
-        a = {h for h, _, _ in runs[0].values()}
-        b = {h for h, _, _ in runs[1].values()}
+        a = {v[0] for v in runs[0].values()}
+        b = {v[0] for v in runs[1].values()}
         out.write("both runs: %d hashes in common of %d and %d\n" % (len(a & b), len(a), len(b)))
     return known, same, differ
 
@@ -374,16 +417,23 @@ def check_logs(logs, folder, romfs, out=sys.stdout, read=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--romfs", help="the game's RomFS folder")
-    p.add_argument("--out", help="the game folder: texture_index.txt is written there")
+    p.add_argument("--out", help="the game folder: modcache/texture_index.txt is written there")
     p.add_argument("--full", action="store_true", help="made again even when the RomFS has not changed")
     p.add_argument("--jobs", type=int)
-    p.add_argument("--list", metavar="GAME", help="list the textures a pack can replace, from GAME's texture_index.txt")
+    p.add_argument("--list", metavar="GAME", help="list the textures a pack can replace, from GAME's index (made first with --romfs)")
     p.add_argument("--match", help="with --list: names matching this (a glob like *_Alb, or a part of the path)")
     p.add_argument("--all", action="store_true", help="with --list: the textures that cannot be replaced too")
-    p.add_argument("--check-log", nargs="+", metavar="LOG", help="spike S5's check: RX_VK_LOG_TEX_HASH logs against the index")
-    p.add_argument("--index", metavar="GAME", help="with --check-log: the game folder holding texture_index.txt")
+    p.add_argument("--check-log", nargs="+", metavar="LOG", help="spike S5's check: RX_VK_LOG_TEX_HASH logs against the files")
+    p.add_argument("--index", metavar="GAME", help="with --check-log: the game folder holding modcache/texture_index.txt")
     a = p.parse_args()
     if a.list:
+        romfs = a.romfs or os.path.join(a.list, "romfs")
+        if os.path.isdir(romfs):
+            n = build(romfs, a.list, incremental=not a.full, jobs=a.jobs)
+            if n is not None:
+                print("texture index: made, %d textures" % n, file=sys.stderr, flush=True)
+        elif not os.path.isfile(index_path(a.list)):
+            p.error("no index in %s and no RomFS to make it from: give --romfs" % a.list)
         list_names(a.list, a.match, a.all)
         return 0
     if a.check_log:
@@ -394,7 +444,7 @@ def main():
     if not a.romfs or not a.out:
         p.error("--romfs and --out are needed")
     n = build(a.romfs, a.out, incremental=not a.full, jobs=a.jobs)
-    print("texture index: %s" % ("unchanged" if n is None else "%d textures" % n), flush=True)
+    print("texture index: %s" % ("current" if n is None else "%d textures" % n), flush=True)
     return 0
 
 

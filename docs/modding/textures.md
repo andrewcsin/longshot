@@ -60,9 +60,10 @@ Each image is named for one of the game's textures, in one of two forms:
 
 Names are matched without regard to case. Folders may be nested as deep as the file's path needs.
 
-The names come from **your own copy of the game**. Building the game writes `texture_index.txt` into the game folder: every
-texture of every `.bntx.zs` file, made from your RomFS (it stays on your PC; never share it). To see the names, with both
-forms and each texture's size:
+The names come from **your own copy of the game**: the texture index, `modcache/texture_index.txt` in the game folder, a
+list of every texture of every `.bntx.zs` file, made from your RomFS (it stays on your PC; never share it). The game makes
+it at the first start with a texture pack on (the log says how long it took: each texture file's header is read, once),
+and the command below makes it too. To see the names, with both forms and each texture's size:
 
 ```
 mise run texture-names <game folder> --match "*Grass*"
@@ -81,7 +82,8 @@ normal map, `_Rgh` roughness, `_AO` ambient occlusion.
 ## The images
 
 - **PNG**, any resolution up to 8192 on a side, not interlaced. Every PNG colour type and bit depth is read (greyscale,
-  palette, RGB, with or without alpha, 1 to 16 bits; 16-bit channels keep their high byte). At most 64 MB a file.
+  palette, RGB, with or without alpha, 1 to 16 bits; 16-bit channels keep their high byte, and a 16-bit image is at most
+  4096 on a side). At most 64 MB a file.
 - **Any size.** The image does not need the game texture's size or shape: the renderer samples it in its place, with its
   own full chain of mip levels made from your image. Keep the aspect ratio of the texture you replace, or it is stretched.
 - **The channels are the texture's channels.** Red, green, blue and alpha go where the game's texture has them, and the
@@ -94,7 +96,7 @@ normal map, `_Rgh` roughness, `_AO` ambient occlusion.
 
 ## What can and cannot be replaced
 
-- **Can:** any plain 2D texture of a `.bntx.zs` file the game loads, sampled as 8-bit colour data (colour, normals,
+- **Can:** any plain 2D texture of a `.bntx.zs` file the game loads, sampled as normalized colour data of up to 10 bits a channel (colour, normals,
   masks, UI images).
 - **Cannot:** texture arrays, cube maps and 3D textures (the lighting bakes under `RBake_`, the sky); HDR (float)
   textures; textures the game makes while it runs (render targets, text, the map's fog): they have no file and no name.
@@ -115,10 +117,11 @@ RomFS mod) changes what the texture is: a pack's image then replaces that mod's 
 
 - `texture packs: <mod>: <n> images, <m> name a texture of the game` and, for each image not used, why: a name the game
   has not, a name two files have (use the long form), an array or cube texture;
-- `no texture_index.txt in the game folder`: build the game again with this Longshot;
+- `making the texture index from your game, once` and then `the texture index made from your game: ...`: the first
+  start with a pack, or the first after the game's files changed;
 - `<mod>: <image>: <why> (the game's own texture is drawn)`: the PNG could not be read;
 
-and while the game runs, `vk: texture #... : <file>:<name> from <mod>` for the first textures replaced.
+and while the game runs, `vk: texture packs: texture #... : <file>:<name> from <mod>` for the first textures replaced.
 
 The texture is recognised by its bytes, which is checked against the game's file when it is uploaded. That the two are the
 same, byte for byte, for every texture is the part not yet confirmed in a game run (spike S5); a texture whose upload

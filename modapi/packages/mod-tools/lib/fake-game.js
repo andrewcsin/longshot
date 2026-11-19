@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
 import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, sourceOfBuilt } from "./compile.js";
+import { FakeUi } from "./fake-ui.js";
 import { ApiError, WRITES, constants as constantValues, events as eventPayloads, services } from "./services.js";
 import { FakeStorage } from "./storage.js";
 
@@ -29,6 +30,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** lib/schema.json: the API this fake game implements. */
 export const schema = JSON.parse(fs.readFileSync(path.join(HERE, "schema.json"), "utf8"));
 const PRELUDE = fs.readFileSync(path.join(HERE, "prelude.js"), "utf8").trim();
+// longshot/ui's reconciler: the game's own source (modapi/ui/runtime.js), copied here by modapi/generate.py
+const UI_RUNTIME = path.join(HERE, "ui-runtime.js");
 
 const FUNCTIONS = new Map(schema.namespaces.flatMap((n) => n.functions.map((f) => [f.path, f])));
 const EVENTS = new Map(schema.namespaces.flatMap((n) => n.events.map((e) => [e.path, e])));
@@ -212,6 +215,21 @@ export class FakeGame {
     this._subscribers = new Map();
     this._logWindow = { second: -1, lines: 0, dropped: 0 };
     this._faultsReported = 0;
+
+    /** The mod's UI as the game's host would hold it: its tree, surfaces and slots, and the player's side (press,
+     *  change, close...: delivered at the next frame). See lib/fake-ui.js */
+    this.ui = new FakeUi(this.manifest.id);
+    this._uiFlush = false;
+    this._uiModules = null;
+    /** The mod's declared settings (mod.json "settings"), at their defaults */
+    this._settingRows = new Map();
+    this._settings = new Map();
+    for (const row of Array.isArray(this.manifest.settings) ? this.manifest.settings : [])
+      if (row && typeof row.id === "string") {
+        this._settingRows.set(row.id, row);
+        this._settings.set(row.id, row.default ?? null);
+      }
+    this._settingChanges = [];
     this._storage = new FakeStorage(this.manifest.version, options.storage);
     /** storage.save's data became current (a slot loaded, the title screen): fires `loaded` at that next frame */
     this._loaded = null;
@@ -383,6 +401,39 @@ export class FakeGame {
     return this;
   }
 
+  /**
+   * Changes one of the mod's declared settings as the player does in its page of the Mods tab: the mod's useSetting
+   * hooks see it at the next frame.
+   */
+  setSetting(id, value) {
+    const err = this._checkSetting(id, value);
+    if (err)
+      throw new Error(`setSetting: ${err.message}`);
+    this._settings.set(id, value);
+    this._settingChanges.push(id);
+    return this;
+  }
+
+  /** A declared setting's value now. */
+  setting(id) {
+    if (!this._settingRows.has(id))
+      throw new Error(`setting: mod.json declares no setting "${id}"`);
+    return this._settings.get(id);
+  }
+
+  _checkSetting(id, value) {
+    const row = this._settingRows.get(id);
+    if (!row)
+      return new ApiError("UnknownNameError", `no setting "${id}" in mod.json's "settings"`, { list: "settings", value: id });
+    const t = row.type;
+    const ok = t === "toggle" ? typeof value === "boolean"
+      : t === "choice" ? Number.isInteger(value) && value >= 0 && value < (row.options ?? []).length
+      : t === "slider" || t === "number" ? typeof value === "number" && Number.isFinite(value)
+        && (row.min === undefined || value >= row.min) && (row.max === undefined || value <= row.max)
+      : typeof value === "string";
+    return ok ? null : new ApiError("ArgumentError", `the setting "${id}" (${t}) cannot be ${JSON.stringify(value)}`);
+  }
+
   /** A flag's value as the game holds it now (after the mod's writes), or undefined when there is no such flag. */
   flag(name) {
     return this._flagExists(name) ? this._flagValue(name) : undefined;
@@ -448,7 +499,7 @@ export class FakeGame {
       if (m.reserved)
         throw new Error(`import "${specifier}": reserved for a later API version; API ${schema.version} does not have it`);
       if (!apiModules.has(specifier)) {
-        const obj = this._realm.modules[specifier];
+        const obj = m.js ? this._jsModules()[specifier] : this._realm.modules[specifier];
         const names = Object.keys(obj);
         apiModules.set(specifier, new vm.SyntheticModule([...names, "default"], function init() {
           for (const name of names)
@@ -521,6 +572,12 @@ export class FakeGame {
       this.lastDt = dt ?? this.dt;
       this.time += this.lastDt;
       this._logTick();
+      // (the settings the player changed, then the UI's events of the last frame: before the frame event, as in the game)
+      for (const id of this._settingChanges.splice(0))
+        this._realmCall("ui:setting", id, "longshot/ui settings");
+      const uiEvents = this.ui._take();
+      if (uiEvents.length)
+        this._realmCall("ui:events", uiEvents, "longshot/ui events");
       for (const e of order) {
         if (this.stopped || !this._subscribers.get(e.path))
           continue;  // (an event builds no payload when nothing listens)
@@ -544,6 +601,11 @@ export class FakeGame {
         for (const fault of faults)
           this._fault(e.path, fault);
       }
+      // (the reconciler's batch: once, at the end of the update round, when it asked for one)
+      if (this._uiFlush && !this.stopped) {
+        this._uiFlush = false;
+        this._realmCall("ui:flush", null, "longshot/ui flush");
+      }
       await tick();
       this._applyWrites();   // (after every listener and its promise jobs, as the game makes them after update)
       this._throwNewFaults();
@@ -561,6 +623,30 @@ export class FakeGame {
   }
 
   // ---- inside ----
+
+  // longshot/ui and its jsx-runtime: the reconciler evaluated in the mod's realm, once, as the game does at the first import
+  _jsModules() {
+    if (!this._uiModules) {
+      const factory = new vm.Script(fs.readFileSync(UI_RUNTIME, "utf8"), { filename: UI_RUNTIME })
+        .runInContext(this._context);
+      this._uiModules = this._realm.uiModules(factory);
+    }
+    return this._uiModules;
+  }
+
+  // Calls one of longshot/ui's functions in the realm (as the host does, under a time limit); a throw is a fault
+  _realmCall(path, payload, where) {
+    let faults;
+    try {
+      faults = JSON.parse(new vm.Script(
+        `globalThis[${JSON.stringify(this._dispatchName)}](${JSON.stringify(path)}, ${JSON.stringify(JSON.stringify(payload))})`,
+      ).runInContext(this._context, { timeout: RUN_LIMIT_MS }));
+    } catch (err) {
+      faults = [{ name: "Timeout", message: `${where} ran over ${RUN_LIMIT_MS} ms (${err.message})`, stack: "" }];
+    }
+    for (const fault of faults)
+      this._fault(where, fault);
+  }
 
   // A flag exists once set, and Link's flags (PLAYER_FLAGS) while he is there, as the game's are in a map
   _flagExists(name) {
@@ -624,6 +710,31 @@ export class FakeGame {
       }
       if (op === "unsubscribe") {
         this._subscribers.set(a, Math.max(0, (this._subscribers.get(a) ?? 0) - 1));
+        return "null";
+      }
+      if (op === "uiCommit") {
+        if (this.stopped)
+          return JSON.stringify({ value: false });
+        const why = this.ui.apply(a);
+        if (why)   // (refused whole: a fault, as in the game; the reconciler is told false and sends its trees again)
+          this._fault("longshot/ui commit", { name: "Refused", message: why, stack: "" });
+        return JSON.stringify({ value: !why });
+      }
+      if (op === "uiRequestFlush") {
+        this._uiFlush = true;
+        return "null";
+      }
+      if (op === "settingGet") {
+        if (!this._settingRows.has(a))
+          throw this._checkSetting(a, null);
+        return JSON.stringify({ value: this._settings.get(a) });
+      }
+      if (op === "settingSet") {
+        const value = JSON.parse(b);
+        const err = this._checkSetting(a, value);
+        if (err)
+          throw err;
+        this._settings.set(a, value);
         return "null";
       }
       if (op === "fault") {

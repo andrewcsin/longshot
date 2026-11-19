@@ -49,6 +49,84 @@ export interface Manifest {
   readonly dependencies?: readonly string[];
   readonly [field: string]: unknown;
 }
+/** A node of the mod's UI as the game's host holds it (read only). */
+export interface UiNode {
+  readonly id: number;
+  /** The element: "Row", "Text", "Button"... */
+  readonly type: string;
+  /** Its props as sent: handlers are `true` ("onPress": true), never functions. */
+  readonly props: Readonly<Record<string, unknown>>;
+  /** A Text's text ("" for the rest). */
+  readonly text: string;
+  /** The slot it declares, or null. */
+  readonly slot: string | null;
+  /** Its parent's id, or null for a root. */
+  readonly parent: number | null;
+  readonly children: UiNode[];
+}
+
+/** What finds nodes: a node's text (a Text's, or the text inside a Button or a Badge), a RegExp of it, or fields. */
+export type UiQuery = string | RegExp | {
+  type?: string;
+  text?: string | RegExp;
+  label?: string;
+  title?: string;
+  id?: string;
+  placeholder?: string;
+  props?: Record<string, unknown>;
+};
+
+export interface UiMount {
+  readonly surface: "hud" | "window" | "settings" | "slot";
+  readonly root: UiNode;
+  /** A window's id. */
+  readonly id: string | null;
+  readonly opts: Readonly<Record<string, unknown>>;
+  /** false for a window the player closed. */
+  readonly open: boolean;
+}
+
+/**
+ * The mod's UI in the fake game (lib/fake-ui.js): the batches its reconciler commits, applied with the game's host's
+ * rules and caps (a batch the game would refuse is refused whole, a fault), and the player's side. An action is an
+ * event the mod gets at its next frame, as from the renderer; it throws when the game could not send it (a node with
+ * no handler for it, disabled, on the HUD, in a closed window).
+ */
+export interface FakeUi {
+  /** Batches applied so far; the last one; why each refused one was refused. */
+  readonly commits: number;
+  readonly lastBatch: readonly unknown[][] | null;
+  readonly refused: readonly string[];
+  node(id: number): UiNode | null;
+  mounts(): UiMount[];
+  hud(): UiNode[];
+  window(id: string): UiMount | null;
+  /** The windows shown (not closed by the player). */
+  windows(): UiMount[];
+  settingsPage(): UiNode | null;
+  /** The roots the mod put in slots (its own slots are composed into the tree as well). */
+  fills(): { mod: string; name: string; root: UiNode }[];
+  /** The text under a node, or on the whole screen, joined by spaces. */
+  text(of?: UiNode | number): string;
+  findAll(query: UiQuery, options?: { within?: UiNode | number }): UiNode[];
+  /** Exactly one node shown that matches, or it throws, printing the screen. */
+  find(query: UiQuery, options?: { within?: UiNode | number }): UiNode;
+  query(query: UiQuery, options?: { within?: UiNode | number }): UiNode | null;
+  /** The screen as indented text, one node a line. */
+  toString(): string;
+  /** A Button pressed; a List's item chosen (its index). */
+  press(target: UiQuery | UiNode, index?: number): this;
+  /** A Toggle, Choice, Slider, TextInput, Keybind, List or Tabs given a value by the player. */
+  change(target: UiQuery | UiNode, value: unknown): this;
+  /** Text typed into a TextInput (a change, when given), then submitted. */
+  submit(target: UiQuery | UiNode, text?: string): this;
+  focus(target: UiQuery | UiNode): this;
+  blur(target: UiQuery | UiNode): this;
+  layout(target: UiQuery | UiNode, size: { width: number; height: number }): this;
+  /** The player closes a window: hidden at once; the mod hears `close` next frame. */
+  close(windowId: string): this;
+}
+
 export interface FakeGameOptions {
   modDir?: string;
   manifest?: Manifest;
@@ -81,6 +159,8 @@ export declare class FakeGame {
   readonly writes: WriteRecord[];
   readonly started: boolean;
   readonly stopped: boolean;
+  /** The mod's UI (longshot/ui): its tree, and the player's side. */
+  readonly ui: FakeUi;
   grant(...permissions: Permission[]): this;
   revoke(...permissions: Permission[]): this;
   removeFeature(...features: Feature[]): this;
@@ -93,6 +173,9 @@ export declare class FakeGame {
   setFlag(name: string, value: number, options?: { kind?: FlagKind }): this;
   /** A flag's value now (after the mod's writes), or undefined when the fake game has no such flag. */
   flag(name: string): number | undefined;
+  /** One of the mod's declared settings (mod.json "settings") changed as by the player; useSetting sees it next frame. */
+  setSetting(id: string, value: boolean | number | string): this;
+  setting(id: string): boolean | number | string | null;
   /** Before start(): what `version` says for the session. */
   setVersion(partial: Partial<Omit<Version, "api">>): this;
   hasFeature(name: string): boolean;

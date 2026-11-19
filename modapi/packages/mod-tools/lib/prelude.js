@@ -237,14 +237,63 @@
   }
   const modules = Object.create(null);
   for (const m of schema.modules)
-    if (!m.reserved)
+    if (!m.reserved && !m.js)   // (the JavaScript ones are made at their first import: uiModules)
       modules[m.name] = objects[m.namespace];
   for (const name of Object.keys(classes))
     Object.defineProperty(modules.longshot, name, { value: classes[name], writable: false, enumerable: true,
       configurable: false });
 
-  // Calls the event's listeners, each with its own copy of the payload; returns the faults as JSON.
+  // ---- longshot/ui's native part, as host/modapi/ui.c modui_js_define makes it (commit, onEvents), with the two the
+  // reconciler asks the host for (requestFlush, settings): made in this realm, so the reconciler gets no host object.
+  // The reconciler itself (lib/ui-runtime.js, generated from modapi/ui/runtime.js) is evaluated by the fake game in
+  // this realm the first time the mod imports "longshot/ui" or its jsx-runtime, and called with this.
+  const uiFns = { events: null, flush: null, setting: null };
+  function uiModules(factory) {
+    const native = {
+      commit(ops) {
+        return ask("uiCommit", JSON.stringify(ops), "") === true;
+      },
+      onEvents(fn) {
+        if (fn !== null && typeof fn !== "function")
+          throw new TypeError("longshot/ui onEvents: a function (or null)");
+        uiFns.events = fn;
+      },
+      requestFlush(fn) {
+        uiFns.flush = fn;
+        ask("uiRequestFlush", "", "");
+      },
+      settings: {
+        get(id) {
+          return ask("settingGet", String(id), "");
+        },
+        set(id, value) {
+          ask("settingSet", String(id), JSON.stringify(value === undefined ? null : value));
+          if (uiFns.setting)
+            uiFns.setting(String(id));
+        },
+        onChange(fn) {
+          uiFns.setting = fn;
+        },
+      },
+    };
+    return factory(native, { game: modules["longshot/game"], longshot: modules.longshot });
+  }
+
+  // Calls the event's listeners, each with its own copy of the payload; returns the faults as JSON. The paths "ui:events",
+  // "ui:flush" and "ui:setting" call longshot/ui's functions instead (the fake game's host side).
   function dispatch(path, payloadText) {
+    if (path === "ui:events" || path === "ui:flush" || path === "ui:setting") {
+      const fn = path === "ui:events" ? uiFns.events : path === "ui:flush" ? uiFns.flush : uiFns.setting;
+      if (path === "ui:flush")
+        uiFns.flush = null;
+      try {
+        if (fn)
+          fn(JSON.parse(payloadText));
+        return "[]";
+      } catch (err) {
+        return JSON.stringify([describe(err)]);
+      }
+    }
     const faults = [];
     for (const entry of (listeners.get(path) || []).slice()) {
       if (!entry.active)
@@ -286,6 +335,7 @@
   return {
     modules,
     dispatch,
+    uiModules,
     describe(err) {
       return JSON.stringify(describe(err));
     },
@@ -294,6 +344,7 @@
         for (const entry of list)
           entry.active = false;
       listeners.clear();
+      uiFns.events = uiFns.flush = uiFns.setting = null;
     },
   };
 })

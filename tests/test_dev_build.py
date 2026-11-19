@@ -49,7 +49,7 @@ class OnSystem(unittest.TestCase):
         self.addCleanup(p.stop)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("LONGSHOT_", "XDG_"))}
         env.update(XDG_CACHE_HOME=os.path.join(self.tmp, "xdg"), LOCALAPPDATA=os.path.join(self.tmp, "local"),
-                   APPDATA=os.path.join(self.tmp, "roaming"))
+                   APPDATA=os.path.join(self.tmp, "roaming"), LONGSHOT_WORKSPACE="0")   # (no workspace file of this PC's)
         e = mock.patch.dict(os.environ, env, clear=True)
         e.start()
         self.addCleanup(e.stop)

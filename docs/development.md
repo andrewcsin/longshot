@@ -1315,6 +1315,26 @@ The rules worth knowing (the script's notes have all of them):
   `LONGSHOT_DEV_HOME` and the two stores at one folder on a bigger drive, so the objects stay hard links. The queue sees
   a player there as on Linux: a `longshot.exe` whose environment has no `LONGSHOT_JOB` (read from the process itself, as
   Linux reads `/proc`) holds timed runs and `--when-idle` jobs, and `status` names it.
+- **One folder for all of it: the workspace file.** A `longshot-workspace.json` in the checkout's folder or any folder
+  above it holds the folders and settings above, every path relative to the file, so a workspace moved to another folder
+  or drive keeps working with no variable saved anywhere. The main checkout and the worktrees beside it find the same
+  file, so they share one queue. `LONGSHOT_WORKSPACE` names another file or its folder, relative to the checkout or
+  absolute, variables expanded: `%APPDATA%\Longshot` keeps it with the other settings, `0` turns it off. The environment
+  still wins, then the file, then `job_queue.json` and `dev_build.json`, then the defaults; `job_queue.py status` names
+  the file it read. A file that can't be read stops the script, naming the file: a script that skipped it would use
+  another queue than everyone else.
+
+  ```json
+  {
+    "paths": {"LONGSHOT_DEV_HOME": "longshot/dev", "LONGSHOT_OBJ_STORE": "longshot/store/obj",
+              "LONGSHOT_LIFT_STORE": "longshot/store/lift", "LONGSHOT_QUEUE_STATE": "longshot/dev/queue"},
+    "job_queue": {"LONGSHOT_QUEUE_BUILD_SLOTS": 2},
+    "dev_build": {"romfs": "longshot/builds/nightly/romfs", "exefs": "longshot/builds/nightly/.longshot_exefs"}
+  }
+  ```
+
+  `paths` are also set in the environment of the builds `dev_build.py` runs, as absolute paths;
+  `dev_build`'s `romfs`, `exefs`, `python` and `deps` are relative to the file too (`scripts/workspace.py` has the rest).
 
 ### Build times
 

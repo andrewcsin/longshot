@@ -43,10 +43,11 @@ Every job also waits for memory: LONGSHOT_QUEUE_MIN_FREE_GB (6) available, memor
 LONGSHOT_QUEUE_MAX_PRESSURE (10%), swap in use at most LONGSHOT_QUEUE_MAX_SWAP_GB (32). A timed run waits too while a build
 runs outside the queue (a python running make_game.py or nx2/build.py).
 
-Settings: environment variables, or the same names in ~/.config/longshot/job_queue.json (Windows: %APPDATA%\\Longshot\\)
-as {"LONGSHOT_QUEUE_BUILD_SLOTS": 3, ...}; the environment wins. The CPUs: LONGSHOT_QUEUE_TIMING_CPUS and
-LONGSHOT_QUEUE_OTHER_CPUS ("0-5,12-17"), by default the first L3 cache domain for timed runs and the rest for the others
-(none when there is one). The queue's tickets are in LONGSHOT_QUEUE_DIR ($XDG_RUNTIME_DIR/longshot-queue), its history and
+Settings: environment variables, or the same names in the workspace file's "job_queue" (and its folders in its "paths":
+scripts/workspace.py, longshot-workspace.json), else in ~/.config/longshot/job_queue.json (Windows: %APPDATA%\\Longshot\\)
+as {"LONGSHOT_QUEUE_BUILD_SLOTS": 3, ...}; the environment wins, then the workspace file; status names the file. The
+CPUs: LONGSHOT_QUEUE_TIMING_CPUS and LONGSHOT_QUEUE_OTHER_CPUS ("0-5,12-17"), by default the first L3 cache domain for
+timed runs and the rest for the others (none when there is one). The queue's tickets are in LONGSHOT_QUEUE_DIR ($XDG_RUNTIME_DIR/longshot-queue), its history and
 temporary folders in LONGSHOT_QUEUE_STATE (~/.cache/longshot-queue). Tickets of the older queue (oot-status, in
 $XDG_RUNTIME_DIR/oot-gpu.queue) that are running count as running jobs here.
 """
@@ -60,6 +61,9 @@ import subprocess
 import sys
 import threading
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import workspace  # noqa: E402  (same folder; python -I does not add it to the path)
 
 WINDOWS = os.name == "nt"
 if WINDOWS:
@@ -127,8 +131,18 @@ def settings(environ=None):
             s.update({k: str(v) for k, v in json.load(f).items() if k in DEFAULTS})
     except (OSError, ValueError, AttributeError):
         pass
+    ws = workspace.load(environ=environ)
+    if ws:
+        s.update({k: str(v) for k, v in ws.section("job_queue").items() if k in DEFAULTS})
+        s.update({k: v for k, v in ws.paths().items() if k in DEFAULTS})
     s.update({k: environ[k] for k in DEFAULTS if environ.get(k, "") != ""})
     return s
+
+
+def settings_file(environ=None):
+    """The file this PC's queue settings are kept in: the workspace file when there is one, else job_queue.json"""
+    ws = workspace.load(environ=environ)
+    return ws.file if ws else config_path()
 
 
 def number(s, name):
@@ -1158,7 +1172,7 @@ def status(s, as_json=False):
     if as_json:
         print(json.dumps({"games": games, "running": running, "waiting": rows, "builds_outside": heavy, "slots": slots,
                           "memory": {"available_gb": info.get("MemAvailable", 0) / GB, "pressure": pressure()},
-                          "queue": qdir}, indent=1))
+                          "queue": qdir, "settings_file": settings_file()}, indent=1))
         return 0
     yours = [g for g in games if g["job"] == ""]
     print("playing: %s" % (", ".join("%s (pid %d)" % (g["name"], g["pid"]) for g in yours) if yours else "nobody"))
@@ -1176,6 +1190,7 @@ def status(s, as_json=False):
     print("CPUs: %s" % ("timed runs %s, the rest %s while one measures" % (cpu_text(timing_cpus), cpu_text(other_cpus))
                         if timing_cpus else "no pinning (one L3 domain; LONGSHOT_QUEUE_TIMING_CPUS sets it)"))
     print("slots: %d build, %d light, %d shared GPU" % (slots["build"], slots["light"], slots["shared"]))
+    print("settings: %s" % settings_file())
     print("running:" if running else "running: nothing")
     for t in running:
         print("  %-24s %-10s for %-7s waited %-7s %s%s" % (t["name"], t["mode"], ago(now - t.get("since", t["t"])),

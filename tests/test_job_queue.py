@@ -119,7 +119,8 @@ class Environment(unittest.TestCase):
 class RealQueue(unittest.TestCase):
     def run_two(self, mode):
         with tempfile.TemporaryDirectory() as d:
-            env = dict(os.environ, LONGSHOT_QUEUE_DIR=os.path.join(d, "q"), LONGSHOT_QUEUE_STATE=os.path.join(d, "s"),
+            env = dict(os.environ, LONGSHOT_WORKSPACE="0", LONGSHOT_QUEUE_DIR=os.path.join(d, "q"),
+                       LONGSHOT_QUEUE_STATE=os.path.join(d, "s"),
                        LONGSHOT_QUEUE_SCOPE="0", LONGSHOT_QUEUE_MIN_FREE_GB="0", LONGSHOT_QUEUE_MAX_PRESSURE="100",
                        LONGSHOT_QUEUE_MAX_SWAP_GB="100000", LONGSHOT_QUEUE_LEGACY=os.path.join(d, "none"))
             for k in ("LONGSHOT_JOB", "OOT_STATUS_LOCK"):
@@ -268,7 +269,8 @@ class WindowsTree(unittest.TestCase):
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
-        self.env = dict(os.environ, LONGSHOT_QUEUE_DIR=os.path.join(self.d, "q"), LONGSHOT_QUEUE_STATE=os.path.join(self.d, "s"),
+        self.env = dict(os.environ, LONGSHOT_WORKSPACE="0", LONGSHOT_QUEUE_DIR=os.path.join(self.d, "q"),
+                        LONGSHOT_QUEUE_STATE=os.path.join(self.d, "s"),
                         LONGSHOT_QUEUE_SCOPE="0", LONGSHOT_QUEUE_MIN_FREE_GB="0", LONGSHOT_QUEUE_MAX_PRESSURE="100",
                         LONGSHOT_QUEUE_MAX_SWAP_GB="100000", LONGSHOT_QUEUE_LEGACY=os.path.join(self.d, "none"))
         for k in ("LONGSHOT_JOB", "OOT_STATUS_LOCK"):

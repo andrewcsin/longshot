@@ -309,10 +309,24 @@ def clear_output(game):
             os.remove(p)
 
 
+def _workspace_path(name):
+    """The workspace file's path for name (scripts/workspace.py), or None"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import workspace   # (same folder; python -I does not add it to the path)
+    ws = workspace.load()
+    return ws.path(name) if ws else None
+
+
 def object_store():
     """(nx2/object_store.py) The object store every base and pack on this PC shares, unless LONGSHOT_OBJ_STORE names another (or
-    is empty or 0: none): a new base compiles only what no earlier one did. In the user's cache folder; on another drive than the
-    bases its objects are copied instead of linked, so set LONGSHOT_OBJ_STORE to a folder on the bases' drive"""
+    is empty or 0: none): a new base compiles only what no earlier one did. The workspace file's (scripts/workspace.py), else in
+    the user's cache folder; on another drive than the bases its objects are copied instead of linked, so set
+    LONGSHOT_OBJ_STORE to a folder on the bases' drive"""
+    ws = _workspace_path("LONGSHOT_OBJ_STORE")
+    if ws:
+        return ws
     if os.name == "nt":
         return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Longshot", "objects")
     return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "longshot-objects")
@@ -321,7 +335,10 @@ def object_store():
 def lift_store():
     """(nx2/lift_store.py) The translations every base and pack on this PC share, unless LONGSHOT_LIFT_STORE names another (or is
     empty or 0: none): a new base or a first pack translates the game only when the translator, the hot list or the game
-    changed. Copies are clones where the file system has them (btrfs, XFS), full copies elsewhere"""
+    changed. Copies are clones where the file system has them (btrfs, XFS), full copies elsewhere. The workspace file's first"""
+    ws = _workspace_path("LONGSHOT_LIFT_STORE")
+    if ws:
+        return ws
     if os.name == "nt":
         return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Longshot", "lifts")
     return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "longshot-lifts")

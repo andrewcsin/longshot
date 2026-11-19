@@ -41,10 +41,12 @@ The environment (`env`):
     source of theirs is in the repository) copied into the tree it builds when they are not there (git ignores them)
   - DLSS: the launcher's NGX SDK when LONGSHOT_NGX_SDK is unset and the launcher has one (~/.local/share/longshot/launcher;
     %LOCALAPPDATA%\\LongshotLauncher on Windows)
-  - "env" in ~/.config/longshot/dev_build.json (Windows: %APPDATA%\\Longshot\\dev_build.json, beside job_queue.json), then the
-    environment you run it in; "romfs", "exefs", "python" and "deps" there too. The game's unpacked files: LONGSHOT_DEV_ROMFS /
-    LONGSHOT_DEV_EXEFS, else the newest game folder in ~/Games (Windows: also ~/Games/Longshot, where the launcher puts its
-    builds) with romfs/ and .longshot_exefs/ (never read from anywhere else, never copied off the PC)
+  - "env" in ~/.config/longshot/dev_build.json (Windows: %APPDATA%\\Longshot\\dev_build.json, beside job_queue.json), over
+    it the workspace file's "dev_build" and its "paths" (scripts/workspace.py: longshot-workspace.json, found above this
+    checkout, every path relative to it), then the environment you run it in; "romfs", "exefs", "python" and "deps" there
+    too. The game's unpacked files: LONGSHOT_DEV_ROMFS / LONGSHOT_DEV_EXEFS, else the newest game folder in ~/Games
+    (Windows: also ~/Games/Longshot, where the launcher puts its builds) with romfs/ and .longshot_exefs/ (never read from
+    anywhere else, never copied off the PC)
   - make_game.py lift_key hashes every A64_, OOT_ and RX_ variable but four compile-only ones: one set by hand gives the
     build its own translation (no other build's from the store). This says which it saw, and drops OOT_STATUS_* (an older
     queue's, naming the job) and the queue's own LONGSHOT_JOB and LONGSHOT_JOB_* (LONGSHOT_JOBS, the compilers at once, stays).
@@ -64,6 +66,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import job_queue  # noqa: E402  (same folder; python -I does not add it to the path)
+import workspace  # noqa: E402
 
 COMPILE_ONLY_ENV = ("RX_HOT_OPT", "RX_PGO", "RX_VK_PGO", "RX_VK_PGO_FILE", "RX_A64_RT_O2")   # (make_game.py's: left out of the lift key)
 PY_PACKAGES = ("capstone", "unicorn", "zstandard", "numpy")
@@ -106,7 +109,7 @@ def cache(name):
 
 
 def home():
-    h = os.environ.get("LONGSHOT_DEV_HOME") or cache("longshot-dev")
+    h = workspace.path("LONGSHOT_DEV_HOME") or cache("longshot-dev")
     return os.path.normpath(h) if WINDOWS else h   # (D:/x as D:\x: the paths it gives the build read as one)
 
 
@@ -116,13 +119,32 @@ def config_file():
 
 
 def config():
+    """dev_build.json, with the workspace file's "dev_build" over it (its "env" merged, the workspace's names winning)"""
     p = config_file()
     try:
         with open(p, encoding="utf-8") as f:
             c = json.load(f)
-        return c if isinstance(c, dict) else {}
+        c = c if isinstance(c, dict) else {}
     except (OSError, ValueError):
-        return {}
+        c = {}
+    ws = workspace.load()
+    if ws:
+        w = ws.dev_build()
+        env = dict(c.get("env") or {}, **(w.pop("env", None) or {}))
+        c.update(w)
+        if env:
+            c["env"] = env
+    return c
+
+
+def workspace_env(env):
+    """The workspace file's "paths" into a build's environment, as absolute paths, where the environment it was run in has
+    none of its own: the tools a build runs see the folders this script uses"""
+    ws = workspace.load()
+    for k, v in (ws.paths() if ws else {}).items():
+        if k not in os.environ:
+            env[k] = v
+    return env
 
 
 def not_on_ram(path, what):
@@ -366,6 +388,7 @@ def environment(quiet=False):
     for k, v in (c.get("env") or {}).items():
         if k not in os.environ:
             env[k] = str(v)
+    workspace_env(env)
     env.setdefault("LONGSHOT_OBJ_STORE", cache("longshot-objects"))
     env.setdefault("LONGSHOT_LIFT_STORE", cache("longshot-lifts"))
     env.setdefault("LONGSHOT_LIFT_STORE_KEEP", "6")   # (3 is one per checkout of main; agents build several branches at once)

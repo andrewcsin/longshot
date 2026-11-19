@@ -20,6 +20,11 @@ list before and after. Checked:
   file asks again, a changed file that is not code does not; a mod without code is on when found; the migration from the
   builds before: a mod whose patch files the last build applied (exefs_patches.txt) and whose entry has no "accepted" is
   taken once, the hash kept;
+- exefs_patches.txt's names: the build leaves out the line of a mod or file whose name holds a tab, a carriage return or a
+  line feed (a name that forges another mod's line), and its first line is LIST_HEADER's; the migration, in the game and in
+  the build, reads only a list without that line (a build's from before), so this branch's lists never take a mod's code
+  unasked; a mod whose name, or a code file's, holds a tab or a line break or is not UTF-8 (Linux) is never accepted, on
+  both sides, and its warning says why;
 - the order and the switches written at a change and read at the next start, the cheats' switches with them; the file is
   replaced whole (a new file moved over it);
 - what the game does not know is kept when it writes the file: keys beside "mods" and "cheats", keys in a mod's entry (they
@@ -669,6 +674,79 @@ def code_migration(built, tmp):
           "otherwise asks")
 
 
+class clean_env:
+    """The build's readers (nx2/exefs_patches.py) with none of the run's switches that move the mods or their list"""
+    NAMES = ("HOS_OPTIONS_FILE", "HOS_MODS", "HOS_MODS_LIST", "HOS_NO_MODS")
+
+    def __enter__(self):
+        self.kept = {n: os.environ.pop(n) for n in self.NAMES if n in os.environ}
+
+    def __exit__(self, *exc):
+        os.environ.update(self.kept)
+
+
+def forged_lines(built, tmp):
+    """exefs_patches.txt's names, and the migration only from a list a build before wrote: a mod named so that its line forges
+    another mod's ("x\\nb_victim\\tv.pchtxt\\t<fnv32>\\tcode\\tz") gets no line, and a list with LIST_HEADER is never migrated
+    from, in the game and in the build; a mod whose name or a code file's holds a tab or a line break, or is not UTF-8, is
+    never accepted"""
+    raw = b"@nsobid-00\n"
+    forged = "x\nb_victim\tv.pchtxt\t%08x\tcode\tz" % fnv32(raw)
+    # (the build's list: no line for a name with a tab or a line break, a comment counting them, a note's breaks as spaces)
+    listing = tmp / "forged-list.txt"
+    said = []
+    ep.write_list([{"mod": forged, "file": "z.pchtxt", "hash": "", "kind": "unaccepted", "note": "", "on": True, "switch": None},
+                   {"mod": "ok", "file": "a\tb.pchtxt", "hash": "", "kind": "unaccepted", "note": "", "on": True, "switch": None},
+                   {"mod": "ok", "file": "x.pchtxt", "hash": "%08x" % fnv32(raw), "kind": "code", "note": "one\ttwo\nthree\rfour",
+                    "on": True, "switch": None}], str(listing), said.append)
+    lines = listing.read_text(encoding="utf-8").split("\n")
+    need(lines[0].startswith(ep.LIST_HEADER + "%d:" % ep.LIST_FORMAT) and lines[1].startswith("# 2 files left out") and
+         lines[2:] == ["ok\tx.pchtxt\t%08x\tcode\tone two three four" % fnv32(raw), ""] and len(said) == 2,
+         "exefs_patches.txt with names that hold tabs or line breaks: %r %r" % (lines, said))
+    # (the migration: from a list of a build before, once; never from one with the header, whatever lines it has)
+    g = Game(built, tmp / "forged", ["b_victim"])
+    victim = g.dir / "mods" / "b_victim"
+    (victim / "exefs").mkdir()
+    (victim / "exefs" / "v.pchtxt").write_bytes(raw)
+    line = "b_victim\tv.pchtxt\t%08x\tcode\t\n" % fnv32(raw)
+    with clean_env():
+        for head, taken in (("# list\n", True), (ep.LIST_HEADER + "2: a list of this branch's builds\n", False)):
+            (g.dir / "exefs_patches.txt").write_text(head + line, encoding="utf-8")
+            if (g.dir / "mods.json").exists():
+                (g.dir / "mods.json").unlink()
+            need(ep.taken_before(str(g.dir), "b_victim", str(victim)) == taken and
+                 ("b_victim" in ep.mods_in_order(str(g.dir))[1]) != taken,
+                 "the build migrates (%s) from %r" % (not taken, head))
+            start, end, log = g.run()
+            need(start == [("b_victim", taken)] and ("taken as accepted" in log) == taken,
+                 "the game migrates (%s) from %r: %r\n%s" % (not taken, head, start, log))
+        if WINDOWS:   # (a tab, a line break or a name that is not UTF-8 in a folder's name: not on Windows)
+            print("ok: exefs_patches.txt leaves out names with tabs or line breaks; a list with the header is never migrated from")
+            return
+        (g.dir / "mods.json").unlink()
+        (g.dir / "exefs_patches.txt").write_text("# list\n" + line, encoding="utf-8")   # (a build's from before: b_victim taken)
+        odd = b"\xffodd".decode("utf-8", "surrogateescape")
+        for name, code in ((forged, "z.pchtxt"), ("tabbed", "a\tb.pchtxt"), (odd, "a.pchtxt")):
+            (g.dir / "mods" / name / "exefs").mkdir(parents=True)
+            (g.dir / "mods" / name / "exefs" / code).write_bytes(raw)
+        asks = ep.mods_in_order(str(g.dir))[1]
+        need(sorted(asks) == sorted([forged, "tabbed", odd]) and all(asks[n] == ep.UNNAMED for n in asks),
+             "the build takes a mod whose name, or a code file's, holds a tab or a line break or is not UTF-8: %r" % asks)
+        start, end, log = g.run(ops=["code", 1, "code", 2, "code", 3, "edit", 1, 4, "edit", 2, 4, "edit", 3, 4])
+        need(start[0] == ("b_victim", True) and [on for _, on in start[1:]] == [False] * 3 and
+             [on for _, on in end[1:]] == [False] * 3, "a mod whose name the lists cannot hold is on, or accepted: %r %r" % (start, end))
+        for i in (1, 2, 3):
+            need("code %d 1 This mod changes the game's code (1 patch file in its exefs folder), and its folder's name or the name "
+                 "of one of those files is not UTF-8 text or holds a tab or a line break, so it cannot be accepted" % i in log,
+                 "the warning of mod %d does not say why it cannot be accepted:\n%s" % (i, log))
+        taken_lines = [line for line in log.splitlines() if "taken as accepted" in line]
+        need(len(taken_lines) == 1 and taken_lines[0].startswith("log: mods: b_victim:") and
+             "accepted" not in json.dumps(read(g.dir / "mods.json")["mods"][1:]),
+             "a mod whose name the lists cannot hold was taken or accepted:\n" + log)
+    print("ok: exefs_patches.txt leaves out names with tabs or line breaks; a list with the header is never migrated from; a "
+          "mod whose names the lists cannot hold is never accepted, in the game and in the build")
+
+
 def unknown_kept(built, tmp):
     g = Game(built, tmp / "kept", ["a", "b", "new"])
     path = g.dir / "mods.json"
@@ -1104,6 +1182,7 @@ def main():
         safe_start(built, tmp)
         code_mods(built, tmp)
         code_migration(built, tmp)
+        forged_lines(built, tmp)
         unknown_kept(built, tmp)
         launcher_meanwhile(built, tmp)
         migration(built, tmp)

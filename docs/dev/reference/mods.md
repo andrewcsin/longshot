@@ -89,12 +89,20 @@ from a mod.
   `0xcbf29ce484222325`, prime `0x100000001b3`) over the mod's code files in the order of their names' bytes, each as
   its name's UTF-8 bytes, a 0 byte, its size as 8 bytes little-endian, and its bytes (`host/mods.c` `code_hash`,
   `nx2/exefs_patches.py` `code_hash`). A code file over 64 MB is not read, and its mod is never accepted (the warning
-  says a file cannot be read). It tells a change, not an attack: whoever can change a mod's files can change this
-  file too. A launcher that shows the same warning writes the same field; a launcher that does not leaves it alone, and
-  the game asks. **Migration:** an entry with no `accepted` whose every patch file, as it is now, the game folder's last
-  build applied (`exefs_patches.txt`: `code`, `data` or `empty`, the same FNV-1a 32 of its bytes), and which has no code
-  module, is taken as accepted once: the game writes the hash at that start and logs it; the build takes it the same
-  way until then. A mod that is on but was never built, or whose files changed since, asks.
+  says a file cannot be read). Nor is a mod whose folder's name, or a code file's name, is not UTF-8 text or holds a
+  tab, a carriage return or a line feed (possible on Linux): `mods.json` could not keep its acceptance, or
+  `exefs_patches.txt` its lines (the warning says so; `listable` on both sides). It tells a change, not an attack:
+  whoever can change a mod's files can change this file too. A launcher that shows the same warning writes the same
+  field; a launcher that does not leaves it alone, and the game asks. **Migration:** an entry with no `accepted` whose
+  every patch file, as it is now, the game folder's last build applied (`exefs_patches.txt`: `code`, `data` or
+  `empty`, the same FNV-1a 32 of its bytes), and which has no code module, is taken as accepted once: the game writes
+  the hash at that start and logs it; the build takes it the same way until then. Only from a list a build from before
+  this rule wrote: the builds that ask start `exefs_patches.txt` with `# exefs_patches.txt 2:` (`LIST_HEADER`), and
+  neither side migrates from such a list. A mod that is on but was never built, or whose files changed since, asks.
+- **`exefs_patches.txt`'s names:** a line a file, its fields between tabs. The build leaves out the line of a file
+  whose mod's name or own name is not UTF-8 text or holds a tab, a carriage return or a line feed (a comment line
+  counts them and the build's log names them), so no name makes a line or a field that the game reads as another
+  mod's; a note's tabs and line breaks are written as spaces.
 - **Lookup.** Paths are matched with `/` and lower case. Two files in one mod that differ only by case: which wins is
   not defined.
 - **Links.** Inside a mod, links to folders (including a linked `romfs`) are not followed; links to files are. Finding

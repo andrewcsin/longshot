@@ -1,7 +1,9 @@
 """The modding API's generated files match its schema (no game required): host/modapi/longshot_api.h, longshot.d.ts,
 the fake game's schema.json, the reference, the permission table and the guide's generated blocks are what
 `python -I modapi/generate.py` makes from modapi/schema/*.toml now, and the header compiles as C and as C++, with and
-without LSAPI_IMPLEMENTATION, with no warning (docs/modding/api-schema.md).
+without LSAPI_IMPLEMENTATION, with no warning (docs/modding/api-schema.md). The generator's check also compares
+the fake game's services.js with the schema, as text. With Node 22 or later on the PATH, the example mod's tests run in
+the fake game (`longshot-mod test modapi/examples/heart-log`); without it that part is skipped and says so.
 
 python -I -B tests/test_modapi_schema.py [--cxx COMPILER]
 """
@@ -59,11 +61,34 @@ def check_compiles(cxx):
     print("PASS: host/modapi/longshot_api.h compiles as C11 and C++17, with and without LSAPI_IMPLEMENTATION")
 
 
+def check_example():
+    node = shutil.which("node")
+    if not node:
+        print("SKIP: no node on the PATH: the example's tests in the fake game did not run")
+        return
+    r = subprocess.run([node, "--version"], capture_output=True, text=True)
+    try:
+        major = int(r.stdout.strip().lstrip("v").split(".")[0])
+    except ValueError:
+        major = 0
+    if major < 22:
+        print("SKIP: node %s is older than 22: the example's tests in the fake game did not run" % r.stdout.strip())
+        return
+    cmd = [node, str(ROOT / "modapi" / "packages" / "mod-tools" / "bin" / "longshot-mod.js"), "test",
+           str(ROOT / "modapi" / "examples" / "heart-log")]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=300)
+    if r.returncode != 0:
+        raise SystemExit("FAIL: the example mod's tests in the fake game:\n" + r.stdout + r.stderr)
+    print(r.stdout.strip())
+    print("PASS: the example mod's tests pass in the fake game")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cxx", help="a C++ compiler driver (g++, clang++) to compile the header with")
     args = ap.parse_args()
     check_generated()
+    check_example()
     if args.cxx:
         check_compiles(args.cxx)
 

@@ -266,11 +266,17 @@ static int build_ok(const char *s) {
         if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f'))) return 0;
     return 1;
 }
+/* An API feature's name: dotted parts, each starting with a lower-case letter, then letters (either case), digits and _
+   ("player.state.maxLife": a field's feature is its record's path, in the API's lowerCamelCase) */
 static int feature_ok(const char *s) {
-    if (*s < 'a' || *s > 'z' || strlen(s) > 128) return 0;
-    for (; *s; s++)
-        if (!lower_or_digit(*s) && *s != '_' && *s != '.') return 0;
-    return 1;
+    if (strlen(s) > 128) return 0;
+    for (int start = 1; ; s++) {
+        if (start && (*s < 'a' || *s > 'z')) return 0;
+        start = 0;
+        if (!*s) return 1;
+        if (*s == '.') start = 1;
+        else if (!lower_or_digit(*s) && !(*s >= 'A' && *s <= 'Z') && *s != '_') return 0;
+    }
 }
 static int claim_ok(const char *s) {
     if (!lower_or_digit(*s) || strlen(s) > 128) return 0;

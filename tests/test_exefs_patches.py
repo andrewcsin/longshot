@@ -92,8 +92,10 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="exefs-patches-") as tmp:
         mods = os.path.join(tmp, "mods")
-        for d in ("b-mod/exefs", "a-mod/exefs", "_off/exefs", "deep/contents/0400486024DEC000/c-mod/exefs", "plain"):
+        for d in ("b-mod/exefs", "a-mod/exefs", "_off/exefs", "deep/contents/0400486024DEC000/c-mod/exefs", "plain",
+                  "manifest/exefs", "manifest/inner/exefs"):
             os.makedirs(os.path.join(mods, d))
+        open(os.path.join(mods, "manifest", "mod.json"), "w").write('{"id": "x/manifest"}')   # (left out with what is below it)
         open(os.path.join(mods, "a-mod/exefs", BID.upper() + ".ips"), "wb").write(ips)
         open(os.path.join(mods, "a-mod/exefs", "notes.txt"), "w").write("x")
         open(os.path.join(mods, "b-mod/exefs", "x.pchtxt"), "w").write("@nsobid-%s\n@enabled\n00000100 01020304\n" % BID)

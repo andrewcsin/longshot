@@ -385,20 +385,32 @@ static void find_mods(const char *dir, const char *name, int depth) {
     /* (longshot) a folder with mod.json: a manifest mod, under its manifest's id, off until mods.json names it */
     snprintf(probe, sizeof probe, "%s\\mod.json", dir);
     const DWORD manifest_at = depth > 0 ? GetFileAttributesA(probe) : INVALID_FILE_ATTRIBUTES;
-    const char *manifest_id = manifest_at != INVALID_FILE_ATTRIBUTES && !(manifest_at & FILE_ATTRIBUTE_DIRECTORY)
-                                  ? modrt_found(dir, name, 0) : NULL;
+    const int mod_json = manifest_at != INVALID_FILE_ATTRIBUTES && !(manifest_at & FILE_ATTRIBUTE_DIRECTORY);
+    const char *manifest_id = mod_json ? modrt_found(dir, name, 0) : NULL;
     snprintf(probe, sizeof probe, "%s\\romfs", dir);
     const int has_romfs = dir_exists(probe);
     snprintf(probe, sizeof probe, "%s\\exefs", dir);
     const int has_exefs = dir_exists(probe);
     snprintf(probe, sizeof probe, "%s\\cheats", dir);
     const int has_cheats = dir_exists(probe);
-    const int is_set = depth > 0 && !has_romfs && !has_exefs && !has_cheats && !manifest_id && patch_set(dir);
+    const int is_set = depth > 0 && !has_romfs && !has_exefs && !has_cheats && !mod_json && patch_set(dir);
     if ((has_romfs || has_exefs || has_cheats || is_set || manifest_id) && depth > 0) {
+        /* (longshot) a folder with mod.json never brings code by the emulator path: its exefs patches and cheats are not
+           applied (nx2/exefs_patches.py leaves the folder out the same way), as a manifest mod's code is the unsafe tier's,
+           behind its own grant (docs/modding/manifest.md). One whose mod.json cannot be read, with a romfs folder, keeps
+           serving that as an emulator mod does */
+        if (manifest_id && (has_exefs || has_cheats))
+            hos_log("mods: %s: its %s%s%s not applied: a folder with mod.json brings no code that way", name,
+                    has_exefs ? "exefs patches" : "", has_exefs && has_cheats ? " and " : "", has_cheats ? "cheats are" : " are");
+        if (manifest_id && modrt_broken(manifest_id) && has_romfs) {
+            hos_log("mods: %s: its mod.json cannot be read: its romfs folder is served as an emulator mod's", name);
+            manifest_id = NULL;
+        }
         Mod *m = new_mod();
         snprintf(m->path, MAX_PATH, "%s", dir);
         snprintf(m->name, MAX_PATH, "%s", manifest_id ? manifest_id : name);
-        m->romfs = has_romfs, m->exefs = has_exefs || is_set, m->cheats = has_cheats, m->patch_set = is_set;
+        m->romfs = has_romfs, m->patch_set = is_set;
+        m->exefs = (has_exefs && !mod_json) || is_set, m->cheats = has_cheats && !mod_json;
         m->id = manifest_id;
         m->enabled = !manifest_id;
         return;

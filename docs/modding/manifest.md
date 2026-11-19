@@ -195,6 +195,13 @@ Permission names are the API's, listed with what the player is told in the permi
 
 An unknown permission refuses the manifest: a mod never silently runs without something it asked for.
 
+**A folder with `mod.json` brings no code by the emulator path.** Its `exefs/` patches and `cheats/` are not applied,
+and the game build (`nx2/exefs_patches.py`) leaves the folder out with everything below it, whether the mod is on or
+off: a manifest mod changes the game's code only through the unsafe tier (`exefs`, `hooks.unsafe`), behind the player's
+grant, which is a later piece of work. Its `romfs/` is served as an emulator mod's when the mod loads. A folder whose
+`mod.json` cannot be read is not loaded, but if it has a `romfs/` folder that folder is still served, as an emulator
+mod's would be. An emulator mod that should keep its patches must not carry a `mod.json`.
+
 ## When a manifest is refused
 
 A refused manifest keeps the mod off, and the reason names the field: `<field>: <what is wrong>`, for example

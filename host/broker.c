@@ -24,6 +24,7 @@
 int hos_broker_launch(const char *dir) { (void)dir; return 0; }
 int hos_broker_main(int argc, char **argv) { (void)argc, (void)argv; return -1; }
 int hos_broker_running(void) { return 0; }
+int hos_broker_adopted(void) { return 0; }
 int hos_broker_from_env(void) { return -1; }
 int hos_broker_child_channel(void) { return -1; }
 char **hos_broker_exec_env(char **envp) { return envp; }
@@ -58,8 +59,6 @@ extern char **environ;
 
 #define CHANNELS_MAX 8
 #define STREAMS_MAX 2
-#define SENDS_MAX 3
-#define REPORT_MAX (8u << 20)
 #define CURL_OUT_MAX (64u << 10)
 #define BUF_CAP (BROKER_HEADER + BROKER_PAYLOAD_MAX + 1)
 
@@ -73,7 +72,10 @@ static int64_t now_ms(void) {
 static int chan = -1;
 static pthread_mutex_t chan_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static int adopted;   /* (the broker of the run before a restart: this process is confined already) */
+
 int hos_broker_running(void) { return __atomic_load_n(&chan, __ATOMIC_ACQUIRE) >= 0; }
+int hos_broker_adopted(void) { return adopted; }
 
 /* the channel lost (a reply that did not come in time leaves it out of step): closed, and every later call says no broker */
 static void chan_drop(void) {
@@ -160,7 +162,7 @@ int hos_broker_launch(const char *game_dir) {
         uint8_t v[4], back[8];
         size_t n = 0;
         broker_put32(v, BROKER_VERSION);
-        if (request(BROKER_HELLO, v, 4, -1, back, sizeof back, &n, NULL, 2000) == BROKER_OK) return 1;
+        if (request(BROKER_HELLO, v, 4, -1, back, sizeof back, &n, NULL, 2000) == BROKER_OK) return adopted = 1, 1;
         chan_drop();   /* (gone, or another version: a new one is started; it is confined if this run already is) */
     }
     int sv[2];
@@ -174,13 +176,22 @@ int hos_broker_launch(const char *game_dir) {
     char dir[PATH_MAX];
     snprintf(dir, sizeof dir, "%s", game_dir && *game_dir ? game_dir : ".");
     char *argv[] = {(char *)"longshot-broker", (char *)"--broker", (char *)"3", dir, NULL};
+    /* (without LD_PRELOAD: an overlay's library has no business in the process that holds the network) */
+    size_t ne = 0, ke = 0;
+    while (environ && environ[ne]) ne++;
+    char **env = (char **)malloc((ne + 1) * sizeof *env);
+    if (!env) return close(child), close(sv[0]), 0;
+    for (size_t i = 0; i < ne; i++)
+        if (strncmp(environ[i], "LD_PRELOAD=", 11)) env[ke++] = environ[i];
+    env[ke] = NULL;
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_adddup2(&fa, child, 3);
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     pid_t pid;
-    const int err = posix_spawn(&pid, "/proc/self/exe", &fa, NULL, argv, environ);
+    const int err = posix_spawn(&pid, "/proc/self/exe", &fa, NULL, argv, env);
     posix_spawn_file_actions_destroy(&fa);
+    free(env);
     close(child);
     if (err) return close(sv[0]), 0;
     __atomic_store_n(&chan, sv[0], __ATOMIC_RELEASE);
@@ -279,10 +290,18 @@ typedef struct {
     int64_t until;
 } Send;
 
+#ifdef HOS_BROKER_TEST   /* (tests/test_broker_frame.py: the policies called directly, the programs only recorded) */
+#define BROKER_FN
+pid_t hos_broker_test_run(const char *path, char *const *argv, int in, int out);
+#else
+#define BROKER_FN static
+#endif
+
 static int channels[CHANNELS_MAX];
 static Stream streams[STREAMS_MAX];
 static Send job = {0, 0, -1, -1, 0, NULL, 0};
-static int sends, scoped_self;
+static int sends, scoped_self, game_pid, self_pid;
+static char pinned_id[24];   /* (the Discord application id of the first handshake: broker_discord_check) */
 static int64_t opened_at;
 static char reports[1024], issue_prefix[1024], roots[2][PATH_MAX];
 static const char longshot_pages[] = "https://git.magicbean.dev/MagicBeanDev/Longshot/";
@@ -300,6 +319,9 @@ static char **system_env(void) {
 }
 /* a program of the system's, its output nowhere (in: its standard input, -1 none; out: its standard output, -1 nowhere) */
 static pid_t run(const char *path, char *const *argv, int in, int out) {
+#ifdef HOS_BROKER_TEST
+    return hos_broker_test_run(path, argv, in, out);
+#endif
     char **env = system_env();
     if (!env) return -1;
     posix_spawn_file_actions_t fa;
@@ -392,7 +414,7 @@ static int stream_pump(Stream *s, int from_game) {
         at += broker_discord_feed(r, chunk + at, (size_t)got - at, &done);
         if (done < 0) return 0;
         if (!done) continue;
-        if (broker_discord_check(from_game, r->op, r->body, r->len) != BROKER_DISCORD_PASS) return 0;
+        if (broker_discord_check(from_game, r->op, r->body, r->len, pinned_id) != BROKER_DISCORD_PASS) return 0;
         if (!write_all(to, r->head, 8) || !write_all(to, r->body, r->len)) return 0;
         broker_discord_next(r);
     }
@@ -411,11 +433,14 @@ static int discord_open(int index) {
     s->from_game.body = (uint8_t *)malloc(BROKER_DISCORD_FRAME_MAX);
     s->from_discord.body = (uint8_t *)malloc(BROKER_DISCORD_FRAME_MAX);
     s->gfd = pair[0], s->dfd = d;
+    /* (non-blocking both: a side that stops reading costs the broker at most write_all's 2 s, then its stream) */
+    fcntl(pair[0], F_SETFL, fcntl(pair[0], F_GETFL) | O_NONBLOCK);
+    fcntl(d, F_SETFL, fcntl(d, F_GETFL) | O_NONBLOCK);
     if (!s->from_game.body || !s->from_discord.body) return stream_close(s), close(pair[1]), -BROKER_E_FAILED;
     return pair[1];
 }
 
-static int open_thing(const uint8_t *what, size_t n) {
+BROKER_FN int open_thing(const uint8_t *what, size_t n) {
     char text[BROKER_URL_MAX + 1];
     if (!n || n > BROKER_URL_MAX || memchr(what, 0, n)) return BROKER_E_FRAME;
     memcpy(text, what, n);
@@ -442,17 +467,21 @@ static int open_thing(const uint8_t *what, size_t n) {
 }
 
 static int find_curl(char *out, size_t cap) {
+#ifdef HOS_BROKER_TEST
+    return snprintf(out, cap, "curl") > 0;
+#endif
     static const char *const places[] = {"/usr/bin/curl", "/bin/curl", "/usr/local/bin/curl", "/run/host/usr/bin/curl"};
     for (size_t i = 0; i < sizeof places / sizeof places[0]; i++)
         if (access(places[i], X_OK) == 0) return snprintf(out, cap, "%s", places[i]) > 0;
     return 0;
 }
-static int crash_send(int c, int fd) {
+BROKER_FN int crash_send(int c, int fd) {
     struct stat st;
     char curl[64];
-    if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > REPORT_MAX) return BROKER_E_POLICY;
-    if (!reports[0]) return BROKER_E_NONE;
-    if (job.pid > 0 || sends >= SENDS_MAX) return BROKER_E_BUSY;
+    const int have = fd >= 0 && fstat(fd, &st) == 0;
+    const int allowed = broker_report_allowed(have && S_ISREG(st.st_mode), have ? (long long)st.st_size : 0, reports[0] != 0,
+                                              job.pid > 0, sends);
+    if (allowed != BROKER_OK) return allowed;
     if (!find_curl(curl, sizeof curl)) return BROKER_E_NONE;
     int out[2];
     if (pipe2(out, O_CLOEXEC)) return BROKER_E_FAILED;
@@ -493,13 +522,31 @@ static void crash_send_done(int timed_out) {
     job.out = job.channel = -1;
 }
 
-static int own_scope(int pid) {
-    if (pid <= 1) return BROKER_E_POLICY;
-    static int done_for[CHANNELS_MAX];
-    for (int i = 0; i < CHANNELS_MAX; i++)
+/* a process's parent, from /proc/<pid>/stat (the field after the name, which may hold spaces and parentheses): 0 unknown */
+static int parent_from_proc(int pid, void *ctx) {
+    (void)ctx;
+    char path[48], text[512];
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    const size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    const char *close_paren = strrchr(text, ')');
+    char state = 0;
+    int parent = 0;
+    if (!close_paren || sscanf(close_paren + 1, " %c %d", &state, &parent) != 2) return 0;
+    return parent;
+}
+/* pid (the kernel's word for who asked) into a scope of its own, with the broker: only the game or a process it started, at
+   most BROKER_SCOPES_MAX a run */
+BROKER_FN int own_scope(int pid) {
+    if (!broker_pid_in_tree(pid, game_pid, self_pid, parent_from_proc, NULL)) return BROKER_E_POLICY;
+    static int done_for[BROKER_SCOPES_MAX], made;
+    for (int i = 0; i < made; i++)
         if (done_for[i] == pid) return BROKER_OK;
-    for (int i = 0; i < CHANNELS_MAX; i++)
-        if (!done_for[i]) { done_for[i] = pid; break; }
+    if (made >= BROKER_SCOPES_MAX) return BROKER_E_BUSY;
+    done_for[made++] = pid;
     char unit[64], who[24], self[24];
     snprintf(unit, sizeof unit, "longshot-crash-%d.scope", pid);
     snprintf(who, sizeof who, "%d", pid), snprintf(self, sizeof self, "%ld", (long)getpid());
@@ -572,11 +619,12 @@ static void serve(int i, uint8_t *buf) {
 }
 
 /* the folders and addresses this broker allows, from the game folder it was given (before the game was confined) */
-static void read_policy(const char *game_dir) {
+BROKER_FN void read_policy(const char *game_dir) {
     char path[PATH_MAX + 32];
     static const char *const leaves[] = {"logs", "bug-reports"};
     for (int i = 0; i < 2; i++) {
         snprintf(path, sizeof path, "%s/%s", game_dir, leaves[i]);
+        mkdir(path, 0755);   /* (made here if the game has not yet: a root that is not there is no root, and nothing opens) */
         if (!realpath(path, roots[i])) roots[i][0] = 0;
     }
     snprintf(path, sizeof path, "%s/longshot_version.txt", game_dir);
@@ -593,6 +641,14 @@ static void read_policy(const char *game_dir) {
         snprintf(issue_prefix, sizeof issue_prefix, "%s", issue);
     }
 }
+
+#ifdef HOS_BROKER_TEST
+void hos_broker_test_setup(int game, const char *game_dir) {
+    game_pid = game, opened_at = 0, sends = 0;
+    read_policy(game_dir);
+}
+void hos_broker_test_open_again(void) { opened_at = 0; }
+#endif
 
 static void close_others(int keep) {
     int fds[512], n = 0;
@@ -613,6 +669,11 @@ int hos_broker_main(int argc, char **argv) {
     if (first < 3 || !is_channel(first)) return 2;
     close_others(first);
     prctl(PR_SET_NAME, "longshot-broker", 0, 0, 0);
+    /* (no core dump, and no /proc/<pid>/mem, environ or ptrace for another process of this user: a confined game is kept
+       from the broker by Landlock's ptrace rule already; this keeps everyone else out too) */
+    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    game_pid = (int)getppid();   /* (the game started it: own_scope serves the game and what the game started) */
+    self_pid = (int)getpid();
     signal(SIGPIPE, SIG_IGN);
     for (int i = 0; i < CHANNELS_MAX; i++) channels[i] = -1;
     for (int i = 0; i < STREAMS_MAX; i++) streams[i].gfd = streams[i].dfd = -1;

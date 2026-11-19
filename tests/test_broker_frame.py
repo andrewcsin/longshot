@@ -5,19 +5,25 @@ running:
   what came, flags set, an unknown type, a request where a reply is wanted (and the other way), a datagram cut by the
   receive buffer: each refused with its own code; a frame put and parsed back; a payload over the limit not put;
 - over a real SOCK_SEQPACKET socket pair: a frame with an fd beside it, a datagram larger than the buffer (MSG_TRUNC), two
-  fds beside one frame (refused, both closed), the sender's pid vouched for by the kernel (SO_PASSCRED), the peer gone, and
-  nothing to read;
-- Discord's frames: the handshake with a client id of digits only, SET_ACTIVITY and nothing else of the RPC's commands (not
-  a second "cmd" key), Pong and Close passed; Ping, an unknown opcode and an oversized frame refused; from Discord, anything
-  within the size; a stream cut into one-byte pieces put back together, and a header naming a frame too long refused;
-- what the broker opens: https links under its prefixes only (not http, not a longer host that starts the same, no quotes,
-  spaces or control characters); folders and .txt/.json/.log files under its roots only (not a .desktop file, not a
-  sibling folder that starts the same);
+  fds beside one frame (refused, both closed), a zero-length datagram with an fd (the channel done, the fd closed), the
+  sender's pid vouched for by the kernel (SO_PASSCRED), the peer gone, and nothing to read;
+- host/json_keys.h: top-level keys decoded ("\\u0063md" is "cmd"), every malformed document refused (trailing text, a bad
+  escape, a lone surrogate, a control character, a leading zero, nesting too deep);
+- Discord's frames: the handshake with a client id of digits only and nothing else, pinned to the first id; SET_ACTIVITY
+  and nothing else of the RPC's commands, by any spelling of "cmd" and not twice; Pong and Close passed; Ping, an unknown
+  opcode and an oversized frame refused; from Discord, anything within the size; a stream cut into one-byte pieces put back
+  together, and a header naming a frame too long refused;
+- what the broker opens: https links under its prefixes only; folders and .txt/.json/.log files under its roots only;
+- whom it serves: a pid in the game's tree only; a crash report only a plain file under 8 MiB, three a run, one at a time;
+- host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): open_thing on links, paths,
+  a link out of the roots and the rate limit; crash_send's file checks and its curl to the stamp's address only; own_scope
+  for the game, a child of it, and not its parent or pid 1;
 - curl's status after the body (--write-out), and a body that holds the marker's text itself.
 
     python -I -B tests/test_broker_frame.py [--cc gcc]
 """
 import argparse
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -30,14 +36,33 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 #include "broker_frame.h"
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int failed;
 #define CHECK(name, cond) do { if (cond) printf("ok %s\n", name); else { printf("FAIL %s\n", name); failed = 1; } } while (0)
+
+/* host/broker.c's, built with HOS_BROKER_TEST */
+int open_thing(const uint8_t *what, size_t n);
+int crash_send(int c, int fd);
+int own_scope(int pid);
+void hos_broker_test_setup(int game, const char *game_dir);
+void hos_broker_test_open_again(void);
+static char last_run[8192];
+static int runs;
+pid_t hos_broker_test_run(const char *path, char *const *argv, int in, int out) {
+    (void)in, (void)out;
+    size_t n = (size_t)snprintf(last_run, sizeof last_run, "%s", path);
+    for (int i = 1; argv[i] && n < sizeof last_run; i++) n += (size_t)snprintf(last_run + n, sizeof last_run - n, " %s", argv[i]);
+    runs++;
+    return 4242;
+}
 
 static size_t raw(uint8_t *b, unsigned type, unsigned flags, unsigned len, size_t body) {
     b[0] = (uint8_t)type, b[1] = (uint8_t)(type >> 8), b[2] = (uint8_t)flags, b[3] = (uint8_t)(flags >> 8);
@@ -84,6 +109,25 @@ static void framing(void) {
     CHECK("put into too small a buffer", broker_frame_put(out, sizeof out, BROKER_OPEN, b, 100) == 0);
 }
 
+static int open_fds(void) {
+    int n = 0;
+    for (int k = 3; k < 1024; k++) n += fcntl(k, F_GETFD) != -1;
+    return n;
+}
+static void send_fds(int sock, const void *data, size_t n, int fd, int count) {
+    struct iovec io = {(void *)data, n};
+    union { struct cmsghdr h; char space[CMSG_SPACE(sizeof(int) * 2)]; } ctl;
+    memset(&ctl, 0, sizeof ctl);
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    m.msg_iov = &io, m.msg_iovlen = 1, m.msg_control = &ctl, m.msg_controllen = CMSG_SPACE(sizeof(int) * count);
+    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+    c->cmsg_level = SOL_SOCKET, c->cmsg_type = SCM_RIGHTS, c->cmsg_len = CMSG_LEN(sizeof(int) * count);
+    const int two[2] = {fd, fd};
+    memcpy(CMSG_DATA(c), two, sizeof(int) * count);
+    sendmsg(sock, &m, 0);
+}
+
 static void socketpair_frames(void) {
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv)) { printf("FAIL socketpair\n"); failed = 1; return; }
@@ -102,28 +146,14 @@ static void socketpair_frames(void) {
     const size_t n = raw(big, BROKER_OPEN, 0, BROKER_PAYLOAD_MAX + 200, BROKER_PAYLOAD_MAX + 200);
     CHECK("an oversized datagram goes", send(sv[0], big, n, 0) == (ssize_t)n);
     CHECK("an oversized datagram is cut and refused", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == BROKER_PARSE_OVERSIZE && fd < 0);
-    /* (two fds beside one frame: refused, and both closed on this side) */
     {
         uint8_t frame[8];
         broker_frame_put(frame, sizeof frame, BROKER_OPEN, NULL, 0);
-        struct iovec io = {frame, 8};
-        union { struct cmsghdr h; char space[CMSG_SPACE(sizeof(int) * 2)]; } ctl;
-        memset(&ctl, 0, sizeof ctl);
-        struct msghdr m;
-        memset(&m, 0, sizeof m);
-        m.msg_iov = &io, m.msg_iovlen = 1, m.msg_control = &ctl, m.msg_controllen = sizeof ctl;
-        struct cmsghdr *c = CMSG_FIRSTHDR(&m);
-        c->cmsg_level = SOL_SOCKET, c->cmsg_type = SCM_RIGHTS, c->cmsg_len = CMSG_LEN(sizeof(int) * 2);
-        const int two[2] = {file, file};
-        memcpy(CMSG_DATA(c), two, sizeof two);
-        sendmsg(sv[0], &m, 0);
-        int before = 0, after = 0;
-        for (int k = 3; k < 1024; k++) before += fcntl(k, F_GETFD) != -1;
+        send_fds(sv[0], frame, 8, file, 2);
+        const int before = open_fds();
         CHECK("two fds refused", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == BROKER_PARSE_FLAGS && fd < 0);
-        for (int k = 3; k < 1024; k++) after += fcntl(k, F_GETFD) != -1;
-        CHECK("two fds closed", before == after);
+        CHECK("two fds closed", open_fds() == before);
     }
-    /* (a malformed header over the socket) */
     {
         uint8_t bad[12];
         raw(bad, BROKER_OPEN, 0, 9, 4);
@@ -132,34 +162,91 @@ static void socketpair_frames(void) {
         send(sv[0], bad, 3, 0);
         CHECK("three bytes, over the socket", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == BROKER_PARSE_SHORT);
     }
+    {   /* (a zero-length datagram with an fd: the channel is done, and the fd is not left open) */
+        send_fds(sv[0], "", 0, file, 1);
+        const int before = open_fds();
+        CHECK("zero length with an fd", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == 1 && fd < 0);
+        CHECK("zero length's fd closed", open_fds() == before);
+    }
     close(file);
     close(sv[0]);
     CHECK("the peer gone", broker_recv(sv[1], buf, sizeof buf, 0, &f, &fd, NULL) == 1);
     close(sv[1]);
 }
 
-static int dcheck(int to, unsigned op, const char *json) { return broker_discord_check(to, op, (const uint8_t *)json, (uint32_t)strlen(json)); }
+static int top(const char *json) {
+    JsonKey k[8];
+    return json_top(json, strlen(json), k, 8);
+}
+static void json(void) {
+    JsonKey k[8];
+    CHECK("json object", top("{\"a\":1,\"b\":[1,2,{\"c\":null}],\"d\":\"x\"}") == 3);
+    CHECK("json empty object", top("{}") == 0 && top(" { } ") == 0);
+    CHECK("json escape decoded", json_top("{\"\\u0063md\":1}", 14, k, 8) == 1 && !strcmp(k[0].key, "cmd"));
+    CHECK("json surrogate pair", top("{\"\\ud83d\\ude00\":1}") == 1);
+    CHECK("json lone surrogate", top("{\"\\ud83d\":1}") == -1 && top("{\"\\ude00\":1}") == -1);
+    CHECK("json trailing text", top("{\"a\":1} x") == -1 && top("{\"a\":1}{}") == -1);
+    CHECK("json not an object", top("[1]") == -1 && top("\"a\"") == -1 && top("") == -1);
+    CHECK("json bad escape", top("{\"a\\q\":1}") == -1);
+    CHECK("json control character", top("{\"a\nb\":1}") == -1);
+    CHECK("json leading zero", top("{\"a\":01}") == -1 && top("{\"a\":-0.5e+3}") == 1);
+    CHECK("json trailing comma", top("{\"a\":1,}") == -1 && top("{\"a\":[1,]}") == -1);
+    CHECK("json unclosed", top("{\"a\":[1,2}") == -1 && top("{\"a\":\"x}") == -1);
+    char deep[200] = "{\"a\":";
+    for (int i = 0; i < 40; i++) strcat(deep, "[");
+    for (int i = 0; i < 40; i++) strcat(deep, "]");
+    strcat(deep, "}");
+    CHECK("json too deep", top(deep) == -1);
+    CHECK("json bom", top("\xEF\xBB\xBF{\"a\":1}") == 1);
+    int first = -1;
+    const char *twice = "{\"cmd\":1,\"cmd\":2}";
+    CHECK("json key twice", json_key_count(twice, strlen(twice), "cmd", k, 8, &first) == 2 && first == 0);
+    char longkey[160] = "{\"cmd";
+    for (int i = 0; i < 80; i++) strcat(longkey, "x");
+    strcat(longkey, "\":1}");
+    CHECK("json long key never equals", json_key_count(longkey, strlen(longkey), "cmd", k, 8, NULL) == 0 && k[0].long_key);
+    char many[600] = "{";
+    for (int i = 0; i < 20; i++) snprintf(many + strlen(many), sizeof many - strlen(many), "%s\"k%d\":1", i ? "," : "", i);
+    strcat(many, ",\"cmd\":2}");
+    CHECK("json more keys than looked at", json_key_count(many, strlen(many), "cmd", k, 8, NULL) == -1);
+}
+
+static int dcheck(int to, unsigned op, const char *json, char *pinned) { return broker_discord_check(to, op, (const uint8_t *)json, (uint32_t)strlen(json), pinned); }
 
 static void discord(void) {
-    CHECK("handshake", dcheck(1, 0, "{\"v\":1,\"client_id\":\"1570559772111933578\"}") == BROKER_DISCORD_PASS);
-    CHECK("handshake not digits", dcheck(1, 0, "{\"v\":1,\"client_id\":\"15705x\"}") == BROKER_DISCORD_BAD_HANDSHAKE);
-    CHECK("handshake empty id", dcheck(1, 0, "{\"v\":1,\"client_id\":\"\"}") == BROKER_DISCORD_BAD_HANDSHAKE);
-    CHECK("handshake more keys", dcheck(1, 0, "{\"v\":1,\"client_id\":\"1\",\"x\":\"2\"}") == BROKER_DISCORD_BAD_HANDSHAKE);
-    CHECK("handshake 21 digits", dcheck(1, 0, "{\"v\":1,\"client_id\":\"123456789012345678901\"}") == BROKER_DISCORD_BAD_HANDSHAKE);
-    CHECK("set activity", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"1\",\"args\":{\"pid\":1,\"activity\":{}}}") == BROKER_DISCORD_PASS);
-    CHECK("another command", dcheck(1, 1, "{\"cmd\":\"AUTHORIZE\",\"args\":{}}") == BROKER_DISCORD_NOT_ACTIVITY);
-    CHECK("a second cmd", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\",\"cmd\":\"AUTHORIZE\"}") == BROKER_DISCORD_NOT_ACTIVITY);
-    CHECK("pong", dcheck(1, 4, "{}") == BROKER_DISCORD_PASS);
-    CHECK("close", dcheck(1, 2, "") == BROKER_DISCORD_PASS);
-    CHECK("ping from the game", dcheck(1, 3, "{}") == BROKER_DISCORD_BAD_OP);
-    CHECK("unknown op", dcheck(1, 9, "{}") == BROKER_DISCORD_BAD_OP);
-    CHECK("from discord anything", dcheck(0, 1, "{\"evt\":\"READY\"}") == BROKER_DISCORD_PASS && dcheck(0, 3, "") == BROKER_DISCORD_PASS);
-    CHECK("from discord unknown op", dcheck(0, 7, "") == BROKER_DISCORD_BAD_OP);
+    char pin[24] = "";
+    CHECK("handshake", dcheck(1, 0, "{\"v\":1,\"client_id\":\"1570559772111933578\"}", pin) == BROKER_DISCORD_PASS);
+    CHECK("handshake pins the id", !strcmp(pin, "1570559772111933578"));
+    CHECK("handshake the same id again", dcheck(1, 0, "{\"v\":1,\"client_id\":\"1570559772111933578\"}", pin) == BROKER_DISCORD_PASS);
+    CHECK("handshake another id", dcheck(1, 0, "{\"v\":1,\"client_id\":\"42\"}", pin) == BROKER_DISCORD_BAD_HANDSHAKE);
+    char none[24] = "";
+    CHECK("handshake keys in another order", dcheck(1, 0, "{\"client_id\":\"42\",\"v\":1}", none) == BROKER_DISCORD_PASS);
+    CHECK("handshake not digits", dcheck(1, 0, "{\"v\":1,\"client_id\":\"15705x\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
+    CHECK("handshake empty id", dcheck(1, 0, "{\"v\":1,\"client_id\":\"\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
+    CHECK("handshake more keys", dcheck(1, 0, "{\"v\":1,\"client_id\":\"1\",\"x\":\"2\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
+    CHECK("handshake id twice", dcheck(1, 0, "{\"client_id\":\"1\",\"client_\\u0069d\":\"2\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
+    CHECK("handshake version 2", dcheck(1, 0, "{\"v\":2,\"client_id\":\"1\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
+    CHECK("handshake 21 digits", dcheck(1, 0, "{\"v\":1,\"client_id\":\"123456789012345678901\"}", NULL) == BROKER_DISCORD_BAD_HANDSHAKE);
+    CHECK("set activity", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"1\",\"args\":{\"pid\":1,\"activity\":{}}}", NULL) == BROKER_DISCORD_PASS);
+    CHECK("set activity, cmd later", dcheck(1, 1, "{\"nonce\":\"1\",\"args\":{},\"cmd\":\"SET_ACTIVITY\"}", NULL) == BROKER_DISCORD_PASS);
+    CHECK("another command", dcheck(1, 1, "{\"cmd\":\"AUTHORIZE\",\"args\":{}}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
+    CHECK("a second cmd", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\",\"cmd\":\"AUTHORIZE\"}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
+    CHECK("a second cmd spelled with an escape", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\",\"\\u0063md\":\"AUTHORIZE\"}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
+    CHECK("cmd escaped alone", dcheck(1, 1, "{\"\\u0063md\":\"SET_ACTIVITY\"}", NULL) == BROKER_DISCORD_PASS);
+    CHECK("the value escaped", dcheck(1, 1, "{\"cmd\":\"SET_\\u0041CTIVITY\"}", NULL) == BROKER_DISCORD_PASS);
+    CHECK("a cmd that is not a string", dcheck(1, 1, "{\"cmd\":[\"SET_ACTIVITY\"]}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
+    CHECK("not JSON after a good head", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\",}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
+    CHECK("trailing second object", dcheck(1, 1, "{\"cmd\":\"SET_ACTIVITY\"}{\"cmd\":\"AUTHORIZE\"}", NULL) == BROKER_DISCORD_NOT_ACTIVITY);
+    CHECK("pong", dcheck(1, 4, "{}", NULL) == BROKER_DISCORD_PASS);
+    CHECK("close", dcheck(1, 2, "", NULL) == BROKER_DISCORD_PASS);
+    CHECK("ping from the game", dcheck(1, 3, "{}", NULL) == BROKER_DISCORD_BAD_OP);
+    CHECK("unknown op", dcheck(1, 9, "{}", NULL) == BROKER_DISCORD_BAD_OP);
+    CHECK("from discord anything", dcheck(0, 1, "{\"evt\":\"READY\"}", NULL) == BROKER_DISCORD_PASS && dcheck(0, 3, "", NULL) == BROKER_DISCORD_PASS);
+    CHECK("from discord unknown op", dcheck(0, 7, "", NULL) == BROKER_DISCORD_BAD_OP);
     static uint8_t big[BROKER_DISCORD_FRAME_MAX + 1];
     memcpy(big, "{\"cmd\":\"SET_ACTIVITY\",", 22);
-    CHECK("too big to discord", broker_discord_check(1, 1, big, BROKER_DISCORD_OUT_JSON_MAX + 1) == BROKER_DISCORD_TOO_BIG);
-    CHECK("too big from discord", broker_discord_check(0, 1, big, BROKER_DISCORD_FRAME_MAX + 1) == BROKER_DISCORD_TOO_BIG);
-    /* a stream a byte at a time: two frames back to back */
+    CHECK("too big to discord", broker_discord_check(1, 1, big, BROKER_DISCORD_OUT_JSON_MAX + 1, NULL) == BROKER_DISCORD_TOO_BIG);
+    CHECK("too big from discord", broker_discord_check(0, 1, big, BROKER_DISCORD_FRAME_MAX + 1, NULL) == BROKER_DISCORD_TOO_BIG);
     static uint8_t body[BROKER_DISCORD_FRAME_MAX];
     BrokerDiscordReader r;
     memset(&r, 0, sizeof r);
@@ -213,6 +300,29 @@ static void policy(void) {
     CHECK("the game folder", !broker_path_allowed("/g", 1, roots, 2));
     CHECK("dot dot", !broker_path_allowed("/g/logs/../image.bin", 0, roots, 2));
     CHECK("relative", !broker_path_allowed("g/logs", 1, roots, 2));
+    CHECK("report ok", broker_report_allowed(1, 100, 1, 0, 0) == BROKER_OK);
+    CHECK("report not a plain file", broker_report_allowed(0, 100, 1, 0, 0) == BROKER_E_POLICY);
+    CHECK("report empty", broker_report_allowed(1, 0, 1, 0, 0) == BROKER_E_POLICY);
+    CHECK("report too big", broker_report_allowed(1, (8 << 20) + 1, 1, 0, 0) == BROKER_E_POLICY);
+    CHECK("report no address", broker_report_allowed(1, 100, 0, 0, 0) == BROKER_E_NONE);
+    CHECK("report busy", broker_report_allowed(1, 100, 1, 1, 0) == BROKER_E_BUSY);
+    CHECK("report fourth", broker_report_allowed(1, 100, 1, 0, 3) == BROKER_E_BUSY);
+}
+
+/* a made-up process tree: 100 the game, 101 its child, 102 a grandchild, 50 the game's parent, 7 unrelated */
+static int fake_parent(int pid, void *ctx) {
+    (void)ctx;
+    switch (pid) { case 100: return 50; case 101: return 100; case 102: return 101; case 50: return 1; case 7: return 1; case 200: return 200; }
+    return 0;
+}
+static void tree(void) {
+    CHECK("tree the game", broker_pid_in_tree(100, 100, 999, fake_parent, NULL));
+    CHECK("tree a child", broker_pid_in_tree(101, 100, 999, fake_parent, NULL) && broker_pid_in_tree(102, 100, 999, fake_parent, NULL));
+    CHECK("tree the game's parent", !broker_pid_in_tree(50, 100, 999, fake_parent, NULL));
+    CHECK("tree unrelated", !broker_pid_in_tree(7, 100, 999, fake_parent, NULL));
+    CHECK("tree pid 1", !broker_pid_in_tree(1, 100, 999, fake_parent, NULL));
+    CHECK("tree the broker", !broker_pid_in_tree(999, 999, 999, fake_parent, NULL));
+    CHECK("tree a loop ends", !broker_pid_in_tree(200, 100, 999, fake_parent, NULL));
 }
 
 static void curl_status(void) {
@@ -227,12 +337,72 @@ static void curl_status(void) {
     CHECK("no answer", broker_curl_status(d, strlen(d), &body) == 0);
 }
 
-int main(void) {
+/* host/broker.c's own handlers, over a game folder made in game_dir */
+static void broker_c(const char *game_dir) {
+    char path[4096];
+    hos_broker_test_setup((int)getpid(), game_dir);
+#define OPEN(s) open_thing((const uint8_t *)(s), strlen(s))
+    runs = 0;
+    CHECK("broker opens the issue", OPEN("https://git.example.org/O/R/issues/7?title=x") == BROKER_OK && runs == 1 &&
+                                        strstr(last_run, "xdg-open https://git.example.org/O/R/issues/7?title=x"));
+    CHECK("broker rate limit", OPEN("https://git.example.org/O/R/issues/7") == BROKER_E_BUSY && runs == 1);
+    hos_broker_test_open_again();
+    CHECK("broker another issue", OPEN("https://git.example.org/O/R/issues/8") == BROKER_E_POLICY);
+    CHECK("broker Longshot's pages", OPEN("https://git.magicbean.dev/MagicBeanDev/Longshot/wiki") == BROKER_OK);
+    hos_broker_test_open_again();
+    snprintf(path, sizeof path, "%s/logs", game_dir);
+    CHECK("broker the logs folder", OPEN(path) == BROKER_OK);
+    hos_broker_test_open_again();
+    snprintf(path, sizeof path, "%s/logs/x.desktop", game_dir);
+    CHECK("broker a .desktop", OPEN(path) == BROKER_E_POLICY);
+    snprintf(path, sizeof path, "%s/logs/out.txt", game_dir);
+    CHECK("broker a link out of the roots", OPEN(path) == BROKER_E_POLICY);   /* (out.txt is a link to the game folder's image) */
+    snprintf(path, sizeof path, "%s/image.bin", game_dir);
+    CHECK("broker the game folder's file", OPEN(path) == BROKER_E_POLICY);
+    CHECK("broker a NUL", open_thing((const uint8_t *)"https://x\0y", 11) == BROKER_E_FRAME);
+    /* crash reports */
+    snprintf(path, sizeof path, "%s/logs", game_dir);
+    int dir = open(path, O_RDONLY | O_DIRECTORY);
+    CHECK("broker a folder is no report", crash_send(-1, dir) == BROKER_E_POLICY);
+    close(dir);
+    snprintf(path, sizeof path, "%s/bug-reports/big.json", game_dir);
+    int big = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    ftruncate(big, (9 << 20));
+    CHECK("broker a report too big", crash_send(-1, big) == BROKER_E_POLICY);
+    close(big);
+    snprintf(path, sizeof path, "%s/bug-reports/r.json", game_dir);
+    FILE *f = fopen(path, "w");
+    fputs("{\"x\":1}", f);
+    fclose(f);
+    int rep = open(path, O_RDONLY);
+    runs = 0;
+    CHECK("broker a report goes", crash_send(-1, rep) == -1 && runs == 1);
+    CHECK("broker curl to the stamp's address", strstr(last_run, "--proto =https") && strstr(last_run, "--disable") &&
+                                                  strlen(last_run) > 30 && !strcmp(last_run + strlen(last_run) - 30, "https://api.example.org/crash1"));
+    CHECK("broker one at a time", crash_send(-1, rep) == BROKER_E_BUSY);
+    close(rep);
+    /* scopes */
+    runs = 0;
+    CHECK("broker scope for the game", own_scope((int)getpid()) == BROKER_OK && runs == 1 && strstr(last_run, "busctl"));
+    CHECK("broker scope again is no new scope", own_scope((int)getpid()) == BROKER_OK && runs == 1);
+    const pid_t child = fork();
+    if (child == 0) { pause(); return; }
+    CHECK("broker scope for a child of the game", own_scope((int)child) == BROKER_OK && runs == 2);
+    kill(child, SIGKILL);
+    waitpid(child, NULL, 0);
+    CHECK("broker no scope for the game's parent", own_scope((int)getppid()) == BROKER_E_POLICY);
+    CHECK("broker no scope for pid 1", own_scope(1) == BROKER_E_POLICY);
+}
+
+int main(int argc, char **argv) {
     framing();
     socketpair_frames();
+    json();
     discord();
     policy();
+    tree();
     curl_status();
+    if (argc > 1) broker_c(argv[1]);
     return failed;
 }
 """
@@ -243,18 +413,29 @@ def main():
     parser.add_argument("--cc", default="gcc")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        src, exe = Path(tmp) / "driver.c", Path(tmp) / "driver"
+        tmp = Path(tmp)
+        src, exe = tmp / "driver.c", tmp / "driver"
         src.write_text(DRIVER, encoding="utf-8")
-        subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-O1", "-Wall", "-Wextra", "-I", str(ROOT / "host"), str(src), "-o", str(exe)],
-                       check=True, timeout=120)
-        out = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_BROKER_TEST", "-O1", "-Wall", "-Wextra", "-I", str(ROOT / "host"),
+                        str(src), str(ROOT / "host/broker.c"), "-o", str(exe), "-pthread"], check=True, timeout=120)
+        game = tmp / "game"
+        (game / "logs").mkdir(parents=True)
+        (game / "bug-reports").mkdir()
+        (game / "image.bin").write_bytes(b"x")
+        (game / "logs" / "x.desktop").write_text("[Desktop Entry]\n", encoding="utf-8")
+        os.symlink(game / "image.bin", game / "logs" / "out.txt")
+        (game / "longshot_version.txt").write_text(
+            "version=test\ncrash_reports=https://api.example.org/crash1\ncrash_issue=https://git.example.org/O/R/issues/7?labels=crash\n",
+            encoding="utf-8")
+        out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60)
     lines = out.stdout.splitlines()
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:
         raise SystemExit("FAIL: " + "; ".join(bad or ["the driver ended with %d" % out.returncode]))
-    if len(lines) < 60:
+    if len(lines) < 120:
         raise SystemExit("FAIL: only %d checks ran" % len(lines))
-    print("PASS: %d checks of the broker's framing, its Discord relay's checks and its rule for what it opens" % len(lines))
+    print("PASS: %d checks of the broker's framing, its JSON, its Discord relay's checks and its rules for what it opens, "
+          "sends and scopes" % len(lines))
 
 
 if __name__ == "__main__":

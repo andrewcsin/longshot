@@ -11,8 +11,9 @@
 int hos_broker_launch(const char *game_dir);
 /* main()'s first call: the broker's own work and its exit code (`longshot --broker <fd> <game folder>`), -1 for anything else */
 int hos_broker_main(int argc, char **argv);
-/* whether this process holds a channel to a broker */
+/* whether this process holds a channel to a broker; whether that broker is a restart's (this process is confined already) */
 int hos_broker_running(void);
+int hos_broker_adopted(void);
 /* (the crash window's helper) the channel the game handed it (LONGSHOT_BROKER_FD), taken: its fd (kept open by the helper's
    close_inherited), -1 none */
 int hos_broker_from_env(void);

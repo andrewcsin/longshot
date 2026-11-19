@@ -11,6 +11,9 @@ RX_VK_TARGET_REUSE_MEMORY=0 turns it off.
 
 On an integrated GPU, while the take by size is on, the pool holds its images 64 presents instead of 8 (idle_presents).
 
+RX_VK_TARGET_REUSE_MEMORY=2, the default on an integrated GPU, also makes each new target of the pooled kind on an allocation of its size class (class_bytes), so a
+shape a few percent larger fits it; the pool indexes such allocations by memory type and class.
+
 Compiles target_pool.h's rules with a small fixture, and vk_texture.cpp's pool_take_memory and pool_take, cut out by their text,
 with stubs for Vulkan and VMA: what is taken and what is left, what is destroyed, the counts, and that the memory comes from the
 pool alone, never from the dead queue (whose images the GPU may still use: they reach the pool only once its work completed).
@@ -88,11 +91,45 @@ int main() {
         add(big, true, Fit::too_big, 9 * MB);
         CHECK("only bigger: too big", miss_reason(big) == Miss::too_big);
     }
+    // size classes (class_bytes): a pooled-kind target's allocation is its requirement rounded up to a class, so a shape a few
+    // percent larger takes it
+    {
+        using mkwvk::target_pool::class_bytes;
+        const unsigned long long block = 16 * MB;
+        CHECK("a tiny image: the floor class", class_bytes(4096, block) == 64 * 1024 && class_bytes(64 * 1024, block) == 64 * 1024);
+        CHECK("over a block: no class", class_bytes(block + 1, block) == 0 && class_bytes(0, block) == 0);
+        CHECK("the top class is the block", class_bytes(15 * MB, block) == block);
+        const unsigned long long K64 = 64 * 1024;
+        auto r64 = [&](unsigned long long x) { return (x + K64 - 1) / K64 * K64; };
+        bool ok = true, packs = true, fixed = true;
+        for (unsigned long long need = 1; need <= block; need += need / 97 + 4093) {
+            const unsigned long long c = class_bytes(need, block);
+            // (a multiple of the 64 KiB alignment, so the class is all it takes in its block: at most a quarter over the need
+            // rounded to 64 KiB)
+            ok = ok && c >= need && c <= block && c % K64 == 0 && c <= r64(need * 5 / 4) &&
+                 mkwvk::target_pool::fits(c, 0, 0, false, need, 1, 1);
+            // (as many to a block as without classes, where that is fewer than 8)
+            if (block / r64(need) < 8) packs = packs && block / c == block / r64(need);
+            fixed = fixed && class_bytes(c, block) == c;
+        }
+        CHECK("every class holds its need, 64 KiB multiples, within a quarter, and fits", ok);
+        CHECK("as many to a block as without classes, up to 7", packs);
+        CHECK("a class is its own class (pool_put tells class allocations so)", fixed);
+        CHECK("a 1280 x 800 RGBA16F target: still two to a 16 MB block", block / class_bytes(1280ull * 800 * 8, block) == 2);
+        CHECK("a shadow map a little larger is in the same class", class_bytes(401ull * 401 * 4, block) == class_bytes(410ull * 410 * 4, block));
+        CHECK("a tiny need takes the floor class", mkwvk::target_pool::fits(64 * 1024, 0, 0, false, 4096, 1, 1));
+        CHECK("the class key tells memory types apart",
+              mkwvk::target_pool::class_key(2, 64 * 1024) != mkwvk::target_pool::class_key(3, 64 * 1024));
+        CHECK("RX_VK_TARGET_REUSE_MEMORY=2 asks for them, more is 2", mkwvk::target_pool::reuse_level("2", false) == 2 &&
+              mkwvk::target_pool::reuse_level("7", false) == 2);
+        CHECK("unset: the classes on an integrated GPU, the take alone on a discrete one",
+              mkwvk::target_pool::reuse_level(nullptr, true) == 2 && mkwvk::target_pool::reuse_level(nullptr, false) == 1);
+    }
     // RX_VK_TARGET_REUSE_MEMORY: 0 off, 1 the take by size (unset)
     {
         using mkwvk::target_pool::reuse_level;
-        CHECK("unset: the take by size, on every device", reuse_level(nullptr) == 1 && reuse_level("") == 1);
-        CHECK("0 off, 1 on", reuse_level("0") == 0 && reuse_level("-3") == 0 && reuse_level("1") == 1);
+        CHECK("unset: the take by size on a discrete GPU", reuse_level(nullptr, false) == 1 && reuse_level("", false) == 1);
+        CHECK("0 off, 1 on", reuse_level("0", true) == 0 && reuse_level("-3", false) == 0 && reuse_level("1", true) == 1);
     }
     // the pool's hold: 64 presents while its images' memory can be taken by size on an integrated GPU (a Steam Deck's turn: 8 let
     // 2,255-2,946 images go idle and 1,006-1,104 misses find the pool empty; 64 left 22-29), 8 with the take off (holding alone
@@ -171,12 +208,13 @@ bool allocation_fit_info(VmaAllocation a, uint64_t* bytes, uint64_t* offset, uin
 }
 std::mutex pool_mu;
 std::list<Pooled> pool_by_age;
-std::unordered_map<uint64_t, std::deque<std::list<Pooled>::iterator>> target_pool;
+std::unordered_map<uint64_t, std::deque<std::list<Pooled>::iterator>> target_pool, by_class;
 std::unordered_map<uint64_t, uint64_t> taken_by_size;
 uint64_t pool_bytes, pool_n, st_pool_reused, st_pool_resized, st_pool_stolen;
 uint64_t st_miss[(int)target_pool::Miss::count], st_small_gap_pct;
 std::atomic<uint64_t> dead_pooled_n{0};
 uint64_t target_block_bytes() { return 16ull << 20; }
+@UNINDEX@
 @DESTROY@
 @PUT@
 @TRIM@
@@ -307,6 +345,42 @@ int run() {
         pool_trim();
         CHECK("65: let go", pool_n == 0);
     }
+    // (size classes: through pool_put, the index by memory type and class, pool_trim and pool_take)
+    {
+        by_class.clear();
+        const uint64_t cls = target_pool::class_bytes(401ull * 401 * 4, target_block_bytes());
+        frame_no = 5200;
+        dead_one(6, 61, cls);       // (a shadow map's, in its class)
+        dead_one(7, 62, 5 * MB);    // (not a class: found by the scan only)
+        CHECK("pool_put indexes a class allocation, and only that", by_class.size() == 1 && by_class.begin()->second.size() == 1);
+        frame_no = 5201;
+        need.size = 410ull * 410 * 4, need.alignment = 4096;
+        CHECK("a map a little larger takes its class's", take_memory(image, allocation) && allocation == &allocs[6]);
+        CHECK("and it leaves the index", by_class.empty());
+        dead_one(6, 63, cls);
+        frame_no = 5201 + target_pool::kIdlePresentsReuse + 1;
+        pool_trim();
+        CHECK("the trim lets go of it and its index entry", by_class.empty() && pool_n == 0);
+        dead_one(6, 64, cls);
+        CHECK("an exact take", pool_take(64, image, allocation, v2) && allocation == &allocs[6]);
+        CHECK("leaves the index too", by_class.empty());
+        // (the index: its front not a present old yet is not taken, nor by the scan)
+        frame_no = 5400;
+        dead_one(6, 71, cls);
+        pool_by_age.back().alloc_offset = 64 * 1024;   // (64 KiB into its block)
+        const uint64_t too_new = st_miss[(int)target_pool::Miss::too_new];
+        CHECK("a class front that came in this present stays", !take_memory(image, allocation) && by_class.size() == 1 &&
+              st_miss[(int)target_pool::Miss::too_new] == too_new + 1);
+        // (a front its alignment does not take: the scan says why)
+        frame_no = 5401;
+        need.alignment = 1u << 20;
+        const uint64_t unusable = st_miss[(int)target_pool::Miss::unusable];
+        CHECK("a class front of the wrong alignment stays", !take_memory(image, allocation) && by_class.size() == 1 &&
+              st_miss[(int)target_pool::Miss::unusable] == unusable + 1);
+        need.alignment = 4096;
+        CHECK("then a fitting need takes it", take_memory(image, allocation) && allocation == &allocs[6]);
+        CHECK("out of its key's bucket and the index", !target_pool.count(71) && by_class.empty() && pool_n == 0);
+    }
     if (!fails) std::puts("PASS: pool_take_memory takes the smallest fit that waited a present, from the pool alone, and counts "
                           "the misses it causes");
     return fails ? 1 : 0;
@@ -356,6 +430,7 @@ class TakeTests(unittest.TestCase):
         internal = (ROOT / "gpu" / "vk" / "vk_internal.h").read_text(encoding="utf-8")
         source = (TAKE.replace("@POOLED@", block(tex, "struct Pooled {"))
                   .replace("@DEAD@", block(tex, "struct Dead {"))
+                  .replace("@UNINDEX@", block(tex, "void pool_unindex(std::list<Pooled>::iterator it)"))
                   .replace("@DESTROY@", block(tex, "void pool_destroy(Pooled& p)"))
                   .replace("@PUT@", block(tex, "void pool_put(Dead& d)"))
                   .replace("@TRIM@", block(tex, "size_t pool_trim()"))
@@ -372,7 +447,7 @@ def switches(test):
 def docs_row(test):
     """docs/dev/reference/switches.md's row of RX_VK_TARGET_REUSE_MEMORY"""
     dev = (ROOT / "docs" / "dev" / "reference" / "switches.md").read_text(encoding="utf-8")
-    row = dev[dev.index("`RX_VK_TARGET_REUSE_MEMORY=0/1`"):]
+    row = dev[dev.index("`RX_VK_TARGET_REUSE_MEMORY=0/1/2`"):]
     return row[:row.index("\n")]
 
 
@@ -404,7 +479,8 @@ class ReuseMemoryTests(unittest.TestCase):
         self.assertIn("x.pad = std::max(x.bytes, allocation_size(x.allocation)) - x.bytes;", after)
 
     def test_the_pool_reads_its_allocations_when_they_come_in_and_forgets_old_takes(self):
-        self.assertIn('target_pool::reuse_level(getenv("RX_VK_TARGET_REUSE_MEMORY"))', self.tex)
+        self.assertIn('target_pool::reuse_level(getenv("RX_VK_TARGET_REUSE_MEMORY"), '
+                      'dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)', self.tex)
         put = block(self.tex, "void pool_put(Dead& d)")
         self.assertIn("allocation_fit_info(d.allocation, &fit.bytes, &fit.offset, &fit.memory_type, &fit.dedicated)", put)
         trim = block(self.tex, "size_t pool_trim()")
@@ -433,7 +509,7 @@ class ReuseMemoryTests(unittest.TestCase):
                      "(the largest %llu%% short on average), %llu with all bigger (over 1.5 times), %llu with some of each, %llu over ",
                      "a block, %llu refused by the driver, %llu not bound; the pool let go of %llu over its bound and %llu idle"):
             self.assertIn(part, self.tex)
-        self.assertIn("SW(RX_VK_TARGET_REUSE_MEMORY, tune, int,", switches(self))
+        self.assertIn("SW(RX_VK_TARGET_REUSE_MEMORY, hw, int,", switches(self))
         for part in ("`RX_VK_TARGET_REUSE_MEMORY=1`, the default",
                      "what stays on is the check that the targets' pool's memory type suits an image"):
             self.assertIn(part, docs_row(self))
@@ -445,6 +521,27 @@ class ReuseMemoryTests(unittest.TestCase):
         self.assertIn("SW(RX_VK_POOL_IDLE, hw, int, \"64 presents on an integrated GPU while render targets' memory is taken by size",
                       switches(self))
         for part in ("64 presents", "integrated GPU"):
+            self.assertIn(part, docs_row(self))
+
+    def test_size_classes_are_made_by_create_when_asked_for(self):
+        make = block(self.tex, "Texture* create(const Key& key")
+        # (a new one of the pooled kind is made on an allocation of its size class at RX_VK_TARGET_REUSE_MEMORY=2 while the pool is
+        # not pressed at all (halved under the Linux hold or over 90% of what the driver allows); otherwise, or refused, as before)
+        classed = make.index("pool_key && reuse_memory_level() >= 2 && pool_pressure == 0 &&")
+        self.assertEqual(make.count("create_image_in_class("), 1)
+        self.assertLess(classed, make.index("create_image_in_class(need, x.image, x.allocation)"))
+        self.assertLess(make.index("st_pool_made += pool_key != 0"), classed)
+        self.assertLess(classed, make.index("!create_image(ci, x.image, x.allocation, false, as_target"))
+        cls = block(self.vma, "bool create_image_in_class(ImageNeed& need, VkImage& image, VmaAllocation& allocation)")
+        for part in ("target_images_pool()", "const VkMemoryRequirements* mr = need.get();",
+                     "!(mr->memoryTypeBits >> target_image_pool_type & 1)", "target_pool::class_bytes(mr->size, target_block_bytes())",
+                     "ai.pool = pool;", "ai.pUserData = &target_blocks_tag;", "vmaAllocateMemory(vma, &cr, &ai, &allocation, nullptr)",
+                     "vmaCreateAliasingImage(vma, allocation, need.ci, &image)", "vmaFreeMemory(vma, allocation)",
+                     "image_bytes[allocation_in_vram(allocation) ? 0 : 1].fetch_add(allocation_size(allocation)"):
+            self.assertIn(part, cls)
+        self.assertIn("SW(RX_VK_TARGET_REUSE_MEMORY, hw, int,", switches(self))
+        for part in ("`=2`, the default on an integrated GPU (measured on a Steam Deck OLED, Minimum, Render 50%",
+                     "less measured, not shown worse", "or its size class", "`class_bytes`"):
             self.assertIn(part, docs_row(self))
 
 

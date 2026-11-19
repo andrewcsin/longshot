@@ -685,9 +685,19 @@ static int old_kind(const char *kind) {
     const size_t n = !strncmp(kind, "code", 4) || !strncmp(kind, "data", 4) ? 4 : !strncmp(kind, "empty", 5) ? 5 : 0;
     return n && (kind[n] == '\t' || kind[n] == '\n' || !kind[n] || (kind[n] == '\r' && (kind[n + 1] == '\n' || !kind[n + 1])));
 }
+/* a list of a build before with a line of more fields than mod, file, hash, kind and note (that build wrote a note's tabs as
+   spaces, so a fifth tab is a name's): such a name may forge another mod's line, and the list is not migrated from */
+static int list_forged(const char *built) {
+    int tabs = 0;
+    for (const char *p = built; *p; p++) {
+        if (*p == '\n') tabs = 0;
+        else if (*p == '\t' && ++tabs > 4) return 1;
+    }
+    return 0;
+}
 static int built_before(const Mod *m, const char *built) {
     if (!built || !strncmp(built, LIST_HEADER, strlen(LIST_HEADER)) || !m->code_patches || m->code_modules || !listable(m->name)
-        || m->name[0] == '#')
+        || m->name[0] == '#' || list_forged(built))
         return 0;
     char pat[MAX_PATH];
     snprintf(pat, sizeof pat, m->patch_set ? "%s\\*" : "%s\\exefs\\*", m->path);

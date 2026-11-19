@@ -428,6 +428,8 @@ def taken_before(game, name, mod_path):
     lines = [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
     if lines[0].startswith(LIST_HEADER):
         return False
+    if any(line.count("\t") > 4 for line in lines):   # (more fields than mod, file, hash, kind, note: a name held a tab and
+        return False                                  # may forge another mod's line, so the list is not migrated from)
     built = {}
     for line in lines:
         parts = line.split("\t")

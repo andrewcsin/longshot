@@ -110,7 +110,8 @@ from a mod.
   bytes; a line starting with `#` is a comment), and which has no code module, is taken as accepted once: the game writes
   the hash at that start and logs it; the build takes it the same way until then. Only from a list a build from before
   this rule wrote: the builds that ask start `exefs_patches.txt` with `# exefs_patches.txt 2:` (`LIST_HEADER`), and
-  neither side migrates from such a list. A mod that is on but was never built, or whose files changed since, asks.
+  neither side migrates from such a list. Nor from an older list with a line of more than its five fields (a name with
+  a tab, which could forge another mod's line). A mod that is on but was never built, or whose files changed since, asks.
 - **`exefs_patches.txt`'s names:** a line a file, its fields between tabs. The build leaves out the line of a file
   whose mod's name or own name is not UTF-8 text or holds a tab, a carriage return or a line feed (a comment line
   counts them and the build's log names them), so no name makes a line or a field that the game reads as another

@@ -783,13 +783,17 @@ def forged_lines(built, tmp):
 def migration_kinds(built, tmp):
     """The migration's one rule, in the game (built_before) and in the build (taken_before): a line's kind exactly code, data or
     empty, then a tab or the line's end (a carriage return before the line feed too); not code+switch<n> or any other word
-    that starts like one; the first line for a file counts; a line starting with '#' is a comment"""
+    that starts like one; the first line for a file counts; a line starting with '#' is a comment; a list with a line of
+    more fields than the format's five (a name held a tab) is not migrated from"""
     raw = b"@nsobid-00\n"
     h = fnv32(raw)
     cases = [("code\t\n", True), ("data\t\n", True), ("empty\t\n", True), ("code\n", True), ("code\r\n", True), ("code", True),
              ("code+switch0\t\n", False), ("codex\t\n", False), ("data+switch3\t\n", False), ("emptyish\t\n", False),
              ("module\t\n", False), ("unaccepted\t\n", False), ("other\t\n", False), ("code\rx\t\n", False),
-             ("unaccepted\t\n{line}code\t\n", False), ("code\t\n{line}unaccepted\t\n", True)]
+             ("unaccepted\t\n{line}code\t\n", False), ("code\t\n{line}unaccepted\t\n", True),
+             # (another line with more fields than the format has: a name with a tab, which may forge lines: the whole list
+             # is refused, on both sides)
+             ("code\t\nx\tb\tz.ips\t00000000\tcode\t\n", False), ("code\tnote with spaces\n", True)]
     with clean_env():
         for i, (tail, taken) in enumerate(cases):
             g = Game(built, tmp / ("kinds-%d" % i), ["old"])

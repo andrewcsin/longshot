@@ -172,8 +172,7 @@ class Reader(unittest.TestCase):
 
 class RepositoryTables(unittest.TestCase):
     def test_every_table_reads_and_has_its_host_slots(self):
-        slots = hooks.host_sites()
-        values = hooks.host_values()
+        slots, values = hooks.host_sites(), hooks.host_values()
         self.assertTrue(os.path.isdir(hooks.GAME), "no game/ folder")
         builds = sorted(os.listdir(hooks.GAME))
         self.assertIn("e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348", builds)
@@ -183,10 +182,12 @@ class RepositoryTables(unittest.TestCase):
                 sites = hooks.load(b)
                 self.assertIsNotNone(sites, "%s has no sites.toml" % b)
                 for s in sites:
-                    if s.rule:   # (an inline rule has no flag or slot, no HOS_SITE line: the value it reads has its line)
-                        self.assertIn(s.value, values, "%s: no HOS_VALUE line for %s in host/game/sites.def" % (s.name, s.value))
-                    else:
-                        self.assertEqual(slots.get(s.ident), s.name, "%s: no HOS_SITE line in host/game/sites.def" % s.name)
+                    if s.rule:   # (an inline rule has no flag or slot: its value or table, of the template's type)
+                        self.assertEqual(values.get(s.value, (None, None))[1], hooks.RULES[s.rule][0],
+                                         "%s: no HOS_VALUE (or HOS_TABLE) line of its rule's type for %s in "
+                                         "host/game/sites.def" % (s.name, s.value))
+                        continue
+                    self.assertEqual(slots.get(s.ident), s.name, "%s: no HOS_SITE line in host/game/sites.def" % s.name)
                     if s.kind == "code":   # (as few words as find it: docs/hooks.md, what the repository may hold)
                         self.assertLessEqual(len(s.signature), 8, s.name)
 
@@ -595,6 +596,41 @@ class Forms(unittest.TestCase):
                     with self.assertRaises(hooks.ResolveError) as e:
                         hooks.apply(L, img, BUILD, game=d, host_def=str(sites_def), log=lambda *_: None)
                     self.assertIn("HOS_VALUE", str(e.exception))
+
+    def test_a_table_rule_reads_its_table(self):
+        """A rule over a table (life_rules_hit) names a HOS_TABLE line: off is a relaxed load of the pointer, the
+        reader count's adds only inside the test, the host's C called with the registers its args name"""
+        f = 0x80001000
+        code = blob([0xd10043ff, 0x910043fd, 0xf9400c08, 0xd503201f])
+        img = type("Img", (), {})()
+        img.code, img.mem = [(f, f + len(code), "main")], bytearray(code)
+        import nx_image
+        args = '["x19:ptr:target", "x13:ptr:life", "w11:u32:old", "w12:u32:next", "w9:u32:hit"]'
+        rule = site(rule='"life_rules_hit"', value='"t.life"', shape='"data"', args=args)
+        self.assertEqual(self.sites(rule)[0].rule, "life_rules_hit")
+        self.bad(site(rule='"life_rules_hit"', value='"t.life"', shape='"data"',
+                      args='["x19:ptr:target", "x13:ptr:life", "w11:u32:old", "w12:u32:next"]'), "argument named hit")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(nx_image, "MAIN_BASE", f):
+            os.makedirs(os.path.join(d, BUILD))
+            Path(d, BUILD, "sites.toml").write_text(table(rule), encoding="utf-8")
+            sites_def = Path(d, "sites.def")
+            for text, ok in (('HOS_VALUE(t_life, "t.life", uint32_t, sym)\n', False),
+                             ('HOS_TABLE(t_life, "t.life", hos_t_table)\n', True)):
+                sites_def.write_text(text, encoding="utf-8")
+                L = FakeLifter({f: straight(f, 4)})
+                if ok:
+                    self.assertEqual(hooks.apply(L, img, BUILD, game=d, host_def=str(sites_def), log=lambda *_: None), 1)
+                    c = L.after[f + 8]
+                    self.assertNotIn("hos_site_", c)
+                    self.assertLess(c.index("__atomic_load_n(&hos_t_table, __ATOMIC_RELAXED)"),
+                                    c.index("__atomic_add_fetch(&hos_table_readers_t_life, 1, __ATOMIC_SEQ_CST)"))
+                    self.assertIn("c->x[12] = hos_rules_life(c, _t, c->x[19], c->x[13], (uint32_t)c->x[11], "
+                                  "(uint32_t)c->x[12], (uint32_t)c->x[9]);", c)
+                    self.assertIn("__atomic_sub_fetch(&hos_table_readers_t_life, 1, __ATOMIC_RELEASE)", c)
+                else:
+                    with self.assertRaises(hooks.ResolveError) as e:
+                        hooks.apply(L, img, BUILD, game=d, host_def=str(sites_def), log=lambda *_: None)
+                    self.assertIn("HOS_TABLE", str(e.exception))
 
     def test_return_wraps_the_function(self):
         text = "/* named */\n" + LIFTED

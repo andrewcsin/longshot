@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "json_keys.h"
 
 #define BROKER_VERSION 1u
 #define BROKER_HEADER 8u
@@ -95,30 +96,46 @@ enum { BROKER_DISCORD_HANDSHAKE = 0, BROKER_DISCORD_FRAME = 1, BROKER_DISCORD_CL
 enum { BROKER_DISCORD_PASS = 0, BROKER_DISCORD_BAD_OP = 1, BROKER_DISCORD_TOO_BIG = 2, BROKER_DISCORD_BAD_HANDSHAKE = 3,
        BROKER_DISCORD_NOT_ACTIVITY = 4 };
 
-static inline int broker_discord_check(int to_discord, uint32_t op, const uint8_t *json, uint32_t len) {
+/* The handshake's application id: {"v":1,"client_id":"<1 to 20 digits>"} and nothing else (each key once, by any
+   spelling of it): 1 with the id in id (21 bytes), 0 not a handshake the game sends */
+static inline int broker_discord_handshake_id(const uint8_t *json, uint32_t len, char *id) {
+    JsonKey keys[4];
+    int v = -1, c = -1;
+    const int n = json_top((const char *)json, len, keys, 4);
+    if (n != 2 || json_key_count((const char *)json, len, "v", keys, 4, &v) != 1 ||
+        json_key_count((const char *)json, len, "client_id", keys, 4, &c) != 1)
+        return 0;
+    if (keys[v].kind != JSON_NUMBER || keys[v].value_len != 1 || keys[v].value[0] != '1') return 0;
+    const size_t k = strlen(keys[c].text);
+    if (keys[c].kind != JSON_STRING || keys[c].text_long || k < 1 || k > 20) return 0;
+    for (size_t i = 0; i < k; i++)
+        if (keys[c].text[i] < '0' || keys[c].text[i] > '9') return 0;
+    memcpy(id, keys[c].text, k + 1);
+    return 1;
+}
+/* A frame from the game: SET_ACTIVITY and no other of Discord's commands. The JSON is checked whole: one object, its
+   "cmd" once whatever its spelling ("cmd" is "cmd" to Discord's parser), and that the string SET_ACTIVITY */
+static inline int broker_discord_activity(const uint8_t *json, uint32_t len) {
+    JsonKey keys[16];
+    int at = -1;
+    if (json_key_count((const char *)json, len, "cmd", keys, 16, &at) != 1) return 0;
+    return keys[at].kind == JSON_STRING && !keys[at].text_long && !strcmp(keys[at].text, "SET_ACTIVITY");
+}
+/* pinned: the application id of this broker's first handshake ("" none yet: it becomes the one), so a game taken over
+   cannot speak as another application */
+static inline int broker_discord_check(int to_discord, uint32_t op, const uint8_t *json, uint32_t len, char *pinned) {
     if (op > BROKER_DISCORD_PONG) return BROKER_DISCORD_BAD_OP;
     if (len > (to_discord ? BROKER_DISCORD_OUT_JSON_MAX : BROKER_DISCORD_FRAME_MAX)) return BROKER_DISCORD_TOO_BIG;
     if (!to_discord) return BROKER_DISCORD_PASS;
     if (op == BROKER_DISCORD_PING) return BROKER_DISCORD_BAD_OP;   /* (the game answers Pings; it does not send them) */
     if (op == BROKER_DISCORD_HANDSHAKE) {
-        static const char head[] = "{\"v\":1,\"client_id\":\"";
-        const uint32_t h = (uint32_t)sizeof head - 1;
-        if (len < h + 3 || memcmp(json, head, h) || json[len - 2] != '"' || json[len - 1] != '}') return BROKER_DISCORD_BAD_HANDSHAKE;
-        const uint32_t digits = len - 2 - h;
-        if (digits < 1 || digits > 20) return BROKER_DISCORD_BAD_HANDSHAKE;
-        for (uint32_t i = h; i < len - 2; i++)
-            if (json[i] < '0' || json[i] > '9') return BROKER_DISCORD_BAD_HANDSHAKE;
+        char id[24];
+        if (!broker_discord_handshake_id(json, len, id)) return BROKER_DISCORD_BAD_HANDSHAKE;
+        if (pinned && pinned[0] && strcmp(pinned, id)) return BROKER_DISCORD_BAD_HANDSHAKE;
+        if (pinned && !pinned[0]) memcpy(pinned, id, strlen(id) + 1);
         return BROKER_DISCORD_PASS;
     }
-    if (op == BROKER_DISCORD_FRAME) {
-        static const char head[] = "{\"cmd\":\"SET_ACTIVITY\",";   /* (host/discord_activity.c's first bytes) */
-        const uint32_t h = (uint32_t)sizeof head - 1;
-        if (len < h || memcmp(json, head, h)) return BROKER_DISCORD_NOT_ACTIVITY;
-        /* (one command: no second "cmd" key a parser that takes the last would act on) */
-        for (uint32_t i = h; i + 5 <= len; i++)
-            if (!memcmp(json + i, "\"cmd\"", 5)) return BROKER_DISCORD_NOT_ACTIVITY;
-        return BROKER_DISCORD_PASS;
-    }
+    if (op == BROKER_DISCORD_FRAME) return broker_discord_activity(json, len) ? BROKER_DISCORD_PASS : BROKER_DISCORD_NOT_ACTIVITY;
     return BROKER_DISCORD_PASS;   /* (Close, Pong) */
 }
 
@@ -206,6 +223,28 @@ static inline int broker_curl_status(const char *out, size_t n, size_t *body_len
     return 0;
 }
 
+/* ---- whom and what the broker serves ---- */
+#define BROKER_SCOPES_MAX 4    /* systemd scopes made a run, at most */
+#define BROKER_TREE_DEPTH 8    /* how far up from a pid its parents are followed to find the game */
+/* Whether pid is the game (game_pid) or a process the game started (its child, grandchild...: the crash window's helper),
+   following parent_of (the parent's pid, 0 when not known) at most BROKER_TREE_DEPTH steps. Never pid 1 or the broker */
+static inline int broker_pid_in_tree(int pid, int game_pid, int self, int (*parent_of)(int pid, void *ctx), void *ctx) {
+    if (pid <= 1 || game_pid <= 1 || pid == self) return 0;
+    for (int i = 0, p = pid; i <= BROKER_TREE_DEPTH && p > 1; i++, p = parent_of(p, ctx))
+        if (p == game_pid) return 1;
+    return 0;
+}
+/* A crash report the broker would send: BROKER_OK or why not. regular: a plain file; size its bytes; address: the stamp has
+   one; busy: a send in flight; sends: how many went this run */
+#define BROKER_REPORT_MAX (8u << 20)
+#define BROKER_SENDS_MAX 3
+static inline int broker_report_allowed(int regular, long long size, int address, int busy, int sends) {
+    if (!regular || size <= 0 || (unsigned long long)size > BROKER_REPORT_MAX) return BROKER_E_POLICY;
+    if (!address) return BROKER_E_NONE;
+    if (busy || sends >= BROKER_SENDS_MAX) return BROKER_E_BUSY;
+    return BROKER_OK;
+}
+
 #ifdef __linux__
 #include <errno.h>
 #include <sys/socket.h>
@@ -225,7 +264,6 @@ static inline int broker_recv(int sock, uint8_t *buf, size_t cap, int replies, B
     m.msg_iov = &io, m.msg_iovlen = 1, m.msg_control = &ctl, m.msg_controllen = sizeof ctl;
     const ssize_t n = recvmsg(sock, &m, MSG_CMSG_CLOEXEC | MSG_DONTWAIT);
     if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 2 : 1;
-    if (n == 0) return 1;
     int fds = 0, bad = 0;
     for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
         if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS && c->cmsg_len >= CMSG_LEN(sizeof(struct ucred))) {
@@ -242,6 +280,12 @@ static inline int broker_recv(int sock, uint8_t *buf, size_t cap, int replies, B
             if (fds++ == 0) *fd = one;
             else close(one), bad = 1;
         }
+    }
+    /* (0 bytes: the end, or a zero-length datagram, which SOCK_SEQPACKET cannot tell apart; either way the channel is done,
+       and an fd that came with it is closed here, never left open) */
+    if (n == 0) {
+        if (*fd >= 0) close(*fd), *fd = -1;
+        return 1;
     }
     const int truncated = (m.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 || (size_t)n >= cap;
     int r = broker_frame_parse(buf, (size_t)n, truncated, replies, f);

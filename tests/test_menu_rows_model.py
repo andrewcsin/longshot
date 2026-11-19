@@ -73,6 +73,7 @@ Row rows[] = {
 '''
 
 INI_KEY = r'''
+const char* row_key(const Row&, const char* named) { return named; }   // (longshot: the Co-op rows' keys, row_key's table: none in this fixture)
 const char* ini_key(const Row& r) {
     if (r.setting && r.setting->key) return r.setting->key;
     static std::deque<std::string> made;

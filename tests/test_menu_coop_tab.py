@@ -31,6 +31,10 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from menu_model_fixture import menu_model_prelude  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -66,6 +70,7 @@ MENU_FIXTURE = r'''#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <type_traits>
+#include <vector>
 #include "host/coop_chat_text.h"
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 enum { VK_BACK = 8, VK_RETURN = 0x0d, VK_ESCAPE = 0x1b, VK_END = 0x23, VK_HOME = 0x24, VK_LEFT = 0x25,
@@ -78,6 +83,7 @@ static_assert(HOS_COOP_CMD_RULES_CHANGED == 9 && HOS_COOP_CMD_TEMP_SAVE == 10);
 static_assert(HOS_COOP_CMD_GO_FRIEND == 11 && HOS_COOP_CMD_DUEL_READY == 12 &&
               HOS_COOP_CMD_PRESENCE_ACCEPT == 13 && HOS_COOP_CMD_KIT_ACCEPT == 14);
 static_assert(HOS_OPT_CHAT_FOCUS == 62 && HOS_KEY_WALK == 29 && HOS_KEY_CHAT == 30);   /* (Walk keeps its place after the note rows; Chat follows it) */
+@@MODEL@@
 @@TABS@@
 @@ROW@@
 @@TEXT@@
@@ -88,11 +94,16 @@ Row rows[] = {
 @@ROWS@@
 };
 constexpr int kRows = sizeof rows / sizeof rows[0];
+/* (#1633: tab_row_count and tab_row_to_global go by the model's order; here a tab's rows are the table's, in its order) */
+const std::vector<int>& row_order(int t) {
+    static std::vector<int> order[16];
+    if (order[t].empty()) for (int i = 0; i < kRows; i++) if (rows[i].tab == (MenuTab)t) order[t].push_back(i);
+    return order[t];
+}
 const Row* pending = nullptr;
 int tab_selected[TAB_RULES + 1] = {};
 int cur_tab = TAB_COOP;
 static bool tab_shown(int) { return true; }   /* (the Mods tab's own: every tab is shown here) */
-static bool is_vibration_test_row(const Row&) { return false; }   /* (the Test vibration row's own: not one of the Co-op tab's) */
 static int saves = 0;
 void save() { saves++; }
 static bool open_now = true;
@@ -150,10 +161,6 @@ constexpr int kRestartRow = 0, kQuitRow = 0, kBugReportRow = 0;
 static bool cheat_chooses(int) { return false; }
 static bool age_shown(int) { return false; }
 static const char* cheat_confirm(int) { return nullptr; }
-static bool is_share_row(const Row&) { return false; }
-static bool is_nfc_tap(const Row&) { return false; }      // (main's NFC tab's rows: no NFC rows are in this fixture)
-static bool is_nfc_remove(const Row&) { return false; }
-static bool is_nfc_scan(const Row&) { return false; }
 static bool has_prompt(const Row& selr, int action, const char* text) {
     const FieldRow* field = nullptr;
     const TextField* editing = nullptr;
@@ -1482,12 +1489,13 @@ def main():
     cut = {
         "@@API@@": api_cut,
         "@@PIPELINE_CACHE_API@@": cache_api.group(0),
+        "@@MODEL@@": menu_model_prelude(),   # (Row.setting: a module's row, and what the prompts ask of it: #1633)
         "@@TABS@@": re.search(r"enum MenuTab \{.*?\};", menu, re.S).group(0),
         "@@ROW@@": block(menu, "struct Row {"),
         "@@TEXT@@": "\n".join([block(menu, "struct TextField {"), between(menu, "enum { kTextGoOn", "\n") + "\n",
                                block(menu, "int text_edit("), block(menu, "void text_set(")]),
         "@@RULES@@": between(menu, "const char* tx_rule_shared(int v)", "const char* tx_onoff(int v)"),
-        "@@ROWS@@": between(menu, "    // (longshot) Co-op (host/coop_menu.c)", "    // (longshot) the Gameplay tab's Bug report"),
+        "@@ROWS@@": between(menu, "    // (longshot) Co-op (host/coop_menu.c)", "};\n} // namespace core"),   # (the table's end: the Bug report row is a module's now, #1633)
         "@@PREVIEW@@": block(menu, "const char* tx_onoff(") + "\n" +
                        between(menu, "struct CoopTermRow {", "\nint cur_tab ="),
         "@@COOP@@": between(menu, "MkwVkCoopView coop_now{};", "// ---- the rows that take a restart"),
@@ -1636,7 +1644,7 @@ def main():
                r'\{"Join a room", &coop_join_field, coop_join_apply\}\};', "vk_menu.cpp: the Co-op tab's fields are not text fields")
     tick = block(menu, "void menu_tick() {")
     need(tick, r"if \(open_now\.load\(\)\) coop_refresh\(&changed\);", "menu_tick: the room is not read while the menu is open")
-    need(tick, r'!strcmp\(key, "ROW"\) && next\[n\] == \':\'.*?if \(want == menu_row\(i\)\.name\) tab_selected\[cur_tab\] = k',
+    need(tick, r'!strcmp\(key, "ROW"\) && next\[n\] == \':\'.*?if \(want == menu_row\(tab_row_to_global\(cur_tab, k\)\)\.name\) tab_selected\[cur_tab\] = k',
          "menu_tick: RX_VK_MENU_SCRIPT has no ROW:<name> (a scripted session must choose Accept by name, not by counting rows)")
     if tick.index("else if (press[7] && coop_kind(r) >= 0) coop_press(r)") > tick.index("else if (press[7] && !r.value && can_bind())"):
         raise SystemExit("FAIL: menu_tick: the Co-op tab's rows would open the Controls page")

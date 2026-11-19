@@ -171,7 +171,7 @@ struct Host { int (*binding)(int, int, int); int (*coop_command)(int, const char
     cpp = replace_once(cpp, 'struct { int len; const char* text; } coop_name_field{0, ""}, coop_relay_field{0, ""};',
                        text_field + "\nTextField coop_name_field{}, coop_relay_field{};\n" + definition(menu, "void text_set"))
     feature_helpers = menu[menu.index("struct CoopTermRow {"):menu.index("\nint cur_tab =")]
-    options = menu[menu.index("const struct { int* value; const char* key; } coop_options[]"):menu.index("// (longshot) the row's choice to the host:")]
+    options = menu[menu.index("const struct { int* value; const char* key; } coop_options[]"):menu.index("void save() {")]
     helpers = definition(menu, "const char* tx_onoff") + "\n" + feature_helpers + "\n" + options
     helpers += "\nbool row_shown(int) { return true; }\n" + definition(menu, "int tab_row_count") + "\n" + definition(menu, "int tab_row_to_global")
     helpers += "\n" + definition(menu, "int restart_slot_of")

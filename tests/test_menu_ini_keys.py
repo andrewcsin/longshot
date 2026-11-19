@@ -30,6 +30,17 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "compact_menu_key": "&opts.compact_menu_key",
     "controller_in_background": "&opts.pad_background",
     "controller_menu_button": "&opts.pad_menu",
+    "coop": "&opts.coop",
+    "coop_ammo": "&opts.coop_ammo",
+    "coop_direct": "&opts.coop_direct",
+    "coop_items": "&opts.coop_items",
+    "coop_keys": "&opts.coop_keys",
+    "coop_labels": "&opts.coop_labels",
+    "coop_notices": "&opts.coop_notices",
+    "coop_progress": "&opts.coop_progress",
+    "coop_quest": "&opts.coop_quest",
+    "coop_rupees": "&opts.coop_rupees",
+    "coop_songs": "&opts.coop_songs",
     "cpu_and_gpu_lines": "&opts.fps_dev_show[11]",
     "crt_filter": "&opts.crt_filter",
     "crt_lines": "&opts.crt_lines",
@@ -151,6 +162,11 @@ def main():
     # (ini_key's table of labels, while the table had saved rows: none now, every saved row a module's with its own key)
     entries = re.findall(r'\{"((?:[^"\\]|\\.)*)", "([^"]+)"\}', fn[:fn.index("};")]) if "};" in fn else []
     by_value = dict(re.findall(r'if \(r\.value == (&[\w.]+)\) return "([^"]+)";', fn))
+    # (longshot: the Co-op tab's and the Room rules page's saved rows are the menu's own, keyed by row_key's coop_options table, the
+    # keys host/coop.c and host/oot_coop.c read: not by their labels)
+    coop_table = src[src.index("coop_options[] = {"):]
+    coop_keys = dict(re.findall(r'\{(&opts\.\w+), "([a-z_]+)"\}', coop_table[:coop_table.index("};")]))
+    entries += [(label, coop_keys[value]) for label, value in saved if value in coop_keys]
     if (saved or entries) and not (saved and entries) or not module_keys():
         fail("vk_menu.cpp: the rows table or ini_key's table was not found")
     labels = {label for label, _ in saved}

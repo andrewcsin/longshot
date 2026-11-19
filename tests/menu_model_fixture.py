@@ -26,7 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from srccut import block  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
-TABS = ["TAB_GRAPHICS", "TAB_AUDIO", "TAB_GAMEPLAY", "TAB_CONTROLS", "TAB_NFC", "TAB_MODS", "TAB_DEBUG", "TAB_MOTION", "TAB_FPS_DEV", "TAB_PAGE"]
+TABS = ["TAB_GRAPHICS", "TAB_AUDIO", "TAB_GAMEPLAY", "TAB_CONTROLS", "TAB_NFC", "TAB_MODS", "TAB_DEBUG", "TAB_COOP", "TAB_MOTION", "TAB_FPS_DEV",
+        "TAB_PAGE", "TAB_RULES"]
 
 # (an item of a page as built: heading, its key (a section's id), label, shown (a module's row with a shown() of its own, which
 # can hide it), and value: the core row's value expression in vk_menu.cpp ("&opts.x", "nullptr"), "" for a module's)
@@ -55,8 +56,8 @@ def menu_sources(root=None):
 
 
 TAB_OF_PAGE = {"graphics": "TAB_GRAPHICS", "audio": "TAB_AUDIO", "gameplay": "TAB_GAMEPLAY", "controls": "TAB_CONTROLS",
-               "nfc": "TAB_NFC", "mods": "TAB_MODS", "debug": "TAB_DEBUG", "motion": "TAB_MOTION", "fps_details": "TAB_FPS_DEV",
-               "controls_page": "TAB_PAGE"}
+               "nfc": "TAB_NFC", "mods": "TAB_MODS", "debug": "TAB_DEBUG", "coop": "TAB_COOP", "motion": "TAB_MOTION",
+               "fps_details": "TAB_FPS_DEV", "controls_page": "TAB_PAGE", "room_rules": "TAB_RULES"}
 
 
 def _fields(text):
@@ -183,7 +184,7 @@ def core_rows(menu):
 def core_module(menu):
     """The core module as vk_menu.cpp registers it (MENU_MODULE(core)), from its text: C++, and the value of each row by its
     key ({key: value expression})"""
-    tab_ids = re.findall(r'"([a-z_]+)"', block(menu, "const char* const kTabIds[TAB_PAGE + 1] = {"))
+    tab_ids = re.findall(r'"([a-z_]+)"', block(menu, "const char* const kTabIds[TAB_RULES + 1] = {"))
     sections = dict(re.findall(r'\{"([^"]+)", "([a-z_]+)"\}', block(menu, "const char* const kCoreSections[][2] = {")))
     if len(tab_ids) != len(TABS) or not sections:
         raise SystemExit("vk_menu.cpp: kTabIds or kCoreSections not as menu_model_fixture.py reads them")
@@ -191,12 +192,15 @@ def core_module(menu):
     # (its table of labels and keys, while one was left: every saved row is a module's now, #1633)
     keys = dict(re.findall(r'\{"((?:[^"\\]|\\.)*)", "([^"]+)"\}', fn[:fn.index("};")])) if "};" in fn else {}
     by_value = dict(re.findall(r'if \(r\.value == (&[\w.]+)\) return "([^"]+)";', fn))
+    # (longshot: the Co-op tab's and the Room rules page's saved rows keep the keys host/coop.c reads: row_key's coop_options table)
+    coop_table = menu[menu.index("coop_options[] = {"):]
+    by_value.update(re.findall(r'\{(&opts\.\w+), "([a-z_]+)"\}', coop_table[:coop_table.index("};")]))
     rows = core_rows(menu)
     values = {}
     out = ["[[maybe_unused]] static int core_value[%d];   // (the core's value rows: none left, #1633)" % max(1, len(rows)), "MENU_MODULE(core) {"]
     for t, tab in enumerate(TABS):
         label = tab_ids[t]
-        out.append('    { auto b = %s;' % ('menu::tab("%s", "%s", menu::order(%d))' % (label, label, (t + 1) * 100) if t < 6 else
+        out.append('    { auto b = %s;' % ('menu::tab("%s", "%s", menu::order(%d))' % (label, label, (t + 1) * 100) if t < TABS.index("TAB_MOTION") else
                                            'menu::page("%s", "%s")' % (label, label)))
         for i, (row_tab, name, value, heading) in enumerate(rows):
             if row_tab != tab:
@@ -278,8 +282,8 @@ int main() {
     mkwvk::menu::set_log([](const char*) {});
     mkwvk::menu::build();
     for (const auto& d : mkwvk::menu::diagnostics()) printf("D\t%s\n", d.c_str());
-    for (const char* page : {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "motion", "fps_details",
-                             "controls_page"})
+    for (const char* page : {"graphics", "audio", "gameplay", "controls", "nfc", "mods", "debug", "coop", "motion", "fps_details",
+                             "controls_page", "room_rules"})
         for (const auto& it : mkwvk::menu::layout(page))
             printf("I\t%s\t%d\t%s\t%s\t%d\n", page, it.heading ? 1 : 0, it.key ? it.key : "", it.label ? it.label : "",
                    it.setting && it.setting->shown ? 1 : 0);

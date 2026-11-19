@@ -458,11 +458,11 @@ static uint32_t policy_before(const OotCoopLifeChange *ch, void *user) {
     __atomic_fetch_add(&LP.asked, 1, __ATOMIC_RELAXED);
     PolSlot s;
     uint32_t answer;
-    if (hos_oot_coop_downed_life(ch, &answer)) return answer;
     if (__atomic_load_n(&step_trace, __ATOMIC_RELAXED)) {   /* HOS_COOP_TEST_BOSS_DEATH=step: what the policy is asked at the step that takes her last life */
         const int found = pol_get(ch->owner, &s);
         hos_log("coop: test: HOS_COOP_TEST_BOSS_DEATH: the Life policy at her last life: before %d, requested %d, her slot %s (hold %u, kind %u)", (int)ch->before, (int)ch->requested, found ? "found" : "not found", found ? (unsigned)s.hold : 0u, found ? (unsigned)s.kind : 0u);
     }
+    if (hos_oot_coop_downed_life(ch, &answer)) return answer;
     if ((int32_t)ch->before < 1 || !pol_get(ch->owner, &s) || !s.hold) return ch->requested;
     if (s.kind == POL_BOSS_READY && (int32_t)ch->requested < (int32_t)ch->before) return boss_cell(ch, &s);
     if ((int32_t)ch->requested > 0) return ch->requested;

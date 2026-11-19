@@ -14,9 +14,14 @@
 namespace mkwvk {
 // (texts a module's rows share with the rest of the menu)
 const char* tx_hdr(int v);   // (menu/hdr.cpp: the HDR row's choice, also on the pipeline share's line)
+const char* tx_vsync(int v);   // (menu/display.cpp: V-Sync's choice, also Threaded rendering's)
 
 // ---- what modules ask the renderer: vk_menu.cpp defines these; tests/menu_model_fixture.py stands in for them ----
 const char* hdr_sdr_hint(int v, int variant);   // (the HDR row's hint: why HDR on stays SDR, which the device knows)
+const char* display_vsync_env();   // (the V-Sync switch set for this run, RX_VK_FIFO or RX_VK_IMMEDIATE, or nullptr)
+bool display_filter_needed();   // (the window is not the Output resolution's size: the Window scaling filter has work)
+const char* display_upscale_text(int v);   // (the Window scaling filter's name for a value)
+bool crt_native_pq();   // (the game presents Native HDR (PQ): the CRT filters are bypassed)
 const char* motion_gyro_text(int v);   // (the Motion controls row: On or Off, and whether the controller has a gyroscope)
 void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)
 namespace i18n {   // (vk_menu_i18n.h: the languages the language rows choose between)

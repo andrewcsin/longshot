@@ -192,16 +192,6 @@ const char* tx_upscale(int v) {
     if ((unsigned)v >= sizeof t / sizeof t[0]) return t[0];   // (a setting past the row: the label, not the next bytes)
     return t[v];
 }
-/// The Window scaling filter row's value: its filter, or that none is needed (the saved value stays, for another window size)
-const char* tx_filter(int v) { return filter_needed() ? tx_upscale(v) : "Not needed (window = output)"; }
-const char* tx_crt_filter(int v) {
-    static const char* const t[] = {"Off", "Lottes aperture grille", "Lottes consumer TV", "Hyllian Fast", "zfast CRT"};
-    return (unsigned)v < std::size(t) ? t[v] : t[0];
-}
-const char* tx_crt_lines(int v) {
-    static const char* const t[] = {"240", "480", "720"};
-    return (unsigned)v < std::size(t) ? t[v] : t[0];
-}
 const char* tx_reflex(int v) {
     static const char* t[] = {"Off", "On", "On + Boost"};
     return t[reflex_available() ? std::clamp(v, 0, 2) : 0];
@@ -1212,27 +1202,11 @@ const char* hn_framegen_by(int v, int variant) {
     snprintf(out, sizeof b[0], off ? "DLSS FG cannot run: %s" : "Not DLSS FG now: %s", text);
     return out;
 }
-const char* tx_vsync(int v) {
-    static const char* const t[] = {"Auto", "On", "Off"};
-    return t[std::clamp(v, 0, 2)];
-}
 /// (the environment's switch for this run, over the row: menu_vsync)
 const char* vsync_env() {
     if (env_on("RX_VK_FIFO")) return "RX_VK_FIFO";
     if (env_on("RX_VK_IMMEDIATE")) return "RX_VK_IMMEDIATE";
     return nullptr;
-}
-const char* hn_vsync(int v, int variant) {
-    static const char* const t[] = {
-        "No tearing and no wait where the driver allows it (mailbox); otherwise as On, or on Windows as Off.",
-        "Each frame waits for the display's refresh: no tearing, at most the display's rate.",
-        "Each frame is shown at once: the least delay, and it can tear. Where the driver cannot, as Auto."};
-    if (variant == 1 || (variant < 0 && vsync_env())) {
-        static char b[96];
-        snprintf(b, sizeof b, "%s is set: it chooses for this run.", vsync_env() ? vsync_env() : "RX_VK_FIFO or RX_VK_IMMEDIATE");
-        return b;
-    }
-    return variant <= 0 ? t[std::clamp(v, 0, 2)] : nullptr;
 }
 /// (the environment's switch for this run, over the Threaded rendering row: RX_VK_ASYNC chooses the render thread, and
 /// RX_VK_RECORDER the recorder, each for its own half; with both set the first is named)
@@ -1279,30 +1253,6 @@ const char* hn_output_res(int v, int variant) {
     const Out o = picture_for(v, &native);
     return native ? t[1] : (uint64_t)o.w * o.h > (uint64_t)sw * sh ? t[2] : t[3];
 }
-/// The Window scaling filter: its filter, or that none is needed at this window's size
-const char* hn_filter(int v, int variant) {
-    static const char* const t[] = {"The plain copy.", "Sharper.", "Sharper still; can ring on edges."};
-    static const char* const none = "The window is the Output resolution's size: nothing to scale. The choice is kept for "
-                                    "another size.";
-    if (variant < 0) return filter_needed() ? t[std::clamp(v, 0, 2)] : none;
-    return variant == 0 ? t[std::clamp(v, 0, 2)] : variant == 1 ? none : nullptr;
-}
-const char* hn_crt_filter(int v, int variant) {
-    static const char* const t[] = {
-        "Off: no extra CRT passes or image allocations.",
-        "Timothy Lottes' crt-lottes: flat aperture grille, a PVM-style look, not a calibrated Sony model.",
-        "Timothy Lottes' crt-lottes: curved consumer TV with a shadow mask and beam bloom.",
-        "Hyllian's crt-hyllian-fast: cubic reconstruction, scanlines and a magenta/green mask.",
-        "Greg Hogan's zfast CRT: softer scanlines and a monochrome aperture mask."};
-    if (variant < 0)
-        variant = v > 0 && (unsigned)v < std::size(t) && present_native_pq.load(std::memory_order_relaxed) ? 1 : 0;
-    if (variant == 1)
-        return "Bypassed: the game is presenting Native HDR (PQ). The saved CRT choice is kept; SDR and Expanded HDR can use it.";
-    return hint_in(t, (int)std::size(t), 0, v, variant);
-}
-MENU_HINTS(hn_crt_lines, 0, "240 virtual lines: a coarser raster and wider scanline spacing.",
-           "480 virtual lines: a finer raster, reduced when the destination is too small.",
-           "720 virtual lines: the finest raster, reduced when the destination is too small.")
 /// Sharpness: with DLSS or DLAA, the amount that suits them
 const char* hn_sharpness(int v, int variant) {
     static const char* const dlss = "DLSS and DLAA look softer than the game's own upscaler: around 80% suits them.";
@@ -1312,23 +1262,6 @@ const char* hn_sharpness(int v, int variant) {
 }
 MENU_HINTS(hn_handheld, 0, "As on a TV: the game at the Output resolution's size.",
            "As in the hands: the game at the console's handheld size (1536x864), lighter on the GPU.")
-const char* tx_wide_menus(int v) {
-    static const char* t[] = {"Full width", "Centred, blurred sides", "Centred, black bars"};
-    return t[std::min(std::max(v, 0), 2)];
-}
-MENU_HINTS(hn_wide_menus, 0, "The menus stretched over the whole screen, as before.",
-           "The menus in the middle 16:9; beside them, what the game draws there, out of focus.",
-           "The menus in the middle 16:9; black beside them.")
-/// (the HUD layout row, HOS_OPT_HUD_LAYOUT: host/hos_wide_ui.c places the HUD by it at each present, #1133)
-const char* tx_hud_layout(int v) { return v ? "Middle 16:9" : "Screen's edges"; }
-const char* hn_hud_layout(int v, int variant) {
-    static const char* const t[] = {"The hearts, the buttons and the minimap at the screen's own edges and corners.",
-                                    "The HUD where it is at 16:9, in the middle (fitted to the width on a narrower screen)."};
-    static const char* const held = "Set by HOS_WIDE_UI (longshot_env.txt or the environment): remove that line to choose here.";
-    const char* env = getenv("HOS_WIDE_UI");
-    if (variant < 0) return env && *env ? held : t[v ? 1 : 0];
-    return variant == 0 ? t[v ? 1 : 0] : variant == 1 && env && *env ? held : nullptr;
-}
 /// (the ASTC as RGBA8 row's line while RX_VK_ASTC_RGBA8 holds it: the old readme's way, still in some longshot_env.txt files)
 const char* hn_astc_rgba8(int, int variant) {
     return variant <= 0 && getenv("RX_VK_ASTC_RGBA8") ? "Set by RX_VK_ASTC_RGBA8 (longshot_env.txt or the environment): remove that line to choose here."
@@ -1549,26 +1482,8 @@ Row rows[] = {
      "AMD GPUs: each frame starts as late as it can, for less input delay. With frame generation too: it paces "
      "the game's frames.", hn_antilag, false, true},
     {TAB_GRAPHICS, "Screen", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
-    {TAB_GRAPHICS, "Fullscreen", &opts.fullscreen, 0, 1, 1, tx_onoff,
-     "Fills the whole screen with the game, without the window's border. The same as F11.", nullptr, false, true},
     {TAB_GRAPHICS, "Fullscreen monitor", &monitor_pick, 0, 0, 1, tx_fullscreen_monitor,
      "Choose the screen used by Fullscreen, F11 and Alt+Enter. Auto uses the window's current monitor.", hn_fullscreen_monitor, false, true},
-    {TAB_GRAPHICS, "V-Sync", &opts.vsync, 0, 2, 1, tx_vsync,
-     "Whether a frame waits for the display's refresh before it is shown. Changes at once.", hn_vsync, false, true},
-    {TAB_GRAPHICS, "Window scaling filter", &opts.upscale, 0, 2, 1, tx_filter,
-     "How the finished picture is scaled to the window, when its size differs from the Output resolution.", hn_filter},
-    {TAB_GRAPHICS, "CRT filter", &opts.crt_filter, 0, 4, 1, tx_crt_filter,
-     "Filters the finished picture, including the game's HUD, after window effects. Longshot's menu and overlays stay "
-     "clean. Changes at once; quality presets leave it alone.", hn_crt_filter, false, true},
-    {TAB_GRAPHICS, "CRT lines", &opts.crt_lines, 0, 2, 1, tx_crt_lines,
-     "Virtual CRT raster, not Render resolution. Capped at half the destination height (at least one line); width follows "
-     "its aspect. Non-integer scaling can cause moire.", hn_crt_lines, false, true},
-    {TAB_GRAPHICS, "Ultrawide menus", &opts.wide_menus, 0, 2, 1, tx_wide_menus,
-     "With the Aspect ratio at the monitor's shape: the pause, item and map menus, and what shows beside them. Loading "
-     "screens and pre-rendered movies, which draw no world either, get the same sides. Changes at once.", hn_wide_menus, false, true},
-    {TAB_GRAPHICS, "HUD layout", &opts.hud_layout, 0, 1, 1, tx_hud_layout,
-     "On a screen that is not 16:9: where the hearts, buttons and minimap sit. Ultrawide menus places the menus; this, the "
-     "HUD in play. At 16:9 both are the same. Changes at once.", hn_hud_layout, false, true},
     // (the HDR section: gpu/vk/menu/hdr.cpp, after Screen)
     // (the rows to change when something is wrong, or on a card short of memory: last)
     {TAB_GRAPHICS, "GPU and memory", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
@@ -2224,7 +2139,7 @@ bool row_shown(int i) {
            (v != &opts.dlss_model || ur::model_shown(dlss_why() == DLSS_OK)) &&
            (v != &opts.dlss_pre_bloom || ur::pre_bloom_shown(dlss_why() == DLSS_OK, upscaler())) &&
            // (longshot) who makes the frames only with Frame generation on; the CRT raster only with a CRT filter
-           (v != &opts.framegen_by || opts.framegen != 0) && (v != &opts.crt_lines || opts.crt_filter != 0) &&
+           (v != &opts.framegen_by || opts.framegen != 0) &&
            // (#1633) a module's row: its own shown()
            (!rows[i].setting || !rows[i].setting->shown || rows[i].setting->shown());
 }
@@ -2332,14 +2247,7 @@ const char* ini_key(const Row& r) {
         {"Game frame rate cap", "frame_rate_cap"},
         {"NVIDIA Reflex", "nvidia_reflex"},
         {"AMD Anti-Lag 2", "amd_anti-lag_2"},
-        {"Fullscreen", "fullscreen"},
         {"Fullscreen monitor", "fullscreen_monitor"},
-        {"V-Sync", "vsync"},
-        {"Window scaling filter", "upscaling"},
-        {"CRT filter", "crt_filter"},
-        {"CRT lines", "crt_lines"},
-        {"Ultrawide menus", "ultrawide_menus"},
-        {"HUD layout", "hud_layout"},
         {"GPU device", "gpu_device"},
         {"Output device", "output_device"},
         {"Speaker layout", "audio_output"},
@@ -5579,9 +5487,14 @@ void draw_startup(ui::Ctx& c) {
 } // namespace
 
 // (#1633) What modules ask the renderer (menu_module.h): the HDR row's hint, why HDR on stays SDR, which the device
-// knows; the Motion controls row's text, which asks the host about the controller; Test vibration's press, the host's
-// rumble_test (as a strength change gives)
+// knows; the Motion controls row's text, which asks the host about the controller; the display rows' (menu/display.cpp)
+// V-Sync switch for the run, whether the window needs scaling and a filter's name; whether the game presents Native HDR
+// (menu/crt.cpp); Test vibration's press, the host's rumble_test (as a strength change gives)
 const char* hdr_sdr_hint(int v, int variant) { return hn_hdr(v, variant); }
+const char* display_vsync_env() { return vsync_env(); }
+bool display_filter_needed() { return filter_needed(); }
+const char* display_upscale_text(int v) { return tx_upscale(v); }
+bool crt_native_pq() { return present_native_pq.load(std::memory_order_relaxed); }
 const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
     if (host && host->version >= 32 && host->rumble_test) host->rumble_test();

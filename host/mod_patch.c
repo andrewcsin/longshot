@@ -106,7 +106,10 @@ static int put_utf8(char *out, size_t *k, unsigned cp) {
 /* at a '"': the string, unescaped (malloc'd, *len its length), past it */
 static char *string(Scan *s, size_t *len) {
     s->at++;
-    char *out = (char *)malloc(s->n - s->at + 1);   /* (never longer than its text) */
+    size_t raw = 0;   /* (its text up to the closing quote: the string is never longer, so it is sized to that alone) */
+    while (s->at + raw < s->n && s->p[s->at + raw] != '"') raw += s->p[s->at + raw] == '\\' ? 2 : 1;
+    if (s->at + raw > s->n) raw = s->n - s->at;
+    char *out = (char *)malloc(raw + 1);
     size_t k = 0;
     if (!out) return fail(s, "out of memory"), NULL;
     while (s->at < s->n) {
@@ -409,6 +412,21 @@ static int read_op(Scan *s, const ModJson *o, ModPatchOp *op) {
     return 1;
 }
 
+/* a target stays inside the RomFS, by host/nn_fs.c guest_path_ok's rule: parts between '/', none empty, "." or "..", no
+   '\\', ':' or control character; no leading '/' */
+static int target_ok(const char *t) {
+    if (!*t || *t == '/') return 0;
+    for (const char *p = t; *p;) {
+        const size_t n = strcspn(p, "/");
+        if (!n || (n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.')) return 0;
+        for (size_t i = 0; i < n; i++)
+            if ((unsigned char)p[i] < 0x20 || p[i] == 0x7f || p[i] == '\\' || p[i] == ':') return 0;
+        p += n;
+        if (*p == '/' && !*++p) return 0;   /* (a trailing '/') */
+    }
+    return 1;
+}
+
 int mod_patch_parse(const char *text, size_t n, ModPatch *p, char *why, size_t cap) {
     memset(p, 0, sizeof *p);
     Scan s = {text, n, 0, 0, why, cap, 0};
@@ -436,6 +454,10 @@ int mod_patch_parse(const char *text, size_t n, ModPatch *p, char *why, size_t c
     const ModJson *target = member(root, "target"), *ops = member(root, "ops");
     if (!target || target->kind != J_STR || !target->len) {
         fail(&s, "no \"target\" (the file's path, a string)");
+        goto bad;
+    }
+    if (!target_ok(target->s)) {
+        fail(&s, "the target \"%.80s\" is not a path inside the RomFS (no leading '/', '\\', ':', empty, \".\" or \"..\" part)", target->s);
         goto bad;
     }
     if (!ops || ops->kind != J_ARR || !ops->n) {
@@ -477,6 +499,18 @@ const char *mod_patch_short(const char *target, char *out, size_t cap) {
     const size_t n = strcspn(leaf, ".");
     snprintf(out, cap, "%.*s", (int)(n ? n : strlen(leaf)), leaf);
     return out;
+}
+
+static int path_over(const char *a, const char *b) {   /* a is b, or b's parent */
+    while (*a == '/') a++;
+    while (*b == '/') b++;
+    const size_t n = strlen(a);
+    return !strncmp(a, b, n) && (b[n] == 0 || b[n] == '/');
+}
+int mod_patch_touches(const ModPatch *p, const char *path) {
+    for (int i = p->nops - 1; i >= 0; i--)
+        if (path_over(p->ops[i].path, path) || path_over(path, p->ops[i].path)) return i;
+    return -1;
 }
 
 /* ---- conflicts */

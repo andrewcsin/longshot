@@ -70,5 +70,9 @@ int mod_patch_conflicts(const ModPatchUse *uses, int n, ModPatchConflict *confli
 typedef void ModPatchFailed(int use, int op, const char *why, void *ctx);
 int mod_patch_apply(Byml *doc, const ModPatchUse *uses, int n, ModPatchFailed *failed, void *ctx);
 
+/* the last op of p whose path is path, or one inside it, or one it is inside (by their text, '/' between parts): its index,
+   -1 none. What a conflict's path is, for which patch's value is used in the end */
+int mod_patch_touches(const ModPatch *p, const char *path);
+
 /* a short name for a target in the log and the Mods tab: its file name up to its first '.' ("Octorok"), into out */
 const char *mod_patch_short(const char *target, char *out, size_t cap);

@@ -61,6 +61,7 @@ static const unsigned char hos_region_perm[] = {5, 1, 3, 5, 1, 3, 5, 1, 3};
 #define HOS_HEAP_BASE 0x1000000000ULL
 #define HOS_SYSTEM_BASE 0x01000000ULL
 #define HOS_SYSTEM_END 0x07000000ULL
+#define HOS_GUEST_SPACE (1ULL << 39)
 static uint64_t hos_heap_size = 0x200000;
 typedef struct HosThread HosThread;
 static HosThread *hos_self(void) { return NULL; }
@@ -135,9 +136,9 @@ int main(int argc, char **argv) {
     ask(0x02000010, 0x02000000, 0x100000, 0x0B, 3);          /* the thread's stack */
     ask(HOS_HEAP_BASE + 0x1234, HOS_HEAP_BASE, 0x200000, 5, 3);
     ask(HOS_SYSTEM_BASE + 0x400000, HOS_SYSTEM_BASE, HOS_SYSTEM_END - HOS_SYSTEM_BASE, 5, 3);
-    ask(BASE - 1, BASE - 0x1000, 0x1000, 0, 0);              /* free: one page */
-    ask(BASE + 0x27000, BASE + 0x27000, 0x1000, 0, 0);
-    ask(0, 0, 0x1000, 0, 0);
+    ask(BASE - 1, HOS_SYSTEM_END, BASE - HOS_SYSTEM_END, 0, 0);   /* free: the whole gap (tests/test_query_memory_free.py) */
+    ask(BASE + 0x27000, BASE + 0x27000, HOS_HEAP_BASE - (BASE + 0x27000), 0, 0);
+    ask(0, 0, HOS_SYSTEM_BASE, 0, 0);
     return 0;
 }
 '''

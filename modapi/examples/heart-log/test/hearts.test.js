@@ -1,0 +1,38 @@
+// Heart Log's tests, run with `longshot-mod test` against the fake game. Map names are made up: tests hold no game data.
+
+const hearts = (game) => game.logs.filter((l) => l.text.startsWith("hearts:")).map((l) => l.text);
+
+export default {
+  "says hello when it loads": async (game, assert) => {
+    await game.start();
+    assert.match(game.logs[0].text, /^heart-log on API \d+\.\d+/);
+  },
+
+  "says nothing about hearts on the title screen": async (game, assert) => {
+    await game.frames(5);
+    assert.deepEqual(hearts(game), []);
+  },
+
+  "logs the hearts once, then when they change": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    await game.frames(3);
+    game.setPlayer({ life: 10 });
+    await game.frames(3);
+    assert.deepEqual(hearts(game), ["hearts: 3 / 3", "hearts: 2.5 / 3"]);
+  },
+
+  "starts again after the title screen": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    await game.frames(1);
+    game.toTitle();
+    await game.frames(1);
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    await game.frames(1);
+    assert.deepEqual(hearts(game), ["hearts: 3 / 3", "hearts: 3 / 3"]);
+  },
+
+  "cannot subscribe without state.read": async (game, assert) => {
+    game.revoke("state.read");
+    await assert.rejects(game.start(), /PermissionDenied/);
+  },
+};

@@ -1,0 +1,88 @@
+// longshot-mod test: runs a mod's tests against the fake game.
+//
+// A test file is test/*.test.js (or .mjs, or under tests/), a plain ES module run by Node, not by the game. Its
+// default export maps each test's name to a function that gets a fresh FakeGame for the mod (not started yet) and
+// node:assert/strict:
+//
+//     export default {
+//       "logs the hearts": async (game, assert) => {
+//         game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+//         await game.frames(1);
+//         assert.equal(game.logs[0].text, "hearts: 3 / 3");
+//       },
+//     };
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { FakeGame, readManifest, schema } from "./fake-game.js";
+
+function findTests(modDir) {
+  const out = [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory() && ent.name !== "node_modules" && !ent.name.startsWith("."))
+        walk(p);
+      else if (ent.isFile() && /\.test\.m?js$/.test(ent.name))
+        out.push(p);
+    }
+  };
+  for (const name of ["test", "tests"])
+    if (fs.existsSync(path.join(modDir, name)))
+      walk(path.join(modDir, name));
+  return out;
+}
+
+/**
+ * @param {{modDir?: string, filter?: string, echo?: boolean, print?: (line: string) => void}} options
+ * @returns {Promise<number>} the exit code: 0 when every test passed
+ */
+export async function runTests({ modDir = ".", filter, echo = false, print = (l) => console.log(l) } = {}) {
+  modDir = path.resolve(modDir);
+  const { manifest, warnings } = readManifest(modDir);
+  print(`${manifest.id}: tests against the fake game, API ${schema.version}`);
+  for (const w of warnings)
+    print(`warning: ${w}`);
+  const files = findTests(modDir);
+  if (!files.length) {
+    print(`no tests: put *.test.js files in ${path.join(modDir, "test")}`);
+    return 1;
+  }
+  let passed = 0;
+  let failed = 0;
+  for (const file of files) {
+    const rel = path.relative(modDir, file);
+    let tests;
+    try {
+      tests = (await import(pathToFileURL(file).href)).default;
+      if (!tests || typeof tests !== "object")
+        throw new Error("its default export must be an object of { \"test name\": async (game, assert) => {...} }");
+    } catch (err) {
+      failed++;
+      print(`not ok - ${rel}: ${err.stack ?? err}`);
+      continue;
+    }
+    for (const [name, fn] of Object.entries(tests)) {
+      if (filter && !name.includes(filter))
+        continue;
+      const game = new FakeGame({ modDir, manifest, echo });
+      try {
+        if (typeof fn !== "function")
+          throw new Error("not a function");
+        await fn(game, assert);
+        passed++;
+        print(`ok - ${rel}: ${name}`);
+      } catch (err) {
+        failed++;
+        print(`not ok - ${rel}: ${name}`);
+        print(String(err.stack ?? err).split("\n").map((l) => "    " + l).join("\n"));
+      } finally {
+        game.stop();
+      }
+    }
+  }
+  print(`${passed} passed, ${failed} failed`);
+  return failed ? 1 : 0;
+}

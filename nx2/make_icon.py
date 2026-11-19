@@ -1,9 +1,11 @@
-"""The app icon from a picture: an .ico for the builder and a .res the game's exe links in (nx2/build.py).
+"""The app icon from a picture: an .ico (builder/setup/longshot.ico, the builder's, the launcher's and the game exe's: nx2/build.py
+links it in as work/longshot_brand.res, images_of_ico) and a .res of it.
 
     python nx2/make_icon.py <picture.png> [out folder, default work]
 
-The picture is the user's and stays out of the repository, so these go to work/. Needs Pillow. The builder makes the game's
-own (its icon, and the name Windows shows for the exe) with the same functions: nx2/game_title.py.
+A picture's .ico and .res go to work/ (the picture stays out of the repository); the game's exe links Longshot's own icon, not
+work/longshot.res. Needs Pillow; reading an .ico (images_of_ico) does not. The builder makes the name Windows shows for the exe
+with the same functions: nx2/game_title.py.
 """
 import io
 import os

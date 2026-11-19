@@ -2647,6 +2647,54 @@ static void a_waits(unsigned ms) {
     assert(!world[1]->running && world[1]->kept);
 }
 static void a_runs(void) { room[1].bits = BOTH, room[1].holding = 0, room[1].status = 0; }
+/* K1: a game that waits (a closed gate) cannot run its owner engine, so its status (paused, dead) is told by one PRESENT that the layer sends when the game side asks: only while it waits,
+   once a second at most, only when the status changed, and the counter of its lists goes on from it */
+static void a_status_is_told_while_it_waits(void) {
+    seq_pair();
+    assert(coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 0);                    /* it runs: its engine says it itself */
+    a_waits(300);
+    assert(world[2]->owner.m[1].status == 0 && world[1]->kept && !world[1]->running);
+    const uint32_t seq0 = world[1]->present_seq.last;
+    assert(coop_world_status(world[1], COOP_OWNER_ST_PAUSED | 16, clock_ms) == 0 && coop_world_status(world[1], 0, clock_ms) == 0);   /* bits it has none of; no status to say */
+    assert(coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 1);
+    step(100);
+    assert(world[2]->owner.m[1].status == COOP_OWNER_ST_PAUSED && coop_world_players(world[2]) == 1 && world[1]->present_seq.last == seq0 + 1);
+    assert(coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 0);                    /* the same: said once */
+    assert(coop_world_status(world[1], COOP_OWNER_ST_DEAD, clock_ms) == 0);                      /* a change, but not within a second of the last */
+    assert(world[2]->owner.m[1].status == COOP_OWNER_ST_PAUSED && world[1]->present_seq.last == seq0 + 1);
+    step(600);
+    assert(coop_world_status(world[1], COOP_OWNER_ST_DEAD, clock_ms) == 0);                      /* (still within the second) */
+    step(1000);
+    assert(coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 0);                    /* a second on, the same status is still not said again */
+    assert(coop_world_status(world[1], COOP_OWNER_ST_DEAD, clock_ms) == 1);
+    step(100);
+    assert(world[2]->owner.m[1].status == COOP_OWNER_ST_DEAD && world[1]->present_seq.last == seq0 + 2);
+    assert(coop_world_status(world[1], COOP_OWNER_ST_DEAD, clock_ms) == 0);
+    step(1100);
+    assert(coop_world_status(world[1], 0, clock_ms) == 0 && world[2]->owner.m[1].status == COOP_OWNER_ST_DEAD);   /* no status is not said: the engine made again says it is fit */
+    a_runs();                                                                                    /* it runs again: its first list says it is fit, and its counter went on */
+    step(300);
+    assert(world[1]->running && world[2]->owner.m[1].status == 0 && coop_world_players(world[2]) == 2 && seq_of(1) > seq0 + 2);
+    assert(coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 0);                    /* running again: nothing said by the layer */
+    /* a world that was stopped (no room) has nobody to tell */
+    a_waits(300);                                                                                /* a second wait says its status again: nothing is remembered from the first */
+    assert(coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 1);
+    room[1].holding = 0, room[1].bits = 0, room[1].self = 0;
+    step(100);
+    assert(!world[1]->running && !world[1]->kept && coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 0);
+    /* the first one is not held back by the clock (a game that has just started has a small clock), and a game with no area says nothing */
+    seq_pair();
+    a_waits(300);
+    assert(coop_world_status(world[1], COOP_OWNER_ST_PAUSED, 500) == 1);
+    seq_pair();
+    room[1].area = 0;
+    refresh_rooms();
+    step(300);
+    a_waits(300);
+    const uint32_t seq1 = world[1]->present_seq.last;
+    assert(world[1]->kept && world[1]->kept_area == 0 && coop_world_status(world[1], COOP_OWNER_ST_PAUSED, clock_ms) == 0 && world[1]->present_seq.last == seq1);
+    puts("PASS world: a waiting game says its status with one PRESENT (a second apart at most, only a changed one), its counter goes on, and a running or stopped game says nothing this way");
+}
 /* A's first list after it runs again: B takes it at once (no replay), so what B knew of A is what A says now */
 static void b_takes_the_first_list(uint32_t before, uint32_t replays) {
     step(64);   /* A's world starts at the next step and sends its list at once; it lags 40 ms at most */
@@ -2996,6 +3044,7 @@ int main(void) {
     present_counter_survives_two_waits();
     present_counter_survives_a_wait_across_the_cadence();
     a_new_session_starts_its_counter_again();
+    a_status_is_told_while_it_waits();
     a_new_member_id_or_no_session_starts_its_counter_again();
     present_counter_survives_a_stop();
     owner_that_freezes_keeps_its_enemies();

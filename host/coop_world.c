@@ -212,12 +212,28 @@ static void wait(CoopWorld *w, int self, uint64_t session) {
         w->big_used = 0;
         memset(w->held, 0, sizeof w->held);
         memset(w->bucket, 0, sizeof w->bucket);
+        w->kept_area = w->room.area, w->kept_to = 0, w->status_said = 0, w->status_ms = 0;
+        for (int m = 1; m <= COOP_OWNER_MEMBERS; m++)
+            if (m != w->room.self && w->room.session[m] && (w->room.accepted >> m & 1)) w->kept_to |= 1u << m;
         memset(&w->room, 0, sizeof w->room);
         w->in_seen = 0;
         w->running = 0, w->kept = 1, w->kept_self = self, w->kept_session = session;
     } else if (w->kept && (w->kept_self != self || w->kept_session != session)) {
         stop(w);
     }
+}
+
+int coop_world_status(CoopWorld *w, unsigned status, uint64_t now) {
+    if (w->running || !status || status == w->status_said) return 0;   /* (a game that never waited has no area kept, and the pack refuses it, as it does bits that are no status) */
+    if (w->status_said && now - w->status_ms < COOP_WORLD_STATUS_MS) return 0;
+    uint8_t buf[COOP_OWNER_PRESENT_HEAD];
+    const CoopOwnerPresent p = {.seq = w->present_seq.last + 1, .area = w->kept_area, .status = (uint8_t)status};
+    const size_t n = coop_owner_present_pack(buf, sizeof buf, &p);
+    if (!n || !w->sink.datagram) return 0;
+    for (int m = 1; m <= COOP_OWNER_MEMBERS; m++)
+        if (w->kept_to >> m & 1) w->sink.datagram(w->sink.user, m, buf, n);
+    w->present_seq.last = p.seq, w->status_said = status, w->status_ms = now;
+    return 1;
 }
 
 static void start(CoopWorld *w, int self, uint64_t session) {

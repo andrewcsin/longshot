@@ -71,7 +71,8 @@ enum {
 enum { COOP_DIFFICULTY_OFF = 0, COOP_DIFFICULTY_AUTO = 1 };
 /* milliseconds */
 enum { COOP_WORLD_WAIT_MS = 3000, COOP_WORLD_BATCH_MS = 250,   /* (twenty batches in a row lost, 5 s of them, to make a live owner silent for COOP_OWNER_SILENT_MS: at one in five lost, one chance in about 10^14) */
-       COOP_WORLD_ABANDON_MS = 20000 };   /* a boss this game lists unready, with a life that has totals, that no ready member lists for this long: its fight is over without a death */
+       COOP_WORLD_ABANDON_MS = 20000,   /* a boss this game lists unready, with a life that has totals, that no ready member lists for this long: its fight is over without a death */
+       COOP_WORLD_STATUS_MS = 1000 };   /* a game that waits says a changed status (coop_world_status) once a second at most */
 
 /* The owner's batch (a datagram of kind 11, type 8 beside the engines' 1..7 and 16..20): every enemy the sender owns, named at least every
    COOP_WORLD_BATCH_MS, with its epoch and what the sender says of it. The owner engine takes an owner that is not heard for COOP_OWNER_SILENT_MS (5 s)
@@ -146,7 +147,9 @@ typedef struct {
     int running;                                 /* the engines were made for room.self and bits != 0 */
     int kept;                                    /* waiting (room.holding): the ledger and `own` below are kept for kept_self / kept_session */
     int kept_self;
-    uint64_t kept_session;
+    uint64_t kept_session, kept_area, status_ms;   /* kept_area: the area of the engine a wait dropped; status_ms: when a status was last said while waiting (0 for never) */
+    uint32_t kept_to;                            /* the members a wait may tell (accepted, with a session, not this game) */
+    unsigned status_said;                        /* the status of that PRESENT (0: none said since the wait began) */
     CoopWorldPresentSeq present_seq;             /* survives a wait and a stop, as the sink and the statistics do */
     CoopWorldRecall recall[COOP_OWNER_MEMBERS + 1];   /* what a wait took from the engine, for the start that follows it (a stop forgets it) */
     int recalls;
@@ -183,6 +186,11 @@ unsigned coop_world_rule_bits(const CoopRules *rules);
    made again where each member was and when its list was taken (coop_owner_recall), so that its first claim and its owner's batch reach the members at once, not after each one's next list:
    an owner that waits a few seconds is then silent to its peers for the wait and the election's settle only, and COOP_OWNER_SILENT_MS (5 s) is longer than that. */
 void coop_world_room(CoopWorld *w, const CoopWorldRoom *room, uint64_t now);
+/* A game that WAITS (bits 0 with holding: a closed gate) has no engine to say what it is doing, and its peers would take it for fit until its next list that never comes. The game side says its status
+   (COOP_OWNER_ST_*: paused, dead) with this call, each frame that it holds, and the layer sends one PRESENT with it (no listings, the area the engine had, the counter of its lists going on) to the
+   members the engine could tell; a status it said already, a status within COOP_WORLD_STATUS_MS of the last one said, bits that are not a status, no status and a game that is not waiting say nothing.
+   The engine made again says it is fit with its first list. 1 when one was sent. */
+int coop_world_status(CoopWorld *w, unsigned status, uint64_t now);
 /* From the session's thread: a message of kind 11 (event 0) or a reliable event of kind 12 (event 1) from member `from` whose session is
    `session` (the session's own). 1 when kept, 0 when the world is off, the bytes are not an engine message or the ring is full. */
 int coop_world_push(CoopWorld *w, int event, int from, uint64_t session, const uint8_t *bytes, size_t n, uint64_t now);

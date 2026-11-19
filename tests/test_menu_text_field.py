@@ -72,7 +72,9 @@ enum { HOS_MOUSE_LEFT = 1, HOS_MOUSE_RIGHT = 2 };
 @@TEXT_ENUMS@@
 struct { int output_res, preset, ultrawide, handheld, audio_output; } opts;
 struct Row { int* value; int hi; bool restart; const menu::Setting* setting = nullptr; };
-Row rows[] = {{&opts.ultrawide, 0, true}, {&opts.output_res, 0, true}, {&opts.audio_output, 3, true}};
+int speaker_restart_value(int v);   // (the Speaker layout row's, gpu/vk/menu/audio.cpp: cut below, #1633)
+const menu::Setting speaker = [] { menu::Setting s; s.key = "audio_output"; s.restart_value = speaker_restart_value; return s; }();
+Row rows[] = {{&opts.ultrawide, 0, true}, {&opts.output_res, 0, true}, {&opts.audio_output, 3, true, &speaker}};
 constexpr int kRows = 3;
 int restart_slot[kRows] = {0, 1, 2};
 int mods_slot = -1;   // (the Mods tab's slot, which restart_values fills after the rows': no mods here)
@@ -608,6 +610,7 @@ def main():
                      block(menu, "void outputs_sync("), block(menu, "int row_restart_value("),
                      block(menu, "int restart_slot_of("), block(menu, "bool restart_changed("),
                      block(menu, "void restart_values("),
+                     block((ROOT / "gpu/vk/menu/audio.cpp").read_text(encoding="utf-8"), "int speaker_restart_value("),
                      between(menu, "bool output_size_char(", "struct FieldRow {"),
                      between(menu, "TextField* editing =", "// ---- (longshot) the Controls page:")])
     host_cut = between(backend, "enum { TEXT_QUEUE", "static const MkwVkHost vk_host")

@@ -29,6 +29,8 @@ const char* display_upscale_text(int v);   // (the Window scaling filter's name 
 const char* menu_dlss_why_text(int why);   // (why NVIDIA DLSS does not run here, for DLSS's DlssWhy: the Upscaler's and DLSS FG's lines)
 bool crt_native_pq();   // (the game presents Native HDR (PQ): the CRT filters are bypassed)
 const char* motion_gyro_text(int v);   // (the Motion controls row: On or Off, and whether the controller has a gyroscope)
+void menu_row_top(const int* value, int hi);   // (the row of this value ends at hi now: a list counted again)
+bool menu_on_tab(const char* tab);   // (the menu is open on this tab (its id), not on a page of it)
 void menu_rumble_test();   // (Test vibration: a short buzz on the controller used last, the host's rumble_test)
 namespace i18n {   // (vk_menu_i18n.h: the languages the language rows choose between)
 int lang_count();

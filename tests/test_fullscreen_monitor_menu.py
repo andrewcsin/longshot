@@ -13,6 +13,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from srccut import block
+from menu_model_fixture import menu_text  # noqa: E402
 
 PREFIX = r'''
 #include "monitor_choice.h"
@@ -91,7 +92,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="clang++")
     args = p.parse_args()
-    menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    # (vk_menu.cpp and its modules, #1633: output_name_key, the device names' cleaning, is gpu/vk/menu/audio.cpp's)
+    menu = menu_text(ROOT)
     funcs = ["bool can_monitors()", "const char* tx_fullscreen_monitor(int value)",
              "std::string output_name_key(const char* text)", "void refresh_monitors()", "void monitor_chosen()"]
     source = PREFIX + "\n".join(block(menu, name) for name in funcs) + FIXTURE

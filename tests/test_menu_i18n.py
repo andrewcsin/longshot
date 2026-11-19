@@ -112,7 +112,7 @@ class MenuI18nTests(unittest.TestCase):
                 with self.subTest(table=table, text=text):
                     self.assertIn(text, translated)
                     self.assertNotEqual(translated[text], text)
-        source = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
+        source = (VK / "menu" / "audio.cpp").read_text(encoding="utf-8")   # (the Audio module's, #1633)
         self.assertIn('std::string(i18n::tr("Selected output"))', source)
         self.assertIn('+ i18n::tr(" (not connected)")', source)
 

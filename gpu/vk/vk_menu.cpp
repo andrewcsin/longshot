@@ -60,6 +60,7 @@
 #include "vk_antilag.h"
 #include "upscaler_rows.h"
 #include "menu_module.h"   // (#1633: the model, the rows modules describe and the order of every row)
+#include "menu/audio.h"   // (the Audio module's, still used here: the options file's lines, set_row, the test's meter)
 #include "menu/framegen.h"   // (the frame generation module's, still used here: the pipeline share's line, set_row, row_fixed)
 #include "auto_settings.h"
 #include "menu_restart.h"
@@ -326,8 +327,6 @@ const char* hn_dlss_pre_bloom(int v, int variant) {
     if (variant == 2) return env;
     return variant == 0 ? t[std::clamp(v, 0, 1)] : nullptr;
 }
-bool mic_testing = false; // session only, never saved or restored
-int mic_levels[2] = {}, mic_test_state = 0;
 constexpr const char* kMicLevelHelp =
     "Shows microphone signal strength, not note recognition.\n\n"
     "- First percentage: incoming peak before gain.\n"
@@ -803,121 +802,6 @@ const char* hn_fullscreen_monitor(int, int variant) {
     if (monitor_missing) return "The selected monitor is unavailable. The current monitor is used temporarily; the saved choice is kept.";
     return "While windowed, this chooses the next fullscreen screen. While fullscreen, it moves the game now. Leaving fullscreen restores the window.";
 }
-// The playback row stores an endpoint ID, never its position or possibly duplicated display name.
-// Menu state uses menu_mu, shared by menu_tick and the control bridge; the host mailbox has its own lock.
-struct OutputChoice { std::string id, name; };
-std::vector<OutputChoice> output_devices;
-int output_pick = 0;
-std::string output_want, output_saved_name;
-bool output_missing = false;
-bool can_outputs() {
-    return host && host->audio_output_count && host->audio_output_info && host->audio_output_select && host->audio_output_state;
-}
-bool output_forced() { const char* e = getenv("HOS_AUDIO_DEVICE"); return e && *e; }
-std::string output_id_key(const char* text) {
-    std::string s(text ? text : "");
-    while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
-    char valid[HOS_OUTPUT_ID_CAP];
-    return audio_output_copy_id(valid, sizeof valid, s.c_str()) ? s : std::string();
-}
-std::string output_name_key(const char* text) {
-    std::string s(text ? text : "");
-    while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
-    for (char& c : s) if ((unsigned char)c < 0x20 || c == 0x7f) c = ' ';
-    return s;
-}
-const char* tx_output_device(int v) {
-    static std::string text;
-    if (output_forced()) return "Overridden by HOS_AUDIO_DEVICE";
-    if (v <= 0) return "Default";
-    if (output_missing && v == (int)output_devices.size() + 1) {
-        text = (output_saved_name.empty() ? std::string(i18n::tr("Selected output")) : output_saved_name) + i18n::tr(" (not connected)");
-        return text.c_str();
-    }
-    if ((size_t)(v - 1) >= output_devices.size()) return "Default";
-    text = output_devices[v - 1].name;
-    int duplicates = 0;
-    for (const auto& d : output_devices) if (d.name == text) duplicates++;
-    if (duplicates > 1) text += " [" + std::to_string(v) + "]";
-    return text.c_str();
-}
-const char* hn_output_device(int, int variant) {
-    if (variant > 0) return nullptr;
-    if (variant < 0) return "Where the game plays sound. A change briefly restarts only the audio stream.";
-    if (output_forced()) return "HOS_AUDIO_DEVICE overrides this run. The saved device choice is kept.";
-    const int state = can_outputs() ? host->audio_output_state() : 0;
-    if (state & HOS_OUTPUT_UNAVAILABLE) return "No playback output could be opened. The game keeps trying.";
-    if (output_missing || (state & HOS_OUTPUT_FALLBACK))
-        return "Default is used temporarily. The selected output is remembered and retried when available.";
-    return output_pick ? "This playback device. Speaker layout changes still require a game restart."
-#ifdef _WIN32
-                       : "Follow the Windows default playback device.";
-#else
-                       : "Follow the system default playback device.";
-#endif
-}
-
-// (longshot) the Microphone row: Off, the system's default, or one of the host's microphones (host/nn_audio_in.c: the
-// ocarina's input streams), told to the host by its name (host->mic_select) whenever it changes. The chosen one is kept by
-// its name, mic_want, also while it is unplugged: the row then has one more entry for it, "<name> (not connected)", the
-// host lets the default stand in and opens it again once it is back, and the name stays in the ini. In the ini the name is
-// cut to kMicNameKept bytes (at a character's start), so the line fits the 80-byte readers of the file (host/nn_hid.c,
-// nn_applet.c, hos_main.c), and a name is matched by that much of it
-constexpr int kMaxMics = 64;
-constexpr size_t kMicNameKept = 60;
-std::string mic_want;      // (the chosen microphone's name, cut to kMicNameKept; empty: Off or the default chosen)
-bool mic_missing = false;  // (mic_want is not plugged in: the row's last entry, 2 + mic_listed, stands for it)
-int mic_listed = 0;        // (the microphones as the host last listed them)
-bool can_mic() { return host && host->mic_count && host->mic_name && host->mic_select; }
-size_t text_char_start(const std::string& text, size_t at) {
-    while (at > 0 && at < text.size() && ((unsigned char)text[at] & 0xc0) == 0x80) at--;
-    return at;
-}
-std::string mic_key(const char* name) {
-    std::string k(name ? name : "");
-    for (char& c : k)   // (a device's name goes into longshot_options.ini: a line break in it would add lines there)
-        if ((unsigned char)c < 0x20 || c == 0x7f) c = ' ';
-    if (k.size() > kMicNameKept) k = k.substr(0, text_char_start(k, kMicNameKept));
-    // (and no spaces at the end: a saved line's end, made one above, and those an older build saved with the name)
-    while (!k.empty() && k.back() == ' ') k.pop_back();
-    return k;
-}
-/// buf cut back to whole UTF-8 characters (snprintf may have cut one)
-void utf8_whole(char* buf) {
-    size_t n = strlen(buf), i = n;
-    while (i > 0 && ((unsigned char)buf[i - 1] & 0xC0) == 0x80) i--;   // (the last character's continuation bytes)
-    if (i == 0) return;
-    const unsigned char lead = (unsigned char)buf[i - 1];
-    const size_t want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
-    if (n - (i - 1) < want) buf[i - 1] = 0;
-}
-const char* tx_mic(int v) {
-    static char buf[160];
-    if (v <= 0) return "Off";
-    if (v == 1) return "Default";
-    if (mic_missing && v == 2 + mic_listed) {
-        const int room = (int)sizeof buf - (int)sizeof " (not connected)";
-        snprintf(buf, (size_t)room + 1, "%s", mic_want.c_str());
-        utf8_whole(buf);
-        strcat(buf, " (not connected)");
-        return buf;
-    }
-    const char* n = can_mic() ? host->mic_name(v - 2) : "";
-    snprintf(buf, sizeof buf, "%s", n && *n ? n : "Microphone");
-    utf8_whole(buf);
-    return buf;
-}
-/// The Microphone row: Off, the default, a microphone of the list, or the chosen one while it is unplugged (variant 1)
-const char* hn_mic(int v, int variant) {
-    if (v <= 0) return variant <= 0 ? "The game hears silence." : nullptr;
-    if (v == 1)
-        return variant <= 0 ? "The system's default recording device. On Windows, desktop apps must be allowed to use the "
-                              "microphone (Settings, Privacy & security)."
-                            : nullptr;
-    const bool missing = variant < 0 ? mic_missing && v == 2 + mic_listed : variant == 1;
-    if (variant > 1) return nullptr;
-    return missing ? "Not plugged in: Default stands in until it is back." : "This microphone, by its name. A change applies at once.";
-}
 // (longshot) Menu size: how large the overlays are drawn (vk_ui.h unit), Medium unless the player chooses Small or Large. It
 // was Auto by default, Large in fullscreen at 1080 lines and up while a controller opened the menu: the menu changed size with
 // the input that opened it, and the version in its banner no longer fitted. An options file's menu_size=0 (that Auto): Medium
@@ -925,11 +809,6 @@ constexpr float kVersionMinPt = 10;   // (the banner's version at Small and Medi
 bool pad_last = false;   // (a controller was the menu's last input: its buttons in the prompts)
 int pad_confirm = 0, pad_back = 1;   // (the face buttons that confirm and go back, HOS_PAD_*: menu_keys::confirm_back, each tick)
 int pad_paste = 3;   // (longshot: the one that pastes into a text field while it has the keyboard: menu_keys::paste)
-// Audio output: layout read at startup (host/nn_audio.c au_menu_output); Mono averages stereo live.
-const char* tx_audio_output(int v) {
-    static const char* t[] = {"Auto", "Stereo", "5.1", "Mono"};
-    return (unsigned)v < 4 ? t[v] : t[0];
-}
 // (longshot) the motion's deadzone: the console's three zero-drift modes, the rate under which the pad counts as still
 const char* tx_robust(int v) {
     static const char* t[] = {"Auto", "Off", "On"};
@@ -1120,9 +999,6 @@ const char* hn_intel_compiles(int v, int variant) {
     return hint_in(t, 3, 0, v, variant);
 }
 MENU_HINTS(hn_robust, 0, "On, on every card.", "Can be faster on some NVIDIA cards.", "Always on.")
-MENU_HINTS(hn_audio_output, 0, "5.1 when the selected/default output has 5.1 or more speakers at startup, else stereo.",
-           "Stereo, whatever the device has.", "5.1, whatever the device has. Mixed down on stereo speakers.",
-           "The stereo average in both ears. Changes live on stereo output; restart from 5.1.")
 MENU_HINTS(hn_pad_layout, 0, "The Switch's order: A on the right, B at the bottom, X at the top, Y on the left.",
            "A at the bottom (action and talk), B on the right, X on the left, Y at the top.",
            "A at the bottom, B on the right; X and Y as on the Switch.",
@@ -1301,19 +1177,6 @@ Row rows[] = {
     // again at the next start, for nothing a player gains. A launch switch now, RX_VK_MESH_SHADERS: gpu/vk/mesh_mode.h)
 
     // Audio
-    {TAB_AUDIO, "Output device", &output_pick, 0, 0, 1, tx_output_device,
-     "Where the game plays sound. Changes apply without restarting the game.", hn_output_device, false, true},
-    {TAB_AUDIO, "Speaker layout", &opts.audio_output, 0, 3, 1, tx_audio_output,
-     "The speakers the game mixes for. Mono/Stereo changes live on stereo output; channel layout changes need a restart.", hn_audio_output, true, true},
-    {TAB_AUDIO, "Microphone", &opts.mic, 0, 2 + kMaxMics, 1, tx_mic,
-     "What the ocarina hears when the game's microphone option is on (playing an instrument, or humming).", hn_mic, false,
-     true},
-    {TAB_AUDIO, "Microphone gain", &opts.microphone_gain, 0, 400, 10, tx_percent,
-     "Adjust capture for Longshot only; system volume is unchanged. Use the microphone test to see live levels while adjusting gain. "
-     "Changes apply to new samples.", nullptr, false, true},
-    {TAB_AUDIO, "Test microphone", nullptr, 0, 0, 0, nullptr,
-     "Start or stop microphone capture. No playback or audio files. You can adjust Microphone gain while testing. "
-     "Leaving Audio, closing the menu or selecting Off stops the test; the game can still use the mic."},
 
     // Gameplay
 
@@ -1866,7 +1729,6 @@ const char* restart_names[mr::kMax];
 /// (Custom output size), on the same choice, is a change too. Mono and Stereo share a channel layout and change live.
 int row_restart_value(const Row& r) {
     if (r.setting && r.setting->restart_value) return r.setting->restart_value(*r.value);   // (#1633: a module's row's own)
-    if (r.value == &opts.audio_output && *r.value == 3) return 1;
     if (r.value != &opts.output_res) return *r.value;
     const Out o = output_at(*r.value);
     return (int)(o.w << 16 | o.h);
@@ -1980,9 +1842,9 @@ constexpr int64_t kMarqueeStep = 150000000LL, kMarqueeRest = 1200000000LL;   // 
 int hover_tab = -1;
 int drag_row = -1;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
-bool is_slider(const Row& r) { return (r.setting && r.setting->kind == menu::Kind::Slider) || !strcmp(r.name, "Microphone gain") || r.value == &opts.sharpness; }
+bool is_slider(const Row& r) { return (r.setting && r.setting->kind == menu::Kind::Slider) || r.value == &opts.sharpness; }
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
-bool stops_at_ends(const Row& r) { return (r.setting && (r.setting->kind == menu::Kind::Slider || r.setting->stops_at_ends)) || !strcmp(r.name, "Microphone gain") || r.value == &opts.ultrawide; }
+bool stops_at_ends(const Row& r) { return (r.setting && (r.setting->kind == menu::Kind::Slider || r.setting->stops_at_ends)) || r.value == &opts.ultrawide; }
 /// (the ini's Vibration strength, rumble_strength=, on the menu's steps: 25 to 200, the nearest 25. 0 was Off before the
 /// Vibration row, which menu_init turns into Vibration Off)
 int rumble_step(int v) { return (std::min(std::max(v, 25), 200) + 12) / 25 * 25; }
@@ -2049,10 +1911,6 @@ const char* ini_key(const Row& r) {
         {"Render resolution", "resolution"},
         {"Sharpness", "sharpness"},
         {"Fullscreen monitor", "fullscreen_monitor"},
-        {"Output device", "output_device"},
-        {"Speaker layout", "audio_output"},
-        {"Microphone", "microphone"},
-        {"Microphone gain", "microphone_gain"},
         {"Layout preset", "layout_preset"},
         {"Button prompts", "button_prompts"},
         {"NFC tag", "nfc_tag"},
@@ -2192,75 +2050,6 @@ void monitor_chosen() {
     }
     host->monitor_select(monitor_want.c_str());
     refresh_monitors();
-}
-void refresh_outputs() {
-    output_devices.clear();
-    if (can_outputs()) {
-        const int count = std::max(0, host->audio_output_count());
-        for (int i = 0; i < count && i < 0x7ffffffd; i++) {
-            char id[HOS_OUTPUT_ID_CAP], name[HOS_OUTPUT_NAME_CAP];
-            if (host->audio_output_info(i, id, sizeof id, name, sizeof name)) output_devices.push_back({id, name});
-        }
-    }
-    output_pick = 0;
-    for (size_t i = 0; i < output_devices.size(); i++)
-        if (output_devices[i].id == output_want) output_pick = (int)i + 1, output_saved_name = output_devices[i].name;
-    output_missing = !output_want.empty() && !output_pick;
-    if (output_missing) output_pick = (int)output_devices.size() + 1;
-    for (Row& r : rows) if (r.value == &output_pick) r.hi = (int)output_devices.size() + (output_missing ? 1 : 0);
-}
-void output_chosen() {
-    if (output_forced() || !can_outputs()) return;
-    if (output_pick <= 0) output_want.clear(), output_saved_name.clear();
-    else if ((size_t)(output_pick - 1) < output_devices.size()) {
-        output_want = output_devices[output_pick - 1].id;
-        output_saved_name = output_devices[output_pick - 1].name;
-    }
-    host->audio_output_select(output_want.c_str());
-    refresh_outputs();
-}
-void mic_tell_host() {
-    if (!can_mic()) return;
-    if (opts.mic <= 1) host->mic_select(opts.mic <= 0 ? 0 : 1, "", -1);
-    else if (mic_missing && opts.mic == 2 + mic_listed) host->mic_select(2, mic_want.c_str(), -1);   // (the kept name, cut)
-    else host->mic_select(2, host->mic_name(opts.mic - 2), opts.mic - 2);   // (its whole name: the ini's cut is only the ini's)
-}
-void mic_row_ends() {
-    for (Row& r : rows)
-        if (r.value == &opts.mic) r.hi = 1 + mic_listed + (mic_missing ? 1 : 0);
-}
-// (longshot) the microphones listed again (one plugged in since shows up), the row on mic_want's: the one at the row's place
-// when it still has that name (two microphones of one name: the second stays chosen), else the first of that name, else
-// its "(not connected)" entry while it is unplugged
-void refresh_mics() {
-    if (!can_mic()) {
-        if (opts.mic >= 2) opts.mic = 1;
-        return;
-    }
-    mic_listed = std::min(host->mic_count(), kMaxMics);
-    int at = -1;
-    if (!mic_want.empty()) {
-        if (opts.mic >= 2 && opts.mic - 2 < mic_listed && mic_key(host->mic_name(opts.mic - 2)) == mic_want) at = opts.mic - 2;
-        for (int i = 0; i < mic_listed && at < 0; i++)
-            if (mic_key(host->mic_name(i)) == mic_want) at = i;
-        opts.mic = at >= 0 ? at + 2 : 2 + mic_listed;
-    } else if (opts.mic >= 2) {
-        opts.mic = 1;
-    }
-    mic_missing = !mic_want.empty() && at < 0;
-    mic_row_ends();
-    mic_tell_host();
-}
-// (the row changed by the player: the choice is now this one, by its name; the "(not connected)" entry is kept only while
-// it is the one chosen)
-void mic_chosen() {
-    if (opts.mic >= 2 && !(mic_missing && opts.mic == 2 + mic_listed)) {
-        mic_want = mic_key(host->mic_name(opts.mic - 2)), mic_missing = false;
-    } else if (opts.mic < 2) {
-        mic_want.clear(), mic_missing = false;
-    }
-    mic_row_ends();
-    mic_tell_host();
 }
 void save() {
     // (one writer at a time: the present's thread, the game's (menu_option_set) and the control bridge's, menu_setting_set)
@@ -2925,8 +2714,6 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     }
     if (r.setting && r.setting->on_change) r.setting->on_change(*r.value);   // (#1633: a module's row's own)
     if (r.value == &opts.transition_autosave) sync_transition_autosave();
-    if (r.value == &opts.mic && can_mic()) mic_chosen();   // (longshot)
-    if (r.value == &output_pick) output_chosen();
     if (r.value == &monitor_pick) monitor_chosen();
     // (longshot: the samplers made again, at once: their anisotropy, and the upscalers' LOD bias, vk_draw.cpp upscale_lod_bias)
     if (r.value == &opts.anisotropy || r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.preset)
@@ -3821,8 +3608,9 @@ void row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool selecte
     } else if (const FieldRow* f = field_row(r)) {
         text_cell(c, va, vb, *f->field, selected, editing == f->field, "None");
     } else if (!r.value) {
-        if (!strcmp(r.name, "Test microphone"))
-            choice_cell(c, va, vb, !host || !host->mic_test ? "Unavailable" : opts.mic == 0 ? "Microphone Off" : mic_testing ? "Stop test" : "Start test", selected, false, false);
+        // (#1633: a module's button with a text of its own, as Test microphone's: Start test, Stop test)
+        if (r.setting && r.setting->kind == menu::Kind::Action && r.setting->text)
+            choice_cell(c, va, vb, r.setting->text(0), selected, false, false);
         else if (pending == &r) choice_cell(c, va, vb, "Press again to confirm", selected, false, false);
         else if (is_share_row(r)) choice_cell(c, va, vb, share_value.empty() ? "Save" : share_value, selected, false, false);   // (an action, not a page)
         else if (&r == &rows[kBugReportRow]) choice_cell(c, va, vb, bug_report_cell(), selected, false, false);   // (how the last report went)
@@ -5286,6 +5074,11 @@ bool display_filter_needed() { return filter_needed(); }
 const char* display_upscale_text(int v) { return tx_upscale(v); }
 bool crt_native_pq() { return present_native_pq.load(std::memory_order_relaxed); }
 const char* menu_dlss_why_text(int why) { return dlss_why_text(why); }
+void menu_row_top(const int* value, int hi) {
+    for (Row& r : rows)
+        if (r.value == value) r.hi = hi;
+}
+bool menu_on_tab(const char* tab) { return open_now.load() && page == 0 && !strcmp(kTabIds[cur_tab], tab); }
 const char* motion_gyro_text(int v) { return tx_gyro(v); }
 void menu_rumble_test() {
     if (host && host->version >= 32 && host->rumble_test) host->rumble_test();
@@ -6106,13 +5899,6 @@ void outputs_follow_screen() {
          dm::ratio_name({sw, sh}).c_str(), added);
 }
 
-/* Called at tick exit, after every navigation/close path. Only an explicit button enables capture. */
-void mic_test_tick(bool focused) {
-    if (!focused || !open_now.load() || cur_tab != TAB_AUDIO || page != 0 || opts.mic == 0) mic_testing = false;
-    mic_levels[0] = mic_levels[1] = 0;
-    mic_test_state = host && host->mic_test ? host->mic_test(mic_testing, opts.microphone_gain, mic_levels) : 0;
-    if (!(mic_test_state & 1)) mic_testing = false;
-}
 void menu_tick() {
     std::lock_guard lk(menu_mu);   // (the control bridge's settings: menu_setting_set)
     share_finish();   // (Save my pipeline list's worker, done)
@@ -6660,10 +6446,6 @@ void menu_tick() {
                     }
                 }
             } else if (r.cheat >= 0) cheat_press(r.cheat, press, changed);   // (a debug tool: on the Debug tab itself)
-            else if (press[7] && !strcmp(r.name, "Test microphone")) {
-                if (opts.mic != 0 && host && host->mic_test) mic_testing = !mic_testing;
-                press[7] = false, changed = true;
-            }
             else if (press[7] && is_motion_row(r)) cur_tab = TAB_MOTION, tab_selected[TAB_MOTION] = 0, press[7] = false, changed = true;
             else if (press[7] && is_fps_dev_row(r)) cur_tab = TAB_FPS_DEV, tab_selected[TAB_FPS_DEV] = 0, press[7] = false, changed = true;
             else if (press[7] && (is_nfc_tap(r) || is_nfc_remove(r))) nfc_press(is_nfc_tap(r)), press[7] = false, changed = true;

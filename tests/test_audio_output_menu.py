@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from menu_model_fixture import menu_model_prelude, menu_model_member  # noqa: E402
+from menu_model_fixture import menu_model_prelude, menu_model_member, menu_text  # noqa: E402
 import re
 import subprocess
 import tempfile
@@ -58,7 +58,11 @@ int monitor_pick; // Unexercised fullscreen selector referenced by the real ini_
 MENU
 int main(int argc, char **argv) {
     assert(argc == 7);
-    const Row output_row = {1, "Speaker layout", &opts.audio_output};
+    static mkwvk::menu::Setting speaker;   /* (the row as its module describes it, gpu/vk/menu/audio.cpp: #1633) */
+    speaker.key = "audio_output";
+    speaker.restart_value = speaker_restart_value;
+    Row output_row = {1, "Speaker layout", &opts.audio_output};
+    output_row.setting = &speaker;
     for (int v = 0; v <= 3; v++) {
         opts.audio_output = v;
         assert(row_restart_value(output_row) == (v == 3 ? 1 : v));
@@ -125,18 +129,24 @@ def main():
 
     audio = (ROOT / "host/nn_audio.c").read_text(encoding="utf-8")
     menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
+    # (the Audio tab's rows and their code: gpu/vk/menu/audio.cpp's, #1633; the rows as table lines, menu_text)
+    module = (ROOT / "gpu/vk/menu/audio.cpp").read_text(encoding="utf-8")
     # (tab, name, value, lo, hi, step, text, help, then hint, restart: read once at the start, preset_exempt)
     row = re.search(r'\{TAB_(\w+), "([^"]+)", &opts\.audio_output, (-?\d+), (-?\d+), (\d+), (\w+),\s*"[^{}]*?", '
-                    r'(\w+), (true|false), (true|false)\},', menu)
+                    r'(\w+), (true|false), (true|false)\},', menu_text(ROOT))
     assert row, "the Insert menu has no Speaker layout row"
     tab, name, lo, hi, step, text, hint, restart, exempt = row.groups()
     assert (tab, lo, hi, step, text, hint, restart, exempt) == \
         ("AUDIO", "0", "3", "1", "tx_audio_output", "hn_audio_output", "true", "true"), row.groups()
     host = between(audio, "/* (longshot) The Insert menu's Audio output", "/* The device's format,")
-    hints = re.search(r'MENU_HINTS\(hn_audio_output,.*?\)\n(?=\S)', menu, re.S)
-    assert hints, "no MENU_HINTS(hn_audio_output, ...)"
-    menu_part = between(menu, "/// A row's hints from a table", "const char* tx_onoff(") + hints.group(0) + \
-        between(menu, "const char* tx_audio_output(int v) {", "const char* tx_robust(") + \
+    hints = re.search(r'MODULE_HINTS\(hn_audio_output,.*?\)\n(?=\S)', module, re.S)
+    assert hints, "no MODULE_HINTS(hn_audio_output, ...)"
+    restart = re.search(r'^int speaker_restart_value\(int v\) \{.*\}\n', module, re.M)
+    assert restart, "gpu/vk/menu/audio.cpp: no speaker_restart_value"
+    # (the module's hints by vk_menu.cpp's MENU_HINTS, the same table)
+    menu_part = between(menu, "/// A row's hints from a table", "const char* tx_onoff(") + \
+        hints.group(0).replace("MODULE_HINTS(", "MENU_HINTS(") + restart.group(0) + \
+        between(module, "const char* tx_audio_output(int v) {", "void refresh_outputs() {") + \
         between(menu, "const char* ini_key(const Row& r) {", "// (longshot) the controls, kept by the host")
     menu_part += between(menu, "struct Out {", "/// The choice of size w x h:")
     menu_part += between(menu, "int row_restart_value(const Row& r) {", "void restart_init() {")

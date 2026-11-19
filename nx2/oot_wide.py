@@ -65,7 +65,7 @@ HUD = ("{ extern volatile float hos_wide_squeeze; if (hos_wide_squeeze > 0.0f) {
 # guide), UIHorseGaugeScreen (Epona's carrots), UICtrlGuideScreen (the button guide at the bottom). The minimap's
 # screen, UIMapMenuScreen, is also the pause menu's map: host/oot_hud.c hides only its small form. Every other screen
 # draws as before: dialogue, item messages, loading, menus, UIOcarinaScreen (the ocarina's notes), UITimerScreen (the
-# timers), UINumDisplayScreen (the counts shown when one changes, as in a shop), UINumDisplayMiniGameScreen and
+# timers), UINumDisplayScreen (the count that shows when one changes), UINumDisplayMiniGameScreen and
 # UIPlayerStatusMiniGameScreen (a minigame's score and items), UIShopBuyScreen (a shop's prices))
 HUD_VTABLES = tuple(MAIN + off for off in (0x4beb710, 0x4be5a50, 0x4be2d48, 0x4be7400, 0x4be5318))
 # The game retains these canvases, so HUD mode applies at startup. Do not change the stored source projection or

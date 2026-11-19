@@ -65,7 +65,7 @@ MENU_MODULE(intel) {
                       return getenv("RX_VK_NO_INTEL_SERIAL") ? hn_intel_compiles(0, -1) : nullptr;
                   },
               .text = [](int v) { return std::string(tx_intel_compiles(v)); },
-              .hint = hn_intel_compiles}, menu::after("@Save my pipeline list").order(80))
+              .hint = hn_intel_compiles}, menu::after("save_pipeline_list").order(80))
         .row({.key = "intel_quick_compute_builds",
               .label = "Intel quick compute builds",
               .help = "Intel graphics, shaders one at a time: a pass over the scene (its light, its exposure) is built first without the "
@@ -74,7 +74,7 @@ MENU_MODULE(intel) {
               .value = &opts.intel_quick,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
-              .shown = MENU_HOOK(intel_compiler_row)}, menu::after("@Save my pipeline list").order(90));
+              .shown = MENU_HOOK(intel_compiler_row)}, menu::after("save_pipeline_list").order(90));
 }
 
 } // namespace mkwvk

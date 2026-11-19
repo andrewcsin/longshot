@@ -28,7 +28,7 @@ MENU_MODULE(replay_cache) {
               .value = &opts.descriptor_reuse,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
-              .on_change = MENU_HOOK(debug_rows_changed)}, menu::after("@Save my pipeline list").order(30))
+              .on_change = MENU_HOOK(debug_rows_changed)}, menu::after("save_pipeline_list").order(30))
         .row({.key = "sampler_cache",
               .label = "Sampler cache",
               .help = "What a sampler holds is kept beside it on the replay thread, so resolving a sampler that was not registered anew takes no "
@@ -37,7 +37,7 @@ MENU_MODULE(replay_cache) {
               .value = &opts.sampler_cache,
               .lo = 0, .hi = 1,
               .preset_exempt = true,
-              .on_change = MENU_HOOK(debug_rows_changed)}, menu::after("@Save my pipeline list").order(40));
+              .on_change = MENU_HOOK(debug_rows_changed)}, menu::after("save_pipeline_list").order(40));
 }
 
 } // namespace mkwvk

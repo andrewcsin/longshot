@@ -55,7 +55,7 @@ MENU_MODULE(threads) {
               .restart = true,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_vsync(v)); },
-              .hint = hn_threaded}, menu::after("@Save my pipeline list").order(20))
+              .hint = hn_threaded}, menu::after("save_pipeline_list").order(20))
         .row({.key = "present_queue",
               .label = "Present queue",
               .help = "The presents on a GPU queue of their own, beside the game's: frame generation's frames more even with V-Sync Off on some "
@@ -66,7 +66,7 @@ MENU_MODULE(threads) {
               .restart = true,
               .preset_exempt = true,
               .locked = []() -> const char* { return hn_present_queue(0, -1); },   // (why: its line while RX_VK_PRESENT_QUEUE holds it)
-              .hint = hn_present_queue}, menu::after("@Save my pipeline list").order(60));
+              .hint = hn_present_queue}, menu::after("save_pipeline_list").order(60));
 }
 
 } // namespace mkwvk

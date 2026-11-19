@@ -62,7 +62,7 @@ MENU_MODULE(gpu) {
               .restart = true,
               .preset_exempt = true,
               .text = [](int v) { return std::string(tx_robust(v)); },
-              .hint = hn_robust}, menu::after("@Save my pipeline list").order(50))
+              .hint = hn_robust}, menu::after("save_pipeline_list").order(50))
         .row({.key = "astc_as_rgba8",
               .label = "ASTC as RGBA8",
               .help = "Big ASTC textures kept as decoded RGBA8 instead of re-encoded to BC3: a workaround for texture artifacts seen on some AMD "
@@ -75,7 +75,7 @@ MENU_MODULE(gpu) {
               .locked = []() -> const char* {   // (why: its line while the switch holds it, hn_astc_rgba8)
                       return getenv("RX_VK_ASTC_RGBA8") ? hn_astc_rgba8(0, -1) : nullptr;
                   },
-              .hint = hn_astc_rgba8}, menu::after("@Save my pipeline list").order(70));
+              .hint = hn_astc_rgba8}, menu::after("save_pipeline_list").order(70));
 }
 
 } // namespace mkwvk

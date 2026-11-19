@@ -263,7 +263,7 @@ MENU_MODULE(framegen) {
               .kind = menu::Kind::Toggle,
               .value = &opts.pace,
               .lo = 0, .hi = 1,
-              .hint = hn_pace}, menu::after("@Save my pipeline list").order(10));
+              .hint = hn_pace}, menu::after("save_pipeline_list").order(10));
 }
 
 } // namespace mkwvk

@@ -133,9 +133,11 @@ static void fake_delete(Ctx *c) {
 static void fake_lock(Ctx *c) { calls[FN_LOCK]++; CHECK(!locked); locked = 1; clobber(c); }
 static void fake_unlock(Ctx *c) { calls[FN_UNLOCK]++; CHECK(locked); locked = 0; clobber(c); }
 static void fake_death_request(Ctx *c);
+static void fake_life_step(Ctx *c);
 static A64Fn a64_lookup(uint64_t addr) {
     if (addr == 0x800c6490ULL) return missing_fn == FN_DELETE ? NULL : fake_delete;
     if (addr == 0x803c8bb0ULL) return missing_fn == FN_DEATH ? NULL : fake_death_request;
+    if (addr == 0x804bd8c0ULL) return fake_life_step;
     if (addr == 0x851047f0ULL) return fake_lock;
     if (addr == 0x851048a0ULL) return fake_unlock;
     return NULL;
@@ -222,6 +224,8 @@ static void game_frame(void) {
    actor's death starts, the answer is 1); 1: it refuses (nothing changes, the answer is 0). Every call is kept. */
 typedef struct { uint64_t death, reason, arg, force, at; } DeathCall;
 static DeathCall death_call[64];
+static unsigned life_step_calls, life_step_seen[16];   /* the game's Life step (the test switch calls it): the calls and the hit amount each saw at +0x228 */
+static int life_step_guarded;
 static unsigned death_calls_n;
 static int death_mode;
 static void fake_death_request(Ctx *c) {
@@ -437,7 +441,7 @@ static void fresh(void) {
     ticket_busy = member_ticket_busy = own_ticket_busy = 0, tries_busy = 0;
     snprintf(map_name, sizeof map_name, "TestField");
     outn = to_adapter_n = 0, deletes = 0, sent_to_others = 0, sent_total = 0, dispatch_refused = 0, dispatch_busy = 0, event_full = 0;
-    policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0, death_mode = 0, death_calls_n = 0;
+    policy_on_state = policy_on_calls = policy_on_ever = 0, peer_n = 0, snapshot_calls = 0, body_age = 0, death_mode = 0, death_calls_n = 0, life_step_calls = 0, life_step_guarded = 0, W.test_n = 0;
     if (ev_events) st(ev_events + 104, 0, 8);   /* no event plays */
     memset(body_have, 0, sizeof body_have);
     W.share = 1;
@@ -979,6 +983,18 @@ static uint32_t lift_hit(uint64_t actor, uint32_t raw) {
     return desired;
 }
 
+/* The game's own Life step (f_804bd8c0, x0 the Life component) as far as the test switch needs it: the damage terms it adds into the total include the hit amount at +0x228 of the component, and the
+   one damage site goes through the policy exactly as lift_hit does. life_step_guarded: the step skips the damage (bit 8 of +0x1d18: the hit-state bytes say the actor is guarded). Every call is kept. */
+static void fake_life_step(Ctx *c) {
+    CHECK(!(c->x[31] & 15));
+    const uint64_t life = c->x[0];
+    const uint32_t amount = (uint32_t)ld(life + 0x228, 4);
+    if (life_step_calls < 16) life_step_seen[life_step_calls] = amount;
+    life_step_calls++;
+    if (!life_step_guarded && amount) lift_hit(ld(life + 0x18, 8), amount);
+    clobber(c);
+}
+
 static void policy_slot_taken(void) {
     /* another layer holds the Life hook's one slot: the shared enemies stay off, with one line, and the breakables go on */
     __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
@@ -1006,6 +1022,24 @@ static void policy_slot_taken(void) {
     hos_oot_coop_world_start();
     CHECK(W.on && W.enemies_ok);
     puts("PASS world game side: when another layer holds the Life policy slot the shared enemies stay off with one line, and the pots still follow the room");
+}
+
+/* the test switch is read from the environment when the world starts, and from nowhere else */
+static void gohma_test_hits_are_read_from_the_environment(void) {
+    __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
+    gameplay = (CoopGameplay){0};
+    registered = 0;
+    setenv("HOS_COOP_TEST_BOSS_HIT", "3@1,4@2", 1);
+    log_clear();
+    hos_oot_coop_world_start();
+    CHECK(W.on && W.test_n == 2 && W.test[0].points == 3 && W.test[1].at_s == 2 && logged("coop: test: HOS_COOP_TEST_BOSS_HIT is on: 2 hits"));
+    unsetenv("HOS_COOP_TEST_BOSS_HIT");
+    __atomic_store_n(&W.on, 0, __ATOMIC_RELEASE);
+    gameplay = (CoopGameplay){0};
+    registered = 0;
+    hos_oot_coop_world_start();
+    CHECK(W.on && W.test_n == 0);                                                /* not set: no hit */
+    puts("PASS world game side: the test switch is read from HOS_COOP_TEST_BOSS_HIT when the world starts, and is off when it is not set");
 }
 
 static void enemy_classification(void) {
@@ -4313,6 +4347,94 @@ static void a_closed_gate_says_why(void) {
     puts("PASS world game side: a gate closed for a save that loads says loading at once, for a Link at 0 life says dead after 10 s at a stretch (paused from 6 s), for anything else paused after 6 s; loading counts before dead, an open gate has no reason, the downed status is not set here");
 }
 
+/* HOS_COOP_TEST_BOSS_HIT (a test switch): "points@seconds,..." (at most 16): after this game's copy of her is in the fight, each hit is applied that many seconds later, through the game's own Life step
+   on her Life component (the hit amount at +0x228 of it, put back after the call), so the Life policy and the room see it as any hit. Nothing else is touched. */
+static void gohma_test_hits_parse(void) {
+    const char *bad[] = {"", "3", "3@", "@3", "0@1", "22@1", "3@x", "3@1,,4@2", "3@1;4@2", "3@3601", "x", "3@1 4@2", "-3@1", "3@-1", "3@1,4"};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+        W.test_n = 7;
+        test_hits_parse(bad[i]);
+        CHECK(W.test_n == 0);
+    }
+    log_clear();
+    test_hits_parse("3@1,4@20,21@3600,");
+    CHECK(W.test_n == 3 && W.test[0].points == 3 && W.test[0].at_s == 1 && W.test[1].points == 4 && W.test[1].at_s == 20 && W.test[2].points == 21 && W.test[2].at_s == 3600);
+    CHECK(logged("coop: test: HOS_COOP_TEST_BOSS_HIT is on: 3 hits through the game's own Life step") && logged("aim, hit zones"));
+    test_hits_parse(NULL);
+    CHECK(W.test_n == 0);
+    char many[128] = "";
+    for (unsigned i = 0; i < 17; i++) strcat(many, "1@1,");
+    test_hits_parse(many);
+    CHECK(W.test_n == 0);                                                        /* seventeen are too many: none is taken */
+    many[16 * 4] = 0;
+    test_hits_parse(many);
+    CHECK(W.test_n == 16);
+    log_clear();
+    test_hits_parse("0@1");
+    CHECK(logged("coop: test: HOS_COOP_TEST_BOSS_HIT is \"points@seconds,...\"") && logged("stopped at \"0@1\""));
+    W.test_n = 0;
+    puts("PASS world game side: HOS_COOP_TEST_BOSS_HIT takes \"points@seconds,...\" (1 to 21 points, up to an hour, at most 16 hits) and nothing else, and says what it is");
+}
+
+static void gohma_test_hits_go_through_the_games_life_step(void) {
+    CoopWorldEnemyView v;
+    gohma_room(34, 1);
+    test_hits_parse("3@2,3@4");
+    const uint64_t g = gohma_at(0xDB01, V_PRE);
+    const uint64_t baba = baba_at(0xDB02, 3, 3, 4);
+    FakeActor *f = fake_find(g);
+    join_settle();
+    step(6000, &ctx);
+    CHECK(life_step_calls == 0 && gohma_view(0xDB01, &v) && !v.ready);           /* her copy is asleep: nothing is hit */
+    gohma_wakes(g);
+    step(1500, &ctx);
+    CHECK(gohma_view(0xDB01, &v) && v.ready && life_step_calls == 0);            /* in the fight: the first hit comes 2 s after that */
+    step(1200, &ctx);
+    CHECK(life_step_calls == 1 && life_step_seen[0] == 3 && ld(f->life + 0x228, 4) == 0);   /* the game's step saw the amount, and it is put back */
+    CHECK(logged("coop: test: HOS_COOP_TEST_BOSS_HIT: hit 1 of 2 (3 points, try 1) through the game's Life step: her cell 21 -> 18, the Life policy counted it"));
+    CHECK(logged("a hit of 3 points counts 300 units at 100% (1 listers): 1800 of 2100 units left") && life_of(g) == 18);
+    step(2500, &ctx);
+    CHECK(life_step_calls == 2 && life_step_seen[1] == 3 && life_of(g) == 15 && gohma_view(0xDB01, &v) && v.remaining == 1500 && ld(f->life + 0x228, 4) == 0);
+    step(10000, &ctx);
+    CHECK(life_step_calls == 2 && life_of(baba) == 3);                           /* the list is done, and a Baba beside her was never hit */
+    CHECK(logged_count("coop: test: HOS_COOP_TEST_BOSS_HIT: hit") == 2);
+    puts("PASS world game side: the test switch hits her through the game's own Life step, 2 s and 4 s after her copy is in the fight (not while it is asleep), the amount put back, the policy counting each hit at the room's percentage, nothing else hit");
+}
+
+static void gohma_test_hits_kill_her_by_the_totals(void) {
+    CoopWorldEnemyView v;
+    gohma_room(32, 1);
+    test_hits_parse("21@1,3@2");
+    const uint64_t g = gohma_at(0xDB11, V_PRE);
+    join_settle();
+    gohma_wakes(g);
+    step(3000, &ctx);
+    CHECK(life_step_calls == 1 && life_step_seen[0] == 21);
+    CHECK(!gohma_view(0xDB11, &v));                                              /* all her life is counted: the layer's life of her is over, it has no view of it */
+    CHECK(death_calls_n == 1 && death_started(g) && logged("Death_Request asked (answer 1)"));   /* all her life is counted: her own death is asked */
+    step(8000, &ctx);
+    CHECK(life_step_calls == 1 && death_calls_n == 1);                           /* nothing is hit when nothing is left, and her death was asked once */
+    puts("PASS world game side: the test switch's hits that count all her life ask her death once, and the hit after it is not made");
+}
+
+static void gohma_test_hits_meet_her_guard(void) {
+    gohma_room(32, 1);
+    test_hits_parse("3@1,3@1");
+    const uint64_t g = gohma_at(0xDB21, V_PRE);
+    FakeActor *f = fake_find(g);
+    life_step_guarded = 1;                                                       /* her hit-state bytes make the step skip the damage */
+    join_settle();
+    gohma_wakes(g);
+    step(1700, &ctx);
+    CHECK(life_step_calls == 1);                                                 /* the first try 1 s after she is in the fight, the next a second after it */
+    step(18300, &ctx);
+    CHECK(life_step_calls == 10 && life_step_seen[0] == 3 && life_step_seen[9] == 3 && life_of(g) == 21 && W.n.hits == 0 && ld(f->life + 0x228, 4) == 0);   /* five tries a second apart for each hit */
+    CHECK(logged_count("no damage was taken (her guard: the step skipped it)") == 10 && logged_count("given up after 5 tries (her guard took none of them)") == 2);
+    CHECK(logged("hit 1 of 2 (3 points, try 5)") && logged("hit 2 of 2 (3 points, try 1)") && !logged("try 6"));
+    life_step_guarded = 0;
+    puts("PASS world game side: a hit her guard does not let through is tried five times a second apart, said each time, given up, and the next hit goes on");
+}
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
     regions[0].mem = calloc(1, regions[0].size), regions[1].mem = calloc(1, regions[1].size);
@@ -4349,6 +4471,7 @@ int main(int argc, char **argv) {
     late_member_is_given_the_set();
     waiting_forgets_when_it_should();
     policy_slot_taken();
+    gohma_test_hits_are_read_from_the_environment();
     enemy_classification();
     bits_pick_the_kinds();
     policy_rules();
@@ -4435,6 +4558,10 @@ int main(int argc, char **argv) {
     a_closed_gate_ends_the_busy_count();
     a_closed_gate_says_paused_after_six_seconds();
     a_closed_gate_says_why();
+    gohma_test_hits_parse();
+    gohma_test_hits_go_through_the_games_life_step();
+    gohma_test_hits_kill_her_by_the_totals();
+    gohma_test_hits_meet_her_guard();
     if (failures) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;

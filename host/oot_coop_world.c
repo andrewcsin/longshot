@@ -145,13 +145,14 @@ int hos_oot_current_map(char *out, size_t cap);        /* (hos_main.c) */
 #define ACTOR_DELETE_FN 0x800c6490ULL  /* (actor, mode): the generic delete */
 #define LIFE_VTABLE 0x84b6c460ULL
 #define DEATH_REQUEST_FN 0x803c8bb0ULL /* (death component, reason, arg, force): the game's own start of a death, as its Life step and the AI's death node call it */
+#define LIFE_STEP_FN 0x804bd8c0ULL     /* (life component): one frame of one Life component: the damage terms into its total, the one damage site (where the Life policy is asked), the cell */
 #define EVENT_HOLDER 0x84c9e090ULL     /* [..]: the event manager's holder; [[..] + 104] is the event that plays now, 0 for none */
 #define BOSS_AREA "InsideTheDekuTree"  /* the map that holds her: the arena is a room of the dungeon's map, and the Dream World's rematch is another map and another fight */
 
 enum {
     A_ID = 0x18, A_STATE = 0x2c, A_FILE = 0x260, A_PARTS = 0x270, A_RECORD = 0x3d8, A_POS = 0x31c, A_SIZE = 0x400,
     PARTS_DEATH = 0x1c0, PARTS_LIFE = 0x2b8, PARTS_DESTRUCTION = 0xf0, PARTS_DROP = 0x1c8, PARTS_TARGET = 0x418,
-    LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, LIFE_MAX_CELL = 0x1c18, CELL_VALUE = 8,
+    LIFE_OWNER = 0x18, LIFE_CELL = 0x1c10, LIFE_MAX_CELL = 0x1c18, CELL_VALUE = 8, LIFE_HIT_AMOUNT = 0x228,   /* LIFE_HIT_AMOUNT: the hit amount the step adds into its total (a positive amount lowers life) */
     DEATH_FLAGS = 0x20, DEATH_REQUESTED = 0x4000,
     RECORD_FLAGS = 0x14, RECORD_KEYED_BIT = 3,
     RECORD_HASH = 0x88,
@@ -217,7 +218,8 @@ typedef struct {
     float first[3], pos[3];
     uint64_t gone_ms, hit_ms, tried_ms, wrote_ms, asked_ms;
     uint32_t gen, asks;
-    uint8_t used, listed, unlisted, dying, written, by_room, told, refused, removed, death_said, left_said, boss, wait_said, gave_up;
+    uint8_t used, listed, unlisted, dying, written, by_room, told, refused, removed, death_said, left_said, boss, wait_said, gave_up, test_i, test_tries;
+    uint64_t ready_ms, test_ms;   /* HOS_COOP_TEST_BOSS_HIT: when this game first saw her copy in the fight, when the last test hit was made, and which hit is next and how often it was tried */
 } Enemy;
 
 /* What the walk makes of one actor: its kind (K_*), the facts of it. dying: its death component says a death was requested (bit 14: the one bit read for a
@@ -260,7 +262,10 @@ typedef struct {
 typedef struct { uint64_t actor, hash; uint32_t number; int mode; uint32_t value; } WorldWrite;
 /* LIFE: a breakable's life store of 0; DELETE: the generic delete (a breakable or a Baba, never a boss); LOWER: an enemy's or a boss's life cell down to value (1 or more, below what it is);
    DIE: an enemy's life cell 0, so that the game's own life step starts its death; DEATH: a boss's Death_Request (her cell is not written: her death is the game's own routine's). */
-enum { WRITE_LIFE, WRITE_DELETE, WRITE_LOWER, WRITE_DIE, WRITE_DEATH };
+enum { WRITE_LIFE, WRITE_DELETE, WRITE_LOWER, WRITE_DIE, WRITE_DEATH, WRITE_TEST_HIT };
+/* TEST_HIT: HOS_COOP_TEST_BOSS_HIT's hit on a boss: the game's own Life step is called on her Life component with the hit amount (value points) at +0x228 of it, and the amount is put back. */
+typedef struct { uint32_t points, at_s; } TestHit;
+enum { TEST_HITS = 16, TEST_TRIES = 5, TEST_GAP_MS = 1000 };
 
 /* What the layer is told each refresh. STOPS: nothing (a room that says nothing), and the layer forgets what it kept. WAITS: the room says holding: nothing runs, is sent, taken or
    recorded, and the layer keeps the breaks it knows for this member id and session, so a member that arrives is given them. RUNS: the whole room. DEFERS: no answer this refresh, the
@@ -312,6 +317,9 @@ static struct {
     BossObs bobs;                /* what this game has seen of her copy this visit (the readiness) */
     uint32_t death_answer;       /* what the game's Death_Request answered the last time the writer asked (the trace says it) */
     int damage_rule;             /* rule 52 is on in the room this game runs in (refresh) */
+    TestHit test[TEST_HITS];     /* HOS_COOP_TEST_BOSS_HIT: the hits on her (a test switch), each at_s seconds after this game's copy of her is in the fight */
+    unsigned test_n;
+    int32_t test_before, test_after;   /* her cell as the writer found it before the game's Life step and left it after */
 } W = {.lock = SRWLOCK_INIT, .game_lock = SRWLOCK_INIT};
 
 /* The damage the local Link takes at the shared world's difficulty (rule 52): the percentage the walk published (0 and 100: none) and the carry of the scaled hits. Atomics: the damage hook runs on
@@ -798,7 +806,7 @@ static unsigned walk(Ctx *c, Seen *out, unsigned want, Census *census, Registry 
 static int world_write(void *game, const void *payload) {
     Ctx *c = game;
     const WorldWrite *w = payload;
-    if (!w->actor || !w->hash || (unsigned)w->mode > WRITE_DEATH) return 0;
+    if (!w->actor || !w->hash || (unsigned)w->mode > WRITE_TEST_HIT) return 0;
     Seen s;
     const unsigned kind = seen_of(c, w->actor, WANT_B | WANT_E | WANT_BOSS, &s, NULL);
     if (!kind || s.hash != w->hash || s.number != w->number) return 0;   /* the actor this game listed, still that one */
@@ -806,6 +814,18 @@ static int world_write(void *game, const void *payload) {
         if (kind == K_BOSS) return 0;   /* she is never deleted: no death flow, no end set; her end is the game's own death routine's */
         const Call k = {.x = {w->actor, 0}};
         game_call(c, ACTOR_DELETE_FN, &k);
+        return 1;
+    }
+    if (w->mode == WRITE_TEST_HIT) {   /* HOS_COOP_TEST_BOSS_HIT: a hit as the game's own Life step takes it, on her only */
+        if (kind != K_BOSS || s.dying || s.life <= 0 || !a64_lookup(LIFE_STEP_FN)) return 0;
+        const uint64_t life = rd64(c, rd64(c, w->actor + A_PARTS) + PARTS_LIFE), cell = rd64(c, life + LIFE_CELL);
+        const uint32_t was = rd32(c, life + LIFE_HIT_AMOUNT);
+        W.test_before = (int32_t)rd32(c, cell + CELL_VALUE);
+        recomp_store32(c, life + LIFE_HIT_AMOUNT, w->value);
+        const Call k = {.x = {life}};
+        game_call(c, LIFE_STEP_FN, &k);
+        recomp_store32(c, life + LIFE_HIT_AMOUNT, was);
+        W.test_after = (int32_t)rd32(c, cell + CELL_VALUE);
         return 1;
     }
     if (w->mode == WRITE_DEATH) {   /* the game's own start of her death, as its Life step and the AI's death node ask it: no write of her life */
@@ -1346,6 +1366,50 @@ static void boss_ask_death(Ctx *c, Enemy *e, int room, unsigned *done, uint64_t 
     }
 }
 
+/* HOS_COOP_TEST_BOSS_HIT (a TEST switch, never on by itself): "points@seconds,..." at most TEST_HITS hits on Queen Gohma, each `seconds` after this game's copy of her is first seen in the fight. Each is made through
+   the game's own Life step on her Life component (the writer's WRITE_TEST_HIT: the amount at +0x228 of the component, the step called, the amount put back), so the game's own damage site asks the Life policy and the room
+   counts it as any hit of this game. What it does NOT exercise: aim, the eye and the stun windows, her hit zones, the real amount of a hit, her reaction animations. A hit that takes no damage (her guard: the step
+   skips the swap) is tried TEST_TRIES times a TEST_GAP_MS apart, said each time, then given up. */
+static void test_hits_parse(const char *s) {
+    W.test_n = 0;
+    if (!s || !*s) return;
+    TestHit t[TEST_HITS];
+    unsigned n = 0;
+    for (const char *p = s; *p;) {
+        char *end;
+        const unsigned long points = strtoul(p, &end, 10);
+        if (end == p || *end != '@' || points < 1 || points > 21 || n >= TEST_HITS) { n = 0; break; }
+        p = end + 1;
+        const unsigned long at = strtoul(p, &end, 10);
+        if (end == p || at > 3600 || (*end && *end != ',')) { n = 0; break; }
+        t[n].points = (uint32_t)points, t[n].at_s = (uint32_t)at, n++;
+        p = *end ? end + 1 : end;
+    }
+    if (!n) {
+        hos_log("coop: test: HOS_COOP_TEST_BOSS_HIT is \"points@seconds,...\" (1 to 21 points, up to %u seconds after her copy is in the fight, at most %u hits); stopped at \"%s\"", 3600u, (unsigned)TEST_HITS, s);
+        return;
+    }
+    memcpy(W.test, t, n * sizeof *t), W.test_n = n;
+    hos_log("coop: test: HOS_COOP_TEST_BOSS_HIT is on: %u hits through the game's own Life step on her Life component, each after this game's copy of her is in the fight (a test switch: aim, hit zones, her guard windows and the real hit amounts are not exercised)", n);
+}
+
+static void boss_test_hit(Ctx *c, Enemy *e, unsigned *done, uint64_t now) {
+    if (!e->ready_ms) e->ready_ms = now ? now : 1;
+    if (e->test_i >= W.test_n || *done >= APPLY_PER_WALK) return;
+    const TestHit *h = &W.test[e->test_i];
+    if (now - e->ready_ms < (uint64_t)h->at_s * 1000u || (e->test_ms && now - e->test_ms < TEST_GAP_MS)) return;
+    const uint32_t losses = __atomic_load_n(&LP.losses, __ATOMIC_RELAXED);
+    WorldWrite w = {e->actor, e->hash, e->number, WRITE_TEST_HIT, h->points};
+    if (hos_oot_coop_gameplay_dispatch(&W.ticket, &w, sizeof w, c) <= 0) return;   /* (no capability or consent now, or not the actor listed: tried again next walk) */
+    e->test_ms = now ? now : 1, e->test_tries++, (*done)++;
+    const int taken = __atomic_load_n(&LP.losses, __ATOMIC_RELAXED) != losses;
+    hos_log("coop: test: HOS_COOP_TEST_BOSS_HIT: hit %u of %u (%u points, try %u) through the game's Life step: her cell %d -> %d, %s", (unsigned)e->test_i + 1u, W.test_n, (unsigned)h->points, (unsigned)e->test_tries,
+            (int)W.test_before, (int)W.test_after, taken ? "the Life policy counted it" : "no damage was taken (her guard: the step skipped it)");
+    if (taken || e->test_tries >= TEST_TRIES) {
+        if (!taken) hos_log("coop: test: HOS_COOP_TEST_BOSS_HIT: hit %u of %u: given up after %u tries (her guard took none of them)", (unsigned)e->test_i + 1u, W.test_n, (unsigned)e->test_tries);
+        e->test_i++, e->test_tries = 0;
+    }
+}
 /* One listed boss: what the room says of her, carried out on this game's copy, and what the Life policy is told. A new life (the layer's generation went up: the fight ended without a death) starts what this
    game did over. Her cell is lowered to what the shared remainder leaves once her copy is in the fight (never up, never to 0: a copy that is not in the fight keeps the life it has, so that a fight that is
    ended later cannot leave it lowered for good); her death is asked when the room has killed her or all her life is counted (boss_ask_death). The policy holds a lethal hit on her at 1 until her death has started,
@@ -1369,6 +1433,7 @@ static void carry_boss(Ctx *c, Enemy *e, int have, const CoopWorldEnemyView *v, 
             }
         }
     }
+    if (alive && v->ready && W.test_n) boss_test_hit(c, e, done, now);
     if (alive && (room || v->remaining == 0)) boss_ask_death(c, e, room, done, now);
     pol_publish(e->actor, alive, v->ready ? POL_BOSS_READY : POL_BOSS_ASLEEP, v->remaining, v->pct);
 }
@@ -1561,6 +1626,7 @@ void hos_oot_coop_world_start(void) {
     W.known = !strcmp(hos_main_build_id, WORLD_BUILD);
     for (size_t i = 0; W.known && i < sizeof game_fns / sizeof game_fns[0]; i++) W.known = a64_lookup(game_fns[i]) != NULL;
     W.boss_ok = W.known && a64_lookup(DEATH_REQUEST_FN) != NULL;   /* (her death is the game's own routine's: without it she is not shared, and nothing else is affected) */
+    test_hits_parse(getenv("HOS_COOP_TEST_BOSS_HIT"));   /* (a test switch: no hit unless it is set) */
     if (W.known && !W.boss_ok && W.share)
         hos_log("coop: world: the shared boss is off: the game's death routine is not in the image (the breakables and the Babas are not affected)");
     if (!W.known) {

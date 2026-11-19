@@ -682,6 +682,7 @@ static void on_update(void *user, uint64_t frame) {
     if (frame_payload.frame != (int64_t)(frame & (uint64_t)LSAPI_INT_MAX))   /* (frame's ran first this frame) */
         frame_payload = (lsapi_frame){(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), 0.0};
     lsapi_fire_game_update(&frame_payload);
+    modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
     modrt_frame_end();
     modrt_reap(on_gone);
 }

@@ -91,43 +91,59 @@ export default {
 
   // ---- writes refused (state.write: the deny list, the kinds, the ranges, play only) ----
 
-  "writing a flag on the deny list: Denied, and the flag untouched": async (game, assert) => {
+  "writing a flag on the deny list: WriteRefusedError, and the flag untouched": async (game, assert) => {
     game.enterMap("misbehave-write-denied").setFlag("Sequence_IsChildhood", 1, { kind: "bool" });
     await assert.rejects(game.frames(1),
-      /Denied: longshot\.game\.flags\.set: "Sequence_IsChildhood" is on the deny list/);
+      /WriteRefusedError: longshot\/game flags\.set\(\): "Sequence_IsChildhood" is on the deny list/);
     assert.equal(game.flag("Sequence_IsChildhood"), 1);
-    assert.deepEqual(game.writes.map((w) => w.result), ["Denied"]);
+    assert.deepEqual(game.writes.map((w) => w.result), ["WriteRefusedError"]);
   },
 
-  "more life than the heart containers: BadArgument, not clamped": async (game, assert) => {
-    game.enterMap("misbehave-write-too-much").setPlayer({ life: 8, maxLife: 12 });
+  "more life than the heart containers: ArgumentError, not clamped, and nothing written": async (game, assert) => {
+    game.enterMap("misbehave-write-too-much").setPlayer({ life: 8, maxLife: 12, rupees: 0 });
     await assert.rejects(game.frames(1),
-      /BadArgument: longshot\.player\.setLife: 16 is outside "PlayerStatus\.Life"'s range, 0 to 12/);
+      /ArgumentError: longshot\/player set\(\): 16 is outside "PlayerStatus\.Life"'s range, 0 to 12/);
     assert.equal(game.flag("PlayerStatus.Life"), 8);
+    assert.equal(game.flag("PlayerStatus.CurrentRupee"), 0, "player.set writes all of its fields or none");
   },
 
-  "a flag of a kind no mod writes: Denied": async (game, assert) => {
+  "a field PlayerChanges does not have: ArgumentError": async (game, assert) => {
+    game.enterMap("misbehave-write-no-field");
+    await assert.rejects(game.frames(1), /ArgumentError: .*mana/);
+  },
+
+  "a flag of a kind no mod writes: WriteRefusedError": async (game, assert) => {
     game.enterMap("misbehave-write-enum").setFlag("example.option", 0, { kind: "enum" });
-    await assert.rejects(game.frames(1), /Denied: longshot\.game\.flags\.set: "example\.option" is a flag of a kind no mod writes/);
+    await assert.rejects(game.frames(1),
+      /WriteRefusedError: longshot\/game flags\.set\(\): "example\.option" is a flag of a kind no mod writes/);
   },
 
-  "a counter past 32 bits: BadArgument": async (game, assert) => {
+  "a counter past 32 bits: ArgumentError": async (game, assert) => {
     game.enterMap("misbehave-write-overflow").setFlag("example.counter", 0);
-    await assert.rejects(game.frames(1), /BadArgument: .*2147483648 is outside the values of its kind, int/);
+    await assert.rejects(game.frames(1), /ArgumentError: .*2147483648 is outside the values of example\.counter's kind, int/);
     assert.equal(game.flag("example.counter"), 0);
   },
 
-  "a write outside play: Denied": async (game, assert) => {
+  "a write outside play: false, nothing written, no fault": async (game, assert) => {
     game.enterMap("misbehave-write-paused").setState({ mode: "paused" }).setFlag("example.switch", 0, { kind: "bool" });
-    await assert.rejects(game.frames(1), /Denied: .*writes are taken only in play .*the game is in paused/);
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text), ["write while paused: false"]);
     assert.equal(game.flag("example.switch"), 0);
+    assert.deepEqual(game.writes.map((w) => w.result), ["later"]);
   },
 
-  "a write without state.write: PermissionDenied, before anything is looked at": async (game, assert) => {
+  "a write in play: true, and made by the end of the frame": async (game, assert) => {
+    game.enterMap("misbehave-write-paused").setFlag("example.switch", 0, { kind: "bool" });
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text), ["write while paused: true"], "(in play now: taken)");
+    assert.equal(game.flag("example.switch"), 1, "made by the end of the frame");
+  },
+
+  "a write without state.write: PermissionError, before anything is looked at": async (game, assert) => {
     game.revoke("state.write");
     game.enterMap("misbehave-write-paused").setFlag("example.switch", 0, { kind: "bool" });
     await assert.rejects(game.frames(1),
-      /PermissionDenied: longshot\.game\.flags\.set needs the permission "state\.write"/);
+      /PermissionError: longshot\/game flags\.set\(\) needs the permission "state\.write"/);
     assert.deepEqual(game.writes, []);
   },
 

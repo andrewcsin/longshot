@@ -18,11 +18,12 @@ Each update, the mod does what the name of Link's map says (the tests pick the m
 | `misbehave-bad-option` | `update.on(fn, { once: true })` | `ArgumentError`, naming the option API 0.1 does not have |
 | `misbehave-assign` | `game.state = ...` on the module's object | a `TypeError`: the API's objects are frozen |
 | `misbehave-throw` | a listener that throws | a fault carrying the mod's own error |
-| `misbehave-write-denied` | `game.flags.set("Sequence_IsChildhood", 0)`, a flag on the deny list | `Denied`; the flag untouched |
-| `misbehave-write-too-much` | `player.setLife(maxLife + 4)` | `BadArgument`, naming the range: refused, not clamped |
-| `misbehave-write-enum` | `game.flags.set` on a flag the test makes an enum | `Denied`: a kind no mod writes |
-| `misbehave-write-overflow` | `game.flags.set` of a counter to 2^31 | `BadArgument`: past its 32 bits |
-| `misbehave-write-paused` | `game.flags.set` with the game paused | `Denied`: writes are taken only in play; with `state.write` revoked, `PermissionDenied` first |
+| `misbehave-write-denied` | `flags.set("Sequence_IsChildhood", 0)`, a flag on the deny list | `WriteRefusedError` (`reason` `deny`); the flag untouched |
+| `misbehave-write-too-much` | `player.set({ rupees: 1, life: maxLife + 4 })` | `ArgumentError`, naming the range: refused, not clamped, and the rupees not written either (all or nothing) |
+| `misbehave-write-no-field` | `player.set({ mana: 1 })` | `ArgumentError`: a field `PlayerChanges` does not have |
+| `misbehave-write-enum` | `flags.set` on a flag the test makes an enum | `WriteRefusedError` (`reason` `kind`): a kind no mod writes |
+| `misbehave-write-overflow` | `flags.set` of a counter to 2^31 | `ArgumentError`: past its 32 bits |
+| `misbehave-write-paused` | `flags.set` with the game paused, logging what it returns | no error: `false`, nothing written (in play: `true`, made after update); with `state.write` revoked, `PermissionError` first |
 
 The fault count is checked with a lenient fake game (`strict: false`, as the game counts): three faults in a minute
 stop the mod (and a stopped mod gets no more frames), three spread over more than a minute do not, and every kind of

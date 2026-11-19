@@ -1,7 +1,7 @@
 # Writes: changing the game from a script
 
-A script mod with the permission `state.write` can change the game's flags and two of Link's values, his life and
-his rupees. This page says what is allowed, why some flags are refused, and what a write means for the player's save.
+A script mod with the permission `state.write` can change the game's flags (`flags.set` of `longshot/game`) and two of
+Link's values, his life and his rupees (`player.set` of `longshot/player`). This page says what is allowed, why some flags are refused, and what a write means for the player's save.
 The tables themselves are in [the reference's Writes](reference.md#writes), generated from the same schema the game
 and the fake game apply, so the three never disagree. The design is the
 [Modding API Spec](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Spec)'s 9.3 ("Writes check type
@@ -15,12 +15,26 @@ and range, and a short deny list covers flags a mod must not write blind") and 1
 
 | Function | Writes | Values |
 |---|---|---|
-| `longshot.game.flags.set(name, value)` | any flag that is a switch or a counter, by its name, except the [deny list](#flags-no-mod-writes) | a switch 0 or 1; a counter a 32-bit whole number; a flag with a [range](#ranges) within it |
-| `longshot.player.setLife(life)` | Link's health (`PlayerStatus.Life`), in quarter hearts | 0 to his heart containers (`player.state().maxLife`) |
-| `longshot.player.setRupees(rupees)` | the rupees he carries (`PlayerStatus.CurrentRupee`) | 0 to 999 |
+| `flags.set(name, value)` (`longshot/game`) | any flag that is a switch or a counter, by its name, except the [deny list](#flags-no-mod-writes) | a switch 0 or 1; a counter a 32-bit whole number; a flag with a [range](#ranges) within it |
+| `player.set({ life?, rupees? })` (`longshot/player`) | Link's health (`PlayerStatus.Life`, quarter hearts) and the rupees he carries (`PlayerStatus.CurrentRupee`): the fields given, all of them or none | life 0 to his heart containers (`player.state().maxLife`); rupees 0 to 999 |
 
-`player.setLife` and `setRupees` are `game.flags.set` of the flag the field is, with the same checks: a mod that writes
-`PlayerStatus.Life` by name meets the same range.
+Both return a boolean: **`true`** when the write is taken, **`false`** when the game is not in play now and nothing was
+written (see [When](#when-a-write-lands)). A rule a write breaks whenever it is asked (the deny list, a kind no mod
+writes, a value out of range) throws instead.
+
+```js
+import { flags } from "longshot/game";
+import player from "longshot/player";
+import log from "longshot/log";
+
+if (!player.set({ life: 12, rupees: 50 })) log.debug("not in play: try again later");
+flags.set("example.switch", 1);
+```
+
+`player.set`'s fields are each `flags.set` of the flag the field is, with the same checks: a mod that writes
+`PlayerStatus.Life` by name meets the same range. Every field given is checked before any is written, so a refused
+field leaves the others unwritten too. A field left out (or `undefined`) is not changed; a field `PlayerChanges` does
+not have is an `ArgumentError`.
 
 **The permission.** Each needs `state.write`, which the player is told as "Can change your game and what gets saved",
 a medium risk (the spec's 12.4). Ask for it in `mod.json` beside `state.read`:
@@ -29,32 +43,41 @@ a medium risk (the spec's 12.4). Ask for it in `mod.json` beside `state.read`:
 "permissions": ["state.read", "state.write"]
 ```
 
-Without it every write throws `PermissionDenied`, before anything else is looked at.
+Without it every write throws `PermissionError`, before anything else is looked at.
 
-**When.** Your script only ever runs at the frame's serial point on the game's main thread (the `acquire` phase), and
-so do its writes. On top of that, **a write is taken only in play**: `game.state().mode` is `play` (Link in a map,
-nothing loading, no event or movie playing). On the title screen, the file select, in a load, the pause menu or a
-cutscene, a write throws `Denied`, so check the mode first, as the [rupee-rain example](#an-example) does. In a load the
-game is replacing the very data a write would change, and on the title screen the flags still hold the last save's
-values, which the file select is about to load over.
+## When a write lands
 
-**What it does.** A write changes the game's own data, at once:
+Your script only ever runs at the frame's serial point on the game's main thread (the `acquire` phase), and so do its
+writes. Two rules say when:
 
-- a **counter** (an Int flag: life, rupees, the game's other counts) is written in place, and the game sees the new
-  value at once;
-- a **switch** (a Bool flag) goes through the game's own setter, the one it uses itself, which also queues the save's
-  copy. The game applies it at its next update, so `game.flags.get` may read the old value until the next frame.
+- **Only in play.** A write is taken only while `state().mode` is `play` (Link in a map, nothing loading, no event or
+  movie playing). On the title screen, the file select, in a load, the pause menu or a cutscene, the call writes
+  nothing and returns `false`: a "not now", which a mod waits out (as [rupee-rain](#an-example) does by checking the
+  mode first) rather than catches. In a load the game is replacing the very data a write would change, and on the title
+  screen the flags still hold the last save's values, which the file select is about to load over.
+- **Reads within a frame see the frame's snapshot; writes take effect by the next frame.** A taken write is checked at
+  the call and made **after the frame's `update` listeners** (every mod's) have run, at the same phase, in the order the
+  calls were made, so a later write of the same flag wins. Within the frame, `player.state()` and `state()` are the
+  frame's frozen records, and `flags.get` reads the value before the writes: every mod sees the same frame, whatever
+  the others write. From the next frame on, reads see the new values.
+
+How the game takes it: a **counter** (an Int flag: life, rupees, the game's other counts) is written in place; a
+**switch** (a Bool flag) goes through the game's own setter, the one it uses itself, which also queues the save's copy
+and is applied at the game's next update. Either way the next frame reads it.
 
 **What is refused, and how.** In this order (the game and the fake game alike):
 
-| Check | Error |
+| Check | Result |
 |---|---|
-| the permission `state.write` | `PermissionDenied` |
-| the flag is on the [deny list](#flags-no-mod-writes) | `Denied` |
-| the game is not in play | `Denied` |
-| the flag does not exist in this game build | `UnknownName` (`player.setLife`, `setRupees`: `NotAvailable`) |
-| the flag is not a switch or a counter (an option, a text, a float...) | `Denied` |
-| the value is outside the flag's kind, or its [range](#ranges) | `BadArgument` |
+| the permission `state.write` | `PermissionError` |
+| the flag is on the [deny list](#flags-no-mod-writes) | `WriteRefusedError`, `reason` `"deny"` |
+| the game is not in play | `false`, nothing written |
+| the flag does not exist in this game build | `UnknownNameError` (`player.set`: `false`, its flags are not there now) |
+| the flag is not a switch or a counter (an option, a text, a float...) | `WriteRefusedError`, `reason` `"kind"` |
+| the value is outside the flag's kind, or its [range](#ranges) | `ArgumentError` |
+
+`WriteRefusedError`'s `flag` names the flag (for `player.set`, the flag its field is) and `reason` says why. (It is
+`flag`, not `name`: an error's `name` is its class's.)
 
 A value outside the range is **refused, not clamped**: the mod learns it asked for too much, and nothing changes.
 Clamp it yourself (`Math.min(p.rupees + 5, 999)`). The error's message says which rule refused it.
@@ -82,7 +105,7 @@ saved", and why a mod that changes progression should say so in its description.
 | Flag | Values | Why |
 |---|---|---|
 | `PlayerStatus.Life` | 0 to `PlayerStatus.MaxLife` now | quarter hearts, never more than the hearts Link has |
-| `PlayerStatus.CurrentRupee` | 0 to 999 | should be his wallet's size, but Longshot does not read the wallet yet (`player.wallet` is absent); 999 until it does |
+| `PlayerStatus.CurrentRupee` | 0 to 999 | should be his wallet's size, but Longshot does not read the wallet yet (`player.state.maxRupees` is absent); 999 until it does |
 
 Every switch is 0 or 1, and every counter fits 32 bits (−2,147,483,648 to 2,147,483,647), as the game keeps them.
 
@@ -105,16 +128,18 @@ built yet; until they are, saying what your mod changes is up to you.
 ## Writes in dev mode, and in tests
 
 Every write is recorded, taken or refused. In the game, the log has the first write each mod makes at info level
-(`mod runtime: <id>: changed the game (state.write; later writes at debug): player.setRupees PlayerStatus.CurrentRupee
-10 -> 15`), so a bug report shows a mod wrote, and every write after it at debug level; the host keeps the last 64 for
-dev mode (`longshot-mod dev`, when it exists). In the fake game, `game.writes` has every attempt the test made happen:
+(`mod runtime: <id>: changed the game (state.write; later writes at debug): player.set PlayerStatus.CurrentRupee
+10 -> 15`, logged when it is made, after update), so a bug report shows a mod wrote, and every write after it at debug
+level; the host keeps the last 64 for dev mode (`longshot-mod dev`, when it exists). In the fake game, `game.writes`
+has every attempt the test made happen, `result` `"ok"` (taken), `"later"` (not in play: `false`) or the error's name:
 
 ```js
 assert.deepEqual(game.writes.map((w) => [w.call, w.flag, w.before, w.value, w.result]),
-  [["player.setRupees", "PlayerStatus.CurrentRupee", 10, 15, "ok"]]);
+  [["player.set", "PlayerStatus.CurrentRupee", 10, 15, "ok"]]);
 ```
 
-and `game.flag(name)` reads a flag as the game holds it after the mod's writes. `game.setFlag(name, value, { kind })`
+and `game.flag(name)` reads a flag as the game holds it after the mod's writes (the fake game makes a frame's writes
+after its `update` listeners and their promises, as the game does). `game.setFlag(name, value, { kind })`
 makes a flag of a kind (`"bool"` for a switch, `"int"` for a counter, the default; `"enum"`, `"uint"`, `"float"` or
 `"text"` for the kinds no mod writes), and Link's life, heart containers and rupees are the flags `PlayerStatus.Life`,
 `PlayerStatus.MaxLife` and `PlayerStatus.CurrentRupee` while he is in a map, as in the game.
@@ -123,7 +148,7 @@ makes a flag of a kind (`"bool"` for a switch, `"int"` for a counter, the defaul
 
 [rupee-rain](../../modapi/examples/rupee-rain) is a debug mod: while its switch is on, Link gets 5 rupees every half
 second up to 999, then it turns its switch off. It waits outside play, clamps before it writes, and its tests check
-each of those. [misbehaving](../../modapi/examples/misbehaving) breaks each rule on purpose, and its tests show the
+each of those and when a write lands. [misbehaving](../../modapi/examples/misbehaving) breaks each rule on purpose, and its tests show the
 error each one gets.
 
 ## Not written, and why
@@ -131,10 +156,10 @@ error each one gets.
 | What | Why not yet |
 |---|---|
 | Link's position | Longshot moves Link only by a map change through the game's own event (the Debug tab's teleport); it has no safe way to set where he stands, and none was invented for this |
-| Link's velocity | Not read either (`player.vel` is absent): the host knows nothing of his movement's state |
-| The wallet | Not read (`player.wallet`), so the rupee range is 999 rather than the wallet's size |
+| Link's velocity | Not read either (`player.state.velocity` is absent): the host knows nothing of his movement's state |
+| The wallet | Not read (`player.state.maxRupees`), so the rupee range is 999 rather than the wallet's size |
 | Heart containers | Progress the game gives with its items: `items.grant` (M7, piece 3) |
-| Options, floats, texts and other kinds of flag | Their meanings are not known well enough to check a value; refused with `Denied` |
+| Options, floats, texts and other kinds of flag | Their meanings are not known well enough to check a value; refused with `WriteRefusedError` (`reason` `"kind"`) |
 
 ## Not yet checked in the game
 
@@ -144,7 +169,9 @@ These need a run in the game before the writes leave preview:
 - a counter written in place is in the next save (the setter queues the save's copy of a switch; whether a counter
   written in place reaches the save at once or at the game's own next change of it is not yet known);
 - the HUD follows a life or rupee write (the hearts and the rupee count redraw);
-- `setLife(0)`: whether Link falls at once or at the next hit;
+- `player.set({ life: 0 })`: whether Link falls at once or at the next hit;
+- the moment a write is made (after the last `update` listener, at the acquire phase): that the game's own update in
+  that frame does not overwrite a counter the mods just wrote;
 - a rupee count above the wallet the player has: whether the game clamps it.
 
 ## For people working on Longshot
@@ -153,9 +180,12 @@ The rules are `[[writable]]`, `[[deny]]` and `[[range]]` in
 [`modapi/schema/game.flags.toml`](../../modapi/schema/game.flags.toml), each entry with its reason. The generator
 puts them into `host/modapi/longshot_api.h` (`lsapi_flag_kinds`, `lsapi_flag_deny`, `lsapi_flag_ranges`), into the
 fake game's `schema.json` and into the reference; `host/modapi/writes.c` and the fake game's `lib/services.js` apply
-them in the same order. The writes themselves are `host/game/`'s: `game_flag_set_bool_queued` (`flag_set.c`, the
+them in the same order, queue what passes and make it after `update` (`modrt_writes_apply`, which the loader calls after
+the update event; the fake game's `_applyWrites`). The writes themselves are `host/game/`'s: `game_flag_set_bool_queued` (`flag_set.c`, the
 game's Bool setter through `game_call`) and `game_flag_set_int` (`flags.c`), reached through
 `host/modapi/services_game.c`. To deny a flag or bound one, add an entry with its reason and run
 `python -I modapi/generate.py`; `tests/test_modrt.py` checks that each name hashes to a flag the host's source knows, so
-a misspelt entry, which would deny nothing, fails there. A `player.set<Field>` function needs a range whose `field` is
-its field, and the other way round (the generator checks both).
+a misspelt entry, which would deny nothing, fails there. `player.set` takes the options record `PlayerChanges`, whose
+fields must be exactly the ranges' `field`s (the generator checks both ways); a record parameter is the generator's
+(an options record whose fields the adapter hands over by name, `LSAPI_V_FIELDS`, and the thunk checks:
+[the API schema](api-schema.md#rules-the-generator-enforces)).

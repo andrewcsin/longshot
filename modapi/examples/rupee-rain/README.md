@@ -7,12 +7,14 @@ the permission `state.write` ([Writes](../../../docs/modding/writes.md)).
 What it shows:
 
 - a manifest asking for `state.read` and `state.write`, and requiring the features it writes through
-  (`game.flags.set`, `player.setRupees`);
-- `player.setRupees` inside its range: the mod clamps before it writes, because a value outside is refused
-  (`BadArgument`), not clamped;
-- `game.flags.set` on a switch (0 or 1);
-- waiting outside play: writes are taken only while `game.state().mode` is `play`, so the rain pauses in the pause
-  menu, loads and cutscenes instead of meeting `Denied`;
+  (`game.flags.set`, `player.set`);
+- `player.set({ rupees })` inside its range: the mod clamps before it writes, because a value outside is refused
+  (`ArgumentError`), not clamped;
+- `flags.set` on a switch (0 or 1);
+- waiting outside play: writes are taken only while `state().mode` is `play` (anywhere else they write nothing and
+  return `false`), so the rain pauses in the pause menu, loads and cutscenes;
+- when a write lands: after this frame's `update`, so the frame that wrote reads the old count and the next one the
+  new;
 - `frame` for time (`dt`) and `update` for reading and writing.
 
 The switch's name, `example.rupee-rain`, is made up for the example: a real debug mod takes one from Longshot's flag
@@ -20,7 +22,7 @@ name list, or turns itself on another way.
 
 Its tests ([test/rain.test.js](test/rain.test.js)) check that nothing happens while the switch is off, the rain's
 pace, that it stops when switched off, that it fills to 999 and never past it and then turns its switch off, that it
-waits outside play, and what it meets without `player.setRupees` or without `state.write`. They read
+waits outside play, that a write lands after update, and what it meets without `player.set` or without `state.write`. They read
 `game.writes`, the fake game's record of every write.
 
 Run them from the root of a Longshot checkout (Node 22 or later):

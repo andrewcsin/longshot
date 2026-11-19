@@ -8,5 +8,5 @@
   "entry": "main.js",
   "game": { "builds": ["*"] },
   "permissions": ["state.read", "state.write"],
-  "requires": ["game.frame", "game.update", "game.state", "game.flags.set", "player.rupees", "player.setRupees"]
+  "requires": ["game.frame", "game.update", "game.state", "game.flags.set", "player.state.rupees", "player.set"]
 }

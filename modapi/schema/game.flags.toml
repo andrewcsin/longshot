@@ -40,21 +40,23 @@ name = "set"
 since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
-doc = """Changes a flag, at once, in the game's own data: what the game saves next includes it. Only a switch or a \
-counter can be written (the Writes tables of the reference), never a flag on the deny list, and only in play \
-(`game.state().mode` is `play`). A flag with a range (Link's life, his rupees) is checked against it; anything \
-outside is refused, not clamped. A switch is written through the game's own setter, which the game applies at its \
-next update: `get` may read the old value until then."""
+doc = """Changes a flag in the game's own data: what the game saves next includes it. Only a switch or a counter \
+can be written (the Writes tables of the reference), never a flag on the deny list, and only in play \
+(`state().mode` is `play`): outside play nothing is written and the call returns false, so a mod tries again later. \
+A flag with a range (Link's life, his rupees) is checked against it; anything outside is refused, not clamped. The \
+write is checked at the call and made after this frame's `update` listeners: reads within the frame see the frame's \
+state, and the write takes effect by the next frame."""
 params = [
   { name = "name", type = "string", doc = "The flag's name, as `get` takes it." },
   { name = "value", type = "int", doc = "The new value: 0 or 1 for a switch, a 32-bit whole number for a counter, within the flag's range when it has one." },
 ]
+returns = { type = "bool", doc = "True when the write is taken (made after this frame's update); false when the game is not in play now." }
 throws = ["UnknownNameError", "WriteRefusedError"]
 unknown_name = { list = "flags", param = "name" }
 
 # ---- the kinds a mod may write, and their values ----
 # The game keeps a flag in one typed container (host/game/flags.h). Only these two are written; an Enum, UInt, Float
-# or text flag is refused with Denied (their meanings are not known well enough to range-check them).
+# or text flag is refused with WriteRefusedError, reason kind (their meanings are not known well enough to range-check them).
 
 [[writable]]
 kind = "bool"
@@ -115,8 +117,8 @@ from a mod would swap the voices under the player's choice. (An option flag, not
 its kind too.)"""
 
 # ---- ranges: flags whose values are bounded more than their kind ----
-# field: the Player field the same value is (player.state() reads it, player's set function writes it).
-# maxFlag, maxField: a flag (and its Player field) that bounds the value from above, read at the write.
+# field: the PlayerState field the same value is (player.state() reads it, player.set's record of changes writes it).
+# maxFlag, maxField: a flag (and its PlayerState field) that bounds the value from above, read at the call.
 
 [[range]]
 flag = "PlayerStatus.Life"
@@ -136,5 +138,5 @@ since = "0.1"
 min = 0
 max = 999
 doc = """The rupees Link carries, from 0 to 999. The cap should be his wallet's size, but the host does not read the \
-wallet yet (`player.wallet` is absent), so the bound is 999, a three-digit count, until it does. A count above the \
+wallet yet (`player.state.maxRupees` is absent), so the bound is 999, a three-digit count, until it does. A count above the \
 wallet the player has is the game's to handle; whether it clamps it is not yet checked in the game."""

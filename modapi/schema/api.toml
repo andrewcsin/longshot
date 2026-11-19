@@ -134,6 +134,16 @@ fields = [
 ]
 
 [[error]]
+name = "WriteRefusedError"
+doc = """Longshot refuses this change to the game, whenever it is asked: the flag is on the deny list, or it is of a \
+kind no mod writes (the reference's Writes). A write refused only for now (the game not in play) is not an error: the \
+call returns false. The message says why."""
+fields = [
+  { name = "flag", type = "string", doc = "The flag's name (for `player.set`, the flag its field is). (Not `name`: an error's `name` is its class's.)" },
+  { name = "reason", type = "string", doc = "Why: `deny` (on the deny list) or `kind` (a kind of flag no mod writes)." },
+]
+
+[[error]]
 name = "LimitError"
 doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once."
 
@@ -157,12 +167,6 @@ property holds `undefined`, and an object that is not plain (a class's instance,
 handle, a Proxy) are each refused with ArgumentError naming where in the value it is. A value handed back is a fresh \
 copy: changing it changes nothing stored. `-0` comes back as `0`, and an object's keys come back in JavaScript's own \
 order (whole-number keys first)."""
-
-[[error]]
-name = "WriteRefusedError"
-doc = """Longshot refuses to make this change to the game: the flag is on the deny list (the reference's Writes), \
-it is of a kind no mod writes, or the game is not where a write is safe (only in play: Link in a map, nothing \
-loading, no event or movie playing). The message says which."""
 
 # ---- permissions ----
 # Only the permissions something in the schema needs. The rest of the spec's table (12.4) arrives with the namespaces

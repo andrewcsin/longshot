@@ -12,8 +12,8 @@ fake game with `longshot-mod test`.
 > game services (`host/game/flags.h`, `state.h`, `player.h`); `host/modapi/services_game.c` maps the schema's fields onto
 > theirs, and the fields no service reads yet (`timeOfDay`, `velocity`, `maxRupees`) have their features absent.
 > `longshot/storage` is the host's own (`host/modapi/storage.c`): three namespaces binding one interface, `Store`.
-> Writes (M7 piece 1: `game.flags.set`, `player.setLife`, `player.setRupees`, behind `state.write`) are
-> `host/modapi/writes.c`'s, with their rules in the schema ([below](#the-write-rules); [writes.md](writes.md)).
+> Writes (M7 piece 1: `game.flags.set` and `player.set`, behind `state.write`) are `host/modapi/writes.c`'s, checked at
+> the call and made after `update`, with their rules in the schema ([below](#the-write-rules); [writes.md](writes.md)).
 
 ## Layout
 
@@ -35,7 +35,8 @@ host/modapi/bindings.c                   the adapter: the API's objects and modu
 host/modapi/services.c, services_game.c  the lsapi_impl_*: the host's own, and the game's (M3's)
 host/modapi/storage.c, storage.h        longshot/storage (the Store's services): files under the user folder, a writer thread, save
                                          following the game's save slots (host/nn_fs.c, hos_main.c tell it; storage.md)
-host/modapi/writes.c                     the writes' lsapi_impl_*: the deny list, kinds and ranges, the trace
+host/modapi/writes.c                     the writes' lsapi_impl_*: the deny list, kinds and ranges, the queue made after
+                                         update (modrt_writes_apply), the trace
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
 docs/modding/                            the guide, and the reference and permission table (generated)
@@ -181,7 +182,7 @@ doc = "Why: what Longshot drives with it, or what the game cannot recover from."
 
 [[range]]                          # a flag bounded more than its kind
 flag = "PlayerStatus.Life"
-field = "life"                     # optional: the Player field it is, which player.setLife writes
+field = "life"                     # optional: the PlayerState field it is, which player.set's record writes
 since = "0.1"
 min = 0
 max = 2147483647
@@ -193,8 +194,8 @@ doc = "..."
 They become `lsapi_flag_kinds`, `lsapi_flag_deny` and `lsapi_flag_ranges` in `longshot_api.h` (each list ending in an
 empty entry), `writes` in the fake game's `schema.json`, and the reference's Writes. The generator checks that values
 fit 32 bits, that no flag is denied twice or both denied and ranged, that `field` and `maxField` are int fields of
-`Player`, and that each `player.set<Field>` function (one int, no result) has a range with that field, and each range's
-field its function.
+`PlayerState` (or units of one), and that `player.set` takes one options record (`PlayerChanges`) whose fields are
+exactly the ranges' fields, and returns a bool (false: not in play now).
 
 ### Types
 
@@ -269,9 +270,15 @@ The interface's name is a type name (UpperCamelCase, not taken); an interface no
 - Every item has `since`, and every `since` is 0.x and not newer than the API's version.
 - Unknown keys are errors, so a typo does not silently drop a field.
 - A permission must be used by something; it arrives with its first user. So must a unit.
-- Parameters are scalars, enums, structured `value`s or a trailing variadic `value`; records, lists, bytes and
+- Parameters are scalars, enums, structured `value`s, records or a trailing variadic `value`; lists, bytes and
   optionals as parameters, and `bytes` or a list of anything but `bool`, `int`, `number` and `string` as a result, are
   refused until the bindings grow them (the first user extends `generate.py`'s argument helpers).
+- A record parameter is an options record with fields (`options = true`: every field may be left out, none is null),
+  whose fields are scalars, enums or units (`player.set`'s `PlayerChanges`). The adapter hands a plain object's own
+  fields over by name (`LSAPI_V_FIELDS`; a field holding `undefined` is left out, as TypeScript's optional fields are);
+  the thunk's generated `lsapi_arg_rec_<record>` checks each (known, given once, of its type) into a C struct with a
+  `has_<field>` beside each field, and the service gets a pointer to it. `lsapi_function.record_args` says which
+  arguments are records; the fake game's `values.js` makes the same checks.
 - A structured `value` (a parameter that is not variadic, or a result) needs `api.toml`'s `[value]` table: `depth`,
   `bytes` and its `doc`. The adapter turns the script's value into JSON text, refusing what JSON cannot hold as it is
   (host/modapi/bindings.c `to_json`); the thunk checks the text again (`lsapi_json_scan`: well-formed, UTF-8, finite
@@ -371,7 +378,7 @@ commands of the spec (`dev`, `lint`, `pack`, `publish`) answer "not yet".
 |---|---|---|---|---|
 | 7.6 | `dev` (`keep`), event `reload` | none | M4 piece 5 | Its own module (`longshot/dev`); `reload` an event value there |
 | 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`, reserved) | `ui.*` | M4 pieces 6 and 7 | UI trees are data; the TSX types go to `@longshot/api` as a second, hand-written file |
-| 9.3 | `game.flags.set`, `player.set...` | `state.write` | M7 piece 1 | **Done** (writes.md). Scripts only run at the acquire phase, so a write is made at the call, not queued: no new key was needed |
+| 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | **Done** (writes.md). Checked at the call, made after `update` (reads within a frame see its snapshot); `player.set` takes a record (`PlayerChanges`) |
 | 8.2 | `once()`/`next()` and filters (`intercept`) on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority) |
 | 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | Frozen tables applied in C on worker threads: a new kind beside function and event |
 | 9.1 | `items` | `items.read`, `items.grant` | M7 piece 3 | `grant` returns a Promise: add `async = true` and a Promise result |

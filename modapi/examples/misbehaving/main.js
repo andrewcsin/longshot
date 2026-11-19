@@ -35,16 +35,19 @@ const misdeeds = {
   "misbehave-assign": () => {
     game.state = () => null;
   },
-  // a flag on the deny list (Link's age): Denied, and the flag untouched
-  "misbehave-write-denied": () => game.flags.set("Sequence_IsChildhood", 0),
-  // more life than Link's heart containers: BadArgument (refused, not clamped)
-  "misbehave-write-too-much": () => player.setLife(player.state().maxLife + 4),
-  // a flag of a kind no mod writes (the test makes it an enum): Denied
-  "misbehave-write-enum": () => game.flags.set("example.option", 1),
-  // a counter past its 32 bits: BadArgument
-  "misbehave-write-overflow": () => game.flags.set("example.counter", 2 ** 31),
-  // a write outside play (the test pauses the game in this map): Denied
-  "misbehave-write-paused": () => game.flags.set("example.switch", 1),
+  // a flag on the deny list (Link's age): WriteRefusedError (reason "deny"), and the flag untouched
+  "misbehave-write-denied": () => flags.set("Sequence_IsChildhood", 0),
+  // more life than Link's heart containers: ArgumentError (refused, not clamped), and the rupees given beside it are
+  // not written either (all or nothing)
+  "misbehave-write-too-much": () => player.set({ rupees: 1, life: (player.state()?.maxLife ?? 0) + 4 }),
+  // a field PlayerChanges does not have: ArgumentError
+  "misbehave-write-no-field": () => player.set(/** @type {any} */ ({ mana: 1 })),
+  // a flag of a kind no mod writes (the test makes it an enum): WriteRefusedError (reason "kind")
+  "misbehave-write-enum": () => flags.set("example.option", 1),
+  // a counter past its 32 bits: ArgumentError
+  "misbehave-write-overflow": () => flags.set("example.counter", 2 ** 31),
+  // a write outside play (the test pauses the game in this map): no error, the call says false and writes nothing
+  "misbehave-write-paused": () => log.info(`write while paused: ${flags.set("example.switch", 1)}`),
   // a listener that throws: a fault, and three in a minute stop the mod
   "misbehave-throw": () => {
     throw new Error("thrown on purpose");

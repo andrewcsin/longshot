@@ -349,6 +349,8 @@ def load():
             t = parse_type(where, f["type"], records, enums, units)
             if t["kind"] in ("value", "bytes", "list", "feature"):
                 fail(where, "a record field cannot be %s yet" % type_text(t))
+            if options and base_type(t)["kind"] not in ("bool", "int", "number", "string", "enum"):
+                fail(where, "an options record's field is a scalar, an enum or a unit (it may be left out, never null)")
             field = {"name": f["name"], "type": t, "doc": text(where + ".doc", f["doc"]),
                      "since": f.get("since", r["since"]), "feature": f.get("feature")}
             check_since(where, field["since"], version)
@@ -398,9 +400,14 @@ def load():
                 fail(pw, "declared twice")
             pseen.add(p["name"])
             t = parse_type(pw, p["type"], records, enums, units)
-            if t["kind"] in ("record", "list", "bytes") or (t["kind"] == "optional"):
+            if t["kind"] in ("list", "bytes") or (t["kind"] == "optional"):
                 fail(pw, "%s parameters are not supported by the bindings yet" % type_text(t))
             variadic = bool(p.get("variadic", False))
+            # a record parameter is an options record with fields, every one of which may be left out (player.set's
+            # changes): the adapter hands its fields over by name (LSAPI_V_FIELDS), the thunk checks each
+            if t["kind"] == "record" and (not records[t["name"]].get("options") or not records[t["name"]]["fields"]
+                                          or variadic):
+                fail(pw, "a record parameter is an options record with fields (options = true in types.toml)")
             if variadic and j != len(f["params"]) - 1:
                 fail(pw, "only the last parameter can be variadic")
             if variadic and t["kind"] != "value":
@@ -410,7 +417,7 @@ def load():
             if structured and s["value"] is None:
                 fail(pw, "a structured 'value' parameter needs api.toml's [value] limits")
             params.append({"name": p["name"], "type": t, "doc": text(pw, p["doc"]), "variadic": variadic,
-                           "structured": structured})
+                           "structured": structured, "record": t["name"] if t["kind"] == "record" else None})
         returns = None
         if "returns" in f:
             keys(where + " returns", f["returns"], ["type", "doc"])
@@ -701,14 +708,15 @@ WRITE_TABLES = ("writable", "deny", "range")
 # 32-bit signed value, which is what both containers hold
 FLAG_KINDS = ("bool", "int")
 INT32 = (-(1 << 31), (1 << 31) - 1)
-# The record whose fields a range names (`field`, `maxField`), and the namespace whose set<Field> functions write them
+# The record whose fields a range names (`field`, `maxField`), and the function that writes them: its one parameter is an
+# options record whose fields are exactly the ranges' fields (player.set({ life, rupees }))
 WRITES_RECORD = "PlayerState"
-WRITES_SETTERS = "player"
+WRITES_SETTER = "player.set"
 
 
 def load_writes(d, s, version):
     """The write rules, checked: kinds known and unique, a deny list of distinct flags, ranges inside their 32 bits,
-    on flags not denied, naming Player's int fields, and one player.set<Field> per range with a field (and back)."""
+    on flags not denied, naming PlayerState's int fields, and player.set's record holding exactly the ranges' fields."""
     out = {"writable": [], "deny": [], "ranges": []}
 
     def whole(where, v):
@@ -761,23 +769,23 @@ def load_writes(d, s, version):
         out["ranges"].append({"flag": flag, "field": r.get("field"), "since": r["since"], "min": lo, "max": hi,
                               "maxFlag": r.get("maxFlag"), "maxField": r.get("maxField"),
                               "doc": text(where + ".doc", r["doc"])})
-    # player.set<Field> writes the range whose field is <field>: one each way
+    # player.set's record: one field for each range's field, and no other (each an int, or a unit of one)
     fields = {r["field"] for r in out["ranges"] if r["field"]}
-    setters = set()
-    for n in s["namespaces"]:
-        if n["name"] != WRITES_SETTERS:
-            continue
-        for f in n["functions"]:
-            if re.fullmatch(r"set[A-Z][A-Za-z0-9]*", f["name"]):
-                field = f["name"][3].lower() + f["name"][4:]
-                if field not in fields:
-                    fail("%s.%s" % (n["name"], f["name"]), "no [[range]] of %s.toml has field = \"%s\"" % (WRITES_NS, field))
-                if [p["type"]["kind"] for p in f["params"]] != ["int"] or f["returns"]:
-                    fail("%s.%s" % (n["name"], f["name"]), "a set function takes one int and returns nothing")
-                setters.add(field)
-    for field in sorted(fields - setters):
-        fail("%s.toml [[range]] field %s" % (WRITES_NS, field), "no %s.set%s%s writes it"
-             % (WRITES_SETTERS, field[0].upper(), field[1:]))
+    setter = next((f for n in s["namespaces"] for f in n["functions"] if f["path"] == WRITES_SETTER), None)
+    if fields and setter is None:
+        fail("%s.toml [[range]]" % WRITES_NS, "a range names a field, and there is no %s to write it" % WRITES_SETTER)
+    if setter is not None:
+        if [p["record"] is not None for p in setter["params"]] != [True] or not setter["returns"] \
+                or setter["returns"]["type"]["kind"] != "bool":
+            fail(WRITES_SETTER, "takes one options record (the changes) and returns a bool (false: not now)")
+        rec = next(r for r in s["records"] if r["name"] == setter["params"][0]["record"])
+        have = {f["name"] for f in rec["fields"]}
+        if have != fields:
+            fail(WRITES_SETTER, "its record %s has the fields %s; the ranges' fields are %s"
+                 % (rec["name"], ", ".join(sorted(have)), ", ".join(sorted(fields))))
+        for f in rec["fields"]:
+            if base_type(f["type"])["kind"] != "int":
+                fail(WRITES_SETTER, "%s.%s is an int (or a unit of one), as its flag is" % (rec["name"], f["name"]))
     return out
 # ---- C ----
 
@@ -1130,7 +1138,8 @@ def emit_header(s):
       "    LSAPI_V_STRING,\n    LSAPI_V_BYTES,\n    LSAPI_V_HANDLE,\n    LSAPI_V_RECORD,\n"
       "    LSAPI_V_TEXT,  /* any other script value, given as the text the runtime prints for it (log's parts) */\n"
       "    LSAPI_V_JSON,  /* a structured value (a `value` parameter or result) as JSON text: lsapi_json */\n"
-      "    LSAPI_V_LIST   /* a list result: count items of one scalar kind, a C array */\n"
+      "    LSAPI_V_LIST,  /* a list result: count items of one scalar kind, a C array */\n"
+      "    LSAPI_V_FIELDS /* a record argument (an options record's): its fields by name, which the thunk checks */\n"
       "} lsapi_value_kind;\n\n")
     w("/* One value crossing between a script and the host. The adapter makes these from its arguments (LSAPI_V_INT\n")
     w("   only for a value its language knows is whole; a whole LSAPI_V_NUMBER is accepted for an int too), and turns\n")
@@ -1139,6 +1148,7 @@ def emit_header(s):
       "        double n;\n        lsapi_str s;  /* LSAPI_V_STRING and LSAPI_V_TEXT */\n        lsapi_bytes bytes;\n"
       "        lsapi_handle handle;\n        struct { const struct lsapi_record_desc *desc; const void *data; } record;\n"
       "        struct { lsapi_type_kind item; const void *items; size_t count; } list;  /* LSAPI_V_LIST */\n"
+      "        struct { const lsapi_str *names; const struct lsapi_value *values; size_t count; } fields;  /* LSAPI_V_FIELDS */\n"
       "    } as;\n} lsapi_value;\n\n")
     w("/* The largest whole number every language holds exactly (an int's range). */\n")
     w("#define LSAPI_INT_MAX 9007199254740991LL\n\n")
@@ -1230,9 +1240,19 @@ def emit_header(s):
                    [c_upper(v["name"]) for v in e["values"]], [v["doc"] for v in e["values"]])
         w("extern const char *const lsapi_%s_names[LSAPI_%s_COUNT];\n\n" % (c_ident(e["name"]), c_upper(e["name"])))
     for r in s["records"]:
-        if r["options"]:
+        if r["options"] and not r["fields"]:
             w(c_comment("%s (an options record: what a script passes is checked by the adapter; no field yet). Since %s."
                         % (r["name"], r["since"])))
+            continue
+        if r["options"]:   # (an argument: each field may be left out, has_<field> says whether it was given)
+            w(c_comment(r["doc"] + " An options record: a field left out has has_<field> false. Since " + r["since"] + "."))
+            w("typedef struct lsapi_%s {\n" % c_ident(r["name"]))
+            for f in r["fields"]:
+                t = f["type"]
+                unit = " (%s)" % t["name"] if t["kind"] == "unit" else ""
+                w("    bool has_%s;\n    %s %s;  /* %s%s */\n" % (c_ident(f["name"]), c_type(t), c_ident(f["name"]),
+                                                            " ".join(f["doc"].split()).replace("*/", "* /"), unit))
+            w("} lsapi_%s;\n\n" % c_ident(r["name"]))
             continue
         w(c_comment(r["doc"] + " Since " + r["since"] + "."))
         w("typedef struct lsapi_%s {\n" % c_ident(r["name"]))
@@ -1311,6 +1331,8 @@ def emit_header(s):
                                                                 c_ident(p["name"])))
             elif p["structured"]:
                 args.append("lsapi_json %s" % c_ident(p["name"]))
+            elif p["record"]:
+                args.append("const lsapi_%s *%s" % (c_ident(p["record"]), c_ident(p["name"])))
             else:
                 args.append("%s %s" % (c_type(p["type"]), c_ident(p["name"])))
         if f["returns"]:
@@ -1351,6 +1373,7 @@ def emit_header(s):
       "    bool cache_frame;  /* the result is frozen and the same within a game frame (the adapter keeps it) */\n"
       "    lsapi_thunk call;\n"
       "    uint32_t json_args;  /* bit i: fixed argument i is a structured value, which the adapter gives as LSAPI_V_JSON */\n"
+      "    uint32_t record_args;  /* bit i: fixed argument i is a record, which the adapter gives as LSAPI_V_FIELDS */\n"
       "} lsapi_function;\n")
     w("extern const lsapi_function lsapi_functions[LSAPI_FN_COUNT];\n\n")
     for f in fns:
@@ -1612,6 +1635,48 @@ def emit_header(s):
         else:
             w("    (void)r;\n    return true;\n}\n\n")
 
+    # a record argument's fields, by name: each one known, given once, of its type (why says which, for the message)
+    arg_records = sorted({p["record"] for n in nss for f in n["functions"] for p in f["params"] if p["record"]})
+    if arg_records:
+        w("static inline bool lsapi_str_is(lsapi_str s, const char *c)\n{\n    size_t i = 0;\n"
+          "    while (i < s.len && c[i] && c[i] == s.ptr[i])\n        i++;\n    return i == s.len && !c[i];\n}\n\n")
+    for name in arg_records:
+        r = next(x for x in s["records"] if x["name"] == name)
+        ci = c_ident(name)
+        w("static inline bool lsapi_arg_rec_%s(const lsapi_value *v, lsapi_%s *out, const char **why)\n{\n" % (ci, ci))
+        for f in r["fields"]:
+            fc = c_ident(f["name"])
+            t = base_type(f["type"])
+            zero = {"bool": "false", "int": "0", "number": "0", "enum": "(lsapi_%s)0" % c_ident(t.get("name", ""))
+                    }.get(t["kind"])
+            w("    out->has_%s = false;\n" % fc)
+            if zero:
+                w("    out->%s = %s;\n" % (fc, zero))
+            else:   # (a string)
+                w("    out->%s.ptr = NULL;\n    out->%s.len = 0;\n" % (fc, fc))
+        w("    if (v->kind != LSAPI_V_FIELDS || (v->as.fields.count && (!v->as.fields.names || !v->as.fields.values))) {\n"
+          "        *why = %s;\n        return false;\n    }\n" % c_str("is not a %s (an object of its fields)" % name))
+        w("    for (size_t i = 0; i < v->as.fields.count; i++) {\n        const lsapi_str n = v->as.fields.names[i];\n"
+          "        const lsapi_value *f = &v->as.fields.values[i];\n")
+        for f in r["fields"]:
+            fc = c_ident(f["name"])
+            t = base_type(f["type"])
+            w("        if (lsapi_str_is(n, %s)) {\n" % c_str(f["name"]))
+            if t["kind"] == "enum":
+                w("            int e;\n            if (out->has_%s || !lsapi_arg_enum(f, &lsapi_%s_desc, &e)) {\n"
+                  % (fc, c_ident(t["name"])))
+            else:
+                w("            if (out->has_%s || !lsapi_arg_%s(f, &out->%s)) {\n" % (fc, t["kind"], fc))
+            w("                *why = %s;\n                return false;\n            }\n"
+              % c_str("has a field %s that is not %s, or has it twice" % (f["name"], {
+                  "int": "a whole number within +-2^53", "number": "a finite number", "bool": "a boolean",
+                  "string": "well-formed text", "enum": "one of %s's names" % t.get("name")}[t["kind"]])))
+            if t["kind"] == "enum":
+                w("            out->%s = (lsapi_%s)e;\n" % (fc, c_ident(t["name"])))
+            w("            out->has_%s = true;\n            continue;\n        }\n" % fc)
+        w("        *why = %s;\n        return false;\n    }\n    return true;\n}\n\n"
+          % c_str("has a field %s does not have in API %s" % (name, s["version"])))
+
     def ret_stmt(t, var):
         t = base_type(t)
         k = t["kind"]
@@ -1669,6 +1734,12 @@ def emit_header(s):
                 t = base_type(p["type"])
                 a = "a%d" % i
                 k = t["kind"]
+                if p["record"]:
+                    w("    lsapi_%s %s;\n" % (c_ident(p["record"]), a))
+                    w("    if (!lsapi_arg_rec_%s(&args[%d], &%s, &res->why)) {\n" % (c_ident(p["record"]), i, a))
+                    w("        res->arg = %d;\n        return %s;\n    }\n" % (i, E_ARG))
+                    call.append("&" + a)
+                    continue
                 if p["structured"]:
                     w("    lsapi_json %s;\n" % a)
                     w("    if (!lsapi_arg_json(&args[%d], &%s)) {\n" % (i, a))
@@ -1743,9 +1814,10 @@ def emit_header(s):
             contexts = " | ".join("LSAPI_IN(LSAPI_CONTEXT_%s)" % c_upper(c) for c in f["contexts"])
             feat = "LSAPI_FEATURE_" + c_upper(f["feature"]) if f["feature"] else "LSAPI_FEATURE_NONE"
             json_args = sum(1 << i for i, p in enumerate(f["params"]) if p["structured"])
-            w("    { %s, %d, %s, %s, %s, %s, %s, %s, %s, lsapi_call_%s, %#xu },\n" % (
+            record_args = sum(1 << i for i, p in enumerate(f["params"]) if p["record"])
+            w("    { %s, %d, %s, %s, %s, %s, %s, %s, %s, lsapi_call_%s, %#xu, %#xu },\n" % (
                 c_str(f["path"]), ns_index[n["name"]], c_str(f["name"]), c_perm(f["permission"]), contexts, feat, ma, mi,
-                "true" if f["cache"] == "frame" else "false", c_ident(f["path"]), json_args))
+                "true" if f["cache"] == "frame" else "false", c_ident(f["path"]), json_args, record_args))
     w("};\n\n")
     w("const lsapi_event_info lsapi_events[LSAPI_EVENT_COUNT] = {\n")
     for e in evs:
@@ -2089,7 +2161,7 @@ def emit_json(s):
             "functions": [{"name": f["name"], "path": f["path"], "permission": f["permission"],
                            "contexts": f["contexts"], "feature": f["feature"],
                            "params": [{"name": p["name"], "type": p["type"], "variadic": p["variadic"],
-                                       "structured": p["structured"]} for p in f["params"]],
+                                       "structured": p["structured"], "record": p["record"]} for p in f["params"]],
                            "returns": f["returns"]["type"] if f["returns"] else None,
                            "cache": f["cache"],
                            "unknownName": ({"list": f["unknown_name"]["list"], "param": f["unknown_name"]["index"]}
@@ -2235,13 +2307,18 @@ def emit_reference(s):
                                                                                     "LimitError"]))]
                 w("| | |\n|---|---|\n" + "".join("| %s | %s |\n" % r for r in rows) + "\n")
     wr = s["writes"]
-    writers = ["`longshot.%s`" % f["path"] for n in s["namespaces"] for f in n["functions"]
-               if f["path"] == WRITES_NS + ".set" or (n["name"] == WRITES_SETTERS and f["name"].startswith("set"))]
-    w("## Writes\n\nThe rules every write keeps (%s), checked in this order: a flag on the deny list is refused\n"
-      "(`Denied`); so is any write outside play (`Denied`); a name this build lacks is `UnknownName` (a set function\n"
-      "of `player`: `NotAvailable`); a flag of a kind not listed below is refused (`Denied`); and a value outside its\n"
-      "kind's values or its range is refused (`BadArgument`), never clamped. [Writes](writes.md) explains them and\n"
-      "what a write means for a save.\n\n" % ", ".join(writers))
+    writers = ["`%s()` (`%s`)" % (local_name(n, f["name"]), n["module"]) for n in s["namespaces"] for f in n["functions"]
+               if f["path"] in (WRITES_NS + ".set", WRITES_SETTER)]
+    w("## Writes\n\nThe rules every write keeps (%s), checked at the call in this order: a flag on the deny list is\n"
+      "refused (`WriteRefusedError`, reason `deny`); outside play the call returns `false` and writes nothing; a name\n"
+      "this build lacks is `UnknownNameError` (for `player.set`, `false`); a flag of a kind not listed below is refused\n"
+      "(`WriteRefusedError`, reason `kind`); and a value outside its kind's values or its range is `ArgumentError`, never\n"
+      "clamped. `player.set` checks every field first and writes all of them or none.\n\n"
+      "**When a write lands.** A write that passed is made after the frame's `update` listeners have run, at the same\n"
+      "acquire phase, in the order the calls were made (a later write of the same flag wins). So every read within a\n"
+      "frame sees that frame's state (`state()` records are the frame's snapshot, and `flags.get` the value before the\n"
+      "writes), and a write takes effect by the next frame. [Writes](writes.md) explains the rules and what a write\n"
+      "means for a save.\n\n" % ", ".join(writers))
     w("### Kinds a mod may write\n\n| Kind | Values | Since | How |\n|---|---|---|---|\n")
     for k in wr["writable"]:
         w("| `%s` | %d to %d | %s | %s |\n" % (k["kind"], k["min"], k["max"], k["since"], " ".join(k["doc"].split())))

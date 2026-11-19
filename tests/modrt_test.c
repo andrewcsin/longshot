@@ -18,7 +18,8 @@
                                   game's container, bool, int (the default), enum, uint, float or text
      takes <0|1>                  whether the game takes the writes writes.c lets through (default 1)
      trace                        the writes kept (host/modapi/writes.c), newest first: "trace <mod> <call> <flag>
-                                  <before> <value> <status>" each, then "trace end"
+                                  <before> <value> <status>" each (ok: made after update; later: not in play,
+                                  the call returned false), then "trace end"
      remove <feature>             this build lacks the feature
      advance <seconds>            the clock moves on (fault windows)
      heapused                     "heapused <bytes>" of every running mod
@@ -33,8 +34,8 @@
      note <what> <slot>           the game's save moment: request, read, written, created or deleted (slot -1 for request)
      flush                        modstore_flush: everything handed to the writer, and waited for (5 s)
 
-   In a directly run mod each frame calls modstore_frame first, and modstore_fire_loaded between frame and update, as the loader's
-   acquire phase does.
+   In a directly run mod each frame calls modstore_frame first, modstore_fire_loaded between frame and update, and
+   modrt_writes_apply after update, as the loader's acquire phase does.
 
    Logs come out as "LOG <level> <text>". */
 #ifndef _GNU_SOURCE
@@ -232,6 +233,7 @@ static void step(void) {
     lsapi_fire_game_frame(&fe);
     modstore_fire_loaded();
     lsapi_fire_game_update(&fe);
+    modrt_writes_apply();
     modrt_frame_end();
     modrt_reap(gone);
 }
@@ -309,7 +311,8 @@ int main(void) {
             ModRtWrite w;
             for (int i = 0; modrt_write_trace(i, &w); i++)
                 printf("trace %s %s %s %lld %lld %s\n", w.mod, w.call, w.flag, (long long)w.before, (long long)w.value,
-                       w.status == LSAPI_OK ? "ok" : lsapi_status_names[w.status]);
+                       w.status == LSAPI_OK ? "ok" : w.status == MODRT_WRITE_LATER ? "later"
+                                                   : lsapi_status_names[w.status]);
             printf("trace end\n");
         } else if (!strcmp(c, "remove") && argc == 2 && nremoved < 16) {
             snprintf(removed[nremoved++], sizeof removed[0], "%s", argv[1]);

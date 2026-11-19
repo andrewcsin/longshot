@@ -100,7 +100,7 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `optionalPermissions` | array of strings | no | `[]` | What it may ask for while running. None may also be in `permissions` |
 | `dependencies` | array of strings | no | `[]` | Other mods and the Longshot release ([Dependencies](#dependencies)) |
 | `requires` | array of strings | no | `[]` | API features the mod cannot run without (`"player.state.life"`, the names `has()` takes: [the reference](reference.md#features)): parts joined by `.`, each a lower-case letter followed by letters, digits and `_` (`maxLife`). A game without one keeps the mod off and says which; `longshot-mod types` turns them into the mod's TypeScript types |
-| `claims` | array of strings | no | `[]` | Things only one mod may own at a time (`"input.controller"`, `"items.rewards"`): lower case letters, digits and `_ . : / -`, up to 128 bytes. Two enabled mods with one claim are both kept off |
+| `claims` | array of strings | no | `[]` | Things only one mod may own at a time (`"camera"`, `"input.pad"`, `"items.rewards"`): lower case letters, digits and `_ . : / -`, up to 128 bytes. Two enabled mods with one claim are both kept off. At run time the call that needs a claim takes it (`camera.override`, an exclusive `input.pad.intercept`): one the mod did not declare is taken while no other running mod holds or declares it, else `ClaimError` names the holder ([Camera](camera.md), [Input](input.md)) |
 | `multiplayer` | string | no | `"local"` | Who in a room needs the mod: `"local"` (each player's choice), `"all"` (everyone, the same version), `"host"` (only the host). A mod with `state.write` or `items.grant`, in either permission list, cannot be `"local"` |
 | `saves` | string | no | `"shared"` | `"shared"` or `"separate"`: whether the mod's saves are the game's own slots or a set of their own |
 | `settings` | array of objects | no | `[]` | Declared settings, at most 64: each an object with an `id`, a `type` (`toggle`, `choice`, `slider`, `number`, `text`, `keybind`, `color`), a `label` and its type's fields, checked as [the settings guide](settings.md#declaring-them) says. One that breaks a rule refuses the manifest, naming the setting |
@@ -303,7 +303,7 @@ dependency that is there has to be one the mod can work with.
 **Incompatible.** `x/a` has `! x/b`. Both on: `x/a` is off, `incompatible`, `x/b`; `x/b` loads. If `x/b` is off, or off
 for its own reason (a missing dependency), `x/a` loads: only mods that would really load conflict.
 
-**Claims.** `x/a` and `x/b` both claim `input.controller`: both are off, `claim`, each naming the other. Turn one off.
+**Claims.** `x/a` and `x/b` both claim `camera`: both are off, `claim`, each naming the other. Turn one off.
 
 **A cycle.** `x/a` needs `x/b` and `x/b` needs `x/a`: both are off, `cycle`, and a `x/c` that needs `x/a` is off with
 `dependency-failed`. If they really need each other, one of them writes `~ x/a` instead: then both load, `x/b` first

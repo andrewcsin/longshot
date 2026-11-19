@@ -202,9 +202,11 @@ static int json_put(Json *j, const char *s, size_t n) {
 }
 
 /* A JSON string of UTF-8 text: 1, or 0 (the text is not well-formed: a lone surrogate) */
+/* A string as JSON: 1, 0 when it has a lone surrogate (why not set), -2 when the value would pass its bytes (json_put set
+   why): a refusal both, never an exception */
 static int json_string(Json *j, const char *s, size_t n) {
     if (!modrt_utf8(s, n)) return 0;
-    if (!json_put(j, "\"", 1)) return -1;
+    if (!json_put(j, "\"", 1)) return -2;
     size_t run = 0;
     for (size_t i = 0; i < n; i++) {
         const unsigned char c = (unsigned char)s[i];
@@ -213,10 +215,10 @@ static int json_string(Json *j, const char *s, size_t n) {
         const char *e = c == '"' ? "\\\"" : c == '\\' ? "\\\\" : c == '\n' ? "\\n" : c == '\r' ? "\\r" : c == '\t' ? "\\t"
                       : c == '\b' ? "\\b" : c == '\f' ? "\\f" : NULL;
         if (!e) snprintf(esc, sizeof esc, "\\u%04x", c), e = esc;
-        if (!json_put(j, s + run, i - run) || !json_put(j, e, strlen(e))) return -1;
+        if (!json_put(j, s + run, i - run) || !json_put(j, e, strlen(e))) return -2;
         run = i + 1;
     }
-    return json_put(j, s + run, n - run) && json_put(j, "\"", 1) ? 1 : -1;
+    return json_put(j, s + run, n - run) && json_put(j, "\"", 1) ? 1 : -2;
 }
 
 /* path: where in the value v is ("value.a[2]"), for the message */
@@ -308,6 +310,7 @@ static int json_value(ModRt *m, JSValueConst v, Json *j, JSValueConst plain, con
         if (r > 0) {
             r = json_string(j, k, klen);
             if (!r) snprintf(j->why, sizeof j->why, "%s's key has a lone surrogate (it has no UTF-8 form)", at);
+            if (r < 0) r = 0;   /* (a key past the value's bytes: refused, why says so; no exception is pending) */
         }
         JS_FreeCString(cx, k);
         if (r > 0) r = json_put(j, ":", 1);

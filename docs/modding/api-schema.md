@@ -22,10 +22,10 @@ modapi/                                  the modding API, apart from the game's 
     bin/longshot-mod.js                  the command
     lib/schema.json                      the fake game's copy of the schema (generated)
     lib/fake-game.js, prelude.js, services.js, values.js, test-runner.js
-  examples/heart-log/                    a complete mod with tests, the guide's example
+  examples/                              example mods with their tests (examples.md); heart-log is the guide's
 host/modapi/longshot_api.h               the host's bindings (generated)
 docs/modding/                            the guide, and the reference and permission table (generated)
-tests/test_modapi_schema.py              generated files match the schema; the example's tests in the fake game
+tests/test_modapi_schema.py              generated files match the schema; the examples' tests in the fake game
 ```
 
 Why these names:

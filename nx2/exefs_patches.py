@@ -1024,6 +1024,7 @@ def collect(exefs, game, log=print, user=None, mods=None):
                     "on": on, "switch": None, "writes": [[o, writes[o]] for o in sorted(writes)]})
         raws.append(raw)
     port_hooks(main, out, log)   # (a file that writes where Longshot hooks: refused before anything else sees its bytes)
+    refuse_site_clashes(main, out)   # (longshot, M2: a file that would stop a hook site of the build's table resolving)
     sites = [(o, len(b)) for o, b, _ in port_sites() if bytes(main.image[o:o + len(b)]) == b]
     parsed = [parse_file(main, f["file"], raw) if f["kind"] in ("code", "data", "empty") else None for f, raw in zip(out, raws)]
     # (which mods are switches is settled first, on copies: a switched mod must not decide how another one's hook goes back,
@@ -1059,6 +1060,20 @@ def collect(exefs, game, log=print, user=None, mods=None):
     overlaps(main, out, written, log)
     make_returns(main, out, log)
     return out
+
+
+def refuse_site_clashes(main, files):
+    """(longshot, M2) A code or data file that changes the code a hook site of the build's table is found by or hooked at, or
+    makes its signature match a second place, is refused: kind "refused", the note naming the site (nx2/hooks.py
+    patch_clashes, each file against the code as shipped). The site is the engine's: without this the lift would stop.
+    Returns the refused files' indexes"""
+    import hooks
+    code = bytes(main.image[:main.text_end])   # (from main's image offset 0, the writes' own offsets: its code and before)
+    clashes = hooks.patch_clashes(main.build_id, code, 0, [f["writes"] if f["kind"] in ("code", "data") else [] for f in files])
+    for i, site, why in clashes:
+        if files[i]["kind"] != "refused":
+            files[i]["kind"], files[i]["note"] = "refused", "%s: it would stop the game's hook site %s (docs/hooks.md)" % (why, site)
+    return sorted({i for i, _, _ in clashes})
 
 
 def applied(files):

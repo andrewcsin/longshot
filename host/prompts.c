@@ -36,12 +36,12 @@
 int hos_binding(int set, int button, int slot);   /* nn_hid.c */
 int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]);   /* pad_sdl.c */
 void hos_sdl_pad_first_name(char *out, size_t cap);
-int hos_mods_file(const char *rel, char *out, size_t cap);   /* mods.c */
+int hos_romfs_file(const char *rel, char *out, size_t cap);   /* romfs_layers.c */
 extern const char *hos_romfs_dir;   /* nn_fs.c: the game's RomFS folder */
 int hos_xinput_pads(void);   /* nn_hid.c */
 int rx_option(int id, int otherwise);   /* rx_backend.c: the Insert menu's rows */
 
-#define FONT_PATH "font2/scalable/external.nin_ounce_nvn2.bfotf.zs"   /* (as hos_mods_romfs's keys: lower case) */
+#define FONT_PATH "font2/scalable/external.nin_ounce_nvn2.bfotf.zs"   /* (as the RomFS layers' keys: lower case) */
 #define TEXTURES_PATH "ui/layout2archive/common.product.100.nin_ounce_nvn2.bntx.zs"
 #define LAYOUTS_PATH "ui/layout2archive/common.product.100.nin_ounce_nvn2.blarc.zs"
 #define SIZES_PATH "system/resource/resourcesizetable."   /* (then the version, ".rsizetable.zs") */
@@ -1404,7 +1404,7 @@ static int build(char *out, size_t cap) {
     /* A mod's size table is served with ours merged in. Check the same table even when the font
        is opened first; an unmergeable one cannot hold the font, which is larger than the game's. */
     char table[MAX_PATH], mod[MAX_PATH];
-    if (game_table(table, sizeof table) && hos_mods_file(table, mod, sizeof mod) && sizes(dir, mod, path, sizeof path) < 0) {
+    if (game_table(table, sizeof table) && hos_romfs_file(table, mod, sizeof mod) && sizes(dir, mod, path, sizeof path) < 0) {
         hos_log("prompts: a mod's resource size table cannot take the prompts' sizes: the game's own icons in texts");
         return 0;
     }
@@ -1431,7 +1431,7 @@ static int build(char *out, size_t cap) {
     return ok;
 }
 
-/* mods.c: the file for a RomFS path the prompts replace (key: lower case, '/'), 1 with one. mod: a mod's file for it, or NULL.
+/* romfs_layers.c: the file for a RomFS path the prompts replace (key: lower case, '/'), 1 with one. mod: a mod's file for it, or NULL.
    A mod's own wins, but for the size table: that gets our entries merged in (sizes) */
 int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
     volatile LONG *const state = romfs_state;

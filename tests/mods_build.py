@@ -1,0 +1,38 @@
+"""What a build of host/mods.c links beside it, for the checks that build it over made-up folders (tests/test_mods_*.py,
+tests/test_fs_links.py): one list, so a file the mods' code gains is named once.
+
+HOST: files of host/ that include hos.h, copied beside host/mods.c and the check's own hos.h (its hos_log and clock).
+PURE: files of host/ that need nothing of the game's runtime, compiled from where they are.
+CUT: where a pasted copy of a HOST file starts (after its includes), for a check that pastes the sources into one file of its
+own (tests/test_mods_sizes.py), with the headers HEADERS before them.
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+    import mods_build
+"""
+HOST = ("romfs_layers.c",)
+PURE = ()
+CUT = {"romfs_layers.c": "/* ---- the layers"}
+HEADERS = ("romfs_layers.h",)
+
+
+def copy_host(host, src):
+    """the HOST files of host (the host/ folder) copied into the folder src (beside mods.c and the check's hos.h); their paths there"""
+    out = []
+    for f in HOST:
+        (src / f).write_bytes((host / f).read_bytes())
+        out.append(str(src / f))
+    return out
+
+
+def pure(host):
+    """the PURE files' paths"""
+    return [str(host / f) for f in PURE]
+
+
+def pasted(host):
+    """the HOST files' text from their CUT on, with #include lines for HEADERS before: for one file of a check's own"""
+    text = "".join('#include "%s"\n' % h for h in HEADERS)
+    for f in HOST:
+        whole = (host / f).read_text(encoding="utf-8")
+        text += whole[whole.index(CUT[f]):] + "\n"
+    return text

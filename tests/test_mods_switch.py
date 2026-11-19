@@ -42,6 +42,8 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+import mods_build  # noqa: E402  (what a build of host/mods.c links beside it)
 sys.path.insert(0, str(ROOT / "nx2"))
 import exefs_patches as ep  # noqa: E402
 import exefs_switch as sw  # noqa: E402
@@ -138,8 +140,8 @@ def build(cc, tmp, exe, tables, image):
     (tmp / "main.c").write_text(MAIN % {"size": SIZE, "image": ", ".join("{%#x, %d}" % x for x in sorted(image.items()))},
                                 encoding="utf-8")
     (tmp / "tables.c").write_text("#include <stdint.h>\n" + tables, encoding="utf-8")
-    sources = [str(src / "mods.c"), str(src / "mod_switch.c"), str(src / "zs.c"), str(ROOT / "host/restbl.c"),
-               str(ROOT / "host/mods_list.c"), str(tmp / "tables.c"), str(tmp / "main.c")]
+    sources = [str(src / "mods.c"), str(src / "mod_switch.c"), str(src / "zs.c"), *mods_build.copy_host(ROOT / "host", src), *mods_build.pure(ROOT / "host"),
+               str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c"), str(tmp / "tables.c"), str(tmp / "main.c")]
     flags = ["-std=gnu11", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-comment",
              "-I", str(ROOT / "host"), "-I", str(ZSTD)]
     if not WINDOWS:

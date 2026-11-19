@@ -128,8 +128,8 @@ static int mount(const char *name, const char *root, int writable) {   /* 0: the
     return 1;
 }
 
-int hos_mods_romfs(const char *rel, char *out, size_t cap);   /* mods.c */
-int hos_mods_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t), void *arg);
+int hos_romfs_resolve(const char *rel, char *out, size_t cap);   /* romfs_layers.c: the RomFS as layers */
+int hos_romfs_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t), void *arg);
 
 /* (longshot) a guest path below its mount stays below it on the host: no "." or ".." part, no \\ or : (a drive or a
    Windows stream), no control characters; on Windows also no part ending in a dot or a space (Windows drops them) and
@@ -168,7 +168,7 @@ static int guest_path_ok(const char *rest) {
     return 1;
 }
 
-/* "mount:/a/b" -> host path (a mod's file instead of the RomFS one, when a mod has it: mods.c). Returns 0 if the mount
+/* "mount:/a/b" -> host path (for rom: the RomFS layers' file, when a mod has one: romfs_layers.c). Returns 0 if the mount
    is unknown, or the path leaves it (guest_path_ok). */
 static int host_path(const char *guest_mem, char *out, size_t cap, int *writable) {
     /* (longshot) one copy of the path, read once: another guest thread may change guest memory between the check and
@@ -185,7 +185,7 @@ static int host_path(const char *guest_mem, char *out, size_t cap, int *writable
             const char *rest = colon + 1;
             while (*rest == '/') rest++;
             if (!guest_path_ok(rest)) break;
-            if (mounts[i].writable || !hos_mods_romfs(rest, out, cap))
+            if (mounts[i].writable || !hos_romfs_resolve(rest, out, cap))
                 if ((size_t)snprintf(out, cap, "%s/%s", mounts[i].root, rest) >= cap) break;   /* (cut short: not this path) */
             if (writable) *writable = mounts[i].writable;
             ok = 1;
@@ -639,7 +639,7 @@ static const char *rom_rel(const char *guest) {   /* the path inside the RomFS m
 static int is_mod_dir(const char *guest) {
     const char *rel = rom_rel(guest);
     int n = 0;
-    if (rel) hos_mods_dir_extras(rel, "<", count_extra, &n);   /* ("<": no such folder: every entry counts) */
+    if (rel) hos_romfs_dir_extras(rel, "<", count_extra, &n);   /* ("<": no such folder: every entry counts) */
     return n > 0;
 }
 
@@ -675,7 +675,7 @@ HLE(_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci) {
     snprintf(dh->path, sizeof dh->path, "%s", pat);   /* (for GetDirectoryEntryCount) */
     dh->find = FindFirstFileA(pat, &dh->fd);
     if (dh->find == INVALID_HANDLE_VALUE) dh->find_done = 1;
-    if (rom_rel(gstr(ARG(1)))) hos_mods_dir_extras(rom_rel(gstr(ARG(1))), path, add_extra, dh);
+    if (rom_rel(gstr(ARG(1)))) hos_romfs_dir_extras(rom_rel(gstr(ARG(1))), path, add_extra, dh);
     if (fs_trace())
         hos_log("fs: OpenDirectory(%s, mode %d)%s, %d entries from mods", gstr(ARG(1)), (int)ARG(2),
                 dh->find == INVALID_HANDLE_VALUE ? ": not found" : "", dh->nextras);

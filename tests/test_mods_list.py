@@ -80,6 +80,8 @@ import types
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+import mods_build  # noqa: E402  (what a build of host/mods.c links beside it)
 sys.path.insert(0, str(ROOT / "nx2"))
 import exefs_patches as ep  # noqa: E402
 import win_manifest  # noqa: E402
@@ -118,7 +120,7 @@ uint64_t hos_mods_changed(void);
 int hos_mods_cheat_switch(const char *key, int otherwise);
 int hos_mod_code(int i, const char **warning);
 void hos_mods_cheat_set(const char *key, int on);
-int hos_mods_romfs(const char *rel, char *out, size_t cap);
+int hos_romfs_resolve(const char *rel, char *out, size_t cap);
 int hos_mod_build(int i);
 int hos_mod_cheats_dir(int i, char *out, size_t cap, const char **name);
 
@@ -219,7 +221,7 @@ int main(int argc, char **argv) {
             i += 1;
         } else if (!strcmp(argv[i], "romfs") && i + 1 < argc) {   /* (whether a mod serves a RomFS path) */
             char out[4096];
-            printf("romfs %s %d\n", argv[i + 1], hos_mods_romfs(argv[i + 1], out, sizeof out));
+            printf("romfs %s %d\n", argv[i + 1], hos_romfs_resolve(argv[i + 1], out, sizeof out));
             i += 1;
         } else if (!strcmp(argv[i], "build") && i + 1 < argc) {   /* (whether a mod's code needs a build: the restart texts) */
             printf("build %s %d\n", argv[i + 1], hos_mod_build(atoi(argv[i + 1])));
@@ -273,9 +275,10 @@ def build(cc, tmp):
     host = ROOT / "host"
     inc = ["-std=gnu11"] + ([] if WINDOWS else ["-D_GNU_SOURCE", "-I", str(host / "posix")]) + ["-I", str(host)]
     objs = []
-    for name, c, strict in (("mods_list", host / "mods_list.c", True), ("mods", src / "mods.c", False),
+    layers = [(Path(f).stem, Path(f), False) for f in mods_build.copy_host(host, src) + mods_build.pure(host)]
+    for name, c, strict in [("mods_list", host / "mods_list.c", True), ("mods", src / "mods.c", False),
                             ("options_path", host / "options_path.c", True), ("restbl", host / "restbl.c", False),
-                            ("main", tmp / "main.c", True)):
+                            ("main", tmp / "main.c", True)] + layers:
         obj = tmp / (name + ".o")
         subprocess.run([cc, *inc, *(["-Wall", "-Wextra", "-Werror"] if strict else ["-w"]), "-c", str(c), "-o", str(obj)], check=True)
         objs.append(str(obj))

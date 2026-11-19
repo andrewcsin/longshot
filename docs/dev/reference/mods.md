@@ -6,9 +6,10 @@ counts as a mod, which file wins, and what the loader does not do.
 
 | Code | What it does |
 |---|---|
-| [`host/mods.c`](../../../host/mods.c) | Finds mods (`find_mods`), reads their order and switches from `mods.json` (`read_state`), indexes their files once at start (`index_romfs`), answers lookups (`hos_mods_romfs`), merges the size tables (`fit_sizes`), and gives the Mods tab its list (`hos_mod_info`, `hos_mod_edit`) |
+| [`host/mods.c`](../../../host/mods.c) | Finds mods (`find_mods`), reads their order and switches from `mods.json` (`read_state`), indexes their files once at start (`index_romfs`), merges the size tables (`fit_sizes`), and gives the Mods tab its list (`hos_mod_info`, `hos_mod_edit`) |
 | [`host/mods_list.c`](../../../host/mods_list.c) | Reads and writes `mods.json` (its shape: [`host/mods_list.h`](../../../host/mods_list.h)) |
-| [`host/nn_fs.c`](../../../host/nn_fs.c) | Asks `hos_mods_romfs` for every RomFS open, and lists mod-only entries in a folder (`hos_mods_dir_extras`) |
+| [`host/romfs_layers.c`](../../../host/romfs_layers.c) | The RomFS as layers: the game's own is layer 0, each enabled mod a layer above it; answers lookups (`hos_romfs_resolve`) |
+| [`host/nn_fs.c`](../../../host/nn_fs.c) | Asks `hos_romfs_resolve` for every RomFS open, and lists mod-only entries in a folder (`hos_romfs_dir_extras`) |
 | [`host/prompts.c`](../../../host/prompts.c) | Merges the button prompts' entries into the last mod's own size table when no merged table is served |
 | [`host/cheats.c`](../../../host/cheats.c) | Runs the mods' Atmosphere cheats |
 | [`nx2/exefs_patches.py`](../../../nx2/exefs_patches.py) | Reads the mods' ExeFS patches at build time; [`nx2/image.py`](../../../nx2/image.py) writes them into `main` before it is relocated and lifted |
@@ -123,7 +124,10 @@ from a mod.
 - **Limits.** At most 32 folder levels inside a `romfs`; paths are bounded by `MAX_PATH`.
 - **Once.** Mods are indexed at start. A change, on the tab or on disk, applies at the next start.
 
-A path no mod supplies falls back to the game's file; a folder cannot replace a file. `HOS_FS_OVERLAY` (a test switch)
+The mods' files are layers of the RomFS (`host/romfs_layers.c`, the Modding API spec's file layers): the game's own
+RomFS is layer 0 and is never indexed, each enabled mod is a layer above it in the list's order, and the last layer's
+copy of a path is served. [Files in a mod](../../modding/files.md) is the mod author's guide to the layers. A path no
+mod supplies falls back to the game's file; a folder cannot replace a file. `HOS_FS_OVERLAY` (a test switch)
 is looked at after mods and wins over them.
 
 ## Mods that change the game's code: the warning

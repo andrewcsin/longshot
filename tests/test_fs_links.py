@@ -70,8 +70,8 @@ static DWORD last_error;
 static void hos_log(const char *f, ...) { (void)f; }
 static void lower_slash(char *s) { (void)s; }
 static int nput;
-static void put(const char *key, const char *host, const char *rel, uint64_t size, int is_dir, int mod) {
-    (void)key; (void)host; (void)rel; (void)size; (void)is_dir; (void)mod; nput++;
+static void put(const char *key, const char *host, const char *rel, uint64_t size, uint64_t mtime, int is_dir, int mod) {
+    (void)key; (void)host; (void)rel; (void)size; (void)mtime; (void)is_dir; (void)mod; nput++;
 }
 typedef struct { int replaced, added; } Mod;   /* (the mod's counts: host/mods.c) */
 static Mod mods[1];

@@ -96,6 +96,9 @@ typedef struct {
     int merged, inner_lost;                 /* its archives served as one with other mods' copies; the files in them a mod below takes */
     int exefs_files, exefs_built, exefs_waiting, exefs_other, exefs_bad;   /* its ExeFS patch files, by their state */
     int exefs_switched;                     /* those of exefs_built the game switches at a start (mod_switch.c) */
+    int order_waits;                        /* (longshot) it and a switched mod that writes the same bytes are in another order
+                                               than at the build: the game keeps the build's (switch_order) */
+    char order_with[96], order_winner[96];  /* the other mod, and the one whose bytes the game has there */
     char exefs_note[160];
     char exefs_said[320];                   /* the note of a patch file built in: e.g. bytes another mod's file takes */
     /* its code modules (exefs/subsdk0..9: exefs_module 1), by the build's list as its patch files: built in, not in the game yet,
@@ -876,8 +879,15 @@ static const uint8_t *switch_plan;        /* by plan number: the switch's byte, 
 static int switch_plans, switch_sets;
 static uint8_t switch_on[SWITCH_MAX];
 static char switch_mod[SWITCH_MAX][96];   /* the mod that has the switch (the log's name for it) */
-void hos_mods_switches(int sets, int plans, const uint8_t *plan) {
+static int switch_owner[SWITCH_MAX];      /* its index in mods[] (the list's order now), -1 none */
+static uint32_t switch_writes;            /* the build's bytes (a64_switch.c): each place's writers in the build's list order */
+static const uint32_t *switch_write_off;
+static const uint8_t *switch_write_set;
+void hos_mods_switches(int sets, int plans, const uint8_t *plan, uint32_t writes, const uint32_t *write_off,
+                       const uint8_t *write_set) {
     switch_sets = sets < SWITCH_MAX ? sets : SWITCH_MAX, switch_plans = plans, switch_plan = plan;
+    switch_writes = writes, switch_write_off = write_off, switch_write_set = write_set;
+    for (int k = 0; k < SWITCH_MAX; k++) switch_owner[k] = -1;
 }
 int hos_mods_switch_on(int set) { return set >= 0 && set < switch_sets && switch_on[set]; }
 const char *hos_mods_switch_mod(int set) { return set >= 0 && set < switch_sets ? switch_mod[set] : ""; }
@@ -1096,7 +1106,10 @@ static void exefs_status(const char *game_dir) {
             const int sw = plan_switch(plan), need = plan_files(built, owner, owner_len, plan);
             if (sw >= 0 && have == need) {
                 m->exefs_switched += have;
-                if (m->enabled || !switch_mod[sw][0]) snprintf(switch_mod[sw], sizeof switch_mod[sw], "%s", m->name);
+                if (m->enabled || !switch_mod[sw][0]) {
+                    snprintf(switch_mod[sw], sizeof switch_mod[sw], "%s", m->name);
+                    switch_owner[sw] = i;
+                }
                 if (m->enabled) switch_on[sw] = 1;
             } else {   /* (a file of it edited or gone since the build, or the mod left out: its code is not in the game as it is now) */
                 m->exefs_built -= have, m->exefs_waiting += have;
@@ -1125,6 +1138,36 @@ static void exefs_status(const char *game_dir) {
                     "they stay in it until it is built again", stale);
     }
     free(built);
+}
+
+/* (longshot) Two switched mods that are on and write the same bytes: the build put their bytes there in its list's order, the
+   later one's winning, in the memory hos_patch_switch_apply writes and in the versions of the code it translated. When the list
+   has them the other way round now, the game cannot follow it without a build (the versions for that order were never made):
+   it keeps the build's order, and the Mods tab and the log say so for both, "waits for a build" (Modding API spec 5.4), never a
+   silent mismatch. The table has each place's writers together, in the build's order, after every place's game byte */
+static void switch_order(void) {
+    for (uint32_t i = 0; i < switch_writes;) {
+        uint32_t j = i + 1;
+        while (j < switch_writes && switch_write_off[j] == switch_write_off[i]) j++;
+        for (uint32_t a = i; a < j; a++)
+            for (uint32_t b = a + 1; b < j; b++) {
+                const int sa = switch_write_set[a], sb = switch_write_set[b];   /* (sa before sb in the build's list) */
+                if (sa >= switch_sets || sb >= switch_sets || sa == sb || !switch_on[sa] || !switch_on[sb]) continue;
+                const int ma = switch_owner[sa], mb = switch_owner[sb];
+                if (ma < 0 || mb < 0 || ma < mb) continue;
+                Mod *first = &mods[ma], *later = &mods[mb];   /* (later in the build's list: its bytes are the ones there) */
+                if (!strcmp(first->order_with, later->name)) continue;   /* (said for this pair already) */
+                first->order_waits = later->order_waits = 1;
+                snprintf(first->order_with, sizeof first->order_with, "%s", later->name);
+                snprintf(later->order_with, sizeof later->order_with, "%s", first->name);
+                snprintf(first->order_winner, sizeof first->order_winner, "%s", later->name);
+                snprintf(later->order_winner, sizeof later->order_winner, "%s", later->name);
+                hos_log("mods: %s and %s write the same bytes of the game's code or data (main+%X), and the list has them in "
+                        "another order than when the game was built: the game keeps the build's order (%s's bytes) until it is "
+                        "built again", later->name, first->name, (unsigned)switch_write_off[a], later->name);
+            }
+        i = j;
+    }
 }
 
 /* ---- (longshot) an archive several mods have: one archive made of their copies (restbl.h restbl_sarc_merge) */
@@ -1626,6 +1669,7 @@ void hos_mods_init(const char *image_path) {
     }
     merge_archives();   /* (before the size table: the archives made are what it sizes) */
     exefs_status(game_dir);
+    switch_order();   /* (after the switches are set: two that are on, in another order than the build's) */
     /* (the table served when no merged one is: the last enabled mod's own, host/prompts.c merging the prompts' entries into it.
        Without the game's RomFS to tell its name, the first table a mod has stands for it) */
     if (!sizes_key[0] && nshipped) {
@@ -1767,6 +1811,9 @@ static void mod_text(Mod *m) {
     if ((m->exefs_built > m->exefs_switched || m->module_built) && !m->enabled)   /* (not the patches behind a switch: off with their mod) */
         ADD("Its %s stay in the game until it is built again. ", !m->module_built ? "ExeFS patches" : m->exefs_built <= m->exefs_switched ? "code modules"
                                                                                                     : "ExeFS patches and code modules");
+    if (m->order_waits)
+        ADD("It and %s write the same bytes, and their order changed since the game was built: the game keeps the build's order "
+            "(%s's bytes) until it is built again (Longshot Builder). ", m->order_with, m->order_winner);
     if (m->exefs_other) ADD("%d ExeFS patch file%s for another game version. ", m->exefs_other, m->exefs_other == 1 ? " is" : "s are");
     if (m->exefs_bad) ADD("ExeFS: %s. ", m->exefs_note[0] ? m->exefs_note : "a patch file cannot be applied");
     if (m->exefs_said[0]) ADD("ExeFS: %s. ", m->exefs_said);

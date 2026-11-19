@@ -212,7 +212,7 @@ The JSON rules are strict, so that every reader of your file sees the same thing
 - standard JSON only: no comments, no trailing commas, no single quotes;
 - **no key twice** in one object (readers disagree on which one counts, so neither is taken);
 - UTF-8, with escapes that make whole characters (no lone `\ud800`) and no `\u0000`;
-- at most 1 MiB, nested at most 64 deep.
+- at most 1 MiB, nested at most 64 deep, and at most 4096 values in one object or array.
 
 `tests/mod_vectors/manifest.json` in Longshot's source lists more than sixty manifests and what is said of each.
 
@@ -248,10 +248,14 @@ depends on the order the resolver happens to look at mods in, and the launcher's
 4. **Conflicts, once.** Among the mods still loading, all at once: a mod with `! other` where `other` loads goes off
    (`incompatible`; only the mod that declares it, or both when each names the other). Every mod sharing a claim with
    another loading mod goes off (`claim`; all of them, since there is no rule for which should win). Then step 3
-   again, for what depended on them. A mod that went off here is not reconsidered.
+   again, for what depended on them. **A mod that goes off for a conflict stays off**, even when the mod it conflicted
+   with then goes off too (because something it needs went off for its own conflict): the resolver does not go back to
+   try the other one. Turn one of the two off in your list.
 5. **Cycles.** Ordering dependencies are the required, `?` and `(?)` ones between loading mods (not `~`, not `!`). Every
    mod in a cycle of them goes off (`cycle`, naming the next mod of the cycle it depends on), then step 3 again; until
-   there is no cycle.
+   there is no cycle. **Optional dependencies order too**, so two mods that each name the other with `?` form a cycle
+   and both go off, even though neither needs the other: one of them writes `~` (if it needs the other) or drops the
+   dependency.
 6. **Order.** Repeatedly, the first mod in the list whose ordering dependencies have all been placed is placed next.
 
 ## Worked examples
@@ -284,6 +288,13 @@ for its own reason (a missing dependency), `x/a` loads: only mods that would rea
 **A cycle.** `x/a` needs `x/b` and `x/b` needs `x/a`: both are off, `cycle`, and a `x/c` that needs `x/a` is off with
 `dependency-failed`. If they really need each other, one of them writes `~ x/a` instead: then both load, `x/b` first
 (`x/a` needs it in order; `x/b`'s `~` does not order).
+
+**Optional cycles.** `x/a` has `? x/b` and `x/b` has `? x/a`: both are off, `cycle`, though neither needs the other.
+An optional dependency still says "after it", and two mods cannot each load after the other.
+
+**A conflict is not undone.** `x/a` has `! x/b`, `x/b` has `! x/c`, all three on. Both conflicts are judged at once:
+`x/a` is off (`incompatible`, `x/b`) and `x/b` is off (`incompatible`, `x/c`); only `x/c` loads. `x/a` is not brought
+back although `x/b` ended up off. Likewise a mod that needs a mod off for a conflict is off, `dependency-failed`.
 
 **API versions.** On Longshot's API 0.3: mods for `0.2` and `0.4` are off (`api`), mods for `0.3` and content-only mods
 load. On API 1.3: `1.1` and `1.3` load; `1.4`, `0.9` and `2.0` are off.

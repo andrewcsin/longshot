@@ -711,6 +711,124 @@
    ]
   },
   {
+   "name": "a cycle of optional dependencies only",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "x/a",
+     "name": "a",
+     "version": "1.0.0",
+     "dependencies": [
+      "? x/b"
+     ]
+    },
+    {
+     "id": "x/b",
+     "name": "b",
+     "version": "1.0.0",
+     "dependencies": [
+      "? x/a"
+     ]
+    },
+    {
+     "id": "x/c",
+     "name": "c",
+     "version": "1.0.0"
+    }
+   ],
+   "list": [
+    {
+     "id": "x/a",
+     "enabled": true
+    },
+    {
+     "id": "x/b",
+     "enabled": true
+    },
+    {
+     "id": "x/c",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "x/c@1.0.0"
+   ],
+   "off": [
+    {
+     "id": "x/a",
+     "reason": "cycle",
+     "other": "x/b"
+    },
+    {
+     "id": "x/b",
+     "reason": "cycle",
+     "other": "x/a"
+    }
+   ]
+  },
+  {
+   "name": "a mod off for a conflict stays off when the other goes off too",
+   "longshot": "0.9.0",
+   "api": "0.3",
+   "game_build": null,
+   "features": null,
+   "installed": [
+    {
+     "id": "x/a",
+     "name": "a",
+     "version": "1.0.0",
+     "dependencies": [
+      "! x/b"
+     ]
+    },
+    {
+     "id": "x/b",
+     "name": "b",
+     "version": "1.0.0",
+     "dependencies": [
+      "! x/c"
+     ]
+    },
+    {
+     "id": "x/c",
+     "name": "c",
+     "version": "1.0.0"
+    }
+   ],
+   "list": [
+    {
+     "id": "x/a",
+     "enabled": true
+    },
+    {
+     "id": "x/b",
+     "enabled": true
+    },
+    {
+     "id": "x/c",
+     "enabled": true
+    }
+   ],
+   "order": [
+    "x/c@1.0.0"
+   ],
+   "off": [
+    {
+     "id": "x/a",
+     "reason": "incompatible",
+     "other": "x/b"
+    },
+    {
+     "id": "x/b",
+     "reason": "incompatible",
+     "other": "x/c"
+    }
+   ]
+  },
+  {
    "name": "the mod that names another incompatible stays off",
    "longshot": "0.9.0",
    "api": "0.3",

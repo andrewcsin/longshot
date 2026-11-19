@@ -128,6 +128,23 @@ static int digit(unsigned char c) { return c >= '0' && c <= '9'; }
 
 static ModJson *value(Scan *s, int depth);
 
+static int by_key(const void *x, const void *y) { return strcmp(*(const char *const *)x, *(const char *const *)y); }
+/* A key an object has twice, found by sorting its keys (not by comparing each with every earlier one: a file of a hundred
+   thousand keys took seconds that way), or NULL; (const char *)obj when out of memory */
+static const char *duplicate_key(const ModJson *obj) {
+    if (obj->count < 2) return NULL;
+    const char **keys = (const char **)malloc((size_t)obj->count * sizeof *keys);
+    if (!keys) return (const char *)obj;
+    int n = 0;
+    for (const ModJson *k = obj->child; k; k = k->next) keys[n++] = k->key;
+    qsort(keys, (size_t)n, sizeof *keys, by_key);
+    const char *twice = NULL;
+    for (int i = 1; i < n && !twice; i++)
+        if (!strcmp(keys[i - 1], keys[i])) twice = keys[i];
+    free(keys);
+    return twice;
+}
+
 static ModJson *node(Scan *s, ModJsonType type) {
     ModJson *v = (ModJson *)calloc(1, sizeof *v);
     if (!v) return fail(s, "out of memory");
@@ -156,12 +173,6 @@ static ModJson *container(Scan *s, int depth) {
             space(s);
             if (s->p >= s->end || *s->p != '"') return mod_json_free(v), fail(s, "an object's key that is not a string");
             if (!(key = string(s))) return mod_json_free(v), NULL;
-            for (ModJson *k = v->child; k; k = k->next)
-                if (!strcmp(k->key, key)) {
-                    fail(s, "the key \"%.60s\" twice in one object", key);
-                    free(key);
-                    return mod_json_free(v), NULL;
-                }
             space(s);
             if (s->p >= s->end || *s->p != ':') return free(key), mod_json_free(v), fail(s, "no ':' after a key");
             s->p++;
@@ -170,7 +181,7 @@ static ModJson *container(Scan *s, int depth) {
         if (!item) return free(key), mod_json_free(v), NULL;
         item->key = key;
         *tail = item, tail = &item->next;
-        v->count++;
+        if (++v->count > MOD_JSON_MEMBERS) return mod_json_free(v), fail(s, "more than %d values in one %s", MOD_JSON_MEMBERS, object ? "object" : "array");
         space(s);
         if (s->p < s->end && *s->p == ',') {
             s->p++;
@@ -179,6 +190,12 @@ static ModJson *container(Scan *s, int depth) {
         if (s->p < s->end && *s->p == close) {
             s->p++;
             v->end = (size_t)(s->p - s->start);
+            const char *twice = object ? duplicate_key(v) : NULL;
+            if (twice == (const char *)v) return mod_json_free(v), fail(s, "out of memory");
+            if (twice) {
+                fail(s, "the key \"%.60s\" twice in one object", twice);
+                return mod_json_free(v), NULL;
+            }
             return v;
         }
         return mod_json_free(v), fail(s, object ? "no ',' or '}' in an object" : "no ',' or ']' in an array");

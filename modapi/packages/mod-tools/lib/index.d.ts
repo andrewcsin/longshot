@@ -29,6 +29,9 @@ export interface FakeGameOptions {
 
 export declare class FakeGame {
   constructor(options?: FakeGameOptions);
+  /** The mod's folder, and the manifest the game was made with: what a second, lenient game for the same mod takes. */
+  readonly modDir: string;
+  readonly manifest: object;
   readonly frame: number;
   readonly time: number;
   readonly logs: LogLine[];

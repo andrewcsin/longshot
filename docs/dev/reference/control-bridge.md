@@ -9,7 +9,7 @@ the `busy` sent to a client over the limit).
 
 | Tool | What it is |
 |---|---|
-| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start, map, teleport, age), `host/oot_state_tap.c` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch) and `host/rx_backend.c` (renderer) |
+| [`host/control.c`](../../../host/control.c) | The bridge, in the game. Its hooks live in `host/nn_hid.c` (controller read), the frame phase at the window acquire (`host/game/phases.h`, run from `host/nn_vi.c`: guest memory), `gpu/vk/vk_replay.cpp` (shots), `gpu/vk/vk_menu.cpp` (settings), `host/hos_main.c` (start, map, teleport, age), `host/oot_state_tap.c` (game snapshots and flags), `host/hos_mem.c` (guest memory bounds), `host/nn_fs.c` (save folder), `host/hos_relaunch.c` (relaunch) and `host/rx_backend.c` (renderer) |
 | [`scripts/longshot_ctl.py`](../../../scripts/longshot_ctl.py) | The command line: starts a game with the bridge on, sends commands, manages run folders |
 | [`scripts/longshot_bridge.py`](../../../scripts/longshot_bridge.py) | The client library the command line, the tours and the tests import: the connection, run folders and their supervisor. Standard library only |
 | [`scripts/memtour.py`](../../../scripts/memtour.py) | A memory tour built on the client (Linux): loads a save, teleports through areas and samples RAM, swap and the renderer's `vk: budget:` line |
@@ -55,8 +55,8 @@ See [switches](switches.md) for how switches are set.
 - **Guest memory is a second opt-in** (`HOS_CONTROL_MEM`). `ro` exposes all game and runtime memory; `rw` can corrupt
   or crash the game, and the corruption can be saved. Use a throwaway save. Any same-user process could already reach
   this memory: the opt-in limits what the bridge does, not who connects.
-- **The game never waits for a client.** All socket I/O is on the bridge's own thread; the controller read takes one
-  short lock the bridge never holds over I/O.
+- **The game never waits for a client.** All socket I/O is on the bridge's own thread; the controller read, and the
+  frame phase that serves guest memory, take one short lock the bridge never holds over I/O.
 - **The client trusts the game no further than it must.** `slots --thumbs` accepts only digit slot names and a bounded
   slice of `caption.sav`; plain output shows control characters from the game as `?`; `launch --save` refuses a save
   folder holding links or anything but plain files and folders.
@@ -116,7 +116,8 @@ JSON value, `null` when absent), `ok`, and `frame` (the game's presents so far):
 ### Frames and inputs
 
 A frame is one of the game's own presents (frame generation's do not count). An input starts at the first controller
-read after its request, plus `at` frames, and is held for `frames` frames (1 to 216000; `at` 0 to 216000).
+read after its request, plus `at` frames, and is held for `frames` frames (1 to 216000; `at` 0 to 216000). Frames are counted in
+presents, not in controller reads (the game reads the controller from its job workers as well as its main thread).
 
 - **Names** are `HOS_INPUT_SCRIPT`'s: buttons `A B X Y L R ZL ZR PLUS MINUS LS RS LEFT UP RIGHT DOWN`; stick directions
   `LUP LDOWN LLEFT LRIGHT RUP RDOWN RLEFT RRIGHT`; axes `LX= LY= RX= RY=` from -32767 to 32767 (positive y is up);
@@ -355,8 +356,16 @@ mounted in place. Other programs reading the save folder can observe intermediat
 - Addresses are guest addresses (image at `0x80000000`, heap at `0x1000000000`). `addr` and `size` are whole JSON
   numbers or strings of decimal digits or `0x` hex (use a string past 2^53).
 - A range outside mapped memory (image, system region, heap, address regions) is `out_of_range`, never a fault.
-- Requests run on the game thread at a controller read: a read is one frame's memory, all of `mem_read_many`'s ranges
-  come from the same pass, and a write lands between frames.
+- Requests run on the game's main thread between its frames, at the window acquire that starts each frame (the frame
+  phase `GAME_PHASE_ACQUIRE`, `host/game/phases.h`), in every state: play, menus, pause, loading and movies. All of
+  `mem_read_many`'s ranges come from the same pass. Between frames means after the main thread's own work for the frame
+  before: the game's background threads (actor creation and deletion, loading, placement) do not stop there, and
+  whether the job workers have all finished there is not yet proven (spike S1 of the
+  [Modding API plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)). A request waits for the
+  next frame (`timeout` when none comes in time: `the game did not reach its next frame in time`).
+- Until 2026-11 the requests were served at the controller's read; but the game reads the controller from its job
+  workers too, in the middle of a frame, so a read could mix two frames' memory and a write could land while the frame's
+  jobs ran. The requests moved to the frame phase; the bridge's presses are still added in the controller's read.
 - Writes are logged (`control: wrote N bytes to guest 0x...`) and go through the soft write-watch, so the GPU's mirror
   picks them up next frame.
 

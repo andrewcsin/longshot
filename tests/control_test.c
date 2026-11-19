@@ -1,6 +1,7 @@
 /* The control bridge (host/control.c, built with HOS_CONTROL_NO_GAME) against a fake game, over the real transport: a
-   Unix socket on Linux, a named pipe on Windows. A thread stands in for the game (a controller read, then a present,
-   every 2 ms; draws a frame as a case sets them), and the test is the client. tests/test_control.py builds and runs it.
+   Unix socket on Linux, a named pipe on Windows. A thread stands in for the game (the frame phase that serves guest
+   memory, a controller read, then a present, every 2 ms; draws a frame as a case sets them), and the test is the client.
+   tests/test_control.py builds and runs it.
 
    control_test <folder> [quit | relaunch | level | mem | peersid]: the cases, quit (a child serving while the parent
    asks it to quit), relaunch (the same, asked to start again), the HOS_CONTROL_MEM levels, or the memory cases at the
@@ -74,6 +75,7 @@ static volatile int64_t frame;
 static volatile double draws_per_frame = 2;
 static volatile int64_t draws_total;
 static volatile int paused;
+static volatile int phase_held;   /* (the frame phase not run: the controller is still read, memory is not served) */
 #define FRAMES 200000
 static uint64_t seen_buttons[FRAMES];
 static int32_t seen_stick[FRAMES][4];
@@ -264,6 +266,7 @@ static void *game_thread(void *unused) {
         if (paused) continue;
         uint64_t b = 0;
         int32_t st[4] = {0, 0, 0, 0};
+        if (!phase_held) hos_control_mem_phase(NULL, (uint64_t)fake_frame());   /* (the frame phase at the window acquire) */
         const int ex = hos_control_input(&b, st);
         if (!teleport_held) {   /* (taken, then done a while later, as the game's update takes it and then asks for it) */
             log_lock();
@@ -604,6 +607,14 @@ static void mem_case(const char *folder) {
     ask(c, "{\"id\":8,\"cmd\":\"mem_read_many\",\"ranges\":[{\"addr\":65536,\"size\":2},{\"addr\":65792,\"size\":2}]}\n",
         "8", line, sizeof line, 2000);
     CHECK(strstr(line, "\"ranges\":[") && strstr(line, "\"addr\":65536") && strstr(line, "\"addr\":65792"));
+    /* only the frame phase serves memory, never the controller's read: the game makes that from its job workers too, in
+       the middle of a frame (it served memory there before) */
+    phase_held = 1;
+    ask(c, "{\"id\":14,\"cmd\":\"mem_read\",\"addr\":65536,\"size\":2,\"timeout\":0.3}\n", "14", line, sizeof line, 3000);
+    CHECK(strstr(line, "\"error\":\"timeout\"") && strstr(line, "next frame"));
+    phase_held = 0;
+    ask(c, "{\"id\":15,\"cmd\":\"mem_read\",\"addr\":65536,\"size\":2}\n", "15", line, sizeof line, 2000);
+    CHECK(strstr(line, "\"data\":\"030a\""));
     if (level < 2) {   /* ro: writes refused */
         ask(c, "{\"id\":9,\"cmd\":\"mem_write\",\"addr\":65536,\"hex\":\"ff\"}\n", "9", line, sizeof line, 2000);
         CHECK(strstr(line, "\"error\":\"forbidden\"") && strstr(line, "rw"));

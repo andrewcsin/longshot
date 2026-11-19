@@ -8,7 +8,9 @@ remove returned. Then, in the source:
 
 - with nothing added a run is one relaxed atomic load and a return, before anything else (the parity gates' rule: an
   empty registry is a provable no-op);
-- the acquire phase is run first in host/nn_vi.c's hos_vi_native_acquire, before the pacing's returns and its sleep.
+- the acquire phase is run first in host/nn_vi.c's hos_vi_native_acquire, before the pacing's returns and its sleep;
+- the control bridge's guest memory is served in the acquire phase at order 10 (host/control.c hos_control_start), and
+  no longer in the controller's read (hos_control_input), which the game also makes from its job workers mid-frame.
 
 python -I -B tests/test_game_phases.py [--cc gcc]
 """
@@ -51,6 +53,13 @@ def source_checks():
     check(texture.index("hos_vcore_away()") < texture.index("hos_vi_native_acquire(") < texture.index("hos_vcore_back()"),
           "host/nvn_native.c: the acquire (and its phase) no longer runs with the virtual core given up")
 
+    control = (ROOT / "host" / "control.c").read_text(encoding="utf-8")
+    check("hos_control_mem_phase" not in block(control, "int hos_control_input(uint64_t *buttons, int32_t stick[4]) {"),
+          "host/control.c: the controller's read serves guest memory again")
+    start = block(control, "void hos_control_start(const char *version) {")
+    check("game_phase_add(GAME_PHASE_ACQUIRE, 10, hos_control_mem_phase, NULL)" in start,
+          "host/control.c: hos_control_start does not add the memory service to the acquire phase at order 10")
+    check("G.mem_level && !game_phase_add(" in start, "host/control.c: the memory service is added with guest memory off")
     build = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
     check('os.listdir(os.path.join(HOST, "game"))' in build, "nx2/build.py does not compile host/game/")
 
@@ -60,7 +69,8 @@ def main():
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
     source_checks()
-    print("PASS: the empty run is one relaxed load; the acquire phase runs first at the window acquire")
+    print("PASS: the empty run is one relaxed load; the acquire phase runs first at the window acquire; the bridge's memory "
+          "is served there at order 10, not in the controller's read")
     windows = os.name == "nt"
     with tempfile.TemporaryDirectory(prefix="game-phases-") as tmp:
         exe = Path(tmp, "game_phases_test.exe" if windows else "game_phases_test")

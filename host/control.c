@@ -11,9 +11,10 @@
    Newline-delimited JSON: one request object a line ({"id": ..., "cmd": "status", ...}), one reply a line with the id
    given back, and the current frame (the game's presents so far) in every reply. A few clients at a time. A thread of its
    own does the socket's I/O and parses; what touches the game is applied where the game does it: presses in the
-   controller's read (nn_hid.c read_input, hos_control_input), shots at a present on the renderer's thread
+   controller's read (nn_hid.c read_input, hos_control_input), guest memory between frames on the game's main thread (the
+   frame phase GAME_PHASE_ACQUIRE, hos_control_mem_phase), shots at a present on the renderer's thread
    (gpu/vk/vk_replay.cpp shot_ask), the Insert menu's settings through its own setter. The game never waits for the
-   bridge: the controller's read takes one short lock that the bridge never holds over I/O.
+   bridge: the controller's read and the memory phase take one short lock that the bridge never holds over I/O.
 
    Commands: status, press, stick, sequence, release, shot, wait, option_get, option_set, saves, teleport and age (OoT),
    subscribe,
@@ -396,10 +397,14 @@ int hos_control_mem_level(const char *v) {
     return -1;
 }
 
-/* (the game thread, each controller read) the queued memory reads and writes, done where the game runs so a read is one
-   frame's memory and a write lands between frames. Each is bounded first (hos_mem_region through the game): out of range
-   is an error, never a fault */
-static void mem_service(void) {
+/* (the game's main thread, each frame: the frame phase GAME_PHASE_ACQUIRE at order 10, host/game/phases.h, added by
+   hos_control_start when HOS_CONTROL_MEM is on) the queued memory reads and writes, done between the game's frames so a
+   read is one frame's memory and a write lands between frames. Each is bounded first (hos_mem_region through the game):
+   out of range is an error, never a fault. Before, they were done in the controller's read, which the game also makes
+   from its job workers in the middle of a frame (spike S1, wiki Modding-API-Plan) */
+void hos_control_mem_phase(void *user, uint64_t frame) {
+    (void)user, (void)frame;
+    if (!hos_control_on || !G.mem_level) return;
     uint64_t wrote_at[CTL_MEM], wrote_n[CTL_MEM];
     int nwrote = 0;
     ctl_lock(&G.mu);
@@ -432,10 +437,9 @@ static void mem_service(void) {
         ctl_log("control: wrote %llu bytes to guest %#llx", (unsigned long long)wrote_n[i], (unsigned long long)wrote_at[i]);
 }
 
-/* ---- the controller's read (nn_hid.c read_input, the game's thread) ---- */
+/* ---- the controller's read (nn_hid.c read_input: the game's threads, its job workers among them) ---- */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) {
     if (!hos_control_on) return 0;
-    if (G.mem_level) mem_service();
     const int64_t frame = G.game->frame();
     int exclusive = 0;
     ctl_lock(&G.mu);
@@ -1646,7 +1650,7 @@ static int64_t decode_base64(const char *s, uint8_t *out, uint64_t cap) {
     return (int64_t)n;
 }
 
-/* A memory request, made whole on the bridge's thread, then handed to the game's (mem_service) under G.mu: the game thread
+/* A memory request, made whole on the bridge's thread, then handed to the game's (hos_control_mem_phase) under G.mu: the game thread
    takes a slot only once it is complete. Its slot, or -1 when all are in use (req's buffer is then still the caller's) */
 static int mem_publish(const MemReq *req) {
     int slot = -1;
@@ -1777,7 +1781,7 @@ static int mem_finished(Pending *p, Conn *c, int64_t now) {
     if (!used) return reply_error(c, p->id, "failed", "the memory request was dropped"), 1;
     if (!done && now < p->deadline) return 0;
     Buf b = {0};
-    if (!done) reply_error(c, p->id, "timeout", "the game did not read the controller in time");
+    if (!done) reply_error(c, p->id, "timeout", "the game did not reach its next frame in time");
     else if (!ok) reply_error(c, p->id, "out_of_range", "%s", m->err);
     else if (m->write) {
         reply_start(&b, p->id, 1);
@@ -2551,6 +2555,7 @@ int hos_control_serve(const char *path, const HosControlGame *game) {
 
 #ifndef HOS_CONTROL_NO_GAME
 /* ---- the game's side ---- */
+#include "game/phases.h"
 void hos_log(const char *fmt, ...);
 void hos_log_flush(void);
 #ifndef _WIN32
@@ -2645,9 +2650,14 @@ void hos_control_start(const char *version) {
     const char *path = getenv("HOS_CONTROL");
     if (!path || !*path) return;
     game.version = version;
-    if (hos_control_serve(path, &game))
+    if (hos_control_serve(path, &game)) {
+        /* (guest memory between frames, on the main thread: nothing added unless a level is on) */
+        if (G.mem_level && !game_phase_add(GAME_PHASE_ACQUIRE, 10, hos_control_mem_phase, NULL)) {
+            hos_log("control: guest memory off: the frame phase's table is full");
+            G.mem_level = 0;
+        }
         hos_log("control: listening on %s (HOS_CONTROL: this user only, no TCP; guest memory %s; docs/dev/reference/control-bridge.md)", path,
                 G.mem_level == 2 ? "read and write" : G.mem_level == 1 ? "read only" : "off");
-    else hos_log("control: off (HOS_CONTROL=%s could not be served)", path);
+    } else hos_log("control: off (HOS_CONTROL=%s could not be served)", path);
 }
 #endif

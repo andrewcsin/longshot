@@ -28,6 +28,9 @@
    meanwhile (as a sleep does: hos_vcore_away/back), so the game's other threads can have it; on an Arc 155H iGPU that
    froze the game at loads in 7 runs of 10 (the game read no controller for 20 s to 5 min, lr 0x83489670), keeping the core
    in none of 3, with loading screens no longer (RTX 4070 SUPER tours).
+   HOS_AB may flip 1 and 2 (zs_core) from the mode in force, set or this GPU's default: each call reads the rule alone, and
+   gives the core up and takes it back within itself.
+   0 is read once and never flipped: a stream begun on libzstd has no state in the game's workspace to go on lifted.
 
    The game's other zstd path, the resource loaders' whole-buffer decode (the ARes_Loading threads: about a fifth of a core
    while an area loads, more than the stream decode there), is zstd's decompressMultiFrame inlined in f_8010b380 (x0 the
@@ -124,6 +127,18 @@ static int zs_mode(void) {
                     chosen ? ", this GPU's default" : "", m == 1 ? ": the core given up while it decodes" : "");
     }
     return m;
+}
+
+/* the core rule for one call, 1 or 2: HOS_AB may flip it between two calls (host/hos_ab.c), since nothing either value
+   leaves differs. An A/B value other than 1 or 2 keeps the core (as the switch's own reading does), and says so once */
+static int zs_core(int mode) {
+    const int m = hos_ab_value("HOS_NATIVE_ZSTD", mode);
+    if (m == 1 || m == 2) return m;
+    static int said;
+    if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+        hos_log("zstd: HOS_AB's HOS_NATIVE_ZSTD=%d is taken as 2, the core kept: the A/B alternates 1 and 2 only (a stream "
+                "begun on libzstd can't go on in the lifted decoder)", m);
+    return 2;
 }
 
 static void zs_note(const char *why) {   /* (each kind of fallback logged once; called without zs_lock) */
@@ -369,7 +384,7 @@ int hos_zstd_stream(Ctx *c) {
     } else if (!(s = zs_take(g, 0, 0, NULL))) {
         return 0;   /* (a stream that started lifted) */
     }
-    const int away = mode == 1 ? hos_vcore_away() : 0;
+    const int away = zs_core(mode) == 1 ? hos_vcore_away() : 0;
     const int32_t ret = zs_chunk(s->z, g, src, n);
     if (away) hos_vcore_back();
     HOS_WRITTEN(GP(g), 56);   /* (after its last write: a mark taken by the GPU mirror's scan in between would miss them) */

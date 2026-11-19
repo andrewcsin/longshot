@@ -1,0 +1,87 @@
+// Photo Mode: press P (or Minus with the right stick pressed in) to stop the game's camera where it is and fly your own;
+// press it again to give it back. Built on longshot/camera and longshot/input (docs/modding/camera.md):
+//
+//  - camera.override() takes the claim `camera` (declared in mod.json, so no other mod's camera can take it);
+//  - an exclusive pad filter (the claim `input.pad`) keeps the controller from Link while the photo mode is on, and reads
+//    the sticks to fly: left stick moves, right stick (or the mouse, through a pointer capture) turns, the D-pad's up and
+//    down change the field of view;
+//  - game.pause() and the UI's hideGameHud() hold the world still and hide the HUD where the game build can (not yet:
+//    has("game.pause") is false and hideGameHud throws NotAvailableError, so the photo mode works without them).
+//
+// Everything it takes is released on the way out, and by the game if the mod stops.
+
+import { has, NotAvailableError } from "longshot";
+import camera from "longshot/camera";
+import game, { update } from "longshot/game";
+import { action, pad, pointer } from "longshot/input";
+import log from "longshot/log";
+import { hideGameHud } from "longshot/ui";
+
+const SPEED = 4;            // metres a second
+const TURN = 1.6;           // radians a second at full stick
+const MOUSE_TURN = 0.003;   // radians a count
+const photo = action("photo");
+
+let on = null;              // { view, held: [handles], yaw, pitch, eye, fov, stick }
+
+function lookFrom(eye, yaw, pitch) {
+  return { x: eye.x - Math.sin(yaw) * Math.cos(pitch), y: eye.y + Math.sin(pitch), z: eye.z - Math.cos(yaw) * Math.cos(pitch) };
+}
+
+function enter() {
+  const now = camera.state();
+  if (!now)
+    return log.info("photo mode: no camera to take now");
+  const held = [];
+  const view = camera.override();   // (ClaimError if another mod's camera holds it; the mod's claims keep that off)
+  held.push(view);
+  if (has("game.pause"))
+    held.push(game.pause());
+  try {
+    held.push(hideGameHud());
+  } catch (err) {
+    if (!(err instanceof NotAvailableError))
+      throw err;
+  }
+  const stick = { lx: 0, ly: 0, rx: 0, ry: 0, up: false, down: false };
+  held.push(pad.intercept((draft) => {
+    stick.lx = draft.left.x, stick.ly = draft.left.y, stick.rx = draft.right.x, stick.ry = draft.right.y;
+    stick.up = draft.buttons.dpadUp, stick.down = draft.buttons.dpadDown;
+    draft.cancel();   // (Link sees nothing while the photo mode flies)
+  }, { exclusive: true }));
+  const mouse = pointer.capture();
+  held.push(mouse);
+  const p = now.position, t = now.target;
+  const dx = p.x - t.x, dy = p.y - t.y, dz = p.z - t.z;
+  on = { view, held, stick, eye: { ...p }, yaw: Math.atan2(dx, dz), pitch: -Math.atan2(dy, Math.hypot(dx, dz)),
+    fov: now.fov ?? 50 };
+  mouse.moved.on((m) => {
+    on.yaw -= m.dx * MOUSE_TURN;
+    on.pitch = Math.max(-1.5, Math.min(1.5, on.pitch - m.dy * MOUSE_TURN));
+  });
+  log.info("photo mode: on");
+}
+
+function leave() {
+  for (const h of on.held.reverse())
+    h[Symbol.dispose]();   // (a handle's release, a subscription's off: the same for both)
+  on = null;
+  log.info("photo mode: off");
+}
+
+photo.pressed.on(() => (on ? leave() : enter()));
+
+update.on((f) => {
+  if (!on)
+    return;
+  const s = on.stick;
+  on.yaw -= s.rx * TURN * f.dt;
+  on.pitch = Math.max(-1.5, Math.min(1.5, on.pitch + s.ry * TURN * f.dt));
+  const fx = -Math.sin(on.yaw), fz = -Math.cos(on.yaw);   // (forward on the ground)
+  on.eye.x += (fx * s.ly - fz * s.lx) * SPEED * f.dt;
+  on.eye.z += (fz * s.ly + fx * s.lx) * SPEED * f.dt;
+  if (s.up || s.down)
+    on.view.setFov(on.fov = Math.max(5, Math.min(140, on.fov + (s.up ? -30 : 30) * f.dt)));
+  on.view.setPosition(on.eye);
+  on.view.setTarget(lookFrom(on.eye, on.yaw, on.pitch));
+});

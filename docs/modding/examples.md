@@ -1,6 +1,6 @@
 # Example mods
 
-Eleven example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
+Thirteen example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
 tests in the fake game and a README. They use only API 0.1 (the [reference](reference.md)), and hold no game data: map
 and flag names and placement ids in them are made up; item names are the game's own actor names, which the repository
 already holds ([items.md](../items.md)).
@@ -11,7 +11,7 @@ packages as devDependencies, and `"entry": "dist/main.js"` in `mod.json` (heart-
 rupee-alarm and lib-and-dependent's two mods). `dist/` is committed only where Longshot's own checks need a runnable file with no
 compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
 by `tests/test_mod_examples.py`); each built file's first line says it is built from `src/`. The others ignore `dist/`.
-save-tally, rupee-rain, item-tracker and check-gift are plain JavaScript (each a mod with no build), link-hud is TSX
+save-tally, rupee-rain, item-tracker, check-gift, turbo-remap and photo-mode are plain JavaScript (each a mod with no build), link-hud is TSX
 compiled by `tsc` to its `main.js` (committed), and **misbehaving and ui-cases stay plain
 JavaScript on purpose**: they pass the API wrong things, which TypeScript would mark.
 
@@ -40,6 +40,8 @@ an example's `src/`, run `npm run build` in its folder and commit `dist/` with i
 | [rupee-alarm](../../modapi/examples/rupee-alarm) | [Declared settings](settings.md) of every type, read with `longshot/settings` and heard with `changed` (typed by `longshot-mod types`), an optional permission asked for with `permissions.request` and awaited, timers in real time (`time.every`) and game time (`game.after`), and `dev.keep` across a [hot reload](dev.md) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-alarm` |
 | [rupee-rain](../../modapi/examples/rupee-rain) | Changing the game with `state.write` ([Writes](writes.md)): `player.set({ rupees })` clamped to its range before the write, `flags.set` on a switch, waiting outside play (a write there returns false), a write landing after update, and `game.writes` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-rain` |
 | [link-hud](../../modapi/examples/link-hud) | A UI in TSX ([Mods' UI](ui.md)): Link's hearts and rupees on the HUD through `useGame`, a window with a `List` and a `Button`, `useState`, `useRef`, `useEffect`, style tokens; `tsconfig.json` with `jsxImportSource: "longshot/ui"`, the source in `src/` and the compiled `main.js` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/link-hud` |
+| [turbo-remap](../../modapi/examples/turbo-remap) | The controller ([Input](input.md)): a filter on what the game reads (`input.pad.intercept`: L+R as ZL, a stick mirrored), an action from a keybind setting with its key and its controller chord (`consume` keeps the chord from Link), timed presses and a rumble, and `game.input` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/turbo-remap` |
+| [photo-mode](../../modapi/examples/photo-mode) | The camera ([Camera](camera.md)): `camera.override` under the claim `camera`, an exclusive filter (the claim `input.pad`) that flies it with the sticks and keeps the controller from Link, a pointer capture for the mouse, `game.pause` and `hideGameHud` where the build can (not yet: `has()` and `NotAvailableError`), every handle released on the way out, and a second mod's claim refused | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/photo-mode` |
 | [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published**, in plain JavaScript on purpose. It breaks each rule on purpose: its tests check `PermissionError`, a flooded log (dropped and counted, never thrown), a `Timeout`, `ArgumentError` (a wrong type, a missing argument, a lone surrogate, an option `on()` does not have), the frozen API, refused writes (`WriteRefusedError`, an out-of-range `ArgumentError`, `false` outside play), a thrown error, `has()` false for a name that is no feature, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
 | [ui-cases](../../modapi/examples/ui-cases) | **A test mod, never to be published.** The reconciler's rules, one case each, picked by a setting: keys that move without being made again, an idle tree that sends nothing, effects and their cleanups, a component that throws, hooks out of order, `useFrame`, `useGame`, `useSetting`, a slot filled, text typed and a list's item chosen, a batch the host refuses | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/ui-cases` |
 
@@ -55,9 +57,13 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
   `mods` namespace is M7), so lib-and-dependent's dependent keeps its own copy of the library's helper.
 - **A version range.** A dependency takes one operator (`>= 1.1.0`) and an id may not be listed twice, so an upper
   bound cannot be written beside a lower one.
-- **The spec's other permissions.** API 0.1 has five, `state.read`, `storage` (save-tally), `state.write`
-  (rupee-rain), `items.read` (item-tracker) and `items.grant` (check-gift); actors, UI and the network arrive with
-  their modules.
+- **The spec's other permissions.** API 0.1 has eight, `state.read`, `storage` (save-tally), `state.write`
+  (rupee-rain), `items.read` (item-tracker), `items.grant` (check-gift), `input.read`, `input.write` (turbo-remap) and
+  `camera.write` (photo-mode); actors, UI and the network arrive with their modules.
+- **Pausing the game and hiding its HUD.** photo-mode asks for both where the build can; no build can yet
+  ([Camera](camera.md#pausing-the-game-and-hiding-the-hud)).
+- **The player's own bindings for an action.** An action's key is its keybind setting's default until the settings
+  service keeps the player's choice; its controller chord is the manifest's `pad`.
 - **A non-finite number argument.** The writes take whole numbers (`int`) only, so a mod cannot pass `NaN` or an
   infinity to a `number` parameter: misbehaving shows that check on the fake game's own `setPlayer` and `setState`.
 - **Hearts, the wallet and Link's position.** rupee-rain fills to 999 rather than the wallet's size (not read yet),

@@ -28,7 +28,11 @@ For script mod authors:
   with `longshot/settings`, typed by `longshot-mod types`, kept per scope.
 - [Dev mode](dev.md): `HOS_MODS_DEV=1`, a folder mod reloaded when its files change, `dev.keep`, the dev overlay, and
   timers.
-- [The example mods](examples.md): twelve examples with their tests, six in TypeScript, from
+- [Input](input.md): the controller (`longshot/input`): actions from keybind settings, the pad as the game reads it, a
+  filter on what the game reads, timed presses, rumble, and the mouse for a mod's own window or camera.
+- [Camera](camera.md): the camera (`longshot/camera`): its view each frame, an override under the claim `camera`, and
+  the pause and HUD a photo mode asks for.
+- [The example mods](examples.md): fourteen examples with their tests, six in TypeScript, from
   [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that depends on it, a
   TSX HUD, and test mods that break every rule.
 

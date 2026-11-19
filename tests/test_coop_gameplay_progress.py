@@ -78,6 +78,7 @@ static int warp_rule_present, warp_rule_value;
 int coop_feature_present(const CoopRules *rules, int id, int *value) {
     (void)rules;
     if (id == COOP_RULE_WARP) { *value = warp_rule_value; return warp_rule_present; }
+    if (id == COOP_RULE_DOWNED || id == COOP_RULE_DOWNED_SPECTATE) { *value = 0; return 0; }   /* (down but not out, absent: coop_presence_permissions asks both beside rule 99) */
     assert(id == 99); *value = presence_rule_value; return presence_rule_present;
 }
 int coop_sync_take(CoopSync *engine, CoopApply *out, int max) {

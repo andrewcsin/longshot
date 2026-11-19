@@ -29,9 +29,10 @@ OS_NAMESPACES = {"audio", "hid", "oe", "prepo", "nfp", "time", "account", "vi", 
 
 
 def implemented(host=HOST):
-    """C names of the HLE functions in host/*.c and host/game/*.c: `void imp_x(Ctx` definitions and `HLE(x)` macros"""
+    """C names of the HLE functions in host/*.c, host/game/*.c and host/modapi/*.c: `void imp_x(Ctx` definitions and `HLE(x)`
+    macros"""
     names = set()
-    for d in (host, os.path.join(host, "game")):   # (the files every build compiles: nx2/entry_hooks.py host_sources)
+    for d in (host, os.path.join(host, "game"), os.path.join(host, "modapi")):   # (the files every build compiles: nx2/entry_hooks.py host_sources)
         for f in sorted(os.listdir(d)) if os.path.isdir(d) else ():
             if f.endswith(".c"):
                 src = open(os.path.join(d, f), errors="replace").read()

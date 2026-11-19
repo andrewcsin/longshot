@@ -1939,11 +1939,16 @@ def main():
     zstd_api = b"".join(open(os.path.join(ZSTD, f), "rb").read() for f in sorted(os.listdir(ZSTD)) if f.endswith(".h"))   # (ZSTD_HOST's)
     miniz_api = open(os.path.join(MINIZ, "miniz.h"), "rb").read()   # (MINIZ_HOST's)
     quickjs_api = open(os.path.join(QUICKJS, "quickjs.h"), "rb").read()   # (host/modapi's)
+    host_objs = {}   # (object -> source: host/, host/game/, host/modapi/ and host/posix share one folder of objects)
     for s in host_srcs:
         in_modapi = os.path.dirname(s) == MODAPI
         in_game = os.path.dirname(s) == os.path.join(HOST, "game")
         obj = os.path.join(obj_dir, "host_" + ("modapi_" if in_modapi else "game_" if in_game else "") +
                            os.path.basename(s)[:-2] + ".o")
+        # (host/game_x.c and host/game/x.c, or host/x.c and host/posix/x.c, would be one object: the link would miss one)
+        if obj in host_objs:
+            sys.exit("build: %s and %s would both compile to %s: rename one" % (host_objs[obj], s, os.path.basename(obj)))
+        host_objs[obj] = s
         extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"") + \
             (miniz_api if os.path.basename(s) in MINIZ_HOST else b"") + (quickjs_api if in_modapi else b"")
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)

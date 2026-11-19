@@ -70,6 +70,7 @@ void save() { saves++; }
 void apply_pad_layout(int) {}
 int detect_pad_layout() { return opts.pad_layout; }
 void apply_preset(int) { presets++; }
+void coop_direct_apply() {}   // (the Co-op tab's Direct connections row: set_row follows a change at once)
 void sync_preset_budgets(int) {}
 void env_release(const int*) {}
 void vram_budget_sync() {}

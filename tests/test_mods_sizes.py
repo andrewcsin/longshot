@@ -187,6 +187,10 @@ static char game_root[1024];
 const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
 void Sleep(DWORD ms) { usleep(ms * 1000); }   /* (host/mods.c waits before it tries a write again) */
 const char *hos_romfs_dir;
+static int coop_assets_ready;   /* (host/mods.c's generated co-op players' files: before the cut this fixture starts from) */
+static char coop_assets_root[MAX_PATH];
+int hos_ini_option(const char *key, int otherwise) { (void)key; return otherwise; }
+#include "gpu/vk/compat/longshot_env.h"   /* (env_value_off: mods.c includes it above the cut this fixture starts from) */
 static void hos_log(const char *f, ...) { if (getenv("MODS_TEST_LOG")) { va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); fputc(10, stderr); } }
 static int64_t hos_now_ns(void) { return 0; }
 static DWORD hos_game_path_a(char *buf, DWORD size) { return (DWORD)snprintf(buf, size, "%shookshot", game_root); }
@@ -198,7 +202,7 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) { (
         src = tmp / "fixture.c"
         src.write_text(fixture, encoding="utf-8")
         exe = tmp / "fixture"
-        subprocess.run([a.cc, "-std=gnu11", "-O1", "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"), "-I", str(ZSTD),
+        subprocess.run([a.cc, "-std=gnu11", "-O1", "-I", str(ROOT), "-I", str(ROOT / "host/posix"), "-I", str(ROOT / "host"), "-I", str(ZSTD),
                         "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_MULTITHREAD=0", "-Wno-unused-function",
                         str(src), str(ROOT / "host/restbl.c"), str(ROOT / "host/mods_list.c")] + [str(ZSTD / f) for f in ZSTD_FILES] +
                        ["-o", str(exe)],

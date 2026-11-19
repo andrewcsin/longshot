@@ -34,21 +34,14 @@ int hos_texts_romfs(const char *key, const char *mod, char *out, size_t cap) {  
     return 0;
 }
 
-/* prompts.c's merge of a mod's resource size table with the generated one's entries (mods.c asks it when a mod replaces only the table).
-   Its own work (zstd frames, the tables' entries) is tested over real folders in test_mods_size_table.py; here only what mods.c does with
-   the answer: TEST_MERGE is "ok" (the merged table is at TEST_MERGED_OUT, 8 entries went in) or the sentence it cannot give; nothing
-   in the environment: it cannot. Every call is printed, with the two tables it was given. */
-int hos_prompts_merge_sizes(const char *mod, const char *ours, char *out, size_t cap, int *raised, char *why, size_t why_cap) {
-    const char *mode = getenv("TEST_MERGE");
-    printf("MERGE\t%s\t%s\n", mod, ours);
-    if (mode && !strcmp(mode, "ok")) {
-        snprintf(out, cap, "%s", getenv("TEST_MERGED_OUT"));
-        *raised = 8;
-        return 1;
-    }
-    snprintf(why, why_cap, "%s", mode ? mode : "this fixture has no merge");
-    return 0;
-}
+/* The size tables' merge is main's (mods.c fit_sizes over host/zs.c and restbl.c, the generated co-op players' table one more of them): its work is
+   tested over made-up tables in test_coop_sizes_merge.py. Here no file reads as a zstd-framed table (hos_zs_read answers nothing), so the loader
+   is asked only what it does with the generated files and the mods' own. */
+int64_t hos_now_ns(void) { return 0; }
+uint8_t *hos_zs_read(const char *path, size_t *n, size_t limit) { (void)path; (void)n; (void)limit; return NULL; }
+uint64_t hos_zs_content_size(const char *path) { (void)path; return 0; }
+int hos_zs_write(const char *path, const uint8_t *data, size_t n) { (void)path; (void)data; (void)n; return 0; }
+const char *hos_options_file(void) { return ""; }   /* (host/options_path.c: no settings file, so mods.json is the game folder's) */
 
 void hos_mods_init(const char *image_path);
 int hos_coop_players_assets(void);

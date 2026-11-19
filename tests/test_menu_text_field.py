@@ -85,7 +85,6 @@ int restart_slot[kRows] = {0, 1, 2};
 int mods_slot = -1;   // (the Mods tab's slot, which restart_values fills after the rows': no mods here)
 bool can_mods() { return false; }
 uint32_t hos_pad_raw();
-struct { uint32_t (*pad_raw)(); uint64_t (*mods_changed)(); } host_value{hos_pad_raw, nullptr}, *host = &host_value;
 namespace mr = menu_restart;
 struct RestartState : mr::State {
     int noted = 0;
@@ -112,7 +111,7 @@ int release_text(int focus, uint32_t* out, int max) {
     return 0;
 }
 uint32_t hos_pad_raw();
-struct { int (*take_text)(int, uint32_t*, int); uint32_t (*pad_raw)(); } text_host{release_text, hos_pad_raw}, *host = &text_host;
+struct { int (*take_text)(int, uint32_t*, int); uint32_t (*pad_raw)(); uint64_t (*mods_changed)(); } text_host{release_text, hos_pad_raw, nullptr}, *host = &text_host;   // (the Mods tab's and the text field's callbacks, one table)
 @@CUT@@
 static const uint32_t K = HOS_TEXT_KEY;
 static void type(TextField& f, const char* s) {

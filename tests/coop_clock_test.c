@@ -219,7 +219,7 @@ static void rule(void) {
     r.features.count = 1, r.features.bytes[0] = COOP_CLOCK_RULE, r.features.bytes[1] = 2, r.features.bytes[2] = 0;
     CHECK(!coop_clock_rule_on(&r));
     memset(&r, 0, sizeof r);
-    CHECK(coop_feature_set(&r, 56, 1) && coop_feature_set(&r, 58, 1) && !coop_clock_rule_on(&r));   /* its neighbours are not it */
+    CHECK(coop_feature_set(&r, 56, 1) && coop_feature_set(&r, 58, 45) && !coop_clock_rule_on(&r));   /* its neighbours are not it (58 is the bleed-out seconds: 10 to 240) */
     CHECK(COOP_CLOCK_KIND == 13 && COOP_CLOCK_RULE == 57);
 }
 

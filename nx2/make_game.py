@@ -3553,6 +3553,12 @@ def main(a=None):
         print("the button prompts of other controllers were not made: the game shows its own", flush=True)
         shutil.rmtree(prompts, ignore_errors=True)
     PHASES.part("button prompts")
+    # (longshot) the texture index: which of the game's textures is which, from the player's own RomFS, for texture packs
+    # (nx2/texture_index.py; host/texture_packs.c reads it only when a pack is on). Made from the game: it stays in this folder.
+    # Kept when the RomFS did not change. Without it a texture pack replaces nothing, and the game is built all the same
+    if run(PY + [os.path.join(HERE, "texture_index.py"), "--romfs", romfs, "--out", out], check=False, output=sys.stderr):
+        print("the texture index was not made: texture packs replace nothing until the next build", flush=True)
+    PHASES.part("texture index")
     icon = os.path.join(ROOT, "assets", "longshot.png")
     if LINUX and not game_title.write_png(out, os.path.join(out, "longshot.png")) and os.path.exists(icon):   # (the window's icon: host/posix/display_sdl.c; the game's own when its .nup had one)
         copy_writable(icon, os.path.join(out, "longshot.png"))   # (a second build overwrites the first's)

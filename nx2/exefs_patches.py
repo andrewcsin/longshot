@@ -61,6 +61,25 @@ def fnv32(data):
     return h
 
 
+# exefs_patches.txt's first line starts with this (and a format number) from the builds that ask before they take a mod's
+# code. The migration (taken_before, host/mods.c built_before) reads only a list without it: one a build from before wrote
+LIST_HEADER = "# exefs_patches.txt "
+LIST_FORMAT = 2
+
+
+def listable(name):
+    """False for a name exefs_patches.txt cannot hold as it is, so that no mod's or file's name makes a line or a field of its
+    own there (host/mods.c listable): one with a tab, a carriage return or a line feed in it, or that is not UTF-8 text (the
+    file's). A mod with such a name, or with a code file so named, is never accepted, and its lines are left out"""
+    if any(c in name for c in "\t\r\n"):
+        return False
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:   # (a Linux name that is not UTF-8: os.listdir's surrogate escapes)
+        return False
+    return True
+
+
 # ---- the mods, as host/mods.c finds and orders them
 
 def mods_root(game):
@@ -339,11 +358,14 @@ CODE_FILE_MAX = 64 << 20   # (host/mods.c CODE_FILE_MAX: a code file larger than
 def code_hash(mod_path):
     """The hash of a mod's code, as mods.json's "accepted" keeps it: FNV-1a (64-bit) over each code file (code_files) as its
     name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes: "fnv1a64:<16 hex>"; None for a mod without code,
-    "unreadable" when a code file cannot be read or is larger than CODE_FILE_MAX (never accepted; such a file is not read).
+    "unreadable" when a code file cannot be read or is larger than CODE_FILE_MAX (never accepted; such a file is not read),
+    "unnamed" when a code file's name is not listable (never accepted; no file is read).
     It says only that the code is the one the player accepted: whoever can change a mod's files can change mods.json too"""
     names = code_files(mod_path)
     if not names:
         return None
+    if not all(listable(n) for n in names):
+        return "unnamed"
     h = 0xcbf29ce484222325
     for n in names:
         try:
@@ -364,14 +386,18 @@ def code_hash(mod_path):
 def taken_before(game, name, mod_path):
     """The migration from the builds before mods asked first (host/mods.c built_before): every patch file of the mod, as it is
     now, is one the last build applied (the game folder's exefs_patches.txt: code, data, or nothing to apply in this version),
-    and it has no code module. Only for a mod whose entry has no "accepted" key"""
+    and it has no code module. Only for a mod whose entry has no "accepted" key, and only from a list a build before wrote:
+    one whose first line does not start with LIST_HEADER (a list of these builds is never a way to take a mod's code unasked,
+    whatever names it holds). Lines end at line feeds alone, as the game reads them"""
     files = code_files(mod_path)
-    if not files or any(not n.lower().endswith((".ips", ".pchtxt")) for n in files):
+    if not files or any(not n.lower().endswith((".ips", ".pchtxt")) for n in files) or not listable(name):
         return False
     try:
         with open(os.path.join(game, "exefs_patches.txt"), encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
+            lines = [line[:-1] if line.endswith("\r") else line for line in f.read().split("\n")]
     except OSError:
+        return False
+    if lines[0].startswith(LIST_HEADER):
         return False
     built = {}
     for line in lines:
@@ -799,6 +825,10 @@ def overlaps(main, files, written, log=print):
     return out
 
 
+UNNAMED = ("its folder's name or a code file's name is not UTF-8 text or holds a tab or a line break: it cannot be accepted "
+           "(rename it)")
+
+
 def mods_in_order(game, user=None, mods=None, said=None):
     """The mods as the build takes them, one rule for the patch files and the code modules (nx2/exefs_modules.py):
     ([(name, path, on)] in the list's order, {name: why its code is left out}). The list is list_file's (user, mods: as
@@ -821,8 +851,15 @@ def mods_in_order(game, user=None, mods=None, said=None):
     # (a mod's code is taken only as the player accepted it, on or off: else its files are left out, "unaccepted")
     asks = {}
     for name, path, on in mods:
+        if not listable(name):   # (its acceptance cannot be kept in mods.json, nor its lines in exefs_patches.txt)
+            if code_files(path):
+                asks[name] = UNNAMED
+            continue
         h, acc = code_hash(path), accepted.get("local/" + name)
         if h is None or (h.startswith("fnv1a64:") and acc == h):
+            continue
+        if h == "unnamed":
+            asks[name] = UNNAMED
             continue
         if h.startswith("fnv1a64:") and acc is None and not bad and taken_before(game, name, path):
             said.append("exefs: %s: its code is in the game already (the last build applied these patch files, before mods "
@@ -997,15 +1034,29 @@ def lift_env(files, path):
     return {ENV: path, ENV + "_SHA1": bytes_key(files)}
 
 
-def write_list(files, path):
+def write_list(files, path, log=print):
     """exefs_patches.txt in the game folder: what the build applied, a line a file (host/mods.c exefs_status); a mod's files
-    that were left out as its code was not accepted too ("unaccepted", the note says why)"""
-    lines = ["# The mods' ExeFS patch files this game was built with (nx2/exefs_patches.py): mod, file, FNV-1a of its bytes, kind, note"]
+    that were left out as its code was not accepted too ("unaccepted", the note says why). Its first line starts with
+    LIST_HEADER and the format's number: the game takes no mod's code unasked from such a list (the migration, taken_before).
+    A file whose mod's name or own name is not listable has no line (a tab or a line break in it would make fields or a line
+    of its own, which the game would read as another mod's): a comment line counts them, and the build's log names them.
+    A note's tabs and line breaks are spaces"""
+    lines = ["%s%d: the mods' ExeFS patch files and code modules this game was built with (nx2/exefs_patches.py): mod, file, "
+             "FNV-1a of its bytes, kind, note" % (LIST_HEADER, LIST_FORMAT)]
+    unnamed = [f for f in files if not (listable(f["mod"]) and listable(f["file"]))]
+    for f in unnamed:
+        log("exefs: %r/exefs/%r: not listed in exefs_patches.txt: its mod's or its own name is not UTF-8 text or holds a tab or "
+            "a line break" % (f["mod"], f["file"]))
+    if unnamed:
+        lines.append("# %d file%s left out of this list: a name that is not UTF-8 text or holds a tab or a line break"
+                     % (len(unnamed), "" if len(unnamed) == 1 else "s"))
+    files = [f for f in files if not any(f is u for u in unnamed)]
     # (kind+switch<n>: the file's mod is switched at a start, nx2/exefs_switch.py, n its number in the plan: host/mods.c
     # takes which file is of which switch from here, so a file saved again or renamed is known at the next build though
     # the translated game is kept. Such a mod is listed when it is off too; a mod whose code is not accepted is listed too)
     lines += ["%s\t%s\t%s\t%s%s\t%s" % (f["mod"], f["file"], f["hash"], f["kind"],
-                                        "+switch%d" % f["switch"] if f.get("switch") is not None else "", f["note"].replace("\t", " "))
+                                        "+switch%d" % f["switch"] if f.get("switch") is not None else "",
+                                        re.sub("[\t\r\n]", " ", f["note"]))
               for f in files if f["on"] or f["kind"] == "unaccepted" or f.get("switch") is not None]
     with open(path, "w", encoding="utf-8", newline="\n") as o:
         o.write("\n".join(lines) + "\n")

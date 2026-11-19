@@ -565,12 +565,22 @@ static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const 
 /* a code file larger than this is not hashed, so its mod is never accepted (nx2/exefs_patches.py CODE_FILE_MAX: the build does
    not read it either); a code module is a few hundred KB */
 #define CODE_FILE_MAX (64ll << 20)
+/* exefs_patches.txt's first line starts with this from the builds that ask before they take a mod's code (nx2/exefs_patches.py
+   LIST_HEADER): the migration (built_before) reads only a list without it, one a build from before wrote */
+#define LIST_HEADER "# exefs_patches.txt "
+
+/* A name exefs_patches.txt can hold as it is (nx2/exefs_patches.py listable): no tab, carriage return or line feed in it (they
+   would make fields or a line of their own there, which would be read as another mod's), and UTF-8 text. A mod with code
+   whose name, or a code file's, is not is never accepted (its code is "unnamed"), and the build leaves its lines out */
+static int listable(const char *name) { return !strpbrk(name, "\t\r\n") && mods_list_utf8(name); }
+static int code_hashed(const Mod *m) { return !strncmp(m->code, "fnv1a64:", 8); }
 
 /* The hash of a mod's code, as mods.json's "accepted" keeps it and nx2/exefs_patches.py code_hash makes it: FNV-1a (64-bit)
    over each code file of its exefs folder (a patch file, .ips or .pchtxt; a code module, subsdk*: any case), in the order of
    their names' bytes, each as its name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes. "fnv1a64:" and 16
-   lower-case hex digits into m->code; "" with no code file; "unreadable" when one cannot be read or is over CODE_FILE_MAX. Not a defence against a mod made to collide: one that can change
-   the mod's files can change mods.json too. It says only that the code is the one the player accepted */
+   lower-case hex digits into m->code; "" with no code file; "unreadable" when one cannot be read or is over CODE_FILE_MAX;
+   "unnamed" when a code file's name is not listable (no file is read). Not a defence against a mod made to collide: one that
+   can change the mod's files can change mods.json too. It says only that the code is the one the player accepted */
 static void code_hash(Mod *m) {
     m->code[0] = 0, m->code_patches = m->code_modules = 0;
     if (!m->exefs) return;
@@ -593,9 +603,12 @@ static void code_hash(Mod *m) {
     FindClose(f);
     qsort(names, (size_t)n, sizeof *names, name_cmp);
     uint64_t h = 0xcbf29ce484222325ull;
-    int ok = n > 0;
-    for (int i = 0; i < n; i++) {
+    int ok = n > 0, named = 1;
+    for (int i = 0; i < n; i++) {   /* (what its code is, all of it: the warning counts them) */
         is_patch_file(names[i]) ? m->code_patches++ : m->code_modules++;
+        named &= listable(names[i]);
+    }
+    for (int i = 0; i < n && named; i++) {
         snprintf(path, sizeof path, m->patch_set ? "%s/%s" : "%s/exefs/%s", m->path, names[i]);
         for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
         FILE *in = fopen(path, "rb");
@@ -626,7 +639,8 @@ static void code_hash(Mod *m) {
     }
     for (int i = 0; i < n; i++) free(names[i]);
     free(names);
-    if (ok) snprintf(m->code, sizeof m->code, "fnv1a64:%016llx", (unsigned long long)h);
+    if (n && !named) snprintf(m->code, sizeof m->code, "unnamed");
+    else if (ok) snprintf(m->code, sizeof m->code, "fnv1a64:%016llx", (unsigned long long)h);
     else if (n) snprintf(m->code, sizeof m->code, "unreadable");
 }
 
@@ -638,9 +652,12 @@ static const char *built_line(const char *built, const char *want) {
 }
 /* The migration from the builds before the warning: a mod whose every patch file (as it is now) the last build put into the
    game (exefs_patches.txt: code, data, or nothing to apply in this version), so the player had it on and runs its code
-   already. Only for an entry without "accepted"; nx2/exefs_patches.py taken_before is the same rule for the build */
+   already. Only for an entry without "accepted", and only from a list a build before wrote: one that does not start with
+   LIST_HEADER (a list of these builds is never a way to take a mod's code unasked, whatever names it holds);
+   nx2/exefs_patches.py taken_before is the same rule for the build */
 static int built_before(const Mod *m, const char *built) {
-    if (!built || !m->code_patches || m->code_modules) return 0;
+    if (!built || !strncmp(built, LIST_HEADER, strlen(LIST_HEADER)) || !m->code_patches || m->code_modules || !listable(m->name))
+        return 0;
     char pat[MAX_PATH];
     snprintf(pat, sizeof pat, m->patch_set ? "%s\\*" : "%s\\exefs\\*", m->path);
     WIN32_FIND_DATAA fd;
@@ -674,12 +691,15 @@ static int check_code(char (*ids)[MAX_PATH + 8]) {
         Mod *m = &mods[i];
         code_hash(m);
         if (!m->code[0]) continue;
+        /* (a name mods.json cannot hold (not UTF-8: mod_id) or exefs_patches.txt cannot (listable): its acceptance could not be
+           kept, nor its files' lines told from another mod's. Never accepted, as a code file that cannot be read) */
+        if (!listable(m->name) || !ids || !ids[i][0]) snprintf(m->code, sizeof m->code, "unnamed");
         int entry = -1;
         for (int e = 0; ids && ids[i][0] && e < list.nmods && entry < 0; e++)
             if (!strcmp(list.mods[e].id, ids[i])) entry = e;
         char accepted[64] = "";
         const int has = entry >= 0 ? mods_list_mod_string(&list.mods[entry], "accepted", accepted, sizeof accepted) : -1;
-        const int hashed = !strncmp(m->code, "fnv1a64:", 8);   /* (else a code file could not be read: never accepted) */
+        const int hashed = code_hashed(m);   /* (else a code file could not be read, or a name not kept: never accepted) */
         if (hashed && has == 1 && !strcmp(accepted, m->code)) continue;
         if (hashed && has < 0 && !list_bad && built_before(m, built)) {
             m->accept_save = 1, taken++;
@@ -690,7 +710,10 @@ static int check_code(char (*ids)[MAX_PATH + 8]) {
         m->asks = 1, m->code_changed = has >= 0;
         hos_log("mods: %s: off: it changes the game's code (%d patch file%s, %d code module%s) and %s: the Mods tab asks first",
                 m->name, m->code_patches, m->code_patches == 1 ? "" : "s", m->code_modules, m->code_modules == 1 ? "" : "s",
-                has >= 0 ? "its code has changed since it was accepted" : "it has not been accepted");
+                !strcmp(m->code, "unnamed") ? "its folder's name or a code file's name is not UTF-8 text or holds a tab or a line "
+                                              "break, so it cannot be accepted"
+                : !hashed ? "a code file cannot be read or is over 64 MB, so it cannot be accepted"
+                : has >= 0 ? "its code has changed since it was accepted" : "it has not been accepted");
         m->enabled = 0;
     }
     free(built);
@@ -1031,8 +1054,9 @@ static void exefs_status(const char *game_dir) {
                 m->module_files++;
                 add_name(m->module_names, sizeof m->module_names, &m->module_listed, fd.cFileName);
                 int ok = 0;
-                /* (a code file that could not be hashed, or is too large, is not read again: the mod asks, and the build left it out) */
-                const uint32_t h = strcmp(m->code, "unreadable") ? fnv32_file(path, &ok) : 0;
+                /* (a code file that could not be hashed, or is too large, is not read again: the mod asks, and the build left it out;
+                   nor one of a mod whose names the list cannot hold: no line of the list is its) */
+                const uint32_t h = code_hashed(m) ? fnv32_file(path, &ok) : 0;
                 snprintf(want, sizeof want, "%s\t%s\t%08x\t", m->name, fd.cFileName, h);
                 const char *line = ok ? built_line(built, want) : NULL;
                 const char *kind = line ? line + strlen(want) : "";
@@ -1065,6 +1089,12 @@ static void exefs_status(const char *game_dir) {
             char path[MAX_PATH], want[MAX_PATH + 64];
             snprintf(path, sizeof path, m->patch_set ? "%s/%s" : "%s/exefs/%s", m->path, fd.cFileName);
             for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+            if (!strcmp(m->code, "unnamed")) {   /* (its names the list cannot hold: no line of it is this mod's, none is looked for) */
+                m->exefs_files++, m->exefs_waiting++;
+                hos_log("mods: %s: ExeFS %s: not applied: its mod's name or a code file's name is not UTF-8 text or holds a tab or a "
+                        "line break", m->name, fd.cFileName);
+                continue;
+            }
             int ok;
             const uint32_t h = fnv32_file(path, &ok);
             if (!ok) continue;
@@ -1894,6 +1924,13 @@ int hos_mod_code(int i, const char **warning) {
         snprintf(what, sizeof what, "%d code module%s", m->code_modules, m->code_modules == 1 ? "" : "s");
     else
         snprintf(what, sizeof what, "%d patch file%s", m->code_patches, m->code_patches == 1 ? "" : "s");
+    if (!strcmp(m->code, "unnamed")) {
+        snprintf(text, sizeof text, "This mod changes the game's code (%s in its exefs folder), and its folder's name or the name "
+                 "of one of those files is not UTF-8 text or holds a tab or a line break, so it cannot be accepted: Longshot could "
+                 "not keep that it was. Rename it, then start the game again.", what);
+        *warning = text;
+        return 1;
+    }
     if (strncmp(m->code, "fnv1a64:", 8)) {
         snprintf(text, sizeof text, "This mod changes the game's code (%s in its exefs folder), and one of those files cannot be "
                  "read now, or is over 64 MB, so it cannot be accepted. Check the files, then start the game again.", what);

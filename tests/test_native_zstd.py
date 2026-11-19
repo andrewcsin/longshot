@@ -17,6 +17,11 @@ zstd decoder over a small guest window, on frames made here with python-zstandar
 - every page changed is marked for the GPU mirror (HOS_WRITTEN) after its last change, and the virtual core is given up and
   taken back once a call with HOS_NATIVE_ZSTD=1, and unset where the renderer says 1 for its GPU (kept with =2, unset where
   it says 2, and unset before it can answer: the next call asks again); a value set wins over the renderer's;
+- HOS_AB flipping the switch at every other call (a stand-in hos_ab_value, as host/hos_ab.c's flip lands between two calls):
+  2 against 1 and 1 against 2, the mode in force set or, unset, the renderer's default for its GPU (and 2 before it can
+  answer), fed in chunks of 4 KB and at random, each call gives the core up or keeps it as its own value says and the
+  stream decodes as with either value alone; an A/B value of 0 is taken as 2 (the core kept, the stream still
+  on the host: a stream begun on libzstd can't go on in the lifted decoder);
 - a broken copy (the staging buffer's fill never stored) must fail.
 
 The game's whole-buffer decode (hos_zstd_frames for f_8010b380, HOS_NATIVE_ZSTD_FRAMES) on the same kinds of frames in one
@@ -59,6 +64,7 @@ BROKEN_ONCE = ("if (zs_publish(&mode, m) && m) " + F_LOG + "\n",
                "if (m) " + F_LOG + "\n        zs_publish(&mode, m);\n")   # (the old way: logged, then published)
 BROKEN_STORE = ("    int unset = -1;\n    return __atomic_compare_exchange_n(mode, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);\n",
                 "    __atomic_store_n(mode, m, __ATOMIC_RELAXED);\n    return 1;\n")   # (every first caller publishes and logs)
+BROKEN_AB = ('hos_ab_value("HOS_NATIVE_ZSTD", mode)', "mode")   # (the A/B never read: the value at the start every call)
 BROKEN_NOTE = ("    zs_unlock();\n    if (first) hos_log(", "    if (first) hos_log(")   # (logged under zs_lock...)
 BROKEN_NOTE2 = ('hos_log("zstd: a decode runs lifted: %s", why);\n}', 'hos_log("zstd: a decode runs lifted: %s", why);\n'
                 "    zs_unlock();\n}")   # (...and released after)
@@ -90,6 +96,7 @@ void zs_mark(const void *p, size_t n);
 int hos_vcore_away(void);
 void hos_vcore_back(void);
 void hos_log(const char *fmt, ...);
+int hos_ab_value(const char *name, int normal);
 ''' % BASE
 
 FIXTURE = r'''
@@ -109,6 +116,12 @@ void zs_mark(const void *p, size_t n) {
 int hos_vcore_away(void) { aways++; return 1; }
 void hos_vcore_back(void) { backs++; }
 void hos_log(const char *fmt, ...) { (void)fmt; }
+static int ab_reads;
+int hos_ab_value(const char *name, int normal) {   /* (host/hos_ab.c's flip at every other read; ZS_TEST_AB: the A/B's value) */
+    const char *e = getenv("ZS_TEST_AB");
+    if (!e || strcmp(name, "HOS_NATIVE_ZSTD")) return normal;
+    return ab_reads++ & 1 ? atoi(e) : normal;
+}
 #include "hos_zstd.c"
 int rx_option(int id, int otherwise) {   /* (the renderer: ZS_RENDERER_ZSTD's value for HOS_OPT_NATIVE_ZSTD, unset: no renderer) */
     const char *e = getenv("ZS_RENDERER_ZSTD");
@@ -201,6 +214,7 @@ uint8_t *zs_mem;
 void zs_mark(const void *p, size_t n) { (void)p, (void)n; }
 int hos_vcore_away(void) { return 1; }
 void hos_vcore_back(void) {}
+int hos_ab_value(const char *name, int normal) { (void)name; return normal; }   /* (host/hos_ab.c: no A/B here) */
 static int armed, b_done, stuck, n_on, n_note;
 static int (*fn)(Ctx *);
 static Ctx cb;
@@ -380,7 +394,7 @@ class Crash(Exception):
     pass
 
 
-def run(exe, tmp, ops, mode="1", pre=(), renderer=None):
+def run(exe, tmp, ops, mode="1", pre=(), renderer=None, ab=None):
     img = bytearray(SIZE)
     for a, b in pre:
         img[a - BASE:a - BASE + len(b)] = b
@@ -392,11 +406,14 @@ def run(exe, tmp, ops, mode="1", pre=(), renderer=None):
             parts.append(struct.pack("<QI", a, len(b)) + b)
         parts.append(struct.pack("<I8Q", len(x) == 8, *(list(x) + [0] * (8 - len(x)))))
     case.write_bytes(b"".join(parts))
-    env = {k: v for k, v in os.environ.items() if k not in ("HOS_NATIVE_ZSTD", "HOS_NATIVE_ZSTD_FRAMES", "ZS_RENDERER_ZSTD")}
+    env = {k: v for k, v in os.environ.items() if k not in ("HOS_NATIVE_ZSTD", "HOS_NATIVE_ZSTD_FRAMES", "ZS_RENDERER_ZSTD",
+                                                          "ZS_TEST_AB")}
     if mode is not None:   # (None: both switches unset, the default)
         env.update(HOS_NATIVE_ZSTD=mode, HOS_NATIVE_ZSTD_FRAMES=mode)
     if renderer is not None:   # (the renderer's default for this GPU, as HOS_OPT_NATIVE_ZSTD answers; None: no renderer)
         env.update(ZS_RENDERER_ZSTD=renderer)
+    if ab is not None:   # (the stand-in hos_ab_value gives HOS_NATIVE_ZSTD this value at every other read)
+        env.update(ZS_TEST_AB=ab)
     r = subprocess.run([str(exe), str(case), str(res)], env=env)
     if r.returncode:
         raise Crash("the fixture stopped with %#x" % (r.returncode & 0xFFFFFFFF))
@@ -424,21 +441,23 @@ class Checker:
             self.failed.append(what)
 
 
-def check_calls(chk, name, calls, mode="1"):
+def check_calls(chk, name, calls, mode="1", ab=None):
+    """ab: the A/B's value at every other call (each call of these streams reads the switch once), else mode's"""
     for k, (h, changed, unmarked, aways, backs, x0, *_) in enumerate(calls):
         chk(unmarked == 0, "%s: call %d changed %d page(s) without a mark after the change" % (name, k, unmarked))
         if h:
-            chk(aways == backs and aways == (1 if mode == "1" else 0) or (aways == backs == 0 and signed(x0) == -1),
+            away = (ab if ab is not None and k & 1 else mode) == "1"
+            chk(aways == backs and aways == (1 if away else 0) or (aways == backs == 0 and signed(x0) == -1),
                 "%s: call %d gave the core up %d times and took it back %d" % (name, k, aways, backs))
         else:
             chk(changed == 0, "%s: call %d left to the lifted code but wrote %d page(s)" % (name, k, changed))
 
 
-def good(chk, exe, tmp, name, data, frame, split, d=None, kind=None, seed=0, mode="1", renderer=None, expect=None):
+def good(chk, exe, tmp, name, data, frame, split, d=None, kind=None, seed=0, mode="1", renderer=None, expect=None, ab=None):
     pre = []
     dd = place(pre, 0, d, kind) if d else 0
-    calls, mem = run(exe, tmp, stream(0, frame, split, dd, s_init(0), seed), mode=mode, pre=pre, renderer=renderer)
-    check_calls(chk, name, calls, expect or mode)
+    calls, mem = run(exe, tmp, stream(0, frame, split, dd, s_init(0), seed), mode=mode, pre=pre, renderer=renderer, ab=ab)
+    check_calls(chk, name, calls, expect or mode, ab)
     chk(all(c[0] == 1 for c in calls), "%s: a call was not done on the host" % name)
     got = [signed(c[5]) for c in calls]
     chk(got[-1] == 0 and all(r >= 0 for r in got), "%s: results %s" % (name, got[-4:]))
@@ -559,6 +578,27 @@ def checks(exe, tmp, quick=False):
     good(chk, exe, tmp, "unset, the renderer cannot answer yet", text, compress(text), 4096, mode=None, renderer="0", expect="2")
     good(chk, exe, tmp, "=2 over the renderer's 1", text, compress(text), 4096, mode="2", renderer="1", expect="2")
     good(chk, exe, tmp, "=1 over the renderer's 2", text, compress(text), 4096, mode="1", renderer="2", expect="1")
+    return chk.failed
+
+
+# ---------------------------------------------------------------- HOS_AB flipping HOS_NATIVE_ZSTD between two calls
+def ab_checks(exe, tmp, quick=False):
+    """the failed checks' messages: the stand-in hos_ab_value flips the switch at every other call"""
+    chk = Checker()
+    text, mixed = synth("text", 200 << 10, 1), synth("mixed", 300 << 10, 3)
+    # (name, the switch, the renderer's default for its GPU, the mode in force, the A/B's value): the A/B flips whatever mode
+    # is in force, set or the renderer's default while the switch is unset
+    cases = (("=2 against 1", "2", None, "2", "1"), ("=1 against 2", "1", None, "1", "2"),
+             ("unset, the renderer's 1, against 2", None, "1", "1", "2"),
+             ("unset, the renderer's 2, against 1", None, "2", "2", "1"),
+             ("unset before the renderer can answer (2), against 1", None, "0", "2", "1"),
+             ("=2 against 0, taken as 2", "2", None, "2", "0"), ("=1 against 0, taken as 2", "1", None, "1", "0"))
+    for name, mode, renderer, expect, ab in cases[:1] if quick else cases:
+        good(chk, exe, tmp, "A/B %s, 4 KB chunks" % name, text, compress(text), 4096, mode=mode, renderer=renderer,
+             expect=expect, ab=ab)
+        if not quick:
+            good(chk, exe, tmp, "A/B %s, random chunks" % name, mixed, compress(mixed, 6, True), "random", seed=11,
+                 mode=mode, renderer=renderer, expect=expect, ab=ab)
     return chk.failed
 
 
@@ -707,6 +747,11 @@ def main():
         if failed:
             raise SystemExit("FAIL:\n  " + "\n  ".join(failed))
         print("PASS: the host's zstd stream decode answers, writes and marks as the game's wrapper does")
+        failed = ab_checks(exe, tmp)
+        if failed:
+            raise SystemExit("FAIL:\n  " + "\n  ".join(failed))
+        print("PASS: HOS_AB flipping HOS_NATIVE_ZSTD between two calls: each call keeps or gives up the core as its value "
+              "says, the streams decode the same, an A/B value of 0 is taken as 2")
         failed = frames_checks(exe, tmp)
         if failed:
             raise SystemExit("FAIL:\n  " + "\n  ".join(failed))
@@ -718,6 +763,7 @@ def main():
               "the switch and each fallback once, outside zs_lock")
         for what, fault, run_checks in (("staging fill never stored", BROKEN, checks),
                                         ("whole-buffer DDict not passed", BROKEN_F, frames_checks),
+                                        ("the A/B never read", BROKEN_AB, ab_checks),
                                         ("switch published after its log line", BROKEN_ONCE, conc_checks),
                                         ("switch always stored, every first caller logs", BROKEN_STORE, conc_checks),
                                         ("fallback logged under zs_lock", [BROKEN_NOTE, BROKEN_NOTE2], conc_checks)):

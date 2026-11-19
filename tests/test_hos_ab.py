@@ -23,7 +23,8 @@ across a flip not a transition, the name not checked, a period of 0 accepted, a 
 
 The wiring's safety under flips, with the existing check of that switch run while hos_ab_value flips at every call:
 tests/test_collect_wide.py's 400 rounds of random marks and ranges (every walk's pages, their order and the marks left those
-of a plain walk, the 256-mark step and the 32-mark one taking turns).
+of a plain walk, the 256-mark step and the 32-mark one taking turns). HOS_NATIVE_ZSTD's flips between two decode calls are
+run in tests/test_native_zstd.py.
 The places of the calls (hos_ab_start before the game's threads, hos_ab_present before each renderer dispatch, hos_ab_end in
 hos_close_finish, hos_ab_frame before the Mods callbacks in vk_host) and the list of wired switches are read from the source.
 
@@ -342,6 +343,10 @@ BROKEN_C = [
 WIRED = {
     # (read at each walk of the write marks; the pages found, their order and the marks cleared are the same either way)
     "HOS_COLLECT_WIDE": "host/rx_backend.c",
+    # (read at each stream decode call on the host: 1 gives the virtual core up and takes it back within the call, 2 keeps
+    # it; nothing else differs. 0, the lifted decoder, is read once and never flipped: a stream begun on libzstd can't go on
+    # lifted. tests/test_native_zstd.py decodes streams with the value flipping at every other call)
+    "HOS_NATIVE_ZSTD": "host/hos_zstd.c",
     # (read at each barrier sleep and each OR's wake; the game's loop looks at its masks again after a wait or a sleep alike,
     # and a wake skipped while off costs a waiter its 1 ms timeout at most)
     "HOS_OOT_BARRIER_WAIT": "host/oot_barrier.c",

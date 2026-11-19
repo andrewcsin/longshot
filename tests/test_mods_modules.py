@@ -1,26 +1,39 @@
-"""Game-free: a mod's code modules (host/mods.c exefs_module, exefs_status, mod_text). A mod made for the console or an emulator
-may ship a compiled code module in its exefs folder (subsdk0 to subsdk9, or the game's main, rtld or sdk replaced whole).
-Longshot compiles the game's code ahead of time and runs no module, so such a module does nothing; before, the mod was
-listed and that part was silently left out. Now the log names each module and the Mods tab's two lines say it is not loaded.
+"""Game-free: a mod's code modules on the Mods tab and in the log (host/mods.c exefs_module, exefs_status, mod_text). A mod's
+exefs folder may hold code modules (subsdk0 to subsdk9), which the build builds into the game or leaves out with why
+(nx2/exefs_modules.py), writing a line for each into exefs_patches.txt as for a patch file; or the game's own main, rtld or
+sdk replaced whole, which nothing can load. The game reads each module's state from that line, as a patch file's.
 
-host/mods.c as it is (with host/zs.c, host/restbl.c and zstd's decoder) over made-up folders, no game data: Windows' own file
-calls on Windows, host/posix's on Linux. Checks:
+host/mods.c as it is (with host/zs.c, host/restbl.c, host/mods_list.c and zstd's decoder) over made-up folders and a made-up
+exefs_patches.txt, no game data: Windows' own file calls on Windows, host/posix's on Linux. Checks:
 
-- a mod with only a module: listed, its lines name the module, say it is not loaded and that the mod does nothing here;
-- a module beside a built patch file and RomFS files: both counted, the note says the patches may do nothing without it;
-- module names in any case, two at once; main.npdm, subsdk10, subsdk9.stub, a folder named subsdk1 and a text file are
-  not modules; a mod with cheats is not said to do nothing;
-- a patch-only mod and a RomFS-only mod say nothing of modules; a mod switched off keeps the note;
+- a module the build built in: "built into the game", no note;
+- a module the build left out beside a built patch file and RomFS files: the line's reason in the note, and that the patches
+  may do nothing without it;
+- a module the list does not have yet: not in the game yet (build again); the same for one the build left out as not
+  accepted then and accepted since; module names in any case; main.npdm, subsdk10, subsdk9.stub, a folder named subsdk1
+  and a text file are not modules; a replaced main by its name alone, "cannot be loaded"; a mod with cheats or a module
+  waiting is not said to do nothing;
+- a patch-only mod and a RomFS-only mod say nothing of modules; a mod with only a replaced rtld, switched off: "cannot be
+  loaded" and "does nothing here";
+- a mod switched off: its built-in module stays in the game until it is built again, counted in the log's "stay in it until
+  it is built again" with the module line of a mod that is gone; one not built in is "not built in while it is off";
+- a mod whose code is not accepted: the warning's note, no module state of its own, and the log says why;
+- ten modules and the three game modules in one mod: every name in the detail line; on Linux, four more in another case,
+  said as "and 4 more" (the names that do not fit are counted, not dropped);
 - one log line per module, naming the mod and the file.
 
 python -I -B tests/test_mods_modules.py [--cc gcc]
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "nx2"))
+import exefs_patches  # noqa: E402  (code_hash: mods.json's "accepted", as host/mods.c makes it)
 
 RUN_ALL_ARGS = ["--cc", "gcc"]
 
@@ -141,12 +154,12 @@ def main():
         exe = game / ("longshot.exe" if WINDOWS else "longshot")
         build(a.cc, tmp, exe)
         m = game / "mods"
-        module = b"NSO0" + bytes(60)   # (made-up bytes: only the file's name makes it a module)
-        put(m / "01-module-only/exefs/subsdk9", module)
+        module = b"NSO0" + bytes(60)   # (made-up bytes: the build's line says what became of it)
         patch = b"PATCH" + b"EOF"
-        put(m / "02-module-and-patch/exefs/subsdk9", module)
-        put(m / "02-module-and-patch/exefs/0123456789ABCDEF.ips", patch)
-        put(m / "02-module-and-patch/romfs/Example/a.txt", b"made up\n")
+        put(m / "01-built/exefs/subsdk9", module)
+        put(m / "02-left-out/exefs/subsdk9", module + b"\1")
+        put(m / "02-left-out/exefs/0123456789ABCDEF.ips", patch)
+        put(m / "02-left-out/romfs/Example/a.txt", b"made up\n")
         for name in ("main", "SUBSDK0", "main.npdm", "subsdk10", "subsdk9.stub", "readme.txt"):
             put(m / "03-several/exefs" / name, module)
         (m / "03-several/exefs/subsdk1").mkdir()
@@ -154,40 +167,62 @@ def main():
         put(m / "04-patch-only/exefs/new.ips", patch)
         put(m / "05-romfs-only/romfs/Example/b.txt", b"made up\n")
         put(m / "06-switched-off/exefs/rtld", module)
+        put(m / "07-off-built/exefs/subsdk7", module)
+        put(m / "08-off-waiting/exefs/subsdk7", module)
+        put(m / "09-not-accepted/exefs/subsdk7", module)
+        put(m / "10-accepted-since/exefs/subsdk7", module)
+        for i in range(10):
+            put(m / "11-many/exefs" / ("subsdk%d" % i), module)
+        for name in ("main", "sdk", "rtld") + (() if WINDOWS else ("SUBSDK0", "SUBSDK1", "SUBSDK2", "SUBSDK3")):
+            put(m / "11-many/exefs" / name, module)
         put(m / "-off-by-name/exefs/subsdk9", module)
-        (game / "exefs_patches.txt").write_text("# made up\n02-module-and-patch\t0123456789ABCDEF.ips\t%08x\tcode\t\n" % fnv32(patch),
-                                                encoding="utf-8")
-        (game / "longshot_mods.txt").write_text("off 06-switched-off\n", encoding="utf-8")
+
+        def line(mod, f, data, kind, note=""):
+            return "%s\t%s\t%08x\t%s\t%s\n" % (mod, f, fnv32(data), kind, note)
+        why = "it changes the game's code while the game runs (MapProcessMemory): not possible in a translated game"
+        (game / "exefs_patches.txt").write_text(
+            "# made up\n" + line("01-built", "subsdk9", module, "module") +
+            line("02-left-out", "0123456789ABCDEF.ips", patch, "code") + line("02-left-out", "subsdk9", module + b"\1", "unsupported", why) +
+            line("07-off-built", "subsdk7", module, "module") + line("10-accepted-since", "subsdk7", module, "unaccepted",
+                                                                     "not accepted yet: the Mods tab asks first") +
+            line("99-gone", "subsdk7", module, "module"), encoding="utf-8")
+
+        def entry(name, on=True, accept=True):
+            h = exefs_patches.code_hash(str(m / name))
+            return dict({"id": "local/" + name, "enabled": on}, **({"accepted": h} if accept and h else {}))
+        listed = [entry("01-built"), entry("02-left-out"), entry("03-several"), entry("04-patch-only"), entry("05-romfs-only"),
+                  entry("06-switched-off", False), entry("07-off-built", False), entry("08-off-waiting", False),
+                  entry("09-not-accepted", accept=False), entry("10-accepted-since"), entry("11-many")]
+        (game / "mods.json").write_text(json.dumps({"mods": listed}), encoding="utf-8")
         env = dict(os.environ, HOS_MODS=str(m), TEST_ROMFS=str(game / "romfs"), TEST_GAME_EXE=str(exe))
         r = subprocess.run([str(exe)], env=env, cwd=game, capture_output=True, text=True, timeout=60)
         check(r.returncode == 0, "the fixture failed (exit %d)\n%s%s" % (r.returncode, r.stdout, r.stderr))
         out = r.stdout
         mods = {}
-        for line in out.splitlines():
-            if line.startswith("mod "):
-                name, on, detail, note = line[4:].split("|")
+        for text in out.splitlines():
+            if text.startswith("mod "):
+                name, on, detail, note = text[4:].split("|")
                 mods[name] = (on == "1", detail, note)
-        check(set(mods) == {"01-module-only", "02-module-and-patch", "03-several", "04-patch-only", "05-romfs-only",
-                            "06-switched-off"}, "the mods listed: %s\n%s" % (sorted(mods), out))
+        check(set(mods) == {"01-built", "02-left-out", "03-several", "04-patch-only", "05-romfs-only", "06-switched-off",
+                            "07-off-built", "08-off-waiting", "09-not-accepted", "10-accepted-since", "11-many"},
+              "the mods listed: %s\n%s" % (sorted(mods), out))
 
-        on, detail, note = mods["01-module-only"]
-        check(on and detail == "ExeFS: a code module (subsdk9).", "a module only, its detail: %r" % detail)
-        check(note == "Its code module (subsdk9) is not loaded: Longshot cannot run code modules, only ExeFS patch files. "
-                      "This mod does nothing here.", "a module only, its note: %r" % note)
+        on, detail, note = mods["01-built"]
+        check(on and detail == "ExeFS: 1 code module (subsdk9), built into the game." and note == "",
+              "a module built in: %r %r" % (detail, note))
 
-        on, detail, note = mods["02-module-and-patch"]
-        check("ExeFS: 1 patch file, built into the game." in detail and "ExeFS: a code module (subsdk9)." in detail
-              and detail.startswith("RomFS: 1 file"), "a module and a patch, its detail: %r" % detail)
-        check("Its code module (subsdk9) is not loaded" in note and "Its patch files may do nothing without it." in note
-              and "does nothing here" not in note, "a module and a patch, its note: %r" % note)
+        on, detail, note = mods["02-left-out"]
+        check("ExeFS: 1 patch file, built into the game." in detail and "ExeFS: 1 code module (subsdk9)." in detail
+              and detail.startswith("RomFS: 1 file"), "a module left out beside a patch, its detail: %r" % detail)
+        check("1 code module is left out by the build: " + why + "." in note and "Its patch files may do nothing without it." in note
+              and "does nothing here" not in note and "cannot be loaded" not in note, "a module left out, its note: %r" % note)
 
         on, detail, note = mods["03-several"]
-        names = detail[detail.index("(") + 1:detail.index(")")].split(", ") if "(" in detail else []
-        check(detail.startswith("ExeFS: code modules (") and sorted(names) == ["SUBSDK0", "main"],
-              "two modules, the rest not: %r" % detail)
-        check("Cheats: no file for this game version." in detail, "two modules, its cheats folder: %r" % detail)
-        check(note.startswith("Its code modules (") and ") are not loaded: Longshot cannot run code modules" in note
-              and "does nothing here" not in note and "without" not in note, "two modules, its note: %r" % note)
+        check(detail.startswith("ExeFS: 1 code module (SUBSDK0). ExeFS: replaces the game's main (cannot be loaded).") and
+              "Cheats: no file for this game version." in detail, "a module waiting and a replaced main: %r" % detail)
+        check(note.startswith("1 code module is not in the game yet: build the game again (Longshot Builder) to build it in. ") and
+              "Its replacement of the game's own module cannot be loaded" in note and "does nothing here" not in note,
+              "a module waiting and a replaced main, its note: %r" % note)
 
         for name in ("04-patch-only", "05-romfs-only"):
             on, detail, note = mods[name]
@@ -196,18 +231,52 @@ def main():
                                           "apply it.", "a patch only, its note: %r" % mods["04-patch-only"][2])
 
         on, detail, note = mods["06-switched-off"]
-        check(not on and detail == "ExeFS: a code module (rtld)." and "Its code module (rtld) is not loaded" in note,
-              "a mod switched off: %r %r" % (detail, note))
+        check(not on and detail == "ExeFS: replaces the game's rtld (cannot be loaded)." and
+              note == "Its replacement of the game's own module cannot be loaded: Longshot compiles the game's code ahead of time. "
+                      "This mod does nothing here.", "a replaced rtld, switched off: %r %r" % (detail, note))
 
-        logged = sorted(line for line in out.splitlines() if "a code module: not loaded" in line)
-        want = sorted("log: mods: %s: ExeFS %s: a code module: not loaded" % (mod, f)
-                      for mod, f in (("01-module-only", "subsdk9"), ("02-module-and-patch", "subsdk9"), ("03-several", "main"),
-                                     ("03-several", "SUBSDK0"), ("06-switched-off", "rtld")))
-        check(len(logged) == len(want) and all(line.startswith(w) for line, w in zip(logged, want)),
-              "the log's module lines:\n%s" % "\n".join(logged))
+        on, detail, note = mods["07-off-built"]
+        check(not on and detail == "ExeFS: 1 code module (subsdk7), built into the game." and
+              note == "Its code modules stay in the game until it is built again.", "a built-in module switched off: %r %r" % (detail, note))
+        on, detail, note = mods["08-off-waiting"]
+        check(not on and detail == "ExeFS: 1 code module (subsdk7)." and note == "Its code module is not built in while it is off.",
+              "a module switched off before a build: %r %r" % (detail, note))
+        on, detail, note = mods["09-not-accepted"]
+        check(not on and detail == "ExeFS: 1 code module (subsdk7)." and note.startswith("It changes the game's code. Off until you "
+              "accept its warning") and "not in the game yet" not in note and "nothing" not in note,
+              "a module whose mod is not accepted: %r %r" % (detail, note))
+        on, detail, note = mods["10-accepted-since"]
+        check(on and note == "1 code module is not in the game yet: build the game again (Longshot Builder) to build it in.",
+              "a module the build left out as not accepted, accepted since: %r" % note)
+
+        on, detail, note = mods["11-many"]
+        names = detail[detail.index("(") + 1:detail.index(")")]
+        more = "" if WINDOWS else " and 4 more"   # (ten names fill the line's room: the rest are counted)
+        shown = (names[:-len(more)] if more else names).split(", ")
+        every = ["subsdk%d" % i for i in range(10)] + ([] if WINDOWS else ["SUBSDK0", "SUBSDK1", "SUBSDK2", "SUBSDK3"])
+        check(detail.startswith("ExeFS: %d code modules (" % len(every)) and names.endswith(more) and len(shown) == 10 and
+              len(set(shown)) == 10 and set(shown) <= set(every), "ten modules and more, their names: %r" % detail)
+        game_names = detail[detail.index("replaces the game's ") + 20:detail.index(" (cannot be loaded)")]
+        check(sorted(game_names.split(", ")) == ["main", "rtld", "sdk"], "the three game modules replaced: %r" % detail)
+
+        logged = sorted(text for text in out.splitlines() if ": a code module: " in text or "replaces the game's own module" in text)
+        want = sorted([("01-built", "subsdk9", "built into the game"),
+                       ("02-left-out", "subsdk9", "left out by the build: it cannot be built in: " + why),
+                       ("03-several", "SUBSDK0", "not in the game yet"), ("03-several", "main", None),
+                       ("06-switched-off", "rtld", None),
+                       ("07-off-built", "subsdk7", "built into the game: it stays there while its mod is off"),
+                       ("08-off-waiting", "subsdk7", "not built in: its mod is off"),
+                       ("09-not-accepted", "subsdk7", "not built in: its mod's warning is not accepted"),
+                       ("10-accepted-since", "subsdk7", "not in the game yet")])
+        for mod, f, said in want:
+            start = "log: mods: %s: ExeFS %s: %s" % (mod, f, ("a code module: " + said) if said else "replaces the game's own module")
+            check(any(text.startswith(start) for text in logged), "no log line %r in:\n%s" % (start, "\n".join(logged)))
+        check(sum(text.startswith("log: mods: 11-many: ") for text in logged) == (13 if WINDOWS else 17), "a log line a module of 11-many")
+        check("log: mods: 2 ExeFS files (patch files and code modules) built into the game belong to mods that are off or gone" in out,
+              "the built-in modules of a mod switched off and of a gone mod are not counted as staying until a build:\n" + out)
         check("-off-by-name: ExeFS" not in out, "a mod off by its name was looked into")
-    print("PASS: code modules: named in the log and on the Mods tab (one, several, beside patches, switched off); main.npdm, "
-          "subsdk10, .stub, a folder and a text file are not modules; patch-only and RomFS-only mods unchanged")
+    print("PASS: code modules on the Mods tab and in the log by the build's list: built in, left out with why, waiting, off, "
+          "not accepted, accepted since, stays until a build, a replaced main/rtld cannot be loaded, many names counted")
 
 
 if __name__ == "__main__":

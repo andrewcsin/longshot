@@ -1,6 +1,7 @@
 // TEST MOD, NEVER TO BE PUBLISHED. It breaks the API's rules on purpose, so its tests can check that each
 // misdeed becomes the fault the docs promise (docs/modding/scripting.md#errors) without taking the test runner down.
-// Nothing here is an example to follow.
+// Nothing here is an example to follow. Plain JavaScript on purpose, unlike the other examples: TypeScript would mark
+// its wrong-typed calls, which are the point (README.md).
 //
 // The test picks a misdeed by putting Link in a map of that name: every update, the mod does what the map's name says.
 

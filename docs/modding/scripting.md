@@ -18,6 +18,7 @@ The tables marked *from the schema* below are written by the API's generator, as
 and the [permission table](permissions.md), so they always say what the API really has.
 
 **Contents:** [What a script mod is](#what-a-script-mod-is) · [Getting started](#getting-started) ·
+[Plain JavaScript](#plain-javascript) ·
 [Testing with the fake game](#testing-with-the-fake-game) · [The dev loop](#the-dev-loop) ·
 [The API](#the-api) · [Worked examples](#worked-examples) · [Permissions](#permissions) ·
 [When your code runs](#when-your-code-runs-phases-and-threads) · [Supporting several game builds](#supporting-several-game-builds) ·
@@ -29,22 +30,32 @@ and the [permission table](permissions.md), so they always say what the API real
 A mod is a folder with a manifest, `mod.json`. A **script mod** also carries JavaScript: ES modules that run inside
 the game, each mod in its own sandboxed interpreter, and reach the game only through the API's modules
 (`import { update } from "longshot/game"`), and only with the permissions the player granted. There is no global to
-reach for: what a module does not import, it does not touch. You can write the script in TypeScript and compile it,
-or write plain JavaScript and skip the build step altogether.
+reach for: what a module does not import, it does not touch. Write the script in TypeScript, which `longshot-mod build`
+compiles to JavaScript, or in plain JavaScript and skip the build step altogether.
 
 The game never compiles TypeScript and does not need Node. Node is only for your own tools: the type checker, the
-`longshot-mod` command and its fake game.
+`longshot-mod` command (build, test, check, pack) and its fake game.
 
 ## Getting started
+
+Write a mod in **TypeScript**: the editor and `tsc` know the whole API, so a misspelt call, a missing permission's
+function or a `null` map is red before anything runs. The game runs JavaScript only, so `longshot-mod build` compiles
+your TypeScript to the JavaScript the game loads; `longshot-mod test` compiles it on the fly, so there is no build
+between an edit and a test. (A mod can also be [plain JavaScript](#plain-javascript), with no build at all.)
 
 ### The folder
 
 ```
 heart-log/
-  mod.json          the manifest
-  main.js           the entry module (or src/main.ts, compiled to main.js)
+  mod.json            the manifest; its "entry" is the built file, dist/main.js
+  package.json        typescript, @longshot/api and @longshot/mod-tools as devDependencies
+  tsconfig.json       the settings below
+  src/
+    main.ts           the entry module's source
   test/
-    hearts.test.js  tests, run by longshot-mod test
+    hearts.test.ts    tests, run by longshot-mod test against the fake game
+  dist/
+    main.js           made by longshot-mod build: what the game loads (and what a package holds)
 ```
 
 The repository has this mod complete in [`modapi/examples/heart-log`](../../modapi/examples/heart-log): copy it to
@@ -60,7 +71,7 @@ start. [The other examples](examples.md) show timers, flags, dependencies and wh
   "license": "GPL-3.0-or-later",
   "api": "0.1",
   "runtime": "js",
-  "entry": "main.js",
+  "entry": "dist/main.js",
   "game": { "builds": ["*"] },
   "permissions": ["state.read"],
   "requires": ["player.state.life", "player.state.maxLife"]
@@ -71,7 +82,7 @@ start. [The other examples](examples.md) show timers, flags, dependencies and wh
 |---|---|
 | `id` | `owner/name`. Before you publish, the owner is `local`; on the portal it is your account |
 | `api` | The API version you wrote for: `version.api` in the game, the version of `@longshot/api` in `package.json`. The game checks it before it reads a line of your code: while the API is 0.x, a mod written for another minor version stays off, and the log and the Mods tab say so (never an import that fails) |
-| `runtime`, `entry` | `"js"` and the module that runs first |
+| `runtime`, `entry` | `"js"` and the module that runs first, as the game finds it: the **built** file, `dist/main.js` for `src/main.ts` |
 | `permissions` | What the mod needs, from the [permission table](#permissions). The player is asked for these when enabling it |
 | `requires` | [Features](#supporting-several-game-builds) the mod cannot run without: on a game build that lacks one, the mod stays off and says why |
 
@@ -81,12 +92,14 @@ The full manifest (dependencies, settings, saves, multiplayer) is in the
 
 ### The script
 
-```js
+`src/main.ts`:
+
+```ts
 import { update } from "longshot/game";
 import player from "longshot/player";
 import log from "longshot/log";
 
-let last = null;
+let last: number | null = null;
 
 update.on(() => {
   const p = player.state();
@@ -108,23 +121,60 @@ Every module of the API has named exports and a default export, its namespace ob
 "longshot/log"; log.info(...)` and `import { info } from "longshot/log"; info(...)` are the same function. Use
 whichever reads better.
 
-A mod imports its own files by relative path, with the extension: `import { format } from "./format.js"`. Nothing
-else resolves: no `node:` modules, no bare npm names, no `longshot/...` module this API version does not have, and no
-`import()`: a mod's modules are its static imports. npm libraries that are plain JavaScript can be bundled into the
-mod by a build step (esbuild); the bundled script may be at most 2 MB.
+A mod imports its own files by relative path, **naming the built file**, with its extension:
+`import { format } from "./format.js"` in `src/main.ts` imports `src/format.ts`, which the build makes into
+`dist/format.js` beside `dist/main.js`. Nothing else resolves: no `node:` modules, no bare npm names, no
+`longshot/...` module this API version does not have, and no `import()`: a mod's modules are its static imports. npm
+libraries that are plain JavaScript can be bundled into the mod by a build step (esbuild, not part of `longshot-mod
+build` yet); the bundled script may be at most 2 MB.
 
-### Types for TypeScript and the editor
+### TypeScript settings
 
 `@longshot/api` holds `longshot.d.ts`, the whole API as TypeScript module declarations (`declare module
 "longshot/game"` and the rest) with every member's permission, version and errors in its documentation. Generated
-from the same schema as the game's own bindings, it cannot disagree with them. With it in `devDependencies`:
+from the same schema as the game's own bindings, it cannot disagree with them. `tsconfig.json`:
 
-```json
-{ "compilerOptions": { "types": ["@longshot/api"], "target": "ES2023", "module": "ES2022", "strict": true, "noEmit": true } }
+```jsonc
+{
+  "compilerOptions": {
+    "target": "ES2023",                 // the language QuickJS-ng runs in the game (spec 7.2)
+    "lib": ["ES2023", "ESNext.Disposable"], // the language alone (and `using`): no DOM, no Node, as in the game
+    "module": "NodeNext",               // ES modules, imports naming the built file with its extension
+    "moduleDetection": "force",         // every file is a module, as the game loads it
+    "moduleResolution": "NodeNext",
+    "types": ["@longshot/api"],         // the API's modules: "longshot", "longshot/game"...
+    "strict": true,
+    "isolatedModules": true,            // each file compiles alone, as the build compiles it
+    "verbatimModuleSyntax": true,       // a type-only import says so (import type)
+    "erasableSyntaxOnly": true,         // no enum, namespace or parameter property: Node's type stripping takes it too
+    "noEmit": true                      // tsc checks; longshot-mod build writes dist/
+  },
+  "include": ["src", "test", "longshot-env.d.ts"]
+}
 ```
 
-and `tsc` (or your editor) marks a wrong call red before anything runs. The file is also in this repository, at
-[`modapi/packages/api/longshot.d.ts`](../../modapi/packages/api/longshot.d.ts).
+`package.json` (`"type": "module"`, which `NodeNext` needs):
+
+```json
+{
+  "name": "heart-log",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "longshot-mod build",
+    "check": "longshot-mod check",
+    "test": "longshot-mod test",
+    "pack": "longshot-mod pack"
+  },
+  "devDependencies": {
+    "@longshot/api": "file:../Longshot/modapi/packages/api",
+    "@longshot/mod-tools": "file:../Longshot/modapi/packages/mod-tools",
+    "typescript": "6.0.3"
+  }
+}
+```
+
+Then `npm install`, and your editor marks a wrong call red as you type.
 
 A field a game build can lack is typed `Opt<Feature, T>`: `T | null`, unless your manifest `requires` that feature.
 `longshot-mod types` writes `longshot-env.d.ts` beside `mod.json` from its `requires`, and with it in your project
@@ -144,15 +194,43 @@ declare module "longshot" {
 > **Not published yet.** `@longshot/api` and `@longshot/mod-tools` are not on a package registry while the API is a
 > preview, and nothing should fetch the `@longshot` scope from the public registry: nobody there owns it.
 > `npm create longshot-mod` (the spec's project template) does not exist yet either. Until they are published, point
-> your `package.json` at the folders of a Longshot checkout, **both** of them (the tools name the types as an optional
-> peer, which npm does not install for you):
->
-> ```json
-> "devDependencies": {
->   "@longshot/api": "file:../Longshot/modapi/packages/api",
->   "@longshot/mod-tools": "file:../Longshot/modapi/packages/mod-tools"
-> }
-> ```
+> your `package.json` at the folders of a Longshot checkout as above, **both** of them (the tools name the types as an
+> optional peer, which npm does not install for you).
+
+### Building
+
+```sh
+npm run build        # longshot-mod build: src/ to dist/
+```
+
+`longshot-mod build [folder]` compiles every `src/**/*.ts` (and `.mts`) to `dist/**/*.js` (and `.mjs`), one ES module
+per file, with your imports as you wrote them; a `.js` file in `src/` is copied as it is. It bundles nothing, within
+the mod or across mods. Each built file's first line says what it was built from and with. `dist/` belongs to the
+build: it is replaced every time. Then it links the built modules as the game will, without running them, so an import
+of a file the build did not make, or of a name a module does not export, fails here and not in the game.
+
+The compiler is, in this order:
+
+1. **The mod's own `typescript`** (from its `devDependencies`, found from the mod's folder), file by file with its
+   `transpileModule`, and the target from your `tsconfig.json` (`ES2023` when it names none; a newer target is
+   warned about, since the game's language is ES2023).
+2. **Node's own type stripping** (`module.stripTypeScriptTypes`, Node 22.13 or later, or 23.2 or later), when the mod
+   has no `typescript`. It only erases types, so it refuses an `enum`, a `namespace` or a parameter property
+   (`constructor(private x: number)`), saying so; `"erasableSyntaxOnly": true` above keeps you from writing them.
+3. Neither: the command stops with exit code 77 and says what to install.
+
+Type checking is not the build's job: `longshot-mod check` runs `tsc --noEmit` with your `tsconfig.json` (and checks
+`mod.json` and its entry). It needs the mod's `typescript`.
+
+### Plain JavaScript
+
+A mod can be plain JavaScript and skip all of the above: `mod.json`, a `main.js` beside it (`"entry": "main.js"`), and
+tests in `test/*.test.js`. Nothing is built; the game loads `main.js` as it is, `longshot-mod test` runs it as it is,
+and `longshot-mod pack` packs the folder. Write the same code without the types. To have the editor check it anyway,
+use the `tsconfig.json` above with `"allowJs": true`, `"checkJs": true` and `"include": ["*.js", "test"]`, and
+give types in JSDoc (`/** @type {number | null} */`). The example
+[`misbehaving`](../../modapi/examples/misbehaving) is plain JavaScript on purpose: it passes the API wrong types,
+which TypeScript would mark.
 
 ## Testing with the fake game
 
@@ -166,19 +244,24 @@ script sees what it would see in the game (its own realm, only the `longshot` mo
 > described [below](#what-a-script-cannot-do) is the game's, not the fake game's.
 
 ```sh
-longshot-mod test              # in the mod's folder
+longshot-mod test              # in the mod's folder (npm test)
 longshot-mod test --filter hearts --echo
 longshot-mod types             # writes longshot-env.d.ts from mod.json's requires
 ```
 
 Without an install, from a Longshot checkout: `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log`.
 It needs Node 22 or later (a mod that uses `using` itself needs Node 24, whose JavaScript has it; TypeScript compiled
-for an older target turns `using` into calls that work on 22).
+for an older target turns `using` into calls that work on 22), and for a TypeScript mod a compiler: the mod's
+`typescript` after `npm install`, or Node 22.13 or later ([the compiler](#building)). TypeScript tests and the `src/`
+they load are compiled on the fly, in memory, with the same compiler as the build: no build first, and never a stale
+`dist/`. Without a compiler the command says so and exits 77.
 
-A test file is `test/<anything>.test.js`. Its default export maps each test's name to a function, which gets a
-fresh fake game for your mod (not started yet) and Node's `assert/strict`:
+A test file is `test/<anything>.test.ts` (or `.test.js` in a JavaScript mod). Its default export maps each test's name
+to a function, which gets a fresh fake game for your mod (not started yet) and Node's `assert/strict`. `satisfies
+Tests` types both:
 
-```js
+```ts
+import type { Tests } from "@longshot/mod-tools";
 export default {
   "logs the hearts once, then when they change": async (game, assert) => {
     game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
@@ -192,10 +275,10 @@ export default {
     game.revoke("state.read");
     await assert.rejects(game.start(), /PermissionError/);
   },
-};
+} satisfies Tests;
 ```
 
-Tests run in Node, not in the mod's sandbox, so they may use anything Node has. Make up map and flag names: tests,
+A test imports your own modules by their built name, as `src/` does: `import { count } from "../src/format.js"`. Tests run in Node, not in the mod's sandbox, so they may use anything Node has. Make up map and flag names: tests,
 like everything you publish, carry nothing taken from the game's files.
 
 ### The fake game
@@ -232,10 +315,26 @@ not do yet: workers, other mods (an `import "mod:..."` is refused), settings and
 
 ## The dev loop
 
+Today the loop is: edit, `longshot-mod test` (and your editor's red marks, or `longshot-mod check`), then
+`longshot-mod build` to try it in the game, and `longshot-mod pack` to share it.
+
+| Command | Does |
+|---|---|
+| `longshot-mod build [folder] [--check]` | `src/` to `dist/` ([Building](#building)). `--check`: compare `dist/` with a fresh build instead of writing it |
+| `longshot-mod test [folder] [--filter TEXT] [--echo]` | The tests in the fake game, TypeScript compiled on the fly |
+| `longshot-mod check [folder]` | `mod.json` and its entry, then `tsc --noEmit` with the mod's `typescript` |
+| `longshot-mod pack [folder] [--out FILE] [--with-source] [--no-build]` | Builds a TypeScript mod, then packs `<owner>.<name>_<version>.lsmod` |
+
+`longshot-mod pack` puts in `mod.json`, `dist/` and the mod's other files (assets, README, LICENSE), and leaves out
+`src/` (unless `--with-source`), `test/`, `node_modules/`, dot files, `package.json` and its lock files, and
+`tsconfig.json`. It checks every name against the rules of the game's archive reader ([packages](packages.md#what-the-reader-checks))
+and that the entry is in the package before it writes anything, and writes a plain zip (deflate, UTF-8 names, no time
+stamps, so the same files make the same package).
+
 Planned, not yet there: `longshot-mod dev` will watch your files, type-check, build into the game's `mods` folder and
 tell the running game to reload the mod, with errors and logs streamed back to the terminal; `longshot-mod lint` will
-compare the permissions your code uses with those it declares; `longshot-mod pack` will make the `.lsmod` package.
-Today the loop is: edit, `tsc --noEmit` if you use TypeScript, `longshot-mod test`.
+compare the permissions your code uses with those it declares. The game does not read source maps yet, so the build
+writes none.
 
 ## The API
 
@@ -514,8 +613,9 @@ of time) cannot be caught at all.
 
 ## Running it in the game
 
-Put the mod's folder in the game's `mods` folder (as `mods/<owner>/<name>/`, or anywhere a mod may be), or its package
-(a `.lsmod`, or a `.zip` with `mod.json` at its root). The game finds it at its next start and gives it a row in the
+Build it first (`longshot-mod build`: the game loads `dist/`, never `src/`), then put the mod's folder in the game's
+`mods` folder (as `mods/<owner>/<name>/`, or anywhere a mod may be), or its package from `longshot-mod pack` (a
+`.lsmod`, or a `.zip` with `mod.json` at its root). The game finds it at its next start and gives it a row in the
 Insert menu's Mods tab under its id. Then:
 
 1. **It is off until you turn it on.** A mod found for the first time stays off until the player has seen what it asks

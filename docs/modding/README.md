@@ -12,7 +12,8 @@ Two kinds of mod, at two stages:
 
 For script mod authors:
 
-- [The author's guide](scripting.md): getting started, testing with the fake game, the API with worked examples,
+- [The author's guide](scripting.md): getting started in TypeScript (or plain JavaScript), building, testing with the
+  fake game, packing, the API with worked examples,
   permissions, and when your code runs.
 - [The reference](reference.md): every namespace, function, event and type. Generated from the API's schema.
 - [Permissions](permissions.md): what each permission tells the player, and what needs it. Generated too.
@@ -20,8 +21,9 @@ For script mod authors:
   mod list, with the save slot), its quotas, when save data is committed, `save.loaded`, and migrating it.
 - [Writes](writes.md): changing the game with `state.write`: what a mod may write, the flags it may not, and what
   a write means for a save.
-- [The example mods](examples.md): six mods with their tests, from [`heart-log`](../../modapi/examples/heart-log),
-  a complete small mod, to a library with a mod that depends on it, and a test mod that breaks every rule.
+- [The example mods](examples.md): seven mods with their tests, all but one in TypeScript, from
+  [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that depends on it, and
+  a test mod that breaks every rule.
 
 For people working on Longshot itself: [The API schema](api-schema.md) explains how the API is defined, what is
 generated from it, and where the next namespaces go. [The hook sites](../hooks.md) are how the engine (and, later, a

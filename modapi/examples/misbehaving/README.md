@@ -4,6 +4,11 @@
 > purpose, so that its tests can check the fake game turns each misdeed into the fault the docs promise, and goes on.
 > Its `mod.json` says so in a field of its own (`x-test-only`) and has no `license`, which the portal requires.
 
+**It stays plain JavaScript on purpose**, while the other examples are TypeScript: it passes the API wrong types
+(`longshot.has(42)`, `game.flags.exists()` with no argument, an event that does not exist), which `tsc` and the editor
+mark as type errors, and those calls are exactly what its tests are for. It also shows that a plain JavaScript mod
+needs no build: its `entry` is `main.js`, loaded as it is.
+
 Each update, the mod does what the name of Link's map says (the tests pick the map):
 
 | Map | Misdeed | What it becomes |

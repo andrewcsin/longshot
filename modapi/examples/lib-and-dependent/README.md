@@ -4,7 +4,7 @@ Two mods, and the manifests around them that the resolver has to refuse or reord
 
 | Folder | Mod | What it is |
 |---|---|---|
-| [`lib/`](lib) | `local/example-lib` 1.2.0 | A small library: one helper, `count`, in [`format.js`](lib/format.js), exported by its entry. Needs no permission |
+| [`lib/`](lib) | `local/example-lib` 1.2.0 | A small library: one helper, `count`, in [`src/format.ts`](lib/src/format.ts), exported by its entry. Needs no permission |
 | [`dependent/`](dependent) | `local/example-dependent` 1.0.0 | Logs the rupees Link gains and spends. Depends on `"local/example-lib >= 1.1.0"` |
 | [`variants/`](variants) | (not mods) | The same manifests changed, for the resolver's cases below |
 
@@ -29,8 +29,12 @@ What it shows:
   | a cycle | [`lib-cyclic`](variants/lib-cyclic.json) (needs the dependent), `dependent` | both off: `cycle` |
   | the cycle broken with `~` | [`lib-unordered`](variants/lib-unordered.json) (`~ local/example-dependent`), `dependent` | both load, the library first |
 
+- **Two TypeScript modules, one import.** The library's entry imports `./format.js`: the name of the file the build
+  makes from `src/format.ts`, as the game will find it. Its tests import the helper the same way
+  (`../src/format.js`).
 - **Packing.** `tests/test_mod_examples.py` packs `lib/` and `dependent/` into `.lsmod` archives with Python's zipfile,
-  as [packages.md](../../../docs/modding/packages.md#making-a-package) shows, and checks that Longshot's archive reader
+  holding what `longshot-mod pack` puts in (`mod.json`, `dist/`, the README; not `src/`, tests or the npm and
+  TypeScript files), as [packages.md](../../../docs/modding/packages.md#making-a-package) shows, and checks that Longshot's archive reader
   takes them (and its manifest reader their `mod.json`), and refuses a copy with a `..` name or a name twice. It also
   checks that the resolve cases use exactly these files.
 
@@ -39,7 +43,12 @@ runs alone (the fake game does not resolve dependencies), logs each gain and spe
 screen, shows why it `requires` `player.state.rupees` (without it the rupees read null), and leaves the wallet out of
 its line on a build without `player.state.maxRupees` (a feature of its own, which the game does not read yet).
 
-Run them from the root of a Longshot checkout (Node 22 or later), one mod at a time:
+Both mods are TypeScript (`src/`, `test/*.test.ts`, `tsconfig.json`, `typescript` in their devDependencies). Their
+`dist/` is committed, built from `src/` (each file's first line says so), because the package check packs it with no
+compiler there; after changing `src/`, run `npm run build` in that mod's folder and commit `dist/` with it.
+
+Run the tests in each mod's folder after `npm install` (`npm test`; `npm run check` for the types), or from the root of a
+Longshot checkout with no install, on Node 22.13 or later, one mod at a time:
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib

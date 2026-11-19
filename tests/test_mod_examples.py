@@ -6,7 +6,9 @@ must refuse or reorder (variants/*.json). Its cases in tests/mod_vectors/resolve
 cannot drift from the example (test_mod_manifest.py runs them through the resolver).
 
 With a C compiler, the two mods are also packed into .lsmod archives with Python's zipfile, as docs/modding/packages.md
-tells authors to, and host/mod_archive.c's driver must take them (mod.json at the root, read back byte for byte and
+tells authors to, holding what `longshot-mod pack` puts in (modapi/packages/mod-tools/lib/pack.js: mod.json, the built
+dist/ and the other files; not src/, tests or the npm and TypeScript files). The mods are TypeScript: their dist/ is
+committed, so this needs no compiler (tests/test_modapi_schema.py compares it with a fresh build where one exists). And host/mod_archive.c's driver must take them (mod.json at the root, read back byte for byte and
 taken by host/mod_manifest.c, unpacked file for file), and refuse a tampered copy: one with a ".." name, one with a
 name twice. No game data.
 
@@ -56,13 +58,22 @@ def check_vectors():
     return failures
 
 
+# What `longshot-mod pack` leaves out at the top of a mod's folder (LEFT_OUT in modapi/packages/mod-tools/lib/pack.js).
+LEFT_OUT = {"src", "test", "tests", "node_modules", "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
+            "pnpm-lock.yaml", "bun.lockb", "tsconfig.json"}
+
+
 def pack_entries(folder):
-    """(name, bytes) for every file of a mod's folder, names relative to it with "/", as a package holds them"""
+    """(name, bytes) for every file `longshot-mod pack` puts in a package of a mod's folder, names relative to it with "/" """
     out = []
     for f in sorted(folder.rglob("*")):
         rel = f.relative_to(folder)
-        if f.is_file() and not any(p == "node_modules" or p.startswith(".") for p in rel.parts):
-            out.append((rel.as_posix(), f.read_bytes()))
+        if not f.is_file() or any(p == "node_modules" or p.startswith(".") for p in rel.parts):
+            continue
+        top = rel.parts[0]
+        if top in LEFT_OUT or (top.startswith("tsconfig.") and top.endswith(".json")) or rel.suffix in (".tsbuildinfo", ".lsmod"):
+            continue
+        out.append((rel.as_posix(), f.read_bytes()))
     return out
 
 
@@ -78,6 +89,12 @@ def check_packages(cc, tmp):
         folder = EXAMPLE / mod
         m = json.loads((folder / "mod.json").read_text(encoding="utf-8"))
         entries = pack_entries(folder)
+        names = [name for name, _ in entries]
+        if m["entry"] not in names:
+            failures.append("%s: its entry %s is not in what longshot-mod pack packs (%s): is dist/ committed?"
+                            % (m["id"], m["entry"], names))
+        if any(name.startswith("src/") or name.startswith("test/") for name in names):
+            failures.append("%s: src/ or test/ would be packed: %s" % (m["id"], names))
         pkg = tmp / ("%s_%s.lsmod" % (m["id"].replace("/", "."), m["version"]))
         pkg.write_bytes(archive.make(entries))
         for mode in ("open", "memory"):
@@ -109,7 +126,7 @@ def check_packages(cc, tmp):
                     failures.append("%s: %s unpacked differs" % (pkg.name, name))
         tampered = [
             ("a .. name", entries + [("../escape.js", b"export {};")], 'a "." or ".." part in ../escape.js'),
-            ("a name twice", entries + [("main.js", b"export {};")], "two entries named main.js"),
+            ("a name twice", entries + [(m["entry"], b"export {};")], "two entries named %s" % m["entry"]),
         ]
         for what, bad, want in tampered:
             path = tmp / ("tampered-" + pkg.name)

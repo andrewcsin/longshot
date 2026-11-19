@@ -3196,6 +3196,8 @@ Every new rule defaults to 0 and **absent means off**. Numbers in use today are 
 | 52 | `coop_damage` | **built (fixtures only):** 1 makes the damage each Link takes +20% for each extra member (at most 200%, a boss's fight 240%), with the cut-off part carried to the next hit; 0 and absent are off |
 | 56 | `coop_downed` | the down-but-not-out player (58 bleed seconds, 59 revive hold in tenths) |
 | 60 | `coop_voice` | proximity voice |
+| 61 | `coop_downed_spectate` | **engine only (`host/coop_downed.[ch]`, fixture only; not registered, no game calls it):** 1 lets a bled-out player watch a teammate and come back instead of being out; it counts only while 56 is on; 0 and absent are off |
+| 62 | none yet | **reserved, not taken:** the hearts a revive gives (1 to 80 quarter hearts; the engine's `revive_life`) |
 
 Presence bits (rule 99) in use: 1, 2, 4, 8, 16, 64. Reserved: 32 colours, 128 sounds, 256 Epona (`COOP_PRESENCE_SUPPORTED` widens with each).
 
@@ -3245,9 +3247,9 @@ it), and may turn the watching off: then a bled-out player is out and the game's
 (0 or absent: off; only 1 is on); 58 and 59 are the bleed-out seconds (10 to 240) and the revive hold in tenths of a second (5 to
 100); the hearts of a revive (1 to 80 quarter hearts) have **rule 62 reserved** (not taken here). **Rule 61 `coop_downed_spectate`**
 is new in this work: 0 or absent: a bled-out player is out; 1: he watches and comes back; it counts only while 56 is on, and any
-value but 1 is off. 61 was the next free number in `reports/coop-next.md` and in the reserved-numbers table of the co-op document
-on the line that carries the shared world (56, 58 to 60, 57 and 48 to 55 were taken or reserved there; 62 is reserved for the hearts
-of a revive, and that table and `reports/coop-next.md` get the rows 61 and 62 when the rules are registered). **Default: 0 for both
+value but 1 is off. 61 was the next free number in `reports/coop-next.md` and in the reserved-numbers table of this document (56, 58 to
+60, 57 and 48 to 55 were taken or reserved there); the table now has the rows 61 and 62, and neither number collides with a rule that
+is registered (62 is reserved for the hearts of a revive; no rule of the downed engine is registered). **Default: 0 for both
 56 and 61** (the house rule: every new rule defaults to 0 and an absent rule is off, so a room that signs nothing keeps the game's own
 death). Turning 61 on by default once 56 is on is a later, one-number change in the registry row, to be made only after a game run
 has proved the spectating and the respawn.

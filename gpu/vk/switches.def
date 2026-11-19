@@ -21,6 +21,7 @@ SW(HOS_AV1_ASYNC, attempt, bool, "off: the synchronous (software) AV1 decoder is
 SW(HOS_AV1_MISSING, diag, bool, "off", "=1 behaves as if the Media Foundation AV1 decoder were missing, to see the message a player gets.")
 SW(HOS_CACHE_CORES, hw, bool, "Windows: on CPUs whose L3 caches differ in size, the game is kept to the largest L3's cores", "=0 lets the game's threads run on every core.")
 SW(HOS_CHAIN, diag, string, "off: one load and a branch per wait and signal", "Writes the guest threads' blocks and wake-ups to the given path, for the frame's critical path (scripts/chain.py).")
+SW(HOS_CHAIN_RECORDS, diag, int, "2097152 records (64 MB); read only with HOS_CHAIN", "Sets the HOS_CHAIN buffer's size in records (32 bytes each), a whole number from 1048576 to 33554432; another value gives the default and a log line, and a size that cannot be allocated falls back to the default, logged.")
 SW(HOS_COLLECT_WIDE, kill, bool, "on: the written-page walk tests 256 marks at once", "=0: the walk steps over at most 32 clear write marks at a time, as before; HOS_AB may flip it.")
 SW(HOS_COND_RECORD, attempt, enum, "0: conditional-render conditions read at replay", "1-4: conditions (and for 3, 4 the reports) are read at record time instead of at replay.")
 SW(HOS_CONTROL, diag, string, "off: no control bridge", "Starts the control bridge on the given socket path, so a local tool or test can drive the game.")

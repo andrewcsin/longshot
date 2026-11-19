@@ -1,4 +1,4 @@
-/* The services of API 0.1 that read the game: game.state, game.flags.* and player.* (host/modapi/longshot_api.h's
+/* The services of API 0.1 that read the game: game.state, game.flags.* and player.state (host/modapi/longshot_api.h's
    lsapi_impl_*), each through a game service of milestone M3 (the Modding API Plan): reading the game's memory belongs to
    host/game/, where no other host file is to hold a guest address for game state, not to the script runtime. All of them
    are called on the game's main thread at the acquire phase (the runtime's frame and update), where the services are
@@ -11,28 +11,31 @@
    phase may read it; the values are as the game left them.
 
    game.state reads host/game/state.h (game_state_read), player.state host/game/player.h (game_player_read). A schema
-   field's feature (modapi/schema/types.toml) is on when the service says this build provides the service's field
-   (game_state_features, game_player_features); a field read as absent this time (not in the service's `have`) is the
-   schema's nothing (a T? field) or 0:
+   field's feature (modapi/schema/types.toml, named by its record's path) is on when the service says this build provides
+   the service's field (game_state_features, game_player_features); a field whose feature is off reads null (the
+   runtime's field_to_js). Both records carry the frame they were read in (modrt_frame_no), and the runtime keeps each
+   for the rest of that frame:
 
-     schema (types.toml)        service                            feature
-     GameState.mode             GameState.mode (GAME_STATE_MODE)   game.state (title until the game's flags exist)
-     GameState.map              .map (GAME_STATE_MAP)              (game.state) the game's own name of the map
-                                                                   (Sequence_CurrentBanc): Longshot's name list, which
-                                                                   the schema's doc names, does not exist yet
-     GameState.age              .child (GAME_STATE_AGE)            (game.state)
-     GameState.timeOfDay        none (GAME_STATE_TIME_OF_DAY)      game.timeOfDay: absent, the host reads no clock
-     Player.present             .present (GAME_PLAYER_PRESENT)     player.state
-     Player.pos                 .pos (GAME_PLAYER_POS)             player.pos
-     Player.vel                 none (GAME_PLAYER_VEL)             player.vel: absent, the host knows no velocity
-     Player.life, maxLife       .life, .max_life                   player.life (both service fields)
-     Player.rupees              .rupees                            player.rupees
-     Player.wallet              none (GAME_PLAYER_WALLET)          player.wallet: absent, the host reads no wallet size
+     schema (types.toml)            service                            feature
+     GameState.mode                 GameState.mode (GAME_STATE_MODE)   game.state (title until the game's flags exist)
+     GameState.map                  .map (GAME_STATE_MAP)              (game.state) the game's own name of the map
+                                                                       (Sequence_CurrentBanc): Longshot's name list,
+                                                                       which the schema's doc names, does not exist yet
+     GameState.age                  .child (GAME_STATE_AGE)            (game.state)
+     GameState.timeOfDay            none (GAME_STATE_TIME_OF_DAY)      game.state.timeOfDay: absent, the host reads no clock
+     player.state() is null         .present (GAME_PLAYER_PRESENT)     player.state
+     PlayerState.position           .pos (GAME_PLAYER_POS)             player.state.position
+     PlayerState.velocity           none (GAME_PLAYER_VEL)             player.state.velocity: absent, the host knows no
+                                                                       velocity
+     PlayerState.life, maxLife      .life, .max_life                   player.state.life, player.state.maxLife
+     PlayerState.rupees             .rupees                            player.state.rupees
+     PlayerState.maxRupees          none (GAME_PLAYER_WALLET)          player.state.maxRupees: absent, the host reads no
+                                                                       wallet size
 
-   Player's doc says its other fields are 0 while `present` is false; the service reads life and rupees from the flags in
-   menus too, which are left out here for that. A feature that is absent makes longshot.has() say false, a manifest that
-   requires it stays off with the reason "feature", and its field reads 0 (bindings.c field_to_js). The tests
-   (tests/modrt_test.c) put a scripted game in this file's place. */
+   While Link is not present (the title screen, loading) player.state() is null: the service reads life and rupees from
+   the flags in menus too, which are left out here for that. A feature that is absent makes has() say false and a
+   manifest that requires it stays off with the reason "feature". The tests (tests/modrt_test.c) put a scripted game in
+   this file's place. */
 #include "modrt_internal.h"
 
 #include <string.h>
@@ -46,17 +49,18 @@ bool modrt_game_has(lsapi_feature f) {
     switch (f) {
     case LSAPI_FEATURE_GAME_FLAGS:
     case LSAPI_FEATURE_GAME_FLAGS_GET:
-    case LSAPI_FEATURE_GAME_FLAGS_EXISTS:
+    case LSAPI_FEATURE_GAME_FLAGS_HAS:
         return true;
     case LSAPI_FEATURE_GAME_STATE: return (state & GAME_STATE_MODE) != 0;
-    case LSAPI_FEATURE_GAME_TIME_OF_DAY: return (state & GAME_STATE_TIME_OF_DAY) != 0;
+    case LSAPI_FEATURE_GAME_STATE_TIME_OF_DAY: return (state & GAME_STATE_TIME_OF_DAY) != 0;
     case LSAPI_FEATURE_PLAYER:
     case LSAPI_FEATURE_PLAYER_STATE: return (player & GAME_PLAYER_PRESENT) != 0;
-    case LSAPI_FEATURE_PLAYER_POS: return (player & GAME_PLAYER_POS) != 0;
-    case LSAPI_FEATURE_PLAYER_VEL: return (player & GAME_PLAYER_VEL) != 0;
-    case LSAPI_FEATURE_PLAYER_LIFE: return (player & (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE)) == (GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE);
-    case LSAPI_FEATURE_PLAYER_RUPEES: return (player & GAME_PLAYER_RUPEES) != 0;
-    case LSAPI_FEATURE_PLAYER_WALLET: return (player & GAME_PLAYER_WALLET) != 0;
+    case LSAPI_FEATURE_PLAYER_STATE_POSITION: return (player & GAME_PLAYER_POS) != 0;
+    case LSAPI_FEATURE_PLAYER_STATE_VELOCITY: return (player & GAME_PLAYER_VEL) != 0;
+    case LSAPI_FEATURE_PLAYER_STATE_LIFE: return (player & GAME_PLAYER_LIFE) != 0;
+    case LSAPI_FEATURE_PLAYER_STATE_MAX_LIFE: return (player & GAME_PLAYER_MAX_LIFE) != 0;
+    case LSAPI_FEATURE_PLAYER_STATE_RUPEES: return (player & GAME_PLAYER_RUPEES) != 0;
+    case LSAPI_FEATURE_PLAYER_STATE_MAX_RUPEES: return (player & GAME_PLAYER_WALLET) != 0;
     default: return false;
     }
 }
@@ -67,6 +71,7 @@ lsapi_status lsapi_impl_game_state(lsapi_ctx *ctx, lsapi_game_state *out) {
     static char map[sizeof ((GameState *)0)->map];
     GameState s;
     memset(out, 0, sizeof *out);
+    out->frame = modrt_frame_no;
     game_state_read(&s);
     switch (s.have & GAME_STATE_MODE ? s.mode : GAME_MODE_TITLE) {
     case GAME_MODE_LOADING: out->mode = LSAPI_GAME_MODE_LOADING; break;
@@ -106,29 +111,30 @@ lsapi_status lsapi_impl_game_flags_get(lsapi_ctx *ctx, lsapi_str name, int64_t *
     *out = 0;
     const int r = flag_value(name, out);
     if (r > 0) return LSAPI_OK;
-    if (r < 0) modrt_message(ctx, "the game's flags are not made yet (game.flags.exists says false until they are)");
+    if (r < 0) modrt_message(ctx, "the game's flags are not made yet (flags.has says false until they are)");
     else modrt_message(ctx, "no flag named \"%.*s\" in this game build", (int)(name.len > 80 ? 80 : name.len), name.ptr);
     return LSAPI_E_UNKNOWN_NAME;
 }
 
-lsapi_status lsapi_impl_game_flags_exists(lsapi_ctx *ctx, lsapi_str name, bool *out) {
+lsapi_status lsapi_impl_game_flags_has(lsapi_ctx *ctx, lsapi_str name, bool *out) {
     (void)ctx;
     int64_t v;
     *out = flag_value(name, &v) > 0;
     return LSAPI_OK;
 }
 
-lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, lsapi_player *out) {
+lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, bool *present, lsapi_player_state *out) {
     (void)ctx;
     GamePlayer p;
     memset(out, 0, sizeof *out);
-    if (!game_player_read(&p) || !(p.have & GAME_PLAYER_PRESENT)) return LSAPI_OK;   /* (not present: every field 0) */
-    out->present = true;
-    if (p.have & GAME_PLAYER_POS) out->pos = (lsapi_vec3){p.pos[0], p.pos[1], p.pos[2]};
-    if (p.have & GAME_PLAYER_VEL) out->vel = (lsapi_vec3){p.vel[0], p.vel[1], p.vel[2]};
+    if (!game_player_read(&p) || !(p.have & GAME_PLAYER_PRESENT)) return LSAPI_OK;   /* (no Link: null) */
+    *present = true;
+    out->frame = modrt_frame_no;
+    if (p.have & GAME_PLAYER_POS) out->position = (lsapi_vec3){p.pos[0], p.pos[1], p.pos[2]};
+    if (p.have & GAME_PLAYER_VEL) out->velocity = (lsapi_vec3){p.vel[0], p.vel[1], p.vel[2]};
     if (p.have & GAME_PLAYER_LIFE) out->life = p.life;
     if (p.have & GAME_PLAYER_MAX_LIFE) out->max_life = p.max_life;
     if (p.have & GAME_PLAYER_RUPEES) out->rupees = p.rupees;
-    if (p.have & GAME_PLAYER_WALLET) out->wallet = p.wallet;
+    if (p.have & GAME_PLAYER_WALLET) out->max_rupees = p.wallet;
     return LSAPI_OK;
 }

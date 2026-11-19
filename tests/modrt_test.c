@@ -13,7 +13,7 @@
      loads <id>, tab <id>         "loads 0|1", "tab <detail>\t<note>"
      frames <n>                   n game frames: the acquire phase's callbacks in their order (or, after `run`, the events)
      state <mode> [map age time]  game.state (map "-" for none)
-     player <present> <life> <maxLife> <rupees> <x> <y> <z>
+     player <present> <life> <maxLife> <rupees> <x> <y> <z>   (present 0: player.state() is null)
      flag <name> <value>          game.flags (names "sleep:<ms>" sleep in native code, for the budgets)
      remove <feature>             this build lacks the feature
      advance <seconds>            the clock moves on (fault windows)
@@ -79,7 +79,8 @@ int game_phase_on_thread(GamePhase phase) { (void)phase; return 1; }
 
 static lsapi_game_state state;
 static char map[64];
-static lsapi_player player;
+static lsapi_player_state player;
+static bool player_present;
 static struct { char name[64]; int64_t value; } flags[64];
 static int nflags;
 static char removed[16][48];
@@ -93,6 +94,7 @@ bool modrt_game_has(lsapi_feature f) {
 lsapi_status lsapi_impl_game_state(lsapi_ctx *ctx, lsapi_game_state *out) {
     (void)ctx;
     *out = state;
+    out->frame = modrt_frame_no;
     out->map = (lsapi_str){map, strlen(map)};
     return LSAPI_OK;
 }
@@ -112,15 +114,17 @@ lsapi_status lsapi_impl_game_flags_get(lsapi_ctx *ctx, lsapi_str name, int64_t *
     modrt_message(ctx, "no flag named \"%.*s\" in this build's name list", (int)name.len, name.ptr);
     return LSAPI_E_UNKNOWN_NAME;
 }
-lsapi_status lsapi_impl_game_flags_exists(lsapi_ctx *ctx, lsapi_str name, bool *out) {
+lsapi_status lsapi_impl_game_flags_has(lsapi_ctx *ctx, lsapi_str name, bool *out) {
     int64_t v;
     *out = lsapi_impl_game_flags_get(ctx, name, &v) == LSAPI_OK;
     ctx->mod->message[0] = 0;
     return LSAPI_OK;
 }
-lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, lsapi_player *out) {
+lsapi_status lsapi_impl_player_state(lsapi_ctx *ctx, bool *present, lsapi_player_state *out) {
     (void)ctx;
+    *present = player_present;
     *out = player;
+    out->frame = modrt_frame_no;
     return LSAPI_OK;
 }
 
@@ -173,11 +177,10 @@ static void step(void) {
         game_phase_run(GAME_PHASE_ACQUIRE, frame_no);
         return;
     }
-    modrt_frame_begin();
-    const lsapi_frame_event fe = {(int64_t)frame_no, 1.0 / 60};
+    modrt_frame_begin((int64_t)frame_no);
+    const lsapi_frame fe = {(int64_t)frame_no, 1.0 / 60};
     lsapi_fire_game_frame(&fe);
-    const lsapi_update_event ue = {(int64_t)frame_no};
-    lsapi_fire_game_update(&ue);
+    lsapi_fire_game_update(&fe);
     modrt_frame_end();
     modrt_reap(gone);
 }
@@ -242,9 +245,9 @@ int main(void) {
             if (argc > 4 && dash(argv[4])) state.has_time_of_day = 1, state.time_of_day = atof(argv[4]);
         } else if (!strcmp(c, "player") && argc == 8) {
             memset(&player, 0, sizeof player);
-            player.present = atoi(argv[1]) != 0;
+            player_present = atoi(argv[1]) != 0;
             player.life = atoll(argv[2]), player.max_life = atoll(argv[3]), player.rupees = atoll(argv[4]);
-            player.pos = (lsapi_vec3){atof(argv[5]), atof(argv[6]), atof(argv[7])};
+            player.position = (lsapi_vec3){atof(argv[5]), atof(argv[6]), atof(argv[7])};
         } else if (!strcmp(c, "flag") && argc == 3 && nflags < 64) {
             snprintf(flags[nflags].name, sizeof flags[nflags].name, "%s", argv[1]);
             flags[nflags++].value = atoll(argv[2]);
@@ -269,6 +272,12 @@ int main(void) {
                 m->nsubs = 0;
                 JS_FreeValue(m->cx, m->display);
                 m->display = JS_UNDEFINED;
+                JS_FreeValue(m->cx, m->make_error);
+                m->make_error = JS_UNDEFINED;
+                for (int k = 0; k < LSAPI_NS_COUNT; k++) JS_FreeValue(m->cx, m->ns[k]), m->ns[k] = JS_UNDEFINED;
+                for (int k = 0; k < LSAPI_FN_COUNT; k++) JS_FreeValue(m->cx, m->cache[k].value), m->cache[k].value = JS_UNDEFINED;
+                JS_FreeAtom(m->cx, m->atom_dispose);
+                m->atom_dispose = JS_ATOM_NULL;
                 JS_FreeContext(m->cx);
                 m->cx = NULL;
                 JS_FreeRuntime(m->rt);

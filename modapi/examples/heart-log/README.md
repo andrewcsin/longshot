@@ -5,13 +5,14 @@ it writes Link's hearts to the log whenever they change.
 
 What it shows:
 
-- a manifest with one permission (`state.read`) and one required feature (`player.life`);
-- the module's top level runs once (a hello line, with `longshot.apiVersion` and `game.version()`), then the mod
-  lives in an `update` listener;
-- `player.state().present` to stay quiet on the title screen, and quarter hearts turned into hearts.
+- a manifest with one permission (`state.read`) and the two features it cannot do without (`player.state.life`,
+  `player.state.maxLife`), so the fields it reads are never null;
+- imports of the API's modules, by name (`update` from `longshot/game`) and whole (`player`, `log`); the module's
+  top level runs once and subscribes, then the mod lives in an `update` listener;
+- `player.state()` is `null` when there is no Link (the title screen, loading), and quarter hearts turned into hearts.
 
-Its tests ([test/hearts.test.js](test/hearts.test.js)) check the hello line, silence on the title screen, one line per
-change, starting again after the title screen, and that the mod cannot subscribe without `state.read`.
+Its tests ([test/hearts.test.js](test/hearts.test.js)) check that it loads quietly, silence on the title screen, one
+line per change, starting again after the title screen, and that the mod cannot subscribe without `state.read`.
 
 Run them from the root of a Longshot checkout (Node 22 or later):
 

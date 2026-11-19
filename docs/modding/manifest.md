@@ -50,7 +50,7 @@ loads, with worked examples. How to pack a mod into a `.lsmod` file, and every r
   "entry": "main.js",
   "permissions": ["state.read", "ui.hud", "ui.settings", "storage"],
   "optionalPermissions": ["net:wss://tracker.example.org"],
-  "requires": ["player.life"],
+  "requires": ["player.state.life"],
   "defaultLanguage": "USen"
 }
 ```
@@ -98,7 +98,7 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `permissions` | array of strings | no | `[]` | What the mod must be granted to be enabled ([Permissions](#permissions)) |
 | `optionalPermissions` | array of strings | no | `[]` | What it may ask for while running. None may also be in `permissions` |
 | `dependencies` | array of strings | no | `[]` | Other mods and the Longshot release ([Dependencies](#dependencies)) |
-| `requires` | array of strings | no | `[]` | API features the mod cannot run without (`"player.life"`): lower case letters, digits, `.` and `_`, starting with a letter. A game without one keeps the mod off and says which |
+| `requires` | array of strings | no | `[]` | API features the mod cannot run without (`"player.state.life"`, the names `has()` takes: [the reference](reference.md#features)): parts joined by `.`, each a lower-case letter followed by letters, digits and `_` (`maxLife`). A game without one keeps the mod off and says which; `longshot-mod types` turns them into the mod's TypeScript types |
 | `claims` | array of strings | no | `[]` | Things only one mod may own at a time (`"input.controller"`, `"items.rewards"`): lower case letters, digits and `_ . : / -`, up to 128 bytes. Two enabled mods with one claim are both kept off |
 | `multiplayer` | string | no | `"local"` | Who in a room needs the mod: `"local"` (each player's choice), `"all"` (everyone, the same version), `"host"` (only the host). A mod with `state.write` or `items.grant`, in either permission list, cannot be `"local"` |
 | `saves` | string | no | `"shared"` | `"shared"` or `"separate"`: whether the mod's saves are the game's own slots or a set of their own |
@@ -148,6 +148,10 @@ In a dependency the version may be shortened, and the missing parts are 0: `>= 2
 - From **1.0**, minors only add: a mod runs on the **same major and the same or a newer minor**. A mod for `1.3` runs
   on 1.3 and 1.9, not on 1.2 or 2.0.
 - A mod without `api` (content only) runs on every API version.
+
+The resolver decides this from the manifest, before any of the mod's code is read: a mod for another API version is
+off with the reason `api`, never a script whose `import { ... } from "longshot/game"` fails to link because an export
+changed.
 
 ## Dependencies
 

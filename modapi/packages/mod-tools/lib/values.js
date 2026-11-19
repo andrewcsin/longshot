@@ -32,6 +32,13 @@ export function checkValue(schema, type, value, where) {
       return Object.prototype.toString.call(value) === "[object Uint8Array]" ? null : where + " must be a Uint8Array";
     case "value":
       return null;
+    case "unit":
+      return checkValue(schema, type.of, value, where);
+    case "feature":
+      if (typeof value !== "string")
+        return where + " must be a string";
+      return schema.features.some((f) => f.name === value) ? null
+        : where + " names no feature of API " + schema.version + " (" + JSON.stringify(value) + ")";
     case "list": {
       if (!Array.isArray(value))
         return where + " must be a list";
@@ -51,6 +58,8 @@ export function checkValue(schema, type, value, where) {
       if (value === null || typeof value !== "object" || Array.isArray(value))
         return where + " must be a " + r.name + " record";
       for (const f of r.fields) {
+        if (f.feature && value[f.name] === null)
+          continue;  // (a field whose feature the build lacks reads null)
         const err = checkValue(schema, f.type, value[f.name], where + "." + f.name);
         if (err)
           return err;
@@ -65,7 +74,7 @@ export function checkValue(schema, type, value, where) {
   }
 }
 
-/** The zero of a type: what a field whose feature a build lacks reads. */
+/** The zero of a type: what the fake game's state starts from (a field whose feature a build lacks reads null). */
 export function zeroOf(schema, type) {
   switch (type.kind) {
     case "optional":
@@ -74,6 +83,7 @@ export function zeroOf(schema, type) {
       return false;
     case "int":
     case "number":
+    case "unit":
       return 0;
     case "string":
       return "";

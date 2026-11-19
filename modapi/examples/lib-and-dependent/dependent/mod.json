@@ -8,6 +8,6 @@
   "entry": "main.js",
   "game": { "builds": ["*"] },
   "permissions": ["state.read"],
-  "requires": ["player.rupees"],
+  "requires": ["player.state.rupees"],
   "dependencies": ["local/example-lib >= 1.1.0"]
 }

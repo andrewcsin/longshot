@@ -11,6 +11,7 @@
 
 ModRt **modrt_running;
 int modrt_nrunning;
+int64_t modrt_frame_no;
 static int cap_running;
 
 /* ---- the heap: every allocation of the runtime, charged to the mod's one counter ---- */
@@ -143,18 +144,22 @@ static void refuse_import(JSContext *cx, const char *base, const char *name, JSV
     JS_FinishDynamicImport(cx, token, JS_EXCEPTION, JS_GetException(cx));
 }
 
-/* ---- modules: only the mod's own files, by relative path, as source (spec 7.2) ---- */
+/* ---- modules: the API's by name, and the mod's own files by relative path, as source (spec 7.2) ---- */
 
 static char *module_normalize(JSContext *cx, const char *base, const char *name, void *opaque) {
     (void)opaque;
+    /* the API's modules: exactly the specifiers of the tables (a reserved one refused, naming why). Their normalized
+       names have no leading '/', so no file of the mod's can be one */
+    if (!strcmp(name, "longshot") || !strncmp(name, "longshot/", 9)) return modrt_api_normalize(cx, name);
     if (!strncmp(name, "mod:", 4)) {
         JS_ThrowReferenceError(cx, "import \"%s\": another mod's exports cannot be imported yet (API %s has no mods "
                                "namespace)", name, LSAPI_VERSION);
         return NULL;
     }
     if (strncmp(name, "./", 2) && strncmp(name, "../", 3)) {
-        JS_ThrowReferenceError(cx, "import \"%s\" in %s: a mod imports its own files by relative path (\"./x.js\") and "
-                               "nothing else resolves (spec 7.2). Bundle npm packages into the mod first", name, base);
+        JS_ThrowReferenceError(cx, "import \"%s\" in %s: a mod imports the API's modules (\"longshot/game\"), its own "
+                               "files by relative path (\"./x.js\"), and nothing else (spec 7.2). Bundle npm packages "
+                               "into the mod first", name, base);
         return NULL;
     }
     const size_t bl = strlen(base), nl = strlen(name);
@@ -214,6 +219,7 @@ static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
 }
 
 static JSModuleDef *module_load(JSContext *cx, const char *name, void *opaque) {
+    if (name[0] != '/') return modrt_api_module(cx, (ModRt *)opaque, name);   /* (the normalizer's API module) */
     JSValue v = compile_module(cx, (ModRt *)opaque, name);
     if (JS_IsException(v)) return NULL;
     JSModuleDef *def = (JSModuleDef *)JS_VALUE_GET_PTR(v);
@@ -245,6 +251,9 @@ ModRt *modrt_create(const char *id, const char *root, uint32_t granted, size_t h
     m->granted = granted;
     m->heap.limit = heap_limit ? heap_limit : MODRT_HEAP_LIMIT;
     m->display = JS_UNDEFINED;
+    m->make_error = JS_UNDEFINED;
+    for (int i = 0; i < LSAPI_NS_COUNT; i++) m->ns[i] = JS_UNDEFINED;
+    for (int i = 0; i < LSAPI_FN_COUNT; i++) m->cache[i].value = JS_UNDEFINED;
     m->rt = JS_NewRuntime2(&heap_functions, &m->heap);
     if (!m->rt) {
         say(why, why_cap, "its runtime could not be made (out of memory)");
@@ -359,6 +368,10 @@ void modrt_destroy(ModRt *m) {
         for (int i = 0; i < m->nsubs; i++) JS_FreeValue(m->cx, m->subs[i].fn);
         drop_rejections(m);
         JS_FreeValue(m->cx, m->display);
+        JS_FreeValue(m->cx, m->make_error);
+        for (int i = 0; i < LSAPI_NS_COUNT; i++) JS_FreeValue(m->cx, m->ns[i]);
+        for (int i = 0; i < LSAPI_FN_COUNT; i++) JS_FreeValue(m->cx, m->cache[i].value);
+        if (m->atom_dispose != JS_ATOM_NULL) JS_FreeAtom(m->cx, m->atom_dispose);
         JS_FreeContext(m->cx);
     }
     if (m->rt) {
@@ -497,7 +510,8 @@ int modrt_run_add(ModRt *m) {
     return 1;
 }
 
-void modrt_frame_begin(void) {
+void modrt_frame_begin(int64_t frame) {
+    modrt_frame_no = frame;
     for (int i = 0; i < modrt_nrunning; i++) modrt_running[i]->frame_ns = 0;
 }
 
@@ -509,6 +523,7 @@ void modrt_frame_end(void) {
         ModRt *m = modrt_running[i];
         all += m->frame_ns;
         m->last_frame_ns = m->frame_ns;
+        modrt_log_tick(m, now);
         if (m->stopped) continue;
         if (m->frame_ns > MODRT_MOD_FRAME_FAULT_NS) {
             char what[96];

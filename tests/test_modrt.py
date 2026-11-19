@@ -3,8 +3,10 @@ language cuts, the adapter's conversions of the value model, and the loader over
 tests/modrt_test.c stands in for the host, the frame phases and the game (the scripted game takes the place of
 host/modapi/services_game.c), driven line by line.
 
-The example mod modapi/examples/heart-log runs here in the real runtime, through the loader, with the scenarios of its own
-tests against the fake game (modapi/examples/heart-log/test/hearts.test.js): the same mod passes the same checks in both.
+The API is reached by import only ("longshot", "longshot/game"...: host modules made from the frozen API objects; no
+global), so every script here imports what it uses (API_IMPORTS). The example mod modapi/examples/heart-log runs here in
+the real runtime, through the loader, with the scenarios of its own tests against the fake game
+(modapi/examples/heart-log/test/hearts.test.js): the same mod passes the same checks in both.
 
     python -I tests/test_modrt.py [--cc gcc]
 """
@@ -58,8 +60,15 @@ def mod_lines(lines, mod_id):
     return [l.split(prefix, 1)[1] for l in lines if l.startswith("LOG ") and prefix in l]
 
 
-def write_mod(folder, main, manifest=None, files=None):
+# What a test script imports, ahead of its own text (a module's imports are hoisted: they may come first or last)
+API_IMPORTS = ('import { has, version, LongshotError, ArgumentError, PermissionError, NotAvailableError, UnknownNameError, '
+               'LimitError, HostError } from "longshot";\n'
+               'import game from "longshot/game";\nimport player from "longshot/player";\nimport log from "longshot/log";\n')
+
+
+def write_mod(folder, main, manifest=None, files=None, imports=True):
     folder.mkdir(parents=True, exist_ok=True)
+    main = (API_IMPORTS if imports else "") + main
     m = {"id": "local/t", "name": "T", "version": "1.0.0", "api": "0.1", "runtime": "js", "entry": "main.js",
          "permissions": ["state.read"]}
     m.update(manifest or {})
@@ -84,8 +93,8 @@ class Checks:
             self.failures.append("%s%s" % (name, (": " + detail) if detail else ""))
 
 
-def run_direct(exe, tmp, name, main, before=(), after=(), grant=("state.read",), files=None):
-    root = write_mod(tmp / name, main, files=files)
+def run_direct(exe, tmp, name, main, before=(), after=(), grant=("state.read",), files=None, imports=True):
+    root = write_mod(tmp / name, main, files=files, imports=imports)
     return drive(exe, ["grant " + " ".join(grant)] + list(before) + ["run local/%s %s main.js" % (name, root)] + list(after))
 
 
@@ -104,22 +113,24 @@ for (const [name, make] of [["Function", () => new Function("return 1")],
 r.push("sab:" + typeof SharedArrayBuffer, "atomics:" + typeof Atomics, "wasm:" + typeof WebAssembly);
 r.push("std:" + typeof std, "os:" + typeof os, "performance:" + typeof performance);
 r.push("frozen:" + [Object.prototype, Array.prototype, Function.prototype, Error.prototype, Promise.prototype,
-  Object.getPrototypeOf(function* () {}), longshot, longshot.game, longshot.log].every(Object.isFrozen));
+  Object.getPrototypeOf(function* () {}), game, game.flags, game.update, log, player, version, LongshotError,
+  ArgumentError.prototype].every(Object.isFrozen));
 try { Array.prototype.extra = 1; r.push("assigned"); } catch (e) { r.push("assign:" + e.name); }
 r.push("instanceof:" + ((function () {}) instanceof Function));
 r.push("global open:" + (globalThis.mine = 1, globalThis.mine === 1));
-try { longshot.log = null; r.push("longshot writable"); } catch (e) { r.push("longshot:" + e.name); }
+try { game.state = null; r.push("api writable"); } catch (e) { r.push("api:" + e.name); }
+r.push("global:" + typeof globalThis.longshot);
 for (const k of ["prepareStackTrace", "stackTraceLimit"]) {
   const d = Object.getOwnPropertyDescriptor(Error, k);
   r.push(k + ":" + ("value" in d && !d.writable && !d.configurable ? String(d.value) : "accessor"));
   try { Error[k] = () => "mine"; r.push(k + " set"); } catch (e) { r.push(k + " set:" + e.name); }
 }
-import("./main.js").then(() => longshot.log.info("import() loaded"), (e) => longshot.log.info("import():" + e.name));
-longshot.log.info(r.join(" "));
+import("./main.js").then(() => log.info("import() loaded"), (e) => log.info("import():" + e.name));
+log.info(r.join(" "));
 """
 CUTS_WANT = ("eval:undefined Function:TypeError ctor:TypeError async:TypeError gen:TypeError asyncgen:TypeError "
              "sab:undefined atomics:undefined wasm:undefined std:undefined os:undefined performance:undefined frozen:true "
-             "assign:TypeError instanceof:true global open:true longshot:TypeError prepareStackTrace:undefined "
+             "assign:TypeError instanceof:true global open:true api:TypeError global:undefined prepareStackTrace:undefined "
              "prepareStackTrace set:TypeError stackTraceLimit:10 stackTraceLimit set:TypeError")
 
 
@@ -143,16 +154,16 @@ tryit("accessor mutating", () => Array.prototype.reverse.call({ get length() { r
 tryit("ordinary", () => [3, 1, 2].sort().join() + "/" + Array.prototype.map.call("ab", (x) => x + x).join("") +
   "/" + Array.prototype.slice.call({ length: 2, 0: "x", 1: "y" }).join("") + "/" + [1, [2, [3]]].flat(2).length +
   "/" + Array.prototype.join.name + Array.prototype.join.length);
-longshot.game.on("frame", () => { try { Array.prototype.shift.call({ length: 2 ** 53 - 1 }); } catch (e) { longshot.log.info("frame:" + e.name); } });
+game.frame.on(() => { try { Array.prototype.shift.call({ length: 2 ** 53 - 1 }); } catch (e) { log.info("frame:" + e.name); } });
 tryit("flat", () => [1, [2, [3, [4]]]].flat(Infinity).join("") + [1, 2].flatMap((x) => [x, x * 10]).join(","));
-longshot.game.on("update", () => { const a = []; a.length = 2 ** 32 - 1; [a].flat(); });
-longshot.log.info(out.join(" "));
+game.update.on(() => { const a = []; a.length = 2 ** 32 - 1; [a].flat(); });
+log.info(out.join(" "));
 """, after=["frames 1"])
     c.eq("arrays: lengths over the cap refused, ordinary use kept", mod_lines(lines, "local/arrays"), [
         "join:RangeError reverse:RangeError copyWithin:RangeError concat:RangeError accessor:a accessor mutating:TypeError "
         "ordinary:1,2,3/aabb/xy/3/join1 flat:12341,10,2,20", "frame:RangeError"])
     c.true("arrays: flat() over a sparse 2^32 - 1 is interrupted, not a hang",
-           any('fault in longshot.game.on("update"): interrupted' in l for l in lines), "\n".join(lines))
+           any("fault in longshot/game update listener: interrupted" in l for l in lines), "\n".join(lines))
     c.true("arrays: no hang", time.monotonic() - t0 < 20)
     # the normalizer's own guard, a superscript device name, a FIFO, deep recursion
     lines = run_direct(exe, tmp, "dotdot", 'import "./a/../../x.js";\n', files={"a/k.js": ""})
@@ -168,17 +179,30 @@ longshot.log.info(out.join(" "));
         c.true("imports: a FIFO is not a file, and does not block", any(l.startswith("run failed") for l in lines) and
                time.monotonic() - t0 < 20, "\n".join(lines))
     lines = run_direct(exe, tmp, "deep", 'function f(n) { return f(n + 1) + 1; }\n'
-                       'try { f(0); } catch (e) { longshot.log.info("caught", e.name); }\n'
-                       'longshot.game.on("frame", () => f(0));\n', after=["frames 1", "faults"])
+                       'try { f(0); } catch (e) { log.info("caught", e.name); }\n'
+                       'game.frame.on(() => f(0));\n', after=["frames 1", "faults"])
     c.eq("stack: deep recursion is a RangeError", mod_lines(lines, "local/deep"), ["caught RangeError"])
     c.eq("stack: uncaught, a fault, and the game goes on", [l for l in lines if l.startswith("faults")], ["faults local/deep 1 0"])
     # imports: only the mod's own files, by relative path, as source
-    lines = run_direct(exe, tmp, "imp", 'import { x } from "./lib/x.js";\nlongshot.log.info("x", x);\n',
+    lines = run_direct(exe, tmp, "imp", 'import { x } from "./lib/x.js";\nlog.info("x", x);\n',
                        files={"lib/x.js": "export const x = 7;\n"})
     c.eq("imports: a relative import", mod_lines(lines, "local/imp"), ["x 7"])
-    for name, spec in (("escape", "../escape.js"), ("bare", "std"), ("other", "mod:a/b"), ("abs", "/etc/passwd")):
+    for name, spec in (("escape", "../escape.js"), ("bare", "std"), ("other", "mod:a/b"), ("abs", "/etc/passwd"),
+                       ("longshotx", "longshotx"), ("sub", "longshot/game/flags"), ("nomod", "longshot/nope")):
         lines = run_direct(exe, tmp, "imp_" + name, 'import "%s";\n' % spec)
         c.true("imports: %s refused" % spec, any(l.startswith("run failed") for l in lines), "\n".join(lines))
+    lines = run_direct(exe, tmp, "imp_nomod2", 'import "longshot/nope";\n')
+    c.true("imports: an unknown API module is named, with the ones there are",
+           any(l.startswith("run failed") and "API 0.1 has no such module" in l and '"longshot/game"' in l
+               for l in lines), "\n".join(lines))
+    for spec in ("longshot/ui", "longshot/ui/jsx-runtime", "longshot/storage", "longshot/worker"):
+        lines = run_direct(exe, tmp, "imp_" + spec.replace("/", "_"), 'import "%s";\n' % spec)
+        c.true("imports: %s is reserved, and said so" % spec,
+               any(l.startswith("run failed") and "reserved for a later API version" in l for l in lines),
+               "\n".join(lines))
+    lines = run_direct(exe, tmp, "imp_noexport", 'import { nothing } from "longshot/game";\n')
+    c.true("imports: an export the module does not have fails to link",
+           any(l.startswith("run failed SyntaxError") and "nothing" in l for l in lines), "\n".join(lines))
     (tmp / "escape.js").write_text("export const y = 1;\n", encoding="utf-8")
     root = write_mod(tmp / "bin", "")
     (root / "main.js").write_bytes(b"\x00asm\x01\x00\x00\x00\xff\xfe bytecode")
@@ -186,7 +210,7 @@ longshot.log.info(out.join(" "));
     c.true("bytecode: refused", any(l.startswith("run failed") and "not UTF-8" in l for l in lines), "\n".join(lines))
     if os.name != "nt":
         root = write_mod(tmp / "link", 'import "./inside.js";\n')
-        (tmp / "outside.js").write_text('longshot.log.info("escaped");\n', encoding="utf-8")
+        (tmp / "outside.js").write_text('import log from "longshot/log";\nlog.info("escaped");\n', encoding="utf-8")
         os.symlink(tmp / "outside.js", root / "inside.js")
         lines = drive(exe, ["run local/link %s main.js" % root])
         c.true("imports: a link out of the folder refused", any(l.startswith("run failed") for l in lines) and
@@ -198,57 +222,57 @@ longshot.log.info(out.join(" "));
 def check_budgets(exe, tmp, c):
     # an endless callback: interrupted at 5 ms, a fault each frame, stopped at the third
     t0 = time.monotonic()
-    lines = run_direct(exe, tmp, "loop", 'longshot.game.on("frame", () => { for (;;) {} });\n', after=["frames 5"])
+    lines = run_direct(exe, tmp, "loop", 'game.frame.on(() => { for (;;) {} });\n', after=["frames 5"])
     c.eq("budget: an endless loop faults three times, then the mod stops",
-         sum("fault in longshot.game.on(\"frame\"): interrupted" in l for l in lines), 3)
+         sum("fault in longshot/game frame listener: interrupted" in l for l in lines), 3)
     c.true("budget: the mod is stopped and named", any(l.startswith("gone local/loop: stopped after 3 faults") for l in lines),
            "\n".join(lines))
     c.true("budget: interrupted quickly", time.monotonic() - t0 < 10)
     # a catch does not keep the interrupt away
-    lines = run_direct(exe, tmp, "catch", 'longshot.game.on("frame", () => { try { for (;;) {} } catch (e) { '
-                       'longshot.log.info("caught"); } });\n', after=["frames 1"])
+    lines = run_direct(exe, tmp, "catch", 'game.frame.on(() => { try { for (;;) {} } catch (e) { '
+                       'log.info("caught"); } });\n', after=["frames 1"])
     c.true("budget: the interrupt cannot be caught", not mod_lines(lines, "local/catch") and
            any("interrupted" in l for l in lines), "\n".join(lines))
     # a throw a frame, with more than a minute between them: never three in a minute
-    lines = run_direct(exe, tmp, "slowthrow", 'longshot.game.on("frame", () => { throw new RangeError("no"); });\n',
+    lines = run_direct(exe, tmp, "slowthrow", 'game.frame.on(() => { throw new RangeError("no"); });\n',
                        after=["frames 1", "advance 31", "frames 1", "advance 31", "frames 1", "advance 31", "frames 1",
                               "faults"])
     c.eq("faults: three in a minute, not three in two", [l for l in lines if l.startswith("faults")],
          ["faults local/slowthrow 4 0"])
     c.true("faults: the error is named", any("RangeError: no" in l for l in lines), "\n".join(lines))
     # time in native code is counted when it returns
-    lines = run_direct(exe, tmp, "native", 'longshot.game.on("update", () => longshot.game.flags.get("sleep:9"));\n',
+    lines = run_direct(exe, tmp, "native", 'game.update.on(() => game.flags.get("sleep:9"));\n',
                        after=["frames 1"])
     c.true("budget: an overrun in native code is a fault", any("it ran" in l and "over the 5 ms" in l for l in lines),
            "\n".join(lines))
     # a mod's frame: 3 x 3 ms is under each callback's 5 ms and over the frame's 8 ms
-    lines = run_direct(exe, tmp, "frame", "\n".join(['longshot.game.on("update", () => longshot.game.flags.get("sleep:3"));']
+    lines = run_direct(exe, tmp, "frame", "\n".join(['game.update.on(() => game.flags.get("sleep:3"));']
                                                     * 3) + "\n", after=["frames 1"])
     c.true("budget: 8 ms of a mod's script in one frame is a fault", any("in one frame, over 8 ms" in l for l in lines),
            "\n".join(lines))
-    lines = run_direct(exe, tmp, "warn", 'longshot.game.on("update", () => longshot.game.flags.get("sleep:3"));\n',
+    lines = run_direct(exe, tmp, "warn", 'game.update.on(() => game.flags.get("sleep:3"));\n',
                        after=["frames 1"])
     c.true("budget: 2 ms is warned about", any("more than 2 ms is warned" in l for l in lines), "\n".join(lines))
     # out of memory: uncatchable, a fault, and the heap given back with the runtime
-    lines = run_direct(exe, tmp, "oom", 'longshot.game.on("frame", () => { try { const a = []; for (;;) a.push(new Array(1e4).fill(1)); }'
-                       ' catch (e) { longshot.log.info("caught", e.name); } });\n',
+    lines = run_direct(exe, tmp, "oom", 'game.frame.on(() => { try { const a = []; for (;;) a.push(new Array(1e4).fill(1)); }'
+                       ' catch (e) { log.info("caught", e.name); } });\n',
                        before=["heap 8000000"], after=["frames 1", "stopall"])
     c.true("heap: out of memory cannot be caught", not mod_lines(lines, "local/oom"), "\n".join(lines))
     c.true("heap: out of memory is a fault", any("out of memory" in l for l in lines), "\n".join(lines))
     c.eq("heap: nothing left on the counter", [l for l in lines if l.startswith("freed")], ["freed local/oom 0"])
     # an unhandled rejection is a fault
-    lines = run_direct(exe, tmp, "rej", 'longshot.game.on("frame", async () => { throw new Error("later"); });\n',
+    lines = run_direct(exe, tmp, "rej", 'game.frame.on(async () => { throw new Error("later"); });\n',
                        after=["frames 1"])
     c.true("faults: a rejected promise nothing handles", any("rejected and nothing handled it" in l for l in lines),
            "\n".join(lines))
     # BigInt maths near the engine's million bits: not interruptible, a fault when it returns
-    lines = run_direct(exe, tmp, "bigint", 'longshot.game.on("frame", () => { (2n ** 999000n).toString().length; });\n',
+    lines = run_direct(exe, tmp, "bigint", 'game.frame.on(() => { (2n ** 999000n).toString().length; });\n',
                        after=["frames 1"], files=None)
     c.true("budget: a huge BigInt's text is a fault when it returns", any("it ran" in l for l in lines), "\n".join(lines))
     # promise jobs: the deadline is looked at between them, what is left stays queued
     lines = run_direct(exe, tmp, "jobs", r"""
 const big = Array.from({ length: 200000 }, (_, i) => String((i * 7919) % 200003));
-longshot.game.on("frame", (e) => {
+game.frame.on((e) => {
   if (e.frame !== 1) return;
   for (let i = 0; i < 100; i++) Promise.resolve().then(big.toSorted.bind(big));
 });
@@ -257,28 +281,33 @@ longshot.game.on("frame", (e) => {
            "\n".join(lines))
     # subscriptions: slots used again, the stored ones bounded
     lines = run_direct(exe, tmp, "subs", r"""
-for (let i = 0; i < 5000; i++) longshot.game.on("frame", () => {}).off();
+for (let i = 0; i < 5000; i++) game.frame.on(() => {}).off();
+for (let i = 0; i < 5000; i++) { using s = game.frame.on(() => {}); }
 let n = 0;
-try { for (;;) { longshot.game.on("update", () => {}); n++; } } catch (e) { longshot.log.info(n, e.name); }
+try { for (;;) { game.update.on(() => {}); n++; } } catch (e) { log.info(n, e.name, e instanceof LimitError); }
 """)
-    c.eq("subscriptions: off() frees the slot; 1,024 at once", mod_lines(lines, "local/subs"), ["1024 LimitExceeded"])
+    c.eq("subscriptions: off() and using free the slot; 1,024 at once", mod_lines(lines, "local/subs"),
+         ["1024 LimitError true"])
     # a Uint8Array changed by a later argument's conversion: copied before
     lines = run_direct(exe, tmp, "detach", r"""
 const u = new Uint8Array(1 << 20);
-longshot.log.info(u.length, { toJSON() { u.buffer.transfer(); return "gone"; } }, u.length);
+log.info(u.length, { toJSON() { u.buffer.transfer(); return "gone"; } }, u.length);
 """)
     c.eq("values: a buffer detached while the arguments are converted", mod_lines(lines, "local/detach"),
          ['1048576 "gone" 1048576'])
     # what a log line cannot carry
-    lines = run_direct(exe, tmp, "bidi", 'longshot.log.info("a\u0085b\u202ec\u2028d\x1be");\n')
+    lines = run_direct(exe, tmp, "bidi", 'log.info("a\u0085b\u202ec\u2028d\x1be");\n')
     c.eq("log: controls, NEL, separators and overrides become spaces", mod_lines(lines, "local/bidi"), ["a b c d e"])
-    # the log's limit
-    lines = run_direct(exe, tmp, "spam", 'let n = 0; try { for (;;) { longshot.log.info("x"); n++; } } catch (e) { '
-                       'longshot.log.warn(e.name); }\n')
-    c.eq("log: 100 lines a second", len(mod_lines(lines, "local/spam")), 100)
+    # the log's limit: never thrown; past 100 lines a second they are dropped, and counted once the second is over
+    lines = run_direct(exe, tmp, "spam", 'let n = 0; for (let i = 0; i < 150; i++) { log.info("x"); n++; }\n'
+                       'log.warn("after", n);\n', after=["advance 2", "frames 1"])
+    c.eq("log: 100 lines a second, and nothing thrown", mod_lines(lines, "local/spam"), ["x"] * 100)
+    c.eq("log: the dropped lines counted once the second is over",
+         [l for l in lines if "log lines dropped" in l],
+         ["LOG 1 script runtime: local/spam: 51 log lines dropped (more than 100 in a second)"])
 
 
-# ---- the value model, both ways ----
+# ---- the value model, both ways; the modules, the errors, the records ----
 
 VALUES = r"""
 const show = (v) => { const r = __roundtrip(v); return r.kind + "=" + (r.value instanceof Uint8Array ? "u8[" + [...r.value] + "]" : typeof r.value === "string" ? JSON.stringify(r.value) : String(r.value)); };
@@ -290,26 +319,38 @@ const u = new Uint8Array([9]);
 out.push("copy:" + (__roundtrip(u).value !== u));
 const h = __handle(7, 3);
 out.push("handle:" + __roundtrip(h).kind + ":" + __handleId(h));
-longshot.log.info(out.join(" | "));
-longshot.log.info("parts", 0.1, 1e21, 1.5e-7, -0, NaN, -Infinity, 123456789012, true, null, undefined, { a: [1] },
-                  [2], new Uint8Array([1]), Symbol("s"), 5n, __handle(1, 1));
+log.info(out.join(" | "));
+log.info("parts", 0.1, 1e21, 1.5e-7, -0, NaN, -Infinity, 123456789012, true, null, undefined, { a: [1] },
+         [2], new Uint8Array([1]), Symbol("s"), 5n, __handle(1, 1));
 const errs = [];
-for (const f of [() => longshot.game.flags.get(), () => longshot.game.flags.get(1), () => longshot.game.flags.get("\uD800"),
-                 () => longshot.game.flags.get("a", "b"), () => longshot.game.flags.get("nope"), () => longshot.game.on("nope", () => {}),
-                 () => longshot.game.on("frame", 3)]) {
+for (const f of [() => game.flags.get(), () => game.flags.get(1), () => game.flags.get("\uD800"),
+                 () => game.flags.get("a", "b"), () => game.flags.get("nope"), () => has("nothing"), () => has(1),
+                 () => game.frame.on(3), () => game.frame.on(() => {}, { once: true }), () => game.frame.on(() => {}, null),
+                 () => game.frame.on(() => {}, undefined).off()]) {
   try { f(); errs.push("ok"); } catch (e) { errs.push(e.name); }
 }
-longshot.log.info(errs.join(" "));
-const s = longshot.game.state(), p = longshot.player.state(), v = longshot.game.version();
-longshot.log.info(JSON.stringify(s), JSON.stringify(p), JSON.stringify(v), longshot.game.flags.get("big"),
-                  longshot.game.flags.exists("big"), longshot.game.flags.exists("nope"), longshot.has("player.life"),
-                  longshot.has("player.rupees"), longshot.has("nothing"), longshot.apiVersion);
+log.info(errs.join(" "));
+let un;
+try { game.flags.get("nope"); } catch (e) { un = e; }
+log.info(un instanceof UnknownNameError, un instanceof LongshotError, un instanceof Error, un.name, un.list, un.value,
+         Object.getPrototypeOf(LongshotError) === Error, HostError.name, new ArgumentError("m").name,
+         typeof InternalError, Object.keys(un).join(","));
+const s = game.state(), p = player.state();
+log.info(JSON.stringify(s), JSON.stringify(p), JSON.stringify(version), game.flags.get("big"),
+         game.flags.has("big"), game.flags.has("nope"), has("player.state.life"), has("player.state.rupees"),
+         version.api);
+log.info(Object.isFrozen(s), Object.isFrozen(p), Object.isFrozen(p.position), s === game.state(), p === player.state(),
+         Object.isFrozen(version));
+game.update.on((e) => {
+  if (e.frame === 1) log.info("next frame:", game.state() !== s, game.state().frame, player.state().frame);
+});
 """
 
 
 def check_values(exe, tmp, c):
     lines = run_direct(exe, tmp, "values", VALUES, before=[
-        "state play field adult 6.5", "player 1 12 16 30 1.5 -2 3", "flag big 9007199254740991", "remove player.rupees"])
+        "state play field adult 6.5", "player 1 12 16 30 1.5 -2 3", "flag big 9007199254740991",
+        "remove player.state.rupees"], after=["frames 1"])
     got = mod_lines(lines, "local/values")
     first = got[0] if got else ""
     for part in ('string="text"', "int=42", "number=1.5", "number=0", "number=9007199254740992", "bool=true", "null=null",
@@ -318,30 +359,71 @@ def check_values(exe, tmp, c):
         c.true("values: %s" % part, part in first, first)
     c.eq("values: log's parts, as the fake game shows them", got[1:2], [
         'parts 0.1 1e+21 1.5e-7 0 NaN -Infinity 123456789012 true null undefined {"a":[1]} [2] {"0":1} Symbol(s) 5 [handle]'])
-    c.eq("values: refusals by name", got[2:3], [
-        "BadArgument BadArgument BadArgument BadArgument UnknownName BadArgument BadArgument"])
-    c.eq("values: records, enums, optional fields and a field this build lacks", got[3:4], [
-        '{"mode":"play","map":"field","age":"adult","timeOfDay":6.5} '
-        '{"present":true,"pos":{"x":1.5,"y":-2,"z":3},"vel":{"x":0,"y":0,"z":0},"life":12,"maxLife":16,"rupees":0,"wallet":0} '
-        '{"build":"00112233445566778899aabbccddeeff","longshot":"v0.9.0-3-gabcdef1"} 9007199254740991 true false true false '
-        'false 0.1'])
-    lines = run_direct(exe, tmp, "title", "longshot.log.info(JSON.stringify(longshot.game.state()));\n", before=["state title"])
-    c.eq("values: null for what the title screen lacks", mod_lines(lines, "local/title"),
-         ['{"mode":"title","map":null,"age":null,"timeOfDay":null}'])
-    lines = run_direct(exe, tmp, "noperm", 'longshot.game.state();\n', grant=())
-    c.true("permissions: a call without its grant throws PermissionDenied",
-           any(l.startswith("run failed PermissionDenied") and "state.read" in l for l in lines), "\n".join(lines))
-    lines = run_direct(exe, tmp, "nofeat", 'longshot.game.flags.get("x");\n', before=["remove game.flags"])
+    c.eq("values: refusals by class name (has() takes only the API's features; on() only known options)", got[2:3], [
+        "ArgumentError ArgumentError ArgumentError ArgumentError UnknownNameError ArgumentError ArgumentError "
+        "ArgumentError ArgumentError ArgumentError ok"])
+    c.eq("errors: the mod's own classes, their names and fields", got[3:4], [
+        "true true true UnknownNameError flags nope true HostError ArgumentError function list,value"])
+    c.eq("values: records, enums, optional fields, null for a field this build lacks, the version", got[4:5], [
+        '{"frame":0,"mode":"play","map":"field","age":"adult","timeOfDay":6.5} '
+        '{"frame":0,"position":{"x":1.5,"y":-2,"z":3},"velocity":{"x":0,"y":0,"z":0},"life":12,"maxLife":16,'
+        '"rupees":null,"maxRupees":0} '
+        '{"api":"0.1","longshot":"v0.9.0-3-gabcdef1","gameBuild":"00112233445566778899aabbccddeeff"} 9007199254740991 '
+        'true false true false 0.1'])
+    c.eq("values: the state records frozen, and the same object within a frame", got[5:6],
+         ["true true true true true true"])
+    c.eq("values: a new record the next frame, which says so", got[6:7], ["next frame: true 1 1"])
+    lines = run_direct(exe, tmp, "title", "log.info(JSON.stringify(game.state()), JSON.stringify(player.state()));\n",
+                       before=["state title", "player 0 0 0 0 0 0 0"])
+    c.eq("values: null for what the title screen lacks, and no Link", mod_lines(lines, "local/title"),
+         ['{"frame":0,"mode":"title","map":null,"age":null,"timeOfDay":null} null'])
+    lines = run_direct(exe, tmp, "noperm", 'try { game.state(); } catch (e) { log.info(e instanceof PermissionError, e.permission); }\n'
+                       'game.state();\n', grant=())
+    c.eq("permissions: a PermissionError naming the permission", mod_lines(lines, "local/noperm"), ["true state.read"])
+    c.true("permissions: a call without its grant throws PermissionError",
+           any(l.startswith("run failed PermissionError") and "state.read" in l for l in lines), "\n".join(lines))
+    lines = run_direct(exe, tmp, "nofeat", 'import { flags } from "longshot/game";\n'
+                       'log.info(typeof flags.get, has("game.flags"));\n'
+                       'try { flags.get("x"); } catch (e) { log.info(e instanceof NotAvailableError, e.feature); }\n'
+                       'flags.get("x");\n', before=["remove game.flags"])
+    c.eq("features: the export is there on a build without it, and throws naming the feature",
+         mod_lines(lines, "local/nofeat"), ["function false", "true game.flags.get"])
     c.true("features: a missing namespace takes its members with it",
-           any(l.startswith("run failed NotAvailable") and "game.flags.get" in l for l in lines), "\n".join(lines))
-    # events: subscribers in order, each with its own payload, off() works, stopping disposes everything
+           any(l.startswith("run failed NotAvailableError") and "flags.get" in l for l in lines), "\n".join(lines))
+    # the frame event needs no permission; update does
+    lines = run_direct(exe, tmp, "noperm_frame", 'game.frame.on((e) => { if (e.frame === 1) log.info("frame, no grant"); });\n'
+                       'try { game.update.on(() => {}); } catch (e) { log.info(e.name); }\n', grant=(), after=["frames 1"])
+    c.eq("events: frame needs no permission, update needs state.read", mod_lines(lines, "local/noperm_frame"),
+         ["PermissionError", "frame, no grant"])
+    # modules: named exports and the default, the same functions, frozen, no global
+    lines = run_direct(exe, tmp, "modules", r"""
+import * as ns from "longshot/game";
+import { info } from "longshot/log";
+import { state as playerState } from "longshot/player";
+import * as root from "longshot";
+log.info(info === log.info, ns.default === game, ns.state === game.state, playerState === player.state,
+         Object.keys(game).sort().join(","), Object.keys(root).filter((k) => k !== "default").sort().join(","),
+         typeof globalThis.longshot, Object.isFrozen(game.update), Object.isFrozen(ns.default));
+""")
+    c.eq("modules: named exports and the default, one set of objects, frozen, and no global",
+         mod_lines(lines, "local/modules"), [
+             "true true true true flags,frame,state,update ArgumentError,ContextError,HostError,LimitError,LongshotError,"
+             "NotAvailableError,PermissionError,UnknownNameError,has,version undefined true true"])
+    # events: subscribers in order, each with its own payload, off() and [Symbol.dispose] (using), stopping disposes all
     lines = run_direct(exe, tmp, "events", r"""
 const seen = [];
-longshot.game.on("frame", (e) => { e.frame = -1; seen.push("f1"); });
-const s = longshot.game.on("frame", (e) => { seen.push("f2:" + (e.frame > 0)); });
-longshot.game.on("update", (e) => { seen.push("u"); s.off(); if (e.frame === 2) longshot.log.info(seen.join(",")); });
+game.frame.on((e) => { e.frame = -1; seen.push("f1"); });
+const s = game.frame.on((e) => { seen.push("f2:" + (e.frame > 0) + ":" + (e.dt > 0)); });
+game.update.on((e) => { seen.push("u:" + e.dt.toFixed(4)); s.off(); s.off(); if (e.frame === 2) log.info(seen.join(",")); });
+{
+  using t = game.frame.on(() => seen.push("never"));
+}
+const d = game.frame.on(() => seen.push("disposed"));
+d[Symbol.dispose]();
+log.info(d.off === d[Symbol.dispose], Object.isFrozen(d));
 """, after=["frames 2", "stopall"])
-    c.eq("events: order, own payloads, off()", mod_lines(lines, "local/events"), ["f1,f2:true,u,f1,u"])
+    c.eq("events: order, own payloads, one payload for frame and update, off() and using", mod_lines(lines, "local/events"),
+         ["true true", "f1,f2:true:true,u:0.0167,f1,u:0.0167"])
     c.eq("events: the runtime gives back all it took", [l for l in lines if l.startswith("freed")], ["freed local/events 0"])
 
 
@@ -366,7 +448,8 @@ def check_loader(exe, tmp, c):
                 "permissions": ["state.read"]}
     with zipfile.ZipFile(pkg, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("mod.json", json.dumps(manifest))
-        z.writestr("main.js", 'longshot.game.on("update", (e) => { if (e.frame === 2) longshot.log.info("pkg runs"); });\n')
+        z.writestr("main.js", 'import { update } from "longshot/game";\nimport log from "longshot/log";\n'
+                   'update.on((e) => { if (e.frame === 2) log.info("pkg runs"); });\n')
     stale = cache / "packages" / ".unpack-0000-1-1"
     stale.mkdir(parents=True)
     (stale / "left.txt").write_text("x")
@@ -395,13 +478,13 @@ def check_loader(exe, tmp, c):
                         "resolve %s" % cache])
     c.true("permissions: one this Longshot lacks keeps it off", any("does not have" in l for l in lines), "\n".join(lines))
     # a folder wins over a package of the same id
-    write_mod(mods / "a" / "pkg", 'longshot.log.info("the folder");\n', {"id": "a/pkg"})
+    write_mod(mods / "a" / "pkg", 'log.info("the folder");\n', {"id": "a/pkg"})
     lines = drive(exe, ["found %s a.pkg_1.0.0.lsmod 1" % pkg, "found %s a/pkg 0" % (mods / "a" / "pkg"),
                         "listed a/pkg 1 - [\"state.read\"]", "resolve %s" % cache, "start", "frames 1"])
     c.eq("loader: the folder wins", mod_lines(lines, "a/pkg"), ["the folder"])
     # one mod's start a frame, in load order
-    write_mod(mods / "s" / "one", 'longshot.log.info("one");\n', {"id": "s/one"})
-    write_mod(mods / "s" / "two", 'longshot.log.info("two");\n', {"id": "s/two"})
+    write_mod(mods / "s" / "one", 'log.info("one");\n', {"id": "s/one"})
+    write_mod(mods / "s" / "two", 'log.info("two");\n', {"id": "s/two"})
     lines = drive(exe, ["found %s s/one 0" % (mods / "s" / "one"), "found %s s/two 0" % (mods / "s" / "two"),
                         "listed s/one 1 - [\"state.read\"]", "listed s/two 1 - [\"state.read\"]", "resolve %s" % cache,
                         "start", "frames 1", "loads s/two", "frames 1"])
@@ -421,11 +504,21 @@ def check_loader(exe, tmp, c):
     c.true("loader: and the tab says why", any(l.startswith("tab A folder: mod.json cannot be read.") for l in lines),
            "\n".join(lines))
     c.true("resolver: not loaded", "loads 0" in lines)
-    # requires a feature this build lacks
-    write_mod(mods / "c" / "req", "", {"id": "c/req", "requires": ["player.life"]})
-    lines = drive(exe, ["remove player.life", "found %s c/req 0" % (mods / "c" / "req"), "listed c/req 1 - [\"state.read\"]",
-                        "resolve %s" % cache])
-    c.true("resolver: a required feature missing", any("(feature: player.life)" in l for l in lines), "\n".join(lines))
+    # requires a feature this build lacks (a field's, named by its record's path)
+    write_mod(mods / "c" / "req", "", {"id": "c/req", "requires": ["player.state.maxLife"]})
+    lines = drive(exe, ["remove player.state.maxLife", "found %s c/req 0" % (mods / "c" / "req"),
+                        "listed c/req 1 - [\"state.read\"]", "resolve %s" % cache])
+    c.true("resolver: a required feature missing", any("(feature: player.state.maxLife)" in l for l in lines),
+           "\n".join(lines))
+    # written for another API version: off before a line of it is read, never a module that fails to link
+    write_mod(mods / "v" / "old", 'import { exists } from "longshot/game";\n', {"id": "v/old", "api": "0.2"})
+    lines = drive(exe, ["found %s v/old 0" % (mods / "v" / "old"), "listed v/old 1 - [\"state.read\"]",
+                        "resolve %s" % cache, "start", "frames 2"])
+    c.true("resolver: another API version is said as one", any("v/old: not loaded: it was written for an API version "
+                                                                "this Longshot does not run (api)" in l for l in lines),
+           "\n".join(lines))
+    c.true("resolver: and its code is never linked", not any("SyntaxError" in l or "started v/old" in l for l in lines),
+           "\n".join(lines))
     # the package changed between its manifest's read and its unpack
     pkg2 = mods / "z.lsmod"
     with zipfile.ZipFile(pkg2, "w") as z:
@@ -453,9 +546,8 @@ def check_example(exe, tmp, c):
             "resolve %s" % (tmp / "modcache"), "start"]
     hearts = lambda lines: [l for l in mod_lines(lines, mid) if l.startswith("hearts:")]
     lines = drive(exe, base + ["frames 1"])
-    got = mod_lines(lines, mid)
-    c.true("heart-log: says hello when it loads", bool(got) and got[0].startswith("heart-log on API 0.1, Longshot v0.9.0"),
-           "\n".join(lines))
+    c.true("heart-log: loads quietly", any("script runtime: started local/heart-log" in l for l in lines) and
+           not mod_lines(lines, mid), "\n".join(lines))
     lines = drive(exe, base + ["state title", "frames 5"])
     c.eq("heart-log: says nothing about hearts on the title screen", hearts(lines), [])
     lines = drive(exe, base + ["state play test-field child 12", "player 1 12 12 0 0 0 0", "frames 3",
@@ -470,8 +562,9 @@ def check_example(exe, tmp, c):
     c.true("heart-log: cannot start without state.read", any("waits for the player to grant: state.read" in l for l in lines),
            "\n".join(lines))
     lines = drive(exe, ["grant", "run %s %s main.js" % (mid, mods / "local" / "heart-log")])
-    c.true("heart-log: cannot subscribe without state.read", any(l.startswith("run failed PermissionDenied") for l in lines),
-           "\n".join(lines))
+    c.true("heart-log: cannot subscribe without state.read",
+           any(l.startswith("run failed PermissionError: longshot/game update.on() needs the permission \"state.read\"")
+               for l in lines), "\n".join(lines))
 
 
 def main():

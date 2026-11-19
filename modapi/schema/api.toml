@@ -1,6 +1,6 @@
-# The Longshot modding API's schema, its root file. Everything a mod's script can call, hear or be refused is declared
-# in this folder, and modapi/generate.py makes the host's C bindings, longshot.d.ts, the reference, the permission
-# table and the fake game's copy of the schema from it (docs/modding/api-schema.md). Edit here, then run
+# The Longshot modding API's schema, its root file. Everything a mod's script can import, call, hear or be refused is
+# declared in this folder, and modapi/generate.py makes the host's C bindings, longshot.d.ts, the reference, the
+# permission table and the fake game's copy of the schema from it (docs/modding/api-schema.md). Edit here, then run
 #
 #     python -I modapi/generate.py
 #
@@ -10,9 +10,55 @@
 [api]
 # major.minor. While the major is 0, a minor may break (Modding API Spec 14.1); every since below is 0.x.
 version = "0.1"
-# The namespaces, in the order the outputs list them. Each is the file <name>.toml beside this one; "longshot" is
-# the global itself.
+# The namespaces, in the order the outputs list them. Each is the file <name>.toml beside this one. A namespace lives
+# in a module (below): its own `module` key, or by default the module of its top-level name ("longshot" is the module
+# "longshot", "game" and "game.flags" are "longshot/game"). A nested namespace is a member of its parent's object.
 namespaces = ["longshot", "log", "game", "game.flags", "player"]
+
+# ---- modules: what a script imports ----
+# The API is reached only by import: there is no global. Each module has named exports and a default export, its
+# namespace object (frozen), so `import log from "longshot/log"` and `import { info } from "longshot/log"` both work.
+# Its export list is fixed for an API version: a feature a game build lacks keeps its export, which throws
+# NotAvailableError when called. A reserved module is a name kept for a later version: importing it is refused with
+# that reason, and nothing else under "longshot" resolves. Lua (after 1.0) maps "longshot/game" to
+# require("longshot.game"), the same table.
+
+[[module]]
+name = "longshot"
+doc = "The API itself: its version, `has()`, the error classes and the types the other modules share."
+
+[[module]]
+name = "longshot/game"
+doc = "The game as a whole: its state, its flags, and the events of its frame."
+
+[[module]]
+name = "longshot/player"
+doc = "Link."
+
+[[module]]
+name = "longshot/log"
+doc = "The mod's log."
+
+[[module]]
+name = "longshot/ui"
+reserved = true
+doc = "Custom UI (spec 11): components, surfaces and settings. Reserved: not in this API version."
+
+[[module]]
+name = "longshot/ui/jsx-runtime"
+reserved = true
+doc = "The JSX runtime TSX compiles to (`jsxImportSource: \"longshot/ui\"`, spec 11.2). Reserved: not in this API version."
+
+[[module]]
+name = "longshot/storage"
+reserved = true
+doc = "The mod's own data (spec 9.5). Reserved: not in this API version."
+
+[[module]]
+name = "longshot/worker"
+reserved = true
+doc = """The only module a worker's runtime may import (spec 7.4): its messages and `log`. Reserved: there are no \
+workers in this API version, so no runtime can import it yet."""
 
 # ---- where script runs ----
 
@@ -22,7 +68,8 @@ doc = "The mod's own interpreter, run only in the serial phases of the frame."
 
 [[context]]
 name = "worker"
-doc = "A worker the mod started: it computes and answers, and has no game API except `log` (spec 7.4)."
+doc = """A worker the mod started: it computes and answers, and has no game API except `log` (spec 7.4). Workers do \
+not exist yet; a worker will import only `longshot/worker`."""
 
 [[thread]]
 name = "main"
@@ -36,35 +83,50 @@ doc = """The main thread's window acquire, reached once per game frame in play, 
 creation and deletion, loading, placement) keep running through it, so each service says what is consistent here."""
 
 # ---- what a call can be refused with ----
+# Errors are classes a script imports from "longshot" and tells apart with instanceof (each mod has its own, made in
+# its own interpreter); every class's `name` is its own name. The first, the base, is what every other one extends.
+# A field is set on the error the script catches; Lua gets the same names and fields on a table.
 
 [[error]]
-name = "PermissionDenied"
+name = "LongshotError"
+base = true
+doc = "What every error of the API extends (itself an `Error`). Never thrown as itself."
+
+[[error]]
+name = "ArgumentError"
+doc = "An argument has the wrong type, is out of range, is missing or is one too many. The message names it."
+
+[[error]]
+name = "ContextError"
+doc = "The call is not allowed where it was made, for example a game call from a worker, or from a stopped mod."
+
+[[error]]
+name = "PermissionError"
 doc = "The mod does not hold the permission the call needs. The message names the permission."
+fields = [{ name = "permission", type = "string", doc = "The permission the call needs, as a manifest names it." }]
 
 [[error]]
-name = "NotAvailable"
-doc = "The feature does not exist in this game build (`longshot.has()` says false). The message names the feature."
+name = "NotAvailableError"
+doc = "The feature does not exist in this game build (`has()` says false). The message names the feature."
+fields = [{ name = "feature", type = "string", doc = "The feature this build lacks, as `has()` and `requires` name it." }]
 
 [[error]]
-name = "WrongContext"
-doc = "The call is not allowed where it was made, for example a game call from a worker."
+name = "UnknownNameError"
+doc = "A name (a flag, a map, an item) is not in this game build's name list."
+fields = [
+  { name = "list", type = "string", doc = "Which name list: `flags`." },
+  { name = "value", type = "string", doc = "The name that is not in it." },
+]
 
 [[error]]
-name = "BadArgument"
-doc = "An argument has the wrong type, is out of range, or is missing. The message names the argument."
+name = "LimitError"
+doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once."
 
 [[error]]
-name = "UnknownName"
-doc = "A name (a flag, a map, an item) is not in the name list of this game build."
-
-[[error]]
-name = "InternalError"
-doc = """Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, \
-worth reporting; any call can throw it."""
-
-[[error]]
-name = "LimitExceeded"
-doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 100 log lines a second."
+name = "HostError"
+doc = """Longshot broke its own promise: a value the host returned failed the API's checks. A bug in Longshot, worth \
+reporting; any call can throw it. (Not the interpreter's own InternalError, which is what running out of memory or \
+time looks like, and which a mod cannot catch.)"""
 
 # ---- permissions ----
 # Only the permissions something in the schema needs. The rest of the spec's table (12.4) arrives with the namespaces

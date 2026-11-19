@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// longshot-mod: the mod author's command (spec 13). Only `test` exists yet; dev, lint, pack and publish come with
-// the rest of M4 (docs/modding/scripting.md).
+// longshot-mod: the mod author's command (spec 13). Only `test` and `types` exist yet; dev, lint, pack and publish
+// come with the rest of M4 (docs/modding/scripting.md).
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
@@ -21,6 +21,10 @@ const USAGE = `usage: longshot-mod <command> [options]
       Run the mod's tests (test/*.test.js) against the fake game: no game, no dump.
       folder: the mod's folder, with mod.json (default: here). --filter: only tests whose name contains TEXT.
       --echo: also print the mod's log lines.
+
+  types [folder]
+      Write longshot-env.d.ts beside mod.json from its "requires": with it, TypeScript knows the fields of the
+      features the mod requires are never null (the API's Opt<F, T>). Run it again when "requires" changes.
 
   dev, lint, pack, publish, add, sites
       Not yet: they come with the rest of M4 (spec 13).`;
@@ -49,8 +53,20 @@ async function main(argv) {
     const { runTests } = await import("../lib/test-runner.js");
     return runTests({ modDir, filter, echo });
   }
+  if (command === "types") {
+    if (rest.length > 1 || rest.some((a) => a.startsWith("-"))) {
+      console.error(`longshot-mod types: one folder at most, and no options\n\n${USAGE}`);
+      return 2;
+    }
+    const { writeEnvTypes } = await import("../lib/env-types.js");
+    const { file, warnings } = writeEnvTypes(rest[0] ?? ".");
+    for (const w of warnings)
+      console.error(`warning: ${w}`);
+    console.log(`wrote ${file}`);
+    return 0;
+  }
   if (["dev", "lint", "pack", "publish", "add", "sites"].includes(command)) {
-    console.error(`longshot-mod ${command}: not yet (it comes with the rest of M4); only "test" exists`);
+    console.error(`longshot-mod ${command}: not yet (it comes with the rest of M4); only "test" and "types" exist`);
     return 2;
   }
   console.error(`longshot-mod: unknown command ${command}\n\n${USAGE}`);

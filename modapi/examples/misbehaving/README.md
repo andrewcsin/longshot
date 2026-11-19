@@ -8,13 +8,15 @@ Each update, the mod does what the name of Link's map says (the tests pick the m
 
 | Map | Misdeed | What it becomes |
 |---|---|---|
-| (the test revokes `state.read`) | `game.on("update")` without its permission | `PermissionDenied` naming `state.read`; the mod does not start |
-| `misbehave-flood` | 150 log lines in one frame | `LimitExceeded` at the 101st; the first 100 are kept |
+| (the test revokes `state.read`) | `update.on()` without its permission | `PermissionError` naming `state.read`; the mod does not start |
+| `misbehave-flood` | 150 log lines in one frame | no error: the first 100 are kept, the rest dropped, and once the second is over the log says `50 log lines dropped` |
 | `misbehave-loop` | a listener that never returns | cut off after 2 s: a `Timeout` fault, and the next frames run normally |
-| `misbehave-wrong-type` | `longshot.has(42)` | `BadArgument`: the feature must be a string |
-| `misbehave-no-argument` | `game.flags.exists()` | `BadArgument`: it takes 1 argument |
-| `misbehave-lone-surrogate` | `log.info("\uD83D")` | `BadArgument`: not well-formed text; nothing logged |
-| `misbehave-no-such-event` | `game.on("no-such-event", ...)` | `BadArgument`, naming the events there are |
+| `misbehave-wrong-type` | `has(42)` | `ArgumentError`: the feature must be a string |
+| `misbehave-unknown-feature` | `has("player.state.mana")` | `ArgumentError`: no feature of the API by that name (not `false`: the list is closed) |
+| `misbehave-no-argument` | `flags.has()` | `ArgumentError`: it takes 1 argument |
+| `misbehave-lone-surrogate` | `log.info("\uD83D")` | `ArgumentError`: not well-formed text; nothing logged |
+| `misbehave-bad-option` | `update.on(fn, { once: true })` | `ArgumentError`, naming the option API 0.1 does not have |
+| `misbehave-assign` | `game.state = ...` on the module's object | a `TypeError`: the API's objects are frozen |
 | `misbehave-throw` | a listener that throws | a fault carrying the mod's own error |
 
 The fault count is checked with a lenient fake game (`strict: false`, as the game counts): three faults in a minute

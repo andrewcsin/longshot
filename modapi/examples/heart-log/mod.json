@@ -8,5 +8,5 @@
   "entry": "main.js",
   "game": { "builds": ["*"] },
   "permissions": ["state.read"],
-  "requires": ["player.life"]
+  "requires": ["player.state.life", "player.state.maxLife"]
 }

@@ -1,7 +1,49 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "b53012a04161b3c1df035aff6a01310c0721988a7ad2c9ce503146857db332b7",
+ "schemaSha256": "04b9dce166cbcaf59601a48a0973e1851d5f67bedbc7159bc7e642b12da6a0bc",
  "version": "0.1",
+ "modules": [
+  {
+   "name": "longshot",
+   "namespace": "longshot",
+   "reserved": false
+  },
+  {
+   "name": "longshot/game",
+   "namespace": "game",
+   "reserved": false
+  },
+  {
+   "name": "longshot/player",
+   "namespace": "player",
+   "reserved": false
+  },
+  {
+   "name": "longshot/log",
+   "namespace": "log",
+   "reserved": false
+  },
+  {
+   "name": "longshot/ui",
+   "namespace": null,
+   "reserved": true
+  },
+  {
+   "name": "longshot/ui/jsx-runtime",
+   "namespace": null,
+   "reserved": true
+  },
+  {
+   "name": "longshot/storage",
+   "namespace": null,
+   "reserved": true
+  },
+  {
+   "name": "longshot/worker",
+   "namespace": null,
+   "reserved": true
+  }
+ ],
  "contexts": [
   "mod",
   "worker"
@@ -16,13 +58,53 @@
   }
  ],
  "errors": [
-  "PermissionDenied",
-  "NotAvailable",
-  "WrongContext",
-  "BadArgument",
-  "UnknownName",
-  "InternalError",
-  "LimitExceeded"
+  {
+   "name": "LongshotError",
+   "base": true,
+   "fields": []
+  },
+  {
+   "name": "ArgumentError",
+   "base": false,
+   "fields": []
+  },
+  {
+   "name": "ContextError",
+   "base": false,
+   "fields": []
+  },
+  {
+   "name": "PermissionError",
+   "base": false,
+   "fields": [
+    "permission"
+   ]
+  },
+  {
+   "name": "NotAvailableError",
+   "base": false,
+   "fields": [
+    "feature"
+   ]
+  },
+  {
+   "name": "UnknownNameError",
+   "base": false,
+   "fields": [
+    "list",
+    "value"
+   ]
+  },
+  {
+   "name": "LimitError",
+   "base": false,
+   "fields": []
+  },
+  {
+   "name": "HostError",
+   "base": false,
+   "fields": []
+  }
  ],
  "permissions": [
   {
@@ -42,11 +124,11 @@
    "kind": "namespace"
   },
   {
-   "name": "game.flags.exists",
+   "name": "game.flags.get",
    "kind": "function"
   },
   {
-   "name": "game.flags.get",
+   "name": "game.flags.has",
    "kind": "function"
   },
   {
@@ -58,16 +140,12 @@
    "kind": "function"
   },
   {
-   "name": "game.timeOfDay",
+   "name": "game.state.timeOfDay",
    "kind": "field"
   },
   {
    "name": "game.update",
    "kind": "event"
-  },
-  {
-   "name": "game.version",
-   "kind": "function"
   },
   {
    "name": "log",
@@ -94,28 +172,46 @@
    "kind": "namespace"
   },
   {
-   "name": "player.life",
-   "kind": "field"
-  },
-  {
-   "name": "player.pos",
-   "kind": "field"
-  },
-  {
-   "name": "player.rupees",
-   "kind": "field"
-  },
-  {
    "name": "player.state",
    "kind": "function"
   },
   {
-   "name": "player.vel",
+   "name": "player.state.life",
    "kind": "field"
   },
   {
-   "name": "player.wallet",
+   "name": "player.state.maxLife",
    "kind": "field"
+  },
+  {
+   "name": "player.state.maxRupees",
+   "kind": "field"
+  },
+  {
+   "name": "player.state.position",
+   "kind": "field"
+  },
+  {
+   "name": "player.state.rupees",
+   "kind": "field"
+  },
+  {
+   "name": "player.state.velocity",
+   "kind": "field"
+  }
+ ],
+ "units": [
+  {
+   "name": "QuarterHearts",
+   "of": "int"
+  },
+  {
+   "name": "Seconds",
+   "of": "number"
+  },
+  {
+   "name": "Hours",
+   "of": "number"
   }
  ],
  "enums": [
@@ -140,6 +236,7 @@
  "records": [
   {
    "name": "Vec3",
+   "options": false,
    "fields": [
     {
      "name": "x",
@@ -165,8 +262,67 @@
    ]
   },
   {
-   "name": "GameState",
+   "name": "Version",
+   "options": false,
    "fields": [
+    {
+     "name": "api",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "longshot",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "gameBuild",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "Frame",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
+    {
+     "name": "dt",
+     "type": {
+      "kind": "unit",
+      "name": "Seconds",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "GameState",
+   "options": false,
+   "fields": [
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    },
     {
      "name": "mode",
      "type": {
@@ -201,127 +357,103 @@
      "type": {
       "kind": "optional",
       "of": {
-       "kind": "number"
+       "kind": "unit",
+       "name": "Hours",
+       "of": {
+        "kind": "number"
+       }
       }
      },
-     "feature": "game.timeOfDay"
+     "feature": "game.state.timeOfDay"
     }
    ]
   },
   {
-   "name": "GameVersion",
+   "name": "PlayerState",
+   "options": false,
    "fields": [
     {
-     "name": "build",
+     "name": "frame",
      "type": {
-      "kind": "string"
+      "kind": "int"
      },
      "feature": null
     },
     {
-     "name": "longshot",
-     "type": {
-      "kind": "string"
-     },
-     "feature": null
-    }
-   ]
-  },
-  {
-   "name": "Player",
-   "fields": [
-    {
-     "name": "present",
-     "type": {
-      "kind": "bool"
-     },
-     "feature": null
-    },
-    {
-     "name": "pos",
+     "name": "position",
      "type": {
       "kind": "record",
       "name": "Vec3"
      },
-     "feature": "player.pos"
+     "feature": "player.state.position"
     },
     {
-     "name": "vel",
+     "name": "velocity",
      "type": {
       "kind": "record",
       "name": "Vec3"
      },
-     "feature": "player.vel"
+     "feature": "player.state.velocity"
     },
     {
      "name": "life",
      "type": {
-      "kind": "int"
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
      },
-     "feature": "player.life"
+     "feature": "player.state.life"
     },
     {
      "name": "maxLife",
      "type": {
-      "kind": "int"
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
      },
-     "feature": "player.life"
+     "feature": "player.state.maxLife"
     },
     {
      "name": "rupees",
      "type": {
       "kind": "int"
      },
-     "feature": "player.rupees"
+     "feature": "player.state.rupees"
     },
     {
-     "name": "wallet",
+     "name": "maxRupees",
      "type": {
       "kind": "int"
      },
-     "feature": "player.wallet"
+     "feature": "player.state.maxRupees"
     }
    ]
   },
   {
-   "name": "FrameEvent",
-   "fields": [
-    {
-     "name": "frame",
-     "type": {
-      "kind": "int"
-     },
-     "feature": null
-    },
-    {
-     "name": "dt",
-     "type": {
-      "kind": "number"
-     },
-     "feature": null
-    }
-   ]
-  },
-  {
-   "name": "UpdateEvent",
-   "fields": [
-    {
-     "name": "frame",
-     "type": {
-      "kind": "int"
-     },
-     "feature": null
-    }
-   ]
+   "name": "SubscribeOptions",
+   "options": true,
+   "fields": []
   }
  ],
  "namespaces": [
   {
    "name": "longshot",
+   "module": "longshot",
+   "parent": null,
+   "member": "longshot",
    "constants": [
     {
-     "name": "apiVersion",
-     "value": "0.1"
+     "name": "version",
+     "path": "version",
+     "type": {
+      "kind": "record",
+      "name": "Version"
+     },
+     "value": null
     }
    ],
    "functions": [
@@ -338,7 +470,7 @@
       {
        "name": "feature",
        "type": {
-        "kind": "string"
+        "kind": "feature"
        },
        "variadic": false
       }
@@ -346,9 +478,11 @@
      "returns": {
       "kind": "bool"
      },
+     "cache": null,
+     "unknownName": null,
      "throws": [
-      "WrongContext",
-      "BadArgument"
+      "ArgumentError",
+      "ContextError"
      ]
     }
    ],
@@ -356,6 +490,9 @@
   },
   {
    "name": "log",
+   "module": "longshot/log",
+   "parent": null,
+   "member": "log",
    "constants": [],
    "functions": [
     {
@@ -377,11 +514,12 @@
       }
      ],
      "returns": null,
+     "cache": null,
+     "unknownName": null,
      "throws": [
-      "NotAvailable",
-      "WrongContext",
-      "BadArgument",
-      "LimitExceeded"
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError"
      ]
     },
     {
@@ -403,11 +541,12 @@
       }
      ],
      "returns": null,
+     "cache": null,
+     "unknownName": null,
      "throws": [
-      "NotAvailable",
-      "WrongContext",
-      "BadArgument",
-      "LimitExceeded"
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError"
      ]
     },
     {
@@ -429,11 +568,12 @@
       }
      ],
      "returns": null,
+     "cache": null,
+     "unknownName": null,
      "throws": [
-      "NotAvailable",
-      "WrongContext",
-      "BadArgument",
-      "LimitExceeded"
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError"
      ]
     },
     {
@@ -455,11 +595,12 @@
       }
      ],
      "returns": null,
+     "cache": null,
+     "unknownName": null,
      "throws": [
-      "NotAvailable",
-      "WrongContext",
-      "BadArgument",
-      "LimitExceeded"
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError"
      ]
     }
    ],
@@ -467,6 +608,9 @@
   },
   {
    "name": "game",
+   "module": "longshot/game",
+   "parent": null,
+   "member": "game",
    "constants": [],
    "functions": [
     {
@@ -482,30 +626,13 @@
       "kind": "record",
       "name": "GameState"
      },
+     "cache": "frame",
+     "unknownName": null,
      "throws": [
-      "PermissionDenied",
-      "NotAvailable",
-      "WrongContext",
-      "BadArgument"
-     ]
-    },
-    {
-     "name": "version",
-     "path": "game.version",
-     "permission": "none",
-     "contexts": [
-      "mod"
-     ],
-     "feature": "game.version",
-     "params": [],
-     "returns": {
-      "kind": "record",
-      "name": "GameVersion"
-     },
-     "throws": [
-      "NotAvailable",
-      "WrongContext",
-      "BadArgument"
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
      ]
     }
    ],
@@ -513,10 +640,10 @@
     {
      "name": "frame",
      "path": "game.frame",
-     "permission": "state.read",
+     "permission": "none",
      "phase": "acquire",
      "order": 0,
-     "payload": "FrameEvent",
+     "payload": "Frame",
      "feature": "game.frame"
     },
     {
@@ -525,13 +652,16 @@
      "permission": "state.read",
      "phase": "acquire",
      "order": 1,
-     "payload": "UpdateEvent",
+     "payload": "Frame",
      "feature": "game.update"
     }
    ]
   },
   {
    "name": "game.flags",
+   "module": "longshot/game",
+   "parent": "game",
+   "member": "flags",
    "constants": [],
    "functions": [
     {
@@ -554,22 +684,27 @@
      "returns": {
       "kind": "int"
      },
+     "cache": null,
+     "unknownName": {
+      "list": "flags",
+      "param": 0
+     },
      "throws": [
-      "PermissionDenied",
-      "NotAvailable",
-      "WrongContext",
-      "BadArgument",
-      "UnknownName"
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "UnknownNameError"
      ]
     },
     {
-     "name": "exists",
-     "path": "game.flags.exists",
+     "name": "has",
+     "path": "game.flags.has",
      "permission": "state.read",
      "contexts": [
       "mod"
      ],
-     "feature": "game.flags.exists",
+     "feature": "game.flags.has",
      "params": [
       {
        "name": "name",
@@ -582,11 +717,13 @@
      "returns": {
       "kind": "bool"
      },
+     "cache": null,
+     "unknownName": null,
      "throws": [
-      "PermissionDenied",
-      "NotAvailable",
-      "WrongContext",
-      "BadArgument"
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
      ]
     }
    ],
@@ -594,6 +731,9 @@
   },
   {
    "name": "player",
+   "module": "longshot/player",
+   "parent": null,
+   "member": "player",
    "constants": [],
    "functions": [
     {
@@ -606,14 +746,19 @@
      "feature": "player.state",
      "params": [],
      "returns": {
-      "kind": "record",
-      "name": "Player"
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "PlayerState"
+      }
      },
+     "cache": "frame",
+     "unknownName": null,
      "throws": [
-      "PermissionDenied",
-      "NotAvailable",
-      "WrongContext",
-      "BadArgument"
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
      ]
     }
    ],

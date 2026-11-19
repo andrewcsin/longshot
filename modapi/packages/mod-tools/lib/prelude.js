@@ -1,7 +1,10 @@
 // The fake game's prelude: evaluated inside each mod's own realm (a node:vm context) before the mod's code, the way
-// the game's runtime prepares a QuickJS context (spec 7.2, 12.3). It builds the `longshot` global from the schema,
-// takes the language cuts, and freezes the built-ins. lib/fake-game.js reads this file as text and wraps it, with
-// lib/values.js's checkValue, as `return (<this expression>)`: so it is one function expression, with no `;` after it.
+// the game's runtime prepares a QuickJS context (spec 7.2, 12.3). It builds the API's objects from the schema (one per
+// namespace; a module's own is its default export), the error classes, takes the language cuts, and freezes the
+// built-ins and the API. lib/fake-game.js reads this file as text and wraps it, with lib/values.js's checkValue, as
+// `return (<this expression>)`: so it is one function expression, with no `;` after it. The fake game then makes one
+// vm.SyntheticModule per specifier ("longshot", "longshot/game"...) from the objects this returns: nothing goes on the
+// global, as in the game.
 //
 // Everything the API gives a script is made here, in the mod's realm, and only strings cross `bridge` (kept in a
 // closure): the API itself hands a mod no object of the host's. That is fidelity to the game, not a sandbox:
@@ -23,10 +26,54 @@
     if (name in g)
       Object.defineProperty(g, name, { value: undefined, writable: false, enumerable: false, configurable: false });
   }
+  // Symbol.dispose, for `using` and a subscription's [Symbol.dispose] (QuickJS-ng has it; Node before 24 may not, and a
+  // realm of its own then gets one that TypeScript's compiled `using` finds)
+  if (typeof Symbol.dispose !== "symbol")
+    Object.defineProperty(Symbol, "dispose", { value: Symbol("Symbol.dispose"), writable: false, enumerable: false,
+      configurable: false });
 
-  function makeError(name, message) {
-    const err = new Error(message);
-    Object.defineProperty(err, "name", { value: name, writable: true, configurable: true });
+  // ---- the error classes: LongshotError extends Error, the others extend it; `name` is each one's own ----
+  const classes = Object.create(null);
+  const fieldsOf = Object.create(null);
+  const baseSpec = schema.errors.find((e) => e.base);
+  const Base = { [baseSpec.name]: class extends Error {
+    constructor(message, options) {
+      super(message, options !== null && typeof options === "object" && "cause" in options
+        ? { cause: options.cause } : undefined);
+    }
+  } }[baseSpec.name];
+  Object.defineProperty(Base.prototype, "name", { value: baseSpec.name, writable: true, enumerable: false,
+    configurable: true });
+  classes[baseSpec.name] = Base;
+  fieldsOf[baseSpec.name] = [];
+  for (const spec of schema.errors) {
+    if (spec.base)
+      continue;
+    const fields = spec.fields;
+    const C = { [spec.name]: class extends Base {
+      constructor(message, options) {
+        super(message, options);
+        for (const f of fields) {
+          const v = options !== null && typeof options === "object" ? options[f] : undefined;
+          Object.defineProperty(this, f, { value: v === undefined ? "" : String(v), writable: false, enumerable: true,
+            configurable: false });
+        }
+      }
+    } }[spec.name];
+    Object.defineProperty(C.prototype, "name", { value: spec.name, writable: true, enumerable: false,
+      configurable: true });
+    classes[spec.name] = C;
+    fieldsOf[spec.name] = fields;
+  }
+
+  function makeError(name, message, fields) {
+    const C = classes[name] || Base;
+    const options = Object.create(null);
+    for (const f of fieldsOf[name] || [])
+      options[f] = fields ? fields[f] : undefined;
+    const err = new C(message, options);
+    if (typeof Error.captureStackTrace === "function")
+      Error.captureStackTrace(err, makeError);
     return err;
   }
 
@@ -57,25 +104,61 @@
   function ask(op, a, b) {
     const reply = JSON.parse(bridge(op, a, b));
     if (reply && reply.error)
-      throw makeError(reply.error.name, reply.error.message);
+      throw makeError(reply.error.name, reply.error.message, reply.error.fields);
     return reply ? reply.value : null;
   }
 
-  function makeFunction(f) {
+  const seen = new Set();
+  function freeze(o) {
+    if (o === null || (typeof o !== "object" && typeof o !== "function") || seen.has(o))
+      return o;
+    seen.add(o);
+    Object.freeze(o);
+    for (const k of Reflect.ownKeys(o)) {
+      const d = Object.getOwnPropertyDescriptor(o, k);
+      if (!d)
+        continue;
+      if ("value" in d)
+        freeze(d.value);
+      else {
+        freeze(d.get);
+        freeze(d.set);
+      }
+    }
+    freeze(Object.getPrototypeOf(o));
+    return o;
+  }
+  // (a record the API hands over: frozen through, without walking into the shared prototypes again)
+  function freezeRecord(v) {
+    if (v !== null && typeof v === "object") {
+      for (const k of Object.keys(v))
+        freezeRecord(v[k]);
+      Object.freeze(v);
+    }
+    return v;
+  }
+
+  // What names a member in a message: "longshot/game flags.get()", as the C bindings name it
+  const what = (ns, name, suffix) => ns.module + " " + (ns.parent ? ns.member + "." : "") + name + suffix;
+
+  function makeFunction(f, ns) {
     const fixed = f.params.filter((p) => !p.variadic);
     const variadic = f.params.find((p) => p.variadic);
-    const name = "longshot." + f.path;
+    const name = what(ns, f.name, "()");
+    let cached = null;   // { frame, value }: a function cached per frame (f.cache === "frame")
     const holder = {
       [f.name](...args) {
+        if (f.cache === "frame" && !args.length && cached && cached.frame === ask("frame", "", ""))
+          return cached.value;
         // The order of the C thunks: context, permission and feature first (the host), then the arguments.
         ask("enter", f.path, "");
         if (args.length < fixed.length || (!variadic && args.length > fixed.length))
-          throw makeError("BadArgument", name + " takes " + fixed.length + " argument(s), given " + args.length);
+          throw makeError("ArgumentError", name + " takes " + fixed.length + " argument(s), given " + args.length);
         const sent = [];
         for (let i = 0; i < fixed.length; i++) {
           const err = checkValue(schema, fixed[i].type, args[i], name + "'s " + fixed[i].name);
           if (err)
-            throw makeError("BadArgument", err);
+            throw makeError("ArgumentError", err);
           sent.push(args[i]);
         }
         if (variadic)
@@ -84,11 +167,17 @@
             const err = checkValue(schema, variadic.type.kind === "value" ? { kind: "string" } : variadic.type, v,
               name + "'s " + variadic.name + "[" + (i - fixed.length) + "]");
             if (err)
-              throw makeError("BadArgument", err);
+              throw makeError("ArgumentError", err);
             sent.push(v);
           }
         const value = ask("call", f.path, JSON.stringify(sent));
-        return f.returns ? value : undefined;
+        if (!f.returns)
+          return undefined;
+        if (f.cache === "frame") {
+          freezeRecord(value);
+          cached = { frame: ask("frame", "", ""), value };
+        }
+        return value;
       },
     };
     return holder[f.name];
@@ -96,57 +185,63 @@
 
   const listeners = new Map();  // event path -> [{ listener, active }]
 
-  function makeOn(ns) {
-    const holder = {
-      on(event, listener) {
-        const e = ns.events.find((x) => x.name === event);
-        if (!e)
-          throw makeError("BadArgument", "longshot." + ns.name + " has no event "
-            + (typeof event === "string" ? JSON.stringify(event) : display(event)) + " (it has " + ns.events.map((x) => JSON.stringify(x.name)).join(", ") + ")");
-        ask("subscribe", e.path, "");  // (permission and feature first, as in the C bindings)
-        if (typeof listener !== "function") {
-          ask("unsubscribe", e.path, "");
-          throw makeError("BadArgument", "longshot." + ns.name + ".on(" + JSON.stringify(e.name) + ", ...) needs a function");
+  function makeEvent(e, ns) {
+    const name = what(ns, e.name, ".on()");
+    return {
+      on(listener, options) {
+        ask("enterEvent", e.path, "");  // (where it runs, the permission and the feature first, as in the C bindings)
+        if (typeof listener !== "function")
+          throw makeError("ArgumentError", name + " needs a function as its first argument");
+        if (arguments.length > 2)
+          throw makeError("ArgumentError", name + " takes a listener and its options, given " + arguments.length
+            + " arguments");
+        if (options !== undefined) {
+          if (options === null || typeof options !== "object")
+            throw makeError("ArgumentError", name + ": its options are an object (SubscribeOptions)");
+          const keys = Object.keys(options);
+          if (keys.length)
+            throw makeError("ArgumentError", name + ": its options have no field " + JSON.stringify(keys[0])
+              + " in API " + schema.version);
         }
+        ask("subscribe", e.path, "");
         const entry = { listener, active: true };
         if (!listeners.has(e.path))
           listeners.set(e.path, []);
         listeners.get(e.path).push(entry);
-        return Object.freeze({
-          off() {
-            if (!entry.active)
-              return;
-            entry.active = false;
-            const list = listeners.get(e.path);
-            list.splice(list.indexOf(entry), 1);
-            ask("unsubscribe", e.path, "");
-          },
-        });
+        const off = { off() {
+          if (!entry.active)
+            return;
+          entry.active = false;
+          const list = listeners.get(e.path);
+          list.splice(list.indexOf(entry), 1);
+          ask("unsubscribe", e.path, "");
+        } }.off;
+        return Object.freeze({ off, [Symbol.dispose]: off });
       },
     };
-    return holder.on;
   }
 
-  // The namespaces, from the schema.
-  const root = {};
-  const byName = { longshot: root };
+  // The API's objects, from the schema: one per namespace, a nested one on its parent
+  const objects = Object.create(null);
   for (const ns of schema.namespaces) {
-    let obj = root;
-    if (ns.name !== "longshot") {
-      const dot = ns.name.lastIndexOf(".");
-      const parent = dot < 0 ? root : byName[ns.name.slice(0, dot)];
-      obj = {};
-      parent[ns.name.slice(dot + 1)] = obj;
-      byName[ns.name] = obj;
-    }
+    const obj = {};
+    objects[ns.name] = obj;
+    if (ns.parent)
+      objects[ns.parent][ns.member] = obj;
     for (const c of ns.constants)
-      obj[c.name] = c.value;
+      obj[c.name] = c.value !== null ? c.value : freezeRecord(ask("constant", c.path, ""));
     for (const f of ns.functions)
-      obj[f.name] = makeFunction(f);
-    if (ns.events.length)
-      obj.on = makeOn(ns);
+      obj[f.name] = makeFunction(f, ns);
+    for (const e of ns.events)
+      obj[e.name] = makeEvent(e, ns);
   }
-  Object.defineProperty(g, "longshot", { value: root, writable: false, enumerable: false, configurable: false });
+  const modules = Object.create(null);
+  for (const m of schema.modules)
+    if (!m.reserved)
+      modules[m.name] = objects[m.namespace];
+  for (const name of Object.keys(classes))
+    Object.defineProperty(modules.longshot, name, { value: classes[name], writable: false, enumerable: true,
+      configurable: false });
 
   // Calls the event's listeners, each with its own copy of the payload; returns the faults as JSON.
   function dispatch(path, payloadText) {
@@ -167,25 +262,6 @@
   Object.defineProperty(g, dispatchName, { value: dispatch, writable: false, enumerable: false, configurable: false });
 
   // Freeze the built-ins and the API, deeply (spec 12.3). globalThis itself stays open for the mod's own names.
-  const seen = new Set();
-  function freeze(o) {
-    if (o === null || (typeof o !== "object" && typeof o !== "function") || seen.has(o))
-      return;
-    seen.add(o);
-    Object.freeze(o);
-    for (const k of Reflect.ownKeys(o)) {
-      const d = Object.getOwnPropertyDescriptor(o, k);
-      if (!d)
-        continue;
-      if ("value" in d)
-        freeze(d.value);
-      else {
-        freeze(d.get);
-        freeze(d.set);
-      }
-    }
-    freeze(Object.getPrototypeOf(o));
-  }
   for (const k of Reflect.ownKeys(g)) {
     const d = Object.getOwnPropertyDescriptor(g, k);
     if (d && "value" in d && d.value !== g)
@@ -204,8 +280,11 @@
   freeze(Object.getPrototypeOf(function* () {}));
   freeze(Object.getPrototypeOf(async function () {}));
   freeze(Object.getPrototypeOf(async function* () {}));
+  for (const name of Object.keys(modules))
+    freeze(modules[name]);
 
   return {
+    modules,
     dispatch,
     describe(err) {
       return JSON.stringify(describe(err));

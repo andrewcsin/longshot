@@ -37,12 +37,19 @@ def build(cc, out):
         objs.append(str(obj))
     miniz = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
              "-DMINIZ_NO_TIME"]
+    # (storage.c files and threads through the Windows API: host/posix's, compiled apart so nothing else sees its windows.h)
+    for name, src in (("storage.o", "host/modapi/storage.c"), ("win32_posix.o", "host/posix/win32_posix.c")):
+        obj = out / name
+        subprocess.run([cc, "-c", "-std=gnu11", "-O1", "-D_GNU_SOURCE", "-w" if "posix" in src else "-Wall",
+                        "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"), "-I", str(ROOT / "host" / "modapi"),
+                        "-I", str(QJS), str(ROOT / src), "-o", str(obj)], check=True)
+        objs.append(str(obj))
     srcs = ["tests/modrt_test.c", "host/modapi/runtime.c", "host/modapi/bindings.c", "host/modapi/services.c",
             "host/modapi/loader.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
             "third_party/miniz/miniz.c"]
     subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Werror=implicit-function-declaration", "-I", str(ROOT / "host"),
                     "-I", str(QJS), "-I", str(ROOT / "third_party/miniz")] + miniz + [str(ROOT / s) for s in srcs] + objs +
-                   ["-lm", "-lpthread", "-o", str(exe)], check=True)
+                   ["-lm", "-lpthread", "-ldl", "-o", str(exe)], check=True)
     return exe
 
 

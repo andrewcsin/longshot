@@ -1,6 +1,6 @@
 # Example mods
 
-Five example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
+Six example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
 tests in the fake game (`test/*.test.js`) and a README. They use only API 0.1 (the [reference](reference.md)), and hold
 no game data: map and flag names in them are made up.
 
@@ -17,6 +17,7 @@ it is not.
 |---|---|---|
 | [heart-log](../../modapi/examples/heart-log) | The smallest useful mod, the one [the guide](scripting.md) walks through: imports of the API's modules, one permission, the two features it requires, an `update` listener reading `player.state()` (null when there is no Link) | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log` |
 | [speedrun-timer](../../modapi/examples/speedrun-timer) | Both events of a frame, each for its job (`frame` counts time, `update` reads `state()`), map changes and modes, and `requires` for the features it cannot do without | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/speedrun-timer` |
+| [save-tally](../../modapi/examples/save-tally) | [Storage](storage.md) in its three scopes: per save (committed when the game saves, back with a reload, copied and deleted with the slot), across all saves, per mod list; a migration from an older version's data, and a newer version's refused | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/save-tally`; in the real runtime: `python -I tests/test_modstore.py --cc gcc` |
 | [flag-tracker](../../modapi/examples/flag-tracker) | `flags` read safely (`has` before `get`), reporting changes rather than every frame, and a fallback with `has()` where a build cannot read flags | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/flag-tracker` |
 | [lib-and-dependent](../../modapi/examples/lib-and-dependent) | A library mod and a mod that depends on it with a version bound, and manifest variants the resolver refuses or reorders (too old, pinned, missing, off, optional, incompatible, a cycle and its fix with `~`). API 0.1 has no calls between mods, so the dependency is the manifests' alone | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib` and `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/dependent`; the resolver cases and the packages: `python -I tests/test_mod_manifest.py --cc gcc` and `python -I tests/test_mod_examples.py --cc gcc` |
 | [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published.** It breaks each rule on purpose: its tests check `PermissionError`, a flooded log (dropped and counted, never thrown), a `Timeout`, `ArgumentError` (a wrong type, a name that is no feature, a missing argument, a lone surrogate, an option `on()` does not have), the frozen API, a thrown error, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
@@ -34,5 +35,7 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
   bound cannot be written beside a lower one.
 - **A number argument.** No function of API 0.1 takes a number, so a mod cannot pass `NaN` or an infinity: misbehaving
   shows that check on the fake game's own `setPlayer` and `setState`.
-- **A second permission.** With `state.read` the only one, a `PermissionError` can only come from a mod without it,
-  at load.
+- **A second permission.** Besides `state.read` there is only `storage` (save-tally), so a `PermissionError` comes
+  from a mod without one of the two.
+- **A storage event.** Nothing tells a mod that the game loaded a slot: save-tally checks `storage.save.schema()` at
+  every `update` instead ([storage](storage.md#storagesave-and-the-games-saves)).

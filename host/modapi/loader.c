@@ -7,6 +7,7 @@
 #include "modrt.h"
 #include "modrt_internal.h"
 #include "game/phases.h"
+#include "storage.h"
 #include "mod_archive.h"
 #include "mod_json.h"
 #include "mod_manifest.h"
@@ -616,6 +617,8 @@ static int start_pending(void) {
         const ModManifest *man = &r->chosen->man;
         char why[320];
         const int64_t t0 = hos_now_ns();
+        /* (its storage first: the entry module may read it at once; host/modapi/storage.c) */
+        modstore_attach(r->id, man->version.major, man->version.minor, man->version.patch);
         ModRt *m = modrt_create(r->id, r->root, r->start_grants, MODRT_HEAP_LIMIT, why, sizeof why);
         if (m && !modrt_run_entry(m, man->entry, why, sizeof why)) {
             modrt_destroy(m);
@@ -662,6 +665,7 @@ static void on_frame(void *user, uint64_t frame) {
                                 "script runs there");
         return;
     }
+    modstore_frame();   /* (the game's save moments since the last frame, before any script sees storage.save) */
     if (!started) started = !start_pending();
     if (!modrt_nrunning) return;
     const int64_t now = hos_now_ns();

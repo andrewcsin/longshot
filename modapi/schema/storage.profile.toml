@@ -1,0 +1,79 @@
+# storage.profile: the mod's data with the mod list. host/modapi/storage.c; docs/modding/storage.md.
+
+[namespace]
+name = "storage.profile"
+since = "0.1"
+doc = """Data that lives with the mod list the game was started with (the launcher's profile, Modding API spec \
+5.4): settings-like state for one set of mods. Until the launcher has profiles, a list is the file the launcher \
+names with `HOS_MODS_LIST`, and a game started without one shares the list "default". Written to the disk in the \
+background about a second after the last change, and when the game closes. Quota: 4 MB (4194304 bytes) a mod and a \
+list."""
+
+[[function]]
+name = "get"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "A key's value, as a fresh copy."
+params = [{ name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." }]
+returns = { type = "value", doc = "Its value, or `null` when the key has none." }
+throws = ["NewerDataError"]
+
+[[function]]
+name = "set"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = """Gives a key a value (a copy of it). Setting `null` removes the key. Refused, with nothing changed, when the \
+scope's quota or key count would be passed."""
+params = [
+  { name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." },
+  { name = "value", type = "value", doc = "The value to keep." },
+]
+throws = ["LimitError", "NewerDataError"]
+
+[[function]]
+name = "remove"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "Removes a key and its value. A key that has none is no error."
+params = [{ name = "key", type = "string", doc = "The key." }]
+throws = ["NewerDataError"]
+
+[[function]]
+name = "keys"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "Every key that has a value, in byte order of their UTF-8 text."
+returns = { type = "list<string>", doc = "The keys, a fresh list." }
+throws = ["NewerDataError"]
+
+[[function]]
+name = "used"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "How much of the quota the data takes: each key's bytes and its value's JSON text, added up."
+returns = { type = "int", doc = "Bytes, out of 4 MB (4194304 bytes)." }
+throws = ["NewerDataError"]
+
+[[function]]
+name = "schema"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = """The schema number stored with the data: the mod's own number for the shape of its data, 0 until the mod \
+sets one. A mod whose data changes shape compares it with its current one and migrates (see the storage guide)."""
+returns = { type = "int", doc = "The number, from 0." }
+throws = ["NewerDataError"]
+
+[[function]]
+name = "setSchema"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "Sets the schema number stored with the data, once the mod has migrated it to that shape."
+params = [{ name = "schema", type = "int", doc = "The number, from 0 to 2^31 - 1." }]
+throws = ["NewerDataError"]

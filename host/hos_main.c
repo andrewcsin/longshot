@@ -51,6 +51,7 @@ const char *hos_version(void);   /* (host/version.c: the one file nx2/build.py g
 #include <unistd.h>
 #include <sys/syscall.h>
 #endif
+#include "modapi/storage.h"   /* (the save request, for the script mods' storage.save: hos_oot_trace_save) */
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
 /* (linux) the separator of the paths the executable's folder is joined with */
 #ifdef _WIN32
@@ -633,6 +634,9 @@ int hos_oot_trace_save(Ctx *c) {
         c->x[0] = 0;
         return 1;
     }
+    /* the game's save moment for the script mods' storage.save: its data as it is now goes with this save, committed when
+       the game has written the slot (host/modapi/storage.c; nothing when no script mod started) */
+    modstore_note(MODSTORE_REQUEST, -1);
     return 0;
 }
 

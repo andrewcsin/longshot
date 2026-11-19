@@ -11,6 +11,7 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "modapi/storage.h"   /* (the script mods' storage.save follows the game's save slots) */
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -221,6 +222,7 @@ typedef struct { char name[HOS_FS_PATH]; int is_dir; uint64_t size; } ExtraEntry
 typedef struct {
     HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char path[HOS_FS_PATH];
     ExtraEntry *extras; int nextras, extra_pos;
+    int wrote;   /* (longshot) written to: its close is a write that ended (the mods' storage.save, below) */
 } Handle;
 static Handle *handles[4096];
 static SRWLOCK handle_lock = SRWLOCK_INIT;
@@ -256,6 +258,7 @@ static int fs_writing(void) {
            hos_now_ns() - __atomic_load_n(&last_write_ns, __ATOMIC_RELAXED) < 1000000000LL;
 }
 void hos_fs_wait_writes(void) {
+    modstore_flush(3000000000LL);   /* (the script mods' data: host/modapi/storage.c; nothing when no mod started) */
     const int64_t t0 = hos_now_ns();
     int waited = 0;
     while (fs_writing() && hos_now_ns() - t0 < 3000000000LL) waited = 1, hos_sleep_ns(10000000);
@@ -297,6 +300,25 @@ static int user_mount(const char *name, const char *sub) {
         ReleaseSRWLockExclusive(&mount_lock);
     }
     return ok;
+}
+
+/* (longshot) The save slot a guest path of the game's save mount names, or -1 (host/modapi/storage.h modstore_slot_of): file 1
+   for a slot's progress.sav, 0 for its folder. Only asked once a script mod started (modstore_watching), so the game's own
+   file calls cost one load more without mods */
+static int save_slot(const char *guest, int file) {
+    const char *colon = strchr(guest, ':');
+    if (!colon || !modstore_watching()) return -1;
+    int save = 0;
+    AcquireSRWLockShared(&mount_lock);
+    for (int i = 0; i < nmounts && !save; i++)
+        save = strlen(mounts[i].name) == (size_t)(colon - guest) && !strncmp(mounts[i].name, guest, (size_t)(colon - guest)) &&
+               save_root[0] && !strcmp(mounts[i].root, save_root);
+    ReleaseSRWLockShared(&mount_lock);
+    return save ? modstore_slot_of(colon + 1, file) : -1;
+}
+static void save_note(const char *guest, int file, int what) {
+    const int slot = save_slot(guest, file);
+    if (slot >= 0) modstore_note(what, slot);
 }
 
 /* nn::fs::IsSaveDataExisting(ApplicationId, account::Uid const&) -> bool */
@@ -440,6 +462,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     snprintf(fh->path, sizeof fh->path, "%s", g);
     G64(ARG(0)) = new_handle(fh);
     if (hos_trace || fs_trace()) hos_log("fs: OpenFile(%s)", g);
+    if (!want_write) save_note(g, 1, MODSTORE_READ);   /* (a slot's progress.sav read: the game loads that slot) */
     RET(0);
 }
 
@@ -530,6 +553,7 @@ HLE(_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE) {
         wrote_now();
         WriteFile(fh->h, GP(ARG(2)), (DWORD)ARG(3), &put, &ov);
         wrote_now();
+        fh->wrote = 1;
     }
     RET(put == ARG(3) ? 0 : 0x2EE202);
 }
@@ -538,6 +562,7 @@ HLE(_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl) {
     LARGE_INTEGER sz;
     sz.QuadPart = (LONGLONG)ARG(1);
     wrote_now();
+    fh->wrote = 1;
     SetFilePointerEx(fh->h, sz, NULL, FILE_BEGIN);
     SetEndOfFile(fh->h);
     RET(0);
@@ -547,6 +572,7 @@ HLE(_ZN2nn2fs9CloseFileENS0_10FileHandleE) {
     Handle *fh = get_handle(c, ARG(0));
     CloseHandle(fh->h);
     if (fh->writable) __atomic_sub_fetch(&writes_open, 1, __ATOMIC_RELAXED);
+    if (fh->wrote) save_note(fh->path, 1, MODSTORE_WRITTEN);   /* (a slot's progress.sav written whole: the game saved) */
     free_handle(ARG(0));
     free(fh);
 }
@@ -564,12 +590,14 @@ HLE(_ZN2nn2fs10CreateFileEPKcl) {
     SetFilePointerEx(h, sz, NULL, FILE_BEGIN);
     SetEndOfFile(h);
     CloseHandle(h);
+    save_note(gstr(ARG(0)), 1, MODSTORE_CREATED);
     RET(0);
 }
 HLE(_ZN2nn2fs10DeleteFileEPKc) {
     char path[HOS_FS_PATH];
     int writable = 0;
     if (!host_path(gstr(ARG(0)), path, sizeof path, &writable) || !writable || !DeleteFileA(path)) { RET(R_PATH_NOT_FOUND); return; }
+    save_note(gstr(ARG(0)), 1, MODSTORE_DELETED);
     RET(0);
 }
 HLE(_ZN2nn2fs15CreateDirectoryEPKc) {
@@ -577,7 +605,9 @@ HLE(_ZN2nn2fs15CreateDirectoryEPKc) {
     int writable = 0;
     if (!host_path(gstr(ARG(0)), path, sizeof path, &writable) || !writable) { RET(R_PATH_NOT_FOUND); return; }
     make_dirs(path);
-    RET(CreateDirectoryA(path, NULL) ? 0 : GetLastError() == ERROR_ALREADY_EXISTS ? R_PATH_EXISTS : R_PATH_NOT_FOUND);
+    const int made = CreateDirectoryA(path, NULL);
+    if (made) save_note(gstr(ARG(0)), 0, MODSTORE_CREATED);
+    RET(made ? 0 : GetLastError() == ERROR_ALREADY_EXISTS ? R_PATH_EXISTS : R_PATH_NOT_FOUND);
 }
 static void delete_tree(const char *dir) {
     char pat[HOS_FS_PATH];
@@ -610,13 +640,16 @@ HLE(_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc) {
         return;
     }
     delete_tree(path);
+    save_note(gstr(ARG(0)), 0, MODSTORE_DELETED);
     RET(0);
 }
 HLE(_ZN2nn2fs10RenameFileEPKcS2_) {
     char a[HOS_FS_PATH], b[HOS_FS_PATH];
     int w1 = 0, w2 = 0;
     if (!host_path(gstr(ARG(0)), a, sizeof a, &w1) || !host_path(gstr(ARG(1)), b, sizeof b, &w2) || !w1 || !w2) { RET(R_PATH_NOT_FOUND); return; }
-    RET(MoveFileExA(a, b, MOVEFILE_REPLACE_EXISTING) ? 0 : R_PATH_NOT_FOUND);
+    const int moved = MoveFileExA(a, b, MOVEFILE_REPLACE_EXISTING);
+    if (moved) save_note(gstr(ARG(1)), 1, MODSTORE_WRITTEN);   /* (a save written beside it and moved over it) */
+    RET(moved ? 0 : R_PATH_NOT_FOUND);
 }
 /* a RomFS folder that only mods have: rom:/x -> some mod entry lies under x */
 static void count_extra(void *arg, const char *name, int is_dir, uint64_t size) { (void)name, (void)is_dir, (void)size; ++*(int *)arg; }

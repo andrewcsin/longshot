@@ -4,7 +4,7 @@
 // (docs/modding/api-schema.md).
 //
 // Each service gets the FakeGame, then the arguments the prelude already checked against the schema. What it returns
-// is checked against the schema's return type before the script sees it.
+// is checked against the schema's return type before the script sees it. Storage's are lib/storage.js's (game._storage).
 
 export class ApiError extends Error {
   /**
@@ -39,6 +39,29 @@ export const services = {
   "game.flags.has": (game, name) => game._flags.has(name),
 
   "player.state": (game) => (game._player ? { ...structuredClone(game._player), frame: game.frame } : null),
+
+  "storage.global.get": (game, key) => game._storage.get("global", key),
+  "storage.global.set": (game, key, value) => game._storage.set("global", key, value),
+  "storage.global.remove": (game, key) => game._storage.remove("global", key),
+  "storage.global.keys": (game) => game._storage.keys("global"),
+  "storage.global.used": (game) => game._storage.used("global"),
+  "storage.global.schema": (game) => game._storage.schema("global"),
+  "storage.global.setSchema": (game, schema) => game._storage.setSchema("global", schema),
+  "storage.profile.get": (game, key) => game._storage.get("profile", key),
+  "storage.profile.set": (game, key, value) => game._storage.set("profile", key, value),
+  "storage.profile.remove": (game, key) => game._storage.remove("profile", key),
+  "storage.profile.keys": (game) => game._storage.keys("profile"),
+  "storage.profile.used": (game) => game._storage.used("profile"),
+  "storage.profile.schema": (game) => game._storage.schema("profile"),
+  "storage.profile.setSchema": (game, schema) => game._storage.setSchema("profile", schema),
+  "storage.save.get": (game, key) => game._storage.get("save", key),
+  "storage.save.set": (game, key, value) => game._storage.set("save", key, value),
+  "storage.save.remove": (game, key) => game._storage.remove("save", key),
+  "storage.save.keys": (game) => game._storage.keys("save"),
+  "storage.save.used": (game) => game._storage.used("save"),
+  "storage.save.schema": (game) => game._storage.schema("save"),
+  "storage.save.setSchema": (game, schema) => game._storage.setSchema("save", schema),
+  "storage.save.slot": (game) => game._storage.slot,
 };
 
 export const events = {

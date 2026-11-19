@@ -1,0 +1,404 @@
+"""The script mods' storage (host/modapi/storage.c, the `storage` namespace: Modding API spec 9.5, 9.6) in the real runtime
+with the stub host of tests/modrt_test.c, game-free: the adapter's structured values (bindings.c to_json and the generated
+lsapi_json_scan), the quotas, the files under the user folder and their format, storage.save through the game's save
+moments (a request, a slot written, read, made, deleted; the title screen), a newer version's data refused, a broken file
+kept aside, the profile's folder from HOS_MODS_LIST, and the example mod modapi/examples/save-tally through the loader with
+the scenarios of its fake-game tests. Its limits are checked against the fake game's (modapi/packages/mod-tools/lib/storage.js).
+
+    python -I tests/test_modstore.py [--cc gcc]
+"""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+RUN_ALL_ARGS = ["--cc", "gcc"]
+ROOT = Path(__file__).resolve().parents[1]
+USER_ID = "5a3c9e1f0b7d24680000000000000001"   # (tests/modrt_test.c's hos_fs_save_root)
+EXAMPLE = ROOT / "modapi/examples/save-tally"
+
+_spec = importlib.util.spec_from_file_location("test_modrt", ROOT / "tests" / "test_modrt.py")
+modrt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(modrt)
+
+
+def drive(exe, commands, env=None, timeout=120):
+    e = dict(os.environ)
+    e.pop("HOS_MODS_LIST", None)
+    e.update(env or {})
+    out = subprocess.run([str(exe)], input="\n".join(commands) + "\n", capture_output=True, text=True, encoding="utf-8",
+                         timeout=timeout, env=e)
+    if out.returncode:
+        raise AssertionError("modrt_test exited %d: %s" % (out.returncode, out.stderr[-2000:]))
+    return out.stdout.splitlines()
+
+
+def mod_file(user, scope, mod="local~t.json", slot=None, profile="default"):
+    base = Path(user) / "modstore"
+    if scope == "global":
+        return base / "global" / mod
+    if scope == "profile":
+        return base / "profile" / profile / mod
+    return base / "save" / USER_ID / ("slot_%02d" % slot) / mod
+
+
+def fnv1a64(text):
+    h = 0xcbf29ce484222325
+    for b in text.encode("utf-8"):
+        h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+# ---- the limits: storage.c's and the fake game's are the same ----
+
+def check_limits(c):
+    src = (ROOT / "host/modapi/storage.c").read_text(encoding="utf-8")
+    js = (ROOT / "modapi/packages/mod-tools/lib/storage.js").read_text(encoding="utf-8")
+
+    def c_define(name):
+        m = re.search(r"#define %s \(*(?:size_t\))?(\d+)(?: << (\d+))?" % name, src)
+        if not m:
+            return None
+        return int(m.group(1)) << int(m.group(2) or 0)
+
+    def js_value(name):
+        m = re.search(r"\b%s: ([0-9 *]+)," % name, js)
+        return eval(m.group(1), {}) if m else None   # (digits and * only)
+
+    for c_name, js_name in (("MODSTORE_KEY_BYTES", "keyBytes"), ("MODSTORE_KEYS", "keys"),
+                            ("MODSTORE_GLOBAL_QUOTA", "global"), ("MODSTORE_PROFILE_QUOTA", "profile"),
+                            ("MODSTORE_SAVE_QUOTA", "save")):
+        c.eq("limits: %s = %s" % (c_name, js_name), c_define(c_name), js_value(js_name))
+    schema = json.loads((ROOT / "modapi/packages/mod-tools/lib/schema.json").read_text(encoding="utf-8"))
+    header = (ROOT / "host/modapi/longshot_api.h").read_text(encoding="utf-8")
+    c.true("limits: the header's value limits are the schema's",
+           "#define LSAPI_VALUE_DEPTH %d " % schema["value"]["depth"] in header and
+           "#define LSAPI_VALUE_BYTES %d " % schema["value"]["bytes"] in header)
+    for scope, quota in (("global", 16777216), ("profile", 4194304), ("save", 4194304)):
+        doc = (ROOT / "modapi/schema/storage.%s.toml" % scope).read_text(encoding="utf-8")
+        c.true("limits: storage.%s's doc says its quota" % scope, "(%d bytes)" % quota in doc)
+
+
+# ---- values: what crosses, and what is refused with where ----
+
+VALUES = r"""
+const s = longshot.storage.global, log = longshot.log;
+const t = (name, f) => { try { log.info(name + " = " + JSON.stringify(f())); } catch (e) { log.info(name + " ! " + e.name + ": " + e.message); } };
+t("set", () => s.set("a", { x: [1, 2.5, "é\u{1F600}", null, true, "q\"\\\n"], "y z": {} }));
+t("get", () => s.get("a"));
+t("fresh", () => { const v = s.get("a"); v.x.push(9); return s.get("a").x.length; });
+t("missing", () => s.get("nope"));
+t("undefined", () => s.set("b", { u: undefined }));
+t("fn", () => s.set("b", [() => 1]));
+t("nan", () => s.set("b", { n: NaN }));
+t("inf", () => s.set("b", -Infinity));
+t("map", () => s.set("b", new Map()));
+t("class", () => s.set("b", new (class K {})()));
+t("date", () => s.set("b", new Date(0)));
+t("hole", () => s.set("b", [1, , 3]));
+t("lone", () => s.set("b", "\ud800"));
+t("lonekey", () => s.set("b", { ["\udc00"]: 1 }));
+t("handle", () => s.set("b", __handle(1, 2)));
+t("proxy", () => s.set("b", new Proxy({}, {})));
+t("bigint", () => s.set("b", 1n));
+t("symbol", () => s.set("b", Symbol("x")));
+let deep = 0; for (let i = 0; i < 65; i++) deep = [deep];
+t("deep", () => s.set("b", deep));
+let ok = 0; for (let i = 0; i < 64; i++) ok = [ok];
+t("deep64", () => s.set("b", ok));
+t("big", () => s.set("b", "x".repeat(262143)));
+t("big ok", () => s.set("b", "x".repeat(262142)));
+t("long key", () => s.set("k".repeat(257), 1));
+t("empty key", () => s.set("", 1));
+t("null removes", () => (s.set("c", 1), s.set("c", null), s.get("c")));
+t("remove", () => (s.set("d", 1), s.remove("d"), s.remove("d"), s.get("d")));
+t("neg zero", () => (s.set("z", -0), Object.is(s.get("z"), 0)));
+t("order", () => (s.set("o", { b: 1, a: 2, 1: 3 }), Object.keys(s.get("o")).join()));
+t("null proto", () => (s.set("n", Object.create(null)), s.get("n")));
+t("keys", () => s.keys());
+t("schema", () => (s.setSchema(7), s.schema()));
+t("bad schema", () => s.setSchema(-1));
+t("used", () => s.used());
+"""
+
+
+def check_values(exe, tmp, c):
+    user = tmp / "user"
+    root = modrt.write_mod(tmp / "values", VALUES, {"permissions": ["storage"]})
+    lines = drive(exe, ["user %s" % user, "grant storage", "run local/t %s main.js" % root])
+    got = dict(l.split(" = ", 1) if " = " in l else l.split(" ! ", 1) for l in modrt.mod_lines(lines, "local/t"))
+    c.eq("values: a value set", got.get("set"), "null")
+    c.eq("values: comes back the same", json.loads(got.get("get", "null")),
+         {"x": [1, 2.5, "é\U0001F600", None, True, "q\"\\\n"], "y z": {}})
+    c.eq("values: a fresh copy each time", got.get("fresh"), "6")
+    c.eq("values: a key with none is null", got.get("missing"), "null")
+    for name, want in (("undefined", "the value.u is undefined"), ("fn", "the value[0] is a function"),
+                       ("nan", "the value.n is NaN"), ("inf", "the value is -Infinity"), ("map", "is not a plain object"),
+                       ("class", "is not a plain object"), ("date", "is not a plain object"),
+                       ("hole", "the value[1] is a hole"), ("lone", "lone surrogate"), ("lonekey", "lone surrogate"),
+                       ("handle", "is a handle"), ("proxy", "is a Proxy"), ("bigint", "is a bigint"),
+                       ("symbol", "is a symbol"), ("deep", "nested deeper than 64"), ("big", "more than 262144 bytes"),
+                       ("long key", "a key is 1 to 256 bytes"), ("empty key", "a key is 1 to 256 bytes"),
+                       ("bad schema", "the schema is from 0")):
+        v = got.get(name, "")
+        c.true("values: %s refused with BadArgument" % name, v.startswith("BadArgument: ") and want in v, v)
+    c.eq("values: 64 lists deep is allowed", got.get("deep64"), "null")
+    c.eq("values: 262144 bytes of JSON is allowed", got.get("big ok"), "null")
+    c.eq("values: null removes a key", got.get("null removes"), "null")
+    c.eq("values: remove, twice", got.get("remove"), "null")
+    c.eq("values: -0 comes back as 0", got.get("neg zero"), "true")
+    c.eq("values: an object's keys in JavaScript's order", got.get("order"), '"1,b,a"')
+    c.eq("values: an object with no prototype is plain", got.get("null proto"), "{}")
+    c.eq("values: keys in byte order", json.loads(got.get("keys", "[]")), ["a", "b", "n", "o", "z"])
+    c.eq("values: the schema number", got.get("schema"), "7")
+    # used: each key's bytes and its value's JSON text
+    want_used = sum(len(k.encode()) + len(v.encode()) for k, v in (
+        ("a", json.dumps({"x": [1, 2.5, "é\U0001F600", None, True, "q\"\\\n"], "y z": {}}, separators=(",", ":"),
+                         ensure_ascii=False)),
+        ("b", json.dumps("x" * 262142)), ("n", "{}"), ("o", '{"1":3,"b":1,"a":2}'), ("z", "0")))
+    c.eq("values: used counts keys and JSON text", got.get("used"), str(want_used))
+
+
+# ---- quotas: refused before anything changes ----
+
+QUOTA = r"""
+const s = longshot.storage.save, log = longshot.log, big = "x".repeat(262142);
+let n = 0;
+for (; n < 20; n++) { try { s.set("k" + String(n).padStart(2, "0"), big); } catch (e) { log.info("refused at " + n + ": " + e.name + ": " + e.message); break; } }
+log.info("used " + s.used() + " keys " + s.keys().length);
+s.remove("k00");
+try { s.set("k15", big); log.info("after a remove: set"); } catch (e) { log.info("after a remove: " + e.name); }
+const g = longshot.storage.profile;
+let k = 0;
+try { for (; k < 9000; k++) g.set("" + k, 0); } catch (e) { log.info("keys refused at " + k + ": " + e.name); }
+try { g.set("0", 1); log.info("an existing key can change"); } catch (e) { log.info("existing: " + e.name); }
+"""
+
+
+def check_quota(exe, tmp, c):
+    root = modrt.write_mod(tmp / "quota", QUOTA, {"permissions": ["storage"]})
+    lines = drive(exe, ["user %s" % (tmp / "user"), "grant storage", "run local/t %s main.js" % root])
+    got = modrt.mod_lines(lines, "local/t")
+    c.true("quota: storage.save's 4 MB refuses the 16th 256 KB value", any(
+        l.startswith("refused at 15: LimitExceeded: ") and "quota of 4194304" in l for l in got), "\n".join(got))
+    c.true("quota: nothing changed", "used %d keys 15" % (15 * (3 + 262144)) in got, "\n".join(got))
+    c.true("quota: room again after a remove", "after a remove: set" in got, "\n".join(got))
+    c.true("quota: 8192 keys a scope", "keys refused at 8192: LimitExceeded" in got, "\n".join(got))
+    c.true("quota: a key there can change at the cap", "an existing key can change" in got, "\n".join(got))
+
+
+# ---- the files: global, profile, the format, a restart, atomic writes ----
+
+WRITE = r"""
+longshot.storage.global.set("a", { list: [1, "two"] });
+longshot.storage.global.setSchema(3);
+longshot.storage.profile.set("p", "per list");
+"""
+READ = r"""
+longshot.log.info("global " + JSON.stringify(longshot.storage.global.get("a")) + " schema " + longshot.storage.global.schema());
+longshot.log.info("profile " + JSON.stringify(longshot.storage.profile.get("p")));
+"""
+
+
+def check_files(exe, tmp, c):
+    user = tmp / "user"
+    w = modrt.write_mod(tmp / "w", WRITE, {"permissions": ["storage"]})
+    r = modrt.write_mod(tmp / "r", READ, {"permissions": ["storage"]})
+    drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.2.3", "run local/t %s main.js" % w, "flush"])
+    g = mod_file(user, "global")
+    c.true("files: global written", g.exists(), str(g))
+    if g.exists():
+        doc = json.loads(g.read_text(encoding="utf-8"))
+        c.eq("files: global's format", {k: doc.get(k) for k in ("format", "mod", "modVersion", "scope", "schema")},
+             {"format": 1, "mod": "local/t", "modVersion": "1.2.3", "scope": "global", "schema": 3})
+        c.eq("files: global's data", doc.get("data"), {"a": {"list": [1, "two"]}})
+    p = mod_file(user, "profile")
+    c.true("files: a profile's without HOS_MODS_LIST is default's", p.exists(), str(p))
+    if p.exists():
+        c.eq("files: the profile's label", json.loads(p.read_text(encoding="utf-8")).get("profile"), "default")
+    c.eq("files: no .hosnew left", [str(x) for x in (user / "modstore").rglob("*.hosnew")], [])
+    # a restart reads them
+    lines = drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.2.3", "run local/t %s main.js" % r])
+    c.eq("files: read back after a restart", modrt.mod_lines(lines, "local/t"),
+         ['global {"list":[1,"two"]} schema 3', 'profile "per list"'])
+    # another list: its own profile folder
+    lst = str(tmp / "instance" / "mods.json")
+    lines = drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.2.3", "run local/t %s main.js" % r],
+                  env={"HOS_MODS_LIST": lst})
+    c.eq("files: another list has its own profile", modrt.mod_lines(lines, "local/t"),
+         ['global {"list":[1,"two"]} schema 3', "profile null"])
+    drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.2.3", "run local/t %s main.js" % w, "flush"],
+          env={"HOS_MODS_LIST": lst})
+    label = lst.replace("\\", "/")
+    p2 = mod_file(user, "profile", profile="list-%016x" % fnv1a64(label))
+    c.true("files: the list's folder is its path's FNV-1a", p2.exists(), str(p2))
+    if p2.exists():
+        c.eq("files: and names the list", json.loads(p2.read_text(encoding="utf-8")).get("profile"), label)
+
+
+def check_refused(exe, tmp, c):
+    user = tmp / "user"
+    g = mod_file(user, "global")
+    g.parent.mkdir(parents=True)
+    newer = '{"format":1,"mod":"local/t","modVersion":"9.0.0","scope":"global","schema":0,"data":{"a":1}}\n'
+    g.write_text(newer, encoding="utf-8")
+    root = modrt.write_mod(tmp / "m", r"""
+for (const f of [() => longshot.storage.global.get("a"), () => longshot.storage.global.set("a", 2), () => longshot.storage.global.keys()])
+  try { f(); longshot.log.info("read"); } catch (e) { longshot.log.info(e.name + ": " + e.message); }
+""", {"permissions": ["storage"]})
+    lines = drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.0.0", "run local/t %s main.js" % root, "flush"])
+    got = modrt.mod_lines(lines, "local/t")
+    c.true("refused: a newer version's data is NewerData", len(got) == 3 and all(
+        l.startswith("NewerData: ") and "version 9.0.0" in l and "1.0.0 running" in l for l in got), "\n".join(lines))
+    c.eq("refused: and never written over", g.read_text(encoding="utf-8"), newer)
+    g.write_text(newer.replace('"format":1', '"format":2').replace("9.0.0", "1.0.0"), encoding="utf-8")
+    lines = drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.0.0", "run local/t %s main.js" % root])
+    c.true("refused: a newer format too", any("newer Longshot (storage format 2)" in l for l in modrt.mod_lines(lines, "local/t")),
+           "\n".join(lines))
+    g.write_text("{ not json", encoding="utf-8")
+    lines = drive(exe, ["user %s" % user, "grant storage", "attach local/t 1.0.0", "run local/t %s main.js" % root, "flush"])
+    c.true("broken: kept aside as .bad, with a warning", any("is not a storage file" in l and "kept aside as .bad" in l
+                                                             for l in lines), "\n".join(lines))
+    c.eq("broken: the .bad file is the old one", Path(str(g) + ".bad").read_text(encoding="utf-8"), "{ not json")
+    c.eq("broken: and the scope starts empty", modrt.mod_lines(lines, "local/t")[:1], ["read"])
+
+
+# ---- storage.save and the game's save moments ----
+
+COUNTER = r"""
+const { storage, game, log } = longshot;
+game.on("update", () => {
+  try {
+    const n = storage.save.get("n") ?? 0;
+    storage.save.set("n", n + 1);
+    log.info("slot " + storage.save.slot() + " n " + (n + 1));
+  } catch (e) { log.info(e.name); }
+});
+"""
+
+
+def slot_n(user, slot):
+    f = mod_file(user, "save", slot=slot)
+    return json.loads(f.read_text(encoding="utf-8"))["data"].get("n") if f.exists() else None
+
+
+def check_save(exe, tmp, c):
+    user = tmp / "user"
+    root = modrt.write_mod(tmp / "counter", COUNTER, {"permissions": ["state.read", "storage"]})
+    start = ["user %s" % user, "state play field child 12", "grant state.read storage", "attach local/t 1.0.0",
+             "run local/t %s main.js" % root]
+    lines = drive(exe, start + [
+        "frames 2",                          # n 1, 2: no slot yet (a new game)
+        "note request -1", "frames 2",       # the request takes n = 2; n 3, 4
+        "note written 0", "frames 1",        # n = 2 committed to slot 0; the play goes on: n 5
+        "flush",
+        "note read 0", "frames 1",           # back to the save: n 3
+        "note read 1", "frames 1",           # another slot, empty: n 1
+        "note written 1", "frames 1",        # saved with no request seen: the data now (n 1); n 2
+        "note read 0", "frames 1",           # slot 0, from the disk: n 3
+        "state title", "frames 1",           # the title screen: no playthrough: n 1
+        "note created 2", "frames 1",        # a new game's first save made its slot: the data stays: n 2
+        "note deleted 1", "flush"])
+    c.eq("save: through the game's save moments", modrt.mod_lines(lines, "local/t"), [
+        "slot null n 1", "slot null n 2", "slot null n 3", "slot null n 4", "slot 0 n 5", "slot 0 n 3", "slot 1 n 1",
+        "slot 1 n 2", "slot 0 n 3", "slot null n 1", "slot null n 2"])
+    c.eq("save: slot 0 holds what was there at the request", slot_n(user, 0), 2)
+    c.true("save: a deleted slot's data goes", not mod_file(user, "save", slot=1).parent.exists())
+    c.true("save: the game's own save folder is not touched", not (user / "save").exists())
+    # a later run reads slot 0 from the disk; a slot made while another is loaded starts empty
+    lines = drive(exe, start + ["frames 1", "note read 0", "frames 1", "note created 3", "frames 1"])
+    c.eq("save: a restart, then the slot loaded", modrt.mod_lines(lines, "local/t"),
+         ["slot null n 1", "slot 0 n 3", "slot null n 1"])
+    # a newer version's slot: refused, and never written over
+    newer = '{"format":1,"mod":"local/t","modVersion":"2.0.0","scope":"save","slot":4,"schema":0,"data":{"n":40}}\n'
+    f4 = mod_file(user, "save", slot=4)
+    f4.parent.mkdir(parents=True)
+    f4.write_text(newer, encoding="utf-8")
+    lines = drive(exe, start + ["frames 1", "note read 4", "frames 1", "note request -1", "note written 4", "frames 1",
+                                "flush"])
+    c.eq("save: a newer version's slot is NewerData", modrt.mod_lines(lines, "local/t"),
+         ["slot null n 1", "NewerData", "NewerData"])
+    c.eq("save: and is not written over at a save", f4.read_text(encoding="utf-8"), newer)
+
+
+# ---- the example, through the loader, as its fake-game tests run it ----
+
+def check_example(exe, tmp, c):
+    user = tmp / "user"
+    mods = tmp / "mods"
+    shutil.copytree(EXAMPLE, mods / "local" / "save-tally", ignore=shutil.ignore_patterns("node_modules", "test"))
+    mid = "local/save-tally"
+    first, second = "example.first-goal", "example.second-goal"
+    base = ["user %s" % user, "state play test-room child 12", "flag %s 1" % first,
+            "found %s local/save-tally 0" % (mods / "local" / "save-tally"),
+            "listed %s 1 - [\"state.read\",\"storage\"]" % mid, "resolve %s" % (tmp / "modcache"), "start"]
+    lines = drive(exe, base + ["frames 2", "note request -1", "note written 0", "frames 1", "flush"])
+    c.eq("save-tally: a goal done, logged once", modrt.mod_lines(lines, mid),
+         ["save-tally: %s done at frame 1 (first done 1 time(s) on this PC)" % first])
+    f0 = mod_file(user, "save", mod="local~save-tally.json", slot=0)
+    doc = json.loads(f0.read_text(encoding="utf-8")) if f0.exists() else {}
+    c.eq("save-tally: the save holds firstDone, schema 2, version 0.2.0",
+         (doc.get("data"), doc.get("schema"), doc.get("modVersion")), ({"firstDone": {first: 1}}, 2, "0.2.0"))
+    g = mod_file(user, "global", mod="local~save-tally.json")
+    c.eq("save-tally: the global count", json.loads(g.read_text(encoding="utf-8"))["data"] if g.exists() else None,
+         {"times": {first: 1}})
+    # a restart: the global count survives; slot 0 already has the goal; slot 1 does not
+    lines = drive(exe, base + ["flag %s 0" % second, "frames 1", "note read 0", "frames 1", "note read 1", "frames 1"])
+    c.eq("save-tally: after a restart", modrt.mod_lines(lines, mid), [
+        "save-tally: %s done at frame 1 (first done 2 time(s) on this PC)" % first,
+        "save-tally: %s done at frame 3 (first done 3 time(s) on this PC)" % first])
+    # a 0.1.0 save is migrated; the profile's announce: false keeps it quiet
+    f5 = mod_file(user, "save", mod="local~save-tally.json", slot=5)
+    f5.parent.mkdir(parents=True)
+    f5.write_text('{"format":1,"mod":"local/save-tally","modVersion":"0.1.0","scope":"save","slot":5,"schema":1,'
+                  '"data":{"done":["%s"]}}\n' % second, encoding="utf-8")
+    p = mod_file(user, "profile", mod="local~save-tally.json")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"format":1,"mod":"local/save-tally","modVersion":"0.2.0","scope":"profile","profile":"default",'
+                 '"schema":0,"data":{"announce":false}}\n', encoding="utf-8")
+    lines = drive(exe, base + ["flag %s 1" % second, "frames 1", "note read 5", "frames 1", "note request -1",
+                               "note written 5", "frames 1", "flush"])
+    c.eq("save-tally: quiet with announce false", modrt.mod_lines(lines, mid), [])
+    doc = json.loads(f5.read_text(encoding="utf-8"))
+    c.eq("save-tally: the 0.1.0 save migrated", (doc["data"], doc["schema"]), ({"firstDone": {second: 0, first: 2}}, 2))
+    lines = drive(exe, ["user %s" % user, "found %s local/save-tally 0" % (mods / "local" / "save-tally"),
+                        "listed %s 1 - [\"state.read\"]" % mid, "resolve %s" % (tmp / "modcache"), "start"])
+    c.true("save-tally: waits for the storage grant", any("waits for the player to grant: storage" in l for l in lines),
+           "\n".join(lines))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--cc", default="gcc")
+    a = p.parse_args()
+    c = modrt.Checks()
+    check_limits(c)
+    if os.name == "nt" or not shutil.which(a.cc):
+        print("no %s (or Windows): only the limits were checked; the runtime's storage checks were not run" % a.cc)
+    else:
+        with tempfile.TemporaryDirectory(prefix="longshot-modstore-") as t:
+            tmp = Path(t)
+            exe = modrt.build(a.cc, tmp)
+            for check in (check_values, check_quota, check_files, check_refused, check_save, check_example):
+                sub = tmp / check.__name__
+                sub.mkdir()
+                try:
+                    check(exe, sub, c)
+                except Exception as e:   # (one check's crash is its failure, not the end of the others)
+                    c.failures.append("%s: %r" % (check.__name__, e))
+    for f in c.failures:
+        print("FAIL:", f)
+    if c.failures:
+        return 1
+    print("storage: values, quotas, files, refusals, the save moments and the example pass")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

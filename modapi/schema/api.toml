@@ -13,7 +13,8 @@ version = "0.1"
 # The namespaces, in the order the outputs list them. Each is the file <name>.toml beside this one. A namespace lives
 # in a module (below): its own `module` key, or by default the module of its top-level name ("longshot" is the module
 # "longshot", "game" and "game.flags" are "longshot/game"). A nested namespace is a member of its parent's object.
-namespaces = ["longshot", "log", "game", "game.flags", "player"]
+namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
+              "storage.save"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -51,8 +52,7 @@ doc = "The JSX runtime TSX compiles to (`jsxImportSource: \"longshot/ui\"`, spec
 
 [[module]]
 name = "longshot/storage"
-reserved = true
-doc = "The mod's own data (spec 9.5). Reserved: not in this API version."
+doc = "The mod's own data (spec 9.5)."
 
 [[module]]
 name = "longshot/worker"
@@ -119,6 +119,11 @@ fields = [
 ]
 
 [[error]]
+name = "NewerDataError"
+doc = """The mod's stored data was written by a newer version of the mod (or a newer Longshot) than the one running: it \
+is kept as it is and not handed to this one (Modding API spec 9.6). The message names the versions."""
+
+[[error]]
 name = "LimitError"
 doc = "A limit of the sandbox was hit (Modding API Spec 12.6), for example more than 1,024 subscriptions at once."
 
@@ -128,6 +133,21 @@ doc = """Longshot broke its own promise: a value the host returned failed the AP
 reporting; any call can throw it. (Not the interpreter's own InternalError, which is what running out of memory or \
 time looks like, and which a mod cannot catch.)"""
 
+# ---- structured values ----
+# A `value` parameter or result that is not log's parts (storage's values). The C bindings check its JSON text against
+# these (longshot_api.h's LSAPI_VALUE_DEPTH and LSAPI_VALUE_BYTES), the fake game its value.
+
+[value]
+depth = 64
+bytes = 262144
+doc = """JSON's data: `null`, a boolean, a finite number, a string, a list of values, or a plain object whose keys are \
+strings and whose values are values. Nothing else crosses, and nothing is silently dropped or changed: `undefined`, a \
+function, a symbol, a BigInt, NaN or an infinity, a string with a lone surrogate, an array with a hole, an object whose \
+property holds `undefined`, and an object that is not plain (a class's instance, a Map, a Date, a typed array, a \
+handle, a Proxy) are each refused with BadArgument naming where in the value it is. A value handed back is a fresh \
+copy: changing it changes nothing stored. `-0` comes back as `0`, and an object's keys come back in JavaScript's own \
+order (whole-number keys first)."""
+
 # ---- permissions ----
 # Only the permissions something in the schema needs. The rest of the spec's table (12.4) arrives with the namespaces
 # that use them. "none" is not a permission: it is what a member that needs no grant says.
@@ -136,4 +156,10 @@ time looks like, and which a mod cannot catch.)"""
 name = "state.read"
 risk = "low"
 told = "Can see what happens in your game"
+since = "0.1"
+
+[[permission]]
+name = "storage"
+risk = "low"
+told = "Can keep its own data on this PC"
 since = "0.1"

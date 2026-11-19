@@ -1,0 +1,89 @@
+# storage.save: the mod's data with the save slot. host/modapi/storage.c; docs/modding/storage.md.
+
+[namespace]
+name = "storage.save"
+since = "0.1"
+doc = """Data that lives with the game's save slot, for anything that is part of a playthrough (Modding API spec \
+9.6). Changes are kept in memory and **committed when the game writes its save**: the data as it was when the game \
+asked to save goes to that slot together with the game's own file. When the game reads a slot's save (loading it \
+from the file select, or reading it again to go back to it), the mod sees that slot's committed data, and changes \
+made since the last save are dropped with the game's. Copied and deleted with the slot. Kept beside the save folder, never in the game's \
+own files, which stay as the unmodded game writes them. Quota: 4 MB (4194304 bytes) a mod and a slot."""
+
+[[function]]
+name = "get"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "A key's value, as a fresh copy."
+params = [{ name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." }]
+returns = { type = "value", doc = "Its value, or `null` when the key has none." }
+throws = ["NewerDataError"]
+
+[[function]]
+name = "set"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = """Gives a key a value (a copy of it). Setting `null` removes the key. Refused, with nothing changed, when the \
+scope's quota or key count would be passed."""
+params = [
+  { name = "key", type = "string", doc = "The key: 1 to 256 bytes of UTF-8 text." },
+  { name = "value", type = "value", doc = "The value to keep." },
+]
+throws = ["LimitError", "NewerDataError"]
+
+[[function]]
+name = "remove"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "Removes a key and its value. A key that has none is no error."
+params = [{ name = "key", type = "string", doc = "The key." }]
+throws = ["NewerDataError"]
+
+[[function]]
+name = "keys"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "Every key that has a value, in byte order of their UTF-8 text."
+returns = { type = "list<string>", doc = "The keys, a fresh list." }
+throws = ["NewerDataError"]
+
+[[function]]
+name = "used"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "How much of the quota the data takes: each key's bytes and its value's JSON text, added up."
+returns = { type = "int", doc = "Bytes, out of 4 MB (4194304 bytes)." }
+throws = ["NewerDataError"]
+
+[[function]]
+name = "schema"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = """The schema number stored with the data: the mod's own number for the shape of its data, 0 until the mod \
+sets one. A mod whose data changes shape compares it with its current one and migrates (see the storage guide)."""
+returns = { type = "int", doc = "The number, from 0." }
+throws = ["NewerDataError"]
+
+[[function]]
+name = "setSchema"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = "Sets the schema number stored with the data, once the mod has migrated it to that shape."
+params = [{ name = "schema", type = "int", doc = "The number, from 0 to 2^31 - 1." }]
+throws = ["NewerDataError"]
+
+[[function]]
+name = "slot"
+since = "0.1"
+permission = "storage"
+contexts = ["mod"]
+doc = """Which save slot the data belongs to: the one the game loaded or last saved to. Nothing on a new game the \
+game has not saved yet, and (on builds with `game.state`) on the title screen, where the data starts empty."""
+returns = { type = "int?", doc = "The slot's number, from 0 (the game's `slot_00`), or nothing." }

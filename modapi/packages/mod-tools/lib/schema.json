@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "04b9dce166cbcaf59601a48a0973e1851d5f67bedbc7159bc7e642b12da6a0bc",
+ "schemaSha256": "c9fe6c5fd53fff9d5050ce913398e9442bd714c1eb793022f17ece149a05b9f4",
  "version": "0.1",
  "modules": [
   {
@@ -35,8 +35,8 @@
   },
   {
    "name": "longshot/storage",
-   "namespace": null,
-   "reserved": true
+   "namespace": "storage",
+   "reserved": false
   },
   {
    "name": "longshot/worker",
@@ -96,6 +96,11 @@
    ]
   },
   {
+   "name": "NewerDataError",
+   "base": false,
+   "fields": []
+  },
+  {
    "name": "LimitError",
    "base": false,
    "fields": []
@@ -106,11 +111,21 @@
    "fields": []
   }
  ],
+ "value": {
+  "depth": 64,
+  "bytes": 262144
+ },
  "permissions": [
   {
    "name": "state.read",
    "risk": "low",
    "told": "Can see what happens in your game",
+   "since": "0.1"
+  },
+  {
+   "name": "storage",
+   "risk": "low",
+   "told": "Can keep its own data on this PC",
    "since": "0.1"
   }
  ],
@@ -198,6 +213,110 @@
   {
    "name": "player.state.velocity",
    "kind": "field"
+  },
+  {
+   "name": "storage",
+   "kind": "namespace"
+  },
+  {
+   "name": "storage.global",
+   "kind": "namespace"
+  },
+  {
+   "name": "storage.global.get",
+   "kind": "function"
+  },
+  {
+   "name": "storage.global.keys",
+   "kind": "function"
+  },
+  {
+   "name": "storage.global.remove",
+   "kind": "function"
+  },
+  {
+   "name": "storage.global.schema",
+   "kind": "function"
+  },
+  {
+   "name": "storage.global.set",
+   "kind": "function"
+  },
+  {
+   "name": "storage.global.setSchema",
+   "kind": "function"
+  },
+  {
+   "name": "storage.global.used",
+   "kind": "function"
+  },
+  {
+   "name": "storage.profile",
+   "kind": "namespace"
+  },
+  {
+   "name": "storage.profile.get",
+   "kind": "function"
+  },
+  {
+   "name": "storage.profile.keys",
+   "kind": "function"
+  },
+  {
+   "name": "storage.profile.remove",
+   "kind": "function"
+  },
+  {
+   "name": "storage.profile.schema",
+   "kind": "function"
+  },
+  {
+   "name": "storage.profile.set",
+   "kind": "function"
+  },
+  {
+   "name": "storage.profile.setSchema",
+   "kind": "function"
+  },
+  {
+   "name": "storage.profile.used",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save",
+   "kind": "namespace"
+  },
+  {
+   "name": "storage.save.get",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.keys",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.remove",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.schema",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.set",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.setSchema",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.slot",
+   "kind": "function"
+  },
+  {
+   "name": "storage.save.used",
+   "kind": "function"
   }
  ],
  "units": [
@@ -472,7 +591,8 @@
        "type": {
         "kind": "feature"
        },
-       "variadic": false
+       "variadic": false,
+       "structured": false
       }
      ],
      "returns": {
@@ -510,7 +630,8 @@
        "type": {
         "kind": "value"
        },
-       "variadic": true
+       "variadic": true,
+       "structured": false
       }
      ],
      "returns": null,
@@ -537,7 +658,8 @@
        "type": {
         "kind": "value"
        },
-       "variadic": true
+       "variadic": true,
+       "structured": false
       }
      ],
      "returns": null,
@@ -564,7 +686,8 @@
        "type": {
         "kind": "value"
        },
-       "variadic": true
+       "variadic": true,
+       "structured": false
       }
      ],
      "returns": null,
@@ -591,7 +714,8 @@
        "type": {
         "kind": "value"
        },
-       "variadic": true
+       "variadic": true,
+       "structured": false
       }
      ],
      "returns": null,
@@ -678,7 +802,8 @@
        "type": {
         "kind": "string"
        },
-       "variadic": false
+       "variadic": false,
+       "structured": false
       }
      ],
      "returns": {
@@ -711,7 +836,8 @@
        "type": {
         "kind": "string"
        },
-       "variadic": false
+       "variadic": false,
+       "structured": false
       }
      ],
      "returns": {
@@ -753,6 +879,657 @@
       }
      },
      "cache": "frame",
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ]
+    }
+   ],
+   "events": []
+  },
+  {
+   "name": "storage",
+   "module": "longshot/storage",
+   "parent": null,
+   "member": "storage",
+   "constants": [],
+   "functions": [],
+   "events": []
+  },
+  {
+   "name": "storage.global",
+   "module": "longshot/storage",
+   "parent": "storage",
+   "member": "global",
+   "constants": [],
+   "functions": [
+    {
+     "name": "get",
+     "path": "storage.global.get",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.global.get",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "set",
+     "path": "storage.global.set",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.global.set",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      },
+      {
+       "name": "value",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError",
+      "LimitError"
+     ]
+    },
+    {
+     "name": "remove",
+     "path": "storage.global.remove",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.global.remove",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "keys",
+     "path": "storage.global.keys",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.global.keys",
+     "params": [],
+     "returns": {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "used",
+     "path": "storage.global.used",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.global.used",
+     "params": [],
+     "returns": {
+      "kind": "int"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "schema",
+     "path": "storage.global.schema",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.global.schema",
+     "params": [],
+     "returns": {
+      "kind": "int"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "setSchema",
+     "path": "storage.global.setSchema",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.global.setSchema",
+     "params": [
+      {
+       "name": "schema",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    }
+   ],
+   "events": []
+  },
+  {
+   "name": "storage.profile",
+   "module": "longshot/storage",
+   "parent": "storage",
+   "member": "profile",
+   "constants": [],
+   "functions": [
+    {
+     "name": "get",
+     "path": "storage.profile.get",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.profile.get",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "set",
+     "path": "storage.profile.set",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.profile.set",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      },
+      {
+       "name": "value",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError",
+      "LimitError"
+     ]
+    },
+    {
+     "name": "remove",
+     "path": "storage.profile.remove",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.profile.remove",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "keys",
+     "path": "storage.profile.keys",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.profile.keys",
+     "params": [],
+     "returns": {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "used",
+     "path": "storage.profile.used",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.profile.used",
+     "params": [],
+     "returns": {
+      "kind": "int"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "schema",
+     "path": "storage.profile.schema",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.profile.schema",
+     "params": [],
+     "returns": {
+      "kind": "int"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "setSchema",
+     "path": "storage.profile.setSchema",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.profile.setSchema",
+     "params": [
+      {
+       "name": "schema",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    }
+   ],
+   "events": []
+  },
+  {
+   "name": "storage.save",
+   "module": "longshot/storage",
+   "parent": "storage",
+   "member": "save",
+   "constants": [],
+   "functions": [
+    {
+     "name": "get",
+     "path": "storage.save.get",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.get",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "set",
+     "path": "storage.save.set",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.set",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      },
+      {
+       "name": "value",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError",
+      "LimitError"
+     ]
+    },
+    {
+     "name": "remove",
+     "path": "storage.save.remove",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.remove",
+     "params": [
+      {
+       "name": "key",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "keys",
+     "path": "storage.save.keys",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.keys",
+     "params": [],
+     "returns": {
+      "kind": "list",
+      "of": {
+       "kind": "string"
+      }
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "used",
+     "path": "storage.save.used",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.used",
+     "params": [],
+     "returns": {
+      "kind": "int"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "schema",
+     "path": "storage.save.schema",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.schema",
+     "params": [],
+     "returns": {
+      "kind": "int"
+     },
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "setSchema",
+     "path": "storage.save.setSchema",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.setSchema",
+     "params": [
+      {
+       "name": "schema",
+       "type": {
+        "kind": "int"
+       },
+       "variadic": false,
+       "structured": false
+      }
+     ],
+     "returns": null,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "NewerDataError"
+     ]
+    },
+    {
+     "name": "slot",
+     "path": "storage.save.slot",
+     "permission": "storage",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "storage.save.slot",
+     "params": [],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "cache": null,
      "unknownName": null,
      "throws": [
       "ArgumentError",

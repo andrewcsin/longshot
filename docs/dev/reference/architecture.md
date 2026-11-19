@@ -47,6 +47,13 @@ writes at run time goes in two subfolders, which the host creates (`host/game_la
   deleting the state list loses the pipelines this PC's play recorded.
 - `logs/`: logs and traces.
 
+The programs' SPIR-V is not in `longshot_programs.bin` but in the player's **shader store** (`gpu/vk/spirv_pack.h`):
+`%LOCALAPPDATA%\Longshot\shaders` on Windows, `$XDG_CACHE_HOME/longshot/shaders` (else `~/.cache/longshot/shaders`) on
+Linux. Each program's SPIR-V is kept there once, by its content, for every game folder, and a record names its place.
+Builds with different translators share nearly all of it (99.6% of programs between a stable and a nightly), so a
+further build adds about 0.15 GB of records instead of about 8 GB. The cache file's head names the store, and a cache of
+a store that is gone starts over. Deleting the store while no game runs is safe: each game folder prepares again.
+
 ### The host
 
 - **The SDK is replaced at the `nn::` boundary.** `HLE(<mangled name>)` functions in `host/` stand in for the SDK's

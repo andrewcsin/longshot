@@ -12,7 +12,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from menu_model_fixture import menu_model_prelude  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -173,6 +177,9 @@ struct Host { int (*binding)(int, int, int); int (*coop_command)(int, const char
     feature_helpers = menu[menu.index("struct CoopTermRow {"):menu.index("\nint cur_tab =")]
     options = menu[menu.index("const struct { int* value; const char* key; } coop_options[]"):menu.index("void save() {")]
     helpers = definition(menu, "const char* tx_onoff") + "\n" + feature_helpers + "\n" + options
+    helpers += ("\n#include <vector>\n/* (#1633: a tab's rows go by the model's order; here they are the table's, in its order) */\n"
+                "const std::vector<int>& row_order(int t) {\n    static std::vector<int> order[16];\n"
+                "    if (order[t].empty()) for (int i = 0; i < kRows; i++) if (rows[i].tab == (MenuTab)t) order[t].push_back(i);\n    return order[t];\n}\n")
     helpers += "\nbool row_shown(int) { return true; }\n" + definition(menu, "int tab_row_count") + "\n" + definition(menu, "int tab_row_to_global")
     helpers += "\n" + definition(menu, "int restart_slot_of")
     helpers += "\nbool row_fixed(const int*) { return false; }\nstd::mutex menu_mu;\nvoid bridge_probe_first() {}\nvoid coop_refresh(bool*) {}\n"
@@ -208,7 +215,7 @@ struct Host { int (*binding)(int, int, int); int (*coop_command)(int, const char
     with tempfile.TemporaryDirectory(prefix="menu-feature-rules-") as name:
         folder = Path(name)
         (folder / "metadata.c").write_text(metadata, encoding="utf-8")
-        (folder / "fixture.cpp").write_text(cpp, encoding="utf-8")
+        (folder / "fixture.cpp").write_text(menu_model_prelude(root) + cpp, encoding="utf-8")   # (Row.setting: a module's row, #1633)
         for named in (0, 1):
             obj, exe = folder / "metadata.o", folder / ("fixture.exe" if os.name == "nt" else "fixture")
             subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-DNAMED_REGISTRY=" + str(named), "-I" + str(root),

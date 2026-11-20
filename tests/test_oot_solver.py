@@ -7,7 +7,8 @@
   patch's own splice code from a table of this test's (WALK_UNWIRED), so that code and the host's body stay tested. A
   leaf that is not wired is held the same way (LEAVES_UNWIRED).
 - the leaves added on 2026-11-20 (within f_803be11c: three vectors within a tolerance of three others; corner
-  f_81a043b0: a box's support vertex, not wired) are tested as the first two are: a scalar reference, a few thousand random inputs with zeros of both signs among them, the calls
+  f_81a043b0: a box's support vertex, not wired; capbox f_8174bb00: a capsule's bounding box under a transform, not
+  wired, with Arm's FMIN and FMAX of zeros of different signs) are tested as the first two are: a scalar reference, a few thousand random inputs with zeros of both signs among them, the calls
   left to the lifted code, and check mode with an exact and a wrong stand-in.
 - host/oot_solver.c, built as it is over a guest window of its own (and the page of the triangle set-up's constant),
   against references written here in plain scalar C from the routines' instructions:
@@ -57,14 +58,18 @@ WALK_UNWIRED_DECLS = {
 }
 # The leaves that are not wired, the same way, with their function's size in instructions: a leaf whose hook first in
 # its function does not save enough goes here and out of the patch file. corner (f_81a043b0, a box's support vertex):
-# main's lifter already writes it with fast float paths, 14 to 17 ns a call, and the host's hook takes 18.
+# main's lifter already writes it with fast float paths, 14 to 17 ns a call, and the host's hook takes 18. capbox
+# (f_8174bb00, a capsule's bounding box): the hook halves main's 49 to 61 ns, but its line alone costs that text 17 to
+# 21 % with the switch unset.
 LEAVES_UNWIRED = {
     "81a043b0": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_81a043b0(c, f_81a043b0)) return;", ()),
+    "8174bb00": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_8174bb00(c, f_8174bb00)) return;", ()),
 }
 LEAVES_UNWIRED_DECLS = {
     "81a043b0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a043b0(Ctx *c, A64Fn lifted);\n",
+    "8174bb00": "extern volatile int hos_solver_live;\nextern int hos_solver_8174bb00(Ctx *c, A64Fn lifted);\n",
 }
-LEAVES_UNWIRED_SIZE = {"81a043b0": 39}
+LEAVES_UNWIRED_SIZE = {"81a043b0": 39, "8174bb00": 33}
 # The pieces nx2/oot_patches.py wires: a hook first in the function.
 WIRED = ["80168130", "80171a90", "803be11c"]
 
@@ -487,6 +492,60 @@ static void lifted_corner(Ctx *c) {   /* the stand-in for the lifted f_81a043b0:
     corner_apply(c, &t);
     if (lifted_wrong) window[t.out + 13] ^= 1;
 }
+/* ---- capbox, f_8174bb00(x0 = a shape of two vertices and a radius, x1 = a transform, x2 = out): the reference, from
+   its instructions, a lane at a time. Returns the lanes whose two points are zeros of different signs */
+#define PSH 0xd0000ull
+#define PVT 0xd0400ull
+#define PTR 0xd1000ull
+#define POUT 0xd2000ull
+static void capbox_scene(int kind) {   /* 0 any transform and points, 1 zeros of both signs and unit values, 2 see below */
+    static const float unit[6] = {1.0f, -1.0f, 0.5f, 0.0f, -0.0f, 2.0f};
+    for (uint64_t a = PSH; a < PSH + 0x70; a += 4) put32(a, rnd());
+    put32(PSH + 0x38, (uint32_t)(PVT - (PSH + 0x38)));
+    putf(PSH + 0x68, kind ? ((rnd() % 3) ? signed_zero() : 0.5f) : 0.25f);
+    for (int j = 0; j < 12; j++) putf(PTR + 4 * j, kind ? ((rnd() % 3) ? signed_zero() : unit[rnd() % 6]) : frand(-1, 1));
+    for (int j = 0; j < 8; j++) putf(PTR + 0x30 + 4 * j, kind ? ((rnd() % 4) ? signed_zero() : unit[rnd() % 6]) : j < 4 ? frand(-500, 500) : frand(-1, 1));
+    for (int j = 0; j < 6; j++) putf(PVT + 4 * j, kind ? ((rnd() & 1) ? signed_zero() : unit[rnd() % 6]) : frand(-1, 1));
+    if (kind == 2) {   /* one point -0 in every lane whose position is -0, the other +0: columns of zeros of the sign that
+                          makes each product with the first point -0, the second point the first with one coordinate negated */
+        const int flip = (int)(rnd() % 3), swap = (int)(rnd() & 1);
+        for (int i = 0; i < 3; i++) {
+            const float a = (rnd() & 1) ? frand(0.5f, 2) : -frand(0.5f, 2);
+            for (int l = 0; l < 4; l++) putf(PTR + 0x10 * i + 4 * l, a > 0 ? -0.0f : 0.0f);
+            putf(PVT + (swap ? 12 : 0) + 4 * i, a), putf(PVT + (swap ? 0 : 12) + 4 * i, i == flip ? -a : a);
+        }
+        for (int l = 0; l < 4; l++) putf(PTR + 0x30 + 4 * l, (rnd() % 4) ? -0.0f : 0.0f), putf(PTR + 0x40 + 4 * l, -0.0f);
+        putf(PSH + 0x68, (rnd() & 1) ? signed_zero() : 0.5f);
+    }
+    memset(window + POUT - 16, 0x55, 64);
+}
+typedef struct { float box[8], lo[4], az[4], bz[4]; } RefCapbox;
+static int ref_capbox(uint64_t shape, uint64_t tr, RefCapbox *w) {
+    const uint64_t verts = shape + 0x38 + (uint64_t)(int64_t)(int32_t)get32(shape + 0x38);
+    const float r = getf(shape + 0x68);
+    int mixed = 0;
+    for (int l = 0; l < 4; l++) {
+        const float t0 = getf(tr + 4 * l), t1 = getf(tr + 0x10 + 4 * l), t2 = getf(tr + 0x20 + 4 * l), t3 = getf(tr + 0x30 + 4 * l);
+        const float e = getf(tr + 0x40 + 4 * (l < 3 ? l : 2));
+        w->az[l] = t2 * getf(verts + 8), w->bz[l] = t2 * getf(verts + 20);
+        const float pa = t3 + ((w->az[l] + (t0 * getf(verts) + t1 * getf(verts + 4))) + e);
+        const float pb = t3 + (e + ((t0 * getf(verts + 12) + t1 * getf(verts + 16)) + w->bz[l]));
+        float lo = pa < pb ? pa : pb, hi = pa > pb ? pa : pb;
+        if (pa == 0.0f && pb == 0.0f) {   /* (Arm's FMIN, FMAX of two zeros: -0 if either is, +0 unless both are -0) */
+            lo = signbit(pa) || signbit(pb) ? -0.0f : 0.0f, hi = signbit(pa) && signbit(pb) ? -0.0f : 0.0f;
+            mixed += !signbit(pa) != !signbit(pb);
+        }
+        w->lo[l] = lo, w->box[l] = lo - r, w->box[4 + l] = hi + r;
+    }
+    return mixed;
+}
+static void lifted_capbox(Ctx *c) {   /* the stand-in for the lifted f_8174bb00: the host's answer, or a wrong byte */
+    SolverCapbox t;
+    lifted_calls++;
+    CHECK(capbox_answer(c, &t) > 0);
+    capbox_apply(c, &t);
+    if (lifted_wrong) window[t.out + 0x1b] ^= 0x80;
+}
 static void lifted_within(Ctx *c) {   /* the stand-in for the lifted f_803be11c: the host's answer, or a wrong register */
     SolverWithin t;
     lifted_calls++;
@@ -498,7 +557,7 @@ static long total(int k, int s) { return solver_total[k][s] + solver_local[k][s]
 
 static void run_off(void) {
     Ctx c, before;
-    walk_scene(9), tri_scene(3), quat_scene(), within_scene(0), corner_scene(0);
+    walk_scene(9), tri_scene(3), quat_scene(), within_scene(0), corner_scene(0), capbox_scene(0);
     walk_ctx(&c, 5, 0);
     snapshot(), before = c;
     CHECK(hos_solver_live == 1);
@@ -513,6 +572,8 @@ static void run_off(void) {
     CHECK(hos_solver_803be11c(&c, lifted_never) == 0);
     c.x[0] = CSH, c.x[1] = CDR, c.x[2] = COUT;
     CHECK(hos_solver_81a043b0(&c, lifted_never) == 0);
+    c.x[0] = PSH, c.x[1] = PTR, c.x[2] = POUT;
+    CHECK(hos_solver_8174bb00(&c, lifted_never) == 0);
     c.x[0] = before.x[0], c.x[1] = before.x[1], c.x[2] = before.x[2];
     CHECK(untouched() && !memcmp(&c, &before, sizeof c) && !logged_lines);
     printf("PASS: off: every hook answers 0, writes nothing and clears the splices' gate\n");
@@ -731,10 +792,58 @@ static void run_on(void) {
     printf("PASS: on: the box's support vertex is the reference's over %ld calls (every index, %ld with the vertex written over "
            "what was read): the 16 bytes and no other, registers, the mark; float modes, values and the window's end are left "
            "to the lifted code untouched\n", corners, on_input);
+    /* ---- capbox: a capsule's bounding box under a transform */
+    long boxes = 0, mixed = 0, box_on_input = 0;
+    for (int i = 0; i < 6000; i++) {
+        RefCapbox w;
+        capbox_scene(i % 6 == 5 ? 2 : i % 3 == 1);
+        ctx_fill(&c);
+        c.x[0] = PSH, c.x[1] = PTR, c.x[2] = POUT;
+        /* (everything is read before the write: the box over the transform, the vertices, the array's offset, the radius) */
+        if (i % 8 == 0) c.x[2] = (uint64_t[]){PTR, PTR + 0x10, PTR + 0x38, PVT - 0x14, PVT + 8, PSH + 0x38, PSH + 0x50}[rnd() % 7], box_on_input++;
+        mixed += ref_capbox(PSH, PTR, &w);
+        const uint64_t out = c.x[2], e2[2] = {(uint64_t)get32(PTR + 0x4c) << 32 | get32(PTR + 0x48), 0};
+        const uint32_t rb = get32(PSH + 0x68);
+        uint8_t t3[16];
+        memcpy(t3, window + PTR + 0x30, 16);
+        snapshot(), before = c;
+        memset(marks, 0, sizeof marks);
+        CHECK(hos_solver_8174bb00(&c, lifted_never) == 1);
+        CHECK(!memcmp(window + out, w.box, 32));
+        memcpy(snap + out, w.box, 32);
+        CHECK(untouched());                             /* (those 32 bytes and nothing else) */
+        CHECK(c.x[0] == PSH + 0x38 && c.x[8] == PSH + 0x68);
+        CHECK(!memcmp(c.vreg[0], w.box + 4, 16) && !memcmp(c.vreg[1], w.box, 16) && !memcmp(c.vreg[3], w.lo, 16));
+        CHECK(c.vreg[2][0] == ((uint64_t)rb << 32 | rb) && c.vreg[2][1] == c.vreg[2][0] && !memcmp(c.vreg[4], w.bz, 16));
+        CHECK(!memcmp(c.vreg[5], t3, 16) && !memcmp(c.vreg[6], w.az, 16) && !memcmp(c.vreg[7], e2, 16));
+        CHECK(c.fpsr == before.fpsr && c.x[1] == before.x[1] && c.x[2] == before.x[2] && c.x[9] == before.x[9] && c.n == 1 && c.z == 1 &&
+              !memcmp(c.vreg[8], before.vreg[8], 16 * 24));
+        for (size_t q = 0; q < sizeof marks; q++) CHECK(marks[q] == (q == out >> 12 || q == (out + 31) >> 12));
+        boxes++;
+    }
+    CHECK(total(K_CAPBOX, S_NATIVE) == boxes && mixed > 2000 && box_on_input == 750);
+#define CAPBOX_LEFT(setup, why) do { capbox_scene(0); ctx_fill(&c); c.x[0] = PSH, c.x[1] = PTR, c.x[2] = POUT; setup; snapshot(), before = c; \
+        const long was = total(K_CAPBOX, why); CHECK(hos_solver_8174bb00(&c, lifted_never) == 0 && untouched() && !memcmp(&c, &before, sizeof c)); \
+        CHECK(total(K_CAPBOX, why) == was + 1); } while (0)
+    CAPBOX_LEFT(c.fpcr = 1u << 25, S_GATE);
+    CAPBOX_LEFT(c.fpcr = 2u << 22, S_GATE);
+    CAPBOX_LEFT(c.fpsr = 0, S_GATE);
+    CAPBOX_LEFT(put32(PTR + 0x1c, 0x7fc00000u), S_CLASS);        /* a NaN in a column's fourth lane */
+    CAPBOX_LEFT(put32(PSH + 0x68, 0x00000100u), S_CLASS);        /* a subnormal radius */
+    CAPBOX_LEFT(put32(PSH + 0x68, 0x7f800000u), S_CLASS);        /* an infinite radius */
+    CAPBOX_LEFT(putf(PTR, 0x1p40f); putf(PVT, 0x1p40f), S_CLASS);   /* a product past the proven range */
+    CAPBOX_LEFT(putf(PTR + 0x34, 0x1p62f); putf(PTR + 0x44, 0x1p62f), S_CLASS);   /* a sum past it */
+    CAPBOX_LEFT(c.x[2] = WINDOW - 0x1c, S_RANGE);
+    CAPBOX_LEFT(c.x[1] = WINDOW - 0x4c, S_RANGE);
+    CAPBOX_LEFT(put32(PSH + 0x38, (uint32_t)(WINDOW - 0x14 - (PSH + 0x38))), S_RANGE);   /* the second vertex past the window's end */
+    printf("PASS: on: the capsule's bounding box is the reference's over %ld calls (%ld lanes of zeros of different signs, %ld "
+           "calls with the box written over what was read): the 32 bytes and no other, registers, the mark; float modes, "
+           "values and the window's end are left to the lifted code untouched\n", boxes, mixed, box_on_input);
     hos_solver_end();
     CHECK(logged_lines == 2 && strstr(first_line, "(HOS_NATIVE_SOLVER=1)") && strstr(first_line, "walk f_81a012e0: on the host 1026"));
     CHECK(strstr(last_line, "within f_803be11c: on the host 6000, lifted for FPCR/FPSR 3, addresses 2, overlap 0, values 5, other 0"));
     CHECK(strstr(last_line, "; corner f_81a043b0: on the host 6000, lifted for FPCR/FPSR 2, addresses 2, overlap 0, values 4, other 0"));
+    CHECK(strstr(last_line, "; capbox f_8174bb00: on the host 6000, lifted for FPCR/FPSR 3, addresses 3, overlap 0, values 5, other 0"));
     CHECK(!strstr(first_line, "MISMATCHES") && !strstr(last_line, "MISMATCHES"));
     printf("PASS: on: the log line counts each piece's calls on the host and those left to the lifted code by reason\n");
 }
@@ -805,6 +914,15 @@ static void run_check(void) {
         CHECK(hos_solver_81a043b0(&c, lifted_corner) == 1);
     }
     CHECK(lifted_calls == 30 && total(K_CORNER, S_CHECKED) == 30 && total(K_CORNER, S_MISMATCH) == 1);
+    lifted_calls = 0;
+    for (int i = 0; i < 30; i++) {
+        capbox_scene(i % 3);
+        ctx_fill(&c);
+        c.x[0] = PSH, c.x[1] = PTR, c.x[2] = POUT;
+        lifted_wrong = i == 17;
+        CHECK(hos_solver_8174bb00(&c, lifted_capbox) == 1);
+    }
+    CHECK(lifted_calls == 30 && total(K_CAPBOX, S_CHECKED) == 30 && total(K_CAPBOX, S_MISMATCH) == 1);
     lifted_wrong = 0;
     CHECK(total(K_QUAT, S_CHECKED) == 30 && total(K_QUAT, S_MISMATCH) == 1 && logged_first == 1);
     printf("PASS: check: the leaves run their lifted routine once and compare after it: equal for an exact lift, a MISMATCH "
@@ -813,7 +931,8 @@ static void run_check(void) {
     hos_solver_end();
     CHECK(logged_lines >= 2 && strstr(first_line, "(HOS_NATIVE_SOLVER=check)") && strstr(first_line, "compared 40, MISMATCHES 2") &&
           strstr(last_line, "within f_803be11c: host answers 30,") && strstr(last_line, "compared 30, MISMATCHES 1; corner f_81a043b0: host answers 30,") &&
-          strstr(last_line, "compared 30, MISMATCHES 1; MISMATCHES in all 6"));
+          strstr(last_line, "compared 30, MISMATCHES 1; capbox f_8174bb00: host answers 30,") &&
+          strstr(last_line, "compared 30, MISMATCHES 1; MISMATCHES in all 7"));
     printf("PASS: check: the log line has each piece's compared calls and MISMATCHES, and their sum\n");
 }
 

@@ -20,6 +20,12 @@
                        routine with its fast float paths already (14 to 17 ns a call measured) and the host's hook takes
                        18; against the stock lift of 2026-11-12 (43 to 47 ns) it had looked like half the time saved.
                        Kept with its tests.
+     capbox f_8174bb00 the bounding box of a two-vertex shape with a radius (a capsule) under a transform, a leaf.
+                       NOT SPLICED IN either. Against the lifter's text of today (49 / 61 ns a call, FPCR 0 / FZ) the
+                       host's hook takes 25: about half saved. But the hook's line alone, first in that text with the
+                       switch unset, cost it 17 to 21 % (8 to 10 ns): with FPCR 0 the saving is 2.5 times that cost,
+                       and the lift's text for a function the patch file names (every register in the context) was
+                       not measured and can only cost more. Kept with its tests.
 
      HOS_NATIVE_SOLVER unset / 0  every call runs as lifted (the splices read hos_solver_live, 0 after the first call)
      HOS_NATIVE_SOLVER=1          a call the host can prove runs on the host; any other runs lifted, untouched
@@ -34,11 +40,12 @@
      Then no result is tiny, infinite or NaN, IEEE arithmetic gives the Arm bits, FZ changes nothing, and the only FPSR
      flag the Arm code would raise is IXC (set already). The operations are FSUB, FADD, FMUL, FDIV, FSQRT and SCVTF:
      all correctly rounded on both sides; no estimate instruction (FRECPE, FRSQRTE) and no fused multiply-add;
-   - FABD, FMAX and FCMGE (within), FCMLT #0 (corner): with no NaN and no subnormal operand (a sum or a difference of
-     two values of the class above is zero or of magnitude in [2^-86, 2^64)) they raise no flag, and a zero of either
-     sign compares as zero on both sides. Arm's FMAX differs from SSE's only where both
-     operands are zero with different signs (Arm gives +0 whatever the order, SSE the second operand); FABD's result
-     has its sign cleared, a zero's too, so a maximum of FABD results is the same on both;
+   - FABD, FMAX and FCMGE (within), FCMLT #0 (corner), FMIN and FMAX (capbox): with no NaN and no subnormal operand (a
+     sum or a difference of two values of the class above is zero or of magnitude in [2^-86, 2^64)) they raise no flag,
+     and a zero of either sign compares as zero on both sides. Arm's FMAX and FMIN differ from SSE's only where both
+     operands are zero with different signs (Arm gives +0, for FMIN -0, whatever the order; SSE the second operand).
+     capbox takes max(a, b) AND max(b, a) and min(a, b) OR min(b, a), which are Arm's bits in every case; FABD's result
+     has its sign cleared, a zero's too, so within's maximum of FABD results is the same on both without that;
    - every address is inside the guest window, and nothing the piece writes overlaps what it reads after that write
      (the host reads first and writes last: with no overlap that is the game's order);
    - walk: the material table has at most 2^20 entries and its search ends within 40 steps without leaving them; x28
@@ -88,9 +95,9 @@ static int solver_mode(void) {
 }
 
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
-enum { K_WALK, K_TRI, K_QUAT, K_WITHIN, K_CORNER, K_COUNT };
+enum { K_WALK, K_TRI, K_QUAT, K_WITHIN, K_CORNER, K_CAPBOX, K_COUNT };
 static const char *const solver_name[K_COUNT] = {"walk f_81a012e0", "tri f_80171a90", "quat f_80168130", "within f_803be11c",
-                                                 "corner f_81a043b0"};
+                                                 "corner f_81a043b0", "capbox f_8174bb00"};
 /* (S_NATIVE: answered; S_GATE..S_OTHER: left to the lifted code and why; check mode: compared, MISMATCHES) */
 enum { S_NATIVE, S_GATE, S_RANGE, S_ALIAS, S_CLASS, S_OTHER, S_CHECKED, S_MISMATCH, S_COUNT };
 static long solver_total[K_COUNT][S_COUNT];
@@ -686,13 +693,74 @@ static void corner_apply(Ctx *c, const SolverCorner *t) {
     c->x[0] = t->x0, c->x[8] = t->x8, c->x[9] = t->x9, c->x[10] = t->x10, c->x[11] = 12;
     for (int i = 0; i < 6; i++) memcpy(c->vreg[i], t->v[i], 16);
 }
+
+/* ---- capbox: f_8174bb00(x0 = a shape of two vertices and a radius, x1 = a transform, x2 = out), a leaf -------------
+   The shape: [x0+0x38] the offset of its vertex array (two vertices A, B of 12 bytes, at x0+0x38 + the offset),
+   [x0+0x68] the radius r. The transform: [x1], [x1+0x10], [x1+0x20] the columns T0, T1, T2, [x1+0x30] T3, and
+   [x1+0x40] a vector E, used as (E.x, E.y, E.z, E.z). Four lanes each:
+     PA = T3 + ((T2 * A.z + (T0 * A.x + T1 * A.y)) + E)        PB = T3 + (E + ((T0 * B.x + T1 * B.y) + T2 * B.z))
+     [x2] = FMIN(PA, PB) - r        [x2+0x10] = FMAX(PA, PB) + r
+   Everything is read before the 32 bytes are written, so the out vectors may lie on anything the routine reads. It
+   leaves x0 = x0 + 0x38, x8 = x0 + 0x68, v0 = [x2+0x10], v1 = [x2], v2 = r in every lane, v3 = FMIN(PA, PB),
+   v4 = T2 * B.z, v5 = T3, v6 = T2 * A.z, v7 = ([x1+0x48], [x1+0x4c], 0, 0); no flag.
+   The operands: every lane of the four columns, of E as used, the six coordinates, r, the six products and the eight
+   sums (the last two are FMIN's and FMAX's operands, and their results the last FSUB's and FADD's).
+   FMIN and FMAX: Arm gives -0 for FMIN(+0, -0) and +0 for FMAX(+0, -0) whatever the order, SSE's minps and maxps give
+   the second operand when both are zero. min(a, b) OR min(b, a) and max(a, b) AND max(b, a) are Arm's bits: for
+   operands that are not both zero the two orders are the same value (no NaN here), and of two zeros OR keeps a sign
+   bit that either has, AND one that both have. */
+typedef struct {
+    uint64_t x0, x8, out;
+    uint64_t v[8][2];            /* v0-v7 */
+    uint8_t m[32];
+} SolverCapbox;
+
+static int capbox_answer(const Ctx *c, SolverCapbox *t) {
+    if (!RECOMP_FPX_OPEN(c)) return -S_GATE;
+    const uint64_t x0 = c->x[0] + 0x38, out = c->x[2];
+    const uint8_t *const h = rd(x0, 0x34), *const tp = rd(c->x[1], 0x50);
+    if (!h || !tp || !rd(out, 0x20)) return -S_RANGE;
+    const uint8_t *const vp = rd(x0 + sx32(ld32(h)), 0x18);
+    if (!vp) return -S_RANGE;
+    const __m128 t0 = ldps(tp), t1 = ldps(tp + 0x10), t2 = ldps(tp + 0x20), t3 = ldps(tp + 0x30), e = xyzz(tp + 0x40);
+    const __m128 ab = ldps(vp), b2 = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(vp + 16)));   /* (A.x A.y A.z B.x), (B.y B.z 0 0) */
+    const __m128 r = _mm_castsi128_ps(_mm_set1_epi32((int)ld32(h + 0x30)));
+#define LANE(v, i) _mm_shuffle_ps((v), (v), (i))                 /* one lane in all four: i = 0x00, 0x55, 0xaa, 0xff */
+    const __m128 ax = _mm_mul_ps(t0, LANE(ab, 0x00)), ay = _mm_mul_ps(t1, LANE(ab, 0x55)), az = _mm_mul_ps(t2, LANE(ab, 0xaa));
+    const __m128 bx = _mm_mul_ps(t0, LANE(ab, 0xff)), by = _mm_mul_ps(t1, LANE(b2, 0x00)), bz = _mm_mul_ps(t2, LANE(b2, 0x55));
+#undef LANE
+    const __m128 axy = _mm_add_ps(ax, ay), bxy = _mm_add_ps(bx, by), b3 = _mm_add_ps(bxy, bz), a3 = _mm_add_ps(az, axy);
+    const __m128 ae = _mm_add_ps(a3, e), be = _mm_add_ps(e, b3), pa = _mm_add_ps(t3, ae), pb = _mm_add_ps(t3, be);
+    __m128i bad = _mm_or_si128(_mm_or_si128(_mm_or_si128(cls_bad(t0), cls_bad(t1)), _mm_or_si128(cls_bad(t2), cls_bad(t3))),
+                               _mm_or_si128(_mm_or_si128(cls_bad(e), cls_bad(ab)), _mm_or_si128(cls_bad(b2), cls_bad(r))));
+    bad = _mm_or_si128(bad, _mm_or_si128(_mm_or_si128(cls_bad(ax), cls_bad(ay)), _mm_or_si128(cls_bad(az), cls_bad(bx))));
+    bad = _mm_or_si128(bad, _mm_or_si128(_mm_or_si128(cls_bad(by), cls_bad(bz)), _mm_or_si128(cls_bad(axy), cls_bad(bxy))));
+    bad = _mm_or_si128(bad, _mm_or_si128(_mm_or_si128(cls_bad(b3), cls_bad(a3)), _mm_or_si128(cls_bad(ae), cls_bad(be))));
+    bad = _mm_or_si128(bad, _mm_or_si128(cls_bad(pa), cls_bad(pb)));
+    if (_mm_movemask_epi8(bad)) return -S_CLASS;
+    const __m128 lo = _mm_or_ps(_mm_min_ps(pa, pb), _mm_min_ps(pb, pa)), hi = _mm_and_ps(_mm_max_ps(pa, pb), _mm_max_ps(pb, pa));
+    const __m128 top = _mm_add_ps(hi, r), bottom = _mm_sub_ps(lo, r);
+    t->x0 = x0, t->x8 = x0 + 0x30, t->out = out;
+    _mm_storeu_ps((float *)t->m, bottom), _mm_storeu_ps((float *)(t->m + 16), top);
+    setv(t->v[0], _mm_castps_si128(top)), setv(t->v[1], _mm_castps_si128(bottom)), setv(t->v[2], _mm_castps_si128(r));
+    setv(t->v[3], _mm_castps_si128(lo)), setv(t->v[4], _mm_castps_si128(bz)), setv(t->v[5], _mm_castps_si128(t3));
+    setv(t->v[6], _mm_castps_si128(az)), setv(t->v[7], _mm_loadl_epi64((const __m128i *)(tp + 0x48)));
+    return 1;
+}
+
+static void capbox_apply(Ctx *c, const SolverCapbox *t) {
+    memcpy(GP(t->out), t->m, 32);
+    HOS_WRITTEN(GP(t->out), 32);
+    c->x[0] = t->x0, c->x[8] = t->x8;
+    for (int i = 0; i < 8; i++) memcpy(c->vreg[i], t->v[i], 16);
+}
 #endif   /* SOLVER_HOST */
 
 /* ---- the splices' entries --------------------------------------------------------------------------------------------
    walk, at f_81a012e0's label L_81a013a0: 1 = the body is done, go to L_81a015b0; 0 = run the lifted body.
    walk's exit, at L_81a015b0: check mode's comparison.
-   tri, quat, within, first in their function: 1 = done, return; 0 = run the lifted function (corner: the same, but
-   nx2/oot_patches.py does not put its hook in). */
+   tri, quat, within, first in their function: 1 = done, return; 0 = run the lifted function (corner and capbox: the
+   same, but nx2/oot_patches.py does not put their hooks in). */
 int hos_solver_81a012e0(Ctx *c) {
 #if SOLVER_HOST
     const int mode = solver_mode();
@@ -843,6 +911,38 @@ int hos_solver_81a043b0(Ctx *c, A64Fn lifted) {
     }
     if (r <= 0) return 0;
     corner_apply(c, &t);
+    return 1;
+#else
+    (void)c, (void)lifted;
+    hos_solver_live = 0;
+    return 0;
+#endif
+}
+
+int hos_solver_8174bb00(Ctx *c, A64Fn lifted) {
+#if SOLVER_HOST
+    const int mode = solver_mode();
+    if (!mode || solver_inside) return 0;
+    SolverCapbox t;
+    const int r = capbox_answer(c, &t);
+    solver_count(K_CAPBOX, r > 0 ? S_NATIVE : -r);
+    if (mode == SOLVER_CHECK) {
+        solver_inside = 1;
+        lifted(c);
+        solver_inside = 0;
+        if (r > 0) {
+            char what[32] = "";
+            if (c->x[0] != t.x0 || c->x[8] != t.x8) snprintf(what, sizeof what, "an x register");
+            for (int i = 0; i < 8 && !what[0]; i++)
+                if (memcmp(c->vreg[i], t.v[i], 16)) snprintf(what, sizeof what, "v%d", i);
+            if (!what[0] && memcmp(GP(t.out), t.m, 32)) snprintf(what, sizeof what, "the box");
+            solver_local[K_CAPBOX][S_CHECKED]++;
+            if (what[0]) solver_mismatch(K_CAPBOX, what);
+        }
+        return 1;
+    }
+    if (r <= 0) return 0;
+    capbox_apply(c, &t);
     return 1;
 #else
     (void)c, (void)lifted;

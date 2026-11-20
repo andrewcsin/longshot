@@ -291,6 +291,9 @@ struct ModRt {
     ModRtSlow slow;         /* its last frame over the warning, as numbers (modrt_slow_keep) */
     int64_t inspect_frame;  /* the frame its inspect() snapshot was made in, and the snapshot (frozen), JS_UNDEFINED none */
     JSValue inspect_value;
+    /* ---- (longshot) the game's test mode (host/modapi/testing.c, docs/modding/testing.md) ---- */
+    int tests;              /* a mod's test runner: it imports "longshot/testing", and reads the mod's log (mods.logs) */
+    char *tests_entry;      /* its entry's source, made by testing.c (compiled in place of a file: runtime.c), or NULL */
 };
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
@@ -567,6 +570,18 @@ int modinspect_define(ModRt *m, JSValueConst native);
    thread (a worker's lines are its mod's) */
 void modinspect_log(const char *id, int level, const char *line);
 #define MODINSPECT_LOG_LINES 50
+
+/* ---- the game's test mode (testing.c) ---- */
+
+/* At the acquire phase before the mods' frame (loader.c on_frame): the next mod's runner started once the mods did, a
+   runner that reported ended, the results written and the game quit at the end. Nothing without HOS_MOD_TESTS */
+void modrt_tests_frame(void);
+/* (loader.c) The k-th row that is no system mod: its id and folder, and 1 running, 0 still starting, -1 never started (why:
+   its state's words), -2 past the last row */
+int modrt_tests_row(int k, const char **id, const char **root, const char **why);
+/* (runtime.c) "longshot/testing", for a runner (m->tests) alone: the runner of modapi/testing/runner.js over testing.c's
+   native part. NULL with the exception pending */
+JSModuleDef *modrt_tests_module(JSContext *cx, ModRt *m);
 
 /* ---- dev mode (dev.c): dev.keep, the watched folders, the reloads ---- */
 

@@ -322,6 +322,11 @@ static char *module_normalize(JSContext *cx, const char *base, const char *name,
     ModRt *m = (ModRt *)opaque;
     /* the API's modules: exactly the specifiers of the tables (a reserved one refused, naming why). Their normalized
        names have no leading '/', so no file of the mod's can be one */
+    if (m->tests && !strcmp(name, "longshot/testing")) {   /* (the test runner's own module: testing.c) */
+        char *copy = (char *)js_malloc(cx, sizeof "longshot/testing");
+        if (copy) memcpy(copy, "longshot/testing", sizeof "longshot/testing");
+        return copy;
+    }
     if (!strcmp(name, "longshot") || !strncmp(name, "longshot/", 9)) {
         if (m->api.where == LSAPI_CONTEXT_WORKER && !worker_module(name)) {
             JS_ThrowReferenceError(cx, "import \"%s\" in a worker: a worker has no game API; it imports \"longshot\", "
@@ -395,13 +400,20 @@ static char *module_normalize(JSContext *cx, const char *base, const char *name,
 /* A module of the mod's folder, compiled from its source (its imports read and compiled with it): the module's value, or
    JS_EXCEPTION. Never bytecode: the text must be UTF-8 and is parsed as JavaScript */
 static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
-    char why[256];
+    char why[256] = "";
     size_t len = 0;
     const size_t nl = strlen(name);
     if (nl < 4 || (strcmp(name + nl - 3, ".js") && (nl < 5 || strcmp(name + nl - 4, ".mjs"))))
         return JS_ThrowReferenceError(cx, "import \"%s\": a module is a .js or .mjs file", name + 1);
-    char *src = modrt_read_file(m->root, name + 1, MODRT_MODULE_MAX, &len, why, sizeof why);
-    if (!src) return JS_ThrowReferenceError(cx, "%s: %s", name + 1, why);
+    /* (a test runner's entry is made by testing.c, never read: no file of the mod's can stand in for it) */
+    char *src = NULL;
+    if (m->tests_entry && !strcmp(name, "/longshot-tests-entry.js")) {
+        len = strlen(m->tests_entry);
+        if ((src = (char *)malloc(len + 1))) memcpy(src, m->tests_entry, len + 1);
+    } else {
+        src = modrt_read_file(m->root, name + 1, MODRT_MODULE_MAX, &len, why, sizeof why);
+    }
+    if (!src) return JS_ThrowReferenceError(cx, "%s: %s", name + 1, why[0] ? why : "out of memory");
     if (!modrt_utf8(src, len) || memchr(src, 0, len)) {
         free(src);
         return JS_ThrowSyntaxError(cx, "%s: not UTF-8 text (a module is JavaScript source; compiled bytecode is never "
@@ -414,6 +426,7 @@ static JSValue compile_module(JSContext *cx, ModRt *m, const char *name) {
 
 static JSModuleDef *module_load(JSContext *cx, const char *name, void *opaque) {
     if (!strncmp(name, "mod:", 4)) return modtogether_module(cx, (ModRt *)opaque, name);   /* (another mod's exports) */
+    if (!strcmp(name, "longshot/testing")) return modrt_tests_module(cx, (ModRt *)opaque);   /* (a runner's: testing.c) */
     if (name[0] != '/') return modrt_api_module(cx, (ModRt *)opaque, name);   /* (the normalizer's API module) */
     JSValue v = compile_module(cx, (ModRt *)opaque, name);
     if (JS_IsException(v)) return NULL;
@@ -663,6 +676,7 @@ void modrt_destroy(ModRt *m) {
     free(m->origins);
     free(m->id);
     free(m->root);
+    free(m->tests_entry);
     free(m);
 }
 

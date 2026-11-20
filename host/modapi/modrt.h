@@ -162,6 +162,31 @@ int modrt_content_resolve(const char *caller, const char *ref, size_t len, char 
    starts */
 void modrt_start(void);
 
+/* ---- (longshot) the game's test mode (host/modapi/testing.c, docs/modding/testing.md): `--mod-tests <folder>` or
+   HOS_MOD_TESTS runs the mods' own tests in the game, writes the results and quits ---- */
+
+/* The game's part of the runner's setup API: the debug teleport's destinations and requests and the age switch
+   (host/hos_main.c's, as the control bridge takes them), and the exit with a code. Any may be NULL */
+typedef struct ModRtTestHooks {
+    int (*destination)(int index, const char **child, const char **adult);
+    int (*teleport)(int index);
+    int (*age)(int adult);
+    int (*result)(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted);
+    void (*quit)(int code);   /* (need not return) */
+} ModRtTestHooks;
+/* 1 when the run is a test run (HOS_MOD_TESTS set; read once) */
+int modrt_tests_on(void);
+/* host/hos_main.c, before the options file, the sandbox and the mods are looked at (game_dir: the game's folder, no
+   separator after it): --mod-tests <folder> or HOS_MOD_TESTS made whole, and HOS_MODS, HOS_MOD_TESTS_ONLY, HOS_MODS_DEV
+   and HOS_MODS_LIST set from it (a list of the run's own in modcache/mod-tests/, made empty), the results' folder
+   logs/mod-tests/ made and emptied, and the game's part kept. Nothing when neither is given */
+void modrt_tests_args(int argc, char **argv, const char *game_dir, const ModRtTestHooks *hooks);
+/* host/mods.c, walking the mods folder: whether a folder directly in it is one the run tests (always 1 outside a test run,
+   and for a suite) */
+int modrt_tests_wants(const char *name);
+/* (tests/modrt_test.c) where the results go (UTF-8, made already) and the game's part, as modrt_tests_args sets them */
+void modrt_tests_setup(const char *out_dir, const ModRtTestHooks *hooks);
+
 /* The Mods tab's two lines for one of the loader's rows: what it is, and what keeps it off or what it is doing */
 void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size_t note_cap);
 

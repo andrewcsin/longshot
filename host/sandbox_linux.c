@@ -250,7 +250,7 @@ static void user_folders(int argc, char **argv, const char *game_dir, SbxInput *
     const char *user = NULL, *image = NULL, *romfs = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--romfs") && i + 1 < argc) romfs = argv[++i];
-        else if (!strcmp(argv[i], "--compile-shaders") && i + 1 < argc) i++;
+        else if ((!strcmp(argv[i], "--compile-shaders") || !strcmp(argv[i], "--mod-tests")) && i + 1 < argc) i++;
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) user = argv[++i];
         else if (!strcmp(argv[i], "--trace") || !strcmp(argv[i], "--prepare-shaders")) continue;
         else if (!image) image = argv[i];

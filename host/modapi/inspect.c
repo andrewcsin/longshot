@@ -291,7 +291,8 @@ static int allowed(ModRt *m, int permission, const char *what) {
         return 0;
     }
     const char *name = lsapi_permissions[permission].name;
-    if (!m->system || !(m->granted >> permission & 1u)) {
+    /* (a test runner, host/modapi/testing.c, reads the log of the mod it tests: the game's test mode alone makes one) */
+    if (!(m->system || m->tests) || !(m->granted >> permission & 1u)) {
         modrt_throw(m, LSAPI_E_PERMISSION, name, NULL, "longshot/mods %s needs %s, which only Longshot's built-in mods may "
                     "hold%s", what, name, m->system ? " (its manifest does not list it)" : "");
         return 0;

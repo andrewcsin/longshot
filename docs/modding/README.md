@@ -1,7 +1,7 @@
 # Modding Longshot
 
-> **Script mods are a preview (API 0.x): the game loads and runs them, but they have not been played with yet, and the
-> permission prompt is not drawn (grants are given by hand).** File mods work today.
+> **Script mods are a preview (API 0.x): the game loads and runs them, but they have not been played with yet.** File
+> mods work today.
 
 Two kinds of mod, at two stages:
 
@@ -24,7 +24,11 @@ For script mod authors:
 - [Mods' UI](ui.md): components in TSX, the elements, hooks, the HUD, windows, the settings page and slots, style,
   performance, and testing a UI in the fake game.
 - [Items](items.md): checks, items reaching the inventory, and giving items, for trackers and multiworld clients.
-- [The example mods](examples.md): eleven examples with their tests, five in TypeScript, from
+- [Settings](settings.md): a mod's declared settings in `mod.json`, drawn by the game in the Mods tab, read and heard
+  with `longshot/settings`, typed by `longshot-mod types`, kept per scope.
+- [Dev mode](dev.md): `HOS_MODS_DEV=1`, a folder mod reloaded when its files change, `dev.keep`, the dev overlay, and
+  timers.
+- [The example mods](examples.md): twelve examples with their tests, six in TypeScript, from
   [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that depends on it, a
   TSX HUD, and test mods that break every rule.
 

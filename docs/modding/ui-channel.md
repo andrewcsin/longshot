@@ -194,6 +194,11 @@ to the middle 1920x1080. On a narrower screen it is taller than 1080.
 | Settings page | `["mount", id, "settings"]` | none | inside the mod's page of the Mods tab |
 | Slot | `["mount", id, "slot", opts]` | `mod` (the owning mod's id), `name` (its slot) | inside another mod's (or its own) tree |
 
+A mount needs its surface's permission (`ui.hud`, `ui.window`, `ui.settings`; a slot any one of them): the host
+refuses the batch without it, naming the permission (`host/modapi/ui.c`), after the reconciler has thrown
+`PermissionError` at the `mount()` call. A mounted settings page is drawn by the Mods tab
+(`modui_draw_settings`, focused: its controls take the menu's keys through `modui_settings_input`).
+
 A root is the surface's own element (`Hud`, `Window`, `SettingsPage`) or any element that is not a surface; a slot's root
 is never a surface. A root has no parent; a node in a tree is not mounted.
 

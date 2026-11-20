@@ -859,7 +859,7 @@ def edit(gen, supported, stepped):
         rows = list(seen[fn])
         e = int(fn[2:], 16)
         if own is not None and e in own.written:
-            counts, _, _ = oot_patches.patch_file(INCLUDE + own.written[e], fn, supported)
+            _, counts, _ = oot_patches.patch_file(INCLUDE + own.written[e], fn, supported)
             _, here, _ = oot_patches.output_size_file(INCLUDE + own.written[e], fn)
             rows.insert(0, ("%s as written" % fn, _found(counts, here)))
         every = set().union(*(f for _, f in rows))

@@ -49,6 +49,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -411,7 +412,11 @@ def through_the_lift(cc, tmp, name, L, switch, supported=False, hot=(), giants=(
             with open(c, encoding="utf-8", newline="") as f:
                 text = f.read()
             if c not in code:
-                want += sum(1 for e in giants if "#define f_%08x " % (BASE + e) in text)
+                # (a version with a label to cut at: one a mod's patch made straight code, a return early, has none, and
+                # split_giants leaves it whole as it would any function that small)
+                for e in giants:
+                    at = text.find("#define f_%08x " % (BASE + e))
+                    want += at >= 0 and re.search(r"^L_\w+:;$", text[at:text.find("\n}\n", at)], re.M) is not None
             out, st = split_giants.split_text(text, piece_kb=0, only={"f_%08x" % (BASE + e) for e in giants})
             cut += st["functions_split"]
             with open(c, "w", encoding="utf-8", newline="") as f:

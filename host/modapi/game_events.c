@@ -2,7 +2,7 @@
    watch service (host/game/watch.h). What each comes from in the game and how sure it is: docs/dev/reference/game-events.md;
    for authors, docs/modding/game-events.md.
 
-   Each frame, after dev.reloading (orders 20 to 23: host/modapi/loader.c on_update), the running mods' subscriptions are
+   Each frame, after dev.reloading and lifecycle.stopping (orders 18 to 21: host/modapi/loader.c on_update), the running mods' subscriptions are
    looked at: the maps are watched while some running mod granted state.read listens to mapLoading or mapLoaded, the save
    requests while one listens to saveWriting, and the flags the flagChanged listeners name (their filters, which on()
    requires: the event's filter_required) are the service's watched set, each name hashed once (the game's name hash,

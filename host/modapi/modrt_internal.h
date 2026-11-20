@@ -754,7 +754,7 @@ void modrt_actor_writes_mod_gone(ModRt *m);
 
 /* ---- the game's moments (game_events.c): longshot/game mapLoading, mapLoaded, saveWriting and flagChanged ---- */
 
-/* After dev.reloading at the acquire phase (orders 20 to 23): the map loads, save requests and the flags the running mods'
+/* After dev.reloading and lifecycle.stopping at the acquire phase (orders 18 to 21): the map loads, save requests and the flags the running mods'
    flagChanged listeners name, watched (host/game/watch.h) only while some running mod granted state.read listens to
    them, polled and fired. With none, every watch off: nothing read (parity gate 5) */
 void modrt_game_events_frame(void);

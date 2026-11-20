@@ -122,7 +122,7 @@ const WATCHED_FLAGS = 256;   // (flags flagChanged watches at once, all mods tog
 const FLAG_NAME = 256;       // (a watched flag's name, at most: host/modapi/game_events.c)
 // (events from this order on are the game's moments, which host/modapi/loader.c fires at the end of the frame, after
 // the writes, the rules and dev.reloading: modrt_game_events_frame)
-const LATE_ORDER = 20;
+const LATE_ORDER = 18;
 const TIMER_MAX_S = 31536000;
 const PROMPTS = 4;   // (a mod's requests waiting at once: host/modapi/perms.c PROMPTS_PER_MOD; 32 for all mods together)
 const KEEP_KEY_BYTES = 256;

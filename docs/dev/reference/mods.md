@@ -150,7 +150,7 @@ from a mod.
   `hos_mod_edit` keeps it in `mods.json` as for every mod, then `modrt_switch` tells the loader, which applies it at the
   next acquire phase (`switch_frame`, in `on_update` after `modrt_dev_frame`): the resolver runs again over the mods as
   they run (every row that is not live as the start made it), a running mod that is off now, or needs one that is, gets
-  `lifecycle.stopping` (order 14; dependents first, the reverse of the load order) and is stopped and reaped that
+  `lifecycle.stopping` (order 17; dependents first, the reverse of the load order) and is stopped and reaped that
   frame as a fault stop reaps one; a mod turned on that the resolver loads beside every running mod is prepared as at
   the start (grants, the prompt, the unpack) and starts at the next frame, and one it does not load stays on in
   `mods.json`, says why, and starts once that changes. A waiting mod turned off has its prompts withdrawn

@@ -1108,11 +1108,11 @@ static void on_update(void *user, uint64_t frame) {
     }
     lsapi_fire_game_update(&frame_payload);
     modrt_items_frame();    /* (items.checked and items.granted: their order is after update's, items.toml) */
-    modrt_actors_frame();   /* (actors.removed, spawned and died, orders 5 to 7: after the items'; host/modapi/actors.c) */
+    modrt_actors_frame();   /* (actors.removed, spawned and died, orders 5 to 10, and lifted, thrown and dropped: after the items'; host/modapi/actors.c) */
     modrt_hooks_frame();    /* (what the mods' worker sites recorded since the last frame: host/modapi/hooks.c) */
-    modrt_settings_fire();  /* (settings.changed, order 8: host/modapi/settings.c) */
-    modrt_perms_fire();     /* (permissions.changed, order 9: host/modapi/perms.c) */
-    modrt_input_frame();    /* (the actions' and the pointer's events, orders 10 to 12, then the pad's filters: input.c) */
+    modrt_settings_fire();  /* (settings.changed, order 11: host/modapi/settings.c) */
+    modrt_perms_fire();     /* (permissions.changed, order 12: host/modapi/perms.c) */
+    modrt_input_frame();    /* (the actions' and the pointer's events, orders 13 to 15, then the pad's filters: input.c) */
     modtogether_frame();    /* (calls between mods and their answers, mods' events, registries, the network, workers) */
     modui_update_end();     /* (each mod's UI batch, once, after its update listeners: longshot/ui's requestFlush) */
     modrt_writes_apply();   /* (the frame's writes, after every update listener: host/modapi/writes.c) */
@@ -1120,10 +1120,10 @@ static void on_update(void *user, uint64_t frame) {
     modrt_memory_apply();   /* (the frame's memory writes, after the flags': host/modapi/memory.c) */
     modrt_audio_frame();    /* (the placed voices heard from this frame's camera, after every update listener: audio.c) */
     modrt_rules_frame();    /* (the rules added or removed this frame, to the game's table: host/modapi/rules.c) */
-    modrt_dev_frame();      /* (dev.reloading, order 13, and the reloads: stopped here, reaped below, started next frame) */
-    switch_frame();         /* (lifecycle.stopping, order 14, and the Mods tab's switches: stopped here, reaped below; a mod
+    modrt_dev_frame();      /* (dev.reloading, order 16, and the reloads: stopped here, reaped below, started next frame) */
+    switch_frame();         /* (lifecycle.stopping, order 17, and the Mods tab's switches: stopped here, reaped below; a mod
                                turned on starts at the next frame) */
-    modrt_game_events_frame();   /* (game.mapLoading, mapLoaded, saveWriting, flagChanged, orders 20 to 23: game_events.c) */
+    modrt_game_events_frame();   /* (game.mapLoading, mapLoaded, saveWriting, flagChanged, orders 18 to 21: game_events.c) */
     modrt_frame_end();
     publish_stats();
     modrt_reap(on_gone);
@@ -1169,7 +1169,7 @@ void modrt_start(void) {
    them at the acquire phase after the frame's events (switch_frame, from on_update): the resolver runs again over the
    mods as they run now (every row that is not live as the start made it), and
      - a running mod that is off now, or needs one that is (its dependents, through others too), gets lifecycle.stopping
-       (order 14; the mods that need others first, the reverse of the load order), is stopped as a fault stops one
+       (order 17; the mods that need others first, the reverse of the load order), is stopped as a fault stops one
        (everything it made ends at the reap, just after) and its row is off: "turned off" in the log;
      - a mod turned on that the resolver loads beside every mod that runs now starts at the next frame, by the same steps
        as at the start (its grants: the prompt asks for what it lacks; its package unpacked; one entry module a frame in

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "be9fe6afb148407e783607dd36419471505337c3249b5023072e92ed0b7050d8",
+ "schemaSha256": "7b5a64024fa470797d9b4dc2594ccff5dcb3641e50f559c29857b64edab0b646",
  "version": "0.1",
  "modules": [
   {
@@ -4328,7 +4328,7 @@
      "path": "game.mapLoading",
      "permission": "state.read",
      "phase": "acquire",
-     "order": 20,
+     "order": 18,
      "payload": "MapLoading",
      "feature": "game.mapLoading",
      "scope": "all",
@@ -4340,7 +4340,7 @@
      "path": "game.mapLoaded",
      "permission": "state.read",
      "phase": "acquire",
-     "order": 21,
+     "order": 19,
      "payload": "MapLoaded",
      "feature": "game.mapLoaded",
      "scope": "all",
@@ -4352,7 +4352,7 @@
      "path": "game.saveWriting",
      "permission": "state.read",
      "phase": "acquire",
-     "order": 22,
+     "order": 20,
      "payload": "SaveWriting",
      "feature": "game.saveWriting",
      "scope": "all",
@@ -4364,7 +4364,7 @@
      "path": "game.flagChanged",
      "permission": "state.read",
      "phase": "acquire",
-     "order": 23,
+     "order": 21,
      "payload": "FlagChange",
      "feature": "game.flagChanged",
      "scope": "all",

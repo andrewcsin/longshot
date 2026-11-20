@@ -22,7 +22,9 @@
    a thread of their own (upscale_main, below normal priority) writes the game's own picture of each, level 0 of the texture
    in the file the game is served for it, decoded by the renderer (gpu/vk/texture_decode.cpp), as
    modcache/upscale/<mod>/<job>/in/<file>/<name>.png, then the runner's job.json naming them, last. A picture made before
-   from the same file is kept (in/sources.txt).
+   from the same file is kept (in/sources.txt). That thread asks the layers for each file as nn_fs.c's opens do, one
+   hos_romfs_resolve a file (in dev mode counted in and out of the live table, host/romfs_layers.c: started after
+   romfs_counted, so a dev-mode rebuild while it runs frees no table it holds), never holding the table between them.
 
    With no pack this reads nothing: not the index, not a file of the game. */
 #include "hos_paths.h"   /* (first: windows.h, host/posix's on Linux) */

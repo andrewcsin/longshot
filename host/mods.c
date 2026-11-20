@@ -72,6 +72,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <errno.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -581,12 +582,24 @@ static int same_path(const char *a, const char *b) {
 #endif
 }
 /* text as the file at path, whole or not at all: written beside it and moved over it. Another program that has the file open
-   (a launcher reading it, a scanner) stops the move on Windows for a moment: tried again for about a tenth of a second */
+   (a launcher reading it, a scanner) stops the move on Windows for a moment: tried again for about a tenth of a second.
+   A folder that takes no new file while the file itself may be written has the file written in place, as the settings are
+   there (host/hos_atomic_file.h): the game confined, whose sandbox gives mods.json alone (host/sandbox_linux.c, the game
+   folder read only; host/sandbox_win_plan.h). Not whole if killed then, as the settings; a file that is not there is not
+   made */
 static int write_file(const char *path, const char *text, size_t len) {
     char tmp[MAX_PATH + 8];
     snprintf(tmp, sizeof tmp, "%s.new", path);
     FILE *f = fopen(tmp, "wb");
-    if (!f) return 0;
+    if (!f) {
+        const int refused = errno == EACCES || errno == EPERM;
+        if (!refused || !path_exists(path) || !(f = fopen(path, "wb"))) return 0;
+        const int whole = fwrite(text, 1, len, f) == len, shut = fclose(f) == 0;
+        if (!whole || !shut) return 0;
+        static int told;
+        if (!told++) hos_log("mods: %s written in place (its folder takes no new file: the game is confined)", path);
+        return 1;
+    }
     const int written = fwrite(text, 1, len, f) == len, closed = fclose(f) == 0;
     for (int i = 0; written && closed && i < 8; i++) {
         if (i) Sleep(15);

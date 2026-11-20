@@ -228,10 +228,12 @@ static inline int sbx_seccomp_build(uint32_t arch, SbxBpf *out, int cap) {
 #define SBX_PATH_MAX 4096
 #define SBX_LIST_MAX 32
 /* What the game writes in a user folder, each made before the rules (host/sandbox_linux.c): its saves (host/nn_fs.c save\,
-   temp, cache\<n>) and NFC tags' data (host/nn_nfp.c nfc\). The folder itself is listed but not written: the launcher keeps
-   its own files there (launcher/: settings.json, builds.json, toolchains/, work/); the game's files at its top (the settings,
-   mods.json) are rules of their own (SbxInput.writable_files). A new folder the game writes in the user folder goes here */
-static const char *const sbx_user_subdirs[] = {"save", "temp", "cache", "nfc"};
+   temp, cache\<n>), NFC tags' data (host/nn_nfp.c nfc\) and the script mods' stores, their data and settings
+   (host/modapi/storage.c modstore/). The folder itself is listed but not written: the launcher keeps its own files there
+   (launcher/: settings.json, builds.json, toolchains/, work/); the game's files at its top (the settings, mods.json, the
+   mods' items journal) are rules of their own (SbxInput.writable_files). A new folder the game writes in the user folder
+   goes here */
+static const char *const sbx_user_subdirs[] = {"save", "temp", "cache", "nfc", "modstore"};
 #define SBX_USER_SUBDIRS ((int)(sizeof sbx_user_subdirs / sizeof *sbx_user_subdirs))
 /* What the game writes in its own folder, each made before the rules: the shader and pipeline caches and the button prompts
    (cache/), the logs (logs/), the crash records (bug-reports/), the mods' merged files (modcache/), the performance
@@ -253,7 +255,7 @@ typedef struct {
     const char *game_dir;                     /* the game folder (hos_game_path_a's folder) */
     const char *exe_dir;                      /* the executable's own folder (game/bin in the installed layout) */
     const char *user_dirs[4];                 /* the user folders: their sbx_user_subdirs written, themselves listed */
-    const char *writable_files[SBX_LIST_MAX]; /* single files written in place: the settings, mods.json, language.txt */
+    const char *writable_files[SBX_LIST_MAX]; /* single files written in place: the settings, mods.json, the items journal, language.txt */
     const char *read_only[SBX_LIST_MAX];      /* --romfs, the image, HOS_ENV_FILE, HOS_MODS, the DLSS folder, Steam's, ... */
     const char *writable[SBX_LIST_MAX];       /* folders written: LONGSHOT_NFC_DIR, a private /tmp, diagnostics' folders */
     const char *control_dir;                  /* HOS_CONTROL's socket's folder: the socket is made there, and shots */

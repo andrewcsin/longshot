@@ -15,8 +15,8 @@
      confined game's exit code.
    - Files: the container's SID is granted, by an ACE this process adds with SetNamedSecurityInfoW (the confined game cannot
      grant itself anything), read on the game folder, write on the game's own folders, the user folder's, the drivers' shader
-     caches and the NFC tags', and write in place on the settings file, mods.json and language.txt (host/sandbox_win_plan.h
-     has the list and its rules). An ACE there already is left; one added is written to the user folder's
+     caches and the NFC tags', and write in place on the settings file, mods.json, the mods' items journal and language.txt
+     (host/sandbox_win_plan.h has the list and its rules). An ACE there already is left; one added is written to the user folder's
      sandbox_grants.txt, and `longshot --sandbox-revoke [--user <folder>]` (for the launcher, at uninstall or when the player
      turns the sandbox off) takes those back and deletes the profile.
    - A failure at any step (no userenv.dll, a folder on a drive with no ACLs such as exFAT, a folder this user may not change
@@ -206,8 +206,10 @@ static int script_mod_in(const char *dir, const char *name, int depth, const Mod
     FindClose(h);
     return on;
 }
-/* mods.json's place, as host/mods.c state_file chooses it: beside the settings file, else the game folder's */
+/* mods.json's place, as host/mods.c state_file chooses it: HOS_MODS_LIST's (the launcher's list for an instance), else beside
+   the settings file, else the game folder's */
 static const char *mods_list_path(const char *game) {
+    if (env("HOS_MODS_LIST")) return whole(env("HOS_MODS_LIST"));
     const char *options = hos_options_file();
     const char *slash = options && options[0] ? strrchr(options, '\\') : NULL;
     const char *fwd = options && options[0] ? strrchr(options, '/') : NULL;
@@ -587,8 +589,13 @@ static int relaunch(int argc, char **argv, const char *game, const char **why) {
     const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
     prepare_file(options, env("HOS_OPTIONS_FILE") ? NULL : keep("%s\\longshot_options.ini", game), has_settings, "");
     const char *mods_list = mods_list_path(game);
-    if (is_dir(mods_root(game)))
-        prepare_file(mods_list, env("HOS_OPTIONS_FILE") ? NULL : keep("%s\\mods.json", game), is_mods_list, "{\n  \"mods\": []\n}\n");
+    char items[SBXW_PATH_MAX];   /* (the mods' items journal, beside the settings: sbxw_plan grants it, once it is there) */
+    if (is_dir(mods_root(game))) {
+        /* (nothing is carried into HOS_MODS_LIST's list, as host/mods.c carry_state has it) */
+        const int own = env("HOS_OPTIONS_FILE") || env("HOS_MODS_LIST");
+        prepare_file(mods_list, own ? NULL : keep("%s\\mods.json", game), is_mods_list, "{\n  \"mods\": []\n}\n");
+        if (sbxw_items_file(options, items, sizeof items)) prepare_file(items, NULL, NULL, "");
+    }
     hos_language_txt_ensure();
 
     SbxwInput in;

@@ -13,9 +13,11 @@
    Windows (host/broker_windows.c): a message is one message of a message-mode named pipe, framed the same. Nothing travels
    beside it, so what Linux hands beside a message goes another way: a stream or a channel the broker made is duplicated into
    the client's process (DuplicateHandle) and its value is the reply's data after the result, a u64 (broker_handle_put);
-   the crash report is named by its path, the request's payload, and the broker opens it as the client (impersonating it,
-   so it reads only what the confined game could); a child process connects to the pipe itself, by the name in
-   LONGSHOT_BROKER_PIPE, so BROKER_CHANNEL is not served there. */
+   the crash report and a performance summary are named by their path, the request's payload, and the broker opens them as
+   the client (impersonating it, so it reads only what the confined game could); a download is a file the client wrote in
+   its own temp folder, named the same way after the request's show and name (broker_win_download_put); a child process
+   connects to the pipe itself, by the name in LONGSHOT_BROKER_PIPE, so BROKER_CHANNEL is not served there. The session
+   bus's filter (BROKER_DBUS_PROXY) is Linux's: Windows has no session bus. */
 #pragma once
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -47,9 +49,11 @@ enum {
                                   of the broker's (host/broker_net_frame.h, docs/dev/reference/broker-net.md) */
     BROKER_DBUS_PROXY = 8,     /* (the game's channel only) -> the path of the broker's filtered session bus socket
                                   (host/broker_dbus.c), the same at every ask; BROKER_E_NONE when there is no bus */
-    BROKER_PERF_SEND = 9,      /* a performance summary (fd, a plain file) -> i32 HTTP status; to the stamp's perf_reports= */
-    BROKER_SAVE_DOWNLOAD = 10, /* u8 show, the file's name; the file (fd) -> u8 where (0 Downloads, 1 the home folder), u8 0,
-                                  the folder it was saved in: copied there, the folder opened when show */
+    BROKER_PERF_SEND = 9,      /* a performance summary (fd, a plain file; Windows: its path) -> i32 HTTP status; to the
+                                  stamp's perf_reports= */
+    BROKER_SAVE_DOWNLOAD = 10, /* u8 show, the file's name; the file (fd; Windows: broker_win_download_put) -> u8 where (0
+                                  Downloads, 1 the home folder), u8 0, the folder it was saved in: copied there, the folder
+                                  opened when show (broker_download_reply_put) */
     BROKER_TYPE_LAST = 10,
 };
 enum {
@@ -383,6 +387,56 @@ static inline int broker_win_path_allowed(const char *real, int is_dir, const ch
         return !strcmp(ext, ".txt") || !strcmp(ext, ".log") || !strcmp(ext, ".json");
     }
     return 0;
+}
+
+/* A path in a request's payload (Windows' crash report and performance summary): 1 with it NUL-terminated in out, 0 when it
+   is not one (empty, cap bytes or more, or holding a NUL) */
+static inline int broker_win_path_take(const uint8_t *payload, size_t n, char *out, size_t cap) {
+    if (!n || n >= cap || memchr(payload, 0, n)) return 0;
+    memcpy(out, payload, n), out[n] = 0;
+    return 1;
+}
+/* BROKER_SAVE_DOWNLOAD's payload on Windows: u8 show (0 or 1), u8 the name's length, the name (broker_download_name_ok), then
+   the path (UTF-8) of the file the client wrote in its own temp folder, which the broker opens as the client. Its length, 0
+   when the name is not one of Longshot's, the path is empty or holds a NUL, or it does not fit */
+static inline size_t broker_win_download_put(uint8_t *out, size_t cap, int show, const char *name, const char *path) {
+    const size_t k = name ? strlen(name) : 0, pl = path ? strlen(path) : 0;
+    if (!broker_download_name_ok(name ? name : "", k) || !pl || pl > BROKER_URL_MAX || 2 + k + pl > cap ||
+        2 + k + pl > BROKER_PAYLOAD_MAX)
+        return 0;
+    out[0] = (uint8_t)!!show, out[1] = (uint8_t)k;
+    memcpy(out + 2, name, k);
+    memcpy(out + 2 + k, path, pl);
+    return 2 + k + pl;
+}
+/* It taken apart by the broker: BROKER_OK with *show, name (NUL-terminated, name_cap > BROKER_DOWNLOAD_NAME_MAX) and path;
+   BROKER_E_FRAME for a payload that is not one (show not 0 or 1, a length past the payload, no path, a NUL, a path of
+   path_cap bytes or more); BROKER_E_POLICY for a name not Longshot's */
+static inline int broker_win_download_take(const uint8_t *p, size_t n, int *show, char *name, size_t name_cap, char *path,
+                                           size_t path_cap) {
+    if (n < 3 || p[0] > 1) return BROKER_E_FRAME;
+    const size_t k = p[1];
+    if (2 + k >= n || k >= name_cap || memchr(p + 2, 0, k)) return BROKER_E_FRAME;
+    memcpy(name, p + 2, k), name[k] = 0;
+    if (!broker_win_path_take(p + 2 + k, n - 2 - k, path, path_cap)) return BROKER_E_FRAME;
+    if (!broker_download_name_ok(name, k)) return BROKER_E_POLICY;
+    *show = p[0];
+    return BROKER_OK;
+}
+/* The download's answer's data after the result, both systems: u8 where (0 Downloads, 1 the home folder), u8 0, the folder.
+   Put: its length (0 when it does not fit); take: 1 with *where and the folder (NUL-terminated), 0 when it is not one */
+static inline size_t broker_download_reply_put(uint8_t *out, size_t cap, int where, const char *dir) {
+    const size_t k = dir ? strlen(dir) : 0;
+    if (!k || 2 + k > cap || 2 + k > BROKER_PAYLOAD_MAX - 4) return 0;
+    out[0] = (uint8_t)!!where, out[1] = 0;
+    memcpy(out + 2, dir, k);
+    return 2 + k;
+}
+static inline int broker_download_reply_take(const uint8_t *data, size_t n, int *where, char *dir, size_t cap) {
+    if (n < 3 || data[0] > 1 || data[1] || n - 2 >= cap || memchr(data + 2, 0, n - 2)) return 0;
+    *where = data[0];
+    memcpy(dir, data + 2, n - 2), dir[n - 2] = 0;
+    return 1;
 }
 
 #ifdef __linux__

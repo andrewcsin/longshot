@@ -2,8 +2,10 @@
    confines itself (host/sandbox_linux.c), which keeps what the confined game cannot have: Discord's local socket, sending a
    crash report, opening a link or a folder on the desktop. The game, and the crash window's helper, ask it over a channel of
    their own (host/broker_frame.h has the messages). Linux: host/broker.c, a process of its own over socket pairs. Windows:
-   host/broker_windows.c, the outer process of host/sandbox_windows.c's relaunch, over a named pipe; a call it does not serve
-   there says there is no broker (-1).
+   host/broker_windows.c, the outer process of host/sandbox_windows.c's relaunch, over a named pipe: it serves the same
+   calls but these, which have no meaning there and say so: hos_broker_dbus_proxy (no session bus: HOS_BROKER_NOT_ON_WINDOWS),
+   hos_broker_own_scope (systemd's), hos_broker_child_channel (a child connects to the pipe by its name) and
+   hos_broker_main (no `--broker` process), each -1 but the first.
 
    Mods' network (spec 9.4, host/broker_net.h) is served by the broker too, on a channel of its own (BROKER_NET_CHANNEL). */
 #pragma once
@@ -42,15 +44,18 @@ int hos_broker_own_scope(void);
    32 bits); -1 none (no broker, one already served, or it failed) */
 int hos_broker_net_channel(void);
 /* (host/sandbox_linux.c, before the sandbox) the broker's filtered session bus (host/broker_dbus.c): 1 with its socket's path
-   in out, 0 none (no session bus, or it failed), -1 no broker */
+   in out, 0 none (no session bus, or it failed), -1 no broker. Windows: HOS_BROKER_NOT_ON_WINDOWS always (out ""), whether a
+   broker runs or not: a session bus is Linux's (D-Bus), and the Windows broker has none to filter */
+#define HOS_BROKER_NOT_ON_WINDOWS (-2)
 int hos_broker_dbus_proxy(char *out, size_t cap);
 /* (the renderer, MkwVkHost.broker_perf_send) a performance summary's file posted by the broker, on a channel of its own so
    the game's is not held while it waits: the HTTP status, 0 no answer (or refused), -1 no broker (the renderer posts it
-   itself) */
+   itself). path: UTF-8 (Windows: the broker opens it as the confined game, by its whole path) */
 int hos_broker_perf_send(const char *path);
 /* (the renderer, MkwVkHost.broker_save_download) size bytes at data saved by the broker as name (a name of Longshot's:
    longshot-<...>.zip) in the player's Downloads folder, the folder opened when show: 1 saved (dir: the folder, *where 0
-   Downloads, 1 the home folder), 0 refused or failed, -1 no broker */
+   Downloads, 1 the home folder), 0 refused or failed, -1 no broker. Linux hands the bytes beside the request as a memory
+   file; Windows writes them to a file of the confined game's own temp folder first, which the broker reads as the game */
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
 
 #ifdef _WIN32

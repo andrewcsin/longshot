@@ -139,9 +139,8 @@ is not confined.
   pipelines" issue (`broker_open`, one of Longshot's pages); the report is copied to the clipboard by the game itself,
   through the window's own server.
 
-Without a broker (an unconfined run) the renderer does both itself, as before. The Windows broker does neither yet: on
-Windows the renderer does both itself, so a confined run keeps its summaries in `perf_pending/` for the next unconfined
-run, and the pipeline list is not saved under the AppContainer.
+Without a broker (an unconfined run) the renderer does both itself, as before. The Windows broker does both too, with the
+same limits ([below](#windows)).
 
 ## The session bus
 
@@ -208,8 +207,21 @@ set its grant (a few seconds on a slow disk); later starts find it there.
 **The broker** (`host/broker_windows.c`) speaks the same messages as Linux's, over a named pipe whose permissions name
 the container alone and that only a process in the game's job and container may use: Discord's status (its pipe, which a
 container cannot open), sending a crash report (opened as the game would open it, so the broker reads nothing the game
-could not), opening links and the log folders, and mods' network (the engine of `host/broker_net.c`, on a channel of its
-own). What Linux has and Windows does not need: the systemd scope.
+could not), opening links and the log folders, mods' network (the engine of `host/broker_net.c`, on a channel of its
+own), performance summaries and the Downloads folder:
+
+- **A performance summary** is named by its path, which the broker opens as the game (impersonating it), then posts as
+  Linux's broker does: the system's `curl.exe`, the stamp's `perf_reports=` address, https only, no redirect, a plain file
+  of at most 1 MiB, one at a time, 64 a run. The game asks on a second connection of its own to the pipe, so a send's
+  wait never holds its main channel.
+- **A download** (*Save my pipeline list*): the game writes the zip to a file of its own temp folder (the user folder's
+  `temp\`), and names it, the file's name and whether to show it in the request (`broker_win_download_put`). The broker
+  opens that file as the game, then saves it in the shell's Downloads folder (else your profile folder) under a name of
+  Longshot's only, as `<name>.new` made fresh (a link there is removed, never followed) renamed over `<name>`, at most
+  64 MiB, one every 2 s and 16 a run, and opens that folder. The game deletes its temp file.
+
+What Linux has and Windows does not need: the systemd scope, and the session bus's filter. `hos_broker_dbus_proxy` answers
+`HOS_BROKER_NOT_ON_WINDOWS` there (a session bus is D-Bus, Linux's), never "no broker".
 
 **When it cannot confine**, the game runs as before, unconfined, and the log says why: a Windows without AppContainers
 (before 8), a game or user folder on a drive with no permissions to grant (FAT32, exFAT: a USB stick, an SD card), a

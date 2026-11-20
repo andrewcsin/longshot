@@ -385,6 +385,7 @@ static int nsynced;
 static int list_bad, unsaved;           /* mods.json is not a list; the last change could not be written: the Mods tab says so (mod_text) */
 static char old_state_path[MAX_PATH];   /* longshot_mods.txt in the game folder: the list of builds before mods.json */
 static char state_note[MAX_PATH];       /* modcache/mods_json.txt: where the list is, for the build (note_state_file) */
+static char note_game_dir[MAX_PATH];    /* the game folder note_state_file was given: write_state notes a list it makes */
 static char built_path[MAX_PATH];       /* exefs_patches.txt in the game folder: what the last build applied (exefs_status) */
 
 /* A file under limit bytes, a NUL after it, *len its length. NULL with *why: it cannot be opened or held (which may pass), or
@@ -500,6 +501,7 @@ static int mod_id(const char *name, char *out, size_t cap) {
    the acceptance of another list's mods (it reads the game folder's list then) */
 static void note_state_file(const char *game_dir) {
     const char *own = getenv("HOS_OPTIONS_FILE");
+    if (game_dir != note_game_dir) snprintf(note_game_dir, sizeof note_game_dir, "%s", game_dir);
     if (named_list()) {
         if (remove(state_note) == 0)
             hos_log("mods: %s is taken away: the list is %s (HOS_MODS_LIST), which a build is given with make_game.py --mods",
@@ -915,6 +917,8 @@ static int write_state(void) {
     const int ok = text && write_file(state_path, text, len);
     free(text);
     if (ok) {
+        /* (a list this write made, in the user folder: the build is told where it is now, not at the next start) */
+        if (at == INVALID_FILE_ATTRIBUTES && note_game_dir[0]) note_state_file(note_game_dir);
         for (int i = 0; i < nmods; i++) mods[i].accept_save = 0;
         sync_tab();
         list_bad = unsaved = 0;

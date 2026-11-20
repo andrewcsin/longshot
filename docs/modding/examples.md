@@ -1,6 +1,6 @@
 # Example mods
 
-Thirty-three example script mods live in [`modapi/examples/`](../../modapi/examples) (lib-and-dependent holds two), each
+Thirty-five example script mods live in [`modapi/examples/`](../../modapi/examples) (lib-and-dependent holds two), each
 with its `mod.json`, its code, its tests in the fake game and a README. They use only API 0.1 (the
 [reference](reference.md)), and hold no game data: map and flag names and placement ids in them are made up; item names
 are the game's own actor names, which the repository already holds ([items.md](../dev/reference/items.md)).
@@ -10,7 +10,7 @@ for a UI in TSX: first-mod, damage-tuner, enemy-hud, enemy-names, minimap, link-
 `test/*.test.ts` typed with `satisfies Tests`, the recommended `tsconfig.json` (with `"jsx": "react-jsx"` and
 `"jsxImportSource": "longshot/ui"` for TSX), a `package.json` with `typescript` (6.0.3) and the two `@longshot`
 packages as devDependencies and the scripts `build`, `check`, `test` and `pack`, and `"entry": "dist/main.js"` in
-`mod.json` (seven-rupee's content module too: `src/content.ts`, `"content": "dist/content.js"`). Each `dist/` is
+`mod.json` (seven-rupee's, custom-enemy's and magic-item's content modules too: `src/content.ts`, `"content": "dist/content.js"`). Each `dist/` is
 committed, built from `src/` (each built file's first line says so): it is what the game loads from the example's
 folder with no compiler, and what Longshot's own checks run or pack (heart-log, enemy-names and link-hud in the game's
 real runtime by `tests/test_modrt.py`, save-tally by `tests/test_modstore.py`, lib-and-dependent's two mods packed by
@@ -48,6 +48,8 @@ and commit `dist/` with it.
 | [echo-client](../../modapi/examples/echo-client) | [The network](net.md): a server declared in `"net"` (the permission `net:wss://echo.example.org`), `connect()` and a `Socket`'s `message` and `closed`, waiting longer before each new try, a refused permission never retried, a `LimitError` for a line over 1 MiB; tests against the fake game's `game.net.server(origin)` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/echo-client` |
 | [worker-sum](../../modapi/examples/worker-sum) | [Workers](workers.md): `start()` of `longshot/worker`, messages both ways, a throw in the worker heard as `error`, the worker's log lines its mod's | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/worker-sum` |
 | [seven-rupee](../../modapi/examples/seven-rupee) | Adding to the game ([Content](content.md)): a content module declaring a new item (a copy of the blue rupee, worth seven, in the purple frame, named in three languages), a new actor (a pot) placed in Kokiri Forest to drop it, `grant(":Rupee7", { key })` by the item's id, and its name read back with `read.actorName` (`content.read`); its tests read `game.content`'s names and files | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/seven-rupee` |
+| [custom-enemy](../../modapi/examples/custom-enemy) | The actor kit ([Components](content.md#components), [Behaviour](behaviour.md)): a copy of the Octorok with three times its life (`components`, a path through the file the life component names, `{ $mul: 3 }`), a drop of its own (three files down), a copy of its behaviour tree in its main slot (`tree()`), its name (`text()`), and a scripted component, `custom-enemy.Flee` (`scripts`; `longshot/behaviour`'s `component`): below half its life it runs from Link, each with a state of its own | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/custom-enemy` |
+| [magic-item](../../modapi/examples/magic-item) | A new item with a behaviour: a copy of the bomb, named, placed in Kokiri Forest, whose scripted component (`onLifted`) throws back the enemies near it (`list({ near })`, `setVelocity`) and counts its uses in its state | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/magic-item` |
 | [rupee-rain](../../modapi/examples/rupee-rain) | Changing the game with `state.write` ([Writes](writes.md)): `player.set({ rupees })` clamped to its range before the write, `flags.set` on a switch, waiting outside play (a write there returns false), a write landing after update, and `game.writes` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/rupee-rain` |
 | [damage-tuner](../../modapi/examples/damage-tuner) | [Data rules](rules.md): `damageTaken.add` and `damageDealt.add` with a scale, a cap and a `where` (`sourceKind`, `damage`), `Rule` handles removed and put back when a declared setting changes (`useSetting`, with its default on a build without mods' settings), rules reaching the game at the frame's end and going with the mod | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/damage-tuner` |
 | [enemy-hud](../../modapi/examples/enemy-hud) | [Actors](actors.md): `list()` read in `useGame` with an equality of its own, an actor's `key` as a list's key, `died` counted once, and a filtered event (`spawned.on(fn, { type })`), on a HUD | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/enemy-hud` |

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "7f932c3865c88f736e5a7376a09d8846a1c81cd4e075c300969e790f8241b270",
+ "schemaSha256": "d2dfb7f478efc52e2ce61069993a3769bae9dc06e5e05291e159dcab4b86083c",
  "version": "0.1",
  "modules": [
   {
@@ -699,6 +699,14 @@
   },
   {
    "name": "rules.remove",
+   "kind": "function"
+  },
+  {
+   "name": "rules.rewards",
+   "kind": "namespace"
+  },
+  {
+   "name": "rules.rewards.add",
    "kind": "function"
   },
   {
@@ -1868,6 +1876,54 @@
      "type": {
       "kind": "record",
       "name": "DamageWhere"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "RewardWhere",
+   "options": true,
+   "fields": [
+    {
+     "name": "location",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "RewardGive",
+   "options": true,
+   "fields": [
+    {
+     "name": "item",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "RewardRule",
+   "options": true,
+   "fields": [
+    {
+     "name": "where",
+     "type": {
+      "kind": "record",
+      "name": "RewardWhere"
+     },
+     "feature": null
+    },
+    {
+     "name": "give",
+     "type": {
+      "kind": "record",
+      "name": "RewardGive"
      },
      "feature": null
     }
@@ -5125,6 +5181,61 @@
       "LimitError"
      ],
      "interface": "DamageRules",
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "rules.rewards",
+   "module": "longshot/rules",
+   "parent": "rules",
+   "member": "rewards",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "add",
+     "path": "rules.rewards.add",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "rules.rewards.add",
+     "params": [
+      {
+       "name": "rule",
+       "type": {
+        "kind": "record",
+        "name": "RewardRule"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "RewardRule",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Rule"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "ClaimError",
+      "LimitError"
+     ],
+     "interface": null,
      "handle": null,
      "method": null,
      "dispose": false

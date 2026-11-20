@@ -15,7 +15,8 @@ version = "0.1"
 # "longshot", "game" and "game.flags" are "longshot/game"). A nested namespace is a member of its parent's object.
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
               "storage.save", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
-              "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "actors", "lifecycle"]
+              "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards", "actors",
+              "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -96,7 +97,7 @@ doc = "The camera (spec 9.10): its view each frame, and a view a mod sets in its
 [[module]]
 name = "longshot/rules"
 doc = """Data rules (spec 8.2): values a mod sets ahead of time that the game applies in C on its own threads, never a \
-script call on a hot path. Damage first: what Link takes, and what the other actors take."""
+script call on a hot path: what Link takes, what the other actors take, and what a placement (a chest) gives."""
 
 [[module]]
 name = "longshot/actors"
@@ -197,11 +198,11 @@ fields = [
 
 [[error]]
 name = "ClaimError"
-doc = """Another mod holds the exclusive claim this call needs (spec 9.8: `camera`, `input.pad`), or names it in its \
+doc = """Another mod holds the exclusive claim this call needs (spec 9.8: `camera`, `input.pad`, `items.rewards`), or names it in its \
 manifest's `claims`. Nothing was taken. A claim is held from the call that takes it until its handle is released or \
 the mod stops."""
 fields = [
-  { name = "claim", type = "string", doc = "The claim, as a manifest names it: `camera` or `input.pad`." },
+  { name = "claim", type = "string", doc = "The claim, as a manifest names it: `camera`, `input.pad` or `items.rewards`." },
   { name = "holder", type = "string", doc = "The id of the mod that holds it, or names it in its `claims`." },
 ]
 

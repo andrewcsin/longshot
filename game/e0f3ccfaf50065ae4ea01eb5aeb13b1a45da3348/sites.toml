@@ -1436,3 +1436,38 @@ rule = "actor_writes"
 value = "actors.writes"
 args = ["x0:ptr:actor"]
 
+# The mods' rewards (host/game/rewards.c; docs/dev/reference/items.md, "What a placement gives"). f_80bf1c00 reads the
+# drop of an actor from its placement's dynamic parameters (Drop__OverwriteDropActor, else Drop__DropActor) into the
+# drop's record (x0: its name's buffer at +0x48, its size at +0x50; x1: a record whose +0x40 is the dropping actor),
+# then its drop table. Its two callers set up an actor's drop as the actor is created: the sites are just after each
+# call, where the name is read and nothing has used it yet (no other path reaches either instruction). Each is an inline
+# rule over the rewards' table: the name replaced when the actor's placement id has a reward.
+[[site]]
+name = "rewards.drop"
+doc = "An actor's drop was read from its placement (x24 the drop's record, x22 the reader's record of the actor): the mods' rewards apply"
+function = "f_82f145e0"
+at = "before"
+offset = 0x2ac
+signature_offset = 0x298
+signature = "39413028 910a8274 aa1803e0 390ac268 94000000/fc000000 f9400308"   # (ldrb w8, [x1, #0x4c]; add x20, x19, #0x2a0; mov x0, x24; strb w8, [x19, #0x2b0]; bl *; ldr x8, [x24])
+shape = "data"
+thread = "worker"
+rule = "reward_rules_drop"
+value = "rewards.drop"
+args = ["x24:ptr:drop", "x22:ptr:info"]
+
+# (the other caller: x0 from x22, x1 from x2, which x23 holds on every path where the record's actor is set; on the one
+# path where it is not, x23 is not the record, and the host's C finds no saved placement id behind it: a bounded read)
+[[site]]
+name = "rewards.dropOther"
+doc = "An actor's drop was read from its placement (x22 the drop's record, x23 the reader's record of the actor): the mods' rewards apply"
+function = "f_82f162f0"
+at = "before"
+offset = 0x274
+signature_offset = 0x260
+signature = "39413048 aa1603e0 aa0203e1 390ac268 94000000/fc000000 f94026c8"   # (ldrb w8, [x2, #0x4c]; mov x0, x22; mov x1, x2; strb w8, [x19, #0x2b0]; bl *; ldr x8, [x22, #0x48])
+shape = "data"
+thread = "worker"
+rule = "reward_rules_drop"
+value = "rewards.drop"
+args = ["x22:ptr:drop", "x23:ptr:info"]

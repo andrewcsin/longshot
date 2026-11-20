@@ -1200,6 +1200,20 @@ def check_rules_actors(exe, tmp, c):
 ACTOR_WRITES = r"""
 import { ClaimError } from "longshot";
 import { spawned, setLife, setPosition } from "longshot/actors";
+import { rewards, remove } from "longshot/rules";
+const out = [];
+const r1 = rewards.add({ where: { location: "KokiriForest/00a1b2c3d4e5f607" }, give: { item: "Item_Bomb" } });
+const r2 = rewards.add({ where: { location: "00A1B2C3D4E5F607" }, give: { item: "Item_Arrow" } });
+const r3 = rewards.add({ where: { location: "/0123456789abcdef" }, give: { item: "Obj_Heart_Piece" } });
+out.push("rewards:" + typeof r1 + ":" + (Object.getPrototypeOf(r1) === Object.getPrototypeOf(r2)) + ":" + remove(r2)
+  + ":" + remove(r2) + ":" + r3.remove());
+for (const bad of [{}, { where: { location: "KokiriForest/00a1b2c3d4e5f607" } }, { give: { item: "Item_Bomb" } },
+                   { where: { location: "nope" }, give: { item: "Item_Bomb" } },
+                   { where: { location: "0000000000000000" }, give: { item: "Item_Bomb" } },
+                   { where: { location: "a b/00a1b2c3d4e5f607" }, give: { item: "Item_Bomb" } },
+                   { where: { location: "00a1b2c3d4e5f607" }, give: { item: "a b" } }])
+  try { rewards.add(bad); out.push("took"); } catch (e) { out.push(e.name); }
+log.info(out.join(" "));
 spawned.on((e) => {
   const w = [];
   for (const v of [0, 9, 1.5])
@@ -1209,12 +1223,14 @@ spawned.on((e) => {
   try { setPosition(e.actor, { x: 2e6, y: 0, z: 0 }); w.push("far took"); } catch (x) { w.push(x.name); }
   log.info("write " + e.type + " " + w.join(","));
 });
+let n = 0;
+game.update.on(() => { if (++n === 2) log.info("again " + r1.remove()); });
 """
 
 
 def check_actor_writes(exe, tmp, c):
     """actors.setLife and setPosition (host/modapi/actors.c: checked at the call, queued, handed to the game after the
-    frame's update listeners)"""
+    frame's update listeners) and rules.rewards (host/modapi/rules.c: its table, the claim items.rewards)"""
     mid = "local/writes"
     grant = ("state.read", "state.write", "actors.read", "actors.write")
     lines = run_direct(exe, tmp, "writes", ACTOR_WRITES, grant=grant,
@@ -1223,6 +1239,9 @@ def check_actor_writes(exe, tmp, c):
                                "actor 0x500 Enemy_Keese 0 8"],
                        after=["frames 3"])
     said = mod_lines(lines, mid)
+    c.eq("rewards: a Rule handle as the damage rules', removed once; each check refused with ArgumentError",
+         said[0] if said else None,
+         "rewards:object:true:true:false:true " + " ".join(["ArgumentError"] * 7))
     writes = sorted(l for l in said if l.startswith("write "))
     # (life: 0, above the maximum and a fraction refused, for an actor with a maximum; one without health, Link and a
     # defeated one false; position: an actor without a character controller false; NaN and 2,000 km refused)
@@ -1236,14 +1255,24 @@ def check_actor_writes(exe, tmp, c):
     c.eq("actors: the frame's writes handed to the game once, after update, one per actor (life and position merged)",
          sorted(handed), sorted(["actorwrite 1.1 5 1,2,-3", "actorwrite 2.1 - 1,2,-3", "actorwrite 3.1 5 -",
                                  "actorwrite 4.1 - 1,2,-3", "actorwrite 5.1 - 1,2,-3"]))
-    # no actors.write: PermissionError, nothing handed over
+    c.eq("rewards: the table (the reward for a place still there, by id) at the frame's end, then none once removed",
+         [l for l in lines if l.startswith("reward")], ["rewards 1", "reward 00a1b2c3d4e5f607 Item_Bomb", "rewards 0"])
+    c.true("rewards: the first reward takes the claim items.rewards, the last removed gives it back",
+           any("takes the claim items.rewards" in l for l in lines) and
+           any("gives back the claim items.rewards" in l for l in lines), "\n".join(lines))
+
+    # no actors.write: PermissionError, nothing handed over; no state.write: rewards refused
     lines = run_direct(exe, tmp / "nowrite", "writes2",
                        'import { spawned, setLife } from "longshot/actors";\n'
+                       'import { rewards } from "longshot/rules";\n'
+                       'try { rewards.add({ where: { location: "00a1b2c3d4e5f607" }, give: { item: "Item_Bomb" } }); '
+                       'log.info("took"); } catch (e) { log.info(e.name); }\n'
                        'spawned.on((e) => { try { setLife(e.actor, 1); log.info("took"); } catch (x) { log.info(x.name); } });\n',
                        grant=("state.read", "actors.read"), before=["state play test-field child 12",
                                                                      "actor 0x100 Enemy_Octorok 8 8"],
                        after=["frames 2"])
-    c.eq("actors: setLife without actors.write", mod_lines(lines, "local/writes2"), ["PermissionError"])
+    c.eq("actors: setLife without actors.write, rewards without state.write", mod_lines(lines, "local/writes2"),
+         ["PermissionError", "PermissionError"])
     c.true("actors: nothing handed to the game without actors.write", not any(l.startswith("actorwrite") for l in lines),
            "\n".join(lines))
 

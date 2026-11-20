@@ -53,7 +53,8 @@
      published                    how many times the game was given a table: "published <n>"
 
    The frame's writes to actors are printed as they are handed to the game ("actorwrite <id>.<generation> <life|->
-   <x,y,z|->", after the frame's update listeners).
+   <x,y,z|->", after the frame's update listeners), and the rewards' table when it changes ("rewards <n>", then
+   "reward <id> <item>" each).
 
    Storage (host/modapi/storage.c, tests/test_modstore.py):
 
@@ -96,6 +97,7 @@
 #include "game/flags.h"
 #include "modapi/together.h"
 #include "game/phases.h"
+#include "game/rewards.h"
 #include "game/rules.h"
 
 /* ---- the host's ---- */
@@ -428,6 +430,22 @@ int game_actors_writes(const GameActorWrite *w, int n) {
         printf("actorwrite %u.%u %s %s\n", w[i].id, w[i].generation, life, pos);
     }
     return n;
+}
+
+/* (rewards: host/game/rewards.c's place. The table handed over is printed: "rewards <n>", then "reward <id> <item>") */
+int game_rewards_set(const GameReward *r, int n) {
+    printf("rewards %d\n", n);
+    for (int i = 0; i < n; i++) printf("reward %016llx %s\n", (unsigned long long)r[i].id, r[i].item);
+    return 1;
+}
+unsigned game_rewards_given(void) { return 0; }
+/* (an item's name as the game names its actors: host/game/items.c's rule) */
+int game_item_name_ok(const char *s, size_t n) {
+    if (!n || n > 63) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_'))
+            return 0;
+    return 1;
 }
 
 /* the writes' game half (host/modapi/writes.c holds the rules): flags by an FNV-1a hash of their names */

@@ -339,6 +339,35 @@ fields = [
   { name = "where", type = "DamageWhere", doc = "Which hits it applies to; left out, every hit of its side." },
 ]
 
+[[record]]
+name = "RewardWhere"
+since = "0.1"
+options = true
+doc = "Which placement a reward is for (`location` must be given)."
+fields = [
+  { name = "location", type = "string", doc = "The place, as `items.checked` names it: `map/id` (`KokiriForest/00a1b2c3d4e5f607`), or the id alone (16 hex digits). The id names the place; the map is not compared." },
+]
+
+[[record]]
+name = "RewardGive"
+since = "0.1"
+options = true
+doc = "What a placement gives in place of its own drop (`item` must be given)."
+fields = [
+  { name = "item", type = "string", doc = "The item, by its actor's name (`Item_Bomb`, `Obj_Heart_Piece`): what the place drops." },
+]
+
+[[record]]
+name = "RewardRule"
+since = "0.1"
+options = true
+doc = """A reward: data the game applies where it sets up a placement's drop, on its own threads, with no script \
+running then (docs/modding/rules.md#rewards). Both fields must be given: one left out is an ArgumentError."""
+fields = [
+  { name = "where", type = "RewardWhere", doc = "The place." },
+  { name = "give", type = "RewardGive", doc = "What it gives." },
+]
+
 # ---- actors (docs/modding/actors.md; what the game gives and how sure it is: docs/dev/reference/actors.md) ----
 
 [[record]]

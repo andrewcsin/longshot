@@ -222,6 +222,7 @@ export const services = {
   "rules.remove": (game, rule) => game._ruleRemove(rule),
   "rules.damageTaken.add": (game, rule) => game._ruleAdd("taken", rule),
   "rules.damageDealt.add": (game, rule) => game._ruleAdd("dealt", rule),
+  "rules.rewards.add": (game, rule) => game._rewardAdd(rule),
 
   // actors (host/modapi/actors.c over the actors a test placed: game.setActor)
   "actors.list": (game, filter = {}) => game._actorInfos(filter),
@@ -255,7 +256,25 @@ export function checkRule(what, rule) {
     bad("a rule's where.damage is a range of hits from 0, in quarter hearts");
 }
 
+/** The rewards' limits and the check of one, as host/modapi/rules.c makes them (the same messages): the place's id. */
+export const REWARDS_PER_MOD = 4096;
+export const REWARD_HANDLES = 0x100000;   // (a reward's handle id is above it: rules.remove tells the two apart)
 export const ACTOR_WRITES_PER_MOD = 64;   // (actors written a frame by one mod: host/modapi/actors.c)
+export function checkReward(what, rule) {
+  const bad = (message) => {
+    throw new ApiError("ArgumentError", `${what}: ${message}`);
+  };
+  if (rule.where?.location === undefined || rule.give?.item === undefined)
+    bad("a reward is { where: { location }, give: { item } }, both given");
+  const m = /^(?:([A-Za-z0-9_]*)\/)?([0-9A-Fa-f]{16})$/.exec(rule.where.location);
+  if (!m || /^0+$/.test(m[2]))
+    bad("a reward's where.location is a place as items.checked names it (map/id: the id 16 hex digits, not all 0), or "
+      + "its id alone");
+  if (!ITEM_NAME.test(rule.give.item))
+    bad("a reward's give.item is an item by its actor's name (as Item_Bomb), up to 63 bytes");
+  return m[2].toLowerCase();
+}
+
 /**
  * The rules' arithmetic for one hit, as host/game/rules.c game_rules_life_apply makes it: the life to write.
  * @param {object[]} table  the rules in the order they apply: {side, rule}

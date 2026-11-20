@@ -9,19 +9,28 @@
    goes the table is taken back (NULL), and the sites cost one load again.
 
    A rule's handle is (slot + 1, the slot's use): a removed rule's handle stays stale for good, and a mod can remove only
-   its own (another mod's handle never reaches it: handles do not cross between mods, and the owner is checked). */
+   its own (another mod's handle never reaches it: handles do not cross between mods, and the owner is checked).
+
+   Rewards (rules.rewards, what a placement gives: host/game/rewards.h) are kept beside them, their handles' ids above
+   REWARD_HANDLES so rules.remove tells the two apart. A mod's first reward takes the claim items.rewards (ClaimError when
+   another mod holds it or declares it), its last one removed gives it back, and the claim goes with the mod. Their
+   table is the holder's rewards in the order added (a later reward for the same place wins), made when one was added or
+   removed, at the same point as the damage rules'. */
 #include "modrt_internal.h"
 
 #include <math.h>
 #include <string.h>
 
 #include "game/flags.h"
+#include "game/items.h"
+#include "game/rewards.h"
 #include "game/rules.h"
 
 #define RULES_MAX 1024     /* every mod's together */
 #define RULES_PER_MOD 64   /* (DamageRules.add's doc) */
 #define RULE_LIMIT 1000    /* the most a scale, an add, a min or a max may be (the schema's docs) */
 #define TYPE_MAX 63        /* an actor type's name, in bytes */
+#define REWARD_HANDLES_FIRST 0x100000u   /* (rewards' handle ids are above it: REWARD_HANDLES below) */
 
 typedef struct {
     ModRt *mod;            /* NULL: the slot is free */
@@ -125,9 +134,17 @@ lsapi_status lsapi_impl_damage_rules_add(lsapi_ctx *ctx, lsapi_damage_rules_bind
     return LSAPI_OK;
 }
 
+static int reward_remove(ModRt *m, lsapi_handle rule);
+static void rewards_mod_gone(ModRt *m);
+static void rewards_frame(void);
+
 lsapi_status lsapi_impl_rules_remove(lsapi_ctx *ctx, lsapi_handle rule, bool *out) {
     const uint32_t slot = rule.id - 1;
     *out = false;
+    if (rule.id > REWARD_HANDLES_FIRST) {
+        *out = reward_remove(ctx->mod, rule);
+        return LSAPI_OK;
+    }
     if (rule.id && slot < RULES_MAX && slots[slot].mod == ctx->mod && uses[slot] == rule.generation) {
         slots[slot].mod = NULL;
         dirty = 1;
@@ -139,9 +156,11 @@ lsapi_status lsapi_impl_rules_remove(lsapi_ctx *ctx, lsapi_handle rule, bool *ou
 void modrt_rules_mod_gone(ModRt *m) {
     for (int i = 0; i < RULES_MAX; i++)
         if (slots[i].mod == m) slots[i].mod = NULL, dirty = 1;
+    rewards_mod_gone(m);
 }
 
 void modrt_rules_frame(void) {
+    rewards_frame();
     if (!dirty) return;
     static GameLifeRule table[RULES_MAX];
     static int order[RULES_MAX];
@@ -163,4 +182,147 @@ void modrt_rules_frame(void) {
     /* (not published: out of memory; tried again next frame. A stopped mod's rules, left out above, stay in their slots
        until its runtime is reaped, which frees them and makes the same table again) */
     if (game_rules_life_set(table, n)) dirty = 0;
+}
+
+/* ---- rewards (rules.rewards) ---- */
+
+#define REWARD_HANDLES REWARD_HANDLES_FIRST   /* (a reward's handle id: REWARD_HANDLES + its slot + 1) */
+#define REWARDS_MAX GAME_REWARDS_MAX
+#define REWARD_CLAIM "items.rewards"
+
+typedef struct {
+    ModRt *mod;   /* NULL: free */
+    uint64_t order;
+    GameReward reward;
+} RewardSlot;
+
+static RewardSlot rewards[REWARDS_MAX];
+static uint32_t reward_uses[REWARDS_MAX];
+static int rewards_dirty, rewards_published;
+
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* a location as items.checked names it ("map/id"), or its id alone: the id, 0 when it is not one */
+static uint64_t location_id(lsapi_str s) {
+    size_t at = 0;
+    for (size_t i = 0; i < s.len; i++)
+        if (s.ptr[i] == '/') at = i + 1;
+    if (s.len - at != 16) return 0;
+    for (size_t i = 0; i + 1 < at; i++) {   /* (the map: a word of letters, digits and _, as the game names maps) */
+        const char c = s.ptr[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return 0;
+    }
+    uint64_t id = 0;
+    for (size_t i = at; i < s.len; i++) {
+        const int d = hex_digit(s.ptr[i]);
+        if (d < 0) return 0;
+        id = id << 4 | (uint64_t)d;
+    }
+    return id;
+}
+
+static int mod_rewards(const ModRt *m) {
+    int n = 0;
+    for (int i = 0; i < REWARDS_MAX; i++) n += rewards[i].mod == m;
+    return n;
+}
+
+lsapi_status lsapi_impl_rules_rewards_add(lsapi_ctx *ctx, const lsapi_reward_rule *r, lsapi_handle *out) {
+    if (!r->has_where || !r->where.has_location || !r->has_give || !r->give.has_item) {
+        modrt_message(ctx, "a reward is { where: { location }, give: { item } }, both given");
+        return LSAPI_E_ARGUMENT;
+    }
+    const uint64_t id = location_id(r->where.location);
+    if (!id) {
+        modrt_message(ctx, "a reward's where.location is a place as items.checked names it (map/id: the id 16 hex digits, "
+                      "not all 0), or its id alone");
+        return LSAPI_E_ARGUMENT;
+    }
+    const lsapi_str item = r->give.item;
+    if (!item.len || item.len >= GAME_REWARD_ITEM || !game_item_name_ok(item.ptr, item.len)) {
+        modrt_message(ctx, "a reward's give.item is an item by its actor's name (as Item_Bomb), up to %d bytes",
+                      GAME_REWARD_ITEM - 1);
+        return LSAPI_E_ARGUMENT;
+    }
+    const int have = mod_rewards(ctx->mod);
+    if (have >= REWARDS_MAX) {
+        modrt_message(ctx, "a mod may have %d rewards at once (remove one first)", REWARDS_MAX);
+        return LSAPI_E_LIMIT;
+    }
+    int slot = 0;
+    while (slot < REWARDS_MAX && rewards[slot].mod) slot++;
+    if (slot == REWARDS_MAX) {   /* (another mod's are gone at its reap: the claim makes one holder) */
+        modrt_message(ctx, "no room for another reward now");
+        return LSAPI_E_LIMIT;
+    }
+    if (!have) {   /* (the mod's first: the claim, once) */
+        char holder[136];
+        if (!modrt_claim_take(ctx->mod, REWARD_CLAIM, holder, sizeof holder)) {
+            modrt_message(ctx, "the claim \"" REWARD_CLAIM "\" is %s's: one mod at a time sets what places give", holder);
+            modrt_error_fields(ctx, REWARD_CLAIM, holder);
+            return LSAPI_E_CLAIM;
+        }
+    }
+    RewardSlot *s = &rewards[slot];
+    memset(s, 0, sizeof *s);
+    s->mod = ctx->mod, s->order = ++added;
+    s->reward.id = id;
+    memcpy(s->reward.item, item.ptr, item.len);
+    if (!++reward_uses[slot]) reward_uses[slot] = 1;
+    rewards_dirty = 1;
+    out->id = REWARD_HANDLES + (uint32_t)slot + 1;
+    out->generation = reward_uses[slot];
+    return LSAPI_OK;
+}
+
+/* (rules.remove, for a reward's handle) */
+static int reward_remove(ModRt *m, lsapi_handle rule) {
+    const uint32_t slot = rule.id - REWARD_HANDLES - 1;
+    if (slot >= REWARDS_MAX || rewards[slot].mod != m || reward_uses[slot] != rule.generation) return 0;
+    rewards[slot].mod = NULL;
+    rewards_dirty = 1;
+    if (!mod_rewards(m)) modrt_claim_release(m, REWARD_CLAIM);   /* (its last: the claim given back) */
+    return 1;
+}
+
+static void rewards_mod_gone(ModRt *m) {
+    for (int i = 0; i < REWARDS_MAX; i++)
+        if (rewards[i].mod == m) rewards[i].mod = NULL, rewards_dirty = 1;
+}
+
+/* the running mods' rewards, in load order then the order added (one mod holds the claim: in practice its own), to the
+   game's table; nothing while no reward was ever set */
+static void rewards_frame(void) {
+    static unsigned told;   /* (the drops rewarded so far, said as they grow: a run's first sign the sites work) */
+    if (rewards_published && game_rewards_given() != told) {
+        told = game_rewards_given();
+        hos_log_at(MODRT_LOG_INFO, "script runtime: %u placements' drops rewarded so far", told);
+    }
+    if (!rewards_dirty) return;
+    static GameReward table[REWARDS_MAX];
+    static int order[REWARDS_MAX];
+    int n = 0;
+    for (int k = 0; k < modrt_nrunning; k++) {
+        const ModRt *m = modrt_running[k];
+        if (m->stopped) continue;
+        const int first = n;
+        for (int i = 0; i < REWARDS_MAX; i++)
+            if (rewards[i].mod == m) order[n++] = i;
+        for (int a = first + 1; a < n; a++)   /* (by when added: a shell sort would do; the table is made rarely) */
+            for (int b = a; b > first && rewards[order[b]].order < rewards[order[b - 1]].order; b--) {
+                const int t = order[b];
+                order[b] = order[b - 1], order[b - 1] = t;
+            }
+    }
+    if (!n && !rewards_published) {
+        rewards_dirty = 0;
+        return;
+    }
+    for (int i = 0; i < n; i++) table[i] = rewards[order[i]].reward;
+    if (game_rewards_set(table, n)) rewards_dirty = 0, rewards_published = n > 0;
 }

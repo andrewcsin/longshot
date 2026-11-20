@@ -54,6 +54,7 @@
 #include "game/actors.h"
 #include "game/items.h"
 #include "game/player.h"
+#include "game/rewards.h"
 #include "game/rules.h"
 #include "game/state.h"
 
@@ -94,6 +95,9 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_RULES_DAMAGE_TAKEN_ADD:
     case LSAPI_FEATURE_RULES_DAMAGE_DEALT:
     case LSAPI_FEATURE_RULES_DAMAGE_DEALT_ADD: return game_rules_features() != 0;
+    /* rewards (host/game/rewards.h): the drop reader whose callers their sites are after */
+    case LSAPI_FEATURE_RULES_REWARDS:
+    case LSAPI_FEATURE_RULES_REWARDS_ADD: return game_rewards_features() != 0;
     /* actors (host/modapi/actors.c over host/game/actors.h): the list needs GameActor's method, died the life component */
     case LSAPI_FEATURE_ACTORS:
     case LSAPI_FEATURE_ACTORS_LIST:

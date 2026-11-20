@@ -155,6 +155,13 @@ RULES = {
     # actor's write when the table has one, here on the actor's thread (docs/dev/reference/actors.md)
     "actor_writes": ("table", {"actor": "x"},
                      TABLE_CALL % {"fn": "hos_actor_writes", "params": "uint64_t", "call": "c->x[%(actor)s]"}),
+    # An actor's drop just read from its placement (drop: the drop's record, its name's buffer at +0x48; info: the
+    # reader's second argument, the dropping actor at +0x40), with the mods' rewards: a table. Off, one relaxed load; on,
+    # the host's C (host/game/rewards.c hos_rewards_drop) writes the reward's item in place of the drop's name when the
+    # actor's placement id has one (docs/dev/reference/items.md)
+    "reward_rules_drop": ("table", {"drop": "x", "info": "x"},
+                          TABLE_CALL % {"fn": "hos_rewards_drop", "params": "uint64_t, uint64_t",
+                                        "call": "c->x[%(drop)s], c->x[%(info)s]"}),
 }
 RULE_FORMS = ("entry", "return", "after", "before")
 # (the forms that change the game's outcome: where it goes (branch, allow, jump; with can_return, an entry too) or what an

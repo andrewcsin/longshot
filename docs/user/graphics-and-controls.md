@@ -164,6 +164,11 @@ helper asks you to.
 
 ## About some settings
 
+- **Colour vision correction:** in **Graphics → Accessibility**, choose **Off**, **Protan (red-green)**,
+  **Deutan (red-green)** or **Tritan (blue-yellow)**. The setting takes effect immediately and is remembered.
+  It shifts colour differences while preserving brightness. The three modes are fixed presets and their
+  usefulness varies by player and scene.
+
 - **Quality preset** sets Render resolution, Window scaling filter, Sharpness, Frame pacing, Game speed, Profile and
   Shadow resolution for a card with that much memory. It leaves the Upscaler and Frame generation as you chose them:
   with DLSS, FSR 3.1 or FSR 4, the preset's resolution becomes their nearest mode. Changing most other rows yourself

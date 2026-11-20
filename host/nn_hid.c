@@ -1101,11 +1101,15 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     static int native_looked;
     if (!native_looked) native_looked = 1, native_env = getenv("HOS_MOUSE_NATIVE");
     const int mode = native_env ? !env_value_off(native_env) : rx_option(6, 0);   /* (2: Off, the mouse never captured) */
-    const int native = mode == 1;
+    /* (longshot) The Deck's built-in controls expose a mouse as well as a pad, and Steam's Desktop layout drives it
+       with their right stick too, so while those controls give gameplay input the mouse's motion must steer nothing:
+       Native's camera hook is not asked for, and the stick path's motion is dropped below. The mouse is still taken
+       in (mouse_stick) so its pointer stays held at the center and never flies across the window. */
+    const int native = mode == 1 && !deck_builtin_input;
     int hos_mouse_native(void);
     void hos_mouse_native_free(int free);
     const uint64_t game_stick = (1ULL << B_ZR) | (1ULL << B_L) | (1ULL << B_R);
-    int captured = 0, as_stick = mode == 0;
+    int captured = 0, as_stick = mode == 0 || deck_builtin_input;
     if (native) {
         mouse_setup();
         mouse_sens_keys();
@@ -1115,6 +1119,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     }
     if (as_stick) {
         captured = mouse_stick(&mouse[2], &mouse[3], (int)((*buttons | *taps | toggles.latched) >> B_L & 1));
+        if (deck_builtin_input) mouse[2] = mouse[3] = 0;   /* (taken for the pointer's sake, never the camera's) */
         if (captured) stick_max(stick, mouse);
     }
     /* (the side buttons in the game's menus; not with Mouse camera Off, where no button of the mouse is a control) */

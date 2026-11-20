@@ -360,6 +360,9 @@ for scripted input, screenshots, frame dumps and profiles are in the development
   counted), `between(text, start, end)`. A marker that is missing or appears twice stops the check with one message
   naming the source and the marker, so a renamed function is one clear failure, not a wrong cut.
 - Keep it fast, and make it pass on Linux and Windows where it can.
+- Looking for what lacks a test: `python -I -B scripts/coverage_gaps.py` lists the switches, source folders and files no
+  check names (by text: a map of where to look, not a coverage measurement), and the feature folders with no `tests/` of
+  their own. `--json FILE` writes all of it.
 - For a renderer or runtime fix, say what you saw before and after, on which GPU and driver, and where in the game.
 
 ## Code and data conventions

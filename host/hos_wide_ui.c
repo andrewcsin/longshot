@@ -31,6 +31,7 @@
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
+#include "../gpu/vk/vk_api.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,6 +57,7 @@ static const float SIZE_CAP = 960.0f;       /* (wider panes count by their origi
 
 volatile uint32_t hos_wide_ui_force;   /* (read by nx2/oot_wide.py's site in f_8154caa0) */
 static volatile int ui_on;
+static volatile int ui_world;   /* (the frames draw the world: not a menu's, the map page's, a loading screen's or a movie's; HOS_OPT_WORLD_DRAWN) */
 
 /* Every 2D screen not kept whole (nx2/oot_wide.py HUD) draws with the UI projection's across and up rows times hos_ui_qx,
    hos_ui_qy (0 before the first present: hos_wide_squeeze across then). The HUD's layouts, by their root layout's name
@@ -486,7 +488,8 @@ static void plan(void) {
             if (nodes[i].key && nodes[i].layout) rest_of(i, 0);
         tab_count = 0;
         FOR_USED(i)
-            if (nodes[i].key && nodes[i].layout && nodes[i].rule == RULE_KEEP_ORIGIN && fabsf(nodes[i].ox - rest[i]) < 1.0f &&
+            /* (the map page: the layout, the HUD's minimap too, puts its icon group at the origin while the frames draw no world) */
+            if (!ui_world && nodes[i].key && nodes[i].layout && nodes[i].rule == RULE_KEEP_ORIGIN && fabsf(nodes[i].ox - rest[i]) < 1.0f &&
                 !in_tab(nodes[i].layout) && tab_count < TAB_LAYOUTS)
                 tab_layouts[tab_count++] = nodes[i].layout;
         FOR_USED(i) {   /* (a HUD's pane: its root layout is one of HUD_LAYOUTS, not showing the map page) */
@@ -506,7 +509,10 @@ static void plan(void) {
         /* (by name: moved out, unless an ancestor already is) */
         FOR_USED(i) {
             const Node *n = &nodes[i];
-            if (!n->key || !n->layout || !n->in_hud || (n->rule != RULE_LEFT && n->rule != RULE_RIGHT)) continue;
+            if (!n->key || !n->layout || !n->in_hud) continue;
+            /* (the dungeon's minimap: its icon group at the canvas's origin, the icons in the small map's own places on the right: out with it) */
+            const int icons = n->rule == RULE_KEEP_ORIGIN && fabsf(n->ox - rest[i]) < 1.0f;
+            if (n->rule != RULE_LEFT && n->rule != RULE_RIGHT && !icons) continue;
             int moved = 0;
             for (int a = parent_of[i], d = 0; a >= 0 && d < 64 && !moved; a = parent_of[a], d++) moved = plan_new[a] != 0.0f;
             if (!moved) push(i, n->rule == RULE_LEFT ? -1 : 1);
@@ -583,6 +589,7 @@ void hos_wide_ui_tick(void) {
        once: 0 Screen's edges, 1 Middle 16:9, HOS_OPT_HUD_LAYOUT) */
     int rx_option(int id, int otherwise);
     const int hud = env && *env ? !env_value_off(env) : rx_option(71, 0) == 0;
+    ui_world = rx_option(HOS_OPT_WORLD_DRAWN, 0);   /* (unanswered: not drawn, the map page as before) */
     float qx = 0.0f, qy = 0.0f, fit = 1.0f, ex = 0.0f, ey = 0.0f;
     if (r > GAME * 1.001f) {   /* (wider: the middle 16:9 at the height's scale, as before) */
         qx = GAME / r, qy = 1.0f;

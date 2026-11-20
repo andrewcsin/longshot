@@ -1116,6 +1116,11 @@ WideSides wide_sides() {
 }
 std::atomic<WideSides> wide_now;   // (wide_sides_tick's, each present)
 bool wide_sides_possible() { return wide_possible.load(std::memory_order_relaxed); }
+bool world_drawn_recently() {
+    extern std::atomic<int64_t> world_drawn_at;
+    extern int64_t presents_now;
+    return presents_now - world_drawn_at.load(std::memory_order_relaxed) <= 3;   // (as wide_sides: 3 presents' grace for a frame the world skips)
+}
 
 VkImage framegen_scale(VkCommandBuffer cmd, VkImageView src, VkImage image, uint32_t sw, uint32_t sh, const int crop[4], uint32_t dw, uint32_t dh,
                        bool pq) {

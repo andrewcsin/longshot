@@ -45,8 +45,9 @@ A64Fn a64_lookup(uint64_t addr);
 static void hos_log(const char *f, ...) { (void)f; }
 static int64_t hos_now_ns(void) { return 0; }
 /* (the Insert menu's rows, host/rx_backend.c rx_option: the Graphics tab's HUD layout, 71, as fixture_hud_layout says) */
-int fixture_hud_layout;
-int rx_option(int id, int otherwise) { return id == 71 ? fixture_hud_layout : otherwise; }
+int fixture_hud_layout, fixture_world;
+enum { HOS_OPT_WORLD_DRAWN = 72 };   /* (gpu/vk/vk_api.h: test_wide_ui.py checks it there) */
+int rx_option(int id, int otherwise) { return id == 71 ? fixture_hud_layout : id == HOS_OPT_WORLD_DRAWN ? fixture_world : otherwise; }
 '''
 
 FIXTURE_MAIN = r'''
@@ -180,9 +181,10 @@ int main(void) {
                        wmroot = pane_in(MAPWORLD, 62, "RootPane", 0, 0, 1, 0), wmap = pane_in(MAPWORLD, 63, "P_WorldMap_00", 0, 8448, 1, 1),
                        mframe = pane_in(MAPMENU, 33, "P_Frame_00", -1700, 400, 1, 1);
         float ix = 0;
+        float root_x = 0;   // (where the icons' layout puts its root: the dungeon's, on its icons)
 #define PAGES_FRAME() do { \
             place(mroot2, 0, 0); place(title, mroot2, -1702); place(icons, mroot2, ix); \
-            place(iroot, icons, getf(icons + 0x4c)); place(icon, iroot, getf(icons + 0x4c) + 1800 - ix); place(world, mroot2, 0); place(wmroot, world, 0); place(wmap, wmroot, 0); \
+            place(iroot, icons, getf(icons + 0x4c) + root_x); place(icon, iroot, getf(iroot + 0x4c) - root_x + 1800 - ix); place(world, mroot2, 0); place(wmroot, world, 0); place(wmap, wmroot, 0); \
             place(mframe, mroot2, -1700); \
         } while (0)
         for (int i = 0; i < 3; i++) { hos_wide_ui_tick(); FRAME(); PAGES_FRAME(); }
@@ -192,6 +194,14 @@ int main(void) {
         for (int i = 0; i < 3; i++) { hos_wide_ui_tick(); FRAME(); PAGES_FRAME(); }
         CHECK(near(getf(icons + 0x4c), 1490 + extra));
         CHECK(near(getf(title + 0x4c), -1702 - extra) && near(getf(mframe + 0x4c), -1700 - extra));
+        /* the dungeon's minimap: its icon group at the origin as the page has it, its icons on the right over the small map. While the
+           frames draw the world it is the HUD's, the icons moved out with the map; with none drawn it is the map page */
+        fixture_world = 1, ix = 0, root_x = 1790;
+        for (int i = 0; i < 3; i++) { hos_wide_ui_tick(); FRAME(); PAGES_FRAME(); }
+        CHECK(near(getf(icon + 0x4c), 1800 + extra) && near(getf(title + 0x4c), -1702 - extra));
+        fixture_world = 0;
+        for (int i = 0; i < 3; i++) { hos_wide_ui_tick(); FRAME(); PAGES_FRAME(); }
+        CHECK(near(getf(icon + 0x4c), 1800) && getf(title + 0x4c) == -1702);
     }
 
     /* a layout let go: its panes are not planned with the ones that take their addresses */
@@ -251,6 +261,8 @@ def main():
                     0x152ac40: 0x2d4b0400},
           "the pane transform sites moved")
     check(all(site in oot_wide.SITES for site in oot_wide.UI_SITES), "the pane sites are not installed")
+    api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
+    check("HOS_OPT_WORLD_DRAWN = 72" in api, "the world-drawn option id moved: update FIXTURE_HEAD")
     for name in ("hos_wide_ui_parent(uint64_t parent)", "hos_wide_ui_placed(Ctx *c, uint64_t pane)",
                  "hos_wide_ui_size(Ctx *c, uint64_t pane)"):
         check(("void " + name) in host, "the host's %s has another signature" % name.split("(")[0])

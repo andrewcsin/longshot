@@ -23,9 +23,8 @@ node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/damage-t
 ```
 
 It is TSX, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
-[src/main.tsx](src/main.tsx), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
-first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
-`dist/` with it.
+[src/main.tsx](src/main.tsx) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
+compiles it as it loads it: there is nothing to build.
 
 In the game, the rules apply where the game writes an actor's life; the source's kind (`sourceKind`) is read from the
 game but not yet confirmed by a run ([docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md)).

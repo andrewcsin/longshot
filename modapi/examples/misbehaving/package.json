@@ -4,7 +4,6 @@
   "description": "A test mod that breaks the modding API's rules on purpose. Never publish it.",
   "type": "module",
   "scripts": {
-    "build": "longshot-mod build",
     "check": "longshot-mod check",
     "test": "longshot-mod test",
     "pack": "longshot-mod pack"

@@ -3,7 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "longshot-mod build",
     "check": "longshot-mod check",
     "test": "longshot-mod test",
     "pack": "longshot-mod pack"

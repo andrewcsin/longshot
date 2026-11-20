@@ -6,9 +6,9 @@ must refuse or reorder (variants/*.json). Its cases in tests/mod_vectors/resolve
 cannot drift from the example (test_mod_manifest.py runs them through the resolver).
 
 With a C compiler, the two mods are also packed into .lsmod archives with Python's zipfile, as docs/modding/packages.md
-tells authors to, holding what `longshot-mod pack` puts in (modapi/packages/mod-tools/lib/pack.js: mod.json, the built
-dist/ and the other files; not src/, tests or the npm and TypeScript files). The mods are TypeScript: their dist/ is
-committed, so this needs no compiler (tests/test_modapi_schema.py compares it with a fresh build where one exists). And host/mod_archive.c's driver must take them (mod.json at the root, read back byte for byte and
+tells authors to, holding what `longshot-mod pack` puts in (modapi/packages/mod-tools/lib/pack.js: mod.json, src/ as
+written, which the game compiles as it loads it, a library's mod.d.ts and the other files; not tests or the npm and
+TypeScript files), so this needs no compiler. And host/mod_archive.c's driver must take them (mod.json at the root, read back byte for byte and
 taken by host/mod_manifest.c, unpacked file for file), and refuse a tampered copy: one with a ".." name, one with a
 name twice. No game data.
 
@@ -16,6 +16,7 @@ name twice. No game data.
 """
 import argparse
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -59,7 +60,7 @@ def check_vectors():
 
 
 # What `longshot-mod pack` leaves out at the top of a mod's folder (LEFT_OUT in modapi/packages/mod-tools/lib/pack.js).
-LEFT_OUT = {"src", "test", "tests", "node_modules", "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
+LEFT_OUT = {"test", "tests", "node_modules", "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
             "pnpm-lock.yaml", "bun.lockb", "tsconfig.json", "longshot-env.d.ts", "mise.toml", "mise.local.toml", "types",
             "longshot-lock.json"}
 
@@ -74,6 +75,8 @@ def pack_entries(folder):
         top = rel.parts[0]
         if top in LEFT_OUT or (top.startswith("tsconfig.") and top.endswith(".json")) or rel.suffix in (".tsbuildinfo", ".lsmod"):
             continue
+        if top == "src" and (re.search(r"\.test\.[mc]?[jt]sx?$", rel.name) or re.search(r"\.d\.[mc]?ts$", rel.name)):
+            continue   # (a test, or types only: nothing the game loads)
         out.append((rel.as_posix(), f.read_bytes()))
     return out
 
@@ -92,10 +95,12 @@ def check_packages(cc, tmp):
         entries = pack_entries(folder)
         names = [name for name, _ in entries]
         if m["entry"] not in names:
-            failures.append("%s: its entry %s is not in what longshot-mod pack packs (%s): is dist/ committed?"
+            failures.append("%s: its entry %s is not in what longshot-mod pack packs (%s): src/ holds the sources"
                             % (m["id"], m["entry"], names))
-        if any(name.startswith("src/") or name.startswith("test/") for name in names):
-            failures.append("%s: src/ or test/ would be packed: %s" % (m["id"], names))
+        if any(name.startswith("test/") for name in names):
+            failures.append("%s: test/ would be packed: %s" % (m["id"], names))
+        if not any(name.startswith("src/") for name in names):
+            failures.append("%s: src/ would not be packed (the game compiles it): %s" % (m["id"], names))
         pkg = tmp / ("%s_%s.lsmod" % (m["id"].replace("/", "."), m["version"]))
         pkg.write_bytes(archive.make(entries))
         for mode in ("open", "memory"):

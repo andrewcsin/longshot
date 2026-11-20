@@ -1,6 +1,6 @@
 // Enemy Names: each enemy's name over its head in the world, with its health, for the enemies within 25 m of Link.
 // Built on <World>, longshot/ui's labels over the world: a World follows an actor itself, every frame, with no script
-// running, so this mod only says which enemies have a label. TSX, built to dist/ by `longshot-mod build`.
+// running, so this mod only says which enemies have a label. TSX, compiled by the game as it loads it.
 
 import type { ActorInfo, QuarterHearts } from "longshot";
 import { list } from "longshot/actors";

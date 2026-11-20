@@ -13,7 +13,7 @@ What it shows:
   the game takes its sites at the next build (Rebuild for mods). Until then it is held back, and says why.
 
 Its tests ([test/site.test.ts](test/site.test.ts)) reach the site in the fake game (`game.sites.reach`). Run them from
-the root of a Longshot checkout (Node 22.13 or later, which compiles TypeScript itself; or `npm test` here after `npm
+the root of a Longshot checkout (Node 22 or later, after `npm install` in modapi/packages/mod-tools, which brings oxc-transform; or `npm test` here after `npm
 install`):
 
 ```sh
@@ -21,9 +21,8 @@ node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/site-eve
 ```
 
 It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
-[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
-first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
-`dist/` with it.
+[src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
+compiles it as it loads it: there is nothing to build.
 
 Checked against a game on your PC without a build: `python -I nx2/mod_sites.py modapi/examples/site-event` (it reads the
 image an earlier build wrote, `work/sa/image`, and sends nothing anywhere).

@@ -4,7 +4,7 @@
 // over the game's sound after the mod's Sound volume (its row in the Mods tab) and the player's Volume.
 //
 // The enemies' deaths come from longshot/actors' `died`, its actor followed by the voice (playOn) for as long as the
-// chime lasts. TypeScript, built to dist/ by `longshot-mod build`.
+// chime lasts. TypeScript, compiled by the game as it loads it.
 
 import audio from "longshot/audio";
 import { died } from "longshot/actors";

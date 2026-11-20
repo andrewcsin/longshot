@@ -14,8 +14,8 @@
 //
 // Cheap when closed: nothing runs but its key's action. The numbers are the C counters the game keeps anyway, read through
 // longshot/mods inspect() (one frozen snapshot a frame) four times a second while the window is open, twice a second for
-// the corner line; logs() only for the tab that shows them. TypeScript, built to dist/main.js by `longshot-mod build`
-// (dist/ is committed: the game build installs it, with no Node).
+// the corner line; logs() only for the tab that shows them. TypeScript, compiled by the game as it loads it (the game
+// build installs src/ as it is, with no Node).
 import {
   Badge, Button, Canvas, Choice, Column, Divider, Grid, Hud, List, Progress, Row, Scroll, Section, Slider, Tab, Tabs, Text,
   Window, h, mount, useEffect, useMemo, useRef, useState,

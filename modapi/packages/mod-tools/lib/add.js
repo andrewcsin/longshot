@@ -7,7 +7,7 @@
 //    --hidden), in place of an entry for the same id; the rest of the file is left as written;
 //  - package.json's "longshotDependencies" gets { "<id>": "<version>" }: the version the author's tools took, beside
 //    npm's own dependencies (npm ignores the field; mod.json stays what the game reads);
-//  - a library's published declarations (its dist/mod.d.ts, the release's "types") go to types/<owner>/<name>.d.ts,
+//  - a library's published declarations (its mod.d.ts, the release's "types") go to types/<owner>/<name>.d.ts,
 //    checked against the index's hash, so `import ... from "mod:<id>"` is typed; tsconfig.json's "include" gets
 //    "types" when it has an include list without it;
 //  - longshot-lock.json records the version, the package's and the declarations' hashes and the registry.

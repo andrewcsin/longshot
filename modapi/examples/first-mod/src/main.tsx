@@ -1,6 +1,6 @@
 // First Mod: the mod that docs/modding/getting-started.md builds step by step. It writes Link's hearts to the log when
 // they change, and shows them on the HUD, in red at the number of hearts the player chooses in its settings.
-// TypeScript with a TSX HUD, built to dist/main.js by `longshot-mod build`.
+// TypeScript with a TSX HUD, compiled by the game as it loads it.
 
 import { update } from "longshot/game";
 import player from "longshot/player";

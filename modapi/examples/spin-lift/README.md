@@ -16,16 +16,15 @@ What it shows:
 
 Its tests ([test/spin.test.ts](test/spin.test.ts)) place actors with the fake game's `setActor` (a `rotation`, a `lift`
 state, `body: true` for a physics object) and read `actorWrites`. Run them from the root of a Longshot checkout (Node
-22.13 or later, which compiles TypeScript itself; or `npm test` here after `npm install`):
+22 or later, after `npm install` in modapi/packages/mod-tools, which brings oxc-transform; or `npm test` here after `npm install`):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/spin-lift
 ```
 
 It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
-[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
-first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
-`dist/` with it.
+[src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
+compiles it as it loads it: there is nothing to build.
 
 None of it has been run in the game yet: what a run must confirm is in
 [docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md#what-a-game-run-has-to-confirm).

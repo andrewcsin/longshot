@@ -19,9 +19,10 @@ What it shows:
 - **A shared event.** The library emits `counted` (`event("counted")` of `longshot/mods`) each time it counts for
   another mod, with the total; the dependent hears it as `"local/example-lib:counted"` and says so every tenth count.
   `caller()` tells the library a call is another mod's.
-- **Published declarations.** `longshot-mod build` writes the library's `dist/mod.d.ts`, which declares
-  `"mod:local/example-lib"` with each export returning a Promise; the dependent's `tsconfig.json` includes it, so its
-  `count` is typed. The portal publishes that file with the release.
+- **Published declarations.** `longshot-mod types` writes the library's [`mod.d.ts`](lib/mod.d.ts) beside its
+  `mod.json` (with tsc), which declares `"mod:local/example-lib"` with each export returning a Promise; it is committed,
+  and `longshot-mod check` says when it is not what `types` writes now. The dependent's `tsconfig.json` includes it, so
+  its `count` is typed. `pack` puts it in the package and the portal publishes it with the release.
 - **The dependency decides what loads.** Before anything runs, it decides whether the dependent loads and that it
   loads after the library.
 - **A version bound.** A dependency takes one operator: `>= 1.1.0` is a lower bound. There is no upper bound in the same
@@ -40,12 +41,12 @@ What it shows:
   | a cycle | [`lib-cyclic`](variants/lib-cyclic.json) (needs the dependent), `dependent` | both off: `cycle` |
   | the cycle broken with `~` | [`lib-unordered`](variants/lib-unordered.json) (`~ local/example-dependent`), `dependent` | both load, the library first |
 
-- **Two TypeScript modules, one import.** The library's entry imports `./format.js`: the name of the file the build
-  makes from `src/format.ts`, as the game will find it. Its tests import the helper the same way
+- **Two TypeScript modules, one import.** The library's entry imports `./format.js`, which the game (and the fake
+  game) finds as `src/format.ts`: a `.js` name that is not there is its `.ts`. Its tests import the helper the same way
   (`../src/format.js`).
 - **Packing.** `tests/test_mod_examples.py` packs `lib/` and `dependent/` into `.lsmod` archives with Python's zipfile,
-  holding what `longshot-mod pack` puts in (`mod.json`, `dist/`, the README; not `src/`, tests or the npm and
-  TypeScript files), as [packages.md](../../../docs/modding/packages.md#making-a-package) shows, and checks that Longshot's archive reader
+  holding what `longshot-mod pack` puts in (`mod.json`, `src/`, the library's `mod.d.ts`, the README; not tests or
+  the npm and TypeScript files), as [packages.md](../../../docs/modding/packages.md#making-a-package) shows, and checks that Longshot's archive reader
   takes them (and its manifest reader their `mod.json`), and refuses a copy with a `..` name or a name twice. It also
   checks that the resolve cases use exactly these files.
 
@@ -61,12 +62,12 @@ The variant [`dependent-optional`](variants/dependent-optional.json) is for the 
 dependency the dependent's `import "mod:local/example-lib"` would be refused, as an optional dependency may not be
 running; such a mod calls `load("local/example-lib")` instead, which gives null without it.
 
-Both mods are TypeScript (`src/`, `test/*.test.ts`, `tsconfig.json`, `typescript` in their devDependencies). Their
-`dist/` is committed, built from `src/` (each file's first line says so), because the package check packs it with no
-compiler there; after changing `src/`, run `npm run build` in that mod's folder and commit `dist/` with it.
+Both mods are TypeScript (`src/`, `test/*.test.ts`, `tsconfig.json`, `typescript` in their devDependencies), with
+nothing to build: the game compiles `src/` as it loads it. After changing the library's exports, run `longshot-mod
+types` in `lib/` and commit its `mod.d.ts`.
 
 Run the tests in each mod's folder after `npm install` (`npm test`; `npm run check` for the types), or from the root of a
-Longshot checkout with no install, on Node 22.13 or later, one mod at a time:
+Longshot checkout on Node 22 or later, after `npm install` in modapi/packages/mod-tools (oxc-transform),, one mod at a time:
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/lib-and-dependent/lib

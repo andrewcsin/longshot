@@ -1,7 +1,7 @@
 // UI cases: a test mod for longshot/ui's reconciler, never to be published. Each case is a small tree, chosen by the
 // setting "case" (a test sets it before the mod starts), that its tests in test/ drive through the fake game: keys,
 // effects, a component that throws, hooks out of order, useFrame, useGame and its equality, settings, slots, a refused batch.
-// TSX, built to dist/ by `longshot-mod build`.
+// TSX, compiled by the game as it loads it.
 
 import { Badge, Button, Canvas, Column, Hud, Icon, Image, List, Row, SettingsPage, Slot, Text, TextInput, Toggle, Window,
   mount, project, useEffect, useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";

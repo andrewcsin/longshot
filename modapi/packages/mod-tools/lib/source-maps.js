@@ -1,17 +1,21 @@
-// The fake game's twin of host/modapi/sourcemap.c: a mod's stack frames named by its source maps (spec 7.2). A frame of
-// one of the mod's own modules ("file:///.../dist/main.js:40:3") becomes "src/main.ts:12:5 (dist/main.js:40:3)", the
-// paths relative to the mod's folder, as the game's log says it. A module's map is its last "//# sourceMappingURL=" comment
-// (a path relative to it, or a data:application/json;base64 URL), else <module>.map beside it; read at the first frame of
-// that module, once (Node's SourceMap over it). A map that cannot be read is said once in the warnings given back, and
-// the frames stay as they were.
+// The fake game's twin of host/modapi/sourcemap.c: a mod's stack frames named by its source maps (spec 7.2).
+// - A TypeScript module, compiled as it was loaded (lib/compile.js): its frame ("file:///.../src/main.ts:40:3", a
+//   position in the compiled code) becomes "src/main.ts:12:5", the line and column of the source, through the compile's
+//   own map, as the game's log says it.
+// - A JavaScript module that ships a map: "file:///.../lib/main.js:40:3" becomes "src/main.ts:12:5 (lib/main.js:40:3)".
+//   Its map is its last "//# sourceMappingURL=" comment (a path relative to it, or a data:application/json;base64 URL),
+//   else <module>.map beside it; read at the first frame of that module, once.
+// The paths are relative to the mod's folder (Node's SourceMap over each map). A map that cannot be read is said once in
+// the warnings given back, and the frames stay as they were.
 
 import fs from "node:fs";
 import path from "node:path";
 import { SourceMap } from "node:module";
 import { fileURLToPath } from "node:url";
+import { compiledMap, isTypeScript } from "./compile.js";
 
 const MAP_MAX = 8 << 20;   // (host/modapi/modrt_internal.h MODRT_SRCMAP_MAX)
-const FRAME = /(file:\/\/[^\s()]+?\.m?js):(\d+):(\d+)/g;
+const FRAME = /(file:\/\/[^\s()]+?\.(?:m?js|[mc]?ts|tsx)):(\d+):(\d+)/g;
 
 export class SourceMaps {
   /** @param {string} root the mod's folder; @param {(line: string) => void} [warn] told once of a map left out */
@@ -41,6 +45,14 @@ export class SourceMaps {
     const rel = path.relative(this.root, file);
     if (rel.startsWith("..") || path.isAbsolute(rel))
       return null;   // (another mod's, or the fake game's own)
+    if (isTypeScript(file)) {   // (compiled in memory: the compile's map, its source the module's own path)
+      const own = compiledMap(file);
+      if (!own)
+        return null;
+      map = new SourceMap({ version: 3, sources: [file], names: own.names ?? [], mappings: own.mappings });
+      this.maps.set(file, map);
+      return map;
+    }
     let src = "";
     try {
       src = fs.readFileSync(file, "utf8");
@@ -110,6 +122,8 @@ export class SourceMaps {
       if (!e || typeof e.originalSource !== "string" || e.generatedLine !== Number(line) - 1)
         return all;
       const source = path.isAbsolute(e.originalSource) ? this._rel(e.originalSource) : e.originalSource;
+      if (isTypeScript(file))
+        return `${source}:${e.originalLine + 1}:${e.originalColumn + 1}`;
       return `${source}:${e.originalLine + 1}:${e.originalColumn + 1} (${this._rel(file)}:${line}:${col})`;
     });
   }

@@ -19,20 +19,18 @@ without `state.read`.
 
 It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
 [recommended tsconfig.json](../../../docs/modding/scripting.md#typescript-settings), and `typescript` in
-`package.json`'s devDependencies. Its `dist/` is committed, built from `src/` (each file's first line says so): what
-the game loads from this folder. After changing `src/`, run `npm run build` and commit `dist/` with it;
-`longshot-mod build --check` says whether they still match.
+`package.json`'s devDependencies, for `npm run check`. There is nothing to build: the game loads `src/` from this folder
+and compiles it as it loads it.
 
 In this folder, after `npm install`:
 
 ```sh
 npm test            # longshot-mod test: the tests in the fake game, compiling src/ and test/ on the fly
 npm run check       # longshot-mod check: mod.json, and the types with tsc --noEmit
-npm run build       # longshot-mod build: src/ to dist/, the JavaScript the game loads
-npm run pack        # longshot-mod pack: build, then local.flag-tracker_0.1.0.lsmod
+npm run pack        # longshot-mod pack: mod.json, src/ and assets into local.flag-tracker_0.1.0.lsmod
 ```
 
-Or from the root of a Longshot checkout with no install, on Node 22.13 or later (which compiles TypeScript itself):
+Or from the root of a Longshot checkout, on Node 22 or later (after `npm install` in modapi/packages/mod-tools, which brings oxc-transform):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/flag-tracker

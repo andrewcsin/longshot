@@ -1,7 +1,7 @@
 // Damage Tuner: how much damage Link takes and deals, as data rules (longshot/rules): values the game applies itself, on
 // its own threads, at each hit. No code of the mod runs when a hit lands; the mod only says what the rules are, once,
 // and again when the player changes a setting. docs/modding/rules.md explains rules and how they combine.
-// TSX, built to dist/ by `longshot-mod build`.
+// TSX, compiled by the game as it loads it.
 
 import { NotAvailableError } from "longshot";
 import type { ModSettings, Rule, SettingId, SettingValue } from "longshot";

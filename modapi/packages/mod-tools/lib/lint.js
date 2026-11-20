@@ -19,7 +19,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readManifest, schema } from "./fake-game.js";
-import { isTypeScriptMod, listFiles, sourceOfBuilt } from "./compile.js";
+import { isTypeScriptMod, listFiles } from "./compile.js";
 import { packFiles } from "./pack.js";
 import { originDecl, originOf, parseDependency } from "./together.js";
 import { scanFile, sourceFiles } from "./scan.js";
@@ -125,10 +125,9 @@ export function lintMod(modDir) {
   const typescript = isTypeScriptMod(modDir);
   if (typeof manifest.entry === "string") {
     const entry = path.join(modDir, manifest.entry);
-    if (typescript ? !sourceOfBuilt(modDir, entry) : !fs.existsSync(entry))
-      errors.push(`mod.json: "entry" is "${manifest.entry}", ` + (typescript
-        ? "which no source in src/ builds (a TypeScript mod's entry is the built file: dist/main.js for src/main.ts)"
-        : "and there is no such file"));
+    if (!fs.existsSync(entry))
+      errors.push(`mod.json: "entry" is "${manifest.entry}", and there is no such file` + (typescript
+        ? " (a TypeScript mod's entry is its source: src/main.ts)" : ""));
   }
   const files = manifest.runtime === "js" ? sourceFiles(modDir, listFiles, isTypeScriptMod) : [];
   const used = new Map();   // permission -> [where]

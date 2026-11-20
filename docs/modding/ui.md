@@ -19,17 +19,17 @@ no DOM, no CSS, no class components, no context, no portals, no suspense, and no
 `mod.json` (the HUD reads Link, so it needs `state.read`):
 
 ```json
-{ "id": "you/link-hud", "name": "Link HUD", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "dist/main.js",
+{ "id": "you/link-hud", "name": "Link HUD", "version": "0.1.0", "api": "0.1", "runtime": "js", "entry": "src/main.tsx",
   "permissions": ["state.read"], "requires": ["player.state.life", "player.state.maxLife", "player.state.rupees"] }
 ```
 
-`tsconfig.json` is [the guide's](scripting.md#typescript-settings), with two lines more that make TSX compile to
-`longshot/ui`'s JSX runtime (`longshot-mod build` uses them too, and takes them as its default for a `.tsx`):
+`tsconfig.json` is [the guide's](scripting.md#typescript-settings), with the two lines that tell the type
+checker TSX compiles to `longshot/ui`'s JSX runtime (the game compiles every `.tsx` that way, whatever they say):
 
 ```json
 { "compilerOptions": { "target": "ES2023", "lib": ["ES2023"], "module": "NodeNext", "moduleResolution": "NodeNext",
     "moduleDetection": "force", "types": ["@longshot/api"], "strict": true, "isolatedModules": true,
-    "verbatimModuleSyntax": true, "erasableSyntaxOnly": true, "noEmit": true,
+    "verbatimModuleSyntax": true, "noEmit": true,
     "jsx": "react-jsx", "jsxImportSource": "longshot/ui" },
   "include": ["src", "test", "longshot-env.d.ts"] }
 ```
@@ -61,8 +61,8 @@ function LinkHud() {
 mount(<LinkHud />);
 ```
 
-`longshot-mod build` writes `dist/main.js`, which is what the game runs (`longshot-mod test` builds it first; a `.tsx`
-needs the mod's `tsc`, TypeScript 7 from its `package.json`, since Node's type stripping has no JSX). [Your first mod](getting-started.md)
+The game compiles `src/main.tsx` as it loads it, its JSX to calls of `longshot/ui/jsx-runtime` (React's automatic
+runtime: nothing to import for it), and `longshot-mod test` runs it the same way, with nothing built. [Your first mod](getting-started.md)
 builds such a HUD step by step ([first-mod](../../modapi/examples/first-mod)); a larger example, with a window, a list
 and its tests, is [link-hud](../../modapi/examples/link-hud); every example with a UI is TSX.
 

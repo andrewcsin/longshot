@@ -807,10 +807,18 @@ export type Test = (game: FakeGame, assert: Assert) => void | Promise<void>;
  */
 export type Tests = Record<string, Test>;
 
-/** The longshot-mod commands; each resolves to its exit code (77: a TypeScript mod and no compiler). */
-export declare function build(options?: { modDir?: string; check?: boolean; print?: (line: string) => void }): Promise<number>;
-export declare function check(options?: { modDir?: string; print?: (line: string) => void }): number;
-export declare function pack(options?: { modDir?: string; out?: string; withSource?: boolean; noBuild?: boolean; print?: (line: string) => void }): Promise<number>;
+/** The longshot-mod commands; each resolves to its exit code (77: a TypeScript mod and no oxc-transform). */
+export declare function check(options?: { modDir?: string; print?: (line: string) => void }): Promise<number>;
+export declare function pack(options?: { modDir?: string; out?: string; print?: (line: string) => void }): Promise<number>;
+/** The oxc release the game compiles with, and the options of a module's compile (the game's: host/ts). */
+export declare const OXC_VERSION: string;
+export declare function OXC_OPTIONS(rel: string): object;
+/** The fake game's compiler, oxc-transform (NoCompilerError when it is not installed). */
+export declare function loadCompiler(modDir?: string): Promise<{ name: string; version: string; from: string; warnings: string[] }>;
+/** One module compiled as the game compiles it; CompileError ("src/main.ts:3:7: ...") when the game would refuse it. */
+export declare function compileSource(compiler: object, source: string, rel: string): { code: string; map: object | null };
+export declare class CompileError extends Error {}
+export declare class NoCompilerError extends Error { readonly exitCode: 77; }
 export declare function runTests(options?: { modDir?: string; filter?: string; echo?: boolean; print?: (line: string) => void }): Promise<number>;
 export declare function readManifest(modDir: string): { manifest: Manifest; warnings: string[] };
 export declare const schema: object;
@@ -835,7 +843,7 @@ export interface StopSignal {
   readonly aborted: boolean;
   addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void;
 }
-/** longshot-mod dev; with once, one round (build, types, copy) and its exit code. */
+/** longshot-mod dev; with once, one round (compile and link, types, copy) and its exit code. */
 export declare function dev(options?: { modDir?: string; game?: string; mods?: string; once?: boolean; types?: boolean;
   reload?: boolean; log?: boolean; signal?: StopSignal } & Print): Promise<number>;
 /** longshot-mod add <spec>: the dependency from a registry (a local index until the portal exists). */

@@ -1,6 +1,6 @@
 {
-  // As the TypeScript examples' (modapi/examples/heart-log): tsc only checks (noEmit); longshot-mod build compiles src/ to
-  // dist/. A system mod is checked against the checkout's own packages (no npm install): @longshot/api's longshot.d.ts
+  // As the TypeScript examples' (modapi/examples/heart-log): tsc only checks (noEmit); the game compiles src/
+  // as it loads it (oxc; no erasableSyntaxOnly: enums and namespaces compile too). A system mod is checked against the checkout's own packages (no npm install): @longshot/api's longshot.d.ts
   // is included, and @longshot/mod-tools (the tests' types) is found by its path.
   "compilerOptions": {
     "target": "ES2023",
@@ -15,7 +15,6 @@
     "noUncheckedIndexedAccess": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
-    "erasableSyntaxOnly": true,
     "noEmit": true
   },
   "include": ["src", "test", "longshot-env.d.ts", "../../packages/api/longshot.d.ts"]

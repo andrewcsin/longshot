@@ -1,7 +1,7 @@
 // Chest Swap: two places give other items than the game's, the smallest randomizer: a reward table (rules.rewards of
 // longshot/rules), data the game applies where it sets up a placement's drop. No code of the mod runs when a chest is
 // opened. The rewards are set at the mod's start, before Link enters a map: a chest already set up keeps its item until
-// its map loads again (docs/modding/rules.md#rewards). TypeScript, built to dist/ by `longshot-mod build`.
+// its map loads again (docs/modding/rules.md#rewards). TypeScript, compiled by the game as it loads it.
 
 import { rewards } from "longshot/rules";
 import log from "longshot/log";

@@ -1,7 +1,7 @@
 {
   "name": "@longshot/mod-tools",
   "version": "0.1.0",
-  "description": "The longshot-mod command: builds a TypeScript mod to the JavaScript the game loads, runs its tests against the fake game (no game, no dump), checks its types and packs it; the dev loop with the game, lint, add, publish and sites port.",
+  "description": "The longshot-mod command: runs a mod's tests against the fake game (no game, no dump), compiling its TypeScript as the game does (oxc), checks its types and packs it; the dev loop with the game, lint, add, publish and sites port.",
   "private": true,
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -18,6 +18,10 @@
     "bin",
     "lib"
   ],
+  "dependencies": {
+    "@oxc-project/runtime": "0.157.0",
+    "oxc-transform": "0.157.0"
+  },
   "peerDependencies": {
     "@longshot/api": "~0.1.0"
   },

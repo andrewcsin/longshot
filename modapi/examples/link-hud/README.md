@@ -10,8 +10,8 @@ it with its close box or Esc (or F7 while the game has the input).
 What it shows:
 
 - TSX with `"jsx": "react-jsx"` and `"jsxImportSource": "longshot/ui"` ([tsconfig.json](tsconfig.json));
-  `longshot-mod build` compiles [src/main.tsx](src/main.tsx) to `dist/main.js`, the file the game runs (both are
-  committed: run `npm run build` after changing the source, and commit `dist/` with it);
+  [src/main.tsx](src/main.tsx) is the file the game runs (mod.json's `entry`): the game compiles the TSX as it loads it,
+  so there is nothing to build;
 - a custom hook over `useGame`, which reads `player.state()` at each `update` and renders again only when the hearts or
   the rupees change, so an idle HUD sends nothing;
 - `mount()` of a `Hud` and of a `Window` (closed at the start: its tree renders and keeps its state, so changes made

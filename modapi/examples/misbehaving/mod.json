@@ -5,7 +5,7 @@
   "x-test-only": "Breaks the modding API's rules on purpose, for the fake game's tests. Never publish or install it. It has no license field on purpose: the portal refuses a mod without one.",
   "api": "0.1",
   "runtime": "js",
-  "entry": "dist/main.js",
+  "entry": "src/main.ts",
   "game": { "builds": ["*"] },
   "permissions": ["state.read", "state.write"],
   "multiplayer": "all"

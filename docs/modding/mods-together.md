@@ -14,7 +14,7 @@ The library lists the functions other mods may call in its manifest's `exports`,
 module:
 
 ```json
-{ "id": "mooki/item-names", "version": "2.0.0", "runtime": "js", "entry": "dist/main.js",
+{ "id": "mooki/item-names", "version": "2.0.0", "runtime": "js", "entry": "src/main.ts",
   "exports": ["displayName"] }
 ```
 
@@ -54,7 +54,8 @@ const name = await displayName("Item_Bomb");   // "Bomb"
   `dependencies` as a required dependency (`"x/y >= 1.0.0"`) or an unordered one (`"~ x/y"`). An optional one is refused
   at the import: it may not be there, so use `load()` (below). Only the names in the library's `exports` can be
   imported; a name it lists but its entry module does not export answers `ModCallError` (reason `no-export`).
-- **The published types.** `longshot-mod build` writes the library's `dist/mod.d.ts`, declaring the module
+- **The published types.** `longshot-mod types` writes the library's `mod.d.ts` beside its `mod.json` (with the
+  library's `tsc`), declaring the module
   `"mod:<id>"` with each export's return type wrapped in `Promise`, as dependents see it. The portal publishes it with
   the release (spec 9.8).
 

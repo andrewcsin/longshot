@@ -7,10 +7,11 @@ those ideas, each with a short example and a link to where it is explained in fu
 [your first mod](getting-started.md) if you have not made one yet; every function, event and type is in
 [the reference](reference.md).
 
-To build and test a mod you need its tools, which run on Node 22 or later: install [mise](https://mise.jdx.dev), then
-in your mod's folder `mise use node@26` (or use any Node 22 or later you have). TypeScript 7 comes per mod through npm, pinned
-in its `package.json` (`"typescript": "7.0.2"`), not through mise, since the mod's `dist/` must be what that version
-builds ([your first mod](getting-started.md#1-install-the-tools)).
+A mod needs no build: the game compiles its TypeScript itself as it loads it
+([how TypeScript runs](scripting.md#how-typescript-runs)). To test and check a mod you need its tools, which run on
+Node 22 or later: install [mise](https://mise.jdx.dev), then in your mod's folder `mise use node@26` (or use any Node 22
+or later you have). TypeScript 7, the type checker, comes per mod through npm, pinned in its `package.json`
+(`"typescript": "7.0.2"`), not through mise ([your first mod](getting-started.md#1-install-the-tools)).
 
 **Contents:** [The modules](#the-modules) · [Events are values](#events-are-values) ·
 [Handles](#handles-release-and-stalehandleerror) · [Game objects](#game-objects-answer-null-once-gone) ·

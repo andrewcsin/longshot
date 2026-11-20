@@ -6,8 +6,8 @@ waits for a worker; an answer is heard at a serial phase, like every other event
 
 What it shows:
 
-- `start("dist/worker.js")`: the worker is a module of the mod's own folder (`src/worker.ts`, built beside
-  `src/main.ts`), run in an interpreter of its own with no game API: it imports only `longshot`, `longshot/log` and
+- `start("src/worker.ts")`: the worker is a module of the mod's own folder (a TypeScript source, compiled as it is
+  loaded, as `src/main.ts` is), run in an interpreter of its own with no game API: it imports only `longshot`, `longshot/log` and
   `longshot/worker`;
 - `post()` and `message` on both sides (`worker` in the mod, `parent` in the worker), each message a copied value;
 - a throw in the worker heard by the mod as `error` (`stopped` once it has faulted three times);
@@ -16,8 +16,8 @@ What it shows:
 Its tests ([test/sum.test.ts](test/sum.test.ts)) check the answers, the error, and that the worker's log lines are
 the mod's, marked with the worker's number.
 
-It is TypeScript; `dist/` is committed, built from `src/` (`npm run build` after a change). From the root of a Longshot
-checkout with no install, on Node 22.13 or later:
+It is TypeScript, with nothing to build: the game compiles `src/` as it loads it. From the root of a Longshot
+checkout on Node 22 or later, after `npm install` in modapi/packages/mod-tools (oxc-transform),:
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/worker-sum

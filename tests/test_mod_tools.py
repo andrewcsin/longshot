@@ -1,7 +1,9 @@
 """The longshot-mod commands lint, add, publish and dev (modapi/packages/mod-tools, docs/modding/tools.md) on mods made in a
 temporary folder: no game, no dump, no network. Runs modapi/packages/mod-tools/test/*.test.mjs with Node's test runner (Node
-22 or later on the PATH; without it, says so and passes). The tests that compile TypeScript use tsc from LONGSHOT_TSC or the
-PATH (modapi/packages/mod-tools/lib/compile.js), and skip, saying so, without one. Also: the command's usage names every command it runs, and pack
+22 or later on the PATH; without it, says so and passes). The tests that run TypeScript compile it with oxc-transform
+(modapi/packages/mod-tools/lib/compile.js: mod-tools' dependency, else LONGSHOT_OXC_TRANSFORM), and the ones that check
+types use tsc from LONGSHOT_TSC or the PATH; each skips, saying so, without its tool. Also: the command's usage names every
+command it runs and no `build` (the game compiles a mod's TypeScript itself), and pack
 leaves out what add writes (types/, longshot-lock.json), as tests/test_mod_examples.py's copy of the list says.
 
     python -I tests/test_mod_tools.py
@@ -20,12 +22,14 @@ def check_text():
     failures = []
     cli = (TOOLS / "bin" / "longshot-mod.js").read_text(encoding="utf-8")
     usage = cli[cli.index("const USAGE"):cli.index("`;", cli.index("const USAGE"))]
-    for command in ("build", "test", "check", "pack", "types", "dev", "lint", "add", "publish", "sites port"):
+    for command in ("test", "check", "pack", "types", "dev", "lint", "add", "publish", "sites port"):
         if not re.search(r"\n  %s\b" % re.escape(command), usage):
             failures.append("longshot-mod's usage does not describe %s" % command)
         first = command.split()[0]
         if 'command === "%s"' % first not in cli:
             failures.append("longshot-mod does not run %s" % first)
+    if re.search(r"\n  build\b", usage):
+        failures.append("longshot-mod's usage still describes build: there is no build step (the game compiles src/)")
     if "not yet" in cli:
         failures.append("longshot-mod still says a command is not there yet")
     pack = (TOOLS / "lib" / "pack.js").read_text(encoding="utf-8")

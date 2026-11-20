@@ -13,7 +13,7 @@ What it shows:
 - `pending()`.
 
 Its tests ([test/gift.test.ts](test/gift.test.ts)) use the fake game's `checkPlace`, `saveGame` and `loadSlot`. Run them
-from the root of a Longshot checkout (Node 22.13 or later, which compiles TypeScript itself; or `npm test` here after
+from the root of a Longshot checkout (Node 22 or later, after `npm install` in modapi/packages/mod-tools, which brings oxc-transform; or `npm test` here after
 `npm install`):
 
 ```sh
@@ -21,6 +21,5 @@ node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/check-gi
 ```
 
 It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
-[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
-first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
-`dist/` with it.
+[src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
+compiles it as it loads it: there is nothing to build.

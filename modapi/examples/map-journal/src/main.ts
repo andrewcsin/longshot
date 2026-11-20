@@ -9,7 +9,7 @@
 //  - textShown, where the build has it (not yet: has() says false) and the player granted the optional state.write:
 //    runs of spaces in the texts shown made one.
 //
-// TypeScript, built to dist/main.js by `longshot-mod build`. The flags are the game's own names, as the host's source
+// TypeScript, compiled by the game as it loads it. The flags are the game's own names, as the host's source
 // has them.
 
 import { has, UnknownNameError } from "longshot";

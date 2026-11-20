@@ -1,6 +1,6 @@
 // Minimap: a small map on the HUD, drawn on a Canvas: Link in the middle, the enemies around him as red dots and the other
 // actors as grey ones, north up. Under it a badge (an Image of the mod's own PNG, images/badge.png) with the number of
-// enemies near, and an Icon. TSX, built to dist/ by `longshot-mod build`.
+// enemies near, and an Icon. TSX, compiled by the game as it loads it.
 //
 // The map is drawn again only when what it shows moved by a pixel or more: useGame's selector returns the dots already
 // placed, and its equality compares them, so a still scene costs nothing a frame.

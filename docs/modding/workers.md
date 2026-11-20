@@ -10,7 +10,7 @@ The module is `longshot/worker`. The design is the
 import { start } from "longshot/worker";
 import log from "longshot/log";
 
-const gen = start("dist/generate.js");
+const gen = start("src/generate.ts");
 gen.message.on((m) => log.info(`placed ${m.placements.length} items`));
 gen.error.on((e) => log.warn(`the generator failed: ${e.message}`));
 gen.post({ seed: 1234 });
@@ -57,8 +57,9 @@ parent.message.on((m) => {
 
 ## Starting and stopping
 
-- `start(path)` takes a `.js` or `.mjs` file of the mod's own folder, by its path there (`"dist/generate.js"` or
-  `"./generate.js"`). A TypeScript mod names the file its build makes.
+- `start(path)` takes a module of the mod's own folder, by its path there (`"src/generate.ts"` or
+  `"./generate.ts"`): a `.ts`, `.tsx` or `.mts` file, which the game compiles as it loads it, or a `.js` or `.mjs`
+  one.
 - `terminate()` stops a worker at once; what it had not handled is dropped. A stopped mod's workers are stopped with it.
 - The same `Worker` object posts (`post`), and hears `message` and `error`.
 

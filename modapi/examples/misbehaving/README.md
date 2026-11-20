@@ -7,8 +7,8 @@
 **It is TypeScript, as every example is, and its wrong calls are marked so**: it passes the API wrong types
 (`has(42)`, `flags.has()` with no argument, `player.set({ mana: 1 })`, an assignment to the frozen module), which `tsc`
 and the editor refuse, and those calls are exactly what its tests are for. Each carries a `// @ts-expect-error` saying
-what the types catch: `tsc` passes only while they still catch it, and the build, which strips the types and checks
-none, gives the game each wrong call as written. (An option `on()` does not have, `update.on(fn, { once: true })`, the
+what the types catch: `tsc` passes only while they still catch it, and the game, which strips the types and checks
+none, runs each wrong call as written. (An option `on()` does not have, `update.on(fn, { once: true })`, the
 types let through: `SubscribeOptions` is an empty object type, and the game's `ArgumentError` is what refuses it.)
 
 Each update, the mod does what the name of Link's map says (the tests pick the map):
@@ -40,7 +40,7 @@ fault above counts.
 tests show the check where it applies today, on the test's own `setPlayer` and `setState`; a mod-side case comes with
 the first function that takes a number.
 
-Run the tests from the root of a Longshot checkout (Node 22.13 or later, which compiles TypeScript itself; or `npm test`
+Run the tests from the root of a Longshot checkout (Node 22 or later, after `npm install` in modapi/packages/mod-tools, which brings oxc-transform; or `npm test`
 here after `npm install`); the endless loop takes 2 s:
 
 ```sh
@@ -48,6 +48,5 @@ node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehav
 ```
 
 It is TypeScript, laid out as [the guide](../../../docs/modding/scripting.md#getting-started) says:
-[src/main.ts](src/main.ts), its tests in `test/*.test.ts`, and `dist/`, built from `src/` and committed (each file's
-first line says so): what the game loads from this folder. After changing `src/`, run `npm run build` here and commit
-`dist/` with it.
+[src/main.ts](src/main.ts) and its tests in `test/*.test.ts`. The game loads `src/` from this folder and
+compiles it as it loads it: there is nothing to build.

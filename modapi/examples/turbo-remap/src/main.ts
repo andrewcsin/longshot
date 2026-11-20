@@ -5,7 +5,7 @@
 //  - while the "turbo" action is held (the T key, or ZL+ZR on the controller: mod.json's keybind setting), A is tapped
 //    eight times a second (timed presses), with a short rumble when turbo starts.
 //
-// TypeScript, built to dist/main.js by `longshot-mod build`.
+// TypeScript, compiled by the game as it loads it.
 
 import input, { action, pad, press, rumble } from "longshot/input";
 import log from "longshot/log";

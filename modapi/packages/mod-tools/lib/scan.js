@@ -206,7 +206,7 @@ export function sourceFiles(modDir, listFiles, isTypeScriptMod) {
     if (!/\.(m?[jt]s|[jt]sx)$/.test(rel) || /\.d\.m?ts$/.test(rel) || /\.test\.m?[jt]sx?$/.test(rel))
       return false;
     const top = rel.split("/")[0];
-    return ts || !["test", "tests", "dist", "types"].includes(top);
+    return ts || !["test", "tests", "types"].includes(top);
   });
 }
 

@@ -1,6 +1,6 @@
 // Native Hello's script: it calls the add() its C exports (native/hello.c) through longshot/native, and logs the result.
 // The C itself logs when it loads, counts the frames and the actors' updates, and says so every 600 frames. The
-// script is TypeScript, built to dist/ by `longshot-mod build`; the C stays C, compiled by the player's build.
+// script is TypeScript, compiled by the game as it loads it; the C stays C, compiled by the player's build.
 
 import { ModCallError } from "longshot";
 import { call } from "longshot/native";

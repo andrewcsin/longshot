@@ -1,56 +1,55 @@
-// TypeScript for script mods (spec 7.2): the game runs JavaScript only, so a mod's src/**/*.ts (and .tsx, a UI in TSX)
-// is compiled before it reaches the game, to ES modules in dist/, one per source file. `longshot-mod build` writes them;
-// `longshot-mod test` and `dev` build first, and the fake game runs dist/, as the game does.
+// TypeScript for script mods (spec 7.2): a mod ships its sources (src/**/*.ts, and .tsx for a UI in TSX) and the game
+// compiles each module as it loads it, with oxc (host/ts, linked into the game). There is no build step and no dist/.
+// The fake game compiles them the same way, with oxc-transform, the npm build of the same oxc release (pinned in this
+// package's dependencies, OXC_VERSION below) and the same options (OXC_OPTIONS, the twin of host/ts/src/lib.rs's
+// options()): tests/test_modapi_ts.py checks that both give the same bytes for every example's sources.
 //
-// The compiler is tsc, the TypeScript compiler's own command (TypeScript 7 is a native program, with no JavaScript API
-// to call in-process), found in this order:
-//   1. the mod's own: node_modules/typescript (a devDependency), from the mod's folder up, its "tsc" bin run with this
-//      Node;
-//   2. LONGSHOT_TSC: the path of a tsc (node_modules/.bin/tsc, a typescript package's bin/tsc, or a native tsc);
-//   3. a tsc on the PATH.
-// It runs with the mod's tsconfig.json (extended by a tsconfig of the build's own, in a temporary folder: noCheck, so
-// a build compiles and `longshot-mod check` checks types; ES modules; outDir and rootDir src/). TypeScript 5.5 or later
-// (noCheck); the examples pin 7.
+// oxc-transform is found in this order:
+//   1. this package's own (its dependency: npm install of @longshot/mod-tools brings it);
+//   2. the mod's own: node_modules/oxc-transform from the mod's folder up;
+//   3. LONGSHOT_OXC_TRANSFORM: a folder holding node_modules/oxc-transform, or the package's folder itself.
+// With none, a TypeScript mod is NoCompilerError (exit 77 in the commands), saying what to install.
 //
-// With no tsc, a quick path for `longshot-mod test` and the build: Node's own module.stripTypeScriptTypes (Node 22.13 or
-// later, 23.2 or later), one file at a time, in memory. Erasable syntax only, so enums, namespaces and parameter
-// properties are refused, with a message saying so; it has no JSX, so a mod with a .tsx is NoCompilerError here, as with
-// no compiler at all. NoCompilerError's message says what to install.
-// No bundling, nothing downloaded: relative imports stay as written, naming the built file (`./format.js`).
+// A .js or .mjs module is not compiled: it runs as written, in the game too. Relative imports name a file of the mod:
+// `./format.js` is ./format.js when there is one, else ./format.ts, else ./format.tsx (`.mjs`: `.mts`); `./format.ts`
+// written out works too. Nothing is bundled, nothing downloaded.
+//
+// tsc (TypeScript 7, the mod's own) is for `longshot-mod check` (tsc --noEmit) and a library's declarations
+// (`longshot-mod types`): type checking is recommended, and nothing needs it to run.
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import * as nodeModule from "node:module";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 
-const INSTALL = "in the mod's folder: npm install (its devDependencies), or npm install --save-dev typescript@7; or "
-  + "set LONGSHOT_TSC to a tsc, or put one on the PATH";
+/** The oxc release the game links (host/ts/Cargo.toml) and this package depends on (package.json). */
+export const OXC_VERSION = "0.157.0";
 
-/** Raised when a TypeScript file must be compiled and no compiler is there. Exit code 77 (skipped) in the commands. */
+const INSTALL = `in the mod's folder: npm install (@longshot/mod-tools brings oxc-transform ${OXC_VERSION}), or npm `
+  + `install --save-dev oxc-transform@${OXC_VERSION}; or set LONGSHOT_OXC_TRANSFORM to a folder that holds it`;
+
+/** Raised when a TypeScript file must be compiled and oxc-transform is not there. Exit code 77 (skipped). */
 export class NoCompilerError extends Error {
-  constructor(modDir, { tsx = false } = {}) {
-    super(tsx
-      ? `no TSX compiler for ${modDir}: the mod has a .tsx file and no tsc was found, and Node's type stripping has no `
-        + `JSX. Install TypeScript (${INSTALL})`
-      : `no TypeScript compiler for ${modDir}: no tsc was found, and this Node (${process.version}) has no `
-      + "module.stripTypeScriptTypes (Node 22.13 or later, or 23.2 or later). Either install TypeScript "
-      + `(${INSTALL}), or use a newer Node`);
+  constructor(modDir, why = "") {
+    super(`no TypeScript compiler for ${modDir}: oxc-transform, the fake game's compiler, was not found${why}. `
+      + `Install it (${INSTALL})`);
     this.name = "NoCompilerError";
     this.exitCode = 77;
   }
 }
 
-/** Is this a TypeScript source the build compiles (.ts, .mts or .tsx; not a declaration file)? */
-export const isTypeScript = (file) => /\.(m?ts|tsx)$/.test(file) && !/\.d\.m?ts$/.test(file);
-
-/** The built file's name of a source: .ts and .tsx -> .js, .mts -> .mjs. */
-export const builtName = (rel) => rel.replace(/\.tsx?$/, ".js").replace(/\.mts$/, ".mjs");
-
-/** The first line of every file `longshot-mod build` writes. */
-export function header(sourceRel, compilerName) {
-  return `// Built from ${sourceRel} by longshot-mod build (${compilerName}). Do not edit: change the source and build again.\n`;
+/** A module the game does not compile: its message is what the game says ("src/main.ts:3:7: Unexpected token"). */
+export class CompileError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "CompileError";
+  }
 }
+
+/** Is this a TypeScript source the game compiles (.ts, .mts, .cts or .tsx; not a declaration file)? */
+export const isTypeScript = (file) => /\.([mc]?ts|tsx)$/.test(file) && !/\.d\.[mc]?ts$/.test(file);
 
 /** The folder with mod.json at or above `file`, or null. */
 export function modRootOf(file) {
@@ -63,6 +62,180 @@ export function modRootOf(file) {
       return null;
     dir = up;
   }
+}
+
+// ---- oxc ----
+
+/**
+ * The options of a module's compile, as the game's: `lang` from its name, a module, ES2023 (QuickJS-ng's language),
+ * TSX for longshot/ui's automatic JSX runtime (spec 11.2), a source map. Keep with host/ts/src/lib.rs's options() and
+ * its VERSION.
+ */
+/** The runtime helpers the game provides as modules (host/ts/src/lib.rs HELPERS, third_party/oxc-runtime): what oxc
+ *  lowers `using` with. A module that needs another one is refused. The fake game serves them from @oxc-project/runtime,
+ *  this package's dependency of the same release. */
+export const OXC_HELPERS = ["usingCtx"];
+export const HELPER_PREFIX = "@oxc-project/runtime/helpers/";
+
+export function OXC_OPTIONS(rel) {
+  return {
+    lang: /\.tsx$/.test(rel) ? "tsx" : /\.[mc]?ts$/.test(rel) ? "ts" : /\.jsx$/.test(rel) ? "jsx" : "js",
+    sourceType: "module",
+    target: "es2023",
+    jsx: { runtime: "automatic", importSource: "longshot/ui" },
+    sourcemap: true,
+  };
+}
+
+const loaded = new Map();   // resolved package folder -> its compiler (or the promise of it)
+let current = null;         // the last compiler loaded: what compileFile uses
+
+function packageDirs(modDir) {
+  const out = [];
+  const env = process.env.LONGSHOT_OXC_TRANSFORM;
+  const dirs = [];
+  for (let dir = path.resolve(modDir); ;) {
+    dirs.push(["the mod's", path.join(dir, "node_modules", "oxc-transform")]);
+    const up = path.dirname(dir);
+    if (up === dir)
+      break;
+    dir = up;
+  }
+  out.push(...dirs);
+  if (env)
+    for (const d of [path.join(env, "node_modules", "oxc-transform"), env])
+      out.push(["LONGSHOT_OXC_TRANSFORM's", path.resolve(d)]);
+  return out.filter(([, d]) => fs.existsSync(path.join(d, "package.json")));
+}
+
+async function load(spec, from) {
+  const mod = await import(spec);
+  const fn = mod.transformSync ?? mod.default?.transformSync;
+  if (typeof fn !== "function")
+    throw new Error(`${from}: oxc-transform has no transformSync`);
+  return fn;
+}
+
+/**
+ * The fake game's compiler for a mod: {name: "oxc-transform 0.157.0", version, from, warnings, transform}. Loaded once
+ * per process (an ES module, so this is async); NoCompilerError when there is none.
+ */
+export async function loadCompiler(modDir = ".") {
+  const tries = [];
+  // (1. this package's own dependency, resolved from here)
+  try {
+    const req = createRequire(import.meta.url);
+    const pkg = path.dirname(req.resolve("oxc-transform/package.json"));
+    tries.push(["@longshot/mod-tools'", pkg]);
+  } catch {
+    // (not installed beside this package)
+  }
+  tries.push(...packageDirs(modDir));
+  for (const [from, dir] of tries) {
+    if (!loaded.has(dir))
+      loaded.set(dir, (async () => {
+        const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+        const transform = await load(pathToFileURL(path.join(dir, pkg.main ?? "index.js")).href, dir);
+        const warnings = pkg.version === OXC_VERSION ? [] : [`${from} oxc-transform is ${pkg.version}, not the `
+          + `${OXC_VERSION} the game compiles with: what the fake game runs may differ from the game's (${INSTALL})`];
+        return { name: `oxc-transform ${pkg.version}`, version: pkg.version, from, dir, warnings, transform };
+      })().catch((err) => err));
+    const c = await loaded.get(dir);
+    if (!(c instanceof Error)) {
+      current = c;
+      return c;
+    }
+  }
+  throw new NoCompilerError(path.resolve(modDir), tries.length ? " (found, but it did not load)" : "");
+}
+
+// "<rel>:<line>:<col>: <message> (<help>)" of an oxc error, as host/ts/src/lib.rs's describe() writes it: the line and
+// column 1-based, the column in characters; the label's offset is a UTF-8 byte offset into the source
+function describe(source, rel, e) {
+  let msg = e.message ?? String(e);
+  if (e.helpMessage)
+    msg += ` (${e.helpMessage})`;
+  const label = e.labels?.[0];
+  if (!label)
+    return `${rel}: ${msg}`;
+  const bytes = Buffer.from(source, "utf8");
+  let at = Math.min(label.start, bytes.length);
+  while (at > 0 && (bytes[at] & 0xC0) === 0x80)
+    at--;
+  const before = bytes.subarray(0, at).toString("utf8");
+  const lines = before.split("\n");
+  return `${rel}:${lines.length}:${[...lines[lines.length - 1]].length + 1}: ${msg}`;
+}
+
+/**
+ * One module compiled as the game compiles it: {code, map} (map: the source map's object, its "sources" [rel]). rel is
+ * its path in the mod's folder ("src/main.ts"). CompileError when the game would refuse it.
+ */
+export function compileSource(compiler, source, rel) {
+  if (source.includes("\0"))
+    throw new CompileError(`${rel}: a NUL byte in the source`);
+  const r = compiler.transform(rel, source, OXC_OPTIONS(rel));
+  const err = (r.errors ?? []).find((e) => (e.severity ?? "Error") === "Error");
+  if (err)
+    throw new CompileError(describe(source, rel, err));
+  const helper = Object.keys(r.helpersUsed ?? {}).filter((h) => !OXC_HELPERS.includes(h)).sort()[0];
+  if (helper)
+    throw new CompileError(`${rel}: it uses a feature that compiles to oxc's runtime helper ${helper}, which the game `
+      + "does not have: write it another way");
+  return { code: r.code, map: r.map ?? null };
+}
+
+const helpers = new Map();   // helper name -> its module's source
+
+/**
+ * The source of a runtime helper a compiled module imports ("@oxc-project/runtime/helpers/usingCtx"), as the game serves
+ * it (the same file of the same release), or null when the game has no such helper. Read from @oxc-project/runtime:
+ * this package's dependency, else beside the oxc-transform loadCompiler found.
+ */
+export function helperSource(specifier) {
+  if (!specifier.startsWith(HELPER_PREFIX) || !OXC_HELPERS.includes(specifier.slice(HELPER_PREFIX.length)))
+    return null;
+  const name = specifier.slice(HELPER_PREFIX.length);
+  if (!helpers.has(name)) {
+    const dirs = [];
+    try {
+      dirs.push(path.dirname(createRequire(import.meta.url).resolve("@oxc-project/runtime/package.json")));
+    } catch {
+      // (not installed beside this package)
+    }
+    if (current?.dir)
+      dirs.push(path.join(path.dirname(current.dir), "@oxc-project", "runtime"));
+    const file = dirs.map((d) => path.join(d, "src", "helpers", "esm", `${name}.js`)).find((f) => fs.existsSync(f));
+    if (!file)
+      throw new NoCompilerError(".", ` (no @oxc-project/runtime ${OXC_VERSION} for its helper ${name}: npm install in `
+        + "@longshot/mod-tools' folder, or beside LONGSHOT_OXC_TRANSFORM's oxc-transform)");
+    helpers.set(name, fs.readFileSync(file, "utf8"));
+  }
+  return helpers.get(name);
+}
+
+const cache = new Map();   // file -> {mtimeMs, size, code, map}
+
+/**
+ * A TypeScript file's JavaScript, compiled with the compiler loadCompiler gave (it must have run); cached in memory
+ * until the file changes. rel: its path in the mod's folder (default: from modRootOf).
+ */
+export function compileFile(file, modDir = modRootOf(file) ?? path.dirname(file)) {
+  if (!current)
+    throw new NoCompilerError(path.resolve(modDir), " (loadCompiler was not called first)");
+  const st = fs.statSync(file);
+  const hit = cache.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size)
+    return hit.code;
+  const rel = path.relative(modDir, file).split(path.sep).join("/");
+  const { code, map } = compileSource(current, fs.readFileSync(file, "utf8"), rel);
+  cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, code, map, rel });
+  return code;
+}
+
+/** The source map of the last compile of file (compileFile), or null: lib/source-maps.js reads it for stack frames. */
+export function compiledMap(file) {
+  return cache.get(file)?.map ?? null;
 }
 
 // ---- tsc ----
@@ -192,16 +365,17 @@ export function tsconfigOf(modDir, tsc) {
 
 const ABOVE_ES2023 = /^es(202[4-9]|20[3-9]\d|next)$/i;
 
-/** What tsc's build says of the mod's tsconfig.json before it builds. */
+/** What `longshot-mod check` says of the mod's tsconfig.json (the game compiles at ES2023 whatever it says). */
 export function tsconfigWarnings(options) {
   return typeof options.target === "string" && ABOVE_ES2023.test(options.target)
-    ? ["tsconfig.json's target is above ES2023, the language the game's QuickJS-ng runs (spec 7.2): newer syntax "
-      + "reaches the game as written and may not parse there"]
+    ? ["tsconfig.json's target is above ES2023, the language the game's QuickJS-ng runs (spec 7.2): the game compiles "
+      + "at ES2023, so the types may allow what the game's library does not have"]
     : [];
 }
 
 /**
- * Compiles a mod's TypeScript with tsc into a temporary folder and reads back what it wrote.
+ * Runs tsc's emit over a mod's TypeScript into a temporary folder and reads back what it wrote (a library's
+ * declarations: lib/declarations.js; the game never runs tsc's JavaScript).
  * rootDir: the folder the outputs are laid out from; include and files: what to compile (absolute paths, include's
  * may be globs); declarations: write .d.ts only (and keep the mod's "types", which they are inferred with).
  * @returns {{files: Map<string, string>, diagnostics: string, status: number}} files: rootDir-relative path ("/") ->
@@ -217,7 +391,7 @@ export function tscEmit(modDir, tsc, { rootDir, include = [], files = [], exclud
       // what the game loads: ES modules, one per source file, laid out as the sources are under rootDir
       noEmit: false, outDir: posix(outDir), rootDir: posix(rootDir),
       module: "es2022", moduleResolution: "bundler", moduleDetection: "force", isolatedModules: true,
-      // the build compiles; `longshot-mod check` checks types (tsc --noEmit)
+      // (emit only: `longshot-mod check` checks types, tsc --noEmit)
       noCheck: true,
       sourceMap: !!sourceMaps, inlineSourceMap: false, inlineSources: false, sourceRoot: "",
       declaration: !!declarations, emitDeclarationOnly: !!declarations, declarationMap: false,
@@ -256,118 +430,6 @@ export function tscEmit(modDir, tsc, { rootDir, include = [], files = [], exclud
   }
 }
 
-// ---- the quick path: Node's type stripping ----
-
-const quick = new Map();   // mod folder -> its quick compiler (or the NoCompilerError), per process
-
-/**
- * The compiler for a mod's folder: tsc, else Node's type stripping, else NoCompilerError (thrown).
- * {name, kind: "tsc" | "node", tsc?, warnings} (and for "node", compile and compileMap, in memory).
- */
-export function compilerFor(modDir) {
-  modDir = path.resolve(modDir);
-  const tsc = findTsc(modDir);
-  if (tsc) {
-    const warnings = [];
-    const pinned = pinnedTypeScript(modDir);
-    if (pinned && pinned !== tsc.version)
-      warnings.push(`the mod's package.json pins typescript ${pinned}, and the tsc found (${tsc.from}) is ${tsc.version}: `
-        + "dist/ is what that one builds (npm install in the mod's folder gets the pinned one)");
-    return { name: tsc.name, kind: "tsc", tsc, warnings };
-  }
-  return stripCompiler(modDir);
-}
-
-// The typescript version a mod's package.json pins exactly ("7.0.2"), or null
-function pinnedTypeScript(modDir) {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(modDir, "package.json"), "utf8"));
-    const v = pkg.devDependencies?.typescript ?? pkg.dependencies?.typescript;
-    return typeof v === "string" && /^\d+\.\d+\.\d+$/.test(v) ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Node's type stripping for a mod (the quick path), or NoCompilerError (thrown): none, or the mod has a .tsx. */
-export function stripCompiler(modDir) {
-  modDir = path.resolve(modDir);
-  if (quick.has(modDir)) {
-    const c = quick.get(modDir);
-    if (c instanceof Error)
-      throw c;
-    return c;
-  }
-  if (typeof nodeModule.stripTypeScriptTypes !== "function" || hasTsx(modDir)) {
-    const err = new NoCompilerError(modDir, { tsx: hasTsx(modDir) });
-    quick.set(modDir, err);
-    throw err;
-  }
-  const compiler = {
-    name: `node ${process.version} strip-types`,
-    kind: "node",
-    warnings: [],
-    compile(source, file) {
-      try {
-        return nodeModule.stripTypeScriptTypes(source, { mode: "strip" });
-      } catch (err) {
-        if (err?.code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX")
-          throw new Error(`${file}: ${err.message}\n  Without tsc, longshot-mod compiles with Node's type stripping, `
-            + "which takes erasable syntax only: no enum, namespace, parameter property (constructor(private x)) or "
-            + "import =. Write those as plain JavaScript (an object of constants for an enum), or install TypeScript "
-            + `(${INSTALL})`);
-        if (err?.code === "ERR_INVALID_TYPESCRIPT_SYNTAX")
-          throw new Error(`${file}: ${err.message}`);
-        throw err;
-      }
-    },
-    // (type stripping keeps every line and column: a map of each token's start to itself)
-    compileMap(source, file) {
-      const code = this.compile(source, file);
-      return { code, map: identityMap(code, path.basename(file)) };
-    },
-  };
-  quick.set(modDir, compiler);
-  return compiler;
-}
-
-const VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-function vlq(v) {
-  v = v < 0 ? (-v << 1) | 1 : v << 1;
-  let out = "";
-  do {
-    let d = v & 31;
-    v >>>= 5;
-    if (v)
-      d |= 32;
-    out += VLQ[d];
-  } while (v);
-  return out;
-}
-
-/** A source map of code onto a source with the same lines and columns: a segment at each token's start (a run of
- *  characters after white space or punctuation), so a stack's column maps to its own column. */
-export function identityMap(code, source) {
-  let prevLine = 0, prevCol = 0;
-  const lines = code.split("\n").map((text, line) => {
-    const segs = [];
-    let genCol = 0;
-    for (let i = 0; i < text.length; i++)
-      if (!/\s/.test(text[i]) && (i === 0 || /[\s(){}\[\],;.=]/.test(text[i - 1]))) {
-        segs.push(vlq(i - genCol) + vlq(0) + vlq(line - prevLine) + vlq(i - prevCol));
-        genCol = i, prevLine = line, prevCol = i;
-      }
-    return segs.join(",");
-  });
-  return { version: 3, file: builtName(source), sources: [source], names: [],
-    mappings: lines.join(";") };
-}
-
-/** Whether src/ holds a .tsx file (which only tsc compiles). */
-export function hasTsx(modDir) {
-  const src = path.join(modDir, "src");
-  return fs.existsSync(src) && listFiles(src).some((f) => f.endsWith(".tsx"));
-}
 
 /** Whether a mod is written in TypeScript: src/ holds a .ts, .mts or .tsx file. */
 export function isTypeScriptMod(modDir) {
@@ -395,62 +457,15 @@ export function listFiles(dir, { dotFiles = false } = {}) {
   return out;
 }
 
-// ---- where the fake game runs a TypeScript mod from ----
-
-const fromSources = new Set();   // mod folders the fake game runs from src/ (the quick path), per process
-
-/** The fake game runs this TypeScript mod from its sources, compiled on the fly with Node's type stripping (the quick
- *  path `longshot-mod test` takes with no tsc), not from dist/. */
-export function runFromSources(modDir) {
-  fromSources.add(path.resolve(modDir));
-}
-
-/** Whether the fake game runs this mod from src/ (runFromSources), not from its built dist/ as the game does. */
-export function runsFromSources(modDir) {
-  return fromSources.has(path.resolve(modDir)) && isTypeScriptMod(modDir);
-}
-
-const cache = new Map();   // file -> {mtimeMs, size, code}
-
-/** A TypeScript file's JavaScript with Node's type stripping (the quick path); cached in memory until the file
- *  changes. */
-export function compileFile(file, modDir = modRootOf(file) ?? path.dirname(file)) {
-  const st = fs.statSync(file);
-  const hit = cache.get(file);
-  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size)
-    return hit.code;
-  const code = stripCompiler(modDir).compile(fs.readFileSync(file, "utf8"), file);
-  cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, code });
-  return code;
-}
+/** Is this a module the game loads (a .js, .mjs, .ts, .mts, .cts or .tsx file)? */
+export const isModuleFile = (file) => /\.(m?js|[mc]?ts|tsx)$/.test(file) && !/\.d\.[mc]?ts$/.test(file);
 
 /**
- * Where a built path's source is, for a TypeScript mod: dist/a/b.js -> src/a/b.ts or .tsx (or .js copied as is), .mjs
- * -> .mts.
- * Returns the source's absolute path, or null when `file` is not under dist/ or has no source.
- */
-export function sourceOfBuilt(modDir, file) {
-  const rel = path.relative(path.join(modDir, "dist"), file);
-  if (rel.startsWith("..") || path.isAbsolute(rel))
-    return null;
-  const m = /^(.*)\.(m?)js$/.exec(rel);
-  if (!m)
-    return null;
-  for (const candidate of [`${m[1]}.${m[2]}ts`, ...(m[2] ? [] : [`${m[1]}.tsx`]), rel]) {
-    const p = path.join(modDir, "src", candidate);
-    if (fs.existsSync(p))
-      return p;
-  }
-  return null;
-}
-
-/**
- * How an import written in a TypeScript source resolves before it is built: it names the built file (`./format.js`),
- * which is the source `./format.ts` (or `./format.tsx`) until the build. Returns the file to load, or null when none is
- * there.
+ * The file a relative import names, as the game resolves it (host/modapi/runtime.c): the file itself when it is there;
+ * for a name ending in .js, else the .ts, else the .tsx of it (.mjs: .mts). Returns the file, or null when none is there.
  */
 export function resolveSourceImport(target) {
-  if (fs.existsSync(target))
+  if (fs.existsSync(target) && fs.statSync(target).isFile())
     return target;
   const m = /^(.*)\.(m?)js$/.exec(target);
   if (m && fs.existsSync(`${m[1]}.${m[2]}ts`))

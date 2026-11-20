@@ -1,5 +1,5 @@
 // Heart Log: writes Link's hearts to the log whenever they change. The smallest useful script mod, and the example
-// docs/modding/scripting.md walks through. TypeScript, built to dist/main.js by `longshot-mod build`.
+// docs/modding/scripting.md walks through. TypeScript, compiled by the game as it loads it.
 
 import { update } from "longshot/game";
 import player from "longshot/player";
@@ -15,7 +15,7 @@ update.on(() => {
     return;
   }
   // (never null here: mod.json requires player.state.life and player.state.maxLife, and longshot-env.d.ts, which
-  //  longshot-mod build writes from "requires", tells TypeScript so)
+  //  longshot-mod check writes from "requires", tells TypeScript so)
   if (p.life !== last) {
     log.info(`hearts: ${p.life / 4} / ${p.maxLife / 4}`);   // life is in quarter hearts
     last = p.life;

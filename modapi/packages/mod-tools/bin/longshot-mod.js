@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// longshot-mod: the mod author's command (spec 13; docs/modding/scripting.md and docs/modding/tools.md): build, test,
-// check, pack, shaders, types, dev, lint, add, publish and sites port.
+// longshot-mod: the mod author's command (spec 13; docs/modding/scripting.md and docs/modding/tools.md): test, check,
+// pack, shaders, types, dev, lint, add, publish and sites port. There is no build: the game compiles a mod's TypeScript
+// as it loads it (lib/compile.js), and so does the fake game.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
@@ -17,26 +18,21 @@ if (typeof vm.SourceTextModule !== "function") {
 
 const USAGE = `usage: longshot-mod <command> [options]
 
-  build [folder] [--check] [--source-maps]
-      Compile a TypeScript mod's src/**/*.ts (and .tsx) to dist/ (ES modules, one per file) with tsc and the mod's
-      tsconfig.json: the mod's own (node_modules), else LONGSHOT_TSC, else one on the PATH; without tsc, Node's type
-      stripping (.ts only, Node 22.13 or later). --check: compare dist/ with a fresh build (in a temporary folder).
-      --source-maps (or "sourceMap": true in tsconfig.json): a .js.map beside each built file, which the game and the
-      fake game read to name the source's lines in a fault's stack.
-
   test [folder] [--filter TEXT] [--echo]
-      Run the mod's tests (test/*.test.ts or .js) against the fake game: no game, no dump. A TypeScript mod is built
-      first (as build) and the fake game runs dist/; without tsc, its .ts compiled on the fly with Node's type
-      stripping. --filter: only tests whose name contains TEXT. --echo: also print the mod's log.
+      Run the mod's tests (test/*.test.ts or .js) against the fake game: no game, no dump, no build. The fake game
+      runs src/ as the game does, each TypeScript module compiled as it loads with oxc-transform (the game's compiler,
+      oxc, as an npm package: @longshot/mod-tools brings it). Types are not checked: check does that. --filter: only
+      tests whose name contains TEXT. --echo: also print the mod's log.
 
   check [folder]
-      Check mod.json and its entry, and the types with tsc --noEmit (the mod's tsc, as build finds it, and its
-      tsconfig.json).
+      Check mod.json and its entry, that its modules compile and link as the game's, and the types with tsc --noEmit
+      (TypeScript 7: the mod's own in node_modules, else LONGSHOT_TSC, else one on the PATH; and its tsconfig.json).
+      Nothing needs it to run a mod; every mod should pass it.
 
-  pack [folder] [--out FILE] [--with-source] [--no-build]
-      Build (a TypeScript mod), then pack mod.json, dist/ and the mod's other files into <owner>.<name>_<version>.lsmod,
-      checked against the game's archive rules. src/, tests and the npm and TypeScript files stay out (--with-source
-      puts src/ in).
+  pack [folder] [--out FILE]
+      Pack mod.json, src/ (the game compiles it), a library's mod.d.ts and the mod's other files into
+      <owner>.<name>_<version>.lsmod, checked against the game's archive rules. Tests and the npm and TypeScript
+      project files stay out.
 
   shaders [folder] [--check]
       Compile the mod's screen effects, every .glsl in its folder, into a .glsl.spv beside each with glslang
@@ -45,11 +41,12 @@ const USAGE = `usage: longshot-mod <command> [options]
 
   types [folder]
       Write longshot-env.d.ts beside mod.json from its "requires": with it, TypeScript knows the fields of the
-      features the mod requires are never null (the API's Opt<F, T>). Run it again when "requires" changes; build
-      and check write it too.
+      features the mod requires are never null (the API's Opt<F, T>). Run it again when "requires" changes; check
+      and dev write it too. A library (mod.json's "exports") also gets mod.d.ts, its published declarations (with
+      tsc), which pack carries and a dependent includes.
 
   dev [folder] [--game DIR | --mods DIR] [--once] [--no-types] [--reload] [--no-log]
-      Watch the mod, and at each change build it, check its types and copy it into the game's mods folder as
+      Watch the mod, and at each change check that it compiles, check its types and copy it into the game's mods folder as
       mods/<owner>/<name>/: a game started with HOS_MODS_DEV=1 reloads it by itself (docs/modding/dev.md). The game:
       --game (its folder), else LONGSHOT_GAME, else "game" in .longshot-mod.json. --mods: the mods folder itself
       (when the game runs with HOS_MODS). --once: one round, no watching. --reload: touch the copy when nothing
@@ -77,8 +74,8 @@ const USAGE = `usage: longshot-mod <command> [options]
       PC (<work>/sa/image, or <work>). --from: a build the sites are known in (offers longer signatures). --write:
       each site found gets that build in its "builds". Runs nx2/mod_sites_port.py of a Longshot checkout (Python).
 
-  folder: the mod's folder, with mod.json (default: here). Exit 77: a TypeScript mod and no compiler (it says what
-  to install).`;
+  folder: the mod's folder, with mod.json (default: here). Exit 77: a TypeScript mod and no oxc-transform (it says
+  what to install).`;
 
 function parse(command, rest, flags, valued = []) {
   const out = { modDir: ".", _: [] };
@@ -115,9 +112,10 @@ async function main(argv) {
       return await runTests({ modDir: o.modDir, filter: o["--filter"], echo: !!o["--echo"] });
     }
     if (command === "build") {
-      const o = parse(command, rest, ["--check", "--source-maps"]);
-      const { build } = await import("../lib/build.js");
-      return await build({ modDir: o.modDir, check: !!o["--check"], sourceMaps: o["--source-maps"] ? true : undefined });
+      console.error("longshot-mod build: there is no build any more: the game compiles a mod's TypeScript (src/) as it "
+        + "loads it, and longshot-mod test runs it the same way. mod.json's \"entry\" names the source (\"src/main.ts\"); "
+        + "check checks the types; pack packs src/");
+      return 2;
     }
     if (command === "shaders") {
       const o = parse(command, rest, ["--check"]);
@@ -127,12 +125,12 @@ async function main(argv) {
     if (command === "check") {
       const o = parse(command, rest, []);
       const { check } = await import("../lib/check.js");
-      return check({ modDir: o.modDir });
+      return await check({ modDir: o.modDir });
     }
     if (command === "pack") {
-      const o = parse(command, rest, ["--with-source", "--no-build"], ["--out"]);
+      const o = parse(command, rest, [], ["--out"]);
       const { pack } = await import("../lib/pack.js");
-      return await pack({ modDir: o.modDir, out: o["--out"], withSource: !!o["--with-source"], noBuild: !!o["--no-build"] });
+      return await pack({ modDir: o.modDir, out: o["--out"] });
     }
     if (command === "dev") {
       const o = parse(command, rest, ["--once", "--no-types", "--reload", "--no-log"], ["--game", "--mods"]);
@@ -187,11 +185,20 @@ async function main(argv) {
       return 2;
     }
     const { writeEnvTypes } = await import("../lib/env-types.js");
+    const { readManifest } = await import("../lib/fake-game.js");
+    const { writeModDeclarations } = await import("../lib/declarations.js");
     const { file, warnings } = writeEnvTypes(rest[0] ?? ".");
     for (const w of warnings)
       console.error(`warning: ${w}`);
     console.log(`wrote ${file}`);
-    return 0;
+    const decl = writeModDeclarations(rest[0] ?? ".", readManifest(rest[0] ?? ".").manifest);
+    for (const p of decl.problems)
+      console.error(`not ok - ${p}`);
+    if (decl.skipped)
+      console.error(`warning: ${decl.skipped}`);
+    if (decl.file)
+      console.log(`wrote ${decl.file}`);
+    return decl.problems.length ? 1 : 0;
   }
   console.error(`longshot-mod: unknown command ${command}\n\n${USAGE}`);
   return 2;

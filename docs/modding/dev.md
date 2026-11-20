@@ -1,8 +1,8 @@
 # Dev mode: hot reload and the dev overlay
 
 Start the game with `HOS_MODS_DEV=1` and a script mod that is a **folder** in the game's `mods` folder (not a packed
-`.lsmod`) reloads by itself when its files change: edit, `longshot-mod build`, and the game runs the new code a moment
-later, without a restart and without leaving the place you were testing. The example is
+`.lsmod`) reloads by itself when its files change: edit, save, and the game compiles and runs the new code a moment
+later (no build step), without a restart and without leaving the place you were testing. The example is
 [rupee-alarm](../../modapi/examples/rupee-alarm).
 
 ```sh
@@ -16,17 +16,17 @@ and limits are the same.
 ## What a reload does
 
 The game watches each folder mod's files from its first start (every half second, by name, size and time; dot files,
-and `src/`, `test/` and `node_modules/` at the top, are left out, so a build is what reloads it, not each save of a
-source file; the folder that holds the entry, `src/` for `"entry": "src/main.js"`, is watched all the same). When they
-change, and a later walk finds them the same again (a build still writing changes them each walk) with 0.3 s gone, at
-the end of a frame:
+and `test/` and `node_modules/` at the top, are left out; `src/`, which the game runs, is watched). When they
+change, and a later walk finds them the same again (an editor or a copy still writing changes them each walk) with 0.3
+s gone, at the end of a frame:
 
 1. `dev.reloading` fires (order 17, after `update`, the settings' and permissions' events and the input's), with
    `{ reason: "files" }`, or `"request"` for Shift+F8;
 2. the values the mod keeps with `dev.keep` are taken (as JSON);
 3. the mod stops as when it is turned off ([lifecycle](lifecycle.md), without `lifecycle.stopping`): every subscription and timer ends, its UI is unmounted, its Promises stay
    pending for ever, and what the `dev.reloading` listener asked to write is not made;
-4. its entry module runs again from its files, in a new runtime, at the next frame, with
+4. its entry module runs again from its files, in a new runtime, at the next frame (each changed TypeScript module
+   compiled again; the others come from the cache), with
    `script runtime: <id>: reloading (its files changed)` in the log.
 
 The game's state, the mod's [storage](storage.md) and its [settings](settings.md) stay as they are: a reload is the
@@ -68,24 +68,26 @@ What it does not do while the game runs, each said in the log and on the Mods ta
 
 ## Source maps
 
-A mod built from TypeScript (or bundled) runs JavaScript that is not what you wrote. When the mod ships a source map,
-the game names your file in its stack lines: a fault's line in the log and on F8, a `log.warn(err)` or `log.error(err)`
-with the error's stack, and the [mod inspector](system-mods.md)'s logs.
+The game compiles a TypeScript module to JavaScript whose lines are the compiler's, not yours. It keeps the source map
+of each module it compiles, so its stack lines name your file, line and column: a fault's line in the log and on F8, a
+`log.warn(err)` or `log.error(err)` with the error's stack, and the [mod inspector](system-mods.md)'s logs.
 
 ```text
-script runtime: mooki/tracker: fault in longshot/game update listener: TypeError: cannot read property 'life' of null (at tick (src/main.ts:12:5 (dist/main.js:40:3)))
+script runtime: mooki/tracker: fault in longshot/game update listener: TypeError: cannot read property 'life' of null (at tick (src/main.ts:12:5))
 ```
 
-- The map of a module is the one its last line names (`//# sourceMappingURL=main.js.map`, a path relative to the module,
-  or a `data:application/json;base64,` URL), else `<module>.map` beside it (`dist/main.js.map`). Inside the mod's
-  folder only, 8 MB at most, version 3 (not an index map with `sections`). `longshot-mod build --source-maps` writes them;
-  tsc's `sourceMap` and esbuild's `--sourcemap` too.
-- Nothing is read until a line of your mod holds a frame of one of its modules; then that module's map is read once and
-  kept while the mod runs. A mod with no map costs nothing; a map that cannot be read is said once in the log (`the
-  source map of dist/main.js is left out: ...`) and the lines keep the built file's places.
+- A TypeScript module needs nothing of you: its map is made with it, kept with it in the cache (`modcache/js/`), and
+  read only when a line of your mod holds a frame of that module.
+- A module that does not compile is the mod's fault at its start (or its reload), named by its place:
+  `src/main.ts:3:7: Expected a semicolon or an implicit semicolon after a statement, but found none`.
+- A JavaScript module made by a tool of your own (a bundle from esbuild) can ship its own map: the one its last line
+  names (`//# sourceMappingURL=bundle.js.map`, a path relative to the module, or a `data:application/json;base64,`
+  URL), else `<module>.map` beside it. Inside the mod's folder only, 8 MB at most, version 3 (not an index map with
+  `sections`). A map that cannot be read is said once in the log (`the source map of lib/bundle.js is left out: ...`)
+  and the lines keep the module's own places.
 - `info` and `debug` lines are not looked at: log the error with `warn` or `error` to get its places mapped.
-- The fake game (`longshot-mod test`) maps a fault's stack and a warning the same way, for a mod that runs its built
-  files.
+- The fake game (`longshot-mod test`) compiles with the same compiler and maps a fault's stack and a warning the same
+  way.
 
 ## Keeping state across a reload
 

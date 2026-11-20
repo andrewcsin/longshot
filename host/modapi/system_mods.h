@@ -20,5 +20,5 @@ typedef struct ModRtSystemMod {
 #define MODRT_SYSTEM_MODS 1
 
 static const ModRtSystemMod modrt_system_mods[MODRT_SYSTEM_MODS ? MODRT_SYSTEM_MODS : 1] = {
-    {"mod-inspector", "68fe077a1e8a43640331ca327be0a711ccc2c400799485d19e321b8828951d1f", 1u},   /* "enabled": "with-mods" */
+    {"mod-inspector", "af6c9c341e09c73015f38fe7aaaee928ffa9eef024339ca1cd957151f0fb84a2", 1u},   /* "enabled": "with-mods" */
 };

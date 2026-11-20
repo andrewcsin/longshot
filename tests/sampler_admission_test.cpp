@@ -152,7 +152,8 @@ void vkDestroySampler(VkDevice, VkSampler sampler, const VkAllocationCallbacks*)
 /* ACTUAL */
 
 struct Program { bool push = true; VkPipelineLayout layout{}; VkDescriptorSetLayout set_layout{}; };
-struct DescWriter { std::vector<VkWriteDescriptorSet> writes; } descriptor_writes;   // (bind_descriptors names the type)
+enum DescKind : uint8_t { DK_UB = 1, DK_SSBO = 2, DK_TEX = 4, DK_ALL = 7 };   // (vk_draw.cpp's: bind_descriptors' only)
+struct DescWriter { std::vector<VkWriteDescriptorSet> writes; std::vector<uint8_t> kinds; } descriptor_writes;   // (bind_descriptors names the type)
 DescWriter& dw() { return descriptor_writes; }
 struct Pushed;
 std::array<Pushed, 2>& pushed();

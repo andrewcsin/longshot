@@ -160,7 +160,7 @@ enum FineC { FC_DRAWS, FC_BUILDS, FC_DESCS, FC_WRITES, FC_BANK_CALLS, FC_BANK_GE
              FC_PUSH_NONE, FC_PUSH_WRITES, FC_PUSH_DESCS, FC_BIND_PIPE, FC_DYN_FAST, FC_DYN_FULL, FC_DYN_CALLS, FC_VBIND, FC_IBIND,
              FC_PUSHC, FC_PIPE_FAST, FC_PIPE_MAP, FC_POOL_SETS, FC_POOL_DESCS, FC_SSBO_DESCS, FC_WHY_NEW, FC_WHY_OTHER,
              FC_WHY_TEX, FC_WHY_SSBO, FC_WHY_REG, FC_WHY_UB, FC_BANK_C2_CALLS, FC_BANK_C2_FILLS, FC_UB_GEN_STEPS, FC_TEX_C2,
-             FC_TEX_C1, FC_TEX_ZERO, FC_TEX_OTHER, FC_BINDLESS_FIT, FC_COUNT };
+             FC_TEX_C1, FC_TEX_ZERO, FC_TEX_OTHER, FC_BINDLESS_FIT, FC_SPLIT, FC_COUNT };
 const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "descriptor writes", "bank calls",
                                       "bank kept by its stage's generation", "bank fills", "bank bytes filled", "bank refills equal",
                                       "bank copies into the stream", "bank bytes copied", "c1 calls", "user uniform buffer calls",
@@ -171,7 +171,7 @@ const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "desc
                                       "push constants", "pipeline keys from the fast pair", "pipeline keys from the thread's map",
                                       "sets allocated (over the push limit)", "descriptors in them", "storage buffer descriptors built",
                                       // (why a draw built its descriptors, the first reason that holds, in this order: they add up to
-                                      // the builds)
+                                      // the builds, whole and of the uniform buffers alone)
                                       "built for another program or command buffer", "built with reuse off, an early readback or "
                                       "after a dispatch", "built as a stage's textures moved", "built as a stage's storage buffers "
                                       "moved", "built as registrations, an eviction or the samplers moved", "built for uniform "
@@ -179,7 +179,8 @@ const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "desc
                                       "uniform update generation steps since the draw before", "texture handles from c2",
                                       "texture handles from c1", "texture handles a storage pointer's 0",
                                       "texture handles from elsewhere (c3+, a handle program)",
-                                      "draws whose textures fit the bindless words"};
+                                      "draws whose textures fit the bindless words",
+                                      "builds of the uniform buffers alone (RX_VK_DESC_SPLIT; the descriptor builds are the others)"};
 static_assert(std::size(kFineT) == FT_COUNT && std::size(kFineC) == FC_COUNT, "every section and count is named");
 const bool g_fine = env_on("RX_VK_PROF_FINE");
 int64_t fine_ns[FT_COUNT], fine_n[FC_COUNT];
@@ -3994,19 +3995,28 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
     return bi;
 }
 
+/// (longshot) What a write holds, as bits: its uniform buffers (the driver's banks, c1 and the user's), its storage buffers, or
+/// its textures (sampled, storage images and texel buffers). RX_VK_DESC_SPLIT builds and pushes the uniform buffers alone
+enum DescKind : uint8_t { DK_UB = 1, DK_SSBO = 2, DK_TEX = 4, DK_ALL = 7 };
 struct DescWriter {
     std::vector<VkWriteDescriptorSet> writes;
+    std::vector<uint8_t> kinds;   // (each write's DescKind)
     std::vector<VkDescriptorBufferInfo> bufs;
     std::vector<VkDescriptorImageInfo> imgs;
     std::vector<VkBufferView> views;
     const Program* prog = nullptr;   // (the program they were built for: a dispatch builds its own over a draw's)
+    uint64_t serial = 0;   // (moves at every build, whole or of its uniform buffers: what a draw bound is this one, DescBound)
     void reset() {
-        writes.clear(), bufs.clear(), imgs.clear(), views.clear();
+        writes.clear(), kinds.clear(), bufs.clear(), imgs.clear(), views.clear();
     }
 };
 TLS_OBJECT(dw, DescWriter)
 TLS_OBJECT(draw_sampled, std::vector<const Texture*>)   // (the textures the descriptors being built sample or store)
 TLS_OBJECT(gfx_sampled, std::vector<const Texture*>)    // (the last draw's: kept while its descriptors are reused)
+// (longshot, RX_VK_DESC_SPLIT) Every texture the last build sampled or stored into, in its order, and whether it is one in any
+// case (a storage image) or only while the GPU has written it (a sampled one): a draw that keeps those descriptors makes
+// draw_sampled from it as the build would now (desc_sampled_refilter), since gpu_written moves as the frame's passes go
+TLS_OBJECT(draw_sampled_all, std::vector<std::pair<const Texture*, bool>>)
 
 /// Fills dw with the program's descriptors for the bound state (bindings in Eden's order). Storage the program
 /// writes is noted: textures it stores into are GPU-written, buffers it stores into are stamped (vk_memory.cpp).
@@ -4215,6 +4225,18 @@ void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
     }
 }
 
+/// (longshot, RX_VK_DESC_SPLIT) What the build being made saw that its textures and storage buffers stand on, read as it began,
+/// and whether either may be kept by a later draw of the same program at all (desc_split_keeps; DescBound keeps these)
+thread_local bool desc_tex_keep = false, desc_ssbo_keep = false, desc_ssbo_any = false;
+thread_local uint32_t desc_epoch_seen = 0;   // (the texture epoch: a texture is touched, and its deferred upload made, once one)
+thread_local uint64_t desc_watch_seen = 0;   // (sampler_watch_frame)
+thread_local uint64_t desc_stamp_seen = 0, desc_pools_seen = 0;   // (gpu_bind_stamp, guest_pools_stamp)
+thread_local int64_t desc_dummies = 0;       // (its textures sampled as the dummy, for st_dummy_textures)
+/// (the frame the samplers' book counts a use in: near the device's limit, sampler_for's entries last a present, so a sampler
+/// in use resolves once a present; 0 otherwise)
+uint64_t sampler_watch_frame() {
+    return sampler_book.watching.load(std::memory_order_relaxed) ? texture_frame_no() : 0;
+}
 /// (longshot, RX_VK_PROF_FINE) Whether a program's textures would fit the bindless plan's push words: every sampled texture
 /// a single element (no array), in vertex, fragment, task or mesh stages only, at most 8 in the vertex (task, mesh) stages
 /// and 32 in the fragment stage. The build's answer, for the draws that keep its descriptors (DescBound::fit)
@@ -4246,6 +4268,13 @@ void build_descriptors(const NvnState& s, const Program& p) {
     desc_fp_on = desc_slotgen_on();             // (the row read once for the whole build: it changes in play)
     desc_samp_seen = sampler_registrations_generation();   // (so one registered during the build still forces the next rebuild)
     desc_destroy_seen = texture_destroy_generation();      // (an eviction retires views behind the slots' backs: it bumps only this)
+    out.serial++;
+    // (RX_VK_DESC_SPLIT: what the textures and storage buffers stand on, read before the first of them, as the samplers' above)
+    desc_tex_keep = desc_ssbo_keep = true, desc_ssbo_any = false;
+    desc_epoch_seen = texture_epoch(), desc_watch_seen = sampler_watch_frame();
+    desc_stamp_seen = gpu_bind_stamp(), desc_pools_seen = guest_pools_stamp();
+    desc_dummies = 0;
+    draw_sampled_all().clear();
     draw_sampled().clear();
     dump_written().clear();
     dump_inputs().clear();
@@ -4285,6 +4314,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
     for (const Stage& st : p.stages) {
         const Shader::Info& info = st.info;
         const int ns = st.nvn_stage;
+        // (RX_VK_DESC_SPLIT: a graphics stage's banks are made from its own bindings alone; task and mesh stages' c0 reads guest
+        // memory too (vk_bank.cpp pointer_table), and a compute stage's its grid and push constants)
+        if (ns < 0 || ns > 4) desc_tex_keep = desc_ssbo_keep = false;
         for (const auto& d : info.constant_buffer_descriptors) {
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, d.count);
             const size_t first = out.bufs.size();
@@ -4294,13 +4326,18 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 if (slow_desc_timing()) slow_descriptor(t0, "uniform buffer", d.index + k, out.bufs.back().range);
             }
             w.pBufferInfo = &out.bufs[first];
-            out.writes.push_back(w);
+            out.writes.push_back(w), out.kinds.push_back(DK_UB);
         }
         for (const auto& d : info.storage_buffers_descriptors) {
             FINE_SCOPE(FT_STORAGE);
             FINE_N(FC_SSBO_DESCS, d.count);
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, d.count);
             const size_t first = out.bufs.size();
+            // (RX_VK_DESC_SPLIT: kept only when read, from c0 (the stage's storage buffer bindings) or c1, and not the miss buffer.
+            // A written one stamps its pages, notes write-backs and readback writers at every draw)
+            desc_ssbo_any = true;
+            if (d.is_written || d.cbuf_index > 1 || (d.count == 1 && d.cbuf_index == 0 && d.cbuf_offset == 0xff0))
+                desc_ssbo_keep = false;
             for (uint32_t k = 0; k < d.count; k++) {
                 const uint32_t off = d.cbuf_offset + k * 16;
                 if (d.count == 1 && d.cbuf_index == 0 && d.cbuf_offset == 0xff0) {   // (EvilOOT, RX_VK_MISS_LOG)
@@ -4313,6 +4350,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 const uint64_t addr = stage_cbuf_word(s, st, d.cbuf_index, off) |
                                       (uint64_t)stage_cbuf_word(s, st, d.cbuf_index, off + 4) << 32;
                 uint64_t size = stage_cbuf_word(s, st, d.cbuf_index, off + 8);
+                if (addr >= (1ull << 40)) desc_ssbo_keep = false;   // (a virtual pool's: the host's mapping of it may move)
                 // (EvilOOT) a table entry that is a bare pointer (its size word 0, as OoT's culling setup keeps them): bound up to
                 // 1 MB of its pool, as the mesh pointer table's regions are; the shader takes the binding's length as its end.
                 // Not marked written: the 1 MB is a guess past the real buffer, and its copy back to guest memory overwrote
@@ -4375,6 +4413,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // nothing: bound to nothing, then bound again the next frame, its reads flip between the data and 0 and the picture
                 // between bright and dark (past what is bound the shaders' search goes on to the page table)
                 if (!b.buffer && d.count > 1 && addr && plausible) {
+                    desc_ssbo_keep = false;   // (RX_VK_DESC_SPLIT: bound smaller this time; the next draw tries the whole again)
                     uint64_t m = n;
                     if (const uint64_t end = gpu_pool_end(base); end > base) m = std::min<uint64_t>(m, end - base);
                     for (; !b.buffer && m >= (1ull << 20); m = (m / 2) & ~3ull) {
@@ -4500,6 +4539,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     }
                 }
                 if (addr && plausible && !b) {   // (a storage buffer that could not be bound: the program reads zeros from it)
+                    desc_ssbo_keep = false;   // (RX_VK_DESC_SPLIT: the next draw tries again)
                     static std::atomic<int> unbound{0};
                     if (unbound++ < 40)
                         logf("vk: storage buffer NOT bound (reads zeros): program %016llx stage %d c%u+%#x addr %#llx size "
@@ -4529,10 +4569,11 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 }
             }
             w.pBufferInfo = &out.bufs[first];
-            out.writes.push_back(w);
+            out.writes.push_back(w), out.kinds.push_back(DK_SSBO);
         }
         auto texel_views = [&](const auto& list, VkDescriptorType type, bool storage) {
             for (const auto& d : list) {
+                desc_tex_keep = false;   // (RX_VK_DESC_SPLIT: texel buffer views are always made again)
                 VkWriteDescriptorSet w = write(type, d.count);
                 const size_t first = out.views.size();
                 for (uint32_t k = 0; k < d.count; k++) {
@@ -4547,7 +4588,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     out.views.push_back(bv);
                 }
                 w.pTexelBufferView = &out.views[first];
-                out.writes.push_back(w);
+                out.writes.push_back(w), out.kinds.push_back(DK_TEX);
             }
         };
         texel_views(info.texture_buffer_descriptors, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, false);
@@ -4564,6 +4605,10 @@ void build_descriptors(const NvnState& s, const Program& p) {
             static thread_local std::vector<uint32_t> table;
             const bool is_table = d.handle_program != ~0U && d.count > 1;
             if (is_table) table.resize(d.count), stage_handles(s, st, d.handle_program, d.count, table.data());
+            // (RX_VK_DESC_SPLIT: kept only when every handle word is read from c2 (the stage's own textures and samplers, tex_gen)
+            // or c1 (the program's constants), or is a storage pointer's word, which binds nothing)
+            const uint32_t banks = is_table ? 0 : handle_banks(d);
+            const bool banks_kept = banks && !(banks & ~6u);
             uint32_t prev_handle = 0;
             VkImageView prev_view = VK_NULL_HANDLE;
             Texture* prev_tex = nullptr;
@@ -4582,10 +4627,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     !is_table && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && handle_is_storage_pointer(info, d, k);
                 const uint32_t handle = is_table ? table[k] : pointer_zero ? 0u : handle_of(s, st, d, k);
                 desc_fp_note(handle);   // (Descriptor reuse)
-                if (g_fine) {   // (RX_VK_PROF_FINE: where the handle came from)
-                    const uint32_t banks = is_table ? 0 : handle_banks(d);
-                    fine_n[pointer_zero ? FC_TEX_ZERO : !banks || (banks & ~6u) ? FC_TEX_OTHER : banks & 4u ? FC_TEX_C2 : FC_TEX_C1]++;
-                }
+                if (!pointer_zero && !banks_kept) desc_tex_keep = false;
+                if (g_fine)   // (RX_VK_PROF_FINE: where the handle came from)
+                    fine_n[pointer_zero ? FC_TEX_ZERO : !banks_kept ? FC_TEX_OTHER : banks & 4u ? FC_TEX_C2 : FC_TEX_C1]++;
                 Texture* tex = nullptr;
                 VkImageView view = VK_NULL_HANDLE;
                 if (is_table && have_prev && handle == prev_handle) {   // (a table repeats entries: unused ones are 0)
@@ -4639,18 +4683,21 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                tex ? tex->width : 0, tex ? tex->height : 0, tex ? tex->layers : 0, tex ? (void*)tex->image : nullptr,
                                (void*)view, view ? "" : " (dummy)");
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
-                if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0;
+                if (view && tex) draw_sampled_all().push_back({tex, false});   // (RX_VK_DESC_SPLIT: gpu_written read at its use)
+                if (!view) view = dummies.view[(int)vt], st_dummy_textures += handle != 0, desc_dummies += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 out.imgs.push_back({sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1), view,
                                     VK_IMAGE_LAYOUT_GENERAL});
             }
             w.pImageInfo = &out.imgs[first];
-            out.writes.push_back(w);
+            out.writes.push_back(w), out.kinds.push_back(DK_TEX);
         }
         for (const auto& d : info.image_descriptors) {
             VkWriteDescriptorSet w = write(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, d.count);
             const size_t first = out.imgs.size();
             const VkImageViewType vt = view_type(d.type);
+            // (RX_VK_DESC_SPLIT: a written one is marked GPU-written at every draw; the handles as the textures')
+            if (d.is_written || !handle_banks(d) || (handle_banks(d) & ~6u)) desc_tex_keep = false;
             for (uint32_t k = 0; k < d.count; k++) {
                 const uint32_t handle = handle_of(s, st, d, k);
                 desc_fp_note(handle);   // (Descriptor reuse)
@@ -4659,7 +4706,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, image_format(d.format), &tex, &level)
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
-                if (view && tex) draw_sampled().push_back(tex);
+                if (view && tex) draw_sampled().push_back(tex), draw_sampled_all().push_back({tex, true});
                 if (log_img_wanted(p.key)) {
                     static std::atomic<int> told{0};
                     if (told++ < 16)
@@ -4681,9 +4728,130 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 out.imgs.push_back({VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL});
             }
             w.pImageInfo = &out.imgs[first];
-            out.writes.push_back(w);
+            out.writes.push_back(w), out.kinds.push_back(DK_TEX);
         }
     }
+}
+
+/// (longshot) RX_VK_DESC_SPLIT: a draw of the program the draw before built for, in the same command buffer, whose textures and
+/// storage buffers stand (desc_split_keeps) builds only its uniform buffers (build_uniform_buffers) and pushes only those
+/// (bind_descriptors' only): each object's own uniform buffer bind moved the bindings' generation, and every such draw built and
+/// compared all its descriptors. 0: those draws build everything, as before; 2 (a test): they build everything, and what would
+/// have been kept is compared with it, the differences counted in the log and the first ones named. Off while a diagnostic that
+/// looks at every build is on (and while a dump is armed, draw())
+int desc_split_mode() {
+    static const int mode = [] {
+        const char* e = getenv("RX_VK_DESC_SPLIT");
+        const int m = !e ? 1 : env_value_off(e) ? 0 : atoi(e) == 2 ? 2 : 1;
+        if (!m) {
+            logf("vk: RX_VK_DESC_SPLIT=0: a draw whose bindings moved builds all its descriptors");
+            return 0;
+        }
+        static const char* const looks[] = {"RX_VK_TRACE_TEX", "RX_VK_LOG_IMG", "RX_VK_WATCH_PROG", "RX_VK_DRAW_STATS",
+                                            "RX_VK_PEEK_PROG", "RX_VK_LOG_TABLE", "RX_VK_SLOW_DESC", "RX_VK_ASYNC_IMPORT"};
+        for (const char* name : looks)
+            if (env_on(name)) {
+                logf("vk: RX_VK_DESC_SPLIT off: %s is set, and looks at every build of the descriptors", name);
+                return 0;
+            }
+        if (m == 2)
+            logf("vk: RX_VK_DESC_SPLIT=2 (a test): every draw builds all its descriptors, and those it would have kept are "
+                 "compared with them");
+        return m;
+    }();
+    return mode;
+}
+/// (RX_VK_DESC_SPLIT) draw_sampled as the build that made the descriptors would make it now: its sampled textures that the GPU
+/// has written by now, and its storage images (the pass's hazards, draw_hazards, read it)
+void desc_sampled_refilter() {
+    std::vector<const Texture*>& v = draw_sampled();
+    v.clear();
+    for (const auto& [tex, always] : draw_sampled_all())
+        if (always || tex->gpu_written) v.push_back(tex);
+}
+/// (RX_VK_DESC_SPLIT) The uniform buffers of the descriptors the last build made for this program made again, in place, for the
+/// bound state: the banks, c1 and the user's, each at the position the whole build gave it (its arrays were reserved for the
+/// program's counts and are not grown, so the writes' pointers stand). The storage buffers and the textures stay as built.
+/// false: the writes are not this program's shape, and nothing was touched (the caller builds them whole)
+bool build_uniform_buffers(const NvnState& s, const Program& p) {
+    const UbReadsScope ub_reads;   // (as build_descriptors: the uniform copies' reads made together at the end)
+    DescWriter& out = dw();
+    if (out.prog != &p || out.kinds.size() != out.writes.size()) return false;
+    static thread_local std::vector<uint32_t> at;   // (each uniform buffer write's first descriptor in out.bufs)
+    at.clear();
+    size_t wi = 0;
+    for (const Stage& st : p.stages)
+        for (const auto& d : st.info.constant_buffer_descriptors) {   // (the writes in the build's order: the n-th of the kind)
+            while (wi < out.writes.size() && out.kinds[wi] != DK_UB) wi++;
+            if (wi == out.writes.size()) return false;
+            const VkWriteDescriptorSet& w = out.writes[wi++];
+            if (w.descriptorCount != d.count || !w.pBufferInfo || w.pBufferInfo < out.bufs.data() ||
+                (size_t)(w.pBufferInfo - out.bufs.data()) + d.count > out.bufs.size())
+                return false;
+            at.push_back((uint32_t)(w.pBufferInfo - out.bufs.data()));
+        }
+    for (; wi < out.writes.size(); wi++)
+        if (out.kinds[wi] == DK_UB) return false;
+    out.serial++;
+    size_t i = 0;
+    for (const Stage& st : p.stages)
+        for (const auto& d : st.info.constant_buffer_descriptors) {
+            const uint32_t first = at[i++];
+            for (uint32_t k = 0; k < d.count; k++) out.bufs[first + k] = uniform_range(s, st, d.index + k);
+            FINE_N(FC_DESCS, d.count);
+        }
+    return true;
+}
+/// (RX_VK_DESC_SPLIT=2) What a draw would have kept, its writes' words other than the uniform buffers' and draw_sampled made
+/// from the kept list (taken before the whole build: split_check_take), against the whole build's (split_check_compare)
+struct SplitCheck {
+    std::vector<uint64_t> words;
+    std::vector<const Texture*> sampled;
+};
+TLS_OBJECT(split_check, SplitCheck)
+void split_check_words(const DescWriter& wr, std::vector<uint64_t>& out, std::vector<uint32_t>* at = nullptr) {
+    out.clear();
+    for (size_t i = 0; i < wr.writes.size(); i++)
+        if (wr.kinds[i] != DK_UB) {
+            if (at) at->push_back((uint32_t)out.size());
+            words_append(wr.writes[i], out);
+        }
+}
+void split_check_take() {
+    SplitCheck& c = split_check();
+    split_check_words(dw(), c.words);
+    desc_sampled_refilter();
+    c.sampled = draw_sampled();
+}
+void split_check_compare(const Program& p) {
+    const SplitCheck& c = split_check();
+    static thread_local std::vector<uint64_t> now;
+    static thread_local std::vector<uint32_t> at;
+    at.clear();
+    split_check_words(dw(), now, &at);
+    static std::atomic<int64_t> compared{0}, differ{0};
+    static std::atomic<int> shown{0};
+    const bool words_same = now == c.words, sampled_same = draw_sampled() == c.sampled;
+    if (!words_same || !sampled_same) {
+        differ.fetch_add(1, std::memory_order_relaxed);
+        if (shown.fetch_add(1, std::memory_order_relaxed) < 8) {
+            size_t word = 0;
+            while (word < now.size() && word < c.words.size() && now[word] == c.words[word]) word++;
+            size_t write = 0;   // (the kept write that word is in, counting the writes other than the uniform buffers')
+            while (write + 1 < at.size() && at[write + 1] <= word) write++;
+            logf("vk: descriptor split (check): program %016llx: %s; %s", (unsigned long long)p.key,
+                 words_same ? "the kept writes are the whole build's" : "a kept write differs from the whole build's",
+                 sampled_same ? "the textures sampled are the same" : "the textures it samples differ");
+            if (!words_same)
+                logf("vk: descriptor split (check): the first difference in its kept write %zu (of %zu), word %zu: %#llx kept, "
+                     "%#llx built", write, at.size(), word - (write < at.size() ? at[write] : 0),
+                     (unsigned long long)(word < c.words.size() ? c.words[word] : 0),
+                     (unsigned long long)(word < now.size() ? now[word] : 0));
+        }
+    }
+    if (compared.fetch_add(1, std::memory_order_relaxed) % 20000 == 19999)
+        logf("vk: descriptor split (check): %lld draws' kept textures and storage buffers compared with a whole build, %lld "
+             "differed", (long long)compared.load(), (long long)differ.load());
 }
 
 /// Binds the descriptors built: pushed, or a set from the recording's pool
@@ -4795,18 +4963,24 @@ bool mesh_args_ready();             // (below: the task programs' firsts)
 extern uint64_t mesh_args_address;
 namespace {
 
-bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p) {
+/// only (RX_VK_DESC_SPLIT): the kinds of writes built anew (DescKind); the others are the ones this command buffer had pushed
+/// for the program, and a push of changed writes leaves them out without comparing them
+bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p, uint8_t only = DK_ALL) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("bind_descriptors");
 #endif
     DescWriter& wr = dw();   // (once: the accessor is a call and a thread-local read at each use. The same object for the thread's life: build_descriptors resets it in place)
     if (wr.writes.empty()) return true;
+    const bool all = only == DK_ALL;
     // A failed sampler is retryable, but cannot be published to either descriptor path.
     // Check the entire array before updating the pushed-state cache or allocating a set.
-    for (const auto& w : wr.writes)
-        if (w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+    // (the writes kept by RX_VK_DESC_SPLIT passed it when they were bound)
+    for (size_t i = 0; i < wr.writes.size(); i++) {
+        const VkWriteDescriptorSet& w = wr.writes[i];
+        if (w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && (all || (wr.kinds[i] & only)))
             for (uint32_t k = 0; k < w.descriptorCount; k++)
                 if (!w.pImageInfo[k].sampler) return false;
+    }
     Pushed& ps = pushed()[bp == VK_PIPELINE_BIND_POINT_COMPUTE];
     if (p.push) {
         static const bool whole = env_on("RX_VK_PUSH_ALL");   // (A/B: every binding every time)
@@ -4835,8 +5009,11 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
         // storage buffers only when changed
         static const bool ub_every = ub_snapshot_wanted() && ub_snap_dedup_mode() == 1;
         const auto again = [&](const VkWriteDescriptorSet& w) { return ub_every && w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; };
-        // (the same layout, so the same count of words in each write: compared and kept in place)
+        // (the same layout, so the same count of words in each write: compared and kept in place. With only, the writes not
+        // built anew are left out: they are the ones pushed. The uniform buffer writes are always built anew, so the rule
+        // above still pushes every one of them)
         for (size_t i = 0; i < wr.writes.size(); i++) {
+            if (!all && !(wr.kinds[i] & only)) continue;
             const uint64_t* end = ps.words.data() + (i + 1 < ps.at.size() ? ps.at[i + 1] : ps.words.size());
             const int same = words_same_store(wr.writes[i], ps.words.data() + ps.at[i], end);
             if (same < 0) {   // (not so: nothing is known of what is pushed; the whole set again)
@@ -5193,6 +5370,15 @@ struct DescBound {
     // the program's textures fit the bindless words (RX_VK_PROF_FINE: why the next draw builds, and what bindless would take)
     uint64_t tex_gen[8]{}, ssbo_gen[8]{};
     bool fit = false;
+    // (longshot, RX_VK_DESC_SPLIT) the command buffer it was bound in, the build bound (DescWriter::serial), and what the last
+    // whole build's textures and storage buffers stood on (build_descriptors' desc_*_seen): a later draw keeps them while
+    // those hold (desc_split_keeps)
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    uint64_t serial = 0;
+    bool tex_keep = false, ssbo_keep = false, ssbo_any = false;
+    uint32_t epoch = 0;
+    uint64_t tex_samp = 0, watch = 0, stamp = 0, pools = 0;
+    int64_t dummies = 0;
 };
 static_assert(sizeof(DescBound::tex_gen) / sizeof(uint64_t) == kNvnStages, "a generation for every NVN stage");
 int64_t st_desc_slotgen_saves;   // (reuses the global registrations' generation check would have rebuilt for)
@@ -5422,6 +5608,31 @@ bool desc_slots_kept(const DescBound& k, uint64_t reg_gen) {
     for (const uint64_t e : k.fp)
         if (texture_slot_version((int)(e & 0xFFFFF)) != (uint32_t)(e >> 20)) return false;
     return true;
+}
+/// (longshot, RX_VK_DESC_SPLIT) Whether the textures and storage buffers the last whole build made for this program (k, its
+/// draw's) stand for the bound state, so that only its uniform buffers need building. The caller has checked that it is the
+/// same program, command buffer and build. Kept only when each is known to be what a build would make now:
+///   every stage a graphics one (0 to 4) whose tex_gen and ssbo_gen have not moved: its c2 bank (the handle words) and c0 bank
+///   (the storage buffer bindings) are made from those alone (vk_bank.cpp driver_bank_fill)
+///   textures: the build found every handle in c2 or c1 (or a storage pointer's word, which binds nothing), stored into no
+///   image and made no texel buffer view (build_descriptors' desc_tex_keep); no texture went (dgen) and no sampler
+///   registration moved; the slots it resolved hold what they did (or, with Descriptor reuse off, no registration at all);
+///   the same texture epoch (a texture is touched, and its deferred upload made, once one) and the samplers' book's frame
+///   storage buffers: all read from c0 or c1, none written, none the miss buffer, none of a virtual pool's address and all bound
+///   whole (desc_ssbo_keep); and the read bindings' stamp (gpu_bind_stamp: what gpu_buffer_bind remembers a binding by)
+///   and the game pools' table (gpu_pool_end) have not moved
+/// Anything else: built whole
+bool desc_split_keeps(const DescBound& k, const Program& p, const NvnState& s, uint64_t dgen, uint64_t reg_gen, bool slotgen) {
+    if (!k.tex_keep || !k.ssbo_keep) return false;
+    for (const Stage& st : p.stages) {
+        const int ns = st.nvn_stage;
+        if (ns < 0 || ns > 4 || k.tex_gen[ns] != s.tex_gen[ns] || k.ssbo_gen[ns] != s.ssbo_gen[ns]) return false;
+    }
+    if (k.dgen != dgen || k.tex_samp != sampler_registrations_generation() || k.epoch != texture_epoch() ||
+        k.watch != sampler_watch_frame())
+        return false;
+    if (!(slotgen ? k.fp_on && desc_slots_kept(k, reg_gen) : k.reg == reg_gen)) return false;
+    return !k.ssbo_any || (k.stamp == gpu_bind_stamp() && k.pools == guest_pools_stamp());
 }
 /// wm_sig: what the draw's program makes of the write masks (program_wm_sig)
 int dyn_pack(const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh, uint64_t wm_sig, float* fp, uint32_t* up,
@@ -8521,11 +8732,32 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                        : FC_WHY_UB]++;
         }
     }
-    if (!same_desc) {
+    // (longshot, RX_VK_DESC_SPLIT) The same program in the same command buffer, the descriptors it bound still the thread's,
+    // and their textures and storage buffers standing (desc_split_keeps): its uniform buffers alone are built and pushed. Not
+    // for a fallback (its writes are pushed at the compute bind point too), with reuse off, for a program that writes a storage
+    // buffer while an early readback waits, or while a dump is armed (it lists every build's inputs)
+    static const int split = desc_split_mode();
+    bool split_kept = split && !same_desc && !no_reuse && !early_rebind && !p.fallback && cb.desc.valid && cb.desc.prog == &p &&
+                      cb.desc.cmd == cmd && dw().prog == &p && dw().serial == cb.desc.serial && !dump_on() &&
+                      desc_split_keeps(cb.desc, p, s, dgen, reg_gen, slotgen);
+    const bool split_test = split_kept && split == 2;   // (a test: built whole, and compared with what was kept)
+    if (split_test) split_check_take(), split_kept = false;
+    if (split_kept) {
+        PROF_HOT(PROF_DESC);
+        if (build_uniform_buffers(s, p)) {
+            FINE_N(FC_SPLIT, 1);
+            desc_sampled_refilter();   // (the textures sampled as the build would list them now: gpu_written moves)
+            st_dummy_textures += cb.desc.dummies;
+        } else {
+            split_kept = false;   // (not the shape they were built in: built whole, below)
+        }
+    }
+    if (!same_desc && !split_kept) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
         trace_tex_hit = nullptr, trace_tex_mask = 0;
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
+        if (split_test) split_check_compare(p);
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());
         static std::string last_logged;
         if (dump_on()) {
@@ -8663,15 +8895,31 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     if (!same_desc || pre_recorded) {   // (longshot: after DLAA's commands, its pushes are gone: temporal_pre_bloom)
         FINE_SCOPE(FT_BINDDESC);
-        if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
-        cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
-        cb.desc.ub = ub_gen, cb.desc.dgen = dgen;
+        // (RX_VK_DESC_SPLIT: the uniform buffers alone pushed, the rest being what this command buffer pushed for the program;
+        // after DLAA's commands all of it)
+        if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p, split_kept && !pre_recorded ? DK_UB : DK_ALL)) SKIP_HERE();
+        cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen;
+        cb.desc.ub = ub_gen;
         std::copy(s.tex_gen, s.tex_gen + kNvnStages, cb.desc.tex_gen), std::copy(s.ssbo_gen, s.ssbo_gen + kNvnStages, cb.desc.ssbo_gen);
-        cb.desc.fit = desc_bindless_fit;
-        cb.desc.fp_on = desc_fp_on;
-        if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
-            cb.desc.fp = desc_fp(), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,
-            cb.desc.destroy = desc_destroy_seen;
+        cb.desc.cmd = cmd, cb.desc.serial = dw().serial;
+        if (split_kept) {
+            // (what the textures and storage buffers were resolved against stays the whole build's: the registrations'
+            // generation, the slots, the samplers and the stamps. After DLAA's commands the next draw builds whole)
+            if (pre_recorded) cb.desc.tex_keep = cb.desc.ssbo_keep = false;
+        } else {
+            cb.desc.reg = reg_gen, cb.desc.dgen = dgen;
+            cb.desc.fit = desc_bindless_fit;
+            cb.desc.fp_on = desc_fp_on;
+            if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
+                cb.desc.fp = desc_fp(), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,
+                cb.desc.destroy = desc_destroy_seen;
+            // (RX_VK_DESC_SPLIT: what the build's textures and storage buffers stand on. Only a build made for this draw: one
+            // bound again after DLAA's commands may be another program's, a dispatch's since)
+            const bool built = !same_desc;
+            cb.desc.tex_keep = built && desc_tex_keep, cb.desc.ssbo_keep = built && desc_ssbo_keep, cb.desc.ssbo_any = desc_ssbo_any;
+            cb.desc.tex_samp = desc_samp_seen, cb.desc.epoch = desc_epoch_seen, cb.desc.watch = desc_watch_seen;
+            cb.desc.stamp = desc_stamp_seen, cb.desc.pools = desc_pools_seen, cb.desc.dummies = desc_dummies;
+        }
     } else {
         st_desc_reused++;
     }

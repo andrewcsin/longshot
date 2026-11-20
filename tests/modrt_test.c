@@ -639,8 +639,11 @@ int main(void) {
                 ModRt *m = modrt_running[i];
                 ModRtHeap *h = &m->heap;
                 /* (the counter outlives the runtime here only to be read: modrt_destroy frees m, so read it first by
-                   freeing the runtime's parts by hand: its values as modrt_destroy frees them, then the context) */
+                   freeing the runtime's parts by hand, as modrt_destroy does: what together.c holds of it first, then
+                   its values as modrt_destroy frees them, then the context) */
                 modui_mod_gone(m);   /* (its prompts go in modrt_destroy, below: modrt_perms_gone) */
+                modrt_claims_gone(m);
+                modtogether_gone(m);
                 modrt_free_values(m);
                 JS_FreeContext(m->cx);
                 m->cx = NULL;

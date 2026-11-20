@@ -491,8 +491,8 @@ log.info(info === log.info, ns.default === game, ns.state === game.state, player
     c.eq("modules: named exports and the default, one set of objects, frozen, and no global",
          mod_lines(lines, "local/modules"), [
              "true true true true after,flags,frame,pause,state,update ArgumentError,ClaimError,ContextError,HostError,"
-             "LimitError,LongshotError,NewerDataError,NotAvailableError,PermissionError,QuotaError,StaleHandleError,"
-             "UnknownNameError,WriteRefusedError,has,version "
+             "LimitError,LongshotError,ModCallError,NetError,NewerDataError,NotAvailableError,PermissionError,QuotaError,"
+             "StaleHandleError,UnknownNameError,WriteRefusedError,has,version "
              "undefined true true"])
     # events: subscribers in order, each with its own payload, off() and [Symbol.dispose] (using), stopping disposes all
     lines = run_direct(exe, tmp, "events", r"""

@@ -213,7 +213,7 @@ def build_shader(glslang, folder, rel, text):
 
 HOST_MAIN = r"""
 import gfx from "longshot/gfx";
-import { StaleHandleError, LimitError } from "longshot";
+import { StaleHandleError } from "longshot";   // (LimitError: API_IMPORTS has it)
 let e = null;
 game.update.on((f) => {
   if (f.frame === 1) {

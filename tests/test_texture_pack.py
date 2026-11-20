@@ -292,6 +292,7 @@ def main():
         (tmp / "host.c").write_text(HOST_HASHES, encoding="utf-8")
         subprocess.run([a.cc, "-std=gnu11", "-O1", "-I", str(ROOT / "host" / "posix"), "-I", str(ROOT / "host"),
                         str(tmp / "host.c"), str(ROOT / "host" / "texture_packs.c"), str(ROOT / "host" / "png_decode.c"),
+                        str(ROOT / "host" / "ktx2_decode.c"),
                         str(ROOT / "host" / "posix" / "win32_posix.c"), str(ROOT / "third_party" / "miniz" / "miniz.c"),
                         "-I", str(ROOT / "third_party" / "miniz"), "-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS",
                         "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO", "-DMINIZ_NO_TIME", "-o", str(host), "-lpthread", "-ldl"], check=True)

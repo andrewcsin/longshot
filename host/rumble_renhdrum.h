@@ -1,7 +1,8 @@
 /* (longshot) RenHDrum's ways of playing the game's vibration (third_party/renhdrum, MIT OR Apache-2.0), for the pads
    host/vibration.h gives them: a DualSense's voice coils over its cable (its own four-channel sound card) or over
    Bluetooth (HID report 0x36, or 0x32 with HD Haptics off), with its HD Haptics (its speaker and its L2/R2 triggers
-   from the same vibration), an Xbox One or Series pad's four motors, a Switch pad's HD rumble packets.
+   from the same vibration), an Xbox One or Series pad's four motors, a Switch pad's HD rumble packets, a Steam
+   Controller (2026)'s grips (HID report 0x88).
 
    RenHDrum is loaded at run time from beside the game (renhdrum.dll, renhdrum.so on Linux: scripts/renhdrum.py builds
    them, the Builder carries them); without it every pad keeps what it had, and rh_load says why.
@@ -34,6 +35,13 @@ int rh_bt_open(void *pad, const char *hid_path);
 int rh_bt_alive(void);
 void rh_bt_close(void);
 void *rh_bt_owner(void);
+
+/* A Steam Controller (2026)'s grips: report 0x88 through a second handle on its HID device (cable: 1 its 8 kHz format,
+   0 Bluetooth's or its dongle's 4 kHz) */
+int rh_steam_open(void *pad, const char *hid_path, int cable);
+int rh_steam_alive(void);
+void rh_steam_close(void);
+void *rh_steam_owner(void);
 
 /* An Xbox pad's four motors, a Switch pad's packets: what to send now, when there is something (1) */
 int rh_pad_open(void *pad, int backend, int bluetooth, int pro);   /* backend: VIB_RH_XBOX or VIB_RH_SWITCH */

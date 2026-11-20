@@ -37,6 +37,10 @@
     X(void, tri_trigger_note_action, (RenHdcTriTrigger *, uint32_t))                                                   \
     X(int32_t, hd_haptics_speaker_block, (int32_t, uint8_t *))                                                         \
     X(int32_t, hd_haptics_trigger_block, (int32_t, const uint8_t *, uint8_t *))                                        \
+    X(RenHdcDualSenseDsp *, valve_grip_dsp_create_ex, (int32_t, bool, bool))                                           \
+    X(int32_t, valve_grip_build_report, (RenHdcDualSenseDsp *, uint8_t, uint8_t *))                                    \
+    X(int32_t, valve_grip_mode_tick, (RenHdcDualSenseDsp *, uint8_t, uint64_t, bool, uint8_t *))                       \
+    X(int32_t, valve_grip_mode_off, (uint8_t, uint8_t *))                                                              \
     X(RenHdcXboxRumble *, xbox_rumble_create, (bool))                                                                  \
     X(void, xbox_rumble_destroy, (RenHdcXboxRumble *))                                                                 \
     X(int32_t, xbox_rumble_push_half_sample, (RenHdcXboxRumble *, int64_t, bool, float, float, float, float))         \
@@ -133,8 +137,8 @@ static int64_t at[2];                 /* when each side last sent (0 never) */
 static int quiet[2] = {1, 1};
 static int testing;
 static volatile LONG gain_percent = 100;
-static RenHdcDualSenseDsp *usb_dsp, *bt_dsp;
-static void *usb_pad, *bt_pad;
+static RenHdcDualSenseDsp *usb_dsp, *bt_dsp, *sv_dsp;   /* (sv: a Steam Controller (2026)'s grips) */
+static void *usb_pad, *bt_pad, *sv_pad;
 /* (a DualSense's HD Haptics, the Controls page's row, on by default: its speaker taps and its L2/R2 kick back from the
    same vibration, the motors' heavy hits a little deeper. Off: it plays as RenHDrum 0.4 did, the speaker at 0 and the
    Bluetooth report the plain 0x32) */
@@ -161,6 +165,7 @@ static void feed(int side, float al, float fl, float ah, float fh) {   /* (lk he
     last[side][0] = al, last[side][1] = fl, last[side][2] = ah, last[side][3] = fh, fed[side]++;
     if (usb_dsp) rh.dualsense_dsp_set_half_target(usb_dsp, right, al, fl, ah, fh);
     if (bt_dsp) rh.dualsense_dsp_set_half_target(bt_dsp, right, al, fl, ah, fh);
+    if (sv_dsp) rh.dualsense_dsp_set_half_target(sv_dsp, right, al, fl, ah, fh);
     /* (the Switch engine has no gain of its own: the strength scales what it is given, for testers' runs) */
     const float g = vibration_gain((int)gain_percent);
     const float sal = al * g > 1.0f ? 1.0f : al * g, sah = ah * g > 1.0f ? 1.0f : ah * g;
@@ -199,7 +204,7 @@ void rh_tick(int64_t now, int test, int percent, int hd) {
     for (int s = 0; s < 2; s++)   /* (a side gone quiet: the game stopped sending, and the DSP would hold its value) */
         if (at[s] && !quiet[s] && now - at[s] > RH_STALE_NS) feed(s, 0.0f, RH_FREQ_LOW, 0.0f, RH_FREQ_HIGH), quiet[s] = 1;
     ReleaseSRWLockExclusive(&lk);
-    if (percent != was_percent && bt_dsp) recreate_bt_dsp(percent);
+    if (percent != was_percent && (bt_dsp || sv_dsp)) recreate_bt_dsp(percent);
     if ((hd != 0) != was_hd) {
         hos_log("vibration: a DualSense's HD Haptics (speaker and triggers) %s", hd ? "on" : "off");
         AcquireSRWLockExclusive(&life);   /* (as the cable's open and close: one of them at a time) */
@@ -435,10 +440,19 @@ static DWORD WINAPI bt_main(LPVOID unused) {
     return 0;
 }
 static void recreate_bt_dsp(int percent) {
-    /* (Bluetooth's samples are made inside the report: the strength is the DSP's own volume, 10 to 100 %, which RenHDrum
-       sets only when one is made. Above 100 % stays at 100 %) */
+    /* (Bluetooth's samples, and a Steam Controller's, are made inside the report: the strength is the DSP's own volume, 10
+       to 100 %, which RenHDrum sets only when one is made. Above 100 % stays at 100 %) */
     const int v = percent < 10 ? 10 : percent > 100 ? 100 : percent;
     AcquireSRWLockExclusive(&life);
+    if (sv_dsp) {
+        RenHdcDualSenseDsp *dsp = rh.valve_grip_dsp_create_ex(v, true, true), *old;
+        if (dsp) {
+            AcquireSRWLockExclusive(&lk);
+            old = sv_dsp, sv_dsp = dsp;
+            ReleaseSRWLockExclusive(&lk);
+            rh.dualsense_dsp_destroy(old);
+        }
+    }
     if (bt_dsp) {
         RenHdcDualSenseDsp *dsp = rh.dualsense_dsp_create(v, false), *old;
         if (dsp) {
@@ -503,6 +517,133 @@ void rh_bt_close(void) {
 }
 void *rh_bt_owner(void) { return bt_pad; }
 
+/* ---- a Steam Controller (2026)'s grips: report 0x88 every 3.875 ms on its cable, 7.75 ms over Bluetooth or its dongle,
+   and the 0x86 reports that keep it in that mode, written beside SDL's own. RenHDrum's experimental: built from one
+   person's measurements of the pad (RenHDrum#5) ---- */
+#define RH_SV_TAIL_NS 100000000LL   /* (silent reports sent this long after the last that carried vibration) */
+static void *sv_hid;
+static HANDLE sv_thread;
+static volatile LONG sv_run, sv_failed;
+static uint8_t sv_format;
+static void sv_wait(int64_t ns) {   /* (the periods are under the system's 1 ms sleep: a high-resolution timer, as nn_vi.c's) */
+    static _Thread_local HANDLE timer;
+    static _Thread_local int tried;
+    if (!tried) tried = 1, timer = CreateWaitableTimerExW(NULL, NULL, 0x2 /* HIGH_RESOLUTION */, 0x1F0003 /* ALL_ACCESS */);
+    if (timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(ns / 100 > 0 ? ns / 100 : 1);
+        if (SetWaitableTimerEx(timer, &due, 0, NULL, NULL, NULL, 0)) {
+            WaitForSingleObject(timer, INFINITE);
+            return;
+        }
+    }
+    Sleep((DWORD)((ns + 999999) / 1000000));
+}
+static DWORD WINAPI sv_main(LPVOID unused) {
+    (void)unused;
+    void hos_host_thread_register_self(const char *name);   /* (mkw_glue.c) */
+    hos_host_thread_register_self("vibration (Steam Controller)");
+    const int64_t period = (int64_t)(sv_format == RENHDRUM_VALVE_GRIP_FORMAT_MULAW_8K ? RENHDRUM_VALVE_GRIP_PERIOD_NS_8K
+                                                                                      : RENHDRUM_VALVE_GRIP_PERIOD_NS_4K);
+    uint8_t report[RENHDRUM_VALVE_GRIP_REPORT_SIZE], modes[RENHDRUM_VALVE_GRIP_MODE_REPORTS_SIZE];
+    int64_t next = hos_now_ns(), loud_at = 0;
+    int fails = 0, stalled = 0;
+    while (sv_run) {
+        next += period;
+        int r = -1, m = 0;
+        AcquireSRWLockExclusive(&lk);
+        if (sv_dsp) {
+            r = rh.valve_grip_build_report(sv_dsp, sv_format, report);
+            m = rh.valve_grip_mode_tick(sv_dsp, sv_format, (uint64_t)hos_now_ns(), stalled != 0, modes);
+        }
+        ReleaseSRWLockExclusive(&lk);
+        stalled = 0;
+        const int64_t now = hos_now_ns();
+        /* (its mode: on at the first vibration and every 3 s, at once after a stalled write, off after 100 ms quiet) */
+        if (m == RENHDRUM_VALVE_GRIP_MODE_REPORT_COUNT)
+            for (int k = 0; k < m; k++)
+                if (hos_sdl_hid_write(sv_hid, modes + k * RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE,
+                                      RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE) < 0)
+                    stalled = 1;
+        if (r == 1) loud_at = now;
+        /* (2: RenHDrum skips one for its clock's drift; silent ones only just after the last that played) */
+        if (r >= 0 && r != RENHDRUM_VALVE_GRIP_SKIP && loud_at && now - loud_at < RH_SV_TAIL_NS) {
+            if (hos_sdl_hid_write(sv_hid, report, (int)sizeof report) < 0) {
+                stalled = 1;
+                if (++fails >= 100) {
+                    hos_log("vibration: the Steam Controller's grip reports keep failing: its motors instead");
+                    InterlockedExchange(&sv_failed, 1);
+                    break;
+                }
+            } else {
+                fails = 0;
+            }
+        }
+        if (now > next + 4 * period) next = now;   /* (far behind: start again from now) */
+        if (next > now) sv_wait(next - now);
+    }
+    /* (every way out: its mode off, so it is not left waiting for grip audio) */
+    if (rh.valve_grip_mode_off(sv_format, modes) == RENHDRUM_VALVE_GRIP_MODE_REPORT_COUNT)
+        for (int k = 0; k < RENHDRUM_VALVE_GRIP_MODE_REPORT_COUNT; k++)
+            hos_sdl_hid_write(sv_hid, modes + k * RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE, RENHDRUM_VALVE_GRIP_MODE_REPORT_SIZE);
+    return 0;
+}
+int rh_steam_open(void *pad, const char *hid_path, int cable) {
+    if (!rh_ok || !hid_path || !*hid_path) return 0;
+    AcquireSRWLockExclusive(&life);
+    int ok = 0;
+    if (!closed && !sv_pad) {
+        void *hid = hos_sdl_hid_open(hid_path);
+        const int p = (int)gain_percent;
+        /* (crisp notes on, and RenHDrum's 40 ppm drift compensation, as its guide says) */
+        RenHdcDualSenseDsp *dsp = hid ? rh.valve_grip_dsp_create_ex(p < 10 ? 10 : p > 100 ? 100 : p, true, true) : NULL;
+        if (dsp) {
+            AcquireSRWLockExclusive(&lk);
+            sv_dsp = dsp;
+            ReleaseSRWLockExclusive(&lk);
+            sv_hid = hid, sv_pad = pad;
+            sv_format = cable ? RENHDRUM_VALVE_GRIP_FORMAT_MULAW_8K : RENHDRUM_VALVE_GRIP_FORMAT_MULAW_4K;
+            InterlockedExchange(&sv_run, 1), InterlockedExchange(&sv_failed, 0);
+            sv_thread = CreateThread(NULL, 0, sv_main, NULL, 0, NULL);
+            ok = sv_thread != NULL;
+        }
+        if (!ok) {
+            hos_log("vibration: the Steam Controller's HID device would not open for its grips: its motors instead");
+            AcquireSRWLockExclusive(&lk);
+            sv_dsp = NULL;
+            ReleaseSRWLockExclusive(&lk);
+            if (dsp) rh.dualsense_dsp_destroy(dsp);
+            if (hid) hos_sdl_hid_close(hid);
+            sv_hid = NULL, sv_pad = NULL;
+        } else {
+            hos_log("vibration: the Steam Controller's grips (report 0x88, %s; RenHDrum's experimental)",
+                    cable ? "8 kHz on its cable" : "4 kHz without one");
+        }
+    }
+    ReleaseSRWLockExclusive(&life);
+    return ok;
+}
+int rh_steam_alive(void) { return sv_thread && !sv_failed; }
+static void sv_close_locked(void) {   /* (life held) */
+    HANDLE thread = sv_thread;
+    sv_thread = NULL;
+    InterlockedExchange(&sv_run, 0);
+    if (thread) WaitForSingleObject(thread, 2000), CloseHandle(thread);   /* (it takes lk only, never life) */
+    if (sv_hid) hos_sdl_hid_close(sv_hid);
+    sv_hid = NULL, sv_pad = NULL;
+    AcquireSRWLockExclusive(&lk);
+    RenHdcDualSenseDsp *dsp = sv_dsp;
+    sv_dsp = NULL;
+    ReleaseSRWLockExclusive(&lk);
+    if (dsp) rh.dualsense_dsp_destroy(dsp);
+}
+void rh_steam_close(void) {
+    AcquireSRWLockExclusive(&life);
+    sv_close_locked();
+    ReleaseSRWLockExclusive(&life);
+}
+void *rh_steam_owner(void) { return sv_pad; }
+
 /* ---- an Xbox pad's four motors, a Switch pad's packets ---- */
 int rh_pad_open(void *pad, int backend, int bluetooth, int pro) {
     if (!rh_ok || !pad) return 0;
@@ -565,6 +706,7 @@ void rh_shutdown(void) {
     closed = 1;
     usb_close_locked();
     bt_close_locked();
+    sv_close_locked();
     ReleaseSRWLockExclusive(&life);
     for (int i = 0; i < RH_PADS; i++)
         if (pads[i].pad) rh_pad_close(pads[i].pad);

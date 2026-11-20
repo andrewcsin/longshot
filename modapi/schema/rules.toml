@@ -16,7 +16,6 @@ since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
 method = true
-dispose = true
 doc = """Removes a rule this mod added: it no longer applies from the next frame. Removing it again, or a rule of a \
 mod that stopped, does nothing."""
 params = [{ name = "rule", type = "Rule", doc = "The rule, as `add` returned it." }]

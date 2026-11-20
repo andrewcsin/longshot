@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "1493a8ec335718cd8dc3aa59f1d942e81797a99f1271e5f1f2f4b04f5c308077",
+ "schemaSha256": "a70bfc80f29c1e51076b4307e452a6610c2ae07540e00c6ef22645f42d720a13",
  "version": "0.1",
  "modules": [
   {
@@ -948,7 +948,7 @@
   },
   {
    "name": "Rule",
-   "release": null,
+   "release": "remove",
    "functions": [],
    "events": [],
    "methods": [

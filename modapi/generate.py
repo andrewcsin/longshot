@@ -463,7 +463,7 @@ def load():
         """A [[function]] table: its checks, its params, result and errors. ns is its namespace (None for an
         interface's: its path and feature are its binding's, made when a namespace implements it)."""
         keys(where, f, ["name", "since", "permission", "contexts", "doc"],
-             ["params", "returns", "throws", "cache", "unknown_name", "ts", "method", "dispose"])
+             ["params", "returns", "throws", "cache", "unknown_name", "ts", "method"])
         # (ts: the TypeScript signature, when the generated one cannot say it: generics, as settings.get's typed ids.
         #  Only the types; the bindings, the fake game and the reference keep the schema's)
         ts_sig = f.get("ts")
@@ -581,16 +581,14 @@ def load():
         implied = [NEEDED_ERRORS["argument"], NEEDED_ERRORS["context"]] \
             + ([NEEDED_ERRORS["permission"]] if f["permission"] != "none" else []) \
             + ([NEEDED_ERRORS["feature"]] if ns != ROOT_NS else [])
-        # a method: also a function of its first parameter's handle (actor.info() is actors.info(actor)); dispose: also
-        # that handle's [Symbol.dispose] (a Rule's remove), so `using` ends it
+        # a method: also a function of its first parameter's handle (actor.info() is actors.info(actor)). The one its
+        # handle's `release` names is also that handle's [Symbol.dispose] (a Rule's remove), so `using` ends it: set
+        # (dispose) when the namespace is read, below
         method = f.get("method", False)
-        dispose = f.get("dispose", False)
-        if not isinstance(method, bool) or not isinstance(dispose, bool):
-            fail(where, "method and dispose are true or false")
+        if not isinstance(method, bool):
+            fail(where, "method is true or false")
         if method and (not params or params[0]["type"]["kind"] != "handle" or params[0]["variadic"] or ns is None):
             fail(where, "a method's first parameter is the handle it is a method of (and an interface has no methods)")
-        if dispose and (not method or len(params) != 1):
-            fail(where, "dispose is for a method that takes only its handle")
         path = f["name"] if ns in (ROOT_NS, None) else ns + "." + f["name"]
         return {
             "name": f["name"], "path": path, "since": f["since"], "permission": f["permission"],
@@ -600,7 +598,7 @@ def load():
             "interface": None, "binding": None, "ts": ts_sig, "async": is_async,
             "callback": callbacks[0] if callbacks else None,
             "subscribes": bool(returns and returns["type"]["kind"] == SUBSCRIPTION), "handle": None,
-            "method": params[0]["type"]["name"] if method else None, "dispose": dispose}
+            "method": params[0]["type"]["name"] if method else None, "dispose": False}
 
     # interfaces (types.toml [[interface]]): functions defined once and bound by each namespace that `implements` one,
     # so its bindings are objects (Lua: tables) with the same members, each a plain function (no `this`, no `self`)
@@ -658,11 +656,12 @@ def load():
                 throws.append(NEEDED_ERRORS["stale"])
             fn["throws"] = sorted(set(throws), key=lambda e: [x["name"] for x in s["thrown"]].index(e))
             fns.append(dict(fn, path=lower + "." + fn["name"], feature=None, handle=name))
-        if hd["release"] is not None:
-            rel = next((f for f in fns if f["name"] == hd["release"]), None)
-            if rel is None or rel["params"] or rel["returns"] or rel["permission"] != "none":
-                fail(where, "release '%s' names one of its methods that takes nothing, returns nothing and needs no "
-                     "permission" % hd["release"])
+        # (release names one of these, or a namespace's method of it: checked with the namespaces, below)
+        rel = next((f for f in fns if f["name"] == hd["release"]), None)
+        hd["own_release"] = rel is not None
+        if rel is not None and (rel["params"] or rel["returns"] or rel["permission"] != "none"):
+            fail(where, "release '%s' names one of its methods that takes nothing, returns nothing and needs no "
+                 "permission" % hd["release"])
         evs, eseen = [], set(fseen)
         for j, e in enumerate(h.get("event", [])):
             ew = "%s [[handle.event]] #%d" % (where, j + 1)
@@ -775,10 +774,16 @@ def load():
                 if fn["name"] in [x["name"] for x in h["methods"]]:
                     fail(where, "handle %s already has a method %s" % (h["name"], fn["name"]))
                 h["methods"].append(fn)
-                if fn["dispose"]:
+                if h["release"] == fn["name"] and not h["own_release"]:   # (its release: also its [Symbol.dispose])
+                    if len(fn["params"]) != 1:
+                        fail(where, "handle %s's release %s takes only the handle" % (h["name"], fn["name"]))
                     if h["dispose"]:
                         fail(where, "handle %s's [Symbol.dispose] is already %s" % (h["name"], h["dispose"]))
+                    fn["dispose"] = True
                     h["dispose"] = fn["path"]
+                elif h["release"]:   # (a released handle's other members throw StaleHandleError)
+                    fn["throws"] = sorted(set(fn["throws"]) | {NEEDED_ERRORS["stale"]},
+                                          key=lambda e: [x["name"] for x in s["thrown"]].index(e))
 
         for i, e in enumerate(d.get("event", [])):
             where = "%s [[event]] #%d" % (fname, i + 1)
@@ -870,6 +875,10 @@ def load():
                                    "draft": x["draft"], "readonly": list(x.get("readonly", [])), "claim": claim,
                                    "doc": text(where, x["doc"]), "feature": path})
         s["namespaces"].append(out)
+    for h in s["handles"]:
+        if h["release"] is not None and not h["own_release"] and not h["dispose"]:
+            fail("types.toml [[handle]] %s" % h["name"], "release '%s' names none of its methods (its own, or a "
+                 "namespace's function with method = true that takes only it)" % h["release"])
     for it in s["interfaces"]:
         if not it["bindings"]:
             fail("interface " + it["name"], "no namespace implements it; declare it with its first user")
@@ -2381,8 +2390,8 @@ def emit_header(s):
     w("};\n\n")
     w("const lsapi_handle_type_info lsapi_handle_types[LSAPI_HANDLE_COUNT + 1] = {\n")
     for h in s["handles"]:
-        w("    { %s, %s },\n" % (c_str(h["name"]), "LSAPI_FN_" + c_upper(h["lower"] + "." + h["release"]) if h["release"]
-                               else "-1"))
+        rel = (h["lower"] + "." + h["release"]) if h["own_release"] else h["dispose"]
+        w("    { %s, %s },\n" % (c_str(h["name"]), "LSAPI_FN_" + c_upper(rel) if rel else "-1"))
     w("    { NULL, -1 }\n};\n\n")
     w("const lsapi_filter_info lsapi_filters[LSAPI_FILTER_COUNT + 1] = {\n")
     for x in fls:
@@ -2648,7 +2657,7 @@ def emit_dts(s):
                  "module is the same as that function with the handle first). It is not data: it cannot be stored or "
                  "sent as a `value`."] if not h["release"] else [])
         w(ts_doc(wrap(h["doc"]) + what + ["", "@since %s" % h["since"]], ind))
-        w(ind + "export interface %s%s {\n" % (h["name"], " extends Handle" if h["release"] else ""))
+        w(ind + "export interface %s%s {\n" % (h["name"], " extends Handle" if h["own_release"] else ""))
         w(ind + "  readonly [handleKind]: %s;\n" % json.dumps(h["name"]))
         for f in h["functions"]:
             if f["name"] == h["release"]:

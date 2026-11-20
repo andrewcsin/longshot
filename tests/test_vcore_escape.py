@@ -1,4 +1,4 @@
-"""A guest thread that escaped a long wait for a virtual core (host/hos_thread.c vc_acquire: it runs without one) takes a
+"""A guest thread that escaped a long wait for a virtual core (host/hos_thread.c vc_acquire_as: it runs without one) takes a
 core again after its next block, like every other thread (issue 1929). The actual HosThread, hos_thread_core and the whole
 virtual-core block (from vc_lock to hos_cv_sleep) are compiled with a single-threaded harness: a clock the waits advance,
 no-op locks, a log that counts escapes. Before, hos_vcore_away answered 0 for the escaped thread (it held no core to give
@@ -12,6 +12,12 @@ one runs on and never blocks) is starved, not deadlocked, and must not escape (i
 it goes before every other waiter at the next release of its core and asks the holder to give the core up, whatever the
 holder's priority, so its wait ends in a grant. The same fixture with HOS_VCORE_STARVE_US=0 (the old rule) escapes after
 2 s in both cases. Before the starved time nothing changes: the better waiter still gets the core first.
+
+HOS_VCORE_SERIAL_SPIN, off (unset) and on (=1): a serial thread spins for a core before it sleeps and, back from a
+host-only block (hos_vcore_back), asks a holder as good as itself at once, not after the slice; back from one of the
+guest's own blocks (vc_back_guest) it waits for the slice as before. Off, nothing of it happens. The other thread's turn
+comes while the waiter sleeps or spins (a hook in the sleep and in the clock); vc_lock is never taken twice and a wait for
+a core sleeps with it held.
 
 python -I -B tests/test_vcore_escape.py [--cxx clang++]
 """
@@ -27,7 +33,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 # (env_on, the switches' rule, before the code cut out of the sources: gpu/vk/compat/longshot_env.h)
-ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "longshot_env.h")
+ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 
 
 def block(source, marker):
@@ -47,6 +53,11 @@ HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <emmintrin.h>
+#else
+#define _mm_pause() ((void)0)
+#endif
 typedef void *HANDLE;
 typedef int BOOL;
 typedef unsigned long DWORD;
@@ -55,32 +66,79 @@ typedef struct { void *p; } CONDITION_VARIABLE, *PCONDITION_VARIABLE;
 #define SRWLOCK_INIT {0}
 #define HOS_TLS_SLOTS 64
 typedef struct { uint64_t x[32]; volatile int poll; } Ctx;
+static int bad;
+static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); bad = 1; } }
+static void *vc_lock_at;   /* (vc_lock, set in main: the lock the serial checks are about) */
+static int vc_locked;
 static int64_t now_ns = 1000000000;
-static int64_t hos_now_ns(void) { return now_ns; }
+/* (a serial thread's spin for a core ends by the clock: clock_step moves it on at each read. clock_hook: another thread's
+   turn, once, at the first read made without vc_lock, which is in that spin) */
+static int64_t clock_step;
+static void (*clock_hook)(void);
+static int64_t hos_now_ns(void) {
+    now_ns += clock_step;
+    if (clock_hook && !vc_locked) {
+        void (*f)(void) = clock_hook;
+        clock_hook = 0;
+        f();
+    }
+    return now_ns;
+}
+static int64_t spin_stub;   /* (hos_spin_ns: the calling thread's spin, 0 for none) */
+static int64_t hos_spin_ns(void) { return spin_stub; }
 static volatile int hos_fps_timing;   /* (host/hos_thread.c: the FPS counter's Breakdown off, so no frame-trace times) */
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))   /* (HOS_CHAIN off: host/hos.h) */
-static int escapes_logged, hos_fps_timing;
+static int escapes_logged;
 static void hos_log(const char *fmt, ...) { if (strstr(fmt, "ran without a core")) escapes_logged++; }
 /* (host/profiling.c: the profiling mode off, so a long wait is no event) */
 static const char *hos_profiling_dir(void) { return 0; }
 static void hos_profiling_event(const char *fmt, ...) { (void)fmt; }
 static int hos_cores(void) { return 2; }
 static int sleeps;
-static void (*on_sleep)(void);   /* (what the other threads do during one look: only the test sets it) */
-/* (no other thread runs here, except what on_sleep does: a wait for a core lets the clock go on, 1 ms a look, as the real one
+/* (on_sleep: what the other threads do during each look of a wait for a core: only the test sets it. sleep_hook: another
+   thread's turn, once, while a thread sleeps waiting for a core; cv_hook: the same in any other sleep. watch_kick: a
+   holder's kick as it stands when the waiter first sleeps) */
+static void (*on_sleep)(void), (*sleep_hook)(void), (*cv_hook)(void);
+static volatile int *watch_kick;
+static int kick_at_sleep = -1;
+/* (no other thread runs here but in the hooks: a wait for a core lets the clock go on, 1 ms a look, as the real one
    times out) */
 static BOOL SleepConditionVariableSRW(PCONDITION_VARIABLE cv, PSRWLOCK lk, DWORD ms, unsigned long f) {
-    (void)cv, (void)lk, (void)f;
+    (void)cv, (void)f;
     now_ns += (int64_t)(ms ? ms : 1) * 1000000;
     sleeps++;
-    if (on_sleep) on_sleep();
+    if (lk == vc_lock_at) {
+        check(vc_locked, "a wait for a core sleeps with vc_lock held (the sleep lets it go)");
+        if (watch_kick && kick_at_sleep < 0) kick_at_sleep = *watch_kick;
+        vc_locked = 0;   /* (the other threads' turns, the lock let go as the sleep does) */
+        if (sleep_hook) {
+            void (*h)(void) = sleep_hook;
+            sleep_hook = 0;
+            h();
+        }
+        if (on_sleep) on_sleep();
+        vc_locked = 1;
+    } else if (cv_hook) {
+        void (*h)(void) = cv_hook;
+        cv_hook = 0;
+        h();
+    }
     return 1;
 }
 static void WakeConditionVariable(PCONDITION_VARIABLE cv) { (void)cv; }
-static unsigned locks;
-static void AcquireSRWLockExclusive(PSRWLOCK l) { (void)l; ++locks; }
-static void ReleaseSRWLockExclusive(PSRWLOCK l) { (void)l; }
+static unsigned locks;   /* (every lock taken) */
+static void AcquireSRWLockExclusive(PSRWLOCK l) {
+    ++locks;
+    if (l != vc_lock_at) return;
+    check(!vc_locked, "vc_lock is not taken twice");
+    vc_locked = 1;
+}
+static void ReleaseSRWLockExclusive(PSRWLOCK l) {
+    if (l != vc_lock_at) return;
+    check(vc_locked, "vc_lock is let go by a thread that holds it");
+    vc_locked = 0;
+}
 @STRUCT@
 static HosThread *cur;
 @CORE@
@@ -89,8 +147,29 @@ static SRWLOCK tls_slot_lock = SRWLOCK_INIT;
 static int core_tls_alias_now(void) { return 1; }
 static int hos_thread_wrapper_mask(HosThread *t, uint32_t *out) { (void)t; (void)out; return 0; }
 @VCORES@
-static int bad;
-static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); bad = 1; } }
+static int vc_serial_on(void) {   /* (the switch as this run's environment has it: env_on) */
+    return env_on("HOS_VCORE_SERIAL_SPIN");
+}
+static HosThread *hook_thread;   /* (the thread whose turn a hook is) */
+static void gives_up(void) {
+    HosThread *me = cur;
+    cur = hook_thread;
+    if (hook_thread->vc_held) hos_vcore_away();
+    cur = me;
+}
+static void takes(void) {
+    HosThread *me = cur;
+    cur = hook_thread;
+    hos_vcore_back();
+    cur = me;
+}
+static void owners_ok(const char *where) {
+    for (int c = 0; c < 2; c++)
+        if (vc_owner[c] && vc_owner[c]->vc_held != c + 1) {
+            printf("FAIL: after %s, core %d's slot names a thread that does not hold it\n", where, c);
+            bad = 1;
+        }
+}
 static void thread(HosThread *t, const char *name, int prio, uint64_t mask) {
     memset(t, 0, sizeof *t);
     snprintf(t->name, sizeof t->name, "%s", name);
@@ -166,8 +245,81 @@ static void starvation(int off) {
     check(picked_better && escapes_logged == 0 && sw.vc_held == 2,
           "before the starved time the better waiter gets the core first and the waiter after it");
     on_sleep = NULL;
+    owners_ok("the starvation cases");
+}
+/* HOS_VCORE_SERIAL_SPIN: a serial thread's way back to a core, as this run's environment has the switch */
+static void serial(void) {
+    const int spin_on = vc_serial_on();
+    check(vc_serial_spin == spin_on, "HOS_VCORE_SERIAL_SPIN is read as the environment has it");
+    static HosThread h0, t;
+    SRWLOCK lk = SRWLOCK_INIT;
+    CONDITION_VARIABLE cv = {0};
+
+    /* back from a host-only block (hos_vcore_back) a serial thread asks a holder as good as itself at once; back from one
+       of the guest's own (hos_cv_sleep) it waits for the slice, as every thread does */
+    thread(&h0, "holder0", 16, 1), thread(&t, "serial", 16, 1);
+    memset(vc_owner, 0, sizeof vc_owner), vc_nq = 0;
+    t.serial = 1;
+    cur = &h0; hos_vcore_back();
+    hook_thread = &h0, sleep_hook = gives_up, watch_kick = &h0.vc_kick, kick_at_sleep = -1;
+    cur = &t; hos_vcore_back();
+    check(t.vc_held == 1 && vc_owner[0] == &t, "the serial thread has the core once the holder blocks");
+    check(kick_at_sleep == (spin_on ? 2 : 0),
+          "HOS_VCORE_SERIAL_SPIN: back from a host-only block a serial thread asks a holder as good before it sleeps (off: after the slice)");
+    hook_thread = &h0, cv_hook = takes;   /* (the other thread takes the core while the serial one is in a guest wait) */
+    sleep_hook = gives_up, watch_kick = &h0.vc_kick, kick_at_sleep = -1;
+    hos_cv_sleep(&cv, &lk, 1);
+    check(t.vc_held == 1 && vc_owner[0] == &t, "the serial thread has the core again after its guest wait");
+    check(kick_at_sleep == 0, "back from a guest wait a serial thread does not ask a holder as good before the slice");
+    watch_kick = 0;
+    owners_ok("a serial thread's blocks");
+
+    /* the serial thread's spin: a holder that blocks within it hands the core over, and the thread never sleeps */
+    thread(&h0, "holder0", 16, 1), thread(&t, "serial", 16, 1);
+    memset(vc_owner, 0, sizeof vc_owner);
+    t.serial = 1;
+    cur = &h0; hos_vcore_back();
+    spin_stub = 20000, clock_step = 1000;
+    hook_thread = &h0, clock_hook = gives_up, sleep_hook = gives_up;
+    int s0 = sleeps;
+    memset(&vc_st, 0, sizeof vc_st), vc_st.since = now_ns;   /* (the 5 s line not due within this wait) */
+    cur = &t; hos_vcore_back();
+    check(t.vc_held == 1 && vc_owner[0] == &t && vc_nq == 0, "the serial thread has the core the holder gave up");
+    check(sleeps == s0 + (spin_on ? 0 : 1),
+          "HOS_VCORE_SERIAL_SPIN: a core freed within a serial thread's spin is taken without a sleep (off: it sleeps at once)");
+    check(vc_st.spun == (spin_on ? 1 : 0), "the wait counts as one a serial thread's spin ended");
+    clock_hook = 0, sleep_hook = 0;
+
+    /* a spin that runs out ends in the sleep, and the grant comes there */
+    thread(&h0, "holder0", 16, 1), thread(&t, "serial", 16, 1);
+    memset(vc_owner, 0, sizeof vc_owner);
+    t.serial = 1;
+    cur = &h0; hos_vcore_back();
+    hook_thread = &h0, sleep_hook = gives_up;
+    s0 = sleeps;
+    const int64_t n0 = now_ns;
+    cur = &t; hos_vcore_back();
+    check(t.vc_held == 1 && sleeps == s0 + 1, "a serial thread whose spin runs out sleeps, and is given the core there");
+    check(now_ns - n0 >= 1000000 + (spin_on ? 20000 : 0), "after the whole of its spin");
+    spin_stub = 0, clock_step = 0;
+    owners_ok("a serial thread's spin");
+
+    /* a thread that is not serial neither spins nor asks before the slice, either way */
+    thread(&h0, "holder0", 16, 1), thread(&t, "other", 16, 1);
+    memset(vc_owner, 0, sizeof vc_owner);
+    cur = &h0; hos_vcore_back();
+    spin_stub = 20000, clock_step = 1000;
+    hook_thread = &h0, sleep_hook = gives_up, watch_kick = &h0.vc_kick, kick_at_sleep = -1;
+    s0 = sleeps;
+    cur = &t; hos_vcore_back();
+    check(t.vc_held == 1 && sleeps == s0 + 1 && kick_at_sleep == 0,
+          "a thread that is not serial sleeps at once and asks a holder as good only after the slice");
+    spin_stub = 0, clock_step = 0, watch_kick = 0;
+    owners_ok("a thread that is not serial");
 }
 int main(int argc, char **argv) {
+    (void)argv;
+    vc_lock_at = &vc_lock;
     if (argc > 1) {   /* the old rule: HOS_VCORE_STARVE_US=0 */
         starvation(1);
         if (!bad) puts("ok");
@@ -238,6 +390,7 @@ int main(int argc, char **argv) {
     cur = &u;
     check(hos_vcore_away() == 0, "a thread that never escaped and holds no core takes none after a block");
     starvation(0);
+    serial();
     if (!bad) puts("ok");
     return bad;
 }
@@ -264,15 +417,20 @@ def main():
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
         subprocess.run([compiler, "-std=c++17", "-O1", "-w", "-include", ENV_ON_H, str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
                        timeout=120)
-        result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
-        print(result.stdout, end="")
-        old = subprocess.run([str(exe), "old"], capture_output=True, text=True, timeout=30,
-                             env={**os.environ, "HOS_VCORE_STARVE_US": "0"})
-        print(old.stdout, end="")
-        if result.returncode or "ok" not in result.stdout:
-            raise SystemExit("a starved thread escapes, or an escaped thread does not take a core again (issues 262, 1929)")
-        if old.returncode or "ok" not in old.stdout:
-            raise SystemExit("with HOS_VCORE_STARVE_US=0 the fixture no longer shows the old escape (issue 262)")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
+        for config in ({}, {"HOS_VCORE_SERIAL_SPIN": "1"}):   # (the switch off, its default, and on)
+            mode = ", ".join(name + "=" + value for name, value in config.items()) or "the defaults"
+            result = subprocess.run([str(exe)], env=dict(env, **config), capture_output=True, text=True, timeout=30)
+            print(mode + ":", result.stdout, end="")
+            if result.returncode or "ok" not in result.stdout:
+                raise SystemExit("FAIL with %s: a starved thread escapes, an escaped thread does not take a core again (issues "
+                                 "262, 1929), or a serial thread's way back to a core is not as HOS_VCORE_SERIAL_SPIN has it" % mode)
+            old = subprocess.run([str(exe), "old"], capture_output=True, text=True, timeout=30,
+                                 env=dict(env, HOS_VCORE_STARVE_US="0", **config))
+            print(mode + ", HOS_VCORE_STARVE_US=0:", old.stdout, end="")
+            if old.returncode or "ok" not in old.stdout:
+                raise SystemExit("FAIL with %s: with HOS_VCORE_STARVE_US=0 the fixture no longer shows the old escape (issue 262)"
+                                 % mode)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,8 @@ import tempfile
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
+# (env_on, the switches' rule, before the code cut out of the source: gpu/vk/compat/longshot_env.h)
+ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 
 
 def block(source, marker):
@@ -44,6 +46,11 @@ HARNESS = r"""
 #include <chrono>
 #include <mutex>
 #include <thread>
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <emmintrin.h>
+#else
+#define _mm_pause() ((void)0)
+#endif
 typedef void *HANDLE;
 typedef int BOOL;
 typedef unsigned long DWORD;
@@ -54,6 +61,7 @@ typedef struct { void *p; } CONDITION_VARIABLE, *PCONDITION_VARIABLE;
 typedef struct { uint64_t x[32]; volatile int poll; } Ctx;
 static int64_t now_ns = 1000000000;
 static int64_t hos_now_ns(void) { return now_ns; }
+static int64_t hos_spin_ns(void) { return 0; }   /* (HOS_VCORE_SERIAL_SPIN: no serial thread here) */
 enum { HOS_CHAIN_WAIT = 1, HOS_CHAIN_WOKE, HOS_CHAIN_SIGNAL, HOS_CHAIN_SLEEP, HOS_CHAIN_AWAKE, HOS_CHAIN_PRESENT };
 #define HOS_CHAIN(kind, key) ((void)(kind), (void)(key))
 static void hos_log(const char *fmt, ...) { (void)fmt; }
@@ -253,12 +261,15 @@ def main():
         (folder / "fixture.cpp").write_text(fixture, encoding="utf-8")
         exe = folder / ("fixture.exe" if os.name == "nt" else "fixture")
         flags = ["-pthread"] if os.name != "nt" else []
-        subprocess.run([compiler, "-std=c++17", "-O1", "-w", *flags, str(folder / "fixture.cpp"), "-o", str(exe)],
-                       check=True, timeout=120)
-        result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
-        print(result.stdout, end="")
-        if result.returncode or "ok" not in result.stdout:
-            raise SystemExit("the virtual-core mask/TLS checks failed")
+        subprocess.run([compiler, "-std=c++17", "-O1", "-w", "-include", ENV_ON_H, *flags, str(folder / "fixture.cpp"),
+                        "-o", str(exe)], check=True, timeout=120)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
+        for config in ({}, {"HOS_VCORE_SERIAL_SPIN": "1"}):   # (the vcore block's switches: none changes these rules)
+            mode = ", ".join(name + "=" + value for name, value in config.items()) or "the defaults"
+            result = subprocess.run([str(exe)], env=dict(env, **config), capture_output=True, text=True, timeout=30)
+            print(mode + ":", result.stdout, end="")
+            if result.returncode or "ok" not in result.stdout:
+                raise SystemExit("the virtual-core mask/TLS checks failed with " + mode)
 
 
 if __name__ == "__main__":

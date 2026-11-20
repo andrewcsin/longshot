@@ -117,6 +117,7 @@ static void hos_log(const char *fmt, ...) { (void)fmt; logged++; }
 static void hos_vcore_yield(void) { core_yields++; }
 static int hos_vcore_away(void) { aways++; return 1; }
 static void hos_vcore_back(void) { backs++; }
+static void vc_back_guest(void) { backs++; }   /* (a guest sleep's way back: HOS_VCORE_SERIAL_SPIN's vc_back_guest) */
 static void sleep_ns(int64_t ns, int guest);
 
 @PROCS@

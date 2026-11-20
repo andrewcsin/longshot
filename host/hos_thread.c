@@ -45,7 +45,7 @@ struct HosThread {
     uint32_t kernel_handle;
     HANDLE wake;
     /* virtual cores (HOS_VCORES): the core held + 1 (0: none), the last one, a better waiter's request, queued, and
-       whether it has run without one since an escape (vc_acquire; until its next block, hos_vcore_away, or the next
+       whether it has run without one since an escape (vc_acquire_as; until its next block, hos_vcore_away, or the next
        hos_vcore_back); vc_starved: waiting longer than HOS_VCORE_STARVE_US (it goes first at the next release) */
     int vc_held, vc_last, vc_queued, vc_escaped, vc_starved;
     volatile int vc_kick;
@@ -115,6 +115,7 @@ static void pin_by_core(HosThread *t) {
     (void)t;
 #endif
 }
+static void vc_back_guest(void);
 #if !defined(__EMSCRIPTEN__)
 static void vc_note_mask_change(HosThread *t);
 static int vc_mask_changed(uint64_t old_mask, uint64_t new_mask);
@@ -522,7 +523,7 @@ void hos_thread_wait(HosThread *t, int64_t timeout_ns, int *timed_out) {
 #endif
     const int away = hos_vcore_away();
     *timed_out = WaitForSingleObject(t->wake, ms) == WAIT_TIMEOUT;
-    if (away) hos_vcore_back();
+    if (away) vc_back_guest();
     HOS_CHAIN(HOS_CHAIN_WOKE, wake_chain_key(t));
 }
 void hos_thread_wake(HosThread *t) {
@@ -561,7 +562,7 @@ Ctx *hos_boot_main_thread(uint64_t stack_size) {
     t->ctx.x[31] = (t->stack + stack_size) & ~15ULL;
     cur = t;
     track(t);
-    hos_vcore_back();   /* (virtual cores: before any guest code) */
+    vc_back_guest();   /* (virtual cores: before any guest code) */
     return &t->ctx;
 }
 
@@ -577,7 +578,7 @@ static DWORD WINAPI thread_main(void *p) {
     c->x[31] = (t->stack + t->stack_size) & ~15ULL;
     A64Fn f = a64_lookup(t->entry);
     if (!f) hos_fatal(c, "thread %s: entry %#llx is not a function", t->name, (unsigned long long)t->entry);
-    hos_vcore_back();   /* (virtual cores: before any guest code) */
+    vc_back_guest();   /* (virtual cores: before any guest code) */
     if (hos_trace) hos_log("thread start: entry %#llx arg %#llx", (unsigned long long)t->entry, (unsigned long long)t->arg);
     /* What the SDK's own thread entry does before the thread function (see build.py thread_hooks): nnmusl's start
        hook gives the thread its TLS (thread pointer with the DTV at TP+8, every module's TLS block) and leaves the
@@ -654,7 +655,7 @@ void hos_thread_join(HosThread *t) {
         hos_log("thread %s: joining %s for 10 s", self ? hos_thread_name(self) : "?", t->name);
         WaitForSingleObject(t->handle, INFINITE);
     }
-    if (away) hos_vcore_back();
+    if (away) vc_back_guest();
 }
 
 /* (longshot) The frame trace's main-thread columns (RX_VK_FRAME_TRACE, through MkwVkHost thread_times): the thread named name's
@@ -1247,7 +1248,8 @@ static void sleep_away(int64_t ns, int guest) {
     HOS_CHAIN(HOS_CHAIN_SLEEP, (uint64_t)ns);
     const int away = hos_vcore_away();
     sleep_ns(ns, guest);
-    if (away) hos_vcore_back();
+    if (away && guest) vc_back_guest();
+    else if (away) hos_vcore_back();   /* (hos_sleep_ns: host-only work, HOS_VCORE_SERIAL_SPIN) */
     HOS_CHAIN(HOS_CHAIN_AWAKE, (uint64_t)ns);
 }
 void hos_sleep_ns(int64_t ns) { sleep_away(ns, 0); }
@@ -1506,7 +1508,7 @@ static int present_poll(Ctx *c, int64_t ns) {
         for (int i = 0; i < 64; i++) _mm_pause();
         hos_nvn_event_value(ev, &v);
     }
-    if (away) hos_vcore_back();
+    if (away) vc_back_guest();
     return 1;
 }
 /* (longshot) The FPS counter's Breakdown (gpu/vk/vk_fps.cpp, through MkwVkHost slept_ns): the time slept in OoT's present poll
@@ -1818,7 +1820,15 @@ static SRWLOCK vc_lock = SRWLOCK_INIT;
 static HosThread *vc_owner[8];
 static HosThread *vc_queue[1024];
 static int vc_nq;
-static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, boosts, long_waits, since; } vc_st;
+static struct { int64_t takes, waits, wait_ns, max_ns, escapes, kicks, yields, spun, boosts, long_waits, since; } vc_st;
+/* (longshot) HOS_VCORE_SERIAL_SPIN=1 (an experiment, off: not measured yet). Off, the frame's serial threads
+   (hos_thread_serial) wait for a core as every thread does. On, such a thread spins hos_spin_ns() for the core before it
+   sleeps on vc_cv, so a holder that blocks within the spin hands the core over with no wake-up; and back from a host-only
+   block (hos_vcore_back: the other files' way back, around a submission's replay, a present, a file read) it asks a
+   holder as good as itself to give the core up at once, not after HOS_VCORE_SLICE_US: on the console the thread would not
+   have lost its core there. Back from one of the guest's own blocks (vc_back_guest) the slice stays. Read once, at the
+   first wait for a core (vc_acquire_as) */
+static int vc_serial_spin = -1;
 
 int hos_vcores_on(void) {
     static int on = -1;
@@ -1924,14 +1934,16 @@ static void vc_note_mask_change(HosThread *t) {
     }
     ReleaseSRWLockExclusive(&vc_lock);
 }
+/* holding vc_lock; vc_held last, with a release: a serial thread's spin for a core reads it without the lock
+   (HOS_VCORE_SERIAL_SPIN) */
 static void vc_take(HosThread *t, int c) {
     vc_owner[c] = t;
-    t->vc_held = c + 1;
     t->vc_last = c + 1;
     __atomic_store_n(&t->vc_kick, 0, __ATOMIC_RELAXED);
     t->vc_starved = 0;
     t->vc_held_at = hos_now_ns(), t->vc_kick_at = 0;
     vc_sync_tls(t, c);
+    __atomic_store_n(&t->vc_held, c + 1, __ATOMIC_RELEASE);
 }
 static void vc_dequeue(HosThread *t) {
     for (int i = 0; i < vc_nq; i++)
@@ -1967,11 +1979,13 @@ static void vc_grant(int c, HosThread *by) {
 static void vc_stats_locked(int64_t now) {
     if (!vc_st.since) vc_st.since = now;
     if (now - vc_st.since < 5000000000LL) return;
+    char spun[80] = "";   /* (HOS_VCORE_SERIAL_SPIN: the waits that ended in a serial thread's spin) */
+    if (vc_serial_spin > 0) snprintf(spun, sizeof spun, "; %lld of the waits ended in a serial thread's spin", (long long)vc_st.spun);
     hos_log("vcores: %lld takes, %lld waits (mean %.0f us, longest %.1f ms, %lld over HOS_VCORE_LOG_MS), %lld kicks, %lld yields, "
-            "%lld starved grants, %lld escapes in %.0f s",
+            "%lld starved grants, %lld escapes in %.0f s%s",
             (long long)vc_st.takes, (long long)vc_st.waits, vc_st.waits ? vc_st.wait_ns / 1e3 / vc_st.waits : 0.0,
             vc_st.max_ns / 1e6, (long long)vc_st.long_waits, (long long)vc_st.kicks, (long long)vc_st.yields,
-            (long long)vc_st.boosts, (long long)vc_st.escapes, (now - vc_st.since) / 1e9);
+            (long long)vc_st.boosts, (long long)vc_st.escapes, (now - vc_st.since) / 1e9, spun);
     memset(&vc_st, 0, sizeof vc_st);
     vc_st.since = now;
 }
@@ -2023,14 +2037,24 @@ static void vc_long_wait(HosThread *t, int64_t waited, int how, unsigned m) {
     hos_profiling_event("vcore_wait %.1f ms from %lld: %s (priority %d) waited for a core: %s; the cores it may use now:%s",
                         waited / 1e6, (long long)(now - waited), t->name, t->priority, by, who);
 }
-static void vc_acquire(HosThread *t) {
+/* t takes a core, waiting for one if it must. owed: t is back from a host-only block (hos_vcore_back), not from one of the
+   guest's own (vc_back_guest) or a yield: HOS_VCORE_SERIAL_SPIN, above */
+static void vc_acquire_as(HosThread *t, int owed) {
     static int64_t esc_better = -1, esc_eq, slice, starve;
     if (esc_better < 0) {
+        if (vc_serial_spin < 0) {
+            vc_serial_spin = env_on("HOS_VCORE_SERIAL_SPIN");
+            if (vc_serial_spin)
+                hos_log("vcores: the serial threads spin for a core, and ask for one at once after a host-only block "
+                        "(HOS_VCORE_SERIAL_SPIN)");
+        }
         esc_eq = vc_env_ns("HOS_VCORE_ESCAPE_EQ_US", 2000000);
         esc_better = vc_env_ns("HOS_VCORE_ESCAPE_US", 2000000);
         slice = vc_env_ns("HOS_VCORE_SLICE_US", 2000);
         starve = vc_env_ns("HOS_VCORE_STARVE_US", 1000000);
     }
+    const int serial = vc_serial_spin && __atomic_load_n(&t->serial, __ATOMIC_RELAXED);
+    int64_t spin_ns = serial ? hos_spin_ns() : 0;   /* (t is the calling thread: its own spin, 0 with HOS_SPIN_US=0) */
     AcquireSRWLockExclusive(&vc_lock);
     vc_st.takes++;
     int c = vc_free_for(t);
@@ -2058,14 +2082,15 @@ static void vc_acquire(HosThread *t) {
            HOS_VCORE_SLICE_US (2000) of waiting, a holder as good as t does too (a time slice: Horizon would leave
            it running, but its threads never run two at once on one core, which the game's per-core data needs); once
            t is starved (HOS_VCORE_STARVE_US), the worst holder there is, whatever its priority. The holder sees the
-           request at its next nn::os call or SVC, or at a loop header (the interrupt polls) */
+           request at its next nn::os call or SVC, or at a loop header (the interrupt polls). (HOS_VCORE_SERIAL_SPIN: a
+           serial thread back from a host-only block does not wait for the slice) */
         const unsigned m = vc_allowed(t);
         HosThread *worst = NULL;
         for (int k = 0; k < vc_cores(); k++) {
             HosThread *h = vc_owner[k];
             if ((m >> k & 1) && h && h->priority > t->priority && (!worst || h->priority > worst->priority)) worst = h;
         }
-        if (!worst && hos_now_ns() - t0 > slice)
+        if (!worst && ((owed && serial) || hos_now_ns() - t0 > slice))
             for (int k = 0; k < vc_cores() && !worst; k++)
                 if ((m >> k & 1) && vc_owner[k] && vc_owner[k]->priority == t->priority) worst = vc_owner[k];
         if (!worst && t->vc_starved)
@@ -2080,6 +2105,24 @@ static void vc_acquire(HosThread *t) {
                 vc_st.kicks++;
             }
             vc_wake_holder(worst);   /* (also repairs a request whose interrupt was already taken) */
+        }
+        if (spin_ns > 0) {
+            /* (HOS_VCORE_SERIAL_SPIN) once, before the first sleep, with the lock let go: t is queued, so a release gives
+               it the core under the lock (vc_grant: vc_held set last; the wake-up finds nobody asleep and is not needed).
+               The look at vc_held under the lock after the spin is the one the sleep's loop makes: no grant is missed */
+            const int64_t end = hos_now_ns() + spin_ns;
+            spin_ns = 0;
+            ReleaseSRWLockExclusive(&vc_lock);
+            for (int got = 0; !got;) {
+                for (int i = 0; i < 16 && !(got = __atomic_load_n(&t->vc_held, __ATOMIC_ACQUIRE)); i++) _mm_pause();
+                if (!got && hos_now_ns() >= end) break;
+            }
+            AcquireSRWLockExclusive(&vc_lock);
+            if (t->vc_held) {
+                vc_st.spun++;
+                how = 0;
+                break;
+            }
         }
         SleepConditionVariableSRW(&t->vc_cv, &vc_lock, 1, 0);
         if (t->vc_held) {   /* granted by a release */
@@ -2128,6 +2171,8 @@ static void vc_acquire(HosThread *t) {
     vc_stats_locked(hos_now_ns());
     ReleaseSRWLockExclusive(&vc_lock);
 }
+/* (hos_vcore_back's: the way back from a host-only block) */
+static void vc_acquire(HosThread *t) { vc_acquire_as(t, 1); }
 static void vc_release_locked(HosThread *t) {
     const int c = t->vc_held - 1;
     vc_owner[c] = NULL;
@@ -2170,7 +2215,7 @@ static void vc_yield(HosThread *t, int strict) {
 #ifdef TRACY_ENABLE
         HT_SCOPE("vcore yield");
 #endif
-        vc_acquire(t);
+        vc_acquire_as(t, 0);
     }
 }
 /* 1 when the caller is to take a core again after its block (hos_vcore_back): it gave its core up, or it has run without
@@ -2189,6 +2234,8 @@ int hos_vcore_away(void) {
     vc_release(t);
     return 1;
 }
+/* what the other files call around host-only work (a submission's replay, a present, a file read): vc_acquire, which
+   asks as one back from a host-only block (HOS_VCORE_SERIAL_SPIN) */
 void hos_vcore_back(void) {
     HosThread *t = cur;
     if (!hos_vcores_on() || !t) return;
@@ -2198,6 +2245,16 @@ void hos_vcore_back(void) {
     t->vc_escaped = 0;
     if (t->away_at) t->blocked_total += hos_now_ns() - t->away_at, t->away_at = 0;
     if (!t->vc_held) vc_acquire(t);
+}
+/* hos_vcore_back for the guest's own blocks, all in this file: its sleeps, its waits (hos_cv_sleep, hos_thread_wait), a
+   join, a thread's start. The console blocks there too, so a holder as good as the thread keeps the core for its slice
+   (HOS_VCORE_SERIAL_SPIN) */
+static void vc_back_guest(void) {
+    HosThread *t = cur;
+    if (!hos_vcores_on() || !t) return;
+    t->vc_escaped = 0;   /* (as hos_vcore_back) */
+    if (t->away_at) t->blocked_total += hos_now_ns() - t->away_at, t->away_at = 0;
+    if (!t->vc_held) vc_acquire_as(t, 0);
 }
 /* Lifted code calls this from its interrupt polls with the loop's guest registers still in host registers (a64_poll_cur,
    mkw_glue.c: the poll hands over no context, so the compiler need not spill them). It, and everything it calls, must never
@@ -2226,7 +2283,7 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 #endif
     if (away) {
         ReleaseSRWLockExclusive((PSRWLOCK)lk);
-        hos_vcore_back();
+        vc_back_guest();
         AcquireSRWLockExclusive((PSRWLOCK)lk);
     }
     return r;
@@ -2235,6 +2292,7 @@ int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
 int hos_vcores_on(void) { return 0; }
 int hos_vcore_away(void) { return 0; }
 void hos_vcore_back(void) {}
+static void vc_back_guest(void) {}
 void hos_vcore_checkpoint(void) {}
 void hos_vcore_yield(void) {}
 int hos_cv_sleep(void *cv, void *lk, unsigned ms) {

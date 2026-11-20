@@ -278,6 +278,7 @@ The memory budget and its `vk: budget:` lines are in [architecture](architecture
 | `HOS_VCORES=0` | No virtual cores |
 | `HOS_CORES=<1..8>` | The cores the game sees (6) |
 | `HOS_RESERVE_CORE=0/1` | Keep a core for the replay (one is kept with 8 or more logical processors, but none on Windows CPUs whose L3 caches differ, unless `=1`) |
+| `HOS_VCORE_SERIAL_SPIN=1` | Experiment, off: the frame's serial threads (`hos_thread_serial`) spin for a virtual core (`HOS_SPIN_US`) before they sleep, and back from host-only work (a present, a file read) ask a holder of equal priority for the core at once instead of after `HOS_VCORE_SLICE_US` |
 | `HOS_AB=<switch>=<value>[,<s>[,<warm-up s>]]` | Alternate a switch within one run for an A/B ([developing](../developing.md#an-ab-within-one-run)) |
 
 ### Movies

@@ -14,6 +14,9 @@ Generated (each names the schema's SHA-256 in its first lines, so a stale copy i
     host/modapi/ui_js.h                           a module the host ships as JavaScript (longshot/ui's reconciler,
                                                   modapi/ui/runtime.js) as a C string; its sha256 is the source's
     modapi/packages/mod-tools/lib/ui-runtime.js   the same source, for the fake game
+    host/modapi/together_js.h                     longshot/mods, longshot/net and longshot/worker's source
+                                                  (modapi/together/runtime.js) as a C string
+    modapi/packages/mod-tools/lib/together-runtime.js   the same source, for the fake game
 
 The format is described in docs/modding/api-schema.md#the-schema. Standard library only (tomllib: Python 3.11 or later).
 """

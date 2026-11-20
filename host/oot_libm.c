@@ -3,26 +3,48 @@
    Off unless the switch is set. 1: the host answer. A value starting with c: run the host answer and the
    lifted function, log the first result difference per function, and keep the lifted result.
 
-   Float state: FPCR.FZ becomes MXCSR flush-to-zero and denormals-are-zero (the compare used both; the fast
-   float regions set flush-to-zero only). FPCR rounding is mapped onto MXCSR. A NaN the function made up
-   (no NaN input) is rewritten to the Arm default NaN, except atan2f, whose made-up NaN already matches.
-   powf, fmodf and atan2f also quiet a NaN input: a signalling second operand wins when the first is not
-   signalling; otherwise the first NaN, quieted. powf does that only on its x + y arms. These bits match
-   prove_harness.c; the two must stay the same. FPSR and NZCV are left as the caller had them; check mode
-   logs when the lifted function changes them, apart from the result.
+   Returning 0 runs the game's own routine. The host answers only when every one of these holds:
+   - this CPU has FMA, AVX, AVX2, OSXSAVE, and XCR0's XMM and YMM bits (the maths objects are x86-64-v3);
+   - FPCR is 0, or only FZ (bit 24);
+   - FPSR already has every sticky flag the lifted family can raise (LIBM_FPSR_NEED);
+   - no input is a NaN, and the host result is not a NaN;
+   - when FZ is set, no input is denormal and the result's magnitude is at least twice the smallest normal
+     (a double, for acos). Arm flushes a tiny result before rounding and x86 after, so those stay with the game.
+   Anything else, including a check-mode call that would have been declined, returns 0 before the lifted body
+   is entered here, so the splice runs that body once.
+
+   When the host does answer, MXCSR is exactly 0x1F80, or 0x1F80|0x8040 when FZ is set (flush-to-zero and
+   denormals-are-zero, the environment the compare used), and it is restored before the return. FPSR and NZCV
+   are left as the caller had them. With LIBM_FPSR_NEED already set that matches the game: the lifted bodies
+   and the soft-float only OR those bits. Check mode still logs the first FPSR or NZCV change per function.
 
    The sources are host/libm (Arm optimized-routines 23.01 and musl 1.2.5), compiled with contraction on and
    -march=x86-64-v3. atanf is linked because atan2f calls it. The game's atanf, tanf, round, the hardware
-   square roots and the unproven double exports stay lifted. */
+   square roots and the unproven double exports stay lifted.
+
+   Every function in this file is baseline x86-64. The v3 maths live in other objects and are called only
+   after the CPU check, so a machine without those features takes the return-0 path instead of faulting. */
 #include "hos.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
+#include <cpuid.h>
 #ifndef LONGSHOT_ENV_H
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
 #include <xmmintrin.h>
+
+#if defined(__clang__) || defined(__GNUC__)
+#define LIBM_BASE __attribute__((target("arch=x86-64")))
+#else
+#define LIBM_BASE
+#endif
+
+/* The line has to start with the hook macro: nx2/entry_hooks.py matches that. The attribute stays on the
+   definition so the CPU check itself never uses an AVX instruction. */
+#undef ENTRY_HOOK_SYM_FN
+#define ENTRY_HOOK_SYM_FN(sym) LIBM_BASE int entry_sym_##sym(Ctx *c, A64Fn fn)
 
 float libm_or_sinf(float);
 float libm_or_cosf(float);
@@ -44,11 +66,17 @@ enum {
     LM_FMODF, LM_ATAN2F, LM_ACOS, LM_ACOSF
 };
 
+/* IOC 0x01, DZC 0x02, OFC 0x04, UFC 0x08, IXC 0x10, IDC 0x80. The lifted soft-float ORs 1, 2, 4, 8, 16,
+   20 (OFC|IXC) and 128, and the function bodies only OR. Nothing clears FPSR. Requiring the whole set
+   already be set means an OR leaves the register unchanged. longshot-dev/libm-rewrite.md has the scan. */
+enum { LIBM_FPSR_NEED = 0x9f };
+
 static int libm_mode_now = -1;
+static int libm_cpu_now = -1;
 static _Thread_local int libm_inside;
 static uint32_t libm_said_diff, libm_said_flag;
 
-static int libm_mode(void) {
+LIBM_BASE static int libm_mode(void) {
     int m = __atomic_load_n(&libm_mode_now, __ATOMIC_RELAXED);
     if (m < 0) {
         const char *v = getenv("HOS_NATIVE_LIBM");
@@ -61,66 +89,74 @@ static int libm_mode(void) {
     return m;
 }
 
-static int libm_nan32(uint32_t u) { return (u & 0x7fffffffu) > 0x7f800000u; }
-static int libm_nan64(uint64_t u) { return (u & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL; }
-static int libm_sig32(uint32_t u) { return libm_nan32(u) && (u & 0x00400000u) == 0; }
-
-/* Quiet a NaN input the way the measured pairs do. Same bits as prove_harness.c. */
-static uint32_t libm_prop2(uint32_t a, uint32_t b) {
-    if (libm_sig32(b) && !libm_sig32(a)) return b | 0x00400000u;
-    if (libm_nan32(a)) return a | 0x00400000u;
-    return b | 0x00400000u;
-}
-/* True only for the `return x + y` arms in or/powf.c. A NaN base with a finite exponent is x*x. */
-static int libm_pow_add(uint32_t ix, uint32_t iy) {
-    if ((2u * iy - 1u) >= (2u * 0x7f800000u - 1u)) {
-        if (2u * iy == 0) return libm_sig32(ix);
-        if (ix == 0x3f800000u) return libm_sig32(iy);
-        if ((2u * ix > 2u * 0x7f800000u) || (2u * iy > 2u * 0x7f800000u)) return 1;
+/* 1 when the CPU can run the x86-64-v3 maths objects. Cached. 0 means every later call returns 0. */
+LIBM_BASE static int libm_cpu(void) {
+    int ok = __atomic_load_n(&libm_cpu_now, __ATOMIC_RELAXED);
+    if (ok >= 0) return ok;
+    unsigned a, b, c, d;
+    int pass = 0;
+    /* CPUID.1:ECX — FMA bit 12, OSXSAVE bit 27, AVX bit 28. CPUID.7:EBX — AVX2 bit 5. */
+    if (__get_cpuid(1, &a, &b, &c, &d) &&
+        (c & ((1u << 12) | (1u << 27) | (1u << 28))) == ((1u << 12) | (1u << 27) | (1u << 28)) &&
+        __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & (1u << 5))) {
+        unsigned lo, hi;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+        /* XCR0 bit 1 is XMM, bit 2 is YMM. Both have to be enabled or an AVX instruction faults. */
+        if ((lo & 6u) == 6u) pass = 1;
     }
-    return 0;
-}
-static uint32_t libm_fix_pow(uint32_t y, uint32_t a, uint32_t b) {
-    if (!libm_nan32(y)) return y;
-    if (libm_nan32(a) || libm_nan32(b)) return libm_pow_add(a, b) ? libm_prop2(a, b) : y;
-    return 0x7fc00000u;
-}
-static uint32_t libm_fix_fmod(uint32_t y, uint32_t a, uint32_t b) {
-    if (!libm_nan32(y)) return y;
-    if (libm_nan32(a) || libm_nan32(b)) return libm_prop2(a, b);
-    return 0x7fc00000u;
-}
-static uint32_t libm_fix_atan(uint32_t y, uint32_t a, uint32_t b) {
-    if (libm_nan32(y) && (libm_nan32(a) || libm_nan32(b))) return libm_prop2(a, b);
-    return y;
+    int unset = -1;
+    __atomic_compare_exchange_n(&libm_cpu_now, &unset, pass, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    return __atomic_load_n(&libm_cpu_now, __ATOMIC_RELAXED);
 }
 
-/* Arm 00 nearest, 01 +inf, 10 -inf, 11 zero. x86 bits 14:13 are 00 nearest, 01 -inf, 10 +inf, 11 zero. */
-static unsigned libm_begin(const Ctx *c) {
+LIBM_BASE static int libm_nan32(uint32_t u) { return (u & 0x7fffffffu) > 0x7f800000u; }
+LIBM_BASE static int libm_nan64(uint64_t u) { return (u & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL; }
+/* Exponent field 0 and a nonzero fraction. A zero is not a denormal. */
+LIBM_BASE static int libm_denorm32(uint32_t u) {
+    u &= 0x7fffffffu;
+    return u != 0 && u < 0x00800000u;
+}
+LIBM_BASE static int libm_denorm64(uint64_t u) {
+    u &= 0x7fffffffffffffffULL;
+    return u != 0 && u < 0x0010000000000000ULL;
+}
+/* |x| < 2 * smallest normal. That threshold is included: f32 2^-125 is 0x01000000, f64 2^-1021 is
+   0x0020000000000000. A zero result is below it. */
+LIBM_BASE static int libm_tiny32(uint32_t u) { return (u & 0x7fffffffu) < 0x01000000u; }
+LIBM_BASE static int libm_tiny64(uint64_t u) { return (u & 0x7fffffffffffffffULL) < 0x0020000000000000ULL; }
+
+LIBM_BASE static int libm_fz(const Ctx *c) { return ((uint32_t)c->fpcr & 0x01000000u) != 0; }
+
+/* FPCR 0, or exactly bit 24. Rounding, default-NaN, AH, FIZ, and any other bit decline. */
+LIBM_BASE static int libm_fpcr_ok(const Ctx *c) {
+    return ((uint32_t)c->fpcr & ~0x01000000u) == 0;
+}
+LIBM_BASE static int libm_fpsr_ok(const Ctx *c) {
+    return ((uint32_t)c->fpsr & LIBM_FPSR_NEED) == LIBM_FPSR_NEED;
+}
+
+LIBM_BASE static unsigned libm_begin(const Ctx *c) {
     unsigned old = _mm_getcsr();
-    uint32_t arm = ((uint32_t)c->fpcr >> 22) & 3u;
-    uint32_t x86 = arm == 1u ? 2u : arm == 2u ? 1u : arm;
-    uint32_t fz = ((uint32_t)c->fpcr & 0x01000000u) ? 0x8040u : 0u;
-    _mm_setcsr((old & ~0xE040u) | 0x1F80u | fz | (x86 << 13));
+    _mm_setcsr(0x1F80u | (libm_fz(c) ? 0x8040u : 0u));
     return old;
 }
 
-static void libm_put_f32(Ctx *c, uint32_t y) {
+LIBM_BASE static void libm_put_f32(Ctx *c, uint32_t y) {
     c->vreg[0][0] = y;
     c->vreg[0][1] = 0;
 }
-static void libm_put_f64(Ctx *c, uint64_t y) {
+LIBM_BASE static void libm_put_f64(Ctx *c, uint64_t y) {
     c->vreg[0][0] = y;
     c->vreg[0][1] = 0;
 }
 
-static void libm_diff(int id, const char *name, uint64_t native, uint64_t lifted) {
+LIBM_BASE static void libm_diff(int id, const char *name, uint64_t native, uint64_t lifted) {
     if (libm_said_diff & (1u << id)) return;
     libm_said_diff |= 1u << id;
     hos_log("oot: libm: %s result differs: native %#" PRIx64 " lifted %#" PRIx64 " (the lifted result is kept)",
             name, native, lifted);
 }
-static void libm_flag(int id, const char *name, Ctx *c, uint64_t fpsr, uint8_t n, uint8_t z, uint8_t cv, uint8_t vv) {
+LIBM_BASE static void libm_flag(int id, const char *name, Ctx *c, uint64_t fpsr, uint8_t n, uint8_t z, uint8_t cv, uint8_t vv) {
     if (c->fpsr == fpsr && c->n == n && c->z == z && c->c == cv && c->v == vv) return;
     if (libm_said_flag & (1u << id)) return;
     libm_said_flag |= 1u << id;
@@ -129,7 +165,7 @@ static void libm_flag(int id, const char *name, Ctx *c, uint64_t fpsr, uint8_t n
             name, fpsr, c->fpsr, n, z, cv, vv, c->n, c->z, c->c, c->v);
 }
 
-static int libm_check_f32(Ctx *c, A64Fn lifted, int id, const char *name, uint32_t out) {
+LIBM_BASE static int libm_check_f32(Ctx *c, A64Fn lifted, int id, const char *name, uint32_t out) {
     uint64_t fpsr = c->fpsr;
     uint8_t n = c->n, z = c->z, cv = c->c, vv = c->v;
     libm_inside = 1;
@@ -141,7 +177,7 @@ static int libm_check_f32(Ctx *c, A64Fn lifted, int id, const char *name, uint32
     return 1;
 }
 
-static uint32_t libm_call1(const Ctx *c, float (*fn)(float), uint32_t x) {
+LIBM_BASE static uint32_t libm_call1(const Ctx *c, float (*fn)(float), uint32_t x) {
     unsigned old = libm_begin(c);
     float xf, yf;
     memcpy(&xf, &x, 4);
@@ -149,12 +185,10 @@ static uint32_t libm_call1(const Ctx *c, float (*fn)(float), uint32_t x) {
     _mm_setcsr(old);
     uint32_t y;
     memcpy(&y, &yf, 4);
-    if (libm_nan32(y) && !libm_nan32(x)) y = 0x7fc00000u;
     return y;
 }
 
-static uint32_t libm_call2(const Ctx *c, float (*fn)(float, float), uint32_t a, uint32_t b,
-                           uint32_t (*fix)(uint32_t, uint32_t, uint32_t)) {
+LIBM_BASE static uint32_t libm_call2(const Ctx *c, float (*fn)(float, float), uint32_t a, uint32_t b) {
     unsigned old = libm_begin(c);
     float af, bf, yf;
     memcpy(&af, &a, 4);
@@ -163,30 +197,37 @@ static uint32_t libm_call2(const Ctx *c, float (*fn)(float, float), uint32_t a, 
     _mm_setcsr(old);
     uint32_t y;
     memcpy(&y, &yf, 4);
-    return fix(y, a, b);
+    return y;
 }
 
-static int libm_unary(Ctx *c, A64Fn lifted, float (*fn)(float), int id, const char *name) {
+LIBM_BASE static int libm_unary(Ctx *c, A64Fn lifted, float (*fn)(float), int id, const char *name) {
     if (libm_inside) return 0;
     int m = libm_mode();
-    if (!m) return 0;
-    uint32_t out = libm_call1(c, fn, (uint32_t)c->vreg[0][0]);
-    if (m == LIBM_ON) { libm_put_f32(c, out); return 1; }
-    return libm_check_f32(c, lifted, id, name, out);
+    if (!m || !libm_cpu() || !libm_fpcr_ok(c) || !libm_fpsr_ok(c)) return 0;
+    uint32_t x = (uint32_t)c->vreg[0][0];
+    int fz = libm_fz(c);
+    if (libm_nan32(x) || (fz && libm_denorm32(x))) return 0;
+    uint32_t y = libm_call1(c, fn, x);
+    if (libm_nan32(y) || (fz && libm_tiny32(y))) return 0;
+    if (m == LIBM_ON) { libm_put_f32(c, y); return 1; }
+    return libm_check_f32(c, lifted, id, name, y);
 }
 
-static int libm_binary(Ctx *c, A64Fn lifted, float (*fn)(float, float),
-                       uint32_t (*fix)(uint32_t, uint32_t, uint32_t), int id, const char *name) {
+LIBM_BASE static int libm_binary(Ctx *c, A64Fn lifted, float (*fn)(float, float), int id, const char *name) {
     if (libm_inside) return 0;
     int m = libm_mode();
-    if (!m) return 0;
+    if (!m || !libm_cpu() || !libm_fpcr_ok(c) || !libm_fpsr_ok(c)) return 0;
     /* s0 is v0's low 32 bits, s1 is v1's. ldp s0, s1 is how the game's pair calls were measured. */
-    uint32_t out = libm_call2(c, fn, (uint32_t)c->vreg[0][0], (uint32_t)c->vreg[1][0], fix);
-    if (m == LIBM_ON) { libm_put_f32(c, out); return 1; }
-    return libm_check_f32(c, lifted, id, name, out);
+    uint32_t a = (uint32_t)c->vreg[0][0], b = (uint32_t)c->vreg[1][0];
+    int fz = libm_fz(c);
+    if (libm_nan32(a) || libm_nan32(b) || (fz && (libm_denorm32(a) || libm_denorm32(b)))) return 0;
+    uint32_t y = libm_call2(c, fn, a, b);
+    if (libm_nan32(y) || (fz && libm_tiny32(y))) return 0;
+    if (m == LIBM_ON) { libm_put_f32(c, y); return 1; }
+    return libm_check_f32(c, lifted, id, name, y);
 }
 
-ENTRY_HOOK_SYM_FN(powf) { return libm_binary(c, fn, libm_or_powf, libm_fix_pow, LM_POWF, "powf"); }
+ENTRY_HOOK_SYM_FN(powf) { return libm_binary(c, fn, libm_or_powf, LM_POWF, "powf"); }
 ENTRY_HOOK_SYM_FN(expf) { return libm_unary(c, fn, libm_or_expf, LM_EXPF, "expf"); }
 ENTRY_HOOK_SYM_FN(exp2f) { return libm_unary(c, fn, libm_or_exp2f, LM_EXP2F, "exp2f"); }
 ENTRY_HOOK_SYM_FN(sinf) { return libm_unary(c, fn, libm_or_sinf, LM_SINF, "sinf"); }
@@ -194,15 +235,17 @@ ENTRY_HOOK_SYM_FN(cosf) { return libm_unary(c, fn, libm_or_cosf, LM_COSF, "cosf"
 ENTRY_HOOK_SYM_FN(logf) { return libm_unary(c, fn, libm_or_logf, LM_LOGF, "logf"); }
 ENTRY_HOOK_SYM_FN(log2f) { return libm_unary(c, fn, libm_or_log2f, LM_LOG2F, "log2f"); }
 ENTRY_HOOK_SYM_FN(log10f) { return libm_unary(c, fn, libm_mu_log10f, LM_LOG10F, "log10f"); }
-ENTRY_HOOK_SYM_FN(fmodf) { return libm_binary(c, fn, libm_mu_fmodf, libm_fix_fmod, LM_FMODF, "fmodf"); }
-ENTRY_HOOK_SYM_FN(atan2f) { return libm_binary(c, fn, libm_mu_atan2f, libm_fix_atan, LM_ATAN2F, "atan2f"); }
+ENTRY_HOOK_SYM_FN(fmodf) { return libm_binary(c, fn, libm_mu_fmodf, LM_FMODF, "fmodf"); }
+ENTRY_HOOK_SYM_FN(atan2f) { return libm_binary(c, fn, libm_mu_atan2f, LM_ATAN2F, "atan2f"); }
 ENTRY_HOOK_SYM_FN(acosf) { return libm_unary(c, fn, libm_mu_acosf, LM_ACOSF, "acosf"); }
 
 ENTRY_HOOK_SYM_FN(acos) {
     if (libm_inside) return 0;
     int m = libm_mode();
-    if (!m) return 0;
+    if (!m || !libm_cpu() || !libm_fpcr_ok(c) || !libm_fpsr_ok(c)) return 0;
     uint64_t a = c->vreg[0][0];
+    int fz = libm_fz(c);
+    if (libm_nan64(a) || (fz && libm_denorm64(a))) return 0;
     unsigned old = libm_begin(c);
     double ad, yd;
     memcpy(&ad, &a, 8);
@@ -210,7 +253,7 @@ ENTRY_HOOK_SYM_FN(acos) {
     _mm_setcsr(old);
     uint64_t y;
     memcpy(&y, &yd, 8);
-    if (libm_nan64(y) && !libm_nan64(a)) y = 0x7ff8000000000000ULL;
+    if (libm_nan64(y) || (fz && libm_tiny64(y))) return 0;
     if (m == LIBM_ON) { libm_put_f64(c, y); return 1; }
     uint64_t fpsr = c->fpsr;
     uint8_t n = c->n, z = c->z, cv = c->c, vv = c->v;
@@ -225,11 +268,13 @@ ENTRY_HOOK_SYM_FN(acos) {
 ENTRY_HOOK_SYM_FN(sincosf) {
     if (libm_inside) return 0;
     int m = libm_mode();
-    if (!m) return 0;
+    if (!m || !libm_cpu() || !libm_fpcr_ok(c) || !libm_fpsr_ok(c)) return 0;
     float *sp = hos_guest_range(c->x[0], 4);
     float *cp = hos_guest_range(c->x[1], 4);
     if (!sp || !cp) return 0;
     uint32_t x = (uint32_t)c->vreg[0][0];
+    int fz = libm_fz(c);
+    if (libm_nan32(x) || (fz && libm_denorm32(x))) return 0;
     unsigned old = libm_begin(c);
     float xf, s, co;
     memcpy(&xf, &x, 4);
@@ -238,8 +283,7 @@ ENTRY_HOOK_SYM_FN(sincosf) {
     uint32_t sb, cb;
     memcpy(&sb, &s, 4);
     memcpy(&cb, &co, 4);
-    if (libm_nan32(sb) && !libm_nan32(x)) sb = 0x7fc00000u;
-    if (libm_nan32(cb) && !libm_nan32(x)) cb = 0x7fc00000u;
+    if (libm_nan32(sb) || libm_nan32(cb) || (fz && (libm_tiny32(sb) || libm_tiny32(cb)))) return 0;
     if (m == LIBM_ON) {
         memcpy(sp, &sb, 4);
         HOS_WRITTEN(sp, 4);

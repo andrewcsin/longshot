@@ -1,7 +1,9 @@
-"""The libm entry hooks (host/oot_libm.c): the switch, the NaN rewrite, the MXCSR map, check mode, and the splice.
+"""The libm entry hooks (host/oot_libm.c): the switch, the decline rules, check mode, and the splice.
 
 The maths themselves are compared to the game by longshot-dev/libm-rewrite-tools/prove.py. Here the vendored
-functions are stubs, so the wrapper can be checked without a game. python -I -B tests/test_libm_hooks.py
+functions are stubs, so the wrapper can be checked without a game. A NaN, a disallowed FPCR, a missing FPSR
+bit, a denormal input under flush-to-zero, or a tiny flush-to-zero result makes the hook return 0.
+python -I -B tests/test_libm_hooks.py
 """
 import os
 import subprocess
@@ -71,9 +73,10 @@ static uint32_t u32(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 float libm_or_sinf(float x) {
     stub_calls++;
     saw_mxcsr = _mm_getcsr();
-    /* 1.0 makes an x86 NaN the wrapper must turn into the Arm default.
-       0x7fc00001 is already a NaN: the stub's own NaN must pass through. */
-    if (u32(x) == 0x3f800000u || u32(x) == 0x7fc00001u) return f32(0xffc00000u);
+    uint32_t u = u32(x);
+    if (u == 0x3e800000u) return f32(0x00800000u); /* below twice the smallest normal */
+    if (u == 0x3e000000u) return f32(0x01000000u); /* exactly twice the smallest normal */
+    if (u == 0x3f800000u) return f32(0xffc00000u); /* a NaN result: the hook must decline */
     return x;
 }
 float libm_or_cosf(float x) { stub_calls++; return x; }
@@ -155,25 +158,33 @@ int main(int argc, char **argv) {
     _mm_setcsr(0x1F80u);
     memset(&ctx, 0, sizeof ctx);
     ctx.vreg[0][0] = 0x40000000ull; /* 2.0 */
+    ctx.fpsr = 0x9f; /* every sticky flag the family can raise, already set */
     int ret = 0;
     if (!strcmp(which, "off")) ret = entry_sym_sinf(&ctx, lifted_zero);
     else if (!strcmp(which, "on")) ret = entry_sym_sinf(&ctx, lifted_zero);
     else if (!strcmp(which, "nan")) { ctx.vreg[0][0] = 0x3f800000ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
     else if (!strcmp(which, "nan-in")) { ctx.vreg[0][0] = 0x7fc00001ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "fz")) { ctx.fpcr = 0x01000000ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
     else if (!strcmp(which, "fz-rp")) { ctx.fpcr = 0x01000000ull | (1ull << 22); ret = entry_sym_sinf(&ctx, lifted_zero); }
     else if (!strcmp(which, "rm")) { ctx.fpcr = 2ull << 22; ret = entry_sym_sinf(&ctx, lifted_zero); }
     else if (!strcmp(which, "rz")) { ctx.fpcr = 3ull << 22; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "dn")) { ctx.fpcr = 1ull << 25; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "bit0")) { ctx.fpcr = 1; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "fpsr0")) { ctx.fpsr = 0; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "denorm-fz")) { ctx.fpcr = 0x01000000ull; ctx.vreg[0][0] = 1; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "denorm-rn")) { ctx.vreg[0][0] = 1; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "tiny-fz")) { ctx.fpcr = 0x01000000ull; ctx.vreg[0][0] = 0x3e800000ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
+    else if (!strcmp(which, "bound-fz")) { ctx.fpcr = 0x01000000ull; ctx.vreg[0][0] = 0x3e000000ull; ret = entry_sym_sinf(&ctx, lifted_zero); }
     else if (!strcmp(which, "pow")) {
         ctx.vreg[0][0] = 0x3f800000ull; ctx.vreg[1][0] = 0x40000000ull;
         ret = entry_sym_powf(&ctx, lifted_zero);
     }
     else if (!strcmp(which, "pow-quiet")) {
-        /* quiet first, signalling second: the add arm returns the quieted second */
+        /* a NaN input: the game's routine answers, the stub is not called */
         ctx.vreg[0][0] = 0x7fecd745ull; ctx.vreg[1][0] = 0x7f9b07fcull;
         ret = entry_sym_powf(&ctx, lifted_zero);
     }
     else if (!strcmp(which, "pow-keep")) {
-        /* signalling NaN base, finite exponent: x*x, so the stub's bits stay */
         ctx.vreg[0][0] = 0xffad344bull; ctx.vreg[1][0] = 0x4b71368full;
         ret = entry_sym_powf(&ctx, lifted_zero);
     }
@@ -202,6 +213,7 @@ int main(int argc, char **argv) {
         ret = entry_sym_atan2f(&ctx, lifted_zero);
     }
     else if (!strcmp(which, "acos")) { ctx.vreg[0][0] = 0x4000000000000000ull; ret = entry_sym_acos(&ctx, lifted_zero); }
+    else if (!strcmp(which, "acos-on")) { ctx.vreg[0][0] = 0x3ff0000000000000ull; ret = entry_sym_acos(&ctx, lifted_zero); }
     else if (!strcmp(which, "check-diff")) ret = entry_sym_sinf(&ctx, lifted_zero);
     else if (!strcmp(which, "check-flag")) ret = entry_sym_sinf(&ctx, lifted_same);
     else if (!strcmp(which, "reenter")) ret = entry_sym_sinf(&ctx, lifted_reenter);
@@ -314,56 +326,63 @@ def wrapper(exe):
     if "host maths on" not in on["log"]:
         fail("no on log: " + on["log"])
 
-    nan = run_case(exe, "nan", {"HOS_NATIVE_LIBM": "1"})
-    if nan["s0"] != "7fc00000" or nan["ret"] != "1":
-        fail("NaN sign: " + str(nan))
-    nan_in = run_case(exe, "nan-in", {"HOS_NATIVE_LIBM": "1"})
-    if nan_in["s0"] != "ffc00000":
-        fail("a NaN input was rewritten: " + str(nan_in))
+    def declined(name, got, calls, s0):
+        if got["ret"] != "0" or got["calls"] != calls or got["s0"] != s0 or got["restored"] != "1f80":
+            fail(name + ": " + str(got))
 
-    fz = run_case(exe, "fz-rp", {"HOS_NATIVE_LIBM": "1"})
-    if fz["mxcsr"] != "dfc0":
-        fail("FZ and round-up MXCSR %s" % fz["mxcsr"])
-    rm = run_case(exe, "rm", {"HOS_NATIVE_LIBM": "1"})
-    if rm["mxcsr"] != "3f80":
-        fail("round-down MXCSR %s" % rm["mxcsr"])
-    rz = run_case(exe, "rz", {"HOS_NATIVE_LIBM": "1"})
-    if rz["mxcsr"] != "7f80":
-        fail("round-toward-zero MXCSR %s" % rz["mxcsr"])
+    nan = run_case(exe, "nan", {"HOS_NATIVE_LIBM": "1"})
+    declined("NaN result", nan, "1", "3f800000")
+    nan_in = run_case(exe, "nan-in", {"HOS_NATIVE_LIBM": "1"})
+    declined("NaN input", nan_in, "0", "7fc00001")
+
+    fz = run_case(exe, "fz", {"HOS_NATIVE_LIBM": "1"})
+    if fz["ret"] != "1" or fz["calls"] != "1" or fz["s0"] != "40000000" or fz["mxcsr"] != "9fc0":
+        fail("FZ only: " + str(fz))
+    for name in ("fz-rp", "rm", "rz", "dn", "bit0"):
+        got = run_case(exe, name, {"HOS_NATIVE_LIBM": "1"})
+        declined(name, got, "0", "40000000")
+    fpsr0 = run_case(exe, "fpsr0", {"HOS_NATIVE_LIBM": "1"})
+    declined("clear FPSR", fpsr0, "0", "40000000")
+    dfz = run_case(exe, "denorm-fz", {"HOS_NATIVE_LIBM": "1"})
+    declined("denormal under FZ", dfz, "0", "1")
+    drn = run_case(exe, "denorm-rn", {"HOS_NATIVE_LIBM": "1"})
+    if drn["ret"] != "1" or drn["calls"] != "1" or drn["s0"] != "1":
+        fail("denormal with FZ clear: " + str(drn))
+    tiny = run_case(exe, "tiny-fz", {"HOS_NATIVE_LIBM": "1"})
+    declined("tiny FZ result", tiny, "1", "3e800000")
+    bound = run_case(exe, "bound-fz", {"HOS_NATIVE_LIBM": "1"})
+    if bound["ret"] != "1" or bound["s0"] != "1000000" or bound["mxcsr"] != "9fc0":
+        fail("twice the smallest normal: " + str(bound))
 
     powf = run_case(exe, "pow", {"HOS_NATIVE_LIBM": "1"})
-    # 0x3f800000 xor 0x40000000
-    if powf["s0"] != "7f800000" or powf["v1"] != "40000000":
+    # 0x3f800000 xor 0x40000000, an infinity, still answered
+    if powf["ret"] != "1" or powf["s0"] != "7f800000" or powf["v1"] != "40000000":
         fail("powf args: " + str(powf))
     pq = run_case(exe, "pow-quiet", {"HOS_NATIVE_LIBM": "1"})
-    if pq["s0"] != "7fdb07fc":
-        fail("powf quieted the wrong NaN: " + str(pq))
+    declined("powf NaN input", pq, "0", "7fecd745")
     pk = run_case(exe, "pow-keep", {"HOS_NATIVE_LIBM": "1"})
-    if pk["s0"] != "7fc00123":
-        fail("powf rewrote an x*x NaN: " + str(pk))
+    declined("powf NaN base", pk, "0", "ffad344b")
     pi = run_case(exe, "pow-invalid", {"HOS_NATIVE_LIBM": "1"})
-    if pi["s0"] != "7fc00000":
-        fail("powf invalid NaN: " + str(pi))
+    declined("powf NaN result", pi, "1", "bf800000")
     fq = run_case(exe, "fmod-quiet", {"HOS_NATIVE_LIBM": "1"})
-    if fq["s0"] != "7fdb07fc":
-        fail("fmodf quieted the wrong NaN: " + str(fq))
+    declined("fmodf NaN input", fq, "0", "7fecd745")
     fi = run_case(exe, "fmod-invalid", {"HOS_NATIVE_LIBM": "1"})
-    if fi["s0"] != "7fc00000":
-        fail("fmodf invalid NaN: " + str(fi))
+    declined("fmodf NaN result", fi, "1", "3f800000")
     atan = run_case(exe, "atan2", {"HOS_NATIVE_LIBM": "1"})
     # both lanes were read and y is the first argument
-    if atan["s0"] != "3f804000":
+    if atan["ret"] != "1" or atan["s0"] != "3f804000":
         fail("atan2f args: " + str(atan))
     aq = run_case(exe, "atan2-quiet", {"HOS_NATIVE_LIBM": "1"})
-    if aq["s0"] != "7fdb07fc":
-        fail("atan2f quieted the wrong NaN: " + str(aq))
+    declined("atan2f NaN input", aq, "0", "7fecd745")
     am = run_case(exe, "atan2-made", {"HOS_NATIVE_LIBM": "1"})
-    if am["s0"] != "ffc00000":
-        fail("atan2f rewrote a made-up NaN: " + str(am))
+    declined("atan2f NaN result", am, "1", "8069524f")
 
     acos = run_case(exe, "acos", {"HOS_NATIVE_LIBM": "1"})
-    if acos["v0"] != "7ff8000000000000":
-        fail("acos NaN: " + str(acos))
+    if acos["ret"] != "0" or acos["calls"] != "1" or acos["v0"] != "4000000000000000" or acos["restored"] != "1f80":
+        fail("acos NaN result: " + str(acos))
+    ac = run_case(exe, "acos-on", {"HOS_NATIVE_LIBM": "1"})
+    if ac["ret"] != "1" or ac["calls"] != "1" or ac["v0"] != "3ff0000000000000":
+        fail("acos finite: " + str(ac))
 
     diff = run_case(exe, "check-diff", {"HOS_NATIVE_LIBM": "check"})
     if diff["ret"] != "1" or diff["s0"] != "0" or "result differs" not in diff["log"]:

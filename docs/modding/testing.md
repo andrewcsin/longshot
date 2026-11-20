@@ -1,0 +1,133 @@
+# Testing your mod: the fake game and the real game
+
+A mod's tests are one file format, run in two places:
+
+| | The fake game | The real game |
+|---|---|---|
+| Command | `longshot-mod test` | `longshot-mod test --game <game folder>` |
+| What runs it | Node, with the fake game (`@longshot/mod-tools`) | Longshot itself, in its test mode |
+| Needs | Node 22, no game, no dump | the game, a save, a few minutes |
+| `game` is | a `FakeGame`: you set up any state (actors, hits, texts) | the game, through the API: you reach a state by playing |
+| Good for | every change, in seconds | confirming the mod does what it should in the game |
+
+Write each test once. Most tests can run in both places; the setup API below is how a test gets to the state it
+needs in either. A test that needs something only the fake game can make (a made-up actor, a hit of exactly 4) says so,
+and runs only there.
+
+## A test file
+
+Tests live in `test/*.test.ts` (or `.js`). The default export maps each test's name to a function, or to an object with
+options:
+
+```ts
+import type { Tests } from "@longshot/mod-tools";
+
+export default {
+  // in both places: the save loaded, then a teleport and a look at what the mod logged
+  "logs the map it enters": async (game, assert) => {
+    await game.loadSave("kokiri-start");
+    await game.teleport("HyruleField_Child");
+    await game.waitFor(() => game.logs.some((l) => l.text === "entered HyruleField_Child"), 300);
+  },
+
+  // the fake game only: it makes up an actor and hits it
+  "counts a hit": { fake: true, run: async (game, assert) => {
+    game.enterMap("test-field").setActor("deku", { type: "Enemy_DekuBaba", life: 8, maxLife: 8 });
+    await game.frames(1);
+    game.damage({ target: "deku", hit: 4 });
+    await game.frames(1);
+    assert.equal(game.logs.at(-1)?.text, "deku: 4 left");
+  } },
+
+  // the real game only, and a minute at most (in game frames)
+  "lights a bomb": { game: true, timeout: 3600, run: async (game, assert) => { /* ... */ } },
+
+  // not run, with the reason in the results
+  "casts a ray": { skip: "world.ray is not in this build", run: async () => {} },
+} satisfies Tests;
+```
+
+| Option | Meaning |
+|---|---|
+| `fake: true` | runs only in the fake game (the real game reports it skipped: "fake game only") |
+| `game: true` | runs only in the real game (the fake game reports it skipped: "real game only") |
+| `timeout` | the frames the test may take in the real game (default 3600, a minute at 60 fps) |
+| `skip` | never runs; the reason is reported |
+
+Inside a test, `game.isReal` tells the two apart, and `game.skip("why")` ends a test as skipped (a feature the build
+lacks: `if (!game.hasFeature("world.ray")) game.skip("world.ray is not in this build")`).
+
+Import only types from `@longshot/mod-tools` in a test (`import type`): the game has no Node. A test may import your
+mod's own modules (`../src/format.js`); the game's build of the tests points them at the built files.
+
+## The setup API
+
+The same calls in both places. In the fake game they set its state; in the real game they act through the API and the
+controller, and wait for the game to answer.
+
+| Call | The fake game | The real game |
+|---|---|---|
+| `await game.loadSave(name)` | Link where the repository save puts him (`kokiri-start`: Kokiri Forest, child, 3 hearts) | goes on once in play when the run started from that save (`--save name`); skipped otherwise. The game cannot load a save on request |
+| `await game.teleport(map, position?)` | `enterMap(map)`, then Link placed | the Debug tab's teleport to the destination with that map, the load waited for, then `player.setPosition` |
+| `await game.setPosition(pos)` | Link placed | `player.setPosition`, two frames waited |
+| `await game.switchAge(age)` | the map entered at that age | the Debug tab's Switch age, the reload waited for |
+| `await game.press(button, frames = 6)` | the button held on the fake pad | held through a filter on what the game reads (`input.pad.intercept`) |
+| `game.hold(button, frames)`, `game.release()` | held from the next frame, not waited for | the same |
+| `await game.replay(script)` | a replay played on the fake pad | the same replay, frame for frame |
+| `await game.record(frames)` | what the game read, as a replay | what the player holds (before any filter, so not the setup API's own presses): play a route once by hand, replay it in a test |
+| `await game.waitFor(event \| predicate, frames = 600, filter?)` | an event's next payload (`"actors.damaged"`, `"game.mapLoaded"`, `"game.textShown"`), or a predicate's first truthy value | the same, subscribed through the API |
+| `game.state()`, `game.player()`, `game.actors(query?)` | the fake game's state | `game.state()`, `player.state()`, `actors.list()` |
+| `game.give(item, count?)` | as `items.grant` would (your mod must hold `items.grant` there) | `items.grant` (the runner holds it) |
+| `game.setFlag(name, value)`, `game.flag(name)` | the fake game's flags | `game.flags.set` / `get` |
+| `game.setPlayer({ life, rupees, position })` | Link's fields | `player.set`, `player.setPosition` |
+| `game.logs`, `game.faults` | your mod's log and faults | your mod's last log lines and faults since the test began (the last 50 the game keeps) |
+| `await game.frames(n)`, `await game.start()` | steps the fake game | waits `n` frames; `start()` waits for play |
+
+A replay is `HOS_INPUT_SCRIPT`'s names timed in game frames: `"<at>:<input>[+<input>...][/<frames>],..."` (frames 6
+when left out). Inputs: `A B X Y L R ZL ZR PLUS MINUS LS RS LEFT UP RIGHT DOWN`, the sticks at their edge `LUP LDOWN LLEFT
+LRIGHT RUP RDOWN RLEFT RRIGHT`, an axis `LX=0.5` (`LY= RX= RY=`, -1 to 1). `"0:LUP/90,100:A"` walks forward for a second
+and a half, then presses A. Or give the steps: `[{ at: 0, frames: 90, left: { x: 0, y: 1 } }, { at: 100, buttons: ["a"] }]`.
+
+What the real game refuses: the fake game's own helpers (`setActor`, `damage`, `enterMap`, `setState`, `showText`,
+`setHeld`, `game.ui`, `game.input`, `game.camera`, the storage and slot helpers, `addMod`, ...). They throw
+`FakeOnlyError: game.setActor: fake game only`, so a test that uses them by mistake fails at once and says why.
+
+## Running your tests in the game
+
+```sh
+longshot-mod test --game ~/Games/Longshot                     # Linux
+longshot-mod test --game "C:\Games\Longshot" --save kokiri-start
+```
+
+It builds your mod (`dist/`) and your tests (`dist/test/`), starts the game in its test mode and prints the results the
+way a fake-game run does. You can also start the test mode yourself:
+
+```sh
+./longshot --mod-tests ~/mods/my-mod          # or HOS_MOD_TESTS=~/mods/my-mod ./longshot
+```
+
+In its test mode the game:
+
+- loads that mod alone (or every mod of a folder of mods), from where it is, in [dev mode](dev.md), granted what its
+  manifest lists, with a mod list of the run's own (`modcache/mod-tests/mods.json`: your own `mods.json` is not touched);
+- loads your newest save, as Skip title screen does, and waits until Link is in play;
+- runs each test file of `dist/test/` (a plain JavaScript mod's `test/`) in a script runtime of the runner's own,
+  beside your mod's, with a mod's budgets: a test that runs too long faults, fails, and the next one runs;
+- writes `logs/mod-tests/results.json` and `logs/mod-tests/junit.xml` in the game folder, and quits: exit code 0 when
+  every test passed, 1 when one failed, 2 when the run did not finish (`HOS_MOD_TESTS_TIMEOUT`, 3600 s).
+
+The tests share one playthrough, in file and name order: each test reaches its own state with the setup API rather
+than counting on the one before. They play the game for real: use a save you can lose, and keep a test's changes small
+(a test that gives items or sets flags changes that save only if the game saves it).
+
+`--save <name>` names the save the run starts from, for `game.loadSave(name)`: with `longshot-mod test --game` outside
+a Longshot checkout it only tells the game which save you loaded (`HOS_MOD_TESTS_SAVE`); load that save yourself, so
+it is the newest. Inside a Longshot checkout, the run goes through `dev.py game-tests` instead, which starts the game
+from a copy of the repository's save ([the repository suite](../dev/game-tests.md)).
+
+## What a result says
+
+`results.json` holds every mod's tests: `{ "passed", "failed", "skipped", "exit", "mods": [{ "mod", "tests": [{ "file",
+"name", "status", "message", "stack", "frames", "ms" }] }] }`, with `status` one of `passed`, `failed` (an assertion),
+`error` (a throw, a timeout, a fault) and `skipped`. A mod that did not start has an `error` and no tests. `junit.xml`
+is the same as JUnit XML, one testsuite a mod, for CI tools.

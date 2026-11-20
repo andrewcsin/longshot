@@ -260,6 +260,11 @@ longshot-mod types             # writes longshot-env.d.ts from mod.json's requir
 ```
 
 Without an install, from a Longshot checkout: `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/heart-log`.
+
+The same test files run in the real game too: `longshot-mod test --game <game folder>` starts the game in its test mode
+and prints the results the same way. A test reaches the state it needs through the setup API (`game.loadSave`,
+`game.teleport`, `game.press`, `game.waitFor`, ...), which both places have; one that needs the fake game's own helpers
+marks itself `{ fake: true, run }`. [Testing your mod](testing.md) has all of it.
 It needs Node 22 or later (a mod that uses `using` itself needs Node 24, whose JavaScript has it; TypeScript compiled
 for an older target turns `using` into calls that work on 22), and for a TypeScript mod a compiler: the mod's
 `typescript` after `npm install`, or Node 22.13 or later ([the compiler](#building)). TypeScript tests and the `src/`

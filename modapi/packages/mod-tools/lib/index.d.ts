@@ -802,10 +802,16 @@ export interface Assert {
 export type Test = (game: FakeGame, assert: Assert) => void | Promise<void>;
 
 /**
- * A test file's default export: each test's name to its function. Write `export default { ... } satisfies Tests;`
- * so each test's `game` and `assert` are typed.
+ * A test file's default export: each test's name to its function, or to `{ run, fake?, game?, timeout?, skip? }`
+ * (lib/game-test.d.ts). Write `export default { ... } satisfies Tests;` so each test's `game` and `assert` are typed.
  */
-export type Tests = Record<string, Test>;
+export type Tests = Record<string, Test | TestSpec>;
+
+// (the setup API, the same against the fake game and in the real game: docs/modding/testing.md)
+import type { GameSetup, TestSpec } from "./game-test.js";
+export type { GameSetup, Replay, ReplayStep, TestSpec } from "./game-test.js";
+export { buildTests, parseReplay, runGameTests, SAVES } from "./game-test.js";
+export interface FakeGame extends GameSetup {}
 
 /** The longshot-mod commands; each resolves to its exit code (77: a TypeScript mod and no compiler). */
 export declare function build(options?: { modDir?: string; check?: boolean; print?: (line: string) => void }): Promise<number>;

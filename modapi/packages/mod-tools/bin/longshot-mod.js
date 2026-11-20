@@ -26,6 +26,11 @@ const USAGE = `usage: longshot-mod <command> [options]
   test [folder] [--filter TEXT] [--echo]
       Run the mod's tests (test/*.test.ts or .js) against the fake game: no game, no dump. TypeScript is compiled
       on the fly: no build first. --filter: only tests whose name contains TEXT. --echo: also print the mod's log.
+  test [folder] --game <game folder> [--save NAME]
+      Run the same tests in the real game (docs/modding/testing.md): the mod and its tests built (dist/, dist/test/),
+      the game started in its test mode (longshot --mod-tests <folder>), which loads the newest save, runs them and
+      quits; its results printed as above. --save: the repository save the run starts from (game.loadSave(NAME) runs
+      only then). Inside a Longshot checkout the run goes through scripts/dev.py game-tests (the PC's job queue).
 
   check [folder]
       Check mod.json and its entry, and the types with tsc --noEmit (the mod's typescript and tsconfig.json).
@@ -107,7 +112,17 @@ async function main(argv) {
   }
   try {
     if (command === "test") {
-      const o = parse(command, rest, ["--echo"], ["--filter"]);
+      const o = parse(command, rest, ["--echo"], ["--filter", "--game", "--save"]);
+      if (o["--game"] !== undefined || o["--save"] !== undefined) {
+        if (o["--filter"] !== undefined || o["--echo"])
+          throw new UsageError("longshot-mod test --game: --filter and --echo are the fake game's (the game runs every test)");
+        if (o["--game"] === undefined)
+          throw new UsageError("longshot-mod test: --save goes with --game <game folder>");
+        if (o["--save"] !== undefined && !/^[a-z0-9-]+$/.test(o["--save"]))
+          throw new UsageError("longshot-mod test --save: a repository save's name (a-z, 0-9 and -: kokiri-start)");
+        const { runGameTests } = await import("../lib/game-test.js");
+        return await runGameTests({ modDir: o.modDir, game: o["--game"], save: o["--save"] });
+      }
       const { runTests } = await import("../lib/test-runner.js");
       return await runTests({ modDir: o.modDir, filter: o["--filter"], echo: !!o["--echo"] });
     }

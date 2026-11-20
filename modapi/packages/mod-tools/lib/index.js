@@ -2,6 +2,7 @@
 export { FakeGame, readManifest, schema } from "./fake-game.js";
 export { ApiError } from "./services.js";
 export { runTests } from "./test-runner.js";
+export { buildTests, parseReplay, runGameTests, SAVES } from "./game-test.js";
 export { envTypes, writeEnvTypes } from "./env-types.js";
 export { build, compileMod } from "./build.js";
 export { check } from "./check.js";

@@ -20,6 +20,7 @@ import { register } from "node:module";
 import { pathToFileURL } from "node:url";
 import { compilerFor, isTypeScriptMod, NoCompilerError } from "./compile.js";
 import { FakeGame, readManifest, schema } from "./fake-game.js";
+import { fakeEntry } from "./game-test.js";   // (the setup API on the fake game, and a test entry's options: both places')
 
 let hooked = false;
 
@@ -75,6 +76,7 @@ export async function runTests({ modDir = ".", filter, echo = false, print = (l)
   }
   let passed = 0;
   let failed = 0;
+  let skipped = 0;
   for (const file of files) {
     const rel = path.relative(modDir, file);
     let tests;
@@ -87,17 +89,29 @@ export async function runTests({ modDir = ".", filter, echo = false, print = (l)
       print(`not ok - ${rel}: ${err.stack ?? err}`);
       continue;
     }
-    for (const [name, fn] of Object.entries(tests)) {
+    for (const [name, entry] of Object.entries(tests)) {
       if (filter && !name.includes(filter))
         continue;
+      // (a function, or { run, fake, game, timeout, skip }: lib/game-test.js, as the game's runner reads it)
+      const t = fakeEntry(entry);
+      if (t.skip) {
+        skipped++;
+        print(`ok - ${rel}: ${name} # skip ${t.skip}`);
+        continue;
+      }
       const game = new FakeGame({ modDir, manifest, echo });
       try {
-        if (typeof fn !== "function")
-          throw new Error("not a function");
-        await fn(game, assert);
+        if (t.error)
+          throw new Error(t.error);
+        await t.run(game, assert);
         passed++;
         print(`ok - ${rel}: ${name}`);
       } catch (err) {
+        if (err && err.name === "SkipTest") {   // (game.skip(reason): the test said it cannot run here)
+          skipped++;
+          print(`ok - ${rel}: ${name} # skip ${err.message}`);
+          continue;
+        }
         failed++;
         print(`not ok - ${rel}: ${name}`);
         print(String(err.stack ?? err).split("\n").map((l) => "    " + l).join("\n"));
@@ -106,6 +120,6 @@ export async function runTests({ modDir = ".", filter, echo = false, print = (l)
       }
     }
   }
-  print(`${passed} passed, ${failed} failed`);
+  print(`${passed} passed, ${failed} failed${skipped ? `, ${skipped} skipped` : ""}`);
   return failed ? 1 : 0;
 }

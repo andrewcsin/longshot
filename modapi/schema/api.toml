@@ -112,8 +112,10 @@ js = "modapi/together/runtime.js"
 types = "modapi/together/longshot-together.d.ts"
 guide = "mods-together.md"
 features = ["mods"]
+permissions = ["mods.inspect", "mods.control"]
 doc = """Other mods (spec 9.8): their exports (`import ... from "mod:owner/name"`, or `load()` for an optional one), \
-their events, registries several mods add to, and claims. Calls between mods are asynchronous and copy their values."""
+their events, registries several mods add to, and claims. Calls between mods are asynchronous and copy their values. \
+For Longshot's own system mods only, `inspect()` and the switches of other mods (docs/modding/system-mods.md)."""
 
 [[module]]
 name = "longshot/net"
@@ -383,3 +385,22 @@ name = "net.lan"
 risk = "high"
 told = "Can talk to devices on your home network"
 since = "0.1"
+
+# System-only permissions (docs/modding/system-mods.md): held only by a system mod, one that ships with Longshot and is
+# installed by its build (modapi/system/, the game folder's system_mods/), and granted to it without a prompt. A mod the
+# player installs that lists one is refused before it starts (its row says why), whatever its manifest claims. Checked by
+# the host in longshot/mods (host/modapi/inspect.c).
+
+[[permission]]
+name = "mods.inspect"
+risk = "medium"
+told = "Can see how your other mods run: their time, memory, faults and log"
+since = "0.1"
+system = true
+
+[[permission]]
+name = "mods.control"
+risk = "high"
+told = "Can restart your other mods and switch them on and off"
+since = "0.1"
+system = true

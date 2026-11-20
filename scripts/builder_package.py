@@ -82,7 +82,8 @@ def package(a):
     # (assets/profiles/: the hot list and the renderer's play profile, which nx2/make_game.py looks for under tools/ as in a
     # checkout: without them a player's build compiles every lifted function at -O1 and the renderer without its profile)
     # (game/: the hook site tables, game/<build id>/sites.toml, which the lift reads beside nx2/: nx2/hooks.py)
-    for f in tracked("game", "gpu", "host", "nx2", "scripts", "third_party", "assets/profiles"):
+    # (modapi/system/: the system mods every build installs into the game folder, nx2/make_game.py ship_system_mods)
+    for f in tracked("game", "gpu", "host", "nx2", "scripts", "third_party", "assets/profiles", "modapi/system"):
         copy(os.path.join(ROOT, f), os.path.join(dest, *f.split("/")))
     if state_list(dest) != 0:
         return 1

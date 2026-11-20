@@ -68,9 +68,13 @@ def check_compiles(cxx):
 
 
 def example_mods():
-    """Every example mod's folder: those under modapi/examples with a mod.json (lib-and-dependent holds two)"""
+    """Every example mod's folder: those under modapi/examples with a mod.json (lib-and-dependent holds two), and the
+    system mods'"""
     examples = ROOT / "modapi" / "examples"
-    return sorted(f.parent for f in examples.rglob("mod.json") if "node_modules" not in f.relative_to(examples).parts)
+    found = [f.parent for f in examples.rglob("mod.json") if "node_modules" not in f.relative_to(examples).parts]
+    # (and the system mods, modapi/system/<name>: Longshot's own, tested the same way: docs/modding/system-mods.md)
+    found += [f.parent for f in (ROOT / "modapi" / "system").glob("*/mod.json")]
+    return sorted(found)
 
 
 def check_examples():

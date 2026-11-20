@@ -62,6 +62,7 @@
 #define MODRT_MANIFEST_MAX ((size_t)1 << 20)   /* mod.json (MOD_JSON_MAX) */
 #define MODRT_REJECTIONS_KEPT 32   /* unhandled rejections a call keeps to describe; more are counted */
 #define MODRT_ARGS 64   /* arguments of one API call (log's parts) */
+#define MODRT_HISTORY 120   /* (longshot/mods inspect()) the frames of a mod's script time kept: about 2 s at 60 fps */
 #define MODRT_KEYED 8   /* results numbered by their service a mod keeps a frame (actors.list's answers) */
 #define MODRT_PROMISES 256   /* the API's Promises a mod has waiting at once (permissions.request's) */
 
@@ -256,6 +257,19 @@ struct ModRt {
     int cancel;             /* (__atomic) set from another thread: the running callback is interrupted (a worker stopped) */
     char last_fault[256];   /* what its last fault was (worker.c tells the mod) */
     struct ModRt *fault_to; /* while one of its exports is called: the caller, which its faults are charged to */
+    /* ---- (longshot) system mods and what inspect() reads (host/modapi/inspect.c, docs/modding/system-mods.md) ---- */
+    int system;             /* a system mod the build's table trusts (host/modapi/system.c): its faults are logged as errors */
+    /* counters the frame's end keeps anyway: its time in each of the last MODRT_HISTORY frames (us, a ring, and when each
+       frame ended), the frames over the 2 ms warning, the collector's time in the last frame and its runs since it started,
+       and where the time of its last fault for time went (modrt_cost_say's line) */
+    int32_t hist_us[MODRT_HISTORY];
+    int64_t hist_t[MODRT_HISTORY];
+    int hist_at, hist_n;
+    int warnings_total, gcs_total;
+    int64_t gc_last_ns;
+    char last_cost[400];
+    int64_t inspect_frame;  /* the frame its inspect() snapshot was made in, and the snapshot (frozen), JS_UNDEFINED none */
+    JSValue inspect_value;
 };
 
 /* A runtime for the mod: its context with the language cuts, the API's modules, and the frozen built-ins. NULL with why */
@@ -475,6 +489,38 @@ int modrt_runs(const char *id);
    numbers and whether it is a folder, 0 past the end */
 int modrt_stats(int k, char *id, size_t id_cap, ModRtStats *out, int *folder);
 
+/* ---- (longshot) system mods (host/modapi/system.c) and inspect() (host/modapi/inspect.c): docs/modding/system-mods.md ---- */
+
+/* (loader.c, from system.c's scan) A system mod's folder found: refused NULL when the build's table trusts its files, else why
+   not (it is then a row that never loads, the log saying why, loudly). Its mod.json is read with MOD_MANIFEST_SYSTEM; its
+   id must be "system/<name>". Returns the loader's copy of the id, "system/<name>" */
+const char *modrt_found_system(const char *path, const char *name, const char *refused);
+/* (system.c) The folder's files hash to the build's entry for name: 1, or 0 with why. Checked again at each start */
+int modrt_system_verify(const char *folder, const char *name, char *why, size_t why_cap);
+
+/* One of the loader's rows as inspect() shows it (main thread; the strings the row's, valid until the next frame) */
+typedef struct {
+    const char *id, *name, *version;
+    int system, required;
+    int status;             /* MKWVK_MOD_STATUS_* (gpu/vk/modpage.h), as the Mods tab's page says it */
+    const char *why;        /* what keeps it off, or why it stopped ("" none) */
+    int live, can_restart, can_reload;
+    ModRt *rt;              /* its runtime while it runs, else NULL */
+    int faults;             /* its faults since it last started, or before it stopped (kept by the row) */
+    const char *last_fault, *last_cost;
+} ModRtInspectRow;
+/* Row k (the rows' order: the system mods first, then mods.json's): 1, 0 past the end */
+int modrt_inspect_row(int k, ModRtInspectRow *out, char *version, size_t version_cap, char *note, size_t note_cap);
+/* (loader.c) the switch host/mods.c gave modrt_control_hook: 1 when switched, 0 not (-1: no hook) */
+int modrt_control_set(const char *id, int on);
+/* (inspect.c) native.inspect, native.logs, native.restart, native.setEnabled and native.reload of the together source
+   (modapi/together/runtime.js): 1, or 0 with the exception pending */
+int modinspect_define(ModRt *m, JSValueConst native);
+/* (inspect.c) A line of a mod's own log, a fault or a stop: kept in its last lines (MODINSPECT_LOG_LINES) for logs(). Any
+   thread (a worker's lines are its mod's) */
+void modinspect_log(const char *id, int level, const char *line);
+#define MODINSPECT_LOG_LINES 50
+
 /* ---- dev mode (dev.c): dev.keep, the watched folders, the reloads ---- */
 
 /* HOS_MODS_DEV=1: dev mode (read once) */
@@ -507,6 +553,9 @@ int modrt_claim_take(ModRt *m, const char *claim, char *holder, size_t holder_ca
 void modrt_claim_release(ModRt *m, const char *claim);
 /* The id of the mod that holds the claim, or NULL */
 const char *modrt_claim_holder(const char *claim);
+/* (longshot, inspect()) The claims m holds now, at most cap of them, into out (claims.c's strings, valid until one is given
+   back): how many. Main thread */
+int modrt_claims_held(const ModRt *m, const char **out, int cap);
 /* Every claim m holds given back (its stop: runtime.c modrt_destroy) */
 void modrt_claims_gone(ModRt *m);
 /* The Mods tab's words for a mod's claims: what it holds, and the last it was refused and who held it ("" for none). Any

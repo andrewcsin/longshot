@@ -44,6 +44,13 @@ int modrt_restart(const char *id) { (void)id; return 0; }
 void modrt_grants_hook(void (*save)(const char *id, const char *granted_json), void (*enable)(const char *id)) {
     (void)save; (void)enable;
 }
+/* (the system mods, docs/modding/system-mods.md: none in a game built without the script runtime) */
+int modrt_system_scan(const char *game_dir, int player_mods,
+                      void (*add)(const char *id, const char *path, int on, int required)) {
+    (void)game_dir; (void)player_mods; (void)add;
+    return 0;
+}
+void modrt_control_hook(int (*set)(const char *id, int on)) { (void)set; }
 /* (host/texture_packs.h's, which mods.c calls with the manifest mods that load: none here, so it is never called) */
 void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const char *const *ids, int n) {
     (void)game_dir; (void)cache_dir; (void)ids; (void)n;

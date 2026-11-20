@@ -61,6 +61,11 @@ In dev mode **F8** shows and hides the overlay: each running script mod's script
 most), its heap, its live subscriptions and callbacks, its faults since it started, and its last fault's message.
 **Shift+F8** reloads every folder mod dev mode watches at once, and starts again those that failed or stopped. A frame over 2 ms is marked.
 
+While the built-in [mod inspector](system-mods.md#the-mod-inspector) runs with its key on F8 (it does whenever you have a
+mod, unless you switch it off), F8 opens the inspector instead. The inspector shows everything the overlay does, and
+more, and its **Reload** button reloads the selected folder mod. Bind the inspector to another key in its page of the
+Mods tab, or switch it off, to have the overlay on F8 again.
+
 ## Timers
 
 Timers are there with or without dev mode, and end with the instance like every subscription:

@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `e4e7babd2646c6b8`).
+This guide describes API **0.1** (schema sha256 `8d57495d6d102263`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -369,7 +369,7 @@ The API is a few modules, each imported by name. *From the schema:*
 | `longshot/rules` | Data rules (spec 8.2): values a mod sets ahead of time that the game applies in C on its own threads, never a script call on a hot path. | `remove`, `damageTaken`, `damageDealt` | `state.write` | [longshot/rules](reference.md#longshotrules) |
 | `longshot/actors` | The game's live actors (spec 9.3): a frozen list each frame, handles, and their spawned, removed and died events. | `list`, `info`, `alive`, `removed`, `spawned`, `died` | `actors.read` | [longshot/actors](reference.md#longshotactors) |
 | `longshot/lifecycle` | The mod's own life in the game: `stopping`, before the player's switch in the Mods tab stops it. | `stopping` | `none` | [longshot/lifecycle](reference.md#longshotlifecycle) |
-| `longshot/mods` | Other mods (spec 9.8): their exports (`import . | [mods-together.md](mods-together.md) | (none) | [longshot/mods](reference.md#longshotmods) |
+| `longshot/mods` | Other mods (spec 9.8): their exports (`import . | [mods-together.md](mods-together.md) | `mods.inspect`, `mods.control` | [longshot/mods](reference.md#longshotmods) |
 | `longshot/net` | The network (spec 9.4): WebSockets and HTTPS to the origins the manifest's `net` declares and the player granted, made by Longshot's network broker; what arrives is heard at a serial phase. | [net.md](net.md) | `net:<origin>`, `net:*`, `net.lan` | [longshot/net](reference.md#longshotnet) |
 | `longshot/worker` | Workers (spec 7.4): a mod starts an interpreter of its own on a host thread for heavy work, and the two talk by messages. | [workers.md](workers.md) | (none) | [longshot/worker](reference.md#longshotworker) |
 
@@ -527,6 +527,8 @@ Your manifest lists the permissions the mod needs (`permissions`) and those it m
 | `net:<origin>` | Can talk to <origin> | medium |
 | `net:*` | Can talk to any server on the internet | high |
 | `net.lan` | Can talk to devices on your home network | high |
+| `mods.inspect` | Can see how your other mods run: their time, memory, faults and log | medium, [system mods only](system-mods.md#system-only-permissions) |
+| `mods.control` | Can restart your other mods and switch them on and off | high, [system mods only](system-mods.md#system-only-permissions) |
 <!-- /generated:permissions -->
 
 The [permission table](permissions.md) lists which members need each one. Logging, `has`, `version`, the `frame`

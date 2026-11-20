@@ -88,6 +88,7 @@
 #include "modapi/modrt_internal.h"
 #include "modapi/storage.h"
 #include "modapi/ui.h"
+#include "modapi/system_mods.h"   /* (ModRtSystemMod: the table type this test fills) */
 #include "game/actors.h"
 #include "game/flags.h"
 #include "modapi/together.h"
@@ -507,6 +508,21 @@ static void step(void) {
 
 static const char *dash(const char *s) { return s && strcmp(s, "-") ? s : NULL; }
 
+/* (longshot) the system mods' table this test trusts (host/modapi/system.c, built with -DMODRT_SYSTEM_TEST): "systrust" adds a
+   mod's name and the tree hash the test made of its folder, as a build's host/modapi/system_mods.h does */
+static ModRtSystemMod sys_table[8];
+static char sys_names[8][64], sys_hashes[8][65];
+const ModRtSystemMod *modrt_system_test_table = sys_table;
+int modrt_system_test_count;
+static void system_added(const char *id, const char *path, int on, int required) {
+    (void)path;
+    printf("sysadd %s %d %d\n", id, on, required);
+}
+static int control_asked(const char *id, int on) {
+    printf("control %s %d\n", id, on);
+    return 1;
+}
+
 static void grants_saved(const char *id, const char *json) { printf("saved %s %s\n", id, json); }
 static void grants_enable(const char *id) { printf("enable %s\n", id); }
 
@@ -527,6 +543,7 @@ int main(void) {
     char line[4096];
     setvbuf(stdout, NULL, _IOLBF, 0);
     modrt_grants_hook(grants_saved, grants_enable);
+    modrt_control_hook(control_asked);
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\r\n")] = 0;
         char *argv[16];
@@ -554,6 +571,18 @@ int main(void) {
             }
             if (m) modrt_run_add(m);
             printf(m ? "run ok\n" : "run failed %s\n", why);
+        } else if (!strcmp(c, "systrust") && argc == 4 && modrt_system_test_count < 8) {   /* systrust <name> <sha256> <flags> */
+            const int k = modrt_system_test_count++;
+            snprintf(sys_names[k], sizeof sys_names[k], "%s", argv[1]);
+            snprintf(sys_hashes[k], sizeof sys_hashes[k], "%s", argv[2]);
+            sys_table[k] = (ModRtSystemMod){sys_names[k], sys_hashes[k], (unsigned)atoi(argv[3])};
+        } else if (!strcmp(c, "sysscan") && argc == 3) {   /* sysscan <game folder> <the player's mods> */
+            printf("sysscan %d\n", modrt_system_scan(argv[1], atoi(argv[2]), system_added));
+        } else if (!strcmp(c, "append") && argc == 2) {   /* append <file>: a line added to it, as a hand would while the game runs */
+            FILE *f = fopen(argv[1], "ab");
+            if (f) fputs("// changed\n", f), fclose(f);
+        } else if (!strcmp(c, "issystem") && argc == 2) {
+            printf("issystem %s %d\n", argv[1], modrt_is_system(argv[1]));
         } else if (!strcmp(c, "found") && argc == 4) {
             const char *id = modrt_found(argv[1], argv[2], atoi(argv[3]));
             printf("found %s\n", id ? id : "-");

@@ -1259,6 +1259,8 @@ int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t 
     return ok;
 }
 
+int modui_nodes(const ModRt *m) { return m && m->ui ? m->ui->live : 0; }
+
 int modui_cost(const ModRt *m, ModUiCost *out) {
     memset(out, 0, sizeof *out);
     if (!m) {

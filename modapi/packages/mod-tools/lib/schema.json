@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "e4e7babd2646c6b851a698184582a1fc7e73378429e4401b433048dc8b03e74c",
+ "schemaSha256": "8d57495d6d102263645dcee72ce40eb31893a65ff709a01932adb78fa48c8870",
  "version": "0.1",
  "modules": [
   {
@@ -268,105 +268,136 @@
    "risk": "low",
    "told": "Can see what happens in your game",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "storage",
    "risk": "low",
    "told": "Can keep its own data on this PC",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "state.write",
    "risk": "medium",
    "told": "Can change your game and what gets saved",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "actors.read",
    "risk": "low",
    "told": "Can see the characters and enemies around you",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "items.read",
    "risk": "low",
    "told": "Can see the items you find and the places you take them from",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "input.read",
    "risk": "low",
    "told": "Can see the buttons you press on your controller",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "input.write",
    "risk": "medium",
    "told": "Can press buttons for you, and change what your controller does",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "camera.write",
    "risk": "low",
    "told": "Can move the camera, pause the game and hide its HUD",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "items.grant",
    "risk": "medium",
    "told": "Can give you items, and keeps a list of what it gave",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "ui.hud",
    "risk": "low",
    "told": "Can draw on your screen over the game",
    "since": "0.1",
-   "host": "longshot/ui's mount() of a Hud or a World (host/modapi/ui.c)"
+   "host": "longshot/ui's mount() of a Hud or a World (host/modapi/ui.c)",
+   "system": false
   },
   {
    "name": "ui.window",
    "risk": "low",
    "told": "Can open its own windows",
    "since": "0.1",
-   "host": "longshot/ui's mount() of a Window (host/modapi/ui.c)"
+   "host": "longshot/ui's mount() of a Window (host/modapi/ui.c)",
+   "system": false
   },
   {
    "name": "ui.settings",
    "risk": "low",
    "told": "Can show its own page in the Mods tab",
    "since": "0.1",
-   "host": "longshot/ui's mount() of a SettingsPage (host/modapi/ui.c)"
+   "host": "longshot/ui's mount() of a SettingsPage (host/modapi/ui.c)",
+   "system": false
   },
   {
    "name": "net:<origin>",
    "risk": "medium",
    "told": "Can talk to <origin>",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "net:*",
    "risk": "high",
    "told": "Can talk to any server on the internet",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
   },
   {
    "name": "net.lan",
    "risk": "high",
    "told": "Can talk to devices on your home network",
    "since": "0.1",
-   "host": null
+   "host": null,
+   "system": false
+  },
+  {
+   "name": "mods.inspect",
+   "risk": "medium",
+   "told": "Can see how your other mods run: their time, memory, faults and log",
+   "since": "0.1",
+   "host": null,
+   "system": true
+  },
+  {
+   "name": "mods.control",
+   "risk": "high",
+   "told": "Can restart your other mods and switch them on and off",
+   "since": "0.1",
+   "host": null,
+   "system": true
   }
  ],
  "features": [

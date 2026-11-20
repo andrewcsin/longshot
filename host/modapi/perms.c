@@ -550,6 +550,7 @@ int modrt_permission(const char *id, int k, MkwVkModPermission *out) {
 void modrt_permission_set(const char *id, int k, int on) {
     const ModManifest *man = modrt_manifest(id);
     if (!man || k < man->npermissions || k >= man->npermissions + man->noptional_permissions) return;   /* (optional only) */
+    if (modrt_is_system(id)) return;   /* (longshot: a system mod holds what its manifest lists; no switch) */
     const char *name = man->optional_permissions[k - man->npermissions];
     char norm[ORIGIN_NAME];
     const int origin = origin_name(name, strlen(name), norm);

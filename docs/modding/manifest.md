@@ -123,6 +123,8 @@ A mod you never publish can use any owner, by convention `local/`.
 - Each half starts and ends with a letter or a digit, and no two of `.` `_` `-` stand together.
 - Lower case only: `Mooki/HUD` is refused, so two mods can never differ only by case.
 - `longshot/...` is reserved for Longshot's own content and is refused in a mod.
+- `system/...` is reserved for the [system mods](system-mods.md) that ship with Longshot, and is refused in a mod the
+  player installs, wherever it is put.
 
 | Id | |
 |---|---|
@@ -132,6 +134,7 @@ A mod you never publish can use any owner, by convention `local/`.
 | `Mooki/heart-tracker` | refused: capitals |
 | `a/-b`, `a/b..c`, `a/b/c` | refused |
 | `longshot/hud` | refused: reserved |
+| `system/mod-inspector` | refused: reserved (Longshot's own [system mods](system-mods.md)) |
 
 **Where the folder goes.** A mod from the portal is installed by the launcher into `mods/<owner>/<name>/`, its id's
 own path, and named `owner/name` in `mods.json`. A folder with `mod.json` inside another folder of the `mods` folder

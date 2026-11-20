@@ -96,6 +96,8 @@ int mod_archive_is_emulator_mod(const ModArchive *a);
 int mod_archive_read(ModArchive *a, int i, size_t max, void **data, size_t *size, char *why, size_t why_cap);
 /* The SHA-256 of the archive's bytes, as 64 lowercase hex digits and a NUL: 1, or 0 when it could not be read */
 int mod_archive_sha256(ModArchive *a, char hex[65]);
+/* (longshot) The SHA-256 of n bytes, the same way: a system mod's files (host/modapi/system.c) */
+void mod_sha256(const void *data, size_t n, char hex[65]);
 /* Every entry unpacked into <cache>/<sha256> (cache: an existing folder, UTF-8). out: that folder's path. 1 when it holds
    the package (unpacked now, or before), or 0 with why and nothing left behind */
 int mod_archive_unpack(ModArchive *a, const char *cache, char *out, size_t out_cap, char *why, size_t why_cap);

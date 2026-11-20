@@ -318,8 +318,41 @@
       throw contextError("longshot/mods " + what, "a worker has no mods API");
   }
 
+  // ---- (system mods only: mods.inspect and mods.control, docs/modding/system-mods.md) ----
+
+  // A value deep-frozen once: inspect() hands the same snapshot back for the rest of its frame
+  function deepFreeze(v) {
+    if (v !== null && typeof v === "object" && !ObjectC.isFrozen(v)) {
+      for (const k of keysOf(v))
+        deepFreeze(v[k]);
+      freezeOne(v);
+    }
+    return v;
+  }
+  let lastSnapshot = null;
+  function inspect() {
+    inMod("inspect()");
+    const v = native.inspect();
+    if (v !== lastSnapshot)
+      lastSnapshot = deepFreeze(v);
+    return v;
+  }
+  function modId(what, id) {
+    return text("longshot/mods " + what, id, "the mod's id");
+  }
+
   const mods = {
     self: native.self,
+    inspect,
+    logs(id) { inMod("logs()"); return deepFreeze(native.logs(modId("logs()", id))); },
+    restart(id) { inMod("restart()"); return native.restart(modId("restart()", id)); },
+    setEnabled(id, on) {
+      inMod("setEnabled()");
+      if (typeof on !== "boolean")
+        throw argError("longshot/mods setEnabled()", "its second argument is true (on) or false (off)");
+      return native.setEnabled(modId("setEnabled()", id), on);
+    },
+    reload(id) { inMod("reload()"); return native.reload(modId("reload()", id)); },
     running(id) { inMod("running()"); return native.running(text("longshot/mods running()", id, "the mod's id")); },
     caller() { inMod("caller()"); return native.caller(); },
     load,

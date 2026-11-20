@@ -1594,6 +1594,18 @@ def ship_state_list(out):
     print("the shipped pipeline state list: %d pipelines" % len(recs), flush=True)
 
 
+def ship_system_mods(out):
+    """The system mods (modapi/system/<name>/: script mods that ship with Longshot, docs/modding/system-mods.md) into the game
+    folder's system_mods/, exactly as nx2/system_mods.py lists their files: the game trusts one only when its files hash to
+    what this build compiled in (host/modapi/system_mods.h), so the folder holds the checkout's copy and nothing else. Tools
+    without modapi/system (an older builder's): the folder is left as it is"""
+    import system_mods
+    if not os.path.isdir(os.path.join(ROOT, system_mods.SOURCE)):
+        return
+    n = system_mods.install(ROOT, out)
+    print("the system mods: %d installed in %s" % (n, os.path.join(out, system_mods.INSTALLED)), flush=True)
+
+
 # (the builders read this line's start: the step was skipped or failed, and the shaders' row says so instead of a check mark)
 NOT_PREPARED = "the shaders were not prepared now"
 # (a run that prints nothing this long is stopped. Not its whole length: that is 25 minutes on some AMD GPUs, and the driver's own
@@ -3546,6 +3558,7 @@ def main(a=None):
         copy_writable(icon, os.path.join(out, "longshot.png"))   # (a second build overwrites the first's)
     seed_pipelines(out)
     ship_state_list(out)
+    ship_system_mods(out)
     language = os.path.join(out, "language.txt")   # (the same text as host/nn_applet.c writes)
     with open(language, "w", encoding="utf-8", newline="\n") as f:
         f.write("# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\n%s\n\n" % a.language)

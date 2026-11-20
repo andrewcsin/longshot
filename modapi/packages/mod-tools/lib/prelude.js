@@ -683,6 +683,17 @@
       regWatch: (name, on) => ask("regWatch", name, on ? "1" : ""),
       claimant: (claim) => ask("claimant", claim, ""),
       claims: () => ask("claims", "", ""),
+      // (system mods only: mods.inspect and mods.control; the fake game checks them as host/modapi/inspect.c does)
+      inspect: () => {   // (one snapshot a frame, the same object, as the host keeps it)
+        const frame = ask("frame", "", "");
+        if (!tg.snapshot || tg.snapshotFrame !== frame)
+          tg.snapshot = ask("modsInspect", "", ""), tg.snapshotFrame = frame;
+        return tg.snapshot;
+      },
+      logs: (id) => ask("modsLogs", id, ""),
+      restart: (id) => ask("modsRestart", id, ""),
+      setEnabled: (id, on) => ask("modsSetEnabled", id, on ? "1" : ""),
+      reload: (id) => ask("modsReload", id, ""),
       netConnect: (url, protocols) => pending("netConnect", url, JSON.stringify(protocols)),
       netFetch: (url, method, headers, body, timeout) => pending("netFetch", url,
         JSON.stringify({ method, headers, body: body === null ? null : bytesOf(body), timeout })),

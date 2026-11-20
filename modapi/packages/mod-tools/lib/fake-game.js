@@ -61,6 +61,19 @@ const CONSTANTS = new Map(schema.namespaces.flatMap((n) => n.constants.filter((c
 const FEATURES = new Set(schema.features.map((f) => f.name));
 const MODULES = new Map(schema.modules.map((m) => [m.name, m]));
 const PERMISSIONS = new Set(schema.permissions.map((p) => p.name));
+/** The permissions only a system mod may hold (docs/modding/system-mods.md): mods.inspect, mods.control. */
+export const SYSTEM_PERMISSIONS = new Set(schema.permissions.filter((p) => p.system).map((p) => p.name));
+
+/**
+ * Whether a mod's folder is one of Longshot's system mods here: modapi/system/<name>/ of a checkout, its id
+ * "system/<name>". The game trusts one by the build's hash of its installed files (host/modapi/system.c); the fake game,
+ * which has no build, by where its folder is, so a test of a mod the player installs never gets a system mod's trust.
+ */
+export function isSystemFolder(modDir, id) {
+  const dir = path.resolve(modDir);
+  return typeof id === "string" && id === "system/" + path.basename(dir) && path.basename(path.dirname(dir)) === "system"
+    && path.basename(path.dirname(path.dirname(dir))) === "modapi";
+}
 const RECORDS = new Map(schema.records.map((r) => [r.name, r]));
 // The flags that are Link's fields (the write ranges' field and maxField): in the fake game they read and write
 // setPlayer's values while no test set them with setFlag, as the game's player.state() reads those flags
@@ -133,6 +146,9 @@ export function readManifest(modDir) {
   const warnings = [];
   if (typeof manifest.id !== "string" || !ID.test(manifest.id))
     problems.push(`"id" must be "owner/name" in lower case, such as "mooki/heart-tracker"`);
+  else if (manifest.id.startsWith("system/") && !isSystemFolder(modDir, manifest.id))
+    problems.push(`"id": system/ is Longshot's own built-in mods (modapi/system/<name> of Longshot's repository)`);
+  const system = isSystemFolder(modDir, manifest.id);
   if (manifest.runtime !== "js")
     problems.push(`"runtime" must be "js" for a mod with a script`);
   if (typeof manifest.entry !== "string" || !/\.m?js$/.test(manifest.entry))
@@ -151,6 +167,12 @@ export function readManifest(modDir) {
     for (const p of perms)
       if (!FakeGame.isPermission(p))
         warnings.push(`permission "${p}" is not in API ${schema.version}; the fake game grants nothing for it`);
+  // (as the game's loader refuses such a mod before it starts, whatever else its manifest says)
+  for (const p of [...(Array.isArray(perms) ? perms : []), ...(Array.isArray(manifest.optionalPermissions)
+    ? manifest.optionalPermissions : [])])
+    if (SYSTEM_PERMISSIONS.has(p) && !system)
+      problems.push(`"permissions": ${p} is a permission only Longshot's built-in mods may hold; the game does not start a `
+        + "mod that asks for it");
   for (const f of manifest.requires ?? [])
     if (!FEATURES.has(f))
       warnings.push(`"requires" names "${f}", which API ${schema.version} does not have: the game would keep the mod off`);
@@ -220,6 +242,8 @@ export class FakeGame {
       this.manifest = manifest;
       this.warnings = warnings;
     }
+    /** One of Longshot's system mods (modapi/system/<name>): it may hold mods.inspect and mods.control */
+    this.system = isSystemFolder(this.modDir, this.manifest.id);
     this.granted = new Set();
     this.grant(...(options.grant ?? [...(this.manifest.permissions ?? []), ...netPermissions(this.manifest)]
       .filter((p) => FakeGame.isPermission(p))));
@@ -397,6 +421,22 @@ export class FakeGame {
 
   // ---- what a test scripts ----
 
+  /**
+   * (a system mod's inspect(), docs/modding/system-mods.md) The numbers inspect() gives for a mod of this game, over what
+   * the fake game knows itself (its state, faults, log): { frameMs, averageMs, maxMs, history, warnings, heapBytes, gcMs,
+   * gcRuns, subscriptions, ui: { nodes, ops }, claims, lastBreakdown }. The fake game times nothing: these are 0 until set.
+   */
+  modStats(id, stats) {
+    const t = this._world ? this._world._t : this._t;
+    t.fakeStats.set(id, { ...(t.fakeStats.get(id) ?? {}), ...stats });
+    return this;
+  }
+
+  /** What a system mod's mods.control calls asked: { op: "restart" | "setEnabled" | "reload", id, on? }, in order. */
+  get controls() {
+    return (this._world ? this._world._t : this._t).controls;
+  }
+
   /** Grants permissions (names from the API's permission table). Once the mod runs, as the player does in the Mods tab:
    *  permissions.changed tells it at the next frame. */
   grant(...permissions) {
@@ -404,6 +444,8 @@ export class FakeGame {
       if (!FakeGame.isPermission(p))
         throw new Error(`grant: "${p}" is not a permission of API ${schema.version} (one origin's is "net:<origin>", `
           + "such as net:wss://echo.example.org)");
+      if (SYSTEM_PERMISSIONS.has(p) && !this.system)
+        throw new Error(`grant: ${p} is held only by Longshot's built-in mods (modapi/system/<name>), never this one`);
       if (this.started && !this.granted.has(p))
         this._permChanges.push({ permission: p, granted: true });
       this.granted.add(p);

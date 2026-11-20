@@ -238,6 +238,7 @@ typedef struct {
     char *text;             /* mod.json's bytes, as read (a package's are compared at its unpack) */
     size_t text_len;
     char why[256];          /* why it was not read */
+    int system;             /* (longshot) a system mod the build's table trusts (host/modapi/system.c): modrt_found_system */
 } Found;
 
 enum { ROW_OFF, ROW_BROKEN, ROW_NOT_LOADED, ROW_CONTENT, ROW_WAITS, ROW_CANNOT, ROW_PENDING, ROW_RUNNING, ROW_FAILED, ROW_STOPPED };
@@ -269,6 +270,11 @@ typedef struct {
     int restart_asked;      /* its page's Start again (the menu's thread: __atomic), done at the next switch frame */
     int turning_off;        /* (main thread) stopped by a switch: its row is off, or not loaded, once it is reaped */
     char off_why[320];      /* (turning_off, still switched on) why it does not load now: its row's state once reaped */
+    /* (longshot) a system mod (docs/modding/system-mods.md): trusted by the build's table, granted what its manifest lists
+       with no prompt, never watched by dev mode; and what inspect() keeps of a runtime that went (its faults and the last) */
+    int system, required;
+    int kept_faults;
+    char kept_fault[200], kept_cost[400];
 } Row;
 
 static Found *found;
@@ -395,6 +401,80 @@ out_of_memory:
     return NULL;
 }
 
+/* (longshot) A system mod's folder, from host/modapi/system.c's scan: refused NULL when the build's table trusts its files */
+const char *modrt_found_system(const char *path, const char *name, const char *refused) {
+    Found f;
+    memset(&f, 0, sizeof f);
+    char id[160], rel[200];
+    snprintf(id, sizeof id, "system/%s", name);
+    snprintf(rel, sizeof rel, "system_mods/%s", name);
+    f.path = dupstr(path), f.rel = dupstr(rel), f.id = dupstr(id);
+    if (!f.path || !f.rel || !f.id) goto out_of_memory;
+#ifndef _WIN32
+    for (char *p = f.path; *p; p++)
+        if (*p == '\\') *p = '/';
+#endif
+    if (refused) {
+        snprintf(f.why, sizeof f.why, "%s", refused);
+    } else {
+        char why[256];
+        f.text = modrt_read_file(f.path, "mod.json", MODRT_MANIFEST_MAX, &f.text_len, why, sizeof why);
+        if (!f.text) {
+            snprintf(f.why, sizeof f.why, "%s", why);
+        } else {
+            const char *field = "";
+            /* (MOD_MANIFEST_SYSTEM: the one reading that takes a system/ id; the trust is the table's, checked before) */
+            f.ok = mod_manifest_parse(&f.man, f.text, f.text_len, MOD_MANIFEST_SYSTEM, why, sizeof why, &field);
+            if (!f.ok) {
+                mod_manifest_free(&f.man);
+                snprintf(f.why, sizeof f.why, "mod.json%s%s: %s", *field ? ", " : "", field, why);
+            } else if (strcmp(f.man.id, id)) {
+                snprintf(f.why, sizeof f.why, "its mod.json's id %.80s is not %s", f.man.id, id);
+                mod_manifest_free(&f.man);
+                f.ok = 0;
+            }
+        }
+    }
+    f.system = f.ok;
+    if (!f.ok)
+        hos_log_at(MODRT_LOG_ERROR, "mods: the built-in mod %s is not loaded: %s", id, f.why);
+    Found *grown = (Found *)realloc(found, sizeof *grown * (size_t)(nfound + 1));
+    if (!grown) goto out_of_memory;
+    found = grown;
+    found[nfound++] = f;
+    return f.id;
+out_of_memory:
+    if (f.ok) mod_manifest_free(&f.man);
+    free(f.path), free(f.rel), free(f.text), free(f.id);
+    return NULL;
+}
+
+/* (longshot) A trusted system mod's grants: every permission its manifest lists, required and optional, as mods.json's
+   "granted" text (no prompt: it ships with Longshot). NULL when the id is no trusted system mod's */
+static char *system_granted(const char *id) {
+    const Found *f = NULL;
+    for (int i = 0; i < nfound && !f; i++)
+        if (found[i].system && !strcmp(found[i].id, id)) f = &found[i];
+    if (!f) return NULL;
+    size_t cap = 3, k = 0;
+    for (int i = 0; i < f->man.npermissions; i++) cap += strlen(f->man.permissions[i]) + 3;
+    for (int i = 0; i < f->man.noptional_permissions; i++) cap += strlen(f->man.optional_permissions[i]) + 3;
+    char *json = (char *)malloc(cap);
+    if (!json) return NULL;
+    json[k++] = '[';
+    for (int i = 0; i < f->man.npermissions + f->man.noptional_permissions; i++) {
+        const char *p = i < f->man.npermissions ? f->man.permissions[i] : f->man.optional_permissions[i - f->man.npermissions];
+        k += (size_t)snprintf(json + k, cap - k, "%s\"%s\"", i ? "," : "", p);   /* (the reader took them: no quote in one) */
+    }
+    snprintf(json + k, cap - k, "]");
+    return json;
+}
+
+int modrt_is_system(const char *id) {
+    const Row *r = id ? row_of(id) : NULL;
+    return r && r->system;
+}
+
 void modrt_listed(const char *id, int enabled, const char *version_json, const char *granted_json) {
     Row *r = row_of(id);
     if (!r) {
@@ -411,6 +491,22 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
     r->listed = 1;
     r->enabled = enabled;
     r->start_enabled = enabled, r->switch_on = enabled;
+    /* (longshot) a system mod: granted what its manifest lists, whatever mods.json says, and never pinned to a version */
+    char *system_json = system_granted(id);
+    r->system = system_json != NULL;
+    if (r->system) {
+        granted_json = system_json, version_json = NULL;
+        for (int i = 0; i < nfound; i++)
+            if (found[i].system && !strcmp(found[i].id, id) && found[i].text) {
+                /* ("system": { "required": true }: the player cannot switch it off. The table has it too: mods.c's add) */
+                char why[64];
+                ModJson *root = mod_json_parse(found[i].text, found[i].text_len, why, sizeof why);
+                const ModJson *sys = root ? mod_json_get(root, "system") : NULL;
+                const ModJson *req = sys && sys->type == MOD_JSON_OBJECT ? mod_json_get(sys, "required") : NULL;
+                r->required = req && req->type == MOD_JSON_TRUE;
+                mod_json_free(root);
+            }
+    }
     /* (listed again: its grants are mods.json's now, not added to the last) */
     r->granted = 0;
     r->had_granted = granted_json != NULL;
@@ -432,6 +528,7 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
             }
         mod_json_free(g);
     }
+    free(system_json);
 }
 
 /* ---- deciding ---- */
@@ -527,6 +624,18 @@ static int can_start(Row *r) {
         set_state(r, ROW_CANNOT, "mod.json names no \"entry\" module");
         return 0;
     }
+    /* (longshot) a system-only permission (mods.inspect, mods.control: docs/modding/system-mods.md) in a mod that is not one
+       of the build's system mods: refused before anything starts, whatever else its manifest says; never asked for */
+    for (int i = 0; !r->system && i < m->npermissions + m->noptional_permissions; i++) {
+        const char *name = i < m->npermissions ? m->permissions[i] : m->optional_permissions[i - m->npermissions];
+        const int p = permission_of(name);
+        if (p && lsapi_permissions[p].system) {
+            set_state(r, ROW_CANNOT, "it asks for %s, which only Longshot's built-in mods may hold", name);
+            hos_log_at(MODRT_LOG_WARN, "mods: %s asks for %s, a permission only Longshot's built-in mods (system_mods/, "
+                       "installed by its build) may hold: it does not start", r->id, name);
+            return 0;
+        }
+    }
     char unknown[160] = "", missing[160] = "", listed[200] = "";
     size_t u = 0, k = 0, l = 0;
     uint32_t grants = 0, lacks = 0;
@@ -560,7 +669,7 @@ static int can_start(Row *r) {
                   "in the mod's entry: \"granted\": [%s]", missing, listed);
         return 0;
     }
-    r->start_grants = grants;
+    r->start_grants = r->system ? grants : grants & ~(uint32_t)LSAPI_PERM_SYSTEM_MASK;
     return 1;
 }
 
@@ -793,6 +902,13 @@ static int start_pending(void) {
            one back or granted one in the Mods tab. One it requires taken back: it waits, and the game asks again) */
         uint32_t lacks = 0;
         r->start_grants = grants_now(r, &lacks);
+        if (!r->system) r->start_grants &= ~(uint32_t)LSAPI_PERM_SYSTEM_MASK;   /* (never a player's mod's, whatever is granted) */
+        if (r->system && !modrt_system_verify(r->chosen->path, r->id + 7, why, sizeof why)) {
+            /* (its files checked again at each start: one changed since the game started is not run as Longshot's own) */
+            set_state(r, ROW_FAILED, "%s", why);
+            hos_log_at(MODRT_LOG_ERROR, "script runtime: the built-in mod %s did not start: %s", r->id, why);
+            return 1;
+        }
         if (lacks) {
             r->granted &= ~lacks;
             if (!can_start(r) && __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == ROW_WAITS)
@@ -808,6 +924,7 @@ static int start_pending(void) {
         ModRt *m = modrt_create(r->id, r->root, r->start_grants, MODRT_HEAP_LIMIT, why, sizeof why);
         if (m) {   /* (what working with others needs before the entry runs: its imports and its grants; together.h) */
             m->man = man;
+            m->system = r->system;
             for (int p = 0; p < man->npermissions; p++)
                 if (!strcmp(man->permissions[p], "romfs.read") || !strncmp(man->permissions[p], "memory.read", 11))
                     m->raw_data = 1;
@@ -829,7 +946,7 @@ static int start_pending(void) {
             modrt_destroy(m);
             m = NULL;
         }
-        if (!r->chosen->package) modrt_dev_watch(r->id, r->root, man->entry);   /* (dev mode: a folder reloads when it changes, even after a
+        if (!r->chosen->package && !r->system) modrt_dev_watch(r->id, r->root, man->entry);   /* (dev mode: a folder reloads when it changes, even after a
                                                                          reload's entry failed) */
         if (!m) {
             set_state(r, ROW_FAILED, "%s", why);
@@ -837,6 +954,7 @@ static int start_pending(void) {
             return 1;
         }
         r->rt = m;
+        r->kept_faults = 0, r->kept_fault[0] = 0, r->kept_cost[0] = 0;
         modtogether_started(m);   /* (its claims: longshot/mods claimant()) */
         set_state(r, ROW_RUNNING, NULL);
         hos_log_at(MODRT_LOG_INFO, "script runtime: started %s %u.%u.%u (%.1f ms, %zu KB of its %zu MB heap, %d "
@@ -852,6 +970,10 @@ static void on_gone(const ModRt *m) {
     for (int i = 0; i < nrows; i++)
         if (rows[i].rt == m) {
             rows[i].rt = NULL;
+            /* (what inspect() shows of it once it went: its faults and the last, with where its time went) */
+            rows[i].kept_faults = m->faults_total;
+            snprintf(rows[i].kept_fault, sizeof rows[i].kept_fault, "%s", m->last_error);
+            snprintf(rows[i].kept_cost, sizeof rows[i].kept_cost, "%s", m->last_cost);
             while (__atomic_test_and_set(&stats_lock, __ATOMIC_ACQUIRE)) {}
             memset(&rows[i].stats, 0, sizeof rows[i].stats);
             __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
@@ -1449,14 +1571,55 @@ int modrt_stats(int k, char *id, size_t id_cap, ModRtStats *out, int *folder) {
     return 0;
 }
 
+static int page_of(const char *id, MkwVkModPage *out, char *version, size_t version_cap, char *note, size_t note_cap);
+
 int modrt_page(const char *id, MkwVkModPage *out) {
-    static char version[24], detail[8], note[400];
+    static char version[24], note[400];
+    return page_of(id, out, version, sizeof version, note, sizeof note);
+}
+
+/* (longshot) longshot/mods inspect()'s rows (host/modapi/inspect.c), on the main thread: the page's state, with its own
+   buffers (the menu's thread has modrt_page's) */
+int modrt_inspect_row(int k, ModRtInspectRow *out, char *version, size_t version_cap, char *note, size_t note_cap) {
+    if (k < 0 || k >= nrows) return 0;
+    Row *r = &rows[k];
+    MkwVkModPage pg;
+    memset(out, 0, sizeof *out);
+    out->id = r->id;
+    out->system = r->system, out->required = r->required;
+    if (page_of(r->id, &pg, version, version_cap, note, note_cap)) {
+        out->name = pg.name, out->version = pg.version, out->status = pg.status, out->why = pg.state;
+        out->live = pg.live, out->can_restart = pg.can_restart;
+    } else {
+        const Found *f = NULL;
+        for (int i = 0; i < nfound && !f; i++)
+            if (!strcmp(found[i].id, r->id)) f = &found[i];
+        out->name = r->id, out->version = "", out->status = MKWVK_MOD_STATUS_NOT_LOADED;
+        out->why = f ? f->why : (r->why[0] ? r->why : "");
+    }
+    out->can_reload = modrt_dev_mode() && r->chosen && !r->chosen->package && !r->system &&
+                      (r->rt || out->can_restart);
+    out->rt = r->rt && !r->rt->stopped ? r->rt : NULL;
+    if (r->rt) {
+        out->faults = r->rt->faults_total, out->last_fault = r->rt->last_error, out->last_cost = r->rt->last_cost;
+    } else {
+        out->faults = r->kept_faults, out->last_fault = r->kept_fault, out->last_cost = r->kept_cost;
+    }
+    return 1;
+}
+
+static int (*control_set)(const char *id, int on);
+void modrt_control_hook(int (*set)(const char *id, int on)) { control_set = set; }
+int modrt_control_set(const char *id, int on) { return control_set ? control_set(id, on) : -1; }
+
+static int page_of(const char *id, MkwVkModPage *out, char *version, size_t version_cap, char *note, size_t note_cap) {
+    char detail[8];
     const ModManifest *m = modrt_manifest(id);
     const Row *r = row_of(id);
     if (!m) return 0;
     memset(out, 0, sizeof *out);
-    snprintf(version, sizeof version, "%u.%u.%u", m->version.major, m->version.minor, m->version.patch);
-    modrt_tab(id, detail, sizeof detail, note, sizeof note);
+    snprintf(version, version_cap, "%u.%u.%u", m->version.major, m->version.minor, m->version.patch);
+    modrt_tab(id, detail, sizeof detail, note, note_cap);
     out->id = m->id, out->name = m->name ? m->name : m->id, out->version = version, out->author = m->author ? m->author : "";
     const int s = r ? __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) : ROW_OFF;
     const int on = r && (r->live ? __atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE) : r->enabled);

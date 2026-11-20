@@ -155,6 +155,8 @@ const hasRaw = (m) => (m.manifest.permissions ?? []).concat(m.manifest.optionalP
 /** The game-data rule (spec 12.5): no value from a mod holding raw game data reaches a mod holding the network. */
 const flowOk = (from, to) => !(hasRaw(from) && hasNet(to));
 
+// (a system mod of Longshot's, as fake-game.js tells by its folder; a stand-in never is one)
+const isSystem = (m) => !m.isStandIn && m.system === true;
 const callError = (mod, reason, message) => ({ name: "ModCallError", message, fields: { mod, reason } });
 const netError = (url, reason, message) => ({ name: "NetError", message, fields: { url, reason } });
 const bytesOfText = (s) => Buffer.byteLength(s, "utf8");
@@ -629,6 +631,41 @@ export class Together {
     this.net = new FakeNet(this);
     /** (fake-game.js) makes a worker's host: (mod, record) -> FakeWorker */
     this.makeWorker = null;
+    /** (a system mod's inspect()) the numbers a test set for each mod (game.modStats), and what mods.control asked */
+    this.fakeStats = new Map();
+    this.controls = [];
+  }
+
+  /** A system mod's inspect() (host/modapi/inspect.c's snapshot): every mod of the world, the system mods first */
+  inspect() {
+    const all = [...this.mods].sort((a, b) => Number(isSystem(b)) - Number(isSystem(a)));
+    const out = [];
+    let total = 0, average = 0, faults = 0, running = 0;
+    for (const m of all) {
+      const st = this.fakeStats.get(m.manifest.id) ?? {};
+      const faultList = m.isStandIn ? [] : m.faults;
+      const last = faultList.length ? faultList[faultList.length - 1] : null;
+      const state = m.isStandIn ? (m.stopped ? "stopped" : m.started ? "running" : "starting")
+        : m.turnedOff ? "off" : m.stopped ? "stopped" : m.started ? "running" : "starting";
+      const on = state === "running";
+      const frameMs = on ? st.frameMs ?? 0 : 0, avg = on ? st.averageMs ?? frameMs : 0;
+      out.push({
+        id: m.manifest.id, name: m.manifest.name ?? m.manifest.id, version: m.manifest.version ?? "",
+        system: isSystem(m), required: false, state, why: state === "stopped" && last ? `stopped after faults: ${last.message}` : "",
+        live: true, canRestart: state === "stopped", canReload: !m.isStandIn && m.devMode === true && on,
+        frameMs, averageMs: avg, maxMs: on ? st.maxMs ?? frameMs : 0, budgetUsed: frameMs / 8,
+        history: on ? [...(st.history ?? [])] : [], faults: st.faults ?? faultList.length, warnings: st.warnings ?? 0,
+        lastFault: st.lastFault ?? (last ? `${last.where}: ${last.name}: ${last.message}` : ""),
+        lastBreakdown: st.lastBreakdown ?? "", heapBytes: on ? st.heapBytes ?? 0 : 0, heapLimit: on ? 64 << 20 : 0,
+        gcMs: on ? st.gcMs ?? 0 : 0, gcRuns: st.gcRuns ?? 0, subscriptions: on ? st.subscriptions ?? 0 : 0,
+        ui: { nodes: 0, ops: 0, ...(st.ui ?? {}) }, claims: [...(st.claims ?? [])],
+      });
+      if (on)
+        total += frameMs, average += avg, running++;
+      faults += out[out.length - 1].faults;
+    }
+    return { frame: this.primary.frame, budget: { callbackMs: 5, frameWarnMs: 2, frameFaultMs: 8, allWarnMs: 4,
+      heapBytes: 64 << 20 }, mods: out, totalMs: total, averageMs: average, faults, running };
   }
 
   byId(id) {
@@ -661,6 +698,32 @@ export class Together {
     if (inWorker)
       throw new ApiError("ContextError", `${op}: a worker has no mods API and no network`);
     switch (op) {
+    case "modsInspect":
+    case "modsLogs":
+    case "modsRestart":
+    case "modsSetEnabled":
+    case "modsReload": {
+      const need = op === "modsInspect" || op === "modsLogs" ? "mods.inspect" : "mods.control";
+      const what = { modsInspect: "inspect()", modsLogs: "logs()", modsRestart: "restart()", modsSetEnabled: "setEnabled()",
+        modsReload: "reload()" }[op];
+      if (!mod.system || !mod.granted.has(need))
+        throw new ApiError("PermissionError", `longshot/mods ${what} needs ${need}, which only Longshot's built-in mods may `
+          + "hold", { permission: need });
+      if (op === "modsInspect")
+        return this.inspect();
+      const target = this.byId(a);
+      if (!target)
+        throw new ApiError("ArgumentError", `longshot/mods ${what}: "${a}" is no mod of this game's`);
+      if (op === "modsLogs")
+        return target.isStandIn ? [] : target.logs.slice(-50).map((l) => ({ frame: l.frame, level: l.level, text: l.text }));
+      const entry = op === "modsSetEnabled" ? { op: "setEnabled", id: a, on: b === "1" } : { op: what.slice(0, -2), id: a };
+      this.controls.push(entry);
+      if (op === "modsRestart")
+        return !target.isStandIn && target.stopped && !target.turnedOff;
+      if (op === "modsReload")
+        return !target.isStandIn && target.devMode === true && this.running(target);
+      return true;
+    }
     case "modsRunning":
       return this.running(this.byId(a));
     case "modsCallerHas": {

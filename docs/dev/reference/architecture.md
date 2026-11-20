@@ -644,6 +644,11 @@ The game confines itself on Linux while a script mod is on, or always with `HOS_
    file skips that socket alone; any other refused rule drops the whole Landlock part (a partial ruleset would deny what
    the missing rule should have allowed); a refused seccomp filter leaves the network open; all are logged. What stays open
    on the kernel's ABI is logged too.
+7. **What the broker relays it reads whole first.** A Discord frame, a net message and a D-Bus message from the game are
+   parsed with every length checked against what came before anything is sent on; a broken one ends that channel or
+   connection. The session bus's filter lets through a list of calls, each matched on its destination, path, interface,
+   member and signature exactly, and answers anything else itself (`host/dbus_proxy.h`): a new call is a row there, never
+   a wider match.
 
 ## The Insert menu
 

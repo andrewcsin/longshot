@@ -267,6 +267,7 @@ typedef struct {
     const char *xauthority;
     const char *wayland_display, *pipewire_remote, *pulse_server;
     const char *runtime_entries[64];          /* the names in XDG_RUNTIME_DIR, for the sockets the game may reach */
+    const char *dbus_proxy;                   /* the broker's filtered session bus socket (host/broker_dbus.c), NULL none */
 } SbxInput;
 
 typedef struct {
@@ -425,10 +426,11 @@ static inline int sbx_rules_build(const SbxInput *in, uint64_t handled, SbxRule 
     sbx_add_in(&r, in->home, ".asoundrc", SBX_RO, "ALSA's settings");
     sbx_add_in(&r, in->home, ".drirc", SBX_RO, "Mesa's settings");
     /* the sockets the game may reach (only what RESOLVE_UNIX handles, ABI 9): the window's, the sound's, the system log and
-       nvidia-persistenced; not the session bus, not Discord's (the broker's) */
+       nvidia-persistenced, the broker's filter of the session bus; not the session bus itself, not Discord's (the broker's) */
     sbx_add(&r, "/tmp/.X11-unix", SBX_RESOLVE, "X11's socket");
     sbx_add(&r, "/dev/log", SBX_RESOLVE, "the system log");
     sbx_add(&r, "/run/nvidia-persistenced/socket", SBX_RESOLVE, "nvidia-persistenced");
+    sbx_add(&r, in->dbus_proxy, SBX_RESOLVE, "the broker's filter of the session bus (the screensaver's and gamemode's calls)");
     if (in->wayland_display && in->wayland_display[0] == '/') sbx_add(&r, in->wayland_display, SBX_RESOLVE, "the Wayland socket");
     if (in->pipewire_remote && in->pipewire_remote[0] == '/') sbx_add(&r, in->pipewire_remote, SBX_RESOLVE, "PipeWire's socket");
     if (in->pulse_server && sbx_starts(in->pulse_server, "unix:/")) {   /* (pressure-vessel's unix:/run/pressure-vessel/pulse/native) */

@@ -52,11 +52,9 @@ never `/dev/uinput` (a keyboard of the game's own). A hidraw controller plugged 
 `/dev/input` instead.
 
 **Sockets** (Landlock ABI 9): the Wayland, X11, PipeWire and PulseAudio sockets (also where `PULSE_SERVER` or
-`PIPEWIRE_REMOTE` names one, as in Steam's runtime), the system log and nvidia-persistenced. Not the session bus or the
-system bus, not Discord's (the broker's), not ssh-agent's or gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`. Lost
-with the session bus: SDL's screensaver inhibit through D-Bus (Wayland's idle-inhibit and X11's own still work),
-gamemode asked from inside the game, an input method through IBus, portals. A proxy of the few calls the game needs is for
-later.
+`PIPEWIRE_REMOTE` names one, as in Steam's runtime), the system log, nvidia-persistenced, and the broker's filter of the
+session bus ([below](#the-session-bus)). Not the session bus itself or the system bus, not Discord's (the broker's), not
+ssh-agent's or gpg-agent's, not anything else in `$XDG_RUNTIME_DIR`.
 
 **The network** (seccomp, on every kernel): a socket can be made for local connections (`AF_UNIX`) and udev's events
 (`AF_NETLINK`), nothing else: no IPv4, no IPv6, no raw packets, and no `io_uring` (whose sockets would get past the
@@ -106,6 +104,7 @@ not, and nothing more:
 - **Sending a crash report** (the crash window's Send, or the launcher's "send automatically"). The broker posts the
   report file to the address in the game folder's `longshot_version.txt`, which it read itself before the game was
   confined, over https, with no redirect followed; at most three a run, 8 MiB each, one at a time.
+- **The session bus's filter**: a few calls of the screensaver's and gamemode's, nothing else ([below](#the-session-bus)).
 - **Opening a link or a folder** (the crash window's Report manually and Open the log folder): https links under the
   crash window's issue address and Longshot's own pages; folders and `.txt`, `.json` and `.log` files under the game
   folder's `logs/` and `bug-reports/` (links followed first, so one pointing out of them is refused); one a second.
@@ -133,6 +132,40 @@ Co-op does not exist yet; its sockets will live here too. The updater is the lau
 - the Insert menu's *Save my pipeline list* writes to `~/Downloads` and opens the folder and the issue with `xdg-open`
   itself: under the sandbox the file is not written and what opens is confined.
 
+## The session bus
+
+The confined game does not reach the session bus. It reaches a filter of it instead: a socket the broker owns
+(`$XDG_RUNTIME_DIR/longshot-bus-<the broker's pid>/bus`, in a folder only your user can enter), which the game is pointed
+at before it confines itself (`DBUS_SESSION_BUS_ADDRESS`). Each connection the game makes there gets one of the broker's
+own to the real bus, and the broker passes on only these calls, and only their replies back:
+
+| Call | For | Checked |
+|---|---|---|
+| `org.freedesktop.DBus.Hello` | every connection's first call | once, first |
+| `org.freedesktop.ScreenSaver` `Inhibit` (`ss`), `UnInhibit` (`u`) on `/org/freedesktop/ScreenSaver` | SDL keeping the screen on while you play with a controller | destination, path, interface, signature |
+| `org.freedesktop.portal.Inhibit` `Inhibit` (`sua{sv}`) on `/org/freedesktop/portal/desktop`, and `org.freedesktop.portal.Request` `Close` under `/org/freedesktop/portal/desktop/request/` | the same in a Flatpak or a Snap | the same |
+| `com.feralinteractive.GameMode` `RegisterGame`, `UnregisterGame` (`i`) on `/com/feralinteractive/GameMode` | gamemode (`gamemoderun`) | the same, and the process id is the game's own (the kernel says who connected) |
+
+Anything else is answered `org.freedesktop.DBus.Error.AccessDenied` by the filter, so the caller does not wait: no
+`AddMatch` (no signal is subscribed, so none comes back), no other destination, no name owned, no other method of the
+bus's. Of what the bus sends, only the reply to a call let through comes back, once; signals and calls from others are
+dropped. No file descriptor passes either way (`NEGOTIATE_UNIX_FD` is refused). The filter authenticates the game as your
+user only (`EXTERNAL`, the id the kernel gives), and itself to the bus the same way.
+
+The game's side is untrusted: the filter reads each message whole, every length and offset checked against what came
+(at most 64 KiB a message), every name checked against the D-Bus rules, and a message that breaks the format, or a
+first call that is not `Hello`, ends that connection. At most 16 calls wait for their replies and 20 go a second per
+connection, and four connections at once.
+
+What this keeps: SDL's screensaver inhibit through D-Bus and gamemode work again from inside the sandbox (Wayland's
+idle-inhibit and X11's own worked without it). What stays lost: an input method through IBus or Fcitx, the portals'
+other calls (the file chooser, settings such as the dark theme), the system tray, and anything else on the bus. Below
+Landlock ABI 9 the real bus is still reachable by a game that connects to it on purpose ([what stays open](#what-stays-open));
+the libraries the game uses find the filter first either way.
+
+With no session bus (no `DBUS_SESSION_BUS_ADDRESS` naming a UNIX socket, or no `XDG_RUNTIME_DIR`) there is no filter, and
+the log says so.
+
 ## Windows
 
 Not confined yet: the log says `sandbox: not on Windows yet`. The plan (`host/sandbox_windows.c`): the game relaunches
@@ -154,4 +187,7 @@ be.
   first if missing. A device: its class in `sbx_dev_dirs`, never a whole `/dev`. A socket: only a server the game needs,
   never a bus.
 - Something new that needs the network or the desktop: a new broker message type, with its own limits, never a hole in
-  the sandbox.
+  the sandbox. A call on the session bus: a row of `DBP_ALLOWED` in `host/dbus_proxy.h` (its destination, path,
+  interface, member and signature, all exact), the table above, and its case in `tests/test_dbus_proxy.py`.
+- `host/dbus_proxy.h`: the bus filter's reading of the D-Bus format, its list, its authentication, as plain C;
+  `host/broker_dbus.c`, its socket and loop; `tests/test_dbus_proxy.py`.

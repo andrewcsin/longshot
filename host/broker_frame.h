@@ -37,7 +37,9 @@ enum {
     BROKER_OWN_SCOPE = 6,      /* -> the caller (by its socket's credentials) and the broker into a systemd scope of their own */
     BROKER_NET_CHANNEL = 7,    /* (the game's channel only, one at a time) -> a channel (fd) of mods' network engine, served by
                                   host/broker_net.c's broker_net_serve on a thread of the broker's (host/broker_net_frame.h) */
-    BROKER_TYPE_LAST = 7,
+    BROKER_DBUS_PROXY = 8,     /* (the game's channel only) -> the path of the broker's filtered session bus socket
+                                  (host/broker_dbus.c), the same at every ask; BROKER_E_NONE when there is no bus */
+    BROKER_TYPE_LAST = 8,
 };
 enum {
     BROKER_OK = 0,

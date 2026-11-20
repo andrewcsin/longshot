@@ -15,7 +15,9 @@
    - a systemd scope: for the process that asks (the kernel says which, SCM_CREDENTIALS) and the broker itself;
    - mods' network (spec 9.4, host/broker_net.c): a channel of its own for the game, one at a time, which the engine serves
      on a thread of the broker's with every check it makes in-process (grants, the address rule and its pinning, limits);
-     libcurl is loaded at the first. */
+     libcurl is loaded at the first;
+   - the session bus: a socket of the broker's (host/broker_dbus.c) that lets the screensaver's inhibit and gamemode's calls
+     through to the real bus, and nothing else. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -23,6 +25,7 @@
 #include "broker_net.h"   /* (mods' network: bnet_use_broker for the game, broker_net_serve for the broker) */
 
 #ifdef __linux__
+#include "broker_dbus.h"   /* (the session bus's filter) */
 #include "broker_frame.h"
 #include "hos_crash_dialog.h"   /* (hos_crash_stamp_address: the stamp read as the crash window reads it) */
 #include <dirent.h>
@@ -266,6 +269,17 @@ int hos_broker_crash_send(const char *path, char **body) {
 int hos_broker_own_scope(void) {
     if (!hos_broker_running()) return -1;
     return request(BROKER_OWN_SCOPE, NULL, 0, -1, NULL, 0, NULL, NULL, 3000) == BROKER_OK;
+}
+
+int hos_broker_dbus_proxy(char *out, size_t cap) {
+    if (!hos_broker_running()) return -1;
+    char path[256];
+    size_t n = 0;
+    if (request(BROKER_DBUS_PROXY, NULL, 0, -1, path, sizeof path - 1, &n, NULL, 3000) != BROKER_OK || !n || n >= cap) return 0;
+    path[n] = 0;
+    if (strlen(path) != n || path[0] != '/') return 0;
+    memcpy(out, path, n + 1);
+    return 1;
 }
 
 int hos_broker_net_channel(void) {
@@ -616,7 +630,8 @@ static void serve(int i, uint8_t *buf) {
         uint8_t back[8];
         broker_put32(back, BROKER_VERSION);
         broker_put32(back + 4, (1u << BROKER_HELLO) | (1u << BROKER_CHANNEL) | (1u << BROKER_DISCORD_OPEN) | (1u << BROKER_OPEN) |
-                                   (1u << BROKER_CRASH_SEND) | (1u << BROKER_OWN_SCOPE) | (1u << BROKER_NET_CHANNEL));
+                                   (1u << BROKER_CRASH_SEND) | (1u << BROKER_OWN_SCOPE) | (1u << BROKER_NET_CHANNEL) |
+                                   (1u << BROKER_DBUS_PROXY));
         const int same = f.length == 4 && broker_le32(f.payload) == BROKER_VERSION;
         reply(c, f.type, same ? BROKER_OK : BROKER_E_FRAME, back, sizeof back, -1);
         break;
@@ -649,6 +664,13 @@ static void serve(int i, uint8_t *buf) {
         break;
     }
     case BROKER_OWN_SCOPE: reply(c, f.type, f.length ? BROKER_E_FRAME : own_scope(pid), NULL, 0, -1); break;
+    case BROKER_DBUS_PROXY: {
+        char path[256];
+        const int r = f.length ? BROKER_E_FRAME : c != game_channel ? BROKER_E_POLICY
+                      : hos_broker_dbus_start(path, sizeof path) ? BROKER_OK : BROKER_E_NONE;
+        reply(c, f.type, r, r == BROKER_OK ? path : NULL, r == BROKER_OK ? strlen(path) : 0, -1);
+        break;
+    }
     case BROKER_NET_CHANNEL: {
         const int r = f.length ? -BROKER_E_FRAME : net_channel(c);
         reply(c, f.type, r >= 0 ? BROKER_OK : -r, NULL, 0, r >= 0 ? r : -1);
@@ -782,4 +804,5 @@ int hos_broker_open(const char *what) { (void)what; return -1; }
 int hos_broker_crash_send(const char *path, char **body) { (void)path; if (body) *body = 0; return -1; }
 int hos_broker_own_scope(void) { return -1; }
 int hos_broker_net_channel(void) { return -1; }
+int hos_broker_dbus_proxy(char *out, size_t cap) { (void)out, (void)cap; return -1; }
 #endif

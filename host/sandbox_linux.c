@@ -23,6 +23,7 @@
 #include "hos_paths.h"   /* (hos_game_path_a: the game folder as everything else finds it; windows.h from host/posix) */
 #include "sandbox_plan.h"
 #include "broker.h"
+#include "dbus_proxy.h"   /* (dbp_address_of: the filter's socket as DBUS_SESSION_BUS_ADDRESS) */
 #include "mods_list.h"
 #include "options_path.h"
 #ifndef HOS_SANDBOX_TEST
@@ -648,6 +649,17 @@ int hos_sandbox_start(int argc, char **argv) {
     in.game_dir = game;
     in.exe_dir = exe[0] ? exe : NULL;
     user_folders(argc, argv, game, &in);
+    /* the session bus through the broker's filter (host/broker_dbus.c): the libraries that look for the bus (SDL's
+       screensaver inhibit, gamemode) find the filter's socket, the one socket of a bus the rules give (set before any thread:
+       setenv is not safe with others running) */
+    static char bus[256], bus_address[1024];
+    if (broker && hos_broker_dbus_proxy(bus, sizeof bus) == 1 && dbp_address_of(bus, bus_address, sizeof bus_address)) {
+        setenv("DBUS_SESSION_BUS_ADDRESS", bus_address, 1);
+        in.dbus_proxy = bus;
+        say("sandbox: the session bus through the broker's filter (%s): the screensaver's inhibit and gamemode's calls only", bus);
+    } else if (broker) {
+        say("sandbox: no session bus through the broker (none to filter, or the filter could not start)");
+    }
     if (in.xdg_data_home && is_dir(keep("%s/longshot", in.xdg_data_home))) make_dirs(keep("%s/longshot/nfc", in.xdg_data_home));
 
     /* the files the game writes at the top of folders it may not write: the settings, mods.json, language.txt */

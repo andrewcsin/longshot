@@ -40,6 +40,9 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   change cancels the one loading or loaded; a choice flickering between two (or in and out of a radius) reloaded them over
   and over with Link on one spot. Its choice goes through hos_oot_ocb_pick, which takes another neighbour only once it
   stays the choice HOS_OCB_HOLD_MS (0: the game's own at every frame). The supported build only.
+- A model's box from its meshes' boxes under their bones (f_80ba37a0) on host code with HOS_NATIVE_BOUNDS (host/oot_bounds.c,
+  host/bounds_kernels.c): a hook first in the lifted function answers a call only where the host gives the game's bits; off
+  by default, and anything the host does not take runs as lifted. The supported build only; not found once: a warning.
 - The game's job barriers waiting for their work (host/oot_barrier.h): three parallel-for jobs (f_800998a0, f_800738e0,
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
@@ -818,6 +821,30 @@ def _function(s, head_text):
         return None
     end = s.find("\nvoid f_", head + len(head_text))
     return head, end if end >= 0 else len(s)
+
+
+# HOS_NATIVE_BOUNDS (host/oot_bounds.c): the model box f_80ba37a0, a hook first in the lifted function
+BOUNDS_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_BOUNDS, host/oot_bounds.c) */\n"
+BOUNDS_NATIVE_HEAD = "void f_80ba37a0(Ctx *__restrict A64_NOESC c) {\n"
+BOUNDS_NATIVE_CALL = "    if (hos_bounds_80ba37a0(c, f_80ba37a0)) return;"
+BOUNDS_NATIVE_DECL = "extern int hos_bounds_80ba37a0(Ctx *c, A64Fn lifted);\n"
+
+
+def patch_bounds_native(s):
+    """The model box's hook (HOS_NATIVE_BOUNDS): (s, 1) when f_80ba37a0 is in s with it (made now or before), (s, 0) when
+    the function is not here"""
+    at = _function(s, BOUNDS_NATIVE_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if BOUNDS_NATIVE_TAG not in body:   # (made before: a lift patched again)
+        first = len(BOUNDS_NATIVE_HEAD)
+        body = body[:first] + BOUNDS_NATIVE_CALL + BOUNDS_NATIVE_TAG + body[first:]
+        s = s[:head] + body + s[end:]
+    if BOUNDS_NATIVE_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BOUNDS_NATIVE_DECL, 1)
+    return s, 1
 
 
 def patch_sound_job(s):
@@ -1806,6 +1833,12 @@ def patch_file(s, name, protect_hearts=False):
     if floor != out:
         lines.append("oot_patches: a moving floor's carry above 60 fps in " + name)
     out = floor
+    if protect_hearts:   # (the supported build's function)
+        bounds, found = patch_bounds_native(out)
+        counts["bounds native"] += found
+        if bounds != out:
+            lines.append("oot_patches: the model box's host hook (HOS_NATIVE_BOUNDS) in " + name)
+        out = bounds
     drive, found = patch_drive_target(out)
     counts["driven target"] += found
     if drive != out:
@@ -1883,6 +1916,9 @@ def report(paths, counts, protect_hearts=False):
     if total["song note flag"] != len(SONG_CUE_SITES):   # (without them, above 60 fps a song's notes come in twos and threes)
         print("oot_patches: WARNING: the song playbacks' note flag was found at %d of %d places" % (total["song note flag"],
                                                                                                  len(SONG_CUE_SITES)))
+    if protect_hearts and total["bounds native"] != 1:   # (HOS_NATIVE_BOUNDS: without it the model box runs as lifted)
+        print("oot_patches: WARNING: the model box f_80ba37a0 was hooked %d times, not once: it runs as lifted with "
+              "HOS_NATIVE_BOUNDS" % total["bounds native"])
     for what, n in done.items():
         if n != 1:
             print("oot_patches: WARNING: the %s was found %d times" % (what, n))

@@ -1,6 +1,7 @@
 """HOS_NATIVE_ANIM: the animation maths' hooks (host/oot_anim.c, nx2/oot_patches.py patch_anim).
 
-- nx2/oot_patches.py puts a hook first in f_814f6c60, once, on the supported build only, and a second run changes nothing.
+- nx2/oot_patches.py puts a hook first in f_814f6c60 and in f_814f0620, once each, on the supported build only, and a
+  second run changes nothing.
 - host/oot_anim.c, built as it is with host/anim_kernels.c over a small guest window of its own (and the page of main's
   pointer to the sine table), with a stand-in for the lifted routine that counts its calls:
   - off (unset or 0): the hook never answers; the lifted routine runs;
@@ -8,7 +9,9 @@
     marked for the GPU mirror, FPSR left as it was; the hook leaves to the lifted routine (writing nothing) the blender's
     multiplicative mode, an FPCR other than the default (FZ apart), FPSR.IXC clear, a record or result past the window, a
     record over the result or the blender's flag byte, and inputs the kernel declines;
-  - check: the lifted routine runs and its result stays; a difference from the host kernel is logged.
+  - on, f_814f0620: a bone's curves are answered with the kernel's values in the result and its cache records, their
+    pages marked; left to the lifted routine: the float mode, and what the kernel declines (a curve kind it does not take);
+  - check: the lifted routines run and their results stay; a difference from the host kernel is logged.
 The gate the hook uses is the lift's own RECOMP_FPX_OPEN, cut from the vendored translator (third_party/a64-kit).
 
 python -I -B tests/test_oot_anim.py [--cc gcc]
@@ -36,6 +39,9 @@ LIFTED = ('#include "a64.h"\n'
           "    { uint64_t _a=c->x[31], _b=80ULL; uint64_t _r=_a-_b; c->x[31]=_r; }\n"
           "}\n"
           "void f_814f6ea0(Ctx *__restrict A64_NOESC c) {\n"
+          "}\n"
+          "void f_814f0620(Ctx *__restrict A64_NOESC c) {\n"
+          "    /* nop/hint */\n"
           "}\n")
 
 HOS_H = r'''
@@ -45,12 +51,14 @@ HOS_H = r'''
 typedef struct { uint64_t x[32]; uint64_t vreg[32][2]; uint64_t fpcr, fpsr; } Ctx;
 typedef void (*A64Fn)(Ctx *);
 #define WINDOW 0x40000ull   /* (64 pages of guest memory) */
-#define HIGH 0x84cb4000ull  /* (and the page of main's pointer to the sine table) */
-extern uint8_t *window, *high;
+#define HIGH 0x84cb4000ull  /* (and the page of main's pointers to the sine table and g3d's curve tables) */
+#define TABS 0x8489a000ull  /* (and the page of the curve tables) */
+extern uint8_t *window, *high, *tabs;
 extern uint8_t marks[WINDOW >> 12];
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     if (a < WINDOW && n <= WINDOW - a) return window + a;
     if (a >= HIGH && a - HIGH < 0x1000 && n <= 0x1000 - (a - HIGH)) return high + (a - HIGH);
+    if (a >= TABS && a - TABS < 0x1000 && n <= 0x1000 - (a - TABS)) return tabs + (a - TABS);
     return (void *)0;
 }
 void test_written(const void *p, size_t n);
@@ -68,7 +76,8 @@ FIXTURE = r'''
 #include "hos.h"
 #include "anim_kernels.h"
 int hos_anim_814f6c60(Ctx *c, A64Fn lifted);
-uint8_t *window, *high;
+int hos_anim_814f0620(Ctx *c, A64Fn lifted);
+uint8_t *window, *high, *tabs;
 uint8_t marks[WINDOW >> 12];
 static int lifted_calls, logged_diff, lifted_bad;
 void test_written(const void *p, size_t n) {
@@ -165,20 +174,92 @@ static void on(void) {
     puts("PASS: on: the multiplicative mode, another float mode, memory past the window, overlaps and declined inputs are left to the lifted routine, untouched");
 }
 
+/* ---- f_814f0620 ---- */
+enum { ANIM = 0x10000, CRES = 0x10100, CCACHE = 0x10200, CURV = 0x10400, CFR = 0x10800, CKEYS = 0x10c00 };
+static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+/* a bone of three cubic curves (u8 frames 0, 4, 8, 12; u8 keys), g3d's tables as the game's image has them */
+static void curves_scene(void) {
+    memset(window + ANIM, 0, 0x2000);
+    put64(high + 0xdb0, 0x8489a600ull), put64(high + 0xda8, 0x8489a660ull);
+    put64(tabs + 0x600 + 32, 0x814ef380ull), put64(tabs + 0x660 + 32, 0x814efa00ull);
+    put64(window + ANIM + 8, CURV), window[ANIM + 0x2e] = 3;
+    for (int i = 0; i < 4; i++) window[CFR + i] = (uint8_t)(4 * i);
+    const float h[2] = {0.25f, -2.0f}, vso[2] = {0.5f, -4.0f}, se[2] = {0.0f, 12.0f};
+    memcpy(window + CKEYS, h, 8);
+    for (int i = 0; i < 8; i++) window[CKEYS + 8 + i] = (uint8_t)(3 * i + 5);
+    for (int k = 0; k < 3; k++) {
+        uint8_t *c = window + CURV + 0x30 * k;
+        const uint16_t flags = 0x4000 | 2 | (2 << 2) | (1 << 8) | (1 << 12), nk = 4;
+        const uint32_t off = 4 * (uint32_t)k;
+        put64(c, CFR), put64(c + 8, CKEYS);
+        memcpy(c + 0x10, &flags, 2), memcpy(c + 0x12, &nk, 2), memcpy(c + 0x14, &off, 4);
+        memcpy(c + 0x18, se, 8), memcpy(c + 0x24, vso, 8);
+    }
+    memset(marks, 0, sizeof marks);
+}
+static void *test_mem(uint64_t a, uint64_t n) { return hos_guest_range(a, n); }
+static void lifted_curves(Ctx *c) {   /* (the stand-in: the kernel's own answer, stored as the game would; a bad one flips a bit) */
+    static AnimCurvesPlan p;
+    float f;
+    memcpy(&f, &c->vreg[0][0], 4);
+    lifted_calls++;
+    if (!anim_bone_curves(test_mem, c->x[0], c->x[1], c->x[2], f, &p)) return;
+    for (uint32_t i = 0; i < p.n; i++) {
+        if (p.changed[i]) memcpy(window + c->x[2] + 32 * i, p.rec[i], 32);
+        memcpy(window + c->x[1] + p.off[i], &p.val[i], 4);
+    }
+    if (lifted_bad) window[c->x[1] + 4] ^= 1;
+}
+static Ctx curves_ctx(float frame) {
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.x[0] = ANIM, c.x[1] = CRES, c.x[2] = CCACHE, c.fpsr = 0x10;
+    memcpy(&c.vreg[0][0], &frame, 4);
+    return c;
+}
+static void curves_on(void) {
+    static uint8_t want[0x300];
+    curves_scene();
+    Ctx c = curves_ctx(5.0f);
+    lifted_curves(&c), lifted_calls = 0;
+    memcpy(want, window + CRES, 0x300);
+    curves_scene();
+    c = curves_ctx(5.0f);
+    CHECK(hos_anim_814f0620(&c, lifted_curves) == 1 && lifted_calls == 0 && c.fpsr == 0x10);
+    CHECK(!memcmp(window + CRES, want, 0x300));
+    CHECK(marks[CRES >> 12]);
+    puts("PASS: on: a bone's curves are answered with the kernel's values and cache records, their page marked");
+    curves_scene();
+    memcpy(before, window, WINDOW);
+    c = curves_ctx(5.0f), c.fpcr = 1u << 25;
+    CHECK(hos_anim_814f0620(&c, lifted_curves) == 0 && !memcmp(before, window, WINDOW));
+    curves_scene();
+    window[CURV + 0x30 + 0x11] &= (uint8_t)~0x40;   /* (the second curve evaluated by f_814ee4a0 itself) */
+    memcpy(before, window, WINDOW);
+    c = curves_ctx(5.0f);
+    CHECK(hos_anim_814f0620(&c, lifted_curves) == 0 && !memcmp(before, window, WINDOW) && lifted_calls == 0);
+    puts("PASS: on: the curves' float mode and a curve the kernel does not take are left to the lifted routine, untouched");
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "off";
-    window = calloc(1, WINDOW), high = calloc(1, 0x1000);
-    CHECK(window != NULL && high != NULL);
+    window = calloc(1, WINDOW), high = calloc(1, 0x1000), tabs = calloc(1, 0x1000);
+    CHECK(window != NULL && high != NULL && tabs != NULL);
     if (!strcmp(mode, "off")) {
         scene();
         memcpy(before, window, WINDOW);
         Ctx c = ctx(RECS, RES, 1);
         CHECK(hos_anim_814f6c60(&c, lifted_blend) == 0 && !memcmp(before, window, WINDOW) && lifted_calls == 0);
-        puts("PASS: off: the hook leaves every call to the lifted routine");
+        curves_scene();
+        memcpy(before, window, WINDOW);
+        c = curves_ctx(5.0f);
+        CHECK(hos_anim_814f0620(&c, lifted_curves) == 0 && !memcmp(before, window, WINDOW) && lifted_calls == 0);
+        puts("PASS: off: the hooks leave every call to the lifted routines");
         return 0;
     }
     if (!strcmp(mode, "on")) {
         on();
+        curves_on();
         return 0;
     }
     /* check */
@@ -194,7 +275,12 @@ int main(int argc, char **argv) {
     want[0x24] ^= 1;
     lifted_bad = 1, c = ctx(RECS, RES, 1);
     CHECK(hos_anim_814f6c60(&c, lifted_blend) == 1 && !memcmp(window + RECS + 0x50, want, 0x50));   /* (the lifted result kept) */
-    puts("PASS: check: the lifted routine runs and is kept, a difference from the host kernel is logged");
+    lifted_bad = 0, curves_scene(), c = curves_ctx(5.0f);
+    const int calls = lifted_calls, diffs = logged_diff;
+    CHECK(hos_anim_814f0620(&c, lifted_curves) == 1 && lifted_calls == calls + 1 && logged_diff == diffs);
+    lifted_bad = 1, curves_scene(), c = curves_ctx(5.0f);
+    CHECK(hos_anim_814f0620(&c, lifted_curves) == 1 && lifted_calls == calls + 2 && logged_diff == diffs + 1);
+    puts("PASS: check: the lifted routines run and are kept, a difference from the host kernels is logged");
     return 0;
 }
 '''
@@ -215,18 +301,19 @@ def main():
     a = p.parse_args()
 
     out, counts, _ = oot_patches.patch_file(LIFTED, "code_hot.c", True)
+    assert oot_patches.ANIM_FUNCS == ("814f6c60", "814f0620")
     for f in oot_patches.ANIM_FUNCS:
         assert counts["anim hook " + f] == 1, f
-    head, call = oot_patches.ANIM_HEAD % "814f6c60", oot_patches.ANIM_CALL % ("814f6c60", "814f6c60")
-    assert out.count(call) == 1 and out.count(oot_patches.ANIM_DECLS["814f6c60"]) == 1
-    assert out.index(call) == out.index(head) + len(head), "the hook is not f_814f6c60's first statement"
+        head, call = oot_patches.ANIM_HEAD % f, oot_patches.ANIM_CALL % (f, f)
+        assert out.count(call) == 1 and out.count(oot_patches.ANIM_DECLS[f]) == 1, f
+        assert out.index(call) == out.index(head) + len(head), "the hook is not f_%s's first statement" % f
     assert "hos_anim_" not in out[out.index("void f_814f6c00("):out.index("void f_814f6c60(")], "another function was hooked"
-    assert "hos_anim_" not in out[out.index("void f_814f6ea0("):], "another function was hooked"
+    assert "hos_anim_" not in out[out.index("void f_814f6ea0("):out.index("void f_814f0620(")], "another function was hooked"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
-    assert again == out and counts2["anim hook 814f6c60"] == 1, "a second run changed the text"
+    assert again == out and counts2["anim hook 814f6c60"] == counts2["anim hook 814f0620"] == 1, "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(LIFTED, "code_hot.c", False)
     assert plain == LIFTED and not counts3["anim hook 814f6c60"], "the hooks are made on builds other than the supported one"
-    print("PASS: nx2/oot_patches.py: the hook first in f_814f6c60, once, the supported build only")
+    print("PASS: nx2/oot_patches.py: the hooks first in f_814f6c60 and f_814f0620, once each, the supported build only")
 
     cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
     if not cc:

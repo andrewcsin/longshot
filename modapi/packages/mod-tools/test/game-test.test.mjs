@@ -160,7 +160,7 @@ test("longshot-mod test --game: its arguments", () => {
   const run = (...args) => spawnSync(process.execPath, [BIN, "test", ...args], { encoding: "utf8" });
   let r = run("--save", "kokiri-start");
   assert.equal(r.status, 2);
-  assert.match(r.stderr + r.stdout, /--save goes with --game/);
+  assert.match(r.stderr + r.stdout, /--save and --window go with --game/);
   r = run("--game", "/nowhere", "--filter", "x");
   assert.equal(r.status, 2);
   assert.match(r.stderr + r.stdout, /--filter and --echo are the fake game's/);
@@ -180,7 +180,8 @@ test("longshot-mod test --game: the game in its test mode, or dev.py game-tests 
   const c = gameCommand({ modDir: mod, game, save: "kokiri-start", checkout: null });
   assert.equal(c.cmd, exe);
   assert.deepEqual(c.args, ["--mod-tests", mod]);
-  assert.deepEqual(c.env, { HOS_MOD_TESTS_SAVE: "kokiri-start" });
+  assert.deepEqual(c.env, { HOS_MOD_TESTS_SAVE: "kokiri-start", HOS_HEADLESS: "1" });
+  assert.deepEqual(gameCommand({ modDir: mod, game, window: true, checkout: null }).env, {});
   assert.equal(c.results, path.join(game, "logs", "mod-tests", "results.json"));
   assert.throws(() => gameCommand({ modDir: mod, game: tmp(), checkout: null }), /no longshot executable there/);
   assert.throws(() => gameCommand({ modDir: mod, checkout: null }), /--game: the game folder/);
@@ -189,6 +190,8 @@ test("longshot-mod test --game: the game in its test mode, or dev.py game-tests 
   const d = gameCommand({ modDir: mod, game, save: "kokiri-start", checkout: repo });
   assert.deepEqual(d.args.slice(1, 4), [path.join(repo, "scripts", "dev.py"), "game-tests", mod]);
   assert.ok(d.args.includes("--json") && d.args.includes("--save") && d.args.includes("--runtime"));
+  assert.ok(!d.args.includes("--window"));
+  assert.ok(gameCommand({ modDir: mod, game, window: true, checkout: repo }).args.includes("--window"));
 });
 
 test("longshot-mod test --game: the run's results printed as a fake-game run's", async () => {

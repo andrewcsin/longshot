@@ -4,12 +4,13 @@ library and Node 22 or later.
 
     dev.py game-tests                          the repository suite, tests/game-features/ (every mod in it)
     dev.py game-tests tests/game-features/items   one area's mod (or any mod folder, or a folder of mods)
-       [--runtime DIR] [--save NAME] [--headless] [--timeout S] [--json] [--dry-run]
+       [--runtime DIR] [--save NAME] [--window] [--timeout S] [--json] [--dry-run]
 
 What it does:
   - builds each mod (`longshot-mod build`: src/ to dist/) and its tests (test/ to dist/test/), so the game loads what
     the fake game runs;
-  - starts the runtime (default rt-<checkout>, else rt-base, as `dev.py ab`) once, as one job of the queue in shared mode,
+  - starts the runtime (default rt-<checkout>, else rt-base, as `dev.py ab`) once, headless unless --window, as one job
+    of the queue in shared mode,
     through the control bridge's supervisor, from the repository save NAME (assets/saves/; default kokiri-start) copied
     into a user folder of the run's own, with HOS_MOD_TESTS naming the target (the game's test mode: the mods load alone,
     in dev mode, their tests run once the save is loaded, then the game quits) and HOS_MOD_TESTS_SAVE the save;
@@ -88,13 +89,14 @@ def plan_of(a):
     desc = "mod tests: %s (%d mod%s, save %s)" % (os.path.relpath(target, common.ROOT) if target.startswith(common.ROOT)
                                                   else target, len(mods), "" if len(mods) == 1 else "s", a.save)
     return {"target": target, "mods": mods, "runtime": runtime, "folder": folder, "save": a.save, "env": env,
-            "desc": desc, "headless": a.headless, "timeout": a.timeout}
+            "desc": desc, "headless": not a.window, "timeout": a.timeout}
 
 
 def plan_text(plan):
     lines = ["target: %s" % plan["target"], "mods: %s" % (", ".join(os.path.basename(m) for m in plan["mods"]) or "none"),
              "runtime: %s" % plan["runtime"], "save: %s (assets/saves/)" % plan["save"],
              "run folder: %s" % plan["folder"], "queue: shared, \"%s\"" % plan["desc"],
+             "window: %s" % ("none (HOS_HEADLESS=1)" if plan["headless"] else "shown (--window)"),
              "switches: %s" % " ".join("%s=%s" % kv for kv in sorted(plan["env"].items()))]
     for m in plan["mods"]:
         for s in build_steps(m):
@@ -207,7 +209,7 @@ def add_commands(sub):
     p.add_argument("target", nargs="?", help="a mod folder or a folder of mods (default tests/game-features)")
     p.add_argument("--runtime", metavar="DIR", help="the runtime to run (default rt-<checkout>, else rt-base)")
     p.add_argument("--save", default=DEFAULT_SAVE, help="the repository save the run starts from (default %(default)s)")
-    p.add_argument("--headless", action="store_true", help="no window (HOS_HEADLESS=1)")
+    p.add_argument("--window", action="store_true", help="a window to watch the run in (default: none, HOS_HEADLESS=1)")
     p.add_argument("--timeout", type=int, default=1800, help="seconds the run may take (HOS_MOD_TESTS_TIMEOUT; "
                                                              "default %(default)s)")
     p.add_argument("--json", action="store_true", help="print the results' JSON (longshot-mod test --game reads it)")

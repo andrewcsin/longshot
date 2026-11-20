@@ -50,13 +50,15 @@ class GameTests(unittest.TestCase):
 
     def test_plan(self):
         mod = make_mod(os.path.join(self.dir, "m"), "a/m")
-        a = SimpleNamespace(target=mod, runtime=os.path.join(self.dir, "rt"), save="kokiri-start", headless=False,
+        a = SimpleNamespace(target=mod, runtime=os.path.join(self.dir, "rt"), save="kokiri-start", window=False,
                             timeout=900)
         p = gametests.plan_of(a)
         self.assertEqual(p["mods"], [mod])
         self.assertEqual(p["env"]["HOS_MOD_TESTS"], os.path.abspath(mod))
         self.assertEqual(p["env"]["HOS_MOD_TESTS_SAVE"], "kokiri-start")
         self.assertEqual(p["env"]["HOS_MOD_TESTS_TIMEOUT"], "900")
+        self.assertTrue(p["headless"], "headless unless --window")
+        self.assertFalse(gametests.plan_of(SimpleNamespace(**dict(vars(a), window=True)))["headless"])
         self.assertIn("mod tests:", p["desc"])
         self.assertIn("save kokiri-start", p["desc"])
         self.assertTrue(p["folder"].endswith("-m"))
@@ -66,7 +68,7 @@ class GameTests(unittest.TestCase):
         steps = gametests.build_steps(mod)
         self.assertEqual(steps[0][2:], ["build", mod])
         self.assertIn("buildTests", steps[1][-1])
-        default = gametests.plan_of(SimpleNamespace(target=None, runtime=None, save="kokiri-start", headless=False,
+        default = gametests.plan_of(SimpleNamespace(target=None, runtime=None, save="kokiri-start", window=False,
                                                     timeout=1800))
         self.assertEqual(default["target"], gametests.SUITE)
 
@@ -76,6 +78,7 @@ class GameTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("HOS_MOD_TESTS=%s" % mod, r.stdout)
         self.assertIn("queue: shared", r.stdout)
+        self.assertIn("window: none (HOS_HEADLESS=1)", r.stdout)
         r = subprocess.run(DEV + ["game-tests", mod, "--save", "Not A Save"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
         self.assertIn("a repository save's name", r.stderr)

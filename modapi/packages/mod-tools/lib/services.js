@@ -209,6 +209,7 @@ export const services = {
   "input.pointer.capture": (game) => game.input._capture(),
   "camera.state": (game) => game.camera._state(),
   "camera.override": (game, rig = {}) => game.camera._overrideStart(rig),
+  "world.ray": (game, from, to) => game._castRay(from, to),
   "action.held": (game, id) => game.input._actionHeld(id),
   "action.release": (game, id) => game.input._actionRelease(id),
   "pointerCapture.release": (game, id) => game.input._captureRelease(id),

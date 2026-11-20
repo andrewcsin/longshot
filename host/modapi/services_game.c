@@ -116,6 +116,9 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_ACTORS_LIFTED:
     case LSAPI_FEATURE_ACTORS_THROWN:
     case LSAPI_FEATURE_ACTORS_DROPPED: return (game_actors_features() & GAME_ACTORS_LIST) != 0;
+    /* the world (host/modapi/world.c): no build casts a ray yet (docs/dev/reference/world.md) */
+    case LSAPI_FEATURE_WORLD:
+    case LSAPI_FEATURE_WORLD_RAY: return false;
     default: return modrt_input_game_has(f);   /* (input, camera and pause: services_input.c) */
     }
 }

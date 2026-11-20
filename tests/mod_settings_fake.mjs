@@ -3,7 +3,8 @@
 // to a temporary folder and run in the fake game: settings.get/set/changed by player, mod and save; timers in real and
 // game time, once and every, cancelled and delivered in order; permissions.request answered and settled at the next
 // frame; dev.keep across hotReload with dev.reloading first; lifecycle.stopping as the player turns a mod off while the
-// game runs, and the mod on again afresh with its storage; and a surface's mount refused without its permission.
+// game runs, and the mod on again afresh with its storage; a surface's mount refused without its permission; world.ray
+// absent as in the game, and against a test's floor (allowRay); and a World's occlude as the host takes it.
 //
 //   node tests/mod_settings_fake.mjs <repo root> <temporary folder>
 // Prints "ok <name>" per case, "FAIL <name>: why" for a failure, and exits 1 when any failed.
@@ -187,6 +188,42 @@ await run("a surface needs its permission", mod(`
 `), {}, async (game) => {
   await game.frames(1);
   check(eq(texts(game), ["PermissionError"]), "ui: a Hud's mount needs ui.hud", JSON.stringify(texts(game)));
+});
+
+// ---- longshot/world's ray: absent as in every game build today, or the test's world when it gives one ----
+const RAY = `
+  import { has } from "longshot";
+  import world from "longshot/world";
+  import log from "longshot/log";
+  log.info("has " + has("world.ray"));
+  try {
+    const r = world.ray({ x: 0, y: 2, z: 0 }, { x: 0, y: -8, z: 0 });
+    log.info(r === null ? "null" : r.hit + " " + r.position.y + " " + (r.normal && r.normal.y) + " " + r.distance);
+  } catch (e) { log.info(e.name + " " + e.feature); }
+`;
+await run("world.ray absent", mod(RAY, { permissions: ["state.read"] }), {}, async (game) => {
+  await game.frames(1);
+  check(eq(texts(game), ["has false", "NotAvailableError world.ray"]), "world: ray absent, as in the game",
+    JSON.stringify(texts(game)));
+});
+await run("world.ray against the test's floor", mod(RAY, { permissions: ["state.read"] }), {}, async (game) => {
+  game.allowRay((from, to) => (to.y < 0 ? { position: { x: 0, y: 0, z: 0 }, normal: { x: 0, y: 1, z: 0 } } : null));
+  await game.frames(1);
+  check(eq(texts(game), ["has true", "true 0 1 2"]), "world: a hit's place, normal and distance",
+    JSON.stringify(texts(game)));
+});
+
+// ---- a World's occlude: as the host takes it ("hide" by default, a name, or true and false) ----
+await run("World occlude", mod(`
+  import { World, Text, h, mount } from "longshot/ui";
+  mount(h(World, { at: { x: 0, y: 0, z: -5 } }, h(Text, null, "a")));
+  mount(h(World, { at: { x: 0, y: 0, z: -5 }, occlude: "fade" }, h(Text, null, "b")));
+  mount(h(World, { at: { x: 0, y: 0, z: -5 }, occlude: false }, h(Text, null, "c")));
+  mount(h(World, { at: { x: 0, y: 0, z: -5 }, occlude: "none" }, h(Text, null, "d")));
+`, { permissions: ["ui.hud"] }), {}, async (game) => {
+  await game.frames(2);
+  const modes = game.ui.worlds().map((w) => w.occlude + (w.occluded ? "!" : ""));
+  check(eq(modes, ["hide", "fade", "none", "none"]), "ui: World occlude as the host takes it", JSON.stringify(modes));
 });
 
 process.exit(failed ? 1 : 0);

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "b2c9a93c5c752a6a61ac5afa5298fb0af08ab3d7401d10f10be6f179f688cc50",
+ "schemaSha256": "ad1720f16b381321fcb399eb5eba18d57ed6238d8b58cc50b97fc8e11edadd86",
  "version": "0.1",
  "modules": [
   {
@@ -118,6 +118,13 @@
   {
    "name": "longshot/lifecycle",
    "namespace": "lifecycle",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
+   "name": "longshot/world",
+   "namespace": "world",
    "reserved": false,
    "js": false,
    "source": null
@@ -884,6 +891,14 @@
   {
    "name": "worker",
    "kind": "module"
+  },
+  {
+   "name": "world",
+   "kind": "namespace"
+  },
+  {
+   "name": "world.ray",
+   "kind": "function"
   }
  ],
  "units": [
@@ -2752,6 +2767,45 @@
       "of": {
        "kind": "number"
       }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "RayHit",
+   "options": false,
+   "fields": [
+    {
+     "name": "hit",
+     "type": {
+      "kind": "bool"
+     },
+     "feature": null
+    },
+    {
+     "name": "position",
+     "type": {
+      "kind": "record",
+      "name": "Vec3"
+     },
+     "feature": null
+    },
+    {
+     "name": "normal",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "Vec3"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "distance",
+     "type": {
+      "kind": "number"
      },
      "feature": null
     }
@@ -5958,6 +6012,73 @@
      "filter": "ActorFilter"
     }
    ]
+  },
+  {
+   "name": "world",
+   "module": "longshot/world",
+   "parent": null,
+   "member": "world",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "ray",
+     "path": "world.ray",
+     "permission": "state.read",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "world.ray",
+     "params": [
+      {
+       "name": "from",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "to",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "optional",
+      "of": {
+       "kind": "record",
+       "name": "RayHit"
+      }
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
   },
   {
    "name": "lifecycle",

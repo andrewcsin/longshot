@@ -32,4 +32,4 @@ Features: [crash window](reference/crash-window.md) · [fullscreen monitor](refe
 The Modding API's core, for people working on Longshot (mod authors read [docs/modding](../modding/README.md)):
 [hook sites](reference/hooks.md) · [parity gates](reference/parity-gates.md) · [the controller's path and the mods'
 input](reference/mods-input.md) · [the camera](reference/camera.md) · [items](reference/items.md) ·
-[actors](reference/actors.md) · [the broker's network](reference/broker-net.md)
+[actors](reference/actors.md) · [the world's ray](reference/world.md) · [the broker's network](reference/broker-net.md)

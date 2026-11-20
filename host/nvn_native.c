@@ -19,6 +19,9 @@
    own procs (program builders, native images, sparse tile layouts, recording modes). The SDK's exports reach the
    same functions as the proc table (nvn2_dispatch, from gen/nvn2_exports.c). */
 #include "hos.h"
+#if defined(__x86_64__)
+#include "asm/nvn.h"   /* (lsasm_nvn_resolve: resolve_deferred's walk on x86-64) */
+#endif
 #include "shadow_slot.h"   /* (the storage a character's shadow map reserves) */
 #include "../gpu/render/rx_nvn.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_OPT_RENDER_THREAD: the present poll, nvnEventGetValue) */
@@ -2493,8 +2496,31 @@ NV(nvnVertexStreamStateSetDivisor) { ST(nvn_vs_st, P(0))->divisor = U32(1); }
 
 /* ---- submit ---- */
 /* deferred binds read the game's handle arrays now (it fills them for the next frame as soon as the submit returns) */
+/* (longshot) On x86-64, lsasm_nvn_resolve (host/asm/nvn.S) walks the records and copies the deferred binds' arrays
+   itself, and leaves to the loop below only END, a malformed record and a bind whose copy is not plain (past its record,
+   or from outside the window: gw dies). The C walk, which other CPUs keep, branches on each record's op being a bind and
+   copies each array through gw and a memcpy call. No switch: the copies are the same */
+#if defined(__x86_64__)
+_Static_assert(NOP_END == 0 && NOP_COUNT_ <= 64, "lsasm_nvn_resolve: END is op 0, the ops a bit each of a word");
+_Static_assert(offsetof(nvn_p_bind_handles, src) == 16 && offsetof(nvn_p_bind_handles, n) == 8 &&
+               offsetof(nvn_p_bind_handles, h) == 24 && offsetof(nvn_p_bind_bufs, src) == 16 &&
+               offsetof(nvn_p_bind_bufs, n) == 12 && offsetof(nvn_p_bind_bufs, r) == 24 && sizeof(NVNbufferRange) == 16,
+               "lsasm_nvn_resolve: a bind's payload as the kernel reads it");
+_Static_assert(offsetof(lsasm_nvn_walk, end) == 8 && offsetof(lsasm_nvn_walk, binds) == 16 &&
+               offsetof(lsasm_nvn_walk, bufs_op) == 24 && offsetof(lsasm_nvn_walk, count) == 28, "lsasm_nvn_walk");
+#endif
 static void resolve_deferred(uint8_t *p) {
+#if defined(__x86_64__)
+    uint8_t *const base = (uint8_t *)GP(0);
+    /* (the window as the kernel reads it, base + a: none of it where GP is not that, A64_ADDR64 off) */
+    const uint64_t end = (uint64_t)((uint8_t *)GP(HOS_SPACE_END - 1) - base) == HOS_SPACE_END - 1 ? HOS_SPACE_END : 0;
+    const lsasm_nvn_walk w = {base, end, 1ull << NOP_BIND_TEX | 1ull << NOP_BIND_IMG | 1ull << NOP_BIND_SAMP |
+                              1ull << NOP_BIND_BUFS, NOP_BIND_BUFS, NOP_COUNT_};
+#endif
     for (;;) {
+#if defined(__x86_64__)
+        p = lsasm_nvn_resolve(p, &w);
+#endif
         nvn_op_hdr h;
         memcpy(&h, p, sizeof h);
         if (h.size < 8 || (h.size & 7) || h.op >= NOP_COUNT_) die("corrupt recording at submit (op %u size %u)", h.op, h.size);

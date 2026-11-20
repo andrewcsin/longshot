@@ -724,7 +724,8 @@ def main():
                     .replace("@@OUTPUT_REBUILT@@", rebuild)
                     .replace("@@ANSWER_PREVIEW@@", block(menu, "static void answer_native_preview("))
                     .replace("@@UNAVAILABLE_PREVIEW@@", block(menu, "static void unavailable_native_preview("))
-                    .replace("@@PREVIEW_TICK@@", block(menu, "if (output_preview_target.w) {"))
+                    .replace("@@PREVIEW_TICK@@", block(block(menu, "void menu_tick() {"),
+                                                       "if (output_preview_target.w) {"))
                     .replace("@@PAD_RAW@@", block(hid, "uint32_t hos_pad_raw("))
                     .replace("@@GAME_KEY@@", block(hid, "static int key("))
                     .replace("@@PAD_POLL@@", pad_poll).replace("@@PAD_EDGE@@", pad_edge)

@@ -45,11 +45,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "nx2"))
 import oot_patches  # noqa: E402
 
-KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull")
+KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
+           "cloth_matrices", "cloth_verlet")
 
 
 def lifted_text(skip_label=None):
-    """A lifted file with the seven functions as the lift writes them, as far as the patch reads them"""
+    """A lifted file with the nine functions as the lift writes them, as far as the patch reads them"""
     def fn(addr, labels):
         body = "".join("%s:;\n    c->x[9] = c->x[9];\n" % l for l in labels if l != skip_label)
         return "void f_%s(Ctx *__restrict A64_NOESC c) {\n    /* nop/hint */\n%s}\n" % (addr, body)
@@ -61,7 +62,9 @@ def lifted_text(skip_label=None):
             fn("81c7d2e0", ["L_81c7d468", "L_81c7d480", "L_81c7d55c"]) +
             fn("81c88940", ["L_81c88ac0", "L_81c88ae0", "L_81c88b68"]) +
             fn("81b38800", ["L_81b3893c", "L_81b389ac", "L_81b38a14"]) +
-            fn("81b5a3c0", ["L_81b5a638", "L_81b5a674", "L_81b5a75c"]))
+            fn("81b5a3c0", ["L_81b5a638", "L_81b5a674", "L_81b5a75c"]) +
+            fn("81cdff40", ["L_81ce190c"]) +
+            fn("81c66a60", ["L_81c66ec8", "L_81c66f00", "L_81c670b0"]))
 
 
 def check_patches():
@@ -97,6 +100,68 @@ def check_patches():
     assert re.search(r"WARNING: the cloth pass f_81c86720 was hooked 0 times", log.getvalue()), log.getvalue()
     assert "f_81c7d2e0 was hooked" not in log.getvalue()
     print("PASS: nx2/oot_patches.py: a pass whose loop label is missing is left as lifted, and report() names it")
+    check_counts_patch()
+
+
+def counts_text(drop=None):
+    """the three counted functions as the lift writes them, as far as the counting lines read them: every label of
+    CLOTH_COUNT_SITES and each group's switch (its first case elsewhere, as the lift sorts them)"""
+    out = '#include "a64.h"\n'
+    for addr, sites in oot_patches.CLOTH_COUNT_SITES.items():
+        body = ""
+        if addr == "81db9a40":
+            body += "".join("L_%s:;\n    c->x[9] = 1;\n" % h for h in sites if h != drop)
+        else:
+            for mode, (nxt, contact, tail, groups) in sites.items():
+                body += "".join("L_%s:;\n    c->x[9] = 2;\n" % lab for lab in (nxt, contact, tail) if lab != drop)
+                for case, reg, idx in groups:
+                    body += "    c->x[%d] = 3;\nswitch (c->x[%d]) { case 0x81000000ULL: goto L_81000000; case 0x%sULL: goto L_%s; " \
+                            "default: A64_IJUMP(c, c->x[%d]); return; }\nL_%s:;\n" % (idx, reg, case, case, reg, case)
+        out += "void f_%s(Ctx *__restrict A64_NOESC c) {\n%s}\n" % (addr, body)
+    return out
+
+
+def check_counts_patch():
+    text = counts_text()
+    saved = os.environ.pop("A64_CLOTH_COUNTS", None)
+    try:
+        plain, counts, _ = oot_patches.patch_file(text, "code_hot.c", True)
+        assert plain == text, "the counting lines were made without A64_CLOTH_COUNTS"
+        for addr in oot_patches.CLOTH_COUNT_SITES:
+            at = text.index(oot_patches.CLOTH_NATIVE_HEAD % addr)
+            assert not oot_patches.touches(text[at:text.index("\n}\n", at) + 3]), "f_%s touched without A64_CLOTH_COUNTS" % addr
+            size = {"81b8c000": 17427, "81c1a240": 17052, "81db9a40": 13526}[addr]   # (instructions)
+            assert not [a for a in oot_patches.mentioned_addresses() if int(addr, 16) <= a < int(addr, 16) + 4 * size],                 "f_%s: an address of it named in the patch file (its locals form lost in every build)" % addr
+        os.environ["A64_CLOTH_COUNTS"] = "1"
+        out, counts, _ = oot_patches.patch_file(text, "code_hot.c", True)
+        for addr, sites in oot_patches.CLOTH_COUNT_SITES.items():
+            assert counts["cloth native counts:" + addr] == 1, addr
+            at = out.index(oot_patches.CLOTH_NATIVE_HEAD % addr)
+            body = out[at:out.index("\n}\n", at)]
+            heads = sites if addr == "81db9a40" else [lab for s in sites.values() for lab in s[:3]]
+            for lab in heads:
+                assert re.search(r"^L_%s:;\n    hos_cloth_cnt\(" % lab, body, re.M), "f_%s: L_%s not counted" % (addr, lab)
+            if addr != "81db9a40":
+                for mode, (_, _, _, groups) in sites.items():
+                    for g, (case, reg, idx) in enumerate(groups):
+                        want = "    hos_cloth_cnt(%du, %du + (uint32_t)c->x[%d], 0u);%sswitch (c->x[%d]) {" % (
+                            0 if addr == "81b8c000" else 1, 256 * mode + 64 + 16 * g, idx, oot_patches.CLOTH_NATIVE_TAG, reg)
+                        assert body.count(want) == 1, "f_%s: mode %d group %d's switch" % (addr, mode, g)
+            assert oot_patches.touches(text[text.index(oot_patches.CLOTH_NATIVE_HEAD % addr):]
+                                       .split("\n}\n", 1)[0] + "\n}\n"), "f_%s not touched with A64_CLOTH_COUNTS" % addr
+        assert out.count(oot_patches.CLOTH_COUNTS_DECL) == 1
+        again, _, _ = oot_patches.patch_file(out, "code_hot.c", True)
+        assert again == out, "a second run changed the counting lines"
+        short, counts2, _ = oot_patches.patch_file(counts_text(drop="81dc0f00"), "code_hot.c", True)
+        assert counts2["cloth native missed counts:81db9a40"] == 1 and counts2["cloth native counts:81b8c000"] == 1
+        assert "hos_cloth_cnt(2u" not in short
+    finally:
+        os.environ.pop("A64_CLOTH_COUNTS", None)
+        if saved is not None:
+            os.environ["A64_CLOTH_COUNTS"] = saved
+    print("PASS: nx2/oot_patches.py: HOS_CLOTH_COUNTS' counting lines only with A64_CLOTH_COUNTS=1 (once each: every label "
+          "and each group's switch of the batch kernels, Object Space Deform's loops; a function missing a place left as "
+          "it is); without it the three functions are untouched and none of their addresses is named in the file")
 
 
 HOS_H = r'''

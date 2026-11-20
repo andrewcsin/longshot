@@ -33,7 +33,8 @@ from pathlib import Path
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull")
+KERNELS = ("cloth_bend", "cloth_link", "cloth_bend_link", "cloth_anchor", "cloth_tether", "cloth_aabb", "cloth_cull",
+           "cloth_matrices", "cloth_verlet")
 
 KFIX = r'''
 #include <stdint.h>
@@ -498,7 +499,7 @@ static void run_check(void) {
     cloth_flush();
     for (int k = 0; k < K_COUNT; k++) CHECK(strstr(all_lines, cloth_name[k]));
     CHECK(logged_lines >= 2 && !long_line && strstr(last_line, "MISMATCHES in all 3") && strstr(all_lines, "aabb f_81b38800: calls 3 (native 3"));
-    puts("PASS: check: the oot: cloth lines name all seven passes with their counts, each under 1023 characters, the total last");
+    puts("PASS: check: the oot: cloth lines name all nine pieces with their counts, each under 1023 characters, the total last");
 }
 
 int main(int argc, char **argv) {

@@ -171,6 +171,13 @@ inline uint64_t staging_keep(uint64_t allowed) {
 inline uint64_t vma_block(uint64_t heap) { return heap <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ ? 32 * kMB : 64 * kMB; }
 inline uint64_t target_block(uint64_t heap) { return heap <= vram_compact::GLOBAL_MIN_GRAPHICS_REQ ? 16 * kMB : 32 * kMB; }
 
+/// HOS_NATIVE_ZSTD's default where it is not set (host/hos_zstd.c asks through HOS_OPT_NATIVE_ZSTD): 1, the game's stream decode
+/// gives its virtual core up while libzstd runs, so the game's other threads run meanwhile; 2, the core kept, on an Intel
+/// integrated GPU. Kept on every PC since #1632: on a Core Ultra 7 155H with its Arc iGPU, loads froze for 20 s to 5 min in 7
+/// of 10 runs with the core given up and in none of 3 with it kept. Given up elsewhere: the Castle Town market's frames over
+/// 20 ms 42.5 -> 26 (Ryzen 9 9900X, RTX 4070 SUPER), Kokiri Forest 19.1 -> 29.1 fps (Steam Deck OLED, #1726), p99 37 -> 28 ms
+/// (Core i9-13900K, RTX 4090, #1726), with no load hanging in any of those runs
+inline int native_zstd_mode(uint32_t vendor_id, bool integrated) { return vendor_id == 0x8086 && integrated ? 2 : 1; }
 /// The background workers (vk_jobs.cpp start): 6 from 16 hardware threads, else a third of them, 2 to 4
 inline unsigned workers(unsigned cpus) { return cpus >= 16 ? 6u : std::clamp(cpus / 3, 2u, 4u); }
 /// The capture's copy helpers (vk_memory.cpp capture_copy_helpers; none with RX_VK_LOW_SPEC): four where the threads are spare

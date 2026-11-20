@@ -390,6 +390,11 @@ RULES = [
     ("mbs(policy_rule::vma_block(8192 %s + 1))" % MB, 64),
     ("mbs(policy_rule::target_block(8192 %s))" % MB, 16),
     ("mbs(policy_rule::target_block(8192 %s + 1))" % MB, 32),
+    # (HOS_NATIVE_ZSTD's default, host/hos_zstd.c: the core kept on an Intel integrated GPU (#1632), given up elsewhere)
+    ("(long long)policy_rule::native_zstd_mode(0x8086, true)", 2),
+    ("(long long)policy_rule::native_zstd_mode(0x8086, false)", 1),   # (an Arc card)
+    ("(long long)policy_rule::native_zstd_mode(0x1002, true)", 1),    # (the Steam Deck, AMD's APUs)
+    ("(long long)policy_rule::native_zstd_mode(0x10DE, false)", 1),
     # (the workers' steps: 2 up to 8 threads, 4 at 15 and 6 at 16, which the study doubts)
     ("(long long)policy_rule::workers(0)", 2),
     ("(long long)policy_rule::workers(8)", 2),

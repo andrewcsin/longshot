@@ -164,7 +164,9 @@ def cmap4(mapping, single):
 # for the keys by code (one without an icon: the keyboard's hollow piece), i16 each, each face's hollow piece, i16; then for each
 # d-pad icon (STATIC's order) and each of its glyphs, the offset in the font of each of its calls' numbers (left, up, right,
 # down), u32
-DPAD_BASE, DPAD_GLYPHS = 0xF8E0, 10   # (U+F8E0..U+F8FD: in none of the game's fonts)
+# (U+FA2E..U+FAFF: in none of the game's fonts, as the private use area's last free codes, U+F8E0.., are too few for a run's
+# changes; CJK compatibility ideographs, neither combining nor right to left, which the game draws as any other code)
+DPAD_BASE, DPAD_GLYPHS = 0xFA2E, 70
 DPAD_WAYS = {0xE049: "lurd", 0xE064: "ud", 0xE065: "lr"}   # (the ways each d-pad icon shows: host/prompts.c static_ways)
 
 

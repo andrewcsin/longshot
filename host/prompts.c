@@ -237,8 +237,8 @@ static void wr16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8), p[1] = (uin
    key's, each face's hollow piece, as the font's calls take them (global subr numbers, biased), and where in the font each
    d-pad icon's glyphs call them (left, up, right, down). Glyph 0 is the start's (bind_font), the others given out to texts as
    they come (dpad_slot) */
-#define DPAD_BASE 0xF8E0
-#define DPAD_GLYPHS 10
+#define DPAD_BASE 0xFA2E   /* (U+FA2E..U+FAFF: in none of the game's fonts, nx2/prompt_assets.py DPAD_BASE) */
+#define DPAD_GLYPHS 70
 static struct {
     int faces;   /* (0: no file, the faces' own d-pad icons) */
     int16_t pad[HOS_PROMPT_N][HOS_PAD_ART_N], key[256], hollow[HOS_PROMPT_N];

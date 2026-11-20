@@ -18,7 +18,7 @@ def main():
     api = (ROOT / "gpu/vk/vk_api.h").read_text()
     backend = (ROOT / "host/rx_backend.c").read_text()
     ab.check_ab_table(api, backend)
-    prefix = api[:api.index("    /* (version 35, longshot, issue 1563)")]
+    prefix = api[:api.index("    /* (version 36, longshot")]
     v34 = re.sub(r"#define MKWVK_API_VERSION \d+", "#define MKWVK_API_VERSION 34", prefix) + "} MkwVkHost;\n"
     table34 = re.sub(r"    hos_keyboard_counts,[^\n]*\n", "", backend)
     ab.check_ab_table(v34, table34)

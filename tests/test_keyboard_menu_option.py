@@ -31,7 +31,7 @@ def main():
     backend = (ROOT / 'host/rx_backend.c').read_text()
     assert 'int (*keyboard_counts)(int key);' in api
     assert 'int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }' in hid
-    assert 'host_screen_size, hos_keyboard_counts,' in backend
+    assert 'hos_cheat_info, hos_cheat_set,\n    hos_keyboard_counts' in backend
     assert '(keyboard_enabled[i] && held[i])' in tick, 'suppressed arrows must not repeat'
     source = r'''
 #include <cstdio>
@@ -42,13 +42,14 @@ using HWND = int;
 using DWORD = unsigned;
 enum { VK_INSERT=45, VK_UP=38, VK_DOWN=40, VK_LEFT=37, VK_RIGHT=39,
        VK_ESCAPE=27, VK_F1=112, VK_RETURN=13, VK_DELETE=46, VK_BACK=8,
-       VK_TAB=9, VK_PRIOR=33, VK_NEXT=34, VK_HOME=36, VK_END=35,
+       VK_TAB=9, VK_PRIOR=33, VK_NEXT=34, VK_HOME=36, VK_END=35, VK_F10=121,
        HOS_OPT_KEYBOARD=54 };
 static LONG pad_count_now;
 static int mode, current_key, pending_key;
 static bool focused=true, pad_last;
 static int rx_option(int id, int fallback) { return id==HOS_OPT_KEYBOARD ? mode : fallback; }
 // POLICY
+static void mic_test_tick(bool) {}   // (menu_tick's MicTick guard)
 static int GetForegroundWindow() { return 1; }
 static DWORD GetCurrentProcessId() { return 1; }
 static void GetWindowThreadProcessId(HWND, DWORD *pid) { *pid=focused ? 1 : 2; }

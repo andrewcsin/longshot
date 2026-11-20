@@ -52,12 +52,14 @@ def main():
     a = p.parse_args()
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    # (#1633) the Controls rows are a module's: the Keyboard row lives in gpu/vk/menu/controller.cpp
+    module = (ROOT / "gpu" / "vk" / "menu" / "controller.cpp").read_text(encoding="utf-8")
     replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
 
     # The row, its options-file key and the host's view of it
-    if '"Keyboard", &opts.keyboard' not in menu:
-        raise SystemExit("the Insert menu has no Keyboard row")
+    if '.key = "keyboard"' not in module or '.value = &opts.keyboard' not in module:
+        raise SystemExit("the Insert menu has no Keyboard row (gpu/vk/menu/controller.cpp)")
     if "int keyboard" not in (ROOT / "gpu" / "vk" / "vk_menu.h").read_text(encoding="utf-8"):
         raise SystemExit("opts.keyboard is not declared")
     if "HOS_OPT_KEYBOARD" not in api:

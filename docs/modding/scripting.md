@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `780e7b68ddbb23f7`).
+This guide describes API **0.1** (schema sha256 `e82dafb2ecab85ab`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -518,7 +518,9 @@ event, [settings](settings.md), `longshot/permissions`, `longshot/dev` and `long
 
 The game asks the player, in its own window over everything (a mod cannot draw over it, and only the player's keys,
 mouse and controller answer it), with the mod's name and version and what each permission lets it do, in the words
-above, marked by their risk. **Not now** is chosen first; **Allow** grants them. It asks:
+above, marked by their risk. **Not now** is chosen first; **Allow** grants them. It takes nothing for its first 0.75 s,
+then nothing until every key, button and mouse button is up, and a move and a confirm in one press take the move alone:
+what the player was doing in the game as it appeared cannot answer it. It asks:
 
 - when the player turns the mod on in the Mods tab: Not now leaves it off;
 - when a mod that is on (from the launcher, or an older list) has not been granted its `permissions`: it waits, off,
@@ -527,7 +529,9 @@ above, marked by their risk. **Not now** is chosen first; **Allow** grants them.
 - when the mod asks for an optional permission while it runs (below).
 
 The grants are kept in `mods.json` (`"granted"`, per mod), and the Mods tab lists them in the mod's page under
-"Permissions:". An optional one can be switched there, which the mod hears; a required one goes with the mod's switch.
+"Permissions:". An optional one can be switched there (granting asks for Enter a second time), which the mod hears; a
+required one goes with the mod's switch. A UI surface's permission taken back hides that surface's mounts from the next
+frame. A mod turned on again after Not now is asked again, and starts as soon as it is allowed.
 
 ### Asking while it runs
 
@@ -540,9 +544,10 @@ mount(<Badge />);
 
 - `has(permission)` says whether it is granted now.
 - `request(permission)` asks the player for one of the manifest's (`optionalPermissions`, or a `permissions` one
-  taken back): a `Promise<boolean>` that settles at a later frame with their answer, `true` at once when it is granted,
-  and `false` at once when the player said no to it earlier in this session (the game asks once) or this Longshot does
-  not have it. A name the manifest does not list is `ArgumentError`. At most 32 requests wait at once (`LimitError`).
+  taken back): a `Promise<boolean>` that settles at a later frame with their answer; at the next frame, without asking,
+  `true` when it is granted already and `false` when the player said no to it earlier in this session (the game asks
+  once) or this Longshot does not have it. A name the manifest does not list is `ArgumentError`. A mod may have 4
+  requests waiting at once, and all mods together 32 (`LimitError`).
 - `changed` fires (order 6) with `{ permission, granted }` when the player grants or takes back one while the mod runs,
   in the prompt or the Mods tab. A permission taken back stops what needed it from the next call: its events are no
   longer delivered and its calls throw `PermissionError`.
@@ -551,7 +556,8 @@ mount(<Badge />);
 
 `request` is the API's first **async** function: it returns a Promise the game settles later. The game settles them at a
 serial point, in the acquire phase before `frame`, and runs what waits on each (`then`, the rest of an `async` function
-after its `await`) at once, under that frame's budget for the mod, as any listener. So the code after an `await` runs on
+after its `await`) at once, under that frame's budget for the mod, as any listener; at most 64 settlements (or 2 ms of
+them) a frame, all mods together, the rest at the next frame in their order. So the code after an `await` runs on
 the main thread, at a serial point, as the rest of your code does: nothing changes under it but what the game does
 between frames. A Promise of a mod that stops is never settled. The spec's other permissions (actors, items, UI, the network...) arrive with the modules that use
 them. What `state.write` allows, and refuses, is in [Writes](writes.md).

@@ -133,8 +133,9 @@ keybind that waits for a key after Enter (Backspace: none; Esc: no change). Dele
 row changed from its default is marked. Its help box shows `help`, the scope and `restart`. Then its
 "Permissions:" ([Permissions](scripting.md#permissions)).
 
-In the menu, a text is typed in printable ASCII, up to 63 characters (the menu's own field); a longer text, or one in
-another script, is set by the mod or in the launcher. A keybind's key is set from the keyboard; its button keeps its
+In the menu, a text is typed in printable ASCII, up to 63 characters (the menu's own field), a secret's as stars; a
+longer text, or one in another script, is set by the mod or in the launcher (the menu does not open one longer than its
+field, so it is never cut short by an edit). A keybind's key is set from the keyboard; its button keeps its
 default there.
 
 ## What needs the game to check

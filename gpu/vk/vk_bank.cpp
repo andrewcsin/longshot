@@ -75,12 +75,39 @@ CsLayout cs_layout_of(const uint8_t* c) {   // (c: the control section from +0x5
     l.push = ((uint32_t)c[0xa9 - 0x58] * 4 + 15) & ~15u;
     return l;
 }
+// (longshot) RX_VK_CS_LAYOUT_FAST (on; the saving is not measured yet): every word of c0 a compute stage reads comes through
+// here (driver_bank_word: the pick's answers, each texture and image handle and three or four words of each storage buffer
+// at the descriptors), and each took the mutex and looked the program up in the map for five numbers that never change for a
+// serial. Each thread keeps the last one it was given, good while the map has not been emptied (cs_layout_epoch: the map's
+// entries are written once and never changed, so what a thread kept is what the map would give). =0: the mutex and the map
+// at every word, as before
+bool cs_layout_fast() {
+    static const bool on = [] {
+        const bool v = env_on_or("RX_VK_CS_LAYOUT_FAST", 1);
+        logf(v ? "vk: compute banks: a program's c0 layout is kept by each thread between the words it reads "
+                 "(RX_VK_CS_LAYOUT_FAST=0: looked up under its lock at every word, as before)"
+               : "vk: compute banks: a program's c0 layout is looked up under its lock at every word, as before (RX_VK_CS_LAYOUT_FAST=0)");
+        return v;
+    }();
+    return on;
+}
+std::atomic<uint64_t> cs_layout_epoch{1};   // (moved, under cs_layout's mutex, when its map is emptied)
 CsLayout cs_layout(const NvnState& s) {
     if (seed_cs_control) return cs_layout_of(seed_cs_control + 0x58);
+    struct Last {
+        uint64_t serial, epoch;   // (epoch 0: nothing kept, the map's start at 1)
+        CsLayout l;
+    };
+    static thread_local Last last{0, 0, {}};
+    const bool fast = cs_layout_fast();
+    if (fast && last.epoch == cs_layout_epoch.load(std::memory_order_acquire) && last.serial == s.prog.serial) return last.l;
     static std::mutex mu;
     static std::unordered_map<uint64_t, CsLayout> by_serial;
     std::lock_guard lk(mu);
-    if (auto it = by_serial.find(s.prog.serial); it != by_serial.end()) return it->second;
+    if (auto it = by_serial.find(s.prog.serial); it != by_serial.end()) {
+        if (fast) last = {s.prog.serial, cs_layout_epoch.load(std::memory_order_relaxed), it->second};
+        return it->second;
+    }
     CsLayout l;
     for (uint32_t i = 0; i < s.prog.nstage && i < 6; i++) {
         uint8_t c[0x60];
@@ -103,8 +130,9 @@ CsLayout cs_layout(const NvnState& s) {
         }
         break;
     }
-    if (by_serial.size() > 4096) by_serial.clear();
+    if (by_serial.size() > 4096) by_serial.clear(), cs_layout_epoch.fetch_add(1, std::memory_order_acq_rel);
     by_serial[s.prog.serial] = l;
+    if (fast) last = {s.prog.serial, cs_layout_epoch.load(std::memory_order_relaxed), l};
     return l;
 }
 

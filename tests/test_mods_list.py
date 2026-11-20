@@ -383,15 +383,19 @@ def build_entry(built, tmp):
             need(ep.code_hash(str(g.dir / "mods" / name)) == code_hash(g.dir / "mods" / name / "exefs"),
                  "nx2/exefs_patches.py code_hash is not the game's for %s" % name)
         kinds = lambda files: [(f["mod"], f["kind"], f["note"]) for f in files]   # noqa: E731
-        got = kinds(ep.collect(str(g.top / "exefs"), str(g.dir), said.append, user=str(user)))
-        need(got == [("c", "code", ""), ("a", "off", ""), ("b", "code", "")], "accepted mods are taken: %r" % got)
+        # (a, accepted and off: built in behind its switch (nx2/exefs_switch.py plan), its kind kept, off at the start)
+        files = ep.collect(str(g.top / "exefs"), str(g.dir), said.append, user=str(user))
+        got = kinds(files)
+        switched = {f["mod"]: (f["on"], f["switch"] is not None) for f in files}
+        need(got == [("c", "code", ""), ("a", "code", ""), ("b", "code", "")] and switched["a"] == (False, True),
+             "accepted mods are taken: %r %r" % (got, switched))
         (g.dir / "mods" / "d" / "exefs").mkdir(parents=True)   # (found after: not accepted)
         (g.dir / "mods" / "d" / "exefs" / "x.pchtxt").write_text("@nsobid-00\n")
         (g.dir / "mods" / "c" / "exefs" / "x.pchtxt").write_text("@nsobid-00\n@flag offset_shift 0x100\n")   # (changed)
         files = ep.collect(str(g.top / "exefs"), str(g.dir), said.append, user=str(user))
         need(kinds(files) == [("c", "unaccepted", "not accepted yet: its code changed since it was accepted, and the Mods tab asks "
                                                   "again"),
-                              ("a", "off", ""), ("b", "code", ""), ("d", "unaccepted", "not accepted yet: the Mods tab asks first")]
+                              ("a", "code", ""), ("b", "code", ""), ("d", "unaccepted", "not accepted yet: the Mods tab asks first")]
              and not any(f["writes"] for f in files if f["kind"] == "unaccepted"),
              "a mod not accepted, or changed since, is not left out: %r" % kinds(files))
         listing = g.top / "exefs_patches.txt"
@@ -431,9 +435,12 @@ def build_entry(built, tmp):
     need(named == ["HOS_MODS_LIST", "HOS_NO_MODS"] and all('getenv("%s")' % n in mods_c for n in named) and
          'f.write("mods_switches=%s\\n" % ",".join(MODS_SWITCHES))' in stamp[:stamp.index("PHASES.part(")],
          "nx2/make_game.py does not stamp mods_switches= with the switches host/mods.c reads: %r" % named)
-    need('applied = [f for f in patch_files if f["kind"] in ("code", "data")]' in make and "json.dump(applied, f)" in make,
-         "nx2/make_game.py's patches JSON (its hash is in the lift key) holds more than the files applied: a mod that is off, "
-         "left out or not accepted would change the key")
+    # (the lift's key is the bytes the patches apply, exefs_patches.bytes_key, not the JSON's hash: tests/test_exefs_lift_key.py
+    # checks that a mod that is off, left out or not accepted does not change it)
+    ep_src = (ROOT / "nx2" / "exefs_patches.py").read_text(encoding="utf-8")
+    need("exefs_patches.lift_env(patch_files, " in make and 'ENV + "_SHA1": bytes_key(files)' in ep_src,
+         "nx2/make_game.py's lift key is not the bytes the patches apply (exefs_patches.lift_env, bytes_key): a mod that is "
+         "off, left out or not accepted would change the key")
     print("ok: the build's collection of patch files follows the same list, told the user folder (make_game.py --user) or not")
 
 
@@ -756,7 +763,7 @@ def forged_lines(built, tmp):
         if WINDOWS:   # (a tab, a line break or a name that is not UTF-8 in a folder's name: not on Windows)
             print("ok: exefs_patches.txt leaves out names with tabs or line breaks; a list with the header is never migrated from")
             return
-        (g.dir / "mods.json").unlink()
+        (g.dir / "mods.json").unlink(missing_ok=True)   # (the start before wrote none: a mod that asks writes no list)
         (g.dir / "exefs_patches.txt").write_text("# list\n" + line, encoding="utf-8")   # (a build's from before: b_victim taken)
         odd = b"\xffodd".decode("utf-8", "surrogateescape")
         for name, code in ((forged, "z.pchtxt"), ("tabbed", "a\tb.pchtxt"), (odd, "a.pchtxt")):

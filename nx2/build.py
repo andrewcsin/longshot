@@ -71,6 +71,12 @@ MINIZ_HOST = ("mod_archive.c", "png_decode.c")   # (the host files that use it: 
 # MINIZ_NO_ARCHIVE_WRITING_APIS itself under MINIZ_NO_DEFLATE_APIS, empty, and an empty one here is the same definition)
 MINIZ_FLAGS = ["-DMINIZ_NO_ARCHIVE_WRITING_APIS=", "-DMINIZ_NO_DEFLATE_APIS", "-DMINIZ_NO_ZLIB_APIS", "-DMINIZ_NO_STDIO",
                "-DMINIZ_NO_TIME"]
+# (stb_vorbis 1.25, third_party/stb_vorbis: the Ogg Vorbis decoder of the mods' own sounds, longshot/audio. host/modapi/audio_mix.c
+# includes it for its declarations (STB_VORBIS_HEADER_ONLY, with these flags), and it is compiled once as a part of its own.
+# Always compiled, as QuickJS-ng is: with no script mod playing a sound, nothing of it runs)
+STB_VORBIS = os.path.normpath(os.path.join(kit.HERE, "..", "third_party", "stb_vorbis"))
+STB_VORBIS_FLAGS = ["-DSTB_VORBIS_NO_STDIO", "-DSTB_VORBIS_NO_PUSHDATA_API"]
+STB_VORBIS_HOST = ("audio_mix.c",)   # (the host file that includes it: its object is keyed on the decoder's source too)
 # (QuickJS-ng 0.18.0, third_party/quickjs-ng: the script runtime of script mods, host/modapi/. Its four sources, with the
 # definitions upstream's CMakeLists.txt gives them; Windows adds WIN32_LEAN_AND_MEAN and _WIN32_WINNT=0x0601 there too.
 # Always compiled: with no script mod on, nothing of it runs (docs/dev/reference/parity-gates.md, gate 5))
@@ -1941,6 +1947,7 @@ def main():
     zstd_api = b"".join(open(os.path.join(ZSTD, f), "rb").read() for f in sorted(os.listdir(ZSTD)) if f.endswith(".h"))   # (ZSTD_HOST's)
     miniz_api = open(os.path.join(MINIZ, "miniz.h"), "rb").read()   # (MINIZ_HOST's)
     quickjs_api = open(os.path.join(QUICKJS, "quickjs.h"), "rb").read()   # (host/modapi's)
+    stb_vorbis_api = open(os.path.join(STB_VORBIS, "stb_vorbis.c"), "rb").read()   # (STB_VORBIS_HOST's: a .c no depfile names)
     host_objs = {}   # (object -> source: host/, host/game/, host/modapi/ and host/posix share one folder of objects)
     for s in host_srcs:
         in_modapi = os.path.dirname(s) == MODAPI
@@ -1952,7 +1959,8 @@ def main():
             sys.exit("build: %s and %s would both compile to %s: rename one" % (host_objs[obj], s, os.path.basename(obj)))
         host_objs[obj] = s
         extras = host_extras + (zstd_api if os.path.basename(s) in ZSTD_HOST else b"") + \
-            (miniz_api if os.path.basename(s) in MINIZ_HOST else b"") + (quickjs_api if in_modapi else b"")
+            (miniz_api if os.path.basename(s) in MINIZ_HOST else b"") + (quickjs_api if in_modapi else b"") + \
+            (stb_vorbis_api if in_modapi and os.path.basename(s) in STB_VORBIS_HOST else b"")
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)
         jobs.append((cc, s, obj,
                      host_fl + ["-MD", "-I" + os.path.join(OPUS, "include")] +
@@ -1962,6 +1970,7 @@ def main():
                      (["-I" + ZSTD] if os.path.basename(s) in ZSTD_HOST else []) +
                      (["-I" + MINIZ] + MINIZ_FLAGS if os.path.basename(s) in MINIZ_HOST else []) +
                      (["-I" + QUICKJS] if in_modapi else []) +
+                     (["-I" + STB_VORBIS] if in_modapi and os.path.basename(s) in STB_VORBIS_HOST else []) +
                      (dav1d_fl if os.path.basename(s) in ("nn_video.c", "dav1d_av1.c") else []),
                      renderer_deps(host_blob, host_roots, obj) + extras))
     # (LONGSHOT_TRACY) the lifted game code's own zones: nx2/tracy_funcs.py. The listed functions' wrappers are a file of
@@ -2035,6 +2044,11 @@ def main():
         jobs.append((cc, os.path.join(MINIZ, "miniz.c"), os.path.join(obj_dir, "miniz_miniz.o"),
                      target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + MINIZ_FLAGS,
                      open(os.path.join(MINIZ, "miniz.h"), "rb").read() + tp_deps))
+    # stb_vorbis (third_party/stb_vorbis, plain C): the Ogg Vorbis decoder of the mods' own sounds (host/modapi/audio_mix.c)
+    if host_srcs:
+        jobs.append((cc, os.path.join(STB_VORBIS, "stb_vorbis.c"), os.path.join(obj_dir, "stb_vorbis_stb_vorbis.o"),
+                     target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + STB_VORBIS_FLAGS,
+                     open(os.path.join(STB_VORBIS, "stb_vorbis.c"), "rb").read() + tp_deps))
     # QuickJS-ng (third_party/quickjs-ng, plain C): the script runtime of script mods (host/modapi/runtime.c)
     if host_srcs:
         qflags = target() + THIRD_PARTY_CPU + ["-O2", "-g0", "-DNDEBUG", "-Wno-everything"] + QUICKJS_FLAGS + \

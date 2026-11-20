@@ -9,7 +9,8 @@ sources read.
   a share, a relative path, a "." or ".." part, an alternate stream and a name Windows takes otherwise refused; "under" by
   NTFS's ASCII case folding, and not by a common prefix ("C:\\Games2" is not under "C:\\Games");
 - the ACL plan for a launcher's layout: the game folder read and first, its own folders written, the user folder listed
-  and its folders written, the three files written in place, the drivers' shader caches and the NFC tags written, an image
+  and its folders written (the mods' stores' modstore\\ too), the four files written in place (the settings, mods.json,
+  language.txt, the items' journal beside the settings), the drivers' shader caches and the NFC tags written, an image
   and a RomFS from elsewhere read, one under another with as much left out, nothing at or above the player's own folders
   (the profile, %APPDATA%, %LOCALAPPDATA%, the Windows and Program Files folders), no drive's root, no share; the access
   masks (a file written in place has no DELETE, a folder's write has) and inheritance (a folder's, not a file's);
@@ -147,9 +148,9 @@ static void plan(void) {
     }
     CHECK("plan: the game folder's own folders written, made first (but user\\, the game's to make)", all);
     CHECK("plan: the user folder only listed", has(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot", SBXW_FILE_READ));
-    static const char *const user_w[] = {"save", "temp", "cache", "nfc", "logs", "modcache"};
+    static const char *const user_w[] = {"save", "temp", "cache", "nfc", "logs", "modcache", "modstore"};
     all = 1;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         char path[128];
         snprintf(path, sizeof path, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\%s", user_w[i]);
         all &= has(&p, path, SBXW_WRITE);
@@ -158,6 +159,8 @@ static void plan(void) {
     CHECK("plan: no launcher folder", !find(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\launcher"));
     CHECK("plan: the settings written in place", has(&p, in.options_file, SBXW_FILE_RW));
     CHECK("plan: mods.json written in place", has(&p, in.mods_list, SBXW_FILE_RW));
+    CHECK("plan: the items' journal beside the settings written in place",
+          has(&p, "C:\\Users\\p\\AppData\\Roaming\\Longshot\\longshot_mod_items.txt", SBXW_FILE_RW));
     CHECK("plan: language.txt written in place", has(&p, "C:\\Games\\Longshot\\language.txt", SBXW_FILE_RW));
     CHECK("plan: the mods and the RomFS under the game folder: no grant of their own", !find(&p, in.mods_dir) && !find(&p, in.romfs));
     CHECK("plan: NVIDIA's cache", has(&p, "C:\\Users\\p\\AppData\\Local\\NVIDIA\\DXCache", SBXW_WRITE) &&

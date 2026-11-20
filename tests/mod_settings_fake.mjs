@@ -2,7 +2,8 @@
 // read by the manifest vectors' rules (lib/settings.js against tests/mod_vectors/manifest.json), then small mods written
 // to a temporary folder and run in the fake game: settings.get/set/changed by player, mod and save; timers in real and
 // game time, once and every, cancelled and delivered in order; permissions.request answered and settled at the next
-// frame; dev.keep across hotReload with dev.reloading first; and a surface's mount refused without its permission.
+// frame; dev.keep across hotReload with dev.reloading first; lifecycle.stopping as the player turns a mod off while the
+// game runs, and the mod on again afresh with its storage; and a surface's mount refused without its permission.
 //
 //   node tests/mod_settings_fake.mjs <repo root> <temporary folder>
 // Prints "ok <name>" per case, "FAIL <name>: why" for a failure, and exits 1 when any failed.
@@ -154,6 +155,28 @@ await run("dev.keep across a hot reload", mod(`
   await game.frames(1);
   const want = ["count 1 true true", "reloading files", "count 2 true true"];
   check(eq(texts(game), want) && game.reloads === 1, "dev: keep across a hot reload, reloading first",
+    JSON.stringify(texts(game)));
+});
+
+await run("turned off and on while the game runs", mod(`
+  import { stopping } from "longshot/lifecycle";
+  import { global } from "longshot/storage";
+  import { update } from "longshot/game";
+  import log from "longshot/log";
+  const runs = (global.get("runs") ?? 0) + 1;
+  global.set("runs", runs);
+  log.info("start " + runs);
+  update.on(() => log.info("update"));
+  stopping.on(({ reason, mod }) => log.info("stopping " + reason + " " + mod));
+`, { permissions: ["state.read", "storage"] }), {}, async (game) => {
+  await game.frames(1);
+  await game.turnOff();
+  const stopped = game.stopped && game.turnedOff;
+  await game.turnOn();
+  await game.frames(1);
+  await game.turnOff({ reason: "dependency", mod: "local/lib" });
+  const want = ["start 1", "update", `stopping disabled ${game.manifest.id}`, "start 2", "update", "stopping dependency local/lib"];
+  check(eq(texts(game), want) && stopped && game.turnedOff, "lifecycle: stopping, then off; on again afresh, storage kept",
     JSON.stringify(texts(game)));
 });
 

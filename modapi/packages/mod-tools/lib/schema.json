@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "49f9628935a28b9813d540fc0343c306067f51c53e6c7008aa81d84722a2a629",
+ "schemaSha256": "e4e7babd2646c6b851a698184582a1fc7e73378429e4401b433048dc8b03e74c",
  "version": "0.1",
  "modules": [
   {
@@ -111,6 +111,13 @@
   {
    "name": "longshot/actors",
    "namespace": "actors",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
+   "name": "longshot/lifecycle",
+   "namespace": "lifecycle",
    "reserved": false,
    "js": false,
    "source": null
@@ -528,6 +535,14 @@
    "kind": "function"
   },
   {
+   "name": "lifecycle",
+   "kind": "namespace"
+  },
+  {
+   "name": "lifecycle.stopping",
+   "kind": "event"
+  },
+  {
    "name": "log",
    "kind": "namespace"
   },
@@ -841,6 +856,13 @@
    "values": [
     "files",
     "request"
+   ]
+  },
+  {
+   "name": "StopReason",
+   "values": [
+    "disabled",
+    "dependency"
    ]
   },
   {
@@ -1552,6 +1574,27 @@
      "type": {
       "kind": "enum",
       "name": "ReloadReason"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "Stopping",
+   "options": false,
+   "fields": [
+    {
+     "name": "reason",
+     "type": {
+      "kind": "enum",
+      "name": "StopReason"
+     },
+     "feature": null
+    },
+    {
+     "name": "mod",
+     "type": {
+      "kind": "string"
      },
      "feature": null
     }
@@ -5206,6 +5249,29 @@
      "feature": "actors.died",
      "scope": "all",
      "filter": "ActorFilter"
+    }
+   ]
+  },
+  {
+   "name": "lifecycle",
+   "module": "longshot/lifecycle",
+   "parent": null,
+   "member": "lifecycle",
+   "implements": null,
+   "constants": [],
+   "functions": [],
+   "filters": [],
+   "events": [
+    {
+     "name": "stopping",
+     "path": "lifecycle.stopping",
+     "permission": "none",
+     "phase": "acquire",
+     "order": 14,
+     "payload": "Stopping",
+     "feature": "lifecycle.stopping",
+     "scope": "mod",
+     "filter": null
     }
    ]
   }

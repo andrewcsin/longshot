@@ -302,6 +302,8 @@ export class FakeGame {
     this.devMode = options.dev ?? false;
     this._kept = new Map();
     this.reloads = 0;
+    /** Stopped by turnOff() (the Mods tab's switch while the game runs), not by its faults */
+    this.turnedOff = false;
     this._storage = new FakeStorage(this.manifest.version, options.storage);
     /** storage.save's data became current (a slot loaded, the title screen): fires `loaded` at that next frame */
     this._loaded = null;
@@ -1135,6 +1137,55 @@ export class FakeGame {
     this.ui = this._newUi();
     this.reloads += 1;
     this._ownStarted = false;   // (this mod's entry again, in a new realm: the other mods of the game keep running)
+    await this._startOwn();
+    return this;
+  }
+
+  /**
+   * The player turns the mod off in the Mods tab while the game runs (spec 7.6; host/modapi/loader.c, "switched while the
+   * game runs"): lifecycle.stopping fires ({ reason, mod }), then the mod stops as at any stop: everything it made ends,
+   * calls to it are refused, and the writes its listener asked for are not made. Storage and settings stay. reason
+   * "disabled" (the default: this mod's own switch) or "dependency" (mod: the id of a mod it needs that was turned off).
+   * turnOn() starts it again.
+   */
+  async turnOff({ reason = "disabled", mod } = {}) {
+    await this.start();
+    if (this.stopped)
+      throw new Error("turnOff: the mod is stopped");
+    if (reason !== "disabled" && reason !== "dependency")
+      throw new Error('turnOff: reason is "disabled" or "dependency"');
+    if (reason === "dependency" && typeof mod !== "string")
+      throw new Error('turnOff: reason "dependency" names the mod it needs that was turned off (mod: its id)');
+    const payload = { reason, mod: reason === "disabled" ? this.manifest.id : mod };
+    if (this._subscribers.get("lifecycle.stopping"))
+      for (const fault of this._dispatch("lifecycle.stopping", payload))
+        this._fault("lifecycle.stopping", fault);
+    this._pendingWrites = [];   // (what the listener asked to write goes with it, as in the game)
+    this._stopMod();
+    this.turnedOff = true;
+    return this;
+  }
+
+  /**
+   * The player turns the mod on again: its entry module runs afresh in a new realm, as at the start. The game's state,
+   * storage, settings and grants stay.
+   */
+  async turnOn() {
+    await this.start();
+    if (!this.stopped)
+      throw new Error("turnOn: the mod runs");
+    this.stopped = false;
+    this.turnedOff = false;
+    this._subscribers.clear();
+    this._timers = [];
+    this._callbackCount = 0;
+    this._settled = [];
+    this.prompts = [];
+    this._uiFlush = false;
+    this._uiModules = null;
+    this._togetherModules = null;
+    this.ui = this._newUi();
+    this._ownStarted = false;
     await this._startOwn();
     return this;
   }

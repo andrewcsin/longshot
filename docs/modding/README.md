@@ -27,6 +27,9 @@ For script mod authors:
 - [Items](items.md): checks, items reaching the inventory, and giving items, for trackers and multiworld clients.
 - [Settings](settings.md): a mod's declared settings in `mod.json`, drawn by the game in the Mods tab, read and heard
   with `longshot/settings`, typed by `longshot-mod types`, kept per scope.
+- [When the player turns your mod off](lifecycle.md): script mods switched in the Mods tab while the game runs,
+  `longshot/lifecycle`'s `stopping`, what is kept (storage, settings, grants) and what is not, and which mods wait for a
+  restart instead.
 - [Dev mode](dev.md): `HOS_MODS_DEV=1`, a folder mod reloaded when its files change, `dev.keep`, the dev overlay, and
   timers.
 - [Input](input.md): the controller (`longshot/input`): actions from keybind settings, the pad as the game reads it, a

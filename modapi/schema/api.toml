@@ -15,7 +15,7 @@ version = "0.1"
 # "longshot", "game" and "game.flags" are "longshot/game"). A nested namespace is a member of its parent's object.
 namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "storage.global", "storage.profile",
               "storage.save", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
-              "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "actors"]
+              "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "actors", "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -101,6 +101,10 @@ script call on a hot path. Damage first: what Link takes, and what the other act
 [[module]]
 name = "longshot/actors"
 doc = "The game's live actors (spec 9.3): a frozen list each frame, handles, and their spawned, removed and died events."
+
+[[module]]
+name = "longshot/lifecycle"
+doc = "The mod's own life in the game: `stopping`, before the player's switch in the Mods tab stops it."
 
 [[module]]
 name = "longshot/mods"

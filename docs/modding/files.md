@@ -117,6 +117,61 @@ or the whole pack with its own change of the member) wins over the patches of mo
 The patched file is written on your PC by Longshot's own writer and kept in `modcache/files/`; the game's parser only
 ever sees a well-formed file. Nothing of the game's file is in your mod: share the patch file freely.
 
+### Rows, placements and texts
+
+Three more kinds of patch file, for the files that are lists of things rather than one thing's keys. Each has its own key
+in place of `ops` (one kind a file), and a script mod's [content module](content.md) writes these for you.
+
+**Rows of a table** (`"rows"`): the game's data tables (`RSDB/*.rstbl.byml.zs`) are arrays of rows, each named by its
+key column (`__RowId`, or the one `"column"` names), kept in that column's order.
+
+```json
+{ "target": "RSDB/ActorInfo.Product.111.rstbl.byml.zs",
+  "rows": [
+    { "op": "add", "key": "Obj_M37444242_Rupee7", "from": "Obj_Rupee_Blue", "set": { "ModelVariationFmabFrame": 3.0 } },
+    { "op": "set", "key": "Enemy_Octorok", "path": "CalcRadius", "value": 50.0 },
+    { "op": "remove", "key": "Obj_Unused" } ] }
+```
+
+`add` puts a new row in at its sorted place: the whole row (`"value"`), or a copy of the row of another key (`"from"`)
+with the paths of `"set"` set where the row has them and added where not (a copied row's `ActorName`, when it names the
+row copied, names the new row). `set` changes a path inside the row of `key` (a number keeps the value's type, as for
+keys), `remove` takes the row out. A key the table has already does not add; a key it has not does not set.
+
+**Placements in a map** (`"placements"`): a map's file (`Banc/<map>/<map>_<Child|Adult>_<Dynamic|Static>.bcett.byml.zs`)
+lists its placed actors, each named by its 64-bit `Hash`, written as `"0x"` and up to 16 hex digits.
+
+```json
+{ "target": "Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs",
+  "placements": [
+    { "op": "add", "hash": "0xb8d89c9c5eee78d8",
+      "value": { "Gyaml": "Obj_Pot_A_01", "Translate": [-77, 117, -4], "Rotate": [0, 0.785, 0],
+                 "Dynamic": { "Drop__DropActor": "Obj_Rupee_Red" } } },
+    { "op": "set", "hash": "0x1234567890abcdef", "path": "Dynamic/Drop__DropActor", "value": "Obj_Rupee_Blue" } ] }
+```
+
+`add` appends the placement with its `Hash` and `Phive`/`Placement`/`ID` set to the hash (a hash the file has already
+does not add), its `Translate`, `Rotate` (radians) and `Scale` numbers as floats and its `SRTHash` as a uint; `set`
+changes a path inside the placement, `remove` takes it out. Choose a hash no other mod will: a content module's
+placements get one made of the mod's id.
+
+**Texts by label** (`"texts"`): a language's text archive (`Mals/<language>.Product.<n>.sarc.zs`) holds message files;
+`"file"` names one, and its ops change labels.
+
+```json
+{ "target": "Mals/USen.Product.110.sarc.zs", "file": "ActorMsg/PouchContent.msbt",
+  "texts": [ { "op": "set", "label": "Obj_Rupee_Blue_Name", "text": "Sky Rupee" },
+             { "op": "remove", "label": "Obj_Unused_Name" } ] }
+```
+
+`set` gives the label its text (added when the file has none), `remove` takes the label out. A text is plain text (a line
+break is `\n`); the game's control tags are not written. One patch file is one language: a content module writes one for
+every language the game has. Where no mod serves the archive, the patch applies to the one Longshot's build reworded for
+the PC (the microphone hint), so that wording stays.
+
+Conflicts are as for keys: two mods adding one row's key, setting one path of one row or placement, or one label, to
+different values are named, the lower mod's used.
+
 ## The merged-file cache
 
 Everything Longshot makes from the game's files and the mods' (merged archives, packs with members put in, patched

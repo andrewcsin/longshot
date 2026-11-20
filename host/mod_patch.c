@@ -1,4 +1,5 @@
-/* (longshot) Typed patches on parameter keys: mod_patch.h has the format and the rules. Longshot's own. A patch file is a
+/* (longshot) Typed patches on parameter keys, table rows and map placements (the texts' ops are read here and applied by
+   host/mod_text.c): mod_patch.h has the format and the rules. Longshot's own. A patch file is a
    mod's text, so it is read strictly and with limits: one JSON object of UTF-8 text, MOD_PATCH_DEPTH arrays and objects
    inside each other, MOD_PATCH_OPS ops, MOD_PATCH_PARTS parts a path. Numbers are read in the C locale (strtod), which
    Longshot never changes. */
@@ -412,6 +413,176 @@ static int read_op(Scan *s, const ModJson *o, ModPatchOp *op) {
     return 1;
 }
 
+/* ---- rows, placements, texts: an op by its key */
+static int op_name(Scan *s, const ModJson *name, int with_add, int with_set) {
+    if (!name || name->kind != J_STR) return fail(s, "an op without \"op\" (%s)", with_add ? "add, set or remove" : "set or remove");
+    if (with_add && !strcmp(name->s, "add")) return MOD_PATCH_ADD;
+    if (with_set && !strcmp(name->s, "set")) return MOD_PATCH_SET;
+    if (!strcmp(name->s, "remove")) return MOD_PATCH_REMOVE;
+    return fail(s, "the op \"%.40s\" is not %s", name->s, with_add ? "add, set or remove" : "set or remove");
+}
+
+int mod_patch_name_ok(const char *t, size_t n, size_t cap) {
+    if (!t || !n || n >= cap) return 0;
+    for (size_t i = 0; i < n;) {
+        if ((unsigned char)t[i] < 0x20 || t[i] == 0x7f) return 0;
+        const int u = utf8_len((const unsigned char *)t + i, n - i);
+        if (!u) return 0;
+        i += (size_t)u;
+    }
+    return 1;
+}
+
+/* op->parts and op->path: the key (one part, unescaped), then sub's parts (NULL: none); the path's text the key escaped as
+   a JSON pointer's part, then "/" and sub as written */
+static int key_path(Scan *s, ModPatchOp *op, const char *key, const char *sub) {
+    ModPatchOp inner;
+    memset(&inner, 0, sizeof inner);
+    if (sub && !split_path(s, sub, &inner)) {
+        for (int k = 0; k < inner.nparts; k++) free(inner.parts[k]);
+        free(inner.parts);
+        return 0;
+    }
+    const size_t kl = strlen(key), sl = sub ? strlen(sub) + 1 : 0;
+    op->parts = (char **)calloc((size_t)inner.nparts + 1, sizeof *op->parts);
+    op->path = (char *)malloc(2 * kl + sl + 1);
+    op->key = (char *)malloc(kl + 1);
+    if (!op->parts || !op->path || !op->key || !(op->parts[0] = (char *)malloc(kl + 1))) {
+        for (int k = 0; k < inner.nparts; k++) free(inner.parts[k]);
+        free(inner.parts);
+        return fail(s, "out of memory");
+    }
+    memcpy(op->parts[0], key, kl + 1);
+    memcpy(op->key, key, kl + 1);
+    for (int k = 0; k < inner.nparts; k++) op->parts[k + 1] = inner.parts[k];
+    op->nparts = inner.nparts + 1;
+    free(inner.parts);
+    size_t at = 0;
+    for (size_t i = 0; i < kl; i++) {
+        if (key[i] == '~' || key[i] == '/') op->path[at++] = '~', op->path[at++] = key[i] == '~' ? '0' : '1';
+        else op->path[at++] = key[i];
+    }
+    if (sub) op->path[at++] = '/', memcpy(op->path + at, sub[0] == '/' ? sub + 1 : sub, strlen(sub[0] == '/' ? sub + 1 : sub) + 1);
+    else op->path[at] = 0;
+    return 1;
+}
+
+static int keys_only(Scan *s, const ModJson *o, const char *const *known, const char *list) {
+    if (o->kind != J_OBJ) return fail(s, "an op is not an object");
+    for (int i = 0; i < o->n; i++)
+        if (!allowed(o->keys[i], known)) return fail(s, "an op has the key \"%.60s\", which is not one of %s", o->keys[i], list);
+    return 1;
+}
+
+static int op_type(Scan *s, const ModJson *type, ModPatchOp *op) {
+    if (!type) return 1;
+    if (type->kind != J_STR) return fail(s, "an op's type is not a string");
+    for (size_t i = 0; i < sizeof types / sizeof *types && !op->type; i++)
+        if (!strcmp(types[i].name, type->s)) op->type = types[i].type;
+    if (!op->type) return fail(s, "the type \"%.40s\" is not one of bool, int, uint, float, int64, uint64, double, string, null", type->s);
+    if (op->op != MOD_PATCH_SET) return fail(s, "only a set op has a type");
+    return 1;
+}
+
+static int read_row_op(Scan *s, const ModJson *o, ModPatchOp *op) {
+    static const char *const known[] = {"op", "key", "path", "value", "from", "set", "type", NULL};
+    if (!keys_only(s, o, known, "op, key, path, value, from, set, type")) return 0;
+    const ModJson *key = member(o, "key"), *path = member(o, "path"), *val = member(o, "value"), *from = member(o, "from"),
+                  *set = member(o, "set");
+    if (!(op->op = op_name(s, member(o, "op"), 1, 1))) return 0;
+    if (!key || key->kind != J_STR || !mod_patch_name_ok(key->s, key->len, MOD_PATCH_KEY_MAX))
+        return fail(s, "an op without \"key\" (the row's key: 1 to %d bytes of text)", MOD_PATCH_KEY_MAX - 1);
+    if (op->op == MOD_PATCH_ADD) {
+        if (path) return fail(s, "an add op puts a whole row: no path");
+        if (!!val == !!from) return fail(s, "an add op has \"value\" (the row) or \"from\" (the key of the row it copies), one of them");
+        if (val && val->kind != J_OBJ) return fail(s, "an add op's value is the row, an object");
+        if (set && !from) return fail(s, "\"set\" goes with \"from\"");
+        if (from && (from->kind != J_STR || !mod_patch_name_ok(from->s, from->len, MOD_PATCH_KEY_MAX)))
+            return fail(s, "\"from\" is the key of a row (text)");
+        if (set && set->kind != J_OBJ) return fail(s, "\"set\" is an object of paths inside the row and their values");
+        for (int i = 0; set && i < set->n; i++) {
+            ModPatchOp probe;
+            memset(&probe, 0, sizeof probe);
+            const int ok = split_path(s, set->keys[i], &probe);
+            for (int k = 0; k < probe.nparts; k++) free(probe.parts[k]);
+            free(probe.parts);
+            if (!ok) return 0;
+        }
+        if (from) {
+            if (!(op->from = (char *)malloc(from->len + 1))) return fail(s, "out of memory");
+            memcpy(op->from, from->s, from->len + 1);
+        }
+        op->value = (ModJson *)(val ? val : set);
+        if (!key_path(s, op, key->s, NULL)) return 0;
+    } else if (op->op == MOD_PATCH_SET) {
+        if (!path || path->kind != J_STR || !val) return fail(s, "a set op has \"path\" inside the row and \"value\"");
+        if (from || set) return fail(s, "only an add op copies a row");
+        op->value = (ModJson *)val;
+        if (!key_path(s, op, key->s, path->s)) return 0;
+    } else {
+        if (path || val || from || set) return fail(s, "a remove op has only its key");
+        if (!key_path(s, op, key->s, NULL)) return 0;
+    }
+    return op_type(s, member(o, "type"), op);
+}
+
+/* a placement's hash as written: "0x" and 1 to 16 hex digits */
+static int hash_text(const ModJson *j, uint64_t *h) {
+    if (!j || j->kind != J_STR || j->len < 3 || j->len > 18 || j->s[0] != '0' || (j->s[1] != 'x' && j->s[1] != 'X')) return 0;
+    uint64_t v = 0;
+    for (size_t i = 2; i < j->len; i++) {
+        const char c = j->s[i];
+        const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0) return 0;
+        v = v << 4 | (uint64_t)d;
+    }
+    *h = v;
+    return 1;
+}
+
+static int read_place_op(Scan *s, const ModJson *o, ModPatchOp *op) {
+    static const char *const known[] = {"op", "hash", "path", "value", "type", NULL};
+    if (!keys_only(s, o, known, "op, hash, path, value, type")) return 0;
+    const ModJson *hash = member(o, "hash"), *path = member(o, "path"), *val = member(o, "value");
+    if (!(op->op = op_name(s, member(o, "op"), 1, 1))) return 0;
+    if (!hash_text(hash, &op->hash)) return fail(s, "an op without \"hash\" (the placement's: \"0x\" and up to 16 hex digits)");
+    char key[24];
+    snprintf(key, sizeof key, "0x%016llx", (unsigned long long)op->hash);
+    if (op->op == MOD_PATCH_ADD) {
+        if (path || !val || val->kind != J_OBJ) return fail(s, "an add op has \"value\", the placement (an object), and no path");
+        op->value = (ModJson *)val;
+        if (!key_path(s, op, key, NULL)) return 0;
+    } else if (op->op == MOD_PATCH_SET) {
+        if (!path || path->kind != J_STR || !val) return fail(s, "a set op has \"path\" inside the placement and \"value\"");
+        op->value = (ModJson *)val;
+        if (!key_path(s, op, key, path->s)) return 0;
+    } else {
+        if (path || val) return fail(s, "a remove op has only its hash");
+        if (!key_path(s, op, key, NULL)) return 0;
+    }
+    return op_type(s, member(o, "type"), op);
+}
+
+static int read_text_op(Scan *s, const ModJson *o, ModPatchOp *op) {
+    static const char *const known[] = {"op", "label", "text", NULL};
+    if (!keys_only(s, o, known, "op, label, text")) return 0;
+    const ModJson *label = member(o, "label"), *text = member(o, "text");
+    if (!(op->op = op_name(s, member(o, "op"), 0, 1))) return 0;
+    if (!label || label->kind != J_STR || !mod_patch_name_ok(label->s, label->len, MOD_PATCH_KEY_MAX) || label->len > 255)
+        return fail(s, "an op without \"label\" (1 to 255 bytes of text)");
+    if (op->op == MOD_PATCH_SET) {
+        if (!text || text->kind != J_STR) return fail(s, "a set op has \"text\", a string");
+        if (text->len > 16384) return fail(s, "a text is at most 16384 bytes");
+        for (size_t i = 0; i < text->len; i++)   /* (control characters but the line break: the game's tags are not written here) */
+            if (((unsigned char)text->s[i] < 0x20 && text->s[i] != '\n') || text->s[i] == 0x7f)
+                return fail(s, "a text holds a control character (only line breaks)");
+        op->value = (ModJson *)text;
+    } else if (text) {
+        return fail(s, "a remove op has only its label");
+    }
+    return key_path(s, op, label->s, NULL);
+}
+
 /* a target stays inside the RomFS, by host/nn_fs.c guest_path_ok's rule: parts between '/', none empty, "." or "..", no
    '\\', ':' or control character; no leading '/' */
 static int target_ok(const char *t) {
@@ -441,17 +612,33 @@ int mod_patch_parse(const char *text, size_t n, ModPatch *p, char *why, size_t c
         fail(&s, "more after the object");
         goto bad;
     }
-    static const char *const known[] = {"target", "ops", NULL};
+    static const char *const known[] = {"target", "ops", "rows", "placements", "texts", "column", "file", NULL};
+    static const char *const kinds[] = {"ops", "rows", "placements", "texts"};
     if (root->kind != J_OBJ) {
         fail(&s, "the file is not one JSON object");
         goto bad;
     }
     for (int i = 0; i < root->n; i++)
         if (!allowed(root->keys[i], known)) {
-            fail(&s, "the key \"%.60s\" is not target or ops", root->keys[i]);
+            fail(&s, "the key \"%.60s\" is not target, ops, rows, placements, texts, column or file", root->keys[i]);
             goto bad;
         }
-    const ModJson *target = member(root, "target"), *ops = member(root, "ops");
+    const ModJson *target = member(root, "target"), *ops = NULL, *column = member(root, "column"), *file = member(root, "file");
+    int nkinds = 0;
+    for (int k = 0; k < 4; k++)
+        if (member(root, kinds[k])) ops = member(root, kinds[k]), p->kind = k, nkinds++;
+    if (nkinds > 1) {
+        fail(&s, "one kind of ops a file: ops, rows, placements or texts");
+        goto bad;
+    }
+    if (column && (p->kind != MOD_PATCH_ROWS || column->kind != J_STR || !mod_patch_name_ok(column->s, column->len, MOD_PATCH_KEY_MAX))) {
+        fail(&s, "\"column\" is the key column of \"rows\" (text)");
+        goto bad;
+    }
+    if (p->kind == MOD_PATCH_TEXTS ? !file || file->kind != J_STR || !target_ok(file->s) : file != NULL) {
+        fail(&s, "\"file\" names the message file inside the text archive of \"texts\" (and only of texts)");
+        goto bad;
+    }
     if (!target || target->kind != J_STR || !target->len) {
         fail(&s, "no \"target\" (the file's path, a string)");
         goto bad;
@@ -461,7 +648,7 @@ int mod_patch_parse(const char *text, size_t n, ModPatch *p, char *why, size_t c
         goto bad;
     }
     if (!ops || ops->kind != J_ARR || !ops->n) {
-        fail(&s, "no \"ops\" (an array of one op or more)");
+        fail(&s, "no \"%s\" (an array of one op or more)", kinds[p->kind]);
         goto bad;
     }
     if (ops->n > MOD_PATCH_OPS) {
@@ -473,12 +660,25 @@ int mod_patch_parse(const char *text, size_t n, ModPatch *p, char *why, size_t c
         goto bad;
     }
     memcpy(p->target, target->s, target->len + 1);
+    {
+        const char *col = column ? column->s : p->kind == MOD_PATCH_ROWS ? "__RowId" : NULL;
+        if (col && !(p->column = (char *)malloc(strlen(col) + 1))) goto oom;
+        if (col) memcpy(p->column, col, strlen(col) + 1);
+        if (file && !(p->file = (char *)malloc(file->len + 1))) goto oom;
+        if (file) memcpy(p->file, file->s, file->len + 1);
+    }
     for (int i = 0; i < ops->n; i++) {
         p->nops++;
         s.op = i + 1;   /* (the values are all read by now: an op's error says which op) */
-        if (!read_op(&s, ops->items[i], &p->ops[i])) goto bad;
+        const int ok = p->kind == MOD_PATCH_ROWS ? read_row_op(&s, ops->items[i], &p->ops[i])
+                       : p->kind == MOD_PATCH_PLACEMENTS ? read_place_op(&s, ops->items[i], &p->ops[i])
+                       : p->kind == MOD_PATCH_TEXTS ? read_text_op(&s, ops->items[i], &p->ops[i])
+                       : read_op(&s, ops->items[i], &p->ops[i]);
+        if (!ok) goto bad;
     }
     return 1;
+oom:
+    fail(&s, "out of memory");
 bad:
     mod_patch_free(p);
     return 0;
@@ -487,9 +687,9 @@ bad:
 void mod_patch_free(ModPatch *p) {
     for (int i = 0; i < p->nops; i++) {
         for (int k = 0; p->ops[i].parts && k < p->ops[i].nparts; k++) free(p->ops[i].parts[k]);
-        free(p->ops[i].parts), free(p->ops[i].path);
+        free(p->ops[i].parts), free(p->ops[i].path), free(p->ops[i].key), free(p->ops[i].from);
     }
-    free(p->ops), free(p->target);
+    free(p->ops), free(p->target), free(p->column), free(p->file);
     json_free(p->json);
     memset(p, 0, sizeof *p);
 }
@@ -523,7 +723,8 @@ static int prefix_of(const ModPatchOp *a, const ModPatchOp *b) {   /* a's path i
 static int same_effect(const ModPatchOp *a, const ModPatchOp *b) {
     if (a->nparts != b->nparts || !prefix_of(a, b) || a->op != b->op) return 0;
     if (a->op == MOD_PATCH_REMOVE) return 1;
-    if (a->op == MOD_PATCH_ADD && !strcmp(a->parts[a->nparts - 1], "-")) return 1;   /* (two appends: both apply) */
+    if (a->op == MOD_PATCH_ADD && !a->key && !strcmp(a->parts[a->nparts - 1], "-")) return 1;   /* (two appends: both apply) */
+    if (!a->from != !b->from || (a->from && strcmp(a->from, b->from))) return 0;   /* (a row copied from another) */
     return a->type == b->type && json_equal(a->value, b->value);
 }
 
@@ -537,6 +738,7 @@ int mod_patch_conflicts(const ModPatchUse *uses, int n, ModPatchConflict *confli
         for (int i = 0; i < j; i++) {
             if (uses[i].layer == uses[j].layer) continue;
             const ModPatch *a = uses[i].patch, *b = uses[j].patch;
+            if (a->kind != b->kind || (a->file && b->file && strcmp(a->file, b->file))) continue;
             for (int x = 0; x < a->nops; x++)
                 for (int y = 0; y < b->nops; y++) {
                     if (++checks > 4000000) return count;   /* (patches this large: the rest are not compared) */
@@ -544,7 +746,7 @@ int mod_patch_conflicts(const ModPatchUse *uses, int n, ModPatchConflict *confli
                     if (!prefix_of(oa, ob) && !prefix_of(ob, oa)) continue;
                     /* (two appends to one array, or adds of an array's elements before an index: both apply) */
                     if (oa->op == MOD_PATCH_ADD && ob->op == MOD_PATCH_ADD && oa->nparts == ob->nparts && prefix_of(oa, ob) &&
-                        !strcmp(oa->parts[oa->nparts - 1], "-"))
+                        !oa->key && !strcmp(oa->parts[oa->nparts - 1], "-"))
                         continue;
                     if (same_effect(oa, ob)) continue;
                     const char *path = oa->nparts <= ob->nparts ? oa->path : ob->path;
@@ -702,16 +904,19 @@ oom:
 
 static int is_scalar(uint8_t t) { return t != BYML_ARRAY && t != BYML_DICT && t != BYML_HASH32 && t != BYML_HASH64; }
 
-static const char *apply_op(Byml *doc, const ModPatchOp *op) {
-    if (!doc->root) return "the document is empty";
-    BymlNode *parent = doc->root;
-    for (int i = 0; i + 1 < op->nparts; i++) {
-        const int at = child_at(parent, op->parts[i]);
+/* an op of the keys' kind at root: kind (set, add, remove) of parts[0..nparts) with value (type: as "type" says, 0 none) */
+static const char *apply_at(BymlNode *root, int kind, char *const *parts, int nparts, const ModJson *value, int type) {
+    BymlNode *parent = root;
+    for (int i = 0; i + 1 < nparts; i++) {
+        const int at = child_at(parent, parts[i]);
         if (at < 0) return "its path is not in the document";
         parent = parent->items[at];
         if (is_scalar(parent->type)) return "its path goes through a value that is not a container";
     }
-    const char *last = op->parts[op->nparts - 1], *why = NULL;
+    if (is_scalar(parent->type)) return "its path goes through a value that is not a container";
+    const ModPatchOp o = {kind, NULL, NULL, 0, (ModJson *)value, type, NULL, 0, NULL};
+    const ModPatchOp *op = &o;
+    const char *last = parts[nparts - 1], *why = NULL;
     const int at = child_at(parent, last);
     if (op->op == MOD_PATCH_REMOVE) {
         if (at < 0) return "its path is not in the document";
@@ -751,11 +956,222 @@ static const char *apply_op(Byml *doc, const ModPatchOp *op) {
     return NULL;
 }
 
+/* ---- rows: the root an array of dictionaries, sorted by the column; a row by its key */
+static const char *row_key(const BymlNode *row, const char *column) {
+    if (!row || row->type != BYML_DICT) return NULL;
+    const int at = byml_dict_find(row, column);
+    return at >= 0 && row->items[at]->type == BYML_STRING ? row->items[at]->str : NULL;
+}
+static int row_find(const BymlNode *table, const char *column, const char *key) {
+    for (int i = 0; i < table->n; i++) {
+        const char *k = row_key(table->items[i], column);
+        if (k && !strcmp(k, key)) return i;
+    }
+    return -1;
+}
+
+static const char *apply_row(Byml *doc, const ModPatch *p, const ModPatchOp *op) {
+    BymlNode *table = doc->root;
+    if (!table || table->type != BYML_ARRAY) return "the file is not a table (an array of rows)";
+    const int at = row_find(table, p->column, op->key);
+    if (op->op == MOD_PATCH_REMOVE) {
+        if (at < 0) return "the table has no row of that key";
+        byml_remove(table, at);
+        return NULL;
+    }
+    if (op->op == MOD_PATCH_SET) {
+        if (at < 0) return "the table has no row of that key";
+        if (op->nparts == 2 && !strcmp(op->parts[1], p->column)) return "a row's key is not set (add a row of the new key)";
+        return apply_at(table->items[at], MOD_PATCH_SET, op->parts + 1, op->nparts - 1, op->value, op->type);
+    }
+    if (at >= 0) return "the table has a row of that key already (set changes it)";
+    const char *why = NULL;
+    BymlNode *row = NULL;
+    if (op->from) {
+        const int src = row_find(table, p->column, op->from);
+        if (src < 0) return "the table has no row of the key it copies";
+        if (!(row = byml_copy(table->items[src]))) return "out of memory";
+        const int an = byml_dict_find(row, "ActorName");   /* (a copied row's ActorName that names the row it copies names the new one) */
+        if (an >= 0 && row->items[an]->type == BYML_STRING && !strcmp(row->items[an]->str, op->from)) {
+            char *name = (char *)malloc(strlen(op->key) + 1);
+            if (!name) return byml_node_free(row), "out of memory";
+            memcpy(name, op->key, strlen(op->key) + 1);
+            free(row->items[an]->str);
+            row->items[an]->str = name, row->items[an]->len = strlen(name);
+        }
+        for (int i = 0; i < op->value->n; i++) {   /* (each path of "set": set where the row has it, else added) */
+            ModPatchOp parts;
+            memset(&parts, 0, sizeof parts);
+            Scan sc = {NULL, 0, 0, 0, NULL, 0, 0};
+            if (!split_path(&sc, op->value->keys[i], &parts)) why = "out of memory";
+            if (!why) {
+                why = apply_at(row, MOD_PATCH_SET, parts.parts, parts.nparts, op->value->items[i], 0);
+                if (why) why = apply_at(row, MOD_PATCH_ADD, parts.parts, parts.nparts, op->value->items[i], 0);
+            }
+            for (int k = 0; k < parts.nparts; k++) free(parts.parts[k]);
+            free(parts.parts);
+            if (why) break;
+        }
+    } else if (!(row = convert(op->value, BYML_DICT, &why))) {
+        return why;
+    }
+    if (!why) {   /* (its key column: the op's key) */
+        BymlNode *key = byml_new(BYML_STRING);
+        const size_t kl = strlen(op->key);
+        if (!key || !(key->str = (char *)malloc(kl + 1))) {
+            byml_node_free(key);
+            why = "out of memory";
+        } else {
+            memcpy(key->str, op->key, kl + 1), key->len = kl;
+            const int kat = byml_dict_find(row, p->column);
+            if (kat >= 0) byml_node_free(row->items[kat]), row->items[kat] = key;
+            else if (!byml_insert(row, -1, p->column, 0, key)) byml_node_free(key), why = "out of memory";
+        }
+    }
+    if (why) {
+        byml_node_free(row);
+        return why;
+    }
+    int place = table->n;   /* (its sorted place: after the last row whose key is before it) */
+    for (int i = 0; i < table->n; i++) {
+        const char *k = row_key(table->items[i], p->column);
+        if (k && strcmp(k, op->key) > 0) {
+            place = i;
+            break;
+        }
+    }
+    if (!byml_insert(table, place, NULL, 0, row)) {
+        byml_node_free(row);
+        return "out of memory";
+    }
+    return NULL;
+}
+
+/* ---- placements: the root a dictionary whose Actors is an array of dictionaries, each with its Hash */
+static int place_hash(const BymlNode *a, uint64_t *h) {
+    if (!a || a->type != BYML_DICT) return 0;
+    const int at = byml_dict_find(a, "Hash");
+    if (at < 0) return 0;
+    const BymlNode *n = a->items[at];
+    if (n->type != BYML_UINT64 && n->type != BYML_INT64 && n->type != BYML_UINT && n->type != BYML_INT) return 0;
+    *h = n->bits;
+    return 1;
+}
+static void floats(BymlNode *a, const char *key) {   /* (a JSON integer in Translate, Rotate or Scale is still a float) */
+    const int at = byml_dict_find(a, key);
+    if (at < 0 || a->items[at]->type != BYML_ARRAY) return;
+    BymlNode *v = a->items[at];
+    for (int i = 0; i < v->n; i++)
+        if (v->items[i]->type == BYML_INT || v->items[i]->type == BYML_INT64) {
+            const float f = (float)(v->items[i]->type == BYML_INT ? (double)(int32_t)(uint32_t)v->items[i]->bits
+                                                                    : (double)(int64_t)v->items[i]->bits);
+            uint32_t u;
+            memcpy(&u, &f, 4);
+            v->items[i]->type = BYML_FLOAT, v->items[i]->bits = u;
+        }
+}
+static const char *put_hash(BymlNode *dict, const char *key, uint64_t h) {   /* dict[key] = h as a uint64 */
+    BymlNode *n = byml_new(BYML_UINT64);
+    if (!n) return "out of memory";
+    n->bits = h;
+    const int at = byml_dict_find(dict, key);
+    if (at >= 0) {
+        byml_node_free(dict->items[at]);
+        dict->items[at] = n;
+        return NULL;
+    }
+    if (!byml_insert(dict, -1, key, 0, n)) {
+        byml_node_free(n);
+        return "out of memory";
+    }
+    return NULL;
+}
+
+static const char *apply_place(Byml *doc, const ModPatchOp *op) {
+    BymlNode *root = doc->root;
+    if (!root || root->type != BYML_DICT) return "the file is not a map's placements (a dictionary of Actors)";
+    int at = byml_dict_find(root, "Actors");
+    if (at < 0 && op->op == MOD_PATCH_ADD) {   /* (a file with no actors yet) */
+        BymlNode *arr = byml_new(BYML_ARRAY);
+        if (!arr || !byml_insert(root, -1, "Actors", 0, arr)) {
+            byml_node_free(arr);
+            return "out of memory";
+        }
+        at = byml_dict_find(root, "Actors");
+    }
+    if (at < 0 || root->items[at]->type != BYML_ARRAY) return "the file has no Actors array";
+    BymlNode *actors = root->items[at];
+    int found = -1;
+    for (int i = 0; i < actors->n && found < 0; i++) {
+        uint64_t h;
+        if (place_hash(actors->items[i], &h) && h == op->hash) found = i;
+    }
+    if (op->op == MOD_PATCH_REMOVE) {
+        if (found < 0) return "the file has no placement of that hash";
+        byml_remove(actors, found);
+        return NULL;
+    }
+    if (op->op == MOD_PATCH_SET) {
+        if (found < 0) return "the file has no placement of that hash";
+        if (!strcmp(op->parts[1], "Hash")) return "a placement's hash is not set (add one of the new hash)";
+        const char *why = apply_at(actors->items[found], MOD_PATCH_SET, op->parts + 1, op->nparts - 1, op->value, op->type);
+        if (!why && op->nparts == 2) floats(actors->items[found], op->parts[1]);
+        return why;
+    }
+    if (found >= 0) return "the file has a placement of that hash already";
+    const char *why = NULL;
+    BymlNode *a = convert(op->value, BYML_DICT, &why);
+    if (!a) return why;
+    floats(a, "Translate"), floats(a, "Rotate"), floats(a, "Scale");
+    const int srt = byml_dict_find(a, "SRTHash");   /* (the game's is a uint: a JSON integer is read as an int) */
+    if (srt >= 0 && a->items[srt]->type == BYML_INT) a->items[srt]->type = BYML_UINT;
+    why = put_hash(a, "Hash", op->hash);
+    if (!why) {   /* Phive/Placement/ID: the same hash */
+        int ph = byml_dict_find(a, "Phive");
+        if (ph < 0) {
+            BymlNode *d = byml_new(BYML_DICT);
+            if (!d || !byml_insert(a, -1, "Phive", 0, d)) byml_node_free(d), why = "out of memory";
+            else ph = byml_dict_find(a, "Phive");
+        }
+        if (!why && a->items[ph]->type != BYML_DICT) why = "its Phive is not a dictionary";
+        BymlNode *phive = !why ? a->items[ph] : NULL;
+        int pl = phive ? byml_dict_find(phive, "Placement") : -1;
+        if (phive && pl < 0) {
+            BymlNode *d = byml_new(BYML_DICT);
+            if (!d || !byml_insert(phive, -1, "Placement", 0, d)) byml_node_free(d), why = "out of memory";
+            else pl = byml_dict_find(phive, "Placement");
+        }
+        if (!why && phive->items[pl]->type != BYML_DICT) why = "its Phive/Placement is not a dictionary";
+        if (!why) why = put_hash(phive->items[pl], "ID", op->hash);
+    }
+    if (!why && !byml_insert(actors, -1, NULL, 0, a)) why = "out of memory";
+    else if (!why) a = NULL;
+    byml_node_free(a);
+    return why;
+}
+
+const char *mod_json_string(const ModJson *j, size_t *len) {
+    if (!j || j->kind != J_STR) return NULL;
+    if (len) *len = j->len;
+    return j->s;
+}
+
+static const char *apply_op(Byml *doc, const ModPatch *p, const ModPatchOp *op) {
+    switch (p->kind) {
+    case MOD_PATCH_ROWS: return apply_row(doc, p, op);
+    case MOD_PATCH_PLACEMENTS: return apply_place(doc, op);
+    case MOD_PATCH_TEXTS: return "a text's op applies to a text archive, not to BYML";
+    default: break;
+    }
+    if (!doc->root) return "the document is empty";
+    return apply_at(doc->root, op->op, op->parts, op->nparts, op->value, op->type);
+}
+
 int mod_patch_apply(Byml *doc, const ModPatchUse *uses, int n, ModPatchFailed *failed, void *ctx) {
     int applied = 0;
     for (int u = 0; u < n; u++)
         for (int k = 0; k < uses[u].patch->nops; k++) {
-            const char *why = apply_op(doc, &uses[u].patch->ops[k]);
+            const char *why = apply_op(doc, uses[u].patch, &uses[u].patch->ops[k]);
             if (!why) applied++;
             else if (failed) failed(u, k, why, ctx);
         }

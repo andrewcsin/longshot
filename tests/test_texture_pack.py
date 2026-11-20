@@ -243,8 +243,11 @@ def check_source():
     if "destroy_gen" in block(src, "void pack_frame() {") + block(src, "void pack_detach(Texture& tex, const char* why) {"):
         raise SystemExit("texture packs must not bump destroy_gen (the upscalers read it as a texture gone)")
     view = block(src, "VkImageView pack_view(Texture* tex,")
-    if "img.upload_value == rec_value && img.upload_seg > tl_seg" not in view:
-        raise SystemExit("pack_view must not give a parallel segment an image a later segment's copy fills")
+    # (one render thread since #1763: the pack image's layout change, copy and blits go on the upload command buffer, which
+    # is submitted before the recording that samples it; no segment of a parallel replay can sample it first)
+    up = block(src, "bool pack_to_gpu(")
+    if "VkCommandBuffer cmd = upload_cmd();" not in up or "vkCmdPipelineBarrier2(cmd, &di);" not in up:
+        raise SystemExit("pack_to_gpu must record the image's first layout change on the upload command buffer, before its copy")
     if view.count("pack_view(") != 1:
         raise SystemExit("texture_view uses the override outside its sampled views")
     on = block(src, "bool pack_on() {")

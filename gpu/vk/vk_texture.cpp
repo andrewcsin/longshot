@@ -1723,7 +1723,6 @@ struct PackImage {
     std::unordered_map<uint64_t, VkImageView> views;
     int users = 0;               // (textures it overrides now)
     uint64_t bytes = 0, last_frame = 0, last_value = 0;
-    uint64_t upload_value = 0, upload_seg = 0;   // (the recording and parallel segment its copy and blits went to)
     bool counted = false;        // (its bytes are in total_bytes, the texture cache's budget)
     bool busy() const {
         const int s = state.load(std::memory_order_acquire);
@@ -2011,8 +2010,8 @@ bool pack_to_gpu(PackImage& img, bool srgb) {
         return false;
     }
     std::memcpy(st.data, img.rgba, n);
-    {   // (its first layout change in queue order, as a texture's: create())
-        InitRedirect redirect;
+    VkCommandBuffer cmd = upload_cmd();
+    {   // (into GENERAL on the upload command buffer, as a texture's: create())
         VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
         b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -2024,9 +2023,8 @@ bool pack_to_gpu(PackImage& img, bool srgb) {
         VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         di.imageMemoryBarrierCount = 1;
         di.pImageMemoryBarriers = &b;
-        vkCmdPipelineBarrier2(upload_cmd(), &di);
+        vkCmdPipelineBarrier2(cmd, &di);
     }
-    VkCommandBuffer cmd = upload_cmd();
     full_barrier(cmd);
     VkBufferImageCopy c{};
     c.bufferOffset = st.offset;
@@ -2049,14 +2047,14 @@ bool pack_to_gpu(PackImage& img, bool srgb) {
     total_bytes += img.bytes, img.counted = true;   // (in the texture cache's budget, as long as it is held)
     pack_frame_bytes += n;
     img.last_value = std::max(img.last_value, rec_value);
-    img.upload_value = rec_value, img.upload_seg = tl_seg;
     img.state = PACK_READY;
     return true;
 }
 // doc: docs/dev/reference/architecture.md#texture-packs-replace-at-upload (rule 3: a separate image, for sampling only)
 /// The override's view for a sampled view of the whole texture (null: the texture's own view is used: a view of some
-/// levels or layers, a format an 8-bit image does not stand for, the pack's image not on the GPU yet, or put there by a
-/// later segment of a parallel replay than the one sampling it). sw: the swizzle as pack_components takes it
+/// levels or layers, a format an 8-bit image does not stand for, or the pack's image not on the GPU yet: its copy is on the
+/// upload command buffer, which runs before the draws of the recording that samples it). sw: the swizzle as pack_components
+/// takes it
 VkImageView pack_view(Texture* tex, VkImageViewType type, VkFormat f, const unsigned sw[4], uint32_t level0, uint32_t nlevels,
                       uint32_t layer0, uint32_t nlayers, VkFormat* format_out) {
     const PackFormat pf = pack_format(f);
@@ -2066,7 +2064,6 @@ VkImageView pack_view(Texture* tex, VkImageViewType type, VkFormat f, const unsi
     std::lock_guard lk(pack_mu);
     if (img.state == PACK_DECODED && !pack_to_gpu(img, pf.kind == 2)) return VK_NULL_HANDLE;
     if (img.state != PACK_READY) return VK_NULL_HANDLE;
-    if (img.upload_value == rec_value && img.upload_seg > tl_seg) return VK_NULL_HANDLE;   // (its copy runs after this segment)
     const VkFormat vf = pf.kind == 2 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     const VkComponentMapping cm = pack_components(sw, pf.channels);
     const uint64_t key = (uint64_t)type << 56 ^ (uint64_t)vf << 32 ^ (uint64_t)cm.r << 24 ^ (uint64_t)cm.g << 16 ^

@@ -159,7 +159,8 @@ MAX_NOISY_SAVE_BYTES = 64     # (a save file's bytes that differed between two r
 #   - every later piece of the mod system says in the log when it starts, with a line that begins with one of RESERVED_LOG's
 #     names ("script runtime: started ...", host/modapi/loader.c; "modcache: wrote ...", "broker: started ...", "texture packs: ..."
 #     of host/texture_packs.c and the renderer's "vk: texture packs: ...", the renderer's "vk: screen effects: ..." of
-#     gpu/vk/vk_effects.cpp and "recipes: ..." of host/modapi/recipes.c), and none
+#     gpu/vk/vk_effects.cpp and "recipes: ..." of host/modapi/recipes.c, the world layer's "mods: gfx world: ..." of
+#     host/modapi/gfx_world.c and the renderer's "vk: mods' world layer: ..." of gpu/vk/vk_world_layer.cpp), and none
 #     may appear;
 #   - the mod system's folder is modcache in the game folder (CACHE_NAMES: host/mods.c's size table and list note, the
 #     unpacked packages of host/modapi/loader.c, the merged-file cache): none in the game folder, the run's user folder or
@@ -170,7 +171,7 @@ MAX_NOISY_SAVE_BYTES = 64     # (a save file's bytes that differed between two r
 REQUIRED_LOG = (("the mods loader found no mods", re.compile(r"\bmods: none in ")),)
 MODS_LOADED = re.compile(r"\bmods: (\d+ mods from |.+ <- |.+: \d+ RomFS files)")
 RESERVED_LOG = re.compile(r"(?:^|\] |: )(script runtime|mod runtime|modcache|merged files|broker|texture packs|screen effects|"
-                          r"recipes): ", re.I)
+                          r"recipes|gfx world|mods' world layer): ", re.I)
 CACHE_NAMES = ("modcache",)
 RESERVED_THREADS = ("lsmod",)
 RESERVED_PROCESSES = ("longshot-broker", "lsmod")

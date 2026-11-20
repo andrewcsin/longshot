@@ -42,6 +42,8 @@ extern "C" {
 #define MODUI_SLOT_FILLS 16       /* roots a mod has mounted into slots (its own guard: the contract names none) */
 #define MODUI_WORLD_ROOTS 64      /* World roots a mod has mounted (labels over things in the world) */
 #define MODUI_WORLD_FAR 1000.0    /* metres: a World root's maxDistance at most (its default 30) */
+#define MODUI_WORLD_METRES_MIN 0.05   /* metres: a World root's metres (its height in the world), at least and at most */
+#define MODUI_WORLD_METRES_MAX 100.0
 #define MODUI_SLOTS 64            /* slots a mod declares */
 #define MODUI_BATCH_BYTES (1 << 20)   /* a batch's JSON text (host/mod_json.h MOD_JSON_MAX) */
 /* A mod's first flush (its first render: every tree it mounted as it started, the reconciler's code run for the first

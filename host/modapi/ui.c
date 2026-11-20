@@ -50,7 +50,7 @@ enum {
     P_WIDTH, P_HEIGHT, P_GROW, P_GAP, P_PADDING, P_ALIGN, P_JUSTIFY, P_WRAP, P_COLUMNS, P_COLOR, P_SIZE, P_WEIGHT, P_OUTLINE,
     P_TITLE, P_LABEL, P_HELP, P_PLACEHOLDER, P_VALUE, P_MIN, P_MAX, P_STEP, P_UNIT, P_OPTIONS, P_SELECTED, P_MAX_LENGTH,
     P_DISABLED, P_FOCUS_KEY, P_AUTO_FOCUS, P_SRC, P_NAME, P_ACTION, P_KEY, P_REGION, P_ANCHOR, P_MARGIN, P_ID,
-    P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE, P_OCCLUDE, P_FIT, P_TINT,
+    P_AT, P_OFFSET, P_MAX_DISTANCE, P_FADE, P_OCCLUDE, P_BILLBOARD, P_METRES, P_FIT, P_TINT,
     P_ON_PRESS, P_ON_CHANGE, P_ON_SUBMIT, P_ON_FOCUS, P_ON_BLUR, P_ON_CLOSE, P_ON_LAYOUT,
     P_COUNT
 };
@@ -122,6 +122,8 @@ static const Prop props_table[P_COUNT] = {
     [P_MAX_DISTANCE] = {"maxDistance", K_NUM, -1, 0.5, MODUI_WORLD_FAR, NULL, E(WORLD)},
     [P_FADE] = {"fade", K_NUM, -1, 0, MODUI_WORLD_FAR, NULL, E(WORLD)},
     [P_OCCLUDE] = {"occlude", K_ENUM, -1, 0, 0, occlude_names, E(WORLD)},
+    [P_BILLBOARD] = {"billboard", K_BOOL, -1, 0, 0, NULL, E(WORLD)},
+    [P_METRES] = {"metres", K_NUM, -1, MODUI_WORLD_METRES_MIN, MODUI_WORLD_METRES_MAX, NULL, E(WORLD)},
     [P_FIT] = {"fit", K_ENUM, -1, 0, 0, fit_names, E(IMAGE)},
     [P_TINT] = {"tint", K_COLOR, -1, 0, 0, NULL, E(IMAGE)},
     [P_ON_PRESS] = {"onPress", K_EVENT, -1, MKWVK_UI_WANT_PRESS, 0, NULL, E(BUTTON) | E(LIST)},
@@ -164,6 +166,8 @@ typedef struct UiProps {
     double offset[3];         /* World (P_OFFSET): metres added to at */
     float max_distance, fade; /* World (P_MAX_DISTANCE, P_FADE): metres */
     uint8_t occlude;          /* World (P_OCCLUDE): MKWVK_UI_OCCLUDE_* */
+    uint8_t billboard;        /* World (P_BILLBOARD): it faces the camera (the only way a World root is drawn yet) */
+    float metres;             /* World (P_METRES): its height in the world, metres; 0 its own size on the screen */
     ModUiImage *image;        /* Image (P_SRC): one of the tree's references to its image (ui_images.h) */
 } UiProps;
 
@@ -207,6 +211,7 @@ typedef struct UiMount {
     float max_distance, fade;
     uint8_t occlude;          /* (MKWVK_UI_OCCLUDE_*) */
     float fx, fy, depth, alpha;
+    float metres_px;          /* (its metres as virtual px at its point this frame; 0: its own size) */
     uint8_t visible;
     uint8_t occluded;         /* (the renderer says its point is behind the scene's depth: MKWVK_UI_EVENT_OCCLUDED) */
 } UiMount;
@@ -472,6 +477,8 @@ static void clear_prop(UiProps *p, int k) {
     case P_MAX_DISTANCE: p->max_distance = 0; break;
     case P_FADE: p->fade = 0; break;
     case P_OCCLUDE: p->occlude = 0; break;
+    case P_BILLBOARD: p->billboard = 0; break;
+    case P_METRES: p->metres = 0; break;
     case P_FIT: n->fit = MKWVK_UI_FIT_CONTAIN; break;
     case P_TINT: n->color = MKWVK_UI_COLOR_DEFAULT, n->rgb = 0; break;
     default:
@@ -546,6 +553,7 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         case P_MARGIN: p->margin = (float)v->num; break;
         case P_MAX_DISTANCE: p->max_distance = (float)v->num; break;
         case P_FADE: p->fade = (float)v->num; break;
+        case P_METRES: p->metres = (float)v->num; break;
         }
         break;
     case K_AT:
@@ -576,6 +584,7 @@ static int apply_prop(Batch *b, UiProps *p, int t, const char *name, const ModJs
         case P_OUTLINE: bit = MKWVK_UI_FLAG_OUTLINE; break;
         case P_DISABLED: bit = MKWVK_UI_FLAG_DISABLED; break;
         case P_AUTO_FOCUS: bit = MKWVK_UI_FLAG_AUTOFOCUS; break;
+        case P_BILLBOARD: p->billboard = (uint8_t)on; break;
         }
         if (d->kind == K_EVENT) n->events = on ? n->events | (uint32_t)d->lo : n->events & ~(uint32_t)d->lo;
         else n->flags = on ? n->flags | bit : n->flags & ~bit;
@@ -2029,7 +2038,9 @@ static void surfaces_of(Build *bd, int kind) {
             if (kind == SURF_WORLD) {
                 s.fx = mt->fx, s.fy = mt->fy, s.depth = mt->depth, s.alpha = mt->alpha;
                 s.visible = mt->visible;
+                s.metres_px = mt->metres_px;
                 const int world_el = u->nodes[mt->node].type == MKWVK_UI_WORLD && p;
+                s.billboard = world_el && p->billboard;
                 s.occlude = mt->has_occlude ? mt->occlude
                           : world_el && (p->has >> P_OCCLUDE & 1) ? p->occlude : MKWVK_UI_OCCLUDE_HIDE;
             }
@@ -2082,7 +2093,8 @@ static int world_resolve(void) {
             int have = 0;
             if (at.kind == AT_POINT) memcpy(w, at.p, sizeof w), have = 1;
             else if (at.kind == AT_ACTOR) have = modrt_actor_position(at.id, at.gen, w);
-            float fx = 0, fy = 0, depth = 0, alpha = 0;
+            float fx = 0, fy = 0, depth = 0, alpha = 0, metres_px = 0;
+            const float metres = el && (p->has >> P_METRES & 1) ? p->metres : 0.0f;
             uint8_t vis = 0;
             ModRtProjected pr;
             roots++;
@@ -2095,6 +2107,7 @@ static int world_resolve(void) {
                 else if (!(pr.distance <= far)) distant++;
                 else {
                     fx = (float)pr.fx, fy = (float)pr.fy, depth = (float)pr.depth;
+                    if (metres > 0) metres_px = (float)(metres * pr.px_per_metre);   /* (sized in the world: smaller far away) */
                     alpha = fade > 0 ? (float)fmin(1.0, (far - pr.distance) / fade) : 1.0f;
                     vis = alpha > 0.004f;
                     if (!vis) distant++;   /* (faded out: at its maxDistance) */
@@ -2102,11 +2115,11 @@ static int world_resolve(void) {
                     else shown++;
                 }
             }
-            if (!vis) fx = fy = depth = alpha = 0;
+            if (!vis) fx = fy = depth = alpha = metres_px = 0;
             if (vis != mt->visible || fabsf(fx - mt->fx) > 1e-5f || fabsf(fy - mt->fy) > 1e-5f || fabsf(alpha - mt->alpha) > 0.004f ||
-                fabsf(depth - mt->depth) > 0.01f)
+                fabsf(depth - mt->depth) > 0.01f || fabsf(metres_px - mt->metres_px) > 0.25f)
                 changed = 1;
-            mt->fx = fx, mt->fy = fy, mt->depth = depth, mt->alpha = alpha, mt->visible = vis;
+            mt->fx = fx, mt->fy = fy, mt->depth = depth, mt->alpha = alpha, mt->visible = vis, mt->metres_px = metres_px;
         }
     }
     if (roots) {

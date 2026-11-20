@@ -1,6 +1,6 @@
 # Example mods
 
-Thirty example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
+Thirty-one example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
 tests in the fake game and a README. They use only API 0.1 (the [reference](reference.md)), and hold no game data: map
 and flag names and placement ids in them are made up; item names are the game's own actor names, which the repository
 already holds ([items.md](../dev/reference/items.md)).
@@ -12,8 +12,8 @@ rupee-alarm, echo-client, worker-sum and lib-and-dependent's two mods). `dist/` 
 checks need a runnable file with no compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
 by `tests/test_mod_examples.py`); each built file's first line says it is built from `src/`. The others ignore `dist/`.
 save-tally, item-tracker, check-gift, seven-rupee, rupee-rain, damage-tuner, enemy-hud, enemy-names, pack-heal,
-spin-lift, chest-swap, minimap, turbo-remap, photo-mode, sepia-photo, map-journal, sound-cues, memory-viewer,
-site-event and native-hello (with its C in `native/`) are plain JavaScript (each a mod with no build), link-hud is TSX
+spin-lift, chest-swap, minimap, turbo-remap, photo-mode, sepia-photo, debug-hitboxes, map-journal, sound-cues,
+memory-viewer, site-event and native-hello (with its C in `native/`) are plain JavaScript (each a mod with no build), link-hud is TSX
 compiled by `tsc` to its `main.js` (committed), and **misbehaving and ui-cases stay plain JavaScript on purpose**: they
 pass the API wrong things, which TypeScript would mark.
 
@@ -56,6 +56,7 @@ an example's `src/`, run `npm run build` in its folder and commit `dist/` with i
 | [turbo-remap](../../modapi/examples/turbo-remap) | The controller ([Input](input.md)): a filter on what the game reads (`input.pad.intercept`: L+R as ZL, a stick mirrored), an action from a keybind setting with its key and its controller chord (`consume` keeps the chord from Link), timed presses and a rumble, and `game.input` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/turbo-remap` |
 | [photo-mode](../../modapi/examples/photo-mode) | The camera ([Camera](camera.md)): `camera.override` under the claim `camera`, an exclusive filter (the claim `input.pad`) that flies it with the sticks and keeps the controller from Link, a pointer capture for the mouse, `game.pause` and `hideGameHud` where the build can (not yet: `has()` and `NotAvailableError`), every handle released on the way out, and a second mod's claim refused | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/photo-mode` |
 | [sepia-photo](../../modapi/examples/sepia-photo) | A screen effect ([Screen effects](gfx.md)): `effects/sepia.glsl` in the effect template, compiled beside it by `longshot-mod shaders`, made with `gfx.effect` on a key, its params set by name from two slider settings (`set`), released on the second press; `game.gfx` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/sepia-photo` |
+| [debug-hitboxes](../../modapi/examples/debug-hitboxes) | The world layer ([World drawing](world.md)): a box around each enemy near Link that follows its actor (`gfx.world.box`, `follow`), seen dimmed through walls (`occlude: "fade"`), a ring on the ground around Link (`circle`, `moveTo`) and a text billboard over his head with his life (`billboard`, `setText`); `game.gfx.world` in its tests | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/debug-hitboxes` |
 | [memory-viewer](../../modapi/examples/memory-viewer) | [The unsafe tier](unsafe.md): `read()` and `regions()` of `longshot/memory` in a window that shows memory as hex, a read a frozen `ArrayBuffer` copy, `MemoryError` and its `reason` for a range the game was not given or Longshot's own; tests against the fake game's `game.memory` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/memory-viewer` |
 | [site-event](../../modapi/examples/site-event) | A mod's own hook site ([the unsafe tier](unsafe.md)): a `sites.toml` row found by its signature with `builds`, a worker event told at the next frame, `listen()` and `sites()` of `longshot/hooks`; tests with `game.sites.reach` and `notBuilt` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/site-event`; the table against a game on this PC: `python -I nx2/mod_sites.py modapi/examples/site-event` |
 | [native-hello](../../modapi/examples/native-hello) | A native source mod ([native mods](native.md)): C in `native/` compiled by the player's build into a library of its own, its entry logging, a frame callback, a named site heard from the game's threads, and `add()` called from its script through `longshot/native`; tests with `game.native.register` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/native-hello`; the C as the build compiles it: `python -I nx2/native_mods.py modapi/examples/native-hello --out <folder>` |

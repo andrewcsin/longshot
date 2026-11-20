@@ -137,6 +137,11 @@ Rect picture_rect(float w, float h, float aspect);
 /// Where a World root of size (w, h) virtual px goes for its point (fx, fy: fractions of the picture, MkwVkUiSurface's) on
 /// the screen scr of a window whose picture is pic (pixels): centred above the point, its bottom edge's middle on it
 Rect world_place(const Screen& scr, const Rect& pic, float fx, float fy, float w, float h);
+/// What a World root of measured height h (virtual px) is scaled by, about its point, when it gives metres (MkwVkUiSurface's
+/// metres_px: that height in virtual px at its point this frame): metres_px / h, from kWorldScaleMin to kWorldScaleMax; 1
+/// with no metres. 0: so small it is not drawn (under 2 virtual px high)
+constexpr float kWorldScaleMin = 0.05f, kWorldScaleMax = 8.0f;
+float world_scale(float metres_px, float h);
 
 /// A HUD region's cell of the screen v: the 3x3 grid of v inside margin
 Rect hud_cell(int region, Rect v, float margin);

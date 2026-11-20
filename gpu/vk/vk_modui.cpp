@@ -1324,9 +1324,23 @@ void modui_draw(ui::Ctx& c, bool menu_open) {
                 if (std::clamp(sf.alpha, 0.0f, 1.0f) * occluded_by < 0.004f) continue;   // (wholly behind the scene: not drawn)
                 float w = 0, h = 0;
                 lay.measure(sf.root, std::min(whole.w, 960.0f), -1, &w, &h);
+                // (metres: its height in the world, smaller the farther it is; drawn at its own size, then scaled about its
+                // point: its vertices and its clips, the ones it added to the frame's draw list)
+                const float k = modui::world_scale(sf.metres_px, h);
+                if (k <= 0) continue;   // (too small to see)
                 lay.place(sf.root, modui::world_place(scr, pic, sf.fx, sf.fy, w, h), whole);
-                const int v0 = c.d->VtxBuffer.Size;
+                const int v0 = c.d->VtxBuffer.Size, c0 = c.d->CmdBuffer.Size;
                 draw_node(d, sf.root, ui::kInk, true);
+                if (k != 1.0f) {
+                    const ImVec2 o(pic.x + sf.fx * pic.w, pic.y + sf.fy * pic.h);   // (its point, pixels: world_place's)
+                    const auto at = [&](float x, float y) { return ImVec2(o.x + (x - o.x) * k, o.y + (y - o.y) * k); };
+                    for (int v = v0; v < c.d->VtxBuffer.Size; v++) c.d->VtxBuffer[v].pos = at(c.d->VtxBuffer[v].pos.x, c.d->VtxBuffer[v].pos.y);
+                    for (int i = c0; i < c.d->CmdBuffer.Size; i++) {   // (its own clips: what it drew stays inside them)
+                        ImVec4& r = c.d->CmdBuffer[i].ClipRect;
+                        const ImVec2 a = at(r.x, r.y), b = at(r.z, r.w);
+                        r = ImVec4(a.x, a.y, b.x, b.y);
+                    }
+                }
                 const float alpha = std::clamp(sf.alpha, 0.0f, 1.0f) * occluded_by;
                 if (alpha < 0.999f)
                     for (int v = v0; v < c.d->VtxBuffer.Size; v++) {

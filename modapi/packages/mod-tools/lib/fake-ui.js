@@ -96,6 +96,8 @@ const P = {
   maxDistance: ["num", 0.5, WORLD_FAR, set("World")],
   fade: ["num", 0, WORLD_FAR, set("World")],
   occlude: ["enum", 0, OCCLUDE, set("World")],
+  billboard: ["bool", 0, 0, set("World")],
+  metres: ["num", 0.05, 100, set("World")],
   fit: ["enum", 0, FIT, set("Image")],
   tint: ["color", 0, 0, set("Image")],
   onPress: ["event", 0, 0, set("Button", "List")],
@@ -231,7 +233,7 @@ function propsBytes(props) {
 // ---- images: a mod's own PNGs (host/modapi/ui_images.c) ----
 
 /** Why path is no src an Image (or a Canvas's image) may have, or null (ui_images.c modui_image_path_ok) */
-function imagePathProblem(p) {
+export function imagePathProblem(p) {
   const n = bytes(p);
   if (!n || n > CAPS.imagePath)
     return "an image's src is a path of 1 to 256 bytes in the mod's folder";
@@ -835,7 +837,9 @@ export class FakeUi {
 
   /**
    * The World roots, in the order mounted, each placed as the game's host places it this frame (host/modapi/ui.c
-   * world_resolve): {root, at, offset, maxDistance, fade, occlude ("hide", "fade", "none"), occluded, visible, x, y (the 1920x1080 virtual space), fx, fy (fractions
+   * world_resolve): {root, at, offset, maxDistance, fade, occlude ("hide", "fade", "none"), occluded, visible, billboard,
+   * metres, metresPx (its metres as virtual px at its point this frame, the height the renderer scales it to; 0 without
+   * metres), x, y (the 1920x1080 virtual space), fx, fy (fractions
    * of the picture), depth, distance, alpha}. Hidden (visible false) behind the camera, off the picture, beyond
    * maxDistance, its actor gone, or with no camera. The fake game gives the camera and the actors (this._world).
    */
@@ -849,8 +853,9 @@ export class FakeUi {
       // (occlude: as the host sends it to the renderer. The fake game draws no scene, so nothing is behind one: occluded
       // stays false, as the game's own is until the renderer's first depth copy is read)
       const occlude = occludeOf(m.opts.occlude ?? el.occlude);
+      const metres = el.metres ?? 0;
       const out = { root: this.node(m.node), at, offset, maxDistance: far, fade, occlude, occluded: false, visible: false,
-        x: 0, y: 0, fx: 0, fy: 0, depth: 0, distance: 0, alpha: 0 };
+        billboard: el.billboard === true, metres, metresPx: 0, x: 0, y: 0, fx: 0, fy: 0, depth: 0, distance: 0, alpha: 0 };
       const w = this._world;
       const base = !at || !w ? null : at.actor ? w.actorPosition(at.actor.id, at.actor.generation) : at;
       const pr = base ? w.project({ x: base.x + offset.x, y: base.y + offset.y, z: base.z + offset.z }) : null;
@@ -858,7 +863,7 @@ export class FakeUi {
         const alpha = fade > 0 ? Math.min(1, (far - pr.distance) / fade) : 1;
         if (alpha > 0.004)
           Object.assign(out, { visible: true, x: pr.x, y: pr.y, fx: pr.fx, fy: pr.fy, depth: pr.depth,
-            distance: pr.distance, alpha });
+            distance: pr.distance, alpha, metresPx: metres > 0 ? metres * pr.pxPerMetre : 0 });
       }
       return out;
     });

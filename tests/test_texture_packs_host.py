@@ -8,11 +8,14 @@ made again only when a RomFS folder changed; the short name and the long file/na
 each with its reason; a later pack winning a texture; a mod without gfx.textures, or without a textures folder, being no
 pack; the size, signature and full hash given for a texture being nx2/texture_index.py's for its data; a pack's PNG decoded
 and a broken one refused; a second start taking the numbers from modcache/texture_hashes.txt; and with no pack, nothing read
-(the index may be missing and nothing is said). No game data.
+(the index may be missing and nothing is said). An upscale recipe (host/modapi/recipes.c's, stood in for here): its job
+written for the launcher's runner with the textures its patterns name in the index, nothing replaced until the runner's
+done.json says that job's key, then its images serving as the mod's, under the mod's own. No game data.
 
     python -I tests/test_texture_packs_host.py [--cc gcc]
 """
 import argparse
+import json
 import os
 import struct
 import subprocess
@@ -39,6 +42,7 @@ MAIN = r"""
 #include <string.h>
 #include "../gpu/vk/vk_api.h"
 #include "texture_packs.h"
+#include "modapi/modrt.h"
 
 void hos_log(const char *fmt, ...) { va_list a; va_start(a, fmt); printf("log: "); vprintf(fmt, a); printf("\n"); va_end(a); }
 void hos_log_at(int level, const char *fmt, ...) {
@@ -85,6 +89,19 @@ int modrt_content_root(const char *id, const char *permission, char *out, size_t
             return snprintf(out, cap, "%s", eq + 1) < (int)cap;
     }
     return 0;
+}
+/* recipes.c: a mod whose id starts "up/" has an upscale recipe (4x, its key abc) naming what has "Grass" in its name, and
+   UI/Other.bntx.zs's textures */
+static const char *const up_patterns[] = {"*Grass*", "UI/Other/*"};
+int modrt_upscale_recipe(const char *id, ModRtUpscale *out) {
+    if (strncmp(id, "up/", 3)) return 0;
+    *out = (ModRtUpscale){"https://models.example.org/4x.onnx", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                          "onnx", 4, 256, 16, "separate", 2, up_patterns, 0xabc};
+    return 1;
+}
+int modrt_upscale_match(const ModRtUpscale *u, const char *file, const char *name) {
+    (void)u;
+    return strstr(name, "Grass") != NULL || !strncmp(file, "UI/Other.", 9);
 }
 int main(int argc, char **argv) {   /* <game dir/> <cache dir/> <romfs> <mod>... */
     if (argc < 4) return 2;
@@ -248,6 +265,32 @@ def main():
         out5 = start("e/bad=%s" % (tmp / "mods" / "bad"))
         if "a KTX2 format that is not taken (BC, ASTC, 16-bit or float)" not in out5:
             fail("a BC7 KTX2 image is refused with its reason", out5)
+        # ---- an upscale recipe: its job first, then (the runner done) its images as the mod's, under the mod's own ----
+        upmod = tmp / "mods" / "up"
+        put(upmod / "recipe.json", b"{}")
+        job_dir = cache / "upscale" / "up__x" / "0000000000000abc"
+        out7 = start("up/x=%s" % upmod)
+        if "up/x's upscale is not made on this PC yet" not in out7 or "replacement: " in out7:
+            fail("an upscale not made yet: said, and nothing replaced", out7)
+        job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+        names = sorted((t["file"], t["name"], t["out"]) for t in job["textures"])
+        if names != [("Tex/Grass_A_Alb.bntx.zs", "Grass_A_Alb", "textures/Tex/Grass_A_Alb/Grass_A_Alb.png"),
+                     ("UI/Other.bntx.zs", "Shared_Name", "textures/UI/Other/Shared_Name.png")] or job["key"] != "0000000000000abc" \
+                or job["scale"] != 4 or job["model"]["format"] != "onnx" or job["count"] != 2 or \
+                job["pixels_out"] != 16 * job["pixels_in"]:
+            fail("the job names the textures the patterns match, with the model, scale and sizes: %r" % job, out7)
+        put(job_dir / "textures" / "Tex" / "Grass_A_Alb" / "Grass_A_Alb.png", red)
+        put(job_dir / "done.json", b'{"key": "0000000000000ff0"}')   # (another job's: not this one)
+        if "replacement: " in start("up/x=%s" % upmod):
+            fail("an upscale whose done.json is another job's is not used")
+        put(job_dir / "done.json", b'{"key": "0000000000000abc"}')
+        put(upmod / "textures" / "UI" / "Other" / "Shared_Name.png", blue)   # (the mod's own: not the runner's)
+        put(job_dir / "textures" / "UI" / "Other" / "Shared_Name.png", red)
+        out8 = start("up/x=%s" % upmod)
+        got8 = {l.split()[4]: l.split()[6] for l in out8.splitlines() if l.startswith("replacement: ")}
+        if got8 != {"Tex/Grass_A_Alb.bntx.zs:Grass_A_Alb": "2x2", "UI/Other.bntx.zs:Shared_Name": "4x1"} or \
+                "up/x's upscale (job 0000000000000abc): 2 images" not in out8:
+            fail("the runner's images serve the mod, its own textures over them: %r" % got8, out8)
         # ---- no pack: nothing read, not even the index ----
         (cache / "texture_index.txt").unlink()
         out4 = start("b/nopermission")

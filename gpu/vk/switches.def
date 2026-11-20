@@ -745,6 +745,7 @@ SW(RX_VK_WB_OBSERVE, diag, bool, "off", "Measures and logs actual mirror/shadow 
 SW(RX_VK_WB_PROBATION, tune, int, "8 submissions (wb_learn.h's table default)", "How many submissions write a large binding back whole before it may be left out of the write-back.")
 SW(RX_VK_WB_SHADOW_MB, hw, int, "1/8 of the allowed VRAM (512 MB if unknown); at most 512 MB on an integrated GPU", "The most VRAM the write-back diff's shadows may take, in MB.")
 SW(RX_VK_WORKERS, hw, int, "6 with 16 hardware threads or more, else a third of them clamped to 2-4", "Number of background workers for shader translation and pipeline builds (1 to 16).")
+SW(RX_VK_WORLD, kill, bool, "on: the shapes script mods draw in the world (gfx.world) are drawn", "=0 draws none of them (their mods still run), for an A/B.")
 SW(RX_VK_XESS, player, enum, "unset: the Insert menu's Upscaler row chooses", "0 keeps XeSS out for the run (library not loaded), 1 forces Intel XeSS over the row, 2 its Native AA.")
 SW(RX_VK_XESS_DIR, attempt, string, "libxess.dll is looked for beside the executable, then in the game folder", "Names a folder searched first for Intel's libxess.dll.")
 SW(RX_VK_XESS_HDR, kill, bool, "on: XeSS gets an HDR context when the game presents native HDR", "=0 makes XeSS use the LDR context and clamped colour even with native HDR.")

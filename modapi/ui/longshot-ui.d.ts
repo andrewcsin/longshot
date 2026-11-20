@@ -331,13 +331,18 @@ declare module "longshot/ui" {
     /** Behind the scene (a wall, a hill, a pillar, by the game's own depth): "hide" (the default, or true) hides it, "fade"
      *  dims it to under a third, "none" (or false) draws it anyway. Tested a frame or two late and eased over about 0.1 s. */
     occlude?: "hide" | "fade" | "none" | boolean;
+    /** It faces the camera: as every World root is drawn (a fixed orientation, a sign on a wall, is not built yet). */
+    billboard?: boolean;
+    /** Its height in the world, in metres (0.05 to 100): drawn smaller the farther it is, scaled about its point. Left
+     *  out, it is its own size on the screen at any distance. */
+    metres?: number;
     justify?: Justify;
     outline?: boolean;
     onLayout?: (size: Size) => void;
   }
   /**
    * A label over a point of the world (permission ui.hud): its children drawn over the game's picture, centred above
-   * where the point is on the screen, the same size at any distance; hidden behind the camera, off the screen, beyond
+   * where the point is on the screen, the same size at any distance (or `metres` high in the world); hidden behind the camera, off the screen, beyond
    * maxDistance, with its actor gone, or (occlude) behind the scene's own geometry. Display only (never takes input); at
    * most 64 a mod (docs/modding/ui.md, World).
    */

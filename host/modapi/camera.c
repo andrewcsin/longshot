@@ -355,6 +355,7 @@ int modrt_camera_project(const double world[3], ModRtProjected *out) {
     out->fx = 0.5 + u / (2 * pv.aspect), out->fy = 0.5 - w * 0.5;
     const double vh = pv.aspect >= 16.0 / 9.0 ? 1080.0 : 1920.0 / pv.aspect, vw = vh * pv.aspect;
     out->x = out->fx * vw, out->y = out->fy * vh;
+    out->px_per_metre = vh / (2.0 * d * pv.tan_half);   /* (the picture's height spans 2 d tan(fov / 2) metres) */
     out->on_screen = out->in_front && out->fx >= 0 && out->fx <= 1 && out->fy >= 0 && out->fy <= 1;
     return 1;
 }

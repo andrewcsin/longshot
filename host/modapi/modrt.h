@@ -115,6 +115,25 @@ void modrt_recipes_start(const char *const *ids, int n);
 int modrt_recipe_read(const char *id, const char *text, size_t len);
 int modrt_gfx_recipe(int target, const char **mod);
 
+/* (longshot) Upscale recipes (host/modapi/recipes.c, the Modding API spec's 6.3): a recipe.json's "upscale", the model a
+   runner of the launcher's applies to the player's own textures (its address, its SHA-256 and its weight-only format), the
+   scale, the runner's settings and which textures, by name. The game runs no model: host/texture_packs.c writes the job
+   (modcache/upscale/<owner>__<name>/<key>/job.json, the textures the patterns name in the player's index) and uses the
+   runner's results there (textures/, as a pack's, once done.json says the job's key) under the mod's own textures.
+   docs/modding/textures.md#upscale-recipes. modrt_upscale_recipe: mod id's, read by modrt_recipes_start (1), or 0 with none.
+   modrt_upscale_match: whether a texture (file its RomFS path, ".bntx.zs" and all; name) is one the recipe names */
+typedef struct ModRtUpscale {
+    const char *url, *sha256, *format;   /* the model: https address, 64 lowercase hex digits, "onnx" or "safetensors" */
+    int scale;                           /* 2, 3 or 4 */
+    int tile, overlap;                   /* the runner's tiles (px a side, 64 to 2048) and their overlap (0 to 128) */
+    const char *alpha;                   /* the alpha channel: "model" (through the model), "separate" (upscaled apart), "keep" */
+    int npatterns;
+    const char *const *patterns;         /* globs (* ?, any case) of a name, or of <file>/<name> with a '/' */
+    uint64_t key;                        /* all of it as one number (FNV-1a 64): the job's folder, done.json's "key" */
+} ModRtUpscale;
+int modrt_upscale_recipe(const char *id, ModRtUpscale *out);
+int modrt_upscale_match(const ModRtUpscale *u, const char *file, const char *name);
+
 /* (longshot) The content stage of one loading mod (host/modapi/content.c; spec 6.2), called by host/mods.c in the list's
    order before it indexes the mods' files: its content module (mod.json's "content") run once (or its plan kept from a start
    with the same script files), and the files made of it in cache_dir/content/<key>/ (patches/, packs/, romfs/). 1 with that

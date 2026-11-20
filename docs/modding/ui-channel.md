@@ -163,7 +163,7 @@ along its parent's axis) and `onLayout`.
 | `Hud` | `region`, `anchor`, `margin`, `gap`, `padding`, `align`, `justify`, `outline` | any | (mounted on the HUD) |
 | `Window` | `id`, `title`, `width`, `height`, `gap`, `padding`, `align`, `justify`, `onClose` | any | (mounted as a window) |
 | `SettingsPage` | `gap`, `padding`, `align`, `justify` | any | (mounted as the settings page) |
-| `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `occlude` (`"hide"`, the default, `"fade"` or `"none"`; `true` is `"hide"`, `false` `"none"`), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
+| `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `occlude` (`"hide"`, the default, `"fade"` or `"none"`; `true` is `"hide"`, `false` `"none"`), `billboard` (bool), `metres` (0.05 to 100 m: its height in the world), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
 
 "The input props": `disabled`, `help` (shown in the help box while it has the focus, 1 KiB), `focusKey`, `autoFocus`,
 `onFocus`, `onBlur` (and `onChange` where it has a value).
@@ -287,6 +287,13 @@ root starts at 0 until its first copy is read. When a root goes behind the scene
 out, the renderer posts `MKWVK_UI_EVENT_OCCLUDED` for its root (bool). The host keeps that for the `mods: world:` line's
 `occluded` count and never passes it to the mod.
 
+The surface carries `billboard` and `metres_px` too (snapshot version 5). `metres_px` is, for a root with `metres`, that
+height in virtual px at its point this frame (the host's `modrt_camera_project`: the picture's lines over the height in
+metres its view spans at the point's depth), 0 without; the renderer lays the root out at its own size and scales what it
+drew (its vertices and its clips) about its point by `metres_px` over its measured height, from 0.05 to 8
+(`modui_layout.h` `world_scale`), and draws nothing under 2 px. `billboard` is the prop as given: every World root faces
+the camera.
+
 **Windows.** A window takes input only while it has the focus, and it has the focus only when the player clicked it or its
 mod mounted it with `focus: true` (it takes it at each opening): opening never takes the input from the game, its menus or
 the title screen. While one has it the game gets no input (option 1), the mouse is let go (`vk_menu.cpp` tells the window's
@@ -355,8 +362,9 @@ The checks: `tests/test_modui.py` (the host's side, built alone, and the wiring 
   its own box only.
 - `d.measure` is an estimate in JavaScript (the renderer's fonts are not the mod's to read); a text's `align` places it
   exactly.
-- `World` is depth-tested at its point only (`occlude`), not drawn inside the scene, and has no `billboard` choice or
-  size in metres: it is drawn over the picture at a size of its own. Both wait for the world layer.
+- `World` is depth-tested at its point only (`occlude`), not drawn inside the scene: it is UI over the picture, scaled
+  to its `metres` when it has them. A fixed orientation (not `billboard`) is not built. Drawing cut by a wall's edge is
+  the world layer's ([World drawing](world.md)).
 - The HUD is not hidden yet when the game hides its own HUD: nothing tells the renderer so yet.
 - The settings page in the Mods tab, and its keys (above); `<SettingRow>` (spec 11.5) is the JS side's with the
   settings registry.

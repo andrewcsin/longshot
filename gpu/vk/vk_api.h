@@ -20,6 +20,7 @@ extern "C" {
 #define MKWVK_API_VERSION 36
 struct MkwVkUiSnapshot;   /* (version 36: script mods' UI, gpu/vk/modui_snapshot.h) */
 struct MkwVkUiEvent;
+struct MkwVkWorldList;   /* (version 36: script mods' world layer, gpu/vk/mod_world.h) */
 /* (version 36, longshot) one texture a pack replaces (host/texture_packs.c, MkwVkHost's texture_replacement): the full hash,
    shape-free signature and size of the texture's data in the game's file (gpu/vk/texture_pack.h), and for the log the
    texture ("<file>:<name>") and the mod */
@@ -444,6 +445,13 @@ typedef struct MkwVkHost {
     int (*broker_perf_send)(const char *path);
     int (*broker_save_download)(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
     int (*broker_open)(const char *what);
+    /* (version 36, longshot) the world layer: script mods' shapes drawn inside the scene (host/modapi/gfx_world.c,
+       gpu/vk/mod_world.h; drawn by gpu/vk/vk_world_layer.cpp, docs/dev/reference/architecture.md#the-world-layer). world_take:
+       the newest list the host published when its serial is not have (the one the renderer holds, 0 none), held for the
+       renderer until world_give; NULL when there is no newer one, or no mod ever drew in the world (one relaxed load). The
+       renderer holds one list at most, and gives it back when it takes the next. Any thread */
+    const struct MkwVkWorldList *(*world_take)(uint64_t have);
+    void (*world_give)(const struct MkwVkWorldList *list);
 } MkwVkHost;
 /* (version 35) a cheat's kind: a heading (no opcodes), a data cheat (switched), a master cheat (always on), not supported (note) */
 enum { MKWVK_CHEAT_HEADING, MKWVK_CHEAT_DATA, MKWVK_CHEAT_MASTER, MKWVK_CHEAT_UNSUPPORTED };

@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "474327e22388561d145972fa42018468cc7fe9935f559db76e00ab63f6b68831",
+ "schemaSha256": "a0693a8d844819e0da7e5d26237c149e83a9c74107ea86b602f86bc3bf96d9ed",
  "version": "0.1",
  "modules": [
   {
@@ -457,6 +457,14 @@
    "system": false
   },
   {
+   "name": "gfx.world",
+   "risk": "low",
+   "told": "Can draw its own shapes and labels in the game's world",
+   "since": "0.1",
+   "host": null,
+   "system": false
+  },
+  {
    "name": "gfx.shader",
    "risk": "medium",
    "told": "Can run its own graphics effects on your GPU",
@@ -780,6 +788,26 @@
   },
   {
    "name": "gfx.effect",
+   "kind": "function"
+  },
+  {
+   "name": "gfx.world",
+   "kind": "namespace"
+  },
+  {
+   "name": "gfx.world.billboard",
+   "kind": "function"
+  },
+  {
+   "name": "gfx.world.box",
+   "kind": "function"
+  },
+  {
+   "name": "gfx.world.circle",
+   "kind": "function"
+  },
+  {
+   "name": "gfx.world.line",
    "kind": "function"
   },
   {
@@ -1370,6 +1398,14 @@
    ]
   },
   {
+   "name": "WorldOcclude",
+   "values": [
+    "hide",
+    "fade",
+    "none"
+   ]
+  },
+  {
    "name": "MemoryKind",
    "values": [
     "code",
@@ -1917,6 +1953,302 @@
      ],
      "interface": null,
      "handle": "Effect",
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "events": [],
+   "methods": [],
+   "dispose": null
+  },
+  {
+   "name": "WorldShape",
+   "release": "release",
+   "functions": [
+    {
+     "name": "moveTo",
+     "path": "worldShape.moveTo",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "at",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "WorldShape",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setPoints",
+     "path": "worldShape.setPoints",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "a",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "b",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "WorldShape",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setStyle",
+     "path": "worldShape.setStyle",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "style",
+       "type": {
+        "kind": "record",
+        "name": "WorldStyle"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "WorldStyle",
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "WorldShape",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setText",
+     "path": "worldShape.setText",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "text",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "WorldShape",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "follow",
+     "path": "worldShape.follow",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "WorldShape",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "unfollow",
+     "path": "worldShape.unfollow",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "WorldShape",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setVisible",
+     "path": "worldShape.setVisible",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [
+      {
+       "name": "visible",
+       "type": {
+        "kind": "bool"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "StaleHandleError"
+     ],
+     "interface": null,
+     "handle": "WorldShape",
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "release",
+     "path": "worldShape.release",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": null,
+     "params": [],
+     "returns": null,
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError"
+     ],
+     "interface": null,
+     "handle": "WorldShape",
      "method": null,
      "dispose": false
     }
@@ -4013,6 +4345,138 @@
      "name": "gpuMs",
      "type": {
       "kind": "optional",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "WorldStyle",
+   "options": true,
+   "fields": [
+    {
+     "name": "color",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "width",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "occlude",
+     "type": {
+      "kind": "enum",
+      "name": "WorldOcclude"
+     },
+     "feature": null
+    },
+    {
+     "name": "maxDistance",
+     "type": {
+      "kind": "unit",
+      "name": "Metres",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "fade",
+     "type": {
+      "kind": "unit",
+      "name": "Metres",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "BillboardOptions",
+   "options": true,
+   "fields": [
+    {
+     "name": "image",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "text",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "background",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "color",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "size",
+     "type": {
+      "kind": "unit",
+      "name": "Metres",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "pixels",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "occlude",
+     "type": {
+      "kind": "enum",
+      "name": "WorldOcclude"
+     },
+     "feature": null
+    },
+    {
+     "name": "maxDistance",
+     "type": {
+      "kind": "unit",
+      "name": "Metres",
+      "of": {
+       "kind": "number"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "fade",
+     "type": {
+      "kind": "unit",
+      "name": "Metres",
       "of": {
        "kind": "number"
       }
@@ -7907,6 +8371,266 @@
      "returns": {
       "kind": "handle",
       "name": "Effect"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "gfx.world",
+   "module": "longshot/gfx",
+   "parent": "gfx",
+   "member": "world",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "line",
+     "path": "gfx.world.line",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "gfx.world.line",
+     "params": [
+      {
+       "name": "from",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "to",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "style",
+       "type": {
+        "kind": "record",
+        "name": "WorldStyle"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "WorldStyle",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "WorldShape"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "box",
+     "path": "gfx.world.box",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "gfx.world.box",
+     "params": [
+      {
+       "name": "min",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "max",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "style",
+       "type": {
+        "kind": "record",
+        "name": "WorldStyle"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "WorldStyle",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "WorldShape"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "circle",
+     "path": "gfx.world.circle",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "gfx.world.circle",
+     "params": [
+      {
+       "name": "center",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "radius",
+       "type": {
+        "kind": "unit",
+        "name": "Metres",
+        "of": {
+         "kind": "number"
+        }
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "style",
+       "type": {
+        "kind": "record",
+        "name": "WorldStyle"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "WorldStyle",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "WorldShape"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "billboard",
+     "path": "gfx.world.billboard",
+     "permission": "gfx.world",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "gfx.world.billboard",
+     "params": [
+      {
+       "name": "at",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      },
+      {
+       "name": "options",
+       "type": {
+        "kind": "record",
+        "name": "BillboardOptions"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "BillboardOptions",
+       "optional": true
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "WorldShape"
      },
      "async": false,
      "callback": null,

@@ -66,6 +66,7 @@ def build(cc, out):
             "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c", "host/modapi/world.c",
             "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/game_events.c", "host/modapi/gfx.c",
+            "host/modapi/gfx_world.c",
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
             "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
             "host/modapi/sourcemap.c",
@@ -601,10 +602,10 @@ def check_loader(exe, tmp, c):
     c.true("permissions: nothing runs until the grant", "phases 2" in lines and not mod_lines(lines, "a/pkg"),
            "\n".join(lines))
     # a permission this API has not got
-    # (net:<origin>, romfs.read and gfx.shader are ones now, longshot/net's, longshot/romfs's and longshot/gfx's: gfx.world
-    #  is not, until the world layer arrives)
-    write_mod(mods / "local" / "net", "", {"id": "local/net", "permissions": ["gfx.world"]})
-    lines = drive(exe, ["found %s local/net 0" % (mods / "local" / "net"), "listed local/net 1 - [\"gfx.world\"]",
+    # (net:<origin>, romfs.read, gfx.shader and gfx.world are ones now, longshot/net's, longshot/romfs's and longshot/gfx's:
+    #  session is not, until the session API arrives, M9)
+    write_mod(mods / "local" / "net", "", {"id": "local/net", "permissions": ["session"]})
+    lines = drive(exe, ["found %s local/net 0" % (mods / "local" / "net"), "listed local/net 1 - [\"session\"]",
                         "resolve %s" % cache])
     c.true("permissions: one this Longshot lacks keeps it off", any("does not have" in l for l in lines), "\n".join(lines))
     # a folder wins over a package of the same id

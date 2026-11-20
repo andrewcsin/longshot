@@ -1073,6 +1073,128 @@ permission = "none"
 contexts = ["mod"]
 doc = "Takes the effect off the picture from the next frame. A second release does nothing."
 
+# ---- the world layer (gfx.world; docs/modding/world.md; the renderer's side: docs/dev/reference/architecture.md#the-world-layer) ----
+
+[[enum]]
+name = "WorldOcclude"
+since = "0.1"
+doc = "What a world-layer shape does where the game's scene is in front of it (its `occlude` style)."
+values = [
+  { name = "hide", doc = "Not drawn there: cut by a wall's edge, as the scene's own objects are. The default." },
+  { name = "fade", doc = "Drawn dimmed there (a third of its alpha): a debug drawing seen through walls." },
+  { name = "none", doc = "Never tested: drawn over the scene." },
+]
+
+[[record]]
+name = "WorldStyle"
+since = "0.1"
+options = true
+doc = """How a line, a box or a circle of the world layer is drawn: each field may be left out. A field this version does \
+not have is an ArgumentError."""
+fields = [
+  { name = "color", type = "string", doc = "`#rrggbb` or `#rrggbbaa` (the last two its alpha); left out, `#ffcc00`." },
+  { name = "width", type = "number", doc = "The line's width in pixels at 1080 lines, the same whatever its distance: 0.5 to 16; left out, 2." },
+  { name = "occlude", type = "WorldOcclude", doc = "Where the scene is in front of it; left out, hidden there." },
+  { name = "maxDistance", type = "Metres", doc = "Not drawn farther from the camera (along its view) than this: 1 to 2,000; left out, 60." },
+  { name = "fade", type = "Metres", doc = "Faded out over this much before maxDistance: 0 to maxDistance; left out, a fifth of it." },
+]
+
+[[record]]
+name = "BillboardOptions"
+since = "0.1"
+options = true
+doc = """What a billboard of the world layer shows and how large: each field may be left out. A field this version does not \
+have is an ArgumentError."""
+fields = [
+  { name = "image", type = "string", doc = "A PNG of the mod's folder (`icons/marker.png`; as an `Image`'s `src`: at most 2048 a side), drawn tinted by `color`, its width from its own shape. Left out: no image." },
+  { name = "text", type = "string", doc = "A line of text in `color` (at most 128 bytes; letters past Latin-1 are drawn as `?`), its height `size`. Left out: no text." },
+  { name = "background", type = "string", doc = "A text's box behind its letters, `#rrggbb` or `#rrggbbaa`; left out, none." },
+  { name = "color", type = "string", doc = "`#rrggbb` or `#rrggbbaa`: a text's letters, an image's tint, a square's colour; left out, white." },
+  { name = "size", type = "Metres", doc = "Its height in the world, 0.02 to 50: smaller the farther it is; left out, 0.5." },
+  { name = "pixels", type = "number", doc = "Its height on the screen instead, in pixels at 1080 lines, whatever its distance: 4 to 540." },
+  { name = "occlude", type = "WorldOcclude", doc = "Where the scene is in front of it; left out, hidden there." },
+  { name = "maxDistance", type = "Metres", doc = "Not drawn farther from the camera than this: 1 to 2,000; left out, 60." },
+  { name = "fade", type = "Metres", doc = "Faded out over this much before maxDistance; left out, a fifth of it." },
+]
+
+[[handle]]
+name = "WorldShape"
+since = "0.1"
+release = "release"
+doc = """A shape of the world layer (`gfx.world.line`, `box`, `circle`, `billboard`): drawn in the scene each frame until it \
+is released or the mod stops. Its methods change it from the next frame; a released shape's methods throw \
+StaleHandleError."""
+
+[[handle.function]]
+name = "moveTo"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = """Moves the shape, keeping its shape: a circle's centre or a billboard's point to `at`, a line's `from` or a box's \
+`min` to `at` with the rest following. While it follows an actor, `at` is an offset from the actor's position."""
+params = [{ name = "at", type = "Vec3", doc = "Where, in metres." }]
+
+[[handle.function]]
+name = "setPoints"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = """A line's two ends (`from`, `to`) or a box's two corners (`min`, `max`) at once; an ArgumentError for a circle or a \
+billboard (`moveTo`). While it follows an actor, they are offsets from the actor's position."""
+params = [
+  { name = "a", type = "Vec3", doc = "A line's `from`, a box's `min`." },
+  { name = "b", type = "Vec3", doc = "A line's `to`, a box's `max`." },
+]
+
+[[handle.function]]
+name = "setStyle"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = """Changes some of the shape's style: the fields given (a billboard takes `color`, `occlude`, `maxDistance` and \
+`fade`), the others as they were."""
+params = [{ name = "style", type = "WorldStyle", doc = "The fields to change." }]
+
+[[handle.function]]
+name = "setText"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = "A text billboard's text (at most 128 bytes; an empty one shows nothing). An ArgumentError for another shape."
+params = [{ name = "text", type = "string", doc = "Its new text." }]
+
+[[handle.function]]
+name = "follow"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = """Makes the shape follow an actor: from the next frame its points are offsets from where the actor is, and the game \
+moves it every frame with no script running (a box around an enemy: points from -0.5 to 0.5). While the actor is gone, \
+or before it was ever seen, the shape is not drawn."""
+params = [{ name = "actor", type = "Actor", doc = "The actor (from `longshot/actors`)." }]
+
+[[handle.function]]
+name = "unfollow"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = "Stops following: its points are the world's again, as they are."
+
+[[handle.function]]
+name = "setVisible"
+since = "0.1"
+permission = "gfx.world"
+contexts = ["mod"]
+doc = "Hides the shape (it keeps its place in the limits) or shows it again."
+params = [{ name = "visible", type = "bool", doc = "False to hide it." }]
+
+[[handle.function]]
+name = "release"
+since = "0.1"
+permission = "none"
+contexts = ["mod"]
+doc = "Takes the shape out of the scene from the next frame. A second release does nothing."
+
 [[interface]]
 name = "DamageRules"
 since = "0.1"

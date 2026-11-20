@@ -4,6 +4,7 @@
 
 import { list } from "longshot/actors";
 import game from "longshot/game";
+import log from "longshot/log";
 import player from "longshot/player";
 import { Column, Progress, Text, World, h, mount } from "longshot/ui";
 
@@ -27,13 +28,15 @@ function nameOf(type) {
 }
 
 /** The live enemies within RANGE of Link, nearest first (at most MOST): this frame's snapshots. The host chooses them
-    (type, distance, order, count) before any object is made, so the hundreds of other actors in a map cost nothing */
+    (type, distance, order, count) before any object is made, so the hundreds of other actors in a map cost nothing;
+    and whether Link was there to measure from (for the line once a second) */
 function nearby() {
   const position = player.state()?.position;
   if (!position)
-    return [];
-  return list({ typePrefix: "Enemy_", near: { position, within: RANGE }, nearest: true, limit: MOST })
+    return { near: [], link: false };
+  const near = list({ typePrefix: "Enemy_", near: { position, within: RANGE }, nearest: true, limit: MOST })
     .filter((a) => a.life === null || a.life > 0);
+  return { near, link: true };
 }
 
 function Label({ enemy }) {
@@ -49,8 +52,14 @@ function Label({ enemy }) {
 // Each frame costs one list() of at most MOST; a root is sent again only when its enemy's health changes (its place is the host's)
 const shown = new Map();
 
-game.update.on(() => {
-  const now = nearby();
+// What the mod sees, in the log once a second while it runs: the enemies listed, those near Link, the labels mounted (the
+// host's "mods: world:" line says which of those are drawn, and why the others are not). log.info, so it shows outside dev
+// mode too
+const SAY_EVERY = 1;   // seconds
+let since = SAY_EVERY;
+
+game.update.on((f) => {
+  const { near: now, link } = nearby();
   const keep = new Set(now.map((a) => a.key));
   for (const [key, label] of shown)
     if (!keep.has(key)) {
@@ -65,5 +74,11 @@ game.update.on(() => {
       was.handle.update(h(Label, { enemy: a }));
       was.life = a.life, was.maxLife = a.maxLife;
     }
+  }
+  since += f && f.dt > 0 ? f.dt : 0;
+  if (since >= SAY_EVERY) {
+    since = 0;
+    const listed = list({ typePrefix: "Enemy_" }).length;   // (every enemy the list has: once a second, not a frame)
+    log.info(`enemies: listed ${listed}, near ${now.length}, labels ${shown.size}${link ? "" : " (no position for Link)"}`);
   }
 });

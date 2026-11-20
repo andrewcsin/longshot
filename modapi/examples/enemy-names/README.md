@@ -14,7 +14,11 @@ What it shows:
 - a readable name made from the actor's type, `Enemy_Peahat_Larva` as "Peahat Larva", `Enemy_DekuBaba` as "Deku Baba",
   with a small table for the few that read better otherwise (no text of the game's);
 - `list({ typePrefix: "Enemy_", near: { position, within: 25 }, nearest: true, limit: 32 })` of `longshot/actors` once a
-  frame, with `player.state()` for where Link is: the host chooses the 32 nearest enemies before any object is made.
+  frame, with `player.state()` for where Link is: the host chooses the 32 nearest enemies before any object is made;
+- a line in the log once a second, `enemies: listed 3, near 1, labels 1` (the enemies the list had, from a
+  `list({ typePrefix: "Enemy_" })` made only then, those within 25 m of Link, the labels mounted), beside the game's own
+  `mods: world:` line, which says how many labels are drawn and why the others are not. It is `log.info`, so it shows
+  outside dev mode too: a mod of your own would say it with `log.debug` once it works.
 
 Its permissions: `actors.read` for the actors, `state.read` for Link's position (and the `update` event), `ui.hud` for
 the labels (a World is drawn with the HUD, over the picture).

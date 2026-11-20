@@ -208,7 +208,7 @@ void retry(const std::string& test) {
     else next = get();
     valid(next); assert(creates == 2 && get() == next);
 }
-// (sampler reuse) A recording thread that lives through a whole case, as a parallel replay's segment workers do: its own tables
+// (sampler reuse) A recording thread that lives through a whole case, as the render thread does: its own tables
 // (sampler_for's by id, sampler_make's mine) stay from one recording to the next
 struct Worker {
     std::mutex m;

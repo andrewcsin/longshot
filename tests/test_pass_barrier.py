@@ -9,7 +9,7 @@ gives the full barrier at every pass start. What "anything but draw passes" is c
 counts as work (note_work: barriers, the passes' begins and ends, draws, their attachments' clears and queries) or as other
 work (note_other_work: dispatches, copies, blits, resolves, whole images' clears, fills and updates, query results copied),
 and the upscalers' libraries (NVIDIA NGX, AMD FidelityFX, Intel XeSS), which record into the command buffer themselves,
-are counted as other work by hand. The counts are each recording thread's own (the render thread's, each segment worker's).
+are counted as other work by hand. The counts are each recording thread's own (the render thread's, any other recording thread's).
 
 Checked:
  - the sources: each vkCmd* macro in vk_work.h counts and then calls the driver, as work or other work by the list above;
@@ -23,8 +23,8 @@ Checked:
    driver that records each barrier's stages: the first pass full; passes after passes fragment-side, again and again; a
    dispatch, a copy, a fill or a library's work between: full; queries and attachment clears inside a pass: still
    fragment-side; another command buffer: full, and full again back on the first; a full barrier right before a pass: the
-   pass's barrier left out (nothing recorded since), the next fragment-side; a new recording: full; a segment worker's
-   dispatch on its own thread changes nothing on this one; every fragment-side barrier waits for every stage's writes and
+   pass's barrier left out (nothing recorded since), the next fragment-side; a new recording: full; another thread's
+   dispatch on its own command buffer changes nothing on this one; every fragment-side barrier waits for every stage's writes and
    holds back the fragment stages alone; with RX_VK_PASS_BARRIER=full every pass start is full;
  - and the checks have teeth: broken copies (other work ignored, another command buffer trusted, a dispatch counted as a draw
    pass's work, the full barrier not clearing the other work, the counts shared between threads, the vertex stages held
@@ -294,7 +294,7 @@ int main(int argc, char** argv) {
     last_barrier_cmd = VK_NULL_HANDLE;   // (texture_begin_recording: a new recording)
     expect(A, false, F, "a new recording's first pass");
     expect(A, false, f, "its second");
-    std::thread worker([] {   // (a segment worker: its own command buffer, its own counts)
+    std::thread worker([] {   // (another recording thread: its own command buffer, its own counts)
         vkCmdDispatch(C, 1, 1, 1);
         pass(C);
         vkCmdDispatch(C, 1, 1, 1);

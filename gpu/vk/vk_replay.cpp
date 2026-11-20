@@ -2026,7 +2026,7 @@ bool part_ends_before_draw() {
 /// draws or dispatches long, and wherever it is at kPartMax (512), for the rare run with none. In the Market this was faster
 /// than a part every 240 in all of 9 rounds paired (median standing +4%, walking +15%, turning +2.5%; walking's 99th
 /// percentile 26.8 ms against 36.7, frames over 50 ms 20 against 44), and no part ended inside a pass but at the ceiling.
-/// RX_VK_PART_MIN, RX_VK_PART_MAX
+/// RX_VK_PART_MIN, RX_VK_PART_MAX, RX_VK_PART_FIRST
 }   // namespace
 bool draw_pass_open();   // (vk_draw.cpp)
 namespace {
@@ -2038,7 +2038,7 @@ void maybe_split(VkCommandBuffer& cmd) {
                          kPartMax = std::max<int64_t>(kPartMin, env_int("RX_VK_PART_MAX", 512));
     // (a submission's first part is shorter: the GPU has nothing of this submission until it ends, and on an RX 9070 XT it sat
     // idle ~4.9 ms a frame before a frame's first recording with a draw, against 3 ms of work. Ended at the first pass end
-    // past RX_VK_PART_FIRST draws, so it costs no pass; 0: as long as any other)
+    // past RX_VK_PART_FIRST draws, so it costs no pass; 0: as long as any other. An RX 580 was even with it, 19 Nov)
     static const int64_t kPartFirst = std::clamp<int64_t>(env_int("RX_VK_PART_FIRST", 32), 0, kPartMin);
     const int64_t need = rec_parts == 0 && kPartFirst ? kPartFirst : kPartMin;
     if (++part_work < need || !rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
@@ -5821,7 +5821,7 @@ static bool present_out(uint32_t index, std::unique_lock<std::mutex>& qk) {
     // called and was when it returned. Then the present waited for the GPU: NVIDIA's driver on Linux waits there for the copy, after
     // all of the frame's work, ~2 ms a frame on an RTX 3090. Two reads of its fence, while the Breakdown shows; nothing waits)
     const VkFence copy = fps_breakdown_on() ? present_copy_done : VK_NULL_HANDLE;
-    // (a wait of no time: the fence's state. Not through the recorder's boundary: nothing recorded is behind a fence's state)
+    // (a wait of no time: the fence's state)
     const auto copy_done = [&] { return (::vkx::vkWaitForFences)(dev.device, 1, &copy, VK_TRUE, 0) == VK_SUCCESS; };
     const bool copy_was_done = copy && copy_done();
     const int64_t present_t0 = fps_breakdown_on() ? fps_clock() : 0;
@@ -6443,9 +6443,9 @@ void fo_log(double frames) {
 }
 
 /// (longshot) Whether this run has the render thread, from the one place async_on reads: RX_VK_ASYNC when it is set (the
-/// switch, for testing, over the menu: 0 the submitting thread, any other value the render thread), else the Insert
-/// menu's Threaded rendering as this run resolved it, its render thread's half (vk_menu.cpp menu_render_thread: On, or Auto
-/// from 4 cores, in both of its tiers). Read once: a change of the row applies at the next start
+/// switch, for testing, over the menu: 0 the submitting thread, any other value the render thread), else the Insert menu's
+/// Threaded rendering as this run resolved it (vk_menu.cpp menu_render_thread: On, or Auto from 4 cores). Read once: a
+/// change of the row applies at the next start
 int render_thread_mode() {
     static const int mode = [] {
         const char* e = getenv("RX_VK_ASYNC");

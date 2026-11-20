@@ -83,7 +83,7 @@ AMD_OLD = "(AMD proprietary shader compiler)"
 # The facts' columns, in the fixture's struct D's order:
 #   vendor, device, driver id, driver version, device type, driverInfo, the GPU's name, windows, SteamDeck=1,
 #   VRAM heap MB, allowed at the start MB, RAM MB, CPUs, usable CPUs, the physical cores among those (SMT siblings once:
-#   Threaded rendering's Auto counts by them, the render thread from 4 and the segment workers too from 6),
+#   Threaded rendering's Auto counts by them, the render thread from 4),
 #   mesh shaders, buffer device addresses, float add, cooperative matrices, NV checkpoints, 16-bit stage inputs,
 #   dynamic indexing of storage buffer arrays, lanes, most lanes, the stages pinned to 32
 # num: the numbers in NUM_NAMES' order:

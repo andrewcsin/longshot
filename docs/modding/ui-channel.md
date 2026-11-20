@@ -154,7 +154,7 @@ along its parent's axis) and `onLayout`.
 | `Hud` | `region`, `anchor`, `margin`, `gap`, `padding`, `align`, `justify`, `outline` | any | (mounted on the HUD) |
 | `Window` | `id`, `title`, `width`, `height`, `gap`, `padding`, `align`, `justify`, `onClose` | any | (mounted as a window) |
 | `SettingsPage` | `gap`, `padding`, `align`, `justify` | any | (mounted as the settings page) |
-| `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
+| `World` | `at` (`{x, y, z}`, metres, each within 1e6 of the origin; or `{actor: {id, generation}}`, an Actor handle's), `offset` (`{x, y, z}`, metres, each -100 to 100), `maxDistance` (0.5 to 1000 m, default 30), `fade` (0 to 1000 m, default a fifth of maxDistance), `occlude` (`"hide"`, the default, `"fade"` or `"none"`; `true` is `"hide"`, `false` `"none"`), `gap`, `padding`, `align` (default center), `justify`, `outline` | any | (mounted on the World surface) |
 
 "The input props": `disabled`, `help` (shown in the help box while it has the focus, 1 KiB), `focusKey`, `autoFocus`,
 `onFocus`, `onBlur` (and `onChange` where it has a value).
@@ -195,7 +195,7 @@ to the middle 1920x1080. On a narrower screen it is taller than 1080.
 |---|---|---|---|
 | HUD | `["mount", id, "hud", opts]` | `region` (`"top-left"`, `"top"`, `"top-right"`, `"left"`, `"center"`, `"right"`, `"bottom-left"`, `"bottom"`, `"bottom-right"`; default top-left), `anchor` (`"start"`, `"center"`, `"end"`: its place across the region; default the region's side), `margin` (from the screen's edges, default 32) | over the game, under the Insert menu; never takes input |
 | Window | `["mount", id, "window", opts]` | `id` (required, unique among the mod's windows; or the Window's `id`), `title` (or the Window's), `focus` (default false; true: it takes the focus each time it opens) | floating over the game; the game draws its title bar (its title and the mod's id) and its close box |
-| World | `["mount", id, "world", opts]` | `at`, `offset`, `maxDistance`, `fade` as the World element's props (opts over props); a root that is no World needs `at` here | over the game's picture, under the HUD, centred above its point; never takes input |
+| World | `["mount", id, "world", opts]` | `at`, `offset`, `maxDistance`, `fade`, `occlude` as the World element's props (opts over props); a root that is no World needs `at` here | over the game's picture, under the HUD, centred above its point; never takes input |
 | Settings page | `["mount", id, "settings"]` | none | inside the mod's page of the Mods tab |
 | Slot | `["mount", id, "slot", opts]` | `mod` (the owning mod's id), `name` (its slot) | inside another mod's (or its own) tree |
 
@@ -222,6 +222,16 @@ game: it places the root centred above `(fx, fy)` of the picture as the present 
 (`gpu/vk/modui_layout.h` `picture_rect`, `world_place`), farther roots first, faded by `alpha`, never focusable. When
 only those points moved, the snapshot is built again with the same trees (`MkwVkUiSnapshot.layout` unchanged: the
 renderer keeps what it measured); with nothing moved no snapshot is built.
+
+The surface carries `occlude` too (`MKWVK_UI_OCCLUDE_HIDE`, `_FADE`, `_NONE`; snapshot version 3). For each visible
+root whose `occlude` is not `none`, the renderer copies five depth texels around `(fx, fy)` out of the frame's scene
+depth at its gameplay upscale. It reads the copy back a frame or more later, never waiting for the GPU, turns each tap
+into a distance through the scene's own projection, and compares that with `depth`
+([architecture](../dev/reference/architecture.md#mod-ui-in-the-renderer), rule 5). The share of taps the scene does not
+hide scales the root's alpha: all of it for `hide`, from a floor of 0.3 for `fade`. It eases over about 0.1 s, and a new
+root starts at 0 until its first copy is read. When a root goes behind the scene (under half its taps shown) or comes
+out, the renderer posts `MKWVK_UI_EVENT_OCCLUDED` for its root (bool). The host keeps that for the `mods: world:` line's
+`occluded` count and never passes it to the mod.
 
 **Windows.** A window takes input only while it has the focus, and it has the focus only when the player clicked it or its
 mod mounted it with `focus: true` (it takes it at each opening): opening never takes the input from the game, its menus or
@@ -289,8 +299,8 @@ The checks: `tests/test_modui.py` (the host's side, built alone, and the wiring 
   set come later.
 - `Canvas`: its place is kept; its draw list (`text`, `rect`, `line`, `circle`, `path`, `image`, `clip`, `measure`, spec
   11.2) is a later piece.
-- `World` is not depth-tested (spec 10.2's `occlude`) and has no `billboard` choice or size in metres: it is drawn over
-  the picture at a size of its own. Both wait for the world layer.
+- `World` is depth-tested at its point only (`occlude`), not drawn inside the scene, and has no `billboard` choice or
+  size in metres: it is drawn over the picture at a size of its own. Both wait for the world layer.
 - The HUD is not hidden yet when the game hides its own HUD: nothing tells the renderer so yet.
 - The settings page in the Mods tab, and its keys (above); `<SettingRow>` (spec 11.5) is the JS side's with the
   settings registry.

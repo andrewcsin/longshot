@@ -27,5 +27,6 @@ Longshot checkout (Node 22 or later):
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/enemy-names
 ```
 
-In the game a label is not depth-tested yet: it shows through walls. An enemy's position is where it stands; the label
+In the game a label is hidden while the point above its enemy is behind a wall or a hill (`occlude`, "hide" by
+default; docs/modding/ui.md, World). An enemy's position is where it stands; the label
 sits 1.5 m above it, which suits most enemies of Link's size.

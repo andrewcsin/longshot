@@ -497,6 +497,16 @@ Script mods describe their UI as trees the host keeps (`host/modapi/ui.c`); the 
    text while it is typed into is the one exception (shown at once, sent as change events), and a window the player
    closes is hidden by the renderer at once and by the host when its event arrives, whatever the mod does (its `close`
    is a notice).
+5. **The World roots' depth test never waits, and costs nothing without a World root.** The thread that presents publishes
+   the World roots it draws (`modui_tick`, `world_depth_publish`). At the frame's gameplay upscale, where the scene's
+   depth is whole (`vk_draw.cpp` `world_depth_at`, before any upscaler takes the dispatch; `vk_temporal.cpp`
+   `temporal_world_depth`, with the camera `temporal_note_scene_draw` took, engine or not), the recording copies five
+   depth texels around each root's point into a small mapped buffer (`vk_world_depth.cpp`). A later present reads that
+   copy only once `vk_timeline_completed()` has passed the recording's value. If every copy is still in flight, the
+   frame goes untested: no fence or timeline wait is added anywhere. Each tap's depth goes back to a distance through the
+   scene's own projection (`world_depth.h`; `fsr3_math.h`'s model), and the result reaches the host as
+   `MKWVK_UI_EVENT_OCCLUDED` for its `mods: world:` line. With no World root that asks, each place that would test is one
+   relaxed load (`world_depth_wanted`). `tests/test_world_depth.py` checks this.
 
 ## Texture packs replace at upload
 

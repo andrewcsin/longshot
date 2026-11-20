@@ -281,6 +281,9 @@ declare module "longshot/ui" {
     maxDistance?: number;
     /** Faded out over its last metres before maxDistance (default a fifth of maxDistance; 0 none). */
     fade?: number;
+    /** Behind the scene (a wall, a hill, a pillar, by the game's own depth): "hide" (the default, or true) hides it, "fade"
+     *  dims it to under a third, "none" (or false) draws it anyway. Tested a frame or two late and eased over about 0.1 s. */
+    occlude?: "hide" | "fade" | "none" | boolean;
     justify?: Justify;
     outline?: boolean;
     onLayout?: (size: Size) => void;
@@ -288,8 +291,8 @@ declare module "longshot/ui" {
   /**
    * A label over a point of the world (permission ui.hud): its children drawn over the game's picture, centred above
    * where the point is on the screen, the same size at any distance; hidden behind the camera, off the screen, beyond
-   * maxDistance or with its actor gone. Display only (never takes input); at most 64 a mod. Not depth-tested: it shows
-   * through walls (docs/modding/ui.md, World).
+   * maxDistance, with its actor gone, or (occlude) behind the scene's own geometry. Display only (never takes input); at
+   * most 64 a mod (docs/modding/ui.md, World).
    */
   export function World(props: WorldProps): UiNode;
 

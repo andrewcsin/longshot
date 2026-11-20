@@ -1,0 +1,169 @@
+// (longshot) Where the render thread (vk_replay.cpp replay_thread_main, through rt_place) may run on Windows, RX_VK_RT_HOME:
+// free to move (unset or 0, as since #838), kept to its core with a guard (1), or kept there with none (strict). Kept apart
+// so the choice and the guard's rule are checked without the renderer (tests/test_rt_pin.py).
+//
+// The host keeps one core free of the game's threads for the render thread (hos_reserved_cpus). Since #838 the thread on
+// Windows only prefers it: its ideal processor is there, and it may run on every core of the fastest kind, because kept to
+// the core alone a priority-15 thread of another program (Intel's PresentMon service) took the core's one usable logical
+// processor for 30-40 ms at a time and the replay waited (an i5-13600K with an Arc B580). Free to move it also runs beside
+// the game's busy threads on their cores' second logical processors and loses its cache as it moves: on a Ryzen 7 5700X3D
+// (8 cores, SMT on) kept to its core it made 10-13 % more frames in Hyrule Field (11-19, base 1055077d).
+//
+// RX_VK_RT_HOME=1 keeps it home and widens it to the free placement while something else holds it off the core. At a
+// present's end, at least kSampleNs after the one before (Guard::sample), two facts over the time since then (a window of
+// kWindowNs at most) that both have to hold:
+//   1. the render thread lost time: the time gone by less its own CPU time (QueryThreadCycleTime) and its own waits
+//      (FpsRtWait) is at least RX_VK_RT_HOME_MS (4), and
+//   2. other threads used its core at least as long: the core's logical processors' busy time (the time gone by less their
+//      idle time, QueryIdleProcessorCycleTimeEx) less the render thread's own CPU time.
+// The thread blocked in the driver or on a lock leaves its core idle, and fact 2 is false (11-20: at boot and at each load
+// submit jobs blocked 10-360 ms with no other program about, and a guard of fact 1 alone stayed wide for the run). A thread
+// held off cannot present, so a hold falls inside one window; small blocks of each frame are not summed over many windows.
+// A window longer than kWindowNs (no present for that long: a load) is not judged. A hold widens it for a stay (kStayNs,
+// 2 s), then it goes home; a hold within kQuietNs (a minute) at home doubles the next stay, up to kStayMaxNs (30 s); a
+// minute at home with none takes it back to 2 s. Nothing latches: a PC with #838's stalls is wide nearly always, a false
+// hold costs its stay. Widening and going home are each one affinity call. Elsewhere than on Windows the thread is kept to
+// the core whatever the switch says, as before.
+#pragma once
+
+#include <cstdint>
+
+namespace mkwvk::rt_pin {
+
+enum class Mode { Free, Home, Strict };
+
+constexpr const char* name(Mode m) { return m == Mode::Home ? "1 (home, guarded)" : m == Mode::Strict ? "strict" : "0 (free to move)"; }
+
+namespace detail {
+constexpr bool space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+/// (whether [a, b) is word, any case)
+constexpr bool is(const char* a, const char* b, const char* word) {
+    for (; a < b && *word; a++, word++)
+        if ((*a | 0x20) != *word) return false;
+    return a == b && !*word;
+}
+}   // namespace detail
+
+/// RX_VK_RT_HOME's mode from its value (null: unset). Unset, empty, 0, off, false, no: Free (env_on's off values); 1, on,
+/// true, yes: Home; strict: Strict; any case. *known: false for a value it does not understand, which then counts as Free
+constexpr Mode mode(const char* v, bool* known = nullptr) {
+    if (known) *known = true;
+    if (!v) return Mode::Free;
+    const char* a = v;
+    while (detail::space(*a)) a++;
+    const char* b = a;
+    while (*b) b++;
+    while (b > a && detail::space(b[-1])) b--;
+    using detail::is;
+    if (a == b || is(a, b, "0") || is(a, b, "off") || is(a, b, "false") || is(a, b, "no")) return Mode::Free;
+    if (is(a, b, "1") || is(a, b, "on") || is(a, b, "true") || is(a, b, "yes")) return Mode::Home;
+    if (is(a, b, "strict")) return Mode::Strict;
+    if (known) *known = false;
+    return Mode::Free;
+}
+
+/// RX_VK_RT_HOME_MS: ms off the CPU over which a job was held, 1-1000; kHeldMs when unset or out of that range (*known false
+/// for a value set but not used)
+constexpr int kHeldMs = 4;
+constexpr int held_ms(const char* v, bool* known = nullptr) {
+    if (known) *known = true;
+    if (!v) return kHeldMs;
+    while (detail::space(*v)) v++;
+    if (!*v) return kHeldMs;
+    long n = 0;
+    const char* p = v;
+    for (; *p >= '0' && *p <= '9' && n <= 1000; p++) n = n * 10 + (*p - '0');
+    while (detail::space(*p)) p++;
+    if (p == v || *p || n < 1 || n > 1000) {
+        if (known) *known = false;
+        return kHeldMs;
+    }
+    return (int)n;
+}
+
+/// What the thread is given: its affinity mask and its ideal processor (-1: none set); wide: the mask the guard widens to
+/// (the free placement's); refused: Home or Strict asked for but the reserved core is not all inside the process's
+/// affinity (a launcher's mask, #1776), so the placement is the free one
+struct Placement {
+    uint64_t mask;
+    int ideal;
+    uint64_t wide;
+    bool refused;
+};
+
+/// reserved: the reserved core's logical processors (hos_reserved_cpus); fastest: those of the cores of the fastest kind
+/// (fastest_kind_cpus); proc: the process's affinity (0: not known). On Windows, free (Free, or refused): the core plus the
+/// fastest cores the process may run on, the ideal processor the core's last logical processor when that is wider, as #838
+/// made it. Home and Strict: the core alone, the same ideal processor (so that widened the thread still prefers it). Not on
+/// Windows, or no reserved core: the reserved mask alone, no ideal processor, the guard off, as before
+constexpr Placement place(Mode m, bool windows, uint64_t reserved, uint64_t fastest, uint64_t proc) {
+    if (!windows || !reserved) return {reserved, -1, reserved, false};
+    const uint64_t wide = reserved | (fastest & proc);
+    const int last = 63 - __builtin_clzll(reserved);
+    const int wide_ideal = wide != reserved ? last : -1;
+    if (m == Mode::Free) return {wide, wide_ideal, wide, false};
+    if (!proc || (reserved & ~proc)) return {wide, wide_ideal, wide, true};
+    return {reserved, last, wide, false};
+}
+
+/// The guard of Home, on the render thread alone (no lock). Times in ns on one clock. The caller (vk_replay.cpp
+/// rt_home_frame) calls tick at every present while wide, and sample at a present at least kSampleNs after the last sample
+/// while home, with what the clocks said since then: gone, the time gone by; lost, gone less the thread's CPU time and its
+/// own waits; others, the busy time of the core's logical processors less the thread's CPU time
+struct Guard {
+    static constexpr int64_t kMs = 1'000'000;
+    static constexpr int64_t kSampleNs = 20 * kMs;       // (between samples at least: the idle counts cost ~15 us a read)
+    static constexpr int64_t kWindowNs = 250 * kMs;      // (a longer window is not judged)
+    static constexpr int64_t kStayNs = 2'000 * kMs;      // (free to move this long after a hold, at first)
+    static constexpr int64_t kStayMaxNs = 30'000 * kMs;  // (doubled up to this)
+    static constexpr int64_t kQuietNs = 60'000 * kMs;    // (this long at home with no hold: back to kStayNs)
+    enum class Act { None, Widen, Home };   // (Widen: to the wide mask; Home: to the core)
+
+    int64_t held_ns = kHeldMs * kMs;
+    bool wide = false;
+    int64_t until = 0;              // (wide: when it goes home)
+    int64_t stay = kStayNs;         // (the next hold's stay)
+    int64_t home_since = 0;         // (home: since when)
+    bool started = false;
+    int64_t t_last = 0;
+    // (what the log says)
+    uint64_t holds = 0, blocked = 0;   // (holds; windows that lost the time with the core not as busy by others: not holds)
+    int64_t home_ns = 0, wide_ns = 0;
+    int64_t hold_span = 0, hold_lost = 0, hold_others = 0, hold_stay = 0;   // (the last hold's window and stay)
+    int64_t top_lost = 0, top_others = 0;   // (the window that lost the most since clear_top)
+
+    void clear_top() { top_lost = top_others = 0, blocked = 0; }
+    /// (the time home and wide; at every present)
+    void account(int64_t now) {
+        if (started) (wide ? wide_ns : home_ns) += now - t_last;
+        else started = true, home_since = now;
+        t_last = now;
+    }
+    /// While wide, at a present: Home when the stay is over
+    Act tick(int64_t now) {
+        account(now);
+        if (!wide || now - until < 0) return Act::None;
+        wide = false, home_since = now;
+        return Act::Home;
+    }
+    /// While home, one window (above): Widen when both facts hold
+    Act sample(int64_t now, int64_t gone, int64_t lost, int64_t others) {
+        account(now);
+        if (wide) return Act::None;
+        if (now - home_since >= kQuietNs) stay = kStayNs;
+        if (gone > kWindowNs) return Act::None;   // (no present for longer: a load or a hitch, not judged)
+        if (lost > top_lost) top_lost = lost, top_others = others;
+        if (lost < held_ns) return Act::None;   // (fact 1: it did not lose the time)
+        if (others < lost) {   // (fact 2: its core was not as busy by others: it blocked, it was not held)
+            blocked++;
+            return Act::None;
+        }
+        holds++;
+        hold_span = gone, hold_lost = lost, hold_others = others, hold_stay = stay;
+        wide = true, until = now + stay;
+        stay = stay * 2 < kStayMaxNs ? stay * 2 : kStayMaxNs;
+        return Act::Widen;
+    }
+};
+
+}   // namespace mkwvk::rt_pin

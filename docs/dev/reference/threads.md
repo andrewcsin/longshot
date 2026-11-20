@@ -152,6 +152,14 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
 
 - **The render thread** is pinned to the core the host keeps from the game's threads (`host/hos_thread.c`, on machines
   with 8 or more logical processors; on a hybrid CPU the last core of the fastest kind; `HOS_RESERVE_CORE=0`: none).
+  On Windows that core is only its ideal processor, and it may run on every core of the fastest kind (#838: kept to the
+  core alone, another program's priority-15 thread held it off for 30-40 ms at a time). `RX_VK_RT_HOME=1` (an
+  experiment, off by default; `rt_place` and `rt_home_frame` in `gpu/vk/vk_replay.cpp`, the rule in `gpu/vk/rt_pin.h`)
+  keeps it to the core and lets it move for a while when it was held off: between two presents 20-250 ms apart it lost
+  `RX_VK_RT_HOME_MS` (4) off the CPU outside its own waits, and other threads used its core's logical processors as
+  long (their idle counts). Blocked in the driver or on a lock its core is idle, which is not a hold. The stay is 2 s,
+  doubled for each hold within a minute at home, 30 s at most. `strict` keeps it there with no guard, for measuring.
+  The log's `vk: RX_VK_RT_HOME` lines say each of the first 8 holds and, every 600 presents, the time home and wide.
 - **The presenter** is not pinned: it spends its time waiting on a fence.
 
 ## The presenter thread

@@ -68,6 +68,11 @@
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
 #include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
 #include "submit_retry.h"    // (longshot, #1879: a submit refused for want of memory made again)
+#include "rt_pin.h"   // (longshot: where the render thread may run, RX_VK_RT_HOME: rt_place)
+#if defined(_WIN32) && (defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86))
+#include <intrin.h>   // (__rdtsc: RX_VK_RT_HOME's guard)
+#define RT_HOME_CLOCK 1   // (the guard's clocks: QueryThreadCycleTime and the idle counts are in the TSC's units on x86, measured 20-21 Nov)
+#endif
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (graphics_table_loads, mesh_fallback_pages: replay_start)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
@@ -7267,10 +7272,12 @@ struct {
     std::atomic<int64_t> job_ns[3], room_ns, room_n, catchup_ns, catchup_n, depth, rb_fallback, held, held_ns, held_forced,
         sig_caps, walk_ns, tex_page_only, tex_exact, rb_exact, lag_ns, lag_max;
 } bh_st;
+void rt_home_frame();   // (longshot, RX_VK_RT_HOME=1's guard, below: at each of the render thread's presents)
 void bh_shown(const std::chrono::steady_clock::time_point& handed) {   // (a present made: how long after the game handed it over)
     const int64_t d = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - handed).count();
     bh_st.lag_ns += d;
     if (d > bh_st.lag_max.load()) bh_st.lag_max = d;
+    rt_home_frame();
 }
 int64_t bh_now() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void fo_log(double frames);   // (frame overlap, below: the GPU between recordings and what comes after a frame's last reads)
@@ -7551,6 +7558,180 @@ uint64_t fastest_kind_cpus() {
     return mask;
 }
 #endif
+/// (longshot) RX_VK_RT_HOME=1's guard (rt_pin::Guard), on the render thread: its masks, the reserved core's processor group
+/// (for its processors' idle counts), the TSC's rate for the cycle counts (taken over the first second), and the last
+/// sample's readings
+struct RtHome {
+    rt_pin::Guard guard;
+    uint64_t home = 0, wide = 0;
+    unsigned short group = 0;
+    int64_t t_cal = 0;
+    uint64_t tsc_cal = 0;
+    double ns_per_tsc = 0;
+    bool primed = false;   // (a sample taken: the next one has deltas)
+    int64_t t0 = 0, w0 = 0;
+    uint64_t c0 = 0, tsc0 = 0, idle0 = 0;
+    uint64_t presents = 0, failed = 0, odd = 0;
+    int64_t home_log = 0, wide_log = 0;
+    uint64_t holds_log = 0;
+};
+RtHome rt_home;   // (the render thread's alone: rt_place, rt_home_frame)
+thread_local bool rt_home_on = false;   // (on the render thread with RX_VK_RT_HOME=1 and the guard's clock)
+
+/// (longshot) The render thread's processors, from the reserved core's mask m (hos_reserved_cpus). Windows, RX_VK_RT_HOME unset
+/// or 0: its ideal processor there, and free to go to the other cores of the fastest kind when another program's thread takes
+/// it: the game's threads are kept off the core, other programs' are not. Kept to the core alone, a thread at priority 15
+/// (Intel's PresentMon service, which the Intel Graphics Software overlay runs) took its one usable logical processor for
+/// 30-40 ms at a time (Windows had parked the other) and the replay waited, ready to run, until it was done: 14-37 frames over
+/// 40 ms in each 40 s run in Castle Town's market on an i5-13600K with an Arc B580, none with the thread free to move (#838).
+/// RX_VK_RT_HOME=1: kept to the core, free to move for a while each time something holds it off (rt_home_frame); strict: kept
+/// there with no guard (rt_pin.h). Only this thread changes its own affinity. Elsewhere than on Windows: the core alone
+void rt_place(uint64_t m) {
+    uint64_t fastest = 0, proc = 0;
+#ifdef _WIN32
+    constexpr bool windows = true;
+    bool known = true, ms_known = true;
+    const char* v = getenv("RX_VK_RT_HOME");
+    rt_pin::Mode mode = rt_pin::mode(v, &known);
+    {
+        DWORD_PTR p = 0, sys = 0;
+        if (!GetProcessAffinityMask(GetCurrentProcess(), &p, &sys)) p = 0;
+        proc = (uint64_t)p;
+        fastest = fastest_kind_cpus();
+    }
+#ifndef RT_HOME_CLOCK
+    const bool no_clock = mode == rt_pin::Mode::Home;   // (no guard here: as unset)
+    if (no_clock) mode = rt_pin::Mode::Free;
+#else
+    constexpr bool no_clock = false;
+#endif
+#else
+    constexpr bool windows = false;
+    const rt_pin::Mode mode = rt_pin::Mode::Free;
+#endif
+    const rt_pin::Placement pl = rt_pin::place(mode, windows, m, fastest, proc);
+    // (longshot) Windows refuses a mask with a processor outside the process's, and the thread stays where it was: the log
+    // says so, not the placement it did not get (hos_reserved_cpus keeps to the process's cores; a HOS_RESERVE_CORE_MASK
+    // outside them still gets here)
+    const bool set = SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)pl.mask) != 0;
+    if (!set) {
+        logf("vk: the replay thread was NOT kept to logical processors %#llx (error %lu): it runs where the process may, beside "
+             "the game's threads", (unsigned long long)pl.mask, (unsigned long)GetLastError());
+    } else {
+#ifdef _WIN32
+        if (pl.ideal >= 0) SetThreadIdealProcessor(GetCurrentThread(), (DWORD)pl.ideal);
+#endif
+        logf("vk: the replay thread runs on logical processors %#llx, kept from the game's threads%s", (unsigned long long)m,
+             pl.mask != m ? " (its ideal processor there; free to go to the other fastest cores when another program takes it)" : "");
+        if (pl.mask != m) logf("vk: the replay thread may run on logical processors %#llx", (unsigned long long)pl.mask);
+    }
+#ifdef _WIN32
+    if (!v) return;   // (unset: as before, nothing more said)
+    const int held = rt_pin::held_ms(getenv("RX_VK_RT_HOME_MS"), &ms_known);
+    if (!known || !ms_known)
+        logf("vk: RX_VK_RT_HOME=%s%s, RX_VK_RT_HOME_MS=%s%s", v, known ? "" : " (not understood: 0)",
+             getenv("RX_VK_RT_HOME_MS") ? getenv("RX_VK_RT_HOME_MS") : "unset", ms_known ? "" : " (not understood: 4)");
+    if (pl.refused)
+        logf("vk: RX_VK_RT_HOME=%s: the reserved core %#llx is not all inside the process's affinity %#llx: free to move, as unset",
+             v, (unsigned long long)m, (unsigned long long)proc);
+    else if (no_clock)
+        logf("vk: RX_VK_RT_HOME=%s: no clock for the guard on this CPU: free to move, as unset", v);
+    else if (mode == rt_pin::Mode::Free)
+        logf("vk: RX_VK_RT_HOME=%s: free to move, as unset", v);
+    else if (mode == rt_pin::Mode::Strict || pl.wide == pl.mask)   // (strict; or no wider placement to go to: no guard)
+        logf("vk: RX_VK_RT_HOME=%s: the render thread is kept to logical processors %#llx, no guard%s (ideal processor %d)", v,
+             (unsigned long long)pl.mask, mode == rt_pin::Mode::Strict ? "" : ", none wider to go to", pl.ideal);
+    else if (set) {
+#ifdef RT_HOME_CLOCK
+        rt_home.guard.held_ns = (int64_t)held * 1000000;
+        rt_home.home = pl.mask, rt_home.wide = pl.wide;
+        GROUP_AFFINITY ga{};
+        rt_home.group = GetThreadGroupAffinity(GetCurrentThread(), &ga) ? ga.Group : 0;
+        rt_home.t_cal = fps_clock(), rt_home.tsc_cal = __rdtsc();
+        fps_rt_wait_sum();   // (its own waits, FpsRtWait: not counted as lost)
+        rt_home_on = true;
+#endif
+        logf("vk: RX_VK_RT_HOME=%s: the render thread is kept to logical processors %#llx (ideal processor %d); when it lost over "
+             "%d ms (RX_VK_RT_HOME_MS) off the CPU outside its waits and other threads used its core as long, it may move to %#llx "
+             "for %d s, doubled for a hold within %d s at home, %d s at most", v, (unsigned long long)pl.mask, pl.ideal, held,
+             (unsigned long long)pl.wide, (int)(rt_pin::Guard::kStayNs / 1000000000), (int)(rt_pin::Guard::kQuietNs / 1000000000),
+             (int)(rt_pin::Guard::kStayMaxNs / 1000000000));
+    }
+#else
+    if (const char* v = getenv("RX_VK_RT_HOME"))
+        logf("vk: RX_VK_RT_HOME=%s does nothing elsewhere than on Windows: the render thread is kept to its core", v);
+#endif
+}
+#ifdef RT_HOME_CLOCK
+/// (longshot, RX_VK_RT_HOME=1) The guard gives up: the render thread free to move for the rest of the run, as unset
+void rt_home_off(const char* why) {
+    rt_home_on = false;
+    if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)rt_home.wide)) rt_home.failed++;
+    logf("vk: RX_VK_RT_HOME: %s: the render thread is free to move to %#llx for the rest of the run, as unset", why,
+         (unsigned long long)rt_home.wide);
+}
+/// (longshot, RX_VK_RT_HOME=1) At each present of the render thread (bh_shown): while wide, whether to go home; while home,
+/// about every kSampleNs, what the clocks say since the sample before, for rt_pin::Guard (rt_pin.h). An affinity call only
+/// when it widens or goes home; the log says the first 8 holds and, every 600 presents, the time home and wide
+void rt_home_frame() {
+    if (!rt_home_on) return;
+    RtHome& h = rt_home;
+    rt_pin::Guard& g = h.guard;
+    const int64_t now = fps_clock();
+    if (!h.ns_per_tsc) {   // (the TSC's rate, once a second has gone: until then nothing is judged)
+        const uint64_t tsc = __rdtsc();
+        if (now - h.t_cal < 1000000000 || tsc <= h.tsc_cal) return;
+        h.ns_per_tsc = (double)(now - h.t_cal) / (double)(tsc - h.tsc_cal);
+    }
+    rt_pin::Guard::Act act = rt_pin::Guard::Act::None;
+    if (g.wide) {
+        act = g.tick(now);
+        if (act == rt_pin::Guard::Act::Home) h.primed = false;   // (the next sample starts the readings again)
+    } else if (!h.primed || now - h.t0 >= rt_pin::Guard::kSampleNs) {
+        ULONG64 c = 0, idle[64];
+        ULONG len = sizeof idle;
+        const bool ok = QueryThreadCycleTime(GetCurrentThread(), &c) && QueryIdleProcessorCycleTimeEx(h.group, &len, idle) &&
+                        len / sizeof(ULONG64) > (ULONG)(63 - __builtin_clzll(h.home));
+        const uint64_t tsc = __rdtsc();
+        if (!ok) return rt_home_off("the processors' idle counts could not be read");
+        uint64_t id = 0;
+        for (uint64_t m = h.home; m; m &= m - 1) id += idle[__builtin_ctzll(m)];
+        const int64_t w = fps_rt_waited();
+        if (h.primed) {
+            if (c < h.c0 || id < h.idle0 || tsc < h.tsc0) return rt_home_off("a count went backwards");
+            const int64_t gone = now - h.t0, cpu = (int64_t)((double)(c - h.c0) * h.ns_per_tsc), waited = w - h.w0;
+            const double busy = (double)__builtin_popcountll(h.home) * (double)(tsc - h.tsc0) - (double)(id - h.idle0);
+            const int64_t others = (int64_t)((busy - (double)(c - h.c0)) * h.ns_per_tsc);
+            if (cpu > gone + 1000000 && h.odd++ == 0)   // (more time on the CPU than gone by: the clocks disagree)
+                logf("vk: RX_VK_RT_HOME: %.2f ms on the CPU in %.2f ms (the TSC at %.4f ns)", cpu / 1e6, gone / 1e6, h.ns_per_tsc);
+            act = g.sample(now, gone, gone - cpu - waited, others);
+        } else
+            g.account(now);
+        h.primed = true, h.t0 = now, h.c0 = c, h.w0 = w, h.tsc0 = tsc, h.idle0 = id;
+    } else
+        g.account(now);
+    if (act != rt_pin::Guard::Act::None) {
+        const uint64_t to = act == rt_pin::Guard::Act::Home ? h.home : h.wide;
+        if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)to) && h.failed++ == 0)
+            logf("vk: RX_VK_RT_HOME: SetThreadAffinityMask(%#llx) failed (%lu)", (unsigned long long)to, (unsigned long)GetLastError());
+        if (act == rt_pin::Guard::Act::Widen && g.holds <= 8)
+            logf("vk: RX_VK_RT_HOME: held off its core (hold %llu): in %.1f ms it lost %.1f ms off the CPU outside its waits and "
+                 "other threads used its core %.1f ms: free to move to %#llx for %.0f s", (unsigned long long)g.holds,
+                 g.hold_span / 1e6, g.hold_lost / 1e6, g.hold_others / 1e6, (unsigned long long)h.wide, g.hold_stay / 1e9);
+    }
+    if (++h.presents % 600 == 0) {
+        logf("vk: RX_VK_RT_HOME (600 presents): home %.1f s, wide %.1f s, holds %llu; the most lost in a window %.1f ms (others "
+             "on its core %.1f ms), %llu windows lost %d ms with its core not as busy (blocked, not held); in all home %.1f s, "
+             "wide %.1f s, %llu holds", (g.home_ns - h.home_log) / 1e9, (g.wide_ns - h.wide_log) / 1e9,
+             (unsigned long long)(g.holds - h.holds_log), g.top_lost / 1e6, g.top_others / 1e6, (unsigned long long)g.blocked,
+             (int)(g.held_ns / 1000000), g.home_ns / 1e9, g.wide_ns / 1e9, (unsigned long long)g.holds);
+        h.home_log = g.home_ns, h.wide_log = g.wide_ns, h.holds_log = g.holds;
+        g.clear_top();
+    }
+}
+#else
+void rt_home_frame() {}   // (no guard here)
+#endif
 void replay_thread_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk replay");
 #ifdef TRACY_ENABLE
@@ -7559,37 +7740,8 @@ void replay_thread_main() {
     fps_render_thread();   // (the FPS counter's render lane is this thread's)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     // (on the core the host keeps free of the game's threads, hos_reserved_cpus: its last physical one)
-    // (longshot) Windows: its ideal processor there, and free to go to the other cores of the fastest kind when another
-    // program's thread takes it: the game's threads are kept off the core, other programs' are not. Kept to the core alone, a
-    // thread at priority 15 (Intel's PresentMon service, which the Intel Graphics Software overlay runs) took its one usable
-    // logical processor for 30-40 ms at a time (Windows had parked the other) and the replay waited, ready to run, until it was
-    // done: 14-37 frames over 40 ms in each 40 s run in Castle Town's market on an i5-13600K with an Arc B580, none with the
-    // thread free to move. (Elsewhere than on Windows: the reserved core alone)
     if (host->reserved_cpus) {
-        if (const uint64_t m = host->reserved_cpus()) {
-            uint64_t use = m;
-#ifdef _WIN32
-            {
-                DWORD_PTR proc = 0, sys = 0;
-                if (!GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys)) proc = 0;
-                use |= fastest_kind_cpus() & (uint64_t)proc;
-            }
-#endif
-            // (longshot) Windows refuses a mask with a processor outside the process's, and the thread stays where it was:
-            // the log says so, not the placement it did not get (hos_reserved_cpus keeps to the process's cores; a
-            // HOS_RESERVE_CORE_MASK outside them still gets here)
-            if (!SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)use)) {
-                logf("vk: the replay thread was NOT kept to logical processors %#llx (error %lu): it runs where the process "
-                     "may, beside the game's threads", (unsigned long long)use, (unsigned long)GetLastError());
-            } else {
-#ifdef _WIN32
-                if (use != m) SetThreadIdealProcessor(GetCurrentThread(), (DWORD)(63 - __builtin_clzll(m)));
-#endif
-                logf("vk: the replay thread runs on logical processors %#llx, kept from the game's threads%s", (unsigned long long)m,
-                     use != m ? " (its ideal processor there; free to go to the other fastest cores when another program takes it)" : "");
-                if (use != m) logf("vk: the replay thread may run on logical processors %#llx", (unsigned long long)use);
-            }
-        }
+        if (const uint64_t m = host->reserved_cpus()) rt_place(m);
     }
     // (longshot, the render thread) A present that comes while a queue is stopped at a wait for an event the CPU signals is
     // held until that signal's job, RX_VK_HOLD_MS at most. OoT submits its presentation queue's work before the frame's data

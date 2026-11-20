@@ -567,7 +567,12 @@ int modrt_call_ex(ModRt *m, JSValueConst fn, JSValueConst this_val, int argc, JS
         JS_FreeValue(m->cx, r);
     }
     if (own_throw) ok = 1;   /* (its jobs and budget are still looked at below) */
+    /* (longshot/mods caller() is an export's synchronous part's, docs/modding/mods-together.md: what runs after its first
+       await is a job, outside the call, even when it runs before this returns) */
+    const char *caller = m->caller;
+    m->caller = NULL;
     if (ok && !m->interrupted) ok = run_jobs(m, what, sizeof what);
+    m->caller = caller;
     if (ok && m->rejected_more && !m->nrejected) {
         snprintf(what, sizeof what, "%d promises were rejected and nothing handled them", m->rejected_more);
         ok = 0;

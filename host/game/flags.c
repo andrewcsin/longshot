@@ -26,6 +26,10 @@ int game_peek(uint64_t a, void *dst, size_t n) {
     memcpy(dst, p, n);
     return 1;
 }
+int game_peek_at(uint64_t base, uint64_t off, void *dst, size_t n) {
+    if (off > UINT64_MAX - base) return 0;   /* (base + off would wrap: never p + off <= end, which wraps too) */
+    return game_peek(base + off, dst, n);
+}
 static uint64_t flag_u64(uint64_t a) {
     uint64_t v = 0;
     return game_peek(a, &v, 8) ? v : 0;

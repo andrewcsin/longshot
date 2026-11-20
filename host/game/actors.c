@@ -83,33 +83,35 @@ static int find_address(uint64_t address) {
     return -1;
 }
 
-static float read_f32(uint64_t a, int *ok) {
+static float read_f32(uint64_t base, uint64_t off, int *ok) {
     float v = 0;
-    if (!game_peek(a, &v, 4)) *ok = 0;
+    if (!game_peek_at(base, off, &v, 4)) *ok = 0;
     return v;
 }
 
 /* its type, position and life, read now (bounded reads; a value that cannot be one is left out), and its components' and
-   life component's addresses */
+   life component's addresses. Every pointer read from the actor is offset with game_peek_at: an actor caught half built or
+   half torn down has garbage there (0xFFFFFFFFFFFFFFFF), which must not wrap round to a low address */
 static void read_actor(GameActor *a, unsigned features, uint64_t *components_out, uint64_t *life_out) {
     const uint64_t actor = a->address;
     uint64_t components = 0, life = 0;
     a->have = 0;
-    if (game_peek(actor + GAME_ACTOR_COMPONENTS_AT, &components, 8) && components)
-        game_peek(components + GAME_ACTOR_LIFE_COMPONENT_AT, &life, 8);
+    if (game_peek_at(actor, GAME_ACTOR_COMPONENTS_AT, &components, 8) && components &&
+        !game_peek_at(components, GAME_ACTOR_LIFE_COMPONENT_AT, &life, 8))
+        life = 0;
     *components_out = components, *life_out = life;
     a->type[0] = 0;
     if (life) game_life_type(life, a->type, sizeof a->type);
     int ok = 1;
-    for (int k = 0; k < 3; k++) a->pos[k] = read_f32(actor + GAME_ACTOR_POS_AT + 4u * (unsigned)k, &ok);
+    for (int k = 0; k < 3; k++) a->pos[k] = read_f32(actor, GAME_ACTOR_POS_AT + 4u * (unsigned)k, &ok);
     for (int k = 0; k < 3 && ok; k++) ok = isfinite(a->pos[k]) && fabsf(a->pos[k]) <= 1e6f;
     if (ok) a->have |= GAME_ACTOR_POS;
     if (life && (features & GAME_ACTORS_LIFE)) {
         uint64_t p = 0;
         int32_t v = 0;
-        if (game_peek(life + GAME_LIFE_CURRENT_AT, &p, 8) && p && game_peek(p + 8, &v, 4) && v >= 0)
+        if (game_peek_at(life, GAME_LIFE_CURRENT_AT, &p, 8) && p && game_peek_at(p, 8, &v, 4) && v >= 0)
             a->life = v, a->have |= GAME_ACTOR_HAS_LIFE;
-        if (game_peek(life + GAME_LIFE_MAX_AT, &p, 8) && p && game_peek(p + 8, &v, 4) && v >= 0)
+        if (game_peek_at(life, GAME_LIFE_MAX_AT, &p, 8) && p && game_peek_at(p, 8, &v, 4) && v >= 0)
             a->max_life = v, a->have |= GAME_ACTOR_HAS_MAX_LIFE;
     }
 }

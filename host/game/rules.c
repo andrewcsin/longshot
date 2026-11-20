@@ -84,8 +84,8 @@ uint32_t game_life_type(uint64_t component, char *name, int cap) {
     uint64_t resource = 0;
     char buf[64];
     if (name && cap > 0) name[0] = 0;
-    if (!component || !game_peek(component + GAME_LIFE_RESOURCE_AT, &resource, 8) || !resource ||
-        !game_peek(resource + GAME_RESOURCE_NAME_AT, buf, sizeof buf))
+    if (!component || !game_peek_at(component, GAME_LIFE_RESOURCE_AT, &resource, 8) || !resource ||
+        !game_peek_at(resource, GAME_RESOURCE_NAME_AT, buf, sizeof buf))
         return 0;
     /* (an actor's type name: a word of letters, digits and _ the game names actors with; anything else is not a name,
        as a freed or torn record's bytes would be) */
@@ -127,7 +127,7 @@ uint32_t hos_rules_life(Ctx *c, const void *table, uint64_t target, uint64_t lif
     last.set = 0;
     if (!t || next >= old || !hit) return next;
     uint64_t at = 0, vtable = 0;
-    if (!game_peek(target + GAME_LIFE_CURRENT_AT, &at, 8) || !at || life != at + 8) return next;
+    if (!game_peek_at(target, GAME_LIFE_CURRENT_AT, &at, 8) || !at || at > UINT64_MAX - 8 || life != at + 8) return next;
     char name[GAME_RULE_TYPE_NAME];
     const uint32_t type = game_life_type(target, name, sizeof name);
     if (!type) return next;
@@ -135,11 +135,11 @@ uint32_t hos_rules_life(Ctx *c, const void *table, uint64_t target, uint64_t lif
     const int player = game_peek(target, &vtable, 8) && vtable == GAME_LIFE_VTABLE && !strcmp(name, "Player");
     if (player ? !t->taken : !t->dealt) return next;
     uint8_t flags = 0;
-    const int from = game_peek(target + GAME_LIFE_FROM_PLAYER_AT, &flags, 1)
+    const int from = game_peek_at(target, GAME_LIFE_FROM_PLAYER_AT, &flags, 1)
                          ? ((flags & 1) ? GAME_RULE_FROM_PLAYER : GAME_RULE_FROM_OTHER) : -1;
     uint64_t maxp = 0;
     int32_t max = 0;
-    const int64_t cap = game_peek(target + GAME_LIFE_MAX_AT, &maxp, 8) && maxp && game_peek(maxp + 8, &max, 4) && max >= 0
+    const int64_t cap = game_peek_at(target, GAME_LIFE_MAX_AT, &maxp, 8) && maxp && game_peek_at(maxp, 8, &max, 4) && max >= 0
                             ? (int64_t)max : -1;
     const int64_t q = game_rules_hit(t->rules, (int)t->n, player, type, from, hit);
     if (q < 0) return next;   /* (no rule matched: the game's life, and the Debug tab scales the game's hit) */

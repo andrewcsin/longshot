@@ -225,6 +225,36 @@ int main(void) {
     updated(6);
     poll();
     CHECK(strstr(said, "spawned Enemy_Keese") && game_actors_count() == 1);
+    /* actors caught half built or half torn down (a working spawner's notes: garbage names and 0xFFFFFFFFFFFFFFFF
+       component pointers): every pointer the walk reads is offset with game_peek_at, which refuses a sum that wraps, so
+       nothing is read from where a wrapped address would land; they are listed with no type and no life, never a crash */
+    {
+        uint64_t v = 0;
+        CHECK(!game_peek_at(~0ull, 8, &v, 8) && !game_peek_at(~0ull - 4, 8, &v, 8) && !game_peek_at(8, ~0ull - 4, &v, 8));
+        actor(10, NULL, -1, -1);
+        CHECK(game_peek_at(ACTOR(10), 0, &v, 8) && v == GAME_ACTOR_VTABLE);
+        put64(ACTOR(10) + GAME_ACTOR_COMPONENTS_AT, ~0ull);   /* (its components: all ones) */
+        actor(11, "Enemy_Torn", 4, 4);
+        put64(ACTOR(11) + 0x1000 + GAME_ACTOR_LIFE_COMPONENT_AT, ~0ull - 3);   /* (its life component: past the end) */
+        actor(12, "Enemy_Half", 4, 4);
+        put64(ACTOR(12) + 0x2000 + GAME_LIFE_RESOURCE_AT, ~0ull - GAME_RESOURCE_NAME_AT + 1);   /* (its resource) */
+        put64(ACTOR(12) + 0x2000 + GAME_LIFE_CURRENT_AT, ~0ull - 7);   /* (its life's parameter: + 8 wraps to 0) */
+        put64(ACTOR(12) + 0x2000 + GAME_LIFE_MAX_AT, ~0ull);
+        actor(13, "Enemy_Garbled", 4, 4);
+        static const unsigned char garbage[8] = {0xff, 0x01, 'a', 'b', 0x7f, '-', '?', 0};
+        memcpy(hos_guest_range(ACTOR(13) + 0x2000 + 0x800 + GAME_RESOURCE_NAME_AT, 8), garbage, sizeof garbage);
+        updated(6), updated(10), updated(11), updated(12), updated(13);
+        poll();
+        const GameActor *t10 = of(10), *t11 = of(11), *t12 = of(12), *t13 = of(13);
+        CHECK(t10 && t11 && t12 && t13);
+        CHECK(!t10->type[0] && !(t10->have & (GAME_ACTOR_HAS_LIFE | GAME_ACTOR_HAS_MAX_LIFE)) && (t10->have & GAME_ACTOR_POS));
+        CHECK(!t11->type[0] && !(t11->have & (GAME_ACTOR_HAS_LIFE | GAME_ACTOR_HAS_MAX_LIFE)));
+        CHECK(!t12->type[0] && !(t12->have & (GAME_ACTOR_HAS_LIFE | GAME_ACTOR_HAS_MAX_LIFE)));
+        CHECK(!t13->type[0]);   /* (a name of bytes no type has: not a name) */
+        /* and the life rule's reader of the same records (host/game/rules.c): no type, so the game's own hit */
+        CHECK(!game_life_type(~0ull, NULL, 0) && !game_life_type(ACTOR(12) + 0x2000, NULL, 0));
+    }
+
     puts("PASS: the actor service's record, list, handles and events over made-up actors");
     return 0;
 }

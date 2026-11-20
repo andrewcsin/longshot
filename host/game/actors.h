@@ -1,5 +1,5 @@
 /* The game's live actors (host/game/actors.c): which exist, their type, place and life, as host code and the script API's
-   `longshot/actors` (host/modapi/actors.c) see them. What is known of the game's actors and how: docs/actors.md. In short:
+   `longshot/actors` (host/modapi/actors.c) see them. What is known of the game's actors and how: docs/dev/reference/actors.md. In short:
 
      - every actor Link meets is a GameActor (the class the game registers by that name; Link is one too), and each frame
        the game calls one GameActor method per actor (f_82c3d740), on its job threads. The hook site actors.update at its

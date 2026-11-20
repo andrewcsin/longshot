@@ -2,7 +2,7 @@
 
 How this game keeps its live actors, where it writes an actor's life when it is hit, what Longshot can see there, and
 what the actor service and the damage rules built on that do. For contributors; mod authors want
-[Actors](modding/actors.md) and [Rules](modding/rules.md). This is the research behind the Modding API plan's M7 pieces
+[Actors](../../modding/actors.md) and [Rules](../../modding/rules.md). This is the research behind the Modding API plan's M7 pieces
 for data rules and actors (the spec's 8.2, 9.3 and 18, the enemy editor), done as [items.md](items.md) was for items:
 read from the game's code and lifted C on a PC that has the dump, and from Longshot's own code that already touches
 actors (the Debug tab's Damage taken and heart protection, Link's update). **Nothing here has been run in the game**;
@@ -140,7 +140,7 @@ all most writes cost. A lowering write then loads the table's pointer (relaxed);
 count itself a reader and call `hos_rules_life`. That checks the write is the component's life (the address), reads the
 type (an unreadable one leaves the write as the game had it: never taken for another actor), tells Link (the
 component's class and the name `Player`) from the rest, and reads the source bit and the maximum;
-`game_rules_life_apply` combines the rules ([rules.md](modding/rules.md#how-rules-combine)). A hit of 0 (the clamp of a
+`game_rules_life_apply` combines the rules ([rules.md](../../modding/rules.md#how-rules-combine)). A hit of 0 (the clamp of a
 life above its maximum) is never changed. `tests/test_game_rules.py` checks it over made-up components built from the
 offsets written out (so a wrong offset in `rules.h` fails), the template's C compiled as the lift emits it.
 

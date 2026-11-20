@@ -3,7 +3,7 @@
 The site rules.lifeHit (game/<build>/sites.toml, nx2/hooks.py's life_rules_hit) and the hook site player.lifeHit (the
 Debug tab's, its callback host/oot_sites.c hos_site_life_hit) both sit before f_804bd8c0's first compare-and-swap, the
 rule first in the table, so first in the lifted C (several before sites at one instruction run in the table's order:
-docs/hooks.md). The callback scales the hit the rules made (host/game/rules.c hos_rules_hit), so the two compose as
+docs/dev/reference/hooks.md). The callback scales the hit the rules made (host/game/rules.c hos_rules_hit), so the two compose as
 docs/modding/rules.md says: the rules, then the Debug tab's Half, Double or Quadruple, then heart protection.
 tests/rules_debug_damage_test.c compiles the rule's line and the site's hook as the lift emits them, with the callback as
 host/oot_sites.c has it, over host/game/rules.c and host/oot_damage.c, and checks every old life and hit for rules with a

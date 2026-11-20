@@ -1,4 +1,4 @@
-/* (longshot) Mods' network engine and the game's link to it: what host/broker_net.h promises, docs/broker-net.md explains.
+/* (longshot) Mods' network engine and the game's link to it: what host/broker_net.h promises, docs/dev/reference/broker-net.md explains.
 
    One engine serves one channel: the game's link. It reads the game's messages (host/broker_net_frame.h) on one thread,
    keeps each mod's grant, and runs every connection on a thread of its own, which does the connection's I/O with the

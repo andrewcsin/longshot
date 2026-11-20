@@ -454,7 +454,7 @@ void modrt_claims_note(const char *id, char *out, size_t cap);
 /* (loader.c) The id of a running or starting mod other than except_id whose manifest declares the claim, or NULL */
 const char *modrt_claim_declarer(const char *claim, const char *except_id);
 
-/* ---- input and camera (input.c, camera.c): longshot/input, longshot/camera and game.pause (docs/input.md, camera.md) ----
+/* ---- input and camera (input.c, camera.c): longshot/input, longshot/camera and game.pause (docs/dev/reference/mods-input.md, camera.md) ----
 
    The API's halves; the game's halves below are services_input.c's over host/game/pad.h and camera.h (in the game-free
    tests, tests/modrt_test.c's scripted game). Called on the game's main thread at the acquire phase. With no mod that uses

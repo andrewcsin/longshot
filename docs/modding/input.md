@@ -4,7 +4,7 @@
 change what the game reads (a filter), press buttons for the player, rumble the controller, and take the mouse for its own
 window or camera. The design is the spec's 9.9; [the reference](reference.md#longshotinput) has every member;
 [`turbo-remap`](../../modapi/examples/turbo-remap) and [`photo-mode`](../../modapi/examples/photo-mode) are worked
-examples. How it works inside the game is [docs/input.md](../input.md).
+examples. How it works inside the game is [docs/dev/reference/mods-input.md](../dev/reference/mods-input.md).
 
 | Permission | Allows |
 |---|---|

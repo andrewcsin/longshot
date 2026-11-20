@@ -329,7 +329,7 @@ declare module "longshot/ui" {
    * Hides the game's own HUD (hearts, buttons, map) until the handle is released (`release()`, a `using` block's end, the
    * mod's stop): a photo mode's. Needs `camera.write`.
    *
-   * @throws {NotAvailableError} on a game build that cannot hide its HUD for a mod (every build of API 0.1: docs/camera.md)
+   * @throws {NotAvailableError} on a game build that cannot hide its HUD for a mod (every build of API 0.1: docs/dev/reference/camera.md)
    * @throws {PermissionError} without camera.write
    */
   export function hideGameHud(): Handle;

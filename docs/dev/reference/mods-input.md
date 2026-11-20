@@ -2,7 +2,7 @@
 
 How the controller reaches the game in Longshot, where the engine already changes it, and what the script mods' input
 service (`longshot/input`, spec 9.9) is built on. For contributors; mod authors want
-[the input guide](modding/input.md). The code is `host/nn_hid.c` (the game's reads), `host/game/pad.c` (the mods' side
+[the input guide](../../modding/input.md). The code is `host/nn_hid.c` (the game's reads), `host/game/pad.c` (the mods' side
 of those reads), `host/modapi/input.c` (the API) and `host/modapi/services_input.c` (between the two).
 
 Nothing here has been run in the game yet: it is read from Longshot's own code. What a game run has to confirm is
@@ -15,7 +15,7 @@ go to one HLE, `npad_states` in `host/nn_hid.c`). Each state is 0x28 bytes: a sa
 (±32767 an axis, y up) and the attributes (connected only for npad No.1; the style is always FullKey).
 
 **It is not read once a frame.** `npad_states` builds the state anew at every call (`read_input`), and the game calls it
-from its main thread and from its job workers, in the middle of a frame (docs/control.md). Only the raw pads are cached,
+from its main thread and from its job workers, in the middle of a frame (docs/dev/reference/control-bridge.md). Only the raw pads are cached,
 for 2 ms (`pads_read`). So there is no one "frame's controller" in the game; there is every read.
 
 `read_input` puts together, in this order (buttons ORed, each stick axis the largest deflection):

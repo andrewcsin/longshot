@@ -1,6 +1,6 @@
 /* The game's halves of longshot/input, longshot/camera and game.pause (host/modapi/input.c and camera.c are the API's), over
    host/game/pad.h, host/game/camera.h and the host's controller and mouse (host/nn_hid.c, host/pad_sdl.c, host/display.c).
-   docs/input.md and docs/camera.md say where each comes from. The game-free tests (tests/modrt_test.c) put a scripted game
+   docs/dev/reference/mods-input.md and docs/dev/reference/camera.md say where each comes from. The game-free tests (tests/modrt_test.c) put a scripted game
    in this file's place.
 
    Features (modapi/schema, has()):
@@ -12,7 +12,7 @@
                                 the build whose camera Longshot knows: the free camera's site (nx2/oot_patches.py
                                 patch_view) and the field of view's (nx2/oot_fov.py) are only lifted for it; game.state's
                                 mode, read from its flags, says it is that build
-     game.pause                 absent: no point where the game can be held still safely is known yet (docs/camera.md) */
+     game.pause                 absent: no point where the game can be held still safely is known yet (docs/dev/reference/camera.md) */
 #include "modrt_internal.h"
 
 #include <string.h>

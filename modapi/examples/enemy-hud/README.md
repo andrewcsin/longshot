@@ -22,4 +22,4 @@ node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/enemy-hu
 ```
 
 In the game the list is what the game updated in its last frame: an enemy frozen out of range for three frames leaves
-it and comes back with a new key ([docs/actors.md](../../../docs/actors.md)).
+it and comes back with a new key ([docs/dev/reference/actors.md](../../../docs/dev/reference/actors.md)).

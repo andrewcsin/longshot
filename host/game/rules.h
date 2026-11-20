@@ -7,7 +7,7 @@
    and, for a write that lowers a life while one is published, calls hos_rules_life with the actor's life component, the
    life loaded, the life the game is about to write and the hit. A write that does not lower a life (every actor's, every
    frame, most frames) costs one compare; one that does, with no table, a load more. What the damage path is, and how
-   sure each part is: docs/actors.md.
+   sure each part is: docs/dev/reference/actors.md.
 
    The Debug tab's Damage taken, at the same write after the rule (the site player.lifeHit, host/oot_sites.c), scales the
    hit the rules made, not the game's: hos_rules_hit gives it that hit (the rules first, then the Debug tab's scale, then
@@ -30,7 +30,7 @@
 #define LONGSHOT_GAME_RULES_H
 #include <stdint.h>
 
-/* the function whose two life writes the rules' sites are at (build e0f3ccfa: docs/actors.md) */
+/* the function whose two life writes the rules' sites are at (build e0f3ccfa: docs/dev/reference/actors.md) */
 #define GAME_RULES_LIFE_APPLY 0x804bd8c0ULL
 
 /* an actor's life component, as this build lays it out (the event query QueryActorLife reads the first two) */
@@ -39,7 +39,7 @@
 #define GAME_LIFE_RESOURCE_AT 0x10    /* the actor's resource record; its name, inline, at +0x58 ("Player") */
 #define GAME_LIFE_FROM_PLAYER_AT 0x1370   /* bit 0: this frame's hit came from Link (set before the damage's write; the
                                              apply copies it to +0x18b8 after the write, which
-                                             QueryGetLastInternalDamageIsDamagedFromPlayer reads: docs/actors.md) */
+                                             QueryGetLastInternalDamageIsDamagedFromPlayer reads: docs/dev/reference/actors.md) */
 #define GAME_RESOURCE_NAME_AT 0x58
 #define GAME_RULE_TYPE_NAME 64        /* an actor type's name read, its NUL included */
 #define GAME_LIFE_VTABLE 0x84b6c460ULL    /* the life component's class (Link's and the others') */

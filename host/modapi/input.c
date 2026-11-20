@@ -1,6 +1,6 @@
 /* longshot/input (Modding API spec 9.9): the API's half of the controller for script mods. The game's half is
    services_input.c (host/game/pad.h over host/nn_hid.c, the rumble of host/pad_sdl.c, the mouse of host/display.c);
-   docs/input.md says where each piece comes from, docs/modding/input.md is the authors' guide.
+   docs/dev/reference/mods-input.md says where each piece comes from, docs/modding/input.md is the authors' guide.
 
      input.action(setting)       a keybind setting of the mod's manifest (input.read: it reads a key): its key (the
                                  setting's value) or its controller chord ("pad") held. Evaluated once a frame, after

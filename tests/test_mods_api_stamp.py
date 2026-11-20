@@ -1,5 +1,5 @@
 """Game-free: the build stamps the script mods' API version into longshot_version.txt (mods_api=<major.minor>), which the
-launcher reads to leave out mods this game would turn off (docs/mods.md, "What the build stamps for the launcher").
+launcher reads to leave out mods this game would turn off (docs/dev/reference/mods.md, "What the build stamps for the launcher").
 
 Checks that nx2/make_game.py's mods_api_version reads host/modapi/longshot_api.h's LSAPI_VERSION (and that it is the
 schema's version, modapi/schema/api.toml), says None without the header, and that the stamp's writer writes the line

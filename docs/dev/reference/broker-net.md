@@ -1,7 +1,7 @@
 # Mods' network engine
 
 How script mods reach the network (the Modding API spec, sections 9.4 and 12.7). For contributors; mod authors want
-[the `longshot/net` guide](modding/net.md). The code is `host/broker_net.c` (the engine and the game's link to it),
+[the `longshot/net` guide](../../modding/net.md). The code is `host/broker_net.c` (the engine and the game's link to it),
 `host/broker_net.h` (what the game calls) and `host/broker_net_frame.h` (the messages, plain C); the game's side of
 `longshot/net` (the mods' grants, limits and promises) is `host/modapi/net.c`. `tests/test_broker_net.py` checks the
 messages and the rules.

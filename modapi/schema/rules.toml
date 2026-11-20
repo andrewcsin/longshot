@@ -2,7 +2,7 @@
 # every running mod's rules at the frame's serial point and publishes it to the game, which applies it in C at its own
 # sites (host/game/rules.h). Damage is the first: rules.damageTaken and rules.damageDealt, the two bindings of
 # DamageRules (types.toml). items.rewards (a reward table) comes later: the game's placement of a chest's reward was not
-# found yet (docs/items.md).
+# found yet (docs/dev/reference/items.md).
 
 [namespace]
 name = "rules"

@@ -54,16 +54,16 @@ host/modapi/storage.c, storage.h        longshot/storage (the Store's services):
                                          following the game's save slots (host/nn_fs.c, hos_main.c tell it; storage.md)
 host/modapi/writes.c                     the writes' lsapi_impl_*: the deny list, kinds and ranges, the queue made after
                                          update (modrt_writes_apply), the trace
-host/modapi/items.c                      items: their events, the mods' grants and their queue (docs/items.md)
+host/modapi/items.c                      items: their events, the mods' grants and their queue (docs/dev/reference/items.md)
 host/modapi/input.c, camera.c            longshot/input and longshot/camera, game.pause: actions, filters, presses, rumble,
-                                         the pointer, the camera override (docs/input.md, docs/camera.md)
+                                         the pointer, the camera override (docs/dev/reference/mods-input.md, docs/dev/reference/camera.md)
 host/modapi/claims.c                     claims at run time (spec 9.8): camera, input.pad; the Mods tab's note
 host/modapi/services_input.c             their game halves, over host/game/pad.h and camera.h
 host/modapi/loader.c                     manifests, the resolver, grants, packages, the acquire phase
 host/modapi/ui_module.c, ui_js.h         the modules the host ships as JavaScript, made at the first import (ui_js.h generated)
 host/modapi/together.c, together.h,     longshot/mods (exports, events, registries), claims, longshot/worker and longshot/net's
   claims.c, worker.c, net.c, together_js.h  game side (mods-together.md, workers.md, net.md; together_js.h generated)
-host/broker_net.c, broker_net.h,         the network engine longshot/net uses, and its messages (docs/broker-net.md)
+host/broker_net.c, broker_net.h,         the network engine longshot/net uses, and its messages (docs/dev/reference/broker-net.md)
   broker_net_frame.h
 modapi/together/runtime.js, *.d.ts       longshot/mods, longshot/net and longshot/worker in JavaScript, and their types
 third_party/quickjs-ng/                  the interpreter, unmodified, with its PROVENANCE.md
@@ -84,8 +84,8 @@ Why these names:
 - **`host/modapi/`** holds the runtime adapter (QuickJS, piece 3) and the loader (piece 4), beside the header they
   include: one subsystem in new files. host/mods.c calls the loader for the folders and packages with `mod.json` it
   finds, and nothing else of the host calls it. The game services themselves go to `host/game/` (M3), as the spec says.
-- **`docs/modding/`** gathers every page for mod authors; the existing [mods.md](../mods.md) and
-  [using-mods.md](../using-mods.md) stay where other pages link to them.
+- **`docs/modding/`** gathers every page for mod authors; the loader's contract, [mods.md](../dev/reference/mods.md),
+  and the players' [using-mods.md](../user/using-mods.md) stay with the developers' and the players' pages.
 - Not `gen/`: the repository ignores `gen/` (it is the lifter's output).
 
 ## Generated files
@@ -677,12 +677,12 @@ return wrapped in `Promise`, as dependents see them (`lib/declarations.js`). The
 | 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`: JavaScript, [Modules implemented in JavaScript](#modules-implemented-in-javascript)) | `ui.*` | M4 pieces 6 and 7 | The modules are here; the permissions `ui.hud`, `ui.window`, `ui.settings` arrive with a schema user (the host checks them at mount), and the settings registry (`native.settings`) with the settings service |
 | 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | **Done** (writes.md). Checked at the call, made after `update` (reads within a frame see its snapshot); `player.set` takes a record (`PlayerChanges`) |
 | 8.2 | `once()`/`next()` and intercepting filters on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority). Events filtered by value (`filter`) are in |
-| 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | **In** for damage ([rules.md](rules.md), [docs/actors.md](../actors.md)): a rule is an options record argument (records inside it), the host makes one table per site and the game applies it in C (an inline table rule, [hooks.md](../hooks.md#inline-data-rules)); `rewards` and `actorLife` later |
-| 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/items.md](../items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers `queued`/`known`: a Promise result (`async = true`) waits for the bindings to have one; `items.rewards` is a data rule (below) |
+| 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | **In** for damage ([rules.md](rules.md), [docs/dev/reference/actors.md](../dev/reference/actors.md)): a rule is an options record argument (records inside it), the host makes one table per site and the game applies it in C (an inline table rule, [hooks.md](../dev/reference/hooks.md#inline-data-rules)); `rewards` and `actorLife` later |
+| 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/dev/reference/items.md](../dev/reference/items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers `queued`/`known`: a Promise result (`async = true`) waits for the bindings to have one; `items.rewards` is a data rule (below) |
 | 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | **In** for reading ([actors.md](actors.md)): the first handles (`Actor`, and `Rule`), a list of records, filtered events. A handle that is gone answers null and false rather than throwing `StaleHandleError` (a game object's: [Handles](#handles)); `actors.write` (spawn, life, position) waits for a safe write point |
 | 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | **In** ([input.md](input.md)): handles that the mod releases, and the first [filter](#filters); the filter needs no site (plan S1) |
 | 9.10 | `camera` | `state.read`, `camera.write` | M7 piece 6 | **In** ([camera.md](camera.md)). Spec 12.4's `camera.control`, named for what it changes as `state.write` is |
-| 9.4 | `net` (`longshot/net`: JavaScript) | `net:<origin>`, `net:*`, `net.lan` | M7 | **In** ([net.md](net.md)). The permission grammar has its pattern form (`net:<origin>`); the network is the engine of `host/broker_net.h`, the broker's once the sandbox branch joins ([broker-net.md](../broker-net.md)) |
+| 9.4 | `net` (`longshot/net`: JavaScript) | `net:<origin>`, `net:*`, `net.lan` | M7 | **In** ([net.md](net.md)). The permission grammar has its pattern form (`net:<origin>`); the network is the engine of `host/broker_net.h`, the broker's once the sandbox branch joins ([broker-net.md](../dev/reference/broker-net.md)) |
 | 9.8 | `mods` (`longshot/mods`: JavaScript) | none | M7 | **In** ([mods-together.md](mods-together.md)): exports (`"mod:<id>"`), events, registries, claims; values cross as the value model |
 | 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log` and `longshot/worker` |
 | 9.7 | `session` | `session` | M9 | |

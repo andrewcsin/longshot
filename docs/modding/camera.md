@@ -3,7 +3,7 @@
 `longshot/camera` lets a mod read the camera the game draws with each frame, and set a view in its place: a photo mode, a
 replay camera, a first-person view. The design is the spec's 9.10; [the reference](reference.md#longshotcamera) has every
 member; [`photo-mode`](../../modapi/examples/photo-mode) is a worked example. How it works inside the game is
-[docs/camera.md](../camera.md).
+[docs/dev/reference/camera.md](../dev/reference/camera.md).
 
 | Permission | Allows |
 |---|---|
@@ -69,7 +69,7 @@ try { hud = hideGameHud(); } catch (e) { if (!(e instanceof NotAvailableError)) 
 ```
 
 Both are handles (released by `release()`, a `using` block's end, or the mod's stop). **Neither exists in a game build
-yet**: no point where the game can be held still safely, and no switch of the game's HUD, is known (docs/camera.md). So
+yet**: no point where the game can be held still safely, and no switch of the game's HUD, is known (docs/dev/reference/camera.md). So
 `has("game.pause")` is false and `game.pause()` throws `NotAvailableError`, and so does `hideGameHud()`. Write a photo mode
 that works without them, as the example does; it pauses and hides the HUD on the first build that can.
 

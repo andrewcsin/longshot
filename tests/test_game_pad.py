@@ -1,12 +1,12 @@
-"""The script mods' hooks in the game's controller read and view (host/game/pad.c, host/game/camera.c; docs/input.md,
-docs/camera.md), game-free:
+"""The script mods' hooks in the game's controller read and view (host/game/pad.c, host/game/camera.c; docs/dev/reference/mods-input.md,
+docs/dev/reference/camera.md), game-free:
 
 - tests/game_pad_test.c compiles both alone with a clock of its own: the pad's record of the player's read, the mods'
   replacement and consumed buttons, timed presses, the key names, and the camera's record and override, and nothing
   changed or recorded with nothing set (gate 5);
 - the mods' side runs after update and before the frame's writes (host/modapi/loader.c), and a stopped mod's handles
   and claims are given back with its runtime (host/modapi/runtime.c);
-- the hooks sit where docs/input.md and docs/camera.md say: in host/nn_hid.c npad_states after the player's own settings
+- the hooks sit where docs/dev/reference/mods-input.md and docs/dev/reference/camera.md say: in host/nn_hid.c npad_states after the player's own settings
   (the frame-step stub) and before the stick directions; in host/hos_main.c hos_oot_free_view before the free camera;
   in host/oot_fov.c after the menu's scale, and with nothing watched and the menu at 100% no camera memory is read.
 

@@ -1,5 +1,5 @@
 /* (longshot) The messages of mods' network between the game and its engine (host/broker_net.h, host/broker_net.c,
-   docs/broker-net.md), as plain C: their frames, the reassembly of a message from its frames, and each message's fields.
+   docs/dev/reference/broker-net.md), as plain C: their frames, the reassembly of a message from its frames, and each message's fields.
    tests/test_broker_net.py builds this header alone and gives it malformed, oversized and out-of-order frames.
 
    The net channel is a channel of its own (in the broker, after the join, a socket pair of its own; in the game, a pair

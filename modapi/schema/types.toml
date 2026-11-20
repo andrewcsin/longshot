@@ -182,7 +182,7 @@ the start, so what it gains later is a new field, not a new argument; a field th
 ArgumentError."""
 fields = []
 
-# ---- items (docs/items.md has where each comes from in the game) ----
+# ---- items (docs/dev/reference/items.md has where each comes from in the game) ----
 
 [[enum]]
 name = "ItemReason"
@@ -300,7 +300,7 @@ doc = """Which hits a rule applies to: every field given must hold (a field left
 the game's own, before any rule changed it."""
 fields = [
   { name = "target", type = "string", doc = "The hit actor's type, by the game's own name (an actor's `type`, such as `Enemy_Octorok`). Link is `Player`." },
-  { name = "sourceKind", type = "DamageSourceKind", doc = "Who dealt it, as the game marks the hit (read from its code, not confirmed by a run yet: docs/actors.md)." },
+  { name = "sourceKind", type = "DamageSourceKind", doc = "Who dealt it, as the game marks the hit (read from its code, not confirmed by a run yet: docs/dev/reference/actors.md)." },
   { name = "damage", type = "DamageRange", doc = "How big the hit is." },
 ]
 
@@ -321,7 +321,7 @@ fields = [
   { name = "where", type = "DamageWhere", doc = "Which hits it applies to; left out, every hit of its side." },
 ]
 
-# ---- actors (docs/modding/actors.md; what the game gives and how sure it is: docs/actors.md) ----
+# ---- actors (docs/modding/actors.md; what the game gives and how sure it is: docs/dev/reference/actors.md) ----
 
 [[record]]
 name = "ActorFilter"
@@ -452,7 +452,7 @@ doc = "Sets the data's version number, once the mod has migrated its data to tha
 params = [{ name = "version", type = "int", doc = "The number, from 0 to 2^31 - 1." }]
 throws = ["NewerDataError"]
 
-# ---- input (docs/modding/input.md; docs/input.md has where each comes from in the host) ----
+# ---- input (docs/modding/input.md; docs/dev/reference/mods-input.md has where each comes from in the host) ----
 
 [[unit]]
 name = "Degrees"
@@ -589,7 +589,7 @@ fields = [
 mod's and has the last word, and no other mod may take the claim while it is on. Left out, false.""" },
 ]
 
-# ---- camera (docs/modding/camera.md; docs/camera.md has the host's side) ----
+# ---- camera (docs/modding/camera.md; docs/dev/reference/camera.md has the host's side) ----
 
 [[record]]
 name = "CameraState"

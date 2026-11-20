@@ -1,4 +1,4 @@
-# The module "longshot/camera": the camera (spec 9.10). Where each piece comes from in the host: docs/camera.md.
+# The module "longshot/camera": the camera (spec 9.10). Where each piece comes from in the host: docs/dev/reference/camera.md.
 
 [namespace]
 name = "camera"

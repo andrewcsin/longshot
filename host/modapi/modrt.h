@@ -17,7 +17,7 @@
         gets its own runtime, in load order, and its entry module runs.
 
    With no manifest mod, none of this is reached: no runtime, no thread, no modcache folder, and no log line of its own
-   (docs/parity-gates.md, gate 5). */
+   (docs/dev/reference/parity-gates.md, gate 5). */
 #pragma once
 #include <stddef.h>
 

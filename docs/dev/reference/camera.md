@@ -2,7 +2,7 @@
 
 Where the game builds its view, how Longshot already changes it (the free camera, the field of view, native mouse look,
 camera speed and centering), and what the script mods' camera service (`longshot/camera`, spec 9.10) is built on. For
-contributors; mod authors want [the camera guide](modding/camera.md). The code is `host/game/camera.c` (the hooks' side),
+contributors; mod authors want [the camera guide](../../modding/camera.md). The code is `host/game/camera.c` (the hooks' side),
 `host/modapi/camera.c` (the API), `host/modapi/services_input.c` (between the two), and the hooks in `host/hos_main.c`
 (`hos_oot_free_view`) and `host/oot_fov.c`.
 

@@ -191,7 +191,7 @@ at its first import of one of them (`host/modapi/ui_module.c`). It is a thin lay
 | `host/modapi/together.c` | The native object; exports and their calls, `load()`, events, registries; the together step |
 | `host/modapi/claims.c` | The claims at run time: `modrt_claim_take`/`release`/`holder`, `modrt_claims_gone`, `modrt_claims_note` (the same file and interface as the input branch's, so the two join as one) |
 | `host/modapi/worker.c` | Workers ([workers.md](workers.md)) |
-| `host/modapi/net.c` | The network, the game's side ([net.md](net.md); the engine is `host/broker_net.c`, [broker-net.md](../broker-net.md)) |
+| `host/modapi/net.c` | The network, the game's side ([net.md](net.md); the engine is `host/broker_net.c`, [broker-net.md](../dev/reference/broker-net.md)) |
 | `host/mod_manifest.c` | `exports` and `net` in mod.json ([manifest.md](manifest.md)) |
 | `tests/test_mods_together.py` | The runtime with the stub host: calls, errors, events, registries, claims, workers, the network's refusals |
 

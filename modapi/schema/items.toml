@@ -1,12 +1,12 @@
 # The module "longshot/items": what Link finds and takes, and items a mod gives (spec 8.2, 9.1). Where each piece comes
-# from in the game, what it covers and what it does not: docs/items.md. The data rule `items.rewards` and the inventory as
+# from in the game, what it covers and what it does not: docs/dev/reference/items.md. The data rule `items.rewards` and the inventory as
 # a whole come later.
 
 [namespace]
 name = "items"
 since = "0.1"
 doc = """Items: the places Link checks, the items that reach his inventory, and items a mod gives. Items and places \
-are named by the game's own names (an item's actor name, a map's name and a placement id), as docs/items.md says."""
+are named by the game's own names (an item's actor name, a map's name and a placement id), as docs/dev/reference/items.md says."""
 
 [[function]]
 name = "grant"

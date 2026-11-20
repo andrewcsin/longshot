@@ -16,7 +16,7 @@
    with an atomic exchange, no lock. Its events come back through MkwVkHost.ui_post (any thread; a short spin lock).
 
    With no script mod nothing here runs: no allocation, no snapshot; ui_snapshot is one relaxed load that returns NULL
-   (docs/parity-gates.md, gate 5). */
+   (docs/dev/reference/parity-gates.md, gate 5). */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

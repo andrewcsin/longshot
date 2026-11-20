@@ -1,4 +1,4 @@
-/* The gameplay camera, for mods (host/game/camera.c; docs/camera.md): its view as the game last built it, and a view a mod
+/* The gameplay camera, for mods (host/game/camera.c; docs/dev/reference/camera.md): its view as the game last built it, and a view a mod
    sets in its place. The game's half runs where the free camera and the field-of-view row already sit: hos_main.c's
    hos_oot_free_view (camera zero's view, after the game's own camera update: nx2/oot_patches.py patch_view) and
    host/oot_fov.c (the projection's vertical angle, nx2/oot_fov.py). host/modapi/camera.c reads and sets it at the acquire

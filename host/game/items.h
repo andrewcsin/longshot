@@ -1,7 +1,7 @@
 /* The game's items (host/game/items.c): what Link takes and checks, and the one way host code gives him an item. The
    Debug tab's Inventory page and the script runtime's `items` namespace (host/modapi/items.c) come here.
 
-   What is known of the game's item path, and how (spike S2 of the Modding API plan): docs/items.md. In short:
+   What is known of the game's item path, and how (spike S2 of the Modding API plan): docs/dev/reference/items.md. In short:
 
      - every item that reaches the pouch passes through the pouch's add (f_8112d570): name, count and the game's own
        reason (ChangeReason: PickUp, Buy, Event, Script...). Two hook sites watch it (game/<build>/sites.toml
@@ -9,7 +9,7 @@
        reached on the game's threads (worker): each add is recorded here and handed over at the next game_items_poll;
      - songs are not pouch contents: the game keeps them as IsGet.<actor> Bool flags, read here at each poll;
      - a checked place (a chest opened, a heart taken) is a Bool64bitKey flag named by the placement's 64-bit id
-       (host/oot_heart_containers.c reads one for each boss heart). The game's setter was not found (docs/items.md), so the
+       (host/oot_heart_containers.c reads one for each boss heart). The game's setter was not found (docs/dev/reference/items.md), so the
        container is compared with its copy from the last poll: each flag that went from 0 to 1 is a check;
      - a save loaded puts the flags back as that save had them: a lasting flag (one the game never resets by itself)
        going from 1 to 0, or the container itself replaced, says so (GameItemsSink.reloaded).
@@ -38,7 +38,7 @@ enum {
 };
 unsigned game_items_features(void);
 
-/* The game's ChangeReason, in its order (the names it compares an event's "Reason" with: docs/items.md), then Longshot's
+/* The game's ChangeReason, in its order (the names it compares an event's "Reason" with: docs/dev/reference/items.md), then Longshot's
    own for a song learned (a flag, not the pouch) */
 enum {
     GAME_ITEM_PICK_UP, GAME_ITEM_USE, GAME_ITEM_PUT, GAME_ITEM_BREAK, GAME_ITEM_SELL, GAME_ITEM_BUY, GAME_ITEM_BORROW,

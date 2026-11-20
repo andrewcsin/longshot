@@ -89,7 +89,7 @@ int mod_archive_find(const ModArchive *a, const char *name);
 /* 1 when mod.json is at the archive's root: a package; else 0 */
 int mod_archive_has_manifest(const ModArchive *a);
 /* 1 when there is no mod.json and a folder named romfs or exefs is one to four levels below the root (an emulator mod's
-   layout, docs/mods.md); else 0 */
+   layout, docs/dev/reference/mods.md); else 0 */
 int mod_archive_is_emulator_mod(const ModArchive *a);
 
 /* An entry's bytes, malloc'd, when it unpacks to at most max bytes (mod.json): 1, or 0 with why */

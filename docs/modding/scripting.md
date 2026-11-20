@@ -9,10 +9,10 @@
 > own name of the map until Longshot's name list exists. The permission prompt is not drawn yet
 > ([granting by hand](#running-it-in-the-game) until it is); and nothing here has been played with real mods yet.
 > While the API is 0.x, a new minor version may change or remove anything here.
-> Mods that replace the game's files work today: see [Using mods](../using-mods.md).
+> Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `8ae5dfd60b5d9b0d`).
+This guide describes API **0.1** (schema sha256 `3ca84080e5b23ae1`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.

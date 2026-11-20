@@ -4,7 +4,7 @@ How a script mod's UI gets from its script to the screen and back (the Modding A
 This page is for people working on Longshot: the host's side (`host/modapi/ui.c`, `ui.h`), the renderer's
 (`gpu/vk/vk_modui.cpp`, `gpu/vk/modui_layout.cpp`) and the contract between them and the JavaScript side (the module
 `longshot/ui`, its reconciler, `longshot/ui/jsx-runtime`, the elements and hooks), which is written against this page.
-The renderer's rules are [design.md, section 14](../design.md#14-mod-ui-in-the-renderer-as-rules).
+The renderer's rules are [design.md, section 14](../dev/reference/architecture.md#mod-ui-in-the-renderer).
 
 ```
  mod's runtime (QuickJS)            host (main thread, acquire phase)          renderer (the thread that presents)

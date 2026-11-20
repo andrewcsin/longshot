@@ -25,7 +25,7 @@
 #endif
 #include <windows.h>   /* (Windows' own, or host/posix's on Linux: SRWLOCK, CONDITION_VARIABLE, CreateThread) */
 
-#define MODWORKER_THREADS 2           /* the pool: the CPU saturates first in this game (docs/design.md) */
+#define MODWORKER_THREADS 2           /* the pool: the CPU saturates first in this game (docs/dev/reference/architecture.md) */
 #define MODWORKER_STACK ((SIZE_T)4 << 20)   /* (MODRT_STACK of it is the interpreter's, with room under it) */
 
 typedef struct Msg {

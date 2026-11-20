@@ -3,7 +3,7 @@
 Thirteen example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
 tests in the fake game and a README. They use only API 0.1 (the [reference](reference.md)), and hold no game data: map
 and flag names and placement ids in them are made up; item names are the game's own actor names, which the repository
-already holds ([items.md](../items.md)).
+already holds ([items.md](../dev/reference/items.md)).
 
 Seven are **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts`, tests in
 `test/*.test.ts`, the recommended `tsconfig.json`, a `package.json` with `typescript` (6.0.3) and the two `@longshot`

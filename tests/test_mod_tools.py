@@ -1,6 +1,7 @@
 """The longshot-mod commands lint, add, publish and dev (modapi/packages/mod-tools, docs/modding/tools.md) on mods made in a
 temporary folder: no game, no dump, no network. Runs modapi/packages/mod-tools/test/*.test.mjs with Node's test runner (Node
-22 or later on the PATH; without it, says so and passes). Also: the command's usage names every command it runs, and pack
+22 or later on the PATH; without it, says so and passes). The tests that compile TypeScript use tsc from LONGSHOT_TSC or the
+PATH (modapi/packages/mod-tools/lib/compile.js), and skip, saying so, without one. Also: the command's usage names every command it runs, and pack
 leaves out what add writes (types/, longshot-lock.json), as tests/test_mod_examples.py's copy of the list says.
 
     python -I tests/test_mod_tools.py

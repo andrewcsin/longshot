@@ -1,8 +1,11 @@
 // longshot-mod build: a TypeScript mod's src/ to the JavaScript the game loads, in dist/ (spec 7.2, 13).
 //
-// Every src/**/*.ts, .tsx and .mts (not .d.ts) becomes dist/**/*.js and .mjs (a .tsx's JSX for longshot/ui's runtime), one ES module per file, with relative imports
-// as written: a source imports `./format.js`, the name of the built file. A .js or .mjs in src/ is copied as it is.
-// Nothing is bundled, within the mod or across mods. dist/ belongs to the build: it is replaced each time.
+// Every src/**/*.ts, .tsx and .mts (not .d.ts, not a *.test.ts) becomes dist/**/*.js and .mjs (a .tsx's JSX for
+// longshot/ui's runtime), one ES module per file, with relative imports as written: a source imports `./format.js`, the
+// name of the built file. The compiler is the mod's tsc (lib/compile.js: its node_modules, else LONGSHOT_TSC, else the
+// PATH) with the mod's tsconfig.json, into a temporary folder; without one, Node's type stripping (.ts only). A .js or
+// .mjs in src/ is copied as it is. Nothing is bundled, within the mod or across mods. dist/ belongs to the build: it is
+// replaced each time. The build compiles and does not check types (tsc's noCheck): `longshot-mod check` does.
 //
 // After compiling, the built modules are linked (not run) as the game would link them, so an import that names no
 // built file, an API module this version does not have, or a name a module does not export (a type imported without
@@ -16,8 +19,10 @@
 // for the stack lines of a fault or a logged error (spec 7.2, host/modapi/sourcemap.c), and so does the fake game.
 //
 // A library mod (mod.json's "exports") also gets dist/mod.d.ts, its published declarations: each export async, as a
-// call across mods is (lib/declarations.js). The portal publishes that file with the release (spec 9.8). It needs the
-// mod's own typescript (the type checker); without it the build says so and writes none. `--check` does not compare it.
+// call across mods is (lib/declarations.js). The portal publishes that file with the release (spec 9.8). It needs tsc
+// (its declarations); without it the build says so and writes none. `--check` does not compare it.
+//
+// --check builds afresh in a temporary folder and compares that with dist/, writing nothing.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -26,14 +31,16 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { readManifest, schema } from "./fake-game.js";
 import { writeEnvTypes } from "./env-types.js";
 import { modDeclarations } from "./declarations.js";
-import { builtName, compilerFor, header, isTypeScript, isTypeScriptMod, listFiles, sourceOfBuilt } from "./compile.js";
+import { builtName, compilerFor, header, isTypeScript, isTypeScriptMod, listFiles, sourceOfBuilt, tsconfigOf,
+  tsconfigWarnings, tscEmit } from "./compile.js";
 
 /**
- * Compiles a TypeScript mod in memory.
+ * Compiles a TypeScript mod (with tsc into a temporary folder, or with Node's type stripping in memory) and reads back
+ * what it makes.
  * @returns {{compiler: string, warnings: string[], files: Map<string, string>}} files: dist-relative path ("/") ->
  *   the built text
  */
-export function compileMod(modDir, { sourceMaps = false } = {}) {
+export function compileMod(modDir, { sourceMaps } = {}) {
   modDir = path.resolve(modDir);
   const { manifest, warnings } = readManifest(modDir);
   const srcDir = path.join(modDir, "src");
@@ -45,30 +52,56 @@ export function compileMod(modDir, { sourceMaps = false } = {}) {
     throw new Error(`mod.json's "entry" is "${manifest.entry}", which the build does not make. A TypeScript mod's entry `
       + "is the built file: \"dist/main.js\" for src/main.ts");
   const compiler = compilerFor(modDir);
+  const sources = listFiles(srcDir).map((file) => ({ file, rel: path.relative(srcDir, file).split(path.sep).join("/") }))
+    .filter(({ rel }) => !/\.test\.m?[jt]sx?$/.test(rel) && !/\.d\.m?ts$/.test(rel));   // (tests and declarations are not the mod's code)
   const files = new Map();
-  for (const file of listFiles(srcDir)) {
-    const rel = path.relative(srcDir, file).split(path.sep).join("/");
-    if (/\.test\.m?[jt]sx?$/.test(rel) || /\.d\.m?ts$/.test(rel))
-      continue;   // (tests and declarations are not the mod's code)
-    const sourceRel = `src/${rel}`;
-    if (isTypeScript(file) && sourceMaps) {
+  const extra = [];
+  // what tsc wrote, or Node's type stripping makes: {code, map} per built path (map null without source maps)
+  let compiled;
+  if (compiler.kind === "tsc") {
+    const options = tsconfigOf(modDir, compiler.tsc);
+    extra.push(...tsconfigWarnings(options));
+    sourceMaps ??= options.sourceMap === true;
+    const out = tscEmit(modDir, compiler.tsc, { rootDir: srcDir, include: [path.join(srcDir, "**", "*")],
+      exclude: ["ts", "tsx", "mts"].map((e) => path.join(srcDir, "**", `*.test.${e}`)), sourceMaps, options });
+    if (out.status !== 0)
+      throw new Error(`tsc could not build ${modDir}:\n${out.diagnostics}`);
+    compiled = (rel) => {
       const built = builtName(rel);
-      const { code, map } = compiler.compileMap(fs.readFileSync(file, "utf8"), file);
+      const code = out.files.get(built);
+      if (code === undefined)
+        throw new Error(`tsc wrote no dist/${built} for src/${rel}`);
+      const map = sourceMaps ? out.files.get(`${built}.map`) : null;
+      return { code: code.replace(/\n?\/\/# sourceMappingURL=\S*\s*$/, "\n"), map: map ? JSON.parse(map) : null };
+    };
+  } else {
+    sourceMaps ??= tsconfigSourceMap(modDir);
+    compiled = (rel, file) => {
+      const text = fs.readFileSync(file, "utf8");
+      return sourceMaps ? compiler.compileMap(text, file) : { code: compiler.compile(text, file), map: null };
+    };
+  }
+  for (const { file, rel } of sources) {
+    const sourceRel = `src/${rel}`;
+    if (isTypeScript(file)) {
+      const built = builtName(rel);
+      const { code, map } = compiled(rel, file);
+      const body = header(sourceRel, compiler.name) + code + (code.endsWith("\n") ? "" : "\n");
+      if (!map) {
+        files.set(built, body);
+        continue;
+      }
       const name = built.split("/").pop();
       // (the header is one line more than the compiler wrote: the map's lines start one later)
       const source = path.relative(path.dirname(path.join(modDir, "dist", built)), file).split(path.sep).join("/");
       const out = { version: 3, file: name, sources: [source], names: map.names ?? [], mappings: `;${map.mappings}` };
-      files.set(built, header(sourceRel, compiler.name) + code + (code.endsWith("\n") ? "" : "\n")
-        + `//# sourceMappingURL=${name}.map\n`);
+      files.set(built, body + `//# sourceMappingURL=${name}.map\n`);
       files.set(`${built}.map`, JSON.stringify(out) + "\n");
-    } else if (isTypeScript(file)) {
-      const code = compiler.compile(fs.readFileSync(file, "utf8"), file);
-      files.set(builtName(rel), header(sourceRel, compiler.name) + code + (code.endsWith("\n") ? "" : "\n"));
     } else if (/\.m?js$/.test(rel)) {
       files.set(rel, fs.readFileSync(file, "utf8"));
     }
   }
-  return { compiler: compiler.name, warnings: [...warnings, ...compiler.warnings], files };
+  return { compiler: compiler.name, warnings: [...warnings, ...compiler.warnings, ...extra], files };
 }
 
 /** A module's export names, as the game's bindings make them (one namespace's members, its nested namespaces, and for
@@ -184,7 +217,7 @@ export async function build({ modDir = ".", check = false, sourceMaps, print = (
   const { manifest } = readManifest(modDir);
   if (!check)
     writeEnvTypes(modDir);   // (longshot-env.d.ts: what `requires` tells the types; --check writes nothing)
-  const { compiler, warnings, files } = compileMod(modDir, { sourceMaps: sourceMaps ?? tsconfigSourceMap(modDir) });
+  const { compiler, warnings, files } = compileMod(modDir, { sourceMaps });
   for (const w of warnings)
     print(`warning: ${w}`);
   const entryRel = path.relative(path.join(modDir, "dist"), path.join(modDir, manifest.entry)).split(path.sep).join("/");

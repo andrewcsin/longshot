@@ -8,7 +8,7 @@ are the game's own actor names, which the repository already holds ([items.md](.
 Every one is **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts` (`src/main.tsx`
 for a UI in TSX: first-mod, damage-tuner, enemy-hud, enemy-names, minimap, link-hud, memory-viewer and ui-cases), tests in
 `test/*.test.ts` typed with `satisfies Tests`, the recommended `tsconfig.json` (with `"jsx": "react-jsx"` and
-`"jsxImportSource": "longshot/ui"` for TSX), a `package.json` with `typescript` (6.0.3) and the two `@longshot`
+`"jsxImportSource": "longshot/ui"` for TSX), a `package.json` with `typescript` (7.0.2) and the two `@longshot`
 packages as devDependencies and the scripts `build`, `check`, `test` and `pack`, and `"entry": "dist/main.js"` in
 `mod.json` (seven-rupee's content module too: `src/content.ts`, `"content": "dist/content.js"`). Each `dist/` is
 committed, built from `src/` (each built file's first line says so): it is what the game loads from the example's
@@ -20,18 +20,21 @@ writes it from `"requires"` and `"settings"`. The two test mods, **misbehaving a
 on purpose: each such call carries a `// @ts-expect-error` saying what the types refuse, so `tsc` checks that they
 still refuse it, and the build (which only strips types) hands the game the call as written.
 
-Run an example's tests in its folder after `npm install` (`npm test`, and `npm run check` for the types), or from the
-root of a Longshot checkout with no install, on Node 22.13 or later (which compiles TypeScript itself; a TSX example
-needs its `typescript`, from `npm install` in its folder, since Node's type stripping has no JSX):
+first-mod also has the `mise.toml` [your first mod](getting-started.md) makes (`mise use node@24`). Run an example's
+tests in its folder after `npm install` (`npm test`, and `npm run check` for the types), or from the root of a Longshot
+checkout with a TypeScript 7 `tsc`: the example's own after `npm install` in its folder, or one named by `LONGSHOT_TSC`
+(`npm install --save-dev typescript@7.0.2` in any folder, then `LONGSHOT_TSC=<that folder>/node_modules/.bin/tsc`), or
+one on the PATH. With none, on Node 22.13 or later, Node's type stripping runs the `.ts` examples (it has no JSX, so not
+the TSX ones):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/<folder>
 ```
 
-`tests/test_modapi_schema.py` runs every example's tests this way when Node is there, and skips them, saying so, when
-it is not, or when there is no compiler for an example (exit 77). It also runs `longshot-mod build --check` on each:
-`dist/` must be what the build makes from `src/`. After changing an example's `src/`, run `npm run build` in its folder
-and commit `dist/` with it.
+`tests/test_modapi_schema.py` runs every example's tests this way when Node is there (set `LONGSHOT_TSC` for it), and
+skips them, saying so, when it is not, or when there is no compiler for an example (exit 77). First it runs
+`longshot-mod build --check` on each: `dist/` must be what the build makes from `src/`, byte for byte with TypeScript
+7.0.2. After changing an example's `src/`, run `npm run build` in its folder and commit `dist/` with it.
 
 | Example | What it shows | Its tests |
 |---|---|---|

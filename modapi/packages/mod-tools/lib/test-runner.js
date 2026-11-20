@@ -1,8 +1,11 @@
 // longshot-mod test: runs a mod's tests against the fake game.
 //
 // A test file is test/*.test.ts or test/*.test.js (or .mts/.mjs, or under tests/), an ES module run by Node, not by
-// the game. A TypeScript test, and the mod's TypeScript (src/), are compiled on the fly with the mod's compiler
-// (lib/compile.js, lib/ts-hooks.js), in memory: no build first. Its default export maps each test's name to a function that gets a fresh FakeGame for the mod (not started yet) and
+// the game. A TypeScript mod is built first (longshot-mod build, with the mod's tsc: lib/compile.js), and the fake game
+// runs its dist/, as the game does; the TypeScript tests, and the mod's sources they import, are compiled by the same
+// tsc into a temporary folder and loaded from it (lib/ts-hooks.js). With no tsc, the quick path: the mod and its tests
+// are compiled on the fly with Node's type stripping (.ts only, Node 22.13 or later), and the fake game runs src/.
+// Its default export maps each test's name to a function that gets a fresh FakeGame for the mod (not started yet) and
 // node:assert/strict:
 //
 //     export default {
@@ -18,10 +21,40 @@ import fs from "node:fs";
 import path from "node:path";
 import { register } from "node:module";
 import { pathToFileURL } from "node:url";
-import { compilerFor, isTypeScriptMod, NoCompilerError } from "./compile.js";
+import { MessageChannel } from "node:worker_threads";
+import { builtName, compilerFor, isTypeScriptMod, NoCompilerError, runFromSources, tscEmit } from "./compile.js";
 import { FakeGame, readManifest, schema } from "./fake-game.js";
+import { build } from "./build.js";
 
-let hooked = false;
+let hooks = null;   // the port to lib/ts-hooks.js, once they are registered
+
+function tsHooks() {
+  if (!hooks) {
+    const { port1, port2 } = new MessageChannel();
+    register(new URL("./ts-hooks.js", import.meta.url), { data: { port: port2 }, transferList: [port2] });
+    port1.unref();
+    hooks = port1;
+  }
+  return hooks;
+}
+
+const isTsFile = (f) => /\.(m?ts|tsx)$/.test(f);
+
+// The TypeScript tests, with the mod's sources they import, compiled by tsc: [[source file, JavaScript], ...], or the
+// diagnostics when tsc could not
+function compileTests(modDir, tsc, tests) {
+  const out = tscEmit(modDir, tsc, { rootDir: modDir, files: tests });
+  if (out.status !== 0)
+    return { problems: out.diagnostics };
+  const sources = new Map();
+  for (const rel of [...out.files.keys()].filter((r) => /\.m?js$/.test(r)))
+    for (const ext of rel.endsWith(".mjs") ? [".mts"] : [".ts", ".tsx"]) {
+      const file = path.join(modDir, ...rel.replace(/\.m?js$/, ext).split("/"));
+      if (builtName(rel.replace(/\.m?js$/, ext)) === rel && fs.existsSync(file))
+        sources.set(file, out.files.get(rel).replace(/\n?\/\/# sourceMappingURL=\S*\s*$/, "\n"));
+    }
+  return { built: [...sources] };
+}
 
 function findTests(modDir) {
   const out = [];
@@ -56,21 +89,35 @@ export async function runTests({ modDir = ".", filter, echo = false, print = (l)
     print(`no tests: put *.test.ts (or *.test.js) files in ${path.join(modDir, "test")}`);
     return 1;
   }
-  if (isTypeScriptMod(modDir) || files.some((f) => /\.(m?ts|tsx)$/.test(f))) {
+  const tsTests = files.filter(isTsFile);
+  if (isTypeScriptMod(modDir) || tsTests.length) {
+    let compiler;
     try {
-      const compiler = compilerFor(modDir);
-      print(`TypeScript compiled on the fly with ${compiler.name}`);
-      for (const w of compiler.warnings)
-        print(`warning: ${w}`);
+      compiler = compilerFor(modDir);
     } catch (err) {
       if (!(err instanceof NoCompilerError))
         throw err;
       print(`skipped: ${err.message}`);
       return err.exitCode;
     }
-    if (!hooked) {
-      register(new URL("./ts-hooks.js", import.meta.url));
-      hooked = true;
+    const port = tsHooks();
+    if (compiler.kind === "tsc") {
+      if (isTypeScriptMod(modDir)) {
+        const code = await build({ modDir, print });   // (the fake game runs dist/, as the game does)
+        if (code)
+          return code;
+      }
+      if (tsTests.length) {
+        const { built, problems } = compileTests(modDir, compiler.tsc, tsTests);
+        if (problems) {
+          print(`not ok - tsc could not compile the tests:\n${problems}`);
+          return 1;
+        }
+        port.postMessage(built);
+      }
+    } else {
+      runFromSources(modDir);
+      print(`no tsc: the mod and its tests compiled on the fly with ${compiler.name}, the fake game running src/`);
     }
   }
   let passed = 0;

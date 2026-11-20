@@ -6,6 +6,13 @@ None of them sends anything anywhere: the mod portal does not exist yet (it is m
 [plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan)), and where a command will need it, it
 says so and stops.
 
+They run on Node 22 or later. Install [mise](https://mise.jdx.dev), then in the mod's folder run `mise use node@24`
+(an LTS line): it writes the mod's `mise.toml`, and mise puts that Node on the PATH there. Any Node 22 or later works too,
+from anywhere. TypeScript 7 comes per mod through npm (`"typescript": "7.0.2"` in `package.json`, then `npm install`),
+not through mise: it is pinned per mod, since the mod's `dist/` must be what that exact version builds. `build`, `test`,
+`check` and `dev` find the mod's `tsc` in its `node_modules`, else at `LONGSHOT_TSC`, else on the PATH
+([building](scripting.md#building)).
+
 Each takes the mod's folder (with `mod.json`; default: here). The tools' own settings for a mod can go in
 `.longshot-mod.json` beside `mod.json`, a dot file that is never packed and that the game does not watch:
 
@@ -20,7 +27,7 @@ longshot-mod dev --game /path/to/the/game/folder
 ```
 
 Watches the mod's folder; at each change it builds a TypeScript mod, checks its types (`tsc --noEmit`, with the mod's
-`typescript`), and copies what a package of the mod would hold (`mod.json`, `dist/`, your assets: the same files as
+`tsc`), and copies what a package of the mod would hold (`mod.json`, `dist/`, your assets: the same files as
 [pack](scripting.md#the-dev-loop)) into the game's `mods` folder, as `mods/<owner>/<name>/`. Start the game with
 `HOS_MODS_DEV=1` ([dev mode](dev.md)) and it reloads the mod by itself: the game walks a folder mod's files every half
 second and reloads it once they have been still for 0.3 s, so the copy is the signal. A build error or a type error is

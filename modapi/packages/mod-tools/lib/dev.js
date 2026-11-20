@@ -1,5 +1,5 @@
 // longshot-mod dev: the author's loop with the game (spec 13, "The loop"; 7.6; docs/modding/tools.md). It watches the
-// mod's folder, and at each change builds it (a TypeScript mod), checks its types (with the mod's typescript) and
+// mod's folder, and at each change builds it (a TypeScript mod), checks its types (with the mod's tsc) and
 // copies what a package of it would hold (lib/pack.js packFiles: mod.json, dist/, assets) into the game's mods
 // folder, as mods/<owner>/<name>/.
 //
@@ -19,10 +19,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
-import { createRequire } from "node:module";
 import { readManifest } from "./fake-game.js";
-import { isTypeScriptMod } from "./compile.js";
+import { findTsc, isTypeScriptMod, runTsc } from "./compile.js";
 import { build } from "./build.js";
 import { packFiles } from "./pack.js";
 import { readLocalConfig } from "./registry.js";
@@ -140,16 +138,10 @@ export function restartFields(before, after) {
 }
 
 function typeCheck(modDir, print) {
-  let tsc;
-  try {
-    const require = createRequire(path.join(modDir, "package.json"));
-    tsc = path.join(path.dirname(require.resolve("typescript/package.json")), "bin", "tsc");
-  } catch {
-    return true;   // (no typescript: the build said how it compiled; nothing to check types with)
-  }
-  if (!fs.existsSync(path.join(modDir, "tsconfig.json")))
-    return true;
-  const r = spawnSync(process.execPath, [tsc, "--noEmit", "-p", modDir], { encoding: "utf8" });
+  const tsc = findTsc(modDir);
+  if (!tsc || !fs.existsSync(path.join(modDir, "tsconfig.json")))
+    return true;   // (no tsc: the build said how it compiled; nothing to check types with)
+  const r = runTsc(tsc, ["--noEmit", "-p", modDir], { cwd: modDir });
   if (r.status !== 0) {
     print(`${(r.stdout + r.stderr).trim()}`);
     print("not copied: tsc --noEmit found type errors (above)");

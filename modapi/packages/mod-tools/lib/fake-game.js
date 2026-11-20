@@ -10,9 +10,10 @@
 //
 // Nothing here comes from the game. Map and flag names in tests are whatever the test says.
 //
-// A TypeScript mod (src/**/*.ts, entry "dist/main.js") runs from its sources: the entry's source (src/main.ts) and
-// what it imports are compiled on the fly with the mod's compiler (lib/compile.js), in memory, so its tests need no
-// build and never run a stale dist/.
+// A TypeScript mod (src/**/*.ts, entry "dist/main.js") runs from its built dist/, as the game runs it: `longshot-mod
+// test` builds it first with the mod's tsc (lib/compile.js). With no tsc, the test runner's quick path runs it from its
+// sources instead (runFromSources): the entry's source (src/main.ts) and what it imports compiled on the fly with Node's
+// type stripping, in memory.
 //
 // Several mods (spec 9.8): the game a test made runs its mod, the mods the test adds (addMod) and stand-ins written as
 // plain functions (fakeMod), in load order, sharing one game: one map, one Link, one set of flags. Each runs in a realm of
@@ -24,7 +25,7 @@ import vm from "node:vm";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
-import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, sourceOfBuilt } from "./compile.js";
+import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, runsFromSources, sourceOfBuilt } from "./compile.js";
 import { FakeUi } from "./fake-ui.js";
 import { ACTOR_WRITES_PER_MOD, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
   checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
@@ -1207,7 +1208,7 @@ export class FakeGame {
       }
       return apiModules.get(specifier);
     };
-    const typescript = isTypeScriptMod(this.modDir);
+    const typescript = runsFromSources(this.modDir);   // (else dist/, as the game runs it)
     const load = (file) => {
       if (!modules.has(file)) {
         let source;
@@ -1248,7 +1249,10 @@ export class FakeGame {
       if (!source)
         throw new Error(`mod.json's "entry" is "${this.manifest.entry}", which no source in src/ builds: a TypeScript `
           + "mod's entry is the built file, \"dist/main.js\" for src/main.ts");
-      entryFile = source;   // (its source, not a dist/ that may be stale)
+      entryFile = source;   // (its source: the quick path, with no tsc)
+    } else if (isTypeScriptMod(this.modDir) && !fs.existsSync(entryFile)) {
+      throw new Error(`mod.json's "entry" is "${this.manifest.entry}", which is not built: build the mod first `
+        + "(longshot-mod build; longshot-mod test builds it)");
     }
     const entry = load(inside(this.modDir, entryFile));
     try {
@@ -2670,7 +2674,7 @@ class FakeWorker {
     this._context = context;
     this._dispatchName = dispatchName;
     this._realm = realm;
-    const typescript = isTypeScriptMod(this.modDir);
+    const typescript = runsFromSources(this.modDir);   // (else dist/, as the game runs it)
     const modules = new Map();
     let together = null;
     const load = (file) => {

@@ -2825,7 +2825,8 @@ def json_fn(f):
             "cache": f["cache"],
             "unknownName": ({"list": f["unknown_name"]["list"], "param": f["unknown_name"]["index"]}
                             if f["unknown_name"] else None),
-            "throws": f["throws"], "interface": f["interface"], "handle": f["handle"]}
+            "throws": f["throws"], "interface": f["interface"], "handle": f["handle"], "method": f["method"],
+            "dispose": f["dispose"]}
 
 
 def emit_json(s):

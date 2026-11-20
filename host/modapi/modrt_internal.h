@@ -384,6 +384,9 @@ void modrt_settings_attach(const char *id, const ModManifest *man);
 /* At the acquire phase after update and the items' events: settings.changed for each running mod's settings that changed
    (the player's, the mod's own, a save's), once a setting */
 void modrt_settings_fire(void);
+/* A keybind setting's value now (the player's, the mod's own, else its default): 1 with its key and its one button ("" for
+   null), 0 when the mod declares no such setting, -1 when it is of another type. Main thread */
+int modrt_setting_keybind(const char *mod, const char *setting, char *key, size_t key_cap, char *pad, size_t pad_cap);
 
 /* ---- permissions (perms.c): permissions.has and request, the prompt, permissions.changed ---- */
 

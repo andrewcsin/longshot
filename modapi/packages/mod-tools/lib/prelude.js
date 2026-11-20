@@ -298,8 +298,8 @@
         }
         if (!f.returns)
           return undefined;
-        if (f.returns.kind === "handle")
-          return makeHandle(f.returns.name, value);
+        if (f.returns.kind === "handle")   // (an id; one given as { $handle, ... } is an object already: fromWire)
+          return typeof value === "number" ? makeHandle(f.returns.name, value) : value;
         if (f.returns.kind === "list" && f.returns.of.kind === "record")
           return freezeRecord(value);   // (a list of records is snapshots: frozen, each and all, as in the game)
         if (f.cache === "frame") {

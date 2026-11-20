@@ -87,8 +87,6 @@ export function checkValue(schema, type, value, where) {
     }
     case "unit":
       return checkValue(schema, type.of, value, where);
-    case "handle":   // (a handle crosses the fake game's bridge as its id: the prelude makes its object)
-      return Number.isSafeInteger(value) && value > 0 ? null : where + " must be a " + type.name + " handle's id";
     case "feature":
       // (any text: a name this API version does not have is no feature here, and has() says false, as the game's
       // lsapi_arg_feature does; the types keep the closed list)
@@ -106,8 +104,11 @@ export function checkValue(schema, type, value, where) {
       return null;
     }
     case "handle":
-      // (a handle as the fake game's services give it, {$handle, id, generation}: the prelude turns it into the opaque
-      //  object a script holds, and checks a script's handle arguments itself, so a script never makes one of these)
+      // (a handle crosses the fake game's bridge as its id (one with methods of its own: an Action), or as
+      //  {$handle, id, generation} (a module's methods': an Actor, a Rule); the prelude turns either into the opaque object a
+      //  script holds, and checks a script's handle arguments itself, so a script never makes one of these)
+      if (Number.isSafeInteger(value) && value > 0)
+        return null;
       return value !== null && typeof value === "object" && value.$handle === type.name && Number.isSafeInteger(value.id)
         && value.id > 0 && Number.isSafeInteger(value.generation) ? null : where + " must be a " + type.name + " handle";
     case "enum": {

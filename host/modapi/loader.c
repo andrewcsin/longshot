@@ -498,12 +498,12 @@ static uint32_t grants_now(const Row *r, uint32_t *lacks) {
     *lacks = 0;
     for (int i = 0; i < m->npermissions; i++) {
         const int p = permission_of(m->permissions[i]);
-        if (p && (have >> p & 1u)) grants |= 1u << p;
+        if (p && row_granted(r, have, m->permissions[i], p)) grants |= 1u << p;
         else if (p) *lacks |= 1u << p;
     }
     for (int i = 0; i < m->noptional_permissions; i++) {
         const int p = permission_of(m->optional_permissions[i]);
-        if (p && (have >> p & 1u)) grants |= 1u << p;
+        if (p && row_granted(r, have, m->optional_permissions[i], p)) grants |= 1u << p;
     }
     return grants;
 }
@@ -918,6 +918,11 @@ const char *modrt_claim_declarer(const char *claim, const char *except_id) {
 int modrt_keybind_setting(const char *id, const char *setting, char *key, size_t key_cap, char *pad, size_t pad_cap) {
     if (key_cap) key[0] = 0;
     if (pad_cap) pad[0] = 0;
+    /* (its key, and a button the player chose, are the setting's value: settings.c; the controller chord the manifest
+       gives the action, "pad" beside the setting, when the value has no button) */
+    char vkey[64] = "", vpad[64] = "";
+    const int have = modrt_setting_keybind(id, setting, vkey, sizeof vkey, vpad, sizeof vpad);
+    if (have < 0) return -1;
     const Row *r = id ? row_of(id) : NULL;
     if (!r || !r->chosen || !r->chosen->text) return 0;
     char why[128];
@@ -937,6 +942,11 @@ int modrt_keybind_setting(const char *id, const char *setting, char *key, size_t
         if (p && p->type == MOD_JSON_STRING) snprintf(pad, pad_cap, "%s", p->str);
     }
     mod_json_free(root);
+    if (have == 1) {
+        snprintf(key, key_cap, "%s", vkey);
+        if (vpad[0]) snprintf(pad, pad_cap, "%s", vpad);
+        found = 1;
+    }
     return found;
 }
 

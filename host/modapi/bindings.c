@@ -964,11 +964,12 @@ static JSValue api_on_handle(JSContext *cx, JSValueConst this_val, int argc, JSV
    its own methods, its events (each an object with on()), and [Symbol.dispose] the same function as its release; frozen */
 static JSValue handle_object(ModRt *m, int type, lsapi_handle h) {
     JSContext *cx = m->cx;
-    if (type < 0 || type >= LSAPI_HANDLE_COUNT)
-        return throw_error(m, LSAPI_E_HOST, 0, NULL, "a handle of no type (a bug in Longshot)");
-    h.type = (uint32_t)type;
-    JSValue obj = !JS_IsUndefined(m->handle_proto[type]) ? JS_NewObjectProtoClass(cx, m->handle_proto[type], m->handle_class)
-                                                         : JS_NewObjectClass(cx, (int)m->handle_class);
+    /* (a handle of no schema type, a value a service gave as LSAPI_V_HANDLE: the class's object alone, no members) */
+    const int typed = type >= 0 && type < LSAPI_HANDLE_COUNT;
+    if (typed) h.type = (uint32_t)type;
+    JSValue obj = typed && !JS_IsUndefined(m->handle_proto[type])
+                      ? JS_NewObjectProtoClass(cx, m->handle_proto[type], m->handle_class)
+                      : JS_NewObjectClass(cx, (int)m->handle_class);
     if (JS_IsException(obj)) return obj;
     lsapi_handle *copy = (lsapi_handle *)js_malloc(cx, sizeof *copy);
     if (!copy) {

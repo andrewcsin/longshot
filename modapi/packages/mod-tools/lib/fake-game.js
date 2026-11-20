@@ -1134,8 +1134,8 @@ export class FakeGame {
     this._uiModules = null;
     this.ui = new FakeUi(this.manifest.id, (p) => this.granted.has(p));
     this.reloads += 1;
-    this.started = false;
-    await this.start();
+    this._ownStarted = false;   // (this mod's entry again, in a new realm: the other mods of the game keep running)
+    await this._startOwn();
     return this;
   }
 

@@ -1,6 +1,6 @@
 # Example mods
 
-Twenty example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
+Thirty example script mods live in [`modapi/examples/`](../../modapi/examples), each with its `mod.json`, its code, its
 tests in the fake game and a README. They use only API 0.1 (the [reference](reference.md)), and hold no game data: map
 and flag names and placement ids in them are made up; item names are the game's own actor names, which the repository
 already holds ([items.md](../dev/reference/items.md)).
@@ -8,14 +8,14 @@ already holds ([items.md](../dev/reference/items.md)).
 Seven are **TypeScript**, laid out as [the guide](scripting.md#getting-started) says: `src/main.ts`, tests in
 `test/*.test.ts`, the recommended `tsconfig.json`, a `package.json` with `typescript` (6.0.3) and the two `@longshot`
 packages as devDependencies, and `"entry": "dist/main.js"` in `mod.json` (heart-log, speedrun-timer, flag-tracker,
-rupee-alarm, echo-client, worker-sum and lib-and-dependent's two mods). `dist/` is committed only where Longshot's own checks need a runnable file with no
-compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
+rupee-alarm, echo-client, worker-sum and lib-and-dependent's two mods). `dist/` is committed only where Longshot's own
+checks need a runnable file with no compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
 by `tests/test_mod_examples.py`); each built file's first line says it is built from `src/`. The others ignore `dist/`.
-save-tally, rupee-rain, item-tracker, check-gift, seven-rupee, turbo-remap, photo-mode, damage-tuner, enemy-hud,
-enemy-names, map-journal, minimap, sepia-photo and sound-cues are plain JavaScript (each a mod with no build), link-hud is
-TSX
-compiled by `tsc` to its `main.js` (committed), and **misbehaving and ui-cases stay plain
-JavaScript on purpose**: they pass the API wrong things, which TypeScript would mark.
+save-tally, item-tracker, check-gift, seven-rupee, rupee-rain, damage-tuner, enemy-hud, enemy-names, pack-heal,
+spin-lift, chest-swap, minimap, turbo-remap, photo-mode, sepia-photo, map-journal, sound-cues, memory-viewer,
+site-event and native-hello (with its C in `native/`) are plain JavaScript (each a mod with no build), link-hud is TSX
+compiled by `tsc` to its `main.js` (committed), and **misbehaving and ui-cases stay plain JavaScript on purpose**: they
+pass the API wrong things, which TypeScript would mark.
 
 Run an example's tests in its folder after `npm install` (`npm test`, and `npm run check` for the types), or from the
 root of a Longshot checkout with no install, on Node 22.13 or later (which compiles TypeScript itself; the JavaScript

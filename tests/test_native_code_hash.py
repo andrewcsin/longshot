@@ -7,7 +7,8 @@ launcher's own checks: a native/ folder with no file ("unreadable"), and a name 
 tab, carriage return or line feed ("unnamed", no file read, before every other reason).
 
 The C is cut from host/mods.c (listable, native_files, manifest_code_hash) and compiled over host/posix with the real
-host/mods_list.c (mods_list_utf8); its main sets the mod's sites and native as host/mods.c's index does.
+host/mods_list.c (mods_list_utf8) and host/mod_archive.c (package_code_hash's reader, tests/mods_build.py archive); its
+main sets the mod's sites and native as host/mods.c's index does.
 
     python -I -B tests/test_native_code_hash.py
 """
@@ -26,6 +27,7 @@ sys.path.insert(0, str(ROOT / "nx2"))
 from srccut import between  # noqa: E402
 import mod_sites  # noqa: E402
 import native_mods  # noqa: E402
+import mods_build  # noqa: E402  (host/mod_archive.c and miniz, which package_code_hash in the cut reads a package with)
 
 RUN_ALL_SKIP = {"windows": "host/mods.c's hash is compiled over host/posix: checked on Linux"}
 VECTOR = ROOT / "tests" / "mod_vectors" / "native_code_hash.json"
@@ -37,6 +39,7 @@ HARNESS = r'''#include <stdint.h>
 #include <sys/stat.h>
 #include <windows.h>
 #include "mods_list.h"
+#include "mod_archive.h"
 typedef struct { char path[MAX_PATH]; int native, sites; char code[32]; } Mod;
 #define CODE_FILE_MAX (64ll << 20)
 static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
@@ -78,7 +81,8 @@ class NativeCodeHash(unittest.TestCase):
         posix = cls.tmp / "win32_posix.o"
         subprocess.run([cc, "-c"] + flags + [str(ROOT / "host" / "posix" / "win32_posix.c"), "-o", str(posix)], check=True)
         cls.exe = str(cls.tmp / "hash")
-        subprocess.run([cc] + flags + [str(src), str(ROOT / "host" / "mods_list.c"), str(posix), "-o", cls.exe,
+        archive = mods_build.archive(ROOT / "host", cls.tmp)
+        subprocess.run([cc] + flags + [str(src), str(ROOT / "host" / "mods_list.c"), str(posix), *archive, "-o", cls.exe,
                                        "-lpthread", "-ldl", "-lm"], check=True)
         cls.n = 0
 

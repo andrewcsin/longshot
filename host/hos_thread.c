@@ -2303,14 +2303,27 @@ static BOOL park_sleep(void *cv, SRWLOCK *lk, unsigned ms, int spun) {
     if (__atomic_compare_exchange_n(&me.state, &spin, PARK_BLOCK, 0, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE)) {
         const int64_t end = ms == INFINITE ? 0 : hos_now_ns() + (int64_t)ms * 1000000;
         int taken = 0;
-        while (__atomic_load_n(&me.state, __ATOMIC_ACQUIRE) != PARK_WOKEN) {
+        /* From here a wake that takes this sleeper finds PARK_BLOCK and alerts the thread after it has set the state, so
+           the sleep leaves only with that alert taken: the wait comes before the look at the state, never the look
+           alone. Leaving at the state (the look first, and after a timeout that found the sleeper off the list) left the
+           alert pending for the thread whenever the wake had set the state and not yet alerted (tests/test_event_park.py).
+           The next wait for an alert on that thread took it, and Windows' WaitOnAddress returns at the first alert it gets
+           with its wait block still on the address's list: the next wake of that address reads the block where the stack
+           has moved on. The game's job barriers wait that way on these threads (host/oot_barrier.c): an access violation
+           in WakeByAddressAll. */
+        for (;;) {
             LARGE_INTEGER rel, *to = NULL;
             if (end && !taken) {
                 const int64_t left = end - hos_now_ns();
                 rel.QuadPart = -(left > 0 ? (left + 99) / 100 : 0);   /* (relative, 100 ns units) */
                 to = &rel;
             }
-            if (park_wait(cv, to) != 0x102 /* STATUS_TIMEOUT */) continue;   /* (woken, or an alert meant for an earlier wait) */
+            const LONG status = park_wait(cv, to);
+            if (status == 0x101 /* STATUS_ALERTED */) {
+                if (__atomic_load_n(&me.state, __ATOMIC_ACQUIRE) == PARK_WOKEN) break;   /* (its wake's alert, taken) */
+                continue;   /* (not this sleep's: none is left by the park, above; waited again as before) */
+            }
+            if (status != 0x102 /* STATUS_TIMEOUT */) continue;
             AcquireSRWLockExclusive(s);
             void **p = &((PCONDITION_VARIABLE)cv)->Ptr;
             while (*p && *p != &me) p = &((Parked *)*p)->next;
@@ -2321,7 +2334,7 @@ static BOOL park_sleep(void *cv, SRWLOCK *lk, unsigned ms, int spun) {
                 timed_out = 1;
                 break;
             }
-            taken = 1;   /* (a wake took it off the list as it timed out: the state comes next, then the alert) */
+            taken = 1;   /* (a wake took it off the list as it timed out: the state comes next, then the alert, waited for) */
         }
     }
     return !timed_out;

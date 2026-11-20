@@ -8,6 +8,7 @@ Measurements section, the runtime's freshness against its base and pack, the pin
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -111,17 +112,26 @@ class Scenes(unittest.TestCase):
             ab.scene_of("nowhere")
 
     def test_options_keys_in_source(self):
-        with open(os.path.join(ROOT, "gpu", "vk", "vk_menu.cpp"), encoding="utf-8") as f:
-            menu = f.read()
-        for key, row in ((ab.SKIP_TITLE, '"Skip title screen", &opts.skip_title'), (ab.FRAMEGEN_OFF, '"Frame generation", &opts.framegen'),
-                         (ab.VSYNC_OFF, '"V-Sync", &opts.vsync')):
-            self.assertIn(row, menu, key)
+        """The rows the pinned options file sets, by the key and the value each menu module gives them"""
+        menu = os.path.join(ROOT, "gpu", "vk", "menu")
+        rows = {}
+        for name in sorted(os.listdir(menu)):
+            if name.endswith(".cpp"):
+                with open(os.path.join(menu, name), encoding="utf-8") as f:
+                    for m in re.finditer(r'\.row\(\{\.key = "(\w+)",\s*\.label = "([^"]+)"(.*?)\}', f.read(), re.S):
+                        rows[m.group(1)] = (m.group(2), m.group(3), name)
+        for (key, value), label, field in ((ab.SKIP_TITLE, "Skip title screen", "&opts.skip_title"),
+                                           (ab.FRAMEGEN_OFF, "Frame generation", "&opts.framegen"),
+                                           (ab.VSYNC_OFF, "V-Sync", "&opts.vsync")):
+            self.assertIn(key, rows)
+            self.assertEqual(rows[key][0], label)
+            self.assertIn(".value = " + field, rows[key][1])
+        with open(os.path.join(menu, rows["vsync"][2]), encoding="utf-8") as f:
+            self.assertIn('{"Auto", "On", "Off"}', f.read())   # (vsync=2: Off)
         with open(os.path.join(ROOT, "gpu", "vk", "upscaler_rows.h"), encoding="utf-8") as f:
-            rows = f.read()
-        self.assertIn("kPercent[] = {0, 100, 75, 67,", rows)   # (FIXED_RESOLUTION's 3: 67 %, Auto 0)
-        with open(os.path.join(ROOT, "gpu", "vk", "menu", "upscaler.cpp"), encoding="utf-8") as f:
+            self.assertIn("kPercent[] = {0, 100, 75, 67,", f.read())   # (FIXED_RESOLUTION's 3: 67 %, Auto 0)
+        with open(os.path.join(menu, "upscaler.cpp"), encoding="utf-8") as f:
             self.assertIn('.key = "resolution"', f.read())
-        self.assertIn('{"Auto", "On", "Off"}', menu)   # (vsync=2: Off)
 
 
 class Trace(unittest.TestCase):

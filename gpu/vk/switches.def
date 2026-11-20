@@ -546,6 +546,7 @@ SW(RX_VK_OCC_FIXED, attempt, int, "unset: real queries; the fallback fixed value
 SW(RX_VK_OCC_LOG, diag, bool, "off", "Logs occlusion query statistics about every 5,000 reports.")
 SW(RX_VK_OCC_QUERIES, kill, int, "on (1) where the device can reset queries from the CPU", "=0 turns real occlusion queries off (every report reads 4096); =2 also counts runs with colour draws.")
 SW(RX_VK_PACE, player, bool, "the Frame pacing row", "Turns frame pacing on or off for one run, over the Frame pacing row.")
+SW(RX_VK_PART_FIRST, tune, int, "32 draws and dispatches", "The fewest draws and dispatches before a submission's first part ends, at the next place the game has ended its render pass (0: as RX_VK_PART_MIN).")
 SW(RX_VK_PART_MAX, tune, int, "512 draws and dispatches", "The most draws and dispatches in a submission's part: it ends there even inside a render pass.")
 SW(RX_VK_PART_MIN, tune, int, "120 draws and dispatches", "The fewest draws and dispatches before a submission's part ends, at the next place the game has ended its render pass.")
 SW(RX_VK_PASS_BARRIER, attempt, enum, "a draw pass after only draw passes since the last full barrier waits in its fragment stages; otherwise a full barrier", "=full starts every draw pass with a full barrier (a test).")

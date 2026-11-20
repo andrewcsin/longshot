@@ -2029,7 +2029,12 @@ struct {
 void maybe_split(VkCommandBuffer& cmd) {
     static const int64_t kPartMin = std::max<int64_t>(1, env_int("RX_VK_PART_MIN", 120)),
                          kPartMax = std::max<int64_t>(kPartMin, env_int("RX_VK_PART_MAX", 512));
-    if (++part_work < kPartMin || !rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
+    // (a submission's first part is shorter: the GPU has nothing of this submission until it ends, and on an RX 9070 XT it sat
+    // idle ~4.9 ms a frame before a frame's first recording with a draw, against 3 ms of work. Ended at the first pass end
+    // past RX_VK_PART_FIRST draws, so it costs no pass; 0: as long as any other)
+    static const int64_t kPartFirst = std::clamp<int64_t>(env_int("RX_VK_PART_FIRST", 32), 0, kPartMin);
+    const int64_t need = rec_parts == 0 && kPartFirst ? kPartFirst : kPartMin;
+    if (++part_work < need || !rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
     const bool ceiling = part_work >= kPartMax;
     if (!ceiling && draw_pass_open()) return;   // (the next place the game ends its pass)
     (ceiling ? part_st.ceiling : part_st.at_pass_end)++;

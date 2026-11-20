@@ -106,7 +106,8 @@ The log lines, in the order they come:
   waits for its presents to be shown: yes (VK_KHR_present_wait)` or `no`. Every 600 presents: `vk: presenter thread: the
   copy's fence X ms, the present Y ms`, with how long after it the frame was shown under FIFO.
 - `vk: a submission's parts ended: X where the game had ended its render pass, Y at 512 draws` every 20,000 parts: a
-  part ends at the first place the game has ended its render pass once it is `RX_VK_PART_MIN` (120) draws and dispatches
+  part ends at the first place the game has ended its render pass once it is `RX_VK_PART_MIN` (120; a submission's first
+  part `RX_VK_PART_FIRST`, 32, so the GPU starts sooner) draws and dispatches
   long, and inside a pass only at `RX_VK_PART_MAX` (512).
 - `vk: a frame: X full barriers recorded, Y left out (nothing recorded since the one before), Z pass starts ordered in
   their fragment stages only (draw passes after draw passes)` every 120 presents: a draw pass that came after only draw
@@ -114,7 +115,7 @@ The log lines, in the order they come:
   at once; after a dispatch, copy, fill, blit, image clear or upscaler library's work, a full barrier.
 - `vk: readbacks read without their wait: the culling camera block (0x3980) by default (...)` at the first readback.
 
-To compare against the old behaviour in one build, each change has its switch: `RX_VK_PART_MIN=240 RX_VK_PART_MAX=240` (a part every 240 draws,
+To compare against the old behaviour in one build, each change has its switch: `RX_VK_PART_FIRST=0 RX_VK_PART_MIN=240 RX_VK_PART_MAX=240` (a part every 240 draws,
 wherever it falls, as before), `RX_VK_PASS_BARRIER=full` (every draw pass starts with a full barrier), `RX_VK_READBACK_LATE=0` (every
 readback waits). `RX_VK_GPU_TIMELINE=1` writes each recording's submit and GPU start and end, the jobs, the game's fence
 waits and the presents to `longshot_gpu_timeline.csv`. In a Tracy capture ([profiling.md](profiling.md#tracy)) the render thread is

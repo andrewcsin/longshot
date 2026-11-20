@@ -52,7 +52,7 @@ def main():
 
     # maybe_split only asks; the old behaviour (the end at once) is what the switch's off does
     ask = block(replay, "void maybe_split(VkCommandBuffer& cmd) {")
-    order("maybe_split", ask, ["++part_work < kPartMin", "if (part_ends_before_draw())", "part_end_wanted = true;", "return;",
+    order("maybe_split", ask, ["++part_work < need", "if (part_ends_before_draw())", "part_end_wanted = true;", "return;",
                                "split_part(cmd);"])
     if "submit_recording" in ask:
         raise SystemExit("maybe_split submits a part itself again: the end belongs to split_part")

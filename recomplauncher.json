@@ -29,7 +29,9 @@
       "--prepare",
       "--game={game}",
       "--out",
-      "{install}/Longshot"
+      "{install}/Longshot",
+      "--work",
+      "{install}/recompdata/cache/work"
     ],
     "done": [
       "{install}/Longshot/image.bin"

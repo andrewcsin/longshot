@@ -288,10 +288,11 @@ launcher: `/download/launcher/<os>` for the best channel there is (stable, else 
 
 **RecompLauncher** can also run both builders through their `recomplauncher.json`
 ([recomplauncher.json](../../../recomplauncher.json), `tests/test_recomplauncher_json.py`): `--cli --prepare
---game=<copy> --out <the game folder>`, then `--play`. The build is finished when the folder has its `image.bin`
-(*prepare*'s `done`). With *prepare*'s `keeps_copy`, a player who deleted their copy isn't asked for it again: the
-launcher runs the same line without `--game`, and the game is built from the game files its folder kept, as an update
-is.
+--game=<copy> --out <the game folder> --work <the install folder>/recompdata/cache/work`, then `--play`. The work folder
+is in the install folder, so it moves and uninstalls with the game, and RecompLauncher's backups leave its `cache` out.
+The build is finished when the folder has its `image.bin` (*prepare*'s `done`). With *prepare*'s `keeps_copy`, a player
+who deleted their copy isn't asked for it again: the launcher runs the same line without `--game`, and the game is built
+from the game files its folder kept, as an update is.
 
 ## One-time setup
 

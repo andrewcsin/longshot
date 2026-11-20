@@ -53,7 +53,20 @@ class RecompLauncherJsonTests(unittest.TestCase):
         self.assertEqual(with_copy, ["--game={game}"])
         out = manifest["folders"]["game"][0]["path"]
         without_copy = [arg for arg in prepare["args"] if "{game}" not in arg]
-        self.assertEqual(without_copy, ["--cli", "--prepare", "--out", out])
+        self.assertEqual(without_copy[:4], ["--cli", "--prepare", "--out", out])
+
+    def test_the_work_folder_is_in_the_game_folder(self):
+        # (the work folder is what makes a build after an update quick: the translated code and the compiled objects. In the
+        # install folder it moves and uninstalls with the game, and nothing is left in the player's ~/.cache or LOCALAPPDATA.
+        # recompdata/cache is RecompLauncher's {data}/cache, which its backups and cloud saves leave out. Written out, not
+        # {data}, so a launcher from before {data} builds into the same place)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        args = manifest["prepare"]["args"]
+        work = args[args.index("--work") + 1]
+        self.assertEqual(work, "{install}/recompdata/cache/work")
+        out = manifest["folders"]["game"][0]["path"]
+        self.assertFalse(work.startswith(out + "/"), "the work folder stays out of the game folder the build writes")
+        self.assertFalse(any(work.startswith(save + "/") or work == save for save in manifest["saves"]))
 
     def test_a_finished_build_is_told_by_its_image(self):
         # (prepare.done: the file every finished build has on Windows and Linux, the one Play's start script looks for)

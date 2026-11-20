@@ -304,11 +304,13 @@ static void on_spawned(void *user, const GameActor *a) {
 }
 static void on_removed(void *user, const GameActor *a) {
     (void)user;
+    modrt_attach_actor_gone(a->id, a->generation, 0);   /* (an attachment of it, or to it: attach.c) */
     const lsapi_actor_event e = event_of(a);
     lsapi_fire_actors_removed(&e);
 }
 static void on_died(void *user, const GameActor *a) {
     (void)user;
+    modrt_attach_actor_gone(a->id, a->generation, 1);
     const lsapi_actor_event e = event_of(a);
     lsapi_fire_actors_died(&e);
 }
@@ -398,6 +400,8 @@ void modrt_actors_frame(void) {
     int read = 0;
     for (int k = 0; k < modrt_nrunning; k++) read |= holds(modrt_running[k], LSAPI_PERM_ACTORS_READ);
     read |= modrt_spawn_listing();   /* (a spawned actor's key is the list's: spawn.c) */
+    read |= modrt_attach_listing() | modrt_answer_listing();   /* (attachments end with their actors; hooks are asked
+                                                                   about the listed ones: attach.c) */
     const int watch = read && (game_actors_features() & GAME_ACTORS_LIST);
     if (watch != game_actors_watching()) game_actors_watch(watch);
     const int damage = watch && (game_rules_features() & GAME_RULES_DAMAGE) && damage_listened();

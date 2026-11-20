@@ -904,9 +904,31 @@
     return JSON.stringify({ faults: [], args: back, answer: r === true || (r !== undefined && r !== null && !!r) });
   }
 
+  // A hook of longshot/actors' answer() asked about one actor (host/modapi/attach.c ask): its snapshot, then its answer:
+  // true or false, or null (null or undefined: the game's own). A throw or another value is a fault, and no answer
+  function answerCall(p) {
+    const fn = callbacks.get(p.id);
+    if (!fn)
+      return JSON.stringify({ gone: true, faults: [], answer: null });
+    let r;
+    try {
+      r = fn(fromWire(p.actor));
+    } catch (err) {
+      return JSON.stringify({ faults: [describe(err)], answer: null });
+    }
+    if (r === true || r === false)
+      return JSON.stringify({ faults: [], answer: r });
+    if (r === null || r === undefined)
+      return JSON.stringify({ faults: [], answer: null });
+    return JSON.stringify({ faults: [{ name: "Fault", message: "its answer is true or false, or null or undefined for the "
+      + "game's own: nothing answered", stack: "" }], answer: null });
+  }
+
   function dispatch(path, payloadText) {
     if (path === "callback:site")
       return siteCall(JSON.parse(payloadText));
+    if (path === "callback:answer")
+      return answerCall(JSON.parse(payloadText));
     if (path === "callback:live")
       return JSON.stringify({ live: callbacks.has(JSON.parse(payloadText).id) });
     if (path === "callback:fire") {

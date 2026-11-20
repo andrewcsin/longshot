@@ -4,7 +4,9 @@
 # its next update (the site actors.write), each through the game's own setter; scale is not offered. Spawning
 # (actors.spawn, actors.remove) asks the game's own create and delete from Link's update (host/game/spawn.h, the calls
 # co-op's #68 makes its bodies with); host/modapi/spawn.c. The liftables' events are the liftable component's state,
-# read at the poll.
+# read at the poll. Attaching (attach, detach) is the game's model bind, made at the child's own update (the site
+# actors.bind; host/game/attach.h, host/modapi/attach.c); answer() fills the tables the sites actors.query.* read where a
+# behaviour tree's query stores its answer (host/game/queries.h).
 
 [namespace]
 name = "actors"
@@ -162,6 +164,77 @@ An actor of the game's, or another mod's, is never removed: false. False too for
 already."""
 params = [{ name = "key", type = "string", doc = "The key `spawn` settled with." }]
 returns = { type = "bool", doc = "True when the actor is this mod's and goes; false otherwise." }
+
+[[function]]
+name = "attach"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+method = true
+doc = """Attaches an actor to a bone of another, as the game holds an item in a hand: the game's own model bind (its \
+action `OneShotModelBindSetModelBind`), made at the child's next update. From then on the game places the child at \
+the parent's bone each frame, moved by `offset` and turned by `rotation` in the bone's own space, as `mode` says. \
+The child must be one the mod may write (`actors.write`): never Link, and not one the game holds already (carried, \
+equipped, bound by its own behaviour) or another mod attached, which are refused. The parent may be any actor, Link \
+too. The attachment ends with `detach`, when either actor dies or goes (a map change takes both), when the game binds \
+the child itself, and when the mod stops or reloads. In play only: outside play, or for an actor that is gone or has \
+no model bind, nothing is done and the call returns false. Attaching one this mod attached already moves it to the new \
+parent and bone. A mod has at most 16 actors attached at once, all mods together 64 (LimitError past either). In a \
+co-op room it is NotAvailableError for now, as spawning is. Only bone binds are offered: a physics joint between two \
+bodies (the game's carry of a pot) is not, yet. What a game run must confirm: docs/dev/reference/actors.md."""
+params = [
+  { name = "child", type = "Actor", doc = "The actor to attach: one the mod may write, not Link." },
+  { name = "parent", type = "Actor", doc = "The actor it follows: any actor, Link too." },
+  { name = "options", type = "AttachOptions", doc = "Which bone, the offset and rotation from it, and how it follows." },
+]
+returns = { type = "bool", doc = "True when the attachment is taken (made at the child's next update); false when it cannot be now." }
+throws = ["ArgumentError", "LimitError", "NotAvailableError"]
+
+[[function]]
+name = "detach"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+method = true
+doc = """Ends an attachment this mod made (`attach`): the game's own clear of the model bind, at the child's next \
+update, and the child stays where it is, under its own behaviour again. Only if the game has not bound it to something \
+else since: then the game's bind stands. An actor this mod did not attach is never changed: false."""
+params = [{ name = "child", type = "Actor", doc = "The attached actor." }]
+returns = { type = "bool", doc = "True when the actor was this mod's to detach; false otherwise." }
+
+[[function]]
+name = "attached"
+since = "0.1"
+permission = "actors.read"
+contexts = ["mod"]
+method = true
+doc = """Whether this mod's attachment of the actor stands: true from `attach` until it ends (`detach`, either actor \
+gone or dead, the game binding the child itself, the attachment refused when it was made). Another mod's or the \
+game's binds are not told."""
+params = [{ name = "child", type = "Actor", doc = "The actor." }]
+returns = { type = "bool", doc = "True while this mod's attachment of it is asked for or made." }
+
+[[function]]
+name = "answer"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+doc = """Answers a question an actor's own behaviour asks the game, in place of the game's answer, for the actors the \
+filter names: the game's behaviour trees ask these (`BehaviourQuery`), and what they do with the answer is theirs. \
+`fn(actor)` is called once a frame for each listed actor the filter matches (at most 32 a hook), at the frame's \
+serial point after the update listeners, with its snapshot; it returns true or false, or null or undefined to leave \
+the game's own answer. Its answer stands for the actor's trees from the next frame until the next call. `fn` must \
+return at once: each call has 1 ms; one that throws, runs over, or returns anything else gives no answer that frame (the \
+game's stands) and counts as a fault of the mod's. Where two mods answer for the same actor, the first in load order \
+wins. The filter must name a type, a type prefix or a key. A mod has at most 8 hooks at once. With no hook, nothing \
+is read or called: the game's query is as it always was. What a game run must confirm: docs/dev/reference/actors.md."""
+params = [
+  { name = "query", type = "BehaviourQuery", doc = "Which question." },
+  { name = "filter", type = "AnswerFilter", doc = "Which actors: a type, a type prefix or a key, at least one." },
+  { name = "fn", type = "callback", ts = "(actor: ActorInfo) => boolean | null | undefined", doc = "The answer for one actor this frame." },
+]
+returns = { type = "subscription", doc = "Stops answering: the game's own answers from the next frame." }
+throws = ["ArgumentError", "LimitError", "NotAvailableError"]
 
 [[event]]
 name = "removed"

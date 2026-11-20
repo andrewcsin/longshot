@@ -699,8 +699,23 @@ export declare class FakeGame {
   };
   /** The game makes no actor of this type (no such actor file): a spawn of it settles with null. */
   refuseSpawn(type: string): this;
-  /** This game is in a co-op room, or not: actors.spawn is NotAvailableError in one until co-op lands (#68). */
+  /** This game is in a co-op room, or not: actors.spawn and actors.attach are NotAvailableError in one until co-op
+   *  lands (#68). */
   setCoopRoom(on: boolean): this;
+  /** The mod's attachments (actors.attach) as the game has them, by the test's actor keys: those asked for or made
+   *  (made at the frame after the call), and those that ended, with why: `detached` (detach, or attached again),
+   *  `gone` (the child left the list), `died` (the child died), `parent` (the parent died or went), `busy` (the game
+   *  held the child when it came to make it: holdActor), `stopped` (the mod stopped). */
+  readonly attached: {
+    live: { child: string; parent: string; bone: string; mode: string; offset: Vec3; rotation: Rotation;
+      state: "asked" | "made" }[];
+    ended: { child: string; parent: string; bone: string; why: "detached" | "gone" | "died" | "parent" | "busy" | "stopped" }[];
+  };
+  /** The game holds this actor bound itself (carried, equipped): attach() of it returns false, an asked one ends busy. */
+  holdActor(key: string): this;
+  /** What a behaviour query answers from the next frame for the actors a mod answered for (actors.answer), by the
+   *  test's actor keys; an actor left out keeps the game's own answer. */
+  answers(query: "isDead" | "isThrown" | "isPutAway"): Record<string, boolean>;
   /** The lights taken (actors.light), in order. */
   readonly lights: { key: string; frame: number }[];
   /** The rules the game applies now (the last frame's table), in the order they apply. */

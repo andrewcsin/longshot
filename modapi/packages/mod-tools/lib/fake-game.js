@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
 import { compileFile, helperSource, isModuleFile, isTypeScript, isTypeScriptMod, loadCompiler, resolveSourceImport } from "./compile.js";
 import { FakeUi } from "./fake-ui.js";
-import { ACTOR_WRITES_PER_MOD, SPAWN_PER_MOD, SPAWN_RATE, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
+import { ACTOR_WRITES_PER_MOD, ANSWER_ACTORS, ANSWER_HOOKS_PER_MOD, ATTACH_PER_MOD, SPAWN_PER_MOD, SPAWN_RATE, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
   checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage, readSaveFlags } from "./storage.js";
 import { DEFAULT_ROMFS, FakeContentData, FakeContentStage, flagHash } from "./fake-content.js";
@@ -284,6 +284,7 @@ function checkSlot(what, slot) {
 // How long the mod's entry or one round of listeners may run before it counts as a fault. Far above the game's
 // 5 ms a callback (spec 7.5): this catches a loop that never ends, not a slow frame.
 const RUN_LIMIT_MS = 2000;
+const ANSWER_LIMIT_MS = RUN_LIMIT_MS;   // (an answer() hook's call: the game gives it 1 ms; the fake game times nothing, so it stops only a loop, as for any callback)
 
 export class FakeGame {
   /**
@@ -491,6 +492,13 @@ export class FakeGame {
     this._spawnRefused = new Set();
     this._spawnsDone = [];
     this.coopRoom = false;            // (setCoopRoom: this game in a co-op room, as host/modapi modrt_coop_room says)
+    // attaching and answers (host/modapi/attach.c over host/game/attach.c and queries.c): the mod's attachments, those
+    // that ended, the actors the game holds (holdActor), the answer hooks and each query's table as the game was last given it
+    this._attachments = [];           // {child, parent: test keys, handle, bone, mode, offset, rotation, state: asked|made}
+    this._attachDone = [];            // {child, parent, why}
+    this._attachHeld = new Set();     // test keys of actors the game holds bound (carried, equipped)
+    this._answerHooks = [];           // {query, filter, cb}
+    this._answerTables = { isDead: new Map(), isThrown: new Map(), isPutAway: new Map() };   // test key -> answer
     // rewards (host/modapi/rules.c over host/game/rewards.c): the mod's rewards, and the table the game was last given
     this._rewards = [];               // {id, generation, place, item}
     this._rewardUses = [];
@@ -1532,6 +1540,8 @@ export class FakeGame {
       for (const m of mods)
         m._applyActorWrites();   // (then the writes to actors: made at each actor's next update, seen the next frame)
       for (const m of mods)
+        m._attachFrame();   // (then the hooks' answers and the attachments: host/modapi/attach.c)
+      for (const m of mods)
         applyMemory(m);     // (the memory writes after the flags', host/modapi/memory.c)
       for (const m of mods)
         if (!m.stopped)
@@ -1608,6 +1618,12 @@ export class FakeGame {
   _stopMod() {
     for (const sp of [...(this._spawns ?? [])])   // (everything it spawned or asked for removed: host/modapi/spawn.c)
       this._spawnEnd(sp, "stopped");
+    for (const a of [...(this._attachments ?? [])])   // (its attachments undone, its hooks gone: host/modapi/attach.c)
+      this._attachEnd(a, "stopped");
+    this._answerHooks = [];
+    if (this._answerTables)
+      for (const t of Object.values(this._answerTables))
+        t.clear();
     this.input._gone();
     this.camera._gone();
     this.gfx._gone();
@@ -2584,6 +2600,7 @@ export class FakeGame {
           this._actorEvents.damaged.push({ ...ev(a), amount: h.amount, life: h.life, sourceKind: h.sourceKind });
       }
     this._spawnsListed();
+    this._attachPolled();
   }
 
   // ---- spawning (host/modapi/spawn.c over host/game/spawn.c: asked at the call, made and taken at Link's update) ----
@@ -2689,6 +2706,185 @@ export class FakeGame {
         rotation: { ...s.rotation }, state: s.state })),
       ended: structuredClone(this._spawnsDone),
     };
+  }
+
+  // ---- attaching (host/modapi/attach.c over host/game/attach.c: checked at the call, made at the child's next update) ----
+
+  _attach(child, parent, o) {
+    const what = "longshot/actors attach()";
+    const bone = o.bone;
+    if (typeof bone !== "string" || bone.length < 1 || new TextEncoder().encode(bone).length >= 64)
+      throw new ApiError("ArgumentError", `${what}: options.bone is the bone's name, 1 to 63 bytes: it must be given`);
+    if (!/^[\x21-\x7e]+$/.test(bone))
+      throw new ApiError("ArgumentError", `${what}: options.bone is printable ASCII with no space, as the game's models name `
+        + "their bones");
+    const p = o.offset;
+    if (p !== undefined && !["x", "y", "z"].every((k) => Number.isFinite(p[k]) && Math.abs(p[k]) <= 1000))
+      throw new ApiError("ArgumentError", `${what}: options.offset is { x, y, z }, each finite and within 1000 m`);
+    const r = { yaw: o.rotation?.yaw ?? 0, pitch: o.rotation?.pitch ?? 0, roll: o.rotation?.roll ?? 0 };
+    if (!["yaw", "pitch", "roll"].every((k) => Number.isFinite(r[k]) && Math.abs(r[k]) <= 3600))
+      throw new ApiError("ArgumentError", `${what}: options.rotation's angles are finite and within 3600 degrees`);
+    if (child.id === parent.id && child.generation === parent.generation)
+      throw new ApiError("ArgumentError", `${what}: an actor is not attached to itself`);
+    const c = this._actorList.find((x) => x.id === child.id && x.generation === child.generation);
+    const pa = this._actorList.find((x) => x.id === parent.id && x.generation === parent.generation);
+    if (c && c.type === "Player")
+      throw new ApiError("ArgumentError", `${what}: Link is never attached: his place is the game's and player.setPosition's `
+        + "(he can be a parent)");
+    if (this.coopRoom)
+      throw new ApiError("NotAvailableError", `${what}: in a co-op room, an attachment becomes a shared-world event when `
+        + "co-op lands (#68): not available yet", { feature: "actors.attach" });
+    if (!c || !pa || this._state.mode !== "play")
+      return false;
+    const again = this._attachments.find((a) => a.child === c.key);
+    const held = this._attachHeld.has(c.key) || ["lifting", "carried", "puttingDown", "puttingAway"].includes(c.lift);
+    if (!again && held)
+      return false;
+    if (!again && this._attachments.length >= ATTACH_PER_MOD)
+      throw new ApiError("LimitError", `${what}: a mod has at most ${ATTACH_PER_MOD} actors attached at once (detach one first)`);
+    if (again)
+      this._attachEnd(again, "detached");
+    this._attachments.push({ child: c.key, parent: pa.key, handle: { id: c.id, generation: c.generation }, bone,
+      mode: o.mode ?? "rotTrans", offset: p ? { x: p.x, y: p.y, z: p.z } : { x: 0, y: 0, z: 0 }, rotation: normalRotation(r),
+      state: "asked", frame: this.frame });
+    return true;
+  }
+
+  _detach(child) {
+    const a = this._attachments.find((x) => x.handle.id === child.id && x.handle.generation === child.generation);
+    if (!a)
+      return false;
+    this._attachEnd(a, "detached");
+    return true;
+  }
+
+  _attached(child) {
+    return this._attachments.some((x) => x.handle.id === child.id && x.handle.generation === child.generation);
+  }
+
+  _attachEnd(a, why) {
+    const i = this._attachments.indexOf(a);
+    if (i < 0)
+      return;
+    this._attachments.splice(i, 1);
+    this._attachDone.push({ child: a.child, parent: a.parent, bone: a.bone, why });
+  }
+
+  // (the poll's removed and died: a child gone has nothing to undo; a child or a parent dead, or a parent gone: undone)
+  _attachPolled() {
+    const gone = new Set(this._actorEvents.removed.map((e) => `${e.actor.id}.${e.actor.generation}`));
+    const died = new Set(this._actorEvents.died.map((e) => `${e.actor.id}.${e.actor.generation}`));
+    const keyOf = (testKey) => {
+      const a = this._actorList.find((x) => x.key === testKey);
+      return a ? `${a.id}.${a.generation}` : null;
+    };
+    for (const a of [...this._attachments]) {
+      const ck = `${a.handle.id}.${a.handle.generation}`;
+      if (gone.has(ck))
+        this._attachEnd(a, "gone");
+      else if (died.has(ck))
+        this._attachEnd(a, "died");
+      else if (!keyOf(a.parent) || died.has(keyOf(a.parent)))
+        this._attachEnd(a, "parent");
+    }
+  }
+
+  // (once a frame after the writes to actors: the hooks asked about the listed actors, then the asked binds made)
+  _attachFrame() {
+    if (this.stopped)
+      return;
+    for (const q of Object.keys(this._answerTables)) {
+      const table = new Map();
+      for (const h of this._answerHooks) {
+        if (h.query !== q || !this._callbackLive(h.cb))
+          continue;
+        let asked = 0;
+        for (const a of this._actorList) {
+          if (asked >= ANSWER_ACTORS)
+            break;
+          if ((h.filter.type !== undefined && a.type !== h.filter.type)
+            || (h.filter.typePrefix !== undefined && !a.type.startsWith(h.filter.typePrefix))
+            || (h.filter.key !== undefined && `${a.id}.${a.generation}` !== h.filter.key) || table.has(a.key))
+            continue;
+          asked++;
+          const r = this._realmAnswer({ id: h.cb, actor: this._actorSnapshot(a) },
+            `longshot/actors answer() hook (${q})`);
+          if (r === true || r === false)
+            table.set(a.key, r);
+        }
+      }
+      this._answerTables[q] = table;
+    }
+    this._answerHooks = this._answerHooks.filter((h) => this._callbackLive(h.cb));
+    for (const a of [...this._attachments]) {
+      if (a.state !== "asked" || a.frame === this.frame)
+        continue;   // (asked this frame: made at the child's next update, the next frame)
+      if (this._attachHeld.has(a.child))
+        this._attachEnd(a, "busy");
+      else
+        a.state = "made";
+    }
+  }
+
+  // A hook of answer() asked about one actor now: true, false or null; its faults counted
+  _realmAnswer(payload, where) {
+    let r;
+    try {
+      r = JSON.parse(new vm.Script(
+        `globalThis[${JSON.stringify(this._dispatchName)}]("callback:answer", ${JSON.stringify(JSON.stringify(payload))})`,
+      ).runInContext(this._context, { timeout: ANSWER_LIMIT_MS }));
+    } catch (err) {
+      r = { faults: [{ name: "Timeout", message: `${where} ran over its ${ANSWER_LIMIT_MS} ms (${err.message})`, stack: "" }],
+        answer: null };
+    }
+    for (const fault of r.faults ?? [])
+      this._fault(where, fault);
+    return r.answer ?? null;
+  }
+
+  // ---- answers (host/modapi/attach.c over host/game/queries.c: a hook asked once a frame about the listed actors) ----
+
+  _answer(query, filter, cb) {
+    const what = "longshot/actors answer()";
+    if (filter.type === undefined && filter.typePrefix === undefined && filter.key === undefined)
+      throw new ApiError("ArgumentError", `${what}: the filter names a type, a typePrefix or a key: a hook is called only for `
+        + "the actors it is about");
+    const f = { ...filter };
+    if (f.type !== undefined) {
+      const named = f.type.includes(":") ? this._contentName(f.type) : f.type;
+      if (typeof named !== "string" || named.length < 1 || named.length > 63)
+        throw new ApiError("ArgumentError", `${what}: filter.type is an actor's type of 1 to 63 bytes, or :id for one of the `
+          + "mod's own");
+      f.type = named;
+    }
+    if (f.typePrefix !== undefined && (f.typePrefix.length < 1 || f.typePrefix.length > 63))
+      throw new ApiError("ArgumentError", `${what}: filter.typePrefix is 1 to 63 bytes`);
+    if (f.key !== undefined && (f.key.length < 1 || f.key.length > 63))
+      throw new ApiError("ArgumentError", `${what}: filter.key is an actor's key (ActorInfo.key)`);
+    if (this._answerHooks.filter((h) => this._callbackLive(h.cb)).length >= ANSWER_HOOKS_PER_MOD)
+      throw new ApiError("LimitError", `${what}: a mod has at most ${ANSWER_HOOKS_PER_MOD} answer hooks at once, the mods `
+        + "together 64 (stop one first)");
+    this._answerHooks.push({ query, filter: f, cb });
+  }
+
+  /**
+   * The mod's attachments: those asked or made ({child, parent: the test's keys, bone, mode, offset, rotation, state}),
+   * and those that ended ({child, parent, bone, why}: detached, gone, died, parent, busy, stopped).
+   */
+  get attached() {
+    return { live: structuredClone(this._attachments.map(({ handle, frame, ...a }) => a)),
+      ended: structuredClone(this._attachDone) };
+  }
+
+  /** The game holds this actor bound itself (carried, equipped): attach() of it returns false, an asked one ends busy. */
+  holdActor(key) {
+    this._attachHeld.add(key);
+    return this;
+  }
+
+  /** What the game's query (isDead, isThrown, isPutAway) answers from the next frame, by the test's actor keys: the mods' */
+  answers(query) {
+    return Object.fromEntries(this._answerTables[query] ?? []);
   }
 
   /** The game does not make actors of this type (no such actor file): a spawn of it settles with null. */

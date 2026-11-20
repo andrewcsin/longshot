@@ -67,6 +67,8 @@
 #include "game/player.h"
 #include "../oot_heart_containers.h"   /* (hos_oot_heart_containers_want: heartPieces' ids) */
 #include "game/spawn.h"
+#include "game/attach.h"
+#include "game/queries.h"
 #include "game/rewards.h"
 #include "game/rules.h"
 #include "game/state.h"
@@ -146,6 +148,11 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_ACTORS_SET_VISIBLE: return (game_actors_features() & GAME_ACTORS_WRITE_SHOWN) != 0;
     /* (a bomb lit by its own tree: the site actors.lights at QueryShootableGetState's answer) */
     case LSAPI_FEATURE_ACTORS_LIGHT: return (game_actors_features() & GAME_ACTORS_LIGHT) != 0;
+    /* (attaching: the model bind's routines, made at the site actors.bind; answers: the queries' functions) */
+    case LSAPI_FEATURE_ACTORS_ATTACH:
+    case LSAPI_FEATURE_ACTORS_DETACH:
+    case LSAPI_FEATURE_ACTORS_ATTACHED: return game_attach_features() && (game_actors_features() & GAME_ACTORS_LIST);
+    case LSAPI_FEATURE_ACTORS_ANSWER: return game_queries_features() && (game_actors_features() & GAME_ACTORS_LIST);
     /* (each hit: the damage rules' site, noted while a mod listens) */
     case LSAPI_FEATURE_ACTORS_DAMAGED:
         return (game_actors_features() & GAME_ACTORS_LIFE) && (game_rules_features() & GAME_RULES_DAMAGE);

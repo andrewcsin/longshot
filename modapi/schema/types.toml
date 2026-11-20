@@ -568,6 +568,56 @@ fields = [
   { name = "roll", type = "Degrees", doc = "About its own front." },
 ]
 
+[[enum]]
+name = "AttachMode"
+since = "0.1"
+doc = """How an attached actor follows its parent's bone: the game's own bind types, by their names in the game \
+(`RotTrans`...). Its multi-bone bind is not offered."""
+values = [
+  { name = "rotTrans", doc = "The bone's position and rotation (the game's `RotTrans`, what its action uses)." },
+  { name = "rotYOnlyTrans", doc = "The bone's position, and only its turn about the up axis (`RotYOnlyTrans`)." },
+  { name = "scaleRotTrans", doc = "The bone's position, rotation and scale (`ScaleRotTrans`)." },
+  { name = "trans", doc = "The bone's position only: the child keeps its own rotation (`Trans`, how the game binds a carried pot)." },
+  { name = "transModelRot", doc = "The bone's position, the parent model's rotation (`TransModelRot`)." },
+  { name = "scaleTrans", doc = "The bone's position and scale (`ScaleTrans`)." },
+]
+
+[[record]]
+name = "AttachOptions"
+since = "0.1"
+options = true
+doc = """Where `attach` puts the child: on a bone of the parent's model, by the bone's name in the game's model (the \
+game's data names them; a name the model lacks leaves the child unplaced), moved and turned from it."""
+fields = [
+  { name = "bone", type = "string", doc = "The bone's name, 1 to 63 bytes of printable ASCII: it must be given." },
+  { name = "offset", type = "ActorPoint", doc = "From the bone, in metres in the bone's own space; left out, none." },
+  { name = "rotation", type = "ActorAngles", doc = "Turned from the bone, in degrees; left out, none." },
+  { name = "mode", type = "AttachMode", doc = "How it follows the bone; left out, `rotTrans`." },
+]
+
+[[enum]]
+name = "BehaviourQuery"
+since = "0.1"
+doc = """A question an actor's behaviour tree asks the game, which `answer` can answer in place of the game: each is \
+one of the game's own queries, named in docs/dev/reference/actors.md with what it reads."""
+values = [
+  { name = "isDead", doc = "Whether it is dead (the game's `QueryDeathIsDead`, from its death component): for actors with one." },
+  { name = "isThrown", doc = "Whether it is in the air, thrown (`QueryLiftableIsThrownState`): for actors Link can lift." },
+  { name = "isPutAway", doc = "Whether it is being put away or is put away (`QueryLiftableIsPutState`): a bomb back in the bag." },
+]
+
+[[record]]
+name = "AnswerFilter"
+since = "0.1"
+options = true
+doc = """Which actors `answer` answers for: every field given must hold, and at least one is given, so that a hook \
+is called only for the actors it is about."""
+fields = [
+  { name = "type", type = "string", doc = "The actor's type, by the game's own name, such as `Enemy_Octorok`, or `:id` for the mod's own." },
+  { name = "typePrefix", type = "string", doc = "The start of the actor's type, such as `Enemy_`." },
+  { name = "key", type = "string", doc = "One actor, by its key (`ActorInfo.key`)." },
+]
+
 [[record]]
 name = "ActorSpawn"
 since = "0.1"

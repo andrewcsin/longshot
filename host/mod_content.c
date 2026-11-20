@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define strdup _strdup   /* (the C runtime's own name: the Windows build links without oldnames.lib, issue 439) */
+#endif
 
 /* ---- names */
 static uint32_t fnv32(const char *s) {

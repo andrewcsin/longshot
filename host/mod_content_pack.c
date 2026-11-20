@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define strdup _strdup   /* (the C runtime's own name: the Windows build links without oldnames.lib, issue 439) */
+#endif
 
 static int say(char *why, size_t cap, const char *fmt, ...) {
     if (why && cap) {

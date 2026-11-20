@@ -12,7 +12,8 @@ rupee-alarm, echo-client, worker-sum and lib-and-dependent's two mods). `dist/` 
 compiler: heart-log (run in the game's real runtime by `tests/test_modrt.py`) and lib-and-dependent's two mods (packed
 by `tests/test_mod_examples.py`); each built file's first line says it is built from `src/`. The others ignore `dist/`.
 save-tally, rupee-rain, item-tracker, check-gift, seven-rupee, turbo-remap, photo-mode, damage-tuner, enemy-hud,
-enemy-names, map-journal, minimap and sepia-photo are plain JavaScript (each a mod with no build), link-hud is TSX
+enemy-names, map-journal, minimap, sepia-photo and sound-cues are plain JavaScript (each a mod with no build), link-hud is
+TSX
 compiled by `tsc` to its `main.js` (committed), and **misbehaving and ui-cases stay plain
 JavaScript on purpose**: they pass the API wrong things, which TypeScript would mark.
 
@@ -58,6 +59,7 @@ an example's `src/`, run `npm run build` in its folder and commit `dist/` with i
 | [memory-viewer](../../modapi/examples/memory-viewer) | [The unsafe tier](unsafe.md): `read()` and `regions()` of `longshot/memory` in a window that shows memory as hex, a read a frozen `ArrayBuffer` copy, `MemoryError` and its `reason` for a range the game was not given or Longshot's own; tests against the fake game's `game.memory` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/memory-viewer` |
 | [site-event](../../modapi/examples/site-event) | A mod's own hook site ([the unsafe tier](unsafe.md)): a `sites.toml` row found by its signature with `builds`, a worker event told at the next frame, `listen()` and `sites()` of `longshot/hooks`; tests with `game.sites.reach` and `notBuilt` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/site-event`; the table against a game on this PC: `python -I nx2/mod_sites.py modapi/examples/site-event` |
 | [native-hello](../../modapi/examples/native-hello) | A native source mod ([native mods](native.md)): C in `native/` compiled by the player's build into a library of its own, its entry logging, a frame callback, a named site heard from the game's threads, and `add()` called from its script through `longshot/native`; tests with `game.native.register` | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/native-hello`; the C as the build compiles it: `python -I nx2/native_mods.py modapi/examples/native-hello --out <folder>` |
+| [sound-cues](../../modapi/examples/sound-cues) | A mod's own sounds ([Audio](audio.md)): a WAV and an Ogg Vorbis file of its folder loaded at the start (decoded off the game's thread, played before they are ready), a chime on an enemy's `died` placed on its actor (`playOn`: heard from the camera, panned and quieter far away), a ping on a keybind; tests on `game.audio.plays` and the voices' side and gain | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/sound-cues`; below the API: `python -I tests/test_mod_audio.py --cc gcc` |
 | [misbehaving](../../modapi/examples/misbehaving) | **A test mod, never to be published**, in plain JavaScript on purpose. It breaks each rule on purpose: its tests check `PermissionError`, a flooded log (dropped and counted, never thrown), a `Timeout`, `ArgumentError` (a wrong type, a missing argument, a lone surrogate, an option `on()` does not have), the frozen API, refused writes (`WriteRefusedError`, an out-of-range `ArgumentError`, `false` outside play), a thrown error, `has()` false for a name that is no feature, and the mod stopped after 3 faults in a minute | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/misbehaving` |
 | [ui-cases](../../modapi/examples/ui-cases) | **A test mod, never to be published.** The reconciler's rules, one case each, picked by a setting: keys that move without being made again, an idle tree that sends nothing, effects and their cleanups, a component that throws, hooks out of order, `useFrame`, `useGame`, `useSetting`, a slot filled, text typed and a list's item chosen, a batch the host refuses, a `Canvas` drawn when it renders and sent only when its list changed (its clips, its caps, an `onDraw` that throws), an image that fails and an icon name refused | `node modapi/packages/mod-tools/bin/longshot-mod.js test modapi/examples/ui-cases` |
 
@@ -74,7 +76,7 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
 - **The spec's other permissions.** API 0.1 has `state.read`, `storage` (save-tally), `state.write` (rupee-rain,
   damage-tuner), `items.read` (item-tracker), `items.grant` (check-gift), `content.add` (seven-rupee), `input.read`,
   `input.write` (turbo-remap), `camera.write` (photo-mode), `actors.read` (enemy-hud), `actors.write` (pack-heal,
-  spin-lift), the UI's, and the network's `net:<origin>` (echo-client), `net:*` and `net.lan`.
+  spin-lift), `audio` (sound-cues), the UI's, and the network's `net:<origin>` (echo-client), `net:*` and `net.lan`.
 - **Labels drawn inside the world.** enemy-names puts a `World` label over each enemy, drawn over the picture and hidden
   when its point is behind the scene (`occlude`, [World](ui.md#world-labels-over-the-world)); one cut by a wall's edge,
   drawn in the scene itself, waits for the world layer.

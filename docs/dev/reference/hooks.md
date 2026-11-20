@@ -3,9 +3,9 @@
 Longshot's own changes to the game's code, and later the mods', are **hook sites**: places in the game's functions,
 listed as data in one table per game build, that the lift finds by their instructions and hooks while it writes the C.
 This replaced the exact-text patches over the lifted C in `nx2/oot_patches.py`, one feature at a time (the Modding API
-plan's M2; the spec's sections 4 and 8). No edit inside a function is left there: the last, the preload manager's choice
-of a neighbouring map (`preload.choice`, a `before` site), moved on 2026-11-20. What is left is the output size's eight
-edits ([Not yet](#not-yet)).
+plan's M2; the spec's sections 4 and 8). No edit that looks for its place inside one function is left there: the last,
+the preload manager's choice of a neighbouring map (`preload.choice`, a `before` site), moved on 2026-11-20. What is left
+is the output size's eight edits, exact texts looked for in each whole file ([Not yet](#not-yet)).
 
 | What | Where |
 |---|---|
@@ -223,10 +223,11 @@ The cost is on the readers: two atomic adds on a counter all of the table's read
 on a path many threads run at once is measured before it lands, and moves to a per-thread scheme if the shared counter
 shows.
 
-### `vslot` sites (planned)
+### `vslot` sites
 
-A virtual method's slot in a vtable, hooked at run time by a host thunk in the slot (the plan's S3). Its address is data
-per build, not a signature:
+A virtual method's slot in a vtable, hooked by a host thunk in the slot (the plan's S3): virtual calls through that
+class's vtable reach the site, a direct call of the method or a call through another class's vtable does not. Its address
+is data per build, not a signature:
 
 ```toml
 [[site]]
@@ -235,13 +236,59 @@ kind = "vslot"
 doc = "..."
 vtable = 0x84a2c3b0     # (the vtable's guest address in this build: 8-aligned)
 slot = 5                # (the method's index in it)
+function = "f_80b1e140" # (optional: the method the slot must hold)
+at = "entry"            # (entry: the callback, then the method; return: the method, then the callback)
 shape = "event"         # (events and data rules only: the hook runs on the caller's thread)
 thread = "worker"
 args = ["x0:ptr:actor"]
 ```
 
-The reader checks these keys today; the lift stops on a `vslot` site with a note that it is not implemented yet (M3's
-pool of trampolines does it).
+Its host line is `HOS_VSLOT(<ident>, "<name>")` in `host/game/sites.def` (a flag and a slot as `HOS_SITE`'s, and a thunk).
+
+- **The lift checks the slot** (`nx2/hooks.py` `place_vslots`, against the image as relocated): it lies in main's data
+  (read-only data or data, not code); the game's loader writes it (a relocation there), so it is a pointer and not a word
+  that only looks like one; it holds a function the lift found, not one of the host's HLE functions, and the one `function`
+  names when the table names one; no two sites hook one slot. Any of those failing stops the lift, naming the site, as a
+  signature not found does. Nothing is emitted into any function: the slot's address and the method go into `a64_table.c`
+  after the kit's function table (`hos_vslot_resolved`; with no vslot site the file is byte for byte the kit's).
+- **At run time** (`host/game/sites.c`): while the site has a subscriber, its slot in guest memory holds the guest address
+  of a host call (`host/hos_hostcall.c`) whose handler is the site's thunk. `a64_lookup` answers that address as a plain
+  host function, so each virtual call site caches it as it caches a lifted function. The thunk calls the site's callback
+  and the method (`a64_lookup` of it, the lifted function) with the caller's context, x30 as the call set it. The slot is
+  written by a compare-and-swap, method for thunk and back: a slot that holds anything else (another build, a mod's write)
+  is never taken, and the subscription is refused and named as a clash.
+- **Cost**: dormant, nothing at all (the slot holds the game's method); subscribed, one call more per virtual call through
+  that slot.
+- **What to watch for**: code that compares a vtable's slot with a method's address (the host's own `host/game/actors.c`
+  checks a component's method that way) sees the thunk while the site is on. Pick slots nothing compares.
+
+## Several subscribers a site
+
+A site has its owner (the engine's callback, a `HOS_SITE_ENGINE` line, on from the start; or the service `hos_site_set`
+gives it) and any number of subscribers more (`hos_site_subscribe`, up to `HOS_SITE_SUBS` a site, `host/game/sites.h`):
+the game services and the native mods' listeners (`host/modapi/native.c`).
+
+- **The order**: by an order number, lower first: the engine's own callback and the owner (`HOS_SITE_ORDER_ENGINE`, 0),
+  then the services (`HOS_SITE_ORDER_SERVICE` + the service's number), then the mods by load order
+  (`HOS_SITE_ORDER_MOD` + its place); equal numbers by when they subscribed.
+- **One answerer**: a subscriber asks to answer (`HOS_SITE_ANSWER`); the first in the order that asks is the site's
+  answerer, whose answer the site's form reads (`can_return`, `branch`, `allow`, `jump`) and which alone may write the
+  site's arguments. Another that asks is outranked: it is not called, or, with `HOS_SITE_READ_IF_OUTRANKED`, called and
+  told it does not answer. The clash goes to `hos_site_clash_handler`'s handler once a pair: the native mods' names both
+  in the log and gives the outranked mod a note in its Mods tab row ("Only reads the site ...: ... answers there"), as
+  other clashes are named. Subscribers that only listen are called in order and their answers are not looked at.
+- **Who may change the outcome is kept** ([above](#who-may-change-the-outcome)): a native listener asks to answer only at a
+  `serial` site whose form lets a listener write (not `replace`, whose callback does the instruction's work), and writes
+  or answers only when the visit is on the main thread. On a `worker` site it listens, and nobody is outranked. Every
+  named site of today's table is a `worker` site.
+- **What the host knows of a site's form**: `host/game/sites_forms.h`, written by `python -I nx2/hooks.py --host-forms`
+  from every table (each callback site's form, `serial` and `can_return`, its `args`), read by `hos_site_form`;
+  `tests/test_hooks.py` checks it is current. A named site's `args` are what a native listener's `site_nargs`,
+  `site_arg` and `site_set_arg` read and write.
+- **Cost**: a site with its owner alone keeps the owner's callback in its slot (one indirect call, as before). With more,
+  the slot holds the site's dispatcher, which counts itself into the site's snapshot of subscribers (two atomic adds), and
+  calls each. A snapshot is never written once published; the one it replaced is freed once the site's reader count is
+  seen at 0, the argument of [the tables](#when-a-replaced-table-is-freed).
 
 ## How a site is placed
 
@@ -278,7 +325,8 @@ The hook itself:
 | `... is a cbz, not a plain instruction` | the form needs another kind of instruction there | another form (`before`, `branch`), or the instruction before |
 | `... no HOS_VALUE line of the rule's type` | the host has no value for the rule, or one of another width | add the line, of the template's type |
 | `host/game/sites.def has no HOS_SITE line` | the host has no flag and slot for the site | add the line |
-| `vslot sites ... not implemented yet` | | take the site out for now |
+| `vslot site(s) do not fit the image` | the vtable or slot is not this build's, or the slot holds another method | find the vtable again for this build (`python -I nx2/hooks.py` prints what each slot holds) |
+| `the other kind` | a vslot site with a `HOS_SITE` line, or a code site with a `HOS_VSLOT` line | the line of its kind |
 
 ## Adding a site, or converting a text patch
 
@@ -358,17 +406,18 @@ game ships it; files that stop a site only together still stop the lift, whose m
 
 ## Not yet
 
-- One callback per site: several subscribers (the mods') come with the API's hook namespaces. The first sites a mod's
-  events come from are the items' ([items.md](items.md)): their service owns their slots, records what the game's
-  threads report under a small lock, and hands it over at the next acquire phase, where `items.checked` and
-  `items.granted` fire (the spec's 8.2 for worker-thread sites). A general queue for any site comes with the hook
-  namespaces.
+- Scripts at named sites: a script's events come through a service (the items' own their slots, record what the game's
+  threads report under a small lock, and hand it over at the next acquire phase, where `items.checked` and
+  `items.granted` fire: [items.md](items.md)). A general queue for any site comes with the hook namespaces. The services
+  still take their sites as owners (`hos_site_set`); one that only listens can subscribe instead.
 - The unsafe tier's `longshot-mod sites port` (re-finding a mod's sites in a newer build), a packaged mod's `sites.toml`,
   and several listeners a site ([above](#a-mods-own-sites-the-unsafe-tier) has what is built).
 - C after a call as a form of its own (today `before` the instruction after the call, when nothing else jumps there).
 - An operand swapped for one instruction as a form of its own (today a `replace` site whose callback does the
   instruction's work with the host's operand: `anim.loop*`, `steer.rate*`).
-- `vslot` sites.
+- A vslot site in the table: the format, the lift's checks and the host's thunk are built, and no feature uses one yet.
+- The mods' ExeFS patches are checked against code sites only (`patch_clashes`): a patch that writes a vtable a vslot site
+  names is not refused (the host's compare-and-swap then leaves the slot untaken).
 - The output size's edits (`nx2/oot_patches.py` `OUT_EDITS`, eight places the supported build's lift requires): one is a
   store `nx2/oot_wide.py` already has C after (an `after` and a `replace` at one instruction are one or the other, and the
   emit's untagged lines stay the kit's), and the others write guest memory from the host at places the table has no

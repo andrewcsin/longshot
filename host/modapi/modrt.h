@@ -91,6 +91,10 @@ void modrt_native_set_enabled(const char *id, int on);
 /* 1 when its native code started and is switched on */
 int modrt_native_running(const char *id);
 
+/* The mod's note for its Mods tab row about the named sites (host/modapi/native.c): where it asked to answer and another
+   does ("" with none) */
+void modrt_native_note(const char *id, char *out, size_t cap);
+
 /* (longshot) A mod the resolver loads, refused after it decided (its native code did not start): it does not start, its
    script included, and the Mods tab says why */
 void modrt_refuse(const char *id, const char *why);

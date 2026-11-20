@@ -32,6 +32,7 @@ int modrt_native_load(const char *id, const char *dir) { (void)id; (void)dir; re
 void modrt_native_begin(void) {}
 void modrt_native_set_enabled(const char *id, int on) { (void)id; (void)on; }
 int modrt_native_running(const char *id) { (void)id; return 0; }
+void modrt_native_note(const char *id, char *out, size_t cap) { (void)id; if (cap) out[0] = 0; }
 int modrt_loads(const char *id) { (void)id; return 0; }
 void modrt_start(void) {}
 int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap) {

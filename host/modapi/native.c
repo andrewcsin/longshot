@@ -10,9 +10,12 @@
        its entry called on this thread with the table; the frame phases added once one has started (orders 101 and 111:
        right after the script runtime's frame and update, so a native mod's frame and update come where a script's do);
        the shutdown callbacks at the process's exit;
-     the hook sites: a named site of the game's table tapped (host/game/sites.c hos_site_tap: told before its own
-       callback, read-only, on any thread), or one of the mod's own sites (host/modapi/hooks.c gives its slot to the native
-       listener: written back and answered only at a serial site reached on the main thread);
+     the hook sites: a named site of the game's table subscribed to (host/game/sites.c hos_site_subscribe: after the
+       engine's callback and the services', in the mods' load order; its arguments by the table's args, host/game/
+       sites_forms.h), or one of the mod's own sites (host/modapi/hooks.c gives its slot to the native listener). Either
+       is written back and answered only at a serial site reached on the main thread, and at a named site only by the
+       one answerer the order picks: the engine's callback where there is one, else the first native mod in load order
+       that asks; a native mod outranked there reads, and the clash is in the log and its Mods tab note;
      the settings (host/modapi/settings.c), and longshot/native's call for the scripts (host/modapi/services.c's thunk calls
        native_call here once one loads).
 
@@ -30,8 +33,7 @@
 
 #define NATIVE_ROWS 64
 #define NATIVE_LIST_MAX (1u << 20)
-#define NATIVE_TAPS 8            /* native listeners of one named site */
-#define NATIVE_SITES 512         /* named sites the host may have (host/game/sites.def) */
+#define NATIVE_LISTENS 256       /* native listeners of named sites, all mods together */
 
 /* ---- the build's list ---- */
 
@@ -138,14 +140,26 @@ struct LsnSite {
     int writable, answers, answer, wrote;
 };
 
+/* A native listener of a named site: its subscription's user (host/game/sites.c calls named_visit with it) */
 typedef struct {
     LsnMod *mod;
     LsnSiteFn fn;
     void *user;
+    const char *name;            /* (the site's, host/game/sites.c's) */
+    int serial, reads_answer, writes;   /* (the table's: a serial site; its form reads an answer; it may write) */
+    int nargs;
+    HosModsiteArg args[HOS_MODSITE_ARGS];
 } Tap;
-static Tap taps[NATIVE_SITES][NATIVE_TAPS];
-static int ntaps[NATIVE_SITES];
-static const char *tap_names[NATIVE_SITES];
+static Tap taps[NATIVE_LISTENS];
+static int ntaps;
+
+/* The clashes at named sites the native mods were outranked in, for their Mods tab notes (the newest over the oldest) */
+static struct {
+    char id[136];
+    char text[200];
+} clash_notes[32];
+static int nclash_notes;
+static volatile long notes_lock;
 
 typedef struct {
     LsnMod *mod;
@@ -156,17 +170,93 @@ typedef struct {
 } Own;
 static Own own[HOS_MODSITES];
 
-static void tap_visit(int site, Ctx *A64_NOESC c) {
-    if (site < 0 || site >= NATIVE_SITES) return;
-    const int n = __atomic_load_n(&ntaps[site], __ATOMIC_ACQUIRE);
-    for (int k = 0; k < n; k++) {
-        Tap *t = &taps[site][k];
-        if (!lsn_core_enabled(t->mod)) continue;
-        LsnSite s = {tap_names[site], c, NULL, 0, 0, 0, 0};
-        const int64_t t0 = hos_now_ns();
-        t->fn(t->user, &s);
-        lsn_core_timed(t->mod, hos_now_ns() - t0, tap_names[site]);
+/* A named site's table args ("x19:ptr:anim w9:u32" : a name optional) as the mod sites' arguments: how many it read (at most
+   HOS_MODSITE_ARGS; one it does not know ends the list there, so a write never lands in a register the table did not name) */
+static int parse_args(const char *text, HosModsiteArg *out) {
+    static const char *const types[] = {"ptr", "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8", "bool", "f32", "f64"};
+    int n = 0;
+    for (const char *p = text ? text : ""; *p && n < HOS_MODSITE_ARGS;) {
+        while (*p == ' ') p++;
+        const char *end = strchr(p, ' ');
+        const size_t len = end ? (size_t)(end - p) : strlen(p);
+        char one[64];
+        if (!len) break;
+        if (len >= sizeof one) return n;
+        memcpy(one, p, len), one[len] = 0;
+        char *c1 = strchr(one, ':');
+        if (!c1 || !strchr("xwsd", one[0])) return n;
+        *c1 = 0;
+        char *c2 = strchr(c1 + 1, ':');
+        if (c2) *c2 = 0;
+        const int num = atoi(one + 1);
+        int t = -1;
+        for (int k = 0; k < (int)(sizeof types / sizeof *types); k++)
+            if (!strcmp(c1 + 1, types[k])) t = k;
+        if (t < 0 || num < 0 || num > 31) return n;
+        out[n].reg = one[0], out[n].n = (uint8_t)num, out[n].type = (uint8_t)t;
+        n++;
+        p += len;
     }
+    return n;
+}
+
+/* (host/game/sites.c's subscriber call) a named site reached: the listener told with the site's arguments; answers: this
+   mod is the site's answerer now. Written back and answered only then, at a serial site reached on the main thread */
+static int named_visit(Ctx *A64_NOESC c, void *user, int site, int answers) {
+    (void)site;
+    Tap *t = (Tap *)user;
+    if (!lsn_core_enabled(t->mod)) return 0;
+    HosModsiteVisit v;
+    memset(&v, 0, sizeof v);
+    v.nargs = t->nargs;
+    for (int i = 0; i < t->nargs; i++) {
+        const HosModsiteArg *a = &t->args[i];
+        v.v[i] = hos_modsite_arg_read(a->type, a->reg == 'x' || a->reg == 'w' ? c->x[a->n] : c->vreg[a->n][0]);
+    }
+    const int writable = answers && t->writes && t->serial && game_phase_on_thread(GAME_PHASE_ACQUIRE);
+    LsnSite s = {t->name, c, &v, writable, writable && t->reads_answer, 0, 0};
+    const int64_t t0 = hos_now_ns();
+    t->fn(t->user, &s);
+    lsn_core_timed(t->mod, hos_now_ns() - t0, t->name);
+    for (int i = 0; s.wrote && writable && i < t->nargs; i++) {
+        const HosModsiteArg *a = &t->args[i];
+        const uint64_t w = hos_modsite_arg_write(a->type, v.v[i]);
+        if (a->reg == 'x' || a->reg == 'w') c->x[a->n] = w;
+        else c->vreg[a->n][0] = w, c->vreg[a->n][1] = 0;   /* (an s or d write clears the rest of the vector register) */
+    }
+    return s.answer;
+}
+
+/* (host/game/sites.c) at a named site, refused asked to answer and holder does: the log, and refused's note if it is a
+   native mod's */
+static void on_clash(int site, const char *holder, const char *refused) {
+    const char *name = hos_site_name(site);
+    hos_log_at(MODRT_LOG_WARN, "mods: at the site %s, %s gives the answer and writes; %s asked to as well and only reads it",
+               name ? name : "?", holder, refused);
+    while (__sync_lock_test_and_set(&notes_lock, 1)) {}
+    int k = 0;
+    while (k < nclash_notes && strcmp(clash_notes[k].id, refused)) k++;
+    if (k == nclash_notes) k = nclash_notes < (int)(sizeof clash_notes / sizeof *clash_notes) ? nclash_notes++ : nclash_notes - 1;
+    snprintf(clash_notes[k].id, sizeof clash_notes[k].id, "%s", refused);
+    snprintf(clash_notes[k].text, sizeof clash_notes[k].text, "Only reads the site %s: %s answers there.", name ? name : "?",
+             !strcmp(holder, "engine") ? "Longshot's own feature" : holder);
+    __sync_lock_release(&notes_lock);
+}
+
+void modrt_native_note(const char *id, char *out, size_t cap) {
+    if (!cap) return;
+    out[0] = 0;
+    while (__sync_lock_test_and_set(&notes_lock, 1)) {}
+    for (int k = 0; k < nclash_notes; k++)
+        if (!strcmp(clash_notes[k].id, id)) snprintf(out, cap, "%s", clash_notes[k].text);
+    __sync_lock_release(&notes_lock);
+}
+
+/* The mod's place in the native mods' load order (host/modapi/native_core.c opens them in it) */
+static uint32_t load_index(const LsnMod *m) {
+    for (int i = 0; i < lsn_core_count(); i++)
+        if (lsn_core_at(i) == m) return (uint32_t)i;
+    return (uint32_t)lsn_core_count();
 }
 
 static int own_visit(HosModsiteVisit *v, int *write_back) {
@@ -187,17 +277,29 @@ static LsnStatus api_listen_site(LsnMod *self, const char *name, LsnSiteFn fn, v
     if (!self || !name || !fn) return LSN_E_ARGUMENT;
     if (!lsn_core_registering(self)) return LSN_E_STATE;
     const int i = hos_site_index(name);
-    if (i < 0 || i >= NATIVE_SITES) {
+    HosSiteForm form;
+    if (i < 0 || !hos_site_form(i, &form)) {
         hos_log_at(MODRT_LOG_WARN, "mod runtime: %s: native: no site \"%.64s\" in this game's site table", lsn_core_id(self),
                    name);
         return LSN_E_UNKNOWN;
     }
-    if (ntaps[i] >= NATIVE_TAPS) return LSN_E_LIMIT;
-    tap_names[i] = hos_site_name(i);
-    taps[i][ntaps[i]] = (Tap){self, fn, user};
-    __atomic_store_n(&ntaps[i], ntaps[i] + 1, __ATOMIC_RELEASE);
-    hos_site_tap_handler(tap_visit);
-    hos_site_tap(i);
+    if (ntaps >= NATIVE_LISTENS) return LSN_E_LIMIT;
+    Tap *t = &taps[ntaps];
+    memset(t, 0, sizeof *t);
+    t->mod = self, t->fn = fn, t->user = user, t->name = hos_site_name(i);
+    t->serial = form.serial, t->reads_answer = form.reads_answer;
+    t->writes = form.form != HOS_FORM_REPLACE;   /* (a replace site's callback does the instruction's work: read there) */
+    t->nargs = parse_args(form.args, t->args);
+    /* (it asks to answer only where it ever could: a serial site whose form lets a listener write. Elsewhere it only
+       listens, and nobody is outranked) */
+    hos_site_clash_handler(on_clash);
+    const int flags = t->serial && t->writes ? HOS_SITE_ANSWER | HOS_SITE_READ_IF_OUTRANKED : 0;
+    if (!hos_site_subscribe(i, HOS_SITE_ORDER_MOD + load_index(self), lsn_core_id(self), flags, named_visit, t)) {
+        hos_log_at(MODRT_LOG_WARN, "mod runtime: %s: native: the site %s cannot be listened to (as many listeners as it "
+                   "takes, or a vslot site this game was not built with)", lsn_core_id(self), name);
+        return LSN_E_LIMIT;
+    }
+    ntaps++;
     return LSN_OK;
 }
 

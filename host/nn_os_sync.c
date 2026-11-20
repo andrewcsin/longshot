@@ -2,7 +2,8 @@
    message queues, reader/writer locks, multi-wait.
 
    Every guest object is a host monitor (SRW lock + condition variable + state) found by the guest address of its
-   nn::os struct; the guest struct itself is left alone. An object the game never initialized (nn::os has static
+   nn::os struct; the guest struct itself is left alone, but for a mutex's object number kept in its MutexType
+   (HOS_MUTEX_GUEST_ID, on unless =0: obj_by_word). An object the game never initialized (nn::os has static
    initializers) is created on first use. Mutexes are always recursive: relocking a non-recursive nn::os mutex
    would be a game bug on hardware anyway. */
 #include "hos.h"
@@ -302,10 +303,24 @@ static inline int obj_cache_mode_read(void) {
     const int m = __atomic_load_n(&obj_cache_mode, __ATOMIC_RELAXED);
     return m != -1 ? m : obj_cache_mode_first();
 }
-/* (longshot) HOS_OBJ_CACHE=sets only: objects numbered as the table makes them, kept in chunks of 1024 that are never freed
-   (objects never are: spares), so a number always names an object's memory: that cache keeps numbers, not pointers. Past
-   the numbered ones (4M objects), or if a chunk cannot be had, an object is made alone, with no number, and that cache
-   leaves it out. Without sets, every object is made alone, as before (obj_new_locked is not called) */
+/* HOS_MUTEX_GUEST_ID (obj_by_word), read once through an atomic word, as obj_cache_mode: -1 not read yet, then 0 off, 1 or
+   2. Unset: 2; set to an off value of env_on's ("0", empty, false, off, no): 0; exactly "1": 1; anything else: 2, as
+   unset. Two first lookups at once may both read it; both store the same value */
+static int mutex_guest_id(void) {
+    static int mode = -1;
+    int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (m == -1) {
+        const char *v = getenv("HOS_MUTEX_GUEST_ID");
+        m = !v ? 2 : !env_on("HOS_MUTEX_GUEST_ID") ? 0 : v[0] == '1' && !v[1] ? 1 : 2;
+        __atomic_store_n(&mode, m, __ATOMIC_RELAXED);
+    }
+    return m;
+}
+/* (longshot) HOS_OBJ_CACHE=sets or HOS_MUTEX_GUEST_ID on (unless =0): objects numbered as the table makes them, kept in
+   chunks of 1024 that are never freed (objects never are: spares), so a number always names an object's memory: that
+   cache and the guest word keep numbers, not pointers. Past the numbered ones (4M objects), or if a chunk cannot be had,
+   an object is made alone, with no number, and both leave it out. With neither (HOS_MUTEX_GUEST_ID=0 and another
+   cache), every object is made alone, as before (obj_new_locked is not called) */
 #define OBJ_CHUNK_BITS 10
 #define OBJ_CHUNKS 4096
 static Obj *volatile obj_chunks[OBJ_CHUNKS];
@@ -328,6 +343,26 @@ static Obj *obj_new_locked(void) {   /* (table_lock held) a zeroed object with i
     o->id = id;
     return o;
 }
+/* (longshot, HOS_MUTEX_GUEST_ID: 2 unless set; =0 off) A mutex's host object found through the guest's own MutexType: its
+   number kept in the struct's internal critical-section word (MUTEX_GUEST_WORD; nn::os's own mutex code is its only user,
+   and the HLE functions stand in for all of it: Atmosphere's os::MutexType has state, is_recursive, lock_level,
+   nest_count and owner_thread before it). obj_at's lookup (obj_by_word) reads it, with =1 where a per-thread cache
+   misses (obj_miss: obj_word names it while obj_at looks up), with =2 before the cache, and takes the object it names
+   while that is still the address's mutex (obj_is: its key and kind, one word), as a cache checks an entry; anything else
+   there (the game's bytes, 0, a number out of range or not given yet, another object's) is never taken: the lookup as
+   before, after which the word is written. The word is read and written with relaxed atomics: a word another guest
+   thread changes meanwhile names either object, and each is checked. =0: the guest struct is left alone, as before */
+#define MUTEX_GUEST_WORD 0x18
+static _Thread_local const uint32_t *obj_word;
+static Obj *obj_of_word(const uint32_t *w, uint64_t key, int kind) {   /* (w's object while it is still key's of that kind) */
+    Obj *o = obj_of_id(__atomic_load_n(w, __ATOMIC_RELAXED));
+    return o && obj_is(o, key, kind) ? o : NULL;
+}
+static Obj *obj_miss(uint64_t key, int kind) {   /* a per-thread cache's miss: the guest word (=1), then the table */
+    const uint32_t *w = obj_word;
+    Obj *o = w ? obj_of_word(w, key, kind) : NULL;
+    return o ? o : obj_lookup(key, kind);
+}
 typedef struct { uint64_t key; Obj *o; } ObjCacheEntry;
 static _Thread_local uint64_t obj_cache_tl_looks, obj_cache_tl_misses;
 static _Thread_local int obj_cache_tl_made;   /* (1: made, not counted yet; 2: counted) */
@@ -338,7 +373,7 @@ static Obj *obj_lookup_cached(uint64_t key, int kind, int entries) {
     static _Thread_local unsigned shift;
     if (!cache) {
         void *raw = calloc((size_t)entries + 4, sizeof *cache);
-        if (!raw) return obj_lookup(key, kind);
+        if (!raw) return obj_miss(key, kind);
         cache = (ObjCacheEntry *)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
         shift = 64;
         for (int e = entries / 4; e > 1; e >>= 1) shift--;
@@ -355,7 +390,7 @@ static Obj *obj_lookup_cached(uint64_t key, int kind, int entries) {
             return o;   /* (a hit: no shared write) */
     }
     obj_cache_tl_misses++;
-    Obj *o = obj_lookup(key, kind);
+    Obj *o = obj_miss(key, kind);
     set[3] = set[2], set[2] = set[1], set[1] = set[0];   /* (the oldest goes) */
     set[0].key = key, set[0].o = o;
     if (obj_cache_tl_looks >= 65536 && !__atomic_load_n(&obj_cache_due, __ATOMIC_RELAXED))
@@ -436,12 +471,12 @@ static Obj *obj_set_find(const ObjSet *s, uint32_t tag, uint64_t key, int kind, 
 static Obj *obj_lookup_sets(uint64_t key, int kind) {
     ObjSet *sets = obj_sets;
     if (!sets) {
-        if (obj_sets_failed) return obj_lookup(key, kind);
+        if (obj_sets_failed) return obj_miss(key, kind);
         void *raw = calloc(((size_t)1 << OBJ_SET_BITS) * sizeof(ObjSet) + 63, 1);   /* (freed as the thread ends) */
         if (!raw || !obj_sets_own(raw)) {
             free(raw);
             obj_sets_failed = 1;
-            return obj_lookup(key, kind);
+            return obj_miss(key, kind);
         }
         obj_sets_raw = raw;
         obj_sets = sets = (ObjSet *)(((uintptr_t)raw + 63) & ~(uintptr_t)63);
@@ -457,7 +492,7 @@ static Obj *obj_lookup_sets(uint64_t key, int kind) {
     if (!o) o = obj_set_find(s2, tag, key, kind, &st2);
     if (o) return o;   /* (a hit: no shared write) */
     obj_cache_tl_misses++;
-    o = obj_lookup(key, kind);
+    o = obj_miss(key, kind);
     if (o->id) {
         ObjSet *s = st1 < 8 ? s1 : s2;
         unsigned way = st1 < 8 ? st1 : st2;
@@ -483,12 +518,12 @@ static Obj *obj_nockpt(uint64_t key, int kind) {
         Obj *o = cache[i].o;
         if (cache[i].key == key && o && obj_is(o, key, kind))
             return o;
-        o = obj_lookup(key, kind);
+        o = obj_miss(key, kind);
         cache[i].key = key, cache[i].o = o;
         return o;
     }
     if (mode == OBJ_CACHE_SETS) return obj_lookup_sets(key, kind);
-    return obj_lookup(key, kind);
+    return obj_miss(key, kind);
 }
 
 static Obj *obj_lookup(uint64_t key, int kind) {
@@ -525,8 +560,9 @@ static Obj *obj_lookup(uint64_t key, int kind) {
             __atomic_store_n(&o->life, o->life + 1, __ATOMIC_SEQ_CST);   /* (as above) */
             memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
             obj_kind_set(o, 0);
-        } else {   /* (numbered for HOS_OBJ_CACHE=sets only; the mode is read before any lookup reaches here) */
-            o = obj_cache_mode_read() == OBJ_CACHE_SETS ? obj_new_locked() : (Obj *)calloc(1, sizeof *o);
+        } else {   /* (numbered for HOS_OBJ_CACHE=sets or HOS_MUTEX_GUEST_ID on, its default. The cache's mode is read before
+                      any lookup reaches here; HOS_MUTEX_GUEST_ID may be read here first, once, a getenv under table_lock) */
+            o = obj_cache_mode_read() == OBJ_CACHE_SETS || mutex_guest_id() ? obj_new_locked() : (Obj *)calloc(1, sizeof *o);
             if (!o) hos_fatal(NULL, "os: no memory for a sync object at %#llx", (unsigned long long)key);
         }
         InitializeSRWLock(&o->lk);
@@ -536,6 +572,24 @@ static Obj *obj_lookup(uint64_t key, int kind) {
         insert_locked(o);
     }
     ReleaseSRWLockExclusive(&table_lock);
+    return o;
+}
+/* (HOS_MUTEX_GUEST_ID, obj_at) the lookup with the mutex's guest word: mode 2, the object the word names before the
+   per-thread cache; mode 1, the word where the cache misses (obj_miss). The word is then the object's number, written only
+   when it was not (an object past the numbered ones has none and leaves it). A word outside the guest window, or not on a
+   4-byte boundary (no atomic access): the lookup alone */
+static __attribute__((noinline)) Obj *obj_by_word(uint64_t key, int kind, int mode) {
+    uint32_t *w = (key + MUTEX_GUEST_WORD) & 3 ? NULL : (uint32_t *)hos_guest_range(key + MUTEX_GUEST_WORD, 4);
+    if (!w) return obj_nockpt(key, kind);
+    Obj *o = mode == 2 ? obj_of_word(w, key, kind) : NULL;
+    if (o) return o;
+    if (mode == 1) obj_word = w;
+    o = obj_nockpt(key, kind);
+    obj_word = NULL;
+    if (o->id && __atomic_load_n(w, __ATOMIC_RELAXED) != o->id) {
+        __atomic_store_n(w, o->id, __ATOMIC_RELAXED);
+        HOS_WRITTEN(w, 4);
+    }
     return o;
 }
 

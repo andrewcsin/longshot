@@ -1,9 +1,10 @@
 """host/posix's FindFirstFileA and FindNextFileA give a file's times, as Windows' do (no game required).
 
-Dev mode's watcher (host/modapi/dev.c walk) hashes each file's path, size and ftLastWriteTime: on Linux a rebuild that
-writes a file of the same size was missed while the posix layer left the times zero. The fixture writes a file, reads
+Hot reload's walks hash each file's path, size and time of writing (host/mod_watch.c's, through lstat on Linux; host/mods.c's
+shape of the mods folder, through these): on Linux a rebuild that writes a file of the same size was missed while the posix
+layer left the times zero. The fixture writes a file, reads
 its find data, sets its time of writing ten seconds on at the same size, and reads it again: the time must have moved
-by ten seconds (in FILETIME's 100 ns ticks from 1601) and the size stayed. And by text: dev.c mixes the time in.
+by ten seconds (in FILETIME's 100 ns ticks from 1601) and the size stayed. And by text: host/mod_watch.c mixes the time in.
 
     python -I -B tests/test_posix_find_times.py [--cc gcc]
 """
@@ -72,9 +73,9 @@ def main():
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
     failures = []
-    dev = (ROOT / "host/modapi/dev.c").read_text(encoding="utf-8")
-    if "mix(&e, &fd.ftLastWriteTime" not in dev:
-        failures.append("host/modapi/dev.c: the walk does not hash the time of writing")
+    walk = (ROOT / "host/mod_watch.c").read_text(encoding="utf-8")
+    if "fd.ftLastWriteTime.dwHighDateTime << 32 | fd.ftLastWriteTime.dwLowDateTime" not in walk or "st.st_mtim.tv_nsec" not in walk:
+        failures.append("host/mod_watch.c: the walk does not hash the time of writing (Windows' and the system's own)")
     if os.name == "nt":
         print("Windows: its own FindFirstFile gives the times; the posix layer's check is not run")
     else:

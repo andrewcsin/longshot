@@ -142,27 +142,27 @@ from a mod.
   the mods does not check for links: a mod folder, or a folder above it, that is a link is followed.
 - **Limits.** At most 32 folder levels inside a `romfs`; paths are bounded by `MAX_PATH`.
 - **Once.** Mods are indexed at start. A change, on the tab or on disk, applies at the next start, but for the switch
-  of a live script mod (below), and, in dev mode, a folder mod's files (next).
-- **Dev mode rebuilds the layers while the game runs** (`HOS_MODS_DEV=1`; spec 7.6; the author's side:
-  [dev mode](../../modding/dev.md#files-content-and-patches)). `index_layers` marks each folder mod the start serves
-  files of (`hot_watch`: a `romfs`, a `patches` folder, a content module's outputs), and `host/modapi/dev.c`
-  (`modrt_dev_content`) walks those folders on its `lsmod-dev` thread; one changed and quiet is handed to `hos_mods_hot`
-  at the acquire phase (order 30), on the main thread. It refuses while `layers_as_started` is false (a mod moved, or a
+  of a live script mod (below), and what [hot reload](#hot-reload) applies while the game runs (next).
+- **Hot reload rebuilds the layers while the game runs** (every player's; spec 7.6; the author's side:
+  [hot reload](../../modding/dev.md#files-content-and-patches)). `index_layers` marks each folder mod the start serves
+  files of (`hot_watch`: a `romfs`, a `patches` folder, a content module's outputs), `host/modapi/watch.c`
+  (`modrt_watch_content`) places the change notices of those folders, and one changed and quiet is handed to
+  `hos_mods_hot`'s rebuild (`hot_layers`) at the acquire phase (order 30), on the main thread. It refuses while `layers_as_started` is false (a mod moved, or a
   layer's switch changed, since the start); else it walks every layer again into a new table (`romfs_build_begin`,
   `index_layers(1)`: counts reset, `romfs_merge_reset`, the content stage run again by `modrt_content_again`), compares
   it with the live one path by path (`romfs_build_changes`: a made file by its name, which is its content's, a mod's own
   copy also by its size and last write), and checks each changed path against the size table the game was served at
   the start (`hot_fits`: `size_entry`, fit_sizes's per-file step, into a copy of that table; the game reads the table
   once, so it is not served again). One that needs more keeps the live entry (`romfs_build_keep`); then the table is
-  published (`romfs_build_publish`). Readers never lock: in dev mode (`romfs_counted`, before the first open) each
+  published (`romfs_build_publish`). Readers never lock: with the watching on (`romfs_counted`, before the first open) each
   `hos_romfs_resolve`, `hos_romfs_file` and `hos_romfs_dir_extras` counts itself in and out of the live table (the
   texture packs' upscale thread too, one `hos_romfs_resolve` a file, started after `romfs_counted`), and a
   replaced table is freed once that count is seen at 0 (`romfs_reclaim`), the argument of the hook tables'
   `hos_table_publish` ([hooks](hooks.md)). An archive several mods have that is made again goes to
   `modcache/archives/<path hash>-<key>-<name>` (`merge_one` under `hot_rebuild`), never over the start's file the game
   may have open; the other made files are in `modcache/files/` by content already. The Mods tab's counts are rebuilt
-  under `edit_lock`, which `hos_mod_info` takes too. Without dev mode no folder is watched, `romfs_build_begin` refuses
-  and a reader counts nothing (gate 5). `tests/test_mods_hot.py` checks it.
+  under `edit_lock`, which `hos_mod_info` takes too. With `HOS_MODS_WATCH=0` no folder is watched, `romfs_build_begin`
+  refuses and a reader counts nothing. `tests/test_mods_hot.py` checks it.
 - **Script mods switched while the game runs** (MkwVkHost version 36; spec 7.6). A manifest mod is **live** when it is a
   script mod and nothing else: `"runtime": "js"` and an entry, no `romfs` or `patches` folder (`modrt_files`, from
   `resolve_manifests`), no `gfx.textures` permission, and no mod that is not live needs it (a required dependency,
@@ -184,6 +184,58 @@ RomFS is layer 0 and is never indexed, each enabled mod is a layer above it in t
 copy of a path is served. [Files in a mod](../../modding/files.md) is the mod author's guide to the layers. A path no
 mod supplies falls back to the game's file; a folder cannot replace a file. `HOS_FS_OVERLAY` (a test switch)
 is looked at after mods and wins over them.
+
+## Hot reload
+
+On for every player (spec 7.6; `HOS_MODS_WATCH=0` turns it off for an A/B, `=poll` walks instead of asking the system;
+[switches](switches.md#mods)). Dev mode (`HOS_MODS_DEV=1`) adds only the overlay, Shift+F8, the inspector's Reload and the
+mods' `log.debug` lines.
+
+- **Started** at the end of `hos_mods_init` (`hot_begin`) when the start found a mods folder and a mod in it: a game with no
+  mods watches nothing and starts no thread (gate 5). The arrays the Mods tab's thread reads stop moving there (`mods[]`
+  keeps `MODS_LATER` 64 places for mods found later, the loader's `found[]` and `rows[]` the same: `modrt_reserve`); each
+  mod's fingerprint is taken (`fingerprint_of`: which of `romfs`, `exefs`, `cheats`, `patches`, `native` it has, its
+  `mod.json`'s bytes, its code (`exefs/`, `native/`, `sites.toml`), its cheats, a package's size and time).
+- **The watch** (`host/mod_watch.c`, game-free): inotify on Linux (one watch a folder of the mods folder's tree, added for
+  each folder made or moved in, taken off one moved away; past 8192 folders the tree is walked instead) and
+  ReadDirectoryChangesW on Windows (one handle, the tree), on the mods folder and on `mods.json`'s folder (its other files'
+  notices dropped). Names starting with `.` and `node_modules` folders are neither watched nor told: the launcher stages a
+  mod in `mods/.adding-<n>/` and moves it into place, one notice. Lost notices (`IN_Q_OVERFLOW`, a Windows buffer that
+  overflowed, more folders than the limit) are a look at everything once. Where no notices can be had (no inotify, a
+  folder the sandbox does not let it watch, `=poll`) the thread walks every 2 s: each watched folder's hash, the mods
+  folder's shape (`hot_shape`: its mods' fingerprints and every other file's name, size and time) and the list's size
+  and time; a script folder's change is due once two walks agree.
+- **The thread** `lsmod-watch` (`host/modapi/watch.c`) waits in the system's call with no timeout while nothing is pending:
+  no wake-ups, no walks. A notice is placed by its path: in a running script mod's folder (`modrt_watch_script`, from its
+  start), its reload once the folder has been quiet 0.3 s and a walk of its files (not `src/`, `test/`, `node_modules` or
+  `.` names at its top) finds them changed; in a served mod's `romfs/` or `patches/` (any file of a content module's
+  folder), the layers' rebuild; anything else (a folder made, moved or removed, a package, a mod's `mod.json`, `exefs/`,
+  `native/`, `sites.toml`, `cheats/`), the rescan; the list file, the list read again.
+- **Applied on the main thread** at the acquire phase: `files_frame` (order 30) hands the list, the rescan and the rebuilt
+  folders to `hot_watch_changed` under `edit_lock`; a script's reload is `modrt_watch_reloads`, from `modrt_dev_frame`
+  after the frame's events (order 17, as before). While `modrt_hot_hold` is held (the co-op room's, spec 7.6 "not hot";
+  nothing calls it until co-op is built) nothing is applied, and what came waits.
+- **The rescan** (`hot_rescan`): a mod whose path is gone is `hot_gone` (`modrt_gone`: its script stopped, "its files were
+  removed from the mods folder"; its layer left out of the rebuild; listed until the next start); a fingerprint that
+  differs from the start's gives `hot_restart` ("its mod.json changed", "its ExeFS code changed", "its native code or sites
+  changed", "its cheats changed", "its folders changed"), shown on its row and counted by `hos_mods_changed` (the menu's
+  restart question), and gone again when undone; a package that changed is unpacked again and reloaded when it is live and
+  its `mod.json` is the same (`modrt_package_changed`), else a restart. `find_mods` walks again (`rescanning`: known
+  paths and `.` names skipped, its log lines quiet) and appends what is new, switched as `mods.json` says: a live script
+  mod is started (`modrt_added` 2: the switch's path, the prompt for what it lacks), a mod of files alone (an emulator mod's
+  `romfs`; a manifest mod with no script, content module or texture pack: `modrt_added` 1) gets a layer at the end of the
+  list (`start_index`, `start_enabled`) and the layers are rebuilt, anything else (code, cheats, a content module, a
+  texture pack, native code, sites) is `hot_later_added`: "Found while the game runs: it loads at the next start". A mod
+  applied, or off, carries `start_key` on with it, so the menu asks no restart for it.
+- **`mods.json`** (`hot_list`): read again unless its bytes are those this run last read or wrote (`list_hash`: the game's
+  own write is a notice too); each switch it changed is applied as the tab's (`hot_list_apply`: `modrt_switch` for a live
+  mod, else at the next start; a code mod's warning still the tab's to accept), then `sync_tab`. Its order is the start's
+  until the next start.
+- **Not hot**: ExeFS patches and code modules, native code and sites (a build), cheats, a mod's `mod.json` (permissions,
+  settings, entry), texture packs, a content module of a mod found later, and a file that needs a larger size-table entry
+  than the game read. `tests/test_mods_watch.py` (the watch on a temp folder), `tests/test_modrt.py` `check_watch` (the
+  thread, the debounce, the reloads, the hold, a mod added and removed, through the loader) and `tests/test_mods_hot.py`
+  (the rescan and the list, through `host/mods.c`) check it.
 
 ## Mods that change the game's code: the warning
 

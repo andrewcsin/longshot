@@ -48,13 +48,33 @@ int modrt_content_again(const char *id, const char *romfs_dir, const char *cache
     (void)id; (void)romfs_dir; (void)cache_dir; (void)out; (void)cap;
     return 0;
 }
-/* (dev mode, host/modapi/dev.c: HOS_MODS_DEV=1 read as it does; no folder is watched here: tests/test_mods_hot.py calls
-   host/mods.c hos_mods_hot itself) */
+/* (hot reload, host/modapi/watch.c: HOS_MODS_WATCH read as it does. No thread here: the folders host/mods.c would watch
+   are kept for the check to name (modrt_stub_folders), and the function it gives modrt_watch_start is kept for the check
+   to call, as the watch's acquire phase would: tests/test_mods_hot.py) */
 char *getenv(const char *name);
 int strcmp(const char *a, const char *b);
 int modrt_dev_mode(void) { const char *v = getenv("HOS_MODS_DEV"); return v && !strcmp(v, "1"); }
-typedef void ModRtFilesChanged(const char *const *roots, int n);
-void modrt_dev_content(const char *root, ModRtFilesChanged *changed) { (void)root; (void)changed; }
+int modrt_watch_mode(void) {
+    const char *v = getenv("HOS_MODS_WATCH");
+    return v && !strcmp(v, "0") ? 0 : v && !strcmp(v, "poll") ? 2 : 1;
+}
+int modrt_watch_on(void) { return modrt_watch_mode() != 0; }
+typedef void ModRtWatchChanged(int list, int root, const char *const *roots, int n);
+typedef unsigned long long ModRtWatchShape(const char *root);
+ModRtWatchChanged *modrt_stub_changed;
+ModRtWatchShape *modrt_stub_shape;
+int modrt_watch_start(const char *root, const char *list_file, ModRtWatchChanged *changed, ModRtWatchShape *shape) {
+    (void)root; (void)list_file;
+    if (!modrt_watch_on()) return 0;
+    modrt_stub_changed = changed, modrt_stub_shape = shape;
+    return 1;
+}
+int modrt_stub_folders;
+void modrt_watch_content(const char *root, int content_module) { (void)root; (void)content_module; modrt_stub_folders++; }
+void modrt_reserve(void) {}
+int modrt_added(const char *id) { (void)id; return 0; }
+void modrt_gone(const char *id) { (void)id; }
+int modrt_package_changed(const char *id) { (void)id; return 0; }
 void modrt_tab(const char *id, char *detail, size_t detail_cap, char *note, size_t note_cap) {
     (void)id;
     if (detail_cap) detail[0] = 0;

@@ -84,7 +84,7 @@ await run("settings: get, set, changed by player, mod and save", mod(`
   update.on(() => { if (!once) { once = true; settings.set("size", 55); settings.set("size", 60); } });
   try { settings.set("size", 61); } catch (e) { log.info(e.name); }
   try { settings.get("nope"); } catch (e) { log.info(e.name); }
-`, { settings: SETTINGS }), {}, async (game) => {
+`, { settings: SETTINGS, permissions: ["state.read"] }), {}, async (game) => {   // (update needs state.read)
   await game.frames(1);
   game.setSetting("on", true);
   await game.frames(1);

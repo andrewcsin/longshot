@@ -117,7 +117,9 @@ def fake_checks():
         print("SKIP: node %s: the fake game needs Node 22 or later" % v)
         return
     with tempfile.TemporaryDirectory(prefix="mod-settings-") as tmp:
-        r = subprocess.run([node, str(ROOT / "tests/mod_settings_fake.mjs"), str(ROOT), tmp], capture_output=True,
+        # (the fake game's SourceTextModule needs --experimental-vm-modules, as bin/longshot-mod.js passes it)
+        r = subprocess.run([node, "--experimental-vm-modules", "--disable-warning=ExperimentalWarning",
+                            str(ROOT / "tests/mod_settings_fake.mjs"), str(ROOT), tmp], capture_output=True,
                            text=True, encoding="utf-8", timeout=300)
     for line in r.stdout.splitlines():
         if line.startswith("FAIL "):

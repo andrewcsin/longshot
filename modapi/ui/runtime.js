@@ -158,7 +158,8 @@
 
   // ---- children: what a component or an element gives, flattened, each with its key ----
 
-  /** [{key, el}] of children: arrays and Fragments flattened; null, undefined and booleans are holes */
+  /** [{key, el}] of children: arrays and Fragments flattened; null, undefined and booleans are holes; strings and numbers
+   *  side by side in one list are one string, so one Text (`<Badge>{n} rupees</Badge>` shows "5 rupees") */
   function flatten(children, out, prefix, seen, f) {
     if (isArray(children)) {
       for (let i = 0; i < children.length; i++)
@@ -173,7 +174,13 @@
     if (c === null || c === undefined || typeof c === "boolean")
       return;
     if (typeof c === "string" || typeof c === "number") {
-      out.push({ key: prefix + "#" + i, el: StringC(c) });
+      const last = out.length ? out[out.length - 1] : null;
+      if (last && typeof last.el === "string" && last.run === prefix && last.at === i - 1) {
+        last.el += StringC(c);
+        last.at = i;
+      } else {
+        out.push({ key: prefix + "#" + i, el: StringC(c), run: prefix, at: i });
+      }
       return;
     }
     if (isArray(c)) {
@@ -661,8 +668,17 @@
     hookIndex = 0;
   }
 
-  function onUpdate() {
+  // A host callback: outside any render, and a flush cut short (`flushing` left set) asks for the next one, which makes
+  // the trees again (cutShort): else a UI whose state no longer changes (a press that sets what is already set) would
+  // stay as the cut flush left it for good
+  function fromHost() {
     outsideRender();
+    if (flushing)
+      request();
+  }
+
+  function onUpdate() {
+    fromHost();
     for (const hk of [...gameWatchers]) {
       if (!hk.f.alive || (hk.f.root && hk.f.root.dead)) {
         gameWatchers.delete(hk);
@@ -700,7 +716,7 @@
   }
 
   function onFrame(payload) {
-    outsideRender();
+    fromHost();
     const failed = [];
     for (const hk of [...frameWatchers]) {
       if (!hk.f.alive || (hk.f.root && hk.f.root.dead)) {
@@ -960,7 +976,7 @@
 
   /** The host's events of the last frame: [[nodeId, eventName, payload], ...], each to the handler it holds */
   function onEvents(list) {
-    outsideRender();
+    fromHost();
     const failed = [];
     for (const ev of list) {
       const f = nodes.get(ev[0]);

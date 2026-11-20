@@ -43,6 +43,25 @@ class RecompLauncherJsonTests(unittest.TestCase):
         self.assertIn(out + "/user", manifest["saves"])
         self.assertNotIn("{home}/Games", json.dumps(manifest))
 
+    def test_builds_again_from_what_the_game_folder_kept(self):
+        # (RecompLauncher's prepare.keeps_copy: with the player's copy gone, it runs the step again leaving out every argument
+        # with {game} in it. What is left must still build into the same folder: make_game then builds from the files it kept)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        prepare = manifest["prepare"]
+        self.assertTrue(prepare["keeps_copy"])
+        with_copy = [arg for arg in prepare["args"] if "{game}" in arg]
+        self.assertEqual(with_copy, ["--game={game}"])
+        out = manifest["folders"]["game"][0]["path"]
+        without_copy = [arg for arg in prepare["args"] if "{game}" not in arg]
+        self.assertEqual(without_copy, ["--cli", "--prepare", "--out", out])
+
+    def test_a_finished_build_is_told_by_its_image(self):
+        # (prepare.done: the file every finished build has on Windows and Linux, the one Play's start script looks for)
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        out = manifest["folders"]["game"][0]["path"]
+        self.assertEqual(manifest["prepare"]["done"], [out + "/image.bin"])
+        self.assertIn('[ -f "$folder/image.bin" ]', (ROOT / "builder" / "linux" / "longshot-launch").read_text(encoding="utf-8"))
+
     def test_appimage_carries_it(self):
         self.assertIn('cp recomplauncher.json "$APPDIR/recomplauncher.json"',
                       (ROOT / "scripts" / "linux" / "appimage.sh").read_text(encoding="utf-8"))

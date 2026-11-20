@@ -287,8 +287,11 @@ launcher: `/download/launcher/<os>` for the best channel there is (stable, else 
 `linux`. There are no links to the builder files: only the launcher downloads them.
 
 **RecompLauncher** can also run both builders through their `recomplauncher.json`
-([recomplauncher.json](../../../recomplauncher.json), `tests/test_recomplauncher_json.py`): `--cli --prepare --game
-<copy>`, then `--play`.
+([recomplauncher.json](../../../recomplauncher.json), `tests/test_recomplauncher_json.py`): `--cli --prepare
+--game=<copy> --out <the game folder>`, then `--play`. The build is finished when the folder has its `image.bin`
+(*prepare*'s `done`). With *prepare*'s `keeps_copy`, a player who deleted their copy isn't asked for it again: the
+launcher runs the same line without `--game`, and the game is built from the game files its folder kept, as an update
+is.
 
 ## One-time setup
 

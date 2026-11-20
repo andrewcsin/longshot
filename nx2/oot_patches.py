@@ -31,6 +31,11 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   round moved is made again; hos_oot_tex_compact_due says whether it may ask now (HOS_TEX_COMPACT_MS: once a second as
   shipped, 0 at every frame, the game's own). The round itself is untouched.
 - Ocarina note controls: the note-wait action's start (f_828a9190) and tick (f_828a9280) report the wait to the host (hos_oc_wait, hos_oc_beat), which swaps the five notes for its own controls (host/nn_hid.c); a tick whose gates refuse reports no wait, so a dialogue keeps its buttons.
+- The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers
+  (host/oot_ocb_hold.h): the preload manager's update (f_832b9880) picks one of the map's neighbours each frame and a
+  change cancels the one loading or loaded; a choice flickering between two (or in and out of a radius) reloaded them over
+  and over with Link on one spot. Its choice goes through hos_oot_ocb_pick, which takes another neighbour only once it
+  stays the choice HOS_OCB_HOLD_MS (0: the game's own at every frame).
 - The game's job barriers waiting for their work (host/oot_barrier.h): three parallel-for jobs (f_800998a0, f_800738e0,
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
@@ -298,6 +303,26 @@ def patch_menu_tick(source):
     hook = "    hos_oot_menu_tick(c, c->x[0]);   /* (nx2/oot_patches.py: the menus' mouse) */\n"
     return (source[:at] + hook + source[at:]).replace(
         '#include "a64.h"\n', '#include "a64.h"\nextern void hos_oot_menu_tick(Ctx *c, uint64_t screen);\n', 1)
+
+
+def patch_gameplay_hud_screen(source):
+    """Wrap f_802f1380's body so the shared map's projection is scoped to its update, including all exits."""
+    start = source.find(MENU_TICK_HEAD)
+    if start < 0:
+        return None
+    if "hos_gameplay_hud_screen(c," in source:
+        return source
+    end = source.find("\n}", start)
+    if end < 0:
+        return None
+    end += 2
+    # Keep the game's body beside its original entry for the generated-code splitter and guest local checks.
+    body = source[start:end].replace(MENU_TICK_HEAD, "void gameplay_hud_update_game(Ctx *__restrict A64_NOESC c) {\n", 1)
+    wrapper = (MENU_TICK_HEAD +
+               "    void gameplay_hud_update_game(Ctx *__restrict A64_NOESC c);\n"
+               "    hos_gameplay_hud_screen(c, gameplay_hud_update_game);\n}\n\n")
+    return (source[:start] + wrapper + body + source[end:]).replace(
+        '#include "a64.h"\n', '#include "a64.h"\nextern void hos_gameplay_hud_screen(Ctx *c, A64Fn update);\n', 1)
 
 
 TEXT_DRAW_HEAD = "void f_8152b670(Ctx *__restrict A64_NOESC c) {\n"
@@ -856,6 +881,46 @@ def patch_tex_compact(s):
     s = s[:head] + body.replace(TEXC_OLD, TEXC_NEW, 1) + s[end:]
     if TEXC_DECL not in s:
         s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + TEXC_DECL, 1)
+    return s, 1
+
+
+# The neighbouring map the OptimizeChangeBank thread preloads, kept while the game's choice only flickers (host/oot_ocb_hold.h
+# has why). f_832b9880 is the preload manager's update: at 0x832b9dc8 the unit it chose is in w21 (bit 31: none) and the
+# manager in x19; from there it asks for that unit and lets the others go. The choice goes through the host first.
+OCBH_HEAD = "void f_832b9880(Ctx *__restrict A64_NOESC c) {\n"
+OCBH_LABEL = "L_832b9dc8:;\n"
+OCBH_RE = re.compile(r"L_832b9dc8:;\nif \(\(\((x21_|c->x\[21\]) >> 31\) & 1\)\) \{ goto L_832b9e0c; \}\n")
+OCBH_MARK = "/* (nx2/oot_patches.py: HOS_OCB_HOLD_MS, the preloaded neighbour kept while the choice flickers) */"
+OCBH_DECL = "extern uint64_t hos_oot_ocb_pick(Ctx *c, uint64_t mgr, uint64_t chosen);\n"
+
+
+def patch_ocb_hold(s):
+    """The preload manager's choice of a neighbouring map through the host: (s, 1) when its update is in s with it (made now
+    or before), (s, 0) when it is not here or its code differs (another game version: left as it is)"""
+    at = _function(s, OCBH_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if body.count(OCBH_MARK) == 1:
+        return s, 1
+    found = OCBH_RE.findall(body)
+    if len(found) != 1 or OCBH_MARK in body:
+        return s, 0
+    w21 = found[0]
+    x19 = "c->x[19]"
+    if w21 == "x21_":
+        # (the registers as locals: the manager is x19's local, which the function keeps up to date and c->x[19] need not be.
+        # A function without that local on its first line is not the code this patch knows: left as it is, and the report's
+        # warning says so)
+        if not re.search(r"\bx19_ = c->x\[19\]", body[:body.find("\n", len(OCBH_HEAD)) + 1]):
+            return s, 0
+        x19 = "x19_"
+    call = "    %s = hos_oot_ocb_pick(c, %s, %s);   %s\n" % (w21, x19, w21, OCBH_MARK)
+    body = OCBH_RE.sub(lambda m: OCBH_LABEL + call + m.group(0)[len(OCBH_LABEL):], body, count=1)
+    s = s[:head] + body + s[end:]
+    if OCBH_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + OCBH_DECL, 1)
     return s, 1
 
 
@@ -1498,6 +1563,11 @@ def patch_file(s, name, protect_hearts=False):
         out = tick
         counts["menu tick hook"] += 1
         lines.append("oot_patches: the menus' update hook in " + name)
+    hud = patch_gameplay_hud_screen(out) if protect_hearts else None
+    if hud is not None:
+        out = hud
+        counts["gameplay HUD map hook"] += 1
+        lines.append("oot_patches: the shared map's scoped gameplay HUD placement in " + name)
     draw = patch_text_draw(out) if protect_hearts else None
     if draw is not None:
         out = draw
@@ -1644,6 +1714,11 @@ def patch_file(s, name, protect_hearts=False):
     if texc != out:
         lines.append("oot_patches: the texture heap's compaction asked for through the host in " + name)
     out = texc
+    ocbh, found = patch_ocb_hold(out)
+    counts["preload choice"] += found
+    if ocbh != out:
+        lines.append("oot_patches: the preload manager's choice of a neighbouring map through the host in " + name)
+    out = ocbh
     flags, found = patch_bgm_flags(out)
     counts["music manager flags"] += found
     if flags != out:
@@ -1705,6 +1780,7 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts:   # (the supported build's: these places are its functions)
         done["menu focus hook"] = 0
         done["menu tick hook"] = 0
+        done["gameplay HUD map hook"] = 0
         done["text draw hook"] = 0
         done["glyph hook"] = 0
         done["text layout hook"] = 0
@@ -1738,6 +1814,8 @@ def report(paths, counts, protect_hearts=False):
         print("oot_patches: WARNING: the music manager's time was found %d times, not once" % total["music manager time"])
     if total["texture compaction"] != 1:   # (without it HOS_TEX_COMPACT_MS does nothing: the game compacts at every frame)
         print("oot_patches: WARNING: the texture heap's compaction request was found %d times, not once" % total["texture compaction"])
+    if total["preload choice"] != 1:   # (without it HOS_OCB_HOLD_MS does nothing: a flickering choice reloads the neighbours)
+        print("oot_patches: WARNING: the preload manager's choice was found %d times, not once" % total["preload choice"])
     if total["music manager flags"] != 1:   # (without it, above 60 fps the battle music can play on after a fight)
         print("oot_patches: WARNING: the music manager's change flags were found %d times, not once" % total["music manager flags"])
     if total["job barrier waits"] != len(BARRIER_SITES):   # (without them the job barriers sleep 20 us there, as before)

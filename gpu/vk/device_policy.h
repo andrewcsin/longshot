@@ -236,7 +236,7 @@ inline bool parse_decimal(const char* text, double hi, double& out) {
 /// The fields a switch can set (device_policy_env), for DevicePolicy::set and the log's mark
 enum class Sw : unsigned {
     astc_on_cpu, batch_submits, compute_builds_serial, pcache_fetch_lock, split_before_draw, ub_snapshot, split_ub_flush,
-    occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers,
+    occ_copy, mirrors, fsr4_tune, position_invariant, equal_depth_bias, cap_spare_max, staging_keep, workers, acquire_ahead,
     fetch_bounds, nan_bits, gather_offset,   // (device_policy_fixes_env's three)
     count
 };
@@ -327,9 +327,9 @@ struct DevicePolicy {
     // found, so whether Mesa's driver or a GPU without mesh shaders needs it wants a run. RX_VK_SPLIT_BEFORE_DRAW. Read
     // (vk_replay.cpp part_ends_before_draw)
     bool split_before_draw = false;
-    // AMD's Windows driver on the graphics in Ryzen 7000 and 9000 desktop CPUs (0x164E, 0x13C0) and the Radeon 860M
-    // (0x1114): ASTC decoded on the CPU, as the GPU decoder's one long submission has Windows reset the device (Kokiri
-    // Forest's terrain arrays). RX_VK_ASTC_CPU. Read
+    // Off by default: large GPU ASTC uploads split across bounded submissions (RX_VK_ASTC_CHUNK_MPX), avoiding the one
+    // long upload submission that had Windows reset integrated AMD GPUs on Kokiri Forest's terrain arrays.
+    // RX_VK_ASTC_CPU forces CPU decoding to RGBA8 and raises the iGPU texture cap above 16 GB RAM. Read
     // (vk_texture.cpp astc_on_cpu)
     bool astc_on_cpu = false;
     // NVIDIA: the Deku Tree web's vertex code b449bcdb69b36a8a has its global loads inlined, as NVIDIA's compiler
@@ -395,8 +395,7 @@ struct DevicePolicy {
     // the written-out form (Windows not tried). RX_VK_GM_LOOP. Site (vk_coopmat.cpp table_loop_wanted), step 7
     bool global_table_loop = false;
     // Intel's Windows driver on a discrete card: occlusion counts copied to host memory, not read from the pool (an Arc
-    // B580, 34.8 -> 45.8 fps in the market; seen on driver 101.9154). Off with the parallel replay, at the site.
-    // RX_VK_OCC_COPY. Read (vk_replay.cpp occ_copy_wanted)
+    // B580, 34.8 -> 45.8 fps in the market; seen on driver 101.9154). RX_VK_OCC_COPY. Read (vk_replay.cpp occ_copy_wanted)
     bool occ_copy = false;
     // Intel on Windows, the Arc B-series from driver 101.9154: the Intel shader compiles row's Auto is side by side (a
     // B580 froze 248-409 s at an area's first visit one at a time). Site (intel_compiles.h, vk_menu.cpp), step 4
@@ -408,9 +407,22 @@ struct DevicePolicy {
     // The Steam Deck's own APU: its peak clock state while its power level is auto, which the site reads later (+8% to
     // +46% for about 4 W). RX_VK_GPU_CLOCK. Site (gpu_clock.h, vk_gpu_clock.cpp), step 2
     bool gpu_clock_peak = false;
-    // NVIDIA: a queue kept for the presenter thread, which is itself off. The study of these rules doubts it: nothing
-    // uses the queue. RX_VK_PRESENT_THREAD. Site (create_device), step 5
-    bool presenter_queue = false;
+    // The Steam Deck and the handhelds Steam runs as one (auto_profile's hw.handheld): a CPU read of GPU results whose writer
+    // is the newest submission handed out is read without its wait, a frame late (readback_late.h `newest`), on top of the
+    // culling camera block every PC reads late: on a Steam Deck OLED 24.3 -> 30.1 fps on a heavy view, 21.9 -> 26.4 in the
+    // main outdoor area (#238). On an RTX 3090 (Linux) the waits are 0.04-0.2 ms and the rule changed nothing measurable.
+    // RX_VK_READBACK_LATE (its rules, read at the site; set, it replaces this). Read (vk_replay.cpp readback_late_wanted)
+    bool readback_late_newest = false;
+    // Every driver: the window's next image asked for right after each present, on the presenter thread (vk_replay.cpp
+    // acquire_ahead_wanted), so the wait for it overlaps the next frame's work. AMD's driver on Windows hands the image back
+    // from vkAcquireNextImageKHR at once and the wait is in the acquire's fence, which a window's composition signals a few
+    // ms later: with the presenter thread the render thread's presents took 2.3-2.7 ms a frame in a window (0.4 full
+    // screen), and with the image asked for a present ahead 0.24, its image free at 588-600 of 600 presents (RX 9070 XT,
+    // 26.11.2, a 1280x720 window on a 144 Hz desktop, uncapped: +7.9% fps). Drivers that wait in the acquire itself
+    // (NVIDIA's, Mesa's) get a timeout of 0 there, so it never holds the presenter: an RTX 3090 on Linux in a 2560x1440
+    // window measured +3.8% fps by median. RX_VK_ACQUIRE_AHEAD: 0 off (#1458's order, each image asked for at its
+    // present), anything else on. Read (vk_replay.cpp acquire_ahead_on)
+    bool acquire_ahead = false;
     // Linux with NVIDIA's own driver and 20 GB of RAM or less: the pipeline cache's file may be left unread, where
     // NVIDIA's own cache is warm and programs load at create (pcache_load.h decides with those). RX_VK_PCACHE_LOAD. Site
     // (vk_draw.cpp pcache_load_off), step 4
@@ -487,6 +499,9 @@ struct DevicePolicy {
     // Linux with 20 GB of RAM or less: the shader modules are let go after the precompile (1.5-1.8 GB); a memory shortfall
     // then does the same on any PC, at the site. RX_VK_DROP_MODULES, RX_VK_KEEP_MODULES. Site (vk_draw.cpp), step 2
     bool drop_modules_small_ram = false;
+    // An unset HOS_NATIVE_ZSTD keeps the zstd decode's virtual core on an Intel integrated GPU (#1632's load freezes) and gives
+    // it up elsewhere. Site (host/hos_zstd.c, through HOS_OPT_NATIVE_ZSTD)
+    bool native_zstd_keep_core = false;
 };
 
 /// The defaults this PC gets, with no switch read
@@ -536,7 +551,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.compute_builds_serial = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     p.pcache_fetch_lock = f.windows && f.intel();
     p.split_before_draw = f.intel();
-    p.astc_on_cpu = f.windows && f.amd() && (f.device_id == 0x164E || f.device_id == 0x13C0 || f.device_id == 0x1114);
+    p.astc_on_cpu = false;
     p.inline_deku_web_loads = f.nvidia();
     p.networks_left_out = !f.nvidia();
     p.dma_buf_imports = !f.windows && f.driver_id != VK_DRIVER_ID_NVIDIA_PROPRIETARY;
@@ -561,7 +576,8 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.occ_copy = f.driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS && f.discrete();
     p.fsr4_tune = f.amd();
     p.gpu_clock_peak = f.amd() && f.deck_apu();
-    p.presenter_queue = f.nvidia();
+    p.readback_late_newest = f.handheld();
+    p.acquire_ahead = true;   // (every driver; not under frame generation or FIFO: vk_replay.cpp acquire_ahead_wanted)
     p.pcache_small_pc = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && (f.ram >> 20) && (f.ram >> 20) <= 20480;
 
     // sizes
@@ -600,6 +616,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
         p.threaded_auto_render = cpu.render_thread, p.threaded_auto_recorder = cpu.recorder_thread;
     }
     p.drop_modules_small_ram = !f.windows && f.ram > 0 && f.ram <= 20 * kGB;
+    p.native_zstd_keep_core = f.intel() && f.integrated();
     return p;
 }
 
@@ -654,6 +671,7 @@ template <class Get> void device_policy_env(DevicePolicy& p, const DeviceFacts& 
     flag(Sw::pcache_fetch_lock, "RX_VK_PCACHE_FETCH_LOCK", p.pcache_fetch_lock);
     flag(Sw::split_before_draw, "RX_VK_SPLIT_BEFORE_DRAW", p.split_before_draw);
     flag(Sw::occ_copy, "RX_VK_OCC_COPY", p.occ_copy);
+    flag(Sw::acquire_ahead, "RX_VK_ACQUIRE_AHEAD", p.acquire_ahead);
     {   // (off only: the tuning rewrites AMD's shaders for AMD's GPUs, and a value that says on leaves the default)
         const char* e = nullptr;
         if (word("RX_VK_FSR4_TUNE", e) == 0) p.fsr4_tune = false, mark(Sw::fsr4_tune, "RX_VK_FSR4_TUNE", e);
@@ -753,7 +771,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("compute_builds_serial", p.compute_builds_serial, p.set(Sw::compute_builds_serial));
         l.flag("pcache_fetch_lock", p.pcache_fetch_lock, p.set(Sw::pcache_fetch_lock), "101.9175");
         l.flag("split_before_draw", p.split_before_draw, p.set(Sw::split_before_draw), "101.9154");
-        l.flag("astc_on_cpu", p.astc_on_cpu, p.set(Sw::astc_on_cpu), "26.10.1");
+        l.flag("astc_on_cpu", p.astc_on_cpu, p.set(Sw::astc_on_cpu));
         l.flag("inline_deku_web_loads", p.inline_deku_web_loads);
         l.flag("networks_left_out", p.networks_left_out);
         l.flag("dma_buf_imports", p.dma_buf_imports);
@@ -778,7 +796,8 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("intel_side_by_side_auto", p.intel_side_by_side_auto, false, "101.9154");
         l.flag("fsr4_tune", p.fsr4_tune, p.set(Sw::fsr4_tune));
         l.flag("gpu_clock_peak", p.gpu_clock_peak);
-        l.flag("presenter_queue", p.presenter_queue);
+        l.flag("readback_late_newest", p.readback_late_newest);
+        l.flag("acquire_ahead", p.acquire_ahead, p.set(Sw::acquire_ahead));
         l.flag("pcache_small_pc", p.pcache_small_pc);
         line(l.text);
     }
@@ -812,6 +831,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("threaded_auto_render", p.threaded_auto_render);
         l.flag("threaded_auto_recorder", p.threaded_auto_recorder);
         l.flag("drop_modules_small_ram", p.drop_modules_small_ram);
+        l.flag("native_zstd_keep_core", p.native_zstd_keep_core);
         line(l.text);
     }
     {

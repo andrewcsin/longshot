@@ -24,7 +24,7 @@ start = replay.index('void present_image(')
 present = replay[start:replay.index('\n}', start) + 2]
 # (present ahead, #1702: the present itself is present_image's end, present_out, which present_commit also runs; its wait
 # is read from there, the complete function as above)
-out_start = replay.index('static bool present_out(uint32_t index, std::unique_lock<std::mutex>& qk) {')
+out_start = replay.index('static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk) {')
 present_out = replay[out_start:replay.index('\n}', out_start) + 2]
 signal = re.search(r'    signal\.semaphore = [^;]+;', present)[0]
 wait = re.search(r'    pi\.pWaitSemaphores = [^;]+;', present_out)[0]
@@ -88,7 +88,7 @@ Reflex& rx(){return cached;}
 void reflex_swapchain_created(uint64_t sc) {cached.swapchain=sc;cached.latency=cached.frame_marked=true;cached.mode=1;}
 ''' + reset + r'''
 template<class... T> void logf(const char*,T...) {}
-void present_thread_drain() {}   // (RX_VK_PRESENT_THREAD off: nothing handed over)
+void present_thread_drain() {}   // (the presenter thread idle here: nothing handed over)
 void fg_latency_swapchain_gone() {}   // (RX_VK_FG_LATENCY_LOG unset: no waits for presents)
 std::atomic<bool> presenter_surface_lost{false};   // (and nothing found lost by it)
 int vkCreateSwapchainKHR(int,const CreateInfo* ci,void*,uint64_t* out) {

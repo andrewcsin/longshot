@@ -41,6 +41,8 @@ static int captured = 1, menu_invert, menu_invert_x;
 static int rx_option(int id, int otherwise) { return id == 8 ? menu_invert : id == 61 ? menu_invert_x : otherwise; }
 static int hos_mouse_take(int32_t *dx, int32_t *dy) { *dx = move_x, *dy = move_y; move_x = move_y = 0; return captured; }
 static void mouse_sens_keys(void) {}
+static int pointer_held;   /* (host/game/pad.h: a script mod's pointer capture has the mouse's motion) */
+static int game_pointer_held(void) { return pointer_held; }
 """
 
 AFTER = r"""
@@ -89,6 +91,13 @@ int main(int argc, char **argv) {
         menu_invert = 1;   /* both rows */
         moved(100, 100, pointing);
         CHECK(rx < 0 && ry > 0);
+        menu_invert = menu_invert_x = 0;
+        moved(0, 0, pointing);   /* (at rest first: a held capture counts as captured, so moved()'s letting go is no release) */
+        pointer_held = 1;   /* a mod's pointer capture: the motion is the mod's, the stick stays at rest, the motion kept */
+        moved(100, 0, pointing);
+        CHECK(rx == 0 && ry == 0 && move_x == 100);
+        pointer_held = 0;
+        move_x = 0;
     }
     if (!fails) printf("PASS\n");
     return fails != 0;

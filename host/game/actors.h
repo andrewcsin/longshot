@@ -12,7 +12,10 @@
        actors were not found as hook sites, so spawned and removed are what the frames show, not the game's own moments
        (an actor the game stops updating, frozen out of range, is removed and spawns again when it is updated). The
        events are fired once the list is whole, removed first, then spawned, then died;
-     - the type is the name of the actor's resource (its life component's: "Player", "Enemy_Octorok"), its position the
+     - the type is the name of the actor's resource (its life component's, its LifeParam's name: "Player",
+       "Enemy_Octorok", "Pot" for a pot of any file); an actor with no life component (most of a map's) has its actor
+       file's name instead ([actor + 0x260]: "Obj_Pot_A_01", what a spawn asks for and checks its actor by,
+       host/game/spawn.c), so a type is the file name only where the life's is not there; its position the
        three floats at +0x31c (metres; Link's, read the same way by host/game/player.c), its life and maximum its life
        component's (the event query QueryActorLife reads them there). Actors without a life component have no life.
      - its rotation (a 3x3 by rows), scale, velocity (its main rigid body's), ground (its character controller's), shown
@@ -33,6 +36,8 @@
 #define GAME_ACTOR_COMPONENTS_AT 0x270    /* its components; the life component at +0x2b8 of them */
 #define GAME_ACTOR_LIFE_COMPONENT_AT 0x2b8
 #define GAME_ACTOR_POS_AT 0x31c           /* three floats, metres */
+#define GAME_ACTOR_FILE_AT 0x260          /* its actor file's name: a pointer to the text ("Obj_Pot_A_01"; #68's, which a
+                                             spawn checks its actor by: host/game/spawn.c actor_alive) */
 /* (the rest of the actor's transform and its components, as the game's own event queries read them: build e0f3ccfa,
    docs/dev/reference/actors.md#the-actors-other-fields) */
 #define GAME_ACTOR_ROT_AT 0x328           /* its rotation, nine floats, a 3x3 matrix by rows: its local axes are the columns,

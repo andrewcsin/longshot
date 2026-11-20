@@ -42,14 +42,30 @@ export default {
 
   // (UNCONFIRMED in the game: actors.damaged. A sword swung in Kokiri Forest hits no enemy: the test hits what is there,
   // and is skipped when nothing was hit)
-  "actors.damaged in the game": { game: true, timeout: 2400, run: async (game, assert) => {
+  // (UNCONFIRMED in the game: actors.damaged. Link is put beside the nearest actor with health in the Deku Tree's first
+  // room (it has enemies; the kokiri-start save has no sword, so the enemy's hit on Link is the hit waited for), then his
+  // life is put back)
+  "actors.damaged in the game": { game: true, timeout: 3600, run: async (game, assert) => {
     await game.loadSave("kokiri-start");
-    await game.teleport("KokiriForest_Child");
-    await game.replay("0:B/6,30:B/6,60:B/6,90:LUP/40,140:B/6,170:B/6");
-    const hit = said(game, "damaged ")[0];
-    if (!hit)
-      game.skip("no actor was hit on this route (it needs an enemy within a sword's reach of the arrival)");
-    assert.match(hit, /^damaged \S+ by \d+, \d+ left/);
+    await game.teleport("InsideTheDekuTree");
+    const me = game.player()!.position;
+    const d = (p: { x: number; z: number }) => Math.hypot(p.x - me.x, p.z - me.z);
+    const foes = game.actors().filter((a) => a.type !== "Player" && (a.life ?? 0) > 0 && a.position !== null)
+      .sort((a, b) => d(a.position!) - d(b.position!));
+    if (!foes.length)
+      return game.skip("no actor with health in the Deku Tree's first room");
+    const at = foes[0].position!;
+    const hit = game.waitFor("actors.damaged", 900);
+    await game.setPosition({ x: at.x + 0.8, y: at.y, z: at.z });
+    try {
+      await hit;
+    } catch {
+      return game.skip(`no hit in 15 s beside ${foes[0].type} (it did not attack: a route of its own is needed)`);
+    } finally {
+      game.setPlayer({ life: game.player()!.maxLife });
+    }
+    await game.frames(1);
+    assert.match(said(game, "damaged ").at(-1) ?? "", /^damaged \S+ by \d+, \d+ left/);
   } },
 
   "lifted, thrown and dropped": { fake: true, run: async (game, assert) => {
@@ -76,18 +92,21 @@ export default {
     assert.deepEqual(game.lights.map((l) => l.key), ["bomb"]);
   } },
 
-  // (UNCONFIRMED in the game: the bomb fuse. Bombs given, one taken out with the item button the save puts them on
-  // (X, assumed: the first one a new item lands on), lit by the mod when it appears, then the blast: the bomb removed)
+  // (UNCONFIRMED in the game: the bomb fuse. A bomb bag and bombs given, one taken out with X, lit by the mod when it
+  // appears, then the blast: the bomb removed. The setup API cannot put an item on a button (that is the pause menu's
+  // item screen): the game puts a new item on an empty button by itself, or a save with bombs on X is needed)
   "the bomb fuse: a bomb taken out is lit and goes off": { game: true, timeout: 3000, run: async (game, assert) => {
     await game.loadSave("kokiri-start");
-    game.give("Item_Bomb", 5);
-    await game.frames(60);
+    game.give("Item_BombBag_Small", 1);
+    game.give("Item_Bomb", 10);
+    await game.frames(120);
     await game.press("x", 6);
     let lit: string;
     try {
       lit = await game.waitFor(() => said(game, "lit Weapon_Bomb")[0], 300);
     } catch {
-      return game.skip("no bomb came out (no bomb bag in this save, or bombs are not on X)");
+      return game.skip("no bomb came out of X: the bag and bombs were given, but bombs are not on X (put them there "
+        + "in a save of the test's own: the setup API cannot assign an item to a button)");
     }
     assert.equal(lit, "lit Weapon_Bomb: true");
     await game.waitFor("actors.removed", 600, { type: "Weapon_Bomb" });

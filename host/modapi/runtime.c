@@ -537,6 +537,7 @@ int modrt_run_add(ModRt *m) {
         modrt_running = grown, cap_running = cap;
     }
     modrt_running[modrt_nrunning++] = m;
+    modrt_input_settle();   /* (its input and camera permissions: the game's reads watched from now, input.c) */
     return 1;
 }
 

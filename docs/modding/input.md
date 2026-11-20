@@ -8,9 +8,8 @@ examples. How it works inside the game is [docs/input.md](../input.md).
 
 | Permission | Allows |
 |---|---|
-| `input.read` | `pad.state()`, `pointer.capture()` |
+| `input.read` | `action()` (it reads a key) and its events, `pad.state()`, `pointer.capture()` |
 | `input.write` | `pad.intercept()`, `press()`, `rumble()`, an action's `consume` |
-| none | `action()` and its events |
 
 **A mod never sees the keyboard.** It sees its own actions (held or not), the game's buttons and sticks, and the mouse's
 movement only while its own window is open or it holds the camera. It cannot read what the player types, and its input can
@@ -37,10 +36,11 @@ if (turbo.held()) { /* ... */ }
 
 - The key is the setting's value: what the player picks in the mod's settings page (the `Keybind` element's names: `F6`,
   `A`, `Num1`, `Space`...), or the `default`. `pad` is a controller button or a chord, `PadButton` names joined with `+`
-  (`"l+r"`, `"minus+rs"`); the action is held while the key is down or every button of the chord is.
+  (`"l+r"`, `"minus+rs"`, in any case); the action is held while the key is down or every button of the chord is. A mod
+  has at most 16 actions at once.
 - `pressed` and `released` fire once a frame at the most, after `update`, on the frame the action changed.
-- `action("turbo", { consume: true })` (needs `input.write`) keeps the chord's buttons from the game while the action is
-  held, so ZL+ZR for turbo does not also make Link do something. The key never reaches the game either way: Longshot's
+- `action("turbo", { consume: true })` (needs `input.write`) keeps the chord's buttons from the game while the chord
+  holds the action, so ZL+ZR for turbo does not also make Link do something. The key never reaches the game either way: Longshot's
   own bindings come first, so pick a key the game's controls do not use.
 - An action is a handle: `turbo.release()`, or the end of a `using` block, ends it.
 
@@ -55,7 +55,7 @@ update.on(() => {
 });
 ```
 
-`pad.state()` is the controller as the player holds it, through their own bindings (a keyboard or a mouse as the game sees
+`pad.state()` is the controller as the player holds it (on a mod's first frame there may be none yet: `connected` false), through their own bindings (a keyboard or a mouse as the game sees
 them included), **before** any mod's filter or press. Buttons are by `PadButton`'s names; sticks go from -1 to 1 with up and
 right positive. `connected` is false when the game sees no controller.
 
@@ -93,7 +93,8 @@ press("zl", { seconds: 2 });       // held for two seconds
 ```
 
 The button is added to what the player holds from the next time the game reads the controller, for its seconds of real
-time (0.01 to 60), the control bridge's press for mods. At most 64 presses a frame (`LimitError`).
+time (0.01 to 60), the control bridge's press for mods. At most 64 presses a frame (`LimitError`). A mod that stops takes
+its presses (and its rumble) with it.
 
 ## Rumble
 

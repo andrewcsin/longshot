@@ -22,7 +22,8 @@ update.on(() => {
 ```
 
 `position` is the eye and `target` the point it looks at, in metres along the game's axes (y up, as Link's position).
-`fov` is the vertical field of view in degrees, after the player's field-of-view setting. The record is frozen and the
+`fov` is the vertical field of view in degrees, after the player's field-of-view setting, or null while the game has not
+told it yet. The record is frozen and the
 same within a frame. `overridden` is true while a mod's override sets the view (then the record is that view).
 
 ## Setting the view: camera.override
@@ -45,7 +46,8 @@ view.release();                               // the game's camera is back at it
 - It applies in cutscenes too: release it there if your mod should not. Its field of view does not (the game's is kept in
   an event, as with the player's own setting).
 - A view far from Link shows what the game has loaded there, which may be nothing.
-- `setTarget` refuses a point on the eye (less than a centimetre away); `setFov` takes 5 to 140 degrees. The handle's
+- `setTarget` refuses a point on the eye (less than a centimetre away) and `setPosition` an eye on the target; both refuse
+  a point more than 100 km from the world's origin; `setFov` takes 5 to 140 degrees. The handle's
   setters after a release throw `StaleHandleError`.
 - With no gameplay camera (the title screen, a load) `override` is a `ContextError`.
 

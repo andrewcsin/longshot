@@ -874,10 +874,18 @@ game.update.on((f) => {
 });
 """
 
-CLAIM_A = 'game.update.on((f) => { if (f.frame === 2) { camera.override(); log.info("a has it"); } });\n'
-CLAIM_B = r"""
+CLAIM_A = r"""
+let done = false;
 game.update.on((f) => {
-  if (f.frame !== 3) return;
+  if (done || f.frame < 2) return;
+  try { camera.override(); done = true; log.info("a has it"); } catch (e) { /* (no camera yet: its first frame) */ }
+});
+"""
+CLAIM_B = r"""
+let tried = false;
+game.update.on((f) => {
+  if (tried || f.frame < 3) return;
+  tried = true;
   try { camera.override(); } catch (e) { log.info("b: " + e.name + " " + e.claim + " " + e.holder); }
   pad.intercept(() => {}, { exclusive: true });
   log.info("b holds input.pad");
@@ -901,6 +909,40 @@ go.released.on((e) => log.info("released " + e.frame + " " + go.held()));
 for (const [what, f] of [["unknown", () => action("nope")], ["not a keybind", () => action("size")],
                          ["consume", () => action("go", { consume: true })]])
   try { f(); } catch (e) { log.info(what + " " + e.name + (e.permission ? " " + e.permission : "") + (e.list ? " " + e.list : "")); }
+"""
+
+
+# the review's cases: a filter's draft given a getter, a Proxy and an infinity (refused, never run, no hang); an old draft's
+# cancel() does nothing; pad.state() alone keeps the pad watched
+DRAFT_TRAPS = r"""
+let old = null;
+game.update.on((f) => log.info("state " + f.frame + " " + pad.state().connected));
+pad.intercept((d) => {
+  if (d.frame === 1) d.left = { get x() { for (;;) {} }, y: 0 };
+  if (d.frame === 2) d.right = new Proxy({ x: 0, y: 0 }, { getOwnPropertyDescriptor() { for (;;) {} } });
+  if (d.frame === 3) old = d;
+  if (d.frame === 4) { old.cancel(); d.buttons.x = true; }
+});
+"""
+
+INFINITE = 'pad.intercept((d) => { d.left.x = Infinity; });\n'
+
+STATE_ONLY = 'game.update.on((f) => log.info("state " + f.frame + " " + pad.state().connected + " " + pad.state().buttons.a));\n'
+
+# a mod whose filter faults every frame (stopped at its third), with a press held and a pointer capture: all given back
+STOPPING = r"""
+const mouse = pointer.capture();
+game.update.on((f) => { if (f.frame === 1) press("b", { seconds: 30 }); });
+pad.intercept(() => { throw new Error("no"); });
+"""
+
+STOPPING_CAMERA = 'game.update.on((f) => { if (f.frame === 1) camera.override(); else throw new Error("no"); });\n'
+
+CONSUMER = r"""
+import { action } from "longshot/input";
+import log from "longshot/log";
+const go = action("GO", { consume: true });
+go.pressed.on((e) => log.info("pressed " + e.frame));
 """
 
 
@@ -948,6 +990,42 @@ def check_input(exe, tmp, c):
     c.true("claims: taking and giving back camera is logged", any("takes the claim camera" in l for l in lines) and
            any("gives back the claim camera" in l for l in lines), "\n".join(lines))
 
+    # a draft's getter, Proxy and infinity are refused (each a fault, the draft as before), an old draft's cancel() is not
+    # this one's; pad.state() alone keeps the game's reads watched
+    lines = run_direct(exe, tmp, "traps", INPUT_IMPORT + DRAFT_TRAPS, grant=grant, before=["pad 1 0 0 0 0"],
+                       after=["frames 4", "faults"])
+    joined = "\n".join(lines)
+    c.true("draft: a getter is refused, not run", "its draft's left.x is a getter or setter" in joined, joined)
+    c.true("draft: a Proxy is refused, its traps never run", "its draft's right is not a plain object" in joined, joined)
+    lines = run_direct(exe, tmp, "infinite", INPUT_IMPORT + INFINITE, grant=grant, before=["pad 1 0 0 0 0"],
+                       after=["frames 1"])
+    c.true("draft: an infinity is refused", any("its draft's left.x was given a value of another type (or not finite)" in l
+                                               for l in lines), "\n".join(lines))
+    pads = [l for l in lines if l.startswith("PAD publish")]
+    c.eq("draft: an old draft's cancel() is not this one's", pads[-1] if pads else None,
+         "PAD publish 1 0x5 0.00 0.00 0.00 0.00 consume 0")
+    lines = run_direct(exe, tmp, "stateonly", INPUT_IMPORT + STATE_ONLY, grant=("input.read",), before=["pad 1 0 0 0 0"],
+                       after=["frames 3"])
+    c.eq("input: pad.state() alone sees the pad every frame (watched while a mod holds input.read)",
+         mod_lines(lines, "local/stateonly"), ["state 1 true true", "state 2 true true", "state 3 true true"])
+    c.true("input: no filter, no action: nothing published", not any(l.startswith("PAD publish") for l in lines),
+           "\n".join(lines))
+    # the only filtering mod stops (its third fault): the game's own read back, its press taken back, the mouse back, the
+    # pad no longer watched; and an overriding mod's stop gives the view back
+    lines = run_direct(exe, tmp, "stopping", INPUT_IMPORT + STOPPING, grant=grant, before=["pad 0 0 0 0 0"],
+                       after=["frames 5"])
+    joined = "\n".join(lines)
+    stop = next((i for i, l in enumerate(lines) if "stopped" in l.lower()), len(lines))
+    after = lines[stop:]
+    c.true("stop: the game reads its own controller again", "PAD own consume 0" in after, joined)
+    c.true("stop: its press is taken back", "PRESS set b 0" in after, joined)
+    c.true("stop: the pad and the camera are no longer watched", "PAD watch 0" in after and "CAMERA watch 0" in after, joined)
+    c.true("stop: nothing published after it", not any(l.startswith("PAD publish") for l in after), joined)
+    lines = run_direct(exe, tmp, "stopcam", INPUT_IMPORT + STOPPING_CAMERA, grant=grant,
+                       before=["camera 0 2 5 0 2 0 50"], after=["frames 5"])
+    c.eq("stop: an override's mod stopping gives the view back", [l for l in lines if l.startswith("CAMERA ") and
+                                                                  "watch" not in l][-1:], ["CAMERA off"])
+
     # three mods: a holds camera, b is refused it (naming a) and takes input.pad, c is refused input.pad
     roots = {n: write_mod(tmp / ("claim-" + n), INPUT_IMPORT + body) for n, body in
              (("a", CLAIM_A), ("b", CLAIM_B), ("c", CLAIM_C))}
@@ -967,21 +1045,29 @@ def check_input(exe, tmp, c):
                 {"id": "size", "type": "slider", "label": "Size", "min": 1, "max": 2, "default": 1}]
     write_mod(mods / "local" / "act", ACTION_MAIN, {"id": "local/act", "permissions": ["input.read"], "settings": settings},
               imports=False)
+    write_mod(mods / "local" / "con", CONSUMER, {"id": "local/con", "permissions": ["input.read", "input.write"],
+                                                 "settings": [{"id": "GO", "type": "keybind", "default": "F7", "pad": "L+R"}]},
+              imports=False)
     write_mod(mods / "local" / "ca", INPUT_IMPORT + CLAIM_A, {"id": "local/ca", "permissions": ["camera.write"]})
     write_mod(mods / "local" / "cb", INPUT_IMPORT + CLAIM_B,
               {"id": "local/cb", "permissions": ["camera.write", "input.write"]})
     lines = drive(exe, ["found %s local/act 0" % (mods / "local" / "act"), "listed local/act 1 - [\"input.read\"]",
+                        "found %s local/con 0" % (mods / "local" / "con"),
+                        "listed local/con 1 - [\"input.read\",\"input.write\"]",
                         "found %s local/ca 0" % (mods / "local" / "ca"), "listed local/ca 1 - [\"camera.write\"]",
                         "found %s local/cb 0" % (mods / "local" / "cb"),
                         "listed local/cb 1 - [\"camera.write\",\"input.write\"]",
-                        "camera 0 2 5 0 2 0 50", "resolve %s" % cache, "start", "frames 3", "keys F6", "frames 1",
+                        "camera 0 2 5 0 2 0 50", "resolve %s" % cache, "start", "frames 4", "keys F6 F7", "frames 1",
                         "keys", "frames 1", "pad 30 0 0 0 0", "frames 1", "pad 10 0 0 0 0", "frames 1",
                         "tab local/ca", "tab local/cb"])
     said = mod_lines(lines, "local/act")
     c.eq("actions: a setting no manifest has, one not a keybind, consume without input.write",
          said[:3], ["unknown UnknownNameError settings", "not a keybind ArgumentError", "consume PermissionError input.write"])
     c.eq("actions: held by its key, then by its chord (both buttons), released when either goes", said[3:],
-         ["pressed 4 true", "released 5 false", "pressed 6 true", "released 7 false"])
+         ["pressed 5 true", "released 6 false", "pressed 7 true", "released 8 false"])
+    c.eq("actions: a chord's names in any case (\"L+R\")", mod_lines(lines, "local/con"), ["pressed 5", "pressed 7"])
+    c.eq("actions: consume keeps the chord from the game while the chord holds it (one frame), not while the key does",
+         sum(l.startswith("PAD ") and l.endswith("consume 0x30") for l in lines), 1)
     tabs = [l.split("\t", 1)[1] for l in lines if l.startswith("tab ")]   # (local/ca's, then local/cb's)
     c.eq("claims: the Mods tab names what a mod holds", tabs[0] if tabs else None, "Running. Holds the claim camera.")
     c.eq("claims: the Mods tab names the claim a mod was refused and its holder", tabs[1] if len(tabs) > 1 else None,

@@ -174,9 +174,10 @@ export interface FakeInput {
 /** The camera (longshot/camera). */
 export interface FakeCamera {
   /** The game's camera from now on, or null: none (the title screen, a load). */
-  set(view: null | { position?: Vec3; target?: Vec3; fov?: number }): FakeGame;
+  set(view: null | { position?: Vec3; target?: Vec3; fov?: number | null }): FakeGame;
   /** The view the game would draw: the override's while one is on; null with no camera. */
-  readonly view: null | { readonly position: Vec3; readonly target: Vec3; readonly fov: number; readonly overridden: boolean };
+  readonly view: null | { readonly position: Vec3; readonly target: Vec3; readonly fov: number | null;
+    readonly overridden: boolean };
 }
 
 /** What the disk holds for the mod: its global and profile data, and each slot's committed data. */

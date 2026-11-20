@@ -106,8 +106,9 @@ export class FakeInput {
         + "not \"keybind\")");
     const chord = [];
     if (typeof row.pad === "string" && row.pad) {
-      const parts = row.pad.split("+");
-      if (parts.some((p) => !BUTTONS.includes(p)))
+      // (PadButton's names in any case: "L+R" is "l+r", as the host reads them)
+      const parts = row.pad.split("+").map((p) => BUTTONS.find((b) => b.toLowerCase() === p.toLowerCase()) ?? null);
+      if (parts.some((p) => p === null))
         throw new ApiError("ArgumentError", `${what("action()")}: the setting "${setting}"'s "pad" is "${row.pad}": `
           + "PadButton names joined with +, such as \"l+r\"");
       chord.push(...parts);
@@ -116,9 +117,11 @@ export class FakeInput {
     if (consume && !this._game.granted.has("input.write"))
       throw new ApiError("PermissionError", `${what("action()")}: consume needs the permission "input.write": the mod's `
         + "mod.json must ask for it in \"permissions\", and the player must grant it", { permission: "input.write" });
+    if ([...this._actions.values()].filter((a) => a.live).length >= 16)
+      throw new ApiError("LimitError", `${what("action()")}: a mod may have 16 actions at once`);
     const id = this._nextId++;
     const key = typeof this._game._settings.get(setting) === "string" ? this._game._settings.get(setting) : "";
-    this._actions.set(id, { setting, key, chord, consume, held: false, live: true });
+    this._actions.set(id, { setting, key, chord, consume, held: false, byPad: false, live: true });
     return id;
   }
 
@@ -186,7 +189,8 @@ export class FakeInput {
     for (const [id, a] of this._actions) {
       if (!a.live || g.stopped)
         continue;
-      const held = (a.key !== "" && this._keys.has(a.key)) || (a.chord.length > 0 && a.chord.every((b) => pad.buttons[b]));
+      a.byPad = a.chord.length > 0 && a.chord.every((b) => pad.buttons[b]);
+      const held = (a.key !== "" && this._keys.has(a.key)) || a.byPad;
       if (held === a.held)
         continue;
       a.held = held;
@@ -215,7 +219,7 @@ export class FakeInput {
           reads[s][k] = Math.max(-1, Math.min(1, reads[s][k]));
     }
     for (const a of this._actions.values())
-      if (a.live && a.consume && a.held)
+      if (a.live && a.consume && a.held && a.byPad)   // (by its chord: a key never was the game's)
         for (const b of a.chord)
           reads.buttons[b] = false;
     for (const [b, until] of this._pressUntil)
@@ -229,8 +233,13 @@ export class FakeInput {
       a.live = false;
     for (const c of this._captures.values())
       c.live = false;
+    this._pressUntil.clear();   // (a stopped mod's presses are taken back, as the host does)
+    this.gameReads = { connected: this._connected, ...copyPad(this._connected ? this._pad : zeroPad()) };
   }
 }
+
+const FAR = 100000;   // (metres from the world's origin a view may be set, as host/modapi/camera.c)
+const farOff = (v) => !(Math.abs(v.x) <= FAR && Math.abs(v.y) <= FAR && Math.abs(v.z) <= FAR);
 
 export class FakeCamera {
   constructor(game) {
@@ -249,7 +258,7 @@ export class FakeCamera {
     }
     this._live = true;
     this._view = { position: { ...(view.position ?? this._view.position) }, target: { ...(view.target ?? this._view.target) },
-      fov: view.fov ?? this._view.fov };
+      fov: "fov" in view ? view.fov : this._view.fov };   // (null: none known yet, as the game's first frames)
     return this._game;
   }
 
@@ -264,8 +273,8 @@ export class FakeCamera {
 
   _state() {
     const v = this.view;
-    return v ? { frame: this._game.frame, position: v.position, target: v.target, fov: v.fov, overridden: v.overridden }
-      : null;
+    return v ? { frame: this._game.frame, position: v.position, target: v.target, fov: v.fov ?? null,
+      overridden: v.overridden } : null;
   }
 
   _overrideStart(rig) {
@@ -290,11 +299,19 @@ export class FakeCamera {
   }
 
   _setPosition(id, p) {
-    this._live_(id, "setPosition").position = { x: p.x, y: p.y, z: p.z };
+    const o = this._live_(id, "setPosition");
+    if (farOff(p))
+      throw new ApiError("ArgumentError", `CameraOverride.setPosition(): the position is more than ${FAR} m from the world's origin`);
+    if (!(Math.hypot(p.x - o.target.x, p.y - o.target.y, p.z - o.target.z) >= 0.01))
+      throw new ApiError("ArgumentError", "CameraOverride.setPosition(): the position is on the target (less than 0.01 m "
+        + "from it): move the target first");
+    o.position = { x: p.x, y: p.y, z: p.z };
   }
 
   _setTarget(id, t) {
     const o = this._live_(id, "setTarget");
+    if (farOff(t))
+      throw new ApiError("ArgumentError", `CameraOverride.setTarget(): the target is more than ${FAR} m from the world's origin`);
     const d = Math.hypot(t.x - o.position.x, t.y - o.position.y, t.z - o.position.z);
     if (!(d >= 0.01))
       throw new ApiError("ArgumentError", `CameraOverride.setTarget(): the target is ${d} m from the eye: at least 0.01 m`);

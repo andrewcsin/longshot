@@ -829,6 +829,17 @@ static JSValue api_call_core(ModRt *m, int magic, const lsapi_handle *self, int 
     JSValue promise = m->call_promise;
     const uint64_t promise_id = m->call_promise_id;
     m->call_promise = outer_promise, m->call_promise_id = outer_promise_id;
+    /* a handle released: its events' subscriptions go with it (they would never fire again) */
+    if (st == LSAPI_OK && self && f->handle >= 0 && magic == lsapi_handle_types[f->handle].release)
+        for (int i = 0; i < m->nsubs; i++) {
+            ModRtSub *sub = &m->subs[i];
+            if (!sub->has_handle || JS_IsUndefined(sub->fn) || sub->event < 0 || lsapi_events[sub->event].handle != f->handle ||
+                sub->handle.id != self->id || sub->handle.generation != self->generation)
+                continue;
+            JS_FreeValue(cx, sub->fn);   /* (a listener running now holds its own reference: fire) */
+            sub->fn = JS_UNDEFINED;
+            m->livesubs--;
+        }
     JSValue out;
     if (st == LSAPI_THREW) out = JS_EXCEPTION;   /* (a callback the service called threw: its exception is pending) */
     else if (st != LSAPI_OK) out = throw_status(m, what, st, &res, argc, argv);
@@ -1451,10 +1462,14 @@ void modrt_promises_settle(void) {
 
 /* ---- filters (spec 8.2): a draft of a record handed to each filter in turn, and read back ---- */
 
-/* draft.cancel(): the running filter's draft gives the game nothing, and no later filter runs */
-static JSValue api_cancel(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    (void)this_val, (void)argc, (void)argv;
-    ((ModRt *)JS_GetContextOpaque(cx))->filter_cancel = 1;
+/* draft.cancel(): the running filter's draft gives the game nothing, and no later filter runs. data is the draft's number:
+   a cancel() of an older draft (one a mod kept) does nothing */
+static JSValue api_cancel(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValueConst *data) {
+    (void)this_val, (void)argc, (void)argv, (void)magic;
+    ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
+    uint32_t serial = 0;
+    JS_ToUint32(cx, &serial, data[0]);
+    if (serial == m->filter_draft) m->filter_cancel = 1;
     return JS_UNDEFINED;
 }
 
@@ -1487,12 +1502,27 @@ static int draft_from_js(ModRt *m, const lsapi_record_desc *desc, JSValueConst o
         if (i < 32 && (readonly >> i & 1u)) continue;
         char at[96];
         snprintf(at, sizeof at, "%s%s%s", path, path[0] ? "." : "", f->name);
-        JSValue v = JS_GetPropertyStr(cx, obj, f->name);
-        if (JS_IsException(v)) {
-            JS_FreeValue(cx, JS_GetException(cx));
-            snprintf(why, why_cap, "its draft's %s could not be read", at);
+        /* (only a plain object's own data property: a getter, a Proxy or an array is the mod's code or not a record) */
+        if (JS_IsProxy(obj) || JS_IsArray(obj)) {
+            snprintf(why, why_cap, "its draft's %s is not a plain object", path[0] ? path : "draft");
             return 0;
         }
+        JSPropertyDescriptor d;
+        const JSAtom atom = JS_NewAtom(cx, f->name);
+        const int own = atom == JS_ATOM_NULL ? -1 : JS_GetOwnProperty(cx, &d, obj, atom);
+        JS_FreeAtom(cx, atom);
+        if (own <= 0) {
+            if (JS_HasException(cx)) JS_FreeValue(cx, JS_GetException(cx));
+            snprintf(why, why_cap, "its draft's %s %s", at, own < 0 ? "could not be read" : "is missing");
+            return 0;
+        }
+        if (d.flags & JS_PROP_GETSET) {
+            JS_FreeValue(cx, d.getter), JS_FreeValue(cx, d.setter), JS_FreeValue(cx, d.value);
+            snprintf(why, why_cap, "its draft's %s is a getter or setter, not a value", at);
+            return 0;
+        }
+        JS_FreeValue(cx, d.getter), JS_FreeValue(cx, d.setter);
+        JSValue v = d.value;
         char *p = data + f->offset;
         int ok = 1;
         if (f->has_offset != LSAPI_NO_HAS && JS_IsNull(v)) {
@@ -1550,7 +1580,8 @@ static int run_filter(ModRt *m, const lsapi_filter_info *fi, JSValueConst fn, vo
     JSContext *cx = m->cx;
     JS_UpdateStackTop(m->rt);
     JSValue obj = record_to_js(m, fi->draft, draft, 0);
-    JSValue cancel = JS_IsException(obj) ? JS_EXCEPTION : JS_NewCFunction(cx, api_cancel, "cancel", 0);
+    JSValue serial = JS_NewUint32(cx, ++m->filter_draft ? m->filter_draft : ++m->filter_draft);
+    JSValue cancel = JS_IsException(obj) ? JS_EXCEPTION : JS_NewCFunctionData(cx, api_cancel, 0, 0, 1, &serial);
     if (JS_IsException(cancel) || JS_DefinePropertyValueStr(cx, obj, "cancel", cancel, 0) < 0 ||
         !seal_draft(m, fi->draft, obj, fi->readonly)) {
         JS_FreeValue(cx, JS_GetException(cx));
@@ -1569,12 +1600,21 @@ static int run_filter(ModRt *m, const lsapi_filter_info *fi, JSValueConst fn, vo
             modrt_fault(m, where, "its draft could not be read back: out of memory");
         } else {
             memcpy(copy, draft, fi->draft->size);
-            if (draft_from_js(m, fi->draft, obj, copy, fi->readonly, "", why, sizeof why)) memcpy(draft, copy, fi->draft->size);
+            /* (own data properties only, so no code of the mod's runs here; a deadline of its own all the same, as
+               modrt_describe's) */
+            const int64_t saved = m->deadline;
+            m->deadline = hos_now_ns() + 1000000;
+            const int read = draft_from_js(m, fi->draft, obj, copy, fi->readonly, "", why, sizeof why);
+            m->deadline = saved;
+            m->interrupted = 0;
+            if (JS_HasException(cx)) JS_FreeValue(cx, JS_GetException(cx));
+            if (read) memcpy(draft, copy, fi->draft->size);
             else modrt_fault(m, where, why);   /* (the draft as the filter before it left it) */
             free(copy);
         }
     }
     m->filter_cancel = 0;
+    m->filter_draft++;   /* (this draft's cancel() is an old one's from now) */
     JS_FreeValue(cx, obj);
     return go_on;
 }

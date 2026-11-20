@@ -332,6 +332,21 @@
         },
       });
     }
+    // (released, its events' subscriptions go with it, as the host drops them: they would never fire again)
+    const release = obj[h.release];
+    obj[h.release] = { [h.release]() {
+      const r = release();
+      for (const e of h.events) {
+        const key = e.path + "#" + id;
+        for (const entry of listeners.get(key) || [])
+          if (entry.active) {
+            entry.active = false;
+            ask("unsubscribe", e.path, "");
+          }
+        listeners.delete(key);
+      }
+      return r;
+    } }[h.release];
     Object.defineProperty(obj, Symbol.dispose, { value: obj[h.release], enumerable: false });
     return Object.freeze(obj);
   }

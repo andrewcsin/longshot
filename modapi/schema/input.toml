@@ -9,19 +9,21 @@ presses, rumble, and the mouse for the mod's own window (`pointer`). A mod never
 [[function]]
 name = "action"
 since = "0.1"
-permission = "none"
+permission = "input.read"
 contexts = ["mod"]
 doc = """The action of one of the mod's keybind settings (mod.json's `settings`: `{ "id", "type": "keybind", "label", \
 "default": "F6", "pad": "L+R" }`). Its key is the setting's value (the player's, or the default); its controller \
-buttons, `pad`, are one button or a chord joined with `+`, by `PadButton`'s names. It is held while the key is down \
-or every button of the chord is, and fires `pressed` and `released` at the frame's serial point. Asking twice for one \
-setting gives two handles of one action."""
+buttons, `pad`, are one button or a chord joined with `+`, by `PadButton`'s names in any case (`"L+R"`). It is held \
+while the key is down or every button of the chord is, and fires `pressed` and `released` at the frame's serial point. \
+It needs `input.read`, as it reads a key of the keyboard (spec 9.9 has actions need nothing; a key read is a read of \
+the player's input). A mod has at most 16 actions at once. Asking twice for one setting gives two handles of one \
+action."""
 params = [
   { name = "setting", type = "string", doc = "The keybind setting's id, as mod.json declares it." },
   { name = "options", type = "ActionOptions", optional = true, doc = "Whether its buttons are kept from the game; left out, they are not." },
 ]
 returns = { type = "Action", doc = "The action, live until it is released or the mod stops." }
-throws = ["UnknownNameError", "PermissionError", "LimitError"]
+throws = ["UnknownNameError", "LimitError"]
 unknown_name = { list = "settings", param = "setting" }
 
 [[function]]

@@ -777,6 +777,7 @@ static void on_update(void *user, uint64_t frame) {
     if (!game_phase_on_thread(GAME_PHASE_ACQUIRE)) return;
     if (!modrt_nrunning) {   /* (the snapshots the renderer gave back after the last mod went: freed, one load when none) */
         modui_frame_end();
+        modrt_input_settle();   /* (nothing of a mod's input left: the game's own read and mouse; a few loads when none) */
         return;
     }
     if (frame_payload.frame != (int64_t)(frame & (uint64_t)LSAPI_INT_MAX)) {   /* (frame's ran first this frame) */
@@ -796,6 +797,7 @@ static void on_update(void *user, uint64_t frame) {
     modrt_frame_end();
     publish_stats();
     modrt_reap(on_gone);
+    modrt_input_settle();   /* (after the reap: a stopped mod's filters and consumed buttons are no longer the game's read) */
     modui_frame_end();   /* (after the reap: a stopped mod's UI is gone from the snapshot the frame it stops) */
 }
 

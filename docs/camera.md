@@ -53,13 +53,15 @@ None of them writes the game's source camera, which is why turning one off resto
 ## The mods' camera service
 
 **Reading** (`camera.state()`): `hos_oot_free_view` records camera zero's eye and target (the doubles at +96 and +120,
-checked finite) each time the game builds that view, and `hos_oot_fov` records the angle, while a mod watches
-(`game_camera_watch`, started by the first `camera.state()`). The acquire phase reads the last record (under a sequence
+checked finite) each time the game builds that view, and `hos_oot_fov` records the angle, while a running mod holds
+`state.read` or `camera.write` (`game_camera_watch`, set by `modrt_input_settle` when such a mod starts and cleared after
+the last one stops), so a mod's first `camera.state()` already sees the camera. The acquire phase reads the last record (under a sequence
 count: those hooks may run on job workers; the free view already takes a lock there). A view not built for 250 ms means
-there is no gameplay camera (the title screen, a load): `state()` is null.
+there is no gameplay camera (the title screen, a load): `state()` is null; a copy torn by the game's threads keeps the
+last one. `fov` is null until the game has built a projection since watching began.
 
 **Overriding** (`camera.override()`): it takes the claim `camera` (`host/modapi/claims.c`), starts from the game's last
-view, and publishes an eye, a target and an optional field of view (`game_camera_set`). At the next view the game builds,
+view, and publishes an eye, a target and an optional field of view (`game_camera_set`), each within 100 km of the world's origin and the eye never on the target. At the next view the game builds,
 `hos_oot_free_view` writes the view matrix from them (`oot_mod_view`, the free camera's own matrix code, so culling and
 the picture follow) instead of the game's or the free camera's; `hos_oot_fov` puts the override's angle in place of the
 game's (after the menu's scale; not during events, as the menu's row). The game's camera keeps running underneath, and

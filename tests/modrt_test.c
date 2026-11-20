@@ -193,8 +193,11 @@ void modrt_items_frame(void) {}
 
 /* (input and camera: services_input.c's place. The pad, keys, mouse and camera are scripted by commands; what the API
    hands the game is printed, for tests/test_modrt.py: PAD, PRESS, RUMBLE, CAMERA lines) */
+static uint64_t frame_no;   /* (the step's frame: the commands' too) */
 static ModRtPad pad;
 static int pad_read_yet, pad_watching;
+static uint64_t pad_watched_at, camera_watched_at;   /* (the frame watching began: the game's next read records) */
+static int camera_watching;
 static char keys_down[8][24];
 static int nkeys_down;
 static double pointer_dx, pointer_dy;
@@ -204,10 +207,13 @@ bool modrt_input_game_has(lsapi_feature f) { return modrt_game_has(f) && f != LS
 void modrt_game_pad_watch(int on) {
     if (on != pad_watching) printf("PAD watch %d\n", on);
     pad_watching = on;
+    pad_watched_at = frame_no;
 }
+/* (as host/game/pad.c: nothing recorded while not watched, nor before the game's first read after watching began) */
 int modrt_game_pad_read(ModRtPad *out) {
+    if (!pad_watching || frame_no <= pad_watched_at || !pad_read_yet) return 0;
     *out = pad;
-    return pad_read_yet;
+    return 1;
 }
 void modrt_game_pad_publish(int replace, const ModRtPad *p, uint32_t consume) {
     if (replace)
@@ -215,6 +221,15 @@ void modrt_game_pad_publish(int replace, const ModRtPad *p, uint32_t consume) {
                p->stick[2], p->stick[3], consume);
     else
         printf("PAD own consume %#x\n", consume);
+}
+void modrt_game_pad_press_set(int button, int64_t until_ns) {
+    printf("PRESS set %s %s\n", lsapi_pad_button_names[button], until_ns ? "held" : "0");
+}
+void modrt_game_pointer_hold(int on) { printf("POINTER hold %d\n", on); }
+void modrt_game_camera_watch(int on) {
+    if (on != camera_watching) printf("CAMERA watch %d\n", on);
+    camera_watching = on;
+    camera_watched_at = frame_no;
 }
 void modrt_game_pad_press(int button, int64_t until_ns) {
     printf("PRESS %s %lld\n", lsapi_pad_button_names[button], (long long)((until_ns - hos_now_ns() + 5000000) / 10000000) * 10);
@@ -232,7 +247,7 @@ int modrt_game_pointer_take(double *dx, double *dy) {
     return 1;
 }
 int modrt_game_camera_read(double eye[3], double target[3], double *fov, int *has_fov) {
-    if (!camera_live) return 0;
+    if (!camera_live || !camera_watching || frame_no <= camera_watched_at) return 0;
     memcpy(eye, camera_eye, sizeof camera_eye);
     memcpy(target, camera_target, sizeof camera_target);
     *fov = camera_fov, *has_fov = camera_fov > 0;
@@ -307,7 +322,6 @@ static JSValue t_handle_id(JSContext *cx, JSValueConst this_val, int argc, JSVal
 
 static uint32_t grants;
 static size_t heap_limit;
-static uint64_t frame_no;
 static int direct;
 
 static void gone(const ModRt *m) { printf("gone %s: %s\n", m->id, m->stop_why); }
@@ -330,11 +344,12 @@ static void step(void) {
     lsapi_fire_game_update(&fe);
     modrt_settings_fire();
     modrt_perms_fire();
-    modrt_input_frame();
+    if (modrt_nrunning) modrt_input_frame();   /* (as host/modapi/loader.c on_update: none with no mod running) */
     modui_update_end();
     modrt_writes_apply();
     modrt_frame_end();
     modrt_reap(gone);
+    modrt_input_settle();
     modui_frame_end();
 }
 

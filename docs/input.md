@@ -48,12 +48,19 @@ the hook is one relaxed load (`active` in `host/game/pad.c`) and returns.
 
 The hook does three things (`host/game/pad.h`):
 
-1. **Records** what the player holds (while a mod watches the pad): the last read, copied whole under a sequence count
-   (one reader thread at a time writes it; the others skip that read; the acquire phase retries a torn copy).
+1. **Records** what the player holds, while a running mod holds `input.read` or `input.write` (`modrt_input_settle`, when
+   a mod starts and after each reap): the last read, copied whole under a sequence count (one reader thread at a time
+   writes it; the others skip that read; the acquire phase retries a torn copy, and keeps the last frame's when every try
+   is torn). A mod's first frame may see no controller (the game has not read it since watching began).
 2. **Replaces** it with what the mods' filters left, and clears the buttons an action consumes. These were set at the
-   last acquire phase (`game_pad_set`), under another sequence count.
+   last acquire phase (`game_pad_set`), under another sequence count, and lapse 250 ms after they were set
+   (`GAME_PAD_SET_LIVE_NS`), so if the acquire phase stops running the player's own read is back.
 3. **Adds** timed presses: a button held until a time (`game_pad_press`, by `hos_now_ns`), so a press lasts its seconds
-   however often or seldom the game reads.
+   however often or seldom the game reads. `host/modapi/input.c` keeps each mod's presses, and a stopped mod's are taken
+   back (`game_pad_press_set`); when the last press ends, the hook is one load again.
+
+When the last mod that used input stops, `modrt_input_settle` (after the reap, and in `on_update` with no mod left) gives
+the game its own read back, stops recording, and gives the mouse back to the game's mouse look.
 
 **The script side runs once a frame**, at the acquire phase after `update` (`host/modapi/loader.c` on_update calls
 `modrt_input_frame`): it reads the last recorded state (once a frame, so `pad.state()` and the frame's work agree), fires
@@ -73,8 +80,11 @@ setting's `default` (`host/modapi/loader.c` `modrt_keybind_setting` reads the ma
 `hos_hid_key` in `host/nn_hid.c`, which is the game's own `key()`: never while the Insert menu or a mod's window has the
 keyboard, never while the game is in the background. A mod never sees any other key.
 
-`consume` clears the chord's buttons from what the game reads while the action is held (the next read after the frame
-that saw it held: the chord reaches the game for at most one frame first).
+An action needs `input.read` (it reads a key: spec 9.9 has actions need nothing, the reason in the reference), and a mod
+has at most 16. Chord names are matched in any case (`"L+R"`).
+
+`consume` clears the chord's buttons from what the game reads while the chord holds the action (not while only its key
+does), from the next read after the frame that saw it held: the chord reaches the game for at most one frame first.
 
 ## Rumble
 
@@ -87,9 +97,11 @@ a mod's rumble reaches their plain motors only.
 ## The mouse
 
 The captured mouse's movement is `hos_mouse_take` (`host/display.c`: Raw Input on Windows, SDL's relative mode on Linux),
-which the game's mouse look (`mouse_stick`, or `host/mouse_native.c`'s native look in the player camera's update) also
-takes. A pointer capture takes it at the acquire phase instead (`modrt_game_pointer_take`), only for a mod with an open
-window or the camera claim, so the game's mouse look stops while a photo mode drives the camera with the mouse.
+which the game's mouse look (`mouse_stick` in `host/nn_hid.c`, or `host/mouse_native.c`'s native look in the player
+camera's update) takes on the game's threads. While a pointer capture applies (a mod with an open window or the camera
+claim), `host/modapi/input.c` sets `game_pointer_hold(1)`: both takers then leave the motion alone (`mouse_stick` reads no
+movement, the native look does not take it), and the acquire phase takes it for the capture's `moved`
+(`modrt_game_pointer_take`). The flag is cleared when no capture applies, so the game's mouse look has every count back.
 
 ## The Insert menu
 
@@ -106,5 +118,8 @@ operate the menu or answer a prompt (spec 9.9, 12.4): a filter changes the game'
 - **The delay**: with a filter on, the controller is at most one frame late (a 60 fps run and a run above 60 fps, where
   the game reads more often than the acquire phase runs).
 - **The job workers' reads**: the record and the replacement are made on whichever thread reads; that the sequence counts
-  hold up (no torn state, no stuck button) needs a long run with a filter on.
+  hold up (no torn state, no stuck button) needs a long run with a filter on (`tests/game_pad_test.c` checks them under
+  threads, game-free).
+- **A mod stopping** with a filter, a consuming action, a press and a pointer capture on: the controller and the mouse
+  are the player's again at once.
 - **Gate 5**: with no mod, `game_pad_hook` is one load (a `measure` run against `main`).

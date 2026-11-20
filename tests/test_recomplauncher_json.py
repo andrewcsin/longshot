@@ -76,8 +76,32 @@ class RecompLauncherJsonTests(unittest.TestCase):
         self.assertIn('[ -f "$folder/image.bin" ]', (ROOT / "builder" / "linux" / "longshot-launch").read_text(encoding="utf-8"))
 
     def test_appimage_carries_it(self):
-        self.assertIn('cp recomplauncher.json "$APPDIR/recomplauncher.json"',
+        # (the release's copy, with its own prepare.version: release_manifest)
+        self.assertIn('"$PY" -I scripts/builder_package.py manifest "$VERSION" --out "$APPDIR/recomplauncher.json"',
                       (ROOT / "scripts" / "linux" / "appimage.sh").read_text(encoding="utf-8"))
+
+    def test_a_release_asks_for_a_new_build(self):
+        # (RecompLauncher keeps a game set up through an update and builds it again only when prepare.version changes: each
+        # release's copy carries its own version, and nothing else of the file changes)
+        bp = self.builder_package()
+        shipped = json.loads(bp.release_manifest("v3.2.1").decode("utf-8"))
+        manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
+        self.assertEqual(shipped["prepare"]["version"], "v3.2.1")
+        manifest["prepare"]["version"] = "v3.2.1"
+        self.assertEqual(shipped, manifest)
+
+    def test_a_release_rebuilds_without_the_copy(self):
+        # (the new build an update asks for runs from what the game folder kept, so the player isn't asked for the copy)
+        shipped = json.loads(self.builder_package().release_manifest("v3.2.1").decode("utf-8"))
+        self.assertTrue(shipped["prepare"]["keeps_copy"])
+
+    @staticmethod
+    def builder_package():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("builder_package", ROOT / "scripts" / "builder_package.py")
+        bp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bp)
+        return bp
 
     def test_windows_zip_carries_it(self):
         # (scripts/builder_package.py zip: the setup as LongshotBuilder.exe, the builder, tools.lock and VERSION, and this
@@ -104,6 +128,8 @@ class RecompLauncherJsonTests(unittest.TestCase):
                 self.assertEqual(z.read("VERSION"), b"v3.0.0\n")
                 # (and where the builder and the game read it: without it a release's game logged "longshot unknown")
                 self.assertEqual(z.read("LongshotBuilder/tools/version.txt"), b"v3.0.0\n")
+                # (and in the setup step's version, so RecompLauncher builds the game again after the update)
+                self.assertEqual(json.loads(z.read("recomplauncher.json"))["prepare"]["version"], "v3.0.0")
         manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
         self.assertIn("LongshotBuilder.exe", manifest["start"]["program"])
         self.assertIn("LongshotBuilder.exe", manifest["prepare"]["program"])

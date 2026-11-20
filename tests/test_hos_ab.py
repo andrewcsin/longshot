@@ -500,6 +500,8 @@ def flips_recordings(cc, tmp):
     c.write_text(text, encoding="utf-8")
     flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",
              "-Wno-sign-compare", "-Wno-missing-field-initializers", "-D_CRT_SECURE_NO_WARNINGS"]
+    if "gcc" in Path(cc).name:   # (gcc 13: a memset of a slot or object that an inlined lookup may leave NULL)
+        flags += ["-Wno-array-bounds", "-Wno-stringop-overflow"]
     subprocess.run([cc] + flags + ["-I", str(ROOT / "gpu/render"), str(c), "-o", str(exe)] + ([] if os.name == "nt" else ["-lpthread"]),
                    check=True, timeout=180)
     r = subprocess.run([str(exe), "new"], capture_output=True, text=True, timeout=300)

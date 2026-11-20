@@ -138,8 +138,9 @@ static void pause_point(int of_pushed) {
     void (*f)(void) = __atomic_exchange_n(&pause_hook, (void (*)(void))NULL, __ATOMIC_SEQ_CST);
     if (f) f();
 }
-static uint64_t rx_nvn_pushed(void) { const uint64_t v = __atomic_load_n(&pushed, __ATOMIC_ACQUIRE); pause_point(1); return v; }
-static uint64_t rx_nvn_replayed(void) { return __atomic_load_n(&replayed, __ATOMIC_ACQUIRE); }
+/* (rx_nvn.h declares these two: not static, so gcc takes them as well) */
+uint64_t rx_nvn_pushed(void) { const uint64_t v = __atomic_load_n(&pushed, __ATOMIC_ACQUIRE); pause_point(1); return v; }
+uint64_t rx_nvn_replayed(void) { return __atomic_load_n(&replayed, __ATOMIC_ACQUIRE); }
 static uint64_t held_count(void) { const uint64_t v = __atomic_load_n(&held, __ATOMIC_ACQUIRE); pause_point(0); return v; }
 static void *hos_xmalloc(size_t s, const char *what) { void *p = malloc(s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
 static void *hos_xcalloc(size_t n, size_t s, const char *what) { void *p = calloc(n, s); if (!p) { fprintf(stderr, "%s\n", what); exit(3); } return p; }
@@ -590,6 +591,8 @@ def main():
         raise SystemExit("test_nvn_recording_copies: no C compiler %r (pass --cc)" % args.cc)
     flags = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter",
              "-Wno-sign-compare", "-Wno-missing-field-initializers", "-D_CRT_SECURE_NO_WARNINGS"]   # (getenv on Windows)
+    if "gcc" in Path(cc).name:   # (gcc 13: a memset of a slot or object that an inlined lookup may leave NULL)
+        flags += ["-Wno-array-bounds", "-Wno-stringop-overflow"]
     libs = [] if os.name == "nt" else ["-lpthread"]
 
     def build(path, name, text):

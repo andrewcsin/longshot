@@ -561,13 +561,17 @@ def main():
         g = oot_patches.VIS_GATE % ((f,) * 3)
         assert out.count(g) == 1 and out.index(g) == out.index(head) + len(head), "the gate is not f_%s's first statement" % f
         assert out.count(oot_patches.VIS_DECL % (f, f)) == 1
+        # (the function named at file scope before its head: nx2/split_giants.py may put the gate in a piece function
+        # written before f_<addr>, which must still name it)
+        fwd = oot_patches.VIS_FWD % f
+        assert out.count(fwd) == 1 and out.index(fwd) < out.index(head), "f_%s is not declared before its head" % f
     assert "hos_vis_" not in out[out.index("void f_800292f0("):out.index("void f_808226e0(")], "another function was gated"
     again, counts2, _ = oot_patches.patch_file(out, "code_hot.c", True)
     assert again == out and counts2["visibility gates"] == 2, "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(LIFTED, "code_hot.c", False)
     assert plain == LIFTED and not counts3["visibility gates"], "the gates are made on builds other than the supported one"
-    print("PASS: nx2/oot_patches.py: a gate first in f_80029240 and in f_808226e0, once each, with their declarations, "
-          "the supported build only")
+    print("PASS: nx2/oot_patches.py: a gate first in f_80029240 and in f_808226e0, once each, with their declarations and "
+          "the function's own at file scope, the supported build only")
 
     cc = shutil.which(a.cxx) or shutil.which("clang++") or shutil.which("g++")
     if not cc:

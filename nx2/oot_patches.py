@@ -416,6 +416,7 @@ VIS_GATES = ("80029240", "808226e0")
 VIS_GATE = ("    if (__builtin_expect(hos_vis_on_%s, 0) && hos_vis_%s(c, f_%s)) return;   "
             "/* (nx2/oot_patches.py: HOS_NATIVE_VISIBILITY, host/oot_visibility.c) */\n")
 VIS_DECL = "extern volatile int hos_vis_on_%s;\nextern int hos_vis_%s(Ctx *c, A64Fn lifted);\n"
+VIS_FWD = "void f_%s(Ctx *__restrict A64_NOESC c);\n"   # (split_giants.py cuts a giant function into pieces)
 
 
 def patch_visibility(source):
@@ -431,7 +432,7 @@ def patch_visibility(source):
         if gate in out:   # (made before: a lift patched again)
             continue
         at = start + len(head)
-        out = (out[:at] + gate + out[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + VIS_DECL % (addr, addr), 1)
+        out = (out[:at] + gate + out[at:]).replace('#include "a64.h"\n', '#include "a64.h"\n' + VIS_DECL % (addr, addr) + VIS_FWD % addr, 1)
     return (out, found) if found else None
 
 

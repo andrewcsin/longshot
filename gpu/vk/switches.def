@@ -105,6 +105,8 @@ SW(HOS_MOVIE_PACE, kill, bool, "on: a 60 FPS cap is raised for a movie's picture
 SW(HOS_MUTEX_TRACE, diag, int, "0: off", "Logs mutex waits longer than <ms>, with the thread that held the mutex.")
 SW(HOS_MUTEX_WATCH, diag, string, "off", "Logs every operation on the mutex at that guest address (hex) and its condition variables' signals.")
 SW(HOS_MW_WAKE, kill, enum, "only changes to objects linked into a multi-wait wake WaitAny", "=all: every event, semaphore or queue change wakes every WaitAny, as before.")
+SW(HOS_NATIVE_VISIBILITY, attempt, enum, "off: the visibility routines run as lifted", "1 runs the render calc's visibility routines (the box-against-view test f_80029240, the occlusion grid's build f_808226e0) on host code where it gives the game's bits exactly, the rest lifted; check runs both on every call and logs any difference (slow; host/oot_visibility.c).")
+SW(HOS_NATIVE_VISIBILITY_LOG, diag, bool, "off: no counts", "With HOS_NATIVE_VISIBILITY on, logs each routine's calls (taken, and lifted by reason) every 2^20 calls (2^12 for the grid's build).")
 SW(HOS_NATIVE_ZSTD, hw, enum, "the game's zstd streams decoded on the host's libzstd, the virtual core given up meanwhile (1), kept (2) on an Intel integrated GPU", "1 gives the virtual core up while it decodes, 2 keeps it, 0 decodes with the game's own zstd.")
 SW(HOS_NATIVE_ZSTD_FRAMES, attempt, bool, "off: the game's own zstd decodes whole buffers", "Decodes the resource loaders' whole-buffer zstd on the host's libzstd.")
 SW(HOS_NFP_SEARCH, diag, bool, "off: the reader looks for a tag only once the game's NFC screen starts a search", "=1 (a test's) has the reader look for a tag from the start, without the game's own NFC screen.")

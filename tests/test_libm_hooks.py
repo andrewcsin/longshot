@@ -10,7 +10,6 @@ python -I -B tests/test_libm_hooks.py
 import os
 import subprocess
 import sys
-import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -304,7 +303,8 @@ def splice():
     if got.get("memset") != 8 or got.get("memcmp") != 16:
         fail("libc size gates changed")
     text = entry_hooks.line("sinf", 0, 0x85751760)
-    if "entry_sym_sinf(c, f_85751760)" not in text or "A64Fn" not in text:
+    if "entry_sym_sinf(c, f_85751760)" not in text or "A64Fn" not in text or \
+            "void f_85751760(Ctx *__restrict A64_NOESC c);" not in text:
         fail("sinf splice: " + text)
     plain = entry_hooks.line("memcpy")
     if "f_" in plain or "A64Fn" in plain:

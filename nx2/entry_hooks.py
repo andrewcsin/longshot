@@ -70,8 +70,10 @@ def line(sym, least=0, fn_addr=None):
     calls go on into the lifted function at the cost of one compare. fn_addr passes that lifted function in
     (ENTRY_HOOK_SYM_FN), so the hook can run it."""
     if fn_addr is not None:
-        return ("    { extern int entry_sym_%s(Ctx *A64_NOESC, A64Fn); if (entry_sym_%s(c, f_%08x)) return; }   "
-                "/* (nx2/entry_hooks.py: host's %s first) */" % (sym, sym, fn_addr, sym))
+        # (the function it passes declared in the block: split_giants.py writes a giant function's pieces before f_<addr>)
+        return ("    { extern int entry_sym_%s(Ctx *A64_NOESC, A64Fn); void f_%08x(Ctx *__restrict A64_NOESC c); "
+                "if (entry_sym_%s(c, f_%08x)) return; }   "
+                "/* (nx2/entry_hooks.py: host's %s first) */" % (sym, fn_addr, sym, fn_addr, sym))
     gate = "c->x[2] >= %dULL && " % least if least else ""
     return ("    { extern int entry_sym_%s(Ctx *A64_NOESC); if (%sentry_sym_%s(c)) return; }   "
             "/* (nx2/entry_hooks.py: host's %s first) */" % (sym, gate, sym, sym))

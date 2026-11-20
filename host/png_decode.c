@@ -19,6 +19,15 @@ static uint8_t *fail(char *why, size_t cap, const char *fmt, ...) {
     return NULL;
 }
 
+/* A chunk's type for a refusal's text: its four bytes, each one that is not an ASCII letter (a damaged file's) as '?', so the
+   reason, which the host's log and the Mods tab show, stays plain ASCII */
+static const char *chunk_name(const uint8_t *ty, char out[5]) {
+    for (int i = 0; i < 4; i++)
+        out[i] = (char)((ty[i] >= 'A' && ty[i] <= 'Z') || (ty[i] >= 'a' && ty[i] <= 'z') ? ty[i] : '?');
+    out[4] = 0;
+    return out;
+}
+
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 static uint32_t crc_table[256];
@@ -67,7 +76,8 @@ uint8_t *png_decode_rgba(const uint8_t *data, size_t n, uint32_t max_side, uint3
         }
         if (crc32_of(ty, (size_t)len + 4) != be32(body + len)) {
             free(idat);
-            return fail(why, cap, "the chunk %.4s has a wrong CRC (the file is damaged)", (const char *)ty);
+            char name[5];
+            return fail(why, cap, "the chunk %s has a wrong CRC (the file is damaged)", chunk_name(ty, name));
         }
         at += 12 + (size_t)len;
         if (!seen_ihdr && memcmp(ty, "IHDR", 4)) {
@@ -129,7 +139,8 @@ uint8_t *png_decode_rgba(const uint8_t *data, size_t n, uint32_t max_side, uint3
             break;
         } else if (!(ty[0] & 0x20)) {   /* (a critical chunk this decoder does not know: the image cannot be read right) */
             free(idat);
-            return fail(why, cap, "an unknown critical chunk %.4s", (const char *)ty);
+            char name[5];
+            return fail(why, cap, "an unknown critical chunk %s", chunk_name(ty, name));
         }
     }
     if (!seen_iend || !seen_idat) {

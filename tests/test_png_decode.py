@@ -135,10 +135,12 @@ def run(exe, tmp, data, max_side=64):
     f.write_bytes(data)
     if o.exists():
         o.unlink()
-    r = subprocess.run([str(exe), str(f), str(max_side), str(o)], capture_output=True, text=True, timeout=60)
+    r = subprocess.run([str(exe), str(f), str(max_side), str(o)], capture_output=True, timeout=60)
     if r.returncode:
-        raise SystemExit("FAIL: the decoder stopped with %d on a %d-byte file:\n%s%s" % (r.returncode, len(data), r.stdout, r.stderr))
-    out = r.stdout.strip()
+        raise SystemExit("FAIL: the decoder stopped with %d on a %d-byte file:\n%r%r" % (r.returncode, len(data), r.stdout, r.stderr))
+    if not r.stdout.isascii():   # (a refusal's reason goes to the host's log and the Mods tab: never a damaged file's bytes)
+        raise SystemExit("FAIL: a refusal's reason is not plain text: %r" % r.stdout)
+    out = r.stdout.decode("ascii").strip()
     return out, (o.read_bytes() if out.startswith("ok") else None)
 
 

@@ -1,4 +1,4 @@
-"""New Game+ (host/oot_ngplus.c, docs/new-game-plus.md) without the game: the module compiled whole against a pretend game.
+"""New Game+ (host/oot_ngplus.c, docs/dev/reference/new-game-plus.md) without the game: the module compiled whole against a pretend game.
 
 What it checks:
 - ngplus_carry, the only names New Game+ may put in the pouch, holds no story item: nothing from gpu/vk/oot_cheat_items.h's

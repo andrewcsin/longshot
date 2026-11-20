@@ -2,7 +2,7 @@
    Life is in quarter hearts. Normal preserves the game's result; Half rounds
    damage up so even a one-quarter hit still hurts. Healing is never scaled.
    The damage site supplies the full hit before the game clamps next to zero.
-   While the Debug tab's choice is Normal, a New Game+ file's step applies (host/oot_ngplus.c, docs/new-game-plus.md). */
+   While the Debug tab's choice is Normal, a New Game+ file's step applies (host/oot_ngplus.c, docs/dev/reference/new-game-plus.md). */
 #include "../gpu/vk/vk_api.h"
 
 int rx_option(int id, int otherwise);

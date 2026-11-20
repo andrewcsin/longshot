@@ -1,4 +1,4 @@
-/* (longshot) New Game+: the game side's interface (host/oot_ngplus.c; docs/new-game-plus.md).
+/* (longshot) New Game+: the game side's interface (host/oot_ngplus.c; docs/dev/reference/new-game-plus.md).
 
    The module reaches the game only through NgOps, which host/hos_main.c fills from Link's update under cheats_lock: the
    pouch through the game's own item event, the flags read through GameDataMgr, the file through hos_atomic_write. NgOps has

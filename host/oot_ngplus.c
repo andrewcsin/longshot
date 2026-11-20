@@ -1,4 +1,4 @@
-/* (longshot) New Game+ that never touches the story (docs/new-game-plus.md).
+/* (longshot) New Game+ that never touches the story (docs/dev/reference/new-game-plus.md).
 
    New Game+ is a switch on the save (a Longshot user folder holds one: its slot_NN folders are the game's own autosaves).
    The row's On, with a file loaded, copies the saves aside and then marks this save New Game+ for good ("locked" in
@@ -12,7 +12,7 @@
    new file, at its first control, gets the safe-at-start part once; the bag sizes wait until the story gives the bag
    itself. The damage step rises with the cycle.
 
-   The rules (docs/new-game-plus.md, "The rule"):
+   The rules (docs/dev/reference/new-game-plus.md, "The rule"):
    1. Nothing the story hands out is given and no Bool or event flag is written: NgOps has no Bool writer, and every pouch
       change goes through ng_give, which refuses a name ngplus_carry does not list.
    2. Everything given is got through the game's own item event (host/hos_main.c oot_pouch_change), as a pickup is: heart
@@ -34,7 +34,7 @@
 int rx_option(int id, int otherwise);
 void rx_option_set(int id, int value);
 
-/* GameData hashes (MurmurHash3 x86-32 of the names, seed 0; their types and saving read from GameDataList, docs/new-game-plus.md) */
+/* GameData hashes (MurmurHash3 x86-32 of the names, seed 0; their types and saving read from GameDataList, docs/dev/reference/new-game-plus.md) */
 #define NG_MAX_LIFE 0xfbe01da1u   /* PlayerStatus.MaxLife (Int, quarter hearts, 12 on a new file) */
 #define NG_RUPEES 0xa77921d7u     /* PlayerStatus.CurrentRupee (Int) */
 #define NG_CLEAR 0xb4962feeu      /* IsGameClear (Bool, saved in progress.sav) */
@@ -48,7 +48,7 @@ void rx_option_set(int id, int value);
 #define NG_LIFE_CAP 80            /* twenty hearts: the game's own limit */
 #define NG_RUN_CAP (1000LL * 3600 * 1000000000LL)   /* (a thousand hours: anything above is not a time) */
 
-/* What New Game+ may ever put in the pouch. Anything else is never carried (docs/new-game-plus.md, "Never carried"). */
+/* What New Game+ may ever put in the pouch. Anything else is never carried (docs/dev/reference/new-game-plus.md, "Never carried"). */
 enum { NG_AT_START = 1, NG_DEFERRED = 2, NG_FILL = 3 };
 #define NG_HEART_CONTAINER "Obj_Heart_Container"   /* (pouch content "got many times": Pack/Actor/Obj_Heart_Container's HeartUtuwa) */
 static const struct { const char *name; unsigned char when; } ngplus_carry[] = {

@@ -1,4 +1,4 @@
-/* (longshot) New Game+ (docs/new-game-plus.md): the ids the Insert menu (gpu/vk/vk_menu.cpp) and the game side
+/* (longshot) New Game+ (docs/dev/reference/new-game-plus.md): the ids the Insert menu (gpu/vk/vk_menu.cpp) and the game side
    (host/oot_ngplus.c) share. The rows' options are HOS_OPT_NGPLUS* in gpu/vk/vk_api.h; these are the game side's reports,
    rx_option_set(id, value), shown on the New Game+ rows' status line. */
 #pragma once

@@ -1,7 +1,7 @@
 // The Insert menu's New Game+ rows (#1633), on the Gameplay tab after Skip opening: New Game+ itself (turning it on asks
 // first and makes this save New Game+ for good: vk_menu.cpp set_row's warning, ngplus_sync; Off is then locked), its difficulty, and Record
 // New Game+ gear. Their status line is the game side's reports (host/oot_ngplus.c, gpu/vk/oot_ngplus.h);
-// docs/new-game-plus.md has the rules.
+// docs/dev/reference/new-game-plus.md has the rules.
 #include "menu_module.h"
 
 #include "menu/ngplus.h"

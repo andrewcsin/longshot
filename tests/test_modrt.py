@@ -2642,11 +2642,15 @@ def discord_game(tmp):
     folder.mkdir(parents=True)
     src = ROOT / "modapi" / "system" / "discord"
     shutil.copy(src / "mod.json", folder / "mod.json")
-    shutil.copytree(src / "dist", folder / "dist")
+    shutil.copytree(src / "src", folder / "src")   # (shipped as it is: the game compiles it, host/modapi/ts.c)
     return game, folder
 
 
 def check_discord_idle(exe, tmp, c):
+    if not TS_LIB.is_file():   # (system/discord is TypeScript, src/ as it ships: the game compiles it)
+        print("note: system/discord not run: it is TypeScript, and no %s (python -I scripts/longshot_ts.py build)"
+              % TS_LIB.relative_to(ROOT))
+        return
     game, folder = discord_game(tmp)
     sock = short_dir()   # (an empty runtime folder: no Discord there)
     boot = ["user %s" % (tmp / "user"), "systrust discord %s 3" % tree_hash(folder), "sysscan %s/ 0" % game,

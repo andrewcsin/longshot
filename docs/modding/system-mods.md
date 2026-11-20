@@ -153,9 +153,9 @@ permission of the caller's (`guard`), keys what it keeps by `caller()`, and limi
   trusts them by the build's table): nothing is fetched. A range is against the system mod's own `version`.
 - Switched off by the player, a system mod is a mod that is off: a required dependent does not load
   (`dependency-disabled`), an optional one runs and its calls are refused (`ModCallError`, `not-running`).
-- Its types are its `dist/mod.d.ts`, built by `longshot-mod build` (`dist/` is committed and shipped), and
+- Its types are its `mod.d.ts` beside `mod.json`, written by `longshot-mod types` (committed), and
   `modapi/generate.py` puts them into `@longshot/api`'s `longshot.d.ts`: a dependent's `"types": ["@longshot/api"]` has
-  `"mod:system/<name>"` with no portal and no path. A change of its exports is a `longshot-mod build`, then
+  `"mod:system/<name>"` with no portal and no path. A change of its exports is a `longshot-mod types`, then
   `python -I modapi/generate.py`.
 - The fake game runs this checkout's system mod beside a mod that depends on it (`game.systemMod(name)`; `{ off: true }`
   switched off), as the game runs its build's ([tools.md](tools.md)).
@@ -356,7 +356,7 @@ Why the engine and not the mod: a mod that is off does not run, so it cannot rea
   Safe start too (`read_system_switches`, Safe start never writing).
   The Mods tab (`gpu/vk/vk_menu.cpp` `mod_lines`) groups them under **Built in**, by their `system/` id: only the
   loader gives one.
-- **The Discord status.** All of it is `modapi/system/discord` (TypeScript, `src/` built to a committed `dist/`); its
+- **The Discord status.** All of it is `modapi/system/discord` (TypeScript: `src/` ships as it is, and the game compiles it); its
   tests, in the fake game against a fake Discord (`game.ipc`), are `test/`. The engine's part is generic:
   [`longshot/ipc`](ipc.md) (`host/modapi/net.c`, the engine `host/broker_net.c`), the `"always"` start
   (`host/modapi/system.c`), `legacyOption` (`host/modapi/settings.c` `modrt_settings_migrate`), `legacySwitch`

@@ -7,8 +7,8 @@ Also checked, as text: every area the suite promises has its folder, each area's
 test in a both-places test reaches for the fake game's own helpers without marking itself `fake: true` (the runner's
 FAKE_ONLY list, modapi/testing/runner.js).
 
-With Node 22 or later on the PATH (and the mods' TypeScript compiled by the mod's own typescript, one Node finds on
-NODE_PATH, or Node's type stripping); without it the fake-game part is skipped and says so.
+With Node 22 or later on the PATH (and the mods' TypeScript compiled as the game compiles it, by oxc-transform, which
+@longshot/mod-tools brings: nothing is built, no dist/); without them the fake-game part is skipped and says so.
 
     python -I -B tests/test_game_features.py
 """
@@ -44,6 +44,9 @@ def check_layout(failures):
             failures.append("tests/game-features/%s/mod.json: id %r, not features/%s" % (area, man.get("id"), area))
         if not list((mod / "test").glob("*.test.ts")):
             failures.append("tests/game-features/%s: no test/*.test.ts" % area)
+        if man.get("entry") != "src/main.ts" or (mod / "dist").exists():
+            failures.append("tests/game-features/%s: the game runs src/ as it is (\"entry\": \"src/main.ts\", no dist/), "
+                            "not %r" % (area, man.get("entry")))
 
 
 def check_markers(failures):

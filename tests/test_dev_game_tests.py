@@ -1,6 +1,6 @@
 """`dev.py game-tests` (scripts/devtools/gametests.py), its parts that need no game, build or queue: which mods a target holds
 (a mod, a folder of mods, the repository suite tests/game-features/), the plan (the runtime, the save, the switches the game's
-test mode is started with, the queue's description, the build steps), `--dry-run`, the arguments it refuses, and the results
+test mode is started with, the queue's description, the test files it runs as they are), `--dry-run`, the arguments it refuses, and the results
 printed as `longshot-mod test` prints a fake-game run. The run itself is the game's (docs/dev/game-tests.md): asked for,
 never made here.
 
@@ -62,12 +62,14 @@ class GameTests(unittest.TestCase):
         self.assertIn("mod tests:", p["desc"])
         self.assertIn("save kokiri-start", p["desc"])
         self.assertTrue(p["folder"].endswith("-m"))
-        steps = gametests.build_steps(mod)
-        self.assertEqual(len(steps), 1, "no src/: nothing to build but its tests")
-        os.makedirs(os.path.join(mod, "src"))
-        steps = gametests.build_steps(mod)
-        self.assertEqual(steps[0][2:], ["build", mod])
-        self.assertIn("buildTests", steps[1][-1])
+        self.assertEqual(gametests.test_files(mod), [], "no test/: no test files")
+        for rel in ("test/a.test.ts", "test/deep/b.test.js", "test/c.ts", "test/.d.test.ts", "test/node_modules/e.test.ts",
+                    "test/f.test.mts", "test/g.d.ts"):
+            os.makedirs(os.path.dirname(os.path.join(mod, rel)), exist_ok=True)
+            open(os.path.join(mod, rel), "w").close()
+        self.assertEqual(gametests.test_files(mod), ["test/a.test.ts", "test/deep/b.test.js", "test/f.test.mts"],
+                         "the test files the game runs as they are (nothing is built: no dist/)")
+        self.assertNotIn("build:", gametests.plan_text(p), "nothing is built before a run")
         default = gametests.plan_of(SimpleNamespace(target=None, runtime=None, save="kokiri-start", window=False,
                                                     timeout=1800))
         self.assertEqual(default["target"], gametests.SUITE)
@@ -97,19 +99,19 @@ class GameTests(unittest.TestCase):
 
     def test_results_printed(self):
         results = {"passed": 1, "failed": 2, "skipped": 1, "mods": [
-            {"mod": "a/m", "tests": [{"file": "dist/test/a.test.js", "name": "x", "status": "passed"},
-                                     {"file": "dist/test/a.test.js", "name": "y", "status": "failed",
+            {"mod": "a/m", "tests": [{"file": "test/a.test.ts", "name": "x", "status": "passed"},
+                                     {"file": "test/a.test.ts", "name": "y", "status": "failed",
                                       "message": "AssertionError: no", "stack": "AssertionError: no\n    at y"},
-                                     {"file": "dist/test/a.test.js", "name": "z", "status": "skipped",
+                                     {"file": "test/a.test.ts", "name": "z", "status": "skipped",
                                       "message": "fake game only"}]},
             {"mod": "a/n", "error": "the mod did not start: boom", "tests": []}]}
         out = io.StringIO()
         with redirect_stdout(out):
             gametests.print_results(results)
         text = out.getvalue()
-        self.assertIn("ok - dist/test/a.test.js: x\n", text)
-        self.assertIn("not ok - dist/test/a.test.js: y\n    AssertionError: no\n        at y\n", text)
-        self.assertIn("ok - dist/test/a.test.js: z # skip fake game only\n", text)
+        self.assertIn("ok - test/a.test.ts: x\n", text)
+        self.assertIn("not ok - test/a.test.ts: y\n    AssertionError: no\n        at y\n", text)
+        self.assertIn("ok - test/a.test.ts: z # skip fake game only\n", text)
         self.assertIn("not ok - a/n: the mod did not start: boom\n", text)
         self.assertIn("1 passed, 2 failed, 1 skipped (in the game)", text)
 

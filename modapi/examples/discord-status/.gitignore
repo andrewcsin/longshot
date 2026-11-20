@@ -1,6 +1,6 @@
-# Built by longshot-mod build from src/ (the tests compile src/ themselves): not committed.
-dist/
+# node_modules from npm install, and packages from longshot-mod pack. Nothing is built: the game compiles src/ as it
+# loads it.
 node_modules/
 *.lsmod
-# Written by longshot-mod build (and check) from mod.json's "requires".
+# Written by longshot-mod (check, dev and types) from mod.json's "requires".
 longshot-env.d.ts

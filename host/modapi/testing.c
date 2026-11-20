@@ -12,8 +12,8 @@
     the runners     once the mods started (loader.c on_frame calls modrt_tests_frame), one mod at a time in load order: a
                     runtime of the runner's own ("tests:<id>", the mod's folder as its root) whose entry, made here,
                     imports "longshot/testing" (the runner's alone: runtime.c), the API's modules and every test file of
-                    the mod's dist/test/ (a TypeScript mod's, built there by `longshot-mod test --game`) or test/ (a plain
-                    JavaScript mod's), and runs them. It is granted what the setup API uses (state, actors, items, input,
+                    the mod's test/ (*.test.ts, .mts, .tsx, .js or .mjs: the game compiles a TypeScript one as it loads it,
+                    as it does the mod's src/, ts.c; nothing is built first), and runs them. It is granted what the setup API uses (state, actors, items, input,
                     the camera, and mods.inspect for the mod's log); its callbacks have a mod's budgets, so a test that
                     runs too long faults it, the runner fails that test and goes on. Its report ends it
     the end         <game>/logs/mod-tests/results.json (every mod's results and the counts) and junit.xml, a line in the
@@ -281,8 +281,13 @@ static void finish(const char *why) {
 static int by_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 static int test_name(const char *n) {
+    static const char *const ends[] = {".test.ts", ".test.mts", ".test.tsx", ".test.js", ".test.mjs"};
     const size_t k = strlen(n);
-    return (k > 8 && !strcmp(n + k - 8, ".test.js")) || (k > 9 && !strcmp(n + k - 9, ".test.mjs"));
+    for (size_t i = 0; i < sizeof ends / sizeof *ends; i++) {
+        const size_t e = strlen(ends[i]);
+        if (k > e && !strcmp(n + k - e, ends[i])) return 1;
+    }
+    return 0;
 }
 
 /* rel's test files (rel under root, '/' between folders) into out, as paths under root: how many */
@@ -349,12 +354,10 @@ static char *entry_of(char **files, int n) {
 
 static int start_runner(const char *id, const char *root, char *why, size_t cap) {
     char *files[TEST_FILES];
-    int n = find_tests(root, "dist/test", files, 0, 0);
-    const char *where = "dist/test/";
-    if (!n) n = find_tests(root, "test", files, 0, 0), where = "test/";
+    int n = find_tests(root, "test", files, 0, 0);
+    const char *where = "test/";
     if (!n) {
-        snprintf(why, cap, "no test files: a TypeScript mod's test/*.test.ts are built to dist/test/ by `longshot-mod test "
-                 "--game` (a plain JavaScript mod's test/*.test.js run as they are)");
+        snprintf(why, cap, "no test files: test/*.test.ts (or .js), run as they are: the game compiles TypeScript itself");
         return 0;
     }
     qsort(files, (size_t)n, sizeof *files, by_name);

@@ -1,14 +1,14 @@
 """`dev.py game-tests`: the mods' feature tests (tests/game-features/, or a mod you name) run in the real game, through the
 PC's job queue, with one command (docs/dev/game-tests.md; the game's side: docs/modding/testing.md). Python's standard
-library and Node 22 or later.
+library alone: nothing is built, the game compiles each mod's TypeScript itself (host/modapi/ts.c).
 
     dev.py game-tests                          the repository suite, tests/game-features/ (every mod in it)
     dev.py game-tests tests/game-features/items   one area's mod (or any mod folder, or a folder of mods)
        [--runtime DIR] [--save NAME] [--window] [--timeout S] [--json] [--dry-run]
 
 What it does:
-  - builds each mod (`longshot-mod build`: src/ to dist/) and its tests (test/ to dist/test/), so the game loads what
-    the fake game runs;
+  - looks for each mod's test files (test/**/*.test.ts, or .js): the game runs the mod's src/ and those files as they
+    are, as the fake game does (no build, no dist/);
   - starts the runtime (default rt-<checkout>, else rt-base, as `dev.py ab`) once, headless unless --window, as one job
     of the queue in shared mode,
     through the control bridge's supervisor, from the repository save NAME (assets/saves/; default kokiri-start) copied
@@ -24,7 +24,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import time
 
@@ -32,8 +31,6 @@ from . import build, common, packs
 
 WHO = "dev.py game-tests"
 SUITE = os.path.join(common.ROOT, "tests", "game-features")
-TOOL = os.path.join(common.ROOT, "modapi", "packages", "mod-tools", "bin", "longshot-mod.js")
-GAME_TEST = os.path.join(common.ROOT, "modapi", "packages", "mod-tools", "lib", "game-test.js")
 DEFAULT_SAVE = "kokiri-start"
 # (what every run sets: no sound, no Discord, the window behind the one in front, no settings file of the player's)
 COMMON_ENV = {"HOS_AUDIO_MUTE": "1", "HOS_WINDOW_NOACTIVATE": "1"}
@@ -59,15 +56,20 @@ def mods_of(target):
                   if not n.startswith((".", "_", "-")) and os.path.isfile(os.path.join(target, n, "mod.json")))
 
 
-def build_steps(mod, node="node"):
-    """The commands that build a mod and its tests for the game: [argv, ...]"""
-    steps = []
-    if os.path.isdir(os.path.join(mod, "src")):
-        steps.append([node, TOOL, "build", mod])
-    script = ("import(%s).then((m) => { const f = m.buildTests(%s); console.log(f.length + ' test files'); })"
-              % (json.dumps("file://" + GAME_TEST.replace(os.sep, "/")), json.dumps(mod)))
-    steps.append([node, "--input-type=module", "-e", script])
-    return steps
+TEST_FILE = re.compile(r".+\.test\.(?:[mc]?ts|tsx|m?js)$")
+
+
+def test_files(mod):
+    """A mod's test files as the game's test mode finds them (host/modapi/testing.c): test/**/*.test.ts (.mts, .tsx,
+    .js, .mjs), no dot names, no node_modules, four folders deep at most; '/' between, sorted"""
+    out = []
+    top = os.path.join(mod, "test")
+    for d, dirs, files in os.walk(top):
+        depth = os.path.relpath(d, top).count(os.sep) + (d != top)
+        dirs[:] = sorted(n for n in dirs if not n.startswith(".") and n != "node_modules" and depth < 4)
+        out += [os.path.relpath(os.path.join(d, n), mod).replace(os.sep, "/") for n in files
+                if not n.startswith(".") and TEST_FILE.fullmatch(n)]
+    return sorted(out)
 
 
 def default_runtime():
@@ -99,8 +101,7 @@ def plan_text(plan):
              "window: %s" % ("none (HOS_HEADLESS=1)" if plan["headless"] else "shown (--window)"),
              "switches: %s" % " ".join("%s=%s" % kv for kv in sorted(plan["env"].items()))]
     for m in plan["mods"]:
-        for s in build_steps(m):
-            lines.append("build: %s" % " ".join(s if s[1] != "--input-type=module" else s[:2] + ["-e", "<buildTests>"]))
+        lines.append("tests: %s: %s" % (os.path.basename(m), ", ".join(test_files(m)) or "none"))
     return "\n".join(lines)
 
 
@@ -176,16 +177,11 @@ def cmd_game_tests(a):
     if a.dry_run:
         print(plan_text(plan))
         return 0
-    node = shutil.which("node")
-    if not node:
-        die("no node on the PATH: the mods and their tests are built with Node 22 or later")
     if not os.path.isfile(longshot_exe(plan["runtime"])):
         die("no runtime at %s: make one with `dev.py rt`, or name one with --runtime" % plan["runtime"])
     for m in plan["mods"]:
-        for step in build_steps(m, node):
-            r = subprocess.run(step, capture_output=True, text=True, encoding="utf-8", cwd=m)
-            if r.returncode:
-                die("%s: the build failed (%s):\n%s%s" % (os.path.basename(m), " ".join(step[:3]), r.stdout, r.stderr))
+        if not test_files(m):
+            say("%s: no test files (test/*.test.ts, or .js): the game reports it as not run" % os.path.basename(m))
     sys.path.insert(0, common.SCRIPTS)
     results, info = run_game(plan, a.json)
     if results is None:

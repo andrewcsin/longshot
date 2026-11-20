@@ -1,5 +1,5 @@
 // The tests of a mod in both places (lib/game-test.js, docs/modding/testing.md), game-free: the setup API on the fake
-// game, a test entry's options, the build of the tests for the game, `longshot-mod test --game`'s arguments and the
+// game, a test entry's options, the test files the game runs, `longshot-mod test --game`'s arguments and the
 // command it starts, and the results' printing. (tests/test_mod_tools.py runs it; the game's runner itself is
 // tests/test_mod_tests_runner.py's, in the real script runtime.)
 
@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
 import { FakeGame } from "../lib/fake-game.js";
 import { runTests } from "../lib/test-runner.js";
-import { buildTests, fakeEntry, gameCommand, longshotCheckout, parseReplay, printResults, runGameTests, SAVES, shared }
+import { fakeEntry, gameTestFiles, gameCommand, longshotCheckout, parseReplay, printResults, runGameTests, SAVES, shared }
   from "../lib/game-test.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -143,15 +143,14 @@ test("replay: HOS_INPUT_SCRIPT's names in frames; a bad one says what it takes",
   assert.throws(() => parseReplay("0:LX=3"), /from -1 to 1/);
 });
 
-// ---- the build of the tests for the game ----
+// ---- the test files the game runs ----
 
-test("buildTests: test/ to dist/test/, the mod's src/ imports naming the built files", () => {
-  const dir = makeMod({ "test/a.test.js": `import { format } from "../src/format.js";\nexport default {};\n`,
-    "test/sub/b.test.mjs": `import x from "../../src/x.js";\nexport default {};\n`, "test/helper.js": "export const h = 1;\n" });
-  const out = buildTests(dir).sort();
-  assert.deepEqual(out, ["dist/test/a.test.js", "dist/test/helper.js", "dist/test/sub/b.test.mjs"]);
-  assert.match(fs.readFileSync(path.join(dir, "dist/test/a.test.js"), "utf8"), /from "\.\.\/format\.js"/);
-  assert.match(fs.readFileSync(path.join(dir, "dist/test/sub/b.test.mjs"), "utf8"), /from "\.\.\/\.\.\/x\.js"/);
+test("gameTestFiles: test/'s test files as the game finds them, run as they are (nothing built, no dist/)", () => {
+  const dir = makeMod({ "test/a.test.ts": `import { format } from "../src/format.js";\nexport default {};\n`,
+    "test/sub/b.test.mjs": `import x from "../../src/x.js";\nexport default {};\n`, "test/helper.ts": "export const h = 1;\n",
+    "test/c.test.js": "export default {};\n", "test/.d.test.ts": "", "test/a/b/c/d/e/deep.test.ts": "" });
+  assert.deepEqual(gameTestFiles(dir), ["test/a.test.ts", "test/c.test.js", "test/sub/b.test.mjs"]);
+  assert.ok(!fs.existsSync(path.join(dir, "dist")), "nothing is written");
 });
 
 // ---- longshot-mod test --game ----
@@ -200,9 +199,9 @@ test("longshot-mod test --game: the run's results printed as a fake-game run's",
   fs.writeFileSync(exe, "");
   const mod = makeMod({ "test/a.test.js": "export default { \"x\": async () => {} };\n" });
   const results = { passed: 1, failed: 1, skipped: 1, exit: 1, mods: [{ mod: "mooki/game-test", tests: [
-    { file: "dist/test/a.test.js", name: "x", status: "passed" },
-    { file: "dist/test/a.test.js", name: "y", status: "failed", message: "AssertionError: no", stack: "AssertionError: no" },
-    { file: "dist/test/a.test.js", name: "z", status: "skipped", message: "fake game only" }] }] };
+    { file: "test/a.test.js", name: "x", status: "passed" },
+    { file: "test/a.test.js", name: "y", status: "failed", message: "AssertionError: no", stack: "AssertionError: no" },
+    { file: "test/a.test.js", name: "z", status: "skipped", message: "fake game only" }] }] };
   const spawned = [];
   const spawnFn = (cmd, args, opts) => {
     spawned.push({ cmd, args, env: opts.env });
@@ -218,9 +217,9 @@ test("longshot-mod test --game: the run's results printed as a fake-game run's",
   assert.equal(code, 1);
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].env.HOS_MOD_TESTS_SAVE, "kokiri-start");
-  assert.match(print.text(), /ok - dist\/test\/a\.test\.js: x\n/);
-  assert.match(print.text(), /not ok - dist\/test\/a\.test\.js: y\n    AssertionError: no/);
-  assert.match(print.text(), /ok - dist\/test\/a\.test\.js: z # skip fake game only/);
+  assert.match(print.text(), /ok - test\/a\.test\.js: x\n/);
+  assert.match(print.text(), /not ok - test\/a\.test\.js: y\n    AssertionError: no/);
+  assert.match(print.text(), /ok - test\/a\.test\.js: z # skip fake game only/);
   assert.match(print.text(), /1 passed, 1 failed, 1 skipped \(in the game\)/);
   const p = lines();
   printResults({ passed: 0, failed: 1, skipped: 0, mods: [{ mod: "a/b", error: "the mod did not start: x", tests: [] }] }, p);

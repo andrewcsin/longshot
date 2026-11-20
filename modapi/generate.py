@@ -2912,12 +2912,12 @@ def emit_dts(s):
         w("// ---- %s (hand-written, included by modapi/generate.py) ----\n\n" % rel)
         w((ROOT / rel).read_text(encoding="utf-8").replace("\r\n", "\n").rstrip("\n") + "\n\n")
     # ---- the system mods' exports (docs/modding/mods-together.md#system-mods-as-libraries): each library system mod's
-    # published declarations, its dist/mod.d.ts as longshot-mod build wrote it, so a mod that depends on "system/<name>"
+    # published declarations, its mod.d.ts as longshot-mod types wrote it, so a mod that depends on "system/<name>"
     # has its types from @longshot/api, with no portal and no path to a checkout or a game folder ----
-    for d in sorted((ROOT / "modapi" / "system").glob("*/dist/mod.d.ts")):
+    for d in sorted((ROOT / "modapi" / "system").glob("*/mod.d.ts")):
         rel = d.relative_to(ROOT).as_posix()
-        w("// ---- %s (system/%s's exports, written by longshot-mod build; included by modapi/generate.py) ----\n\n"
-          % (rel, d.parent.parent.name))
+        w("// ---- %s (system/%s's exports, written by longshot-mod types; included by modapi/generate.py) ----\n\n"
+          % (rel, d.parent.name))
         w(d.read_text(encoding="utf-8").replace("\r\n", "\n").rstrip("\n") + "\n\n")
     # (no blank line before a closing brace)
     return re.sub(r"\n\n+( *\})", r"\n\1", "".join(o)).rstrip("\n") + "\n"

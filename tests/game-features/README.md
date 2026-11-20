@@ -36,7 +36,8 @@ those lines (`game.logs`) in both places.
 
 ## Running it
 
-Against the fake game, one area (TypeScript compiled on the fly; Node 22 or later and a `typescript` it finds):
+Against the fake game, one area (Node 22 or later; the fake game compiles the TypeScript with `oxc-transform`, which
+`@longshot/mod-tools` brings, as the game compiles it with oxc):
 
 ```sh
 node modapi/packages/mod-tools/bin/longshot-mod.js test tests/game-features/<area>
@@ -49,6 +50,6 @@ the PC's job queue, from the repository save `kokiri-start` (ask before a game r
 python -I scripts/dev.py game-tests
 ```
 
-`dist/` is not committed: `longshot-mod test --game` and `dev.py game-tests` build each mod and its tests where they
-run. Map names are the game's own as the debug teleport names them (`KokiriForest_Child`, `HyruleField_Child`,
+Nothing is built: each mod ships `src/` and `test/`, and the game compiles both as it loads them (`"entry":
+"src/main.ts"`), as the fake game does. Map names are the game's own as the debug teleport names them (`KokiriForest_Child`, `HyruleField_Child`,
 `LostWood_Child`); item and actor names are the ones the repository's examples and docs already use.

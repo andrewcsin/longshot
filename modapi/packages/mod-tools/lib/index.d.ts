@@ -870,7 +870,7 @@ export type Tests = Record<string, Test | TestSpec>;
 // (the setup API, the same against the fake game and in the real game: docs/modding/testing.md)
 import type { GameSetup, TestSpec } from "./game-test.js";
 export type { GameSetup, Replay, ReplayStep, TestSpec } from "./game-test.js";
-export { buildTests, parseReplay, runGameTests, SAVES } from "./game-test.js";
+export { gameTestFiles, parseReplay, runGameTests, SAVES } from "./game-test.js";
 export interface FakeGame extends GameSetup {}
 
 /** The longshot-mod commands; each resolves to its exit code (77: a TypeScript mod and no oxc-transform). */

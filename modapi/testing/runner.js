@@ -1,7 +1,7 @@
 // The mod test runner of the real game: the game's test mode (`longshot --mod-tests <folder>`, HOS_MOD_TESTS) runs a
-// mod's own tests (test/*.test.ts, built to dist/test/*.js by `longshot-mod test --game`) with this, inside the game, in
-// a QuickJS runtime of its own beside the mod's (docs/modding/testing.md; host/modapi/testing.c). It is the source of
-// truth for both places it is used:
+// mod's own tests (test/*.test.ts, or .js, compiled by the game as it loads them: no build) with this, inside the
+// game, in a QuickJS runtime of its own beside the mod's (docs/modding/testing.md; host/modapi/testing.c). It is the
+// source of truth for both places it is used:
 //
 //   - the game: modapi/generate.py turns this file into host/modapi/testing_js.h (a C string), and host/modapi/testing.c
 //     evaluates it in the runner's context when the runner's entry imports "longshot/testing" (a module only the runner

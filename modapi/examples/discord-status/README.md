@@ -19,20 +19,20 @@ What it shows:
   clean-up when it stops (the Discord status drops a stopped mod's status by itself).
 
 Its tests ([test/splits.test.ts](test/splits.test.ts)) run this checkout's `system/discord` beside it, as the game
-runs the one its build ships, with a fake Discord client answering at Discord's endpoint
+runs the one it ships, with a fake Discord client answering at Discord's endpoint
 (`modapi/system/discord/test/fake-discord.js`): the split shown over Longshot's status, the next split, cleared on the
 title, dropped when the mod is turned off, Discord not running, the Discord status switched off by the player
 (`game.systemMod("discord", { off: true })`), and mods not allowed to set the status.
 
 It is written in TypeScript: [src/main.ts](src/main.ts), tests in `test/*.test.ts`, the
 [recommended tsconfig.json](../../../docs/modding/scripting.md#typescript-settings), and `typescript` in
-`package.json`'s devDependencies. `dist/` is not committed: the tests compile `src/` themselves, and `npm run build`
-makes it.
+`package.json`'s devDependencies, for `npm run check`. There is nothing to build: the game compiles `src/` as it loads
+it, as the fake game does in the tests.
 
 In this folder, after `npm install`:
 
 ```sh
 npm test            # longshot-mod test: the tests in the fake game, compiling src/ and test/ on the fly
 npm run check       # longshot-mod check: mod.json, and the types with tsc --noEmit
-npm run build       # longshot-mod build: src/ to dist/, the JavaScript the game loads
+npm run pack        # longshot-mod pack: mod.json and src/ into local.discord-status_0.1.0.lsmod
 ```

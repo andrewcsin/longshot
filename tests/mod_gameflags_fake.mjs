@@ -19,7 +19,7 @@ for (const n of names)
   console.log("hash " + JSON.stringify([n, flagHash(n)]));
 const game = new FakeGame({ modDir });
 game.enterMap("field");
-await game.frames(3);
+await game.frames(4);
 console.log("result " + JSON.stringify({ results: game.content.results, error: game.content.error,
   problems: game.content.problems, outputs: Object.keys(game.content.outputs).sort() }));
 for (const r of game.content.results)

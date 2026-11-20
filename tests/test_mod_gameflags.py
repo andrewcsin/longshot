@@ -201,12 +201,14 @@ let frame = 0;
 flagChanged.on((e) => log.info(`changed ${e.flag} ${e.previous} -> ${e.value}`), { flag: W + ".Opened" });
 update.on(() => {
   frame++;
-  if (frame === 1) {
+  if (frame === 1)
     for (const id of ["Opened", "Tries", "Big", "Mood", "Speed", "Note"])
       log.info(`has ${id} ${flags.has(W + "." + id)}${flags.has(W + "." + id) ? " " + flags.get(W + "." + id) : ""}`);
-    log.info(`set ${flags.set(W + ".Opened", 1)}`);
-  }
+  // (set at frame 2, not 1: flagChanged's first read of a watched flag, at the end of frame 1, is its baseline and tells
+  // nothing, for a game flag as for a mod's; a write of frame 1 is made before that read)
   if (frame === 2)
+    log.info(`set ${flags.set(W + ".Opened", 1)}`);
+  if (frame === 3)
     log.info(`now ${flags.get(W + ".Opened")}`);
 });
 '''
@@ -251,6 +253,8 @@ def fake_checks(tmp):
     check(flags == {W + ".Opened": ["bool", "1"], W + ".Tries": ["int", "-2"], W + ".Big": ["uint", "7"],
                     W + ".Mood": ["enum", str(murmur("Angry"))], W + ".Speed": ["none", "none"], W + ".Note": ["none", "none"]},
           "the fake game's flags: %r\n%s" % (flags, r.stdout))
+    # (a float and a string flag are in the game's list for its own code and data, but not game.flags': the host's reader,
+    # host/modapi/services_game.c flag_value, reads Bool, Int, Enum and UInt only, so has() is false for them, by design)
     for want in ["has Opened true 0", "has Tries true -2", "has Big true 7", "has Mood true %d" % murmur("Angry"),
                  "has Speed false", "has Note false", "set true", "now 1", "changed %s.Opened 0 -> 1" % W]:
         check(any(want in ln for ln in logs), "the mod's log has no %r:\n%s" % (want, "\n".join(logs)))

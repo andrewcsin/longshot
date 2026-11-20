@@ -497,6 +497,15 @@ int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what) {
     return 1;
 }
 
+int game_actor_life_now(uint64_t actor, int32_t *life) {
+    uint64_t vtable = 0;
+    if (!actor || (actor & 7) || !game_peek(actor, &vtable, 8) || vtable != GAME_ACTOR_VTABLE) return 0;
+    const uint64_t components = ptr_at(actor, GAME_ACTOR_COMPONENTS_AT);
+    const uint64_t lc = components ? ptr_at(components, GAME_ACTOR_LIFE_COMPONENT_AT) : 0;
+    const uint64_t at = lc ? ptr_at(lc, GAME_LIFE_CURRENT_AT) : 0;
+    return at && game_peek_at(at, 8, life, 4);
+}
+
 /* the life, held to the maximum now, with a compare-and-swap as the game's own writes of it */
 static int write_life(const WriteEntry *e) {
     const uint64_t lc = ptr_at(e->components, GAME_ACTOR_LIFE_COMPONENT_AT);

@@ -1157,6 +1157,7 @@ static void on_frame(void *user, uint64_t frame) {
     if (want_start) want_start = start_pending();
     modrt_tests_frame();   /* (the game's test mode: a mod's test runner started or ended, testing.c; nothing without it) */
     if (!modrt_nrunning) return;
+    modrt_writes_frame();   /* (Link's life kept to a write of it, before anything reads it: writes.c; one load when none) */
     const int64_t now = hos_now_ns();
     frame_payload = (lsapi_frame){(int64_t)(frame & (uint64_t)LSAPI_INT_MAX), last ? (double)(now - last) / 1e9 : 0.0};
     last = now;

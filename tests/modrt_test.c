@@ -1001,6 +1001,7 @@ static void step(void) {
        "The frame's order"; only the start queue is the test's own) */
     modstore_frame();
     modrt_perms_frame();
+    modrt_writes_frame();
     modrt_frame_begin((int64_t)frame_no);
     modui_frame_begin();
     modrt_promises_settle();

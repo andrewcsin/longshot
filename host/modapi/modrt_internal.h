@@ -488,6 +488,10 @@ typedef struct {
 #define MODRT_WRITES_A_FRAME 256   /* writes queued in one frame, all mods together; past it a call is LimitError */
 /* The frame's queued writes made, in the order they were asked for: after update, at the acquire phase (the loader) */
 void modrt_writes_apply(void);
+/* At the start of the acquire phase, before any script runs: for a few frames after a write of Link's life, the flag
+   kept to his life component once the component's write is made (the game copies the component into the flag before his
+   update, where that write is made: writes.c), each frame logged. Nothing without such a write */
+void modrt_writes_frame(void);
 /* The i-th newest write (0 the last): 1, or 0 when fewer were made */
 int modrt_write_trace(int i, ModRtWrite *out);
 

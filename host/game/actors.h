@@ -218,6 +218,11 @@ int game_rotation_to_angles(const float m[9], double *yaw, double *pitch, double
    for shown a model controller. 1 or 0 */
 int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what);
 
+/* The actor's life now, as its life component holds it (the value write_life sets; the game copies Link's into the flag
+   PlayerStatus.Life each frame): bounded reads, any thread, nothing written. 0 when the actor is not a GameActor or its
+   life component cannot be read */
+int game_actor_life_now(uint64_t actor, int32_t *life);
+
 /* The frame's writes (main thread, the acquire phase, after the mods' update): each resolved to its actor now (one no
    longer listed is left out; one by address, a GameActor there now with its components), merged with the writes still pending (a later write of the same actor's field wins), and
    published for the actors' next updates. n 0 with nothing pending: nothing is done (the site stays one load). Returns

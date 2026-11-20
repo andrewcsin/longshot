@@ -221,18 +221,54 @@ static int json_string(Json *j, const char *s, size_t n) {
     return json_put(j, s + run, n - run) && json_put(j, "\"", 1) ? 1 : -2;
 }
 
+/* A path past 100 bytes as its first 40 and its last 50, "..." between (each cut at a character's start): a refusal deep
+   in a value still says what is wrong within its message's 200 bytes */
+static void path_shorten(char *out) {
+    const size_t len = strlen(out);
+    if (len <= 100) return;
+    size_t head = 40, tail = len - 50;
+    while (head && ((unsigned char)out[head] & 0xC0) == 0x80) head--;
+    while (tail < len && ((unsigned char)out[tail] & 0xC0) == 0x80) tail++;
+    memmove(out + head + 3, out + tail, len - tail + 1);
+    memcpy(out + head, "...", 3);
+}
+
 /* path: where in the value v is ("value.a[2]"), for the message */
 static void json_at(char *out, size_t cap, const char *path, const char *key, size_t klen, int64_t index) {
     if (!key) {
         snprintf(out, cap, "%s[%lld]", path, (long long)index);
+        path_shorten(out);
         return;
     }
     int ident = klen > 0 && klen < 64 && !(key[0] >= '0' && key[0] <= '9');
     for (size_t i = 0; i < klen && ident; i++)
         ident = (key[i] >= 'a' && key[i] <= 'z') || (key[i] >= 'A' && key[i] <= 'Z') || (key[i] >= '0' && key[i] <= '9') ||
                 key[i] == '_' || key[i] == '$';
-    if (ident) snprintf(out, cap, "%s.%.*s", path, (int)klen, key);
-    else snprintf(out, cap, "%s[\"%.*s%s\"]", path, (int)(klen > 40 ? 40 : klen), key, klen > 40 ? "..." : "");
+    if (ident) {
+        snprintf(out, cap, "%s.%.*s", path, (int)klen, key);
+        path_shorten(out);
+        return;
+    }
+    /* (at most 40 bytes of the key, never cut inside a character, and a lone surrogate, which QuickJS gives as its 3
+       bytes of WTF-8 and which no message may hold (a mod's log refuses it), written as its escape, \udc00) */
+    char shown[40 * 2 + 8];
+    size_t n = 0, i = 0;
+    while (i < klen && i < 40) {
+        const unsigned char b0 = (unsigned char)key[i];
+        const size_t len = b0 < 0x80 ? 1 : b0 >= 0xF0 ? 4 : b0 >= 0xE0 ? 3 : b0 >= 0xC0 ? 2 : 1;
+        if (i + len > klen || i + len > 40) break;
+        if (len == 3 && b0 == 0xED && (unsigned char)key[i + 1] >= 0xA0) {
+            const unsigned u = ((b0 & 0x0Fu) << 12) | (((unsigned char)key[i + 1] & 0x3Fu) << 6) | ((unsigned char)key[i + 2] & 0x3Fu);
+            n += (size_t)snprintf(shown + n, sizeof shown - n, "\\u%04x", u);
+        } else {
+            memcpy(shown + n, key + i, len);
+            n += len;
+        }
+        i += len;
+    }
+    shown[n] = 0;
+    snprintf(out, cap, "%s[\"%s%s\"]", path, shown, i < klen ? "..." : "");
+    path_shorten(out);
 }
 
 /* 1 done; 0 refused (j->why says why); -1 the script's exception is pending */

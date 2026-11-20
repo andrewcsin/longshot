@@ -411,11 +411,12 @@ struct DevicePolicy {
     // RX_VK_READBACK_LATE (its rules, read at the site; set, it replaces this). Read (vk_replay.cpp readback_late_wanted)
     bool readback_late_newest = false;
     // AMD's own driver on Windows: the window's next image asked for right after each present (policy_rule::
-    // acquire_ahead_default). That driver hands the image back from vkAcquireNextImageKHR at once and the wait is in the
-    // acquire's fence, which a window's composition signals about 3 ms later: the render thread waited 2.8-3.2 ms a frame
-    // for it at each present, and asked for a present ahead it waited for none (RX 9070 XT, 26.11.1, a 1280x720 window on a
-    // 144 Hz desktop, uncapped: 64.6 -> 70.0 fps). RX_VK_ACQUIRE_AHEAD: 0 off, anything else on (any driver, for A/B runs).
-    // Read (vk_replay.cpp acquire_ahead_on)
+    // acquire_ahead_default), on the presenter thread. That driver hands the image back from vkAcquireNextImageKHR at once
+    // and the wait is in the acquire's fence, which a window's composition signals a few ms later: with the presenter thread
+    // the render thread's presents took 2.3-2.7 ms a frame in a window (0.4 full screen), and with the image asked for a
+    // present ahead 0.24, its image free at 588-600 of 600 presents (RX 9070 XT, 26.11.2, a 1280x720 window on a 144 Hz
+    // desktop, uncapped). RX_VK_ACQUIRE_AHEAD: 0 off, anything else on (any driver, for A/B runs). Read (vk_replay.cpp
+    // acquire_ahead_on)
     bool acquire_ahead = false;
     // Linux with NVIDIA's own driver and 20 GB of RAM or less: the pipeline cache's file may be left unread, where
     // NVIDIA's own cache is warm and programs load at create (pcache_load.h decides with those). RX_VK_PCACHE_LOAD. Site

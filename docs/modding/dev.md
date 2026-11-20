@@ -1,24 +1,30 @@
-# Dev mode: hot reload and the dev overlay
+# Hot reload and dev mode
 
-Start the game with `HOS_MODS_DEV=1` and a script mod that is a **folder** in the game's `mods` folder (not a packed
-`.lsmod`) reloads by itself when its files change: edit, save, and the game compiles and runs the new code a moment
-later (no build step), without a restart and without leaving the place you were testing. The example is
+A script mod that is a **folder** in the game's `mods` folder reloads by itself when its files change, for every player
+and with no setting: edit, save, and the game compiles and runs the new code a moment later (no build step), without a
+restart and without leaving the place you were testing. The same watch picks up what the launcher does while the game
+runs (a mod added, updated or removed, a switch changed in `mods.json`). The example is
 [rupee-alarm](../../modapi/examples/rupee-alarm).
+
+**Dev mode** adds an author's extras on top: the [dev overlay](#the-dev-overlay) on F8, **Shift+F8** to reload every
+folder mod, the inspector's **Reload**, your mod's `log.debug` lines in the game's log, and `dev.enabled()` true.
 
 ```sh
 HOS_MODS_DEV=1 ./longshot            # Linux
 set HOS_MODS_DEV=1 && longshot.exe   # Windows (cmd)
 ```
 
-Dev mode is for authors. Players never need it, and nothing in it changes what a mod may do: its permissions, budgets
-and limits are the same.
+Nothing in it changes what a mod may do: its permissions, budgets and limits are the same. `HOS_MODS_WATCH=0` turns the
+watching off (for an A/B: everything then waits for the next start); `HOS_MODS_WATCH=poll` walks the folders every 2 s
+instead of asking the system.
 
 ## What a reload does
 
-The game watches each folder mod's files from its first start (every half second, by name, size and time; dot files,
-and `test/` and `node_modules/` at the top, are left out; `src/`, which the game runs, is watched). When they
-change, and a later walk finds them the same again (an editor or a copy still writing changes them each walk) with 0.3
-s gone, at the end of a frame:
+The game watches the `mods` folder with the system's change notices (inotify on Linux, ReadDirectoryChangesW on
+Windows; where the system gives none, a walk every 2 s), so it does nothing while nothing changes. A change to a folder
+mod's files, once the folder has been still for 0.3 s (an editor or a copy still writing changes them each walk), is
+checked against what the mod started with (by name, size and time; dot files, and `test/` and `node_modules/` at the
+top, are left out; `src/`, which the game runs, is watched). Changed, at the end of a frame:
 
 1. `dev.reloading` fires (order 17, after `update`, the settings' and permissions' events and the input's), with
    `{ reason: "files" }`, or `"request"` for Shift+F8;
@@ -38,18 +44,29 @@ A mod whose entry failed, or that stopped (its faults, or a reload's new code th
 change starts it again, with `script runtime: <id>: starting again (...)` in the log. In dev mode the mod's
 `log.debug` lines are in the game's log too (`mod runtime: <id>: debug: ...`).
 
+A script mod turned on, or added, while the game runs starts at once only in a game that is confined (the sandbox
+confines it at the start when a script mod is on, or always with `HOS_SANDBOX=1`): in one started with no script mod on
+its row says "restart the game to start it (it runs confined)". For your own loop, start the game with your mod on.
+
+A **packed** mod (`.lsmod`) the launcher replaces while the game runs is unpacked again and reloaded the same way, when
+its switch takes effect at once (a script and nothing else) and its `mod.json` is the same; otherwise its line in the
+Mods tab says to restart. A change of a mod's `mod.json`, `exefs/`, `native/`, `sites.toml` or `cheats/` is never applied
+while the game runs: the Mods tab says "Changed while the game runs: ... Restart the game to apply it". In a co-op room
+(once co-op is built) nothing is applied until the room lets the mods go.
+
 ## Files, content and patches
 
-In dev mode a **folder** mod's files the game serves are rebuilt while it runs too: its `romfs/` files, its
-[typed patches](files.md) (`patches/`: by path, rows, placements, texts) and its [content module](content.md). The game
-walks such a mod's folder every half second; once a change has been still for 0.3 s it builds the file layers again,
-on the main thread at the next frame. What is the same as before is found made in `modcache/` and made again for nothing,
+A **folder** mod's files the game serves are rebuilt while it runs too: its `romfs/` files, its
+[typed patches](files.md) (`patches/`: by path, rows, placements, texts) and its [content module](content.md). Once a
+change in such a mod's folder has been still for 0.3 s the game builds the file layers again, on the main thread at the
+next frame. A mod of files alone that appears while the game runs (an emulator mod, a manifest mod with no script) is
+added to the layers the same way, and one that is removed is taken out. What is the same as before is found made in `modcache/` and made again for nothing,
 so only what the change touches is made: the patched file of that path, the pack a member goes into, the content
 module's outputs when its scripts changed (it runs again). The log says each path served anew:
 
 ```text
-mods: dev mode: Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml changed: served anew from its next load
-mods: dev mode: local/tougher-octoroks: rebuilt while the game runs, 1 paths served anew from their next load, 0 held to the next start, 12 ms
+mods: hot reload: Component/EnemyParam/Octorok.game__component__EnemyParam.bgyml changed: served anew from its next load
+mods: hot reload: local/tougher-octoroks: rebuilt while the game runs, 1 paths served anew from their next load, 0 held to the next start, 12 ms
 ```
 
 The game reads a file when it loads it, so a change **applies on next load**, as the Mods tab says: re-enter the area,
@@ -99,10 +116,11 @@ state.alarms += 1;   // the same object for the rest of this instance
 ```
 
 `dev.keep(key, init)` gives the value kept under `key` by the last instance of the mod in this session, or `init()`'s
-when there is none (a first start, or without dev mode). Within an instance it is the same object each time, so
+when there is none (a first start). Within an instance it is the same object each time, so
 changing it changes what is kept. At a reload it is copied as a [value](reference.md#values) (JSON), so keep plain data:
 a function, a `Map` or a class instance is not kept (the log says so, and the next instance gets `init()`'s). Keys are
-1 to 256 bytes, 256 keys a mod. Without dev mode it simply calls `init` once per key; `dev.enabled()` says which.
+1 to 256 bytes, 256 keys a mod. It works the same with dev mode off (every player's reloads keep the values too);
+`dev.enabled()` says whether dev mode is on.
 
 `dev.reloading` is the place to save what a reload would lose, or to log what the instance did.
 
@@ -110,7 +128,7 @@ a function, a `Map` or a class instance is not kept (the log says so, and the ne
 
 In dev mode **F8** shows and hides the overlay: each running script mod's script time (this frame, its average and its
 most), its heap, its live subscriptions and callbacks, its faults since it started, and its last fault's message.
-**Shift+F8** reloads every folder mod dev mode watches at once, and starts again those that failed or stopped. A frame over 2 ms is marked.
+**Shift+F8** reloads every watched folder mod at once, and starts again those that failed or stopped. A frame over 2 ms is marked.
 
 While the built-in [mod inspector](system-mods.md#the-mod-inspector) runs with its key on F8 (it does whenever you have a
 mod, unless you switch it off), plain F8 opens the inspector instead; **Shift+F8** still reloads every folder mod (in dev

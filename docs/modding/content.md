@@ -61,9 +61,9 @@ file, and never again in that session:
   why. The rest of the mod still loads.
 
 What it declares is **data**: the same declarations make the same files on every PC. Longshot keeps them by the content
-of your script files, so an unchanged mod runs no content script at the next start and makes nothing again. Without dev
-mode, changing the module takes a restart. In [dev mode](dev.md#files-content-and-patches) a change of a script file runs
-the content module again while the game runs, and the files it changes are served from their next load.
+of your script files, so an unchanged mod runs no content script at the next start and makes nothing again. A change of
+a script file runs the content module again while the game runs ([hot reload](dev.md#files-content-and-patches)), and
+the files it changes are served from their next load.
 
 ## Names: ids and game names
 

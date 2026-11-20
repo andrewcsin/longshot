@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `73aff9947be5f23b`).
+This guide describes API **0.1** (schema sha256 `861cadb9b3c199eb`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -368,11 +368,11 @@ dot files, `package.json` and its lock files, `tsconfig.json`, `longshot-env.d.t
 and that the entry is in the package before it writes anything, and writes a plain zip (deflate, UTF-8 names, no time
 stamps, so the same files make the same package).
 
-In the game, [dev mode](dev.md) (`HOS_MODS_DEV=1`) reloads a folder mod when its files change, keeps what you ask it to
-across the reload (`dev.keep`), and shows each mod's frame time, heap and faults (F8); `longshot-mod dev` is the other
-half of that loop, and prints the game's log lines that name your mod. A fault's line, and a warning or error you log
-with an error's stack, name your source's line and column (`at tick (src/main.ts:12:5)`): the game keeps the source map
-of every module it compiles ([source maps](dev.md#source-maps)).
+In the game, a folder mod reloads when its files change ([hot reload](dev.md), for everyone), keeping what you ask it
+to across the reload (`dev.keep`), and dev mode (`HOS_MODS_DEV=1`) shows each mod's frame time, heap and faults (F8);
+`longshot-mod dev` is the other half of that loop, and prints the game's log lines that name your mod. A fault's line,
+and a warning or error you log with an error's stack, name your source's line and column (`at tick (src/main.ts:12:5)`):
+the game keeps the source map of every module it compiles ([source maps](dev.md#source-maps)).
 
 ## The API
 
@@ -803,9 +803,8 @@ Insert menu's Mods tab under its id. Then:
    too long). From then on its callbacks run at the frame's serial point, mods in load order.
 
 Lines your mod logs go to the game's log as `mod runtime: <id>: <text>` (one line each: control characters become
-spaces). `log.debug` lines are there in [dev mode](dev.md) only, which also reloads a folder mod when its files change.
-Without it, a change to a mod applies at the next start; a script mod's switch in the Mods tab applies at once
-([lifecycle](lifecycle.md)).
+spaces). `log.debug` lines are there in [dev mode](dev.md) only. A folder mod reloads when its files change, dev mode
+or not ([hot reload](dev.md)); a script mod's switch in the Mods tab applies at once ([lifecycle](lifecycle.md)).
 
 ### The limits
 

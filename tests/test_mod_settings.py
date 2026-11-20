@@ -71,20 +71,26 @@ def source_checks():
     check("SW(HOS_MODS_DEV," in switches, "gpu/vk/switches.def has no HOS_MODS_DEV row")
     dev = read("host/modapi/dev.c")
     check('"HOS_MODS_DEV"' in dev, "host/modapi/dev.c does not read HOS_MODS_DEV")
-    # (a reload waits for two walks alike; a watched mod that does not run starts again; a reloading listener's writes go)
-    check("return w->changed_at && w->stable && now - w->changed_at >= QUIET_NS;" in dev,
-          "host/modapi/dev.c: a reload does not wait for a second walk that finds the same files")
-    frame = srccut.block(dev, "void modrt_dev_frame(void) {", "host/modapi/dev.c")
+    # (hot reload is every player's: host/modapi/watch.c. A walked folder's reload waits for two walks alike; a watched mod
+    #  that does not run starts again; a reloading listener's writes go; dev.keep's values are taken for every reload)
+    watch = read("host/modapi/watch.c")
+    check("if (h == f->seen) f->sig = h, f->script_due = 1;" in watch,
+          "host/modapi/watch.c: a walked folder's reload does not wait for a second walk that finds the same files")
+    frame = srccut.block(watch, "void modrt_watch_reloads(void) {", "host/modapi/watch.c")
     in_order(frame, ["modrt_rows_restart(due[i])", "lsapi_fire_dev_reloading(&m->api, &e);", "modrt_writes_drop(m->id);",
-                     "take_kept(m);"],
-             "host/modapi/dev.c modrt_dev_frame: a stopped mod is not started again, or a reloading listener's writes stay")
+                     "modrt_dev_take_kept(m);"],
+             "host/modapi/watch.c modrt_watch_reloads: a stopped mod is not started again, or a reloading listener's writes stay")
+    devf = srccut.block(dev, "void modrt_dev_frame(void) {", "host/modapi/dev.c")
+    check("modrt_watch_reloads();" in devf and "if (modrt_dev_mode()) inspector_look();" in devf,
+          "host/modapi/dev.c modrt_dev_frame: the reloads are dev mode's only, or the inspector's look is everyone's")
     # (the built-in mod inspector on F8 takes plain F8 from the dev overlay, never Shift+F8, its reload of every folder mod)
     devk = srccut.block(dev, "int modrt_dev(int k, MkwVkModDev *out) {", "host/modapi/dev.c")
     in_order(devk, ["if (!modrt_dev_mode()) return -1;", "if (k < 0) return __atomic_load_n(&inspector_f8",
                     "modrt_stats(k, id"],
              "host/modapi/dev.c modrt_dev: with the inspector on F8 the overlay is not told so (k -1), or loses dev mode")
     gone = srccut.block(loader, "static void on_gone(const ModRt *m) {", "host/modapi/loader.c")
-    check("if (!modrt_dev_mode()) modrt_dev_watch(" in gone, "host/modapi/loader.c: a stopped mod is not kept watched in dev mode")
+    check("if (!modrt_watch_on() && !modrt_dev_mode()) modrt_watch_script(" in gone,
+          "host/modapi/loader.c: a stopped mod is not kept watched while the watching is on")
     start = srccut.block(loader, "static int start_pending(void) {", "host/modapi/loader.c")
     in_order(start, ["r->start_grants = grants_now(r, &lacks);", "modrt_create(r->id, r->root, r->start_grants"],
              "host/modapi/loader.c start_pending: a mod does not start with the grants of now")

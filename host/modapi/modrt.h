@@ -148,11 +148,54 @@ int modrt_content_again(const char *id, const char *romfs_dir, const char *cache
 
 /* (longshot) Dev mode (HOS_MODS_DEV=1, host/modapi/dev.c): 1 when it is on */
 int modrt_dev_mode(void);
-/* (longshot) In dev mode, the folder root of a mod whose files the start serves (its romfs, patches, content module)
-   watched: once a walk finds it changed and it has been quiet 0.3 s, changed(roots, n) is called with every folder due, at
-   the acquire phase on the main thread. Nothing without dev mode */
-typedef void ModRtFilesChanged(const char *const *roots, int n);
-void modrt_dev_content(const char *root, ModRtFilesChanged *changed);
+
+/* ---- (longshot) hot reload, every player's (host/modapi/watch.c; spec 7.6): the mods folder and mods.json watched while
+   the game runs ---- */
+
+/* 1 unless HOS_MODS_WATCH=0 (the A/B switch); modrt_watch_mode: 0 off, 1 the system's notices, 2 walked (=poll) */
+int modrt_watch_on(void);
+int modrt_watch_mode(void);
+/* What changed, once quiet, at the acquire phase on the main thread: list, mods.json may have changed; root, the mods
+   folder's mods may have (one made, moved, removed; a manifest, code or package changed); roots, the folders of mods whose
+   files the start serves that changed (their romfs, patches or content module) */
+typedef void ModRtWatchChanged(int list, int root, const char *const *roots, int n);
+/* Where no notices can be had: the mods folder's shape as one number (its mods, their manifests, code and packages), on
+   the watching thread, so a change of it can be told without one */
+typedef unsigned long long ModRtWatchShape(const char *root);
+/* host/mods.c at the end of its start, with a mod found: root (the mods folder) and list_file (mods.json) watched, the
+   thread made and the acquire phase added. 0 with the watching off, or when it cannot be */
+int modrt_watch_start(const char *root, const char *list_file, ModRtWatchChanged *changed, ModRtWatchShape *shape);
+/* A folder whose files the start serves (its romfs, patches; content_module: a content module's, any file of it) */
+void modrt_watch_content(const char *root, int content_module);
+/* The co-op room's hold (spec 7.6, "not hot"): while any hold is on nothing that changes in the mods folder is applied;
+   what came waits, and applies when the last hold lets go. modrt_hot_held: 1 while one is on */
+void modrt_hot_hold(int on);
+int modrt_hot_held(void);
+/* The watch's numbers (host/mod_watch.h ModWatchStats; zero before the start) and how many folders it places notices in */
+struct ModWatchStats;
+void modrt_watch_stats(struct ModWatchStats *out, int *folders);
+
+/* (longshot) The loader's side of what host/mods.c's rescan found, on the main thread:
+   modrt_added: a manifest mod found while the game runs (after its modrt_found, modrt_listed and modrt_files): 2 it
+   starts (a script mod whose switch takes effect at once, on: at the next frame, the prompt asking for what it lacks), 1
+   it loads now as files only (no script, content module or texture pack: host/mods.c rebuilds the layers with it), 0 it
+   waits for the next start (off, or what a start makes), -1 it cannot load (its row says why).
+   modrt_gone: a manifest mod's folder or package removed: its script stopped ("its files were removed"), its row off.
+   modrt_package_changed: a package changed in place: 1 when it is a script mod whose switch takes effect at once and its
+   mod.json is the same, unpacked again and reloaded at the next frame; 0 it takes a restart */
+int modrt_added(const char *id);
+void modrt_gone(const char *id);
+/* At the end of host/mods.c's start: the loader's tables keep room for the mods found later (64), and never move again */
+void modrt_reserve(void);
+/* (host/hos_main.c, once the sandbox started) confined(): 1 when the process is confined, or the sandbox was turned off by
+   choice. A script mod that was not on at the start starts live only when one was, or confined() says 1; else its row
+   says "restart the game to start it (it runs confined)" and modrt_needs_restart is 1 for it (host/mods.c counts it in
+   the menu's restart question) */
+void modrt_confined_hook(int (*confined)(void));
+int modrt_needs_restart(const char *id);
+/* (host/mods.c, a game that started with no mod and found its first ones) the modcache folder, as modrt_resolve takes it */
+void modrt_cache_root(const char *cache_dir);
+int modrt_package_changed(const char *id);
 
 /* A mod's content by its id, "owner/name:id" (":id" for the caller's own), as its game name: 1 with it in out, 0 when no
    mod that loads declared it (items.grant, items.held and actors.list take either) */

@@ -613,6 +613,14 @@ static void load_longshot_env(void) {
    one log line each, naming what took its place, so a bug report shows the switch did nothing. Only the names of
    another family are left here: a removed RX_ or HOS_ switch is a GONE row of gpu/vk/switches.def, said by the
    renderer's start (switches.h) */
+/* (longshot, hot reload) a script mod may start here while the game runs: the process is confined (host/sandbox.h), or
+   the sandbox was turned off by HOS_SANDBOX=0, which runs every script mod unconfined from the start too */
+int hos_sandbox_confined(void);
+static int sandbox_lets_scripts(void) {
+    const char *v = getenv("HOS_SANDBOX");
+    return hos_sandbox_confined() || (v && !strcmp(v, "0"));
+}
+
 static void removed_switch_notes(void) {
     static const char *const gone[][2] = {
         {"TOTK_MINIMAL_LAYOUT", NULL},
@@ -2033,6 +2041,10 @@ static int game_main(int argc, char **argv) {
     {
         void hos_sandbox_log(void);   /* (what the process sandbox did before the log was open: host/sandbox_linux.c) */
         hos_sandbox_log();
+        /* (longshot, hot reload) whether a script mod may start while the game runs: the loader asks before one that was
+           not on at the start starts live (host/modapi/loader.c live_start_ok) */
+        void modrt_confined_hook(int (*confined)(void));
+        modrt_confined_hook(sandbox_lets_scripts);
     }
     void hos_crash_record_log_notes(void);
     hos_crash_record_log_notes();

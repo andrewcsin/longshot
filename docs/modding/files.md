@@ -23,9 +23,9 @@ mods/
   02-other/romfs/UI/Some/File.bntx.zs            lower in the list: this one is served
 ```
 
-The layers are built once at each start, before the game opens its first file. Stop the game before you add, remove or
-edit a mod's files, then start it again; or, while you make the mod, run the game in [dev mode](dev.md#files-content-and-patches),
-which rebuilds them when a file of a folder mod's `romfs` or `patches` changes and serves the new file from its next load.
+The layers are built at each start, before the game opens its first file, and again while the game runs when a file of
+a folder mod's `romfs` or `patches` changes ([hot reload](dev.md#files-content-and-patches)): the new file is served from
+its next load.
 
 With no mod on, nothing is indexed and nothing is written: every file is the game's own.
 

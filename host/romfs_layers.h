@@ -78,6 +78,9 @@ int hos_romfs_dir_extras(const char *rel, const char *base_dir, void (*fn)(void 
 /* Readers count themselves in and out from now on: called once, in dev mode, before the game's first open. Without it no
    table is ever replaced (romfs_build_begin refuses) */
 void romfs_counted(void);
+/* (hot reload) The same once the game runs, for a game that started with no mods (its table empty): 1 when readers count
+   from now on, 0 when the table the start built is not empty (then romfs_counted was the start's to call) */
+int romfs_counted_late(void);
 /* A new, empty table for the builder's calls (romfs_add, romfs_member's, romfs_find...), the live one left as it is: 0 when
    readers do not count (not dev mode), a rebuild is under way, or out of memory */
 int romfs_build_begin(void);

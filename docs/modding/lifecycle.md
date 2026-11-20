@@ -65,7 +65,7 @@ every callback. What it may not count on:
   granted; one it lacks is asked for first (the permission prompt), and it starts once the player allows it.
 - **Its switch**: in `mods.json` (`"enabled"`), as the Mods tab always kept it, so the next start has it the same.
 
-Nothing else is: values in variables, `dev.keep`'s values (those are dev mode's, across a reload only) and handles
+Nothing else is: values in variables, `dev.keep`'s values (those are kept across a reload only) and handles
 all end with the interpreter.
 
 ## Turned on again

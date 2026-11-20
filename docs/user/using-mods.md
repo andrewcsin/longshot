@@ -43,7 +43,8 @@ them, with what each holds and its switch, and:
 - **Profiles** keep several lists of which mods are on, over the one `mods` folder;
 - **Play without mods** starts the game once with every mod off ([Safe start](#safe-start)).
 
-A change on the page applies at the next start of the game.
+The game can stay open: it sees what the launcher adds, removes or switches while you play
+([Changes while you play](#changes-while-you-play)).
 
 **The mod portal is not open yet.** The page has a **Browse the mod portal** section for it, which says so. Until it
 opens, you install a mod from a file or a folder.
@@ -228,6 +229,32 @@ When a switch takes effect depends on what the mod holds, and its line in the ta
 **A mod that needs another.** A mod can need another (a library). Turning the library off stops the mods that need it
 too, so the tab asks first: press Off again within 5 seconds to turn them all off. They stay on in the list and say that
 a mod they need is off; turning the library back on starts them again by themselves.
+
+### Changes while you play
+
+The game watches the `mods` folder and the list while it runs, so you don't have to close it to add a mod from the
+launcher, or to copy one in by hand:
+
+- **A mod added** appears in the Mods tab within a second, switched as the launcher's list says (a mod with a script
+  is off until you turn it on and have seen what it asks for), also when it is the first mod of a game started with
+  none. A script mod starts at once, asking first for any permission it lacks, when the game is running in its sandbox,
+  which it does when a script mod was on as it started. If none was, its line says **"Restart the game to start it (it
+  runs confined)"**: scripts only ever run in the sandbox, and closing the menu offers the restart. The same goes for a
+  script mod switched on in the Mods tab or in the launcher. A mod of game files alone (a mod made for an emulator, or one with no script) is used from the
+  next time the game loads those files: re-enter the area. Anything else (a code mod, cheats, a texture pack, a mod
+  with a content module) says **"Found while the game runs: it loads at the next start"**.
+- **A mod updated** in place: a script mod reloads by itself; game files are used from their next load. If its
+  `mod.json`, its code or its cheats changed, its line says **"Changed while the game runs: ... Restart the game to
+  apply it"**, and closing the menu offers the restart.
+- **A mod removed** stops, its files are no longer used, and its line says so until the next start.
+- **A switch changed in the launcher** applies as a switch in the Mods tab does: at once for a script mod, else at the
+  next start.
+- **In a co-op room** (once co-op is in Longshot) nothing changes while you play: what you change waits until you
+  leave the room.
+
+A file the game has already loaded keeps its old version until it loads it again, and a file that grew more than the
+game set room for at the start (or a new file of a kind the game sizes ahead) waits for a restart; the mod's line says
+so.
 
 **With the game closed**, you can also rename a mod's folder so that it starts with `_` or `-` (`_02-new-music`).
 Everything inside it is then left out, and the mod is not in the tab. Remove the `_` to bring it back.

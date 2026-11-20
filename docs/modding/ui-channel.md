@@ -246,7 +246,7 @@ frame to the mod that owns the node (by its UI's serial: a mod gone meanwhile ge
 |---|---|
 | `host/modapi/runtime.c` `modrt_destroy` | the mod's UI given back first (`modui_mod_gone`) |
 | `host/modapi/loader.c` `on_frame`, `on_update` | the events delivered before the frame event; the mods' `requestFlush` functions after the update event's listeners (`modui_update_end`); the snapshot built after the reap |
-| `host/rx_backend.c` `vk_host` | `modui_host_snapshot`, `modui_host_post` (MkwVkHost's last two, version 38) |
+| `host/rx_backend.c` `vk_host` | `modui_host_snapshot`, `modui_host_post` (version 38's additions to MkwVkHost, right after the Mods tab's and the code mods' 36 and 37; version 39's script mod pages and 40's texture packs follow them) |
 | `gpu/vk/vk_menu.cpp` `menu_tick` | `modui_tick()` first: the snapshot, a focused window's input |
 | `gpu/vk/vk_menu.cpp` `menu_record` | `modui_draw` under the menu; no ImGui frame for it when nothing is shown |
 | `gpu/vk/vk_replay.cpp` option 1 | the game's input held back while a mod window has the focus |

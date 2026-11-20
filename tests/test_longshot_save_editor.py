@@ -7,7 +7,6 @@ write) and --dry-run. Temp folders only: no game file and no real save is read.
 python -I -B tests/test_longshot_save_editor.py
 """
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -133,7 +132,7 @@ def sarc_dumps(files):
 def msbt_dumps(strings):
     """An MSBT in UTF-8 of {label: bytes of the text}."""
     labels = sorted(strings)
-    texts, offs, blob = [], [], b""
+    offs, blob = [], b""
     base = 4 + 4 * len(labels)
     for k in labels:
         offs.append(base + len(blob))
@@ -533,7 +532,7 @@ class Storage(Case):
     def test_two_values_that_share_bytes_are_refused(self):
         data = bytearray(make_sav(self.game))
         good = osf.SaveFile(bytes(data), self.game.data)
-        pos, other = good.at[h("PlayerStatus.SavePos")], good.at[h("Player_Pos_For_Map")]
+        other = good.at[h("Player_Pos_For_Map")]
         for shift in (0, 4, 8):         # (the same place, partly the same, the last bytes)
             struct.pack_into("<I", data, other + 4, good._word(h("PlayerStatus.SavePos")) + shift)
             with self.subTest(shift=shift):

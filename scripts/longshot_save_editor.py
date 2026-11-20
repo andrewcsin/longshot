@@ -502,7 +502,6 @@ class Catalogue:
         data = game.data
         rows = game.rows("PouchActorInfo")
         self.caps = Caps(game, rows)
-        by_row = {r["__RowId"]: r for r in rows}
         for row in rows:
             name = row["__RowId"]
             if not name.startswith(ITEM_ROWS) or name.startswith(("Item_Dungeon_", "Pouch_")) or "Bundle" in name:
@@ -535,7 +534,7 @@ class Catalogue:
 
     # -- what the maps place: Gold Skulltulas, heart containers and pieces, dungeon contents
     def placed(self, game):
-        data, found = game.data, collections.OrderedDict()
+        data = game.data
         keyflag = {e["Hash"] for h, (tn, e) in data.flags.items() if tn == KEY_BOOL}
         skull, containers, anchors, dungeon = {}, {}, {}, collections.defaultdict(lambda: collections.Counter())
         keys_by, chests = collections.defaultdict(set), {}
@@ -950,7 +949,6 @@ def parse_value(game, sav, h, text, name):
 def do_give(game, slot, edit, gives):
     cat = game.catalogue
     sav = slot.progress
-    st = cat.flags
     for g in gives:
         key, _, n = g.partition("=")
         low = key.lower()
@@ -1071,7 +1069,7 @@ def do_start(game, slot, edit, spec, age):
         if age_of(banc):
             raise Fail("%s is for %s Link, not %s" % (banc, forced, chosen), code="wrong_age")
         edit.say("note: the game makes Link %s when he enters %s" % (forced, banc))
-    st, data = cat.flags, game.data
+    st = cat.flags
     missing = [n for n in ("Sequence_CurrentBanc", "System_CurrentBancIndex", "PlayerStatus.SavePos", "PlayerStatus.SavePosRadY",
                            "Player_Pos_For_Map", "Player_Rot_For_Map", "Sequence_IsChildhood") if st[n] is None or not sav.has(st[n])]
     if missing:

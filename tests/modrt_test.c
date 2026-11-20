@@ -881,6 +881,37 @@ static int control_asked(const char *id, int on) {
 static void grants_saved(const char *id, const char *json) { printf("saved %s %s\n", id, json); }
 static void grants_enable(const char *id) { printf("enable %s\n", id); }
 
+/* (the game's test mode, host/modapi/testing.c: `tests <results folder>` gives it this game's part) two destinations, a
+   teleport or age switch taken at once (its map the destination's for Link's age: `state`'s, which the test then sets as
+   the load's end), and the exit said, not made */
+static int tp_ticket, tp_index = -1, tp_age = -1;
+static int t_destination(int index, const char **child, const char **adult) {
+    static const char *const maps[][2] = {{"FieldA_Child", "FieldA_Adult"}, {"Town", "Town"}};
+    if (index < 0 || index >= 2) return 0;
+    *child = maps[index][0], *adult = maps[index][1];
+    return 1;
+}
+static int t_teleport(int index) {
+    if (index < 0 || index >= 2) return 0;
+    tp_index = index, tp_age = -1;
+    printf("teleport %d\n", index);
+    return ++tp_ticket;
+}
+static int t_age(int adult) {
+    tp_age = adult, tp_index = -1;
+    printf("age %s\n", adult ? "adult" : "child");
+    return ++tp_ticket;
+}
+static int t_result(int ticket, char *why, size_t why_cap, char *map, size_t map_cap, int *accepted) {
+    if (ticket != tp_ticket) return -2;
+    snprintf(why, why_cap, "%s", "");
+    snprintf(map, map_cap, "%s", tp_index >= 0 ? (tp_index ? "Town" : "FieldA_Child") : "");
+    *accepted = 1;
+    return 1;
+}
+static void t_quit(int code) { printf("testsquit %d\n", code); }
+static const ModRtTestHooks test_hooks = {t_destination, t_teleport, t_age, t_result, t_quit};
+
 static void print_setting(const char *id, const MkwVkModSetting *s) {
     char value[600];
     switch (s->type) {
@@ -1173,6 +1204,8 @@ int main(void) {
             printf("prompton %s %d\n", argv[1], modrt_prompt_on(argv[1]));
         } else if (!strcmp(c, "phases")) {
             printf("phases %d\n", nphases);
+        } else if (!strcmp(c, "tests") && argc == 2) {   /* tests <results folder>: the test mode's (HOS_MOD_TESTS is set) */
+            modrt_tests_setup(argv[1], &test_hooks);
         } else if (!strcmp(c, "page") && argc == 2) {
             MkwVkModPage pg;
             if (modrt_page(argv[1], &pg))

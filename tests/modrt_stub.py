@@ -40,6 +40,9 @@ int modrt_content_root(const char *id, const char *permission, char *out, size_t
     return 0;
 }
 void modrt_start(void) {}
+/* (the game's test mode, host/modapi/testing.c: never one here) */
+int modrt_tests_on(void) { return 0; }
+int modrt_tests_wants(const char *name) { (void)name; return 1; }
 int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap) {
     (void)id; (void)romfs_dir; (void)cache_dir; (void)out; (void)cap;
     return 0;

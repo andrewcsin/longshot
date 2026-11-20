@@ -502,6 +502,7 @@ static void find_mods(const char *dir, const char *name, int depth) {
             hos_log("mods: %s\\%s is off (its name starts with %c)", dir, fd.cFileName, fd.cFileName[0]);
             continue;
         }
+        if (!depth && !modrt_tests_wants(fd.cFileName)) continue;   /* (a test run of one mod: its folder alone) */
         char sub[MAX_PATH], sub_name[MAX_PATH];
         snprintf(sub, sizeof sub, "%s\\%s", dir, fd.cFileName);
         snprintf(sub_name, sizeof sub_name, "%s%s%s", name, *name ? "/" : "", fd.cFileName);
@@ -2397,7 +2398,9 @@ static void resolve_manifests(void) {
             }
             break;   /* (an id twice: its first entry counts) */
         }
-        modrt_listed(mods[i].id, mods[i].enabled, version, granted);
+        /* (the game's test mode: every mod tested is on, in a list of the run's own; host/modapi/testing.c) */
+        const int tested = modrt_tests_on() && strncmp(mods[i].id, "system/", 7);
+        modrt_listed(mods[i].id, tested || mods[i].enabled, version, granted);
         char patches[MAX_PATH];   /* (files the start serves: its switch waits for the next start, as an emulator mod's) */
         snprintf(patches, sizeof patches, "%s\\patches", mods[i].path);
         if (!mods[i].package && (mods[i].romfs || dir_exists(patches))) modrt_files(mods[i].id);
@@ -2500,6 +2503,7 @@ void hos_mods_init(const char *image_path) {
         if (root_there)
             hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats, a folder with mod.json, or a "
                     ".lsmod package)", root_dir);
+        if (modrt_tests_on()) modrt_start();   /* (a test run with nothing to test still ends, saying so) */
         return;
     }
     modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json) */

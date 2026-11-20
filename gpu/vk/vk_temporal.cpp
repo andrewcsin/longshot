@@ -220,6 +220,9 @@ struct State {
     bool psycho_last = false; // A tone mapper or input encoding change discards temporal history.
     VkFormat history_input = VK_FORMAT_UNDEFINED;
     Camera cam;               // (this frame's, since the last upscale)
+    // (longshot) what `cam` says to the draws' test (temporal_note_scene_draw), readable without the lock: the frame it was taken
+    // in (kNoCamera: it is not valid) and its target's pixels. Written under the lock by cam_tell, wherever cam is
+    std::atomic<uint64_t> cam_frame{~0ull}, cam_area{0};
     // (the gameplay upscale's output, as last seen: the scene sizes the upscaler can take follow from it,
     // temporal_scene_size. Read on the game's draws without the lock)
     std::atomic<uint32_t> out_w{0}, out_h{0};
@@ -321,6 +324,31 @@ State& st() {
     // engine's state then (an FSR context), whose destructor would call into a library already gone)
     static State& s = *new State;
     return s;
+}
+
+// (longshot) RX_VK_CHAIN_LOCKLESS (on; the saving is not measured yet): every draw into a target of the scene's size took the
+// chain's mutex, after asking the Upscaler's mode through a chain of calls, to learn that the frame's camera was taken already
+// (the largest target of the frame wins, and its first draw took it). That answer is read from two atomics first. It is the
+// same answer whatever the mode: where they say "this frame's camera, of a target at least this large" the draw returns, and
+// before it returned there too, at the mode's test or at this one under the lock. =0: the mode and the lock at each draw
+constexpr uint64_t kNoCamera = ~0ull;
+bool chain_lockless() {
+    static const bool on = [] {
+        const bool v = env_on_or("RX_VK_CHAIN_LOCKLESS", 1);
+        logf(v ? "vk: upscaler: a scene draw learns that the frame's camera is taken without the chain's lock "
+                 "(RX_VK_CHAIN_LOCKLESS=0: under it, as before)"
+               : "vk: upscaler: a scene draw learns that the frame's camera is taken under the chain's lock, as before "
+                 "(RX_VK_CHAIN_LOCKLESS=0)");
+        return v;
+    }();
+    return on;
+}
+/// (s.mu held) cam changed: what the draws' test reads of it. A camera taken: its pixels before its frame, so a reader that
+/// sees the frame has the pixels that go with it (or a later camera's, of the same frame: larger). One let go: the frame first
+void cam_tell(State& s) {
+    if (!s.cam.valid) return s.cam_frame.store(kNoCamera, std::memory_order_release);
+    s.cam_area.store((uint64_t)s.cam.width * s.cam.height, std::memory_order_release);
+    s.cam_frame.store(s.cam.frame, std::memory_order_release);
 }
 
 /// The gameplay upscale's output size, as it is seen: the scene sizes the upscaler can take (temporal_scene_size). Until the
@@ -945,12 +973,18 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     // pause screen's model views, a reflection) is never the scene; one this size that is not either is left by the checks
     // below: the format, the camera's own size and perspective, the largest in the frame, and the upscale's input)
     if (!color0 || !depth || !camera || camera_size < 0x230 || !temporal_scene_size(width, height)) return;
+    State& s = st();
+    uint64_t now = texture_frame_no();
+    // (longshot) this frame's camera, of a target at least this large, is taken: what the test under the lock below says, here
+    // without it (chain_lockless, above)
+    if (chain_lockless() && s.cam_frame.load(std::memory_order_acquire) == now &&
+        (uint64_t)width * height <= s.cam_area.load(std::memory_order_acquire))
+        return;
     // (with the Upscaler Off too: its stretch takes the fixed shares' networks only with the frame's scene as their input)
     // (and with no engine, for frame generation's inputs: temporal_fg_inputs)
     if (!temporal_scene_format(color0->format) || (!temporal_wanted() && !temporal_off() && !temporal_fg_inputs())) return;
-    State& s = st();
     std::lock_guard lk(s.mu);
-    const uint64_t now = texture_frame_no();
+    now = texture_frame_no();   // (as it is under the lock: a wait for it across a present must not stamp the frame before)
     if (s.cam.valid && s.cam.frame == now && (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
         return;   // (the largest one of the frame wins)
     float c[0x230 / 4];
@@ -982,6 +1016,7 @@ void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t he
     if (s.pre_frame != now) s.pre = {}, s.pre_frame = now;
     s.pre_scene_frame.store(pre ? now : 0, std::memory_order_relaxed);
     s.pre_scene.store(pre ? color0 : nullptr, std::memory_order_relaxed);
+    cam_tell(s);
 }
 
 bool temporal_scene_size(uint32_t width, uint32_t height) {
@@ -1338,6 +1373,7 @@ bool stretch(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImage
         note_output(out, out_level);
     }
     s.cam.valid = false;   // (each frame's own camera)
+    cam_tell(s);
     if (!stretch_record(cmd, in_view, out, out_view, ow, oh)) {
         static bool told = false;
         if (!told) told = true, logf("vk: upscaler: Off: its shader was not made: the game's upscale runs");
@@ -1369,7 +1405,10 @@ void fg_inputs(VkCommandBuffer cmd, bool known, Texture* in, VkImageView in_view
     if (!known && (out->width >> out_level) <= in->width) return;
     note_output(out, out_level);   // (the scene sizes the camera and the skinned draws are taken at follow from it)
     const Camera cam = s.cam;
-    if (!temporal_off()) s.cam.valid = false;   // (each frame's own camera; with Off, the stretch after this takes it)
+    if (!temporal_off()) {   // (each frame's own camera; with Off, the stretch after this takes it)
+        s.cam.valid = false;
+        cam_tell(s);
+    }
     struct SkinsDone {   // (the skinned draws, each frame's own: actor_motion takes them, or they go here)
         State& s;
         ~SkinsDone() { s.skins.clear(); }
@@ -1782,6 +1821,7 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
     if (known && in && out && temporal_colour_pair(in->format, out->format)) note_output(out, out_level);
     const Camera cam = s.cam;
     s.cam.valid = false;   // (each frame's own camera)
+    cam_tell(s);
     struct SkinsDone {     // (the skinned draws, each frame's own too: actor_motion takes them, or they go here)
         State& s;
         ~SkinsDone() { s.skins.clear(); }

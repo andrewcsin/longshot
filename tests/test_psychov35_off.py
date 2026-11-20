@@ -26,6 +26,7 @@ def main():
     source = (args.root / 'gpu/vk/vk_temporal.cpp').read_text(encoding='utf-8')
     fixture = r'''
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <mutex>
@@ -47,6 +48,7 @@ struct Texture { int format=122; uint32_t width=1000,height=600; };
 struct Camera { bool valid=true; uint64_t frame=10; uint32_t width=1000,height=600; };
 struct State {
  std::mutex mu; Camera cam;
+ std::atomic<uint64_t> cam_frame{~0ull}, cam_area{0};   // (RX_VK_CHAIN_LOCKLESS: what cam_tell writes)
  int stretch_rgba=0,stretch_rgba_set=0,stretch_rgba_layout=0;
  int out=11,out_layout=12,linear=13;
 };
@@ -125,7 +127,13 @@ int main() {
     # Compile that real implementation too, so the baseline fails at the native-path assertion.
     if 'bool make_rgba_stretch(' in source:
         signatures.insert(2, 'bool make_rgba_stretch(')
+    # (RX_VK_CHAIN_LOCKLESS: stretch tells the draws' atomics when it lets the camera go, cam_tell)
+    if 'void cam_tell(State& s)' in source:
+        signatures.insert(0, 'void cam_tell(State& s)')
     production = '\n'.join(function(source, signature) for signature in signatures)
+    if 'constexpr uint64_t kNoCamera' in source:
+        start = source.index('constexpr uint64_t kNoCamera')
+        production = source[start:source.index('\n', start) + 1] + production
     assert 'if (mode == ur::GAME) return temporal_off() && stretch(' in function(source, 'bool temporal_upscale(')
     fixture = fixture.replace('/* PRODUCTION */', production)
     with tempfile.TemporaryDirectory(prefix='psycho-off-') as folder:

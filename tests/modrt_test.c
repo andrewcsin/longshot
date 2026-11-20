@@ -70,6 +70,8 @@
      mapload <from|->             the next poll tells a load begun, leaving that map
      maploaded <map> <from|->     the next poll tells a load ended in that map
      savereq                      the game asks for a save (counted while the saves are watched)
+     gamepause <0|1>              the game's pause menu holds the game, or lets it go (game_pause_types: GamePause);
+                                  each read of the pause manager is printed, "pause read"
 
    Storage (host/modapi/storage.c, tests/test_modstore.py):
 
@@ -140,6 +142,7 @@ int modrt_fx_list(MkwVkEffect *out, int cap);
 size_t modrt_fx_code(uint32_t id, uint32_t *words, size_t cap);
 void modrt_fx_note(uint32_t id, int state, uint32_t gpu_us, const char *why);
 #include "game/modsites.h"
+#include "game/pause.h"
 #include "game/watch.h"
 
 /* ---- the host's ---- */
@@ -364,6 +367,13 @@ int modrt_game_hud(int on) {
     return 1;
 }
 void modrt_game_hud_frame(void) { printf("HUD frame\n"); }
+int modrt_game_hud_shown(void) { return 1; }   /* (the game's own HUD, for ui.c's hideWithGame: always shown here) */
+static int game_menu_paused;
+int game_pause_types(uint32_t *held) {
+    printf("pause read\n");
+    *held = game_menu_paused ? 1u << GAME_PAUSE_T_GAME : 0;
+    return 1;
+}
 void modrt_game_pad_watch(int on) {
     if (on != pad_watching) printf("PAD watch %d\n", on);
     pad_watching = on;
@@ -949,6 +959,8 @@ int main(void) {
             snprintf(w_q[w_nq++].from, sizeof w_q[0].from, "%s", dash(argv[2]) ? argv[2] : "");
         } else if (!strcmp(c, "savereq")) {
             game_watch_note_save();
+        } else if (!strcmp(c, "gamepause") && argc == 2) {
+            game_menu_paused = atoi(argv[1]) != 0;
         } else if (!strcmp(c, "pad") && argc == 6) {   /* pad <buttons by lsapi_pad_button, hex> lx ly rx ry */
             pad.connected = 1, pad_read_yet = 1;
             pad.buttons = (uint32_t)strtoul(argv[1], NULL, 16);

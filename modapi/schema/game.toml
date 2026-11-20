@@ -105,6 +105,19 @@ of a flag after a listener names it tells nothing, nor do the frames the game's 
 does not have is refused at `on()` once the game's flags exist (UnknownNameError); at most 256 flags are watched at \
 once, all mods together (LimitError past that)."""
 
+[[event]]
+name = "paused"
+since = "0.1"
+permission = "state.read"
+phase = "acquire"
+order = 23
+payload = "GamePaused"
+doc = """The game was paused, or runs again: its own pause (the pause menu and the screens inside it, and the \
+game over screen) or a mod's `pause()`. Told at the first frame the game's pause manager says so (or a mod's pause was \
+taken or the last released), when `paused`, `game` or `mod` changed; a pause shorter than a frame is not seen. The \
+game's loads, warps and events pause it too, for their own reasons: those do not make it `paused` (`mapLoading` and \
+`state().mode` tell them). When a mod starts listening, the pause as it is then is not told."""
+
 [[filter]]
 name = "textShown"
 since = "0.1"

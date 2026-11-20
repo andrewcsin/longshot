@@ -3,8 +3,8 @@
 // effects, a component that throws, hooks out of order, useFrame, useGame and its equality, settings, slots, a refused batch.
 // Plain JavaScript with h(): no build step.
 
-import { Badge, Button, Canvas, Column, Icon, Image, List, Row, SettingsPage, Slot, Text, TextInput, Toggle, Window, h, mount,
-  useEffect, useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";
+import { Badge, Button, Canvas, Column, Hud, Icon, Image, List, Row, SettingsPage, Slot, Text, TextInput, Toggle, Window, h,
+  mount, project, useEffect, useFrame, useGame, useRef, useSetting, useState } from "longshot/ui";
 import player from "longshot/player";
 import log from "longshot/log";
 
@@ -179,8 +179,35 @@ function Many() {
   } }));
 }
 
+// huds: two HUD roots mounted from an effect: one hidden while the game hides its own HUD (the default), one kept
+// (hideWithGame false: a timer)
+function Huds() {
+  useEffect(() => {
+    const hearts = mount(h(Hud, null, h(Text, null, "hearts")));
+    const timer = mount(h(Hud, { region: "top-right" }, h(Text, null, "timer")), { hideWithGame: false });
+    return () => {
+      hearts.unmount();
+      timer.unmount();
+    };
+  }, []);
+  return h(Window, { id: "huds" }, h(Text, null, "huds"));
+}
+
+// project: a point in front of the camera and one behind it, as project() places them each frame
+const said = (p) => (p ? `${p.visible} ${p.behind}` : "null");
+function Projected() {
+  const [text, setText] = useState("");
+  useFrame(() => {
+    const now = `${said(project({ x: 0, y: 1, z: -5 }))} / ${said(project({ x: 0, y: 1, z: 9 }))}`;
+    if (now !== text)
+      setText(now);
+  });
+  return h(Window, { id: "project" }, h(Text, null, text));
+}
+
 const CASES = { keys: Keys, idle: Idle, effects: Effects, throws: Throws, order: Order, frame: Ticker, game: Rupees, purse: Purse, tens: Tens, hang: Hang,
-  settings: Settings, slots: Slots, chat: Chat, refused: Refused, canvas: Drawing, pictures: Pictures, many: Many };
+  settings: Settings, slots: Slots, chat: Chat, refused: Refused, canvas: Drawing, pictures: Pictures, many: Many,
+  huds: Huds, project: Projected };
 
 function Pick() {
   const [name] = useSetting("case");

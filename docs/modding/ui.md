@@ -189,7 +189,7 @@ What it shows is sent at the end of the frame's `update`, so it is on the screen
 
 | Surface | Root | Notes |
 |---|---|---|
-| HUD | `<Hud region anchor margin>` | over the game, under the Insert menu, in a cell of the screen's 3x3 grid (`region`: `"top-left"` ... `"bottom-right"`); never takes input; 8 roots a mod |
+| HUD | `<Hud region anchor margin>` | over the game, under the Insert menu, in a cell of the screen's 3x3 grid (`region`: `"top-left"` ... `"bottom-right"`); hidden while the game hides its own HUD, unless mounted with `{ hideWithGame: false }` ([below](#the-hud-with-the-games)); never takes input; 8 roots a mod |
 | World | `<World at offset maxDistance fade>` | over the game's picture, above a point of the world or an actor the game follows ([below](#world-labels-over-the-world)); never takes input; 64 roots a mod |
 | Window | `<Window id title width height onClose>` | floating, with a title bar the game draws (with the mod's name) and a close box; input only while it has the focus ([Windows and the game's input](#windows-and-the-games-input)); 4 a mod, each `id` unique |
 | Settings page | `<SettingsPage>` | inside the mod's page of the Mods tab, under the frame the game draws; one a mod |
@@ -210,6 +210,20 @@ The handle: `update(element)` shows another element in the same place (component
 and state are kept), `isOpen` says which, and `mount(el, { open: true })` opens it at once.
 
 Mount from the top of the module, a handler or an effect; not while a component renders.
+
+### The HUD with the game's
+
+A HUD root is shown **with the game's own HUD**: while the game hides its HUD (a cutscene, a movie, or the game's own
+hiding of its 2D layer), the mods' HUD roots are hidden too, as the hearts are, and shown again with them. A root that
+must stay, a speedrun timer or a recording overlay, is mounted with `hideWithGame: false`:
+
+```ts
+mount(<Hud region="top-right"><Timer /></Hud>, { hideWithGame: false });
+```
+
+A mod's own [`hideGameHud()`](camera.md#pausing-the-game-and-hiding-the-hud) does not hide the mods' HUD (it is how a
+photo mode keeps its own controls). The tree stays as the mod has it while hidden: nothing is unmounted, its state is
+kept, and it is drawn again the frame the game's HUD is back. World roots and windows do not follow the game's HUD.
 
 ### Windows and the game's input
 
@@ -316,9 +330,11 @@ none. A label that never shows is then one line away from its cause.
 - Where it is comes from the game's own view and projection of that frame, read by the game at the frame's start
   (`docs/dev/reference/camera.md`), so a label is never more than the frame's own camera behind.
 
-`project(position)` gives a point's place on the screen yourself, for a marker of your own on the HUD: `{ x, y, visible }`
-in the 1920x1080 virtual space ([Style and layout](#style-and-layout); a picture wider than 16:9 is 1080 high and wider
-than 1920), `visible` false behind the camera or off the picture, or `null` with no gameplay camera. It needs
+`project(position)` gives a point's place on the screen yourself, for a marker of your own on the HUD: `{ x, y, visible,
+behind }` in the 1920x1080 virtual space ([Style and layout](#style-and-layout); a picture wider than 16:9 is 1080 high
+and wider than 1920), `visible` false behind the camera or off the picture, `behind` true behind the camera (`x` and `y`
+are then far off the picture on the side the point is on, for an arrow at the screen's edge), or `null` with no gameplay
+camera. It needs
 `state.read`, and is the frame's view: call it in `update` or a `useGame` selector.
 
 ## Slots: mods' UI together
@@ -441,7 +457,7 @@ export default {
 |---|---|
 | `text(node?)` | the text under a node, or on the whole screen, joined by spaces |
 | `find(query)`, `findAll(query)`, `query(query)` | nodes shown: a string matches a `Text`'s text or a `Button`'s or `Badge`'s label, a RegExp tests it, `{ type, text, label, title, id, placeholder, props }` matches fields; `find` wants exactly one and prints the screen when not |
-| `hud()`, `window(id)`, `windows()`, `settingsPage()`, `fills()`, `mounts()` | the surfaces |
+| `hud()`, `window(id)`, `windows()`, `settingsPage()`, `fills()`, `mounts()` | the surfaces (`hud()` the roots shown: while `game.setGameHudShown(false)` says the game hides its own HUD, only those mounted with `hideWithGame: false`) |
 | `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, visible, x, y, fx, fy, depth, distance, alpha }`, through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
 | `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size)` | the player's actions; each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
 | `close(windowId)` | the player closes a window (its close box, Esc): hidden at once, the game has the input back, and the mod hears `close` at its next frame |

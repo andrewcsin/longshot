@@ -427,6 +427,12 @@ export declare class FakeGame {
   /** game.pause and hideGameHud there (the default) or not (false: a game build without them). */
   allowPause(on?: boolean): this;
   allowHideHud(on?: boolean): this;
+  /** The game's own pause (its pause menu, or the game over screen) held or let go: game.paused tells it at the next
+   *  frame. state().mode is the test's to set (setState). */
+  setGamePaused(on?: boolean): this;
+  /** The game shows or hides its own HUD (a cutscene's): HUD roots mounted with hideWithGame (the default) are hidden
+   *  while it is hidden (ui.surfaces() leaves them out). */
+  setGameHudShown(on?: boolean): this;
   /** What the game cannot do yet, done as a later game would: game.textShown's filters (showText). */
   allowTextShown(): this;
   /** The game shows a text in a message box: at the next frame game.textShown's filters get it, in load order. */

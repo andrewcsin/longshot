@@ -377,6 +377,9 @@ declare module "longshot/ui" {
     /** A window: whether it takes the focus (the game's input) when it opens (default false: the game keeps its input until
      *  the player clicks the window). */
     focus?: boolean;
+    /** A HUD root: hidden while the game hides its own HUD (a cutscene, a movie; not a mod's hideGameHud), as the game's
+     *  hearts are. True by default; false keeps it shown (a speedrun timer). */
+    hideWithGame?: boolean;
   }
 
   /** A mounted tree. Unmounting runs its effects' cleanups and ends its subscriptions. */
@@ -418,6 +421,9 @@ declare module "longshot/ui" {
     readonly y: number;
     /** In front of the camera and within the picture. */
     readonly visible: boolean;
+    /** Behind the camera (never visible): x and y are then far off the picture, on the side of the camera the point is on
+     *  (left or right, above or below), for an edge marker pointing at it. Off the picture but in front: behind false. */
+    readonly behind: boolean;
   }
   /**
    * Where position is on the screen, by the game's own view and projection this frame: for a marker of your own on the

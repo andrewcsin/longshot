@@ -36,6 +36,8 @@
 enum {
     GAME_PAUSE_HOLD = 1u << 0,   /* game_pause_hold: the pause manager's request and release */
     GAME_PAUSE_HUD = 1u << 1,    /* game_hud_hide: OneShotSetLayerVisible */
+    GAME_PAUSE_READ = 1u << 2,   /* game_pause_types: the pause manager read (its build: the request's address) */
+    GAME_HUD_READ = 1u << 3,     /* game_hud_shown: Layer2D read (its build: OneShotSetLayerVisible's address) */
 };
 unsigned game_pause_features(void);
 
@@ -51,6 +53,32 @@ int game_hud_hide(int on);
 /* Each frame while hidden (the acquire phase): the layer hidden again if the game showed it (an event's action), and what
    it is put back to after made what the game last asked */
 void game_hud_frame(void);
+
+/* The game's pause types (the table's columns, docs/dev/reference/camera.md), as bits of game_pause_types' answer, in
+   the order of game_pause_type_name. The pause menu asks for PreGamePause, GamePause and PostGamePause in turn; the game
+   over screen GameOverPause; loads, warps and events the others */
+enum {
+    GAME_PAUSE_T_CLICK, GAME_PAUSE_T_DEBUG, GAME_PAUSE_T_EVENT_BANC_CHANGE, GAME_PAUSE_T_EVENT_DISABLE_CONTROLLER,
+    GAME_PAUSE_T_EVENT_DISABLE_CONTROLLER_CAMERA, GAME_PAUSE_T_EVENT_PLAY_MOVIE, GAME_PAUSE_T_EVENT_SETUP_OR_RESTORE,
+    GAME_PAUSE_T_GAME_OVER, GAME_PAUSE_T_GAME, GAME_PAUSE_T_LOADING, GAME_PAUSE_T_POST_GAME, GAME_PAUSE_T_PRE_GAME,
+    GAME_PAUSE_T_RESET_GIMMICK, GAME_PAUSE_T_RESET_GIMMICK_FROM_SCRIPT, GAME_PAUSE_T_SCENE_BEGINNING,
+    GAME_PAUSE_T_SCENE_TRANSITION, GAME_PAUSE_T_SYSTEM_WHILE_LOADING, GAME_PAUSE_T_UPDATE_BANC_RESOURCE,
+    GAME_PAUSE_T_UPDATE_RESOURCE, GAME_PAUSE_T_WARP,
+    GAME_PAUSE_TYPES
+};
+/* the types that are the game's own pause, as a player sees one: the pause menu's three and the game over screen's */
+#define GAME_PAUSE_MENU_TYPES (1u << GAME_PAUSE_T_PRE_GAME | 1u << GAME_PAUSE_T_GAME | 1u << GAME_PAUSE_T_POST_GAME | \
+                               1u << GAME_PAUSE_T_GAME_OVER)
+/* a type's name ("GamePause"), NULL past the last */
+const char *game_pause_type_name(int type);
+/* The types whose count in the pause manager is above 0 now, as bits (1u << GAME_PAUSE_T_*), into *held: 1 read, 0 not (no
+   manager yet, a table past any size; *held 0). DebugPause is counted too: a mod's game.pause() holds it. Every read
+   bounded, any thread; one pass over the manager's entries (20 in this build) */
+int game_pause_types(uint32_t *held);
+
+/* Whether the game shows its 2D layer, as the game itself last had it: 1 shown, 0 hidden, -1 not read (no such layer yet).
+   While game_hud_hide holds it hidden, what the game last asked for (the layer's bit is the mods' then) */
+int game_hud_shown(void);
 
 /* (for the checks) The pause manager's entry of a type (its address), 0 when none; the bit of a row, -1 when none */
 uint64_t game_pause_entry(uint64_t mgr, uint32_t type);

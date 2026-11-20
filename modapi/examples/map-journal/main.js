@@ -5,13 +5,14 @@
 //  - saveWriting: a line when the game saves, naming the maps entered since the last save;
 //  - flagChanged: Link's life and rupees watched by name (the game reads only the flags some listener names, once a
 //    frame), a line when he loses a heart or more at once, or gains 50 rupees or more;
+//  - paused: a line when the game's own pause menu (or a mod's pause) holds it, and how long it held;
 //  - textShown, where the build has it (not yet: has() says false) and the player granted the optional state.write:
 //    runs of spaces in the texts shown made one.
 //
 // Plain JavaScript, so it runs with no build. The flags are the game's own names, as the host's source has them.
 
 import { has, UnknownNameError } from "longshot";
-import { flagChanged, frame, mapLoaded, mapLoading, saveWriting, textShown } from "longshot/game";
+import { flagChanged, frame, mapLoaded, mapLoading, paused, saveWriting, textShown } from "longshot/game";
 import log from "longshot/log";
 import permissions from "longshot/permissions";
 
@@ -41,6 +42,19 @@ if (has("game.saveWriting"))
     const n = since.length;
     log.info(`saved: ${n} map${n === 1 ? "" : "s"} since the last save${n ? `: ${since.join(", ")}` : ""}`);
     since = [];
+  });
+
+/** When the pause under way began (real seconds), or null. */
+let pauseStart = null;
+if (has("game.paused"))
+  paused.on((e) => {
+    if (e.paused && pauseStart === null) {
+      pauseStart = time;
+      log.info(`paused (${e.game ? "the game's menu" : "a mod"})`);
+    } else if (!e.paused && pauseStart !== null) {
+      log.info(`running again after ${(time - pauseStart).toFixed(1)} s`);
+      pauseStart = null;
+    }
   });
 
 // One listener a flag: what it is told of is what it names, and nothing else is read

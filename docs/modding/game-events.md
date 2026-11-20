@@ -1,10 +1,11 @@
-# The game's moments: maps, saves, flags and texts
+# The game's moments: maps, saves, flags, the pause and texts
 
 `longshot/game` tells a mod when something happens in the game, so it does not have to read the state every frame
-and compare: a map begins and finishes loading, the game asks for a save, a flag the mod named changes. A fourth,
+and compare: a map begins and finishes loading, the game asks for a save, a flag the mod named changes, the game is
+paused or runs again. Another,
 `textShown`, is a [filter](reference.md#textshown) over the texts the game shows; it is in the API and the fake game,
 not yet in the game. Every one needs `state.read` (`textShown`: `state.write`). The [reference](reference.md) has each
-signature; [map-journal](../../modapi/examples/map-journal) uses all four.
+signature; [map-journal](../../modapi/examples/map-journal) uses four of them.
 
 ```ts
 import { flagChanged, mapLoaded, mapLoading, saveWriting } from "longshot/game";
@@ -20,7 +21,7 @@ flagChanged.on((e) => log.info(`life ${e.previous} -> ${e.value}`), { flag: "Pla
 
 Each is seen at the frame's serial point after it happened, as the actors' and the items' events are, and they come
 last in the frame: after `update`, the other events, the frame's writes, `dev.reloading` and `lifecycle.stopping`
-(orders 18 to 21, [the frame's order](api-schema.md#the-frames-order)). So:
+(orders 18 to 22, [the frame's order](api-schema.md#the-frames-order)). So:
 
 - a write a listener makes (`flags.set`, `player.set`) is made at the next frame's writes, one frame later than one
   made in `update`;
@@ -48,6 +49,26 @@ told. Two requests in a frame are two events.
 `storage.save`'s data goes with the save as it was when that frame began ([Storage](storage.md)): what belongs in this
 save must be in `storage.save` before, at `update`. `saveWriting` is for telling the player, or starting what comes
 after a save.
+
+## paused
+
+`paused` tells when the game is paused and when it runs again: `{ frame, paused, game, mod }`. `game` is the game's own
+pause (its pause menu and the screens inside it, or its game over screen), `mod` a mod's [`pause()`](camera.md) (this
+mod's or another's), `paused` either. It is told the first frame either changes, so opening the pause menu during a
+mod's pause tells `game: true` with `paused` still true.
+
+```ts
+import { paused } from "longshot/game";
+
+paused.on((e) => { if (e.game) timer.stop(); else if (!e.paused) timer.start(); });
+```
+
+- It is read from the game's **pause manager**, the one its pause menu, its loads and its events ask
+  ([camera.md for contributors](../dev/reference/camera.md#the-games-pause-manager)): the menu asks for its own pause
+  types, which are what `game` means. Loads, warps and cutscenes pause the game too, for their own reasons, and do not
+  make it `paused`: `mapLoading` and `state().mode` (`loading`, `movie`) tell those.
+- When a mod starts listening while the game is paused, that pause is not told: `state().mode` reads `paused`.
+- A pause shorter than a frame is not seen. Nothing is read while no running mod listens.
 
 ## flagChanged
 

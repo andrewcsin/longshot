@@ -141,7 +141,19 @@ int main(void) {
     CHECK(game_pause_row_bit(MGR, GAME_PAUSE_ROW_CAMERA) == CAMERA_BIT);   /* (past the row in its home slot) */
     CHECK(game_pause_row_bit(MGR, 0x77777777u) == -1);                      /* (an empty slot ends the walk) */
     CHECK(game_pause_entry(0, GAME_PAUSE_DEBUG) == 0 && game_pause_row_bit(0, GAME_PAUSE_ROW_CAMERA) == -1);
-    CHECK(game_pause_features() == (GAME_PAUSE_HOLD | GAME_PAUSE_HUD));
+    CHECK(game_pause_features() == (GAME_PAUSE_HOLD | GAME_PAUSE_HUD | GAME_PAUSE_READ | GAME_HUD_READ));
+
+    /* the types held (the paused event): none, then GamePause (the menu's), then DebugPause too while a mod holds it */
+    uint32_t held = 0xffffffffu;
+    CHECK(game_pause_types(&held) && held == 0);
+    put32(entry_at(1) + 0x1c, 2);
+    CHECK(game_pause_types(&held) && held == 1u << GAME_PAUSE_T_GAME && (held & GAME_PAUSE_MENU_TYPES));
+    put32(entry_at(2) + 0x1c, 0x80000000u);            /* (ClickPause: only the count's flag bit, no request) */
+    CHECK(game_pause_types(&held) && held == 1u << GAME_PAUSE_T_GAME);
+    put32(entry_at(2) + 0x1c, 1);
+    CHECK(game_pause_types(&held) && held == (1u << GAME_PAUSE_T_GAME | 1u << GAME_PAUSE_T_CLICK));
+    CHECK(!strcmp(game_pause_type_name(GAME_PAUSE_T_GAME), "GamePause") && !game_pause_type_name(GAME_PAUSE_TYPES));
+    put32(entry_at(1) + 0x1c, 0), put32(entry_at(2) + 0x1c, 0);
 
     /* the hold: DebugPause asked for with its camera row cleared, given back, then the row put back */
     const uint32_t camera = 1u << (CAMERA_BIT & 31);
@@ -153,6 +165,7 @@ int main(void) {
     CHECK(get32(entry_at(0) + 0x0c) == 1u << ACTOR_BIT);   /* (its other rows as they were) */
     CHECK(get32(entry_at(1) + 0x0c + 4) == game_pause_word);   /* (no other type touched) */
     CHECK(get32(entry_at(0) + 0x1c) == 1);
+    CHECK(game_pause_types(&held) && held == 1u << GAME_PAUSE_T_DEBUG && !(held & GAME_PAUSE_MENU_TYPES));
     CHECK(game_pause_hold(1) && ncalls == 1);          /* (held already: nothing asked) */
     CHECK(game_pause_hold(0) && !game_pause_held());
     CHECK(ncalls == 2 && call_log[1].fn == GAME_PAUSE_RELEASE && call_log[1].arg == GAME_PAUSE_DEBUG);
@@ -184,16 +197,21 @@ int main(void) {
     has_all = 0;
     CHECK(game_pause_features() == 0 && !game_pause_hold(1) && ncalls == 0);
     has_all = 1;
-    /* a manager whose counts are past any table: no entry, no row */
+    /* a manager whose counts are past any table: no entry, no row, no types read */
     put32(MGR, 1u << 20), put32(MGR + 0x24, 1u << 20);
     CHECK(game_pause_entry(MGR, GAME_PAUSE_DEBUG) == 0 && game_pause_row_bit(MGR, GAME_PAUSE_ROW_CAMERA) == -1);
+    CHECK(!game_pause_types(&held) && held == 0);
+    put64(GAME_PAUSE_MGR_SLOT, 0);
+    CHECK(!game_pause_types(&held) && held == 0);
 
     /* the HUD: Layer2D found (list 3, its index 2), hidden by the game's action, kept hidden, and shown again */
     make_layers(0x0101);
     CHECK(game_layer_of(GAME_LAYER_2D) == LAYER(2));
     CHECK(game_layer_of(0x99999999u) == 0);
+    CHECK(game_hud_shown() == 1);
     ncalls = 0;
     CHECK(game_hud_hide(1));
+    CHECK(game_hud_shown() == 1);                      /* (hidden by a mod: the game's own wish, shown) */
     CHECK(ncalls == 1 && call_log[0].fn == GAME_LAYER_SET_VISIBLE && call_log[0].shown_asked == 0);
     CHECK(get16(LAYER(2) + 0x88) == 0x0100 && get16(LAYER(1) + 0x88) == 0x0101);   /* (that layer's bit 0 only) */
     CHECK(game_hud_hide(1) && ncalls == 1);
@@ -208,6 +226,7 @@ int main(void) {
     CHECK(ncalls == 3);                                /* (not hidden: the frame does nothing) */
     /* hidden by the game already: nothing asked, nothing shown after */
     make_layers(0x0100);
+    CHECK(game_hud_shown() == 0);
     ncalls = 0;
     CHECK(game_hud_hide(1) && game_hud_hide(0) && ncalls == 0 && get16(LAYER(2) + 0x88) == 0x0100);
     /* ... but shown by the game meanwhile: hidden, and shown after */
@@ -217,7 +236,7 @@ int main(void) {
     CHECK(game_hud_hide(0) && ncalls == 2 && call_log[1].shown_asked == 1 && get16(LAYER(2) + 0x88) == 0x0101);
     /* no names yet, a list whose count is past its capacity, an index past the layers: the first layer, as the action */
     put64(NAMES_OBJ + 0x38, 0);
-    CHECK(game_layer_of(GAME_LAYER_2D) == 0 && !game_hud_hide(1));
+    CHECK(game_layer_of(GAME_LAYER_2D) == 0 && !game_hud_hide(1) && game_hud_shown() == -1);
     make_layers(0x0101);
     put32(LIST + 0x10, 9);
     CHECK(game_layer_of(GAME_LAYER_2D) == 0);

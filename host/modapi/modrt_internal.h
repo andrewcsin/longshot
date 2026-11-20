@@ -696,6 +696,10 @@ const char *modrt_camera_view_said(void);
 int modrt_actor_position(uint32_t id, uint32_t generation, double out[3]);
 /* The game held still (1) or let go (0), at the first pause and after the last: 1 done, 0 when the game cannot now */
 int modrt_game_pause(int on);
+/* (services_input.c, for ui.c's HUD roots that hide with the game's: hideWithGame) Whether the game shows its own HUD now,
+   as the game itself has it (a mod's hideGameHud aside): 0 while an event or a movie plays (state.h's movie mode: a
+   cutscene) or the game hid its 2D layer (host/game/pause.h game_hud_shown), else 1 (and on a build that cannot tell) */
+int modrt_game_hud_shown(void);
 /* Whether this build can hide the game's HUD (longshot/ui's native.hideGameHud is given then) */
 int modrt_game_hud_hidable(void);
 /* The game's HUD hidden (1) or put back as it was (0), at the first hide and after the last: 1 done, 0 when it cannot now */
@@ -752,11 +756,12 @@ void modrt_actor_writes_flush(void);
 /* A runtime goes (runtime.c modrt_destroy): its writes not handed over yet go with it */
 void modrt_actor_writes_mod_gone(ModRt *m);
 
-/* ---- the game's moments (game_events.c): longshot/game mapLoading, mapLoaded, saveWriting and flagChanged ---- */
+/* ---- the game's moments (game_events.c): longshot/game mapLoading, mapLoaded, saveWriting, flagChanged and paused ---- */
 
-/* After dev.reloading and lifecycle.stopping at the acquire phase (orders 18 to 21): the map loads, save requests and the flags the running mods'
+/* After dev.reloading and lifecycle.stopping at the acquire phase (orders 18 to 22): the map loads, save requests and the flags the running mods'
    flagChanged listeners name, watched (host/game/watch.h) only while some running mod granted state.read listens to
-   them, polled and fired. With none, every watch off: nothing read (parity gate 5) */
+   them, polled and fired; then the game's pause (host/game/pause.h game_pause_types) and the mods', while one listens to
+   paused. With none, every watch off: nothing read (parity gate 5) */
 void modrt_game_events_frame(void);
 /* on() of a watched event (lsapi_event_info.filter_required), its filter made (match): 1 when it is refused, the script's
    exception thrown (flagChanged: a name too long, one this build's flags do not have once they exist, or one flag more

@@ -196,4 +196,21 @@ export default {
     await assert.rejects(game.frames(1), /Icon's "name" is one of the built-in icons .*not "smiley"/);
     assert.equal(game.ui.find({ type: "Icon" }).props.name, "heart");
   },
+
+  "HUD roots hide while the game hides its own HUD, but one mounted with hideWithGame false": async (game, assert) => {
+    await start(game, "huds");
+    await game.frames(1);   // (the effect's mounts: sent at the end of the next frame's update)
+    assert.deepEqual(game.ui.hud().map((n) => game.ui.text(n)), ["hearts", "timer"]);
+    game.setGameHudShown(false);   // (a cutscene)
+    assert.deepEqual(game.ui.hud().map((n) => game.ui.text(n)), ["timer"]);
+    game.setGameHudShown(true);
+    assert.deepEqual(game.ui.hud().map((n) => game.ui.text(n)), ["hearts", "timer"]);
+  },
+
+  "project(): a point in front of the camera visible, one behind it behind; null with no camera": async (game, assert) => {
+    game.enterMap("ExampleField");
+    await start(game, "project");
+    await game.frames(1);
+    assert.equal(game.ui.text(game.ui.window("project").root), "true false / false true");
+  },
 };

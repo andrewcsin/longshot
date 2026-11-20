@@ -7,6 +7,7 @@ when it happens rather than found by reading the state every frame:
 - each save, with the maps entered since the last one (`saveWriting`);
 - a heart or more lost at once, and 50 rupees or more gained (`flagChanged` on `PlayerStatus.Life` and
   `PlayerStatus.CurrentRupee`, one listener each: the game reads only the flags a listener names);
+- each time the game's pause menu (or a mod's pause) holds the game, and for how long (`paused`);
 - where the build has it (none does yet: `has("game.textShown")` is false) and the player granted the optional
   `state.write`, the texts the game shows with their runs of spaces made one (the `textShown` filter).
 
@@ -19,7 +20,7 @@ What it shows:
 - an optional permission checked with `permissions.has` before a filter that changes the game.
 
 Its tests ([test/journal.test.js](test/journal.test.js)) script a load with `setState({ mode: "loading" })` and
-`enterMap`, a map change with no load, the title screen, saves with `saveGame`, flags with `setFlag`, and texts with
+`enterMap`, a map change with no load, the title screen, saves with `saveGame`, flags with `setFlag`, the pause menu with `setGamePaused`, and texts with
 `showText` (after `allowTextShown()`, as the game cannot run `textShown` yet).
 
 Plain JavaScript: no build. In this folder, after `npm install`, `npm test`; or from the root of a Longshot checkout,

@@ -76,6 +76,24 @@ export default {
     assert.deepEqual(info(game), ["ouch: 8 quarter hearts at once"]);
   },
 
+  "the game's pause menu: a line when it opens, and how long it was open": async (game, assert) => {
+    flags(game).enterMap("ExampleField");
+    await game.frames(1);
+    game.setGamePaused(true);
+    await game.frames(20, { dt: 0.1 });
+    game.setGamePaused(false);
+    await game.frames(1);
+    assert.deepEqual(info(game), ["paused (the game's menu)", "running again after 1.9 s"]);   // (19 frames of 0.1 s after the one it was told at, then one of 1/60)
+  },
+
+  "a pause under way when the mod starts is not told": async (game, assert) => {
+    flags(game).enterMap("ExampleField").setGamePaused(true);
+    await game.frames(3);
+    game.setGamePaused(false);
+    await game.frames(1);
+    assert.deepEqual(info(game), []);
+  },
+
   "textShown: not in this build, so the texts are the game's": async (game, assert) => {
     flags(game).grant("state.write");
     assert.equal(game.hasFeature("game.textShown"), false);

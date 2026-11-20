@@ -186,6 +186,17 @@ fields = [
 ]
 
 [[record]]
+name = "GamePaused"
+since = "0.1"
+doc = "What `paused` carries: the game was paused, or runs again."
+fields = [
+  { name = "frame", type = "int", doc = "The game frame it was seen at (`Frame.frame`)." },
+  { name = "paused", type = "bool", doc = "Paused now: `game` or `mod`." },
+  { name = "game", type = "bool", doc = "The game's own pause: its pause menu (and the screens inside it) or its game over screen." },
+  { name = "mod", type = "bool", doc = "A mod's `pause()` holds the game (this mod's or another's)." },
+]
+
+[[record]]
 name = "FlagChange"
 since = "0.1"
 doc = "What `flagChanged` carries: one watched flag's value changed."

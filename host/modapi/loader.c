@@ -1123,7 +1123,7 @@ static void on_update(void *user, uint64_t frame) {
     modrt_dev_frame();      /* (dev.reloading, order 16, and the reloads: stopped here, reaped below, started next frame) */
     switch_frame();         /* (lifecycle.stopping, order 17, and the Mods tab's switches: stopped here, reaped below; a mod
                                turned on starts at the next frame) */
-    modrt_game_events_frame();   /* (game.mapLoading, mapLoaded, saveWriting, flagChanged, orders 18 to 21: game_events.c) */
+    modrt_game_events_frame();   /* (game.mapLoading, mapLoaded, saveWriting, flagChanged, paused, orders 18 to 22: game_events.c) */
     modrt_frame_end();
     publish_stats();
     modrt_reap(on_gone);

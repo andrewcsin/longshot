@@ -55,7 +55,7 @@ const WORKER_MODULES = new Set(["longshot", "longshot/log", "longshot/worker"]);
 // The fields of the game all its mods share: the world. A mod addMod made reads and writes the first game's
 const SHARED = ["frame", "time", "lastDt", "removed", "_state", "_player", "_flags", "_flagKinds", "_held", "_itemsNow",
   "_itemsQueued", "_version", "_t", "_gameTime", "claims", "_actorsPlaced", "memory", "romfs", "_mapNow", "_mapWas",
-  "_savesNow", "_savesQueued", "_textsQueued", "texts"];
+  "_savesNow", "_savesQueued", "_textsQueued", "texts", "_gamePaused", "_pausePoll", "_gameHudShown"];
 
 const FUNCTIONS = new Map([...schema.namespaces.flatMap((n) => n.functions.map((f) => [f.path, f])),
   ...schema.handles.flatMap((h) => h.functions.map((f) => [f.path, f]))]);
@@ -358,6 +358,11 @@ export class FakeGame {
     this._mapWas = null;
     this._savesNow = 0;
     this._savesQueued = 0;
+    // the game's own pause (setGamePaused: its pause menu), and the paused event's last poll: { frame, game, mod, events }
+    this._gamePaused = false;
+    this._pausePoll = null;
+    // whether the game shows its own HUD (setGameHudShown: false in a cutscene), which hideWithGame HUD roots follow
+    this._gameHudShown = true;
     /** The flags this mod's flagChanged listeners name (name -> listeners), and each one's last read */
     this._flagWatch = new Map();
     this._flagLast = new Map();
@@ -824,6 +829,25 @@ export class FakeGame {
   /** What the game cannot do for a mod yet, done here as a later game would: game.textShown's filters (showText). */
   allowTextShown() {
     this.removed.delete("game.textShown");
+    return this;
+  }
+
+  /**
+   * The game's own pause, as its pause menu (or its game over screen) holds it through the pause manager: game.paused
+   * tells it at the next frame's end ({ game: true }). It does not change state().mode: set that with setState as the
+   * game's state reads it (paused while Link's update is stopped).
+   */
+  setGamePaused(on = true) {
+    this._gamePaused = !!on;
+    return this;
+  }
+
+  /**
+   * The game shows or hides its own HUD, as in a cutscene or a movie (host/modapi/services_input.c modrt_game_hud_shown):
+   * while hidden, the mods' HUD roots mounted with hideWithGame (the default) are not shown (ui.hud() leaves them out).
+   */
+  setGameHudShown(on = true) {
+    this._gameHudShown = !!on;
     return this;
   }
 
@@ -1817,7 +1841,7 @@ export class FakeGame {
       if (op === "uiProject") {   // (longshot/ui project(): host/modapi/ui.c js_project, null without state.read)
         const p = JSON.parse(a);
         const r = this.granted.has("state.read") && !this.stopped ? this.camera.project(p) : null;
-        return JSON.stringify({ value: r ? { x: r.x, y: r.y, visible: r.onScreen, depth: r.depth } : null });
+        return JSON.stringify({ value: r ? { x: r.x, y: r.y, visible: r.onScreen, behind: !r.inFront, depth: r.depth } : null });
       }
       if (op === "uiRequestFlush") {
         this._uiFlush = true;
@@ -1906,6 +1930,21 @@ export class FakeGame {
   }
 
   // The watched flags that changed since their last read (the first read of one tells nothing), one payload each
+  // game.paused's events this frame (host/modapi/game_events.c pause_poll): the game's pause and every mod's, compared with
+  // the last frame's poll; a frame with no poll before it (nothing listened) is a baseline, telling nothing. Polled once a
+  // frame for every mod, at the end of the frame (order 22: a pause taken in update is seen in the same frame)
+  _pausedEvents() {
+    const p = this._pausePoll;
+    if (p && p.frame === this.frame)
+      return p.events;
+    const now = { frame: this.frame, game: this._gamePaused, mod: this._gameMods().some((m) => m.paused && !m.stopped),
+      events: [] };
+    if (p && p.frame === this.frame - 1 && (p.game !== now.game || p.mod !== now.mod))
+      now.events.push({ frame: this.frame, paused: now.game || now.mod, game: now.game, mod: now.mod });
+    this._pausePoll = now;
+    return now.events;
+  }
+
   _flagChanges() {
     const out = [];
     for (const name of [...this._flagLast.keys()])
@@ -2123,6 +2162,7 @@ export class FakeGame {
     const ui = new FakeUi(this.manifest.id, (p) => this.granted.has(p), { modDir: this.modDir });
     ui._world = {
       project: (p) => this.camera.project(p),
+      gameHudShown: () => this._gameHudShown,
       actorPosition: (id, generation) => {
         const a = this._actorList.find((x) => x.id === id && x.generation === generation);
         return a && a.position ? { ...a.position } : null;

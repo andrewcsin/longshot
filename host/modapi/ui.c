@@ -192,6 +192,7 @@ typedef struct UiMount {
     int32_t node;             /* the root's pool index; -1: a free mount */
     uint8_t surface;          /* SURF_* */
     uint8_t has_region, has_anchor, has_margin;
+    uint8_t shown_alone;      /* (HUD: hideWithGame false, shown while the game hides its HUD) */
     uint8_t region, anchor, focus, closed;
     uint8_t emitting;         /* (being emitted into a snapshot: a slot inside it that it would fill is not filled again) */
     float margin;
@@ -241,6 +242,7 @@ static int nuis, capuis;
 static uint32_t next_serial;
 static uint64_t mount_order, open_serial;
 static int dirty;             /* something changed since the last snapshot */
+static int game_hud_hidden;   /* the game hides its own HUD (modrt_game_hud_shown), as the last snapshot was built with */
 
 static uint32_t hash_of(uint32_t id) { return (id * 2654435761u) & (HASH_SIZE - 1); }
 
@@ -1170,6 +1172,8 @@ static int op_mount(Batch *b, const ModJson *const *a, int n) {
                 want.anchor = (uint8_t)(enum_of(v, anchor_names) + 1), want.has_anchor = 1;
             else if (surface == SURF_HUD && !strcmp(k, "margin") && v->type == MOD_JSON_NUMBER && v->num >= 0 && v->num <= 512)
                 want.margin = (float)v->num, want.has_margin = 1;
+            else if (surface == SURF_HUD && !strcmp(k, "hideWithGame") && (v->type == MOD_JSON_TRUE || v->type == MOD_JSON_FALSE))
+                want.shown_alone = v->type == MOD_JSON_FALSE;
             else if (surface == SURF_WINDOW && !strcmp(k, "id") && v->type == MOD_JSON_STRING && name_ok(v->str))
                 strs[0] = v->str;
             else if (surface == SURF_WINDOW && !strcmp(k, "title") && v->type == MOD_JSON_STRING && strlen(v->str) <= 256)
@@ -2001,6 +2005,7 @@ static void surfaces_of(Build *bd, int kind) {
             if (!mt) break;
             after = mt->order;
             if (mt->closed || !mount_permitted(u, mt)) continue;
+            if (kind == SURF_HUD && game_hud_hidden && !mt->shown_alone) continue;   /* (hideWithGame: with the game's) */
             mt->emitting = 1;
             const int root = emit(bd, u, mt->node, -1, 1);
             mt->emitting = 0;
@@ -2185,9 +2190,25 @@ static SnapBlock *finish(Build *bd) {
     return blk;
 }
 
+/* Whether the game hides its HUD now, read only while some running mod has a HUD root that hides with it (hideWithGame,
+   the default): with none, nothing of the game is read (parity gate 5). 1 when that changed what the snapshot shows */
+static int game_hud_follow(void) {
+    int any = 0;
+    for (int r = 0; r < modrt_nrunning && !any; r++) {
+        const ModUi *u = modrt_running[r]->ui;
+        for (int j = 0; u && j < MOUNTS && !any; j++)
+            any = u->mounts[j].node >= 0 && u->mounts[j].surface == SURF_HUD && !u->mounts[j].shown_alone;
+    }
+    const int hidden = any && !modrt_game_hud_shown();
+    if (hidden == game_hud_hidden) return 0;
+    game_hud_hidden = hidden;
+    return 1;
+}
+
 void modui_frame_end(void) {
     free_retired();
     if (modui_images_frame()) dirty = 1;   /* (an image decoded or failed: shown from the next snapshot) */
+    if (game_hud_follow()) dirty = 1;      /* (the game hid or showed its HUD: the HUD roots that follow it) */
     /* (World roots move with the camera and their actors: a snapshot each frame one is shown otherwise, its trees as the
        last one's when nothing else changed, MkwVkUiSnapshot.layout the same) */
     const int moved = world_resolve();
@@ -2377,7 +2398,7 @@ void modui_update_end(void) {
     }
 }
 
-/* project(x, y, z): longshot/ui's project(position) (state.read; the reconciler asks first): { x, y, visible, depth } in
+/* project(x, y, z): longshot/ui's project(position) (state.read; the reconciler asks first): { x, y, visible, behind, depth } in
    the 1920x1080 virtual space for a point of the world on this frame's view (camera.c modrt_camera_project), or null with
    no gameplay view */
 static JSValue js_project(JSContext *cx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -2395,6 +2416,7 @@ static JSValue js_project(JSContext *cx, JSValueConst this_val, int argc, JSValu
     if (JS_DefinePropertyValueStr(cx, o, "x", JS_NewFloat64(cx, pr.x), JS_PROP_C_W_E) < 0 ||
         JS_DefinePropertyValueStr(cx, o, "y", JS_NewFloat64(cx, pr.y), JS_PROP_C_W_E) < 0 ||
         JS_DefinePropertyValueStr(cx, o, "visible", JS_NewBool(cx, pr.on_screen), JS_PROP_C_W_E) < 0 ||
+        JS_DefinePropertyValueStr(cx, o, "behind", JS_NewBool(cx, !pr.in_front), JS_PROP_C_W_E) < 0 ||
         JS_DefinePropertyValueStr(cx, o, "depth", JS_NewFloat64(cx, pr.depth), JS_PROP_C_W_E) < 0) {
         JS_FreeValue(cx, o);
         return JS_EXCEPTION;

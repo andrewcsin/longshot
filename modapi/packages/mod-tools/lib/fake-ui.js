@@ -591,7 +591,7 @@ export class FakeUi {
     const want = { node: n.id, surface: sname, opts: {}, focus: false, closed: false };
     for (const [k, v] of Object.entries(opts ?? {})) {
       const ok = (sname === "hud" && ((k === "region" && REGION.includes(v)) || (k === "anchor" && ANCHOR.includes(v))
-          || (k === "margin" && isNum(v) && v >= 0 && v <= 512)))
+          || (k === "margin" && isNum(v) && v >= 0 && v <= 512) || (k === "hideWithGame" && typeof v === "boolean")))
         || (sname === "window" && ((k === "id" && typeof v === "string" && NAME.test(v))
           || (k === "title" && typeof v === "string" && bytes(v) <= 256) || (k === "focus" && typeof v === "boolean")))
         || (sname === "slot" && ((k === "mod" && typeof v === "string" && bytes(v) <= 256)
@@ -815,9 +815,12 @@ export class FakeUi {
         open: !m.closed, focused: m.surface === "window" && focused !== null && m.opts.id === focused }));
   }
 
-  /** The HUD's roots */
+  /** The HUD's roots shown: while the game hides its own HUD (game.setGameHudShown(false)), only those mounted with
+   *  hideWithGame false (host/modapi/ui.c surfaces_of) */
   hud() {
-    return this.mounts().filter((m) => m.surface === "hud").map((m) => m.root);
+    const hidden = this._world?.gameHudShown?.() === false;
+    return this.mounts().filter((m) => m.surface === "hud" && !(hidden && m.opts.hideWithGame !== false))
+      .map((m) => m.root);
   }
 
   /** A window by its id (or null): {root, title, open} */

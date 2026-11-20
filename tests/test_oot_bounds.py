@@ -36,7 +36,8 @@ LIFTED = ('#include "a64.h"\n'
           "void f_80ba37a0(Ctx *__restrict A64_NOESC c) {\n    /* nop/hint */\n    c->x[8] = 2;\nL_80ba4600:;\n    return;\n}\n"
           "void f_80ba6d80(Ctx *__restrict A64_NOESC c) {\n    c->x[8] = 3;\n}\n"
           "void f_80021ca0(Ctx *__restrict A64_NOESC c) {\n    c->x[8] = 4;\nL_800232c0:;\n    c->x[9] = 5;\n"
-          "L_80023870:; A64_POLL(c);\n    c->x[9] = 6;\nL_80023890:;\n    c->x[9] = 7;\n}\n")
+          "L_80023870:; A64_POLL(c);\n    c->x[9] = 6;\nL_80023890:;\n    c->x[9] = 7;\n}\n"
+          "void f_800a8000(Ctx *__restrict A64_NOESC c) {\n    c->x[8] = 8;\n}\n")
 
 
 def check_patches():
@@ -80,6 +81,11 @@ def check_patches():
         oot_patches.report(["code_hot.c"], [counts5], True)
     assert "rotation step (f_80021ca0) was hooked 0 times" in log.getvalue(), log.getvalue()
     assert "rotation step" not in io.StringIO().getvalue()
+    at = out.index(oot_patches.BOUNDS_SPHERE_HEAD)
+    assert out[at + len(oot_patches.BOUNDS_SPHERE_HEAD):].startswith(oot_patches.BOUNDS_SPHERE_CALL + oot_patches.BOUNDS_NATIVE_TAG)
+    assert counts["bounds sphere"] == 1 and counts2["bounds sphere"] == 1 and not counts3["bounds sphere"]
+    assert out.count(oot_patches.BOUNDS_SPHERE_DECL) == 1 and again.count(oot_patches.BOUNDS_SPHERE_CALL) == 1
+    assert "sphere merge" in log.getvalue() or counts5["bounds sphere"] == 1
     print("PASS: nx2/oot_patches.py: the rotation step's three hooks once each after their labels, the supported build only, "
           "a second run the same; a missing label leaves the function as lifted, with a warning")
 
@@ -326,6 +332,63 @@ static void test_rot_on(void) {
     CHECK(hos_bounds_80021ca0_rot(&c) == 0 && !rot_stored());
     printf("PASS: on: the rotation step answered with every register and the three stored words; declines write nothing\n");
 }
+/* ---- the sphere merge f_800a8000 ---- */
+enum { SA = 0x5000, SB = 0x5100 };
+static void sphere_setup(float rb) {
+    const float a[5] = {10, 20, 30, 0, 5}, b[5] = {14, 20, 33, 0, 0};
+    memcpy(window + SA, a, 20), memcpy(window + SB, b, 20);
+    memcpy(window + SB + 16, &rb, 4);
+}
+static Ctx sphere_ctx(void) { Ctx c = ctx0(); c.x[0] = SA, c.x[1] = SA, c.x[2] = SB; return c; }
+static uint8_t sphere_want[0x200];
+static Ctx sphere_want_ctx;
+static int sphere_lifted_calls, sphere_lifted_bad;
+static void sphere_expect(void) {   /* the kernel on a copy of the window's spheres */
+    static uint8_t copy[WINDOW];
+    memcpy(copy, window, WINDOW);
+    BoundsSphere b;
+    memset(&b, 0, sizeof b);
+    b.mem = copy, b.x0 = SA, b.x1 = SA, b.x2 = SB;
+    CHECK(bounds_sphere_800a8000(&b) == 1);
+    memcpy(sphere_want, copy + SA, sizeof sphere_want);
+    sphere_want_ctx = sphere_ctx();
+    sphere_registers(&sphere_want_ctx, &b);
+}
+static void sphere_lifted(Ctx *c) {   /* the stand-in for the lifted routine: the game's result, or a byte off */
+    sphere_lifted_calls++;
+    memcpy(window + SA, sphere_want, sizeof sphere_want);
+    if (sphere_lifted_bad) window[SA + 3] ^= 1;
+    for (int k = 0; k < 32; k++) c->vreg[k][0] = sphere_want_ctx.vreg[k][0], c->vreg[k][1] = sphere_want_ctx.vreg[k][1];
+    c->x[8] = sphere_want_ctx.x[8], c->x[9] = sphere_want_ctx.x[9], c->x[10] = sphere_want_ctx.x[10];
+}
+static void test_sphere_on(void) {
+    for (int k = 0; k < 2; k++) {   /* 0: merged (5^2 apart, radii 5 and 2), 1: B inside A (radius 0.5, 5 apart: no, 9 big) */
+        sphere_setup(k ? 20.0f : 2.0f), sphere_expect();
+        Ctx c = sphere_ctx();
+        CHECK(hos_bounds_800a8000(&c, sphere_lifted) == 1 && sphere_lifted_calls == 0);
+        CHECK(!memcmp(window + SA, sphere_want, sizeof sphere_want) && !memcmp(c.vreg, sphere_want_ctx.vreg, sizeof c.vreg));
+        CHECK(c.x[8] == sphere_want_ctx.x[8] && c.x[9] == sphere_want_ctx.x[9] && c.x[10] == sphere_want_ctx.x[10] && marks[SA >> 12]);
+    }
+    sphere_setup(2.0f);
+    Ctx c = sphere_ctx();
+    c.fpsr = 0;
+    const Ctx c0 = c;
+    uint8_t before[0x200];
+    memcpy(before, window + SA, sizeof before);
+    CHECK(hos_bounds_800a8000(&c, sphere_lifted) == 0 && !memcmp(&c, &c0, sizeof c) && !memcmp(before, window + SA, sizeof before));
+    printf("PASS: on: the sphere merge, both paths (merged, the larger copied), memory and registers; a decline writes nothing\n");
+}
+static void test_sphere_check(void) {
+    for (int k = 0; k < 2; k++) {
+        sphere_setup(2.0f), sphere_expect();
+        Ctx c = sphere_ctx();
+        sphere_lifted_bad = k;
+        CHECK(hos_bounds_800a8000(&c, sphere_lifted) == 1 && sphere_lifted_calls == k + 1);
+    }
+    sphere_lifted_bad = 0;
+    printf("PASS: check: the sphere merge compared with the lifted routine (kept); a byte off is a MISMATCH\n");
+}
+
 static void test_rot_check(void) {
     rot_consts(), rot_expect();
     for (int k = 0; k < 2; k++) {
@@ -350,6 +413,7 @@ int main(int argc, char **argv) {
     } else if (!strcmp(mode, "on")) {
         test_on();
         test_rot_on();
+        test_sphere_on();
         test_log();
         CHECK(strstr(last_line, "native 2") && strstr(last_line, "FPCR/FPSR 2") && strstr(last_line, "virtual 1") &&
               strstr(last_line, "float 1") && strstr(last_line, "alias 1"));
@@ -357,9 +421,11 @@ int main(int argc, char **argv) {
     } else {
         test_check();
         test_rot_check();
+        test_sphere_check();
         test_log();
         CHECK(strstr(last_line, "compared 3, MISMATCHES 1"));
         CHECK(strstr(last_line, "compared 2, lift's flags 0, MISMATCHES 1"));
+        CHECK(strstr(last_line, "sphere merge f_800a8000: calls 2 (native 2, lifted 0: FPCR/FPSR 0), compared 2, MISMATCHES 1"));
     }
     return 0;
 }
@@ -389,7 +455,7 @@ def main():
         (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()), encoding="utf-8")
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
-        for f in ("oot_bounds.c", "bounds_kernels.h", "bounds_kernels.c", "bounds_rot.c"):
+        for f in ("oot_bounds.c", "bounds_kernels.h", "bounds_kernels.c", "bounds_rot.c", "bounds_sphere.c"):
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                      capture_output=True, text=True).returncode == 0 else []
@@ -397,7 +463,8 @@ def main():
         # (oot_bounds.c is built inside the fixture: -include longshot_env.h as the build's host files get env_on)
         subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
                         "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
-                       [str(tmp / "fixture.c"), str(tmp / "bounds_kernels.c"), str(tmp / "bounds_rot.c"), "-o", str(exe)], check=True)
+                       [str(tmp / "fixture.c"), str(tmp / "bounds_kernels.c"), str(tmp / "bounds_rot.c"),
+                        str(tmp / "bounds_sphere.c"), "-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_BOUNDS"}
         for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
             run_env = dict(env) if value is None else dict(env, HOS_NATIVE_BOUNDS=value)

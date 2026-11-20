@@ -43,7 +43,8 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
 - A model's box from its meshes' boxes under their bones (f_80ba37a0) on host code with HOS_NATIVE_BOUNDS (host/oot_bounds.c,
   host/bounds_kernels.c): a hook first in the lifted function answers a call only where the host gives the game's bits; off
   by default, and anything the host does not take runs as lifted. The supported build only; not found once: a warning.
-  The same switch takes the transform history's rotation step (f_80021ca0, label L_800232c0 to L_80023870 / L_80023890).
+  The same switch takes the transform history's rotation step (f_80021ca0, label L_800232c0 to L_80023870 / L_80023890)
+  and the sphere merge f_800a8000 (a hook first in it).
 - The game's job barriers waiting for their work (host/oot_barrier.h): three parallel-for jobs (f_800998a0, f_800738e0,
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
@@ -831,21 +832,27 @@ BOUNDS_NATIVE_CALL = "    if (hos_bounds_80ba37a0(c, f_80ba37a0)) return;"
 BOUNDS_NATIVE_DECL = "extern int hos_bounds_80ba37a0(Ctx *c, A64Fn lifted);\n"
 
 
-def patch_bounds_native(s):
-    """The model box's hook (HOS_NATIVE_BOUNDS): (s, 1) when f_80ba37a0 is in s with it (made now or before), (s, 0) when
-    the function is not here"""
-    at = _function(s, BOUNDS_NATIVE_HEAD)
+def patch_bounds_native(s, head_text=BOUNDS_NATIVE_HEAD, call=BOUNDS_NATIVE_CALL, decl=BOUNDS_NATIVE_DECL):
+    """The model box's hook (HOS_NATIVE_BOUNDS), or with the other arguments the sphere merge's: (s, 1) when the function
+    is in s with it (made now or before), (s, 0) when the function is not here"""
+    at = _function(s, head_text)
     if at is None:
         return s, 0
     head, end = at
     body = s[head:end]
     if BOUNDS_NATIVE_TAG not in body:   # (made before: a lift patched again)
-        first = len(BOUNDS_NATIVE_HEAD)
-        body = body[:first] + BOUNDS_NATIVE_CALL + BOUNDS_NATIVE_TAG + body[first:]
+        first = len(head_text)
+        body = body[:first] + call + BOUNDS_NATIVE_TAG + body[first:]
         s = s[:head] + body + s[end:]
-    if BOUNDS_NATIVE_DECL not in s:
-        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BOUNDS_NATIVE_DECL, 1)
+    if decl not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
     return s, 1
+
+
+# HOS_NATIVE_BOUNDS: the sphere merge f_800a8000, a hook first in the lifted function
+BOUNDS_SPHERE_HEAD = "void f_800a8000(Ctx *__restrict A64_NOESC c) {\n"
+BOUNDS_SPHERE_CALL = "    if (hos_bounds_800a8000(c, f_800a8000)) return;"
+BOUNDS_SPHERE_DECL = "extern int hos_bounds_800a8000(Ctx *c, A64Fn lifted);\n"
 
 
 # HOS_NATIVE_BOUNDS: the transform history's rotation step, a hook at the label L_800232c0 of f_80021ca0 (it answers
@@ -1877,6 +1884,11 @@ def patch_file(s, name, protect_hearts=False):
         if rot != out:
             lines.append("oot_patches: the transform history's rotation step host hook (HOS_NATIVE_BOUNDS) in " + name)
         out = rot
+        sphere, found = patch_bounds_native(out, BOUNDS_SPHERE_HEAD, BOUNDS_SPHERE_CALL, BOUNDS_SPHERE_DECL)
+        counts["bounds sphere"] += found
+        if sphere != out:
+            lines.append("oot_patches: the sphere merge's host hook (HOS_NATIVE_BOUNDS) in " + name)
+        out = sphere
     drive, found = patch_drive_target(out)
     counts["driven target"] += found
     if drive != out:
@@ -1960,6 +1972,9 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and total["bounds rot"] != 1:   # (HOS_NATIVE_BOUNDS: without it the rotation step runs as lifted)
         print("oot_patches: WARNING: the transform history's rotation step (f_80021ca0) was hooked %d times, not once: it "
               "runs as lifted with HOS_NATIVE_BOUNDS" % total["bounds rot"])
+    if protect_hearts and total["bounds sphere"] != 1:   # (HOS_NATIVE_BOUNDS: without it the sphere merge runs as lifted)
+        print("oot_patches: WARNING: the sphere merge f_800a8000 was hooked %d times, not once: it runs as lifted with "
+              "HOS_NATIVE_BOUNDS" % total["bounds sphere"])
     for what, n in done.items():
         if n != 1:
             print("oot_patches: WARNING: the %s was found %d times" % (what, n))

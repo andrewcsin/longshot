@@ -70,6 +70,23 @@ typedef struct BoundsRot {
 } BoundsRot;
 int bounds_rot_80021ca0(BoundsRot *b);
 
+/* The sphere merge f_800a8000 (host/bounds_sphere.c): x0 = the result, x1 = sphere A, x2 = sphere B (centre 16 bytes,
+   radius at +0x10). The guest addresses must have their 32 bytes readable and writable at mem + address (the caller
+   checks). 1: done, the result stored in guest memory as the game stores it, path 1 (one sphere inside the other: the
+   larger copied) or 2 (the merged sphere); the registers it leaves in v[0..5] (four words each), x8 (and x9, x10 on
+   path 1), NZCV. 0: declined (why), nothing written. */
+typedef struct BoundsSphere {
+    uint8_t *mem;
+    uint64_t x0, x1, x2;
+    int fz;
+    /* out */
+    int why, path;
+    uint32_t v[6][4];
+    uint64_t x8, x9, x10;
+    uint32_t nzcv;
+} BoundsSphere;
+int bounds_sphere_800a8000(BoundsSphere *b);
+
 #ifdef __cplusplus
 }
 #endif

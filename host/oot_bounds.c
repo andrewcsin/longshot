@@ -3,6 +3,8 @@
    The routines (the kernels are host/bounds_kernels.c):
      model box  f_80ba37a0  a model's axis-aligned box from its meshes' local boxes under their bones' matrices (with the
                             box transform f_80ba6d80 inside); virtual slot 0x2f0, called per model by f_831e65d0
+     sphere     f_800a8000  the sphere merge (two bounding spheres into one, or the larger copied), called per mesh by
+                            the bounds pass f_831e65d0 and by the per-model calc f_8009bb80 (host/bounds_sphere.c)
      rotation   f_80021ca0  the transform history's rotation step: two 3x3 rotations (the previous and the latest
                             transform) to quaternions in binary64, their relative rotation, normalised, w >= 0, the
                             axis; from the label L_800232c0 to L_80023870 (the call of acos, left lifted) or L_80023890
@@ -64,7 +66,8 @@ static int bounds_mode(void) {
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
 enum { S_CALLS, S_NATIVE, S_GATE, S_DECLINED, S_MESHES, S_BONES, S_CHECKED, S_MISMATCH, S_WHY0,
        R_CALLS = S_WHY0 + BOUNDS_NREASONS, R_NATIVE, R_GATE, R_DECLINED, R_CHECKED, R_FLAGS, R_MISMATCH, R_WHY0,
-       S_COUNT = R_WHY0 + BOUNDS_NREASONS };
+       P_CALLS = R_WHY0 + BOUNDS_NREASONS, P_NATIVE, P_GATE, P_DECLINED, P_CHECKED, P_MISMATCH,
+       S_COUNT };
 #define S_WHY(w) (S_WHY0 + (w))   /* (the model box) */
 #define R_WHY(w) (R_WHY0 + (w))   /* (the rotation step) */
 static long bounds_total[S_COUNT];
@@ -79,7 +82,7 @@ static const char *const bounds_why_name[BOUNDS_NREASONS] = {"ok", "range", "ali
 static void bounds_log_line(void) {
     long s[S_COUNT];
     for (int i = 0; i < S_COUNT; i++) s[i] = __atomic_load_n(&bounds_total[i], __ATOMIC_RELAXED);
-    char line[600];
+    char line[1000];
     size_t at = (size_t)snprintf(line, sizeof line,
                                  "oot: bounds (HOS_NATIVE_BOUNDS=%s) model box f_80ba37a0: calls %ld (native %ld, lifted %ld: FPCR/FPSR %ld",
                                  bounds_mode() == BOUNDS_MODE_CHECK ? "check" : "1", s[S_CALLS], s[S_NATIVE], s[S_DECLINED],
@@ -95,8 +98,13 @@ static void bounds_log_line(void) {
                                "FPCR/FPSR %ld, float %ld, path %ld, range %ld)", s[R_CALLS], s[R_NATIVE], s[R_DECLINED],
                                s[R_GATE], s[R_WHY(BOUNDS_CLASS)], s[R_WHY(BOUNDS_PATH)], s[R_WHY(BOUNDS_RANGE)]);
     if (bounds_mode() == BOUNDS_MODE_CHECK && at < sizeof line)
-        snprintf(line + at, sizeof line - at, ", compared %ld, lift's flags %ld, MISMATCHES %ld", s[R_CHECKED], s[R_FLAGS],
-                 s[R_MISMATCH]);
+        at += (size_t)snprintf(line + at, sizeof line - at, ", compared %ld, lift's flags %ld, MISMATCHES %ld", s[R_CHECKED],
+                               s[R_FLAGS], s[R_MISMATCH]);
+    if (at < sizeof line)
+        at += (size_t)snprintf(line + at, sizeof line - at, "; sphere merge f_800a8000: calls %ld (native %ld, lifted %ld: "
+                               "FPCR/FPSR %ld)", s[P_CALLS], s[P_NATIVE], s[P_DECLINED], s[P_GATE]);
+    if (bounds_mode() == BOUNDS_MODE_CHECK && at < sizeof line)
+        snprintf(line + at, sizeof line - at, ", compared %ld, MISMATCHES %ld", s[P_CHECKED], s[P_MISMATCH]);
     hos_log("%s", line);
 }
 
@@ -293,4 +301,73 @@ void hos_bounds_80021ca0_rot_exit(Ctx *c, int at) {
         if (__atomic_compare_exchange_n(&bounds_reported, &no, 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
             hos_log("oot: bounds: MISMATCH (the first) in the rotation step of f_80021ca0: %s", what);
     }
+}
+
+/* ---- f_800a8000: the sphere merge (host/bounds_sphere.c) ----------------------------------------------------------- */
+/* "if (hos_bounds_800a8000(c, f_800a8000)) return;" first in the lifted routine. Counted on the oot: bounds line with
+   the model box's reasons apart (S_SPH_*). */
+static _Thread_local int sphere_inside;
+static _Thread_local uint8_t sphere_shadow[4096];
+
+static void sphere_registers(Ctx *c, const BoundsSphere *b) {
+    for (int k = 0; k < 6; k++)
+        c->vreg[k][0] = (uint64_t)b->v[k][1] << 32 | b->v[k][0], c->vreg[k][1] = (uint64_t)b->v[k][3] << 32 | b->v[k][2];
+    c->x[8] = b->x8;
+    if (b->path == 1) c->x[9] = b->x9, c->x[10] = b->x10;
+    c->n = (uint8_t)(b->nzcv >> 3 & 1), c->z = (uint8_t)(b->nzcv >> 2 & 1), c->c = (uint8_t)(b->nzcv >> 1 & 1);
+    c->v = (uint8_t)(b->nzcv & 1);
+}
+
+int hos_bounds_800a8000(Ctx *c, A64Fn lifted) {
+    if (sphere_inside) return 0;
+    const int mode = bounds_mode();
+    if (!mode) return 0;
+    bounds_local[P_CALLS]++;
+    if (!RECOMP_FPX_OPEN(c)) return bounds_local[P_GATE]++, bounds_local[P_DECLINED]++, bounds_call_done(), 0;
+    for (int k = 0; k < 3; k++)
+        if (c->x[k] > 0xffffffe0ull || !hos_guest_range(c->x[k], 32))
+            return bounds_local[P_DECLINED]++, bounds_call_done(), 0;
+    BoundsSphere b;
+    b.fz = (int)((c->fpcr >> 24) & 1);
+    if (mode == BOUNDS_MODE_CHECK) {
+        uint64_t lo = c->x[0], hi = c->x[0] + 32;
+        for (int k = 1; k < 3; k++) lo = c->x[k] < lo ? c->x[k] : lo, hi = c->x[k] + 32 > hi ? c->x[k] + 32 : hi;
+        if (hi - lo > sizeof sphere_shadow || !hos_guest_range(lo, hi - lo)) return bounds_local[P_DECLINED]++, bounds_call_done(), 0;
+        memcpy(sphere_shadow, GP(lo), (size_t)(hi - lo));
+        b.mem = sphere_shadow, b.x0 = c->x[0] - lo, b.x1 = c->x[1] - lo, b.x2 = c->x[2] - lo;
+        const int done = bounds_sphere_800a8000(&b);
+        if (!done) {
+            bounds_local[P_DECLINED]++, bounds_call_done();
+            return 0;
+        }
+        bounds_local[P_NATIVE]++;
+        Ctx want = *c;
+        sphere_registers(&want, &b);
+        sphere_inside = 1;
+        lifted(c);
+        sphere_inside = 0;
+        char what[160] = "";
+        if (memcmp(sphere_shadow, GP(lo), (size_t)(hi - lo))) snprintf(what, sizeof what, "a byte of the spheres differs");
+        for (int r = 0; r < 32 && !what[0]; r++)
+            if (want.x[r] != c->x[r]) snprintf(what, sizeof what, "x%d host %#" PRIx64 " lifted %#" PRIx64, r, want.x[r], c->x[r]);
+        for (int r = 0; r < 32 && !what[0]; r++)
+            if (want.vreg[r][0] != c->vreg[r][0] || want.vreg[r][1] != c->vreg[r][1]) snprintf(what, sizeof what, "v%d differs", r);
+        if (!what[0] && want.fpsr != c->fpsr) snprintf(what, sizeof what, "FPSR host %#" PRIx64 " lifted %#" PRIx64, want.fpsr, c->fpsr);
+        bounds_local[P_CHECKED]++;
+        if (what[0]) {
+            __atomic_fetch_add(&bounds_total[P_MISMATCH], 1, __ATOMIC_RELAXED);
+            int no = 0;
+            if (__atomic_compare_exchange_n(&bounds_reported, &no, 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                hos_log("oot: bounds: MISMATCH (the first) in the sphere merge f_800a8000: %s", what);
+        }
+        bounds_call_done();
+        return 1;   /* (the lifted routine ran: its result stays) */
+    }
+    b.mem = A64_MEM, b.x0 = c->x[0], b.x1 = c->x[1], b.x2 = c->x[2];
+    if (!bounds_sphere_800a8000(&b)) return bounds_local[P_DECLINED]++, bounds_call_done(), 0;
+    HOS_WRITTEN(GP(c->x[0]), 32);
+    sphere_registers(c, &b);
+    bounds_local[P_NATIVE]++;
+    bounds_call_done();
+    return 1;
 }

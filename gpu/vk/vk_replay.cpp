@@ -5697,7 +5697,7 @@ std::atomic<uint32_t> present_kind{0};   // (vk_framegen.cpp: 1 while a made fra
 // the swapchain had no image free, twice a frame with frame interpolation.
 std::mutex present_image_mu;
 static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk);   // (present_image's end, below)
-static bool acquire_ahead_wanted();   // (acquire ahead: AMD's Windows driver, RX_VK_ACQUIRE_AHEAD; after present_image)
+static bool acquire_ahead_wanted();   // (acquire ahead: every driver, RX_VK_ACQUIRE_AHEAD; after present_image)
 static void acquire_ahead(VkSwapchainKHR sc, uint64_t generation);
 thread_local PendingPresent* present_defer_into = nullptr;
 static VkFence present_copy_done = VK_NULL_HANDLE;   // (present_image's copy, while it presents: the presenter thread may take it)
@@ -5739,8 +5739,8 @@ struct HeldImage {
     bool ahead = false;
 };
 static HeldImage held_image;
-/// Whether the next image is asked for right after each present: device_policy.h's acquire_ahead (AMD's own driver on
-/// Windows), with RX_VK_ACQUIRE_AHEAD over it (0 off, anything else on; read once by device_policy_env). Which way it went
+/// Whether the next image is asked for right after each present: device_policy.h's acquire_ahead (every driver), with
+/// RX_VK_ACQUIRE_AHEAD over it (0 off, anything else on; read once by device_policy_env). Which way it went
 /// is logged at the first present
 static bool acquire_ahead_on() {
     static const bool on = [] {
@@ -5749,7 +5749,7 @@ static bool acquire_ahead_on() {
             logf("vk: acquire ahead: %s, set by RX_VK_ACQUIRE_AHEAD",
                  v ? "on: the next image asked for right after each present" : "off: each image asked for at its present (#1458's order)");
         else if (v)
-            logf("vk: acquire ahead: on by default with AMD's Windows driver: the next image asked for right after each present "
+            logf("vk: acquire ahead: on by default: the next image asked for right after each present "
                  "(RX_VK_ACQUIRE_AHEAD=0: off)");
         else
             logf("vk: acquire ahead: off by default with this driver: each image asked for at its present, #1458's order "
@@ -6133,9 +6133,9 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     present_acquire_ahead = false;
 }
 
-// (longshot) Acquire ahead: on by default with AMD's own driver on Windows (device_policy.h acquire_ahead), off with every
-// other driver (each image asked for at its own present, #1458's order); RX_VK_ACQUIRE_AHEAD=0 turns it off, =1 on with any
-// driver for A/B runs. Since #1376 the window's image is waited for on the CPU, at its present, on every GPU: in its fence
+// (longshot) Acquire ahead: on by default with every driver (device_policy.h acquire_ahead); RX_VK_ACQUIRE_AHEAD=0 turns it
+// off (each image asked for at its own present, #1458's order), for A/B runs and as the off switch. Since #1376 the
+// window's image is waited for on the CPU, at its present, on every GPU: in its fence
 // (image_free) where the driver hands the image back from vkAcquireNextImageKHR at once (AMD's on Windows), in the acquire
 // itself where it waits there (NVIDIA's, Mesa's). Asked for right after the present before, the image has the next frame's
 // work to come back in, whichever part holds the wait. Measured on AMD's Windows driver: in a window the system gives the
@@ -6311,7 +6311,7 @@ void present_finish(VkResult res, bool on_presenter) {
 //   thread is already its own). With NVIDIA Reflex its present id goes with the present: the presenter presents with it and marks
 //   the present's end.
 // - No wait without end: the copy's fence and the present wait in steps, a device lost ends them, and a drain gives up after 5 s.
-// - Acquire ahead (AMD's Windows driver by default: acquire_ahead_wanted): after a game frame's present that came back
+// - Acquire ahead (on by default: acquire_ahead_wanted): after a game frame's present that came back
 //   VK_SUCCESS, the next present's image is asked for here, with a timeout of 0 and presenter.mu held, before the presenter
 //   says it is done; present_image takes it after its drain.
 namespace {

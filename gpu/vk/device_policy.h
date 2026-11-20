@@ -189,11 +189,6 @@ inline unsigned program_workers_in_play(unsigned cpus, unsigned usable) {
 /// the driver allows under 8 GB, each frame's own allowance
 inline bool squeeze_damped(uint64_t allowed) { return allowed < vram_compact::GLOBAL_MIN_GRAPHICS_REQ; }
 
-/// Whether the window's next image is asked for right after each present (vk_replay.cpp acquire_ahead_wanted): AMD's own
-/// driver on Windows, which hands the image back from vkAcquireNextImageKHR at once and leaves the wait to the acquire's
-/// fence. Every other driver keeps #1458's order (each image asked for at its present) until it is measured there
-inline bool acquire_ahead_default(VkDriverId driver, bool windows) { return windows && driver == VK_DRIVER_ID_AMD_PROPRIETARY; }
-
 /// A number switch's value: decimal digits only (no sign, no space, nothing after), from lo to hi. false for anything
 /// else, which device_policy_env ignores and says so: atoi read "off" as 0 and a negative size as a huge one
 inline bool parse_number(const char* text, uint64_t lo, uint64_t hi, uint64_t& out) {
@@ -410,13 +405,15 @@ struct DevicePolicy {
     // main outdoor area (#238). On an RTX 3090 (Linux) the waits are 0.04-0.2 ms and the rule changed nothing measurable.
     // RX_VK_READBACK_LATE (its rules, read at the site; set, it replaces this). Read (vk_replay.cpp readback_late_wanted)
     bool readback_late_newest = false;
-    // AMD's own driver on Windows: the window's next image asked for right after each present (policy_rule::
-    // acquire_ahead_default), on the presenter thread. That driver hands the image back from vkAcquireNextImageKHR at once
-    // and the wait is in the acquire's fence, which a window's composition signals a few ms later: with the presenter thread
-    // the render thread's presents took 2.3-2.7 ms a frame in a window (0.4 full screen), and with the image asked for a
-    // present ahead 0.24, its image free at 588-600 of 600 presents (RX 9070 XT, 26.11.2, a 1280x720 window on a 144 Hz
-    // desktop, uncapped). RX_VK_ACQUIRE_AHEAD: 0 off, anything else on (any driver, for A/B runs). Read (vk_replay.cpp
-    // acquire_ahead_on)
+    // Every driver: the window's next image asked for right after each present, on the presenter thread (vk_replay.cpp
+    // acquire_ahead_wanted), so the wait for it overlaps the next frame's work. AMD's driver on Windows hands the image back
+    // from vkAcquireNextImageKHR at once and the wait is in the acquire's fence, which a window's composition signals a few
+    // ms later: with the presenter thread the render thread's presents took 2.3-2.7 ms a frame in a window (0.4 full
+    // screen), and with the image asked for a present ahead 0.24, its image free at 588-600 of 600 presents (RX 9070 XT,
+    // 26.11.2, a 1280x720 window on a 144 Hz desktop, uncapped: +7.9% fps). Drivers that wait in the acquire itself
+    // (NVIDIA's, Mesa's) get a timeout of 0 there, so it never holds the presenter: an RTX 3090 on Linux in a 2560x1440
+    // window measured +3.8% fps by median. RX_VK_ACQUIRE_AHEAD: 0 off (#1458's order, each image asked for at its
+    // present), anything else on. Read (vk_replay.cpp acquire_ahead_on)
     bool acquire_ahead = false;
     // Linux with NVIDIA's own driver and 20 GB of RAM or less: the pipeline cache's file may be left unread, where
     // NVIDIA's own cache is warm and programs load at create (pcache_load.h decides with those). RX_VK_PCACHE_LOAD. Site
@@ -569,7 +566,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.fsr4_tune = f.amd();
     p.gpu_clock_peak = f.amd() && f.deck_apu();
     p.readback_late_newest = f.handheld();
-    p.acquire_ahead = acquire_ahead_default(f.driver_id, f.windows);
+    p.acquire_ahead = true;   // (every driver; not under frame generation or FIFO: vk_replay.cpp acquire_ahead_wanted)
     p.pcache_small_pc = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && (f.ram >> 20) && (f.ram >> 20) <= 20480;
 
     // sizes
@@ -788,7 +785,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("fsr4_tune", p.fsr4_tune, p.set(Sw::fsr4_tune));
         l.flag("gpu_clock_peak", p.gpu_clock_peak);
         l.flag("readback_late_newest", p.readback_late_newest);
-        l.flag("acquire_ahead", p.acquire_ahead, p.set(Sw::acquire_ahead), "26.11.1");
+        l.flag("acquire_ahead", p.acquire_ahead, p.set(Sw::acquire_ahead));
         l.flag("pcache_small_pc", p.pcache_small_pc);
         line(l.text);
     }

@@ -15,10 +15,9 @@ a while later (AMD's driver on Windows), or never while the window is hidden; or
 timeout of 0 gives none. The presenter runs right after each hand-over, or late (when the render thread waits for it), or not
 at all (stuck). Each platform's side of the source's _WIN32 lines is compiled on its own.
 
-On by default with AMD's own driver on Windows, off with every other driver (device_policy.h's acquire_ahead, whose rule
-tests/test_device_policy.py checks on its made-up PCs); RX_VK_ACQUIRE_AHEAD=0 or =1 is read over it (device_policy_env). Each
-platform side runs six ways: the default off (another driver) and on (AMD's Windows driver), each with the switch unset, =0
-and =1. Checked:
+On by default with every driver (device_policy.h's acquire_ahead, which tests/test_device_policy.py checks on its made-up
+PCs); RX_VK_ACQUIRE_AHEAD=0 or =1 is read over it (device_policy_env). Each platform side runs six ways: a policy that says
+off (none does now; kept so the off path stays checked) and the default on, each with the switch unset, =0 and =1. Checked:
 
 - off: one acquire in each present, on the render thread, before its copy, waited for there (#1458's order); none on the
   presenter;
@@ -358,7 +357,7 @@ int main() {
         for (const std::string& l : logs)
             if ((l.rfind("vk: acquire ahead: on", 0) == 0 || l.rfind("vk: acquire ahead: off", 0) == 0) && !said++) first = &l;
         const char* want = dev.policy.by_switch ? (on ? "vk: acquire ahead: on: " : "vk: acquire ahead: off: ")
-                           : on ? "vk: acquire ahead: on by default with AMD's Windows driver"
+                           : on ? "vk: acquire ahead: on by default:"
                                 : "vk: acquire ahead: off by default with this driver";
         if (said != 1) problem("the first present's line on which way acquire ahead went is not said once");
         else if (first->rfind(want, 0) != 0) problem("the first present's line does not say which way it went, and why");
@@ -608,24 +607,24 @@ BROKEN = [
     ("the present's wait for a hidden window's image not bounded at 250 ms (30 s)",
      "constexpr uint64_t kImageFreeNs = 250000000ull;",
      "constexpr uint64_t kImageFreeNs = 30000000000ull;"),
-    ("the policy ignored: on with every driver (another driver's default, unset)",
+    ("the policy ignored: on though the policy says off (unset)",
      "        const bool v = dev.policy.acquire_ahead;",
      "        const bool v = true;",
      ((False, None),)),
-    ("the policy ignored: off with AMD's Windows driver (its default, unset)",
+    ("the policy ignored: off with the default on (unset)",
      "        const bool v = dev.policy.acquire_ahead;",
      "        const bool v = false;",
      ((True, None),)),
-    ("the image-wait counter with the switch off (another driver's default, unset)",
+    ("the image-wait counter with the switch off (a policy that says off, unset)",
      "const bool image_count = acquire_ahead_counted();",
      "const bool image_count = true;",
      ((False, None),)),
-    ("the image-wait counter by AMD's default too, not only with =1 (its default, unset)",
+    ("the image-wait counter by the default too, not only with =1 (unset)",
      "acquire_ahead_on() && dev.policy.set(Sw::acquire_ahead);",
      "acquire_ahead_on();",
      ((True, None),)),
-    ("the first present's line not saying the default went on by the driver (AMD's default, unset)",
-     '"vk: acquire ahead: on by default with AMD\'s Windows driver: the next image asked for right after each present "',
+    ("the first present's line not saying the default went on (unset)",
+     '"vk: acquire ahead: on by default: the next image asked for right after each present "',
      '"vk: acquire ahead: on: the next image asked for right after each present "',
      ((True, None),)),
 ]
@@ -674,7 +673,7 @@ def fixture(replay, windows, mode):
             + platform_side(ahead, windows) + presenter + "\n" + body)
 
 
-# (the driver's default: off, another driver's; on, AMD's own on Windows), and RX_VK_ACQUIRE_AHEAD over it (None: unset)
+# (the policy's default: off, which no driver has now; on, every driver's), and RX_VK_ACQUIRE_AHEAD over it (None: unset)
 MODES = [(False, None), (False, "0"), (False, "1"), (True, None), (True, "0"), (True, "1")]
 
 

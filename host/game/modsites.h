@@ -55,6 +55,10 @@ void hos_modsite_enable(uint32_t slot, int on);
 /* A data rule's factor (0 off), one atomic store of the float's bits */
 void hos_modsite_value_set(uint32_t slot, float v);
 
+/* The guest context (a Ctx *) of the visit the handler is called for, on this thread; NULL outside one. A native mod's
+   listener reads its registers (host/modapi/native.c) */
+void *hos_modsite_context(void);
+
 /* The register helpers hos_modsite_call uses, for its tests: a value as the type reads it from the register's 64 bits,
    and the 64 bits a register holds after the value is written back to it (a w or s write clears the upper bits) */
 uint64_t hos_modsite_arg_read(uint8_t type, uint64_t reg);

@@ -153,6 +153,11 @@ typedef struct {
        and accepted as an ExeFS patch is, and built into the game; held back whole while the game is not built with it */
     int sites;
     int sites_waiting;                      /* on and accepted, and the game is not built with its sites as they are now */
+    /* (longshot, the unsafe tier: nx2/native_mods.py, host/modapi/native.c) a manifest mod folder with a native/ folder: C or
+       C++ the build compiles into a library of its own, hashed and accepted with its sites.toml as one code, held back whole
+       while the game folder has no library built from it as it is now */
+    int native;
+    int native_waiting;                     /* on and accepted, and its library is not built from its code as it is now */
 } Mod;
 static Mod *mods;
 static int nmods, cap_mods;
@@ -428,6 +433,8 @@ static void find_mods(const char *dir, const char *name, int depth) {
             snprintf(probe, sizeof probe, "%s\\sites.toml", dir);
             const DWORD at = GetFileAttributesA(probe);
             m->sites = at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY);
+            snprintf(probe, sizeof probe, "%s\\native", dir);
+            m->native = dir_exists(probe);
         }
         return;
     }
@@ -711,6 +718,84 @@ static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const 
 static int listable(const char *name) { return !strpbrk(name, "\t\r\n") && mods_list_utf8(name); }
 static int code_hashed(const Mod *m) { return !strncmp(m->code, "fnv1a64:", 8); }
 
+/* (longshot, the unsafe tier) A manifest mod's code files: its sites.toml (its own hook sites) and every file of its native/
+   folder (native source mods: sources, headers, vendored code), as '/'-separated names under the mod's folder; names with a
+   leading '.' left out at every depth (an editor's files), at most NATIVE_DEPTH folders deep and NATIVE_FILES files (more:
+   no hash). nx2/mod_sites.py code_files is the same list */
+#define NATIVE_DEPTH 8
+#define NATIVE_FILES 1024
+#define SITES_TABLE_MAX (1ll << 20)   /* (nx2/mod_sites.py TABLE_MAX) */
+static int native_files(const char *root, const char *rel, int depth, char ***names, int *n, int *named) {
+    char pat[MAX_PATH];
+    snprintf(pat, sizeof pat, "%s\\%s\\*", root, rel);
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return 1;
+    int ok = 1;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char sub[MAX_PATH];
+        if (snprintf(sub, sizeof sub, "%s/%s", rel, fd.cFileName) >= (int)sizeof sub) { ok = 0; break; }
+        *named &= listable(fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (depth + 1 >= NATIVE_DEPTH || !native_files(root, sub, depth + 1, names, n, named)) { ok = 0; break; }
+            continue;
+        }
+        if (*n >= NATIVE_FILES) { ok = 0; break; }
+        char **grown = (char **)realloc(*names, sizeof **names * (size_t)(*n + 1));
+        if (!grown || !(grown[*n] = _strdup(sub))) { if (grown) *names = grown; ok = 0; break; }
+        *names = grown, (*n)++;
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+    return ok;
+}
+
+static void manifest_code_hash(Mod *m) {
+    char **names = NULL;
+    int n = 0, named = 1, ok = 1;
+    if (m->native) ok = native_files(m->path, "native", 0, &names, &n, &named);
+    if (ok && m->sites) {
+        char **grown = (char **)realloc(names, sizeof *names * (size_t)(n + 1));
+        if (grown && (grown[n] = _strdup("sites.toml")) != NULL) names = grown, n++;
+        else ok = 0, names = grown ? grown : names;
+    }
+    qsort(names, (size_t)n, sizeof *names, name_cmp);   /* ("native/..." before "sites.toml": the bytes' order) */
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (int i = 0; i < n && ok && named; i++) {
+        char path[MAX_PATH];
+        snprintf(path, sizeof path, "%s/%s", m->path, names[i]);
+        for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
+        FILE *in = fopen(path, "rb");
+        long long size = -1;
+        if (in && !_fseeki64(in, 0, SEEK_END)) size = _ftelli64(in), _fseeki64(in, 0, SEEK_SET);
+        const long long cap = strcmp(names[i], "sites.toml") ? CODE_FILE_MAX : SITES_TABLE_MAX - 1;
+        if (size < 0 || size > cap) {
+            if (in) fclose(in);
+            ok = 0;
+            break;
+        }
+        for (const char *c = names[i];; c++) {   /* (its name and the 0 after it) */
+            h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
+            if (!*c) break;
+        }
+        for (int b = 0; b < 8; b++) h = (h ^ (uint8_t)((unsigned long long)size >> (8 * b))) * 0x100000001b3ull;
+        uint8_t buf[1 << 14];
+        size_t got;
+        long long seen = 0;
+        while ((got = fread(buf, 1, sizeof buf, in)) > 0) {
+            for (size_t k = 0; k < got; k++) h = (h ^ buf[k]) * 0x100000001b3ull;
+            seen += (long long)got;
+        }
+        fclose(in);
+        if (seen != size) ok = 0;
+    }
+    for (int i = 0; i < n; i++) free(names[i]);
+    free(names);
+    if (!named) snprintf(m->code, sizeof m->code, "unnamed");
+    else if (ok && n) snprintf(m->code, sizeof m->code, "fnv1a64:%016llx", (unsigned long long)h);
+    else snprintf(m->code, sizeof m->code, "unreadable");
+}
+
 /* The hash of a mod's code, as mods.json's "accepted" keeps it and nx2/exefs_patches.py code_hash makes it: FNV-1a (64-bit)
    over each code file of its exefs folder (a patch file, .ips or .pchtxt; a code module, subsdk*: any case), in the order of
    their names' bytes, each as its name's bytes, a 0 byte, its size (8 bytes, little-endian) and its bytes. "fnv1a64:" and 16
@@ -719,30 +804,8 @@ static int code_hashed(const Mod *m) { return !strncmp(m->code, "fnv1a64:", 8); 
    can change the mod's files can change mods.json too. It says only that the code is the one the player accepted */
 static void code_hash(Mod *m) {
     m->code[0] = 0, m->code_patches = m->code_modules = 0;
-    if (m->sites) {   /* (longshot) a manifest mod's own sites: its sites.toml is its code (nx2/mod_sites.py code_hash) */
-        char path[MAX_PATH];
-        snprintf(path, sizeof path, "%s/sites.toml", m->path);
-        for (char *p = path; *p; p++) if (*p == '\\') *p = '/';
-        FILE *in = fopen(path, "rb");
-        long long size = -1;
-        if (in && !_fseeki64(in, 0, SEEK_END)) size = _ftelli64(in), _fseeki64(in, 0, SEEK_SET);
-        uint64_t h = 0xcbf29ce484222325ull;
-        int ok = in && size >= 0 && size < (1ll << 20);
-        for (const char *c = "sites.toml";; c++) {
-            h = (h ^ (uint8_t)*c) * 0x100000001b3ull;
-            if (!*c) break;
-        }
-        for (int b = 0; ok && b < 8; b++) h = (h ^ (uint8_t)((unsigned long long)size >> (8 * b))) * 0x100000001b3ull;
-        long long seen = 0;
-        uint8_t buf[1 << 14];
-        size_t got;
-        while (ok && (got = fread(buf, 1, sizeof buf, in)) > 0) {
-            for (size_t k = 0; k < got; k++) h = (h ^ buf[k]) * 0x100000001b3ull;
-            seen += (long long)got;
-        }
-        if (in) fclose(in);
-        if (ok && seen == size) snprintf(m->code, sizeof m->code, "fnv1a64:%016llx", (unsigned long long)h);
-        else snprintf(m->code, sizeof m->code, "unreadable");
+    if (m->sites || m->native) {   /* (longshot) a manifest mod's own code: sites.toml and native/ (nx2/mod_sites.py code_hash) */
+        manifest_code_hash(m);
         return;
     }
     if (!m->exefs) return;
@@ -888,7 +951,7 @@ static int check_code(char (*ids)[MAX_PATH + 8]) {
         }
         m->asks = 1, m->code_changed = has >= 0;
         hos_log("mods: %s: off: it changes the game's code (%s%d patch file%s, %d code module%s) and %s: the Mods tab asks first",
-                m->name, m->sites ? "its own hook sites, sites.toml; " : "", m->code_patches, m->code_patches == 1 ? "" : "s",
+                m->name, m->native ? "its native code, native/; " : m->sites ? "its own hook sites, sites.toml; " : "", m->code_patches, m->code_patches == 1 ? "" : "s",
                 m->code_modules, m->code_modules == 1 ? "" : "s",
                 !strcmp(m->code, "unnamed") ? "its folder's name or a code file's name is not UTF-8 text or holds a tab or a line "
                                               "break, so it cannot be accepted"
@@ -2097,6 +2160,35 @@ static void sites_status(const char *game_dir) {
     }
 }
 
+/* (longshot, the unsafe tier: nx2/native_mods.py, host/modapi/native.c) the game folder's native_mods.txt read when a manifest
+   mod has a native/ folder (nothing read otherwise: parity gate 5), and each such mod that is on and accepted whose library
+   the build did not make from its code as it is now held back whole: a mod with its script and without its native code is a
+   broken mod. The Mods tab says why: a build takes it, or the compiler's first error lines */
+static void native_status(const char *game_dir) {
+    int any = 0;
+    for (int i = 0; i < nmods; i++) any |= mods[i].native && mods[i].id;
+    if (!any) return;
+    modrt_native_read(game_dir);
+    for (int i = 0; i < nmods; i++) {
+        Mod *m = &mods[i];
+        if (!m->native || !m->id || m->asks || !m->enabled) continue;
+        char why[1200];
+        if (modrt_native_built(m->id, m->code, why, sizeof why)) continue;
+        m->native_waiting = !strncmp(why, "waits", 5);
+        modrt_hold(m->id, why);
+    }
+}
+
+/* (longshot) each native mod the resolver loads, on and accepted, opened and its entry called, before any script starts */
+static void native_start(void) {
+    int any = 0;
+    for (int i = 0; i < nmods; i++) {
+        const Mod *m = &mods[i];
+        if (m->native && m->id && m->enabled && !m->asks && modrt_loads(m->id)) any |= modrt_native_load(m->id, m->path);
+    }
+    if (any) modrt_native_begin();
+}
+
 /* (longshot) the manifest mods, in the list's order, with their entries' pinned version and grants, to the loader, which
    decides what loads and what starts (host/modapi/modrt.h). Nothing when there are none */
 /* (longshot) The system mods (docs/modding/system-mods.md): those the loader found in the game folder's system_mods/ and the
@@ -2208,7 +2300,9 @@ void hos_mods_init(const char *image_path) {
     read_state();
     put_systems();
     sites_status(game_dir);   /* (longshot, the unsafe tier: a mod whose sites are not what the game was built with is held back) */
+    native_status(game_dir);  /* (the same for a native mod's library) */
     resolve_manifests();
+    native_start();           /* (native code first: a script may call it from its entry) */
     find_sizes();
     for (int i = 0; i < nmods; i++) mods[i].start_enabled = mods[i].enabled;
     start_key = state_key();
@@ -2282,6 +2376,19 @@ static void mod_text(Mod *m) {
         if (m->romfs && m->start_enabled && modrt_loads(m->id)) {
             const size_t n = strlen(m->detail);
             snprintf(m->detail + n, sizeof m->detail - n, " RomFS: %d file%s.", m->files, m->files == 1 ? "" : "s");
+        }
+        if (m->native) {   /* (the unsafe tier's strongest step: its native code, in the same words everywhere) */
+            char rest[sizeof m->detail];
+            snprintf(rest, sizeof rest, "%s", m->detail);
+            snprintf(m->detail, sizeof m->detail, "Unsafe, native code: runs as you, with full access to your PC, only for mods "
+                     "whose source you trust. %s", strncmp(rest, "Unsafe", 6) ? rest : strchr(rest, '.') ? strchr(rest, '.') + 1 : "");
+            const size_t n = strlen(m->note);
+            if (m->asks)
+                snprintf(m->note + n, sizeof m->note - n, "%s%s Off until you accept its warning: turn it on to read it.",
+                         n ? " " : "", m->code_changed ? "Its native code has changed since you accepted it." :
+                         "It brings C or C++ the build compiles for your PC.");
+            else if (m->start_enabled && modrt_native_running(m->id))
+                snprintf(m->note + n, sizeof m->note - n, "%sIts native code runs.", n ? " " : "");
         }
         if (m->sites) {   /* (the unsafe tier: its own sites, in the same words everywhere) */
             size_t n = strlen(m->detail);
@@ -2496,6 +2603,8 @@ static void edit_one(int i, int op) {
         hos_log("mods: %s switched %s (%s)", mods[i].name, op ? "on" : "off", live ? "at once" : "at the next start");
         write_state();
         if (live) modrt_switch(mods[i].id, op);
+        /* (a native mod's callbacks stop, or are called again, now: its library stays loaded) */
+        if (mods[i].native && mods[i].id) modrt_native_set_enabled(mods[i].id, op);
         return;
     } else {
         const int j = op == 2 ? i - 1 : i + 1;
@@ -2517,6 +2626,20 @@ int hos_mod_code(int i, const char **warning) {
     if (i < 0 || i >= nmods || !mods[i].asks) return 0;
     const Mod *m = &mods[i];
     char what[160];
+    if (m->native) {   /* (longshot, the unsafe tier's strongest step: native code; spec 8.6) */
+        snprintf(text, sizeof text,
+                 "%sThis mod brings native code: C or C++ that the build compiles on this PC and the game runs. It runs as you, "
+                 "with full access to your PC: your files, your network, your other programs, and the game. Longshot cannot "
+                 "check, limit or stop it. Only a mod whose source you trust is safe: read its native folder, or trust its "
+                 "author. Accept turns it on; its code is compiled at the next build (Rebuild for mods). You are asked again "
+                 "if its code changes.", m->code_changed ? "Its native code has changed since you accepted it. " : "");
+        if (strncmp(m->code, "fnv1a64:", 8))
+            snprintf(text, sizeof text, "This mod brings native code (its native folder%s), and a file of it cannot be read now, "
+                     "is too large, has a name that is not UTF-8 text, or there are too many, so it cannot be accepted. Check "
+                     "the files, then start the game again.", m->sites ? " and its sites.toml" : "");
+        *warning = text;
+        return 1;
+    }
     if (m->sites) {   /* (longshot, the unsafe tier: its own hook sites) */
         snprintf(text, sizeof text,
                  "%sThis mod hooks the game's own code at places Longshot never named (its sites.toml), and its script runs "
@@ -2569,7 +2692,8 @@ int hos_mod_code(int i, const char **warning) {
 int hos_mod_build(int i) {
     if (i < 0 || i >= nmods) return 0;
     const Mod *m = &mods[i];
-    if (m->enabled && m->sites) return m->sites_waiting || m->accept_save;   /* (longshot: its own sites, accepted since) */
+    if (m->enabled && (m->sites || m->native))   /* (longshot: its own sites or native code, accepted since) */
+        return m->sites_waiting || m->native_waiting || m->accept_save;
     if (m->enabled) return m->exefs_waiting > 0 || m->module_files > m->module_built + m->module_left || m->order_waits;
     return m->exefs_built > m->exefs_switched || m->module_built > 0 || m->exefs_old > 0 || m->module_old > 0;
 }

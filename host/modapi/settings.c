@@ -138,6 +138,15 @@ int modrt_setting_keybind(const char *mod, const char *setting, char *key, size_
     return 1;
 }
 
+/* (native source mods: host/modapi/native.c) The declared setting's value now as JSON text (malloc'd) into *json: 1; 0 when
+   the mod declares no such setting, -1 out of memory */
+int modrt_setting_value(const char *mod, const char *setting, char **json) {
+    const ModSetting *s = find(modrt_manifest(mod), setting, strlen(setting), NULL);
+    if (!s) return 0;
+    *json = value_of(mod, s, NULL);
+    return *json ? 1 : -1;
+}
+
 lsapi_status lsapi_impl_settings_get(lsapi_ctx *ctx, lsapi_str id, lsapi_json *out) {
     static char *held;   /* (valid until the next call: the adapter copies it into the script's at once) */
     *out = (lsapi_json){"null", 4};

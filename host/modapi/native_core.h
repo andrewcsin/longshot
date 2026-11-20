@@ -1,0 +1,85 @@
+/* Native source mods' loader and registry (Modding API spec 8.6; modapi/native/longshot_native.h is the mods' side,
+   docs/modding/native.md the authors' guide).
+
+   The core is what does not depend on the game: opening a mod's library (dlopen, LoadLibraryExW with a UTF-8 path made
+   wide), asking its entry for the version it was built against and refusing another major, calling the entry once with the
+   table, the registrations the entry makes (frame and update callbacks, shutdown callbacks, functions for the mod's
+   JavaScript), calling them gated by each mod's switch and timed against the script budgets, the values between JSON text
+   and LsnValue, and the guest memory calls with their range check. host/modapi/native.c is the game's half: which mods are
+   built and accepted (native_mods.txt), the frame phases, the hook sites, the settings, longshot/native.
+
+   Self-contained apart from four functions of the host's (the log, the clock and the memory map's hos_mem_part and copies),
+   which tests/native_mods_test.c stands in for. */
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#include "../../modapi/native/longshot_native.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define LSN_CORE_MODS 64          /* native mods at once */
+#define LSN_CORE_CALLBACKS 16     /* frame, update or shutdown callbacks of one mod, each */
+#define LSN_CORE_FNS 128          /* exported functions of one mod */
+#define LSN_CORE_NAME 64          /* bytes of an exported function's name, with its NUL */
+#define LSN_CORE_RESULT_MAX ((size_t)256 << 10)   /* bytes of a function's result as JSON (api.toml [value] bytes) */
+#define LSN_CORE_CALLBACK_WARN_NS 5000000LL   /* one callback: the script budget (modrt_internal.h MODRT_CALLBACK_NS) */
+#define LSN_CORE_FRAME_WARN_NS 2000000LL      /* one mod's frame (MODRT_MOD_FRAME_WARN_NS) */
+#define LSN_CORE_WARN_EVERY_NS 10000000000LL
+#define LSN_CORE_LOG_LINES 100    /* a second, a mod (MODRT_LOG_LINES) */
+
+enum { LSN_POINT_FRAME = 0, LSN_POINT_UPDATE = 1 };
+
+/* The host's (hos.h, host/hos_mem_part.h); the test stands in for them */
+void hos_log_at(int level, const char *fmt, ...);
+int64_t hos_now_ns(void);
+
+/* A mod's library opened and its entry asked for its version: the mod (not started), or NULL with why. id and dir are
+   copied; lib is the library's path (UTF-8) */
+LsnMod *lsn_core_open(const char *id, const char *dir, const char *lib, char *why, size_t cap);
+/* Its entry called with the table (registrations taken while it runs): 1, or 0 with why (its registrations dropped, the mod
+   never called again) */
+int lsn_core_start(LsnMod *m, const LsnApi *api, char *why, size_t cap);
+/* The table's members the core implements: version, size, mod_id, mod_dir, log, on_frame, on_update, on_shutdown,
+   export_fn, mem_read, mem_write. The others are left as they are (the host's: sites, settings) */
+void lsn_core_api_base(LsnApi *t);
+
+/* The mods, in the order they were opened */
+int lsn_core_count(void);
+LsnMod *lsn_core_at(int i);
+LsnMod *lsn_core_find(const char *id);
+const char *lsn_core_id(const LsnMod *m);
+/* Whether it started (its entry returned LSN_OK), and whether its switch is on (it is called): any thread */
+int lsn_core_started(const LsnMod *m);
+int lsn_core_enabled(const LsnMod *m);
+void lsn_core_set_enabled(LsnMod *m, int on);
+/* 1 while its entry runs: registrations are taken only then */
+int lsn_core_registering(const LsnMod *m);
+
+/* The frame point's callbacks (LSN_POINT_*), mods in their order, each mod's in the order it registered: main thread */
+void lsn_core_tick(int point, int64_t frame, double dt);
+/* Every shutdown callback, once (later calls do nothing) */
+void lsn_core_shutdown(void);
+/* A callback's time, measured by its caller (a site's): the warning past the budget, naming the mod. Any thread */
+void lsn_core_timed(LsnMod *m, int64_t ns, const char *what);
+
+/* A function of mod_id's called with args_json (a JSON array of null, booleans, numbers, strings and arrays of them):
+   LSN_OK with *result_json (malloc'd, NUL-terminated) and its length; LSN_E_UNKNOWN (no such mod, or function, or the mod
+   is off), LSN_E_ARGUMENT (the arguments are not such an array), LSN_E_LIMIT (its result is too large), LSN_E_FAILED (it
+   said so, or its result is not a value): why says what. Main thread */
+LsnStatus lsn_core_call(const char *mod_id, const char *name, const char *args_json, size_t args_len, char **result_json,
+                        size_t *result_len, char *why, size_t cap);
+
+/* A value as JSON text into a buffer the core grows: 1, or 0 with why (not a value: a type out of range, a number not
+   finite, a string not UTF-8 or with a NUL, too deep or too many items, past limit bytes) */
+int lsn_value_json(const LsnValue *v, char **out, size_t *len, size_t limit, char *why, size_t cap);
+
+/* The range check of mem_read and mem_write: LSN_OK when [addr, addr + len) is not empty, does not wrap, and lies wholly in
+   one part of the game's memory that may be read (write: written); LSN_E_RANGE else */
+LsnStatus lsn_core_mem_check(uint64_t addr, uint64_t len, int write);
+
+#ifdef __cplusplus
+}
+#endif

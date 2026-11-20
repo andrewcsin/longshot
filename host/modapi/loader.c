@@ -547,6 +547,15 @@ void modrt_hold(const char *id, const char *why) {
     snprintf(r->held, sizeof r->held, "%s", why && *why ? why : "held back");
 }
 
+void modrt_refuse(const char *id, const char *why) {
+    Row *r = row_of(id);
+    if (!r) return;
+    snprintf(r->held, sizeof r->held, "%s", why && *why ? why : "refused");
+    const int st = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+    if (st == ROW_PENDING) npending--;
+    if (st == ROW_PENDING || st == ROW_CONTENT || st == ROW_WAITS) set_state(r, ROW_HELD, "%s", r->held);
+}
+
 /* ---- deciding ---- */
 
 static const char *off_text(int reason) {

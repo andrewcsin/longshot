@@ -75,6 +75,7 @@ extern const char hos_main_build_id[];  /* gen/hos_image.c: the game's main buil
 /* (the unsafe tier: memory.c, hooks.c) the game's memory by parts (host/hos_mem.c), the RomFS the game is served
    (host/romfs_layers.c, host/nn_fs.c), and the mods' site slots (host/game/modsites.c, through host/game/modsites.h) */
 #include "hos_mem_part.h"
+#include "game/modsites.h"
 extern const char *hos_romfs_dir;
 int hos_romfs_resolve(const char *rel, char *out, size_t cap);
 
@@ -708,6 +709,19 @@ void modrt_hooks_frame(void);
 void modrt_hooks_gone(ModRt *m);
 /* (bindings.c) A kept callback's function: a new reference, or JS_UNDEFINED when it is gone */
 JSValue modrt_callback_fn(ModRt *m, uint32_t cb);
+
+/* ---- native source mods (native.c, native_core.c): what the script runtime's files reach of them ---- */
+
+/* (hooks.c) a native listener's slot of a mod's own site: native.c's visit, set when the first native mod listens */
+extern int (*modrt_native_visit)(HosModsiteVisit *v, int *write_back);
+extern uint8_t modrt_native_slot[HOS_MODSITES];
+/* (hooks.c) the mod's own site of that name taken for its native code: 1 with its slot and shape, 0 with why */
+int modrt_sites_take_native(const char *id, const char *name, int *slot, int *worker, int *answers, int *nargs, char *why,
+                            size_t cap);
+/* (settings.c) a declared setting's value now as JSON text (malloc'd): 1, 0 no such setting, -1 out of memory */
+int modrt_setting_value(const char *mod, const char *setting, char **json);
+/* (services.c) longshot/native's call, native.c's when a native mod loads (NULL: none does, every call is a ModCallError) */
+extern lsapi_status (*modrt_native_call)(lsapi_ctx *ctx, lsapi_str name, lsapi_json args, lsapi_json *out);
 
 /* ---- actors (actors.c) ---- */
 

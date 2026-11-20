@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "686ecbf59afc6bffdd761495c430fceccdfd68261ba5cfeff8b124887301cac2",
+ "schemaSha256": "85adeee65dafb9b52ceab129b788b2cbeec617b21230918389e6d2c577222677",
  "version": "0.1",
  "modules": [
   {
@@ -153,6 +153,13 @@
   {
    "name": "longshot/hooks",
    "namespace": "hooks",
+   "reserved": false,
+   "js": false,
+   "source": null
+  },
+  {
+   "name": "longshot/native",
+   "namespace": "native",
    "reserved": false,
    "js": false,
    "source": null
@@ -489,6 +496,14 @@
    "since": "0.1",
    "host": null,
    "system": false
+  },
+  {
+   "name": "native",
+   "risk": "unsafe",
+   "told": "Runs its own compiled code on your PC, as you, with full access to your files, your network and the game: only for mods whose source you trust",
+   "since": "0.1",
+   "host": "the build compiles the mod's native/ folder (nx2/native_mods.py) and the game loads it (host/modapi/native.c)",
+   "system": false
   }
  ],
  "features": [
@@ -759,6 +774,14 @@
   {
    "name": "mods",
    "kind": "module"
+  },
+  {
+   "name": "native",
+   "kind": "namespace"
+  },
+  {
+   "name": "native.call",
+   "kind": "function"
   },
   {
    "name": "net",
@@ -6977,6 +7000,68 @@
       "PermissionError",
       "NotAvailableError",
       "UnknownNameError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
+   "name": "native",
+   "module": "longshot/native",
+   "parent": null,
+   "member": "native",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "call",
+     "path": "native.call",
+     "permission": "none",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "native.call",
+     "params": [
+      {
+       "name": "name",
+       "type": {
+        "kind": "string"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      },
+      {
+       "name": "args",
+       "type": {
+        "kind": "value"
+       },
+       "variadic": false,
+       "structured": true,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "value"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "NotAvailableError",
+      "ModCallError",
+      "LimitError"
      ],
      "interface": null,
      "handle": null,

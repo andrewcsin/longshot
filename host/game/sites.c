@@ -23,14 +23,14 @@ _Thread_local uint64_t hos_site_callee;
 #undef HOS_VALUE
 #undef HOS_TABLE
 
-typedef struct {
-    const char *name;
-    volatile uint8_t *on;
-    HosSiteFn volatile *fn;
-} Site;
+/* ---- taps: the native source mods' listeners (host/modapi/native.c), told before the site's own callback ----
 
-static const Site sites[] = {
-#define HOS_SITE(id, name) {name, &hos_site_on_##id, &hos_site_fn_##id},
+   A site that has none is as before: its slot holds its owner's callback (the engine's, or the one hos_site_set gave). A
+   tapped site's slot holds its dispatcher for good (a native mod is never unloaded), which calls the tap handler with the
+   site's index, then the owner's callback, whose answer is the site's: the owner's is kept apart, in owner_fn, and
+   hos_site_set changes that one. With no tap, nothing here is reached (parity gate 5) */
+enum {
+#define HOS_SITE(id, name) SITE_I_##id,
 #define HOS_SITE_ENGINE(id, name, fn) HOS_SITE(id, name)
 #define HOS_VALUE(id, name, type, symbol)
 #define HOS_TABLE(id, name, symbol)
@@ -39,7 +39,57 @@ static const Site sites[] = {
 #undef HOS_SITE_ENGINE
 #undef HOS_VALUE
 #undef HOS_TABLE
-    {NULL, NULL, NULL}
+    SITE_I_COUNT
+};
+static HosSiteFn volatile owner_fn[SITE_I_COUNT + 1] = {
+#define HOS_SITE(id, name) NULL,
+#define HOS_SITE_ENGINE(id, name, fn) fn,
+#define HOS_VALUE(id, name, type, symbol)
+#define HOS_TABLE(id, name, symbol)
+#include "sites.def"
+#undef HOS_SITE
+#undef HOS_SITE_ENGINE
+#undef HOS_VALUE
+#undef HOS_TABLE
+    NULL
+};
+static uint8_t tapped[SITE_I_COUNT + 1];
+static HosSiteTapFn volatile tap_handler;
+
+static int dispatch(int i, Ctx *A64_NOESC c) {
+    const HosSiteTapFn t = __atomic_load_n(&tap_handler, __ATOMIC_ACQUIRE);
+    if (t) t(i, c);
+    const HosSiteFn o = __atomic_load_n(&owner_fn[i], __ATOMIC_ACQUIRE);
+    return o ? o(c) : 0;
+}
+#define HOS_SITE(id, name) static int tap_##id(Ctx *A64_NOESC c) { return dispatch(SITE_I_##id, c); }
+#define HOS_SITE_ENGINE(id, name, fn) HOS_SITE(id, name)
+#define HOS_VALUE(id, name, type, symbol)
+#define HOS_TABLE(id, name, symbol)
+#include "sites.def"
+#undef HOS_SITE
+#undef HOS_SITE_ENGINE
+#undef HOS_VALUE
+#undef HOS_TABLE
+
+typedef struct {
+    const char *name;
+    volatile uint8_t *on;
+    HosSiteFn volatile *fn;
+    HosSiteFn tap;
+} Site;
+
+static const Site sites[] = {
+#define HOS_SITE(id, name) {name, &hos_site_on_##id, &hos_site_fn_##id, tap_##id},
+#define HOS_SITE_ENGINE(id, name, fn) HOS_SITE(id, name)
+#define HOS_VALUE(id, name, type, symbol)
+#define HOS_TABLE(id, name, symbol)
+#include "sites.def"
+#undef HOS_SITE
+#undef HOS_SITE_ENGINE
+#undef HOS_VALUE
+#undef HOS_TABLE
+    {NULL, NULL, NULL, NULL}
 };
 
 static const Site *find(const char *name) {
@@ -51,6 +101,9 @@ static const Site *find(const char *name) {
 int hos_site_set(const char *name, HosSiteFn fn) {
     const Site *s = find(name);
     if (!s) return 0;
+    const int i = (int)(s - sites);
+    __atomic_store_n(&owner_fn[i], fn, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&tapped[i], __ATOMIC_ACQUIRE)) return 1;   /* (its dispatcher stays, and calls fn from now on) */
     if (fn) {   /* (the slot first, then the flag: a hook that sees the flag sees this callback or the one before) */
         *s->fn = fn;
         __atomic_store_n(s->on, 1, __ATOMIC_RELEASE);
@@ -63,7 +116,29 @@ int hos_site_set(const char *name, HosSiteFn fn) {
 
 HosSiteFn hos_site_get(const char *name) {
     const Site *s = find(name);
+    if (s && __atomic_load_n(&tapped[s - sites], __ATOMIC_ACQUIRE)) {
+        const HosSiteFn o = __atomic_load_n(&owner_fn[s - sites], __ATOMIC_ACQUIRE);
+        return o ? o : hos_site_none;
+    }
     return s ? (*s->on ? *s->fn : hos_site_none) : NULL;
+}
+
+int hos_site_index(const char *name) {
+    const Site *s = find(name);
+    return s ? (int)(s - sites) : -1;
+}
+
+void hos_site_tap_handler(HosSiteTapFn fn) { __atomic_store_n(&tap_handler, fn, __ATOMIC_RELEASE); }
+
+int hos_site_tap(int i) {
+    if (i < 0 || i >= SITE_I_COUNT) return 0;
+    const Site *s = &sites[i];
+    if (__atomic_exchange_n(&tapped[i], 1, __ATOMIC_ACQ_REL)) return 1;
+    /* (the owner's callback is in owner_fn already; the dispatcher first, then the flag: a hook that sees the flag calls the
+       dispatcher or the owner's callback, never nothing) */
+    *s->fn = s->tap;
+    __atomic_store_n(s->on, 1, __ATOMIC_RELEASE);
+    return 1;
 }
 
 int hos_site_count(void) { return (int)(sizeof sites / sizeof sites[0]) - 1; }

@@ -107,6 +107,7 @@ ignored**, so a tool can keep its own data in the file. Everything else is check
 | `saves` | string | no | `"shared"` | `"shared"` or `"separate"`: whether the mod's saves are the game's own slots or a set of their own |
 | `settings` | array of objects | no | `[]` | Declared settings, at most 64: each an object with an `id`, a `type` (`toggle`, `choice`, `slider`, `number`, `text`, `keybind`, `color`), a `label` and its type's fields, checked as [the settings guide](settings.md#declaring-them) says. One that breaks a rule refuses the manifest, naming the setting |
 | `defaultLanguage` | string | no | none | Which of the mod's languages fills in the others, a code like `"USen"` (two capitals, two lower-case letters) |
+| `native` | object | no | none | A native source mod's sources in its `native/` folder ([Native source mods](native.md)): `entry`, the source that holds `LSN_MOD_MAIN` (a `.c`, `.cc`, `.cpp` or `.cxx` path inside `native/`), and `std` (`c11`, `c17`, `c23`, `c++17`, `c++20`, `c++23`; default `c17`), the entry's language. Read by the build (`nx2/native_mods.py`), which also needs the permission `native`; the game's reader ignores it |
 | `sites` | array | no | none | Kept for the spec's inline form of a mod's own sites; not read yet. A mod's own hook sites are its `sites.toml` beside `mod.json`, with the permission `hooks.unsafe` ([Unsafe mods](unsafe.md)) |
 | `replaces` | string or array of strings | no | none | Ids this mod used to have (after a rename or a transfer), so settings and saves carry over. Not its own id |
 
@@ -210,6 +211,7 @@ Permission names are the API's, listed with what the player is told in the permi
 | `romfs.read`, `save.flags` | read the game's files / change the save's format |
 | `net:*`, `net.lan`, `romfs.provide` | any server / your home network / game files made at run time |
 | `memory.read`, `memory.write`, `hooks.unsafe`, `exefs` | full access to the running game: **unsafe** |
+| `native` | its own C or C++ in `native/`, compiled by the player's build, runs as the player: full access to the PC, **unsafe** ([Native source mods](native.md)) |
 
 An unknown permission refuses the manifest: a mod never silently runs without something it asked for.
 

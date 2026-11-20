@@ -147,7 +147,7 @@ static const char *const PERMISSIONS[] = {
     "gfx.world", "gfx.textures", "audio", "storage", "content.patch", "session",
     "state.write", "actors.write", "items.grant", "input.write", "camera.write", "gfx.shader",
     "romfs.read", "save.flags", "net:*", "net.lan", "romfs.provide",
-    "memory.read", "memory.write", "hooks.unsafe", "exefs",
+    "memory.read", "memory.write", "hooks.unsafe", "exefs", "native",
     /* (longshot) system-only: a manifest may name them, and the loader refuses every mod but Longshot's own system mods that
        does (docs/modding/system-mods.md) */
     "mods.inspect", "mods.control"};

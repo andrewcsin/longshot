@@ -6,8 +6,8 @@
   lifted and names no address of it (so the lift keeps its locals); its two label splices are made here with the
   patch's own splice code from a table of this test's (WALK_UNWIRED), so that code and the host's body stay tested. A
   leaf that is not wired is held the same way (LEAVES_UNWIRED).
-- the leaves added on 2026-11-20 (within f_803be11c: three vectors within a tolerance of three others) are tested as
-  the first two are: a scalar reference, a few thousand random inputs with zeros of both signs among them, the calls
+- the leaves added on 2026-11-20 (within f_803be11c: three vectors within a tolerance of three others; corner
+  f_81a043b0: a box's support vertex, not wired) are tested as the first two are: a scalar reference, a few thousand random inputs with zeros of both signs among them, the calls
   left to the lifted code, and check mode with an exact and a wrong stand-in.
 - host/oot_solver.c, built as it is over a guest window of its own (and the page of the triangle set-up's constant),
   against references written here in plain scalar C from the routines' instructions:
@@ -55,12 +55,16 @@ WALK_UNWIRED_DECLS = {
     "81a012e0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a012e0(Ctx *c);\n"
                 "extern void hos_solver_81a012e0_exit(Ctx *c);\n",
 }
-# The leaves that are not wired, the same way (none now): a leaf whose hook first in its function does not save enough
-# against what it costs with the switch off goes here, with its function's size in instructions, and out of the patch
-# file.
-LEAVES_UNWIRED = {}
-LEAVES_UNWIRED_DECLS = {}
-LEAVES_UNWIRED_SIZE = {}
+# The leaves that are not wired, the same way, with their function's size in instructions: a leaf whose hook first in
+# its function does not save enough goes here and out of the patch file. corner (f_81a043b0, a box's support vertex):
+# main's lifter already writes it with fast float paths, 14 to 17 ns a call, and the host's hook takes 18.
+LEAVES_UNWIRED = {
+    "81a043b0": ("    if (__builtin_expect(hos_solver_live, 0) && hos_solver_81a043b0(c, f_81a043b0)) return;", ()),
+}
+LEAVES_UNWIRED_DECLS = {
+    "81a043b0": "extern volatile int hos_solver_live;\nextern int hos_solver_81a043b0(Ctx *c, A64Fn lifted);\n",
+}
+LEAVES_UNWIRED_SIZE = {"81a043b0": 39}
 # The pieces nx2/oot_patches.py wires: a hook first in the function.
 WIRED = ["80168130", "80171a90", "803be11c"]
 
@@ -150,6 +154,9 @@ def check_patches():
         assert function_text(leaf, addr)[first:].startswith(head + oot_patches.SOLVER_NATIVE_TAG), addr
         assert LEAVES_UNWIRED_DECLS[addr] in leaf
         assert oot_patches.patch_solver_native(leaf, {addr: (head, labels)}, LEAVES_UNWIRED_DECLS)[0] == leaf
+    if LEAVES_UNWIRED:
+        print("PASS: nx2/oot_patches.py: the leaves that are not wired (%s) are left as lifted, the patch file names no address "
+              "of theirs, and the splice code puts their hook first from this test's table" % " ".join("f_" + a for a in LEAVES_UNWIRED))
     print("PASS: nx2/oot_patches.py: the splice code places label hooks once (the walk's table, not wired), leaves another "
           "function's labels and a function with a label missing alone")
 
@@ -444,6 +451,42 @@ static uint32_t ref_within(uint64_t a, uint64_t b, uint64_t t, uint32_t k[4]) {
     }
     return k[0] & k[1] & k[2];
 }
+/* ---- corner, f_81a043b0(x0 = a box shape, x1 = a direction, x2 = out): the reference, from its instructions: the
+   index's bit i is set where R_i . D < 0, summed as z + (x + y); the vertex's 12 bytes and the word index | 0x3f000000 */
+#define CSH 0xc0000ull
+#define CVT 0xc0400ull
+#define CDR 0xc1000ull
+#define COUT 0xc2000ull
+static void corner_scene(int kind) {   /* 0 any rows and direction, 1 zeros of both signs and unit values */
+    static const float unit[6] = {1.0f, -1.0f, 0.5f, 0.0f, -0.0f, 2.0f};
+    for (uint64_t a = CSH; a < CSH + 0xb0; a += 4) put32(a, rnd());
+    put32(CSH + 0x38, (uint32_t)(CVT - (CSH + 0x38)));
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 4; j++) putf(CSH + 0x80 + 16 * i + 4 * j, kind ? ((rnd() & 1) ? signed_zero() : unit[rnd() % 6]) : frand(-1, 1));
+    for (int j = 0; j < 4; j++) putf(CDR + 4 * j, kind ? ((rnd() & 1) ? signed_zero() : unit[rnd() % 6]) : frand(-1, 1));
+    put32(CSH + 0x8c, rnd()), put32(CSH + 0x9c, rnd()), put32(CDR + 12, rnd());   /* (R0.w, R1.w, D.w: no operands, any bits) */
+    for (int i = 0; i < 24; i++) put32(CVT + 4 * i, rnd());                       /* (the vertices are copied: any bits) */
+    memset(window + COUT - 16, 0x66, 48);
+}
+static uint32_t ref_corner(uint64_t shape, uint64_t dir, uint8_t out[16]) {
+    const uint64_t x0 = shape + 0x38, verts = x0 + (uint64_t)(int64_t)(int32_t)get32(x0);
+    uint32_t index = 0;
+    for (int i = 0; i < 3; i++) {
+        const uint64_t r = x0 + 0x48 + 16 * i;
+        const float sum = getf(r + 8) * getf(dir + 8) + (getf(r) * getf(dir) + getf(r + 4) * getf(dir + 4));
+        if (sum < 0.0f) index |= 1u << i;
+    }
+    const uint32_t word = index | 0x3f000000u;
+    memcpy(out, window + verts + 12 * index, 12), memcpy(out + 12, &word, 4);
+    return index;
+}
+static void lifted_corner(Ctx *c) {   /* the stand-in for the lifted f_81a043b0: the host's answer, or a wrong byte */
+    SolverCorner t;
+    lifted_calls++;
+    CHECK(corner_answer(c, &t) > 0);
+    corner_apply(c, &t);
+    if (lifted_wrong) window[t.out + 13] ^= 1;
+}
 static void lifted_within(Ctx *c) {   /* the stand-in for the lifted f_803be11c: the host's answer, or a wrong register */
     SolverWithin t;
     lifted_calls++;
@@ -455,7 +498,7 @@ static long total(int k, int s) { return solver_total[k][s] + solver_local[k][s]
 
 static void run_off(void) {
     Ctx c, before;
-    walk_scene(9), tri_scene(3), quat_scene(), within_scene(0);
+    walk_scene(9), tri_scene(3), quat_scene(), within_scene(0), corner_scene(0);
     walk_ctx(&c, 5, 0);
     snapshot(), before = c;
     CHECK(hos_solver_live == 1);
@@ -468,6 +511,8 @@ static void run_off(void) {
     CHECK(hos_solver_80168130(&c, lifted_never) == 0);
     c.x[0] = WB, c.x[1] = WA, c.x[2] = WT;
     CHECK(hos_solver_803be11c(&c, lifted_never) == 0);
+    c.x[0] = CSH, c.x[1] = CDR, c.x[2] = COUT;
+    CHECK(hos_solver_81a043b0(&c, lifted_never) == 0);
     c.x[0] = before.x[0], c.x[1] = before.x[1], c.x[2] = before.x[2];
     CHECK(untouched() && !memcmp(&c, &before, sizeof c) && !logged_lines);
     printf("PASS: off: every hook answers 0, writes nothing and clears the splices' gate\n");
@@ -644,9 +689,52 @@ static void run_on(void) {
     printf("PASS: on: the tolerance test is the reference's over %ld calls (%ld within, %ld of zeros of both signs and exact "
            "differences): registers, flags, no memory and no mark; float modes, values and the window's end are left to the "
            "lifted code untouched\n", withins, held, zeroed);
+    /* ---- corner: a box's support vertex */
+    long corners = 0, seen[8] = {0}, on_input = 0;
+    for (int i = 0; i < 6000; i++) {
+        uint8_t want[16];
+        corner_scene(i % 3 == 1);
+        ctx_fill(&c);
+        c.x[0] = CSH, c.x[1] = CDR, c.x[2] = COUT;
+        /* (everything is read before the write: the vertex over the direction, the rows, the vertices, the array's offset) */
+        if (i % 8 == 0) c.x[2] = (uint64_t[]){CDR, CSH + 0x80, CSH + 0x9c, CVT + 12 * (rnd() % 8) - 4, CSH + 0x38, CSH + 0x34}[rnd() % 6], on_input++;
+        const uint32_t index = ref_corner(CSH, CDR, want);
+        const uint64_t out = c.x[2];
+        uint32_t vz;
+        memcpy(&vz, want + 8, 4);
+        snapshot(), before = c;
+        memset(marks, 0, sizeof marks);
+        CHECK(hos_solver_81a043b0(&c, lifted_never) == 1);
+        CHECK(!memcmp(window + out, want, 16));
+        memcpy(snap + out, want, 16);
+        CHECK(untouched());                             /* (those 16 bytes and nothing else) */
+        CHECK(c.x[0] == CSH + 0x38 && c.x[8] == (index | 0x3f000000u) && c.x[9] == index && c.x[10] == CVT + 12 * index + 8 && c.x[11] == 12);
+        CHECK(c.vreg[0][0] == ((uint64_t)vz << 32 | vz) && c.vreg[0][1] == 0 && !memcmp(c.vreg[1], want, 12) && (uint32_t)(c.vreg[1][1] >> 32) == vz);
+        CHECK(c.fpsr == before.fpsr && c.x[1] == before.x[1] && c.x[2] == before.x[2] && c.x[12] == before.x[12] && c.n == 1 && c.z == 1 &&
+              !memcmp(c.vreg[6], before.vreg[6], 16 * 26));
+        for (size_t q = 0; q < sizeof marks; q++) CHECK(marks[q] == (q == out >> 12 || q == (out + 15) >> 12));
+        corners++, seen[index]++;
+    }
+    for (int i = 0; i < 8; i++) CHECK(seen[i] > 100);
+    CHECK(total(K_CORNER, S_NATIVE) == corners && on_input == 750);
+#define CORNER_LEFT(setup, why) do { corner_scene(0); ctx_fill(&c); c.x[0] = CSH, c.x[1] = CDR, c.x[2] = COUT; setup; snapshot(), before = c; \
+        const long was = total(K_CORNER, why); CHECK(hos_solver_81a043b0(&c, lifted_never) == 0 && untouched() && !memcmp(&c, &before, sizeof c)); \
+        CHECK(total(K_CORNER, why) == was + 1); } while (0)
+    CORNER_LEFT(c.fpcr = 1u << 25, S_GATE);
+    CORNER_LEFT(c.fpsr = 0x8f, S_GATE);
+    CORNER_LEFT(put32(CSH + 0x94, 0x7fc00000u), S_CLASS);        /* a NaN in a row */
+    CORNER_LEFT(put32(CSH + 0xac, 0x7f800000u), S_CLASS);        /* R2.w: an operand of lane 3, whose sum nobody reads */
+    CORNER_LEFT(put32(CDR + 4, 0x00400000u), S_CLASS);           /* a subnormal direction */
+    CORNER_LEFT(putf(CSH + 0x80, 0x1p40f); putf(CDR, 0x1p40f), S_CLASS);   /* a product past the proven range */
+    CORNER_LEFT(c.x[2] = WINDOW - 12, S_RANGE);
+    CORNER_LEFT(put32(CSH + 0x38, (uint32_t)(WINDOW - 8 - (CSH + 0x38))), S_RANGE);   /* every vertex past the window's end */
+    printf("PASS: on: the box's support vertex is the reference's over %ld calls (every index, %ld with the vertex written over "
+           "what was read): the 16 bytes and no other, registers, the mark; float modes, values and the window's end are left "
+           "to the lifted code untouched\n", corners, on_input);
     hos_solver_end();
     CHECK(logged_lines == 2 && strstr(first_line, "(HOS_NATIVE_SOLVER=1)") && strstr(first_line, "walk f_81a012e0: on the host 1026"));
     CHECK(strstr(last_line, "within f_803be11c: on the host 6000, lifted for FPCR/FPSR 3, addresses 2, overlap 0, values 5, other 0"));
+    CHECK(strstr(last_line, "; corner f_81a043b0: on the host 6000, lifted for FPCR/FPSR 2, addresses 2, overlap 0, values 4, other 0"));
     CHECK(!strstr(first_line, "MISMATCHES") && !strstr(last_line, "MISMATCHES"));
     printf("PASS: on: the log line counts each piece's calls on the host and those left to the lifted code by reason\n");
 }
@@ -708,6 +796,15 @@ static void run_check(void) {
     c.x[0] = WB, c.x[1] = WA, c.x[2] = WT, c.fpsr = 0, lifted_calls = 0, lifted_wrong = 1;
     CHECK(hos_solver_803be11c(&c, lifted_count) == 1);   /* (a call the host has no answer for: the lifted routine runs, nothing compared) */
     CHECK(lifted_calls == 1 && total(K_WITHIN, S_CHECKED) == 30 && total(K_WITHIN, S_MISMATCH) == 1 && total(K_WITHIN, S_GATE) == 1);
+    lifted_calls = 0;
+    for (int i = 0; i < 30; i++) {
+        corner_scene(i & 1);
+        ctx_fill(&c);
+        c.x[0] = CSH, c.x[1] = CDR, c.x[2] = COUT;
+        lifted_wrong = i == 4;
+        CHECK(hos_solver_81a043b0(&c, lifted_corner) == 1);
+    }
+    CHECK(lifted_calls == 30 && total(K_CORNER, S_CHECKED) == 30 && total(K_CORNER, S_MISMATCH) == 1);
     lifted_wrong = 0;
     CHECK(total(K_QUAT, S_CHECKED) == 30 && total(K_QUAT, S_MISMATCH) == 1 && logged_first == 1);
     printf("PASS: check: the leaves run their lifted routine once and compare after it: equal for an exact lift, a MISMATCH "
@@ -715,7 +812,8 @@ static void run_check(void) {
     now_ns += 11000000000ll;
     hos_solver_end();
     CHECK(logged_lines >= 2 && strstr(first_line, "(HOS_NATIVE_SOLVER=check)") && strstr(first_line, "compared 40, MISMATCHES 2") &&
-          strstr(last_line, "within f_803be11c: host answers 30,") && strstr(last_line, "compared 30, MISMATCHES 1; MISMATCHES in all 5"));
+          strstr(last_line, "within f_803be11c: host answers 30,") && strstr(last_line, "compared 30, MISMATCHES 1; corner f_81a043b0: host answers 30,") &&
+          strstr(last_line, "compared 30, MISMATCHES 1; MISMATCHES in all 6"));
     printf("PASS: check: the log line has each piece's compared calls and MISMATCHES, and their sum\n");
 }
 

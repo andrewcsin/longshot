@@ -15,6 +15,11 @@
      quat  f_80168130  a rotation matrix from a quaternion (three columns of four floats), a leaf: a hook first.
      within f_803be11c whether three vectors are within a tolerance of three others (1 or 0), a leaf that writes no
                        memory: a hook first.
+     corner f_81a043b0 a box's support vertex: one of its eight vertices by the signs of three dot products with a
+                       direction, a leaf. NOT SPLICED IN: the lifted code never calls it. The lifter writes this
+                       routine with its fast float paths already (14 to 17 ns a call measured) and the host's hook takes
+                       18; against the stock lift of 2026-11-12 (43 to 47 ns) it had looked like half the time saved.
+                       Kept with its tests.
 
      HOS_NATIVE_SOLVER unset / 0  every call runs as lifted (the splices read hos_solver_live, 0 after the first call)
      HOS_NATIVE_SOLVER=1          a call the host can prove runs on the host; any other runs lifted, untouched
@@ -29,8 +34,9 @@
      Then no result is tiny, infinite or NaN, IEEE arithmetic gives the Arm bits, FZ changes nothing, and the only FPSR
      flag the Arm code would raise is IXC (set already). The operations are FSUB, FADD, FMUL, FDIV, FSQRT and SCVTF:
      all correctly rounded on both sides; no estimate instruction (FRECPE, FRSQRTE) and no fused multiply-add;
-   - FABD, FMAX and FCMGE (within): with no NaN and no subnormal operand (a difference of two values of the class
-     above is zero or of magnitude in [2^-86, 2^64)) they raise no flag. Arm's FMAX differs from SSE's only where both
+   - FABD, FMAX and FCMGE (within), FCMLT #0 (corner): with no NaN and no subnormal operand (a sum or a difference of
+     two values of the class above is zero or of magnitude in [2^-86, 2^64)) they raise no flag, and a zero of either
+     sign compares as zero on both sides. Arm's FMAX differs from SSE's only where both
      operands are zero with different signs (Arm gives +0 whatever the order, SSE the second operand); FABD's result
      has its sign cleared, a zero's too, so a maximum of FABD results is the same on both;
    - every address is inside the guest window, and nothing the piece writes overlaps what it reads after that write
@@ -82,8 +88,9 @@ static int solver_mode(void) {
 }
 
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
-enum { K_WALK, K_TRI, K_QUAT, K_WITHIN, K_COUNT };
-static const char *const solver_name[K_COUNT] = {"walk f_81a012e0", "tri f_80171a90", "quat f_80168130", "within f_803be11c"};
+enum { K_WALK, K_TRI, K_QUAT, K_WITHIN, K_CORNER, K_COUNT };
+static const char *const solver_name[K_COUNT] = {"walk f_81a012e0", "tri f_80171a90", "quat f_80168130", "within f_803be11c",
+                                                 "corner f_81a043b0"};
 /* (S_NATIVE: answered; S_GATE..S_OTHER: left to the lifted code and why; check mode: compared, MISMATCHES) */
 enum { S_NATIVE, S_GATE, S_RANGE, S_ALIAS, S_CLASS, S_OTHER, S_CHECKED, S_MISMATCH, S_COUNT };
 static long solver_total[K_COUNT][S_COUNT];
@@ -622,12 +629,70 @@ static void within_apply(Ctx *c, const SolverWithin *t) {
     for (int i = 0; i < 4; i++) memcpy(c->vreg[i], t->v[i], 16);
     c->n = (uint8_t)t->x0, c->z = !t->x0, c->c = 1, c->v = 0;
 }
+
+/* ---- corner: f_81a043b0(x0 = a box shape, x1 = a direction, x2 = out), a leaf ---------------------------------------
+   The shape: [x0+0x38] the offset of its vertex array (eight vertices of 12 bytes, at x0+0x38 + the offset), and
+   [x0+0x80], [x0+0x90], [x0+0xa0] three vectors R0, R1, R2. With D = [x1], four lanes computed:
+     s = (R0.z, R1.z, R2.z, R2.w) * D.z + ((R0.x, R1.x, R2.x, R2.y) * D.x + (R0.y, R1.y, R2.y, R2.w) * D.y)
+   The vertex's index: bit 0 where s0 < 0, bit 1 where s1 < 0, bit 2 where s2 < 0 (FCMLT #0: a zero of either sign is
+   not below). [x2] = the vertex's three floats, then the word index | 0x3f000000. Everything is read before the 16
+   bytes are written, so the out vector may lie on anything the routine reads. It leaves x0 = x0 + 0x38, x8 = the word,
+   x9 = the index, x10 = the vertex's address + 8, x11 = 12, v0 = (v.z, v.z, 0, 0), v1 = (v.x, v.y, v.z, v.z), v2 = the
+   product with D.x, v3 and v4 = the gathered z and x lanes, v5 = (R2.y, R2.w, R2.x, R2.y); no flag.
+   The operands: the three gathered vectors, D's first three lanes, the three products and the first sum, every lane
+   (lane 3's sum is not read, but its products and sums could raise a flag). The last sum is zero or of magnitude in
+   [2^-86, 2^64): FCMLT raises nothing. The vertex is copied, not computed with: any bits. */
+typedef struct {
+    uint64_t x0, x8, x9, x10, out;
+    uint64_t v[6][2];            /* v0-v5 */
+    uint8_t m[16];
+} SolverCorner;
+
+static int corner_answer(const Ctx *c, SolverCorner *t) {
+    if (!RECOMP_FPX_OPEN(c)) return -S_GATE;
+    const uint64_t x0 = c->x[0] + 0x38, out = c->x[2];
+    const uint8_t *const h = rd(x0, 0x78), *const dp = rd(c->x[1], 16);
+    if (!h || !dp || !rd(out, 16)) return -S_RANGE;
+    const uint64_t verts = x0 + sx32(ld32(h));
+    const __m128 r0 = ldps(h + 0x48), r1 = ldps(h + 0x58), r2 = ldps(h + 0x68), d = ldps(dp);
+    const __m128 lo01 = _mm_unpacklo_ps(r0, r1);                                                  /* (R0.x, R1.x, R0.y, R1.y) */
+    const __m128 gx = _mm_movelh_ps(lo01, r2);                                                    /* (R0.x, R1.x, R2.x, R2.y) */
+    const __m128 gy = _mm_shuffle_ps(lo01, r2, _MM_SHUFFLE(3, 1, 3, 2));                          /* (R0.y, R1.y, R2.y, R2.w) */
+    const __m128 gz = _mm_shuffle_ps(_mm_unpackhi_ps(r0, r1), r2, _MM_SHUFFLE(3, 2, 1, 0));       /* (R0.z, R1.z, R2.z, R2.w) */
+    const __m128 px = _mm_mul_ps(gx, _mm_shuffle_ps(d, d, 0x00)), py = _mm_mul_ps(gy, _mm_shuffle_ps(d, d, 0x55));
+    const __m128 pz = _mm_mul_ps(gz, _mm_shuffle_ps(d, d, 0xaa));
+    const __m128 sxy = _mm_add_ps(px, py), s = _mm_add_ps(pz, sxy);
+    __m128i bad = _mm_or_si128(_mm_or_si128(cls_bad(gx), cls_bad(gy)),
+                               _mm_or_si128(cls_bad(gz), _mm_and_si128(cls_bad(d), _mm_setr_epi32(-1, -1, -1, 0))));
+    bad = _mm_or_si128(bad, _mm_or_si128(_mm_or_si128(cls_bad(px), cls_bad(py)), _mm_or_si128(cls_bad(pz), cls_bad(sxy))));
+    if (_mm_movemask_epi8(bad)) return -S_CLASS;
+    const uint32_t index = (uint32_t)_mm_movemask_ps(_mm_cmplt_ps(s, _mm_setzero_ps())) & 7;
+    const uint64_t at = verts + (uint64_t)index * 12;
+    const uint8_t *const vp = rd(at, 12);
+    if (!vp) return -S_RANGE;
+    const __m128i xy = _mm_loadl_epi64((const __m128i *)vp), z = _mm_cvtsi32_si128((int)ld32(vp + 8));
+    const __m128i zz = _mm_unpacklo_epi32(z, z), vertex = _mm_unpacklo_epi64(xy, zz);             /* (z, z, 0, 0), (x, y, z, z) */
+    t->x0 = x0, t->x8 = index | 0x3f000000u, t->x9 = index, t->x10 = at + 8, t->out = out;
+    _mm_storeu_si128((__m128i *)t->m, vertex);
+    st32(t->m + 12, (uint32_t)t->x8);
+    setv(t->v[0], zz), setv(t->v[1], vertex), setv(t->v[2], _mm_castps_si128(px)), setv(t->v[3], _mm_castps_si128(gz));
+    setv(t->v[4], _mm_castps_si128(gx)), setv(t->v[5], _mm_castps_si128(_mm_shuffle_ps(r2, r2, _MM_SHUFFLE(1, 0, 3, 1))));
+    return 1;
+}
+
+static void corner_apply(Ctx *c, const SolverCorner *t) {
+    memcpy(GP(t->out), t->m, 16);
+    HOS_WRITTEN(GP(t->out), 16);
+    c->x[0] = t->x0, c->x[8] = t->x8, c->x[9] = t->x9, c->x[10] = t->x10, c->x[11] = 12;
+    for (int i = 0; i < 6; i++) memcpy(c->vreg[i], t->v[i], 16);
+}
 #endif   /* SOLVER_HOST */
 
 /* ---- the splices' entries --------------------------------------------------------------------------------------------
    walk, at f_81a012e0's label L_81a013a0: 1 = the body is done, go to L_81a015b0; 0 = run the lifted body.
    walk's exit, at L_81a015b0: check mode's comparison.
-   tri, quat, within, first in their function: 1 = done, return; 0 = run the lifted function. */
+   tri, quat, within, first in their function: 1 = done, return; 0 = run the lifted function (corner: the same, but
+   nx2/oot_patches.py does not put its hook in). */
 int hos_solver_81a012e0(Ctx *c) {
 #if SOLVER_HOST
     const int mode = solver_mode();
@@ -745,6 +810,39 @@ int hos_solver_803be11c(Ctx *c, A64Fn lifted) {
     }
     if (r <= 0) return 0;
     within_apply(c, &t);
+    return 1;
+#else
+    (void)c, (void)lifted;
+    hos_solver_live = 0;
+    return 0;
+#endif
+}
+
+int hos_solver_81a043b0(Ctx *c, A64Fn lifted) {
+#if SOLVER_HOST
+    const int mode = solver_mode();
+    if (!mode || solver_inside) return 0;
+    SolverCorner t;
+    const int r = corner_answer(c, &t);
+    solver_count(K_CORNER, r > 0 ? S_NATIVE : -r);
+    if (mode == SOLVER_CHECK) {
+        solver_inside = 1;
+        lifted(c);
+        solver_inside = 0;
+        if (r > 0) {
+            char what[32] = "";
+            if (c->x[0] != t.x0 || c->x[8] != t.x8 || c->x[9] != t.x9 || c->x[10] != t.x10 || c->x[11] != 12)
+                snprintf(what, sizeof what, "an x register");
+            for (int i = 0; i < 6 && !what[0]; i++)
+                if (memcmp(c->vreg[i], t.v[i], 16)) snprintf(what, sizeof what, "v%d", i);
+            if (!what[0] && memcmp(GP(t.out), t.m, 16)) snprintf(what, sizeof what, "the vertex");
+            solver_local[K_CORNER][S_CHECKED]++;
+            if (what[0]) solver_mismatch(K_CORNER, what);
+        }
+        return 1;
+    }
+    if (r <= 0) return 0;
+    corner_apply(c, &t);
     return 1;
 #else
     (void)c, (void)lifted;

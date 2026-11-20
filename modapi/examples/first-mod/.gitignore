@@ -1,0 +1,6 @@
+# node_modules from npm install, and packages from longshot-mod pack. dist/ is committed: tests/test_modapi_schema.py
+# compares it with a fresh build of src/ (longshot-mod build --check).
+node_modules/
+*.lsmod
+# Written by longshot-mod build (and check) from mod.json's "requires" and "settings".
+longshot-env.d.ts

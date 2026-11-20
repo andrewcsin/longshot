@@ -1,0 +1,449 @@
+# Your first mod
+
+This tutorial makes a small script mod from an empty folder: it writes Link's hearts to the log when they change, shows
+them on the HUD, and turns them red at a number of hearts the player chooses. On the way it covers the tools, the
+manifest, the game's dev mode, tests without the game, a HUD, a setting, and packing the mod to share it. It takes about
+half an hour.
+
+The finished mod is in the repository as [`modapi/examples/first-mod`](../../modapi/examples/first-mod), with its tests:
+copy it if you would rather start from the end. Each snippet below is a step of that mod, and its tests run in
+Longshot's checks.
+
+> **The API is a preview (0.x).** Script mods run in the game, but few have been played with yet, and a new minor version
+> of the API may change anything here. File mods (textures, models, texts) need none of this:
+> [using mods](../user/using-mods.md) and [the file mod contract](../dev/reference/mods.md) cover them.
+
+**Steps:** [1. The tools](#1-install-the-tools) · [2. The folder](#2-make-the-mods-folder) ·
+[3. The manifest](#3-the-manifest-modjson) · [4. A first script](#4-a-first-script) ·
+[5. In the game](#5-run-it-in-the-game) · [6. Tests](#6-test-it-without-the-game) · [7. A HUD](#7-add-a-hud) ·
+[8. A setting](#8-add-a-setting) · [9. Lint and pack](#9-lint-and-pack-it) · [Next](#where-to-go-next)
+
+## 1. Install the tools
+
+- **Node.js 22 or later** ([nodejs.org](https://nodejs.org)). The game never runs Node: it is only for your tools, the
+  type checker, `longshot-mod` and its fake game.
+- **A Longshot checkout.** The two packages a mod uses, `@longshot/api` (the API's types) and `@longshot/mod-tools`
+  (the `longshot-mod` command), are not on a package registry yet, so a mod points at them in a checkout:
+
+  ```sh
+  mkdir my-mods && cd my-mods
+  git clone https://git.magicbean.dev/MagicBeanDev/Longshot.git
+  ```
+
+  Don't install anything named `@longshot/...` from the public registry: nobody there owns that scope.
+- **TypeScript** comes with each mod (`npm install` puts it in the mod's folder). Mods are written in TypeScript: your
+  editor knows the whole API, so a misspelt call, a missing permission or a value that can be `null` is marked before
+  anything runs, and `longshot-mod build` compiles it to the JavaScript the game runs.
+- **The game**, built by the launcher, to try the mod in (step 5). Steps 6 to 9 need no game.
+
+## 2. Make the mod's folder
+
+There is no `longshot-mod new` command yet (nor `npm create longshot-mod`), so make the folder by hand, beside the
+checkout:
+
+```text
+my-mods/
+  Longshot/                 the checkout
+  first-mod/
+    mod.json                the manifest (step 3)
+    package.json
+    tsconfig.json
+    src/
+      main.tsx              the script (step 4)
+    test/
+      first-mod.test.ts     its tests (step 6)
+    dist/
+      main.js               made by longshot-mod build: what the game runs
+```
+
+`package.json` names the tools, and gives each step a short command:
+
+```json
+{
+  "name": "first-mod",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "longshot-mod build",
+    "check": "longshot-mod check",
+    "test": "longshot-mod test",
+    "lint": "longshot-mod lint",
+    "pack": "longshot-mod pack"
+  },
+  "devDependencies": {
+    "@longshot/api": "file:../Longshot/modapi/packages/api",
+    "@longshot/mod-tools": "file:../Longshot/modapi/packages/mod-tools",
+    "typescript": "6.0.3"
+  }
+}
+```
+
+`tsconfig.json` sets TypeScript up for the game: the language the game runs (ES2023), ES modules, no DOM and no Node,
+and TSX for the HUD of step 7. `tsc` only checks the types (`noEmit`); `longshot-mod build` compiles `src/main.tsx` to
+`dist/main.js`, the file the game runs:
+
+```jsonc
+{
+  "compilerOptions": {
+    "target": "ES2023",                 // the language QuickJS-ng runs in the game
+    "lib": ["ES2023"],                  // the language alone: no DOM, no Node, as in the game
+    "module": "NodeNext",               // ES modules, imports naming the built file with its extension
+    "moduleDetection": "force",         // every file is a module, as the game loads it
+    "moduleResolution": "NodeNext",
+    "jsx": "react-jsx",                 // TSX compiles to calls of longshot/ui's JSX runtime
+    "jsxImportSource": "longshot/ui",
+    "types": ["@longshot/api"],         // the API's modules: "longshot", "longshot/game"...
+    "strict": true,
+    "isolatedModules": true,            // each file compiles alone, as the build compiles it
+    "verbatimModuleSyntax": true,       // a type-only import says so (import type)
+    "erasableSyntaxOnly": true,         // no enum, namespace or parameter property
+    "noEmit": true                      // tsc checks; longshot-mod build writes dist/
+  },
+  // longshot-env.d.ts: written by longshot-mod build (and check, and types) from mod.json's "requires" and "settings"
+  "include": ["src", "test", "longshot-env.d.ts"]
+}
+```
+
+Then, in `first-mod/`:
+
+```sh
+npm install
+```
+
+The build compiles TSX with the mod's own `typescript`, which `npm install` puts there (Node's own type stripping, which
+`longshot-mod` falls back on for `.ts` files, does not take JSX). Leave `node_modules/`, `dist/`, `longshot-env.d.ts`
+and `*.lsmod` out of version control: they are all made from the rest.
+
+## 3. The manifest: `mod.json`
+
+Every mod has a `mod.json`. Start with this one:
+
+```json
+{
+  "id": "local/first-mod",
+  "name": "First Mod",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "api": "0.1",
+  "runtime": "js",
+  "entry": "dist/main.js",
+  "game": { "builds": ["*"] },
+  "permissions": ["state.read"],
+  "requires": ["player.state.life", "player.state.maxLife"]
+}
+```
+
+| Field | What it says |
+|---|---|
+| `id` | `owner/name`. The owner is `local` until you publish: then it is your account's name |
+| `name`, `version`, `license` | What the Mods tab shows. A version has three parts |
+| `api` | The API version the mod is written for. While the API is 0.x, a mod written for another minor version stays off, and says so |
+| `runtime`, `entry` | `"js"`, and the module that runs first, as the game finds it: the **built** file, `dist/main.js` for `src/main.tsx` |
+| `game.builds` | The game builds the mod works with: `*` for any |
+| `permissions` | What the mod needs. `state.read` reads the game ("Can see what happens in your game"); the player is asked for it when they turn the mod on |
+| `requires` | Parts of the API the mod cannot run without. On a game build that lacks one, the mod stays off and its line says why. Here: Link's life and its maximum |
+
+Every field is in [the manifest guide](manifest.md), and every permission in [the permission table](permissions.md).
+
+## 4. A first script
+
+`src/main.tsx`:
+
+```tsx
+import { update } from "longshot/game";
+import player from "longshot/player";
+import log from "longshot/log";
+
+let last: number | null = null;
+
+update.on(() => {
+  const p = player.state();
+  if (!p) {                // no Link: the title screen, loading
+    last = null;
+    return;
+  }
+  if (p.life !== last) {
+    log.info(`hearts: ${p.life / 4} / ${p.maxLife / 4}`);   // life is in quarter hearts
+    last = p.life;
+  }
+});
+```
+
+What it does:
+
+- **Imports, not globals.** The API is a set of modules: `longshot/game` (the game and its frame), `longshot/player`
+  (Link), `longshot/log` and the others ([the module layout](api-guide.md#the-modules)). A mod reaches nothing it does
+  not import.
+- **The top level runs once**, when the mod starts. That is where you subscribe to events. After that, your code runs
+  only in event callbacks, at fixed points of the game's frame.
+- **`update`** fires once per game frame, where the game's state is read consistently (it needs `state.read`). `on()`
+  returns a subscription; `off()` ends it ([events](api-guide.md#events-are-values)).
+- **`player.state()`** is `null` when there is no Link (the title screen, loading): check it. Its values are the game's
+  own units, here quarter hearts.
+- `p.life` is a `number`, never `null`, because `mod.json` requires `player.state.life`: `longshot-mod build` (and `check`,
+  and `types`) writes `longshot-env.d.ts` from `requires`, and the types drop the `null` a game build
+  without it would give.
+
+Build it:
+
+```sh
+npm run build
+```
+
+`dist/main.js` appears, the JavaScript the game loads; its first line says what it was built from. The build also
+links the built modules as the game will, so an import of a name a module does not export fails here, not in the game.
+Type errors are your editor's, or `npm run check`'s (`tsc --noEmit`).
+
+## 5. Run it in the game
+
+**Turn on dev mode.** In the game folder (the folder with `image.bin` in it; the launcher's **Open folder**), make a
+text file `longshot_env.txt` with this line, or add it to the file that is there:
+
+```text
+HOS_MODS_DEV=1
+```
+
+In dev mode the game reloads a mod in its `mods` folder when its files change, without a restart and without leaving
+the place you are testing ([dev mode](dev.md)). Players never need it, and it changes nothing a mod may do.
+
+**Start the loop.** In `first-mod/`:
+
+```sh
+npx longshot-mod dev --game /path/to/the/game/folder
+```
+
+`longshot-mod dev` watches the mod; at each change it builds it, checks its types, and copies what a package of it would
+hold (`mod.json`, `dist/`, your other files; never `src/`, tests or `node_modules/`) into the game's `mods` folder, as
+`mods/local/first-mod/`. It prints the game's log lines that name the mod. To skip `--game` each time, put `{ "game":
+"/path/to/the/game/folder" }` in a `.longshot-mod.json` beside `mod.json`.
+
+**Start the game**, from the launcher as usual. The game finds the mod at its start:
+
+1. Open the menu (<kbd>F1</kbd>), go to the **Mods** tab and select **First Mod**, under Your mods. A mod found for the
+   first time is off until you have seen what it asks for.
+2. Turn it on. The game asks: "First Mod 0.1.0 asks to: Can see what happens in your game". Choose **Allow**.
+3. It starts at once: a script mod with nothing else switches while you play. Load a save.
+
+The terminal shows the mod's lines:
+
+```text
+mod runtime: local/first-mod: hearts: 3 / 3
+```
+
+Now change the script (say, `hearts left: ...`) and save. `longshot-mod dev` builds and copies, and the game runs the
+new code within a second; the log says `script runtime: local/first-mod: reloading (its files changed)`.
+A change to `mod.json` (its permissions, its settings) takes a restart of the game: `longshot-mod dev` says so.
+
+**F8** opens the [mod inspector](system-mods.md#the-mod-inspector): what each mod is doing, its time each frame against
+its budget, its faults and its last log lines. **Shift+F8** reloads every folder mod at once.
+
+## 6. Test it without the game
+
+`longshot-mod test` runs your mod against the **fake game**: the same API with no game behind it, where a test sets the
+game's state and steps its frames. No game, no game files, any PC. `test/first-mod.test.ts`:
+
+```ts
+import type { Tests } from "@longshot/mod-tools";
+
+export default {
+  "logs the hearts once, then when they change": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    await game.frames(3);
+    game.setPlayer({ life: 10 });
+    await game.frames(3);
+    assert.deepEqual(game.logs.map((l) => l.text), ["hearts: 3 / 3", "hearts: 2.5 / 3"]);
+  },
+
+  "does not start without state.read": async (game, assert) => {
+    game.revoke("state.read");
+    await assert.rejects(game.start(), /PermissionError/);
+  },
+} satisfies Tests;
+```
+
+```sh
+npm test
+```
+
+```text
+local/first-mod: tests against the fake game, API 0.1
+TypeScript compiled on the fly with typescript 6.0.3
+ok - test/first-mod.test.ts: logs the hearts once, then when they change
+ok - test/first-mod.test.ts: does not start without state.read
+2 passed, 0 failed
+```
+
+- There is no build before a test: the test and the `src/` it runs are compiled on the fly, in memory, so a test never
+  runs a stale `dist/`.
+- Each test gets a fresh fake game for the mod, not started yet, and Node's `assert/strict`.
+- `enterMap` puts Link in a map (make the name up: tests, like everything you publish, carry nothing of the game's
+  files), `setPlayer` sets his state, `frames(n)` steps `n` frames, and `game.logs` holds every line the mod wrote.
+- A test starts with the permissions of `mod.json`; `revoke` takes one away, `grant` adds one.
+- A callback that throws fails the test, with the mod's own stack, and a value of the wrong type passed to the API
+  throws `ArgumentError`, as in the game.
+
+Every call of the fake game is in [the author's guide](scripting.md#the-fake-game). The fake game is not a sandbox:
+your tests are ordinary Node code, so run them on mods you trust.
+
+## 7. Add a HUD
+
+A mod draws its own UI with components in TSX, from `longshot/ui`: it is shaped like React (function components,
+hooks), but it is Longshot's own, and the game draws it. Add the permission to `mod.json`:
+
+```json
+"permissions": ["state.read", "ui.hud"],
+```
+
+and the HUD to `src/main.tsx`, after the `update` listener:
+
+```tsx
+import { Hud, Text, mount, useGame } from "longshot/ui";
+
+function Hearts() {
+  // read at each `update`; the component renders again only when the value changes
+  const hearts = useGame(() => {
+    const p = player.state();
+    return p ? { life: p.life, maxLife: p.maxLife } : null;
+  });
+  if (!hearts)
+    return <Hud region="top-left" margin={24} />;
+  const low = hearts.life <= 4;   // one heart or less
+  return (
+    <Hud region="top-left" margin={24}>
+      <Text color={low ? "danger" : "ink"} weight={low ? "bold" : "regular"}>
+        {hearts.life / 4} / {hearts.maxLife / 4} hearts
+      </Text>
+    </Hud>
+  );
+}
+
+mount(<Hearts />);
+```
+
+- `mount()` shows a surface: a `Hud` is drawn over the game, in one of its regions. Its tree is kept by the game, and
+  only what changes is sent, so an idle HUD costs nothing.
+- `useGame(selector)` reads the game at each `update` and renders the component again only when what it returns
+  changes.
+- Colours are the menu's style tokens (`"ink"`, `"danger"`, `"accent"`...), not CSS.
+
+Since `mod.json` changed, restart the game: it asks for the new permission ("Can draw on your screen over the game")
+before the mod starts. In a test, the fake game keeps the UI's tree, so a test can read it:
+
+```ts
+"shows the hearts on the HUD": async (game, assert) => {
+  game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+  await game.frames(1);   // (the HUD shows from the end of the first frame)
+  const [hud] = game.ui.hud();
+  assert.equal(game.ui.text(hud), "3 / 3 hearts");
+  assert.equal(game.ui.find("3 / 3 hearts").props.color, "ink");
+},
+```
+
+Windows, lists, buttons, pictures, labels over the world and the mod's own settings page are in [Mods' UI](ui.md).
+
+## 8. Add a setting
+
+The player should choose when the hearts turn red. A mod declares its settings in `mod.json`, and the game draws them on
+the mod's page of the Mods tab, with the menu's own rows: there is no menu to write. Add to `mod.json`:
+
+```json
+"settings": [
+  { "id": "warn_at", "type": "slider", "label": "Warn at", "min": 1, "max": 10, "step": 1, "default": 1,
+    "unit": "hearts", "help": "The hearts on the HUD turn red at this many hearts or fewer." }
+]
+```
+
+and read it in the HUD with `useSetting`, which renders the component again when the player changes it:
+
+```tsx
+import { Hud, Text, mount, useGame, useSetting } from "longshot/ui";
+
+function Hearts() {
+  const hearts = useGame(() => {
+    const p = player.state();
+    return p ? { life: p.life, maxLife: p.maxLife } : null;
+  });
+  const [warnAt] = useSetting("warn_at");   // in hearts
+  if (!hearts)
+    return <Hud region="top-left" margin={24} />;
+  const low = hearts.life <= warnAt * 4;
+  // ... as before
+}
+```
+
+`longshot-mod build` (and `check`, and `dev`) writes the setting's type into `longshot-env.d.ts`: `warnAt` is a
+`number`, and a misspelt id does not compile. Outside the UI, `get("warn_at")` of `longshot/settings` reads it, and its
+`changed` event hears it change. Settings need no permission: they are the mod's own.
+
+Restart the game (`mod.json` changed), then open **First Mod** in the Mods tab: **Warn at** is there, under its switch
+and its permissions. In a test, `game.setSetting` changes it as the player would:
+
+```ts
+"turns red at the hearts the player chose": async (game, assert) => {
+  game.enterMap("test-field").setPlayer({ life: 8, maxLife: 12 });
+  await game.frames(1);
+  assert.equal(game.ui.find("2 / 3 hearts").props.color, "ink");
+  game.setSetting("warn_at", 2);
+  await game.frames(2);
+  assert.equal(game.ui.find("2 / 3 hearts").props.color, "danger");
+},
+```
+
+Every type of setting (toggles, choices, text, colours, keys), their scopes and how they are kept is in
+[Settings](settings.md).
+
+## 9. Lint and pack it
+
+**Lint** says what the game, the launcher and the portal would say of the mod, without running it: the manifest by the
+game's own rules, the permissions the code uses against those `mod.json` declares, imports of other mods, and any of
+the game's own files in the mod.
+
+```sh
+npm run lint
+```
+
+```text
+ok - mod.json: read as the game reads it (local/first-mod 0.1.0)
+ok - the permissions the code uses are declared (state.read, ui.hud)
+hint: mod.json: the owner "local" is for mods never published: the portal takes a release under your own account's name
+lint: no problems
+```
+
+A permission the code uses and `mod.json` does not declare is an error (the call would throw `PermissionError` in the
+game); one declared and never used is a warning, since the player is asked for it.
+
+**Pack** makes the one file players install:
+
+```sh
+npm run pack
+```
+
+```text
+local/first-mod: packed 2 files into /.../my-mods/first-mod/local.first-mod_0.1.0.lsmod
+```
+
+`longshot-mod pack` builds first, then zips `mod.json`, `dist/` and your other files (pictures, sounds, a README, a
+LICENSE), checked against the game's archive rules; your sources (`src/`), tests and the npm and TypeScript files stay
+out. A player copies the `.lsmod` into their `mods` folder ([installing
+mods](../user/using-mods.md#by-hand-the-mods-folder)).
+
+**Publishing** waits for the mod portal, which is not built yet. `longshot-mod publish --dry-run` already lints, packs
+and writes the release record the portal will take ([the tools](tools.md#publish)). Before you publish, change the
+`local` owner in the id to your own name.
+
+## Without TypeScript
+
+Mods are written in TypeScript, but a mod can also be plain JavaScript: `mod.json`, a `main.js` beside it
+(`"entry": "main.js"`) and tests in `test/*.test.js`. Nothing is built: the game, `longshot-mod test` and
+`longshot-mod pack` take the folder as it is. [The author's guide](scripting.md#plain-javascript) says how.
+
+## Where to go next
+
+- [Using the Longshot API](api-guide.md): the modules, and the ideas they share (events, handles, features, filters,
+  data rules, claims, the frame's order, budgets, permissions, multiplayer).
+- [The example mods](examples.md): thirty-three small mods with their tests, from a speedrun timer to a photo mode, a
+  randomizer and a WebSocket client.
+- The guides: [Mods' UI](ui.md), [Settings](settings.md), [Storage](storage.md) (a mod's own data, per save),
+  [Input](input.md), [Camera](camera.md), [Actors](actors.md), [Rules](rules.md), [Content](content.md),
+  [Audio](audio.md), [World drawing](world.md), [the network](net.md) and [the tools](tools.md).
+- [The reference](reference.md): every module, function, event and type.

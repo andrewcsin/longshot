@@ -158,7 +158,9 @@ const char* const kFineT[] = {"banks", "c1", "user uniform buffers", "storage bu
 enum FineC { FC_DRAWS, FC_BUILDS, FC_DESCS, FC_WRITES, FC_BANK_CALLS, FC_BANK_GEN, FC_BANK_FILLS, FC_BANK_FILL_BYTES, FC_BANK_SAME,
              FC_BANK_NEW, FC_BANK_NEW_BYTES, FC_C1_CALLS, FC_UBO_CALLS, FC_UBO_OVERLAY, FC_UBO_STREAM, FC_PUSH_FULL, FC_PUSH_DELTA,
              FC_PUSH_NONE, FC_PUSH_WRITES, FC_PUSH_DESCS, FC_BIND_PIPE, FC_DYN_FAST, FC_DYN_FULL, FC_DYN_CALLS, FC_VBIND, FC_IBIND,
-             FC_PUSHC, FC_PIPE_FAST, FC_PIPE_MAP, FC_POOL_SETS, FC_POOL_DESCS, FC_SSBO_DESCS, FC_COUNT };
+             FC_PUSHC, FC_PIPE_FAST, FC_PIPE_MAP, FC_POOL_SETS, FC_POOL_DESCS, FC_SSBO_DESCS, FC_WHY_NEW, FC_WHY_OTHER,
+             FC_WHY_TEX, FC_WHY_SSBO, FC_WHY_REG, FC_WHY_UB, FC_BANK_C2_CALLS, FC_BANK_C2_FILLS, FC_UB_GEN_STEPS, FC_TEX_C2,
+             FC_TEX_C1, FC_TEX_ZERO, FC_TEX_OTHER, FC_BINDLESS_FIT, FC_COUNT };
 const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "descriptor writes", "bank calls",
                                       "bank kept by its stage's generation", "bank fills", "bank bytes filled", "bank refills equal",
                                       "bank copies into the stream", "bank bytes copied", "c1 calls", "user uniform buffer calls",
@@ -167,7 +169,17 @@ const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "desc
                                       "writes pushed", "descriptors pushed", "pipeline binds", "dynamic state from the draw before",
                                       "dynamic state worked out", "dynamic state commands", "vertex stream binds", "index buffer binds",
                                       "push constants", "pipeline keys from the fast pair", "pipeline keys from the thread's map",
-                                      "sets allocated (over the push limit)", "descriptors in them", "storage buffer descriptors built"};
+                                      "sets allocated (over the push limit)", "descriptors in them", "storage buffer descriptors built",
+                                      // (why a draw built its descriptors, the first reason that holds, in this order: they add up to
+                                      // the builds)
+                                      "built for another program or command buffer", "built with reuse off, an early readback or "
+                                      "after a dispatch", "built as a stage's textures moved", "built as a stage's storage buffers "
+                                      "moved", "built as registrations, an eviction or the samplers moved", "built for uniform "
+                                      "buffers alone", "of the bank calls c2's", "of the bank fills c2's",
+                                      "uniform update generation steps since the draw before", "texture handles from c2",
+                                      "texture handles from c1", "texture handles a storage pointer's 0",
+                                      "texture handles from elsewhere (c3+, a handle program)",
+                                      "draws whose textures fit the bindless words"};
 static_assert(std::size(kFineT) == FT_COUNT && std::size(kFineC) == FC_COUNT, "every section and count is named");
 const bool g_fine = env_on("RX_VK_PROF_FINE");
 int64_t fine_ns[FT_COUNT], fine_n[FC_COUNT];
@@ -204,6 +216,12 @@ void fine_report(double frames) {
     }
     logf("%s", line);
     for (int i = 0; i < FC_COUNT; i++) last_n[i] = fine_n[i];
+    // (how often what every draw's descriptors are checked against moves, a frame: those generations are the whole run's)
+    static uint64_t last_gen[3];
+    const uint64_t gen[3] = {texture_destroy_generation(), registrations_generation(), sampler_registrations_generation()};
+    logf("vk: a frame (fine): generations moved a frame: texture destroy %.2f, registrations %.2f, sampler registrations %.2f",
+         (gen[0] - last_gen[0]) / frames, (gen[1] - last_gen[1]) / frames, (gen[2] - last_gen[2]) / frames);
+    std::copy(gen, gen + 3, last_gen);
 }
 
 /// 32 lanes, where the stage can be held to it (workgroup_x: a compute stage's width, which full subgroups must divide)
@@ -3570,6 +3588,20 @@ bool handle_is_storage_pointer(const Shader::Info& info, const Shader::TextureDe
     }
     return false;
 }
+/// (longshot) The constant banks a texture or image descriptor's handle words are read from, as bits (1 << bank); 0 when a
+/// handle program computes them (read from a storage buffer). c2 is a graphics stage's textures, samplers and images
+/// (vk_bank.cpp driver_bank_fill), c1 the program's own: a handle read only from those stands while the stage's tex_gen does
+template <class D>
+uint32_t handle_banks(const D& d) {
+    if constexpr (requires { d.handle_program; }) {
+        if (d.handle_program != ~0U) return 0;
+    }
+    uint32_t m = 1u << std::min<uint32_t>(d.cbuf_index, 31);
+    if constexpr (requires { d.has_secondary; }) {
+        if (d.has_secondary) m |= 1u << std::min<uint32_t>(d.secondary_cbuf_index, 31);
+    }
+    return m;
+}
 
 /// The view a texture handle samples (null: nothing resolves)
 /// The handles a recording resolved, with what they gave (draws bind the same textures again and again: the slot
@@ -3823,6 +3855,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
     if (index == 0 || index == 2) {   // the driver's banks: only what the program reads of them
         FINE_SCOPE(FT_BANK);
         FINE_N(FC_BANK_CALLS, 1);
+        FINE_N(FC_BANK_C2_CALLS, index == 2);
         const uint32_t n = std::clamp<uint32_t>((used + 15) & ~15u, 16, 0xA00);
         BankCache& c = bank_cache()[index == 2][std::clamp(st.nvn_stage, 0, kNvnStages - 1)];
         if (index == 0 && st.nvn_stage == 5 && grid_patch_want) {   // an upload of its own, patched on the GPU
@@ -3846,6 +3879,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         static thread_local std::vector<uint8_t> tmp;
         tmp.resize(n);
         FINE_N(FC_BANK_FILLS, 1);
+        FINE_N(FC_BANK_C2_FILLS, index == 2);
         FINE_N(FC_BANK_FILL_BYTES, n);
         driver_bank_fill(s, (int)index, st.nvn_stage, tmp.data(), n);
         static const bool check = env_on("RX_VK_CHECK_BANKS");   // (the fill against the word path)
@@ -4181,6 +4215,23 @@ void dump_ssbos(VkCommandBuffer cmd, const Program& p, const char* when) {
     }
 }
 
+/// (longshot, RX_VK_PROF_FINE) Whether a program's textures would fit the bindless plan's push words: every sampled texture
+/// a single element (no array), in vertex, fragment, task or mesh stages only, at most 8 in the vertex (task, mesh) stages
+/// and 32 in the fragment stage. The build's answer, for the draws that keep its descriptors (DescBound::fit)
+thread_local bool desc_bindless_fit = false;
+bool bindless_fit(const Program& p) {
+    uint32_t front = 0, frag = 0;
+    for (const Stage& st : p.stages)
+        for (const auto& d : st.info.texture_descriptors) {
+            if (d.count != 1) return false;
+            if (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT) frag++;
+            else if (st.vk_stage == VK_SHADER_STAGE_VERTEX_BIT || st.vk_stage == VK_SHADER_STAGE_TASK_BIT_EXT ||
+                     st.vk_stage == VK_SHADER_STAGE_MESH_BIT_EXT) front++;
+            else return false;
+        }
+    return front <= 8 && frag <= 32;
+}
+
 void build_descriptors(const NvnState& s, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("build_descriptors");
@@ -4221,6 +4272,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
     }
     out.bufs.reserve(nbuf), out.imgs.reserve(nimg), out.views.reserve(nview);   // (stable pointers below)
     FINE_N(FC_DESCS, (int64_t)(nbuf + nimg + nview));
+    if (g_fine) desc_bindless_fit = bindless_fit(p);
     uint32_t binding = 0;
     auto write = [&](VkDescriptorType type, uint32_t count) {
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -4526,10 +4578,14 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 // the foliage was culled whenever Link swung his sword)
                 // (Handle tables now give those samples their own textures: this is for what the translation still cannot
                 // compute per draw)
-                const uint32_t handle = is_table ? table[k]
-                                        : (st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && handle_is_storage_pointer(info, d, k))
-                                            ? 0u : handle_of(s, st, d, k);
+                const bool pointer_zero =
+                    !is_table && st.vk_stage == VK_SHADER_STAGE_FRAGMENT_BIT && handle_is_storage_pointer(info, d, k);
+                const uint32_t handle = is_table ? table[k] : pointer_zero ? 0u : handle_of(s, st, d, k);
                 desc_fp_note(handle);   // (Descriptor reuse)
+                if (g_fine) {   // (RX_VK_PROF_FINE: where the handle came from)
+                    const uint32_t banks = is_table ? 0 : handle_banks(d);
+                    fine_n[pointer_zero ? FC_TEX_ZERO : !banks || (banks & ~6u) ? FC_TEX_OTHER : banks & 4u ? FC_TEX_C2 : FC_TEX_C1]++;
+                }
                 Texture* tex = nullptr;
                 VkImageView view = VK_NULL_HANDLE;
                 if (is_table && have_prev && handle == prev_handle) {   // (a table repeats entries: unused ones are 0)
@@ -5133,7 +5189,12 @@ struct DescBound {
     bool fp_dummy = false;
     bool fp_on = false;   // (the last build recorded its handles: one made with the row off has none to check)
     uint64_t samp = 0, destroy = 0;
+    // (longshot) each NVN stage's tex_gen and ssbo_gen when they were bound (NvnState: 8 stages, kNvnStages), and whether
+    // the program's textures fit the bindless words (RX_VK_PROF_FINE: why the next draw builds, and what bindless would take)
+    uint64_t tex_gen[8]{}, ssbo_gen[8]{};
+    bool fit = false;
 };
+static_assert(sizeof(DescBound::tex_gen) / sizeof(uint64_t) == kNvnStages, "a generation for every NVN stage");
 int64_t st_desc_slotgen_saves;   // (reuses the global registrations' generation check would have rebuilt for)
 struct LastVb { VkBuffer b[16]; VkDeviceSize o[16], z[16], s[16]; };
 // (the guest streams and index buffer already bound on this command buffer; a new recording drops them)
@@ -8440,6 +8501,26 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (told++ < 3) logf("vk: fallback: %016llx's descriptors built again after a dispatch", (unsigned long long)p.key);
     }
     if (same_desc && slotgen && cb.desc.reg != reg_gen) st_desc_slotgen_saves++;   // (the global check would have rebuilt)
+    if (g_fine) {   // (RX_VK_PROF_FINE: why a draw builds, the first reason that holds; and how far the uniform updates moved)
+        static thread_local uint64_t ub_gen_last = 0;
+        fine_n[FC_UB_GEN_STEPS] += (int64_t)(ub_gen - std::min(ub_gen, ub_gen_last));
+        ub_gen_last = ub_gen;
+        if (!same_desc) {
+            const auto moved = [&](const uint64_t* was, const uint64_t* now) {
+                for (const Stage& st : p.stages)
+                    if (st.nvn_stage >= 0 && st.nvn_stage < kNvnStages && was[st.nvn_stage] != now[st.nvn_stage]) return true;
+                return false;
+            };
+            fine_n[!cb.desc.valid || cb.desc.prog != &p                             ? FC_WHY_NEW
+                   : no_reuse || early_rebind || (p.fallback && dw().prog != &p)  ? FC_WHY_OTHER
+                   : moved(cb.desc.tex_gen, s.tex_gen)                             ? FC_WHY_TEX
+                   : moved(cb.desc.ssbo_gen, s.ssbo_gen)                           ? FC_WHY_SSBO
+                   : cb.desc.dgen != dgen ||
+                           !(slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen)
+                       ? FC_WHY_REG
+                       : FC_WHY_UB]++;
+        }
+    }
     if (!same_desc) {
         PROF_HOT(PROF_DESC);
         FINE_N(FC_BUILDS, 1);
@@ -8585,6 +8666,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p)) SKIP_HERE();
         cb.desc.valid = true, cb.desc.prog = &p, cb.desc.bind = s.bind_gen, cb.desc.reg = reg_gen;
         cb.desc.ub = ub_gen, cb.desc.dgen = dgen;
+        std::copy(s.tex_gen, s.tex_gen + kNvnStages, cb.desc.tex_gen), std::copy(s.ssbo_gen, s.ssbo_gen + kNvnStages, cb.desc.ssbo_gen);
+        cb.desc.fit = desc_bindless_fit;
         cb.desc.fp_on = desc_fp_on;
         if (desc_fp_on)   // (Descriptor reuse: what its handles resolved; the next such draw may keep it through other slots' churn)
             cb.desc.fp = desc_fp(), cb.desc.fp_dummy = desc_fp_dummy, cb.desc.samp = desc_samp_seen,
@@ -8592,6 +8675,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     } else {
         st_desc_reused++;
     }
+    FINE_N(FC_BINDLESS_FIT, cb.desc.fit);
     {
         FINE_SCOPE(FT_PUSHC);
         push_constants(cmd, p, &at);

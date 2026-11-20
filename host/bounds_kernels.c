@@ -64,12 +64,17 @@
 #define BOUNDS_HW_FMA 0
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define BI static inline __attribute__((always_inline))   /* (the helpers in the loop: an out-of-line call each costs more than its work) */
+#else
+#define BI static inline
+#endif
 #define FLT_MAX_BITS 0x7f7fffffu
 #define FLT_NMAX_BITS 0xff7fffffu
 #define FRAME 0x300u
 
-static inline float f_of(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
-static inline uint32_t u_of(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+BI float f_of(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+BI uint32_t u_of(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 
 /* ---- the FPX1 keep rule, one lane ------------------------------------------------------------------------------- */
 #define ABS32(x) ((x) & 0x7fffffffu)
@@ -77,18 +82,18 @@ static inline uint32_t u_of(float f) { uint32_t u; memcpy(&u, &f, 4); return u; 
 #define BIG32(t) ((uint32_t)(ABS32(t) - 0x00800001u) < 0x7effffffu)
 #define ZERO32(x) (ABS32(x) == 0)
 #define SUBN32(x) ((uint32_t)(((uint32_t)(x) << 1) - 1u) < 0x00ffffffu)
-static inline int ok_mul(uint32_t t, uint32_t a, uint32_t b, int fz) {
+BI int ok_mul(uint32_t t, uint32_t a, uint32_t b, int fz) {
     return (BIG32(t) || ((ZERO32(a) || ZERO32(b)) && FIN32(t))) && (!fz || (!SUBN32(a) && !SUBN32(b)));
 }
-static inline int ok_fma(uint32_t t, uint32_t a, uint32_t b, uint32_t z, int fz) {
+BI int ok_fma(uint32_t t, uint32_t a, uint32_t b, uint32_t z, int fz) {
     return ok_mul(t, a, b, fz) && (!fz || !SUBN32(z));
 }
-static inline int ok_add(uint32_t t, uint32_t a, uint32_t b, int fz) {
+BI int ok_add(uint32_t t, uint32_t a, uint32_t b, int fz) {
     return FIN32(t) && (!fz || (!SUBN32(a) && !SUBN32(b) && (BIG32(t) || ZERO32(t))));
 }
 
 /* a fused multiply-add a * b + z, one rounding; 0 when it cannot be proven here (binary64 midpoint) */
-static inline int fma1(float a, float b, float z, float *r) {
+BI int fma1(float a, float b, float z, float *r) {
 #if BOUNDS_HW_FMA
     *r = __builtin_fmaf(a, b, z);
     return 1;
@@ -138,30 +143,30 @@ int bounds_box_xf_scalar(const uint8_t *box24, const uint8_t *mat64, int fz, uin
 
 /* ---- the same on SSE2 (+ FMA3 when the build targets it) ------------------------------------------------------- */
 #if BOUNDS_SSE
-static inline __m128i v_abs(__m128i a) { return _mm_and_si128(a, _mm_set1_epi32(0x7fffffff)); }
-static inline __m128i v_fin(__m128i a) { return _mm_cmpgt_epi32(_mm_set1_epi32(0x7f800000), v_abs(a)); }
-static inline __m128i v_big(__m128i a) {
+BI __m128i v_abs(__m128i a) { return _mm_and_si128(a, _mm_set1_epi32(0x7fffffff)); }
+BI __m128i v_fin(__m128i a) { return _mm_cmpgt_epi32(_mm_set1_epi32(0x7f800000), v_abs(a)); }
+BI __m128i v_big(__m128i a) {
     const __m128i x = v_abs(a);
     return _mm_and_si128(_mm_cmpgt_epi32(x, _mm_set1_epi32(0x00800000)), _mm_cmpgt_epi32(_mm_set1_epi32(0x7f800000), x));
 }
-static inline __m128i v_zero(__m128i a) { return _mm_cmpeq_epi32(v_abs(a), _mm_setzero_si128()); }
-static inline __m128i v_subn(__m128i a) {
+BI __m128i v_zero(__m128i a) { return _mm_cmpeq_epi32(v_abs(a), _mm_setzero_si128()); }
+BI __m128i v_subn(__m128i a) {
     const __m128i x = v_abs(a);
     return _mm_and_si128(_mm_cmpgt_epi32(x, _mm_setzero_si128()), _mm_cmpgt_epi32(_mm_set1_epi32(0x00800000), x));
 }
 /* the lanes that fail (all ones) */
-static inline __m128i v_bad_mul(__m128 t, __m128 a, __m128 b, int fz) {
+BI __m128i v_bad_mul(__m128 t, __m128 a, __m128 b, int fz) {
     const __m128i ti = _mm_castps_si128(t), ai = _mm_castps_si128(a), bi = _mm_castps_si128(b);
     __m128i ok = _mm_or_si128(v_big(ti), _mm_and_si128(_mm_or_si128(v_zero(ai), v_zero(bi)), v_fin(ti)));
     if (fz) ok = _mm_andnot_si128(_mm_or_si128(v_subn(ai), v_subn(bi)), ok);
     return _mm_andnot_si128(ok, _mm_set1_epi32(-1));
 }
-static inline __m128i v_bad_fma(__m128 t, __m128 a, __m128 b, __m128 z, int fz) {
+BI __m128i v_bad_fma(__m128 t, __m128 a, __m128 b, __m128 z, int fz) {
     __m128i bad = v_bad_mul(t, a, b, fz);
     if (fz) bad = _mm_or_si128(bad, v_subn(_mm_castps_si128(z)));
     return bad;
 }
-static inline __m128i v_bad_add(__m128 t, __m128 a, __m128 b, int fz) {
+BI __m128i v_bad_add(__m128 t, __m128 a, __m128 b, int fz) {
     const __m128i ti = _mm_castps_si128(t);
     __m128i ok = v_fin(ti);
     if (fz) {
@@ -170,7 +175,7 @@ static inline __m128i v_bad_add(__m128 t, __m128 a, __m128 b, int fz) {
     }
     return _mm_andnot_si128(ok, _mm_set1_epi32(-1));
 }
-static inline __m128 v_fma(__m128 a, __m128 b, __m128 z, __m128i *bad) {
+BI __m128 v_fma(__m128 a, __m128 b, __m128 z, __m128i *bad) {
 #if defined(__FMA__)
     (void)bad;
     return _mm_fmadd_ps(a, b, z);
@@ -184,7 +189,7 @@ static inline __m128 v_fma(__m128 a, __m128 b, __m128 z, __m128i *bad) {
 #endif
 }
 
-static inline __attribute__((always_inline)) __m128i box_xf_sse(const uint8_t *box24, const uint8_t *mat64, int fz,
+BI __m128i box_xf_sse(const uint8_t *box24, const uint8_t *mat64, int fz,
                                                                 __m128 *mn, __m128 *mx) {
     const __m128 sign = _mm_castsi128_ps(_mm_set1_epi32((int)0x80000000u));
     const __m128 c0 = _mm_loadu_ps((const float *)(const void *)mat64), c1 = _mm_loadu_ps((const float *)(const void *)(mat64 + 16));
@@ -238,20 +243,20 @@ typedef struct Walk {
 } Walk;
 
 /* host pointer of n guest bytes at a that the routine reads, or NULL (w->why set) */
-static inline const uint8_t *rd(Walk *w, uint64_t a, uint64_t n) {
+BI const uint8_t *rd(Walk *w, uint64_t a, uint64_t n) {
     if (a > UINT64_C(0x100000000) - n) return w->why = BOUNDS_RANGE, (const uint8_t *)0;
     if ((a < w->out + 24 && w->out < a + n) || (a < w->lo + FRAME && w->lo < a + n)) return w->why = BOUNDS_ALIAS, (const uint8_t *)0;
     return w->mem + a;
 }
 #define RD(var, a, n) const uint8_t *var = rd(&w, (a), (n)); if (!var) goto declined
-static inline uint64_t ld64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
-static inline uint32_t ld32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-static inline uint32_t ld16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+BI uint64_t ld64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+BI uint32_t ld32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+BI uint32_t ld16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 
 #define SLOT_SHAPE 0x835ba2e0u   /* the game's function in virtual slot 0x1f8 (inlined by the game's compiler) */
 #define SLOT_BOX 0x835b6f90u     /* the game's function in virtual slot 0x2f8 (its other path calls it) */
 
-static inline __attribute__((always_inline)) int model_box(BoundsBox *b, int vec) {
+BI int model_box(BoundsBox *b, int vec) {
     Walk w;
     (void)vec;   /* (no SSE: the plain C path alone) */
     w.mem = b->mem, w.out = b->out, w.why = BOUNDS_OK;

@@ -8,5 +8,6 @@
   "entry": "main.js",
   "game": { "builds": ["*"] },
   "permissions": ["items.read", "items.grant"],
+  "multiplayer": "all",
   "requires": ["items.checked", "items.grant"]
 }

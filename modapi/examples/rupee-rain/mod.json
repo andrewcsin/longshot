@@ -8,5 +8,6 @@
   "entry": "main.js",
   "game": { "builds": ["*"] },
   "permissions": ["state.read", "state.write"],
+  "multiplayer": "all",
   "requires": ["game.frame", "game.update", "game.state", "game.flags.set", "player.state.rupees", "player.set"]
 }

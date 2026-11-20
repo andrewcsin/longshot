@@ -134,6 +134,17 @@ export function manifestProblems(manifest) {
     ?? (Array.isArray(manifest.net) && manifest.net.length ? `"net": ${JSON.stringify(manifest.net[0])}` : undefined);
   if (raw && out)
     problems.push(`"permissions": ${raw} cannot be held together with ${out} (game data stays on the PC, spec 12.5)`);
+  // (who in a room needs the mod: host/mod_manifest.c's rule, "local" by default; a mod that changes the shared game
+  //  cannot be one player's own choice)
+  const mp = manifest.multiplayer ?? "local";
+  if (!["local", "all", "host"].includes(mp))
+    problems.push(`"multiplayer": ${JSON.stringify(mp)} is not "local", "all" or "host"`);
+  else if (mp === "local")
+    for (const p of ["state.write", "items.grant"])
+      if (all.includes(p)) {
+        problems.push(`"multiplayer": a mod with ${p} cannot be "local" (say "all" or "host"; "local" is the default)`);
+        break;
+      }
   return problems;
 }
 

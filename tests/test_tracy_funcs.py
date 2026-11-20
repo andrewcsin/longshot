@@ -143,7 +143,7 @@ def main():
         if needle not in build:
             failures.append("nx2/build.py no longer has %r: is the option still off by default?" % needle)
     for rel in ("host/hos_thread.c", "host/nn_os_sync.c", "host/nvn_native.c", "gpu/vk/vk_replay.cpp", "gpu/vk/vk_draw.cpp",
-                "gpu/vk/vk_memory.cpp", "gpu/vk/vk_texture.cpp", "gpu/vk/vk_jobs.cpp", "gpu/vk/vk_recorder.h"):
+                "gpu/vk/vk_memory.cpp", "gpu/vk/vk_texture.cpp", "gpu/vk/vk_jobs.cpp"):
         guarded, bare = False, []
         for n, line in enumerate((ROOT / rel).read_text(encoding="utf-8").splitlines(), 1):
             s = line.strip()

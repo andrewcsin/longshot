@@ -1,6 +1,6 @@
 """GPU-wait accounting, without a game or Vulkan driver.
 
-Execute the actual five recorder-boundary macros against fake driver calls, plus
+Execute the actual five wait macros of vk_work.h against fake driver calls, plus
 exact-clock tests of the production counter. --source MAIN uses MAIN's old macros
 with this test's counter header: it compiles and fails behaviorally (unmeasured
 fence/timeline/idle/query calls), rather than failing for a header MAIN does not have.
@@ -30,7 +30,7 @@ def main():
     for name in CALLS:
         found = re.findall(r"^#define " + name + r"\(\.\.\.\) .+$", work, re.M)
         if len(found) != 1:
-            raise SystemExit("FAIL: missing or ambiguous boundary macro " + name)
+            raise SystemExit("FAIL: missing or ambiguous wait macro " + name)
         macros.append(found[0])
     with tempfile.TemporaryDirectory(prefix="gpu-wait-stats-") as tmp:
         out = a.out or Path(tmp)

@@ -42,7 +42,7 @@
 #include "longshot_env.h"
 #include "vk_menu.h"
 #include "vk_framegen.h"   // (framegen_on: the cap under FIFO, fifo_min_interval_us)
-#include "vk_work.h"   // (last: RX_VK_RECORDER=defer drains before the latency-sleep wait; =thread does not need to, the driver signals it)
+#include "vk_work.h"   // (last)
 
 namespace mkwvk {
 
@@ -325,6 +325,19 @@ void reflex_presented() {
     if (!on()) return;
     if (r.presenting) mark(VK_LATENCY_MARKER_PRESENT_END_NV, r.presenting);
     r.presenting = 0;
+}
+
+void reflex_present_handed_off() {
+    Reflex& r = rx();
+    std::lock_guard lk(r.mu);
+    r.presenting = 0;   // (its end is the presenter thread's: reflex_present_end)
+}
+
+void reflex_present_end(uint64_t id) {
+    Reflex& r = rx();
+    std::lock_guard lk(r.mu);
+    if (!on() || !id) return;
+    mark(VK_LATENCY_MARKER_PRESENT_END_NV, id);
 }
 
 void reflex_sleep() {

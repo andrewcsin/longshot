@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "vk_gprof.h"
-#include "vk_work.h"   // (after the others: its timestamps go through RX_VK_RECORDER with the commands around them)
+#include "vk_work.h"   // (after the others)
 
 namespace mkwvk {
 namespace {
@@ -76,6 +76,17 @@ static int level() {
     return v;
 }
 
+bool gprof_glue_on() {
+    static const bool on = gprof_on() && level() >= 3;
+    return on;
+}
+GprofGlue::GprofGlue(VkCommandBuffer c, const char* l) : cmd(c), label(l) {
+    if (gprof_glue_on()) on = gprof_begin(c);
+}
+GprofGlue::~GprofGlue() {
+    if (on) gprof_end(cmd, std::string("glue: ") + label);
+}
+
 void gprof_begin_recording(int slot, VkCommandBuffer cmd, VkCommandBuffer upload) {
     if (!gprof_on() || slot < 0 || slot >= kSlots) return;
     if (!pool) {
@@ -94,7 +105,7 @@ void gprof_begin_recording(int slot, VkCommandBuffer cmd, VkCommandBuffer upload
         st.base = (uint32_t)(slot * 2 + k) * kQ;
         st.spans.clear();
         st.outer = st.run = -1;
-        if (st.dirty) vkCmdResetQueryPool(st.cmd, pool, st.base, st.dirty);   // (an upload command buffer that is not sent resets nothing: its dirty stands)
+        if (st.dirty) (::vkx::vkCmdResetQueryPool)(st.cmd, pool, st.base, st.dirty);   // (an upload command buffer that is not sent resets nothing: its dirty stands)
         st.nq = 0;
     }
 }

@@ -260,7 +260,7 @@ def python_check(rel, decl, tools, timeout):
 
 # (Linux) A check's processes end with it: when it times out, and what it left running when it ends.
 # subprocess.run's timeout kills the check alone, and a child it was waiting for ran on with no end
-# (tests/test_recorder_sync.py's broken recorder hangs on purpose until the check's own 30 s timeout). Each check's
+# (a check's broken fixture that hangs on purpose until the check's own timeout, say). Each check's
 # processes carry a token in their environment, which they keep when their parent ends or they leave the process
 # group, so they are found in /proc; the descendants of the check and of each of those are found by their parents too
 # (one started with another environment). The checks stay in the runner's process group, so Ctrl-C and a kill of the

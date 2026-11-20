@@ -47,7 +47,6 @@ struct {
     bool custom_border_color = false;
 } dev;
 std::mutex replay_mu;
-struct ParLock { std::lock_guard<std::mutex> lock; ParLock() : lock(replay_mu) {} };
 std::atomic<uint64_t> generation{1};   // (sampler_registrations_generation: a registration, the rows, or a retirement moved it)
 uint64_t frame_no = 1;
 unsigned creates = 0, destroyed = 0;

@@ -50,15 +50,6 @@ template<class T> T handle() { return reinterpret_cast<T>(++serial); }
 bool fail_buffer = false, fail_map = false, fail_pool = false;
 int fail_sets = 0, allocation_calls = 0, invalid_pool_calls = 0, destroys = 0, updates = 0, binds = 0;
 uint64_t largest_request = 0;
-std::mutex par_mutex;
-struct ParLock { std::lock_guard<std::mutex> lock{par_mutex}; };
-namespace rec {   // (vk_recorder.h's RX_VK_RECORDER_OWN marks, as they are with the recorder off)
-inline void slot_begin(uint64_t) {}
-inline void slot_done() {}
-inline uint64_t produced() { return 0; }
-struct OwnSlot { OwnSlot() {} ~OwnSlot() {} };   // (a scope, as the real one)
-}   // namespace rec
-uint64_t rec_end_pos[64];   // (vk_replay.cpp: each slot's end in the recorder's ring)
 void logf(const char*, ...) {}
 bool create_buffer(uint64_t bytes, VkBufferUsageFlags, bool, VkBuffer& buffer, VmaAllocation& allocation, void** map, bool = false) {
     ++allocation_calls; largest_request = std::max(largest_request, bytes);

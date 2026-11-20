@@ -18,7 +18,7 @@
 #endif
 #include "vram_compact.h"
 #include "memory_priority.h"
-#include "vk_work.h"   // (last: RX_VK_RECORDER=defer drains before the destructions and the invalidate below)
+#include "vk_work.h"   // (last)
 
 namespace mkwvk {
 

@@ -67,7 +67,8 @@ static int hashes(const char* path) {
     Storage s{b};
     const uint64_t full = texture_pack::full_hash(b.size(), s.bytes());
     const uint64_t sig = texture_pack::sample_signature(b.size(), s.reader());
-    const uint64_t ahead = texture_ahead::signature(0, 0, 0, 0, 0, b.size(), b.data());
+    static const uint8_t none[1] = {0};   // (an empty file's data() may be null: texture_ahead's "cannot be read")
+    const uint64_t ahead = texture_ahead::signature(0, 0, 0, 0, 0, b.size(), b.empty() ? none : b.data());
     astc_reuse::Hasher h;   // (as reuse_upload adds a texture's storage)
     for (uint64_t at = 0; at < b.size(); at += 64ull << 20) {
         const uint64_t k = std::min<uint64_t>(64ull << 20, b.size() - at);
@@ -84,7 +85,10 @@ int main(int argc, char** argv) {
     for (size_t n : {0, 1, 63, 64, 65, 1000, 4096, 177152, 1 << 20}) {
         Storage s{pattern(n, (uint32_t)n)};
         const uint64_t sig = texture_pack::sample_signature(n, s.reader());
-        expect(sig == texture_ahead::signature(0, 0, 0, 0, 0, n, s.b.data()), "sample_signature is texture_ahead::signature without the shape");
+        // (an empty vector's data() may be null, which texture_ahead takes for storage it cannot read: 0, no signature)
+        static const uint8_t none[1] = {0};
+        expect(sig == texture_ahead::signature(0, 0, 0, 0, 0, n, n ? s.b.data() : none),
+               "sample_signature is texture_ahead::signature without the shape");
         astc_reuse::Hasher h;
         if (n) h.add(s.b.data(), n);
         expect(texture_pack::full_hash(n, s.bytes()) == (h.h | 1), "full_hash is reuse_upload's blocks_hash under 64 MB");

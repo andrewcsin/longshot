@@ -597,10 +597,10 @@ def check_loader(exe, tmp, c):
     c.true("permissions: nothing runs until the grant", "phases 2" in lines and not mod_lines(lines, "a/pkg"),
            "\n".join(lines))
     # a permission this API has not got
-    # (net:<origin> and romfs.read are ones now, longshot/net's and longshot/romfs's: gfx.shader is not, until M10's
-    #  shaders arrive)
-    write_mod(mods / "local" / "net", "", {"id": "local/net", "permissions": ["gfx.shader"]})
-    lines = drive(exe, ["found %s local/net 0" % (mods / "local" / "net"), "listed local/net 1 - [\"gfx.shader\"]",
+    # (net:<origin>, romfs.read and gfx.shader are ones now, longshot/net's, longshot/romfs's and longshot/gfx's: gfx.world
+    #  is not, until the world layer arrives)
+    write_mod(mods / "local" / "net", "", {"id": "local/net", "permissions": ["gfx.world"]})
+    lines = drive(exe, ["found %s local/net 0" % (mods / "local" / "net"), "listed local/net 1 - [\"gfx.world\"]",
                         "resolve %s" % cache])
     c.true("permissions: one this Longshot lacks keeps it off", any("does not have" in l for l in lines), "\n".join(lines))
     # a folder wins over a package of the same id
@@ -1694,11 +1694,11 @@ def check_enemy_names(exe, tmp, c):
            "enemies: listed 1, near 1, labels 1" in said, "\n".join(said))
     host = [l.split("mods: world: ", 1)[1] for l in lines if l.startswith("LOG ") and "mods: world: " in l]
     c.true("enemy-names: the host's line says the label is shown, from the view's eye and target",
-           "1 roots, 1 visible; hidden: 0 behind, 0 off screen, 0 far, 0 gone, 0 no view (the view: the eye and target (no "
-           "matrix recorded))" in host, "\n".join(lines))
+           "1 roots, 1 visible; hidden: 0 behind, 0 off screen, 0 far, 0 gone, 0 no view, 0 occluded (the view: the eye and "
+           "target (no matrix recorded))" in host, "\n".join(lines))
     c.true("enemy-names: with no gameplay view the host's line says so, and why",
-           any(l.startswith("1 roots, 0 visible;") and l.endswith("1 no view (the view: no gameplay view recorded in the "
-                                                                  "last 250 ms)") for l in host), "\n".join(lines))
+           any(l.startswith("1 roots, 0 visible;") and l.endswith("1 no view, 0 occluded (the view: no gameplay view "
+                                                                  "recorded in the last 250 ms)") for l in host), "\n".join(lines))
     c.eq("enemy-names: no fault", [l for l in lines if l.startswith("faults")], ["faults %s 0 0" % mid])
 
 

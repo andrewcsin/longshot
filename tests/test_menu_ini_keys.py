@@ -19,8 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 # (the keys of 2026-11-18, main c507b98c, as players' files hold them: odd ones included, "autosave:" and "amd_anti-lag_2")
-FROZEN = {
-    "colour_vision": "&opts.colour_vision",   # (a key: the value its row saves, as players' files hold them)
+FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "amd_anti-lag_2": "&opts.antilag",
     "anisotropic_filtering": "&opts.anisotropy",
     "astc_as_rgba8": "&opts.astc_rgba8",
@@ -28,6 +27,7 @@ FROZEN = {
     "autosave:": "&opts.transition_autosave",
     "button_prompts": "&opts.prompts",
     "camera_speed": "&opts.camera_speed",
+    "colour_vision": "&opts.colour_vision",
     "compact_menu_key": "&opts.compact_menu_key",
     "controller_in_background": "&opts.pad_background",
     "controller_menu_button": "&opts.pad_menu",

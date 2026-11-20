@@ -175,6 +175,19 @@ A patch made for another version of the game is left out, and the tab says so.
 **Cheats** in a mod's `cheats` folder (Atmosphere's text format) are listed under the mod on the Mods tab and
 switched there, at once. Cheats that change the game's code are not supported and are listed as such.
 
+## Script mods run in a sandbox
+
+A mod with scripts (its `mod.json` names a `runtime`) asks for what it may do when you turn it on (the permissions). While
+one is on, the game also confines itself at its start, on Linux and on Windows: it can read its own folder and write its
+own folders (saves, caches, logs), and nothing else of yours, and it has no network of its own. What needs the network
+or your desktop (Discord's status, sending a crash report, opening a link, a mod's granted servers) goes through a small
+helper process beside the game. The log's `sandbox:` lines say what was done. A game with no script mod runs as before.
+
+On Windows the game starts itself again for this, and the first start with a script mod takes a few seconds longer while
+Windows notes which folders the game may use. If something stops working only while a script mod is on (a controller,
+the overlay, the sound), start once with the environment variable `HOS_SANDBOX=0` to check, and report it with both logs.
+Details: [the process sandbox](../dev/reference/sandbox.md).
+
 ## What doesn't work
 
 - **Some code modules.** A mod whose `exefs` folder holds a `subsdk` file brings its own program code. Such a

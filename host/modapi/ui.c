@@ -215,10 +215,12 @@ struct ModUi {
     int64_t commit_ns;        /* (the time its commits took in this flush: the first flush's line says it) */
     int commit_ops;
     size_t commit_bytes;
+    ModUiCost cost;           /* (every commit's since it was made: modui_cost) */
     int snap_mod;             /* (the snapshot being built: its index in mods; -1 not in it) */
 };
 
 static ModUi **uis;           /* every mod's UI, in no order (the snapshot takes modrt_running's) */
+static ModUiCost snap_cost;   /* the snapshots' builds (modui_frame_end) */
 static int nuis, capuis;
 static uint32_t next_serial;
 static uint64_t mount_order, open_serial;
@@ -1242,11 +1244,30 @@ static int fault(ModRt *m, const char *why) {
 }
 
 static int commit_json(ModRt *m, const char *text, size_t len, char *why, size_t why_cap);
+static int64_t parse_ns;   /* (the last commit_json's time parsing its text; the rest is applying it) */
 int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t why_cap) {
     const int64_t t0 = hos_now_ns();
+    parse_ns = 0;
     const int ok = commit_json(m, text, len, why, why_cap);
-    if (m && m->ui) m->ui->commit_ns += hos_now_ns() - t0, m->ui->commit_bytes += len;
+    const int64_t took = hos_now_ns() - t0;
+    if (m && m->ui) {
+        ModUi *u = m->ui;
+        u->commit_ns += took, u->commit_bytes += len;
+        u->cost.commits++, u->cost.bytes += (int64_t)len;
+        u->cost.parse_ns += parse_ns, u->cost.apply_ns += took - parse_ns;
+    }
     return ok;
+}
+
+int modui_cost(const ModRt *m, ModUiCost *out) {
+    memset(out, 0, sizeof *out);
+    if (!m) {
+        *out = snap_cost;
+        return 1;
+    }
+    if (!m->ui) return 0;
+    *out = m->ui->cost;
+    return 1;
 }
 
 static int commit_json(ModRt *m, const char *text, size_t len, char *why, size_t why_cap) {
@@ -1259,7 +1280,9 @@ static int commit_json(ModRt *m, const char *text, size_t len, char *why, size_t
         return fault(m, why);
     }
     char jwhy[200];
+    const int64_t p0 = hos_now_ns();
     ModJson *root = mod_json_parse_members(text, len, MODUI_OPS, jwhy, sizeof jwhy);
+    parse_ns = hos_now_ns() - p0;
     if (!root) {
         snprintf(why, why_cap, "the batch is not JSON the host takes: %s", jwhy);
         return fault(m, why);
@@ -1281,6 +1304,7 @@ static int commit_json(ModRt *m, const char *text, size_t len, char *why, size_t
         return fault(m, why);
     }
     u->commit_ops += root->count;
+    u->cost.ops += root->count;
     Batch b = {u, why, why_cap, -1, NULL, NULL, 0, 0, 0};
     int ok = 1, index = 0;
     for (const ModJson *op = root->child; ok && op; op = op->next, index++) {
@@ -1758,6 +1782,7 @@ void modui_frame_end(void) {
        last one's when nothing else changed, MkwVkUiSnapshot.layout the same) */
     const int moved = world_resolve();
     if (!dirty && !moved) return;
+    const int64_t t0 = hos_now_ns();
     if (dirty) layout_serial++;
     dirty = 0;
     snap_serial++;
@@ -1789,6 +1814,7 @@ void modui_frame_end(void) {
     }
     SnapBlock *old = __atomic_exchange_n(&latest, blk, __ATOMIC_ACQ_REL);
     free(old);   /* (published and never taken: the renderer never saw it) */
+    snap_cost.snapshots++, snap_cost.snapshot_nodes += blk->s.nnodes, snap_cost.snapshot_ns += hos_now_ns() - t0;
 }
 
 // doc: docs/dev/reference/architecture.md#mod-ui-in-the-renderer (rule 1: one immutable snapshot, handed over by a pointer)
@@ -1815,12 +1841,14 @@ static JSValue js_commit(JSContext *cx, JSValueConst this_val, int argc, JSValue
     (void)this_val;
     ModRt *m = (ModRt *)JS_GetContextOpaque(cx);
     if (!m || m->stopped) return JS_FALSE;
+    const int64_t t0 = hos_now_ns();
     JSValue text = argc < 1 ? JS_UNDEFINED
                  : JS_IsString(argv[0]) ? JS_DupValue(cx, argv[0]) : JS_JSONStringify(cx, argv[0], JS_UNDEFINED, JS_UNDEFINED);
     if (JS_IsException(text)) return text;   /* (the script's own error: a getter threw, a cycle) */
     size_t len = 0;
     const char *s = JS_IsString(text) ? JS_ToCStringLen(cx, &len, text) : NULL;
     JS_FreeValue(cx, text);
+    const int64_t t1 = hos_now_ns();
     if (!s) {
         if (JS_HasException(cx)) return JS_EXCEPTION;
         return JS_ThrowTypeError(cx, "longshot/ui commit: ops are an array of ops");
@@ -1828,6 +1856,8 @@ static JSValue js_commit(JSContext *cx, JSValueConst this_val, int argc, JSValue
     char why[320];
     const int ok = modui_commit_json(m, s, len, why, sizeof why);
     JS_FreeCString(cx, s);
+    if (m->ui) m->ui->cost.stringify_ns += t1 - t0;
+    modrt_cost_host(m, "longshot/ui commit", hos_now_ns() - t0);   /* (the slow-callback warning's: ModRtCost) */
     return JS_NewBool(cx, ok);
 }
 

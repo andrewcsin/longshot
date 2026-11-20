@@ -30,9 +30,30 @@ The [enemy-hud](../../modapi/examples/enemy-hud) example lists the enemies aroun
 | `life`, `maxLife` | its health and most health in quarter hearts, or null for an actor without health |
 | `frame` | the game frame of the snapshot |
 
-`list(filter?)` gives every live actor (or those of a `type`) in the order they appeared, at most 1,024. The list is
-made once a frame, at the frame's serial point after `update`: what it says is the actors as the game left them at the
-end of its last frame. A snapshot never changes; ask again in a later frame.
+`list(filter?)` gives every live actor in the order they appeared, at most 1,024. The list is made once a frame, at the
+frame's serial point after `update`: what it says is the actors as the game left them at the end of its last frame. A
+snapshot never changes; ask again in a later frame.
+
+A map holds hundreds of actors, and each one in the list is an object the script makes and frees. Say which you want,
+and the host chooses them before any object is made:
+
+| Field | Keeps |
+|---|---|
+| `type` | the actors of exactly this type (`"Enemy_Octorok"`) |
+| `typePrefix` | the actors whose type starts with it (`"Enemy_"`: every enemy) |
+| `key` | one actor, by its key |
+| `near: { position, within }` | the actors within `within` metres of `position` (`player.state().position`, or an actor's); one whose position could not be read is never near |
+| `nearest: true` | nearest to `near`'s point first (`near` must be given) |
+| `limit` | at most this many, 1 to 1,024: the first in the list's order, or the nearest |
+
+```js
+const me = player.state()?.position;
+const close = me ? list({ typePrefix: "Enemy_", near: { position: me, within: 25 }, nearest: true, limit: 32 }) : [];
+```
+
+Asked again in the same frame with the same fields, `list()` gives the same frozen array (`===`), made once: a HUD and
+a `useGame` reading it in one frame pay for it once. Health is not one of the fields yet:
+filter on `life` in the script, over the few the host kept.
 
 ## Handles
 

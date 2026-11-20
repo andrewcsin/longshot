@@ -171,6 +171,23 @@ The events are kept until the list is whole, then fired: all `removed`, then all
 items' events), so a listener asking `list()` or `info()` sees this frame's whole list. With no mod holding
 `actors.read` the site is off, the list empty, nothing read.
 
+Every pointer the walk takes from an actor (its components, its life component, the life's parameter, the resource and
+its name) is offset with `game_peek_at` (`host/game/flags.c`), which refuses a sum that would wrap past 2^64. An actor
+caught half built or half torn down has garbage there (`0xFFFFFFFFFFFFFFFF`, which crashed a spawner that read such a
+record): its field is never read from where a wrapped address would land, and the actor is listed with no type and no
+life (`tests/game_actors_test.c`). A type is a word of letters, digits and `_` or nothing.
+
+### `list()` (`host/modapi/actors.c`)
+
+The frame's snapshots of every actor are made at the first `list()` of the frame (and again after the poll), into one
+array all mods read. A query (`ActorQuery`: `type`, `typePrefix`, `key`, `near`, `nearest`, `limit`) is answered in C over
+it before any script object is made: the `limit` nearest by a heap of that size, the list's order between two as near.
+The answer is kept for the frame by its fields (16 answers), and its number goes to the adapter (`lsapi_ctx.result_key`),
+which keeps the frozen array it made of it in the mod's runtime (`MODRT_KEYED`, 8): the same array again for a call with
+the same fields in the same frame, nothing made. Runtimes share no objects, so each mod makes its own array once a frame.
+In the C harness with 500 actors (`tests/test_modrt.py check_actors_list`), a `list()` made into objects costs ~530 us;
+`{ typePrefix: "Enemy_", near: { position, within: 25 }, nearest: true, limit: 32 }` ~46 us, and again in the frame <1 us.
+
 ## What a game run has to confirm
 
 1. **Damage taken**: a mod with `rules.damageTaken.add({ scale: 0.5 })` (the damage-tuner example), hit by an enemy in

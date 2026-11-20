@@ -7,14 +7,25 @@
      heap         64 MB a mod, counted by an allocator of ours over every allocation of the mod's runtime (and of its
                   workers, when there are workers: they will charge the same counter). Past it the allocation fails
                   and the script gets an out-of-memory error it cannot catch (QuickJS-ng 0.18): the callback faults.
+     time         Every budget below is of the thread's CPU time (modrt_cpu_ns: CLOCK_THREAD_CPUTIME_ID on Linux,
+                  QueryThreadCycleTime on Windows), not of the clock on the wall: a PC that is loaded or swapping takes
+                  the thread off its core, and that time is not the mod's. The wall clock is only a hard cap, for a
+                  real hang: MODRT_WALL_FACTOR times the budget, at least MODRT_WALL_MIN_NS (50 ms a callback).
      callback     5 ms. The interpreter asks the interrupt handler every 10,000 ticks, so a callback is stopped at the
                   first check after 5 ms (regular expressions are checked too); time in other native code (a builtin,
-                  the garbage collector, the API's own C) is not, and a callback that ran past 5 ms there is counted as
-                  a fault when it returns. Two kinds of builtin could run on for ever, or for seconds, without
+                  the API's own C) is not, and a callback that ran past 5 ms there is counted as a fault when it
+                  returns. Two kinds of builtin could run on for ever, or for seconds, without
                   allocating: Array.prototype's methods over a huge length (the prelude refuses lengths above 2^22) and
                   maths on BigInts of up to a million bits (not capped: a fault when it returns; the guide says so).
                   Promise jobs run in the same budget, and the deadline is looked at between them.
      mod a frame  2 ms of one mod's script in a game frame is warned about (in the log, at most every 10 s), 8 ms faults.
+     why          A warning or a fault for time says where it went (ModRtCost, counted while the mod's callbacks run,
+                  logged only then): its CPU and wall time, the API's calls (their sum and the costliest by name),
+                  the garbage collector, its own JavaScript (the rest) and, on Linux, the major page faults (swapping).
+     gc           The garbage collector of a mod's runtime runs at the frame's end (modrt_frame_end), timed and charged to
+                  the mod's frame, when its heap grew by half since the last (at least 256 KB); QuickJS-ng's own, inside
+                  an allocation, is left only as a net much further up (counted, not timed). A worker's runtime keeps
+                  QuickJS-ng's own.
      all a frame  4 ms of every mod's script together in a frame is warned about. (Spec 7.5 defers what can wait to the next
                   frame: API 0.1's events are frame and update, whose point is this frame, so nothing is deferred yet.)
      faults       3 in a minute (real time) stop the mod for the session; the log and the Mods tab name it.
@@ -38,6 +49,10 @@
 #define MODRT_ALL_FRAME_WARN_NS 4000000LL
 #define MODRT_WARN_EVERY_NS 10000000000LL
 #define MODRT_FAULTS 3
+#define MODRT_WALL_FACTOR 10
+#define MODRT_WALL_MIN_NS 50000000LL
+#define MODRT_GC_STEP ((size_t)256 << 10)
+#define MODRT_COST_NAMES 12   /* the API's calls a frame's cost tells apart by name; the rest are counted as one */
 #define MODRT_FAULT_WINDOW_NS 60000000000LL
 #define MODRT_ENTRY_NS 1000000000LL
 #define MODRT_LOG_LINES 100
@@ -47,6 +62,7 @@
 #define MODRT_MANIFEST_MAX ((size_t)1 << 20)   /* mod.json (MOD_JSON_MAX) */
 #define MODRT_REJECTIONS_KEPT 32   /* unhandled rejections a call keeps to describe; more are counted */
 #define MODRT_ARGS 64   /* arguments of one API call (log's parts) */
+#define MODRT_KEYED 8   /* results numbered by their service a mod keeps a frame (actors.list's answers) */
 #define MODRT_PROMISES 256   /* the API's Promises a mod has waiting at once (permissions.request's) */
 
 /* ---- the host's, declared here so the runtime's files need nothing else of host/ (and its tests stub just these) ---- */
@@ -56,6 +72,14 @@ int64_t hos_now_ns(void);
 const char *hos_version(void);          /* host/hos_main.c: "<release> (source <fingerprint>)" */
 extern const char hos_main_build_id[];  /* gen/hos_image.c: the game's main build id, hex */
 
+/* The calling thread's CPU time in ns (what the budgets count: Linux CLOCK_THREAD_CPUTIME_ID; Windows QueryThreadCycleTime,
+   scaled by the time stamp counter's rate, which runtime.c measures against the wall clock in the first 100 ms; until
+   then, and where neither is had, the wall clock) */
+int64_t modrt_cpu_ns(void);
+/* The calling thread's major page faults so far (a page read back from the disk: swapping), or -1 where it is not had
+   (Windows: no count per thread) */
+int64_t modrt_major_faults(void);
+
 /* ---- one mod's runtime (runtime.c) ---- */
 
 typedef struct ModRt ModRt;
@@ -64,6 +88,9 @@ typedef struct ModRt ModRt;
 struct lsapi_ctx {
     ModRt *mod;
     lsapi_context where;
+    /* set by a service whose result is the same, for the rest of the frame, for every call that gets this number (0 by
+       the adapter before each call): the adapter keeps the script value it made of it, and gives it again (actors.list) */
+    uint64_t result_key;
 };
 
 /* The heap a mod's runtime and its workers share: one counter, charged by every allocation. A worker's runtime has a heap
@@ -111,6 +138,24 @@ typedef struct {
     JSValue value;
 } ModRtKept;
 
+/* What a mod's time went to (wall ns), counted while its callbacks run: a frame's (ModRt.cost, from modrt_frame_begin)
+   and, by the difference, one callback's. Only counters: the log line is written when a budget is warned about or
+   faulted (modrt_cost_say) */
+typedef struct {
+    int64_t cpu_ns, wall_ns;      /* its callbacks' */
+    int64_t host_ns;              /* in the API's calls (bindings.c api_call_core, ui.c commit) */
+    int64_t gc_ns;                /* in the garbage collector the runtime ran (modrt_frame_end) */
+    int64_t major_faults;         /* major page faults while its callbacks ran (-1: not had here) */
+    int gcs, auto_gcs;            /* runs of the collector: timed ones, and QuickJS-ng's own inside a callback (untimed) */
+    int host_calls, nnames;
+    struct { const char *name; int64_t ns; int calls; } names[MODRT_COST_NAMES];   /* by name (pointer compared) */
+} ModRtCost;
+/* An API call of the mod's took ns (wall) inside one of its callbacks: name a string that lives on ("actors.list") */
+void modrt_cost_host(ModRt *m, const char *name, int64_t ns);
+/* "6.1 ms of CPU, 14.8 ms wall: the API 9.8 ms (actors.list 9.8 ms in 1 call), GC 0.0 ms, its own JS ~5.0 ms; 3 major
+   page faults" for the cost now less before (before NULL: from zero), into out */
+void modrt_cost_say(const ModRtCost *now, const ModRtCost *before, char *out, size_t cap);
+
 /* What the Mods tab and the dev overlay show of a running mod, published at each frame's end (modrt_frame_end) for the
    menu's thread (host/modapi/loader.c reads it under its lock) */
 typedef struct {
@@ -139,12 +184,17 @@ struct ModRt {
     JSValue js_modules;
     /* the results of the functions cached per frame (lsapi_function.cache_frame): the frame they were made in */
     struct { int64_t frame; int valid; JSValue value; } cache[LSAPI_FN_COUNT];
+    /* the results a service numbered (lsapi_ctx.result_key) this frame: the script value made of each, given again for a
+       call that gets the same number in the same frame (round robin over MODRT_KEYED) */
+    struct { uint64_t key; int64_t frame; JSValue value; } keyed[MODRT_KEYED];
+    int next_keyed;
     /* the subscriptions, in the order they were made */
     ModRtSub *subs;
     int nsubs, capsubs, livesubs;
     uint32_t next_sub;
     /* the running callback */
-    int64_t deadline;     /* the interrupt's, 0 when nothing runs */
+    int64_t deadline;     /* the interrupt's, in the thread's CPU time (modrt_cpu_ns), 0 when nothing runs */
+    int64_t wall_deadline;   /* the hard cap's, on the wall clock (hos_now_ns), with deadline */
     int64_t budget_ns;    /* the running call's budget, for its message */
     int interrupted, depth;
     /* promises rejected with nothing to handle them, since the callback began */
@@ -153,10 +203,14 @@ struct ModRt {
     /* faults: the times of the last MODRT_FAULTS */
     int64_t fault_at[MODRT_FAULTS];
     int nfaults, faults_total;
+    int frame_faulted;    /* a fault this frame already (modrt_fault): the frame's own budget then counts none more */
     int stopped;          /* stopped for the session: subscriptions are no longer called; destroyed at the phase's end */
     char stop_why[256];
-    /* time */
+    /* time: frame_ns is its script's CPU time this frame; cost where its time went (ModRtCost) */
     int64_t frame_ns, warned_at, last_frame_ns;
+    ModRtCost cost;
+    size_t gc_next;       /* the heap's size at which the frame's end runs the collector (0: at the next frame's end) */
+    size_t gc_auto;       /* QuickJS-ng's own threshold as last set: another value means it ran its own */
     int64_t log_window;
     int log_lines, log_dropped;   /* this second's lines, and those dropped past MODRT_LOG_LINES */
     /* what a service says with its error (modrt_message) */
@@ -226,6 +280,10 @@ void modrt_free_values(ModRt *m);
    allocation refused, a promise rejected with nothing to handle it or a run past the budget is a fault, counted (at most one
    a call). 1 when it returned without one */
 int modrt_call(ModRt *m, JSValueConst fn, int argc, JSValueConst *argv, const char *where, int64_t budget_ns);
+/* The interrupt's deadline set budget_ns of CPU time from now, and the wall clock's hard cap with it (MODRT_WALL_FACTOR
+   times it, at least MODRT_WALL_MIN_NS); the old pair in *saved (2), for modrt_deadline_restore */
+void modrt_deadline_in(ModRt *m, int64_t budget_ns, int64_t saved[2]);
+void modrt_deadline_restore(ModRt *m, const int64_t saved[2]);
 /* The same, with the function's own result and throw handed back rather than counted: *result (a new value, or
    JS_UNDEFINED) when it returned, *thrown (a new value) when the function itself threw, which is then not a fault (another
    mod's export that throws rejects its caller's promise). An interrupt, an allocation refused, a rejection nothing handled

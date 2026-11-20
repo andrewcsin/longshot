@@ -308,19 +308,42 @@ def check_budgets(exe, tmp, c):
     c.eq("faults: three in a minute, not three in two", [l for l in lines if l.startswith("faults")],
          ["faults local/slowthrow 4 0"])
     c.true("faults: the error is named", any("RangeError: no" in l for l in lines), "\n".join(lines))
-    # time in native code is counted when it returns
-    lines = run_direct(exe, tmp, "native", 'game.update.on(() => game.flags.get("sleep:9"));\n',
-                       after=["frames 1"])
-    c.true("budget: an overrun in native code is a fault", any("it ran" in l and "over the 5 ms" in l for l in lines),
-           "\n".join(lines))
+    # time in native code is counted when it returns: CPU time (spin), and the line says where it went
+    lines = run_direct(exe, tmp, "native", 'game.update.on(() => game.flags.get("spin:9"));\n',
+                       after=["frames 1", "faults"])
+    over = [l for l in lines if "it ran" in l and "of CPU, over the 5 ms" in l]
+    c.true("budget: an overrun of CPU time in native code is a fault", over, "\n".join(lines))
+    c.true("budget: the fault says where the time went: the API's calls by name, the collector, its own JavaScript",
+           over and "the API's calls" in over[0] and "the most game.flags.get" in over[0] and "garbage collector" in
+           over[0] and "its own JavaScript" in over[0], "\n".join(over))
+    c.true("budget: and the major page faults, on Linux (swapping)",
+           over and (re.search(r"; \d+ major page faults", over[0]) if sys.platform.startswith("linux")
+                     else "major page faults" in over[0]), "\n".join(over))
+    # one slow moment is one fault: 9 ms in one callback is over its 5 ms and over the frame's 8 ms, counted once
+    c.eq("budget: a slow callback is one fault, not one for it and one for its frame",
+         [l for l in lines if l.startswith("faults")], ["faults local/native 1 0"])
+    # waiting is not the mod's: a PC that is loaded or swapping takes the thread off its core, which costs no CPU time
+    lines = run_direct(exe, tmp, "waits", 'game.update.on(() => game.flags.get("sleep:9"));\n',
+                       after=["frames 3", "faults"])
+    c.eq("budget: 9 ms waited (not run) in a callback, three frames, is no fault", [l for l in lines
+                                                                                  if l.startswith("faults")],
+         ["faults local/waits 0 0"])
+    # ... up to the wall clock's hard cap, for a real hang
+    lines = run_direct(exe, tmp, "hang", 'game.update.on(() => game.flags.get("sleep:70"));\n',
+                       after=["frames 1", "faults"])
+    c.true("budget: past the wall clock's 50 ms hard cap is a fault, whatever the CPU did",
+           any("on the wall clock, over its 50 ms hard cap" in l for l in lines), "\n".join(lines))
     # a mod's frame: 3 x 3 ms is under each callback's 5 ms and over the frame's 8 ms
-    lines = run_direct(exe, tmp, "frame", "\n".join(['game.update.on(() => game.flags.get("sleep:3"));']
-                                                    * 3) + "\n", after=["frames 1"])
+    lines = run_direct(exe, tmp, "frame", "\n".join(['game.update.on(() => game.flags.get("spin:3"));']
+                                                    * 3) + "\n", after=["frames 1", "faults"])
     c.true("budget: 8 ms of a mod's script in one frame is a fault", any("in one frame, over 8 ms" in l for l in lines),
            "\n".join(lines))
-    lines = run_direct(exe, tmp, "warn", 'game.update.on(() => game.flags.get("sleep:3"));\n',
+    c.eq("budget: and one fault, for the frame", [l for l in lines if l.startswith("faults")], ["faults local/frame 1 0"])
+    lines = run_direct(exe, tmp, "warn", 'game.update.on(() => game.flags.get("spin:3"));\n',
                        after=["frames 1"])
-    c.true("budget: 2 ms is warned about", any("more than 2 ms is warned" in l for l in lines), "\n".join(lines))
+    warned = [l for l in lines if "more than 2 ms is warned" in l]
+    c.true("budget: 2 ms is warned about, with where the time went", warned and "the most game.flags.get" in warned[0],
+           "\n".join(lines))
     # out of memory: uncatchable, a fault, and the heap given back with the runtime
     lines = run_direct(exe, tmp, "oom", 'game.frame.on(() => { try { const a = []; for (;;) a.push(new Array(1e4).fill(1)); }'
                        ' catch (e) { log.info("caught", e.name); } });\n',
@@ -1204,6 +1227,111 @@ def check_example(exe, tmp, c):
                for l in lines), "\n".join(lines))
 
 
+# ---- actors.list's query (host/modapi/actors.c): filtered in C, kept for the frame, the same frozen array ----
+
+LIST_MAIN = r"""
+import { list } from "longshot/actors";
+const keys = (l) => l.map((a) => a.type + "@" + a.position.x + "," + a.position.z).join(" ");
+let last = null;
+game.update.on((f) => {
+  if (f.frame !== 2) {
+    const now = list({ typePrefix: "Enemy_" });
+    if (last) log.info("next frame, another array: " + (now !== last));
+    return;
+  }
+  log.info("all " + list().length + " frozen " + Object.isFrozen(list()));
+  log.info("type " + list({ type: "Enemy_Keese" }).length + " prefix " + list({ typePrefix: "Enemy_" }).length
+    + " npc " + list({ typePrefix: "Npc_" }).length + " key " + list({ key: list()[3].key }).length);
+  const position = { x: 0, y: 0, z: 0 };
+  log.info("near " + keys(list({ typePrefix: "Enemy_", near: { position, within: 9 } })));
+  log.info("nearest " + keys(list({ typePrefix: "Enemy_", near: { position: { x: 40, y: 0, z: 0 }, within: 100 },
+    nearest: true, limit: 3 })));
+  log.info("limit " + list({ limit: 4 }).length);
+  const a = list({ typePrefix: "Enemy_", near: { position, within: 25 }, nearest: true, limit: 32 });
+  const b = list({ limit: 32, nearest: true, near: { within: 25, position: { z: 0, y: 0, x: 0 } }, typePrefix: "Enemy_" });
+  log.info("same array " + (a === b) + " " + Object.isFrozen(a) + " " + Object.isFrozen(a[0])
+    + " other fields another " + (a !== list({ typePrefix: "Enemy_", near: { position, within: 26 }, nearest: true, limit: 32 })));
+  last = list({ typePrefix: "Enemy_" });
+  for (const bad of [{ nearest: true }, { limit: 0 }, { limit: 1025 }, { near: { position } },
+                     { near: { position: { x: 1, y: 2 }, within: 3 } }, { near: { position, within: -1 } }])
+    try { list(bad); log.info("taken " + JSON.stringify(bad)); } catch (e) { log.info(e.name + ": " + e.message); }
+});
+"""
+
+
+def check_actors_list(exe, tmp, c):
+    mid = "local/alist"
+    lines = run_direct(exe, tmp, "alist", LIST_MAIN, grant=("state.read", "actors.read"),
+                       before=["actors 50 0x100000"], after=["frames 3", "faults"])
+    said = mod_lines(lines, mid)
+    c.true("actors.list: every actor, frozen", "all 50 frozen true" in said, "\n".join(said))
+    # (the grid: every fifth an enemy, alternately Octorok and Keese; of 50, 10 enemies, 5 Keese, 20 Npc_Mido)
+    c.true("actors.list: type exact, typePrefix, key", "type 5 prefix 10 npc 20 key 1" in said, "\n".join(said))
+    c.true("actors.list: near keeps those within the distance (the point's own included)",
+           "near Enemy_Octorok@0,0 Enemy_Keese@0,4" in said, "\n".join(said))
+    c.true("actors.list: nearest first (two as near: in the list's order), cut at limit",
+           "nearest Enemy_Octorok@40,0 Enemy_Keese@40,4 Enemy_Keese@20,0" in said, "\n".join(said))
+    c.true("actors.list: limit alone, in the list's order", "limit 4" in said, "\n".join(said))
+    c.true("actors.list: equal fields in any order are the same frozen array; other fields another",
+           "same array true true true other fields another true" in said, "\n".join(said))
+    c.true("actors.list: a later frame's is another array", "next frame, another array: true" in said, "\n".join(said))
+    errs = [l for l in said if l.startswith(("ArgumentError", "taken"))]
+    c.eq("actors.list: a query that cannot be answered is an ArgumentError, saying why", errs, [
+        "ArgumentError: longshot/actors list(): nearest needs near: the point to be nearest to",
+        "ArgumentError: longshot/actors list(): limit is 1 to 1024, not 0",
+        "ArgumentError: longshot/actors list(): limit is 1 to 1024, not 1025",
+        "ArgumentError: longshot/actors list(): near is { position: { x, y, z }, within }, every field given",
+        "ArgumentError: longshot/actors list(): near is { position: { x, y, z }, within }, every field given",
+        "ArgumentError: longshot/actors list(): near.within is 0 to 100,000 metres, not -1"])
+    c.eq("actors.list: no fault", [l for l in lines if l.startswith("faults")], ["faults %s 0 0" % mid])
+    # 500 actors: the frame's snapshots are made once, the answer kept by its query; a filtered list makes its few objects
+    big = ('import { list } from "longshot/actors";\n'
+           'game.update.on(() => { const position = player.state().position;\n'
+           '  for (let i = 0; i < 5; i++) list({ typePrefix: "Enemy_", near: { position, within: 25 }, nearest: true, limit: 32 }); });\n')
+    lines = run_direct(exe, tmp, "abig", big, grant=("state.read", "actors.read"),
+                       before=["actors 500 0x100000", "player 1 12 12 0 40 0 40"], after=["frames 30", "cost", "faults"])
+    calls = [l.split() for l in lines if l.startswith("costname local/abig actors.list ")]
+    c.true("actors.list: five calls a frame with 500 actors, well under a millisecond (the C harness: ~50 us; the list "
+           "made into objects unfiltered: ~530 us)", calls and int(calls[0][4]) == 5 and int(calls[0][3]) < 1000000,
+           "\n".join(lines[-12:]))
+    c.eq("actors.list: no fault with 500", [l for l in lines if l.startswith("faults")], ["faults local/abig 0 0"])
+
+
+# ---- a List's rows (modapi/ui/runtime.js sameItem): a row renders again only when its item, index or render changed ----
+
+ROWS_MAIN = r"""
+import { h, mount, Hud, List, Text, useGame } from "longshot/ui";
+let t = 0, renders = 0;
+game.update.on(() => { t++; });
+function One(item) { renders++; return h(Text, null, item.name + " " + item.v); }
+function Two(item, i) { renders++; return h(Text, null, i + " " + item.name); }
+const ROT = %s;
+function Board() {
+  // (made anew each update: new objects, the same fields but for one row, or the rows turned by one)
+  const items = useGame(() => [0, 1, 2, 3, 4].map((i) => ROT ? { key: "k" + (i + t) %% 5, name: "r" + (i + t) %% 5, v: 0 }
+    : { key: "k" + i, name: "r" + i, v: i === 2 ? t : 0 }), () => false);
+  return h(Hud, null, h(List, { items, keyOf: (x) => x.key, render: %s }));
+}
+mount(h(Board, null));
+game.frame.on((f) => log.info("renders " + renders));
+"""
+
+
+def check_list_rows(exe, tmp, c):
+    def renders(name, rot, render):
+        lines = run_direct(exe, tmp, name, ROWS_MAIN % ("true" if rot else "false", render), grant=UI_GRANT,
+                           after=["frames 6", "faults"])
+        n = [int(l.split()[1]) for l in mod_lines(lines, "local/" + name) if l.startswith("renders")]
+        c.eq("list rows: %s: no fault" % name, [l for l in lines if l.startswith("faults")], ["faults local/%s 0 0" % name])
+        return [b - a for a, b in zip(n[2:], n[3:])]
+    c.eq("list rows: a list made anew with one row changed renders that row alone", renders("rows_one", False, "One"),
+         [1, 1, 1])
+    c.eq("list rows: rows turned by one, render taking the item alone: none renders again", renders("rows_rot", True, "One"),
+         [0, 0, 0])
+    c.eq("list rows: rows turned by one, render taking the index: every row renders again",
+         renders("rows_rot_i", True, "Two"), [5, 5, 5])
+
+
 # ---- World roots and ui.project (host/modapi/ui.c world_resolve, camera.c modrt_camera_project; docs/modding/ui.md) ----
 
 WORLD_MAIN = r"""
@@ -1412,7 +1540,7 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors,
-                      check_input, check_world, check_first_flush, check_example, check_timers, check_perms):
+                      check_actors_list, check_list_rows, check_input, check_world, check_first_flush, check_example, check_timers, check_perms):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

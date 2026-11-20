@@ -164,12 +164,12 @@ static void take_kept(ModRt *m) {
         char *text = NULL, why[200] = "";
         size_t len = 0;
         JS_UpdateStackTop(m->rt);
-        const int64_t saved = m->deadline;
-        m->deadline = hos_now_ns() + MODRT_CALLBACK_NS;
+        int64_t saved[2];
+        modrt_deadline_in(m, MODRT_CALLBACK_NS, saved);
         m->depth++;
         const int ok = modrt_value_json(m, m->kept[i].value, &text, &len, why, sizeof why);
         m->depth--;
-        m->deadline = saved;
+        modrt_deadline_restore(m, saved);
         m->interrupted = 0;
         if (ok < 0) {
             JS_FreeValue(m->cx, JS_GetException(m->cx));

@@ -53,6 +53,17 @@ extern "C" {
 typedef struct ModRt ModRt;
 typedef struct ModUi ModUi;
 
+/* What a mod's commits cost since its UI was made (wall ns): the batch made into JSON text in the script's runtime
+   (JS_JSONStringify), parsed by the host (mod_json), and applied to its tree (ui.c); and, for m NULL, the snapshots
+   modui_frame_end built for every mod together. For the tests' profiles and the slow-flush warning's (ModRtCost) */
+typedef struct {
+    int64_t commits, ops, bytes;
+    int64_t stringify_ns, parse_ns, apply_ns;
+    int64_t snapshots, snapshot_ns, snapshot_nodes;
+} ModUiCost;
+/* 1 with *out filled, 0 when m has no UI */
+int modui_cost(const ModRt *m, ModUiCost *out);
+
 /* A batch of ops, as JSON text: [["create", id, type, props], ...] (docs/modding/ui-channel.md). 1 when it was applied; 0 when it was
    refused (nothing changed; why says what, and the mod has a fault for it), or when the mod is stopped */
 int modui_commit_json(ModRt *m, const char *text, size_t len, char *why, size_t why_cap);

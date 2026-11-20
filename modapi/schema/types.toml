@@ -334,6 +334,44 @@ fields = [
 ]
 
 [[record]]
+name = "ActorPoint"
+since = "0.1"
+options = true
+doc = """A point in the world, in metres, as `ActorNear.position` takes it: every field given. A position the API gave \
+(`player.state().position`, an `ActorInfo.position`) is one."""
+fields = [
+  { name = "x", type = "number", doc = "Along the game's x axis, in metres." },
+  { name = "y", type = "number", doc = "Along the game's y axis (up), in metres." },
+  { name = "z", type = "number", doc = "Along the game's z axis, in metres." },
+]
+
+[[record]]
+name = "ActorNear"
+since = "0.1"
+options = true
+doc = "The actors within a distance of a point: both fields given. An actor whose position could not be read is never near."
+fields = [
+  { name = "position", type = "ActorPoint", doc = "The point, in metres: Link's `player.state().position`, or an actor's." },
+  { name = "within", type = "number", doc = "How far from it, in metres, the point included: 0 to 100,000." },
+]
+
+[[record]]
+name = "ActorQuery"
+since = "0.1"
+options = true
+doc = """Which actors `list()` gives, and how many: every field given must hold (a field left out holds for every \
+actor). The host does the choosing before any script object is made, so a filter costs the script nothing for each \
+actor it leaves out; and a list asked for again in the same frame, with the same fields, is the same frozen array."""
+fields = [
+  { name = "type", type = "string", doc = "The actor's type, by the game's own name, such as `Enemy_Octorok`." },
+  { name = "typePrefix", type = "string", doc = "The start of the actor's type, such as `Enemy_` for every enemy." },
+  { name = "key", type = "string", doc = "One actor, by its key (`ActorInfo.key`)." },
+  { name = "near", type = "ActorNear", doc = "Only the actors within a distance of a point." },
+  { name = "nearest", type = "bool", doc = "True: nearest to `near`'s point first (`near` must be given). Left out or false: in the order they appeared." },
+  { name = "limit", type = "int", doc = "At most this many, 1 to 1,024: the first ones in the list's order (the nearest, with `nearest`)." },
+]
+
+[[record]]
 name = "ActorInfo"
 since = "0.1"
 doc = """One actor as it was at this frame's serial point: a snapshot, frozen. Reading it again later gives the same \

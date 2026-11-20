@@ -152,8 +152,14 @@ def text(where, value):
     return value
 
 
+# C names that a Windows header defines away as macros (minwindef.h's `#define near` and `far`): a field so named would
+# vanish from a struct in a file that includes windows.h first, and the struct would not be the same in every file
+C_MACROS = {"near", "far"}
+
+
 def snake(name):
-    return re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name).lower()
+    c = re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name).lower()
+    return c + "_" if c in C_MACROS else c
 
 
 # ---- type expressions ----

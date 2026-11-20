@@ -222,12 +222,28 @@
 
   // A function of a namespace (self undefined), or a handle's method (self its id, which the fake gets first). name is
   // what messages call it: "longshot/game flags.get()", "CameraOverride.setPosition()"
+  // The functions whose service numbers its result for the frame (lsapi_ctx.result_key), and how many a mod keeps
+  const KEYED = new Set(["actors.list"]);
+  const KEPT = 8;
+  /** A value as text with every object's keys in order: equal fields, equal text, whatever order they were written in */
+  function canonical(v) {
+    if (Array.isArray(v))
+      return "[" + v.map(canonical).join(",") + "]";
+    if (v !== null && typeof v === "object")
+      return "{" + Object.keys(v).sort().filter((k) => v[k] !== undefined)
+        .map((k) => JSON.stringify(k) + ":" + canonical(v[k])).join(",") + "}";
+    return JSON.stringify(v);
+  }
+
   function makeFunction(f, name, self) {
     const fixed = f.params.filter((p) => !p.variadic);
     const variadic = f.params.find((p) => p.variadic);
     const optional = fixed.length > 0 && fixed[fixed.length - 1].optional === true;
     const required = optional ? fixed.length - 1 : fixed.length;
     let cached = null;   // { frame, value }: a function cached per frame (f.cache === "frame")
+    // (a result its service numbers for the frame, host/modapi/actors.c: asked again in the frame with the same fields, the
+    //  same frozen array; the last KEPT of them, as host/modapi/bindings.c keeps MODRT_KEYED)
+    const keyed = KEYED.has(f.path) ? [] : null;
     const holder = {
       [f.name](...args) {
         if (f.cache === "frame" && !args.length && cached && cached.frame === ask("frame", "", ""))
@@ -278,9 +294,16 @@
           sent[f.callback] = cb;
         if (self !== undefined)   // (a handle's method: its handle first, ahead of the script's arguments)
           sent.unshift(self);
-        let value;
+        let value, keyedAt = null;
         try {
-          value = fromWire(ask("call", f.path, JSON.stringify(sent)));
+          const raw = ask("call", f.path, JSON.stringify(sent));
+          if (keyed) {
+            keyedAt = { frame: ask("frame", "", ""), args: canonical(sent), text: JSON.stringify(raw) };
+            const hit = keyed.find((e) => e.frame === keyedAt.frame && e.args === keyedAt.args && e.text === keyedAt.text);
+            if (hit)
+              return hit.value;
+          }
+          value = fromWire(raw);
         } catch (err) {
           if (cb)
             callbackRelease(cb);
@@ -300,8 +323,15 @@
           return undefined;
         if (f.returns.kind === "handle")   // (an id; one given as { $handle, ... } is an object already: fromWire)
           return typeof value === "number" ? makeHandle(f.returns.name, value) : value;
-        if (f.returns.kind === "list" && f.returns.of.kind === "record")
-          return freezeRecord(value);   // (a list of records is snapshots: frozen, each and all, as in the game)
+        if (f.returns.kind === "list" && f.returns.of.kind === "record") {
+          freezeRecord(value);   // (a list of records is snapshots: frozen, each and all, as in the game)
+          if (keyed) {
+            keyed.push({ ...keyedAt, value });
+            if (keyed.length > KEPT)
+              keyed.shift();
+          }
+          return value;
+        }
         if (f.cache === "frame") {
           freezeRecord(value);
           cached = { frame: ask("frame", "", ""), value };

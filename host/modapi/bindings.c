@@ -871,6 +871,9 @@ static JSValue api_call_core(ModRt *m, int magic, const lsapi_handle *self, int 
     const uint64_t outer_promise_id = m->call_promise_id;
     m->call_callback = cb;
     m->call_promise = JS_UNDEFINED, m->call_promise_id = 0;
+    /* (its time, for the cost a slow callback's warning tells: ModRtCost) */
+    const int64_t call_t0 = hos_now_ns();
+    m->api.result_key = 0;
     lsapi_status st = f->call(&m->api, vals, (size_t)(argc + off), &res, &scratch);
     if (st == LSAPI_E_ARGUMENT && res.arg == refused && !m->message[0]) modrt_message(&m->api, "%s", refused_why);
     /* Bytes and handles are offered to a `value` parameter (log's parts) as their text, which is what such a parameter
@@ -910,12 +913,31 @@ static JSValue api_call_core(ModRt *m, int magic, const lsapi_handle *self, int 
                                                 : throw_error(m, LSAPI_E_HOST, 0, NULL, "%s: no callback (a bug in Longshot)", what);
     else if (res.value.kind == LSAPI_V_HANDLE && f->result_handle >= 0)
         out = handle_object(m, f->result_handle, res.value.as.handle);
+    else if (st == LSAPI_OK && m->api.result_key && res.value.kind == LSAPI_V_LIST) {
+        /* a result its service numbered: the frozen value made of it this frame, or made now and kept (lsapi_ctx) */
+        const uint64_t key = m->api.result_key;
+        int k = 0;
+        while (k < MODRT_KEYED && !(m->keyed[k].key == key && m->keyed[k].frame == modrt_frame_no)) k++;
+        if (k < MODRT_KEYED) {
+            out = JS_DupValue(cx, m->keyed[k].value);
+        } else {
+            out = from_value(m, &res.value, 1);
+            if (!JS_IsException(out)) {
+                k = m->next_keyed;
+                m->next_keyed = (m->next_keyed + 1) % MODRT_KEYED;
+                JS_FreeValue(cx, m->keyed[k].value);
+                m->keyed[k].value = JS_DupValue(cx, out);
+                m->keyed[k].key = key, m->keyed[k].frame = modrt_frame_no;
+            }
+        }
+    }
     else out = from_value(m, &res.value, f->cache_frame);
     if (promise_id && (st != LSAPI_OK || JS_IsException(out))) promise_drop(m, promise_id);   /* (never handed out) */
     JS_FreeValue(cx, promise);
     if (cb && (!f->subscribes || st != LSAPI_OK || JS_IsException(out))) slot_free(m, cb);   /* (let go: the call is over) */
     if (magic == LSAPI_FN_DEV_KEEP && !JS_IsException(out)) out = modrt_dev_kept(m, out);
     release(cx, held, argc + off);
+    modrt_cost_host(m, f->path, hos_now_ns() - call_t0);   /* (the service and the script's value made of its result) */
     if (f->cache_frame && !JS_IsException(out)) {
         JS_FreeValue(cx, m->cache[magic].value);
         m->cache[magic].value = JS_DupValue(cx, out);
@@ -1789,10 +1811,10 @@ static int run_filter(ModRt *m, const lsapi_filter_info *fi, JSValueConst fn, vo
             memcpy(copy, draft, fi->draft->size);
             /* (own data properties only, so no code of the mod's runs here; a deadline of its own all the same, as
                modrt_describe's) */
-            const int64_t saved = m->deadline;
-            m->deadline = hos_now_ns() + 1000000;
+            int64_t saved[2];
+            modrt_deadline_in(m, 1000000, saved);
             const int read = draft_from_js(m, fi->draft, obj, copy, fi->readonly, "", why, sizeof why);
-            m->deadline = saved;
+            modrt_deadline_restore(m, saved);
             m->interrupted = 0;
             if (JS_HasException(cx)) JS_FreeValue(cx, JS_GetException(cx));
             if (read) memcpy(draft, copy, fi->draft->size);
@@ -1844,6 +1866,7 @@ int modrt_bind(ModRt *m) {
     static const JSClassDef handle_def = {"Handle", handle_finalizer, NULL, NULL, NULL};
     for (int i = 0; i < LSAPI_NS_COUNT; i++) m->ns[i] = JS_UNDEFINED;
     for (int i = 0; i < LSAPI_FN_COUNT; i++) m->cache[i].value = JS_UNDEFINED;
+    for (int i = 0; i < MODRT_KEYED; i++) m->keyed[i].value = JS_UNDEFINED, m->keyed[i].key = 0;
     if (!JS_NewClassID(m->rt, &m->handle_class) || JS_NewClass(m->rt, m->handle_class, &handle_def) < 0) return 0;
     JSValue proto = JS_NewObjectProto(cx, JS_NULL);
     if (JS_IsException(proto)) return 0;

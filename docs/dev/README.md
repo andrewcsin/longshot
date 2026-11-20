@@ -26,5 +26,5 @@ How each part is implemented.
 | [CI](reference/ci.md) | what CircleCI and Forgejo Actions run, when, and on which runners |
 
 Features: [crash window](reference/crash-window.md) · [fullscreen monitor](reference/fullscreen.md) ·
-[input](reference/input.md) · [mods](reference/mods.md) · [NFC tags](reference/nfc.md) · [saves](reference/saves.md) ·
-[upscalers and frame generation](reference/upscalers.md)
+[input](reference/input.md) · [mirror mode](reference/mirror-mode.md) · [mods](reference/mods.md) · [NFC
+tags](reference/nfc.md) · [saves](reference/saves.md) · [upscalers and frame generation](reference/upscalers.md)

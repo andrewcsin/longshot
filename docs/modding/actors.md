@@ -51,8 +51,11 @@ that takes its place. Handles are not compared with `===` (two snapshots of one 
 | `died` | an actor's life went from above 0 to 0 (once, until it comes back above 0) |
 
 Each payload is `{ actor, key, type, frame }`, and each event takes a filter instead of options:
-`spawned.on(fn, { type: "Enemy_BigOcto" })` calls `fn` for that type only. They fire in that order, after the items'
-events. When a mod starts listening, the actors already there are not told again; `list()` has them.
+`spawned.on(fn, { type: "Enemy_BigOcto" })` calls `fn` for that type only, `died.on(fn, { key })` for one actor (every
+field given must hold). They fire in that order, after the items' events, once the frame's list is whole: a listener
+calling `list()` sees it all. When a mod starts listening, the actors already there are not told again; `list()` has
+them. Another actor in a gone one's place (a respawned enemy, or one whose type could not be read at first) is a new
+actor: `removed` for the old one, `spawned` for it, with a new key.
 
 **How the game shows its actors** ([docs/actors.md](../actors.md)): Longshot sees each actor the game updates in a
 frame. An actor the game stops updating for a while (perhaps one frozen far from Link) is removed, and spawns again with

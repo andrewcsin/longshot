@@ -54,14 +54,34 @@ int game_actors_site_update(Ctx *c) {
 typedef struct {
     GameActor a;
     int used;
-    int missed;   /* polls that saw actors but not this one */
-    int dead;     /* died was reported (once an actor: its life must come back above 0 first) */
+    int missed;               /* polls that saw actors but not this one */
+    int dead;                 /* died was reported (once an actor: its life must come back above 0 first) */
+    uint64_t components, life;   /* its components and its life component when last read: another actor at the same
+                                    address has others (the old one deleted and its memory reused) */
 } Entry;
 
 static Entry list[GAME_ACTORS_MAX];   /* (slot i is id i + 1) */
 static uint32_t generations[GAME_ACTORS_MAX];
 static int order[GAME_ACTORS_MAX], norder;   /* the used slots, in the order their actors were first seen */
-static int told_full;
+static int told_full, told_lost;
+
+/* the list's actors by address: open addressing over SET_SLOTS, each a slot + 1 (0: empty), made again after removals */
+static uint16_t by_address[SET_SLOTS];
+
+static void index_add(int slot) {
+    uint32_t i = slot_of(list[slot].a.address);
+    while (by_address[i]) i = (i + 1) & (SET_SLOTS - 1);   /* (at most GAME_ACTORS_MAX of SET_SLOTS taken: never full) */
+    by_address[i] = (uint16_t)(slot + 1);
+}
+static void index_rebuild(void) {
+    memset(by_address, 0, sizeof by_address);
+    for (int k = 0; k < norder; k++) index_add(order[k]);
+}
+static int find_address(uint64_t address) {
+    for (uint32_t i = slot_of(address); by_address[i]; i = (i + 1) & (SET_SLOTS - 1))
+        if (list[by_address[i] - 1].a.address == address) return by_address[i] - 1;
+    return -1;
+}
 
 static float read_f32(uint64_t a, int *ok) {
     float v = 0;
@@ -69,13 +89,15 @@ static float read_f32(uint64_t a, int *ok) {
     return v;
 }
 
-/* its type, position and life, read now (bounded reads; a value that cannot be one is left out) */
-static void read_actor(GameActor *a, unsigned features) {
+/* its type, position and life, read now (bounded reads; a value that cannot be one is left out), and its components' and
+   life component's addresses */
+static void read_actor(GameActor *a, unsigned features, uint64_t *components_out, uint64_t *life_out) {
     const uint64_t actor = a->address;
     uint64_t components = 0, life = 0;
     a->have = 0;
     if (game_peek(actor + GAME_ACTOR_COMPONENTS_AT, &components, 8) && components)
         game_peek(components + GAME_ACTOR_LIFE_COMPONENT_AT, &life, 8);
+    *components_out = components, *life_out = life;
     a->type[0] = 0;
     if (life) game_life_type(life, a->type, sizeof a->type);
     int ok = 1;
@@ -90,12 +112,6 @@ static void read_actor(GameActor *a, unsigned features) {
         if (game_peek(life + GAME_LIFE_MAX_AT, &p, 8) && p && game_peek(p + 8, &v, 4) && v >= 0)
             a->max_life = v, a->have |= GAME_ACTOR_HAS_MAX_LIFE;
     }
-}
-
-static int find_address(uint64_t address) {
-    for (int k = 0; k < norder; k++)
-        if (list[order[k]].a.address == address) return order[k];
-    return -1;
 }
 
 static void drop(int slot) {
@@ -118,10 +134,30 @@ void game_actors_watch(int on) {
         __atomic_store_n(&watching, 0, __ATOMIC_RELEASE);
         for (int k = 0; k < norder; k++) list[order[k]].used = 0;
         norder = 0;
+        index_rebuild();
     }
 }
 
 int game_actors_watching(void) { return __atomic_load_n(&watching, __ATOMIC_ACQUIRE); }
+
+/* the poll's events, kept until the list is whole and fired then, removed first, then spawned, then died (each a copy
+   of the actor as the poll left it: a listener asking the list sees this frame's whole list) */
+enum { EV_REMOVED, EV_SPAWNED, EV_DIED };
+static GameActor events[3][2 * GAME_ACTORS_MAX];
+static int nevents[3];
+static void note(int kind, const GameActor *a) {
+    if (nevents[kind] < 2 * GAME_ACTORS_MAX) events[kind][nevents[kind]++] = *a;
+}
+
+/* a new actor in the slot: its generation (never given twice), its values, dead when seen dead (it did not die now) */
+static void begin(Entry *e, int slot, int64_t frame, uint64_t components, uint64_t life) {
+    e->a.generation = ++generations[slot];
+    e->a.first_frame = frame;
+    e->components = components, e->life = life;
+    e->missed = 0;
+    e->dead = (e->a.have & GAME_ACTOR_HAS_LIFE) && e->a.life == 0;
+    note(EV_SPAWNED, &e->a);
+}
 
 void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
     if (!game_actors_watching()) return;
@@ -129,43 +165,44 @@ void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
     /* the sites go to the other set; this one is read, then emptied for its next turn */
     const uint32_t was = __atomic_fetch_xor(&current, 1u, __ATOMIC_ACQ_REL) & 1;
     uint64_t *set = sets[was];
-    static uint64_t seen[GAME_ACTORS_MAX];
-    int nseen = 0, more = 0;
+    static uint64_t seen[SET_SLOTS];
+    int nseen = 0;
     for (uint32_t i = 0; i < SET_SLOTS; i++) {
         const uint64_t a = __atomic_exchange_n(&set[i], 0, __ATOMIC_RELAXED);
-        if (!a) continue;
-        if (nseen < GAME_ACTORS_MAX) seen[nseen++] = a;
-        else more++;
+        if (a) seen[nseen++] = a;
     }
-    const uint32_t lost = __atomic_exchange_n(&overflowed, 0, __ATOMIC_RELAXED);
-    if ((more || lost) && !told_full++)
-        hos_log("actors: more than %d actors updated in a frame: the list holds the first %d", GAME_ACTORS_MAX,
-                GAME_ACTORS_MAX);
+    /* an actor the set had no room for is not in seen: this frame's misses are not counted, so none is removed for it */
+    const int whole = !__atomic_exchange_n(&overflowed, 0, __ATOMIC_RELAXED);
+    if (!whole && !told_lost++)
+        hos_log("actors: more actors updated in a frame than the record holds: such a frame removes none");
     /* a frame where no actor was updated (paused, loading, a menu) changes nothing: no actor is removed for it */
     if (!nseen) return;
+    nevents[EV_REMOVED] = nevents[EV_SPAWNED] = nevents[EV_DIED] = 0;
 
-    /* the removed: not seen for GAME_ACTORS_GONE_FRAMES frames that saw actors, or no longer a GameActor */
+    /* the removed: not seen for GAME_ACTORS_GONE_FRAMES whole frames that saw actors, or no longer a GameActor */
     static uint8_t mark[GAME_ACTORS_MAX];
     memset(mark, 0, sizeof mark);
     for (int i = 0; i < nseen; i++) {
         const int slot = find_address(seen[i]);
         if (slot >= 0) mark[slot] = 1;
     }
+    int dropped = 0;
     for (int k = 0; k < norder;) {
         Entry *e = &list[order[k]];
         uint64_t vtable = 0;
         const int gone = !game_peek(e->a.address, &vtable, 8) || vtable != GAME_ACTOR_VTABLE;
         if (mark[order[k]]) e->missed = 0;
-        else e->missed++;
+        else if (whole) e->missed++;
         if (gone || e->missed >= GAME_ACTORS_GONE_FRAMES) {
-            const GameActor copy = e->a;
+            note(EV_REMOVED, &e->a);
             drop(order[k]);
-            if (sink && sink->removed) sink->removed(user, &copy);
+            dropped = 1;
             continue;   /* (order[k] is the next one now) */
         }
         k++;
     }
-    /* the spawned, then each one's values now */
+    if (dropped) index_rebuild();
+    /* the spawned. Past GAME_ACTORS_MAX the rest are left out (said once), and the list keeps the ones it has */
     for (int i = 0; i < nseen; i++) {
         uint64_t vtable = 0;
         if (find_address(seen[i]) >= 0 || !game_peek(seen[i], &vtable, 8) || vtable != GAME_ACTOR_VTABLE) continue;
@@ -179,38 +216,52 @@ void game_actors_poll(const GameActorsSink *sink, void *user, int64_t frame) {
         memset(e, 0, sizeof *e);
         e->used = 1;
         e->a.id = (uint32_t)slot + 1;
-        e->a.generation = ++generations[slot];
         e->a.address = seen[i];
-        e->a.first_frame = frame;
-        read_actor(&e->a, features);
-        e->dead = (e->a.have & GAME_ACTOR_HAS_LIFE) && e->a.life == 0;   /* (seen dead: it did not die now) */
+        uint64_t components, life;
+        read_actor(&e->a, features, &components, &life);
         order[norder++] = slot;
-        if (sink && sink->spawned) sink->spawned(user, &e->a);
+        index_add(slot);
+        begin(e, slot, frame, components, life);
     }
+    /* each one's values now; another actor at a known address is the old one removed and a new one spawned; died */
     for (int k = 0; k < norder; k++) {
         const int slot = order[k];
         Entry *e = &list[slot];
         if (e->a.first_frame == frame) continue;   /* (read just above) */
         const GameActor before = e->a;
-        read_actor(&e->a, features);
-        if (!e->a.type[0]) memcpy(e->a.type, before.type, sizeof e->a.type);   /* (unreadable this frame: kept) */
-        else if (before.type[0] && strcmp(before.type, e->a.type)) {
-            /* another actor at the same address (the old one deleted and its memory reused within a few frames): the old
-               one is removed and this one spawned, with a new generation, so the old handle goes stale */
-            if (sink && sink->removed) sink->removed(user, &before);
-            e->a.generation = ++generations[slot];
-            e->a.first_frame = frame;
-            e->dead = (e->a.have & GAME_ACTOR_HAS_LIFE) && e->a.life == 0;
-            if (sink && sink->spawned) sink->spawned(user, &e->a);
+        uint64_t components, life;
+        read_actor(&e->a, features, &components, &life);
+        if (!e->a.type[0] && before.type[0]) memcpy(e->a.type, before.type, sizeof e->a.type);   /* (unreadable now) */
+        /* Another actor here when: its components or its life component are others (the game makes them with each
+           actor); its type is another, or it has one now and had none (so a filter by type hears of it); or it was
+           dead and lives (a dead actor's memory reused for one of the same type, or the game reviving it: a new actor
+           either way, so a handle never reaches another actor and died fires for each) */
+        const int other = (before.type[0] && e->a.type[0] && strcmp(before.type, e->a.type)) ||
+                          (!before.type[0] && e->a.type[0]) ||
+                          (components && e->components && components != e->components) ||
+                          (life && e->life && life != e->life) ||
+                          (e->dead && (e->a.have & GAME_ACTOR_HAS_LIFE) && e->a.life > 0);
+        if (other) {
+            note(EV_REMOVED, &before);
+            begin(e, slot, frame, components, life);
             continue;
         }
+        if (components) e->components = components;
+        if (life) e->life = life;
         if (!(e->a.have & GAME_ACTOR_HAS_LIFE)) continue;
         if (e->a.life > 0) e->dead = 0;
         else if (!e->dead) {
             e->dead = 1;
-            if (sink && sink->died) sink->died(user, &e->a);
+            note(EV_DIED, &e->a);
         }
     }
+    /* the list is whole: its events, in their order */
+    for (int i = 0; sink && i < nevents[EV_REMOVED]; i++)
+        if (sink->removed) sink->removed(user, &events[EV_REMOVED][i]);
+    for (int i = 0; sink && i < nevents[EV_SPAWNED]; i++)
+        if (sink->spawned) sink->spawned(user, &events[EV_SPAWNED][i]);
+    for (int i = 0; sink && i < nevents[EV_DIED]; i++)
+        if (sink->died) sink->died(user, &events[EV_DIED][i]);
 }
 
 int game_actors_count(void) { return norder; }

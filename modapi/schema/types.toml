@@ -296,7 +296,7 @@ doc = """Which hits a rule applies to: every field given must hold (a field left
 the game's own, before any rule changed it."""
 fields = [
   { name = "target", type = "string", doc = "The hit actor's type, by the game's own name (an actor's `type`, such as `Enemy_Octorok`). Link is `Player`." },
-  { name = "sourceKind", type = "DamageSourceKind", doc = "Who dealt it. (Unconfirmed in the game: docs/actors.md.)" },
+  { name = "sourceKind", type = "DamageSourceKind", doc = "Who dealt it, as the game marks the hit (read from its code, not confirmed by a run yet: docs/actors.md)." },
   { name = "damage", type = "DamageRange", doc = "How big the hit is." },
 ]
 
@@ -326,6 +326,7 @@ options = true
 doc = "Which actors: every field given must equal the actor's; a field left out matches every actor."
 fields = [
   { name = "type", type = "string", doc = "The actor's type, by the game's own name, such as `Enemy_Octorok`." },
+  { name = "key", type = "string", doc = "One actor, by its key (`ActorInfo.key`): its own events only." },
 ]
 
 [[record]]

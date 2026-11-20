@@ -67,10 +67,12 @@ static void updated(int i) {   /* (the game's job thread, at GameActor's method)
 
 /* ---- the poll's events ---- */
 static char said[4096];
+static int count_at_event = -1;   /* (the list's length a listener sees: the poll's whole list) */
 static void say(const char *what, const GameActor *a) {
     char line[160];
     snprintf(line, sizeof line, "%s %s %u.%u;", what, a->type[0] ? a->type : "-", a->id, a->generation);
     strncat(said, line, sizeof said - strlen(said) - 1);
+    count_at_event = game_actors_count();
 }
 static void on_spawned(void *u, const GameActor *a) { (void)u, say("spawned", a); }
 static void on_removed(void *u, const GameActor *a) { (void)u, say("removed", a); }
@@ -164,13 +166,65 @@ int main(void) {
     poll();
     CHECK(!said[0] && game_actors_count() == 1);
 
+    /* the events come once the list is whole, removed before spawned: an actor gone and another new in one frame */
+    actor(6, "Enemy_Keese", 2, 2);
+    put64(ACTOR(1), 0);
+    updated(1), updated(6);
+    poll();
+    CHECK(!strncmp(said, "removed Npc_Mido", 16) && strstr(said, "spawned Enemy_Keese") && count_at_event == 1);
+    CHECK(of(6) && !of(1));
+
+    /* another actor of the same type at the same address within the gone frames (a new life component): the old one
+       removed, the new one spawned with a new handle, so neither its key nor a death carries over */
+    actor(7, "Enemy_Octorok", 8, 8);
+    updated(6), updated(7);
+    poll();
+    const GameActor *o = of(7);
+    const uint32_t o_gen = o->generation;
+    put64(ACTOR(7) + 0x2000 + GAME_LIFE_RESOURCE_AT, 0);   /* (the old record torn) */
+    put64(ACTOR(7) + 0x1000 + GAME_ACTOR_LIFE_COMPONENT_AT, ACTOR(7) + 0x3000);   /* (a new life component) */
+    put64(ACTOR(7) + 0x3000, GAME_LIFE_VTABLE);
+    put64(ACTOR(7) + 0x3000 + GAME_LIFE_RESOURCE_AT, ACTOR(7) + 0x2800);
+    put64(ACTOR(7) + 0x3000 + GAME_LIFE_CURRENT_AT, ACTOR(7) + 0x2900);
+    put64(ACTOR(7) + 0x3000 + GAME_LIFE_MAX_AT, ACTOR(7) + 0x2a00);
+    updated(6), updated(7);
+    poll();
+    CHECK(strstr(said, "removed Enemy_Octorok") && strstr(said, "spawned Enemy_Octorok") && of(7)->generation != o_gen);
+    CHECK(!game_actors_find(of(7)->id, o_gen));
+
+    /* dead, then alive again at the same address: a new actor (a reused or revived one), and its death is told again */
+    set_life(6, 0);
+    updated(6), updated(7);
+    poll();
+    CHECK(strstr(said, "died Enemy_Keese"));
+    const uint32_t k6 = of(6)->generation;
+    set_life(6, 2);
+    updated(6), updated(7);
+    poll();
+    CHECK(strstr(said, "removed Enemy_Keese") && strstr(said, "spawned Enemy_Keese") && of(6)->generation != k6);
+    set_life(6, 0);
+    updated(6), updated(7);
+    poll();
+    CHECK(strstr(said, "died Enemy_Keese"));
+
+    /* a type unreadable at its spawn and readable later: spawned again with the type, so a filter by type hears of it */
+    actor(8, NULL, -1, -1);
+    updated(6), updated(7), updated(8);
+    poll();
+    CHECK(strstr(said, "spawned -") && of(8));
+    const uint32_t g8 = of(8)->generation;
+    actor(8, "Enemy_Peahat", 16, 16);
+    updated(6), updated(7), updated(8);
+    poll();
+    CHECK(strstr(said, "removed -") && strstr(said, "spawned Enemy_Peahat") && of(8)->generation != g8);
+
     /* off: the site unset, the list emptied; on again, every actor there spawns again */
     game_actors_watch(0);
     CHECK(!update_fn && game_actors_count() == 0 && !game_actors_watching());
     game_actors_watch(1);
-    updated(1);
+    updated(6);
     poll();
-    CHECK(strstr(said, "spawned Npc_Mido") && game_actors_count() == 1);
+    CHECK(strstr(said, "spawned Enemy_Keese") && game_actors_count() == 1);
     puts("PASS: the actor service's record, list, handles and events over made-up actors");
     return 0;
 }

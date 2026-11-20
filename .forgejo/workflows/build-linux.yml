@@ -181,11 +181,23 @@ jobs:
         run: >-
           python3 -I scripts/renhdrum.py build --target linux --linker gcc --cache "$RUNNER_TEMP/renhdrum-rust"
           --out "$RUNNER_TEMP/renhdrum/renhdrum.so"
+      # (liblongshot_ts.a, the game's TypeScript compiler (host/ts, host/modapi/ts.c): host/ts and the vendored crates of
+      # third_party/oxc, with the same pinned Rust, offline. The AppImage carries it, and a player's build links it into the
+      # game: no Rust on their PC)
+      - uses: https://github.com/actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/longshot-ts-rust
+          key: longshot-ts-rust-linux-${{ hashFiles('scripts/renhdrum.py', 'scripts/longshot_ts.py') }}
+      - name: liblongshot_ts.a
+        run: >-
+          python3 -I scripts/longshot_ts.py build --target linux --linker gcc --cache "$RUNNER_TEMP/longshot-ts-rust"
+          --out "$RUNNER_TEMP/longshot_ts/liblongshot_ts.a"
       # (the AppImage, named by the release's version: a release's tag or the nightly's name)
       - name: AppImage
         env:
           LONGSHOT_VERSION: ${{ env.RELEASE_TAG }}
           RENHDRUM_SO: ${{ runner.temp }}/renhdrum/renhdrum.so
+          LONGSHOT_TS_A: ${{ runner.temp }}/longshot_ts/liblongshot_ts.a
         run: scripts/linux/appimage.sh
 
       # (the Vulkan back end, compiled as a player's build compiles it from the AppImage's sources (nx2/build.py), with the

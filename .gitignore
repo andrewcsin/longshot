@@ -22,6 +22,8 @@ gamefile/
 # ---- build output and caches ----
 build/
 /third_party_objects/
+# (the game's TypeScript compiler as scripts/longshot_ts.py build makes it: host/ts/lib/<linux|windows>/liblongshot_ts.a)
+/host/ts/lib/
 __pycache__/
 *.pyc
 *.o

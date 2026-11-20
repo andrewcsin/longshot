@@ -1,0 +1,5 @@
+# (the vendored crates are kept whole, as cargo vendor wrote them and their .cargo-checksum.json lists their files: the
+# repository's own rules for build/, gen/ and .vscode/ folders must not leave one out)
+!build/
+!gen/
+!.vscode/

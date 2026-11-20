@@ -6,7 +6,7 @@ data is involved. Python's standard library only.
         key). --host (default: this system): windows is tools.lock's, the one players get; linux is the same release's Linux
         build (LINUX_LLVM_MINGW below), which the release's Windows files are made with on the Linux runner
     python -I scripts/builder_package.py package <out folder> --publish <dotnet publish folder> --setup <setup exe>
-            [--third-party-objects <folder>] [--renhdrum <dll>]
+            [--third-party-objects <folder>] [--renhdrum <dll>] [--longshot-ts <archive>]
         the builder's folder, LongshotBuilder\\ in the zip: the published builder, the setup (a game folder's longshot.exe:
         make_game.py copies it there), LICENSE,
         the tracked gpu, host, nx2, scripts and third_party under tools\\, the play profiles (assets/profiles/: the hot list
@@ -15,7 +15,10 @@ data is involved. Python's standard library only.
         those on the player's PC. --third-party-objects: the third-party code's objects (nx2/third_party_objects.py make, with
         llvm-mingw and tools.lock's cpm), as tools\\third_party_objects, which a player's build links instead
         of compiling them. --renhdrum: renhdrum.dll (scripts/renhdrum.py build), as tools\\third_party\\renhdrum\\renhdrum.dll,
-        which a player's build places beside the game (nx2/build.py) for the controllers RenHDrum plays (host/vibration.h)
+        which a player's build places beside the game (nx2/build.py) for the controllers RenHDrum plays (host/vibration.h).
+        --longshot-ts: liblongshot_ts.a for Windows (scripts/longshot_ts.py build --target windows), as
+        tools\host\ts\lib\windows\liblongshot_ts.a, which a player's build links into the game: its TypeScript compiler
+        (host/modapi/ts.c). The vendored crates it is built from (third_party/oxc/vendor) stay out, but for their licences
     python -I scripts/builder_package.py zip <package folder> <version> --setup <setup exe> --out <zip>
         LongshotBuilder-<version>-windows-x64.zip: LongshotBuilder.exe (the setup), LongshotBuilder\\ (the package),
         tools.lock, VERSION and recomplauncher.json (RecompLauncher reads it at the top; release_manifest). Deterministic: the
@@ -86,8 +89,14 @@ def package(a):
     # (game/: the hook site tables, game/<build id>/sites.toml, which the lift reads beside nx2/: nx2/hooks.py)
     # (modapi/system/: the system mods every build installs into the game folder, nx2/make_game.py ship_system_mods;
     #  modapi/native/: native source mods' header, which the host includes and nx2/native_mods.py compiles with)
+    # (third_party/oxc/vendor: the crates of the TypeScript compiler, 39 MB a player's build never reads (it links the built
+    #  library, --longshot-ts): only their licence files go, scripts/longshot_ts.py licence_files)
+    import longshot_ts
+    keep = {"third_party/oxc/" + r for r in longshot_ts.licence_files()}
     for f in tracked("game", "gpu", "host", "nx2", "scripts", "third_party", "assets/profiles", "assets/longshot.png",
                      "modapi/system", "modapi/native"):
+        if f.startswith("third_party/oxc/vendor/") and f not in keep:
+            continue
         copy(os.path.join(ROOT, f), os.path.join(dest, *f.split("/")))
     if state_list(dest) != 0:
         return 1
@@ -106,6 +115,15 @@ def package(a):
             print("error: %s: %s" % (dll, "; ".join(bad)), file=sys.stderr)
             return 1
         copy(dll, os.path.join(dest, "third_party", "renhdrum", "renhdrum.dll"))
+    lib = getattr(a, "longshot_ts", None)
+    if lib:   # (scripts/longshot_ts.py build --target windows: where nx2/build.py ts_library looks for it, as in a checkout)
+        import longshot_ts
+        with open(lib, "rb") as f:
+            bad = longshot_ts.problems(f.read(), "windows")
+        if bad:
+            print("error: %s: %s" % (lib, "; ".join(bad)), file=sys.stderr)
+            return 1
+        copy(lib, os.path.join(dest, "host", "ts", "lib", "windows", longshot_ts.NAME))
     print("package folder: %s" % out)
     return 0
 
@@ -174,6 +192,7 @@ def main():
     s.add_argument("--setup", required=True)
     s.add_argument("--third-party-objects")
     s.add_argument("--renhdrum")
+    s.add_argument("--longshot-ts")
     s = sub.add_parser("zip")
     s.add_argument("package")
     s.add_argument("version")

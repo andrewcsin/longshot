@@ -68,7 +68,21 @@ static void place(uint64_t p, uint64_t parent, float x, float y) {
     px = getf(p + 0x4c), py = getf(p + 0x50);
 }
 static uint64_t sroot, hearts, rupees, buttons, minimap, banner, mroot, mleft, froot, fpane, ficon;
-static uint64_t maproot, mapicons, mapframe, droot, dchoice, dcol, dbox, lroot, lguide;
+static uint64_t mapicons, mapframe, droot, dchoice, dcol, dbox, lroot, lguide;
+static int update_count;
+static float drawn_minimap_scale, map_group_scale;
+static uint64_t maproot, map_group;
+#define MAP_SCREEN (BASE + 0x11000)
+#define MAP_PROJECTION (MAP_SCREEN + 0x1b8 + 8)
+static void draw_map(Ctx *ctx) {
+    CHECK(ctx->x[0] == MAP_SCREEN);
+    update_count++;
+    drawn_minimap_scale = getf(MAP_PROJECTION);
+    putf(map_group + 0x28, 1.0f), putf(map_group + 0x38, 1.0f);
+    place(maproot, 0, 0, 0);
+    place(map_group, maproot, 100.0f, 100.0f);
+    map_group_scale = getf(map_group + 0x28);
+}
 static float hx, hy, rx_, ry, bx, mx, my, nx, menux, mrx, mry, mrs, ix, iy;
 static float map_ix, maps, mapfx, ds, dcx, dcy, dbtn, dbx, dby, lgx, lgy;   /* (map_ix: the map's icons' group, at the origin on the map page) */
 /* the pane's size as drawn (f_8154ac30: its width in v0, its height in v1) */
@@ -238,6 +252,36 @@ int main(void) {
     CHECK(dcx == 1460 && dbtn == 1460 && dbx == 0);
     drawn_size(fpane, &fw, &fh);
     CHECK(fw == 3840.0f && fh == 2160.0f);
+    /* A real health group moves live, keeps the rest of the layout, and resets at 16:9. */
+    put64(NAMES + 8, text("Pa_HeartGauge_00"));
+    fixture_hud_layout = 2;
+    fixture_hud_health = (10 + 16) | ((-10 + 16) << 6) | (100 << 12);
+    at(0.0f);
+    CHECK(near(hx, -1116.0f) && near(hy, 664.0f));
+    CHECK(rx_ == -1600.0f && dbox && near(dcy, -500.0f));
+    fixture_hud_health = HOS_HUD_DEFAULT_PLACEMENT;
+    at(0.0f);
+    CHECK(hx == -1500.0f && hy == 880.0f);
+
+    /* The shared screen's gameplay bit gates both the custom transform and the live shortcut. */
+    put64(MAP_SCREEN, 0x84c08300ULL);
+    putf(MAP_PROJECTION, 0.001f), putf(MAP_PROJECTION + 64, 0.001f);
+    putf(MAP_PROJECTION + 20, 0.002f), putf(MAP_PROJECTION + 84, -0.002f);
+    put32(MAP_SCREEN + 0x2350, 1);
+    c.x[0] = MAP_SCREEN;
+    map_group = pane_at(MAP, 20, "N_InOut_00", 60, 80, 0);
+    fixture_hud_map = (16 | (16 << 6) | (120 << 12));
+    hos_wide_ui_tick();
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(update_count == 1 && drawn_minimap_scale == 0.001f && near(map_group_scale, 1.2f));
+    hos_gameplay_hud_toggle();
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(update_count == 2 && drawn_minimap_scale == 0.0f && getf(MAP_PROJECTION) == 0.001f);
+    put32(MAP_SCREEN + 0x2350, 0);
+    hos_gameplay_hud_screen(&c, draw_map);
+    CHECK(update_count == 3 && drawn_minimap_scale == 0.001f && map_group_scale == 1.0f);
+    hos_gameplay_hud_toggle();
+
     printf("PASS: the HUD keeps its 16:9 size at each shape, at the screen's edges; the menus keep 16:9\n");
     return 0;
 }
@@ -246,6 +290,7 @@ int main(void) {
 SITE_MAIN = r'''
 volatile float hos_ui_qx, hos_ui_qy;
 volatile uint32_t hos_wide_keep_mask;
+uint32_t hos_gameplay_hud_hidden;
 static void run(uint64_t vt, float *row0, float *row1) {
     Ctx k;
     memset(&k, 0, sizeof k);
@@ -276,6 +321,11 @@ int main(void) {
     run(LOADING, a, b);
     CHECK(a[0] == m00 && b[1] == m11);
     hos_wide_keep_mask = 0x5;
+    hos_gameplay_hud_hidden = 1;
+    run(0x84c0b710ULL, a, b); CHECK(a[0] == 0.0f && b[1] == 0.0f);
+    run(0x84c05a50ULL, a, b); CHECK(a[0] == 0.0f && b[1] == 0.0f);
+    run(0x84c08300ULL, a, b); CHECK(a[0] == m00 * 1.2f && b[1] == m11 * 0.8f);
+    run(FADES, a, b); CHECK(a[0] == m00 && b[1] == m11);
     printf("PASS: the UI projection's site scales every screen not kept whole across and up, and 16:9 not at all\n");
     return 0;
 }
@@ -294,7 +344,7 @@ ENV_ON_H = str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h")
 def build_run(cc, src, tag):
     with tempfile.TemporaryDirectory(prefix="hud-layout-") as tmp:
         c = Path(tmp) / (tag + ".c")
-        exe = Path(tmp) / tag
+        exe = Path(tmp) / (tag + (".exe" if sys.platform == "win32" else ""))
         c.write_text(src, encoding="utf-8")
         built = subprocess.run([cc, "-std=c11", "-O1", "-include", ENV_ON_H, "-Wall", "-Wno-unused-function", "-o", str(exe), str(c),
                                 "-lm"],

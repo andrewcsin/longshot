@@ -263,6 +263,7 @@ bool memory_table_flush();
 uint64_t memory_guest_pages();                        // (longshot: the device address of guest memory's page table, 0: none)
 void page_table_census_log(const char* when);         // (longshot: the guest pools outside the page table's windows, page_table_census.h)
 void memory_sync();                                   // (at each submit: pools the game made or let go)
+extern std::atomic<int> native_zstd_default;          // (HOS_OPT_NATIVE_ZSTD: 1 or 2 once the device's policy is made, 0 before)
 extern std::atomic<int64_t> memsync_lock_wait_ns;     // (longshot, diagnostics: time memory_sync waited for its two locks; the slow-submit line)
 extern std::atomic<int64_t> memsync_part_ns[3];       // (longshot, diagnostics: submit_memory_work's memory_sync, memory_take_capture, memory_collect_written)
 BufferRef gpu_buffer(uint64_t gpu, uint64_t size);   // (empty when no pool holds the range)
@@ -460,9 +461,24 @@ bool has_stencil(VkFormat f);
 
 // device memory (vk_vma.cpp, Vulkan Memory Allocator)
 bool vma_init(PFN_vkGetInstanceProcAddr gipa);
-/// (textures: from the textures' own pool, the one image_compact_* moves allocations in: vk_texture.cpp's compaction)
+/// What an image of this create info needs (size, alignment, memory types), without making one; false where the driver
+/// cannot say (vkGetDeviceImageMemoryRequirements, Vulkan 1.3) or the image must have memory of its own
+bool image_requirements(const VkImageCreateInfo& ci, VkMemoryRequirements* mr);
+/// An image's requirements, asked of the driver once however often they are read (create: the take by size, the size class and
+/// create_image's check of the targets' pool's memory type)
+struct ImageNeed {
+    const VkImageCreateInfo* ci;
+    VkMemoryRequirements mr{};
+    int8_t asked = -1;
+    const VkMemoryRequirements* get() {
+        if (asked < 0) asked = image_requirements(*ci, &mr) ? 1 : 0;
+        return asked > 0 ? &mr : nullptr;
+    }
+};
+/// (textures: from the textures' own pool, the one image_compact_* moves allocations in: vk_texture.cpp's compaction; need: the
+/// image's requirements where the caller asked already, read for the targets' pool's memory type)
 bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& allocation, bool dedicated = false, bool target = false,
-                  bool textures = false);
+                  bool textures = false, ImageNeed* need = nullptr);
 // (longshot) the textures' pool compacted: VMA's defragmentation, a pass at a time (vk_texture.cpp's compact_step)
 struct ImageMove {
     VmaAllocation src;   // (the allocation to move: it stays the texture's, and points at the new place once the pass ends)
@@ -482,8 +498,24 @@ void image_compact_ignore(size_t i);
 /// the last one; then *freed_bytes and *freed_blocks say what went back to the driver in all
 bool image_compact_pass_end(uint64_t* freed_bytes, uint32_t* freed_blocks);
 void destroy_image(VkImage image, VmaAllocation allocation);
+/// (longshot) An image nothing can use again destroyed on the reaper's thread (vk_vma.cpp), with its views, a buffer and memory
+/// objects that go with it: a vmaDestroyImage is a kernel call of a millisecond and more on NVIDIA's Windows driver. Never while
+/// the textures' compaction has a pass open. RX_VK_REAPER=0: at once, here
+void destroy_image_later(VkImage image, VmaAllocation allocation, std::vector<VkImageView> views = {}, VkBuffer buffer = VK_NULL_HANDLE,
+                         VmaAllocation buffer_alloc = nullptr, std::vector<VkDeviceMemory> memory = {});
+size_t images_to_reap();    // (how many it has yet to: queued, and the frees in flight; 0 with RX_VK_REAPER=0)
+/// (mem_account.h) What the reaper's queue and its frees in flight hold, by ledger ([0] VRAM, [1] system memory): the images'
+/// allocations, and the buffers that go with them
+void reaper_bytes(uint64_t images[2], uint64_t buffers[2]);
+/// (the arbiter, near the VRAM allowance) Queued entries with something in that ledger destroyed now, on this thread, until what
+/// they give back to the driver (their dedicated allocations) covers `want`; none while a compaction pass is open. Returns that:
+/// a share of a block freed gives the driver nothing back, so the arbiter goes on asking the other pools
+uint64_t reap_now(uint64_t want, bool vram);
 /// What an allocation really takes (VkMemoryRequirements.size: padding, alignment, the driver's metadata), 0 for none
 uint64_t allocation_size(VmaAllocation allocation);
+/// A memory object of its own (VMA's dedicated memory), which its free gives back to the driver whole; false for a share of a
+/// block, whose free leaves the block with VMA, and for none
+bool allocation_dedicated(VmaAllocation allocation);
 /// (mem_account.h) What the images create_image made and destroy_image has not destroyed take, by allocation_size: those in a
 /// device-local heap, or those in system memory; whether an allocation's memory is in a device-local heap (false for none);
 /// and whether the device has a heap that is not device-local (an integrated GPU with one heap has none: the driver counts all
@@ -496,6 +528,20 @@ uint64_t buffers_made_bytes(bool in_vram);
 void memory_account_sample(uint64_t known[2]);
 bool allocation_in_vram(VmaAllocation allocation);
 bool system_heap_exists();
+// (longshot, RX_VK_TARGET_REUSE_MEMORY) a render target's image on the memory of a pooled one: vk_texture.cpp's pool_take_memory
+/// What target_pool::fits reads of an allocation: its size, its offset in its memory object, its memory type, and whether it
+/// is to be taken as memory of its own (anything but a share of the render targets' blocks, which create_image tags); false for none
+bool allocation_fit_info(VmaAllocation allocation, uint64_t* bytes, uint64_t* offset, uint32_t* memory_type, bool* dedicated);
+/// The size of the render targets' pool's blocks: an image larger has memory of its own (target_images_pool)
+uint64_t target_block_bytes();
+/// The memory types in VRAM (DEVICE_LOCAL), as a mask
+uint32_t device_local_types();
+/// A render target's image of the pooled kind on an allocation of its size class (target_pool::class_bytes) in the targets'
+/// blocks, so a later image of the class fits it; false where it cannot be (no pool, over a block, refused: create_image then)
+bool create_image_in_class(ImageNeed& need, VkImage& image, VmaAllocation& allocation);
+/// A new image bound at the start of an allocation another image held (vmaCreateAliasingImage); that one must be past its last
+/// use. The allocation stays the caller's: destroy_image frees it with the new image
+bool create_aliasing_image(const VkImageCreateInfo& ci, VmaAllocation allocation, VkImage& image);
 /// (dedicated: its own memory object, not a share of a 64 MB block: for the 16 to 32 MB ones that fit two to a block and leave
 /// the rest of it free)
 bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer,

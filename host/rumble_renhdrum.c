@@ -238,21 +238,22 @@ static void bt_state_off(void) {   /* (lk held) both triggers Off, as 0x36 carri
    speaker is opened and given back here only, by RenHDrum's speaker block, for HD Haptics and the game's sounds alike */
 static int usb_spk_want, usb_spk_gain;
 static int usb_spk_open, usb_spk_told_gain = -1;
-static void usb_speaker_sync(void) {   /* (life held) */
+static int usb_speaker_sync(void) {   /* (life held) */
     void *pad = usb_pad;
-    if (!pad) return;
+    if (!pad) return 0;
     const int jack = usb_spk_want == RH_SPEAKER_JACK, game = usb_spk_want == RH_SPEAKER_GAME;
     const int open = !jack && (usb_hd || game);
     const int gain = open && game ? usb_spk_gain : -1;   /* (-1: the block's own) */
     AcquireSRWLockExclusive(&lk);   /* (HD Haptics' taps: silent while the jack has the sound) */
     if (usb_dsp) rh.dualsense_dsp_set_speaker(usb_dsp, usb_hd && !jack ? RENHDRUM_HD_HAPTICS_SPEAKER_PERCENT : 0);
     ReleaseSRWLockExclusive(&lk);
-    if (open == usb_spk_open && (!open || gain == usb_spk_told_gain)) return;
+    if (open == usb_spk_open && (!open || gain == usb_spk_told_gain)) return 1;
     uint8_t block[RH_EFFECTS];
     rh.hd_haptics_speaker_block(open, block);
     if (gain >= 0) block[37] = (uint8_t)((block[37] & ~7) | (gain & 7));   /* (the preamp's gain: its low three bits) */
-    send_effects(pad, block);
+    if (!hos_sdl_pad_has_effect() || !hos_sdl_pad_effect(pad, block, RH_EFFECTS)) return 0;
     usb_spk_open = open, usb_spk_told_gain = gain;
+    return 1;
 }
 /* The cable's HD Haptics on or off: its speaker opened (or given back), the DSP's speaker level, and both triggers
    released when it goes off. Under life: the pad thread's (rh_tick, rh_usb_open, rh_usb_close) and the game's end */
@@ -269,12 +270,13 @@ static void usb_hd_set(int on) {
     if (!on)
         for (int s = 0; s < 2; s++) rh.hd_haptics_trigger_block(s, NULL, block), send_effects(pad, block);
 }
-void rh_usb_speaker(int want, int gain) {
-    if (!rh_ok) return;
+int rh_usb_speaker(int want, int gain) {
+    if (!rh_ok) return 0;
     AcquireSRWLockExclusive(&life);
     usb_spk_want = want, usb_spk_gain = gain;
-    usb_speaker_sync();
+    int sent = usb_speaker_sync();
     ReleaseSRWLockExclusive(&life);
+    return sent;
 }
 void rh_ds_triggers(void *pad, int64_t now, int left_depth, int right_depth, int other_held) {
     if (!rh_ok || !pad || !hd_on || (pad != usb_pad && pad != bt_pad)) return;

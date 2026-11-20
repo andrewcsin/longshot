@@ -31,7 +31,7 @@ static int endpoints = 1, endpoint_channels = 4, alive = 1, opened, closed, open
 static const char *endpoint_name = "Speakers (DualSense Wireless Controller)";
 static void (*pull)(void *user, uint8_t *out, int len);
 static uint8_t report[64];
-static int reports, report_size;
+static int reports, report_size, reject_report;
 static void *report_pad;
 
 /* host/hos_sdl.c's playback devices: a sound card, then the pad's (when there) */
@@ -57,7 +57,7 @@ static int vib_alive = 1;
 void *rh_usb_owner(void) { return vib_owner; }
 int rh_usb_alive(void) { return vib_alive; }
 static int vib_want = -1, vib_gain = -1;   /* (what the speaker last asked of the vibration's stream: RenHDrum's to open) */
-void rh_usb_speaker(int want, int gain) { vib_want = want, vib_gain = gain; }
+int rh_usb_speaker(int want, int gain) { vib_want = want, vib_gain = gain; return 1; }
 void hos_sdl_hint(const char *name, const char *value) {
     CHECK(!strcmp(name, "SDL_AUDIO_DEVICE_SAMPLE_FRAMES"));
     hint_frames = value ? atoi(value) : 0;
@@ -65,7 +65,7 @@ void hos_sdl_hint(const char *name, const char *value) {
 int hos_sdl_pad_effect(void *pad, const void *data, int size) {
     CHECK(size <= (int)sizeof report);
     memcpy(report, data, (size_t)size), report_size = size, report_pad = pad, reports++;
-    return 1;
+    return !reject_report;
 }
 
 #include "pad_speaker.c"
@@ -89,11 +89,28 @@ static float peak(int from, int to) {   /* the loudest of the speaker's channel 
     for (int i = from; i < to; i++) p = fabsf(out[i * 4]) > p ? fabsf(out[i * 4]) : p;
     return p;
 }
-static LONG fill_now(void) { return ring_w - ring_r; }
+static uint32_t fill_now(void) { return ring_fill(); }
 
 int main(int argc, char **argv) {
     int pad_a, pad_b;
     CHECK(argc == 2);
+    if (!strcmp(argv[1], "wrap")) {
+        hos_pad_speaker_pad(&pad_a, 1);
+        CHECK(hos_pad_speaker_active());
+        InterlockedExchange((volatile LONG *)&ring_w, (LONG)(UINT32_MAX - 119));
+        InterlockedExchange((volatile LONG *)&ring_r, (LONG)(UINT32_MAX - 119));
+        tone(440, 0.5f, 1200);
+        CHECK(ring_fill() == 1200);
+        play(240);
+        CHECK(ring_fill() < 1200 && ring_fill() > 900);
+        return 0;
+    }
+    if (!strcmp(argv[1], "reject")) {
+        reject_report = 1;
+        hos_pad_speaker_pad(&pad_a, 1);
+        CHECK(!hos_pad_speaker_active() && !hos_pad_speaker_headphones_all());
+        return 0;
+    }
     if (!strcmp(argv[1], "off")) {   /* HOS_PAD_SPEAKER=0 */
         hos_pad_speaker_pad(&pad_a, 1);
         CHECK(!opened && !reports && !hos_pad_speaker_active());
@@ -300,14 +317,14 @@ int main(int argc, char **argv) {
     {
         static int16_t mix[480 * 6];
         for (int i = 0; i < 480; i++) mix[2 * i] = 16384, mix[2 * i + 1] = -8192;
-        InterlockedExchange(&ring_r, ring_w), InterlockedExchange(&primed, 0);   /* (the ring emptied of what came before) */
+        InterlockedExchange((volatile LONG *)&ring_r, ring_w), InterlockedExchange(&primed, 0);   /* (the ring emptied of what came before) */
         for (int k = 0; k < 6; k++) hos_pad_speaker_write_stereo(mix, 480, 2);
         hos_pad_speaker_write(in, 240);   /* (the classed sounds' mono: not while all of it goes there) */
         play(480);
         for (int i = 0; i < 480; i++) CHECK(fabsf(out[i * 4] - 0.5f) < 0.001f && fabsf(out[i * 4 + 1] + 0.25f) < 0.001f);
         for (int i = 0; i < 480 * 3; i++) mix[i] = 0;
         for (int i = 0; i < 480; i++) mix[6 * i + 2] = 16384;   /* (5.1: the centre to both sides) */
-        InterlockedExchange(&ring_r, ring_w), InterlockedExchange(&primed, 0);   /* (the ring emptied of what came before) */
+        InterlockedExchange((volatile LONG *)&ring_r, ring_w), InterlockedExchange(&primed, 0);   /* (the ring emptied of what came before) */
         for (int k = 0; k < 6; k++) hos_pad_speaker_write_stereo(mix, 480, 6);
         play(480);
         CHECK(fabsf(out[0] - 0.3535f) < 0.001f && fabsf(out[1] - 0.3535f) < 0.001f);
@@ -321,7 +338,7 @@ int main(int argc, char **argv) {
     /* Controller sounds: the classed sounds to the headphones (bass kept), the rest stays on the TV */
     menu_headphones = 1; reports = 0; second(); hos_pad_speaker_pad(&pad_a, 1);
     CHECK(reports == 1 && report[0] == 0x90 && !hos_pad_speaker_headphones_all() && hos_pad_speaker_active());
-    InterlockedExchange(&ring_r, ring_w), InterlockedExchange(&primed, 0);
+    InterlockedExchange((volatile LONG *)&ring_r, ring_w), InterlockedExchange(&primed, 0);
     for (int k = 0; k < 40; k++) tone(60, 0.25f, 240), play(240);
     CHECK(peak(0, 240) > 0.2f);   /* (60 Hz: headphones play it, at the mixer's own level) */
     /* pulled out: back to the speaker */

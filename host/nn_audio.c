@@ -65,7 +65,7 @@ enum { K_VOICE = 1, K_MIX, K_SPLITTER, K_SINK, K_POOL, K_EFFECT, K_CONFIG, K_AUX
 enum { FMT_INVALID, FMT_PCM8, FMT_PCM16, FMT_PCM24, FMT_PCM32, FMT_FLOAT, FMT_ADPCM };
 enum { PLAY_STARTED, PLAY_STOPPED, PLAY_PAUSED };
 enum { DEST_NONE, DEST_MIX, DEST_SPLITTER };
-typedef struct { uint64_t buffer, size; int32_t start, end; int loop; uint64_t context; } WB;
+typedef struct { uint64_t buffer, size; int32_t start, end; int loop; uint64_t context; int source; } WB;
 
 typedef struct {
     int used, released, final_mix, buffers;    /* (released: by the game, until the next update applies it) */
@@ -190,6 +190,7 @@ static WB read_wb(uint64_t p) {
     w.end = (int32_t)G32(p + 0x14);
     w.loop = *(uint8_t *)GP(p + 0x18);
     w.context = G64(p + 0x20);
+    w.source = -1;
     return w;
 }
 
@@ -277,6 +278,7 @@ static int next_source_frame(Voice *v) {
         const WB w = v->wbc[0];
         if (!v->started_wb) {
             v->pos = w.start;
+            if (w.source >= 0) v->source = w.source;
             v->started_wb = 1;
             if (v->format == FMT_ADPCM) {
                 adpcm_seek(v, &w);
@@ -537,11 +539,8 @@ static float speaker_gain(const float *vol, int n) {
 /* A classed voice's frame for the pad. out: its channels after its own volume and filters. HOS_PAD_SPEAKER_ONLY: the pad
    alone plays it, and it is left out of the game's mixes; HOS_PAD_SPEAKER_BOTH: the TV plays it too (held back by the
    Controller sync below 0: tv_stage); HOS_PAD_SPEAKER_OFF: the game's mixes alone. */
-static int speaker_voice(const Voice *v, float out[][FRAME]) {
-    if (!speaker_on || v->source <= AUDIO_SOURCE_NONE) return HOS_PAD_SPEAKER_OFF;
-    const int mode = hos_pad_speaker_mode(v->source);
-    if (mode == HOS_PAD_SPEAKER_OFF) return HOS_PAD_SPEAKER_OFF;
-    if (v->source == AUDIO_SOURCE_OCARINA) hos_pad_speaker_ocarina_seen();   /* (the pads' poll eases the rumble meanwhile) */
+static void speaker_voice(const Voice *v, float out[][FRAME], const int *pad) {
+    if (!speaker_on) return;
     for (int ch = 0; ch < v->channels && ch < MAX_CH; ch++) {
         float g = 0.0f;
         if (v->dest_kind == DEST_MIX && mixes[v->dest].used) {
@@ -557,9 +556,8 @@ static int speaker_voice(const Voice *v, float out[][FRAME]) {
         }
         if (g == 0.0f) continue;
         g /= (float)v->channels;   /* (a stereo sound's two sides are one sound: their mean, not their sum) */
-        for (int i = 0; i < FRAME; i++) speaker_frame[i] += out[ch][i] * g;
+        for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_OFF) speaker_frame[i] += out[ch][i] * g;
     }
-    return mode;
 }
 
 /* ---- the Controller sync below 0 (host/pad_speaker.c): the TV's copy of the Controller + TV sounds held back ----
@@ -619,6 +617,7 @@ static void render_voice(Voice *v) {
     }
     const double step = (double)v->rate * (v->pitch > 0 ? v->pitch : 1.0) / RATE;
     float out[MAX_CH][FRAME];
+    int pad[FRAME];
     int any = 0;
     /* volumes ramp from the last frame's to the new ones over the frame, as the console's DSP does (a jump clicks) */
     const float vol0 = v->ramp_volume, dvol = (v->volume - v->ramp_volume) / FRAME;
@@ -630,6 +629,8 @@ static void render_voice(Voice *v) {
             if (!next_source_frame(v)) memset(v->cur, 0, sizeof v->cur);
             else any = 1;
         }
+        pad[i] = speaker_on && v->source > AUDIO_SOURCE_NONE ? hos_pad_speaker_mode(v->source) : HOS_PAD_SPEAKER_OFF;
+        if (pad[i] != HOS_PAD_SPEAKER_OFF && v->source == AUDIO_SOURCE_OCARINA) hos_pad_speaker_ocarina_seen();
         const float t = (float)v->frac, gain = vol0 + dvol * (float)(i + 1);
         for (int ch = 0; ch < v->channels; ch++) out[ch][i] = (v->prev[ch] + (v->cur[ch] - v->prev[ch]) * t) * gain;
     }
@@ -641,20 +642,17 @@ static void render_voice(Voice *v) {
         for (int ch = 0; ch < v->channels && ch < MAX_CH; ch++)
             biquad_frame(out[ch], v->bq_b[f], v->bq_a[f], v->bq_z[f][ch]);
     }
-    const int pad = speaker_voice(v, out);
-    const int held = pad == HOS_PAD_SPEAKER_BOTH && tv_delay > 0;   /* (the TV's copy waits for the pad: tv_stage) */
-    if (pad == HOS_PAD_SPEAKER_ONLY) {
-        /* (the pad alone: nothing of it in the game's mixes; its buffers ran and are released as ever) */
-    } else if (v->dest_kind == DEST_MIX && mixes[v->dest].used) {
+    speaker_voice(v, out, pad);
+    if (v->dest_kind == DEST_MIX && mixes[v->dest].used) {
         Mix *m = &mixes[v->dest];
-        float (*dst)[FRAME] = held ? tv_stage(v->dest) : NULL;
-        if (!dst) dst = m->buf;
+        float (*delayed)[FRAME] = tv_delay > 0 ? tv_stage(v->dest) : NULL;
         for (int ch = 0; ch < v->channels; ch++)
             for (int b = 0; b < m->buffers; b++) {
                 const float g0 = v->ramp_vol[ch][b], g1 = v->vol[ch][b];
                 if (g0 == 0.0f && g1 == 0.0f) continue;
                 const float dg = (g1 - g0) / FRAME;
-                for (int i = 0; i < FRAME; i++) dst[b][i] += out[ch][i] * (g0 + dg * (float)(i + 1));
+                for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_ONLY)
+                    (delayed && pad[i] == HOS_PAD_SPEAKER_BOTH ? delayed : m->buf)[b][i] += out[ch][i] * (g0 + dg * (float)(i + 1));
             }
     } else if (v->dest_kind == DEST_SPLITTER && splitters[v->dest].used) {
         Splitter *s = &splitters[v->dest];
@@ -662,8 +660,7 @@ static void render_voice(Voice *v) {
             const int mi = s->dest_mix[d];
             if (mi < 0 || !mixes[mi].used) continue;
             Mix *m = &mixes[mi];
-            float (*dst)[FRAME] = held ? tv_stage(mi) : NULL;
-            if (!dst) dst = m->buf;
+            float (*delayed)[FRAME] = tv_delay > 0 ? tv_stage(mi) : NULL;
             for (int f = 0; f < 2; f++)
                 if (v->split_bq_epoch[d][f] != s->bq_epoch[d][f]) {
                     memset(v->split_bq_z[d][f], 0, sizeof v->split_bq_z[d][f]);
@@ -682,7 +679,8 @@ static void render_voice(Voice *v) {
                     const float g0 = s->ramp[d][ch][b], g1 = s->vol[d][ch][b];
                     if (g0 == 0.0f && g1 == 0.0f) continue;
                     const float dg = (g1 - g0) / FRAME;
-                    for (int i = 0; i < FRAME; i++) dst[b][i] += samples[i] * (g0 + dg * (float)(i + 1));
+                    for (int i = 0; i < FRAME; i++) if (pad[i] != HOS_PAD_SPEAKER_ONLY)
+                        (delayed && pad[i] == HOS_PAD_SPEAKER_BOTH ? delayed : m->buf)[b][i] += samples[i] * (g0 + dg * (float)(i + 1));
                 }
             }
         }
@@ -1417,9 +1415,9 @@ static void apply(const Cmd *k) {   /* (with the lock held) */
             break;
         case OP_VOICE_APPEND:
             if (v->pending_wb > 0) v->pending_wb--;
-            if (k->i0 >= 0) v->source = k->i0;   /* (an asset's start; a buffer that continues a streamed one keeps its class) */
             if (v->nwb < MAX_WB) {
                 v->wbc[v->nwb] = k->wb;
+                v->wbc[v->nwb].source = k->i0;
                 v->wb[v->nwb++] = k->wbp;
             } else {
                 release_wb(v, k->wbp);
@@ -1624,7 +1622,6 @@ HLE(_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEv
     hos_system_event_init(renderer_event, 1);
     au_lock();
     au_unlock();
-    hos_audio_source_load();
     if (!renderer_thread) renderer_thread = CreateThread(NULL, 0, renderer_main, NULL, 0, NULL);
     hos_log("audio: renderer opened");
     RET(0);
@@ -2066,7 +2063,8 @@ HLE(_ZN2nn5audio16AppendWaveBufferEPNS0_9VoiceTypeEPKNS0_10WaveBufferE) {
         }
         Cmd k = {.op = OP_VOICE_APPEND, .idx = (int)(v - voices), .wbp = ARG(1), .wb = checked};   /* (as checked) */
         uint32_t crc = 0;
-        k.i0 = hos_audio_source_of(k.wb.buffer, &crc);   /* (the sound's class, by the archive its samples lie in) */
+        if (hos_pad_speaker_active()) hos_audio_source_load();
+        k.i0 = hos_pad_speaker_active() ? hos_audio_source_of(k.wb.buffer, &crc) : -1;   /* (the sound's class, by the archive its samples lie in) */
         if (k.i0 > AUDIO_SOURCE_NONE && hos_audio_source_trace())
             hos_log("audio: voice %d plays %08x: %s", k.idx, crc, hos_audio_source_name(k.i0));
         v->pending_wb++;

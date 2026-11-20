@@ -21,6 +21,8 @@ static void hos_log(const char *format, ...) { (void)format; }
 /* The sound a wave buffer starts (host/audio_source.c stands behind this in the game): the class the test names, for
    the samples' address it expects; -1 for a buffer that starts no asset. */
 enum { AUDIO_SOURCE_NONE };
+static int hos_pad_speaker_active(void) { return 1; }
+static void hos_audio_source_load(void) {}
 static int source_answer = -1, source_asked;
 static uint64_t source_data;
 static int hos_audio_source_of(uint64_t data, uint32_t *crc) { source_asked++, source_data = data, *crc = 0x1234; return source_answer; }
@@ -114,25 +116,18 @@ static void stopped_releases_at_the_update(void) {
     CHECK(!released(0));
 }
 
-/* A voice's class is its sound's: taken from the wave buffer that starts an asset, when the update applies the append,
-   and kept through the buffers that only continue it (a streamed sound's) */
+/* Classes change when each queued buffer starts, including a streamed continuation. */
 static void class_follows_the_sound(void) {
     reset();
     source_asked = 0, source_answer = 3;
     CHECK(call(APPEND, object(0), BUFFER) == 1);
-    CHECK(source_asked == 1 && source_data == SAMPLES);
-    CHECK(voices[0].source == 0);          /* not before the update */
-    commit();
-    CHECK(voices[0].source == 3);
-    source_answer = -1;                    /* the sound's next buffer: no asset starts there */
+    source_answer = AUDIO_SOURCE_NONE;
     CHECK(call(APPEND, object(0), BUFFER) == 1);
     commit();
-    CHECK(voices[0].source == 3 && source_asked == 2);
-    source_answer = AUDIO_SOURCE_NONE;     /* another sound on the voice, one no class has */
-    CHECK(call(APPEND, object(0), BUFFER) == 1);
-    commit();
-    CHECK(voices[0].source == AUDIO_SOURCE_NONE);
-    CHECK(voices[1].source == 0);
+    CHECK(source_asked == 2 && source_data == SAMPLES && voices[0].source == 0);
+    CHECK(next_source_frame(&voices[0]) && voices[0].source == 3);
+    for (int i = 1; i < LENGTH; i++) CHECK(next_source_frame(&voices[0]) && voices[0].source == 3);
+    CHECK(next_source_frame(&voices[0]) && voices[0].source == AUDIO_SOURCE_NONE);
     source_answer = -1;
 }
 

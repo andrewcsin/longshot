@@ -35,7 +35,7 @@ def main():
         base = {k: v for k, v in os.environ.items() if k not in SWITCHES}
         for mode, env in (("off", {"HOS_PAD_SPEAKER": "0"}),
                           ("modes", {"HOS_PAD_SPEAKER_UI": "0", "HOS_PAD_SPEAKER_OCARINA": "1", "HOS_PAD_SPEAKER_AGONY": "7"}),
-                          ("menu", {}), ("ride", {}), ("play", {"HOS_PAD_SPEAKER_VOLUME": "50"}),
+                          ("menu", {}), ("ride", {}), ("wrap", {}), ("reject", {}), ("play", {"HOS_PAD_SPEAKER_VOLUME": "50"}),
                           ("legacy", {"HOS_PAD_SPEAKER_HPF": "0", "HOS_PAD_SPEAKER_LIMITER": "0", "HOS_PAD_SPEAKER_LOW_LATENCY": "0",
                                       "HOS_PAD_SPEAKER_VOLUME": "50"})):
             subprocess.run([str(exe), mode], check=True, timeout=60, env={**base, **env})
@@ -77,7 +77,7 @@ def main():
     assert pull.count("hos_pad_speaker_fill(f, frames);") == 2, "usb_pull does not hand the speaker its channels"
     # one speaker block for HD Haptics and the game's sounds: opened and given back in usb_speaker_sync alone
     assert vib.count("rh.hd_haptics_speaker_block(") == 1, "the cable's speaker is opened in more than one place"
-    sync = vib[vib.index("static void usb_speaker_sync("):vib.index("static void usb_hd_set(int on) {")]
+    sync = vib[vib.index("static int usb_speaker_sync("):vib.index("static void usb_hd_set(int on) {")]
     assert "rh.hd_haptics_speaker_block(" in sync
     print("PASS: the controller speaker's endpoint, ring, report and shutdown")
 

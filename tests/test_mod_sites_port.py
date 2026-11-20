@@ -95,6 +95,12 @@ def main():
 
         sites = port.read_table((mod / "sites.toml").read_text(encoding="utf-8"))
         need([s.name for s, _ in sites] == ["alpha", "beta", "gamma", "delta", "epsilon"], "the table's sites are read")
+        # (read by nx2/mod_sites.py, as the build reads it: the mods' rules too, not only the format)
+        try:
+            port.read_table(table([rows[0]]).replace('at = "entry"', 'at = "replace"'))
+            need(False, "a mod's site at replace (the engine's form) is refused")
+        except port.PortError as e:
+            need("the engine's" in str(e), "a mod's site at replace is refused for the mods' rules: %s" % e)
         to_image = port.load_image(str(new))
         need(to_image[2] == NEW, "the build id is read in lower case")
         from_image = port.load_image(str(work / "old"))   # (a work folder: its sa/image)

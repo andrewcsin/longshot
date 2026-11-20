@@ -14,9 +14,8 @@ written.
 
     python -I nx2/mod_sites_port.py <mod folder> --to <image or work folder> [--from <image or work folder>] [--write]
 
-The table is read by nx2/mod_sites.py's parse_mod_table when that module is here (the unsafe tier's branch, mods/unsafe),
-else by the same steps on nx2/hooks.py's check_site (read_table below): a copy of mod_sites.check_mod_site's format part,
-without its mods' rules, to be dropped when the two branches join.
+The table is read by nx2/mod_sites.py's parse_mod_table, the reader the build uses (the format and the mods' rules), so a
+table this reads is one the build takes.
 """
 import json
 import os
@@ -27,11 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import hooks  # noqa: E402
-
-try:
-    import mod_sites  # noqa: E402  (the unsafe tier's reader, when its branch is here)
-except ImportError:
-    mod_sites = None
+import mod_sites  # noqa: E402  (the unsafe tier's reader of a mod's sites.toml)
 
 TABLE = "sites.toml"
 
@@ -41,43 +36,11 @@ class PortError(ValueError):
 
 
 def read_table(text, where=TABLE):
-    """[(Site, {build id: function name})] of a mod's sites.toml, in order"""
-    if mod_sites is not None:
-        try:
-            return mod_sites.parse_mod_table(text, where)
-        except mod_sites.ModTableError as e:
-            raise PortError(str(e)) from None
-    if hooks.tomllib is None:
-        raise PortError("%s: reading it needs Python 3.11 or newer (tomllib)" % where)
+    """[(Site, {build id: function name})] of a mod's sites.toml, in order (mod_sites.parse_mod_table)"""
     try:
-        doc = hooks.tomllib.loads(text)
-    except hooks.tomllib.TOMLDecodeError as e:
-        raise PortError("%s: not TOML: %s" % (where, e)) from None
-    rows = doc.get("site", [])
-    if not isinstance(rows, list) or not rows:
-        raise PortError("%s: no [[site]] rows" % where)
-    out = []
-    for i, raw in enumerate(rows):
-        label = raw.get("name") if isinstance(raw, dict) and isinstance(raw.get("name"), str) else "#%d" % (i + 1)
-        if not isinstance(raw, dict):
-            raise PortError("%s: site %s: a site is a table" % (where, label))
-        builds = raw.get("builds", {})
-        if not isinstance(builds, dict) or not all(
-                isinstance(b, str) and hooks.BUILD.match(b) and isinstance(f, str) and hooks.FUNCTION.match(f)
-                for b, f in builds.items()):
-            raise PortError("%s: site %s: builds: a table of build ids (40 lower-case hex digits) and the function's name "
-                            "in each (\"f_80b1e140\")" % (where, label))
-        plain = {k: v for k, v in raw.items() if k != "builds"}
-        plain["function"] = "f_00000000"   # (its own: found by the signature)
-        if raw.get("rule") is not None:
-            plain.setdefault("value", "modsite")
-        try:
-            site = hooks.check_site(plain)
-        except ValueError as e:
-            raise PortError("%s: site %s: %s" % (where, label, e)) from None
-        site.function = None
-        out.append((site, dict(builds)))
-    return out
+        return mod_sites.parse_mod_table(text, where)
+    except mod_sites.ModTableError as e:
+        raise PortError(str(e)) from None
 
 
 def image_dir(path):

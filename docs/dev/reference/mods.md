@@ -18,7 +18,7 @@ The Modding API's package format, which this loader does not read yet, is writte
 | [`host/prompts.c`](../../../host/prompts.c) | Merges the button prompts' entries into the last mod's own size table when no merged table is served |
 | [`host/cheats.c`](../../../host/cheats.c) | Runs the mods' Atmosphere cheats |
 | [`nx2/exefs_patches.py`](../../../nx2/exefs_patches.py) | Reads the mods' ExeFS patches at build time; [`nx2/image.py`](../../../nx2/image.py) writes them into `main` before it is relocated and lifted |
-| `gpu/vk/vk_menu.cpp` | The Insert menu's Mods tab (`draw_mods`, `mods_tick`), shown when there are mods |
+| `gpu/vk/vk_menu.cpp` | The Insert menu's Mods tab (`mod_lines`, `mods_tick`, `draw_mods`): the list of mods, each mod's page and its Permissions ([below](#the-mods-tab)), shown when there are mods |
 
 ## What a mod is
 
@@ -379,6 +379,39 @@ the build without starting it. For mods, three lines side by side:
   required (no switch). A game with no system mod has the line with nothing after `=`; a folder built before the line
   has none, and the launcher then decides nothing from it. A system mod's row the launcher shows as trusted only when
   its folder hashes to the line's hash; one in `system_mods/` the line does not name, the game never reads.
+
+## The Mods tab
+
+The Insert menu's Mods tab (`gpu/vk/vk_menu.cpp`, between `can_mods` and `draw_mods`) is drawn from the host's
+functions (`mod_info`, `mod_edit`, `cheat_info`, and at version 36 `mod_page`, `mod_setting`, `mod_permission`,
+`mod_code`, `mod_live`, `mod_dev`), not from the menu model: its lines come and go with the mods, so none is a
+`gpu/vk/menu/` module row and none has a key in `longshot_options.ini` (the switches and the order are `mods.json`'s).
+It has three pages, one shown at a time (`mods_view`):
+
+| Page | Lines (`ModLine.kind`) |
+|---|---|
+| The list (`MODS_LIST`) | Safe start's line (`S`, `HOS_NO_MODS`), **Built in** (`b`) and **Your mods** (`u`) over the mods (`m`, a short status from `mod_status`), **Restart now** (`R`) under them while a switch waits for a restart |
+| A mod's page (`MODS_PAGE`) | its name (`t`), **Enabled** (`e`), **Permissions** (`p`), **Settings** (`g`, `v`, `P` its own settings page), **Cheats** (`h`, `s`, `c`), **About** (`a`, `i`: Version, State, Has, Notes), **Start again** (`x`), **Reload** (`L`, dev mode), **Move in the list** (`M`, not for a system mod) |
+| Its Permissions (`MODS_PERMS`) | the title (`t`), a permission each (`q`): its words, a risk mark, an optional one's switch; a system mod's read only |
+
+- **Opening and Back.** Enter (or a click: `mods_click_press`) on a mod's line, on Permissions or on Move goes to its
+  page (`mods_go`). Back (`mods_back`, from `menu_tick` before Esc closes the menu) puts a picked-up mod down, closes a
+  code warning, a keybind's wait or the mod's own settings page, else goes up a page and selects the line it came from
+  (`mods_select`): the Permissions line, then the mod's line on the list. On the list Back closes the menu.
+- **The page follows its mod by name** (`mods_view_valid`): found again when its place changed, the list when it went.
+- **The switch** keeps the tab's rules: a code mod's warning before On (`mod_code`, `mod_edit` op 4), Off for a library
+  running mods need asked twice (`mod_dependents`), a script mod's switch at once (`mod_live`), the host's refusals
+  (a required system mod stays on). A mod whose switch is another tab's row (`mod_switch_elsewhere`: the Discord
+  status's `system/discord`, once `mods/discord` joins) shows where instead of a switch.
+- **The list's status** (`mod_status_text`): On or Off, Faulted (stopped by its faults or its entry failed), On, waits
+  for permissions, On, not loaded, then ", waits for restart" or ", needs a rebuild" for a switch that waits, and
+  ", unsafe" (its "Has" line starts with Unsafe: native code or its own sites; or it holds an unsafe permission). A
+  fault or the unsafe mark puts a red diamond on the line.
+- **Moving**: Move in the list goes back to the list with the mod picked up; Up and Down move it a place
+  (`mod_edit` op 2 and 3, never above a system mod), Enter or Back puts it down.
+- `tests/test_mods_menu.py` builds this part of the source against a fake host, with no Vulkan or ImGui, and walks the
+  pages: the list, a page, its Permissions, Back to each line, moving, the warning, the dependents, Restart now, Start
+  again, Reload, the Built in group.
 
 ## Log lines
 

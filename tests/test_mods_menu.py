@@ -1,14 +1,20 @@
 """The Insert menu's Mods tab (gpu/vk/vk_menu.cpp) and what the host gives it (gpu/vk/vk_api.h, host/rx_backend.c).
 
-Builds the tab's lines and keys (mod_lines, mods_step, mods_tick: from the source as it is) against a fake host, and checks:
-the mods in their order, then each mod's cheats under a heading (a file's own headings shown, never chosen); Up and Down
-step over headings and stop at the ends; Left and Right switch a mod off and on; Enter picks a mod up, Up and Down move it a
-place (not past the ends), Enter puts it down; a data cheat switches with Left, Right and Enter, a master code or an
-unsupported cheat does not; an older host (version 22) shows no Mods tab. With a version 36 host, On for a mod whose code
-waits for acceptance opens its warning instead of turning it on: Left closes it, Enter accepts (mod_edit op 4), and an
-accepted mod switches as any other. And by text: the API's version and functions, the
+Builds the tab's pages, their lines and keys (mod_lines, mods_step, mods_tick, mods_back, mods_click_press: from the source
+as it is) against a fake host, and checks: the tab is the list of mods alone, in their order (no switch, cheat or page line
+on it); Enter, or a click, opens a mod's page: its switch first (Left, Right, Enter, the halves' clicks), its Permissions
+line (Enter opens their own page), its settings, its cheats (a file's own headings shown, never chosen), what it has, and
+Move in the list, which goes back to the list with the mod picked up (Up and Down move it a place, not past the ends, Enter
+or Esc put it down); Back goes from the Permissions to the page's Permissions line and from the page to the mod's line on
+the list, and is the menu's on the list; the page follows its mod when its place changes and goes back to the list when it
+went. A master code or an unsupported cheat does not switch; an older host (version 34) shows no Mods tab. With a version
+36 host, On for a mod whose code waits for acceptance opens its warning instead of turning it on: Left or Esc closes it,
+Enter accepts (mod_edit op 4), and an accepted mod switches as any other; Off for a library that running mods need asks
+again first; Restart now under the list, Start again and Reload (dev mode) on the page; the list's words for a mod; the
+Built in group of system mods, whose page has no Move. And by text: the API's version and functions, the
 host's table, the tab strip's title, the restart question's slot for the mods, that its texts name the mods switched
-(by behaviour: tests/test_menu_restart.cpp) and that a mod's change is told to the restart state.
+(by behaviour: tests/test_menu_restart.cpp), that a mod's change is told to the restart state, and that menu_tick gives the
+tab its Back and its clicks.
 
 python -I -B tests/test_mods_menu.py [--cxx g++]
 """
@@ -27,6 +33,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 FIXTURE = r'''#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -121,9 +128,31 @@ static void key(int k) {
     std::fill(press, press + 17, false);
     press[k] = true;
     bool changed = false;
+    if (k == 5 && mods_back()) return;   /* (Esc: as menu_tick, the tab's Back first) */
     mods_tick(press, changed);
 }
 enum { UP = 1, DOWN = 2, LEFT = 3, RIGHT = 4, ESC = 5, ENTER = 7 };
+static std::string kinds_now() {
+    std::string k;
+    for (const ModLine& l : mod_lines()) k += l.kind;
+    return k;
+}
+/* (the selected line, as the next tick or drawing finds it) */
+static ModLine selected() {
+    const std::vector<ModLine> lines = mod_lines();
+    int i = std::clamp(mods_sel_of(lines), 0, (int)lines.size() - 1);
+    if (!mod_line_chosen(lines[i])) i = mods_step(lines, i, 1);   /* (as the tick and the drawing: the first line chosen) */
+    return lines[i];
+}
+/* (version 36: the dev overlay's list: b runs, a folder mod dev mode watches) */
+static int reloads = -2;
+static int mod_dev(int k, MkwVkModDev* out) {
+    if (k != 0) return 0;
+    *out = MkwVkModDev{};
+    out->id = "local/b", out->last_error = "", out->folder = 1;
+    return 1;
+}
+static void mod_reload(int k) { reloads = k; }
 int main() {
     MkwVkHost h{};
     h.version = 34, h.mod_info = mod_info, h.mod_edit = mod_edit, h.mods_changed = mods_changed, h.cheat_info = cheat_info,
@@ -132,133 +161,176 @@ int main() {
     CHECK(!tab_shown(TAB_MODS) && tab_shown(TAB_GRAPHICS));   /* (a host before version 35: no Mods tab) */
     h.version = 35;
     CHECK(tab_shown(TAB_MODS));
-    const std::vector<ModLine> lines = mod_lines();
-    std::string kinds;
-    for (const ModLine& l : lines) kinds += l.kind;
-    CHECK(kinds == "mmmhscc");
-    key(DOWN), key(RIGHT);
-    CHECK(mods_sel == 1 && fmods[1].on == 1);
+    /* (the tab is the list of mods alone: no switch, no cheat, no page line on it) */
+    CHECK(kinds_now() == "mmm");
+    key(DOWN), key(RIGHT), key(LEFT);
+    CHECK(mods_sel == 1 && fmods[1].on == 0 && mods_view == MODS_LIST);   /* (Left and Right switch nothing on the list) */
+    CHECK(mods_click_press(1, 0) == ENTER && mods_click_press(1, 1) == ENTER);   /* (a click on a mod's line opens it) */
+    key(UP), key(ENTER);   /* (a's page: its switch, its cheats, what it has, Move in the list) */
+    CHECK(mods_view == MODS_PAGE && mods_view_mod == 0 && kinds_now() == "tehsccaiM");
+    CHECK(selected().kind == 'e');   /* (its switch first) */
+    CHECK(mods_click_press(1, -1) == LEFT && mods_click_press(1, 1) == RIGHT);   /* (the switch's halves: Off, On) */
     key(LEFT);
-    CHECK(fmods[1].on == 0);
+    CHECK(fmods[0].on == 0);
+    key(RIGHT);
+    CHECK(fmods[0].on == 1);
     key(ENTER);
-    CHECK(mods_grab == 1);
-    key(DOWN);
-    CHECK(mods_grab == 2 && mods_sel == 2 && !strcmp(fmods[2].name, "b") && !strcmp(fmods[1].name, "c"));
-    const int before = edits;
-    key(DOWN);   /* (the last place: nothing) */
-    CHECK(mods_grab == 2 && edits == before);
-    key(UP), key(UP);
-    CHECK(mods_grab == 0 && !strcmp(fmods[0].name, "b"));
-    key(UP);
-    CHECK(mods_grab == 0 && edits == before + 2);
+    CHECK(fmods[0].on == 0);   /* (Enter: the other) */
     key(ENTER);
-    CHECK(mods_grab == -1);
-    key(DOWN), key(DOWN), key(DOWN);   /* (over the headings to the first cheat) */
-    CHECK(mods_sel == 5);
+    CHECK(fmods[0].on == 1);
+    key(DOWN);   /* (over its cheats' headings to the first cheat) */
+    CHECK(selected().kind == 'c' && selected().index == 1);
     key(RIGHT);
     CHECK(fcheats[1].on == 1);
     key(ENTER);
     CHECK(fcheats[1].on == 0);
-    key(DOWN), key(RIGHT);
-    CHECK(mods_sel == 6 && fcheats[2].on == 1);
-    key(LEFT);
-    CHECK(fcheats[2].on == 1);   /* (a master code: always on) */
+    key(DOWN), key(RIGHT), key(LEFT);
+    CHECK(selected().index == 2 && fcheats[2].on == 1);   /* (a master code: always on) */
+    key(DOWN);   /* (over the About heading to what it has) */
+    CHECK(selected().kind == 'i' && selected().sub == MOD_INFO_HAS);
     key(DOWN);
-    CHECK(mods_sel == 6);
-    for (int i = 0; i < 8; i++) key(UP);
-    CHECK(mods_sel == 0);
+    CHECK(selected().kind == 'M');
+    key(DOWN);
+    CHECK(selected().kind == 'M');   /* (the page's end) */
+    /* (Move in the list: to the list with the mod picked up; Up and Down move it a place, not past the ends) */
+    key(ENTER);
+    CHECK(mods_view == MODS_LIST && mods_grab == 0 && selected().kind == 'm' && selected().index == 0);
+    key(DOWN);
+    CHECK(mods_grab == 1 && !strcmp(fmods[1].name, "a") && !strcmp(fmods[0].name, "b"));
+    const int before = edits;
+    key(DOWN), key(DOWN);   /* (to the last place, then nothing) */
+    CHECK(mods_grab == 2 && edits == before + 1 && !strcmp(fmods[2].name, "a"));
+    key(UP), key(UP), key(UP);
+    CHECK(mods_grab == 0 && edits == before + 3 && !strcmp(fmods[0].name, "a"));
+    key(ENTER);
+    CHECK(mods_grab == -1 && mods_view == MODS_LIST && selected().index == 0);
+    key(ENTER), key(DOWN), key(DOWN), key(DOWN), key(DOWN), key(ENTER), key(ESC);   /* (picked up again; Esc puts it down) */
+    CHECK(mods_grab == -1 && mods_view == MODS_LIST);
+    /* (Back: from a mod's page to the list, its line selected; on the list Back is the menu's, which closes) */
+    key(DOWN), key(DOWN), key(ENTER);
+    CHECK(mods_view == MODS_PAGE && mods_view_mod == 2);
+    key(ESC);
+    CHECK(mods_view == MODS_LIST && selected().kind == 'm' && selected().index == 2);
+    CHECK(!mods_back());
     /* (a version 36 host: a mod whose code waits for acceptance) */
     h.version = 36, h.mod_code = mod_code;
     fmods[1].asks = 1, fmods[1].on = 0;
-    key(DOWN);
-    CHECK(mods_sel == 1);
+    key(UP), key(ENTER);
+    CHECK(mods_view == MODS_PAGE && mods_view_mod == 1 && selected().kind == 'e');
     key(RIGHT);
     CHECK(mods_warn == 1 && fmods[1].on == 0);   /* (On: its warning, not on) */
+    CHECK(mods_click_press(1, 1) == ENTER);   /* (On again, its warning open: Accept) */
     key(LEFT);
     CHECK(mods_warn == -1 && fmods[1].on == 0);   /* (closed: still off) */
+    key(RIGHT), key(ESC);
+    CHECK(mods_warn == -1 && mods_view == MODS_PAGE && fmods[1].on == 0);   /* (Esc: the warning closed, the page kept) */
     key(RIGHT), key(ENTER);
     CHECK(mods_warn == -1 && last_op == 4 && fmods[1].on == 1 && fmods[1].asks == 0);   /* (accepted) */
     key(LEFT);
     CHECK(fmods[1].on == 0);
     key(RIGHT);
     CHECK(fmods[1].on == 1 && mods_warn == -1);   /* (accepted once: no warning again) */
-    /* (version 36: b's page after the mods, its settings then its permissions, before the cheats; its lines chosen) */
-    h.version = 36, h.mod_page = mod_page, h.mod_setting = mod_setting, h.mod_setting_set = mod_setting_set,
-    h.mod_permission = mod_permission, h.mod_permission_set = mod_permission_set;
-    kinds.clear();
-    for (const ModLine& l : mod_lines()) kinds += l.kind;
-    CHECK(kinds == "mmmgvvrqhscc");
-    mods_sel = 0;
-    key(DOWN), key(DOWN), key(DOWN);   /* (the three mods, then over the heading to b's first setting) */
-    CHECK(mods_sel == 4);
+    key(ESC);
+    /* (version 36: b's page: its switch, its Permissions line, its settings, what it has; Permissions opens its own page) */
+    h.mod_page = mod_page, h.mod_setting = mod_setting, h.mod_setting_set = mod_setting_set, h.mod_permission = mod_permission,
+    h.mod_permission_set = mod_permission_set;
+    int b = 0;
+    while (strcmp(fmods[b].name, "b")) b++;
+    CHECK(kinds_now() == "mmm");
+    mods_go(MODS_PAGE, b);
+    CHECK(kinds_now() == "tepgvvaiiM");   /* (its version and what it has) */
+    key(DOWN);
+    CHECK(selected().kind == 'p');
+    key(ENTER);
+    CHECK(mods_view == MODS_PERMS && mods_view_mod == b && kinds_now() == "tq" && selected().kind == 'q');
+    key(UP);
+    CHECK(selected().kind == 'q');   /* (the title is never chosen) */
+    key(ESC);   /* (back to the page, on its Permissions line) */
+    CHECK(mods_view == MODS_PAGE && selected().kind == 'p' && selected().index == b);
+    key(DOWN);   /* (over the Settings heading to the first setting: its keys are the page's) */
+    CHECK(selected().kind == 'v' && selected().sub == 0);
     key(RIGHT);
-    CHECK(page_keys == 1 && setting_sets == 1 && mods_sel == 4);
-    key(DOWN), key(DOWN);   /* (the second setting, then over the heading to the permission) */
-    CHECK(mods_sel == 7);
+    CHECK(page_keys == 1 && setting_sets == 1 && selected().kind == 'v');
+    key(ESC);   /* (back to the list, on b's line) */
+    CHECK(mods_view == MODS_LIST && selected().kind == 'm' && selected().index == b);
+    /* (the page follows its mod should its place change, and goes back to the list when the mod went) */
+    mods_go(MODS_PAGE, b);
+    host->mod_edit(b, b > 0 ? 2 : 3);
+    const int b_now = b > 0 ? b - 1 : b + 1;
+    CHECK(mods_view == MODS_PAGE && kinds_now() == "tepgvvaiiM" && mods_view_mod == b_now);
+    host->mod_edit(b_now, b > 0 ? 3 : 2);
+    fmods[b].name = "b2";
+    CHECK(kinds_now() == "mmm" && mods_view == MODS_LIST);
+    fmods[b].name = "b";
     /* (version 36: Off for b, which App needs, asks again first; Restart now under the mods while a switch waits for a
-       restart; Start again for b, stopped by its faults, before its page's lines) */
-    h.version = 36, h.mod_live = mod_live_fake, h.mod_dependents = mod_dependents, h.mod_restart = mod_restart;
-    fmods[0].on = 1, restart_offered = true, b_can_restart = 1;
-    kinds.clear();
-    for (const ModLine& l : mod_lines()) kinds += l.kind;
-    CHECK(kinds == "mmmRxgvvrqhscc");
-    mods_sel = 0;
+       restart; Start again for b, stopped by its faults, and Reload in dev mode, on its page) */
+    h.mod_live = mod_live_fake, h.mod_dependents = mod_dependents, h.mod_restart = mod_restart;
+    fmods[b].on = 1, restart_offered = true, b_can_restart = 1;
+    CHECK(kinds_now() == "mmmR");
+    h.mod_dev = mod_dev, h.mod_reload = mod_reload;
+    mods_go(MODS_PAGE, b);
+    CHECK(kinds_now() == "tepgvvaiixLM");
     const int edits_41 = edits;
+    key(DOWN), key(UP), key(LEFT);   /* (on its switch) */
+    CHECK(fmods[b].on == 1 && edits == edits_41 && mods_off_confirm == b && mods_off_names == "App");   /* (asked first) */
     key(LEFT);
-    CHECK(fmods[0].on == 1 && edits == edits_41 && mods_off_confirm == 0 && mods_off_names == "App");   /* (asked first) */
-    key(LEFT);
-    CHECK(fmods[0].on == 0 && edits == edits_41 + 1 && mods_off_confirm == -1);   /* (Off again: off, App with it) */
+    CHECK(fmods[b].on == 0 && edits == edits_41 + 1 && mods_off_confirm == -1);   /* (Off again: off, App with it) */
     key(RIGHT);
-    CHECK(fmods[0].on == 1 && mods_off_confirm == -1);
-    key(DOWN), key(LEFT);   /* (a: no mod needs it, off at once) */
-    CHECK(mods_sel == 1 && fmods[1].on == 0 && mods_off_confirm == -1);
-    key(DOWN), key(DOWN);   /* (c, then Restart now) */
-    CHECK(mods_sel == 3);
+    CHECK(fmods[b].on == 1 && mods_off_confirm == -1);
+    for (int i = 0; i < 9; i++) key(DOWN);
+    CHECK(selected().kind == 'M');
+    key(UP), key(ENTER);
+    CHECK(selected().kind == 'L' && reloads == 0);
+    key(UP), key(ENTER);
+    CHECK(selected().kind == 'x' && mod_restarts == 1);
+    key(ESC);
+    for (int i = 0; i < 4; i++) key(DOWN);
+    CHECK(mods_view == MODS_LIST && selected().kind == 'R');
     key(ENTER);
     CHECK(restarts_now == 1);
-    key(DOWN);
-    CHECK(mods_sel == 4);
-    key(ENTER);
-    CHECK(mod_restarts == 1);
-    h.mod_live = nullptr, h.mod_dependents = nullptr, h.mod_restart = nullptr;   /* (a host without the live switch: neither
-                                                                                     line, and Off at once) */
-    kinds.clear();
-    for (const ModLine& l : mod_lines()) kinds += l.kind;
-    CHECK(kinds == "mmmgvvrqhscc");
+    h.mod_live = nullptr, h.mod_dependents = nullptr, h.mod_restart = nullptr, h.mod_dev = nullptr;   /* (a host without the live
+                                                                                     switch or dev mode: none of those lines) */
+    CHECK(kinds_now() == "mmm");
+    mods_go(MODS_PAGE, b);
+    CHECK(kinds_now() == "tepgvvaiiM");
     h.version = 35;   /* (an older host: no page lines) */
-    kinds.clear();
-    for (const ModLine& l : mod_lines()) kinds += l.kind;
-    CHECK(kinds == "mmmhscc");
+    CHECK(kinds_now() == "teaiM");
+    mods_go(MODS_LIST, -1);
+    /* (the list's words for a mod) */
+    CHECK(mod_status_text(true, MKWVK_MOD_STATUS_RUNNING, false, false, false, false) == "On");
+    CHECK(mod_status_text(false, MKWVK_MOD_STATUS_OFF, false, true, true, true) == "Off, needs a rebuild, unsafe");
+    CHECK(mod_status_text(true, MKWVK_MOD_STATUS_FILES, false, true, false, false) == "On, waits for restart");
+    CHECK(mod_status_text(true, MKWVK_MOD_STATUS_STOPPED, true, false, false, false) == "Faulted");
+    CHECK(mod_status_text(true, MKWVK_MOD_STATUS_WAITING, false, false, false, false) == "On, waits for permissions");
     /* (longshot) a system mod (its id system/...: only the host's loader gives one), first in the host's list: under "Built
-       in", the player's mods under their own heading; it is never picked up, and no mod moves above it */
+       in", the player's mods under their own heading; its page has no Move in the list, and no mod moves above it */
     const char* was = fmods[0].name;
     fmods[0].name = "system/insp";
-    kinds.clear();
-    for (const ModLine& l : mod_lines()) kinds += l.kind;
-    CHECK(kinds == "bmummhscc");
-    mods_grab = -1, mods_sel = 1;
+    CHECK(kinds_now() == "bmumm");
+    mods_grab = -1, mods_sel = 1, mods_sel_known = false;
     key(UP);
     CHECK(mods_sel == 1);   /* (the heading above it is never chosen) */
+    key(ENTER);
+    CHECK(mods_view == MODS_PAGE && kinds_now().find('M') == std::string::npos);
+    key(ESC), key(DOWN);
+    CHECK(selected().kind == 'm' && selected().index == 1);   /* (over "Your mods" to the first of the player's) */
+    key(ENTER);
+    for (int i = 0; i < 8; i++) key(DOWN);
+    CHECK(selected().kind == 'M');
     const int edits_sys = edits;
-    key(ENTER);
-    CHECK(mods_grab == -1 && edits == edits_sys);   /* (not picked up) */
-    key(DOWN);
-    CHECK(mods_sel == 3);   /* (over "Your mods" to the first of the player's) */
-    key(ENTER);
-    CHECK(mods_grab == 1);
-    key(UP);
+    key(ENTER), key(UP);
     CHECK(mods_grab == 1 && edits == edits_sys && !strcmp(fmods[0].name, "system/insp"));   /* (not above the system mod) */
     key(DOWN);
-    CHECK(mods_grab == 2 && mods_sel == 4 && edits == edits_sys + 1);   /* (down a place: its line follows it) */
+    CHECK(mods_grab == 2 && selected().index == 2 && edits == edits_sys + 1);   /* (down a place: its line follows it) */
     key(ENTER);
     fmods[0].name = was;
-    kinds.clear();
-    for (const ModLine& l : mod_lines()) kinds += l.kind;
-    CHECK(kinds == "mmmhscc");   /* (no system mod: no heading) */
+    CHECK(kinds_now() == "mmm");   /* (no system mod: no heading) */
     nmods = 0;
     CHECK(!tab_shown(TAB_MODS));
-    printf("PASS: the Mods tab: its lines, the switches, moving a mod, the cheats, a library's dependents asked about, Restart "
-           "now and Start again, the Built in group of system mods; hidden without mods or an older host\n");
+    printf("PASS: the Mods tab: the list of mods alone, each opening its page (its switch, Permissions and their page, its "
+           "settings, cheats and what it has), Back to the line it came from, moving a mod on the list, a code mod's warning, a "
+           "library's dependents asked about, Restart now, Start again and Reload, the Built in group; hidden without mods or "
+           "an older host\n");
     return 0;
 }
 '''
@@ -352,6 +424,11 @@ def main():
     need(menu.count("mods_keep_start();") == 1,
          "mods_keep_start is called outside restart_init: from the draw path or the control bridge it races itself")
     need("mod_switched(n, e != 0)" in menu, "a mod switched otherwise than at the start is not marked on its line")
+    tick = block(menu, "void menu_tick() {")
+    need("if (press[5] && cur_tab == TAB_MODS && mods_back()) press[5] = false, changed = true;" in tick and
+         tick.index("cur_tab == TAB_MODS && mods_back()") < tick.index("else if (press[5]) open_now = false"),
+         "menu_tick does not give the Mods tab's pages their Back (mods_back) before Esc closes the menu")
+    need("mods_click_press(hit.index, hit.side)" in tick, "menu_tick does not route a click on a Mods tab line by what it is")
     body = menu[menu.index("bool can_mods() {"):menu.index("/// The Mods tab's rows and help")]
     with tempfile.TemporaryDirectory(prefix="mods-menu-") as tmp:
         tmp = Path(tmp)

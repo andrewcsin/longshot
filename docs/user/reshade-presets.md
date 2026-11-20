@@ -6,6 +6,11 @@ Warm and Cool are built-in SDR grades. The renderer prepares an effect after it 
 current size. The row shows the preparation result. If an import fails, the last working preset can continue at
 the same scene size until you select Off or another preset.
 
+During gameplay, open **Compare ReShade Preset** to see the scene with a compact toolbar. **Enabled** toggles the
+effect. Use Up and Down to move between rows and Left and Right to browse presets, or click the arrows. When you
+reach **User**, a third row lets you browse the imported INI files. **Back** returns to Graphics and restores the
+saved preset and user file.
+
 ## Clarity for Zelda
 
 Clarity is a collection of looks from the community Breath of the Wild graphics pack. Longshot adapts the grades to
@@ -17,12 +22,15 @@ Try **Serfrost (Recommended)** for a balanced grade, **t3nka Neutral+** for a li
 color with a stronger midtone curve. The Serfrost display variants and the two Survival of the Wild variants offer
 different brightness and color balances. All twenty use one fullscreen FX pass.
 
-The original profiles are by Jamie, Kiri, Crementif and the named Clarity preset authors. The source revision is
+The original profiles are by the named Clarity preset authors and the Cemu graphics pack contributors. The source revision is
 [`496df203`](https://github.com/cemu-project/cemu_graphic_packs/tree/496df20311147cfd22523445eea71961115602ab).
 The upstream names and settings are published under [CC0 1.0](https://github.com/cemu-project/cemu_graphic_packs/blob/496df20311147cfd22523445eea71961115602ab/LICENSE.md).
 The [preset list](https://github.com/cemu-project/cemu_graphic_packs/blob/496df20311147cfd22523445eea71961115602ab/src/BreathOfTheWild/Enhancements/rules.txt)
 and [Clarity settings](https://github.com/cemu-project/cemu_graphic_packs/blob/496df20311147cfd22523445eea71961115602ab/src/BreathOfTheWild/Enhancements/37040a485a29d54e_00000000000003c9_ps.txt)
-record the original values. Longshot supplies its own ReShade FX shader.
+record the original values. Longshot supplies its own ReShade FX shader. The shader, the other built-in presets and
+the TintedHighlights example are covered by Longshot's GPL-3.0-or-later license. The FX compiler is BSD-3-Clause and
+the PNG decoder uses stb_image's MIT license. Their licenses and provenance are included in the builder and the
+generated game's `licenses` directory. Imported presets, shaders and textures are supplied by the player.
 
 ## Import a preset
 
@@ -63,11 +71,14 @@ the game's normalized depth, from 0 at the near plane to 1 at the far plane. Eff
 linearization in their own shader. When a matching depth attachment is unavailable, Longshot leaves the gameplay
 scene untouched for that frame.
 
-**Expanded HDR** uses the SDR presets before Longshot's HDR expansion. **Native HDR** expects effects explicitly
-written for linear light, such as **HDR Vibrance**. Add `LongshotColorSpace=LinearHDR` in the global section of an
-imported INI to opt in. The scene input and output stay linear, including values above 1.0, using RGBA16F
-intermediates. Native HDR scene passes use linear samplers and output. The runtime rejects sRGB conversion on that scene.
-The display and driver must expose an HDR10 surface to Longshot for Native HDR to activate.
+**Expanded HDR** uses SDR presets before Longshot's HDR expansion. **Native HDR** supports the included presets.
+Warm, Cool, Clarity and Depth Haze apply their grade in a bounded color range and restore HDR brightness in
+linear light. **HDR Vibrance** is designed specifically for Native HDR.
+
+Imported SDR presets use Expanded HDR. For an imported effect designed for a linear HDR scene, add
+`LongshotColorSpace=LinearHDR` to the global section of its INI. Native HDR uses RGBA16F scene intermediates and
+allows values above 1.0. Imported Native HDR scene passes use linear samplers and output. The display and driver
+must expose an HDR10 surface to Longshot for Native HDR to activate.
 
 Effects run after the gameplay upscaler, before the HUD and before frame generation consumes the scene. The
 available frame-generation modes follow Longshot's support for the platform, driver and active settings.

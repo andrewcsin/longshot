@@ -28,6 +28,7 @@ namespace mkwvk::reshade {
 std::atomic<bool> enabled{false};
 std::atomic<bool> needs_tick{false};
 std::atomic<bool> depth_requested{false};
+static std::atomic<bool> preview_bypassed{false};
 
 namespace {
 
@@ -176,6 +177,9 @@ struct State {
     std::future<Prepared> work;
     std::optional<std::pair<uint64_t, Scene>> attempted;
     std::unique_ptr<Program> active;
+    uint64_t active_revision = 0;
+    std::optional<uint64_t> preview_start;
+    bool show_requested_only = false;
     std::vector<std::pair<uint64_t, std::unique_ptr<Program>>> retired;
 };
 
@@ -553,8 +557,8 @@ Prepared prepare(Request request, Scene scene) {
         const auto preset = builtin ? parse_preset(included.ini, result.message) :
                                        load_preset(root / "presets", fs::u8path(request.name), result.message);
         if (!preset) return result;
-        if (preset->linear_hdr != scene.hdr) {
-            result.message = scene.hdr ? "Select HDR Vibrance or a LinearHDR preset for Native HDR" :
+        if (!supports_color_space(scene.hdr, preset->linear_hdr, builtin)) {
+            result.message = scene.hdr ? "Use Expanded HDR for imported SDR presets." :
                                          "This preset requires active Native HDR";
             return result;
         }
@@ -588,7 +592,7 @@ Prepared prepare(Request request, Scene scene) {
                     return result;
                 }
                 const auto filename = builtin ? id.shader : utf8(path.filename());
-                auto effect = builtin ? compile_builtin_fx(included.shader, options, result.message, fs::u8path(id.shader)) :
+                auto effect = builtin ? compile_builtin_fx(included.source(), options, result.message, fs::u8path(id.shader)) :
                                        compile_fx(path, std::span(&shaders, 1), options, result.message,
                                                   preset_definitions(*preset, filename));
                 if (!effect) return result;
@@ -758,17 +762,42 @@ void render(VkCommandBuffer cmd, Program& p, VkImage image, VkImageView depth) {
 
 }  // namespace
 
-void select(int preset) {
-    if (preset < 0 || preset > last_builtin_preset) preset = 0;
-    if (!preset && !enabled.load(std::memory_order_acquire)) return;
-    auto& s = state();
-    const auto name = preset == user_preset ? read_selection() : std::string{};
-    std::lock_guard lock(s.mutex);
-    s.request = {preset, name, s.request.revision + 1};
+void preview_bypass(bool bypass) { preview_bypassed.store(bypass, std::memory_order_relaxed); }
+
+static void request_preset(State& s, int preset, std::string name, bool reload, bool exact) {
+    s.show_requested_only = exact;
+    if (!reload && s.request.preset == preset && s.request.name == name) return;
+    s.request = {preset, std::move(name), s.request.revision + 1};
     s.message = preset ? "Waiting for the gameplay scene" : "Off";
     enabled.store(preset != 0, std::memory_order_release);
     if (!preset) depth_requested.store(false, std::memory_order_release);
     needs_tick.store(true, std::memory_order_release);
+}
+
+void select(int preset) {
+    if (preset < 0 || preset > last_builtin_preset) preset = 0;
+    if (!preset && !enabled.load(std::memory_order_acquire)) return;
+    auto name = preset == user_preset ? read_selection() : std::string{};
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    request_preset(s, preset, std::move(name), true, false);
+}
+
+void preview_select(int preset, std::string user_file) {
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    if (!s.preview_start) s.preview_start = s.request.revision;
+    request_preset(s, preset, std::move(user_file), false, true);
+}
+
+void preview_end(int saved_preset) {
+    auto name = saved_preset == user_preset ? read_selection() : std::string{};
+    auto& s = state();
+    std::lock_guard lock(s.mutex);
+    const bool changed = s.preview_start && *s.preview_start != s.request.revision;
+    s.preview_start.reset();
+    request_preset(s, saved_preset, std::move(name), false, changed);
+    preview_bypass(false);
 }
 
 void select_user(std::string name) {
@@ -819,6 +848,7 @@ void tick() {
             if (done.program) {
                 retire(s);
                 s.active = std::move(done.program);
+                s.active_revision = done.revision;
                 depth_requested.store(s.active->depth, std::memory_order_release);
             }
             logf("vk: ReShade: %s", s.message.c_str());
@@ -856,7 +886,8 @@ bool record(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool native_h
             s.message = e.what();
         }
     }
-    if (!s.active || s.active->scene != scene) return false;
+    if (!s.active || s.active->scene != scene || preview_bypassed.load(std::memory_order_relaxed) ||
+        (s.show_requested_only && s.active_revision != s.request.revision)) return false;
     const auto depth = s.active->depth ? temporal_reshade_depth(scene.width, scene.height) : VK_NULL_HANDLE;
     if (s.active->depth && !depth) return false;
     render(cmd, *s.active, picture->image, depth);

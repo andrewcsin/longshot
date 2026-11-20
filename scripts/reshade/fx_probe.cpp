@@ -16,29 +16,32 @@ static int probe(const std::filesystem::path& path) {
         using namespace mkwvk::reshade;
         if (clarity_presets.size() != 20 || builtin_preset(0).shader || builtin_preset(user_preset).shader ||
             builtin_preset(last_builtin_preset + 1).shader) return 1;
+        if (supports_color_space(true, false, false) || !supports_color_space(true, true, false) ||
+            supports_color_space(false, true, false) || !supports_color_space(false, false, false)) return 1;
         for (int i = 1; i <= last_builtin_preset; ++i) {
             if (i == user_preset) continue;
             const auto included = builtin_preset(i);
             const auto preset = parse_preset(included.ini, error);
             if (!preset || preset->techniques.size() != 1) return 1;
             const auto& tech = preset->techniques[0];
-            const FxCompileOptions target = preset->linear_hdr ? FxCompileOptions{1920, 1080, 60000, 2, 10, 16} : options;
-            const auto fx = compile_builtin_fx(included.shader, target, error, tech.shader);
-            if (!fx) {
-                std::cerr << error;
-                return 1;
-            }
-            const auto technique = std::ranges::find(fx->module.techniques, tech.name, &reshadefx::technique::name);
-            if (technique == fx->module.techniques.end() || technique->passes.size() != 1 || fx->shaders.size() < 2) return 1;
-            const auto section = preset->shader_options.find(tech.shader);
-            if (section == preset->shader_options.end()) {
-                if (!fx->module.uniforms.empty()) return 1;
-                continue;
-            }
-            for (const auto& [name, value] : section->second) {
-                const auto uniform = std::ranges::find(fx->module.uniforms, name, &reshadefx::uniform::name);
-                if (uniform == fx->module.uniforms.end() || uniform->type.rows != 1 + std::ranges::count(value, ',')) return 1;
-            }
+            if (!supports_color_space(true, preset->linear_hdr, true)) return 1;
+            const auto validate = [&](const FxCompileOptions& target) {
+                const auto fx = compile_builtin_fx(included.source(), target, error, tech.shader);
+                if (!fx) {
+                    std::cerr << error;
+                    return false;
+                }
+                const auto technique = std::ranges::find(fx->module.techniques, tech.name, &reshadefx::technique::name);
+                if (technique == fx->module.techniques.end() || technique->passes.size() != 1 || fx->shaders.size() < 2) return false;
+                const auto section = preset->shader_options.find(tech.shader);
+                if (section == preset->shader_options.end()) return fx->module.uniforms.empty();
+                for (const auto& [name, value] : section->second) {
+                    const auto uniform = std::ranges::find(fx->module.uniforms, name, &reshadefx::uniform::name);
+                    if (uniform == fx->module.uniforms.end() || uniform->type.rows != 1 + std::ranges::count(value, ',')) return false;
+                }
+                return true;
+            };
+            if (!validate({1920, 1080, 60000, 2, 10, 16}) || (!preset->linear_hdr && !validate(options))) return 1;
         }
         return 0;
     }

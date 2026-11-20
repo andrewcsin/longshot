@@ -60,7 +60,7 @@ int main() {
     CHECK(hdr != std::string::npos && g.find("#screen") < hdr);
     opts.hdr = 0;
     std::string shown = order("graphics", true);
-    CHECK(shown.find("#hdr hdr #accessibility colour_vision #post_processing reshade_preset #detail") != std::string::npos);
+    CHECK(shown.find("#hdr hdr #accessibility colour_vision #post_processing reshade_preset reshade_compare #detail") != std::string::npos);
     opts.hdr = 1, opts.hdr_white = 200, opts.hdr_peak = 1000, opts.hdr_contrast = 100;
     shown = order("graphics", true);
     CHECK(shown.find("#hdr hdr hdr_paper_white hdr_peak_brightness hdr_contrast #accessibility colour_vision #post_processing") != std::string::npos);
@@ -71,7 +71,9 @@ int main() {
     CHECK(shown.find("#hdr hdr hdr_paper_white hdr_peak_brightness hdr_contrast hdr_tone_mapper #accessibility colour_vision #post_processing") != std::string::npos);
     CHECK(value_of("graphics", "reshade_preset") == "Off");
     opts.reshade = 3;
-    CHECK(order("graphics", true).find("reshade_preset reshade_user_pick reshade_rescan #detail") != std::string::npos);
+    CHECK(order("graphics", true).find("reshade_preset reshade_compare reshade_user_pick reshade_rescan #detail") != std::string::npos);
+    const auto* compare = menu::find("reshade_compare");
+    CHECK(compare && compare->kind == menu::Kind::Action);
     const auto* preset = menu::find("reshade_preset");
     CHECK(preset && preset->hi == 26 && preset->choices.size() == 27);
     CHECK(value_of("graphics", "reshade_preset") == "User");

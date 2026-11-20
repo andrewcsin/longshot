@@ -31,7 +31,7 @@ GRAPHICS = [
     ("Screen", ["Fullscreen", "Fullscreen monitor", "V-Sync", "Window scaling filter", "CRT filter", "CRT lines", "Ultrawide menus"]),
     ("HDR", ["HDR", "HDR paper white", "HDR peak brightness", "HDR contrast", "HDR tone mapper"]),
     ("Accessibility", ["Colour vision correction"]),
-    ("Post-processing", ["ReShade preset", "User preset file", "Rescan ReShade presets"]),
+    ("Post-processing", ["ReShade preset", "Compare ReShade Preset", "User preset file", "Rescan ReShade presets"]),
     ("Detail", ["Anisotropic filtering", "Shadow resolution"]),
     ("GPU and memory", ["GPU device"]),
 ]

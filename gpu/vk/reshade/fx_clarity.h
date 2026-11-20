@@ -10,7 +10,7 @@ struct ClarityPreset {
 };
 
 // SDR adaptations of the Clarity GFX presets by Jamie, Kiri, Crementif and the preset authors.
-// Background, license and the upstream revision are recorded in docs/reshade-presets.md.
+// Background, license and the upstream revision are recorded in docs/user/reshade-presets.md.
 // The order is part of reshade_preset in longshot_options.ini. Append new entries.
 inline constexpr auto clarity_presets = std::to_array<ClarityPreset>({
     {"Serfrost (Recommended)", "Exposure=1.06\nLevels=5,232\nGamma=0.91,0.91,0.91\nGain=1.06,1.06,1.06\n"
@@ -65,13 +65,13 @@ float4 Grade(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     const float3 weights = float3(0.2126, 0.7152, 0.0722);
     float4 scene = tex2D(BackBufferSampler, uv);
-    float3 rgb = scene.rgb;
+    float3 rgb = GradeInput(scene.rgb);
     if (Sharpness > 0.0) {
         const float2 texel = float2(BUFFER_RCP_WIDTH, BUFFER_RCP_HEIGHT);
-        float3 average = tex2D(BackBufferSampler, uv + float2(texel.x, 0.0)).rgb;
-        average += tex2D(BackBufferSampler, uv - float2(texel.x, 0.0)).rgb;
-        average += tex2D(BackBufferSampler, uv + float2(0.0, texel.y)).rgb;
-        average += tex2D(BackBufferSampler, uv - float2(0.0, texel.y)).rgb;
+        float3 average = GradeInput(tex2D(BackBufferSampler, uv + float2(texel.x, 0.0)).rgb);
+        average += GradeInput(tex2D(BackBufferSampler, uv - float2(texel.x, 0.0)).rgb);
+        average += GradeInput(tex2D(BackBufferSampler, uv + float2(0.0, texel.y)).rgb);
+        average += GradeInput(tex2D(BackBufferSampler, uv - float2(0.0, texel.y)).rgb);
         rgb += clamp(dot(rgb - 0.25 * average, weights) * Sharpness, -0.045, 0.045);
     }
 
@@ -90,7 +90,8 @@ float4 Grade(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     rgb += (filmLuma - luma) * Film;
     luma = dot(rgb, weights);
     float spread = max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b));
-    scene.rgb = saturate(lerp(luma.xxx, rgb, Saturation * (1.0 + Vibrance * (1.0 - saturate(spread)))));
+    float3 grade = saturate(lerp(luma.xxx, rgb, Saturation * (1.0 + Vibrance * (1.0 - saturate(spread)))));
+    scene.rgb = GradeOutput(grade, scene.rgb);
     return scene;
 }
 

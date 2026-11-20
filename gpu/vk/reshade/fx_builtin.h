@@ -13,6 +13,29 @@ inline constexpr int depth_view_preset = hdr_preset + 1;
 inline constexpr int depth_haze_preset = depth_view_preset + 1;
 inline constexpr int last_builtin_preset = depth_haze_preset;
 
+// Work in the same sRGB range as the SDR versions. Normalize by the pixel's peak
+// before grading, then restore the peak in linear light so highlights can exceed 1.
+inline constexpr const char* builtin_color_space = R"FX(
+#if BUFFER_COLOR_SPACE == 2
+float GradePeak(float3 rgb) { return max(1.0, max(rgb.r, max(rgb.g, rgb.b))); }
+
+float3 GradeInput(float3 rgb)
+{
+    float3 v = max(rgb, 0.0) / GradePeak(rgb);
+    return lerp(v * 12.92, 1.055 * pow(v, 1.0 / 2.4) - 0.055, step(0.0031308, v));
+}
+
+float3 GradeOutput(float3 graded, float3 original)
+{
+    float3 decoded = lerp(graded / 12.92, pow((graded + 0.055) / 1.055, 2.4), step(0.04045, graded));
+    return decoded * GradePeak(original) + min(original, 0.0);
+}
+#else
+float3 GradeInput(float3 rgb) { return rgb; }
+float3 GradeOutput(float3 graded, float3 original) { return graded; }
+#endif
+)FX";
+
 inline constexpr const char* color_fx = R"FX(
 texture BackBuffer : COLOR;
 sampler BackBufferSampler { Texture = BackBuffer; };
@@ -28,8 +51,9 @@ void Fullscreen(uint id : SV_VertexID, out float4 position : SV_Position, out fl
 float4 Grade(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float4 color = tex2D(BackBufferSampler, uv);
-    float luma = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
-    color.rgb = saturate(lerp(luma.xxx, color.rgb, Saturation) * Tint);
+    float3 rgb = GradeInput(color.rgb);
+    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    color.rgb = GradeOutput(saturate(lerp(luma.xxx, rgb, Saturation) * Tint), color.rgb);
     return color;
 }
 
@@ -93,7 +117,8 @@ float4 DepthHaze(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Targ
 {
     float d = tex2D(DepthSampler, uv).r;
     float4 scene = tex2D(SceneSampler, uv);
-    scene.rgb = lerp(scene.rgb, float3(0.57, 0.68, 0.77), 0.19 * smoothstep(0.985, 1.0, d));
+    float3 grade = lerp(GradeInput(scene.rgb), float3(0.57, 0.68, 0.77), 0.19 * smoothstep(0.985, 1.0, d));
+    scene.rgb = GradeOutput(grade, scene.rgb);
     return scene;
 }
 
@@ -104,7 +129,12 @@ technique LongshotDepthHaze { pass { VertexShader = Fullscreen; PixelShader = De
 struct BuiltinPreset {
     const char* shader;
     std::string ini;
+    std::string source() const { return std::string(builtin_color_space) + shader; }
 };
+
+inline constexpr bool supports_color_space(bool native_hdr, bool linear_hdr, bool builtin) {
+    return native_hdr == linear_hdr || (native_hdr && builtin);
+}
 
 inline BuiltinPreset builtin_preset(int choice) {
     if (choice == 1 || choice == 2) return {color_fx, color_presets[choice - 1]};

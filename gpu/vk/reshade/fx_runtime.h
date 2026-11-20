@@ -18,6 +18,9 @@ extern std::atomic<bool> needs_tick;
 extern std::atomic<bool> depth_requested;
 
 void select(int preset);
+void preview_bypass(bool bypass);
+void preview_select(int preset, std::string user_file);
+void preview_end(int saved_preset);
 void select_user(std::string name);
 std::vector<std::string> user_presets();
 std::string user_selection();

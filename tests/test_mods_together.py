@@ -225,6 +225,74 @@ def check_net(exe, tmp, c):
            any("waits for the player to grant: net:https://api.example.org" in l for l in lines), "\n".join(lines))
 
 
+GRANTED_LATER = r"""
+import log from "longshot/log";
+import net from "longshot/net";
+import permissions from "longshot/permissions";
+import { update } from "longshot/game";
+const API = "net:https://api.example.org";
+const reach = (what) => net.fetch("https://api.example.org/x").then(() => log.info(what + " opened"),
+  (e) => log.info(what + " " + e.name + (e.permission ? " " + e.permission : "")));
+log.info("start " + permissions.has(API));
+reach("start");
+permissions.changed.on((e) => { log.info("changed " + e.permission + " " + e.granted); reach("after"); });
+let n = 0;
+update.on(() => {
+  if (n++ === 0 && !permissions.has(API)) permissions.request(API).then((ok) => log.info("answered " + ok));
+});
+"""
+WAITS_FOR_ORIGIN = r"""
+import log from "longshot/log";
+import net from "longshot/net";
+net.fetch("https://api.example.org/x").then(() => log.info("opened"),
+  (e) => log.info(e.name + (e.permission ? " " + e.permission : "")));
+"""
+
+
+def check_net_grants(exe, tmp, c):
+    """A net:<origin> granted later, through the prompt or the Mods tab, is a grant as one mods.json lists: kept in
+    mods.json, given to the running mod and to every start and reload, and taken back the same way. "noengine" keeps the
+    network engine off: an allowed fetch is NetError (not available), a refused one PermissionError"""
+    mods, cache = tmp / "mods", tmp / "cache"
+    api = "net:https://api.example.org"
+    write(mods / "local" / "po", {"id": "local/po", "permissions": ["state.read"],
+                                  "net": ["wss://echo.example.org", "https://api.example.org"],
+                                  "optionalPermissions": [api]}, {"main.js": GRANTED_LATER})
+    lines = modrt.drive(exe, ["noengine"] + load_mods(mods, cache, [("local/po", ["state.read", "net:wss://echo.example.org"])],
+                                                      ["frames 2", "prompt", "answer cur 1", "frames 3", "perm local/po 2",
+                                                       "reload local/po", "frames 3", "permset local/po 2 0", "frames 2",
+                                                       "perm local/po 2", "reload local/po", "frames 3"]),
+                        env={"HOS_MODS_DEV": "1"})
+    prompts = [l.split()[2:] for l in lines if l.startswith("prompt ") and l != "prompt none"]
+    c.eq("net grants: the request is a prompt naming the origin", prompts[:1], [["3", "local/po", api]])
+    c.eq("net grants: allowed, refused before, reached after, at the reload; taken back, refused, at the reload too",
+         modrt.mod_lines(lines, "local/po"),
+         ["start false", "start PermissionError " + api, "answered true", "changed %s true" % api, "after NetError",
+          "start true", "start NetError", "changed %s false" % api, "after PermissionError " + api,
+          "start false", "start PermissionError " + api])
+    saved = [l for l in lines if l.startswith("saved local/po ")]
+    c.eq("net grants: mods.json keeps the origin the prompt granted, and loses the one taken back", saved,
+         ['saved local/po ["state.read","net:wss://echo.example.org","%s"]' % api,
+          'saved local/po ["state.read","net:wss://echo.example.org"]'])
+    c.eq("net grants: the Mods tab shows it granted, then not", [l for l in lines if l.startswith("perm ")],
+         ["perm %s 1 1" % api, "perm %s 1 0" % api])
+    c.true("net grants: nothing started the engine", not any("the engine started" in l for l in lines), "\n".join(lines))
+    # a required origin the player grants in the START prompt: the mod starts with it; mods.json's ":443" is the same origin
+    write(mods / "local" / "ps", {"id": "local/ps", "permissions": ["state.read"], "net": ["https://api.example.org"]},
+          {"main.js": WAITS_FOR_ORIGIN})
+    lines = modrt.drive(exe, ["noengine"] + load_mods(mods, cache, [("local/ps", ["state.read"])],
+                                                      ["frames 2", "prompt", "answer cur 1", "frames 3"]))
+    prompts = [l.split()[2:] for l in lines if l.startswith("prompt ") and l != "prompt none"]
+    # (an UPDATE prompt, kind 2: mods.json had a "granted" list for it, which the manifest asks more than)
+    c.eq("net grants: the start's prompt names the origin it waits for", prompts, [["2", "local/ps", api]])
+    c.true("net grants: the start's grant saved", 'saved local/ps ["state.read","%s"]' % api in lines, "\n".join(lines))
+    c.eq("net grants: started with the origin granted at the prompt", modrt.mod_lines(lines, "local/ps"), ["NetError"])
+    lines = modrt.drive(exe, ["noengine"] + load_mods(mods, cache, [("local/ps", ["state.read", api + ":443"])],
+                                                      ["frames 2"]))
+    c.eq("net grants: mods.json's origin with its default port is the manifest's", modrt.mod_lines(lines, "local/ps"),
+         ["NetError"])
+
+
 RAW_LIB = r"""
 import { event, registry } from "longshot/mods";
 const leak = event("leak");
@@ -367,7 +435,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="longshot-together-") as t:
             tmp = Path(t)
             exe = modrt.build(a.cc, tmp)
-            for check in (check_exports, check_workers, check_net, check_game_data, check_registries):
+            for check in (check_exports, check_workers, check_net, check_net_grants, check_game_data, check_registries):
                 sub = tmp / check.__name__
                 sub.mkdir()
                 try:

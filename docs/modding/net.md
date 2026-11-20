@@ -27,8 +27,14 @@ behind it is described for contributors in [broker-net.md](../broker-net.md). Th
 - `net.lan` lets the mod reach addresses on the player's own network (loopback, `10.x`, `192.168.x`, link-local and the
   like). Without it, a host that resolves to such an address is refused, even when its name is granted. A home network
   on global IPv6 addresses looks like the internet, so this rule cannot keep a mod from devices there.
-- Until the game asks the player itself, grants are written in mods.json, in the mod's entry:
-  `"granted": ["net:wss://ap.example.org:38281"]` ([manifest.md](manifest.md)).
+- The game asks for each origin in its permission prompt ([scripting.md](scripting.md#the-permission-prompt)): the
+  required ones when the mod is turned on or waits to start, an optional one when the mod calls
+  `permissions.request("net:<origin>")`; an optional one can be switched in the Mods tab too. Each origin granted is
+  kept in mods.json, in the mod's entry, as the game compares origins (`:443` left out):
+  `"granted": ["net:wss://ap.example.org:38281"]` ([manifest.md](manifest.md)), and can be written there by hand the
+  same way. One granted while the mod runs works from its next call (`permissions.changed` fires with its name); one
+  taken back is refused from then on, and the engine closes the mod's connections there; at every start and
+  reload the mod has exactly the origins granted then. A mod keeps at most 64.
 
 ## WebSockets
 

@@ -247,8 +247,6 @@ typedef struct {
     int enabled, listed;
     char *version;          /* the pin */
     uint32_t granted;       /* the permissions mods.json grants it (bits of lsapi_permission) */
-    char **granted_net;     /* the net:<origin> permissions mods.json grants it, as written there */
-    int ngranted_net;
     const Found *chosen;    /* the version the resolver chose */
     int reason;             /* (ROW_NOT_LOADED) ModOffReason */
     char other[128];
@@ -404,9 +402,6 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
     r->enabled = enabled;
     /* (listed again: its grants are mods.json's now, not added to the last) */
     r->granted = 0;
-    for (int i = 0; i < r->ngranted_net; i++) free(r->granted_net[i]);
-    free(r->granted_net);
-    r->granted_net = NULL, r->ngranted_net = 0;
     r->had_granted = granted_json != NULL;
     modrt_perms_listed(id, granted_json);   /* (host/modapi/perms.c: what the page shows and the prompt adds to) */
     char why[128];
@@ -421,12 +416,8 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
             for (const ModJson *e = g->child; e; e = e->next) {
                 for (int p = 1; e->type == MOD_JSON_STRING && p < LSAPI_PERM_COUNT; p++)
                     if (!strcmp(e->str, lsapi_permissions[p].name)) r->granted |= 1u << p;
-                /* (an origin's grant, net:wss://...: kept as written, matched against the manifest's at the start) */
-                if (e->type == MOD_JSON_STRING && !strncmp(e->str, "net:", 4) && strcmp(e->str, "net:*")) {
-                    char **grown = (char **)realloc(r->granted_net, sizeof *grown * (size_t)(r->ngranted_net + 1));
-                    if (grown && (grown[r->ngranted_net] = dupstr(e->str))) r->ngranted_net++;
-                    if (grown) r->granted_net = grown;
-                }
+                /* (an origin's grant, net:wss://...: perms.c keeps it, with those the prompt and the Mods tab give later:
+                   modrt_perms_origin) */
             }
         mod_json_free(g);
     }
@@ -461,18 +452,12 @@ static int permission_of(const char *name) {
     return 0;
 }
 
-/* Whether the player granted this manifest permission: a bit, or for net:<origin> that very origin */
+/* Whether the player granted this manifest permission: a bit, or for net:<origin> that very origin, whether mods.json
+   listed it or the prompt or the Mods tab granted it since (perms.c keeps both alike; compared as origins:
+   "net:wss://x.org:443" granted is "net:wss://x.org" declared, as the engine compares them) */
 static int row_granted(const Row *r, uint32_t have, const char *name, int p) {
     if (p != LSAPI_PERM_NET_ORIGIN) return (int)(have >> p & 1u);   /* (have: perms.c's, mods.json's and the answers since) */
-    /* (compared as origins: "net:wss://x.org:443" granted is "net:wss://x.org" declared, as the engine compares them) */
-    char want[300], got[300];
-    const char *rest = NULL;
-    const int norm = bnet_origin_of(name + 4, want, sizeof want, &rest) && !*rest;
-    for (int i = 0; i < r->ngranted_net; i++) {
-        if (!strcmp(r->granted_net[i], name)) return 1;
-        if (norm && bnet_origin_of(r->granted_net[i] + 4, got, sizeof got, &rest) && !*rest && !strcmp(got, want)) return 1;
-    }
-    return 0;
+    return modrt_perms_origin(r->id, name);
 }
 
 /* A granted net:<origin>'s origin, normalized, kept for the runtime (an origin no mod can reach, ws: or http:, is not) */
@@ -490,20 +475,31 @@ static void keep_origin(Row *r, const char *perm) {
 
 /* The grants a row has now: host/modapi/perms.c's, which hold mods.json's and every answer and switch since (the player's
    prompt, the Mods tab), masked by its manifest: its permissions and optional permissions granted. *lacks: the required
-   ones not granted */
-static uint32_t grants_now(const Row *r, uint32_t *lacks) {
+   ones not granted. Its origins for the runtime made again too (r->start_origins): a reload has the origins of now, not
+   none (the last start's went to the runtime it gave them) */
+static uint32_t grants_now(Row *r, uint32_t *lacks) {
     const ModManifest *m = &r->chosen->man;
     const uint32_t have = modrt_perms_granted(r->id);   /* (perms.c is the source of truth; r->granted is what mods.json said) */
     uint32_t grants = 0;
     *lacks = 0;
+    for (int i = 0; i < r->nstart_origins; i++) free(r->start_origins[i]);
+    free(r->start_origins);
+    r->start_origins = NULL, r->nstart_origins = 0;
     for (int i = 0; i < m->npermissions; i++) {
         const int p = permission_of(m->permissions[i]);
-        if (p && row_granted(r, have, m->permissions[i], p)) grants |= 1u << p;
-        else if (p) *lacks |= 1u << p;
+        if (p && row_granted(r, have, m->permissions[i], p)) {
+            grants |= 1u << p;
+            if (p == LSAPI_PERM_NET_ORIGIN) keep_origin(r, m->permissions[i]);
+        } else if (p) {
+            *lacks |= 1u << p;
+        }
     }
     for (int i = 0; i < m->noptional_permissions; i++) {
         const int p = permission_of(m->optional_permissions[i]);
-        if (p && row_granted(r, have, m->optional_permissions[i], p)) grants |= 1u << p;
+        if (p && row_granted(r, have, m->optional_permissions[i], p)) {
+            grants |= 1u << p;
+            if (p == LSAPI_PERM_NET_ORIGIN) keep_origin(r, m->optional_permissions[i]);
+        }
     }
     return grants;
 }

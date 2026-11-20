@@ -22,6 +22,9 @@
                                   the call returned false), then "trace end"
      remove <feature>             this build lacks the feature
      advance <seconds>            the clock moves on (fault windows)
+     noengine                     longshot/net's engine never starts from now on: a connection the mod's grant allows is
+                                  refused as "not available" (NetError), so nothing reaches the network (bnet_link_open,
+                                  wrapped at the link: tests/test_modrt.py builds with -Wl,--wrap=bnet_link_open)
      heapused                     "heapused <bytes>" of every running mod
      faults                       "faults <id> <total> <stopped 0|1>" for each running mod
      reap                         stopped mods destroyed
@@ -85,6 +88,12 @@
 #include "game/rules.h"
 
 /* ---- the host's ---- */
+
+/* (noengine) the network engine kept off: an allowed connection fails before anything is started */
+static int no_engine;
+struct BNetLink *__real_bnet_link_open(void);
+struct BNetLink *__wrap_bnet_link_open(void);
+struct BNetLink *__wrap_bnet_link_open(void) { return no_engine ? NULL : __real_bnet_link_open(); }
 
 static int64_t offset_ns;
 int64_t hos_now_ns(void) {
@@ -577,6 +586,8 @@ int main(void) {
             printf("trace end\n");
         } else if (!strcmp(c, "remove") && argc == 2 && nremoved < 16) {
             snprintf(removed[nremoved++], sizeof removed[0], "%s", argv[1]);
+        } else if (!strcmp(c, "noengine")) {
+            no_engine = 1;
         } else if (!strcmp(c, "advance") && argc == 2) {
             offset_ns += (int64_t)(atof(argv[1]) * 1e9);
         } else if (!strcmp(c, "heapused")) {

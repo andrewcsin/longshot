@@ -22,7 +22,7 @@ namespace mkwvk {
 /// its own. Off: those go back to B and LS. A control the player rebound is left as it is
 void apply_sprint_layout(bool on) {
     if (!can_bind()) return;
-    static bool moved_key, moved_b, moved_pad;
+    int moved = host->binding(HOS_BIND_SPRINT_AUTO, 0, 0);
     constexpr int kShift = 0x10, kV = 'V';   // (Windows key codes)
     auto key = [](int b, int s) { return host->binding(HOS_BIND_KEY, b, s); };
     auto pad = [](int b, int s) { return host->binding(HOS_BIND_PAD, b, s); };
@@ -37,11 +37,11 @@ void apply_sprint_layout(bool on) {
         if (!key(S, 0) && !key(S, 1)) {
             if (key(HOS_SW_B, 0) == kShift && !key_used(kV)) {
                 host->bind(HOS_BIND_KEY, HOS_SW_B, 0, kV);
-                moved_b = true;
+                moved |= HOS_SPRINT_AUTO_B;
             }
             if (!key_used(kShift)) {
                 host->bind(HOS_BIND_KEY, S, 0, kShift);
-                moved_key = true;
+                moved |= HOS_SPRINT_AUTO_KEY;
             }
         }
         if (pad(S, 0) < 0 && pad(S, 1) < 0 && pad(HOS_SW_LS, 0) == HOS_PAD_LSTICK) {
@@ -49,19 +49,22 @@ void apply_sprint_layout(bool on) {
             host->bind(HOS_BIND_PAD, HOS_SW_LS, 1, -1);
             host->bind(HOS_BIND_PAD, HOS_SW_LS, 0, other);
             host->bind(HOS_BIND_PAD, S, 0, HOS_PAD_LSTICK);
-            moved_pad = pad(S, 0) == HOS_PAD_LSTICK;
+            if (pad(S, 0) == HOS_PAD_LSTICK)
+                moved |= HOS_SPRINT_AUTO_PAD | ((other + 1) << HOS_SPRINT_AUTO_LS_SHIFT);
         }
+        host->bind(HOS_BIND_SPRINT_AUTO, 0, 0, moved);
         return;
     }
-    if (moved_b && moved_key && key(HOS_SW_B, 0) == kV && key(S, 0) == kShift)
+    if (moved & HOS_SPRINT_AUTO_B)
         host->bind(HOS_BIND_KEY, HOS_SW_B, 0, kShift);   // (taken from Sprint; V is free again)
-    if (moved_key && key(S, 0) == kShift) host->bind(HOS_BIND_KEY, S, 0, 0);
-    if (moved_pad && pad(S, 0) == HOS_PAD_LSTICK) {
+    else if (moved & HOS_SPRINT_AUTO_KEY) host->bind(HOS_BIND_KEY, S, 0, 0);
+    if (moved & HOS_SPRINT_AUTO_PAD) {
+        const int other = pad(HOS_SW_LS, 0);
         host->bind(HOS_BIND_PAD, S, 0, -1);
-        if (pad(HOS_SW_LS, 0) < 0) host->bind(HOS_BIND_PAD, HOS_SW_LS, 0, HOS_PAD_LSTICK);
-        else if (pad(HOS_SW_LS, 1) < 0) host->bind(HOS_BIND_PAD, HOS_SW_LS, 1, HOS_PAD_LSTICK);
+        host->bind(HOS_BIND_PAD, HOS_SW_LS, 0, HOS_PAD_LSTICK);
+        if (other >= 0) host->bind(HOS_BIND_PAD, HOS_SW_LS, 1, other);
     }
-    moved_key = moved_b = moved_pad = false;
+    host->bind(HOS_BIND_SPRINT_AUTO, 0, 0, 0);
 }
 
 namespace {

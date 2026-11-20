@@ -988,7 +988,8 @@ void save() {
                 int c; while ((c = fgetc(f)) != '\n' && c != EOF) {}
                 continue;
             }
-            if (!strncmp(line, "pad_", 4) || !strncmp(line, "key_", 4) || !strncmp(line, "toggle_", 7)) {
+            if (!strncmp(line, "pad_", 4) || !strncmp(line, "key_", 4) || !strncmp(line, "toggle_", 7) ||
+                !strncmp(line, "sprint_auto_bind=", 17)) {
                 kept += line;
                 continue;
             }
@@ -1055,6 +1056,8 @@ void save() {
         fprintf(f, "options_version=6\n");
         fputs(others.c_str(), f);
         if (!can_bind()) fputs(kept.c_str(), f);
+        else if (const int sprint_auto = host->binding(HOS_BIND_SPRINT_AUTO, 0, 0))
+            fprintf(f, "sprint_auto_bind=%d\n", sprint_auto);
         for (int i = 0; i < HOS_KEY_N && can_bind(); i++) {   // (the stick's and camera's rows, HOS_KEY_MOVE_*/CAM_*, have no pad_ line; the ocarina note rows, the HUD's and Sprint do)
             if (i < HOS_SW_N || (i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X) || i == HOS_KEY_TOGGLE_HUD ||
                 i == HOS_KEY_SPRINT) {

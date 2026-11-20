@@ -83,6 +83,7 @@ static uint64_t game(int32_t stick[4]) {
     now_ns += 16000000;   /* (past pads_read's 2 ms cache) */
     uint64_t buttons = 0;
     memset(stick, 0, 4 * sizeof *stick);
+    sprint_now = 0;   /* read_input clears the sampled state before its pad block */
     game_pads(&buttons, stick);
     return buttons;
 }
@@ -97,6 +98,7 @@ int main(void) {
     pads_down = 0; CHECK(game(s) == 0);
 
     /* Sprint held through closing the menu waits for release, even while moving. */
+    pad_bind[HOS_SW_LS][0] = -1;   /* the automatic layout moved L3 from LS to Sprint */
     pad_bind[HOS_KEY_SPRINT][0] = HOS_PAD_LSTICK;
     pad_bind[HOS_KEY_SPRINT][1] = -1;
     menu_open = 1; pads_down = PAD(LSTICK); pads_stick[0] = 30000; CHECK(game(s) == 0);

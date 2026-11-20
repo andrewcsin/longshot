@@ -557,6 +557,7 @@ static HoldToggle toggles;
 void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
 static SRWLOCK pad_bind_lock = SRWLOCK_INIT;
 static int pad_bind[HOS_KEY_N][2];   /* (-1 for the keys-only controls, !has_pad) */
+static volatile LONG sprint_auto;
 static volatile LONG key_bind[HOS_KEY_N][2];   /* (the menu changes them as the game reads them) */
 
 /* ---- (longshot) the ocarina's five note controls, driven by the wait flag nx2/oot_patches.py's patch sets ---- */
@@ -568,6 +569,7 @@ static LONG oc_consumed_keys[256];
 static uint64_t oc_consumed_pads;
 
 static void binds_default(void) {
+    InterlockedExchange(&sprint_auto, 0);
     hos_input_clear_toggles();
     AcquireSRWLockExclusive(&pad_bind_lock);
     for (int i = 0; i < HOS_KEY_N; i++) {
@@ -604,6 +606,11 @@ static void binds_load(void) {
             if (!eq) continue;
             *eq = 0;
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
+            if (!strcmp(line, "sprint_auto_bind")) {
+                const long flags = strtol(eq + 1, NULL, 10);
+                if (flags >= 0 && flags < ((HOS_PAD_N + 1) << HOS_SPRINT_AUTO_LS_SHIFT))
+                    InterlockedExchange(&sprint_auto, (LONG)flags);
+            }
             const int pad = !strncmp(line, "pad_", 4), keys = !strncmp(line, "key_", 4);
             had_keys |= keys;
             for (int i = 0; (pad || keys) && i < HOS_KEY_N; i++) {
@@ -649,8 +656,21 @@ static void binds_load(void) {
     if (changed) hos_log("hid: %d controls from longshot_options.ini", changed);
     InterlockedExchange(&state, 2);
 }
+/* Validate saved provenance against the actual slots, including changes made by binding swaps. */
+static int sprint_auto_valid(int flags) {
+    if (key_bind[HOS_KEY_SPRINT][0] != VK_SHIFT) flags &= ~(HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B);
+    if (key_bind[HOS_SW_B][0] != 'V' || !(flags & HOS_SPRINT_AUTO_KEY)) flags &= ~HOS_SPRINT_AUTO_B;
+    AcquireSRWLockShared(&pad_bind_lock);
+    const int alternate = (flags >> HOS_SPRINT_AUTO_LS_SHIFT) - 1;
+    if (alternate >= HOS_PAD_N || alternate == HOS_PAD_LSTICK || pad_bind[HOS_KEY_SPRINT][0] != HOS_PAD_LSTICK ||
+        pad_bind[HOS_SW_LS][0] != alternate || pad_bind[HOS_SW_LS][1] != -1)
+        flags &= HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B;
+    ReleaseSRWLockShared(&pad_bind_lock);
+    return (flags & HOS_SPRINT_AUTO_PAD) ? flags : flags & (HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B);
+}
 int hos_binding(int set, int button, int slot) {
     binds_load();
+    if (set == HOS_BIND_SPRINT_AUTO) return sprint_auto_valid((int)sprint_auto);
     if (button < 0 || button >= HOS_KEY_N || slot < 0 || slot > 1)
         return set == HOS_BIND_PAD ? -1 : 0;
     if (set != HOS_BIND_PAD) return (int)key_bind[button][slot];
@@ -665,6 +685,10 @@ int hos_binding(int set, int button, int slot) {
    from, so one input can be a note and its other control at once (the note wait consumes it as a note, oc_notes) */
 void hos_bind(int set, int button, int slot, int code) {
     binds_load();
+    if (set == HOS_BIND_SPRINT_AUTO) {
+        InterlockedExchange(&sprint_auto, sprint_auto_valid(code));
+        return;
+    }
     if (button < 0) {
         binds_default();
         return;
@@ -705,6 +729,15 @@ void hos_bind(int set, int button, int slot, int code) {
                         if (code && key_bind[i][k] == code) InterlockedExchange(&key_bind[i][k], 0);
         InterlockedExchange(&key_bind[button][slot], code);
     }
+    int flags = sprint_auto_valid((int)sprint_auto);
+    /* An explicit edit owns the slot even if its value did not change. */
+    if (set == HOS_BIND_PAD && (button == HOS_KEY_SPRINT || button == HOS_SW_LS))
+        flags &= HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B;
+    if (set == HOS_BIND_KEY && slot == 0) {
+        if (button == HOS_KEY_SPRINT) flags &= ~(HOS_SPRINT_AUTO_KEY | HOS_SPRINT_AUTO_B);
+        if (button == HOS_SW_B) flags &= ~HOS_SPRINT_AUTO_B;
+    }
+    InterlockedExchange(&sprint_auto, flags);
     if (button == HOS_KEY_TOGGLE_HUD) __atomic_add_fetch(&hud_bind_generation, 1, __ATOMIC_RELEASE);
     hos_input_clear_toggles();
 }

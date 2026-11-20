@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
         sprint_layout(1);
         CHECK(PAD(S) == HOS_PAD_LSTICK && PAD(HOS_SW_LS) == HOS_PAD_RPADDLE1 && PAD2(HOS_SW_LS) == -1);
         sprint_layout(0);
-        CHECK(PAD(S) == -1 && PAD(HOS_SW_LS) == HOS_PAD_RPADDLE1 && PAD2(HOS_SW_LS) == HOS_PAD_LSTICK);
+        CHECK(PAD(S) == -1 && PAD(HOS_SW_LS) == HOS_PAD_LSTICK && PAD2(HOS_SW_LS) == HOS_PAD_RPADDLE1);
     } else if (!strcmp(which, "rebound")) {   /* B on the B key, Shift on X, LS on the right stick's press: all kept */
         sprint_layout(1);
         CHECK(KEY(HOS_SW_B) == 'B' && KEY(HOS_SW_X) == VK_SHIFT && KEY(S) == 0);
@@ -88,6 +88,36 @@ int main(int argc, char **argv) {
         CHECK(KEY(S) == 'G' && PAD(S) == HOS_PAD_LPADDLE1 && KEY(HOS_SW_B) == VK_SHIFT && PAD(HOS_SW_LS) == HOS_PAD_LSTICK);
         sprint_layout(0);
         CHECK(KEY(S) == 'G' && PAD(S) == HOS_PAD_LPADDLE1 && KEY(HOS_SW_B) == VK_SHIFT && PAD(HOS_SW_LS) == HOS_PAD_LSTICK);
+    } else if (!strcmp(which, "save-auto") || !strcmp(which, "save-user")) {
+        sprint_layout(1);
+        if (!strcmp(which, "save-user")) {
+            /* Same-value rebinds transfer ownership to the player, then survive a restart. */
+            hos_bind(HOS_BIND_KEY, S, 0, VK_SHIFT);
+            hos_bind(HOS_BIND_PAD, S, 0, HOS_PAD_LSTICK);
+        }
+        char path[1024];
+        snprintf(path, sizeof path, "%s/longshot_options.ini", ini_dir);
+        FILE *out = fopen(path, "w");
+        CHECK(out != NULL);
+        if (!out) return 1;
+        fprintf(out, "sprint_auto_bind=%d\nkey_b=%d,0\nkey_sprint=%d,0\npad_ls=%d,%d\npad_sprint=%d\n",
+                hos_binding(HOS_BIND_SPRINT_AUTO, 0, 0), KEY(HOS_SW_B), KEY(S), PAD(HOS_SW_LS), PAD2(HOS_SW_LS), PAD(S));
+        fclose(out);
+    } else if (!strcmp(which, "restore-auto")) {
+        sprint_layout(0);
+        CHECK(KEY(S) == 0 && KEY(HOS_SW_B) == VK_SHIFT);
+        CHECK(PAD(S) == -1 && PAD(HOS_SW_LS) == HOS_PAD_LSTICK && PAD2(HOS_SW_LS) == HOS_PAD_RPADDLE1);
+    } else if (!strcmp(which, "restore-user")) {
+        sprint_layout(0);
+        CHECK(KEY(S) == VK_SHIFT && KEY(HOS_SW_B) == 'V');
+        CHECK(PAD(S) == HOS_PAD_LSTICK && PAD(HOS_SW_LS) == HOS_PAD_RPADDLE1 && PAD2(HOS_SW_LS) == -1);
+    } else if (!strcmp(which, "rebind-source")) {
+        sprint_layout(1);
+        hos_bind(HOS_BIND_KEY, HOS_SW_B, 0, 'V');   /* the player now owns V on B */
+        hos_bind(HOS_BIND_PAD, HOS_SW_LS, 0, HOS_PAD_RPADDLE1);
+        sprint_layout(0);
+        CHECK(KEY(S) == 0 && KEY(HOS_SW_B) == 'V');
+        CHECK(PAD(S) == HOS_PAD_LSTICK && PAD(HOS_SW_LS) == HOS_PAD_RPADDLE1);
     } else if (!strcmp(which, "own-defaults")) {
         sprint_layout(1);
         sprint_layout(0);
@@ -116,6 +146,7 @@ CASES = {
     "own-defaults": "key_sprint=16,0\npad_sprint=7\n",
     "new": None,
     "ls-two": "pad_ls=7,17\n",
+    "rebind-source": "pad_ls=7,17\n",
     "rebound": "key_b=66,0\nkey_x=16,0\npad_ls=8\npad_rs=7\n",
     "v-taken": "key_b=16,0\nkey_y=1,86\n",
     "own": "key_sprint=71,0\npad_sprint=18\n",
@@ -205,6 +236,15 @@ class SprintTests(unittest.TestCase):
                         (folder / "longshot_options.ini").write_text(ini, encoding="utf-8")
                     run = subprocess.run([str(binary), str(folder), name], text=True, capture_output=True, timeout=30)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            for case in ("auto", "user"):
+                with self.subTest(restart=case):
+                    folder = tmp / case
+                    folder.mkdir()
+                    (folder / "longshot_options.ini").write_text(CASES["ls-two"], encoding="utf-8")
+                    for action in ("save", "restore"):
+                        run = subprocess.run([str(binary), str(folder), f"{action}-{case}"],
+                                             text=True, capture_output=True, timeout=30)
+                        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 
 STEP_MAIN = r"""

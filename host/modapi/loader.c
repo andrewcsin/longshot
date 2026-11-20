@@ -822,6 +822,10 @@ static void publish_stats(void) {
     __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
 }
 
+/* The frame's order, written once here (on_frame, then on_update) and described in docs/modding/api-schema.md's "The
+   frame's order"; tests/modrt_test.c's step() and the fake game's frames() follow it. Each service's events keep their
+   schema order. */
+
 /* The game frame's payload, the same for frame and update: made at frame, given again at update */
 static lsapi_frame frame_payload;
 

@@ -571,6 +571,39 @@ adds the error classes to the module `"longshot"`'s object and freezes them all.
 naming why, any other bare specifier as before) and makes a C module (`JS_NewCModule`) whose exports are the frozen
 object's own members and `default` (the object itself). Nothing is put on the global.
 
+## The frame's order
+
+Everything a script sees happens at the `acquire` phase, in two of the runtime's steps (`host/modapi/loader.c`: orders
+100 and 110 of `host/game/phases.h`), always in this order. Each service keeps its place by its events' `order` in the
+schema; the fake game (`lib/fake-game.js` `frames`) and the runtime's check (`tests/modrt_test.c` `step`) follow the same
+list.
+
+`on_frame` (100):
+
+1. The game's save moments (`modstore_frame`), then the player's answers to the permission prompt (`modrt_perms_frame`);
+   a mod that waited for a grant, or one in the start queue, starts (one a frame, in the resolver's load order).
+2. The frame begins (`modrt_frame_begin`), the UI's events of the last frame (`modui_frame_begin`), and the API's
+   Promises settled since (`modrt_promises_settle`, `permissions.request`'s).
+3. `game.frame` (0), `storage.save.loaded` (1), then the timers due (`modrt_timers_frame`: `time.after`, `time.every`,
+   `game.after`).
+
+`on_update` (110):
+
+4. `game.update` (2), `items.checked` and `items.granted` (3, 4), the actors' poll and `actors.removed`, `spawned`,
+   `died` (5 to 7).
+5. `settings.changed` (8) and `permissions.changed` (9), for each mod on its own.
+6. Input settles to the mods: the actions' `pressed` and `released` and a pointer capture's `moved` (10 to 12), then the
+   pad's filters, and what the game reads until the next frame (`modrt_input_frame`).
+7. Mods together (`modtogether_frame`): calls between mods and their answers, mods' events, registries, the network and
+   workers.
+8. The UI's batch, once a mod (`modui_update_end`), then the frame's writes (`modrt_writes_apply`) and the data rules'
+   table for the game (`modrt_rules_frame`).
+9. `dev.reloading` (13) and the reloads (`modrt_dev_frame`), the frame's end and the Mods tab's numbers, the reap of the
+   mods that stopped, input settled again without them (`modrt_input_settle`), and the UI's snapshot (`modui_frame_end`).
+
+With no mod running, `on_update` only gives back what the last mod left: the UI's snapshots, the game's own controller
+read and mouse, the actors' site and the rules' table.
+
 ## The fake game
 
 `@longshot/mod-tools` implements the same schema in Node, for `longshot-mod test` (the spec's 13). How a mod runs in

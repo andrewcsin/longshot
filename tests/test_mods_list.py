@@ -900,10 +900,12 @@ class fake_build:
         fakes["nso"].Nso = lambda path: None
         self.modules = {name: sys.modules.get(name) for name in fakes}
         sys.modules.update(fakes)
-        self.kept = {name: getattr(ep, name) for name in ("Main", "classify_file", "port_sites", "parse_file", "make_returns")}
+        self.kept = {name: getattr(ep, name) for name in ("Main", "classify_file", "port_sites", "parse_file", "make_returns",
+                                                          "refuse_site_clashes")}
         ep.Main, ep.classify_file = (lambda nso_main: None), (lambda main, name, raw: ("code", "", {}))
         ep.port_sites, ep.parse_file = (lambda: []), (lambda main, name, raw: {})
         ep.make_returns = lambda main, files, log=print: []
+        ep.refuse_site_clashes = lambda main, files: []   # (the hook sites are found in the game's code: there is none here)
         ep.open = lambda path, *a, **k: (self.opened.append(os.path.basename(str(path))), builtins.open(path, *a, **k))[1]
         ep._read.clear()
         return self

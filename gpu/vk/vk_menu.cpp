@@ -5591,11 +5591,10 @@ void menu_tick() {
         if (cur_tab != TAB_MODS) mods_grab = mods_warn = -1;
         if (cur_tab == TAB_MODS) {   // (the Mods tab: its own lines, draw_mods)
             if (pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: not on this tab)
-            if (mods_page_open >= 0) {   // (a mod's own settings page: its controls, as a mod window's, vk_modui.h)
+            if (mods_page_open < 0) mods_tick(press, changed);
+            else {   // (a mod's own settings page: its controls, as a mod window's, vk_modui.h)
                 if (modui_settings_input(press[1], press[2], press[3], press[4], press[7])) changed = true;
                 if (ptr.wheel) mods_page_scroll = std::max(0.0f, mods_page_scroll - ptr.wheel * 60.0f), changed = true;
-            } else {
-                mods_tick(press, changed);
             }
             int now[mr::kMax];   // (a mod switched or moved, told to the restart state as set_row tells a row's change: after
             restart_values(now);   // Later, a mod switched again is asked about at the next close, as a row changed again is)

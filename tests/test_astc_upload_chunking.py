@@ -17,8 +17,8 @@ recording hooks out of gpu/vk/vk_texture.cpp into a Vulkan spy harness and check
   - up_astc_texels accumulates across multiple upload_astc_gpu() calls in one recording and resets in
     texture_begin_recording();
   - RX_VK_ASTC_CHUNK_MPX=0 disables splitting, negative values fall back to the default bound, RX_VK_ASTC_CHUNK_MPX=4
-    splits at 4M texels, and parallel replay (tl_seg_index >= 0 or a no-op replay_flush_upload returning false)
-    encodes every slice cleanly in a single submission.
+    splits at 4M texels, and a no-op replay_flush_upload returning false encodes every slice cleanly in a single
+    submission.
 
 python -I -B tests/test_astc_upload_chunking.py [--cxx g++]
 """
@@ -183,7 +183,6 @@ constexpr uint32_t kBcLayers = 8;
 
 [[maybe_unused]] static thread_local VkCommandBuffer last_barrier_cmd = VK_NULL_HANDLE;
 [[maybe_unused]] static thread_local VkCommandBuffer last_pass_end_cmd = VK_NULL_HANDLE;
-[[maybe_unused]] static thread_local int tl_seg_index = -1;
 static thread_local const char* astc_fail = nullptr;
 
 // ---- spy state ----
@@ -393,7 +392,6 @@ static void reset_spy() {
     errors.clear();
     flushes = 0;
     noop_flush = false;
-    tl_seg_index = -1;
     pending_scratch_layers = 0;
     pending_resized_blit = false;
 }
@@ -435,10 +433,9 @@ int main(int argc, char** argv) {
 
     if (mode == "terrain_bc3_default" || mode == "terrain_bc3_resized" || mode == "terrain_rgba8_default" ||
         mode == "terrain_bc3_off" || mode == "terrain_bc3_4mpx" || mode == "terrain_bc3_neg" ||
-        mode == "terrain_bc3_noop_flush" || mode == "terrain_bc3_parallel_seg") {
+        mode == "terrain_bc3_noop_flush") {
         reset_spy();
         if (mode == "terrain_bc3_noop_flush") noop_flush = true;
-        if (mode == "terrain_bc3_parallel_seg") tl_seg_index = 0;
         const bool bc = mode != "terrain_rgba8_default";
         const bool resized = mode == "terrain_bc3_resized";
         Texture tex = make_tex(1, 1365, 1365, 11, 90, bc, resized);
@@ -516,7 +513,7 @@ def parse_kv(line):
 
 def build_fixture(cxx, temp):
     tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
-    upload_state = between(tex, "// ---- the recording's upload command buffer ----", "// ---- (parallel replay)")
+    upload_state = between(tex, "// ---- the recording's upload command buffer ----", "// ---- staging: host-visible arenas")
     hooks = [
         block(tex, "void texture_begin_recording(VkCommandBuffer upload, uint64_t value) {"),
         block(tex, "bool texture_uploads_recorded() {"),
@@ -633,16 +630,11 @@ def main():
         need(int(kv_4m["flushes"]) > flushes * 2 and int(kv_4m["max_texels"]) <= 6_000_000,
              "RX_VK_ASTC_CHUNK_MPX=4 must split at ~4M texels", line_4m)
 
-        # 6. Parallel replay paths: no-op replay_flush_upload returning false, and tl_seg_index >= 0 segment worker.
+        # 6. A no-op replay_flush_upload returning false (no recording's upload buffer to flush).
         kv_noop, line_noop = run_case(exe, "terrain_bc3_noop_flush", None)
         print(line_noop)
         need(int(kv_noop["flushes"]) >= 10 and int(kv_noop["submits"]) == 1 and int(kv_noop["total_dispatches"]) == 1980,
              "no-op replay_flush_upload returning false must encode all slices cleanly in one CB", line_noop)
-
-        kv_seg, line_seg = run_case(exe, "terrain_bc3_parallel_seg", None)
-        print(line_seg)
-        need(int(kv_seg["flushes"]) == 0 and int(kv_seg["submits"]) == 1 and int(kv_seg["total_dispatches"]) == 1980,
-             "parallel segment worker (tl_seg_index >= 0) must not flush mid-upload", line_seg)
 
     print("PASS: GPU ASTC uploads split across bounded submissions and preserve slice order")
 

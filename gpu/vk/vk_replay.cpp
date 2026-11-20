@@ -7131,7 +7131,7 @@ void early_check_cpu_pages(const uint32_t* pages, int64_t n, bool full, uint32_t
 uint32_t early_check_collect_begin() { return early_check_on() ? ++ec_full_begun : 0; }
 
 bool replay_flush_upload(VkCommandBuffer cur) {
-    if (par_active.load(std::memory_order_relaxed) || !cur) return false;
+    if (!cur) return false;
     Recording* r = nullptr;
     if (rec_cur && rec_cur->upload == cur && !rec_cur->submitted) {
         r = rec_cur;

@@ -1188,7 +1188,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
         // (a level over the chunk bound takes one layer a dispatch, so a flush can fall between its layers: astc_level_view
         // views one layer, and the cost is a few more dispatches on every GPU, never a longer submission)
         const bool all = !tex.bc && layers.size() == tex.layers && layers.size() <= max_layers &&
-                         (!chunk_texels || tl_seg_index >= 0 || (uint64_t)g.w * g.h * tex.layers <= chunk_texels);
+                         (!chunk_texels || (uint64_t)g.w * g.h * tex.layers <= chunk_texels);
         const bool repack = off % dev.props.limits.minStorageBufferOffsetAlignment != 0 || bytes < g.swizzled;
         AstcPush pc{};
         pc.block_dims[0] = tex.block_w;
@@ -1229,7 +1229,7 @@ bool upload_astc_gpu(Texture& tex, uint64_t total, const Ranges* dirty) {
             // from packing 1,500+ dispatches into a single trailing chunk.
             const uint64_t step_texels = std::max<uint64_t>((uint64_t)g.w * g.h * n, 65536ull);
             const bool chunk_full = step_texels > chunk_texels || up_astc_texels > chunk_texels - step_texels;
-            if (chunk_texels && tl_seg_index < 0 && up_astc_texels && chunk_full) {
+            if (chunk_texels && up_astc_texels && chunk_full) {
                 if (replay_flush_upload(cmd)) {
                     last_barrier_cmd = VK_NULL_HANDLE;   // (cmd was reset and re-begun in place with the same handle)
                     full_barrier(cmd);

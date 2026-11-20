@@ -269,6 +269,7 @@ int main() {
 # vk_draw.cpp's two functions with the least that stands in for the program, the state and the device
 FROM_A_DRAW = r"""#include "draw_key.h"
 #include <array>
+#include <atomic>
 #include <vector>
 """ + CHECKS + r"""
 @NVN_STATES@
@@ -296,7 +297,10 @@ struct Info {
 }
 namespace mkwvk {
 struct Stage { VkShaderStageFlagBits vk_stage = VK_SHADER_STAGE_VERTEX_BIT; Shader::Info info; };
-struct Program { uint64_t key = 0, variant = 0; bool mesh = false, fallback = false; std::vector<Stage> stages; };
+struct Program {
+    uint64_t key = 0, variant = 0; bool mesh = false, fallback = false; std::vector<Stage> stages;
+    mutable std::atomic<int8_t> vertex_at{-1};   // (vertex_info's kept place, as vk_shader.h)
+};
 struct Texture;
 @TARGETS@;
 struct { bool eds3_blend = false, eds3_polygon = false, eds3_clamp = false, eds3_a2c = false; } dev;

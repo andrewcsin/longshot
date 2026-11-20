@@ -53,6 +53,7 @@ struct Stage {
 struct Program {
     uint64_t key = 1;
     bool mesh = false, fallback = false;
+    mutable std::atomic<int8_t> vertex_at{-1};   // (vertex_info's kept place, as vk_shader.h)
     std::vector<Stage> stages;
     VkPipelineLayout layout = VK_NULL_HANDLE;
 };

@@ -2594,10 +2594,19 @@ struct PipeFast {
 thread_local PipeFast pipe_fast[2];
 
 /// (longshot) the stage a graphics pipeline's vertex input comes from (a fallback program's first stage is a compute one)
+/// (the place is looked for once and kept in the program, Program::vertex_at: the same stage every time, its stages never change)
 const Shader::Info* vertex_info(const Program& p) {
-    for (const Stage& st : p.stages)
-        if (st.vk_stage == VK_SHADER_STAGE_VERTEX_BIT) return &st.info;
-    return p.stages.empty() ? nullptr : &p.stages[0].info;
+    int at = p.vertex_at.load(std::memory_order_relaxed);
+    if (at < 0) {
+        at = 0;   // (none of them a vertex stage: the first)
+        for (size_t i = 0; i < p.stages.size(); i++)
+            if (p.stages[i].vk_stage == VK_SHADER_STAGE_VERTEX_BIT) {
+                at = (int)i;
+                break;
+            }
+        p.vertex_at.store((int8_t)at, std::memory_order_relaxed);
+    }
+    return (size_t)at < p.stages.size() ? &p.stages[(size_t)at].info : nullptr;
 }
 
 /// What a draw's pipeline key is made from (draw_key.h KeyInputs), read out of the program, the state, the targets and the

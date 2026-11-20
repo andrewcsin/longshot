@@ -84,6 +84,9 @@ struct Program {
     // stage reads the records they write. Its stages are (task,) mesh, vertex, fragment.
     bool fallback = false;
     bool fallback_task = false;   // (a task stage before the mesh stage: its payloads are per mesh workgroup)
+    // (longshot) the vertex stage's place in stages, found by the first vertex_info (vk_draw.cpp) and kept: -1 not looked for yet. Beside
+    // mesh and fallback, which pipeline_key reads anyway; the look-up read each Stage's first line, a miss a draw past pipe_fast
+    mutable std::atomic<int8_t> vertex_at{-1};
     VkPrimitiveTopology fallback_topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     uint32_t fallback_vertices_per_workgroup = 1;   // (max primitives x corners: the records of one mesh workgroup)
     uint32_t fallback_record_words = 1;             // (validity, then the vertex and primitive lines)

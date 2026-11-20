@@ -9549,6 +9549,14 @@ std::atomic<bool> prepare_saving_now{false};   // (precompile_warm: the pipeline
 void prepare_stop() { prepare_halt.store(true); }
 bool prepare_stopped() { return prepare_halt.load(std::memory_order_relaxed); }
 bool prepare_saving() { return prepare_saving_now.load(std::memory_order_relaxed); }
+
+void set_prepare_saving(bool saving) {
+    prepare_saving_now.store(saving, std::memory_order_relaxed);
+    if (env_on("LONGSHOT_PREPARE_ONLY")) {
+        puts(saving ? "@@shader_eta saving" : "@@shader_eta unknown");
+        fflush(stdout);
+    }
+}
 std::string prepared_path() { return cache_path("longshot_prepared.bin"); }
 // (longshot) What the last prepare here was made for, in longshot_prepared.bin: the translator (program_cache_stamp), and since the
 // seed grows apart from it (4221050d: networks, the movie upscaler, the particle sets, 19 compute programs more) the seed it went
@@ -10262,9 +10270,9 @@ void precompile_warm(void (*progress)(size_t done, size_t total)) {
         // (the whole cache written, a GB and more, with every pipeline counted: the start-up screen says so, not "a few seconds
         // left")
         const auto s0 = std::chrono::steady_clock::now();
-        prepare_saving_now.store(true, std::memory_order_relaxed);
+        set_prepare_saving(true);
         pipeline_cache_save(true);   // (in the file before the marker says they are there)
-        prepare_saving_now.store(false, std::memory_order_relaxed);
+        set_prepare_saving(false);
         logf("vk: precompile: the pipeline cache %s, in %.0f ms", precompile_save::said(pcache_save_outcome).c_str(),
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count());
         // (not by the preparation's own process: warm_bounded.h leaves_marker)
@@ -10422,9 +10430,9 @@ void precompile_at_create(void (*progress)(size_t done, size_t total)) {
     if (precompile_save::due(build_s, save_s, end == bounded_wait::End::kStalled, prepare_stopped(),
                              env_on("LONGSHOT_PREPARE_ONLY"))) {
         const auto s0 = std::chrono::steady_clock::now();
-        prepare_saving_now.store(true, std::memory_order_relaxed);
+        set_prepare_saving(true);
         pipeline_cache_save(true);
-        prepare_saving_now.store(false, std::memory_order_relaxed);
+        set_prepare_saving(false);
         logf("vk: precompile: load at create: its pipelines took %.0f s (compiled, not found in the caches): the pipeline cache "
              "%s, in %.0f ms, before the title (RX_VK_PRECOMPILE_SAVE_S=0: not)", build_s,
              precompile_save::said(pcache_save_outcome).c_str(),
@@ -10733,9 +10741,9 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     const double build_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - built0).count();
     if (precompile_save::due(build_s, save_s, gone_on, prepare_stopped(), env_on("LONGSHOT_PREPARE_ONLY"))) {
         const auto s0 = std::chrono::steady_clock::now();
-        prepare_saving_now.store(true, std::memory_order_relaxed);
+        set_prepare_saving(true);
         pipeline_cache_save(true);
-        prepare_saving_now.store(false, std::memory_order_relaxed);
+        set_prepare_saving(false);
         logf("vk: precompile: its pipelines took %.0f s (compiled, not found in the caches): the pipeline cache %s, in %.0f ms, "
              "before the title (RX_VK_PRECOMPILE_SAVE_S=0: not)", build_s, precompile_save::said(pcache_save_outcome).c_str(),
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count());

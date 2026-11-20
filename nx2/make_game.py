@@ -17,6 +17,7 @@ data ever comes with the tools. Lines the app reads, each on its own line of std
     @@progress <0..1>        how far that step is
     @@plan <changed> <total> how many files the compile rebuilds, of all of them
     @@file <name> <seconds> <new|cached|again>   one module's build
+    @@shader_eta <seconds|unknown|saving>   the renderer's estimate during shader preparation, separate from compile
     @@eta <seconds>          the compile's time left, from what the earlier builds measured on this PC
     @@times <total> <compile> <previous|-1>      finished: this build's times beside the last one's
     @@check <ok|bad> <text>  (--check) the answer
@@ -1676,9 +1677,8 @@ def prepare_skipped(a, environ=None):
 
 
 def show_prepared(line):
-    """The game's @@stage and @@progress lines go on to the builder; its own @@done and @@error would end or fail the build there,
-    so they go on as plain text"""
-    return line if line.startswith(("@@stage ", "@@progress ")) or not line.startswith("@@") else line[2:]
+    """Forward shader stage, progress and ETA. Relay renderer completion and errors as plain text."""
+    return line if line.startswith(("@@stage ", "@@progress ", "@@shader_eta ")) or not line.startswith("@@") else line[2:]
 
 
 def prepare_shaders(cmd, folder=None, silence=PREPARE_SILENCE):

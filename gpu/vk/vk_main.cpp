@@ -1616,20 +1616,35 @@ bool started_up() {
         // from the start: PrepareBar. The fixed shares it had (70%, 20%, 10%) kept the predicted pipelines' minutes in a fifth)
         static int part;
         static PrepareBar bar;
+        static ShaderCountdown eta;
+        static const auto started = std::chrono::steady_clock::now();
         prepare_watchdog();
+        const auto reset_eta = [] {
+            eta.reset();
+            puts("@@shader_eta unknown");
+            fflush(stdout);
+        };
         const auto progress = [](size_t done, size_t total) {
             static int last = -1;
             if (!total) return;
             prepare_moved(part, done, total);
             bar.at(part, done, total);
             const int at = (int)(bar.fraction() * 1000);
-            if (at == last) return;
-            last = at;
-            printf("@@progress %.3f\n", at / 1000.0);
+            const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+            const auto left = eta.note(seconds, bar);
+            if (at == last && !left) return;
+            if (at != last) {
+                last = at;
+                printf("@@progress %.3f\n", at / 1000.0);
+            }
+            if (left) {
+                if (*left < 0) puts("@@shader_eta unknown");
+                else printf("@@shader_eta %.1f\n", *left);
+            }
             fflush(stdout);
         };
         printf("@@stage shaders Preparing shaders\n");
-        fflush(stdout);
+        reset_eta();
         {
             size_t guess[3];
             prepare_guess(guess);
@@ -1647,13 +1662,19 @@ bool started_up() {
         if (!predict) bar.skip(1);
         part = 1;
         prepare_moved(1, 0, 0);
-        if (predict) predict_run(progress);
+        if (predict) {
+            reset_eta();
+            predict_run(progress);
+        }
         part = 2;
         prepare_moved(2, 0, 0);
         bar.reach(2);
+        reset_eta();
         precompile_run(progress);
         prepare_moved(3, 0, 0);   // (the pipeline cache written out: the watchdog reports it, and stops it only when risky)
+        set_prepare_saving(true);
         pipeline_cache_save(true);
+        set_prepare_saving(false);
         remove(skipped_path().c_str());
         if (prepare_left_workers() || driver_faults() > 0) {   // (exit() would unload a driver that may still hold workers)
             logf("vk: preparation: done; the run ends at once (%s)",

@@ -92,6 +92,30 @@ int main() {
         CHECK(v.title == "Closing" && v.fraction < 0);
     }
 
+    // Builder countdowns follow fresh rates and clear when the work changes or the final cache write begins.
+    {
+        ShaderCountdown countdown;
+        PrepareBar bar;
+        bar.skip(1);
+        bar.skip(2);
+        bar.at(0, 200, 1000);
+        CHECK(!countdown.note(0, bar));
+        bar.at(0, 400, 1000);
+        const auto steady = countdown.note(4, bar);
+        CHECK(steady && std::fabs(*steady - 12) < 0.01);
+        CHECK(!countdown.note(4.5, bar));
+        bar.at(0, 450, 1200);
+        const auto revised = countdown.note(5, bar);
+        CHECK(revised && *revised < 0);
+        CHECK(!countdown.note(6, bar));
+        bar.at(0, 650, 1200);
+        const auto recovered = countdown.note(9, bar);
+        CHECK(recovered && *recovered > 0);
+        bar.at(0, 1200, 1200);
+        const auto done = countdown.note(10, bar);
+        CHECK(done && *done < 0);
+    }
+
     // a steady 400 a second: nothing said for the first seconds nor before a sixth is done, then the rest at that rate
     ProgressClock c;
     for (int i = 0; i <= 10; i++) c.note(i * 0.25, (size_t)(i * 100), 20000);

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <algorithm>
+#include <optional>
 #include <string>
 
 namespace mkwvk {
@@ -206,6 +207,35 @@ struct PrepareBar {
         else f = 1;
         shown = std::max(shown, f);
         return shown;
+    }
+};
+
+/// Samples for the builder's ETA stream. A negative update clears a previously published estimate.
+struct ShaderCountdown {
+    ProgressClock rate;
+    size_t units = 0;
+    double sent_at = -1;
+    bool sent_estimate = false;
+
+    void reset() { rate.reset(); units = 0; sent_at = -1; sent_estimate = false; }
+    std::optional<double> note(double secs, const PrepareBar& bar) {
+        const auto total = static_cast<size_t>(bar.units_total());
+        // A revised workload invalidates the previous rate and any estimate derived from it.
+        if (total != units) {
+            rate.reset();
+            units = total;
+        }
+        if (total && !bar.over()) rate.note(secs, static_cast<size_t>(bar.units_done()), total);
+        const double left = total && !bar.over() ? rate.left() : -1;
+        if (left <= 0) {
+            if (!sent_estimate) return std::nullopt;
+            sent_estimate = false;
+            return -1;
+        }
+        if (sent_at >= 0 && secs - sent_at < 1) return std::nullopt;
+        sent_at = secs;
+        sent_estimate = true;
+        return left;
     }
 };
 

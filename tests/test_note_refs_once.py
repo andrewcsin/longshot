@@ -15,8 +15,14 @@ Cut from the source and run on files the test makes (no game data):
   between; a --prepare-shaders run), walks again for a file that grew (also with its time put back), was rewritten at the
   same size, or appeared, and after
   the last use took them;
-- broken variants that must fail: the kept references used without the file's size and time compared, without its size
-  (a file grown with its time put back, as on FAT or exFAT), and without its time (rewritten at the same size).
+- a walk that failed is not kept: the file held by another program with reads denied while its size and time still read
+  (Windows: _sopen_s _SH_DENYRW; everywhere: the walk's open failing), a read failing part way (Windows: another handle's
+  LockFileEx on a note; elsewhere: a stream whose reads fail), and the file's size and time, or its time alone, not
+  readable; a file honestly without notes is kept, with main's same empty answer;
+- broken variants that must fail with the fixture's own FAIL line (a crash is not a catch): the kept references used without
+  the file's size and time compared, without its size (a file grown with its time put back, as on FAT or exFAT), and without
+  its time (rewritten at the same size); a failed walk kept; a failed read not seen by the walk; a walk kept while the
+  file's size and time could not be read, or its time alone.
 And from the source: the three uses call start_note_refs, only precompile_at_create takes, and nothing else walks.
 
 python -I -B tests/test_note_refs_once.py [--cxx g++]
@@ -47,6 +53,12 @@ DRIVER = r'''#define _CRT_SECURE_NO_WARNINGS 1
 #ifndef _WIN32
 #define _fseeki64 fseeko
 #define _ftelli64 ftello
+#else
+#define NOMINMAX 1
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <share.h>
 #endif
 #define VK_PRIMITIVE_TOPOLOGY_PATCH_LIST 10u
 static int fails;
@@ -66,8 +78,26 @@ struct PipeNote {
     NvnState s;
 };
 /* NOTEREF */;
+std::vector<NoteRef> pipe_notes_refs(bool* whole = nullptr);   // (vk_pipelines.h)
 static std::string dir;
 std::string pipe_notes_path() { return dir + "longshot_pipelines.bin"; }
+// (stand-ins, put in place of the cut source's own calls: the walk's open, and the file's size and time)
+static bool open_fails, read_fails, size_fails, time_fails;
+FILE* walk_fopen(const char* path, const char* mode) {
+    if (open_fails) return nullptr;   // (another program holds the file with reads denied)
+#ifndef _WIN32
+    if (read_fails) return fopen(dir.c_str(), mode);   // (a stream whose reads fail: a folder's, EISDIR)
+#endif
+    return fopen(path, mode);
+}
+uintmax_t id_file_size(const std::string& path, std::error_code& ec) {
+    if (size_fails) { ec = std::make_error_code(std::errc::permission_denied); return (uintmax_t)-1; }
+    return std::filesystem::file_size(path, ec);
+}
+std::filesystem::file_time_type id_last_write_time(const std::string& path, std::error_code& ec) {
+    if (time_fails) { ec = std::make_error_code(std::errc::permission_denied); return std::filesystem::file_time_type::min(); }
+    return std::filesystem::last_write_time(path, ec);
+}
 constexpr uint64_t kStamp = 0x5354414d50ull;
 uint64_t program_cache_stamp() { return kStamp; }
 /* TARGETS_OK */
@@ -244,12 +274,88 @@ int main(int argc, char** argv) {
         std::filesystem::last_write_time(pipe_notes_path(), when);
         const std::vector<NoteRef> coarse = start_note_refs(false);
         CHECK(k.walks == 2 && coarse.size() == 4 && same(coarse, base_notes_refs()));
-        // (no file, then one: walked again)
+        // (no file, then one: nothing kept from no file, so each use walks; then the new file's notes)
         k = StartNoteRefs{};
         std::filesystem::remove(pipe_notes_path());
-        CHECK(start_note_refs(false).empty() && start_note_refs(false).empty() && k.walks == 1);
+        CHECK(start_note_refs(false).empty() && start_note_refs(false).empty() && k.walks == 2);
         write(some(2));
-        CHECK(start_note_refs(false).size() == 2 && k.walks == 2);
+        CHECK(start_note_refs(false).size() == 2 && k.walks == 3);
+        // (a file honestly without notes, its head alone: read whole, kept, the same empty answer as main's walks)
+        k = StartNoteRefs{};
+        write({});
+        CHECK(start_note_refs(false).empty() && start_note_refs(true).empty() && base_notes_refs().empty() && k.walks == 1);
+    }
+    if (part == "all" || part == "fail") {
+        StartNoteRefs& k = start_note_refs_kept;
+        // (the driver's check walks while another program holds the file with reads denied, its size and time still read;
+        // the program lets go before the load at create: that walk is not kept, the load at create reads every note)
+        k = StartNoteRefs{};
+        write(some(5));
+        open_fails = true;
+        const std::vector<NoteRef> held = start_note_refs(false);
+        open_fails = false;
+        const std::vector<NoteRef> freed = start_note_refs(true);
+        CHECK(held.empty() && k.walks == 2);
+        CHECK(freed.size() == 5 && same(freed, base_notes_refs()));
+#ifndef _WIN32
+        // (a walk whose reads fail: not kept; Windows has the real case below)
+        k = StartNoteRefs{};
+        read_fails = true;
+        const std::vector<NoteRef> failed = start_note_refs(false);
+        read_fails = false;
+        const std::vector<NoteRef> read = start_note_refs(true);
+        CHECK(failed.empty() && k.walks == 2);
+        CHECK(read.size() == 5 && same(read, base_notes_refs()));
+#endif
+        // (the file's size and time cannot be read, the walk can: not kept, so a note appended is seen)
+        k = StartNoteRefs{};
+        size_fails = time_fails = true;
+        CHECK(start_note_refs(false).size() == 5 && k.walks == 1);
+        append(make(77));
+        const std::vector<NoteRef> unknown = start_note_refs(false);
+        size_fails = time_fails = false;
+        CHECK(k.walks == 2 && unknown.size() == 6 && same(unknown, base_notes_refs()));
+        // (its time alone cannot be read: not kept either, so a rewrite at the same size is seen)
+        k = StartNoteRefs{};
+        write(some(5));
+        time_fails = true;
+        CHECK(start_note_refs(false).size() == 5 && k.walks == 1);
+        std::vector<PipeNote> v = some(5);
+        v[1].key = 2000;
+        write(v);
+        const std::vector<NoteRef> no_time = start_note_refs(false);
+        time_fails = false;
+        CHECK(k.walks == 2 && same(no_time, base_notes_refs()) && no_time.size() == 5 && no_time[1].key == 2000);
+#ifdef _WIN32
+        {   // (the real thing on Windows: another handle opened with reads denied; the size and time still read)
+            k = StartNoteRefs{};
+            write(some(5));
+            int fd = -1;
+            CHECK(_sopen_s(&fd, pipe_notes_path().c_str(), _O_RDONLY | _O_BINARY, _SH_DENYRW, 0) == 0);
+            const std::vector<NoteRef> denied = start_note_refs(false);
+            if (fd >= 0) _close(fd);
+            const std::vector<NoteRef> after = start_note_refs(true);
+            CHECK(denied.empty() && k.walks == 2);
+            CHECK(after.size() == 5 && same(after, base_notes_refs()));
+        }
+        {   // (a read failing part way: another handle locks the fourth note's bytes, the walk stops there)
+            k = StartNoteRefs{};
+            write(some(5));
+            HANDLE h = CreateFileA(pipe_notes_path().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                   OPEN_EXISTING, 0, nullptr);
+            CHECK(h != INVALID_HANDLE_VALUE);
+            OVERLAPPED o{};
+            const uint64_t from = 16 + 3 * (uint64_t)sizeof(PipeNote);
+            o.Offset = (DWORD)from, o.OffsetHigh = (DWORD)(from >> 32);
+            CHECK(LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, (DWORD)sizeof(PipeNote), 0, &o));
+            const std::vector<NoteRef> cut = start_note_refs(false);
+            UnlockFileEx(h, 0, (DWORD)sizeof(PipeNote), 0, &o);
+            CloseHandle(h);
+            const std::vector<NoteRef> after = start_note_refs(true);
+            CHECK(!cut.empty() && cut.size() < 5 && k.walks == 2);
+            CHECK(after.size() == 5 && same(after, base_notes_refs()));
+        }
+#endif
     }
     if (fails) return 1;
     std::printf("ok\n");
@@ -258,15 +364,24 @@ int main(int argc, char** argv) {
 '''
 
 KEPT_TEST = "if (!k.kept || k.size != size || k.time != time) {"
+KEEP = "k.kept = whole && size >= 0 && after == size && after_time == time;"
+SIZE_OF_ID = "*size = ec || ec_time ? -1 : (int64_t)n;"
+WHOLE = "if (whole) *whole = !ferror(f);"
+# (the cut source's calls the driver's stand-ins take the place of)
+WALK_OPEN = 'fopen(pipe_notes_path().c_str(), "rb")'
+ID_CALLS = ("std::filesystem::file_size(path, ec)", "std::filesystem::last_write_time(path, ec_time)")
 
 
 def fixture(draw, pipelines):
-    walk = block(draw, "std::vector<NoteRef> pipe_notes_refs() {", where="gpu/vk/vk_draw.cpp")
+    walk = block(draw, "std::vector<NoteRef> pipe_notes_refs(bool* whole) {", where="gpu/vk/vk_draw.cpp")
     start = between(draw, "struct StartNoteRefs {", "/// (longshot, RX_VK_LOAD=create) The first start after a preparation",
                     where="gpu/vk/vk_draw.cpp")
-    for anchor, text in ((KEPT_TEST, start),):
-        if anchor not in text:
-            raise SystemExit("FAIL: gpu/vk/vk_draw.cpp no longer has %r (the check and its broken variants cut it)" % anchor)
+    for anchor, text in ((KEPT_TEST, start), (KEEP, start), (SIZE_OF_ID, start), (WHOLE, walk), (WALK_OPEN, walk),
+                         (ID_CALLS[0], start), (ID_CALLS[1], start)):
+        if text.count(anchor) != 1:
+            raise SystemExit("FAIL: gpu/vk/vk_draw.cpp does not have %r once (the check and its broken variants cut it)" % anchor)
+    walk = walk.replace(WALK_OPEN, "walk_" + WALK_OPEN)
+    start = start.replace(ID_CALLS[0], "id_file_size(path, ec)").replace(ID_CALLS[1], "id_last_write_time(path, ec_time)")
     return (DRIVER.replace("/* NOTEREF */", block(pipelines, "struct NoteRef {", where="gpu/vk/vk_pipelines.h"))
             .replace("/* TARGETS_OK */", block(draw, "bool targets_ok(uint32_t n, uint32_t samples, uint32_t topo) {",
                                                where="gpu/vk/vk_draw.cpp"))
@@ -274,7 +389,7 @@ def fixture(draw, pipelines):
 
 
 def run(cxx, code, tmp, name, part="all"):
-    """0: built and passed; 1: built and failed; the build's own failure stops the check"""
+    """The fixture's exit code and output; the build's own failure stops the check"""
     cpp, exe = Path(tmp) / (name + ".cpp"), Path(tmp) / (name + ".exe")
     cpp.write_text(code, encoding="utf-8")
     r = subprocess.run([cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
@@ -296,7 +411,7 @@ def source_checks(draw):
         body = block(draw, marker, where="gpu/vk/vk_draw.cpp")
         if body.count("start_note_refs(") != 1 or call not in body or "pipe_notes_refs(" in body:
             raise SystemExit("FAIL: %s does not take the notes' references once through %s" % (marker.split("(")[0], call))
-    if draw.count("pipe_notes_refs()") != 2:   # (start_note_refs' walk and the definition)
+    if draw.count("pipe_notes_refs(") != 2:   # (start_note_refs' walk and the definition)
         raise SystemExit("FAIL: pipe_notes_refs() is called somewhere other than start_note_refs: a second walk a start")
 
 
@@ -315,13 +430,19 @@ def main():
         # (broken variants: each must fail)
         broken = (("kept-unchecked", code.replace(KEPT_TEST, "if (!k.kept) {"), "once"),
                   ("size-unchecked", code.replace(KEPT_TEST, "if (!k.kept || k.time != time) {"), "once"),
-                  ("time-unchecked", code.replace(KEPT_TEST, "if (!k.kept || k.size != size) {"), "once"))
+                  ("time-unchecked", code.replace(KEPT_TEST, "if (!k.kept || k.size != size) {"), "once"),
+                  ("failed-walk-kept", code.replace(KEEP, "k.kept = size >= 0 && after == size && after_time == time;"),
+                   "fail"),
+                  ("read-failure-unseen", code.replace(WHOLE, "if (whole) *whole = true;"), "fail"),
+                  ("unread-id-kept", code.replace(KEEP, "k.kept = whole && after == size && after_time == time;"), "fail"),
+                  ("unread-time-kept", code.replace(SIZE_OF_ID, "*size = ec ? -1 : (int64_t)n;"), "fail"))
         for name, variant, part in broken:
             if variant == code:
                 raise SystemExit("FAIL: the broken variant %s changed nothing" % name)
             rc, out = run(a.cxx, variant, tmp, name, part)
-            if rc == 0:
-                raise SystemExit("FAIL: the broken variant %s passed: the check does not see it\n%s" % (name, out))
+            if rc != 1 or "FAIL line" not in out:   # (its own check's failure: not a pass, nor a crash)
+                raise SystemExit("FAIL: the broken variant %s gave exit %d, not its check's failure: the check does not see "
+                                 "it\n%s" % (name, rc, out))
     print("PASS: one walk of the notes a start, a changed file walked again")
 
 

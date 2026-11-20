@@ -10124,7 +10124,10 @@ void prepare_progress_log(const char* what, size_t done, size_t total, std::chro
 /// (pipeline_note is play's, graphics_pipeline, and the state list's, state_list_prepare, which runs before precompile_run), and
 /// the file is opened for appending (notes_open_locked) in precompile_at_create, after its references are taken. The references
 /// are kept with the file's size and time as they were before the walk, and a use that finds either changed (a file grown,
-/// cut or rewritten by anything not foreseen here) walks again: a stale place is never handed out. take: the last use, which
+/// cut or rewritten by anything not foreseen here) walks again: a stale place is never handed out. A walk is kept only when it
+/// read the whole file and the file's size and time could be read (not when the file was missing, held by another program or
+/// failed a read): a walk that failed is not handed to the next use. Not seen: a rewrite at the same size that keeps the time (another program, or
+/// within one tick of a coarse file system); main's references, kept for the session, were as exposed. take: the last use, which
 /// takes them (precompile_at_create, for programs_index); the next use after it walks again
 struct StartNoteRefs {
     std::vector<NoteRef> refs;
@@ -10135,12 +10138,12 @@ struct StartNoteRefs {
 };
 StartNoteRefs start_note_refs_kept;   // (precompile_run's thread alone)
 static void notes_file_id(int64_t* size, int64_t* time) {
-    std::error_code ec;
+    std::error_code ec, ec_time;
     const std::string path = pipe_notes_path();
     const uintmax_t n = std::filesystem::file_size(path, ec);
-    *size = ec ? -1 : (int64_t)n;
-    const auto t = std::filesystem::last_write_time(path, ec);
-    *time = ec ? 0 : (int64_t)t.time_since_epoch().count();
+    const auto t = std::filesystem::last_write_time(path, ec_time);
+    *size = ec || ec_time ? -1 : (int64_t)n;   // (-1: no file, or either not read; a walk is never kept on it)
+    *time = ec_time ? 0 : (int64_t)t.time_since_epoch().count();
 }
 std::vector<NoteRef> start_note_refs(bool take) {
     StartNoteRefs& k = start_note_refs_kept;
@@ -10148,12 +10151,15 @@ std::vector<NoteRef> start_note_refs(bool take) {
     notes_file_id(&size, &time);
     if (!k.kept || k.size != size || k.time != time) {
         const auto t0 = std::chrono::steady_clock::now();
-        k.refs = pipe_notes_refs();
+        bool whole = false;
+        k.refs = pipe_notes_refs(&whole);
         k.walks++;
         k.walk_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         int64_t after = -1, after_time = 0;   // (changed while it was walked: used this once, not kept)
         notes_file_id(&after, &after_time);
-        k.kept = after == size && after_time == time;
+        // (kept only from a walk that read the whole file it found: one that could not open it (another program holding it
+        // with reads denied) or had a read fail part way is used this once and the next use walks again, as main's walks did)
+        k.kept = whole && size >= 0 && after == size && after_time == time;
         k.size = size, k.time = time;
     }
     if (!take) return k.refs;
@@ -11905,8 +11911,9 @@ bool precompile_covers_notes() {
     return n == 2 || !compute_warm_plan().all;
 }
 std::string pipe_notes_file() { return pipe_notes_path(); }
-std::vector<NoteRef> pipe_notes_refs() {
+std::vector<NoteRef> pipe_notes_refs(bool* whole) {
     std::vector<NoteRef> refs;
+    if (whole) *whole = false;
     FILE* f = fopen(pipe_notes_path().c_str(), "rb");
     if (!f) return refs;
     uint64_t head[2] = {0, 0};
@@ -11932,6 +11939,7 @@ std::vector<NoteRef> pipe_notes_refs() {
             if (seen.insert(r.key).second) refs.push_back(r);
         }
     }
+    if (whole) *whole = !ferror(f);   // (the walk ends at a short read: the file's end, or a read that failed)
     fclose(f);
     return refs;
 }

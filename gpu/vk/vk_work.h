@@ -6,6 +6,7 @@
 // waits for the GPU are counted too (gpu_wait_stats.h).
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 #include "vk_loader.h"
@@ -67,9 +68,56 @@ struct GprofGlue {
 #define vkCmdCopyQueryPoolResults(...) (::mkwvk::note_other_work(), MKWVK_GLUE("vkCmdCopyQueryPoolResults", __VA_ARGS__), ::vkx::vkCmdCopyQueryPoolResults(__VA_ARGS__))
 #define vkCmdResetQueryPool(...) (MKWVK_GLUE("vkCmdResetQueryPool", __VA_ARGS__), ::vkx::vkCmdResetQueryPool(__VA_ARGS__))
 #define vkCmdWriteBufferMarkerAMD(...) (MKWVK_GLUE("vkCmdWriteBufferMarkerAMD", __VA_ARGS__), ::vkx::vkCmdWriteBufferMarkerAMD(__VA_ARGS__))
-#define vkCmdSetCheckpointNV(...) (MKWVK_GLUE("vkCmdSetCheckpointNV", __VA_ARGS__), ::vkx::vkCmdSetCheckpointNV(__VA_ARGS__))
 
 // the waits for the GPU, counted (gpu_wait_stats.h)
+
+// (diag, RX_VK_CALL_COUNT=1) The replay's Vulkan calls counted by kind (vk_replay.cpp logs them a frame and a draw): which calls a
+// draw still makes once the repeats are skipped, the per-call cost being the driver's (about twice NVIDIA's on AMD's)
+namespace mkwvk {
+enum CallKind : int { CK_BindPipeline, CK_PushDescriptorSetKHR, CK_PushConstants, CK_BindDescriptorSets, CK_BindVertexBuffers2, CK_BindIndexBuffer, CK_SetViewportWithCount, CK_SetScissorWithCount, CK_SetViewport, CK_SetScissor, CK_SetBlendConstants, CK_SetStencilReference, CK_SetStencilCompareMask, CK_SetStencilWriteMask, CK_SetDepthBias, CK_SetDepthBiasEnable, CK_SetLineWidth, CK_SetDepthBoundsTestEnable, CK_SetCullMode, CK_SetFrontFace, CK_SetPrimitiveTopology, CK_SetPrimitiveRestartEnable, CK_SetDepthTestEnable, CK_SetDepthWriteEnable, CK_SetDepthCompareOp, CK_SetStencilTestEnable, CK_SetStencilOp, CK_SetRasterizerDiscardEnable, CK_SetDepthClampEnableEXT, CK_SetPolygonModeEXT, CK_SetColorBlendEnableEXT, CK_SetColorBlendEquationEXT, CK_SetColorWriteMaskEXT, CK_SetAlphaToCoverageEnableEXT, CK_SetCheckpointNV, kCallKinds };
+extern const char* const call_kind_names[kCallKinds];
+bool call_count_on();
+extern std::atomic<uint64_t> call_counts[kCallKinds];
+inline void call_count(int k) {
+    if (call_count_on()) call_counts[k].fetch_add(1, std::memory_order_relaxed);
+}
+} // namespace mkwvk
+#define vkCmdBindPipeline(...) (::mkwvk::call_count(::mkwvk::CK_BindPipeline), ::vkx::vkCmdBindPipeline(__VA_ARGS__))
+#define vkCmdPushDescriptorSetKHR(...) (::mkwvk::call_count(::mkwvk::CK_PushDescriptorSetKHR), ::vkx::vkCmdPushDescriptorSetKHR(__VA_ARGS__))
+#define vkCmdPushConstants(...) (::mkwvk::call_count(::mkwvk::CK_PushConstants), ::vkx::vkCmdPushConstants(__VA_ARGS__))
+#define vkCmdBindDescriptorSets(...) (::mkwvk::call_count(::mkwvk::CK_BindDescriptorSets), ::vkx::vkCmdBindDescriptorSets(__VA_ARGS__))
+#define vkCmdBindVertexBuffers2(...) (::mkwvk::call_count(::mkwvk::CK_BindVertexBuffers2), ::vkx::vkCmdBindVertexBuffers2(__VA_ARGS__))
+#define vkCmdBindIndexBuffer(...) (::mkwvk::call_count(::mkwvk::CK_BindIndexBuffer), ::vkx::vkCmdBindIndexBuffer(__VA_ARGS__))
+#define vkCmdSetViewportWithCount(...) (::mkwvk::call_count(::mkwvk::CK_SetViewportWithCount), ::vkx::vkCmdSetViewportWithCount(__VA_ARGS__))
+#define vkCmdSetScissorWithCount(...) (::mkwvk::call_count(::mkwvk::CK_SetScissorWithCount), ::vkx::vkCmdSetScissorWithCount(__VA_ARGS__))
+#define vkCmdSetViewport(...) (::mkwvk::call_count(::mkwvk::CK_SetViewport), ::vkx::vkCmdSetViewport(__VA_ARGS__))
+#define vkCmdSetScissor(...) (::mkwvk::call_count(::mkwvk::CK_SetScissor), ::vkx::vkCmdSetScissor(__VA_ARGS__))
+#define vkCmdSetBlendConstants(...) (::mkwvk::call_count(::mkwvk::CK_SetBlendConstants), ::vkx::vkCmdSetBlendConstants(__VA_ARGS__))
+#define vkCmdSetStencilReference(...) (::mkwvk::call_count(::mkwvk::CK_SetStencilReference), ::vkx::vkCmdSetStencilReference(__VA_ARGS__))
+#define vkCmdSetStencilCompareMask(...) (::mkwvk::call_count(::mkwvk::CK_SetStencilCompareMask), ::vkx::vkCmdSetStencilCompareMask(__VA_ARGS__))
+#define vkCmdSetStencilWriteMask(...) (::mkwvk::call_count(::mkwvk::CK_SetStencilWriteMask), ::vkx::vkCmdSetStencilWriteMask(__VA_ARGS__))
+#define vkCmdSetDepthBias(...) (::mkwvk::call_count(::mkwvk::CK_SetDepthBias), ::vkx::vkCmdSetDepthBias(__VA_ARGS__))
+#define vkCmdSetDepthBiasEnable(...) (::mkwvk::call_count(::mkwvk::CK_SetDepthBiasEnable), ::vkx::vkCmdSetDepthBiasEnable(__VA_ARGS__))
+#define vkCmdSetLineWidth(...) (::mkwvk::call_count(::mkwvk::CK_SetLineWidth), ::vkx::vkCmdSetLineWidth(__VA_ARGS__))
+#define vkCmdSetDepthBoundsTestEnable(...) (::mkwvk::call_count(::mkwvk::CK_SetDepthBoundsTestEnable), ::vkx::vkCmdSetDepthBoundsTestEnable(__VA_ARGS__))
+#define vkCmdSetCullMode(...) (::mkwvk::call_count(::mkwvk::CK_SetCullMode), ::vkx::vkCmdSetCullMode(__VA_ARGS__))
+#define vkCmdSetFrontFace(...) (::mkwvk::call_count(::mkwvk::CK_SetFrontFace), ::vkx::vkCmdSetFrontFace(__VA_ARGS__))
+#define vkCmdSetPrimitiveTopology(...) (::mkwvk::call_count(::mkwvk::CK_SetPrimitiveTopology), ::vkx::vkCmdSetPrimitiveTopology(__VA_ARGS__))
+#define vkCmdSetPrimitiveRestartEnable(...) (::mkwvk::call_count(::mkwvk::CK_SetPrimitiveRestartEnable), ::vkx::vkCmdSetPrimitiveRestartEnable(__VA_ARGS__))
+#define vkCmdSetDepthTestEnable(...) (::mkwvk::call_count(::mkwvk::CK_SetDepthTestEnable), ::vkx::vkCmdSetDepthTestEnable(__VA_ARGS__))
+#define vkCmdSetDepthWriteEnable(...) (::mkwvk::call_count(::mkwvk::CK_SetDepthWriteEnable), ::vkx::vkCmdSetDepthWriteEnable(__VA_ARGS__))
+#define vkCmdSetDepthCompareOp(...) (::mkwvk::call_count(::mkwvk::CK_SetDepthCompareOp), ::vkx::vkCmdSetDepthCompareOp(__VA_ARGS__))
+#define vkCmdSetStencilTestEnable(...) (::mkwvk::call_count(::mkwvk::CK_SetStencilTestEnable), ::vkx::vkCmdSetStencilTestEnable(__VA_ARGS__))
+#define vkCmdSetStencilOp(...) (::mkwvk::call_count(::mkwvk::CK_SetStencilOp), ::vkx::vkCmdSetStencilOp(__VA_ARGS__))
+#define vkCmdSetRasterizerDiscardEnable(...) (::mkwvk::call_count(::mkwvk::CK_SetRasterizerDiscardEnable), ::vkx::vkCmdSetRasterizerDiscardEnable(__VA_ARGS__))
+#define vkCmdSetDepthClampEnableEXT(...) (::mkwvk::call_count(::mkwvk::CK_SetDepthClampEnableEXT), ::vkx::vkCmdSetDepthClampEnableEXT(__VA_ARGS__))
+#define vkCmdSetPolygonModeEXT(...) (::mkwvk::call_count(::mkwvk::CK_SetPolygonModeEXT), ::vkx::vkCmdSetPolygonModeEXT(__VA_ARGS__))
+#define vkCmdSetColorBlendEnableEXT(...) (::mkwvk::call_count(::mkwvk::CK_SetColorBlendEnableEXT), ::vkx::vkCmdSetColorBlendEnableEXT(__VA_ARGS__))
+#define vkCmdSetColorBlendEquationEXT(...) (::mkwvk::call_count(::mkwvk::CK_SetColorBlendEquationEXT), ::vkx::vkCmdSetColorBlendEquationEXT(__VA_ARGS__))
+#define vkCmdSetColorWriteMaskEXT(...) (::mkwvk::call_count(::mkwvk::CK_SetColorWriteMaskEXT), ::vkx::vkCmdSetColorWriteMaskEXT(__VA_ARGS__))
+#define vkCmdSetAlphaToCoverageEnableEXT(...) (::mkwvk::call_count(::mkwvk::CK_SetAlphaToCoverageEnableEXT), ::vkx::vkCmdSetAlphaToCoverageEnableEXT(__VA_ARGS__))
+#define vkCmdSetCheckpointNV(...) (::mkwvk::call_count(::mkwvk::CK_SetCheckpointNV), MKWVK_GLUE("vkCmdSetCheckpointNV", __VA_ARGS__), ::vkx::vkCmdSetCheckpointNV(__VA_ARGS__))
+
 #define vkQueueWaitIdle(...) (::mkwvk::gpu_wait_stats::idle(::vkx::vkQueueWaitIdle, __VA_ARGS__))
 #define vkDeviceWaitIdle(...) (::mkwvk::gpu_wait_stats::idle(::vkx::vkDeviceWaitIdle, __VA_ARGS__))
 #define vkWaitForFences(...) (::mkwvk::gpu_wait_stats::fences(::vkx::vkWaitForFences, __VA_ARGS__))

@@ -394,6 +394,13 @@ void gpu_time_collect(Recording& r) {
     fo_collect(r, t);
 }
 }   // namespace
+
+const char* const call_kind_names[kCallKinds] = {"BindPipeline", "PushDescriptorSetKHR", "PushConstants", "BindDescriptorSets", "BindVertexBuffers2", "BindIndexBuffer", "SetViewportWithCount", "SetScissorWithCount", "SetViewport", "SetScissor", "SetBlendConstants", "SetStencilReference", "SetStencilCompareMask", "SetStencilWriteMask", "SetDepthBias", "SetDepthBiasEnable", "SetLineWidth", "SetDepthBoundsTestEnable", "SetCullMode", "SetFrontFace", "SetPrimitiveTopology", "SetPrimitiveRestartEnable", "SetDepthTestEnable", "SetDepthWriteEnable", "SetDepthCompareOp", "SetStencilTestEnable", "SetStencilOp", "SetRasterizerDiscardEnable", "SetDepthClampEnableEXT", "SetPolygonModeEXT", "SetColorBlendEnableEXT", "SetColorBlendEquationEXT", "SetColorWriteMaskEXT", "SetAlphaToCoverageEnableEXT", "SetCheckpointNV"};
+std::atomic<uint64_t> call_counts[kCallKinds];
+bool call_count_on() {
+    static const bool on = [] { const char* e = getenv("RX_VK_CALL_COUNT"); return e && *e && *e != '0'; }();
+    return on;
+}
 /// (the FPS counter's Breakdown, vk_fps.cpp) the GPU's time in the timed recordings so far: read when their slots come round
 int64_t gpu_time_ns() { return st_gpu_ns; }
 /// (and the replay's waits for a recording slot so far: the GPU behind)
@@ -4505,6 +4512,21 @@ void log_frame_stats() {
         }
         static int64_t l_gpu;
         static uint64_t l_made;
+        if (call_count_on()) {   // (RX_VK_CALL_COUNT: the replay's calls by kind, a frame and a draw)
+            static uint64_t l_c[kCallKinds], l_draws;
+            int64_t dr = 0, x;
+            draw_stats(&dr, &x, &x, &x);
+            const double draws = std::max<double>(1, (double)((uint64_t)dr - l_draws));
+            std::string line;
+            char b[96];
+            for (int i = 0; i < kCallKinds; i++) {
+                const uint64_t c = call_counts[i].load(std::memory_order_relaxed);
+                if (c - l_c[i]) snprintf(b, sizeof b, " %s %.1f (%.2f a draw);", call_kind_names[i], (c - l_c[i]) / 120.0, (c - l_c[i]) / draws), line += b;
+                l_c[i] = c;
+            }
+            l_draws = (uint64_t)dr;
+            logf("vk: the replay's calls a frame (RX_VK_CALL_COUNT), %.1f draws:%s", draws / 120.0, line.c_str());
+        }
         {   // (and by kind: what each brings the GPU, a whole clear for a target, a decode for ASTC)
             static uint64_t l_n[4], l_b[4];
             uint64_t n[4], b[4];

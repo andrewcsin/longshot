@@ -50,7 +50,7 @@ reads a pointer sample instead of the window system. [`host/display_pointer.h`](
 it: position and window size in physical pixels, held buttons, pending presses and wheel motion.
 
 - The window thread publishes (`hos_pointer_publish`); the renderer consumes (`hos_pointer_take`). The lock is a short
-  SRW lock (a pthread rwlock on Linux), and no window or SDL call runs while it is held.
+  SRW lock (a futex word on Linux), and no window or SDL call runs while it is held.
 - A take consumes presses and whole wheel notches once and keeps fractional notches. The first pending press keeps the
   position and size of its own event, so a later move or resize cannot move the click.
 - Reset (focus loss, minimise, mouse capture) discards input but keeps the window size, which the renderer's

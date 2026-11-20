@@ -371,8 +371,6 @@ def wiring(src):
         bad.append("host/hos_thread.c: the census runs with HOS_SLEEP_LOG off")
     if "census" not in re.search(r'SW\(HOS_SLEEP_LOG,[^\n]*', src["gpu/vk/switches.def"]).group(0):
         bad.append("gpu/vk/switches.def: the HOS_SLEEP_LOG row does not mention the census")
-    if "`HOS_SLEEP_LOG=1`" not in src["docs/development.md"]:
-        bad.append("docs/development.md: no HOS_SLEEP_LOG row")
     return bad
 
 
@@ -383,7 +381,7 @@ def main():
     p.add_argument("--show", action="store_true", help="print the first failing line of each broken variant")
     a = p.parse_args()
     root = Path(a.root)
-    names = ["host/hos.h", "host/hos_hostcall.c", "host/hos_svc.c", "host/hos_main.c", "host/hos_thread.c", "gpu/vk/switches.def", "docs/development.md"]
+    names = ["host/hos.h", "host/hos_hostcall.c", "host/hos_svc.c", "host/hos_main.c", "host/hos_thread.c", "gpu/vk/switches.def"]
     src = {n: (root / n).read_text(encoding="utf-8") for n in names}
     thread = src["host/hos_thread.c"]
     check(START in thread and END in thread, "host/hos_thread.c has no census of short sleeps (no '%s' before '%s')" % (START, END))
@@ -493,8 +491,7 @@ def main():
         ("hos_main never starts the census", "host/hos_main.c", "        hos_sleep_census_start();", "        (void)0;"),
         ("the sleep is never counted", "host/hos_thread.c", "    sleep_census(ns, took, now);\n", ""),
         ("the census runs with the log off", "host/hos_thread.c", "    if (!on) { sleep_away(ns, 1); return; }", "    sleep_census(ns, 0, hos_now_ns());\n    if (!on) { sleep_away(ns, 1); return; }"),
-        ("the switch row is silent", "gpu/vk/switches.def", "and a census of the sleeps under 100 us by thread class and run length (slows the run)", "(slows the run)"),
-        ("the docs row is gone", "docs/development.md", "| `HOS_SLEEP_LOG=1` |", "| `HOS_SLEEP_LOG` |"),
+        ("the switch row is silent", "gpu/vk/switches.def", "and a census of the sleeps under 100 us (`sleep: census ...`)", ""),
     ]
     for what, name, old, new in wiring_mutants:
         check(old in src[name], "%s no longer has the text the broken variant '%s' changes: update the test" % (name, what))

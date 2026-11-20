@@ -79,7 +79,11 @@ The rules (when, which default, when to remove) are in [standards](../standards.
 `gpu/vk/vk_shader.cpp`; `tests/test_program_stamp_knobs.py`), so changing one translates every program again. The stamp
 also covers the translator's sources (`nx2/translator_files.py`: `gpu/vk/{eden,sirit,compat}/`, `vk_shader.cpp`,
 `vk_bank.cpp`, `vk_state.h`). A code change there makes every player translate every program at their next start, so code
-the translator doesn't read belongs elsewhere.
+the translator doesn't read belongs elsewhere. The stamp also holds the C++ library's version and the sizes of what the
+cache's records keep as it lies in memory (`Shader::Info`), and no other struct's size: a `Program` is written member by
+member, so a member added to it keeps every player's programs, and only a change to what a record holds raises
+`kProgramCacheFormat` (`gpu/vk/vk_progcache.cpp`; `tests/test_stamp_abi.py` fails when a size enters the stamp that the
+cache does not write as it lies).
 
 ## The options file
 

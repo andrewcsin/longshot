@@ -308,8 +308,9 @@ read the rule before you simplify that code.
 3. **Texture and sampler registrations are queued in order with the submits** (`register_texture_queued`), never
    applied out of band. Applied at once, a frame being replayed would sample the next frames' render targets, which
    have another size.
-4. **GPU timestamps drive dynamic resolution.** Counter reports (`NOP_REPORT_COUNTER`, `vk_replay.cpp`) give the time
-   since the frame's present, scaled by `RX_VK_TS_SCALE` (0.1), in the 19.2 MHz counter ticks the game reads. The game's
+4. **GPU timestamps drive dynamic resolution.** The reports the replay writes (`NOP_REPORT_COUNTER` and
+   `NOP_REPORT_VALUE` in `vk_replay.cpp`, both through `report_timestamp`) give the time since the frame's present,
+   scaled by `RX_VK_TS_SCALE` (0.1), in the 19.2 MHz counter ticks the game reads. The game's
    resolution controller has to settle where the PC can actually keep up. If the controller read the replay's real
    clock, it would see the replay's lag instead of GPU time and drop to its floor. Check: the render size it picks over
    time.

@@ -1683,16 +1683,17 @@ NV(nvnCommandBufferGetCommandMemorySize) { RET(CB(P(0))->game_size); }
 NV(nvnCommandBufferGetCommandMemoryUsed) { const nvn_cmd *o = CB(P(0)); RET(o->hw_used < o->game_size ? o->hw_used : o->game_size); }
 NV(nvnCommandBufferGetCommandMemoryFree) { const nvn_cmd *o = CB(P(0)); RET(o->game_size - (o->hw_used < o->game_size ? o->hw_used : o->game_size)); }
 
-/* (longshot) HOS_NVN_REC_HANDOFF=1 (opt-in): a finished recording that fills at least half of its command buffer's segment
-   is not copied: the segment itself becomes the handle and the command buffer takes a fresh segment of the same size from
-   the pool. EndRecording's copy of the recorded commands (flatten) was 2.8 % of the main thread's time in the Market and 3.6 %
-   in Hyrule Field by day (RTX 3090, 5900X; cpu-profile.md's candidate 4). The segment keeps room for a copy's prefix at its
-   start (rec_begin), so a recording handed off is laid out as flatten's copy is: prefix, then the commands, and freed the same
-   way (its pool class in the prefix). Under half full it is copied as before: copies live until their control memory is added
-   again (~40,000 to 80,000 at once), and a segment is at least 64 KB. Unset: as before, byte for byte */
+/* (longshot) The hand-off (on unless HOS_NVN_REC_HANDOFF=0): a finished recording that fills at least half of its
+   command buffer's segment is not copied: the segment itself becomes the handle and the command buffer takes a fresh
+   segment of the same size from the pool. EndRecording's copy of the recorded commands (flatten) was 2.8 % of the main
+   thread's time in the Market and 3.6 % in Hyrule Field by day (RTX 3090, 5900X; cpu-profile.md's candidate 4). The
+   segment keeps room for a copy's prefix at its start (rec_begin), so a recording handed off is laid out as flatten's
+   copy is: prefix, then the commands, and freed the same way (its pool class in the prefix). Under half full it is
+   copied as before: copies live until their control memory is added again (~40,000 to 80,000 at once), and a segment is
+   at least 64 KB. HOS_NVN_REC_HANDOFF=0: every recording copied, as before, byte for byte */
 static int rec_handoff_on(void) {
     static int v = -1;
-    if (v < 0) v = env_on("HOS_NVN_REC_HANDOFF");
+    if (v < 0) v = env_on_or("HOS_NVN_REC_HANDOFF", 1);
     return v;
 }
 #define REC_PREFIX sizeof(copy_prefix)
@@ -1731,8 +1732,8 @@ static uint8_t *flatten(const uint8_t *p, size_t n) {
     return out + sizeof(copy_prefix);
 }
 /* the recording made in r (BEGIN to END) as a handle: the segment handed over (rec_handoff_on, at least half of it used),
-   or a copy. Only a recording rec_begin started (its mark in the prefix's room, taken off here) has the room; any other
-   end is copied from the segment's start, as before */
+   or a copy (HOS_NVN_REC_HANDOFF=0: always a copy). Only a recording rec_begin started (its mark in the prefix's room,
+   taken off here) has the room; any other end is copied from the segment's start, as before */
 static uint8_t *rec_end(cmd_rec *r) {
     size_t off = 0;
     if (rec_handoff_on() && r->seg && r->cur >= r->seg + REC_PREFIX) {

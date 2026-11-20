@@ -1,16 +1,16 @@
 """A finished recording handed over as its handle instead of copied (host/nvn_native.c rec_begin / rec_end,
-HOS_NVN_REC_HANDOFF=1, opt-in).
+on unless HOS_NVN_REC_HANDOFF=0).
 
 Compiles the real pool (pool_class, pool_get, pool_put), segment growth (cmd_reserve_rec), copy (flatten) and the two
 recording functions from host/nvn_native.c with a small harness that records like cmd_alloc does: random records of 8 to
 4096 bytes, recordings of 16 bytes to 1.5 MB in a few command buffers, some handles kept while later recordings are made,
 and every handle freed the way free_dead_copies frees a copy (pool_put of its prefix with the prefix's class). Checks, with
-the switch unset and set:
+the switch unset (on) and =0 (off):
 
 - every handle holds exactly the bytes recorded, BEGIN to END, also after later recordings in the same command buffer
   (a recording that outgrew its segment and moved included), and its prefix says COPY_MAGIC, the bytes and a class
   pool_put takes the block back in;
-- unset: no handle is in a command buffer's segment (all are copies), as before; set: a recording that fills at least half
+- off: no handle is in a command buffer's segment (all are copies), as before; on: a recording that fills at least half
   of its segment is the segment itself (no copy), the command buffer then has a fresh segment of the same size, and a
   smaller one is a copy;
 - copy_bytes goes back to 0 when every handle is freed, and every block the pool handed out comes back to it (the pool's
@@ -18,7 +18,7 @@ the switch unset and set:
 - an EndRecording with no BeginRecording before it (a segment with fewer bytes than a prefix) does not underflow.
 
 `--bench` prints a micro-benchmark (not a frame rate): the time of a recording of 64 KB to 2 MB in records of 32 to 256
-bytes, then its EndRecording, with the switch unset and set, the segment and the copies' blocks reused as in a frame.
+bytes, then its EndRecording, with the switch on and off, the segment and the copies' blocks reused as in a frame.
 
 python -I -B tests/test_nvn_rec_handoff.py [--cc clang] [--bench]
 """
@@ -118,7 +118,7 @@ int main(int argc, char **argv) {
                 const double t = (now_s() - t0) / reps * 1e6;
                 if (t < best) best = t;
             }
-            printf("bench: HOS_NVN_REC_HANDOFF %s: a %5zu KB recording and its end: %8.1f us (best of 7)\n", on ? "set  " : "unset",
+            printf("bench: HOS_NVN_REC_HANDOFF %s: a %5zu KB recording and its end: %8.1f us (best of 7)\n", on ? "on " : "off",
                    sizes[s] >> 10, best);
         }
         return 0;
@@ -153,14 +153,14 @@ int main(int argc, char **argv) {
         uint8_t *h = rec_end(r);
         const int inside = in_seg(h, lo, hi);
         if (!on) {
-            require(!inside, "unset: a handle is a copy, never the command buffer's segment");
-            require(r->seg == lo, "unset: the command buffer keeps its segment");
+            require(!inside, "off: a handle is a copy, never the command buffer's segment");
+            require(r->seg == lo, "off: the command buffer keeps its segment");
         } else if (begun && (sizeof(copy_prefix) + n) * 2 >= cap) {
-            require(h == lo + sizeof(copy_prefix), "set: a recording filling half its segment is the segment itself");
-            require(r->seg != lo && (size_t)(r->end - r->seg) == cap, "set: the command buffer gets a fresh segment of its size");
+            require(h == lo + sizeof(copy_prefix), "on: a recording filling half its segment is the segment itself");
+            require(r->seg != lo && (size_t)(r->end - r->seg) == cap, "on: the command buffer gets a fresh segment of its size");
             handed++;
         } else {
-            require(!inside, "set: a recording under half its segment is copied");
+            require(!inside, "on: a recording under half its segment is copied");
             copied++;
         }
         require(memcmp(h, ref, n) == 0, "a handle holds the bytes recorded");
@@ -180,8 +180,8 @@ int main(int argc, char **argv) {
     for (int b = 0; b < BUFS; b++)
         if (bufs[b].seg) pool_put(bufs[b].seg, pool_class((size_t)(bufs[b].end - bufs[b].seg)));   /* (cmd_release's way) */
     require(kept() == heap_bytes, "every block the pool handed out came back to it");
-    if (on) require(handed > 50 && copied > 1000, "set: both ways taken");
-    printf("ok: HOS_NVN_REC_HANDOFF %s, %d recordings handed over, %d copied, %.1f MB from the heap\n", on ? "set" : "unset",
+    if (on) require(handed > 50 && copied > 1000, "on: both ways taken");
+    printf("ok: HOS_NVN_REC_HANDOFF %s, %d recordings handed over, %d copied, %.1f MB from the heap\n", on ? "on" : "off",
            handed, copied, heap_bytes / 1048576.0);
     return 0;
 }
@@ -226,7 +226,7 @@ def main():
         if r.returncode:
             sys.stderr.write(r.stdout + r.stderr)
             raise SystemExit("FAIL: the fixture does not build")
-        for value in (None, "1"):
+        for value in (None, "0"):
             env = dict(os.environ)
             env.pop("HOS_NVN_REC_HANDOFF", None)
             if value:
@@ -235,7 +235,7 @@ def main():
             sys.stdout.write(r.stdout)
             if r.returncode:
                 sys.stderr.write(r.stderr)
-                raise SystemExit("FAIL: HOS_NVN_REC_HANDOFF %s" % (value or "unset"))
+                raise SystemExit("FAIL: HOS_NVN_REC_HANDOFF %s" % ("=" + value if value else "unset"))
     print("ok: test_nvn_rec_handoff")
 
 

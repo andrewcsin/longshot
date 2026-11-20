@@ -16,6 +16,7 @@ is the output size's eight edits, exact texts looked for in each whole file ([No
 | The first named hooks for mods: the items' (`items.pouchAdd`, `items.pouchAdded`, `save.load`) | `host/game/items.c`; how they were found and what they cover: [items.md](items.md) |
 | The damage rules' (`rules.lifeHit`: an inline rule over a table) and the actors' (`actors.update`; `actors.write`, an inline rule over the mods' writes) | `host/game/rules.c`, `host/game/actors.c`; how they were found: [actors.md](actors.md) |
 | The rewards' (`rewards.drop`, `rewards.dropOther`: inline rules over a table) | `host/game/rewards.c`; how they were found: [items.md](items.md#what-a-placement-gives) |
+| The lit bombs' (`actors.lights`) and the actor-life rules' (`rules.lifeInitMax`, `rules.lifeInit`): inline rules over a table | `host/game/actors.c`, `host/game/rules.c`; [actors.md](actors.md#bombs) |
 
 The build id is main's 40-digit build id in lower case, as `nx2/lift.py` reads it from the image (the supported dump's is
 `e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348`, `e0f3ccfa` for short). A build with no folder gets no hooks, as today an
@@ -168,11 +169,14 @@ template's type instead). Off is a value of 0: one load and a predicted branch.
 | `life_rules_hit` | `xN:ptr:target`, `xN:ptr:life`, `wN:u32:old`, `wN:u32:next`, `wN:u32:hit` | a table (`HOS_TABLE`) | for a write that lowers the life (`next < old`, tested first) while a table is published, `next = hos_rules_life(c, table, target, life, old, next, hit)`: the mods' damage rules at an actor's life write ([actors.md](actors.md)) |
 | `actor_writes` | `xN:ptr:actor` | a table | while a table is published, `hos_actor_writes(c, table, actor)`: the mods' writes to an actor, made at the entry of its own update ([actors.md](actors.md#writes-to-actors)) |
 | `reward_rules_drop` | `xN:ptr:drop`, `xN:ptr:info` | a table | while a table is published, `hos_rewards_drop(c, table, drop, info)`: the mods' rewards, where a placement's drop was just read ([items.md](items.md#what-a-placement-gives)) |
+| `actor_lights` | `xN:ptr:slot`, `wN:u32:state` | a table | while a table is published, `state = hos_actor_lights(c, table, slot, state)`: a query's answer, 2 (lit) for an actor a mod lit ([actors.md](actors.md#bombs)) |
+| `spawn_rules_max`, `spawn_rules_life` | `xN:ptr:target`, `xN:ptr:cell`, `wN:u32:value` | a table | while a table is published, `value = hos_rules_spawn_max(...)` / `hos_rules_spawn_life(...)`: the mods' actor-life rules at a life component's set-up ([actors.md](actors.md#an-actors-life-at-spawn)) |
 
 A table names a template and its registers, never C: a mod's rule (later) is the same data. Templates are added to
 `RULES` in `nx2/hooks.py` with their first user; one that only hands registers to the host's C (`actor_writes`,
-`reward_rules_drop`) is `TABLE_CALL` filled in: one relaxed load of the pointer while off, the reader count around the
-call while on.
+`reward_rules_drop`) is `TABLE_CALL` filled in, and one whose host function answers a register's new value
+(`actor_lights`, `spawn_rules_*`) is `TABLE_ANSWER`: one relaxed load of the pointer while off, the reader count around
+the call while on.
 
 How the host fills a rule, with no lock on the game's side (`host/game/sites.h`):
 

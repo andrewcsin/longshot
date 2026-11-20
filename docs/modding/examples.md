@@ -88,7 +88,8 @@ Writing the examples found these gaps; each arrives with a later namespace ([the
   service keeps the player's choice; its controller chord is the manifest's `pad`.
 - **A non-finite number argument.** The writes take whole numbers (`int`) only, so a mod cannot pass `NaN` or an
   infinity to a `number` parameter: misbehaving shows that check on the fake game's own `setPlayer` and `setState`.
-- **Hearts, the wallet and Link's position.** rupee-rain fills to 999 rather than the wallet's size (not read yet),
-  heart containers are denied until `items.grant`, and Link cannot be moved ([Writes](writes.md#not-written-and-why)).
+- **Hearts and the wallet.** rupee-rain fills to 999 rather than the wallet's size (the rupees' range stays 999:
+  `player.state().maxRupees` says the wallet), and heart containers are denied until `items.grant`
+  ([Writes](writes.md#not-written-and-why)). Link is moved with `player.setPosition`, within his map.
 - **A Promise.** `items.grant` cannot return one yet (the bindings have no asynchronous call): it says `queued` or
   `known`, and the mod hears its grant arrive through `items.granted`, with its `mod` and `key`.

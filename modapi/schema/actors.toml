@@ -113,6 +113,21 @@ params = [
 returns = { type = "bool", doc = "True when the write is taken (made at the actor's next update); false when it cannot be now." }
 throws = ["LimitError"]
 
+[[function]]
+name = "light"
+since = "0.1"
+permission = "actors.write"
+contexts = ["mod"]
+method = true
+doc = """Lights a bomb's fuse, as fire or a lit arrow would: for the next few frames its own behaviour is told it is lit \
+(its query `QueryShootableGetState` answers lit), and the bomb lights itself; the fuse's length, the countdown and the \
+blast are the game's own. For an actor with that component only (bombs, and whatever else the game lets catch fire \
+this way: what each does when told is its own behaviour's). In play only: outside play, or for an actor that is gone or \
+cannot be lit, nothing is done and the call returns false. Lighting one already lit asks again. At most 64 actors are \
+being lit at once (the call returns false past that). How long its fuse has left is not read."""
+params = [{ name = "actor", type = "Actor", doc = "The actor, from the list or an event." }]
+returns = { type = "bool", doc = "True when the light is taken (told from the next frame); false when it cannot be now." }
+
 [[event]]
 name = "removed"
 since = "0.1"
@@ -146,6 +161,20 @@ payload = "ActorEvent"
 filter = "ActorFilter"
 doc = """An actor's life went from above 0 to 0 since the last frame (an enemy defeated; Link falling too). Once an \
 actor, until its life comes back above 0. An actor without health never dies here."""
+
+[[event]]
+name = "damaged"
+since = "0.1"
+permission = "actors.read"
+phase = "acquire"
+order = 22
+payload = "ActorDamage"
+filter = "ActorFilter"
+doc = """An actor was hit since the last frame: once a hit, with its size after the mods' damage rules (`longshot/rules`) \
+and the life it left. Seen where the game lowers an actor's life for the frame's hits (the same place as the damage \
+rules), noted on the game's own thread and told at the next frame, after `died`: an actor the list does not have yet is \
+left out. Who dealt it is its kind only (`sourceKind`); the attacker itself is not read. A heal, and the game lowering a \
+life that is above its maximum, are not hits. Costs nothing while no mod listens."""
 
 [[event]]
 name = "lifted"

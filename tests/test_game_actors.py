@@ -19,9 +19,13 @@ a character controller whose class has the game's method), nothing published wit
 the actor's own update and once (a life held to the maximum then; a position through the controller's method, its
 point below the caller's stack), merged per actor (the later value wins), a stale handle left out, a write not taken
 kept for GAME_ACTOR_WRITE_FRAMES frames and dropped, a site holding an older table unable to take a write handed on or
-dropped, and another actor in the memory or a controller gone before the update leaving it unwritten; rotation,
+dropped, and another actor in the memory or a controller gone before the update leaving it unwritten; a write by
+address (player.setPosition's, Link's actor: a GameActor there, else left out); rotation,
 velocity and shown made through the controller's methods, a physics object's position, rotation and velocity through its
-rigid body's setters (its transform whole, with its frame's rotation or position), shown as the game's action sets it.
+rigid body's setters (its transform whole, with its frame's rotation or position), shown as the game's action sets it;
+and the lights (actors.light): an actor with a Shootable component only, answered lit at the query's store by the site's
+C as nx2/hooks.py emits it for GAME_ACTOR_LIGHT_FRAMES frames (its node's actor read through the node's chain), every
+other query answered as the game had it, the table taken back after.
 
 tests/game_actor_fields_test.c checks the other fields (rotation and its angles both ways, scale, velocity, ground,
 shown, the liftable's state) and the poll's lifted, thrown and dropped, a pooled bomb (hidden, then not updated), and
@@ -102,16 +106,34 @@ def source_checks():
           < update.index("modrt_rules_frame();    /*"), "the writes to actors go to the game after the frame's writes")
     check("modrt_actor_writes_flush();" in idle, "with no mod running, the writes still pending age out")
     flush = block(mod, "void modrt_actor_writes_flush(void) {")
-    check("holds(queued[i].mod, LSAPI_PERM_ACTORS_WRITE)" in flush and "game_actors_writes(w, n);" in flush,
-          "only a running mod's writes that holds actors.write reach the game")
-    return text
+    check("holds(queued[i].mod, queued[i].perm)" in flush and "game_actors_writes(w, n);" in flush,
+          "only a running mod's writes that holds the write's permission reach the game")
+    check("queue_write_as(ctx, LSAPI_PERM_STATE_WRITE, &w)" in block(mod, "lsapi_status lsapi_impl_player_set_position(")
+          and "return queue_write_as(ctx, LSAPI_PERM_ACTORS_WRITE, w);" in mod,
+          "player.setPosition's write needs state.write when it is made, the actors' actors.write")
+    check("holds(lights[i].mod, LSAPI_PERM_ACTORS_WRITE)" in flush and "game_actors_lights_frame();" in flush,
+          "only a running mod's lights that holds actors.write reach the game, and the lights age every frame")
+    # the lights: their site at QueryShootableGetState's store, its rule and table
+    g = table.get("actors.lights")
+    check(g is not None and g.function == "f_82b03400" and g.at == "before" and g.offset == 0xa4 and
+          list(g.args) == ["x0:ptr:slot", "w19:u32:state"] and len(g.guards) == 3,
+          "actors.lights: before QueryShootableGetState's store of w19, x0 its node's +0x20, the chain guarded")
+    check(g.shape == "data" and g.thread == "worker" and g.rule == "actor_lights" and g.value == "actors.lights",
+          "actors.lights: an inline rule over the table actors.lights (the worker-outcome rule)")
+    check(values.get("actors.lights") == ("actors_lights", "table", "hos_actor_lights_table"),
+          "host/game/sites.def has no HOS_TABLE line for actors.lights")
+    light = hooks.line(g, values)
+    check("hos_site_" not in light and light.index("__atomic_load_n(&hos_actor_lights_table, __ATOMIC_RELAXED)")
+          < light.index("c->x[19] = (uint64_t)hos_actor_lights(c, _t, c->x[0], (uint32_t)c->x[19]);"),
+          "the lights' C is not load, then the answer from the host's C")
+    return text, light
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
-    write_line = source_checks()
+    write_line, light_line = source_checks()
     with tempfile.TemporaryDirectory(prefix="game-actors-") as tmp:
         tmp = Path(tmp)
         (tmp / "game").mkdir()
@@ -133,7 +155,8 @@ def main():
                        check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
         check(r.returncode == 0, "game_actor_fields_test: %s%s" % (r.stdout, r.stderr))
-        (tmp / "hooks_lines.h").write_text("static void hook_write(Ctx *c) {\n%s\n}\n" % write_line, encoding="utf-8")
+        (tmp / "hooks_lines.h").write_text("static void hook_write(Ctx *c) {\n%s\n}\nstatic void hook_light(Ctx *c) {\n%s\n}\n"
+                                           % (write_line, light_line), encoding="utf-8")
         exe = tmp / ("game_actor_writes_test.exe" if os.name == "nt" else "game_actor_writes_test")
         subprocess.run([a.cc, "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-I", str(tmp),
                         str(ROOT / "tests" / "game_actor_writes_test.c")] +

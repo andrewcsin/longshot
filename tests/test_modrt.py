@@ -1329,6 +1329,102 @@ def check_rules_actors(exe, tmp, c):
     c.true("rules: no rule ever set, nothing published", "published 0" in lines, "\n".join(lines))
 
 
+PLAYER_MOVE = r"""
+const out = [];
+for (const p of [{ x: 1, y: 2, z: -3 }, { x: 4, y: 5, z: 6 }, { x: NaN, y: 0, z: 0 }, { x: 2e6, y: 0, z: 0 }])
+  try { out.push(String(player.setPosition(p))); } catch (e) { out.push(e.name); }
+log.info("move " + out.join(",") + " " + has("player.setPosition"));
+"""
+
+
+def check_player_move(exe, tmp, c):
+    """player.setPosition (host/modapi/actors.c: state.write, checked at the call, queued by Link's address, handed to
+    the actor service with the frame's other actor writes; a later call in the frame wins)"""
+    base = ["state play test-field child 12", "player 1 12 12 0 0 0 0"]
+    lines = run_direct(exe, tmp, "move", PLAYER_MOVE, grant=("state.read", "state.write"), before=base,
+                       after=["frames 2"])
+    c.eq("player.setPosition: true in play twice (the later wins), NaN and 2,000 km refused", mod_lines(lines, "local/move"),
+         ["move true,true,ArgumentError,ArgumentError true"])
+    c.eq("player.setPosition: handed over once, by Link's address, the frame's last",
+         [l for l in lines if l.startswith("actorwrite ")], ["actorwrite @4000 - 4,5,6"])
+    lines = run_direct(exe, tmp, "move2", PLAYER_MOVE, grant=("state.read", "state.write"),
+                       before=["state title", "player 0 12 12 0 0 0 0"], after=["frames 2"])
+    c.eq("player.setPosition: false outside play (no Link), nothing handed over", mod_lines(lines, "local/move2"),
+         ["move false,false,ArgumentError,ArgumentError true"])
+    c.true("player.setPosition: outside play nothing handed", not any(l.startswith("actorwrite") for l in lines),
+           "\n".join(lines))
+    lines = run_direct(exe, tmp, "move3", PLAYER_MOVE, grant=("state.read", "state.write"), before=base + ["nocontroller"],
+                       after=["frames 2"])
+    c.eq("player.setPosition: false when his controller is not the game's", mod_lines(lines, "local/move3"),
+         ["move false,false,ArgumentError,ArgumentError true"])
+    lines = run_direct(exe, tmp, "move4", PLAYER_MOVE, grant=("state.read",), before=base, after=["frames 2"])
+    c.true("player.setPosition: without state.write PermissionError, nothing handed",
+           any("PermissionError" in l for l in mod_lines(lines, "local/move4")) and
+           not any(l.startswith("actorwrite") for l in lines), "\n".join(lines))
+
+
+ACTOR_HITS = r"""
+import { damaged, spawned, light } from "longshot/actors";
+damaged.on((e) => log.info(["hit", e.type, typeof e.key === "string", e.amount, e.life, e.sourceKind,
+  e.frame > 0].join(" ")));
+damaged.on((e) => log.info("octorok " + e.amount), { type: "Enemy_Octorok" });
+spawned.on((e) => log.info("light " + e.type + " " + light(e.actor) + " " + e.actor.light()));
+log.info("has " + has("actors.damaged") + " " + has("actors.light"));
+"""
+
+
+def check_actor_hits(exe, tmp, c):
+    """actors.damaged (host/modapi/actors.c over the rules' notes: the damage watch on while a mod listens, each hit told
+    as its listed actor, filtered; one the list lacks left out) and actors.light (checked at the call, handed over)"""
+    grant = ("state.read", "actors.read", "actors.write")
+    lines = run_direct(exe, tmp, "hits", ACTOR_HITS, grant=grant,
+                       before=["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8",
+                               "actor 0x200 Weapon_Bomb - -"],
+                       after=["frames 1", "hit 0x100 8 6 2 player", "hit 0x200 0 0 3 -", "hit 0x900 4 0 9 other",
+                              "frames 1", "hit 0x100 6 0 10 other", "frames 1"])
+    said = mod_lines(lines, "local/hits")
+    c.eq("actors.damaged and actors.light are there", [l for l in said if l.startswith("has ")], ["has true true"])
+    c.eq("actors.damaged: each hit of a listed actor, its amount, life and source kind; one the list lacks left out",
+         [l for l in said if l.startswith("hit ")],
+         ["hit Enemy_Octorok true 2 6 player true", "hit Weapon_Bomb true 3 0  true", "hit Enemy_Octorok true 10 0 other true"])
+    c.eq("actors.damaged: a filter by type", [l for l in said if l.startswith("octorok ")], ["octorok 2", "octorok 10"])
+    c.true("actors.damaged: the rules' notes watched while a mod listens", "damage watch 1" in lines, "\n".join(lines))
+    c.eq("actors.light: true for a bomb (twice in a frame, one light), false for an Octorok",
+         sorted(l for l in said if l.startswith("light ")), ["light Enemy_Octorok false false", "light Weapon_Bomb true true"])
+    c.eq("actors.light: handed over once", [l for l in lines if l.startswith("light ")], ["light 2.1"])
+    # no listener: never watched
+    lines = run_direct(exe, tmp, "hits2", 'import { spawned } from "longshot/actors";\nspawned.on(() => {});\n',
+                       grant=grant, before=["state play test-field child 12", "actor 0x100 Enemy_Octorok 8 8"],
+                       after=["frames 1", "hit 0x100 8 6 2 player", "frames 1"])
+    c.true("actors.damaged: no listener, the notes never watched", "damage watch 1" not in lines, "\n".join(lines))
+
+
+ACTOR_LIFE = r"""
+import { actorLife } from "longshot/rules";
+const out = [];
+const r = actorLife.add({ scale: 2, where: { target: "Enemy_Octorok" } });
+actorLife.add({ add: 4, min: 2, max: 40 });
+for (const bad of [{ scale: -1 }, { min: 0 }, { max: 1001 }, { add: 2000 }, { where: { target: "a b" } }])
+  try { actorLife.add(bad); out.push("took"); } catch (e) { out.push(e.name); }
+log.info("life " + typeof r + " " + out.join(",") + " " + has("rules.actorLife.add"));
+let n = 0;
+game.update.on(() => { if (++n === 2) log.info("removed " + r.remove()); });
+"""
+
+
+def check_actor_life(exe, tmp, c):
+    """rules.actorLife.add (host/modapi/rules.c: checked at the call, a Rule handle, the side spawn in the one table the
+    game's side splits)"""
+    lines = run_direct(exe, tmp, "life", ACTOR_LIFE, grant=("state.read", "state.write"),
+                       before=["state play test-field child 12"], after=["frames 1", "rules", "frames 2", "rules"])
+    c.eq("rules.actorLife.add: a Rule; each bad field ArgumentError", mod_lines(lines, "local/life")[:1],
+         ["life object " + ",".join(["ArgumentError"] * 5) + " true"])
+    got = [l for l in lines if l.startswith("rule")]
+    c.eq("rules.actorLife: the rules handed to the game, side spawn, in order; then the removed one gone", got,
+         ["rules 2", "rule spawn 2 - - - %d - - -" % fnv1a("Enemy_Octorok"), "rule spawn - 4 2 40 - - - -",
+          "rules 1", "rule spawn - 4 2 40 - - - -"])
+
+
 ACTOR_WRITES = r"""
 import { ClaimError } from "longshot";
 import { spawned, setLife, setPosition } from "longshot/actors";
@@ -2406,7 +2502,7 @@ def main():
         tmp = Path(t)
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
-                      check_actors_list, check_list_rows, check_actor_writes, check_actor_more, check_input, check_pause,
+                      check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits, check_actor_life, check_actor_more, check_input, check_pause,
                       check_world, check_enemy_names, check_first_flush, check_example, check_timers, check_perms,
                       check_switches, check_system, check_unsafe, check_audio,
                       check_dev_shift_f8, check_void_null):

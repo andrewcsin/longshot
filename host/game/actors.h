@@ -132,6 +132,10 @@ const GameActor *game_actors_at(int i);
 /* The actor of that handle while it is in the list, else NULL */
 const GameActor *game_actors_find(uint32_t id, uint32_t generation);
 
+/* The listed actor whose life component that is (as the last poll read it), else NULL: actors.damaged's hits name the
+   component (host/game/rules.h GameDamage.target) */
+const GameActor *game_actors_by_life(uint64_t life_component);
+
 /* (the site's callback, for the tests: records c->x[0]) */
 typedef struct GuestContext Ctx;
 int game_actors_site_update(Ctx *c);
@@ -182,6 +186,9 @@ enum {   /* GameActorWrite.what */
 
 typedef struct {
     uint32_t id, generation;   /* the actor, by its handle in the list */
+    uint64_t address;          /* id 0: the actor at this address instead (host code that holds it: Link's, from
+                                  game_player_actor; checked a GameActor when queued and again at its site). Never a
+                                  script's */
     unsigned what;             /* GAME_ACTOR_WRITE_* */
     int32_t life;              /* quarter hearts, 1 to its maximum */
     float pos[3];              /* metres, finite */
@@ -212,7 +219,7 @@ int game_rotation_to_angles(const float m[9], double *yaw, double *pitch, double
 int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what);
 
 /* The frame's writes (main thread, the acquire phase, after the mods' update): each resolved to its actor now (one no
-   longer listed is left out), merged with the writes still pending (a later write of the same actor's field wins), and
+   longer listed is left out; one by address, a GameActor there now with its components), merged with the writes still pending (a later write of the same actor's field wins), and
    published for the actors' next updates. n 0 with nothing pending: nothing is done (the site stays one load). Returns
    how many of w were queued */
 int game_actors_writes(const GameActorWrite *w, int n);
@@ -221,5 +228,35 @@ void game_actors_writes_counts(unsigned *made, unsigned *dropped);
 
 /* (the site's inline C, nx2/hooks.py actor_writes: the actor entering its frame, while a table is published) */
 void hos_actor_writes(Ctx *c, const void *table, uint64_t actor);
+
+/* ---- lights: a bomb's fuse lit by its own behaviour ----
+
+   Writing a bomb's Shootable component froze its logic (the person you work for's notes); answering its behaviour
+   tree's query QueryShootableGetState with 2 for a few frames makes the tree light the fuse itself, and the countdown and
+   the blast are the game's (their notes: "confirmed on screen", on their build). The main thread queues a light
+   (game_actors_light) and publishes the lit actors as one table, "actors.lights", for GAME_ACTOR_LIGHT_FRAMES frames;
+   the inline site actors.lights, at the query's store of its answer, answers 2 for an actor in it (hos_actor_lights)
+   and the game's own answer for every other. Nothing published: the site is one relaxed load. docs/dev/reference/actors.md#bombs */
+#define GAME_QUERY_SHOOTABLE_STATE 0x82b03400ULL   /* QueryShootableGetState's execute (build e0f3ccfa) */
+#define GAME_ACTOR_SHOOTABLE_AT 0x3d0              /* of the components: the Shootable component (that query reads it) */
+#define GAME_QUERY_NODE_ACTOR_AT 0x1f0             /* a query node's actor: node +8 -> +8 -> +0x1f0 */
+#define GAME_QUERY_ANSWER_AT 0x20                  /* (the node's answer pointer: the site's x0 is the node plus this) */
+#define GAME_SHOOTABLE_LIT 2u                      /* the answer that lights a bomb's fuse */
+#define GAME_ACTOR_LIGHT_FRAMES 4                  /* frames a light is answered for */
+#define GAME_ACTOR_LIGHTS_MAX 64                   /* actors lit at once */
+enum { GAME_ACTORS_LIGHT = 1u << 7 };              /* (game_actors_features) the query is in this build */
+
+/* Whether the listed actor can be lit now: a GameActor with a Shootable component (bombs; the query is in their trees).
+   Main thread */
+int game_actor_can_light(uint32_t id, uint32_t generation);
+/* Lights it: answered lit from the next frame for GAME_ACTOR_LIGHT_FRAMES frames (again: from now). 1 when queued, 0
+   when it cannot be lit or GAME_ACTOR_LIGHTS_MAX are lit. Main thread, the acquire phase */
+int game_actors_light(uint32_t id, uint32_t generation);
+/* Once a frame after the mods' update (main thread): publishes the lights queued, ages them, takes the table back when
+   the last is done. Nothing lit: nothing done */
+void game_actors_lights_frame(void);
+/* (the site's inline C, nx2/hooks.py actor_lights: slot is the query node's address plus GAME_QUERY_ANSWER_AT, state
+   the game's answer; returns the answer to store) */
+uint32_t hos_actor_lights(Ctx *c, const void *table, uint64_t slot, uint32_t state);
 
 #endif

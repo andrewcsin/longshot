@@ -149,6 +149,7 @@ export const services = {
 
   "player.state": (game) => (game._player ? { ...structuredClone(game._player), frame: game.frame } : null),
   "player.set": (game, changes) => setPlayer(game, changes),
+  "player.setPosition": (game, position) => game._movePlayer(position),
 
   "storage.global.get": (game, key) => game._storage.get("global", key),
   "storage.global.has": (game, key) => game._storage.has("global", key),
@@ -239,6 +240,7 @@ export const services = {
   "rules.damageTaken.add": (game, rule) => game._ruleAdd("taken", rule),
   "rules.damageDealt.add": (game, rule) => game._ruleAdd("dealt", rule),
   "rules.rewards.add": (game, rule) => game._rewardAdd(rule),
+  "rules.actorLife.add": (game, rule) => game._ruleAdd("spawn", rule),
 
   // audio (lib/fake-audio.js, as host/modapi/audio.c and audio_mix.c): a Sound's and a Voice's methods get its id first;
   // the module's methods (play, playAt, playOn) get the sound as { $handle, id }
@@ -277,6 +279,7 @@ export const services = {
   // (writes: checked as the host checks them, made after the frame's writes, at the actor's next update)
   "actors.setLife": (game, actor, life) => game._actorWrite(actor, "life", life),
   "actors.setPosition": (game, actor, position) => game._actorWrite(actor, "position", position),
+  "actors.light": (game, actor) => game._actorLight(actor),
   "actors.setRotation": (game, actor, rotation) => game._actorWrite(actor, "rotation", rotation),
   "actors.setVelocity": (game, actor, velocity) => game._actorWrite(actor, "velocity", velocity),
   "actors.setVisible": (game, actor, visible) => game._actorWrite(actor, "visible", visible),
@@ -418,6 +421,7 @@ export const events = {
   "actors.lifted": (game) => game._actorEvents.lifted,
   "actors.thrown": (game) => game._actorEvents.thrown,
   "actors.dropped": (game) => game._actorEvents.dropped,
+  "actors.damaged": (game) => game._actorEvents.damaged,
   // (the game's moments, as the frame's polls saw them: game._mapPoll from the state the test set, saveGame's requests,
   // and the flags this mod's flagChanged listeners name, each against its last read: game._flagChanges)
   "game.mapLoading": (game) => game._mapNow.loading,

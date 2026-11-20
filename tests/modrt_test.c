@@ -437,7 +437,7 @@ void modrt_game_camera_override(int on, const double eye[3], const double target
 /* (rules: host/game/rules.c's place. The table the game was given, kept to be printed) */
 static GameLifeRule rules_given[1024];
 static int nrules_given, rules_published, life_component = 1;
-unsigned game_rules_features(void) { return 1; }
+unsigned game_rules_features(void) { return GAME_RULES_DAMAGE | GAME_RULES_SPAWN; }
 int game_rules_life_set(const GameLifeRule *rules, int n) {
     nrules_given = n > 1024 ? 1024 : n;
     if (n > 0) memcpy(rules_given, rules, sizeof *rules * (size_t)nrules_given);
@@ -456,7 +456,7 @@ static int nalist;
 static uint32_t agen[GAME_ACTORS_MAX];
 static int adead[GAME_ACTORS_MAX];
 unsigned game_actors_features(void) {
-    return GAME_ACTORS_LIST | GAME_ACTORS_WRITE_ROT | GAME_ACTORS_WRITE_VEL | GAME_ACTORS_WRITE_SHOWN |
+    return GAME_ACTORS_LIST | GAME_ACTORS_WRITE_POS | GAME_ACTORS_WRITE_ROT | GAME_ACTORS_WRITE_VEL | GAME_ACTORS_WRITE_SHOWN |
            (life_component ? GAME_ACTORS_LIFE : 0);
 }
 void game_actors_watch(int on) {
@@ -558,6 +558,39 @@ const GameActor *game_actors_find(uint32_t id, uint32_t generation) {
     return NULL;
 }
 
+/* (actors.damaged: host/game/rules.c's notes' place. "hit <address> <old> <life> <hit> <from: player|other|->" notes one
+   for the next take; a hit names its actor by its address here, as the game's names its life component) */
+static GameDamage hits[64];
+static int nhits, damage_on;
+int game_rules_damage_watch(int on) {
+    if (on != damage_on) printf("damage watch %d\n", on);
+    damage_on = on;
+    return 1;
+}
+int game_rules_damage_watching(void) { return damage_on; }
+int game_rules_damage_take(GameDamage *out, int cap) {
+    int n = damage_on ? (nhits < cap ? nhits : cap) : 0;
+    memcpy(out, hits, sizeof *hits * (size_t)n);
+    memmove(hits, hits + n, sizeof *hits * (size_t)(nhits - n));
+    nhits = damage_on ? nhits - n : 0;
+    return n;
+}
+const GameActor *game_actors_by_life(uint64_t life_component) {
+    for (int i = 0; i < nalist; i++)
+        if (alist[i].address == life_component) return &alist[i];
+    return NULL;
+}
+/* (actors.light: an actor whose type starts "Weapon_Bomb" can be lit; each light handed over is printed "light <id>.<gen>") */
+int game_actor_can_light(uint32_t id, uint32_t generation) {
+    const GameActor *a = game_actors_find(id, generation);
+    return a && !strncmp(a->type, "Weapon_Bomb", 11);
+}
+int game_actors_light(uint32_t id, uint32_t generation) {
+    printf("light %u.%u\n", id, generation);
+    return 1;
+}
+void game_actors_lights_frame(void) {}
+
 /* (writes to actors: host/game/actors.c's place. An actor takes a life write while it is listed with a life above 0 and a
    maximum and is not Link; a position write unless its type starts with "Obj_" (no character controller here). The
    writes handed over are printed: "actorwrite <id>.<generation> <life|-> <x,y,z|->") */
@@ -573,6 +606,11 @@ int game_actor_can_write(uint32_t id, uint32_t generation, unsigned what) {
     if ((what & GAME_ACTOR_WRITE_SHOWN) && !strncmp(a->type, "Obj_", 4)) return 0;
     return 1;
 }
+/* (player.setPosition: Link's actor, 0x4000 while the script says he is present ("player 1 ..."), with a controller;
+   "nocontroller" takes it away) */
+static int link_no_controller;
+uint64_t game_player_actor(void) { return player_present ? 0x4000 : 0; }
+uint64_t game_actor_controller(uint64_t actor) { return actor == 0x4000 && !link_no_controller ? 0x4100 : 0; }
 int game_actors_writes(const GameActorWrite *w, int n) {
     for (int i = 0; i < n; i++) {
         char life[16] = "-", pos[64] = "-";
@@ -585,7 +623,8 @@ int game_actors_writes(const GameActorWrite *w, int n) {
         if (w[i].what & GAME_ACTOR_WRITE_VEL)
             snprintf(more + strlen(more), sizeof more - strlen(more), " vel %g,%g,%g", w[i].vel[0], w[i].vel[1], w[i].vel[2]);
         if (w[i].what & GAME_ACTOR_WRITE_SHOWN) snprintf(more + strlen(more), sizeof more - strlen(more), " shown %d", w[i].shown);
-        printf("actorwrite %u.%u %s %s%s\n", w[i].id, w[i].generation, life, pos, more);
+        if (!w[i].id) printf("actorwrite @%llx %s %s%s\n", (unsigned long long)w[i].address, life, pos, more);
+        else printf("actorwrite %u.%u %s %s%s\n", w[i].id, w[i].generation, life, pos, more);
     }
     return n;
 }
@@ -878,6 +917,15 @@ int main(void) {
             if (argc > 2 && dash(argv[2])) state.has_map = 1, snprintf(map, sizeof map, "%s", argv[2]);
             if (argc > 3 && dash(argv[3])) state.has_age = 1, state.age = !strcmp(argv[3], "adult") ? LSAPI_AGE_ADULT : LSAPI_AGE_CHILD;
             if (argc > 4 && dash(argv[4])) state.has_time_of_day = 1, state.time_of_day = atof(argv[4]);
+        } else if (!strcmp(c, "hit") && argc == 6) {
+            if (nhits < 64) {
+                GameDamage *d = &hits[nhits++];
+                d->target = strtoull(argv[1], NULL, 0), d->old = (uint32_t)atoi(argv[2]);
+                d->life = (uint32_t)atoi(argv[3]), d->hit = (uint32_t)atoi(argv[4]);
+                d->from = !strcmp(argv[5], "player") ? GAME_RULE_FROM_PLAYER : !strcmp(argv[5], "other") ? GAME_RULE_FROM_OTHER : -1;
+            }
+        } else if (!strcmp(c, "nocontroller") && argc == 1) {
+            link_no_controller = 1;
         } else if (!strcmp(c, "player") && argc == 8) {
             memset(&player, 0, sizeof player);
             player_present = atoi(argv[1]) != 0;
@@ -1247,7 +1295,7 @@ int main(void) {
                 snprintf(f[5], 32, "%s", !r->has_source_kind ? "-" : r->source_kind == GAME_RULE_FROM_PLAYER ? "player" : "other");
                 snprintf(f[6], 32, r->has_damage_min ? "%d" : "-", (int)r->damage_min);
                 snprintf(f[7], 32, r->has_damage_max ? "%d" : "-", (int)r->damage_max);
-                printf("rule %s %s %s %s %s %s %s %s %s\n", r->side == GAME_RULE_TAKEN ? "taken" : "dealt", f[0], f[1],
+                printf("rule %s %s %s %s %s %s %s %s %s\n", r->side == GAME_RULE_TAKEN ? "taken" : r->side == GAME_RULE_SPAWN ? "spawn" : "dealt", f[0], f[1],
                        f[2], f[3], f[4], f[5], f[6], f[7]);
             }
         } else if (!strcmp(c, "published")) {

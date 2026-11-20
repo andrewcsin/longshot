@@ -137,6 +137,7 @@ field = "rupees"
 since = "0.1"
 min = 0
 max = 999
-doc = """The rupees Link carries, from 0 to 999. The cap should be his wallet's size, but the host does not read the \
-wallet yet (`player.state.maxRupees` is absent), so the bound is 999, a three-digit count, until it does. A count above the \
-wallet the player has is the game's to handle; whether it clamps it is not yet checked in the game."""
+doc = """The rupees Link carries, from 0 to 999, a three-digit count. His wallet's size is read now \
+(`player.state().maxRupees`), but this bound stays 999: a count above the wallet the player has is the game's to \
+handle, and whether it clamps it is not yet checked in the game, so a mod that means to stay within the wallet checks \
+`maxRupees` itself."""

@@ -152,7 +152,7 @@ doc = """What `player.set` changes: each field given is written, each left out i
 instead. A field this version does not have is an ArgumentError."""
 fields = [
   { name = "life", type = "QuarterHearts", doc = "Link's health, 0 to his heart containers (`maxLife`)." },
-  { name = "rupees", type = "int", doc = "The rupees he carries, 0 to 999 (his wallet's size once the host reads it)." },
+  { name = "rupees", type = "int", doc = "The rupees he carries, 0 to 999 (not his wallet's size: `player.state().maxRupees` says it)." },
 ]
 
 # ---- the game's moments (docs/modding/game-events.md; where each comes from in the game: docs/dev/reference/game-events.md) ----
@@ -437,6 +437,30 @@ fields = [
 ]
 
 [[record]]
+name = "ActorLifeWhere"
+since = "0.1"
+options = true
+doc = "Which actors an actor-life rule applies to: every field given must hold (a field left out holds for every actor but Link)."
+fields = [
+  { name = "target", type = "string", doc = "The actor's type, by the game's own name (an actor's `type`, such as `Enemy_Octorok`)." },
+]
+
+[[record]]
+name = "ActorLifeRule"
+since = "0.1"
+options = true
+doc = """An actor-life rule: data the game applies to an actor's maximum life when it sets the actor up, on its own \
+threads, with no script running then. Rules that match combine as the damage rules do: every `scale`, rounded to a \
+quarter heart, then every `add`, then the largest `min` and the smallest `max`; never below 1."""
+fields = [
+  { name = "scale", type = "number", doc = "Multiplies the maximum: 0 to 1000 (2 doubles it)." },
+  { name = "add", type = "QuarterHearts", doc = "Added after every scale, -1000 to 1000." },
+  { name = "min", type = "QuarterHearts", doc = "The maximum is at least this, 1 to 1000." },
+  { name = "max", type = "QuarterHearts", doc = "The maximum is at most this, 1 to 1000." },
+  { name = "where", type = "ActorLifeWhere", doc = "Which actors it applies to; left out, every actor with health but Link." },
+]
+
+[[record]]
 name = "RewardWhere"
 since = "0.1"
 options = true
@@ -549,6 +573,20 @@ fields = [
   { name = "velocity", type = "Vec3?", doc = "For `thrown`: the velocity the game threw it with, in metres a second; null otherwise or when it could not be read." },
   { name = "how", type = "DropKind?", doc = "For `dropped`: put down or away, or dropped by the game; null otherwise." },
   { name = "position", type = "Vec3?", doc = "Where it is, in metres; null when it could not be read." },
+  { name = "frame", type = "int", doc = "The game frame it was seen at." },
+]
+
+[[record]]
+name = "ActorDamage"
+since = "0.1"
+doc = """What `actors.damaged` carries: one hit, as the game wrote it after the mods' damage rules."""
+fields = [
+  { name = "actor", type = "Actor", doc = "The actor hit." },
+  { name = "key", type = "string", doc = "The actor's key, as its snapshots (`ActorInfo.key`) have it." },
+  { name = "type", type = "string", doc = "Its type, by the game's own name; empty when it could not be read." },
+  { name = "amount", type = "QuarterHearts", doc = "The hit, after the mods' damage rules: the whole hit, even past the life it had left. For Link, before the Insert menu's Damage taken scales it." },
+  { name = "life", type = "QuarterHearts", doc = "Its life after the hit, as the rules left it (0 when the hit was lethal)." },
+  { name = "sourceKind", type = "DamageSourceKind?", doc = "Who dealt it, as the game marks the hit (read from its code, not confirmed by a run yet); null when it could not be read." },
   { name = "frame", type = "int", doc = "The game frame it was seen at." },
 ]
 

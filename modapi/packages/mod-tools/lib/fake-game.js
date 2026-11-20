@@ -346,6 +346,8 @@ export class FakeGame {
     this.writes = [];
     /** The writes taken in this frame, made after its update listeners (_applyWrites), as the game makes them */
     this._pendingWrites = [];
+    /** player.setPosition's move of this frame, made with the writes after update: {x, y, z} or null */
+    this._playerMove = null;
     // items (docs/dev/reference/items.md): what Link holds, the events waiting for the next frame, and the mod's grants
     this._held = new Map();
     this._itemsQueued = { checked: [], granted: [] };
@@ -418,7 +420,9 @@ export class FakeGame {
     this._actorsPlaced = new Map();   // key -> {type, life, maxLife, position}
     this._actorList = [];             // {key, id, generation, type, life, maxLife, position, dead}
     this._actorUses = [];
-    this._actorEvents = { removed: [], spawned: [], died: [], lifted: [], thrown: [], dropped: [] };
+    this._actorEvents = { removed: [], spawned: [], died: [], lifted: [], thrown: [], dropped: [], damaged: [] };
+    this._hitsQueued = [];            // damage()'s hits since the last poll: {key, amount, life, sourceKind}
+    this._lightsMade = [];            // actors.light's: {key, frame}
     this.actorsWatched = false;       // whether the game's actor service would be on (a mod holds actors.read)
     this._actorWrites = [];           // this frame's setLife and setPosition: {handle, life?, position?}
     this._actorWritesMade = [];       // those the actors took: {key, life?, position?}
@@ -718,7 +722,53 @@ export class FakeGame {
       this._player = { ...this._player, life };
     else
       placed.life = life;
+    // (actors.damaged: the hit after the rules, whole even past the life left, told at the next poll for a listed actor)
+    if (next < old && hit > 0) {
+      const big = 2 ** 52;
+      const amount = big - applyRules(this._rulesTable, { player, type: player ? "Player" : placed.type, from: sourceKind,
+        old: big, next: big - hit, hit, cap: null });
+      this._hitsQueued.push({ key: target, amount, life, sourceKind });
+    }
     return { life, hit: old - life };
+  }
+
+  /**
+   * Lights an actor as the game's tree is told it is lit (actors.light); a test says which can be (setActor's
+   * `shootable: true`, as a bomb). The lights taken, in order: {key, frame}.
+   */
+  get lights() {
+    return structuredClone(this._lightsMade);
+  }
+
+  /**
+   * The maximum life an actor of `type` gets when the game sets it up, from its data's `maxLife`, with the actor-life
+   * rules the game was last given (rules.actorLife: host/game/rules.c game_rules_spawn_max). Link's is never changed.
+   */
+  spawnMaxLife(type, maxLife) {
+    if (type === "Player" || !(maxLife >= 1))
+      return maxLife;
+    let any = false, scaled = maxLife, add = 0, lo = null, hi = null;
+    for (const { side, rule } of this._rulesTable) {
+      if (side !== "spawn" || (rule.where?.target !== undefined && rule.where.target !== type))
+        continue;
+      any = true;
+      if (rule.scale !== undefined)
+        scaled *= rule.scale;
+      if (rule.add !== undefined)
+        add += rule.add;
+      if (rule.min !== undefined && (lo === null || rule.min > lo))
+        lo = rule.min;
+      if (rule.max !== undefined && (hi === null || rule.max < hi))
+        hi = rule.max;
+    }
+    if (!any)
+      return maxLife;
+    let q = Math.floor(Math.min(Math.max(scaled, 0), 2 ** 40) + 0.5) + add;
+    if (lo !== null && q < lo)
+      q = lo;
+    if (hi !== null && q > hi)
+      q = hi;
+    return Math.max(q, 1);
   }
 
   /** The rules the game applies now (those of the last frame's table), in the order they apply: {side, rule}. */
@@ -1417,6 +1467,7 @@ export class FakeGame {
       for (const fault of this._dispatch("lifecycle.stopping", payload))
         this._fault("lifecycle.stopping", fault);
     this._pendingWrites = [];   // (what the listener asked to write goes with it, as in the game)
+    this._playerMove = null;
     this._stopMod();
     this.turnedOff = true;
     return this;
@@ -1650,12 +1701,28 @@ export class FakeGame {
     return this._flagKinds.get(name) ?? "int";
   }
 
-  // The frame's taken writes, in the order they were asked for (a later one of the same flag wins)
+  // The frame's taken writes, in the order they were asked for (a later one of the same flag wins), then Link's move
   _applyWrites() {
     const writes = this._pendingWrites;
     this._pendingWrites = [];
     for (const w of writes)
       this._writeFlag(w.name, w.value);
+    const to = this._playerMove;
+    this._playerMove = null;
+    if (to && this._player !== null)
+      this._player = { ...this._player, position: to };
+  }
+
+  // player.setPosition: checked at the call, made after the frame's update (his controller's step), as in the game; a
+  // later call in the frame wins. False outside play or with no Link
+  _movePlayer(p) {
+    if (!["x", "y", "z"].every((k) => Number.isFinite(p[k]) && Math.abs(p[k]) <= 1e6))
+      throw new ApiError("ArgumentError", "longshot/player setPosition(): a position is finite and within 1000000 m of "
+        + "the origin on each axis");
+    if (this._state.mode !== "play" || this._player === null)
+      return false;
+    this._playerMove = { x: p.x, y: p.y, z: p.z };
+    return true;
   }
 
   // (a write that passed the checks: the flag, and Link's field when it is one)
@@ -2011,8 +2078,13 @@ export class FakeGame {
   // ---- rules (host/modapi/rules.c) ----
 
   _ruleAdd(side, rule) {
-    const what = memberName(side === "taken" ? "rules.damageTaken.add" : "rules.damageDealt.add", "()");
+    const what = memberName({ taken: "rules.damageTaken.add", dealt: "rules.damageDealt.add",
+      spawn: "rules.actorLife.add" }[side], "()");
     checkRule(what, rule);
+    if (side === "spawn")
+      for (const k of ["min", "max"])
+        if (rule[k] !== undefined && rule[k] < 1)
+          throw new ApiError("ArgumentError", `${what}: an actor-life rule's ${k} is 1 to 1000, not ${rule[k]}`);
     if (this._rules.length >= RULES_PER_MOD)
       throw new ApiError("LimitError", `${what}: a mod may have ${RULES_PER_MOD} rules at once (remove one first)`);
     let slot = 0;
@@ -2172,7 +2244,9 @@ export class FakeGame {
   // ---- actors (host/modapi/actors.c over host/game/actors.c's poll) ----
 
   _actorsPoll() {
-    this._actorEvents = { removed: [], spawned: [], died: [], lifted: [], thrown: [], dropped: [] };
+    this._actorEvents = { removed: [], spawned: [], died: [], lifted: [], thrown: [], dropped: [], damaged: [] };
+    const hits = this._hitsQueued;
+    this._hitsQueued = [];
     const watch = this.granted.has("actors.read") && this.hasFeature("actors") && !this.stopped;
     if (watch !== this.actorsWatched) {
       this.actorsWatched = watch;
@@ -2225,6 +2299,23 @@ export class FakeGame {
         this._actorEvents.died.push(ev(a));
       }
     }
+    if (life)
+      for (const h of hits) {
+        const a = this._actorList.find((x) => x.key === h.key);
+        if (a)
+          this._actorEvents.damaged.push({ ...ev(a), amount: h.amount, life: h.life, sourceKind: h.sourceKind });
+      }
+  }
+
+  // actors.light: in play, a listed actor that can be lit; a second light of it in the frame is the same light
+  _actorLight(handle) {
+    const a = this._actorList.find((x) => x.id === handle.id && x.generation === handle.generation);
+    const placed = a ? this._actorsPlaced.get(a.key) : null;
+    if (!a || !placed || placed.shootable !== true || this._state.mode !== "play")
+      return false;
+    if (!this._lightsMade.some((l) => l.key === a.key && l.frame === this.frame))
+      this._lightsMade.push({ key: a.key, frame: this.frame });
+    return true;
   }
 
   _actorSnapshot(a) {

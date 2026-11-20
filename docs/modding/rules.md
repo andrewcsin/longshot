@@ -79,6 +79,23 @@ last given and writes the life (`target` is `"Player"` for Link, or an actor a t
 },
 ```
 
+## An actor's health at spawn: `actorLife`
+
+`actorLife.add({ scale?, add?, min?, max?, where?: { target? } })` changes the **maximum life** the game gives an actor
+when it sets it up (as it is created, and when the game resets its health); its life follows, so one that starts at full
+health starts at the new maximum, and one its placement gives less keeps it (held to the new maximum). The rules
+combine as the damage rules do ([How rules combine](#how-rules-combine)), the result at least 1. Link is never changed
+(his health is his save's). A rule applies to actors made after it reaches the game: re-enter the map for the ones
+there now, or set theirs with `setLife` of [longshot/actors](actors.md#writes).
+
+```js
+import { actorLife } from "longshot/rules";
+actorLife.add({ scale: 2, where: { target: "Enemy_Octorok" } });   // Octoroks with twice the health
+```
+
+In the fake game, `game.spawnMaxLife(type, maxLife)` is the maximum an actor of that type gets now. Where the game sets
+it, and how sure that is: [docs/dev/reference/actors.md](../dev/reference/actors.md#an-actors-life-at-spawn).
+
 ## Rewards
 
 `rules.rewards` says what a placement gives, for randomizers: a chest's item, by the place's `location`, as
@@ -107,7 +124,6 @@ how sure each part is: [docs/dev/reference/items.md](../dev/reference/items.md#w
 
 - **`where.source`**, the attacker's type ("damage from Octoroks"): the game keeps who hit behind a link the host does
   not resolve yet. It will be a field of `where` when it is.
-- **`actorLife`** (an actor's health when it spawns, the spec's 18): its place in the game was not found yet. A mod
-  sets a live actor's health with `setLife` of [longshot/actors](actors.md#writes).
+- An actor's health beyond its maximum at set-up (`actorLife`'s `where` by more than the type: a map, a placement).
 - **A reward's count**, and rewards for what the game does not keep as a placement's drop (a song, an NPC's gift).
 - Rules for other things than damage come as their places are found, each as a value the game applies.

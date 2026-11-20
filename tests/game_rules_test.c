@@ -26,16 +26,23 @@ static void put32(uint64_t a, uint32_t v) { memcpy(hos_guest_range(a, 4), &v, 4)
 static void put8(uint64_t a, uint8_t v) { *(uint8_t *)hos_guest_range(a, 1) = v; }
 
 /* ---- the table's host side (host/game/sites.c's place) ---- */
-volatile uint32_t hos_table_readers_rules_life;
+volatile uint32_t hos_table_readers_rules_life, hos_table_readers_rules_spawn;
 static int published;
+static int spawn_published;
 int hos_table_publish(const char *name, const void *table) {
+    if (!strcmp(name, "rules.spawn")) {
+        const void *old = __atomic_exchange_n(&hos_rules_spawn_table, table, __ATOMIC_SEQ_CST);
+        free((void *)old);
+        spawn_published++;
+        return 1;
+    }
     if (strcmp(name, "rules.life")) return 0;
     const void *old = __atomic_exchange_n(&hos_rules_life_table, table, __ATOMIC_SEQ_CST);
     free((void *)old);   /* (no reader here: the real one retires it until its readers are seen at 0) */
     published++;
     return 1;
 }
-int game_has(uint64_t fn) { return fn == GAME_RULES_LIFE_APPLY; }
+int game_has(uint64_t fn) { return fn == GAME_RULES_LIFE_APPLY || fn == GAME_RULES_LIFE_INIT; }
 
 /* the sites' inline C, as the lift emits it (tests/test_game_rules.py writes it) */
 #include "hooks_lines.h"
@@ -147,7 +154,7 @@ int main(void) {
     /* ---- the sites' C: nothing published, then a table, then none ---- */
     component(LINK, "Player", 12, 12, 0);
     component(ENEMY, "Enemy_Octorok", 8, 8, 1);
-    CHECK(game_rules_features() == 1);
+    CHECK(game_rules_features() == (GAME_RULES_DAMAGE | GAME_RULES_SPAWN));
     CHECK(!hos_rules_life_table);
     CHECK(hit_site(LINK, 12, 3) == 9 && hos_table_readers_rules_life == 0);
     GameLifeRule t[2] = {scale(GAME_RULE_TAKEN, 0.5), scale(GAME_RULE_DEALT, 2)};
@@ -202,6 +209,94 @@ int main(void) {
     CHECK(game_rules_life_set(NULL, 0) && published == 3 && !hos_rules_life_table);   /* taken back */
     CHECK(hit_site(LINK, 12, 3) == 9);
     CHECK(hos_rules_hit(LINK, 12, 3) == 3);   /* (no table: the game's hit for the Debug tab) */
-    puts("PASS: the damage rules' arithmetic, their table, and the sites' inline C over made-up life components");
+
+    /* ---- actors.damaged: while watched, a table even with no rule, and each lowering write noted after the rules ---- */
+    GameDamage d[8];
+    CHECK(!game_rules_damage_watching() && game_rules_damage_take(d, 8) == 0);
+    CHECK(game_rules_damage_watch(1) && game_rules_damage_watching() && hos_rules_life_table && published == 4);
+    put8(ENEMY + 0x1370, 1), put8(LINK + 0x1370, 0);
+    CHECK(hit_site(LINK, 12, 3) == 9);                       /* (no rule: the game's life, noted once for both passes) */
+    CHECK(hit_site(ENEMY, 8, 2) == 6);
+    CHECK(write_at(LINK, 12, 12, 0) == 12 && write_at(LINK, 8, 12, 0) == 12 && write_at(LINK, 14, 12, 0) == 12);
+    int n = game_rules_damage_take(d, 8);   /* (the same life, a heal and the clamp are not hits) */
+    CHECK(n == 2 && d[0].target == LINK && d[0].old == 12 && d[0].life == 9 && d[0].hit == 3 &&
+          d[0].from == GAME_RULE_FROM_OTHER);
+    CHECK(d[1].target == ENEMY && d[1].old == 8 && d[1].life == 6 && d[1].hit == 2 && d[1].from == GAME_RULE_FROM_PLAYER);
+    CHECK(game_rules_damage_take(d, 8) == 0);
+    /* a rule set while watched keeps the watch; the note is the hit after the rule, and the life it left */
+    GameLifeRule halved = scale(GAME_RULE_TAKEN, 0.5);
+    CHECK(game_rules_life_set(&halved, 1) && hos_rules_life_table);
+    CHECK(hit_site(LINK, 12, 4) == 10);
+    n = game_rules_damage_take(d, 8);
+    CHECK(n == 1 && d[0].hit == 2 && d[0].life == 10 && d[0].old == 12);
+    CHECK(hos_rules_hit(LINK, 12, 4) == 2);                  /* (the Debug tab's guard still gets the ruled hit) */
+    /* an unreadable type is noted all the same (the list names its actor, or leaves it out) */
+    memcpy(hos_guest_range(ENEMY + 0x8000 + 0x58, 4), "a b", 4);
+    CHECK(hit_site(ENEMY, 8, 3) == 5);
+    n = game_rules_damage_take(d, 8);
+    CHECK(n == 1 && d[0].target == ENEMY && d[0].hit == 3);
+    /* more than the ring holds between two takes: the newest 256, the oldest counted lost */
+    for (int i = 0; i < 300; i++) hit_site(i & 1 ? ENEMY + 0x20000 : ENEMY, 8, 1);
+    int total = 0;
+    while ((n = game_rules_damage_take(d, 8)) > 0) total += n;
+    CHECK(total == 256 && game_rules_damage_lost() == 44);
+    /* the watch off: the rules' table alone; with no rule, none */
+    CHECK(game_rules_damage_watch(0) && !game_rules_damage_watching() && hos_rules_life_table);
+    CHECK(game_rules_life_set(NULL, 0) && !hos_rules_life_table);
+    CHECK(game_rules_damage_watch(1) && hos_rules_life_table && game_rules_damage_watch(0) && !hos_rules_life_table);
+
+    /* ---- rules.actorLife: their own table; the maximum's store ruled, the life's held to it ---- */
+    memcpy(hos_guest_range(ENEMY + 0x8000 + 0x58, 14), "Enemy_Octorok", 14);
+    GameLifeRule sp[3] = {scale(GAME_RULE_SPAWN, 2), rule(GAME_RULE_SPAWN), scale(GAME_RULE_TAKEN, 0.5)};
+    sp[1].has_add = 1, sp[1].add = 1, sp[1].has_target = 1, sp[1].target_hash = keese;
+    CHECK(game_rules_spawn_max(sp, 3, octorok, 8) == 16 && game_rules_spawn_max(sp, 3, keese, 4) == 9);
+    CHECK(game_rules_spawn_max(sp, 1, 0, 8) == 16 && game_rules_spawn_max(&sp[1], 1, octorok, 8) == -1);
+    {   /* never below 1; min, max */
+        GameLifeRule z = scale(GAME_RULE_SPAWN, 0), m = rule(GAME_RULE_SPAWN);
+        CHECK(game_rules_spawn_max(&z, 1, octorok, 8) == 1);
+        m.has_max = 1, m.max = 5;
+        CHECK(game_rules_spawn_max(&m, 1, octorok, 8) == 5);
+    }
+    CHECK(game_rules_life_set(sp, 3) && hos_rules_spawn_table && spawn_published == 1 && hos_rules_life_table);
+    CHECK(hit_site(LINK, 12, 4) == 10);   /* (the damage rule still applies: its own table) */
+    game_rules_damage_take(d, 8);
+    {   /* the set-up's two stores, as the game makes them: the maximum, then the life (the default: loaded again from the
+           maximum's parameter, so the ruled one; or the placement's own) */
+        Ctx c;
+        memset(&c, 0, sizeof c);
+        c.x[19] = ENEMY, c.x[9] = ENEMY + 0x9100, c.x[8] = 8;
+        hook_init_max(&c);
+        CHECK(c.x[8] == 16 && c.x[19] == ENEMY && c.x[9] == ENEMY + 0x9100);
+        c.x[9] = ENEMY + 0x9000, c.x[8] = 16;
+        hook_init_life(&c);
+        CHECK(c.x[8] == 16);   /* (the default path: the new maximum) */
+        c.x[9] = ENEMY + 0x9100, c.x[8] = 8;
+        hook_init_max(&c);
+        c.x[9] = ENEMY + 0x9000, c.x[8] = 6;
+        hook_init_life(&c);
+        CHECK(c.x[8] == 6);    /* (the placement's own life, below: kept) */
+        GameLifeRule low = rule(GAME_RULE_SPAWN);
+        low.has_max = 1, low.max = 3;
+        CHECK(game_rules_life_set(&low, 1) && !hos_rules_life_table && hos_rules_spawn_table);
+        c.x[9] = ENEMY + 0x9100, c.x[8] = 8;
+        hook_init_max(&c);
+        CHECK(c.x[8] == 3);
+        c.x[9] = ENEMY + 0x9000, c.x[8] = 6;
+        hook_init_life(&c);
+        CHECK(c.x[8] == 3);    /* (above the new maximum: held to it) */
+        c.x[9] = ENEMY + 0x9000, c.x[8] = 6;
+        hook_init_life(&c);
+        CHECK(c.x[8] == 6);    /* (no maximum ruled just before on this thread: the game's) */
+        /* another cell than the component's (a torn record), and Link: the game's */
+        c.x[9] = ENEMY + 0x9000, c.x[8] = 8;
+        hook_init_max(&c);
+        CHECK(c.x[8] == 8);
+        c.x[19] = LINK, c.x[9] = LINK + 0x9100, c.x[8] = 12;
+        hook_init_max(&c);
+        CHECK(c.x[8] == 12);
+    }
+    CHECK(game_rules_life_set(NULL, 0) && !hos_rules_spawn_table && !hos_rules_life_table && spawn_published == 3);
+    CHECK(game_rules_life_set(NULL, 0) && spawn_published == 3);   /* (none before, none now: nothing published) */
+    puts("PASS: the damage rules' arithmetic, their table, and the sites' inline C over made-up life components; the damage notes; the actor-life rules");
     return 0;
 }

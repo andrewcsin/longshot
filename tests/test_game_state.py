@@ -2,8 +2,8 @@
 
 tests/game_state_test.c builds a GameDataMgr, EventMgr and Link's actor of its own in two bounded windows of guest
 memory and reads them through state.c and player.c as they are (with flags.c), compiled with a hos.h of this check's (the
-guest windows, a clock the test moves, the game's kind): the features (no time of day, velocity or wallet: the host
-knows none), the mode from the flags, EventMgr, a movie player and when Link was last updated (title, play, loading,
+guest windows, a clock the test moves, the game's kind): the features (the time of day from the world's clock, Link's
+velocity from his controller's body, the wallet from its flag), the mode from the flags, EventMgr, a movie player and when Link was last updated (title, play, loading,
 movie, paused, title again), Link present only while updated and his actor still his, a position that is not finite or
 past 1e6 m left out, the facing turned as the bridge's was, and every unreadable field left out, never a fault or a
 guess. Then, in the source, that the services hold no guest address the host did not already use, that Link's update
@@ -59,6 +59,10 @@ def source_checks():
     check("OOT_EVENTMGR_SLOT %sULL" % defs["GAME_EVENTMGR_SLOT"] in main_c, "EventMgr's slot is not hos_main.c's")
     check("recomp_load64(c, actor) != %sULL" % defs["GAME_PLAYER_VTABLE"] in main_c, "Link's vtable is not hos_oot_lift_player's")
     check("actor + %d" % int(defs["GAME_PLAYER_POS_AT"], 0) in main_c, "Link's position is not the one hos_main.c reads")
+    check("recomp_load64(c, %sULL)" % defs["GAME_WORLD_SLOT"] in block(main_c, "static void oot_set_time(Ctx *c, unsigned hour) {"),
+          "the world's holder is not the one oot_set_time reads")
+    check("0x806d2530ULL" in main_c and defs["GAME_PLAYER_CCT_METHOD"] == "0x806d2530",
+          "Link's controller's method is not the one the flight checks")
     lift = block(main_c, "void hos_oot_lift_player(Ctx *c, uint64_t actor) {")
     check("recomp_load64(c, actor + %d)" % int(defs["GAME_PLAYER_COMPONENTS_AT"], 0) in lift and
           "recomp_load64(c, components + 800)" in lift and "recomp_load64(c, movement + 24) != actor" in lift,

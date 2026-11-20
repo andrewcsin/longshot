@@ -18,7 +18,29 @@ static int64_t player_seen;
 unsigned game_player_features(void) {
     if (hos_game_is_mkw()) return 0;
     return GAME_PLAYER_PRESENT | GAME_PLAYER_POS | GAME_PLAYER_LIFE | GAME_PLAYER_MAX_LIFE | GAME_PLAYER_RUPEES |
-        GAME_PLAYER_FACING;
+        GAME_PLAYER_FACING | GAME_PLAYER_VEL | GAME_PLAYER_WALLET;
+}
+
+/* a pointer field to follow: read whole, 8-aligned, not 0 (a torn record's is anything) */
+static uint64_t ptr_at(uint64_t base, uint64_t off) {
+    uint64_t p = 0;
+    return game_peek_at(base, off, &p, 8) && !(p & 7) ? p : 0;
+}
+
+int game_player_vel(uint64_t actor, float vel[3]) {
+    static const unsigned chain[] = {0x50, 0x20, 0x10, 0x08};
+    uint64_t p = ptr_at(actor, GAME_PLAYER_COMPONENTS_AT), vtable, method = 0;
+    for (unsigned i = 0; i < sizeof chain / sizeof chain[0] && p; i++) p = ptr_at(p, chain[i]);
+    if (!p || !(vtable = ptr_at(p, 0)) || !game_peek_at(vtable, GAME_PLAYER_CCT_SLOT, &method, 8) ||
+        method != GAME_PLAYER_CCT_METHOD)
+        return 0;
+    const uint64_t body = ptr_at(p, GAME_PLAYER_CCT_BODY_AT);
+    float v[3];
+    if (!body || !game_peek_at(body, GAME_PLAYER_CCT_VELOCITY_AT, v, sizeof v)) return 0;
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(v[i]) || fabsf(v[i]) > 1e4f) return 0;
+    memcpy(vel, v, sizeof v);
+    return 1;
 }
 
 void game_player_seen(uint64_t actor) {
@@ -61,6 +83,8 @@ static uint64_t player_now(void) {
     return actor;
 }
 
+uint64_t game_player_actor(void) { return game_player_features() ? player_now() : 0; }
+
 int game_player_read(GamePlayer *p) {
     memset(p, 0, sizeof *p);
     if (!game_player_features()) return 0;
@@ -68,10 +92,13 @@ int game_player_read(GamePlayer *p) {
     p->present = actor != 0;
     p->have |= GAME_PLAYER_PRESENT;
     if (actor && game_player_pos(actor, p->pos)) p->have |= GAME_PLAYER_POS;
+    if (actor && game_player_vel(actor, p->vel)) p->have |= GAME_PLAYER_VEL;
     const uint64_t mgr = game_flags_mgr();
     if (game_player_facing(mgr, &p->facing)) p->have |= GAME_PLAYER_FACING;
     if (game_player_number(mgr, GAME_FLAG_LIFE, &p->life)) p->have |= GAME_PLAYER_LIFE;
     if (game_player_number(mgr, GAME_FLAG_MAX_LIFE, &p->max_life)) p->have |= GAME_PLAYER_MAX_LIFE;
     if (game_player_number(mgr, GAME_FLAG_RUPEES, &p->rupees)) p->have |= GAME_PLAYER_RUPEES;
+    if (game_player_number(mgr, GAME_FLAG_MAX_RUPEES, &p->wallet) && p->wallet > 0) p->have |= GAME_PLAYER_WALLET;
+    else p->wallet = 0;   /* (0 before the game sets it: not read) */
     return p->present;
 }

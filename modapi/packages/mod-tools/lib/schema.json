@@ -1,6 +1,6 @@
 {
  "generated": "modapi/generate.py from modapi/schema/*.toml; do not edit",
- "schemaSha256": "7b5a64024fa470797d9b4dc2594ccff5dcb3641e50f559c29857b64edab0b646",
+ "schemaSha256": "32f751c27d385f8548e0c71730b0bf9e1dbff6f1475b3a0efbf9893ec1f1f0be",
  "version": "0.1",
  "modules": [
   {
@@ -547,6 +547,10 @@
    "kind": "function"
   },
   {
+   "name": "actors.damaged",
+   "kind": "event"
+  },
+  {
    "name": "actors.died",
    "kind": "event"
   },
@@ -561,6 +565,10 @@
   {
    "name": "actors.lifted",
    "kind": "event"
+  },
+  {
+   "name": "actors.light",
+   "kind": "function"
   },
   {
    "name": "actors.list",
@@ -915,6 +923,10 @@
    "kind": "function"
   },
   {
+   "name": "player.setPosition",
+   "kind": "function"
+  },
+  {
    "name": "player.state",
    "kind": "function"
   },
@@ -957,6 +969,14 @@
   {
    "name": "rules",
    "kind": "namespace"
+  },
+  {
+   "name": "rules.actorLife",
+   "kind": "namespace"
+  },
+  {
+   "name": "rules.actorLife.add",
+   "kind": "function"
   },
   {
    "name": "rules.damageDealt",
@@ -1399,6 +1419,10 @@
     {
      "name": "setVisible",
      "path": "actors.setVisible"
+    },
+    {
+     "name": "light",
+     "path": "actors.light"
     }
    ],
    "dispose": null
@@ -2913,6 +2937,73 @@
    ]
   },
   {
+   "name": "ActorLifeWhere",
+   "options": true,
+   "fields": [
+    {
+     "name": "target",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorLifeRule",
+   "options": true,
+   "fields": [
+    {
+     "name": "scale",
+     "type": {
+      "kind": "number"
+     },
+     "feature": null
+    },
+    {
+     "name": "add",
+     "type": {
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "min",
+     "type": {
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "max",
+     "type": {
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "where",
+     "type": {
+      "kind": "record",
+      "name": "ActorLifeWhere"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
    "name": "RewardWhere",
    "options": true,
    "fields": [
@@ -3288,6 +3379,74 @@
       "of": {
        "kind": "record",
        "name": "Vec3"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "frame",
+     "type": {
+      "kind": "int"
+     },
+     "feature": null
+    }
+   ]
+  },
+  {
+   "name": "ActorDamage",
+   "options": false,
+   "fields": [
+    {
+     "name": "actor",
+     "type": {
+      "kind": "handle",
+      "name": "Actor"
+     },
+     "feature": null
+    },
+    {
+     "name": "key",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "type",
+     "type": {
+      "kind": "string"
+     },
+     "feature": null
+    },
+    {
+     "name": "amount",
+     "type": {
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "life",
+     "type": {
+      "kind": "unit",
+      "name": "QuarterHearts",
+      "of": {
+       "kind": "int"
+      }
+     },
+     "feature": null
+    },
+    {
+     "name": "sourceKind",
+     "type": {
+      "kind": "optional",
+      "of": {
+       "kind": "enum",
+       "name": "DamageSourceKind"
       }
      },
      "feature": null
@@ -4596,6 +4755,46 @@
       "PermissionError",
       "NotAvailableError",
       "WriteRefusedError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    },
+    {
+     "name": "setPosition",
+     "path": "player.setPosition",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "player.setPosition",
+     "params": [
+      {
+       "name": "position",
+       "type": {
+        "kind": "record",
+        "name": "Vec3"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "Vec3",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
      ],
      "interface": null,
      "handle": null,
@@ -6744,6 +6943,60 @@
    "events": []
   },
   {
+   "name": "rules.actorLife",
+   "module": "longshot/rules",
+   "parent": "rules",
+   "member": "actorLife",
+   "implements": null,
+   "constants": [],
+   "functions": [
+    {
+     "name": "add",
+     "path": "rules.actorLife.add",
+     "permission": "state.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "rules.actorLife.add",
+     "params": [
+      {
+       "name": "rule",
+       "type": {
+        "kind": "record",
+        "name": "ActorLifeRule"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": "ActorLifeRule",
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "handle",
+      "name": "Rule"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError",
+      "LimitError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": null,
+     "dispose": false
+    }
+   ],
+   "filters": [],
+   "events": []
+  },
+  {
    "name": "actors",
    "module": "longshot/actors",
    "parent": null,
@@ -7140,6 +7393,46 @@
      "handle": null,
      "method": "Actor",
      "dispose": false
+    },
+    {
+     "name": "light",
+     "path": "actors.light",
+     "permission": "actors.write",
+     "contexts": [
+      "mod"
+     ],
+     "feature": "actors.light",
+     "params": [
+      {
+       "name": "actor",
+       "type": {
+        "kind": "handle",
+        "name": "Actor"
+       },
+       "variadic": false,
+       "structured": false,
+       "record": null,
+       "optional": false
+      }
+     ],
+     "returns": {
+      "kind": "bool"
+     },
+     "async": false,
+     "callback": null,
+     "subscribes": false,
+     "cache": null,
+     "unknownName": null,
+     "throws": [
+      "ArgumentError",
+      "ContextError",
+      "PermissionError",
+      "NotAvailableError"
+     ],
+     "interface": null,
+     "handle": null,
+     "method": "Actor",
+     "dispose": false
     }
    ],
    "filters": [],
@@ -7176,6 +7469,18 @@
      "order": 7,
      "payload": "ActorEvent",
      "feature": "actors.died",
+     "scope": "all",
+     "filter": "ActorFilter",
+     "filterRequired": false
+    },
+    {
+     "name": "damaged",
+     "path": "actors.damaged",
+     "permission": "actors.read",
+     "phase": "acquire",
+     "order": 22,
+     "payload": "ActorDamage",
+     "feature": "actors.damaged",
      "scope": "all",
      "filter": "ActorFilter",
      "filterRequired": false

@@ -189,11 +189,18 @@ HOS_SITE(save_load, "save.load")
 
 /* The mods' damage rules: one table host/game/rules.c publishes (rules.lifeHit reads it inline) */
 HOS_TABLE(rules_life, "rules.life", hos_rules_life_table)
+/* ... and the actor-life rules (rules.actorLife): the other table host/game/rules.c publishes (rules.lifeInitMax and
+   rules.lifeInit read it inline) */
+HOS_TABLE(rules_spawn, "rules.spawn", hos_rules_spawn_table)
 
 /* The actors: host/game/actors.c, on while something watches the actors (game_actors_watch); and the mods' writes to
    actors, one table host/game/actors.c publishes while a write is pending (actors.write reads it inline) */
 HOS_SITE(actors_update, "actors.update")
 HOS_TABLE(actors_writes, "actors.writes", hos_actor_writes_table)
+
+/* The mods' lit bombs (actors.light): one table host/game/actors.c publishes for a few frames after a light
+   (actors.light reads it inline, at QueryShootableGetState's answer) */
+HOS_TABLE(actors_lights, "actors.lights", hos_actor_lights_table)
 
 /* The mods' rewards (what a placement gives): one table host/game/rewards.c publishes (rewards.drop and
    rewards.dropOther read it inline) */

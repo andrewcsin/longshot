@@ -14,6 +14,7 @@ unsigned game_actors_features(void) {
     if (hos_game_is_mkw() || !game_has(GAME_ACTOR_UPDATE)) return 0;
     const unsigned life = game_has(GAME_RULES_LIFE_APPLY) ? GAME_ACTORS_LIFE | GAME_ACTORS_WRITE_LIFE : 0;
     return GAME_ACTORS_LIST | life | (game_has(GAME_CCT_CHANGE_POSITION) ? GAME_ACTORS_WRITE_POS : 0) |
+           (game_has(GAME_QUERY_SHOOTABLE_STATE) ? GAME_ACTORS_LIGHT : 0) |
            (game_has(GAME_CCT_CHANGE_ROTATION) ? GAME_ACTORS_WRITE_ROT : 0) |
            (game_has(GAME_CCT_SET_VELOCITY) || game_has(GAME_BODY_SET_VELOCITY) ? GAME_ACTORS_WRITE_VEL : 0) |
            GAME_ACTORS_WRITE_SHOWN;   /* (a byte of the model controller this build's GameActor has: no function) */
@@ -376,6 +377,13 @@ const GameActor *game_actors_find(uint32_t id, uint32_t generation) {
     return e->used && e->a.generation == generation ? &e->a : NULL;
 }
 
+const GameActor *game_actors_by_life(uint64_t life_component) {
+    if (!life_component) return NULL;
+    for (int k = 0; k < norder; k++)   /* (a hit or two a frame: a walk of the list, no index) */
+        if (list[order[k]].used && list[order[k]].life == life_component) return &list[order[k]].a;
+    return NULL;
+}
+
 /* ---- writes (actors.h): queued on the main thread, made by the site actors.write on the actor's own thread ---- */
 
 /* the table the site reads (host/game/sites.def's HOS_TABLE line): NULL while no write is pending */
@@ -663,15 +671,19 @@ int game_actors_writes(const GameActorWrite *w, int n) {
        wins) */
     int queued = 0;
     for (int k = 0; k < n && w; k++) {
-        const GameActor *a = game_actors_find(w[k].id, w[k].generation);
-        uint64_t components = 0, life = 0;
-        if (!a || !w[k].what || (w[k].what & ~GAME_ACTOR_WRITE_ALL) ||
-            !(components = ptr_at(a->address, GAME_ACTOR_COMPONENTS_AT)))
+        /* (by its handle in the list, or, id 0, by the address host code holds: a GameActor there now) */
+        const GameActor *a = w[k].id ? game_actors_find(w[k].id, w[k].generation) : NULL;
+        uint64_t address = a ? a->address : 0, components = 0, life = 0, vtable = 0;
+        if (!w[k].id && w[k].address && !(w[k].address & 7) && game_peek(w[k].address, &vtable, 8) &&
+            vtable == GAME_ACTOR_VTABLE)
+            address = w[k].address;
+        if (!address || !w[k].what || (w[k].what & ~GAME_ACTOR_WRITE_ALL) ||
+            !(components = ptr_at(address, GAME_ACTOR_COMPONENTS_AT)))
             continue;
         life = ptr_at(components, GAME_ACTOR_LIFE_COMPONENT_AT);
         int slot = -1, free_slot = -1;
         for (int i = 0; i < GAME_ACTOR_WRITES_MAX && slot < 0; i++) {
-            if (pending[i].used && pending[i].e.actor == a->address && pending[i].e.components == components) slot = i;
+            if (pending[i].used && pending[i].e.actor == address && pending[i].e.components == components) slot = i;
             else if (!pending[i].used && free_slot < 0) free_slot = i;
         }
         if (slot < 0) {
@@ -679,7 +691,7 @@ int game_actors_writes(const GameActorWrite *w, int n) {
             slot = free_slot;
             memset(&pending[slot], 0, sizeof pending[slot]);
             pending[slot].used = 1, npending++;
-            pending[slot].e.actor = a->address, pending[slot].e.components = components, pending[slot].e.life = life;
+            pending[slot].e.actor = address, pending[slot].e.components = components, pending[slot].e.life = life;
             pending[slot].e.ticket = (uint32_t)slot;
             pending[slot].age = -1;
         }
@@ -730,4 +742,94 @@ int game_actors_writes(const GameActorWrite *w, int n) {
     }
     published = 1;
     return queued;
+}
+
+/* ---- lights (actors.h): the lit actors, published for a few frames ---- */
+
+/* the table the site reads (host/game/sites.def's HOS_TABLE line): NULL while nothing is lit */
+const void *volatile hos_actor_lights_table;
+
+typedef struct { uint64_t actor, components; } LightEntry;
+typedef struct {
+    uint32_t n, pad;
+    LightEntry e[];
+} LightTable;
+
+static struct { LightEntry e; int frames; } lit[GAME_ACTOR_LIGHTS_MAX];
+static int nlit, lights_dirty, lights_published;
+
+int game_actor_can_light(uint32_t id, uint32_t generation) {
+    const GameActor *a = game_actors_find(id, generation);
+    uint64_t vtable = 0;
+    if (!a || !(game_actors_features() & GAME_ACTORS_LIGHT) || !game_peek(a->address, &vtable, 8) ||
+        vtable != GAME_ACTOR_VTABLE)
+        return 0;
+    const uint64_t components = ptr_at(a->address, GAME_ACTOR_COMPONENTS_AT);
+    return components && ptr_at(components, GAME_ACTOR_SHOOTABLE_AT) != 0;
+}
+
+int game_actors_light(uint32_t id, uint32_t generation) {
+    if (!game_actor_can_light(id, generation)) return 0;
+    const GameActor *a = game_actors_find(id, generation);
+    const uint64_t components = ptr_at(a->address, GAME_ACTOR_COMPONENTS_AT);
+    int k = 0;
+    while (k < nlit && !(lit[k].e.actor == a->address && lit[k].e.components == components)) k++;
+    if (k == nlit) {
+        if (nlit >= GAME_ACTOR_LIGHTS_MAX) return 0;
+        lit[nlit].e.actor = a->address, lit[nlit].e.components = components;
+        nlit++;
+    }
+    lit[k].frames = GAME_ACTOR_LIGHT_FRAMES + 1;   /* (this frame's age is taken by the frame below) */
+    lights_dirty = 1;
+    return 1;
+}
+
+static int by_light(const void *a, const void *b) {
+    const uint64_t x = ((const LightEntry *)a)->actor, y = ((const LightEntry *)b)->actor;
+    return x < y ? -1 : x > y;
+}
+
+void game_actors_lights_frame(void) {
+    if (!nlit && !lights_published) return;
+    int k = 0;
+    for (int i = 0; i < nlit; i++)
+        if (--lit[i].frames > 0) lit[k++] = lit[i];
+        else lights_dirty = 1;
+    nlit = k;
+    if (!lights_dirty) return;
+    if (!nlit) {
+        if (lights_published && hos_table_publish("actors.lights", NULL)) lights_published = 0, lights_dirty = 0;
+        return;
+    }
+    LightTable *t = (LightTable *)malloc(sizeof *t + sizeof(LightEntry) * (size_t)nlit);
+    if (!t) return;   /* (out of memory: the table before stays, tried again next frame) */
+    t->n = (uint32_t)nlit, t->pad = 0;
+    for (int i = 0; i < nlit; i++) t->e[i] = lit[i].e;
+    qsort(t->e, t->n, sizeof t->e[0], by_light);
+    if (!hos_table_publish("actors.lights", t)) {
+        free(t);
+        return;
+    }
+    lights_published = 1, lights_dirty = 0;
+}
+
+uint32_t hos_actor_lights(Ctx *c, const void *table, uint64_t slot, uint32_t state) {
+    (void)c;
+    const LightTable *t = (const LightTable *)table;
+    if (!t || !t->n || slot < GAME_QUERY_ANSWER_AT) return state;
+    /* (the node's actor, as the query reads it: node +8 -> +8 -> +0x1f0; bounded reads) */
+    uint64_t p = ptr_at(slot - GAME_QUERY_ANSWER_AT, 8);
+    if (p) p = ptr_at(p, 8);
+    const uint64_t actor = p ? ptr_at(p, GAME_QUERY_NODE_ACTOR_AT) : 0;
+    if (!actor) return state;
+    uint32_t lo = 0, hi = t->n;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (t->e[mid].actor < actor) lo = mid + 1;
+        else hi = mid;
+    }
+    /* (still the actor it was lit for: its components where they were) */
+    if (lo >= t->n || t->e[lo].actor != actor || ptr_at(actor, GAME_ACTOR_COMPONENTS_AT) != t->e[lo].components)
+        return state;
+    return GAME_SHOOTABLE_LIT;
 }

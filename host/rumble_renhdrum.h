@@ -24,9 +24,10 @@ void rh_tick(int64_t now, int testing, int percent, int hd_haptics);
 void rh_ds_triggers(void *pad, int64_t now, int left_depth, int right_depth, int other_held);
 
 /* A DualSense on a cable: its four-channel sound card, matched to the pad, opened for one pad */
-int rh_usb_find(void *pad);        /* 1 when it is there */
-int rh_usb_open(void *pad);        /* 1 when it plays */
+int rh_usb_find(void *pad);        /* endpoint token, or -1 */
+int rh_usb_open(void *pad, int token); /* 1 when it plays */
 int rh_usb_alive(void);
+int rh_usb_restart_audio(void);     /* discard the shared stream's queued audio */
 void rh_usb_close(void);
 void *rh_usb_owner(void);
 /* (longshot) the controller speaker (host/pad_speaker.c) on the cable's stream: RH_SPEAKER_GAME, the game's sounds play on

@@ -752,7 +752,8 @@ static void pull2(void *p, uint8_t *out, int len) {   /* (SDL2: a device callbac
     const Pull *s = (const Pull *)p;
     s->pull(s->user, out, len);
 }
-void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16,
+static SRWLOCK audio_open_lock = SRWLOCK_INIT;
+void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames,
                         void (*pull)(void *user, uint8_t *out, int len), void *user) {
     uint32_t physical = 0xFFFFFFFFu;
     const char *name = NULL;
@@ -771,15 +772,20 @@ void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16,
     if (!ready) return NULL;
     const uint16_t format = s16 ? 0x8010 /* S16LE */ : 0x8120 /* F32LE */;   /* (both's numbers) */
     const char *env_samples = getenv("SDL_AUDIO_DEVICE_SAMPLE_FRAMES");
-    if (version == 3 && !env_samples) hos_sdl_hint("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "480");   /* (SDL2's device buffer below) */
     Pull *p = (Pull *)calloc(1, sizeof *p);
     if (!p) return NULL;
     p->pull = pull, p->user = user, p->frame = channels * (s16 ? 2 : 4);
     p->token = device, p->physical = physical, p->alive = 1;
     if (version == 3) {
         const struct { uint32_t format; int channels, freq; } spec = {format, channels, freq};
+        char samples[16];
+        snprintf(samples, sizeof samples, "%d", frames > 0 ? frames : 480);
+        AcquireSRWLockExclusive(&audio_open_lock);
+        if (!env_samples) hos_sdl_hint("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", samples);
         p->stream = CALL(void *(*)(uint32_t, const void *, void (*)(void *, void *, int, int), void *), OpenAudioDeviceStream)(
             physical, &spec, pull3, p);
+        if (!env_samples) hos_sdl_hint("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", NULL);
+        ReleaseSRWLockExclusive(&audio_open_lock);
         if (p->stream && CALL(_Bool (*)(void *), ResumeAudioStreamDevice)(p->stream)) return p;
         if (p->stream) ((void (*)(void *))playback.Destroy)(p->stream);
         free(p);
@@ -796,7 +802,7 @@ void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16,
     } want, have;
     memset(&want, 0, sizeof want);
     want.freq = freq, want.format = format, want.channels = (uint8_t)channels;
-    want.samples = (uint16_t)(env_samples && atoi(env_samples) > 0 ? atoi(env_samples) : 512);   /* (SDL2 asks for a power of two) */
+    want.samples = (uint16_t)(env_samples && atoi(env_samples) > 0 ? atoi(env_samples) : frames > 0 ? frames : 512);   /* (SDL2 asks for a power of two) */
     want.callback = pull2, want.userdata = p;
     /* (no changes allowed: SDL converts to what the device wants) */
     const uint32_t dev = CALL(uint32_t (*)(const char *, int, const void *, void *, int), OpenAudioDevice)(name, 0, &want, &have, 0);

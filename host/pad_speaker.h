@@ -42,3 +42,4 @@ int hos_pad_speaker_rumble_percent(void);
 /* The vibration's stream on a cabled DualSense (host/rumble_renhdrum.c), once its voice coils' channels are written: the
    speaker's two written into it (frames x 4 floats), while it carries them */
 void hos_pad_speaker_fill(float *out, int frames);
+int hos_pad_speaker_frames(void); /* requested SDL buffer size, or 0 for the default */

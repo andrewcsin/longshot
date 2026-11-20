@@ -53,7 +53,7 @@ static struct {
        that; a backend that would not open, and when to try it again; an Xbox pad's four motors as last sent */
     int8_t vib, vib_kind, wireless, vib_failed;
     int64_t vib_retry_ns, four_ns;
-    int usb_found;        /* its four-channel sound card was there at the last look */
+    int usb_token;        /* its four-channel sound card at the last look, or -1 */
     int64_t usb_next_look;
     uint16_t four[4];
     uint8_t hd_sent[HD_RUMBLE_PACKET_SIZE];
@@ -377,7 +377,7 @@ static void vib_choose(int i, int mode, int64_t now) {
     if (pads[i].vib == VIB_RH_DS_USB && !rh_usb_alive()) {
         hos_log("vibration: the DualSense's sound card went away: its motors until it is back");
         vib_leave(i, now);
-        pads[i].usb_found = 0, pads[i].usb_next_look = now + 2000000000LL;
+        pads[i].usb_token = -1, pads[i].usb_next_look = now + 2000000000LL;
     } else if (pads[i].vib == VIB_RH_DS_BT && !rh_bt_alive()) {
         vib_leave(i, now);
         pads[i].vib_failed = VIB_RH_DS_BT, pads[i].vib_retry_ns = now + 30000000000LL;
@@ -392,9 +392,9 @@ static void vib_choose(int i, int mode, int64_t now) {
         if (owner == gc) ds_usb = 1;
         else if (!owner && pads[i].wireless != 1) {
             if (now >= pads[i].usb_next_look) {
-                pads[i].usb_found = rh_usb_find(gc), pads[i].usb_next_look = now + 2000000000LL;
+                pads[i].usb_token = rh_usb_find(gc), pads[i].usb_next_look = now + 2000000000LL;
             }
-            ds_usb = pads[i].usb_found;
+            ds_usb = pads[i].usb_token >= 0;
         }
         owner = rh_bt_owner();
         ds_hid = owner == gc || (!owner && hos_sdl_hid_can() && *hos_sdl_pad_path(gc));
@@ -412,7 +412,7 @@ static void vib_choose(int i, int mode, int64_t now) {
     if (want == pads[i].vib) return;
     vib_leave(i, now);
     int ok = 1;
-    if (want == VIB_RH_DS_USB) ok = rh_usb_open(gc);
+    if (want == VIB_RH_DS_USB) ok = rh_usb_open(gc, pads[i].usb_token);
     else if (want == VIB_RH_DS_BT) ok = rh_bt_open(gc, hos_sdl_pad_path(gc));
     else if (want == VIB_RH_STEAM) ok = rh_steam_open(gc, hos_sdl_pad_path(gc), pads[i].product == VIB_STEAM_CABLE);
     else if (want == VIB_RH_XBOX || want == VIB_RH_SWITCH)
@@ -484,7 +484,7 @@ static void pads_poll(void) {
                 hd_open(slot, gc);
                 /* (longshot) what plays its vibration is chosen by the poll below (host/vibration.h) */
                 pads[slot].vib = -1, pads[slot].vib_failed = -1, pads[slot].vib_retry_ns = 0;
-                pads[slot].usb_found = 0, pads[slot].usb_next_look = 0;
+                pads[slot].usb_token = -1, pads[slot].usb_next_look = 0;
                 pads[slot].product = hos_sdl_pad_product(gc);
                 pads[slot].vib_kind = (int8_t)vibration_pad_kind(hos_sdl_load(), hos_sdl_pad_type(gc), hos_sdl_pad_name(gc),
                                                                  hos_sdl_pad_vendor(gc), pads[slot].product);

@@ -67,6 +67,7 @@ static int64_t retry_at;
 static double test_phase;
 static volatile LONG gate;             /* 1 while the poll or the shutdown holds the endpoint */
 static volatile LONG closing;          /* the game is closing: nothing opens again */
+static SRWLOCK ring_lock = SRWLOCK_INIT; /* route changes wait for both the writer and the pull */
 
 static int env_int(const char *name, int otherwise, int low, int high) {
     const char *v = getenv(name);
@@ -106,6 +107,7 @@ static int low_latency(void) {
     if (on < 0) on = env_int("HOS_PAD_SPEAKER_LOW_LATENCY", 1, 0, 1);
     return on;
 }
+int hos_pad_speaker_frames(void) { return low_latency() ? 256 : 0; }
 
 static void settings(void) {
     int rx_option(int id, int otherwise);   /* host/rx_backend.c */
@@ -215,23 +217,26 @@ static LONG fill_n;
 static uint32_t ring_fill(void) { return (uint32_t)ring_w - (uint32_t)ring_r; }
 
 void hos_pad_speaker_write(const float *mono, int frames) {
-    if (!stream_on || route_all) return;
+    AcquireSRWLockExclusive(&ring_lock);
+    if (!stream_on || route_all) { ReleaseSRWLockExclusive(&ring_lock); return; }
     uint32_t w = (uint32_t)ring_w;
-    if (w - (uint32_t)ring_r + (uint32_t)frames > RING) return;   /* (the pull stopped: its samples would only be old ones later) */
+    if (w - (uint32_t)ring_r + (uint32_t)frames > RING) { ReleaseSRWLockExclusive(&ring_lock); return; }
     const float scale = route_hp ? 1.0f : speaker_scale();   /* (headphones: the mixer's level, the pad's own volume sets it) */
     for (int i = 0; i < frames; i++) {
         float *f = ring[(w + (uint32_t)i) & (RING - 1)];
         f[0] = f[1] = shape_sample(mono[i] * scale);
     }
     InterlockedExchange((volatile LONG *)&ring_w, (LONG)(w + (uint32_t)frames));
+    ReleaseSRWLockExclusive(&ring_lock);
 }
 
 /* The whole game's mix for the headphones (the output thread, after the player's volume): its two sides, or a 5.1 mix
    folded down as nn_audio.c folds it for stereo speakers. */
 void hos_pad_speaker_write_stereo(const int16_t *pcm, int frames, int channels) {
-    if (!stream_on || !route_all) return;
+    AcquireSRWLockExclusive(&ring_lock);
+    if (!stream_on || !route_all) { ReleaseSRWLockExclusive(&ring_lock); return; }
     uint32_t w = (uint32_t)ring_w;
-    if (w - (uint32_t)ring_r + (uint32_t)frames > RING) return;
+    if (w - (uint32_t)ring_r + (uint32_t)frames > RING) { ReleaseSRWLockExclusive(&ring_lock); return; }
     for (int i = 0; i < frames; i++) {
         const int16_t *p = pcm + (size_t)i * channels;
         float l = p[0] / 32768.0f, r = channels > 1 ? p[1] / 32768.0f : l;
@@ -244,6 +249,7 @@ void hos_pad_speaker_write_stereo(const int16_t *pcm, int frames, int channels) 
         f[1] = r > 1.0f ? 1.0f : r < -1.0f ? -1.0f : r;
     }
     InterlockedExchange((volatile LONG *)&ring_w, (LONG)(w + (uint32_t)frames));
+    ReleaseSRWLockExclusive(&ring_lock);
 }
 
 /* A stream's thread: frames x 4 floats, the game's sounds added to the speaker's two channels, never over them (on the
@@ -303,11 +309,15 @@ static void speaker_pull(void *user, uint8_t *bytes, int len) {
     float *out = (float *)bytes;
     const int frames = len / (int)(4 * sizeof(float));
     memset(out, 0, (size_t)frames * 4 * sizeof(float));
-    speaker_fill(out, frames);
+    AcquireSRWLockExclusive(&ring_lock);
+    if (stream_on) speaker_fill(out, frames);
+    ReleaseSRWLockExclusive(&ring_lock);
 }
 /* the vibration's stream (host/rumble_renhdrum.c usb_pull), after it wrote its four channels */
 void hos_pad_speaker_fill(float *out, int frames) {
+    AcquireSRWLockExclusive(&ring_lock);
     if (stream_on && riding) speaker_fill(out, frames);
+    ReleaseSRWLockExclusive(&ring_lock);
 }
 
 /* ---- the pad's output path: its "effects" block, as SDL's PS5 driver sends it (47 bytes) ---- */
@@ -367,7 +377,14 @@ static int pad_route_own(void *pad, int to) {
    the third and fourth channels) when it plays the pad, and the speaker's first two ride on it (hos_pad_speaker_fill);
    else our own, opened here, its last two silent. When the vibration opens its stream ours goes, and when it lets its go
    ours opens again, within a second. */
-static int vibration_stream(void *pad) { return pad && rh_usb_owner() == pad && rh_usb_alive(); }
+static int vibration_stream(void *pad) {
+    if (!pad || rh_usb_owner() != pad || !rh_usb_alive()) return 0;
+#ifndef _WIN32
+    return hos_sdl_pad_audio_endpoint(pad) >= 0;
+#else
+    return 1;
+#endif
+}
 
 static void close_endpoint(const char *why) {
     if (!stream && !riding) return;
@@ -400,9 +417,11 @@ static void headphones(void *pad) {
 }
 
 static void start(void *pad, int to, void *own, const char *how) {
+    AcquireSRWLockExclusive(&ring_lock);
     InterlockedExchange((volatile LONG *)&ring_r, ring_w);
     InterlockedExchange(&primed, 0);
     shape_reset();   /* (the mixer writes nothing while nothing plays) */
+    ReleaseSRWLockExclusive(&ring_lock);
     stream = own, stream_pad = pad;
     InterlockedExchange(&riding, own == NULL);
     InterlockedExchange(&route_all, all_route());
@@ -421,8 +440,28 @@ static void speaker_pad(void *pad, int wired) {
     const int playing = stream || riding;
     if (playing && pad && pad == stream_pad && wanted() &&
         (to != stream_to || all_route() != route_all || (to == TO_HEADPHONES && hp_volume != hp_volume_was))) {
+        AcquireSRWLockExclusive(&ring_lock);
         InterlockedExchange(&stream_on, 0);
+        InterlockedExchange((volatile LONG *)&ring_r, ring_w);
+        InterlockedExchange(&primed, 0);
+        shape_reset();
         InterlockedExchange(&route_all, all_route());   /* (plugged, pulled, or the menu's rows moved: the pad told again) */
+        ReleaseSRWLockExclusive(&ring_lock);
+        /* Closing the SDL stream also discards samples already pulled from the ring. */
+        if (riding) {
+            if (!rh_usb_restart_audio()) {
+                pad_route(pad, to);
+                close_endpoint("the vibration stream would not reopen");
+                return;
+            }
+        } else {
+            hos_sdl_audio_close(stream);
+            stream = NULL;
+            const int device = hos_sdl_pad_audio_endpoint(pad);
+            if (device >= 0)
+                stream = hos_sdl_audio_open((unsigned)device, HOS_PAD_SPEAKER_RATE, 4, 0, hos_pad_speaker_frames(), speaker_pull, NULL);
+            if (!stream) { pad_route(pad, to); return; }
+        }
         if (!pad_route(pad, to)) { close_endpoint("output report rejected"); return; }
         stream_to = to;
         InterlockedExchange(&stream_on, 1);
@@ -467,10 +506,8 @@ static void speaker_pad(void *pad, int wired) {
         if (!said++) hos_log("pad speaker: no matching four-channel audio endpoint for the DualSense");
         return;
     }
-    /* SDL asks for 1024 frames at a time by default (21 ms); 256 lets the ring be short. Set for this open only. */
-    if (low_latency()) hos_sdl_hint("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", "256");
-    void *s = hos_sdl_audio_open(device, HOS_PAD_SPEAKER_RATE, 4, 0, speaker_pull, NULL);
-    if (low_latency()) hos_sdl_hint("SDL_AUDIO_DEVICE_SAMPLE_FRAMES", NULL);
+    /* 256 frames lets the ring be short; the SDL opener respects an explicit override. */
+    void *s = hos_sdl_audio_open(device, HOS_PAD_SPEAKER_RATE, 4, 0, hos_pad_speaker_frames(), speaker_pull, NULL);
     if (!s) {
         if (!said++) hos_log("pad speaker: the DualSense's audio endpoint would not open");
         return;

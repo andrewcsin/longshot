@@ -339,7 +339,7 @@ static void usb_pull(void *user, uint8_t *out, int len) {   /* (the sound card's
     hos_pad_speaker_fill(f, frames);
 }
 int rh_usb_find(void *pad) {
-    if (!rh_ok) return 0;
+    if (!rh_ok) return -1;
     int found = hos_sdl_pad_audio_endpoint(pad);
     static int said = -2;   /* (said when it changes, not at every look) */
     if (found != said) {
@@ -347,11 +347,11 @@ int rh_usb_find(void *pad) {
         hos_log(found >= 0 ? "vibration: the DualSense's four-channel sound card is there"
                            : "vibration: no matching four-channel sound card for the DualSense");
     }
-    usb_token = found;
-    return found >= 0;
+    return found;
 }
-int rh_usb_open(void *pad) {
-    if (!rh_ok || usb_token < 0) return 0;
+int rh_usb_open(void *pad, int token) {
+    if (!rh_ok || token < 0) return 0;
+    if (hos_sdl_pad_audio_endpoint(pad) != token) return 0;
     AcquireSRWLockExclusive(&life);
     int ok = 0;
     if (!closed && !usb_pad) {
@@ -360,9 +360,9 @@ int rh_usb_open(void *pad) {
             AcquireSRWLockExclusive(&lk);
             usb_dsp = dsp;
             ReleaseSRWLockExclusive(&lk);
-            usb_stream = hos_sdl_audio_open((unsigned)usb_token, 48000, 4, 0, usb_pull, NULL);
+            usb_stream = hos_sdl_audio_open((unsigned)token, 48000, 4, 0, hos_pad_speaker_frames(), usb_pull, NULL);
             if (usb_stream) {
-                usb_pad = pad, ok = 1;
+                usb_pad = pad, usb_token = token, ok = 1;
                 hos_log("vibration: the DualSense's voice coils on its cable (48 kHz, four channels)");
                 usb_spk_want = RH_SPEAKER_NONE, usb_spk_open = 0, usb_spk_told_gain = -1;   /* (the speaker asks again) */
                 if (hd_on) usb_hd_set(1);
@@ -379,12 +379,22 @@ int rh_usb_open(void *pad) {
     return ok;
 }
 int rh_usb_alive(void) { return usb_stream && hos_sdl_audio_alive(usb_stream); }
+int rh_usb_restart_audio(void) {
+    AcquireSRWLockExclusive(&life);
+    if (usb_stream) {
+        hos_sdl_audio_close(usb_stream);
+        usb_stream = hos_sdl_audio_open((unsigned)usb_token, 48000, 4, 0, hos_pad_speaker_frames(), usb_pull, NULL);
+    }
+    int ok = usb_stream != NULL;
+    ReleaseSRWLockExclusive(&life);
+    return ok;
+}
 static void usb_close_locked(void) {   /* (life held) */
     usb_spk_want = RH_SPEAKER_NONE;   /* (longshot: the controller speaker's wish ends with the stream) */
     usb_hd_set(0);   /* (the speaker given back and the triggers released, while the pad is still open) */
     usb_speaker_sync();   /* (given back also when only the controller speaker had it open) */
     void *stream = usb_stream;
-    usb_stream = NULL, usb_pad = NULL;
+    usb_stream = NULL, usb_pad = NULL, usb_token = -1;
     if (stream) hos_sdl_audio_close(stream);   /* (waits for its callback, which takes lk: lk is not held here) */
     AcquireSRWLockExclusive(&lk);
     RenHdcDualSenseDsp *dsp = usb_dsp;

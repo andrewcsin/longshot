@@ -26,7 +26,6 @@ int rx_option(int id, int otherwise) {
 static int pad_headphones = -1;   /* (what the made-up pad's report says: -1 nothing) */
 int hos_sdl_pad_headphones(void *pad) { (void)pad; return pad_headphones; }
 
-static int hint_frames;   /* (SDL_AUDIO_DEVICE_SAMPLE_FRAMES while an open runs: set for it, cleared after) */
 static int endpoints = 1, endpoint_channels = 4, alive = 1, opened, closed, open_fails;
 static void *unmatched_pad;
 static const char *endpoint_name = "Speakers (DualSense Wireless Controller)";
@@ -45,8 +44,8 @@ int hos_sdl_output_info(int index, char *id, int id_capacity, char *name, int na
 int hos_sdl_output_channels(int index) { return index == 0 ? 2 : endpoint_channels; }
 int hos_sdl_output_resolve(const char *id) { return !strcmp(id, "pad") ? 9 : 7; }
 int hos_sdl_pad_audio_endpoint(void *pad) { return pad && pad != unmatched_pad && endpoints && endpoint_channels >= 4 ? 9 : -1; }
-void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, void (*p)(void *user, uint8_t *out, int len), void *user) {
-    CHECK(device == 9 && freq == 48000 && channels == 4 && !s16 && !user && hint_frames == (getenv("HOS_PAD_SPEAKER_LOW_LATENCY") ? 0 : 256));
+void *hos_sdl_audio_open(unsigned device, int freq, int channels, int s16, int frames, void (*p)(void *user, uint8_t *out, int len), void *user) {
+    CHECK(device == 9 && freq == 48000 && channels == 4 && !s16 && !user && frames == (getenv("HOS_PAD_SPEAKER_LOW_LATENCY") ? 0 : 256));
     if (open_fails) return NULL;
     pull = p, opened++;
     return &opened;
@@ -58,12 +57,9 @@ static void *vib_owner;
 static int vib_alive = 1;
 void *rh_usb_owner(void) { return vib_owner; }
 int rh_usb_alive(void) { return vib_alive; }
+int rh_usb_restart_audio(void) { return vib_alive; }
 static int vib_want = -1, vib_gain = -1;   /* (what the speaker last asked of the vibration's stream: RenHDrum's to open) */
 int rh_usb_speaker(int want, int gain) { vib_want = want, vib_gain = gain; return 1; }
-void hos_sdl_hint(const char *name, const char *value) {
-    CHECK(!strcmp(name, "SDL_AUDIO_DEVICE_SAMPLE_FRAMES"));
-    hint_frames = value ? atoi(value) : 0;
-}
 int hos_sdl_pad_effect(void *pad, const void *data, int size) {
     CHECK(size <= (int)sizeof report);
     memcpy(report, data, (size_t)size), report_size = size, report_pad = pad, reports++;
@@ -335,6 +331,13 @@ int main(int argc, char **argv) {
     CHECK(hos_pad_speaker_rumble_percent() == 100);
     hos_pad_speaker_ocarina_seen();
     CHECK(hos_pad_speaker_rumble_percent() == 100);   /* (no speaker playing: the rumble as it is) */
+    /* Unplug while full-mix samples are queued: none may reach the speaker. */
+    CHECK(fill_now() > 0);
+    pad_headphones = 0; reports = 0; second(); hos_pad_speaker_pad(&pad_a, 1);
+    CHECK(hos_pad_speaker_active() && fill_now() == 0 && !primed);
+    play(480);
+    CHECK(peak(0, 480) == 0);
+    pad_headphones = 1; second(); hos_pad_speaker_pad(&pad_a, 1);
     /* the headphone volume moved: told again */
     menu_headphone_volume = 40; reports = 0; second(); hos_pad_speaker_pad(&pad_a, 1);
     CHECK(reports == 1 && report[4] == 0x7f * 40 / 100);
@@ -352,7 +355,7 @@ int main(int argc, char **argv) {
     CHECK(reports == 0 && hos_pad_speaker_active() && !hos_pad_speaker_headphones_all());
     pad_headphones = 0; menu_headphones = -1; second(); hos_pad_speaker_pad(&pad_a, 1);
     CHECK(reports == 0);
-    reports = 1;   /* (as the speaker's one report left it, for the counts below) */
+    reports = 1; opened = 1; closed = 0;   /* (the current stream, for the counts below) */
 
     /* the cable is pulled (the pad is on Bluetooth now): the jack gets its sound back and the endpoint closes */
     second(); hos_pad_speaker_pad(&pad_a, 0);

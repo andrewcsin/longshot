@@ -22,7 +22,8 @@ spawned.on((e) => log.info(`a Big Octo appeared (${e.key})`), { type: "Enemy_Big
 
 /** The enemies with health, as this frame's snapshots: what the HUD shows, compared by value between frames. */
 function enemies() {
-  return list().filter((a) => ENEMY.test(a.type) && a.life !== null && a.life > 0)
+  // (the host keeps the enemies only, before any object is made; health is the script's to look at)
+  return list({ typePrefix: "Enemy_" }).filter((a) => a.life !== null && a.life > 0)
     .slice(0, SHOWN)
     .map((a) => ({ key: a.key, type: a.type.slice(6), life: a.life, maxLife: a.maxLife }));
 }

@@ -34,6 +34,8 @@ For script mod authors:
   restart instead.
 - [Dev mode](dev.md): `HOS_MODS_DEV=1`, a folder mod reloaded when its files change, `dev.keep`, the dev overlay, and
   timers.
+- [The tools](tools.md): `longshot-mod dev` (the loop with the game), `lint`, `add` (another mod as a dependency),
+  `publish` (a release, ready for the portal) and `sites port` (an unsafe mod's sites in another game build).
 - [Input](input.md): the controller (`longshot/input`): actions from keybind settings, the pad as the game reads it, a
   filter on what the game reads, timed presses, rumble, and the mouse for a mod's own window or camera.
 - [Camera](camera.md): the camera (`longshot/camera`): its view each frame, an override under the claim `camera`, and

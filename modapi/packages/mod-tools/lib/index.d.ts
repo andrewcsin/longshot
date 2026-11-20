@@ -554,3 +554,21 @@ export declare class ApiError extends Error {
 export declare function envTypes(requires: readonly string[]): string;
 /** Writes <modDir>/longshot-env.d.ts from its mod.json's "requires". */
 export declare function writeEnvTypes(modDir: string): { file: string; warnings: string[] };
+
+type Print = { print?: (line: string) => void };
+/** longshot-mod lint: 1 when it found a problem. */
+export declare function lint(options?: { modDir?: string } & Print): number;
+/** What lint found: "not ok" lines (errors), warnings, hints, and what passed. */
+export declare function lintMod(modDir: string): { errors: string[]; warnings: string[]; hints: string[]; oks: string[]; manifest: Manifest | null };
+/** longshot-mod dev; with once, one round (build, types, copy) and its exit code. */
+export declare function dev(options?: { modDir?: string; game?: string; mods?: string; once?: boolean; types?: boolean;
+  reload?: boolean; log?: boolean; signal?: AbortSignal } & Print): Promise<number>;
+/** longshot-mod add <spec>: the dependency from a registry (a local index until the portal exists). */
+export declare function add(options: { spec: string; modDir?: string; registry?: string; optional?: boolean; hidden?: boolean } & Print): Promise<number>;
+/** longshot-mod publish: lint, pack and the release record; the upload is refused until the portal exists. */
+export declare function publish(options?: { modDir?: string; dryRun?: boolean; registry?: string; out?: string } & Print): Promise<number>;
+/** longshot-mod sites port: nx2/mod_sites_port.py of a Longshot checkout, run with Python. */
+export declare function sitesPort(options: { modDir?: string; to: string; from?: string; write?: boolean; json?: boolean; longshot?: string } & Print): number;
+/** The portal's network side, for when it exists (M12): both throw PortalNotThereError today. */
+export declare function portalFetch(url: string): Promise<Uint8Array>;
+export declare function portalUpload(release: object, packagePath: string): Promise<{ url: string }>;

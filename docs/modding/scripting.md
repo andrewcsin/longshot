@@ -322,8 +322,9 @@ for the network (`game.net.server`: [the network](net.md)) are there; the settin
 
 ## The dev loop
 
-Today the loop is: edit, `longshot-mod test` (and your editor's red marks, or `longshot-mod check`), then
-`longshot-mod build` to try it in the game, and `longshot-mod pack` to share it.
+The loop is: edit, `longshot-mod test` (and your editor's red marks, or `longshot-mod check`), `longshot-mod dev`
+beside a game in dev mode to try it there, `longshot-mod lint` before you share it, and `longshot-mod pack` (or
+`publish`) to share it.
 
 | Command | Does |
 |---|---|
@@ -331,19 +332,22 @@ Today the loop is: edit, `longshot-mod test` (and your editor's red marks, or `l
 | `longshot-mod test [folder] [--filter TEXT] [--echo]` | The tests in the fake game, TypeScript compiled on the fly |
 | `longshot-mod check [folder]` | `mod.json` and its entry, then `tsc --noEmit` with the mod's `typescript` |
 | `longshot-mod pack [folder] [--out FILE] [--with-source] [--no-build]` | Builds a TypeScript mod, then packs `<owner>.<name>_<version>.lsmod` |
+| `longshot-mod dev [folder] --game DIR` | Watches, builds, checks types and copies the mod into the game's `mods` folder, where dev mode reloads it ([the tools](tools.md#dev)) |
+| `longshot-mod lint [folder]` | The manifest, the permissions the code uses against those it declares, `mod:` imports, the game's own files, budget hints ([the tools](tools.md#lint)) |
+| `longshot-mod add <owner/name> [folder]` | Another mod as a dependency, with its types ([the tools](tools.md#add)) |
+| `longshot-mod publish [folder] [--dry-run]` | Lint, pack and the release record; the upload waits for the portal ([the tools](tools.md#publish)) |
+| `longshot-mod sites port [folder] --to IMAGE` | An unsafe mod's own hook sites found again in another game build ([the tools](tools.md#sites-port)) |
 
 `longshot-mod pack` puts in `mod.json`, `dist/` and the mod's other files (assets, README, LICENSE), and leaves out
-`src/` (unless `--with-source`), `test/`, `node_modules/`, dot files, `package.json` and its lock files, and
-`tsconfig.json`. It checks every name against the rules of the game's archive reader ([packages](packages.md#what-the-reader-checks))
+`src/` (unless `--with-source`), `test/`, `node_modules/`, dot files, `package.json` and its lock files,
+`tsconfig.json`, and what `longshot-mod add` writes for you (`types/`, `longshot-lock.json`). It checks every name against the rules of the game's archive reader ([packages](packages.md#what-the-reader-checks))
 and that the entry is in the package before it writes anything, and writes a plain zip (deflate, UTF-8 names, no time
 stamps, so the same files make the same package).
 
 In the game, [dev mode](dev.md) (`HOS_MODS_DEV=1`) reloads a folder mod when its files change, keeps what you ask it to
-across the reload (`dev.keep`), and shows each mod's frame time, heap and faults (F8). Planned, not yet there:
-`longshot-mod dev` will watch your files, type-check and build into the game's `mods` folder, with errors and logs
-streamed back to the terminal; `longshot-mod lint` will
-compare the permissions your code uses with those it declares. The game does not read source maps yet, so the build
-writes none.
+across the reload (`dev.keep`), and shows each mod's frame time, heap and faults (F8); `longshot-mod dev` is the other
+half of that loop, and prints the game's log lines that name your mod. The game does not read source maps yet, so the
+build writes none.
 
 ## The API
 

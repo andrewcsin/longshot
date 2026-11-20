@@ -130,7 +130,7 @@ built yet; until they are, saying what your mod changes is up to you.
 Every write is recorded, taken or refused. In the game, the log has the first write each mod makes at info level
 (`mod runtime: <id>: changed the game (state.write; later writes at debug): player.set PlayerStatus.CurrentRupee
 10 -> 15`, logged when it is made, after update), so a bug report shows a mod wrote, and every write after it at debug
-level; the host keeps the last 64 for dev mode (`longshot-mod dev`, when it exists). In the fake game, `game.writes`
+level; the host keeps the last 64 for dev mode. In the fake game, `game.writes`
 has every attempt the test made happen, `result` `"ok"` (taken), `"later"` (not in play: `false`) or the error's name:
 
 ```js

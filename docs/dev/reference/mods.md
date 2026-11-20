@@ -176,6 +176,14 @@ Accepting keeps the hash of the mod's code (`accepted`, above); a new version of
 asks again. So for an author: every release of a code mod is asked about once by each player, and a file the mod
 changes that is not code (its `romfs`, a readme in `exefs`) does not ask again.
 
+A manifest mod's own hook sites (`sites.toml` beside its `mod.json`, with `hooks.unsafe`: the unsafe tier,
+[docs/modding/unsafe.md](../../modding/unsafe.md)) are its code the same way: `host/mods.c` hashes the file as a code
+file named `sites.toml` (`nx2/mod_sites.py` `code_hash` the same), the mod asks before it is turned on, and the build
+takes its sites only as accepted, on or off. The build writes `mod_sites.txt` into the game folder (a line a site: mod,
+hash, site, slot, thread, shape, at, can_return, rule, args, note; `*` for a mod left out whole), which the game reads
+(`host/modapi/hooks.c`) to hold back whole a mod whose sites it was not built with ("waits for a build") or could not
+place ("not available for your game version").
+
 A code module of a mod that is not accepted is not read at all by the build (`unaccepted`). One that is
 accepted is read by the build (`nx2/exefs_modules.py`) within bounds, so that a broken or hostile file is left out
 with a note in `exefs_patches.txt` instead of making the build allocate gigabytes, run for ever or stop: the file at

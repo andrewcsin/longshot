@@ -1,0 +1,16 @@
+# Site Event's own hook site (docs/modding/unsafe.md, the format: docs/dev/reference/hooks.md). One worker-thread event
+# at the entry of the function a text pane's letter animation steps in: the build finds it by the signature, in any game
+# build where those words are there once, and checks it against `builds` where the player's build is listed. Only names,
+# an offset and two instruction words, as every site table holds.
+format = 1
+
+[[site]]
+name = "letterStep"
+doc = "A text pane's letter animation is about to step (its function's entry)"
+at = "entry"
+signature_offset = 0x28
+signature = "910643fd 3941c408"   # (add x29, sp, #0x190; ldrb w8, [x0, #0x71]: after the frame is made, its first load)
+shape = "event"
+thread = "worker"                 # (the text panes step on the game's job threads: told at the next frame)
+args = ["x0:ptr:anim"]
+builds = { e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348 = "f_80b1e140" }

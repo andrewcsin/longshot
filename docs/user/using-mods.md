@@ -172,6 +172,12 @@ mod whose warning you have not accepted stays off and is not listed until you ac
 
 A patch made for another version of the game is left out, and the tab says so.
 
+**Unsafe mods.** A script mod that reads or writes the game's memory, reads its files, or hooks the game's code at places
+of its own (a `sites.toml` in its folder) is marked **Unsafe** on the Mods tab: "full access to the running game, only
+for mods you trust". One with its own hook sites asks for your acceptance like a patch, and goes in at the next build
+("Rebuild for mods"); until then it waits, and on a game version where its sites are not found it says "not available
+for your game version". [Unsafe mods](../modding/unsafe.md) says what each permission lets such a mod do.
+
 **Cheats** in a mod's `cheats` folder (Atmosphere's text format) are listed under the mod on the Mods tab and
 switched there, at once. Cheats that change the game's code are not supported and are listed as such.
 

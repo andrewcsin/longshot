@@ -310,6 +310,40 @@ The hook itself:
 - **The lift key** holds every table's hash (`nx2/make_game.py` `lift_key`): a table changed translates the game again,
   the same tables do not, and a change to `host/game/` alone only compiles the host again.
 
+## A mod's own sites (the unsafe tier)
+
+A manifest mod may declare sites of its own in a `sites.toml` beside its `mod.json` (with the permission `hooks.unsafe`;
+for authors: [docs/modding/unsafe.md](../../modding/unsafe.md)): the same rows, found and hooked by the same compiler, in
+`nx2/mod_sites.py`, after the game's own table (`nx2/hooks.py` `apply` calls it in the lift).
+
+- **Found by signature in any build.** No `function`: a mod names its function per build in `builds` (`{ <build id> =
+  "f_..." }`), which checks the signature where the player's build is listed and picks among several places. A site
+  found nowhere, or several times and not settled, **leaves its whole mod out**, not the build: the mod is "not
+  available for your game version", as the spec's 8.3 asks.
+- **Slots, not lines of `sites.def`.** The host is compiled before any mod is known, so a mod's site is slot k of
+  `host/game/modsites.h`'s arrays: `if (hos_modsite_on[k]) hos_modsite_call(c, k);`, and a data rule reads
+  `hos_modsite_value[k]` (the template's C with its value declared as the whole array, `nx2/hooks.py` `line`). 256 slots,
+  given in the list's order; one byte load and a predicted branch when off, as an engine site. `hos_modsite_call` reads the
+  site's arguments by register and type, hands them to the script runtime's handler (`host/modapi/hooks.c`) and writes
+  back what a filter changed, registers only.
+- **Who may change the outcome, kept for mods too** ([above](#who-may-change-the-outcome)): `nx2/mod_sites.py`
+  `check_mod_site` allows the forms `entry`, `return`, `after`, `before`, `branch` and `allow` (`replace` and `jump` are the
+  engine's); a `worker` site is an `event` (recorded, told at the next frame) or a `data` rule (`mul_f32`, `scale_f32` over
+  its slot's value), never a filter, a branch, an allow or a `can_return`. At run time the handler calls a script only at a
+  `serial` site reached on the main thread, and only while no script is running; every other visit is recorded.
+- **Placed whole or not at all.** `apply` takes a snapshot of the lift's tables before a mod's sites and puts it back when
+  one of them does not fit (`place` stops on it), so a refused mod leaves nothing behind, and the mods after it take the
+  slots.
+- **Taken only as accepted.** `collect` (make_game.py) takes a mod whose `sites.toml`'s hash is its entry's `accepted` in
+  mods.json (the M0 rule for code), on or off; the lift's key holds `OOT_MOD_SITES_SHA1`, the taken mods' ids, hashes and
+  tables. None taken: no file, no key, and the lift writes exactly what it wrote without this (parity gate 1).
+- **What happened** goes to `mod_sites.txt` in the image folder and then the game folder (a line a site, `*` for a mod
+  left out whole), which the game reads to know each mod's slots and to hold back a mod whose sites it was not built with.
+
+`python -I nx2/mod_sites.py <mod folder>` checks a mod's table and finds its sites in an image an earlier lift wrote, without
+a lift. The checks: `tests/test_mod_sites.py` (the rules, two made-up game versions, the emit, a mod placed whole or not
+at all, the list, the host's register reads and writes), `tests/test_modrt.py` `check_unsafe` (the runtime's side).
+
 ## The mods' ExeFS patches
 
 A mod's patch file that writes the code a site is found by (its signature's words) or hooked at (the instruction of its
@@ -327,7 +361,8 @@ game ships it; files that stop a site only together still stop the lift, whose m
   threads report under a small lock, and hands it over at the next acquire phase, where `items.checked` and
   `items.granted` fire (the spec's 8.2 for worker-thread sites). A general queue for any site comes with the hook
   namespaces.
-- The unsafe tier (a mod's own sites, `builds` addresses, "Rebuild for mods").
+- The unsafe tier's `longshot-mod sites port` (re-finding a mod's sites in a newer build), a packaged mod's `sites.toml`,
+  and several listeners a site ([above](#a-mods-own-sites-the-unsafe-tier) has what is built).
 - C after a call as a form of its own (today `before` the instruction after the call, when nothing else jumps there).
 - An operand swapped for one instruction as a form of its own (today a `replace` site whose callback does the
   instruction's work with the host's operand: `anim.loop*`, `steer.rate*`).

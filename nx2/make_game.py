@@ -2160,9 +2160,11 @@ LIFT_ENV_PREFIXES = ("A64_", "SUYU_RECOMP_")
 # so their list's hash is in the key; the list itself is a file in the work folder, named by OOT_EXEFS_PATCHES.
 # OOT_EXEFS_MODULES_SHA1 likewise: the mods' code modules, nx2/exefs_modules.py, which the lift loads after the game's own; the
 # key is their bytes and order (exefs_modules.modules_key: no mod's name or note), and the JSON is a file in the work folder,
-# named by OOT_EXEFS_MODULES)
-LIFT_ENV_NAMES = ("RX_TARGET", "OOT_EXEFS_PATCHES_SHA1", "OOT_EXEFS_MODULES_SHA1")   # (RX_TARGET, toolchain.py: the target the emitter and its tables are made for)
-LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES", "OOT_EXEFS_MODULES")
+# named by OOT_EXEFS_MODULES. OOT_MOD_SITES_SHA1: the mods' own hook sites, the unsafe tier (nx2/mod_sites.py: the taken mods'
+# ids, hashes and tables), the JSON named by OOT_MOD_SITES)
+LIFT_ENV_NAMES = ("RX_TARGET", "OOT_EXEFS_PATCHES_SHA1", "OOT_EXEFS_MODULES_SHA1", "OOT_MOD_SITES_SHA1")   # (RX_TARGET, toolchain.py: the target the emitter and its tables are made for)
+LIFT_PATH_ENV = ("OOT_WORK", "OOT_EXEFS", "OOT_ROMFS", "OOT_DUMP", "A64_HOT_FUNCS", "OOT_EXEFS_PATCHES", "OOT_EXEFS_MODULES",
+                 "OOT_MOD_SITES")
 LIFT_ENV_NOT_OUTPUT = {   # (read by the lift's sources, and no change to what it writes)
     "LONGSHOT_LIFT_JOBS": "how many processes", "LONGSHOT_LIFT_NO_FORK": "how they are started", "RX_JOBS": "how many processes",
     "EMSDK": "where the compiler is", "LONGSHOT_MINGW": "where the compiler is",
@@ -2243,6 +2245,7 @@ MARKS_NOT_OUTPUT = {   # (per lift module, the SOURCE_MARKS it names that do not
     "nx2/exefs_patches.py": {"__doc__"},   # (its command line's description)
     "nx2/exefs_modules.py": {"__doc__"},   # (its command line's description)
     "nx2/hooks.py": {"__doc__"},   # (its command line's description: main.__doc__)
+    "nx2/mod_sites.py": {"__doc__"},   # (its command line's description: main.__doc__)
     "nx2/long_paths.py": {"inspect", "__doc__", "__file__"},   # (inspect.signature and __doc__: which calls it wraps and the
                                                                # wrappers' help; os.__file__, a module's __file__: stdlib or not)
     "nx2/oot_patches.py": {"__file__"},   # (mentioned_addresses reads its own text, which is hashed whole: _uses_own_file)
@@ -3258,6 +3261,12 @@ def main(a=None):
     elif os.path.exists(modules_json):
         os.remove(modules_json)
     patch_files = patch_files + module_files
+    # (longshot, M11) the mods' own hook sites, the unsafe tier (nx2/mod_sites.py): a manifest mod's sites.toml, taken as the
+    # player accepted it, resolved and placed by the lift after the game's own sites; their key is their ids, hashes and tables.
+    # None taken: no file, no key, the lift as without them
+    import mod_sites
+    site_mods = mod_sites.collect(out, user=getattr(a, "user", None), mods=getattr(a, "mods", None))
+    env.update(mod_sites.lift_env(site_mods, os.path.join(work, "mod_sites.json")))
     built_list = os.path.join(work, "exefs_patches.txt")   # (put in the game folder once the build is in: below)
     if patch_files:
         exefs_patches.write_list(patch_files, built_list)
@@ -3520,6 +3529,16 @@ def main(a=None):
         shutil.copyfile(os.path.join(work, "exefs_patches.txt"), patch_list)
     elif os.path.exists(patch_list):
         os.remove(patch_list)
+    # (longshot, M11) which of the mods' own sites this game was built with (host/modapi/hooks.c reads it): the lift's list, with
+    # the mods it was not given (not accepted, no hooks.unsafe) added; none with sites: no list
+    site_list = os.path.join(out, mod_sites.LIST_NAME)
+    lifted_list = os.path.join(work, "sa", "image", mod_sites.LIST_NAME)
+    if any(m["take"] for m in site_mods) and os.path.exists(lifted_list):
+        shutil.copyfile(lifted_list, site_list)
+    elif os.path.exists(site_list):
+        os.remove(site_list)
+    if site_mods:
+        mod_sites.add_left(site_list, site_mods)
     if fsr_wanted(a, out) and getattr(a, "fetch_fsr_runtime", False):
         place_fsr_runtime(out)
     if getattr(a, "fetch_xess_runtime", False):

@@ -187,7 +187,7 @@ class ResolveError(SystemExit):
 class Site:
     """One checked site of a table"""
     __slots__ = ("name", "kind", "doc", "function", "at", "offset", "signature", "signature_offset", "shape", "thread",
-                 "args", "returns", "module", "vtable", "slot", "can_return", "rule", "value", "to", "guards")
+                 "args", "returns", "module", "vtable", "slot", "can_return", "rule", "value", "to", "guards", "mod_slot")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -561,6 +561,11 @@ def code_of(img, module="main"):
 
 # ---- placement and emission -------------------------------------------------------------------------------------------
 CALLBACK = ("extern volatile uint8_t hos_site_on_%(i)s; extern int (*volatile hos_site_fn_%(i)s)(Ctx *A64_NOESC);")
+# (a mod's own site, the unsafe tier: nx2/mod_sites.py. Its flag and value are slot k of the host's arrays, and its one callback
+#  host/game/modsites.c's hos_modsite_call, told the slot: no line of host/game/sites.def, as the host cannot know a mod's sites)
+MOD_SLOTS = 256   # (host/game/modsites.h HOS_MODSITES: tests/test_mod_sites.py holds the two together)
+MOD_CALLBACK = ("extern volatile uint8_t hos_modsite_on[%d]; extern int hos_modsite_call(Ctx *A64_NOESC, uint32_t);" % MOD_SLOTS)
+MOD_VALUE = "hos_modsite_value[%d]"   # (a mod's data rule's value: a float's bits, as mul_f32 and scale_f32 read theirs)
 GOTO = "{goto}"   # (site_branch's and site_jump's texts: where the emit puts the transfer to the target)
 COND = "{cond}"   # (site_allow's texts: where the emit puts the branch's own test)
 THEN = "{then}"   # (site_allow's texts: the branch's own block, its transfer to its target)
@@ -570,22 +575,31 @@ def line(s, values=None):
     """The C of a site's hook at its point. A callback site: its flag byte tested, its callback called with the context, as its
     form asks (can_return: return when it says so; branch: take the branch, GOTO; replace: the opening of the if whose else
     is the instruction, closed by the emit). A rule: its template, with its value's symbol (values: host_values())"""
+    k = getattr(s, "mod_slot", None)
     if s.rule:
         ctype, regs, text = RULES[s.rule]
-        table, _, sym = (values or {}).get(s.value, (ident(s.value), None, "hos_value_" + ident(s.value)))
         named = {a.split(":")[2]: a.split(":")[0][1:] for a in s.args if a.count(":") == 2}
+        if k is not None:   # (a mod's rule: its value is its slot's, declared as the host's whole array)
+            text = text.replace("extern volatile uint32_t %(sym)s; ", "extern volatile uint32_t hos_modsite_value[%d]; "
+                                % MOD_SLOTS, 1)
+            return text % dict(named, sym=MOD_VALUE % k, name="mod %s" % s.name, table="")
+        table, _, sym = (values or {}).get(s.value, (ident(s.value), None, "hos_value_" + ident(s.value)))
         return text % dict(named, sym=sym, name=s.name, table=table)
-    d = CALLBACK % {"i": s.ident}
-    i, note = s.ident, "   /* (nx2/hooks.py: site %s) */" % s.name
+    if k is not None:
+        d, on, call = MOD_CALLBACK, "hos_modsite_on[%d]" % k, "hos_modsite_call(c, %du)" % k
+        note = "   /* (nx2/mod_sites.py: a mod's site %s, slot %d) */" % (s.name, k)
+    else:
+        d, on, call = CALLBACK % {"i": s.ident}, "hos_site_on_%s" % s.ident, "hos_site_fn_%s(c)" % s.ident
+        note = "   /* (nx2/hooks.py: site %s) */" % s.name
     if s.at in ("branch", "jump"):
-        return "    { %s if (hos_site_on_%s && hos_site_fn_%s(c)) { %s } }%s" % (d, i, i, GOTO, note)
+        return "    { %s if (%s && %s) { %s } }%s" % (d, on, call, GOTO, note)
     if s.at == "allow":
-        return "{ %s if (%s && (!hos_site_on_%s || hos_site_fn_%s(c))) %s }%s" % (d, COND, i, i, THEN, note)
+        return "{ %s if (%s && (!%s || %s)) %s }%s" % (d, COND, on, call, THEN, note)
     if s.at == "replace":
-        return "    { %s if (hos_site_on_%s) hos_site_fn_%s(c); else {%s" % (d, i, i, note)
+        return "    { %s if (%s) %s; else {%s" % (d, on, call, note)
     if s.can_return:
-        return "    { %s if (hos_site_on_%s && hos_site_fn_%s(c)) return; }%s" % (d, i, i, note)
-    return "    { %s if (hos_site_on_%s) hos_site_fn_%s(c); }%s" % (d, i, i, note)
+        return "    { %s if (%s && %s) return; }%s" % (d, on, call, note)
+    return "    { %s if (%s) %s; }%s" % (d, on, call, note)
 
 
 REPLACE_END = "    } }"   # (closes a replace site's else, after the instruction's own C)
@@ -788,9 +802,16 @@ def host_values(path=SITES_DEF):
     return out
 
 
-def apply(lifter, img, build_id, game=GAME, host_def=SITES_DEF, log=print):
-    """(nx2/lift.py, the standalone lift, after discovery) The build's table read, resolved and placed. Returns how many
-    hooks were placed; 0, and nothing changed, with no table or no sites"""
+def apply(lifter, img, build_id, game=GAME, host_def=SITES_DEF, log=print, mod_list=None):
+    """(nx2/lift.py, the standalone lift, after discovery) The build's table read, resolved and placed, then the mods' own
+    sites (nx2/mod_sites.py apply: the unsafe tier's, when make_game.py gave the lift any; what became of them written to
+    mod_list). Returns how many hooks were placed; 0, and nothing changed, with no table, no sites and no mod's sites"""
+    n = _apply_table(lifter, img, build_id, game, host_def, log)
+    import mod_sites
+    return n + mod_sites.apply(lifter, img, build_id, mod_list, log)
+
+
+def _apply_table(lifter, img, build_id, game, host_def, log):
     try:
         sites = load(build_id, game)
     except TableError as e:

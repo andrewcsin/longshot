@@ -68,6 +68,19 @@ test("lint: items.grant with an explicit \"local\" is refused too", () => {
   assert.ok(lintMod(dir).errors.some((e) => /items\.grant and "multiplayer" is "local"/.test(e)));
 });
 
+test("lint: content.add and actors.spawn with multiplayer \"local\" are named as the loader's refusal (host/mod_manifest.c)", () => {
+  const spawn = makeMod({ "main.js": `import actors from "longshot/actors";\nactors.spawn({ name: "Enemy_Bokoblin" });\n` },
+    { permissions: ["actors.spawn"] });
+  const errors = lintMod(spawn).errors;
+  assert.ok(errors.some((e) => /"permissions" has actors\.spawn and "multiplayer" is left at its default/.test(e)), errors.join("\n"));
+  assert.ok(!errors.some((e) => /undefined/.test(e)), errors.join("\n"));
+  const content = makeMod({ "src/content.js": "export default {};\n" },
+    { content: "src/content.js", permissions: ["content.add"], multiplayer: "local" });
+  const errors2 = lintMod(content).errors;
+  assert.ok(errors2.some((e) => /"permissions" has content\.add and "multiplayer" is "local"/.test(e)), errors2.join("\n"));
+  assert.ok(!errors2.some((e) => /undefined/.test(e)), errors2.join("\n"));
+});
+
 test("lint: a permission used and not declared is an error; one declared and unused a warning", () => {
   const dir = makeMod({
     "main.js": [
@@ -328,6 +341,11 @@ test("reviewOf: the portal's table (spec 15.4)", () => {
   assert.equal(reviewOf({ permissions: ["net:*"] }, [], null).review, "person");
   assert.equal(reviewOf({ permissions: ["net:wss://a.example.org"] }, [], { permissions: [] }).review, "automatic");
   assert.equal(reviewOf({ permissions: ["state.write"] }, [], { permissions: ["state.write"] }).review, "automatic");
+  // native code (the unsafe tier's strongest step, docs/modding/native.md): its permission or its native/ folder
+  const native = reviewOf({ permissions: ["native"] }, ["native/mod.c"], { permissions: ["native"] });
+  assert.equal(native.review, "person");
+  assert.ok(native.why.some((w) => /unsafe \(native, native\/\)/.test(w)), native.why.join("\n"));
+  assert.equal(reviewOf({ permissions: [] }, ["native/mod.c"], null).review, "person");
 });
 
 // ---- dev ----
@@ -342,6 +360,9 @@ test("dev --once: the copy in mods/<owner>/<name>, only what changed written, wh
   assert.equal(fs.readFileSync(path.join(dest, "assets", "a.txt"), "utf8"), "a");
   assert.ok(!fs.existsSync(path.join(dest, "test")));
   assert.match(p.text(), /copied to .*: assets\/a\.txt, assets\/b\.txt, main\.js, mod\.json/);
+  // (hot reload is every player's, dev mode or not: docs/modding/dev.md)
+  assert.doesNotMatch(p.text(), /in dev mode/);
+  assert.match(p.text(), /the game reloads it within a second: hot reload is on unless HOS_MODS_WATCH=0\)/);
   // nothing changed: nothing written (no reload)
   const p2 = lines();
   await dev({ modDir: dir, mods, once: true, print: p2 });

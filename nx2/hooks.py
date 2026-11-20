@@ -1056,6 +1056,12 @@ def install():
         return
     _installed = True
     import a64_lift
+    # (the mark is on the class, not only this module: a second copy of this module (a test or a tool that loads a lift
+    # module by its path, importlib) installing again would wrap the wrappers, and every hook and vslot table would be
+    # written twice)
+    if getattr(a64_lift.Lifter, "_hooks_installed", False):
+        return
+    a64_lift.Lifter._hooks_installed = True
     base_emit_function = a64_lift.Lifter.emit_function
 
     def emit_function(self, e, texts):

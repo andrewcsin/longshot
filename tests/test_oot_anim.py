@@ -43,6 +43,9 @@ LIFTED = ('#include "a64.h"\n'
           "void f_814f7080(Ctx *__restrict A64_NOESC c) {\n"
           "    /* nop/hint */\n"
           "}\n"
+          "void f_814f5430(Ctx *__restrict A64_NOESC c) {\n"
+          "    /* nop/hint */\n"
+          "}\n"
           "void f_814f0620(Ctx *__restrict A64_NOESC c) {\n"
           "    /* nop/hint */\n"
           "}\n")
@@ -56,12 +59,14 @@ typedef void (*A64Fn)(Ctx *);
 #define WINDOW 0x40000ull   /* (64 pages of guest memory) */
 #define HIGH 0x84cb4000ull  /* (and the page of main's pointers to the sine table and g3d's curve tables) */
 #define TABS 0x8489a000ull  /* (and the page of the curve tables) */
-extern uint8_t *window, *high, *tabs;
+#define COEF 0x84ca2000ull  /* (and the page of main's pointers to the sine and cosine coefficients) */
+extern uint8_t *window, *high, *tabs, *coef;
 extern uint8_t marks[WINDOW >> 12];
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     if (a < WINDOW && n <= WINDOW - a) return window + a;
     if (a >= HIGH && a - HIGH < 0x1000 && n <= 0x1000 - (a - HIGH)) return high + (a - HIGH);
     if (a >= TABS && a - TABS < 0x1000 && n <= 0x1000 - (a - TABS)) return tabs + (a - TABS);
+    if (a >= COEF && a - COEF < 0x1000 && n <= 0x1000 - (a - COEF)) return coef + (a - COEF);
     return (void *)0;
 }
 void test_written(const void *p, size_t n);
@@ -81,7 +86,8 @@ FIXTURE = r'''
 int hos_anim_814f6c60(Ctx *c, A64Fn lifted);
 int hos_anim_814f0620(Ctx *c, A64Fn lifted);
 int hos_anim_814f7080(Ctx *c, A64Fn lifted);
-uint8_t *window, *high, *tabs;
+int hos_anim_814f5430(Ctx *c, A64Fn lifted);
+uint8_t *window, *high, *tabs, *coef;
 uint8_t marks[WINDOW >> 12];
 static int lifted_calls, logged_diff, lifted_bad;
 void test_written(const void *p, size_t n) {
@@ -257,10 +263,42 @@ static void curves_on(void) {
     puts("PASS: on: the curves' float mode and a curve the kernel does not take are left to the lifted routine, untouched");
 }
 
+/* ---- f_814f5430 ---- */
+enum { RROUT = 0x12000, RRES = 0x12100, SINC = 0x12200, COSC = 0x12220 };
+static void lifted_rot(Ctx *c) {   /* (the stand-in: the kernel's answer and the game's return value) */
+    lifted_calls++;
+    if (anim_rot_rows(window + c->x[1], window + c->x[0], window + SINC, window + COSC)) c->x[0] = 1;
+    if (lifted_bad) window[RROUT + 4] ^= 1;
+}
+static void rot_scene(void) {
+    memset(window + RROUT, 0, 0x300);
+    const uint64_t sp = SINC, cp = COSC;
+    memcpy(coef + 0xbe8, &sp, 8), memcpy(coef + 0xbf0, &cp, 8);
+    const float sc[5] = {2.4728431e-08f, 2.7582978e-06f, 0.00019842289f, 0.0083333459f, 0.16666667f};
+    const float cc[5] = {2.6211953e-07f, 2.4770297e-05f, 0.0013888587f, 0.041666657f, 0.5f};
+    const float ang[3] = {0.5f, -1.25f, 2.0f};
+    memcpy(window + SINC, sc, 20), memcpy(window + COSC, cc, 20), memcpy(window + RRES + 0x20, ang, 12);
+    memset(marks, 0, sizeof marks);
+}
+static void rot_on(void) {
+    rot_scene();
+    uint8_t want[48];
+    CHECK(anim_rot_rows(window + RRES, want, window + SINC, window + COSC) == 1);
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.x[0] = RROUT, c.x[1] = RRES, c.fpsr = 0x10;
+    CHECK(hos_anim_814f5430(&c, lifted_rot) == 1 && c.x[0] == 1 && !memcmp(window + RROUT, want, 48) && marks[RROUT >> 12]);
+    rot_scene();
+    memcpy(before, window, WINDOW);
+    c.x[0] = RROUT, c.fpcr = 1u << 25;
+    CHECK(hos_anim_814f5430(&c, lifted_rot) == 0 && !memcmp(before, window, WINDOW) && c.x[0] == RROUT);
+    puts("PASS: on: f_814f5430 answers a bone's rotation rows with the kernel's bytes and returns 1; another float mode runs lifted");
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "off";
-    window = calloc(1, WINDOW), high = calloc(1, 0x1000), tabs = calloc(1, 0x1000);
-    CHECK(window != NULL && high != NULL && tabs != NULL);
+    window = calloc(1, WINDOW), high = calloc(1, 0x1000), tabs = calloc(1, 0x1000), coef = calloc(1, 0x1000);
+    CHECK(window != NULL && high != NULL && tabs != NULL && coef != NULL);
     if (!strcmp(mode, "off")) {
         scene();
         memcpy(before, window, WINDOW);
@@ -276,6 +314,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "on")) {
         on();
         curves_on();
+        rot_on();
         return 0;
     }
     /* check */
@@ -317,7 +356,7 @@ def main():
     a = p.parse_args()
 
     out, counts, _ = oot_patches.patch_file(LIFTED, "code_hot.c", True)
-    assert oot_patches.ANIM_FUNCS == ("814f6c60", "814f7080", "814f0620")
+    assert oot_patches.ANIM_FUNCS == ("814f6c60", "814f7080", "814f0620", "814f5430")
     for f in oot_patches.ANIM_FUNCS:
         assert counts["anim hook " + f] == 1, f
         head, call = oot_patches.ANIM_HEAD % f, oot_patches.ANIM_CALL % (f, f)
@@ -329,8 +368,8 @@ def main():
     assert again == out and all(counts2["anim hook " + f] == 1 for f in oot_patches.ANIM_FUNCS), "a second run changed the text"
     plain, counts3, _ = oot_patches.patch_file(LIFTED, "code_hot.c", False)
     assert plain == LIFTED and not counts3["anim hook 814f6c60"], "the hooks are made on builds other than the supported one"
-    print("PASS: nx2/oot_patches.py: the hooks first in f_814f6c60, f_814f7080 and f_814f0620, once each, the supported build "
-          "only")
+    print("PASS: nx2/oot_patches.py: the hooks first in f_814f6c60, f_814f7080, f_814f0620 and f_814f5430, once each, the "
+          "supported build only")
 
     cc = shutil.which(a.cc) or shutil.which("gcc") or shutil.which("clang")
     if not cc:

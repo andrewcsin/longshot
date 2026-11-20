@@ -45,8 +45,8 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
 - The skeletal animation maths on host code with HOS_NATIVE_ANIM (host/oot_anim.c, host/anim_kernels.c): the additive
-  blends of one bone (f_814f6c60, f_814f7080) and the animation curves of one bone (f_814f0620), only where they give the
-  game's bits; off by default, and anything the host does not take runs as lifted. The supported build only; a function
+  blends of one bone (f_814f6c60, f_814f7080), the animation curves of one bone (f_814f0620) and a bone's rotation rows
+  (f_814f5430), only where they give the game's bits; off by default, and anything the host does not take runs as lifted. The supported build only; a function
   not found once is left as it is, with a warning.
 """
 import collections
@@ -1582,11 +1582,12 @@ def patch_sprint_press(s):
 
 
 # HOS_NATIVE_ANIM (host/oot_anim.c): the skeletal animation routines answered on the host, each by a hook put first
-ANIM_FUNCS = ("814f6c60", "814f7080", "814f0620")   # (the additive blends of one bone; one bone's animation curves)
+ANIM_FUNCS = ("814f6c60", "814f7080", "814f0620", "814f5430")   # (the blends of one bone; one bone's curves; its rotation rows)
 ANIM_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"
 ANIM_CALL = "    if (hos_anim_%s(c, f_%s)) return;   /* (nx2/oot_patches.py: HOS_NATIVE_ANIM, host/oot_anim.c) */\n"
 ANIM_DECLS = {"814f6c60": "extern int hos_anim_814f6c60(Ctx *c, A64Fn lifted);\n",
               "814f7080": "extern int hos_anim_814f7080(Ctx *c, A64Fn lifted);\n",
+              "814f5430": "extern int hos_anim_814f5430(Ctx *c, A64Fn lifted);\n",
               "814f0620": "extern int hos_anim_814f0620(Ctx *c, A64Fn lifted);\n"}   # (literal: test_patch_hooks_defined reads them)
 
 

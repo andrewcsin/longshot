@@ -8,6 +8,9 @@
    - f_814f7080 (main+0x14d7080; the same blend for results whose rotation may be a quaternion; called by f_814f5a60 for
      each bone, same arguments). Both blends are also entries of g3d's blend table (0x8489a8a8, through the slot
      0x84cb4e90), called from f_814f9000 at three places, none of which reads a scratch register or NZCV after the call.
+   - f_814f5430 (main+0x14d5430; one bone's rotation to the three rows of its local matrix, for animations that are not
+     blended; reached through the converter slot 0x84cb4e70 from f_802c8520 and f_814f5000, which read no scratch
+     register after the call: x0 the 48 bytes out, x1 the bone's result). It writes the rows and returns 1 in x0.
    - f_814f0620 (main+0x14d0620; g3d's animation curves of one bone at a frame; called by the skeletal animation's calc
      routines f_814f3500, f_814f3620, f_814f3900, f_814f3d80 for each bone: x0 the bone's animation, x1 its result, x2
      its curves' cache records, s0 the frame). It writes each curve's value into the result and updates the cache
@@ -43,7 +46,8 @@ static int anim_mode(void) {
         int unset = -1;
         m = !env_on("HOS_NATIVE_ANIM") ? ANIM_OFF : (v && (v[0] | 0x20) == 'c') ? ANIM_CHECK : ANIM_ON;
         if (__atomic_compare_exchange_n(&mode, &unset, m, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && m)
-            hos_log("anim: the skeletal animation maths (f_814f6c60, f_814f7080, f_814f0620) on the host%s (HOS_NATIVE_ANIM)",
+            hos_log("anim: the skeletal animation maths (f_814f6c60, f_814f7080, f_814f0620, f_814f5430) on the host%s "
+                    "(HOS_NATIVE_ANIM)",
                     m == ANIM_CHECK ? ", each call checked against the lifted routine" : "");
     }
     return m;
@@ -56,7 +60,7 @@ enum { WHY_TAKEN, WHY_PATH, WHY_FLOAT_MODE, WHY_RANGE, WHY_OVERLAP, WHY_INPUT, W
 static const char *const why_name[WHY_COUNT] = {"taken", "the other path", "FPCR/FPSR", "memory", "overlap", "inputs", "DIFFERENT"};
 typedef struct AnimStats { const char *name; long counts[WHY_COUNT], calls; } AnimStats;
 static AnimStats stats_blend = {.name = "f_814f6c60"}, stats_blend_quat = {.name = "f_814f7080"},
-                 stats_curves = {.name = "f_814f0620"};
+                 stats_curves = {.name = "f_814f0620"}, stats_rot = {.name = "f_814f5430"};
 
 static void anim_count(AnimStats *s, int why) {
     __atomic_fetch_add(&s->counts[why], 1, __ATOMIC_RELAXED);
@@ -183,6 +187,41 @@ int hos_anim_814f0620(Ctx *c, A64Fn lifted) {
         if (plan.off[i] > hi) hi = plan.off[i];
     }
     if (plan.n) HOS_WRITTEN(hos_guest_range(result + lo, (uint64_t)(hi - lo) + 4), (size_t)(hi - lo) + 4);
+    anim_count(s, WHY_TAKEN);
+    return 1;
+}
+
+#define SIN_COEF_PTR 0x84ca2be8ULL   /* (main's pointers to g3d's sine and cosine polynomial coefficients) */
+#define COS_COEF_PTR 0x84ca2bf0ULL
+
+int hos_anim_814f5430(Ctx *c, A64Fn lifted) {
+    AnimStats *const s = &stats_rot;
+    const int mode = anim_mode();
+    if (!mode || anim_inside) return 0;
+    if (!RECOMP_FPX_OPEN(c)) return anim_count(s, WHY_FLOAT_MODE), 0;
+    const uint64_t out = c->x[0], res = c->x[1];
+    const uint8_t *sp = (const uint8_t *)hos_guest_range(SIN_COEF_PTR, 16);
+    const uint8_t *r = (const uint8_t *)hos_guest_range(res, ANIM_BLEND_RESULT);
+    uint8_t *d = (uint8_t *)hos_guest_range(out, 48);
+    if (!sp || !r || !d) return anim_count(s, WHY_RANGE), 0;
+    uint64_t sa, ca;
+    memcpy(&sa, sp, 8), memcpy(&ca, sp + 8, 8);
+    const uint8_t *sc = (const uint8_t *)hos_guest_range(sa, 20), *cc = (const uint8_t *)hos_guest_range(ca, 20);
+    if (!sc || !cc) return anim_count(s, WHY_RANGE), 0;
+    /* (the game reads everything before it writes the rows: no overlap matters) */
+    if (mode == ANIM_CHECK) {
+        uint8_t mine[48];
+        memcpy(mine, d, 48);
+        const int took = anim_rot_rows(r, mine, sc, cc);
+        anim_inside = 1;
+        lifted(c);
+        anim_inside = 0;
+        anim_compare(s, took, mine, d, 48);
+        return 1;
+    }
+    if (!anim_rot_rows(r, d, sc, cc)) return anim_count(s, WHY_INPUT), 0;
+    HOS_WRITTEN(d, 48);
+    c->x[0] = 1;   /* (the game's return value) */
     anim_count(s, WHY_TAKEN);
     return 1;
 }

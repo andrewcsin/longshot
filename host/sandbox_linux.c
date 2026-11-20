@@ -219,8 +219,10 @@ static int script_mod_in(const char *dir, const char *name, int depth, const Mod
     closedir(d);
     return on;
 }
-/* mods.json's place, as host/mods.c state_file chooses it: beside the settings file, else the game folder's */
+/* mods.json's place, as host/mods.c state_file chooses it: HOS_MODS_LIST's (the launcher's list for an instance), else beside
+   the settings file, else the game folder's */
 static const char *mods_list_path(const char *game) {
+    if (env("HOS_MODS_LIST")) return whole(env("HOS_MODS_LIST"), NULL);
     const char *options = hos_options_file();
     const char *dir = options && options[0] ? parent_of(options) : NULL;
     return keep("%s/mods.json", dir ? dir : game);
@@ -662,15 +664,24 @@ int hos_sandbox_start(int argc, char **argv) {
     }
     if (in.xdg_data_home && is_dir(keep("%s/longshot", in.xdg_data_home))) make_dirs(keep("%s/longshot/nfc", in.xdg_data_home));
 
-    /* the files the game writes at the top of folders it may not write: the settings, mods.json, language.txt */
+    /* the files the game writes at the top of folders it may not write: the settings, mods.json, the mods' items journal
+       (host/modapi/items.c, beside the settings), language.txt. Each written in place (host/hos_atomic_file.h; host/mods.c
+       write_file), so each is made now when it is not there: a rule names a file that is */
     const char *options = hos_options_file()[0] ? hos_options_file() : NULL;
     const char *game_options = keep("%s/longshot_options.ini", game);
     prepare_file(options, getenv("HOS_OPTIONS_FILE") ? NULL : game_options, has_settings, "");
     writable_file(&in, options);
     const char *mods_list = mods_list_path(game), *game_mods = keep("%s/mods.json", game);
-    if (is_dir(env("HOS_MODS") ? env("HOS_MODS") : keep("%s/mods", game)))
-        prepare_file(mods_list, getenv("HOS_OPTIONS_FILE") ? NULL : game_mods, is_mods_list, "{\n  \"mods\": []\n}\n");
+    const char *options_dir = options ? parent_of(options) : NULL;
+    const char *items = options_dir ? keep("%s/longshot_mod_items.txt", options_dir) : NULL;
+    if (is_dir(env("HOS_MODS") ? env("HOS_MODS") : keep("%s/mods", game))) {
+        /* (nothing is carried into HOS_MODS_LIST's list, as host/mods.c carry_state has it) */
+        const int own = getenv("HOS_OPTIONS_FILE") || env("HOS_MODS_LIST");
+        prepare_file(mods_list, own ? NULL : game_mods, is_mods_list, "{\n  \"mods\": []\n}\n");
+        prepare_file(items, NULL, NULL, "");
+    }
     writable_file(&in, mods_list);
+    writable_file(&in, items);
     hos_language_txt_ensure();
     writable_file(&in, keep("%s/language.txt", game));
     for (int i = 0; i < 4 && in.user_dirs[i]; i++) writable_file(&in, keep("%s/mouse_sens.txt", in.user_dirs[i]));

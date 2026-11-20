@@ -123,7 +123,7 @@ typedef struct {
     const char *game_dir;        /* the game folder (bin\'s parent when the exe is in bin\: hos_game_path_w's) */
     const char *user_dir;        /* the user folder: --user, else the game folder's user\ */
     const char *options_file;    /* the settings file (host/options_path.c), written in place */
-    const char *mods_list;       /* mods.json, beside the settings file or in the game folder */
+    const char *mods_list;       /* mods.json: HOS_MODS_LIST's, else beside the settings file or in the game folder */
     const char *mods_dir;        /* HOS_MODS, else the game folder's mods\ */
     const char *romfs;           /* --romfs, else the game folder's romfs\ */
     const char *image;           /* the image's file, when it is not the game folder's image.bin */
@@ -133,6 +133,15 @@ typedef struct {
                                     %USERPROFILE%, the Windows folder, Program Files... (NULL ends the list) */
     const char *extra_read[4];   /* other files the game reads, given whole: HOS_ENV_FILE, SDL_GAMECONTROLLERCONFIG_FILE */
 } SbxwInput;
+
+/* The mods' items journal (host/modapi/items.c journal_path): beside the settings file. 1 with its path in out */
+#define SBXW_ITEMS_NAME "longshot_mod_items.txt"
+static inline int sbxw_items_file(const char *options_file, char *out, size_t cap) {
+    if (!options_file || !*options_file) return 0;
+    const char *slash = strrchr(options_file, '\\'), *fwd = strrchr(options_file, '/');
+    if (fwd > slash) slash = fwd;
+    return slash && (size_t)snprintf(out, cap, "%.*s\\" SBXW_ITEMS_NAME, (int)(slash - options_file), options_file) < cap;
+}
 
 static inline void sbxw_drop(SbxwPlan *p, const char *path, const char *why) {
     if (p->ndropped >= SBXW_DROPPED_MAX) return;
@@ -193,17 +202,18 @@ static inline void sbxw_add_in(SbxwPlan *p, const SbxwInput *in, const char *dir
 }
 
 /* The folders the game writes in the game folder and the user folder (the Linux sandbox's sbx_game_subdirs and
-   sbx_user_subdirs, and the user folder's logs\ and modcache\ the launcher's --user layout has) */
+   sbx_user_subdirs, the script mods' stores' modstore\ with them, and the user folder's logs\ and modcache\ the launcher's
+   --user layout has) */
 static const char *const sbxw_game_subdirs[] = {"cache", "logs", "bug-reports", "modcache", "perf_pending", "perf_sent", "user"};
-static const char *const sbxw_user_subdirs[] = {"save", "temp", "cache", "nfc", "logs", "modcache"};
+static const char *const sbxw_user_subdirs[] = {"save", "temp", "cache", "nfc", "logs", "modcache", "modstore"};
 /* The drivers' shader caches under %LOCALAPPDATA%: NVIDIA's (D3D's and Vulkan's DXCache, OpenGL's GLCache), AMD's (Vulkan's
    VkCache, D3D's DxCache and DxcCache), Intel's ShaderCache and D3D's own D3DSCache. Made first, so a driver that would make
    its folder on its first start finds it there with its grant */
 static const char *const sbxw_driver_caches[] = {"NVIDIA\\DXCache", "NVIDIA\\GLCache", "AMD\\VkCache", "AMD\\DxCache",
                                                   "AMD\\DxcCache", "Intel\\ShaderCache", "D3DSCache"};
 
-/* The plan: the game folder read; its own folders, the user folder's and the drivers' caches written; the three files written in
-   place; what the game reads from elsewhere (an image, a RomFS, mods given by HOS_MODS). The user folder itself is not written:
+/* The plan: the game folder read; its own folders, the user folder's and the drivers' caches written; the four files written in
+   place (the settings, mods.json, the mods' items journal, language.txt); what the game reads from elsewhere (an image, a RomFS, mods given by HOS_MODS). The user folder itself is not written:
    the launcher keeps its own launcher\ there (and this plan's record), which the game neither reads nor writes. 1 when it has
    the game folder's grant (without it there is nothing to confine the game to) */
 static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
@@ -229,6 +239,9 @@ static inline int sbxw_plan(const SbxwInput *in, SbxwPlan *p) {
     }
     sbxw_add(p, in, in->options_file, SBXW_FILE_RW, 0, "the settings file, written in place");
     sbxw_add(p, in, in->mods_list, SBXW_FILE_RW, 0, "mods.json, written in place");
+    char items[SBXW_PATH_MAX];
+    if (sbxw_items_file(in->options_file, items, sizeof items))
+        sbxw_add(p, in, items, SBXW_FILE_RW, 0, "the mods' items journal, written in place");
     sbxw_add_in(p, in, game, "language.txt", SBXW_FILE_RW, 0, "the game's language, written in place");
     sbxw_add(p, in, in->mods_dir, SBXW_READ, 0, "the mods");
     sbxw_add(p, in, in->romfs, SBXW_READ, 0, "the RomFS");

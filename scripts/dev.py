@@ -13,6 +13,10 @@ Measure in the game, through the queue (scripts/devtools/ab.py):
     dev.py ab [--env NAME=VALUE | --a ... --b ...] [--scene NAME] [--runs 3] [--seconds 60] [--dry-run]
                                             a switch (set against unset), or this checkout's change against its base:
                                             the scene loaded, warmed up, interleaved timing runs, the Measurements written
+The mods' tests in the real game, through the queue (scripts/devtools/gametests.py):
+    dev.py game-tests [MOD_OR_SUITE] [--save NAME] [--runtime DIR] [--dry-run]
+                                            tests/game-features/ (or a mod) built, run in the game's test mode from a
+                                            repository save, the results printed and kept
 The PC's job queue (scripts/devtools/jobqueue.py):
     dev.py queue run NAME [--mode MODE] -- CMD...   CMD when the queue lets it
     dev.py queue status | history | cancel JOB
@@ -34,13 +38,13 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (python -I leaves the script's folder off the path)
-from devtools import ab, build, home, jobqueue, packs  # noqa: E402
+from devtools import ab, build, gametests, home, jobqueue, packs  # noqa: E402
 
 
 def parser():
     p = argparse.ArgumentParser(prog="dev.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="group", required=True, metavar="COMMAND")
-    for m in (build, ab, jobqueue, packs, home):
+    for m in (build, ab, gametests, jobqueue, packs, home):
         m.add_commands(sub)
     return p
 

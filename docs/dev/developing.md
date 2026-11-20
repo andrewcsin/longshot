@@ -302,6 +302,12 @@ presses count while the window is in the background; the game still has to be in
 Switches that name a file or press buttons are taken only from the environment or `HOS_ENV_FILE`, never from
 `longshot_env.txt` ([switches](reference/switches.md#longshot_envtxt)).
 
+### The mods' feature tests in the game
+
+`python -I scripts/dev.py game-tests` runs the Modding API's feature-test suite, `tests/game-features/`, in the real game
+through the queue (shared mode): each area's mod and tests built, the runtime started once from the repository save
+`kokiri-start` in the game's test mode, the results printed and kept. Its own page: [game tests](game-tests.md).
+
 ### Memory tour
 
 `scripts/memtour.py <game folder> --save <save folder>` (Linux) starts the game headless through the control bridge,

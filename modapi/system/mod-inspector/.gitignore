@@ -1,0 +1,4 @@
+# node_modules from npm install. dist/ is committed: the game build installs it (nx2/system_mods.py), with no Node.
+node_modules/
+# Written by longshot-mod build (and check) from mod.json's "requires".
+longshot-env.d.ts

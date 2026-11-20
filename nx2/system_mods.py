@@ -19,8 +19,9 @@ import shutil
 
 SOURCE = os.path.join("modapi", "system")
 INSTALLED = "system_mods"
-# (what a system mod's folder holds that is not shipped: its tests, its tools' files and anything hidden)
-LEFT_OUT_TOP = {"test", "node_modules", "package.json", "package-lock.json", "tsconfig.json"}
+# (what a system mod's folder holds that is not shipped: its tests, its tools' files, a TypeScript one's sources and the
+# types longshot-mod writes beside them (the game runs its built dist/), and anything hidden)
+LEFT_OUT_TOP = {"test", "node_modules", "package.json", "package-lock.json", "tsconfig.json", "src", "longshot-env.d.ts"}
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")   # (the name part of an id, as host/mod_manifest.c id_part takes it)
 FILE_MAX = 4 << 20   # (a shipped file's bytes at most: host/modapi/system.c's SYSTEM_FILE_MAX)
 

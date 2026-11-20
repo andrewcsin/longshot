@@ -492,6 +492,9 @@ int modrt_gfx_recipe(int target, const char **mod);
 int hos_broker_perf_send(const char *path);
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
 int hos_broker_open(const char *what);
+/* (longshot, version 36) the world layer's lists: host/modapi/gfx_world.c */
+const struct MkwVkWorldList *modrt_world_take(uint64_t have);
+void modrt_world_give(const struct MkwVkWorldList *list);
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
 /* (longshot, issue 1113) MkwVkHost's input recordings (version 42): host/input_movie.c's start, stop and status, for the
@@ -555,6 +558,7 @@ static const MkwVkHost vk_host = {
     modrt_fx_generation, modrt_fx_list, modrt_fx_code, modrt_fx_note,   /* (version 36: screen effects, host/modapi/gfx.c) */
     modrt_gfx_recipe,   /* (version 36: render-target recipes, host/modapi/recipes.c) */
     hos_broker_perf_send, hos_broker_save_download, hos_broker_open,   /* (version 36: the broker's, host/broker.h) */
+    modrt_world_take, modrt_world_give,   /* (version 36: the world layer, host/modapi/gfx_world.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

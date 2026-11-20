@@ -238,6 +238,19 @@ export const services = {
   "effect.setEnabled": (game, id, enabled) => game.gfx._setEnabled(id, enabled),
   "effect.info": (game, id) => game.gfx._info(id),
   "effect.release": (game, id) => game.gfx._release(id),
+  // the world layer (lib/fake-world.js, as host/modapi/gfx_world.c): a WorldShape crosses as its id, an Actor as {id, generation}
+  "gfx.world.line": (game, from, to, style) => game.gfx.world._line(from, to, style),
+  "gfx.world.box": (game, min, max, style) => game.gfx.world._box(min, max, style),
+  "gfx.world.circle": (game, center, radius, style) => game.gfx.world._circle(center, radius, style),
+  "gfx.world.billboard": (game, at, options) => game.gfx.world._billboard(at, options),
+  "worldShape.moveTo": (game, id, at) => game.gfx.world._moveTo(id, at),
+  "worldShape.setPoints": (game, id, a, b) => game.gfx.world._setPoints(id, a, b),
+  "worldShape.setStyle": (game, id, style) => game.gfx.world._setStyle(id, style),
+  "worldShape.setText": (game, id, text) => game.gfx.world._setText(id, text),
+  "worldShape.follow": (game, id, actor) => game.gfx.world._follow(id, actor),
+  "worldShape.unfollow": (game, id) => game.gfx.world._unfollow(id),
+  "worldShape.setVisible": (game, id, visible) => game.gfx.world._setVisible(id, visible),
+  "worldShape.release": (game, id) => game.gfx.world._release(id),
 
   // rules (host/modapi/rules.c): checked as the host checks them, given to the game's table after update
   "rules.remove": (game, rule) => game._ruleRemove(rule),

@@ -595,19 +595,21 @@ def main():
         env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
         env["HOME"] = str(tmp / "home")
         out = subprocess.run([str(exe), str(game)], capture_output=True, text=True, timeout=60, env=env)
-    # (version 36: the broker's three functions last in MkwVkHost, after the render-target recipes, and in host/rx_backend.c's
-    #  vk_host, which fills it by position)
+    # (version 36: the broker's three functions in MkwVkHost after the render-target recipes, then the world layer's two
+    #  (gpu/vk/mod_world.h), and in host/rx_backend.c's vk_host, which fills it by position)
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     host = api[api.index("typedef struct MkwVkHost {"):api.index("} MkwVkHost;")]
-    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or re.findall(r"\(\*(\w+)\)", host)[-4:] != [
-            "gfx_recipe", "broker_perf_send", "broker_save_download", "broker_open"]:
-        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 36's, last")
+    if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or re.findall(r"\(\*(\w+)\)", host)[-6:] != [
+            "gfx_recipe", "broker_perf_send", "broker_save_download", "broker_open", "world_take", "world_give"]:
+        raise SystemExit("FAIL: vk_api.h: MkwVkHost's broker functions are not version 36's, before the world layer's")
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     table = re.sub(r"/\*.*?\*/", "", backend[backend.index("static const MkwVkHost vk_host = {"):], flags=re.S)
     table = table[:table.index("};")]
     names = [v.strip() for v in table.split(",") if re.fullmatch(r"\w+", v.strip())]
-    if names[-4:] != ["modrt_gfx_recipe", "hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open"]:
-        raise SystemExit("FAIL: host/rx_backend.c: vk_host does not end with the broker's three (%r)" % names[-5:])
+    if names[-6:] != ["modrt_gfx_recipe", "hos_broker_perf_send", "hos_broker_save_download", "hos_broker_open",
+                      "modrt_world_take", "modrt_world_give"]:
+        raise SystemExit("FAIL: host/rx_backend.c: vk_host does not end with the broker's three, then the world layer's "
+                         "two (%r)" % names[-7:])
     lines = out.stdout.splitlines()
     bad = [l for l in lines if l.startswith("FAIL")]
     if bad or out.returncode:

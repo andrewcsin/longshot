@@ -626,6 +626,12 @@ void modrt_hud_show(ModRt *m, uint32_t id, uint32_t gen);
 void modrt_hud_frame(void);
 /* (gfx.c) A mod's screen effects off the renderer's list (runtime.c modrt_destroy) */
 void modrt_gfx_gone(ModRt *m);
+/* longshot/gfx's world layer (gfx_world.c): a mod's shapes gone; the frame's list made and published, main thread, after
+   modui_frame_end (its images settled); a colour "#rrggbb[aa]" as 0xRRGGBBAA (1, or 0); the list published (tests) */
+void modrt_world_gone(ModRt *m);
+void modrt_world_frame_end(void);
+int modrt_world_color(const char *s, size_t n, uint32_t *out);
+const struct MkwVkWorldList *modrt_world_peek(void);
 /* (loader.c) The keybind setting of a mod's manifest: 1 with its key (the setting's value: the default until a settings
    service keeps the player's) and its controller buttons ("pad", "" none); 0 when the manifest has no such setting; -1 when
    it has one of another type */
@@ -695,6 +701,8 @@ typedef struct {
     double distance;          /* metres from the eye */
     int in_front;             /* depth past the near plane (MODRT_PROJECT_NEAR) */
     int on_screen;            /* in front, and within the picture */
+    double px_per_metre;      /* virtual px a metre across the view measures at depth (in front: the picture's lines over
+                                 its height in metres there; a World root's metres: ui.c world_resolve) */
 } ModRtProjected;
 #define MODRT_PROJECT_NEAR 0.05
 int modrt_camera_project(const double world[3], ModRtProjected *out);

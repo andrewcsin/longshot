@@ -6,8 +6,10 @@ the endless loading screens that oversized RomFS textures do, and your images ar
 
 > **Where this stands.** Longshot reads texture packs and the renderer replaces textures at upload, but no game run has
 > confirmed yet that every texture is recognised (spike S5: [below](#if-a-texture-is-not-replaced)). Packs of authored PNG
-> or uncompressed KTX2 images; a pack may also carry a [render-target recipe](#recipes). Upscale recipes run by the
-> launcher (a model applied to your own dump) come later.
+> or uncompressed KTX2 images; a pack may also carry a [recipe](#recipes): render targets sized, and an
+> [upscale recipe](#upscale-recipes), a model the launcher applies to the player's own textures. The game's half of
+> upscale recipes is built (the recipe checked, the runner's job written, its results used); the launcher's runner is not
+> yet.
 
 - [What a pack is](#what-a-pack-is)
 - [Naming the game's textures](#naming-the-games-textures)
@@ -16,6 +18,7 @@ the endless loading screens that oversized RomFS textures do, and your images ar
 - [Two packs, one texture](#two-packs-one-texture)
 - [If a texture is not replaced](#if-a-texture-is-not-replaced)
 - [Recipes](#recipes)
+- [Upscale recipes](#upscale-recipes)
 - [How it works](#how-it-works)
 
 ## What a pack is
@@ -48,8 +51,8 @@ in the launcher, and start the game.
 
 **A pack holds your own images only.** Never put the game's textures in it, nor images made from them (an upscale or a
 repaint of the game's texture is made from the game's file). The mod portal refuses those (the Modding API spec's 15.4),
-and Longshot's rule is that nothing from the game leaves the player's PC. An upscale pack will be a recipe the launcher runs
-on each player's own game, later.
+and Longshot's rule is that nothing from the game leaves the player's PC. An upscale pack is a recipe the launcher runs on each
+player's own game ([upscale recipes](#upscale-recipes)).
 
 ## Naming the game's textures
 
@@ -141,7 +144,8 @@ folder> --romfs <romfs>` reports how many uploads the index knows and whether th
 ## Recipes
 
 A mod that asks for `gfx.textures` may also carry a **recipe**: `recipe.json` beside its `mod.json`, saying how large the
-renderer draws some of the game's own pictures. It is data, and it may be all the mod has (no `textures/` folder).
+renderer draws some of the game's own pictures, and, in its `upscale` part, how the launcher makes the player's own textures
+bigger ([below](#upscale-recipes)). It is data, and it may be all the mod has (no `textures/` folder).
 
 ```json
 { "renderTargets": { "sunShadow": 2 } }
@@ -160,9 +164,58 @@ renderer draws some of the game's own pictures. It is data, and it may be all th
 
 The log's line: `recipes: <mod>: sunShadow at 3072 (scale 2 asked) where its setting is Auto`.
 
+## Upscale recipes
+
+An upscale pack cannot ship the game's textures made bigger: they are made from the game's files. It ships a **recipe**
+instead, the same `recipe.json`, with an `upscale` part: which model, at what scale, on which textures. Each player's
+launcher downloads the model, checks it, and runs it on that player's own textures; what it makes stays on their PC.
+
+```json
+{
+  "upscale": {
+    "model": { "url": "https://models.example.org/4x-foliage.onnx", "sha256": "<the file's SHA-256, 64 hex digits>",
+               "format": "onnx" },
+    "scale": 4,
+    "textures": ["*_Alb", "Tex/Grass*"],
+    "settings": { "tile": 256, "overlap": 16, "alpha": "separate" }
+  }
+}
+```
+
+| Field | What |
+|---|---|
+| `model.url` | Where the model file is: a `https` address (no user or password in it) |
+| `model.sha256` | Its SHA-256, lowercase hex: the launcher refuses a file that does not match |
+| `model.format` | `"onnx"` or `"safetensors"`: a model's weights, never a format that can carry code (a pickle, `.pt`, `.pth`, `.ckpt`) |
+| `scale` | 2, 3 or 4 |
+| `textures` | 1 to 256 patterns of the textures to upscale: a glob (`*`, `?`, any case) of a texture's name (`*_Alb`), or with a `/` of `<file>/<name>` (`Tex/Grass*`, `UI/*`), as the [texture names](#naming-the-games-textures) are |
+| `settings.tile` | The runner's tiles, px a side (64 to 2048; 256 when left out) |
+| `settings.overlap` | Their overlap, px (0 to 128, under half a tile; 16) |
+| `settings.alpha` | The alpha channel: `"separate"` (upscaled apart, the default), `"model"` (through the model with the colour), `"keep"` (stretched) |
+
+What happens on the player's PC:
+
+1. At the start the game checks the recipe (each refusal in the log, `recipes: <mod>: ...`) and, with the player's texture
+   index, writes the runner's **job**: `modcache/upscale/<owner>__<name>/<job>/job.json`, `<job>` a number made from the
+   whole recipe (a changed recipe is a new job). It names the model, the scale and settings, and each texture the patterns
+   match (plain 2D ones only) with its file, name, format, size and the image to write for it, `textures/<file>/<name>.png`,
+   and what it all comes to (`pixels_in`, `pixels_out`), for the launcher to show the size and time before the player
+   starts it. The log says `texture packs: <mod>'s upscale is not made on this PC yet`; the game's own textures are drawn
+   until it is.
+2. The launcher's runner (not built yet) reads the job, downloads the model, checks its hash, and runs it confined: it
+   reads the textures and the model, writes the images into the job's `textures/`, and has no network. It writes
+   `done.json`, `{ "key": "<job>" }`, last.
+3. At the next start the game finds `done.json` with its job's key and uses the job's `textures/` as the mod's pack: the
+   log says `texture packs: <mod>'s upscale (job <job>): N images, M name a texture of the game`. The mod's own
+   `textures/` (authored images) win over the upscaled ones, texture by texture.
+
+The game never runs a model and never fetches anything for a recipe. A recipe is data, and may be all a mod has (no
+`textures/` folder). A mod has one upscale recipe; 64 mods at most have one.
+
 ## How it works
 
 For Longshot's developers: [design.md, section 15](../dev/reference/architecture.md#texture-packs-replace-at-upload) has the renderer's
 rules, `host/texture_packs.c` the pack's side (`host/ktx2_decode.c` its KTX2 images) and `nx2/texture_index.py` the
-index; recipes are `host/modapi/recipes.c` over the renderer's list in `gpu/vk/mod_gfx.h`
+index; recipes are `host/modapi/recipes.c` over the renderer's list in `gpu/vk/mod_gfx.h`, an upscale recipe's job and its
+results `host/texture_packs.c` (`tests/test_gfx_world.py`, `tests/test_texture_packs_host.py`)
 ([architecture: render-target recipes](../dev/reference/architecture.md#render-target-recipes)).

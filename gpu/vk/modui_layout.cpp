@@ -454,6 +454,12 @@ Rect world_place(const Screen& scr, const Rect& pic, float fx, float fy, float w
     return Rect{vx - w * 0.5f, vy - h, w, h};
 }
 
+float world_scale(float metres_px, float h) {
+    if (!(metres_px > 0) || !(h > 0)) return 1.0f;
+    if (metres_px < 2.0f) return 0.0f;
+    return std::clamp(metres_px / h, kWorldScaleMin, kWorldScaleMax);
+}
+
 Rect hud_cell(int region, Rect v, float margin) {
     region = std::clamp(region, 0, MKWVK_UI_REGION_COUNT - 1);
     const Rect safe{v.x + margin, v.y + margin, std::max(0.0f, v.w - 2 * margin), std::max(0.0f, v.h - 2 * margin)};

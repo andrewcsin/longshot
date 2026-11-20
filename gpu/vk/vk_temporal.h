@@ -102,6 +102,17 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
 /// must be this frame's scene. Outside a render pass. Without such a root: one relaxed load
 void temporal_world_depth(VkCommandBuffer cmd, bool known, const Texture* in, const Texture* out, uint32_t out_level);
 
+/// (longshot) The frame's scene as the mods' world layer draws in it (vk_world_layer.h): the camera temporal_note_scene_draw
+/// took this frame (its view-projection and projection, row major, jittered; the jitter in clip space), its depth texture and
+/// the scene's size. False when no scene was taken in the last frame, or its depth texture is gone since. The camera is kept
+/// only while something asks (world_layer_any() among them)
+struct TemporalScene {
+    float view_projection[16], projection[16], jitter[2];
+    Texture* depth;
+    uint32_t width, height;
+};
+bool temporal_world_scene(TemporalScene& out);
+
 /// Once a frame (the game's present): after 120 frames without an upscale by an engine (off, or the upscale not taken) the
 /// engine's own state, the chain's images and deferred frees are let go, so their video memory comes back. Nothing to do
 /// costs one atomic load

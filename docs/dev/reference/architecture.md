@@ -603,7 +603,7 @@ Script mods' own fragment shaders over the picture (`longshot/gfx`, the Modding 
 
 ## Render-target recipes
 
-A mod with `gfx.textures` may size some of the game's render targets with a `recipe.json`
+A mod with `gfx.textures` may size some of the game's render targets with a `recipe.json`, and ask for an upscale of its textures
 ([docs/modding/textures.md](../../modding/textures.md#recipes)); `host/modapi/recipes.c` reads it at the mods' start, the
 renderer asks `gfx_recipe` (MkwVkHost version 36).
 
@@ -614,6 +614,53 @@ renderer asks `gfx_recipe` (MkwVkHost version 36).
    run with.
 2. **The player's setting wins.** `menu_shadow_res` takes the recipe only where the row is Auto.
 3. **No recipe, nothing read**: one file looked for in each `gfx.textures` mod's folder at the start.
+4. **An upscale recipe runs no model in the game.** Its `upscale` part ([textures.md](../../modding/textures.md#upscale-recipes))
+   is checked by `recipes.c` (a `https` address, a SHA-256, a weight-only format: ONNX or safetensors; a scale of 2 to 4;
+   name patterns) and becomes a job number made from the whole recipe. `host/texture_packs.c` (after the recipes: `host/mods.c`)
+   writes the launcher's runner its job, `modcache/upscale/<owner>__<name>/<job>/job.json`, the textures the patterns name in
+   the player's index, and, once the runner's `done.json` says that job, walks the job's `textures/` as the mod's pack before
+   the mod's own `textures/` (authored images win). What the runner makes is made from the game: it stays in `modcache/`.
+   The game fetches nothing for a recipe and starts no runner.
+
+## The world layer
+
+What script mods draw inside the 3D scene (`gfx.world` of `longshot/gfx`, the Modding API spec's 10.1; an author reads
+[docs/modding/world.md](../../modding/world.md)). The host keeps the shapes (`host/modapi/gfx_world.c`), the list's layout is
+`gpu/vk/mod_world.h`, the renderer's pass `gpu/vk/vk_world_layer.cpp` with its math in `gpu/vk/world_layer.h` and its
+shaders `shaders/world.vert`, `world.frag`; `tests/test_gfx_world.py` checks them.
+
+1. **The renderer reads one immutable list, never shapes being changed.** At the end of the acquire phase, after the UI's
+   (`modrt_world_frame_end` after `modui_frame_end`: the images' states settled), the host makes one block of every
+   running mod's shapes as primitives (a box its 12 edges, a circle its 48, a shape that follows an actor at its position
+   this frame) and publishes it, only when something changed, a shape follows an actor, or an image became ready. The
+   thread that presents takes the newest once a present (`world_layer_poll`, beside `fx_poll`: `world_take`) and gives the
+   one it held back; a list given back, or replaced while not held, is freed by the main thread at its next frame's end,
+   which drops its images' references there (`ui_images.h`: the main thread's). The published pointer and the holds are
+   under a short spin lock of the host's.
+2. **Nothing without a shape.** Before any mod draws in the world `world_take` is one relaxed load that answers NULL,
+   `world_layer_poll` returns on it, and the dispatch path asks `world_layer_any()`, one relaxed load, before it looks for
+   the upscale's picture (`upscale_picture`, and the stub's path) or keeps the scene camera (`temporal_note_scene_draw`).
+   An empty list (every shape released) leaves `world_layer_any()` false. `RX_VK_WORLD=0` draws nothing for an A/B (gate 5,
+   [parity-gates.md](parity-gates.md)).
+3. **Drawn on the gameplay upscale's picture, as part of the scene.** In `upscale_written`, on every path that writes the
+   picture, before the screen effects after the upscale (so a grade applies to it) and frame generation's HUD-less copy
+   (so made frames carry it), at the output's size (lines and letters stay sharp, and nothing is fed to a temporal
+   upscaler without motion vectors). The camera is the scene's own (`temporal_world_scene`: the view-projection and
+   projection `temporal_note_scene_draw` took this frame), its jitter taken out in the vertex stage; the viewport is upside
+   down as the game's own draws are.
+4. **Each fragment is tested against the scene's depth, never waited for.** The fragment stage fetches the scene's depth
+   texel under its pixel (the scene fills the picture) and turns it into a view distance through the scene's projection
+   (`world_depth.h`'s model), compared with the fragment's own (its clip w) less a bias (`world_layer.h bias`: 5 cm and
+   0.4%); `hide` discards it behind, `fade` keeps a third of its alpha, `none` never tests. The depth is the frame's own,
+   whole at the upscale, in GENERAL as the renderer keeps every image; nothing is read back to the CPU.
+5. **Data only reaches the GPU.** The quads (`world_layer.h build`: 80 bytes each, grouped by texture) are copied into the
+   recording's stream (`stream_copy`, flushed with it) each frame the layer draws; a mod's image is uploaded once by its id
+   through the stream (RGBA8 sRGB, sampled as linear colour; at most 32 MB a frame) and let go on the GPU timeline when no
+   list names it; texts use the bundled Libertinus Sans Bold baked once by `stb_truetype` (Dear ImGui's copy, private to
+   the file) into one R8 atlas, at the first list with a text. No shader of a mod's runs: the pipeline is the renderer's,
+   one per picture format, blended where the format can be (`COLOR_ATTACHMENT_BLEND`, else not drawn, said once).
+6. **Caps.** 2,000 shapes and 16,384 primitives a mod (the host's `LimitError`), 65,536 quads a frame for every mod
+   together (the host's list and the renderer's build stop there), a text 128 bytes.
 
 ## The process sandbox
 

@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ApiError } from "./services.js";
+import { FakeWorld } from "./fake-world.js";
 
 export const EFFECTS_PER_MOD = 8;
 export const EFFECT_POINTS = ["beforeUpscale", "afterUpscale", "beforeHud"];
@@ -92,6 +93,8 @@ export class FakeGfx {
     /** The live effects, in the order the renderer runs them: { id, shader, at, params, enabled, state, reason, gpuMs }.
      *  params: each param's numbers by name (a float as a list of one). */
     this.effects = [];
+    /** The world layer (lib/fake-world.js, as host/modapi/gfx_world.c): its shapes, and items(), this frame's primitives. */
+    this.world = new FakeWorld(game);
   }
 
   _options(options) {
@@ -215,6 +218,7 @@ export class FakeGfx {
 
   _gone() {
     this.effects = [];
+    this.world._gone();
   }
 
   /**

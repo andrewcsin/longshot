@@ -16,9 +16,10 @@
 extern "C" {
 #endif
 
-#define MKWVK_UI_SNAPSHOT_VERSION 4   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
+#define MKWVK_UI_SNAPSHOT_VERSION 5   /* (2: World roots, MkwVkUiSurface's world fields and MkwVkUiSnapshot.layout;
                                          3: MkwVkUiSurface.occlude and MKWVK_UI_EVENT_OCCLUDED;
-                                         4: images, icons and canvases' draw lists) */
+                                         4: images, icons and canvases' draw lists;
+                                         5: MkwVkUiSurface.billboard and metres_px) */
 
 /* The closed list of elements (spec 11.4): layout, content, input, surfaces. Their names in ui.c's table, in this order */
 enum {
@@ -165,6 +166,11 @@ typedef struct MkwVkUiSurface {
     /* World: its occlude prop (MKWVK_UI_OCCLUDE_*): the renderer tests its point against the scene's depth (gpu/vk/
        vk_world_depth.h) and hides it (HIDE, the default), dims it (FADE) or leaves it (NONE) where the scene is in front */
     uint8_t occlude;
+    /* World: billboard, its prop (it faces the camera: as every World root is drawn yet, so it changes nothing drawn); and,
+       when it gives metres (its height in the world), that height as virtual px at its point this frame (the host's, through
+       the same view: smaller the farther it is). The renderer scales the root to it about its point; 0: its own size */
+    uint8_t billboard;
+    float metres_px;
 } MkwVkUiSurface;
 enum { MKWVK_UI_OCCLUDE_HIDE, MKWVK_UI_OCCLUDE_FADE, MKWVK_UI_OCCLUDE_NONE };
 

@@ -1093,6 +1093,7 @@ static void on_update(void *user, uint64_t frame) {
     if (!modrt_nrunning) {   /* (the snapshots the renderer gave back after the last mod went: freed, one load when none) */
         switch_frame();   /* (the Mods tab's switches: a mod turned on starts at the next frame; one load when none) */
         modui_frame_end();
+        modrt_world_frame_end();   /* (the last mod's world shapes out of the list; one load when none was ever made) */
         modrt_input_settle();   /* (nothing of a mod's input left: the game's own read and mouse; a few loads when none) */
         modrt_actors_frame();   /* (the last mod gone: the actors' site off, and its rules out of the game: a load each) */
         modrt_actor_writes_flush();   /* (its writes still pending dropped as they age: nothing when none) */
@@ -1130,6 +1131,7 @@ static void on_update(void *user, uint64_t frame) {
     modrt_reap(on_gone);
     modrt_input_settle();   /* (after the reap: a stopped mod's filters and consumed buttons are no longer the game's read) */
     modui_frame_end();   /* (after the reap: a stopped mod's UI is gone from the snapshot the frame it stops) */
+    modrt_world_frame_end();   /* (the world layer's list, after the UI's images settled this frame: host/modapi/gfx_world.c) */
 }
 
 /* The runtime's two steps of the acquire phase, added once: at the start when a mod starts or waits, or later when the

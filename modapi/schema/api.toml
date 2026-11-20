@@ -17,7 +17,8 @@ namespaces = ["longshot", "log", "game", "game.flags", "player", "storage", "sto
               "storage.save", "storage.save.flags", "items", "settings", "permissions", "dev", "time", "input", "input.pad",
               "input.pointer", "camera", "rules", "rules.damageTaken", "rules.damageDealt", "rules.rewards",
               "rules.actorLife", "actors",
-              "world", "gfx", "memory", "romfs", "hooks", "native", "content", "content.read", "audio", "lifecycle"]
+              "world", "gfx", "gfx.world", "memory", "romfs", "hooks", "native", "content", "content.read", "audio",
+              "lifecycle"]
 
 # ---- modules: what a script imports ----
 # The API is reached only by import: there is no global. Each module has named exports and a default export, its
@@ -115,7 +116,8 @@ doc = "The game's world (spec 9): a ray against its own collision. No game build
 [[module]]
 name = "longshot/gfx"
 doc = """Graphics of the mod's own (spec 10): screen effects, GLSL fragment shaders run over the picture before or after the \
-upscaler (docs/modding/gfx.md)."""
+upscaler (docs/modding/gfx.md), and the world layer, `gfx.world`: lines, boxes, circles and billboards drawn inside the \
+3D scene (docs/modding/world.md)."""
 
 [[module]]
 name = "longshot/memory"
@@ -457,6 +459,15 @@ risk = "low"
 told = "Can show its own page in the Mods tab"
 since = "0.1"
 host = "longshot/ui's mount() of a SettingsPage (host/modapi/ui.c)"
+
+[[permission]]
+name = "gfx.world"
+risk = "low"
+told = "Can draw its own shapes and labels in the game's world"
+since = "0.1"
+# (spec 10.1, 12.4.) Low, as ui.hud: what it adds is drawing, as data the host checks and caps (host/modapi/gfx_world.c)
+# and the renderer's own pipeline draws (gpu/vk/vk_world_layer.cpp); no shader of the mod's, and nothing read back
+# (docs/modding/world.md).
 
 [[permission]]
 name = "gfx.shader"

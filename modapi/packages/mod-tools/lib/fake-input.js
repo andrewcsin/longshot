@@ -380,6 +380,6 @@ export class FakeCamera {
     const fx = 0.5 + vx / (d * tanHalf) / (2 * aspect), fy = 0.5 - vy / (d * tanHalf) / 2;
     const vh = aspect >= 16 / 9 ? 1080 : 1920 / aspect, vw = vh * aspect;
     return { fx, fy, x: fx * vw, y: fy * vh, depth, distance, inFront,
-      onScreen: inFront && fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1 };
+      onScreen: inFront && fx >= 0 && fx <= 1 && fy >= 0 && fy <= 1, pxPerMetre: vh / (2 * d * tanHalf) };
   }
 }

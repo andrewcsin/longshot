@@ -2473,8 +2473,8 @@ void hos_mods_init(const char *image_path) {
         int n = 0;
         for (int i = 0; ids && i < nmods; i++)
             if (mods[i].id && mods[i].enabled && modrt_loads(mods[i].id)) ids[n++] = mods[i].id;
+        if (n) modrt_recipes_start(ids, n);   /* (recipes, host/modapi/recipes.c: an upscale recipe's job is the texture packs') */
         if (n) hos_texture_packs_start(game_dir, cache_dir, ids, n);
-        if (n) modrt_recipes_start(ids, n);   /* (render-target recipes: host/modapi/recipes.c) */
         free(ids);
     }
     modcache_trim(MODCACHE_FILES_MAX);   /* (the made files no mod that is on uses now, oldest first, while there are too many) */

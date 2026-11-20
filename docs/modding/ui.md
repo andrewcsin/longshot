@@ -8,7 +8,8 @@ the screen (the ops, the host's rules and caps, the renderer) is [the channel, f
 > **Status:** the modules `longshot/ui` and `longshot/ui/jsx-runtime`, their reconciler, and the fake game's UI are
 > here. In the game the host keeps each mod's tree and the renderer draws it in the Insert menu's style
 > ([the channel](ui-channel.md)): pictures of the mod's own (`Image`), the built-in icons (`Icon`) and free drawing
-> (`Canvas`) included. `World` labels are drawn over the picture, not depth-tested yet ([World](#world-labels-over-the-world)).
+> (`Canvas`) included. `World` labels are drawn over the picture and tested against the scene's depth at their point
+> ([World](#world-labels-over-the-world)); shapes drawn inside the scene are the world layer's ([World drawing](world.md)).
 
 It is **not React**, though it is shaped like it on purpose: function components, the hooks you know, keys. There is
 no DOM, no CSS, no class components, no context, no portals, no suspense, and no third-party React library works.
@@ -190,7 +191,7 @@ What it shows is sent at the end of the frame's `update`, so it is on the screen
 | Surface | Root | Notes |
 |---|---|---|
 | HUD | `<Hud region anchor margin>` | over the game, under the Insert menu, in a cell of the screen's 3x3 grid (`region`: `"top-left"` ... `"bottom-right"`); hidden while the game hides its own HUD, unless mounted with `{ hideWithGame: false }` ([below](#the-hud-with-the-games)); never takes input; 8 roots a mod |
-| World | `<World at offset maxDistance fade>` | over the game's picture, above a point of the world or an actor the game follows ([below](#world-labels-over-the-world)); never takes input; 64 roots a mod |
+| World | `<World at offset maxDistance fade occlude billboard metres>` | over the game's picture, above a point of the world or an actor the game follows ([below](#world-labels-over-the-world)); never takes input; 64 roots a mod |
 | Window | `<Window id title width height onClose>` | floating, with a title bar the game draws (with the mod's name) and a close box; input only while it has the focus ([Windows and the game's input](#windows-and-the-games-input)); 4 a mod, each `id` unique |
 | Settings page | `<SettingsPage>` | inside the mod's page of the Mods tab, under the frame the game draws; one a mod |
 | Slot | any element but a surface | `mount(el, { surface: "slot", mod: "owner/mod", name: "its-slot" })` (below) |
@@ -321,8 +322,8 @@ mods: world: 3 roots, 1 visible; hidden: 0 behind, 1 off screen, 0 far, 0 gone, 
 the end says what the frame's view was made from (the game's own view matrix, or its eye and target), or why there was
 none. A label that never shows is then one line away from its cause.
 
-- **Permission `ui.hud`** (the spec's 11.6 names `gfx.world`: that is for the world layer's depth-tested drawing, which is
-  later; a label drawn over the picture is the HUD's kind of drawing). Following an actor needs `actors.read` too, as its
+- **Permission `ui.hud`** (the spec's 11.6 names `gfx.world`: that is the world layer's, shapes drawn inside the scene,
+  [World drawing](world.md); a label drawn over the picture is the HUD's kind of drawing). Following an actor needs `actors.read` too, as its
   handle comes from `longshot/actors`.
 - **Display only**: a World never takes input or the focus, as the HUD. 64 roots a mod.
 - **Depth-tested at its point, not drawn in the scene**: it is hidden or dimmed behind the scene as a whole, never cut by
@@ -330,12 +331,28 @@ none. A label that never shows is then one line away from its cause.
 - Where it is comes from the game's own view and projection of that frame, read by the game at the frame's start
   (`docs/dev/reference/camera.md`), so a label is never more than the frame's own camera behind.
 
+**Sized in the world.** `metres` gives the root a height in the world (0.05 to 100 metres): the game measures what that
+height is on the screen at the root's point each frame, through the same view, and the root (laid out at its own size)
+is scaled to it about its point, so it is smaller the farther it is, as a sign would be. Left out, the root is its own
+size on the screen at any distance. Scaled below 5% or past 8 times its own size it stays at that; a root under 2 pixels
+high is not drawn. `billboard` says it faces the camera, which is how every World root is drawn: a fixed orientation (a
+sign on a wall, seen at an angle) is not built yet, so `billboard` changes nothing drawn today.
+
+```tsx
+<World at={signpost.position} offset={{ x: 0, y: 2, z: 0 }} billboard metres={0.6} occlude="fade">
+  <Text weight="bold" outline>Kokiri Shop</Text>
+</World>
+```
+
+The text is drawn at its own size and scaled, so a root a great deal larger than its own size is softer than one drawn at
+it. For a single picture or a line of text cut by a wall's edge pixel by pixel, the world layer's billboards
+([World drawing](world.md)) are drawn inside the scene; a World root is UI over it, tested at its point.
+
 `project(position)` gives a point's place on the screen yourself, for a marker of your own on the HUD: `{ x, y, visible,
 behind }` in the 1920x1080 virtual space ([Style and layout](#style-and-layout); a picture wider than 16:9 is 1080 high
 and wider than 1920), `visible` false behind the camera or off the picture, `behind` true behind the camera (`x` and `y`
 are then far off the picture on the side the point is on, for an arrow at the screen's edge), or `null` with no gameplay
-camera. It needs
-`state.read`, and is the frame's view: call it in `update` or a `useGame` selector.
+camera. It needs `state.read`, and is the frame's view: call it in `update` or a `useGame` selector.
 
 ## Slots: mods' UI together
 
@@ -458,7 +475,7 @@ export default {
 | `text(node?)` | the text under a node, or on the whole screen, joined by spaces |
 | `find(query)`, `findAll(query)`, `query(query)` | nodes shown: a string matches a `Text`'s text or a `Button`'s or `Badge`'s label, a RegExp tests it, `{ type, text, label, title, id, placeholder, props }` matches fields; `find` wants exactly one and prints the screen when not |
 | `hud()`, `window(id)`, `windows()`, `settingsPage()`, `fills()`, `mounts()` | the surfaces (`hud()` the roots shown: while `game.setGameHudShown(false)` says the game hides its own HUD, only those mounted with `hideWithGame: false`) |
-| `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, visible, x, y, fx, fy, depth, distance, alpha }`, through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
+| `worlds()` | the World roots, each placed as the game places it this frame: `{ root, at, offset, maxDistance, fade, occlude, visible, billboard, metres, metresPx, x, y, fx, fy, depth, distance, alpha }` (`metresPx`: its `metres` as the height on the screen at its point, which the game scales it to; 0 without), through the fake camera (`game.camera.set({ position, target, fov, aspect })`: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees, 16:9 until set) and the actors a test placed (`game.setActor(key, { position })`) |
 | `press(target, index?)`, `change(target, value)`, `submit(target, text?)`, `focus`, `blur`, `layout(target, size)` | the player's actions; each throws when the game could not send it (no handler for it, disabled, on the HUD, in a closed window) |
 | `close(windowId)` | the player closes a window (its close box, Esc): hidden at once, the game has the input back, and the mod hears `close` at its next frame |
 | `click(windowId)`, `clickOutside()`, `focused()` | the player clicks a window (it has the focus from then on: the game reads no input and no key reaches an action, as in the game) or outside every window (the game has it back); the id of the window with the focus, or null |

@@ -60,15 +60,17 @@ For script mod authors:
 - [Workers](workers.md): heavy work on a thread of its own, by messages.
 - [Screen effects](gfx.md): a mod's own GLSL fragment shader over the picture (`longshot/gfx`), before or after the
   upscaler: the template, `longshot-mod shaders`, the points, the GPU time budget and the permission `gfx.shader`.
+- [World drawing](world.md): lines, boxes, rings and billboards drawn inside the 3D scene (`gfx.world` of `longshot/gfx`),
+  tested against the scene's depth, following an actor with no script running; the permission `gfx.world`.
 - [Unsafe mods](unsafe.md): the game's memory by address (`longshot/memory`), its files (`longshot/romfs`) and a mod's
   own hook sites (`sites.toml`, `longshot/hooks`), marked Unsafe, for players and authors.
 - [Native source mods](native.md): C or C++ in a mod's `native/` folder, compiled by the player's build into a library beside the game, called through `longshot/native`; it runs as the player
-- [The example mods](examples.md): thirty examples with their tests, eight in TypeScript, from
+- [The example mods](examples.md): thirty-one examples with their tests, eight in TypeScript, from
   [`heart-log`](../../modapi/examples/heart-log), a complete small mod, to a library with a mod that calls it, a
   WebSocket client, a worker, a TSX HUD, and test mods that break every rule. Every one: heart-log, speedrun-timer,
   save-tally, flag-tracker, item-tracker, check-gift, seven-rupee, lib-and-dependent, rupee-alarm, echo-client,
   worker-sum, rupee-rain, damage-tuner, enemy-hud, enemy-names, pack-heal, spin-lift, chest-swap, minimap, link-hud,
-  turbo-remap, photo-mode, sepia-photo, map-journal, sound-cues, memory-viewer, site-event, native-hello, misbehaving
+  turbo-remap, photo-mode, sepia-photo, debug-hitboxes, map-journal, sound-cues, memory-viewer, site-event, native-hello, misbehaving
   and ui-cases.
 
 For people working on Longshot itself: [The API schema](api-schema.md) explains how the API is defined, what is

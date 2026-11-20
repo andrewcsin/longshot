@@ -140,6 +140,11 @@
 #include "game/rewards.h"
 #include "game/rules.h"
 #include "../gpu/vk/mod_gfx.h"
+#include "../gpu/vk/mod_world.h"
+#include "modapi/ui_images.h"
+/* (host/modapi/gfx_world.c's side for the renderer, as host/rx_backend.c declares it) */
+const MkwVkWorldList *modrt_world_take(uint64_t have);
+void modrt_world_give(const MkwVkWorldList *list);
 /* (host/modapi/gfx.c's side for the renderer, as host/rx_backend.c declares it) */
 uint64_t modrt_fx_generation(void);
 int modrt_fx_list(MkwVkEffect *out, int cap);
@@ -840,6 +845,7 @@ static void step(void) {
     modrt_reap(gone);
     modrt_input_settle();
     modui_frame_end();
+    modrt_world_frame_end();
 }
 
 static const char *dash(const char *s) { return s && strcmp(s, "-") ? s : NULL; }
@@ -1010,6 +1016,28 @@ int main(void) {
                        e[i].point, e[i].on, e[i].revision, e[i].push_bytes, p[0], p[1], p[2], p[3], p[4],
                        modrt_fx_code(e[i].id, words, 1 << 16));
             }
+        } else if (!strcmp(c, "wl")) {   /* the world layer's published list, as the renderer takes it (gfx_world.c) */
+            static uint64_t have;   /* (the serial the "renderer" holds: wl takes and gives back as vk_world_layer.cpp does) */
+            static const MkwVkWorldList *held;
+            const MkwVkWorldList *l = modrt_world_take(have);
+            if (l) {
+                if (held) modrt_world_give(held);
+                held = l, have = l->serial;
+            }
+            if (!held) printf("wl none\n");
+            for (uint32_t i = 0; held && i < held->nitems; i++) {
+                const MkwVkWorldItem *it = &held->items[i];
+                printf("wi %u kind %d occ %d px %d color %08x bg %08x a %.3f %.3f %.3f b %.3f %.3f %.3f size %g far %g fade %g "
+                       "image %u text %.*s\n", i, it->kind, it->occlude, it->pixels, it->color, it->background, it->a[0],
+                       it->a[1], it->a[2], it->b[0], it->b[1], it->b[2], it->size, it->far_m, it->fade_m, it->image,
+                       (int)it->text_len, held->text + it->text);
+            }
+            for (uint32_t i = 0; held && i < held->nimages; i++)
+                printf("wimg %u state %d %ux%u\n", i, held->images[i].state, held->images[i].w, held->images[i].h);
+            if (held) printf("wl serial %llu n %u text %u images %u%s\n", (unsigned long long)held->serial, held->nitems,
+                             held->ntext, held->nimages, l ? " new" : "");
+        } else if (!strcmp(c, "imgsettle")) {   /* the UI's image thread done (ui_images.c), taken at the next frame */
+            modui_images_settle();
         } else if (!strcmp(c, "fxnote") && argc >= 4) {   /* fxnote <id> <state> <us> [why...] */
             char why[300] = "";
             for (int i = 4; i < argc; i++) snprintf(why + strlen(why), sizeof why - strlen(why), "%s%s", i > 4 ? " " : "", argv[i]);
@@ -1023,6 +1051,16 @@ int main(void) {
             printf("recipe taken %d\n", modrt_recipe_read(argv[1], text, k));
             const int level = modrt_gfx_recipe(MKWVK_TARGET_SUN_SHADOW, &mod);
             printf("recipe sunShadow %d %s\n", level, level >= 0 ? mod : "-");
+        } else if (!strcmp(c, "upscale") && argc >= 2) {   /* upscale <id> [<file> <name>]...: its upscale recipe (recipes.c) */
+            ModRtUpscale u;
+            if (!modrt_upscale_recipe(argv[1], &u)) {
+                printf("upscale none\n");
+            } else {
+                printf("upscale %s %s %s scale %d tile %d overlap %d alpha %s patterns %d key %016llx\n", u.url, u.sha256, u.format,
+                       u.scale, u.tile, u.overlap, u.alpha, u.npatterns, (unsigned long long)u.key);
+                for (int i = 2; i + 1 < argc; i += 2)
+                    printf("upmatch %s %s %d\n", argv[i], argv[i + 1], modrt_upscale_match(&u, argv[i], argv[i + 1]));
+            }
         } else if (!strcmp(c, "nocamera")) {
             camera_live = 0;
         } else if (!strcmp(c, "cameramatrix") && argc == 13) {   /* the game's view matrix, 12 numbers row by row */

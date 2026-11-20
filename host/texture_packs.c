@@ -161,7 +161,7 @@ int texture_pack_bntx_find(const uint8_t *b, size_t n, const char *name, uint64_
 
 /* ---- the index: every texture of the game, by name ---- */
 
-typedef struct { const char *file, *name; int plain; } Ix;   /* (file: its RomFS path; into ix_text) */
+typedef struct { const char *file, *name, *format; int plain; uint32_t w, h; } Ix;   /* (file: its RomFS path; into ix_text) */
 static Ix *ix;
 static int nix;
 static char *ix_text;
@@ -381,7 +381,8 @@ static int read_index(const char *cache_dir) {
                     if (!more) break;
                     ix = more;
                 }
-                ix[nix++] = (Ix){col[0], col[1], !strcmp(col[6], "2d")};
+                ix[nix++] = (Ix){col[0], col[1], col[2], !strcmp(col[6], "2d"), (uint32_t)strtoul(col[3], NULL, 10),
+                                 (uint32_t)strtoul(col[4], NULL, 10)};
             }
         }
         line = next;
@@ -566,10 +567,109 @@ static int by_file(const void *a, const void *b) {
     return strcmp(ix[*(const int *)a].file, ix[*(const int *)b].file);
 }
 
+/* ---- upscale recipes (host/modapi/recipes.c, ModRtUpscale): the runner's job, and its results as the mod's textures ---- */
+
+#define UPSCALE_DIR "upscale"
+#define UPSCALE_JOB "job.json"
+#define UPSCALE_DONE "done.json"
+
+/* The folder of a mod's upscale job: <cache_dir>upscale/<owner>__<name>/<key>/ (forward slashes, with the last) */
+static void upscale_dir(const char *cache_dir, const char *id, uint64_t key, char *out, size_t cap) {
+    char flat[160];   /* (an id is <owner>/<name> of a-z 0-9 . _ -: one folder) */
+    const char *slash = strchr(id, '/');
+    if (slash) snprintf(flat, sizeof flat, "%.*s__%s", (int)(slash - id), id, slash + 1);
+    else snprintf(flat, sizeof flat, "%s", id);
+    snprintf(out, cap, "%s" UPSCALE_DIR "/%s/%016llx/", cache_dir, flat, (unsigned long long)key);
+    fwd(out);
+}
+
+/* Every folder of path made (path's last part a folder too when it ends in '/') */
+static void make_dirs(const char *path) {
+    char p[MAX_PATH];
+    snprintf(p, sizeof p, "%s", path);
+    for (char *c = p + 1; *c; c++)
+        if (*c == '/') {
+            *c = 0;
+            CreateDirectoryA(p, NULL);
+            *c = '/';
+        }
+}
+
+/* The runner said its job of this key is done: done.json holds "key": "<key>" */
+static int upscale_done(const char *dir, uint64_t key) {
+    char path[MAX_PATH], want[64];
+    snprintf(path, sizeof path, "%s" UPSCALE_DONE, dir);
+    char *text = read_all(path, 1 << 16, NULL);
+    snprintf(want, sizeof want, "\"%016llx\"", (unsigned long long)key);
+    const int ok = text && strstr(text, "\"key\"") && strstr(text, want);
+    free(text);
+    return ok;
+}
+
+static void json_str(FILE *f, const char *s) {
+    fputc('"', f);
+    for (; *s; s++) {
+        if (*s == '"' || *s == '\\') fputc('\\', f);
+        if ((unsigned char)*s < ' ') fprintf(f, "\\u%04x", (unsigned char)*s);
+        else fputc(*s, f);
+    }
+    fputc('"', f);
+}
+
+/* The runner's job for mod id's recipe u (the launcher's, docs/modding/textures.md#upscale-recipes): its model, scale and
+   settings, and the textures of the player's index its patterns name (plain 2D only), with each one's format and size, the
+   image to write for each under textures/ as a pack names it, and what it all comes to. Written whole or not at all; the
+   number of textures */
+static int upscale_job(const char *dir, const char *id, const ModRtUpscale *u) {
+    char path[MAX_PATH], tmp[MAX_PATH];
+    snprintf(path, sizeof path, "%s" UPSCALE_JOB, dir);
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    make_dirs(dir);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return -1;
+    int n = 0;
+    unsigned long long in_px = 0;
+    fprintf(f, "{\n  \"version\": 1,\n  \"key\": \"%016llx\",\n  \"mod\": ", (unsigned long long)u->key);
+    json_str(f, id);
+    fprintf(f, ",\n  \"model\": { \"url\": ");
+    json_str(f, u->url);
+    fprintf(f, ", \"sha256\": \"%s\", \"format\": \"%s\" },\n", u->sha256, u->format);
+    fprintf(f, "  \"scale\": %d,\n  \"settings\": { \"tile\": %d, \"overlap\": %d, \"alpha\": \"%s\" },\n", u->scale, u->tile,
+            u->overlap, u->alpha);
+    fprintf(f, "  \"note\": \"made from this game folder's own RomFS: it and what is made from it stay on this PC\",\n");
+    fprintf(f, "  \"textures\": [");
+    for (int k = 0; k < nix; k++) {
+        if (!ix[k].plain || !modrt_upscale_match(u, ix[k].file, ix[k].name)) continue;
+        char out[MAX_PATH];
+        const size_t fl = strlen(ix[k].file);
+        snprintf(out, sizeof out, "textures/%.*s/%s.png", (int)(fl >= 8 ? fl - 8 : fl), ix[k].file, ix[k].name);
+        fprintf(f, "%s\n    { \"file\": ", n ? "," : "");
+        json_str(f, ix[k].file);
+        fprintf(f, ", \"name\": ");
+        json_str(f, ix[k].name);
+        fprintf(f, ", \"format\": \"%s\", \"width\": %u, \"height\": %u, \"out\": ", ix[k].format, ix[k].w, ix[k].h);
+        json_str(f, out);
+        fprintf(f, " }");
+        in_px += (unsigned long long)ix[k].w * ix[k].h;
+        n++;
+    }
+    fprintf(f, "%s],\n  \"count\": %d,\n  \"pixels_in\": %llu,\n  \"pixels_out\": %llu\n}\n", n ? "\n  " : "", n, in_px,
+            in_px * (unsigned long long)u->scale * (unsigned long long)u->scale);
+    int ok = fclose(f) == 0;
+    if (ok) {
+        remove(path);
+        ok = rename(tmp, path) == 0;
+    }
+    if (!ok) remove(tmp);
+    return ok ? n : -1;
+}
+
 void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const char *const *ids, int n) {
     enum { MOST = 64 };
-    char (*roots)[MAX_PATH] = n > 0 ? (char (*)[MAX_PATH])malloc(sizeof *roots * MOST) : NULL;
+    char (*roots)[MAX_PATH] = n > 0 ? (char (*)[MAX_PATH])malloc(sizeof *roots * MOST * 2) : NULL;   /* (and the upscales') */
     const char *mods[MOST];
+    int own[MOST], up[MOST];   /* (each pack: its own textures folder; an upscale recipe, ModRtUpscale) */
+    ModRtUpscale ups[MOST];
     int npacks = 0;
     for (int i = 0; roots && i < n && npacks < MOST; i++) {
         char root[MAX_PATH], tex[MAX_PATH];
@@ -577,7 +677,9 @@ void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const 
         fwd(root);
         snprintf(tex, sizeof tex, "%s/textures", root);
         const DWORD at = GetFileAttributesA(tex);
-        if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) {
+        own[npacks] = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
+        up[npacks] = modrt_upscale_recipe(ids[i], &ups[npacks]);   /* (read before: host/mods.c) */
+        if (!own[npacks] && !up[npacks]) {
             char recipe[MAX_PATH];   /* (a mod with a render-target recipe alone: host/modapi/recipes.c reads it) */
             snprintf(recipe, sizeof recipe, "%s/recipe.json", root);
             if (GetFileAttributesA(recipe) == INVALID_FILE_ATTRIBUTES)
@@ -596,6 +698,24 @@ void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const 
     }
     for (int p = 0; p < npacks; p++) {
         int pngs = 0, used = 0, refused = 0;
+        if (up[p]) {   /* (an upscale recipe: its runner's images first, so the mod's own textures win over them) */
+            char dir[MAX_PATH], tex[MAX_PATH];
+            upscale_dir(cache_dir, mods[p], ups[p].key, dir, sizeof dir);
+            snprintf(tex, sizeof tex, "%stextures", dir);
+            const DWORD at = GetFileAttributesA(tex);
+            if (upscale_done(dir, ups[p].key) && at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) {
+                walk(tex, "", 0, mods[p], &pngs, &used, &refused);
+                hos_log("texture packs: %s's upscale (job %016llx): %d images, %d name a texture of the game", mods[p],
+                        (unsigned long long)ups[p].key, pngs, used);
+                pngs = used = 0;
+            } else {
+                const int k = upscale_job(dir, mods[p], &ups[p]);
+                if (k < 0) hos_log_at(HOS_LOG_WARN, "texture packs: %s's upscale: its job could not be written in %s", mods[p], dir);
+                else hos_log("texture packs: %s's upscale is not made on this PC yet: the launcher's runner makes it (%d textures, "
+                             "%dx; its job: %s" UPSCALE_JOB "), the game's own are drawn until then", mods[p], k, ups[p].scale, dir);
+            }
+        }
+        if (!own[p]) continue;
         walk(roots[p], "", 0, mods[p], &pngs, &used, &refused);
         hos_log("texture packs: %s: %d images, %d name a texture of the game%s", mods[p], pngs, used,
                 refused ? " (the others are not used: the lines above say why)" : "");

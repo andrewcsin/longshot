@@ -51,6 +51,11 @@ bool modrt_service_has(lsapi_feature f) {
     case LSAPI_FEATURE_WORKER:
     case LSAPI_FEATURE_GFX:       /* (screen effects are the host's own list, which the renderer draws: host/modapi/gfx.c) */
     case LSAPI_FEATURE_GFX_EFFECT:
+    case LSAPI_FEATURE_GFX_WORLD:        /* (the world layer is the host's own list too: host/modapi/gfx_world.c) */
+    case LSAPI_FEATURE_GFX_WORLD_LINE:
+    case LSAPI_FEATURE_GFX_WORLD_BOX:
+    case LSAPI_FEATURE_GFX_WORLD_CIRCLE:
+    case LSAPI_FEATURE_GFX_WORLD_BILLBOARD:
     case LSAPI_FEATURE_CONTENT:   /* (longshot/content: the content stage is the host's own, host/modapi/content.c) */
     case LSAPI_FEATURE_CONTENT_ITEM:
     case LSAPI_FEATURE_CONTENT_ACTOR:

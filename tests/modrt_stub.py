@@ -1,6 +1,7 @@
-"""The script runtime's functions host/mods.c calls (host/modapi/modrt.h), as a game in which no folder or package is a
-manifest mod: for the checks that build host/mods.c without host/modapi/ (tests/test_mods_list.py,
-tests/test_mods_size_table.py, tests/test_mods_sizes.py). Not a test itself.
+"""The script runtime's functions host/mods.c calls (host/modapi/modrt.h), and the texture packs' start
+(host/texture_packs.h), as a game in which no folder or package is a manifest mod: for the checks that build host/mods.c
+without host/modapi/ (tests/test_mods_list.py, tests/test_mods_size_table.py, tests/test_mods_sizes.py). Not a test
+itself.
 
 MODRT_STUBS is C: put it in a file of its own and link it, or put it ahead of a cut of mods.c (it declares what it defines)."""
 
@@ -32,5 +33,9 @@ void modrt_permission_set(const char *id, int k, int on) { (void)id; (void)k; (v
 int modrt_prompt_on(const char *id) { (void)id; return 0; }
 void modrt_grants_hook(void (*save)(const char *id, const char *granted_json), void (*enable)(const char *id)) {
     (void)save; (void)enable;
+}
+/* (host/texture_packs.h's, which mods.c calls with the manifest mods that load: none here, so it is never called) */
+void hos_texture_packs_start(const char *game_dir, const char *cache_dir, const char *const *ids, int n) {
+    (void)game_dir; (void)cache_dir; (void)ids; (void)n;
 }
 '''

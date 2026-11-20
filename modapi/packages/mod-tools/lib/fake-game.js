@@ -1412,7 +1412,8 @@ export class FakeGame {
   }
 
   _actorInfos(filter) {
-    return this._actorList.filter((a) => filter.type === undefined || a.type === filter.type)
+    return this._actorList.filter((a) => (filter.type === undefined || a.type === filter.type)
+      && (filter.key === undefined || `${a.id}.${a.generation}` === filter.key))
       .map((a) => this._actorSnapshot(a));
   }
 

@@ -1102,6 +1102,9 @@ out.push("disposed:" + remove(r3));
 log.info(out.join(" "));
 spawned.on((e) => log.info("spawned " + e.type + " " + e.key + " " + alive(e.actor)));
 spawned.on((e) => log.info("octorok " + e.key), { type: "Enemy_Octorok" });
+spawned.on((e) => log.info("pair " + e.key), { type: "Enemy_Octorok", key: "1.1" });   // (two fields: both must hold)
+spawned.on((e) => log.info("pair wrong " + e.key), { type: "Enemy_Octorok", key: "2.1" });
+spawned.on((e) => log.info("pair wrong " + e.key), { type: "Npc_Mido", key: "1.1" });
 removed.on((e) => log.info("removed " + e.type + " " + e.actor.alive() + " " + (info(e.actor) === null)));
 died.on((e) => log.info("died " + e.type));
 try { spawned.on(() => {}, { kind: "x" }); log.info("filter took"); } catch (e) { log.info("filter:" + e.name); }
@@ -1147,7 +1150,7 @@ def check_rules_actors(exe, tmp, c):
     c.eq("actors: spawned (filtered by type), the list a frame's snapshots (frozen), died, removed (stale after)",
          [l for l in said[1:] if not l.startswith("filter")],
          ["list 1 0 true - 0",
-          "spawned Enemy_Octorok 1.1 true", "octorok 1.1", "spawned Npc_Mido 2.1 true",
+          "spawned Enemy_Octorok 1.1 true", "octorok 1.1", "pair 1.1", "spawned Npc_Mido 2.1 true",
           "list 2 2 true true Enemy_Octorok:8/8:8:1.1,Npc_Mido:null/null:null:2.1 1",
           "died Enemy_Octorok",
           "list 3 2 true true Enemy_Octorok:0/8:0:1.1,Npc_Mido:null/null:null:2.1 1",

@@ -42,8 +42,13 @@ static void snapshot(const GameActor *a, lsapi_actor_info *out, char *key) {
     out->frame = modrt_frame_no;
 }
 
+static int str_is(const char *s, lsapi_str want) { return strlen(s) == want.len && !memcmp(s, want.ptr, want.len); }
+
+/* a filter's fields, as an event's filter takes them: each given must equal the actor's */
 static int type_is(const GameActor *a, const lsapi_actor_filter *filter) {
-    return !filter->has_type || (strlen(a->type) == filter->type.len && !memcmp(a->type, filter->type.ptr, filter->type.len));
+    char key[KEY_CAP];
+    return (!filter->has_type || str_is(a->type, filter->type)) &&
+           (!filter->has_key || (key_of(a, key), str_is(key, filter->key)));
 }
 
 lsapi_status lsapi_impl_actors_list(lsapi_ctx *ctx, const lsapi_actor_filter *filter, lsapi_actor_info_list *out) {

@@ -1242,13 +1242,16 @@ static void *make_filter(ModRt *m, const lsapi_event_info *ev, JSValueConst v, i
     return block;
 }
 
-/* Whether a payload is one the filter takes: each field the filter gave equals the payload's (NULL: every payload) */
+/* Whether a payload is one the filter takes: each field the filter gave equals the payload's, and a payload without
+   that field (an optional one absent) never matches it (NULL: every payload) */
 static int filter_takes(const lsapi_event_info *ev, const void *filter, const void *payload) {
     if (!filter) return 1;
     for (size_t i = 0; i < ev->filter_count; i++) {
         const lsapi_filter_field *f = &ev->filter_fields[i];
         const char *a = (const char *)filter + f->offset, *b = (const char *)payload + f->payload_offset;
         if (!*(const bool *)((const char *)filter + f->has_offset)) continue;
+        if (f->payload_has_offset != LSAPI_NO_HAS && !*(const bool *)((const char *)payload + f->payload_has_offset))
+            return 0;
         switch (f->kind) {
         case LSAPI_T_BOOL:
             if (*(const bool *)a != *(const bool *)b) return 0;

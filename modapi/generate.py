@@ -799,10 +799,13 @@ def load():
                 for x in records[filt]["fields"]:
                     xt = base_type(parse_type(where, x["type"], records, enums, units))
                     pf = pfields.get(x["name"])
-                    pt = base_type(parse_type(where, pf["type"], records, enums, units)) if pf else None
+                    pt = parse_type(where, pf["type"], records, enums, units) if pf else None
+                    if pt is not None and pt["kind"] == "optional":   # (a payload without it never matches)
+                        pt = pt["of"]
+                    pt = base_type(pt) if pt is not None else None
                     if xt["kind"] not in ("bool", "int", "string", "enum") or pt is None or pt != xt:
                         fail(where, "filter %s's field %s is a bool, an int, a string or an enum that the payload %s has "
-                             "too, of the same type" % (filt, x["name"], e["payload"]))
+                             "too, of the same type (or T?)" % (filt, x["name"], e["payload"]))
                     fmap.append(x["name"])
             path = ns + "." + e["name"]
             out["events"].append({"name": e["name"], "path": path, "since": e["since"],
@@ -1745,6 +1748,7 @@ def emit_header(s):
     w("typedef struct lsapi_filter_field {\n    const char *name;\n"
       "    lsapi_type_kind kind;  /* LSAPI_T_BOOL, _INT, _STRING or _ENUM (an int in C) */\n"
       "    size_t has_offset, offset;  /* in the filter's struct */\n    size_t payload_offset;  /* in the payload's */\n"
+      "    size_t payload_has_offset;  /* an optional payload field's bool (absent: never a match), or LSAPI_NO_HAS */\n"
       "} lsapi_filter_field;\n")
     w("typedef struct lsapi_event_info {\n    const char *path;  /* \"game.frame\" */\n    int ns;  /* lsapi_namespaces */\n"
       "    const char *name;\n    lsapi_phase phase;\n    uint16_t order;  /* within the phase */\n"
@@ -2323,12 +2327,14 @@ def emit_header(s):
             continue
         fi, pi = c_ident(e["filter"]), c_ident(e["payload"])
         ft = {x["name"]: base_type(x["type"]) for x in by_name[e["filter"]]["fields"]}
+        popt = {x["name"]: x["type"]["kind"] == "optional" for x in by_name[e["payload"]]["fields"]}
         w("static bool lsapi_filter_parse_%s(const lsapi_value *v, void *out, const char **why)\n{\n"
           "    return lsapi_arg_rec_%s(v, (lsapi_%s *)out, why);\n}\n" % (c_ident(e["path"]), fi, fi))
         w("static const lsapi_filter_field lsapi_filter_fields_%s[] = {\n" % c_ident(e["path"]))
         for name in e["filter_fields"]:
-            w("    { %s, %s, offsetof(lsapi_%s, has_%s), offsetof(lsapi_%s, %s), offsetof(lsapi_%s, %s) },\n" % (
-                c_str(name), kinds[ft[name]["kind"]], fi, c_ident(name), fi, c_ident(name), pi, c_ident(name)))
+            phas = "offsetof(lsapi_%s, has_%s)" % (pi, c_ident(name)) if popt[name] else "LSAPI_NO_HAS"
+            w("    { %s, %s, offsetof(lsapi_%s, has_%s), offsetof(lsapi_%s, %s), offsetof(lsapi_%s, %s), %s },\n" % (
+                c_str(name), kinds[ft[name]["kind"]], fi, c_ident(name), fi, c_ident(name), pi, c_ident(name), phas))
         w("};\n\n")
     w("const lsapi_event_info lsapi_events[LSAPI_EVENT_COUNT] = {\n")
     hindex = {h["name"]: i for i, h in enumerate(s["handles"])}

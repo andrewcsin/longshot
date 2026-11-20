@@ -6,9 +6,12 @@
        entry records each actor it sees (a lock-free set, no call into anything);
      - at the acquire phase (main thread) game_actors_poll turns what was recorded into the list: an actor seen for the
        first time is spawned, one not seen for GAME_ACTORS_GONE_FRAMES frames that saw actors (or whose class is no
-       longer GameActor) is removed, one whose life went from above 0 to 0 died. The game's own creation and deletion of
+       longer GameActor) is removed, one whose life went from above 0 to 0 died. Another actor at a known address (its
+       components or life component others, its type another or readable for the first time, or dead and alive again)
+       is the old one removed and a new one spawned, with a new generation. The game's own creation and deletion of
        actors were not found as hook sites, so spawned and removed are what the frames show, not the game's own moments
-       (an actor the game stops updating, frozen out of range, is removed and spawns again when it is updated);
+       (an actor the game stops updating, frozen out of range, is removed and spawns again when it is updated). The
+       events are fired once the list is whole, removed first, then spawned, then died;
      - the type is the name of the actor's resource (its life component's: "Player", "Enemy_Octorok"), its position the
        three floats at +0x31c (metres; Link's, read the same way by host/game/player.c), its life and maximum its life
        component's (the event query QueryActorLife reads them there). Actors without a life component have no life.
@@ -51,7 +54,8 @@ typedef struct {
     int64_t first_frame;         /* the poll it was first seen at */
 } GameActor;
 
-/* What a poll reports, in order: the removed first, then the spawned, then those that died (any may be NULL) */
+/* What a poll reports, once its list is whole: the removed first, then the spawned, then those that died (any may be
+   NULL). A listener may read the list (game_actors_at, game_actors_find): it is this poll's */
 typedef struct {
     void (*spawned)(void *user, const GameActor *a);
     void (*removed)(void *user, const GameActor *a);

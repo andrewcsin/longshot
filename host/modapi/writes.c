@@ -138,6 +138,8 @@ void modrt_writes_apply(void) {
             continue;
         }
         record(&p->w, NULL);
+        if (p->hash == modrt_game_flag_hash("PlayerStatus.Life", 17))   /* (Link's life: his life component too) */
+            modrt_actor_player_life((ModRt *)runs(p->w.mod), p->w.value);
         hos_log_at(p->first ? MODRT_LOG_INFO : MODRT_LOG_DEBUG, "mod runtime: %s: %s%s %s %lld -> %lld", p->w.mod,
                    p->first ? "changed the game (state.write; later writes at debug): " : "write: ", p->w.call, p->w.flag,
                    (long long)p->w.before, (long long)p->w.value);

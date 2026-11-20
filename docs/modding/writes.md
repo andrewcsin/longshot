@@ -172,7 +172,10 @@ These need a run in the game before the writes leave preview:
 - the HUD follows a life or rupee write (the hearts and the rupee count redraw);
 - `player.set({ life: 0 })`: whether Link falls at once or at the next hit;
 - the moment a write is made (after the last `update` listener, at the acquire phase): that the game's own update in
-  that frame does not overwrite a counter the mods just wrote;
+  that frame does not overwrite a counter the mods just wrote. Link's life is the exception found so far: the game copies
+  his life component into `PlayerStatus.Life` each frame, so a write of the flag alone was undone a frame later (the
+  feature suite's first game run, 2026-11-20). A write of his life (`player.set`, or `PlayerStatus.Life` by name) now
+  also sets his life component at his next update; that it holds is the next run's to confirm;
 - a rupee count above the wallet the player has: whether the game clamps it.
 
 ## For people working on Longshot

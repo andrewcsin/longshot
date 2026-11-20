@@ -14,6 +14,7 @@
 #include "modrt_internal.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -525,6 +526,22 @@ lsapi_status lsapi_impl_player_set_position(lsapi_ctx *ctx, const lsapi_vec3 *po
     const lsapi_status st = queue_write_as(ctx, LSAPI_PERM_STATE_WRITE, &w);
     *out = st == LSAPI_OK;
     return st;
+}
+
+/* (writes.c, a write of Link's life made: player.set's life, or game.flags.set of PlayerStatus.Life) the same value to
+   his life component, at his next update, as setLife writes any actor's. The flag alone does not hold: the game copies
+   his life component's value into PlayerStatus.Life each frame, so a write of the flag only was undone a frame later
+   (the feature suite's first game run, 2026-11-20). Queued by his address under state.write, the permission the flag's
+   write needed; dropped by the site when his life component is not where the actors' is (write_life) */
+void modrt_actor_player_life(ModRt *mod, int64_t life) {
+    const uint64_t link = game_player_actor();
+    /* (the life component known: host/game/actors.c gives GAME_ACTORS_LIFE and GAME_ACTORS_WRITE_LIFE together) */
+    if (!mod || !link || !(game_actors_features() & GAME_ACTORS_LIFE) || nqueued >= WRITES_FRAME) return;
+    QueuedWrite *q = &queued[nqueued++];
+    memset(q, 0, sizeof *q);
+    q->mod = mod, q->perm = LSAPI_PERM_STATE_WRITE;
+    q->w.address = link, q->w.what = GAME_ACTOR_WRITE_LIFE;
+    q->w.life = life < 0 ? 0 : life > INT32_MAX ? INT32_MAX : (int32_t)life;
 }
 
 #define ANGLE_LIMIT 3600.0     /* degrees (the schema's doc) */

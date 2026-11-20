@@ -16,7 +16,9 @@ fake game with `longshot-mod test`.
 > the call and made after `update`, with their rules in the schema ([below](#the-write-rules); [writes.md](writes.md)).
 > `longshot/input` and `longshot/camera` (M7 piece 6, with the claims of piece 8) are `host/modapi/input.c`, `camera.c`
 > and `claims.c`, over the game's halves in `services_input.c` (host/game/pad.h, camera.h); they brought the schema's
-> [handles](#handles) and [filters](#filters).
+> [handles](#handles) and [filters](#filters). `longshot/rules` and `longshot/actors` (M7 pieces 2 and 4) are
+> `host/modapi/rules.c` and `actors.c` over `host/game/rules.h` and `actors.h`; `longshot/settings`, `longshot/permissions`,
+> `longshot/time` and `longshot/dev` (M4) are `settings.c`, `perms.c`, `timers.c` and `dev.c`.
 >
 > Mods working together (M7: `longshot/mods`, `longshot/net`, `longshot/worker`) are modules the host ships as
 > JavaScript, `modapi/together/runtime.js`, over `host/modapi/together.c`, `net.c` and `worker.c`
@@ -671,15 +673,15 @@ return wrapped in `Promise`, as dependents see them (`lib/declarations.js`). The
 
 | Spec section | Namespace (module) | Permission | Milestone | Notes for the schema |
 |---|---|---|---|---|
-| 7.6 | `dev` (`keep`), event `reload` | none | M4 piece 5 | Its own module (`longshot/dev`); `reload` an event value there |
+| 7.6 | `dev` (`keep`), event `reloading` | none | M4 piece 5 | **In** ([dev.md](dev.md)): its own module (`longshot/dev`), with `settings`, `permissions` and `time` beside it ([settings.md](settings.md)) |
 | 11 | `ui`, settings (`longshot/ui` and `longshot/ui/jsx-runtime`: JavaScript, [Modules implemented in JavaScript](#modules-implemented-in-javascript)) | `ui.*` | M4 pieces 6 and 7 | The modules are here; the permissions `ui.hud`, `ui.window`, `ui.settings` arrive with a schema user (the host checks them at mount), and the settings registry (`native.settings`) with the settings service |
 | 9.3 | `game.flags.set`, `player.set` | `state.write` | M7 piece 1 | **Done** (writes.md). Checked at the call, made after `update` (reads within a frame see its snapshot); `player.set` takes a record (`PlayerChanges`) |
 | 8.2 | `once()`/`next()` and intercepting filters on events | as the event's | later | Additive on `Event<T>`; `on()`'s options record grows fields (priority). Events filtered by value (`filter`) are in |
 | 8.2, 9.3 | `rules` (data rules) | `state.write` | M7 piece 2 | **In** for damage ([rules.md](rules.md), [docs/actors.md](../actors.md)): a rule is an options record argument (records inside it), the host makes one table per site and the game applies it in C (an inline table rule, [hooks.md](../hooks.md#inline-data-rules)); `rewards` and `actorLife` later |
 | 9.1 | `items` | `items.read`, `items.grant` | **In** (checks, items, grants: [docs/items.md](../items.md)); the rest M7 piece 3 | `grant(item, options?)` takes the options record `GrantOptions` (`optional = true`: it may be left out) and answers `queued`/`known`: a Promise result (`async = true`) waits for the bindings to have one; `items.rewards` is a data rule (below) |
-| 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | **In** for reading ([actors.md](actors.md)): the first handles (`Actor`, and `Rule`), a list of records, filtered events. A handle that is gone answers null and false rather than throwing a `StaleHandle`; `actors.write` (spawn, life, position) waits for a safe write point |
-| 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | The filter needs no site (plan S1) |
-| 9.10 | `camera` | `state.read`, `camera.write` | M7 piece 6 | Spec 12.4's `camera.control`, named for what it changes as `state.write` is |
+| 9.3 | `actors` | `actors.read`, `actors.write` | M7 piece 4 | **In** for reading ([actors.md](actors.md)): the first handles (`Actor`, and `Rule`), a list of records, filtered events. A handle that is gone answers null and false rather than throwing `StaleHandleError` (a game object's: [Handles](#handles)); `actors.write` (spawn, life, position) waits for a safe write point |
+| 9.9 | `input` | `input.read`, `input.write` | M7 piece 6 | **In** ([input.md](input.md)): handles that the mod releases, and the first [filter](#filters); the filter needs no site (plan S1) |
+| 9.10 | `camera` | `state.read`, `camera.write` | M7 piece 6 | **In** ([camera.md](camera.md)). Spec 12.4's `camera.control`, named for what it changes as `state.write` is |
 | 9.4 | `net` (`longshot/net`: JavaScript) | `net:<origin>`, `net:*`, `net.lan` | M7 | **In** ([net.md](net.md)). The permission grammar has its pattern form (`net:<origin>`); the network is the engine of `host/broker_net.h`, the broker's once the sandbox branch joins ([broker-net.md](../broker-net.md)) |
 | 9.8 | `mods` (`longshot/mods`: JavaScript) | none | M7 | **In** ([mods-together.md](mods-together.md)): exports (`"mod:<id>"`), events, registries, claims; values cross as the value model |
 | 7.4 | `worker` (`longshot/worker`: JavaScript) | none | M7 | **In** ([workers.md](workers.md)): a worker's runtime imports `longshot`, `longshot/log` and `longshot/worker` |

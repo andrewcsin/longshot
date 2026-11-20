@@ -61,7 +61,7 @@
 #include "vk_programs.h"
 #include "readback_late.h"
 #include "hold_gpu.h"   // (longshot: sync_watch's rule for queues stopped past hold_ms)
-#include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, and where the presents are made)
+#include "frame_overlap.h"   // (longshot: when the game's frame wait is answered, where the presents are made, and HOS_NVN_FRAME_OVERLAP's rules)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -217,6 +217,9 @@ struct Recording {
     bool submitted = false;
     uint64_t batch = 0;   // (RX_VK_BATCH: the batch it went out in, waited for on batch_tl; 0: its own fence)
     uint64_t part = 0;    // (its number among the recordings begun: the pages it writes back are noted with it, part_rec)
+    // (longshot, HOS_NVN_FRAME_OVERLAP: ended and held, sent at the release with the signal it was to send then)
+    bool held = false, held_uploads = false, held_signal = false;
+    uint64_t held_at = 0;
 };
 // (24: the event waits cut a frame's command buffers into pieces, each with recordings of its own, and with 16 the
 // replay waited ~1.5 ms a frame for a slot the GPU still had)
@@ -226,11 +229,17 @@ Recording recordings[kRecordings];
 uint64_t rec_end_pos[kRecordings];   // (RX_VK_RECORDER_OWN: the recorder ring's position after each slot's last end, vk_recorder.h)
 int recording_index = 0;
 
+bool ov_full();   // (HOS_NVN_FRAME_OVERLAP: the hold at its bound, below)
+void ov_deferred_submit();
+[[noreturn]] void replay_fatal(const char* why);
 /// (a recording slot's last submit done: before it is used again)
 void recording_wait(Recording& r) {
 #ifdef TRACY_ENABLE
     HT_WAIT(ht_w, "recording_wait");
 #endif
+    // (longshot, HOS_NVN_FRAME_OVERLAP: a slot still held cannot come round, frame_overlap::hold_full; held work is never sent
+    // early, so this would be a broken bound, not something to go on from)
+    if (r.held) replay_fatal("HOS_NVN_FRAME_OVERLAP: a held recording's slot came round (the hold's bound is broken)");
     if (!r.submitted) return;
     FpsRtWait rt_wait(fps_stats::kRtGpu);   // (the FPS counter's render lane)
     if (r.batch) {
@@ -665,6 +674,13 @@ void occ_reported(const OccRun& run, uint64_t addr, uint64_t ts, bool flag_writt
     if (run.n)
         occ_pending.push_back({run.counted && !flag_written ? addr : 0, ts, run.first, run.n, value, rec_part_next, run.color, seq});
 }
+// (longshot, HOS_NVN_FRAME_OVERLAP=2: which of the replay's own writes of a report slot this is, for the guard's log: OvWriteTag)
+thread_local const char* ov_write_tag = nullptr;
+struct OvWriteTag {
+    const char* was;
+    explicit OvWriteTag(const char* t) : was(ov_write_tag) { ov_write_tag = t; }
+    ~OvWriteTag() { ov_write_tag = was; }
+};
 /// A samples-passed report the replay has not reached yet (its queue stopped at an event wait): "visible" now, so the game
 /// never reads an older count there in the meantime; an older count still waiting for the slot is not written
 void occ_slot_visible(uint64_t addr) {
@@ -675,7 +691,10 @@ void occ_slot_visible(uint64_t addr) {
     if (now == kOccVisible) return;
     // (no memory_cpu_owned: the slot was made the CPU's when it was last reported, and will be again when this report is
     // replayed; ~1,500 more words a frame made every write-back's cut dearer)
-    guest_cpu_write(addr, &kOccVisible, 8);
+    {
+        const OvWriteTag tag("occ_slot_visible");
+        guest_cpu_write(addr, &kOccVisible, 8);
+    }
     occ_st.ahead++;
 }
 /// The reports whose queries are done, written into the game's slots (the replay thread, as a recording begins). The
@@ -766,7 +785,10 @@ void occ_collect() {
             const OccSlot& e = occ_slot(o.addr);
             static const bool dry = env_on("RX_VK_OCC_DRY");   // (a test: the queries made and read, the reports left at 4096)
             if (ts == o.ts && e.addr == o.addr && e.seq == o.seq) {
-                if (!dry) guest_cpu_write(o.addr, &sum, 8);
+                if (!dry) {
+                    const OvWriteTag tag("occ_collect (the GPU's count)");
+                    guest_cpu_write(o.addr, &sum, 8);
+                }
                 (sum ? occ_st.real : occ_st.zero)++;
                 occ_st.sum += sum, occ_st.small += sum && sum < 64;
                 if (o.color) (sum ? occ_st.creal : occ_st.czero)++;
@@ -892,6 +914,7 @@ Recording& begin_recording(uint64_t value) {
     rec::slot_done();
     return r;
 }
+bool ov_hold(Recording& r, bool uploads, bool signal_value, uint64_t signal_at);   // (HOS_NVN_FRAME_OVERLAP: below)
 /// The game reads what the GPU wrote into its memory once the timeline reaches the submission; waiting on the host makes
 /// it visible to the device only (a fence's or a semaphore's access scope is device access), so each recording ends with
 /// a memory dependency into the host's reads
@@ -907,15 +930,22 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
 #ifdef TRACY_ENABLE
     HT_SCOPE("submit_recording");
 #endif
-    occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (RX_VK_OCC_COPY: copied only if occ_copy_part did, else read from the pool)
-    draw_flush_recording(r.slot);
-    const bool uploads = texture_uploads_recorded();
-    gprof_submitted(r.slot, uploads);
-    gpu_time_end(r);
-    host_read_barrier(r.cmd);
-    vkEndCommandBuffer(r.upload);
-    vkEndCommandBuffer(r.cmd);
-    rec_end_pos[r.slot] = rec::produced();   // (the ends waited for the recorder: it is past this)
+    // (longshot) HOS_NVN_FRAME_OVERLAP: a recording held at its end is sent here at the release, its ends made then
+    const bool resend = r.held;
+    r.held = false;
+    bool uploads = r.held_uploads;
+    if (!resend) {
+        occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (RX_VK_OCC_COPY: copied only if occ_copy_part did, else read from the pool)
+        draw_flush_recording(r.slot);
+        uploads = texture_uploads_recorded();
+        gprof_submitted(r.slot, uploads);
+        gpu_time_end(r);
+        host_read_barrier(r.cmd);
+        vkEndCommandBuffer(r.upload);
+        vkEndCommandBuffer(r.cmd);
+        rec_end_pos[r.slot] = rec::produced();   // (the ends waited for the recorder: it is past this)
+        if (ov_hold(r, uploads, signal_value, signal_at)) return;   // (the hold: sent at the release, frame_overlap.h)
+    }
     VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     signal.semaphore = timeline;
     signal.value = signal_at ? signal_at : r.value;
@@ -1081,7 +1111,7 @@ void ev_cpu_apply() {
 }
 int64_t st_waits_met, st_waits_unmet;
 bool event_wait_met(uint32_t have, uint32_t mode, uint32_t want) {
-    return mode == 0 ? have == want : (int32_t)(have - want) >= 0;   // (NVN: EQUAL, GEQUAL_WRAP)
+    return frame_overlap::wait_met(have, mode, want);   // (NVN: EQUAL, GEQUAL_WRAP; the hold's release uses the same rule)
 }
 using EvMap = std::unordered_map<uint64_t, uint32_t>;
 uint32_t event_value_in(const EvMap& ev, uint64_t gpu) {   // (one the stream never set: as the CPU has it)
@@ -1602,8 +1632,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             // after the clear resets it). A GPU-timeline write left the 1 in place for the stream's later conditions on
             // the same words, depending on how far the GPU was: extra clears of the HDR target, black frames at random;
             // and its late write could undo the game's next request. No pass ends for it either.)
-            if (flag_written) guest_cpu_write(c.addr + 8, rec + 1, 8);
-            else guest_cpu_write(c.addr, rec, sizeof rec);
+            {
+                const OvWriteTag tag(samples ? "a samples-passed report" : "a report");
+                if (flag_written) guest_cpu_write(c.addr + 8, rec + 1, 8);
+                else guest_cpu_write(c.addr, rec, sizeof rec);
+            }
             memory_cpu_owned(host->gpu_guest(c.addr), sizeof rec);   // (vk_memory.cpp: kept out of the mirrors' write-backs)
             // (longshot) the GPU's count over it once its queries are done (occ_collect); a run whose count is not known is only
             // freed. The slot's report sequence moves on with every report
@@ -2113,7 +2146,8 @@ void split_part(VkCommandBuffer& cmd) {
     part_end_wanted = false;
     // (asked for in another command buffer of the submission: what maybe_split refuses is refused here too, and it asks
     // again at the next draw it would cut after)
-    if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;
+    // (longshot, HOS_NVN_FRAME_OVERLAP: at the hold's bound no recording is begun until the release: the part goes on)
+    if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on() || ov_full()) return;
     end_pass(cmd);
     // (a part's end does not write the stream's uniform updates recorded so far into guest memory, nor start a new window
     // of them: the submission's last part writes them all, as an unsplit submission does (finish_recording). A uniform binding is not what changes: one overlapping an update gets an overlay copy built
@@ -2679,7 +2713,9 @@ void resume_queue(uint64_t queue, bool forced) {
 }
 /// (longshot, the render thread) Whether a queue is stopped at a wait for an event the CPU signals (nvnEventSignal has set
 /// it before) that is not met: its frame's data is not all written yet (present held, replay_thread_main)
+bool ov_holding_now();   // (HOS_NVN_FRAME_OVERLAP: below)
 bool cpu_wait_unmet() {
+    if (ov_holding_now()) return true;   // (longshot, HOS_NVN_FRAME_OVERLAP: the held frame's wait is met for the replay alone)
     for (const auto& [queue, q] : qruns) {
         if (!q.waiting) continue;
         {
@@ -2692,6 +2728,7 @@ bool cpu_wait_unmet() {
 }
 /// The stopped queues whose events are reached go on, until none can
 void schedule() {
+    if (ov_full()) return;   // (longshot, HOS_NVN_FRAME_OVERLAP: at the hold's bound nothing goes on until the release, which looks again)
     // (the CPU's signals made before this look: counted before the first wait is tested, so one made meanwhile, which a
     // test may or may not have seen, is still to be looked at; said once every queue those let on is recorded)
     const uint64_t signals = ev_cpu_signals.load(std::memory_order_acquire);
@@ -2710,7 +2747,7 @@ void schedule() {
 /// Every stopped queue on now (why: an index of st_forced): in turn as their waits allow; when all of them wait, the
 /// oldest past its wait
 void drain(int why) {
-    if (oldest_unfinished() == UINT64_MAX) return;
+    if (oldest_unfinished() == UINT64_MAX || ov_full()) return;   // (longshot: HOS_NVN_FRAME_OVERLAP's bound, as schedule)
     st_forced[why]++;
     st_stopped_max_ms = std::max(st_stopped_max_ms,
                                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - blocked_since).count());
@@ -2837,7 +2874,10 @@ void submit_job(std::vector<uint64_t>& handles, uint64_t value, uint64_t queue) 
     const bool may_stop = !dump_on();
     if (!may_stop) drain(2);
     auto it = qruns.find(queue);
-    if (it != qruns.end() && it->second.blocked()) {   // (its memory work now, in the order of the submits)
+    // (longshot, HOS_NVN_FRAME_OVERLAP: at the hold's bound a submit waits in its queue's list as behind a wait, its memory work
+    // done now; the release lets it on, ov_resume_left)
+    if (ov_full()) it = qruns.try_emplace(queue).first, ov_deferred_submit();
+    if (it != qruns.end() && (it->second.blocked() || ov_full())) {   // (its memory work now, in the order of the submits)
         std::lock_guard lk(replay_mu);
         if (frame_submits.empty()) frame_first_value = value;
         frame_submits.emplace_back(handles);
@@ -6200,7 +6240,7 @@ void do_program_released(const nvn_prog* p) {
 // waits (RX_VK_PRESENTS_AHEAD): the game is held at that when the replay falls behind. Finalized textures and programs
 // are queued too, in order with the work that may still use them.
 enum JobKind { JOB_SUBMIT, JOB_PRESENT, JOB_TEXTURE_RELEASED, JOB_PROGRAM_RELEASED, JOB_REGISTER_TEXTURE, JOB_REGISTER_SAMPLER,
-               JOB_EVENT_SIGNAL };
+               JOB_EVENT_SIGNAL, JOB_EARLY /* (longshot, HOS_NVN_FRAME_OVERLAP: the frame let on at the limiter's wait) */ };
 struct Job {
     JobKind kind;
     std::vector<uint64_t> handles;
@@ -6219,6 +6259,11 @@ struct Job {
     nvn_prog prog;
     std::chrono::steady_clock::time_point queued;
     uint64_t cap_seq = 0;       // (RX_VK_MEM_CHECK: the number of the capture made with it, for its take to match; 0: none)
+    uint64_t from = 0;          // (longshot, JOB_EARLY: the first value the held work may carry, frame_overlap.h hold_from)
+    // (longshot, HOS_NVN_FRAME_OVERLAP: JOB_EARLY, the hold's number and the wait it is for (ev_gpu, ov_mode, ev_value);
+    // JOB_EVENT_SIGNAL, the number of the hold this signal releases, met by its value (0: none))
+    uint64_t ov_id = 0;
+    uint32_t ov_mode = 0;
 };
 std::mutex q_mu;
 std::condition_variable q_cv, q_space, q_idle;
@@ -6564,11 +6609,477 @@ uint64_t fastest_kind_cpus() {
     return mask;
 }
 #endif
+
+// ---- (longshot) HOS_NVN_FRAME_OVERLAP: the next frame recorded while the GPU finishes the last one (frame_overlap.h) ----
+// The game's main thread, at OoT's frame limiter's wait for the GPU (host/nvn_native.c), hands over a JOB_EARLY
+// (frame_overlap_queued, below with the CPU's signals): the early capture made, the hold's number and the wait the frame's
+// work stopped at (its event, mode and value). The render thread takes that capture in its turn, gives the event that value
+// for the replay alone and lets the stopped queue on; what it records then is held (ov_hold) until the CPU's signal that meets
+// that wait, and nothing else: event_signal_queued marks the signal's job with the hold's number when its value meets the
+// wait (frame_overlap::Wait::released_by), and ov_sig_id says so to a recording's end, for a release between two recordings.
+// The release (frame_overlap::release): the window's captures taken, the held work's write-backs noted, a recording syncing
+// the mirrors ahead of it, the held work in its order, the textures and programs let go meanwhile, then what the bound left.
+// At the bound (frame_overlap::hold_full) the hold records nothing more until then: no part ends, a submit waits in its
+// queue's list, no stopped queue goes on. A present waits behind the hold as behind any CPU wait not met (cpu_wait_unmet);
+// held there RX_VK_HOLD_MS, it is made, its own recording held with the rest. The guard (=2) notes the render thread's reads
+// and writes of guest memory in the hold (the host table's wrappers, put in at the start: frame_overlap_watch_install) and
+// looks at them against the window's pages at the release.
+namespace ovl = frame_overlap;   // (longshot, HOS_NVN_FRAME_OVERLAP: the hold's rules; fo is the counters' state)
+static_assert(ovl::kMaxHeld + ovl::kAfterFull < (size_t)kRecordings, "a held recording's slot never comes round");
+thread_local bool ov_render = false;          // (the render thread: replay_thread_main)
+std::atomic<bool> ov_window{false};           // (a JOB_EARLY handed over and not released yet: enqueue lets the frame's submits on)
+std::atomic<uint64_t> ov_last_present{0};     // (the newest present's value handed out: enqueue)
+std::atomic<int64_t> ov_refused_main{0};      // (refused at the limiter's wait, by the game's thread)
+std::atomic<const char*> ov_refusal{nullptr};
+std::atomic<int> ov_armed{0};   // (the mode a limiter's wait armed with (frame_overlap::arm_instead), until a submit begins the hold or the CPU signals; 0: not armed)
+std::atomic<int64_t> ov_armed_n{0}, ov_begun_late{0}, ov_disarmed{0}, ov_told_off{0};   // (the 600 presents' line)
+// (submit_order_mu: the hold handed over last, its number and its wait, until the CPU's signal that meets it; numbers from 1)
+uint64_t ov_next_id = 0;
+struct {
+    uint64_t id = 0;
+    ovl::Wait wait;
+} ov_pending;
+// (the number of the hold whose signal has been handed over: a recording's end in that hold releases it there, ov_hold; the
+// signal's capture's number with it)
+std::atomic<uint64_t> ov_sig_id{0}, ov_sig_capture{0};
+// (the guard's watch: put in at the start, frame_overlap_watch_install)
+std::atomic<bool> ov_watched{false};
+struct OvState {   // (the render thread's)
+    bool holding = false, full = false, resume = false;
+    int mode = 0;
+    uint64_t id = 0;                 // (the hold's number: its signal's job carries it)
+    ovl::Wait wait;                  // (the wait the held work went past: the CPU's signal that meets it releases it)
+    uint64_t from = 0, newest = 0;   // (the held work's first value, and the newest of the values held)
+    std::vector<Recording*> held;
+    std::vector<nvn_tex> tex_releases;
+    std::vector<nvn_prog> prog_releases;
+    ovl::Ledger ledger;
+    ovl::Guard guard;
+    // (the guard's look at the pages the held work synced from guest memory as the GPU found them: their hashes at the release,
+    // looked at again at the next frame's wait. Changed meanwhile (not by the held work's own write-back): the GPU may have read
+    // a later write than the signal's)
+    std::vector<std::pair<uint32_t, uint64_t>> live;
+    uint64_t live_from = 0;
+    // (the scene draws' camera notes for the temporal upscalers, made at the release: in the hold the block is the frame before's)
+    struct SceneNote {
+        const Texture* color0;
+        uint32_t width, height;
+        Texture* depth;
+        uint64_t camera, size;
+    };
+    std::vector<SceneNote> scene_notes;
+    int64_t scene_later = 0;
+    int64_t live_pages = 0, live_rewritten = 0, live_lines = 0;
+    // (the counts logged every 600 presents, then zero)
+    int64_t begun = 0, refused = 0, released = 0, held_n = 0, late_pages = 0, late_tex = 0, cpu_read = 0, presents = 0, hazard_lines = 0;
+    int64_t with_gpu_waits = 0;   // (holds begun with other queues stopped at waits for the GPU: frame_overlap::early_refused)
+    int64_t at_signal_mid = 0;    // (holds released at the CPU's signal from inside their recording: ov_hold)
+    int64_t full_n = 0, deferred_submits = 0, presents_in_hold = 0;   // (the bound reached, the submits it left; presents made in a hold)
+    std::map<uint32_t, int64_t> hazard_pages;   // (the guard: the window's pages read in the hold, by page, for the 600 presents' line)
+    // (the guard, 19 Nov: the reads as submitted in the hold that touch the window's pages, and those whose bytes it changed; the
+    // live pages of the window's sync (W), of a held frame's work after it (A) and of a frame not held (N), with how many the
+    // captures' ranges cover, and the frames of each kind)
+    bool guard_on = false, released_since_present = false;
+    int64_t reads_in_window = 0, reads_changed = 0, reads_dropped = 0, reads_other_words = 0, reads_own_hold = 0, reads_own_release = 0;
+    int64_t live_w = 0, live_w_cap = 0, live_a = 0, live_a_cap = 0, live_n = 0, live_n_cap = 0, frames_held = 0, frames_not = 0;
+    const char* refusal = nullptr;
+} ov;
+// (the guard's watch: the host table's guest memory reads and writes wrapped, in the table itself, before any of the renderer's
+// threads starts (frame_overlap_watch_install, from the renderer's entry). Only the render thread's calls are noted, and only
+// while ov_noting: the guard's hold)
+int (*ov_real_read)(uint64_t gpu, void* dst, uint64_t n) = nullptr;
+int (*ov_real_write)(uint64_t gpu, const void* src, uint64_t n) = nullptr;
+std::atomic<bool> ov_noting{false};
+void ov_note(uint64_t gpu, uint64_t n, bool write) {
+    const uint64_t g = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
+    if (!g || !n) return;
+    for (uint64_t p = g >> 12; p <= (g + n - 1) >> 12; p++) (write ? ov.guard.wrote : ov.guard.read).push_back((uint32_t)p);
+}
+int ov_read(uint64_t gpu, void* dst, uint64_t n) {
+    // (the guard: a read as submitted is looked at by its bytes at the release, memory_overlap_reads_check; any other read by its
+    // page and by its bytes too)
+    const bool noted = ov_render && ov_noting.load(std::memory_order_relaxed) && !memory_overlap_in_submitted_read();
+    if (noted) ov_note(gpu, n, false);
+    const int r = ov_real_read(gpu, dst, n);
+    if (noted && r) memory_overlap_direct_read(gpu, dst, n, __builtin_return_address(0));
+    return r;
+}
+int ov_write(uint64_t gpu, const void* src, uint64_t n) {
+    if (ov_render && ov_noting.load(std::memory_order_relaxed)) ov_note(gpu, n, true);
+    if (ov_render) memory_overlap_own_write(gpu, src, n, __builtin_return_address(0), ov_real_read, ov_write_tag);   // (the guard's byte look: the replay's own, 19 Nov)
+    return ov_real_write(gpu, src, n);
+}
+}   // namespace
+/// (vk_internal.h; the renderer's entry, vk_main.cpp, once the host's table is copied and before any thread of the renderer's
+/// starts) With HOS_NVN_FRAME_OVERLAP at 2 (guard) at the start, or an A/B of it to 2, the table's gpu_read and gpu_write are
+/// the guard's wrappers from now on: put in the table itself, never a new table for the host pointer while threads read it.
+/// Asked for later (an A/B to 2 alone is caught here too; nothing else turns it on), the guard's checks are off and =2 holds as =1
+void frame_overlap_watch_install(MkwVkHost& table) {
+    auto guard_value = [](const char* v) {
+        return v && (!strcmp(v, "2") || !strncmp(v, "2,", 2) || !strcmp(v, "guard") || !strncmp(v, "guard,", 6));
+    };
+    const char* ab = getenv("HOS_AB");
+    static const char key[] = "HOS_NVN_FRAME_OVERLAP=";
+    const bool want = guard_value(getenv("HOS_NVN_FRAME_OVERLAP")) || (ab && !strncmp(ab, key, sizeof key - 1) && guard_value(ab + sizeof key - 1));
+    if (!want || !table.gpu_read || !table.gpu_write) return;
+    ov_real_read = table.gpu_read, ov_real_write = table.gpu_write;
+    table.gpu_read = ov_read, table.gpu_write = ov_write;
+    memory_overlap_reads_watched();   // (the one-page reads as submitted through gpu_read too: the main base reads them directly)
+    ov_watched.store(true, std::memory_order_release);
+    logf("vk: HOS_NVN_FRAME_OVERLAP's guard: the render thread's reads and writes of guest memory are watched");
+}
+namespace {
+
+/// (longshot, HOS_NVN_FRAME_OVERLAP) The steps of frame_overlap::release, the renderer's. locked: the caller holds replay_mu
+/// (a release from inside a recording's end: submit_recording)
+struct OvOps {
+    bool locked = false;
+    int64_t extra = 0;   // (the signal's capture: 1 when it made one)
+    uint64_t through = 0;   // (a release at the CPU's signal from inside the hold's recording: every capture up to this number)
+    template <class F>
+    void under_replay_mu(F f) {
+        if (locked) return f();
+        std::lock_guard lk(replay_mu);
+        f();
+    }
+    // (what the window's captures and its sync are used by: the held work, and the work handed over by now. hold_from is a floor
+    // of the held values, not past all that went before: a present handed over after the hold began (the presenting thread's,
+    // a frame behind) is held work with a value above the frame before's submits. The newest value handed out covers both)
+    uint64_t value() const { return std::max({ov.newest, ov.from, q_values.load()}); }
+    void take_late(std::vector<uint32_t>& late) {
+        under_replay_mu([&] {
+            if (through) memory_overlap_take_through(through, value(), completed(), late);
+            else memory_overlap_take_late(extra, value(), completed(), late);
+            memory_collect_written();   // (the other writes of the window, as a submit's memory work collects them)
+        });
+    }
+    void late_again() { memory_overlap_late_resolve(); }   // (frame_overlap::late_left_to_use)
+    void notes() { memory_overlap_notes(); }
+    void sync_all() {
+        under_replay_mu([&] {
+            Recording& r = begin_recording(value());
+            memory_begin_submission();
+            memory_sync_window_mirrors();   // (the mirrors the held work bound, with their pages newer than they hold: the window's)
+            memory_end_submission(r.cmd, r.part);    // (their pools synced as of now: the recordings after do not copy them again)
+            full_barrier(r.cmd, "barrier (the window's syncs ahead of the frame's work: HOS_NVN_FRAME_OVERLAP)");
+            r.part = 0;   // (no write-back of its own: no readback waits for it)
+            submit_recording(r, false, 0);
+            memory_overlap_synced();   // (its pools synced past the held work's own GPU writes: frame_overlap::held_gpu_write_kept)
+        });
+    }
+    void send_held() {
+        under_replay_mu([&] {
+            for (Recording* h : ov.held) submit_recording(*h, h->held_signal, h->held_at);
+        });
+        ov.held.clear();
+    }
+    void releases() {
+        std::vector<nvn_tex> ts;
+        std::vector<nvn_prog> ps;
+        ts.swap(ov.tex_releases), ps.swap(ov.prog_releases);
+        if (ts.empty() && ps.empty()) return;
+        if (blocked_n.load()) {   // (stopped work again: after it, as any release)
+            std::lock_guard hl(held_mu);
+            held_tex_releases.insert(held_tex_releases.end(), ts.begin(), ts.end());
+            held_prog_releases.insert(held_prog_releases.end(), ps.begin(), ps.end());
+            return;
+        }
+        for (const nvn_tex& t : ts) do_texture_released(&t);
+        for (const nvn_prog& p : ps) do_program_released(&p);
+    }
+    // (what the bound left goes on after the job that released, outside any recording: ov_resume_left)
+    void resume() {
+        ov.resume = ov.full;
+        ov.full = false;
+    }
+};
+/// (the guard) a guest page's bytes as they are now, hashed (FNV-1a); 0: not readable
+uint64_t ov_page_hash(uint32_t page) {
+    static thread_local std::vector<uint8_t> buf(4096);
+    if (!host->gpu_read((uint64_t)page << 12, buf.data(), 4096)) return 0;
+    uint64_t h = 1469598103934665603ull;
+    for (uint8_t b : buf) h = (h ^ b) * 1099511628211ull;
+    return h | 1;
+}
+/// (the guard, at the next frame's JOB_EARLY) the pages the last hold's work synced from guest memory, against their hashes at
+/// its release: one the game rewrote since (not the held work's own write-back) may have reached the GPU after the signal
+void ov_live_check() {
+    if (ov.live.empty()) return;
+    int64_t changed = 0;
+    char pages[160] = "";
+    int k = 0;
+    for (const auto& [page, h] : ov.live) {
+        const uint64_t now = ov_page_hash(page);
+        if (!now || now == h) continue;
+        if (memory_writeback_value((uint64_t)page << 12, 4096, nullptr) >= ov.live_from) continue;   // (the GPU's own, written back)
+        if (changed++ < 6) k += snprintf(pages + k, sizeof pages - k, " %#llx", (unsigned long long)page << 12);
+    }
+    ov.live_pages += (int64_t)ov.live.size(), ov.live_rewritten += changed;
+    if (changed && ov.live_lines++ < 20)
+        logf("vk: HOS_NVN_FRAME_OVERLAP guard: %lld of the %zu pages the held work synced from guest memory were written again after "
+             "the signal, before the next frame's wait (the GPU may have read the later bytes):%s", (long long)changed, ov.live.size(), pages);
+    ov.live.clear();
+}
+}   // namespace
+bool frame_overlap_scene_later(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera, uint64_t size) {
+    if (!ov_render || !ov.holding) return false;   // (vk_internal.h: vk_draw.cpp's)
+    ov.scene_notes.push_back({color0, width, height, depth, camera, size});
+    return true;
+}
+namespace {
+/// (the render thread) The hold released, at the CPU's signal that meets its wait and only there: from that signal's job
+/// (extra: its capture), or from inside a recording's end once the signal is handed over (locked, through: the captures up to
+/// the signal's)
+void ov_release(int64_t extra, bool locked, uint64_t through) {
+    if (!ov.holding) return;
+    ov.holding = false;
+    ov_noting.store(false, std::memory_order_relaxed);
+    memory_overlap_reads_record(false);   // (the guard's reads as submitted: looked at below)
+    ov.released_since_present = true;
+    memory_overlap_hold(0);   // (the captures in their turn again; the syncs from them)
+    OvOps ops;
+    ops.locked = locked, ops.extra = extra, ops.through = through;
+    std::vector<uint32_t> late;
+    ov.held_n += (int64_t)ov.held.size();
+    ovl::release(ops, late);
+    ov_window.store(false, std::memory_order_release);
+    // (the scene's camera, as the window left it: the upscalers' notes, in their order. An upscale recorded in the hold found no
+    // camera this frame and took the game's own path)
+    for (const auto& n : ov.scene_notes) {
+        temporal_note_scene_draw(n.color0, n.width, n.height, n.depth, n.camera, n.size);
+        fsr3_inputs::note_scene_draw(n.color0, n.width, n.height, n.depth, n.camera, n.size);
+    }
+    ov.scene_later += (int64_t)ov.scene_notes.size();
+    ov.scene_notes.clear();
+    ov.released++;
+    ov.late_pages += (int64_t)late.size();
+    if (ov.mode != ovl::kGuard) return;
+    {   // (the pages its syncs copied from guest memory: hashed now, looked at again at the next frame's wait)
+        std::vector<uint32_t> live;
+        memory_overlap_live(true, &live);   // (noted on: the frame's later syncs too, taken at its present)
+        std::sort(live.begin(), live.end());
+        live.erase(std::unique(live.begin(), live.end()), live.end());
+        ov.live_w += (int64_t)live.size(), ov.live_w_cap += memory_overlap_in_capture_ranges(live);
+        ov.live.clear(), ov.live_from = ov.from;
+        for (uint32_t p : live)
+            if (const uint64_t h = ov_page_hash(p)) ov.live.push_back({p, h});
+    }
+    // (the guard: the window's pages the replay read on the CPU in the hold, as they were before the window)
+    const ovl::Guard::Found f = ov.guard.check(late);
+    const int64_t changed_before = ov.reads_changed;
+    memory_overlap_reads_check(late, &ov.reads_in_window, &ov.reads_changed, &ov.reads_dropped, &ov.reads_other_words,
+                               &ov.reads_own_hold, &ov.reads_own_release);   // (byte for byte)
+    const int64_t tex = memory_overlap_tex_pages(late);
+    ov.late_tex += tex, ov.cpu_read += f.cpu_read;
+    for (uint32_t p : f.first) ov.hazard_pages[p]++;
+    if ((f.cpu_read || tex || ov.reads_changed > changed_before) && ov.hazard_lines++ < 20) {
+        char pages[160] = "";
+        int k = 0;
+        for (uint32_t p : f.first) k += snprintf(pages + k, sizeof pages - k, " %#llx", (unsigned long long)p << 12);
+        logf("vk: HOS_NVN_FRAME_OVERLAP guard: a window of %lld pages (%lld in a texture's storage), %lld of them read by the replay on "
+             "the CPU in the hold (not as submitted):%s; %lld reads as submitted whose bytes it changed", (long long)f.late,
+             (long long)tex, (long long)f.cpu_read, pages, (long long)(ov.reads_changed - changed_before));
+    }
+    ov.guard.clear();
+}
+/// (the render thread, after a job, outside any recording) What the bound left (frame_overlap::hold_full), once its hold is
+/// released: the stopped queues whose waits are met, then the submits it put in the queues' lists, oldest first, as far as
+/// their waits allow
+void ov_resume_left() {
+    if (!ov.resume || ov.holding) return;
+    ov.resume = false;
+    burst_begin(0);
+    for (;;) {
+        schedule();
+        uint64_t best = UINT64_MAX, bq = 0;
+        for (const auto& [queue, q] : qruns)
+            if (!q.waiting && !q.later.empty() && q.later.front().value < best) best = q.later.front().value, bq = queue;
+        if (best == UINT64_MAX) break;
+        resume_queue(bq, false);
+    }
+    burst_end();
+    update_blocked();
+}
+/// (split_part, submit_job, schedule, drain) The hold is at its bound: nothing that begins a recording now
+bool ov_full() { return ov.full; }
+bool ov_holding_now() { return ov.holding; }
+void ov_deferred_submit() { ov.deferred_submits++; }
+/// (from submit_recording, replay_mu held) A recording at its end: held in the hold. The one that reaches the bound makes the
+/// hold full (frame_overlap::hold_full): it is held, and nothing more is begun until the release; nothing is sent early
+bool ov_hold(Recording& r, bool uploads, bool signal_value, uint64_t signal_at) {
+    if (!ov.holding) return false;
+    // (the CPU's signal that meets the held wait, handed over while the frame is still being recorded: released here, between
+    // two recordings (no memory submission open: split_part ends one before it sends, begins the next after), the window's
+    // captures through the signal's taken now and their takers left to skip them (memory_overlap_take_through), the window's
+    // sync and the held work sent, then this recording after them. Its job, behind the frame's submits, came ~6 ms later:
+    // 18 Nov, the market, overlap on 68.4 -> 53.3 fps with the release there)
+    if (ov_sig_id.load(std::memory_order_acquire) == ov.id) {
+        ov.at_signal_mid++;
+        ov_release(0, true, ov_sig_capture.load(std::memory_order_relaxed));
+        return false;
+    }
+    r.held = true, r.held_uploads = uploads, r.held_signal = signal_value, r.held_at = signal_at;
+    ov.held.push_back(&r);
+    ov.newest = std::max(ov.newest, r.value);
+    if (!ov.full && ovl::hold_full(ov.held.size())) ov.full = true, ov.full_n++;
+    return true;
+}
+/// (the render thread) A JOB_EARLY: its capture taken in its turn; then, the frame's work being as it was at the wait (one
+/// queue stopped, at that event's wait, not met), the hold begun and the stopped queue let on
+void frame_overlap_early(Job& j) {
+    ov_live_check();   // (the guard: the frame before's live syncs)
+    {
+        std::lock_guard lk(replay_mu);
+        memory_take_capture(j.queue, completed());   // (what the game wrote up to the wait)
+    }
+    const ovl::Wait wait{j.ev_gpu, j.ov_mode, j.ev_value};
+    ovl::EarlyFacts e;   // (the queues as they stand: frame_overlap::early_refused)
+    e.holding = ov.holding;
+    {
+        std::lock_guard ek(ev_cpu_mu);
+        for (const auto& [queue, q] : qruns) {
+            if (!q.blocked()) continue;
+            if (!q.waiting) {
+                e.other++;
+                continue;
+            }
+            const nvn_p_wait_event w = wait_at(q.p);
+            const bool unmet = !wait_met_at(q.p);
+            if (w.gpu == wait.gpu && w.mode == wait.mode && w.value == wait.want && unmet) e.at_event++;
+            if (w.gpu == wait.gpu || cpu_events.count(w.gpu)) e.at_cpu_events += unmet ? 1 : 0, e.other += unmet ? 0 : 1;
+            else e.at_gpu_events++;
+        }
+    }
+    if (const char* why = ovl::early_refused(e)) {
+        ov.refused++, ov.refusal = why;
+        ov_window.store(false, std::memory_order_release);
+        return;
+    }
+    ov.with_gpu_waits += e.at_gpu_events ? 1 : 0;   // (begun with other queues stopped at waits for the GPU: the 600 presents' line)
+    ov.holding = true, ov.full = false, ov.mode = j.id, ov.id = j.ov_id, ov.wait = wait, ov.from = j.from, ov.newest = 0;
+    ov.held.clear();
+    memory_overlap_hold(j.value);   // (the captures made after the early one: at the release)
+    if (ov.mode == ovl::kGuard) {
+        ov.guard.clear(), ov_noting.store(true, std::memory_order_relaxed), memory_overlap_reads_record(true);
+        std::vector<uint32_t> pre;   // (the live syncs since the present before, ahead of the hold: the frame's other work)
+        memory_overlap_live(true, ov.guard_on ? &pre : nullptr);   // (from the first hold on: every frame's live syncs, counted)
+        ov.live_a += (int64_t)pre.size();
+        ov.guard_on = true;
+    }
+    ov.ledger.early(wait);
+    {
+        std::lock_guard ek(ev_cpu_mu);
+        cpu_events.insert(j.ev_gpu);
+    }
+    ev_values[j.ev_gpu] = j.ev_value;   // (the replay's view alone: guest memory and the presenting thread keep the CPU's)
+    ov.begun++;
+    burst_begin(0);
+    schedule();
+    burst_end();
+}
+/// (the render thread, at a present's job) The guard's count of the frame's live syncs; every 600 presents the log's lines
+void ov_present() {
+    if (ov.holding) ov.presents_in_hold++;   // (made in the hold after RX_VK_HOLD_MS: its recording held with the rest)
+    if (ov.guard_on) {   // (the guard: this frame's live syncs since the window's, or all of them in a frame not held)
+        std::vector<uint32_t> live;
+        memory_overlap_live(true, &live);
+        std::sort(live.begin(), live.end());
+        live.erase(std::unique(live.begin(), live.end()), live.end());
+        const int64_t cap = memory_overlap_in_capture_ranges(live);
+        if (ov.released_since_present) ov.frames_held++, ov.live_a += (int64_t)live.size(), ov.live_a_cap += cap;
+        else ov.frames_not++, ov.live_n += (int64_t)live.size(), ov.live_n_cap += cap;
+        ov.released_since_present = false;
+    }
+    if (++ov.presents % 600) return;
+    const int64_t refused_main = ov_refused_main.exchange(0);
+    if (ov.begun || ov.refused || refused_main)
+        logf("vk: HOS_NVN_FRAME_OVERLAP (600 presents): %lld frames recorded from the limiter's wait, %.1f recordings held each; "
+             "released at the CPU's signal that met the wait %lld (early: never); the bound reached %lld times, %lld submits left "
+             "to the release by it; %lld presents made in a hold (their recordings held); not begun %lld at the wait (%s), %lld at "
+             "its job (%s); the windows %.1f pages each, %lld in a texture's storage; the guard: %lld of their pages read by the "
+             "replay in the hold (not as submitted), %lld reads in the hold whose bytes they changed (as submitted or not; of %lld "
+             "touching them; %lld not kept; %lld pointer tables changed only in words that are not GPU addresses; %lld changed by "
+             "the replay's own later write in the hold, %lld at the release), %lld of %lld pages its syncs copied from guest memory "
+             "written again before the next wait; the events: %lld early values, %lld met by the CPU's signal, %lld signals of "
+             "another value left them held, %lld never signalled",
+             (long long)ov.begun, ov.begun ? (double)ov.held_n / (double)ov.begun : 0.0, (long long)ov.released,
+             (long long)ov.full_n, (long long)ov.deferred_submits, (long long)ov.presents_in_hold, (long long)refused_main,
+             ov_refusal.load() ? ov_refusal.load() : "-", (long long)ov.refused, ov.refusal ? ov.refusal : "-",
+             ov.released ? (double)ov.late_pages / (double)ov.released : 0.0, (long long)ov.late_tex,
+             (long long)ov.cpu_read, (long long)ov.reads_changed, (long long)ov.reads_in_window, (long long)ov.reads_dropped,
+             (long long)ov.reads_other_words, (long long)ov.reads_own_hold, (long long)ov.reads_own_release,
+             (long long)ov.live_rewritten, (long long)ov.live_pages, (long long)ov.ledger.early_n,
+             (long long)ov.ledger.matched, (long long)ov.ledger.unmet, (long long)ov.ledger.never_signalled);
+    {   // (the waits armed: their frame's submit with the wait for the signal came after the wait began)
+        const int64_t armed = ov_armed_n.exchange(0), late = ov_begun_late.exchange(0), disarmed = ov_disarmed.exchange(0),
+                      off = ov_told_off.exchange(0);
+        if (armed || late || disarmed || off || ov.with_gpu_waits || ov.at_signal_mid)
+            logf("vk: HOS_NVN_FRAME_OVERLAP (600 presents): %lld limiter's waits armed (no frame waiting for the signal at their "
+                 "start), %lld of them begun at a later submit, %lld disarmed by the CPU's signal; %lld times told the switch is "
+                 "off; %lld holds begun with other queues stopped at waits for the GPU; %lld released at the signal from inside "
+                 "their recording",
+                 (long long)armed, (long long)late, (long long)disarmed, (long long)off, (long long)ov.with_gpu_waits,
+                 (long long)ov.at_signal_mid);
+        ov.with_gpu_waits = 0, ov.at_signal_mid = 0;
+    }
+    {   // (the held work's own GPU writes the window's sync left to the mirrors, or took from a capture: held_gpu_write_kept)
+        int64_t kept = 0, from_capture = 0;
+        memory_overlap_own_counts(&kept, &from_capture);
+        if (kept || from_capture || !ov.hazard_pages.empty()) {
+            std::vector<std::pair<int64_t, uint32_t>> top;
+            for (const auto& [p, n] : ov.hazard_pages) top.push_back({n, p});
+            std::sort(top.rbegin(), top.rend());
+            char pages[200] = "";
+            int k = 0;
+            for (size_t i = 0; i < top.size() && i < 6; i++)
+                k += snprintf(pages + k, sizeof pages - k, " %#llx (%lld)", (unsigned long long)top[i].second << 12, (long long)top[i].first);
+            logf("vk: HOS_NVN_FRAME_OVERLAP (600 presents): the held work's own GPU writes: %lld pages left to the mirrors by the "
+                 "window's sync, %lld taken from a capture of the CPU's; the guard's pages read in the hold, %zu of them:%s",
+                 (long long)kept, (long long)from_capture, ov.hazard_pages.size(), pages);
+        }
+        int64_t left = 0, again = 0, waits = 0;
+        double wait_ms = 0;
+        memory_overlap_late_counts(&left, &again, &waits, &wait_ms);
+        if (left || again || waits)
+            logf("vk: HOS_NVN_FRAME_OVERLAP (600 presents): the takes' late pages: %lld left to their first use "
+                 "(frame_overlap::late_left_to_use), %lld taken again there, %lld waits for their work there (%.2f ms each)",
+                 (long long)left, (long long)again, (long long)waits, waits ? wait_ms / (double)waits : 0.0);
+        ov.hazard_pages.clear();
+    }
+    if (ov.guard_on) {   // (the guard's words read directly in the hold: the game's writes between the replay's touches)
+        int64_t reads = 0, between = 0, at_release = 0, own = 0, cap_older = 0;
+        memory_overlap_word_counts(&reads, &between, &at_release, &own, &cap_older);
+        logf("vk: HOS_NVN_FRAME_OVERLAP guard (600 presents): %lld 8-byte words read directly in the hold (render conditions, report "
+             "slots); the game wrote %lld of them between two of the replay's touches and %lld after its last read, by the signal; %lld "
+             "given another value by the replay's own later write (a report, the occlusion count); %lld whose capture at the signal was "
+             "older than the replay's own value (guest memory unchanged)", (long long)reads, (long long)between, (long long)at_release,
+             (long long)own, (long long)cap_older);
+    }
+    if (ov.guard_on) {   // (the guard's look at every frame's syncs from guest memory, 19 Nov)
+        int64_t wl = 0, wp = 0;
+        memory_overlap_window_counts(&wl, &wp);
+        const auto per = [](int64_t n, int64_t f) { return f ? (double)n / (double)f : 0.0; };
+        logf("vk: HOS_NVN_FRAME_OVERLAP guard (600 presents): pages synced from guest memory a frame: by the window's sync %.1f (%.1f "
+             "in the captures' ranges; %.1f pools synced a frame, frame_overlap::window_syncs), by a held frame's work after it %.1f "
+             "(%.1f), by a frame not held %.1f (%.1f); frames held %lld, not %lld", per(wl, ov.frames_held),
+             per(ov.live_w_cap, ov.frames_held), per(wp, ov.frames_held), per(ov.live_a, ov.frames_held),
+             per(ov.live_a_cap, ov.frames_held), per(ov.live_n, ov.frames_not), per(ov.live_n_cap, ov.frames_not),
+             (long long)ov.frames_held, (long long)ov.frames_not);
+        ov.reads_in_window = ov.reads_changed = ov.reads_dropped = ov.reads_other_words = ov.reads_own_hold = ov.reads_own_release = 0;
+        ov.live_w = ov.live_w_cap = ov.live_a = ov.live_a_cap = ov.live_n = ov.live_n_cap = ov.frames_held = ov.frames_not = 0;
+    }
+    ov.begun = ov.refused = ov.released = ov.held_n = ov.late_pages = ov.late_tex = ov.cpu_read = 0;
+    ov.full_n = ov.deferred_submits = ov.presents_in_hold = 0;
+    ov.live_pages = ov.live_rewritten = 0;
+    ov.ledger.early_n = ov.ledger.matched = ov.ledger.unmet = ov.ledger.never_signalled = 0;
+}
+
 void replay_thread_main() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk replay");
 #ifdef TRACY_ENABLE
     HT_THREAD_NAME("mkw_vk replay");
 #endif
+    ov_render = true;   // (longshot, HOS_NVN_FRAME_OVERLAP: this thread's reads are the ones its guard notes)
     fps_render_thread();   // (the FPS counter's render lane is this thread's)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     // (on the core the host keeps free of the game's threads, hos_reserved_cpus: its last physical one)
@@ -6618,6 +7129,7 @@ void replay_thread_main() {
         drain(0);
         present_value = held_present.value;
         fo_present.store(held_present.value, std::memory_order_release);   // (frame overlap: its recording ends the frame)
+        ov_present();   // (longshot, HOS_NVN_FRAME_OVERLAP: the guard's frame, its log; in a hold, its recording held)
         do_present(held_present.has_tex ? &held_present.tex : nullptr, held_present.has_crop ? held_present.crop : nullptr);
         bh_shown(held_present.queued);
         update_blocked();
@@ -6636,7 +7148,9 @@ void replay_thread_main() {
             // (gate_ready: the oldest job, once its frame's present is handed over or a game's thread waits for it)
             if (present_held)   // (the signal's job, or on without it)
                 q_cv.wait_for(lk, std::chrono::milliseconds(2), [] { return gate_ready(); });
-            else if (blocked_n.load())   // (a queue stopped at a wait: the next job, or on without it after a while)
+            // (a queue stopped at a wait: the next job, or on without it after a while. Not with HOS_NVN_FRAME_OVERLAP's hold at its
+            // bound, when nothing goes on before the release: drain refuses, and the next job is waited for as below)
+            else if (blocked_n.load() && !ov.full)
                 q_cv.wait_until(lk, blocked_since + std::chrono::milliseconds(hold_ms()), [] { return gate_ready(); });
             else
                 while (!gate_ready()) {
@@ -6650,7 +7164,8 @@ void replay_thread_main() {
         if (blocked_n.load() && std::chrono::steady_clock::now() >= blocked_since + std::chrono::milliseconds(hold_ms())) drain(3);
         if (!have) {
             if (present_held) {
-                const bool late = bh_now() - present_held_at >= (int64_t)hold_ms() * 1000000;
+                // (longshot, HOS_NVN_FRAME_OVERLAP: at the hold's bound a present waits for the release, its recording not begun)
+                const bool late = bh_now() - present_held_at >= (int64_t)hold_ms() * 1000000 && !ov.full;
                 if (late || !cpu_wait_unmet()) held_present_run(late);
             }
             update_blocked();
@@ -6681,6 +7196,7 @@ void replay_thread_main() {
             memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK: its take is of the capture its submit made)
             submit_job(j.handles, j.value, j.queue);
             break;
+        case JOB_EARLY: frame_overlap_early(j); break;   // (longshot, HOS_NVN_FRAME_OVERLAP)
         case JOB_PRESENT:   // (the frame's work whole before it is shown)
             if (present_held) held_present_run(true);   // (two presents ahead: the one before it first)
             if (cpu_wait_unmet()) {
@@ -6691,10 +7207,15 @@ void replay_thread_main() {
             drain(0);
             present_value = j.value;
             fo_present.store(j.value, std::memory_order_release);   // (frame overlap: its recording ends the frame)
+            ov_present();   // (longshot, HOS_NVN_FRAME_OVERLAP: the guard's frame, its log)
             do_present(j.has_tex ? &j.tex : nullptr, j.has_crop ? j.crop : nullptr);
             bh_shown(j.queued);
             break;
         case JOB_TEXTURE_RELEASED:   // (after the stopped work that may use it)
+            if (ov.holding) {   // (longshot, HOS_NVN_FRAME_OVERLAP: after the held work, at the release)
+                ov.tex_releases.push_back(j.tex);
+                break;
+            }
             if (blocked_n.load()) {   // (kept until it has gone on, not forced: update_blocked)
                 std::lock_guard hl(held_mu);
                 held_tex_releases.push_back(j.tex);
@@ -6705,6 +7226,10 @@ void replay_thread_main() {
             do_texture_released(&j.tex);
             break;
         case JOB_PROGRAM_RELEASED:
+            if (ov.holding) {   // (longshot, HOS_NVN_FRAME_OVERLAP: as a texture's)
+                ov.prog_releases.push_back(j.prog);
+                break;
+            }
             if (blocked_n.load()) {
                 std::lock_guard hl(held_mu);
                 held_prog_releases.push_back(j.prog);
@@ -6721,9 +7246,16 @@ void replay_thread_main() {
                 std::lock_guard ek(ev_cpu_mu);
                 cpu_events.insert(j.ev_gpu);
             }
+            ov.ledger.cpu_signal(j.ev_gpu, j.ev_value);   // (longshot, HOS_NVN_FRAME_OVERLAP: what an early value said)
             if (j.id) fa_signal_begin();   // (frame ahead's counters: what this capture brings, before it is taken)
             else fa_window.signals++;
-            if (j.id) {   // (its capture: what the game wrote up to the signal, for the work that waited for it)
+            // (longshot, HOS_NVN_FRAME_OVERLAP: the signal that meets the held wait, marked with the hold's number when it was
+            // handed over (event_signal_queued): the window over, frame_overlap::release. A signal of the same event with a value
+            // that does not meet the wait carries no number and releases nothing)
+            if (ov.holding && j.ov_id && j.ov_id == ov.id) {
+                ov_release(j.id ? 1 : 0, false, 0);
+                if (j.id) st_resume_captures++;
+            } else if (j.id) {   // (its capture: what the game wrote up to the signal, for the work that waited for it)
 #ifdef TRACY_ENABLE
                 HT_SCOPE("signal job: capture");
 #endif
@@ -6739,6 +7271,7 @@ void replay_thread_main() {
             fa_in_signal.store(false, std::memory_order_release);
             break;
         }
+        ov_resume_left();   // (longshot, HOS_NVN_FRAME_OVERLAP: what the hold's bound left, once it is released)
         update_blocked();
         if (j.kind == JOB_PRESENT && !deferred && presents % 3600 == 0) log_order_stats();
         bh_st.job_ns[j.kind == JOB_SUBMIT ? 0 : j.kind == JOB_PRESENT ? 1 : 2] +=
@@ -6815,6 +7348,12 @@ void enqueue(Job&& j) {
         gate_values.emplace_back(j.value, q_handed);
         if (gate_values.size() > 64) gate_values.pop_front();
     }
+    if (j.kind == JOB_PRESENT) ov_last_present.store(j.value, std::memory_order_relaxed);   // (HOS_NVN_FRAME_OVERLAP's hold_from)
+    if (j.kind == JOB_EVENT_SIGNAL && j.ov_id) ov_window.store(false, std::memory_order_release);   // (the hold's signal: the next submits wait for their present)
+    // (longshot, HOS_NVN_FRAME_OVERLAP) the frame let on at the limiter's wait: its jobs up to now go without its present, and
+    // so do the submits handed over until it is released (held with it)
+    if (gate_on() && (j.kind == JOB_EARLY || (j.kind == JOB_SUBMIT && ov_window.load(std::memory_order_acquire))))
+        gate_upto = q_handed;
     q_jobs.push_back(std::move(j));
     q_cv.notify_one();
 }
@@ -6902,6 +7441,53 @@ bool bh_cpu_wait_open() {
     }
     return false;
 }
+// ---- (longshot, HOS_NVN_FRAME_OVERLAP) the hold's begin, at the limiter's wait or, armed there, at a later submit ----
+/// The submissions handed over that wait for an event the CPU signals and has not signalled: 0, 1 (*w: that wait, its event,
+/// mode and value) or 2 (more than one event, mode or value). submit_order_mu
+int ov_open_cpu_waits(ovl::Wait* out) {
+    int events = 0;
+    for (const BhWait& w : bh_waits) {
+        if (!w.open) continue;
+        const auto it = bh_cpu_value.find(w.gpu);
+        if (it == bh_cpu_value.end() || event_wait_met(it->second, w.mode, w.value)) continue;
+        const ovl::Wait x{w.gpu, w.mode, w.value};
+        if (!events) *out = x, events = 1;
+        else if (x.gpu != out->gpu || x.mode != out->mode || x.want != out->want) events = 2;
+    }
+    return events;
+}
+/// The early capture (what the game wrote up to now) and the JOB_EARLY with the hold's number and the wait it is for; the
+/// signal that meets that wait is marked with the number when it is handed over (event_signal_queued). submit_order_mu
+bool ov_begin_locked(int mode, const ovl::Wait& wait) {
+    const uint64_t before = memory_capture_newest();
+    memory_capture_submit();   // (the early capture)
+    const uint64_t early = memory_capture_newest();   // (its number: the ones made after it wait for the release)
+    if (early == before) {   // (no capture made: RX_VK_CAPTURE=0)
+        ov_refused_main++, ov_refusal.store("no captures", std::memory_order_relaxed);
+        return false;
+    }
+    ov_window.store(true, std::memory_order_release);
+    ov_pending.id = ++ov_next_id, ov_pending.wait = wait;
+    Job j{JOB_EARLY};
+    j.id = mode;
+    j.ov_id = ov_pending.id;
+    j.ev_gpu = wait.gpu, j.ov_mode = wait.mode, j.ev_value = wait.want;
+    j.value = early;
+    j.queue = q_values.load();
+    j.from = ovl::hold_from(ov_last_present.load(std::memory_order_relaxed));
+    enqueue(std::move(j));
+    return true;
+}
+/// (a submit handed over, its waits noted and its job queued) Armed by the limiter's wait: when the frame's work now waits
+/// for the CPU's signal, the hold begins here, after the submit's job (the replay stops at its wait first). submit_order_mu
+void ov_submit_armed() {
+    const int mode = ov_armed.load(std::memory_order_relaxed);
+    if (!mode) return;
+    ovl::Wait w;
+    if (ov_open_cpu_waits(&w) != 1) return;   // (none yet: still armed; more than one: left to the signal)
+    ov_armed.store(0, std::memory_order_relaxed);
+    if (ov_begin_locked(mode, w)) ov_begun_late++;
+}
 void submit_q(const uint64_t* handles, int n, uint64_t queue) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("rx submit_q (game thread)");
@@ -6950,6 +7536,7 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
     j.handles.assign(handles, handles + std::max(n, 0));
     j.queue = queue;
     enqueue(std::move(j));
+    ov_submit_armed();   // (longshot, HOS_NVN_FRAME_OVERLAP: a limiter's wait armed, this submit may begin the hold)
 }
 void submit(const uint64_t* handles, int n) {
     submit_q(handles, n, 0);
@@ -7065,6 +7652,51 @@ void register_texture_queued(int id, const nvn_tex* t, const nvn_view* v) {
     if (v) j.view = *v, j.has_view = true;
     enqueue(std::move(j));
 }
+/// (longshot, HOS_NVN_FRAME_OVERLAP: MkwVkRenderer.nvn_frame_overlap, the game's main thread at OoT's frame limiter's wait for
+/// the GPU, with this frame's value of the switch; 0 once when it has turned off, rx_frame_overlap_tell) What the renderer keeps
+/// on for the switch follows the value told: the takes' late pages left to their first use only while a hold can begin
+/// (frame_overlap::late_capture: the switch on and a setup that can hold), a wait armed only while on. On, and the frame's work
+/// handed over waiting for one event the CPU signals and has not signalled: the early capture made (what the game wrote up to
+/// the wait) and a JOB_EARLY handed over with the wait. A hold under way is not touched: it ends at its own signal
+void frame_overlap_queued(int mode) {
+    if (mode != ovl::kOn && mode != ovl::kGuard) mode = ovl::kOff;
+    ovl::Setup setup;
+    setup.render_thread = async_on(), setup.batch = batch_on(), setup.mirrors = pools_mirrored();
+    setup.snapshots = dev.policy.ub_snapshot;
+    memory_overlap_late_on(ovl::late_capture(mode, setup));
+    if (mode == ovl::kOff) {   // (turned off: nothing armed is left to begin a hold)
+        ov_told_off++;
+        std::lock_guard lk(submit_order_mu);
+        ov_armed.store(0, std::memory_order_relaxed);
+        return;
+    }
+    if (mode == ovl::kGuard && !ov_watched.load(std::memory_order_acquire)) {   // (the guard's watch is put in at the start alone)
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true))
+            logf("vk: HOS_NVN_FRAME_OVERLAP=2 without the guard's watch (put in at the start only, with the switch at 2 then): "
+                 "held as =1, the guard's reads not looked at");
+    }
+    if (!setup.render_thread) {
+        ov_refused_main++, ov_refusal.store(ovl::setup_refused(setup), std::memory_order_relaxed);
+        return;
+    }
+    std::lock_guard lk(submit_order_mu);
+    ovl::Wait w;
+    ovl::BeginFacts f;
+    f.setup = setup;
+    f.holding = ov_window.load(std::memory_order_acquire), f.open_events = ov_open_cpu_waits(&w);
+    if (ovl::arm_instead(f)) {   // (the frame's submit with the wait for the signal not handed over yet: ov_submit_armed)
+        ov_armed.store(mode, std::memory_order_relaxed);
+        ov_armed_n++;
+        return;
+    }
+    ov_armed.store(0, std::memory_order_relaxed);
+    if (const char* why = ovl::begin_refused(f)) {
+        ov_refused_main++, ov_refusal.store(why, std::memory_order_relaxed);
+        return;
+    }
+    ov_begin_locked(mode, w);
+}
 void event_signal_queued(uint64_t gpu, uint32_t value) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("rx event_signal (game thread)");
@@ -7080,11 +7712,20 @@ void event_signal_queued(uint64_t gpu, uint32_t value) {
     Job j{JOB_EVENT_SIGNAL};
     j.ev_gpu = gpu, j.ev_value = value;
     std::lock_guard lk(submit_order_mu);
+    if (ov_armed.exchange(0, std::memory_order_relaxed)) ov_disarmed++;   // (longshot, HOS_NVN_FRAME_OVERLAP: armed and no submit began it)
     if (bh_signal_meets(gpu, value)) {
         memory_capture_submit();
         j.cap_seq = memory_check_capture_seq();   // (RX_VK_MEM_CHECK)
         j.id = 1, j.queue = q_values.load();   // (its capture, and the newest value handed out: the take's)
         bh_st.sig_caps++;
+    }
+    // (longshot, HOS_NVN_FRAME_OVERLAP: the signal that meets the held wait, by its value, carries the hold's number, and ov_hold
+    // may release there now; one that does not meet it (another value, a reset) carries none and releases nothing)
+    if (ov_pending.id && ov_pending.wait.released_by(gpu, value)) {
+        j.ov_id = ov_pending.id;
+        ov_sig_capture.store(memory_capture_newest(), std::memory_order_relaxed);
+        ov_sig_id.store(ov_pending.id, std::memory_order_release);
+        ov_pending.id = 0;
     }
     enqueue(std::move(j));
     bh_signal_cv.notify_all();
@@ -7271,6 +7912,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_present = present;
     t.nvn_register_texture = register_texture_queued;
     t.nvn_event_signal = event_signal_queued;
+    t.nvn_frame_overlap = frame_overlap_queued;   // (version 36, longshot: HOS_NVN_FRAME_OVERLAP)
     t.option = [](int id) -> int {   // (3: the fixed path's scale in 1/10000, vk_menu.cpp; DLAA: full scale, vk_dlss.cpp)
         if (id == 11) return opts.stick_dead_zone;
         if (id == HOS_OPT_WALK_MODE) return opts.walk_mode;

@@ -51,6 +51,7 @@
 #include "page_marks.h"   // (wb_ever: invalidate_quick)
 #include "page_table_census.h"   // (the page table's windows, and the census of the pools outside them)
 #include "mem_account.h"
+#include "frame_overlap.h"   // (HOS_NVN_FRAME_OVERLAP's hold)
 #include <atomic>
 #include <unordered_set>
 #ifdef __linux__
@@ -1044,10 +1045,21 @@ int memory_gpu_written(uint64_t guest, uint64_t size) {
     return got;
 }
 bool memory_gpu_writes_any() { return !gpu_writes.empty(); }
+namespace {
+// (longshot, HOS_NVN_FRAME_OVERLAP's hold) the generations of the GPU writes recorded in the hold (memory_stamp_gpu), in their
+// order: a page whose newest stamp is one of them is the held work's own, which the window's sync does not copy from guest
+// memory (frame_overlap::held_gpu_write_kept, mirror_sync). Cleared at the next hold's begin (memory_overlap_hold): until then a
+// sync after a release without the window's sync keeps to the same rule. The render thread's alone (the hold refuses a
+// parallel replay, whose segments stamp from their own threads)
+std::atomic<bool> ov_gpu_noting{false};
+std::vector<uint64_t> ov_gpu_gens;
+int64_t st_ov_own_kept = 0, st_ov_own_cap = 0;   // (such pages left to the mirror, and taken from a capture instead: pools_mu)
+}   // namespace
 void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     if (!size) return;
     memory_gpu_writes_note(guest, size);
     memory_stamp(guest, size);
+    if (ov_gpu_noting.load(std::memory_order_relaxed)) ov_gpu_gens.push_back(gen_now);   // (the stamp memory_stamp just gave)
     if (mem_check_on()) mem_check_gpu_wrote(guest, size);   // (RX_VK_MEM_CHECK: the page's newest GPU write)
     if (!gpu_pages_on()) return;
     std::lock_guard lk(gpu_pages_mu);
@@ -1686,6 +1698,126 @@ void late_fix_cpu_read(uint32_t page, VkBuffer buffer, uint8_t* slot);   // (poo
 bool late_defer_any();   // (pools_mu held: RX_VK_LATE_DEFER, below)
 void late_defer_cpu_read(uint32_t page, uint64_t gen, uint32_t slot, VmaAllocation alloc, uint8_t* map);
 namespace {
+std::atomic<bool> ov_reads_watched{false};   // (longshot, HOS_NVN_FRAME_OVERLAP=2/3: memory_overlap_reads_watched)
+}
+void memory_overlap_reads_watched() { ov_reads_watched.store(true, std::memory_order_relaxed); }
+namespace {
+// (longshot, HOS_NVN_FRAME_OVERLAP=2, the guard: the render thread's reads as submitted while it holds, with the bytes they gave,
+// for memory_overlap_reads_check at the release: which of them the window's writes changed, byte for byte, not only by page)
+struct OvRead {
+    uint64_t gpu = 0, n = 0, at = 0;   // (at: its bytes in ov_read_bytes)
+    const void* from = nullptr;
+    bool pointers = false;   // (pointer_table's: only its words that are GPU addresses compared)
+    bool direct = false;     // (a read of guest memory as it is, not as submitted: read again so)
+};
+thread_local bool ov_pointer_reading = false;
+std::atomic<bool> ov_reads_on{false};
+DWORD ov_reads_thread = 0;
+std::vector<OvRead> ov_reads;
+std::vector<uint8_t> ov_read_bytes;
+int64_t ov_reads_dropped = 0;   // (past 64 MB of them in one hold: not looked at, counted)
+void ov_read_note(uint64_t gpu, const void* dst, uint64_t n, const void* from, bool direct = false) {
+    if (!n || GetCurrentThreadId() != ov_reads_thread) return;
+    if (ov_read_bytes.size() + n > (64ull << 20)) {
+        ov_reads_dropped++;
+        return;
+    }
+    ov_reads.push_back({gpu, n, (uint64_t)ov_read_bytes.size(), from, ov_pointer_reading, direct});
+    ov_read_bytes.insert(ov_read_bytes.end(), (const uint8_t*)dst, (const uint8_t*)dst + n);
+}
+// (the guard, 19 Nov: the render thread's own writes of guest memory (reports, the occlusion counts, small clears: host->gpu_write)
+// from the hold's begin until the reads are looked at, with how many reads came before each: a read whose bytes changed by the
+// release because the replay itself wrote them after it (in stream order, as it does without the hold) is not the window's)
+struct OvOwnWrite {
+    uint64_t gpu = 0, n = 0;
+    size_t after = 0;       // (the reads recorded before it)
+    bool in_hold = false;   // (made in the hold; else in the release's own work, before the look)
+    const void* from = nullptr;
+    const char* tag = nullptr;   // (what wrote it, where vk_replay.cpp says: a report, the occlusion count)
+};
+std::atomic<bool> ov_own_on{false};
+std::vector<OvOwnWrite> ov_own;
+// (the guard, 19 Nov: the 8-byte words the render thread read directly in the hold (a render condition's counters, a report slot
+// looked at before it is written), with the value the replay last saw or wrote there. A word that holds another value at the
+// replay's next touch, or at the release (as the signal's capture has it), was written by someone else in between: the game in
+// the window, after the replay had read it. That is the hold's real hazard: without the hold the replay reads after the window)
+struct OvWord {
+    uint64_t value = 0;
+    const void* from = nullptr;   // (the last read's place)
+    bool read = false;            // (read by the replay since its last own write)
+    const char* tag = nullptr;    // (its last own write's, in the hold)
+};
+std::unordered_map<uint64_t, OvWord> ov_words;
+int64_t st_ov_word_reads = 0, st_ov_word_between = 0, st_ov_word_at_release = 0, st_ov_word_own = 0, st_ov_word_cap_older = 0;
+int ov_word_lines = 0;
+void ov_word_changed(uint64_t gpu, uint64_t was, uint64_t now, const OvWord& w, const char* when) {
+    if (ov_word_lines >= 24) return;
+    ov_word_lines++;
+    static const uintptr_t base = (uintptr_t)GetModuleHandleA("longshot_vk.dll");
+    logf("vk: HOS_NVN_FRAME_OVERLAP guard: the word at %#llx the replay read in the hold (longshot_vk.dll+%#llx) went %#llx -> %#llx %s "
+         "(not the replay's own write: the game's, in the window)", (unsigned long long)gpu,
+         (unsigned long long)((uintptr_t)w.from - base), (unsigned long long)was, (unsigned long long)now, when);
+}
+// (a read as submitted under way on this thread: the guard's page-level look at host->gpu_read leaves it to the bytes' look)
+thread_local int ov_sub_reading = 0;
+struct OvSubReading {
+    OvSubReading() { ov_sub_reading++; }
+    ~OvSubReading() { ov_sub_reading--; }
+};
+}   // namespace
+void memory_overlap_reads_record(bool on) {
+    if (on) ov_reads.clear(), ov_read_bytes.clear(), ov_own.clear(), ov_words.clear(), ov_reads_thread = GetCurrentThreadId();
+    if (on) ov_own_on.store(true, std::memory_order_relaxed);   // (off again once the reads are looked at: memory_overlap_reads_check)
+    ov_reads_on.store(on, std::memory_order_relaxed);
+}
+void memory_overlap_own_write(uint64_t gpu, const void* src, uint64_t n, const void* from, int (*real_read)(uint64_t, void*, uint64_t),
+                              const char* tag) {
+    if (!n || !ov_own_on.load(std::memory_order_relaxed) || GetCurrentThreadId() != ov_reads_thread) return;
+    if (ov_own.size() < (1u << 22))   // (4 M writes in one hold: the rest not kept; a read they changed counts as the window's)
+        ov_own.push_back({gpu, n, ov_reads.size(), ov_reads_on.load(std::memory_order_relaxed), from, tag});
+    if (ov_words.empty()) return;
+    for (uint64_t a = gpu & ~7ull; a < gpu + n; a += 8) {   // (the words read before: as the replay left them until now?)
+        const auto it = ov_words.find(a);
+        if (it == ov_words.end()) continue;
+        OvWord& w = it->second;
+        uint64_t now = 0;
+        if (w.read && real_read(a, &now, 8) && now != w.value) st_ov_word_between++, ov_word_changed(a, w.value, now, w, "before the replay's own write");
+        if (a >= gpu && a + 8 <= gpu + n) {
+            uint64_t v = 0;
+            std::memcpy(&v, (const uint8_t*)src + (a - gpu), 8);
+            if (w.read && v != w.value) {   // (a word the replay read, given another value by its own later write: by what)
+                st_ov_word_own++;
+                static int lines = 0;
+                if (lines++ < 12)
+                    logf("vk: HOS_NVN_FRAME_OVERLAP guard: the word at %#llx the replay read in the hold went %#llx -> %#llx by its own "
+                         "later write (%s, %s)", (unsigned long long)a, (unsigned long long)w.value, (unsigned long long)v,
+                         tag ? tag : "untagged", ov_reads_on.load(std::memory_order_relaxed) ? "in the hold" : "at the release");
+            }
+            w.value = v, w.read = false, w.tag = tag ? tag : "untagged";
+        }
+        else ov_words.erase(it);   // (written in part: not followed further)
+    }
+}
+bool memory_overlap_in_submitted_read() { return ov_sub_reading > 0; }
+void memory_overlap_pointer_read(bool on) { ov_pointer_reading = on; }
+void memory_overlap_direct_read(uint64_t gpu, const void* dst, uint64_t n, const void* from) {
+    if (!ov_reads_on.load(std::memory_order_relaxed)) return;
+    ov_read_note(gpu, dst, n, from, true);
+    if (n != 8 || (gpu & 7) || GetCurrentThreadId() != ov_reads_thread) return;   // (the words: a render condition's, a report slot's)
+    uint64_t v = 0;
+    std::memcpy(&v, dst, 8);
+    st_ov_word_reads++;
+    const auto [it, fresh] = ov_words.try_emplace(gpu);
+    OvWord& w = it->second;
+    if (!fresh && v != w.value) st_ov_word_between++, ov_word_changed(gpu, w.value, v, w, "between two of the replay's touches");
+    w.value = v, w.from = from, w.read = true;
+}
+void memory_overlap_word_counts(int64_t* reads, int64_t* between, int64_t* at_release, int64_t* own, int64_t* cap_older) {
+    *reads = st_ov_word_reads, *between = st_ov_word_between, *at_release = st_ov_word_at_release, *own = st_ov_word_own;
+    *cap_older = st_ov_word_cap_older;
+    st_ov_word_reads = st_ov_word_between = st_ov_word_at_release = st_ov_word_own = st_ov_word_cap_older = 0;
+}
+namespace {
 /// 0: unreadable, 1: already read, 2: look in the capture under pools_mu. For a validated
 /// single physical page, live points to the fallback and the destination has not been touched.
 int submitted_read_unlocked(uint64_t gpu, void* dst, uint64_t n, uint64_t& guest, const uint8_t*& live) {
@@ -1704,7 +1836,8 @@ int submitted_read_unlocked(uint64_t gpu, void* dst, uint64_t n, uint64_t& guest
         return host->gpu_read(gpu, dst, n);
     // The host maps these GPU addresses directly into its fixed guest window. Validate the
     // address as gpu_read does. Sparse virtual mappings and partial reads keep its normal path.
-    if (one_page && gpu < (1ull << 40) && host->gpu_guest(gpu) == guest) {
+    // (longshot: not while HOS_NVN_FRAME_OVERLAP's guard watches the render thread's reads, which it sees in gpu_read)
+    if (one_page && gpu < (1ull << 40) && host->gpu_guest(gpu) == guest && !ov_reads_watched.load(std::memory_order_relaxed)) {
         live = host->guest_base() + guest;
         return 2;
     }
@@ -1759,10 +1892,14 @@ void submitted_read_counted(int64_t looked_up, int64_t from) {
 }
 }  // namespace
 bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
+    const OvSubReading sub_reading;   // (longshot, HOS_NVN_FRAME_OVERLAP=2: the guard looks at its bytes, not its page)
     uint64_t guest = 0;
     const uint8_t* live;
     const int r = submitted_read_unlocked(gpu, dst, n, guest, live);
-    if (r != 2) return r != 0;
+    if (r != 2) {
+        if (r && ov_reads_on.load(std::memory_order_relaxed)) ov_read_note(gpu, dst, n, __builtin_return_address(0));   // (the guard)
+        return r != 0;
+    }
     int64_t from = 0;
     {
         std::lock_guard lk(pools_mu);
@@ -1770,6 +1907,7 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
     }
     if (!from && live) std::memcpy(dst, live, n);
     submitted_read_counted(1, from);
+    if (ov_reads_on.load(std::memory_order_relaxed)) ov_read_note(gpu, dst, n, __builtin_return_address(0));   // (the guard)
     return true;
 }
 /// Several replay reads at once (a draw's uniform ranges, uniform_range): each as memory_read_as_submitted, with pools_mu
@@ -1777,6 +1915,16 @@ bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
 /// uniform snapshot's time on an Arc B580 (about 10,000 a frame in the Market, 4 a draw)
 void memory_read_as_submitted_many(const SubmittedRead* reads, size_t count) {
     constexpr size_t kMost = 64;
+    const OvSubReading sub_reading;   // (longshot, HOS_NVN_FRAME_OVERLAP=2: as memory_read_as_submitted)
+    struct Noted {   // (longshot, HOS_NVN_FRAME_OVERLAP=2, the guard: each read as it gave, at every return)
+        const SubmittedRead* reads;
+        size_t count;
+        const void* from;
+        ~Noted() {
+            if (ov_reads_on.load(std::memory_order_relaxed))
+                for (size_t i = 0; i < count && i < 64; i++) ov_read_note(reads[i].gpu, reads[i].dst, reads[i].n, from);
+        }
+    } noted{reads, count, __builtin_return_address(0)};
     uint64_t guests[kMost];
     const uint8_t* live[kMost];
     size_t late[kMost], nlate = 0;
@@ -1943,9 +2091,21 @@ WbPages wb_direct;
 PageMarks<kPages, kChunkPages> wb_ever;
 // (RX_VK_LOG_RB_WRITERS, diagnostics: set once it is on) each range noted, to rb_page_note (below, with the writers it keeps)
 void (*wb_writers_hook)(uint64_t lo, uint64_t hi, uint64_t value, uint64_t part) = nullptr;
+// (longshot) HOS_NVN_FRAME_OVERLAP's hold (frame_overlap.h): the held recordings' syncs copy guest memory as the GPU finds it,
+// and their write-backs are kept here (wb_pages_mu), noted only when they are sent (memory_overlap_notes): a readback the game
+// makes before then finds the frame before's results, as on the console, whose GPU has not begun the frame
+std::atomic<bool> ov_holding_mem{false};
+struct OvNote {
+    uint64_t lo, hi, value, part;
+};
+std::vector<OvNote> ov_notes;
 void wb_pages_note(uint64_t guest_lo, uint64_t guest_hi, uint64_t value, uint64_t part) {
     if (!value || guest_hi <= guest_lo) return;
     std::lock_guard lk(wb_pages_mu);
+    if (ov_holding_mem.load(std::memory_order_relaxed)) {   // (frame_overlap::note_now: not while held)
+        ov_notes.push_back({guest_lo, guest_hi, value, part});
+        return;
+    }
     wb_ever.mark(guest_lo >> kPageShift, (guest_hi - 1) >> kPageShift);
     for (uint64_t p = guest_lo >> kPageShift; p <= (guest_hi - 1) >> kPageShift; p++) {
         wb_pages.set(p, value);
@@ -3332,6 +3492,55 @@ bool late_defer_on() {   // (readback_early.h's defer: where no pool has a mirro
     return on;
 }
 bool late_defer_any() { return !late_defer.empty(); }
+// (longshot, HOS_NVN_FRAME_OVERLAP: the switch on (memory_overlap_late_on, at each limiter's wait): the takes' late pages left to
+// their first use, frame_overlap::late_left_to_use; counted for the 600 presents' line: left, taken again, waits for their work)
+std::atomic<bool> ov_late_on{false};
+int64_t st_ov_late_left = 0, st_ov_late_again = 0, st_ov_late_waits = 0;
+double st_ov_late_wait_ms = 0;
+void memory_overlap_late_on(bool on) { ov_late_on.store(on, std::memory_order_relaxed); }
+/// (pools_mu held) The late pages left (frame_overlap::late_left_to_use) in guest [lo, hi), taken again from guest memory once the
+/// work whose write-backs they missed is done, before a copy from their captures is recorded. RX_VK_LATE_DEFER's own (no
+/// mirrors: no copies from the captures) stay left to their reads
+void late_again_locked(uint64_t lo, uint64_t hi) {
+    if (late_defer.empty() || late_defer_on()) return;
+    const uint64_t p0 = lo >> kPageShift, p1 = (hi + 4095) >> kPageShift;
+    uint64_t wait = 0;
+    for (const auto& [page, d] : late_defer)
+        if (page >= p0 && page < p1) wait = std::max(wait, d.value);
+    if (!wait) return;
+    if (wait > vk_timeline_completed()) {
+        const auto tw = std::chrono::steady_clock::now();
+        vk_timeline_wait(wait);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tw).count();
+        st_ov_late_waits++, st_ov_late_wait_ms += ms;
+        st_late_wait_ns.fetch_add((int64_t)(ms * 1e6), std::memory_order_relaxed);   // (the frame trace's late_wait_ms)
+    }
+    for (auto it = late_defer.begin(); it != late_defer.end();) {
+        const uint32_t page = it->first;
+        const LateDefer d = it->second;
+        if (page < p0 || page >= p1) {
+            ++it;
+            continue;
+        }
+        it = late_defer.erase(it);
+        const auto b = cap_bufs.find(d.gen);
+        const CapEntry e = cap_entry(page);
+        if (b == cap_bufs.end() || !b->second.map || e.gen != d.gen || e.slot != d.slot) continue;   // (taken again by a later capture)
+        guarded_copy((uint8_t*)b->second.map + (uint64_t)d.slot * 4096, (uint8_t*)host->guest_base() + ((uint64_t)page << kPageShift), 4096);
+        flush_mapped_range(b->second.alloc, (uint64_t)d.slot * 4096, 4096);
+        st_ov_late_again++;
+    }
+}
+/// (longshot, HOS_NVN_FRAME_OVERLAP) The release's: every late page left, taken again (late_again_locked over all of guest memory)
+void memory_overlap_late_resolve() {
+    std::lock_guard lk(pools_mu);
+    late_again_locked(0, ~0ull >> 1);
+}
+void memory_overlap_late_counts(int64_t* left, int64_t* again, int64_t* waits, double* wait_ms) {
+    std::lock_guard lk(pools_mu);
+    *left = st_ov_late_left, *again = st_ov_late_again, *waits = st_ov_late_waits, *wait_ms = st_ov_late_wait_ms;
+    st_ov_late_left = st_ov_late_again = st_ov_late_waits = 0, st_ov_late_wait_ms = 0;
+}
 /// (pools_mu held) A read on the CPU of a page whose kept copy is late (late_defer_split): after the write-back it missed, the
 /// copy taken again from guest memory, as take_capture's wait did, then no longer late
 void late_defer_cpu_read(uint32_t page, uint64_t gen, uint32_t slot, VmaAllocation alloc, uint8_t* map) {
@@ -3382,7 +3591,12 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
     if (c->late_value && c->map) {   // (the pages a submission still on the GPU writes back: see capture_make)
       if (!(fixed = late_fix_take(*c))) {
         uint64_t wait = c->late_value;
+        // (longshot, HOS_NVN_FRAME_OVERLAP: the late pages left to their first use, frame_overlap::late_left_to_use, as
+        // RX_VK_LATE_DEFER leaves them)
+        const bool ov_left = frame_overlap::late_left_to_use(ov_late_on.load(std::memory_order_relaxed));
         if (late_defer_on() && c->late_pv.size() == c->late.size()) wait = late_defer_split(*c, deferred, deferred_pv);
+        else if (ov_left && c->late_pv.size() == c->late.size()) wait = late_defer_split(*c, deferred, deferred_pv);
+        if (ov_left) st_ov_late_left += (int64_t)deferred.size();
         // (timed apart: the replay thread waits here for the GPU, the more often the fewer pools have a mirror. With
         // RX_VK_MIRROR_MB=1024 on an 8 GB card it is most of a capture's 2.4-3 ms, six submits a frame)
         if (wait) {
@@ -3647,22 +3861,248 @@ void mem_check_take(const Capture* c, uint64_t value) {
         mem_checker().take_pages(c->pages.data(), c->pages.size(), c->copied.data(), c->copied.size(), c->late.data(),
                                  c->late.size(), c->late_done);
 }
-} // namespace
+// (longshot) HOS_NVN_FRAME_OVERLAP's hold (frame_overlap.h; cap_mu): captures taken off the queue so far (the front one is
+// number cap_popped + 1), the newest one the hold may take (0: no hold) and the takes left for the release meanwhile
+uint64_t cap_popped = 0, ov_take_upto = 0;
+int64_t ov_skipped = 0;
+// (the captures a release at the CPU's signal took ahead of their takers: the jobs between it and the signal's job, and that job
+// itself, find theirs taken already and skip one each, in order: memory_overlap_take_through. cap_mu)
+int64_t ov_pretaken = 0;
+// (and the guard's, =2: the pages the held recordings' syncs copy from guest memory as the GPU finds them. pools_mu)
+std::atomic<bool> ov_live_note{false};
+std::vector<uint32_t> ov_live;
+}   // namespace
 bool memory_take_capture(uint64_t value, uint64_t completed) {
     if (completed > mem_completed) mem_completed = completed;
     if (!capture_on()) return false;
     std::unique_ptr<Capture> c;
     {
         std::lock_guard lk(cap_mu);
+        if (ov_pretaken > 0) {   // (taken already, by a release at the CPU's signal: memory_overlap_take_through)
+            ov_pretaken--;
+            return false;
+        }
         if (!captures.empty()) {
+            if (!frame_overlap::take_now(ov_take_upto, cap_popped + 1)) {   // (made in the window: at the release)
+                ov_skipped++;
+                return false;
+            }
             c = std::move(captures.front());
             captures.pop_front();
+            cap_popped++;
         }
     }
     if (c) capture_late_at_replay(*c);   // (before the check hears of the take: its late pages, complete)
     if (mem_check_on()) mem_check_take(c.get(), value);
     if (!c) return false;
     return take_capture(std::move(c), value, completed);
+}
+uint64_t memory_capture_newest() {
+    std::lock_guard lk(cap_mu);
+    return cap_popped + captures.size();
+}
+void memory_overlap_hold(uint64_t take_upto) {
+    {
+        std::lock_guard lk(cap_mu);
+        ov_take_upto = take_upto;
+    }
+    ov_holding_mem.store(take_upto != 0, std::memory_order_release);
+    ov_gpu_noting.store(take_upto != 0, std::memory_order_relaxed);   // (the held work's GPU writes noted: mirror_sync)
+}
+void memory_overlap_synced() {
+    std::lock_guard lk(pools_mu);
+    ov_gpu_gens.clear();   // (the window's sync recorded: every mirrored pool synced past the held work's stamps at its end)
+}
+void memory_overlap_own_counts(int64_t* kept, int64_t* from_capture) {
+    std::lock_guard lk(pools_mu);
+    *kept = st_ov_own_kept, *from_capture = st_ov_own_cap;
+    st_ov_own_kept = st_ov_own_cap = 0;
+}
+int64_t memory_overlap_take_late(int64_t extra, uint64_t value, uint64_t completed, std::vector<uint32_t>& late) {
+    if (completed > mem_completed) mem_completed = completed;
+    int64_t n = 0;
+    {
+        std::lock_guard lk(cap_mu);
+        n = ov_skipped + extra;
+        ov_skipped = 0;
+    }
+    int64_t taken = 0;
+    for (; taken < n; taken++) {
+        std::unique_ptr<Capture> c;
+        {
+            std::lock_guard lk(cap_mu);
+            if (captures.empty()) break;
+            c = std::move(captures.front());
+            captures.pop_front();
+            cap_popped++;
+        }
+        late.insert(late.end(), c->pages.begin(), c->pages.end());
+        capture_late_at_replay(*c);   // (as memory_take_capture: its late pages, complete)
+        if (mem_check_on()) mem_check_take(c.get(), value);
+        take_capture(std::move(c), value, completed);
+    }
+    return taken;
+}
+/// (longshot, HOS_NVN_FRAME_OVERLAP) The release at the CPU's signal from inside the hold's recording (vk_replay.cpp ov_hold):
+/// every capture up to and including number upto (the signal's) taken now, in order, their pages added to late. The ones not
+/// asked for yet (the submits handed over between the hold's begin and the signal, whose jobs the render thread has not reached,
+/// and the signal's own) are counted, and their takers skip one each when they come (memory_take_capture)
+int64_t memory_overlap_take_through(uint64_t upto, uint64_t value, uint64_t completed, std::vector<uint32_t>& late) {
+    if (completed > mem_completed) mem_completed = completed;
+    int64_t asked = 0;
+    {
+        std::lock_guard lk(cap_mu);
+        asked = ov_skipped;
+        ov_skipped = 0;
+    }
+    int64_t taken = 0;
+    for (;;) {
+        std::unique_ptr<Capture> c;
+        {
+            std::lock_guard lk(cap_mu);
+            if (captures.empty() || cap_popped >= upto) break;
+            c = std::move(captures.front());
+            captures.pop_front();
+            cap_popped++;
+        }
+        late.insert(late.end(), c->pages.begin(), c->pages.end());
+        capture_late_at_replay(*c);   // (as memory_take_capture: its late pages, complete)
+        if (mem_check_on()) mem_check_take(c.get(), value);
+        take_capture(std::move(c), value, completed);
+        taken++;
+    }
+    {
+        std::lock_guard lk(cap_mu);
+        ov_pretaken += std::max<int64_t>(0, taken - asked);
+    }
+    return taken;
+}
+/// (the guard, at the release: the window's captures taken) the reads recorded in the hold that touch the window's pages (late,
+/// sorted), read again as submitted: in_window those, changed those whose bytes the window's writes changed (30 lines of them)
+void memory_overlap_reads_check(const std::vector<uint32_t>& late, int64_t* in_window, int64_t* changed, int64_t* dropped,
+                                int64_t* other_words, int64_t* own_hold, int64_t* own_release) {
+    ov_reads_on.store(false, std::memory_order_relaxed);
+    ov_own_on.store(false, std::memory_order_relaxed);
+    std::vector<OvOwnWrite> own;
+    own.swap(ov_own);
+    static int own_lines = 0;
+    // (the words read in the hold, against what the window's captures hold at the signal (as submitted, the late captures taken):
+    // one the replay last read that holds another value now was written by the game after that read)
+    // (a capture's copy is the page as it was when the game's thread made it, which may be before the replay's own last
+    // write of the word in the hold: then guest memory still holds the replay's value. Counted as the game's only when guest
+    // memory has moved off the replay's value too)
+    for (const auto& [a, w] : ov_words) {
+        uint64_t now = 0, live = 0;
+        if (!w.read || !memory_read_as_submitted(a, &now, 8) || now == w.value) continue;
+        if (host->gpu_read(a, &live, 8) && live == w.value) {
+            st_ov_word_cap_older++;
+            static int lines = 0;
+            if (lines++ < 8)
+                logf("vk: HOS_NVN_FRAME_OVERLAP guard: the word at %#llx the replay read in the hold as %#llx: the window's capture has "
+                     "%#llx, guest memory still %#llx (the capture's copy older than the replay's own last value, not a game write; "
+                     "its last own write: %s)", (unsigned long long)a, (unsigned long long)w.value, (unsigned long long)now,
+                     (unsigned long long)live, w.tag ? w.tag : "none in the hold");
+            continue;
+        }
+        st_ov_word_at_release++;
+        ov_word_changed(a, w.value, now, w, "by the signal (the window's capture; guest memory moved too)");
+    }
+    ov_words.clear();
+    std::vector<OvRead> reads;
+    reads.swap(ov_reads);
+    std::vector<uint8_t> was;
+    was.swap(ov_read_bytes);
+    *dropped += ov_reads_dropped;
+    ov_reads_dropped = 0;
+    std::vector<uint8_t> now;
+    static int lines = 0;
+    static const uintptr_t base = (uintptr_t)GetModuleHandleA("longshot_vk.dll");
+    for (const OvRead& r : reads) {
+        const uint64_t guest = r.gpu < (1ull << 40) ? r.gpu : host->gpu_guest(r.gpu);
+        if (!guest) continue;
+        bool hit = false;
+        for (uint64_t p = guest >> kPageShift; p <= (guest + r.n - 1) >> kPageShift && !hit; p++)
+            hit = std::binary_search(late.begin(), late.end(), (uint32_t)p);
+        if (!hit) continue;
+        (*in_window)++;
+        now.assign(r.n, 0);
+        const uint8_t* then = was.data() + r.at;
+        const bool again = r.direct ? host->gpu_read(r.gpu, now.data(), r.n) != 0 : memory_read_as_submitted(r.gpu, now.data(), r.n);
+        if (!again || std::memcmp(then, now.data(), r.n) == 0) continue;
+        if (r.pointers) {   // (a pointer table's: changed only if a word that is a GPU address, then or now, did)
+            const auto pointer = [](uint64_t v) { return !(v & 3) && v >= (1ull << 32) && v < (1ull << 40); };
+            bool moved = false;
+            for (uint64_t o = 0; o + 8 <= r.n && !moved; o += 8) {
+                uint64_t a = 0, b = 0;
+                std::memcpy(&a, then + o, 8), std::memcpy(&b, now.data() + o, 8);
+                moved = a != b && (pointer(a) || pointer(b));
+            }
+            if (!moved) {
+                (*other_words)++;
+                continue;
+            }
+        }
+        {   // (the replay's own write after this read, over the bytes that changed: its stream's order, not the window's)
+            const size_t idx = (size_t)(&r - reads.data());
+            uint64_t lo = 0;
+            while (lo < r.n && then[lo] == now[lo]) lo++;
+            uint64_t hi = r.n;
+            while (hi > lo && then[hi - 1] == now[hi - 1]) hi--;
+            const OvOwnWrite* by = nullptr;
+            for (const OvOwnWrite& w : own)
+                if (w.after > idx && w.gpu < r.gpu + hi && w.gpu + w.n > r.gpu + lo) by = &w;   // (the last such: the bytes' newest writer)
+            if (by) {
+                (*(by->in_hold ? own_hold : own_release))++;
+                if (own_lines < 12) {
+                    own_lines++;
+                    uint64_t before = 0, after = 0;
+                    std::memcpy(&before, then + (lo & ~7ull), std::min<uint64_t>(8, r.n - (lo & ~7ull)));
+                    std::memcpy(&after, now.data() + (lo & ~7ull), std::min<uint64_t>(8, r.n - (lo & ~7ull)));
+                    logf("vk: HOS_NVN_FRAME_OVERLAP guard: a read %s in the hold of %#llx (%llu bytes, from longshot_vk.dll+%#llx) "
+                         "changed %#llx -> %#llx by the replay's own later write %s (%#llx, %llu bytes, %s, from longshot_vk.dll+%#llx): "
+                         "the stream's order, not the window",
+                         r.direct ? "of guest memory" : "as submitted", (unsigned long long)r.gpu, (unsigned long long)r.n,
+                         (unsigned long long)((uintptr_t)r.from - base), (unsigned long long)before, (unsigned long long)after,
+                         by->in_hold ? "in the hold" : "at the release", (unsigned long long)by->gpu, (unsigned long long)by->n,
+                         by->tag ? by->tag : "untagged", (unsigned long long)((uintptr_t)by->from - base));
+                }
+                continue;
+            }
+        }
+        (*changed)++;
+        if (lines >= 30) continue;
+        lines++;
+        uint64_t at = 0;
+        while (at < r.n && then[at] == now[at]) at++;
+        const uint64_t w = std::min(at & ~7ull, r.n >= 8 ? r.n - 8 : 0), k = std::min<uint64_t>(8, r.n - w);
+        uint64_t before = 0, after = 0;
+        std::memcpy(&before, then + w, k);
+        std::memcpy(&after, now.data() + w, k);
+        logf("vk: HOS_NVN_FRAME_OVERLAP guard: a read %s in the hold of %#llx (%llu bytes) changed by the window: byte "
+             "%llu, the word at %llu %#llx -> %#llx; read from longshot_vk.dll+%#llx", r.direct ? "of guest memory" : "as submitted",
+             (unsigned long long)guest,
+             (unsigned long long)r.n, (unsigned long long)at, (unsigned long long)w, (unsigned long long)before,
+             (unsigned long long)after, (unsigned long long)((uintptr_t)r.from - base));
+    }
+}
+void memory_overlap_notes() {
+    std::vector<OvNote> notes;
+    {
+        std::lock_guard lk(wb_pages_mu);
+        notes.swap(ov_notes);
+    }
+    for (const OvNote& n : notes) wb_pages_note(n.lo, n.hi, n.value, n.part);   // (the hold over: noted now)
+}
+void memory_overlap_live(bool note, std::vector<uint32_t>* taken) {
+    std::lock_guard lk(pools_mu);
+    ov_live_note.store(note, std::memory_order_relaxed);
+    if (taken) taken->swap(ov_live);
+    ov_live.clear();
+}
+int64_t memory_overlap_tex_pages(const std::vector<uint32_t>& pages) {
+    int64_t n = 0;
+    for (uint32_t p : pages) n += texture_storage_any((uint64_t)p << kPageShift, 4096) ? 1 : 0;
+    return n;
 }
 /// (longshot) A capture made and taken at once, for a submission going on from a wait the CPU's signal met
 /// (vk_replay.cpp resume_queue): the CPU's writes up to that signal, which the console's GPU reads after its wait
@@ -4569,6 +5009,12 @@ void retire_pool(std::map<uint64_t, Pool>::iterator it) {
 }
 int64_t st_sync_bytes, st_sync_copies, st_wb_bytes, st_mirrors;
 int64_t st_mirrors_freed = 0;   // (with st_mirrors: equal while no pool has a mirror)
+// (longshot, HOS_NVN_FRAME_OVERLAP: the pools the held work bound (their syncs deferred, or their mirrors made in the hold), repeats
+// kept, for the window's sync (frame_overlap::window_syncs); while it runs, its pools and the pages it copies from guest memory
+// counted (the guard's line). pools_mu)
+std::vector<Pool*> ov_deferred;
+bool ov_window_syncing = false;
+int64_t st_ov_win_live = 0, st_ov_win_pools = 0;
 int64_t st_sync_live_pages, st_sync_cap_pages, st_sync_old_pages;   // (mirror syncs' dirty pages: live / this submit's capture / an earlier one's)
 std::unordered_map<uint64_t, int64_t> live_by_pool;
 std::unordered_map<uint64_t, std::pair<int64_t, int>> direct_by_pool;   // (bindings the GPU reads in guest memory: count, state)
@@ -4718,7 +5164,16 @@ void mirror_sync(Pool& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("mirror_sync");
 #endif
+    // (longshot, HOS_NVN_FRAME_OVERLAP's hold: nothing copied; the pool looked at in this epoch, its pages left unsynced
+    // (not in mirror_synced: synced_gen stays), so the window's sync at the release (memory_sync_window_mirrors in
+    // a submission of its own, a new epoch) copies them first, as the path without the hold would: frame_overlap.h)
+    if (frame_overlap::sync_deferred(ov_holding_mem.load(std::memory_order_relaxed))) {
+        p.synced_epoch = mirror_epoch;
+        ov_deferred.push_back(&p);   // (for the window's sync)
+        return;
+    }
     late_fix_emit();   // (the late pages' fix, before this copies out of a capture's buffer)
+    late_again_locked(p.lo, p.hi);   // (longshot, HOS_NVN_FRAME_OVERLAP: the late pages left, before this copies from their captures)
     p.synced_epoch = mirror_epoch;
     mirror_synced.push_back(&p);
     std::vector<VkBufferCopy> runs;   // (from guest memory)
@@ -4753,7 +5208,28 @@ void mirror_sync(Pool& p) {
             page++;
             continue;
         }
-        if (dirty) {   // (as a capture took it, if the page was not written since)
+        // (longshot, HOS_NVN_FRAME_OVERLAP: the page's newest stamp a GPU write the held work recorded: its own, not the CPU's.
+        // From a capture of a CPU write newer than the pool's sync, if one holds the page; else the mirror's bytes stand)
+        if (dirty && !ov_gpu_gens.empty() && pg >= ov_gpu_gens.front() &&
+            frame_overlap::held_gpu_write_kept(std::binary_search(ov_gpu_gens.begin(), ov_gpu_gens.end(), pg))) {
+            const CapEntry e = cap_entry(page);
+            const auto b = e.gen > p.synced_gen ? cap_bufs.find(e.gen) : cap_bufs.end();
+            if (b != cap_bufs.end()) {
+                const uint64_t ga = std::max(page << kPageShift, p.lo), gb = std::min((page + 1) << kPageShift, p.hi);
+                append_capture_copy(cap_runs[b->second.buffer],
+                    {(uint64_t)e.slot * 4096 + (ga - (page << kPageShift)), ga - p.lo, gb - ga});
+                b->second.last_use = std::max(b->second.last_use, cur_cap_value);
+                st_ov_own_cap++;
+            } else {
+                st_ov_own_kept++;
+            }
+            page++;
+            continue;
+        }
+        // (longshot, HOS_NVN_FRAME_OVERLAP's hold: from guest memory as the GPU finds it, after the release, with the window's
+        // writes: frame_overlap.h)
+        if (dirty && frame_overlap::sync_from_capture(ov_holding_mem.load(std::memory_order_relaxed), true)) {
+            // (as a capture took it, if the page was not written since)
             const CapEntry e = cap_entry(page);
             if (e.gen && e.gen == pg) {
                 auto b = cap_bufs.find(e.gen);
@@ -4778,6 +5254,8 @@ void mirror_sync(Pool& p) {
                 mem_check_sync(p, page, false, (const uint8_t*)host->guest_base() + (page << kPageShift), pg);
                 mem_checker().live_read(page, pg, e.gen, e.gen && cap_bufs.count(e.gen));
             }
+            if (ov_live_note.load(std::memory_order_relaxed)) ov_live.push_back((uint32_t)page);   // (HOS_NVN_FRAME_OVERLAP=2)
+            if (ov_window_syncing) st_ov_win_live++;
             {   // (RX_VK_LOG_LIVE=1: why, 300 lines: the page's generation, its entry's, the newest capture's)
                 static const bool log_live = env_on("RX_VK_LOG_LIVE");
                 static int logged;
@@ -6077,6 +6555,44 @@ void memory_begin_submission() {
     }
 }
 
+/// (longshot, HOS_NVN_FRAME_OVERLAP) The window's sync at the release (vk_replay.cpp OvOps::sync_all), in a submission of its own:
+/// the mirrors the held work bound (frame_overlap::window_syncs), each with its pages newer than it holds, in the pools' order;
+/// the others left for the work that binds them next
+void memory_sync_window_mirrors() {
+    std::lock_guard lk(pools_mu);
+    std::vector<Pool*> bound;
+    bound.swap(ov_deferred);
+    if (!mirror_on() || !mirror_upload) return;
+    std::sort(bound.begin(), bound.end(), [](const Pool* a, const Pool* b) { return a->lo < b->lo; });
+    bound.erase(std::unique(bound.begin(), bound.end()), bound.end());
+    ov_window_syncing = true;
+    for (Pool* p : bound) {
+        if (!frame_overlap::window_syncs(true) || p->mstate != Pool::MIRROR_ON || p->synced_epoch == mirror_epoch) continue;
+        st_ov_win_pools++;
+        mirror_sync(*p);
+    }
+    if (frame_overlap::window_syncs(false))   // (a pool no held recording bound: left, frame_overlap.h)
+        for (auto& kv : imported) {
+            Pool& p = kv.second;
+            if (p.mstate != Pool::MIRROR_ON || p.synced_epoch == mirror_epoch) continue;
+            st_ov_win_pools++;
+            mirror_sync(p);
+        }
+    msync_pass_flush();
+    ov_window_syncing = false;
+}
+void memory_overlap_window_counts(int64_t* live, int64_t* pools) {
+    std::lock_guard lk(pools_mu);
+    *live = st_ov_win_live, *pools = st_ov_win_pools;
+    st_ov_win_live = st_ov_win_pools = 0;
+}
+int64_t memory_overlap_in_capture_ranges(const std::vector<uint32_t>& sorted_pages) {
+    RangeWalk in{capture_ranges_merged()};
+    int64_t n = 0;
+    for (uint32_t p : sorted_pages) n += in.in((uint64_t)p << kPageShift) ? 1 : 0;
+    return n;
+}
+
 /// A pool's mirror made, filled in the recording's upload command buffer: all of it, then the pages a capture holds
 /// as they were at their submit (pools_mu held). False over the budget (tried again when next bound, as mirrors are
 /// given back) or over 1 GB (never)
@@ -6085,6 +6601,9 @@ bool mirror_make(Pool& pool) {
     HT_SCOPE("mirror_make");
 #endif
     Pool* p = &pool;
+    // (longshot, HOS_NVN_FRAME_OVERLAP: the late pages left, before its copies from the captures; in the hold the release takes them
+    // again before those copies run)
+    if (!ov_holding_mem.load(std::memory_order_relaxed)) late_again_locked(p->lo, p->hi);
     if (mirror_epoch < p->retry_epoch) {   // (longshot: its VRAM refused not long ago; wanted again at a later binding)
         if (p->mstate == Pool::MIRROR_WANTED) p->mstate = Pool::MIRROR_NONE;
         return false;
@@ -6279,6 +6798,9 @@ bool mirror_make(Pool& pool) {
         p->synced_gen = gen_now;
         p->synced_epoch = mirror_epoch;
         mirror_synced.push_back(p);
+        // (longshot, HOS_NVN_FRAME_OVERLAP: made in the hold, its captured pages the ones before the window: the window's sync
+        // covers it, frame_overlap::window_syncs)
+        if (ov_holding_mem.load(std::memory_order_relaxed)) ov_deferred.push_back(p);
         mirror_bytes += mirror_size(*p);
         st_mirrors++;
         st_sync_bytes += (int64_t)mirror_size(*p);

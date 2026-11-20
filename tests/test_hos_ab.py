@@ -347,6 +347,9 @@ WIRED = {
     "HOS_OOT_BARRIER_WAIT": "host/oot_barrier.c",
     # (read at each nn::os::YieldThread; nothing is kept between two yields)
     "HOS_OS_YIELD": "host/hos_thread.c",
+    # ((longshot) read at each of OoT's frame limiter's waits; a frame's hold begins there and ends at that frame's own signal,
+    # so a flip changes the frames after it only: gpu/vk/frame_overlap.h, tests/test_frame_overlap.py)
+    "HOS_NVN_FRAME_OVERLAP": "host/nvn_native.c",
 }
 
 

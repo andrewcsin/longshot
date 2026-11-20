@@ -277,7 +277,10 @@ const PointerEntry* pointer_table(const NvnState& s, int stage) {
         if (!b.addr || !b.size || b.size > 0x100) continue;
         uint64_t w[32]{};
         const uint32_t words = (uint32_t)std::min<uint64_t>(b.size / 8, 32);
-        if (!memory_read_as_submitted(b.addr, w, (uint64_t)words * 8)) continue;
+        memory_overlap_pointer_read(true);   // (longshot, HOS_NVN_FRAME_OVERLAP=2: the guard looks at its pointer words only)
+        const bool read = memory_read_as_submitted(b.addr, w, (uint64_t)words * 8);
+        memory_overlap_pointer_read(false);
+        if (!read) continue;
         for (uint32_t i = 0; i < words && n < 32; i++) {
             const uint64_t v = w[i];
             if ((v & 3) || v < (1ull << 32) || v >= (1ull << 40) || !host->gpu_guest(v) || bound(v)) continue;

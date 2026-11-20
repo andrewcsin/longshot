@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define MKWVK_API_VERSION 35
+#define MKWVK_API_VERSION 36
 enum { HOS_MONITOR_CURRENT = 1, HOS_MONITOR_PRIMARY = 2 };
 typedef struct MkwVkMonitor {
     char id[512];             /* opaque persistent preference; never a runtime handle or list index */
@@ -412,6 +412,12 @@ typedef struct MkwVkRenderer {
        game thread's virtual core for it); 0, call nvn_invalidate (with the core given up, as before). Never waits: no lock
        but a short one of its own (RX_VK_WB_MAX_KB's table), any thread */
     int (*nvn_invalidate_quick)(uint64_t gpu, uint64_t size);
+    /* (version 36, longshot) HOS_NVN_FRAME_OVERLAP (gpu/vk/frame_overlap.h): OoT's frame limiter is at its wait for the GPU
+       (nvnSyncWait at its once-a-frame call, host/nvn_native.c). mode 1 (on) or 2 (on with its guard): the wait will block;
+       with the render thread and the frame's work waiting for the CPU's signal, the renderer records that work from now on
+       and holds it until the signal that meets that wait. 0: the switch has turned off (told once), the renderer clears what
+       it keeps on for it. On the game's main thread, before its wait */
+    void (*nvn_frame_overlap)(int mode);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then draws nothing) */

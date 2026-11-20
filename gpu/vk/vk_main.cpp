@@ -1943,6 +1943,7 @@ const MkwVkRenderer* mkwvk_init(const MkwVkHost* h) {
                                                 : sizeof(MkwVkHost);
     std::memcpy(&host_storage, h, std::min(sizeof(host_storage), copy_size));
     host = &host_storage;
+    frame_overlap_watch_install(host_storage);   // (longshot, HOS_NVN_FRAME_OVERLAP=2: its guard's wrappers, before any thread reads the table)
     std::set_new_handler(new_refused);   // (a refused C++ allocation waits, then says out of memory)
     if (!load_global()) {
 #ifdef _WIN32

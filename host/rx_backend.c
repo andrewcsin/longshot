@@ -668,6 +668,9 @@ int rx_control_setting_set(const char *key, int value, HosControlSetting *out) {
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value) {
     if (vk && vk->nvn_event_signal) vk->nvn_event_signal(gpu, value);
 }
+void rx_nvn_frame_overlap(int mode) {   /* (longshot, HOS_NVN_FRAME_OVERLAP: gpu/vk/frame_overlap.h) */
+    if (vk && vk->version >= 36 && vk->nvn_frame_overlap) vk->nvn_frame_overlap(mode);
+}
 /* (nvn_native.c: virtual pages about to be unmapped or remapped) the Vulkan back end writes what the GPU drew there into
    their memory first */
 void rx_nvn_vmap_changing(uint64_t gpu, uint64_t size) {

@@ -48,11 +48,13 @@ FIXTURE = r'''
 #include "gpu/vk/compat/longshot_env.h"
 #include "gpu/vk/readback_early.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -71,6 +73,14 @@ namespace {
 @CAPTURE@;
 std::mutex shadow_mu;
 std::vector<std::pair<uint64_t, uint64_t>> tex_merged;
+// (for the frame overlap's late pages, also in the section, which nothing here calls: the pools' lock (an SrwMutex there), the
+// frame trace's late wait, the captures' buffers and their page table)
+std::mutex pools_mu;
+std::atomic<int64_t> st_late_wait_ns{0};
+struct CapEntry { uint64_t gen; uint32_t slot; };
+CapEntry cap_entry(uint64_t) { return {0, 0}; }
+struct CapBuf { uint64_t value; VkBuffer buffer; VmaAllocation alloc; uint64_t size; void* map; uint64_t last_use = 0; };
+std::map<uint64_t, CapBuf> cap_bufs;
 void logf(const char*, ...) {}
 // (the GPU's progress, its waits, guest memory and the flushes, as the fixture sets and counts them)
 uint64_t completed_now = 0;

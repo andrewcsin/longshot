@@ -128,19 +128,46 @@ something to tune away. These have all been measured and do not help:
 - **Feeding the GPU sooner at the frame's start.** The idle time moves to mid-frame instead.
 - **More presents ahead, or the presenter thread alone.** Frame k+1's draws still wait for `S(k+1)`.
 - **Recording ahead of the signal.** The game writes per-frame data just before every signal, so a
-  frame's first part is never final early.
+  frame's first part is never final early. Recorded early and held until the signal, with what the window wrote put in
+  ahead of it, it can be: [`HOS_NVN_FRAME_OVERLAP`](#recording-during-the-frame-wait), off by default.
 - **Answering the frame wait early.** The frame's last recording both reads and writes the game's memory, so the only
   earlier answer is two frames ahead, and that made shadows flicker.
 
 The way to a shorter frame is recording the geometry passes faster, because that is where the GPU outruns the render
 thread.
 
+### Recording during the frame wait
+
+`HOS_NVN_FRAME_OVERLAP=1` (off by default; `gpu/vk/frame_overlap.h` has the rules, `tests/test_frame_overlap.py` checks
+them) lets the render thread record frame k during the game's frame wait instead of after `S(k)`, beside the GPU's end of
+frame k-1. At the wait the host tells the renderer (OoT's limiter alone, `host/nvn_native.c`); a capture is taken and the
+frame's stopped queue goes on, with the event it waits for given, for the replay alone, the value it wants. Everything
+recorded then is **held**: none of it reaches the GPU before the CPU's signal that meets that wait (its event, and a value
+that meets it by the wait's mode). There is no other way out: not a count, a present or a time.
+
+- **The release**, at that signal: the captures made since the wait taken (the window: calcGPU's uniform buffers and the
+  other threads' writes), the held work's write-backs noted, one recording that syncs the mirrors the held work bound, then
+  the held recordings in their order. Their mirror syncs were left for that recording, so the GPU reads memory as it is at
+  the signal, as on the console.
+- **The bound**: at 40 held recordings (a hold holds 1 or 2 in the Market) the hold records nothing more until the release:
+  no part ends, a submit waits in its queue's list, no stopped queue goes on.
+- **A present** waits behind the hold as behind any CPU wait not met; held there `RX_VK_HOLD_MS`, it is made and its
+  recording is held with the rest.
+- **What it cannot give**: a read the replay makes on the CPU while it records (a pointer table, a report) of a page the
+  window then rewrites gets the page as it was at the wait. `HOS_NVN_FRAME_OVERLAP=2` (set at the start: its watch is put
+  in the host's table before the renderer's threads start) counts those reads and the window's pages, every 600 presents.
+- **Refused** (the frame replayed from the signal as without it): no render thread, batched submits, no VRAM mirrors,
+  uniform snapshots, the frame before still held, or not exactly one CPU wait open.
+
 ### What the log counts
 
 Every 600 presents, `vk: frame overlap (600 presents)` gives the GPU's idle time and upload time per frame, measured with GPU
 timestamps. It splits them into the time before the frame's first recording with a draw and the time after. A second
 line, `vk: frame overlap, by place`, gives a pair for each of the 2nd to 12th recordings, so you can see where in the
-frame the GPU waited (`gpu/vk/frame_overlap.h`). The `vk: frame ahead` lines count what arrived with the signal.
+frame the GPU waited (`gpu/vk/frame_overlap.h`). `vk: frame ahead (600 presents)` counts what arrived with the signal.
+With `HOS_NVN_FRAME_OVERLAP` on, `vk: HOS_NVN_FRAME_OVERLAP (600 presents)` gives the frames held, the recordings held
+each, the releases, the bound reached, the presents made in a hold, why holds were not begun, and with `=2` the guard's
+counts.
 
 ## Memory budget
 

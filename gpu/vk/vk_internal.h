@@ -291,6 +291,64 @@ uint64_t memory_check_capture_seq();
 void memory_check_expect_capture(uint64_t seq);
 void memory_check_submit(uint64_t value);
 void memory_check_writer(int kind, uint64_t key);   // (before a memory_stamp_gpu: what writes, mem_check::Writer, and a program's key)
+// (longshot) HOS_NVN_FRAME_OVERLAP's hold (vk_replay.cpp, frame_overlap.h). memory_capture_newest: the number of the newest
+// capture queued (from 1; 0 none). memory_overlap_hold: from now (take_upto, that capture's number) until it is called with 0,
+// a capture made after it is taken only at the release, the mirror syncs copy guest memory as the GPU finds it, and the
+// write-backs are kept for memory_overlap_notes to note. memory_overlap_take_late: the takes left meanwhile and extra more
+// (the signal's), in their order, their pages appended to late. memory_overlap_tex_pages: how many of the pages a texture's storage holds
+uint64_t memory_capture_newest();
+int64_t memory_overlap_take_through(uint64_t upto, uint64_t value, uint64_t completed, std::vector<uint32_t>& late);   // (longshot, HOS_NVN_FRAME_OVERLAP: the release at the CPU's signal mid-recording)
+void memory_overlap_hold(uint64_t take_upto);
+int64_t memory_overlap_take_late(int64_t extra, uint64_t value, uint64_t completed, std::vector<uint32_t>& late);
+void memory_overlap_notes();
+int64_t memory_overlap_tex_pages(const std::vector<uint32_t>& pages);
+// (and the guard's: from note on, the pages a mirror sync copies from guest memory as the GPU finds them, into taken when given)
+void memory_overlap_live(bool note, std::vector<uint32_t>* taken);
+// (the GPU writes recorded in the hold: their pages left to the mirrors, frame_overlap::held_gpu_write_kept. memory_overlap_synced:
+// the window's sync is recorded, the list let go; memory_overlap_own_counts: such pages kept, and taken from a capture, then 0)
+void memory_overlap_synced();
+void memory_overlap_own_counts(int64_t* kept, int64_t* from_capture);
+// (the takes' late pages, frame_overlap::late_left_to_use: memory_overlap_late_on, the switch at each limiter's wait; the release's
+// memory_overlap_late_resolve takes every one left again; memory_overlap_late_counts: left, taken again, waits for their work
+// and those waits' ms, since the last call)
+void memory_overlap_late_on(bool on);
+void memory_overlap_late_resolve();
+void memory_overlap_late_counts(int64_t* left, int64_t* again, int64_t* waits, double* wait_ms);
+// (the guard's watch of the render thread's reads: the replay's one-page reads as submitted go through
+// host->gpu_read too, where the watch sees them, instead of reading the guest window directly)
+void memory_overlap_reads_watched();
+// (the guard's look at the reads as submitted, byte for byte: recorded with their bytes on this thread while on; at the release,
+// the ones that touch the window's pages (late, sorted) read again: how many, how many of them the window's writes changed, and
+// the reads not kept (past 64 MB a hold). memory_overlap_in_submitted_read: this thread is in one (the page-level look skips it))
+void memory_overlap_reads_record(bool on);
+void memory_overlap_reads_check(const std::vector<uint32_t>& late, int64_t* in_window, int64_t* changed, int64_t* dropped,
+                                int64_t* other_words, int64_t* own_hold, int64_t* own_release);
+// (the guard's: the render thread's own write of guest memory (host->gpu_write), from the hold's begin to the look above, which
+// leaves a read whose changed bytes the replay itself wrote after it to the replay (own_hold, own_release), not the window)
+void memory_overlap_own_write(uint64_t gpu, const void* src, uint64_t n, const void* from, int (*real_read)(uint64_t, void*, uint64_t),
+                              const char* tag);
+// (and the 8-byte words it read directly in the hold, followed through its own writes: reads, words the game changed between two of
+// the replay's touches, at the release (the signal's capture against the replay's last read), and own writes over them; then 0)
+void memory_overlap_word_counts(int64_t* reads, int64_t* between, int64_t* at_release, int64_t* own, int64_t* cap_older);
+bool memory_overlap_in_submitted_read();
+// (vk_bank.cpp pointer_table, around its reads of small storage buffers: the guard compares only their words that are GPU
+// addresses, the ones it takes; the other words (counters, floats) may change in the window with nothing to answer for)
+void memory_overlap_pointer_read(bool on);
+// (the guard's: a read of guest memory by the render thread in the hold that is not as submitted (gpu_read itself): its bytes
+// recorded with the reads as submitted, read again as they are at the release)
+void memory_overlap_direct_read(uint64_t gpu, const void* dst, uint64_t n, const void* from);
+// (the window's sync at the release: the mirrors the held work bound, frame_overlap::window_syncs; its counts since the last
+// call: pages copied from guest memory, pools synced. And how many of sorted pages the captures' ranges cover)
+void memory_sync_window_mirrors();
+void memory_overlap_window_counts(int64_t* live, int64_t* pools);
+int64_t memory_overlap_in_capture_ranges(const std::vector<uint32_t>& sorted_pages);
+// (vk_replay.cpp, the render thread's draws) true: the frame is held (HOS_NVN_FRAME_OVERLAP), the camera's block not written yet;
+// its note for the temporal upscalers is made at the release instead (temporal_note_scene_draw, fsr3_inputs::note_scene_draw)
+struct Texture;
+/// (vk_replay.cpp; vk_main.cpp's entry, before any of the renderer's threads starts) HOS_NVN_FRAME_OVERLAP=2's guard: the host
+/// table's gpu_read and gpu_write wrapped in the table itself, when the switch (or an A/B of it) asks for 2 at the start
+void frame_overlap_watch_install(MkwVkHost& table);
+bool frame_overlap_scene_later(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera, uint64_t size);
 /// The submission the replay records next (bindings note it: a pool's mirror is in use until it is done)
 void memory_recording_value(uint64_t value, uint64_t completed);
 // (longshot) The recording being made, as vk_replay.cpp numbers them (Recording::part), and the newest of them in which

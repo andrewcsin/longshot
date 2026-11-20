@@ -8122,7 +8122,9 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (!at.width || !at.height) SKIP_HERE();
     // (longshot) the scene's camera and depth for the temporal upscalers: NVIDIA DLSS and AMD FSR 4 (vk_temporal.cpp) and AMD
     // FSR 3.1 (vk_fsr3_inputs.cpp). The vertex stage's uniform buffer 3 (NVN's binding 0)
-    if (at.n && at.color[0] && at.depth) {
+    // (longshot, HOS_NVN_FRAME_OVERLAP: in the hold the camera's block is still the frame before's: both noted at the release)
+    if (at.n && at.color[0] && at.depth &&
+        !frame_overlap_scene_later(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size)) {
         temporal_note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
         fsr3_inputs::note_scene_draw(at.color[0], at.width, at.height, at.depth, s.ubo[0][0].addr, s.ubo[0][0].size);
     }

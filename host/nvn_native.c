@@ -1167,6 +1167,34 @@ static void wait_note(int kind, int64_t t0) {
         InterlockedCompareExchange64(&last, now, 0);
     }
 }
+/* (longshot) HOS_NVN_FRAME_OVERLAP (gpu/vk/frame_overlap.h, docs/dev/reference/switches.md): unset, 0 or off: off. 1 or on: the
+   frame whose work waits for the CPU's signal when OoT's frame limiter begins its wait for the GPU (the call returning to
+   0x8042cde0, f_8042cd20) is recorded by the render thread from then on and held until the signal that meets that wait,
+   which comes after the limiter's calcGPU stage (the views' uniform buffers): the recording beside the GPU's end of the
+   frame before, not after it. 2 or guard: so, with the render thread's reads of guest memory in the hold checked against
+   what the game wrote from the wait to its signal (the guard's watch is put in when the renderer starts, with the switch at
+   2 then). Read with the A/B (HOS_AB=HOS_NVN_FRAME_OVERLAP=1) at each such wait: a frame's hold begins at its wait and ends
+   at its own signal, whatever the next frame's value; turned off, the renderer is told once (rx_frame_overlap_tell) */
+static int frame_overlap_mode(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("HOS_NVN_FRAME_OVERLAP");
+        v = !e || !*e || env_value_off(e) ? 0 : !strcmp(e, "on") ? 1 : !strcmp(e, "guard") ? 2 : atoi(e);
+        if (v < 0 || v > 2) v = 0;
+        if (v) hos_log("nvn: HOS_NVN_FRAME_OVERLAP=%d: %s", v, v == 2 ? "on, with its guard" : "on");
+    }
+    return v;
+}
+static void frame_overlap_at_wait(uint64_t lr, int blocks) {
+    static int told;   /* (the value the renderer was told last: the game's main thread alone gets here) */
+    if (lr != 0x8042cde0 || hos_game_is_mkw()) return;   /* (OoT's frame limiter's wait for the frame before's fence) */
+    int m = hos_ab_value("HOS_NVN_FRAME_OVERLAP", frame_overlap_mode());
+    if (m < 0 || m > 2) m = 0;
+    const int tell = rx_frame_overlap_tell(m, blocks, told);
+    if (tell < 0) return;
+    rx_nvn_frame_overlap(tell);
+    told = tell;
+}
 /* never fenced: times out, as on the console; fenced: released once the GPU reached the fence */
 NV(nvnSyncWait) {
     const nvn_sync *s = (const nvn_sync *)P(0);
@@ -1175,7 +1203,12 @@ NV(nvnSyncWait) {
                             (unsigned long long)rx_nvn_fence(), (unsigned long long)rx_nvn_replayed());
     if (!s->fenced) { RET(NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED); return; }
     if (s->fenced == 1 && s->fence > rx_nvn_fence()) held_flush();   /* (a wait flushes what it waits for) */
-    if (rx_nvn_wait(s->fence, 0)) { RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
+    if (rx_nvn_wait(s->fence, 0)) {
+        frame_overlap_at_wait(c->x[30], 0);   /* (longshot: the switch turned off is told at any limiter's wait) */
+        RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED);
+        return;
+    }
+    frame_overlap_at_wait(c->x[30], 1);   /* (longshot: before the wait, its virtual core still held) */
     static int block = -1;   /* HOS_NVN_SYNC_BLOCK=1 (experiment): a poll waits for the GPU */
     if (block < 0) block = env_on("HOS_NVN_SYNC_BLOCK");
 #ifdef TRACY_ENABLE

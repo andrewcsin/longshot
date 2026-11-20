@@ -263,6 +263,17 @@ void rx_nvn_pool_created(uint64_t gpu, uint64_t size);   /* (the Vulkan back end
 void rx_nvn_vmap_changing(uint64_t gpu, uint64_t size);
 /* the CPU set an event's value (nvnEventSignal): in order with the submits, for the GPU's waits on it */
 void rx_nvn_event_signal(uint64_t gpu, uint32_t value);
+/* (longshot) HOS_NVN_FRAME_OVERLAP: OoT's frame limiter is about to wait for the GPU, with this frame's value of the switch
+   (gpu/vk/frame_overlap.h; a Vulkan back end of version 36; otherwise nothing). 0: the switch has turned off */
+void rx_nvn_frame_overlap(int mode);
+/* (longshot, HOS_NVN_FRAME_OVERLAP) What the limiter's wait tells the renderer, from the switch's value now (mode), whether
+   the wait will block, and the value it told last (told): the value when on and the wait blocks (a hold may begin); 0 once
+   when it has turned off, so the renderer clears what it keeps on for it (the takes' late pages, a wait armed); else nothing
+   (-1). The caller keeps told: the value it passed last */
+static inline int rx_frame_overlap_tell(int mode, int blocks, int told) {
+    if (mode) return blocks ? mode : -1;
+    return told ? 0 : -1;
+}
 
 #ifdef __cplusplus
 }

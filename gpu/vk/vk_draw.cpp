@@ -10125,8 +10125,9 @@ void prepare_progress_log(const char* what, size_t done, size_t total, std::chro
 /// the file is opened for appending (notes_open_locked) in precompile_at_create, after its references are taken. The references
 /// are kept with the file's size and time as they were before the walk, and a use that finds either changed (a file grown,
 /// cut or rewritten by anything not foreseen here) walks again: a stale place is never handed out. A walk is kept only when it
-/// read the whole file and the file's size and time could be read (not when the file was missing, held by another program or
-/// failed a read): a walk that failed is not handed to the next use. Not seen: a rewrite at the same size that keeps the time (another program, or
+/// read the whole file and the file's size, time and head could be read (not when the file was missing, held by another
+/// program, or a read or seek failed): a walk that failed is not handed to the next use, and a use that cannot read the file
+/// walks again. Not seen: a rewrite at the same size that keeps the time (another program, or
 /// within one tick of a coarse file system); main's references, kept for the session, were as exposed. take: the last use, which
 /// takes them (precompile_at_create, for programs_index); the next use after it walks again
 struct StartNoteRefs {
@@ -10142,7 +10143,13 @@ static void notes_file_id(int64_t* size, int64_t* time) {
     const std::string path = pipe_notes_path();
     const uintmax_t n = std::filesystem::file_size(path, ec);
     const auto t = std::filesystem::last_write_time(path, ec_time);
-    *size = ec || ec_time ? -1 : (int64_t)n;   // (-1: no file, or either not read; a walk is never kept on it)
+    // (and whether its head reads, as notes_open_locked reads it: a file another program has since locked against reads is
+    // walked again, as main's walk at each use saw it)
+    uint64_t head[2];
+    FILE* f = fopen(path.c_str(), "rb");
+    const bool reads = f && fread(head, 8, 2, f) == 2;
+    if (f) fclose(f);
+    *size = ec || ec_time || !reads ? -1 : (int64_t)n;   // (-1: no file, or one not read; a walk is never kept on it)
     *time = ec_time ? 0 : (int64_t)t.time_since_epoch().count();
 }
 std::vector<NoteRef> start_note_refs(bool take) {
@@ -11939,7 +11946,7 @@ std::vector<NoteRef> pipe_notes_refs(bool* whole) {
             if (seen.insert(r.key).second) refs.push_back(r);
         }
     }
-    if (whole) *whole = !ferror(f);   // (the walk ends at a short read: the file's end, or a read that failed)
+    if (whole) *whole = feof(f) && !ferror(f);   // (it ended at the file's end: not at a read or a seek that failed)
     fclose(f);
     return refs;
 }

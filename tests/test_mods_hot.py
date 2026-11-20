@@ -1,9 +1,11 @@
-"""Game-free: dev mode's rebuild of the files a start serves while the game runs (host/mods.c hos_mods_hot, host/romfs_layers.c's
-two tables; Modding API spec 7.6, "content patches reload too"). On made-up files (no game data), host/mods.c as it is over a
-game folder, kept running between the steps (commands on its stdin), checks:
+"""Game-free: hot reload's rebuild of the files a start serves while the game runs (host/mods.c hos_mods_hot,
+host/romfs_layers.c's two tables; Modding API spec 7.6, "content patches reload too"), and host/mods.c's side of what the
+watch tells (hot_watch_changed: the rescan of the mods folder and mods.json read again). On made-up files (no game data),
+host/mods.c as it is over a game folder, kept running between the steps (commands on its stdin), checks:
 
-- with HOS_MODS_DEV=1 the folders of the mods whose files the start serves are watched (a typed patch's mod, a whole file's;
-  not a mod that is off); without it none is, a rebuild is refused, and a changed patch is seen only at the next start;
+- by default (every player) the folders of the mods whose files the start serves are watched (a typed patch's mod, a whole
+  file's; not a mod that is off); with HOS_MODS_WATCH=0 none is, a rebuild is refused, and a changed patch is seen only at
+  the next start;
 - a typed patch changed: the next open of its file gets a new file with the new value, while the old file stays on disk (an
   open file keeps it) and a reader that held the old table through the rebuild still gets the old answer from it; the old
   table is kept while that reader holds it and freed once it lets go;
@@ -18,7 +20,13 @@ game folder, kept running between the steps (commands on its stdin), checks:
   reads as one of the patch's two versions, and no table is freed while one of them can hold it (built with
   AddressSanitizer where the compiler has it: a table freed early is a use after free);
 - the texture packs' upscale thread (host/texture_packs.c) starts after romfs_counted and resolves through
-  hos_romfs_resolve alone (its source).
+  hos_romfs_resolve alone (its source);
+- the rescan (what host/modapi/watch.c hands over once the mods folder has been quiet: tests/modrt_stub.py keeps the function
+  for this check to call): a mod folder made while the game runs is listed and its files served from the next open; a
+  folder staged under a '.' name is not, until it is moved into place; a mod removed is marked and its files are the
+  game's again; a mod's ExeFS code or cheats changed say "restart needed" on its row (and back when undone); mods.json
+  changed by another program switches the mods as it says, this run's own write of it changes nothing; the shape of the
+  mods folder (the walk where no notices can be had) changes with a mod's files and not without.
 
 Linux and Windows (host/mods.c over Windows' own file calls there; the readers are threads of the C runtime's).
 
@@ -93,6 +101,11 @@ int hos_mod_info(int i, const char **name, const char **detail, const char **not
 void hos_mod_edit(int i, int op);
 int hos_mods_hot(const char *const *roots, int n);
 int hos_mods_hot_folder(int i, const char **path);
+uint64_t hos_mods_changed(void);
+typedef void ModRtWatchChanged(int list, int root, const char *const *roots, int n);
+typedef unsigned long long ModRtWatchShape(const char *root);
+extern ModRtWatchChanged *modrt_stub_changed;   /* (tests/modrt_stub.py: what host/mods.c gave modrt_watch_start) */
+extern ModRtWatchShape *modrt_stub_shape;
 const void *romfs_hold(void);
 int romfs_hold_resolve(const void *held, const char *rel, char *out, size_t cap);
 void romfs_release(void);
@@ -178,6 +191,16 @@ int main(void) {
         } else if (!strcmp(line, "retired")) {
             romfs_reclaim();
             printf("retired %d\n", romfs_retired());
+        } else if (!strcmp(line, "changed")) {   /* "changed <list 0|1> <root 0|1> [<folder>...]": the watch's acquire phase */
+            char *tok[18];
+            int nt = 0;
+            for (char *t = arg ? strtok(arg, " ") : NULL; t && nt < 18; t = strtok(NULL, " ")) tok[nt++] = t;
+            if (!modrt_stub_changed || nt < 2) printf("changed none\n");
+            else modrt_stub_changed(atoi(tok[0]), atoi(tok[1]), (const char *const *)tok + 2, nt - 2);
+        } else if (!strcmp(line, "shape")) {
+            printf("shape %llu\n", modrt_stub_shape ? modrt_stub_shape(arg) : 0ull);
+        } else if (!strcmp(line, "restart")) {
+            printf("restart %d\n", hos_mods_changed() != 0);
         } else if (!strcmp(line, "folders")) {
             const char *p;
             for (int i = 0; hos_mods_hot_folder(i, &p); i++) printf("folder %s\n", p);
@@ -228,12 +251,13 @@ int main(void) {
 class Game:
     """host/mods.c started in the game folder g, kept running: each command's lines back"""
 
-    def __init__(self, exe, g, dev):
+    def __init__(self, exe, g, watch):
         env = dict(os.environ, HOS_MODS=str(g / "mods"), TEST_ROMFS=str(g / "romfs"), TEST_GAME_EXE=str(exe),
                    ASAN_OPTIONS="detect_leaks=0")
         env.pop("HOS_MODS_DEV", None)
-        if dev:
-            env["HOS_MODS_DEV"] = "1"
+        env.pop("HOS_MODS_WATCH", None)
+        if not watch:
+            env["HOS_MODS_WATCH"] = "0"
         self.p = subprocess.Popen([str(exe)], env=env, cwd=g, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True)
         self.start = [ln for ln in self.cmd("folders") if ln.startswith("folder ")]   # (the start's log lines left out)
@@ -302,21 +326,22 @@ def hot_checks(built, tmp):
     exe = g / built.name
     shutil.copy2(built, exe)
 
-    # without dev mode: nothing watched, a rebuild refused, the change waits for the next start
-    game = Game(exe, g, dev=False)
-    check(not game.start, "folders watched without HOS_MODS_DEV: %s" % game.start)
+    # with the watching off (HOS_MODS_WATCH=0): nothing watched, a rebuild refused, the change waits for the next start
+    game = Game(exe, g, watch=False)
+    check(not game.start, "folders watched with HOS_MODS_WATCH=0: %s" % game.start)
     first = game.open(LOOSE)
     check(tp.read_byml(Path(first).read_bytes())["Life"] == tp.I(20), "the start's patched file")
     put_patch("01-life", "octorok.json", tp.patch(tp.op("set", "Life", 25), target=LOOSE), k=1)
     n, out = game.hot(m / "01-life")
-    check(n == -1 and game.open(LOOSE) == first, "a rebuild without dev mode: %d, %s\n%s" % (n, game.open(LOOSE), out))
+    check(n == -1 and game.open(LOOSE) == first, "a rebuild with the watching off: %d, %s\n%s" % (n, game.open(LOOSE), out))
+    check(game.cmd("changed 0 1") == ["changed none"], "the watch started with HOS_MODS_WATCH=0")
     game.close()
-    print("ok: without HOS_MODS_DEV no folder is watched, a rebuild is refused, a changed patch waits for the next start")
+    print("ok: with HOS_MODS_WATCH=0 no folder is watched, a rebuild is refused, a changed patch waits for the next start")
 
     put_patch("01-life", "octorok.json", tp.patch(tp.op("set", "Life", 20), target=LOOSE), k=2)
-    game = Game(exe, g, dev=True)
+    game = Game(exe, g, watch=True)
     folders = sorted(Path(ln.split(" ", 1)[1].replace("\\", "/")).name for ln in game.start)
-    check(folders == ["01-life", "02-member", "03-whole"], "the folders watched in dev mode: %s" % folders)
+    check(folders == ["01-life", "02-member", "03-whole"], "the folders watched by default: %s" % folders)
     p1 = game.open(LOOSE)
     check(tp.read_byml(Path(p1).read_bytes())["Life"] == tp.I(20) and "/modcache/files/" in p1.replace("\\", "/"),
           "the start's patched file: %s" % p1)
@@ -328,7 +353,7 @@ def hot_checks(built, tmp):
     check(n >= 1 and p2 != p1 and tp.read_byml(Path(p2).read_bytes())["Life"] == tp.I(25),
           "a changed patch: %d paths, served %s\n%s" % (n, p2, out))
     check(Path(p1).is_file() and tp.read_byml(Path(p1).read_bytes())["Life"] == tp.I(20), "the old file is gone or changed")
-    check("log: mods: dev mode: %s changed: served anew from its next load" % LOOSE in out, "the log's line:\n" + out)
+    check("log: mods: hot reload: %s changed: served anew from its next load" % LOOSE in out, "the log's line:\n" + out)
     held = [ln for ln in game.cmd("held " + LOOSE) if ln.startswith("held ")][0].split(": ", 1)[1]
     check(held == p1, "the held table answers %s, not the old %s" % (held, p1))
     check(game.cmd("retired") == ["retired 1"], "the old table is not kept while it is held")
@@ -336,7 +361,7 @@ def hot_checks(built, tmp):
     check(game.cmd("retired") == ["retired 0"], "the old table is not freed once let go")
     notes = game.notes()
     check("applies on next load" in notes["01-life"], "01-life's line: " + notes["01-life"])
-    check("dev mode" not in notes["04-off"], "04-off's line: " + notes["04-off"])
+    check("changed" not in notes["04-off"], "04-off's line: " + notes["04-off"])
     print("ok: a changed typed patch is served anew from the next open, the old file stays for an open one, a reader holding "
           "the old table keeps its answer and the table until it lets go; the tab says \"applies on next load\"")
 
@@ -354,7 +379,7 @@ def hot_checks(built, tmp):
     w.write_bytes(b"W" * 64)
     touch_later(w, 5)
     n, out = game.hot(m / "03-whole")
-    check(n == 1 and "log: mods: dev mode: %s changed: served anew" % WHOLE in out and
+    check(n == 1 and "log: mods: hot reload: %s changed: served anew" % WHOLE in out and
           Path(game.open(WHOLE).replace("\\", "/")).read_bytes() == b"W" * 64, "a whole file edited in place: %d\n%s" % (n, out))
     print("ok: a pack member's changed patch makes the pack again; a mod's own file edited in place counts by its size and "
           "last write")
@@ -364,7 +389,7 @@ def hot_checks(built, tmp):
                                                   target=LOOSE), k=6)
     n, out = game.hot(m / "01-life")
     check(n == 0 and game.open(LOOSE) == p2, "a grown file: %d paths served, %s\n%s" % (n, game.open(LOOSE), out))
-    check("log: mods: dev mode: %s changed, and needs a larger entry in the resource size table than the game read at the "
+    check("log: mods: hot reload: %s changed, and needs a larger entry in the resource size table than the game read at the "
           "start: its old bytes are served until the next start" % LOOSE in out, "the log:\n" + out)
     check("the old bytes stay until a restart" in game.notes()["01-life"], "01-life's line: " + game.notes()["01-life"])
     print("ok: a change that needs a larger size table entry than the game read keeps the old file until the next start, "
@@ -398,6 +423,105 @@ def hot_checks(built, tmp):
     game.close()
     print("ok: 4 readers, %s opens through 100 rebuilds (%.1f s): every one a whole file of one version, the old tables freed "
           "only once let go (at most %s kept at once)" % (f[6], time.time() - t0, f[-3]))
+
+
+def rescan_checks(built, tmp):
+    g = tmp / "game2"
+    romfs, m = g / "romfs", g / "mods"
+    arch.put(romfs / WHOLE, b"g" * 64)
+    arch.put(romfs / arch.TABLE, arch.raw_frame(arch.restbl({WHOLE: 1000})))
+    arch.put(m / "01-whole/romfs" / WHOLE, b"w" * 64)
+    arch.put(m / "02-cheats/cheats/0123456789abcdef.txt", b"[x]\n04000000 00000000 00000000\n")
+    arch.put(m / "03-code/exefs/a.ips", b"PATCH" + b"EOF")
+    arch.write_list(g, [("01-whole", True), ("02-cheats", True), ("03-code", True)])
+    exe = g / built.name
+    shutil.copy2(built, exe)
+    game = Game(exe, g, watch=True)
+    check(game.cmd("restart") == ["restart 0"], "a restart asked at the start")
+    shape0 = game.cmd("shape " + str(m))[0]
+    check(game.cmd("shape " + str(m))[0] == shape0, "the mods folder's shape changed with nothing changing")
+
+    # a mod staged under a '.' name: not listed; moved into place: listed, its file served from the next open
+    staged = m / ".adding-1"
+    arch.put(staged / "romfs" / WHOLE, b"N" * 64)
+    out = "\n".join(game.cmd("changed 0 1"))
+    check("04-new" not in out and ".adding" not in out and len(game.notes()) == 3, "a staged folder was listed:\n" + out)
+    os.rename(staged, m / "04-new")
+    out = "\n".join(game.cmd("changed 0 1"))
+    notes = game.notes()
+    served = game.open(WHOLE)
+    check("04-new" in notes and "Found while the game runs, and loaded" in notes["04-new"] and
+          Path(served.replace("\\", "/")).read_bytes() == b"N" * 64,
+          "a mod moved in: %s\n%s\n%s" % (served, notes, out))
+    check("log: mods: 04-new: found in the mods folder while the game runs: its files are served from their next load" in out,
+          "the log's line:\n" + out)
+    check(game.cmd("restart") == ["restart 0"], "a mod added and served asks for a restart")
+    check(game.cmd("shape " + str(m))[0] != shape0, "the shape did not change with a mod added")
+    print("ok: a mod staged under a '.' name is not listed; moved into place it is, and served from the next open")
+
+    # removed: marked, and the game's own... here 01-whole's file again
+    shutil.rmtree(m / "04-new")
+    out = "\n".join(game.cmd("changed 0 1"))
+    served = game.open(WHOLE)
+    check(Path(served.replace("\\", "/")).read_bytes() == b"w" * 64 and
+          "Removed from the mods folder while the game runs" in game.notes()["04-new"], "a mod removed: %s\n%s" % (served, out))
+    print("ok: a mod removed is marked on its row, and its files are no longer served")
+
+    # what a start makes: cheats, ExeFS code; undone, the note goes
+    (m / "02-cheats/cheats/0123456789abcdef.txt").write_bytes(b"[y]\n04000000 00000000 00000001\n")
+    touch_later(m / "02-cheats/cheats/0123456789abcdef.txt", 20)
+    (m / "03-code/exefs/b.ips").write_bytes(b"PATCH" + b"EOF")
+    out = "\n".join(game.cmd("changed 0 1"))
+    notes = game.notes()
+    check("Changed while the game runs: its cheats changed" in notes["02-cheats"] and
+          "Changed while the game runs: its ExeFS code changed" in notes["03-code"] and game.cmd("restart") == ["restart 1"],
+          "restart needed: %s\n%s" % (notes, out))
+    (m / "03-code/exefs/b.ips").unlink()
+    game.cmd("changed 0 1")
+    check("Changed while the game runs" not in game.notes()["03-code"], "undone, 03-code's note stays")
+    print("ok: a mod's cheats or ExeFS code changed say restart needed (the menu's question too); undone, the note goes")
+
+    # mods.json: this run's own write changes nothing; another program's switches the mods
+    game.cmd("move 2 2")   # (a move up: written now)
+    out = "\n".join(game.cmd("changed 1 0"))
+    check("switched" not in out, "this run's own write of mods.json switched mods:\n" + out)
+    lst = json.loads((g / "mods.json").read_text())
+    for e in lst["mods"]:
+        if e["id"] == "local/01-whole":
+            e["enabled"] = False
+    (g / "mods.json").write_text(json.dumps(lst, indent=1))
+    out = "\n".join(game.cmd("changed 1 0"))
+    check("log: mods: 01-whole switched off in mods.json while the game runs (at the next start)" in out,
+          "mods.json switched by another program:\n" + out)
+    game.close()
+    print("ok: mods.json changed by another program switches the mods as it says; this run's own write changes nothing")
+
+
+def empty_checks(built, tmp):
+    """a game started with no mod: the watch is all there is (nothing made); its first mod, found while it runs, is listed
+    and its files are served from the next open"""
+    g = tmp / "game3"
+    romfs, m = g / "romfs", g / "mods"
+    arch.put(romfs / WHOLE, b"g" * 64)
+    arch.put(romfs / arch.TABLE, arch.raw_frame(arch.restbl({WHOLE: 1000})))
+    m.mkdir(parents=True)
+    exe = g / built.name
+    shutil.copy2(built, exe)
+    game = Game(exe, g, watch=True)
+    made = [p for p in (g / "modcache").rglob("*")] if (g / "modcache").exists() else []
+    check(not game.notes() and game.open(WHOLE) == "(the game's)" and not made, "an empty start made something: %s" % made)
+    out = "\n".join(game.cmd("changed 0 1"))
+    check(not game.notes(), "nothing in the mods folder, yet listed:\n" + out)
+    arch.put(m / "01-first/romfs" / WHOLE, b"F" * 64)
+    out = "\n".join(game.cmd("changed 0 1"))
+    notes = game.notes()
+    served = game.open(WHOLE)
+    check("01-first" in notes and "Found while the game runs, and loaded" in notes["01-first"] and
+          Path(served.replace("\\", "/")).read_bytes() == b"F" * 64, "the first mod: %s\n%s\n%s" % (served, notes, out))
+    check(game.cmd("restart") == ["restart 0"], "the first mod, served, asks for a restart")
+    game.close()
+    print("ok: a game started with no mod watches only; its first mod found while it runs is listed and served from the next "
+          "open")
 
 
 def reader_checks():
@@ -443,7 +567,9 @@ def main():
         arch.build_mods(a.cc, tmp / "fixture", built, main=MAIN, extra=extra)
         print("built%s" % (" with AddressSanitizer" if extra[:1] == ["-fsanitize=address"] else ""))
         hot_checks(built, tmp)
-    print("PASS: dev mode's rebuild of the files a start serves, while the game runs")
+        rescan_checks(built, tmp)
+        empty_checks(built, tmp)
+    print("PASS: hot reload's rebuild of the files a start serves, and the rescan of the mods folder, while the game runs")
 
 
 if __name__ == "__main__":

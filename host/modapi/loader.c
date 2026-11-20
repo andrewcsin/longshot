@@ -287,6 +287,8 @@ typedef struct {
     int switch_on;          /* the Mods tab's switch now (the menu's thread writes it, the main thread reads it: __atomic) */
     int restart_asked;      /* its page's Start again (the menu's thread: __atomic), done at the next switch frame */
     int turning_off;        /* (main thread) stopped by a switch: its row is off, or not loaded, once it is reaped */
+    int gone;               /* (longshot, hot reload) its folder or package was removed while the game runs (modrt_gone) */
+    int confine_wait;       /* (longshot) on, and not started live: the game was not confined at its start (live_start_ok) */
     char off_why[320];      /* (turning_off, still switched on) why it does not load now: its row's state once reaped */
     /* (longshot) a system mod (docs/modding/system-mods.md): trusted by the build's table, granted what its manifest lists
        with no prompt, never watched by dev mode; and what inspect() keeps of a runtime that went (its faults and the last) */
@@ -313,6 +315,30 @@ static char *dupstr(const char *s) {
     char *d = (char *)malloc(n);
     if (d) memcpy(d, s, n);
     return d;
+}
+
+/* (longshot) Room for one more found manifest or row. Until modrt_reserve the arrays grow as they need; from then (the end of
+   host/mods.c's start: the Mods tab's thread reads the rows, and a row's chosen points into found) they never move, and a
+   mod found while the game runs takes one of the LATER places kept, or waits for the next start */
+static int frozen, capfound, caprows;
+#define LATER 64
+static int room(void **p, int *cap, int n, size_t size) {
+    if (n < *cap) return 1;
+    if (frozen) return 0;
+    int c = *cap ? *cap * 2 : 16;
+    while (c <= n) c *= 2;
+    void *g = realloc(*p, size * (size_t)c);
+    if (!g) return 0;
+    *p = g, *cap = c;
+    return 1;
+}
+void modrt_reserve(void) {
+    if (frozen) return;
+    void *g = realloc(found, sizeof *found * (size_t)(nfound + LATER));
+    if (g) found = (Found *)g, capfound = nfound + LATER;
+    g = realloc(rows, sizeof *rows * (size_t)(nrows + LATER));
+    if (g) rows = (Row *)g, caprows = nrows + LATER;
+    frozen = 1;
 }
 
 static Row *row_of(const char *id) {
@@ -409,10 +435,9 @@ const char *modrt_found(const char *path, const char *rel, int package) {
         hos_log_at(MODRT_LOG_WARN, "mods: %s: not a mod that can load: %s", rel, f.why);
     }
     if (!f.id) goto out_of_memory;
-    Found *grown = (Found *)realloc(found, sizeof *grown * (size_t)(nfound + 1));
-    if (!grown) goto out_of_memory;
-    found = grown;
-    found[nfound++] = f;
+    if (!room((void **)&found, &capfound, nfound, sizeof *found)) goto out_of_memory;
+    found[nfound] = f;
+    __atomic_store_n(&nfound, nfound + 1, __ATOMIC_RELEASE);
     return f.id;
 out_of_memory:
     if (f.ok) mod_manifest_free(&f.man);
@@ -457,10 +482,9 @@ const char *modrt_found_system(const char *path, const char *name, const char *r
     f.system = f.ok;
     if (!f.ok)
         hos_log_at(MODRT_LOG_ERROR, "mods: the built-in mod %s is not loaded: %s", id, f.why);
-    Found *grown = (Found *)realloc(found, sizeof *grown * (size_t)(nfound + 1));
-    if (!grown) goto out_of_memory;
-    found = grown;
-    found[nfound++] = f;
+    if (!room((void **)&found, &capfound, nfound, sizeof *found)) goto out_of_memory;
+    found[nfound] = f;
+    __atomic_store_n(&nfound, nfound + 1, __ATOMIC_RELEASE);
     return f.id;
 out_of_memory:
     if (f.ok) mod_manifest_free(&f.man);
@@ -497,15 +521,11 @@ int modrt_is_system(const char *id) {
 void modrt_listed(const char *id, int enabled, const char *version_json, const char *granted_json) {
     Row *r = row_of(id);
     if (!r) {
-        Row *grown = (Row *)realloc(rows, sizeof *grown * (size_t)(nrows + 1));
-        if (!grown) return;
-        rows = grown;
-        r = &rows[nrows++];
+        if (!room((void **)&rows, &caprows, nrows, sizeof *rows)) return;
+        r = &rows[nrows];
         memset(r, 0, sizeof *r);
-        if (!(r->id = dupstr(id))) {
-            nrows--;
-            return;
-        }
+        if (!(r->id = dupstr(id))) return;
+        __atomic_store_n(&nrows, nrows + 1, __ATOMIC_RELEASE);
     }
     r->listed = 1;
     r->enabled = enabled;
@@ -553,13 +573,11 @@ void modrt_listed(const char *id, int enabled, const char *version_json, const c
 void modrt_hold(const char *id, const char *why) {
     Row *r = row_of(id);
     if (!r) {   /* (before its modrt_listed: the row is made here, and listed then) */
-        Row *grown = (Row *)realloc(rows, sizeof *grown * (size_t)(nrows + 1));
-        if (!grown) return;
-        rows = grown;
+        if (!room((void **)&rows, &caprows, nrows, sizeof *rows)) return;
         r = &rows[nrows];
         memset(r, 0, sizeof *r);
         if (!(r->id = dupstr(id))) return;
-        nrows++;
+        __atomic_store_n(&nrows, nrows + 1, __ATOMIC_RELEASE);
     }
     snprintf(r->held, sizeof r->held, "%s", why && *why ? why : "held back");
 }
@@ -827,6 +845,27 @@ static int resolve_with(const ModListEntry *list, int nlist, ModResolveResult *o
 
 static void decide_live(void);
 
+/* (longshot) Whether a script mod may start while the game runs that was not on at its start (the Mods tab's switch,
+   mods.json's, one added by the launcher). The process sandbox confines the game at its start only while a script mod is
+   on (host/sandbox.h): a game started with none runs unconfined, and a script started in it then would run unconfined
+   too. So: yes when a script mod was on at the start (the sandbox was asked for it), or when the host says the process
+   is confined or the sandbox was turned off (HOS_SANDBOX=0: every script mod unconfined, the start's too); no hook (the
+   tests' builds): yes */
+static int (*confined_fn)(void);
+static int script_at_start;   /* (modrt_resolve) a mod with a "runtime" was on at the start */
+void modrt_confined_hook(int (*confined)(void)) { confined_fn = confined; }
+static int live_start_ok(void) { return !confined_fn || script_at_start || confined_fn(); }
+#define CONFINE_WHY "restart the game to start it (it runs confined)"
+
+void modrt_cache_root(const char *cache_dir) {
+    if (!cache_root[0] && cache_dir) snprintf(cache_root, sizeof cache_root, "%s", cache_dir);
+}
+
+int modrt_needs_restart(const char *id) {
+    const Row *r = id ? row_of(id) : NULL;
+    return r && __atomic_load_n(&r->confine_wait, __ATOMIC_ACQUIRE);
+}
+
 void modrt_resolve(const char *cache_dir) {
     if (!nfound) return;
     snprintf(cache_root, sizeof cache_root, "%s", cache_dir ? cache_dir : "");
@@ -849,6 +888,7 @@ void modrt_resolve(const char *cache_dir) {
             set_state(r, ROW_OFF, NULL);
             continue;
         }
+        if (any && any->man.runtime) script_at_start = 1;   /* (as host/sandbox_*.c decide: a mod.json with a runtime, on) */
         if (r->held[0]) {   /* (the unsafe tier: its sites are not the game's build of them; host/mods.c) */
             set_state(r, ROW_HELD, "%s", r->held);
             hos_log_at(MODRT_LOG_WARN, "mods: %s: not loaded: %s", r->id, r->held);
@@ -1014,7 +1054,7 @@ static int start_pending(void) {
             modrt_destroy(m);
             m = NULL;
         }
-        if (!r->chosen->package && !r->system) modrt_dev_watch(r->id, r->root, man->entry);   /* (dev mode: a folder reloads when it changes, even after a
+        if (!r->chosen->package && !r->system) modrt_watch_script(r->id, r->root, man->entry);   /* (dev mode: a folder reloads when it changes, even after a
                                                                          reload's entry failed) */
         if (!m) {
             set_state(r, ROW_FAILED, "%s", why);
@@ -1048,7 +1088,7 @@ static void on_gone(const ModRt *m) {
             __atomic_clear(&stats_lock, __ATOMIC_RELEASE);
             if (rows[i].turning_off) {   /* (switched off in the Mods tab, or a mod it needs was: off, not "stopped") */
                 rows[i].turning_off = 0;
-                modrt_dev_watch(rows[i].id, NULL, NULL);
+                modrt_watch_script(rows[i].id, NULL, NULL);
                 /* (on again since, before the reap: off for this frame, and the next switch frame starts it) */
                 if (__atomic_load_n(&rows[i].switch_on, __ATOMIC_ACQUIRE) && rows[i].off_why[0])
                     set_state(&rows[i], ROW_NOT_LOADED, "%s", rows[i].off_why);
@@ -1060,7 +1100,7 @@ static void on_gone(const ModRt *m) {
                 want_start = 1;
                 continue;
             }
-            if (!modrt_dev_mode()) modrt_dev_watch(rows[i].id, NULL, NULL);   /* (dev mode: still watched, its next change
+            if (!modrt_watch_on() && !modrt_dev_mode()) modrt_watch_script(rows[i].id, NULL, NULL);   /* (dev mode: still watched, its next change
                                                                                   starts it again: modrt_rows_restart) */
             set_state(&rows[i], ROW_STOPPED, "%s", m->stop_why);
         }
@@ -1111,6 +1151,7 @@ static void on_update(void *user, uint64_t frame) {
     (void)user;
     if (!game_phase_on_thread(GAME_PHASE_ACQUIRE)) return;
     if (!modrt_nrunning) {   /* (the snapshots the renderer gave back after the last mod went: freed, one load when none) */
+        modrt_watch_reloads();   /* (a watched mod that failed or stopped, started again at its change: a load when none) */
         switch_frame();   /* (the Mods tab's switches: a mod turned on starts at the next frame; one load when none) */
         modui_frame_end();
         modrt_world_frame_end();   /* (the last mod's world shapes out of the list; one load when none was ever made) */
@@ -1303,7 +1344,8 @@ static void stop_running(Row *r, const char *by) {
     modrt_writes_drop(m->id);   /* (what that listener asked to write goes with it, as at a reload) */
     r->turning_off = 1;
     if (m->stopped) return;
-    if (own) snprintf(m->stop_why, sizeof m->stop_why, "turned off in the Mods tab");
+    if (r->gone) snprintf(m->stop_why, sizeof m->stop_why, "its files were removed from the mods folder");
+    else if (own) snprintf(m->stop_why, sizeof m->stop_why, "turned off in the Mods tab");
     else snprintf(m->stop_why, sizeof m->stop_why, "turned off: %.200s, which it needs, was turned off", by);
     __atomic_store_n(&m->stopped, 1, __ATOMIC_RELEASE);
     hos_log_at(MODRT_LOG_INFO, "script runtime: %s %s", m->id, m->stop_why);
@@ -1390,6 +1432,15 @@ static void apply_switches(void) {
             Row *r = &rows[i];
             if (!r->live || keep[i] || r->turning_off || !__atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE) || row_active(r))
                 continue;
+            if (!live_start_ok()) {   /* (the game is not confined: the script waits for a start that confines it) */
+                if (!r->confine_wait) {
+                    __atomic_store_n(&r->confine_wait, 1, __ATOMIC_RELEASE);
+                    set_state(r, ROW_CANNOT, CONFINE_WHY);
+                    hos_log_at(MODRT_LOG_WARN, "mods: %s: turned on while the game runs, not started: the game was not confined "
+                               "at its start (no script mod was on), so it starts at the next start, confined", r->id);
+                }
+                continue;
+            }
             keep[i] = 1;
             if (!resolve_rows(keep, &out)) {
                 free(why);
@@ -1425,6 +1476,7 @@ static void apply_switches(void) {
         if (!r->live || r->turning_off || row_active(r)) continue;
         const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
         if (!__atomic_load_n(&r->switch_on, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&r->confine_wait, 0, __ATOMIC_RELEASE);
             if (s != ROW_OFF) set_state(r, ROW_OFF, NULL);
         } else if (why[i][0] && (s != ROW_NOT_LOADED || strcmp(r->why, why[i]))) {
             set_state(r, ROW_NOT_LOADED, "%s", why[i]);
@@ -1469,6 +1521,96 @@ int modrt_restart(const char *id) {
     __atomic_store_n(&r->restart_asked, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&switch_dirty, 1, __ATOMIC_RELEASE);
     return hook_phases();
+}
+
+/* ---- (longshot) what host/mods.c's rescan found while the game runs (hot reload, host/modapi/watch.c), main thread ---- */
+
+int modrt_added(const char *id) {
+    Row *r = id ? row_of(id) : NULL;
+    if (!r) return -1;
+    const Found *any = NULL;
+    for (int k = 0; k < nfound && !any; k++)
+        if (!strcmp(found[k].id, id)) any = &found[k];
+    if (!any || !any->ok) {
+        set_state(r, ROW_BROKEN, "%s", any ? any->why : "it was not found");
+        return -1;
+    }
+    const ModManifest *m = &any->man;
+    r->live = m->runtime && !strcmp(m->runtime, "js") && m->entry && *m->entry && !r->files &&
+              !lists_permission(m, "gfx.textures");
+    r->start_enabled = 0;   /* (not at the start: what a start makes of it waits for the next) */
+    set_state(r, ROW_OFF, NULL);
+    if (!r->enabled) return 0;
+    if (r->live && !live_start_ok()) {   /* (the game is not confined: its script waits for a start that confines it) */
+        __atomic_store_n(&r->switch_on, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&r->confine_wait, 1, __ATOMIC_RELEASE);
+        set_state(r, ROW_CANNOT, CONFINE_WHY);
+        hos_log_at(MODRT_LOG_WARN, "mods: %s: added while the game runs, not started: the game was not confined at its start "
+                   "(no script mod was on), so it starts at the next start, confined", id);
+        return 0;
+    }
+    if (r->live) {   /* (as the Mods tab's switch on: the resolver beside what runs, then its start; the prompt if it lacks) */
+        __atomic_store_n(&r->switch_on, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&switch_dirty, 1, __ATOMIC_RELEASE);
+        return hook_phases() ? 2 : 0;
+    }
+    if (m->runtime || m->content || lists_permission(m, "gfx.textures")) return 0;
+    /* (files only: loaded now when the resolver loads it beside every mod that is loaded) */
+    int *keep = (int *)calloc((size_t)nrows + 1, sizeof *keep);
+    if (!keep) return 0;
+    for (int i = 0; i < nrows; i++) keep[i] = &rows[i] == r || row_active(&rows[i]);
+    ModResolveResult out;
+    int loads = 0;
+    if (resolve_rows(keep, &out)) {
+        loads = order_has(&out, id);
+        for (int i = 0; i < nrows && loads; i++) loads = &rows[i] == r || !keep[i] || order_has(&out, rows[i].id);
+        for (int k = 0; loads && k < out.norder; k++)
+            if (out.order[k] == m || !strcmp(out.order[k]->id, id))
+                for (int f = 0; f < nfound; f++)
+                    if (&found[f].man == out.order[k]) __atomic_store_n(&r->chosen, &found[f], __ATOMIC_RELEASE);
+        if (!loads) {
+            char why[320];
+            not_loaded_why(r, &out, keep, why, sizeof why);
+            set_state(r, ROW_NOT_LOADED, "%s", why);
+        }
+        mod_resolve_free(&out);
+    }
+    free(keep);
+    if (!loads || !r->chosen) return 0;
+    r->start_enabled = 1;
+    set_state(r, ROW_CONTENT, NULL);
+    hos_log_at(MODRT_LOG_INFO, "mods: %s: added while the game runs: loads (no script)", id);
+    return 1;
+}
+
+void modrt_gone(const char *id) {
+    Row *r = id ? row_of(id) : NULL;
+    if (!r || r->gone) return;
+    r->gone = 1;
+    if (r->live) {   /* (as a switch off: lifecycle.stopping, the mods that need it first) */
+        __atomic_store_n(&r->switch_on, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&switch_dirty, 1, __ATOMIC_RELEASE);
+        return;
+    }
+    if (r->rt) stop_running(r, r->id);
+    else if (row_active(r)) stop_idle(r, 0, "");
+    modrt_watch_script(id, NULL, NULL);
+}
+
+int modrt_package_changed(const char *id) {
+    Row *r = id ? row_of(id) : NULL;
+    if (!r || !r->chosen || !r->chosen->package || !r->live || r->gone) return 0;
+    const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+    if (s != ROW_RUNNING && s != ROW_PENDING && s != ROW_FAILED && s != ROW_STOPPED) return s == ROW_OFF;   /* (off: its next
+                                                                                     start unpacks it as it is then) */
+    char why[300];
+    if (!unpack(r, why, sizeof why)) {   /* (its mod.json changed too: a restart reads it) */
+        hos_log_at(MODRT_LOG_INFO, "mods: %s: its package changed: %s; it applies at the next start", id, why);
+        return 0;
+    }
+    hos_log_at(MODRT_LOG_INFO, "mods: %s: its package changed: unpacked again into %s, reloaded at the next frame", id, r->root);
+    modrt_watch_request(id);
+    return 1;
 }
 
 int modrt_dependents(const char *id, char *out, size_t cap) {

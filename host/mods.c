@@ -60,6 +60,7 @@
 #include "hos.h"
 #include "hos_paths.h"
 #include "modapi/modrt.h"
+#include "mod_watch.h"
 #include "mod_archive.h"
 #include "mods_list.h"
 #include "options_path.h"
@@ -102,7 +103,15 @@ typedef struct {
     int enabled, start_enabled;
     int start_index;                        /* (longshot) its place in the list at the start: dev mode's rebuild (hos_mods_hot)
                                                keeps the start's layers, so it runs only while the list is in that order */
-    int hot_watch;                          /* (longshot) dev mode: its folder is watched, as the start serves files of it */
+    int hot_watch;                          /* (longshot) hot reload: its folder is watched, as the start serves files of it */
+    int hot_module;                         /* (hot_watch) a content module's: any file of its folder may be its scripts' */
+    /* (longshot) hot reload (host/modapi/watch.c), under edit_lock: what the mods folder's rescan found of it while the game
+       runs. gone: its folder or package removed (stopped, its files no longer served; listed until the next start); later:
+       found while the game runs, and what it brings waits for the next start; added: found while the game runs and
+       applied (a script started, its files served); restart: what changed of it that a start makes ("" none) */
+    int hot_gone, hot_later_added, hot_added;
+    char hot_restart[200];
+    uint64_t fp_kinds, fp_manifest, fp_code, fp_cheats, fp_package;   /* its fingerprint at the start (hot_fingerprint) */
     int hot_served, hot_held, hot_later;    /* (longshot) dev mode's last rebuild for it: paths served anew from their next
                                                load; paths held back (they outgrow the size table the game read); the list
                                                changed since the start, so it waits for the next one. Under edit_lock */
@@ -422,8 +431,17 @@ static int patch_set(const char *dir) {
     return found;
 }
 
+static int mods_frozen;   /* (longshot, hot reload) from the end of the start the array never moves: the Mods tab's thread
+                             reads it (hos_mod_info hands out its strings); a mod found later takes a place kept (MODS_LATER) */
+#define MODS_LATER 64
+static int start_mods = 1 << 30;   /* (longshot, hot reload) how many mods the start found: those after came while it runs */
+static int rescanning;    /* (longshot) find_mods walks the mods folder again while the game runs (hot_rescan) */
+static int known_path(const char *path);
 static Mod *new_mod(void) {
-    if (nmods == cap_mods) mods = (Mod *)realloc(mods, sizeof *mods * (size_t)(cap_mods = cap_mods ? cap_mods * 2 : 16));
+    if (nmods == cap_mods) {
+        if (mods_frozen) return NULL;
+        mods = (Mod *)realloc(mods, sizeof *mods * (size_t)(cap_mods = cap_mods ? cap_mods * 2 : 16));
+    }
     Mod *m = &mods[nmods++];
     memset(m, 0, sizeof *m);
     return m;
@@ -448,6 +466,7 @@ static int package_has_native(const char *path) {
 
 static void find_mods(const char *dir, const char *name, int depth) {
     char probe[MAX_PATH];
+    if (rescanning && depth > 0 && known_path(dir)) return;   /* (a mod the list has: the rescan looks at it apart) */
     /* (longshot) a folder with mod.json: a manifest mod, under its manifest's id, off until mods.json names it */
     snprintf(probe, sizeof probe, "%s\\mod.json", dir);
     const DWORD manifest_at = depth > 0 ? GetFileAttributesA(probe) : INVALID_FILE_ATTRIBUTES;
@@ -465,7 +484,7 @@ static void find_mods(const char *dir, const char *name, int depth) {
            applied (nx2/exefs_patches.py leaves the folder out the same way), as a manifest mod's code is the unsafe tier's,
            behind its own grant (docs/modding/manifest.md). One whose mod.json cannot be read, with a romfs folder, keeps
            serving that as an emulator mod does */
-        if (manifest_id && (has_exefs || has_cheats))
+        if (manifest_id && (has_exefs || has_cheats) && !rescanning)
             hos_log("mods: %s: its %s%s%s not applied: a folder with mod.json brings no code that way", name,
                     has_exefs ? "exefs patches" : "", has_exefs && has_cheats ? " and " : "", has_cheats ? "cheats are" : " are");
         if (manifest_id && modrt_broken(manifest_id) && has_romfs) {
@@ -473,6 +492,7 @@ static void find_mods(const char *dir, const char *name, int depth) {
             manifest_id = NULL;
         }
         Mod *m = new_mod();
+        if (!m) return;   /* (found while the game runs, and no place kept is left: rescan_said) */
         snprintf(m->path, MAX_PATH, "%s", dir);
         snprintf(m->name, MAX_PATH, "%s", manifest_id ? manifest_id : name);
         m->romfs = has_romfs, m->patch_set = is_set;
@@ -499,7 +519,7 @@ static void find_mods(const char *dir, const char *name, int depth) {
         const int is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         if (!is_dir && !package_name(fd.cFileName)) continue;
         if (fd.cFileName[0] == '-' || fd.cFileName[0] == '_') {
-            hos_log("mods: %s\\%s is off (its name starts with %c)", dir, fd.cFileName, fd.cFileName[0]);
+            if (!rescanning) hos_log("mods: %s\\%s is off (its name starts with %c)", dir, fd.cFileName, fd.cFileName[0]);
             continue;
         }
         char sub[MAX_PATH], sub_name[MAX_PATH];
@@ -510,9 +530,11 @@ static void find_mods(const char *dir, const char *name, int depth) {
             continue;
         }
         /* (longshot) a package: a manifest mod when the loader finds mod.json at its root */
+        if (rescanning && (known_path(sub) || nmods == cap_mods)) continue;
         const char *id = modrt_found(sub, sub_name, 1);
         if (!id) continue;
         Mod *m = new_mod();
+        if (!m) continue;
         snprintf(m->path, MAX_PATH, "%s", sub);
         snprintf(m->name, MAX_PATH, "%s", id);
         m->id = id, m->package = 1;
@@ -761,6 +783,15 @@ static void list_note(Mod *m) {
 }
 
 static int write_state(void);
+/* (longshot, hot reload) the bytes of mods.json as this run last read or wrote them, as one number: a notice of the file
+   that finds it so is this run's own write (hot_list) */
+static uint64_t list_hash;
+static int list_hash_set;
+static uint64_t bytes_hash(const char *t, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)t[i]) * 0x100000001b3ull;
+    return h;
+}
 
 /* ---- a mod's code, and the player's acceptance of it */
 static uint32_t fnv32_file(const char *path, int *ok);
@@ -1097,6 +1128,7 @@ static void read_state(void) {
     /* (a run with a settings file of its own, or a list the launcher names, leaves the game folder's old list alone) */
     const int own = (getenv("HOS_OPTIONS_FILE") && getenv("HOS_OPTIONS_FILE")[0]) || named_list();
     int old = 0;
+    if (text) list_hash = bytes_hash(text, len), list_hash_set = 1;
     if (text && mods_list_parse(&list, text, len, &why)) {
         hos_log("mods: the list (the order and the switches) is %s", state_path);
     } else if (there) {
@@ -1268,6 +1300,7 @@ static int write_state(void) {
         return 0;
     }
     const int ok = text && write_file(state_path, text, len);
+    if (ok) list_hash = bytes_hash(text, len), list_hash_set = 1;
     free(text);
     if (ok) {
         /* (a list this write made, in the user folder: the build is told where it is now, not at the next start) */
@@ -1824,7 +1857,7 @@ static int file_hash(const char *path, long long want_bytes, long long *bytes, u
 }
 
 typedef struct { int merged, cached, kept, unreadable; } MergeCount;
-static int hot_rebuild;   /* (longshot) dev mode's rebuild runs (hos_mods_hot): merge_one names what it makes anew by content */
+static int hot_rebuild;   /* (longshot) hot reload's rebuild runs (hos_mods_hot): merge_one names what it makes anew by content */
 
 /* the archive at e, which several mods have (its layers' copies, romfs_layers.h: those above the one served, in the list's
    order, then the served one): one archive of all the copies in modcache/archives, served for it (romfs_made). Left as it is (e's mod's whole file) when the game has no such
@@ -2431,12 +2464,13 @@ static void index_layers(int again) {
             if (!again) hos_log("mods: %s: off (the Mods tab)", m->name);
             continue;
         }
+        if (m->hot_gone) continue;   /* (removed while the game runs: its files are not there to serve) */
         if (m->held) continue;   /* (hold_back said why) */
         /* (longshot) its content module (host/modapi/content.c): run, or its plan kept, and its outputs served as its files */
         char content[MAX_PATH];
         const int has_content = m->id && modrt_loads(m->id) && (again ? modrt_content_again : modrt_content)(m->id, hos_romfs_dir, cache_dir, content, sizeof content);
         if (has_content) index_content(content, i);
-        if (!again && !m->package && has_content && modrt_dev_mode()) m->hot_watch = 1;
+        if (!again && !m->package && has_content && modrt_watch_on()) m->hot_watch = 1, m->hot_module = 1;
         if (m->id && (!modrt_loads(m->id) || !m->romfs)) continue;   /* (the loader logged what it does with it) */
         if (m->romfs) {
             char dir[MAX_PATH];
@@ -2447,7 +2481,7 @@ static void index_layers(int again) {
             char dir[MAX_PATH];
             snprintf(dir, sizeof dir, "%s\\patches", m->path);
             if (dir_exists(dir)) m->patch_files += index_patches(dir, "patches", 0, i);
-            if (!again && !m->package && (m->romfs || dir_exists(dir)) && modrt_dev_mode()) m->hot_watch = 1;
+            if (!again && !m->package && (m->romfs || dir_exists(dir)) && modrt_watch_on()) m->hot_watch = 1;
         }
         if (!again) hos_log("mods: %s: %d RomFS files (%d replace the game's, %d added)%s%s%s", m->name, m->files, m->replaced, m->added,
                 m->exefs ? ", ExeFS patches" : "", m->cheats ? ", cheats" : "", m->patch_files ? ", typed patches" : "");
@@ -2463,7 +2497,8 @@ static void index_layers(int again) {
 }
 
 static char hot_game_dir[MAX_PATH];
-static void hot_changed(const char *const *roots, int n);
+static void hot_begin(int root_there);
+static void hot_begin_empty(void);
 
 /* hos_main.c, once the image is loaded (image_path: unused; ExeFS patches are applied when the game is built) */
 void hos_mods_init(const char *image_path) {
@@ -2500,6 +2535,8 @@ void hos_mods_init(const char *image_path) {
         if (root_there)
             hos_log("mods: none in %s (a mod: <name>\\romfs, <name>\\exefs or <name>\\cheats, a folder with mod.json, or a "
                     ".lsmod package)", root_dir);
+        snprintf(hot_game_dir, sizeof hot_game_dir, "%s", game_dir);
+        hot_begin_empty();   /* (hot reload: the mods folder and mods.json watched, nothing else made until a mod comes) */
         return;
     }
     modrt_grants_hook(grants_save, grants_enable);   /* (longshot: the permission prompt's answers go to mods.json) */
@@ -2515,7 +2552,9 @@ void hos_mods_init(const char *image_path) {
     start_key = state_key();
     exefs_status(game_dir);   /* (before the files: a mod whose code is not in the game is held back whole, hold_back) */
     hold_back();
-    if (modrt_dev_mode()) romfs_counted();   /* (dev mode: the layers may be rebuilt while the game runs, hos_mods_hot) */
+    /* (hot reload: the layers may be rebuilt while the game runs, hos_mods_hot; readers count themselves in and out from
+       here on. Off only with HOS_MODS_WATCH=0) */
+    if (modrt_watch_on()) romfs_counted();
     index_layers(0);
     switch_order();   /* (after the switches are set: two that are on, in another order than the build's) */
     /* (the table served when no merged one is: the last enabled mod's own, host/prompts.c merging the prompts' entries into it.
@@ -2545,8 +2584,7 @@ void hos_mods_init(const char *image_path) {
     for (int i = 0; i < nmods; i++) mod_text(&mods[i]);
     hos_log("mods: %d mods from %s: %zu RomFS entries", nmods, root_dir, romfs_count());
     snprintf(hot_game_dir, sizeof hot_game_dir, "%s", game_dir);
-    for (int i = 0; modrt_dev_mode() && i < nmods; i++)   /* (dev mode: a changed file of theirs rebuilt while the game runs) */
-        if (mods[i].hot_watch) modrt_dev_content(mods[i].path, hot_changed);
+    hot_begin(root_there);   /* (hot reload: the mods folder and mods.json watched while the game runs) */
     modrt_start();   /* (the scripts of the manifest mods that start, at the next acquire phase; nothing with none) */
 }
 
@@ -2697,6 +2735,10 @@ static void hot_note(Mod *m);
 int hos_mod_info(int i, const char **name, const char **detail, const char **note, int *enabled) {
     if (i < 0 || i >= nmods) return 0;
     while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
+    if (i >= nmods) {   /* (the rescan of the mods folder changed the list meanwhile: hot_rescan) */
+        __atomic_clear(&edit_lock, __ATOMIC_RELEASE);
+        return 0;
+    }
     mods[i].note[0] = 0;   /* (mod_text leaves a note that has nothing to say any more as it was) */
     mod_text(&mods[i]);
     list_note(&mods[i]);
@@ -2920,9 +2962,11 @@ int hos_mod_dependents(int i, const char **names) {
 int hos_mod_restart(int i) { return i >= 0 && i < nmods && mods[i].id && modrt_restart(mods[i].id); }
 
 /* 0 while the order and the switches are the start's, else a number for them (the menu's restart question) */
+static int hot_restarts(void);
 uint64_t hos_mods_changed(void) {
     const uint64_t k = state_key();
-    return k == start_key ? 0 : k | 1;
+    const int r = hot_restarts();   /* (longshot, hot reload: what changed in the mods folder that a start makes) */
+    return k == start_key && !r ? 0 : (k ^ (uint64_t)r * 0x9e3779b97f4a7c15ull) | 1;
 }
 
 /* cheats.c: the cheats folder of each mod that was on at the start, in the list's order, and the cheats' switches */
@@ -2953,21 +2997,21 @@ void hos_mods_cheat_set(const char *key, int on) {
     write_state();
 }
 
-/* ---- (longshot) dev mode: the files a start serves, rebuilt while the game runs (Modding API spec 7.6, HOS_MODS_DEV=1)
+/* ---- (longshot) hot reload: the files a start serves, rebuilt while the game runs (Modding API spec 7.6)
 
-   host/modapi/dev.c watches the folder of each mod the start serves files of (its romfs, its patches, its content module:
-   hot_watch) and, once one has changed and been quiet, calls hot_changed at the acquire phase, on the main thread. The
-   rebuild walks every mod's folders again (index_layers(1)) into a new table of the layers (romfs_build_begin): what is
-   the same as before is found made in modcache/ and read for nothing (its key is its inputs' sizes, last writes and
-   hashes), so only what a change touches is made again: the merged or patched file of that path, the pack its member goes
-   into, a content module's outputs when its scripts changed. Each path whose served file differs is checked against the
-   resource size table the game read at the start (it reads it once): one that needs a larger entry keeps its old bytes
-   (romfs_build_keep) until the next start, which makes the table again; the others are served anew. The table is then
-   published whole (romfs_build_publish): the next open of a changed path gets its new file, an open file keeps the old
-   one (a made file is named by its content, so the old one is still there), and what the game has loaded stays loaded
-   until it loads it again ("applies on next load"). With the list's order or a layer's switch changed since the start,
-   nothing is rebuilt: the layers are the start's, and the change waits for the next start. Without dev mode nothing here
-   runs: no folder is watched, and romfs_build_begin refuses */
+   host/modapi/watch.c watches the folder of each mod the start serves files of (its romfs, its patches, its content module:
+   hot_watch) and, once one has changed and been quiet, hands it to hot_watch_changed at the acquire phase, on the main
+   thread. The rebuild walks every mod's folders again (index_layers(1)) into a new table of the layers
+   (romfs_build_begin): what is the same as before is found made in modcache/ and read for nothing (its key is its inputs'
+   sizes, last writes and hashes), so only what a change touches is made again: the merged or patched file of that path,
+   the pack its member goes into, a content module's outputs when its scripts changed. Each path whose served file differs
+   is checked against the resource size table the game read at the start (it reads it once): one that needs a larger
+   entry keeps its old bytes (romfs_build_keep) until the next start, which makes the table again; the others are served
+   anew. The table is then published whole (romfs_build_publish): the next open of a changed path gets its new file, an
+   open file keeps the old one (a made file is named by its content, so the old one is still there), and what the game has
+   loaded stays loaded until it loads it again ("applies on next load"). With the list's order or a layer's switch changed
+   since the start, nothing is rebuilt: the layers are the start's, and the change waits for the next start. With
+   HOS_MODS_WATCH=0 nothing here runs: no folder is watched, and romfs_build_begin refuses */
 
 static uint8_t *hot_served_raw;   /* the size table the game was served at the start, decompressed */
 static size_t hot_served_n;
@@ -3027,6 +3071,8 @@ static void hot_change(const char *key, const char *rel, const char *was, const 
 /* the layers are the start's: every mod in its place, and every one that is not a live script mod switched as then */
 static int layers_as_started(void) {
     for (int i = 0; i < nmods; i++) {
+        /* (found while the game runs and not serving files now: no layer, whatever its switch) */
+        if (mods[i].hot_later_added || (mods[i].start_index >= start_mods && !mods[i].start_enabled)) continue;
         if (mods[i].start_index != i) return 0;
         if (mods[i].enabled != mods[i].start_enabled && !(mods[i].id && modrt_live(mods[i].id))) return 0;
     }
@@ -3034,7 +3080,7 @@ static int layers_as_started(void) {
 }
 
 #define HOT_LINES 16
-static int hot_same(const char *a, const char *b) {   /* (two host paths, '\' and '/' alike: dev.c hands them with '/') */
+static int hot_same(const char *a, const char *b) {   /* (two host paths, '\' and '/' alike: host/modapi/watch.c hands them with '/') */
     for (;; a++, b++) {
         const char x = *a == '\\' ? '/' : *a, y = *b == '\\' ? '/' : *b;
 #ifdef _WIN32
@@ -3045,28 +3091,21 @@ static int hot_same(const char *a, const char *b) {   /* (two host paths, '\' an
         if (!x) return 1;
     }
 }
-int hos_mods_hot(const char *const *roots, int n) {
-    if (!modrt_dev_mode()) return -1;
-    while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
-    uint8_t *trig = (uint8_t *)calloc((size_t)nmods + 1, 1);
-    char names[512] = "";
-    size_t nk = 0;
-    for (int i = 0; trig && i < nmods; i++)
-        for (int r = 0; r < n && !trig[i]; r++)
-            if (mods[i].hot_watch && hot_same(mods[i].path, roots[r])) {
-                trig[i] = 1;
-                nk += (size_t)snprintf(names + nk, nk < sizeof names ? sizeof names - nk : 0, "%s%s", nk ? ", " : "", mods[i].name);
-                nk = nk < sizeof names ? nk : sizeof names - 1;
-            }
+/* (under edit_lock) the layers rebuilt: trig marks the mods whose files changed (names: theirs, for the log); force, a
+   mod added or removed while the game runs, rebuilds whatever trig holds */
+static int hot_layers(uint8_t *trig, const char *names, int force) {
+    int any = 0;
+    for (int i = 0; trig && i < nmods; i++) any |= trig[i];
     int result = -1;
     if (!trig) {
+    } else if (!any && !force) {
     } else if (!layers_as_started()) {
         for (int i = 0; i < nmods; i++)
             if (trig[i]) mods[i].hot_later = 1;
-        hos_log("mods: dev mode: %s: files changed, but the Mods tab's order or switches changed since the start: they apply "
+        hos_log("mods: hot reload: %s: files changed, but the Mods tab's order or switches changed since the start: they apply "
                 "at the next start", names[0] ? names : "a mod");
     } else if (!romfs_build_begin()) {
-        hos_log("mods: dev mode: %s: files changed, and the layers cannot be rebuilt now: they apply at the next start",
+        hos_log("mods: hot reload: %s: files changed, and the layers cannot be rebuilt now: they apply at the next start",
                 names[0] ? names : "a mod");
     } else {
         const int64_t t0 = hos_now_ns();
@@ -3081,30 +3120,46 @@ int hos_mods_hot(const char *const *roots, int n) {
             if (e && !hot_fits(e)) {
                 romfs_build_keep(ch.v[k].key);
                 if (held++ < HOT_LINES)
-                    hos_log("mods: dev mode: %s changed, and needs a larger entry in the resource size table than the game "
+                    hos_log("mods: hot reload: %s changed, and needs a larger entry in the resource size table than the game "
                             "read at the start: its old bytes are served until the next start", ch.v[k].rel);
                 continue;
             }
             if (served++ < HOT_LINES)
-                hos_log("mods: dev mode: %s changed: %s from its next load", ch.v[k].rel,
+                hos_log("mods: hot reload: %s changed: %s from its next load", ch.v[k].rel,
                         e && !e->is_dir && (romfs_top(e) || e->made) ? "served anew" : "the game's own file");
         }
-        if (served + held > HOT_LINES) hos_log("mods: dev mode: and %d more paths changed", served + held - HOT_LINES);
+        if (served + held > HOT_LINES) hos_log("mods: hot reload: and %d more paths changed", served + held - HOT_LINES);
         romfs_build_publish();   /* (the old table freed once no open holds it) */
         modcache_save();
         for (int i = 0; i < nmods; i++)
             if (trig[i]) mods[i].hot_served = served, mods[i].hot_held = held, mods[i].hot_later = 0;
-        hos_log("mods: dev mode: %s: rebuilt while the game runs, %d paths served anew from their next load, %d held to the "
+        hos_log("mods: hot reload: %s: rebuilt while the game runs, %d paths served anew from their next load, %d held to the "
                 "next start, %.0f ms", names[0] ? names : "a mod", served, held, (hos_now_ns() - t0) / 1e6);
         for (int k = 0; k < ch.n; k++) free(ch.v[k].key), free(ch.v[k].rel);
         free(ch.v);
         result = served;
     }
+    return result;
+}
+
+int hos_mods_hot(const char *const *roots, int n) {
+    if (!modrt_watch_on()) return -1;
+    while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
+    uint8_t *trig = (uint8_t *)calloc((size_t)nmods + 1, 1);
+    char names[512] = "";
+    size_t nk = 0;
+    for (int i = 0; trig && i < nmods; i++)
+        for (int r = 0; r < n && !trig[i]; r++)
+            if (mods[i].hot_watch && hot_same(mods[i].path, roots[r])) {
+                trig[i] = 1;
+                nk += (size_t)snprintf(names + nk, nk < sizeof names ? sizeof names - nk : 0, "%s%s", nk ? ", " : "", mods[i].name);
+                nk = nk < sizeof names ? nk : sizeof names - 1;
+            }
+    const int result = hot_layers(trig, names, 0);
     free(trig);
     __atomic_clear(&edit_lock, __ATOMIC_RELEASE);
     return result;
 }
-static void hot_changed(const char *const *roots, int n) { hos_mods_hot(roots, n); }
 
 int hos_mods_hot_folder(int i, const char **path) {
     for (int k = 0; k < nmods; k++)
@@ -3115,18 +3170,375 @@ int hos_mods_hot_folder(int i, const char **path) {
     return 0;
 }
 
-/* (under edit_lock) the Mods tab's line of dev mode's last rebuild for m */
+/* ---- (longshot) hot reload: the mods folder and mods.json, looked at again while the game runs ----
+
+   What a start makes of a mod is told apart by its fingerprint, taken at the start (hot_begin) and at each rescan: which
+   of its folders are there (romfs, exefs, cheats, patches, native), its mod.json's bytes, its code (exefs/, native/,
+   sites.toml), its cheats, and a package's size and time. A rescan (hot_rescan, from watch.c's notices of the mods folder)
+     - marks a mod whose folder or package is gone: its script stopped, its files no longer served (the layers rebuilt),
+       listed until the next start;
+     - says "restart needed" for a mod whose mod.json, code, cheats or folders changed (a package that changed: unpacked
+       again and reloaded when it is a script mod whose switch takes effect at once and its mod.json is the same);
+     - lists a mod that was not there (a place kept in the array: MODS_LATER), switched as mods.json says (a manifest mod it
+       does not name is off; an emulator mod on): a script mod whose switch takes effect at once starts (the permission
+       prompt asks for what it lacks), a mod of files alone (an emulator mod's romfs, a manifest mod with no script) is
+       served from the next load (the layers rebuilt), anything else (code, cheats, a content module, a texture pack, native
+       code) loads at the next start, and the tab says so.
+   mods.json changed (hot_list: not by this run's own write) is read again, and each switch it changed is the mod's now:
+   at once where it takes effect at once (modrt_switch), else at the next start (the menu's restart question). The order is
+   the start's until then. */
+
+static void plain_path(char *p) {   /* (host/mods.c joins with '\\' everywhere: the system's own calls want '/' off Windows) */
+#ifndef _WIN32
+    for (; *p; p++)
+        if (*p == '\\') *p = '/';
+#else
+    (void)p;
+#endif
+}
+static uint64_t text_hash(const char *path) {
+    size_t n = 0;
+    const char *why = "";
+    char *t = read_bytes(path, 1 << 20, &n, &why);
+    if (!t) return 0;
+    const uint64_t h = bytes_hash(t, n) | 1;
+    free(t);
+    return h;
+}
+/* a mod's fingerprint: kinds, manifest, code, cheats, package (see above) */
+static void fingerprint_of(const char *path, int package, uint64_t fp[5]) {
+    char p[MAX_PATH + 32], q[MAX_PATH + 32];
+    memset(fp, 0, sizeof *fp * 5);
+    snprintf(p, sizeof p, "%s", path);
+    plain_path(p);
+    if (package) {
+        fp[4] = mod_watch_file_sig(p);
+        return;
+    }
+    static const char *const kinds[] = {"romfs", "exefs", "cheats", "patches", "native"};
+    for (int k = 0; k < 5; k++) {
+        snprintf(q, sizeof q, "%s/%s", p, kinds[k]);
+        fp[0] = fp[0] << 1 | (uint64_t)dir_exists(q);
+    }
+    snprintf(q, sizeof q, "%s/mod.json", p);
+    fp[1] = text_hash(q);
+    fp[0] = fp[0] << 1 | (fp[1] != 0);
+    snprintf(q, sizeof q, "%s/exefs", p);
+    fp[2] = mod_watch_hash(q, NULL, 1 << 14);
+    snprintf(q, sizeof q, "%s/native", p);
+    fp[2] = fp[2] * 31 + mod_watch_hash(q, NULL, 1 << 14);
+    snprintf(q, sizeof q, "%s/sites.toml", p);
+    fp[2] = fp[2] * 31 + mod_watch_file_sig(q);
+    snprintf(q, sizeof q, "%s/cheats", p);
+    fp[3] = mod_watch_hash(q, NULL, 1 << 12);
+}
+static void fingerprint_keep(Mod *m) {
+    uint64_t fp[5];
+    fingerprint_of(m->path, m->package, fp);
+    m->fp_kinds = fp[0], m->fp_manifest = fp[1], m->fp_code = fp[2], m->fp_cheats = fp[3], m->fp_package = fp[4];
+}
+
+static int known_path(const char *path) {
+    for (int i = 0; i < nmods; i++)
+        if (hot_same(mods[i].path, path)) return 1;
+    return 0;
+}
+
+static int hot_restarts(void) {
+    int n = 0;
+    for (int i = 0; i < nmods; i++)   /* (and a script mod on that waits for a confined start: modrt_needs_restart) */
+        n += (mods[i].hot_restart[0] != 0 || (mods[i].id && modrt_needs_restart(mods[i].id))) && !mods[i].hot_gone;
+    return n;
+}
+
+/* (under edit_lock) the mods folder looked at again; *layers set when a mod that serves files came or went */
+static void hot_rescan(int *layers) {
+    for (int i = 0; i < nmods; i++) {
+        Mod *m = &mods[i];
+        if (m->system || m->hot_gone) continue;
+        if (!path_exists(m->path)) {
+            m->hot_gone = 1, m->hot_restart[0] = 0;
+            if (m->id) modrt_gone(m->id);
+            if (m->start_enabled && (m->hot_watch || m->romfs)) *layers = 1;
+            hos_log("mods: %s: removed from the mods folder while the game runs: %s; it leaves the list at the next start",
+                    m->name, m->id ? "stopped, its files no longer served" : "its files are no longer served");
+            continue;
+        }
+        if (m->hot_later_added) continue;   /* (what it brings is the next start's anyway) */
+        uint64_t fp[5];
+        fingerprint_of(m->path, m->package, fp);
+        const char *why = "";
+        if (fp[4] != m->fp_package) {
+            if (m->id && modrt_package_changed(m->id)) m->fp_package = fp[4];
+            else why = "its package changed";
+        }
+        if (fp[1] != m->fp_manifest) why = "its mod.json changed";
+        else if (fp[2] != m->fp_code)
+            why = m->native || m->sites ? "its native code or sites changed (a build and a restart apply them)"
+                                        : "its ExeFS code changed (a build and a restart apply it)";
+        else if (fp[3] != m->fp_cheats) why = "its cheats changed";
+        else if (fp[0] != m->fp_kinds) why = "its folders changed (a romfs, exefs, cheats, patches or native folder made or removed)";
+        if (strcmp(why, m->hot_restart)) {
+            snprintf(m->hot_restart, sizeof m->hot_restart, "%s", why);
+            if (*why) hos_log("mods: %s: %s while the game runs: it applies at the next start", m->name, why);
+        }
+    }
+    const int before = nmods;
+    rescanning = 1;
+    find_mods(root_dir, "", 0);
+    rescanning = 0;
+    static int full_said;
+    if (nmods == cap_mods && !full_said++)
+        hos_log("mods: %d mods were found while the game runs: one more is listed at the next start", MODS_LATER);
+    for (int i = before; i < nmods; i++) {   /* (a manifest id the list has already: the first counts, as at the start) */
+        int dup = 0;
+        for (int j = 0; j < i && !dup && mods[i].id; j++) dup = mods[j].id && !strcmp(mods[j].id, mods[i].id);
+        if (!dup) continue;
+        hos_log("mods: %s: found twice while the game runs (%s): the first counts", mods[i].name, mods[i].path);
+        memmove(&mods[i], &mods[i + 1], sizeof *mods * (size_t)(nmods - i - 1));
+        nmods--, i--;
+    }
+    for (int i = before; i < nmods; i++) {
+        Mod *m = &mods[i];
+        m->start_index = i;
+        fingerprint_keep(m);
+        char id[MAX_PATH + 8];
+        const ModsListMod *e = NULL;
+        if (row_id(m, id, sizeof id))
+            for (int k = 0; k < list.nmods && !e; k++)
+                if (!strcmp(list.mods[k].id, id)) e = &list.mods[k];
+        m->enabled = e ? e->enabled : !m->id;
+        const char *what = "it loads at the next start";
+        int applied = 0;
+        if (m->id) {
+            const char *version = NULL, *granted = NULL;
+            for (int x = 0; e && x < e->nextra; x++) {
+                if (!strcmp(e->extra[x].key, "version")) version = e->extra[x].value;
+                if (!strcmp(e->extra[x].key, "granted")) granted = e->extra[x].value;
+            }
+            modrt_listed(m->id, m->enabled, version, granted);
+            char patches[MAX_PATH + 16];
+            snprintf(patches, sizeof patches, "%s\\patches", m->path);
+            if (!m->package && (m->romfs || dir_exists(patches))) modrt_files(m->id);
+            const int r = m->native || m->sites ? 0 : modrt_added(m->id);
+            if (r == 2) applied = 1, what = "its script starts at the next frame";
+            else if (r == 1 && !m->package) {
+                applied = 1, what = "its files are served from their next load";
+                m->start_enabled = 1, m->hot_watch = 1, *layers = 1;
+                modrt_watch_content(m->path, 0);
+            } else if (r < 0) what = "it cannot load (its row says why)";
+        } else if (!m->exefs && !m->cheats && !m->patch_set && m->romfs && m->enabled) {
+            applied = 1, what = "its files are served from their next load";
+            m->start_enabled = 1, m->hot_watch = 1, *layers = 1;
+            modrt_watch_content(m->path, 0);
+        }
+        if (applied) m->hot_added = 1;
+        else if (m->enabled) m->hot_later_added = 1;
+        else applied = 1;   /* (off: nothing to apply until it is turned on, which is a switch as any other) */
+        /* (a mod applied as the start would have, or off: no restart asked for it. The start's key goes on as state_key's) */
+        if (applied) {
+            for (const char *c = m->name; *c; c++) start_key = (start_key ^ (uint8_t)*c) * 0x100000001b3ull;
+            const int live = m->id && modrt_live(m->id);
+            start_key = (start_key ^ (uint64_t)(live ? 0x102 : m->enabled ? 0x101 : 0x100)) * 0x100000001b3ull;
+        }
+        hos_log("mods: %s: found in the mods folder while the game runs: %s%s", m->name,
+                m->enabled ? "" : "off (mods.json does not turn it on); ", m->enabled ? what : "turn it on in the Mods tab");
+        mod_text(m);
+    }
+    if (nmods != before) sync_tab();
+}
+
+/* (under edit_lock) mods.json read again: 1 when it changed since this run read or wrote it, and is a list */
+static int hot_list(void) {
+    size_t len = 0;
+    const char *why = "";
+    char *text = read_bytes(state_path, MODS_LIST_MAX, &len, &why);
+    if (!text) return 0;
+    const uint64_t h = bytes_hash(text, len);
+    if (list_hash_set && h == list_hash) {   /* (this run's own write) */
+        free(text);
+        return 0;
+    }
+    list_hash = h, list_hash_set = 1;
+    ModsList now;
+    if (!mods_list_parse(&now, text, len, &why)) {
+        hos_log("mods: %s changed while the game runs and is not a list of mods (%s): the switches stay as they are", state_path, why);
+        free(text);
+        return 0;
+    }
+    free(text);
+    mods_list_free(&list);
+    list = now;
+    list_bad = 0;
+    return 1;
+}
+
+/* (under edit_lock) the list's switches onto the mods, where they changed */
+static void hot_list_apply(void) {
+    int at_once = 0, later = 0;
+    for (int i = 0; i < nmods; i++) {
+        Mod *m = &mods[i];
+        char id[MAX_PATH + 8];
+        if (m->hot_gone || !row_id(m, id, sizeof id)) continue;
+        const ModsListMod *e = NULL;
+        for (int k = 0; k < list.nmods && !e; k++)
+            if (!strcmp(list.mods[k].id, id)) e = &list.mods[k];
+        if (!e || e->enabled == m->enabled) continue;
+        if (!e->enabled && m->required) continue;
+        if (e->enabled && m->asks) {
+            hos_log("mods: %s: switched on in mods.json, but its code's warning is not accepted: it stays off", m->name);
+            continue;
+        }
+        m->enabled = e->enabled;
+        const int live = m->id && modrt_live(m->id);
+        if (live) modrt_switch(m->id, m->enabled), at_once++;
+        else later++;
+        if (m->native && m->id) modrt_native_set_enabled(m->id, m->enabled);
+        hos_log("mods: %s switched %s in mods.json while the game runs (%s)", m->name, m->enabled ? "on" : "off",
+                live ? "at once" : "at the next start");
+    }
+    sync_tab();
+    if (at_once || later) hos_log("mods: mods.json changed: %d switches applied at once, %d at the next start", at_once, later);
+}
+
+/* (watch.c, the main thread at the acquire phase) what changed, once quiet */
+static int hot_empty;   /* (hot_begin_empty) the start found no mod: what a start makes is made at the first one found */
+static void hot_first_mods(void);
+static void hot_watch_changed(int list_changed, int root, const char *const *roots, int n) {
+    while (__atomic_test_and_set(&edit_lock, __ATOMIC_ACQUIRE)) {}
+    if (hot_empty && root) hot_first_mods();
+    const int list_new = list_changed && hot_list();
+    int layers = 0;
+    if (root) hot_rescan(&layers);   /* (after the list: a mod the launcher named before it moved it in is switched so) */
+    if (list_new) hot_list_apply();
+    uint8_t *trig = (n || layers) ? (uint8_t *)calloc((size_t)nmods + 1, 1) : NULL;
+    char names[512] = "";
+    size_t nk = 0;
+    for (int i = 0; trig && i < nmods; i++) {
+        int hit = 0;
+        for (int r = 0; r < n && !hit; r++) hit = mods[i].hot_watch && hot_same(mods[i].path, roots[r]);
+        if (!hit) continue;
+        trig[i] = 1;
+        nk += (size_t)snprintf(names + nk, nk < sizeof names ? sizeof names - nk : 0, "%s%s", nk ? ", " : "", mods[i].name);
+        nk = nk < sizeof names ? nk : sizeof names - 1;
+    }
+    if (trig) hot_layers(trig, names[0] ? names : "the mods folder's mods", layers);
+    free(trig);
+    __atomic_clear(&edit_lock, __ATOMIC_RELEASE);
+}
+
+/* (watch.c's thread, where no notices can be had) the mods folder's shape: as find_mods walks it, each mod's fingerprint
+   and every other file's name, size and time. Only the disk is read */
+static void shape_walk(const char *dir, const char *name, int depth, uint64_t *h) {
+    char probe[MAX_PATH + 16];
+    static const char *const marks[] = {"mod.json", "romfs", "exefs", "cheats"};
+    int mod = 0;
+    for (int k = 0; k < 4 && depth > 0 && !mod; k++) {
+        snprintf(probe, sizeof probe, "%s\\%s", dir, marks[k]);
+        mod = path_exists(probe);
+    }
+    if (mod) {
+        uint64_t fp[5];
+        fingerprint_of(dir, 0, fp);
+        uint64_t e = hash_str(name);
+        for (int k = 0; k < 5; k++) e = (e ^ fp[k]) * 0x100000001b3ull;
+        *h += e;
+        return;
+    }
+    if (depth >= 4) return;
+    char pat[MAX_PATH + 8];
+    snprintf(pat, sizeof pat, "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char sub[MAX_PATH], sub_name[MAX_PATH];
+        snprintf(sub, sizeof sub, "%s\\%s", dir, fd.cFileName);
+        snprintf(sub_name, sizeof sub_name, "%s%s%s", name, *name ? "/" : "", fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            *h += hash_str(sub_name) * 3;
+            shape_walk(sub, sub_name, depth + 1, h);
+            continue;
+        }
+        uint64_t e = hash_str(sub_name);
+        e = (e ^ fd.nFileSizeLow) * 0x100000001b3ull;
+        e = (e ^ ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32 | fd.ftLastWriteTime.dwLowDateTime)) * 0x100000001b3ull;
+        *h += e;
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+}
+static unsigned long long hot_shape(const char *root) {
+    uint64_t h = 0;
+    shape_walk(root, "", 0, &h);
+    return h;
+}
+
+/* (hos_mods_init with no mod: gate 5) only the watch of the mods folder and mods.json: one thread asleep in the system's
+   call (a watch on the mods folder, or on the game folder for the mods folder to be made), and one load a frame at the
+   acquire phase. No runtime, no table, no reader's count, nothing written, until a mod comes (hot_first_mods) */
+static void hot_begin_empty(void) {
+    if (!modrt_watch_on()) return;
+    hot_empty = 1;
+    modrt_watch_start(root_dir, state_path, hot_watch_changed, hot_shape);
+}
+
+/* (under edit_lock, the first rescan after an empty start) what the start would have made for mods, ready for the rescan
+   to list the first ones: the arrays with their places kept, the loader's cache folder and hooks, the size table's name,
+   the readers counting (romfs_counted_late: the start's table is empty), mods.json read. Once */
+static void hot_first_mods(void) {
+    hot_empty = 0;
+    if (!mods) {
+        mods = (Mod *)calloc(MODS_LATER, sizeof *mods);
+        cap_mods = mods ? MODS_LATER : 0;
+    }
+    mods_frozen = 1;
+    start_mods = 0;
+    modrt_reserve();
+    modrt_cache_root(cache_dir);
+    modrt_grants_hook(grants_save, grants_enable);
+    modrt_control_hook(control_set);
+    find_sizes();
+    if (!romfs_counted_late()) hos_log("mods: the file layers cannot be rebuilt while the game runs: a mod's files wait for the next start");
+    hot_list();
+    hos_log("mods: the mods folder changed: the first mods of this run are looked at");
+}
+
+/* (the end of hos_mods_init) the arrays kept from moving, each mod's fingerprint taken, and the watch started */
+static void hot_begin(int root_there) {
+    if (!mods_frozen) {
+        Mod *g = (Mod *)realloc(mods, sizeof *mods * (size_t)(nmods + MODS_LATER));
+        if (g) mods = g, cap_mods = nmods + MODS_LATER;
+        mods_frozen = 1;
+    }
+    modrt_reserve();
+    start_mods = nmods;
+    if (!modrt_watch_on() || !root_there) return;
+    for (int i = 0; i < nmods; i++) {
+        if (!mods[i].system) fingerprint_keep(&mods[i]);
+        if (mods[i].hot_watch) modrt_watch_content(mods[i].path, mods[i].hot_module);
+    }
+    modrt_watch_start(root_dir, state_path, hot_watch_changed, hot_shape);
+}
+
+/* (under edit_lock) the Mods tab's lines of what hot reload did for m */
 static void hot_note(Mod *m) {
-    if (!m->hot_served && !m->hot_held && !m->hot_later) return;
     size_t k = strlen(m->note);
     char *d = m->note;
     const size_t dn = sizeof m->note;
 #define ADD(...) (k += (size_t)snprintf(d + k, k < dn ? dn - k : 0, __VA_ARGS__), k = k < dn ? k : dn - 1)
-    if (m->hot_later) ADD("%sIts files changed (dev mode): the list changed since the start, so they apply at the next start.",
-                          k ? " " : "");
+    if (m->hot_gone) {
+        ADD("%sRemoved from the mods folder while the game runs: %s; it leaves the list at the next start.", k ? " " : "",
+            m->id ? "stopped, its files no longer served" : "its files are no longer served");
+        return;
+    }
+    if (m->hot_later_added) ADD("%sFound while the game runs: it loads at the next start.", k ? " " : "");
+    else if (m->hot_added) ADD("%sFound while the game runs, and loaded.", k ? " " : "");
+    if (m->hot_restart[0]) ADD("%sChanged while the game runs: %s. Restart the game to apply it.", k ? " " : "", m->hot_restart);
+    if (m->hot_later) ADD("%sIts files changed: the list changed since the start, so they apply at the next start.", k ? " " : "");
     if (m->hot_served)
-        ADD("%sIts files changed (dev mode): %d changed path%s, applies on next load (re-enter the area; what the game has "
-            "loaded keeps its old bytes until it loads it again).", k ? " " : "", m->hot_served, m->hot_served == 1 ? "" : "s");
+        ADD("%sIts files changed: %d changed path%s, applies on next load (re-enter the area; what the game has loaded keeps "
+            "its old bytes until it loads it again).", k ? " " : "", m->hot_served, m->hot_served == 1 ? "" : "s");
     if (m->hot_held)
         ADD("%s%d changed path%s need%s a larger resource size table entry than the game read at the start: the old bytes stay "
             "until a restart.", k ? " " : "", m->hot_held, m->hot_held == 1 ? "" : "s", m->hot_held == 1 ? "s" : "");

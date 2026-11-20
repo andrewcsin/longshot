@@ -218,8 +218,9 @@ text file `longshot_env.txt` with this line, or add it to the file that is there
 HOS_MODS_DEV=1
 ```
 
-In dev mode the game reloads a mod in its `mods` folder when its files change, without a restart and without leaving
-the place you are testing ([dev mode](dev.md)). Players never need it, and it changes nothing a mod may do.
+The game reloads a mod in its `mods` folder when its files change, dev mode or not, without a restart and without
+leaving the place you are testing ([hot reload](dev.md)); dev mode adds the overlay, Shift+F8 to reload and your
+`log.debug` lines. Players never need it, and it changes nothing a mod may do.
 
 **Start the loop.** In `first-mod/`:
 

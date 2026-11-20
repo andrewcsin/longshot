@@ -29,10 +29,11 @@ longshot-mod dev --game /path/to/the/game/folder
 
 Watches the mod's folder; at each change it checks its types (`tsc --noEmit`, with the mod's `tsc`), and copies what a
 package of the mod would hold (`mod.json`, `src/`, your assets: the same files as
-[pack](scripting.md#the-dev-loop)) into the game's `mods` folder, as `mods/<owner>/<name>/`. Start the game with
-`HOS_MODS_DEV=1` ([dev mode](dev.md)) and it reloads the mod by itself: the game walks a folder mod's files every half
-second and reloads it once they have been still for 0.3 s, so the copy is the signal. A module that does not compile, or a type error, is
-printed, and nothing is copied until it is fixed (`--no-types` copies with type errors). Lines of the game's log that name the mod (`logs/longshot_log.txt`:
+[pack](scripting.md#the-dev-loop)) into the game's `mods` folder, as `mods/<owner>/<name>/`. The game reloads the
+mod by itself ([hot reload](dev.md), dev mode or not; `HOS_MODS_DEV=1` adds the overlay): it watches the mods folder
+and reloads a folder mod once its files have been still for 0.3 s, so the copy is the signal. A module that does not
+compile, or a type error, is printed, and nothing is copied until it is fixed (`--no-types` copies with type errors).
+Lines of the game's log that name the mod (`logs/longshot_log.txt`:
 its `log.info` lines, its faults, its reloads) are printed as they come.
 
 | Option | |
@@ -57,7 +58,7 @@ What to know:
   of another mod, or of files that are no mod, at that place is left alone and named.
 - The folder copy wins over a packed `.lsmod` of the same id in the mods folder, which is what development wants.
 - Not there yet: the control bridge's `mod.reload` and `mod.eval` (spec 13), so `dev` cannot ask a running game to
-  reload; it relies on dev mode's watch.
+  reload; it relies on the game's watch of the mods folder.
 
 ## lint
 

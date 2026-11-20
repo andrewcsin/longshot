@@ -31,20 +31,23 @@ static RomfsTable first;                    /* (the start's) */
 static RomfsTable *build = &first;
 static RomfsTable *live = &first;           /* (exchanged with __atomic once counted) */
 static volatile uint32_t live_readers;
-static int counted;                         /* (set before the game's first open, never cleared: romfs_counted) */
+static int counted;                         /* (set before the game's first open, never cleared: romfs_counted; or
+                                               later over an empty table, romfs_counted_late. __atomic) */
 #define RETIRED_MAX 16
 static RomfsTable *retired[RETIRED_MAX];    /* (the builder's thread's alone: publish and reclaim) */
 static int nretired;
 
 /* the live table, counted in (the count first, then the pointer, both sequentially consistent, as the exchange and the
    reclaim's look at the count are) */
-static const RomfsTable *enter(void) {
-    if (!counted) return live;
+static const RomfsTable *enter(int *c) {
+    *c = __atomic_load_n(&counted, __ATOMIC_SEQ_CST);
+    if (!*c) return __atomic_load_n(&live, __ATOMIC_ACQUIRE);
     __atomic_add_fetch(&live_readers, 1, __ATOMIC_SEQ_CST);
     return __atomic_load_n(&live, __ATOMIC_SEQ_CST);
 }
-static void leave(void) {
-    if (counted) __atomic_sub_fetch(&live_readers, 1, __ATOMIC_RELEASE);
+/* (a reader leaves as it entered: one that came in before romfs_counted_late counts nothing out) */
+static void leave(int c) {
+    if (c) __atomic_sub_fetch(&live_readers, 1, __ATOMIC_RELEASE);
 }
 
 static uint64_t key_hash(const char *s) {
@@ -175,10 +178,17 @@ static void table_free(RomfsTable *t) {
     if (t != &first) free(t);
 }
 
-void romfs_counted(void) { counted = 1; }
+void romfs_counted(void) { __atomic_store_n(&counted, 1, __ATOMIC_SEQ_CST); }
+int romfs_counted_late(void) {
+    /* (a reader that entered uncounted may still hold the start's table: that is safe only while it has nothing in it, so
+       freeing it frees nothing a reader reads: a game that started with no mods) */
+    if (first.used || first.cap || live != &first) return __atomic_load_n(&counted, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&counted, 1, __ATOMIC_SEQ_CST);
+    return 1;
+}
 
 int romfs_build_begin(void) {
-    if (!counted || build != live) return 0;   /* (without dev mode no table is replaced: readers do not count) */
+    if (!__atomic_load_n(&counted, __ATOMIC_SEQ_CST) || build != live) return 0;   /* (without dev mode no table is replaced: readers do not count) */
     RomfsTable *t = (RomfsTable *)calloc(1, sizeof *t);
     if (!t) return 0;
     build = t;
@@ -330,17 +340,19 @@ static int resolve_in(const RomfsTable *t, const char *rel, char *out, size_t ca
 }
 
 int hos_romfs_resolve(const char *rel, char *out, size_t cap) {
-    const RomfsTable *t = enter();
+    int c;
+    const RomfsTable *t = enter(&c);
     const int r = resolve_in(t, rel, out, cap);
-    leave();
+    leave(c);
     return r;
 }
 
-const void *romfs_hold(void) { return enter(); }
+static _Thread_local int hold_counted;   /* (one hold at a time per thread) */
+const void *romfs_hold(void) { return enter(&hold_counted); }
 int romfs_hold_resolve(const void *held, const char *rel, char *out, size_t cap) {
     return resolve_in((const RomfsTable *)held, rel, out, cap);
 }
-void romfs_release(void) { leave(); }
+void romfs_release(void) { leave(hold_counted); }
 
 int hos_romfs_file(const char *rel, char *out, size_t cap) {
     char key[MAX_PATH];
@@ -351,7 +363,8 @@ int hos_romfs_file(const char *rel, char *out, size_t cap) {
         snprintf(out, cap, "%s", serve_as[s].host);
         return 1;
     }
-    const RomfsTable *t = enter();
+    int c;
+    const RomfsTable *t = enter(&c);
     const RomfsPath *p = t->used ? find_in(t, key) : NULL;
     const RomfsCopy *top = p ? romfs_top(p) : NULL;
     int r = 0;
@@ -359,14 +372,15 @@ int hos_romfs_file(const char *rel, char *out, size_t cap) {
         snprintf(out, cap, "%s", p->made ? p->made : top->host);
         r = 1;
     }
-    leave();
+    leave(c);
     return r;
 }
 
 int hos_romfs_dir_extras(const char *rel, const char *base_dir, void (*fn)(void *, const char *, int, uint64_t), void *arg) {
-    const RomfsTable *t = enter();
+    int c;
+    const RomfsTable *t = enter(&c);
     if (!t->used) {
-        leave();
+        leave(c);
         return 0;
     }
     char prefix[MAX_PATH];
@@ -390,6 +404,6 @@ int hos_romfs_dir_extras(const char *rel, const char *base_dir, void (*fn)(void 
         fn(arg, real, p->is_dir, top->size);   /* (fn copies what it keeps: the table may be replaced once this returns) */
         n++;
     }
-    leave();
+    leave(c);
     return n;
 }

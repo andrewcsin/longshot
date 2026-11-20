@@ -102,6 +102,19 @@
      settingset <id> <k> <json>   modrt_setting_set, as the player: "settingset 0|1"
      reload <id>                  modrt_dev_request (HOS_MODS_DEV=1 in the environment): "reload 0|1"
 
+   Hot reload (host/modapi/watch.c over host/mod_watch.c, the system's notices of a real folder; tests/test_modrt.py
+   check_watch):
+
+     watchstart <root> <list>     modrt_watch_start: "watchstart 0|1"; what it hands over at the acquire phase is printed
+                                  "changed <list> <root> <folder>..." (the folders whose files the start serves)
+     watchcontent <folder> <0|1>  modrt_watch_content (a content module's: 1)
+     watchstats                   "watchstats <root_notify> <list_notify> <dirs> <notices> <wakeups> <bytes> <folders>"
+     echo <word>                  the word printed (a mark between steps)
+     sleep <ms>                   the test waits, frames not stepped (the watching thread's quiet time passes)
+     hothold <0|1>                modrt_hot_hold: the co-op room's hold
+     confined <0|1>               modrt_confined_hook: whether the process is confined (host/hos_main.c's, of the sandbox)
+     added <id>                   modrt_added: "added <r>"; gone <id>: modrt_gone; pkgchanged <id>: "pkgchanged <r>"
+
    The unsafe tier (host/modapi/memory.c and hooks.c, over this file's fake guest memory, RomFS and site slots in place of
    host/hos_mem.c, host/romfs_layers.c and host/game/modsites.c; tests/test_modrt.py check_unsafe):
 
@@ -140,6 +153,7 @@
 #include "modapi/ui.h"
 #include "modapi/system_mods.h"   /* (ModRtSystemMod: the table type this test fills) */
 #include "game/actors.h"
+#include "mod_watch.h"   /* (ModWatchStats: watchstats) */
 #include "game/flags.h"
 #include "modapi/together.h"
 #include "modapi/audio_mix.h"
@@ -863,6 +877,18 @@ static void step(void) {
     modrt_world_frame_end();
 }
 
+/* (hot reload) the sandbox as host/hos_main.c tells the loader of it: "confined <0|1>" */
+static int sandbox_says;
+static int sandbox_hook(void) { return sandbox_says; }
+
+/* (hot reload) what the watch hands over at the acquire phase, printed */
+static void watch_changed(int list, int root, const char *const *roots, int n) {
+    printf("changed %d %d", list, root);
+    for (int i = 0; i < n; i++) printf(" %s", roots[i]);
+    printf("\n");
+    fflush(stdout);
+}
+
 static const char *dash(const char *s) { return s && strcmp(s, "-") ? s : NULL; }
 
 /* (longshot) the system mods' table this test trusts (host/modapi/system.c, built with -DMODRT_SYSTEM_TEST): "systrust" adds a
@@ -1201,6 +1227,41 @@ int main(void) {
             printf("\n");
         } else if (!strcmp(c, "reload") && argc == 2) {
             printf("reload %d\n", modrt_dev_request(argv[1]));
+        } else if (!strcmp(c, "watchstart") && argc == 3) {
+            printf("watchstart %d\n", modrt_watch_start(argv[1], argv[2], watch_changed, NULL));
+        } else if (!strcmp(c, "watchcontent") && argc == 3) {
+            modrt_watch_content(argv[1], atoi(argv[2]));
+        } else if (!strcmp(c, "watchstats") && argc == 1) {
+            ModWatchStats st;
+            int nf = 0;
+            modrt_watch_stats(&st, &nf);
+            printf("watchstats %d %d %d %lld %lld %zu %d\n", st.root_notify, st.list_notify, st.dirs, (long long)st.notices,
+                   (long long)st.wakeups, st.bytes, nf);
+        } else if (!strcmp(c, "sleep") && argc == 2) {
+            const long ms = atol(argv[1]);
+            struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+            nanosleep(&ts, NULL);
+        } else if (!strcmp(c, "echo") && argc == 2) {   /* echo <word>: a mark in the output */
+            printf("%s\n", argv[1]);
+        } else if (!strcmp(c, "mkdirs") && argc == 2) {   /* mkdirs <path>: the folder and those above it made */
+            char path[1024];
+            snprintf(path, sizeof path, "%s", argv[1]);
+            for (char *p = path + 1; *p; p++)
+                if (*p == '/') *p = 0, mkdir(path, 0755), *p = '/';
+            mkdir(path, 0755);
+        } else if (!strcmp(c, "rename") && argc == 3) {
+            printf("rename %d\n", rename(argv[1], argv[2]) == 0);
+        } else if (!strcmp(c, "confined") && argc == 2) {   /* confined <0|1>: what host/hos_main.c's hook says of the sandbox */
+            sandbox_says = atoi(argv[1]);
+            modrt_confined_hook(sandbox_hook);
+        } else if (!strcmp(c, "hothold") && argc == 2) {
+            modrt_hot_hold(atoi(argv[1]));
+        } else if (!strcmp(c, "added") && argc == 2) {
+            printf("added %d\n", modrt_added(argv[1]));
+        } else if (!strcmp(c, "gone") && argc == 2) {
+            modrt_gone(argv[1]);
+        } else if (!strcmp(c, "pkgchanged") && argc == 2) {
+            printf("pkgchanged %d\n", modrt_package_changed(argv[1]));
         } else if (!strcmp(c, "user") && argc == 2) {
             snprintf(user_dir, sizeof user_dir, "%s", argv[1]);
             hos_user_dir = user_dir;

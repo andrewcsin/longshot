@@ -303,7 +303,8 @@ int main(int argc, char **argv) {
         lsapi_grant_state st;
         o.has_key = true, o.key = S("content-key");
         CHECK(lsapi_impl_items_grant(&ctx_a, S("a/one:Rupee7"), &o, &st) == LSAPI_OK && st == LSAPI_GRANT_STATE_QUEUED);
-        CHECK(strstr(modrt_items_format(&(size_t){0}), "a/one Obj_M11111111_Rupee7 content-key") != NULL);
+        /* (key_escape: "-" alone is the empty key, so a key's "-" is written %2D) */
+        CHECK(strstr(modrt_items_format(&(size_t){0}), "a/one Obj_M11111111_Rupee7 content%2Dkey") != NULL);
     }
 
     /* a line of every kind reads back */

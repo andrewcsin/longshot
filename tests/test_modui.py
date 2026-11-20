@@ -123,7 +123,7 @@ def source_checks():
           "gpu/vk/vk_menu.cpp: menu_tick does not let the mods' UI take its keys first")
     check("if (host && host->take_text && (editing || !modui_owns_text()))" in tick,
           "gpu/vk/vk_menu.cpp: the menu takes the text a mod's field is being typed into")
-    record = block(menu, "void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {")
+    record = block(menu, "void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h, int colour_vision) {")
     check("if (!start && !fps && !open && !mods) {" in record and
           record.index("modui_draw(c, open);") < record.index("if (open) draw_menu(c);"),
           "gpu/vk/vk_menu.cpp: menu_record draws for the mods' UI with nothing to show, or over the menu")

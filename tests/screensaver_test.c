@@ -132,6 +132,13 @@ static BOOL TrackMouseEvent(TRACKMOUSEEVENT *t) { (void)t; unexpected(); return 
 static HWND GetCapture(void) { unexpected(); return NULL; }
 static BOOL ReleaseCapture(void) { unexpected(); return FALSE; }
 static void menu_press(HWND w, LPARAM lp, LONG bit) { (void)w; (void)lp; (void)bit; unexpected(); }
+/* (host/display.c: a mod's window under the pointer takes its clicks, and the renderer hands over the mods' UI rects; neither
+   here) */
+static int mod_window_at(HWND w, LPARAM lp) { (void)w; (void)lp; return 0; }
+static void mod_window_press(HWND w, LPARAM lp, LONG bit) { (void)w; (void)lp; (void)bit; unexpected(); }
+typedef struct { int n; } HosUiRects;
+static HosUiRects ui_rects;
+static void hos_ui_rects_set(HosUiRects *r, uintptr_t wp, intptr_t lp) { (void)r; (void)wp; (void)lp; unexpected(); }
 static void menu_mouse(HWND w, int open, int opened_by_escape) { (void)w; (void)open; (void)opened_by_escape; unexpected(); }
 /* (the game's own menus take the mouse while one of them is shown (host/oot_menu.c); never here either) */
 typedef int64_t LONG64;

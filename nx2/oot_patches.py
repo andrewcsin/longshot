@@ -829,7 +829,7 @@ def _function(s, head_text):
 BOUNDS_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_BOUNDS, host/oot_bounds.c) */\n"
 BOUNDS_NATIVE_HEAD = "void f_80ba37a0(Ctx *__restrict A64_NOESC c) {\n"
 BOUNDS_NATIVE_CALL = "    if (hos_bounds_80ba37a0(c, f_80ba37a0)) return;"
-BOUNDS_NATIVE_DECL = ("extern int hos_bounds_80ba37a0(Ctx *c, A64Fn lifted);\n"
+BOUNDS_NATIVE_DECL = ("extern int hos_bounds_80ba37a0(Ctx *A64_NOESC c, A64Fn lifted);\n"
                       "void f_80ba37a0(Ctx *__restrict A64_NOESC c);\n")   # (split_giants.py cuts it into pieces)
 
 
@@ -856,7 +856,7 @@ def patch_bounds_native(s, head_text=BOUNDS_NATIVE_HEAD, call=BOUNDS_NATIVE_CALL
 BOUNDS_SPHERE_SPLICE = False
 BOUNDS_SPHERE_HEAD = "void f_800a8000(Ctx *__restrict A64_NOESC c) {\n"
 BOUNDS_SPHERE_CALL = "    if (hos_bounds_800a8000(c, f_800a8000)) return;"
-BOUNDS_SPHERE_DECL = ("extern int hos_bounds_800a8000(Ctx *c, A64Fn lifted);\n"
+BOUNDS_SPHERE_DECL = ("extern int hos_bounds_800a8000(Ctx *A64_NOESC c, A64Fn lifted);\n"
                       "void f_800a8000(Ctx *__restrict A64_NOESC c);\n")
 
 
@@ -866,7 +866,7 @@ BOUNDS_ROT_HEAD = "void f_80021ca0(Ctx *__restrict A64_NOESC c) {\n"
 BOUNDS_ROT = (("L_800232c0", "    { const int _h = hos_bounds_80021ca0_rot(c); if (_h == 1) goto L_80023870; if (_h == 2) goto L_80023890; }"),
               ("L_80023870", "    hos_bounds_80021ca0_rot_exit(c, 1);"),
               ("L_80023890", "    hos_bounds_80021ca0_rot_exit(c, 2);"))
-BOUNDS_ROT_DECL = "extern int hos_bounds_80021ca0_rot(Ctx *c);\nextern void hos_bounds_80021ca0_rot_exit(Ctx *c, int at);\n"
+BOUNDS_ROT_DECL = "extern int hos_bounds_80021ca0_rot(Ctx *A64_NOESC c);\nextern void hos_bounds_80021ca0_rot_exit(Ctx *A64_NOESC c, int at);\n"
 
 
 def patch_bounds_rot(s):

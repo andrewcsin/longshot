@@ -47,8 +47,8 @@ def check_patches():
     body = out[at + len(oot_patches.BOUNDS_NATIVE_HEAD):]
     assert body.startswith(oot_patches.BOUNDS_NATIVE_CALL + oot_patches.BOUNDS_NATIVE_TAG), "the hook is not the first statement"
     assert out.count("hos_bounds_80ba37a0(c, f_80ba37a0)") == 1 and out.count(oot_patches.BOUNDS_NATIVE_DECL) == 1
-    assert out.index(oot_patches.BOUNDS_NATIVE_DECL) < out.index("void f_80ba3700("), "the declaration is not before the code"
-    for other in ("void f_80ba3700(", "void f_80ba6d80("):
+    assert out.index(oot_patches.BOUNDS_NATIVE_DECL) < out.index("void f_80ba3700(Ctx *__restrict A64_NOESC c) {"), "the declaration is not before the code"
+    for other in ("void f_80ba3700(Ctx *__restrict A64_NOESC c) {", "void f_80ba6d80(Ctx *__restrict A64_NOESC c) {"):
         start = out.index(other)
         end = out.find("\nvoid f_", start + 1)
         assert "hos_bounds" not in out[start:end if end > 0 else len(out)], other

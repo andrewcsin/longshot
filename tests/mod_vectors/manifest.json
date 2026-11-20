@@ -2420,7 +2420,23 @@
    }
   },
   {
-   "name": "a content module that is not a .js or .mjs file",
+   "name": "a TypeScript content module, which the game compiles as it loads it",
+   "valid": true,
+   "manifest": {
+    "id": "mooki/new-things",
+    "name": "New Things",
+    "version": "1.0.0",
+    "api": "0.1",
+    "runtime": "js",
+    "multiplayer": "all",
+    "content": "src/content.ts",
+    "permissions": [
+     "content.add"
+    ]
+   }
+  },
+  {
+   "name": "a content module that is not a .js, .mjs, .ts, .tsx or .mts file",
    "valid": false,
    "field": "content",
    "manifest": {
@@ -2430,7 +2446,7 @@
     "api": "0.1",
     "runtime": "js",
     "multiplayer": "all",
-    "content": "content.ts",
+    "content": "content.jsx",
     "permissions": [
      "content.add"
     ]

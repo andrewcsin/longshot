@@ -2,7 +2,10 @@
    corner of its 16:9 canvas moved out (or in) to the screen's, as a layout made for that shape would place it; panes
    spanning the canvas drawn the screen's width. The pane planner is ozwaldorf's ("Extended" ultrawide menus,
    https://github.com/NotRexed/Hookshot/pull/2843), here for the HUD's layouts on every shape, by
-   default, both ways and up and down; the menus are not moved (on a narrower screen they are drawn smaller to fit).
+   default, both ways and up and down. The menus are not moved (on a narrower screen they are drawn smaller to fit), except
+   with the Ultrawide menus row at Extended (HOS_OPT_WIDE_MENUS, 73) on a wider screen: their layouts are planned as the
+   HUD's are, by the screen's whole extra width, with the pause menu's pages spaced wider apart and its background drawn in
+   three pieces (hos_wide_ui_bg), and the lists kept at the screen's width widened as they are built (hos_wide_ui_built).
 
    The game's 2D layouts keep their panes in an array (the layout's +0x100, 0xb0 bytes each). f_8154cab0 makes a pane's
    final 3x4 transform (+0x28, the translation at +0x4c) from its own position, scale and rotation and its parent's
@@ -54,10 +57,10 @@ static const float EDGE_TOL = 40.0f;        /* (a pane within this of both edges
 static const float SIDE = 1100.0f;          /* (a group centred further out than this sits at a side) */
 static const float CROSS = 0.25f;           /* (a pane with less than this share across the centre belongs to one side) */
 static const float SIZE_CAP = 960.0f;       /* (wider panes count by their origin only: glows, hit boxes, backdrops) */
+static const float PAGE_STRIDE = 4280.0f;   /* (the pause menu's pages along their strips) */
 
 volatile uint32_t hos_wide_ui_force;   /* (read by nx2/oot_wide.py's site in f_8154caa0) */
 static volatile int ui_on;
-static volatile int ui_world;   /* (the frames draw the world: not a menu's, the map page's, a loading screen's or a movie's; HOS_OPT_WORLD_DRAWN) */
 
 /* Every 2D screen not kept whole (nx2/oot_wide.py HUD) draws with the UI projection's across and up rows times hos_ui_qx,
    hos_ui_qy (0 before the first present: hos_wide_squeeze across then). The HUD's layouts, by their root layout's name
@@ -67,6 +70,11 @@ static volatile int ui_world;   /* (the frames draw the world: not a menu's, the
    fit the screen's width */
 volatile float hos_ui_qx, hos_ui_qy;
 static volatile float ui_ex, ui_ey, ui_wx = 1.0f, ui_fit = 1.0f;
+/* The menus on a wider screen with the Ultrawide menus row at Extended (HOS_OPT_WIDE_MENUS): their layouts are placed as the
+   HUD's, ui_mex canvas units a side pane moves out (the screen's whole extra half width), ui_mwx a spanning pane's width factor */
+static volatile float ui_mex, ui_mwx = 1.0f;
+static volatile int ui_menus;
+static volatile int ui_world;   /* (the frames draw the world: not a menu's, the map page's, a loading screen's or a movie's; HOS_OPT_WORLD_DRAWN) */
 /* (the loading fade's pane that spans its canvas, drawn the whole picture: ui_fill_x wider (a wider screen, its layout in the
    middle 16:9), ui_fill_y taller (a narrower one, its layout at the HUD's size). Longshot #82,
    https://github.com/NotRexed/Hookshot/issues/2220: in the centred Ultrawide menus modes the fade covered the middle 16:9
@@ -85,14 +93,16 @@ static volatile int fade_planned, fade_icon_planned;
    again. The game's threads write their panes; the plan reads them all */
 typedef struct {
     uint64_t key, parent, layout, lname, pname;   /* (lname, pname: its layout's name and its own, guest strings) */
-    float x0, x1, ox, plan, moved, pushed;
+    float x0, x1, ox, plan, space, moved, pushed;   /* (space: how far its page moves along a pause menu strip) */
     float y0, y1, oy, plany, movedy, pushedy;   /* (the same up and down: y up, as the canvas) */
+    float size_game, size_set;   /* (a list's own width: the game's, and the wider one written over it) */
     float wide;            /* (its drawn width times this: 0 or 1, as the game draws it) */
     float tall;            /* (its drawn height times this, the same) */
     float from;            /* (its parent's ox when it was placed, NAN if its parent was not noted: its place in it) */
     uint32_t type;
     uint16_t lkind, rule;  /* (its layout's kind and its own rule, by name: LK_ and RULE_ below) */
     uint32_t in_hud;       /* (its root layout is the HUD's, by name: as the plan last saw it) */
+    uint32_t in_menu;      /* (its root layout is a menu's and the menus are placed: Extended) */
     uint8_t hud, whole;    /* (its own layout is one of HUD_LAYOUTS; one drawn over the whole picture, never made smaller) */
     uint8_t fade;          /* (its layout is the loading fade's) */
     uint8_t tree;          /* (the panes made from it are noted: a HUD tree's or the loading fade's) */
@@ -168,14 +178,19 @@ static Node *node_take(uint64_t key) {
 
 /* ---- names: the layouts and panes the ultrawide UI romfs mod's rules.py and menu.py treat by hand ---- */
 
-enum { LK_PLAIN, LK_WORLD, LK_WHOLE, LK_HELD };   /* (a layout placed by code from the world; on a screen kept whole; held) */
-enum { RULE_NONE, RULE_KEEP, RULE_KEEP_LOOK, RULE_WIDEN, RULE_LEFT, RULE_RIGHT, RULE_SLIDE, RULE_KEEP_ORIGIN, RULE_HELD_RIGHT };
+enum { LK_PLAIN, LK_WORLD, LK_WHOLE, LK_HELD, LK_PAGE, LK_CANVAS };   /* (a layout placed by code from the world; on a screen kept
+                                                                        whole; held; a pause page: by hand; its own canvas) */
+enum { RULE_NONE, RULE_KEEP, RULE_KEEP_LOOK, RULE_WIDEN, RULE_LEFT, RULE_RIGHT, RULE_SLIDE, RULE_KEEP_ORIGIN, RULE_HELD_RIGHT,
+       RULE_KEEP_WIDE, RULE_GROW, RULE_KEEP_TAB, RULE_STRIP, RULE_PAGES, RULE_SPLIT };
        /* (RULE_SLIDE: a pane the game slides in from beside its parent, planned where it comes to rest. RULE_HELD_RIGHT: a
           held layout's group at its canvas's right edge, moved in to the screen's right side where the HUD's canvas is
           wider than the screen (ui_ex < 0: 16:10 and narrower), so it keeps 16:9's distance from it; on a wider screen held
-          beside its box with the rest) */
+          beside its box with the rest. The menus' (Extended): a strip of pages; a pane in one whose children are its pages'
+          too; the pages' background, drawn in pieces) */
 
 static const char *const WORLD_LAYOUTS[] = {"PlayerStatus3D_00", "Pointer_00", "BalloonMessage_00"};
+static const char *const PAGE_LAYOUTS[] = {"PaCollectMenu_00", "PaItemMenu_00", "PaEquipmentMenu_00"};
+static const char *const CANVAS_LAYOUTS[] = {"PaSystemMenu_00"};
 /* (layouts of screens nx2/oot_wide.py keeps whole (KEEP_VTABLES): their canvas already spans the screen, so nothing in
    them moves or widens. The item wheel's background picture widened to 5160 units mapped its capture over 3840 / 5160
    of the screen, black at the sides) */
@@ -191,15 +206,50 @@ static const char *const HELD_LAYOUTS[] = {"MessageDialog_00"};
    over the whole screen: the fades and the system overlay, kept whole by their screens) */
 static const char *const HUD_LAYOUTS[] = {"PlayerStatus_00", "Location_00", "MapMenu_00", "Talk_00", "MessageLog_01", "PlayerStatus3D_00",
                                           "Pointer_00", "BalloonMessage_00"};
-static const char *const FULL_LAYOUTS[] = {"LoadingFade_00", "SystemOverlay_00"};
+static const char *const FULL_LAYOUTS[] = {"LoadingFade_00"};
 typedef struct { const char *layout, *pane; uint16_t rule; } PaneRule;
 static const PaneRule RULES[] = {
     /* (the HUD: the left gauges are moved by name, their group stays where the pause menu places part of it) */
     {"PlayerStatus_00", "N_ScaleL_00", RULE_KEEP_LOOK}, {"PlayerStatus_00", "N_ScaleL_01", RULE_KEEP_LOOK},
     {"PlayerStatus_00", "Pa_HeartGauge_00", RULE_LEFT}, {"PlayerStatus_00", "Pa_MpGauge_00", RULE_LEFT},
     {"PlayerStatus_00", "Pa_AgonyStone_00", RULE_LEFT},
-    /* (the Map page slides 20 to 80 units as it changes: planned at rest) */
+    /* (the pause menu: the page strips and the item preview's panels by hand. The game view's fades while a page changes,
+       a capture each and the picture drawing it, kept at their size: a capture's wider transform does not widen what it
+       captures, so its picture grown drew the same view 1.8 times as wide) */
+    {"PlusMenu_00", "N_MenuChange_00", RULE_STRIP}, {"PlusMenu_00", "N_MenuChange_01", RULE_STRIP},
+    {"PlusMenu_00", "N_DreamInfo_00", RULE_PAGES}, {"PlusMenu_00", "P_MenuBg_00", RULE_SPLIT},
+    {"PlusMenu_00", "N_3DFade_00", RULE_KEEP}, {"PlusMenu_00", "C_3DFade_00", RULE_KEEP},
+    {"PlusMenu_00", "C_3DFade_01", RULE_KEEP}, {"PlusMenu_00", "P_3DFade_01", RULE_KEEP},
+    {"PlusMenu_00", "P_3DFade_02", RULE_KEEP}, {"PlusMenu_00", "P_InfoBg_00", RULE_GROW},
+    {"PlusMenu_00", "P_InfoBg_01", RULE_GROW}, {"PlusMenu_00", "P_InfoBg_02", RULE_GROW},
+    {"PlusMenu_00", "P_InfoBg_03", RULE_RIGHT}, {"PlusMenu_00", "P_MenuBgAmiibo_00", RULE_LEFT},
+    {"PlusMenu_00", "P_MenuBgArrow_00", RULE_LEFT}, {"PlusMenu_00", "P_SystemBg_00", RULE_LEFT},
+    {"PaCollectMenu_00", "N_ItemAll_00", RULE_RIGHT}, {"PaCollectMenu_00", "N_Arrow_00", RULE_RIGHT},
+    {"PaItemMenu_00", "N_ItemAll_00", RULE_LEFT}, {"PaItemMenu_00", "N_Arrow_00", RULE_LEFT},
+    {"PaEquipmentMenu_00", "Pa_HeadEquip_00", RULE_LEFT}, {"PaEquipmentMenu_00", "Pa_HeadEquip_01", RULE_LEFT},
+    {"PaEquipmentMenu_00", "Pa_HeadEquip_02", RULE_LEFT}, {"PaEquipmentMenu_00", "Pa_HeadEquip_03", RULE_LEFT},
+    {"PaEquipmentMenu_00", "Pa_FootEquip_00", RULE_LEFT}, {"PaEquipmentMenu_00", "Pa_FootEquip_01", RULE_LEFT},
+    {"PaEquipmentMenu_00", "P_AmiiboIcon_00", RULE_LEFT}, {"PaEquipmentMenu_00", "N_Arrow_00", RULE_LEFT},
+    {"PaEquipmentMenu_00", "Pa_Epuipment_00", RULE_RIGHT}, {"PaEquipmentMenu_00", "Pa_Epuipment_01", RULE_RIGHT},
+    {"PaEquipmentMenu_00", "Pa_Epuipment_02", RULE_RIGHT}, {"PaEquipmentMenu_00", "Pa_Epuipment_03", RULE_RIGHT},
+    {"PaEquipmentMenu_00", "Pa_Epuipment_04", RULE_RIGHT}, {"PaEquipmentMenu_00", "Pa_Epuipment_05", RULE_RIGHT},
+    {"PaEquipmentMenu_00", "Pa_Epuipment_06", RULE_RIGHT}, {"PaEquipmentMenu_00", "Pa_Epuipment_07", RULE_RIGHT},
+    {"PaEquipmentMenu_00", "Pa_Epuipment_08", RULE_RIGHT}, {"PaEquipmentMenu_00", "N_Arrow_01", RULE_RIGHT},
+    /* (the System page's controls sheet, right of the centre: labels on both sides of the controller, its backdrop to the
+       canvas's right edge. The mod never looks into a part off the origin: kept whole) */
+    {"PaSystemMenu_00", "Pa_SystemController_00", RULE_KEEP},
+    /* (the item quick select's carousel: its items scroll through the whole canvas, kept together) */
+    {"PaShortCutSlideList_00", "N_SlideList_00", RULE_KEEP_WIDE},   /* (its own width: where its items are cut off) */
+    /* (an illustrated board, kept whole; a backdrop and the area name's frame corners to the screen's width) */
+    {"ImportantMenu_01", "W_Window_00", RULE_KEEP}, {"ChallengeMenu_01", "P_TapestryMask_00", RULE_WIDEN},
+    /* (the Threads of Time and Map pages slide 20 to 80 units as they change: planned at rest, else their vignettes span
+       the canvas, and are widened, only at rest) */
+    {"ChallengeMenu_01", "N_In_00", RULE_SLIDE},
     {"MapMenu_00", "N_MenuIn_00", RULE_SLIDE}, {"MapMenu_00", "N_InChallenge_00", RULE_SLIDE},
+    {"MapMenu_00", "T_MapTitle_00", RULE_KEEP_TAB}, {"MapMenu_00", "P_PicField_00", RULE_KEEP_TAB},
+    {"MapMenu_00", "N_Field_01", RULE_KEEP_TAB}, {"MapMenu_00", "Pa_Guide_01", RULE_KEEP_TAB},
+    /* (the dungeon map page's floor list at its left and its key, compass and map icons at its right: beside the map, as the title is) */
+    {"MapMenu_00", "N_FloorTab_00", RULE_KEEP_TAB}, {"MapMenu_00", "N_ItemIcon_00", RULE_KEEP_TAB},
     /* (the map's icons, placed by code over the map, and the world map, wider than the screen with its location panels on
        it: kept whole with the map under them) */
     /* (MapMenu_00 is also the HUD's minimap: there the icons' group sits over the minimap and moves out with it. At the
@@ -241,11 +291,16 @@ static void classify(Node *n, uint64_t pane, uint64_t layout) {
     const uint64_t pname = names && pane >= base ? recomp_load64(NULL, names + (pane - base) / PANE_SIZE * 8) : 0;
 #define COUNT(a) (int)(sizeof a / sizeof a[0])
     n->lkind = guest_in(lname, WORLD_LAYOUTS, COUNT(WORLD_LAYOUTS)) ? LK_WORLD
+             : guest_in(lname, PAGE_LAYOUTS, COUNT(PAGE_LAYOUTS)) ? LK_PAGE
+             : guest_in(lname, CANVAS_LAYOUTS, COUNT(CANVAS_LAYOUTS)) ? LK_CANVAS
              : guest_in(lname, WHOLE_LAYOUTS, COUNT(WHOLE_LAYOUTS)) ? LK_WHOLE
              : guest_in(lname, HELD_LAYOUTS, COUNT(HELD_LAYOUTS)) ? LK_HELD : LK_PLAIN;
     n->lname = lname, n->pname = pname, n->rule = RULE_NONE;
     n->hud = (uint8_t)guest_in(lname, HUD_LAYOUTS, COUNT(HUD_LAYOUTS));
-    n->whole = (uint8_t)(n->lkind == LK_WHOLE || guest_in(lname, FULL_LAYOUTS, COUNT(FULL_LAYOUTS)));
+    /* (the system overlay: its screen is kept whole, but with the menus placed (Extended) it is squeezed and its layout, the system
+       menus' header and buttons and the item quick select's background, is planned as a menu's) */
+    n->whole = (uint8_t)(n->lkind == LK_WHOLE || guest_in(lname, FULL_LAYOUTS, COUNT(FULL_LAYOUTS)) ||
+                         (!ui_menus && guest_is(lname, "SystemOverlay_00")));
     n->fade = (uint8_t)guest_is(lname, "LoadingFade_00");
     for (int i = 0; i < COUNT(RULES) && pname; i++)
         if (guest_is(lname, RULES[i].layout) && guest_is(pname, RULES[i].pane)) n->rule = RULES[i].rule;
@@ -277,6 +332,9 @@ static void decided(const Node *n, float plan, float widen, float plany) {
 /* ---- the plan: the presenting thread, once a present ---- */
 
 static int32_t first_child[NODES], next_sibling[NODES], parent_of[NODES];
+static float space_new[NODES];
+static float scissor_move[NODES];   /* (a scissor: how far what is in it moves, one way; scissor_mixed: both ways) */
+static uint8_t scissor_mixed[NODES];
 static float ext_lo[NODES], ext_hi[NODES], plan_new[NODES], wide_new[NODES], tall_new[NODES], plany_new[NODES];
 static float ext_ylo[NODES], ext_yhi[NODES];
 static uint8_t ext_ydone[NODES], as_menu_new[NODES];
@@ -297,7 +355,14 @@ static int alive(const Node *n) {
     return n->key >= base && (n->key - base) % PANE_SIZE == 0 && (n->key - base) / PANE_SIZE < count;
 }
 
-/* How far a pane is from its place at rest: a sliding pane where its parent is, what is in it with it. The plan is the same throughout a slide.
+/* A page's own canvas: its root, the pane whose parent is in another layout */
+static int canvas_root(int i) {
+    const Node *n = &nodes[i];
+    return n->lkind == LK_CANVAS && parent_of[i] >= 0 && nodes[parent_of[i]].layout != n->layout;
+}
+
+/* How far a pane is from its place at rest: a page's canvas root at the canvas's origin (the strip sliding it in, or a
+   page away), a sliding pane where its parent is, what is in them with them. The plan is the same throughout a slide.
    Each pane counts from its parent as they were when it was placed: the game's threads place a frame's panes while the
    plan reads them, and a page root from one frame with its panes from the last put them a frame's slide apart */
 static float rest_of(int i, int depth) {
@@ -305,7 +370,8 @@ static float rest_of(int i, int depth) {
     const Node *n = &nodes[i];
     const int p = parent_of[i];
     float at = n->ox;   /* (its place at rest) */
-    if (p >= 0) {
+    if (canvas_root(i)) at = 0.0f;
+    else if (p >= 0) {
         const float up = nodes[p].ox - rest_of(p, depth + 1);
         at = n->rule == RULE_SLIDE ? up : up + n->ox - (isnan(n->from) ? nodes[p].ox : n->from);
     }
@@ -344,12 +410,12 @@ static int in_tab(uint64_t layout) {
     return 0;
 }
 
-static void push(int i, int side) { plan_new[i] = (float)side * ui_ex; }
+static void push(int i, int side) { plan_new[i] = (float)side * (nodes[i].in_menu ? ui_mex : ui_ex); }
 
 /* A pane spanning the canvas: drawn the screen's width; what is in it is placed as usual */
 static void widen(int i, int depth) {
     const float mid = (nodes[i].x0 + nodes[i].x1) * 0.5f - rest[i];
-    if (drawn(&nodes[i]) && mid * mid < 1.0f) wide_new[i] = ui_wx;
+    if (drawn(&nodes[i]) && mid * mid < 1.0f) wide_new[i] = nodes[i].in_menu ? ui_mwx : ui_wx;
     visit(i, depth + 1);
 }
 
@@ -362,7 +428,12 @@ static void visit(int p, int depth) {
     for (int c = first_child[p]; c >= 0; c = next_sibling[c]) {
         const Node *n = &nodes[c];
         const float ox = n->ox - rest[c], x0 = n->x0 - rest[c], x1 = n->x1 - rest[c];
-        if (n->lkind != LK_PLAIN || n->rule == RULE_KEEP || n->rule == RULE_LEFT || n->rule == RULE_RIGHT)
+        if (n->rule == RULE_KEEP_WIDE) wide_new[c] = ui_mwx;   /* (only in a menu) */
+        if ((n->rule == RULE_KEEP_ORIGIN && n->in_menu && fabsf(ox) < 1.0f) || (n->rule == RULE_KEEP_TAB && in_tab(n->layout)))
+            continue;   /* (the map page's: kept over the map) */
+        if (n->lkind == LK_WORLD || n->lkind == LK_WHOLE || n->lkind == LK_HELD || n->lkind == LK_PAGE || n->rule == RULE_KEEP ||
+            n->rule == RULE_KEEP_WIDE || n->rule == RULE_GROW || n->rule == RULE_LEFT || n->rule == RULE_RIGHT ||
+            n->rule == RULE_STRIP || n->rule == RULE_PAGES || n->rule == RULE_SPLIT)
             continue;   /* (placed by code, by hand, or by name: below) */
         if (n->rule == RULE_KEEP_LOOK) {
             visit(c, depth + 1);
@@ -470,7 +541,8 @@ static void plan(void) {
     FOR_USED(i) {
         first_child[i] = next_sibling[i] = parent_of[i] = -1;
         ext_done[i] = rest_done[i] = ext_ydone[i] = as_menu_new[i] = 0;
-        rest[i] = plan_new[i] = plany_new[i] = 0.0f, wide_new[i] = tall_new[i] = 1.0f;
+        scissor_move[i] = 0.0f, scissor_mixed[i] = 0;
+        rest[i] = plan_new[i] = plany_new[i] = space_new[i] = 0.0f, wide_new[i] = tall_new[i] = 1.0f;
     }
     if (on) {
         FOR_USED(i) {
@@ -488,34 +560,67 @@ static void plan(void) {
             if (nodes[i].key && nodes[i].layout) rest_of(i, 0);
         tab_count = 0;
         FOR_USED(i)
-            /* (the map page: the layout, the HUD's minimap too, puts its icon group at the origin while the frames draw no world) */
-            if (!ui_world && nodes[i].key && nodes[i].layout && nodes[i].rule == RULE_KEEP_ORIGIN && fabsf(nodes[i].ox - rest[i]) < 1.0f &&
-                !in_tab(nodes[i].layout) && tab_count < TAB_LAYOUTS)
-                tab_layouts[tab_count++] = nodes[i].layout;
+            if (nodes[i].key && nodes[i].layout && nodes[i].rule == RULE_KEEP_ORIGIN && fabsf(nodes[i].ox - rest[i]) < 1.0f &&
+                !in_tab(nodes[i].layout) && tab_count < TAB_LAYOUTS) {
+                /* (the map page: the layout, the HUD's minimap too, puts its icon group at the origin while the frames draw no world) */
+                if (!ui_world) tab_layouts[tab_count++] = nodes[i].layout;
+            }
         FOR_USED(i) {   /* (a HUD's pane: its root layout is one of HUD_LAYOUTS, not showing the map page) */
             if (!nodes[i].key || !nodes[i].layout) continue;
             int top = i;
             for (int d = 0; parent_of[top] >= 0 && d < 64; d++) top = parent_of[top];
             as_menu_new[top] = (uint8_t)(nodes[top].hud && in_tab(nodes[top].layout));
             nodes[i].in_hud = (nodes[top].hud && !as_menu_new[top]) || (nodes[top].fade && fade_icon_planned);
+            /* (a menu's pane, Extended: its root is not the HUD's, held, placed from the world or kept whole. The loading fade's layout is: its
+               screen is squeezed with the menus, its icon goes to the screen's corner and its cover spans the screen) */
+            nodes[i].in_menu = ui_menus && !nodes[i].in_hud && (!nodes[top].whole || nodes[top].fade) &&
+                               nodes[top].lkind != LK_HELD && nodes[top].lkind != LK_WORLD && (!nodes[top].hud || as_menu_new[top]);
         }
-        /* (the roots: a HUD layout's root pane, each walked as the canvas's root; the map page's, drawn as a menu's, is not) */
+        /* (the roots: a HUD layout's root pane, each walked as the canvas's root; the map page's, drawn as a menu's, is
+           not, unless the menus are placed (Extended), as the pause menu's) */
         FOR_USED(i)
-            if (nodes[i].key && nodes[i].layout && nodes[i].in_hud && parent_of[i] < 0 && nodes[i].lkind == LK_PLAIN) {
-                /* (the HUD's: the menus are not moved) */
+            if (nodes[i].key && nodes[i].layout && (nodes[i].in_hud || nodes[i].in_menu) && parent_of[i] < 0 &&
+                nodes[i].lkind != LK_WORLD && nodes[i].lkind != LK_WHOLE) {
                 visit(i, 0);
-                if (ui_ey != 0.0f) visit_y(i, 0);
+                if (ui_ey != 0.0f && nodes[i].in_hud) visit_y(i, 0);
             }
-        /* (by name: moved out, unless an ancestor already is) */
+        /* (a page's own canvas, from its root) */
+        FOR_USED(i)
+            if (nodes[i].key && nodes[i].layout && nodes[i].in_menu && canvas_root(i)) visit(i, 0);
+        /* (by name: moved out, unless an ancestor already is; preview panels grown by the screen's extra width) */
         FOR_USED(i) {
             const Node *n = &nodes[i];
-            if (!n->key || !n->layout || !n->in_hud) continue;
+            if (!n->key || !n->layout || !(n->in_hud || n->in_menu)) continue;
+            if (n->rule == RULE_GROW && n->x1 > n->x0) wide_new[i] = (n->x1 - n->x0 + 2.0f * ui_mex) / (n->x1 - n->x0);
             /* (the dungeon's minimap: its icon group at the canvas's origin, the icons in the small map's own places on the right: out with it) */
-            const int icons = n->rule == RULE_KEEP_ORIGIN && fabsf(n->ox - rest[i]) < 1.0f;
+            const int icons = n->rule == RULE_KEEP_ORIGIN && n->in_hud && fabsf(n->ox - rest[i]) < 1.0f;
             if (n->rule != RULE_LEFT && n->rule != RULE_RIGHT && !icons) continue;
             int moved = 0;
             for (int a = parent_of[i], d = 0; a >= 0 && d < 64 && !moved; a = parent_of[a], d++) moved = plan_new[a] != 0.0f;
             if (!moved) push(i, n->rule == RULE_LEFT ? -1 : 1);
+        }
+        /* (a scissor clips what is in it: it moves with its contents, when they move out one way, else they are cut off at its
+           old edge. What is made from it is then moved with it, the contents' own moves left out at their placing) */
+        FOR_USED(i) {
+            if (plan_new[i] == 0.0f) continue;
+            for (int a = parent_of[i], d = 0; a >= 0 && d < 64; a = parent_of[a], d++) {
+                if (plan_new[a] != 0.0f) break;
+                if (nodes[a].type != PANE_TYPE_SCISSOR) continue;
+                if (scissor_move[a] == 0.0f) scissor_move[a] = plan_new[i];
+                else if (scissor_move[a] != plan_new[i]) scissor_mixed[a] = 1;
+                break;
+            }
+        }
+        FOR_USED(i)
+            if (scissor_move[i] != 0.0f && !scissor_mixed[i] && nodes[i].layout && (nodes[i].in_hud || nodes[i].in_menu)) plan_new[i] = scissor_move[i];
+        /* (the pause menu's pages spaced wider: a pane along a strip, or in a pane of one whose children are pages' too, by
+           its page, the nearest to its place along the strip, as menu.py plan_plus_menu) */
+        FOR_USED(i) {
+            const int p = parent_of[i];
+            if (!nodes[i].key || !nodes[i].layout || !nodes[i].in_menu || p < 0) continue;
+            const int s = nodes[p].rule == RULE_STRIP ? p
+                        : nodes[p].rule == RULE_PAGES && parent_of[p] >= 0 && nodes[parent_of[p]].rule == RULE_STRIP ? parent_of[p] : -1;
+            if (s >= 0) space_new[i] = roundf((nodes[i].ox - nodes[s].ox) / PAGE_STRIDE) * 2.0f * ui_mex;
         }
         /* (a held layout's group at the canvas's right edge: in to the screen's side only where that is inside the canvas) */
         if (ui_ex < 0.0f)
@@ -532,11 +637,11 @@ static void plan(void) {
     int changed = 0;
     FOR_USED(i) {
         Node *n = &nodes[i];
-        if (!n->key || (n->plan == plan_new[i] && n->wide == wide_new[i] && n->tall == tall_new[i] && n->plany == plany_new[i] &&
-                        n->as_menu == as_menu_new[i]))
+        if (!n->key || (n->plan == plan_new[i] && n->space == space_new[i] && n->wide == wide_new[i] && n->tall == tall_new[i] &&
+                        n->plany == plany_new[i] && n->as_menu == as_menu_new[i]))
             continue;
         decided(n, plan_new[i], wide_new[i], plany_new[i]);
-        n->plan = plan_new[i], n->wide = wide_new[i], n->tall = tall_new[i], n->plany = plany_new[i], n->as_menu = as_menu_new[i];
+        n->plan = plan_new[i], n->space = space_new[i], n->wide = wide_new[i], n->tall = tall_new[i], n->plany = plany_new[i], n->as_menu = as_menu_new[i];
         changed = 1;
     }
     if (changed && hos_wide_ui_force < 2) hos_wide_ui_force = 2;
@@ -576,13 +681,13 @@ float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r <
 void hos_wide_ui_tick(void) {
     static const char *env;
     static int looked;
-    static float hud_max, hud_full, last[8];
+    static float hud_max, hud_full, last[10];
     if (!looked) {
         looked = 1, env = getenv("HOS_WIDE_UI");
         const char *e = getenv("HOS_WIDE_UI_LOG");
         log_each = e ? atoi(e) : 0;
         hud_max = env_ratio("HOS_HUD_MAX_RATIO", HUD_MAX), hud_full = env_ratio("HOS_HUD_FULL_RATIO", HUD_FULL);
-        for (int i = 0; i < 8; i++) last[i] = NAN;
+        for (int i = 0; i < 10; i++) last[i] = NAN;
     }
     const float r = hos_wide_ratio;
     /* (the HUD's moves: HOS_WIDE_UI when set, else the Insert menu's HUD layout, read at each present so a change shows at
@@ -599,15 +704,32 @@ void hos_wide_ui_tick(void) {
         qx = k * GAME / r, qy = k, fit = r / GAME / k;
         if (hud) ex = CANVAS_HALF * (r / (k * GAME) - 1.0f), ey = CANVAS_HALF_Y * (1.0f / k - 1.0f);
     }
+    /* (the Ultrawide menus row at Extended, on a wider screen: the menus placed as the HUD is, by the whole extra width) */
+    ui_world = rx_option(HOS_OPT_WORLD_DRAWN, 0);   /* (unanswered: not drawn, the map page as before) */
+    const int menus = r > GAME * 1.001f && rx_option(HOS_OPT_WIDE_MENUS, 0) == HOS_WIDE_MENUS_EXTENDED && !(env && *env && env_value_off(env));
+    const float mex = menus ? CANVAS_HALF * (r / GAME - 1.0f) : 0.0f;
+    /* (bit 4, the system overlay's screen, is squeezed with the others where the menus are placed) */
+    extern volatile uint32_t hos_wide_keep_mask;
+    if (menus) hos_wide_keep_mask &= ~0x10u;
     hos_ui_qx = qx, hos_ui_qy = qy;
     const float fill_x = qx > 0.0f && qx < 1.0f ? 1.0f / qx : 1.0f, fill_y = qy > 0.0f && qy < 1.0f ? 1.0f / qy : 1.0f;
-    extern volatile uint32_t hos_wide_keep_mask;   /* (bit 3: the loading fade's screen kept whole, the Full width row) */
+    /* (bit 3: the loading fade's screen kept whole, the Full width row) */
     const int fade_free = !(hos_wide_keep_mask & 8u);
-    const int on = ex != 0.0f || ey != 0.0f || fit != 1.0f || fill_x != 1.0f || fill_y != 1.0f;
-    const float now[8] = {ex, ey, fit, (float)on, r, fill_x, fill_y, (float)fade_free};
+    const int on = ex != 0.0f || ey != 0.0f || fit != 1.0f || fill_x != 1.0f || fill_y != 1.0f || menus;
+    const float now[10] = {ex, ey, fit, (float)on, r, fill_x, fill_y, (float)fade_free, (float)menus, mex};
     if (memcmp(now, last, sizeof now)) {
-        ui_ex = ex, ui_ey = ey, ui_wx = 1.0f + ex / CANVAS_HALF, ui_fit = fit, ui_fill_x = fill_x, ui_fill_y = fill_y, ui_on = on;
+        ui_ex = ex, ui_ey = ey, ui_wx = 1.0f + ex / CANVAS_HALF, ui_fit = fit, ui_fill_x = fill_x, ui_fill_y = fill_y, ui_mex = mex, ui_mwx = 1.0f + mex / CANVAS_HALF, ui_menus = menus, ui_on = on;
         fade_planned = fade_free, fade_icon_planned = fade_free && r > 0.0f && r < GAME * 0.999f;   /* (narrower only) */
+        for (int i = 0; i < NODES; i++) {   /* (the lists' own widths back to the game's) */
+            const Node *n = &nodes[i];
+            if (!n->key || !n->size_set || !alive(n)) continue;
+            uint32_t u;
+            memcpy(&u, &n->size_set, 4);
+            if ((uint32_t)recomp_load32(NULL, n->key + PANE_W) != u) continue;
+            memcpy(&u, &n->size_game, 4);
+            recomp_store32(NULL, n->key + PANE_W, u);
+            recomp_store32(NULL, n->key, (uint32_t)recomp_load32(NULL, n->key) | PANE_DIRTY_RECT);
+        }
         nodes_clear();   /* (every pane placed again, noted afresh) */
         hos_wide_ui_force = 3;   /* (a few frames: the layouts not drawn this frame catch up when they are) */
         log_left = log_each;
@@ -675,13 +797,28 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
     const uint64_t layout = recomp_load64(c, pane + PANE_LAYOUT);
     if (n->layout != layout) classify(n, pane, layout);
     /* (a held layout's panes too, for its groups moved by name; the plan walks none of them) */
-    n->tree = (uint8_t)((n->lkind == LK_PLAIN && (parent || n->hud || n->fade)) || n->lkind == LK_HELD);
+    /* (Extended: a menu's root too, and so every pane made from it) */
+    n->tree = (uint8_t)(((n->lkind == LK_PLAIN || n->lkind == LK_PAGE || n->lkind == LK_CANVAS) &&
+                         (parent || n->hud || n->fade || (ui_menus && !n->whole))) || n->lkind == LK_HELD);
     n->parent = parent, n->layout = layout, n->type = (flags >> 22) & 0xf, n->ox = x, n->from = pn ? pn->ox : NAN;
     n->x0 = x - (ox == 1 ? w * 0.5f : ox == 2 ? w : 0.0f), n->x1 = n->x0 + w;
     n->oy = y, n->y1 = y + (oy == 1 ? h * 0.5f : oy == 2 ? h : 0.0f), n->y0 = n->y1 - h;
     const float side = pushed != 0.0f ? 0.0f : n->plan;   /* (made from a parent moved out: already moved with it) */
-    n->moved = inherited + side, n->pushed = pushed + side;
-    if (side != 0.0f) store_f(c, pane + PANE_X, x + inherited + side);
+    float own = side + n->space;
+    if (n->rule == RULE_STRIP && parent)   /* (a strip: the page it shows, or between, at the wider spacing) */
+        own += (x + inherited - load_f(c, parent + PANE_X)) * (2.0f * ui_mex / PAGE_STRIDE);
+    n->moved = inherited + own, n->pushed = pushed + side;
+    if (own != 0.0f) store_f(c, pane + PANE_X, x + inherited + own);
+    if (n->in_menu && n->wide > 1.0f && (n->type == PANE_TYPE_HOST || n->type == PANE_TYPE_SCISSOR)) {   /* (a menu's list or scissor: its own width,
+                                                                                         which what is in it is cut off at) */
+        const float now = load_f(c, pane + PANE_W);
+        if (now != n->size_set) n->size_game = now;
+        n->size_set = n->size_game * n->wide;
+        if (now != n->size_set) {
+            store_f(c, pane + PANE_W, n->size_set);
+            recomp_store32(c, pane, (uint32_t)recomp_load32(c, pane) | PANE_DIRTY_RECT);
+        }
+    }
     const float up = pushed_y != 0.0f ? 0.0f : n->plany;
     n->movedy = inherited_y + up, n->pushedy = pushed_y + up;
     if (up != 0.0f) store_f(c, pane + PANE_Y, y + inherited_y + up);
@@ -715,7 +852,172 @@ void hos_wide_ui_size(Ctx *c, uint64_t pane) {
     if (!ui_on) return;
     const Node *n = node_find(pane);
     if (!n || n->dead || n->type == PANE_TYPE_CAPTURE) return;   /* (a capture: widened above) */
+    const int own_width = n->in_menu && n->wide > 1.0f && (n->type == PANE_TYPE_HOST || n->type == PANE_TYPE_SCISSOR);   /* (a list: widened above) */
     float v;
-    if (n->wide != 1.0f && n->wide > 0.0f) memcpy(&v, c->vreg[0], 4), v *= n->wide, memcpy(c->vreg[0], &v, 4);
+    if (n->wide != 1.0f && n->wide > 0.0f && !own_width) memcpy(&v, c->vreg[0], 4), v *= n->wide, memcpy(c->vreg[0], &v, 4);
     if (n->tall != 1.0f && n->tall > 0.0f) memcpy(&v, c->vreg[1], 4), v *= n->tall, memcpy(c->vreg[1], &v, 4);
+}
+
+/* A layout's panes just built (f_81545d60 returned, the layout x19): a list kept at the screen's width is widened now. It
+   lays out its items by its width as it opens, before it is first placed: widened only then, its items stayed where the
+   16:9 width put them, one item off the selection, until the selection moved */
+void hos_wide_ui_built(Ctx *c, uint64_t layout) {
+    if (!ui_menus) return;
+    const uint64_t base = recomp_load64(c, layout + LAYOUT_PANES);
+    const uint32_t count = (uint32_t)recomp_load32(c, layout + LAYOUT_COUNT) & 0xffff;
+    for (uint32_t i = 0; base && i < count; i++) {
+        const uint64_t pane = base + (uint64_t)i * PANE_SIZE;
+        if ((((uint32_t)recomp_load32(c, pane + PANE_FLAGS) >> 22) & 0xf) != PANE_TYPE_HOST) continue;
+        Node probe = {0};
+        classify(&probe, pane, layout);
+        if (probe.rule != RULE_KEEP_WIDE) continue;
+        Node *n = node_take(pane);
+        if (!n) return;
+        classify(n, pane, layout);
+        n->layout = layout, n->type = PANE_TYPE_HOST, n->wide = ui_mwx;
+        n->size_game = load_f(c, pane + PANE_W), n->size_set = n->size_game * n->wide;
+        store_f(c, pane + PANE_W, n->size_set);
+    }
+}
+
+/* ---- the pause menu's background in pieces ----
+
+   A picture's draw is made in two steps. f_815505b0 fills a record on its stack (sp + 0x54: its 3x4 matrix by rows at +0x40,
+   the translation the last of each row; its size at +0xb0; each texture's corner coordinates, top left, top right, bottom
+   left, bottom right, at REC_UV, their count in the low bits of +0x630) and packs it into the frame's constants
+   (f_8154f1c0(record, *(info + 0x18), *(info + 0x20)), returning {address, ...} through x8, at sp + 8), which the drawer
+   keeps at +0x48. f_81550720 draws the drawer with them later, its quad from -0.5 to 0.5 of the size across.
+
+   For P_MenuBg_00 the record is packed three times, each with a piece of the picture: its left half (texture and quad) the
+   extra further left, the column at its centre over the 2 x extra between, its right half the extra further right. The
+   drawer keeps the left half's; the other two are drawn just before it, with the drawer's +0x48 set to theirs for each */
+enum { REC_AT = 0x54, REC_OUT = 8, REC_MTX = 0x40, REC_SIZE = 0xb0, REC_TEXTURES = 0x630, SPLITS = 8 };
+static const uint16_t REC_UV[6] = {0xc0, 0x110, 0x150, 0x1a0, 0x1e0, 0x230};   /* (f_8154f510's table at 0x83e80630) */
+static const uint64_t SPLIT_PACK = 0x8154f1c0ull, SPLIT_DRAW = 0x81550720ull;
+static const float QUAD_LEFT = -0.5f;   /* (the quad's left side, in widths from the translation) */
+static const float SPLIT_AT = 0.5f;     /* (the cut, in widths from the picture's left: its centre, the Equipment page's) */
+
+/* A drawer drawn in pieces: the packed constants of the two drawn before its own (seq odd while they are written) */
+typedef struct { uint64_t drawer; uint32_t seq; uint64_t out[2][3]; } Split;
+static Split splits[SPLITS];
+
+static Split *split_at(uint64_t drawer, int take) {
+    for (int i = 0; i < SPLITS; i++)
+        if (__atomic_load_n(&splits[i].drawer, __ATOMIC_ACQUIRE) == drawer) return &splits[i];
+    for (int i = 0; i < SPLITS && take; i++) {
+        uint64_t z = 0;
+        if (__atomic_compare_exchange_n(&splits[i].drawer, &z, drawer, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return &splits[i];
+    }
+    return NULL;
+}
+
+/* The record as the game filled it: what a piece changes */
+typedef struct { float w, m0[3], t[3], uv[6][8]; int count; } Whole;
+
+/* The piece from t0 to t1 of the picture's width, drawn wide (local units) and moved d across the canvas */
+static void split_piece(Ctx *c, uint64_t rec, const Whole *o, float t0, float t1, float wide, float d) {
+    const float at = QUAD_LEFT * (o->w - wide) + t0 * o->w;   /* (its left side where t0 was) */
+    for (int r = 0; r < 3; r++) store_f(c, rec + REC_MTX + 16 * (uint64_t)r + 12, o->t[r] + o->m0[r] * at + (r ? 0.0f : d));
+    store_f(c, rec + REC_SIZE, wide);
+    for (int i = 0; i < o->count; i++) {
+        const float *q = o->uv[i];   /* (top left, top right, bottom left, bottom right; u, v each) */
+        for (int k = 0; k < 2; k++) {
+            const float *a = q + 4 * k, *b = a + 2;
+            for (int j = 0; j < 2; j++) {
+                store_f(c, rec + REC_UV[i] + 16 * (uint64_t)k + 4 * (uint64_t)j, a[j] + (b[j] - a[j]) * t0);
+                store_f(c, rec + REC_UV[i] + 16 * (uint64_t)k + 8 + 4 * (uint64_t)j, a[j] + (b[j] - a[j]) * t1);
+            }
+        }
+    }
+}
+
+/* f_8154f1c0 on the record into out, on the game's thread */
+static int split_pack(Ctx *c, uint64_t rec, uint64_t info, uint64_t out) {
+    const A64Fn fn = a64_lookup(SPLIT_PACK);
+    if (!fn) return 0;
+    const Ctx saved = *c;
+    c->x[0] = rec, c->x[1] = recomp_load64(c, info + 0x18), c->x[2] = recomp_load64(c, info + 0x20), c->x[8] = out, c->x[30] = 0;
+    fn(c);
+    *c = saved;
+    return 1;
+}
+
+static void split_drop(Split *s) {
+    if (!s) return;
+    __atomic_add_fetch(&s->seq, 1, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&s->drawer, 0, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&s->seq, 1, __ATOMIC_ACQ_REL);
+}
+
+/* After f_815505b0 packed a picture's record (x19 the drawer, x20 the pane, x23 what it draws with), before the drawer keeps
+   what it returned (in x8, x9 and at sp + 0x18) */
+void hos_wide_ui_bg(Ctx *c) {
+    const uint64_t drawer = c->x[19], rec = c->x[31] + REC_AT, out = c->x[31] + REC_OUT, info = c->x[23];
+    const Node *n = ui_menus ? node_find(c->x[20]) : NULL;
+    if (!n || n->rule != RULE_SPLIT || n->space <= 0.0f || ui_mex <= 0.0f) {   /* (spaced as a page: the pages are apart) */
+        split_drop(split_at(drawer, 0));
+        return;
+    }
+    Whole o;
+    o.w = load_f(c, rec + REC_SIZE);
+    for (int r = 0; r < 3; r++)
+        o.m0[r] = load_f(c, rec + REC_MTX + 16 * (uint64_t)r), o.t[r] = load_f(c, rec + REC_MTX + 16 * (uint64_t)r + 12);
+    o.count = (int)((uint32_t)recomp_load32(c, rec + REC_TEXTURES) & 7);
+    if (o.count > 6) o.count = 6;
+    for (int i = 0; i < o.count; i++)
+        for (int k = 0; k < 8; k++) o.uv[i][k] = load_f(c, rec + REC_UV[i] + 4 * (uint64_t)k);
+    Split *s = split_at(drawer, 1);
+    if (!s || !(o.w > 1.0f) || !(o.m0[0] > 1e-3f)) {
+        split_drop(s);
+        return;
+    }
+    const float e = ui_mex, half = o.w * SPLIT_AT, gap = 2.0f * e / o.m0[0];
+    uint64_t made[2][3];
+    split_piece(c, rec, &o, SPLIT_AT, 1.0f, o.w - half, e);   /* (the right half) */
+    if (!split_pack(c, rec, info, out)) {
+        split_drop(s);
+        return;
+    }
+    for (int k = 0; k < 3; k++) made[0][k] = recomp_load64(c, out + 8 * (uint64_t)k);
+    split_piece(c, rec, &o, SPLIT_AT, SPLIT_AT, gap, -e);    /* (the centre column, between) */
+    split_pack(c, rec, info, out);
+    for (int k = 0; k < 3; k++) made[1][k] = recomp_load64(c, out + 8 * (uint64_t)k);
+    split_piece(c, rec, &o, 0.0f, SPLIT_AT, half, -e);       /* (the left half, the drawer's own) */
+    split_pack(c, rec, info, out);
+    c->x[8] = recomp_load64(c, out), c->x[9] = recomp_load64(c, out + 8);
+    __atomic_add_fetch(&s->seq, 1, __ATOMIC_ACQ_REL);
+    for (int p = 0; p < 2; p++)
+        for (int k = 0; k < 3; k++) __atomic_store_n(&s->out[p][k], made[p][k], __ATOMIC_RELAXED);
+    __atomic_add_fetch(&s->seq, 1, __ATOMIC_ACQ_REL);
+    static int told;
+    if (!told) told = 1, hos_log("wide ui: the pause menu's background drawn in three pieces, %.0f units apart", (double)(2.0f * e));
+}
+
+/* At the start of f_81550720 (x0 the drawer, x1 what it draws with): the pieces before the drawer's own */
+void hos_wide_ui_bg_draw(Ctx *c) {
+    static _Thread_local int inside;
+    const uint64_t drawer = c->x[0];
+    Split *s = inside || !ui_menus ? NULL : split_at(drawer, 0);
+    if (!s) return;
+    uint64_t made[2][3];
+    const uint32_t seq = __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE);
+    for (int p = 0; p < 2; p++)
+        for (int k = 0; k < 3; k++) made[p][k] = __atomic_load_n(&s->out[p][k], __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if ((seq & 1) || __atomic_load_n(&s->seq, __ATOMIC_ACQUIRE) != seq || __atomic_load_n(&s->drawer, __ATOMIC_ACQUIRE) != drawer)
+        return;
+    const A64Fn fn = a64_lookup(SPLIT_DRAW);
+    if (!fn) return;
+    uint64_t own[3];
+    for (int k = 0; k < 3; k++) own[k] = recomp_load64(c, drawer + 0x48 + 8 * (uint64_t)k);
+    inside = 1;
+    for (int p = 0; p < 2; p++) {
+        for (int k = 0; k < 3; k++) recomp_store64(c, drawer + 0x48 + 8 * (uint64_t)k, made[p][k]);
+        const Ctx saved = *c;
+        c->x[0] = drawer, c->x[1] = saved.x[1], c->x[30] = 0;
+        fn(c);
+        *c = saved;
+    }
+    inside = 0;
+    for (int k = 0; k < 3; k++) recomp_store64(c, drawer + 0x48 + 8 * (uint64_t)k, own[k]);
 }

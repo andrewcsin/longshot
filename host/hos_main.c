@@ -1062,6 +1062,8 @@ static struct {
     const char *why, *banc;   /* (the last call's: why it was not sent, the map it was sent to; the control bridge's reply) */
     uint64_t result;          /* (and the event manager's answer to the request: 0 seen when the map did not change) */
     int resent;               /* (the follow-up sent this request again: not a third time) */
+    const char *pending;      /* (the map of the last request sent, which the follow-up checks: a later call that is
+                                 refused clears banc, the bridge's reply, and must not cancel this one's retry) */
 } teleport;
 
 static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
@@ -1177,6 +1179,7 @@ static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
     teleport.check_at = now + 1500000000LL;
     teleport.resent = 0;   /* (a new request: the follow-up may send it once more) */
     teleport.destination = index;
+    teleport.pending = ok ? banc : NULL;
     hos_log("cheats: teleport %s to %s at %s (boot %s, event %s, starter %d): request %s, result %#llx",
             child ? "child" : "adult", banc, start, boot, event, with_starter, ok ? "sent" : "not built",
             (unsigned long long)result);
@@ -1255,8 +1258,8 @@ static void oot_teleport_followup(Ctx *c, uint64_t actor) {
     hos_log("cheats: teleport check: reserved \"%s\", current \"%s\", event playing %d", next, current, playing);
     /* (dropped by the game, as a request a few frames after a save has loaded is: sent once more, the 8 s guard aside, so
        the control bridge's wait for the map sees it arrive. oot_teleport_check.h) */
-    if (oot_teleport_dropped(next, current, teleport.banc, playing, loading, teleport.resent)) {
-        hos_log("cheats: teleport to %s dropped by the game (nothing reserved, no event): sent again", teleport.banc);
+    if (oot_teleport_dropped(next, current, teleport.pending, playing, loading, teleport.resent)) {
+        hos_log("cheats: teleport to %s dropped by the game (nothing reserved, no event): sent again", teleport.pending);
         teleport.requested_at = 0;
         teleport.resent = 1;
         oot_teleport(c, actor, teleport.destination);

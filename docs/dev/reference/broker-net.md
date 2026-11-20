@@ -14,7 +14,8 @@ grant, and runs each connection on a thread of its own, which does the connectio
 | Where | When | How the game reaches it |
 |---|---|---|
 | The network broker (`host/broker.c`), on a thread of its own | On Linux, whenever the sandbox sets out to confine the game (a script mod on, or `HOS_SANDBOX=1` or `strict`) | A `SOCK_SEQPACKET` socket pair of its own, which the broker hands the game (`BROKER_NET_CHANNEL`; `broker_net_serve`, `bnet_link_from_fd`) |
-| A thread of the game process (`bnet_link_open`'s in-process engine) | Whenever the sandbox does not confine the game (no script mod on, `HOS_SANDBOX=0`, Windows until it has a broker) | Two in-memory queues of frames |
+| The Windows broker (`host/broker_windows.c`, the sandbox's outer process) | Whenever the game runs in its AppContainer (a script mod on, `HOS_SANDBOX` not `0`) | A message-mode named pipe pair of its own, its end duplicated into the game (`BROKER_NET_CHANNEL`; `broker_net_serve_handle`, `bnet_link_from_handle`) |
+| A thread of the game process (`bnet_link_open`'s in-process engine) | Whenever the sandbox does not confine the game (no script mod on, `HOS_SANDBOX=0`) | Two in-memory queues of frames |
 
 Both carry the same frames and run the same engine, with the same checks. The engine starts only when a link is opened
 (`host/modapi/net.c` opens it when a mod first uses the network), so a game with no network mod starts no thread, and a

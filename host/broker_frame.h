@@ -8,7 +8,14 @@
      u32 length (the payload's, which must be exactly what follows)
    little-endian. A reply's payload starts with an i32 result (0 done, else a BROKER_E_*), then what the request asked for.
    A file descriptor travels beside a message (SCM_RIGHTS), never in it: the payload of the crash report, a Discord stream, a
-   new channel. A peer that sends a frame that breaks these rules loses its channel: the broker answers nothing more on it. */
+   new channel. A peer that sends a frame that breaks these rules loses its channel: the broker answers nothing more on it.
+
+   Windows (host/broker_windows.c): a message is one message of a message-mode named pipe, framed the same. Nothing travels
+   beside it, so what Linux hands beside a message goes another way: a stream or a channel the broker made is duplicated into
+   the client's process (DuplicateHandle) and its value is the reply's data after the result, a u64 (broker_handle_put);
+   the crash report is named by its path, the request's payload, and the broker opens it as the client (impersonating it,
+   so it reads only what the confined game could); a child process connects to the pipe itself, by the name in
+   LONGSHOT_BROKER_PIPE, so BROKER_CHANNEL is not served there. */
 #pragma once
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)
@@ -35,8 +42,9 @@ enum {
     BROKER_OPEN = 4,           /* a URL or a path -> opened in the browser or the file manager, when the rule allows it */
     BROKER_CRASH_SEND = 5,     /* the report (fd, a plain file) -> i32 HTTP status, the answer's body */
     BROKER_OWN_SCOPE = 6,      /* -> the caller (by its socket's credentials) and the broker into a systemd scope of their own */
-    BROKER_NET_CHANNEL = 7,    /* (the game's channel only, one at a time) -> a channel (fd) of mods' network engine, served by
-                                  host/broker_net.c's broker_net_serve on a thread of the broker's (host/broker_net_frame.h) */
+    BROKER_NET_CHANNEL = 7,    /* (the game's channel only, one at a time) -> a channel (fd; Windows: a handle) of mods' network
+                                  engine, served by host/broker_net.c's broker_net_serve (broker_net_serve_handle) on a thread
+                                  of the broker's (host/broker_net_frame.h, docs/dev/reference/broker-net.md) */
     BROKER_DBUS_PROXY = 8,     /* (the game's channel only) -> the path of the broker's filtered session bus socket
                                   (host/broker_dbus.c), the same at every ask; BROKER_E_NONE when there is no bus */
     BROKER_PERF_SEND = 9,      /* a performance summary (fd, a plain file) -> i32 HTTP status; to the stamp's perf_reports= */
@@ -304,6 +312,75 @@ static inline int broker_xdg_download_dir(const char *text, const char *home, ch
             return 1;
         }
         line = end ? end + 1 : NULL;
+    }
+    return 0;
+}
+
+/* ---- Windows: what travels in a message instead of beside it ---- */
+static inline void broker_handle_put(uint8_t *p, uint64_t h) { broker_put32(p, (uint32_t)h), broker_put32(p + 4, (uint32_t)(h >> 32)); }
+static inline uint64_t broker_handle_get(const uint8_t *p) { return broker_le32(p) | (uint64_t)broker_le32(p + 4) << 32; }
+/* A handle's value as a client takes it from a reply's data (n bytes after the result): 1 with *h, 0 when the data is not one
+   u64, or names no handle (0, or INVALID_HANDLE_VALUE's all ones), or one past what a handle can be (Windows' handles fit in
+   32 bits, so they can be passed between 32- and 64-bit processes: anything above is not one the broker made) */
+static inline int broker_handle_take(const uint8_t *data, size_t n, uint64_t *h) {
+    *h = 0;
+    if (n != 8) return 0;
+    const uint64_t v = broker_handle_get(data);
+    if (!v || v > 0xffffffffull || (v & 3)) return 0;   /* (a kernel handle's two low bits are 0) */
+    *h = v;
+    return 1;
+}
+/* What one ReadFile of a message-mode pipe said, as broker_recv says it: ok, its error when not (ERROR_MORE_DATA 234: the
+   message was longer than the buffer; ERROR_BROKEN_PIPE 109, ERROR_PIPE_NOT_CONNECTED 233, ERROR_NO_DATA 232: the peer has
+   gone), the bytes read. A zero-length message is the end, as on Linux */
+static inline int broker_win_read_result(int ok, unsigned long err, size_t n, size_t cap, const uint8_t *buf, int replies,
+                                         BrokerFrame *f) {
+    memset(f, 0, sizeof *f);
+    if (!ok && err == 234ul) return BROKER_PARSE_OVERSIZE;
+    if (!ok) return 1;
+    if (n == 0) return 1;
+    return broker_frame_parse(buf, n, n >= cap, replies, f);
+}
+/* What the broker opens on Windows, as broker_path_allowed on Linux: real is the path made whole and real by the broker
+   (GetFinalPathNameByHandleW, links followed; its "\\?\" dropped), a drive's: under one of the roots by NTFS's ASCII
+   case folding, no "." or ".." part, no alternate stream (a ':' past the drive's), no character a name cannot have; a folder,
+   or a .txt, .json or .log file (any case: ".TXT" is ".txt" to Windows) */
+static inline int broker_win_path_allowed(const char *real, int is_dir, const char *const *roots, int nroots) {
+    if (!real) return 0;
+    if (!strncmp(real, "\\\\?\\", 4)) real += 4;
+    const size_t n = strlen(real);
+    if (n < 4 || !((real[0] >= 'A' && real[0] <= 'Z') || (real[0] >= 'a' && real[0] <= 'z')) || real[1] != ':' || real[2] != '\\')
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)real[i];
+        if (c < 0x20 || c == 0x7f || c == '/' || c == '"' || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' ||
+            c == '`' || c == '\'' || (c == ':' && i != 1))
+            return 0;
+        if (c == '\\' && i + 1 < n && real[i + 1] == '\\') return 0;
+        if (c == '\\') {
+            const char *part = real + i + 1;
+            const size_t m = strcspn(part, "\\");
+            if ((m == 1 && part[0] == '.') || (m == 2 && part[0] == '.' && part[1] == '.')) return 0;
+        }
+    }
+    for (int i = 0; i < nroots; i++) {
+        const char *root = roots[i];
+        const size_t k = root ? strlen(root) : 0;
+        if (k < 4 || k > n) continue;
+        size_t j = 0;
+        for (; j < k; j++) {
+            char a = real[j], b = root[j];
+            if (a >= 'a' && a <= 'z') a = (char)(a - 32);
+            if (b >= 'a' && b <= 'z') b = (char)(b - 32);
+            if (a != b) break;
+        }
+        if (j != k || (real[k] != 0 && real[k] != '\\')) continue;
+        if (is_dir) return 1;
+        char ext[6] = {0};
+        const char *dot = strrchr(real, '.');
+        if (!dot || strchr(dot, '\\') || strlen(dot) > 5) return 0;
+        for (size_t e = 0; dot[e]; e++) ext[e] = (char)(dot[e] >= 'A' && dot[e] <= 'Z' ? dot[e] + 32 : dot[e]);
+        return !strcmp(ext, ".txt") || !strcmp(ext, ".log") || !strcmp(ext, ".json");
     }
     return 0;
 }

@@ -512,6 +512,9 @@ typedef struct {
     int fd;          /* -1: in-process */
     int nonblock;    /* (over fd) the game's end: a frame the socket cannot take now waits in q[0], and the game never
                         blocks on the broker (docs/dev/reference/broker-net.md#what-runs-where) */
+#ifdef _WIN32
+    HANDLE h;        /* (Windows) a message-mode pipe the broker made (host/broker_windows.c), NULL: in-process */
+#endif
     int gone;        /* (atomic) the link is done: either side closed it or broke the rules */
     int refs;        /* the link and the engine each hold one; the last to let go frees it */
     Queue q[2];      /* (in-process) [0] to the engine, [1] to the game; (over fd, the game's end) [0] what waits to be sent */
@@ -535,6 +538,8 @@ static void pipe_free(Pipe *p) {
         }
 #ifndef _WIN32
     if (p->fd >= 0) close(p->fd);
+#else
+    if (p->h) CloseHandle(p->h);
 #endif
     cond_free(&p->cv);
     lock_free(&p->lk);
@@ -556,6 +561,8 @@ static void pipe_close(Pipe *p) {
     unlock(&p->lk);
 #ifndef _WIN32
     if (p->fd >= 0) shutdown(p->fd, SHUT_RDWR);
+#else
+    if (p->h) CancelIoEx(p->h, NULL);   /* (a write that waits on a peer which stopped reading: ended; the handle goes at the last unref) */
 #endif
 }
 
@@ -629,6 +636,15 @@ static int fd_put(Pipe *p, const uint8_t *frame, size_t n) {
 static int pipe_put(Pipe *p, int to_engine, const uint8_t *frame, size_t n) {
 #ifndef _WIN32
     if (p->fd >= 0) return fd_put(p, frame, n);
+#else
+    if (p->h) {   /* (one frame, one message: the pipe keeps the framing, as SOCK_SEQPACKET does) */
+        if (flag_get(&p->gone)) return 0;
+        lock(&p->lk);
+        DWORD w = 0;
+        const BOOL ok = WriteFile(p->h, frame, (DWORD)n, &w, NULL);
+        unlock(&p->lk);
+        return ok && w == n;
+    }
 #endif
     QFrame *f = (QFrame *)malloc(sizeof *f + n);
     if (!f) return 0;
@@ -671,6 +687,21 @@ static int pipe_take(Pipe *p, int for_engine, uint8_t *buf, size_t cap, unsigned
         if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
         if (n == 0) return -1;
         return (int)n;
+    }
+#else
+    if (p->h) {   /* (looked at until wait_ms: one reader a side, so a message seen is the one read) */
+        const uint64_t until = now_ms() + wait_ms;
+        for (;;) {
+            if (flag_get(&p->gone)) return -1;
+            DWORD avail = 0, left = 0;
+            if (!PeekNamedPipe(p->h, NULL, 0, NULL, &avail, &left)) return -1;
+            if (avail || left) break;
+            if (now_ms() >= until) return 0;
+            sleep_ms(4);
+        }
+        DWORD got = 0;
+        if (!ReadFile(p->h, buf, (DWORD)cap, &got, NULL)) return -1;   /* (ERROR_MORE_DATA: past the frame's size, the link ends) */
+        return got ? (int)got : -1;
     }
 #endif
     Queue *q = &p->q[for_engine ? 0 : 1];
@@ -2140,6 +2171,20 @@ static void engine_thread(void *arg) {
     thread_done();
 }
 
+#ifdef _WIN32
+/* (the broker, host/broker_windows.c) the engine on a net channel's broker end, until the game closes its own */
+int broker_net_serve_handle(void *h) {
+    Pipe *p = pipe_new(-1, 1);
+    if (!p) return CloseHandle((HANDLE)h), 0;
+    p->h = (HANDLE)h;
+    Engine *e = engine_new(p);
+    if (!e) return pipe_free(p), 0;   /* (closes h) */
+    engine_serve(e);
+    engine_free(e);
+    pipe_unref(p);   /* (closes h) */
+    return 1;
+}
+#endif
 #ifdef __linux__
 // doc: docs/dev/reference/broker-net.md#what-runs-where
 int broker_net_serve(int fd) {
@@ -2201,14 +2246,29 @@ static BNetLink *link_new(Pipe *p) {
 }
 
 // doc: docs/dev/reference/broker-net.md#what-runs-where
+#ifdef _WIN32
+BNetLink *bnet_link_from_handle(void *h) {
+    Pipe *p = pipe_new(-1, 1);
+    if (!p) return CloseHandle((HANDLE)h), (BNetLink *)NULL;
+    p->h = (HANDLE)h;
+    BNetLink *l = link_new(p);
+    if (!l) pipe_free(p);
+    return l;
+}
+#endif
+
 BNetLink *bnet_link_open(void) {
     /* (a run the sandbox set out to confine: the broker's net channel, or none; never the in-process engine, which a
-       confined game could not connect anyway, and which would be the game's own network) */
+       confined game could not connect anyway, and which would be the game's own network. Linux: a socket's fd; Windows, in
+       the AppContainer (host/sandbox_windows.c): a message-mode pipe's handle) */
     if (routed()) {
+        const int ch = broker_running && broker_running() ? broker_channel() : -1;
 #ifdef __linux__
-        const int fd = broker_running && broker_running() ? broker_channel() : -1;
-        return fd >= 0 ? bnet_link_from_fd(fd) : NULL;
+        return ch >= 0 ? bnet_link_from_fd(ch) : NULL;
+#elif defined(_WIN32)
+        return ch > 0 ? bnet_link_from_handle((void *)(intptr_t)ch) : NULL;
 #else
+        (void)ch;
         return NULL;
 #endif
     }

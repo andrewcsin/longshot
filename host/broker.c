@@ -981,25 +981,6 @@ int hos_broker_main(int argc, char **argv) {
     return 0;
 }
 #else
-/* (Windows) no broker yet: the game is not confined there (host/sandbox_windows.c), and does these things itself */
-int hos_broker_launch(const char *dir) { (void)dir; return 0; }
-int hos_broker_main(int argc, char **argv) { (void)argc, (void)argv; return -1; }
-int hos_broker_running(void) { return 0; }
-int hos_broker_adopted(void) { return 0; }
-int hos_broker_from_env(void) { return -1; }
-int hos_broker_child_channel(void) { return -1; }
-char **hos_broker_exec_env(char **envp) { return envp; }
-int hos_broker_discord_open(int index) { (void)index; return -1; }
-int hos_broker_open(const char *what) { (void)what; return -1; }
-int hos_broker_crash_send(const char *path, char **body) { (void)path; if (body) *body = 0; return -1; }
-int hos_broker_own_scope(void) { return -1; }
-int hos_broker_net_channel(void) { return -1; }
-int hos_broker_dbus_proxy(char *out, size_t cap) { (void)out, (void)cap; return -1; }
-int hos_broker_perf_send(const char *path) { (void)path; return -1; }
-int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where) {
-    (void)name, (void)data, (void)size, (void)show;
-    if (dir && cap) dir[0] = 0;
-    if (where) *where = 0;
-    return -1;
-}
+/* (Windows: host/broker_windows.c, the outer process of host/sandbox_windows.c's relaunch) */
+typedef int broker_linux_unused;
 #endif

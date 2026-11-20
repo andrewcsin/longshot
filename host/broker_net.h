@@ -173,14 +173,22 @@ int bnet_method_ok(const char *method, size_t n, int has_body);
    caller's thread (the broker runs it on one of its own). A frame the game does not read within 10 s ends the channel.
    Linux only; returns when the peer has gone */
 int broker_net_serve(int fd);
-/* (the game, host/broker.c's hos_broker_launch: a run the sandbox set out to confine) every link from now on is the broker's:
-   running says whether a broker serves this process, channel asks it for a net channel (its fd, -1 none). bnet_link_open
+/* (the game, host/broker.c's hos_broker_launch, and on Windows host/sandbox_windows.c in the AppContainer: a run the sandbox
+   set out to confine) every link from now on is the broker's: running says whether a broker serves this process, channel
+   asks it for a net channel (Linux its fd, Windows its pipe handle's value; -1 none). bnet_link_open
    then gives a link over that channel or NULL, never the in-process engine; bnet_available is running's answer */
 void bnet_use_broker(int (*running)(void), int (*channel)(void));
 #ifdef __linux__
 /* (the game) a link over the broker's net channel fd (taken: closed with the link). Its sends never wait: what the socket
    cannot take now is kept, in order, and sent at the next call (16 MiB at most; past it the link is dead) */
 BNetLink *bnet_link_from_fd(int fd);
+#endif
+#ifdef _WIN32
+/* (Windows, the broker: host/broker_windows.c) the engine served on a net channel's broker end (a message-mode pipe HANDLE,
+   taken: closed when the game closes its end) */
+int broker_net_serve_handle(void *h);
+/* (Windows, the confined game: host/sandbox_windows.c) a link over the broker's net channel (a message-mode pipe HANDLE, taken) */
+BNetLink *bnet_link_from_handle(void *h);
 #endif
 
 #ifdef __cplusplus

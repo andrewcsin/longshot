@@ -1,9 +1,11 @@
 /* (longshot) The network broker (host/broker.c, docs/dev/reference/sandbox.md#the-broker): a small process the game starts before it
    confines itself (host/sandbox_linux.c), which keeps what the confined game cannot have: Discord's local socket, sending a
    crash report, opening a link or a folder on the desktop. The game, and the crash window's helper, ask it over a channel of
-   their own (host/broker_frame.h has the messages). Linux only for now; on Windows every call says there is no broker (-1).
+   their own (host/broker_frame.h has the messages). Linux: host/broker.c, a process of its own over socket pairs. Windows:
+   host/broker_windows.c, the outer process of host/sandbox_windows.c's relaunch, over a named pipe; a call it does not serve
+   there says there is no broker (-1).
 
-   Mods' network (spec 9.4, host/broker_net.h) is served by the broker too, on a channel of its own. */
+   Mods' network (spec 9.4, host/broker_net.h) is served by the broker too, on a channel of its own (BROKER_NET_CHANNEL). */
 #pragma once
 #include <stddef.h>
 
@@ -36,7 +38,8 @@ int hos_broker_crash_send(const char *path, char **body);
    1 asked, 0 refused, -1 no broker */
 int hos_broker_own_scope(void);
 /* (host/broker_net.c's bnet_link_open, through bnet_use_broker) a channel of mods' network engine, which the broker serves on
-   a thread of its own: its fd (the link takes it), -1 none (no broker, one already served, or it failed) */
+   a thread of its own: Linux its fd (the link takes it), Windows its handle's value (it fits an int: Windows' handles are
+   32 bits); -1 none (no broker, one already served, or it failed) */
 int hos_broker_net_channel(void);
 /* (host/sandbox_linux.c, before the sandbox) the broker's filtered session bus (host/broker_dbus.c): 1 with its socket's path
    in out, 0 none (no session bus, or it failed), -1 no broker */
@@ -49,3 +52,12 @@ int hos_broker_perf_send(const char *path);
    longshot-<...>.zip) in the player's Downloads folder, the folder opened when show: 1 saved (dir: the folder, *where 0
    Downloads, 1 the home folder), 0 refused or failed, -1 no broker */
 int hos_broker_save_download(const char *name, const void *data, size_t size, int show, char *dir, size_t cap, int *where);
+
+#ifdef _WIN32
+/* (Windows, host/sandbox_windows.c) the outer process's broker over the pipe it made, until every process of the job (the
+   confined game, its restarts, its crash window) has ended: the confined game's exit code. pipe: the first instance, made by
+   hos_broker_win_listen; job, game: the job object and the game's process handle; container_sid: the container's SID (only a
+   client in it is served); game_dir: the game folder (its logs\ and bug-reports\, its longshot_version.txt) */
+int hos_broker_win_listen(const char *name, const char *user_sid, const char *container_sid, void **pipe);
+int hos_broker_win_serve(void *pipe, const char *name, void *job, void *game, const void *container_sid, const char *game_dir);
+#endif

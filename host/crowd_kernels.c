@@ -37,6 +37,7 @@
 typedef __m128 V;
 
 static inline uint64_t rd64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static inline V ld16(const uint8_t *p) { return _mm_castsi128_ps(_mm_loadu_si128((const __m128i *)p)); }
 static inline V ld8(const uint8_t *p) { return _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)p)); }   /* ldr d */
 static inline V ld1r2d(const uint8_t *p) { __m128i a = _mm_loadl_epi64((const __m128i *)p); return _mm_castsi128_ps(_mm_unpacklo_epi64(a, a)); }
@@ -108,6 +109,13 @@ static inline V faddp2(V v) { V l = lo(v); return _mm_add_ps(l, _mm_shuffle_ps(l
 static inline V swaph(V v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(1, 0, 3, 2)); }
 /* mov v.s[3], w.s[0] */
 static inline V ins3(V v, V w) { V t = _mm_shuffle_ps(v, w, _MM_SHUFFLE(0, 0, 2, 2)); return _mm_shuffle_ps(v, t, _MM_SHUFFLE(2, 0, 1, 0)); }
+/* ext v.16b, v.16b, v.16b, #4: {v1, v2, v3, v0} */
+static inline V rot1(V v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(0, 3, 2, 1)); }
+/* dup vD.4s, vN.s[k] */
+#define DUP4(v, k) _mm_shuffle_ps((v), (v), _MM_SHUFFLE(k, k, k, k))
+/* mov v.s[1], wzr */
+static inline V zero1(V v) { return _mm_castsi128_ps(_mm_and_si128(_mm_castps_si128(v), _mm_set_epi32(-1, -1, 0, -1))); }
+#define CMGE0(a) cmp_os(_mm_setzero_ps(), (a), 1)      /* FCMGE #0: 0 <= a (LE_OS) */
 /* zip1 16b / zip1 8h / zip2 8h / ucvtf: the 8 bytes as two float vectors (bytes 0-3, bytes 4-7) */
 static inline void dec8(const uint8_t *p, V *b03, V *b47) {
     const __m128i z = _mm_setzero_si128();
@@ -197,7 +205,7 @@ int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange 
         if (overlaps(tb, 512, b0, 256)) return *why = CROWD_ALIAS, 0;   /* (the loops read bytes while they store) */
     }
     const uint8_t *t60 = t40 + 0x20;
-    o->table_at = tb, o->acc_at = ac, o->table_w = 0, o->acc_w = 0, o->fpsr_or = 0;
+    o->table_at = tb, o->acc_at = ac, o->table_w = 0, o->acc_w = 0, o->fpsr_or = 0, o->pen_w = 0, o->clear_v89 = 0;
 
     /* 820e2530: the 0x60 bytes at x5 to the frame: [sp+0x20] q7 / [sp+0x30] q6 (the plane's axes), [sp+0x40] / [sp+0x50]
        the first candidates, [sp+0x60] d0 */
@@ -603,6 +611,430 @@ done:;
     o->w0 = (uint32_t)ret;
     o->nzcv = path == 0 ? 0x8u : 0x6u;   /* (b.mi out of an FCMP: N; every loop ends on cmp x11, #0x20: Z C) */
     o->path = path;
+    return *why = CROWD_OK, 1;
+#endif
+}
+
+int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange range, CrowdOut *o, int *why) {
+#ifndef CROWD_VECTOR
+    (void)x, (void)sp, (void)fz, (void)range, (void)o;
+    *why = CROWD_NO_SSE;
+    return 0;
+#else
+    /* ---- every guest range the routine can read; the 16 bytes it writes below SP, [sp - 0x10, sp), must not be one ---- */
+    const uint8_t *a0 = (const uint8_t *)range(x[0] + 0x30, 0xb0), *a1 = (const uint8_t *)range(x[1] + 0x30, 0xb0),
+                  *pup = (const uint8_t *)range(x[2], 16), *s3 = (const uint8_t *)range(x[3], 0x58),
+                  *p6 = (const uint8_t *)range(x[6], 8), *pT = (const uint8_t *)range(0x84ca4680ull, 8);
+    if (!a0 || !a1 || !pup || !s3 || !p6 || !pT) return *why = CROWD_RANGE, 0;
+    const uint64_t T = rd64(pT), tb = rd64(p6), b0 = rd64(s3) + 8;
+    const uint8_t *tbl = (const uint8_t *)range(tb, 512), *bytes = (const uint8_t *)range(b0, 256),
+                  *t40 = (const uint8_t *)range(T + 0x40, 0x30), *t1e0 = (const uint8_t *)range(T + 0x1e0, 8),
+                  *t250 = (const uint8_t *)range(T + 0x250, 0x58);
+    if (!tbl || !bytes || !t40 || !t1e0 || !t250) return *why = CROWD_RANGE, 0;
+    const uint8_t *t60 = t40 + 0x20, *t2a0 = t250 + 0x50;
+    {
+        const uint64_t f = sp - 0x10;
+        const uint64_t r[][2] = {{x[0] + 0x30, 0xb0}, {x[1] + 0x30, 0xb0}, {x[2], 16}, {x[3], 0x58}, {x[6], 8},
+                                 {0x84ca4680ull, 8}, {tb, 512}, {b0, 256}, {T + 0x40, 0x30}, {T + 0x1e0, 8},
+                                 {T + 0x250, 0x58}, {x[4], 8}, {x[5], 8}, {x[7], 8}, {sp, 8}};
+        for (unsigned i = 0; i < sizeof r / sizeof r[0]; i++)
+            if (overlaps(f, 0x10, r[i][0], r[i][1])) return *why = CROWD_ALIAS, 0;
+        if (overlaps(tb, 512, b0, 256)) return *why = CROWD_ALIAS, 0;
+    }
+    o->table_at = tb, o->table_w = 0, o->acc_w = 0, o->pen_w = 0, o->fpsr_or = 0, o->clear_v89 = 0;
+    uint32_t w;
+    memcpy(&w, a1 + 0xa8, 4);                                    /* 820e1d60 s0 = [x1+0xd8] */
+    V v0 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)w));
+    int nz = fcmp(w, 0);
+    if (nz < 0) return *why = CROWD_FCMP, 0;
+    if (nz & 4) {                                                /* the neighbour's weight is 0: returns 0 */
+        o->w0 = 0, o->nzcv = (uint32_t)nz, o->path = 1;
+        return *why = CROWD_OK, 1;
+    }
+    if (fz && (has_tiny(a0, 12) || has_tiny(a0 + 0x70, 1) || has_tiny(a1, 12) || has_tiny(a1 + 0x70, 1) ||
+               has_tiny(a1 + 0xa8, 1) || has_tiny(pup, 4) || has_tiny(s3 + 0x10, 18) || has_tiny(t40, 12) ||
+               has_tiny(t1e0, 2) || has_tiny(t250, 4) || has_tiny(t2a0, 2) || has_tiny(tbl, 128)))
+        return *why = CROWD_FLAGS, 0;
+    const unsigned int csr = csr_get();
+    csr_set(0x1f80);
+    int bad = 0, ret = 0, path;
+    __m128i mn = _mm_setzero_si128();
+    V v1, v2, v3, v4, v5, v6, v7, v8, v9, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31;
+    uint8_t *out = o->table;
+    int32_t w8, w9;
+    v1 = ld16(pup);                                              /* 820e1d74 */
+    v16 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)rd32(a1 + 0x70)));   /* ldr s16, [x1+0xa0] */
+    memcpy(&w8, a0 + 0xac, 4), memcpy(&w9, a1 + 0xac, 4);
+    v6 = ld16(a0), v2 = ld16(a0 + 0x10);
+    v3 = MUL(v1, v2);
+    v4 = DUP2(v3, 2);
+    v3 = faddp2(v3);
+    v3 = add2(v3, v4);
+    v3 = movlh(v3, v3);
+    v3 = MUL(v1, v3);
+    v7 = SUB(v2, v3);
+    v2 = ld16(a0 + 0x20);
+    v3 = ld16(a1 + 0x20);
+    v2 = SUB(v2, v3);
+    v17 = ld16(a1), v3 = ld16(a1 + 0x10);
+    v3 = SUB(v3, v2);
+    v2 = MUL(v1, v3);
+    v4 = DUP2(v2, 2);
+    v2 = faddp2(v2);
+    v4 = add2(v2, v4);
+    v4 = movlh(v4, v4);
+    v2 = _mm_castsi128_ps(_mm_cvtsi32_si128((int)rd32(a0 + 0x70)));   /* ldr s2, [x0+0xa0] */
+    v4 = MUL(v1, v4);
+    v5 = SUB(v3, v4);
+    if (w8 < w9) {                                               /* 820e1de0 */
+        v3 = Z();
+        v0 = ld16(t60);
+        v4 = lo(v0);                                             /* fmov d4, d0 */
+    } else {                                                     /* 820e1df8 */
+        v3 = MUL(v7, v7);
+        v4 = DUP2(v3, 2);
+        v3 = faddp2(v3);
+        v4 = add2(v4, v3);
+        v3 = MUL(v5, v5);
+        v18 = DUP2(v3, 2);
+        v3 = faddp2(v3);
+        v3 = add2(v18, v3);
+        v18 = cmgt2(v4, v3);
+        v4 = sqrt2(v4);
+        v18 = mvn8b(v18);
+        const uint32_t m8 = lane0(v18);
+        v18 = _mm_setr_ps(1.0f, 1.0f, 0.0f, 0.0f);
+        v19 = (m8 & 1) ? _mm_castsi128_ps(_mm_set_epi32(0, 0, -1, -1)) : Z();
+        v4 = lo(bit(v4, v18, v19));
+        v4 = MUL2(v4, DUP2(v0, 0));                              /* fmul v4.2s, v4.2s, v0.s[0] */
+        nz = fcmp(lane0(v4), 0);
+        if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
+        if (nz & 4) { path = 1; goto done; }                     /* b.eq 820e1d6c: returns 0 */
+        v3 = sqrt2(v3);
+        v19 = DUP2(v0, 0);
+        v20 = (m8 & 1) ? _mm_castsi128_ps(_mm_set_epi32(0, 0, -1, -1)) : Z();
+        v0 = ld16(t60);
+        v19 = sub2(v0, v19);
+        v3 = lo(bit(v3, v18, v20));
+        v3 = MUL2(v19, v3);
+        v3 = add2(v3, v4);
+        v4 = DIV2(v3, v4);
+        v3 = DIV2(v0, v4);
+    }
+    v6 = SUB(v6, v17);                                           /* 820e1e80 */
+    V v22d = ld8(s3 + 0x50);
+    v22 = v22d;
+    v26 = v4;
+    v19 = Z();
+    const uint32_t t0b = lane0(v22);
+    v17 = MUL(v1, v6);
+    v23 = Z();
+    v26 = movlh(v26, v4);
+    v18 = DUP2(v17, 2);
+    v17 = faddp2(v17);
+    v17 = add2(v17, v18);
+    v17 = movlh(v17, v17);
+    v17 = MUL(v1, v17);
+    v6 = SUB(v6, v17);
+    v17 = MUL(v6, v6);
+    v18 = DUP2(v17, 2);
+    v17 = faddp2(v17);
+    v27 = add2(v17, v18);
+    v17 = _mm_add_ss(_mm_move_ss(Z(), v2), _mm_move_ss(Z(), v16));   /* fadd s17, s2, s16 */
+    v18 = SUB(v7, v5);
+    v2 = mulc(_mm_move_ss(Z(), v17), _mm_move_ss(Z(), v17), &mn);    /* fmul s2, s17, s17 */
+    v2 = DUP2(v2, 0);
+    v2 = sub2(v27, v2);
+    if (t0b & 0x7f800000u) v23 = DIV2(v0, v22);                  /* 820e1ee4 */
+    v16 = MUL(v18, v18);                                         /* 820e1ee8 */
+    v21 = DUP2(v16, 2);
+    v16 = faddp2(v16);
+    v24 = MUL(v6, v18);
+    v20 = MUL(v7, v26);
+    v16 = add2(v21, v16);
+    v21 = DUP2(v24, 2);
+    v24 = faddp2(v24);
+    v21 = add2(v21, v24);
+    if (lane0(v21) & 0x7f800000u) {
+        const uint8_t *p4 = (const uint8_t *)range(x[4], 8);
+        if (!p4) { csr_set(csr); return *why = CROWD_RANGE, 0; }
+        if (fz && has_tiny(p4, 2)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
+        v19 = ld8(p4);
+        v19 = MUL2(v16, v19);
+        v19 = DIV2(v19, v21);
+    }
+    v7 = SUB(v7, v20);                                           /* 820e1f24 */
+    if (!(lane0(v16) & 0x7f800000u)) {
+        v16 = Z();
+        v25 = MUL(v18, v16);
+    } else {
+        v16 = sqrt2(v16);
+        v16 = movlh(v16, v16);
+        v25 = DIV(v18, v16);
+    }
+    o->clear_v89 = 1;                                            /* 820e1f40: stp d9, d8 (and their ldp at the return) */
+    v16 = movlh(v22, v22);
+    v24 = SUB(v7, v5);
+    v5 = ld16(s3 + 0x10), v7 = ld16(s3 + 0x20);
+    v21 = ld16(s3 + 0x30), v20 = ld16(s3 + 0x40);
+    nz = fcmp(lane0(v2), 0);
+    if (nz < 0) { csr_set(csr); return *why = CROWD_FCMP, 0; }
+    if (!(nz & 4) && (nz & 2)) {
+        /* ---- 820e1f68: apart: time to collision and a penalty per candidate ---- */
+        path = 7;
+        const uint8_t *p7 = (const uint8_t *)range(x[7], 8);
+        if (!p7) { csr_set(csr); return *why = CROWD_RANGE, 0; }
+        const uint64_t pt = rd64(p7);
+        const uint8_t *pen = (const uint8_t *)range(pt, 512);
+        if (!pen) { csr_set(csr); return *why = CROWD_RANGE, 0; }
+        if (overlaps(pt, 512, tb, 512) || overlaps(pt, 512, b0, 256) || overlaps(sp - 0x10, 0x10, pt, 512)) {
+            csr_set(csr);
+            return *why = CROWD_ALIAS, 0;
+        }
+        if (fz && has_tiny(pen, 128)) { csr_set(csr); return *why = CROWD_FLAGS, 0; }
+        o->pen_at = pt;
+        v28 = MUL(v7, v24);
+        v29 = MUL(v6, v5);
+        v27 = MUL(v5, v24);
+        v23 = MUL2(v3, v23);
+        v30 = MUL(v6, v7);
+        v3 = fneg2(v3);
+        v8 = DUP2(v28, 2);
+        v28 = faddp2(v28);
+        v9 = DUP2(v29, 2);
+        v29 = faddp2(v29);
+        v31 = DUP2(v27, 2);
+        v27 = faddp2(v27);
+        v26 = ld1r2d(t1e0);
+        v2 = movlh(v2, v2);
+        v28 = add2(v8, v28);
+        v8 = MUL2(v4, v22);
+        v29 = add2(v9, v29);
+        v22 = rot1(v25);
+        v9 = rot1(v1);
+        v27 = add2(v31, v27);
+        v31 = DUP2(v30, 2);
+        v30 = faddp2(v30);
+        v22 = movlh(v22, v25);
+        v9 = movlh(v9, v1);
+        v4 = MUL2(v23, v27);
+        v30 = add2(v31, v30);
+        v31 = DUP2(v17, 0);
+        v4 = movlh(v4, v4);
+        v27 = MUL(v1, v22);
+        v22 = MUL2(v23, v28);
+        v25 = MUL(v9, v25);
+        v23 = MUL2(v8, v8);
+        v27 = SUB(v27, v25);
+        v25 = MUL2(v8, v29);
+        v22 = movlh(v22, v22);
+        v28 = rot1(v27);
+        v27 = zero1(v27);
+        v23 = movlh(v23, v23);
+        v25 = movlh(v25, v25);
+        v28 = movlh(v28, v27);
+        v27 = MUL2(v8, v30);
+        v30 = rot1(v6);
+        v30 = movlh(v30, v6);
+        v27 = movlh(v27, v27);
+        v28 = MUL(v6, v28);
+        v29 = faddp2(v28);
+        v28 = DUP2(v28, 2);
+        v1 = MUL(v1, v30);
+        v28 = add2(v29, v28);
+        v29 = MUL(v9, v6);
+        v28 = abs2(v28);
+        v6 = lo(fmax4(lo(v28), lo(v31), &bad));
+        v6 = DIV2(v19, v6);
+        v19 = SUB(v29, v1);
+        v28 = rot1(v19);
+        v19 = zero1(v19);
+        v1 = MUL2(v6, DUP2(v17, 0));                             /* fmul v1.2s, v6.2s, v17.s[0] */
+        v28 = movlh(v28, v19);
+        v19 = ld8(t2a0);
+        v6 = MUL(v28, v18);
+        v17 = lo(CMGE0(lo(v1)));
+        v1 = movlh(v1, v1);
+        v18 = DUP2(v6, 2);
+        v6 = faddp2(v6);
+        v6 = add2(v18, v6);
+        v18 = cmlt02(v6);
+        v6 = dupi(0x80000000u);
+        v18 = movlh(v18, v18);
+        v18 = AND(v18, v6);
+        v18 = _mm_xor_ps(v18, v28);
+        v24 = MUL(v24, v18);
+        v28 = faddp2(v24);
+        v16 = MUL(v16, v18);
+        v18 = DUP2(v24, 2);
+        v7 = MUL(v7, v16);
+        v18 = add2(v28, v18);
+        v5 = MUL(v5, v16);
+        v16 = MUL2(v18, v3);
+        v18 = faddp2(v7);
+        v3 = faddp2(v5);
+        v7 = DUP2(v7, 2);
+        v5 = DUP2(v5, 2);
+        v3 = add2(v3, v5);
+        v5 = add2(v18, v7);
+        v7 = lo(v17);
+        v17 = ld16(t250);
+        v7 = lo(bsl(v7, v19, v16));
+        v16 = ld16(t40);
+        v3 = movlh(v3, v3), v5 = movlh(v5, v5), v7 = movlh(v7, v7);
+        const V v31c = dupi(0x7f800000u);
+        for (int i = 0; i < 32; i++) {
+            V lo4, hi4;
+            v19 = ADD(v4, v21);
+            v24 = ADD(v22, v20);
+            v21 = MUL(v3, v21);
+            v20 = MUL(v5, v20);
+            v30 = ld16(pen + 16 * i);
+            v28 = MUL(v19, v19);
+            v29 = MUL(v24, v24);
+            v19 = MUL(v25, v19);
+            v24 = MUL(v27, v24);
+            v20 = ADD(v21, v20);
+            v28 = ADD(v28, v29);
+            v19 = ADD(v19, v24);
+            v20 = CMGT(v7, v20);
+            v24 = MUL(v23, v28);
+            v28 = MUL(v19, v19);
+            v19 = fneg(v19);
+            v20 = bsl(v20, v1, v6);
+            v20 = ADD(v20, v30);
+            v30 = ld16(tbl + 16 * i);
+            v29 = MUL(v2, v24);
+            st16(o->pen + 16 * i, v20);
+            v28 = SUB(v28, v29);
+            v29 = CMGE0(v28);
+            v21 = AND(v28, v29);
+            v28 = DIV(v0, v24);
+            v24 = AND(v24, v31c);
+            dec8(bytes + 8 * i, &lo4, &hi4);
+            v21 = SQRT(v21);
+            v20 = MUL(v26, hi4);
+            v20 = ADD(v16, v20);
+            v19 = SUB(v19, v21);
+            v21 = cmeq_i0(v24);
+            v21 = bsl(v21, v17, v28);
+            v24 = MUL(v19, v21);
+            v19 = CMGT0(v19);
+            v19 = AND(v19, v29);
+            v28 = CMGT(v30, v24);
+            v19 = AND(v19, v28);
+            v21 = MUL(v26, lo4);
+            v21 = ADD(v16, v21);
+            v19 = bsl(v19, v24, v30);
+            st16(out + 16 * i, v19);
+        }
+        o->table_w = 1, o->pen_w = 1;
+        goto done;
+    }
+    /* ---- 820e21e0: overlapping: pushed apart, and the score table from a constant where a candidate closes in ---- */
+    path = 8;
+    {
+        const uint8_t *p5 = (const uint8_t *)range(x[5], 8), *psp = (const uint8_t *)range(sp, 8),
+                      *k40 = (const uint8_t *)range(0x83eb0a10ull, 16), *k1e0 = (const uint8_t *)range(0x83eb0bb0ull, 8);
+        if (!p5 || !psp || !k40 || !k1e0) { csr_set(csr); return *why = CROWD_RANGE, 0; }
+        const uint64_t ac = rd64(psp);
+        const uint8_t *pa = (const uint8_t *)range(ac, 16);
+        if (!pa) { csr_set(csr); return *why = CROWD_RANGE, 0; }
+        if (overlaps(ac, 16, tb, 512) || overlaps(ac, 16, b0, 256) || overlaps(sp - 0x10, 0x10, ac, 16)) {
+            csr_set(csr);
+            return *why = CROWD_ALIAS, 0;
+        }
+        if (fz && (has_tiny(p5, 2) || has_tiny(pa, 4) || has_tiny(k40, 4) || has_tiny(k1e0, 2))) {
+            csr_set(csr);
+            return *why = CROWD_FLAGS, 0;
+        }
+        o->acc_at = ac;
+        v0 = MUL(v21, v16);
+        const uint32_t w27 = lane0(v27);
+        v1 = MUL(v20, v16);
+        v3 = MUL(v0, DUP4(v5, 0));
+        v17 = MUL(v0, DUP4(v5, 1));
+        v20 = MUL(v0, DUP4(v5, 2));
+        v18 = MUL(v1, DUP4(v7, 0));
+        v19 = MUL(v1, DUP4(v7, 1));
+        v21 = MUL(v1, DUP4(v7, 2));
+        if (!(w27 & 0x7f800000u)) {
+            v0 = Z();
+            v0 = MUL(v6, v0);                                    /* 820e233c */
+        } else {
+            v0 = sqrt2(v27);
+            v0 = movlh(v0, v0);
+            v0 = DIV(v6, v0);
+        }
+        v1 = fneg2(v2);                                          /* 820e221c */
+        v2 = ld8(p5);
+        v18 = ADD(v3, v18);
+        v19 = ADD(v17, v19);
+        v3 = DUP4(v24, 1);
+        v1 = sqrt2(v1);
+        v20 = ADD(v20, v21);
+        v17 = Z();
+        v6 = ld16(k40);
+        v1 = DIV2(v1, v4);
+        v4 = DUP4(v24, 2);
+        v1 = MUL2(v1, v2);
+        v2 = ld16(pa);
+        v1 = movlh(v1, v1);
+        v1 = MUL(v0, v1);
+        v2 = ADD(v2, v1);
+        v1 = ld1r2d(k1e0);
+        st16(o->acc, v2);
+        o->acc_w = 1;
+        v2 = DUP4(v24, 0);
+        for (int i = 0; i < 32; i++) {
+            V lo4, hi4;
+            v18 = MUL(v26, v18);
+            v19 = MUL(v26, v19);
+            v20 = MUL(v26, v20);
+            v25 = ld16(tbl + 16 * i);
+            v18 = ADD(v2, v18);
+            v19 = ADD(v3, v19);
+            v20 = ADD(v4, v20);
+            v18 = MUL(v18, DUP4(v0, 0));
+            v19 = MUL(v19, DUP4(v0, 1));
+            v23 = MUL(v20, DUP4(v0, 2));
+            dec8(bytes + 8 * i, &lo4, &hi4);
+            v24 = ADD(v18, v19);
+            v22 = MUL(v1, lo4);
+            v21 = MUL(v1, hi4);
+            v22 = ADD(v6, v22);
+            v21 = ADD(v6, v21);
+            v18 = MUL(v16, v22);
+            v19 = MUL(v16, v21);
+            v21 = MUL(v18, DUP4(v5, 1));
+            v27 = MUL(v19, DUP4(v7, 1));
+            v20 = MUL(v18, DUP4(v5, 0));
+            v22 = MUL(v18, DUP4(v5, 2));
+            v18 = MUL(v19, DUP4(v7, 0));
+            v28 = MUL(v19, DUP4(v7, 2));
+            v19 = ADD(v21, v27);
+            v21 = ADD(v24, v23);
+            v18 = ADD(v20, v18);
+            v20 = ADD(v22, v28);
+            v21 = CMLE0(v21);
+            v21 = bsl(v21, v1, v25);
+            st16(out + 16 * i, v21);
+        }
+        (void)v17;
+        o->table_w = 1;
+        ret = 1;
+    }
+done:;
+    const unsigned int fl = csr_get() & 0x3fu;
+    csr_set(csr);
+    if (bad || (fl & 0x12u) || _mm_movemask_epi8(mn)) return *why = CROWD_FLAGS, 0;
+    if ((o->table_w && !out_ok(o->table, 512)) || (o->acc_w && !out_ok(o->acc, 16)) || (o->pen_w && !out_ok(o->pen, 512)))
+        return *why = CROWD_OUT, 0;
+    o->fpsr_or = (fl & 1u) | (fl >> 1 & 2u) | (fl >> 1 & 4u) | (fl >> 1 & 16u);
+    o->w0 = (uint32_t)ret;
+    o->nzcv = 0x6u;   /* (FCMP equal for the early way out; every loop ends on cmp, #0x20: Z C) */
+    o->path = path;
+    if (path == 1) o->clear_v89 = 0;
     return *why = CROWD_OK, 1;
 #endif
 }

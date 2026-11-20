@@ -23,6 +23,10 @@ typedef struct CrowdOut {
     uint32_t w0, nzcv, fpsr_or;
     int path;                    /* (tests) the routine's way out: 1 s0 == 0, 0 a return before the loops, 2-6 a loop */
     uint8_t table[512], acc[16];
+    uint64_t pen_at;             /* (f_820e1d60) the 512-byte penalty table */
+    int pen_w;
+    int clear_v89;               /* (f_820e1d60) the routine's ldp d9, d8 cleared the upper halves of v8 and v9 */
+    uint8_t pen[512];
 } CrowdOut;
 
 /* f_820e2520: scoreCapsuleObstacles' per-capsule routine (called by f_820e2350): for one capsule (the segment
@@ -31,6 +35,15 @@ typedef struct CrowdOut {
    to [[sp]] (the stack argument). x = x0..x6 at entry, sp = SP at entry, fz = FPCR.FZ. Returns 1 when done (*o filled, nothing written
    to guest memory), 0 when declined (*why). A zero-length capsule (the call to f_820e1ae0) is declined. */
 int crowd_capsule_820e2520(const uint64_t x[7], uint64_t sp, int fz, CrowdRange range, CrowdOut *o, int *why);
+
+/* f_820e1d60: scoreAgentObstacles' per-neighbour routine (called by Solver::solve, f_820def60): for the character x0 and
+   one neighbour x1 (positions +0x30, velocities +0x40 / +0x50, radius +0xa0, weight +0xd8, priority +0xdc), the plane's
+   normal [x2] and the candidate block x3 (as f_820e2520's x5), the time to collision of each of the 128 candidate
+   velocities, kept as the minimum in the score table [[x6]], and a penalty added per candidate to [[x7]]; when the two
+   overlap, a push-out vector added to [[sp]] and the score table filled from a constant. x = x0..x7 at entry, sp = SP at
+   entry. The same contract as crowd_capsule_820e2520 (path 1: the neighbour's weight is 0 or the scale 0, 7: apart,
+   8: overlapping). */
+int crowd_agent_820e1d60(const uint64_t x[8], uint64_t sp, int fz, CrowdRange range, CrowdOut *o, int *why);
 
 #ifdef __cplusplus
 }

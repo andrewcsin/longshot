@@ -45,9 +45,10 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
   HOS_OOT_BARRIER_WAIT=0, the sleeps as lifted.
 - Havok AI collision avoidance routines on host code with HOS_NATIVE_CROWD (host/oot_crowd.c, host/crowd_kernels.c): the
-  capsule obstacles' time to impact over the candidate velocities (f_820e2520, a leaf) gets a hook first. It answers only
-  where the host gives the game's bits; off by default, and anything the host does not take runs as lifted. The supported
-  build only; a function not hooked once is reported.
+  capsule obstacles' time to impact over the candidate velocities (f_820e2520) and the neighbours' time to collision and
+  penalty (f_820e1d60), both leaves, get a hook first. Each answers only where the host gives the game's bits; off by
+  default, and anything the host does not take runs as lifted. The supported build only; a function not hooked once is
+  reported.
 """
 import collections
 import glob
@@ -829,6 +830,7 @@ def _function(s, head_text):
 CROWD_NATIVE_TAG = "   /* (nx2/oot_patches.py: HOS_NATIVE_CROWD, host/oot_crowd.c) */\n"
 CROWD_NATIVE = {
     "820e2520": "    if (hos_crowd_820e2520(c, f_820e2520)) return;",   # the capsule obstacles' time to impact, a leaf
+    "820e1d60": "    if (hos_crowd_820e1d60(c, f_820e1d60)) return;",   # the neighbours' time to collision and penalty, a leaf
 }
 CROWD_NATIVE_DECL = "extern int hos_crowd_%s(Ctx *c, A64Fn lifted);\n"
 CROWD_NATIVE_HEAD = "void f_%s(Ctx *__restrict A64_NOESC c) {\n"

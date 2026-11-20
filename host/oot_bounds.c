@@ -3,13 +3,20 @@
    The routines (the kernels are host/bounds_kernels.c):
      model box  f_80ba37a0  a model's axis-aligned box from its meshes' local boxes under their bones' matrices (with the
                             box transform f_80ba6d80 inside); virtual slot 0x2f0, called per model by f_831e65d0
-   nx2/oot_patches.py (patch_bounds_native) puts "if (hos_bounds_80ba37a0(c, f_80ba37a0)) return;" first in the lifted
-   function; this file answers it.
+     rotation   f_80021ca0  the transform history's rotation step: two 3x3 rotations (the previous and the latest
+                            transform) to quaternions in binary64, their relative rotation, normalised, w >= 0, the
+                            axis; from the label L_800232c0 to L_80023870 (the call of acos, left lifted) or L_80023890
+                            (host/bounds_rot.c)
+   nx2/oot_patches.py (patch_bounds_native, patch_bounds_rot) puts "if (hos_bounds_80ba37a0(c, f_80ba37a0)) return;"
+   first in the lifted f_80ba37a0, the rotation step's hook after L_800232c0 and its exit hooks after L_80023870 and
+   L_80023890; this file answers them. The rotation step answers by jumping to one of its two ends with every
+   register the stretch writes and its three stack stores; in check mode the lifted stretch runs and is compared at
+   its end (registers, FPSR, the three words; NZCV apart: the lift keeps only the flags its code reads).
 
      HOS_NATIVE_BOUNDS unset / 0  every call runs as lifted (the splice asks the switch and returns at once)
      HOS_NATIVE_BOUNDS=1          a call on the host when the kernel can prove the game's bits, else the lifted routine
      HOS_NATIVE_BOUNDS=check      the kernel (which only reads), then the lifted routine for real, then compared: the six
-                                  words the routine leaves at x1, FPSR, x19-x30, SP and v8-v15. The lifted result is the
+                                  words the routine leaves at x1, x0, FPSR, x19-x30, SP and v8-v15. The lifted result is the
                                   one kept. Slow: for a look in the game
 
    What the kernel takes: the lift's own gate for native float (RECOMP_FPX_OPEN: FPCR at its default but FZ, FPSR.IXC
@@ -18,7 +25,10 @@
    IXC, already set), and no read overlapping the output box or the routine's frame. It writes the six words at x1 once
    (the game writes them after every mesh: nothing reads them in between, as no read overlaps them) and marks their
    page (HOS_WRITTEN). The routine leaves NZCV as its last CMP (equal) when the model has a mesh; the host does the same.
-   The caller-saved registers are dead after the call (AAPCS64; read for f_831e65d0) and the frame below SP is dead:
+   x0 is left as the routine leaves it (the last mesh's shape, or its frame address SP - 0x180 after a box): of the 46
+   sites that call a slot 0x2f0, the 13 that read a scratch register after the call use it as a return value (a bool or
+   an int) and pass no output box, so they call other classes' slot 0x2f0 (inferred: the routine returns nothing). The
+   other caller-saved registers are dead after the call (AAPCS64; read for f_831e65d0) and the frame below SP is dead:
    neither is written. In check mode the lift's own NZCV may differ (it keeps only the flags its code reads): not
    compared.
 
@@ -52,8 +62,11 @@ static int bounds_mode(void) {
 }
 
 /* ---- counts and the log ------------------------------------------------------------------------------------------- */
-enum { S_CALLS, S_NATIVE, S_GATE, S_DECLINED, S_MESHES, S_BONES, S_CHECKED, S_MISMATCH, S_COUNT = S_MISMATCH + 1 + BOUNDS_NREASONS };
-#define S_WHY(w) (S_MISMATCH + 1 + (w))
+enum { S_CALLS, S_NATIVE, S_GATE, S_DECLINED, S_MESHES, S_BONES, S_CHECKED, S_MISMATCH, S_WHY0,
+       R_CALLS = S_WHY0 + BOUNDS_NREASONS, R_NATIVE, R_GATE, R_DECLINED, R_CHECKED, R_FLAGS, R_MISMATCH, R_WHY0,
+       S_COUNT = R_WHY0 + BOUNDS_NREASONS };
+#define S_WHY(w) (S_WHY0 + (w))   /* (the model box) */
+#define R_WHY(w) (R_WHY0 + (w))   /* (the rotation step) */
 static long bounds_total[S_COUNT];
 static _Thread_local long bounds_local[S_COUNT];
 static _Thread_local unsigned bounds_local_calls;
@@ -61,7 +74,7 @@ static int64_t bounds_last_log;
 static int bounds_reported;
 #define BOUNDS_LOG_NS 10000000000LL
 #define BOUNDS_FLUSH_CALLS 256
-static const char *const bounds_why_name[BOUNDS_NREASONS] = {"ok", "range", "alias", "virtual", "per-vertex", "float"};
+static const char *const bounds_why_name[BOUNDS_NREASONS] = {"ok", "range", "alias", "virtual", "per-vertex", "float", "path"};
 
 static void bounds_log_line(void) {
     long s[S_COUNT];
@@ -76,7 +89,14 @@ static void bounds_log_line(void) {
     if (at < sizeof line)
         at += (size_t)snprintf(line + at, sizeof line - at, "), meshes %ld and boxes %ld native", s[S_MESHES], s[S_BONES]);
     if (bounds_mode() == BOUNDS_MODE_CHECK && at < sizeof line)
-        snprintf(line + at, sizeof line - at, "; compared %ld, MISMATCHES %ld", s[S_CHECKED], s[S_MISMATCH]);
+        at += (size_t)snprintf(line + at, sizeof line - at, "; compared %ld, MISMATCHES %ld", s[S_CHECKED], s[S_MISMATCH]);
+    if (at < sizeof line)
+        at += (size_t)snprintf(line + at, sizeof line - at, "; rotation step f_80021ca0: calls %ld (native %ld, lifted %ld: "
+                               "FPCR/FPSR %ld, float %ld, path %ld, range %ld)", s[R_CALLS], s[R_NATIVE], s[R_DECLINED],
+                               s[R_GATE], s[R_WHY(BOUNDS_CLASS)], s[R_WHY(BOUNDS_PATH)], s[R_WHY(BOUNDS_RANGE)]);
+    if (bounds_mode() == BOUNDS_MODE_CHECK && at < sizeof line)
+        snprintf(line + at, sizeof line - at, ", compared %ld, lift's flags %ld, MISMATCHES %ld", s[R_CHECKED], s[R_FLAGS],
+                 s[R_MISMATCH]);
     hos_log("%s", line);
 }
 
@@ -139,6 +159,8 @@ int hos_bounds_80ba37a0(Ctx *c, A64Fn lifted) {
         } else if (c->fpsr != before.fpsr) {
             snprintf(what, sizeof what, "FPSR host %#" PRIx64 " lifted %#" PRIx64, before.fpsr, c->fpsr);
         } else {
+            if (c->x[0] != b.x0)
+                snprintf(what, sizeof what, "x0 host %#" PRIx64 " lifted %#" PRIx64, b.x0, c->x[0]);
             for (int r = 19; r <= 31 && !what[0]; r++)
                 if (c->x[r] != before.x[r])
                     snprintf(what, sizeof what, "x%d host %#" PRIx64 " lifted %#" PRIx64, r, before.x[r], c->x[r]);
@@ -164,6 +186,111 @@ int hos_bounds_80ba37a0(Ctx *c, A64Fn lifted) {
     memcpy(GP(b.out), b.box, 24);
     HOS_WRITTEN(GP(b.out), 24);
     if (b.meshes) c->n = 0, c->z = 1, c->c = 1, c->v = 0;   /* cmp x22, x8 equal: the loop's end */
+    c->x[0] = b.x0;   /* (what the routine leaves in x0: no caller reads it, but a caller that did sees the game's) */
     bounds_call_done();
     return 1;
+}
+
+/* ---- f_80021ca0's rotation step (host/bounds_rot.c) ---------------------------------------------------------------- */
+/* "{ const int _h = hos_bounds_80021ca0_rot(c); if (_h == 1) goto L_80023870; if (_h == 2) goto L_80023890; }" after the
+   lifted label L_800232c0, and "hos_bounds_80021ca0_rot_exit(c, 1 | 2);" after L_80023870 and L_80023890. 0: the
+   lifted code runs from the label. The stretch's stores are stack stores (s8 at [sp+0x104], s11 and s10 at [sp+0xe8]):
+   not marked, as the lift's own _sp stores are not. */
+static _Thread_local struct {
+    int on, exit;
+    Ctx want;
+    uint64_t sp;
+    uint32_t words[3];
+} rot_pending;
+
+static int rot_rd32(uint64_t a, uint32_t *v) {
+    const void *p = hos_guest_range(a, 4);
+    if (!p || a > 0xfffffffcull) return 0;
+    memcpy(v, p, 4);
+    return 1;
+}
+
+/* the kernel's answer for the state in c (nothing written): its exit (1, 2) or 0 (counted) */
+static int rot_answer(const Ctx *c, BoundsRot *b) {
+    if (!RECOMP_FPX_OPEN(c)) return bounds_local[R_GATE]++, bounds_local[R_DECLINED]++, 0;
+    const uint64_t sp = c->x[31];
+    uint32_t e0, e1, t0, t1;
+    /* (the stores at sp+0x104 / 0xe8 / 0xec must not reach the constants the stretch reads after them; [x24+0xdc] is
+       read before them, [sp+0x10c] is apart) */
+    if (sp > 0xfffff000ull || !rot_rd32(c->x[24] + 0xdc, &b->x24_dc) || !rot_rd32(sp + 0x10c, &b->sp_10c) ||
+        !rot_rd32(0x83ca3340, &e0) || !rot_rd32(0x83ca3344, &e1) || !rot_rd32(0x83ca35b8, &t0) || !rot_rd32(0x83ca35bc, &t1) ||
+        !hos_guest_range(sp + 0xe8, 0x24) || (sp + 0xe8 < 0x83ca35c0 && 0x83ca3340 < sp + 0x108))
+        return bounds_local[R_WHY(BOUNDS_RANGE)]++, bounds_local[R_DECLINED]++, 0;
+    for (int k = 0; k < 32; k++) b->s[k] = (uint32_t)c->vreg[k][0];
+    b->w9 = (uint32_t)c->x[9];
+    b->eps = (uint64_t)e1 << 32 | e0, b->two_pi = (uint64_t)t1 << 32 | t0;
+    b->fz = (int)((c->fpcr >> 24) & 1);
+    const int ex = bounds_rot_80021ca0(b);
+    if (!ex) return bounds_local[R_WHY(b->why)]++, bounds_local[R_DECLINED]++, 0;
+    bounds_local[R_NATIVE]++;
+    return b->exit;
+}
+
+static void rot_registers(Ctx *c, const BoundsRot *b) {
+    for (int k = 0; k < 32; k++)
+        if (b->written >> k & 1) c->vreg[k][0] = b->d[k], c->vreg[k][1] = 0;
+    c->x[8] = b->x8, c->x[9] = b->x9, c->x[10] = b->x10;
+    c->n = (uint8_t)(b->nzcv >> 3 & 1), c->z = (uint8_t)(b->nzcv >> 2 & 1), c->c = (uint8_t)(b->nzcv >> 1 & 1);
+    c->v = (uint8_t)(b->nzcv & 1);
+}
+
+int hos_bounds_80021ca0_rot(Ctx *c) {
+    const int mode = bounds_mode();
+    if (!mode) return 0;
+    bounds_local[R_CALLS]++;
+    BoundsRot b;
+    const int ex = rot_answer(c, &b);
+    if (mode == BOUNDS_MODE_CHECK) {
+        rot_pending.on = ex != 0;
+        if (ex) {
+            rot_pending.exit = ex, rot_pending.want = *c, rot_pending.sp = c->x[31];
+            rot_registers(&rot_pending.want, &b);
+            rot_pending.words[0] = b.s[8], rot_pending.words[1] = b.s[11], rot_pending.words[2] = b.s[10];
+        }
+        bounds_call_done();
+        return 0;   /* (the lifted code runs; its exit compares) */
+    }
+    if (ex) {
+        const uint64_t sp = c->x[31];
+        memcpy(GP(sp + 0x104), &b.s[8], 4);
+        memcpy(GP(sp + 0xe8), &b.s[11], 4);
+        memcpy(GP(sp + 0xec), &b.s[10], 4);
+        rot_registers(c, &b);
+    }
+    bounds_call_done();
+    return ex;
+}
+
+void hos_bounds_80021ca0_rot_exit(Ctx *c, int at) {
+    if (!rot_pending.on) return;
+    rot_pending.on = 0;
+    const Ctx *w = &rot_pending.want;
+    char what[200] = "";
+    uint32_t got[3];
+    memcpy(&got[0], GP(rot_pending.sp + 0x104), 4), memcpy(&got[1], GP(rot_pending.sp + 0xe8), 4), memcpy(&got[2], GP(rot_pending.sp + 0xec), 4);
+    if (at != rot_pending.exit) snprintf(what, sizeof what, "the host ends at %d, the lifted code at %d", rot_pending.exit, at);
+    for (int r = 0; r < 32 && !what[0]; r++)
+        if (w->x[r] != c->x[r]) snprintf(what, sizeof what, "x%d host %#" PRIx64 " lifted %#" PRIx64, r, w->x[r], c->x[r]);
+    for (int r = 0; r < 32 && !what[0]; r++)
+        if (w->vreg[r][0] != c->vreg[r][0] || w->vreg[r][1] != c->vreg[r][1])
+            snprintf(what, sizeof what, "v%d host %016" PRIx64 "%016" PRIx64 " lifted %016" PRIx64 "%016" PRIx64, r, w->vreg[r][1],
+                     w->vreg[r][0], c->vreg[r][1], c->vreg[r][0]);
+    if (!what[0] && w->fpsr != c->fpsr) snprintf(what, sizeof what, "FPSR host %#" PRIx64 " lifted %#" PRIx64, w->fpsr, c->fpsr);
+    if (!what[0] && memcmp(got, rot_pending.words, sizeof got)) snprintf(what, sizeof what, "a stored word differs");
+    bounds_local[R_CHECKED]++;
+    if (!what[0] && (w->n != c->n || w->z != c->z || w->c != c->c || w->v != c->v)) {
+        bounds_local[R_FLAGS]++;   /* (the lift keeps only the flags its code reads: NZCV alone is the lift's) */
+        return;
+    }
+    if (what[0]) {
+        __atomic_fetch_add(&bounds_total[R_MISMATCH], 1, __ATOMIC_RELAXED);
+        int no = 0;
+        if (__atomic_compare_exchange_n(&bounds_reported, &no, 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            hos_log("oot: bounds: MISMATCH (the first) in the rotation step of f_80021ca0: %s", what);
+    }
 }

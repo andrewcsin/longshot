@@ -14,6 +14,8 @@
   midpoint), baseline x86-64, and with -ffp-contract=on (the file's pragma must keep products out of sums). Every build
   must print the same digest of the boxes taken (the no-FMA builds may decline a box the FMA build takes: those are
   left out of the digest by the FMA build's answer, so a decline is counted, never compared).
+- The rotation step of the transform history (bounds_rot.c): a still object, a quarter turn, the game's NaN paths and
+  a subnormal under FZ (the bits themselves are proven against the game's code offline, outside this repository).
 The game's own routine is not run here: that is the job of an exactness run against the game's code in an Arm emulator,
 outside this repository (it needs the game).
 
@@ -160,11 +162,14 @@ static void make_model(int kind) {
 }
 
 /* the routine as the game's instructions read */
+static uint64_t model_x0;
 static void model_box(uint32_t out[6]) {
+    model_x0 = M;
     float o[6] = {bf(0x7f7fffff), bf(0x7f7fffff), bf(0x7f7fffff), bf(0xff7fffff), bf(0xff7fffff), bf(0xff7fffff)};
     const uint32_t n = g16(M + 0x24);
     for (uint32_t i = 0; i < n; i++) {
         const uint64_t shape = g64(g64(M + 0x158) + 8 * g16(g64(M + 0x30) + 2 * i));
+        model_x0 = shape;
         const uint64_t S = g64(g64(M + 0x100) + 0x70 * g16(shape + 0x18));
         const uint64_t box = g64(S + 0x38) + 0x18 * (win[S + 0x5b] ? g16(g64(S + 0x18) + 0x34) : 0);
         const uint64_t pal = g64(g64(M + 0xf8) + 0x20);
@@ -173,12 +178,14 @@ static void model_box(uint32_t out[6]) {
         if (!win[S + 0x5a]) {
             memcpy(m, win + pal + 64 * g16(S + 0x54), 64);
             model_xf(bx, m, mn, mx);
+            model_x0 = SP - 0x180;
             for (int k = 0; k < 3; k++) acc[k] = mn[k], acc[3 + k] = mx[k];
         } else {
             for (int k = 0; k < 3; k++) acc[k] = bf(0x7f7fffff), acc[3 + k] = bf(0xff7fffff);
             for (uint32_t j = 0; j < g16(S + 0x58); j++) {
                 memcpy(m, win + pal + 64 * g16(g64(S + 0x20) + 2 * j), 64);
                 model_xf(bx, m, mn, mx);
+                model_x0 = SP - 0x180;
                 for (int k = 0; k < 3; k++) {
                     if (acc[k] > mn[k]) acc[k] = mn[k];
                     if (acc[3 + k] < mn[k]) acc[3 + k] = mn[k];
@@ -215,7 +222,7 @@ static void test_model_box(void) {
         CHECK(!memcmp(a.box, s.box, 24) && a.meshes == (uint32_t)model_mesh_count && a.bones == s.bones);
         uint32_t want[6];
         model_box(want);
-        CHECK(!memcmp(a.box, want, 24));
+        CHECK(!memcmp(a.box, want, 24) && a.x0 == model_x0 && s.x0 == model_x0);
         dig(a.box, 24), taken++;
     }
     printf("PASS: the model box: SSE and plain C agree with the model of the routine (%ld taken, %ld declined)\n", taken,
@@ -265,11 +272,60 @@ static void test_declines(void) {
            "box over the model or in the frame, a read in the frame, past 4 GB\n");
 }
 
+/* ---- the transform history's rotation step (bounds_rot.c): what can be said without the game's code ---- */
+static void rot_in(BoundsRot *b, const float a[9], const float m[9]) {   /* A, B row-major 3x3 */
+    static const int ra[9] = {0, 1, 2, 3, 4, 5, 6, 7, 16}, rb[9] = {19, 20, 21, 22, 23, 15, 13, 14, 12};
+    memset(b, 0, sizeof *b);
+    for (int k = 0; k < 32; k++) b->s[k] = 0x7fc00000u + (uint32_t)k;   /* (registers the step must not read) */
+    b->s[8] = 0x11111111u, b->s[10] = 0x22222222u, b->s[11] = 0x33333333u;
+    for (int k = 0; k < 9; k++) b->s[ra[k]] = fb(a[k]), b->s[rb[k]] = fb(m[k]);
+    double e = 6.717876107565926e-140, t = 6.283185307179586;
+    memcpy(&b->eps, &e, 8), memcpy(&b->two_pi, &t, 8);
+    b->x24_dc = fb(0.5f), b->sp_10c = 0x44444444u;
+}
+static double dv(const BoundsRot *b, int k) { double d; memcpy(&d, &b->d[k], 8); return d; }
+static void test_rot(void) {
+    trial = -2;
+    const float id[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, rz[9] = {0, -1, 0, 1, 0, 0, 0, 0, 1};   /* rz: a quarter turn about z */
+    BoundsRot b;
+#if !(defined(__FMA__) || defined(__aarch64__))
+    rot_in(&b, id, rz);
+    CHECK(bounds_rot_80021ca0(&b) == 0);   /* (no hardware FMA: every call is the lifted code's) */
+    printf("PASS: the rotation step: without a hardware FMA every call is declined\n");
+    return;
+#endif
+    for (int fz = 0; fz < 2; fz++) {
+        rot_in(&b, id, id), b.fz = fz;
+        CHECK(bounds_rot_80021ca0(&b) == 1 && b.exit == 1);   /* still: the identity, on to acos(1) */
+        CHECK(dv(&b, 0) == 1.0 && dv(&b, 8) == 0.0 && dv(&b, 9) == 0.0 && dv(&b, 10) == 0.0);
+        CHECK(b.x8 == 0x3ba3d70au && b.x9 == 0x3cf5c28fu && b.d[11] == 0x33333333u && b.d[15] == 0x44444444u);
+        CHECK(b.nzcv == 0x6u);   /* (w == 1: FCMP equal) */
+    }
+    rot_in(&b, id, rz);
+    CHECK(bounds_rot_80021ca0(&b) == 1 && b.exit == 1);
+    CHECK(fabs(dv(&b, 0) - 0.70710678118654752) < 1e-15 && fabs(fabs(dv(&b, 10)) - 1.0) < 1e-15);
+    CHECK(dv(&b, 8) == 0.0 && dv(&b, 9) == 0.0);
+    rot_in(&b, id, id), b.w9 = 1;
+    CHECK(bounds_rot_80021ca0(&b) == 0 && b.why == BOUNDS_PATH);   /* (the game's NaN flag: its error report) */
+    rot_in(&b, id, id), b.x24_dc = 0x7fc00000u;
+    CHECK(bounds_rot_80021ca0(&b) == 0 && b.why == BOUNDS_PATH);
+    float bad[9];
+    memcpy(bad, id, sizeof bad), bad[4] = 1e30f;   /* (an overflowing product: out of the class) */
+    rot_in(&b, bad, id);
+    const int r1 = bounds_rot_80021ca0(&b);
+    rot_in(&b, id, id), b.s[5] = 0x00000123u, b.fz = 1;   /* (a subnormal under FZ) */
+    CHECK(bounds_rot_80021ca0(&b) == 0 && b.why == BOUNDS_CLASS);
+    (void)r1;
+    printf("PASS: the rotation step: a still object (the identity, w = 1, an equal FCMP), a quarter turn about z (w = cos "
+           "pi/4, the axis z), the game's NaN paths and a subnormal under FZ declined\n");
+}
+
 int main(void) {
     win = (uint8_t *)calloc(1, WIN);
     test_xf();
     test_model_box();
     test_declines();
+    test_rot();
     printf("DIGEST %016llx taken %ld\n", (unsigned long long)digest, taken);
     return 0;
 }
@@ -297,7 +353,8 @@ def main():
         for i, (name, march, contract) in enumerate(builds):
             exe = tmp / ("fixture%d%s" % (i, ".exe" if os.name == "nt" else ""))
             subprocess.run([cc, "-std=gnu11", "-O2", contract, "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror"] + march +
-                           ["-I", str(ROOT / "host"), str(tmp / "fixture.c"), str(ROOT / "host" / "bounds_kernels.c"), "-lm",
+                           ["-I", str(ROOT / "host"), str(tmp / "fixture.c"), str(ROOT / "host" / "bounds_kernels.c"),
+                            str(ROOT / "host" / "bounds_rot.c"), "-lm",
                             "-o", str(exe)], check=True)
             r = subprocess.run([str(exe)], capture_output=True, text=True)
             if r.returncode:

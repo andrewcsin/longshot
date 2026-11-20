@@ -7,7 +7,8 @@
   an exact lift (the plain C kernel's answer written to x1) or a wrong one:
   - off (unset or 0): the hook answers 0 and writes nothing; the stand-in is not called by the hook;
   - on: the call is answered with the kernel's six words at x1, its page marked, NZCV as the routine's last CMP leaves
-    it (equal) when the model has a mesh and as it was when not, FPSR and every other register as they were; another
+    it (equal) when the model has a mesh and as it was when not, x0 as the routine leaves it, FPSR and every other
+    register as they were; another
     float mode, FPSR.IXC clear, another function in a virtual slot, a NaN in a matrix: answered 0, nothing written;
   - check: the stand-in runs and its result stays; an exact one is counted as compared, a word that differs is a
     MISMATCH (logged once, counted); the "oot: bounds" line every 10 s with the counts.
@@ -33,7 +34,9 @@ import oot_patches  # noqa: E402
 LIFTED = ('#include "a64.h"\n'
           "void f_80ba3700(Ctx *__restrict A64_NOESC c) {\n    /* nop/hint */\n    c->x[9] = 1;\n}\n"
           "void f_80ba37a0(Ctx *__restrict A64_NOESC c) {\n    /* nop/hint */\n    c->x[8] = 2;\nL_80ba4600:;\n    return;\n}\n"
-          "void f_80ba6d80(Ctx *__restrict A64_NOESC c) {\n    c->x[8] = 3;\n}\n")
+          "void f_80ba6d80(Ctx *__restrict A64_NOESC c) {\n    c->x[8] = 3;\n}\n"
+          "void f_80021ca0(Ctx *__restrict A64_NOESC c) {\n    c->x[8] = 4;\nL_800232c0:;\n    c->x[9] = 5;\n"
+          "L_80023870:; A64_POLL(c);\n    c->x[9] = 6;\nL_80023890:;\n    c->x[9] = 7;\n}\n")
 
 
 def check_patches():
@@ -63,6 +66,22 @@ def check_patches():
         oot_patches.report(["code_hot.c"], [counts], True)
     assert "model box" not in log.getvalue(), log.getvalue()
     print("PASS: nx2/oot_patches.py: report() warns when the model box is not hooked once, and not when it is")
+    # the rotation step: a hook after each of its three labels, once
+    assert counts["bounds rot"] == 1 and out.count(oot_patches.BOUNDS_ROT_DECL) == 1
+    for label, text in oot_patches.BOUNDS_ROT:
+        assert re.search(r"^" + label + r":;[^\n]*\n" + re.escape(text + oot_patches.BOUNDS_NATIVE_TAG), out, re.M), label
+        assert out.count(text) == 1, label
+    assert again.count("hos_bounds_80021ca0_rot(c)") == 1 and counts2["bounds rot"] == 1
+    assert "hos_bounds_80021ca0" not in plain and not counts3["bounds rot"]
+    short, counts5, _ = oot_patches.patch_file(LIFTED.replace("L_80023890:;\n", ""), "code_hot.c", True)
+    assert "hos_bounds_80021ca0" not in short and counts5["bounds rot"] == 0, "a function missing a label was patched"
+    log = io.StringIO()
+    with contextlib.redirect_stdout(log):
+        oot_patches.report(["code_hot.c"], [counts5], True)
+    assert "rotation step (f_80021ca0) was hooked 0 times" in log.getvalue(), log.getvalue()
+    assert "rotation step" not in io.StringIO().getvalue()
+    print("PASS: nx2/oot_patches.py: the rotation step's three hooks once each after their labels, the supported build only, "
+          "a second run the same; a missing label leaves the function as lifted, with a warning")
 
 
 HOS_H = r'''
@@ -73,10 +92,14 @@ HOS_H = r'''
 typedef struct { uint64_t x[32]; uint8_t n, z, c, v; uint64_t vreg[32][2]; uint64_t fpcr, fpsr; } Ctx;
 typedef void (*A64Fn)(Ctx *);
 #define WINDOW 0x200000ull
-extern uint8_t *window;
+extern uint8_t *window, const_page[0x1000];   /* (const_page: the image's page at 0x83ca3000) */
 extern uint8_t marks[WINDOW >> 12];
 #define A64_MEM window
 #define GP(a) ((void *)(window + (uint32_t)(a)))
+static inline void *hos_guest_range(uint64_t a, uint64_t n) {
+    if (a >= 0x83ca3000ull && a < 0x83ca4000ull) return n <= 0x83ca4000ull - a ? const_page + (a - 0x83ca3000ull) : (void *)0;
+    return a < WINDOW && n <= WINDOW - a ? (void *)(window + a) : (void *)0;
+}
 void test_written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) test_written((p), (n))
 void hos_log(const char *fmt, ...);
@@ -90,7 +113,7 @@ FIXTURE = r'''
 #include <stdlib.h>
 #include "hos.h"
 #include "oot_bounds.c"   /* (its statics: the counts are read) */
-uint8_t *window;
+uint8_t *window, const_page[0x1000];
 uint8_t marks[WINDOW >> 12];
 static int64_t now_ns = 1;
 static int logged_first, logged_lines;
@@ -145,12 +168,14 @@ static Ctx ctx0(void) {
     return c;
 }
 static uint32_t want[6];
+static uint64_t want_x0;
 static int want_of(void) {   /* the plain C kernel's answer (nothing written) */
     BoundsBox b;
     memset(&b, 0, sizeof b);
     b.mem = window, b.model = M, b.out = OUT, b.sp = SP;
     const int ok = bounds_model_box_80ba37a0_scalar(&b);
     memcpy(want, b.box, 24);
+    want_x0 = b.x0;
     return ok;
 }
 
@@ -164,7 +189,8 @@ static void lifted(Ctx *c) {
     if (lifted_bad) w[4] ^= 1;
     memcpy(window + c->x[1], w, 24);
     c->n = 0, c->z = 1, c->c = 1, c->v = 0;
-    for (int r = 0; r < 19; r++) c->x[r] = 0x5555;   /* (the caller-saved registers: dead after the call) */
+    for (int r = 1; r < 19; r++) c->x[r] = 0x5555;   /* (the caller-saved registers: dead after the call) */
+    c->x[0] = want_x0;
 }
 
 static void same_regs(const Ctx *a, const Ctx *b) {
@@ -189,13 +215,15 @@ static void test_on(void) {
     Ctx c = ctx0(), c0 = c;
     CHECK(hos_bounds_80ba37a0(&c, lifted) == 1);
     CHECK(!memcmp(window + OUT, want, 24) && marks[OUT >> 12] && lifted_calls == 0);
+    CHECK(c.x[0] == want_x0 && want_x0 == SP - 0x180);   /* (mesh 3, the last, transformed a box) */
+    c.x[0] = c0.x[0];
     same_regs(&c, &c0);
     CHECK(c.n == 0 && c.z == 1 && c.c == 1 && c.v == 0);
     CHECK(want[0] != 0x7f7fffffu && want[3] != 0xff7fffffu);   /* (a box was found) */
     model(0);
     c = ctx0(), c0 = c;
     CHECK(hos_bounds_80ba37a0(&c, lifted) == 1);
-    CHECK(c.n == 1 && c.z == 0 && c.c == 0 && c.v == 1);   /* (no mesh: NZCV as at entry) */
+    CHECK(c.n == 1 && c.z == 0 && c.c == 0 && c.v == 1 && c.x[0] == M);   /* (no mesh: NZCV and x0 as at entry) */
     const uint32_t empty[6] = {0x7f7fffffu, 0x7f7fffffu, 0x7f7fffffu, 0xff7fffffu, 0xff7fffffu, 0xff7fffffu};
     CHECK(!memcmp(window + OUT, empty, 24));
     /* declines: nothing written, every register as it was */
@@ -247,19 +275,91 @@ static void test_log(void) {
     printf("PASS: the oot: bounds line after 10 s: %s\n", last_line);
 }
 
+/* ---- the rotation step: the state at L_800232c0 (A = the identity, B = a quarter turn about z) ---- */
+enum { RSP = 0x1e0000, RX24 = 0x1d0000 };
+static Ctx rot_ctx(void) {
+    Ctx c = ctx0();
+    static const int ra[9] = {0, 1, 2, 3, 4, 5, 6, 7, 16}, rb[9] = {19, 20, 21, 22, 23, 15, 13, 14, 12};
+    const float a[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, b[9] = {0, -1, 0, 1, 0, 0, 0, 0, 1};
+    for (int k = 0; k < 9; k++) {
+        uint32_t u;
+        memcpy(&u, &a[k], 4), c.vreg[ra[k]][0] = (c.vreg[ra[k]][0] & ~0xffffffffull) | u;
+        memcpy(&u, &b[k], 4), c.vreg[rb[k]][0] = (c.vreg[rb[k]][0] & ~0xffffffffull) | u;
+    }
+    c.x[9] = 0, c.x[24] = RX24, c.x[31] = RSP;
+    p32(RX24 + 0xdc, 0x3f000000u), p32(RSP + 0x10c, 0x44444444u);
+    for (int k = 0; k < 0x24; k += 4) p32(RSP + 0xe8 + k, 0xdeadbeefu);
+    return c;
+}
+static void rot_consts(void) {   /* the image's constants (eps, 2 pi) on the test's page at 0x83ca3000 */
+    const double e = 6.717876107565926e-140, t = 6.283185307179586;
+    memcpy(const_page + 0x340, &e, 8), memcpy(const_page + 0x5b8, &t, 8);
+}
+static Ctx rot_want;
+static void rot_expect(void) {   /* the kernel's own answer applied to a copy: what the lifted code must leave */
+    Ctx c = rot_ctx();
+    BoundsRot b;
+    memset(&b, 0, sizeof b);
+    for (int k = 0; k < 32; k++) b.s[k] = (uint32_t)c.vreg[k][0];
+    b.x24_dc = 0x3f000000u, b.sp_10c = 0x44444444u;
+    memcpy(&b.eps, const_page + 0x340, 8), memcpy(&b.two_pi, const_page + 0x5b8, 8);
+    CHECK(bounds_rot_80021ca0(&b) == 1);
+    rot_registers(&c, &b);
+    rot_want = c;
+}
+static int rot_stored(void) {   /* (the registers' words, without rot_ctx's writes) */
+    Ctx c = ctx0();
+    return *(uint32_t *)(window + RSP + 0x104) == (uint32_t)c.vreg[8][0] &&
+           *(uint32_t *)(window + RSP + 0xe8) == (uint32_t)c.vreg[11][0] && *(uint32_t *)(window + RSP + 0xec) == (uint32_t)c.vreg[10][0];
+}
+static void test_rot_on(void) {
+    rot_consts(), rot_expect();
+    Ctx c = rot_ctx();
+    CHECK(hos_bounds_80021ca0_rot(&c) == 1);
+    CHECK(!memcmp(c.x, rot_want.x, sizeof c.x) && !memcmp(c.vreg, rot_want.vreg, sizeof c.vreg) && c.fpsr == 0x10);
+    CHECK(c.n == rot_want.n && c.z == rot_want.z && c.c == rot_want.c && c.v == rot_want.v && rot_stored());
+    hos_bounds_80021ca0_rot_exit(&c, 1);   /* (the exit hook after the label: nothing pending outside check mode) */
+    c = rot_ctx(), c.fpsr = 0;
+    const Ctx c0 = c;
+    CHECK(hos_bounds_80021ca0_rot(&c) == 0 && !memcmp(&c, &c0, sizeof c) && !rot_stored());
+    c = rot_ctx(), c.x[9] = 1;   /* (the game's NaN flag: its error report) */
+    CHECK(hos_bounds_80021ca0_rot(&c) == 0 && !rot_stored());
+    printf("PASS: on: the rotation step answered with every register and the three stored words; declines write nothing\n");
+}
+static void test_rot_check(void) {
+    rot_consts(), rot_expect();
+    for (int k = 0; k < 2; k++) {
+        Ctx c = rot_ctx();
+        CHECK(hos_bounds_80021ca0_rot(&c) == 0 && !rot_stored());   /* (the lifted code runs) */
+        c = rot_want;   /* the stand-in for the lifted stretch: the game's state, or one register off */
+        if (k) c.vreg[9][0] ^= 1;
+        p32(RSP + 0x104, (uint32_t)ctx0().vreg[8][0]), p32(RSP + 0xe8, (uint32_t)ctx0().vreg[11][0]);
+        p32(RSP + 0xec, (uint32_t)ctx0().vreg[10][0]);
+        hos_bounds_80021ca0_rot_exit(&c, 1);
+    }
+    printf("PASS: check: the rotation step compared at its exit; a register off is a MISMATCH\n");
+}
+
 int main(int argc, char **argv) {
     window = (uint8_t *)calloc(1, WINDOW);
     const char *mode = argc > 1 ? argv[1] : "off";
-    if (!strcmp(mode, "off")) test_off();
-    else if (!strcmp(mode, "on")) {
+    if (!strcmp(mode, "off")) {
+        test_off();
+        Ctx c = rot_ctx(), c0 = c;
+        CHECK(hos_bounds_80021ca0_rot(&c) == 0 && !memcmp(&c, &c0, sizeof c));
+    } else if (!strcmp(mode, "on")) {
         test_on();
+        test_rot_on();
         test_log();
         CHECK(strstr(last_line, "native 2") && strstr(last_line, "FPCR/FPSR 2") && strstr(last_line, "virtual 1") &&
               strstr(last_line, "float 1") && strstr(last_line, "alias 1"));
+        CHECK(strstr(last_line, "rotation step f_80021ca0: calls 3 (native 1, lifted 2: FPCR/FPSR 1, float 0, path 1"));
     } else {
         test_check();
+        test_rot_check();
         test_log();
         CHECK(strstr(last_line, "compared 3, MISMATCHES 1"));
+        CHECK(strstr(last_line, "compared 2, lift's flags 0, MISMATCHES 1"));
     }
     return 0;
 }
@@ -289,7 +389,7 @@ def main():
         (tmp / "hos.h").write_text(HOS_H.replace("@GATE@", gate()), encoding="utf-8")
         (tmp / "fixture.c").write_text(FIXTURE, encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
-        for f in ("oot_bounds.c", "bounds_kernels.h", "bounds_kernels.c"):
+        for f in ("oot_bounds.c", "bounds_kernels.h", "bounds_kernels.c", "bounds_rot.c"):
             (tmp / f).write_text((ROOT / "host" / f).read_text(encoding="utf-8"), encoding="utf-8")
         native = ["-march=native"] if subprocess.run([cc, "-march=native", "-x", "c", "-c", "-o", os.devnull, "-"], input="int x;\n",
                                                      capture_output=True, text=True).returncode == 0 else []
@@ -297,7 +397,7 @@ def main():
         # (oot_bounds.c is built inside the fixture: -include longshot_env.h as the build's host files get env_on)
         subprocess.run([cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-ffp-contract=off",
                         "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), "-I", str(tmp)] + native +
-                       [str(tmp / "fixture.c"), str(tmp / "bounds_kernels.c"), "-o", str(exe)], check=True)
+                       [str(tmp / "fixture.c"), str(tmp / "bounds_kernels.c"), str(tmp / "bounds_rot.c"), "-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if k != "HOS_NATIVE_BOUNDS"}
         for mode, value in (("off", None), ("off", "0"), ("on", "1"), ("check", "check")):
             run_env = dict(env) if value is None else dict(env, HOS_NATIVE_BOUNDS=value)

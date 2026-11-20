@@ -43,6 +43,7 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
 - A model's box from its meshes' boxes under their bones (f_80ba37a0) on host code with HOS_NATIVE_BOUNDS (host/oot_bounds.c,
   host/bounds_kernels.c): a hook first in the lifted function answers a call only where the host gives the game's bits; off
   by default, and anything the host does not take runs as lifted. The supported build only; not found once: a warning.
+  The same switch takes the transform history's rotation step (f_80021ca0, label L_800232c0 to L_80023870 / L_80023890).
 - The game's job barriers waiting for their work (host/oot_barrier.h): three parallel-for jobs (f_800998a0, f_800738e0,
   f_8007e200) sleep 20 us and look again while the masks they poll are not full; the sleep is hos_oot_barrier_wait, which
   ends when a polled word moves, and each OR into such a word wakes the waiters (hos_oot_barrier_wake). On by default;
@@ -844,6 +845,38 @@ def patch_bounds_native(s):
         s = s[:head] + body + s[end:]
     if BOUNDS_NATIVE_DECL not in s:
         s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BOUNDS_NATIVE_DECL, 1)
+    return s, 1
+
+
+# HOS_NATIVE_BOUNDS: the transform history's rotation step, a hook at the label L_800232c0 of f_80021ca0 (it answers
+# by jumping to L_80023870 or L_80023890) and one after each of those two labels (check mode compares there)
+BOUNDS_ROT_HEAD = "void f_80021ca0(Ctx *__restrict A64_NOESC c) {\n"
+BOUNDS_ROT = (("L_800232c0", "    { const int _h = hos_bounds_80021ca0_rot(c); if (_h == 1) goto L_80023870; if (_h == 2) goto L_80023890; }"),
+              ("L_80023870", "    hos_bounds_80021ca0_rot_exit(c, 1);"),
+              ("L_80023890", "    hos_bounds_80021ca0_rot_exit(c, 2);"))
+BOUNDS_ROT_DECL = "extern int hos_bounds_80021ca0_rot(Ctx *c);\nextern void hos_bounds_80021ca0_rot_exit(Ctx *c, int at);\n"
+
+
+def patch_bounds_rot(s):
+    """The rotation step's hooks (HOS_NATIVE_BOUNDS): (s, 1) when f_80021ca0 is in s with them (made now or before), (s, 0)
+    when the function is not here or a label is not there once (left as it is)"""
+    at = _function(s, BOUNDS_ROT_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if BOUNDS_NATIVE_TAG not in body:   # (made before: a lift patched again)
+        places = []
+        for label, text in BOUNDS_ROT:
+            found = [m for m in re.finditer(r"^" + label + r":;[^\n]*\n", body, re.M)]
+            if len(found) != 1:
+                return s, 0
+            places.append((found[0].end(), text))
+        for line_end, text in sorted(places, reverse=True):   # (from the end: offsets hold)
+            body = body[:line_end] + text + BOUNDS_NATIVE_TAG + body[line_end:]
+        s = s[:head] + body + s[end:]
+    if BOUNDS_ROT_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BOUNDS_ROT_DECL, 1)
     return s, 1
 
 
@@ -1839,6 +1872,11 @@ def patch_file(s, name, protect_hearts=False):
         if bounds != out:
             lines.append("oot_patches: the model box's host hook (HOS_NATIVE_BOUNDS) in " + name)
         out = bounds
+        rot, found = patch_bounds_rot(out)
+        counts["bounds rot"] += found
+        if rot != out:
+            lines.append("oot_patches: the transform history's rotation step host hook (HOS_NATIVE_BOUNDS) in " + name)
+        out = rot
     drive, found = patch_drive_target(out)
     counts["driven target"] += found
     if drive != out:
@@ -1919,6 +1957,9 @@ def report(paths, counts, protect_hearts=False):
     if protect_hearts and total["bounds native"] != 1:   # (HOS_NATIVE_BOUNDS: without it the model box runs as lifted)
         print("oot_patches: WARNING: the model box f_80ba37a0 was hooked %d times, not once: it runs as lifted with "
               "HOS_NATIVE_BOUNDS" % total["bounds native"])
+    if protect_hearts and total["bounds rot"] != 1:   # (HOS_NATIVE_BOUNDS: without it the rotation step runs as lifted)
+        print("oot_patches: WARNING: the transform history's rotation step (f_80021ca0) was hooked %d times, not once: it "
+              "runs as lifted with HOS_NATIVE_BOUNDS" % total["bounds rot"])
     for what, n in done.items():
         if n != 1:
             print("oot_patches: WARNING: the %s was found %d times" % (what, n))

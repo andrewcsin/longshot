@@ -265,6 +265,7 @@ BI int model_box(BoundsBox *b, int vec) {
     if (b->sp < FRAME || b->sp > UINT64_C(0x100000000) || b->out > UINT64_C(0x100000000) - 24) return b->why = BOUNDS_RANGE, 0;
     w.lo = b->sp - FRAME;
     if (b->out < w.lo + FRAME && w.lo < b->out + 24) return b->why = BOUNDS_ALIAS, 0;
+    uint64_t x0 = b->model;
     float out[6] = {f_of(FLT_MAX_BITS), f_of(FLT_MAX_BITS), f_of(FLT_MAX_BITS), f_of(FLT_NMAX_BITS), f_of(FLT_NMAX_BITS),
                     f_of(FLT_NMAX_BITS)};
     {
@@ -286,6 +287,7 @@ BI int model_box(BoundsBox *b, int vec) {
             const float o0 = f_of(ld32(mh + 0x2d0)), o1 = f_of(ld32(mh + 0x2d4)), o2 = f_of(ld32(mh + 0x2d8));
             for (uint32_t i = 0; i < n; i++) {
                 RD(tp, tbl + 8 * (uint64_t)ld16(idx + 2 * i), 8);
+                x0 = ld64(tp);   /* (ldr x0, [x9, x1, lsl #3]) */
                 RD(sh, ld64(tp) + 0x18, 2);
                 RD(ep, ebase + 0x70 * (uint64_t)ld16(sh), 8);
                 const uint64_t S = ld64(ep);
@@ -319,6 +321,7 @@ BI int model_box(BoundsBox *b, int vec) {
                         goto declined;
                     }
                     b->bones++;
+                    x0 = b->sp - FRAME + 0x180;   /* (add x0, sp, #0x180 before the BL) */
                     for (int k = 0; k < 3; k++) acc[k] = f_of(mn[k]), acc[3 + k] = f_of(mx[k]);
                 } else {
                     for (int k = 0; k < 3; k++) acc[k] = f_of(FLT_MAX_BITS), acc[3 + k] = f_of(FLT_NMAX_BITS);
@@ -369,6 +372,7 @@ BI int model_box(BoundsBox *b, int vec) {
                             }
                         }
                         b->bones += cnt;
+                        x0 = b->sp - FRAME + 0x180;
                     }
                 }
                 if (offs) {
@@ -391,6 +395,7 @@ BI int model_box(BoundsBox *b, int vec) {
         }
     }
     for (int k = 0; k < 6; k++) b->box[k] = u_of(out[k]);
+    b->x0 = x0;
     b->why = BOUNDS_OK;
     return 1;
 declined:

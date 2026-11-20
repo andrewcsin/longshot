@@ -20,6 +20,8 @@ enum {   /* why a call was declined (BOUNDS_OK: done) */
     BOUNDS_VIRT,     /* a virtual slot the routine asks (0x1f8, 0x2f8) is not the game's own function there */
     BOUNDS_VERTEX,   /* a mesh takes the per-vertex path (argument bit 0 and the shape's bit 4 clear) */
     BOUNDS_CLASS,    /* a float operation outside the class where IEEE gives the Arm bits and only IXC */
+    BOUNDS_PATH,     /* (the rotation step) a path the host leaves to the game: its error report, a NaN root, an
+                        infinite norm */
     BOUNDS_NREASONS
 };
 
@@ -33,6 +35,8 @@ typedef struct BoundsBox {   /* in: the call; out: the result */
     /* out */
     uint32_t box[6];   /* the six words the game leaves at x1 */
     uint32_t meshes;   /* meshes done (the count at [x0+0x24]) */
+    uint64_t x0;       /* x0 as the routine leaves it: the model (no mesh), else the last mesh's shape, or SP - 0x180 (its
+                          f_80ba6d80 output on its frame) when that mesh transformed a box */
     uint32_t bones;    /* boxes transformed */
     int why;
 } BoundsBox;
@@ -45,6 +49,26 @@ int bounds_model_box_80ba37a0_scalar(BoundsBox *b);   /* the same in plain C (no
    at x0; returns 1 when every operation is in the class, 0 otherwise (mn / mx then undefined) */
 int bounds_box_xf(const uint8_t *box24, const uint8_t *mat64, int fz, uint32_t mn[4], uint32_t mx[4]);
 int bounds_box_xf_scalar(const uint8_t *box24, const uint8_t *mat64, int fz, uint32_t mn[4], uint32_t mx[4]);
+
+/* The transform history's rotation step (host/bounds_rot.c): f_80021ca0 from its label at 0x800232c0 to 0x80023870
+   (the call of acos) or 0x80023890. In: the low words of v0..v31 at the label, w9, the words at [x24+0xdc] and
+   [sp+0x10c], the constants at 0x83ca3340 (eps) and 0x83ca35b8 (2 pi) as binary64 bits, FPCR.FZ. Out (when it
+   answers): exit 1 (0x80023870) or 2 (0x80023890); d[k] the low 64 bits of v<k> for every k in `written` (the upper
+   halves are cleared); x8, x9, x10; NZCV; the words the stretch stores are s8 at [sp+0x104] and s11, s10 at
+   [sp+0xe8] (the caller stores them). Nothing is written to guest memory here. */
+typedef struct BoundsRot {
+    uint32_t s[32];
+    uint32_t w9, x24_dc, sp_10c;
+    uint64_t eps, two_pi;
+    int fz;
+    /* out */
+    int exit, why;
+    uint64_t d[32];
+    uint32_t written;
+    uint64_t x8, x9, x10;
+    uint32_t nzcv;
+} BoundsRot;
+int bounds_rot_80021ca0(BoundsRot *b);
 
 #ifdef __cplusplus
 }

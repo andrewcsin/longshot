@@ -31,12 +31,17 @@
 #endif
 
 struct HosThread {
-    Ctx ctx;
-    uint64_t guest_tt, entry, arg, stack, stack_size, id;
-    uint64_t tls_block, tlr;
-    int priority, ideal_core;
-    uint64_t core_mask;
+    /* (longshot) first, at fixed offsets: lifted code reads them through its context's thread pointer (Ctx.thread) for
+       GetCurrentThread, GetTlsValue, SetTlsValue and its own GetThreadPriority at their call sites (nx2/guest_os.py,
+       A64_OS_INLINE; the asserts below) */
+    uint64_t guest_tt;
     uint64_t tls_slots[HOS_TLS_SLOTS];
+    int priority;
+    Ctx ctx;
+    uint64_t entry, arg, stack, stack_size, id;
+    uint64_t tls_block, tlr;
+    int ideal_core;
+    uint64_t core_mask;
     char name[48];
     HANDLE handle;
     int started;
@@ -67,6 +72,9 @@ struct HosThread {
     Ctx *volatile run_ctx;
     void *host_fiber;
 };
+_Static_assert(offsetof(HosThread, guest_tt) == 0 && offsetof(HosThread, tls_slots) == 8 && HOS_TLS_SLOTS == 32 &&
+               offsetof(HosThread, priority) == 264,
+               "nx2/guest_os.py: the lifted code's GetCurrentThread, GetTlsValue, SetTlsValue and GetThreadPriority read these here");
 
 /* The SDK's own mutexes (InternalCriticalSection) tag a lock word with the owner's handle, read from
    ThreadType+0x1B0 through TLR+0x1F8 (sdk+0x13186c). Every thread gets a unique handle there. */

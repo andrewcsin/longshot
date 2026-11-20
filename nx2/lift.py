@@ -42,6 +42,7 @@ import lift_fixes
 import entry_hooks
 import suyu_rt_fixes
 import fpxkeep   # (longshot) NaN and infinite operands, exact-zero multiply-adds kept off the software bodies (A64_FPXKEEP)
+import guest_os
 import chunks
 import standalone
 import adr_entries  # noqa: E402
@@ -66,6 +67,7 @@ lift_fixes.install()
 entry_hooks.install()   # (host/*.c's ENTRY_HOOK_SYM hooks at the entry of their SDK functions: add() below)
 suyu_rt_fixes.install()
 fpxkeep.install()   # (after fastvec's: it edits the kit's lane routes and wraps fpx_header around fastvec's)
+guest_os.install()   # (A64_OS_INLINE: nn::os field reads at their call sites, outside the other wrappers; configure below)
 
 
 def module_of(img, pc):
@@ -201,6 +203,7 @@ def main():
         oot_shadow_fit.install(L, img, next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), ""))
         import oot_jitter   # (the temporal upscalers' camera jitter, DLSS's and FSR 3.1's: none unless one runs, host/rx_backend.c)
         oot_jitter.install(L, img)
+        guest_os.configure(L, img)   # (the definitions hooked to GetCurrentThread, GetTlsValue, SetTlsValue, GetThreadPriority)
     discover.discover(L, img_dir, chunks.file_jobs(), max_insns=a.max_func)
     if a64_lift.local_regs() or a64_lift.local_flags():   # (C spliced after an instruction reads and writes the context)
         print("locals: %d functions with spliced code kept in the context" % local_regs.keep_spliced(L))
@@ -259,6 +262,8 @@ def main():
             print("functions with code below their entry, started at it by a goto: %d" % L.stats["entry_gotos"])
         if a.standalone:   # (nx2/entry_hooks.py: one per hook the lift found a function for)
             print("entry hooks spliced: %d" % L.stats["entry_hooks"])
+        if getattr(L, "os_inline", None):   # (nx2/guest_os.py)
+            print("nn::os field reads at their call sites: %d calls of %d functions" % (L.stats["os_inline_sites"], len(L.os_inline)))
         print("interrupt polls: %d loop headers in %d functions" % (poll.stats["polls"], poll.stats["functions"]))
         print("wrote %d code files to %s (%.0fs)" % (len(files), gen, time.time() - t0))
     print("done (%.0fs)" % (time.time() - t0))

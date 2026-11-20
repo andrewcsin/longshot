@@ -9,8 +9,9 @@ environment a job gets.
 - A job's environment never gains an OOT_, RX_ or A64_ variable (make_game.py lift_key hashes them all: a variable naming
   the job would give every build its own lift key, so no build took another's translation).
 - The RAM file system check takes the longest mount holding a path.
-- The PC's memory is read, on Linux and on Windows: a job waits while less than LONGSHOT_QUEUE_MIN_FREE_GB is free, and
-  the third build slot opens only while LONGSHOT_QUEUE_ROOMY_GB is.
+- The PC's memory is read, on Linux and on Windows: a job waits while less than LONGSHOT_QUEUE_MIN_FREE_GB is free and
+  another job of the queue runs (a job alone starts: waiting would only wait for programs outside the queue), and the
+  third build slot opens only while LONGSHOT_QUEUE_ROOMY_GB is.
 - The queue's tickets are where every version of it looks (scripts/job_queue.py before dev.py): in
   $XDG_RUNTIME_DIR/longshot-queue as <pid>.json under .lock (Windows: %LOCALAPPDATA%\\Longshot\\queue\\tickets, which
   `dev.py migrate` leaves in place); the history in the development folder's queue/, job_queue.json read from its old
@@ -185,6 +186,74 @@ class Memory(unittest.TestCase):
                         LONGSHOT_QUEUE_ROOMY_GB="0")
             self.assertEqual(q.slots_now(room)["build"], 3)
             self.assertEqual(q.slots_now(dict(room, LONGSHOT_QUEUE_ROOMY_GB="1000000"))["build"], 2)
+
+    def pc(self, free_gb):
+        """Windows' reader standing in for a 16 GB PC with free_gb available"""
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(common, "WINDOWS", True))
+        stack.enter_context(mock.patch.object(q, "pressure", return_value=None))
+        stack.enter_context(mock.patch.object(q, "win_meminfo", return_value={"MemTotal": 16 << 30,
+                                                                              "MemAvailable": int(free_gb * (1 << 30))}))
+        return stack
+
+    def test_the_floor_holds_a_job_only_beside_another(self):
+        s = dict(q.DEFAULTS)   # (LONGSHOT_QUEUE_MIN_FREE_GB 6)
+        build, light = T(2, "b1", "build"), T(3, "checks", "light")
+        running = T(1, "b0", "build", "active")
+        with self.pc(3):
+            for me in (light, build, T(4, "shots", "shared")):   # (alone: waiting would wait for programs outside it)
+                self.assertIsNone(q.memory_wait(s, [me, T(9, "behind", "build")], me), me["mode"])
+            self.assertEqual(q.memory_wait(s, [running, build], build), "memory: 3.0 GB free (waits for 6)")
+            self.assertIn("GB free", q.memory_wait(s, [running, light], light))
+        with self.pc(7):   # (the memory came back)
+            self.assertIsNone(q.memory_wait(s, [running, build], build))
+
+    def test_no_third_build_without_room(self):
+        s = dict(q.DEFAULTS, LONGSHOT_QUEUE_BUILD_SLOTS="2", LONGSHOT_QUEUE_BUILD_SLOTS_MAX="3")   # (ROOMY 14)
+        with self.pc(10):
+            self.assertEqual(q.slots_now(s)["build"], 2)
+            ts = [T(1, "b0", "build", "active"), T(2, "b1", "build", "active"), T(3, "b2", "build")]
+            self.assertIn("the 2 build slots", q.blocker(ts[2], ts, 10, q.slots_now(s)))
+        with self.pc(15):
+            self.assertEqual(q.slots_now(s)["build"], 3)
+
+    def test_real_jobs(self):
+        """A job alone starts though memory is short; one beside it waits, says why, and starts once it is alone"""
+        with tempfile.TemporaryDirectory() as d:
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("LONGSHOT_QUEUE_", "LONGSHOT_JOB"))}
+            env.update(LONGSHOT_QUEUE_DIR=os.path.join(d, "q"), LONGSHOT_QUEUE_STATE=os.path.join(d, "s"),
+                       LONGSHOT_DEV_HOME=os.path.join(d, "home"), LONGSHOT_QUEUE_SCOPE="0",
+                       LONGSHOT_QUEUE_MIN_FREE_GB="1000000")   # (more than any PC has)
+            gate, said = os.path.join(d, "gate"), os.path.join(d, "said")
+            open(gate, "w").close()
+            log = open(said, "a")
+            job = lambda name, *code: subprocess.Popen(
+                [sys.executable, "-I", "-B", SCRIPT, "queue", "run", name, "--mode", "light", "--", sys.executable, "-c"]
+                + list(code), env=env, stdout=subprocess.DEVNULL, stderr=log)
+            hold = job("hold", "import os, sys, time\nwhile os.path.exists(sys.argv[1]): time.sleep(0.1)", gate)
+            jobs = [hold]
+            try:
+                end = time.time() + 30
+                while not any(t["name"] == "hold" and t["state"] == "active"
+                              for t in q.read_tickets(env["LONGSHOT_QUEUE_DIR"], clean=False)):
+                    self.assertLess(time.time(), end, "a job alone waited for memory")
+                    self.assertIsNone(hold.poll())
+                    time.sleep(0.1)
+                beside = job("beside", "pass")
+                jobs.append(beside)
+                time.sleep(3)
+                self.assertIsNone(beside.poll(), "a job beside another started though memory is short")
+                os.remove(gate)
+                self.assertEqual((hold.wait(30), beside.wait(30)), (0, 0))
+                log.close()
+                with open(said) as f:
+                    self.assertIn("beside memory:", f.read())
+            finally:
+                for p in jobs:
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait()
+                log.close()
 
 
 @unittest.skipIf(os.name == "nt", "the shell commands below")

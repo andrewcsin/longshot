@@ -5,7 +5,7 @@
    The net channel is a channel of its own (in the broker, after the join, a socket pair of its own; in the game, a pair
    of queues), so its types are numbered in a space of their own and either side may send at any time.
 
-   A frame is framed as the broker's (host/broker_frame.h on the mods/sandbox branch): an 8-byte header
+   A frame is framed as the broker's (host/broker_frame.h): an 8-byte header
      u16 type   (one of BNET_M_*: 1 to 5 from the game, 17 to 20 from the engine)
      u16 flags  (0: anything else is refused)
      u32 length (the payload's, exactly what follows, at most BNET_PAYLOAD_MAX)

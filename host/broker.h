@@ -3,7 +3,7 @@
    crash report, opening a link or a folder on the desktop. The game, and the crash window's helper, ask it over a channel of
    their own (host/broker_frame.h has the messages). Linux only for now; on Windows every call says there is no broker (-1).
 
-   Mods' `net` (spec 9.4) comes later through the same broker, as more message types. */
+   Mods' network (spec 9.4, host/broker_net.h) is served by the broker too, on a channel of its own. */
 #pragma once
 
 /* (the game, before the sandbox) the broker started, or the one a restart handed down adopted (LONGSHOT_BROKER_FD): 1 running.
@@ -34,3 +34,6 @@ int hos_broker_crash_send(const char *path, char **body);
 /* this process and the broker moved into a systemd scope of their own (so they outlive an out-of-memory stop of the game's):
    1 asked, 0 refused, -1 no broker */
 int hos_broker_own_scope(void);
+/* (host/broker_net.c's bnet_link_open, through bnet_use_broker) a channel of mods' network engine, which the broker serves on
+   a thread of its own: its fd (the link takes it), -1 none (no broker, one already served, or it failed) */
+int hos_broker_net_channel(void);

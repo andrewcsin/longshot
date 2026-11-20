@@ -13,13 +13,33 @@ grant, and runs each connection on a thread of its own, which does the connectio
 
 | Where | When | How the game reaches it |
 |---|---|---|
-| A thread of the game process (`bnet_link_open`'s in-process engine) | On this branch, and later whenever no broker runs and the game is not confined | Two in-memory queues of frames |
-| The network broker (`host/broker.c`, branch `mods/sandbox`) | After the two branches join, whenever the game is confined | A `SOCK_SEQPACKET` socket pair of its own (`broker_net_serve`, `bnet_link_from_fd`) |
+| The network broker (`host/broker.c`), on a thread of its own | On Linux, whenever the sandbox sets out to confine the game (a script mod on, or `HOS_SANDBOX=1` or `strict`) | A `SOCK_SEQPACKET` socket pair of its own, which the broker hands the game (`BROKER_NET_CHANNEL`; `broker_net_serve`, `bnet_link_from_fd`) |
+| A thread of the game process (`bnet_link_open`'s in-process engine) | Whenever the sandbox does not confine the game (no script mod on, `HOS_SANDBOX=0`, Windows until it has a broker) | Two in-memory queues of frames |
 
-Both carry the same frames, so the in-process engine runs the codec and its checks in the same way the broker will.
-The engine starts only when a link is opened (`host/modapi/net.c` opens it when a mod first uses the network), so a game
-with no network mod starts no thread. `bnet_available()` only loads libcurl and looks its functions up; libcurl's
-protocols are checked and libcurl initialised (and with it its TLS library) at the first `bnet_link_open`.
+Both carry the same frames and run the same engine, with the same checks. The engine starts only when a link is opened
+(`host/modapi/net.c` opens it when a mod first uses the network), so a game with no network mod starts no thread, and a
+broker with no network mod never loads libcurl. In-process, `bnet_available()` only loads libcurl and looks its functions
+up; libcurl's protocols are checked and libcurl initialised (and with it its TLS library) at the first `bnet_link_open`.
+
+**The broker's channel.** `hos_broker_launch` (`host/broker.c`) calls `bnet_use_broker` first thing, whether the broker
+then starts or not: from then on every link is the broker's. `bnet_link_open` asks it for a net channel
+(`hos_broker_net_channel`, the request `BROKER_NET_CHANNEL` of `host/broker_frame.h`, with no payload, answered with the
+channel beside the reply), and returns a link over it, or NULL when there is no broker, which `host/modapi/net.c` reports
+as `unavailable`. A run the sandbox set out to confine never falls back to the in-process engine: confined, it could not
+connect, and the network would be the game's own again. `bnet_available()` is then whether a broker serves the game; the
+broker's own libcurl answers in its `HELLO_R`, and an open is refused with `unavailable` when it has none.
+
+The broker serves one net channel at a time, and only to the game's own channel (not the crash window's helper's): it
+makes a socket pair, hands one end to the game and runs `broker_net_serve` on the other, on a thread of its own, outside
+its poll loop, until the game closes it; then the next may be asked for. The sandbox's rules are not touched: the
+confined game makes no socket but `AF_UNIX`, and the net channel is a socket pair it was handed. The broker is not
+confined, and the engine's checks (grants, origins, the address rule and its pinning, redirects, limits) are what bound a
+mod there, exactly as in-process.
+
+**Neither end blocks the other for long.** The game's end never waits: a frame the socket cannot take now is kept, in
+order, and sent at the next call (every `bnet_poll` sends what waits first), up to 16 MiB; past that the link is dead and
+the game opens another later. The broker's end waits at most 10 s for a game that does not read (`SO_SNDTIMEO`), then
+ends the channel. Either way a frame that could not go ends the link rather than leave the two sides out of step.
 
 **The link's life.** `bnet_link_close` returns at once: it marks the link closed and lets go of it. The engine sees that
 at its next look, closes every connection, waits for their threads on its own thread, and frees itself; nothing waits on
@@ -137,36 +157,11 @@ other sends and closes. Once upgraded, a WebSocket's receive has no timeout (an 
 keepalive pings it). `getaddrinfo` (ws2_32, on the Windows link for this) checks the host's addresses before WinHTTP
 connects, and the status callback checks the one it connected to.
 
-## Joining the sandbox branch
-
-When `mods/sandbox` and this branch join:
-
-1. `host/broker_frame.h`: a request type `BROKER_NET_CHANNEL` (the next number, 7), with no payload, answered with a new
-   socket pair's end beside the reply (`SCM_RIGHTS`), as `BROKER_CHANNEL` is. At most one at a time for the game.
-   `BROKER_TYPE_LAST` moves to it, and `tests/test_broker_frame.py` gets the new type.
-2. `host/broker.c`'s `serve()`: for `BROKER_NET_CHANNEL`, make a `socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC)`,
-   hand one end to the game, and run `broker_net_serve(<the other end>)` on a thread of its own. It returns when the
-   game closes the channel; the broker's poll loop is not involved. The broker links `host/broker_net.c` (it is part of
-   the same executable already) and loads libcurl only when the first net channel is asked for, so a broker with no
-   network mod does not load it.
-3. `host/broker.h`: `int hos_broker_net_channel(void)`, the game's call for it (the channel's fd, -1 none).
-4. `bnet_link_open` in `host/broker_net.c`: when `hos_broker_running()`, `bnet_link_from_fd(hos_broker_net_channel())`;
-   else, when the game is confined (`hos_sandbox_*` says so), `NULL`, which `host/modapi/net.c` reports as
-   `unavailable`: a confined game never falls back to the in-process engine, which could not connect anyway. Only an
-   unconfined game (no script mod on the sandbox's rule, `HOS_SANDBOX=0`, or Windows until it has a broker) runs the
-   in-process engine.
-5. The sandbox's rules stay as they are: the confined game makes no socket but `AF_UNIX`, and the net channel is a
-   socket pair it was handed. The broker is not confined, and the engine's own checks (origins, addresses, limits) are
-   what bound a mod there.
-6. The game's side of the channel sends with a blocking `send`: a broker that stops reading would stall the game's main
-   thread. Before the join this cannot happen (the in-process queues never block the game); with the broker, give the
-   game's end a send queue of its own or a non-blocking socket that keeps what it could not send.
-7. `docs/sandbox.md`'s broker section names the network, and this page's table moves the broker row to "now".
-
 ## Not verified here
 
-Nothing in this engine has run against a server from this branch: the checks are game-free and reach no network (the
-stuck-handshake check talks to a listener on 127.0.0.1 that never answers). What only a run would confirm: libcurl's
+Nothing in this engine has run against a server yet: the checks are game-free and reach no network (the stuck-handshake
+check talks to a listener on 127.0.0.1 that never answers; the broker's case runs the engine in a child process over a
+real socket pair, with opens it refuses). What only a run would confirm: libcurl's
 WebSocket calls across its versions (`curl_ws_send` on `CURLE_AGAIN`, `CURLWS_CONT` and `bytesleft` at a message's end,
 and whether `CURLOPT_TIMEOUT_MS` bounds only the handshake in `CONNECT_ONLY` mode); whether loading libcurl (its
 constructors) already initialises its TLS library; WinHTTP's WebSocket upgrade and close, closing a request from inside

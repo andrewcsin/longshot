@@ -10,12 +10,12 @@
    asks: a game whose script runtime was taken over can ask, and is refused the same way.
 
    Where the engine runs:
-     - in the broker process (host/broker.c, on the mods/sandbox branch) once that branch and this one are joined: the game,
-       confined, has no network of its own; it asks the broker for a channel of its own (a new message type there) and
-       the broker serves this engine's messages on it (broker_net_serve);
-     - until then, and whenever no broker runs (a game the sandbox does not confine, Windows until it has a broker), on a
-       thread of the game process (bnet_link_open's in-process engine), over the same messages.
-   JOIN NOTE (mods/sandbox): see docs/dev/reference/broker-net.md#joining-the-sandbox-branch.
+     - in the broker process (host/broker.c) whenever the sandbox confines the game: the game has no network of its own; it
+       asks the broker for a channel of its own (BROKER_NET_CHANNEL, host/broker_frame.h) and the broker serves this
+       engine's messages on it (broker_net_serve), on a thread of its own;
+     - whenever the sandbox does not confine the game (no script mod on, HOS_SANDBOX=0, Windows until it has a broker), on
+       a thread of the game process (bnet_link_open's in-process engine), over the same messages.
+   docs/dev/reference/broker-net.md#what-runs-where.
 
    Plain C; every function is safe to call from the game's main thread at any time and never blocks on the network. */
 #pragma once
@@ -64,8 +64,9 @@ typedef struct BNetLink BNetLink;
    first call */
 int bnet_available(void);
 
-/* The link: the broker's net channel when a broker runs (after the join), else the in-process engine on a thread of its
-   own (started here; libcurl's protocols are checked and libcurl initialised at the first). NULL when neither can be had.
+/* The link: the broker's net channel in a run the sandbox set out to confine (bnet_use_broker), else the in-process engine
+   on a thread of its own (started here; libcurl's protocols are checked and libcurl initialised at the first). NULL when
+   neither can be had.
    A link may be opened again after one was closed or died */
 BNetLink *bnet_link_open(void);
 /* Lets the link go, at once: it never waits for the engine or its connections. The engine sees the link closed at its
@@ -166,13 +167,19 @@ int bnet_headers_ok(const char *headers, char *why, size_t cap);
 /* A fetch's method (GET, HEAD, POST, PUT, PATCH, DELETE; n == 0 is GET), and that GET and HEAD carry no body: 1 */
 int bnet_method_ok(const char *method, size_t n, int has_body);
 
-/* ---- the engine's side, for the broker (after the join) ---- */
+/* ---- the broker's side (host/broker.c) ---- */
 
-/* Serves the engine's messages on a channel (a SOCK_SEQPACKET socket the broker made for the game) until it closes.
+/* Serves the engine's messages on a channel (a SOCK_SEQPACKET socket the broker made for the game) until it closes, on the
+   caller's thread (the broker runs it on one of its own). A frame the game does not read within 10 s ends the channel.
    Linux only; returns when the peer has gone */
 int broker_net_serve(int fd);
+/* (the game, host/broker.c's hos_broker_launch: a run the sandbox set out to confine) every link from now on is the broker's:
+   running says whether a broker serves this process, channel asks it for a net channel (its fd, -1 none). bnet_link_open
+   then gives a link over that channel or NULL, never the in-process engine; bnet_available is running's answer */
+void bnet_use_broker(int (*running)(void), int (*channel)(void));
 #ifdef __linux__
-/* (the game, after the join) a link over the broker's net channel fd (taken: closed with the link) */
+/* (the game) a link over the broker's net channel fd (taken: closed with the link). Its sends never wait: what the socket
+   cannot take now is kept, in order, and sent at the next call (16 MiB at most; past it the link is dead) */
 BNetLink *bnet_link_from_fd(int fd);
 #endif
 

@@ -17,7 +17,8 @@ running:
 - whom it serves: a pid in the game's tree only; a crash report only a plain file under 8 MiB, three a run, one at a time;
 - host/broker.c itself, built with HOS_BROKER_TEST (the programs it would start only recorded): open_thing on links, paths,
   a link out of the roots and the rate limit; crash_send's file checks and its curl to the stamp's address only; own_scope
-  for the game, a child of it, and not its parent or pid 1;
+  for the game, a child of it, and not its parent or pid 1; a net channel for the game's channel only, one at a time,
+  served by mods' network engine on a thread of the broker's (its HELLO answered), and another once it closed;
 - curl's status after the body (--write-out), and a body that holds the marker's text itself.
 
     python -I -B tests/test_broker_frame.py [--cc gcc]
@@ -35,7 +36,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 DRIVER = r"""
 #include "broker_frame.h"
+#include "broker_net_frame.h"
 #include <fcntl.h>
+#include <poll.h>
+#include <time.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,8 +56,10 @@ static int failed;
 int open_thing(const uint8_t *what, size_t n);
 int crash_send(int c, int fd);
 int own_scope(int pid);
+int net_channel(int c);
 void hos_broker_test_setup(int game, const char *game_dir);
 void hos_broker_test_open_again(void);
+void hos_broker_test_game_channel(int c);
 static char last_run[8192];
 static int runs;
 pid_t hos_broker_test_run(const char *path, char *const *argv, int in, int out) {
@@ -392,6 +398,31 @@ static void broker_c(const char *game_dir) {
     waitpid(child, NULL, 0);
     CHECK("broker no scope for the game's parent", own_scope((int)getppid()) == BROKER_E_POLICY);
     CHECK("broker no scope for pid 1", own_scope(1) == BROKER_E_POLICY);
+    /* mods' network: a channel for the game's own channel, one at a time, served on a thread of the broker's */
+    CHECK("broker no net channel for another channel", net_channel(7) == -BROKER_E_POLICY);
+    hos_broker_test_game_channel(7);
+    const int nc = net_channel(7);
+    CHECK("broker a net channel for the game", nc >= 0);
+    CHECK("broker one net channel at a time", net_channel(7) == -BROKER_E_BUSY);
+    uint8_t hello[64], body[4], in[BNET_FRAME_MAX + 1];
+    bnet_put32(body, BNET_VERSION);
+    const size_t hn = bnet_frame_put(hello, sizeof hello, BNET_M_HELLO, 0, BNET_CHUNK_FIRST | BNET_CHUNK_LAST, body, 4);
+    int answered = 0;
+    if (nc >= 0 && send(nc, hello, hn, 0) == (ssize_t)hn) {
+        struct pollfd pf = {nc, POLLIN, 0};
+        BNetFrame bf;
+        const ssize_t got = poll(&pf, 1, 5000) == 1 ? recv(nc, in, sizeof in, 0) : -1;
+        answered = got > 0 && bnet_frame_parse(in, (size_t)got, 1, &bf) == BNET_PARSE_OK && bf.type == BNET_M_HELLO_R;
+    }
+    CHECK("broker the net channel's engine answers", answered);
+    if (nc >= 0) close(nc);
+    int again = -1;
+    for (int i = 0; i < 200 && again < 0; i++) {   /* (the engine's thread sees the channel end, then the next may come) */
+        again = net_channel(7);
+        if (again < 0) { struct timespec t = {0, 10000000L}; nanosleep(&t, NULL); }
+    }
+    CHECK("broker a net channel again once the last closed", again >= 0);
+    if (again >= 0) close(again);
 }
 
 int main(int argc, char **argv) {
@@ -417,7 +448,8 @@ def main():
         src, exe = tmp / "driver.c", tmp / "driver"
         src.write_text(DRIVER, encoding="utf-8")
         subprocess.run([args.cc, "-std=gnu11", "-D_GNU_SOURCE", "-DHOS_BROKER_TEST", "-O1", "-Wall", "-Wextra", "-I", str(ROOT / "host"),
-                        str(src), str(ROOT / "host/broker.c"), "-o", str(exe), "-pthread"], check=True, timeout=120)
+                        str(src), str(ROOT / "host/broker.c"), str(ROOT / "host/broker_net.c"), "-o", str(exe), "-pthread", "-ldl"],
+                       check=True, timeout=120)
         game = tmp / "game"
         (game / "logs").mkdir(parents=True)
         (game / "bug-reports").mkdir()

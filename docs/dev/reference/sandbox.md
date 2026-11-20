@@ -113,6 +113,10 @@ not, and nothing more:
 - **Keeping the crash window alive.** The crash window's helper asks it to move itself (and the broker) into a systemd
   scope of their own, so an out-of-memory stop of the game's scope does not end them: only for the game and processes it
   started, at most four a run.
+- **Mods' network** (`longshot/net`, spec 9.4). The game asks for a channel of its own, one at a time, and the broker runs
+  mods' network engine on it, on a thread of its own: every grant, origin, address rule, pin and limit is checked there,
+  as it is in-process ([broker-net.md](broker-net.md#what-runs-where)). libcurl is loaded only when a mod first uses the
+  network. A confined game never runs the engine itself: with no broker, a mod's connection is refused as `unavailable`.
 
 It talks over a socket pair the game keeps (and one more for the crash window's helper): framed messages of at most
 16 KiB, a file descriptor beside a message where one is needed (the report, Discord's stream), and a peer that sends a
@@ -120,8 +124,7 @@ malformed frame, an empty one or two descriptors loses its channel (`host/broker
 crash window have both gone. A restart from the Insert menu hands the same broker to the new run, which is confined
 already and is not confined a second time.
 
-Mods' network access (`net`, spec 9.4) will go through this broker as well. Co-op does not exist yet; its sockets will
-live here too. The updater is the launcher's, which is not confined.
+Co-op does not exist yet; its sockets will live here too. The updater is the launcher's, which is not confined.
 
 **Not yet through the broker:**
 

@@ -64,7 +64,20 @@ def source_checks():
 
     switches = read("gpu/vk/switches.def")
     check("SW(HOS_MODS_DEV," in switches, "gpu/vk/switches.def has no HOS_MODS_DEV row")
-    check('"HOS_MODS_DEV"' in read("host/modapi/dev.c"), "host/modapi/dev.c does not read HOS_MODS_DEV")
+    dev = read("host/modapi/dev.c")
+    check('"HOS_MODS_DEV"' in dev, "host/modapi/dev.c does not read HOS_MODS_DEV")
+    # (a reload waits for two walks alike; a watched mod that does not run starts again; a reloading listener's writes go)
+    check("return w->changed_at && w->stable && now - w->changed_at >= QUIET_NS;" in dev,
+          "host/modapi/dev.c: a reload does not wait for a second walk that finds the same files")
+    frame = srccut.block(dev, "void modrt_dev_frame(void) {", "host/modapi/dev.c")
+    in_order(frame, ["modrt_rows_restart(due[i])", "lsapi_fire_dev_reloading(&m->api, &e);", "modrt_writes_drop(m->id);",
+                     "take_kept(m);"],
+             "host/modapi/dev.c modrt_dev_frame: a stopped mod is not started again, or a reloading listener's writes stay")
+    gone = srccut.block(loader, "static void on_gone(const ModRt *m) {", "host/modapi/loader.c")
+    check("if (!modrt_dev_mode()) modrt_dev_watch(" in gone, "host/modapi/loader.c: a stopped mod is not kept watched in dev mode")
+    start = srccut.block(loader, "static int start_pending(void) {", "host/modapi/loader.c")
+    in_order(start, ["r->start_grants = grants_now(r, &lacks);", "modrt_create(r->id, r->root, r->start_grants"],
+             "host/modapi/loader.c start_pending: a mod does not start with the grants of now")
 
     menu = read("gpu/vk/vk_menu.cpp")
     draw = srccut.block(menu, "void draw_menu(ui::Ctx& c) {", "gpu/vk/vk_menu.cpp")
@@ -75,8 +88,9 @@ def source_checks():
              "gpu/vk/vk_menu.cpp menu_record: the menu (and its prompt) is not drawn over the mods' UI")
     tick = srccut.between(menu, "    {   // (longshot) the permission prompt", "    // (closing with a setting that takes",
                           "gpu/vk/vk_menu.cpp")
-    check("host->mod_prompt_answer(press[7] && prompt_sel == 1);" in tick and "press[i] = false" in tick,
-          "gpu/vk/vk_menu.cpp: the prompt is not answered by the menu's keys alone (Allow only by its button)")
+    check("host->mod_prompt_answer(pr.serial, a == PROMPT_ALLOW);" in tick and "press[i] = false" in tick,
+          "gpu/vk/vk_menu.cpp: the prompt is not answered by its serial, by the menu's keys alone "
+          "(tests/test_mod_prompt_keys.py has its rule)")
 
     # (the reader's limits, C and the fake game's, are the same)
     header = read("host/mod_manifest.h")

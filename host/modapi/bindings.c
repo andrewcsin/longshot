@@ -1157,12 +1157,27 @@ void lsapi_host_settle(lsapi_promise promise, int status, const lsapi_value *val
     __atomic_clear(&settled_lock, __ATOMIC_RELEASE);
 }
 
+/* (spec 7.5: what the settlements of one frame may cost, all mods together; the rest wait for the next frame, in order) */
+#define MODRT_SETTLE_A_FRAME 64
+#define MODRT_SETTLE_NS 2000000LL
+
 void modrt_promises_settle(void) {
     while (__atomic_test_and_set(&settled_lock, __ATOMIC_ACQUIRE)) {}
     Settled *list = settled_first;
     settled_first = NULL, settled_last = &settled_first;
     __atomic_clear(&settled_lock, __ATOMIC_RELEASE);
-    while (list) {
+    const int64_t t0 = hos_now_ns();
+    for (int done = 0; list; done++) {
+        if (done >= MODRT_SETTLE_A_FRAME || hos_now_ns() - t0 >= MODRT_SETTLE_NS) {   /* (deferred: ahead of what came since) */
+            Settled *tail = list;
+            while (tail->next) tail = tail->next;
+            while (__atomic_test_and_set(&settled_lock, __ATOMIC_ACQUIRE)) {}
+            tail->next = settled_first;
+            if (!settled_first) settled_last = &tail->next;
+            settled_first = list;
+            __atomic_clear(&settled_lock, __ATOMIC_RELEASE);
+            return;
+        }
         Settled *s = list;
         list = s->next;
         ModRtPromise p;

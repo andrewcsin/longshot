@@ -468,7 +468,7 @@ int hos_mod_setting_set(int i, int k, const char *json);
 int hos_mod_permission(int i, int k, MkwVkModPermission *out);
 void hos_mod_permission_set(int i, int k, int on);
 int modrt_prompt(MkwVkModPrompt *out);
-void modrt_prompt_answer(int allow);
+void modrt_prompt_answer(uint32_t serial, int allow);
 int modrt_dev(int k, MkwVkModDev *out);
 void modrt_reload(int k);
 

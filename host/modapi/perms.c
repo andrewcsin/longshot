@@ -22,13 +22,15 @@
 #include "modrt_internal.h"
 #include "modrt.h"
 #include "mod_json.h"
+#include "ui.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define MODS 256          /* mods whose grants are kept (every manifest mod of the list) */
-#define PROMPTS 32        /* prompts waiting at once */
+#define PROMPTS 32        /* prompts waiting at once, all mods together */
+#define PROMPTS_PER_MOD 4 /* prompts one mod may have waiting (each merges what it asks again) */
 #define PROMPT_PROMISES 8 /* requests of one permission by one mod answered by one prompt */
 #define SWITCHES 64       /* the Mods tab's switches waiting for the next frame */
 
@@ -42,6 +44,7 @@ typedef struct {
 
 typedef struct {
     int kind;             /* MKWVK_PROMPT_* */
+    uint32_t serial;      /* its own number, never 0: the menu's answer names it */
     char id[136];
     uint32_t ask;         /* the permissions asked for */
     lsapi_promise promises[PROMPT_PROMISES];
@@ -64,6 +67,7 @@ static Grants grants[MODS];
 static int ngrants;
 static Prompt prompts[PROMPTS];
 static int nprompts;
+static uint32_t prompt_serial;
 static Switch switches[SWITCHES];
 static int nswitches;
 static Changed changed_list[SWITCHES + PROMPTS];
@@ -149,20 +153,25 @@ void modrt_perms_listed(const char *id, const char *json) {
     give();
 }
 
-/* (under the lock) a prompt queued, or merged into one that waits for the same mod and kind: 1, 0 when the queue is full */
+/* (under the lock) a prompt queued, or merged into one that waits for the same mod and kind: 1, 0 when the queue is full
+   (PROMPTS in all, PROMPTS_PER_MOD for the mod) or the prompt it merges into holds PROMPT_PROMISES requests already */
 static int queue_prompt(int kind, const char *id, uint32_t ask, lsapi_promise promise) {
+    int mine = 0;
     for (int i = 0; i < nprompts; i++) {
         Prompt *p = &prompts[i];
+        if (!p->answered && !strcmp(p->id, id)) mine++;
         if (p->answered || p->kind != kind || strcmp(p->id, id) || (kind == MKWVK_PROMPT_REQUEST && p->ask != ask)) continue;
+        if (promise && p->npromises == PROMPT_PROMISES) return 0;
         p->ask |= ask;
-        if (promise && p->npromises < PROMPT_PROMISES) p->promises[p->npromises++] = promise;
-        else if (promise) return 0;
+        if (promise) p->promises[p->npromises++] = promise;
         return 1;
     }
-    if (nprompts == PROMPTS) return 0;
+    if (nprompts == PROMPTS || mine >= PROMPTS_PER_MOD) return 0;
     Prompt *p = &prompts[nprompts++];
     memset(p, 0, sizeof *p);
     p->kind = kind, p->ask = ask;
+    if (!++prompt_serial) prompt_serial = 1;
+    p->serial = prompt_serial;
     snprintf(p->id, sizeof p->id, "%s", id);
     if (promise) p->promises[p->npromises++] = promise;
     return 1;
@@ -170,9 +179,11 @@ static int queue_prompt(int kind, const char *id, uint32_t ask, lsapi_promise pr
 
 void modrt_prompt_start(const char *id, uint32_t missing, int update) {
     take();
-    queue_prompt(update ? MKWVK_PROMPT_UPDATE : MKWVK_PROMPT_START, id, missing, 0);
+    const int queued = queue_prompt(update ? MKWVK_PROMPT_UPDATE : MKWVK_PROMPT_START, id, missing, 0);
     give();
-    hos_log_at(MODRT_LOG_INFO, "mods: %s: the game asks the player for the permissions it waits for", id);
+    if (queued) hos_log_at(MODRT_LOG_INFO, "mods: %s: the game asks the player for the permissions it waits for", id);
+    else hos_log_at(MODRT_LOG_WARN, "mods: %s: too many permission prompts wait: the game does not ask now (turn the mod off "
+                    "and on in the Mods tab to be asked)", id);
 }
 
 uint32_t modrt_perms_granted(const char *id) {
@@ -226,7 +237,8 @@ lsapi_status lsapi_impl_permissions_request(lsapi_ctx *ctx, lsapi_str permission
         return LSAPI_OK;
     }
     if (!queued) {
-        modrt_message(ctx, "too many permission requests wait for the player (%d at most)", PROMPTS);
+        modrt_message(ctx, "too many permission requests wait for the player (%d at most for a mod, %d for all of them)",
+                      PROMPTS_PER_MOD, PROMPTS);
         return LSAPI_E_LIMIT;
     }
     hos_log_at(MODRT_LOG_INFO, "script runtime: %s asks the player for %s", m->id, lsapi_permissions[p].name);
@@ -275,17 +287,18 @@ int modrt_prompt(MkwVkModPrompt *out) {
             risks[n] = (int)lsapi_permissions[b].risk;
             n++;
         }
-    out->count = n, out->names = names, out->told = told, out->risks = risks;
+    out->count = n, out->names = names, out->told = told, out->risks = risks, out->serial = copy.serial;
     return 1;
 }
 
-void modrt_prompt_answer(int allow) {
+void modrt_prompt_answer(uint32_t serial, int allow) {
     char id[136] = "", json[1200] = "";
     int kind = -1;
     take();
     Prompt *p = NULL;
     for (int i = 0; i < nprompts && !p; i++)
         if (!prompts[i].answered) p = &prompts[i];
+    if (p && p->serial != serial) p = NULL;   /* (the prompt drawn went, with its mod, before the answer: not this one's) */
     if (p) {
         p->answered = 1, p->allow = allow != 0;
         kind = p->kind;
@@ -294,8 +307,9 @@ void modrt_prompt_answer(int allow) {
         if (g && allow) g->granted |= p->ask;
         if (g && !allow && p->kind == MKWVK_PROMPT_REQUEST) g->declined |= p->ask;
         if (g && allow) granted_json(g, json, sizeof json);
-        if (p->kind == MKWVK_PROMPT_ENABLE)   /* (nothing for the main thread: the switch applies at the next start) */
-            memmove(p, p + 1, sizeof *p * (size_t)(nprompts-- - (p - prompts) - 1));
+        /* (an ENABLE allowed goes to the main thread too: a mod that waits for these, after Not now on its START prompt,
+           starts now; modrt_perms_frame. Not now on one leaves nothing to do) */
+        if (p->kind == MKWVK_PROMPT_ENABLE && !allow) memmove(p, p + 1, sizeof *p * (size_t)(nprompts-- - (p - prompts) - 1));
     }
     give();
     if (kind < 0) return;
@@ -376,14 +390,15 @@ void modrt_perms_frame(void) {
     give();
     for (int i = 0; i < ndone; i++) {
         const Prompt *p = &done[i];
-        if (p->kind == MKWVK_PROMPT_START || p->kind == MKWVK_PROMPT_UPDATE) {
+        if (p->kind == MKWVK_PROMPT_START || p->kind == MKWVK_PROMPT_UPDATE || p->kind == MKWVK_PROMPT_ENABLE) {
             if (p->allow) modrt_rows_granted(p->id, p->ask);
             continue;
         }
         ModRt *m = modrt_running_find(p->id);   /* (REQUEST: the mod that asked, when it still runs) */
         if (m && p->allow)
             for (int b = 1; b < LSAPI_PERM_COUNT; b++)
-                if ((p->ask >> b & 1u) && !(m->granted >> b & 1u)) m->granted |= 1u << b, note_changed(m->id, b, 1);
+                if ((p->ask >> b & 1u) && !(m->granted >> b & 1u))
+                    m->granted |= 1u << b, note_changed(m->id, b, 1), modui_permissions_changed();
         for (int k = 0; k < p->npromises; k++) lsapi_resolve_permissions_request(p->promises[k], m && p->allow);
     }
     for (int i = 0; i < nsw; i++) {
@@ -392,6 +407,7 @@ void modrt_perms_frame(void) {
         if (sw[i].on) m->granted |= 1u << sw[i].perm;
         else m->granted &= ~(1u << sw[i].perm);
         note_changed(m->id, sw[i].perm, sw[i].on);
+        modui_permissions_changed();   /* (a UI surface's taken back: its mounts are not drawn from the next snapshot) */
     }
 }
 

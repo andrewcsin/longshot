@@ -368,8 +368,10 @@ typedef struct MkwVkHost {
        player's new value of it as JSON text, null its default (mod_setting_set: 1 kept, 0 not one of its values); its
        permission k (mod_permission: its permissions, then its optional ones) and an optional one switched (mod_permission_set).
        The game's permission prompt: mod_prompt 1 while one waits (the menu opens on it, above everything), mod_prompt_answer
-       the player's answer to it (1 allow). The dev overlay: mod_dev, running mod k's numbers (1; 0 past the end; -1 when dev
-       mode is off), mod_reload a reload of running mod k asked for. Every string the host's until the next call of the same
+       the player's answer to the prompt of that serial (MkwVkModPrompt.serial; 1 allow), which the host ignores when that
+       prompt is not the one waiting any more (it went, with its mod, between the drawing and the answer). The dev overlay: mod_dev, running mod k's numbers (1; 0 past the end; -1 when dev
+       mode is off), mod_reload a reload of running mod k asked for (k < 0: of every
+       folder mod dev mode watches, running or not). Every string the host's until the next call of the same
        function, on the menu's thread */
     int (*mod_page)(int i, struct MkwVkModPage *out);
     int (*mod_setting)(int i, int k, struct MkwVkModSetting *out);
@@ -377,7 +379,7 @@ typedef struct MkwVkHost {
     int (*mod_permission)(int i, int k, struct MkwVkModPermission *out);
     void (*mod_permission_set)(int i, int k, int on);
     int (*mod_prompt)(struct MkwVkModPrompt *out);
-    void (*mod_prompt_answer)(int allow);
+    void (*mod_prompt_answer)(uint32_t serial, int allow);
     int (*mod_dev)(int k, struct MkwVkModDev *out);
     void (*mod_reload)(int k);
 } MkwVkHost;

@@ -99,10 +99,12 @@ lsapi_status lsapi_impl_dev_keep(lsapi_ctx *ctx, lsapi_str key, lsapi_callback i
     }
     memcpy(k, key.ptr, key.len);
     k[key.len] = 0;
-    free(keep_key);
-    keep_key = k;
-    if (held_index(m, k) >= 0) return LSAPI_OK;   /* (this instance's own: modrt_dev_kept hands back the same object) */
+    /* (keep_key is set only as the call returns, just before the bindings take it (modrt_dev_kept): an init that calls
+       dev.keep itself takes its own key in between, and this one is not lost) */
+#define DONE(status) (free(keep_key), keep_key = k, (status))
+    if (held_index(m, k) >= 0) return DONE(LSAPI_OK);   /* (this instance's own: modrt_dev_kept hands back the same object) */
     if (m->nkept >= KEEP_KEYS) {
+        free(k);
         modrt_message(ctx, "a mod may keep %d values", KEEP_KEYS);
         return LSAPI_E_LIMIT;
     }
@@ -111,17 +113,22 @@ lsapi_status lsapi_impl_dev_keep(lsapi_ctx *ctx, lsapi_str key, lsapi_callback i
         free(copy);
         copy = strdup(was->json);
         if (!copy) {
+            free(k);
             modrt_message(ctx, "out of memory");
             return LSAPI_E_LIMIT;
         }
         *out = (lsapi_json){copy, strlen(copy)};
-        return LSAPI_OK;
+        return DONE(LSAPI_OK);
     }
     lsapi_str made;
     const lsapi_status st = lsapi_host_callback_call(ctx, init, &made);
-    if (st != LSAPI_OK) return st;   /* (init threw, or gave what is not a value) */
+    if (st != LSAPI_OK) {   /* (init threw, or gave what is not a value) */
+        free(k);
+        return st;
+    }
     *out = made;
-    return LSAPI_OK;
+    return DONE(LSAPI_OK);
+#undef DONE
 }
 
 JSValue modrt_dev_kept(ModRt *m, JSValue out) {
@@ -179,9 +186,11 @@ static void take_kept(ModRt *m) {
 typedef struct {
     char id[136];
     char root[1024];
+    char entry_top[64];   /* the entry's top folder ("src" for "src/main.js"): watched even when it is src or test */
     uint64_t sig;         /* the hash of its files the last walk found */
     int has_sig;
     int64_t changed_at;   /* the walk that found a change (hos_now_ns), 0 none waiting */
+    int stable;           /* a walk after that change found the same files again: the build is done writing */
     int asked;            /* a reload asked for (the overlay's key) */
 } Watched;
 static Watched watched[WATCHED];
@@ -198,7 +207,7 @@ static void mix(uint64_t *h, const void *p, size_t n) {
 
 /* The folder's files hashed into h, in the order the system lists them (each folder's sorted by the hash being order-free:
    every entry's own hash is added, not mixed in turn) */
-static void walk(const char *dir, const char *rel, int depth, uint64_t *h, int *files) {
+static void walk(const char *dir, const char *rel, int depth, uint64_t *h, int *files, const char *entry_top) {
     if (depth > WALK_DEPTH || *files >= WALK_FILES) return;
     char pattern[1100];
     if (snprintf(pattern, sizeof pattern, "%s/*", dir) >= (int)sizeof pattern) return;
@@ -207,13 +216,15 @@ static void walk(const char *dir, const char *rel, int depth, uint64_t *h, int *
     if (f == INVALID_HANDLE_VALUE) return;
     do {
         const char *n = fd.cFileName;
-        if (n[0] == '.' || (!depth && (!strcmp(n, "node_modules") || !strcmp(n, "src") || !strcmp(n, "test")))) continue;
+        if (n[0] == '.' || (!depth && strcmp(n, entry_top) &&
+                            (!strcmp(n, "node_modules") || !strcmp(n, "src") || !strcmp(n, "test"))))
+            continue;
         char path[1100], sub[600];
         if (snprintf(path, sizeof path, "%s/%s", dir, n) >= (int)sizeof path ||
             snprintf(sub, sizeof sub, "%s%s%s", rel, *rel ? "/" : "", n) >= (int)sizeof sub)
             continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) walk(path, sub, depth + 1, h, files);
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) walk(path, sub, depth + 1, h, files, entry_top);
             continue;
         }
         uint64_t e = 0xcbf29ce484222325ULL;
@@ -227,34 +238,42 @@ static void walk(const char *dir, const char *rel, int depth, uint64_t *h, int *
     FindClose(f);
 }
 
+/* (under the lock) a walk's hash: a change starts the wait, and the wait is over only when a later walk finds the same files
+   again (two walks alike: a build still writing changes the hash each walk) and the folder has been quiet QUIET_NS */
+static void watch_saw(Watched *w, uint64_t h, int64_t now) {
+    if (w->has_sig && w->sig != h) w->changed_at = now, w->stable = 0;
+    else if (w->changed_at && w->has_sig) w->stable = 1;
+    w->sig = h, w->has_sig = 1;
+}
+static int watch_due(const Watched *w, int64_t now) { return w->changed_at && w->stable && now - w->changed_at >= QUIET_NS; }
+
 static DWORD WINAPI watch_main(void *arg) {
     (void)arg;
     SetThreadDescription(GetCurrentThread(), L"lsmod-dev");
     for (;;) {
         Sleep(POLL_MS);
         for (int i = 0;; i++) {
-            char id[136], root[1024];
+            char id[136], root[1024], top[64];
             wtake();
             const int have = i < nwatched;
-            if (have) snprintf(id, sizeof id, "%s", watched[i].id), snprintf(root, sizeof root, "%s", watched[i].root);
+            if (have)
+                snprintf(id, sizeof id, "%s", watched[i].id), snprintf(root, sizeof root, "%s", watched[i].root),
+                    snprintf(top, sizeof top, "%s", watched[i].entry_top);
             wgive();
             if (!have) break;
             uint64_t h = 0;
             int files = 0;
-            walk(root, "", 0, &h, &files);
+            walk(root, "", 0, &h, &files, top);
             wtake();
             for (int k = 0; k < nwatched; k++)   /* (found again by id: the list may have changed during the walk) */
-                if (!strcmp(watched[k].id, id)) {
-                    if (watched[k].has_sig && watched[k].sig != h) watched[k].changed_at = hos_now_ns();
-                    watched[k].sig = h, watched[k].has_sig = 1;
-                }
+                if (!strcmp(watched[k].id, id)) watch_saw(&watched[k], h, hos_now_ns());
             wgive();
         }
     }
     return 0;
 }
 
-void modrt_dev_watch(const char *id, const char *root) {
+void modrt_dev_watch(const char *id, const char *root, const char *entry) {
     if (!modrt_dev_mode()) return;
     wtake();
     int at = -1;
@@ -267,6 +286,9 @@ void modrt_dev_watch(const char *id, const char *root) {
         memset(w, 0, sizeof *w);
         snprintf(w->id, sizeof w->id, "%s", id);
         snprintf(w->root, sizeof w->root, "%s", root);
+        const char *slash = entry ? strpbrk(entry, "/\\") : NULL;
+        if (slash && (size_t)(slash - entry) < sizeof w->entry_top)
+            memcpy(w->entry_top, entry, (size_t)(slash - entry)), w->entry_top[slash - entry] = 0;
         for (char *c = w->root; *c; c++)
             if (*c == '\\') *c = '/';
     }
@@ -302,19 +324,25 @@ void modrt_dev_frame(void) {
     wtake();
     for (int i = 0; i < nwatched; i++) {
         Watched *w = &watched[i];
-        const int files = w->changed_at && now - w->changed_at >= QUIET_NS;
+        const int files = watch_due(w, now);
         if (!files && !w->asked) continue;
         snprintf(due[ndue], sizeof due[ndue], "%s", w->id);
         reasons[ndue++] = files ? LSAPI_RELOAD_REASON_FILES : LSAPI_RELOAD_REASON_REQUEST;
-        w->changed_at = 0, w->asked = 0;
+        w->changed_at = 0, w->asked = 0, w->stable = 0;
     }
     wgive();
     for (int i = 0; i < ndue; i++) {
         ModRt *m = modrt_running_find(due[i]);
-        if (!m || m->stopped) continue;
+        if (!m || m->stopped) {   /* (no instance runs: its entry failed, or it stopped or faulted out; it starts again) */
+            if (!m && modrt_rows_restart(due[i]))
+                hos_log_at(MODRT_LOG_INFO, "script runtime: %s: starting again (%s)", due[i],
+                           reasons[i] == LSAPI_RELOAD_REASON_FILES ? "its files changed" : "asked for");
+            continue;
+        }
         const lsapi_reloading e = {(lsapi_reload_reason)reasons[i]};
         lsapi_fire_dev_reloading(&m->api, &e);   /* (the old instance's last callback) */
-        if (m->stopped) continue;   /* (it faulted its way out: it stays stopped) */
+        modrt_writes_drop(m->id);   /* (what that listener asked to write goes with it, as at a stop) */
+        if (m->stopped) continue;   /* (it faulted its way out: it stays stopped, and starts again at its next change) */
         take_kept(m);
         m->reloading = 1;
         snprintf(m->stop_why, sizeof m->stop_why, "reloading (%s)", reasons[i] == LSAPI_RELOAD_REASON_FILES
@@ -345,8 +373,15 @@ int modrt_dev(int k, MkwVkModDev *out) {
 }
 
 void modrt_reload(int k) {
+    if (!modrt_dev_mode()) return;
+    if (k < 0) {   /* (every watched folder mod: running, failed or stopped) */
+        wtake();
+        for (int i = 0; i < nwatched; i++) watched[i].asked = 1;
+        wgive();
+        return;
+    }
     char id[136];
     ModRtStats st;
     int folder = 0;
-    if (modrt_dev_mode() && modrt_stats(k, id, sizeof id, &st, &folder)) modrt_dev_request(id);
+    if (modrt_stats(k, id, sizeof id, &st, &folder)) modrt_dev_request(id);
 }

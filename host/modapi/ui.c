@@ -1394,6 +1394,7 @@ static void told_deep(void) {
 }
 
 /* Node i of u's tree, and its subtree, into the snapshot under parent: its index, or -1 when it is not shown */
+static int mount_permitted(const ModUi *u, const UiMount *mt);
 static int emit(Build *bd, ModUi *u, int32_t i, int parent, int depth) {
     if (depth > MODUI_DEPTH) {
         told_deep();
@@ -1449,7 +1450,7 @@ static int emit(Build *bd, ModUi *u, int32_t i, int parent, int depth) {
                 UiMount *best = NULL;
                 for (int j = 0; j < MOUNTS; j++) {
                     UiMount *mt = &f->mounts[j];
-                    if (mt->node < 0 || mt->surface != SURF_SLOT || mt->emitting || mt->closed) continue;
+                    if (mt->node < 0 || mt->surface != SURF_SLOT || mt->emitting || mt->closed || !mount_permitted(f, mt)) continue;
                     if (strcmp(mt->owner, u->m->id) || strcmp(mt->slot, nd->slot)) continue;
                     if (f->nodes[mt->node].snap == (int32_t)snap_serial) continue;   /* (emitted already) */
                     if (!best || mt->order < best->order) best = mt;
@@ -1469,6 +1470,19 @@ static int emit(Build *bd, ModUi *u, int32_t i, int parent, int depth) {
     return at;
 }
 
+/* A mount the mod still holds the permission of (its surface's; a slot fill: any of the three): one the player took back is
+   not drawn from the next snapshot, as if unmounted, while the mod's tree stays as its reconciler has it (it hears
+   permissions.changed, and a mount() now throws PermissionError) */
+static int mount_permitted(const ModUi *u, const UiMount *mt) {
+    const uint32_t g = u->m ? u->m->granted : 0;
+    if (mt->surface == SURF_HUD) return g >> LSAPI_PERM_UI_HUD & 1u;
+    if (mt->surface == SURF_WINDOW) return g >> LSAPI_PERM_UI_WINDOW & 1u;
+    if (mt->surface == SURF_SETTINGS) return g >> LSAPI_PERM_UI_SETTINGS & 1u;
+    return (g >> LSAPI_PERM_UI_HUD | g >> LSAPI_PERM_UI_WINDOW | g >> LSAPI_PERM_UI_SETTINGS) & 1u;
+}
+
+void modui_permissions_changed(void) { dirty = 1; }
+
 static void surfaces_of(Build *bd, int kind) {
     for (int r = 0; r < modrt_nrunning; r++) {
         ModUi *u = modrt_running[r]->ui;
@@ -1482,7 +1496,7 @@ static void surfaces_of(Build *bd, int kind) {
             }
             if (!mt) break;
             after = mt->order;
-            if (mt->closed) continue;
+            if (mt->closed || !mount_permitted(u, mt)) continue;
             mt->emitting = 1;
             const int root = emit(bd, u, mt->node, -1, 1);
             mt->emitting = 0;

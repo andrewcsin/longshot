@@ -77,6 +77,7 @@ typedef struct MkwVkModPrompt {
     const char *const *names;     /* as the manifest names them */
     const char *const *told;      /* what each lets the mod do, in words */
     const int *risks;             /* MkwVkModPermission.risk */
+    uint32_t serial;              /* this prompt's own number (never 0): the answer names it (mod_prompt_answer) */
 } MkwVkModPrompt;
 
 /* A running mod as the dev overlay shows it */

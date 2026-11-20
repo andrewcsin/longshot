@@ -217,6 +217,7 @@ static SRWLOCK lock = SRWLOCK_INIT;   /* the stores, for modstore_flush from the
 static int watching;                   /* a mod started: the file system's notes are wanted */
 static int cur_slot = -1;              /* the playthrough's slot: loaded or last saved; -1 none */
 static int title_was;                  /* (game.state's title, at the last frame) */
+static int title_seen;                 /* (the title screen was reached once: before it, at boot, no playthrough is open) */
 static int loaded_pending;             /* storage.save's data became a slot's (or none) since the last firing */
 static unsigned save_serial;           /* each time the working data became a slot's (or none): settings.c's save scope */
 static int loaded_slot = -1;
@@ -1137,6 +1138,7 @@ static void watch_title(void) {
         save_serial++, loaded_pending = 1, loaded_slot = -1;
     }
     title_was = title;
+    if (title) title_seen = 1;
 }
 
 void modstore_frame(void) {
@@ -1445,6 +1447,14 @@ void modstore_settings_attach(const char *mod, uint32_t major, uint32_t minor, u
     modstore_attach(name, major, minor, patch);
 }
 
+/* (under the lock) the settings store of a mod that does not run, for the Mods tab: made with the version of its manifest
+   found (what it writes is marked as written by that version, as a run of it would mark it; 0.0.0 when none is found) */
+static Store *settings_store_make(const char *mod, const char *name) {
+    const ModManifest *man = modrt_manifest(mod);
+    const uint32_t ver[3] = {man ? man->version.major : 0, man ? man->version.minor : 0, man ? man->version.patch : 0};
+    return store_make(name, ver, 0);
+}
+
 int modstore_setting_get(const char *mod, int scope, const char *key, char **json) {
     char name[200];
     settings_name(mod, name, sizeof name);
@@ -1452,7 +1462,7 @@ int modstore_setting_get(const char *mod, int scope, const char *key, char **jso
     if (scope < SC_GLOBAL || scope > SC_SAVE) return 0;
     AcquireSRWLockExclusive(&lock);
     Store *s = store_find(name);
-    if (!s) s = store_make(name, (const uint32_t[3]){0, 0, 0}, 0);   /* (a mod that is not running: the Mods tab's) */
+    if (!s) s = settings_store_make(mod, name);   /* (a mod that is not running: the Mods tab's) */
     int r = 0;
     if (s && s->sc[scope].refused) {
         r = -1;
@@ -1474,7 +1484,7 @@ int modstore_setting_put(const char *mod, int scope, const char *key, const char
     if (scope < SC_GLOBAL || scope > SC_SAVE) return 0;
     AcquireSRWLockExclusive(&lock);
     Store *s = store_find(name);
-    if (!s) s = store_make(name, (const uint32_t[3]){0, 0, 0}, 0);
+    if (!s) s = settings_store_make(mod, name);
     int r = 0;
     Scope *c = s ? &s->sc[scope] : NULL;
     if (c && c->refused) {
@@ -1512,7 +1522,7 @@ unsigned modstore_save_serial(void) {
 
 int modstore_save_open(void) {
     AcquireSRWLockExclusive(&lock);
-    const int open = cur_slot >= 0 || title_was == 0;
+    const int open = cur_slot >= 0 || (title_seen && title_was == 0);   /* (a new game: past the title, no slot yet) */
     ReleaseSRWLockExclusive(&lock);
     return open;
 }

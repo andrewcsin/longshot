@@ -81,7 +81,7 @@ int modrt_prompt_on(const char *id);
 /* The prompt waiting for an answer: 1 with it, 0 none (host/modapi/perms.c) */
 int modrt_prompt(MkwVkModPrompt *out);
 /* The player's answer to the prompt shown: 1 allow, 0 deny */
-void modrt_prompt_answer(int allow);
+void modrt_prompt_answer(uint32_t serial, int allow);
 /* host/mods.c's part of a grant: save writes a mod's "granted" list (JSON text, every permission it holds) into mods.json
    at once; enable turns a mod on (a yes to its ENABLE prompt). Called on the menu's thread */
 void modrt_grants_hook(void (*save)(const char *id, const char *granted_json), void (*enable)(const char *id));

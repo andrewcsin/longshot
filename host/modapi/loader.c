@@ -440,6 +440,26 @@ static int permission_of(const char *name) {
     return 0;
 }
 
+/* The grants a row has now: host/modapi/perms.c's, which hold mods.json's and every answer and switch since (the player's
+   prompt, the Mods tab), masked by its manifest: its permissions and optional permissions granted. *lacks: the required
+   ones not granted */
+static uint32_t grants_now(const Row *r, uint32_t *lacks) {
+    const ModManifest *m = &r->chosen->man;
+    const uint32_t have = modrt_perms_granted(r->id);   /* (perms.c is the source of truth; r->granted is what mods.json said) */
+    uint32_t grants = 0;
+    *lacks = 0;
+    for (int i = 0; i < m->npermissions; i++) {
+        const int p = permission_of(m->permissions[i]);
+        if (p && (have >> p & 1u)) grants |= 1u << p;
+        else if (p) *lacks |= 1u << p;
+    }
+    for (int i = 0; i < m->noptional_permissions; i++) {
+        const int p = permission_of(m->optional_permissions[i]);
+        if (p && (have >> p & 1u)) grants |= 1u << p;
+    }
+    return grants;
+}
+
 /* Whether a mod with a script can start: its runtime is ours, and every permission it requires is one this Longshot has
    and the player granted (spec 12.4). The grants it gets: those of its permissions and optional permissions granted */
 static int can_start(Row *r) {
@@ -455,19 +475,20 @@ static int can_start(Row *r) {
     char unknown[160] = "", missing[160] = "", listed[200] = "";
     size_t u = 0, k = 0, l = 0;
     uint32_t grants = 0, lacks = 0;
+    const uint32_t have = modrt_perms_granted(r->id);   /* (perms.c is the source of truth; r->granted is what mods.json said) */
 #define ADD(buf, at, ...) (at += (size_t)snprintf(buf + at, at < sizeof buf ? sizeof buf - at : 0, __VA_ARGS__), \
                            at = at < sizeof buf ? at : sizeof buf - 1)
     for (int i = 0; i < m->npermissions; i++) {
         const int p = permission_of(m->permissions[i]);
         if (!p) ADD(unknown, u, "%s%s", u ? ", " : "", m->permissions[i]);
-        else if (!(r->granted >> p & 1u)) ADD(missing, k, "%s%s", k ? ", " : "", m->permissions[i]), lacks |= 1u << p;
+        else if (!(have >> p & 1u)) ADD(missing, k, "%s%s", k ? ", " : "", m->permissions[i]), lacks |= 1u << p;
         else grants |= 1u << p;
         if (p) ADD(listed, l, "%s\"%s\"", l ? ", " : "", m->permissions[i]);
     }
 #undef ADD
     for (int i = 0; i < m->noptional_permissions; i++) {
         const int p = permission_of(m->optional_permissions[i]);
-        if (p && (r->granted >> p & 1u)) grants |= 1u << p;
+        if (p && (have >> p & 1u)) grants |= 1u << p;
     }
     if (u) {
         set_state(r, ROW_CANNOT, "it needs permissions this Longshot does not have (API %s): %s", LSAPI_VERSION, unknown);
@@ -654,6 +675,17 @@ static int start_pending(void) {
         const ModManifest *man = &r->chosen->man;
         char why[320];
         const int64_t t0 = hos_now_ns();
+        /* (its grants as they are now, not as they were when it was prepared: a reload, or a start after the player took
+           one back or granted one in the Mods tab. One it requires taken back: it waits, and the game asks again) */
+        uint32_t lacks = 0;
+        r->start_grants = grants_now(r, &lacks);
+        if (lacks) {
+            r->granted &= ~lacks;
+            if (!can_start(r) && __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == ROW_WAITS)
+                modrt_prompt_start(r->id, r->missing, 1);
+            hos_log_at(MODRT_LOG_WARN, "mods: %s: not started: %s", r->id, r->why);
+            return 1;
+        }
         /* (its storage first: the entry module may read it at once; host/modapi/storage.c. Only a mod granted storage: a
            store is the files of its three scopes read, and the save moments acted on for it) */
         if (r->start_grants >> LSAPI_PERM_STORAGE & 1u)
@@ -669,7 +701,7 @@ static int start_pending(void) {
             modrt_destroy(m);
             m = NULL;
         }
-        if (!r->chosen->package) modrt_dev_watch(r->id, r->root);   /* (dev mode: a folder reloads when it changes, even after a
+        if (!r->chosen->package) modrt_dev_watch(r->id, r->root, man->entry);   /* (dev mode: a folder reloads when it changes, even after a
                                                                          reload's entry failed) */
         if (!m) {
             set_state(r, ROW_FAILED, "%s", why);
@@ -699,7 +731,8 @@ static void on_gone(const ModRt *m) {
                 want_start = 1;
                 continue;
             }
-            modrt_dev_watch(rows[i].id, NULL);
+            if (!modrt_dev_mode()) modrt_dev_watch(rows[i].id, NULL, NULL);   /* (dev mode: still watched, its next change
+                                                                                  starts it again: modrt_rows_restart) */
             set_state(&rows[i], ROW_STOPPED, "%s", m->stop_why);
         }
 }
@@ -837,6 +870,16 @@ const ModManifest *modrt_manifest(const char *id) {
 int modrt_runs(const char *id) {
     const Row *r = row_of(id);
     return r && __atomic_load_n(&r->state, __ATOMIC_ACQUIRE) == ROW_RUNNING;
+}
+
+int modrt_rows_restart(const char *id) {
+    Row *r = row_of(id);
+    if (!r || !r->chosen || r->rt) return 0;
+    const int s = __atomic_load_n(&r->state, __ATOMIC_ACQUIRE);
+    if (s != ROW_FAILED && s != ROW_STOPPED) return 0;
+    set_state(r, ROW_PENDING, NULL);
+    want_start = 1;
+    return 1;
 }
 
 void modrt_rows_granted(const char *id, uint32_t bits) {

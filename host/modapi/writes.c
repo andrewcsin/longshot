@@ -98,6 +98,19 @@ static int still_in_range(const Pending *p) {
     return p->w.value >= r->min && p->w.value <= (bound < r->max ? bound : r->max);
 }
 
+void modrt_writes_drop(const char *id) {
+    int k = 0;
+    for (int i = 0; i < nqueue; i++) {
+        if (!strcmp(queue[i].w.mod, id)) {
+            queue[i].w.status = LSAPI_E_WRITE_REFUSED;
+            record(&queue[i].w, "its mod stopped before the write was made");
+            continue;
+        }
+        queue[k++] = queue[i];
+    }
+    nqueue = k;
+}
+
 void modrt_writes_apply(void) {
     if (!modrt_nrunning) {   /* (never a write with no mod running: what was queued goes with them) */
         nqueue = 0;

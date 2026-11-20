@@ -72,6 +72,8 @@ void modrt_ui_set_event_sink(ModRt *m, ModUiEventSink sink, void *user);
 /* The runtime's: a mod's UI given back with it (runtime.c modrt_destroy, before its context goes): its arena, its mounts,
    what other mods' slots showed of it */
 void modui_mod_gone(ModRt *m);
+/* A mod's grants changed (host/modapi/perms.c): the next snapshot leaves out the mounts whose surface's permission it lost */
+void modui_permissions_changed(void);
 /* At the frame event, before the mods' frame callbacks: the events posted since the last frame, to their mods' sinks */
 void modui_frame_begin(void);
 /* At the end of the update round (after the update event's listeners, before the frame's writes are made): each mod's

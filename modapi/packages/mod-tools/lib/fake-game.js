@@ -78,7 +78,7 @@ const ID = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const LOG_LINES = 100;
 const SUBSCRIPTIONS = 1024;
 const TIMER_MAX_S = 31536000;
-const PROMPTS = 32;
+const PROMPTS = 4;   // (a mod's requests waiting at once: host/modapi/perms.c PROMPTS_PER_MOD; 32 for all mods together)
 const KEEP_KEY_BYTES = 256;
 
 /** A member as the messages name it: "longshot/game flags.get()" (the C bindings' words). */
@@ -889,7 +889,7 @@ export class FakeGame {
     }
     if (this.prompts.length >= PROMPTS)
       throw new ApiError("LimitError", `longshot/permissions request(): too many permission requests wait for the player `
-        + `(${PROMPTS} at most)`);
+        + `(${PROMPTS} at most for a mod, 32 for all of them)`);
     const pr = { permission };
     Object.defineProperty(pr, "_promises", { value: [promise.id], enumerable: false });
     this.prompts.push(pr);

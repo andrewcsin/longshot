@@ -59,9 +59,9 @@ def build(cc, out):
     return exe
 
 
-def drive(exe, commands, timeout=60):
+def drive(exe, commands, timeout=60, env=None):
     out = subprocess.run([str(exe)], input="\n".join(commands) + "\n", capture_output=True, text=True, encoding="utf-8",
-                         timeout=timeout)
+                         timeout=timeout, env=None if env is None else {**os.environ, **env})
     if out.returncode:
         raise AssertionError("modrt_test exited %d: %s" % (out.returncode, out.stderr[-2000:]))
     return out.stdout.splitlines()
@@ -874,6 +874,92 @@ def check_timers(exe, tmp, c):
     c.true("timers: nothing left on the heap", "freed local/timers 0" in lines, "\n".join(lines))
 
 
+# ---- permissions, settings and a reload through the loader (host/modapi/perms.c, settings.c, dev.c) ----
+
+ASKS = r"""
+import permissions from "longshot/permissions";
+import settings from "longshot/settings";
+import { update } from "longshot/game";
+import log from "longshot/log";
+permissions.changed.on((e) => log.info("changed " + e.permission + " " + e.granted));
+settings.changed.on((e) => log.info("setting " + e.id + " " + e.by));
+log.info("start " + permissions.has("storage"));
+let n = 0;
+update.on(() => {
+  if (n++ !== 0) return;
+  permissions.request("storage").then((ok) => {
+    log.info("answered " + ok + " " + permissions.has("storage"));
+    if (!ok) permissions.request("storage").then((again) => log.info("again " + again));
+  });
+});
+"""
+ASKS_MANIFEST = {"id": "local/asks", "permissions": ["state.read"], "optionalPermissions": ["storage"],
+                 "settings": [{"id": "name", "type": "text", "label": "Name", "secret": True},
+                              {"id": "n", "type": "slider", "label": "N", "min": 0, "max": 10}]}
+RELOADS = r"""
+import permissions from "longshot/permissions";
+import log from "longshot/log";
+log.info("has " + permissions.has("storage"));
+"""
+
+
+def check_perms(exe, tmp, c):
+    cache = tmp / "game" / "modcache"
+    cache.parent.mkdir(parents=True)
+    asks = write_mod(tmp / "mods" / "local" / "asks", ASKS, ASKS_MANIFEST, imports=False)
+    boot = ["user %s" % (tmp / "user"), "found %s local/asks 0" % asks, 'listed local/asks 1 - ["state.read"]',
+            "resolve %s" % cache, "start"]
+    # a request, answered Allow by its serial: settled at the next frame, then permissions.changed; kept in mods.json
+    lines = drive(exe, boot + ["frames 2", "prompt", "answer cur 1", "frames 2", "perm local/asks 1"])
+    prompts = [l for l in lines if l.startswith("prompt ")]
+    c.true("perms: the request is a prompt of kind 3 naming the permission",
+           len(prompts) == 1 and prompts[0].split()[2:] == ["3", "local/asks", "storage"], "\n".join(lines))
+    c.eq("perms: allowed, settled, then changed", mod_lines(lines, "local/asks"),
+         ["start false", "answered true true", "changed storage true"])
+    c.true("perms: the grant saved", 'saved local/asks ["state.read","storage"]' in lines, "\n".join(lines))
+    c.true("perms: the page shows it granted", "perm storage 1 1" in lines, "\n".join(lines))
+    # an answer for another serial is ignored; Not now is not asked again in the session (declined)
+    lines = drive(exe, boot + ["frames 2", "answer 999999 1", "prompt", "answer cur 0", "frames 3", "prompt"])
+    c.true("perms: an answer for a prompt that is not the one waiting does nothing",
+           not any(l.startswith("saved ") for l in lines) and len([l for l in lines if l.startswith("prompt ")
+                                                                 and l != "prompt none"]) == 1, "\n".join(lines))
+    c.eq("perms: Not now settles false, and the second request settles false without a prompt",
+         mod_lines(lines, "local/asks"), ["start false", "answered false false", "again false"])
+    c.eq("perms: no prompt left", lines[-1], "prompt none")
+    # a prompt whose mod went between its drawing and the answer: the answer reaches nothing
+    lines = drive(exe, boot + ["frames 2", "prompt", "stopall", "prompt", "answer 1 1", "answer 2 1"])
+    c.true("perms: a stopped mod's request is no prompt any more", "prompt none" in lines, "\n".join(lines))
+    c.true("perms: and its answer saves nothing", not any(l.startswith("saved ") for l in lines), "\n".join(lines))
+    # settings as the Mods tab sets them: checked (a slider's steps), heard by the mod, a secret never in the log
+    lines = drive(exe, boot + ["setting local/asks 1", "settingset local/asks 1 3", "settingset local/asks 1 3.5",
+                               'settingset local/asks 0 "hunter2"', "frames 2", "setting local/asks 1", "flush"])
+    c.true("settings: the default first, editable", "setting local/asks n 1 1 0" in lines, "\n".join(lines))
+    c.eq("settings: a value on a step kept, one off its steps refused, a text kept",
+         [l for l in lines if l.startswith("settingset ")], ["settingset 1", "settingset 0", "settingset 1"])
+    c.true("settings: the new value read back", "setting local/asks n 1 0 3" in lines, "\n".join(lines))
+    c.true("settings: the mod hears the player's changes",
+           {"setting n player", "setting name player"} <= set(mod_lines(lines, "local/asks")), "\n".join(lines))
+    c.true("settings: a secret's value is never logged", not any("hunter2" in l for l in lines if l.startswith("LOG ")),
+           "\n".join(lines))
+    # a stored value that is not one of the setting's any more (a new version's range): read as its default
+    write_mod(asks, ASKS, {**ASKS_MANIFEST, "settings": [ASKS_MANIFEST["settings"][0],
+                                                         {"id": "n", "type": "slider", "label": "N", "min": 0, "max": 2}]},
+              imports=False)
+    lines = drive(exe, boot + ["setting local/asks 1"])
+    c.true("settings: a value out of the new range reads as the default", "setting local/asks n 1 1 0" in lines,
+           "\n".join(lines))
+    # a reload starts with the grants as they are now: one taken back, then one given, in the Mods tab
+    rel = write_mod(tmp / "mods" / "local" / "rel", RELOADS, {"id": "local/rel", "permissions": ["state.read"],
+                                                              "optionalPermissions": ["storage"]}, imports=False)
+    lines = drive(exe, ["found %s local/rel 0" % rel, 'listed local/rel 1 - ["state.read","storage"]',
+                        "resolve %s" % cache, "start", "frames 2", "permset local/rel 1 0", "frames 1", "reload local/rel",
+                        "frames 3", "permset local/rel 1 1", "frames 1", "reload local/rel", "frames 3"],
+                  env={"HOS_MODS_DEV": "1"})
+    c.eq("dev: a reload starts with the grants of now", mod_lines(lines, "local/rel"), ["has true", "has false", "has true"])
+    c.true("dev: the reload is asked for a watched mod", lines.count("reload 1") == 2, "\n".join(lines))
+    c.true("dev: the log says it reloads", any("local/rel: reloading (asked for)" in l for l in lines), "\n".join(lines))
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
@@ -885,7 +971,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="longshot-modrt-") as t:
         tmp = Path(t)
         exe = build(a.cc, tmp)
-        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_example, check_timers):
+        for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_example, check_timers, check_perms):
             sub = tmp / check.__name__
             sub.mkdir()
             try:

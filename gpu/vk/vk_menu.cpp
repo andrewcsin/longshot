@@ -2267,11 +2267,6 @@ bool mod_is_system_line(const struct ModLine& l) {
     int e;
     return l.kind == 'm' && host->mod_info(l.index, &n, &d, &o, &e) && mod_is_system(n);
 }
-/// (longshot) where the switch of a mod is when it is not its page's: a row of another tab (the Discord status's system
-/// mod, switched by Gameplay > Discord status: the host refuses the tab's switch, mods/discord), else nullptr
-const char* mod_switch_elsewhere(const char* name) {
-    return name && !strcmp(name, "system/discord") ? "Gameplay > Discord status" : nullptr;
-}
 /// The line of mod i (its place), or -1
 int mod_line_of(const std::vector<struct ModLine>& lines, int i) {
     for (int k = 0; k < (int)lines.size(); k++)
@@ -2520,7 +2515,7 @@ void mods_tick(const bool* press, bool& changed) {
         return;
     }
     case 'e':   // (its switch: Left Off, Right On, Enter the other)
-        if (host->mod_info(l.index, &n, &d, &o, &on) && !mod_switch_elsewhere(n)) {
+        if (host->mod_info(l.index, &n, &d, &o, &on)) {
             const char* w;
             const char* names = "";
             const bool off = press[3] || (press[7] && on), turn_on = press[4] || (press[7] && !on);
@@ -2958,7 +2953,6 @@ std::string mod_status(int i, bool* danger) {
         }
     }
     *danger = faulted || unsafe;
-    if (const char* where = mod_switch_elsewhere(name.c_str())) return std::string("Switched in ") + where;
     return mod_status_text(on != 0, status, faulted, switched, switched && mod_needs_build(i), unsafe);
 }
 /// (draw_mods) the page shown (the list, a mod's page, its Permissions) in the tab's rows; its help box beside them
@@ -3007,8 +3001,6 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
             else hint = (switched ? std::string(mod_needs_build(at) ? "Its code goes in or out at the next build of the game. "
                                                                     : "Takes effect when you restart (Restart now, under the mods). ")
                                   : std::string()) + "Enter opens its page: its switch, permissions and settings.";
-        } else if (const char* where = mod_switch_elsewhere(name)) {
-            hint = std::string("Its switch is ") + where + ", not here.";
         } else {
             hint += mod_switched(name, on != 0) && mod_needs_build(at) ? "Needs a rebuild: its code goes in or out at the next build of the game (Longshot Builder); its files at the next start."
                   : switched ? "Takes effect when you restart (Restart now, on the list)."
@@ -3081,7 +3073,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
         const bool perm_switch = sel_kind == 'q' && !mod_is_system(mod_name.c_str()) && host->mod_permission(sel.index, sel.sub, &pm) &&
                                  pm.optional;
         const bool cheat_switch = sel_kind == 'c' && host->cheat_info(sel.index, &name, &mod, &note, &kind, &on) && kind == MKWVK_CHEAT_DATA;
-        const bool own_switch = sel_kind == 'e' && !mod_switch_elsewhere(mod_name.c_str());
+        const bool own_switch = sel_kind == 'e';
         if (own_switch || perm_switch || cheat_switch) prompt_list[prompts_n++] = {ui::kLeftRight, "On / Off"};
         else if (sel_kind == 'v') prompt_list[prompts_n++] = {ui::kLeftRight, "Change"};
         const char* verb = sel_kind == 'm' || sel_kind == 'p' || sel_kind == 'P' ? "Open" : sel_kind == 'v' ? "Select"
@@ -3156,8 +3148,7 @@ void draw_mods(ui::Ctx& c, float cx0, float cx1, float hx0, float hx1, bool narr
             break;
         case 'e': {   // (its switch)
             name_cell(c, na, nb, "Enabled", selected, mod_switched(n, e != 0));
-            if (const char* where = mod_switch_elsewhere(n)) choice_cell(c, va, vb, where, selected, false, false, true);
-            else halves_cell(c, va, vb, "Off", "On", e != 0, selected, false);
+            halves_cell(c, va, vb, "Off", "On", e != 0, selected, false);
             break;
         }
         case 'p': {   // (its Permissions: how many it holds)

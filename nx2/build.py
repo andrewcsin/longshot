@@ -1289,6 +1289,38 @@ def a64_rt_flags(fl):
     return [("-O2" if rt_o2 else "-" + OPT) if f == "-" + OPT else f for f in fl], rt_o2
 
 
+# (longshot) RX_PGO_RT: a play profile for the runtime's own files (host/*.c), which were built at plain -O2 while the hot
+# lifted pieces (RX_PGO) and the renderer (RX_VK_PGO) have one. They are the OS layer under every game thread, the frame's
+# serial path on the CPU beside the lifted code. RX_PGO_RT=gen: they count their branches (as RX_PGO=gen's and RX_VK_PGO=gen's
+# objects do, no value profiling), and host/pgo_rt.c in the executable writes the counters (HOS_PGO=<file>, as for RX_PGO=gen:
+# the hot pieces' counters too when both are set). RX_PGO_RT=<file>: built with that profile (llvm-profdata merge of such a
+# run's counters); its contents' hash is in the flags as the other two profiles' are, so a new profile compiles these files
+# again and the same one does not. Off unless set: every other object, and these without it, as before. The renderer keeps
+# its own profile (RX_VK_PGO); host/pgo_rt.c itself counts nothing
+RT_GEN = ["-fprofile-instr-generate", "-mllvm", "-disable-vp=true"]
+
+
+def rt_profile_flags():
+    """What RX_PGO_RT adds to the flags of host/*.c: RT_GEN, the profile to use with its hash, or nothing"""
+    prof = os.environ.get("RX_PGO_RT", "")
+    if not prof:
+        return []
+    if prof == "gen":
+        print("build: the runtime's own files count their branches (RX_PGO_RT=gen): a run with HOS_PGO=<file> writes them",
+              flush=True)
+        return list(RT_GEN)
+    try:
+        with open(prof, "rb") as f:
+            # (the profile's contents beside its path, as the hot pieces' and the renderer's have them: the object key follows
+            # the contents, tests/test_profile_path_key.py)
+            flags = ["-fprofile-instr-use=" + prof,
+                     "-DLONGSHOT_RT_PROFILE_SHA1=" + hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()[:16]]
+    except OSError as e:
+        raise SystemExit("RX_PGO_RT=%s: the profile cannot be read (%s). It is gen, or a file llvm-profdata merge wrote" % (prof, e))
+    print("build: the runtime's own files are built with the profile %s (RX_PGO_RT)" % prof, flush=True)
+    return flags
+
+
 def source_flags(src, gen, fl, split_fl, hot_fl, deps, bar_kb, a64_rt_fl=None):
     """A source's flags: the hot pieces' hot_fl; the shared A64 helpers' a64_rt_fl; a lifted chunk's split_fl at -O2 when
     LONGSHOT_CHUNK_OPT selects it (no light flags), else light or not (lifted_flags); fl for the rest"""
@@ -1319,8 +1351,9 @@ def flag_text(fl):
     own folder is <root> (versions\\<tag>\\... would make every update look new). --sysroot= is <sysroot>: the
     AppImage mount is a new /tmp/.mount_... path every start, and that path is not a change in the headers. -MD is left out:
     it writes the depfile beside the object (renderer_deps) and changes nothing in it. -fprofile-instr-use= is <profile>: the
-    play profile (RX_PGO, RX_VK_PGO) is in the work folder, and its contents are in the -D..._PROFILE_SHA1 beside it; its path
-    kept another work folder from sharing the hot pieces and the renderer's objects (object_store.py, `dev.py packs`)."""
+    play profile (RX_PGO, RX_VK_PGO, RX_PGO_RT) is in the work folder, and its contents are in the -D..._PROFILE_SHA1 beside
+    it; its path kept another work folder from sharing the hot pieces and the renderer's objects (object_store.py, `dev.py
+    packs`)."""
     kept = []
     for f in fl:
         if f.startswith("-I") or f == "-MD":
@@ -1778,11 +1811,15 @@ def main():
     host_srcs = []
     srcs += [os.path.join(gen, f) for f in ("a64_table.c", "a64_hooks.c", "a64_suyu.c")] + \
             [os.path.join(rt64, "a64_rt.c")]
+    # (RX_PGO_RT: the runtime's own files' profile flags; a counting build of them or of the hot pieces has host/pgo_rt.c, the
+    # counters' writer, in the executable)
+    rt_fl = rt_profile_flags() if a.standalone else []
+    counting = PGO == "gen" or rt_fl == RT_GEN
     if a.standalone:
         srcs += [os.path.join(gen, f) for f in ("a64_stubs.c", "hos_image.c", "nvn2_exports.c")]
         # (EvilOOT) host/rx_nowgpu.c stands in for the WebGPU renderer, which is built no more (the Vulkan back end is the
         # only renderer); Linux has its own stand-ins, host/posix/linux_stubs.c
-        host_srcs = sorted(os.path.join(HOST, f) for f in os.listdir(HOST) if f.endswith(".c") and (f != "pgo_rt.c" or PGO == "gen")
+        host_srcs = sorted(os.path.join(HOST, f) for f in os.listdir(HOST) if f.endswith(".c") and (f != "pgo_rt.c" or counting)
                            and (f != "hos_tracy_game.c" or TRACY)   # (LONGSHOT_TRACY's alone: no other build compiles it)
                            and not (LINUX and f in ("display.c", "mf_av1.c", "rx_nowgpu.c"))
                            and (f != "dav1d_av1.c" or dav1d_windows()))
@@ -1891,6 +1928,7 @@ def main():
         DEPFILE_JOBS[obj] = (host_blob, host_roots, extras)
         jobs.append((cc, s, obj,
                      host_fl + ["-MD", "-I" + os.path.join(OPUS, "include")] +
+                     (rt_fl if os.path.basename(s) != "pgo_rt.c" else []) +   # (RX_PGO_RT; the counters' writer counts none)
                      (["-I" + os.path.join(FFMPEG, "include")] if FFMPEG else []) +
                      (FFMPEG_LX[0] if LINUX and FFMPEG_LX else []) +
                      ([stamp_def] if os.path.basename(s) == "version.c" else []) +
@@ -2275,7 +2313,7 @@ def main():
                      linker("-Map=" + exe + ".map") +
                      ["-Wl,--gc-sections", "-Wl,--export-dynamic-symbol=hos_posix_*", "@" + rsp] + HOT_ORDER() +
                      (["-Wl,--export-dynamic-symbol=___tracy_*", "-static-libstdc++", "-static-libgcc"] if TRACY else []) +
-                     (["-fprofile-instr-generate"] if PGO == "gen" else []) +
+                     (["-fprofile-instr-generate"] if counting else []) +
                      (FFMPEG_LX[1] if FFMPEG_LX else []) + HOST_LIBS, exe)
         undefined = sorted({l.strip() for l in (r.stdout + r.stderr).splitlines() if "undefined symbol" in l})
         if r.returncode:
@@ -2297,7 +2335,7 @@ def main():
         t = time.time()
         r = run_link([cc] + toolchain.native_target() + toolchain.native_link() +
                            ["-o", exe] + linker("/map:" + exe[:-4] + ".map") + [toolchain.link_opt("/stack:8388608"), "@" + rsp] + HOT_ORDER() + HOST_LIBS +
-                           ([toolchain.link_opt("/nodefaultlib:clang_rt.profile.lib")] if PGO == "gen" else []) +
+                           ([toolchain.link_opt("/nodefaultlib:clang_rt.profile.lib")] if counting else []) +
                            exe_resources() +   # (the exe's icon and name: nx2/game_title.py, nx2/make_icon.py)
                            [win_manifest.write(os.path.join(out, "longshot_manifest.res"))] +   # (UTF-8 paths: nx2/win_manifest.py)
                            ([toolchain.link_opt("/subsystem:windows"), toolchain.link_opt("/entry:mainCRTStartup")] if os.environ.get("RX_RELEASE") == "1" else []) +   # (no console window)

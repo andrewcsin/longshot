@@ -440,8 +440,9 @@ def renderer_env(work, base_work, environ):
 def pack_route(how, environ):
     """What a pack builds: route()'s answer for the changed files, except that a profile switch set for this pack makes it build
     even when no file changed. RX_VK_PGO (gen: a renderer that counts, for recording its profile; or another profile) builds
-    the renderer; RX_PGO (the game's hot pieces) and LONGSHOT_TRACY (its client is in the game's executable) the game"""
-    if environ.get("RX_PGO") or environ.get("LONGSHOT_TRACY", "0") not in ("", "0"):
+    the renderer; RX_PGO (the game's hot pieces), RX_PGO_RT (the runtime's own files) and LONGSHOT_TRACY (its client is in the
+    game's executable) the game"""
+    if environ.get("RX_PGO") or environ.get("RX_PGO_RT") or environ.get("LONGSHOT_TRACY", "0") not in ("", "0"):
         return "game"
     if environ.get("RX_VK_PGO") and how is None:
         return "renderer"

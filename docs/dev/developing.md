@@ -494,6 +494,21 @@ stable when the renderer changed much, so the nightly testers play has it:
 
 A profile holds function names, shape hashes and branch counts of Longshot's own renderer code, nothing of the game.
 
+## Record the runtime's play profile
+
+The runtime's own files (`host/*.c`) build at `-O2` with no profile unless `RX_PGO_RT` names one (an experiment: no
+profile is shipped, and no gain is measured yet):
+
+1. Build a counting game: `RX_PGO_RT=gen python -I scripts/dev.py packs pack <base> rt-count` (`host/pgo_rt.c` writes the
+   counters, as for `RX_PGO=gen`). It is slower: never measure it.
+2. Record: run the game with `HOS_PGO=<file>`; create `<file>.reset` once the place has loaded and `<file>.dump` when
+   done. `<file>.dump` is gone once `<file>` is written.
+3. Merge with the same compiler's `llvm-profdata merge -o <rt.profdata> <file>`.
+4. Build with it: `RX_PGO_RT=<rt.profdata> python -I scripts/dev.py packs pack <base> rt-prof`, and measure that pack
+   against `main`. A function changed since the recording compiles without its counts.
+
+Like the renderer's, it holds function names, shape hashes and branch counts of Longshot's own code, nothing of the game.
+
 ## From claim to merge
 
 The same steps for people and agents. Forge commands are Tooling's `forge.py`

@@ -145,7 +145,7 @@ SW(HOS_OPTIONS_FILE, diag, string, "--user's folder, the launcher's folder, else
 SW(HOS_OS_YIELD, kill, bool, "off: nn::os::YieldThread gives up the virtual core only (no SwitchToThread)", "=1: the game's yields give up the processor too, as before; HOS_AB may flip it.")
 SW(HOS_OUTPUT_RES, player, string, "the options file's output_res, else 2560x1440 or the screen's size", "Sets the output resolution (WxH) for a run, over the menu's Output resolution row.")
 SW(HOS_PAGES_LIMIT, attempt, bool, "off: mapped pages are only counted and logged", "=1 makes AllocateMemoryPages fail past the console's total memory, as on the console.")
-SW(HOS_PGO, diag, string, "unset: no counter dumps", "In an RX_PGO=gen build, <file>.reset clears and <file>.dump writes the profile counters; also turns the crash window off.")
+SW(HOS_PGO, diag, string, "unset: no counter dumps", "In an RX_PGO=gen or RX_PGO_RT=gen build, <file>.reset clears and <file>.dump writes the profile counters; also turns the crash window off.")
 SW(HOS_PIN, attempt, string, "off: no affinity by thread name", "Sets host CPU affinity by thread name: <name part>=<hex mask>,... with * for the rest.")
 SW(HOS_PIN_BY_CORE, attempt, bool, "off: game threads are not pinned by core number", "=1 runs each game thread on the host's logical core 2 x its guest core number.")
 SW(HOS_POLL_SLEEP_NS, attempt, int, "0: off, sleeps last as asked", "Caps guest sleeps of up to 100 us at the given ns.")

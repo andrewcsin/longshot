@@ -1481,9 +1481,16 @@ NV(nvnCommandBufferAddCommandMemory) {
    looking at the others (a scan of every copy at each call was ~4% of TOTK's frame threads: ~22000 live copies). By
    4 KiB page a 2 MiB range walked ~500 buckets under the exclusive lock the recording threads also take
    (totk-pc-recomp dc69797: 1.4.3 field walk 72-77 -> 78-80 fps with 64 KiB blocks). HOS_NVN_REC_SHIFT=12: by page. */
-typedef struct rec_node { uint64_t ctl; uint8_t *copy; struct rec_node *next; int marked; } rec_node;
+/* (longshot) A bucket is a flat array, oldest copy first, walked newest first as its linked list was (each copy went in
+   at the list's head): copies are released, and wait dead, in the order they were. The list's nodes were malloc'd one a
+   recording and lay scattered through the heap, so a walk of k copies was k dependent misses, the copies of the same
+   block that stay included (a release walks its blocks' buckets whole); an array is one run of entries, and
+   EndRecording mallocs nothing. An array grows by doubling (copy_lock held, as dead does) and never shrinks. No switch:
+   the same releases and frees, in the same order (tests/test_nvn_rec_release.py) */
+typedef struct { uint64_t ctl; uint8_t *copy; int marked; } rec_ent;
+typedef struct { rec_ent *e; uint32_t n, cap; } rec_list;
 #define REC_BUCKETS 65536u
-static rec_node **rec_buckets;
+static rec_list *rec_buckets;
 static size_t ncopies;
 static size_t npins;   /* (tex_copy: the texture copies, logged with the recordings) */
 static unsigned rec_shift = 16;   /* (set when the buckets are made) */
@@ -1590,6 +1597,31 @@ static void dead_copy_add(copy_prefix *p, uint64_t after) {   /* (copy_lock held
     ndead++;
     if (after < dead_first) dead_first = after;
 }
+/* a copy is no handle any more (copy_lock held exclusively; it is out of its bucket's walk already): it waits, dead,
+   until the replay passed `after` */
+static void copy_retire(uint8_t *copy, uint64_t after) {
+    copy_prefix *p = (copy_prefix *)copy - 1;
+    p->magic = 0;   /* (no submit names it any more) */
+    live_handle_remove((uint64_t)(uintptr_t)copy);
+    dead_copy_add(p, after);
+    ncopies--;
+}
+/* a new copy in its bucket, the newest (copy_lock held exclusively) */
+static void copy_track(uint64_t ctl, uint8_t *copy, int marked) {
+    rec_list *l = &rec_buckets[rec_bucket(ctl)];
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 4;
+        l->e = (rec_ent *)hos_xrealloc(l->e, l->cap * sizeof *l->e, "native NVN: recording bucket");
+    }
+    rec_ent *e = &l->e[l->n++];
+    e->ctl = ctl, e->copy = copy, e->marked = marked;
+    ncopies++;
+}
+/* (a bucket's walk, newest first, moves the copies it keeps to its top end in their order: back to its start) */
+static void rec_keep(rec_list *l, uint32_t from) {
+    if (from) memmove(l->e, l->e + from, (l->n - from) * sizeof *l->e);
+    l->n -= from;
+}
 static void release_copies(uint64_t lo, uint64_t hi) {
     if (hi <= lo || !rec_buckets) return;
     const uint64_t after = rx_nvn_pushed() + held_count();   /* (held submits name them too) */
@@ -1600,20 +1632,14 @@ static void release_copies(uint64_t lo, uint64_t hi) {
     const uint64_t steps = pages > REC_BUCKETS ? REC_BUCKETS : pages;
     for (uint64_t k = 0; k < steps; k++) {
         const unsigned b = pages > REC_BUCKETS ? (unsigned)k : rec_bucket(((lo >> rec_shift) + k) << rec_shift);
-        for (rec_node **pn = &rec_buckets[b]; *pn;) {
-            rec_node *n = *pn;
-            if (n->ctl < lo || n->ctl >= hi) {
-                pn = &n->next;
-                continue;
-            }
-            copy_prefix *p = (copy_prefix *)n->copy - 1;
-            p->magic = 0;   /* (no submit names it any more) */
-            live_handle_remove((uint64_t)(uintptr_t)n->copy);
-            dead_copy_add(p, after);
-            *pn = n->next;
-            free(n);
-            ncopies--;
+        rec_list *l = &rec_buckets[b];
+        uint32_t keep = l->n;
+        for (uint32_t i = l->n; i-- > 0;) {
+            const rec_ent *e = &l->e[i];
+            if (e->ctl < lo || e->ctl >= hi) l->e[--keep] = *e;
+            else copy_retire(e->copy, after);
         }
+        rec_keep(l, keep);
     }
     ReleaseSRWLockExclusive(&copy_lock);
 }
@@ -1641,32 +1667,21 @@ static size_t sweep_overwritten_copies(void) {   /* (copy_lock held) */
     next_slice = (next_slice + SWEEP_SLICE) % REC_BUCKETS;
     for (unsigned s = 0; s < SWEEP_SLICE; s++) {
         const unsigned b = (from + s) % REC_BUCKETS;
-        for (rec_node **pn = &rec_buckets[b]; *pn;) {
-            rec_node *n = *pn;
+        rec_list *l = &rec_buckets[b];
+        uint32_t keep = l->n;
+        for (uint32_t i = l->n; i-- > 0;) {
+            const rec_ent *e = &l->e[i];
             uint64_t mark[2];
-            if (!n->marked) {
-                pn = &n->next;
+            void *at = e->marked ? hos_guest_range(e->ctl, sizeof mark) : NULL;
+            if (at) memcpy(mark, at, sizeof mark);
+            if (!at || (mark[0] == COPY_MARK && mark[1] == (uint64_t)(uintptr_t)e->copy)) {
+                l->e[--keep] = *e;
                 continue;
             }
-            void *at = hos_guest_range(n->ctl, sizeof mark);
-            if (!at) {
-                pn = &n->next;
-                continue;
-            }
-            memcpy(mark, at, sizeof mark);
-            if (mark[0] == COPY_MARK && mark[1] == (uint64_t)(uintptr_t)n->copy) {
-                pn = &n->next;
-                continue;
-            }
-            copy_prefix *pre = (copy_prefix *)n->copy - 1;
-            pre->magic = 0;
-            live_handle_remove((uint64_t)(uintptr_t)n->copy);
-            dead_copy_add(pre, after);
-            *pn = n->next;
-            free(n);
-            ncopies--;
+            copy_retire(e->copy, after);
             swept++;
         }
+        rec_keep(l, keep);
     }
     static int logged;
     if (!swept || logged == 12) return 0;
@@ -1746,25 +1761,20 @@ NV(nvnCommandBufferEndRecording) {
     /* the copy is tied to the control memory position the console driver's descriptor would take */
     const uint64_t at = o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
     o->ctl_used += 64;
-    rec_node *n = (rec_node *)malloc(sizeof *n);
-    n->ctl = o->ctl ? at : ~0ull;
-    n->copy = copy;
-    n->marked = 0;
+    const uint64_t ctl = o->ctl ? at : ~0ull;
+    int marked = 0;
     if (o->ctl && o->ctl_used <= o->ctl_size) {   /* (the mark in the descriptor's place: see sweep_overwritten_copies) */
         const uint64_t mark[2] = {COPY_MARK, (uint64_t)(uintptr_t)copy};
         memcpy(gw(at, sizeof mark), mark, sizeof mark);
-        n->marked = 1;
+        marked = 1;
     }
     AcquireSRWLockExclusive(&copy_lock);
     if (!rec_buckets) {
         const char *e = getenv("HOS_NVN_REC_SHIFT");
         if (e && atoi(e) >= 12 && atoi(e) <= 24) rec_shift = (unsigned)atoi(e);
-        rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets);
+        rec_buckets = (rec_list *)calloc(REC_BUCKETS, sizeof *rec_buckets);
     }
-    const unsigned b = rec_bucket(n->ctl);
-    n->next = rec_buckets[b];
-    rec_buckets[b] = n;
-    ncopies++;
+    copy_track(ctl, copy, marked);
     live_handle_add((uint64_t)(uintptr_t)copy);
     static uint64_t made;
     const uint64_t recording = ++made;

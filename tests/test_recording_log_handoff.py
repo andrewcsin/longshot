@@ -21,14 +21,14 @@ FIXTURE = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-typedef struct rec_node { uint64_t ctl; struct rec_node *next; } rec_node;
-static rec_node *slots[1], **rec_buckets = slots;
+typedef struct { uint32_t n; } rec_list;
+static rec_list slots[1], *rec_buckets = slots;
 enum { REC_BUCKETS = 1, SWEEP_EVERY = 1024 };
 static unsigned rec_shift;
 static size_t ncopies, npins;
 static long long copy_bytes, seg_count, seg_bytes;
 static int copy_lock, core, away_calls, back_calls, debug_sweep;
-static unsigned rec_bucket(uint64_t ctl) { (void)ctl; return 0; }
+static void copy_track(uint64_t ctl, uint8_t *copy, int marked) { (void)ctl, (void)copy, (void)marked; if (!copy_lock) abort(); ncopies++; }
 static void live_handle_add(uint64_t h) { (void)h; }
 static size_t sweep_overwritten_copies(void) { return debug_sweep ? 3 : 0; }
 #define HOS_LOG_DEBUG 0
@@ -49,7 +49,9 @@ static void hos_log(const char *fmt, ...) {
     fflush(stdout);
     if (getchar() == EOF) abort();
 }
-static void publish(rec_node *n, void *copy) {
+static void publish(uint8_t *copy) {
+    const uint64_t ctl = 0;
+    const int marked = 0;
     /* PUBLISH */
 }
 int main(int argc, char **argv) {
@@ -57,9 +59,9 @@ int main(int argc, char **argv) {
     core = atoi(argv[1]);
     debug_sweep = atoi(argv[2]);
     const int limit = debug_sweep ? SWEEP_EVERY : 50000;
-    rec_node node = {0};
+    uint8_t node = 0;
     for (int i = 1; i <= limit; i++) {
-        publish(&node, &node);
+        publish(&node);
         if (core != atoi(argv[1]) || copy_lock) return 2;
         if (i < limit && (away_calls || back_calls)) return 3;
     }

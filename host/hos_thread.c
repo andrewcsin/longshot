@@ -1424,13 +1424,24 @@ static int os_yield(void) {
     }
     return hos_ab_value("HOS_OS_YIELD", v);
 }
+/* (longshot) HOS_YIELD_PAUSE=1 (experiment, off): a yield that keeps its virtual core and does not give up the processor
+   runs one CPU pause hint (YieldProcessor), so a thread that yields in a loop waiting for another one's work spins
+   gently on its processor instead of at full speed. Read once */
+static int yield_pause(void) {
+    static int v = -1;
+    if (v < 0) v = env_on("HOS_YIELD_PAUSE");
+    return v;
+}
 HLE(_ZN2nn2os11YieldThreadEv) {
 #ifdef TRACY_ENABLE
     HT_WAIT(tz, "YieldThread");
     HT_ZONE_TEXTF(tz, "lr %#llx", (unsigned long long)c->x[30]);
 #endif
     hos_vcore_yield();
-    if (os_yield()) SwitchToThread();
+    if (os_yield())
+        SwitchToThread();
+    else if (yield_pause() && hos_vcores_on() && cur && __atomic_load_n(&cur->vc_held, __ATOMIC_RELAXED))
+        YieldProcessor();
 }
 /* HOS_SLEEP_LOG=1 (diagnostic): guest sleeps by caller (LR) every 5 s: count, asked, slept */
 void hos_sleep_logged(int64_t ns, uint64_t lr) {

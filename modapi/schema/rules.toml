@@ -1,8 +1,8 @@
 # The module "longshot/rules": data rules (spec 8.2). A rule is a value, never a function: the host builds one table of
 # every running mod's rules at the frame's serial point and publishes it to the game, which applies it in C at its own
 # sites (host/game/rules.h). Damage is the first: rules.damageTaken and rules.damageDealt, the two bindings of
-# DamageRules (types.toml). items.rewards (a reward table) comes later: the game's placement of a chest's reward was not
-# found yet (docs/dev/reference/items.md).
+# DamageRules (types.toml); then rules.rewards, what a placement gives (rules.rewards.toml, under the claim items.rewards;
+# docs/dev/reference/items.md).
 
 [namespace]
 name = "rules"

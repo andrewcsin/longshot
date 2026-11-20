@@ -1,7 +1,7 @@
 # Rules
 
 A **data rule** changes something the game does on its own threads, where no script may run (the spec's 8.2): the
-damage a hit does, first. A rule is a value, set ahead of time: the game applies it itself, in C, at every hit it
+damage a hit does, and what a placement (a chest) gives. A rule is a value, set ahead of time: the game applies it itself, in C, at every hit it
 matches, and no code of your mod runs then. This is how a mod changes a hot path: never a callback per hit.
 
 ```ts
@@ -79,10 +79,35 @@ last given and writes the life (`target` is `"Player"` for Link, or an actor a t
 },
 ```
 
+## Rewards
+
+`rules.rewards` says what a placement gives, for randomizers: a chest's item, by the place's `location`, as
+`items.checked` names it (`map/id`; the id alone works too, and the map is not compared: the placement id names the
+place).
+
+```ts
+import { rewards } from "longshot/rules";
+
+rewards.add({ where: { location: "KokiriForest/00a1b2c3d4e5f607" }, give: { item: "Item_Bomb" } });
+```
+
+| | |
+|---|---|
+| What changes | the placement's drop: the item actor the game makes for it (its model, and what reaches the pouch), as if the map had named that item. The count is the item's own (`give` names an item, not a count) |
+| When | where the game sets up the drop, as the placement's actor is created: a reward reaches the game at the frame's serial point, and applies to the drops set up after that. A chest already there keeps its item until its map is loaded again, so a mod adds its rewards at its start, before Link enters the map |
+| Who | one mod at a time: the first reward takes the claim `items.rewards` (another mod's call is refused with ClaimError naming the holder), the last one removed gives it back, and the claim goes with the mod. A manifest that lists `items.rewards` in its `claims` is kept from loading beside another that does |
+| Limits | `state.write`; at most 4,096 rewards a mod; a later reward for the same place wins; a place the save does not keep by id (a drop nothing remembers) is never matched |
+
+Each `add` returns a `Rule`, removed as the damage rules are. In the fake game, `game.dropFor(location, item)` is what
+a placement whose own drop is `item` gives now (the rewards of the last frame's table), and `game.rewards` that table.
+The [chest-swap](../../modapi/examples/chest-swap) example gives two chests other items. Where the game sets up a drop, and
+how sure each part is: [docs/dev/reference/items.md](../dev/reference/items.md#what-a-placement-gives).
+
 ## Not yet
 
 - **`where.source`**, the attacker's type ("damage from Octoroks"): the game keeps who hit behind a link the host does
   not resolve yet. It will be a field of `where` when it is.
-- **`rules.rewards`** (a chest's reward) and **`actorLife`** (an actor's health when it spawns, the spec's 18): their
-  places in the game were not found yet.
+- **`actorLife`** (an actor's health when it spawns, the spec's 18): its place in the game was not found yet. A mod
+  sets a live actor's health with `setLife` of [longshot/actors](actors.md#writes).
+- **A reward's count**, and rewards for what the game does not keep as a placement's drop (a song, an NPC's gift).
 - Rules for other things than damage come as their places are found, each as a value the game applies.

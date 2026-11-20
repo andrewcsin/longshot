@@ -22,7 +22,8 @@ Each event is a value with `on(listener)`, as `update` is, and returns a subscri
 
 A **check** and an **item** are different things (the spec's 8.2): opening a chest is a check, and its item is a grant.
 In a multiworld, a chest may hold another player's item, so the check comes without a local item; and an item sent by
-another player arrives without a check. Keep them apart.
+another player arrives without a check. Keep them apart. What a chest itself holds is set with a reward
+(`rules.rewards` of `longshot/rules`, [Rules](rules.md#rewards)), by the same `location` the check names.
 
 Both need `items.read`, and fire after `update` at the frame's serial point, once for each check and each item, in the
 order the game made them. The game adds items on its own threads; they are told at the next frame.

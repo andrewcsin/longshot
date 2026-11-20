@@ -192,8 +192,8 @@ The script side (`host/modapi/rules.c`) keeps each running mod's rules (64 a mod
 the writes, when a rule was added or removed or a mod with rules went, makes the table in load order and publishes it.
 No rule ever set: nothing published. The last rule gone: the table taken back (NULL).
 
-`rules.rewards` (a reward per placement) waits for the game's own placement of a chest's reward, which the items
-research did not find ([items.md](items.md)): it is documented as later, not built.
+`rules.rewards` (a reward per placement) is beside them in `host/modapi/rules.c`, over its own table and sites
+([items.md](items.md#what-a-placement-gives)).
 
 ## The actor service (`host/game/actors.c`)
 

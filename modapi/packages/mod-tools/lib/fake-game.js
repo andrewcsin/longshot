@@ -26,8 +26,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
 import { compileFile, isTypeScript, isTypeScriptMod, resolveSourceImport, sourceOfBuilt } from "./compile.js";
 import { FakeUi } from "./fake-ui.js";
-import { ACTOR_WRITES_PER_MOD, ApiError, RULES_PER_MOD, WRITES, applyRules, checkRule, constants as constantValues,
-  events as eventPayloads, itemName, services } from "./services.js";
+import { ACTOR_WRITES_PER_MOD, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
+  checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage } from "./storage.js";
 import { canonical, readSettings, valueProblem } from "./settings.js";
 import { FakeCamera, FakeInput } from "./fake-input.js";
@@ -345,6 +345,11 @@ export class FakeGame {
     this.actorsWatched = false;       // whether the game's actor service would be on (a mod holds actors.read)
     this._actorWrites = [];           // this frame's setLife and setPosition: {handle, life?, position?}
     this._actorWritesMade = [];       // those the actors took: {key, life?, position?}
+    // rewards (host/modapi/rules.c over host/game/rewards.c): the mod's rewards, and the table the game was last given
+    this._rewards = [];               // {id, generation, place, item}
+    this._rewardUses = [];
+    this._rewardsTable = new Map();   // place id -> item
+    this._rewardsDirty = false;
 
     // mods together, the network and workers (lib/together.js): this mod's side
     this._listening = new Set();
@@ -603,6 +608,28 @@ export class FakeGame {
   /** The rules the game applies now (those of the last frame's table), in the order they apply: {side, rule}. */
   get rules() {
     return structuredClone(this._rulesTable);
+  }
+
+  /**
+   * What a placement drops when the game sets it up (as its actor is created: its map loaded), as host/game/rewards.c
+   * makes it: the item of the reward the game was last given for the location's id (rewards a mod added apply from the
+   * frame after), else the placement's own `item`. `location` is `map/id` as items.checked names it, or the id.
+   * @param {string} location
+   * @param {string} item  the placement's own drop
+   */
+  dropFor(location, item) {
+    const id = String(location).split("/").pop().toLowerCase();
+    if (!/^[0-9a-f]{16}$/.test(id))
+      throw new Error("dropFor: location is map/id (16 hex digits), or the id");
+    for (const m of this._t.mods)
+      if (m instanceof FakeGame && !m.stopped && m._rewardsTable.has(id))
+        return m._rewardsTable.get(id);
+    return item;
+  }
+
+  /** The rewards the game applies now (those of the last frame's table): {id: item}, by placement id. */
+  get rewards() {
+    return Object.fromEntries(this._rewardsTable);
   }
 
   /** The writes to actors made so far (setLife, setPosition at the actor's next update): {key, life?, position?}. */
@@ -1066,8 +1093,10 @@ export class FakeGame {
         m._applyWrites();   // (after every listener and its promise jobs, as the game makes them after update)
       for (const m of mods)
         m._applyActorWrites();   // (then the writes to actors: made at each actor's next update, seen the next frame)
-      for (const m of mods)
+      for (const m of mods) {
         m._publishRules();  // (the rules added or removed this frame, to the game's table: from the next frame on)
+        m._publishRewards();
+      }
       for (const m of mods)
         m._throwNewFaults();
     }
@@ -1150,6 +1179,8 @@ export class FakeGame {
     // (its rules go with it, and the game's actor service is off: from now on, as the game reaps a stopped mod)
     this._rules = [];
     this._rulesTable = [];
+    this._rewards = [];
+    this._rewardsTable = new Map();
     this.actorsWatched = false;
     this._actorList = [];
     this._actorWrites = [];
@@ -1690,6 +1721,8 @@ export class FakeGame {
   }
 
   _ruleRemove(handle) {
+    if (handle.id > REWARD_HANDLES)
+      return this._rewardRemove(handle);
     const i = this._rules.findIndex((r) => r.id === handle.id && r.generation === handle.generation);
     if (i < 0)
       return false;
@@ -1719,6 +1752,44 @@ export class FakeGame {
       },
     };
     return ui;
+  }
+
+  // ---- rewards (host/modapi/rules.c over host/game/rewards.c) ----
+
+  _rewardAdd(rule) {
+    const what = memberName("rules.rewards.add", "()");
+    const id = checkReward(what, rule);
+    if (this._rewards.length >= REWARDS_PER_MOD)
+      throw new ApiError("LimitError", `${what}: a mod may have ${REWARDS_PER_MOD} rewards at once (remove one first)`);
+    if (!this._rewards.length)
+      this._claim("items.rewards", what);
+    let slot = 0;
+    while (this._rewards.some((r) => r.id === REWARD_HANDLES + slot + 1))
+      slot++;
+    this._rewardUses[slot] = (this._rewardUses[slot] ?? 0) + 1;
+    const r = { id: REWARD_HANDLES + slot + 1, generation: this._rewardUses[slot], place: id, item: rule.give.item };
+    this._rewards.push(r);
+    this._rewardsDirty = true;
+    return { $handle: "Rule", id: r.id, generation: r.generation };
+  }
+
+  _rewardRemove(handle) {
+    const i = this._rewards.findIndex((r) => r.id === handle.id && r.generation === handle.generation);
+    if (i < 0)
+      return false;
+    this._rewards.splice(i, 1);
+    this._rewardsDirty = true;
+    if (!this._rewards.length)
+      this._unclaim("items.rewards");
+    return true;
+  }
+
+  // (once a frame, after update and the writes, when something changed: a later reward for the same place wins)
+  _publishRewards() {
+    if (!this._rewardsDirty)
+      return;
+    this._rewardsDirty = false;
+    this._rewardsTable = new Map(this.stopped ? [] : this._rewards.map((r) => [r.place, r.item]));
   }
 
   // ---- writes to actors (host/modapi/actors.c over host/game/actors.c: made at the actor's next update) ----

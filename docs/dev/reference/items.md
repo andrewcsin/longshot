@@ -1,7 +1,8 @@
 # Items: the game's item path, and the item service
 
 How an item reaches Link in this game, what Longshot can see of it and how, and what the item service built on that
-does. For contributors; mod authors want [the items guide](../../modding/items.md). This page is spike S2 of the
+does, and where a placement's reward is set up (`rules.rewards`). For contributors; mod authors want [the items
+guide](../../modding/items.md) and [Rules](../../modding/rules.md#rewards). This page is spike S2 of the
 [Modding API Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan) (the spec's open question 4,
 "how much of the item-give path can be found"), and the code is `host/game/items.c` (the service),
 `host/modapi/items.c` (the `items` namespace) and three sites in `game/<build>/sites.toml`.
@@ -14,6 +15,8 @@ does. For contributors; mod authors want [the items guide](../../modding/items.m
 | Does every item go into the pouch? | **No.** Songs are flags (`IsGet.<actor>`), rupees are a flag (`PlayerStatus.CurrentRupee`), hearts and heart containers are Link's life; dungeon maps, compasses and keys were not traced | High |
 | Is there a "location checked" signal? | **Yes, as data**: a place whose done state the save keeps (a chest, a heart container, a collectible) is a Bool64bitKey flag named by its 64-bit placement id. The game's setter of those flags was **not found**, so checks are seen by comparing the container between frames, not by a hook | High for the container (the boss heart containers already read it, checked in the game); medium for "every check is in it" |
 | Single choke point overall? | **No**: two (the pouch's add for pouch items, the songs' flags) plus a container scan for checks. That is what the service is built on | |
+| Where is what a chest gives decided? | **Where the game sets up the chest's drop, as its actor is created**: `f_80bf1c00` reads the placement's dynamic parameter `Drop__OverwriteDropActor`, else `Drop__DropActor`, into the drop's record; its two callers are the sites of `rules.rewards` ([below](#what-a-placement-gives)) | Medium-high for what the reader does (it compares those names); medium that a chest's item is its `Drop__DropActor`; not run |
+| Is the placement's id on its actor? | **Yes**: `[actor + 0x3d8]` is its placement record, `+0x14` bit 3 "kept by id", `+0x88` the id, the key of its Bool64bitKey flag (`QueryActorGetIsRespawn` reads these and looks the id up in the container the checks scan) | Medium-high (read from the query's code); not run |
 
 Nothing here has been run in the game: everything is read from the game's code on a PC that has the dump, and from
 Longshot's own code that already touches items. What needs a game run to confirm is listed [at the end](#what-a-game-run-has-to-confirm).
@@ -104,6 +107,34 @@ The API names a check by the map Link was in and the placement id (`InsideTheDek
 whether the game resets it. Telling a chest from a door needs the placement's actor name, which is in the same map files
 the heart containers are read from; that lookup is not built yet.
 
+### What a placement gives
+
+The reward a chest holds is not chosen when it is opened: the chest's item is an actor the game creates from the
+chest's own placement, named in the placement's dynamic parameters. Read from the game's code (nothing of it run):
+
+- **The reader, `f_80bf1c00`** (`x0` the drop's record, `x1` a record whose `+0x40` is the dropping actor). It walks
+  the actor's placement parameters (`[components+0] + 0x10`: a count, names, values) for `Drop__OverwriteDropActor`,
+  then `Drop__DropActor`, and copies the value into the record's name buffer (`+0x48`, its size the int at `+0x50`,
+  cut to fit), then reads `Drop__DropTable` and `Drop__DropTableOverWrite` (random drops) with `f_80bf21d0`. Nothing
+  points at it from data; its callers are `f_82f145e0` (at `+0x2a8`) and `f_82f162f0` (at `+0x270`), large functions
+  that set up an actor's components as it is created (they ask for the drop's resources right after: the item comes
+  with the chest).
+- **The id.** `QueryActorGetIsRespawn` (its vtable's name method 20 slots before `f_80858730`) reads the event actor's
+  `[actor + 0x3d8]`, tests bit 3 of its `+0x14`, and looks `+0x88` up in GameDataMgr's Bool64bitKey container with the
+  getter the heart containers' reader matches (`f_80858960`). So `+0x88` is the placement's id as the checks name it.
+- **The sites**, `rewards.drop` and `rewards.dropOther`: the instruction after each call, where the name is read and
+  nothing has used it yet (no other path reaches either: checked against the functions' branches). In `f_82f145e0` the
+  record is `x24` and the reader's record `x22` (callee-saved: what `x0` and `x1` were); in `f_82f162f0` `x22` and
+  `x23`, except on the one path where the reader's actor is null (`x23` is not set yet there: the host's C finds no
+  saved id behind it, by bounded reads). Each is the inline table rule `reward_rules_drop`: one relaxed load while no
+  reward is published; then `hos_rewards_drop` reads the actor's id, binary-searches the table (sorted by id, a later
+  reward for an id winning) and writes the reward's item into the buffer when it fits (never a cut name).
+
+What follows: a reward is the drop itself (its model, the item that reaches the pouch with the item actor's own
+count), set as the placement's actor is created; a chest already there keeps its item until its map is loaded again.
+A placement the save does not keep by id (bit 3 clear) cannot be named, and is never matched. Whether `+0x3d8` is set
+by the time the drop is read (the actor being created) is the first thing a run checks (below).
+
 ## The sites
 
 | Site | Function, form | What the service does there |
@@ -111,8 +142,9 @@ the heart containers are read from; that lookup is not built yet.
 | `items.pouchAdd` | `f_8112d570`, entry | the name, the count and the reason, pushed on a per-thread stack (the add calls itself) |
 | `items.pouchAdded` | `f_8112d570`, return | popped; recorded when `w0` bit 0 says it added and the count is above 0 |
 | `save.load` | `f_832518e0`, before `+0x10`: past its "is there a request" test, so not each frame | counted: the next poll says a save was loaded |
+| `rewards.drop`, `rewards.dropOther` | `f_82f145e0` `+0x2ac`, `f_82f162f0` `+0x274`: after each call of the drop reader | the inline table rule `reward_rules_drop`: the mods' rewards ([above](#what-a-placement-gives)); `host/game/rewards.c` |
 
-All three are `worker` sites: which thread reaches them was not read, so the service assumes any and records under a
+The first three are `worker` sites: which thread reaches them was not read, so the service assumes any and records under a
 small lock (a few stores, no call), and the records are handed over at the next acquire phase, as the spec's 8.2 says
 for events from worker-thread sites. They are off (one byte load) until something watches the items.
 
@@ -169,12 +201,19 @@ in Kokiri Forest and the Deku Tree, with the log open:
 6. Which threads reach `items.pouchAdd` (a log line with the thread's name, once): if it is always the main thread, the
    sites can become `serial` and `items.granted` a filter later.
 
+7. **Rewards** (the chest-swap example with its two ids replaced by two chests' locations from item-tracker's log):
+   load the save before Link enters the chests' map, open both: the swapped items come out (their model and the item
+   that reaches the pouch: `items.granted` names it), and `items.checked` still names the chests. Then a chest whose map
+   was loaded before the mod's start keeps its item until the map is loaded again. If nothing is swapped, read whether
+   `[actor + 0x3d8]` is set when the drop is read (the log says how many drops were rewarded, as the count grows), and whether chests use
+   `Drop__DropActor` at all.
+
 ## Not covered, and next
 
 - Dungeon items, small keys, rupees as items, and anything else kept outside the pouch and the songs' flags.
 - Names of places: the placement's actor name and a readable name (`Kokiri/Chest_MidoHouse_0` in the spec's example)
   need the map files read (as the heart containers do) and a name list.
-- The data rule `items.rewards` (what a chest gives): it needs the place where the chest's item is chosen, which was not
-  looked for.
+- A reward's count, and rewards for what is not a placement's drop (an NPC's gift through `OneShotAddOrRemovePouchContent`,
+  a song, a shop's stock): `rules.rewards` covers drops set up from a placement only.
 - The inventory as a whole (`items.list()`), and `held` for masks, which the game may keep under two names
   (`Item_Mask_X` added, `Armor_Child_Mask_X` held: the Debug tab counts both).

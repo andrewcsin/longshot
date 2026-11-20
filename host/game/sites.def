@@ -186,3 +186,7 @@ HOS_TABLE(rules_life, "rules.life", hos_rules_life_table)
    actors, one table host/game/actors.c publishes while a write is pending (actors.write reads it inline) */
 HOS_SITE(actors_update, "actors.update")
 HOS_TABLE(actors_writes, "actors.writes", hos_actor_writes_table)
+
+/* The mods' rewards (what a placement gives): one table host/game/rewards.c publishes (rewards.drop and
+   rewards.dropOther read it inline) */
+HOS_TABLE(rewards_drop, "rewards.drop", hos_rewards_drop_table)

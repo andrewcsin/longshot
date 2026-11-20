@@ -29,7 +29,8 @@ const ID = /^[a-z0-9]([a-z0-9]|[._-](?=[a-z0-9])){0,63}\/[a-z0-9]([a-z0-9]|[._-]
 const VERSION = /^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})$/;
 // Permissions the source cannot be seen to use: asked for at run time, or held for the engine (lint does not warn)
 const UNSEEN = new Set(["romfs.read", "save.flags", "content.read", "content.patch", "romfs.provide", "gfx.world",
-  "gfx.textures", "gfx.shader", "audio", "session", "memory.read", "memory.write", "hooks.unsafe", "exefs", "net.lan"]);
+  "gfx.textures", "gfx.shader", "audio", "session", "memory.read", "memory.write", "hooks.unsafe", "exefs", "net.lan",
+  "native"]);   // (native: the mod's native/ code holds it, whatever its script calls; docs/modding/native.md)
 const SHARED_WRITES = ["state.write", "items.grant"];
 
 // The game's own formats, by their first bytes and by name: a package of a mod outside romfs/ never holds one

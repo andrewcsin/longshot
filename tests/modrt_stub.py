@@ -21,6 +21,17 @@ int modrt_sites_built(const char *id, const char *hash, char *why, size_t cap) {
     if (cap) why[0] = 0;
     return 1;
 }
+/* (native source mods, host/modapi/native.c: none built, none loads) */
+int modrt_native_read(const char *game_dir) { (void)game_dir; return 0; }
+int modrt_native_built(const char *id, const char *hash, char *why, size_t cap) {
+    (void)id; (void)hash;
+    if (cap) why[0] = 0;
+    return 1;
+}
+int modrt_native_load(const char *id, const char *dir) { (void)id; (void)dir; return 0; }
+void modrt_native_begin(void) {}
+void modrt_native_set_enabled(const char *id, int on) { (void)id; (void)on; }
+int modrt_native_running(const char *id) { (void)id; return 0; }
 int modrt_loads(const char *id) { (void)id; return 0; }
 void modrt_start(void) {}
 int modrt_content(const char *id, const char *romfs_dir, const char *cache_dir, char *out, size_t cap) {

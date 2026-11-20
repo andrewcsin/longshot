@@ -22,7 +22,7 @@ static inline void st32(uint8_t *p, uint64_t v) { const uint32_t w = (uint32_t)v
 #define W(x) ((uint64_t)(uint32_t)(x))                    /* a 32-bit result: the register's upper half cleared */
 #define SX(x) ((uint64_t)(int64_t)(int32_t)(x))           /* SXTW */
 #define S(x) ((int32_t)(x))
-#define H(a) (m->base + (uint32_t)(a))                    /* host address of a guest address */
+#define H(a) ((uint8_t *)(m->bias + (uint64_t)(a)))       /* host address of a complete 64-bit guest address */
 #define SPL(v, i) _mm_shuffle_ps(v, v, _MM_SHUFFLE(i, i, i, i))
 #define SC(v) _mm_move_ss(_mm_setzero_ps(), v)            /* a scalar result: the upper lanes cleared */
 #define LANE(v, i) _mm_insert_ps(v, v, ((i) << 6) | 0x0e) /* MOV sN, vM.s[i] */
@@ -72,8 +72,8 @@ static inline void st32(uint8_t *p, uint64_t v) { const uint32_t w = (uint32_t)v
         st32(o + (IOFF), x17); \
     } while (0)
 
-static inline __attribute__((always_inline)) int run(const ReverbMem *m, ReverbRegs *r, uint32_t count, const int careful,
-                                                     int *ufc) {
+static inline __attribute__((always_inline)) int run(const ReverbMem *m, ReverbRegs *r, uint32_t count,
+                                                     const uint32_t channels, const int careful, int *ufc) {
     uint8_t *const o = H(r->x[0]);
     const uint8_t *const tab = m->table;
     uint64_t x1 = r->x[1], x2 = r->x[2], x3 = r->x[3], x4 = r->x[4], x5 = r->x[5], x6 = r->x[6], x17 = r->x[17], x18 = r->x[18];
@@ -102,25 +102,30 @@ static inline __attribute__((always_inline)) int run(const ReverbMem *m, ReverbR
             st32(H(x10), 0), st32(H(x11), 0), st32(H(x12), 0), st32(H(x16), 0), st32(H(x14), 0), st32(H(x15), 0);
             goto next;
         }
-        v6 = I2F(ld32(H(x14)));
-        v7 = LDS(o + 0x608), NF(v7);
-        x18 = ld32(H(x10));
-        v6 = SC(_mm_mul_ss(v7, v6)), CK(v6);
-        x17 = F2I(v6);
-        x18 = W(x18 + x17);
-        st32(H(x10), x18);
-        x18 = ld32(H(x11));
-        x17 = W(x18 + x17);
-        st32(H(x11), x17);
-        st32(H(x14), 0);
-        st32(H(x15), 0);
-        x17 = o[0x2a1];
-        if (x17 == 1) {                                  /* 0x8372ad9c */
-            x17 = 0;
-            st32(H(x10), 0), st32(H(x11), 0);
-            st32(H(x12), 0);
-            st32(H(x16), x17);
-            goto next;
+        if (channels == 6) {
+            v6 = I2F(ld32(H(x14)));
+            v7 = LDS(o + 0x608), NF(v7);
+            x18 = ld32(H(x10));
+            v6 = SC(_mm_mul_ss(v7, v6)), CK(v6);
+            x17 = F2I(v6);
+            x18 = W(x18 + x17);
+            st32(H(x10), x18);
+            x18 = ld32(H(x11));
+            x17 = W(x18 + x17);
+            st32(H(x11), x17);
+            st32(H(x14), 0);
+            st32(H(x15), 0);
+            x17 = o[0x2a1];
+            if (x17 == 1) {                              /* 0x8372ad9c */
+                x17 = 0;
+                st32(H(x10), 0), st32(H(x11), 0);
+                st32(H(x12), 0);
+                st32(H(x16), x17);
+                goto next;
+            }
+        } else if (channels == 2) {
+            /* f_8372a5a0 clears its two stack scratch words before every call to f_8372af30. */
+            st32(H(x12), 0), st32(H(x16), 0);
         }
         v6 = I2F(ld32(H(x10)));
         x17 = ld32(o + 0x2a4);
@@ -402,6 +407,10 @@ static inline __attribute__((always_inline)) int run(const ReverbMem *m, ReverbR
             v16 = _mm_mul_ps(v7, SPL(v17, 0)), CK(v16);
         }
         /* 0x8372ac84: back through the mix, the matrix at +0x5c0, the fold, the level */
+        /* f_8372af30 keeps its dry fold where the six-channel loop keeps the feedback (or +0x5b0 row). When stage 2
+           is off its branch therefore adds the dry fold here. This is the one computational difference between the
+           helper and the inline path; with stage 2 on the stage overwrites this operand in both routines. */
+        if (channels != 6 && o[0x450] == 0) v16 = v7;
         v6 = _mm_add_ps(v6, v16), CK(v6);
         v16 = LD4(o + 0x5d0), NF(v16);
         x17 = ld32(o + 0x2a4);
@@ -465,7 +474,9 @@ static inline __attribute__((always_inline)) int run(const ReverbMem *m, ReverbR
     next:
         /* 0x8372ad04 */
         x9 -= 1;
-        x15 += 4, x14 += 4, x16 += 4, x12 += 4, x11 += 4, x10 += 4;
+        x11 += 4, x10 += 4;
+        if (channels != 2) x16 += 4, x12 += 4;
+        if (channels == 6) x15 += 4, x14 += 4;
         if (n == 0 && count > 1) {   /* the first sample's verdict at once: a state that cannot be taken costs one sample */
             if (_mm_movemask_ps(_mm_cmpunord_ps(nf, nf))) { status = REVERB_NONFINITE; break; }
             if (_mm_getcsr() & 0x0d) { status = REVERB_INVALID; break; }
@@ -487,17 +498,21 @@ static inline __attribute__((always_inline)) int run(const ReverbMem *m, ReverbR
     return REVERB_OK;
 }
 
-static int run_plain(const ReverbMem *m, ReverbRegs *r, uint32_t count, int *ufc) { return run(m, r, count, 0, ufc); }
-static int run_careful(const ReverbMem *m, ReverbRegs *r, uint32_t count, int *ufc) { return run(m, r, count, 1, ufc); }
+static int run_plain(const ReverbMem *m, ReverbRegs *r, uint32_t count, uint32_t channels, int *ufc) {
+    return run(m, r, count, channels, 0, ufc);
+}
+static int run_careful(const ReverbMem *m, ReverbRegs *r, uint32_t count, uint32_t channels, int *ufc) {
+    return run(m, r, count, channels, 1, ufc);
+}
 
-int reverb_run(const ReverbMem *m, ReverbRegs *r, uint32_t count, int careful, int *ufc) {
-    return careful ? run_careful(m, r, count, ufc) : run_plain(m, r, count, ufc);
+int reverb_run(const ReverbMem *m, ReverbRegs *r, uint32_t count, uint32_t channels, int careful, int *ufc) {
+    return careful ? run_careful(m, r, count, channels, ufc) : run_plain(m, r, count, channels, ufc);
 }
 
 #else
 
-int reverb_run(const ReverbMem *m, ReverbRegs *r, uint32_t count, int careful, int *ufc) {
-    (void)m, (void)r, (void)count, (void)careful;
+int reverb_run(const ReverbMem *m, ReverbRegs *r, uint32_t count, uint32_t channels, int careful, int *ufc) {
+    (void)m, (void)r, (void)count, (void)channels, (void)careful;
     *ufc = 0;
     return REVERB_UNSUPPORTED;
 }

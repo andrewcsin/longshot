@@ -1259,9 +1259,11 @@ FXT_GATES = ("8012ba70", "806fe5f0")
 # The game's reverb (0x8372a5a0, the audio engine's low-priority worker) that host/oot_reverb.c answers natively, sample
 # for sample (HOS_NATIVE_REVERB, a switch of its own, off by default; host/reverb_kernel.c): the same kind of gate
 REVERB_GATES = ("8372a5a0",)
-REVERB_GATE = ("    if (__builtin_expect(hos_reverb_on_%s, 0) && hos_reverb_%s(c, f_%s)) return;   "
+REVERB_GATE = ("    if (__builtin_expect(hos_reverb_on_%s, 0) && hos_reverb_%s(c, f_%s, f_8372af30)) return;   "
                "/* (nx2/oot_patches.py: HOS_NATIVE_REVERB, host/oot_reverb.c) */\n")
-REVERB_DECL = "extern volatile int hos_reverb_on_%s;\nextern int hos_reverb_%s(Ctx *c, A64Fn lifted);\n"
+REVERB_DECL = ("extern volatile int hos_reverb_on_%s;\n"
+               "extern int hos_reverb_%s(Ctx *A64_NOESC c, A64Fn lifted, A64Fn helper);\n"
+               "void f_8372af30(Ctx *__restrict A64_NOESC c);\n")
 FXT_GATE = ("    if (__builtin_expect(hos_fxt_on_%s, 0) && hos_fxt_%s(c, f_%s)) return;   "
             "/* (nx2/oot_patches.py: HOS_NATIVE_FXTRIGGERS, host/oot_fxtriggers.c) */\n")
 FXT_DECL = "extern volatile int hos_fxt_on_%s;\nextern int hos_fxt_%s(Ctx *c, A64Fn lifted);\n"

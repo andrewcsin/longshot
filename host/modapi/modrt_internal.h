@@ -440,8 +440,9 @@ void modrt_game_pad_watch(int on);
 /* The player's controller as the game last read it (before any mod): 1; 0 when it has not been read since watching; -1
    when the copy was torn by the game's reads (keep the last one) */
 int modrt_game_pad_read(ModRtPad *out);
-/* What the game reads until the next call: replace (the filters' draft, a cancelled one all zero) when replace, and the
-   buttons in consume kept from it either way; replace 0 and consume 0 restore the game's own read */
+/* What the game reads until the next call: replace (the filters' draft; a cancelled one no button and the sticks at rest,
+   still connected) when replace, and the buttons in consume kept from it either way; replace 0 and consume 0 restore the
+   game's own read */
 void modrt_game_pad_publish(int replace, const ModRtPad *pad, uint32_t consume);
 /* A button held for the game until until_ns (hos_now_ns): added to what it reads (the later end of this and what it had).
    _set: exactly until then (0: not held), when a mod's presses are taken back */

@@ -412,6 +412,7 @@ void modrt_input_frame(void) {
         memset(&out, 0, sizeof out);
         const int kept = lsapi_filter_input_pad_intercept(&draft);
         if (kept) pad_of_draft(&draft, &out);
+        else out.connected = p.connected;   /* (cancelled: no button, the sticks at rest, the controller still there) */
         /* (a filter's mod stopped in this round, its last fault: what it left is not the game's, nor are the others' a
            replacement of a read no mod filters any more; the next frame's filters, if any, make one again) */
         if (modrt_filter_subscribed(LSAPI_FILTER_INPUT_PAD_INTERCEPT)) {

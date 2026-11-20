@@ -66,6 +66,7 @@ def build(cc, out):
             "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/game_events.c", "host/modapi/gfx.c",
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
             "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
+            "host/modapi/sourcemap.c",
             "host/mod_content.c", "host/mod_archive.c", "host/mod_json.c", "host/mod_manifest.c", "host/mod_resolve.c",
             "host/png_decode.c", "third_party/miniz/miniz.c"]
     # (system.c with the test's table of trusted system mods, tests/modrt_test.c's systrust, not the build's)
@@ -2523,9 +2524,90 @@ def check_audio(exe, tmp, c):
     c.true("audio: no permission, no audio of the mod's", "audiousage none" in lines, "\n".join(lines))
 
 
+# ---- source maps: a fault's and a warning's frames named by the mod's .js.map (host/modapi/sourcemap.c) ----
+
+B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+
+def vlq(v):
+    v = (-v << 1) | 1 if v < 0 else v << 1
+    out = ""
+    while True:
+        d, v = v & 31, v >> 5
+        out += B64[d | (32 if v else 0)]
+        if not v:
+            return out
+
+
+def mappings(lines):
+    """lines: per generated line, a list of (column, source, source line, source column), all 0-based"""
+    prev = [0, 0, 0]
+    text = []
+    for segs in lines:
+        col = 0
+        parts = []
+        for c, src, sl, sc in segs:
+            parts.append(vlq(c - col) + vlq(src - prev[0]) + vlq(sl - prev[1]) + vlq(sc - prev[2]))
+            col, prev = c, [src, sl, sc]
+        text.append(",".join(parts))
+    return ";".join(text)
+
+
+MAPPED_MAIN = ('import game from "longshot/game";\n'
+               'import log from "longshot/log";\n'
+               'function boom() {\n'
+               '  throw new TypeError("boom");\n'
+               '}\n'
+               'game.frame.on(() => { try { boom(); } catch (e) { log.warn(e); } boom(); });\n')
+# generated line 4 is the source's line 10, line 6 its line 20 (a TypeScript file two folders up the build)
+MAPPED_LINES = [[], [], [], [(0, 0, 9, 2)], [], [(0, 0, 19, 0)]]
+
+
+def check_source_maps(exe, tmp, c):
+    import base64
+    smap = {"version": 3, "file": "main.js", "sources": ["src/main.ts"], "sourcesContent": ["x" * 5000],
+            "names": [], "mappings": mappings(MAPPED_LINES)}
+    # beside the module: main.js.map
+    lines = run_direct(exe, tmp, "smap", MAPPED_MAIN, imports=False, files={"main.js.map": json.dumps(smap)},
+                       after=["frames 1"])
+    faults = [l for l in lines if "fault in" in l and "local/smap" in l]
+    c.true("source maps: the fault's frame names the source first, then the built file",
+           len(faults) == 1 and "at boom (src/main.ts:10:3 (main.js:4:" in faults[0], "\n".join(lines))
+    warns = mod_lines(lines, "local/smap")
+    c.true("source maps: a warning's stack names the sources too (the listener's frame on its own line)",
+           len(warns) == 1 and "src/main.ts:10:3 (main.js:4:" in warns[0] and "src/main.ts:20:1 (main.js:6:" in warns[0],
+           "\n".join(lines))
+    # named by the module's comment, sources relative to the map's folder (maps/), sourceRoot taken
+    other = dict(smap, sources=["main.ts"], sourceRoot="../src")
+    lines = run_direct(exe, tmp, "smapurl", MAPPED_MAIN + "//# sourceMappingURL=maps/other.map\n", imports=False,
+                       files={"maps/other.map": json.dumps(other)}, after=["frames 1"])
+    faults = [l for l in lines if "fault in" in l and "local/smapurl" in l]
+    c.true("source maps: a sourceMappingURL comment's map, its sources from its own folder",
+           len(faults) == 1 and "(src/main.ts:10:3 (main.js:4:" in faults[0], "\n".join(lines))
+    # a data: URL
+    data = base64.b64encode(json.dumps(smap).encode()).decode()
+    lines = run_direct(exe, tmp, "smapdata", MAPPED_MAIN + "//# sourceMappingURL=data:application/json;base64," + data + "\n",
+                       imports=False, after=["frames 1"])
+    faults = [l for l in lines if "fault in" in l and "local/smapdata" in l]
+    c.true("source maps: a data: URL's map", len(faults) == 1 and "(src/main.ts:10:3 (main.js:4:" in faults[0],
+           "\n".join(lines))
+    # a bad map: one line, and the frames as they were
+    lines = run_direct(exe, tmp, "smapbad", MAPPED_MAIN, imports=False, files={"main.js.map": '{"version": 3, "mappings": '},
+                       after=["frames 2"])
+    faults = [l for l in lines if "fault in" in l and "local/smapbad" in l]
+    c.true("source maps: a bad map leaves the built file's frames", len(faults) == 2 and "at boom (/main.js:4:" in faults[0]
+           and "src/" not in faults[0], "\n".join(lines))
+    c.eq("source maps: a bad map is said once", sum("source map of main.js is left out" in l for l in lines), 1)
+    # no map: nothing said, the frames as they were
+    lines = run_direct(exe, tmp, "smapnone", MAPPED_MAIN, imports=False, after=["frames 1"])
+    c.true("source maps: no map, nothing said", not any("source map" in l for l in lines) and
+           any("at boom (/main.js:4:" in l for l in lines), "\n".join(lines))
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--cc", default="gcc")
+    p.add_argument("--only", help="run only the checks whose name holds this (check_source_maps: source_maps)")
     a = p.parse_args()
     if os.name == "nt" or not shutil.which(a.cc):
         print("no %s (or Windows): the runtime's checks were not run" % a.cc)
@@ -2539,7 +2621,9 @@ def main():
                       check_actor_life, check_actor_more,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_unsafe, check_audio,
-                      check_dev_shift_f8, check_void_null):
+                      check_dev_shift_f8, check_void_null, check_source_maps):
+            if a.only and a.only not in check.__name__:
+                continue
             sub = tmp / check.__name__
             sub.mkdir()
             try:

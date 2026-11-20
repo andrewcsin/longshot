@@ -11,6 +11,10 @@
 // It also writes longshot-env.d.ts from mod.json's "requires" (lib/env-types.js, `longshot-mod types`), so the types
 // a build is checked with always know which features the mod requires.
 //
+// With --source-maps (or "sourceMap": true in the mod's tsconfig.json) each built file gets its map beside it,
+// dist/**/<file>.js.map (its source relative to it: "../src/main.ts"), named by the file's last line; the game reads them
+// for the stack lines of a fault or a logged error (spec 7.2, host/modapi/sourcemap.c), and so does the fake game.
+//
 // A library mod (mod.json's "exports") also gets dist/mod.d.ts, its published declarations: each export async, as a
 // call across mods is (lib/declarations.js). The portal publishes that file with the release (spec 9.8). It needs the
 // mod's own typescript (the type checker); without it the build says so and writes none. `--check` does not compare it.
@@ -31,7 +35,7 @@ const builtName = (rel) => rel.replace(/\.ts$/, ".js").replace(/\.mts$/, ".mjs")
  * @returns {{compiler: string, warnings: string[], files: Map<string, string>}} files: dist-relative path ("/") ->
  *   the built text
  */
-export function compileMod(modDir) {
+export function compileMod(modDir, { sourceMaps = false } = {}) {
   modDir = path.resolve(modDir);
   const { manifest, warnings } = readManifest(modDir);
   const srcDir = path.join(modDir, "src");
@@ -49,7 +53,17 @@ export function compileMod(modDir) {
     if (/\.test\.m?[jt]s$/.test(rel) || /\.d\.m?ts$/.test(rel))
       continue;   // (tests and declarations are not the mod's code)
     const sourceRel = `src/${rel}`;
-    if (isTypeScript(file)) {
+    if (isTypeScript(file) && sourceMaps) {
+      const built = builtName(rel);
+      const { code, map } = compiler.compileMap(fs.readFileSync(file, "utf8"), file);
+      const name = built.split("/").pop();
+      // (the header is one line more than the compiler wrote: the map's lines start one later)
+      const source = path.relative(path.dirname(path.join(modDir, "dist", built)), file).split(path.sep).join("/");
+      const out = { version: 3, file: name, sources: [source], names: map.names ?? [], mappings: `;${map.mappings}` };
+      files.set(built, header(sourceRel, compiler.name) + code + (code.endsWith("\n") ? "" : "\n")
+        + `//# sourceMappingURL=${name}.map\n`);
+      files.set(`${built}.map`, JSON.stringify(out) + "\n");
+    } else if (isTypeScript(file)) {
       const code = compiler.compile(fs.readFileSync(file, "utf8"), file);
       files.set(builtName(rel), header(sourceRel, compiler.name) + code + (code.endsWith("\n") ? "" : "\n"));
     } else if (/\.m?js$/.test(rel)) {
@@ -166,12 +180,12 @@ export async function linkCheck(modDir, files, entryRel) {
  * longshot-mod build [dir] [--check]: writes dist/ (or, with check, compares it with a fresh build).
  * @returns {Promise<number>} the exit code
  */
-export async function build({ modDir = ".", check = false, print = (l) => console.log(l) } = {}) {
+export async function build({ modDir = ".", check = false, sourceMaps, print = (l) => console.log(l) } = {}) {
   modDir = path.resolve(modDir);
   const { manifest } = readManifest(modDir);
   if (!check)
     writeEnvTypes(modDir);   // (longshot-env.d.ts: what `requires` tells the types; --check writes nothing)
-  const { compiler, warnings, files } = compileMod(modDir);
+  const { compiler, warnings, files } = compileMod(modDir, { sourceMaps: sourceMaps ?? tsconfigSourceMap(modDir) });
   for (const w of warnings)
     print(`warning: ${w}`);
   const entryRel = path.relative(path.join(modDir, "dist"), path.join(modDir, manifest.entry)).split(path.sep).join("/");
@@ -202,6 +216,19 @@ export async function build({ modDir = ".", check = false, print = (l) => consol
   print(`${manifest.id}: built ${files.size} file${files.size === 1 ? "" : "s"} into dist/ with ${compiler}`
     + (decl.text ? ", and its declarations dist/mod.d.ts" : ""));
   return 0;
+}
+
+// Whether the mod's tsconfig.json asks for source maps ("compilerOptions": { "sourceMap": true }); a file that is not
+// plain JSON with comments (an "extends" is not followed) asks for none
+function tsconfigSourceMap(modDir) {
+  try {
+    const text = fs.readFileSync(path.join(modDir, "tsconfig.json"), "utf8")
+      .replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, str) => str ?? "")
+      .replace(/,(\s*[}\]])/g, "$1");
+    return JSON.parse(text)?.compilerOptions?.sourceMap === true;
+  } catch {
+    return false;
+  }
 }
 
 // The committed dist/ of an example against a fresh build. Byte for byte when the same compiler made it (its header

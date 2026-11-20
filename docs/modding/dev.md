@@ -38,6 +38,27 @@ A mod whose entry failed, or that stopped (its faults, or a reload's new code th
 change starts it again, with `script runtime: <id>: starting again (...)` in the log. In dev mode the mod's
 `log.debug` lines are in the game's log too (`mod runtime: <id>: debug: ...`).
 
+## Source maps
+
+A mod built from TypeScript (or bundled) runs JavaScript that is not what you wrote. When the mod ships a source map,
+the game names your file in its stack lines: a fault's line in the log and on F8, a `log.warn(err)` or `log.error(err)`
+with the error's stack, and the [mod inspector](system-mods.md)'s logs.
+
+```text
+script runtime: mooki/tracker: fault in longshot/game update listener: TypeError: cannot read property 'life' of null (at tick (src/main.ts:12:5 (dist/main.js:40:3)))
+```
+
+- The map of a module is the one its last line names (`//# sourceMappingURL=main.js.map`, a path relative to the module,
+  or a `data:application/json;base64,` URL), else `<module>.map` beside it (`dist/main.js.map`). Inside the mod's
+  folder only, 8 MB at most, version 3 (not an index map with `sections`). `longshot-mod build --source-maps` writes them;
+  tsc's `sourceMap` and esbuild's `--sourcemap` too.
+- Nothing is read until a line of your mod holds a frame of one of its modules; then that module's map is read once and
+  kept while the mod runs. A mod with no map costs nothing; a map that cannot be read is said once in the log (`the
+  source map of dist/main.js is left out: ...`) and the lines keep the built file's places.
+- `info` and `debug` lines are not looked at: log the error with `warn` or `error` to get its places mapped.
+- The fake game (`longshot-mod test`) maps a fault's stack and a warning the same way, for a mod that runs its built
+  files.
+
 ## Keeping state across a reload
 
 ```ts

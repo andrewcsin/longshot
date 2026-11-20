@@ -43,6 +43,7 @@ modapi/                                  the modding API, apart from the game's 
     lib/fake-audio.js                    the fake game's longshot/audio: plays recorded, files' headers read (game.audio)
     lib/ui-runtime.js                    longshot/ui's reconciler, for the fake game (generated from modapi/ui/runtime.js)
     lib/compile.js, ts-hooks.js          TypeScript: the compiler (the mod's typescript, else Node's type stripping)
+    lib/source-maps.js                   the fake game's twin of host/modapi/sourcemap.c (Node's SourceMap)
     lib/build.js, check.js, pack.js      longshot-mod build, check and pack
   ui/runtime.js                          longshot/ui and its jsx-runtime: the reconciler, in JavaScript (ui.md)
   ui/longshot-ui.d.ts                    their types, by hand, included in longshot.d.ts
@@ -51,6 +52,8 @@ modapi/                                  the modding API, apart from the game's 
 host/modapi/longshot_api.h               the host's bindings (generated)
 host/modapi/modrt.h                      the loader, as host/mods.c sees it
 host/modapi/runtime.c                    one QuickJS-ng runtime per mod: its heap, budgets and faults
+host/modapi/sourcemap.c                  a mod's source maps, read at its first stack line that needs one: a fault's and a
+                                         logged warning's frames named by the original file (dev.md#source-maps)
 host/modapi/bindings.c                   the adapter: the API's objects and modules, the value model, lsapi_host_*, events,
                                          the error classes, the prelude
 host/modapi/services.c, services_game.c  the lsapi_impl_*: the host's own, and the game's (M3's)

@@ -24,4 +24,4 @@ of the package.
 files, then the component's dispatch. What a game run must confirm is in
 [docs/dev/reference/actor-components.md](../../../docs/dev/reference/actor-components.md#what-a-game-run-has-to-confirm).
 
-After changing `src/`, run `npm run build` here and commit `dist/` with it.
+There is nothing to build: the game compiles `src/` as it loads it, as the fake game does in the tests.

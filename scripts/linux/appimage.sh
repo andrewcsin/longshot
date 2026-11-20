@@ -51,6 +51,8 @@ T=$APPDIR/usr/share/longshot
 cp -a nx2 game host scripts LICENSE README.md assets tools.lock "$T/"
 # (the system mods every build installs into the game folder: nx2/make_game.py ship_system_mods)
 mkdir -p "$T/modapi" && cp -a modapi/system "$T/modapi/"
+# (native source mods' one header, which the host includes and nx2/native_mods.py compiles a mod's C with)
+cp -a modapi/native "$T/modapi/"
 printf '%s
 ' "$VERSION" > "$T/VERSION"   # (no git history in here: nx2/version.py reads the release name from it)
 mkdir -p "$T/builder" "$T/gpu/render" "$T/gpu/vk" "$T/third_party"

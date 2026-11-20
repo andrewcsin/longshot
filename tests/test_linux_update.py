@@ -30,6 +30,7 @@ class FolderTests(unittest.TestCase):
         import ast
         from unittest import mock
         import make_game
+        import mod_sites
         main = next(n for n in ast.parse((ROOT / "nx2" / "make_game.py").read_text(encoding="utf-8")).body
                     if isinstance(n, ast.FunctionDef) and n.name == "main")
         start = next(i for i, n in enumerate(main.body) if isinstance(n, ast.Assign)
@@ -51,6 +52,7 @@ class FolderTests(unittest.TestCase):
                 (out / name).write_bytes(b"old " + name.encode())
             with mock.patch.dict(os.environ, {"LONGSHOT_TOOLS": str(ROOT)}):
                 exec(finish, make_game.__dict__, {"built": str(built), "out": str(out), "work": str(work),
+                                                   "mod_sites": mod_sites, "site_mods": [], "game_dir": str(out),
                                                    "a": SimpleNamespace(fsr=False, no_fsr=False, update=None, fetch_fsr_runtime=False)})
             self.assertEqual((out / "longshot").read_bytes(), (ROOT / "builder" / "linux" / "longshot-folder").read_bytes())
             self.assertTrue((out / "longshot").stat().st_mode & stat.S_IXUSR)

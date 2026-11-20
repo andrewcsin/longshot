@@ -84,8 +84,10 @@ def package(a):
     # assets/longshot.png: the logo the renderer compiles in (nx2/logo_rgba.py); without it a player's build drew the start-up
     # screen and the menu's banner with no logo, the wordmark alone
     # (game/: the hook site tables, game/<build id>/sites.toml, which the lift reads beside nx2/: nx2/hooks.py)
-    # (modapi/system/: the system mods every build installs into the game folder, nx2/make_game.py ship_system_mods)
-    for f in tracked("game", "gpu", "host", "nx2", "scripts", "third_party", "assets/profiles", "assets/longshot.png", "modapi/system"):
+    # (modapi/system/: the system mods every build installs into the game folder, nx2/make_game.py ship_system_mods;
+    #  modapi/native/: native source mods' header, which the host includes and nx2/native_mods.py compiles with)
+    for f in tracked("game", "gpu", "host", "nx2", "scripts", "third_party", "assets/profiles", "assets/longshot.png",
+                     "modapi/system", "modapi/native"):
         copy(os.path.join(ROOT, f), os.path.join(dest, *f.split("/")))
     if state_list(dest) != 0:
         return 1

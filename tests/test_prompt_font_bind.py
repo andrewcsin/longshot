@@ -8,8 +8,10 @@ a key without an icon or on none the face's icon of its pad input; the sticks th
 own); in a text, a button on a key a code of its own (key_slot), the sticks' codes the face's. The left stick's icons follow the
 movement keys (MOVES): one way shows its key's icon, in a text through a code of its own (unbound or a key without an icon:
 the game's stick icon), several ways the W A S D picture only while those are the keys, and current_binds notices a movement
-key changed without the buttons' part changing. Also the faces' order: host/prompts.c faces[], gpu/vk/vk_api.h HOS_PROMPT_*
-and nx2/prompt_faces.py FACES (after the Switch, then the keyboard), and the defaults: host/prompts.c switch_pad, static_code,
+key changed without the buttons' part changing. The d-pad's icons (host/prompts.c dpad_pieces, nx2/prompt_assets.py
+dpad_glyphs): with a d-pad way bound off the face's own d-pad (the keyboard face: always), the glyph of the pieces of what each
+way is bound to, the start's written and pointed at (dpad_bind), a text's given out per set of pieces (dpad_slot). Also the
+faces' order: host/prompts.c faces[], gpu/vk/vk_api.h HOS_PROMPT_* and nx2/prompt_faces.py FACES (after the Switch, then the keyboard), and the defaults: host/prompts.c switch_pad, static_code,
 stick_code, stick_ways and move_default, nx2/prompt_assets.py DEFAULT and STATIC, nx2/prompt_keys.py STICKS, MOVE and the code
 points.
 
@@ -36,13 +38,16 @@ BIND = {0: 0, 1: 10, 3: 17}   # (Y on a paddle, HOS_PAD_RPADDLE1: no artwork, so
 ART = lambda b: b in BIND and BIND[b] < len(prompt_assets.PADS)   # (a binding the prompt font has an icon for)
 # (and their keys: A on E, B on the mouse's left button in the second slot (the first clear), X on a key the font has no icon for;
 # the rest none)
-KEYS = {0: (0x45, 0), 1: (0, 0x01), 2: (0x07, 0)}
+KEYS = {0: (0x45, 0), 1: (0, 0x01), 2: (0x07, 0), 12: (0x31, 0), 14: (0, 0x33)}   # (and d-pad left on 1, right on 3)
 KEY_ICONS = (0x45, 0x01, 0x57, 0x53, 0x41, 0x44, 0x49)   # (the keys with an icon in the test's cmap)
 KEYBOARD = len(prompt_faces.FACES) + 1   # (HOS_PROMPT_KEYBOARD)
 WAYS = "udlr"   # (HOS_KEY_MOVE_UP, _DOWN, _LEFT, _RIGHT)
 WASD = tuple((prompt_keys.MOVE[w], 0) for w in WAYS)
 # (the movement keys' two slots, up down left right: the defaults; up on I; up on I in the second slot alone; up on a key the
 # font has no icon for; up on no key)
+# (the d-pad's pad inputs, left up right down (-1: unbound, its default): unbound; left on the top face button; up on the left
+# shoulder; left on the top face button again)
+DPADS = [(-1, -1, -1, -1), (3, -1, -1, -1), (-1, 9, -1, -1), (3, -1, -1, -1)]
 MOVES = {"W A S D": WASD, "up on I": ((0x49, 0),) + WASD[1:], "up on I, second slot": ((0, 0x49),) + WASD[1:],
          "up on a key without an icon": ((0x07, 0),) + WASD[1:], "up unbound": ((0, 0),) + WASD[1:]}
 
@@ -62,8 +67,48 @@ def stick_shows(i, move):
     return ("key", first[ways]) if len(ways) == 1 and first[ways] in KEY_ICONS else ("game", i)
 
 
-def move_env(move):
-    return dict(os.environ, MOVE_KEYS=" ".join("%d %d" % k for k in move))
+def move_env(move, dpad=None):
+    env = dict(os.environ, MOVE_KEYS=" ".join("%d %d" % k for k in move))
+    if dpad:   # (the d-pad table, made up: face f's icon of pad input i 100 f + i, key k's 1000 + k, face f's hollow 2000 + f)
+        env["DPAD"] = " ".join(map(str, dpad))
+    return env
+
+
+def dpad_pieces(k, f, dpad):
+    """the pieces d-pad icon k shows on face f with the d-pad on these pad inputs (the test's made-up table); None: the face's
+    own"""
+    ways = prompt_assets.DPAD_WAYS[list(prompt_assets.STATIC)[k]]
+    pads_of = {p: i for i, p in enumerate(prompt_assets.PADS)}
+    piece, own = [], f != KEYBOARD
+    for w, way in enumerate("lurd"):
+        b = 12 + w   # (HOS_SW_LEFT + w)
+        if way not in ways:
+            piece.append(2000 + f)
+        elif f == KEYBOARD:
+            piece.append(1000 + first_key(b))
+        else:
+            pad = dpad[w] if 0 <= dpad[w] < len(prompt_assets.PADS) else pads_of[prompt_assets.DEFAULT[b]]
+            own &= pad == pads_of[prompt_assets.DEFAULT[b]]
+            piece.append(100 * f + pad)
+    return None if own else piece
+
+
+def dpad_harness(src):
+    """host/prompts.c's d-pad table and what reads it, and the made-up table's fill (dpad_fill)"""
+    return [
+        *(re.search(r"#define %s .*" % n, src).group(0) for n in ("DPAD_BASE", "DPAD_GLYPHS")),
+        re.search(r"static const unsigned char static_ways\[3\] = \{[^}]*\};", src).group(0),
+        re.search(r"static struct \{\n    int faces;.*?\} dpad;", src, re.S).group(0),
+        block(src, "static int dpad_pieces("),
+        "static void dpad_fill(void) {",
+        "    if (!getenv(\"DPAD\")) return;",
+        "    dpad.faces = HOS_PROMPT_N;",
+        "    for (int f = 0; f < HOS_PROMPT_N; f++) {",
+        "        dpad.hollow[f] = (int16_t)(2000 + f);",
+        "        for (int i = 0; i < HOS_PAD_ART_N; i++) dpad.pad[f][i] = (int16_t)(100 * f + i);",
+        "    }",
+        "    for (int k = 0; k < 256; k++) dpad.key[k] = (int16_t)(1000 + k);",
+        "}"]
 
 
 def check(cond, what):
@@ -128,6 +173,9 @@ def main():
         base = prompt_assets.PAD_BASE + prompt_assets.FACE_CODES * f
         mapping.update({base + i: 200 + 100 * f + i for i in range(len(prompt_assets.PADS))})
         mapping.update({base + prompt_assets.STATIC_AT + k: 290 + 100 * f + k for k in range(len(prompt_assets.STATIC))})
+    # (the d-pad icons' glyphs of pieces on 1500 + 10 x icon + glyph)
+    mapping.update({prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * k + g: 1500 + 10 * k + g
+                    for k in range(len(prompt_assets.STATIC)) for g in range(prompt_assets.DPAD_GLYPHS)})
     # (the keyboard's: its keys' icons on 900 + key, the sticks on 1200.. (theirs; the left stick's one way on its default key's
     # icon, as the build places it) and 1300.. (the game's), each stick a segment of its own on 1400..)
     stick_codes = [c for c, _, _ in prompt_keys.STICKS]
@@ -147,7 +195,8 @@ def main():
         "#define PAD_BASE 0xF700", "#define FACE_CODES %d" % prompt_assets.FACE_CODES,
         "#define STATIC_AT %d" % prompt_assets.STATIC_AT, *defines(src),
         "_Static_assert(HOS_PAD_ART_N == %d, \"vk_api.h HOS_PAD_ART_N is not nx2/prompt_assets.py PADS\");" % len(prompt_assets.PADS),
-        "static int move_key[4][2];",
+        "#include <stdint.h>",
+        "static int move_key[4][2], dpad_pad[4] = {-1, -1, -1, -1};",
         "static int hos_binding(int set, int button, int slot) {",
         "    if (set == HOS_BIND_KEY) {",
         "        if (button >= HOS_KEY_MOVE_UP && button <= HOS_KEY_MOVE_RIGHT) return move_key[button - HOS_KEY_MOVE_UP][slot];",
@@ -155,6 +204,7 @@ def main():
         "        return 0;",
         "    }",
         *("    if (button == %d) return %d;" % kv for kv in BIND.items()),
+        "    if (button >= HOS_SW_LEFT && button <= HOS_SW_DOWN) return dpad_pad[button - HOS_SW_LEFT];",
         "    return -1;",
         "}",
         re.search(r"static const uint16_t switch_code\[HOS_SW_N\] = \{[^}]*\};", src).group(0),
@@ -168,6 +218,9 @@ def main():
         re.search(r"static unsigned rd16\(.*", src).group(0),
         re.search(r"static uint32_t rd32\(.*", src).group(0),
         re.search(r"static void wr16\(.*", src).group(0),
+        *dpad_harness(src),
+        block(src, "static void dpad_write("),
+        block(src, "static void dpad_bind("),
         block(src, "static unsigned cmap4_glyph("),
         block(src, "static int cmap4_point("),
         block(src, "static int cmap4_bind("),
@@ -176,6 +229,9 @@ def main():
         "    const char *m = getenv(\"MOVE_KEYS\");",
         "    if (m && sscanf(m, \"%d %d %d %d %d %d %d %d\", &move_key[0][0], &move_key[0][1], &move_key[1][0], &move_key[1][1],",
         "                     &move_key[2][0], &move_key[2][1], &move_key[3][0], &move_key[3][1]) != 8) return 2;",
+        "    const char *d = getenv(\"DPAD\");",
+        "    if (d && sscanf(d, \"%d %d %d %d\", &dpad_pad[0], &dpad_pad[1], &dpad_pad[2], &dpad_pad[3]) != 4) return 2;",
+        "    dpad_fill();",
         "    if (!strcmp(argv[1], \"binds\")) {",
         "        int bind[BINDS + 4] = {0};   /* (room for a snapshot without the movement keys) */",
         "        current_binds(bind);",
@@ -187,8 +243,14 @@ def main():
         "    const size_t n = fread(st, 1, sizeof st, f);",
         "    fclose(f);",
         "    if (argc > 2 && !strcmp(argv[2], \"font\")) { printf(\"%d\\n\", bind_font(st, n, 0)); return 0; }",
-        "    printf(\"%d\\n\", cmap4_bind(st, n, atoi(argv[2])));",
+        "    unsigned show[3];   /* (the start's d-pad glyphs: each one's calls in a made-up charstring, 28 then the number) */",
+        "    static uint8_t calls[3 * 4 * 3];",
+        "    for (int k = 0; k < 3; k++)",
+        "        for (int w = 0; w < 4; w++) calls[3 * (4 * k + w)] = 28, dpad.at[k][0][w] = (uint32_t)(3 * (4 * k + w));",
+        "    dpad_bind(calls, sizeof calls, atoi(argv[2]), show);",
+        "    printf(\"%d\\n\", cmap4_bind(st, n, atoi(argv[2]), show));",
         "    for (int i = 3; i < argc; i++) printf(\"%u\\n\", cmap4_glyph(st, n, (unsigned)strtoul(argv[i], NULL, 0)));",
+        "    for (int i = 0; i < 12; i++) printf(\"%d\\n\", (int16_t)(calls[3 * i + 1] << 8 | calls[3 * i + 2]));",
         "    return 0;",
         "}", ""])
     with tempfile.TemporaryDirectory() as tmp:
@@ -196,11 +258,13 @@ def main():
         c.write_text(harness, encoding="utf-8")
         bin_.write_bytes(sub)
         subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(c), "-o", str(exe)], check=True)
-        def run(f, move):
-            return subprocess.run([str(exe), str(bin_), str(f)] + [str(x) for x in codes], check=True, capture_output=True,
-                                  text=True, env=move_env(move)).stdout.split()
+        def run(f, move, dpad=None):
+            out = subprocess.run([str(exe), str(bin_), str(f)] + [str(x) for x in codes], check=True, capture_output=True,
+                                 text=True, env=move_env(move, dpad)).stdout.split()
+            return out if dpad else out[:-12]   # (the d-pad's calls written, after the glyphs)
 
         outs = [run(f, WASD) for f in range(nfaces)]
+        dpads = {d: [run(f, WASD, d) for f in range(nfaces)] for d in DPADS}
         moved = {name: [run(f, move) for f in (0, KEYBOARD)] for name, move in MOVES.items()}
         binds = {name: subprocess.run([str(exe), "binds"], check=True, capture_output=True, text=True,
                                       env=move_env(move)).stdout.split() for name, move in MOVES.items()}
@@ -232,6 +296,18 @@ def main():
             if prompt_assets.PAD_BASE + c in stick_codes:
                 continue
             check(got[nsw + nst + c] == want, "face %d: face icon U+%04X moved" % (f, prompt_assets.PAD_BASE + c))
+        for d, runs in dpads.items():   # (with a d-pad table: its icons as bound, the rest as without)
+            out = runs[f]
+            for k, code in enumerate(prompt_assets.STATIC):
+                piece = dpad_pieces(k, f, d)
+                want = 290 + 100 * f + k if piece is None else 1500 + 10 * k
+                check(int(out[1 + nsw + k]) == want, "face %d, d-pad on %s: d-pad icon U+%04X on glyph %s, not %d" %
+                      (f, d, code, out[1 + nsw + k], want))
+                calls = [int(x) for x in out[-12 + 4 * k:len(out) - 12 + 4 * k + 4]]
+                check(calls == (piece or [0] * 4), "face %d, d-pad on %s: d-pad icon U+%04X's glyph calls %s, not %s" %
+                      (f, d, code, calls, piece))
+            check(out[1 + nsw + nst:-12] == [str(x) for x in got[nsw + nst:]] and out[1:13] == [str(x) for x in got[:12]],
+                  "face %d, d-pad on %s: another icon moved (the d-pad's own buttons aside)" % (f, d))
     at = 1 + nsw + nst + prompt_assets.FACE_CODES * nfaces   # (the sticks' glyphs in a run's output)
     for name, (pad, keyboard) in moved.items():
         for i in range(len(stick_codes)):
@@ -257,6 +333,18 @@ def main():
     defaults = re.search(r"move_default\[4\] = \{([^}]*)\}", src)
     check(defaults is not None and [int(x, 16) for x in defaults.group(1).split(",")] == [prompt_keys.MOVE[w] for w in WAYS],
           "host/prompts.c move_default is not nx2/prompt_keys.py MOVE")
+    ways = re.search(r"static_ways\[3\] = \{([^}]*)\}", src)
+    check(list(prompt_assets.DPAD_WAYS) == list(prompt_assets.STATIC) and ways is not None and
+          [int(x) for x in ways.group(1).split(",")] == [sum(1 << "lurd".index(w) for w in prompt_assets.DPAD_WAYS[c])
+                                                          for c in prompt_assets.STATIC],
+          "host/prompts.c static_ways is not nx2/prompt_assets.py DPAD_WAYS")
+    for name in ("DPAD_BASE", "DPAD_GLYPHS"):
+        d = re.search(r"#define %s (0x[0-9A-Fa-f]+|\d+)" % name, src)
+        check(d is not None and int(d.group(1), 0) == getattr(prompt_assets, name),
+              "host/prompts.c %s is not nx2/prompt_assets.py's" % name)
+    check(prompt_keys.STICK_GAME + 16 <= prompt_assets.DPAD_BASE and
+          prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * len(prompt_assets.STATIC) <= 0xF900,
+          "the d-pad's glyphs' code points overlap the sticks' or leave the private use area")
     texts = check_text_code(a.cc, src, nfaces)
     print("ok: on each of %d faces, %d of %d Switch buttons pointed at the face's pad icons (a paddle at its default's), the "
           "rest at their defaults', the d-pad at its own; the faces' icons kept; the keyboard's left stick icons on %d sets of "
@@ -287,6 +375,7 @@ def check_text_code(cc, src, nfaces):
         "#include <stdio.h>", "#include <stdlib.h>", "#include <string.h>", '#include "gpu/vk/vk_api.h"',
         "#define PAD_BASE 0x%X" % prompt_assets.PAD_BASE, "#define FACE_CODES %d" % prompt_assets.FACE_CODES,
         "#define STATIC_AT %d" % prompt_assets.STATIC_AT, base.group(0), *defines(src),
+        "#include <stdint.h>",
         "static int keyboard_built = 1;",
         # (key_slot as host/prompts.c's, without the font: each button and key a code of its own, in the order they come; a key
         # the font has no icon for gets none)
@@ -305,6 +394,17 @@ def check_text_code(cc, src, nfaces):
         re.search(r"static const uint16_t static_code\[3\] = \{[^}]*\};", src).group(0),
         *move_tables(src),
         *([block(src, "static unsigned stick_shows(")] if "static unsigned stick_shows(" in src else []),
+        *dpad_harness(src),
+        # (dpad_slot as host/prompts.c's, without the font: each icon's glyphs given out per set of pieces, from 1)
+        "static int16_t given[3][DPAD_GLYPHS][4];",
+        "static int ngiven[3] = {1, 1, 1};",
+        "static int dpad_slot(int k, const int16_t piece[4]) {",
+        "    int g = 1;",
+        "    while (g < ngiven[k] && memcmp(given[k][g], piece, sizeof given[k][g])) g++;",
+        "    if (g == DPAD_GLYPHS) return -1;",
+        "    if (g == ngiven[k]) memcpy(given[k][g], piece, sizeof given[k][g]), ngiven[k]++;",
+        "    return DPAD_BASE + DPAD_GLYPHS * k + g;",
+        "}",
         block(src, "static int text_code("),
         # (the arguments in their order: "face N" and "move U D L R" (the movement keys' first keys) from there on, else a code)
         "int main(int argc, char **argv) {",
@@ -312,8 +412,10 @@ def check_text_code(cc, src, nfaces):
         "    for (int b = 0; b < HOS_SW_N; b++) bind[b] = -1, bind[HOS_SW_N + b] = 0;",
         *("    bind[%d] = %d;" % kv for kv in BIND.items()),
         *("    bind[HOS_SW_N + %d] = %d;" % (b, first_key(b)) for b in KEYS),
+        "    dpad_fill();",
         "    for (int i = 1; i < argc; i++) {",
         "        if (!strcmp(argv[i], \"face\")) face = atoi(argv[++i]);",
+        "        else if (!strcmp(argv[i], \"dpad\")) for (int w = 0; w < 4; w++) bind[HOS_SW_LEFT + w] = atoi(argv[++i]);",
         "        else if (!strcmp(argv[i], \"move\")) for (int m = 0; m < 4; m++) bind[2 * HOS_SW_N + m] = atoi(argv[++i]);",
         "        else printf(\"%d\\n\", text_code((unsigned)strtoul(argv[i], NULL, 0), face, bind));",
         "    }",
@@ -333,20 +435,24 @@ def check_text_code(cc, src, nfaces):
         for k in range(len(prompt_assets.STATIC)):
             codes.append(prompt_assets.PAD_BASE + prompt_assets.FACE_CODES * f + prompt_assets.STATIC_AT + k), of.append(("k", k))
         codes.append(prompt_assets.PAD_BASE + prompt_assets.FACE_CODES * f), of.append(None)   # (a face's pad icon: not a text's)
+    for k in range(len(prompt_assets.STATIC)):   # (a glyph of pieces: the start's, one given out)
+        for g in (0, prompt_assets.DPAD_GLYPHS - 1):
+            codes.append(prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * k + g), of.append(("k", k))
     stick_codes = [c for c, _, _ in prompt_keys.STICKS]
     for i, c in enumerate(stick_codes):   # (a stick's: the game's code, or the keyboard's or the game's own after a change)
         for code in (c, prompt_keys.STICK_KEYS + i, prompt_keys.STICK_GAME + i):
             codes.append(code), of.append(("s", i))
     for c in (0x41, 0xE048, 0xE04A, 0xE090, prompt_assets.BIND_BASE - 1, prompt_assets.BIND_BASE + nfaces * nsw * npad,
-              prompt_keys.SLOT_BASE + prompt_keys.SLOTS - 1, prompt_keys.STICK_GAME + len(stick_codes)):
+              prompt_keys.SLOT_BASE + prompt_keys.SLOTS - 1, prompt_keys.STICK_GAME + len(stick_codes),
+              prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * len(prompt_assets.STATIC)):
         codes.append(c), of.append(None)   # (a slot not given out is no button's)
     with tempfile.TemporaryDirectory() as tmp:
         c, exe = Path(tmp) / "text.c", Path(tmp) / "text"
         c.write_text(harness, encoding="utf-8")
         subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(c), "-o", str(exe)], check=True)
-        def run(*args):
+        def run(*args, dpad=False):
             return [int(x) for x in subprocess.run([str(exe)] + [str(x) for x in args], check=True, capture_output=True,
-                                                   text=True).stdout.split()]
+                                                   text=True, env=move_env(WASD, (0,) if dpad else None)).stdout.split()]
 
         def stick_code(f, i, move, slots):
             """the code stick icon i takes in a text on face f with these movement keys (slots: the codes given out so far)"""
@@ -388,6 +494,23 @@ def check_text_code(cc, src, nfaces):
         want = [prompt_keys.STICK_KEYS + 1, slot, slot, slot + 1, prompt_keys.STICK_KEYS + 1, prompt_keys.STICK_GAME + 1,
                 prompt_keys.STICK_GAME + 1]
         check(got == want, "the up icon in a text, on W, I, I, E, W, then a pad's face: codes %s, not %s" % (got, want))
+        # (with a d-pad table, on each face through the d-pad's changes in one run: each d-pad icon's code in a text the face's
+        # own while its ways are on the face's d-pad, else a glyph given out for its pieces, the same one for the same pieces)
+        kcodes = [(c, k) for c, w in zip(codes, of) if w and w[0] == "k" for k in [w[1]]]
+        for f in range(nfaces):
+            args, want, given = ["face", f], [], [[] for _ in prompt_assets.STATIC]
+            for d in DPADS:
+                args += ["dpad", *d] + [c for c, _ in kcodes]
+                for _, k in kcodes:
+                    piece = dpad_pieces(k, f, d)
+                    if piece is None:
+                        want.append(prompt_assets.PAD_BASE + prompt_assets.FACE_CODES * f + prompt_assets.STATIC_AT + k)
+                        continue
+                    if piece not in given[k]:
+                        given[k].append(piece)
+                    want.append(prompt_assets.DPAD_BASE + prompt_assets.DPAD_GLYPHS * k + 1 + given[k].index(piece))
+            got = run(*args, dpad=True)
+            check(got == want, "face %d, the d-pad's icons in texts through %s: codes %s, not %s" % (f, DPADS, got, want))
         # (a code given out names its button: on another face it becomes that face's code for the button)
         out = run("face", 0, prompt_keys.SLOT_BASE)
         check(out == [-1], "a slot not given out in this run named a button: %r" % out)

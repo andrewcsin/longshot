@@ -84,8 +84,10 @@ static const unsigned char switch_pad[HOS_SW_N] = {
     HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER,
     HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START, HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP,
     HOS_PAD_RIGHT, HOS_PAD_DOWN};
-/* the d-pad icons that follow the face, not the controls (nx2/prompt_assets.py STATIC) */
+/* the d-pad's icons (nx2/prompt_assets.py STATIC): the face's, or with its ways bound elsewhere a glyph of four pieces (dpad
+   below); the ways each one shows (a bit each, in HOS_SW_LEFT's order: left, up, right, down) */
 static const uint16_t static_code[3] = {0xE049, 0xE064, 0xE065};
+static const unsigned char static_ways[3] = {15, 10, 5};
 /* the sticks' icons the keyboard face shows as keys (nx2/prompt_keys.py STICKS): L down, up, left-right, right, left, up-down,
    any way; R the same; R's four ways */
 static const uint16_t stick_code[15] = {0xE050, 0xE052, 0xE054, 0xE058, 0xE05A, 0xE05C, 0xE05E, 0xE051, 0xE053, 0xE055,
@@ -231,6 +233,87 @@ static unsigned rd16(const uint8_t *p) { return p[0] << 8 | p[1]; }
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static void wr16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8), p[1] = (uint8_t)v; }
 
+/* the d-pad's icons as bound (prompts/dpad.bin, nx2/prompt_assets.py dpad_glyphs): each face's icon of each pad input, each
+   key's, each face's hollow piece, as the font's calls take them (global subr numbers, biased), and where in the font each
+   d-pad icon's glyphs call them (left, up, right, down). Glyph 0 is the start's (bind_font), the others given out to texts as
+   they come (dpad_slot) */
+#define DPAD_BASE 0xF8E0
+#define DPAD_GLYPHS 10
+static struct {
+    int faces;   /* (0: no file, the faces' own d-pad icons) */
+    int16_t pad[HOS_PROMPT_N][HOS_PAD_ART_N], key[256], hollow[HOS_PROMPT_N];
+    uint32_t at[3][DPAD_GLYPHS][4];
+} dpad;
+
+static uint8_t *read_all(const char *path, const char *magic, long *n);
+static int16_t rd16sle(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
+
+static void dpad_read(const char *dir) {   /* (once: the start's font is served first) */
+    static int read;
+    if (read++) return;
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%sprompts/dpad.bin", dir);
+    long n = 0;
+    uint8_t *b = read_all(path, "HPDP", &n);
+    const int faces = b ? rd16sle(b + 4) : 0, pads = b ? rd16sle(b + 6) : 0;
+    if (faces > 0 && faces <= HOS_PROMPT_N && pads == HOS_PAD_ART_N &&
+        n == 8 + 2 * (faces * pads + 256 + faces) + 4 * 3 * DPAD_GLYPHS * 4) {
+        const uint8_t *q = b + 8;
+        for (int f = 0; f < faces; f++)
+            for (int i = 0; i < pads; i++, q += 2) dpad.pad[f][i] = rd16sle(q);
+        for (int k = 0; k < 256; k++, q += 2) dpad.key[k] = rd16sle(q);
+        for (int f = 0; f < faces; f++, q += 2) dpad.hollow[f] = rd16sle(q);
+        for (int k = 0; k < 3; k++)
+            for (int g = 0; g < DPAD_GLYPHS; g++)
+                for (int w = 0; w < 4; w++, q += 4) dpad.at[k][g][w] = rd32le(q);
+        dpad.faces = faces;
+    } else {
+        hos_log("prompts: no %s: the d-pad's icons stay the face's whatever its buttons are bound to", path);
+    }
+    free(b);
+}
+
+/* the pieces d-pad icon k shows on the face with these controls (bind: current_binds'): the icon of what each way it shows is
+   bound to (the keyboard face: its first key; a key without an icon, none: an empty key), the face's hollow piece on the
+   others; 0 when the face's own icon shows it (each way on the face's own d-pad), or none was built */
+static int dpad_pieces(int k, int face, const int *bind, int16_t piece[4]) {
+    if (face >= dpad.faces) return 0;
+    int own = face != HOS_PROMPT_KEYBOARD;
+    for (int w = 0; w < 4; w++) {
+        const int b = HOS_SW_LEFT + w;
+        if (!(static_ways[k] >> w & 1)) {
+            piece[w] = dpad.hollow[face];
+        } else if (face == HOS_PROMPT_KEYBOARD) {
+            piece[w] = dpad.key[bind[HOS_SW_N + b] & 0xFF];
+        } else {
+            const int pad = bind[b] >= 0 && bind[b] < HOS_PAD_ART_N ? bind[b] : switch_pad[b];   /* (a paddle: the default's) */
+            own &= pad == switch_pad[b];
+            piece[w] = dpad.pad[face][pad];
+        }
+    }
+    return !own;
+}
+
+/* glyph g of d-pad icon k in the decrypted font (otf, n bytes) made of these pieces */
+static void dpad_write(uint8_t *otf, size_t n, int k, int g, const int16_t piece[4]) {
+    for (int w = 0; w < 4; w++) {
+        const uint32_t a = dpad.at[k][g][w];
+        if (a < n && n - a >= 3 && otf[a] == 28) wr16(otf + a + 1, (uint16_t)piece[w]);   /* (28: a 2-byte number follows) */
+    }
+}
+
+/* the start's d-pad icons on the face with the controls now: each one's glyph 0 made of its pieces in the decrypted font, and
+   show[k] its code (0: the face's own icon) */
+static void dpad_bind(uint8_t *otf, size_t n, int face, unsigned show[3]) {
+    int bind[BINDS];
+    current_binds(bind);
+    for (int k = 0; k < 3; k++) {
+        int16_t piece[4];
+        show[k] = dpad_pieces(k, face, bind, piece) ? DPAD_BASE + DPAD_GLYPHS * (unsigned)k : 0;
+        if (show[k]) dpad_write(otf, n, k, 0, piece);
+    }
+}
+
 /* the glyph of a code point in a format 4 subtable (st: its start, n its bytes), 0 none */
 static unsigned cmap4_glyph(const uint8_t *st, size_t n, unsigned code) {
     const unsigned segs = rd16(st + 6) / 2;
@@ -261,9 +344,10 @@ static int cmap4_point(uint8_t *st, unsigned segs, unsigned code, unsigned gid) 
 }
 
 /* the face's icons: each Switch button's segment pointed at the face's icon of its pad input (unbound: of its default's; the
-   keyboard face: the icon of its first key, if it has one), the d-pad's at the face's, and the sticks' at the keyboard's for
-   the movement keys now (stick_shows; a key without an icon: the game's own) or the game's own; how many buttons bound */
-static int cmap4_bind(uint8_t *st, size_t n, int face) {
+   keyboard face: the icon of its first key, if it has one), the d-pad's at the face's (or at the glyph made of its pieces:
+   dpad[k], bind_font), and the sticks' at the keyboard's for the movement keys now (stick_shows; a key without an icon: the
+   game's own) or the game's own; how many buttons bound */
+static int cmap4_bind(uint8_t *st, size_t n, int face, const unsigned *pieces) {
     const unsigned segs = rd16(st + 6) / 2;
     if (14 + 8 * (size_t)segs + 2 > n) return 0;   /* (as cmap4_glyph: the ranges' last entry too) */
     const unsigned base = PAD_BASE + FACE_CODES * (unsigned)face;
@@ -281,7 +365,8 @@ static int cmap4_bind(uint8_t *st, size_t n, int face) {
         if (gid && cmap4_point(st, segs, switch_code[b], gid)) done += bound && !keys;
     }
     for (int k = 0; k < 3; k++) {
-        const unsigned gid = cmap4_glyph(st, n, base + STATIC_AT + (unsigned)k);
+        unsigned gid = pieces[k] ? cmap4_glyph(st, n, pieces[k]) : 0;
+        if (!gid) gid = cmap4_glyph(st, n, base + STATIC_AT + (unsigned)k);
         if (gid) cmap4_point(st, segs, static_code[k], gid);
     }
     int move[4];
@@ -294,9 +379,12 @@ static int cmap4_bind(uint8_t *st, size_t n, int face) {
     return done;
 }
 
-/* the face and the controls into the decrypted font's format 4 subtables; how many buttons */
+/* the face and the controls into the decrypted font: its format 4 subtables, and the start's glyph of each d-pad icon made of
+   its pieces (dpad_bind); how many buttons */
 static int bind_font(uint8_t *otf, size_t n, int face) {
     if (n < 12) return 0;
+    unsigned pieces[3];
+    dpad_bind(otf, n, face, pieces);
     const unsigned tables = rd16(otf + 4);
     for (unsigned t = 0; t < tables && 12 + 16 * (size_t)(t + 1) <= n; t++) {
         const uint8_t *rec = otf + 12 + 16 * t;
@@ -315,7 +403,7 @@ static int bind_font(uint8_t *otf, size_t n, int face) {
             if (dup) continue;
             if (nseen < 8) seen[nseen++] = so;
             const unsigned sl = rd16(cmap + so + 2);
-            done = cmap4_bind(cmap + so, sl <= len - so ? sl : len - so, face);
+            done = cmap4_bind(cmap + so, sl <= len - so ? sl : len - so, face, pieces);
         }
         return done;
     }
@@ -1124,6 +1212,7 @@ static int live_layouts(const char *dir, int face, const int *bind) {
 static uint8_t *font_bound(const char *dir, int face, long *n, uint32_t *key, int *bound) {
     char path[MAX_PATH];
     snprintf(path, sizeof path, "%sprompts/External.bfotf", dir);
+    dpad_read(dir);
     uint8_t *b = read_all(path, NULL, n);
     if (!b || *n < 16 || *n % 4) {
         hos_log("prompts: no %s: the game's own icons", path);
@@ -1178,8 +1267,14 @@ static SRWLOCK slot_lock = SRWLOCK_INIT;
 static uint8_t slot_button[SLOTS], slot_key[SLOTS];
 static volatile int nslots;
 
+/* the d-pad icons' glyphs given out to texts (dpad_slot): each one's pieces, from glyph 1 */
+static int16_t dpad_given[3][DPAD_GLYPHS][4];
+static int dpad_ngiven[3] = {1, 1, 1};
+
 static void slots_point(uint8_t *otf, size_t n) {   /* (slot_lock held) */
     for (int s = 0; s < nslots; s++) font_point(otf, n, SLOT_BASE + (unsigned)s, KEY_BASE + slot_key[s]);
+    for (int k = 0; k < 3; k++)
+        for (int g = 1; g < dpad_ngiven[k]; g++) dpad_write(otf, n, k, g, dpad_given[k][g]);
 }
 
 /* the code of Switch button b (or stick icon b - HOS_SW_N) on key k in a text; -1 when the key has no icon, the font is not
@@ -1205,6 +1300,30 @@ static int key_slot(int b, int k) {
     return s < 0 ? -1 : SLOT_BASE + s;
 }
 
+/* the code of d-pad icon k made of these pieces in a text: a glyph of its own, made where the game keeps the font as it is given
+   out (the game keeps a code's glyph drawn); -1 when the font is not found or all are given out */
+static int dpad_slot(int k, const int16_t piece[4]) {
+    AcquireSRWLockExclusive(&slot_lock);
+    int g = 1;
+    while (g < dpad_ngiven[k] && memcmp(dpad_given[k][g], piece, sizeof dpad_given[k][g])) g++;
+    if (g == dpad_ngiven[k]) {
+        uint8_t *q = g < DPAD_GLYPHS && font.at ? (uint8_t *)hos_guest_range(font.at, font.n - 8) : NULL;
+        if (q) {
+            dpad_write(q, font.n - 8, k, g, piece);
+            memcpy(dpad_given[k][g], piece, sizeof dpad_given[k][g]);
+            dpad_ngiven[k] = g + 1;
+        } else {
+            static int full_said;
+            if (g == DPAD_GLYPHS && !full_said++)
+                hos_log("prompts: the d-pad's icons for these controls are all given out: d-pads bound anew show the face's own "
+                        "in texts until the next start");
+            g = -1;
+        }
+    }
+    ReleaseSRWLockExclusive(&slot_lock);
+    return g < 0 ? -1 : DPAD_BASE + DPAD_GLYPHS * k + g;
+}
+
 static int text_code(unsigned c, int face, const int *bind) {   /* the code that shows c's button now, else -1 */
     int b = -1, k = -1, stick = -1;
     for (int i = 0; i < 15 && keyboard_built && stick < 0; i++)
@@ -1226,7 +1345,12 @@ static int text_code(unsigned c, int face, const int *bind) {   /* the code that
     if (c >= PAD_BASE + STATIC_AT && c < PAD_BASE + FACE_CODES * HOS_PROMPT_N && (c - PAD_BASE) % FACE_CODES >= STATIC_AT &&
         (c - PAD_BASE) % FACE_CODES < STATIC_AT + 3)
         k = (int)((c - PAD_BASE) % FACE_CODES - STATIC_AT);
-    if (k >= 0) return PAD_BASE + FACE_CODES * face + STATIC_AT + k;
+    if (c >= DPAD_BASE && c < DPAD_BASE + 3 * DPAD_GLYPHS) k = (int)((c - DPAD_BASE) / DPAD_GLYPHS);
+    if (k >= 0) {   /* (the face's own d-pad icon, or a glyph of the pieces it is bound to now) */
+        int16_t piece[4];
+        const int s = dpad_pieces(k, face, bind, piece) ? dpad_slot(k, piece) : -1;
+        return s >= 0 ? s : PAD_BASE + FACE_CODES * face + STATIC_AT + k;
+    }
     if (b < 0) return -1;
     if (face == HOS_PROMPT_KEYBOARD && bind[HOS_SW_N + b]) {   /* (its key's code; none: the Switch's icon, as unbound) */
         const int s = key_slot(b, bind[HOS_SW_N + b]);

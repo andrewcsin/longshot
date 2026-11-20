@@ -323,8 +323,8 @@
           keptHere.set(args[0], value);
           return value;
         }
-        if (!f.returns)
-          return undefined;
+        if (!f.returns)   // (a function with no result gives null, as the game's adapter does: host/modapi/bindings.c)
+          return null;
         if (f.returns.kind === "bytes")   // (a fresh ArrayBuffer of the mod's, frozen, as the game's adapter makes it)
           return Object.freeze(new Uint8Array(value.$bytes).buffer);
         if (f.returns.kind === "handle")   // (an id; one given as { $handle, ... } is an object already: fromWire)

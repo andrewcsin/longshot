@@ -1980,8 +1980,10 @@ export class FakeGame {
     args = args.map((a, i) => f.params[i] && f.params[i].type.kind === "bytes" && a && Array.isArray(a.$bytes)
       ? Uint8Array.from(a.$bytes) : a);
     let value = services[fnPath](this, ...args);
-    if (!f.returns || f.subscribes)
+    if (f.subscribes)
       return undefined;
+    if (!f.returns)   // (no result: null, as the game's adapter gives it, host/modapi/bindings.c from_value)
+      return null;
     value = this._withoutMissing(f.returns, value);
     const err = checkValue(schema, f.returns, value, `${memberName(fnPath, "()")}'s result`);
     if (err)

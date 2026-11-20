@@ -4,7 +4,8 @@
 // game time, once and every, cancelled and delivered in order; permissions.request answered and settled at the next
 // frame; dev.keep across hotReload with dev.reloading first; lifecycle.stopping as the player turns a mod off while the
 // game runs, and the mod on again afresh with its storage; a surface's mount refused without its permission; world.ray
-// absent as in the game, and against a test's floor (allowRay); and a World's occlude as the host takes it.
+// absent as in the game, and against a test's floor (allowRay); a World's occlude as the host takes it; and a function
+// with no result giving null, as the game's does.
 //
 //   node tests/mod_settings_fake.mjs <repo root> <temporary folder>
 // Prints "ok <name>" per case, "FAIL <name>: why" for a failure, and exits 1 when any failed.
@@ -224,6 +225,16 @@ await run("World occlude", mod(`
   await game.frames(2);
   const modes = game.ui.worlds().map((w) => w.occlude + (w.occluded ? "!" : ""));
   check(eq(modes, ["hide", "fade", "none", "none"]), "ui: World occlude as the host takes it", JSON.stringify(modes));
+});
+
+// ---- a function with no result gives null, as the game's adapter does (host/modapi/bindings.c; tests/test_modrt.py) ----
+await run("a void function's result", mod(`
+  import log from "longshot/log";
+  log.info("void " + String(log.info("x")) + " " + typeof log.warn("y"));
+`, { permissions: [] }), {}, async (game) => {
+  await game.frames(1);
+  check(texts(game).includes("void null object"), "values: a function with no result gives null, as in the game",
+    JSON.stringify(texts(game)));
 });
 
 process.exit(failed ? 1 : 0);

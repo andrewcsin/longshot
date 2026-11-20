@@ -146,7 +146,7 @@ int mod_dep_parse(const char *s, ModDep *dep, char *why, size_t cap) {
 static const char *const PERMISSIONS[] = {
     "state.read", "actors.read", "items.read", "input.read", "content.read",
     "gfx.world", "gfx.textures", "audio", "storage", "content.patch", "content.add", "session",
-    "state.write", "actors.write", "items.grant", "input.write", "camera.write", "gfx.shader",
+    "state.write", "actors.write", "actors.spawn", "items.grant", "input.write", "camera.write", "gfx.shader",
     "romfs.read", "save.flags", "net:*", "net.lan", "romfs.provide",
     "memory.read", "memory.write", "hooks.unsafe", "exefs", "native",
     /* (longshot) system-only: a manifest may name them, and the loader refuses every mod but Longshot's own system mods that
@@ -966,8 +966,9 @@ static int read_manifest(ModManifest *m, const ModJson *root, unsigned flags, Er
         else return bad(e, "multiplayer", "\"%.40s\" is not \"local\", \"all\" or \"host\"", s);
     } else if (!ok) return 0;
     if (m->multiplayer == MOD_MP_LOCAL) {
-        static const char *const shared[] = {"state.write", "items.grant", "content.add"};   /* (content.add: its world is not another's) */
-        for (int i = 0; i < 3; i++)
+        /* (content.add: its world is not another's; actors.spawn: what it makes is in everyone's world) */
+        static const char *const shared[] = {"state.write", "items.grant", "content.add", "actors.spawn"};
+        for (int i = 0; i < 4; i++)
             if (has(m->permissions, m->npermissions, shared[i]) || has(m->optional_permissions, m->noptional_permissions, shared[i]))
                 return bad(e, "multiplayer", "a mod with %s cannot be \"local\" (say \"all\" or \"host\")", shared[i]);
     }

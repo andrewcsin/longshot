@@ -689,6 +689,18 @@ export declare class FakeGame {
   spawnMaxLife(type: string, maxLife: number): number;
   /** The writes to actors made so far. */
   readonly actorWrites: ActorWriteRecord[];
+  /** The mod's spawns (actors.spawn) as the game has them: those asked for or in the map, and those that ended.
+   *  `testKey` is the actor's key for setActor and removeActor (the game killing it); `key` is the list's, what the
+   *  spawn's Promise settled with (null until it is listed). */
+  readonly spawned: {
+    live: { testKey: string; key: string | null; type: string; position: Vec3; rotation: Rotation;
+      state: "asked" | "made" | "removing" }[];
+    ended: { testKey: string; key: string | null; type: string; why: "removed" | "refused" | "gone" | "closed" | "stopped" }[];
+  };
+  /** The game makes no actor of this type (no such actor file): a spawn of it settles with null. */
+  refuseSpawn(type: string): this;
+  /** This game is in a co-op room, or not: actors.spawn is NotAvailableError in one until co-op lands (#68). */
+  setCoopRoom(on: boolean): this;
   /** The lights taken (actors.light), in order. */
   readonly lights: { key: string; frame: number }[];
   /** The rules the game applies now (the last frame's table), in the order they apply. */

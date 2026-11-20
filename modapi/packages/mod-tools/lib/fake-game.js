@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkValue, zeroOf } from "./values.js";
 import { compileFile, helperSource, isModuleFile, isTypeScript, isTypeScriptMod, loadCompiler, resolveSourceImport } from "./compile.js";
 import { FakeUi } from "./fake-ui.js";
-import { ACTOR_WRITES_PER_MOD, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
+import { ACTOR_WRITES_PER_MOD, SPAWN_PER_MOD, SPAWN_RATE, ApiError, REWARDS_PER_MOD, REWARD_HANDLES, RULES_PER_MOD, WRITES, applyRules, checkReward,
   checkRule, constants as constantValues, events as eventPayloads, itemName, services } from "./services.js";
 import { FakeStorage, readSaveFlags } from "./storage.js";
 import { DEFAULT_ROMFS, FakeContentData, FakeContentStage, flagHash } from "./fake-content.js";
@@ -483,6 +483,14 @@ export class FakeGame {
     this.actorsWatched = false;       // whether the game's actor service would be on (a mod holds actors.read)
     this._actorWrites = [];           // this frame's setLife and setPosition: {handle, life?, position?}
     this._actorWritesMade = [];       // those the actors took: {key, life?, position?}
+    // spawning (host/modapi/spawn.c over host/game/spawn.c): the mod's spawns, the frames of its last calls, and the
+    // types the game does not make (refuseSpawn)
+    this._spawns = [];                // {n, testKey, type, position, rotation, promise, key, state, frame}
+    this._spawnAsked = [];
+    this._spawnSerial = 0;
+    this._spawnRefused = new Set();
+    this._spawnsDone = [];
+    this.coopRoom = false;            // (setCoopRoom: this game in a co-op room, as host/modapi modrt_coop_room says)
     // rewards (host/modapi/rules.c over host/game/rewards.c): the mod's rewards, and the table the game was last given
     this._rewards = [];               // {id, generation, place, item}
     this._rewardUses = [];
@@ -713,7 +721,10 @@ export class FakeGame {
     const err = checkValue(schema, { kind: "record", name: "GameState" }, { ...next, frame: 0 }, "setState");
     if (err)
       throw new Error(err);
+    const closed = next.map !== this._state.map || ["title", "loading"].includes(next.mode);
     this._state = next;
+    if (closed && this._spawns)
+      this._spawnsClosed();   // (the game removes what was spawned with the map, host/game/spawn.c's gate)
     return this;
   }
 
@@ -1595,6 +1606,8 @@ export class FakeGame {
 
   // This mod alone stopped (its faults, or a test)
   _stopMod() {
+    for (const sp of [...(this._spawns ?? [])])   // (everything it spawned or asked for removed: host/modapi/spawn.c)
+      this._spawnEnd(sp, "stopped");
     this.input._gone();
     this.camera._gone();
     this.gfx._gone();
@@ -1653,6 +1666,8 @@ export class FakeGame {
         this._kept.set(key, r.value);
     }
     this._realm.dispose();
+    for (const sp of [...this._spawns])   // (a reload is a stop: what it spawned goes)
+      this._spawnEnd(sp, "stopped");
     this._subscribers.clear();
     this._flagWatch.clear();
     this._timers = [];
@@ -2508,7 +2523,9 @@ export class FakeGame {
     this._actorEvents = { removed: [], spawned: [], died: [], lifted: [], thrown: [], dropped: [], damaged: [] };
     const hits = this._hitsQueued;
     this._hitsQueued = [];
-    const watch = this.granted.has("actors.read") && this.hasFeature("actors") && !this.stopped;
+    this._spawnsMade();   // (what the game made since the last frame, put in the map before the poll: host/game/spawn.c)
+    const watch = (this.granted.has("actors.read") || this._spawns.some((x) => x.state === "made" && x.key === null))
+      && this.hasFeature("actors") && !this.stopped;
     if (watch !== this.actorsWatched) {
       this.actorsWatched = watch;
       if (!watch)
@@ -2566,6 +2583,124 @@ export class FakeGame {
         if (a)
           this._actorEvents.damaged.push({ ...ev(a), amount: h.amount, life: h.life, sourceKind: h.sourceKind });
       }
+    this._spawnsListed();
+  }
+
+  // ---- spawning (host/modapi/spawn.c over host/game/spawn.c: asked at the call, made and taken at Link's update) ----
+
+  _spawn(a, promise) {
+    const what = "longshot/actors spawn()";
+    const p = a.position;
+    if (a.type === undefined || p === undefined || p.x === undefined || p.y === undefined || p.z === undefined)
+      throw new ApiError("ArgumentError", `${what}: an actor to spawn is { type, position: { x, y, z }, rotation? }: type and `
+        + "position given");
+    const type = this._contentName(a.type);
+    if (typeof type !== "string" || !/^[A-Za-z0-9_]{1,63}$/.test(type))
+      throw new ApiError("ArgumentError", `${what}: an actor's type is 1 to 63 letters, digits and _ (the game's own name `
+        + "of its actor file, as Obj_Pot_Middle), or :id for the mod's own");
+    if (!["x", "y", "z"].every((k) => Number.isFinite(p[k]) && Math.abs(p[k]) <= 1e6))
+      throw new ApiError("ArgumentError", `${what}: a position is finite and within 1000000 m of the origin on each axis`);
+    const r = { yaw: a.rotation?.yaw ?? 0, pitch: a.rotation?.pitch ?? 0, roll: a.rotation?.roll ?? 0 };
+    if (!["yaw", "pitch", "roll"].every((k) => Number.isFinite(r[k]) && Math.abs(r[k]) <= 3600))
+      throw new ApiError("ArgumentError", `${what}: a rotation's angles are finite and within 3600 degrees`);
+    if (this._spawns.length >= SPAWN_PER_MOD)
+      throw new ApiError("LimitError", `${what}: a mod has at most ${SPAWN_PER_MOD} actors spawned or waiting at once `
+        + "(remove one first)");
+    const recent = this._spawnAsked.filter((f) => this.frame - f < 60);
+    if (recent.length >= SPAWN_RATE)
+      throw new ApiError("LimitError", `${what}: a mod asks for at most ${SPAWN_RATE} actors in 60 frames`);
+    if (this.coopRoom)   // (spawn_route: the one place co-op's shared world hooks in, #68)
+      throw new ApiError("NotAvailableError", `${what}: in a co-op room, spawning becomes a shared-world event when co-op `
+        + "lands (#68): not available yet", { feature: "actors.spawn" });
+    this._spawnAsked = [...recent, this.frame];
+    if (!["play", "paused", "movie"].includes(this._state.mode))
+      return promise.resolve(null);   // (outside play: nothing asked)
+    this._spawns.push({ n: ++this._spawnSerial, testKey: `spawn:${this._spawnSerial}`, type,
+      position: { x: p.x, y: p.y, z: p.z }, rotation: normalRotation(r), promise, key: null, state: "asked",
+      frame: this.frame });
+    return undefined;
+  }
+
+  _spawnRemove(key) {
+    const s = this._spawns.find((x) => x.key === key && x.state === "made");
+    if (!s)
+      return false;
+    s.state = "removing";
+    return true;
+  }
+
+  // (Link's update since the last frame: an asked spawn made and taken into the map, or refused; a removal made)
+  _spawnsMade() {
+    const play = this._state.mode === "play";
+    for (const s of [...this._spawns]) {
+      if (s.state === "made" && !this._actorsPlaced.has(s.testKey))   // (the game removed it: killed, gone with its map)
+        this._spawnEnd(s, "gone");
+      if (!play)
+        continue;   // (held: a menu, a pause or an event; nothing asked, taken or removed)
+      if (s.state === "removing")
+        this._spawnEnd(s, "removed");
+      else if (s.state === "asked" && this._spawnRefused.has(s.type))
+        this._spawnEnd(s, "refused");
+      else if (s.state === "asked") {
+        s.state = "made";
+        this._actorsPlaced.set(s.testKey, { type: s.type, life: null, maxLife: null, position: { ...s.position },
+          movable: true, body: false, rotation: { ...s.rotation }, scale: { x: 1, y: 1, z: 1 }, velocity: null,
+          onGround: null, visible: true, lift: null, thrownVelocity: null });
+      }
+    }
+  }
+
+  // (after the poll: a made spawn's key is the list's; its Promise settles with it)
+  _spawnsListed() {
+    for (const s of this._spawns) {
+      if (s.state !== "made" || s.key !== null)
+        continue;
+      const a = this._actorList.find((x) => x.key === s.testKey);
+      if (a) {
+        s.key = `${a.id}.${a.generation}`;
+        s.promise.resolve(s.key);
+      }
+    }
+  }
+
+  _spawnEnd(s, why) {
+    if (s.key === null && s.promise)
+      s.promise.resolve(null);
+    this._actorsPlaced.delete(s.testKey);
+    this._spawnsDone.push({ key: s.key, testKey: s.testKey, type: s.type, why });
+    this._spawns.splice(this._spawns.indexOf(s), 1);
+  }
+
+  // (a map change, a load, the title screen: what was asked is cancelled and what exists removed, at once)
+  _spawnsClosed() {
+    for (const s of [...this._spawns])
+      this._spawnEnd(s, "closed");
+  }
+
+  /**
+   * The mod's spawns as the game has them: {testKey, key, type, position, rotation, state} each (state "asked": not made
+   * yet, "made": in the map, "removing": remove() asked), then those that ended, {testKey, key, type, why} (why
+   * "removed", "refused", "gone", "closed", "stopped"). `testKey` is the actor's key for setActor and removeActor (the
+   * game killing it, say); `key` is the list's, what spawn's Promise settled with.
+   */
+  get spawned() {
+    return {
+      live: this._spawns.map((s) => ({ testKey: s.testKey, key: s.key, type: s.type, position: { ...s.position },
+        rotation: { ...s.rotation }, state: s.state })),
+      ended: structuredClone(this._spawnsDone),
+    };
+  }
+
+  /** The game does not make actors of this type (no such actor file): a spawn of it settles with null. */
+  refuseSpawn(type) {
+    this._spawnRefused.add(type);
+    return this;
+  }
+
+  /** This game is in a co-op room, or not: actors.spawn is NotAvailableError in one (until co-op lands, #68). */
+  setCoopRoom(on) {
+    this.coopRoom = Boolean(on);
+    return this;
   }
 
   // actors.light: in play, a listed actor that can be lit; a second light of it in the frame is the same light

@@ -397,6 +397,7 @@ static void fire_damage(void) {
 void modrt_actors_frame(void) {
     int read = 0;
     for (int k = 0; k < modrt_nrunning; k++) read |= holds(modrt_running[k], LSAPI_PERM_ACTORS_READ);
+    read |= modrt_spawn_listing();   /* (a spawned actor's key is the list's: spawn.c) */
     const int watch = read && (game_actors_features() & GAME_ACTORS_LIST);
     if (watch != game_actors_watching()) game_actors_watch(watch);
     const int damage = watch && (game_rules_features() & GAME_RULES_DAMAGE) && damage_listened();

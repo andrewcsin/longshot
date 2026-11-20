@@ -69,7 +69,7 @@ def build(cc, out):
             "host/modapi/loader.c", "host/modapi/writes.c", "host/modapi/ui.c", "host/modapi/ui_module.c",
             "host/modapi/settings.c", "host/modapi/perms.c", "host/modapi/timers.c",
             "host/modapi/input.c", "host/modapi/camera.c", "host/modapi/claims.c", "host/modapi/world.c",
-            "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/game_events.c", "host/modapi/gfx.c",
+            "host/modapi/rules.c", "host/modapi/actors.c", "host/modapi/spawn.c", "host/modapi/game_events.c", "host/modapi/gfx.c",
             "host/modapi/gfx_world.c",
             "host/modapi/recipes.c", "host/modapi/together.c", "host/modapi/net.c", "host/modapi/inspect.c",
             "host/modapi/system.c", "host/modapi/memory.c", "host/modapi/hooks.c", "host/modapi/audio.c",
@@ -1649,6 +1649,109 @@ def check_actor_writes(exe, tmp, c):
          ["PermissionError", "PermissionError"])
     c.true("actors: nothing handed to the game without actors.write", not any(l.startswith("actorwrite") for l in lines),
            "\n".join(lines))
+
+
+SPAWN = r"""
+import { spawn, remove } from "longshot/actors";
+const keys = [];
+const show = (tag, p) => p.then((k) => { log.info(tag + " " + k); if (k) keys.push(k); }, (e) => log.info(tag + " threw " + e.name));
+const o = { x: 0, y: 0, z: 0 };
+const bad = [{}, { type: "Obj_Pot" }, { position: o }, { type: "bad name!", position: o }, { type: "", position: o },
+  { type: "Obj_Pot", position: { x: 0, y: 0 } }, { type: "Obj_Pot", position: { x: NaN, y: 0, z: 0 } },
+  { type: "Obj_Pot", position: { x: 2e6, y: 0, z: 0 } }, { type: "Obj_Pot", position: o, rotation: { yaw: 4000 } },
+  { type: "A".repeat(64), position: o }];
+log.info("bad " + bad.map((a) => { try { spawn(a); return "took"; } catch (e) { return e.name; } }).join(","));
+show("a", spawn({ type: "Obj_Pot_Middle", position: { x: 1, y: 2, z: 3 }, rotation: { yaw: 90 } }));
+show("b", spawn({ type: "Enemy_Octorok", position: { x: 4, y: 0, z: 0 } }));
+let done = false;
+game.update.on(() => {
+  if (done || !keys.length)
+    return;
+  done = true;
+  log.info("remove " + [remove(keys[0]), remove(keys[0]), remove("9.9")].join(","));
+});
+"""
+
+SPAWN_LIMITS = r"""
+import { spawn } from "longshot/actors";
+const at = { type: "Obj_Pot", position: { x: 0, y: 0, z: 0 } };
+const tries = () => { const r = []; for (let i = 0; i < 9; i++) { try { spawn(at); r.push("ok"); } catch (e) { r.push(e.name); } } return r.join(","); };
+log.info("first " + tries());
+let n = 0;
+game.update.on(() => { if (++n === 61 || n === 122) log.info("later " + tries()); });
+"""
+
+
+def check_spawn(exe, tmp, c):
+    """actors.spawn and actors.remove (host/modapi/spawn.c over the scripted spawner in host/game/spawn.c's place): the
+    checks at the call, the slot asked for, the Promise settled with the list's key once made and listed, null when the
+    game does not make it, remove() only of the mod's own, the limits, everything removed when the mod stops, null
+    outside play, NotAvailableError in a co-op room, PermissionError without actors.spawn"""
+    mid = "local/spawn"
+    grant = ("state.read", "actors.spawn")
+    lines = run_direct(exe, tmp, "spawn", SPAWN, grant=grant, before=["state play test-field child 12"],
+                       after=["spawnmade 1 0x700", "actor 0x700 Obj_Pot_Middle - -", "spawnend 2 3", "frames 3",
+                              "spawnend 1 6", "actorgone 0x700", "frames 2"])
+    said = mod_lines(lines, mid)
+    c.eq("spawn: each bad argument refused with ArgumentError, nothing asked", said[:1],
+         ["bad " + ",".join(["ArgumentError"] * 10)])
+    asks = [l for l in lines if l.startswith("spawnask ")]
+    c.eq("spawn: the two good ones asked of the spawner, at their place, turned (yaw 90: forward +x)", asks,
+         ["spawnask 1 Obj_Pot_Middle 1,2,3 1.00,0.00", "spawnask 2 Enemy_Octorok 4,0,0 0.00,1.00"])
+    c.eq("spawn: settled with the list's key once made and listed; null when the game gave it up; remove() its own once",
+         sorted(said[1:]), sorted(["a 1.1", "b null", "remove true,false,false"]))
+    order = [l for l in lines if l.startswith(("spawnremove", "spawnrelease", "actors watch"))]
+    c.eq("spawn: the list watched while a key is wanted; the ended slot released, the removed one once it ended", order,
+         ["actors watch 1", "spawnrelease 2", "spawnremove 1", "actors watch 0", "spawnrelease 1"])
+
+    # limits: 8 calls a second (the ninth LimitError), 16 at once; the mods' slots full
+    lines = run_direct(exe, tmp / "limits", "spawnl", SPAWN_LIMITS, grant=grant, before=["state play test-field child 12"],
+                       after=["frames 125"])
+    said = mod_lines(lines, "local/spawnl")
+    c.eq("spawn: at most 8 calls in 60 frames, at most 16 spawned or waiting at once (LimitError past either)", said,
+         ["first " + ",".join(["ok"] * 8 + ["LimitError"]), "later " + ",".join(["ok"] * 8 + ["LimitError"]),
+          "later " + ",".join(["LimitError"] * 9)])
+    c.eq("spawn: 16 asked, no more", len([l for l in lines if l.startswith("spawnask ")]), 16)
+
+    # the mod stops: everything it asked for or spawned removed; the ended slots released
+    lines = run_direct(exe, tmp / "stop", "spawns", 'import { spawn } from "longshot/actors";\n'
+                       'spawn({ type: "Obj_Pot", position: { x: 0, y: 0, z: 0 } });\n'
+                       'spawn({ type: "Obj_Pot", position: { x: 1, y: 0, z: 0 } });\n',
+                       grant=grant, before=["state play test-field child 12"],
+                       after=["spawnmade 1 0x900", "actor 0x900 Obj_Pot - -", "frames 1", "stopall", "frames 1",
+                              "spawnend 1 6", "frames 1"])
+    c.eq("spawn: a stopped mod's actors removed, waiting or made; each slot released once it ended",
+         [l for l in lines if l.startswith(("spawnremove", "spawnrelease"))],
+         ["spawnremove 1", "spawnremove 2", "spawnrelease 2", "spawnrelease 1"])
+
+    # outside play: null, nothing asked; in a co-op room: NotAvailableError naming actors.spawn; no slot: LimitError
+    room = ('import { spawn } from "longshot/actors";\n'
+            'const at = { type: "Obj_Pot", position: { x: 0, y: 0, z: 0 } };\n'
+            'const one = (tag) => { try { spawn(at).then((k) => log.info(tag + " " + k)); } catch (e) { '
+            'log.info(tag + " " + e.name + " " + e.feature + " " + e.message); } };\n'
+            'one("title");\n'
+            'game.update.on(() => { one("frame"); });\n')
+    lines = run_direct(exe, tmp / "room", "spawnr", room, grant=grant, before=["state title - child 12"],
+                       after=["frames 1", "cooproom 1", "state play test-field child 12", "frames 1", "cooproom 0",
+                              "spawnfull", "frames 1"])
+    said = mod_lines(lines, "local/spawnr")
+    c.eq("spawn: null outside play; NotAvailableError in a co-op room (a shared-world event when co-op lands); LimitError "
+         "when the mods' slots are full", [s.split(":")[0] if "NotAvailableError" in s else s for s in said[:4]],
+         ["title null", "frame null", "frame NotAvailableError actors.spawn longshot/actors spawn()",
+          "frame LimitError undefined longshot/actors spawn(): the mods together have 64 actors spawned or waiting, the most "
+          "there may be"])
+    c.true("spawn: the co-op refusal names #68", any("shared-world event when co-op lands (#68)" in s for s in said),
+           "\n".join(said))
+    c.true("spawn: nothing asked outside play or in a room", not any(l.startswith("spawnask") for l in lines),
+           "\n".join(lines))
+
+    # no actors.spawn: PermissionError for both
+    lines = run_direct(exe, tmp / "noperm", "spawnp", 'import { spawn, remove } from "longshot/actors";\n'
+                       'for (const f of [() => spawn({ type: "Obj_Pot", position: { x: 0, y: 0, z: 0 } }), () => remove("1.1")])'
+                       ' { try { f(); log.info("took"); } catch (e) { log.info(e.name); } }\n',
+                       grant=("state.read", "actors.read", "actors.write"), before=["state play test-field child 12"])
+    c.eq("spawn: spawn and remove need actors.spawn (actors.write is not it)", mod_lines(lines, "local/spawnp"),
+         ["PermissionError", "PermissionError"])
 
 
 ACTOR_MORE = r"""
@@ -3386,7 +3489,7 @@ def main():
         exe = build(a.cc, tmp)
         for check in (check_prelude, check_budgets, check_values, check_loader, check_writes, check_rules_actors, check_moments,
                       check_paused, check_actors_list, check_list_rows, check_actor_writes, check_player_move, check_actor_hits,
-                      check_actor_life, check_actor_more, check_player_life, check_behaviour,
+                      check_actor_life, check_actor_more, check_player_life, check_behaviour, check_spawn,
                       check_input, check_pause, check_world, check_enemy_names, check_first_flush, check_example,
                       check_timers, check_perms, check_switches, check_system, check_system_always, check_ipc, check_discord_idle, check_unsafe, check_audio,
                       check_log_lines_whole, check_content_read, check_dev_shift_f8, check_void_null, check_source_maps,

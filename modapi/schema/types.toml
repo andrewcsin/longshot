@@ -557,6 +557,30 @@ fields = [
 ]
 
 [[record]]
+name = "ActorAngles"
+since = "0.1"
+options = true
+doc = """Which way a spawned actor faces, in degrees, as `Rotation` says (`yaw` about the up axis, 0 facing +z and 90 \
+facing +x; `pitch` its front up; `roll` about its front): a field left out is 0."""
+fields = [
+  { name = "yaw", type = "Degrees", doc = "About the up axis: 0 facing +z, 90 facing +x." },
+  { name = "pitch", type = "Degrees", doc = "Its front up (positive) or down." },
+  { name = "roll", type = "Degrees", doc = "About its own front." },
+]
+
+[[record]]
+name = "ActorSpawn"
+since = "0.1"
+options = true
+doc = """The actor `actors.spawn` asks the game for: its type (the game's own name of its actor file, `Obj_Pot_Middle`, or \
+the mod's own actor by its id, `:id`) and where it appears. `type` and `position` must be given."""
+fields = [
+  { name = "type", type = "string", doc = "The actor's type: 1 to 63 letters, digits and `_` (the game loads `Pack/Actor/<type>.pack`), or `:id` for the mod's own." },
+  { name = "position", type = "ActorPoint", doc = "Where it appears, in metres: every field given." },
+  { name = "rotation", type = "ActorAngles", doc = "Which way it faces; left out, yaw, pitch and roll 0 (facing +z)." },
+]
+
+[[record]]
 name = "ActorInfo"
 since = "0.1"
 doc = """One actor as it was at this frame's serial point: a snapshot, frozen. Reading it again later gives the same \

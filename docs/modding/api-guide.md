@@ -34,7 +34,7 @@ import, it cannot reach.
 | `longshot/log` | The mod's log: `debug`, `info`, `warn`, `error` | [Scripting](scripting.md#logging) |
 | `longshot/storage` | The mod's own data, in three scopes: `global`, `profile`, `save` | [Storage](storage.md) |
 | `longshot/items` | The places Link checks, the items that reach him, and items a mod gives | [Items](items.md) |
-| `longshot/actors` | The game's live actors: a frozen list each frame, handles, and their events | [Actors](actors.md) |
+| `longshot/actors` | The game's live actors: a frozen list each frame, handles, their events, and actors a mod spawns | [Actors](actors.md) |
 | `longshot/rules` | Data rules: damage taken and dealt, an actor's life at spawn, what a chest gives | [Rules](rules.md) |
 | `longshot/input` | The controller: the mod's actions, the pad as the game reads it, a filter on it, presses, rumble, the mouse | [Input](input.md) |
 | `longshot/camera` | The camera: its view each frame, and an override | [Camera](camera.md) |
@@ -296,7 +296,7 @@ settings, `longshot/permissions`, `longshot/dev` and `longshot/time` need no per
 | `"all"` | Every player, at the same version | A mod that changes the game or adds to it |
 | `"host"` | Only the host | |
 
-A mod with `state.write`, `items.grant` or `content.add` changes the world everyone shares, so it cannot be `"local"`:
+A mod with `state.write`, `items.grant`, `content.add` or `actors.spawn` changes the world everyone shares, so it cannot be `"local"`:
 the game refuses such a manifest, and `longshot-mod lint` says so first. Co-op itself is not in Longshot yet
 ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)), and how a room compares its players' mods comes with
 it. More: [the manifest](manifest.md#every-field).

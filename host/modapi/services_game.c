@@ -66,6 +66,7 @@
 #include "game/items.h"
 #include "game/player.h"
 #include "../oot_heart_containers.h"   /* (hos_oot_heart_containers_want: heartPieces' ids) */
+#include "game/spawn.h"
 #include "game/rewards.h"
 #include "game/rules.h"
 #include "game/state.h"
@@ -152,6 +153,9 @@ bool modrt_game_has(lsapi_feature f) {
     case LSAPI_FEATURE_ACTORS_LIFTED:
     case LSAPI_FEATURE_ACTORS_THROWN:
     case LSAPI_FEATURE_ACTORS_DROPPED: return (game_actors_features() & GAME_ACTORS_LIST) != 0;
+    /* (spawning: the spawner's build and routines, host/game/spawn.h; the made actor's key is the list's) */
+    case LSAPI_FEATURE_ACTORS_SPAWN:
+    case LSAPI_FEATURE_ACTORS_REMOVE: return game_spawn_features() && (game_actors_features() & GAME_ACTORS_LIST);
     /* the world (host/modapi/world.c): no build casts a ray yet (docs/dev/reference/world.md) */
     case LSAPI_FEATURE_WORLD:
     case LSAPI_FEATURE_WORLD_RAY: return false;
@@ -276,3 +280,7 @@ int modrt_game_flag_write(uint32_t hash, const char *kind, int64_t value) {
     if (!strcmp(kind, "int") && value >= INT32_MIN && value <= INT32_MAX) return game_flag_set_int(mgr, hash, (int32_t)value);
     return 0;
 }
+
+/* Whether this game is in a co-op room: the one place the API learns it (host/modapi/spawn.c's spawn_route asks).
+   Co-op is not in the game yet (#68): never. When it lands, its session's view answers here. */
+int modrt_coop_room(void) { return 0; }

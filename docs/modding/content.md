@@ -366,7 +366,6 @@ against: an actor you copy that it has no pack of, a map file it lacks, is in `p
   cannot call a mod's script ([why](../dev/reference/behaviour-trees.md#calling-a-mods-code-from-a-tree)).
 - New maps, and new scenes.
 - The game's control tags in texts.
-- Spawning an actor from the runtime (`actors.write`).
 - Flags the game saves (`save.flags`): a new item the game would remember by a flag of its own (`IsGet.<actor>`), a chest
   that stays open. Your flags are the session's.
 - `:id` for a flag in `game.flags` and `flagChanged`: name it by its game name.

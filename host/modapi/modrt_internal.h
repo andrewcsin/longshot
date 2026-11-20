@@ -240,6 +240,8 @@ struct ModRt {
     /* the fields of a service's own error (QuotaError's scope...), in lsapi_status_fields' order (modrt_error_fields) */
     char fields[2][128];
     int writes;           /* writes the game took from this mod (writes.c): the first is logged at info, the rest at debug */
+    int64_t spawn_asked[8];   /* the frames of its last actors.spawn calls (spawn.c: its rate), a ring */
+    int spawn_next;
     /* its UI (host/modapi/ui.h): made at its first commit, given back with it; NULL none */
     struct ModUi *ui;
     /* asynchronous calls (bindings.c): the Promises not settled yet, and the running call's (lsapi_host_promise) */
@@ -852,6 +854,19 @@ void modrt_actor_writes_flush(void);
 void modrt_actor_player_life(ModRt *mod, int64_t life);
 /* A runtime goes (runtime.c modrt_destroy): its writes not handed over yet go with it */
 void modrt_actor_writes_mod_gone(ModRt *m);
+
+/* ---- spawning (spawn.c): actors.spawn and actors.remove over host/game/spawn.h ---- */
+
+/* At the acquire phase, after the actors' poll: what the game made of each spawn (its Promise settled with the key once
+   the actor service lists it, or null), what went away, and the removals of the mods that are gone. With nothing
+   spawned, one load */
+void modrt_spawn_frame(void);
+/* Whether the actor service must be watched for the spawns (a made actor's key is the list's): modrt_actors_frame */
+int modrt_spawn_listing(void);
+/* A runtime goes (runtime.c modrt_destroy): everything it spawned or asked for is removed from the game */
+void modrt_spawn_mod_gone(ModRt *m);
+/* Whether this game is in a co-op room (services_game.c: 0 until co-op lands, #68). The one place spawning learns it */
+int modrt_coop_room(void);
 
 /* ---- the game's moments (game_events.c): longshot/game mapLoading, mapLoaded, saveWriting, flagChanged and paused ---- */
 

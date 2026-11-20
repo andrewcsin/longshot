@@ -24,6 +24,7 @@
 #include "game/items.h"   /* (the Inventory page's pouch calls; the save requests told to the item service) */
 #include "game/camera.h"  /* (a script mod's camera.override, at the free camera's place: oot_mod_view) */
 #include "game/watch.h"   /* (the save requests told to the mods' saveWriting: host/game/watch.c) */
+#include "game/spawn.h"   /* (the actor spawner's calls, made from Link's update: host/game/spawn.c) */
 #include "game_layout.h"
 #include "options_path.h"
 #include "modapi/modrt.h"   /* (the game's test mode: modrt_tests_args) */
@@ -1679,6 +1680,8 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     void hos_oot_note_link(uint64_t components);   /* host/oot_high_fps.c: his driven body's target above 60 fps (here, in the
                                                      debug tools' block, as the player's other hooks: built on both) */
     hos_oot_note_link(components);
+    game_spawn_link_update(c);   /* (the actor spawner: the game's create, take and delete from his update, as co-op's #68
+                                    makes its bodies; one load while nothing is asked: host/game/spawn.h) */
 
     // Link can be updated by different guest workers on successive frames.
     // (Kept with the frame phases: the Debug tab's tools and the state tap still run here, on whichever job worker updates

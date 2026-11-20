@@ -192,9 +192,45 @@ His own controls set his facing and velocity every frame, so a write to them las
 **Scale** is read only: the game's own scale change tells each of the actor's components of it, one by one, and doing
 that from outside the game's events was not shown safe.
 
-**Spawning** (`actors.spawn`) is not offered: the game's own way of creating an actor from code was found, but it is
-asynchronous, keeps records the caller must own and release across frames, and its safety from Longshot's frame point is
-not shown ([docs/dev/reference/actors.md](../dev/reference/actors.md#spawning)).
+## Spawning
+
+`spawn({ type, position, rotation? })` makes an actor appear, under the permission `actors.spawn` (apart from
+`actors.write`: a mod that only heals or moves actors cannot add them). It asks the game's own create for the actor's
+type (the game's name of its actor file, `Enemy_Octorok`; or the mod's own actor, `:id`) at the place, as the game's
+events ask for one. The game loads the actor over the next frames; once it is made it is taken into the map at that place,
+and the Promise settles with its **key** (`ActorInfo.key`: `list({ key })` gives the actor, and `spawned` tells it to a
+mod that holds `actors.read`):
+
+```ts
+import { remove, spawn } from "longshot/actors";
+import { state } from "longshot/player";
+
+const at = state()?.position;
+if (at) {
+  const key = await spawn({ type: "Enemy_Octorok", position: { x: at.x, y: at.y, z: at.z + 6 }, rotation: { yaw: 180 } });
+  if (key !== null)
+    game.after(60, () => remove(key));   // (gone a minute later, if it is still there)
+}
+```
+
+It settles with **null** when the game makes nothing: no actor of that type, the game gave the request up, nothing made
+in 20 seconds, play stopped first (a map change, a load, the title screen), or the call came outside play. Spawning
+happens in play only: while a menu, a pause or an event holds the game, the request waits (at most those 20 seconds).
+
+What a mod spawned is **its own**. `remove(key)` takes it away again (the game's own delete, at Link's next update in
+play; `removed` tells when it is gone) and answers false for an actor of the game's or of another mod, and for one gone
+already. Everything a mod spawned goes when it **stops or reloads**; the game takes spawned actors with their **map**, as it
+takes its own, and by its own rules (an enemy defeated is gone, and its key with it).
+
+Limits: a mod has at most **16** actors spawned or waiting at once and calls `spawn` at most **8** times a second
+(LimitError past either); all mods together, 64. A mod with `actors.spawn` changes the world every player shares, so its
+manifest cannot say `"multiplayer": "local"`. In a **co-op room** `spawn` is NotAvailableError (its `feature` is
+`actors.spawn`): there an actor one player makes has to exist in every member's game, and spawning becomes a
+shared-world event when co-op lands ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)).
+
+The [octorok-ambush](../../modapi/examples/octorok-ambush) example spawns an Octorok a few seconds after Link enters a map
+and removes it a minute later. None of it has been run in the game yet: what a run must show is in
+[docs/dev/reference/actors.md](../dev/reference/actors.md#what-a-game-run-has-to-confirm).
 
 ## Behaviour of your own: scripted components
 
@@ -228,9 +264,16 @@ frame later. A write a mod makes is applied after the frame's update listeners, 
 update: the next frame's `list()` shows it, and `game.actorWrites` lists those made (`{ key, life?, position?, rotation?,
 velocity?, visible? }`).
 
+A spawn is made at the next frame's poll (in play: `enterMap` first) and its Promise settles with the list's key then;
+`game.spawned` holds `{ live, ended }`: each live spawn's `testKey` (the actor's key for `setActor` and `removeActor`: the
+game defeating it), `key`, `type`, `position`, `rotation` and `state` (`asked`, `made`, `removing`), and each ended one's
+`why` (`removed`, `refused`, `gone`, `closed` for a map change, `stopped`). `game.refuseSpawn(type)` makes the game make
+none of a type (the Promise settles with null), and `game.setCoopRoom(true)` puts the game in a co-op room.
+
 ## Not yet
 
-- **Spawning and removing actors** (the spec's 18): [above](#writes).
+- **Spawning in a co-op room**: NotAvailableError until co-op lands, where it becomes a shared-world event ([#68](https://git.magicbean.dev/MagicBeanDev/Longshot/pulls/68)).
+- **Removing an actor the mod did not spawn**: not offered.
 - **Bombs**: the fuse's time left: [Lifting and throwing](#lifting-and-throwing).
 - **Who lifted something**, an actor's behaviour tree's state, target and alertness: [What an actor reads](#what-an-actor-reads).
 - **Labels in the world** over an actor: `<World at={actor}>` ([Mods' UI](ui.md#world-labels-over-the-world)) follows it

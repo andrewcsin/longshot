@@ -1,7 +1,9 @@
 """`dev.py update` (scripts/devtools/update.py) with no build, no network and no game: a temporary repository stands for
 upstream and a stand-in for the build writes the game folder. What is new since the folder's commit; an update that builds,
 records the commit and the history and keeps the backups to three; one that is up to date builds nothing; a failed, a
-stopped and an interrupted build put the folder back; --rollback; the settings remembered; make_game.py's command for a
+stopped and an interrupted build put the folder back; --rollback; the settings remembered; --pick (only the picked
+pull requests onto the folder's commit, a pick that needs one left out refused and named, every one picked = the newest);
+the window's JSON list; --logs (logs and crash records zipped, the minidumps and profiles left out); make_game.py's command for a
 folder that keeps its game files and for one that doesn't; the build handed to a newer tree's own dev.py; a dirty worktree
 refused; a running game refused.
 
@@ -30,7 +32,7 @@ def git(cwd, *args):
 
 def args(**kw):
     a = dict(game=None, remote=None, branch=None, check=False, rollback=False, gui=False, build_here=False, force=False,
-             commit=None)
+             commit=None, pick=None, logs=False, list_json=False, open=False)
     a.update(kw)
     return argparse.Namespace(**a)
 
@@ -70,6 +72,20 @@ class Update(unittest.TestCase):
         git(self.up, "add", "f.txt")
         git(self.up, "commit", "-q", "-m", msg)
         return git(self.up, "rev-parse", "HEAD")
+
+    def commit_file(self, name, text, msg):
+        with open(os.path.join(self.up, name), "w") as f:
+            f.write(text)
+        git(self.up, "add", name)
+        git(self.up, "commit", "-q", "-m", msg)
+        return git(self.up, "rev-parse", "HEAD")
+
+    def tree_file(self, name):
+        p = os.path.join(update.part("tree"), name)
+        if not os.path.exists(p):
+            return None
+        with open(p) as f:
+            return f.read()
 
     def write(self, name, text):
         with open(os.path.join(self.game, name), "w", encoding="utf-8") as f:
@@ -232,6 +248,73 @@ class Update(unittest.TestCase):
                 self.assertFalse(self.real_running_in(self.game))
             with mock.patch.object(update.procs, "argv_of", lambda pid: []):   # (unreadable: counted as running)
                 self.assertTrue(self.real_running_in(self.game))
+
+    def test_pick_some(self):
+        with self.fake_build():
+            update.cmd_update(args(game=self.game))
+            base = self.read(update.MARK)
+            self.commit_file("a.txt", "a\n", "feat(x): a (#11)")
+            b = self.commit_file("b.txt", "b\n", "fix(y): b (#12)")
+            self.commit_file("c.txt", "c\n", "perf(z): c (#13)")
+            update.cmd_update(args(pick="13,#11"))
+            self.assertEqual(self.tree_file("a.txt"), "a\n")
+            self.assertIsNone(self.tree_file("b.txt"))
+            self.assertEqual(self.tree_file("c.txt"), "c\n")
+            self.assertEqual(self.read(update.MARK), base)   # (the folder's branch commit stays; the picks beside it)
+            self.assertEqual(len(json.loads(self.read(update.PICKS))), 2)
+            rows = update.merged(base, b, json.loads(self.read(update.PICKS)))
+            self.assertEqual([r["picked"] for r in rows], [True, False])
+            # (every one picked: the newest commit itself, no picks left)
+            update.cmd_update(args(pick="11,12,13"))
+            self.assertEqual(self.read(update.MARK), git(self.up, "rev-parse", "HEAD"))
+            self.assertFalse(os.path.exists(os.path.join(self.game, update.PICKS)))
+        with open(update.part("history.md"), encoding="utf-8") as f:
+            self.assertIn("with picks", f.read())
+
+    def test_pick_that_needs_one_left_out(self):
+        with self.fake_build():
+            update.cmd_update(args(game=self.game))
+            self.commit_file("a.txt", "one\n", "feat(x): a (#21)")
+            self.commit_file("a.txt", "two\n", "fix(x): a again (#22)")
+            before = len(self.builds)
+            with self.assertRaises(SystemExit) as e:
+                update.cmd_update(args(pick="22"))
+        self.assertIn("#21", str(e.exception.code))
+        self.assertEqual(len(self.builds), before)
+        self.assertEqual(self.read(EXE).startswith("game "), True)   # (the folder as it was: not backed up, not built)
+        self.assertEqual(update.git("status", "--porcelain", cwd=update.part("tree")), "")
+
+    def test_pick_unknown(self):
+        with self.fake_build():
+            update.cmd_update(args(game=self.game))
+            self.commit_file("a.txt", "a\n", "feat(x): a (#31)")
+            with self.assertRaises(SystemExit):
+                update.cmd_update(args(pick="99"))
+
+    def test_list_json(self):
+        with self.fake_build():
+            update.cmd_update(args(game=self.game))
+        self.commit_file("a.txt", "a\n", "feat(x): a (#41)")
+        d = json.loads(self.output(lambda: update.cmd_update(args(list_json=True))))
+        self.assertTrue(d["known"])
+        self.assertEqual([(r["pr"], r["subject"]) for r in d["commits"]], [(41, "feat(x): a (#41)")])
+
+    def test_logs(self):
+        for rel, text in (("logs/longshot_log.txt", "line"), ("logs/longshot_frames.csv", "f"),
+                          ("logs/profile-1/all.txt", "big"), ("bug-reports/pending/crash-1.txt", "crash"),
+                          ("bug-reports/local-only/x.dmp", "private")):
+            os.makedirs(os.path.dirname(os.path.join(self.game, rel)), exist_ok=True)
+            self.write(rel, text)
+        z = update.gather_logs(self.game)
+        import zipfile
+        with zipfile.ZipFile(z) as zf:
+            names = [n.replace("\\", "/") for n in zf.namelist()]
+            summary = zf.read("summary.txt").decode()
+        for want in ("game/logs/longshot_log.txt", "game/logs/longshot_frames.csv", "game/bug-reports/pending/crash-1.txt",
+                     "game/longshot_env.txt", "summary.txt"):
+            self.assertIn(want, names)
+        self.assertFalse([n for n in names if "local-only" in n or "profile-" in n], names)
+        self.assertIn("game folder built from", summary)
 
     def real_running_in(self, game):
         return REAL_RUNNING_IN(game)

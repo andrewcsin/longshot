@@ -1,47 +1,69 @@
 """`dev.py update`: a game folder you play kept on the newest commit of main (or another branch), built here as soon as it
-lands, without waiting for Nightly. Linux and Windows; Python's standard library only (tkinter for the window).
-docs/dev/developing.md, *Keep a game on main*.
+lands, without waiting for Nightly; or the folder's commit with only the pull requests you pick of those merged since.
+Linux and Windows; Python's standard library only (tkinter for the window). docs/dev/developing.md, *Keep a game on main*.
 
     dev.py update [--game DIR] [--remote R] [--branch B]   build the branch's newest commit into the game folder, when it
                                                            moved since the folder's last update (--force: even if not)
-    dev.py update --check                                  what is new on the branch since the folder's build
+    dev.py update --pick 1874,1880                         the folder's commit with only those merged pull requests
+    dev.py update --check                                  the pull requests merged since the folder's build
     dev.py update --rollback                               the folder back as it was before its last update
-    dev.py update --gui                                    the same in a small window
+    dev.py update --logs                                   the folder's logs, crash records and settings in one zip
+    dev.py update --gui                                    all of it in a window
 
 --game, --remote and --branch are remembered (dev_build.json's "update"); the first --game names the folder.
 
 An update:
   1. fetches the branch into this checkout's repository and puts a worktree of its own (the development folder's
-     update/tree, detached) on the newest commit: your checkouts and branches are not touched;
+     update/tree, detached) on the newest commit (--pick: on the folder's commit, the picked pull requests' commits
+     cherry-picked onto it in their order; one that needs a pull request left out stops it, named): your checkouts and
+     branches are not touched;
   2. backs up the folder's build files (the game, the renderer, image.bin, longshot_env.txt, longshot_options.ini, the
      texts...) into update/backups/, the last three kept; saves and mods are not touched by a build;
-  3. builds that commit into the folder with its own dev.py (so its own tools.lock and builder), through the job queue, in
-     the player's build environment, sharing the development folder's stores: when the translation did not change, only
-     what changed compiles. A folder that keeps its game files (romfs/, .longshot_exefs/) is built again from them
-     (make_game.py --update); another from the game files dev.py finds (dev_build.json's "romfs" and "exefs");
+  3. builds that tree into the folder with its own dev.py when it has this command (so its own tools.lock and builder),
+     through the job queue, in the player's build environment, sharing the development folder's stores: when the
+     translation did not change, only what changed compiles. A folder that keeps its game files (romfs/,
+     .longshot_exefs/) is built again from them (make_game.py --update); another from the game files dev.py finds
+     (dev_build.json's "romfs" and "exefs");
   4. on failure, or when stopped, puts the backup back (a stopped update is put back by the next `dev.py update` command);
-     on success writes the commit into the folder (.longshot_dev_update) and the new commits into update/history.md.
+     on success writes the commit into the folder (.longshot_dev_update; the picks into .longshot_dev_update_picks) and
+     what came in into update/history.md.
 It refuses while the game in that folder is running.
+
+--logs zips logs/ (the log, its older copies, the frame log), bug-reports/ but bug-reports/local-only/ (minidumps: game and
+private data, never shared), longshot_env.txt, longshot_options.ini, the driver cache notes, the last update's build log
+and history, and a summary of the PC and the build, into update/logs/. Logs can name your user folder: read before sharing.
 """
 import argparse
 import datetime
 import json
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
 import time
+import zipfile
 
 from . import build, common, jobqueue, procs
 
 ROOT = common.ROOT
 WHO = "dev.py update"
-MARK = ".longshot_dev_update"   # (in the game folder: the commit it was built from)
+MARK = ".longshot_dev_update"   # (in the game folder: the commit of the branch it was built from)
+PICKS = ".longshot_dev_update_picks"   # (and, after --pick, the commits picked onto it: a JSON list)
 KEEP = 3
 GAME_EXE = "longshot.exe" if common.WINDOWS else "longshot"
 BACKED_UP = (GAME_EXE, "longshot_vk.dll" if common.WINDOWS else "longshot_vk.so", "image.bin", "longshot_env.txt",
-             "longshot_options.ini", "language.txt", "exefs_patches.txt", "longshot_pipeline_states_shipped.bin", MARK)
+             "longshot_options.ini", "language.txt", "exefs_patches.txt", "longshot_pipeline_states_shipped.bin", MARK,
+             PICKS)
 BACKED_UP_DIRS = ("texts",)
+PR_NUMBER = re.compile(r"\(#(\d+)\)\s*$")
+PICKER = ["-c", "user.name=dev.py update", "-c", "user.email=dev-update@localhost"]   # (the picks' committer: local only)
+# (what --logs takes from the game folder: (path, a folder's files at most this many newest, a file at most this many MB))
+LOG_PARTS = (("logs", 12, 64), ("bug-reports", 40, 8), ("longshot_env.txt", 1, 1), ("longshot_options.ini", 1, 1),
+             ("language.txt", 1, 1), ("exefs_patches.txt", 1, 1), ("cache/longshot_driver_env.txt", 1, 1), (MARK, 1, 1),
+             (PICKS, 1, 1))
+NEVER_SHARED = ("local-only",)   # (bug-reports/local-only: HOS_CRASH_MINIDUMP's minidumps hold game and private data)
 
 
 def say(text):
@@ -91,19 +113,49 @@ def fetch(s):
 
 
 def installed(game):
+    """(the branch's commit the folder was built from, or ""; the commits picked onto it)"""
     try:
         with open(os.path.join(game, MARK), encoding="utf-8") as f:
-            return f.read().strip()
+            old = f.read().strip()
     except OSError:
-        return ""
+        return "", []
+    try:
+        with open(os.path.join(game, PICKS), encoding="utf-8") as f:
+            picks = json.load(f)
+    except (OSError, ValueError):
+        picks = []
+    return old, picks if isinstance(picks, list) else []
 
 
-def new_commits(old, new):
-    """(the commits on new since old, as "<short> <subject>"; whether old is known here)"""
-    known = bool(old) and subprocess.run(["git", "-C", ROOT, "cat-file", "-e", old + "^{commit}"],
-                                         capture_output=True).returncode == 0
-    out = git("log", "--format=%h %s", "%s..%s" % (old, new)) if known else git("log", "--format=%h %s", "-15", new)
-    return [l for l in out.splitlines() if l], known
+def known(commit):
+    return bool(commit) and subprocess.run(["git", "-C", ROOT, "cat-file", "-e", commit + "^{commit}"],
+                                           capture_output=True).returncode == 0
+
+
+def merged(old, new, picks=()):
+    """The branch's commits from old to new, oldest first, as {sha, short, subject, pr, picked}; the last 15 when old is not
+    known here. picked: in the folder's build already (--pick)"""
+    rng = ["%s..%s" % (old, new)] if known(old) else ["-15", new]
+    out = git("log", "--first-parent", "--reverse", "--format=%H%x00%h%x00%s", *rng)
+    rows = []
+    for line in out.splitlines():
+        sha, short, subject = (line.split("\0") + ["", ""])[:3]
+        m = PR_NUMBER.search(subject)
+        rows.append({"sha": sha, "short": short, "subject": subject, "pr": int(m.group(1)) if m else None,
+                     "picked": sha in picks})
+    return rows
+
+
+def chosen(rows, picks):
+    """The rows --pick names (pull request numbers, #numbers or commits, comma-separated), oldest first"""
+    want = [p.strip().lstrip("#") for p in picks.split(",") if p.strip()]
+    found = []
+    for w in want:
+        hit = [r for r in rows if (w.isdigit() and r["pr"] == int(w)) or (len(w) >= 7 and r["sha"].startswith(w))]
+        if not hit:
+            die("%s is not one of the pull requests merged since the folder's build (`dev.py update --check` lists them)" % w)
+        found += [r for r in hit if r not in found]
+    return [r for r in rows if r in found]
 
 
 def tree_at(commit):
@@ -113,10 +165,33 @@ def tree_at(commit):
         common.ensure_dir(os.path.dirname(t))
         git("worktree", "add", "-q", "--detach", t, commit)
         return t
+    if subprocess.run(["git", "-C", t, "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD"], capture_output=True).returncode == 0:
+        subprocess.run(["git", "-C", t, "cherry-pick", "--abort"], capture_output=True)   # (a pick an update left half done)
     if git("status", "--porcelain", cwd=t):
         die("%s has changes of its own: it is only for dev.py update. Delete it (git worktree remove --force %s)" % (t, t))
     git("checkout", "-q", "--detach", commit, cwd=t)
     return t
+
+
+def pick_onto(tree, rows, skipped):
+    """rows' commits cherry-picked onto the tree in their order; one that does not apply stops it, with what it touches"""
+    for r in rows:
+        p = subprocess.run(["git"] + PICKER + ["-C", tree, "cherry-pick", "--allow-empty", r["sha"]], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace")
+        if p.returncode:
+            files = subprocess.run(["git", "-C", tree, "diff", "--name-only", "--diff-filter=U"], capture_output=True,
+                                   text=True).stdout.split()
+            subprocess.run(["git", "-C", tree, "cherry-pick", "--abort"], capture_output=True)
+            before = [s for s in skipped if s["sha"] in set(git("log", "--format=%H", "-n", "400", r["sha"]).split())]
+            touching = [s for s in before if set(files) & set(git("show", "--name-only", "--format=", s["sha"]).split())]
+            need = ", ".join(label(s) for s in (touching or before)[-3:]) or "an earlier commit"
+            die("%s does not apply without %s, which you left out (it conflicts in %s): pick that too, or update to "
+                "everything" % (label(r), need, ", ".join(files[:4]) or "its files"))
+    return git("rev-parse", "HEAD", cwd=tree)
+
+
+def label(r):
+    return "#%d" % r["pr"] if r["pr"] else r["short"]
 
 
 # ---- the game folder ----
@@ -139,11 +214,11 @@ def backups():
 
 
 def back_up(game, tag):
-    d = os.path.join(part("backups"), time.strftime("%Y%m%d-%H%M%S") + "-" + tag)
-    n = 1
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    d, n = os.path.join(part("backups"), stamp + "-" + tag), 1
     while os.path.exists(d):   # (two in one second)
         n += 1
-        d = os.path.join(part("backups"), time.strftime("%Y%m%d-%H%M%S") + "-%s-%d" % (tag, n))
+        d = os.path.join(part("backups"), "%s-%s-%d" % (stamp, tag, n))
     os.makedirs(d)
     for f in BACKED_UP:
         if os.path.isfile(os.path.join(game, f)):
@@ -165,7 +240,7 @@ def put_back(d):
         src, dst = os.path.join(d, f), os.path.join(game, f)
         if os.path.isfile(src):
             shutil.copy2(src, dst)
-        elif f == MARK and os.path.isfile(dst):   # (the folder had no mark then: it has none again)
+        elif f in (MARK, PICKS) and os.path.isfile(dst):   # (the folder had none then: it has none again)
             os.remove(dst)
     for sub in BACKED_UP_DIRS:
         if os.path.isdir(os.path.join(d, sub)):
@@ -194,15 +269,72 @@ def recover():
     os.remove(pending_file())
 
 
-def history(game, old, new, commits, minutes):
+def history(game, old, new, rows, minutes, picked=False):
     path = part("history.md")
     first = not os.path.exists(path)
     with open(path, "a", encoding="utf-8") as f:
         if first:
             f.write("# dev.py update\n")
-        f.write("\n## %s: %s, %s (%.1f min%s)\n" % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), game, new[:8],
-                                                    minutes, ", from " + old[:8] if old else ""))
-        f.writelines("- %s\n" % c for c in commits)
+        f.write("\n## %s: %s, %s%s (%.1f min%s)\n" % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), game, new[:8],
+                                                      " with picks" if picked else "", minutes,
+                                                      ", from " + old[:8] if old else ""))
+        f.writelines("- %s %s\n" % (r["short"], r["subject"]) for r in rows)
+
+
+# ---- logs ----
+def gather_logs(game, out_dir=None):
+    """The zip --logs makes (module notes): its path"""
+    out_dir = out_dir or part("logs")
+    common.ensure_dir(out_dir)
+    zpath = os.path.join(out_dir, "longshot-logs-%s.zip" % time.strftime("%Y%m%d-%H%M%S"))
+    taken = []
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        for rel, newest, max_mb in LOG_PARTS:
+            p = os.path.join(game, *rel.split("/"))
+            files = []
+            if os.path.isfile(p):
+                files = [p]
+            elif os.path.isdir(p):
+                for d, subs, names in os.walk(p):
+                    subs[:] = [s for s in subs if s not in NEVER_SHARED and not s.startswith("profile-")]
+                    files += [os.path.join(d, n) for n in names]
+                files = sorted(files, key=os.path.getmtime, reverse=True)[:newest]
+            for f in files:
+                if os.path.getsize(f) <= max_mb << 20:
+                    arc = os.path.join("game", os.path.relpath(f, game))
+                    z.write(f, arc)
+                    taken.append(arc)
+        hist = part("history.md")
+        if os.path.isfile(hist):
+            z.write(hist, "update/history.md")
+        last = sorted((os.path.join(part(""), n) for n in os.listdir(part("")) if n.startswith("build-") and n.endswith(".log")),
+                      key=os.path.getmtime, reverse=True)[:1] if os.path.isdir(part("")) else []
+        for f in last:
+            z.write(f, "update/" + os.path.basename(f))
+        z.writestr("summary.txt", summary(game, taken))
+    return zpath
+
+
+def summary(game, taken):
+    old, picks = installed(game)
+    lines = ["made by dev.py update --logs, %s" % time.strftime("%Y-%m-%d %H:%M:%S %z"),
+             "system: %s %s (%s), Python %s" % (platform.system(), platform.release(), platform.machine(),
+                                                platform.python_version()),
+             "game folder built from: %s%s" % (old or "unknown", " + %d picked commits" % len(picks) if picks else "")]
+    if shutil.which("nvidia-smi"):
+        r = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader"],
+                           capture_output=True, text=True)
+        lines.append("GPU: " + r.stdout.strip().replace("\n", "; "))
+    lines.append("files:")
+    lines += ["  " + t for t in taken]
+    return "\n".join(lines) + "\n"
+
+
+def open_folder(path):
+    if common.WINDOWS:
+        os.startfile(path)
+    else:
+        subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 # ---- the build ----
@@ -225,13 +357,16 @@ def build_cmd(tree, game, log):
 
 def run_build(tree, game, commit):
     """Builds tree into game: with the tree's own dev.py when it has this command, else here. The build's exit status"""
-    log = part("build-%s.log" % commit[:8])
     if os.path.isfile(os.path.join(tree, "scripts", "devtools", "update.py")) and \
             os.path.normcase(os.path.realpath(tree)) != os.path.normcase(os.path.realpath(ROOT)):
         return subprocess.call([sys.executable, "-I", os.path.join(tree, "scripts", "dev.py"), "update", "--build-here",
                                 "--game", game, "--commit", commit])
-    py, env, cmd = build_cmd(tree, game, log)
-    say("building %s into %s (the log: %s)" % (commit[:8], game, log))
+    return build_here(tree, game, commit)
+
+
+def build_here(tree, game, commit):
+    py, env, cmd = build_cmd(tree, game, part("build-%s.log" % commit[:8]))
+    say("building %s into %s (the log: %s)" % (commit[:8], game, part("build-%s.log" % commit[:8])))
     return jobqueue.run("update-" + commit[:8], "build", cmd, environ=env, cwd=tree)
 
 
@@ -239,13 +374,19 @@ def run_build(tree, game, commit):
 def cmd_update(a):
     if a.gui:
         return gui()
-    if a.build_here:   # (the newer tree's own build step: run_build)
-        return _build_here(a)
+    if a.build_here:   # (run_build's step, in the tree being built)
+        return build_here(ROOT, os.path.abspath(a.game), a.commit)
     recover()
     s = settings(a)
     if not s["game"]:
         die("which game folder? Name it once with --game DIR")
     game = s["game"]
+    if a.logs:
+        z = gather_logs(game)
+        say("the logs are in %s (logs can name your user folder: read them before sharing)" % z)
+        if a.open:
+            open_folder(os.path.dirname(z))
+        return 0
     if a.rollback:
         b = backups()
         if not b:
@@ -256,31 +397,51 @@ def cmd_update(a):
         say("the game folder is back as it was in %s" % os.path.basename(b[0]))
         return 0
     new = fetch(s)
-    old = installed(game)
-    commits, known = new_commits(old, new)
+    old, picks = installed(game)
+    rows = merged(old, new, picks)
     where = "%s/%s" % (s["remote"], s["branch"])
+    if a.list_json:
+        print(json.dumps({"game": game, "branch": where, "old": old, "new": new, "known": known(old), "picks": picks,
+                          "commits": rows}), flush=True)
+        return 0
     if old == new:
         say("%s is on %s's newest commit, %s" % (game, where, new[:8]))
-    elif known:
-        say("%s is at %s, the game folder at %s: %d new commits" % (where, new[:8], old[:8], len(commits)))
+    elif known(old):
+        say("%s is at %s, the game folder at %s%s: %d new commits" % (where, new[:8], old[:8],
+                                                             " (+%d picked)" % len(picks) if picks else "", len(rows)))
     else:
         say("%s is at %s; the game folder's commit is not known here (the last 15):" % (where, new[:8]))
-    if old != new:
-        for c in commits:
-            print("  " + c, flush=True)
-    if a.check or (old == new and not a.force):
+    for r in rows if old != new else []:
+        print("  %s %s%s" % (r["short"], r["subject"], "   [in your build]" if r["picked"] else ""), flush=True)
+    if a.check:
+        return 0
+    take, base = rows, new
+    if a.pick:
+        if not known(old):
+            die("picking needs the folder's commit, which isn't known here: update it to everything once first")
+        take = chosen(rows, a.pick)
+        if [r["sha"] for r in take] == [r["sha"] for r in rows]:
+            take, a.pick = rows, None   # (every one: the branch's newest commit itself)
+        else:
+            base = old
+    elif old == new and not picks and not a.force:
         return 0
     if running_in(game):
         die("the game in %s is running: close it first" % game)
-    tree = tree_at(new)
+    tree = tree_at(base)
+    if a.pick:
+        say("picking %s onto %s" % (", ".join(label(r) for r in take), old[:8]))
+        built = pick_onto(tree, take, [r for r in rows if r not in take])
+    else:
+        built = base
     common.ensure_dir(game)
     bk = back_up(game, old[:8] if old else "first")
     say("backed up the game folder's build files to %s" % bk)
     with open(pending_file(), "w", encoding="utf-8") as f:
-        json.dump({"pid": os.getpid(), "start": procs.proc_start(os.getpid()), "backup": bk, "commit": new}, f)
+        json.dump({"pid": os.getpid(), "start": procs.proc_start(os.getpid()), "backup": bk, "commit": built}, f)
     t0 = time.time()
     try:
-        rc = run_build(tree, game, new)
+        rc = run_build(tree, game, built)
     except BaseException:   # (Ctrl+C, or anything else: the folder as it was)
         put_back(bk)
         os.remove(pending_file())
@@ -291,23 +452,53 @@ def cmd_update(a):
         os.remove(pending_file())
         die("the build failed (exit status %d, after %.1f min): the game folder is back as it was" % (rc, minutes))
     with open(os.path.join(game, MARK), "w", encoding="utf-8") as f:
-        f.write(new)
+        f.write(base)
+    if a.pick:
+        with open(os.path.join(game, PICKS), "w", encoding="utf-8") as f:
+            json.dump([r["sha"] for r in take], f)
+    elif os.path.exists(os.path.join(game, PICKS)):
+        os.remove(os.path.join(game, PICKS))
     os.remove(pending_file())
-    history(game, old, new, commits, minutes)
-    say("done in %.1f min: %s is on %s %s" % (minutes, game, where, new[:8]))
+    history(game, old, base, take, minutes, picked=bool(a.pick))
+    say("done in %.1f min: %s is on %s %s%s" % (minutes, game, where, base[:8],
+                                               " + %s" % ", ".join(label(r) for r in take) if a.pick else ""))
     return 0
 
 
-def _build_here(a):
-    py, env, cmd = build_cmd(ROOT, os.path.abspath(a.game), part("build-%s.log" % a.commit[:8]))
-    say("building %s into %s with its own dev.py" % (a.commit[:8], a.game))
-    return jobqueue.run("update-" + a.commit[:8], "build", cmd, environ=env, cwd=ROOT)
-
-
 # ---- the window ----
+KINDS = (("feat", "#1a7f37"), ("fix", "#c2410c"), ("perf", "#1d4ed8"), ("revert", "#b91c1c"))   # (the PR list's colours)
+DIM = "#6b7280"
+
+
+def pr_colour(subject):
+    for kind, colour in KINDS:
+        if re.match(kind + r"(\(|:|!)", subject):
+            return colour
+    return DIM if re.match(r"(docs|test|ci|build|chore|style|refactor)(\(|:|!)", subject) else "#111827"
+
+
+def log_tag(line):
+    """The build log's colour for a line"""
+    low = line.lower()
+    if line.startswith("@@stage") or line.startswith("> "):
+        return "stage"
+    if "error" in low or "failed" in low or low.startswith("fail") or "fatal" in low or "traceback" in low:
+        return "error"
+    if "warn" in low or "[warn]" in low:
+        return "warn"
+    if "done in" in low or line.startswith("@@done") or "is on " in low and "newest" in low:
+        return "ok"
+    if line.startswith("dev.py") or line.startswith(WHO):
+        return "info"
+    if line.startswith("  ") and re.match(r"\s+[0-9a-f]{7,} ", line):
+        return "commit"
+    return ""
+
+
 def gui():
-    """The commands in a window: each runs as `dev.py update ...` and its output is shown; Stop ends it, and the folder is
-    put back by the check that follows"""
+    """The window: the pull requests merged since the folder's build, ticked to pick (all: the newest commit), and the
+    build's log in colour. Each action runs `dev.py update ...`; Stop ends it, and the folder is put back by the check
+    that follows"""
     import queue
     import threading
     import tkinter as tk
@@ -316,12 +507,12 @@ def gui():
     s = settings()
     root = tk.Tk()
     root.title("dev.py update")
-    root.geometry("780x500")
-    root.minsize(560, 360)
+    root.geometry("1100x620")
+    root.minsize(760, 420)
     q = queue.Queue()
-    st = {"proc": None, "t0": None, "stage": "Ready"}
+    st = {"proc": None, "t0": None, "stage": "Ready", "rows": [], "after": None}
 
-    top = ttk.Frame(root, padding=8)
+    top = ttk.Frame(root, padding=(8, 8, 8, 4))
     top.pack(fill="x")
     game, remote, branch = tk.StringVar(value=s["game"]), tk.StringVar(value=s["remote"]), tk.StringVar(value=s["branch"])
     ttk.Label(top, text="Game folder").grid(row=0, column=0, sticky="w")
@@ -331,17 +522,19 @@ def gui():
         p = filedialog.askdirectory(parent=root, initialdir=game.get() or os.path.expanduser("~"))
         if p:
             game.set(os.path.normpath(p))
-    ttk.Button(top, text="…", width=3, command=browse).grid(row=0, column=5)
+    ttk.Button(top, text="Browse", command=browse).grid(row=0, column=5)
     ttk.Label(top, text="Remote").grid(row=1, column=0, sticky="w", pady=(4, 0))
     ttk.Entry(top, textvariable=remote, width=14).grid(row=1, column=1, sticky="w", padx=4, pady=(4, 0))
     ttk.Label(top, text="Branch").grid(row=1, column=2, sticky="e", pady=(4, 0))
     ttk.Entry(top, textvariable=branch, width=18).grid(row=1, column=3, sticky="w", padx=4, pady=(4, 0))
     top.columnconfigure(4, weight=1)
+
     row = ttk.Frame(root, padding=(8, 0))
     row.pack(fill="x")
     force = tk.BooleanVar(value=False)
     btn = {}
-    for key, text in (("check", "Check"), ("update", "Update"), ("rollback", "Roll back"), ("stop", "Stop")):
+    for key, text in (("check", "Check"), ("update", "Update"), ("rollback", "Roll back"), ("stop", "Stop"),
+                      ("logs", "Gather logs")):
         btn[key] = ttk.Button(row, text=text)
         btn[key].pack(side="left", padx=(0, 6))
     ttk.Checkbutton(row, text="Build even if up to date", variable=force).pack(side="left", padx=(8, 0))
@@ -350,41 +543,152 @@ def gui():
     prog = ttk.Progressbar(bar, mode="indeterminate")
     prog.pack(side="left", fill="x", expand=True)
     stage = tk.StringVar(value="Ready")
-    ttk.Label(bar, textvariable=stage, width=46).pack(side="left", padx=(8, 0))
-    out = scrolledtext.ScrolledText(root, wrap="word", height=16)
-    out.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+    ttk.Label(bar, textvariable=stage, width=50).pack(side="left", padx=(8, 0))
+
+    panes = ttk.PanedWindow(root, orient="horizontal")
+    panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+    left = ttk.LabelFrame(panes, text="Pull requests merged since your build", padding=4)
+    right = ttk.LabelFrame(panes, text="Build log", padding=4)
+    panes.add(left, weight=2)
+    panes.add(right, weight=3)
+    tree = ttk.Treeview(left, columns=("on", "pr", "title"), show="headings", selectmode="browse")
+    for col, text, width, stretch in (("on", "", 30, False), ("pr", "PR", 64, False), ("title", "Title", 400, True)):
+        tree.heading(col, text=text)
+        tree.column(col, width=width, stretch=stretch, anchor="center" if col != "title" else "w")
+    ysb = ttk.Scrollbar(left, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=ysb.set)
+    tree.grid(row=0, column=0, columnspan=3, sticky="nsew")
+    ysb.grid(row=0, column=3, sticky="ns")
+    left.rowconfigure(0, weight=1)
+    left.columnconfigure(2, weight=1)
+    count = tk.StringVar(value="Press Check to list them")
+    ttk.Button(left, text="All", width=6, command=lambda: tick_all(True)).grid(row=1, column=0, pady=(4, 0), sticky="w")
+    ttk.Button(left, text="None", width=6, command=lambda: tick_all(False)).grid(row=1, column=1, pady=(4, 0), sticky="w")
+    ttk.Label(left, textvariable=count).grid(row=1, column=2, sticky="e", pady=(4, 0))
+    out = scrolledtext.ScrolledText(right, wrap="word", height=16, font=("Consolas", 9) if common.WINDOWS else ("monospace", 9))
+    out.pack(fill="both", expand=True)
+    import tkinter.font as tkfont
+    heavy = tkfont.Font(root, font=out.cget("font"))
+    heavy.configure(weight="bold")
+    for tag, colour, bold in (("error", "#b91c1c", True), ("warn", "#b45309", False), ("ok", "#15803d", True),
+                              ("info", "#1d4ed8", False), ("stage", "#7c3aed", True), ("commit", DIM, False)):
+        out.tag_configure(tag, foreground=colour, **({"font": heavy} if bold else {}))
     out.configure(state="disabled")
 
-    def write(t):
+    def write(t, tag=None):
         out.configure(state="normal")
-        out.insert("end", t + "\n")
+        out.insert("end", t + "\n", (tag or log_tag(t),))
         out.see("end")
         out.configure(state="disabled")
+
+    def ticked():
+        return [r for r in st["rows"] if r.get("on")]
+
+    def show_count():
+        n, total = len(ticked()), len(st["rows"])
+        count.set("" if not total else "all %d: main's newest" % total if n == total else "%d of %d picked" % (n, total))
+
+    def fill(rows):
+        tree.delete(*tree.get_children())
+        st["rows"] = rows
+        for i, r in enumerate(rows):
+            r["on"] = True
+            colour = pr_colour(r["subject"])
+            tree.tag_configure(colour, foreground=colour)
+            title = PR_NUMBER.sub("", r["subject"]).strip() + ("   (in your build)" if r.get("picked") else "")
+            tree.insert("", "end", iid=str(i), values=("☑", "#%d" % r["pr"] if r["pr"] else r["short"], title), tags=(colour,))
+        show_count()
+
+    def toggle(iid):
+        if iid:
+            r = st["rows"][int(iid)]
+            r["on"] = not r["on"]
+            tree.set(iid, "on", "☑" if r["on"] else "☐")
+            show_count()
+    tree.bind("<Button-1>", lambda e: toggle(tree.identify_row(e.y)))
+    tree.bind("<space>", lambda e: toggle(tree.focus()))
+
+    def tick_all(on):
+        for i, r in enumerate(st["rows"]):
+            r["on"] = on
+            tree.set(str(i), "on", "☑" if on else "☐")
+        show_count()
 
     def busy(on):
         for k, b in btn.items():
             b.configure(state="normal" if (k == "stop") == on else "disabled")
-        (prog.start if on else prog.stop)(*((12,) if on else ()))
+        if on:
+            prog.configure(mode="indeterminate")
+            prog.start(12)
+        else:
+            prog.stop()
+            prog.configure(mode="determinate", value=0)   # (empty while idle)
         st["t0"] = time.time() if on else None
 
-    def run(*extra):
+    def base_cmd():
+        return [sys.executable, "-I", os.path.join(ROOT, "scripts", "dev.py"), "update", "--game", game.get().strip(),
+                "--remote", remote.get().strip() or "origin", "--branch", branch.get().strip() or "main"]
+
+    def run(extra, after=None, quiet=False):
         if not game.get().strip():
             messagebox.showinfo("dev.py update", "Choose the game folder first.", parent=root)
             return
-        cmd = [sys.executable, "-I", os.path.join(ROOT, "scripts", "dev.py"), "update", "--game", game.get().strip(),
-               "--remote", remote.get().strip() or "origin", "--branch", branch.get().strip() or "main"] + list(extra)
         busy(True)
-        st["stage"] = "Working"
+        st["stage"], st["after"] = "Working", after
+        if not quiet:
+            write("> dev.py update " + " ".join(extra), "stage")
 
         def work():
             kw = {"creationflags": 0x08000000} if common.WINDOWS else {"start_new_session": True}   # (no console window)
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True,
-                                 encoding="utf-8", errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8"), **kw)
+            p = subprocess.Popen(base_cmd() + list(extra), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                 env=dict(os.environ, PYTHONIOENCODING="utf-8"), **kw)
             st["proc"] = p
+            lines = []
             for line in p.stdout:
-                q.put(line.rstrip("\n"))
-            q.put(("end", p.wait()))
+                line = line.rstrip("\n")
+                lines.append(line)
+                if not quiet:
+                    q.put(("line", line))
+            q.put(("end", p.wait(), lines))
         threading.Thread(target=work, daemon=True).start()
+
+    def check():
+        def listed(rc, lines):
+            try:
+                d = json.loads(next(l for l in reversed(lines) if l.startswith("{")))
+            except (StopIteration, ValueError):
+                for l in lines:
+                    write(l)
+                return
+            for l in lines:
+                if not l.startswith("{"):
+                    write(l)
+            fill(d["commits"] if d["old"] != d["new"] else [])
+            if d["old"] == d["new"]:
+                write("%s is on %s's newest commit, %s" % (d["game"], d["branch"], d["new"][:8]), "ok")
+            elif d["known"]:
+                write("%s is at %s, your build at %s: %d merged since%s" % (
+                    d["branch"], d["new"][:8], d["old"][:8], len(d["commits"]),
+                    " (%d picked into it already)" % len(d["picks"]) if d["picks"] else ""), "info")
+            else:
+                write("%s is at %s; your build's commit isn't known here, so the last 15 are listed and only Update to all "
+                      "of them works" % (d["branch"], d["new"][:8]), "warn")
+        write("> check", "stage")
+        run(["--list-json"], after=listed, quiet=True)
+
+    def update():
+        rows, on = st["rows"], ticked()
+        if rows and not on:
+            messagebox.showinfo("dev.py update", "Tick at least one pull request, or All.", parent=root)
+            return
+        extra = ["--force"] if force.get() else []
+        if rows and len(on) < len(rows):
+            extra = ["--pick", ",".join(str(r["pr"]) if r["pr"] else r["sha"][:12] for r in on)]
+        run(extra, after=lambda rc, lines: check())
+
+    def logs():
+        run(["--logs", "--open"])
 
     def stop():
         p = st["proc"]
@@ -395,27 +699,30 @@ def gui():
             else:
                 import signal
                 os.killpg(p.pid, signal.SIGTERM)
+            write("stopped: the next check puts the game folder back", "warn")
 
     def pump():
         try:
             while True:
                 m = q.get_nowait()
-                if isinstance(m, tuple):
-                    st["proc"] = None
-                    busy(False)
-                    stage.set("Ready")
-                    if st.get("stopped_check"):
-                        st["stopped_check"] = False
-                    elif m[1] and m[1] != 0 and os.path.exists(pending_file()):   # (stopped: the check puts it back)
-                        st["stopped_check"] = True
-                        run("--check")
+                if m[0] == "line":
+                    line = m[1]
+                    if line.startswith("@@stage "):
+                        st["stage"] = line.split(" ", 2)[-1]
+                        write("> " + st["stage"], "stage")
+                    elif line.startswith("@@") or not line.strip():
+                        continue
+                    else:
+                        write(line)
                     continue
-                if m.startswith("@@stage "):
-                    st["stage"] = m.split(" ", 2)[-1]
-                elif m.startswith("@@") or not m.strip():
-                    continue
-                else:
-                    write(m)
+                st["proc"] = None
+                busy(False)
+                stage.set("Ready")
+                after, st["after"] = st["after"], None
+                if after:
+                    after(m[1], m[2])
+                elif m[1] and os.path.exists(pending_file()):   # (stopped: the check puts the folder back)
+                    check()
         except queue.Empty:
             pass
         if st["t0"]:
@@ -423,29 +730,36 @@ def gui():
             stage.set("%s (%d:%02d)" % (st["stage"], mins, sec))
         root.after(200, pump)
 
-    btn["check"].configure(command=lambda: run("--check"))
-    btn["update"].configure(command=lambda: run(*(["--force"] if force.get() else [])))
+    btn["check"].configure(command=check)
+    btn["update"].configure(command=update)
     btn["rollback"].configure(command=lambda: messagebox.askyesno(
-        "Roll back", "Put the game folder back as it was before its last update?", parent=root) and run("--rollback"))
+        "Roll back", "Put the game folder back as it was before its last update?", parent=root) and run(["--rollback"]))
     btn["stop"].configure(command=stop)
+    btn["logs"].configure(command=logs)
     busy(False)
     pump()
+    if game.get():
+        root.after(300, check)
     root.mainloop()
     return 0
 
 
 def add_commands(sub):
     """`dev.py update`"""
-    p = sub.add_parser("update", help="keep a game folder you play on the newest commit of main",
+    p = sub.add_parser("update", help="keep a game folder you play on the newest commit of main, or pick its new PRs",
                        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--game", help="the game folder (remembered)")
     p.add_argument("--remote", help="the remote to follow (remembered; origin)")
     p.add_argument("--branch", help="its branch (remembered; main)")
     what = p.add_mutually_exclusive_group()
-    what.add_argument("--check", action="store_true", help="say what is new since the folder's build; build nothing")
+    what.add_argument("--check", action="store_true", help="list what was merged since the folder's build; build nothing")
+    what.add_argument("--pick", metavar="PRS", help="the folder's commit with only these merged pull requests (1874,1880)")
     what.add_argument("--rollback", action="store_true", help="put the folder back as it was before its last update")
-    what.add_argument("--gui", action="store_true", help="the same in a window")
+    what.add_argument("--logs", action="store_true", help="the folder's logs, crash records and settings in one zip")
+    what.add_argument("--gui", action="store_true", help="all of it in a window")
+    what.add_argument("--list-json", action="store_true", help=argparse.SUPPRESS)   # (the window's list)
     what.add_argument("--build-here", action="store_true", help=argparse.SUPPRESS)   # (run_build's step in the newer tree)
     p.add_argument("--force", action="store_true", help="build even if the folder is on the newest commit")
+    p.add_argument("--open", action="store_true", help="with --logs: open the folder the zip is in")
     p.add_argument("--commit", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_update)

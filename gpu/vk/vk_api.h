@@ -331,7 +331,7 @@ typedef struct MkwVkHost {
     uint64_t (*mods_changed)(void);
     int (*cheat_info)(int i, const char **name, const char **mod, const char **note, int *kind, int *on);
     void (*cheat_set)(int i, int on);
-    /* (version 41, longshot) the Debug tools console in the game (gpu/vk/vk_console.cpp; host/console.c, docs/console.md): its lines are
+    /* (version 41, longshot) the Debug tools console in the game (gpu/vk/vk_console.cpp; host/console.c, docs/dev/reference/console.md): its lines are
        the registry's, run as the console's door. Statuses are gpu/vk/console_core.h's ConStatus (0 ok, 1 pending, 2 usage, 3 unknown,
        4 refused, 5 unavailable, 6 failed, 7 timeout, 8 cancelled). run: the line, debug_tools the Insert menu's switch (the console door
        needs it); returns the status, the reply's text (lines separated by \n) into text, at most cap bytes; a pending request's ticket

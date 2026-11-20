@@ -1,5 +1,5 @@
 // (longshot) The developer console in the game: a Quake-style drop-down over the picture while Debug tools is on (design:
-// reports/DevConsole.md, section 5; docs/console.md has the commands). Drawn with Dear ImGui in the menu's pass (vk_menu.cpp's
+// reports/DevConsole.md, section 5; docs/dev/reference/console.md has the commands). Drawn with Dear ImGui in the menu's pass (vk_menu.cpp's
 // menu_record and menu_record_image call draw), in a monospace face; its keys, text and controller come from menu_tick (tick).
 // The model is gpu/vk/console_ui.h, the geometry console_layout.h, the draw calls console_draw.h, the way to the registry
 // console_pump.h; this file puts them together with Dear ImGui and the host.
